@@ -466,6 +466,7 @@ impl SingleLevelImage {
         }
         efs.new_psp_directory.set(physical(psp_start) as u32);
         efs.bios_directory_mut(self.bios_directory)
+            .ok_or("the BIOS directory slot has no EFS pointer")?
             .set(physical(bios_start) as u32);
         efs.spi_read_mode = self.spi_read_mode;
         efs.spi_speed = self.spi_speed;

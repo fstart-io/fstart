@@ -85,6 +85,7 @@ pub const fn name(generation: Generation) -> &'static str {
         ROME => "rome",
         MILAN => "milan",
         BiosDirectorySlot::Family17hModel10 => "picasso",
+        BiosDirectorySlot::PspLevel2 => "phoenix",
     }
 }
 

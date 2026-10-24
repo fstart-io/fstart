@@ -410,7 +410,7 @@ fn efs_half(generation: u32, slot: BiosDirectorySlot, bios: u32) -> Vec<u8> {
     use zerocopy::IntoBytes;
     let mut efs = Efs::erased();
     efs.generation.set(generation);
-    efs.bios_directory_mut(slot).set(bios);
+    efs.bios_directory_mut(slot).unwrap().set(bios);
     let mut half = vec![0xff; fstart_amdfw_format::HALF_SIZE];
     half[0x20000..0x20060].copy_from_slice(efs.as_bytes());
     half
