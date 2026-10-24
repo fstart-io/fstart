@@ -914,6 +914,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-gmktec-k11"
+version = "0.1.0"
+dependencies = [
+ "fstart-driver-amd",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-amd",
+]
+
+[[package]]
 name = "fstart-board-google-peppy"
 version = "0.1.0"
 dependencies = [
