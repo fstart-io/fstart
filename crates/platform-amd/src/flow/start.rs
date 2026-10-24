@@ -19,6 +19,7 @@ pub enum Cpu<B> {
     Genoa(Identified<B, crate::genoa::Genoa>),
     Siena(Identified<B, crate::siena::Siena>),
     Turin(Identified<B, crate::turin::Turin>),
+    Phoenix(Identified<B, crate::phoenix::Phoenix>),
 }
 
 impl<B> Cpu<B> {
@@ -73,6 +74,10 @@ const fn soc(signature: u32, package: u8) -> Option<SocId> {
     if crate::turin::is_turin(signature, package) {
         return Some(SocId::Turin);
     }
+    // Phoenix, Phoenix2 and Hawk Point: Family 19h models 70h–7Fh.
+    if fstart_driver_amd::ccx::phx::Identity::from_cpuid(signature).is_some() {
+        return Some(SocId::Phoenix);
+    }
     None
 }
 
@@ -94,6 +99,7 @@ pub fn start<B: Board>() -> Cpu<B> {
         SocId::Genoa => Cpu::Genoa(Identified(PhantomData)),
         SocId::Siena => Cpu::Siena(Identified(PhantomData)),
         SocId::Turin => Cpu::Turin(Identified(PhantomData)),
+        SocId::Phoenix => Cpu::Phoenix(Identified(PhantomData)),
     }
 }
 

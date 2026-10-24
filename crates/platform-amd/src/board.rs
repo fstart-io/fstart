@@ -25,6 +25,7 @@ pub enum SocId {
     Genoa,
     Siena,
     Turin,
+    Phoenix,
 }
 
 impl SocId {
@@ -40,6 +41,7 @@ impl SocId {
             Self::Genoa => "genoa",
             Self::Siena => "siena",
             Self::Turin => "turin",
+            Self::Phoenix => "phoenix",
         }
     }
 
@@ -64,6 +66,7 @@ impl SocId {
             "genoa" => Some(Self::Genoa),
             "siena" => Some(Self::Siena),
             "turin" => Some(Self::Turin),
+            "phoenix" => Some(Self::Phoenix),
             _ => None,
         }
     }

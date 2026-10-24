@@ -88,7 +88,7 @@ pub(super) const fn v3_layout(
         SocId::Rome | SocId::Milan => Some(V3Layout::SP3),
         SocId::Genoa => Some(V3Layout::GENOA),
         SocId::Siena => Some(V3Layout::SIENA),
-        SocId::Picasso | SocId::Zeppelin | SocId::Naples | SocId::Turin => None,
+        SocId::Picasso | SocId::Zeppelin | SocId::Naples | SocId::Turin | SocId::Phoenix => None,
     }
 }
 
@@ -455,9 +455,10 @@ pub fn host<B: Board>() -> Result<Host, String> {
         }
         [SocId::Genoa] => crate::rs::host::host::<crate::genoa::Stones>(B::MAX_CPUS),
         [SocId::Siena] => crate::rs::host::host::<crate::siena::Dense>(B::MAX_CPUS),
+        [SocId::Phoenix] => crate::phoenix::host(B::MAX_CPUS),
         _ => {
             return Err(format!(
-                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa and Siena, or the SP3 SoCs",
+                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena and Phoenix, or the SP3 SoCs",
                 B::NAME
             ));
         }
