@@ -16,6 +16,8 @@
 //!
 //! The PSP leaves the bus maps; the x86 routes MMIO and I/O itself, with
 //! the planner of the earlier fabrics ([`super::plan`]) and [`program`].
+//! The Phoenix die's one node has the same layout, and its PSP leaves
+//! every route: [`bus_routes`], [`mmio_route`] and [`io_route`] read them.
 
 use core::marker::PhantomData;
 use fstart_pci::{ConfigRegionAccess, ConfigRegister};
@@ -289,6 +291,66 @@ pub(super) fn program_windows<P: ConfigRegionAccess>(
             None if base.get() != 0 => base.set(0),
             None => {}
         }
+    }
+}
+
+/// An MMIO or I/O rule as the node has it, `[base, end)`; empty if the
+/// limit is below the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    pub base: u64,
+    pub end: u64,
+    /// Fabric ID of the destination.
+    pub destination: u16,
+    pub read: bool,
+    pub write: bool,
+    /// MMIO only.
+    pub non_posted: bool,
+}
+
+impl Route {
+    /// Decodes reads and writes.
+    pub const fn enabled(&self) -> bool {
+        self.read && self.write
+    }
+}
+
+/// MMIO rule `pair` of `df`, as the PSP or an earlier writer left it (the
+/// layout [`program`] writes).
+pub fn mmio_route<P: ConfigRegionAccess>(df: &Df<P>, pair: u8) -> Route {
+    let extension = df.reg(MMIO_EXTENSION.at(pair, MMIO_STRIDE)).extract();
+    let control = df.reg(MMIO_CONTROL.at(pair, MMIO_STRIDE)).extract();
+    let address = |low: u32, high: u32| u64::from(high) << 48 | u64::from(low) << 16;
+    let base = address(
+        df.reg(MMIO_BASE.at(pair, MMIO_STRIDE)).get(),
+        extension.read(MmioExtension::BASE),
+    );
+    let limit = address(
+        df.reg(MMIO_LIMIT.at(pair, MMIO_STRIDE)).get(),
+        extension.read(MmioExtension::LIMIT),
+    );
+    Route {
+        base,
+        end: (limit + 0x1_0000).max(base),
+        destination: control.read(MmioControl::DESTINATION) as u16,
+        read: control.is_set(MmioControl::READ),
+        write: control.is_set(MmioControl::WRITE),
+        non_posted: control.is_set(MmioControl::NONPOSTED),
+    }
+}
+
+/// I/O rule `pair` of `df`, as the PSP or an earlier writer left it.
+pub fn io_route<P: ConfigRegionAccess>(df: &Df<P>, pair: u8) -> Route {
+    let base = df.reg(IO_BASE.at(pair, IO_STRIDE)).extract();
+    let limit = df.reg(IO_LIMIT.at(pair, IO_STRIDE)).extract();
+    let start = u64::from(base.read(IoBase::ADDRESS)) << 12;
+    Route {
+        base: start,
+        end: ((u64::from(limit.read(IoLimit::ADDRESS)) + 1) << 12).max(start),
+        destination: limit.read(IoLimit::DESTINATION) as u16,
+        read: base.is_set(IoBase::READ),
+        write: base.is_set(IoBase::WRITE),
+        non_posted: false,
     }
 }
 
@@ -695,6 +757,51 @@ mod tests {
         assert_eq!(node.get((0, 0xd04, None)), 7 << 16 | 0x20);
         route_vga(&df, 0x22);
         assert_eq!(node.get((0, 0xc08, None)), 0x221);
+    }
+
+    /// The rules as the PSP leaves them on the Phoenix die (IOMS0 fabric
+    /// ID 0x13): buses 0-255, MMIO below the ECAM and above 4 GiB, all I/O.
+    #[test]
+    fn reads_the_routes_in_place() {
+        let node = Node::default();
+        let set = |key: Key, value: u32| {
+            node.regs.borrow_mut().insert(key, value);
+        };
+        set((0, 0xc80, None), 0x0000_0003);
+        set((0, 0xc84, None), 0x00ff_0013);
+        set((0, 0xd80, None), 0x0000_d000);
+        set((0, 0xd84, None), 0x0000_dfff);
+        set((0, 0xd88, None), 0x0013_0003);
+        set((0, 0xd90, None), 0x0001_0000);
+        set((0, 0xd94, None), 0x00ff_ffff);
+        set((0, 0xd98, None), 0x0013_000b);
+        set((0, 0xd00, None), 0x0000_0003);
+        set((0, 0xd04, None), 0x1fff_0013);
+        // SAFETY: a host model.
+        let df = unsafe { Df::new(&node, 0) };
+        let buses = bus_routes(&df).unwrap();
+        assert_eq!(
+            buses.as_slice(),
+            [BusRoute {
+                segment: 0,
+                buses: BusRange {
+                    base: 0,
+                    limit: 255
+                },
+                destination: 0x13
+            }]
+        );
+        let mmio = |pair| {
+            let route = mmio_route(&df, pair);
+            (route.base, route.end, route.destination, route.enabled())
+        };
+        assert_eq!(mmio(0), (0xd000_0000, 0xe000_0000, 0x13, true));
+        assert_eq!(mmio(1), (1 << 32, 1 << 40, 0x13, true));
+        assert!(mmio_route(&df, 1).non_posted);
+        assert!(!mmio_route(&df, 2).enabled());
+        let io = io_route(&df, 0);
+        assert_eq!((io.base, io.end, io.destination), (0, 0x200_0000, 0x13));
+        assert!(io.enabled());
     }
 
     #[test]

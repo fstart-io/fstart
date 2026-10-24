@@ -51,6 +51,14 @@ pub mod tables;
 pub mod ubm;
 pub mod wire;
 pub mod zp;
+
+/// A SoC whose SMU runs the DXIO firmware: the RV and ZP dies. The
+/// Phoenix die trains its links through MPIO instead.
+pub trait DxioSoc: crate::soc::Soc {
+    /// The SMU message of the DXIO firmware.
+    const DXIO_SERVICE: u32;
+}
+
 /// DXIO opcodes (`args[0]`). Names as in Oxide's `milan/dxio_impl.h`,
 /// checked against the donor's use of each (§3.1).
 pub mod op {

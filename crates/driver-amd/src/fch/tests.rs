@@ -55,7 +55,7 @@ fn aoac_all_devices_started_before_wait_with_whole_preflight() {
     assert_eq!(state_reads(&world), [17, 7, 8, 9, 27]);
     let world = self::world();
     assert_eq!(
-        power_devices(&acpi(&world), &[17, 6], 1, &mut none()),
+        power_devices(&acpi(&world), &[17, 18], 1, &mut none()),
         Err(Error::InvalidDevice)
     );
     assert!(world.writes().is_empty());

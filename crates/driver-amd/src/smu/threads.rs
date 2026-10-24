@@ -267,7 +267,6 @@ mod tests {
             arguments: SmnReg::new(0x03b1_0998),
             wait_before: true,
         };
-        const DXIO_SERVICE: u32 = 0x0a;
         const GPIO_BANK: &'static Bank = &Bank {
             pins: 0,
             reserved: &[],
