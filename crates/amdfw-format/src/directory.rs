@@ -185,7 +185,14 @@ pub trait Entry: FromBytes + KnownLayout + Immutable + Unaligned {
     fn apob_nv(&self) -> bool {
         false
     }
+    /// The flash holds an `amdcompress` file: a 256-byte header with the
+    /// compressed length at +0x14, then zlib; the size is the inflated one.
+    fn compressed(&self) -> bool {
+        false
+    }
 }
+/// The header of an `amdcompress` file.
+pub const COMPRESSED_HEADER: usize = 0x100;
 impl Entry for PspEntry {
     const COOKIES: [[u8; 4]; 2] = [PSP_COOKIE, PSP_LEVEL2_COOKIE];
     const LEVEL2: u8 = psp::LEVEL2;
@@ -228,6 +235,9 @@ impl Entry for BiosEntry {
     }
     fn apob_nv(&self) -> bool {
         self.kind == bios::APOB_NV
+    }
+    fn compressed(&self) -> bool {
+        BiosEntry::compressed(self)
     }
 }
 
@@ -302,8 +312,17 @@ impl<'a, E: Entry> Directory<'a, E> {
             self.flash
                 .resolve(source, self.header.address_mode(), self.offset)?
         };
+        let size = if entry.compressed() {
+            let bytes = self.flash.bytes();
+            let stored = bytes
+                .get(start + 0x14..start + 0x18)
+                .ok_or(Error::Address(source))?;
+            COMPRESSED_HEADER + u32::from_le_bytes(stored.try_into().unwrap()) as usize
+        } else {
+            entry.size() as usize
+        };
         let end = start
-            .checked_add(entry.size() as usize)
+            .checked_add(size)
             .filter(|&e| e <= self.flash.bytes().len())
             .ok_or(Error::Address(source))?;
         Ok(start..end)
@@ -393,6 +412,54 @@ impl<'a, E: Entry> Levels<'a, E> {
                     .map(move |e| (d, e))
             })
     }
+}
+
+/// An image slot header (ISH, AMD #55758): what a PSP level 1
+/// [`psp::RECOVERY_A`]/[`psp::RECOVERY_B`] entry points to from Phoenix on.
+/// The boot ROM boots the PSP level 2 of the valid header of its PSP ID with
+/// the highest priority; the other one is the recovery copy.
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
+#[repr(C)]
+pub struct Ish {
+    /// Fletcher-32 of the rest of the header.
+    pub checksum: U32,
+    pub priority: U32,
+    pub update_retries: U32,
+    pub glitch_retries: u8,
+    pub reserved: [u8; 3],
+    /// The PSP level 2, in the legacy offset convention.
+    pub level2: U32,
+    pub psp_id: U32,
+    pub slot_max_size: U32,
+    pub reserved2: U32,
+}
+const _: () = assert!(size_of::<Ish>() == 32);
+impl Ish {
+    pub fn read_checked(flash: Flash<'_>, offset: usize) -> Result<&Ish, Error> {
+        let bytes = flash
+            .bytes()
+            .get(offset..offset + size_of::<Ish>())
+            .ok_or(Error::Truncated(offset))?;
+        let ish = Ish::ref_from_bytes(bytes).map_err(|_| Error::Truncated(offset))?;
+        if fletcher32(&bytes[4..]) != ish.checksum.get() {
+            return Err(Error::Checksum(offset));
+        }
+        Ok(ish)
+    }
+    /// Seal a header written in place.
+    pub fn seal(&mut self) {
+        self.checksum.set(fletcher32(&self.as_bytes()[4..]));
+    }
+}
+
+/// A PSP level 2 an [`Ish`] selects.
+#[derive(Clone, Copy)]
+pub struct ImageSlot<'a> {
+    /// [`psp::RECOVERY_A`] or [`psp::RECOVERY_B`].
+    pub kind: u8,
+    pub ish_offset: usize,
+    pub ish: &'a Ish,
+    pub level2: Directory<'a, PspEntry>,
 }
 
 pub const PSP_COMBO_COOKIE: [u8; 4] = *b"2PSP";

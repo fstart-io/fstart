@@ -15,7 +15,7 @@ pub mod efs;
 pub mod microcode;
 
 use core::ops::Range;
-use directory::{BiosEntry, Directory, Entry, Levels, PspEntry};
+use directory::{BiosEntry, Directory, Entry, ImageSlot, Ish, Levels, PspEntry};
 use efs::{BiosDirectorySlot, Efs};
 use zerocopy::FromBytes;
 
@@ -32,9 +32,16 @@ pub enum Error {
     NestedLevel2,
     ComboSelection,
     UnsupportedTopology(u8),
-    OutsidePrefix { start: usize, end: usize },
+    OutsidePrefix {
+        start: usize,
+        end: usize,
+    },
     AncillaryPointer(u32),
     ResetFlags,
+    /// No image slot header of the profile's PSP ID.
+    NoImageSlot,
+    /// More than one entry of a kind that must be unique.
+    Duplicate(u8),
 }
 
 /// Format policy, not board wiring or a bag of CPU-family conditionals.
@@ -97,6 +104,8 @@ impl Profile {
             BiosDirectorySlot::Family17hModel10 => (0, Some(0xbc0a_0000)),
             BiosDirectorySlot::Family17hModel30 => (1, Some(0xbc0b_0000)),
             BiosDirectorySlot::Family19h => (3, Some(0xbc0b_0d00)),
+            // Phoenix: its image slot headers carry this PSP ID.
+            BiosDirectorySlot::PspLevel2 => (1, Some(0xbc0d_0400)),
         };
         Self {
             bios,
@@ -166,10 +175,15 @@ impl<'a> Flash<'a> {
         let start = self.offset(address)?;
         self.bytes.get(start..start.checked_add(size as usize)?)
     }
-    /// Resolve the effective directory/entry mode (AMD #55758): the higher
-    /// of the entry override and directory mode. Value entries are not addresses.
+    /// Resolve an address with the effective mode (AMD #55758): the entry's
+    /// own mode (bits 63:62) when set, else the directory's. Phoenix mode-2
+    /// tables mix table-relative and flash-relative (mode 1) entries. Value
+    /// entries are not addresses.
     pub fn resolve(&self, encoded: u64, directory_mode: u8, table: usize) -> Result<usize, Error> {
-        let mode = directory_mode.max((encoded >> 62) as u8);
+        let mode = match (encoded >> 62) as u8 {
+            0 => directory_mode,
+            entry => entry,
+        };
         let address = encoded & !(3u64 << 62);
         let raw = usize::try_from(address).map_err(|_| Error::Address(encoded))?;
         let offset = match mode {
@@ -229,9 +243,116 @@ impl<'a> Flash<'a> {
             bios: slot,
             ..self.profile
         });
+        if slot == BiosDirectorySlot::PspLevel2 {
+            return flash
+                .bios_table(flash.psp_directories()?.boot())?
+                .ok_or(Error::MissingDirectory);
+        }
         let (_, efs) = flash.efs_checked()?;
         let pointer = efs.bios_directory(slot).ok_or(Error::MissingDirectory)?;
         Levels::read_checked(flash, flash.resolve(pointer, 0, 0)?)
+    }
+    /// The BIOS directory the PSP directory `psp` points to (its unique
+    /// [`directory::psp::BIOS_TABLE`] entry), a `$BHD` with its level 2 or
+    /// a lone `$BL2`; `None` without one.
+    pub fn bios_table(
+        &self,
+        psp: Directory<'a, PspEntry>,
+    ) -> Result<Option<Levels<'a, BiosEntry>>, Error> {
+        let mut entries = psp
+            .entries
+            .iter()
+            .filter(|e| e.kind == directory::psp::BIOS_TABLE);
+        let Some(entry) = entries.next() else {
+            return Ok(None);
+        };
+        if entries.next().is_some() {
+            return Err(Error::Duplicate(directory::psp::BIOS_TABLE));
+        }
+        let range = psp.range(entry)?;
+        let level =
+            usize::from(self.bytes[range.start..].starts_with(&directory::BIOS_LEVEL2_COOKIE));
+        let level1 = Directory::<BiosEntry>::read_checked(*self, range.start, level)?;
+        if level1.table().len() > range.len() {
+            return Err(Error::Truncated(range.start));
+        }
+        let level2 = match level {
+            0 => level1.level2_checked()?,
+            _ if level1
+                .entries
+                .iter()
+                .any(|e| e.kind == directory::bios::LEVEL2) =>
+            {
+                return Err(Error::NestedLevel2);
+            }
+            _ => None,
+        };
+        Ok(Some(Levels { level1, level2 }))
+    }
+    /// The PSP level 2s the image slot headers of the PSP level 1 `level1`
+    /// select, in entry order. The headers' level 2 pointers are flash
+    /// offsets.
+    pub fn image_slots(
+        &self,
+        level1: Directory<'a, PspEntry>,
+    ) -> impl Iterator<Item = Result<ImageSlot<'a>, Error>> + use<'a> {
+        let flash = *self;
+        level1
+            .entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    directory::psp::RECOVERY_A | directory::psp::RECOVERY_B
+                )
+            })
+            .map(move |entry| {
+                let ish_offset = flash.resolve(
+                    entry.address.get(),
+                    level1.header.address_mode(),
+                    level1.offset,
+                )?;
+                let ish = Ish::read_checked(flash, ish_offset)?;
+                let level2 = flash.resolve(ish.level2.get().into(), 1, 0)?;
+                Ok(ImageSlot {
+                    kind: entry.kind,
+                    ish_offset,
+                    ish,
+                    level2: Directory::read_checked(flash, level2, 1)?,
+                })
+            })
+    }
+    /// The PSP directories at `offset` the boot ROM boots: level 1 and the
+    /// level 2 it points to, either directly or, from Phoenix on, through
+    /// the image slot header of the profile's PSP ID with the highest
+    /// priority (A before its recovery copy B).
+    fn booted_psp(&self, offset: usize) -> Result<Levels<'a, PspEntry>, Error> {
+        let levels = Levels::read_checked(*self, offset)?;
+        let mut slots = self.image_slots(levels.level1).peekable();
+        if slots.peek().is_none() {
+            return Ok(levels);
+        }
+        if levels.level2.is_some() {
+            return Err(Error::UnsupportedTopology(directory::psp::LEVEL2));
+        }
+        let mine = |slot: &ImageSlot<'_>| {
+            self.profile
+                .psp_id
+                .is_some_and(|id| slot.ish.psp_id.get() & 0xffff_ff00 == id & 0xffff_ff00)
+        };
+        let mut booted: Option<ImageSlot<'a>> = None;
+        for slot in slots {
+            let slot = slot?;
+            if mine(&slot) && booted.is_none_or(|b| slot.ish.priority.get() > b.ish.priority.get())
+            {
+                booted = Some(slot);
+            }
+        }
+        let slot = booted.ok_or(Error::NoImageSlot)?;
+        Ok(Levels {
+            level1: levels.level1,
+            level2: Some(slot.level2),
+        })
     }
     pub fn bios_directories(&self, slot: BiosDirectorySlot) -> Option<Levels<'a, BiosEntry>> {
         self.bios_directories_checked(slot).ok()
@@ -270,9 +391,9 @@ impl<'a> Flash<'a> {
                 if matches.next().is_some() {
                     return Err(Error::ComboSelection);
                 }
-                Levels::read_checked(*self, self.resolve(entry.directory, 0, offset)?)
+                self.booted_psp(self.resolve(entry.directory, 0, offset)?)
             }
-            None => Levels::read_checked(*self, offset),
+            None => self.booted_psp(offset),
         }
     }
     /// Check every reachable PSP and BIOS table/file before preserving only
@@ -421,38 +542,35 @@ impl<'a> Flash<'a> {
         reset: Option<&Range<usize>>,
     ) -> Result<(), Error> {
         for dir in Levels::<PspEntry>::read_checked(*self, offset)?.iter() {
+            self.validate_psp_directory(dir, kept, reset)?;
+            // Both image slots stay bootable: A and its recovery copy B.
+            for slot in self.image_slots(dir) {
+                let slot = slot?;
+                self.within(slot.ish_offset..slot.ish_offset + size_of::<Ish>(), kept)?;
+                self.validate_psp_directory(slot.level2, kept, reset)?;
+            }
+        }
+        Ok(())
+    }
+    fn validate_psp_directory(
+        &self,
+        dir: Directory<'a, PspEntry>,
+        kept: usize,
+        reset: Option<&Range<usize>>,
+    ) -> Result<(), Error> {
+        {
             self.within(dir.extent()?, kept)?;
             for entry in dir.entries {
-                if matches!(
-                    entry.kind,
-                    directory::psp::RECOVERY_A | directory::psp::RECOVERY_B
-                ) {
-                    return Err(Error::UnsupportedTopology(entry.kind));
-                }
                 if !entry.has_data() {
                     continue;
                 }
                 let range = dir.range(entry)?;
                 self.within(range.clone(), kept)?;
-                if entry.kind == directory::psp::BIOS_TABLE {
-                    let level = usize::from(
-                        self.bytes[range.start..].starts_with(&directory::BIOS_LEVEL2_COOKIE),
-                    );
-                    let bios = Directory::<BiosEntry>::read_checked(*self, range.start, level)?;
-                    if bios.table().len() > range.len() {
-                        return Err(Error::Truncated(range.start));
-                    }
-                    self.validate_bios_directory(bios, kept, reset)?;
-                    if level == 1
-                        && bios
-                            .entries
-                            .iter()
-                            .any(|e| e.kind == directory::bios::LEVEL2)
-                    {
-                        return Err(Error::NestedLevel2);
-                    }
-                    if let Some(l2) = bios.level2_checked()? {
-                        self.validate_bios_directory(l2, kept, reset)?;
+                if entry.kind == directory::psp::BIOS_TABLE
+                    && let Some(bios) = self.bios_table(dir)?
+                {
+                    for bios in bios.iter() {
+                        self.validate_bios_directory(bios, kept, reset)?;
                     }
                 }
             }

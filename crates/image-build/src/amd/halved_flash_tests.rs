@@ -73,7 +73,9 @@ fn synthetic(generation: Generation) -> Vec<u8> {
     let mut efs = Efs::erased();
     efs.new_psp_directory.set(ptr(PSP) as u32);
     efs.generation.set(!profile.generation_mask);
-    efs.bios_directory_mut(profile.bios).set(ptr(BHD) as u32);
+    efs.bios_directory_mut(profile.bios)
+        .unwrap()
+        .set(ptr(BHD) as u32);
     h[EFS_OFFSET..][..size_of::<Efs>()].copy_from_slice(efs.as_bytes());
     let slot = vendor_slot(generation);
     let reset = || {
