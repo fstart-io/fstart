@@ -464,8 +464,10 @@ pub enum Error {
     PowerTimeout(u8),
     Unavailable(u8),
 }
+/// The AOAC devices of the Family 17h FCHs and Tacoma's additional I2C,
+/// I3C and UART4 ones.
 fn valid_device(device: u8) -> bool {
-    matches!(device, 0 | 7..=9 | 11..=12 | 16..=17 | 26..=28)
+    matches!(device, 0 | 5..=17 | 20..=21 | 26..=28)
 }
 
 /// Apply a vendor ACPI MMIO table ([`crate::table`]) in order.
