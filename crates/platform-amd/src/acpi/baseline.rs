@@ -108,6 +108,8 @@ pub fn baseline_for_soc<B: Board>(
         Option<AcpiSmiConfig>,
         bool,
     ) = match soc {
+        // The flow halts at its checkpoint before the tables.
+        SocId::Phoenix => return Err(format!("{} has no ACPI tables yet", soc.name())),
         SocId::Picasso => (
             &crate::picasso::acpi::ACPI,
             PciRootInfo {

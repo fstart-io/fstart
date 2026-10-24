@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The Phoenix SoC: which IP versions and constants it is made of, and a
+//! board's configuration of it.
+use crate::soc::Soc;
+use fstart_driver_amd::fch::{
+    gpio::{Bank, Pad},
+    tacoma,
+};
+
+/// AMD Phoenix and Hawk Point (Family 19h Models 70h-7Fh, FP7/FP8, AM5
+/// 8000G), one die: [`fstart_driver_amd::ccx::phx`], the DF4 layout of
+/// [`fstart_driver_amd::df::v4`], [`fstart_driver_amd::smu::v13_0_4`] and
+/// the Tacoma FCH [`fstart_driver_amd::fch::tacoma`]; MPIO instead of
+/// DXIO. The constants are from the public openSIL `phoenix_poc` (xUSL)
+/// and the GMKtec K11 vendor image (Hawk Point, CPUID 00a70f52).
+pub enum Phoenix {}
+impl Soc for Phoenix {
+    const MAX_DIES: usize = 1;
+    const SMU: fstart_driver_amd::smu::Mailbox = fstart_driver_amd::smu::v13_0_4::MAILBOX;
+    const GPIO_BANK: &'static Bank = tacoma::GPIO_BANK;
+    const I2C: &'static [usize] = tacoma::I2C;
+    /// IOMS0.
+    fn ioms_fabric_id(_: u8) -> u8 {
+        0x13
+    }
+}
+/// The equivalence IDs of the K11 vendor patches (BIOS directory type 0x66,
+/// instances 0-5): a700, a740, a780, a741, a752 and a7c0. They are wrapped
+/// (a 256-byte header and signature around the patch), which
+/// [`fstart_driver_amd::ccx::microcode`] does not take yet.
+impl fstart_driver_amd::ccx::microcode::Family for Phoenix {
+    const SIGNATURES: &'static [u32] = &[
+        0x00a7_0f00,
+        0x00a7_0f40,
+        0x00a7_0f80,
+        0x00a7_0f41,
+        0x00a7_0f52,
+        0x00a7_0fc0,
+    ];
+    const MAX_PATCHES: usize = 6;
+}
+pub type Die<P> = fstart_driver_amd::df::Die<Phoenix, P>;
+/// MSR C001_0058 as the vendor reset image sets it: 256 buses.
+pub const ECAM: u64 = 0xe000_0000;
+pub const ECAM_BUSES: u16 = 256;
+/// The IOHC's SMN base.
+pub const IOHC: u32 = 0x13b1_0000;
+/// The NBIO IOAPIC.
+pub const NBIO_IOAPIC: u32 = 0xfec0_1000;
+
+/// A board's Phoenix configuration.
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    pub fch: FchConfig,
+}
+
+/// The FCH setup before and right after the console.
+#[derive(Debug, Clone, Copy)]
+pub struct FchConfig {
+    /// The FCH UART of the console (0-4).
+    pub console_uart: u8,
+    /// GPIO tables programmed in [`crate::soc::Init::init_fch`], in order.
+    pub early_gpios: &'static [&'static [Pad]],
+}
