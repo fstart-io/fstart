@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! GMKtec K11: a Ryzen 9 8945HS (Hawk Point, FP7) mini PC with an IT8613E
+//! Super I/O on eSPI. The board's facts and their evidence are in
+//! `docs/amd-phoenix.md`.
+//!
+//! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
+//! to the Phoenix checkpoint.
+#![no_std]
+/// The SMM handler, built into the separate SMM image.
+#[cfg(feature = "smm")]
+pub mod smm;
+use fstart_driver_uart::ns16550::Ns16550Config;
+use fstart_platform_amd::phoenix::{self, Config, FchConfig};
+
+/// How the K11 wires the Phoenix blocks.
+pub static CONFIG: Config = Config {
+    fch: FchConfig {
+        // FCH UART0 (TX GPIO143, RX GPIO141). The vendor firmware leaves
+        // these pads GPIOs; whether they reach test points is unknown.
+        console_uart: 0,
+        // The vendor's 78 GPIO rows (AmdCpmOemInitPeim table $A10) wait
+        // for their CPM setting encoding to be decoded.
+        early_gpios: &[],
+    },
+};
+
+/// The console on FCH UART 0. A constant: a UART the FCH doesn't have
+/// fails the build.
+pub const CONSOLE: Ns16550Config = phoenix::console(CONFIG.fch.console_uart);
+
+pub struct Board;
+impl fstart_platform_amd::board::Board for Board {
+    const NAME: &'static str = "GMKtec K11";
+    const SOCS: &'static [fstart_platform_amd::board::SocId] =
+        &[fstart_platform_amd::board::SocId::Phoenix];
+    /// Eight cores of two threads (Hawk Point's one CCX).
+    const MAX_CPUS: u16 = 16;
+
+    /// No tables yet: the flow halts at its checkpoint before them.
+    fn acpi_board() -> fstart_platform_amd::acpi::Board {
+        fstart_platform_amd::acpi::Board::default()
+    }
+}

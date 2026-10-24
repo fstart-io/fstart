@@ -1,0 +1,30 @@
+[package]
+name = "fstart-board-gmktec-k11"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# GMKtec K11 (Ryzen 9 8945HS, Hawk Point). Build/check only: the Phoenix
+# flow halts at its early checkpoint and has no flash image yet.
+[package.metadata.fstart]
+board = "gmktec-k11"
+name = "K11"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-amd" }
+
+[features]
+default = []
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-amd/smm"]
+
+[dependencies]
+fstart-platform-amd = { workspace = true }
+fstart-driver-amd = { workspace = true }
+fstart-driver-uart = { workspace = true }
+fstart-log = { workspace = true }
+
+# The only stage, which the PSP copies to DRAM: src/bin/stage.rs.
+
+[lints]
+workspace = true
