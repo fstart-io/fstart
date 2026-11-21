@@ -121,6 +121,8 @@ pub mod tag {
     pub const TPM_STATE: Tag = Tag::vendor(0x00b);
     /// S3 copy of the stored SMM handler image (`smm.bin`).
     pub const STAGE_CACHE_SMM: Tag = Tag::vendor(0x00c);
+    /// Authenticated active RW slot and layout metadata from RO selector.
+    pub const SLOT_HANDOFF: Tag = Tag::vendor(0x00d);
 }
 
 /// Location of one entry's data within its store.
