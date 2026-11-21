@@ -27,6 +27,9 @@ bootstrap-lzma = ["bootstrap", "alloc", "fstart-load/lzma"]
 ffs = ["bootstrap", "alloc", "fstart-ffs/directory", "fstart-arch/early-ffs-anchor"]
 ffs-signature = ["bootstrap", "fstart-ffs/ed25519", "fstart-arch/early-ffs-anchor"]
 ed25519 = ["ffs-signature"]
+# The shared RO/A/B RO stage flow (slot::ro): TPM rollback floor, slot
+# selection and stage loading over the platform's flash, media and TPM.
+ab-ro = ["ffs-signature", "dep:fstart-driver-tpm"]
 sha2-digest = [
   "bootstrap",
   "fstart-crypto/sha2-digest",
@@ -74,12 +77,14 @@ fstart-fdt = { workspace = true, optional = true }
 fstart-boot = { workspace = true, optional = true }
 fstart-coreboot = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
+fstart-driver-tpm = { workspace = true, optional = true }
 
 # CrabEFI adapter lives in fstart-boot behind the crabefi feature.
 
 [dev-dependencies]
 # Locator tests construct authenticated directory fixtures on the host.
 fstart-ffs = { workspace = true, features = ["std"] }
+ed25519-dalek = { workspace = true }
 
 [lints]
 workspace = true
