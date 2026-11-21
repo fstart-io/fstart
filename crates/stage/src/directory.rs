@@ -8,7 +8,7 @@ use fstart_ffs::root::DirectoryRef;
 use fstart_ffs::{DirectoryView, ReaderError};
 use portable_atomic::{AtomicPtr, Ordering};
 
-pub const MAX_DIRECTORY_SIZE: u64 = 64 * 1024;
+pub use crate::root::MAX_DIRECTORY_SIZE;
 const MAX_WINDOWS: usize = 32;
 
 #[cfg(test)]
