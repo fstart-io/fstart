@@ -8,6 +8,8 @@
 
 use core::{cell::Cell, fmt};
 
+#[cfg(feature = "crabefi")]
+pub mod capsule;
 mod runtime;
 pub mod settings;
 #[cfg(all(feature = "tcg", feature = "crabefi"))]
@@ -19,8 +21,8 @@ pub type MemoryRegion = crabefi::MemoryRegion;
 pub type MemoryType = crabefi::MemoryType;
 pub type FramebufferConfig = crabefi::FramebufferConfig;
 pub use crabefi::{
-    BootPolicy, ExternalBoot, PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig,
-    RuntimeResetConfig, StorageBackend, UsbInit,
+    BootPolicy, CapsuleBackend, ExternalBoot, FirmwareInfo, PciEcamRegion, RuntimeImageSource,
+    RuntimePlatformConfig, RuntimeResetConfig, StorageBackend, UsbInit,
 };
 pub use crabefi::{peripheral, reset_mechanism};
 
@@ -69,6 +71,8 @@ pub struct PlatformConfig<'a> {
     pub hooks: Option<&'a dyn crabefi::PlatformHooks>,
     /// USB initialization and external-media boot policy.
     pub boot_policy: BootPolicy,
+    /// Optional Capsule-on-Disk backend (RO/A/B or RO/A flash writer).
+    pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
 }
 
 /// Recommended warm-reset-preserved RAM window size for CrabEFI's deferred
@@ -114,6 +118,8 @@ pub struct UefiLaunchConfig<'a> {
     pub settings: Option<settings::FirmwareSettings>,
     /// USB initialization and external-media boot policy.
     pub boot_policy: BootPolicy,
+    /// Optional Capsule-on-Disk backend for firmware updates.
+    pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
 }
 
 fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
@@ -131,6 +137,10 @@ fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
     .heap_pre_initialized(config.heap_pre_initialized);
     let defaults = match config.hooks {
         Some(hooks) => defaults.hooks(hooks),
+        None => defaults,
+    };
+    let defaults = match config.capsule_backend {
+        Some(backend) => defaults.capsule_backend(backend),
         None => defaults,
     };
     #[cfg(all(feature = "tcg", feature = "crabefi"))]
@@ -302,6 +312,7 @@ fn launch_with_adapters(
     let mut variable_storage = launch.variable_storage;
     let deferred_buffer =
         runtime::deferred_buffer_config(variable_storage.is_some(), launch.deferred_buffer);
+    let mut capsule_backend = launch.capsule_backend;
     let mut launch_settings = launch.settings;
     let has_settings = launch_settings.as_mut().is_some_and(settings::install);
     let platform_hooks = FstartHooks {
@@ -320,6 +331,9 @@ fn launch_with_adapters(
             .as_mut()
             .map(|storage| &mut **storage as &mut dyn StorageBackend),
         hooks,
+        capsule_backend: capsule_backend
+            .as_mut()
+            .map(|backend| &mut **backend as &mut dyn CapsuleBackend),
         debug_output: debug_output
             .as_mut()
             .map(|d| d as &mut dyn crabefi::DebugOutput),
