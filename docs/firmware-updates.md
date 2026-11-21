@@ -98,57 +98,73 @@ RO is the sole boot selector and needs durable, power-fail-safe metadata that
 does not live in the EFI variable store (because a broken raminit never reaches
 CrabEFI, and without SMM the varstore may be exposed differently).
 
-### Storage Model: Append-Only 64-Byte Records, CrabEFI-Managed Rollover
+### Storage Model: Append-Only 128-Byte Records, CrabEFI-Managed Rollover
 
 Reserve **two 4 KiB erase-aligned NOR flash sectors** (`SLOT_STATE_0` and
-`SLOT_STATE_1`). Each sector holds 64 fixed **64-byte records**.
+`SLOT_STATE_1`). Each sector holds 32 fixed **128-byte records**.
 
-- **Why 64-byte append-only records instead of 1-byte `1 -> 0` bit burns?**
+- **Why 128-byte append-only records instead of 1-byte `1 -> 0` bit burns?**
   Standard SPI NOR (Winbond/Macronix/GigaDevice) allows re-programming
   individual bytes in a page, but ECC-protected NOR flashes (e.g. Infineon
   Semper with 16-byte ECC lines) forbid programming the same line twice.
-  Appending a fresh 64-byte record into an erased slot works on every NOR part
-  and keeps 100% of every record under CRC32.
-- **Why RO pre-RAM stays tiny (no erase code in RO):**
+  Appending a fresh 128-byte record whose body + CRC32C occupy `0x00..0x70`
+  and whose commit byte (`0x5A`) lives on its own dedicated 16-byte trailing
+  commit line (`0x70..0x80`) works on every NOR part and keeps every metadata
+  byte under CRC32C.
+- **Why RO pre-RAM stays tiny (no erase code in RO, 128-byte stack):**
   When CrabEFI writes a `Trial(N)` record during capsule install, CrabEFI
   (running in full DRAM with the full SPI driver) checks whether the active
-  sector has at least `N + 2` free 64-byte records remaining. If not,
-  **CrabEFI** erases the inactive sector and writes the `Trial(N)` record
-  there. RO pre-RAM is therefore guaranteed to have erased slots waiting and
-  only ever needs `spi_program(next_64b_offset, &record)` to debit tries—never
-  sector erase.
+  sector has at least `N + 2 + 2` free 128-byte records remaining (the
+  `Trial` record, `N` debits, the exhaustion record, and two cells of
+  headroom, `TORN_CELL_HEADROOM`, because a torn append leaves a cell that is
+  never reused). If not, **CrabEFI** erases the inactive sector and writes
+  there. `Syncing`, `FloorPending` and repaired records likewise keep room
+  for RO's finalizing `Stable` plus the headroom. RO pre-RAM stream-scans one
+  128-byte record at a time (128 bytes of stack) and only ever programs the
+  next erased slot—never erasing.
 
-### Record Layout (64 Bytes, Little-Endian)
+### Record Layout (128 Bytes, Little-Endian, Format Version 2)
 
 | Offset | Size | Field | Description |
 |---:|---:|---|---|
 | `0x00` | 4 | `magic` | `b"FSSL"` |
-| `0x04` | 1 | `version` | Format version (`1`) |
-| `0x05` | 1 | `phase` | `Stable = 1`, `Installing = 2`, `Trial = 3`, `FloorPending = 4`, `Recovery = 5` |
+| `0x04` | 1 | `version` | Format version (`2`) |
+| `0x05` | 1 | `phase` | `Stable = 1`, `Installing = 2`, `Trial = 3`, `FloorPending = 4`, `Recovery = 5`, `Syncing = 6` |
 | `0x06` | 1 | `active_slot` | `SlotA = 0`, `SlotB = 1`, `Recovery = 0xff` |
 | `0x07` | 1 | `fallback_slot` | `SlotA = 0`, `SlotB = 1`, `Recovery = 0xff` |
 | `0x08` | 1 | `tries_left` | Remaining trial attempts (e.g. starts at `3`) |
-| `0x09` | 1 | `flags` | Bit 0: `confirmed`, Bit 1: `sync_done` |
+| `0x09` | 1 | `flags` | Bit 0: `confirmed`, Bit 1: `sync_done`, Bit 2: `tpm_enrolled` (sticky: every transition carries it) |
 | `0x0a` | 2 | `reserved` | Zero |
 | `0x0c` | 4 | `fw_version` | Active/candidate ESRT `u32` release version |
 | `0x10` | 8 | `seq` | Strictly monotonic sequence number |
 | `0x18` | 8 | `sec_version` | Active/candidate `security_version` |
 | `0x20` | 4 | `last_attempt_ver` | ESRT `LastAttemptVersion` |
 | `0x24` | 4 | `last_attempt_status` | ESRT `LastAttemptStatus` (standard UEFI values) |
-| `0x28` | 16 | `root_digest_prefix` | First 16 bytes of active/candidate `Root` SHA-256 (binds record to image) |
-| `0x38` | 4 | `crc32c` | CRC32C over bytes `0x00..0x38` |
-| `0x3c` | 3 | `reserved_tail` | `0xff` |
-| `0x3f` | 1 | `commit` | Programmed last (`0x5a`) after bytes `0x00..0x3f` are written and verified |
+| `0x28` | 32 | `root_digest` | Full SHA-256 of active/candidate `Root` (binds active slot to image; fallback admission is signature + floor checked) |
+| `0x48` | 36 | `reserved_body` | Zero |
+| `0x6c` | 4 | `crc32c` | CRC32C over bytes `0x00..0x6c` |
+| `0x70` | 15 | `commit_pad` | `0xff` (dedicated 16-byte commit line) |
+| `0x7f` | 1 | `commit` | Programmed last (`0x5a`) after bytes `0x00..0x70` are written and verified |
 
 ### Read, Write, and Power-Loss Rules
 
-- **Read (in RO):** scan all 64 slots of **both** sectors (never stop at the
+- **Read (in RO):** scan all 32 slots of **both** sectors (never stop at the
   first hole). Accept records with valid `magic`, `version`, `commit == 0x5a`,
-  and `crc32c`. Select the record with the highest `seq`. If neither sector has
-  a valid record (blank/corrupted flash), fall back to trying `RW_A` -> `RW_B`
-  -> RO recovery (or recovery directly on provisioned production boards).
-- **Append:** program bytes `0x00..0x3f` into the next fully erased (`0xff`)
-  64-byte slot, read back, then program `commit = 0x5a` and verify. A power cut
+  and `crc32c`. Select the record with the highest `seq`. RO scans once per
+  boot: the TPM policy, floor finalization and slot selection all decide on
+  that one view, which RO's own appends update in memory.
+- **No usable journal:** a blank journal on an unprovisioned board is factory
+  bring-up: boot `RW_A`, else `RW_B`. A blank journal on a provisioned board,
+  a corrupt one, or two conflicting records boot only when the choice is
+  unambiguous, and the handoff then asks RW to rebuild the journal
+  (`journal_rebuild`): both slots verify with the same `Root` (the peer
+  becomes the fallback), or exactly one slot verifies (no RW fallback). When
+  two *different* images verify RO halts: one of them may be a trial
+  candidate that already failed, or an image the journal had retired, and
+  without the journal RO cannot tell which one was confirmed.
+- **Append:** program bytes `0x00..0x70` into the next fully erased (`0xff`)
+  128-byte slot, read back, then program the dedicated commit line (`0x70..0x80`,
+  with `commit = 0x5a` at `0x7f`) and verify. A power cut
   at any point leaves an invalid record that is ignored on reboot, preserving
   `seq - 1`.
 - **Sector rollover (CrabEFI only):** never erase the sector containing the
@@ -156,7 +172,18 @@ Reserve **two 4 KiB erase-aligned NOR flash sectors** (`SLOT_STATE_0` and
   `seq + 1` with `commit = 0x5a` there, and verify. Only after the new sector
   holds a valid `seq + 1` may the old sector be reclaimed on a future rollover.
 - **Wear:** normal stable boots write **zero bytes**. Writes occur only on
-  capsule install, trial debit, confirmation, and fallback.
+  capsule install, trial debit, confirmation, fallback, the one-time TPM
+  enrollment record, and repairs.
+- **Repairs (RW):** at the health point (and before an install) RW repairs a
+  record RO can no longer move forward, after establishing from RO's
+  authenticated handoff that the repair is what RO would have written: a
+  `Trial` whose budget is spent (`tries_left == 0`, or no erased cell left
+  for another debit) while RO booted its authenticated fallback becomes the
+  exhaustion record (`Stable` on the fallback, attempt `UNSUCCESSFUL`); a
+  `FloorPending` for the running slot becomes `Stable` once the TPM floor RO
+  read is at or above the pending version. Repairs may roll the journal over;
+  they never touch the TPM floor and never make an exhausted candidate active
+  again. A live trial is left alone and installs stay refused until it ends.
 
 ## Boot Flow
 
@@ -165,18 +192,36 @@ Reserve **two 4 KiB erase-aligned NOR flash sectors** (`SLOT_STATE_0` and
 1. Hardware RO write-protect is already in effect; RO locks any software RO
    protection registers early.
 2. Read the latest valid record from `SLOT_STATE_{0,1}`.
-3. If TPM rollback protection is enabled:
-   - Read the platform NV rollback index.
+3. If TPM rollback protection is enabled (`TpmFloorPolicy::Optional` or `Required`):
+   - Read the platform NV rollback index (default `0x0146_5301`, `"FS"` + `01`
+     in the TCG platform-defined range, avoiding `0x0140_0001` which collides
+     with legacy Intel TXT PO LCP and cloud vTPM platform indices).
+   - If the index is undefined and the board permits provisioning on an
+     un-enrolled journal (`!flags.tpm_enrolled`, not in
+     `FloorPending`/`Syncing`/`Recovery`), define and initialize it to the
+     minimum `security_version` across all authenticated bootable slots
+     (clamped `>= trust.minimum_security_version`) so late TPM enrollment never
+     orphans a valid fallback slot.
    - If the journal is in `FloorPending`, re-authenticate the confirmed slot's
      `Root` (and in A/B, confirm both slots meet the new floor), advance the
      TPM NV index to `confirmed.sec_version`, read back, and append `Stable`.
+   - Record the enrollment in the journal once (`flags.tpm_enrolled`).
    - Issue `TPM2_NV_WriteLock` (reset-scoped) and verify lock succeeded before
-     running any RW code. If TPM is required by policy and missing/unreadable,
-     boot RO recovery rather than treating the floor as 0.
+     running any RW code.
+   - Without a TPM, RO halts (instead of treating the floor as the RO
+     minimum) when the board requires one, when the journal has a floor
+     advance pending (`FloorPending`, `Syncing`), or when the journal records
+     an enrolled TPM. The journal is not authenticated, so this guards
+     against a TPM that stops answering (a fault), not against a physical
+     attacker who can rewrite `SLOT_STATE`.
 4. Compute `effective_floor = max(trust.minimum_security_version, tpm_nv_floor)`.
 5. Select slot:
-   - **`Stable` / `FloorPending`**: verify `active_slot`. If verification fails,
-     fall back to `fallback_slot`, then RO recovery.
+   - **`Stable`**: verify `active_slot`. If verification fails, fall back to
+     `fallback_slot`, then RO recovery.
+   - **`FloorPending`**: verify `active_slot`. If it fails (its `Root`, or its
+     stage at load), boot `fallback_slot` only if it holds the same image (the
+     sync left it so) and record `Syncing` from it, so the floor advance stays
+     pending and RW copies the healthy slot over the broken one.
    - **`Trial`**:
      - If `tries_left > 0`: **append `tries_left - 1` to `SLOT_STATE` before
        jumping to RW** (if the debit write fails, do not jump). Arm platform
@@ -230,19 +275,25 @@ rather than reimplementing FMP/FAT parsing:
      the boot ESP for `\EFI\UpdateCapsule\`.
    - **Dual verification (kept for compatibility with stock CrabEFI):**
      1. CrabEFI validates the FMP header + **PKCS#7 signature** against the
-        trusted update certificate (rejecting embedded drivers).
+        trusted update certificate embedded in the RO-authenticated RW image
+        (rejecting embedded drivers). Keeping the capsule trust certificate in
+        RW rather than RO allows rotating the capsule-signing CA by shipping an
+        RW update with a higher `security_version`.
      2. fstart's `CapsuleBackend` validates the inner RW FFS **`Root` (Ed25519)**
         against RO's `TrustBlock`, `image_family`, `effective_floor`, and slot
-        size *before* erasing anything.
-   - **Install target:** `CapsuleBackend` exposes one logical inactive-slot
-     target resolved from RO's handoff (never a capsule-chosen flash address).
+        size *before* erasing anything; RO's `TrustBlock` remains the execution
+        root of trust.
+   - **Install target:** `CapsuleBackend` exposes one logical `"RW_SLOT"`
+     target resolved from RO's handoff (never a capsule-chosen flash address)
+     and returns `platform_owns_trial() == true` so CrabEFI skips its own
+     EFI-variable trial state machine in favor of RO's journal.
      - *RO/A/B*: append `Installing` to `SLOT_STATE` (rolling over sector if
-       fewer than `tries + 2` slots remain), erase & program the inactive slot,
-       read back and verify SHA-256, append `Trial(tries = 3)`, clear
-       `OsIndications` / remove capsule file, and cold-reset.
-     - *RO/A*: do not erase `RW_A` while running from `RW_A`; set a pending
-       recovery/install state and reboot into RO recovery to flash `RW_A`
-       safely.
+       fewer than `tries + 5` cells remain: the `Installing` record plus the trial reservation), erase & program the inactive slot,
+       read back and verify, append `Trial(tries = 3)`, clear `OsIndications`,
+       and cold-reset.
+     - *RO/A*: do not erase `RW_A` while running from `RW_A`; updates apply
+       only from RO recovery (`running_slot == Recovery`), which verifies full
+       readback and appends `Trial` directly.
 3. **Hardware SPI lockdown (normal boots and post-failure):**
    - Before CrabEFI dispatches **any** third-party EFI image, option ROM, or
      boot manager (not at `ExitBootServices`), fstart locks SPI flash in
@@ -310,7 +361,7 @@ change:
      `crates/stage/src/root.rs` and carry active slot + `Root` digest in
      handoff.
 2. **Slot-state journal (new `crates/slot-state` or module in `crates/ffs`):**
-   - Implement the 64-byte record format, two-sector scanner, pre-RAM
+   - Implement the 128-byte record format, two-sector scanner, pre-RAM
      append-only writer (no erase), and CrabEFI rollover helper with unit tests
      covering torn writes, wraparound, and power-cut recovery.
 3. **Host image assembly (`crates/image-build`):**
