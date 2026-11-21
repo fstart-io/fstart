@@ -271,6 +271,38 @@ impl SlotLayout {
     }
 }
 
+/// Vendor `WIN_CERTIFICATE_UEFI_GUID.CertType` GUID (on-wire little-endian
+/// `EFI_GUID` layout) for fstart Ed25519 FMP capsule authentication.
+///
+/// The `CertData` field holds a raw 64-byte Ed25519 signature over
+/// [`capsule_auth_digest`], verified against the RO `FSTART_TRUST` Ed25519 keys.
+///
+/// UUID: `f57a0001-4653-4341-9053-454432353531`
+pub const FSTART_ED25519_CAPSULE_CERT_TYPE_GUID: [u8; 16] = [
+    0x01, 0x00, 0x7a, 0xf5, 0x53, 0x46, 0x41, 0x43, 0x90, 0x53, 0x45, 0x44, 0x32, 0x35, 0x35, 0x31,
+];
+
+/// Domain-separation prefix for Ed25519 FMP capsule signatures so a signature
+/// created for an FFS `Root` can never be replayed as a capsule signature.
+pub const FSTART_CAPSULE_SIG_DOMAIN: &[u8] = b"fstart-fmp-capsule-ed25519-v1\0";
+
+/// Compute the 32-byte domain-separated SHA-256 digest signed by Ed25519 for
+/// a UEFI 2.10 FMP capsule (`WIN_CERTIFICATE_UEFI_GUID` with
+/// [`FSTART_ED25519_CAPSULE_CERT_TYPE_GUID`]).
+///
+/// Covers `FSTART_CAPSULE_SIG_DOMAIN || (signed_image.len() as u64).to_le_bytes()
+/// || signed_image || monotonic_count.to_le_bytes()` in constant memory.
+#[cfg(any(feature = "sha2-digest", feature = "std"))]
+#[must_use]
+pub fn capsule_auth_digest(signed_image: &[u8], monotonic_count: u64) -> [u8; 32] {
+    let mut hasher = fstart_crypto::digest::Sha256Hasher::new();
+    hasher.update(FSTART_CAPSULE_SIG_DOMAIN);
+    hasher.update(&(signed_image.len() as u64).to_le_bytes());
+    hasher.update(signed_image);
+    hasher.update(&monotonic_count.to_le_bytes());
+    hasher.finalize()
+}
+
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
 #[repr(C)]
 struct RecordWire {

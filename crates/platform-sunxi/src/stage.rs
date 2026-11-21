@@ -514,6 +514,7 @@ impl<M: BlockDevice, S: BlockDevice> fstart_payload::MainstagePayload<DramStage<
                 runtime_reset: handoff.runtime_reset,
                 settings: handoff.settings,
                 boot_policy: handoff.boot_policy,
+                capsule_backend: handoff.capsule_backend,
             },
             static_entries,
             stage.dram.base,

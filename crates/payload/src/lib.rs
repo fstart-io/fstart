@@ -76,6 +76,9 @@ pub struct Handoff<'a> {
     /// USB initialization and external-media boot policy for CrabEFI.
     #[cfg(feature = "crabefi-basic")]
     pub boot_policy: crate::crabefi::BootPolicy,
+    /// Optional Capsule-on-Disk backend for RO/A/B or RO/A firmware updates.
+    #[cfg(feature = "crabefi-basic")]
+    pub capsule_backend: Option<&'a mut dyn crate::crabefi::CapsuleBackend>,
 }
 
 impl<'a> Handoff<'a> {
@@ -96,6 +99,8 @@ impl<'a> Handoff<'a> {
             settings: None,
             #[cfg(feature = "crabefi-basic")]
             boot_policy: crate::crabefi::BootPolicy::default(),
+            #[cfg(feature = "crabefi-basic")]
+            capsule_backend: None,
         }
     }
 }
@@ -248,6 +253,9 @@ impl<D> MainstagePayload<D> for Aarch64UefiPayload {
                 runtime_reset: handoff.runtime_reset,
                 settings: handoff.settings,
                 boot_policy: handoff.boot_policy,
+                capsule_backend: handoff
+                    .capsule_backend
+                    .map(|b| &mut *b as &mut dyn crate::crabefi::CapsuleBackend),
             },
             &static_entries,
             ram.base,
@@ -390,6 +398,9 @@ impl Riscv64UefiPayload {
                 runtime_reset: handoff.runtime_reset,
                 settings: handoff.settings,
                 boot_policy: handoff.boot_policy,
+                capsule_backend: handoff
+                    .capsule_backend
+                    .map(|b| &mut *b as &mut dyn crate::crabefi::CapsuleBackend),
             },
             &static_entries,
             ram.base,
@@ -665,6 +676,9 @@ impl<D> MainstagePayload<D> for X86UefiPayload {
                 runtime_reset: handoff.runtime_reset,
                 settings: handoff.settings,
                 boot_policy: handoff.boot_policy,
+                capsule_backend: handoff
+                    .capsule_backend
+                    .map(|b| &mut *b as &mut dyn crate::crabefi::CapsuleBackend),
             },
             description.memory,
             &platform_entries,
