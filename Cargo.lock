@@ -1368,15 +1368,18 @@ version = "0.1.0"
 dependencies = [
  "crabefi-core",
  "dtoolkit",
+ "ed25519-dalek",
  "fstart-acpi",
  "fstart-arch",
  "fstart-core",
  "fstart-crypto",
  "fstart-driver-tpm",
+ "fstart-ffs",
  "fstart-log",
  "fstart-options",
  "fstart-tcg",
  "heapless",
+ "ufmt",
 ]
 
 [[package]]
