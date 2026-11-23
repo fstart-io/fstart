@@ -525,6 +525,8 @@ fn resolve_virt(machine: VirtMachine, selection: BuildSelection) -> Result<Build
     .collect::<Vec<_>>();
     let plan = BuildPlan {
         options: Default::default(),
+        update: None,
+        ab_supported: false,
         payload: payload.clone(),
         units: vec![CompilationUnit {
             name: "stage".into(),
@@ -1243,6 +1245,8 @@ fn resolve_qemu(machine: VirtMachine, selection: BuildSelection) -> Result<Build
     });
     let plan = BuildPlan {
         options: Default::default(),
+        update: None,
+        ab_supported: false,
         payload: payload.clone(),
         units,
         stages: vec!["stage".into()],
@@ -1544,6 +1548,7 @@ fn resolve_q35_ab(selection: BuildSelection, options: QemuOptions) -> Result<Bui
         ramstage_board_features.push("fail-trial".into());
     }
 
+    let has_capsule_cert = capsule_cert.is_some();
     let units = vec![
         SmmUnit {
             name: "smm".into(),
@@ -1721,6 +1726,15 @@ fn resolve_q35_ab(selection: BuildSelection, options: QemuOptions) -> Result<Bui
 
     let plan = BuildPlan {
         options: Default::default(),
+        ab_supported: false,
+        update: Some(fstart_image_build::build_plan::FirmwareUpdateContract {
+            firmware_guid: Q35_AB_FIRMWARE_GUID,
+            slot_size: Q35_AB_RW_A_SIZE,
+            ab: true,
+            lowest_supported_version: 1,
+            rmap_region: "RW_SLOT".into(),
+            capsule_trust_provisioned: options.dev_keys || has_capsule_cert,
+        }),
         payload,
         units,
         stages: vec!["ro".into(), "ramstage".into()],
@@ -2105,6 +2119,7 @@ mod tests {
         assert_eq!(ram_c.file_bindings.len(), 1);
         assert_eq!(ram_c.file_bindings[0].environment, CAPSULE_TRUST_CERT_ENV);
         assert_eq!(ram_c.file_bindings[0].path, "custom-capsule.der");
+        assert!(with_cert.update.as_ref().unwrap().capsule_trust_provisioned);
 
         let ffs = plan.ffs_assembly().unwrap();
         assert!(ffs.rw_slot);

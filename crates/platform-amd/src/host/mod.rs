@@ -441,6 +441,8 @@ fn resolve_with_apcb(
         images,
         run: None,
         options: Default::default(),
+        update: None,
+        ab_supported: false,
         units: vec![smm_unit(host.max_cpus), stage_unit(host, payload)?],
     };
     plan.order()?;

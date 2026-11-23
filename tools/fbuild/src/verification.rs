@@ -111,6 +111,23 @@ fn build_one_board(
             Err(e) => host = format!("Fail: {e}"),
         }
         let build = build_result.inspect_err(|e| link = format!("Fail: {e}"))?;
+        if resolved.plan.ab_supported && resolved.plan.update.is_none() {
+            let mut ab_selection = fbuild::payload::PlanArgs::default().selection(None);
+            ab_selection.options.insert("ab".into(), "true".into());
+            let ab_resolved = Resolved::load(&root, &manifest, ab_selection)
+                .inspect_err(|e| link = format!("Fail: resolve A/B plan: {e}"))?;
+            ab_resolved
+                .build_with_units(&root, &manifest, true, |unit, artifacts| {
+                    let kinds = artifacts.keys().map(String::as_str).collect::<Vec<_>>();
+                    units.push(format!(
+                        "ab:{} ({}; {})",
+                        unit.name,
+                        unit.target,
+                        kinds.join(", ")
+                    ));
+                })
+                .inspect_err(|e| link = format!("Fail (A/B): {e}"))?;
+        }
         link = "Pass".into();
         if let Some(dir) = size_dir {
             let filename = format!("stage-sizes-{board}.jsonl");

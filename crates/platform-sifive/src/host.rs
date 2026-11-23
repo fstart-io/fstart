@@ -275,6 +275,8 @@ pub fn resolve(
     };
     let plan = BuildPlan {
         options: Default::default(),
+        update: None,
+        ab_supported: false,
         payload,
         units: vec![unit],
         stages: vec!["stage".into()],
