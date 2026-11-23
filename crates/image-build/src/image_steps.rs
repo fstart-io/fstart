@@ -188,7 +188,6 @@ fn run_ffs_step(
         &root_opts,
     )
 }
-
 /// Run every image step of `plan` in order. A plan with no steps has no
 /// image contract and is an error here, not an empty success.
 pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs, String> {
