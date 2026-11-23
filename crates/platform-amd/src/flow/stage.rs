@@ -69,7 +69,9 @@ pub struct Early<S: Soc> {
 
 impl<S: Soc> Early<S> {
     fn enter(board: crate::board::Facts, config: S::Config) -> Self {
-        fstart_stage::anchor::initial_stage();
+        if !crate::ab::is_ab_boot() {
+            fstart_stage::anchor::initial_stage();
+        }
         // SAFETY: BSP only, single-threaded cold boot.
         let msr = unsafe { NativeMsr::new() };
         // A failure is reported once there is a console.
@@ -126,7 +128,12 @@ impl<S: Soc> Early<S> {
             fail::<S>(what);
         }
 
-        let bist = fstart_arch::x86::psp_reset::bsp_bist();
+        #[cfg(feature = "bundle")]
+        let bist = if crate::ab::is_ab_boot() {
+            crate::ab::handoff().bsp_bist.get()
+        } else {
+            fstart_arch::x86::psp_reset::bsp_bist()
+        };
         if bist != 0 {
             fstart_log::error!("{}: BSP BIST {}", S::NAME, Hex(bist.into()));
             fail::<S>("BIST");

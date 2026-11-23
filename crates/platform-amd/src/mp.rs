@@ -12,14 +12,22 @@ use fstart_arch::x86::{
 /// releases the APs into.
 fn route_aps(route: ApRoute) {
     #[cfg(all(feature = "bundle", target_os = "none"))]
-    fstart_arch::x86::psp_reset::set_ap_route(route);
+    if crate::ab::is_ab_boot() {
+        let addr = crate::ab::handoff().ap_route_addr.get();
+        // SAFETY: RO placed its `_sp3_ap_route` DRAM address in `AmdAbHandoff`
+        // inside the reserved early region; only the BSP writes it while APs
+        // are parked or before SMU release.
+        unsafe { fstart_arch::x86::psp_reset::set_ap_route_at(addr, route) };
+    } else {
+        fstart_arch::x86::psp_reset::set_ap_route(route);
+    }
     #[cfg(not(all(feature = "bundle", target_os = "none")))]
     let _ = route;
 }
 
 /// Release one AP per check-in. Shared by SoCs with a serialized PSP
 /// reset path. A failed SMN write or missing AP is fatal, never retried.
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub(crate) fn release_serial<Slot: Copy>(
     slots: &[Slot],
     expected: u16,

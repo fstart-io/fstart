@@ -355,10 +355,18 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     if board.discrete_tpm {
         step(0x16, "TPM");
         crate::tpm::start(parts::reset_image(flash, generation), true)?;
+        if crate::ab::is_ab_boot() {
+            crate::ab::rw::measure_ab_tpm();
+        }
     }
 
     step(0x48, "boot media");
-    crate::media::mount(e820.entries(), &layout::LAYOUT, ffs).map_err(|error| error.step())?;
+    if crate::ab::is_ab_boot() {
+        crate::ab::rw::mount_ab_ffs(e820.entries(), &layout::LAYOUT, ffs)
+            .map_err(|error| error.step())?;
+    } else {
+        crate::media::mount(e820.entries(), &layout::LAYOUT, ffs).map_err(|error| error.step())?;
+    }
 
     Ok(Mapped {
         top_mem: tops.tom,
@@ -518,26 +526,17 @@ pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
 #[cfg_attr(not(feature = "payload-uefi"), allow(unused_mut, unused_variables))]
 pub(crate) fn launch<F>(
     mut handoff: fstart_payload::Handoff<'_>,
+    _board: &crate::board::Facts,
     state: &State<F>,
     flow: &Flow,
     options: &fstart_options::Report,
 ) -> ! {
     step(0x90, "payload");
     fstart_log::flush();
-    #[cfg(feature = "payload-uefi")]
-    let view = state.view(flow);
-    #[cfg(feature = "payload-uefi")]
-    {
-        static mut STORAGE: Option<crate::options::FlashStorage> = None;
-        // SAFETY: firmware BSS, written once here on the BSP; the
-        // payload keeps the store for as long as it runs.
-        let storage = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) };
-        *storage = parts::options::storage(&view);
-        handoff.settings = Some(crate::options::settings(options));
-        handoff.variable_storage = storage
-            .as_mut()
-            .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-        if handoff.variable_storage.is_some() {
+    if crate::ab::is_ab_boot() {
+        let _ = flow;
+        #[cfg(feature = "payload-uefi")]
+        {
             handoff.deferred_buffer = Some(fstart_payload::Range::new(
                 layout::DEFERRED_BUFFER.base,
                 layout::DEFERRED_BUFFER.size,
@@ -551,6 +550,42 @@ pub(crate) fn launch<F>(
                 });
             }
         }
+        crate::ab::rw::prepare_and_launch_ab(
+            handoff,
+            &state.soc.fch,
+            state.soc.timer,
+            _board,
+            options,
+        )
+    } else {
+        #[cfg(feature = "payload-uefi")]
+        let view = state.view(flow);
+        #[cfg(feature = "payload-uefi")]
+        {
+            static mut STORAGE: Option<crate::options::FlashStorage> = None;
+            // SAFETY: firmware BSS, written once here on the BSP; the
+            // payload keeps the store for as long as it runs.
+            let storage = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) };
+            *storage = parts::options::storage(&view);
+            handoff.settings = Some(crate::options::settings(options));
+            handoff.variable_storage = storage
+                .as_mut()
+                .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
+            if handoff.variable_storage.is_some() {
+                handoff.deferred_buffer = Some(fstart_payload::Range::new(
+                    layout::DEFERRED_BUFFER.base,
+                    layout::DEFERRED_BUFFER.size,
+                ));
+                if Generation::of(state.soc.generation) == Generation::Rome {
+                    use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
+                    handoff.runtime_reset = Some(RuntimeResetConfig {
+                        mechanism: reset_mechanism::X86_CF9_INIT,
+                        reserved: 0,
+                        io_or_mmio_base: 0xcf9,
+                    });
+                }
+            }
+        }
+        fstart_payload::boot(handoff, ())
     }
-    fstart_payload::boot(handoff, ())
 }

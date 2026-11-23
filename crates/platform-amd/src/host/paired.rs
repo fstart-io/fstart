@@ -118,6 +118,7 @@ pub(super) fn resolve<B: Board>(
                 apob_destination: half.apob.base,
                 shared_memory: None,
                 psp: Default::default(),
+                ab: None,
             });
         }
     }
