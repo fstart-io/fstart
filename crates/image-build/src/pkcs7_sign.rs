@@ -608,6 +608,7 @@ mod tests {
                 }
             }
         }
+        assert!(!fixtures.is_empty());
         for fixture in fixtures {
             if std::env::var_os("UPDATE_DEV_CERT").is_some() {
                 std::fs::write(&fixture, &cert_der).unwrap();
