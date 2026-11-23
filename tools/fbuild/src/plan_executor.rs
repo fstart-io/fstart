@@ -167,6 +167,16 @@ impl Resolved {
     ) -> Result<Selection, String> {
         let mut environment = unit.environment_values.clone();
         let files = crate::compiler_inputs::collect(root, &unit.file_bindings)?;
+        for file in &files {
+            if file.environment == "FSTART_CAPSULE_TRUST_CERT" {
+                let allow_dev_cert = unit.board_features.iter().any(|f| f == "dev-keys");
+                fstart_image_build::pkcs7_sign::validate_capsule_trust_cert_der(
+                    file.data(),
+                    allow_dev_cert,
+                )
+                .map_err(|e| format!("FSTART_CAPSULE_TRUST_CERT: {e}"))?;
+            }
+        }
         let mut hash = Sha256::new();
         for file in &files {
             file.hash(&mut hash)?;
@@ -478,6 +488,8 @@ impl Resolved {
                 payload_files: request.payload_files,
                 signing_key: request.signing_key,
                 settings: request.settings,
+                fw_version: None,
+                security_version: None,
             },
         )?;
         for note in &outputs.notes {

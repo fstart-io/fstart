@@ -16,12 +16,21 @@ fstart-core = { workspace = true, features = ["host"] }
 fstart-options = { workspace = true, features = ["alloc", "varstore"] }
 crabefi-efi-types = { workspace = true }
 crabefi-pkcs7 = { workspace = true }
-pem-rfc7468 = { version = "0.7", features = ["alloc"] }
+pem-rfc7468 = { version = "1.0", features = ["alloc"] }
 fstart-amdfw-format = { workspace = true, features = ["serde"] }
 fstart-coreboot = { workspace = true }
 fstart-ffs = { workspace = true, features = ["std"] }
 fstart-boot = { workspace = true, features = ["std"] }
 fstart-crypto = { workspace = true, features = ["all"] }
+# Capsule PKCS#7 signing (pkcs7_sign): constant-time RSA (rsa 0.10 / crypto-bigint),
+# X.509 and CMS DER encoding. Avoids cms/builder so no legacy rsa 0.9 / num-bigint-dig
+# or symmetric cipher crates enter the dependency graph.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+cms = { version = "0.3.0-rc.2", default-features = false }
+x509-cert = { version = "0.3", default-features = false, features = ["builder", "hazmat"] }
+der = { version = "0.8", features = ["alloc"] }
+const-oid = { version = "0.10", features = ["db"] }
+sha2_pkcs7 = { package = "sha2", version = "0.11", default-features = false, features = ["oid"] }
 ed25519-dalek = { workspace = true, features = ["std", "rand_core", "pkcs8", "pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 
