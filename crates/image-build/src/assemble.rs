@@ -1680,6 +1680,19 @@ where
         .collect())
 }
 
+/// Parse an Ed25519 PKCS#8 private key from PEM or DER bytes.
+pub(crate) fn parse_ed25519_signing_key(bytes: &[u8]) -> Result<ed25519_dalek::SigningKey, String> {
+    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
+
+    match core::str::from_utf8(bytes) {
+        Ok(pem) if pem.trim_start().starts_with("-----BEGIN") => {
+            SigningKey::from_pkcs8_pem(pem).map_err(|e| e.to_string())
+        }
+        _ => SigningKey::from_pkcs8_der(bytes).map_err(|e| e.to_string()),
+    }
+}
+
 /// The signing key for this image: the Ed25519 PKCS#8 key at `path` (PEM or
 /// DER, e.g. from `openssl genpkey -algorithm ed25519`), or with no path a
 /// fresh in-memory key that is never written anywhere. There are no default
@@ -1690,7 +1703,6 @@ fn load_signing_key(
     config: &BoardConfig,
 ) -> Result<(ed25519_dalek::SigningKey, VerificationKey), String> {
     use ed25519_dalek::SigningKey;
-    use ed25519_dalek::pkcs8::DecodePrivateKey;
 
     if config.security.signing_algorithm != fstart_core::SignatureAlgorithm::Ed25519 {
         return Err(format!(
@@ -1703,13 +1715,7 @@ fn load_signing_key(
             let bytes = files
                 .read(Path::new(path))
                 .map_err(|e| format!("signing key {}: {e}", path.display()))?;
-            match core::str::from_utf8(&bytes) {
-                Ok(pem) if pem.trim_start().starts_with("-----BEGIN") => {
-                    SigningKey::from_pkcs8_pem(pem).map_err(|e| e.to_string())
-                }
-                _ => SigningKey::from_pkcs8_der(&bytes).map_err(|e| e.to_string()),
-            }
-            .map_err(|e| {
+            parse_ed25519_signing_key(&bytes).map_err(|e| {
                 format!(
                     "signing key {}: not an Ed25519 PKCS#8 private key ({e}); \
                      create one with `openssl genpkey -algorithm ed25519 -out key.pem`",

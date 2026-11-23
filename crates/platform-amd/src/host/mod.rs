@@ -630,6 +630,8 @@ fn resolve_inner(
         images,
         run: None,
         options: Default::default(),
+        update: None,
+        ab_supported: false,
         units: vec![smm_unit(host.max_cpus), stage_unit(host, payload)?],
     };
     plan.order()?;
@@ -728,6 +730,14 @@ fn resolve_ab(
         images,
         run: None,
         options: Default::default(),
+        update: Some(fstart_image_build::build_plan::FirmwareUpdateContract {
+            firmware_guid: ab_cfg.firmware_guid,
+            slot_size,
+            ab: true,
+            lowest_supported_version: ab_cfg.lowest_supported_version,
+            rmap_region: "RW_SLOT".into(),
+        }),
+        ab_supported: true,
         units: vec![
             smm_unit(host.max_cpus),
             ro_unit(host, &ro_layout)?,
