@@ -164,6 +164,8 @@ pub(super) fn resolve<B: Board>(
         inputs,
         run: None,
         options: Default::default(),
+        update: None,
+        ab_supported: false,
         units,
     };
     plan.validate_compiler_selections(selection)?;
