@@ -419,7 +419,9 @@ fn audit_ro_ramcode(
     #[cfg(not(target_arch = "wasm32"))]
     {
         use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
-        let flash_end = flash_base + flash_size;
+        let flash_end = flash_base
+            .checked_add(flash_size)
+            .ok_or("RO flash range overflow")?;
         let bitness = if file.is_64() { 64 } else { 32 };
         let mut decoder = Decoder::with_ip(bitness, data, vma, DecoderOptions::NONE);
         while decoder.can_decode() {

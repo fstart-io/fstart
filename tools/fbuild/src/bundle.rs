@@ -11,8 +11,8 @@ use crate::{
 use fstart_image_build::{
     build_plan::{BuildPlan, ImageOperation, InputFile},
     bundle::{
-        BLOBS_DIR, Bundle, BundledPayload, Manifest, PackedDonor, Supplied, VERSION, WORKSPACE,
-        sha256,
+        AssemblyMode, BLOBS_DIR, Bundle, BundledPayload, CapsuleOptions, Manifest, PackedDonor,
+        Supplied, VERSION, WORKSPACE, sha256,
     },
     files::{Files, MemoryFiles, normalize},
     plan::PlanError,
@@ -60,6 +60,12 @@ pub struct Build {
     /// The build can seed its settings store (`--setting`): its options
     /// are in the bundle's plan.
     pub settings: bool,
+    /// The build declares a firmware update contract (RO/A or RO/A/B).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update: bool,
+    /// True when the firmware update contract uses two RW slots (RO/A/B).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_ab: bool,
     pub binaries: Vec<String>,
 }
 
@@ -456,6 +462,8 @@ fn export_one(
             plan.options.store,
             Some(fstart_image_build::options::OptionStore::Varstore { .. })
         ),
+        update: plan.update.is_some(),
+        update_ab: plan.update.as_ref().is_some_and(|u| u.ab),
         binaries,
     })
 }
@@ -475,7 +483,7 @@ fn include_inputs(
     let workspace = Path::new(WORKSPACE);
     let mut inputs = plan.inputs.clone();
     // From the user's donor, at assembly.
-    let donated = |path: &str| Path::new(path).starts_with(BLOBS_DIR);
+    let donated = fstart_image_build::bundle::is_donated_blob;
     for step in &plan.images {
         let ImageOperation::Ffs(assembly) = &step.operation else {
             continue;
@@ -554,29 +562,50 @@ fn include_inputs(
     Ok(inputs)
 }
 
+/// Options for [`compose`] (`fbuild compose-bundle`).
+pub struct ComposeOptions<'a> {
+    pub bundle: &'a Path,
+    pub out: &'a Path,
+    pub donor: Option<&'a Path>,
+    pub intel_flash: Option<&'a Path>,
+    pub inputs: &'a [String],
+    pub key: Option<&'a Path>,
+    pub settings: &'a fstart_image_build::options::Settings,
+    pub update_only: bool,
+    pub fw_version: Option<u32>,
+    pub security_version: Option<u64>,
+    pub capsule: bool,
+    pub monotonic_count: Option<u64>,
+    pub lowest_supported_version: Option<u32>,
+}
+
 /// Compiler-free native counterpart of the browser assembler.
-pub fn compose(
-    bundle: &Path,
-    out: &Path,
-    donor: Option<&Path>,
-    intel_flash: Option<&Path>,
-    inputs: &[String],
-    key: Option<&Path>,
-    settings: &fstart_image_build::options::Settings,
-) -> Result<(), String> {
+pub fn compose(opts: ComposeOptions<'_>) -> Result<(), String> {
     let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
-    let bundle = Bundle::decode(&read(bundle)?)?;
-    let donor = donor.map(crate::blobs::read_donor).transpose()?;
-    let intel_flash = intel_flash.map(crate::blobs::read_donor).transpose()?;
-    let key = key.map(read).transpose()?;
+    let bundle = Bundle::decode(&read(opts.bundle)?)?;
+    let donor = opts.donor.map(crate::blobs::read_donor).transpose()?;
+    let intel_flash = opts.intel_flash.map(crate::blobs::read_donor).transpose()?;
+    let key = opts.key.map(read).transpose()?;
+    let capsule = opts.capsule.then_some(CapsuleOptions {
+        monotonic_count: opts.monotonic_count.unwrap_or(0),
+        lowest_supported_version: opts.lowest_supported_version,
+    });
     let mut supplied = Supplied {
         intel_flash: intel_flash.as_deref(),
         donor: donor.as_deref(),
         signing_key: key.as_deref(),
-        settings: settings.clone(),
+        settings: opts.settings.clone(),
+        mode: if opts.update_only {
+            AssemblyMode::UpdateOnly
+        } else {
+            AssemblyMode::Full
+        },
+        fw_version: opts.fw_version,
+        security_version: opts.security_version,
+        capsule,
         ..Default::default()
     };
-    for value in inputs {
+    for value in opts.inputs {
         let (name, path) = value.split_once('=').ok_or("input must use NAME=PATH")?;
         if (supplied.inputs)
             .insert(name.to_string(), read(Path::new(path))?)
@@ -586,7 +615,14 @@ pub fn compose(
         }
     }
     let outputs = bundle.assemble(&supplied)?;
-    write_outputs(out, &outputs, intel_flash.is_some())
+    write_outputs(opts.out, &outputs, intel_flash.is_some())
+}
+
+fn is_single_filename(name: &str) -> bool {
+    matches!(
+        Path::new(name).components().collect::<Vec<_>>().as_slice(),
+        [std::path::Component::Normal(_)]
+    )
 }
 
 fn write_outputs(
@@ -597,10 +633,7 @@ fn write_outputs(
     use std::io::{ErrorKind, Write};
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     for name in outputs.keys() {
-        if !matches!(
-            Path::new(name).components().collect::<Vec<_>>().as_slice(),
-            [std::path::Component::Normal(_)]
-        ) {
+        if !is_single_filename(name) {
             return Err("output must be a filename".into());
         }
         if no_clobber {
@@ -617,6 +650,25 @@ fn write_outputs(
             }
         }
     }
+    // Capture stale output names from any previous assembly-report.json before
+    // writing new outputs, and delete them only after all new outputs succeed.
+    let stale_names: Vec<String> = if !no_clobber {
+        let prev_report_path = out.join("assembly-report.json");
+        fs::read(&prev_report_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|json| {
+                json.get("outputs").and_then(|v| v.as_object()).map(|map| {
+                    map.keys()
+                        .filter(|name| !outputs.contains_key(*name) && is_single_filename(name))
+                        .cloned()
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for (name, bytes) in outputs {
         let path = out.join(name);
         if no_clobber {
@@ -626,6 +678,14 @@ fn write_outputs(
         }
         .map_err(|e| format!("{}: {e}", path.display()))?;
         eprintln!("[fstart] {}", path.display());
+    }
+    for old_name in stale_names {
+        let old_path = out.join(old_name);
+        match fs::remove_file(&old_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", old_path.display())),
+        }
     }
     Ok(())
 }
@@ -797,6 +857,8 @@ mod output_tests {
                     donor_required: false,
                     donor_source: None,
                     settings: false,
+                    update: false,
+                    update_ab: false,
                     binaries: vec![],
                 }],
             };
@@ -831,5 +893,39 @@ mod output_tests {
         let s_bad = make_shard("s_bad", "def456", "b-board", "uefi");
         let bad_out = tmp.path().join("bad");
         assert!(merge(&bad_out, "abc123", &[s2, s_bad]).is_err());
+    }
+
+    #[test]
+    fn reusing_output_dir_removes_stale_previous_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let unrelated = dir.path().join("notes.txt");
+        fs::write(&unrelated, b"keep me").unwrap();
+
+        let first: BTreeMap<String, Vec<u8>> = [
+            ("board.rom".into(), vec![1, 2, 3]),
+            ("board.cap".into(), vec![4, 5, 6]),
+            (
+                "assembly-report.json".into(),
+                br#"{"outputs":{"board.rom":{},"board.cap":{}}}"#.to_vec(),
+            ),
+        ]
+        .into();
+        write_outputs(dir.path(), &first, false).unwrap();
+        assert!(dir.path().join("board.rom").exists());
+        assert!(dir.path().join("board.cap").exists());
+
+        let second: BTreeMap<String, Vec<u8>> = [
+            ("board-rw-slot.bin".into(), vec![7, 8, 9]),
+            (
+                "assembly-report.json".into(),
+                br#"{"outputs":{"board-rw-slot.bin":{}}}"#.to_vec(),
+            ),
+        ]
+        .into();
+        write_outputs(dir.path(), &second, false).unwrap();
+        assert!(!dir.path().join("board.rom").exists());
+        assert!(!dir.path().join("board.cap").exists());
+        assert!(dir.path().join("board-rw-slot.bin").exists());
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep me");
     }
 }
