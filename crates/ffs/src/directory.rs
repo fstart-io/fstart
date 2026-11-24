@@ -555,6 +555,49 @@ impl<'a> FileView<'a> {
     pub fn digests(&self) -> DigestSet {
         digest_set(self.entry)
     }
+
+    /// Convert a single-segment executable flat stage file into a [`BootstrapDescriptor`].
+    pub fn to_bootstrap_descriptor(
+        &self,
+        role: crate::root::BootstrapRole,
+    ) -> Result<crate::root::BootstrapDescriptor, ReaderError> {
+        if self.file_type()? != FileType::StageCode || self.segments.len() != 1 {
+            return Err(ReaderError::DeserializeError);
+        }
+        let seg = &self.segments[0];
+        if !seg.flags().execute || seg.initialized_size() != seg.loaded_size() {
+            return Err(ReaderError::DeserializeError);
+        }
+        let compression = seg.compression()?;
+        let offset = u64::from(self.region_offset)
+            .checked_add(u64::from(self.entry.offset.get()))
+            .and_then(|v| v.checked_add(u64::from(seg.offset())))
+            .ok_or(ReaderError::OutOfBounds)?;
+        let stored_size = u64::from(seg.stored_size());
+        let loaded_size = u64::from(seg.initialized_size());
+        let scratch_size = if compression != Compression::None {
+            stored_size
+                .checked_add(loaded_size)
+                .ok_or(ReaderError::OutOfBounds)?
+        } else {
+            0
+        };
+        let desc = crate::root::BootstrapDescriptor {
+            role,
+            compression,
+            offset,
+            stored_size,
+            loaded_size,
+            load_addr: seg.load_addr(),
+            entry_offset: 0,
+            scratch_size,
+            stored_digest: seg.stored_digest(),
+            loaded_digest: seg.loaded_digest(),
+        };
+        desc.validate(u64::MAX)
+            .map_err(|_| ReaderError::DeserializeError)?;
+        Ok(desc)
+    }
 }
 
 impl SegmentRecord {

@@ -346,6 +346,8 @@ mod ro {
                 start: Q35_AB_RAMSTAGE_LOAD_ADDR,
                 size: Q35_AB_RAMSTAGE_IMAGE_SIZE,
             },
+            stage_role: fstart_ffs::root::BootstrapRole::Mainstage,
+            require_uncompressed: false,
         };
         let codec = const { fstart_stage::boot::codec(crate::compression::PAYLOAD) };
         let mut load = |slice: &SliceBootMedia<'_, PflashReader>,

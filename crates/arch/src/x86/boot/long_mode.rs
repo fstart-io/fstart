@@ -453,13 +453,64 @@ core::arch::global_asm!(
 );
 
 // ---------------------------------------------------------------------------
+// XIP romstage entry (64-bit, entered in CAR via virtual-aliased CR3)
+// ---------------------------------------------------------------------------
+
+// Entry point for an x86_64 pre-RAM XIP romstage running out of an active RW
+// slot aliased at a fixed virtual address by CAR-resident page tables.
+// Entered directly from RO after RO switches CR3 to the alias tables.
+#[cfg(target_os = "none")]
+core::arch::global_asm!(
+    ".section .text.entry.romstage, \"ax\"",
+    ".code64",
+    ".global _start_romstage",
+    "_start_romstage:",
+    // POST 0x38: XIP romstage 64-bit entry reached (CAR live).
+    "movb $0x38, %al",
+    "outb %al, $0x80",
+    // Claim the writable CAR stack (disjoint from XipAliasTables & handoff).
+    "movabs $_stack_top, %rsp",
+    "andq $0xfffffffffffffff0, %rsp",
+    // Zero BSS in CAR.
+    "movabs $_bss_start, %rdi",
+    "movabs $_bss_end, %rcx",
+    "subq %rdi, %rcx",
+    "shrq $3, %rcx",
+    "xorl %eax, %eax",
+    "rep stosq",
+    // Copy .data initializers from XIP flash VMA (_data_load) to CAR.
+    "movabs $_data_load, %rsi",
+    "movabs $_data_start, %rdi",
+    "movabs $_data_end, %rcx",
+    "subq %rdi, %rcx",
+    "cmpq %rsi, %rdi",
+    "je 1f",
+    "rep movsb",
+    "1:",
+    // Set up romstage's IDT in CAR.
+    "call _setup_idt",
+    // POST 0x39: romstage runtime setup complete; entering Rust.
+    "movb $0x39, %al",
+    "outb %al, $0x80",
+    "xorl %edi, %edi",
+    "call fstart_main",
+    "2:",
+    "hlt",
+    "jmp 2b",
+    options(att_syntax),
+);
+
+// ---------------------------------------------------------------------------
 // Postcar entry (64-bit; Cut-B CAR teardown + jump)
 // ---------------------------------------------------------------------------
 
 // Entry point for the x86_64 postcar stage, entered via direct jump from the
-// bootblock while Cache-as-RAM is still live, running on the inherited CAR
-// stack. Cut-B shape (coreboot `exit_car.S` + change 95145):
+// bootblock (or XIP romstage) while Cache-as-RAM is still live, running on
+// the inherited CAR stack. Cut-B shape (coreboot `exit_car.S` + change 95145):
 //
+//  0. If `PostcarMtrrStash::restore_cr3` is non-zero, load it into CR3 so
+//     the CPU leaves CAR-resident XIP alias page tables for immutable ROM
+//     page tables before CAR is torn down.
 //  1. `call _car_teardown` — CR0.CD=1, MTRRs off, Atom NEM cleared.
 //     The return address is popped into a register before CAR is disabled;
 //     no CAR-backed stack access occurs after that point.
@@ -471,7 +522,7 @@ core::arch::global_asm!(
 //     `fstart_main(0)`, which dispatches to the postcar loader that FFS-loads
 //     and decompresses the ramstage cached.
 //
-// The pre-transition half is pure asm (~30 instructions); everything
+// The pre-transition half is pure asm (~35 instructions); everything
 // substantive (FFS, LZ4, console) runs post-transition as a fresh program
 // naming only its own image/stack/ROM/hardware.
 //
@@ -496,6 +547,17 @@ core::arch::global_asm!(
     // m=MTRRs enabled, c=INVD complete, r=Rust entry, !=invalid stash.
     // They use no stack or logger, but are omitted from production images.
     postcar_uart_checkpoint!("0x70"), // p
+    // Step 0: validate stash magic and, if the predecessor used CAR-resident
+    // page tables (Intel XIP A/B romstage), switch CR3 back to immutable ROM
+    // page tables while CAR is still live.
+    "movabs ${postcar_stash}, %rsi",
+    "cmpl $0x54534350, (%rsi)", // POSTCAR_STASH_MAGIC ("PCST")
+    "jne _postcar_stash_fail",
+    "movq 136(%rsi), %rax", // PostcarMtrrStash::restore_cr3
+    "testq %rax, %rax",
+    "jz 0f",
+    "movq %rax, %cr3",
+    "0:",
     // Step 1: tear down CAR (CD=1, MTRRs off, NEM cleared on Atom).
     "call _car_teardown",
     postcar_uart_checkpoint!("0x74"), // t

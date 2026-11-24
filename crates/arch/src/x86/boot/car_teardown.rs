@@ -206,6 +206,10 @@ pub struct PostcarMtrrStash {
     pub count: u32,
     /// Raw `(base, mask)` MSR values, programmed in order as MTRR 0..n.
     pub entries: [PostcarMtrrEntry; POSTCAR_STASH_MAX_ENTRIES],
+    /// Optional CR3 (immutable ROM page tables) loaded by `_start_postcar`
+    /// before CAR teardown when the predecessor ran on CAR-resident page
+    /// tables (e.g. Intel XIP A/B `romstage`). Zero means leave CR3 unchanged.
+    pub restore_cr3: u64,
     /// Must match [`POSTCAR_STASH_VERSION`].
     pub version: u32,
     /// Exact size of this ABI structure.
@@ -240,6 +244,7 @@ const _: () = {
     assert!(core::mem::offset_of!(PostcarMtrrStash, magic) == 0);
     assert!(core::mem::offset_of!(PostcarMtrrStash, count) == 4);
     assert!(core::mem::offset_of!(PostcarMtrrStash, entries) == 8);
+    assert!(core::mem::offset_of!(PostcarMtrrStash, restore_cr3) == 136);
     assert!(core::mem::size_of::<PostcarMtrrStash>() <= 0x1000);
 };
 
@@ -314,14 +319,41 @@ pub struct PostcarBootContext {
 /// CPU-visible firmware window. Low DRAM below [`POSTCAR_STASH_ADDR`] + table
 /// size must be writable (it always is — the stash sits in conventional
 /// memory).
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a RAM handoff of structured fields, magic last; not MMIO"
-)]
 pub unsafe fn write_postcar_stash(
     ram_end: u64,
     rom_base: u64,
     rom_size: u64,
+    boot: PostcarBootContext,
+) -> bool {
+    // SAFETY: caller upholds `write_postcar_stash` contract.
+    unsafe {
+        write_postcar_stash_with_image(ram_end, rom_base, rom_size, rom_base, rom_size, 0, boot)
+    }
+}
+
+/// Write the post-CAR MTRR stash with an explicit FFS image window and
+/// optional `restore_cr3`.
+///
+/// `rom_base`/`rom_size` is the full memory-mapped flash window covered by
+/// write-protect MTRRs; `image_base`/`image_size` is the active FFS window
+/// consumed by postcar and ramstage (equal to `rom_*` on non-A/B images, or
+/// the selected `RW_A`/`RW_B` slot window on Intel XIP A/B images).
+///
+/// # Safety
+/// Same as [`write_postcar_stash`], plus `restore_cr3` (when non-zero) must
+/// point to valid immutable identity-mapped page tables covering postcar and
+/// low DRAM.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a RAM handoff of structured fields, magic last; not MMIO"
+)]
+pub unsafe fn write_postcar_stash_with_image(
+    ram_end: u64,
+    rom_base: u64,
+    rom_size: u64,
+    image_base: u64,
+    image_size: u64,
+    restore_cr3: u64,
     boot: PostcarBootContext,
 ) -> bool {
     let stash = POSTCAR_STASH_ADDR as *mut PostcarMtrrStash;
@@ -330,7 +362,12 @@ pub unsafe fn write_postcar_stash(
     let Some(size) = ram_end.checked_next_power_of_two() else {
         return false;
     };
-    if ram_end == 0 || rom_size == 0 || rom_base.checked_add(rom_size).is_none() {
+    if ram_end == 0
+        || rom_size == 0
+        || rom_base.checked_add(rom_size).is_none()
+        || image_size == 0
+        || image_base.checked_add(image_size).is_none()
+    {
         return false;
     }
     let mut count = 0usize;
@@ -373,6 +410,7 @@ pub unsafe fn write_postcar_stash(
                 .write_volatile(PostcarMtrrEntry::default());
         }
         core::ptr::addr_of_mut!((*stash).count).write_volatile(count as u32);
+        core::ptr::addr_of_mut!((*stash).restore_cr3).write_volatile(restore_cr3);
         core::ptr::addr_of_mut!((*stash).version).write_volatile(POSTCAR_STASH_VERSION);
         core::ptr::addr_of_mut!((*stash).size)
             .write_volatile(core::mem::size_of::<PostcarMtrrStash>() as u32);
@@ -380,8 +418,8 @@ pub unsafe fn write_postcar_stash(
         core::ptr::addr_of_mut!((*stash).directory).write_volatile(boot.directory);
         core::ptr::addr_of_mut!((*stash).image_family).write_volatile(boot.image_family);
         core::ptr::addr_of_mut!((*stash).security_version).write_volatile(boot.security_version);
-        core::ptr::addr_of_mut!((*stash).image_base).write_volatile(rom_base);
-        core::ptr::addr_of_mut!((*stash).image_size).write_volatile(rom_size);
+        core::ptr::addr_of_mut!((*stash).image_base).write_volatile(image_base);
+        core::ptr::addr_of_mut!((*stash).image_size).write_volatile(image_size);
         core::ptr::addr_of_mut!((*stash).ram_end).write_volatile(ram_end);
         core::ptr::addr_of_mut!((*stash).locator).write_volatile(boot.locator);
         core::ptr::addr_of_mut!((*stash).boot_flags).write_volatile(boot.boot_flags);

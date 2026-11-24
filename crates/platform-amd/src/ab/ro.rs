@@ -274,6 +274,8 @@ fn select_and_boot_rw<B: Board>(
             start: rw_image_base,
             size: AB_RW_IMAGE_SIZE,
         },
+        stage_role: fstart_ffs::root::BootstrapRole::Mainstage,
+        require_uncompressed: false,
     };
     let codec = const { fstart_stage::boot::codec(crate::compression::PAYLOAD) };
     let (scratch_base, scratch_size) = scratch_range;

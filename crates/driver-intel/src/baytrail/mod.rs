@@ -22,6 +22,7 @@ pub mod punit;
 pub mod raminit;
 pub mod smi;
 pub mod south;
+pub mod spi;
 pub mod txe;
 
 pub use north::{BaytrailNorth, NorthConfig};

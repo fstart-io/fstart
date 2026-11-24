@@ -273,12 +273,18 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         let northbridge = Nb::<B>::new_from_config(B::CONFIG.northbridge()).unwrap_or_else(halt);
         let mut southbridge =
             Sb::<B>::new_from_config(B::CONFIG.southbridge()).unwrap_or_else(halt);
-        // S3 resume is bootblock policy transported through the postcar stash.
-        let resume = crate::boot::handoff(firmware_base, firmware_size)
-            .map(|stash| {
-                stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0
-            })
-            .unwrap_or_else(|_| B::Platform::reset_failed_postcar_resume());
+        // S3 resume and active FFS window (whole BIOS on single-image, active RW
+        // slot on A/B) are carried through the postcar stash.
+        let (boot_media_base, boot_media_size, resume) =
+            match crate::boot::handoff(firmware_base, firmware_size) {
+                Ok(stash) => (
+                    stash.image_base,
+                    usize::try_from(stash.image_size).unwrap_or(firmware_size),
+                    stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME
+                        != 0,
+                ),
+                Err(_) => B::Platform::reset_failed_postcar_resume(),
+            };
         let store = crate::store::open(geometry).unwrap_or_else(|e| {
             if resume {
                 B::Platform::reset_failed_postcar_resume();
@@ -303,8 +309,8 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             ctx: MainstageCtx::new(firmware_base, firmware_size),
             geometry,
             boot_media: fstart_stage::fixed_helpers::MemoryMappedFfs::new(
-                firmware_base,
-                firmware_size,
+                boot_media_base,
+                boot_media_size,
             ),
             store: Some(store),
             #[cfg(feature = "payload-coreboot")]
@@ -1055,12 +1061,47 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
     /// Lock down the chipset, quiesce the CPUs and leave: to the OS wake
     /// vector on S3 resume, to the payload otherwise.
     pub fn boot(mut self) -> ! {
+        #[cfg(target_arch = "x86_64")]
+        let ab_expected_prs = if let Some(ab) = B::FACTS.ab {
+            let bios_size = u32::try_from(self.ctx.firmware_region().1).unwrap_or(0);
+            let res = self
+                .store
+                .as_ref()
+                .ok_or(ServiceError::NotInitialized)
+                .and_then(|store| crate::ab::rw::confirm_and_program_pr(store, &ab, bios_size));
+            match res {
+                Ok(prs) => prs,
+                Err(err) => {
+                    fstart_log::error!(
+                        "{}: A/B trial confirm / SPI PR setup failed ({:?}); resetting",
+                        B::Platform::NAME,
+                        err
+                    );
+                    fstart_log::flush();
+                    self.reset_system();
+                }
+            }
+        } else {
+            None
+        };
         self.phase(fstart_timestamp::id::FINALIZE, |rs| {
             if rs.resume {
                 rs.northbridge.finalize_init()?;
             }
             rs.southbridge.finalize_init()
         });
+        #[cfg(target_arch = "x86_64")]
+        if let Some(expected_prs) = ab_expected_prs
+            && let Err(err) = crate::ab::rw::finish_lockdown(&expected_prs)
+        {
+            fstart_log::error!(
+                "{}: A/B SPI lockdown verification failed ({:?}); resetting",
+                B::Platform::NAME,
+                err
+            );
+            fstart_log::flush();
+            self.reset_system();
+        }
         // mp_init leaves APs polling firmware mailboxes. Stop that activity before
         // either payload or S3-resume ownership is transferred to the OS.
         if !fstart_arch::x86::mp::park_aps_for_payload() {

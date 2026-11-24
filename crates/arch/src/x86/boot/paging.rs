@@ -264,7 +264,6 @@ pub fn read_cr3() -> u64 {
     }
     value
 }
-
 /// Load CR3.
 #[inline]
 pub fn load_cr3(value: u64) {
@@ -274,6 +273,152 @@ pub fn load_cr3(value: u64) {
     unsafe {
         core::arch::asm!("mov cr3, {0}", in(reg) value, options(nostack, preserves_flags));
     }
+}
+
+/// Atomically load `new_cr3` and jump to `entry` without touching the stack.
+///
+/// Used by Intel XIP RO to enter an RW slot's `romstage` at its fixed aliased
+/// virtual address after installing CAR-resident alias page tables.
+///
+/// # Safety
+/// Both the currently executing instruction stream and `entry` must be validly
+/// mapped by `new_cr3`.
+pub unsafe fn switch_cr3_and_jump(new_cr3: u64, entry: u64) -> ! {
+    // SAFETY: caller upholds that both the current code and `entry` are mapped
+    // in `new_cr3`.
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {cr3}",
+            "jmp {entry}",
+            cr3 = in(reg) new_cr3,
+            entry = in(reg) entry,
+            options(noreturn, nostack),
+        );
+    }
+}
+
+/// 16 KiB (4 x 4 KiB pages) of CAR-resident page tables that preserve the low
+/// 4 GiB identity map while aliasing one 2 MiB-aligned virtual window to an
+/// arbitrary 4 KiB-aligned physical flash range (read-only, Accessed preset).
+#[repr(C, align(4096))]
+pub struct XipAliasTables {
+    pub pml4: [u64; 512],
+    pub pdpt: [u64; 512],
+    pub pd3: [u64; 512],
+    pub pt: [u64; 512],
+}
+
+const _: () = assert!(core::mem::size_of::<XipAliasTables>() == 4 * 4096);
+
+impl XipAliasTables {
+    pub const fn new() -> Self {
+        Self {
+            pml4: [0; 512],
+            pdpt: [0; 512],
+            pd3: [0; 512],
+            pt: [0; 512],
+        }
+    }
+}
+
+impl Default for XipAliasTables {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Build CAR-resident page tables in `tables` derived from the low-4 GiB
+/// identity tables at `base_cr3`, overriding the single 2 MiB PD entry at
+/// `alias_vaddr` with 4 KiB read-only PTEs mapping
+/// `[alias_vaddr .. alias_vaddr + size)` to `[phys_base .. phys_base + size)`.
+///
+/// Returns the physical/virtual CR3 value (`tables.pml4.as_ptr() as u64`).
+///
+/// # Safety
+/// - `base_cr3` must point to valid, readable identity-mapped 4-level page
+///   tables covering the low 4 GiB.
+/// - `tables` must be identity-mapped (e.g. in CAR) and remain live until CR3
+///   is switched back away from it (before CAR teardown).
+pub unsafe fn build_xip_alias_tables(
+    tables: &mut XipAliasTables,
+    base_cr3: u64,
+    alias_vaddr: u64,
+    phys_base: u64,
+    size: u64,
+) -> Result<u64, ServiceError> {
+    const PRESENT: u64 = 1 << 0;
+    const LEAF: u64 = 1 << 7;
+    const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+    // Directories: P | RW | US | A (0x027) — preset A so CPU never writes PTE.
+    const DIR_FLAGS: u64 = 0x027;
+    // 2 MiB identity leaf fallback (when base_cr3 used 1 GiB leaves): P | RW | US | PS | A | D.
+    const LEAF_2M_FLAGS: u64 = 0x0e7;
+    // 4 KiB XIP alias leaf: P | US | A (0x025) — read-only, Accessed preset.
+    const PTE_RO_FLAGS: u64 = 0x025;
+    const WINDOW_MAX: u64 = 0x20_0000; // 2 MiB (one PT)
+
+    // Alias window must sit inside the 4th GiB (PD3) and be 2 MiB-aligned.
+    if !(0xc000_0000..0x1_0000_0000).contains(&alias_vaddr)
+        || !alias_vaddr.is_multiple_of(WINDOW_MAX)
+    {
+        return Err(ServiceError::InvalidParam);
+    }
+    if !phys_base.is_multiple_of(4096)
+        || size == 0
+        || size > WINDOW_MAX
+        || phys_base.checked_add(size).is_none()
+    {
+        return Err(ServiceError::InvalidParam);
+    }
+
+    let pml4_src_addr = base_cr3 & ADDR_MASK;
+    if pml4_src_addr == 0 {
+        return Err(ServiceError::InvalidParam);
+    }
+    // SAFETY: caller guarantees `base_cr3` points to valid identity-mapped tables.
+    let src_pml4 = unsafe { &*(pml4_src_addr as *const [u64; 512]) };
+    if src_pml4[0] & PRESENT == 0 {
+        return Err(ServiceError::InvalidParam);
+    }
+    let pdpt_src_addr = src_pml4[0] & ADDR_MASK;
+    // SAFETY: present entry from `src_pml4`.
+    let src_pdpt = unsafe { &*(pdpt_src_addr as *const [u64; 512]) };
+    if src_pdpt[3] & PRESENT == 0 {
+        return Err(ServiceError::InvalidParam);
+    }
+
+    tables.pml4.copy_from_slice(src_pml4);
+    tables.pdpt.copy_from_slice(src_pdpt);
+    if src_pdpt[3] & LEAF == 0 {
+        let pd3_src_addr = src_pdpt[3] & ADDR_MASK;
+        // SAFETY: present non-leaf PD3 from `src_pdpt`.
+        let src_pd3 = unsafe { &*(pd3_src_addr as *const [u64; 512]) };
+        tables.pd3.copy_from_slice(src_pd3);
+    } else {
+        for (i, entry) in tables.pd3.iter_mut().enumerate() {
+            *entry = (0xc000_0000u64 + (i as u64) * WINDOW_MAX) | LEAF_2M_FLAGS;
+        }
+    }
+
+    // Reject aliasing over `tables` itself (which must stay identity-mapped).
+    let tables_start = tables as *const XipAliasTables as u64;
+    let tables_end = tables_start + core::mem::size_of::<XipAliasTables>() as u64;
+    if tables_start < alias_vaddr + WINDOW_MAX && tables_end > alias_vaddr {
+        return Err(ServiceError::InvalidParam);
+    }
+
+    tables.pt.fill(0);
+    let pages = size.div_ceil(4096) as usize;
+    for (i, entry) in tables.pt.iter_mut().enumerate().take(pages) {
+        *entry = (phys_base + (i as u64) * 4096) | PTE_RO_FLAGS;
+    }
+
+    let pd_idx = ((alias_vaddr >> 21) & 0x1ff) as usize;
+    tables.pd3[pd_idx] = (tables.pt.as_ptr() as u64) | DIR_FLAGS;
+    tables.pdpt[3] = (tables.pd3.as_ptr() as u64) | DIR_FLAGS;
+    tables.pml4[0] = (tables.pdpt.as_ptr() as u64) | DIR_FLAGS;
+
+    Ok(tables.pml4.as_ptr() as u64)
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -387,5 +532,94 @@ mod tests {
         for span in [(u64::MAX, 2), (1 << 47, 1)] {
             assert!(heap(false, &[span]).is_err());
         }
+    }
+
+    #[test]
+    fn xip_alias_maps_rw_a_and_rw_b_at_fixed_vaddr_read_only() {
+        let alias_vaddr = 0xfe40_0000u64;
+        for gib in [false, true] {
+            let base = heap(gib, &[]).unwrap();
+            for slot_phys in [0xffc1_1000u64, 0xffdf_1000u64] {
+                let mut alias = std::boxed::Box::new(XipAliasTables::new());
+                let size = 0x1_a300u64; // 27 pages (non-page-multiple tail rounds up)
+                let cr3 = unsafe {
+                    build_xip_alias_tables(&mut alias, base.base, alias_vaddr, slot_phys, size)
+                }
+                .unwrap();
+                let mapper = unsafe {
+                    OffsetPageTable::new(&mut *(cr3 as *mut PageTable), VirtAddr::zero())
+                };
+                // Start, middle, and last byte of aliased romstage resolve to the active slot.
+                assert_eq!(
+                    mapper.translate_addr(VirtAddr::new(alias_vaddr)),
+                    Some(PhysAddr::new(slot_phys))
+                );
+                assert_eq!(
+                    mapper.translate_addr(VirtAddr::new(alias_vaddr + 0x1234)),
+                    Some(PhysAddr::new(slot_phys + 0x1234))
+                );
+                assert_eq!(
+                    mapper.translate_addr(VirtAddr::new(alias_vaddr + 0x1_afff)),
+                    Some(PhysAddr::new(slot_phys + 0x1_afff))
+                );
+                // First page past romstage is unmapped (catches OOB jumps/reads).
+                assert_eq!(
+                    mapper.translate_addr(VirtAddr::new(alias_vaddr + 0x1_b000)),
+                    None
+                );
+                // PTEs are read-only with Accessed preset so CPU never writes PTEs.
+                assert_eq!(alias.pt[0] & 0xfff, 0x025);
+                assert_eq!(alias.pt[26] & 0xfff, 0x025);
+                assert_eq!(alias.pt[27], 0);
+                // CAR, DRAM, MMIO, and RO flash remain identity-mapped.
+                for id_addr in [
+                    0x0000_2000u64,
+                    0x0100_0000,
+                    0xfe00_0000,
+                    0xfe00_ffff,
+                    0xfed0_1000,
+                    0xffc0_0000,
+                    0xfffd_0000,
+                    0xffff_fff0,
+                ] {
+                    assert_eq!(
+                        mapper.translate_addr(VirtAddr::new(id_addr)),
+                        Some(PhysAddr::new(id_addr)),
+                        "identity broken at {id_addr:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xip_alias_rejects_bad_alignment_and_oversized_ranges() {
+        let base = heap(false, &[]).unwrap();
+        let mut alias = std::boxed::Box::new(XipAliasTables::new());
+        // Alias not 2 MiB-aligned
+        assert!(
+            unsafe {
+                build_xip_alias_tables(&mut alias, base.base, 0xfe40_1000, 0xffc1_1000, 4096)
+            }
+            .is_err()
+        );
+        // Phys not 4 KiB-aligned
+        assert!(
+            unsafe {
+                build_xip_alias_tables(&mut alias, base.base, 0xfe40_0000, 0xffc1_0200, 4096)
+            }
+            .is_err()
+        );
+        // Zero or > 2 MiB size
+        assert!(
+            unsafe { build_xip_alias_tables(&mut alias, base.base, 0xfe40_0000, 0xffc1_1000, 0) }
+                .is_err()
+        );
+        assert!(
+            unsafe {
+                build_xip_alias_tables(&mut alias, base.base, 0xfe40_0000, 0xffc1_1000, 0x20_1000)
+            }
+            .is_err()
+        );
     }
 }

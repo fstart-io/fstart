@@ -29,6 +29,7 @@ pub(crate) fn bootstrap_window(
     let kind = match role {
         BootstrapRole::Postcar => RegionKind::BootstrapPostcar,
         BootstrapRole::Mainstage => RegionKind::BootstrapMainstage,
+        BootstrapRole::Romstage => return Err(ServiceError::InvalidParam),
     };
     let window = geometry.destination(kind, ram_end)?;
     if window.base != expected_address
@@ -46,22 +47,34 @@ pub(crate) fn bootstrap_window(
 
 /// The stash remains reserved through mainstage import. Its provenance comes
 /// from the predecessor, not from validation of its magic/version fields.
+///
+/// In single-image boots `stash.image_base..+image_size` equals
+/// `firmware_base..+firmware_size`. In Intel A/B boots it is the active RW
+/// slot sub-window strictly contained within `firmware_base..+firmware_size`.
 pub(crate) fn handoff(
-    image_base: u64,
-    image_size: usize,
+    firmware_base: u64,
+    firmware_size: usize,
 ) -> Result<&'static fstart_arch::x86::boot::car_teardown::PostcarMtrrStash, ServiceError> {
     use fstart_arch::x86::boot::car_teardown::{POSTCAR_STASH_ADDR, PostcarMtrrStash};
     // SAFETY: Intel's fixed flow reserves this low-DRAM page across CAR teardown.
     let stash = unsafe { &*(POSTCAR_STASH_ADDR as *const PostcarMtrrStash) };
+    let fw_end = firmware_base
+        .checked_add(firmware_size as u64)
+        .ok_or(ServiceError::InvalidParam)?;
+    let img_end = stash
+        .image_base
+        .checked_add(stash.image_size)
+        .ok_or(ServiceError::InvalidParam)?;
     if !stash.valid_header()
-        || stash.image_base != image_base
-        || stash.image_size != image_size as u64
+        || stash.image_size == 0
+        || stash.image_base < firmware_base
+        || img_end > fw_end
     {
         return Err(ServiceError::InvalidParam);
     }
     let locator = fstart_core::ffs::locator::LocatorBlock::parse(&stash.locator)
         .ok_or(ServiceError::InvalidParam)?;
-    if locator.image_offset != 0 || !locator.media().validate(image_size as u64) {
+    if locator.image_offset != 0 || !locator.media().validate(stash.image_size) {
         return Err(ServiceError::InvalidParam);
     }
     Ok(stash)
@@ -84,6 +97,7 @@ pub(crate) fn load_stage_with_cache(
     let stage = match descriptor.role {
         BootstrapRole::Postcar => CachedStage::Postcar,
         BootstrapRole::Mainstage => CachedStage::Mainstage,
+        BootstrapRole::Romstage => return Err(ServiceError::InvalidParam),
     };
     let policy = fstart_stage::boot::MemoryPolicy {
         writable: core::slice::from_ref(&window),
@@ -121,12 +135,14 @@ pub(crate) fn load_stage_with_cache(
 
 #[cfg(feature = "ramstage")]
 pub(crate) fn import_intel_directory(
-    image_base: u64,
-    image_size: usize,
+    firmware_base: u64,
+    firmware_size: usize,
 ) -> Result<(), ServiceError> {
     use fstart_core::services::boot_media::MemoryMapped;
     use fstart_ffs::root::DirectoryRef;
-    let stash = handoff(image_base, image_size)?;
+    let stash = handoff(firmware_base, firmware_size)?;
+    let media_base = stash.image_base;
+    let media_size = usize::try_from(stash.image_size).map_err(|_| ServiceError::InvalidParam)?;
     let descriptor =
         BootstrapDescriptor::parse(&stash.descriptor).map_err(|_| ServiceError::InvalidParam)?;
     if descriptor.role != BootstrapRole::Mainstage {
@@ -135,16 +151,17 @@ pub(crate) fn import_intel_directory(
     let directory =
         DirectoryRef::parse(&stash.directory).map_err(|_| ServiceError::InvalidParam)?;
     directory
-        .validate(image_size as u64, 64 * 1024)
+        .validate(stash.image_size, 64 * 1024)
         .map_err(|_| ServiceError::InvalidParam)?;
-    // SAFETY: the platform supplies the mapped firmware window. The digest was
-    // authenticated in bootblock and carried in protected-lifetime handoff RAM.
-    let media = unsafe { MemoryMapped::from_raw_addr(image_base, image_size) };
+    // SAFETY: `media_base..+media_size` is validated by `handoff` to lie within
+    // the board's mapped firmware window. The digest was authenticated before
+    // postcar and carried in protected-lifetime handoff RAM.
+    let media = unsafe { MemoryMapped::from_raw_addr(media_base, media_size) };
     let locator = fstart_core::ffs::locator::LocatorBlock::parse(&stash.locator)
         .ok_or(ServiceError::InvalidParam)?;
     // SAFETY: same predecessor/lifetime as the directory, bounded by the
     // independently linked firmware window. No keys or policy are transported.
-    unsafe { fstart_stage::anchor::install_locator(locator, image_size as u64) }
+    unsafe { fstart_stage::anchor::install_locator(locator, stash.image_size) }
         .map_err(|_| ServiceError::InvalidParam)?;
     unsafe { fstart_stage::directory::install_directory_context(&media, directory) }
         .map_err(|_| ServiceError::HardwareError)

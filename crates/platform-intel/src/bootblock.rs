@@ -105,6 +105,11 @@ impl<B: IntelBoard, S> Bootblock<B, S> {
         self.boot_path
     }
 
+    #[cfg(all(feature = "bundle-romstage", target_arch = "x86_64"))]
+    pub(crate) fn geometry(&self) -> crate::layout::IntelBootLayout<'static> {
+        self.geometry
+    }
+
     /// Stop the boot: an S3 resume resets instead of booting over retained
     /// state, anything else halts.
     pub fn fail(&self, what: &str) -> ! {

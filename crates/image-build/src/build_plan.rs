@@ -332,12 +332,14 @@ pub struct AmdTsegCheck {
 pub enum BootstrapRole {
     Postcar,
     Mainstage,
+    Romstage,
 }
 impl BootstrapRole {
     pub fn wire(self) -> fstart_ffs::root::BootstrapRole {
         match self {
             Self::Postcar => fstart_ffs::root::BootstrapRole::Postcar,
             Self::Mainstage => fstart_ffs::root::BootstrapRole::Mainstage,
+            Self::Romstage => fstart_ffs::root::BootstrapRole::Romstage,
         }
     }
 }

@@ -300,11 +300,16 @@ where
                 let mut children: Vec<RegionEntry> = Vec::new();
 
                 for file in files {
+                    let is_romstage = root_config
+                        .bootstrap
+                        .iter()
+                        .any(|(name, role)| name == &file.name && *role == BootstrapRole::Romstage);
                     let entry = lay_out_file(
                         &mut image,
                         file,
                         region_base,
                         fixups::alignment(file, alignments)?,
+                        is_romstage,
                     )?;
 
                     // Record file data location for the assembler.
@@ -350,11 +355,16 @@ where
                 let mut children: Vec<RegionEntry> = Vec::new();
 
                 for file in files {
+                    let is_romstage = root_config
+                        .bootstrap
+                        .iter()
+                        .any(|(name, role)| name == &file.name && *role == BootstrapRole::Romstage);
                     let entry = lay_out_file(
                         &mut image,
                         file,
                         region_base,
                         fixups::alignment(file, alignments)?,
+                        is_romstage,
                     )?;
 
                     if let EntryContent::File { segments, .. } = &entry.content
@@ -627,17 +637,35 @@ fn lay_out_file(
     file: &InputFile,
     region_base: u32,
     alignment: usize,
+    is_romstage: bool,
 ) -> Result<RegionEntry, String> {
     let mut segments: Vec<Segment> = Vec::new();
     let mut digest_input: Vec<u8> = Vec::new();
 
+    if is_romstage {
+        let pad = (4096 - (image.len() % 4096)) % 4096;
+        image.extend(core::iter::repeat_n(0u8, pad));
+    }
+
     let entry_offset = image_len(image)? - region_base;
 
     for seg in &file.segments {
+        if is_romstage && seg.compression != Compression::None {
+            return Err(format!(
+                "bootstrap romstage '{}' segment '{}' must be uncompressed for XIP",
+                file.name, seg.name
+            ));
+        }
         // Structures/locators need eight-byte alignment. CPU update payloads
         // need sixteen (Intel data follows its 48-byte header; AMD's update
         // loader also requires sixteen). The pre-CAR reader cannot copy an
         // eight-aligned flash record into an aligned RAM buffer.
+        // XIP romstage needs 4 KiB alignment so RO can alias it via 4 KiB PTEs.
+        let alignment = if is_romstage {
+            alignment.max(4096)
+        } else {
+            alignment
+        };
         let pad = (alignment - (image.len() % alignment)) % alignment;
         image.extend(core::iter::repeat_n(0u8, pad));
 
@@ -1125,6 +1153,16 @@ where
             stored_digest: seg.stored_digest,
             loaded_digest: seg.loaded_digest,
         };
+        if *role == BootstrapRole::Romstage
+            && (descriptor.compression != Compression::None
+                || !descriptor.offset.is_multiple_of(4096)
+                || !descriptor.load_addr.is_multiple_of(4096))
+        {
+            return Err(format!(
+                "bootstrap romstage '{name}' must be uncompressed and 4 KiB aligned (offset={:#x}, load_addr={:#x})",
+                descriptor.offset, descriptor.load_addr
+            ));
+        }
         descriptor
             .validate(u64::MAX)
             .map_err(|e| format!("invalid bootstrap '{name}': {e:?}"))?;
