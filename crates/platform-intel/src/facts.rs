@@ -46,6 +46,13 @@ pub trait IntelPlatform: 'static {
     /// Whether this platform retains DRAM and locked SMRAM across a CPU-only
     /// `CF9 0x04` warm reset (`X86_CF9_INIT`) for deferred UEFI variable commits.
     const RETAINING_WARM_RESET: bool = false;
+    /// Fixed 2 MiB-aligned virtual address window (strictly above 4 GiB,
+    /// within +/-2 GiB of `CAR_BASE` for small-model PIC) at which Intel XIP
+    /// A/B `romstage` is linked and aliased by `ro`. Placing it at 4 GiB
+    /// guarantees zero overlap with 16 MiB+ SPI, CAR, PCIe ECAM, LAPIC/IOAPIC,
+    /// HPET, or any 32-bit BAR, and automatically unmaps it when `postcar`
+    /// restores `ro_cr3`.
+    const XIP_ALIAS_VADDR: u64 = 0x1_0000_0000;
     const MICROCODE_SIGNATURES: &'static [&'static str];
 }
 
@@ -108,6 +115,46 @@ pub const FLASH_CONSOLE_SIZE: u32 = 0x40000;
 /// 64-KiB-aligned flash.
 pub const VARSTORE_SIZE: u32 = 0x40000;
 
+/// Host-clean Intel XIP RO/A/B layout and policy, shared between host build
+/// planning and firmware (`ro`, `romstage`, `ramstage`). All flash offsets are
+/// relative to the start of the BIOS region (`firmware.base` in CPU MMIO).
+#[derive(Debug, Clone, Copy)]
+pub struct AbConfig {
+    /// Size of the top-aligned immutable RO bank (`firmware.size - ro_size` to
+    /// `firmware.size`), must be a multiple of 4 KiB.
+    pub ro_size: u32,
+    /// First 4 KiB ping-pong `SLOT_STATE` journal sector (BIOS-relative).
+    pub state_sector_0: u32,
+    /// Second 4 KiB ping-pong `SLOT_STATE` journal sector (BIOS-relative).
+    pub state_sector_1: u32,
+    /// RW slot A offset (BIOS-relative, 4 KiB aligned).
+    pub slot_a_offset: u32,
+    /// RW slot A size in bytes (4 KiB aligned).
+    pub slot_a_size: u32,
+    /// RW slot B offset (BIOS-relative, 4 KiB aligned).
+    pub slot_b_offset: u32,
+    /// RW slot B size in bytes (must equal `slot_a_size`).
+    pub slot_b_size: u32,
+    /// Optional EFI NVRAM / settings store `(bios_offset, size)`.
+    pub nvram: Option<(u32, u32)>,
+    /// ESRT / FMP firmware class GUID.
+    pub firmware_guid: [u8; 16],
+    /// Minimum security version enforced for capsules / ESRT.
+    pub lowest_supported_version: u32,
+    /// Require an initialized `SLOT_STATE` journal in RO (fail closed on blank).
+    pub provisioned: bool,
+    /// Require a hardware TPM 2.0 in RO (false on boards without a TPM, e.g. MinnowMax).
+    pub require_tpm: bool,
+    /// Fault-injection hook for automated rollback testing (resets before trial confirm).
+    pub fail_trial_before_confirm: bool,
+}
+
+impl AbConfig {
+    /// BIOS-relative offset where the immutable RO bank starts.
+    pub const fn ro_offset(&self, bios_size: u32) -> u32 {
+        bios_size - self.ro_size
+    }
+}
 /// Board-owned physical flash and attached-device assets, not build policy.
 #[derive(Debug, Clone, Copy)]
 pub struct BoardFacts {
@@ -130,6 +177,8 @@ pub struct BoardFacts {
     /// cannot be started or the firmware boot menu is entered. Appropriate
     /// for boards with an internal non-USB keyboard (e.g. PS/2 laptops).
     pub uefi_usb_on_demand: bool,
+    /// Optional Intel XIP RO/A/B firmware update layout.
+    pub ab: Option<AbConfig>,
 }
 
 impl BoardFacts {
@@ -158,6 +207,7 @@ impl BoardFacts {
             variable_storage: false,
             protected_mode: false,
             uefi_usb_on_demand: false,
+            ab: None,
         }
     }
 
@@ -221,6 +271,13 @@ impl BoardFacts {
     #[must_use]
     pub const fn with_data_assets(mut self, assets: &'static [&'static str]) -> Self {
         self.data_assets = assets;
+        self
+    }
+
+    /// Opt in to Intel XIP RO/A/B firmware updates (`ro -> romstage -> postcar -> ramstage`).
+    #[must_use]
+    pub const fn with_ab(mut self, ab: AbConfig) -> Self {
+        self.ab = Some(ab);
         self
     }
 }

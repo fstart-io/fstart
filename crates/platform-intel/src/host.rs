@@ -1,22 +1,33 @@
 //! Intel family policy, evaluated on the host from the selected board's Rust facts.
 extern crate std;
-use crate::facts::{BoardFacts, IntelBoardFacts, IntelPlatform, IntelPlatformConfig};
+use crate::facts::{AbConfig, BoardFacts, IntelBoardFacts, IntelPlatform, IntelPlatformConfig};
 use fstart_image_build::{
     intel_plan::{IntelReservations, IntelStage, StageReservation},
     plan::{
         BuildSelection, HostPlan, IntelPlan, IntelStagePlan, PlanError, ResolvedPlan, Span,
-        X86LinuxOptions,
+        X86LinuxOptions, option_value,
     },
 };
 
-use std::{format, string::ToString, vec, vec::Vec};
+use std::{boxed::Box, collections::BTreeMap, format, string::ToString, vec, vec::Vec};
 
-/// Intel platforms accept authenticated file assets as well as Linux policy.
+/// Intel platforms accept authenticated file assets, A/B update parameters, and Linux policy.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Options {
+    #[serde(rename = "ab", deserialize_with = "option_value::flag")]
+    pub ab: bool,
     #[serde(rename = "file-assets")]
     pub file_assets: Option<std::string::String>,
+    #[serde(rename = "fw-version", deserialize_with = "option_value::integer")]
+    pub fw_version: Option<u64>,
+    #[serde(
+        rename = "security-version",
+        deserialize_with = "option_value::integer"
+    )]
+    pub security_version: Option<u64>,
+    #[serde(rename = "fail-trial", deserialize_with = "option_value::flag")]
+    pub fail_trial: bool,
     #[serde(flatten)]
     pub linux: X86LinuxOptions,
 }
@@ -40,7 +51,22 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
             .transpose()?
             .unwrap_or_default();
         let log_level = selection.log_level.clone();
-        let mut plan = compilation_plan(resolve::<B>(selection, options.linux)?)?;
+        let mut plan = if options.ab {
+            let Some(ab) = B::FACTS.ab else {
+                return Err("this Intel board does not support A/B firmware updates".into());
+            };
+            resolve_ab::<B>(selection, &options, ab)?
+        } else {
+            if options.fw_version.is_some()
+                || options.security_version.is_some()
+                || options.fail_trial
+            {
+                return Err("Intel A/B options require --option ab=true".into());
+            }
+            let mut plan = compilation_plan(resolve::<B>(selection, options.linux)?)?;
+            plan.ab_supported = B::FACTS.ab.is_some();
+            plan
+        };
         plan.options = self::options::<B>(log_level.as_deref())?;
         let stage_names = plan.stages.clone();
         let Some(fstart_image_build::build_plan::ImageStep {
@@ -530,6 +556,673 @@ fn resolve_for<P: IntelPlatform>(
     };
     plan.validate()?;
     Ok(plan)
+}
+
+fn ab_stage_descriptor(
+    reservations: &IntelReservations,
+    image: Span,
+    writable: Span,
+    stack: Span,
+) -> Result<fstart_image_build::layout::EncodedLayout, std::string::String> {
+    use fstart_core::layout::RegionKind;
+    let regions = vec![
+        image.region(RegionKind::Image),
+        writable.region(RegionKind::Writable),
+        stack.region(RegionKind::Stack),
+        reservations.flash.region(RegionKind::Flash),
+        reservations.firmware.region(RegionKind::Firmware),
+        reservations.low_memory.region(RegionKind::Reserved),
+        reservations.bootstrap_ram.region(RegionKind::BootstrapRam),
+        reservations
+            .postcar
+            .load_window()?
+            .region(RegionKind::BootstrapPostcar),
+        reservations
+            .ramstage
+            .load_window()?
+            .region(RegionKind::BootstrapMainstage),
+        reservations.store.region(RegionKind::FirmwareStore),
+        // Stage loads never overwrite the store, used or not.
+        reservations.store.region(RegionKind::Reserved),
+    ];
+    fstart_image_build::layout::EncodedLayout::encode(0, &regions).map_err(|e| e.to_string())
+}
+
+fn resolve_ab<B: IntelBoardFacts>(
+    selection: BuildSelection,
+    options: &Options,
+    ab: AbConfig,
+) -> Result<fstart_image_build::build_plan::BuildPlan, PlanError> {
+    use crate::ab::{CAR_RESERVED_PREFIX, RO_STACK_SIZE, ROMSTAGE_STACK_SIZE, ROMSTAGE_XIP_SIZE};
+    use fstart_core::board::{IntelMicrocodeConfig, MicrocodeConfig};
+    use fstart_core::{
+        BoardBuildPolicy, Compression, FirmwareImageConfig, FirmwareImagePolicy, MemoryRegion,
+        MpBuildConfig, Platform, RegionKind, RunsFrom, StageBuildConfig, StageConfig, StageLayout,
+        hstr, hvec,
+    };
+    use fstart_image_build::{
+        build_plan::{
+            BootImageFormat, BootstrapRole, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly,
+            FirmwareUpdateContract, ImageOperation, ImageStep, InputFile, SmmRelocation, SmmUnit,
+            UnitOutput,
+        },
+        capsule::AbSlotLayout,
+        elf::{Architecture, Descriptor, Expectations},
+        x86_flash::X86AbFlashAssembly,
+    };
+
+    let mut facts = B::FACTS;
+    if facts.protected_mode {
+        return Err("Intel XIP A/B requires 64-bit long mode".into());
+    }
+    let debug = Debug::select(B::CONFIG.ehci_debug().is_some(), &selection.debug)?;
+    if debug.flash_console {
+        return Err(
+            "Intel A/B reserves the mutable BIOS prefix for SLOT_STATE and RW slots".into(),
+        );
+    }
+    // Single-image mutable prefix regions (MRC cache, varstore) are replaced by
+    // the A/B layout (`SLOT_STATE` + `RW_A`/`RW_B` + optional `ab.nvram`).
+    facts.memory_cache = false;
+    facts.variable_storage = false;
+
+    let requested_payload = selection.payload.clone().unwrap_or_else(|| "halt".into());
+    if options.linux.any() && requested_payload != "linux" {
+        return Err("x86 Linux options require '--payload linux'".into());
+    }
+    if !matches!(
+        requested_payload.as_str(),
+        "halt" | "linux" | "uefi" | "uefi-ui" | "uefi-basic" | "coreboot"
+    ) {
+        return Err(PlanError::unsupported_payload(
+            "Intel supports halt, direct Linux, UEFI and coreboot payloads",
+        ));
+    }
+    let payload = if requested_payload.starts_with("uefi") {
+        "uefi".to_string()
+    } else {
+        requested_payload.clone()
+    };
+
+    let max_cpus = B::CONFIG.max_cpus();
+    if max_cpus == 0 {
+        return Err("CPU population must be nonzero".into());
+    }
+
+    if ab.require_tpm {
+        return Err(
+            "Intel A/B require_tpm=true is unsupported until a TPM transport is wired in RO".into(),
+        );
+    }
+
+    let mut reservations = reservations::<B::Platform>(facts, false)?;
+    let bios_size =
+        u32::try_from(reservations.firmware.size).map_err(|_| "Intel BIOS region exceeds u32")?;
+    if ab.ro_size <= 0x1000
+        || ab.ro_size >= bios_size
+        || !(ab.ro_size as usize).is_multiple_of(0x1000)
+    {
+        return Err("Intel A/B ro_size must be 4 KiB aligned and strictly inside BIOS".into());
+    }
+    if ab.slot_a_size == 0 || ab.slot_a_size != ab.slot_b_size {
+        return Err("Intel A/B RW_A and RW_B sizes must be nonzero and equal".into());
+    }
+    let ro_offset = ab.ro_offset(bios_size);
+
+    let car = reservations.bootblock.writable;
+    let alias_vaddr = B::Platform::XIP_ALIAS_VADDR;
+    const GIB_4: u64 = 0x1_0000_0000;
+    const GIB_512: u64 = 0x80_0000_0000;
+    const SMALL_PIC_REACH: u64 = 0x8000_0000; // +/- 2 GiB for R_X86_64_PC32
+    if !(GIB_4..GIB_512).contains(&alias_vaddr) || !alias_vaddr.is_multiple_of(ROMSTAGE_XIP_SIZE) {
+        return Err(format!(
+            "Intel A/B XIP_ALIAS_VADDR ({alias_vaddr:#x}) must be 2 MiB-aligned in [4 GiB, 512 GiB) so it cannot overlap 32-bit MMIO, CAR, or 16 MiB+ SPI"
+        )
+        .into());
+    }
+    let alias_end = alias_vaddr
+        .checked_add(ROMSTAGE_XIP_SIZE)
+        .ok_or("Intel A/B XIP_ALIAS_VADDR overflow")?;
+    if alias_end.saturating_sub(car.base) > SMALL_PIC_REACH {
+        return Err(format!(
+            "Intel A/B XIP_ALIAS_VADDR ({alias_vaddr:#x}..{alias_end:#x}) exceeds +/-2 GiB small-model PIC reach from CAR ({:#x})",
+            car.base
+        )
+        .into());
+    }
+    // Verify both RW slots lie inside the CAR-phase ROM WP cache window so XIP
+    // execution and SHA-256 verification never fall back to uncached flash reads.
+    let rom_cache = fstart_image_build::intel_plan::rom_cache_window(reservations.flash.size, car)
+        .map_err(PlanError::from)?;
+    for (name, offset, size) in [
+        ("RW_A", ab.slot_a_offset, ab.slot_a_size),
+        ("RW_B", ab.slot_b_offset, ab.slot_b_size),
+    ] {
+        let slot_base = reservations
+            .firmware
+            .base
+            .checked_add(u64::from(offset))
+            .ok_or("Intel A/B slot MMIO base overflow")?;
+        if !rom_cache.contains(slot_base, u64::from(size)) {
+            return Err(format!(
+                "Intel A/B {name} ({slot_base:#x}+{size:#x}) lies outside CAR ROM cache window ({:#x}+{:#x})",
+                rom_cache.base, rom_cache.size
+            )
+            .into());
+        }
+    }
+
+    let fw_version = u32::try_from(options.fw_version.unwrap_or(1))
+        .ok()
+        .filter(|&v| v >= 1)
+        .ok_or("Intel A/B fw-version must be a nonzero u32")?;
+    let security_version = options
+        .security_version
+        .unwrap_or(u64::from(ab.lowest_supported_version));
+    if security_version == 0 {
+        return Err("Intel A/B security-version must be nonzero".into());
+    }
+
+    let slot_size_u64 = u64::from(ab.slot_a_size);
+    if payload == "uefi" && slot_size_u64 <= 0x8_0000 {
+        return Err(PlanError::unsupported_payload(format!(
+            "UEFI payloads do not fit in the {slot_size_u64:#x}-byte RW slot"
+        )));
+    }
+    let dense = payload == "uefi" && slot_size_u64 <= 0x18_0000;
+    if dense {
+        let postcar = &mut reservations.postcar;
+        postcar.stack = 0x1_0000;
+        postcar.heap = 0x12_0000;
+        postcar.writable.size = postcar.heap + postcar.stack + 0x1_0000;
+    }
+
+    let car_writable = Span {
+        base: car
+            .base
+            .checked_add(CAR_RESERVED_PREFIX)
+            .ok_or("CAR writable base overflow")?,
+        size: car
+            .size
+            .checked_sub(CAR_RESERVED_PREFIX)
+            .ok_or("CAR too small for A/B reserved prefix")?,
+    };
+    let ro_image = Span {
+        base: reservations
+            .firmware
+            .base
+            .checked_add(u64::from(ro_offset))
+            .ok_or("RO image base overflow")?,
+        size: u64::from(ab.ro_size),
+    };
+    let ro_stack = Span {
+        base: car_writable.base
+            + car_writable
+                .size
+                .checked_sub(RO_STACK_SIZE)
+                .ok_or("RO stack exceeds writable CAR")?,
+        size: RO_STACK_SIZE,
+    };
+    let romstage_image = Span {
+        base: alias_vaddr,
+        size: ROMSTAGE_XIP_SIZE,
+    };
+    let romstage_stack = Span {
+        base: car_writable.base
+            + car_writable
+                .size
+                .checked_sub(ROMSTAGE_STACK_SIZE)
+                .ok_or("romstage stack exceeds writable CAR")?,
+        size: ROMSTAGE_STACK_SIZE,
+    };
+
+    let ro_descriptor = ab_stage_descriptor(&reservations, ro_image, car_writable, ro_stack)?;
+    let ro_script = fstart_image_build::linker::resolved_intel_ab_ro(
+        &reservations,
+        ro_image,
+        CAR_RESERVED_PREFIX,
+        RO_STACK_SIZE,
+        &ro_descriptor,
+        Platform::X86_64,
+    )?;
+    let ro_expectations = Expectations {
+        architecture: Architecture::X86_64,
+        elf64: true,
+        little_endian: true,
+        stored: vec![ro_image],
+        runtime: vec![ro_image, car_writable],
+        identity_mapping: false,
+        entry: Some(0xffff_fff0),
+        copy: None,
+        descriptor: Some(Descriptor {
+            section: ".fstart.layout".into(),
+            start_symbol: "_fstart_layout_start".into(),
+            end_symbol: "_fstart_layout_end".into(),
+            bytes: ro_descriptor.as_bytes().to_vec(),
+            reservation: ro_image,
+        }),
+        stored_flags: None,
+        symbols: BTreeMap::from([
+            ("_stack_bottom".into(), ro_stack.base),
+            ("_stack_top".into(), ro_stack.end()?),
+        ]),
+    };
+    ro_expectations.validate().map_err(|e| e.to_string())?;
+
+    let romstage_descriptor =
+        ab_stage_descriptor(&reservations, romstage_image, car_writable, romstage_stack)?;
+    let romstage_script = fstart_image_build::linker::resolved_intel_ab_romstage(
+        romstage_image,
+        car_writable,
+        ROMSTAGE_STACK_SIZE,
+        &romstage_descriptor,
+        Platform::X86_64,
+    )?;
+    let romstage_expectations = Expectations {
+        architecture: Architecture::X86_64,
+        elf64: true,
+        little_endian: true,
+        stored: vec![romstage_image],
+        runtime: vec![romstage_image, car_writable],
+        identity_mapping: false,
+        entry: Some(alias_vaddr),
+        copy: None,
+        descriptor: Some(Descriptor {
+            section: ".fstart.layout".into(),
+            start_symbol: "_fstart_layout_start".into(),
+            end_symbol: "_fstart_layout_end".into(),
+            bytes: romstage_descriptor.as_bytes().to_vec(),
+            reservation: romstage_image,
+        }),
+        stored_flags: None,
+        symbols: BTreeMap::from([
+            ("_stack_bottom".into(), romstage_stack.base),
+            ("_stack_top".into(), romstage_stack.end()?),
+        ]),
+    };
+    romstage_expectations
+        .validate()
+        .map_err(|e| e.to_string())?;
+
+    let flags = |relocation_model: &str| {
+        format!(
+            "-Zub-checks=no -Crelocation-model={relocation_model} -Ccode-model=small -Clink-arg=-no-pie -Zplt=yes --cfg curve25519_dalek_backend=\"serial\" --cfg sha1_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg sha2_backend_soft=\"compact\""
+        )
+        .split_whitespace()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+    };
+    let mp_capacity = BTreeMap::new;
+
+    let mut ro_features: Vec<std::string::String> = vec!["bundle-ro".into()];
+    ro_features.extend(debug.features());
+
+    let mut romstage_features: Vec<std::string::String> = vec!["bundle-romstage".into()];
+    romstage_features.extend(debug.features());
+
+    let mut postcar_features: Vec<std::string::String> = if dense {
+        vec!["postcar-lzma".into()]
+    } else {
+        vec!["bundle-postcar".into()]
+    };
+    postcar_features.extend(debug.features());
+
+    let mut ramstage_features: Vec<std::string::String> = vec!["bundle-ramstage".into()];
+    ramstage_features.extend(debug.features());
+    if payload == "uefi" {
+        ramstage_features.push(
+            match requested_payload.as_str() {
+                "uefi" => "payload-uefi",
+                "uefi-ui" => "payload-uefi-ui",
+                "uefi-basic" => "payload-uefi-basic",
+                _ => unreachable!(),
+            }
+            .into(),
+        );
+    } else if payload == "linux" {
+        ramstage_features.push("payload-linux".into());
+    } else if payload == "coreboot" {
+        ramstage_features.push("payload-coreboot".into());
+    }
+
+    let mut ramstage_board_features = vec!["acpi".into()];
+    if options.fail_trial {
+        ramstage_board_features.push("fail-trial".into());
+    }
+
+    let units = vec![
+        SmmUnit {
+            name: "smm".into(),
+            platform: Platform::X86_64,
+            features: vec!["bundle-smm".into()],
+            relocation: SmmRelocation::Pie,
+            environment_values: mp_capacity(),
+            image: fstart_image_build::smm_image::ImageOptions {
+                entry_count: max_cpus,
+                stack_size: 0x1000,
+                coreboot_module_args: false,
+                coreboot_header: false,
+            },
+        }
+        .into(),
+        CompilationUnit {
+            name: "ro".into(),
+            cargo_target: CargoTarget::BoardBinary,
+            target: "x86_64-unknown-none".into(),
+            features: ro_features,
+            build_std: Some("core,alloc".into()),
+            release_only: false,
+            rustflags: flags("pic"),
+            linker_script: Some(ro_script),
+            environment_values: mp_capacity(),
+            bindings: vec![],
+            file_bindings: vec![],
+            board_features: vec![],
+            output: UnitOutput::Executable {
+                expectations: ro_expectations,
+                load_address: ro_image.base,
+                flat_capacity: ro_image.size,
+            },
+        },
+        CompilationUnit {
+            name: "romstage".into(),
+            cargo_target: CargoTarget::BoardBinary,
+            target: "x86_64-unknown-none".into(),
+            features: romstage_features,
+            build_std: Some("core,alloc".into()),
+            release_only: false,
+            rustflags: flags("pic"),
+            linker_script: Some(romstage_script),
+            environment_values: mp_capacity(),
+            bindings: vec![],
+            file_bindings: vec![],
+            board_features: vec![],
+            output: UnitOutput::Executable {
+                expectations: romstage_expectations,
+                load_address: romstage_image.base,
+                flat_capacity: romstage_image.size,
+            },
+        },
+        CompilationUnit {
+            name: "postcar".into(),
+            cargo_target: CargoTarget::BoardBinary,
+            target: "x86_64-unknown-none".into(),
+            features: postcar_features,
+            build_std: Some("core,alloc".into()),
+            release_only: false,
+            rustflags: flags("static"),
+            linker_script: Some(fstart_image_build::linker::resolved_intel(
+                &reservations,
+                IntelStage::Postcar,
+                true,
+                Platform::X86_64,
+                false,
+            )?),
+            environment_values: mp_capacity(),
+            bindings: vec![],
+            file_bindings: vec![],
+            board_features: vec![],
+            output: UnitOutput::Executable {
+                expectations: reservations
+                    .elf_expectations(IntelStage::Postcar, Platform::X86_64)?,
+                load_address: reservations.postcar.image.base,
+                flat_capacity: reservations.postcar.load_window()?.size,
+            },
+        },
+        CompilationUnit {
+            name: "ramstage".into(),
+            cargo_target: CargoTarget::BoardBinary,
+            target: "x86_64-unknown-none".into(),
+            features: ramstage_features,
+            build_std: Some("core,alloc".into()),
+            release_only: false,
+            rustflags: flags("static"),
+            linker_script: Some(fstart_image_build::linker::resolved_intel(
+                &reservations,
+                IntelStage::Ramstage,
+                true,
+                Platform::X86_64,
+                false,
+            )?),
+            environment_values: mp_capacity(),
+            bindings: vec![],
+            file_bindings: vec![],
+            board_features: ramstage_board_features,
+            output: UnitOutput::Executable {
+                expectations: reservations
+                    .elf_expectations(IntelStage::Ramstage, Platform::X86_64)?,
+                load_address: reservations.ramstage.image.base,
+                flat_capacity: reservations.ramstage.load_window()?.size,
+            },
+        },
+    ];
+
+    let x86_linux_bootargs = options.linux.bootargs.clone().unwrap_or_default();
+    let payload_config = match payload.as_str() {
+        "uefi" => Some(fstart_core::x86_uefi_payload(crate::compression::PAYLOAD)),
+        "coreboot" => Some(fstart_core::x86_coreboot_payload(
+            crate::compression::PAYLOAD,
+        )),
+        "linux" => Some(
+            fstart_core::x86_linux_payload(
+                options
+                    .linux
+                    .kernel_load_addr
+                    .unwrap_or(fstart_core::payload_manifest::X86_LINUX_DEFAULT_KERNEL_LOAD_ADDR),
+                fstart_core::payload_manifest::X86_LINUX_DEFAULT_ZERO_PAGE_ADDR,
+                &x86_linux_bootargs,
+                options.linux.print_mtrrs,
+                crate::compression::PAYLOAD,
+            )
+            .map_err(ToString::to_string)?,
+        ),
+        _ => None,
+    };
+
+    let ramstage_compression = if dense {
+        Compression::Lzma
+    } else {
+        crate::compression::RAMSTAGE
+    };
+    let stages = hvec([
+        StageConfig {
+            name: hstr("ro"),
+            build: StageBuildConfig {
+                load_next_stage: Some(hstr("romstage")),
+                verify_firmware: true,
+                ..Default::default()
+            },
+            load_addr: ro_image.base,
+            data_addr: Some(car_writable.base),
+            stack_size: RO_STACK_SIZE as u32,
+            heap_size: None,
+            runs_from: RunsFrom::Rom,
+            compression: Compression::None,
+        },
+        StageConfig {
+            name: hstr("romstage"),
+            build: StageBuildConfig {
+                load_next_stage: Some(hstr("postcar")),
+                verify_firmware: true,
+                ..Default::default()
+            },
+            load_addr: romstage_image.base,
+            data_addr: Some(car_writable.base),
+            stack_size: ROMSTAGE_STACK_SIZE as u32,
+            heap_size: None,
+            runs_from: RunsFrom::Rom,
+            compression: Compression::None,
+        },
+        StageConfig {
+            name: hstr("postcar"),
+            build: StageBuildConfig {
+                load_next_stage: Some(hstr("ramstage")),
+                ..Default::default()
+            },
+            load_addr: reservations.postcar.image.base,
+            data_addr: Some(reservations.postcar.writable.base),
+            stack_size: reservations.postcar.stack as u32,
+            heap_size: (reservations.postcar.heap != 0).then_some(reservations.postcar.heap as u32),
+            runs_from: RunsFrom::Ram,
+            compression: crate::compression::POSTCAR,
+        },
+        StageConfig {
+            name: hstr("ramstage"),
+            build: StageBuildConfig {
+                firmware_image: Some(FirmwareImageConfig {
+                    temp_ram_buffer: None,
+                }),
+                verify_firmware: true,
+                payload: true,
+                pci: true,
+                acpi: true,
+                smbios: true,
+                mp: Some(MpBuildConfig {
+                    max_cpus,
+                    smm: true,
+                }),
+                ..Default::default()
+            },
+            load_addr: reservations.ramstage.image.base,
+            data_addr: Some(reservations.ramstage.writable.base),
+            stack_size: reservations.ramstage.stack as u32,
+            heap_size: Some(reservations.ramstage.heap as u32),
+            runs_from: RunsFrom::Ram,
+            compression: ramstage_compression,
+        },
+    ]);
+
+    let mut microcode = hvec([]);
+    for name in B::Platform::MICROCODE_SIGNATURES {
+        let path = format!("intel-microcode/intel-ucode/{name}");
+        microcode
+            .push(
+                path.as_str()
+                    .try_into()
+                    .map_err(|_| "microcode path too long")?,
+            )
+            .map_err(|_| "too many microcode files")?;
+    }
+
+    let assembly = FfsAssembly {
+        platform: Platform::X86_64,
+        memory: vec![
+            MemoryRegion {
+                name: hstr("flash"),
+                base: reservations.firmware.base,
+                size: reservations.firmware.size,
+                kind: RegionKind::Rom,
+            },
+            MemoryRegion {
+                name: hstr("bootstrap-ram"),
+                base: reservations.bootstrap_ram.base,
+                size: reservations.bootstrap_ram.size,
+                kind: RegionKind::Ram,
+            },
+        ],
+        flash: None,
+        bootstrap: vec![
+            ("romstage".into(), BootstrapRole::Romstage),
+            ("postcar".into(), BootstrapRole::Postcar),
+        ],
+        stages: StageLayout::MultiStage(stages),
+        security: fstart_core::default_security_config(),
+        payload: payload_config.clone(),
+        microcode: Some(MicrocodeConfig::Intel(IntelMicrocodeConfig {
+            files: microcode,
+            early: false,
+            mp: true,
+            fit: false,
+        })),
+        data_assets: facts.data_assets.iter().map(ToString::to_string).collect(),
+        file_assets: vec![],
+        smm: Some(fstart_image_build::build_plan::SmmFfsImage {
+            unit: "smm".into(),
+            amd_tseg_check: None,
+        }),
+        full_flash_image: false,
+        boot_image_format: BootImageFormat::None,
+        boot_hart_id: 0,
+        build: BoardBuildPolicy {
+            firmware_image: FirmwareImagePolicy::memory_mapped(
+                reservations.firmware.base + u64::from(ab.slot_a_offset),
+                slot_size_u64,
+            ),
+            flash_image: Some(FirmwareImagePolicy::memory_mapped(
+                reservations.firmware.base,
+                reservations.firmware.size,
+            )),
+            ..Default::default()
+        },
+        fw_version,
+        security_version,
+        rw_slot: true,
+        omit_stages: vec!["ro".into()],
+        image_family: None,
+    };
+
+    let flash_step = ImageStep::new(
+        "x86-flash",
+        ImageOperation::X86AbFlash(Box::new(X86AbFlashAssembly {
+            ffs: ImageStep::FFS.into(),
+            ro_stage_unit: "ro".into(),
+            size: reservations.firmware.size,
+            ro_offset,
+            slot_layout: AbSlotLayout::RoAB {
+                state_sector_0: ab.state_sector_0,
+                state_sector_1: ab.state_sector_1,
+                slot_a_offset: ab.slot_a_offset,
+                slot_a_size: ab.slot_a_size,
+                slot_b_offset: ab.slot_b_offset,
+                slot_b_size: ab.slot_b_size,
+            },
+            nvram: ab.nvram,
+        })),
+    );
+
+    let inputs = payload_config
+        .as_ref()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                fstart_core::PayloadKind::LinuxBoot | fstart_core::PayloadKind::Coreboot
+            )
+        })
+        .map(|p| InputFile {
+            name: "kernel".into(),
+            default: p.kernel_file.as_ref().map(ToString::to_string),
+            capacity: slot_size_u64,
+        })
+        .into_iter()
+        .collect();
+
+    let resolved = BuildPlan {
+        options: Default::default(),
+        ab_supported: true,
+        update: Some(FirmwareUpdateContract {
+            firmware_guid: ab.firmware_guid,
+            slot_size: ab.slot_a_size,
+            ab: true,
+            lowest_supported_version: ab.lowest_supported_version,
+            rmap_region: "RW_SLOT".into(),
+            capsule_trust_provisioned: false,
+        }),
+        payload,
+        units,
+        stages: vec![
+            "ro".into(),
+            "romstage".into(),
+            "postcar".into(),
+            "ramstage".into(),
+        ],
+        platform: Platform::X86_64,
+        images: vec![assembly.into(), flash_step],
+        run: None,
+        inputs,
+    };
+    resolved.order()?;
+    resolved.validate_compiler_selections(&selection)?;
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -1255,5 +1948,141 @@ mod tests {
                 end
             );
         }
+    }
+
+    #[test]
+    fn baytrail_ab_plan_emits_xip_ro_romstage_and_dual_rw_slots() {
+        use crate::facts::AbConfig;
+        use fstart_core::{
+            ConstVec, FlashLayout, IntelIfdFlashLayout, IntelIfdRegion as Kind,
+            IntelIfdRegionConfig as Region,
+        };
+        use fstart_image_build::build_plan::{BootstrapRole, BuildPlan};
+
+        static BAYTRAIL_CFG: crate::baytrail::BaytrailPlatform =
+            crate::baytrail::BaytrailConfig::new().max_cpus(4).build();
+
+        struct DummyBaytrailAb;
+        impl crate::IntelBoardFacts for DummyBaytrailAb {
+            type Platform = crate::baytrail::Baytrail;
+            const CONFIG: &'static crate::baytrail::BaytrailPlatform = &BAYTRAIL_CFG;
+            const FACTS: BoardFacts = {
+                const DESC: Region = Region {
+                    kind: Kind::Descriptor,
+                    offset: 0,
+                    size: 0x1000,
+                };
+                const FLASH: IntelIfdFlashLayout = IntelIfdFlashLayout::new(
+                    ConstVec::new(DESC)
+                        .push(DESC)
+                        .push(Region {
+                            kind: Kind::Me,
+                            offset: 0x1000,
+                            size: 0x3f_f000,
+                        })
+                        .push(Region {
+                            kind: Kind::Bios,
+                            offset: 0x40_0000,
+                            size: 0x40_0000,
+                        }),
+                );
+                BoardFacts::new(FlashLayout::IntelIfd(FLASH), 8 * 1024 * 1024).with_ab(AbConfig {
+                    ro_size: 0x3_0000,
+                    state_sector_0: 0x0,
+                    state_sector_1: 0x1000,
+                    slot_a_offset: 0x1_0000,
+                    slot_a_size: 0x1e_0000,
+                    slot_b_offset: 0x1f_0000,
+                    slot_b_size: 0x1e_0000,
+                    nvram: None,
+                    firmware_guid: [0x42; 16],
+                    lowest_supported_version: 1,
+                    provisioned: true,
+                    require_tpm: false,
+                    fail_trial_before_confirm: false,
+                })
+            };
+        }
+
+        let ab = DummyBaytrailAb::FACTS.ab.unwrap();
+        let options = Options {
+            fw_version: Some(2),
+            security_version: Some(3),
+            fail_trial: true,
+            ..Default::default()
+        };
+        let mut selection = BuildSelection::default();
+        selection.payload = Some("halt".into());
+
+        let plan: BuildPlan =
+            super::resolve_ab::<DummyBaytrailAb>(selection, &options, ab).unwrap();
+        let unit_names: Vec<&str> = plan.units.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(unit_names, ["smm", "ro", "romstage", "postcar", "ramstage"]);
+
+        let ramstage = plan.units.iter().find(|u| u.name == "ramstage").unwrap();
+        assert!(ramstage.features.iter().any(|f| f == "bundle-ramstage"));
+        assert!(ramstage.board_features.iter().any(|f| f == "fail-trial"));
+
+        let ffs = plan
+            .images
+            .iter()
+            .find_map(|step| match &step.operation {
+                fstart_image_build::build_plan::ImageOperation::Ffs(ffs) => Some(ffs),
+                _ => None,
+            })
+            .expect("missing FfsAssembly step");
+        assert!(ffs.rw_slot);
+        assert_eq!(ffs.omit_stages, ["ro"]);
+        assert_eq!(ffs.fw_version, 2);
+        assert_eq!(ffs.security_version, 3);
+        assert_eq!(ffs.bootstrap.len(), 2);
+        assert_eq!(ffs.bootstrap[0].0, "romstage");
+        assert!(matches!(ffs.bootstrap[0].1, BootstrapRole::Romstage));
+        assert_eq!(ffs.bootstrap[1].0, "postcar");
+        assert!(matches!(ffs.bootstrap[1].1, BootstrapRole::Postcar));
+
+        let ab_flash = plan
+            .images
+            .iter()
+            .find_map(|step| match &step.operation {
+                fstart_image_build::build_plan::ImageOperation::X86AbFlash(flash) => Some(flash),
+                _ => None,
+            })
+            .expect("missing X86AbFlash step");
+        assert_eq!(ab_flash.size, 0x40_0000);
+        assert_eq!(ab_flash.ro_offset, 0x3d_0000);
+        assert_eq!(ab_flash.ro_stage_unit, "ro");
+        assert!(matches!(
+            ab_flash.slot_layout,
+            fstart_image_build::capsule::AbSlotLayout::RoAB {
+                state_sector_0: 0x0,
+                state_sector_1: 0x1000,
+                slot_a_offset: 0x1_0000,
+                slot_a_size: 0x1e_0000,
+                slot_b_offset: 0x1f_0000,
+                slot_b_size: 0x1e_0000,
+            }
+        ));
+        assert!(
+            plan.update
+                .as_ref()
+                .is_some_and(|u| u.ab && u.slot_size == 0x1e_0000)
+        );
+        // XIP romstage is linked strictly above 4 GiB so it cannot collide with
+        // 16 MiB+ SPI, CAR, PCIe ECAM, or any 32-bit MMIO/BAR.
+        let romstage = plan.units.iter().find(|u| u.name == "romstage").unwrap();
+        match &romstage.output {
+            fstart_image_build::build_plan::UnitOutput::Executable { load_address, .. } => {
+                assert_eq!(*load_address, 0x1_0000_0000);
+            }
+            other => panic!("expected Executable output for romstage, got {other:?}"),
+        }
+
+        // `require_tpm: true` must be rejected at build time until RO attaches a TPM.
+        let mut tpm_ab = ab;
+        tpm_ab.require_tpm = true;
+        let err = super::resolve_ab::<DummyBaytrailAb>(BuildSelection::default(), &options, tpm_ab)
+            .expect_err("require_tpm=true must fail closed");
+        assert!(err.to_string().contains("require_tpm"));
     }
 }

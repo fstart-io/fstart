@@ -105,6 +105,11 @@ impl<B: IntelBoard, S> Bootblock<B, S> {
         self.boot_path
     }
 
+    #[cfg(all(feature = "bundle-romstage", target_arch = "x86_64"))]
+    pub(crate) fn geometry(&self) -> crate::layout::IntelBootLayout<'static> {
+        self.geometry
+    }
+
     /// Stop the boot: an S3 resume resets instead of booting over retained
     /// state, anything else halts.
     pub fn fail(&self, what: &str) -> ! {
@@ -331,8 +336,9 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             )
         })();
         self.check("bootstrap windows", windows);
+        let memory_cache_enabled = B::FACTS.memory_cache && !cfg!(feature = "bundle-romstage");
         if self.boot_path == BootPath::S3Resume
-            && (!B::FACTS.memory_cache || !self.northbridge.supports_s3_replay())
+            && (!memory_cache_enabled || !self.northbridge.supports_s3_replay())
         {
             self.fail("S3 resume without a memory cache");
         }
@@ -367,7 +373,7 @@ impl<B: IntelBoard> Bootblock<B, Console> {
 
     fn dram_init(&mut self) -> Result<(), ServiceError> {
         use crate::memory_cache::{BANK_SIZE, EXTENT_SIZE, Journal, MappedRead, TrainingBuffers};
-        if !B::FACTS.memory_cache {
+        if !B::FACTS.memory_cache || cfg!(feature = "bundle-romstage") {
             return self.train_uncached();
         }
         let TrainingBuffers { cached, capture } =

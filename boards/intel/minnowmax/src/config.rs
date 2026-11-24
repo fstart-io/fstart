@@ -94,6 +94,27 @@ pub static MINNOWMAX_PLATFORM: BaytrailPlatform = BaytrailConfig::new()
     })
     .build();
 
+pub const MINNOWMAX_AB: fstart_platform_intel::facts::AbConfig =
+    fstart_platform_intel::facts::AbConfig {
+        ro_size: 0x03_0000,
+        state_sector_0: 0x00_0000,
+        state_sector_1: 0x00_1000,
+        slot_a_offset: 0x01_0000,
+        slot_a_size: 0x1e_0000,
+        slot_b_offset: 0x1f_0000,
+        slot_b_size: 0x1e_0000,
+        nvram: None,
+        // Deterministic UUIDv5-style ESRT firmware class GUID for intel-minnowmax A/B.
+        firmware_guid: [
+            0x71, 0x3b, 0x8a, 0x42, 0x1e, 0x5c, 0x49, 0xa0, 0x9b, 0x2d, 0x64, 0xf1, 0x08, 0xc3,
+            0x5e, 0x19,
+        ],
+        lowest_supported_version: 1,
+        provisioned: true,
+        require_tpm: false,
+        fail_trial_before_confirm: cfg!(feature = "fail-trial"),
+    };
+
 impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     type Platform = Hardware;
     const CONFIG: &'static BaytrailPlatform = &MINNOWMAX_PLATFORM;
@@ -101,5 +122,6 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
         fstart_platform_intel::facts::BoardFacts::new(FlashLayout::IntelIfd(FLASH), FLASH_SIZE)
             .with_variable_storage()
             .with_data_assets(&["data.vbt"])
-            .with_memory_cache();
+            .with_memory_cache()
+            .with_ab(MINNOWMAX_AB);
 }

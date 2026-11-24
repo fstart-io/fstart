@@ -273,12 +273,19 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         let northbridge = Nb::<B>::new_from_config(B::CONFIG.northbridge()).unwrap_or_else(halt);
         let mut southbridge =
             Sb::<B>::new_from_config(B::CONFIG.southbridge()).unwrap_or_else(halt);
-        // S3 resume is bootblock policy transported through the postcar stash.
-        let resume = crate::boot::handoff(firmware_base, firmware_size)
-            .map(|stash| {
-                stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0
-            })
-            .unwrap_or_else(|_| B::Platform::reset_failed_postcar_resume());
+        // S3 resume and active FFS window (whole BIOS on single-image, active RW
+        // slot on A/B) are carried through the postcar stash.
+        let (boot_media_base, boot_media_size, resume) =
+            match crate::boot::handoff(firmware_base, firmware_size) {
+                Ok(stash) => (
+                    stash.image_base,
+                    usize::try_from(stash.image_size)
+                        .unwrap_or_else(|_| B::Platform::reset_failed_postcar_resume()),
+                    stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME
+                        != 0,
+                ),
+                Err(_) => B::Platform::reset_failed_postcar_resume(),
+            };
         let store = crate::store::open(geometry).unwrap_or_else(|e| {
             if resume {
                 B::Platform::reset_failed_postcar_resume();
@@ -303,8 +310,8 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             ctx: MainstageCtx::new(firmware_base, firmware_size),
             geometry,
             boot_media: fstart_stage::fixed_helpers::MemoryMappedFfs::new(
-                firmware_base,
-                firmware_size,
+                boot_media_base,
+                boot_media_size,
             ),
             store: Some(store),
             #[cfg(feature = "payload-coreboot")]
@@ -441,7 +448,11 @@ impl<B: IntelBoard> Ramstage<B, Console> {
             fstart_timestamp::id::LOAD_MEMORY_POLICY,
             Self::refresh_load_policy,
         );
-        if B::FACTS.memory_cache && !self.resume {
+        let is_ab_boot = self
+            .store
+            .as_ref()
+            .is_some_and(|s| s.find(fstart_store::tag::SLOT_HANDOFF).is_some());
+        if B::FACTS.memory_cache && !self.resume && !is_ab_boot {
             self.commit_memory_cache();
         }
         self.into()
@@ -1055,12 +1066,69 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
     /// Lock down the chipset, quiesce the CPUs and leave: to the OS wake
     /// vector on S3 resume, to the payload otherwise.
     pub fn boot(mut self) -> ! {
+        #[cfg(target_arch = "x86_64")]
+        let ab_defer_to_uefi = B::FACTS.ab.is_some()
+            && cfg!(feature = "payload-uefi-basic")
+            && !self.resume
+            && self
+                .store
+                .as_ref()
+                .is_some_and(|s| s.find(fstart_store::tag::SLOT_HANDOFF).is_some());
+        #[cfg(target_arch = "x86_64")]
+        if ab_defer_to_uefi {
+            self.southbridge.set_defer_spi_lock(true);
+        }
+        #[cfg(target_arch = "x86_64")]
+        let ab_expected_prs = if let Some(ab) = B::FACTS.ab
+            && !ab_defer_to_uefi
+        {
+            let (fw_base, fw_size) = self.ctx.firmware_region();
+            let res = u32::try_from(fw_size)
+                .map_err(|_| ServiceError::InvalidParam)
+                .and_then(|bios_size| {
+                    let store = self.store.as_ref().ok_or(ServiceError::NotInitialized)?;
+                    crate::ab::rw::confirm_and_program_pr(
+                        store,
+                        fw_base,
+                        &ab,
+                        bios_size,
+                        self.boot_media.base(),
+                        self.boot_media.size(),
+                    )
+                });
+            match res {
+                Ok(prs) => prs,
+                Err(err) => {
+                    fstart_log::error!(
+                        "{}: A/B trial confirm / SPI PR setup failed ({:?}); resetting",
+                        B::Platform::NAME,
+                        err
+                    );
+                    fstart_log::flush();
+                    self.reset_system();
+                }
+            }
+        } else {
+            None
+        };
         self.phase(fstart_timestamp::id::FINALIZE, |rs| {
             if rs.resume {
                 rs.northbridge.finalize_init()?;
             }
             rs.southbridge.finalize_init()
         });
+        #[cfg(target_arch = "x86_64")]
+        if let Some(expected_prs) = ab_expected_prs
+            && let Err(err) = crate::ab::rw::finish_lockdown(&expected_prs)
+        {
+            fstart_log::error!(
+                "{}: A/B SPI lockdown verification failed ({:?}); resetting",
+                B::Platform::NAME,
+                err
+            );
+            fstart_log::flush();
+            self.reset_system();
+        }
         // mp_init leaves APs polling firmware mailboxes. Stop that activity before
         // either payload or S3-resume ownership is transferred to the OS.
         if !fstart_arch::x86::mp::park_aps_for_payload() {
@@ -1142,7 +1210,11 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 cfr: fstart_options::cfr::encode(&self.options),
                 cmos: Some(crate::options::store()),
             });
-            if let Some(relative_offset) = B::FACTS.varstore_offset() {
+            let is_ab_boot = self
+                .store
+                .as_ref()
+                .is_some_and(|s| s.find(fstart_store::tag::SLOT_HANDOFF).is_some());
+            if !is_ab_boot && let Some(relative_offset) = B::FACTS.varstore_offset() {
                 if let Some(storage) = open_variable_storage::<B>(relative_offset) {
                     static mut STORAGE: Option<
                         fstart_payload::crabefi::settings::FlashStorage<
@@ -1168,6 +1240,34 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                         }
                     }
                 }
+            }
+            #[cfg(target_arch = "x86_64")]
+            if let Some(ab) = B::FACTS.ab
+                && is_ab_boot
+            {
+                let bios_size = u32::try_from(firmware_size).unwrap_or_else(|_| {
+                    fstart_log::error!("{}: firmware size exceeds u32", B::Platform::NAME);
+                    fstart_arch::x86::boot::halt()
+                });
+                let store = self
+                    .store
+                    .as_ref()
+                    .unwrap_or_else(|| fstart_arch::x86::boot::halt());
+                let h = match crate::ab::rw::read_store_handoff(
+                    store,
+                    firmware_base,
+                    &ab,
+                    self.boot_media.base(),
+                    self.boot_media.size(),
+                ) {
+                    Ok(Some(h)) => h,
+                    _ => {
+                        fstart_log::error!("{}: invalid A/B store handoff", B::Platform::NAME);
+                        fstart_arch::x86::boot::halt()
+                    }
+                };
+                let lock_sb = || Sb::<B>::lock_deferred_spi(B::CONFIG.southbridge());
+                crate::ab::rw::boot_uefi_with_capsule(handoff, &h, &ab, bios_size, &lock_sb);
             }
         }
         fstart_payload::boot(handoff, ())
