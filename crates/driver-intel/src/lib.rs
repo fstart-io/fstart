@@ -346,6 +346,15 @@ pub trait IntelSouthbridgeDriver: Sized {
     }
     fn finalize_init(&mut self) -> Result<(), fstart_core::services::ServiceError>;
 
+    /// Defer SPI hardware lockdown (`FLOCKDN` / `BCR.LE` / `GCS.BILD`) out of
+    /// `finalize_init` so a UEFI payload (CrabEFI) can process Capsule-on-Disk
+    /// updates before locking flash in its `post_capsule_lock` callback.
+    fn set_defer_spi_lock(&mut self, _defer: bool) {}
+
+    /// Apply the deferred SPI hardware lockdown previously skipped by
+    /// `finalize_init` when `set_defer_spi_lock(true)` was set.
+    fn lock_deferred_spi(_config: &Self::Config) {}
+
     /// Reset the system through the generic x86 CF9 port. Southbridges with
     /// sticky CF9 side state (e.g. ICH7's ETR3) override this to clear it.
     /// Used on unrecoverable S3-resume paths (no wake vector, invalid stage

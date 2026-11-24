@@ -739,6 +739,17 @@ unsafe extern "Rust" {
 // ---------------------------------------------------------------------------
 
 fn x86_raw_serial_byte(byte: u8) {
+    // Wait for 16550 TX holding register empty (LSR bit 5) with a bounded spin
+    // so real UART hardware does not overflow its 16-byte FIFO and headless
+    // boards without a COM1 decode never hang.
+    for _ in 0..0x1_0000u32 {
+        // SAFETY: polling legacy COM1 Line Status Register (0x3FD).
+        let lsr = unsafe { fstart_core::pio::inb(0x3FD) };
+        if lsr == 0xFF || (lsr & 0x20) != 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
     unsafe { fstart_core::pio::outb(0x3F8, byte) };
 }
 

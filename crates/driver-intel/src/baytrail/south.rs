@@ -102,6 +102,7 @@ pub struct BaytrailSouth {
     smbus: Option<I801SmBus>,
     resume: bool,
     s3_enabled: bool,
+    defer_spi_lock: bool,
     pcie: PcieState,
     acpi_devices: AcpiModeDevices,
 }
@@ -207,6 +208,7 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
             smbus: None,
             resume: false,
             s3_enabled: false,
+            defer_spi_lock: false,
             pcie: PcieState::default(),
             acpi_devices: AcpiModeDevices::new(),
         })
@@ -368,12 +370,22 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         for rmw in devices::perf_power::SETTINGS {
             rmw.apply(&iosf);
         }
-        lpc::lock_spi(self.config.spi_lockdown.as_ref());
+        if !self.defer_spi_lock {
+            lpc::lock_spi(self.config.spi_lockdown.as_ref());
+        }
         let regs = pmc::regs();
         regs.gen_pmcon2
             .modify(pmc::GEN_PMCON2::SLPSX_STR_POL_LOCK::SET + pmc::GEN_PMCON2::SMI_LOCK::SET);
         regs.etr.modify(pmc::ETR::CF9LOCK::SET);
         Ok(())
+    }
+
+    fn set_defer_spi_lock(&mut self, defer: bool) {
+        self.defer_spi_lock = defer;
+    }
+
+    fn lock_deferred_spi(config: &Self::Config) {
+        lpc::lock_spi(config.spi_lockdown.as_ref());
     }
 
     fn system_reset(&self, hard: bool) -> ! {

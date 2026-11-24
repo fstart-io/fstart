@@ -105,8 +105,14 @@ pub struct RoPolicy {
     pub tpm: TpmFloorPolicy,
     /// TPM 2.0 NV index of the rollback floor.
     pub rollback_nv_index: u32,
-    /// Where RW's mainstage loads; a `Root` placing it elsewhere is refused.
+    /// Where RW's initial stage loads (or aliases for XIP); a `Root` placing it
+    /// elsewhere is refused.
     pub stage_window: MemoryWindow,
+    /// Which bootstrap descriptor role RO selects and hands off (`Mainstage`
+    /// for RAM-loaded RW stages, `Romstage` for pre-RAM XIP stages).
+    pub stage_role: BootstrapRole,
+    /// Require the selected stage descriptor to be stored uncompressed (e.g. XIP).
+    pub require_uncompressed: bool,
 }
 
 /// RO's decision: the slot to run, its stage loaded, and what RW must know.
@@ -149,7 +155,7 @@ impl<E> RoBoot<E> {
 pub struct Halt(pub &'static str);
 
 /// The stage loader a platform passes to [`run`]: it gets the slot as
-/// slot-relative media, the authenticated mainstage descriptor and the
+/// slot-relative media, the authenticated stage descriptor and the
 /// memory policy covering [`RoPolicy::stage_window`].
 pub type LoadStage<'l, M, E> = dyn FnMut(&SliceBootMedia<'_, M>, &BootstrapDescriptor, &MemoryPolicy<'_>) -> Result<E, LoadError>
     + 'l;
@@ -171,27 +177,32 @@ fn halt(label: &str, what: &'static str) -> Halt {
     Halt(what)
 }
 
-/// The slot's mainstage descriptor, if it loads into `window`.
-fn mainstage(root: &AuthenticatedRoot, window: MemoryWindow) -> Option<BootstrapDescriptor> {
+/// The slot's target stage descriptor, if it matches `policy`.
+fn stage_descriptor(root: &AuthenticatedRoot, policy: &RoPolicy) -> Option<BootstrapDescriptor> {
     root.root()
         .descriptors
         .iter()
         .flatten()
-        .find(|d| d.role == BootstrapRole::Mainstage)
+        .find(|d| d.role == policy.stage_role)
         .copied()
-        .filter(|d| d.load_addr == window.start && d.loaded_size <= window.size)
+        .filter(|d| {
+            d.load_addr == policy.stage_window.start
+                && d.loaded_size <= policy.stage_window.size
+                && (!policy.require_uncompressed
+                    || d.compression == fstart_core::ffs::Compression::None)
+        })
 }
 
 /// Authenticate a slot's `Root` (at least `min_sec_version`, and
-/// `expected_digest` when given), check its mainstage descriptor against
-/// `window`, and stream-hash the stored stage against its digest.
+/// `expected_digest` when given), check its target stage descriptor against
+/// `ro_policy`, and stream-hash the stored stage against its digest.
 fn verify_slot_bootable<M: BootMedia + ?Sized>(
     media: &M,
     extent: SlotExtent,
     base_policy: &RootPolicy<'_>,
     min_sec_version: u64,
     expected_digest: Option<&[u8; 32]>,
-    window: MemoryWindow,
+    ro_policy: &RoPolicy,
 ) -> Option<(AuthenticatedRoot, [u8; 32], BootstrapDescriptor)> {
     let slice = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)?;
     let policy = RootPolicy {
@@ -207,13 +218,13 @@ fn verify_slot_bootable<M: BootMedia + ?Sized>(
     {
         return None;
     }
-    let descriptor = mainstage(&root, window)?;
+    let descriptor = stage_descriptor(&root, ro_policy)?;
     let end = descriptor.offset.checked_add(descriptor.stored_size)?;
     if end > extent.size as u64 {
         return None;
     }
     let mut hasher = Sha256Hasher::new();
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; 1024];
     let mut pos = descriptor.offset as usize;
     let mut remaining = descriptor.stored_size as usize;
     while remaining > 0 {
@@ -309,9 +320,7 @@ fn read_or_provision_floor<M: BootMedia + ?Sized, T: Transport + ?Sized>(
         let Some(extent) = layout.extent(slot) else {
             continue;
         };
-        if let Some((root, _, _)) =
-            verify_slot_bootable(media, extent, &base, min, None, policy.stage_window)
-        {
+        if let Some((root, _, _)) = verify_slot_bootable(media, extent, &base, min, None, policy) {
             let sec = root.root().security_version.max(min);
             initial = Some(match initial {
                 Some(cur) => cur.min(sec),
@@ -368,7 +377,7 @@ where
                     &base,
                     record.sec_version,
                     Some(&record.root_digest),
-                    policy.stage_window,
+                    policy,
                 )
                 .is_some()
             })
@@ -568,7 +577,7 @@ where
     }
 
     let window = policy.stage_window;
-    let primary = mainstage(&root, window)
+    let primary = stage_descriptor(&root, policy)
         .ok_or(LoadError::Bounds)
         .and_then(|descriptor| load_slot(media, extent, &descriptor, window, load));
     let primary_err = match primary {
@@ -616,7 +625,7 @@ where
         effective_floor.max(current.sec_version)
     };
     let Some((fb_root, fb_digest, fb_descriptor)) =
-        verify_slot_bootable(media, fb_extent, &root_policy, fallback_floor, None, window)
+        verify_slot_bootable(media, fb_extent, &root_policy, fallback_floor, None, policy)
     else {
         return Err(halt(label, "fallback slot failed authentication"));
     };

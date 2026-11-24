@@ -300,11 +300,16 @@ where
                 let mut children: Vec<RegionEntry> = Vec::new();
 
                 for file in files {
+                    let is_romstage = root_config
+                        .bootstrap
+                        .iter()
+                        .any(|(name, role)| name == &file.name && *role == BootstrapRole::Romstage);
                     let entry = lay_out_file(
                         &mut image,
                         file,
                         region_base,
                         fixups::alignment(file, alignments)?,
+                        is_romstage,
                     )?;
 
                     // Record file data location for the assembler.
@@ -350,11 +355,16 @@ where
                 let mut children: Vec<RegionEntry> = Vec::new();
 
                 for file in files {
+                    let is_romstage = root_config
+                        .bootstrap
+                        .iter()
+                        .any(|(name, role)| name == &file.name && *role == BootstrapRole::Romstage);
                     let entry = lay_out_file(
                         &mut image,
                         file,
                         region_base,
                         fixups::alignment(file, alignments)?,
+                        is_romstage,
                     )?;
 
                     if let EntryContent::File { segments, .. } = &entry.content
@@ -627,36 +637,68 @@ fn lay_out_file(
     file: &InputFile,
     region_base: u32,
     alignment: usize,
+    is_romstage: bool,
 ) -> Result<RegionEntry, String> {
     let mut segments: Vec<Segment> = Vec::new();
     let mut digest_input: Vec<u8> = Vec::new();
 
+    if is_romstage {
+        let pad = (4096 - (image.len() % 4096)) % 4096;
+        image.extend(core::iter::repeat_n(0u8, pad));
+    }
+
     let entry_offset = image_len(image)? - region_base;
 
     for seg in &file.segments {
+        if is_romstage && seg.compression != Compression::None {
+            return Err(format!(
+                "bootstrap romstage '{}' segment '{}' must be uncompressed for XIP",
+                file.name, seg.name
+            ));
+        }
         // Structures/locators need eight-byte alignment. CPU update payloads
         // need sixteen (Intel data follows its 48-byte header; AMD's update
         // loader also requires sixteen). The pre-CAR reader cannot copy an
         // eight-aligned flash record into an aligned RAM buffer.
+        // XIP romstage needs 4 KiB alignment so RO can alias it via 4 KiB PTEs.
+        let alignment = if is_romstage {
+            alignment.max(4096)
+        } else {
+            alignment
+        };
         let pad = (alignment - (image.len() % alignment)) % alignment;
         image.extend(core::iter::repeat_n(0u8, pad));
 
+        // Pad XIP romstage segments to a 4 KiB multiple with `0xcc` (x86 INT3)
+        // so the entire 4 KiB-mapped PTE span is covered by the SHA-256 digest
+        // and no unhashed trailing bytes are ever mapped executable.
+        let padded_romstage: Vec<u8>;
+        let seg_bytes: &[u8] = if is_romstage && !seg.data.len().is_multiple_of(4096) {
+            let mut buf = seg.data.clone();
+            let tail = 4096 - (buf.len() % 4096);
+            buf.extend(core::iter::repeat_n(0xccu8, tail));
+            padded_romstage = buf;
+            &padded_romstage
+        } else {
+            &seg.data
+        };
+
         let (stored_data, in_place_size, actual_compression) = match seg.compression {
-            Compression::None => (seg.data.clone(), 0u32, Compression::None),
+            Compression::None => (seg_bytes.to_vec(), 0u32, Compression::None),
             Compression::Lz4 => {
-                if seg.data.is_empty() {
+                if seg_bytes.is_empty() {
                     // BSS or empty segments: nothing to compress
                     (Vec::new(), 0u32, Compression::None)
                 } else {
-                    let compressed = lz4_flex::block::compress(&seg.data);
-                    if compressed.len() >= seg.data.len() {
+                    let compressed = lz4_flex::block::compress(seg_bytes);
+                    if compressed.len() >= seg_bytes.len() {
                         // Compression didn't help (common for tiny segments
                         // like 1-byte .data). Store uncompressed instead.
-                        (seg.data.clone(), 0u32, Compression::None)
+                        (seg_bytes.to_vec(), 0u32, Compression::None)
                     } else {
                         let in_place = verify_in_place_lz4(
                             &compressed,
-                            seg.data.len(),
+                            seg_bytes.len(),
                             &seg.name,
                             &file.name,
                         )?;
@@ -665,11 +707,11 @@ fn lay_out_file(
                 }
             }
             Compression::Lzma => {
-                let compressed = compress_lzma(&seg.data)?;
-                if compressed.len() >= seg.data.len() {
-                    (seg.data.clone(), 0, Compression::None)
+                let compressed = compress_lzma(seg_bytes)?;
+                if compressed.len() >= seg_bytes.len() {
+                    (seg_bytes.to_vec(), 0, Compression::None)
                 } else {
-                    let workspace = u32::try_from(seg.data.len() + compressed.len())
+                    let workspace = u32::try_from(seg_bytes.len() + compressed.len())
                         .map_err(|_| "LZMA workspace exceeds u32")?;
                     (compressed, workspace, Compression::Lzma)
                 }
@@ -683,18 +725,21 @@ fn lay_out_file(
         image.extend_from_slice(&stored_data);
 
         // Accumulate uncompressed data for whole-file digest
-        digest_input.extend_from_slice(&seg.data);
+        digest_input.extend_from_slice(seg_bytes);
 
         let name: HString<32> = HString::try_from(seg.name.as_str())
             .map_err(|_| format!("segment name too long: {}", seg.name))?;
 
         // loaded_size is total memory, initialized_size is the digest boundary.
         // A BSS tail is zeroed separately and is not part of the content hash.
-        let loaded_size = seg
-            .mem_size
-            .map(|m| u32::try_from(m).map_err(|_| "segment memory size exceeds u32"))
-            .transpose()?
-            .unwrap_or(u32::try_from(seg.data.len()).map_err(|_| "segment exceeds u32")?);
+        let loaded_size = if is_romstage {
+            u32::try_from(seg_bytes.len()).map_err(|_| "segment exceeds u32")?
+        } else {
+            seg.mem_size
+                .map(|m| u32::try_from(m).map_err(|_| "segment memory size exceeds u32"))
+                .transpose()?
+                .unwrap_or(u32::try_from(seg_bytes.len()).map_err(|_| "segment exceeds u32")?)
+        };
 
         segments.push(Segment {
             name,
@@ -702,10 +747,10 @@ fn lay_out_file(
             offset: seg_offset,
             stored_size: u32::try_from(stored_data.len())
                 .map_err(|_| "stored segment exceeds u32")?,
-            initialized_size: u32::try_from(seg.data.len())
+            initialized_size: u32::try_from(seg_bytes.len())
                 .map_err(|_| "initialized segment exceeds u32")?,
             stored_digest: segment_hash(&stored_data),
-            loaded_digest: segment_hash(&seg.data),
+            loaded_digest: segment_hash(seg_bytes),
             loaded_size,
             in_place_size,
             load_addr: seg.load_addr,
@@ -1125,6 +1170,17 @@ where
             stored_digest: seg.stored_digest,
             loaded_digest: seg.loaded_digest,
         };
+        if *role == BootstrapRole::Romstage
+            && (descriptor.compression != Compression::None
+                || !descriptor.offset.is_multiple_of(4096)
+                || !descriptor.stored_size.is_multiple_of(4096)
+                || !descriptor.load_addr.is_multiple_of(4096))
+        {
+            return Err(format!(
+                "bootstrap romstage '{name}' must be uncompressed and 4 KiB aligned/padded (offset={:#x}, size={:#x}, load_addr={:#x})",
+                descriptor.offset, descriptor.stored_size, descriptor.load_addr
+            ));
+        }
         descriptor
             .validate(u64::MAX)
             .map_err(|e| format!("invalid bootstrap '{name}': {e:?}"))?;

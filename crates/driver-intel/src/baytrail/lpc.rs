@@ -41,6 +41,23 @@ pub const RCBA: u16 = 0xf0;
 register_bitfields![u16,
     /// SPI `HSFSTS` (SBASE + 0x04, 16 bits): hardware sequencing status.
     pub HSFSTS [
+        /// Flash cycle done (RW1C).
+        FDONE OFFSET(0) NUMBITS(1) [],
+        /// Flash cycle error (RW1C).
+        FCERR OFFSET(1) NUMBITS(1) [],
+        /// Access error log (RW1C).
+        AEL OFFSET(2) NUMBITS(1) [],
+        /// Block/sector erase size (0=256B, 1=4KiB, 2=8KiB, 3=64KiB).
+        BERASE OFFSET(3) NUMBITS(2) [
+            Bytes256 = 0,
+            KiB4 = 1,
+            KiB8 = 2,
+            KiB64 = 3
+        ],
+        /// SPI cycle in progress (RO).
+        SCIP OFFSET(5) NUMBITS(1) [],
+        /// Flash descriptor valid (RO).
+        FDV OFFSET(14) NUMBITS(1) [],
         /// Flash configuration lock-down.
         FLOCKDN OFFSET(15) NUMBITS(1) []
     ]
@@ -129,14 +146,22 @@ register_structs! {
     pub SpiRegs {
         (0x00 => _reserved0),
         (0x04 => pub hsfsts: MmioReadWrite<u16, HSFSTS::Register>),
-        (0x06 => _reserved1),
+        (0x06 => pub hsfc: MmioReadWrite<u16>),
+        (0x08 => pub faddr: MmioReadWrite<u32>),
+        (0x0c => _reserved1),
+        (0x10 => pub fdata: [MmioReadWrite<u32>; 16]),
+        (0x50 => _reserved2),
+        (0x54 => pub freg: [MmioReadWrite<u32>; 5]),
+        (0x68 => _reserved3),
+        (0x74 => pub pr: [MmioReadWrite<u32>; 5]),
+        (0x88 => _reserved4),
         (0x94 => pub preop: MmioReadWrite<u16>),
         (0x96 => pub optype: MmioReadWrite<u16>),
         (0x98 => pub opmenu: [MmioReadWrite<u32>; 2]),
-        (0xa0 => _reserved2),
+        (0xa0 => _reserved5),
         (0xc4 => pub lvscc: MmioReadWrite<u32, LVSCC::Register>),
         (0xc8 => pub uvscc: MmioReadWrite<u32>),
-        (0xcc => _reserved3),
+        (0xcc => _reserved6),
         (0xf8 => pub scs: MmioReadWrite<u32, SCS::Register>),
         (0xfc => pub bcr: MmioReadWrite<u32, BCR::Register>),
         (0x100 => @END),

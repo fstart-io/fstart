@@ -391,6 +391,8 @@ impl Board {
                 },
                 rollback_nv_index: NV_INDEX,
                 stage_window: WINDOW,
+                stage_role: BootstrapRole::Mainstage,
+                require_uncompressed: false,
             },
         }
     }
