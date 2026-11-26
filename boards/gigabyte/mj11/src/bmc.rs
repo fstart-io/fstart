@@ -76,6 +76,11 @@ pub fn early_init(fch: &impl FchHw) {
     sio.enable_uart(ast::SUART1, COM1, COM1_IRQ, 0);
 }
 
+/// Whether the BMC is up already.
+pub fn is_ready(gpio: &Gpio<impl Window>) -> bool {
+    crate::gpio::bmc_ready(gpio)
+}
+
 /// Wait for the BMC before its VGA is used.
 pub fn wait_ready(gpio: &Gpio<impl Window>, clock: Tsc) {
     crate::gpio::wait_for_bmc(gpio, &mut { clock });
@@ -134,7 +139,8 @@ pub struct PostDone {
 }
 
 /// The end-of-POST commands over KCS: the boot SEL entry, the power restore
-/// policy and ErP off. [`PostDone::apply`] uses the answers.
+/// policy and ErP off. A future, for the stage to overlap with DXIO
+/// training while the BMC is up; [`PostDone::apply`] uses the answers.
 ///
 /// # Safety
 /// The KCS ports are the ones [`early_init`] decodes to the BMC, and

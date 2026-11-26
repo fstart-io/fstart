@@ -44,11 +44,22 @@ const BMC_READY: u8 = 149;
 /// 500 ms each: the vendor "2 minutes" default.
 const BMC_READY_POLLS: u32 = 240;
 
+/// GPIO149 with debounce 5 on IOMUX function 1; `false` if it can't be
+/// configured.
+fn configure_bmc_ready(gpio: &Gpio<impl Window>) -> bool {
+    let ready = Pad::native_with(BMC_READY, 1, Control::DEBOUNCE.val(5));
+    gpio.configure(&[ready], &[]).is_ok()
+}
+
+/// Whether the BMC is up, without waiting for it.
+pub fn bmc_ready(gpio: &Gpio<impl Window>) -> bool {
+    configure_bmc_ready(gpio) && gpio.get(BMC_READY) == Ok(false)
+}
+
 /// GbtVgaInitial waits for the BMC before it uses the AST2500 VGA: GPIO149
 /// with debounce 5 on IOMUX function 1, then poll the pin.
 pub fn wait_for_bmc(gpio: &Gpio<impl Window>, clock: &mut impl DelayNs) {
-    let ready = Pad::native_with(BMC_READY, 1, Control::DEBOUNCE.val(5));
-    if gpio.configure(&[ready], &[]).is_err() {
+    if !configure_bmc_ready(gpio) {
         return;
     }
     let waited = (0..BMC_READY_POLLS).find(|&poll| {
