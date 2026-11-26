@@ -25,7 +25,21 @@ fn main() -> ! {
     let stage = stage.console(&CONSOLE, bmc::CONSOLE).init_fch();
     let riser = mj11::program_i2c_devices(&stage.hw().gpio(), stage.clock());
     mj11::clear_pm1(&stage.hw().fch);
-    let stage = stage.train_dxio(&mj11::dxio(riser));
+    // A BMC that is up takes its end-of-POST commands (290-380 ms of KCS)
+    // while the SMU trains the links (about 1 s). One that still boots (AC
+    // power-on) takes them where it always did, after `bmc::wait_ready`.
+    let clock = stage.clock();
+    let dxio = mj11::dxio(riser);
+    let (stage, post_done) = if bmc::is_ready(&stage.hw().gpio()) {
+        let (stage, post_done) = task::block_on(task::join(
+            stage.train_dxio_async(&dxio),
+            // SAFETY: the KCS ports `bmc::early_init` decodes; only used here.
+            unsafe { bmc::post_done(clock) },
+        ));
+        (stage, Some(post_done))
+    } else {
+        (stage.train_dxio(&dxio), None)
+    };
     bmc::wait_ready(&stage.hw().gpio(), stage.clock());
     let stage = stage.init_chipset(());
     // Apply board PCIe TX presets and USB2 PHY tuning after init_chipset so
@@ -47,8 +61,10 @@ fn main() -> ! {
             stage.fail("ASPEED display")
         });
     stage.set_framebuffer(framebuffer);
-    // SAFETY: the KCS ports `bmc::early_init` decodes; only used here.
-    task::block_on(unsafe { bmc::post_done(stage.clock()) }).apply(&stage.hw().fch);
+    post_done
+        // SAFETY: as above.
+        .unwrap_or_else(|| task::block_on(unsafe { bmc::post_done(clock) }))
+        .apply(&stage.hw().fch);
     let stage = stage.ready_to_boot();
     bmc::hand_dimm_smbus_to_bmc(&stage.hw().gpio(), &stage.hw().fch);
     stage.emit_tables(&mj11::SMBIOS).boot()
