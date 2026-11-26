@@ -15,26 +15,29 @@ pub type Name = [u8; 48];
 
 /// Read the name with the SMU's `get_name` message (dword index in, dword
 /// out), the fallback if the SMU doesn't answer or has none.
-pub fn read<M: SmuMessages + ?Sized>(smu: &M, get_name: u32) -> Name {
+pub async fn read_async<M: SmuMessages + ?Sized>(smu: &M, get_name: u32) -> Name {
     let mut name = [0u8; 48];
-    let ok = name
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .enumerate()
-        .all(|(i, chunk)| {
-            let mut args = [0; ARGUMENT_COUNT];
-            args[0] = i as u32;
-            let sent = smu.send(get_name, &mut args).is_ok();
-            *chunk = args[0].to_le_bytes();
-            sent
-        });
+    let mut ok = true;
+    for (i, chunk) in name.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut args = [0; ARGUMENT_COUNT];
+        args[0] = i as u32;
+        ok = smu.send_async(get_name, &mut args).await.is_ok();
+        *chunk = args[0].to_le_bytes();
+        if !ok {
+            break;
+        }
+    }
     if !ok || name[0] == 0 {
         name = [0; 48];
         name[..FALLBACK.len()].copy_from_slice(FALLBACK);
     }
     name[47] = 0;
     name
+}
+
+/// [`read_async`] for a caller with nothing to overlap.
+pub fn read<M: SmuMessages + ?Sized>(smu: &M, get_name: u32) -> Name {
+    fstart_core::task::block_on(read_async(smu, get_name))
 }
 
 /// The name up to its NUL, for logs.
@@ -72,7 +75,11 @@ mod tests {
 
     struct Smu(&'static [u8]);
     impl SmuMessages for Smu {
-        fn send(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), SmuError> {
+        async fn send_async(
+            &self,
+            id: u32,
+            args: &mut [u32; ARGUMENT_COUNT],
+        ) -> Result<(), SmuError> {
             assert_eq!(id, 0x28);
             let i = args[0] as usize * 4;
             let mut b = [0u8; 4];

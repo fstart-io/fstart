@@ -320,9 +320,16 @@ impl<'a, S: Soc, P: ConfigRegionAccess + Copy, D: DelayNs> DieSmu<'a, S, P, D> {
     }
 }
 impl<S: Soc, P: ConfigRegionAccess + Copy, D: DelayNs> SmuMessages for DieSmu<'_, S, P, D> {
-    fn send(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), Error> {
-        let reply = self.die.smu(id, *args, &mut **self.delay.borrow_mut());
-        *args = reply.inspect_err(|_| {
+    async fn send_async(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), Error> {
+        let smn = self.die.smn();
+        // The delay is borrowed per poll, not across them.
+        let wait = super::Polls::new(
+            |us| self.delay.borrow_mut().delay_us(us),
+            super::DEFAULT_TIMEOUT_US,
+            super::POLL_US,
+        );
+        let reply = S::SMU.exchange(&smn, id, *args, wait).await;
+        *args = reply.and_then(super::Reply::ok).inspect_err(|_| {
             fstart_log::error!(
                 "SMU {} message {} failed",
                 self.die.index(),
@@ -336,11 +343,12 @@ impl<S: Soc, P: ConfigRegionAccess + Copy, D: DelayNs> SmuMessages for DieSmu<'_
 
 /// The CPU name string from die `die`'s SMU (the fallback if it has none),
 /// logged.
-pub fn name<S: Soc, P: ConfigRegionAccess + Copy>(
+pub async fn name<S: Soc, P: ConfigRegionAccess + Copy>(
     die: &Die<S, P>,
     delay: &mut impl DelayNs,
 ) -> crate::ccx::brand::Name {
-    let name = crate::ccx::brand::read(&DieSmu::new(die, delay), msg::GET_NAME_STRING);
+    let smu = DieSmu::new(die, delay);
+    let name = crate::ccx::brand::read_async(&smu, msg::GET_NAME_STRING).await;
     fstart_log::info!("CPU: {}", crate::ccx::brand::as_str(&name));
     name
 }

@@ -82,7 +82,7 @@ pub enum Error<E> {
 /// The caller exclusively owns the retained MPIO mailbox. `dma` must remain
 /// reserved until reset, including after a failed request. `sync` must
 /// publish the written HFC bytes to the retained firmware.
-pub unsafe fn discover<const N: usize>(
+pub async unsafe fn discover<const N: usize>(
     mailbox: &mut Mailbox,
     smn: &impl SmnAccess,
     dma: &DmaBuffer,
@@ -111,40 +111,47 @@ pub unsafe fn discover<const N: usize>(
     }
     mailbox
         .wait_idle(smn, timer, idle_reads)
+        .await
         .map_err(Error::Transport)?;
     // SAFETY: constructor and caller's pinned DMA contract.
     unsafe { sync(dma.as_ptr(), connectors.len() * 12) };
     unsafe {
-        mailbox.request(
-            smn,
-            msg::I2C_ENUMERATE,
-            [dma.phys(0), connectors.len() as u32, 0, 0, 0, 0],
-            timer,
-        )
+        mailbox
+            .request(
+                smn,
+                msg::I2C_ENUMERATE,
+                [dma.phys(0), connectors.len() as u32, 0, 0, 0, 0],
+                timer,
+            )
+            .await
     }
     .map_err(Error::Transport)?;
     mailbox
         .wait_idle(smn, timer, idle_reads)
+        .await
         .map_err(Error::Transport)?;
-    endpoints(connectors, |hfc, dfc| {
+    endpoints(connectors, async |hfc, dfc| {
         let reply = unsafe {
-            mailbox.request(
-                smn,
-                msg::I2C_DEVICE,
-                [hfc.into(), dfc.into(), 0, 0, 0, 0],
-                timer,
-            )
+            mailbox
+                .request(
+                    smn,
+                    msg::I2C_DEVICE,
+                    [hfc.into(), dfc.into(), 0, 0, 0, 0],
+                    timer,
+                )
+                .await
         }?;
-        mailbox.wait_idle(smn, timer, idle_reads)?;
+        mailbox.wait_idle(smn, timer, idle_reads).await?;
         Ok(reply)
     })
+    .await
 }
 
 /// Read each DFC at most once. The descriptor starts at reply dword 1;
 /// reply dword 0 isn't a status or the descriptor's HFC index.
-pub fn endpoints<E, const N: usize>(
+pub async fn endpoints<E, const N: usize>(
     connectors: &[Connector],
-    mut query: impl FnMut(u8, u8) -> Result<[u32; 6], E>,
+    mut query: impl AsyncFnMut(u8, u8) -> Result<[u32; 6], E>,
 ) -> Result<Vec<Endpoint, N>, Error<E>> {
     let mut out = Vec::new();
     for (index, &connector) in connectors.iter().enumerate() {
@@ -154,7 +161,7 @@ pub fn endpoints<E, const N: usize>(
         let mut dfc = 0;
         let mut lanes = 0u32;
         while dfc < count {
-            let reply = query(hfc, dfc).map_err(Error::Transport)?;
+            let reply = query(hfc, dfc).await.map_err(Error::Transport)?;
             let [id, event, count_lo, count_hi] = reply[1].to_le_bytes();
             let reported = u16::from_le_bytes([count_lo, count_hi]);
             if id != hfc || reported > 16 || (dfc != 0 && reported != u16::from(count)) {
@@ -233,6 +240,7 @@ pub fn endpoints<E, const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fstart_core::task::block_on;
     const HFC: Connector = Connector {
         first: 96,
         wire_first: None,
@@ -257,7 +265,7 @@ mod tests {
             HFC.encode().unwrap(),
             [0, 0, 128, 96, 255, 255, 0, 16, 112, 0, 0, 0]
         );
-        let rows = endpoints::<(), 8>(&[HFC], |_, d| Ok(reply(d * 4, 4))).unwrap();
+        let rows = block_on(endpoints::<(), 8>(&[HFC], async |_, d| Ok(reply(d * 4, 4)))).unwrap();
         assert_eq!(
             (
                 rows[0].port.start,
@@ -271,9 +279,9 @@ mod tests {
     }
     #[test]
     fn sata_type_four_reproduces_v241_controller_and_policy() {
-        let rows = endpoints::<(), 8>(&[HFC], |_, _| {
+        let rows = block_on(endpoints::<(), 8>(&[HFC], async |_, _| {
             Ok([0, 0x0001_0100, u32::from_le_bytes([0, 1, 4, 4]), 4, 0, 0])
-        })
+        }))
         .unwrap();
         assert_eq!(rows[0].port.kind, Kind::Sata);
         assert!(!rows[0].perst);
@@ -300,19 +308,26 @@ mod tests {
     #[test]
     fn malformed_results_do_not_create_ports() {
         assert_eq!(
-            endpoints::<(), 8>(&[HFC], |_, _| Ok(reply(0, 4))),
+            block_on(endpoints::<(), 8>(&[HFC], async |_, _| Ok(reply(0, 4)))),
             Err(Error::Overlap)
         );
         assert_eq!(
-            endpoints::<(), 8>(&[HFC], |_, _| Ok(reply(6, 4))),
+            block_on(endpoints::<(), 8>(&[HFC], async |_, _| Ok(reply(6, 4)))),
             Err(Error::Reply)
         );
         assert_eq!(
-            endpoints::<(), 8>(&[HFC], |_, _| Ok([0, 0x0011_0100, 0, 0, 0, 0])),
+            block_on(endpoints::<(), 8>(&[HFC], async |_, _| Ok([
+                0,
+                0x0011_0100,
+                0,
+                0,
+                0,
+                0
+            ]))),
             Err(Error::Reply)
         );
         assert_eq!(
-            endpoints::<(), 8>(&[HFC], |_, _| Err(())),
+            block_on(endpoints::<(), 8>(&[HFC], async |_, _| Err(()))),
             Err(Error::Transport(()))
         );
     }

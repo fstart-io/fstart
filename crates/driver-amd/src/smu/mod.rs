@@ -8,7 +8,11 @@
 //! [`SmuMessages`] is the contract the blocks that talk to the SMU program
 //! against; [`Smu`] implements it for one mailbox.
 use crate::smn::{Smn, SmnAccess, SmnReg};
+use core::future::{Future, poll_fn};
+use core::pin::Pin;
+use core::task::{Poll, ready};
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::Timer;
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::{
     interfaces::{Readable, Writeable},
@@ -86,37 +90,185 @@ pub struct Mailbox {
     /// The V11 response reads zero until the first message completes.
     pub wait_before: bool,
 }
+impl Reply {
+    /// The reply arguments of a message the SMU completed with [`OK`].
+    pub fn ok(self) -> Result<[u32; ARGUMENT_COUNT], Error> {
+        if self.status != OK {
+            return Err(Error::Rejected(self.status));
+        }
+        Ok(self.arguments)
+    }
+}
+
+/// What bounds a wait for the mailbox, and what a poll without a response
+/// costs: the two ways the one protocol ([`Mailbox::exchange`]) waits.
+trait Wait {
+    /// A wait begins.
+    fn begin(&mut self);
+    /// A poll found no response: whether there is time for another.
+    fn again(&mut self) -> bool;
+    /// How long the wait took, for the log.
+    fn took_ms(&mut self) -> u64;
+}
+
+/// Counted polls a delay apart, for a caller that holds a delay and no
+/// clock: `timeout_us / poll_us` of them (a nominal bound: the accesses
+/// take time too). The delay blocks.
+struct Polls<F> {
+    delay_us: F,
+    poll_us: u32,
+    limit: u32,
+    polls: u32,
+}
+impl<F: FnMut(u32)> Polls<F> {
+    fn new(delay_us: F, timeout_us: u32, poll_us: u32) -> Self {
+        let poll_us = poll_us.max(1);
+        Self {
+            delay_us,
+            poll_us,
+            limit: timeout_us / poll_us,
+            polls: 0,
+        }
+    }
+}
+impl<F: FnMut(u32)> Wait for Polls<F> {
+    fn begin(&mut self) {
+        self.polls = 0;
+    }
+    fn again(&mut self) -> bool {
+        (self.delay_us)(self.poll_us);
+        self.polls += 1;
+        self.polls < self.limit
+    }
+    fn took_ms(&mut self) -> u64 {
+        u64::from(self.polls) * u64::from(self.poll_us) / 1000
+    }
+}
+
+/// A deadline on a clock, for a caller that yields between polls.
+struct Deadline<'a, T: ?Sized> {
+    timer: &'a T,
+    timeout_us: u32,
+    start: u64,
+}
+impl<'a, T: Timer + ?Sized> Deadline<'a, T> {
+    fn new(timer: &'a T, timeout_us: u32) -> Self {
+        Self {
+            timer,
+            timeout_us,
+            start: 0,
+        }
+    }
+    fn elapsed_us(&self) -> u64 {
+        self.timer.timestamp_us().wrapping_sub(self.start)
+    }
+}
+impl<T: Timer + ?Sized> Wait for Deadline<'_, T> {
+    fn begin(&mut self) {
+        self.start = self.timer.timestamp_us();
+    }
+    fn again(&mut self) -> bool {
+        self.elapsed_us() < u64::from(self.timeout_us)
+    }
+    fn took_ms(&mut self) -> u64 {
+        self.elapsed_us() / 1000
+    }
+}
+
+/// The waits of one message.
+#[derive(Clone, Copy)]
+enum Exchange {
+    New,
+    /// For the previous message's response ([`Mailbox::wait_before`]).
+    Previous,
+    /// For this message's response.
+    Response,
+}
+
 impl Mailbox {
     pub const fn argument(&self, i: usize) -> SmnReg {
         self.arguments.offset(4 * i as u32)
     }
-    /// The nonzero response and the polls it took, `None` at the timeout.
-    fn poll(
+
+    /// The nonzero response, if there is one within `wait`; `timeout` if
+    /// not. The response is read once more after the time is up, so that
+    /// one that arrived right at the end is not reported as a timeout.
+    fn poll_response(
         &self,
         smn: &impl SmnAccess,
-        delay: &mut impl DelayNs,
-        timeout_us: u32,
-        poll_us: u32,
-    ) -> Result<Option<(u32, u32)>, Error> {
-        let poll_us = poll_us.max(1);
-        for polls in 0..timeout_us / poll_us {
-            let response = smn.reg(self.response).get();
-            // All-ones is an unavailable aperture, never previous readiness or
-            // a completed nonstandard response. Native common timeout is zero.
-            if response == u32::MAX {
-                return Err(Error::Unavailable);
-            }
-            if response != 0 {
-                return Ok(Some((response, polls)));
-            }
-            delay.delay_us(poll_us);
+        wait: &mut impl Wait,
+        timeout: Error,
+    ) -> Poll<Result<u32, Error>> {
+        // All-ones is an unavailable aperture, never previous readiness or
+        // a completed nonstandard response. Native common timeout is zero.
+        let response = || match smn.reg(self.response).get() {
+            u32::MAX => Some(Err(Error::Unavailable)),
+            0 => None,
+            response => Some(Ok(response)),
+        };
+        if let Some(response) = response() {
+            return Poll::Ready(response);
         }
-        Ok(None)
+        if wait.again() {
+            return Poll::Pending;
+        }
+        Poll::Ready(response().unwrap_or(Err(timeout)))
     }
 
-    /// Return the raw completed response without declaring a nonstandard status
-    /// successful. Previous nonzero responses, except all-ones, count as
-    /// readiness. Clear the response BEFORE the arguments, submit the command LAST.
+    /// One message: the only implementation of the protocol, behind the
+    /// blocking requests and the futures alike. Previous nonzero responses,
+    /// except all-ones, count as readiness. Clear the response BEFORE the
+    /// arguments, submit the command LAST ([`Self::post`]). Each of its
+    /// waits is bounded by `wait`.
+    ///
+    /// A [`poll_fn`] state machine and no `async fn`: SMM handlers send
+    /// messages and link no panic (`fstart_core::task`).
+    fn exchange<'a>(
+        &'a self,
+        smn: &'a impl SmnAccess,
+        message: u32,
+        arguments: [u32; ARGUMENT_COUNT],
+        mut wait: impl Wait + Unpin + 'a,
+    ) -> impl Future<Output = Result<Reply, Error>> + Unpin + 'a {
+        let mut exchange = Exchange::New;
+        poll_fn(move |_| {
+            loop {
+                match exchange {
+                    Exchange::New => {
+                        wait.begin();
+                        exchange = if self.wait_before {
+                            Exchange::Previous
+                        } else {
+                            self.post(smn, message, arguments);
+                            Exchange::Response
+                        };
+                    }
+                    Exchange::Previous => {
+                        ready!(self.poll_response(smn, &mut wait, Error::BusyTimeout)?);
+                        self.post(smn, message, arguments);
+                        wait.begin();
+                        exchange = Exchange::Response;
+                    }
+                    Exchange::Response => {
+                        let status =
+                            ready!(self.poll_response(smn, &mut wait, Error::CompletionTimeout)?);
+                        let took_ms = wait.took_ms();
+                        if took_ms > u64::from(SLOW_MS) {
+                            fstart_log::info!("smu: message {:#x} took {} ms", message, took_ms);
+                        }
+                        return Poll::Ready(Ok(Reply {
+                            status,
+                            arguments: core::array::from_fn(|i| smn.reg(self.argument(i)).get()),
+                        }));
+                    }
+                }
+            }
+        })
+    }
+
+    /// One message, blocking. Returns the raw completed response without
+    /// declaring a nonstandard status successful. Each wait is bounded by
+    /// [`DEFAULT_TIMEOUT_US`] of polls a delay apart.
     pub fn request_raw(
         &self,
         smn: &impl SmnAccess,
@@ -124,36 +276,21 @@ impl Mailbox {
         arguments: [u32; ARGUMENT_COUNT],
         delay: &mut impl DelayNs,
     ) -> Result<Reply, Error> {
-        self.request_raw_within(smn, message, arguments, delay, DEFAULT_TIMEOUT_US, POLL_US)
+        let wait = Polls::new(|us| delay.delay_us(us), DEFAULT_TIMEOUT_US, POLL_US);
+        fstart_core::task::block_on(self.exchange(smn, message, arguments, wait))
     }
 
-    /// [`Self::request_raw`], each wait bounded by `timeout_us` of polls
-    /// `poll_us` apart (a nominal bound: the accesses take time too).
-    pub fn request_raw_within(
-        &self,
-        smn: &impl SmnAccess,
+    /// [`Self::request_raw`] as a future that yields between polls, each
+    /// wait bounded by `timeout_us` on `timer`.
+    pub fn request_raw_within_async<'a>(
+        &'a self,
+        smn: &'a impl SmnAccess,
         message: u32,
         arguments: [u32; ARGUMENT_COUNT],
-        delay: &mut impl DelayNs,
+        timer: &'a (impl Timer + ?Sized),
         timeout_us: u32,
-        poll_us: u32,
-    ) -> Result<Reply, Error> {
-        if self.wait_before {
-            self.poll(smn, delay, timeout_us, poll_us)?
-                .ok_or(Error::BusyTimeout)?;
-        }
-        self.post(smn, message, arguments);
-        let (response, polls) = self
-            .poll(smn, delay, timeout_us, poll_us)?
-            .ok_or(Error::CompletionTimeout)?;
-        let took_ms = polls * poll_us.max(1) / 1000;
-        if took_ms > SLOW_MS {
-            fstart_log::info!("smu: message {:#x} took {} ms", message, took_ms);
-        }
-        Ok(Reply {
-            status: response,
-            arguments: core::array::from_fn(|i| smn.reg(self.argument(i)).get()),
-        })
+    ) -> impl Future<Output = Result<Reply, Error>> + Unpin + 'a {
+        self.exchange(smn, message, arguments, Deadline::new(timer, timeout_us))
     }
 
     /// Submit `message` without waiting for the mailbox or the response:
@@ -171,6 +308,7 @@ impl Mailbox {
         smn.reg(command).set(message);
     }
 
+    /// One message the SMU has to complete with [`OK`], blocking.
     pub fn request(
         &self,
         smn: &impl SmnAccess,
@@ -178,11 +316,7 @@ impl Mailbox {
         arguments: [u32; ARGUMENT_COUNT],
         delay: &mut impl DelayNs,
     ) -> Result<[u32; ARGUMENT_COUNT], Error> {
-        let reply = self.request_raw(smn, message, arguments, delay)?;
-        if reply.status != OK {
-            return Err(Error::Rejected(reply.status));
-        }
-        Ok(reply.arguments)
+        self.request_raw(smn, message, arguments, delay)?.ok()
     }
 
     /// [`TEST`].
@@ -190,20 +324,55 @@ impl Mailbox {
         self.request(smn, TEST, [0xaa55_aa55, 0, 0, 0, 0, 0], delay)
             .map(drop)
     }
+
+    /// [`TEST`] as a future that yields between polls.
+    pub async fn test_async(
+        &self,
+        smn: &impl SmnAccess,
+        timer: &(impl Timer + ?Sized),
+    ) -> Result<(), Error> {
+        let arguments = [0xaa55_aa55, 0, 0, 0, 0, 0];
+        self.request_raw_within_async(smn, TEST, arguments, timer, DEFAULT_TIMEOUT_US)
+            .await?
+            .ok()
+            .map(drop)
+    }
 }
 
 /// Sends SMU messages to one SMU instance (a die on Naples, Zeppelin and
-/// Picasso, an IOD on Rome and Milan).
+/// Picasso, an IOD on Rome and Milan, a socket on Genoa and Siena).
 pub trait SmuMessages {
     /// Send message `id` with `args`; on success `args` holds the response
-    /// arguments.
-    fn send(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), Error>;
+    /// arguments. The future yields while the SMU works, so that a caller
+    /// can overlap the long messages (DXIO link training) with other work.
+    fn send_async<'a>(
+        &'a self,
+        id: u32,
+        args: &'a mut [u32; ARGUMENT_COUNT],
+    ) -> impl Future<Output = Result<(), Error>> + 'a;
+
+    /// [`Self::send_async`] for a caller with nothing to overlap, and for
+    /// SMM. Not inside a future: it blocks (`fstart_core::task`).
+    fn send(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), Error> {
+        fstart_core::task::block_on(self.send_async(id, args))
+    }
 }
 
 /// Send `id` with `arg0` (other arguments zero); returns response arg 0.
 pub fn send1<M: SmuMessages + ?Sized>(smu: &M, id: u32, arg0: u32) -> Result<u32, Error> {
     let mut args = [arg0, 0, 0, 0, 0, 0];
     smu.send(id, &mut args)?;
+    Ok(args[0])
+}
+
+/// [`send1`] as a future.
+pub async fn send1_async<M: SmuMessages + ?Sized>(
+    smu: &M,
+    id: u32,
+    arg0: u32,
+) -> Result<u32, Error> {
+    let mut args = [arg0, 0, 0, 0, 0, 0];
+    smu.send_async(id, &mut args).await?;
     Ok(args[0])
 }
 
@@ -214,36 +383,38 @@ pub fn send_addr<M: SmuMessages + ?Sized>(smu: &M, id: u32, addr: u64) -> Result
     smu.send(id, &mut args)
 }
 
+/// [`send_addr`] as a future.
+pub async fn send_addr_async<M: SmuMessages + ?Sized>(
+    smu: &M,
+    id: u32,
+    addr: u64,
+) -> Result<(), Error> {
+    let mut args = [addr as u32, (addr >> 32) as u32, 0, 0, 0, 0];
+    smu.send_async(id, &mut args).await
+}
+
 /// One SMU's mailbox, reached through `smn`.
 pub struct Smu<P, D> {
     smn: Smn<P>,
     mailbox: Mailbox,
-    /// Copied in and out per message: a `RefCell` would link a panic path
-    /// into the SMM handler.
-    delay: core::cell::Cell<D>,
+    timer: D,
     timeout_us: u32,
-    poll_us: u32,
     /// Message IDs at or above this are rejected without being sent
     /// (AGESA's V11 service range check: Rome < 0x3E, Milan < 0x4A).
     id_limit: u32,
 }
-impl<P: ConfigRegionAccess, D: DelayNs + Copy> Smu<P, D> {
+impl<P: ConfigRegionAccess, D: Timer> Smu<P, D> {
     /// `smn` reaches the SMU: the die's root bus (Naples, Zeppelin,
-    /// Picasso) or any root bus of the socket (Rome, Milan). Nothing else
-    /// sends messages while this value is used.
-    pub fn new(smn: Smn<P>, mailbox: Mailbox, delay: D, id_limit: u32) -> Self {
+    /// Picasso) or any root bus of the socket (Rome, Milan, Genoa, Siena).
+    /// Nothing else sends messages while this value is used.
+    pub fn new(smn: Smn<P>, mailbox: Mailbox, timer: D, id_limit: u32) -> Self {
         Self {
             smn,
             mailbox,
-            delay: core::cell::Cell::new(delay),
+            timer,
             timeout_us: DEFAULT_TIMEOUT_US,
-            poll_us: POLL_US,
             id_limit,
         }
-    }
-    /// Poll every `poll_us` instead.
-    pub fn with_poll_us(self, poll_us: u32) -> Self {
-        Self { poll_us, ..self }
     }
     /// Replace the bound of each wait.
     pub fn with_timeout_us(self, timeout_us: u32) -> Self {
@@ -253,40 +424,58 @@ impl<P: ConfigRegionAccess, D: DelayNs + Copy> Smu<P, D> {
         &self.smn
     }
 }
-impl<P: ConfigRegionAccess, D: DelayNs + Copy> SmuMessages for Smu<P, D> {
-    fn send(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), Error> {
-        if id >= self.id_limit {
-            fstart_log::error!(
-                "smu: message {:#x} exceeds ID limit {:#x}",
+impl<P: ConfigRegionAccess, D: Timer> SmuMessages for Smu<P, D> {
+    /// No `async fn`: the SMM handlers send through this, and link no panic
+    /// (`fstart_core::task`).
+    fn send_async<'a>(
+        &'a self,
+        id: u32,
+        args: &'a mut [u32; ARGUMENT_COUNT],
+    ) -> impl Future<Output = Result<(), Error>> + 'a {
+        // An ID past the limit is not sent at all.
+        let mut exchange = (id < self.id_limit).then(|| {
+            self.mailbox.request_raw_within_async(
+                &self.smn,
                 id,
-                self.id_limit
-            );
-            return Err(Error::Rejected(response::UNKNOWN_CMD));
-        }
-        let mut delay = self.delay.get();
-        let reply = self.mailbox.request_raw_within(
-            &self.smn,
-            id,
-            *args,
-            &mut delay,
-            self.timeout_us,
-            self.poll_us,
-        );
-        self.delay.set(delay);
-        let reply = reply.inspect_err(|error| match error {
-            Error::BusyTimeout => fstart_log::error!("smu: timed out before message {:#x}", id),
-            Error::CompletionTimeout => fstart_log::error!("smu: message {:#x} timed out", id),
-            Error::Unavailable => fstart_log::error!("smu: message {:#x} mailbox unavailable", id),
-            Error::Rejected(code) => {
-                fstart_log::error!("smu: message {:#x} response {:#x}", id, *code)
-            }
-        })?;
-        if reply.status != OK {
-            fstart_log::error!("smu: message {:#x} response {:#x}", id, reply.status);
-            return Err(Error::Rejected(reply.status));
-        }
-        *args = reply.arguments;
-        Ok(())
+                *args,
+                &self.timer,
+                self.timeout_us,
+            )
+        });
+        poll_fn(move |cx| {
+            let Some(exchange) = exchange.as_mut() else {
+                fstart_log::error!(
+                    "smu: message {:#x} exceeds ID limit {:#x}",
+                    id,
+                    self.id_limit
+                );
+                return Poll::Ready(Err(Error::Rejected(response::UNKNOWN_CMD)));
+            };
+            let reply = ready!(Pin::new(exchange).poll(cx)).and_then(Reply::ok);
+            Poll::Ready(match reply {
+                Ok(arguments) => {
+                    *args = arguments;
+                    Ok(())
+                }
+                Err(error) => {
+                    match error {
+                        Error::BusyTimeout => {
+                            fstart_log::error!("smu: timed out before message {:#x}", id)
+                        }
+                        Error::CompletionTimeout => {
+                            fstart_log::error!("smu: message {:#x} timed out", id)
+                        }
+                        Error::Unavailable => {
+                            fstart_log::error!("smu: message {:#x} mailbox unavailable", id)
+                        }
+                        Error::Rejected(code) => {
+                            fstart_log::error!("smu: message {:#x} response {:#x}", id, code)
+                        }
+                    }
+                    Err(error)
+                }
+            })
+        })
     }
 }
 
@@ -303,10 +492,20 @@ pub(crate) mod model {
     use crate::smn::model::Model;
     use crate::smn::{SMN_DATA, Smn};
 
-    /// No delay: the model answers at once or never.
-    pub type NoDelay = crate::ccx::tsc::testing::Delay<fn(u32)>;
-    pub fn no_delay() -> NoDelay {
-        crate::ccx::tsc::testing::Delay(|_| {})
+    /// A clock that advances 100 ms per read: a model that never answers
+    /// reaches a wait's timeout in a few polls.
+    #[derive(Default)]
+    pub struct FastTimer(core::sync::atomic::AtomicU64);
+
+    impl fstart_core::services::Timer for FastTimer {
+        fn delay_us(&self, us: u64) {
+            self.0.fetch_add(us, core::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn timestamp_us(&self) -> u64 {
+            self.0
+                .fetch_add(100_000, core::sync::atomic::Ordering::Relaxed)
+        }
     }
 
     /// Messages received: `(id, args)`.
@@ -376,10 +575,10 @@ pub(crate) mod model {
 
     impl SmuModel {
         /// An [`Smu`] on this model.
-        pub fn smu(&self, id_limit: u32) -> Smu<Self, NoDelay> {
+        pub fn smu(&self, id_limit: u32) -> Smu<Self, FastTimer> {
             // SAFETY: a host model.
             let smn = unsafe { Smn::new(self.clone()) };
-            Smu::new(smn, self.regs, no_delay(), id_limit)
+            Smu::new(smn, self.regs, FastTimer::default(), id_limit)
         }
     }
 }

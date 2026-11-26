@@ -165,7 +165,7 @@ pub struct Trained {
 /// IOAPIC and IOMMU BARs, then DXIO link training. Board work that needs
 /// trained links runs after this.
 #[allow(clippy::too_many_arguments)]
-pub fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
+pub async fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
     dies: &[Die<P>],
     fch: &impl FchHw,
     msr: &impl MsrAccess,
@@ -191,7 +191,7 @@ pub fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
         }
     }
     ccx::zp::bsp_init(msr, revision, Thread::current());
-    let name = smu::name(&dies[0], clock);
+    let name = smu::name(&dies[0], clock).await;
     for die in dies {
         iohc::dram_map(die, top_mem as u32, top_mem2);
     }
@@ -220,6 +220,7 @@ pub fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
             buffers,
             timer,
         )
+        .await
     }
     .map_err(|_| "DXIO training")?;
     for port in topology[0].ports.iter().flatten() {

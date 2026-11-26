@@ -14,7 +14,6 @@ use super::{
 };
 use crate::{smn::Smn, smu, soc::Soc};
 use core::marker::PhantomData;
-use embedded_hal::delay::DelayNs;
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::interfaces::Readable;
 
@@ -73,18 +72,9 @@ impl<S: Soc, P: ConfigRegionAccess + Copy> Die<S, P> {
         // SAFETY: as above.
         unsafe { Df::for_node(self.pci, self.index) }
     }
-    /// This die's SMU as a message sink (no ID limit), waiting with `delay`.
-    pub fn mailbox<D: DelayNs + Copy>(&self, delay: D) -> smu::Smu<P, D> {
-        smu::Smu::new(self.smn(), S::SMU, delay, u32::MAX)
-    }
-    /// Send a message to this die's SMU.
-    pub fn smu(
-        &self,
-        message: u32,
-        arguments: [u32; smu::ARGUMENT_COUNT],
-        delay: &mut impl DelayNs,
-    ) -> Result<[u32; smu::ARGUMENT_COUNT], smu::Error> {
-        S::SMU.request(&self.smn(), message, arguments, delay)
+    /// This die's SMU as a message sink (no ID limit), waiting with `timer`.
+    pub fn mailbox<D: fstart_core::services::Timer>(&self, timer: D) -> smu::Smu<P, D> {
+        smu::Smu::new(self.smn(), S::SMU, timer, u32::MAX)
     }
 }
 

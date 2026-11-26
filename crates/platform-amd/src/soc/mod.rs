@@ -177,12 +177,13 @@ pub trait Init: Sized + 'static {
     /// With the memory map: up to the FCH's buses, which the board's
     /// devices on them wait for.
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<Self::FchUp, &'static str>;
-    /// Up to the trained links of the board's `lanes`.
-    fn train_dxio(
-        ctx: &Ctx<'_, Self>,
+    /// Up to the trained links of the board's `lanes`, yielding cooperatively
+    /// during SMU/MPIO waits so board tasks can overlap with link training.
+    fn train_dxio<'a, 'b>(
+        ctx: &'a Ctx<'a, Self>,
         fch_up: Self::FchUp,
-        lanes: Self::Lanes<'_>,
-    ) -> Result<Self::Trained, &'static str>;
+        lanes: Self::Lanes<'b>,
+    ) -> impl core::future::Future<Output = Result<Self::Trained, &'static str>> + use<'a, 'b, Self>;
     /// The rest of the silicon init before MP.
     fn init_chipset(
         ctx: &Ctx<'_, Self>,

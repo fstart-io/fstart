@@ -126,7 +126,7 @@ impl Window for Mem {
 pub struct Smu(pub Rc<RefCell<Vec<Message>>>);
 pub type Message = (u32, [u32; ARGUMENT_COUNT]);
 impl SmuMessages for Smu {
-    fn send(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), SmuError> {
+    async fn send_async(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), SmuError> {
         self.0.borrow_mut().push((id, *args));
         Ok(())
     }
