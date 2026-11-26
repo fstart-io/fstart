@@ -65,7 +65,8 @@ pub fn smbios_identity<'a>(
     }
 }
 
-/// Read the baseboard FRU (`MS-S378`) and system GUID over KCS.
+/// Read the baseboard FRU (`MS-S378`) and system GUID over KCS. The lanes
+/// follow the SKU it names ([`detect`]), so nothing overlaps with it here.
 pub fn read_fru(timer: Tsc) -> Option<fstart_driver_ipmi::fru::FruIdentity> {
     // SAFETY: firmware runs alone before SMM and the OS; V241's KCS decode
     // is installed by the ABL. Do not touch a channel in use.
@@ -75,7 +76,10 @@ pub fn read_fru(timer: Tsc) -> Option<fstart_driver_ipmi::fru::FruIdentity> {
     if !kcs.idle() {
         return None;
     }
-    fstart_driver_ipmi::fru::FruIdentity::read_system(&mut kcs, Some("MS-S378"))
+    fstart_core::task::block_on(fstart_driver_ipmi::fru::FruIdentity::read_system(
+        &mut kcs,
+        Some("MS-S378"),
+    ))
 }
 
 /// MSI's OEM request for the chassis SKU (the vendor's MPIO topology

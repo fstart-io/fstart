@@ -1,4 +1,8 @@
 //! IPMI over the KCS system interface.
+//!
+//! A command is a future, for a board to overlap with other work or to
+//! `fstart_core::task::block_on`. The commands SMM sends are blocking
+//! instead, on [`kcs::Kcs::request`]: SMM links no `async fn`.
 #![no_std]
 #[cfg(feature = "acpi")]
 extern crate alloc;
@@ -173,7 +177,8 @@ pub struct SleepNotify {
     pub sw_smi_base: u8,
 }
 
-/// The KCS budget of [`SleepNotify::report`]: 2000 polls 10 us apart, 20 ms.
+/// The KCS budget of [`SleepNotify::report`] ([`kcs::Kcs::with_poll_budget`]):
+/// 20 ms.
 pub const SMM_POLL_BUDGET: u32 = 2000;
 
 impl SleepNotify {
@@ -194,7 +199,7 @@ impl SleepNotify {
     ///
     /// # Safety
     /// The KCS ports are the board's, and the caller owns the CPUs (SMM).
-    pub unsafe fn report<D: embedded_hal::delay::DelayNs>(&self, command: u8, delay: D) {
+    pub unsafe fn report<D: fstart_core::services::Timer>(&self, command: u8, delay: D) {
         if self.states(command).is_some() {
             // SAFETY: the caller's.
             let kcs = unsafe { kcs::Kcs::new(self.kcs_port, self.kcs_spacing.into(), delay) };
@@ -209,7 +214,7 @@ impl SleepNotify {
         command: u8,
     ) -> Option<Result<(), Error>>
     where
-        D: embedded_hal::delay::DelayNs,
+        D: fstart_core::services::Timer,
         P: tock_registers::interfaces::Readable<T = u8>
             + tock_registers::interfaces::Writeable<T = u8>,
         S: tock_registers::interfaces::Readable<T = u8, R = kcs::Status::Register>
@@ -274,15 +279,17 @@ impl SleepNotify {
 
 impl<D, P, S> kcs::Kcs<D, P, S>
 where
-    D: embedded_hal::delay::DelayNs,
+    D: fstart_core::services::Timer,
     P: tock_registers::interfaces::Readable<T = u8> + tock_registers::interfaces::Writeable<T = u8>,
     S: tock_registers::interfaces::Readable<T = u8, R = kcs::Status::Register>
         + tock_registers::interfaces::Writeable<T = u8, R = kcs::Status::Register>,
 {
     /// IPMI Get Self Test Results. Both result bytes are required.
-    pub fn self_test(&mut self) -> Result<[u8; 2], Error> {
+    pub async fn self_test(&mut self) -> Result<[u8; 2], Error> {
         let mut buffer = [0; 8];
-        let data = self.request(NETFN_APP, GET_SELF_TEST, &[], &mut buffer)?;
+        let data = self
+            .request_async(NETFN_APP, GET_SELF_TEST, &[], &mut buffer)
+            .await?;
         let pair = data.get(..2).ok_or(Error::Short)?;
         Ok([pair[0], pair[1]])
     }
@@ -290,25 +297,30 @@ where
     /// Stop a stale running BIOS OS-load watchdog without replacing the
     /// expiry configuration or touching a watchdog owned by another use.
     /// IPMI Get/Set Watchdog Timer (27.2–27.3).
-    pub fn stop_inherited_os_load_watchdog(&mut self) -> Result<bool, Error> {
+    pub async fn stop_inherited_os_load_watchdog(&mut self) -> Result<bool, Error> {
         let mut buffer = [0; 12];
-        let data = self.request(NETFN_APP, GET_WATCHDOG, &[], &mut buffer)?;
+        let data = self
+            .request_async(NETFN_APP, GET_WATCHDOG, &[], &mut buffer)
+            .await?;
         let Some(request) = stop_os_load_request(data)? else {
             return Ok(false);
         };
-        self.request(NETFN_APP, SET_WATCHDOG, &request, &mut buffer)?;
+        self.request_async(NETFN_APP, SET_WATCHDOG, &request, &mut buffer)
+            .await?;
         Ok(true)
     }
 
-    pub fn chassis_status(&mut self) -> Result<ChassisStatus, Error> {
+    pub async fn chassis_status(&mut self) -> Result<ChassisStatus, Error> {
         let mut buffer = [0; 8];
-        let data = self.request(NETFN_CHASSIS, GET_CHASSIS_STATUS, &[], &mut buffer)?;
+        let data = self
+            .request_async(NETFN_CHASSIS, GET_CHASSIS_STATUS, &[], &mut buffer)
+            .await?;
         let &power_state = data.first().ok_or(Error::Short)?;
         Ok(ChassisStatus { power_state })
     }
 
     /// Set ACPI Power State (IPMI 2.0 §20.6): tell the BMC the system and
-    /// device power states (bit 7 = set the field).
+    /// device power states (bit 7 = set the field). Blocking: for SMM.
     pub fn set_acpi_power_state(&mut self, system: u8, device: u8) -> Result<(), Error> {
         let mut buffer = [0; 8];
         let request = [0x80 | system, 0x80 | device];
@@ -318,9 +330,11 @@ where
 
     /// Get System GUID (IPMI 2.0 §22.14): the 16 bytes as the BMC sends
     /// them ([`crate::fru::ipmi_guid_to_smbios_uuid`] on their order).
-    pub fn system_guid(&mut self) -> Result<[u8; 16], Error> {
+    pub async fn system_guid(&mut self) -> Result<[u8; 16], Error> {
         let mut buffer = [0u8; 24];
-        let data = self.request(NETFN_APP, GET_SYSTEM_GUID, &[], &mut buffer)?;
+        let data = self
+            .request_async(NETFN_APP, GET_SYSTEM_GUID, &[], &mut buffer)
+            .await?;
         data.get(..16)
             .and_then(|s| s.try_into().ok())
             .ok_or(Error::Short)
@@ -328,7 +342,7 @@ where
 
     /// Get FRU Inventory Area Info (IPMI 2.0 §34.1): returns `(area_size_bytes,
     /// word_access)`.
-    pub fn fru_inventory_area_info(&mut self, fru_id: u8) -> Result<(u16, bool), Error> {
+    pub async fn fru_inventory_area_info(&mut self, fru_id: u8) -> Result<(u16, bool), Error> {
         #[repr(C)]
         #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
         struct FruAreaInfoResponse {
@@ -336,12 +350,14 @@ where
             flags: u8,
         }
         let mut buffer = [0u8; 8];
-        let data = self.request(
-            NETFN_STORAGE,
-            GET_FRU_INVENTORY_AREA_INFO,
-            &[fru_id],
-            &mut buffer,
-        )?;
+        let data = self
+            .request_async(
+                NETFN_STORAGE,
+                GET_FRU_INVENTORY_AREA_INFO,
+                &[fru_id],
+                &mut buffer,
+            )
+            .await?;
         let (resp, _) = FruAreaInfoResponse::ref_from_prefix(data).map_err(|_| Error::Short)?;
         Ok((resp.area_size.get(), (resp.flags & 1) != 0))
     }
@@ -349,7 +365,7 @@ where
     /// Read FRU Data (IPMI 2.0 §34.2) starting at byte offset `start` into
     /// `out` in bounded chunks, retrying completion code `0x81` (FRU device
     /// busy). Returns the number of bytes read.
-    pub fn read_fru_range(
+    pub async fn read_fru_range(
         &mut self,
         fru_id: u8,
         start: u16,
@@ -394,7 +410,10 @@ where
             };
             let mut attempt = 0u8;
             let data = loop {
-                match self.request(NETFN_STORAGE, READ_FRU_DATA, req.as_bytes(), &mut buffer) {
+                match self
+                    .request_async(NETFN_STORAGE, READ_FRU_DATA, req.as_bytes(), &mut buffer)
+                    .await
+                {
                     Err(Error::Completion(FRU_BUSY)) if attempt < BUSY_RETRIES => {
                         attempt += 1;
                     }
@@ -418,8 +437,8 @@ where
     }
 
     /// Add a SEL entry; returns the record ID the BMC gave it.
-    pub fn add_sel(&mut self, record: &SelRecord) -> Result<u16, Error> {
-        self.add_sel_bytes(record.as_bytes())
+    pub async fn add_sel(&mut self, record: &SelRecord) -> Result<u16, Error> {
+        self.add_sel_bytes(record.as_bytes()).await
     }
 
     /// Platform Event Message (IPMI 2.0 §29.3) of `record`'s event: the
@@ -427,7 +446,7 @@ where
     /// timestamp. From the system interface the request carries the
     /// generator's ID (its low byte) before the event message. BMCs whose
     /// SEL takes no Add SEL Entry (Netflix OpenBMC on the S8040: completion
-    /// C1h) take events this way.
+    /// C1h) take events this way. Blocking: for SMM.
     pub fn platform_event(&mut self, record: &SelRecord) -> Result<(), Error> {
         #[repr(C)]
         #[derive(Clone, Copy, IntoBytes, Immutable)]
@@ -473,13 +492,15 @@ where
 
     /// Add an OEM non-timestamped entry. Unsupported BMCs return a completion
     /// error; the caller decides whether to disable or defer further logging.
-    pub fn add_oem_sel(&mut self, record: &OemSelRecord) -> Result<u16, Error> {
-        self.add_sel_bytes(record.as_bytes())
+    pub async fn add_oem_sel(&mut self, record: &OemSelRecord) -> Result<u16, Error> {
+        self.add_sel_bytes(record.as_bytes()).await
     }
 
-    fn add_sel_bytes(&mut self, record: &[u8]) -> Result<u16, Error> {
+    async fn add_sel_bytes(&mut self, record: &[u8]) -> Result<u16, Error> {
         let mut buffer = [0; 8];
-        let data = self.request(NETFN_STORAGE, ADD_SEL_ENTRY, record, &mut buffer)?;
+        let data = self
+            .request_async(NETFN_STORAGE, ADD_SEL_ENTRY, record, &mut buffer)
+            .await?;
         let (record_id, _) = U16::ref_from_prefix(data).map_err(|_| Error::Short)?;
         Ok(record_id.get())
     }

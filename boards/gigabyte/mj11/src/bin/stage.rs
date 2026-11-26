@@ -6,6 +6,7 @@
 #![no_main]
 
 use fstart_board_gigabyte_mj11::{self as mj11, Board, bmc};
+use fstart_core::task;
 use fstart_driver_aspeed::gfx;
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::StaticConsole;
@@ -46,7 +47,8 @@ fn main() -> ! {
             stage.fail("ASPEED display")
         });
     stage.set_framebuffer(framebuffer);
-    bmc::post_done(&stage.hw().fch, stage.clock());
+    // SAFETY: the KCS ports `bmc::early_init` decodes; only used here.
+    task::block_on(unsafe { bmc::post_done(stage.clock()) }).apply(&stage.hw().fch);
     let stage = stage.ready_to_boot();
     bmc::hand_dimm_smbus_to_bmc(&stage.hw().gpio(), &stage.hw().fch);
     stage.emit_tables(&mj11::SMBIOS).boot()
