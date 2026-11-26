@@ -23,6 +23,7 @@ fn main() -> ! {
     };
     bmc::early_init(&stage.hw().fch);
     let stage = stage.console(&CONSOLE, bmc::CONSOLE).init_fch();
+    fstart_timestamp::add(fstart_timestamp::id::BOARD_EARLY_BUS);
     let riser = mj11::program_i2c_devices(&stage.hw().gpio(), stage.clock());
     mj11::clear_pm1(&stage.hw().fch);
     // A BMC that is up takes its end-of-POST commands (290-380 ms of KCS)
@@ -40,16 +41,19 @@ fn main() -> ! {
     } else {
         (stage.train_dxio(&dxio), None)
     };
+    fstart_timestamp::add(fstart_timestamp::id::BOARD_POST_DXIO);
     bmc::wait_ready(&stage.hw().gpio(), stage.clock());
     let stage = stage.init_chipset(());
     // Apply board PCIe TX presets and USB2 PHY tuning after init_chipset so
     // taishan::usb::init does not overwrite the board's USB2 PHY registers.
     mj11::apply_phy_tuning(&stage.hw().dies[0]);
     let mut stage = stage.start_cpus().scan_bus();
+    fstart_timestamp::add(fstart_timestamp::id::BOARD_POST_SCAN);
     mj11::program_vendor_gpios(&stage.hw().gpio());
     bmc::set_vga_ssid(&stage.hw().dies[0]);
     // The board waited for its BMC above; use its initialized shared DRAM.
     // Native modesetting must not execute a VGA ROM or reset the BMC.
+    fstart_timestamp::add(fstart_timestamp::id::DISPLAY_INIT);
     let address = stage
         .configured_display()
         .unwrap_or_else(|| stage.fail("ASPEED VGA device"));
@@ -61,6 +65,7 @@ fn main() -> ! {
             stage.fail("ASPEED display")
         });
     stage.set_framebuffer(framebuffer);
+    fstart_timestamp::add(fstart_timestamp::id::BOARD_BMC_POST_DONE);
     post_done
         // SAFETY: as above.
         .unwrap_or_else(|| task::block_on(unsafe { bmc::post_done(clock) }))

@@ -1486,6 +1486,7 @@ fstart-driver-ipmi = { workspace = true, features = ["acpi"] }
 fstart-options = { workspace = true, features = ["alloc", "varstore"] }
 fstart-driver-tpm = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
+fstart-timestamp.workspace = true
 zerocopy.workspace = true
 spin.workspace = true
 
