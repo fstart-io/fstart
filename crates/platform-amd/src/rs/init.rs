@@ -456,6 +456,7 @@ impl<V: Variant> Init for Rs<V> {
     fn fabric<'a>(ctx: &Ctx<'_, Self>, state: &'a State) -> Fabric<'a> {
         Fabric {
             segment: Self::pci_segment(ctx.hw),
+            segments: 1,
             bridges: &state.plan.root_bridges,
         }
     }
@@ -740,6 +741,21 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
 
+    /// The reset image in the 16 MiB boot flash below 4 GiB.
+    fn reset_image(_: &Hw, (): &()) -> Option<&'static [u8]> {
+        // SAFETY: the boot flash below 4 GiB, read only.
+        let flash = unsafe {
+            core::slice::from_raw_parts(
+                V::LAYOUT.flash.base as *const u8,
+                V::LAYOUT.flash.size as usize,
+            )
+        };
+        crate::media::reset_image(
+            flash,
+            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
+        )
+    }
+
     /// The APOB where the BIOS directory puts it, the memory map with the
     /// firmware's DRAM and TSEG reserved, the cache plan and the FFS.
     fn map(
@@ -784,9 +800,11 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         let e820 = memory::build(V::NAME, &regions, TopOfMemory { tom, tom2 }, &reservations)
             .map_err(|_| "memory map")?;
         // RAM below 4 GiB WB in the MTRRs, above through TOM2, as SP3.
-        crate::sp3::flow::cache_ram(&regions);
+        if let Err(step) = crate::memory::cache_ram(&regions) {
+            crate::flow::fail::<Self>(step);
+        }
         if board.discrete_tpm {
-            crate::tpm::start(super::media::<V>(board).reset_image(), true)?;
+            crate::tpm::start(|| super::media::<V>(board).reset_image(), true)?;
         }
         let ffs = layout.ffs.ok_or("boot media")?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();

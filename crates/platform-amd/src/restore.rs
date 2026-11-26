@@ -54,7 +54,7 @@ fn write<F: FchHw>(
     }
     // SAFETY: the BSP, from DRAM, before the payload gets the controller;
     // the extent is the directory's entry for this copy.
-    let mut flash = unsafe { Flash::new(clock, extent, probe.0, probe.1) }
+    let mut flash = unsafe { Flash::new(fch, clock, extent, probe.0, probe.1) }
         .ok()
         .filter(Flash::writable)
         .ok_or("the SPI100 command engine does not reach the entry")?;
