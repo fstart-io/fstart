@@ -7,7 +7,10 @@ use super::{
     ask::{self, Ask, Port},
     mailbox::{self, Mailbox, Poll},
 };
-use crate::{dxio::DmaBuffer, smn::SmnAccess};
+use crate::{
+    dxio::DmaBuffer,
+    smn::{SmnAccess, SmnReg},
+};
 use core::num::NonZeroU32;
 use fstart_core::services::Timer;
 use heapless::Vec;
@@ -49,6 +52,7 @@ pub struct Prepared {
     psp_vetting: bool,
     encoding: mailbox::Encoding,
     brh: bool,
+    doorbell: SmnReg,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -178,6 +182,11 @@ impl Prepared {
             psp_vetting: true,
             encoding: mailbox::Encoding::Retained,
             brh,
+            doorbell: if brh {
+                mailbox::DOORBELL_BRH
+            } else {
+                mailbox::DOORBELL
+            },
         };
         let mut used = [false; 256];
         for config in ports {
@@ -210,6 +219,10 @@ impl Prepared {
     }
     pub fn with_encoding(mut self, encoding: mailbox::Encoding) -> Self {
         self.encoding = encoding;
+        self
+    }
+    pub fn with_doorbell(mut self, doorbell: SmnReg) -> Self {
+        self.doorbell = doorbell;
         self
     }
 }
@@ -267,7 +280,7 @@ impl<A: SmnAccess> Session<A> {
                 if prepared.brh {
                     Mailbox::new_brh(poll)
                 } else {
-                    Mailbox::new_with_encoding(poll, prepared.encoding)
+                    Mailbox::new_with_doorbell(poll, prepared.encoding, prepared.doorbell)
                 }
             },
             dma,

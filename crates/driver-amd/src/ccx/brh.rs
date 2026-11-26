@@ -78,6 +78,7 @@ pub const fn logical_id(signature: u32) -> Option<LogicalId> {
             revision,
         },
         core: None,
+        model: Some(model as u8),
     })
 }
 
