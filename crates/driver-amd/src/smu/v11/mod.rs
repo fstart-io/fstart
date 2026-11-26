@@ -520,11 +520,11 @@ pub fn reset_cpu_on_sync_flood<M: SmuMessages + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smu::model::{NoDelay, SmuModel};
+    use crate::smu::model::{FastTimer, SmuModel};
     use crate::smu::response;
     use fstart_core::services::ManualTimer;
 
-    fn mailbox(m: &SmuModel, generation: Silicon) -> crate::smu::Smu<SmuModel, NoDelay> {
+    fn mailbox(m: &SmuModel, generation: Silicon) -> crate::smu::Smu<SmuModel, FastTimer> {
         m.smu(id_limit(generation))
     }
 

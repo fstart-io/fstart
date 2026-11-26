@@ -21,7 +21,7 @@ use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout};
 use super::lanes::Engine;
 use super::ports::MappedPort;
 use crate::cpu::Silicon;
-use crate::smu::{Error as SmuError, SmuMessages, send_addr, send1};
+use crate::smu::{Error as SmuError, SmuMessages, send_addr_async, send1_async};
 
 /// PCIe hotplug type (board LinkHotplug; wire caps bits 10:8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,15 +468,18 @@ pub mod msg {
 }
 
 /// `addr + n | n << 8` for the four switch ports, to the first SMU.
-fn i2c_switch<M: SmuMessages + ?Sized>(smu: &M, id: u32, base: u8) -> Result<(), SmuError> {
-    (0..4u32).try_for_each(|n| send1(smu, id, ((base as u32 + n) & 0xFF) | n << 8).map(|_| ()))
+async fn i2c_switch<M: SmuMessages + ?Sized>(smu: &M, id: u32, base: u8) -> Result<(), SmuError> {
+    for n in 0..4u32 {
+        send1_async(smu, id, ((base as u32 + n) & 0xFF) | n << 8).await?;
+    }
+    Ok(())
 }
 
 /// Rome/Milan, first half (`0x3FE8`): I²C switch base to socket 0, then
 /// the table address and transfer to every socket. The caller then runs
 /// the per-port hotplug setup ([`super::ports`]) and the settle wait, and
 /// calls [`enable_v11`]. `sockets[0]` is socket 0.
-pub fn load_v11<M: SmuMessages + ?Sized>(
+pub async fn load_v11<M: SmuMessages + ?Sized>(
     generation: Silicon,
     sockets: &[&M],
     table_phys: u64,
@@ -484,58 +487,63 @@ pub fn load_v11<M: SmuMessages + ?Sized>(
 ) -> Result<(), SmuError> {
     use msg::v11::*;
     let first = sockets.first().ok_or(SmuError::Rejected(0))?;
-    i2c_switch(*first, SET_I2C_SWITCH_BASE, policy.i2c_switch_base)?;
+    i2c_switch(*first, SET_I2C_SWITCH_BASE, policy.i2c_switch_base).await?;
     let addr_msg = match generation {
         Silicon::Gn => MILAN_SET_HOTPLUG_TABLE_ADDR,
         _ => ROME_SET_HOTPLUG_TABLE_ADDR,
     };
-    sockets.iter().try_for_each(|smu| {
-        send_addr(*smu, addr_msg, table_phys)?;
-        send1(*smu, TRANSFER_HOTPLUG_TABLE, 0).map(|_| ())
-    })
+    for smu in sockets {
+        send_addr_async(*smu, addr_msg, table_phys).await?;
+        send1_async(*smu, TRANSFER_HOTPLUG_TABLE, 0).await?;
+    }
+    Ok(())
 }
 
 /// Rome/Milan, second half: debug flags and enable, socket 0 only.
-pub fn enable_v11<M: SmuMessages + ?Sized>(
+pub async fn enable_v11<M: SmuMessages + ?Sized>(
     socket0: &M,
     policy: &HotplugPolicy,
 ) -> Result<(), SmuError> {
     use msg::v11::*;
-    send1(socket0, SET_HOTPLUG_DEBUG_FLAGS, policy.debug_flags)?;
-    send1(socket0, ENABLE_HOTPLUG, policy.enable_arg()).map(|_| ())
+    send1_async(socket0, SET_HOTPLUG_DEBUG_FLAGS, policy.debug_flags).await?;
+    send1_async(socket0, ENABLE_HOTPLUG, policy.enable_arg()).await?;
+    Ok(())
 }
 
 /// Naples, first half: switch base, table address and transfer to the
 /// first die.
-pub fn load_v9<M: SmuMessages + ?Sized>(
+pub async fn load_v9<M: SmuMessages + ?Sized>(
     die0: &M,
     table_phys: u64,
     policy: &HotplugPolicy,
 ) -> Result<(), SmuError> {
     use msg::v9::*;
-    i2c_switch(die0, SET_I2C_SWITCH_BASE, policy.i2c_switch_base)?;
-    send1(die0, SET_BIOS_DRAM_ADDR_LO, table_phys as u32)?;
-    send1(die0, SET_BIOS_DRAM_ADDR_HI, (table_phys >> 32) as u32)?;
-    send1(die0, TRANSFER_TABLE, 1).map(|_| ())
+    i2c_switch(die0, SET_I2C_SWITCH_BASE, policy.i2c_switch_base).await?;
+    send1_async(die0, SET_BIOS_DRAM_ADDR_LO, table_phys as u32).await?;
+    send1_async(die0, SET_BIOS_DRAM_ADDR_HI, (table_phys >> 32) as u32).await?;
+    send1_async(die0, TRANSFER_TABLE, 1).await?;
+    Ok(())
 }
 
 /// Naples, second half: flags to every die, then polling and enable to the
 /// first. `dies[0]` is the first die.
-pub fn enable_v9<M: SmuMessages + ?Sized>(
+pub async fn enable_v9<M: SmuMessages + ?Sized>(
     dies: &[&M],
     policy: &HotplugPolicy,
 ) -> Result<(), SmuError> {
     use msg::v9::*;
     let first = dies.first().ok_or(SmuError::Rejected(0))?;
-    dies.iter()
-        .try_for_each(|smu| send1(*smu, SET_HOTPLUG_FLAGS, policy.debug_flags).map(|_| ()))?;
+    for smu in dies {
+        send1_async(*smu, SET_HOTPLUG_FLAGS, policy.debug_flags).await?;
+    }
     if policy.naples_gpio_polling {
-        send1(*first, ENABLE_GPIO_POLLING, 0)?;
+        send1_async(*first, ENABLE_GPIO_POLLING, 0).await?;
     }
     if policy.poll {
-        send1(*first, SET_POLL_INTERVAL, policy.poll_interval)?;
+        send1_async(*first, SET_POLL_INTERVAL, policy.poll_interval).await?;
     }
-    send1(*first, ENABLE_HOTPLUG, policy.enable_arg()).map(|_| ())
+    send1_async(*first, ENABLE_HOTPLUG, policy.enable_arg()).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -661,8 +669,9 @@ mod tests {
             ..Default::default()
         };
         let (s0, s1) = (FakeSmu::default(), FakeSmu::default());
-        load_v11(Silicon::Gn, &[&s0, &s1], 0x1_2345_6000, &policy).unwrap();
-        enable_v11(&s0, &policy).unwrap();
+        fstart_core::task::block_on(load_v11(Silicon::Gn, &[&s0, &s1], 0x1_2345_6000, &policy))
+            .unwrap();
+        fstart_core::task::block_on(enable_v11(&s0, &policy)).unwrap();
         assert_eq!(
             s0.sent(),
             [
@@ -680,12 +689,12 @@ mod tests {
         assert_eq!(s1.sent(), [(0x47, 0x2345_6000), (0x12, 0)]);
 
         let rome = FakeSmu::default();
-        load_v11(Silicon::Ssp, &[&rome], 0x1000, &policy).unwrap();
+        fstart_core::task::block_on(load_v11(Silicon::Ssp, &[&rome], 0x1000, &policy)).unwrap();
         assert_eq!(rome.sent()[4], (0x3C, 0x1000));
 
         let (d0, d1) = (FakeSmu::default(), FakeSmu::default());
-        load_v9(&d0, 0x1_0000_2000, &policy).unwrap();
-        enable_v9(&[&d0, &d1], &policy).unwrap();
+        fstart_core::task::block_on(load_v9(&d0, 0x1_0000_2000, &policy)).unwrap();
+        fstart_core::task::block_on(enable_v9(&[&d0, &d1], &policy)).unwrap();
         assert_eq!(
             d0.sent()[4..],
             [

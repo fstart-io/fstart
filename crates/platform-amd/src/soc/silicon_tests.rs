@@ -115,7 +115,7 @@ mod zeppelin {
             nbio::zp::early_init(die, Revision::ZpB2);
             let _ = iohc::map_psp(&die.smn(), nonpci[usize::from(die.index())] + NONPCI_PSP);
         }
-        smu::name(&dies[0], &mut delay);
+        fstart_core::task::block_on(smu::name(&dies[0], &mut delay));
         for die in &dies {
             iohc::dram_map(die, 0xe000_0000, Some(0x4_2000_0000));
         }
@@ -134,14 +134,14 @@ mod zeppelin {
         assert_eq!(psp::bars(&dies), [nonpci[0], nonpci[1]]);
         let buffers = low(0x4000_0000, dxio::zp::Buffers::<2>::new());
         let topology = unsafe {
-            dxio::zp::init(
+            fstart_core::task::block_on(dxio::zp::init(
                 &dies,
                 &[DIE0, DIE1],
                 SUBSYSTEM_ID,
                 128,
                 buffers,
                 &hw.clock(),
-            )
+            ))
         }
         .unwrap();
         let trained = |die: usize| {
@@ -322,8 +322,16 @@ mod picasso {
             acp_enabled: true,
         };
         let buffers = low(0x4800_0000, dxio::DmaArea::new());
-        let ports =
-            unsafe { dxio::rv::train(&die, buffers, DALBOZ, options, &hw.clock()) }.unwrap();
+        let ports = unsafe {
+            fstart_core::task::block_on(dxio::rv::train(
+                &die,
+                buffers,
+                DALBOZ,
+                options,
+                &hw.clock(),
+            ))
+        }
+        .unwrap();
         assert_eq!(
             ports
                 .ports
@@ -336,6 +344,6 @@ mod picasso {
         // The final register state is what the hardware was tested with,
         // the log follows the shared Family 17h sequences.
         assert_eq!(hw.state(), 0xc446_ef2a_df4d_6ca4);
-        assert_eq!(hw.fingerprint(), (3489, 0xe28d_bd56_8b80_fac0));
+        assert_eq!(hw.fingerprint(), (3482, 0x482a_a6f2_21c7_e19f));
     }
 }

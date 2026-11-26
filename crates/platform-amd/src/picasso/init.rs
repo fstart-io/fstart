@@ -222,7 +222,11 @@ impl Init for Picasso {
     }
 
     /// IOAPIC decode, the IOMMU BAR and DXIO link training.
-    fn train_dxio(ctx: &Ctx<'_, Self>, found: FchUp, (): ()) -> Result<Trained, &'static str> {
+    async fn train_dxio<'a, 'b>(
+        ctx: &'a Ctx<'a, Self>,
+        found: FchUp,
+        (): Self::Lanes<'b>,
+    ) -> Result<Trained, &'static str> {
         let die = &ctx.hw.dies[0];
         let smn = &die.smn();
         let delay = ctx.clock;
@@ -246,6 +250,7 @@ impl Init for Picasso {
                 },
                 &delay,
             )
+            .await
         }
         .map_err(|_| "DXIO training")?;
         fstart_log::info!("picasso: DXIO training complete");

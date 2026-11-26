@@ -392,7 +392,7 @@ mod tests {
     /// An SMU that rejects every message.
     struct Failing;
     impl SmuMessages for Failing {
-        fn send(&self, _: u32, _: &mut [u32; 6]) -> Result<(), SmuError> {
+        async fn send_async(&self, _: u32, _: &mut [u32; 6]) -> Result<(), SmuError> {
             Err(SmuError::Unavailable)
         }
     }

@@ -355,13 +355,13 @@ impl<V: Variant> Init for Rs<V> {
     /// MPIO: the board's ports sent, mapped, placed in PCI, configured, the
     /// board's PERST released, trained and updated; the untrained bridges
     /// hidden.
-    fn train_dxio(
-        ctx: &Ctx<'_, Self>,
+    async fn train_dxio<'a, 'b>(
+        ctx: &'a Ctx<'a, Self>,
         mut state: State,
-        ports: super::Lanes<'_>,
+        ports: Self::Lanes<'b>,
     ) -> Result<State, &'static str> {
         step::<V>(0x38, "MPIO");
-        let trained = super::mpio::train(ctx, &state, ports)?;
+        let trained = super::mpio::train(ctx, &state, ports).await?;
         (state.ports, state.lanes) = (trained.ports, trained.lanes);
         state.ios().for_each(|n| nbio::rs::after_training(&n));
         Ok(state)

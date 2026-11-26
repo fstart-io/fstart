@@ -349,12 +349,22 @@ impl<S: Soc> Stage<S, FchUp<S>> {
     /// Link training of the board's `lanes`; board work that needs trained
     /// links comes next.
     pub fn train_dxio(self, lanes: S::Lanes<'_>) -> Stage<S, Trained<S>> {
+        fstart_core::task::block_on(self.train_dxio_async(lanes))
+    }
+
+    /// [`Self::train_dxio`] as a future, which yields while the SMU trains:
+    /// for a board with work to overlap with it (`fstart_core::task::join`).
+    pub async fn train_dxio_async(self, lanes: S::Lanes<'_>) -> Stage<S, Trained<S>> {
         let Stage {
             machine,
             phase: FchUp(up),
         } = self;
-        let trained =
-            S::train_dxio(&machine.ctx(), up, lanes).unwrap_or_else(|what| fail::<S>(what));
+        let trained = {
+            let ctx = machine.ctx();
+            S::train_dxio(&ctx, up, lanes)
+                .await
+                .unwrap_or_else(|what| fail::<S>(what))
+        };
         Stage {
             machine,
             phase: Trained(trained),

@@ -403,15 +403,16 @@ impl<V: Variant> Init for Brh<V> {
         })
     }
 
-    fn train_dxio(
-        ctx: &Ctx<'_, Self>,
+    async fn train_dxio<'a, 'b>(
+        ctx: &'a Ctx<'a, Self>,
         state: State,
-        lanes: rs::Lanes<'_>,
+        lanes: Self::Lanes<'b>,
     ) -> Result<State, &'static str> {
         step::<V>(0x38, "MPIO");
         let links = pcie::train(&state.roots, lanes, &ctx.clock, || {
             songshan::release_perst(&ctx.hw.fch, ctx.config.perst)
-        })?;
+        })
+        .await?;
         for link in &links {
             fstart_log::info!(
                 "turin: PCIe lanes {}-{} at {:02x}:{:02x}.{} {}",

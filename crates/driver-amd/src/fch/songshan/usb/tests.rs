@@ -33,7 +33,7 @@ impl Messages<'_> {
     }
 }
 impl SmuMessages for Messages<'_> {
-    fn send(&self, id: u32, args: &mut [u32; 6]) -> Result<(), smu::Error> {
+    async fn send_async(&self, id: u32, args: &mut [u32; 6]) -> Result<(), smu::Error> {
         let mut calls = self.calls.borrow_mut();
         calls.push((id, *args));
         if let Some((n, hw, value)) = self.guard_after

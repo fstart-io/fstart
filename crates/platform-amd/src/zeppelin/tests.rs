@@ -137,7 +137,7 @@ fn flow(
     let config = &{ *config };
     let nonpci = silicon::pre_mp_reset(&dies, &fch, identity, top, Some(&apob), &clock).unwrap();
     marker(hw, 2); // the board's FCH-reset work
-    let trained = silicon::pre_mp_dxio(
+    let trained = fstart_core::task::block_on(silicon::pre_mp_dxio(
         &dies,
         &fch,
         &msr,
@@ -147,7 +147,7 @@ fn flow(
         nonpci,
         low(dma + 0x2_0000, dxio::zp::Buffers::new()),
         &clock,
-    )
+    ))
     .unwrap();
     marker(hw, 3); // the board's link-trained work
     let state = silicon::pre_mp_finish(

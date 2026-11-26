@@ -9,7 +9,7 @@ extern crate alloc;
 use crate::memory::dma_alloc;
 use crate::sp3::silicon::cpu::{release_all, this_thread};
 use crate::sp3::silicon::hw::{Pci, Tsc, msr, secondary_fch};
-use crate::sp3::silicon::hw::{SMU_POLL_US, SMU_TIMEOUT_US, primary_fch};
+use crate::sp3::silicon::hw::{SMU_TIMEOUT_US, primary_fch};
 use crate::sp3::silicon::steps::*;
 use alloc::vec::Vec;
 use fstart_arch::x86::cpu::msr::MsrAccess;
@@ -134,7 +134,7 @@ fn apic_ids(generation: cpu::Silicon, socket: u8, map: &CoreMap) -> impl Iterato
 /// the vendor's `SmuV11DxeGN` hotplug path): the switch base, the table on
 /// every socket, the slots, the I2C master for the SMU, the flags and the
 /// start on socket 0, then each slot's power from its presence.
-fn hotplug<V: super::Variant>(
+async fn hotplug<V: super::Variant>(
     ctx: &Ctx,
     setup: &PortSetup<'_, '_, Pci, FchPerst<'_>>,
     smus: &[Smu],
@@ -160,7 +160,9 @@ fn hotplug<V: super::Variant>(
     let buffer = dma_alloc(bytes.len(), 0x1000)?;
     buffer.copy_from_slice(bytes);
     let sockets: heapless::Vec<&Smu, 2> = smus.iter().collect();
-    if let Err(error) = hotplug::load_v11(V::SILICON, &sockets, buffer.as_ptr() as u64, policy) {
+    if let Err(error) =
+        hotplug::load_v11(V::SILICON, &sockets, buffer.as_ptr() as u64, policy).await
+    {
         let detail = alloc::format!("{error:?}");
         fstart_log::error!("dxio: hotplug table load: {}", detail.as_str());
         return Ok(());
@@ -171,13 +173,13 @@ fn hotplug<V: super::Variant>(
     if unsafe { fch::smbus::i2c_for_smu(ctx.timer) }.is_err() {
         fstart_log::error!("dxio: I2C0 not ready for the SMU hotplug firmware");
     }
-    if let Err(error) = hotplug::enable_v11(sockets[0], policy) {
+    if let Err(error) = hotplug::enable_v11(sockets[0], policy).await {
         let detail = alloc::format!("{error:?}");
         fstart_log::error!("dxio: hotplug start: {}", detail.as_str());
         return Ok(());
     }
     // The SMU may hide the slots' bridges shortly after the start.
-    fstart_core::services::Timer::delay_ms(&ctx.timer, 100);
+    fstart_core::task::delay_ms(&ctx.timer, 100).await;
     setup.hotplug_started();
     fstart_log::info!("dxio: hotplug started, {} ports", ports as u32);
     Ok(())
@@ -405,8 +407,7 @@ impl Silicon {
             // SAFETY: the BSP owns this bus's SMN index/data pair during init.
             let smn = unsafe { Smn::on_bus(ctx.pci, socket_bus(ctx, s)?) };
             let smu = Smu::new(smn, v11::MAILBOX, ctx.timer, v11::id_limit(generation))
-                .with_timeout_us(SMU_TIMEOUT_US)
-                .with_poll_us(SMU_POLL_US);
+                .with_timeout_us(SMU_TIMEOUT_US);
             let _ = si.smus.push(smu);
             let map = core_map(&ctx.apob, s).step("APOB core map")?;
             let _ = si.maps.push(map);
@@ -483,7 +484,7 @@ impl Silicon {
 
     /// Two-pass DXIO training of every socket with the board's engines, then
     /// the port setup (PCIE_DXIO §3.3–3.9).
-    pub fn dxio<V: super::Variant>(
+    pub async fn dxio<V: super::Variant>(
         ctx: &mut Ctx,
         si: &Silicon,
         engines: &heapless::Vec<Engine<'static>, MAX_ENGINES>,
@@ -516,7 +517,6 @@ impl Silicon {
                 // SAFETY: the BSP owns this bus's SMN index/data pair during init.
                 let smn = unsafe { Smn::on_bus(ctx.pci, buses[usize::from(s)]) };
                 Smu::new(smn, v11::MAILBOX, ctx.timer, v11::id_limit(generation))
-                    .with_poll_us(SMU_POLL_US)
                     .with_timeout_us(30_000_000)
             })
             .collect();
@@ -576,9 +576,7 @@ impl Silicon {
         let perst = unsafe { FchPerst::new(generation, fchs, None) };
         let mut setup = PortSetup::new(generation, &si.nbios, engines, perst)
             .with_features(policy.pcie_features);
-        trained(dxio::train(
-            generation, &mut units, &mut setup, &ctx.timer, &policy,
-        ))?;
+        trained(dxio::train(generation, &mut units, &mut setup, &ctx.timer, &policy).await)?;
         for u in &units {
             for (i, e) in u.engines().iter().enumerate() {
                 fstart_log::info!(
@@ -612,7 +610,7 @@ impl Silicon {
         }
         ctx.ports =
             dxio::ports::attached(&ctx.topology, ctx.pci_root.segment, engines, setup.ports());
-        hotplug::<V>(ctx, &setup, &dxio_smus, &policy.hotplug)?;
+        hotplug::<V>(ctx, &setup, &dxio_smus, &policy.hotplug).await?;
         if ctx.topology.sockets > 1 {
             // SAFETY: node 0's D18F1x330 is a read-only DF register; the donor
             // reads this fixed node-0 address for both sockets.
@@ -628,6 +626,7 @@ impl Silicon {
                 let ccd_mask = si.maps.get(s).map_or(0, CoreMap::ccd_mask);
                 let dxio = Dxio::new(smu, v11::msg::DXIO);
                 dxio::ports::xgmi_init(generation, &dxio, f1x330, ccd_mask, true)
+                    .await
                     .step("DXIO xGMI init")?;
                 fstart_log::info!(
                     "dxio: socket {} xGMI init (F1x330={:#x}, ccds={:#x})",
