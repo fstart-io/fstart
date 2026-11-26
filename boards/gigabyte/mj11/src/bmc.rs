@@ -126,8 +126,21 @@ pub fn hand_dimm_smbus_to_bmc(gpio: &Gpio<impl Window>, fch: &impl FchHw) {
     fch.acpi().at(iomux::at::<u32, ()>(114)).set(0);
 }
 
-pub fn post_done(fch: &impl FchHw, clock: Tsc) {
-    // SAFETY: the KCS ports the board decodes in early_init; only used here.
+/// What the BMC answered to the end-of-POST commands ([`post_done`]).
+pub struct PostDone {
+    sel_added: bool,
+    restore_policy: Option<RestorePolicy>,
+    erp_set: bool,
+}
+
+/// The end-of-POST commands over KCS: the boot SEL entry, the power restore
+/// policy and ErP off. [`PostDone::apply`] uses the answers.
+///
+/// # Safety
+/// The KCS ports are the ones [`early_init`] decodes to the BMC, and
+/// nothing else uses them meanwhile.
+pub async unsafe fn post_done(clock: Tsc) -> PostDone {
+    // SAFETY: the caller's.
     let mut kcs = unsafe { Kcs::new(kcs::DEFAULT_PORT, kcs::DEFAULT_SPACING, clock) };
 
     // GbtSystemBootEvent: SEL "System Boot Initiated" (system event sensor).
@@ -142,34 +155,48 @@ pub fn post_done(fch: &impl FchHw, clock: Tsc) {
         event_dir_type: 0x6f,
         event_data: [0x01, 0xff, 0xff],
     };
-    if kcs.add_sel(&boot).is_err() {
-        fstart_log::warn!("Adding the boot SEL entry failed");
-    }
-
-    // GbtACLossIPMI: the BMC's power restore policy replaces the AC-loss
-    // setting.
-    match kcs.chassis_status() {
-        Ok(status) => {
-            let policy = status.restore_policy();
-            let state = match policy {
-                RestorePolicy::Off => Some(PowerFailure::Off),
-                RestorePolicy::Previous => Some(PowerFailure::Previous),
-                RestorePolicy::On => Some(PowerFailure::On),
-                RestorePolicy::Unknown => None,
-            };
-            if let Some(state) = state {
-                early::set_power_failure_state(fch, state);
-                fstart_log::info!("BMC power restore policy {}", policy as u8);
-            }
-        }
-        Err(_) => fstart_log::warn!("Get Chassis Status failed"),
-    }
-
+    let sel_added = kcs.add_sel(&boot).await.is_ok();
+    let restore_policy = kcs
+        .chassis_status()
+        .await
+        .ok()
+        .map(|status| status.restore_policy());
     let mut buffer = [0; 8];
-    if kcs
-        .request(NETFN_GIGABYTE, SET_ERP, &ERP_OFF, &mut buffer)
-        .is_err()
-    {
-        fstart_log::warn!("BMC ErP command failed");
+    let erp_set = kcs
+        .request_async(NETFN_GIGABYTE, SET_ERP, &ERP_OFF, &mut buffer)
+        .await
+        .is_ok();
+    PostDone {
+        sel_added,
+        restore_policy,
+        erp_set,
+    }
+}
+
+impl PostDone {
+    /// Log what failed, and GbtACLossIPMI: the BMC's power restore policy
+    /// replaces the AC-loss setting.
+    pub fn apply(self, fch: &impl FchHw) {
+        if !self.sel_added {
+            fstart_log::warn!("Adding the boot SEL entry failed");
+        }
+        match self.restore_policy {
+            Some(policy) => {
+                let state = match policy {
+                    RestorePolicy::Off => Some(PowerFailure::Off),
+                    RestorePolicy::Previous => Some(PowerFailure::Previous),
+                    RestorePolicy::On => Some(PowerFailure::On),
+                    RestorePolicy::Unknown => None,
+                };
+                if let Some(state) = state {
+                    early::set_power_failure_state(fch, state);
+                    fstart_log::info!("BMC power restore policy {}", policy as u8);
+                }
+            }
+            None => fstart_log::warn!("Get Chassis Status failed"),
+        }
+        if !self.erp_set {
+            fstart_log::warn!("BMC ErP command failed");
+        }
     }
 }

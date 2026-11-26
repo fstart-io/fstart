@@ -3,7 +3,7 @@
 //! the AST2500 console path, the GPIO program, the DXIO lane map with the
 //! detected M.2 modes and the BMC's Gen3 cap, and the silicon policy.
 
-use fstart_core::services::{Timer, TimerDelay};
+use fstart_core::services::Timer;
 use fstart_driver_amd::dxio::lanes::Engine;
 use fstart_driver_amd::dxio::wire::MAX_ENGINES;
 use fstart_driver_amd::fch::FchHw;
@@ -132,7 +132,7 @@ pub fn early_init<H: FchHw>(fch: &H) -> Result<(), BoardError> {
 pub fn detect(levels: &[bool], timer: &dyn Timer) -> Detected {
     let level = |i: usize| levels.get(i).copied().unwrap_or(true);
     // SAFETY: `early_init` opened the KCS window; the flow owns it.
-    let mut kcs = unsafe { bmc::kcs(TimerDelay(timer)) };
+    let mut kcs = unsafe { bmc::kcs(timer) };
     Detected {
         m2: [M2Mode::from_detect(level(0)), M2Mode::from_detect(level(1))],
         m2_gen3: bmc::m2_gen3_cap(&mut kcs),

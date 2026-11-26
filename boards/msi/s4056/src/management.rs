@@ -2,6 +2,7 @@
 //! The host side of MSI V241's AST2600 management. The BMC and ABL still
 //! own eSPI setup, thermal/fan control and their own watchdogs.
 use crate::{KCS_PORT, KCS_SPACING};
+use fstart_core::task;
 use fstart_driver_amd::window::Window;
 use fstart_driver_amd::{
     ccx::tsc::Tsc,
@@ -44,7 +45,7 @@ pub fn early(fch: &impl FchHw<Timer = Tsc>, clear_os_load: bool) {
         fstart_log::warn!("S4056: KCS busy; preserving BMC policy");
         return;
     }
-    match kcs.self_test() {
+    match task::block_on(kcs.self_test()) {
         Ok([0x55, _]) => {}
         Ok([status, detail]) => {
             fstart_log::warn!(
@@ -60,7 +61,7 @@ pub fn early(fch: &impl FchHw<Timer = Tsc>, clear_os_load: bool) {
         }
     }
     if clear_os_load {
-        match kcs.stop_inherited_os_load_watchdog() {
+        match task::block_on(kcs.stop_inherited_os_load_watchdog()) {
             Ok(true) => fstart_log::info!("S4056: stopped inherited OS-load watchdog"),
             Ok(false) => {}
             Err(_) => {
@@ -69,7 +70,7 @@ pub fn early(fch: &impl FchHw<Timer = Tsc>, clear_os_load: bool) {
             }
         }
     }
-    match kcs.chassis_status() {
+    match task::block_on(kcs.chassis_status()) {
         Ok(status) => {
             let plan = match status.restore_policy() {
                 RestorePolicy::Off => Some(PowerFailure::Off),

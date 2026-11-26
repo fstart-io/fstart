@@ -5,6 +5,7 @@
 #![no_main]
 
 use fstart_board_tyan_s8040::{self as s8040, Board, bmc};
+use fstart_core::task;
 use fstart_driver_aspeed::gfx;
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::StaticConsole;
@@ -33,7 +34,7 @@ fn main() -> ! {
         .init_chipset(());
     // Read BMC FRU before `start_cpus()` installs SMM so SMM RAS SEL reports
     // cannot interleave with boot-time FRU queries on KCS2.
-    let fru = bmc::read_fru(stage.clock());
+    let fru = task::block_on(bmc::read_fru(stage.clock()));
     match &fru {
         Some(fru) => fstart_log::info!(
             "s8040: BMC FRU board {} product {}, UUID {}",

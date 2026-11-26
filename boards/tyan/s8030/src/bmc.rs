@@ -18,8 +18,8 @@
 //! S8030 (unlike MJ11), and BmcSync (DXE, NetFn 32h cmd 3Dh, up to 120 ×
 //! 2 s) is a vendor-tool handshake fstart does not need.
 
-use embedded_hal::delay::DelayNs;
 use fstart_acpi::devices::IpmiKcsAcpi;
+use fstart_core::services::Timer;
 use fstart_core::services::device::DeviceError;
 use fstart_driver_amd::fch::FchHw;
 use fstart_driver_amd::fch::lpc::{self, WideIo};
@@ -100,7 +100,7 @@ pub fn early_init() -> Result<Ast2400, DeviceError> {
 ///
 /// # Safety
 /// The KCS window ([`open_lpc_decodes`]) is open and nothing else drives it.
-pub unsafe fn kcs<D: DelayNs>(delay: D) -> Kcs<D> {
+pub unsafe fn kcs<D: Timer>(delay: D) -> Kcs<D> {
     // SAFETY: forwarded to the caller.
     unsafe { Kcs::new(KCS_PORT, KCS_SPACING, delay) }
 }
@@ -186,7 +186,7 @@ fn m2_answer(data: &[u8]) -> Option<bool> {
 /// links uncapped, as the vendor does.
 pub fn m2_gen3_cap<D, P, S>(kcs: &mut Kcs<D, P, S>) -> bool
 where
-    D: DelayNs,
+    D: Timer,
     P: Readable<T = u8> + Writeable<T = u8>,
     S: Readable<T = u8, R = Status::Register> + Writeable<T = u8, R = Status::Register>,
 {
