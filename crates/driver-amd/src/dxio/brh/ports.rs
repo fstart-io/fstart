@@ -107,7 +107,7 @@ pub fn hide_pcie6(smn: &impl SmnAccess, rb: u8) -> Result<(), Error> {
 /// Brh PORT_SPACE. The callers still own the trained link's RB route.
 /// # Safety
 /// `mailbox` and `smn` refer to the same exclusive Brh controller and RB.
-pub unsafe fn set_requester(
+pub async unsafe fn set_requester(
     mailbox: &mut crate::dxio::rs::mailbox::Mailbox,
     smn: &impl SmnAccess,
     binding: Binding,
@@ -125,7 +125,7 @@ pub unsafe fn set_requester(
     let local = if slot < 9 { slot } else { slot - 9 };
     let address = 0x1a34_0084 + bank + (u32::from(local) << 12);
     let read = [address, 0, 0, 0, 0, 0];
-    let old = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer)? }[0];
+    let old = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
     if old == u32::MAX {
         return Err(Error::Unavailable);
     }
@@ -134,9 +134,9 @@ pub unsafe fn set_requester(
         + TxRequester::BUS.val(bus.into());
     let write = [address, u32::MAX, fields.modify(old), 0, 0, 0];
     unsafe {
-        mailbox.request(smn, msg::PCIE_PROXY, write, timer)?;
+        mailbox.request(smn, msg::PCIE_PROXY, write, timer).await?;
     }
-    let actual = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer)? }[0];
+    let actual = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
     if actual == u32::MAX || !fields.matches_all(actual) {
         return Err(Error::Unavailable);
     }

@@ -7,7 +7,7 @@
 
 use crate::smn::{SmnAccess, SmnReg};
 use core::num::NonZeroU32;
-use fstart_core::services::{Timer, poll_tries};
+use fstart_core::services::Timer;
 use tock_registers::{
     LocalRegisterCopy,
     interfaces::{Readable, Writeable},
@@ -196,16 +196,20 @@ impl Mailbox {
 
     /// Wait for ready: `poll.reads` reads at most, all ones is an
     /// unavailable register at once.
-    fn ready(&self, smn: &impl SmnAccess, timer: &dyn Timer) -> Result<u32, Error> {
-        let interval = self.poll.interval_us.get().into();
-        poll_tries(timer, self.poll.reads.get() - 1, interval, || {
+    async fn ready(&self, smn: &impl SmnAccess, timer: &dyn Timer) -> Result<u32, Error> {
+        let interval = u64::from(self.poll.interval_us.get());
+        let reads = self.poll.reads.get();
+        for i in 0..reads {
             match smn.reg(CONTROL).get() {
-                u32::MAX => Some(Err(Error::Unavailable)),
-                value if Control::READY.is_set(value) => Some(Ok(value)),
-                _ => None,
+                u32::MAX => return Err(Error::Unavailable),
+                value if Control::READY.is_set(value) => return Ok(value),
+                _ => {}
             }
-        })
-        .unwrap_or(Err(Error::ReadyTimeout))
+            if i + 1 < reads {
+                fstart_core::task::delay_us(timer, interval).await;
+            }
+        }
+        Err(Error::ReadyTimeout)
     }
 
     /// Send and collect all six reply words. Invalid IDs (including the
@@ -216,7 +220,7 @@ impl Mailbox {
     /// are physically addressable, coherent, reserved and live until firmware
     /// releases them. A timeout does NOT release those buffers. This raw
     /// transport neither allocates DMA memory nor establishes its lifetime.
-    pub unsafe fn request(
+    pub async unsafe fn request(
         &mut self,
         smn: &impl SmnAccess,
         request: u16,
@@ -236,14 +240,14 @@ impl Mailbox {
         if wire == 0 || wire == 0xff {
             return Err(Error::InvalidRequest(request));
         }
-        let result = (|| {
-            self.ready(smn, timer)?;
+        let result = async {
+            self.ready(smn, timer).await?;
             for (i, value) in arguments.into_iter().enumerate() {
                 smn.reg(ARGUMENTS.offset(4 * i as u32)).set(value);
             }
             smn.reg(CONTROL).write(Control::REQUEST.val(wire.into()));
             smn.reg(self.doorbell).set(u32::MAX);
-            let value = self.ready(smn, timer).map_err(|e| match e {
+            let value = self.ready(smn, timer).await.map_err(|e| match e {
                 Error::ReadyTimeout => Error::CompletionTimeout,
                 e => e,
             })?;
@@ -261,7 +265,8 @@ impl Mailbox {
                 return Err(Error::Rejected(status));
             }
             Ok(reply)
-        })();
+        }
+        .await;
         if matches!(
             result,
             Err(Error::ReadyTimeout | Error::CompletionTimeout | Error::Unavailable)
@@ -273,30 +278,33 @@ impl Mailbox {
 
     /// Pointer-free STATUS query, retaining all six reply words for
     /// diagnostics. It does not submit configuration or start training.
-    pub fn status(
+    pub async fn status(
         &mut self,
         smn: &impl SmnAccess,
         timer: &dyn Timer,
     ) -> Result<[u32; ARGUMENT_COUNT], Error> {
         // SAFETY: STATUS's zero arguments contain no addresses.
-        unsafe { self.request(smn, msg::STATUS, [0; ARGUMENT_COUNT], timer) }
+        unsafe {
+            self.request(smn, msg::STATUS, [0; ARGUMENT_COUNT], timer)
+                .await
+        }
     }
 
     /// Status command has no pointers. Bound the protocol-level idle loop
     /// too: a responsive mailbox can indefinitely report a busy firmware.
-    pub fn wait_idle(
+    pub async fn wait_idle(
         &mut self,
         smn: &impl SmnAccess,
         timer: &dyn Timer,
         attempts: NonZeroU32,
     ) -> Result<(), Error> {
         for i in 0..attempts.get() {
-            let reply = self.status(smn, timer)?;
+            let reply = self.status(smn, timer).await?;
             if reply[0] == 0 {
                 return Ok(());
             }
             if i + 1 < attempts.get() {
-                timer.delay_us(self.poll.interval_us.get().into());
+                fstart_core::task::delay_us(timer, u64::from(self.poll.interval_us.get())).await;
             }
         }
         self.poisoned = true;
@@ -310,6 +318,7 @@ mod tests {
     use crate::smn::model::Model;
     use crate::smn::{SMN_DATA, Smn};
     use fstart_core::services::timer::ManualTimer;
+    use fstart_core::task::block_on;
     use fstart_pci::{ConfigRegionAccess, PciAddress};
 
     #[derive(Clone)]
@@ -373,7 +382,9 @@ mod tests {
         let mut mailbox = unsafe { Mailbox::new_brh(Poll::default()) };
         let args = [1, 2, 3, 4, 5, 6];
         assert_eq!(
-            unsafe { mailbox.request(&space.smn(), msg::SETUP_LINK, args, &ManualTimer::new()) },
+            unsafe {
+                block_on(mailbox.request(&space.smn(), msg::SETUP_LINK, args, &ManualTimer::new()))
+            },
             Ok(args)
         );
     }
@@ -429,12 +440,12 @@ mod tests {
     fn exact_order_and_six_arguments_on_selected_root_bus() {
         let (fw, smn, mut mailbox) = setup(0x8000_0001);
         let reply = unsafe {
-            mailbox.request(
+            block_on(mailbox.request(
                 &smn,
                 msg::SETUP_LINK,
                 [1, 2, 3, 4, 5, 6],
-                &ManualTimer::new(),
-            )
+                &ManualTimer::ticking(),
+            ))
         }
         .unwrap();
         assert_eq!(reply, [10, 11, 12, 13, 14, 15]);
@@ -454,9 +465,10 @@ mod tests {
     fn genoa_posted_flags_are_host_only_not_control_bits() {
         let (fw, smn, original) = setup(0x8000_0001);
         let mut mailbox = unsafe { Mailbox::new_with_encoding(original.poll, Encoding::LowByte) };
-        let timer = ManualTimer::new();
-        unsafe { mailbox.request(&smn, msg::SETUP_LINK, [6, 0, 0, 0, 0, 0], &timer) }.unwrap();
-        unsafe { mailbox.request(&smn, msg::UPDATE_LINK, [0; 6], &timer) }.unwrap();
+        let timer = ManualTimer::ticking();
+        unsafe { block_on(mailbox.request(&smn, msg::SETUP_LINK, [6, 0, 0, 0, 0, 0], &timer)) }
+            .unwrap();
+        unsafe { block_on(mailbox.request(&smn, msg::UPDATE_LINK, [0; 6], &timer)) }.unwrap();
         assert_eq!(fw.model.0.borrow().log[6], (0x80, CONTROL.address(), 0x400));
         assert_eq!(
             fw.model.0.borrow().log[14],
@@ -465,7 +477,7 @@ mod tests {
         let count = fw.model.0.borrow().log.len();
         for id in [0x300, 0x3ff] {
             assert_eq!(
-                unsafe { mailbox.request(&smn, id, [0; 6], &timer) },
+                unsafe { block_on(mailbox.request(&smn, id, [0; 6], &timer)) },
                 Err(Error::InvalidRequest(id))
             );
         }
@@ -479,18 +491,18 @@ mod tests {
             (u32::MAX, Error::Unavailable),
         ] {
             let (fw, smn, mut mailbox) = setup(value);
-            let timer = ManualTimer::new();
+            let timer = ManualTimer::ticking();
             assert_eq!(
-                unsafe { mailbox.request(&smn, 7, [0; 6], &timer) },
+                unsafe { block_on(mailbox.request(&smn, 7, [0; 6], &timer)) },
                 Err(error)
             );
             let count = fw.model.0.borrow().log.len();
             assert_eq!(
-                unsafe { mailbox.request(&smn, 7, [0; 6], &timer) },
+                unsafe { block_on(mailbox.request(&smn, 7, [0; 6], &timer)) },
                 Err(Error::Poisoned)
             );
             assert_eq!(fw.model.0.borrow().log.len(), count);
-            assert!(timer.now() <= 4);
+            assert!(timer.now() <= 10);
         }
         let (fw, smn, mut mailbox) = setup(0x8000_0001);
         fw.model
@@ -499,7 +511,7 @@ mod tests {
             .smn
             .insert((0x80, CONTROL.address()), 0);
         assert_eq!(
-            unsafe { mailbox.request(&smn, 7, [0; 6], &ManualTimer::new()) },
+            unsafe { block_on(mailbox.request(&smn, 7, [0; 6], &ManualTimer::ticking())) },
             Err(Error::ReadyTimeout)
         );
         assert!(fw.model.0.borrow().log.is_empty());
@@ -510,13 +522,13 @@ mod tests {
         let (fw, smn, mut mailbox) = setup(0x8000_00fe);
         for id in [0, 0xff, 0x1000] {
             assert_eq!(
-                unsafe { mailbox.request(&smn, id, [0; 6], &ManualTimer::new()) },
+                unsafe { block_on(mailbox.request(&smn, id, [0; 6], &ManualTimer::ticking())) },
                 Err(Error::InvalidRequest(id))
             );
         }
         assert!(fw.model.0.borrow().log.is_empty());
         assert_eq!(
-            unsafe { mailbox.request(&smn, 7, [0; 6], &ManualTimer::new()) },
+            unsafe { block_on(mailbox.request(&smn, 7, [0; 6], &ManualTimer::ticking())) },
             Err(Error::Rejected(0xfe))
         );
     }
@@ -527,7 +539,7 @@ mod tests {
         fw.busy = true;
         let smn = unsafe { Smn::on_bus(fw.clone(), 0x80) };
         assert_eq!(
-            mailbox.wait_idle(&smn, &ManualTimer::new(), NonZeroU32::new(3).unwrap()),
+            block_on(mailbox.wait_idle(&smn, &ManualTimer::ticking(), NonZeroU32::new(3).unwrap())),
             Err(Error::IdleTimeout)
         );
         assert_eq!(fw.model.0.borrow().log.len(), 3 * 8);

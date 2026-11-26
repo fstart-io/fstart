@@ -256,8 +256,7 @@ mod handler {
 
     use super::{SmmConfig, SmmContext};
 
-    /// SMU message timing in SMM: 10-us polls, each wait bounded by 1 s.
-    const SMU_POLL_US: u32 = 10;
+    /// SMU message timing in SMM: each wait bounded by 1 s.
     const SMU_TIMEOUT_US: u32 = 1_000_000;
 
     /// Config space in SMM: the global ECAM window (`ecam::init` with the
@@ -350,11 +349,7 @@ mod handler {
         // SAFETY: the handler owns this bus's SMN index/data pair while it
         // runs ([`with`] restores the index).
         let smn = unsafe { Smn::on_bus(Ecam, 0) };
-        Some(
-            Smu::new(smn, regs, timer, limit)
-                .with_timeout_us(SMU_TIMEOUT_US)
-                .with_poll_us(SMU_POLL_US),
-        )
+        Some(Smu::new(smn, regs, timer, limit).with_timeout_us(SMU_TIMEOUT_US))
     }
 
     /// The FCH's own SMI work: ACPI mode, the BMC's sleep notification,

@@ -314,7 +314,7 @@ impl<A: SmnAccess> Session<A> {
         }
         Ok(())
     }
-    fn exchange(
+    async fn exchange(
         &mut self,
         command: u16,
         args: [u32; 6],
@@ -335,7 +335,7 @@ impl<A: SmnAccess> Session<A> {
             args[4],
             args[5]
         );
-        let reply = unsafe { self.mailbox.request(&self.smn, command, args, timer) }
+        let reply = unsafe { self.mailbox.request(&self.smn, command, args, timer).await }
             .map_err(|error| self.failure(command, "request", error))?;
         fstart_log::info!(
             "mpio: cmd={:#x} reply=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
@@ -349,6 +349,7 @@ impl<A: SmnAccess> Session<A> {
         );
         self.mailbox
             .wait_idle(&self.smn, timer, self.idle_reads)
+            .await
             .map_err(|error| self.failure(command, "idle", error))?;
         self.cache();
         self.guards()?;
@@ -379,24 +380,26 @@ impl<A: SmnAccess> Session<A> {
         }
         Error::Mailbox(error)
     }
-    fn send_asks(&mut self, timer: &dyn Timer) -> Result<(), Error> {
+    async fn send_asks(&mut self, timer: &dyn Timer) -> Result<(), Error> {
         for (i, ask) in self.prepared.asks.iter().enumerate() {
             self.dma.write(i * ASK_BYTES, ask.bytes());
         }
         let mut flags = LocalRegisterCopy::<u32, Transfer::Register>::new(0);
         flags.write(Transfer::SELECTED::SET + Transfer::TO_MPIO::SET);
-        let reply = self.exchange(
-            mailbox::msg::TRANSFER_ASK,
-            [
-                0,
-                self.dma.phys(0),
-                flags.get(),
-                0,
-                self.prepared.asks.len() as u32,
-                0,
-            ],
-            timer,
-        )?;
+        let reply = self
+            .exchange(
+                mailbox::msg::TRANSFER_ASK,
+                [
+                    0,
+                    self.dma.phys(0),
+                    flags.get(),
+                    0,
+                    self.prepared.asks.len() as u32,
+                    0,
+                ],
+                timer,
+            )
+            .await?;
         if reply[0] != 1 {
             return Err(Error::Receipt(mailbox::msg::TRANSFER_ASK, reply[0]));
         }
@@ -404,12 +407,13 @@ impl<A: SmnAccess> Session<A> {
     }
     /// Conservative defaults plus the explicitly selected PSP-vetting policy.
     /// Power gating, save/restore and loopback remain off.
-    pub fn submit(&mut self, timer: &dyn Timer) -> Result<(), Error> {
+    pub async fn submit(&mut self, timer: &dyn Timer) -> Result<(), Error> {
         self.require(State::Fresh)?;
         self.state = State::Poisoned;
         fstart_log::info!("mpio: acquire initial idle");
         self.mailbox
             .wait_idle(&self.smn, timer, self.idle_reads)
+            .await
             .map_err(|error| self.failure(1, "initial idle", error))?;
         for offset in (0..DMA_SIZE).step_by(64) {
             self.dma.write(offset, &[0xa5; 64]);
@@ -430,7 +434,8 @@ impl<A: SmnAccess> Session<A> {
             mailbox::msg::GLOBAL_CONFIG,
             [global.get(), 0, 0, 0, 0, 0],
             timer,
-        )?;
+        )
+        .await?;
         if self.prepared.ancillary.dwords() != 0 {
             self.exchange(
                 mailbox::msg::EXT_ATTRIBUTES,
@@ -443,17 +448,18 @@ impl<A: SmnAccess> Session<A> {
                     0,
                 ],
                 timer,
-            )?;
+            )
+            .await?;
         }
-        self.send_asks(timer)?;
+        self.send_asks(timer).await?;
         self.state = State::Submitted;
         Ok(())
     }
-    /// Execute exactly the next phase, then synchronously retrieve its ASK
-    /// snapshot. The caller must bind map results/program port remaps before
-    /// Configure; after Perst it must release physical PERST and wait for the
-    /// board's required stable reset/refclock interval before Train.
-    pub fn advance(&mut self, timer: &dyn Timer) -> Result<(), Error> {
+    /// Execute exactly the next phase, then retrieve its ASK snapshot.
+    /// The caller must bind map results/program port remaps before Configure;
+    /// after Perst it must release physical PERST and wait for the board's
+    /// required stable reset/refclock interval before Train.
+    pub async fn advance(&mut self, timer: &dyn Timer) -> Result<(), Error> {
         let (phase, next) = match self.state {
             State::Submitted => (mailbox::phase::MAP, State::Mapped),
             State::Mapped => (mailbox::phase::CONFIGURE, State::Configured),
@@ -461,14 +467,16 @@ impl<A: SmnAccess> Session<A> {
             State::Perst => (mailbox::phase::TRAIN, State::Trained),
             _ => return Err(Error::State),
         };
-        self.exchange(mailbox::msg::SETUP_LINK, [phase, 0, 0, 0, 0, 0], timer)?;
+        self.exchange(mailbox::msg::SETUP_LINK, [phase, 0, 0, 0, 0, 0], timer)
+            .await?;
         // NFX's msg3 consumer ignores reply argument0; completion is the
         // transport status plus idle. Never reinterpret it as a byte count.
         self.exchange(
             mailbox::msg::GET_ASK,
             [0, self.dma.phys(0), 0, 0, 0, 0],
             timer,
-        )?;
+        )
+        .await?;
         for (i, ask) in self.prepared.asks.iter_mut().enumerate() {
             let mut bytes = [0; ASK_BYTES];
             self.dma.read(i * ASK_BYTES, &mut bytes);
@@ -482,7 +490,7 @@ impl<A: SmnAccess> Session<A> {
     }
     /// Write strap `index` of `wrapper` on IOS `ios` ([`super::strap`]):
     /// after the map phase, before configure latches it.
-    pub fn write_strap(
+    pub async fn write_strap(
         &mut self,
         ios: u8,
         wrapper: u8,
@@ -497,13 +505,14 @@ impl<A: SmnAccess> Session<A> {
             return Err(Error::Unsupported);
         }
         let strap = super::strap::argument(ios, wrapper, index);
-        self.exchange(mailbox::msg::WRITE_STRAP, [strap, value, 0, 0, 0, 0], timer)?;
+        self.exchange(mailbox::msg::WRITE_STRAP, [strap, value, 0, 0, 0, 0], timer)
+            .await?;
         self.state = State::Mapped;
         Ok(())
     }
     /// Release a cold UBM DFC's own PERST# after the board reset. The
     /// controller is already past CONFIGURE and its PERST callout.
-    pub fn release_ubm_perst(
+    pub async fn release_ubm_perst(
         &mut self,
         rb: u8,
         wrapper: u8,
@@ -516,14 +525,15 @@ impl<A: SmnAccess> Session<A> {
         }
         let selector =
             0x0200_0000 | (u32::from(rb) << 16) | (u32::from(wrapper) << 8) | u32::from(port);
-        self.exchange(mailbox::msg::UBM_PERST, [selector, 0, 0, 0, 0, 0], timer)?;
+        self.exchange(mailbox::msg::UBM_PERST, [selector, 0, 0, 0, 0, 0], timer)
+            .await?;
         self.state = State::Perst;
         Ok(())
     }
 
     /// IDs must come from actual trained-result/device-map binding, NOT
     /// from requested devfn or fuse-filtered root ordinals. SATA has no LBID.
-    pub fn update(&mut self, ids: &[Option<u8>], timer: &dyn Timer) -> Result<(), Error> {
+    pub async fn update(&mut self, ids: &[Option<u8>], timer: &dyn Timer) -> Result<(), Error> {
         self.require(State::Trained)?;
         if ids.len() != self.prepared.asks.len() {
             return Err(Error::Buffer);
@@ -538,8 +548,9 @@ impl<A: SmnAccess> Session<A> {
             }
         }
         self.prepared.asks = updated;
-        self.send_asks(timer)?;
-        self.exchange(mailbox::msg::UPDATE_LINK, [0; 6], timer)?;
+        self.send_asks(timer).await?;
+        self.exchange(mailbox::msg::UPDATE_LINK, [0; 6], timer)
+            .await?;
         self.state = State::Updated;
         Ok(())
     }

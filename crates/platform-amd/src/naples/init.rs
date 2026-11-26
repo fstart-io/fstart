@@ -66,13 +66,13 @@ impl Init for Naples {
         Ok(State::new(soc, si))
     }
 
-    fn train_dxio(
-        _: &Ctx<'_, Self>,
+    async fn train_dxio<'a, 'b>(
+        _: &'a Ctx<'a, Self>,
         mut state: State,
-        engines: &sp3::Engines,
+        engines: Self::Lanes<'b>,
     ) -> Result<State, &'static str> {
         step(0x38, "DXIO");
-        Silicon::dxio(&mut state.soc, &state.si, engines)?;
+        Silicon::dxio(&mut state.soc, &state.si, engines).await?;
         Ok(state)
     }
 
