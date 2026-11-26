@@ -46,6 +46,20 @@ pub trait Timer: Send + Sync {
     }
 }
 
+impl<T: Timer + ?Sized> Timer for &T {
+    fn delay_us(&self, us: u64) {
+        (**self).delay_us(us);
+    }
+
+    fn timestamp_us(&self) -> u64 {
+        (**self).timestamp_us()
+    }
+
+    fn delay_ms(&self, ms: u64) {
+        (**self).delay_ms(ms);
+    }
+}
+
 /// Poll `f` until it returns `Some` or `timeout_us` elapses on `timer`.
 ///
 /// `f` is checked once before the deadline is examined and once more

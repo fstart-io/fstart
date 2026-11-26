@@ -32,6 +32,7 @@ pub mod security;
 pub mod smbios;
 pub mod smm;
 pub mod stage;
+pub mod task;
 pub mod typed;
 
 pub mod mmio;
