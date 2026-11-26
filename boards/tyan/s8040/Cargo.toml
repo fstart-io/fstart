@@ -52,6 +52,7 @@ smm = ["fstart-platform-amd/smm"]
 # builds on its own.
 [dependencies]
 fstart-platform-amd = { workspace = true }
+fstart-core = { workspace = true }
 fstart-driver-amd = { workspace = true }
 fstart-driver-aspeed = { workspace = true }
 fstart-driver-ipmi = { workspace = true, features = ["acpi"] }

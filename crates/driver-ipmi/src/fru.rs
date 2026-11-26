@@ -2,7 +2,9 @@
 //! IPMI Platform Management FRU Information Storage Definition (v1.0) parser
 //! and SMBIOS identity overlay.
 
-use embedded_hal::delay::DelayNs;
+use fstart_core::services::Timer;
+#[cfg(test)]
+use fstart_core::task;
 use tock_registers::interfaces::{Readable, Writeable};
 
 use crate::Error;
@@ -97,12 +99,12 @@ impl FruIdentity {
     #[cfg(test)]
     fn parse(raw: &[u8]) -> Result<Self, Error> {
         let size = u16::try_from(raw.len()).unwrap_or(u16::MAX);
-        Self::read_areas(size, |offset, out| {
+        task::block_on(Self::read_areas(size, async |offset, out: &mut [u8]| {
             let data = raw.get(usize::from(offset)..).ok_or(Error::Short)?;
             let n = out.len().min(data.len());
             out[..n].copy_from_slice(&data[..n]);
             Ok(n)
-        })
+        }))
     }
 
     /// Read the system's FRU and the BMC's system GUID over KCS: the first
@@ -114,20 +116,29 @@ impl FruIdentity {
     /// baseboard is at 74, and its power supplies, product areas only, are
     /// at 72 and 101. The board product keeps the scan off any other FRU
     /// with a board area, such as a riser's or a NIC's.
-    pub fn read_system<D, P, S>(kcs: &mut Kcs<D, P, S>, board_product: Option<&str>) -> Option<Self>
+    pub async fn read_system<D, P, S>(
+        kcs: &mut Kcs<D, P, S>,
+        board_product: Option<&str>,
+    ) -> Option<Self>
     where
-        D: DelayNs,
+        D: Timer,
         P: Readable<T = u8> + Writeable<T = u8>,
         S: Readable<T = u8, R = Status::Register> + Writeable<T = u8, R = Status::Register>,
     {
-        let id = Self::find_system(board_product, |fru_id| {
-            let (size, word_access) = kcs.fru_inventory_area_info(fru_id)?;
-            Self::read_areas(size, |offset, out| {
-                kcs.read_fru_range(fru_id, offset, word_access, out)
+        let id = Self::find_system(board_product, async |fru_id| {
+            let (size, word_access) = kcs.fru_inventory_area_info(fru_id).await?;
+            Self::read_areas(size, async |offset, out: &mut [u8]| {
+                kcs.read_fru_range(fru_id, offset, word_access, out).await
             })
+            .await
         })
+        .await
         .ok()?;
-        let uuid = kcs.system_guid().ok().and_then(ipmi_guid_to_smbios_uuid);
+        let uuid = kcs
+            .system_guid()
+            .await
+            .ok()
+            .and_then(ipmi_guid_to_smbios_uuid);
         match (id, uuid) {
             (Some(mut fru), uuid) => {
                 fru.system_uuid = uuid;
@@ -144,12 +155,12 @@ impl FruIdentity {
     /// The first FRU of IDs 0..=254 that `read` returns with a board area
     /// naming `board_product` (any, if `None`). `Err` if the BMC does not
     /// answer (one timeout, not 255); `Ok(None)` if no FRU matches.
-    fn find_system(
+    async fn find_system(
         board_product: Option<&str>,
-        mut read: impl FnMut(u8) -> Result<Self, Error>,
+        mut read: impl AsyncFnMut(u8) -> Result<Self, Error>,
     ) -> Result<Option<Self>, ()> {
         for fru_id in 0..=0xfe {
-            match read(fru_id) {
+            match read(fru_id).await {
                 Ok(fru)
                     if fru.has_board()
                         && board_product.is_none_or(|p| fru.board_product.as_str() == p) =>
@@ -176,14 +187,14 @@ impl FruIdentity {
     /// (chassis, board, product) at its exact offset and length, so FRUs
     /// larger than one read are never silently truncated. An area that is
     /// out of bounds or fails its checksum is skipped.
-    fn read_areas(
+    async fn read_areas(
         size: u16,
-        mut read: impl FnMut(u16, &mut [u8]) -> Result<usize, Error>,
+        mut read: impl AsyncFnMut(u16, &mut [u8]) -> Result<usize, Error>,
     ) -> Result<Self, Error> {
         use zerocopy::FromBytes;
 
         let mut raw = [0u8; core::mem::size_of::<FruCommonHeader>()];
-        if size < raw.len() as u16 || read(0, &mut raw)? < raw.len() {
+        if size < raw.len() as u16 || read(0, &mut raw).await? < raw.len() {
             return Err(Error::Short);
         }
         let header = FruCommonHeader::read_from_bytes(&raw).map_err(|_| Error::Short)?;
@@ -193,13 +204,15 @@ impl FruIdentity {
 
         let mut id = Self::EMPTY;
         let mut buf = [0u8; MAX_AREA_BYTES];
-        if let Some(area) = read_area(&mut read, size, header.chassis_info_offset, &mut buf)? {
+        if let Some(area) = read_area(&mut read, size, header.chassis_info_offset, &mut buf).await?
+        {
             id.parse_chassis(area);
         }
-        if let Some(area) = read_area(&mut read, size, header.board_info_offset, &mut buf)? {
+        if let Some(area) = read_area(&mut read, size, header.board_info_offset, &mut buf).await? {
             id.parse_board(area);
         }
-        if let Some(area) = read_area(&mut read, size, header.product_info_offset, &mut buf)? {
+        if let Some(area) = read_area(&mut read, size, header.product_info_offset, &mut buf).await?
+        {
             id.parse_product(area);
         }
         Ok(id)
@@ -427,8 +440,8 @@ fn checksum_ok(bytes: &[u8]) -> bool {
 
 /// The info area at `offset_blocks` (8-byte units) of a FRU of `size`
 /// bytes, read into `buf`; `None` if absent, out of bounds or corrupt.
-fn read_area<'a>(
-    read: &mut impl FnMut(u16, &mut [u8]) -> Result<usize, Error>,
+async fn read_area<'a>(
+    read: &mut impl AsyncFnMut(u16, &mut [u8]) -> Result<usize, Error>,
     size: u16,
     offset_blocks: u8,
     buf: &'a mut [u8; MAX_AREA_BYTES],
@@ -441,7 +454,7 @@ fn read_area<'a>(
         return Ok(None);
     }
     let mut raw_hdr = [0u8; core::mem::size_of::<FruAreaHeader>()];
-    if read(start, &mut raw_hdr)? < raw_hdr.len() {
+    if read(start, &mut raw_hdr).await? < raw_hdr.len() {
         return Ok(None);
     }
     let Ok(hdr) = zerocopy::FromBytes::read_from_bytes(&raw_hdr) else {
@@ -456,7 +469,7 @@ fn read_area<'a>(
         return Ok(None);
     }
     let area = &mut buf[..len];
-    if read(start, area)? < len || !checksum_ok(area) {
+    if read(start, area).await? < len || !checksum_ok(area) {
         return Ok(None);
     }
     Ok(Some(area))
@@ -552,17 +565,17 @@ mod tests {
             _ => Err(Error::Completion(0xcb)),
         };
         let mut asked = Vec::new();
-        let found = FruIdentity::find_system(Some("S8040GM2NE"), |id| {
+        let found = task::block_on(FruIdentity::find_system(Some("S8040GM2NE"), async |id| {
             asked.push(id);
             frus(id)
-        });
+        }));
         assert_eq!(
             found.unwrap().unwrap().board_serial.as_str(),
             "CYMF2BN4400H"
         );
         assert_eq!(asked.last(), Some(&74));
         // Without a product, the first board area wins.
-        let any = FruIdentity::find_system(None, frus);
+        let any = task::block_on(FruIdentity::find_system(None, async |id| frus(id)));
         assert_eq!(any.unwrap().unwrap().board_serial.as_str(), "R1");
     }
 
@@ -571,25 +584,29 @@ mod tests {
     #[test]
     fn find_system_prefers_fru0_and_stops_on_timeout() {
         let mut asked = 0;
-        let fru0 = FruIdentity::find_system(Some("S8040GM2NE"), |_| {
+        let fru0 = task::block_on(FruIdentity::find_system(Some("S8040GM2NE"), async |_| {
             asked += 1;
             Ok(with_board("S8040GM2NE", "B0"))
-        });
+        }));
         assert_eq!(
             (fru0.unwrap().unwrap().board_serial.as_str(), asked),
             ("B0", 1)
         );
 
         let mut asked = 0;
-        let absent = FruIdentity::find_system(None, |_| {
+        let absent = task::block_on(FruIdentity::find_system(None, async |_| {
             asked += 1;
             Err(Error::Timeout)
-        });
+        }));
         assert_eq!((absent, asked), (Err(()), 1));
 
-        let none = FruIdentity::find_system(None, |_| Err(Error::Completion(0xcb)));
+        let none = task::block_on(FruIdentity::find_system(None, async |_| {
+            Err(Error::Completion(0xcb))
+        }));
         assert_eq!(none, Ok(None));
-        let other = FruIdentity::find_system(Some("S8040GM2NE"), |_| Ok(with_board("X", "1")));
+        let other = task::block_on(FruIdentity::find_system(Some("S8040GM2NE"), async |_| {
+            Ok(with_board("X", "1"))
+        }));
         assert_eq!(other, Ok(None));
     }
 
