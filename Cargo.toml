@@ -58,7 +58,9 @@ tock-registers = "0.10"
 aarch64-cpu = "11.2"
 # AArch64 VMSA translation tables, built in caller-provided pages (no alloc).
 aarch64-paging = { version = "0.12", default-features = false }
-pci_types = "0.10.1"
+# `fstart_pci::address` builds a `PciAddress` from its u32 (its test pins
+# the layout): an upgrade is a deliberate, re-tested step.
+pci_types = "=0.10.1"
 x86 = { version = "0.52", default-features = false }
 x86_64_crate = { package = "x86_64", version = "0.15", default-features = false }
 zeroize = { version = "1", default-features = false }
