@@ -43,6 +43,9 @@ pub trait IntelPlatform: 'static {
     const FIT: bool = false;
     /// DRAM addresses for postcar, ramstage, and the firmware store.
     const STAGE_WINDOWS: StageWindows = StageWindows::LEGACY;
+    /// Whether this platform retains DRAM and locked SMRAM across a CPU-only
+    /// `CF9 0x04` warm reset (`X86_CF9_INIT`) for deferred UEFI variable commits.
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str];
 }
 

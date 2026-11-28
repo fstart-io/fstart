@@ -210,7 +210,8 @@ pub(crate) fn deferred_buffer_region(
 /// normal boot later returns the unused part of the store window.
 ///
 /// When `reserve_deferred` is true, also reserves the 128-KiB deferred
-/// variable buffer right after the store window if it lies inside detected RAM.
+/// variable buffer right after the store window if it lies inside detected RAM,
+/// returning `Some(region)` only when that reservation actually succeeded.
 ///
 /// Without this, Linux is free to allocate over the very bytes that postcar
 /// and the ramstage are reloaded into on wake.
@@ -219,11 +220,12 @@ pub(crate) fn reserve_firmware_memory(
     e820: &mut fstart_core::services::memory_detect::E820State,
     geometry: IntelBootLayout<'static>,
     reserve_deferred: bool,
-) -> Result<(), ServiceError> {
+) -> Result<Option<fstart_core::layout::Region>, ServiceError> {
     use fstart_core::services::memory_detect::E820Kind;
     for region in geometry.firmware_owned_regions()? {
         e820.reserve_range_as(region.base, region.size, E820Kind::Reserved)?;
     }
+    let mut reserved_deferred = None;
     if reserve_deferred {
         let deferred = deferred_buffer_region(geometry)?;
         let end = deferred.end().ok_or(ServiceError::InvalidParam)?;
@@ -234,6 +236,7 @@ pub(crate) fn reserve_firmware_memory(
         });
         if in_ram {
             e820.reserve_range_as(deferred.base, deferred.size, E820Kind::Reserved)?;
+            reserved_deferred = Some(deferred);
         } else {
             fstart_log::warn!(
                 "varstore: deferred buffer {:#x}..{:#x} outside detected RAM",
@@ -252,7 +255,7 @@ pub(crate) fn reserve_firmware_memory(
     // runs again on an S3 resume while the suspended OS image is live.
     let (aseg_start, aseg_end) = fstart_arch::x86::mp::SMM_DEFAULT_ASEG;
     e820.reserve_range_as(aseg_start, aseg_end - aseg_start, E820Kind::Reserved)?;
-    Ok(())
+    Ok(reserved_deferred)
 }
 
 #[cfg(feature = "ramstage")]

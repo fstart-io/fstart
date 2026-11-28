@@ -101,6 +101,9 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     options: fstart_options::Report,
     /// Optional PCI display initialized by its authenticated option ROM.
     pci_framebuffer: Option<fstart_core::services::FramebufferInfo>,
+    /// Deferred UEFI variable buffer, `Some` only when `reserve_firmware_memory`
+    /// actually reserved it out of detected RAM.
+    deferred_buffer: Option<fstart_core::layout::Region>,
     video_aml: Vec<u8>,
     _state: PhantomData<(B, S)>,
 }
@@ -125,6 +128,7 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
             acpi_s5: self.acpi_s5,
             options: self.options,
             pci_framebuffer: self.pci_framebuffer,
+            deferred_buffer: self.deferred_buffer,
             video_aml: self.video_aml,
             _state: PhantomData,
         }
@@ -311,6 +315,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             acpi_s5: None,
             options: fstart_options::Report::new(),
             pci_framebuffer: None,
+            deferred_buffer: None,
             video_aml: Vec::new(),
             _state: PhantomData,
         };
@@ -425,11 +430,12 @@ impl<B: IntelBoard> Ramstage<B, Console> {
         // allocation reads the map: on resume the OS may not own the bytes the
         // next boot reloads postcar and the ramstage into.
         self.phase(fstart_timestamp::id::RESERVE_FIRMWARE_MEMORY, |rs| {
-            crate::boot::reserve_firmware_memory(
+            rs.deferred_buffer = crate::boot::reserve_firmware_memory(
                 rs.ctx.e820_state_mut(),
                 rs.geometry,
                 B::FACTS.variable_storage,
-            )
+            )?;
+            Ok(())
         });
         self.phase(
             fstart_timestamp::id::LOAD_MEMORY_POLICY,
@@ -1147,18 +1153,15 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                     handoff.variable_storage = slot
                         .as_mut()
                         .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-                    if let Ok(deferred) = crate::boot::deferred_buffer_region(self.geometry)
-                        && let Some(end) = deferred.end()
-                    {
-                        let reserved = self.e820().iter().any(|entry| {
-                            entry.kind
-                                == fstart_core::services::memory_detect::E820Kind::Reserved as u32
-                                && entry.addr <= deferred.base
-                                && entry.addr.saturating_add(entry.size) >= end
-                        });
-                        if reserved {
-                            handoff.deferred_buffer =
-                                Some(Range::new(deferred.base, deferred.size));
+                    if let Some(deferred) = self.deferred_buffer {
+                        handoff.deferred_buffer = Some(Range::new(deferred.base, deferred.size));
+                        if B::Platform::RETAINING_WARM_RESET {
+                            use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
+                            handoff.runtime_reset = Some(RuntimeResetConfig {
+                                mechanism: reset_mechanism::X86_CF9_INIT,
+                                reserved: 0,
+                                io_or_mmio_base: 0xcf9,
+                            });
                         }
                     }
                 }
@@ -1245,10 +1248,20 @@ fn init_mp<P: IntelEarlyPlatform>(
         ServiceError::HardwareError
     };
     let mut relocate = |mp: &MpHandle| {
-        relocated = smm_image
-            .map(|image| smm.relocate(mp, image))
-            .transpose()
-            .map_err(report)?;
+        relocated = match smm_image.map(|image| smm.relocate(mp, image)).transpose() {
+            Ok(rel) => rel,
+            Err(IntelSmmError::SmramOpenFailed)
+                if P::RETAINING_WARM_RESET
+                    && fstart_arch::x86::cpu::intel::smm::SmramControl::smram_lock(northbridge) =>
+            {
+                fstart_log::info!(
+                    "{} SMM: TSEG already closed/locked across CPU-only reset; keeping retained handler",
+                    P::NAME
+                );
+                None
+            }
+            Err(e) => return Err(report(e)),
+        };
         Ok(())
     };
     let mp = if P::RELOCATE_BEFORE_CPU_INIT {
