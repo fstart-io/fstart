@@ -6,13 +6,13 @@
 //! Firmware boot boundaries use `root::authenticate_root` with protected policy,
 //! then retain one verified directory buffer rather than borrowing mutable media.
 
-use fstart_core::ffs::{
-    EntryContent, ImageManifest, LOCATOR_MAGIC, LOCATOR_SIZE, LocatorBlock, LocatorRef, Region,
-    RegionContent, RegionEntry, Segment,
-};
+#[cfg(feature = "alloc")]
+use fstart_core::ffs::{EntryContent, ImageManifest, Region, RegionContent, RegionEntry, Segment};
+use fstart_core::ffs::{LOCATOR_MAGIC, LOCATOR_SIZE, LocatorBlock, LocatorRef};
 
 #[cfg(feature = "std")]
 use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
+#[cfg(feature = "alloc")]
 use fstart_crypto::digest;
 
 /// Errors returned by the FFS reader.
@@ -162,6 +162,7 @@ impl<'a> FfsReader<'a> {
     }
 
     /// Find a region by name in the manifest.
+    #[cfg(feature = "alloc")]
     pub fn find_region<'m>(
         manifest: &'m ImageManifest,
         name: &str,
@@ -177,6 +178,7 @@ impl<'a> FfsReader<'a> {
     ///
     /// Returns an error if the region is not a Container or the entry is
     /// not found.
+    #[cfg(feature = "alloc")]
     pub fn find_entry<'r>(region: &'r Region, name: &str) -> Result<&'r RegionEntry, ReaderError> {
         match &region.content {
             RegionContent::Container { children } => children
@@ -195,6 +197,7 @@ impl<'a> FfsReader<'a> {
     ///
     /// Returns a slice of the compressed (or uncompressed if `compression ==
     /// None`) segment data.
+    #[cfg(feature = "alloc")]
     pub fn read_segment_data(
         &self,
         segment: &Segment,
@@ -216,6 +219,7 @@ impl<'a> FfsReader<'a> {
     ///
     /// For single-segment uncompressed files, verifies in-place.
     /// For multi-segment or compressed files, returns `CannotVerifyInPlace`.
+    #[cfg(feature = "alloc")]
     pub fn verify_entry_digests(
         &self,
         entry: &RegionEntry,

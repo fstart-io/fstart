@@ -174,8 +174,9 @@ pub enum KeyBytes {
 
 /// The image manifest — top-level table of all regions in the firmware image.
 ///
-/// This replaces the old `Manifest` type. Instead of separate fields for
-/// RO entries, RW slot pointers, and NVS pointers, everything is a `Region`.
+/// Used by host tools, the WASM assembler, and tests; firmware reads the
+/// zero-copy directory view instead.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct ImageManifest {
     /// All top-level regions in the image.
@@ -183,10 +184,7 @@ pub struct ImageManifest {
     /// Typically: one Container "ro", optionally Container "rw-a"/"rw-b",
     /// optionally Raw "nvs". Descriptor-based x86 images may also list
     /// descriptor/GbE/ME raw regions that are outside the BIOS image.
-    ///
-    /// Keep the bound modest: larger `heapless` capacities directly increase
-    /// stack pressure. Firmware reads the zero-copy view instead.
-    pub regions: heapless::Vec<Region, MAX_IMAGE_REGIONS>,
+    pub regions: alloc::vec::Vec<Region>,
 }
 
 /// Five descriptor regions (FD, ME, GbE, PDR, BIOS) plus the BIOS-region
@@ -201,6 +199,7 @@ pub const MAX_IMAGE_REGIONS: usize = 8;
 ///
 /// Every meaningful byte range is a Region. The `content` enum discriminates
 /// what the region contains.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct Region {
     /// Region name (e.g., `"ro"`, `"rw-a"`, `"rw-b"`, `"nvs"`).
@@ -214,12 +213,8 @@ pub struct Region {
 }
 
 /// What a top-level region contains.
-///
-/// The `Container` variant is much larger than `Raw` because it holds a
-/// `heapless::Vec` of entries. This is inherent to bounded `no_std` types —
-/// we cannot use `Box` in firmware code.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum RegionContent {
     /// A container holding file entries (stages, configs, data blobs).
     ///
@@ -227,10 +222,7 @@ pub enum RegionContent {
     /// file entries are covered by the image manifest's signature.
     Container {
         /// File entries and other children within this container.
-        ///
-        /// Eight covers current images (QEMU/Sifive: 3, x86 full-flash: 4)
-        /// while avoiding large no_std stack frames from unused capacity.
-        children: heapless::Vec<RegionEntry, 8>,
+        children: alloc::vec::Vec<RegionEntry>,
     },
 
     /// Raw reserved space with no internal structure.
@@ -247,6 +239,7 @@ pub enum RegionContent {
 ///
 /// Each entry is a named, typed byte range within its parent region.
 /// Offsets are relative to the parent `Region`'s offset.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
 pub struct RegionEntry {
     /// Entry name (e.g., `"bootblock"`, `"main"`, `"board.cfg"`).
@@ -260,11 +253,8 @@ pub struct RegionEntry {
 }
 
 /// What a child entry within a container contains.
-///
-/// The `File` variant is much larger than `Raw` due to the segment vec.
-/// Cannot use `Box` in `no_std`.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum EntryContent {
     /// A loadable file composed of segments (stages, payloads, configs).
     ///
@@ -273,9 +263,9 @@ pub enum EntryContent {
     File {
         /// Type of file — influences how the loader treats it.
         file_type: FileType,
-        /// Segments that make up this file (max 12: text, rodata, data, bss,
+        /// Segments that make up this file (text, rodata, data, bss,
         /// page tables/IDT, plus additional x86 boot/reset sections).
-        segments: heapless::Vec<Segment, 12>,
+        segments: alloc::vec::Vec<Segment>,
         /// Integrity digests over concatenated uncompressed segment data.
         digests: DigestSet,
     },

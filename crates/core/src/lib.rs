@@ -7,6 +7,9 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 pub mod acpi;
 #[cfg(feature = "host")]
 pub mod board;
@@ -52,10 +55,12 @@ pub use builder::{
 };
 pub use const_vec::ConstVec;
 pub use ffs::{
-    Compression, DigestSet, EntryContent, FileType, ImageManifest, KeyBytes, LOCATOR_MAGIC,
-    LOCATOR_SIZE, LOCATOR_VERSION, LocatorBlock, LocatorRef, Region, RegionContent, RegionEntry,
-    Segment, SegmentFlags, SegmentKind, Signature, SignatureKind, VerificationKey,
+    Compression, DigestSet, FileType, KeyBytes, LOCATOR_MAGIC, LOCATOR_SIZE, LOCATOR_VERSION,
+    LocatorBlock, LocatorRef, Segment, SegmentFlags, SegmentKind, Signature, SignatureKind,
+    VerificationKey,
 };
+#[cfg(feature = "alloc")]
+pub use ffs::{EntryContent, ImageManifest, Region, RegionContent, RegionEntry};
 pub use memory::{
     CarConfig, FlashLayout, IntelIfdFlashLayout, IntelIfdRegion, IntelIfdRegionConfig, MemoryMap,
     MemoryMapError, MemoryRegion, RegionKind, X86LegacyFlashLayout,

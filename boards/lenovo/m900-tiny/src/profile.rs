@@ -307,5 +307,6 @@ mod tests {
         nb::IntelSkylake::validate_config(&NORTHBRIDGE).unwrap();
         sb::IntelSunrisePoint::validate_config(&SOUTHBRIDGE).unwrap();
         fstart_driver_superio::nct6687d::hwm::validate(&crate::hwm::CONFIG).unwrap();
+        assert_eq!(&include_bytes!("../data.vbt")[..4], b"$VBT");
     }
 }
