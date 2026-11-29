@@ -253,14 +253,13 @@ where
     let mut file_data: Vec<FileDataLocation> = Vec::new();
 
     // ---- Phase 1: Lay out all regions ----
-    let mut manifest_regions: heapless::Vec<Region, { fstart_core::ffs::MAX_IMAGE_REGIONS }> =
-        heapless::Vec::new();
+    let mut manifest_regions: Vec<Region> = Vec::new();
 
     for input_region in &config.regions {
         match input_region {
             InputRegion::Container { name, files } => {
                 let region_base = image_len(&image)?;
-                let mut children: heapless::Vec<RegionEntry, 8> = heapless::Vec::new();
+                let mut children: Vec<RegionEntry> = Vec::new();
 
                 for file in files {
                     let entry = lay_out_file(
@@ -289,28 +288,19 @@ where
                         });
                     }
 
-                    children
-                        .push(entry)
-                        .map_err(|_| "too many files in container (max 8)".to_string())?;
+                    children.push(entry);
                 }
 
                 let region_size = image_len(&image)? - region_base;
                 let region_name: HString<64> = HString::try_from(name.as_str())
                     .map_err(|_| format!("region name too long: {name}"))?;
 
-                manifest_regions
-                    .push(Region {
-                        name: region_name,
-                        offset: region_base,
-                        size: region_size,
-                        content: RegionContent::Container { children },
-                    })
-                    .map_err(|_| {
-                        format!(
-                            "too many regions (max {})",
-                            fstart_core::ffs::MAX_IMAGE_REGIONS
-                        )
-                    })?;
+                manifest_regions.push(Region {
+                    name: region_name,
+                    offset: region_base,
+                    size: region_size,
+                    content: RegionContent::Container { children },
+                });
             }
             InputRegion::ContainerWithExternal {
                 name,
@@ -319,7 +309,7 @@ where
                 size,
             } => {
                 let region_base = image_len(&image)?;
-                let mut children: heapless::Vec<RegionEntry, 8> = heapless::Vec::new();
+                let mut children: Vec<RegionEntry> = Vec::new();
 
                 for file in files {
                     let entry = lay_out_file(
@@ -347,9 +337,7 @@ where
                         });
                     }
 
-                    children
-                        .push(entry)
-                        .map_err(|_| "too many files in container (max 8)".to_string())?;
+                    children.push(entry);
                 }
 
                 let mut region_size = image_len(&image)? - region_base;
@@ -361,9 +349,7 @@ where
                             .checked_add(entry.size)
                             .ok_or("external file range exceeds u32")?,
                     );
-                    children
-                        .push(entry)
-                        .map_err(|_| "too many files in container (max 8)".to_string())?;
+                    children.push(entry);
                 }
                 if let Some(size) = size {
                     region_size = region_size.max(*size);
@@ -372,19 +358,12 @@ where
                 let region_name: HString<64> = HString::try_from(name.as_str())
                     .map_err(|_| format!("region name too long: {name}"))?;
 
-                manifest_regions
-                    .push(Region {
-                        name: region_name,
-                        offset: region_base,
-                        size: region_size,
-                        content: RegionContent::Container { children },
-                    })
-                    .map_err(|_| {
-                        format!(
-                            "too many regions (max {})",
-                            fstart_core::ffs::MAX_IMAGE_REGIONS
-                        )
-                    })?;
+                manifest_regions.push(Region {
+                    name: region_name,
+                    offset: region_base,
+                    size: region_size,
+                    content: RegionContent::Container { children },
+                });
             }
             InputRegion::Raw { name, size, fill } => {
                 let offset = image_len(&image)?;
@@ -396,19 +375,12 @@ where
                 let region_name: HString<64> = HString::try_from(name.as_str())
                     .map_err(|_| format!("region name too long: {name}"))?;
 
-                manifest_regions
-                    .push(Region {
-                        name: region_name,
-                        offset,
-                        size: *size,
-                        content: RegionContent::Raw { fill: *fill },
-                    })
-                    .map_err(|_| {
-                        format!(
-                            "too many regions (max {})",
-                            fstart_core::ffs::MAX_IMAGE_REGIONS
-                        )
-                    })?;
+                manifest_regions.push(Region {
+                    name: region_name,
+                    offset,
+                    size: *size,
+                    content: RegionContent::Raw { fill: *fill },
+                });
             }
             InputRegion::ExternalRaw {
                 name,
@@ -419,19 +391,12 @@ where
                 let region_name: HString<64> = HString::try_from(name.as_str())
                     .map_err(|_| format!("region name too long: {name}"))?;
 
-                manifest_regions
-                    .push(Region {
-                        name: region_name,
-                        offset: *offset,
-                        size: *size,
-                        content: RegionContent::Raw { fill: *fill },
-                    })
-                    .map_err(|_| {
-                        format!(
-                            "too many regions (max {})",
-                            fstart_core::ffs::MAX_IMAGE_REGIONS
-                        )
-                    })?;
+                manifest_regions.push(Region {
+                    name: region_name,
+                    offset: *offset,
+                    size: *size,
+                    content: RegionContent::Raw { fill: *fill },
+                });
             }
         }
     }
@@ -620,7 +585,7 @@ fn lay_out_file(
     region_base: u32,
     alignment: usize,
 ) -> Result<RegionEntry, String> {
-    let mut segments: heapless::Vec<Segment, 12> = heapless::Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
     let mut digest_input: Vec<u8> = Vec::new();
 
     let entry_offset = image_len(image)? - region_base;
@@ -688,24 +653,22 @@ fn lay_out_file(
             .transpose()?
             .unwrap_or(u32::try_from(seg.data.len()).map_err(|_| "segment exceeds u32")?);
 
-        segments
-            .push(Segment {
-                name,
-                kind: seg.kind,
-                offset: seg_offset,
-                stored_size: u32::try_from(stored_data.len())
-                    .map_err(|_| "stored segment exceeds u32")?,
-                initialized_size: u32::try_from(seg.data.len())
-                    .map_err(|_| "initialized segment exceeds u32")?,
-                stored_digest: segment_hash(&stored_data),
-                loaded_digest: segment_hash(&seg.data),
-                loaded_size,
-                in_place_size,
-                load_addr: seg.load_addr,
-                compression: actual_compression,
-                flags: seg.flags,
-            })
-            .map_err(|_| format!("too many segments in file '{}'", file.name))?;
+        segments.push(Segment {
+            name,
+            kind: seg.kind,
+            offset: seg_offset,
+            stored_size: u32::try_from(stored_data.len())
+                .map_err(|_| "stored segment exceeds u32")?,
+            initialized_size: u32::try_from(seg.data.len())
+                .map_err(|_| "initialized segment exceeds u32")?,
+            stored_digest: segment_hash(&stored_data),
+            loaded_digest: segment_hash(&seg.data),
+            loaded_size,
+            in_place_size,
+            load_addr: seg.load_addr,
+            compression: actual_compression,
+            flags: seg.flags,
+        });
     }
 
     // Compute digests over concatenated uncompressed segment data
@@ -729,7 +692,7 @@ fn lay_out_file(
 }
 
 fn external_file_entry(file: &ExternalInputFile) -> Result<RegionEntry, String> {
-    let mut segments: heapless::Vec<Segment, 12> = heapless::Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
     let mut digest_input: Vec<u8> = Vec::new();
     let mut entry_size = 0u32;
 
@@ -747,25 +710,22 @@ fn external_file_entry(file: &ExternalInputFile) -> Result<RegionEntry, String> 
             .map(|m| u32::try_from(m).map_err(|_| "segment memory size exceeds u32"))
             .transpose()?
             .unwrap_or(u32::try_from(seg.data.len()).map_err(|_| "segment exceeds u32")?);
-        segments
-            .push(Segment {
-                name: HString::try_from(seg.name.as_str())
-                    .map_err(|_| format!("segment name too long: {}", seg.name))?,
-                kind: seg.kind,
-                offset: seg_offset,
-                stored_size: u32::try_from(seg.data.len())
-                    .map_err(|_| "stored segment exceeds u32")?,
-                initialized_size: u32::try_from(seg.data.len())
-                    .map_err(|_| "initialized segment exceeds u32")?,
-                stored_digest: segment_hash(&seg.data),
-                loaded_digest: segment_hash(&seg.data),
-                loaded_size,
-                in_place_size: 0,
-                load_addr: seg.load_addr,
-                compression: Compression::None,
-                flags: seg.flags,
-            })
-            .map_err(|_| format!("too many segments in file '{}'", file.name))?;
+        segments.push(Segment {
+            name: HString::try_from(seg.name.as_str())
+                .map_err(|_| format!("segment name too long: {}", seg.name))?,
+            kind: seg.kind,
+            offset: seg_offset,
+            stored_size: u32::try_from(seg.data.len()).map_err(|_| "stored segment exceeds u32")?,
+            initialized_size: u32::try_from(seg.data.len())
+                .map_err(|_| "initialized segment exceeds u32")?,
+            stored_digest: segment_hash(&seg.data),
+            loaded_digest: segment_hash(&seg.data),
+            loaded_size,
+            in_place_size: 0,
+            load_addr: seg.load_addr,
+            compression: Compression::None,
+            flags: seg.flags,
+        });
         entry_size = entry_size
             .checked_add(u32::try_from(seg.data.len()).map_err(|_| "external segment exceeds u32")?)
             .ok_or("external file exceeds u32")?;

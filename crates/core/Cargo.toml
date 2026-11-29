@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-std = []
+std = ["alloc"]
 alloc = []
 # Host tools: the build plan carries these types as JSON.
 host = ["std", "dep:serde", "serde/std", "heapless/serde"]

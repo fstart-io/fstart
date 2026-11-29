@@ -12,7 +12,7 @@ use fstart_core::{
         Compression, DigestSet, EntryContent, FileType, ImageManifest, Region, RegionContent,
         RegionEntry, Segment, SegmentFlags, SegmentKind, locator::LocatorBlock,
     },
-    hstr, hvec,
+    hstr,
     services::{ServiceError, boot_media::MemoryMapped, ffs_context},
 };
 use fstart_crypto::digest::hash_sha256;
@@ -24,12 +24,12 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
     let vbt = [0x39; 24];
     let digest = hash_sha256(&vbt);
     let manifest = ImageManifest {
-        regions: hvec([Region {
+        regions: vec![Region {
             name: hstr("ro"),
             offset: 0,
             size: 128,
             content: RegionContent::Container {
-                children: hvec([RegionEntry {
+                children: vec![RegionEntry {
                     name: hstr("vbt"),
                     offset: 64,
                     size: 24,
@@ -39,7 +39,7 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
                             sha256: Some(digest),
                             sha3_256: None,
                         },
-                        segments: hvec([Segment {
+                        segments: vec![Segment {
                             name: hstr(".data"),
                             kind: SegmentKind::ReadOnlyData,
                             offset: 0,
@@ -52,11 +52,11 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
                             load_addr: 0,
                             compression: Compression::None,
                             flags: SegmentFlags::RODATA,
-                        }]),
+                        }],
                     },
-                }]),
+                }],
             },
-        }]),
+        }],
     };
     // Supply a known directory as predecessor-authenticated input, without
     // inventing a signature or exercising root authentication in this test.

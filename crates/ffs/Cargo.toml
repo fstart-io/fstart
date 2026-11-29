@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-std = ["directory", "fstart-crypto/all", "dep:lz4_flex", "dep:lzma-rust2"]
+std = ["directory", "alloc", "fstart-core/std", "fstart-crypto/all", "dep:lz4_flex", "dep:lzma-rust2"]
 # Mainstage's expressive directory is excluded from bounded bootstrap readers.
 directory = ["dep:heapless"]
 alloc = ["fstart-core/alloc"]

@@ -28,10 +28,10 @@
 //! Golden revision fixture: `tests/fixtures/directory-v2.bin`.
 
 use crate::reader::ReaderError;
-use fstart_core::ffs::{
-    Compression, DigestSet, EntryContent, FileType, ImageManifest, Region, RegionContent,
-    RegionEntry, Segment, SegmentFlags, SegmentKind,
-};
+use fstart_core::ffs::{Compression, DigestSet, FileType, SegmentFlags, SegmentKind};
+#[cfg(feature = "alloc")]
+use fstart_core::ffs::{EntryContent, ImageManifest, Region, RegionContent, RegionEntry, Segment};
+#[cfg(feature = "alloc")]
 use heapless::String as HString;
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Ref, Unaligned};
@@ -474,48 +474,44 @@ impl<'a> DirectoryView<'a> {
         Ok(found)
     }
 
+    #[cfg(feature = "alloc")]
     pub fn to_owned_manifest(&self) -> Result<ImageManifest, ReaderError> {
-        let mut regions = heapless::Vec::new();
+        let mut regions = alloc::vec::Vec::with_capacity(self.regions.len());
         for region in self.regions {
             let name = hstring64(self.string(region.name_offset.get())?)?;
             let content = match region.kind {
                 REGION_KIND_CONTAINER => {
                     let first = region.first_entry.get() as usize;
                     let count = region.entry_count.get() as usize;
-                    let mut children = heapless::Vec::new();
+                    let mut children = alloc::vec::Vec::with_capacity(count);
                     for entry in &self.entries[first..first + count] {
-                        children
-                            .push(self.entry_to_owned(entry)?)
-                            .map_err(|_| ReaderError::DeserializeError)?;
+                        children.push(self.entry_to_owned(entry)?);
                     }
                     RegionContent::Container { children }
                 }
                 REGION_KIND_RAW => RegionContent::Raw { fill: region.fill },
                 _ => return Err(ReaderError::DeserializeError),
             };
-            regions
-                .push(Region {
-                    name,
-                    offset: region.offset.get(),
-                    size: region.size.get(),
-                    content,
-                })
-                .map_err(|_| ReaderError::DeserializeError)?;
+            regions.push(Region {
+                name,
+                offset: region.offset.get(),
+                size: region.size.get(),
+                content,
+            });
         }
         Ok(ImageManifest { regions })
     }
 
+    #[cfg(feature = "alloc")]
     fn entry_to_owned(&self, entry: &EntryRecord) -> Result<RegionEntry, ReaderError> {
         let name = hstring64(self.string(entry.name_offset.get())?)?;
         let content = match entry.kind {
             ENTRY_KIND_FILE => {
                 let first = entry.first_segment.get() as usize;
                 let count = entry.segment_count.get() as usize;
-                let mut segments = heapless::Vec::new();
+                let mut segments = alloc::vec::Vec::with_capacity(count);
                 for segment in &self.segments[first..first + count] {
-                    segments
-                        .push(segment_to_owned(self.strings, segment)?)
-                        .map_err(|_| ReaderError::DeserializeError)?;
+                    segments.push(segment_to_owned(self.strings, segment)?);
                 }
                 EntryContent::File {
                     file_type: decode_file_type(entry.file_type)?,
@@ -819,14 +815,17 @@ fn digest_set(entry: &EntryRecord) -> DigestSet {
     }
 }
 
+#[cfg(feature = "alloc")]
 fn hstring64(s: &str) -> Result<HString<64>, ReaderError> {
     HString::try_from(s).map_err(|_| ReaderError::DeserializeError)
 }
 
+#[cfg(feature = "alloc")]
 fn hstring32(s: &str) -> Result<HString<32>, ReaderError> {
     HString::try_from(s).map_err(|_| ReaderError::DeserializeError)
 }
 
+#[cfg(feature = "alloc")]
 fn segment_to_owned(strings: &[u8], segment: &SegmentRecord) -> Result<Segment, ReaderError> {
     Ok(Segment {
         name: hstring32(segment.name(strings)?)?,
