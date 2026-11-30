@@ -873,8 +873,9 @@ impl IntelIch8 {
             let ghc = fstart_core::mmio::read32((abar + 0x04) as *const u32) | (1 << 31);
             fstart_core::mmio::write32((abar + 0x04) as *mut u32, ghc);
             let mut cap = fstart_core::mmio::read32(abar as *const u32);
-            cap |= 0x0c00_6080;
-            cap &= !0x0002_0060;
+            // CCCS, PSC, SSC and SALP set; SSS, SXS, EMS and PMS clear.
+            cap |= 0x0400_6080;
+            cap &= !0x0802_0060;
             fstart_core::mmio::write32(abar as *mut u32, cap);
             fstart_core::mmio::write32((abar + 0x0c) as *mut u32, port_map as u32);
             let _ = fstart_core::mmio::read32((abar + 0x0c) as *const u32);

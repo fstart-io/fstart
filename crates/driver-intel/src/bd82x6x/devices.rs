@@ -509,7 +509,7 @@ fn ahci_init(abar: usize, sata: &SataConfig) {
         CAP::PSC::SET
             + CAP::SSC::SET
             + CAP::SALP::SET
-            + CAP::SSS::SET
+            + CAP::SSS::CLEAR
             + CAP::SXS::CLEAR
             + CAP::EMS::CLEAR
             + CAP::PMS::CLEAR,
