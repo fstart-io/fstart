@@ -73,6 +73,9 @@ pub struct Handoff<'a> {
     /// The board's options, for CrabEFI's firmware settings menu.
     #[cfg(feature = "crabefi-basic")]
     pub settings: Option<crate::crabefi::settings::FirmwareSettings>,
+    /// USB initialization and external-media boot policy for CrabEFI.
+    #[cfg(feature = "crabefi-basic")]
+    pub boot_policy: crate::crabefi::BootPolicy,
 }
 
 impl<'a> Handoff<'a> {
@@ -91,6 +94,8 @@ impl<'a> Handoff<'a> {
             runtime_reset: None,
             #[cfg(feature = "crabefi-basic")]
             settings: None,
+            #[cfg(feature = "crabefi-basic")]
+            boot_policy: crate::crabefi::BootPolicy::default(),
         }
     }
 }
@@ -241,6 +246,7 @@ impl<D> MainstagePayload<D> for Aarch64UefiPayload {
                 deferred_buffer: handoff.deferred_buffer,
                 runtime_reset: handoff.runtime_reset,
                 settings: handoff.settings,
+                boot_policy: handoff.boot_policy,
             },
             &static_entries,
             ram.base,
@@ -381,6 +387,7 @@ impl Riscv64UefiPayload {
                 deferred_buffer: handoff.deferred_buffer,
                 runtime_reset: handoff.runtime_reset,
                 settings: handoff.settings,
+                boot_policy: handoff.boot_policy,
             },
             &static_entries,
             ram.base,
@@ -654,6 +661,7 @@ impl<D> MainstagePayload<D> for X86UefiPayload {
                 deferred_buffer: handoff.deferred_buffer,
                 runtime_reset: handoff.runtime_reset,
                 settings: handoff.settings,
+                boot_policy: handoff.boot_policy,
             },
             description.memory,
             &platform_entries,

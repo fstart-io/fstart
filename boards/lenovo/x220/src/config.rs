@@ -59,7 +59,8 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
         fstart_platform_intel::facts::BoardFacts::new(FlashLayout::IntelIfd(FLASH), 0x800000)
             .with_data_assets(&[VBT])
             .with_memory_cache()
-            .with_variable_storage();
+            .with_variable_storage()
+            .with_uefi_usb_on_demand();
 }
 
 /// EC SCI is GPIO1 (GPE 0x11); the EC wake GPI is GPIO13.
