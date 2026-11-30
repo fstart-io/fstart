@@ -40,6 +40,19 @@ enum Command {
         /// every coreboot-payload bundle.
         #[arg(long)]
         seabios: Option<std::path::PathBuf>,
+        /// Restrict bundling to these board/variant ids (e.g. a `fbuild shards` shard).
+        #[arg(conflicts_with = "board")]
+        boards: Vec<String>,
+    },
+    /// Merge sharded `fbuild bundle` output directories into one catalog.
+    MergeBundles {
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        revision: String,
+        /// Shard directories produced by `fbuild bundle`.
+        #[arg(required = true)]
+        dirs: Vec<std::path::PathBuf>,
     },
     /// Assemble a bundle without Cargo or a linker.
     ComposeBundle {
@@ -429,13 +442,19 @@ fn main() {
             out,
             revision,
             seabios,
-        } => fbuild::bundle::export(
-            &out,
-            &revision,
-            board.as_deref(),
-            payload,
-            seabios.as_deref(),
-        ),
+            boards,
+        } => {
+            let selected = match board {
+                Some(id) => vec![id],
+                None => boards,
+            };
+            fbuild::bundle::export(&out, &revision, &selected, payload, seabios.as_deref())
+        }
+        Command::MergeBundles {
+            out,
+            revision,
+            dirs,
+        } => fbuild::bundle::merge(&out, &revision, &dirs),
         Command::ComposeBundle {
             bundle,
             out,

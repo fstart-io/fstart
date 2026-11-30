@@ -23,31 +23,11 @@ env:
   # perturbing code generation even in stages that do not use SMBIOS.
   # 2025-01-01 UTC; deliberately not a commit timestamp.
   SOURCE_DATE_EPOCH: "1735689600"
-  # Incremental state is never reused on CI and only inflates the cache.
-  CARGO_INCREMENTAL: 0
-  # Host-side debug info (tests, fbuild, platform plan runners) is several GiB
-  # across all boards; firmware is built with --release and is unaffected.
-  CARGO_PROFILE_DEV_DEBUG: 0
   # Fail on rustc warnings, including ones Cargo replays from cached units.
   # Unlike RUSTFLAGS=-Dwarnings this leaves compiler flags, and with them
   # fbuild's recorded firmware selections and the build cache, untouched.
   CARGO_UNSTABLE_WARNINGS: true
   CARGO_BUILD_WARNINGS: deny
-  # Compilation is cached per rustc invocation by sccache (installed by
-  # .github/actions/setup) and shared by every job through the GitHub
-  # Actions cache, firmware units included.
-  SCCACHE_GHA_ENABLED: "true"
-  RUSTC_WRAPPER: sccache
-  # sccache up to 0.19.0 caps client<->daemon frames at 8 MiB, but a frame
-  # carries a whole compiler output, and rustc's future-incompat report
-  # when building core for x86 is a single 18 MiB JSON line: the daemon
-  # could not answer those compiles and clients hung until its 600 s idle
-  # timeout. Raise the cap to the 4-byte wire maximum until a release
-  # ships without the 8 MiB default (and closes the connection when a
-  # reply cannot be written). The daemon inherits this on auto-start.
-  SCCACHE_MAX_FRAME_LENGTH: "4294967295"
-  # Some host tests need more than libtest's 2 MiB thread stack.
-  RUST_MIN_STACK: 8388608
 
 # Every job names its runner image: the packages a job installs are the
 # image's, and ubuntu-latest moves between releases job by job while GitHub
@@ -63,14 +43,12 @@ jobs:
           persist-credentials: false
           submodules: true # X201 microcode
       - uses: ./.github/actions/setup
+        with:
+          wasm: "true"
       - name: Client and release proxy tests
         run: |
           node --test tools/image-web/client.test.mjs \
             tools/image-web/proxy/worker.test.mjs
-      - name: Install the WASM target and wasm-bindgen
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked
       # Self-contained, user-supplied kernel and synthetic AMD donor paths.
       - name: Compare native and WASM bundle assembly
         run: |

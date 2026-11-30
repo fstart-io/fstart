@@ -8,16 +8,22 @@ out=target/distribution
 rm -rf "$out" target/image-web
 mkdir -p "$out" target/image-web
 cargo build --locked --release -p fbuild -p fstart-amdfw-tools -p fstart-release
-# The coreboot payload bundles ship SeaBIOS (fstart-romfiles branch), so
-# those builds need no file from the user.
-seabios=()
-if [ -d target/seabios-src ]; then
-  ci/payloads/seabios/build.sh target/seabios-src target/seabios >/dev/null
-  seabios=(--seabios target/seabios)
+# When FSTART_BUNDLE_SHARDS points at a directory of sharded `fbuild bundle`
+# outputs (nightly CI), merge them instead of rebuilding every board serially.
+if [ -n "${FSTART_BUNDLE_SHARDS:-}" ]; then
+  target/release/fbuild merge-bundles --out "$out" --revision "$revision" "$FSTART_BUNDLE_SHARDS"/*
+else
+  # The coreboot payload bundles ship SeaBIOS (fstart-romfiles branch), so
+  # those builds need no file from the user.
+  seabios=()
+  if [ -d target/seabios-src ]; then
+    ci/payloads/seabios/build.sh target/seabios-src target/seabios >/dev/null
+    seabios=(--seabios target/seabios)
+  fi
+  # fbuild discovers every base board and named variant, and publishes the
+  # payloads its platform's plan takes.
+  target/release/fbuild bundle --out "$out" --revision "$revision" "${seabios[@]}"
 fi
-# fbuild discovers every base board and named variant, and publishes the
-# payloads its platform's plan takes.
-target/release/fbuild bundle --out "$out" --revision "$revision" "${seabios[@]}"
 cargo build --locked --release --target wasm32-unknown-unknown -p fstart-image-web
 wasm-bindgen --target web --out-dir target/image-web/pkg target/wasm32-unknown-unknown/release/fstart_image_web.wasm
 wasm-bindgen --target nodejs --out-dir target/image-web/node target/wasm32-unknown-unknown/release/fstart_image_web.wasm
