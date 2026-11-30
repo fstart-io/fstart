@@ -3,6 +3,7 @@
 use super::Function;
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 /// SATA policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,32 +100,46 @@ pub fn init(config: &SataConfig) {
     sata.write16(PCS, (sata.read16(PCS) & !0x003f) | map);
 
     if config.ahci {
-        if let Some(abar) = sata
-            .memory_bar(0x24)
-            // SAFETY: SATA ABAR is a 2 KiB MMIO window assigned by PCI enumeration.
-            .map(|base| unsafe { MmioWindow::new(base as usize, 0x800) })
-        {
+        if let Some(base) = sata.memory_bar(0x24).filter(|&base| base != 0) {
+            use crate::southbridge::ahci::{AhciRegs, CAP, CAP2, GHC, PXCMD};
             sata.or16(0x04, 0x2);
-            // PSC, SSC, SALP, SAM; no SSS, SXS, EMS, PMS; Gen 3.
-            let cap = (abar.read32(0x00) | 0x0404_6000) & !0x08f2_0060;
-            abar.write32(0x00, cap | 3 << 20);
-            abar.write32(
-                0x0c,
-                (abar.read32(0x0c) & !0x3f) | u32::from(config.port_map),
+            // SAFETY: SATA ABAR is a 2 KiB MMIO window assigned by PCI enumeration.
+            let hba = unsafe { &*(base as usize as *const AhciRegs<2>) };
+            // SAFETY: same 2 KiB ABAR window for the Bay Trail-specific 0xc8 register.
+            let abar = unsafe { MmioWindow::new(base as usize, 0x800) };
+            hba.cap.modify(
+                CAP::PSC::SET
+                    + CAP::SSC::SET
+                    + CAP::SALP::SET
+                    + CAP::SAM::SET
+                    + CAP::ISS.val(3)
+                    + CAP::SSS::CLEAR
+                    + CAP::SXS::CLEAR
+                    + CAP::EMS::CLEAR
+                    + CAP::PMS::CLEAR,
             );
+            hba.pi
+                .set((hba.pi.get() & !0x3f) | u32::from(config.port_map));
             // Two extra reads latch the port enables.
-            let _ = abar.read32(0x0c);
-            let _ = abar.read32(0x0c);
+            let _ = hba.pi.get();
+            let _ = hba.pi.get();
             // CAP2: DevSleep.
-            abar.write32(0x24, 1 << 5 | 1 << 4 | 1 << 3);
-            for port in [0x118, 0x198] {
-                let cmd = abar.read32(port)
-                    & !(1 << 27 | 1 << 26 | 1 << 22 | 1 << 21 | 1 << 19 | 1 << 18 | 1 << 1);
-                abar.write32(port, cmd | 2);
+            hba.cap2
+                .write(CAP2::DESO::SET + CAP2::SADM::SET + CAP2::SDS::SET);
+            for port in &hba.ports {
+                port.cmd.modify(
+                    PXCMD::ASP::CLEAR
+                        + PXCMD::ALPE::CLEAR
+                        + PXCMD::FBSCP::CLEAR
+                        + PXCMD::ESP::CLEAR
+                        + PXCMD::MPSP::CLEAR
+                        + PXCMD::HPCP::CLEAR
+                        + PXCMD::SUD::SET,
+                );
             }
             // No reset features; interrupts on.
             abar.write32(0xc8, 0);
-            abar.setbits8(0x04, 0x02);
+            hba.ghc.modify(GHC::IE::SET);
         } else {
             fstart_log::warn!("baytrail: SATA ABAR unassigned");
         }

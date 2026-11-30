@@ -864,32 +864,33 @@ impl IntelIch8 {
     }
 
     fn sata_enable_ahci_mmap(&self, sata: &SataConfig, is_mobile: bool, abar: usize) {
+        use crate::southbridge::ahci::{AhciRegs, CAP, GHC, PXCMD, VSP};
         let port_mask = if is_mobile { 0x07 } else { 0x3f };
-        let port_map = sata.ports & port_mask;
         let num_ports = if is_mobile { 3 } else { 6 };
         // SAFETY: `abar` is the BAR5 window PCI enumeration assigned and
         // memory decoding was enabled by the caller.
-        unsafe {
-            let ghc = fstart_core::mmio::read32((abar + 0x04) as *const u32) | (1 << 31);
-            fstart_core::mmio::write32((abar + 0x04) as *mut u32, ghc);
-            let mut cap = fstart_core::mmio::read32(abar as *const u32);
-            // CCCS, PSC, SSC and SALP set; SSS, SXS, EMS and PMS clear.
-            cap |= 0x0400_6080;
-            cap &= !0x0802_0060;
-            fstart_core::mmio::write32(abar as *mut u32, cap);
-            fstart_core::mmio::write32((abar + 0x0c) as *mut u32, port_map as u32);
-            let _ = fstart_core::mmio::read32((abar + 0x0c) as *const u32);
-            let _ = fstart_core::mmio::read32((abar + 0x0c) as *const u32);
-            let vsp = fstart_core::mmio::read32((abar + 0xa0) as *const u32) & !1;
-            fstart_core::mmio::write32((abar + 0xa0) as *mut u32, vsp);
-            for port in 0..num_ports {
-                let cmd = abar + 0x118 + port * 0x80;
-                let mut value = fstart_core::mmio::read32(cmd as *const u32);
-                if (sata.hotplug_map & (1 << port)) != 0 {
-                    value |= 1 << 18;
-                }
-                fstart_core::mmio::write32(cmd as *mut u32, value);
+        let hba = unsafe { &*(abar as *const AhciRegs) };
+        hba.ghc.modify(GHC::AE::SET);
+        hba.cap.modify(
+            CAP::CCCS::SET
+                + CAP::PSC::SET
+                + CAP::SSC::SET
+                + CAP::SALP::SET
+                + CAP::SSS::CLEAR
+                + CAP::SXS::CLEAR
+                + CAP::EMS::CLEAR
+                + CAP::PMS::CLEAR,
+        );
+        hba.pi.set(u32::from(sata.ports & port_mask));
+        let _ = hba.pi.get();
+        let _ = hba.pi.get();
+        hba.vsp.modify(VSP::SLPD::CLEAR);
+        for (port, regs) in hba.ports.iter().take(num_ports).enumerate() {
+            let mut cmd = regs.cmd.extract();
+            if (sata.hotplug_map & (1 << port)) != 0 {
+                cmd.modify(PXCMD::HPCP::SET);
             }
+            regs.cmd.set(cmd.get());
         }
     }
 
