@@ -90,7 +90,7 @@ fn discover(roots: &[Root]) -> Result<(Vec<Nbio, 8>, Vec<Wrapper, 24>), &'static
 /// 1P the donor uses one ASK group, issued to the first silicon handle;
 /// connector discovery uses the bus-zero SMN path separately.
 #[inline]
-pub fn train(
+pub async fn train(
     roots: &[Root],
     lanes: crate::rs::Lanes<'_>,
     timer: &dyn Timer,
@@ -123,6 +123,7 @@ pub fn train(
             crate::rs::mpio::discover_ubm(&mut mailbox, lanes, timer, |first, last| {
                 brh::build(&wrappers, &Port::pcie(first, last), 0).is_ok()
             })
+            .await
         }?
     };
     fstart_log::info!(
@@ -151,8 +152,8 @@ pub fn train(
         )
     }
     .map_err(|_| "Brh MPIO session")?;
-    session.submit(timer).map_err(|_| "Brh ASK upload")?;
-    session.advance(timer).map_err(|_| "Brh MPIO MAP")?;
+    session.submit(timer).await.map_err(|_| "Brh ASK upload")?;
+    session.advance(timer).await.map_err(|_| "Brh MPIO MAP")?;
     let bind = |asks: &[fstart_driver_amd::dxio::rs::ask::Ask]| {
         ports::bind(&wrappers, &board, asks, &inherited).map_err(|_| "Brh ASK/bridge binding")
     };
@@ -174,14 +175,18 @@ pub fn train(
         let smn = unsafe { Smn::on_bus(GlobalEcam, n.bus) };
         ports::program(&smn, n.rb, table).map_err(|_| "Brh devfn remap write/readback")?;
     }
-    session.advance(timer).map_err(|_| "Brh MPIO CONFIGURE")?;
     session
         .advance(timer)
+        .await
+        .map_err(|_| "Brh MPIO CONFIGURE")?;
+    session
+        .advance(timer)
+        .await
         .map_err(|_| "Brh MPIO PERST callout")?;
     if !release_perst() {
         return Err("Brh board PERST#");
     }
-    timer.delay_ms(200);
+    fstart_core::task::delay_ms(timer, 200).await;
     // V241 AmdCpmPcieInitPeim's pre/post callback (75d6c7ee) returns
     // true unconditionally. Don't invent a host authentication protocol;
     // keep retained PSP vetting enabled and release backplane PERST only
@@ -202,10 +207,11 @@ pub fn train(
             );
             session
                 .release_ubm_perst(binding.ios, wrapper, local, timer)
+                .await
                 .map_err(|_| "Brh UBM PERST#")?;
         }
     }
-    session.advance(timer).map_err(|_| "Brh MPIO TRAIN")?;
+    session.advance(timer).await.map_err(|_| "Brh MPIO TRAIN")?;
     let asks = session.asks().map_err(|_| "Brh TRAIN snapshot")?;
     let trained = bind(asks)?;
     let mut ids = [None; PORTS];
@@ -235,6 +241,7 @@ pub fn train(
     let ask_count = asks.len();
     session
         .update(&ids[..ask_count], timer)
+        .await
         .map_err(|_| "Brh MPIO UPDATE")?;
     // Hide every unsubmitted bridge that is not already an active ABL link
     // (such as the early ABL BMC link). Leaving untrained root ports visible
@@ -292,8 +299,9 @@ pub fn train(
         let mut proxy = unsafe { Mailbox::new_brh(poll) };
         proxy
             .wait_idle(&smn, timer, IDLE_READS)
+            .await
             .map_err(|_| "Brh PCIe requester mailbox")?;
-        unsafe { ports::set_requester(&mut proxy, &smn, *binding, link.bridge.bus(), timer) }
+        unsafe { ports::set_requester(&mut proxy, &smn, *binding, link.bridge.bus(), timer).await }
             .map_err(|_| "Brh PCIe requester ID")?;
         let pci = EcamDevice::new_address(link.bridge);
         if pci.vendor_id() != 0x1022

@@ -119,10 +119,10 @@ impl Init for Zeppelin {
 
     /// NBIO and the BSP, the DRAM map, the IOAPIC and IOMMU BARs, then DXIO
     /// link training of the board's engines `lanes`.
-    fn train_dxio(
-        ctx: &Ctx<'_, Self>,
+    async fn train_dxio<'a, 'b>(
+        ctx: &'a Ctx<'a, Self>,
         FchUp { bridges, nonpci }: FchUp,
-        lanes: &DxioConfig,
+        lanes: Self::Lanes<'b>,
     ) -> Result<Trained, &'static str> {
         static mut DXIO_BUFFERS: dxio::zp::Buffers<MAX_DIES> = dxio::zp::Buffers::new();
         // SAFETY: firmware BSS in the reserved early region below 4 GiB,
@@ -142,6 +142,7 @@ impl Init for Zeppelin {
             buffers,
             &ctx.clock,
         )
+        .await
     }
 
     /// USB, the SMU, the late DF, the NBIO and FCH environment.

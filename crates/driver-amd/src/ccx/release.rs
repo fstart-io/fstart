@@ -264,7 +264,7 @@ mod tests {
     #[derive(Default)]
     struct Smu(RefCell<std::vec::Vec<(u32, u32)>>);
     impl SmuMessages for Smu {
-        fn send(&self, id: u32, args: &mut [u32; 6]) -> Result<(), SmuError> {
+        async fn send_async(&self, id: u32, args: &mut [u32; 6]) -> Result<(), SmuError> {
             self.0.borrow_mut().push((id, args[0]));
             Ok(())
         }

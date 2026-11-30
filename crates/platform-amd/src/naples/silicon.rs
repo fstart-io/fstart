@@ -4,8 +4,8 @@
 extern crate alloc;
 use crate::memory::dma_alloc;
 use crate::sp3::silicon::cpu::{release_all, this_thread};
+use crate::sp3::silicon::hw::SMU_TIMEOUT_US;
 use crate::sp3::silicon::hw::{Pci, Tsc, msr, secondary_fch};
-use crate::sp3::silicon::hw::{SMU_POLL_US, SMU_TIMEOUT_US};
 use crate::sp3::silicon::steps::*;
 use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_arch::x86::mp::MpHandle;
@@ -123,8 +123,7 @@ impl Silicon {
     pub fn smu_init(ctx: &mut Ctx, si: &mut Silicon) -> Result<(), &'static str> {
         for n in &si.nbios {
             let smu = Smu::new(n.smn(), v9::MAILBOX, ctx.timer, v9::ID_LIMIT)
-                .with_timeout_us(SMU_TIMEOUT_US)
-                .with_poll_us(SMU_POLL_US);
+                .with_timeout_us(SMU_TIMEOUT_US);
             let table = v9::PolicyTable::new(&v9::Policy::default());
             let dma = dma_alloc(0x1000, 0x1000)?;
             dma[..table.as_bytes().len()].copy_from_slice(table.as_bytes());
@@ -154,7 +153,7 @@ impl Silicon {
     }
 
     /// DXIO per die, each run to completion (PCD 0x1E = 0, PCIE_DXIO §3.3).
-    pub fn dxio(
+    pub async fn dxio(
         ctx: &mut Ctx,
         si: &Silicon,
         engines: &heapless::Vec<Engine<'static>, MAX_ENGINES>,
@@ -200,9 +199,7 @@ impl Silicon {
         let perst =
             unsafe { FchPerst::new(generation, fchs, also.as_ref().map(|w| w as &dyn Window)) };
         let mut setup = PortSetup::new(generation, &si.nbios, engines, perst);
-        trained(dxio::train(
-            generation, &mut units, &mut setup, &ctx.timer, &policy,
-        ))?;
+        trained(dxio::train(generation, &mut units, &mut setup, &ctx.timer, &policy).await)?;
         setup.finish();
         setup.clear_early_buses();
         ctx.ports =

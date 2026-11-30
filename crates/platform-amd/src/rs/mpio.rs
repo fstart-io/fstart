@@ -53,7 +53,7 @@ pub(crate) fn dma() -> Result<session::Dma, &'static str> {
 /// `mailbox` is the retained MPIO interface of the socket's bus-zero
 /// controller, which the BSP owns; no request is in flight.
 #[inline]
-pub(crate) unsafe fn discover_ubm(
+pub(crate) async unsafe fn discover_ubm(
     mailbox: &mut fstart_driver_amd::dxio::rs::mailbox::Mailbox,
     lanes: super::Lanes<'_>,
     timer: &dyn fstart_core::services::Timer,
@@ -88,6 +88,7 @@ pub(crate) unsafe fn discover_ubm(
             timer,
             NonZeroU32::new(1024).unwrap(),
         )
+        .await
     }
     .map_err(|_| "UBM discovery")?;
     let sata = endpoints
@@ -103,12 +104,11 @@ pub(crate) unsafe fn discover_ubm(
 }
 
 /// Train the board's `configs` and return the ports placed in PCI.
-pub fn train<V: Variant>(
+pub async fn train<V: Variant>(
     ctx: &Ctx<'_, Rs<V>>,
     state: &State,
     lanes: super::Lanes<'_>,
 ) -> Result<Trained, &'static str> {
-    use fstart_core::services::Timer;
     let mpio = &ctx.config.mpio;
     let ios: Vec<u8, 4> = state.roots().iter().map(|rb| rb.index).collect();
     use fstart_driver_amd::dxio::rs::{ask, mailbox};
@@ -126,6 +126,7 @@ pub fn train<V: Variant>(
             discover_ubm(&mut mailbox, lanes, &ctx.clock, |first, last| {
                 ask::translate(&ios, first, last).is_ok()
             })
+            .await
         }?;
         // The RS flow has no verified sequence for a backplane's own PCIe
         // reset (Brh's MPIO releases it between PERST and training): such a
@@ -170,8 +171,8 @@ pub fn train<V: Variant>(
     }
     .map_err(|_| "MPIO")?;
     let timer = &ctx.clock;
-    controller.submit(timer).map_err(|_| "MPIO submit")?;
-    controller.advance(timer).map_err(|_| "MPIO map")?;
+    controller.submit(timer).await.map_err(|_| "MPIO submit")?;
+    controller.advance(timer).await.map_err(|_| "MPIO map")?;
     let mapped = ports::bind(&ios, &board, controller.asks().map_err(|_| "MPIO")?)
         .map_err(|_| "MPIO map results")?;
     for n in state.ios() {
@@ -190,16 +191,20 @@ pub fn train<V: Variant>(
         for (index, value) in strap::AER {
             controller
                 .write_strap(ios, wrapper, index, value, timer)
+                .await
                 .map_err(|_| "MPIO straps")?;
         }
     }
-    controller.advance(timer).map_err(|_| "MPIO configure")?;
-    controller.advance(timer).map_err(|_| "MPIO PERST")?;
+    controller
+        .advance(timer)
+        .await
+        .map_err(|_| "MPIO configure")?;
+    controller.advance(timer).await.map_err(|_| "MPIO PERST")?;
     if !fstart_driver_amd::fch::songshan::release_perst(&ctx.hw.fch, mpio.perst) {
         return Err("PERST");
     }
-    ctx.clock.delay_ms(200);
-    controller.advance(timer).map_err(|_| "MPIO train")?;
+    fstart_core::task::delay_ms(&ctx.clock, 200).await;
+    controller.advance(timer).await.map_err(|_| "MPIO train")?;
     let asks = controller.asks().map_err(|_| "MPIO")?;
     let trained = ports::bind(&ios, &board, asks).map_err(|_| "MPIO train results")?;
     let mut logical: Vec<Option<u8>, 32> = asks.iter().map(|_| None).collect();
@@ -232,6 +237,7 @@ pub fn train<V: Variant>(
         .collect();
     controller
         .update(&logical, timer)
+        .await
         .map_err(|_| "MPIO update")?;
     // Only the bridges of ports with a link stay visible: a configuration
     // request to a port whose link and core are down never completes. A

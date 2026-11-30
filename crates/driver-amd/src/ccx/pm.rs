@@ -328,7 +328,11 @@ mod tests {
     fn cac_weights() {
         struct Smu;
         impl SmuMessages for Smu {
-            fn send(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), SmuError> {
+            async fn send_async(
+                &self,
+                id: u32,
+                args: &mut [u32; ARGUMENT_COUNT],
+            ) -> Result<(), SmuError> {
                 assert_eq!(id, 0x09);
                 *args = [0x100 + args[0], 0xa, 0, 0, 0, 0];
                 Ok(())

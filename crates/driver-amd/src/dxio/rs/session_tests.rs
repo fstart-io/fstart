@@ -2,6 +2,7 @@ use super::super::strap;
 use super::*;
 use crate::smn::testing::SmnSpace;
 use fstart_core::services::timer::ManualTimer;
+use fstart_core::task::block_on;
 use mailbox::{ARGUMENTS, CONTROL, Control, DOORBELL, DOORBELL_BRH, msg};
 
 // Model-only metadata, never hardware register definitions.
@@ -154,13 +155,13 @@ fn genoa_low_byte_encoding_retains_the_same_phase_and_dma_contract() {
         )
     }
     .unwrap();
-    let timer = ManualTimer::new();
-    session.submit(&timer).unwrap();
+    let timer = ManualTimer::ticking();
+    block_on(session.submit(&timer)).unwrap();
     for _ in 0..4 {
-        session.advance(&timer).unwrap();
+        block_on(session.advance(&timer)).unwrap();
     }
     assert_eq!(session.state(), State::Trained);
-    session.update(&[Some(0)], &timer).unwrap();
+    block_on(session.update(&[Some(0)], &timer)).unwrap();
     assert_eq!(session.state(), State::Updated);
 }
 
@@ -195,22 +196,22 @@ fn brh_fixed_port_uses_the_shared_bounded_dma_session() {
         )
     }
     .unwrap();
-    session.submit(&timer).unwrap();
-    session.advance(&timer).unwrap();
+    block_on(session.submit(&timer)).unwrap();
+    block_on(session.advance(&timer)).unwrap();
     assert_eq!(
         &session.asks().unwrap()[0].bytes()[..4],
         &0x0041_006fu32.to_le_bytes()
     );
     let commands = hw.get(COMMANDS);
     assert_eq!(
-        session.write_strap(1, 0, strap::AER_EN, 1, &timer),
+        block_on(session.write_strap(1, 0, strap::AER_EN, 1, &timer)),
         Err(Error::Unsupported)
     );
     assert_eq!(hw.get(COMMANDS), commands);
     for _ in 0..3 {
-        session.advance(&timer).unwrap();
+        block_on(session.advance(&timer)).unwrap();
     }
-    session.update(&[Some(2)], &timer).unwrap();
+    block_on(session.update(&[Some(2)], &timer)).unwrap();
     assert_eq!(session.state(), State::Updated);
 }
 
@@ -246,9 +247,9 @@ fn cold_ubm_composes_replied_lanes_with_ask_perst_and_lbid() {
         mux: 0x70,
         channel: 0,
     };
-    let endpoints = ubm::endpoints::<(), 4>(&[connector], |_, _| {
+    let endpoints = block_on(ubm::endpoints::<(), 4>(&[connector], async |_, _| {
         Ok([0, 0x0001_0100, u32::from_le_bytes([0, 4, 0, 5]), 4, 0, 0])
-    })
+    }))
     .unwrap();
     let wrappers = [Wrapper {
         rb: 1,
@@ -274,8 +275,8 @@ fn cold_ubm_composes_replied_lanes_with_ask_perst_and_lbid() {
         )
     }
     .unwrap();
-    owner.submit(&timer).unwrap();
-    owner.advance(&timer).unwrap();
+    block_on(owner.submit(&timer)).unwrap();
+    block_on(owner.advance(&timer)).unwrap();
     let map = ports::bind(
         &wrappers,
         &[endpoints[0].port],
@@ -284,15 +285,16 @@ fn cold_ubm_composes_replied_lanes_with_ask_perst_and_lbid() {
     )
     .unwrap();
     assert_eq!((map[0].ios, map[0].slot, map[0].devfn), (1, 0, 9));
-    assert_eq!(owner.release_ubm_perst(1, 0, 0, &timer), Err(Error::State));
-    owner.advance(&timer).unwrap();
-    owner.advance(&timer).unwrap();
-    owner.release_ubm_perst(1, 0, 0, &timer).unwrap();
-    owner.advance(&timer).unwrap();
+    assert_eq!(
+        block_on(owner.release_ubm_perst(1, 0, 0, &timer)),
+        Err(Error::State)
+    );
+    block_on(owner.advance(&timer)).unwrap();
+    block_on(owner.advance(&timer)).unwrap();
+    block_on(owner.release_ubm_perst(1, 0, 0, &timer)).unwrap();
+    block_on(owner.advance(&timer)).unwrap();
     assert_eq!(owner.asks().unwrap()[0].training_state(), ports::TRAINED);
-    owner
-        .update(&[Some(map[0].logical_bridge)], &timer)
-        .unwrap();
+    block_on(owner.update(&[Some(map[0].logical_bridge)], &timer)).unwrap();
     assert_eq!(owner.state(), State::Updated);
 }
 
@@ -317,7 +319,7 @@ fn explicit_onyx_vetting_policy_changes_only_global_bit_zero() {
         )
     }
     .unwrap();
-    session.submit(&ManualTimer::new()).unwrap();
+    block_on(session.submit(&ManualTimer::ticking())).unwrap();
     assert_eq!(session.state(), State::Submitted);
 }
 
@@ -355,10 +357,13 @@ fn complete_wire_sequence_and_snapshots_without_claiming_hardware_training() {
         )
     }
     .unwrap();
-    assert_eq!(session.advance(&ManualTimer::new()), Err(Error::State));
-    session.submit(&ManualTimer::new()).unwrap();
     assert_eq!(
-        session.write_strap(0, 0, strap::AER_EN, 1, &ManualTimer::new()),
+        block_on(session.advance(&ManualTimer::ticking())),
+        Err(Error::State)
+    );
+    block_on(session.submit(&ManualTimer::ticking())).unwrap();
+    assert_eq!(
+        block_on(session.write_strap(0, 0, strap::AER_EN, 1, &ManualTimer::ticking())),
         Err(Error::State)
     );
     for (phase, status) in [
@@ -367,26 +372,22 @@ fn complete_wire_sequence_and_snapshots_without_claiming_hardware_training() {
         (State::Perst, 4),
         (State::Trained, 6),
     ] {
-        session.advance(&ManualTimer::new()).unwrap();
+        block_on(session.advance(&ManualTimer::ticking())).unwrap();
         assert_eq!(session.state(), phase);
         assert_eq!(session.asks().unwrap()[0].training_state(), status);
         if phase == State::Mapped {
             for (index, value) in strap::AER {
-                session
-                    .write_strap(2, 1, index, value, &ManualTimer::new())
-                    .unwrap();
+                block_on(session.write_strap(2, 1, index, value, &ManualTimer::ticking())).unwrap();
             }
             assert_eq!(session.state(), State::Mapped);
             assert_eq!(hw.get(STRAPS), strap::AER.len() as u32);
         }
     }
     assert_eq!(
-        session.update(&[Some(2), Some(1)], &ManualTimer::new()),
+        block_on(session.update(&[Some(2), Some(1)], &ManualTimer::ticking())),
         Err(Error::Buffer)
     );
-    session
-        .update(&[Some(2), None], &ManualTimer::new())
-        .unwrap();
+    block_on(session.update(&[Some(2), None], &ManualTimer::ticking())).unwrap();
     assert_eq!(session.state(), State::Updated);
     assert_eq!(session.asks().unwrap()[0].bytes()[0x16] & 31, 2);
 }
@@ -412,10 +413,10 @@ fn bad_guard_or_unresolved_dma_poison_and_cannot_be_bypassed() {
         }
         .unwrap();
         let error = if mode == 1 {
-            session.submit(&ManualTimer::new()).unwrap();
-            session.advance(&ManualTimer::new())
+            block_on(session.submit(&ManualTimer::ticking())).unwrap();
+            block_on(session.advance(&ManualTimer::ticking()))
         } else {
-            session.submit(&ManualTimer::new())
+            block_on(session.submit(&ManualTimer::ticking()))
         };
         assert_eq!(
             error,
@@ -430,8 +431,14 @@ fn bad_guard_or_unresolved_dma_poison_and_cannot_be_bypassed() {
         assert_eq!(session.state(), State::Poisoned);
         let commands = hw.get(COMMANDS);
         assert!(session.asks().is_err());
-        assert_eq!(session.advance(&ManualTimer::new()), Err(Error::State));
-        assert_eq!(session.submit(&ManualTimer::new()), Err(Error::State));
+        assert_eq!(
+            block_on(session.advance(&ManualTimer::ticking())),
+            Err(Error::State)
+        );
+        assert_eq!(
+            block_on(session.submit(&ManualTimer::ticking())),
+            Err(Error::State)
+        );
         assert_eq!(hw.get(COMMANDS), commands);
         // The synchronous model has now stopped; no pointer can be reused
         // before real firmware ownership is re-established/reset on hardware.
