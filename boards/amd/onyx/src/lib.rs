@@ -149,7 +149,7 @@ pub fn config() -> Config {
             psp_trained: &wiring::PSP_TRAINED,
             perst: &PERST,
         },
-        usb: wiring::USB,
+        usb: fstart_platform_amd::rs::Usb::Program(wiring::USB),
         // openSIL's FCH default (`FchHwAcpi.c`: SpreadSpectrum = true),
         // applied where the vendors' AGESA does, after training (openSIL
         // itself spreads before MPIO).

@@ -27,7 +27,10 @@ fn main() -> ! {
     s8040::configure_pcie(stage.config_mut(), &pcie);
     fstart_driver_amd::fch::tasks::env::restore_ac_power(&stage.hw().fch, power);
     let ports = s8040::mpio_ports(&pcie).unwrap_or_else(|_| stage.fail("board MPIO ports"));
-    let stage = stage.init_fch().train_dxio(&ports).init_chipset(());
+    let stage = stage
+        .init_fch()
+        .train_dxio(fstart_platform_amd::rs::Lanes::fixed(&ports))
+        .init_chipset(());
     // Read BMC FRU before `start_cpus()` installs SMM so SMM RAS SEL reports
     // cannot interleave with boot-time FRU queries on KCS2.
     let fru = bmc::read_fru(stage.clock());

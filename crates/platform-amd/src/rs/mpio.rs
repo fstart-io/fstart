@@ -28,25 +28,132 @@ pub struct Trained {
     pub lanes: Vec<(u8, PciAddress, bool), 32>,
 }
 
+/// The MPIO firmware's request timing for UBM discovery (RS and Brh).
+pub(crate) const UBM_POLL: Poll = Poll {
+    reads: NonZeroU32::new(30_000).unwrap(),
+    interval_us: NonZeroU32::new(100).unwrap(),
+};
+
+/// A DMA window for the MPIO firmware (RS and Brh), never freed.
+#[inline]
+pub(crate) fn dma() -> Result<session::Dma, &'static str> {
+    let bytes = crate::memory::dma_alloc(session::DMA_SIZE, 64)?;
+    // SAFETY: pinned firmware allocation, identity mapped below 4 GiB.
+    unsafe { session::Dma::new(bytes.as_mut_ptr(), bytes.len(), bytes.as_ptr() as u64) }
+        .map_err(|_| "MPIO DMA")
+}
+
+/// The endpoints cold UBM discovery finds behind the board's connectors
+/// (`lanes.ubm`), through the MPIO firmware of the socket's bus-zero
+/// controller, as the vendors discover them. A connector outside the lanes
+/// the die has (`window(first, last)`) or on a fixed port's lanes fails
+/// before the first request.
+///
+/// # Safety
+/// `mailbox` is the retained MPIO interface of the socket's bus-zero
+/// controller, which the BSP owns; no request is in flight.
+#[inline]
+pub(crate) unsafe fn discover_ubm(
+    mailbox: &mut fstart_driver_amd::dxio::rs::mailbox::Mailbox,
+    lanes: super::Lanes<'_>,
+    timer: &dyn fstart_core::services::Timer,
+    window: impl Fn(u8, u8) -> bool,
+) -> Result<Vec<fstart_driver_amd::dxio::ubm::Endpoint, 32>, &'static str> {
+    use fstart_driver_amd::smn::Smn;
+    use fstart_pci::ecam::GlobalEcam;
+    for hfc in lanes.ubm {
+        let last = hfc
+            .first
+            .checked_add(hfc.width.saturating_sub(1))
+            .ok_or("UBM connector lanes")?;
+        if hfc.encode().is_none() || !window(hfc.first, last) {
+            return Err("UBM connector lanes");
+        }
+        if lanes.fixed.iter().any(|c| {
+            c.port.start.min(c.port.end) <= last && c.port.start.max(c.port.end) >= hfc.first
+        }) {
+            return Err("UBM/fixed lane conflict");
+        }
+    }
+    // SAFETY: bus zero is the socket's primary root; the BSP owns SMN.
+    let smn = unsafe { Smn::on_bus(GlobalEcam, 0) };
+    // SAFETY: per the caller; the DMA window is fresh and never reused.
+    let endpoints = unsafe {
+        fstart_driver_amd::dxio::ubm::discover::<32>(
+            mailbox,
+            &smn,
+            &dma()?,
+            lanes.ubm,
+            fstart_arch::x86::writeback_cache_range,
+            timer,
+            NonZeroU32::new(1024).unwrap(),
+        )
+    }
+    .map_err(|_| "UBM discovery")?;
+    let sata = endpoints
+        .iter()
+        .filter(|e| e.port.kind == Kind::Sata)
+        .count();
+    fstart_log::info!(
+        "mpio: {} cold UBM endpoints ({} SATA)",
+        endpoints.len(),
+        sata
+    );
+    Ok(endpoints)
+}
+
 /// Train the board's `configs` and return the ports placed in PCI.
 pub fn train<V: Variant>(
     ctx: &Ctx<'_, Rs<V>>,
     state: &State,
-    configs: &[session::Config<'_>],
+    lanes: super::Lanes<'_>,
 ) -> Result<Trained, &'static str> {
     use fstart_core::services::Timer;
     let mpio = &ctx.config.mpio;
     let ios: Vec<u8, 4> = state.roots().iter().map(|rb| rb.index).collect();
-    let board: Vec<_, 32> = configs.iter().map(|c| c.port).collect();
-    let prepared = session::Prepared::new(0, &ios, configs)
+    use fstart_driver_amd::dxio::rs::{ask, mailbox};
+    let primary = state.primary();
+    let endpoints = if lanes.ubm.is_empty() {
+        Vec::new()
+    } else {
+        if mpio.encoding != mailbox::Encoding::Retained {
+            return Err("UBM needs the retained MPIO interface");
+        }
+        // SAFETY: the BSP owns the RS MPIO controller before training.
+        let mut mailbox = unsafe { mailbox::Mailbox::new(UBM_POLL) };
+        // SAFETY: the RS MPIO mailbox, BSP-exclusive.
+        let mut endpoints = unsafe {
+            discover_ubm(&mut mailbox, lanes, &ctx.clock, |first, last| {
+                ask::translate(&ios, first, last).is_ok()
+            })
+        }?;
+        // The RS flow has no verified sequence for a backplane's own PCIe
+        // reset (Brh's MPIO releases it between PERST and training): such a
+        // drive is left out rather than trained in reset.
+        endpoints.retain(|endpoint| {
+            if endpoint.perst {
+                fstart_log::warn!(
+                    "rs: UBM lanes {}-{} need their PERST#; not trained",
+                    endpoint.port.start,
+                    endpoint.port.end
+                );
+            }
+            !endpoint.perst
+        });
+        endpoints
+    };
+    let prepared = session::Prepared::new_with_ubm(&ios, lanes.fixed, &endpoints)
         .map_err(|_| "MPIO ports")?
         .with_psp_vetting(mpio.psp_vetting)
         .with_encoding(mpio.encoding);
-    let dma = crate::memory::dma_alloc(session::DMA_SIZE, 64)?;
-    let (ptr, phys) = (dma.as_mut_ptr(), dma.as_ptr() as u64);
-    // SAFETY: a fresh allocation, never freed, identity mapped below 4 GiB.
-    let dma = unsafe { session::Dma::new(ptr, session::DMA_SIZE, phys) }.map_err(|_| "MPIO DMA")?;
-    let primary = state.primary();
+    // The session has already checked the combined port count.
+    let board: Vec<_, 32> = lanes
+        .fixed
+        .iter()
+        .map(|c| c.port)
+        .chain(endpoints.iter().map(|endpoint| endpoint.port))
+        .collect();
+    let dma = dma()?;
     // SAFETY: the BSP owns the controller; its DMA stays reserved.
     let mut controller = unsafe {
         session::Session::new(

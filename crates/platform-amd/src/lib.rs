@@ -4,9 +4,10 @@
 //! composes the driver's IP blocks into its silicon init ([`soc::Init`]),
 //! which the phases of the flow ([`flow`]) call, and says what the flow's
 //! services need of it ([`flow::Soc`]): [`picasso`], [`zeppelin`],
-//! [`naples`], [`rome`], [`milan`], [`genoa`] and [`siena`]. The SoCs made
-//! of dies share their part of that ([`noncar`]), the SoCs of the SP3
-//! socket theirs ([`sp3`]), and Genoa and Siena their I/O die's ([`rs`]).
+//! [`naples`], [`rome`], [`milan`], [`genoa`], [`siena`] and [`turin`].
+//! The SoCs made of dies share their part of that ([`noncar`]), the SoCs
+//! of the SP3 socket theirs ([`sp3`]), and Genoa and Siena their I/O die's
+//! ([`rs`]); a board's paired SP5 flash carries Genoa and Turin ([`sp5`]).
 //! A board is [`board::Board`]; docs/amd-structure.md says where AMD code
 //! goes.
 #![cfg_attr(not(any(test, feature = "host")), no_std)]
@@ -60,12 +61,16 @@ pub mod smm;
 pub mod soc;
 /// The SP3 socket: Naples, Rome and Milan.
 pub mod sp3;
+/// The paired SP5 flash: a half for Genoa, a half for Turin.
+pub mod sp5;
 /// Measured boot on a discrete TPM, for every SoC.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub mod tpm;
 /// The SMM handler's installation in TSEG, for every SoC.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub mod tseg;
+/// Turin: the Breithorn I/O die in SP5.
+pub mod turin;
 pub mod zeppelin;
 #[cfg(feature = "bundle")]
 #[doc(hidden)]

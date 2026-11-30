@@ -24,6 +24,7 @@ pub enum SocId {
     Milan,
     Genoa,
     Siena,
+    Turin,
 }
 
 impl SocId {
@@ -38,6 +39,7 @@ impl SocId {
             Self::Milan => "milan",
             Self::Genoa => "genoa",
             Self::Siena => "siena",
+            Self::Turin => "turin",
         }
     }
 
@@ -61,6 +63,7 @@ impl SocId {
             "milan" => Some(Self::Milan),
             "genoa" => Some(Self::Genoa),
             "siena" => Some(Self::Siena),
+            "turin" => Some(Self::Turin),
             _ => None,
         }
     }
@@ -123,6 +126,14 @@ pub trait Board: 'static {
     const NAME: &'static str;
     /// The SoCs the board carries: one image serves all of them.
     const SOCS: &'static [SocId];
+    /// A paired SP5 flash ([`crate::sp5`]): where the reset image and the
+    /// APOB of each SoC's 16 MiB half are, lower half first, in the order
+    /// of [`Self::SOCS`]. Its vendor's PSP and ABL firmware decide them,
+    /// so they are the board's, not the SoC's defaults.
+    const SP5_HALVES: Option<[crate::sp5::Half; 2]> = None;
+    /// Publish CPPC to the OS with the native (FFH) `_CPC` of every thread
+    /// (`amd_pstate`), as the vendor's setup option does.
+    const NATIVE_CPPC: bool = false;
     /// Logical CPU ceiling over every SoC the board carries (all sockets):
     /// sizes the AP stacks and the SMM image.
     const MAX_CPUS: u16;
@@ -187,6 +198,8 @@ pub struct Facts {
     pub name: &'static str,
     pub max_cpus: u16,
     pub discrete_tpm: bool,
+    pub native_cppc: bool,
+    sp5_half: fn(SocId) -> Option<crate::sp5::Half>,
     pub bmc_sx_notify: Option<crate::smm::SleepNotify>,
     pub ras: crate::smm::ras::Policy,
     pub bmc_event: Option<BmcEvent>,
@@ -199,10 +212,24 @@ impl Facts {
             name: B::NAME,
             max_cpus: B::MAX_CPUS,
             discrete_tpm: B::DISCRETE_TPM,
+            native_cppc: B::NATIVE_CPPC,
+            sp5_half: sp5_half::<B>,
             bmc_sx_notify: B::BMC_SX_NOTIFY,
             ras: B::RAS,
             bmc_event: B::BMC_EVENT,
             acpi_board: B::acpi_board,
         }
     }
+
+    /// Where the board's paired SP5 flash puts `soc`'s reset image and
+    /// APOB ([`Board::SP5_HALVES`]), `None` without one.
+    pub fn sp5_half(&self, soc: SocId) -> Option<crate::sp5::Half> {
+        (self.sp5_half)(soc)
+    }
+}
+
+/// [`Facts::sp5_half`] of board `B`: a function, so that a board without a
+/// paired SP5 flash carries no layouts in its facts.
+fn sp5_half<B: Board>(soc: SocId) -> Option<crate::sp5::Half> {
+    B::SP5_HALVES?.into_iter().find(|half| half.soc == soc)
 }

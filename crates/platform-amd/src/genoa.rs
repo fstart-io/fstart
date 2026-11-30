@@ -41,6 +41,7 @@ pub const LAYOUT: Layout = Layout {
 .check();
 
 impl crate::rs::Variant for Stones {
+    const SOC: crate::board::SocId = crate::board::SocId::Genoa;
     const NAME: &'static str = "genoa";
     /// Family 19h model 11h, the RS cores.
     const SIGNATURES: &'static [u32] = &[0x00a1_0f10];

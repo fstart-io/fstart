@@ -18,6 +18,7 @@
 extern crate std;
 
 pub mod dual;
+mod paired;
 pub mod single;
 
 use crate::HostOptions;
@@ -87,7 +88,7 @@ pub(super) const fn v3_layout(
         SocId::Rome | SocId::Milan => Some(V3Layout::SP3),
         SocId::Genoa => Some(V3Layout::GENOA),
         SocId::Siena => Some(V3Layout::SIENA),
-        SocId::Picasso | SocId::Zeppelin | SocId::Naples => None,
+        SocId::Picasso | SocId::Zeppelin | SocId::Naples | SocId::Turin => None,
     }
 }
 
@@ -222,7 +223,7 @@ impl Payload {
 /// The SMM image unit: the board library with its handler, linked position
 /// independent (the installer copies it to the top of TSEG) with one entry
 /// stub per CPU the board allows.
-fn smm_unit(host: &Host) -> CompilationUnit {
+fn smm_unit(max_cpus: u16) -> CompilationUnit {
     // PIE, not static: the handler takes the address of its SMRAM statics
     // (P2C/C2P pages) and the drivers use jump tables, which static code
     // addresses absolutely (`R_X86_64_32S`); PIE code reaches them
@@ -238,7 +239,7 @@ fn smm_unit(host: &Host) -> CompilationUnit {
         // their formatting panics, which the image builder rejects).
         environment_values: BTreeMap::from([("FSTART_LOG_LEVEL".into(), "off".into())]),
         image: ImageOptions {
-            entry_count: host.max_cpus,
+            entry_count: max_cpus,
             stack_size: SMM_STACK_SIZE,
             coreboot_module_args: false,
             coreboot_header: false,
@@ -247,20 +248,25 @@ fn smm_unit(host: &Host) -> CompilationUnit {
     .into()
 }
 
-/// The reset image: linked at the layout's image in DRAM below 4 GiB
-/// (small code model, static relocations).
+/// The reset image with the board's SMM unit and optional payload.
 fn stage_unit(host: &Host, payload: Payload) -> Result<CompilationUnit, String> {
-    let layout = &host.layout;
+    let mut stage = linked_stage(STAGE_UNIT, &host.layout)?;
+    stage.release_only = host.release_only;
+    stage
+        .features
+        .extend(payload.feature(host.i2c_input).map(String::from));
+    Ok(stage)
+}
+
+/// Link the shared AMD reset entry and the board's stage in DRAM below 4 GiB.
+fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> {
     Ok(CompilationUnit {
-        name: STAGE_UNIT.into(),
+        name: name.into(),
         cargo_target: CargoTarget::BoardBinary,
         target: "x86_64-unknown-none".into(),
-        features: core::iter::once(STAGE_FEATURE)
-            .chain(payload.feature(host.i2c_input))
-            .map(String::from)
-            .collect(),
+        features: vec![STAGE_FEATURE.into()],
         build_std: Some("core,alloc".into()),
-        release_only: host.release_only,
+        release_only: true,
         rustflags: [
             "-Zub-checks=no",
             "-Crelocation-model=static",
@@ -303,7 +309,29 @@ fn ffs(
     microcode: Option<MicrocodeConfig>,
     external: bool,
 ) -> FfsAssembly {
-    let layout = &host.layout;
+    ffs_for_layout(
+        &host.layout,
+        host.max_cpus,
+        host.tseg_size,
+        window,
+        payload,
+        config,
+        microcode,
+        external,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ffs_for_layout(
+    layout: &Layout,
+    max_cpus: u16,
+    tseg_size: u64,
+    window: Region,
+    payload: Payload,
+    config: Option<PayloadConfig>,
+    microcode: Option<MicrocodeConfig>,
+    external: bool,
+) -> FfsAssembly {
     let region = |name: &str, span: Region, kind| MemoryRegion {
         name: hstr(name),
         base: span.base,
@@ -341,8 +369,8 @@ fn ffs(
         smm: Some(fstart_image_build::build_plan::SmmFfsImage {
             unit: SMM_UNIT.into(),
             amd_tseg_check: Some(fstart_image_build::build_plan::AmdTsegCheck {
-                tseg_size: host.tseg_size,
-                max_cpus: host.max_cpus,
+                tseg_size,
+                max_cpus,
             }),
         }),
         full_flash_image: false,
@@ -409,7 +437,7 @@ fn resolve_with_apcb(
         images,
         run: None,
         options: Default::default(),
-        units: vec![smm_unit(host), stage_unit(host, payload)?],
+        units: vec![smm_unit(host.max_cpus), stage_unit(host, payload)?],
     };
     plan.order()?;
     plan.validate_compiler_selections(selection)?;
@@ -442,6 +470,9 @@ pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
+    if let Some(halves) = B::SP5_HALVES {
+        return paired::resolve::<B>(halves, selection, options);
+    }
     let host = host::<B>()?;
     let mut plan = resolve_with_apcb(&host, selection, options, |soc| {
         board_apcb_overlay::<B>(soc, options.vendor_apcb)

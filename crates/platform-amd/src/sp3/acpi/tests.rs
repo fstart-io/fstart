@@ -142,6 +142,7 @@ fn root_bridges(s: &System) -> Vec<RootBridgeAcpi<'static>> {
                     base: 0xA000_0000 + (u64::from(n) << 20),
                 }),
                 ioapic_features: 0x1430_0000 + (u32::from(bridge.index) << 20),
+                routes: None,
                 iommu: Some(Iommu {
                     base: 0xB000_0000 + (u64::from(n) << 19),
                     registers: IommuRegisters {
@@ -149,6 +150,7 @@ fn root_bridges(s: &System) -> Vec<RootBridgeAcpi<'static>> {
                         ..Default::default()
                     },
                 }),
+                iommu_host: None,
             }
         })
         .collect()

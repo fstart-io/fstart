@@ -523,6 +523,26 @@ fn ivrs_has_both_dies_with_their_buses_and_the_madt_ioapic_ids() {
     )
     .unwrap();
     assert_eq!(blocks(&table), [(0x10, 0x4002), (0x11, 0x4002)]);
+
+    // A root bridge without an IOMMU that names a host (Brh's small
+    // IOHCs) is in the host's IVHD: its range and its NBIO IOAPIC.
+    let mut hosted = self::dies(false);
+    hosted[1].iommu = None;
+    hosted[1].iommu_host = Some(0);
+    let windows = fixed::gsi_windows(FCH_IOAPIC_ID, &hosted);
+    let inputs = Inputs {
+        root_bridges: &hosted,
+        ..inputs
+    };
+    let devices = ivrs::devices(&inputs, 0, &windows);
+    assert!(devices.contains(&special(Variety::IoApic, 2, 0x4001, 0)));
+    assert!(devices.contains(&DeviceEntry::Range {
+        start: 0x4008,
+        end: 0x7fff,
+        dte: 0
+    }));
+    let table = ivrs::ivrs(&inputs, &windows).unwrap();
+    assert_eq!(blocks(&table), [(0x10, 0x0002), (0x11, 0x0002)]);
 }
 
 /// The ACPI-only eMMC of a Picasso board gets an IVHD 40h entry.

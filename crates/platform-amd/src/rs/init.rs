@@ -17,7 +17,7 @@
 //! | 70 | ACPI, SMBIOS |
 extern crate alloc;
 
-use super::{Config, ECAM_BASE, ECAM_BUSES, MAX_THREADS, Rs, TSEG_SIZE, Variant};
+use super::{Config, ECAM_BASE, ECAM_BUSES, MAX_THREADS, Rs, TSEG_SIZE, Usb, Variant};
 use crate::flow::{Ctx, Mapped, Silicon as Up, Tables};
 use crate::layout::Region;
 use crate::soc::{Entered, Fabric, Init};
@@ -28,7 +28,7 @@ use fstart_driver_amd::apob::{self, Apob, sysmap};
 use fstart_driver_amd::ccx::{self, mp::Fam17hCpu, rs as cpu, tsc::Tsc};
 use fstart_driver_amd::df::plan::RootBridgePlan;
 use fstart_driver_amd::df::{RootBridge, plan, v4};
-use fstart_driver_amd::dxio::rs::{self as mpio, session};
+use fstart_driver_amd::dxio::rs as mpio;
 use fstart_driver_amd::fch::{FchHw, Native, songshan};
 use fstart_driver_amd::nbio::{self, iohc, rs::Ios};
 use fstart_driver_amd::psp::{self, C2pTransport};
@@ -83,9 +83,9 @@ pub struct State {
 /// The PSP's ACPI EINJ service: its RAS mailbox register and its command
 /// buffer ([`psp::einj`]).
 #[derive(Clone, Copy)]
-struct Einj {
-    mailbox: u64,
-    buffer: u64,
+pub(crate) struct Einj {
+    pub(crate) mailbox: u64,
+    pub(crate) buffer: u64,
 }
 
 impl State {
@@ -148,7 +148,7 @@ impl<V: Variant> Init for Rs<V> {
     type Identity = cpu::Revision;
     type Hw = Hw;
     /// The board's MPIO ports.
-    type Lanes<'a> = &'a [session::Config<'a>];
+    type Lanes<'a> = super::Lanes<'a>;
     type Runtime = ();
     type FchUp = State;
     type Trained = State;
@@ -357,7 +357,7 @@ impl<V: Variant> Init for Rs<V> {
     fn train_dxio(
         ctx: &Ctx<'_, Self>,
         mut state: State,
-        ports: &[session::Config<'_>],
+        ports: super::Lanes<'_>,
     ) -> Result<State, &'static str> {
         step::<V>(0x38, "MPIO");
         let trained = super::mpio::train(ctx, &state, ports)?;
@@ -377,9 +377,15 @@ impl<V: Variant> Init for Rs<V> {
         );
         step::<V>(0x3a, "USB");
         let smu = smu_of::<V>(&state, ctx.clock);
-        songshan::usb::ColdBoot::new(&ctx.config.usb)
-            .and_then(|mut usb| usb.run(state.primary().smn(), &smu))
-            .map_err(|_| "USB")?;
+        match &ctx.config.usb {
+            Usb::Program(usb) => songshan::usb::ColdBoot::new(usb)
+                .and_then(|mut usb| usb.run(state.primary().smn(), &smu))
+                .map_err(|_| "USB")?,
+            Usb::Retained(enabled) => {
+                songshan::usb::ColdBoot::retained(*enabled, state.primary().smn(), &smu)
+                    .map_err(|_| "retained USB")?
+            }
+        }
         Ok(state)
     }
 
@@ -418,24 +424,8 @@ impl<V: Variant> Init for Rs<V> {
 
     /// One AP at a time, each released once the previous one checked in.
     fn release_aps(_: &Ctx<'_, Self>, state: &State, aps: u16) -> Result<(), u32> {
-        if usize::from(aps) != state.launch.len() {
-            return Err(0);
-        }
-        let smn = state.primary();
-        let smn = smn.smn();
-        for (i, &ap) in state.launch.iter().enumerate() {
-            let index = i as u32 + 1;
-            if !cpu::release(smn, ap) {
-                return Err(index);
-            }
-            if !fstart_arch::x86::wait_us(50_000, || {
-                u32::from(fstart_arch::x86::mp::ap_checkins()) >= index
-            }) {
-                fstart_log::error!("rs: AP {} on CCD {} did not check in", index, ap.ccd);
-                return Err(index);
-            }
-        }
-        Ok(())
+        let primary = state.primary();
+        crate::mp::release_serial(&state.launch, aps, |ap| cpu::release(primary.smn(), ap))
     }
 
     fn cpu_errors(cpu: &Self::Cpu) -> u32 {
@@ -570,20 +560,34 @@ impl<V: Variant> Init for Rs<V> {
 /// leaves it for the EINJ table (the trigger action table in place, the
 /// parameters cleared, the vendor types naming DF F0).
 fn einj<V: Variant>(ctx: &Ctx<'_, Rs<V>>, bar: u64) -> Result<Einj, &'static str> {
-    use fstart_driver_amd::apob::rs::HOLE_RAS_EINJ;
-    use psp::einj::{Buffer, ERROR_TYPES, MAILBOX_OFFSET, Mailbox};
     let map =
         sysmap::system_memory_map(ctx.memory.apob.ok_or("APOB")?).map_err(|_| "APOB memory map")?;
-    let hole = sysmap::memory_map(psp::Variant::Gn, map.top, map.holes())
-        .map_err(|_| "memory map")?
-        .into_iter()
-        .find(|r| r.kind == sysmap::RegionKind::Unknown(HOLE_RAS_EINJ))
+    let einj = psp_einj(&map, bar, psp::einj::MAILBOX_OFFSET, &ctx.clock)?;
+    fstart_log::info!("rs: PSP EINJ buffer {:#x}", einj.buffer);
+    Ok(einj)
+}
+
+/// [`einj`] for any PSP with the RS service (RS, Brh): its RAS mailbox at
+/// `bar + offset`, its buffer in the ABL's `ReservedRasEinj` hole of `map`
+/// (type 15 on both, openSIL `MEMORY_HOLE_TYPES`).
+#[inline]
+pub(crate) fn psp_einj(
+    map: &sysmap::SystemMemoryMap<'_>,
+    bar: u64,
+    offset: u64,
+    clock: &impl fstart_core::services::Timer,
+) -> Result<Einj, &'static str> {
+    use fstart_driver_amd::apob::rs::HOLE_RAS_EINJ;
+    use psp::einj::{Buffer, ERROR_TYPES, Mailbox};
+    let hole = map
+        .holes()
+        .find(|h| h.kind == HOLE_RAS_EINJ && h.size != 0)
         .ok_or("no ReservedRasEinj hole")?;
-    // SAFETY: IOS0's PSP BAR, mapped by `init_fch`; the BSP is the only
-    // user of the RAS mailbox until the OS runs.
-    let mailbox = unsafe { Mailbox::mmio(bar) };
+    // SAFETY: the read-back PSP BAR, uncached and identity mapped; the
+    // BSP is the only user of the RAS mailbox until the OS runs.
+    let mailbox = unsafe { Mailbox::mmio_at(bar, offset) };
     let base = mailbox
-        .buffer(&ctx.clock, &(hole.base..hole.end()))
+        .buffer(clock, &(hole.base..hole.base + hole.size))
         .map_err(|_| "the PSP's EINJ buffer")?;
     // SAFETY: the PSP's command buffer in the ABL's hole, identity mapped
     // and reserved; the PSP serves no request before BEGIN.
@@ -598,13 +602,9 @@ fn einj<V: Variant>(ctx: &Ctx<'_, Rs<V>>, bar: u64) -> Result<Einj, &'static str
     // DRAM.
     // SAFETY: ring 0, caches on.
     unsafe { fstart_arch::x86::writeback_invalidate_caches() };
-    fstart_log::info!(
-        "rs: PSP EINJ buffer {:#x}, error types {:#x}",
-        base,
-        types.get()
-    );
+    fstart_log::info!("psp: EINJ error types {:#x}", types.get());
     Ok(Einj {
-        mailbox: bar + MAILBOX_OFFSET,
+        mailbox: bar + offset,
         buffer: base,
     })
 }
@@ -613,14 +613,20 @@ fn einj<V: Variant>(ctx: &Ctx<'_, Rs<V>>, bar: u64) -> Result<Einj, &'static str
 /// firmware's reserved DRAM.
 static mut SMM_REPORT: super::smm::Report = super::smm::Report::NONE;
 
-/// IOS0's PSP mailbox in normal mode at `bar`, its one owner. Once per
-/// boot: its storage is the session's.
-fn psp_session(bar: u32) -> Result<psp::boot::Psp, &'static str> {
+/// IOS0's PSP mailbox in normal mode at `bar` + [`psp::mailbox::C2P_MMIO_OFFSET`].
+pub(crate) fn psp_session(bar: u32) -> Result<psp::boot::Psp, &'static str> {
+    psp_session_at(bar, psp::mailbox::C2P_MMIO_OFFSET)
+}
+
+/// IOS0's PSP mailbox in normal mode at `bar` + `offset`, its one owner.
+/// Once per boot: its storage is the session's.
+#[inline]
+pub(crate) fn psp_session_at(bar: u32, offset: u64) -> Result<psp::boot::Psp, &'static str> {
     static mut STORAGE: psp::Storage = psp::Storage::new();
     // SAFETY: the BAR `init_fch` mapped, uncached in the identity map; the
     // BSP is the mailbox's one normal-mode user.
     let mailbox = psp::Mailbox::new(
-        unsafe { psp::MmioTransport::new(bar.into()) },
+        unsafe { psp::MmioTransport::new_at(bar.into(), offset) },
         psp::Variant::Gn,
     );
     // SAFETY: firmware BSS, identity mapped and reserved until reset; this
@@ -650,11 +656,16 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         _: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
         use crate::memory::{self, Reservation, TopOfMemory};
+        let (layout, apob_region) = super::placement::<V>(board);
         let (tom, tom2) = ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM")?;
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
         // the memory map keeps it reserved.
         let apob = unsafe {
-            Apob::from_address_bounded(V::APOB.base, V::APOB.size as usize, psp::Variant::Gn)
+            Apob::from_address_bounded(
+                apob_region.base,
+                apob_region.size as usize,
+                psp::Variant::Gn,
+            )
         }
         .map_err(|_| "APOB")?;
         let map = sysmap::system_memory_map(&apob).map_err(|_| "APOB memory map")?;
@@ -664,15 +675,15 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             &regions,
             tom,
             u64::from(TSEG_SIZE),
-            &[V::LAYOUT.early, V::APOB],
+            &[layout.early, apob_region],
         )
         .ok_or("TSEG placement")?;
         let reservations = [
             Region::new(0, 0x1000),
             Region::new(fstart_arch::x86::mp::AP_BOOTSTRAP_ADDRESS, 0x1000),
             Region::new(0x9_f000, 0x6_1000),
-            V::APOB,
-            V::LAYOUT.early,
+            apob_region,
+            layout.early,
             tseg,
         ]
         .map(Reservation::reserved);
@@ -684,21 +695,24 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             // SAFETY: the boot flash below 4 GiB, read only.
             let flash = unsafe {
                 core::slice::from_raw_parts(
-                    V::LAYOUT.flash.base as *const u8,
-                    V::LAYOUT.flash.size as usize,
+                    layout.flash.base as *const u8,
+                    layout.flash.size as usize,
                 )
             };
-            crate::tpm::start(
-                crate::media::reset_image(
-                    flash,
+            // A paired SP5 flash's lower half has the vendor's Genoa EFS
+            // word (generation bit 0 clear); an image of the SoC's own
+            // layout has its BIOS directory slot's.
+            let profile = match board.sp5_half(V::SOC) {
+                Some(_) => fstart_amdfw_format::Profile::GENOA,
+                None => fstart_amdfw_format::Profile::for_slot(
                     fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
                 ),
-                true,
-            )?;
+            };
+            crate::tpm::start(crate::media::reset_image_for_profile(flash, profile), true)?;
         }
-        let ffs = V::LAYOUT.ffs.ok_or("boot media")?;
+        let ffs = layout.ffs.ok_or("boot media")?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &V::LAYOUT, ffs).map_err(|error| error.step())?;
+        crate::media::mount(e820.entries(), &layout, ffs).map_err(|error| error.step())?;
         let nvram = V::NVRAM.map(|region| {
             // SAFETY: the variant reserves this read-only view of boot flash.
             unsafe { core::slice::from_raw_parts(region.base as *const u8, region.size as usize) }
@@ -744,7 +758,9 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         _options: &fstart_options::Report,
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), Some(ffs)) = (V::NVRAM, V::LAYOUT.ffs) {
+        if let (Some(nvram), (layout, _)) = (V::NVRAM, super::placement::<V>(_ctx.board))
+            && let Some(ffs) = layout.ffs
+        {
             use fstart_driver_amd::fch::{SPI_BASE, lpc, spi::flash::Extent};
             use fstart_driver_amd::window::Window;
             let base = _ctx
@@ -755,7 +771,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
                 .read(lpc::SpiBase::BASE);
             handoff.settings = Some(crate::options::settings(_options));
             if base == SPI_BASE >> 8 {
-                let flash_base = V::LAYOUT.flash.base;
+                let flash_base = layout.flash.base;
                 let extent = Extent {
                     offset: (nvram.base - flash_base) as u32,
                     size: nvram.size as u32,
@@ -798,48 +814,26 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         mp: &MpHandle,
         (): &(),
     ) -> Result<(), &'static str> {
-        use super::smm::{Config, Smi};
-        use fstart_driver_amd::fch::smi;
         step::<V>(0x58, "SMM");
         let psp_bar = state.psp_bar;
-        let report = &raw mut SMM_REPORT;
-        let fch = &ctx.hw.fch;
-        let smi = Smi {
-            fch,
-            config: Config {
-                ports: super::acpi::soc(V::PMBASE, false).ports,
-                psp_bar,
-                einj: ctx.config.einj,
-                report: report as u64,
-            },
-        };
-        crate::tseg::install(V::NAME, mp, &smi, ctx.memory.tseg, TSEG_SIZE)?;
-        smi::software_smi(fch.io(), crate::smm::sw::PSP_SMM_INFO);
-        // SAFETY: firmware data only the handler writes. It reports
-        // SmmInfo, then, if the board publishes EINJ and the PSP took
-        // SmmInfo, RasEinj ENABLE. The SMI command port stays routed: the
-        // CPUs' machine-check SMIs come through it.
-        let (smm_info, einj_status) = crate::smm::status::answers(
-            &ctx.clock,
+        let einj_ok = install_psp_smm(
+            V::NAME,
+            "rs",
+            mp,
+            &ctx.hw.fch,
+            super::acpi::soc(V::PMBASE, false).ports,
+            psp_bar,
+            psp::mailbox::C2P_MMIO_OFFSET as u32,
+            ECAM_BASE as u32,
+            ctx.memory.tseg,
+            TSEG_SIZE,
+            ctx.board.bmc_sx_notify,
             ctx.config.einj,
-            || unsafe { fstart_core::mmio::read32(&raw const (*report).smm_info) },
-            || unsafe { fstart_core::mmio::read32(&raw const (*report).einj) },
-        );
-        // The PSP's locks and BootDone need the SMM info: without it the
-        // DF lock breaks DMA, and the payload must not get an unlocked DF.
-        crate::smm::status::smm_info("rs", smm_info)?;
-        // EINJ is optional: without it the boot goes on, without the table.
-        let Some(einj_status) = einj_status else {
-            return Ok(());
-        };
-        match einj_status {
-            0 => {
-                fstart_log::info!("rs: PSP RasEinj ENABLE status 0");
-                state.einj = einj(ctx, psp_bar.into())
-                    .inspect_err(|what| fstart_log::error!("rs: no EINJ: {}", what))
-                    .ok();
-            }
-            status => fstart_log::error!("rs: PSP RasEinj ENABLE status {:#x}", status),
+        )?;
+        if einj_ok {
+            state.einj = einj(ctx, psp_bar.into())
+                .inspect_err(|what| fstart_log::error!("rs: no EINJ: {}", what))
+                .ok();
         }
         Ok(())
     }
@@ -879,5 +873,63 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         pci: &PciEcam,
     ) -> Result<(), fstart_core::services::ServiceError> {
         crate::noncar::boot::map_ram(e820, pci)
+    }
+}
+
+/// Install the shared PSP SMM handler (`rs::smm::Smi`), trigger `PSP_SMM_INFO`,
+/// wait for `SmmInfo` (and optional `RasEinj ENABLE`), and return whether
+/// `RasEinj ENABLE` succeeded.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn install_psp_smm(
+    tseg_label: &'static str,
+    log_prefix: &str,
+    mp: &MpHandle,
+    fch: &Native<Tsc>,
+    ports: fstart_driver_amd::fch::acpimmio::AcpiPorts,
+    psp_bar: u32,
+    psp_c2p_offset: u32,
+    ecam_base: u32,
+    tseg_base: u64,
+    tseg_size: u32,
+    sleep_notify: Option<crate::smm::SleepNotify>,
+    einj: bool,
+) -> Result<bool, &'static str> {
+    use super::smm::{Config, Smi};
+    use fstart_driver_amd::fch::smi;
+    let report = &raw mut SMM_REPORT;
+    let smi = Smi {
+        fch,
+        config: Config {
+            ports,
+            psp_bar,
+            psp_c2p_offset,
+            ecam_base,
+            sleep_notify,
+            einj,
+            report: report as u64,
+        },
+    };
+    crate::tseg::install(tseg_label, mp, &smi, tseg_base, tseg_size)?;
+    smi::software_smi(fch.io(), crate::smm::sw::PSP_SMM_INFO);
+    // SAFETY: firmware data only the handler writes. It reports SmmInfo,
+    // then, if EINJ is enabled and the PSP took SmmInfo, RasEinj ENABLE.
+    let (smm_info, einj_status) = crate::smm::status::answers(
+        fch.timer(),
+        einj,
+        || unsafe { fstart_core::mmio::read32(&raw const (*report).smm_info) },
+        || unsafe { fstart_core::mmio::read32(&raw const (*report).einj) },
+    );
+    crate::smm::status::smm_info(log_prefix, smm_info)?;
+    match einj_status {
+        None => Ok(false),
+        Some(0) => {
+            fstart_log::info!("{}: PSP RasEinj ENABLE status 0", log_prefix);
+            Ok(true)
+        }
+        Some(status) => {
+            fstart_log::error!("{}: PSP RasEinj ENABLE status {:#x}", log_prefix, status);
+            Ok(false)
+        }
     }
 }

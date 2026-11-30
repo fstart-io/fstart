@@ -188,6 +188,19 @@ pub fn baseline_for_soc<B: Board>(
             None,
             true,
         ),
+        SocId::Turin => (
+            &genoa_soc,
+            PciRootInfo {
+                segment: 0,
+                ecam_base: crate::turin::ECAM_BASE,
+                bus_start: 0,
+                bus_end: (crate::turin::ECAM_BUSES - 1) as u8,
+            },
+            crate::rs::acpi::FCH_IOAPIC_ID,
+            crate::rs::acpi::ioapic_id(0),
+            None,
+            true,
+        ),
     };
 
     let ecam_size = (u64::from(segment.bus_end) - u64::from(segment.bus_start) + 1) << 20;
@@ -214,7 +227,9 @@ pub fn baseline_for_soc<B: Board>(
             base: 0xfec0_1000,
         }),
         ioapic_features: 0,
+        routes: None,
         iommu: Some(SYNTHETIC_IOMMU),
+        iommu_host: None,
     }];
 
     let cpu_count = B::MAX_CPUS.clamp(1, 2) as usize;
@@ -252,7 +267,7 @@ pub fn baseline_for_soc<B: Board>(
         numa: None,
         power: None,
         acpi_smi,
-        bmc_sx_notify: B::BMC_SX_NOTIFY.filter(|_| acpi_smi.is_some()),
+        bmc_sx_notify: B::BMC_SX_NOTIFY,
         tpm,
         devices: &[],
         ivrs_devices: &[],
@@ -288,6 +303,7 @@ mod tests {
             SocId::Milan,
             SocId::Genoa,
             SocId::Siena,
+            SocId::Turin,
         ];
         const MAX_CPUS: u16 = 16;
         const DISCRETE_TPM: bool = true;

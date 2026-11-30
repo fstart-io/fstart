@@ -18,6 +18,7 @@ pub enum Cpu<B> {
     Milan(Identified<B, crate::milan::Milan>),
     Genoa(Identified<B, crate::genoa::Genoa>),
     Siena(Identified<B, crate::siena::Siena>),
+    Turin(Identified<B, crate::turin::Turin>),
 }
 
 impl<B> Cpu<B> {
@@ -69,6 +70,9 @@ const fn soc(signature: u32, package: u8) -> Option<SocId> {
     if family == 0x17 && model >= 0x10 && model <= 0x2f {
         return Some(SocId::Picasso);
     }
+    if crate::turin::is_turin(signature, package) {
+        return Some(SocId::Turin);
+    }
     None
 }
 
@@ -89,6 +93,7 @@ pub fn start<B: Board>() -> Cpu<B> {
         SocId::Milan => Cpu::Milan(Identified(PhantomData)),
         SocId::Genoa => Cpu::Genoa(Identified(PhantomData)),
         SocId::Siena => Cpu::Siena(Identified(PhantomData)),
+        SocId::Turin => Cpu::Turin(Identified(PhantomData)),
     }
 }
 

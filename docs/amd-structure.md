@@ -17,13 +17,13 @@ otherwise; product names (Naples, Rome, ...) do not appear.
 
 | Block | Common | Versions |
 |---|---|---|
-| `df` | registers, `Df` (one node), `Fabric` (every node), `topology`, `plan`, `program`, `map`, `dram` | `v2`/`v3` layouts; `rv`, `zp`, `ssp`, `gn` init; `v4` (RS: its own `Df`, IOS, bus maps, rules) |
-| `nbio` | `iohc`, `ioapic`, `iommu`, `nbif`, `pcie`, `fuse`, `table`, `Nbio` (a root bridge's NBIO) | `rv`, `zp`, `ssp`, `rs` (`Ios`: an IOS's NBIO) |
-| `smu` | mailbox, thread release | `v9`, `v10`, `v11`, `v13` |
-| `dxio` | firmware client, `wire`, `lanes`, `encode`, `ports`, `hotplug` | `rv`, `zp` (`zp::sequence`), `ssp`; `rs` (MPIO: `ask`, `mailbox`, `session`, `ports`) |
-| `ccx` | MSRs, microcode, MP, cache, power, the table engine (`table`) and the vendor sequence (`init`), MCA setup and the banks' errors at boot (`mca`), MCA work in SMM: thresholds, their polling in a storm, PFEH (`ras`) | `rv`, `zp`, `rs`; `tables::{zp, ssp, gn, rs}` |
+| `df` | registers, `Df` (one node), `Fabric` (every node), `topology`, `plan`, `program`, `map`, `dram` | `v2`/`v3` layouts; `rv`, `zp`, `ssp`, `gn` init; `v4` (RS: its own `Df`, IOS, bus maps, rules); `brh` (Family 1Ah SP5 roots, DRAM domains, window programming) |
+| `nbio` | `iohc`, `ioapic`, `iommu`, `nbif`, `pcie`, `fuse`, `table`, `Nbio` (a root bridge's NBIO) | `rv`, `zp`, `ssp`, `rs` (`Ios`: an IOS's NBIO), `brh` (two-bank IOHC init, IOAPIC, INTx routing, IOMMU) |
+| `smu` | mailbox, thread release | `v9`, `v10`, `v11`, `v13`, `brh` |
+| `dxio` | firmware client, `wire`, `lanes`, `encode`, `ports`, `hotplug` | `rv`, `zp` (`zp::sequence`), `ssp`; `rs` (MPIO: `ask`, `mailbox`, `session`, `ports`); `brh` (wrappers, UBM discovery, two-bank port remap/visibility) |
+| `ccx` | MSRs, microcode, MP, cache, power, the table engine (`table`) and the vendor sequence (`init`), MCA setup and the banks' errors at boot (`mca`), MCA work in SMM: thresholds, their polling in a storm, PFEH (`ras`) | `rv`, `zp`, `rs`, `brh` (Zen 5 APIC layout and launch order); `tables::{zp, ssp, gn, rs}` |
 | `fch` | one handle for every FCH (`FchHw`, FCH 0 as `Native`), one register set per block, the SMI dispatcher and its periodic SMI (`smi`) and sleep path (`sx`), the SP3 vendor tasks (`tasks`) | `sandstone`, `taishan`, `huashan`, `songshan` |
-| `psp`, `apob` | C2P mailbox and commands, the P2C mailbox an SMM handler answers (`p2c`), the APOB (with the ABL's event log and the errors in it, `apob::event`) | `psp::ras` (Rome's RAS-EINJ commands), `psp::einj` (the RS PSP's own EINJ service), `apob::rs` (the RS records that differ from Milan's) |
+| `psp`, `apob` | C2P mailbox and commands, the P2C mailbox an SMM handler answers (`p2c`), the APOB (with the ABL's event log and the errors in it, `apob::event`) | `psp::ras` (Rome's RAS-EINJ commands), `psp::einj` (the RS PSP's own EINJ service), `apob::rs` (the RS records that differ from Milan's), `apob::brh` (Brh core map, IOS order, memory map, DDR5 DIMM inventory) |
 
 `cpu::Silicon` (`Zp`, `Ssp`, `Gn`) is what IP code tells apart when a
 sequence depends on the die; everything a SoC decides is an argument or a
@@ -43,16 +43,18 @@ separate feature.
 ## platform-amd: SoCs
 
 One module per SoC: `picasso`, `zeppelin`, `naples`, `rome`, `milan`,
-`genoa`, `siena`.
+`genoa`, `siena`, `turin`.
 A SoC module says which IP versions it runs, in which order
 (`soc::Init`), with which constants (ECAM, layout, APOB, packages), and
 what the flow needs of it beyond the silicon (`flow::Soc`). SoCs that share
 their steps share a module: `iod` holds the steps of Rome and Milan, which
 take their die as a type (`iod::Variant`), and `rs` those of Genoa and
 Siena, the SoCs of the RS I/O die (`rs::Variant`: the IOS a part has, its
-DRAM layout, its SMU and PM base); `noncar` what the SoCs made of dies
+DRAM layout, its SMU and PM base); `turin` is Turin, the SoC of the
+Breithorn I/O die (`turin::Brh`); `noncar` what the SoCs made of dies
 share; `sp3` what the SoCs of the SP3 socket share (its flash halves, its
-memory reservations, the flow's services for the socket).
+memory reservations, the flow's services for the socket); `sp5` the
+paired SP5 flash, a 16 MiB half for Genoa and one for Turin.
 
 The flow (`flow`) is the same for every SoC, and so are its services, each
 of which takes the SoC's data: the reset layout (`layout`), the memory map
@@ -73,7 +75,7 @@ SoCs that run one, `smm::ras`), options (`options`), measured boot
 HEST and the BERT of the last boot's machine checks and of the ABL's
 errors, `acpi::apei`) and the SMBIOS
 builder, and the host build plan (`host`, with the image kinds
-`host::single` and `host::dual`).
+`host::single`, `host::dual` and the paired SP5 flash).
 
 A board implements `board::Board`: its name, the SoCs it carries, its CPU
 ceiling, its TPM and BMC hooks, its RAS policy (whether its BMC channel
@@ -81,6 +83,13 @@ is the OS's too) and the function that reports a RAS event to its BMC. Its stage
 `flow::start` returns and enters that SoC's flow with its configuration
 of it; the SoCs it does not handle halt, and only the flows it calls are
 linked. platform-amd has no SoC features either.
+
+A board with a paired SP5 flash (`Board::SP5_HALVES`) has a stage per
+half, since each half's PSP copies its own reset image to where the
+vendor's directories put it: each `main` matches its half's SoC alone.
+Where the reset image and the APOB of a half are is the board's (its
+vendor's PSP directories and APCBs decide it); the SoC's flow takes them
+from the board's facts.
 
 ## Adding a SoC
 

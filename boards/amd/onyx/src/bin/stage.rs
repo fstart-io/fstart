@@ -25,7 +25,7 @@ fn main() -> ! {
     stage
         .console(&CONSOLE, onyx::CONSOLE)
         .init_fch()
-        .train_dxio(&onyx::wiring::PCIE)
+        .train_dxio(fstart_platform_amd::rs::Lanes::fixed(&onyx::wiring::PCIE))
         .init_chipset(())
         .start_cpus()
         .scan_bus()

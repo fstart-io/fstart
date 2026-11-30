@@ -98,6 +98,7 @@ fn routing(
     soc: &SocAcpi,
     fch_intx_gsi: Option<[u8; 4]>,
     gsi_base: Option<u32>,
+    bridges: &[prt::Bridge],
 ) -> Result<Vec<u8>, AmlError> {
     let fch = fch_intx_gsi.into_iter().flat_map(|gsi| {
         FCH_INTX_DEVICES.into_iter().flat_map(move |device| {
@@ -106,7 +107,7 @@ fn routing(
     });
     let nbio = gsi_base.into_iter().flat_map(|gsi_base| {
         (soc.root_complex_pin.map(|pin| (0, 0, pin)).into_iter())
-            .chain(prt::root_entries(soc.bridges))
+            .chain(prt::root_entries(bridges))
             .map(move |(d, p, pin)| (d, p, gsi_base + u32::from(pin)))
     });
     let mut root = fch.chain(nbio).peekable();
@@ -119,7 +120,7 @@ fn routing(
     let Some(gsi_base) = gsi_base else {
         return Ok(root);
     };
-    soc.bridges.iter().try_fold(root, |mut out, b| {
+    bridges.iter().try_fold(root, |mut out, b| {
         let at = (b.device, b.function);
         let mut body = [
             name("_ADR", &(u32::from(b.device) << 16 | u32::from(b.function))),
@@ -244,7 +245,12 @@ fn root_bridge(
         fstart_acpi::pci_root::crs(rb.root),
         osc(),
         ioapic_acpi::nbio_aml(rb.ioapic_features)?,
-        routing(soc, soc.fch_intx_gsi.filter(|_| rb.fch), gsi_base)?,
+        routing(
+            soc,
+            soc.fch_intx_gsi.filter(|_| rb.fch),
+            gsi_base,
+            rb.routes.unwrap_or(soc.bridges),
+        )?,
     ]
     .concat();
     if rb.fch {
@@ -344,9 +350,13 @@ pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError
     if let Some(tpm) = inputs.tpm {
         out.extend(tpm.dsdt_aml());
     }
-    if let (Some(smi), Some(notify)) = (inputs.acpi_smi, inputs.bmc_sx_notify) {
-        let port = u16::try_from(smi.smi_cmd).map_err(|_| AmlError::InvalidOperand)?;
-        out.extend(notify.aml(port));
+    if let Some(notify) = inputs.bmc_sx_notify {
+        if let Some(smi) = inputs.acpi_smi {
+            let port = u16::try_from(smi.smi_cmd).map_err(|_| AmlError::InvalidOperand)?;
+            out.extend(notify.aml(port));
+        } else {
+            out.extend(notify.s5_aml(fstart_driver_amd::fch::smi::APM_CNT));
+        }
     }
     out.extend(processors(inputs)?);
     for device in inputs.devices {

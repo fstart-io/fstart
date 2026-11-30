@@ -29,6 +29,14 @@ pub struct Config {
     /// IOS0's PSP BAR, below 4 GiB: the handler's page tables map the low
     /// 4 GiB only.
     pub psp_bar: u32,
+    /// Offset of the C2P mailbox inside `psp_bar` (`0x1_0570` on RS,
+    /// `0x1_0970` on Brh).
+    pub psp_c2p_offset: u32,
+    /// The low ECAM used by the RS RAS handler, or zero for the common
+    /// MMIO-only PSP handler (e.g. an ECAM window outside the SMM map).
+    pub ecam_base: u32,
+    /// Optional board KCS notification before direct ACPI S5.
+    pub sleep_notify: Option<crate::smm::SleepNotify>,
     /// Open the PSP's ACPI EINJ service after SmmInfo.
     pub einj: bool,
     /// The [`Report`], in the firmware's reserved DRAM below 4 GiB.
@@ -124,18 +132,29 @@ mod handler {
         policy: &Policy,
         bmc: impl FnMut(&Event<'_>, Tsc) -> Delivery,
     ) {
-        crate::smm::with_fch(crate::rs::ECAM_BASE, |fch| {
-            let first = ctx.first_owner();
+        // The RAS work needs only the FCH's ACPI MMIO (and the board's
+        // BMC ports): Brh, without a low ECAM, runs it as well.
+        let first = ctx.first_owner();
+        let work = |fch: &SmmFch| {
             ras::own(policy, fch.acpi(), first, || ctx.cpus_held(), bmc);
-            smi::dispatch(
-                fch.acpi(),
-                fch.io(),
-                &config.ports,
-                &Handler { fch, config },
-            );
-            // After the SMI's end: the PSP may send its next request.
-            smm_psp::release();
-        });
+            dispatch(fch, config);
+        };
+        if config.ecam_base == 0 {
+            crate::smm::with_fch_mmio(work);
+        } else {
+            crate::smm::with_fch(u64::from(config.ecam_base), work);
+        }
+    }
+
+    fn dispatch(fch: &SmmFch, config: &Config) {
+        smi::dispatch(
+            fch.acpi(),
+            fch.io(),
+            &config.ports,
+            &Handler { fch, config },
+        );
+        // After the SMI's end: the PSP may send its next request.
+        smm_psp::release();
     }
 
     struct Handler<'a> {
@@ -153,6 +172,12 @@ mod handler {
         fn command(&self, command: u8) {
             if command == sw::PSP_SMM_INFO {
                 psp(self.config, &self.fch.timer, self.report());
+            } else if let Some(notify) = self.config.sleep_notify
+                && notify.states(command) == Some((5, 3))
+            {
+                // SAFETY: the board owns this KCS channel and the SMM
+                // owner only reports if the OS left the channel idle.
+                unsafe { notify.report(command, self.fch.timer) };
             }
         }
 
@@ -184,7 +209,7 @@ mod handler {
     fn psp(config: &Config, timer: &Tsc, report: *mut Report) {
         // SAFETY: the PSP BAR the boot flow mapped below 4 GiB.
         let mailbox = Mailbox::new(
-            unsafe { MmioTransport::new(config.psp_bar.into()) },
+            unsafe { MmioTransport::new_at(config.psp_bar.into(), config.psp_c2p_offset.into()) },
             Variant::Gn,
         );
         let Some(registered) = smm_psp::register(&mailbox, timer, |info| SmmInfo {

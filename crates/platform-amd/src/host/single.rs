@@ -115,8 +115,10 @@ impl Image {
             return Ok(None);
         }
         let tables = &selection.manifests;
-        let board: blobs::BoardBlobs = serde_json::from_value(tables.board["amd"].clone())
-            .map_err(|e| format!("board [package.metadata.fstart.amd]: {e}"))?;
+        let inventory = blobs::tables(&tables.board, &tables.platform)?;
+        let [(soc, board)] = inventory.as_slice() else {
+            return Err("a single AMD image needs exactly one firmware inventory".into());
+        };
         if board.apob_destination.is_some() {
             return Err(format!("{} places the APOB itself", host.name));
         }
@@ -126,8 +128,6 @@ impl Image {
                 board.soc, self.soc
             ));
         }
-        let soc: blobs::SocBlobs = serde_json::from_value(tables.platform["amd"][self.soc].clone())
-            .map_err(|e| format!("platform [package.metadata.fstart.amd.{}]: {e}", self.soc))?;
         if soc.bios_directory != self.bios_directory {
             return Err("the SoC's blob table names another BIOS directory".into());
         }
@@ -135,8 +135,8 @@ impl Image {
             .as_str()
             .ok_or("the board table has no board name")?;
         let mut resolved = blobs::resolve(
-            &soc,
-            &board,
+            soc,
+            board,
             name,
             Path::new(BLOBS_DIR),
             host.layout.flash.size as u32,

@@ -15,8 +15,16 @@ pub fn reset_image(
     flash: &'static [u8],
     slot: fstart_amdfw_format::efs::BiosDirectorySlot,
 ) -> Option<&'static [u8]> {
-    use fstart_amdfw_format::{Flash, Profile, ROM2_BASE, directory::bios};
-    let profile = Profile::for_slot(slot);
+    reset_image_for_profile(flash, fstart_amdfw_format::Profile::for_slot(slot))
+}
+
+/// The flash copy of the reset image (BIOS directory entry 0x62) in `flash`,
+/// found through the BIOS directory using an explicit EFS [`Profile`].
+pub fn reset_image_for_profile(
+    flash: &'static [u8],
+    profile: fstart_amdfw_format::Profile,
+) -> Option<&'static [u8]> {
+    use fstart_amdfw_format::{Flash, ROM2_BASE, directory::bios};
     Flash::region(flash, 0, ROM2_BASE, profile)
         .bios_directories_checked(profile.bios)
         .ok()?
@@ -173,5 +181,13 @@ mod tests {
     fn errors_name_their_step() {
         assert_eq!(MountError::LoadPolicy.step(), "load policy");
         assert_eq!(MountError::Verify.step(), "FFS verify");
+    }
+
+    #[test]
+    fn sp5_profiles_match_v241_generation_words() {
+        use fstart_amdfw_format::Profile;
+        assert_eq!(0xffff_fffe & Profile::GENOA.generation_mask, 0);
+        assert_eq!(0xffff_ffe3 & Profile::TURIN.generation_mask, 0);
+        assert_ne!(0xffff_ffe3 & Profile::GENOA.generation_mask, 0);
     }
 }
