@@ -28,14 +28,15 @@ pub const IPMI_ACPI: IpmiKcsAcpi = kcs::DEFAULT_ACPI;
 pub const FIRMWARE_KCS: (u16, u16) = (0xca8, 4);
 
 /// Bounded KCS poll budget for boot-time FRU/GUID queries (500 ms per
-/// transaction) so an absent or slow BMC cannot stall boot.
+/// transaction) so an absent or slow BMC cannot stall boot. The stage reads
+/// the FRU while MPIO trains: the budget counts that task's time too.
 const FRU_POLL_BUDGET: u32 = 50_000;
 
 /// Read factory SMBIOS identity fields from the BMC's baseboard FRU, the
 /// one whose board area names the board's product
 /// ([`FruIdentity::read_system`]; OpenBMC has it at 74 here, not 0), and
 /// system GUID over the firmware's KCS2 channel. The scan of FRUs 0..=74
-/// takes about 0.4 s.
+/// takes about 0.26 s: a future, for the stage to overlap with MPIO training.
 pub async fn read_fru(timer: fstart_driver_amd::ccx::tsc::Tsc) -> Option<FruIdentity> {
     let (port, spacing) = FIRMWARE_KCS;
     // SAFETY: KCS2 is decoded by the PSP's eSPI setup and only firmware uses it.
