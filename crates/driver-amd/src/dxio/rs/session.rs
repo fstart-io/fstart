@@ -48,6 +48,7 @@ pub struct Prepared {
     ancillary: Ancillary,
     psp_vetting: bool,
     encoding: mailbox::Encoding,
+    brh: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -58,6 +59,7 @@ pub enum Error {
     Buffer,
     State,
     Lanes(ask::Error),
+    BrhLanes(crate::dxio::brh::Error),
     Ancillary(super::ancillary::Error),
     Mailbox(mailbox::Error),
     Receipt(u16, u32),
@@ -72,6 +74,98 @@ impl From<mailbox::Error> for Error {
 impl Prepared {
     /// Complete preflight: no mailbox or DMA access, no silently lost port.
     pub fn new(instance: u8, roots: &[u8], ports: &[Config<'_>]) -> Result<Self, Error> {
+        Self::prepare(instance, ports, false, |port, ancillary| {
+            ask::build(roots, port, ancillary)
+                .map(|(_, ask)| ask)
+                .map_err(Error::Lanes)
+        })
+    }
+
+    /// One live Brh mailbox group's fixed PCIe inputs, after wrapper
+    /// discovery. UBM/OCP discovery, EQ overrides and retimers are not a
+    /// substitute for fixed rows and are not accepted by this entry point.
+    pub fn new_brh(
+        instance: u8,
+        wrappers: &[crate::dxio::brh::Wrapper],
+        ports: &[Config<'_>],
+    ) -> Result<Self, Error> {
+        if ports.iter().any(|row| row.port.kind != ask::Kind::Pcie) {
+            return Err(Error::Unsupported);
+        }
+        Self::prepare_brh(instance, wrappers, ports)
+    }
+
+    fn prepare_brh(
+        instance: u8,
+        wrappers: &[crate::dxio::brh::Wrapper],
+        ports: &[Config<'_>],
+    ) -> Result<Self, Error> {
+        if ports
+            .iter()
+            .any(|row| row.port.early_train || !row.phy.is_empty() || !row.speed.is_empty())
+        {
+            return Err(Error::Unsupported);
+        }
+        Self::prepare(instance, ports, true, |port, ancillary| {
+            crate::dxio::brh::build(wrappers, port, ancillary)
+                .map(|(_, ask)| ask)
+                .map_err(Error::BrhLanes)
+        })
+    }
+
+    /// Append cold-discovered DFCs to fixed PCIe rows and fill the
+    /// connector indices in the same ASK allocation. No runtime hotplug.
+    pub fn new_brh_with_ubm(
+        wrappers: &[crate::dxio::brh::Wrapper],
+        fixed: &[Config<'_>],
+        endpoints: &[crate::dxio::ubm::Endpoint],
+    ) -> Result<Self, Error> {
+        if fixed.iter().any(|row| row.port.kind != ask::Kind::Pcie) {
+            return Err(Error::Unsupported);
+        }
+        Self::append_ubm(fixed, endpoints, |rows| {
+            Self::prepare_brh(0, wrappers, rows)
+        })
+    }
+
+    /// Rs also uses ASK+14h/+15h for the discovered connector indices
+    /// (S4056 V241 AmdNbioPei OEM properties 34h/35h).
+    pub fn new_with_ubm(
+        ios: &[u8],
+        fixed: &[Config<'_>],
+        endpoints: &[crate::dxio::ubm::Endpoint],
+    ) -> Result<Self, Error> {
+        Self::append_ubm(fixed, endpoints, |rows| Self::new(0, ios, rows))
+    }
+
+    fn append_ubm<'a>(
+        fixed: &[Config<'a>],
+        endpoints: &[crate::dxio::ubm::Endpoint],
+        prepare: impl FnOnce(&[Config<'a>]) -> Result<Self, Error>,
+    ) -> Result<Self, Error> {
+        let mut rows = Vec::<_, MAX_PORTS>::new();
+        rows.extend_from_slice(fixed).map_err(|_| Error::Capacity)?;
+        for endpoint in endpoints {
+            rows.push(Config {
+                port: endpoint.port,
+                phy: &[],
+                speed: &[],
+            })
+            .map_err(|_| Error::Capacity)?;
+        }
+        let mut prepared = prepare(&rows)?;
+        for (ask, endpoint) in prepared.asks[fixed.len()..].iter_mut().zip(endpoints) {
+            ask.set_connector(endpoint.hfc, endpoint.dfc);
+        }
+        Ok(prepared)
+    }
+
+    fn prepare(
+        instance: u8,
+        ports: &[Config<'_>],
+        brh: bool,
+        encode: impl Fn(&Port, u16) -> Result<Ask, Error>,
+    ) -> Result<Self, Error> {
         if ports.is_empty() {
             return Err(Error::Empty);
         }
@@ -83,16 +177,15 @@ impl Prepared {
             ancillary: Ancillary::new(instance),
             psp_vetting: true,
             encoding: mailbox::Encoding::Retained,
+            brh,
         };
-        let mut used = [false; 136];
+        let mut used = [false; 256];
         for config in ports {
             // This owner has no asynchronous hotplug/interrupt service yet.
             // Do not accept a policy whose background DMA it cannot manage.
             if config.port.hotplug != 0 {
                 return Err(Error::Unsupported);
             }
-            // Validate the full lane range before indexing the occupancy map.
-            ask::translate(roots, config.port.start, config.port.end).map_err(Error::Lanes)?;
             for lane in
                 config.port.start.min(config.port.end)..=config.port.start.max(config.port.end)
             {
@@ -104,7 +197,7 @@ impl Prepared {
                 .ancillary
                 .add(&config.port, config.phy, config.speed)
                 .map_err(Error::Ancillary)?;
-            let (_, ask) = ask::build(roots, &config.port, index).map_err(Error::Lanes)?;
+            let ask = encode(&config.port, index)?;
             result.asks.push(ask).map_err(|_| Error::Capacity)?;
         }
         Ok(result)
@@ -170,7 +263,13 @@ impl<A: SmnAccess> Session<A> {
         }
         Ok(Self {
             smn,
-            mailbox: unsafe { Mailbox::new_with_encoding(poll, prepared.encoding) },
+            mailbox: unsafe {
+                if prepared.brh {
+                    Mailbox::new_brh(poll)
+                } else {
+                    Mailbox::new_with_encoding(poll, prepared.encoding)
+                }
+            },
             dma,
             prepared,
             sync,
@@ -392,11 +491,36 @@ impl<A: SmnAccess> Session<A> {
         timer: &dyn Timer,
     ) -> Result<(), Error> {
         self.require(State::Mapped)?;
+        // Brh's strap indices/instance namespace are not Rs's. Reject
+        // before issuing a command rather than reusing the wrong map.
+        if self.prepared.brh {
+            return Err(Error::Unsupported);
+        }
         let strap = super::strap::argument(ios, wrapper, index);
         self.exchange(mailbox::msg::WRITE_STRAP, [strap, value, 0, 0, 0, 0], timer)?;
         self.state = State::Mapped;
         Ok(())
     }
+    /// Release a cold UBM DFC's own PERST# after the board reset. The
+    /// controller is already past CONFIGURE and its PERST callout.
+    pub fn release_ubm_perst(
+        &mut self,
+        rb: u8,
+        wrapper: u8,
+        port: u8,
+        timer: &dyn Timer,
+    ) -> Result<(), Error> {
+        self.require(State::Perst)?;
+        if !self.prepared.brh || rb >= 8 || wrapper > 1 || port >= 9 {
+            return Err(Error::Unsupported);
+        }
+        let selector =
+            0x0200_0000 | (u32::from(rb) << 16) | (u32::from(wrapper) << 8) | u32::from(port);
+        self.exchange(mailbox::msg::UBM_PERST, [selector, 0, 0, 0, 0, 0], timer)?;
+        self.state = State::Perst;
+        Ok(())
+    }
+
     /// IDs must come from actual trained-result/device-map binding, NOT
     /// from requested devfn or fuse-filtered root ordinals. SATA has no LBID.
     pub fn update(&mut self, ids: &[Option<u8>], timer: &dyn Timer) -> Result<(), Error> {

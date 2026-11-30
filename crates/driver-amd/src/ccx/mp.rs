@@ -100,6 +100,12 @@ impl<M: Family, P> Fam17hCpu<M, P> {
         }
     }
 
+    /// Serialize the hooks of a driver that replays the BSP's routing.
+    pub fn serialized(mut self) -> Self {
+        self.serial = true;
+        self
+    }
+
     /// CPUs whose microcode update or CCX init failed.
     pub fn errors(&self) -> u32 {
         self.errors.load(Ordering::Acquire)

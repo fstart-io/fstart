@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The PSP's own ACPI error-injection service (the RS PSP; SP3's Rome
+//! The PSP's own ACPI error-injection service (the RS and Brh PSPs, the
+//! register at [`MAILBOX_OFFSET`] or [`MAILBOX_OFFSET_BRH`]; SP3's Rome
 //! injects through SMM instead, [`super::ras`]).
 //!
 //! The PSP injects the errors an OS asks for itself: the EINJ table's
@@ -58,6 +59,10 @@ register_bitfields![u32,
 
 /// `MP0_C2PMSG_31` in the PSP BAR (PSP_BASE + `1057Ch`, `ApeiEinjInstall`).
 pub const MAILBOX_OFFSET: u64 = 0x1_057c;
+/// Brh's `MP0_C2PMSG_31`, in the PSP BAR's second C2P block (S4056 V241
+/// Turin `AmdPlatformRasBrhDxe` `ApeiEinjInstall` `9cb0`: PSP_BASE +
+/// `1097Ch`). The protocol, buffer and EXECUTE value are RS's.
+pub const MAILBOX_OFFSET_BRH: u64 = 0x1_097c;
 /// EXECUTE_OPERATION's write: command 4, data 83h (the vendor template).
 pub const EXECUTE: u32 = 0x0004_0083;
 /// Commands 0..=3 return bits `16n..16n+16` of the buffer's address.
@@ -234,14 +239,25 @@ pub struct Mailbox<R> {
 }
 
 impl Mailbox<&'static MmioReadWrite<u32, RAS_MBOX::Register>> {
-    /// The RAS mailbox of the PSP whose BAR is mapped at `bar`.
+    /// The RAS mailbox of the PSP whose BAR is mapped at `bar`, at
+    /// [`MAILBOX_OFFSET`].
     ///
     /// # Safety
     /// `bar` is an enabled PSP BAR, identity mapped and uncached, and the
     /// caller is the only user of the RAS mailbox.
     pub unsafe fn mmio(bar: u64) -> Self {
+        // SAFETY: forwarded.
+        unsafe { Self::mmio_at(bar, MAILBOX_OFFSET) }
+    }
+
+    /// The RAS mailbox at `bar + offset` ([`MAILBOX_OFFSET`],
+    /// [`MAILBOX_OFFSET_BRH`]).
+    ///
+    /// # Safety
+    /// As [`Self::mmio`]; `offset` is the die's `MP0_C2PMSG_31`.
+    pub unsafe fn mmio_at(bar: u64, offset: u64) -> Self {
         // SAFETY: the caller's contract; a dword-aligned MMIO register.
-        Self::new(unsafe { &*((bar + MAILBOX_OFFSET) as *const MmioReadWrite<u32, _>) })
+        Self::new(unsafe { &*((bar + offset) as *const MmioReadWrite<u32, _>) })
     }
 }
 

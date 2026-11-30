@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Brh IOHC interrupt, BAR, and NBIF routing. Register layout and policy
+//! from openSIL `turin_poc` (`NbioIoApic.c`, `NbioNbifInit.c`,
+//! `NbioNbifBrhTbl.h`) and MSI S4056 V241 `AmdNbioPei`.
+use super::{
+    ioapic::{BridgeRouting, IoapicFeatures, IoapicId, Route},
+    iohc::{self, IoapicBar},
+    iommu,
+    nbif::{self, FUNC_STRAP0},
+};
+use crate::smn::{SmnAccess, SmnReg};
+use fstart_pci::EcamDevice;
+use tock_registers::{
+    interfaces::{ReadWriteable, Readable, Writeable},
+    register_bitfields,
+};
+
+register_bitfields![u32,
+    /// NBIF upstream Requester ID and port number (`0x1013_101c` / `0x1013_121c`,
+    /// 32-bit; NBIF2 mirror at `+0x40_0000`).
+    NbifUpstream [
+        PORT_NUMBER OFFSET(0) NUMBITS(8) [],
+        BUS OFFSET(16) NUMBITS(8) [],
+        DEVICE OFFSET(24) NUMBITS(5) [],
+        FUNCTION OFFSET(29) NUMBITS(3) []
+    ],
+    /// NBIF function strap 2 (`0x1013_4808`, 32-bit): AER capability enable.
+    NbifFunctionStrap2 [
+        AER_EN OFFSET(16) NUMBITS(1) []
+    ],
+    /// NBIF function strap 3 (`0x1013_480c`, 32-bit): endpoint enable strap.
+    NbifFunctionStrap3 [
+        ENDPOINT_EN OFFSET(30) NUMBITS(1) []
+    ],
+    /// NBIFMM::INTR_LINE_ENABLE (`0x1013_a008`, 32-bit): one bit per endpoint
+    /// function (bits 0..7 = Dev0 F0..F7, bits 8..15 = Dev1 F0..F7).
+    NbifIntrLineEnable [
+        DEV0 OFFSET(0) NUMBITS(8) [],
+        DEV1 OFFSET(8) NUMBITS(8) []
+    ],
+    /// NBIF GMI pool credit allocation (`0x1013_a308` / `0x1013_a30c`, 32-bit).
+    NbifPoolCred [
+        POOL_MID OFFSET(16) NUMBITS(4) [],
+        POOL_HIGH OFFSET(20) NUMBITS(4) []
+    ],
+    /// NBIF DMA arbitration weight (`0x1013_a124` / `0x1013_a128`, 32-bit).
+    NbifDmaArb [
+        W0 OFFSET(0) NUMBITS(8) [],
+        W1 OFFSET(8) NUMBITS(8) [],
+        W2 OFFSET(16) NUMBITS(8) [],
+        W3 OFFSET(24) NUMBITS(8) []
+    ]
+];
+
+register_bitfields![u8,
+    /// Root D0F0x70, 8-bit. V241 75d046a4 loads the entire byte as the
+    /// NBIO RB index, not an APOB or DF root ordinal.
+    RootIndex [
+        VALUE OFFSET(0) NUMBITS(8) []
+    ]
+];
+
+/// Logical bridge index of the NBIF SATA bridge (7.2) in a large IOHC
+/// (`0x13b3_1004 + 29 * 0x400 = 0x13b3_8404`).
+const SATA_BRIDGE_LOGICAL: usize = 29;
+
+/// Read the NBIO root-bridge index (`D0F0x70`) on a discovered root bus.
+pub fn root_bridge_index(bus: u8) -> Option<u8> {
+    let host = EcamDevice::new(bus, 0, 0);
+    if host.vendor_id() != 0x1022 {
+        return None;
+    }
+    let rb = RootIndex::VALUE.read(host.read8(0x70));
+    (rb < 8).then_some(rb)
+}
+
+/// Both IOHC banks have the same register fields and local RB stride.
+const fn bank(rb: u8, big: u32, small: u32) -> u32 {
+    (if rb < 4 { big } else { small }) + ((rb & 3) as u32) * 0x10_0000
+}
+
+pub const fn ioapic_features(rb: u8) -> SmnReg<IoapicFeatures::Register> {
+    SmnReg::new(bank(rb, 0x1430_0000, 0x1d80_0000))
+}
+
+/// Configure an IOHC's bus number and Southbridge location (openSIL
+/// `NbioBaseConfigurationBrh`). Non-primary IOHCs must have `SB_LOCATION`
+/// cleared to zero or unclaimed config reads (such as `D0F1`) forward to a
+/// nonexistent Southbridge port and trigger a sync flood.
+pub fn init_iohc(smn: &impl SmnAccess, rb: u8, bus: u8, primary: bool) -> bool {
+    if rb >= 8 {
+        return false;
+    }
+    let bus_num = SmnReg::<iohc::NbBusNumCntl::Register>::new(bank(
+        rb,
+        iohc::NB_BUS_NUM_CNTL.address(),
+        0x1d41_0044,
+    ));
+    smn.reg(bus_num)
+        .write(iohc::NbBusNumCntl::BUS.val(bus.into()) + iohc::NbBusNumCntl::LAT_MODE::SET);
+    let sb_loc = SmnReg::<iohc::SbLocation::Register>::new(bank(
+        rb,
+        iohc::SB_LOCATION.address(),
+        0x1d41_007c,
+    ));
+    if !primary {
+        smn.reg(sb_loc).set(0);
+    }
+    if rb < 4 {
+        let sb_val = if primary { 0x0004_0001 } else { 0 };
+        let stride = u32::from(rb & 3) * 0x10_0000;
+        smn.reg(iommu::l1_sb_location(iommu::L1_SSP[3]).offset(stride))
+            .set(sb_val);
+        smn.reg(iommu::L2_SB_LOCATION.offset(stride)).set(sb_val);
+    }
+    true
+}
+
+/// Configure a large RB's NBIF function visibility, upstream Requester ID
+/// (7.1/7.2), interrupt line enables, pool credits, and USB EPF4 straps
+/// (openSIL `NbioNbifInit`, V241 `AmdNbioPei`).
+///
+/// On a single-socket Brh, only RB 0 (IOHC0) and RB 3 (IOHC2) carry the
+/// SMU-initialised xHCI and SATA endpoints; RB 1 and RB 2 hide their
+/// unconnected xHCI/SATA functions so the OS does not probe phantom
+/// controllers. RB 1 exposes the socket's PSP/CCP PCI function.
+pub fn init_nbif(smn: &impl SmnAccess, rb: u8, bus: u8) {
+    if rb >= 4 {
+        return;
+    }
+    let stride = u32::from(rb) * 0x10_0000;
+    let nbif_base = 0x1010_0000 + stride;
+    let strap0 = |dev: u8, func: u8| {
+        SmnReg::<FUNC_STRAP0::Register>::new(nbif_base + nbif::func_strap0(dev, func))
+    };
+
+    // Dummy F0 stays visible; hide unused NTB (F2/F3), ACP (F6), and AZ (F7).
+    smn.reg(strap0(0, 0)).modify(FUNC_STRAP0::EXIST::SET);
+    for func in [2, 3, 6, 7] {
+        smn.reg(strap0(0, func)).modify(FUNC_STRAP0::EXIST::CLEAR);
+    }
+    // PSP/CCP (F5) is exposed only on RB 1.
+    smn.reg(strap0(0, 5))
+        .modify(FUNC_STRAP0::EXIST.val(u32::from(rb == 1)));
+
+    if rb == 0 || rb == 3 {
+        // Real FCH USB (F4) and SATA (Dev1 F0/F1) live on RB 0 and RB 3.
+        let usb_strap0 = nbif_base + nbif::func_strap0(0, 4);
+        smn.reg(SmnReg::<NbifFunctionStrap3::Register>::new(
+            usb_strap0 + 0x0c,
+        ))
+        .modify(NbifFunctionStrap3::ENDPOINT_EN::SET);
+        smn.reg(SmnReg::<NbifFunctionStrap2::Register>::new(
+            usb_strap0 + 0x08,
+        ))
+        .modify(NbifFunctionStrap2::AER_EN::SET);
+    } else {
+        // Hide unconnected xHCI and SATA on RB 1 and RB 2, plus the
+        // NBIF SATA bridge 7.2 itself (openSIL `NbifSATAHideBridgeTbl`:
+        // 0x13C3_8404 on RB 1 and 0x13D3_8404 on RB 2).
+        for (dev, func) in [(0, 4), (1, 0), (1, 1)] {
+            smn.reg(strap0(dev, func)).modify(FUNC_STRAP0::EXIST::CLEAR);
+        }
+        smn.reg(iohc::iohc_bridge_cntl(SATA_BRIDGE_LOGICAL).offset(stride))
+            .modify(
+                iohc::IohcBridgeCntl::BRIDGE_DIS::SET
+                    + iohc::IohcBridgeCntl::CFG_DIS::SET
+                    + iohc::IohcBridgeCntl::CRS_ENABLE::SET,
+            );
+    }
+
+    // Program the upstream bridge Requester IDs (Bus:07.1 and Bus:07.2).
+    let up1 = NbifUpstream::BUS.val(bus.into())
+        + NbifUpstream::DEVICE.val(7)
+        + NbifUpstream::FUNCTION.val(1);
+    let up2 = NbifUpstream::BUS.val(bus.into())
+        + NbifUpstream::DEVICE.val(7)
+        + NbifUpstream::FUNCTION.val(2);
+    let port0 = SmnReg::<NbifUpstream::Register>::new(nbif_base + nbif::port_bus_strap(0));
+    let port1 = SmnReg::<NbifUpstream::Register>::new(nbif_base + nbif::port_bus_strap(1));
+    smn.reg(port0).modify(up1);
+    smn.reg(port1).modify(up2);
+    if rb == 0 || rb == 2 {
+        smn.reg(port0.offset(0x40_0000)).modify(up1);
+        smn.reg(port1.offset(0x40_0000)).modify(up2);
+        smn.reg(port0).modify(NbifUpstream::PORT_NUMBER.val(0x71));
+        smn.reg(port1).modify(NbifUpstream::PORT_NUMBER.val(0x72));
+    }
+
+    // Enable NBIF interrupt lines for Dev0 F0/F1/F4(xHCI)/F5(PSP) and Dev1 F0/F1(SATA).
+    smn.reg(SmnReg::<NbifIntrLineEnable::Register>::new(
+        nbif_base + nbif::INTR_LINE_EN,
+    ))
+    .modify(NbifIntrLineEnable::DEV0.val(0x33) + NbifIntrLineEnable::DEV1.val(0x03));
+
+    // GMI pool credits (NbioNbif0PoolCredTbl / NbioNbif1PoolCredTbl).
+    for offset in [0x3_a308, 0x3_a30c] {
+        let reg = smn.reg(SmnReg::<NbifPoolCred::Register>::new(nbif_base + offset));
+        if rb == 1 || rb == 3 {
+            reg.modify(NbifPoolCred::POOL_HIGH.val(2) + NbifPoolCred::POOL_MID.val(0));
+        } else {
+            reg.modify(NbifPoolCred::POOL_HIGH.val(2));
+        }
+    }
+
+    // DMA arbitration weights (NbioNbifDmaArbitrationTbl).
+    let arb = NbifDmaArb::W0.val(4)
+        + NbifDmaArb::W1.val(4)
+        + NbifDmaArb::W2.val(4)
+        + NbifDmaArb::W3.val(4);
+    for offset in [0x3_a124, 0x3_a128] {
+        smn.reg(SmnReg::<NbifDmaArb::Register>::new(nbif_base + offset))
+            .write(arb);
+    }
+}
+
+pub fn map_ioapic(smn: &impl SmnAccess, rb: u8, base: u32, id: u8, primary: bool) -> bool {
+    if rb >= 8 || base == 0 || base & 0xffff != 0 {
+        return false;
+    }
+    let features = smn.reg(ioapic_features(rb));
+    if features.get() == u32::MAX {
+        return false;
+    }
+    features.modify(
+        IoapicFeatures::ID_EXT::SET
+            + IoapicFeatures::FCH::SET
+            + IoapicFeatures::SECONDARY.val(u32::from(!primary)),
+    );
+    let identity = SmnReg::new(bank(rb, 0x0280_1000, 0x1d00_1000));
+    smn.reg(identity).write(IoapicId::ID.val(id.into()));
+    let bar = iohc::Bar::new(
+        bank(rb, iohc::IOAPIC_BAR.low.address(), 0x1d41_02f0),
+        IoapicBar::ADDRESS,
+        IoapicBar::ENABLE,
+    );
+    bar.map(smn, base);
+    bar.base(smn) == Some(base.into())
+}
+
+/// The routes of a large IOHC's 20 routing registers (openSIL
+/// `NbioIoapicIntrRoutingTbl`, `N0`-`N19`): the external ports in logical
+/// bridge order, then [`nbif_routing`]'s.
+const BIG_ROUTES: [(u8, u8, u8); 20] = [
+    (0, 0, 0),
+    (1, 0, 0),
+    (2, 0, 0),
+    (3, 0, 0),
+    (4, 0, 0),
+    (5, 0, 0),
+    (6, 0, 0),
+    (6, 2, 0),
+    (5, 2, 0),
+    (4, 2, 1),
+    (3, 2, 1),
+    (2, 2, 1),
+    (1, 2, 1),
+    (0, 2, 1),
+    (0, 1, 1),
+    (1, 1, 1),
+    (2, 1, 1),
+    (3, 1, 1),
+    (4, 1, 2),
+    (5, 1, 2),
+];
+const SMALL_ROUTES: [(u8, u8, u8); 9] = [
+    (0, 0, 0),
+    (1, 0, 0),
+    (2, 0, 0),
+    (3, 0, 0),
+    (4, 0, 0),
+    (5, 0, 0),
+    (6, 0, 0),
+    (6, 2, 0),
+    (5, 2, 0),
+];
+
+/// The routing register of internal (NBIF) bridge 7.`function` of a large
+/// IOHC: V241 AmdNbioDxe `CollectNbifPortInfo` (`00015cd8`) reads
+/// `0x14300040 + 4 * (0x10 + function)` for 7.1 and 7.2, so they share
+/// `N17`/`N18` with the hidden PCIe6 bridges
+/// ([`crate::dxio::brh::ports::PCIE6`]). Its per-INTx pins rotate the same
+/// way as the SP3 model's (`4 * group + (x - swizzle) mod 4`).
+pub const fn nbif_routing(function: u8) -> u8 {
+    0x10 + function
+}
+
+/// Program and read back a trained bridge's routing. The same returned
+/// record is consumed by AML, so `_PRT` never assumes the Rs table.
+pub fn route_interrupt(smn: &impl SmnAccess, rb: u8, logical: u8) -> Option<Route> {
+    if rb >= 8 {
+        return None;
+    }
+    let table: &[_] = if rb < 4 { &BIG_ROUTES } else { &SMALL_ROUTES };
+    let &(group, swizzle, map) = table.get(usize::from(logical))?;
+    let register = smn.reg(SmnReg::new(
+        ioapic_features(rb).address() + 0x40 + 4 * u32::from(logical),
+    ));
+    let fields = BridgeRouting::GROUP.val(group.into())
+        + BridgeRouting::SWIZZLE.val(swizzle.into())
+        + BridgeRouting::MAP.val(map.into());
+    if register.get() == u32::MAX {
+        return None;
+    }
+    register.modify(fields);
+    fields.matches_all(register.get()).then_some(Route {
+        group,
+        swizzle,
+        map,
+    })
+}
+
+/// Brh IOMMU PF (D0F2x40 capability, x44/x48 BAR). A small RB may
+/// have no PF; the caller decides whether absence is expected.
+/// # Safety
+/// `base` is a reserved uncached, routed below-4-GiB MMIO address.
+pub unsafe fn map_iommu(bus: u8, base: u32) -> Result<Option<iommu::Iommu>, &'static str> {
+    use super::iohc::{BarHigh, IommuBar};
+    use iommu::{CAPABILITY, cap};
+    use tock_registers::LocalRegisterCopy;
+    let cfg = EcamDevice::new(bus, 0, 2);
+    let capability = cfg.read32(CAPABILITY + cap::HEADER);
+    if iommu::CapHeader::ID.read(capability) != iommu::CAPABILITY_ID {
+        return Ok(None);
+    }
+    if u64::from(base) & (iommu::MMIO_SIZE - 1) != 0 {
+        return Err("Brh IOMMU BAR alignment");
+    }
+    let low = IommuBar::BASE.val(base >> IommuBar::BASE.shift) + IommuBar::ENABLE::SET;
+    cfg.try_write32(CAPABILITY + cap::BAR_HIGH, BarHigh::ADDRESS.val(0).value)
+        .ok_or("Brh IOMMU BAR high")?;
+    cfg.try_write32(CAPABILITY + cap::BAR_LOW, low.value)
+        .ok_or("Brh IOMMU BAR low")?;
+    let actual =
+        LocalRegisterCopy::<u32, IommuBar::Register>::new(cfg.read32(CAPABILITY + cap::BAR_LOW));
+    let high =
+        LocalRegisterCopy::<u32, BarHigh::Register>::new(cfg.read32(CAPABILITY + cap::BAR_HIGH));
+    if (actual.read(IommuBar::BASE) << IommuBar::BASE.shift) != base
+        || !actual.is_set(IommuBar::ENABLE)
+        || high.read(BarHigh::ADDRESS) != 0
+    {
+        return Err("Brh IOMMU BAR readback");
+    }
+    // SAFETY: the BAR just read back enabled at `base`, which the caller
+    // reserved uncached in the identity map.
+    unsafe {
+        iommu::capture(
+            base.into(),
+            capability,
+            cfg.read32(CAPABILITY + cap::RANGE),
+            cfg.read32(CAPABILITY + cap::MISC),
+        )
+    }
+    .map(Some)
+    .ok_or("Brh IOMMU registers")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::smn::testing::SmnSpace;
+    #[test]
+    fn interrupt_layout_uses_the_brh_banks_and_logical_ids() {
+        let hw = SmnSpace::default();
+        let smn = hw.smn();
+        assert!(map_ioapic(&smn, 5, 0xd008_0000, 0xf6, false));
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1d51_02f0)), 0xd008_0001);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1d10_1000)), 0xf600_0000);
+        assert_eq!(route_interrupt(&smn, 5, 8).unwrap().value(), 0x25);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1d90_0060)), 0x25);
+        assert!(route_interrupt(&smn, 5, 9).is_none());
+    }
+
+    /// 7.1 and 7.2 of large RB 2 use `N17`/`N18` of its IOAPIC.
+    #[test]
+    fn nbif_bridges_use_routing_registers_17_and_18() {
+        let hw = SmnSpace::default();
+        let smn = hw.smn();
+        let r = route_interrupt(&smn, 2, nbif_routing(1)).unwrap();
+        assert_eq!((r.group, r.swizzle, r.map), (3, 1, 1));
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1450_0084)), 0x1_0013);
+        let r = route_interrupt(&smn, 2, nbif_routing(2)).unwrap();
+        assert_eq!((r.group, r.swizzle, r.map), (4, 1, 2));
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1450_0088)), 0x2_0014);
+    }
+
+    /// RB 0/3 keep USB and SATA with EPF4 straps; RB 1/2 hide unconnected
+    /// USB/SATA; every large RB gets upstream ReqIDs and INTR_LINE_ENABLE.
+    #[test]
+    fn init_nbif_programs_visibility_upstream_and_interrupts() {
+        let hw = SmnSpace::default();
+        let smn = hw.smn();
+        for rb in 0..4u32 {
+            hw.set(SmnReg::<()>::new(0x1013_4800 + (rb << 20)), 0x10ad_1557);
+            hw.set(SmnReg::<()>::new(0x1013_5000 + (rb << 20)), 0x1000_0000);
+        }
+        init_nbif(&smn, 0, 0xe0);
+        init_nbif(&smn, 1, 0xa0);
+        init_nbif(&smn, 2, 0x00);
+        init_nbif(&smn, 3, 0x40);
+
+        // Upstream Requester IDs (Bus:07.1 / Bus:07.2) + port numbers on RB 0/2.
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1013_101c)), 0x27e0_0071);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1013_121c)), 0x47e0_0072);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1053_101c)), 0x27e0_0000);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1023_101c)), 0x27a0_0000);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1043_101c)), 0x2740_0000);
+
+        // INTR_LINE_ENABLE includes Dev0 F4 (xHCI) and Dev1 F0/F1 (SATA).
+        for rb in 0..4u32 {
+            assert_eq!(hw.get(SmnReg::<()>::new(0x1013_a008 + (rb << 20))), 0x0333);
+        }
+
+        // USB visible only on RB 0 and RB 3; PSP visible only on RB 1.
+        assert_ne!(hw.get(SmnReg::<()>::new(0x1013_4800)) & (1 << 28), 0);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1023_4800)) & (1 << 28), 0);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1033_4800)) & (1 << 28), 0);
+        assert_ne!(hw.get(SmnReg::<()>::new(0x1043_4800)) & (1 << 28), 0);
+        assert_ne!(hw.get(SmnReg::<()>::new(0x1023_4a00)) & (1 << 28), 0);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1013_4a00)) & (1 << 28), 0);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1013_480c)) & (1 << 30), 1 << 30);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x1043_4808)) & (1 << 16), 1 << 16);
+
+        // Unconnected SATA bridge 7.2 hidden on RB 1/2, untouched on RB 0/3.
+        assert_eq!(hw.get(SmnReg::<()>::new(0x13b3_8404)), 0);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x13c3_8404)), 0x0004_0005);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x13d3_8404)), 0x0004_0005);
+        assert_eq!(hw.get(SmnReg::<()>::new(0x13e3_8404)), 0);
+    }
+}

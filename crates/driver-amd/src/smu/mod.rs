@@ -15,6 +15,7 @@ use tock_registers::{
     register_bitfields,
 };
 
+pub mod brh;
 pub mod threads;
 pub mod v10;
 pub mod v11;

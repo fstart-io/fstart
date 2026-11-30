@@ -34,7 +34,12 @@ register_bitfields![u32,
         MAX_SPEED OFFSET(8) NUMBITS(4) [],
         TARGET_SPEED OFFSET(12) NUMBITS(4) []
     ],
-    pub Transport [LOGICAL_BRIDGE OFFSET(16) NUMBITS(5) []],
+    /// ASK+14h, 32-bit: connector indices and logical bridge ID.
+    pub Transport [
+        HFC OFFSET(0) NUMBITS(8) [],
+        DFC OFFSET(8) NUMBITS(8) [],
+        LOGICAL_BRIDGE OFFSET(16) NUMBITS(5) []
+    ],
     // NFX's engine lookup compares ASK+0x22 with the native engine's
     // wrapper-local PortId. This is NOT the global devfn-remap slot/LBID.
     pub Status [
@@ -131,6 +136,12 @@ impl Ask {
         );
         Ok(())
     }
+    /// Brh ASK+14h/+15h: HFC and DFC indices (V241 properties 37h/38h).
+    pub(super) fn set_connector(&mut self, hfc: u8, dfc: u8) {
+        let connector = Transport::HFC.val(hfc.into()) + Transport::DFC.val(dfc.into());
+        self.transport.set(connector.modify(self.transport.get()));
+    }
+
     pub fn training_state(&self) -> u32 {
         self.status.get()
     }
@@ -222,13 +233,22 @@ pub fn translate(roots: &[u8], start: u8, end: u8) -> Result<Mapping, Error> {
 /// Build one ASK entry. Ancillary indices are explicitly supplied by the
 /// eventual ancillary-buffer owner; no virtual address is cast to firmware.
 pub fn build(roots: &[u8], port: &Port, ancillary_index: u16) -> Result<(Mapping, Ask), Error> {
+    let mapping = translate(roots, port.start, port.end)?;
+    Ok((mapping, encode(mapping, port, ancillary_index)?))
+}
+
+/// Build the common ASK after the silicon-specific lane translation.
+pub(in crate::dxio) fn encode(
+    mapping: Mapping,
+    port: &Port,
+    ancillary_index: u16,
+) -> Result<Ask, Error> {
     if port.device > 31 || port.function > 7 {
         return Err(Error::DeviceFunction);
     }
     if port.hotplug > 7 {
         return Err(Error::Hotplug(port.hotplug));
     }
-    let mapping = translate(roots, port.start, port.end)?;
     let width = mapping.end - mapping.start + 1;
     if ![1, 2, 4, 8, 16].contains(&width) {
         return Err(Error::Width(width));
@@ -260,20 +280,17 @@ pub fn build(roots: &[u8], port: &Port, ancillary_index: u16) -> Result<(Mapping
                 port.target_speed as u32
             }),
     );
-    Ok((
-        mapping,
-        Ask {
-            lane: lane.get().into(),
-            handle: handle.get().into(),
-            device: device.get().into(),
-            link: link.get().into(),
-            phy: 0.into(),
-            transport: 0.into(),
-            reserved0: [0.into(); 2],
-            status: 0.into(),
-            reserved1: [0.into(); 4],
-        },
-    ))
+    Ok(Ask {
+        lane: lane.get().into(),
+        handle: handle.get().into(),
+        device: device.get().into(),
+        link: link.get().into(),
+        phy: 0.into(),
+        transport: 0.into(),
+        reserved0: [0.into(); 2],
+        status: 0.into(),
+        reserved1: [0.into(); 4],
+    })
 }
 
 #[cfg(test)]

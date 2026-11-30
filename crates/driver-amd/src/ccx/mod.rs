@@ -15,6 +15,7 @@
 //! are [`msr`], [`cache`], [`microcode`] and [`tsc`]; the name string is
 //! [`brand`], what the OS gets of the P- and C-states [`power`].
 pub mod brand;
+pub mod brh;
 pub mod cache;
 pub mod downcore;
 pub mod errata;
@@ -33,6 +34,7 @@ pub mod rv;
 pub mod security;
 pub mod table;
 pub mod tables;
+mod thread_launch;
 pub mod topology;
 pub mod tsc;
 pub mod x2apic;

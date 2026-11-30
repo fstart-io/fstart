@@ -73,10 +73,23 @@ pub const fn l1_sb_location(l1: SmnAddr) -> SmnReg {
 }
 /// The IOMMU MMIO window, 512 KiB aligned.
 pub const MMIO_SIZE: u64 = 512 << 10;
-pub const CAP_HEADER: SmnReg<CapHeader::Register> = SmnReg::new(L2_CONFIG + CAPABILITY as u32);
-const _: () = assert!(IOMMU_BAR.low.address() == CAP_HEADER.address() + 0x04);
-pub const RANGE: SmnReg = SmnReg::new(CAP_HEADER.address() + 0x0c);
-pub const MISC: SmnReg = SmnReg::new(CAP_HEADER.address() + 0x10);
+/// The registers of the IOMMU capability, by their offset from
+/// [`CAPABILITY`] in D0F2's configuration space and in its SMN copy:
+/// the header, the MMIO BAR (low and high dwords,
+/// [`super::iohc::IommuBar`] and [`super::iohc::BarHigh`]), the range and
+/// miscellaneous information 0, each 32-bit.
+pub mod cap {
+    pub const HEADER: u16 = 0x00;
+    pub const BAR_LOW: u16 = 0x04;
+    pub const BAR_HIGH: u16 = 0x08;
+    pub const RANGE: u16 = 0x0c;
+    pub const MISC: u16 = 0x10;
+}
+pub const CAP_HEADER: SmnReg<CapHeader::Register> =
+    SmnReg::new(L2_CONFIG + (CAPABILITY + cap::HEADER) as u32);
+const _: () = assert!(IOMMU_BAR.low.address() == CAP_HEADER.address() + cap::BAR_LOW as u32);
+pub const RANGE: SmnReg = SmnReg::new(CAP_HEADER.address() + cap::RANGE as u32);
+pub const MISC: SmnReg = SmnReg::new(CAP_HEADER.address() + cap::MISC as u32);
 
 register_structs! {
     Mmio {

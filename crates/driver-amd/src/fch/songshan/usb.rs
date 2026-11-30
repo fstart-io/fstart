@@ -295,6 +295,50 @@ impl ColdBoot {
             .map_err(|_| Error::Policy)?;
         Ok(this)
     }
+    /// Finish the firmware-owned PHY configuration without replacing the
+    /// board's retained OC, removable-port or PHY tuning. The same C0h
+    /// sub-sequence and 0Ah mask appear in Kunlun's V241 75d1d3b9/75d1d2d1.
+    /// Only run for controllers that the board's APCB enables.
+    pub fn retained(
+        enabled: [bool; 2],
+        smn: &impl SmnAccess,
+        smu: &impl SmuMessages,
+    ) -> Result<(), Error> {
+        let guard = smn.reg(GUARD).extract();
+        if guard.get() == u32::MAX {
+            return Err(Error::Unavailable);
+        }
+        if guard.is_set(Guard::SKIP_CONTROLLERS) {
+            return Ok(());
+        }
+        let mut mask = 0;
+        for (controller, enabled) in enabled.into_iter().enumerate() {
+            if !enabled {
+                continue;
+            }
+            mask |= 1 << controller;
+            if !guard.is_set(Guard::SKIP_SUBSEQUENCE) {
+                let mut args = [0, 0, 0, Self::selector(controller, 2, 0xc0), 0, 0];
+                smu.send(CONFIG_UPDATE, &mut args).map_err(Error::Smu)?;
+            }
+        }
+        if mask != 0 {
+            smu.send(INIT_DONE, &mut [mask, 0, 0, 0, 0, 0])
+                .map_err(Error::Smu)?;
+        }
+        for bank in PME_BANKS {
+            let reg = smn.reg(NB_PCI_CTRL.offset(bank));
+            if reg.get() == u32::MAX {
+                return Err(Error::Unavailable);
+            }
+            reg.modify(NbPciCtrl::USB_PME_DISABLE::SET);
+            if !reg.is_set(NbPciCtrl::USB_PME_DISABLE) {
+                return Err(Error::Unavailable);
+            }
+        }
+        Ok(())
+    }
+
     fn selector(controller: usize, space: u32, operation: u32) -> u32 {
         (Selector::SPACE.val(space)
             + Selector::CONTROLLER.val(controller as u32)

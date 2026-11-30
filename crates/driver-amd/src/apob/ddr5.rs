@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Genoa's DDR5 records (APOB version 18h), not SP3's DDR4 schema.
+//! Shared RS/Brh DDR5 record reader, not SP3's DDR4 schema.
 //! Wire definitions: openSIL ApobCmn.h APOB_D5_SPD_STRUCT and Apob.h
 //! APOB_MEM_DMI_PHYSICAL_DIMM: 40ch strides, SPD at +0ch, 12 described
 //! positions in 24 allocated records, matching the 8/8 seeds.
@@ -71,8 +71,9 @@ pub struct Memory<'a> {
 impl Memory<'_> {
     pub fn spd(&self, position: &Position) -> Option<&SpdRecord> {
         self.records.iter().find(|r| {
-            (r.socket, r.channel, r.dimm)
-                == (position.socket(), position.channel(), position.dimm())
+            (r.present == 1) == position.present()
+                && (r.socket, r.channel, r.dimm)
+                    == (position.socket(), position.channel(), position.dimm())
         })
     }
 }
@@ -82,6 +83,19 @@ pub fn read<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
     if apob.version() != 0x18 {
         return Err(ApobError::Version(apob.version()));
     }
+    read_ddr5(apob, false)
+}
+
+/// Brh's 1/11h lookup walks the complete stored array rather than using
+/// the SPD header's product as the array length (V241 ApobBrhDxe;
+/// openSIL ApobGetDimmSpdDataBrh). The DMI list still
+/// determines physical slot inventory. Shadow flags cannot add a DIMM.
+#[cfg(any(test, feature = "smbios"))]
+pub(in crate::apob) fn read_brh<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
+    read_ddr5(apob, true)
+}
+
+fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
     let spd = apob.find(group::MEMORY, 17, 0)?;
     let dmi = apob.find(8, 8, 0)?;
     let bad = || ApobError::Value {
@@ -109,24 +123,29 @@ pub fn read<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
         return Err(bad());
     }
     let all = spd.slice::<SpdRecord>(0x34, capacity)?;
-    let records = &all[..count];
+    let records = if brh { all } else { &all[..count] };
     // Extra storage is not another socket or more installed DIMMs.
-    if all[count..]
-        .iter()
-        .any(|r| r.present != 0 || r.dram_down != 0 || r.shadow != 0)
+    if !brh
+        && all[count..]
+            .iter()
+            .any(|r| r.present != 0 || r.dram_down != 0 || r.shadow != 0)
     {
         return Err(bad());
     }
     for (i, r) in records.iter().enumerate() {
+        if brh && r.present == 0 {
+            continue;
+        }
         if r.socket != 0
             || r.channel >= channels
             || r.dimm >= dimms
             || r.present > 1
             || r.dram_down != 0
-            || r.shadow != 0
-            || records[..i]
-                .iter()
-                .any(|p| (p.socket, p.channel, p.dimm) == (r.socket, r.channel, r.dimm))
+            || (!brh && r.shadow != 0)
+            || records[..i].iter().any(|p| {
+                (!brh || p.present == 1)
+                    && (p.socket, p.channel, p.dimm) == (r.socket, r.channel, r.dimm)
+            })
         {
             return Err(bad());
         }
@@ -143,13 +162,23 @@ pub fn read<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
         {
             return Err(bad());
         }
-        let r = records
-            .iter()
-            .find(|r| (r.socket, r.channel, r.dimm) == (p.socket(), p.channel(), p.dimm()))
-            .ok_or_else(bad)?;
-        if p.present() != (r.present == 1) {
+        let r = records.iter().find(|r| {
+            (!brh || r.present == 1)
+                && (r.socket, r.channel, r.dimm) == (p.socket(), p.channel(), p.dimm())
+        });
+        if brh {
+            if p.present() != r.is_some() {
+                return Err(bad());
+            }
+        } else if r.is_none_or(|r| p.present() != (r.present == 1)) {
             return Err(bad());
         }
+    }
+    if brh
+        && records.iter().filter(|r| r.present == 1).count()
+            != positions.iter().filter(|p| p.present()).count()
+    {
+        return Err(bad());
     }
     Ok(Memory {
         positions,
@@ -161,8 +190,14 @@ pub fn read<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
 pub fn inventory(
     apob: &Apob<'_>,
 ) -> Result<heapless::Vec<crate::apob::smbios::Dimm, MAX_POSITIONS>, ApobError> {
+    inventory_from(&read(apob)?)
+}
+
+#[cfg(feature = "smbios")]
+pub(in crate::apob) fn inventory_from(
+    memory: &Memory<'_>,
+) -> Result<heapless::Vec<crate::apob::smbios::Dimm, MAX_POSITIONS>, ApobError> {
     use fstart_core::memory_info::MemoryDevice;
-    let memory = read(apob)?;
     let mut dimms = heapless::Vec::new();
     for p in memory.positions {
         let device = if p.present() {
@@ -258,6 +293,26 @@ mod tests {
         let b = blob(&reordered, &d);
         assert!(read(&Apob::new(&b, crate::psp::Variant::Gn).unwrap()).is_ok());
     }
+    #[test]
+    fn brh_searches_all_spd_records_but_requires_current_dmi_presence() {
+        let (mut s, d) = records();
+        let record = 4 + 3 * size_of::<SpdRecord>();
+        let tail = 4 + 23 * size_of::<SpdRecord>();
+        for offset in 0..size_of::<SpdRecord>() {
+            s.swap(record + offset, tail + offset);
+        }
+        // A shadow flag for the moved record does not replace the live present bit.
+        s[tail + 11] = 1;
+        let b = blob(&s, &d);
+        let a = Apob::new(&b, crate::psp::Variant::Gn).unwrap();
+        let m = read_brh(&a).unwrap();
+        assert!(m.ecc_capable);
+        assert_eq!(m.spd(&m.positions[3]).unwrap().channel, 3);
+        s[tail + 1] = 0;
+        let b = blob(&s, &d);
+        assert!(read_brh(&Apob::new(&b, crate::psp::Variant::Gn).unwrap()).is_err());
+    }
+
     #[test]
     fn rejects_foreign_versions_mismatch_duplicate_and_orphan_records() {
         let (s, d) = records();

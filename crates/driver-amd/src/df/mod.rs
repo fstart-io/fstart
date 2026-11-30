@@ -36,6 +36,7 @@ use tock_registers::{
     register_bitfields,
 };
 
+pub mod brh;
 mod die;
 pub mod dram;
 mod fabric;

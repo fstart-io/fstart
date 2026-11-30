@@ -42,6 +42,9 @@ register_bitfields![u32,
         COMMAND OFFSET(16) NUMBITS(8) [],
         /// Naples: AGESA waits for this or `RECOVERY` before the first
         /// command; set in normal mode, meaning not public (PSP_APOB §7).
+        /// Brh: `ResetRequired`, set before tOS shows `READY` (S4056 V241
+        /// `AmdPspPeiV2Brh` `75cd901c` warm-resets on it only with an A/B
+        /// PSP directory, after `READY`).
         NORMAL OFFSET(29) NUMBITS(1) [],
         /// The PSP booted its recovery firmware; no commands are accepted.
         RECOVERY OFFSET(30) NUMBITS(1) [],
@@ -50,13 +53,22 @@ register_bitfields![u32,
     ]
 ];
 
-/// Offset of the command register in the PSP BAR.
+/// Offset of the command register in the PSP BAR (ZP/RV/SSP/GN/RS).
 pub const C2P_MMIO_OFFSET: u64 = 0x1_0570;
+
+/// Offset of the command register in the Brh (Family 1Ah) PSP BAR:
+/// `0x10900 + 0x70` (S4056 V241 `AmdPspP2CmboxV2Mcm` table at `0x75c0`).
+pub const C2P_MMIO_OFFSET_BRH: u64 = 0x1_0970;
 
 /// SMN address of the command register: MP0 `0x380_0000 + 0x1_0500 + 28 * 4`
 /// (Oxide's public Milan driver, PSP_APOB §3.1). AGESA never uses it; it is
 /// proven for Milan only, Naples and Rome are unproven.
 pub const C2P_SMN: SmnAddr = 0x0381_0570;
+
+/// SMN address of the Brh command register, the MP0 view of
+/// [`C2P_MMIO_OFFSET_BRH`] (V241 `AmdPspPeiV2Brh` `75cda1a7` selects it for
+/// mailbox version 2; the S4056 reads the same value through the BAR).
+pub const C2P_SMN_BRH: SmnAddr = 0x0381_0970;
 
 /// The three mailbox dwords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,13 +132,25 @@ pub struct MmioTransport {
 }
 
 impl MmioTransport {
-    /// The mailbox of the PSP whose BAR is at `bar`.
+    /// The mailbox of the PSP whose BAR is at `bar` using the legacy
+    /// [`C2P_MMIO_OFFSET`] (`0x1_0570`).
     ///
     /// # Safety
     /// `bar` is an enabled PSP BAR mapped uncached and identity mapped.
     pub const unsafe fn new(bar: u64) -> Self {
+        // SAFETY: forwarded to `new_at`.
+        unsafe { Self::new_at(bar, C2P_MMIO_OFFSET) }
+    }
+
+    /// The mailbox of the PSP whose BAR is at `bar` with C2P register
+    /// block at `offset` (e.g. [`C2P_MMIO_OFFSET`] or [`C2P_MMIO_OFFSET_BRH`]).
+    ///
+    /// # Safety
+    /// `bar + offset` is an enabled PSP C2P mailbox mapped uncached and
+    /// identity mapped.
+    pub const unsafe fn new_at(bar: u64, offset: u64) -> Self {
         Self {
-            cmd: (bar + C2P_MMIO_OFFSET) as usize,
+            cmd: (bar + offset) as usize,
         }
     }
 }
@@ -144,29 +168,41 @@ impl C2pTransport for MmioTransport {
 }
 
 /// The mailbox through SMN, usable before the BAR exists. Proven on Milan
-/// only (see [`C2P_SMN`]).
+/// (see [`C2P_SMN`]) and, for waiting on `READY`, on Brh
+/// ([`C2P_SMN_BRH`]).
 #[derive(Clone, Copy)]
 pub struct SmnTransport<P> {
     smn: Smn<P>,
+    cmd: SmnAddr,
 }
 
 impl<P: ConfigRegionAccess> SmnTransport<P> {
-    /// The mailbox of the socket whose SMN `smn` reaches.
+    /// The mailbox of the socket whose SMN `smn` reaches, at [`C2P_SMN`].
     ///
     /// # Safety
     /// The caller owns the SMN index/data pair while the transport is used.
     pub const unsafe fn new(smn: Smn<P>) -> Self {
-        Self { smn }
+        // SAFETY: forwarded to `new_at`.
+        unsafe { Self::new_at(smn, C2P_SMN) }
+    }
+
+    /// The mailbox whose command register is at SMN `cmd` (e.g.
+    /// [`C2P_SMN`] or [`C2P_SMN_BRH`]).
+    ///
+    /// # Safety
+    /// The caller owns the SMN index/data pair while the transport is used.
+    pub const unsafe fn new_at(smn: Smn<P>, cmd: SmnAddr) -> Self {
+        Self { smn, cmd }
     }
 }
 
 impl<P: ConfigRegionAccess> C2pTransport for SmnTransport<P> {
     fn read(&self, reg: C2pReg) -> u32 {
-        self.smn.read32(C2P_SMN + reg as u32)
+        self.smn.read32(self.cmd + reg as u32)
     }
 
     fn write(&self, reg: C2pReg, value: u32) {
-        self.smn.write32(C2P_SMN + reg as u32, value)
+        self.smn.write32(self.cmd + reg as u32, value)
     }
 }
 
@@ -320,12 +356,20 @@ impl<T: C2pTransport> Mailbox<T> {
         .map(drop)
     }
 
+    /// Wait until the PSP accepts a command: `READY` with none pending.
+    /// Returns the command register. Brh's tOS sets `READY` some hundred
+    /// milliseconds after x86 starts (S4056: 394 ms, from `0x2000_0000`).
+    pub fn wait_ready(&self, timer: &impl Timer) -> Result<u32, PspError> {
+        self.precheck(timer)?;
+        let ready = |v| C2P_CMD::READY.is_set(v) && C2P_CMD::COMMAND.read(v) == 0;
+        self.wait(timer, Wait::Ready, ready)
+    }
+
     /// Send command `id` with the buffer at physical address `buffer` and
     /// return `cmd[15:0]` after completion. Status policy is the caller's.
     fn transact(&self, timer: &impl Timer, id: u8, buffer: u64) -> Result<u16, PspError> {
-        self.precheck(timer)?;
+        self.wait_ready(timer)?;
         let ready = |v| C2P_CMD::READY.is_set(v) && C2P_CMD::COMMAND.read(v) == 0;
-        self.wait(timer, Wait::Ready, ready)?;
         Reg::<T>::new(&self.transport, C2pReg::BufLo).set(buffer as u32);
         Reg::<T>::new(&self.transport, C2pReg::BufHi).set((buffer >> 32) as u32);
         // The buffer must be in memory before the PSP sees the command.
@@ -791,5 +835,27 @@ mod tests {
         let s = pci.0.borrow();
         assert_eq!(s.smn[&(0, 0x0381_0574)], 0x1234_5000);
         assert_eq!(s.smn[&(0, 0x0381_0578)], 0);
+        drop(s);
+        let brh = unsafe { SmnTransport::new_at(Smn::on_bus(pci.clone(), 0), C2P_SMN_BRH) };
+        brh.write(C2pReg::BufLo, 0x5678_9000);
+        assert_eq!(pci.0.borrow().smn[&(0, 0x0381_0974)], 0x5678_9000);
+    }
+
+    /// Brh shows `ResetRequired` (bit 29) without `READY` until tOS is up;
+    /// the wait is bounded and sends nothing.
+    #[test]
+    fn waits_for_tos_ready() {
+        let model = Model::new(READY | 1 << 29, |_, _| 0);
+        model.0.borrow_mut().busy_polls = 5;
+        let mbox = Mailbox::new(&model, Variant::Gn);
+        assert_eq!(mbox.wait_ready(&ManualTimer::new()), Ok(READY | 1 << 29));
+        assert!(model.0.borrow().log.is_empty());
+
+        let model = Model::new(1 << 29, |_, _| 0);
+        let mbox = Mailbox::new(&model, Variant::Gn).with_timeout(100);
+        assert_eq!(
+            mbox.wait_ready(&ManualTimer::new()),
+            Err(PspError::Timeout(Wait::Ready))
+        );
     }
 }

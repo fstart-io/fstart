@@ -25,6 +25,7 @@ use table::Knob;
 use tock_registers::RegisterLongName;
 use tock_registers::interfaces::{Readable, Writeable};
 
+pub mod brh;
 pub mod fuse;
 pub mod ioapic;
 pub mod iohc;

@@ -146,13 +146,7 @@ impl Thread {
     }
 }
 
-register_bitfields![u32,
-    /// The thread-enable register of a CCD: bit `complex * 16 + core *
-    /// threads per core + thread`, by the logical slots.
-    pub ThreadEnable [
-        THREADS OFFSET(0) NUMBITS(32) []
-    ]
-];
+pub use super::thread_launch::{Launch, LaunchError, ThreadEnable};
 
 /// The thread-enable register of physical CCD `ccd` (AmdSocSp5RsPei
 /// `ffd24456`): `0x3A081018 + ccd * 0x2000000`, with 32-bit wrapping and
@@ -166,63 +160,15 @@ pub const fn thread_enable(ccd: u8) -> SmnReg<ThreadEnable::Register> {
     })
 }
 
-/// One AP to release: its CCD's register and its bit there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Launch {
-    pub ccd: u8,
-    pub bit: u8,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LaunchError {
-    /// The BSP is not logical CCD 0, complex 0, core 0, thread 0.
-    Bsp,
-    /// A thread 1 without a thread 0, or SMT on some cores only.
-    Threads,
-    Capacity,
-}
-
-/// Every AP of `map` in release order, the logical-zero BSP excluded. The
-/// bit spacing follows the BSP's core, as ApobRsPei does.
+/// Every AP of `map` in release order; the two 16-bit groups are CCXs.
 pub fn launch_order<const N: usize>(
     map: &crate::apob::rs::CoreMap,
 ) -> Result<heapless::Vec<Launch, N>, LaunchError> {
-    let (ccd, ccx, core) = map.cores().next().ok_or(LaunchError::Bsp)?;
-    if (ccd.logical, ccx.logical, core.logical) != (0, 0, 0) || !core.threads[0] {
-        return Err(LaunchError::Bsp);
-    }
-    let per_core = 1 + u8::from(core.threads[1]);
-    let mut order = heapless::Vec::new();
-    for (ccd, ccx, core) in map.cores() {
-        if (!core.threads[0] && core.threads[1]) || (per_core == 1 && core.threads[1]) {
-            return Err(LaunchError::Threads);
-        }
-        let first = ccx.logical * 16 + per_core * core.logical;
-        for thread in (0..per_core).filter(|&t| core.threads[usize::from(t)]) {
-            if (ccd.logical, first + thread) == (0, 0) {
-                continue;
-            }
-            order
-                .push(Launch {
-                    ccd: ccd.id,
-                    bit: first + thread,
-                })
-                .map_err(|_| LaunchError::Capacity)?;
-        }
-    }
-    Ok(order)
+    super::thread_launch::order(map, 16)
 }
 
-/// Release `ap`: set its bit in its CCD's thread-enable register. `false`
-/// if the register does not read, or the thread already runs.
 pub fn release(smn: &impl SmnAccess, ap: Launch) -> bool {
-    let reg = smn.reg(thread_enable(ap.ccd));
-    let before = reg.get();
-    if before == u32::MAX || before & 1 << ap.bit != 0 {
-        return false;
-    }
-    reg.write(ThreadEnable::THREADS.val(before | 1 << ap.bit));
-    true
+    super::thread_launch::release(smn, thread_enable(ap.ccd), ap.bit)
 }
 
 register_bitfields![u64,
@@ -253,8 +199,10 @@ pub struct Policy {
     /// The I/O range the C-state requests use (`_CST`): openSIL's Onyx
     /// configuration and the S8040's vendor firmware take 813h.
     pub cstate_io_base: u16,
-    /// The CPU watchdog, `None` off.
+    /// The CPU watchdog setting, if firmware arms it.
     pub wdt: Option<Wdt>,
+    /// With no armed setting, explicitly disarm inherited CPU watchdogs.
+    pub disarm_wdt: bool,
     /// Write-combining speculation (LS_CFG3\[30\], \[33\]), `None` keeps the
     /// reset value.
     pub wc_spec: Option<bool>,
@@ -266,6 +214,7 @@ impl Default for Policy {
             cc6: true,
             cstate_io_base: 0x813,
             wdt: None,
+            disarm_wdt: false,
             wc_spec: None,
         }
     }
@@ -324,6 +273,8 @@ pub fn thread_init<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
         .write(CstateBaseAddr::CSTATE_ADDR.val(threads.policy.cstate_io_base.into()));
     if let Some(wdt) = threads.policy.wdt {
         pm::init_wdt(cpu, Some(wdt), None);
+    } else if threads.policy.disarm_wdt && thread.primary() {
+        pm::init_wdt(cpu, None, None);
     }
     if let Some(on) = threads.policy.wc_spec {
         cpu.reg(LS_CFG).modify(LsCfg::WC_SPEC_RSVD::CLEAR);
