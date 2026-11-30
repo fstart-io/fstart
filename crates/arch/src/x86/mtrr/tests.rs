@@ -53,14 +53,14 @@ const X61_RAM: [(u64, u64); 3] = [
 fn x61_covers_all_high_ram_and_keeps_mmio_uc_with_wc_framebuffer() {
     let plan = Plan::build(caps(8), X61_RAM, [(0xd0000000, 0x10000000)]).unwrap();
     assert_eq!(plan.default, CacheType::Uncacheable);
-    assert_eq!(plan.ranges.len(), 7);
+    assert_eq!(plan.ranges.len(), 6);
     assert_span(&plan, ONE_MIB, 0xbde00000, CacheType::WriteBack);
     assert_span(&plan, 0x100000000, 0x13c000000, CacheType::WriteBack);
     assert_eq!(effective_type(&plan, 0x13ba89000), CacheType::WriteBack);
     assert_span(&plan, 0xbde00000, 0xd0000000, CacheType::Uncacheable);
     assert_span(&plan, 0xd0000000, 0xe0000000, CacheType::WriteCombining);
     assert_span(&plan, 0xe0000000, 0x100000000, CacheType::Uncacheable);
-    assert_span(&plan, 0x13c000000, 1 << 36, CacheType::Uncacheable);
+    assert_span(&plan, 0x140000000, 1 << 36, CacheType::Uncacheable);
     assert_span(&plan, 0xa0000, 0xc0000, CacheType::Uncacheable);
     assert_span(&plan, 0xc0000, ONE_MIB, CacheType::WriteBack);
 }
@@ -74,14 +74,14 @@ fn high_ram_is_dropped_only_when_the_mtrrs_run_out() {
         (0x100000000, 0x25c000000 - 0x100000000),
     ];
     assert_eq!(
-        Plan::build(caps(7), ram, []).unwrap_err(),
+        Plan::build(caps(5), ram, []).unwrap_err(),
         ServiceError::NotSupported
     );
-    let plan = Plan::build_ram(caps(7), ram, []).unwrap();
+    let plan = Plan::build_ram(caps(5), ram, []).unwrap();
     assert_span(&plan, ONE_MIB, 0x7dd00000, CacheType::WriteBack);
     assert_span(&plan, 0x7dd00000, 1 << 36, CacheType::Uncacheable);
     // With MTRRs to spare, high RAM stays cached.
-    let plan = Plan::build_ram(caps(8), ram, []).unwrap();
+    let plan = Plan::build_ram(caps(6), ram, []).unwrap();
     assert_span(&plan, 0x100000000, 0x25c000000, CacheType::WriteBack);
 }
 
@@ -110,12 +110,12 @@ fn fixed_mtrrs_uncache_only_the_vga_window() {
 
 #[test]
 fn optional_aperture_cannot_displace_required_ram() {
-    assert!(Plan::build(caps(6), X61_RAM, [(0xd0000000, 0x10000000)]).is_err());
-    let ram_only = Plan::build(caps(6), X61_RAM, []).unwrap();
-    assert_eq!(ram_only.ranges.len(), 6);
+    assert!(Plan::build(caps(5), X61_RAM, [(0xd0000000, 0x10000000)]).is_err());
+    let ram_only = Plan::build(caps(5), X61_RAM, []).unwrap();
+    assert_eq!(ram_only.ranges.len(), 5);
     assert_span(&ram_only, 0x100000000, 0x13c000000, CacheType::WriteBack);
     assert!(matches!(
-        Plan::build(caps(5), X61_RAM, []),
+        Plan::build(caps(4), X61_RAM, []),
         Err(ServiceError::NotSupported)
     ));
 }
@@ -265,8 +265,9 @@ fn sipi_snapshot_copies_every_fixed_variable_and_pat_msr_with_enable_last() {
 #[test]
 fn reserved_pages_inside_ram_are_carved_out_of_one_cover() {
     // ThinkPad X220, 16 GiB: Sandy Bridge reserves two 2 MiB pages inside low
-    // DRAM, and its graphics aperture is the WC range. Covering 0..2 GiB per
-    // RAM range takes 13 MTRRs; one cover with UC holes fits in 10.
+    // DRAM, and its graphics aperture is the WC range. Skipping the trailing UC
+    // carve-out above 4 GiB (matching coreboot) brings the solution from 10
+    // down to 7 MTRRs, leaving slots free for the OS and temporary ROM WP.
     let ram = [
         (0, 0xa0000),
         (ONE_MIB, 0x2000_0000 - ONE_MIB),
@@ -277,7 +278,7 @@ fn reserved_pages_inside_ram_are_carved_out_of_one_cover() {
     let wc = [(0x9000_0000, 0x1000_0000)];
     let plan = Plan::build(caps(10), ram, wc).unwrap();
     assert_eq!(plan.default, CacheType::Uncacheable);
-    assert_eq!(plan.ranges.len(), 10);
+    assert_eq!(plan.ranges.len(), 7);
     assert_span(&plan, ONE_MIB, 0x2000_0000, CacheType::WriteBack);
     assert_span(&plan, 0x2000_0000, 0x2020_0000, CacheType::Uncacheable);
     assert_span(&plan, 0x2020_0000, 0x4000_0000, CacheType::WriteBack);
@@ -287,7 +288,7 @@ fn reserved_pages_inside_ram_are_carved_out_of_one_cover() {
     assert_span(&plan, 0x9000_0000, 0xa000_0000, CacheType::WriteCombining);
     assert_span(&plan, 0xa000_0000, 0x1_0000_0000, CacheType::Uncacheable);
     assert_span(&plan, 0x1_0000_0000, 0x4_7b60_0000, CacheType::WriteBack);
-    assert_span(&plan, 0x4_7b60_0000, 1 << 36, CacheType::Uncacheable);
+    assert_span(&plan, 0x4_8000_0000, 1 << 36, CacheType::Uncacheable);
 }
 
 #[test]
