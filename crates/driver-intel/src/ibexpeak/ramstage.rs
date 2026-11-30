@@ -600,8 +600,8 @@ fn ahci_init(abar: fstart_core::mmio::MmioWindow, config: &SataConfig) {
     const PI: u32 = 0x0c;
     const CAP2: u32 = 0x24;
     const VSP: u32 = 0xa0;
-    // PSC, SSC, SALP and SSS set; SXS, EMS and PMS clear.
-    let mut cap = (abar.read32(CAP) | 0x0c00_6000) & !0x0002_0060;
+    // PSC, SSC and SALP set; SSS, SXS, EMS and PMS clear.
+    let mut cap = (abar.read32(CAP) | 0x0400_6000) & !0x0802_0060;
     if config.interface_speed != 0 {
         cap = (cap & !0x00f0_0000) | (u32::from(config.interface_speed & 3) << 20);
     }

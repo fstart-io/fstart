@@ -105,8 +105,8 @@ pub fn init(config: &SataConfig) {
             .map(|base| unsafe { MmioWindow::new(base as usize, 0x800) })
         {
             sata.or16(0x04, 0x2);
-            // PSC, SSC, SALP, SSS, SAM; no SXS, EMS, PMS; Gen 3.
-            let cap = (abar.read32(0x00) | 0x0c04_6000) & !0x00f2_0060;
+            // PSC, SSC, SALP, SAM; no SSS, SXS, EMS, PMS; Gen 3.
+            let cap = (abar.read32(0x00) | 0x0404_6000) & !0x08f2_0060;
             abar.write32(0x00, cap | 3 << 20);
             abar.write32(
                 0x0c,

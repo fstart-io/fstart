@@ -44,7 +44,7 @@ fn setup_abar(a: &ahci::AhciRegs, c: &LynxPointConfig) {
     let caps = CAP::PSC::SET
         + CAP::SSC::SET
         + CAP::SALP::SET
-        + CAP::SSS::SET
+        + CAP::SSS::CLEAR
         + CAP::SXS::CLEAR
         + CAP::EMS::CLEAR
         + CAP::PMS::CLEAR;
@@ -538,7 +538,7 @@ mod tests {
             // SAFETY: aligned ABAR buffer covering the shared AHCI layout.
             let abar = unsafe { &*buf.as_mut_ptr().cast::<ahci::AhciRegs>() };
             setup_abar(abar, &config);
-            assert_eq!(abar.cap.get(), 0x0c04_6000);
+            assert_eq!(abar.cap.get(), 0x0404_6000);
             assert_eq!(abar.pi.get(), 7);
             assert_eq!(abar.cap2.get(), if disable { 0 } else { 0x3c });
             assert_eq!(abar.ports[1].cmd.get(), 0);
