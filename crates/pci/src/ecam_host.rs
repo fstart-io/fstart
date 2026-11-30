@@ -1327,7 +1327,7 @@ impl PciEcam {
         }
         let device = self.device(addr).ok_or(PciEcamError::ConfigError)?;
         let header_type = device.read8(PCI_HEADER_TYPE) & 0x7f;
-        let base_class = (self.read32(addr, 0x08) >> 24) as u8;
+        let class = (self.read32(addr, 0x08) >> 16) as u16;
 
         let max_bars = match header_type {
             PCI_HEADER_TYPE_BRIDGE => 2,
@@ -1337,8 +1337,11 @@ impl PciEcam {
             PCI_HEADER_TYPE_CARDBUS => 1,
             // Host and ISA bridges commonly use type-0-looking config space,
             // but their 0x10..0x24 registers are chipset-specific rather than
-            // generic movable BARs. Their drivers own those resources.
-            _ if base_class == 0x06 => 0,
+            // generic movable BARs. Their drivers own those resources. Other
+            // bridge-class functions are ordinary endpoints: an AMD NTB
+            // (1022:14c0, class 0680h) has movable BARs Linux must find
+            // assigned.
+            _ if matches!(class, 0x0600 | 0x0601) => 0,
             _ => 6,
         };
 
@@ -1349,7 +1352,7 @@ impl PciEcam {
         // I/O cycles. Restore the chipset's original policy immediately after
         // probing; allocation disables decode again around each BAR write.
         let command = self.read16(addr, PCI_COMMAND);
-        if probe_bars {
+        if probe_bars && max_bars > 0 {
             self.write16(addr, PCI_COMMAND, command & !(PCI_CMD_IO | PCI_CMD_MEMORY));
 
             let sizing_result = (|| {

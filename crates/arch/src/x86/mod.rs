@@ -284,7 +284,7 @@ fn cpuid_tsc_frequency_hz() -> Option<u64> {
 
 /// Display family and model from CPUID leaf 1.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn family_model() -> (u32, u32) {
+pub fn family_model() -> (u32, u32) {
     let (eax, _, _, _) = cpuid(1);
     let family = ((eax >> 8) & 0x0f) + ((eax >> 20) & 0xff);
     let model = ((eax >> 4) & 0x0f) + ((eax >> 12) & 0xf0);

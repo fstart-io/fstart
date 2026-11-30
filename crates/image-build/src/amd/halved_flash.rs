@@ -878,14 +878,17 @@ impl PackedHalf {
             destination: plan.reset.destination,
             compressed: false,
         };
-        let packed = files
-            .two_level(
-                self.generation,
-                |file| read(&file.path),
-                reset,
-                self.apob_destination,
-            )?
-            .pack()?;
+        // The legacy shared-FFS SP3 image puts x86 patches only in FFS.
+        let mut partition = files.two_level(
+            self.generation,
+            |file| read(&file.path),
+            reset,
+            self.apob_destination,
+        )?;
+        partition
+            .bios
+            .retain(|entry| entry.key.kind != bios::MICROCODE);
+        let packed = partition.pack()?;
         let mut half = vec![0xff; HALF_SIZE];
         half[packed.offset as usize..][..packed.bytes.len()].copy_from_slice(&packed.bytes);
         Ok(half)

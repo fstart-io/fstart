@@ -1973,19 +1973,35 @@ fn barless_device_retains_non_bar_decode_policy() {
 
 #[test]
 fn host_bridge_chipset_registers_are_not_probed_as_bars() {
+    for class in [0x0600_0000, 0x0601_0000] {
+        let (mut pci, _config_space) = test_pci();
+        let host = PciAddress::new(0, 0, 0, 0);
+        pci.write32(host, PCI_VENDOR_ID, 0xa000_8086);
+        pci.write32(host, 0x08, class);
+        pci.device(host).unwrap().write8(PCI_HEADER_TYPE, 0);
+        pci.write16(host, PCI_COMMAND, PCI_CMD_MEMORY);
+        pci.write32(host, PCI_BAR0, 0xdead_beef);
+
+        let dev = pci.probe_device(host, true).unwrap().unwrap();
+
+        assert!(dev.bars.iter().all(|bar| bar.bar_type == BarType::None));
+        assert_eq!(pci.read32(host, PCI_BAR0), 0xdead_beef);
+        assert_eq!(pci.read16(host, PCI_COMMAND), PCI_CMD_MEMORY);
+    }
+}
+
+/// An "other bridge" function (an AMD NTB, 1022:14c0, class 0680h) is an
+/// endpoint with movable BARs: they are sized.
+#[test]
+fn other_bridge_class_functions_have_their_bars_sized() {
     let (mut pci, _config_space) = test_pci();
-    let host = PciAddress::new(0, 0, 0, 0);
-    pci.write32(host, PCI_VENDOR_ID, 0xa000_8086);
-    pci.write32(host, 0x08, 0x0600_0000);
-    pci.device(host).unwrap().write8(PCI_HEADER_TYPE, 0);
-    pci.write16(host, PCI_COMMAND, PCI_CMD_MEMORY);
-    pci.write32(host, PCI_BAR0, 0xdead_beef);
-
-    let dev = pci.probe_device(host, true).unwrap().unwrap();
-
-    assert!(dev.bars.iter().all(|bar| bar.bar_type == BarType::None));
-    assert_eq!(pci.read32(host, PCI_BAR0), 0xdead_beef);
-    assert_eq!(pci.read16(host, PCI_COMMAND), PCI_CMD_MEMORY);
+    let ntb = PciAddress::new(0, 0, 7, 0);
+    pci.write32(ntb, PCI_VENDOR_ID, 0x14c0_1022);
+    pci.write32(ntb, 0x08, 0x0680_0000);
+    pci.device(ntb).unwrap().write8(PCI_HEADER_TYPE, 0);
+    // Plain test RAM keeps the all-ones probe: every BAR sizes as 16 bytes.
+    let dev = pci.probe_device(ntb, true).unwrap().unwrap();
+    assert!(dev.bars.iter().any(|bar| bar.bar_type != BarType::None));
 }
 
 #[test]

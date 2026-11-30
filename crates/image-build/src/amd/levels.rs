@@ -134,9 +134,8 @@ pub struct Reset {
 pub struct TwoLevelImage {
     /// The EFS field the SoC's PSP takes the BIOS directory from.
     pub slot: BiosDirectorySlot,
-    /// The EFS generation bits (+0x24) the SoC's boot ROM requires clear
-    /// in a second-generation EFS; the others stay set.
-    pub generation_mask: u32,
+    /// Exact word encoded at EFS +0x24.
+    pub generation_word: u32,
     /// The flash (or 16 MiB half) the boot ROM maps; offsets below are in it.
     pub flash_size: u32,
     pub efs_offset: u32,
@@ -414,7 +413,7 @@ impl TwoLevelImage {
             // The second-generation EFS: the generation word the boot ROM
             // checks, and the older BIOS directory fields cleared, as the
             // vendor images have them.
-            efs.generation.set(!self.generation_mask);
+            efs.generation.set(self.generation_word);
             for slot in [
                 BiosDirectorySlot::Family17hModel00,
                 BiosDirectorySlot::Family17hModel10,

@@ -264,6 +264,15 @@ mod tests {
             assert!(contains(&board, &fixed(base, size)), "{base:#x}");
         }
         assert!(!contains(&board, &fixed(0xc_0000, 0x4_0000)));
+        // An unclaimed IOAPIC page splits the owned range around it.
+        let mut unclaimed = root.clone();
+        unclaimed
+            .unclaim(fstart_pci::PciWindow::mmio(0xe008_0000, 0x1000))
+            .unwrap();
+        let board = motherboard("PDRC", &unclaimed).unwrap();
+        assert!(contains(&board, &fixed(0xe000_0000, 0x8_0000)));
+        assert!(contains(&board, &fixed(0xe008_1000, 0xff7_f000)));
+        assert!(!contains(&board, &fixed(0xe000_0000, 0x1000_0000)));
         // No motherboard resources, no device.
         assert!(
             motherboard("PDRC", &self::root(&[Window.io(0, 0x100)]))

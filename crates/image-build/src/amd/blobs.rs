@@ -37,6 +37,10 @@ pub struct SocBlobs {
     /// bit 1 of the Family 19h slot's set.
     #[serde(default)]
     pub generation_mask: Option<u32>,
+    /// Exact EFS word from a vendor layout. Unlike `generation_mask`,
+    /// this encodes image metadata, not a claim about boot ROM matching.
+    #[serde(default)]
+    pub generation_word: Option<u32>,
     /// Flash offset of the EFS, the start of the PSP partition.
     pub efs_offset: u32,
     /// End of the PSP partition.
@@ -76,6 +80,8 @@ impl SocBlobs {
         let mut profile = Profile::for_slot(self.bios_directory);
         if let Some(mask) = self.generation_mask {
             profile.generation_mask = mask;
+        } else if self.generation_word.is_some() {
+            profile.generation_mask = 0;
         }
         profile
     }
@@ -162,6 +168,15 @@ pub struct BoardBlobs {
     /// SP3 generations) has one table per SoC, named after it, instead.
     #[serde(default)]
     pub soc: String,
+    /// Use a board-specific firmware inventory for this SoC.
+    #[serde(default)]
+    pub firmware: Option<SocBlobs>,
+    /// Require this half of a 32 MiB donor, with its exact EFS word.
+    #[serde(default)]
+    pub donor_half: Option<super::halved_flash::FlashHalf>,
+    /// SHA-256 of that exact half where the inventory is revision-specific.
+    #[serde(default)]
+    pub donor_sha256: Option<String>,
     /// Pack fstart's PSP application ([`super::psp_app`]).
     #[serde(default)]
     pub psp_app: bool,
@@ -227,7 +242,11 @@ pub fn donor_image<'a>(rom: &'a [u8], soc: &SocBlobs) -> Option<&'a [u8]> {
         .filter_map(|image| {
             let (_, efs) = Flash::new(image).with_profile(profile).efs_checked().ok()?;
             efs.bios_directory(soc.bios_directory)?;
-            Some((image, efs.generation.get() == !profile.generation_mask))
+            let word = efs.generation.get();
+            if soc.generation_word.is_some_and(|expected| word != expected) {
+                return None;
+            }
+            Some((image, word == !profile.generation_mask))
         });
     let mut first = None;
     for (image, exact) in candidates {
@@ -237,6 +256,26 @@ pub fn donor_image<'a>(rom: &'a [u8], soc: &SocBlobs) -> Option<&'a [u8]> {
         first.get_or_insert(image);
     }
     first
+}
+
+fn board_donor<'a>(rom: &'a [u8], soc: &SocBlobs, board: &BoardBlobs) -> Option<&'a [u8]> {
+    if let Some(half) = board.donor_half {
+        if rom.len() != 2 * fstart_amdfw_format::HALF_SIZE {
+            return None;
+        }
+        let image = &rom[half.range()];
+        let (offset, efs) = Flash::new(image).with_profile(soc.profile()).efs()?;
+        return (offset == soc.efs_offset as usize
+            && Some(efs.generation.get()) == soc.generation_word
+            && efs.bios_directory(soc.bios_directory).is_some()
+            && board.donor_sha256.as_ref().is_none_or(|expected| {
+                let digest = fstart_crypto::digest::hash_sha256(image);
+                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                hex.eq_ignore_ascii_case(expected)
+            }))
+        .then_some(image);
+    }
+    donor_image(rom, soc)
 }
 
 /// Where a board's APCB instances come from.
@@ -382,6 +421,7 @@ pub fn resolve(
             soft_fuse: soc.soft_fuse,
             two_level: soc.levels == 2,
             generation_mask: soc.generation_mask,
+            generation_word: soc.generation_word,
             espi: board.efs_espi,
             psp,
             bios,
@@ -621,8 +661,25 @@ pub fn tables(
 ) -> Result<Vec<(SocBlobs, BoardBlobs)>, String> {
     let mut tables = Vec::new();
     for board in board_tables(&board_table["amd"])? {
-        let soc: SocBlobs = serde_json::from_value(platform_table["amd"][&board.soc].clone())
-            .map_err(|e| format!("platform [package.metadata.fstart.amd.{}]: {e}", board.soc))?;
+        let soc: SocBlobs = if let Some(firmware) = &board.firmware {
+            firmware.clone()
+        } else {
+            serde_json::from_value(platform_table["amd"][&board.soc].clone())
+                .map_err(|e| format!("platform [package.metadata.fstart.amd.{}]: {e}", board.soc))?
+        };
+        if board.donor_half.is_some() && soc.generation_word.is_none() {
+            return Err(format!(
+                "the {} donor half needs an exact EFS word",
+                board.soc
+            ));
+        }
+        if let Some(hash) = &board.donor_sha256
+            && (board.donor_half.is_none()
+                || hash.len() != 64
+                || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(format!("invalid {} donor-half SHA-256", board.soc));
+        }
         tables.push((soc, board));
     }
     Ok(tables)
@@ -644,7 +701,10 @@ pub fn extract_donor(
         ..Default::default()
     };
     for (soc, board) in tables {
-        let Some(donor) = donor_image(rom, soc) else {
+        let Some(donor) = board_donor(rom, soc, board) else {
+            if board.donor_half.is_some() && !allow_missing {
+                return Err(format!("missing or mismatched {} donor half", board.soc));
+            }
             donated.absent.push(board.soc.clone());
             continue;
         };
@@ -669,13 +729,18 @@ pub fn extract_donor(
 /// ([`donor_image`]) whose PSP and BIOS directories [`extract`] can read:
 /// an EFS pointing at a corrupt directory is none.
 pub fn has_firmware(tables: &[(SocBlobs, BoardBlobs)], rom: &[u8]) -> bool {
-    tables.iter().any(|(soc, _)| {
-        donor_image(rom, soc).is_some_and(|image| {
+    let readable = |(soc, board): &(SocBlobs, BoardBlobs)| {
+        board_donor(rom, soc, board).is_some_and(|image| {
             let flash = Flash::new(image).with_profile(soc.profile());
             flash.psp_directories().is_ok()
                 && flash.bios_directories_checked(soc.bios_directory).is_ok()
         })
-    })
+    };
+    tables
+        .iter()
+        .filter(|(_, board)| board.donor_half.is_some())
+        .all(readable)
+        && tables.iter().any(readable)
 }
 
 /// The files a donor image gave for a board ([`extract_donor`]).

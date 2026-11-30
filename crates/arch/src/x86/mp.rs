@@ -448,6 +448,7 @@ static AP_IN_MAILBOX_LOOP: AtomicU8 = AtomicU8::new(0);
 static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(1);
 /// BSP's hardware ID, captured before releasing APs (zero before MP init).
 static BSP_APIC_ID: AtomicUsize = AtomicUsize::new(0);
+static BSP_X2APIC: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Flight plan (internal)
@@ -670,7 +671,10 @@ pub extern "C" fn fstart_ap_entry(index: u32) -> ! {
     unsafe {
         core::arch::asm!("lidt [{}]", in(reg) core::ptr::addr_of!(BSP_IDTR), options(readonly, nostack));
     }
-    // Enable the local APIC and set up virtual wire.
+    // Enable the local APIC and use the same identity width as the BSP.
+    if BSP_X2APIC.load(Ordering::Acquire) && !Lapic::enable_x2apic() {
+        crate::x86::boot::halt();
+    }
     let lapic = Lapic::from_msr();
     lapic.enable();
     lapic.setup_virtual_wire(false);
@@ -890,6 +894,7 @@ fn mp_init_inner(
     lapic.enable();
     lapic.setup_virtual_wire(bsp_lint0);
 
+    BSP_X2APIC.store(lapic.is_x2apic(), Ordering::Release);
     BSP_APIC_ID.store(lapic.id() as usize, Ordering::Release);
     fstart_log::info!("mp: BSP LAPIC ID = {}", lapic.id());
 
@@ -982,6 +987,20 @@ fn fly(
     } else {
         start_aps(max_aps, lapic, msrs, unlock, launch)?
     };
+    // Mailboxes and SMM destinations use the observed LAPIC IDs. Reject
+    // truncation/collisions before opening any flight-plan barrier.
+    let mailboxes = &mailboxes()[..usize::from(final_count)];
+    let bsp_id = lapic.id() as usize;
+    for (i, slot) in mailboxes.iter().enumerate() {
+        let id = slot.cpu_index.load(Ordering::Acquire);
+        if id == bsp_id
+            || mailboxes[..i]
+                .iter()
+                .any(|prior| prior.cpu_index.load(Ordering::Acquire) == id)
+        {
+            return Err(MpError::UnsupportedCpu);
+        }
+    }
 
     // Walk the flight plan on the BSP side; APs walk it in `fstart_ap_entry`.
     for (i, (step, sync)) in plan.iter().zip(STEP_SYNC.iter()).enumerate() {

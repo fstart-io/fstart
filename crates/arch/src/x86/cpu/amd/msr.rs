@@ -56,7 +56,7 @@ register_bitfields![u64,
         /// The lowest-performance P-state.
         PSTATE_MAX_VAL OFFSET(4) NUMBITS(3) []
     ],
-    /// PStateDef, Family 17h and later.
+    /// PStateDef (MSR 0xC001_0064+, 64-bit), Family 17h–19h.
     pub PstateDef [
         CPU_FID OFFSET(0) NUMBITS(8) [],
         CPU_DFS_ID OFFSET(8) NUMBITS(6) [],
@@ -67,11 +67,30 @@ register_bitfields![u64,
         CPU_VID_HIGH OFFSET(32) NUMBITS(1) [],
         PSTATE_EN OFFSET(63) NUMBITS(1) []
     ],
+    /// PStateDef (MSR 0xC001_0064+, 64-bit), Family 1Ah (Zen 5: 5 MHz * CpuFid).
+    pub PstateDef1Ah [
+        CPU_FID OFFSET(0) NUMBITS(12) [],
+        PSTATE_EN OFFSET(63) NUMBITS(1) []
+    ],
     pub SmmMask [
         A_VALID OFFSET(0) NUMBITS(1) [],
         T_VALID OFFSET(1) NUMBITS(1) [],
         TM_TYPE_DRAM OFFSET(12) NUMBITS(3) [WriteBack = 6],
         MASK OFFSET(17) NUMBITS(35) []
+    ],
+    /// CPPC_CAP1 (MSR 0xC001_02B0, 64-bit): native AMD CPPC performance levels.
+    pub CppcCap1 [
+        LOWEST_PERF OFFSET(0) NUMBITS(8) [],
+        LOWEST_NONLINEAR_PERF OFFSET(8) NUMBITS(8) [],
+        NOMINAL_PERF OFFSET(16) NUMBITS(8) [],
+        HIGHEST_PERF OFFSET(24) NUMBITS(8) []
+    ],
+    /// CPPC_REQUEST (MSR 0xC001_02B3, 64-bit): native AMD CPPC request fields.
+    pub CppcRequest [
+        MAX_PERF OFFSET(0) NUMBITS(8) [],
+        MIN_PERF OFFSET(8) NUMBITS(8) [],
+        DESIRED_PERF OFFSET(16) NUMBITS(8) [],
+        EPP OFFSET(24) NUMBITS(8) []
     ]
 ];
 
@@ -86,6 +105,11 @@ pub const PSTATE_0: Msr<PstateDef::Register> = Msr::new(0xc001_0064);
 pub const SMM_BASE: Msr = Msr::new(0xc001_0111);
 pub const SMM_ADDR: Msr = Msr::new(0xc001_0112);
 pub const SMM_MASK: Msr<SmmMask::Register> = Msr::new(0xc001_0113);
+pub const MPERF: Msr = Msr::new(0x0000_00e7);
+pub const APERF: Msr = Msr::new(0x0000_00e8);
+pub const CPPC_CAP1: Msr<CppcCap1::Register> = Msr::new(0xc001_02b0);
+pub const CPPC_ENABLE: Msr = Msr::new(0xc001_02b1);
+pub const CPPC_REQUEST: Msr<CppcRequest::Register> = Msr::new(0xc001_02b3);
 
 /// Core MHz of a Family 17h+ P-state definition, `None` if it isn't
 /// enabled.
@@ -108,19 +132,70 @@ pub fn pstate_mhz(value: u64) -> Option<u32> {
     Some(if mhz == 0 { 4000 } else { mhz })
 }
 
-/// The TSC frequency of a Family 17h+ CPU: the MHz of the highest P-state
-/// the hardware allows (CurPstateLimit). That is P0 on Rome, but not on
-/// Picasso at boot, where Linux calibrates the TSC to it as well.
-pub fn tsc_mhz(cpu: &impl MsrAccess) -> Option<u32> {
+/// Core MHz of a Family 1Ah P-state definition (`5 * CpuFid`), `None` if it
+/// isn't enabled or has a zero multiplier.
+pub fn pstate_mhz_1ah(value: u64) -> Option<u32> {
+    let pstate = LocalRegisterCopy::<u64, PstateDef1Ah::Register>::new(value);
+    if !pstate.is_set(PstateDef1Ah::PSTATE_EN) {
+        return None;
+    }
+    let fid = pstate.read(PstateDef1Ah::CPU_FID) as u32;
+    (fid != 0).then_some(5 * fid)
+}
+
+/// Core MHz of an AMD Family 17h+ P-state definition for the given CPU family.
+pub fn pstate_mhz_for_family(family: u32, value: u64) -> Option<u32> {
+    if family >= 0x1a {
+        pstate_mhz_1ah(value)
+    } else {
+        pstate_mhz(value)
+    }
+}
+
+/// Nominal P0 frequency (MHz) of an AMD Family 17h+ CPU, always read from
+/// `PSTATE_0` regardless of `CurPstateLimit`.
+pub fn nominal_p0_mhz_for_family(family: u32, cpu: &impl MsrAccess) -> Option<u32> {
+    pstate_mhz_for_family(family, cpu.reg(PSTATE_0).get())
+}
+
+/// The TSC frequency (MHz) of a Family 17h+ CPU for the given CPU family:
+/// Family 1Ah always uses P0 regardless of `CurPstateLimit`; earlier families
+/// use the highest P-state allowed by `CurPstateLimit` (P0 on Rome, lower on
+/// Picasso at boot).
+pub fn tsc_mhz_for_family(family: u32, cpu: &impl MsrAccess) -> Option<u32> {
+    if family >= 0x1a {
+        return nominal_p0_mhz_for_family(family, cpu);
+    }
     let highest = cpu
         .reg(PSTATE_CURRENT_LIMIT)
         .read(PstateCurLim::CUR_PSTATE_LIMIT);
     pstate_mhz(cpu.reg(PSTATE_0.offset(highest as u32)).get())
 }
 
+/// The TSC frequency of the executing Family 17h+ CPU.
+pub fn tsc_mhz(cpu: &impl MsrAccess) -> Option<u32> {
+    #[cfg(all(target_os = "none", any(target_arch = "x86", target_arch = "x86_64")))]
+    let family = crate::x86::family_model().0;
+    #[cfg(not(all(target_os = "none", any(target_arch = "x86", target_arch = "x86_64"))))]
+    let family = 0x17;
+    tsc_mhz_for_family(family, cpu)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct MockMsrs([(u32, u64); 3]);
+
+    impl MsrAccess for MockMsrs {
+        fn read(&self, index: u32) -> u64 {
+            self.0
+                .iter()
+                .find_map(|&(i, v)| (i == index).then_some(v))
+                .unwrap_or(0)
+        }
+        fn write(&self, _index: u32, _value: u64) {}
+    }
 
     #[test]
     fn pstate_frequencies() {
@@ -128,5 +203,27 @@ mod tests {
         assert_eq!(pstate_mhz((1 << 63) | 100 | (10 << 8)), Some(2000));
         assert_eq!(pstate_mhz((1 << 63) | 100), Some(4000));
         assert_eq!(pstate_mhz(100 | (8 << 8)), None);
+        assert_eq!(pstate_mhz_for_family(0x1a, (1 << 63) | 640), Some(3200));
+        assert_eq!(pstate_mhz_for_family(0x1a, 1 << 63), None);
+        assert_eq!(pstate_mhz_for_family(0x1a, 640), None);
+    }
+
+    #[test]
+    fn family_1ah_tsc_and_nominal_select_p0_regardless_of_limit() {
+        let fam17 = MockMsrs([
+            (PSTATE_CURRENT_LIMIT.index(), 1),
+            (PSTATE_0.index(), (1 << 63) | 100 | (8 << 8)),
+            (PSTATE_0.offset(1).index(), (1 << 63) | 100 | (10 << 8)),
+        ]);
+        assert_eq!(tsc_mhz_for_family(0x17, &fam17), Some(2000));
+        assert_eq!(nominal_p0_mhz_for_family(0x17, &fam17), Some(2500));
+
+        let fam1a = MockMsrs([
+            (PSTATE_CURRENT_LIMIT.index(), 1),
+            (PSTATE_0.index(), (1 << 63) | 640),
+            (PSTATE_0.offset(1).index(), (1 << 63) | 400),
+        ]);
+        assert_eq!(tsc_mhz_for_family(0x1a, &fam1a), Some(3200));
+        assert_eq!(nominal_p0_mhz_for_family(0x1a, &fam1a), Some(3200));
     }
 }

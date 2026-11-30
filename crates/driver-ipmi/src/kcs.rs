@@ -719,6 +719,49 @@ mod tests {
     }
 
     #[test]
+    fn an_event_is_logged_as_the_whole_record() {
+        let bmc = RefCell::new(Bmc {
+            answer: vec![0x0b << 2, 0x44, 0, 7, 0],
+            ..Bmc::default()
+        });
+        let record = crate::SelRecord {
+            record_id: zerocopy::little_endian::U16::ZERO,
+            record_type: 2,
+            timestamp: zerocopy::little_endian::U32::ZERO,
+            generator_id: zerocopy::little_endian::U16::new(0x21),
+            event_message_revision: 4,
+            sensor_type: 0x0c,
+            sensor_number: 0xff,
+            event_dir_type: 0x6f,
+            event_data: [0xa5, 3, 21],
+        };
+        kcs(&bmc).log_event(&record).unwrap();
+        assert_eq!(
+            bmc.into_inner().request,
+            [
+                0x0a << 2,
+                0x44,
+                0,
+                0,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0x21,
+                0,
+                4,
+                0x0c,
+                0xff,
+                0x6f,
+                0xa5,
+                3,
+                21
+            ]
+        );
+    }
+
+    #[test]
     fn set_acpi_power_state_sets_both_fields() {
         let bmc = RefCell::new(Bmc {
             answer: vec![0x07 << 2, 0x06, 0],

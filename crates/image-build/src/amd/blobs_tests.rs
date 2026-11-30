@@ -188,6 +188,7 @@ fn vendor_tables() -> (SocBlobs, BoardBlobs) {
         bios_directory: BiosDirectorySlot::Family17hModel10,
         levels: 1,
         generation_mask: None,
+        generation_word: None,
         efs_offset: 0xe2_0000,
         partition_end: 0x100_0000,
         spi_read_mode: Some(4),
@@ -209,6 +210,9 @@ fn vendor_tables() -> (SocBlobs, BoardBlobs) {
     };
     let board = BoardBlobs {
         soc: "picasso".into(),
+        donor_half: None,
+        donor_sha256: None,
+        firmware: None,
         psp_app: true,
         apcb: BoardApcb::Files { instances: 2 },
         apob_destination: None,
@@ -360,6 +364,7 @@ fn entries_share_a_file_only_with_the_same_bytes() {
         bios_directory: BiosDirectorySlot::Family17hModel10,
         levels: 1,
         generation_mask: None,
+        generation_word: None,
         efs_offset: 0xe2_0000,
         partition_end: 0x100_0000,
         spi_read_mode: Some(4),
@@ -374,6 +379,9 @@ fn entries_share_a_file_only_with_the_same_bytes() {
     };
     let board = BoardBlobs {
         soc: "picasso".into(),
+        donor_half: None,
+        donor_sha256: None,
+        firmware: None,
         psp_app: false,
         apcb: BoardApcb::Files { instances: 0 },
         apob_destination: None,

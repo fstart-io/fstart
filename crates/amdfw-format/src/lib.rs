@@ -79,6 +79,18 @@ impl Profile {
         apob_nv_alias: false,
     };
 
+    /// Turin's (SP5, Family 1Ah) boot ROM: the Family 19h BIOS directory
+    /// slot with EFS generation bits 2..=4 clear (`0x1c`; V241 writes
+    /// `0xffffffe3`).
+    pub const TURIN: Self = Self {
+        bios: BiosDirectorySlot::Family19h,
+        generation_mask: 0x1c,
+        psp_id: None,
+        chip_id: None,
+        legacy_offsets: true,
+        apob_nv_alias: false,
+    };
+
     pub const fn for_slot(bios: BiosDirectorySlot) -> Self {
         let (generation_mask, psp_id) = match bios {
             BiosDirectorySlot::Family17hModel00 => (0, Some(0xbc09_0000)),

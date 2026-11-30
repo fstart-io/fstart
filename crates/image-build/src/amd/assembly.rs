@@ -68,6 +68,9 @@ pub struct PspFiles {
     /// if not those of its BIOS directory slot ([`Profile::for_slot`]).
     #[serde(default)]
     pub generation_mask: Option<u32>,
+    /// The exact EFS word to write when specified by the firmware inventory.
+    #[serde(default)]
+    pub generation_word: Option<u32>,
     /// The board's eSPI configuration for the PSP (EFS +0x50, in its
     /// order), two-level partitions only.
     #[serde(default)]
@@ -320,10 +323,12 @@ impl AmdAssembly {
     /// for a packed image, the SoC's EFS generation bits.
     fn profile(&self) -> Profile {
         let mut profile = Profile::for_slot(self.bios_directory);
-        if let Firmware::Packed { files, .. } = &self.firmware
-            && let Some(mask) = files.generation_mask
-        {
+        let Firmware::Packed { files, .. } = &self.firmware;
+        if let Some(mask) = files.generation_mask {
             profile.generation_mask = mask;
+        } else if files.generation_word.is_some() {
+            // The composer verifies the specified word, not an inferred ROM mask.
+            profile.generation_mask = 0;
         }
         profile
     }
@@ -422,6 +427,9 @@ impl AmdAssembly {
                 if files.flash_size != self.flash_size
                     || files.efs_offset >= files.partition_end
                     || files.partition_end > files.flash_size
+                    || files
+                        .generation_word
+                        .is_some_and(|word| word & self.profile().generation_mask != 0)
                     || files.psp.len() > 64
                     || files.bios.len() > 64
                 {
@@ -447,6 +455,7 @@ impl AmdAssembly {
                     }
                 } else {
                     if files.generation_mask.is_some()
+                        || files.generation_word.is_some()
                         || files.espi.is_some()
                         || files.spi_read_mode.is_none_or(|mode| mode > 7)
                         || files.spi_speed.is_none_or(|speed| speed > 3)
@@ -772,8 +781,8 @@ impl AmdAssembly {
 
 impl PspFiles {
     /// The two-level partition of these files for the PSP of `slot`, each
-    /// file's bytes from `read` in [`AmdAssembly::bindings`] order. The
-    /// microcode goes into the FFS, not the BIOS directory.
+    /// file's bytes from `read` in [`AmdAssembly::bindings`] order. BIOS
+    /// entries listed here are distinct from any patch files in the FFS.
     pub fn two_level(
         &self,
         slot: fstart_amdfw_format::efs::BiosDirectorySlot,
@@ -784,19 +793,17 @@ impl PspFiles {
         if !self.two_level || self.apcb.is_some() || self.psp_app {
             return Err("not a two-level partition of files".into());
         }
-        let mut entries = |declared: &[FileBlob]| {
-            let mut entries = Vec::new();
-            for file in declared {
-                let bytes = read(file)?;
-                if file.key.kind != bios::MICROCODE {
-                    entries.push(levels::Entry {
+        let mut entries = |declared: &[FileBlob]| -> Result<Vec<_>, String> {
+            declared
+                .iter()
+                .map(|file| {
+                    Ok(levels::Entry {
                         key: file.key,
                         level: file.level,
-                        content: levels::Content::File(bytes),
-                    });
-                }
-            }
-            Ok::<_, String>(entries)
+                        content: levels::Content::File(read(file)?),
+                    })
+                })
+                .collect()
         };
         let mut psp = entries(&self.psp)?;
         let mut bios = entries(&self.bios)?;
@@ -828,9 +835,11 @@ impl PspFiles {
         }
         Ok(TwoLevelImage {
             slot,
-            generation_mask: self
-                .generation_mask
-                .unwrap_or(Profile::for_slot(slot).generation_mask),
+            generation_word: self.generation_word.unwrap_or_else(|| {
+                !self
+                    .generation_mask
+                    .unwrap_or(Profile::for_slot(slot).generation_mask)
+            }),
             // The boot ROM maps the first 16 MiB of a larger part; flash
             // offsets address it from the part's start.
             flash_size: self.flash_size.min(0x100_0000),
