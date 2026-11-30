@@ -324,6 +324,7 @@ impl<V: Variant> Init for Rs<V> {
         // Every IOAPIC masked before a device can interrupt; the FCH's has
         // ID 0 and passes the 8259's interrupt through to the BSP.
         fstart_driver_amd::fch::acpimmio::enable_hpet_ioapic(fch.acpi());
+        fstart_driver_amd::fch::irq::legacy_defaults(fch.io());
         // SAFETY: the decoded IOAPICs, BSP only.
         unsafe {
             let fch_ioapic =
@@ -552,7 +553,7 @@ impl<V: Variant> Init for Rs<V> {
         );
         let psp = state.psp.as_mut().ok_or("PSP")?;
         // SAFETY: the APs are parked and SMM is locked.
-        unsafe { psp::boot::ready_to_boot(psp, &ctx.clock, ctx.board.discrete_tpm) }.map_err(
+        unsafe { psp::boot::ready_to_boot(psp, &ctx.clock, crate::tpm::active()) }.map_err(
             |(what, error)| {
                 let (why, value) = error.parts();
                 fstart_log::error!("rs: PSP {}: {} {:#x}", what, why, value);
@@ -652,8 +653,10 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         let (tom, tom2) = ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM")?;
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
         // the memory map keeps it reserved.
-        let apob =
-            unsafe { Apob::from_address(V::APOB.base, psp::Variant::Gn) }.map_err(|_| "APOB")?;
+        let apob = unsafe {
+            Apob::from_address_bounded(V::APOB.base, V::APOB.size as usize, psp::Variant::Gn)
+        }
+        .map_err(|_| "APOB")?;
         let map = sysmap::system_memory_map(&apob).map_err(|_| "APOB memory map")?;
         let regions =
             sysmap::memory_map(psp::Variant::Gn, map.top, map.holes()).map_err(|_| "memory map")?;

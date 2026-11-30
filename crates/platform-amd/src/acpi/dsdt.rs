@@ -28,8 +28,9 @@ use fstart_acpi::{Aml, AmlError, RawAml, acpi_dsl, gpe};
 use fstart_driver_amd::ccx::power::PowerAml;
 use fstart_driver_amd::fch::aml as fch_aml;
 use fstart_driver_amd::nbio::ioapic::acpi as ioapic_acpi;
+use fstart_driver_amd::nbio::iommu;
 
-use super::fixed::{FCH_IOAPIC_BASE, GsiWindow, LAPIC_BASE};
+use super::fixed::{GsiWindow, LAPIC_BASE};
 use super::{Inputs, RootBridgeAcpi, SocAcpi, Wake, prt};
 
 fn serialize(aml: &dyn Aml) -> Vec<u8> {
@@ -191,7 +192,9 @@ fn lpc(board_aml: &[u8]) -> Result<Vec<u8>, AmlError> {
 /// root bridge.
 fn system_resources(soc: &SocAcpi, peripheral_io: &[(u16, u16)]) -> Result<Vec<u8>, AmlError> {
     let mut d = Vec::new();
-    [(FCH_IOAPIC_BASE, 0x1000), (LAPIC_BASE, 0x1000)]
+    // Not the FCH IOAPIC: the MADT describes it and Linux claims it from
+    // there, so a claim here only fails ("Could not reserve").
+    [(LAPIC_BASE, 0x1000)]
         .iter()
         .copied()
         .chain(
@@ -248,11 +251,20 @@ fn root_bridge(
         body.extend(lpc(lpc_aml)?);
         body.extend(system_resources(soc, &inputs.board.peripheral_io)?);
     }
-    // Next to the bridge: what it decodes itself, which `_CRS` leaves out.
+    // Next to the bridge: what it decodes itself, which `_CRS` leaves out,
+    // but its NBIO IOAPIC and IOMMU, which the MADT and the IVRS describe
+    // (`PciRoot::unclaim`).
     let mut aml = device_vec(as_str(&pci_name(uid)), &body)?;
+    let mut root = rb.root.clone();
+    let described = (rb.ioapic.map(|ioapic| (ioapic.base, 0x1000)).into_iter())
+        .chain(rb.iommu.map(|iommu| (iommu.base, iommu::MMIO_SIZE)));
+    for (base, size) in described {
+        root.unclaim(fstart_pci::PciWindow::mmio(base, size))
+            .map_err(|_| AmlError::InvalidOperand)?;
+    }
     aml.extend(fstart_acpi::pci_root::motherboard(
         &alloc::format!("MBR{uid:X}"),
-        rb.root,
+        &root,
     )?);
     Ok(aml)
 }
