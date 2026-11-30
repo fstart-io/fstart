@@ -386,23 +386,28 @@ impl Plan {
 /// One WB variable-MTRR cover over a UC default: the WB ranges
 /// `map[first..=last]` and the UC holes between them, carved out. Its end
 /// may round up into the UC space after `last`, with a carve-out for the
-/// rounding, when that takes fewer MTRRs.
+/// rounding when below 4 GiB or followed by another non-UC range. For the
+/// trailing WB range above 4 GiB, rounding up does not carve out the tail
+/// hole (matching coreboot's MTRR solver: an OS placing MMIO there overrides
+/// cacheability via PAT).
 struct Cover<'a> {
     caps: Capabilities,
     holes: &'a [Range],
     base: u64,
     ram_end: u64,
     end: u64,
+    carve_tail: bool,
 }
 
 impl<'a> Cover<'a> {
     fn new(caps: Capabilities, map: &'a [Range], first: usize, last: usize) -> Self {
         let base = map[first].base;
         let ram_end = map[last].end;
-        let limit = map[last + 1..]
+        let next_non_uc = map[last + 1..]
             .iter()
-            .find(|next| next.kind != CacheType::Uncacheable)
-            .map_or(caps.limit(), |next| next.base);
+            .find(|next| next.kind != CacheType::Uncacheable);
+        let limit = next_non_uc.map_or(caps.limit(), |next| next.base);
+        let carve_tail = base < FOUR_GIB || next_non_uc.is_some();
         let mut end = ram_end;
         let mut cost = chunks(base, end - base).count();
         // UC carve-outs may optimize high RAM too, not just low RAM.
@@ -413,8 +418,12 @@ impl<'a> Cover<'a> {
             if rounded > limit {
                 break;
             }
-            let next_cost =
-                chunks(base, rounded - base).count() + chunks(ram_end, rounded - ram_end).count();
+            let tail_cost = if carve_tail {
+                chunks(ram_end, rounded - ram_end).count()
+            } else {
+                0
+            };
+            let next_cost = chunks(base, rounded - base).count() + tail_cost;
             if next_cost < cost {
                 cost = next_cost;
                 end = rounded;
@@ -427,6 +436,7 @@ impl<'a> Cover<'a> {
             base,
             ram_end,
             end,
+            carve_tail,
         }
     }
 
@@ -448,8 +458,13 @@ impl<'a> Cover<'a> {
         if !self.variable() {
             return 0;
         }
+        let tail = if self.carve_tail {
+            chunks(self.ram_end, self.end - self.ram_end).count()
+        } else {
+            0
+        };
         chunks(self.base, self.end - self.base).count()
-            + chunks(self.ram_end, self.end - self.ram_end).count()
+            + tail
             + self
                 .carve_outs()
                 .map(|(base, end)| chunks(base, end - base).count())
@@ -461,7 +476,9 @@ impl<'a> Cover<'a> {
             return 0;
         }
         let mut required = plan.add_chunks(self.base, self.end, CacheType::WriteBack);
-        required += plan.add_chunks(self.ram_end, self.end, CacheType::Uncacheable);
+        if self.carve_tail {
+            required += plan.add_chunks(self.ram_end, self.end, CacheType::Uncacheable);
+        }
         for (base, end) in self.carve_outs() {
             required += plan.add_chunks(base, end, CacheType::Uncacheable);
         }
