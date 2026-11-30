@@ -1,0 +1,240 @@
+[package]
+name = "fstart-board-msi-s4056"
+description = "MSI S4056 / MS-S378: SP5 Genoa and Turin bring-up"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.fstart]
+board = "msi-s4056"
+name = "S4056"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-amd" }
+
+[package.metadata.fstart.donor]
+vendor = "MSI"
+name = "S4056 BIOS ES378AMS.241"
+url = "https://download.msi.com/bos_exe/server/ES378AMS.241.zip"
+sha256 = "778b385c9f58ad52cbef49c6a33e914e9baf15b8da52d5a2791e8c96cd3263ec"
+size = 40231637
+zip-member = "ES378AMS.241/ES378AMS.241"
+terms = "https://www.msi.com/page/website-terms-of-use"
+page = "https://eps.msi.com/en/product/barebones/S4056X171RAU12?view-tab=download"
+note = "Use the 32 MiB ES378AMS.241 SPI member, not the HPM wrapper or msiboot.rom. These builds are bring-up firmware, not a production BIOS."
+
+[features]
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-amd/smm"]
+
+[dependencies]
+fstart-core = { workspace = true }
+fstart-driver-aspeed = { workspace = true }
+fstart-acpi = { workspace = true, features = ["x86"] }
+fstart-driver-ipmi = { workspace = true, features = ["acpi"] }
+fstart-driver-superio = { workspace = true, features = ["acpi"] }
+heapless = { workspace = true }
+fstart-platform-amd = { workspace = true }
+fstart-driver-amd = { workspace = true }
+fstart-driver-uart = { workspace = true, features = ["pio"] }
+fstart-arch = { workspace = true }
+fstart-log = { workspace = true }
+fstart-pci = { workspace = true }
+tock-registers = { workspace = true }
+ufmt = { workspace = true }
+
+# A stage per half of the paired flash, each linked where its half puts
+# it and running its SoC's flow; fbuild builds them with
+# fstart-platform-amd/bundle.
+[[bin]]
+name = "stage-genoa"
+path = "src/bin/genoa.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "stage-turin"
+path = "src/bin/turin.rs"
+test = false
+bench = false
+
+# Directory inventories transcribed from the checksummed V241 PSP/BHD
+# tables. Shared entries were compared byte-for-byte across levels.
+# Keep namespaces separate even if a component happens to be identical.
+
+[package.metadata.fstart.amd.genoa]
+donor-half = "Lower"
+donor-sha256 = "fdbd7c45569eefe9b32c80787f52ed348d73842925b12b8741d8e56ec6adce23"
+efs-espi = [0x0e, 0xff, 0xff, 0xff]
+apcb = { entries = [
+  { type = 0x60, level = 2, file = "s4056/genoa/apcb-60-0-0.bin" },
+  { type = 0x60, instance = 1, level = 2, file = "s4056/genoa/apcb-60-0-1.bin" },
+  { type = 0x68, file = "s4056/genoa/apcb-68-0-0.bin" },
+  { type = 0x68, instance = 8, file = "s4056/genoa/apcb-68-0-8.bin" },
+  { type = 0x68, instance = 9, file = "s4056/genoa/apcb-68-0-9.bin" },
+] }
+
+[package.metadata.fstart.amd.genoa.firmware]
+bios-directory = "Family19h"
+levels = 2
+generation-word = 0xfffffffe
+efs-offset = 0x20000
+partition-end = 0x800000
+apob-destination = 0x75ba0000
+psp = [
+  { type = 0x00, level = 1, file = "s4056/genoa/psp-00-0-0.bin" },
+  { type = 0x01, file = "s4056/genoa/psp-01-0-0.bin" },
+  { type = 0x03, level = 1, file = "s4056/genoa/psp-03-0-0.bin" },
+  { type = 0x08, subprogram = 1, file = "s4056/genoa/psp-08-1-0.bin" },
+  { type = 0x08, subprogram = 2, file = "s4056/genoa/psp-08-2-0.bin" },
+  { type = 0x09, level = 2, file = "s4056/genoa/psp-09-0-0.bin" },
+  { type = 0x0a, file = "s4056/genoa/psp-0a-0-0.bin" },
+  { type = 0x0b, value = 1 },
+  { type = 0x12, subprogram = 1, file = "s4056/genoa/psp-12-1-0.bin" },
+  { type = 0x12, subprogram = 2, file = "s4056/genoa/psp-12-2-0.bin" },
+  { type = 0x13, file = "s4056/genoa/psp-13-0-0.bin" },
+  { type = 0x21, file = "s4056/genoa/psp-21-0-0.bin" },
+  { type = 0x22, level = 2, erased = 0x1000 },
+  { type = 0x24, subprogram = 1, file = "s4056/genoa/psp-24-1-0.bin" },
+  { type = 0x24, subprogram = 2, file = "s4056/genoa/psp-24-2-0.bin" },
+  { type = 0x2a, subprogram = 1, file = "s4056/genoa/psp-2a-1-0.bin" },
+  { type = 0x2a, subprogram = 2, file = "s4056/genoa/psp-2a-2-0.bin" },
+  { type = 0x30, file = "s4056/genoa/psp-30-0-0.bin" },
+  { type = 0x38, level = 2, erased = 0x8000 },
+  { type = 0x39, level = 2, file = "s4056/genoa/psp-39-0-0.bin" },
+  { type = 0x42, file = "s4056/genoa/psp-42-0-0.bin" },
+  { type = 0x44, file = "s4056/genoa/psp-44-0-0.bin" },
+  { type = 0x47, level = 2, file = "s4056/genoa/psp-47-0-0.bin" },
+  { type = 0x50, file = "s4056/genoa/psp-50-0-0.bin" },
+  { type = 0x55, file = "s4056/genoa/psp-55-0-0.bin" },
+  { type = 0x5d, file = "s4056/genoa/psp-5d-0-0.bin" },
+  { type = 0x76, file = "s4056/genoa/psp-76-0-0.bin" },
+  { type = 0x8c, file = "s4056/genoa/psp-8c-0-0.bin" },
+  { type = 0x91, file = "s4056/genoa/psp-91-0-0.bin" },
+  { type = 0x91, subprogram = 1, level = 2, file = "s4056/genoa/psp-91-1-0.bin" },
+  { type = 0x92, file = "s4056/genoa/psp-92-0-0.bin" },
+]
+bios = [
+  { type = 0x63, level = 2, erased = 0xb0000 },
+  { type = 0x64, instance = 3, file = "s4056/genoa/bios-64-0-3.bin" },
+  { type = 0x64, instance = 4, file = "s4056/genoa/bios-64-0-4.bin" },
+  { type = 0x64, instance = 9, file = "s4056/genoa/bios-64-0-9.bin" },
+  { type = 0x64, instance = 10, file = "s4056/genoa/bios-64-0-10.bin" },
+  { type = 0x64, instance = 11, file = "s4056/genoa/bios-64-0-11.bin" },
+  { type = 0x64, subprogram = 4, instance = 3, file = "s4056/genoa/bios-64-4-3.bin" },
+  { type = 0x64, subprogram = 4, instance = 4, file = "s4056/genoa/bios-64-4-4.bin" },
+  { type = 0x65, instance = 3, file = "s4056/genoa/bios-65-0-3.bin" },
+  { type = 0x65, instance = 4, file = "s4056/genoa/bios-65-0-4.bin" },
+  { type = 0x65, instance = 9, file = "s4056/genoa/bios-65-0-9.bin" },
+  { type = 0x65, instance = 10, file = "s4056/genoa/bios-65-0-10.bin" },
+  { type = 0x65, instance = 11, file = "s4056/genoa/bios-65-0-11.bin" },
+  { type = 0x65, instance = 12, file = "s4056/genoa/bios-65-0-12.bin" },
+  { type = 0x65, subprogram = 4, instance = 3, file = "s4056/genoa/bios-65-4-3.bin" },
+  { type = 0x65, subprogram = 4, instance = 4, file = "s4056/genoa/bios-65-4-4.bin" },
+  { type = 0x66, level = 2, file = "s4056/genoa/bios-66-0-0.bin" },
+  { type = 0x66, instance = 1, level = 2, file = "s4056/genoa/bios-66-0-1.bin" },
+  { type = 0x66, instance = 2, level = 2, file = "s4056/genoa/bios-66-0-2.bin" },
+]
+
+[package.metadata.fstart.amd.turin]
+donor-half = "Upper"
+donor-sha256 = "adc16dec0a9aa7dbae5cc1fd8086445a3033529c8d4f25f19cc04f336ae16e8f"
+efs-espi = [0x0e, 0xff, 0xff, 0xff]
+apcb = { entries = [
+  { type = 0x60, level = 2, file = "s4056/turin/apcb-60-0-0.bin" },
+  { type = 0x60, instance = 1, level = 2, file = "s4056/turin/apcb-60-0-1.bin" },
+  { type = 0x68, file = "s4056/turin/apcb-68-0-0.bin" },
+  { type = 0x68, instance = 8, file = "s4056/turin/apcb-68-0-8.bin" },
+  { type = 0x68, instance = 9, file = "s4056/turin/apcb-68-0-9.bin" },
+] }
+
+[package.metadata.fstart.amd.turin.firmware]
+bios-directory = "Family19h"
+levels = 2
+generation-word = 0xffffffe3
+efs-offset = 0x20000
+partition-end = 0x800000
+apob-destination = 0x75bc0000
+psp = [
+  { type = 0x00, level = 1, file = "s4056/turin/psp-00-0-0.bin" },
+  { type = 0x01, file = "s4056/turin/psp-01-0-0.bin" },
+  { type = 0x02, file = "s4056/turin/psp-02-0-0.bin" },
+  { type = 0x03, level = 1, file = "s4056/turin/psp-03-0-0.bin" },
+  { type = 0x08, file = "s4056/turin/psp-08-0-0.bin" },
+  { type = 0x08, subprogram = 2, file = "s4056/turin/psp-08-2-0.bin" },
+  { type = 0x09, level = 2, file = "s4056/turin/psp-09-0-0.bin" },
+  { type = 0x0a, file = "s4056/turin/psp-0a-0-0.bin" },
+  { type = 0x0b, value = 1 },
+  { type = 0x13, file = "s4056/turin/psp-13-0-0.bin" },
+  { type = 0x15, file = "s4056/turin/psp-15-0-0.bin" },
+  { type = 0x1a, file = "s4056/turin/psp-1a-0-0.bin" },
+  { type = 0x1b, file = "s4056/turin/psp-1b-0-0.bin" },
+  { type = 0x1c, file = "s4056/turin/psp-1c-0-0.bin" },
+  { type = 0x1d, file = "s4056/turin/psp-1d-0-0.bin" },
+  { type = 0x1f, file = "s4056/turin/psp-1f-0-0.bin" },
+  { type = 0x21, level = 1, file = "s4056/turin/psp-21-0-0.bin" },
+  { type = 0x22, erased = 0x1000 },
+  { type = 0x24, file = "s4056/turin/psp-24-0-0.bin" },
+  { type = 0x24, subprogram = 2, file = "s4056/turin/psp-24-2-0.bin" },
+  { type = 0x28, file = "s4056/turin/psp-28-0-0.bin" },
+  { type = 0x2a, file = "s4056/turin/psp-2a-0-0.bin" },
+  { type = 0x2a, subprogram = 2, file = "s4056/turin/psp-2a-2-0.bin" },
+  { type = 0x2d, file = "s4056/turin/psp-2d-0-0.bin" },
+  { type = 0x30, file = "s4056/turin/psp-30-0-0.bin" },
+  { type = 0x38, erased = 0x8000 },
+  { type = 0x42, file = "s4056/turin/psp-42-0-0.bin" },
+  { type = 0x44, file = "s4056/turin/psp-44-0-0.bin" },
+  { type = 0x45, file = "s4056/turin/psp-45-0-0.bin" },
+  { type = 0x45, subprogram = 2, file = "s4056/turin/psp-45-2-0.bin" },
+  { type = 0x47, file = "s4056/turin/psp-47-0-0.bin" },
+  { type = 0x50, file = "s4056/turin/psp-50-0-0.bin" },
+  { type = 0x51, file = "s4056/turin/psp-51-0-0.bin" },
+  { type = 0x55, level = 1, file = "s4056/turin/psp-55-0-0.bin" },
+  { type = 0x5d, file = "s4056/turin/psp-5d-0-0.bin" },
+  { type = 0x64, file = "s4056/turin/psp-64-0-0.bin" },
+  { type = 0x65, file = "s4056/turin/psp-65-0-0.bin" },
+  { type = 0x67, file = "s4056/turin/psp-67-0-0.bin" },
+  { type = 0x68, file = "s4056/turin/psp-68-0-0.bin" },
+  { type = 0x69, file = "s4056/turin/psp-69-0-0.bin" },
+  { type = 0x73, file = "s4056/turin/psp-73-0-0.bin" },
+  { type = 0x76, file = "s4056/turin/psp-76-0-0.bin" },
+  { type = 0x8c, file = "s4056/turin/psp-8c-0-0.bin" },
+  { type = 0x91, file = "s4056/turin/psp-91-0-0.bin" },
+  { type = 0x92, file = "s4056/turin/psp-92-0-0.bin" },
+  { type = 0x9d, level = 1, file = "s4056/turin/psp-9d-0-0.bin" },
+  { type = 0x9f, file = "s4056/turin/psp-9f-0-0.bin" },
+  { type = 0xa0, instance = 3, file = "s4056/turin/psp-a0-0-3.bin" },
+  { type = 0xa0, instance = 4, file = "s4056/turin/psp-a0-0-4.bin" },
+  { type = 0xa0, instance = 6, file = "s4056/turin/psp-a0-0-6.bin" },
+]
+bios = [
+  { type = 0x63, level = 2, erased = 0xd0000 },
+  { type = 0x64, subprogram = 4, instance = 3, file = "s4056/turin/bios-64-4-3.bin" },
+  { type = 0x64, subprogram = 4, instance = 4, file = "s4056/turin/bios-64-4-4.bin" },
+  { type = 0x64, subprogram = 4, instance = 5, file = "s4056/turin/bios-64-4-5.bin" },
+  { type = 0x64, subprogram = 4, instance = 6, file = "s4056/turin/bios-64-4-6.bin" },
+  { type = 0x64, subprogram = 4, instance = 7, file = "s4056/turin/bios-64-4-7.bin" },
+  { type = 0x64, subprogram = 4, instance = 8, file = "s4056/turin/bios-64-4-8.bin" },
+  { type = 0x64, subprogram = 4, instance = 9, file = "s4056/turin/bios-64-4-9.bin" },
+  { type = 0x64, subprogram = 4, instance = 10, file = "s4056/turin/bios-64-4-10.bin" },
+  { type = 0x64, subprogram = 4, instance = 11, file = "s4056/turin/bios-64-4-11.bin" },
+  { type = 0x64, subprogram = 4, instance = 13, file = "s4056/turin/bios-64-4-13.bin" },
+  { type = 0x65, subprogram = 4, instance = 3, file = "s4056/turin/bios-65-4-3.bin" },
+  { type = 0x65, subprogram = 4, instance = 4, file = "s4056/turin/bios-65-4-4.bin" },
+  { type = 0x65, subprogram = 4, instance = 5, file = "s4056/turin/bios-65-4-5.bin" },
+  { type = 0x65, subprogram = 4, instance = 6, file = "s4056/turin/bios-65-4-6.bin" },
+  { type = 0x65, subprogram = 4, instance = 7, file = "s4056/turin/bios-65-4-7.bin" },
+  { type = 0x65, subprogram = 4, instance = 8, file = "s4056/turin/bios-65-4-8.bin" },
+  { type = 0x65, subprogram = 4, instance = 9, file = "s4056/turin/bios-65-4-9.bin" },
+  { type = 0x65, subprogram = 4, instance = 10, file = "s4056/turin/bios-65-4-10.bin" },
+  { type = 0x65, subprogram = 4, instance = 11, file = "s4056/turin/bios-65-4-11.bin" },
+  { type = 0x65, subprogram = 4, instance = 12, file = "s4056/turin/bios-65-4-12.bin" },
+  { type = 0x65, subprogram = 4, instance = 13, file = "s4056/turin/bios-65-4-13.bin" },
+  { type = 0x65, subprogram = 4, instance = 14, file = "s4056/turin/bios-65-4-14.bin" },
+  { type = 0x66, level = 2, file = "s4056/turin/bios-66-0-0.bin" },
+  { type = 0x66, instance = 1, level = 2, file = "s4056/turin/bios-66-0-1.bin" },
+  { type = 0x66, instance = 2, level = 2, file = "s4056/turin/bios-66-0-2.bin" },
+]
+
+[lints]
+workspace = true

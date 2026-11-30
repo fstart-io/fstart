@@ -1208,6 +1208,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-msi-s4056"
+version = "0.1.0"
+dependencies = [
+ "fstart-acpi",
+ "fstart-arch",
+ "fstart-core",
+ "fstart-driver-amd",
+ "fstart-driver-aspeed",
+ "fstart-driver-ipmi",
+ "fstart-driver-superio",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-pci",
+ "fstart-platform-amd",
+ "heapless",
+ "tock-registers",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-board-orangepi-pc2"
 version = "0.1.0"
 dependencies = [

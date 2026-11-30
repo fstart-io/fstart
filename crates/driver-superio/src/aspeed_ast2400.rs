@@ -109,6 +109,17 @@ impl Ast2400 {
         self.exit_config();
     }
 
+    /// Move a UART to `io_base`, keeping the interrupt and MSC0 the BMC
+    /// set (the vendor PEIMs of AST2600 boards program the base alone).
+    pub fn relocate_uart(&self, ldn: u8, io_base: u16) {
+        self.enter_config();
+        let mut device = self.logical_device(ldn);
+        device.set_enabled(false);
+        device.set_io_base(IoResource::Primary(io_base));
+        device.set_enabled(true);
+        self.exit_config();
+    }
+
     /// Unlock the SCU and give the BMC's UART1 pins to SUART1
     /// (SCU84[23:16]), clearing SCU90[5:4], as the vendor AST2500 PEIMs of
     /// the Gigabyte MJ11 and the Tyan S8030 do. The host then reaches the

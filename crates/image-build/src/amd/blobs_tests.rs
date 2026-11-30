@@ -459,3 +459,43 @@ fn a_soc_the_donor_lacks_is_absent() {
     assert_eq!(donated.board, "tyan-s8030");
     assert_eq!(donated.absent, ["milan", "rome"]);
 }
+
+#[test]
+fn s4056_donor_never_falls_back_to_the_other_family19h_half() {
+    let board = fstart_table("../../boards/msi/s4056/Cargo.toml");
+    let tables = tables(&board, &serde_json::Value::Null).unwrap();
+    let [(genoa, genoa_board), (turin, turin_board)] = tables.as_slice() else {
+        panic!("two inventories")
+    };
+    let lower = efs_half(
+        genoa.generation_word.unwrap(),
+        genoa.bios_directory,
+        0x2f1000,
+    );
+    let upper = efs_half(
+        turin.generation_word.unwrap(),
+        turin.bios_directory,
+        0x2f2000,
+    );
+    let rom = [&lower[..], &upper[..]].concat();
+    // Synthetic bytes don't match the production pins.
+    assert!(board_donor(&rom, genoa, genoa_board).is_none());
+    let mut g = genoa_board.clone();
+    g.donor_sha256 = Some(
+        fstart_crypto::digest::hash_sha256(&lower)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    );
+    let mut t = turin_board.clone();
+    t.donor_sha256 = None;
+    assert!(board_donor(&rom, genoa, &g).is_some());
+    assert!(board_donor(&rom, turin, &t).is_some());
+    let swapped = [&upper[..], &lower[..]].concat();
+    assert!(board_donor(&swapped, genoa, &g).is_none());
+    assert!(board_donor(&swapped, turin, &t).is_none());
+    assert!(board_donor(&upper, turin, &t).is_none());
+    let mut damaged = rom;
+    damaged[0x21000] ^= 1;
+    assert!(board_donor(&damaged, genoa, &g).is_none());
+}
