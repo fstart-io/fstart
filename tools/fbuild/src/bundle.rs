@@ -24,14 +24,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 pub struct Catalog {
     pub format_version: u32,
     pub revision: String,
     pub builds: Vec<Build>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 pub struct Build {
     pub board: String,
     /// Vendor directory under boards/, for grouping boards in a UI.
@@ -179,31 +179,33 @@ fn fits_a_kernel(resolved: &Resolved) -> bool {
         .is_none_or(|kernel| kernel.capacity >= LINUX_MIN)
 }
 
-/// Export bundles of `board_id` (every board and variant without one) for
+/// Export bundles of `board_ids` (every board and variant when empty) for
 /// `payload` (without one, the payloads a board publishes: [`PUBLISHED`])
 /// into the empty directory `out`, with `catalog.json`.
 pub fn export(
     out: &Path,
     revision: &str,
-    board_id: Option<&str>,
+    board_ids: &[String],
     payload: Option<PayloadChoice>,
     seabios: Option<&Path>,
 ) -> Result<(), String> {
     let root = crate::build_board::workspace_root()?;
     let seabios = seabios.map(SeaBios::load).transpose()?;
     let inventory = board_manifest::discover(&root)?;
-    let boards = match board_id {
-        Some(id) => vec![board_manifest::find_in(&inventory, id)?],
-        None => {
-            let mut all = Vec::new();
-            for board in &inventory {
-                let ids = std::iter::once(&board.board).chain(board.variants.keys());
-                for id in ids {
-                    all.push(board_manifest::find_in(&inventory, id)?);
-                }
+    let boards = if board_ids.is_empty() {
+        let mut all = Vec::new();
+        for board in &inventory {
+            let ids = std::iter::once(&board.board).chain(board.variants.keys());
+            for id in ids {
+                all.push(board_manifest::find_in(&inventory, id)?);
             }
-            all
         }
+        all
+    } else {
+        board_ids
+            .iter()
+            .map(|id| board_manifest::find_in(&inventory, id))
+            .collect::<Result<Vec<_>, _>>()?
     };
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     if fs::read_dir(out)
@@ -226,7 +228,7 @@ pub fn export(
         let packed_donor = donor_tables(&source)?;
         let selected = select_payloads_for_board(
             &board.board,
-            board_id.is_some(),
+            !board_ids.is_empty(),
             payload,
             |choice| {
                 let mut selection = PlanArgs::default().selection(Some(choice));
@@ -258,6 +260,74 @@ pub fn export(
             seabios.as_ref(),
         )?);
     }
+    fs::write(
+        out.join("catalog.json"),
+        serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Merge sharded `fbuild bundle` output directories into one empty directory
+/// `out` with a single sorted `catalog.json`.
+pub fn merge(out: &Path, revision: &str, dirs: &[PathBuf]) -> Result<(), String> {
+    if dirs.is_empty() {
+        return Err("at least one shard directory is required".into());
+    }
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    if fs::read_dir(out)
+        .map_err(|e| e.to_string())?
+        .next()
+        .is_some()
+    {
+        return Err("merged output directory must be empty".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut builds = Vec::new();
+    for dir in dirs {
+        let catalog_path = dir.join("catalog.json");
+        let raw =
+            fs::read(&catalog_path).map_err(|e| format!("{}: {e}", catalog_path.display()))?;
+        let shard: Catalog =
+            serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", catalog_path.display()))?;
+        if shard.format_version != VERSION {
+            return Err(format!(
+                "{}: unsupported catalog format_version {} (expected {VERSION})",
+                catalog_path.display(),
+                shard.format_version
+            ));
+        }
+        if shard.revision != revision {
+            return Err(format!(
+                "{}: revision {} does not match expected {revision}",
+                catalog_path.display(),
+                shard.revision
+            ));
+        }
+        for build in shard.builds {
+            if build.asset.contains('/')
+                || build.asset.contains('\\')
+                || build.asset.contains("..")
+                || !seen.insert(build.asset.clone())
+            {
+                return Err(format!(
+                    "invalid or duplicate bundle asset: {}",
+                    build.asset
+                ));
+            }
+            let src = dir.join(&build.asset);
+            let dst = out.join(&build.asset);
+            fs::copy(&src, &dst)
+                .map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))?;
+            builds.push(build);
+        }
+    }
+    builds.sort_by(|a, b| (&a.board, &a.payload).cmp(&(&b.board, &b.payload)));
+    let catalog = Catalog {
+        format_version: VERSION,
+        revision: revision.into(),
+        builds,
+    };
     fs::write(
         out.join("catalog.json"),
         serde_json::to_vec_pretty(&catalog).map_err(|e| e.to_string())?,
@@ -690,5 +760,66 @@ mod output_tests {
         .unwrap_err();
         assert!(unsupported.contains("demo coreboot"), "{unsupported}");
         assert!(unsupported.contains("no coreboot"), "{unsupported}");
+    }
+
+    #[test]
+    fn merge_combines_shards_sorts_and_rejects_duplicates_or_mismatched_revision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make_shard = |name: &str, rev: &str, board: &str, payload: &str| {
+            let dir = tmp.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let asset = format!("{board}-{payload}.bundle.zip");
+            fs::write(dir.join(&asset), b"zip").unwrap();
+            let catalog = Catalog {
+                format_version: VERSION,
+                revision: rev.into(),
+                builds: vec![Build {
+                    board: board.into(),
+                    vendor: "test".into(),
+                    name: None,
+                    arch: None,
+                    payload: payload.into(),
+                    asset,
+                    sha256: "0".repeat(64),
+                    size: 3,
+                    inputs: vec![],
+                    bundled_payload: None,
+                    donor_required: false,
+                    donor_source: None,
+                    settings: false,
+                    binaries: vec![],
+                }],
+            };
+            fs::write(
+                dir.join("catalog.json"),
+                serde_json::to_vec(&catalog).unwrap(),
+            )
+            .unwrap();
+            dir
+        };
+
+        let s1 = make_shard("s1", "abc123", "z-board", "uefi");
+        let s2 = make_shard("s2", "abc123", "a-board", "linux");
+        let merged = tmp.path().join("merged");
+        merge(&merged, "abc123", &[s1.clone(), s2.clone()]).unwrap();
+        let out: Catalog =
+            serde_json::from_slice(&fs::read(merged.join("catalog.json")).unwrap()).unwrap();
+        let order: Vec<_> = out
+            .builds
+            .iter()
+            .map(|b| (b.board.as_str(), b.payload.as_str()))
+            .collect();
+        assert_eq!(order, vec![("a-board", "linux"), ("z-board", "uefi")]);
+        assert!(merged.join("a-board-linux.bundle.zip").exists());
+        assert!(merged.join("z-board-uefi.bundle.zip").exists());
+
+        // Duplicate asset rejected.
+        let dup_out = tmp.path().join("dup");
+        assert!(merge(&dup_out, "abc123", &[s1.clone(), s1]).is_err());
+
+        // Mismatched revision rejected.
+        let s_bad = make_shard("s_bad", "def456", "b-board", "uefi");
+        let bad_out = tmp.path().join("bad");
+        assert!(merge(&bad_out, "abc123", &[s2, s_bad]).is_err());
     }
 }

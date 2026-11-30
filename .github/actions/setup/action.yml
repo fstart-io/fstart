@@ -20,20 +20,38 @@ inputs:
   save-cache:
     description: Save the rust-cache at the end of the job (master only).
     default: "false"
+  wasm:
+    description: Install the wasm32-unknown-unknown target and wasm-bindgen-cli.
+    default: "false"
 
 runs:
   using: composite
   steps:
+    # Shared Cargo and sccache defaults so every workflow (CI, nightlies, etc.)
+    # reuses the same GitHub Actions sccache and build settings automatically.
+    - name: Configure Cargo and sccache environment
+      shell: bash
+      run: | # zizmor: ignore[github-env]
+        {
+          echo "CARGO_INCREMENTAL=0"
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+          echo "SCCACHE_GHA_ENABLED=true"
+          echo "RUSTC_WRAPPER=sccache"
+          # sccache up to 0.19.0 caps client<->daemon frames at 8 MiB, but a
+          # frame carries a whole compiler output, and rustc's future-incompat
+          # report when building core for x86 is a single 18 MiB JSON line.
+          echo "SCCACHE_MAX_FRAME_LENGTH=4294967295"
+          # Some host tests need more than libtest's 2 MiB thread stack.
+          echo "RUST_MIN_STACK=8388608"
+        } >> "$GITHUB_ENV"
+
     # Toolchain, components and targets all come from rust-toolchain.toml.
     - name: Install Rust toolchain
       shell: bash
       run: rustup toolchain install
 
     # Compilation results are shared across jobs and runs through the
-    # GitHub Actions cache backend (see SCCACHE_GHA_ENABLED /
-    # RUSTC_WRAPPER in ci.yml, which also carries the frame-length
-    # workaround that makes sccache viable for x86 firmware builds).
-    # Only the sccache binary version is pinned here.
+    # GitHub Actions cache backend, firmware units included.
     - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       with:
         version: v0.19.0
@@ -72,3 +90,10 @@ runs:
       run: | # zizmor: ignore[github-env]
         host="$(rustc -vV | sed -n 's/host: //p')"
         echo "$(rustc --print sysroot)/lib/rustlib/$host/bin" >> "$GITHUB_PATH"
+
+    - name: Install WASM target and wasm-bindgen
+      if: inputs.wasm == 'true'
+      shell: bash
+      run: |
+        rustup target add wasm32-unknown-unknown
+        cargo install wasm-bindgen-cli --version 0.2.130 --locked

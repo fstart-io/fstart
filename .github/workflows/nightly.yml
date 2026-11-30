@@ -21,12 +21,12 @@ jobs:
       actions: read
     outputs:
       revision: ${{ steps.pending.outputs.revision }}
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        run: rustup toolchain install
+      - uses: ./.github/actions/setup
       - name: The newest green master commit without a nightly
         id: pending
         env:
@@ -34,12 +34,74 @@ jobs:
         run: |
           revision=$(cargo run --locked --release -p fstart-release -- pending)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pending.outputs.revision != ''
+        with:
+          ref: ${{ steps.pending.outputs.revision }}
+          path: target-rev
+          persist-credentials: false
+      - name: List firmware shards
+        id: shards
+        if: steps.pending.outputs.revision != ''
+        working-directory: target-rev
+        run: |
+          shards=$(cargo fbuild shards)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
-  distribution:
+  bundle:
+    name: bundle (${{ matrix.shard }})
     needs: pending
     if: needs.pending.outputs.revision != ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 180
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.pending.outputs.shards || '{"include":[]}') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.pending.outputs.revision }}
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          packages: acpica-tools
+      # coreboot payload bundles ship SeaBIOS, the boot tests' revision.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fstart-io/seabios
+          ref: 44ed85f85fac03107009242c067fdcc01ce55546
+          path: target/seabios-src
+          persist-credentials: false
+      - name: Export bundles for this shard
+        env:
+          BOARDS: ${{ matrix.boards }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export SOURCE_DATE_EPOCH
+          revision="$(git rev-parse HEAD)"
+          cargo build --locked --release -p fbuild
+          ci/payloads/seabios/build.sh target/seabios-src target/seabios >/dev/null
+          # The board list is space separated.
+          # shellcheck disable=SC2086
+          target/release/fbuild bundle --out target/distribution \
+            --revision "$revision" --seabios target/seabios $BOARDS
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: distribution-shard-${{ matrix.shard }}
+          path: target/distribution/
+          compression-level: 0 # Each bundle is already ZIP/DEFLATE compressed.
+          retention-days: 1
+          if-no-files-found: error
+
+  distribution:
+    needs: [pending, bundle]
+    if: needs.pending.outputs.revision != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -50,19 +112,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          packages: acpica-tools
-      - name: Install the WASM target and wasm-bindgen
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked
-      # coreboot payload bundles ship SeaBIOS, the boot tests' revision.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          wasm: "true"
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          repository: fstart-io/seabios
-          ref: 44ed85f85fac03107009242c067fdcc01ce55546
-          path: target/seabios-src
-          persist-credentials: false
-      - name: Export the published payloads of every board and variant
+          pattern: distribution-shard-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/distribution-shards
+      - name: Merge shards, build web assembler and verify parity
+        env:
+          FSTART_BUNDLE_SHARDS: ${{ runner.temp }}/distribution-shards
         run: bash ci/build-distribution.sh
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -85,9 +144,10 @@ jobs:
   # nothing new, it only expires. The bundles are data here: the tool is
   # built from this workflow's checkout, nothing downloaded is run.
   publish:
-    needs: [pending, distribution]
+    needs: [pending, bundle, distribution]
     if: >-
       always() && needs.pending.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.bundle.result) &&
       contains(fromJSON('["success", "skipped"]'), needs.distribution.result)
     runs-on: ubuntu-26.04
     permissions:
@@ -96,9 +156,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        run: rustup toolchain install
-      # actions/download-artifact v4
+      - uses: ./.github/actions/setup
+      # actions/download-artifact v8.0.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: needs.distribution.result == 'success'
         with:
@@ -129,7 +188,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      # actions/download-artifact v4
+      # actions/download-artifact v8.0.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: image-web
@@ -151,10 +210,11 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   report-failure:
-    needs: [pending, distribution, publish, pages]
+    needs: [pending, bundle, distribution, publish, pages]
     if: >-
       always() && (
         needs.pending.result == 'failure' ||
+        needs.bundle.result == 'failure' ||
         needs.distribution.result == 'failure' ||
         needs.publish.result == 'failure' ||
         needs.pages.result == 'failure'
@@ -167,13 +227,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        run: rustup toolchain install
+      - uses: ./.github/actions/setup
       - name: File or update the nightly failure issue
         env:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ needs.pending.outputs.revision }}
           PENDING_RESULT: ${{ needs.pending.result }}
+          BUNDLE_RESULT: ${{ needs.bundle.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           PAGES_RESULT: ${{ needs.pages.result }}
@@ -183,6 +243,7 @@ jobs:
             args+=(--revision "$REVISION")
           fi
           [ "$PENDING_RESULT" = failure ] && args+=(--failed-job pending)
+          [ "$BUNDLE_RESULT" = failure ] && args+=(--failed-job bundle)
           [ "$DISTRIBUTION_RESULT" = failure ] && args+=(--failed-job distribution)
           [ "$PUBLISH_RESULT" = failure ] && args+=(--failed-job publish)
           [ "$PAGES_RESULT" = failure ] && args+=(--failed-job pages)
