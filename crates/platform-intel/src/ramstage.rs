@@ -101,6 +101,9 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     options: fstart_options::Report,
     /// Optional PCI display initialized by its authenticated option ROM.
     pci_framebuffer: Option<fstart_core::services::FramebufferInfo>,
+    /// Deferred UEFI variable buffer, `Some` only when `reserve_firmware_memory`
+    /// actually reserved it out of detected RAM.
+    deferred_buffer: Option<fstart_core::layout::Region>,
     video_aml: Vec<u8>,
     _state: PhantomData<(B, S)>,
 }
@@ -125,6 +128,7 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
             acpi_s5: self.acpi_s5,
             options: self.options,
             pci_framebuffer: self.pci_framebuffer,
+            deferred_buffer: self.deferred_buffer,
             video_aml: self.video_aml,
             _state: PhantomData,
         }
@@ -311,6 +315,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             acpi_s5: None,
             options: fstart_options::Report::new(),
             pci_framebuffer: None,
+            deferred_buffer: None,
             video_aml: Vec::new(),
             _state: PhantomData,
         };
@@ -425,7 +430,12 @@ impl<B: IntelBoard> Ramstage<B, Console> {
         // allocation reads the map: on resume the OS may not own the bytes the
         // next boot reloads postcar and the ramstage into.
         self.phase(fstart_timestamp::id::RESERVE_FIRMWARE_MEMORY, |rs| {
-            crate::boot::reserve_firmware_memory(rs.ctx.e820_state_mut(), rs.geometry)
+            rs.deferred_buffer = crate::boot::reserve_firmware_memory(
+                rs.ctx.e820_state_mut(),
+                rs.geometry,
+                B::FACTS.variable_storage,
+            )?;
+            Ok(())
         });
         self.phase(
             fstart_timestamp::id::LOAD_MEMORY_POLICY,
@@ -1129,9 +1139,80 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 cfr: fstart_options::cfr::encode(&self.options),
                 cmos: Some(crate::options::store()),
             });
+            if let Some(relative_offset) = B::FACTS.varstore_offset() {
+                if let Some(storage) = open_variable_storage::<B>(relative_offset) {
+                    static mut STORAGE: Option<
+                        fstart_payload::crabefi::settings::FlashStorage<
+                            fstart_driver_intel::southbridge::spi::CacheSpi,
+                        >,
+                    > = None;
+                    // SAFETY: BSP only, single handoff from RAM; CrabEFI takes
+                    // exclusive ownership of the bounded variable store extent.
+                    let slot = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) };
+                    *slot = Some(storage);
+                    handoff.variable_storage = slot
+                        .as_mut()
+                        .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
+                    if let Some(deferred) = self.deferred_buffer {
+                        handoff.deferred_buffer = Some(Range::new(deferred.base, deferred.size));
+                        if B::Platform::RETAINING_WARM_RESET {
+                            use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
+                            handoff.runtime_reset = Some(RuntimeResetConfig {
+                                mechanism: reset_mechanism::X86_CF9_INIT,
+                                reserved: 0,
+                                io_or_mmio_base: 0xcf9,
+                            });
+                        }
+                    }
+                }
+            }
         }
         fstart_payload::boot(handoff, ())
     }
+}
+
+#[cfg(feature = "payload-uefi-basic")]
+fn open_variable_storage<B: IntelBoard>(
+    relative_offset: u32,
+) -> Option<
+    fstart_payload::crabefi::settings::FlashStorage<
+        fstart_driver_intel::southbridge::spi::CacheSpi,
+    >,
+> {
+    use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
+    let size = crate::facts::VARSTORE_SIZE;
+    if !fstart_stage::directory::matches_raw_reservation("varstore", relative_offset, size, 0xff) {
+        fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
+        return None;
+    }
+    let bios_offset = match B::FACTS.flash {
+        fstart_core::FlashLayout::IntelIfd(layout) => layout.bios_region()?.offset,
+        fstart_core::FlashLayout::X86Legacy(_) => 0,
+    };
+    let extent = FlashExtent {
+        offset: bios_offset.checked_add(relative_offset)?,
+        size,
+        chip_size: B::FACTS.flash_size,
+    };
+    // SAFETY: ramstage executes from RAM and `varstore` was verified against
+    // the authenticated directory reservation above.
+    let flash = match unsafe { CacheSpi::new(extent) } {
+        Ok(flash) => flash,
+        Err(error) => {
+            fstart_log::warn!(
+                "varstore: SPI controller unavailable ({:?}), variables are volatile",
+                error
+            );
+            return None;
+        }
+    };
+    let writable = flash.writable();
+    Some(fstart_payload::crabefi::settings::FlashStorage::new(
+        flash,
+        size,
+        CacheSpi::ERASE_SIZE,
+        writable,
+    ))
 }
 
 fn init_mp<P: IntelEarlyPlatform>(
@@ -1167,10 +1248,20 @@ fn init_mp<P: IntelEarlyPlatform>(
         ServiceError::HardwareError
     };
     let mut relocate = |mp: &MpHandle| {
-        relocated = smm_image
-            .map(|image| smm.relocate(mp, image))
-            .transpose()
-            .map_err(report)?;
+        relocated = match smm_image.map(|image| smm.relocate(mp, image)).transpose() {
+            Ok(rel) => rel,
+            Err(IntelSmmError::SmramOpenFailed)
+                if P::RETAINING_WARM_RESET
+                    && fstart_arch::x86::cpu::intel::smm::SmramControl::smram_lock(northbridge) =>
+            {
+                fstart_log::info!(
+                    "{} SMM: TSEG already closed/locked across CPU-only reset; keeping retained handler",
+                    P::NAME
+                );
+                None
+            }
+            Err(e) => return Err(report(e)),
+        };
         Ok(())
     };
     let mp = if P::RELOCATE_BEFORE_CPU_INIT {
