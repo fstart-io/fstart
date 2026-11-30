@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The MPIO mailbox (Siena AmdNbioPei `ffcfa331`): bit 31 ready, six
+//! The Rs/Brh MPIO mailbox (Siena AmdNbioPei `ffcfa331` and V241 Turin
+//! AmdNbioPei `75d09cff`): bit 31 ready, six
 //! arguments, the request in bits 19:8, then a separate doorbell. Unlike the
 //! vendor code, every wait is bounded, all-ones is an unavailable register
 //! and a rejected request is an error.
@@ -33,6 +34,8 @@ pub const ARGUMENTS: SmnReg = SmnReg::new(0x0c91_09cc);
 /// `MPIO_C2PMSG_DOORBELL_ADDRESS`): written to send the request. Turin
 /// uses 0x0C910954 instead; Genoa and Siena this one.
 pub const DOORBELL: SmnReg = SmnReg::new(0x0c91_0554);
+/// Brh C2PMSG doorbell, SMN 0x0c910954 (32-bit).
+pub const DOORBELL_BRH: SmnReg = SmnReg::new(0x0c91_0954);
 pub const ARGUMENT_COUNT: usize = 6;
 
 pub mod msg {
@@ -43,6 +46,10 @@ pub mod msg {
     pub const EXT_ATTRIBUTES: u16 = 8;
     /// A PCIe core strap ([`super::super::strap`]).
     pub const WRITE_STRAP: u16 = 0x0c;
+    pub const I2C_ENUMERATE: u16 = 0x10;
+    pub const I2C_DEVICE: u16 = 0x11;
+    pub const PCIE_PROXY: u16 = 0x26;
+    pub const UBM_PERST: u16 = 0x2a;
     pub const SETUP_LINK: u16 = 0x304;
     pub const UPDATE_LINK: u16 = 0x322;
 }
@@ -149,6 +156,7 @@ pub enum Encoding {
 pub struct Mailbox {
     poll: Poll,
     encoding: Encoding,
+    doorbell: SmnReg,
     poisoned: bool,
 }
 impl Mailbox {
@@ -168,6 +176,20 @@ impl Mailbox {
         Self {
             poll,
             encoding,
+            doorbell: DOORBELL,
+            poisoned: false,
+        }
+    }
+
+    /// Use Brh's doorbell and full retained request IDs.
+    /// # Safety
+    /// The caller owns the selected Brh controller and all its aliases;
+    /// no previous command or foreign DMA can still be active.
+    pub const unsafe fn new_brh(poll: Poll) -> Self {
+        Self {
+            poll,
+            encoding: Encoding::Retained,
+            doorbell: DOORBELL_BRH,
             poisoned: false,
         }
     }
@@ -220,7 +242,7 @@ impl Mailbox {
                 smn.reg(ARGUMENTS.offset(4 * i as u32)).set(value);
             }
             smn.reg(CONTROL).write(Control::REQUEST.val(wire.into()));
-            smn.reg(DOORBELL).set(u32::MAX);
+            smn.reg(self.doorbell).set(u32::MAX);
             let value = self.ready(smn, timer).map_err(|e| match e {
                 Error::ReadyTimeout => Error::CompletionTimeout,
                 e => e,
@@ -229,7 +251,13 @@ impl Mailbox {
             let reply = core::array::from_fn(|i| smn.reg(ARGUMENTS.offset(4 * i as u32)).get());
             let status =
                 LocalRegisterCopy::<u32, Control::Register>::new(value).read(Control::STATUS) as u8;
-            if status != 1 {
+            // Retained UBM device detail in V241 accepts both status 0
+            // and 1. All other requests still require the normal ACK.
+            if status != 1
+                && !(request == msg::I2C_DEVICE
+                    && status == 0
+                    && matches!(self.encoding, Encoding::Retained))
+            {
                 return Err(Error::Rejected(status));
             }
             Ok(reply)
@@ -327,6 +355,27 @@ mod tests {
             })
         };
         (fw, smn, mailbox)
+    }
+
+    #[test]
+    fn brh_uses_the_new_doorbell_and_keeps_posted_request_ids() {
+        use crate::smn::testing::SmnSpace;
+        let mut space = SmnSpace::default();
+        space.set(CONTROL, 1 << 31);
+        space.on_write = Some(|space, address, value| {
+            assert_ne!(address, DOORBELL.address());
+            if address == DOORBELL_BRH.address() {
+                assert_eq!(value, u32::MAX);
+                assert_eq!(space.get(CONTROL), u32::from(msg::SETUP_LINK) << 8);
+                space.set(CONTROL, 0x8000_0001);
+            }
+        });
+        let mut mailbox = unsafe { Mailbox::new_brh(Poll::default()) };
+        let args = [1, 2, 3, 4, 5, 6];
+        assert_eq!(
+            unsafe { mailbox.request(&space.smn(), msg::SETUP_LINK, args, &ManualTimer::new()) },
+            Ok(args)
+        );
     }
 
     #[test]

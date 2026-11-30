@@ -47,6 +47,8 @@ use fstart_driver_amd::fch::acpimmio::AcpiPorts;
 pub mod apei;
 #[cfg(all(feature = "host", not(target_os = "none")))]
 pub mod baseline;
+#[cfg(any(test, all(feature = "bundle", target_os = "none")))]
+pub(crate) mod cppc;
 pub mod dsdt;
 pub mod fixed;
 pub mod ivrs;
@@ -150,7 +152,13 @@ pub struct RootBridgeAcpi<'a> {
     /// SMN address of this NBIO's `IOAPIC::FEATURES_ENABLE` through its own
     /// root bus.
     pub ioapic_features: u32,
+    /// Live per-root interrupt routing when it differs from the SoC default.
+    pub routes: Option<&'a [prt::Bridge]>,
     pub iommu: Option<Iommu>,
+    /// Without an IOMMU of its own: the root bridge (its index here) whose
+    /// IOMMU translates and remaps for this one, so the IVRS lists this
+    /// one's buses and NBIO IOAPIC in that IVHD (Brh's small IOHCs).
+    pub iommu_host: Option<usize>,
 }
 
 /// Processor power data for `_PSS`/`_PCT`/`_PSD`/`_CST` (BSP's view;
@@ -256,7 +264,8 @@ pub fn install(
         unsafe { fstart_core::mmio::read32(fstart_driver_amd::fch::HPET as usize as *const u32) };
     // SAFETY: the BSP, reading the architectural P-state MSRs.
     let msr = unsafe { fstart_arch::x86::cpu::msr::NativeMsr::new() };
-    let pstates = fstart_driver_amd::ccx::power::pstates(&msr);
+    let pstates =
+        fstart_driver_amd::ccx::power::pstates_for_family(&msr, fstart_arch::x86::family_model().0);
     let apei = Some(apei::Apei {
         mcg_cap: fstart_arch::x86::cpu::msr::MsrAccess::read(
             &msr,

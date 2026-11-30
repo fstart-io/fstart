@@ -28,8 +28,9 @@ use fstart_acpi::{Aml, AmlError, RawAml, acpi_dsl, gpe};
 use fstart_driver_amd::ccx::power::PowerAml;
 use fstart_driver_amd::fch::aml as fch_aml;
 use fstart_driver_amd::nbio::ioapic::acpi as ioapic_acpi;
+use fstart_driver_amd::nbio::iommu;
 
-use super::fixed::{FCH_IOAPIC_BASE, GsiWindow, LAPIC_BASE};
+use super::fixed::{GsiWindow, LAPIC_BASE};
 use super::{Inputs, RootBridgeAcpi, SocAcpi, Wake, prt};
 
 fn serialize(aml: &dyn Aml) -> Vec<u8> {
@@ -97,6 +98,7 @@ fn routing(
     soc: &SocAcpi,
     fch_intx_gsi: Option<[u8; 4]>,
     gsi_base: Option<u32>,
+    bridges: &[prt::Bridge],
 ) -> Result<Vec<u8>, AmlError> {
     let fch = fch_intx_gsi.into_iter().flat_map(|gsi| {
         FCH_INTX_DEVICES.into_iter().flat_map(move |device| {
@@ -105,7 +107,7 @@ fn routing(
     });
     let nbio = gsi_base.into_iter().flat_map(|gsi_base| {
         (soc.root_complex_pin.map(|pin| (0, 0, pin)).into_iter())
-            .chain(prt::root_entries(soc.bridges))
+            .chain(prt::root_entries(bridges))
             .map(move |(d, p, pin)| (d, p, gsi_base + u32::from(pin)))
     });
     let mut root = fch.chain(nbio).peekable();
@@ -118,7 +120,7 @@ fn routing(
     let Some(gsi_base) = gsi_base else {
         return Ok(root);
     };
-    soc.bridges.iter().try_fold(root, |mut out, b| {
+    bridges.iter().try_fold(root, |mut out, b| {
         let at = (b.device, b.function);
         let mut body = [
             name("_ADR", &(u32::from(b.device) << 16 | u32::from(b.function))),
@@ -191,7 +193,9 @@ fn lpc(board_aml: &[u8]) -> Result<Vec<u8>, AmlError> {
 /// root bridge.
 fn system_resources(soc: &SocAcpi, peripheral_io: &[(u16, u16)]) -> Result<Vec<u8>, AmlError> {
     let mut d = Vec::new();
-    [(FCH_IOAPIC_BASE, 0x1000), (LAPIC_BASE, 0x1000)]
+    // Not the FCH IOAPIC: the MADT describes it and Linux claims it from
+    // there, so a claim here only fails ("Could not reserve").
+    [(LAPIC_BASE, 0x1000)]
         .iter()
         .copied()
         .chain(
@@ -241,18 +245,32 @@ fn root_bridge(
         fstart_acpi::pci_root::crs(rb.root),
         osc(),
         ioapic_acpi::nbio_aml(rb.ioapic_features)?,
-        routing(soc, soc.fch_intx_gsi.filter(|_| rb.fch), gsi_base)?,
+        routing(
+            soc,
+            soc.fch_intx_gsi.filter(|_| rb.fch),
+            gsi_base,
+            rb.routes.unwrap_or(soc.bridges),
+        )?,
     ]
     .concat();
     if rb.fch {
         body.extend(lpc(lpc_aml)?);
         body.extend(system_resources(soc, &inputs.board.peripheral_io)?);
     }
-    // Next to the bridge: what it decodes itself, which `_CRS` leaves out.
+    // Next to the bridge: what it decodes itself, which `_CRS` leaves out,
+    // but its NBIO IOAPIC and IOMMU, which the MADT and the IVRS describe
+    // (`PciRoot::unclaim`).
     let mut aml = device_vec(as_str(&pci_name(uid)), &body)?;
+    let mut root = rb.root.clone();
+    let described = (rb.ioapic.map(|ioapic| (ioapic.base, 0x1000)).into_iter())
+        .chain(rb.iommu.map(|iommu| (iommu.base, iommu::MMIO_SIZE)));
+    for (base, size) in described {
+        root.unclaim(fstart_pci::PciWindow::mmio(base, size))
+            .map_err(|_| AmlError::InvalidOperand)?;
+    }
     aml.extend(fstart_acpi::pci_root::motherboard(
         &alloc::format!("MBR{uid:X}"),
-        rb.root,
+        &root,
     )?);
     Ok(aml)
 }
@@ -332,9 +350,13 @@ pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError
     if let Some(tpm) = inputs.tpm {
         out.extend(tpm.dsdt_aml());
     }
-    if let (Some(smi), Some(notify)) = (inputs.acpi_smi, inputs.bmc_sx_notify) {
-        let port = u16::try_from(smi.smi_cmd).map_err(|_| AmlError::InvalidOperand)?;
-        out.extend(notify.aml(port));
+    if let Some(notify) = inputs.bmc_sx_notify {
+        if let Some(smi) = inputs.acpi_smi {
+            let port = u16::try_from(smi.smi_cmd).map_err(|_| AmlError::InvalidOperand)?;
+            out.extend(notify.aml(port));
+        } else {
+            out.extend(notify.s5_aml(fstart_driver_amd::fch::smi::APM_CNT));
+        }
     }
     out.extend(processors(inputs)?);
     for device in inputs.devices {

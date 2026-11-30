@@ -42,13 +42,27 @@
           rust = (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml).override {
             extensions = toolchain.components ++ [ "miri" ];
           };
+          # iasl 20260408 (this nixpkgs pin) disassembles an I2cSerialBusV2
+          # followed by a GpioInt as a raw Buffer, which fails the ACPI
+          # disassembly tests; 20260930 decodes it.
+          acpica-tools = pkgs.acpica-tools.overrideAttrs (
+            final: old: {
+              version = "20260930";
+              src = pkgs.fetchFromGitHub {
+                owner = "open-acpica";
+                repo = "acpica";
+                tag = final.version;
+                hash = "sha256-sUSikZrofGXMjiYG/5/bQCbtT9uSvM/0eeawZrLrm5M=";
+              };
+            }
+          );
         in
         {
           default = pkgs.mkShell {
             nativeBuildInputs = [
               rust
               # iasl, for the boards' ACPI tables.
-              pkgs.acpica-tools
+              acpica-tools
               # Every system emulator fbuild runs, and the TPM of the
               # measured-boot tests.
               pkgs.qemu

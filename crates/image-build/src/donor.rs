@@ -33,6 +33,16 @@ pub struct Image<'a> {
 /// the user, and so must one that names a member twice: which of them a
 /// ZIP reader takes is its choice.
 pub fn image<'a>(donor: &'a [u8], usable: &dyn Fn(&[u8]) -> bool) -> Result<Image<'a>, String> {
+    image_with_member(donor, None, usable)
+}
+
+/// Like [`image`], but a declared ZIP member replaces filename heuristics.
+/// It must still pass the size and format checks. Raw images ignore the name.
+pub fn image_with_member<'a>(
+    donor: &'a [u8],
+    member: Option<&str>,
+    usable: &dyn Fn(&[u8]) -> bool,
+) -> Result<Image<'a>, String> {
     if donor.len() as u64 > MAX_DONOR {
         return Err("donor too large".into());
     }
@@ -55,7 +65,10 @@ pub fn image<'a>(donor: &'a [u8], usable: &dyn Fn(&[u8]) -> bool) -> Result<Imag
         let file = zip.by_index_data(index).map_err(|e| e.to_string())?;
         if file.is_file()
             && (1 << 20..=MAX_DONOR).contains(&file.size())
-            && flash_image_name(file.name_raw())
+            && member.map_or_else(
+                || flash_image_name(file.name_raw()),
+                |name| file.name_raw() == name.as_bytes(),
+            )
         {
             let name = file.name().map_err(|e| e.to_string())?.into_owned();
             candidates.push((index, name, file.size()));
@@ -68,7 +81,10 @@ pub fn image<'a>(donor: &'a [u8], usable: &dyn Fn(&[u8]) -> bool) -> Result<Imag
         return Err("donor ZIP holds too many ROM/bin/fd images".into());
     }
     if candidates.is_empty() {
-        return Err("donor ZIP holds no ROM/bin/fd image".into());
+        return Err(member.map_or_else(
+            || "donor ZIP holds no ROM/bin/fd image".into(),
+            |name| format!("donor ZIP has no bounded image in declared member {name}"),
+        ));
     }
     // The one image with the board's firmware: copies of it are it, a
     // second one is an error.
@@ -90,8 +106,12 @@ pub fn image<'a>(donor: &'a [u8], usable: &dyn Fn(&[u8]) -> bool) -> Result<Imag
             }
         }
     }
-    let (name, bytes) =
-        found.ok_or("donor ZIP holds no ROM/bin/fd image with firmware for this board")?;
+    let (name, bytes) = found.ok_or_else(|| {
+        member.map_or_else(
+            || "donor ZIP holds no ROM/bin/fd image with firmware for this board".into(),
+            |name| format!("donor ZIP member {name} has no matching board firmware"),
+        )
+    })?;
     Ok(Image {
         bytes: bytes.into(),
         member: Some(name),
@@ -131,7 +151,8 @@ pub fn extract(
         .as_str()
         .ok_or("the board has no name")?;
     let tables = crate::amd::blobs::tables(board_table, platform_table)?;
-    let image = image(donor, &|image| {
+    let member = board_table["donor"]["zip-member"].as_str();
+    let image = image_with_member(donor, member, &|image| {
         crate::amd::blobs::has_firmware(&tables, image)
     })?;
     let mut extraction =

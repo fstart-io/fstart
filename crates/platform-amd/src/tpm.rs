@@ -95,6 +95,11 @@ pub fn measure_smm(image: &'static [u8]) {
     );
 }
 
+/// Whether measured boot is active on a started discrete TPM.
+pub fn active() -> bool {
+    fstart_tcg::log().is_some()
+}
+
 /// The ACPI description of the TPM measured boot started on. A TPM that
 /// could not start, also an owner-disabled TPM 1.2, is not described.
 pub fn acpi() -> Option<fstart_acpi::devices::tpm::TpmTisAcpi> {

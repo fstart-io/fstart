@@ -152,6 +152,16 @@ pub fn update<I: Window>(io: &I, index: u8, clear: u8, set: u8) {
     e.set((e.get() & !clear) | set);
 }
 
+/// The Misc/Misc0 settings every vendor FCH PEI makes in its HW ACPI step
+/// (SP3 `tasks::reset::hw_acpi`; S4056 V241 FchSongshanPei and
+/// FchKunlunPei `75d1cd96`: `08 |= 0A`, `09 &= ~66, |= 10`). Without them
+/// the 8254's IRQ0 never reaches IOAPIC pin 2 (S4056 Turin: Linux's
+/// IO-APIC timer check panics), however the IOAPIC is programmed.
+pub fn legacy_defaults<I: Window>(io: &I) {
+    update(io, MISC, 0, 0x0a);
+    update(io, MISC0, 0x66, 0x10);
+}
+
 /// The late-task routes of `generation`, `(index, irq)` in donor order.
 pub const fn routes(generation: Silicon) -> &'static [(u8, u8)] {
     match generation {

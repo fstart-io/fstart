@@ -59,6 +59,8 @@ pub struct Member {
 #[serde(deny_unknown_fields)]
 pub struct PackedDonor {
     pub tables: Vec<(crate::amd::blobs::SocBlobs, crate::amd::blobs::BoardBlobs)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zip_member: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,7 +214,10 @@ impl Bundle {
         let usable = |image: &[u8]| {
             tables.is_none_or(|tables| crate::amd::blobs::has_firmware(&tables.tables, image))
         };
-        Ok(crate::donor::image(bytes, &usable)?.bytes.into_owned())
+        let member = tables.and_then(|tables| tables.zip_member.as_deref());
+        Ok(crate::donor::image_with_member(bytes, member, &usable)?
+            .bytes
+            .into_owned())
     }
 
     fn intel_layout(&self) -> Result<fstart_core::IntelIfdFlashLayout, String> {

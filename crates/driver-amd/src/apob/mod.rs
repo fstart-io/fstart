@@ -21,7 +21,9 @@
 //! - [`mem`]: 1/2, 1/0xf, 1/0x10, 1/0x11 SPD, 8/8 SMBIOS inputs
 //! - [`event`]: 7/6 ABL event log
 
+pub mod brh;
 pub mod ccx;
+pub mod ddr5;
 pub mod event;
 pub mod mem;
 pub mod nps;
@@ -30,6 +32,7 @@ pub mod rs;
 #[cfg(feature = "smbios")]
 pub mod smbios;
 pub mod sysmap;
+pub mod topology;
 pub use sysmap::{Hole, MemoryMap};
 
 use zerocopy::little_endian::U32;
@@ -168,6 +171,24 @@ impl<'a> Apob<'a> {
     /// `address` holds an APOB written by the PSP and stays unchanged and
     /// unaliased by writes for `'static`.
     pub unsafe fn from_address(address: u64, variant: Variant) -> Result<Apob<'static>, ApobError> {
+        // SAFETY: the caller guarantees the APOB is initialized and stable.
+        unsafe { Self::from_address_bounded(address, MAX_SIZE as usize, variant) }
+    }
+
+    /// Like [`Self::from_address`], with an explicit platform reservation
+    /// that the advertised size may not exceed. Only the actual table is read.
+    ///
+    /// # Safety
+    /// The PSP wrote an initialized, stable header at `address` and initialized
+    /// the table bytes if its size is within `capacity`; none are aliased by writes.
+    pub unsafe fn from_address_bounded(
+        address: u64,
+        capacity: usize,
+        variant: Variant,
+    ) -> Result<Apob<'static>, ApobError> {
+        if capacity < size_of::<Header>() {
+            return Err(ApobError::Size { size: 0, first: 0 });
+        }
         let ptr = address as usize as *const u8;
         // SAFETY: the caller's contract covers the header.
         let header = unsafe { core::slice::from_raw_parts(ptr, size_of::<Header>()) };
@@ -176,7 +197,7 @@ impl<'a> Apob<'a> {
         if header.signature != SIGNATURE {
             return Err(ApobError::Signature);
         }
-        if size > MAX_SIZE {
+        if size as usize > capacity || (size as usize) < size_of::<Header>() {
             return Err(ApobError::Size {
                 size,
                 first: header.first_entry.get(),

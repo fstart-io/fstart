@@ -26,6 +26,8 @@ const IA32_APIC_BASE: u32 = 0x1B;
 
 /// LAPIC is enabled (bit 11).
 const APIC_BASE_ENABLE: u64 = 1 << 11;
+const APIC_BASE_X2APIC: u64 = 1 << 10;
+const X2APIC_MSR_BASE: u32 = 0x800;
 /// This is the bootstrap processor (bit 8).
 const APIC_BASE_BSP: u64 = 1 << 8;
 /// Address mask for the LAPIC base (bits 12..35).
@@ -134,10 +136,8 @@ use crate::x86::msr::{rdmsr, wrmsr};
 // Lapic struct
 // ---------------------------------------------------------------------------
 
-/// Local APIC register interface (xAPIC mode).
-///
-/// Constructed from the `IA32_APIC_BASE` MSR or a known base address.
-/// All register access is 32-bit aligned MMIO via volatile reads/writes.
+/// Local APIC register interface. `from_msr` follows the current CPU's
+/// xAPIC (MMIO) or x2APIC (MSRs) mode; `at` is explicitly MMIO.
 ///
 /// # Example
 ///
@@ -148,6 +148,7 @@ use crate::x86::msr::{rdmsr, wrmsr};
 /// ```
 pub struct Lapic {
     base: usize,
+    x2apic: bool,
 }
 
 // SAFETY: LAPIC registers are per-CPU (each CPU has its own LAPIC at
@@ -183,12 +184,45 @@ impl Lapic {
         let msr = unsafe { rdmsr(IA32_APIC_BASE) };
         Self {
             base: (msr & APIC_BASE_ADDR_MASK) as usize,
+            x2apic: msr & APIC_BASE_X2APIC != 0,
         }
     }
 
     /// Construct from a known MMIO base address.
     pub const fn at(base: usize) -> Self {
-        Self { base }
+        Self {
+            base,
+            x2apic: false,
+        }
+    }
+
+    /// Switch the current processor to x2APIC, if advertised by CPUID.
+    /// Call before using any LAPIC handle for this processor.
+    pub fn enable_x2apic() -> bool {
+        if crate::x86::cpuid(1).2 & (1 << 21) == 0 {
+            return false;
+        }
+        // SAFETY: privileged firmware; CPUID advertises x2APIC. Transition
+        // through enabled xAPIC first if the APIC was disabled.
+        unsafe {
+            let old = rdmsr(IA32_APIC_BASE);
+            let enabled = old | APIC_BASE_ENABLE;
+            if old != enabled {
+                wrmsr(IA32_APIC_BASE, enabled);
+            }
+            if enabled & APIC_BASE_X2APIC == 0 {
+                wrmsr(IA32_APIC_BASE, enabled | APIC_BASE_X2APIC);
+            }
+        }
+        true
+    }
+
+    pub const fn is_x2apic(&self) -> bool {
+        self.x2apic
+    }
+
+    const fn x2_msr(offset: u32) -> u32 {
+        X2APIC_MSR_BASE + (offset >> 4)
     }
 
     // ---- Register access ----
@@ -196,6 +230,10 @@ impl Lapic {
     /// Read a 32-bit LAPIC register at `offset`.
     #[inline]
     fn read(&self, offset: u32) -> u32 {
+        if self.x2apic {
+            // SAFETY: only architectural x2APIC registers are passed here.
+            return unsafe { rdmsr(Self::x2_msr(offset)) } as u32;
+        }
         let addr = (self.base + offset as usize) as *const u32;
         // SAFETY: LAPIC registers are 32-bit aligned MMIO at known offsets.
         unsafe { fstart_core::mmio::read32(addr) }
@@ -204,6 +242,11 @@ impl Lapic {
     /// Write a 32-bit LAPIC register at `offset`.
     #[inline]
     fn write(&self, offset: u32, val: u32) {
+        if self.x2apic {
+            // SAFETY: architectural x2APIC register, zero upper bits.
+            unsafe { wrmsr(Self::x2_msr(offset), u64::from(val)) };
+            return;
+        }
         let addr = (self.base + offset as usize) as *mut u32;
         // SAFETY: LAPIC registers are 32-bit aligned MMIO at known offsets.
         unsafe { fstart_core::mmio::write32(addr, val) }
@@ -218,9 +261,10 @@ impl Lapic {
 
     // ---- Queries ----
 
-    /// Read this CPU's APIC ID (bits [31:24] of the ID register).
+    /// Read this CPU's APIC ID (32 bits in x2APIC mode).
     pub fn id(&self) -> u32 {
-        self.read(REG_ID) >> 24
+        let id = self.read(REG_ID);
+        if self.x2apic { id } else { id >> 24 }
     }
 
     /// Read the LAPIC version register.
@@ -319,7 +363,8 @@ impl Lapic {
     /// Check if the LAPIC is busy delivering an IPI.
     #[inline]
     pub fn busy(&self) -> bool {
-        (self.read(REG_ICR_LO) & ICR_BUSY) != 0
+        // x2APIC's ICR has no delivery-status field.
+        !self.x2apic && (self.read(REG_ICR_LO) & ICR_BUSY) != 0
     }
 
     /// Wait until the LAPIC is ready to accept an IPI.
@@ -368,8 +413,20 @@ impl Lapic {
         if !self.wait_ready() {
             return;
         }
-        self.write(REG_ICR_HI, apic_id << 24);
-        self.write(REG_ICR_LO, flags);
+        if self.x2apic {
+            // SAFETY: architectural x2APIC ICR, with the full destination.
+            unsafe {
+                wrmsr(
+                    Self::x2_msr(REG_ICR_LO),
+                    (u64::from(apic_id) << 32) | u64::from(flags),
+                )
+            };
+        } else if apic_id <= u32::from(u8::MAX) {
+            self.write(REG_ICR_HI, apic_id << 24);
+            self.write(REG_ICR_LO, flags);
+        } else {
+            fstart_log::error!("lapic: xAPIC cannot address CPU {}", apic_id);
+        }
     }
 
     /// Send an SMI to this processor, for SMM relocation.
@@ -393,22 +450,37 @@ impl Lapic {
         }
     }
 
+    /// Write an ICR IPI to self without acquiring any global locks (safe
+    /// during terminal AP teardown, in both xAPIC and x2APIC modes).
+    fn write_icr_self_silent(&self, flags: u32) {
+        self.wait_ready_silent();
+        let apic_id = self.id();
+        if self.x2apic {
+            // SAFETY: architectural x2APIC ICR (MSR 0x830), full 32-bit
+            // destination in EDX; MSR 0x831 is reserved and faults with #GP.
+            unsafe {
+                wrmsr(
+                    Self::x2_msr(REG_ICR_LO),
+                    (u64::from(apic_id) << 32) | u64::from(flags),
+                )
+            };
+        } else {
+            self.write(REG_ICR_HI, apic_id << 24);
+            self.write(REG_ICR_LO, flags);
+        }
+        self.wait_ready_silent();
+    }
+
     /// Assert a level-triggered INIT IPI to self (first half of coreboot's
     /// `stop_this_cpu()`), without acquiring any global locks.
     pub fn assert_init_self(&self) {
-        self.wait_ready_silent();
-        self.write(REG_ICR_HI, self.id() << 24);
-        self.write(REG_ICR_LO, INT_LEVEL | INT_ASSERT | MT_INIT);
-        self.wait_ready_silent();
+        self.write_icr_self_silent(INT_LEVEL | INT_ASSERT | MT_INIT);
     }
 
     /// Deassert a level-triggered INIT IPI to self (second half of coreboot's
     /// `stop_this_cpu()`), without acquiring any global locks.
     pub fn deassert_init_self(&self) {
-        self.wait_ready_silent();
-        self.write(REG_ICR_HI, self.id() << 24);
-        self.write(REG_ICR_LO, INT_LEVEL | MT_INIT);
-        self.wait_ready_silent();
+        self.write_icr_self_silent(INT_LEVEL | MT_INIT);
     }
 
     // ---- Timer (for future use) ----

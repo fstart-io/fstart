@@ -228,6 +228,15 @@ impl<P: ConfigRegionAccess, R: RegisterLongName> Writeable for Instance<'_, P, R
 /// layout, base, limit, then control (FabricRsPei's writer `ffa6d46d`),
 /// and clear every other enabled rule: the x86 routes the whole space.
 pub fn program<P: ConfigRegionAccess>(df: &Df<P>, mmio: &[MmioRoute], io: &[IoRoute]) {
+    program_windows(df, mmio, io, false);
+}
+
+pub(super) fn program_windows<P: ConfigRegionAccess>(
+    df: &Df<P>,
+    mmio: &[MmioRoute],
+    io: &[IoRoute],
+    limit_first: bool,
+) {
     for pair in 0..MMIO_PAIRS {
         let control = df.reg(MMIO_CONTROL.at(pair, MMIO_STRIDE));
         match mmio.iter().find(|r| r.pair == pair) {
@@ -256,15 +265,26 @@ pub fn program<P: ConfigRegionAccess>(df: &Df<P>, mmio: &[MmioRoute], io: &[IoRo
         let base = df.reg(IO_BASE.at(pair, IO_STRIDE));
         match io.iter().find(|r| r.pair == pair) {
             Some(r) => {
-                base.write(
-                    IoBase::READ::SET
-                        + IoBase::WRITE::SET
-                        + IoBase::ADDRESS.val((r.window.base >> 12) as u32),
-                );
-                df.reg(IO_LIMIT.at(pair, IO_STRIDE)).write(
-                    IoLimit::ADDRESS.val(((r.window.end() - 1) >> 12) as u32)
-                        + IoLimit::DESTINATION.val(r.fabric_id.into()),
-                );
+                let write_base = || {
+                    base.write(
+                        IoBase::READ::SET
+                            + IoBase::WRITE::SET
+                            + IoBase::ADDRESS.val((r.window.base >> 12) as u32),
+                    )
+                };
+                let write_limit = || {
+                    df.reg(IO_LIMIT.at(pair, IO_STRIDE)).write(
+                        IoLimit::ADDRESS.val(((r.window.end() - 1) >> 12) as u32)
+                            + IoLimit::DESTINATION.val(r.fabric_id.into()),
+                    )
+                };
+                if limit_first {
+                    write_limit();
+                    write_base();
+                } else {
+                    write_base();
+                    write_limit();
+                }
             }
             None if base.get() != 0 => base.set(0),
             None => {}
@@ -437,12 +457,23 @@ pub fn root_bridges(
 pub fn bus_routes<P: fstart_pci::ConfigRegionAccess>(
     df: &Df<P>,
 ) -> Result<Vec<BusRoute, { CONFIG_PAIRS as usize }>, Error> {
+    bus_routes_with(df, CONFIG_PAIRS, BusRoute::decode)
+}
+
+pub(super) fn bus_routes_with<P: ConfigRegionAccess, const N: usize>(
+    df: &Df<P>,
+    pairs: u8,
+    decode: impl Fn(u32, u32) -> Result<Option<BusRoute>, Error>,
+) -> Result<Vec<BusRoute, N>, Error> {
+    if usize::from(pairs) > N {
+        return Err(Error::InvalidRoute);
+    }
     let mut routes = Vec::new();
-    for pair in 0..CONFIG_PAIRS {
+    for pair in 0..pairs {
         let base = df.reg(CONFIG_BASE.at(pair, CONFIG_STRIDE)).get();
         let limit = df.reg(CONFIG_LIMIT.at(pair, CONFIG_STRIDE)).get();
-        if let Some(route) = BusRoute::decode(base, limit)? {
-            // CONFIG_PAIRS is the capacity.
+        if let Some(route) = decode(base, limit)? {
+            // At most one entry per pair.
             let _ = routes.push(route);
         }
     }

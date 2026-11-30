@@ -107,14 +107,36 @@ pub fn domains(
     regions: &[Region],
     ccds: impl Iterator<Item = u8>,
 ) -> Result<Numa, Error> {
-    let domains = nps.domains_per_socket().ok_or(Error::Topology)?.into();
-    let cpus = ccds
-        .map(|ccd| ccd_domain(nps, ccd).ok_or(Error::Topology))
-        .collect::<Result<Vec<_>, _>>()?;
+    checked_domains(
+        nps,
+        dram.map(|(base, end, cs)| {
+            Ok((base, end, cs_domain(nps, umcs, cs).ok_or(Error::Topology)?))
+        }),
+        regions,
+        ccds.map(|ccd| ccd_domain(nps, ccd).ok_or(Error::Topology)),
+    )
+}
+
+/// Validate complete, non-overlapping DRAM coverage for the socket's
+/// already decoded proximity domains. The hardware reader owns routing.
+pub(crate) fn checked_domains(
+    nps: Nps,
+    dram: impl Iterator<Item = Result<(u64, u64, u32), Error>>,
+    regions: &[Region],
+    cpus: impl Iterator<Item = Result<u32, Error>>,
+) -> Result<Numa, Error> {
+    let domains: usize = nps.domains_per_socket().ok_or(Error::Topology)?.into();
+    let cpus = cpus.collect::<Result<Vec<_>, _>>()?;
+    if cpus.iter().any(|&d| d >= domains as u32) {
+        return Err(Error::Topology);
+    }
     let ram = || regions.iter().filter(|r| r.kind.is_ram());
     let mut memory = Vec::new();
-    for (base, end, cs) in dram {
-        let domain = cs_domain(nps, umcs, cs).ok_or(Error::Topology)?;
+    for rule in dram {
+        let (base, end, domain) = rule?;
+        if base >= end || domain >= domains as u32 {
+            return Err(Error::Topology);
+        }
         for region in ram() {
             let (start, stop) = (base.max(region.base), end.min(region.end()));
             if start < stop {

@@ -17,6 +17,29 @@ fn route_aps(route: ApRoute) {
     let _ = route;
 }
 
+/// Release one AP per check-in. Shared by SoCs with a serialized PSP
+/// reset path. A failed SMN write or missing AP is fatal, never retried.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) fn release_serial<Slot: Copy>(
+    slots: &[Slot],
+    expected: u16,
+    mut enable: impl FnMut(Slot) -> bool,
+) -> Result<(), u32> {
+    if slots.len() != usize::from(expected) {
+        return Err(0);
+    }
+    for (i, &slot) in slots.iter().enumerate() {
+        let ordinal = i as u32 + 1;
+        if !enable(slot)
+            || !fstart_arch::x86::wait_us(50_000, || u32::from(mp::ap_checkins()) >= ordinal)
+        {
+            fstart_log::error!("mp: AP {} failed to check in", ordinal);
+            return Err(ordinal);
+        }
+    }
+    Ok(())
+}
+
 /// The CPUs MP init brought up.
 pub struct Cpus {
     pub mp: MpHandle,

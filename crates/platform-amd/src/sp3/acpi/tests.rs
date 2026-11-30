@@ -142,6 +142,7 @@ fn root_bridges(s: &System) -> Vec<RootBridgeAcpi<'static>> {
                     base: 0xA000_0000 + (u64::from(n) << 20),
                 }),
                 ioapic_features: 0x1430_0000 + (u32::from(bridge.index) << 20),
+                routes: None,
                 iommu: Some(Iommu {
                     base: 0xB000_0000 + (u64::from(n) << 19),
                     registers: IommuRegisters {
@@ -149,6 +150,7 @@ fn root_bridges(s: &System) -> Vec<RootBridgeAcpi<'static>> {
                         ..Default::default()
                     },
                 }),
+                iommu_host: None,
             }
         })
         .collect()
@@ -574,16 +576,16 @@ fn tables_are_pinned() {
         got,
         [
             (
-                (0xc360, 0x1fad_aaec_ae7f_7305),
-                (0x1_8700, 0x0a88_2d38_3f93_86bb)
+                (0xc320, 0x711d_7928_029c_d141),
+                (0x1_8700, 0x4f9c_fd7f_9fe1_aa59)
             ),
             (
-                (0xc920, 0xcaf8_78a5_b5d3_39ad),
-                (0x1_9300, 0xb774_93e6_3040_02ed)
+                (0xc920, 0xcbd1_cb01_a129_171b),
+                (0x1_9300, 0xeb39_412b_ffe1_6c75)
             ),
             (
-                (0xc920, 0xd801_248d_8fb6_4283),
-                (0x1_9300, 0x3efa_a435_b46c_5575)
+                (0xc920, 0xfcfd_bc50_d9d4_c279),
+                (0x1_9300, 0xfdfc_2c57_1b5f_e5fd)
             ),
         ]
     );

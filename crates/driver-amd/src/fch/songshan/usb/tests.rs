@@ -48,6 +48,37 @@ impl SmuMessages for Messages<'_> {
         }
     }
 }
+#[test]
+fn retained_usb_only_sends_verified_cold_boot_tail() {
+    let hw = SmnSpace::default();
+    let messages = Messages::new();
+    ColdBoot::retained([true, true], &hw.smn(), &messages).unwrap();
+    assert_eq!(
+        &*messages.calls.borrow(),
+        &[
+            (0x13, [0, 0, 0, 0xc000_0002, 0, 0]),
+            (0x13, [0, 0, 0, 0xc010_0002, 0, 0]),
+            (0x0a, [3, 0, 0, 0, 0, 0]),
+        ]
+    );
+    for bank in PME_BANKS {
+        assert!(
+            hw.smn()
+                .reg(NB_PCI_CTRL.offset(bank))
+                .is_set(NbPciCtrl::USB_PME_DISABLE)
+        );
+    }
+    for (guard, expected) in [
+        (1 << 9, &[][..]),
+        (1 << 10, &[(0x0a, [1, 0, 0, 0, 0, 0])][..]),
+    ] {
+        hw.set(GUARD, guard);
+        let messages = Messages::new();
+        ColdBoot::retained([true, false], &hw.smn(), &messages).unwrap();
+        assert_eq!(&*messages.calls.borrow(), expected);
+    }
+}
+
 fn tuning() -> Usb3Tuning {
     Usb3Tuning {
         word_1242d8: 7,

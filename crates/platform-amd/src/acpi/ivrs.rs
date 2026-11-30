@@ -26,8 +26,26 @@ use super::{Inputs, Iommu, RootBridgeAcpi};
 /// FCH device that issues the FCH IOAPIC and HPET requests: 00:14.0.
 const FCH_SOURCE: u16 = bdf(0, 0x14, 0);
 
-/// The device entries of the IOMMU of root bridge `index`.
+/// The device entries of the IOMMU of root bridge `index`: its own root
+/// bridge's, then those of the root bridges it hosts
+/// ([`RootBridgeAcpi::iommu_host`]; S4056 V241 Turin `AmdNbioDxe`
+/// `NbioCreateIvhd` `cb64`: a range and the NBIO IOAPIC of the IOHC at
+/// `RBIndex + 4` too).
 pub(super) fn devices(inputs: &Inputs, index: usize, windows: &[GsiWindow]) -> Vec<DeviceEntry> {
+    let hosted = inputs
+        .root_bridges
+        .iter()
+        .enumerate()
+        .filter(|(i, rb)| *i != index && rb.iommu.is_none() && rb.iommu_host == Some(index))
+        .flat_map(|(i, _)| own_devices(inputs, i, windows));
+    own_devices(inputs, index, windows)
+        .into_iter()
+        .chain(hosted)
+        .collect()
+}
+
+/// The device entries of root bridge `index` itself.
+fn own_devices(inputs: &Inputs, index: usize, windows: &[GsiWindow]) -> Vec<DeviceEntry> {
     let rb = &inputs.root_bridges[index];
     let buses = rb.root.buses();
     // The FCH IOAPIC passes ExtINT, NMI, INIT and LINT0/1 (legacy 8259 and

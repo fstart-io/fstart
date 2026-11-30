@@ -20,6 +20,8 @@ pub const fn patch_size(equivalence_id: u16) -> Option<usize> {
         // Family 19h models A0h-AFh: Siena. NFX BIOS directory type 0x66
         // instances 0..2 are each exactly 5568 bytes (A0 and A2 patches).
         0xaa => Some(0x15c0),
+        // Family 1Ah models 00h–1Fh, V241 BIOS directory type 66h.
+        0xb0..=0xb1 => Some(0x3820),
         _ => None,
     }
 }
@@ -73,13 +75,18 @@ mod tests {
             patch(0xa011, 0x15c0),
             patch(0xa110, 0x15c0),
             patch(0xaa02, 0x15c0),
+            patch(0xb020, 0x3820),
+            patch(0xb110, 0x3820),
             patch(0x8012, 0xc80),
         ]
         .concat();
         let ids: Vec<_> = patches(&blob)
             .map(|p| equivalence_id(p.unwrap()).unwrap())
             .collect();
-        assert_eq!(ids, [0x8310, 0xa011, 0xa110, 0xaa02, 0x8012]);
+        assert_eq!(
+            ids,
+            [0x8310, 0xa011, 0xa110, 0xaa02, 0xb020, 0xb110, 0x8012]
+        );
         assert!(patches(&[]).next().is_none());
     }
 

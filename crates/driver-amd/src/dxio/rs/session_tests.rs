@@ -2,7 +2,7 @@ use super::super::strap;
 use super::*;
 use crate::smn::testing::SmnSpace;
 use fstart_core::services::timer::ManualTimer;
-use mailbox::{ARGUMENTS, CONTROL, Control, DOORBELL, msg};
+use mailbox::{ARGUMENTS, CONTROL, Control, DOORBELL, DOORBELL_BRH, msg};
 
 // Model-only metadata, never hardware register definitions.
 const RAM_LO: u32 = 0xffff0000;
@@ -16,7 +16,17 @@ const STRAPS: u32 = RAM_LO + 24;
 struct Ram([u8; DMA_SIZE]);
 
 fn firmware(hw: &SmnSpace, address: u32, _: u32) {
-    if address != DOORBELL.address() {
+    let brh = hw.get(MODE) == 7;
+    let doorbell = if brh { DOORBELL_BRH } else { DOORBELL };
+    assert_ne!(
+        address,
+        if brh {
+            DOORBELL.address()
+        } else {
+            DOORBELL_BRH.address()
+        }
+    );
+    if address != doorbell.address() {
         return;
     }
     hw.set(COMMANDS, hw.get(COMMANDS) + 1);
@@ -73,6 +83,11 @@ fn firmware(hw: &SmnSpace, address: u32, _: u32) {
             assert_eq!(hw.get(PHASE), 1);
             assert_eq!(args[2..], [0; 4]);
             hw.set(STRAPS, hw.get(STRAPS) + 1);
+        }
+        msg::UBM_PERST => {
+            assert!(brh);
+            assert_eq!(hw.get(PHASE), mailbox::phase::PERST);
+            assert_eq!(args, [0x0201_0000, 0, 0, 0, 0, 0]);
         }
         msg::STATUS | msg::UPDATE_LINK | 0x22 => {}
         _ => panic!("unexpected request {command:x}"),
@@ -147,6 +162,138 @@ fn genoa_low_byte_encoding_retains_the_same_phase_and_dma_contract() {
     assert_eq!(session.state(), State::Trained);
     session.update(&[Some(0)], &timer).unwrap();
     assert_eq!(session.state(), State::Updated);
+}
+
+#[test]
+fn brh_fixed_port_uses_the_shared_bounded_dma_session() {
+    use crate::dxio::brh::Wrapper;
+    let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
+    let ptr = ram.0.as_mut_ptr();
+    let hw = setup(ptr);
+    hw.set(MODE, 7);
+    let wrappers = [Wrapper {
+        rb: 1,
+        id: 0,
+        reversed: false,
+    }];
+    let row = Config {
+        port: Port::pcie(96, 96),
+        ..pcie()
+    };
+    let prepared = Prepared::new_brh(0, &wrappers, &[row]).unwrap();
+    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
+    let timer = ManualTimer::new();
+    // SAFETY: synchronous owned DMA model; no accesses outlive this test.
+    let mut session = unsafe {
+        Session::new(
+            hw.smn(),
+            dma,
+            prepared,
+            coherent_model,
+            poll(),
+            NonZeroU32::new(3).unwrap(),
+        )
+    }
+    .unwrap();
+    session.submit(&timer).unwrap();
+    session.advance(&timer).unwrap();
+    assert_eq!(
+        &session.asks().unwrap()[0].bytes()[..4],
+        &0x0041_006fu32.to_le_bytes()
+    );
+    let commands = hw.get(COMMANDS);
+    assert_eq!(
+        session.write_strap(1, 0, strap::AER_EN, 1, &timer),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(hw.get(COMMANDS), commands);
+    for _ in 0..3 {
+        session.advance(&timer).unwrap();
+    }
+    session.update(&[Some(2)], &timer).unwrap();
+    assert_eq!(session.state(), State::Updated);
+}
+
+#[test]
+fn rs_ubm_preparation_sets_the_connector_indices_without_enabling_hotplug() {
+    let endpoints = [crate::dxio::ubm::Endpoint {
+        port: Port::pcie(96, 99),
+        hfc: 3,
+        dfc: 2,
+        perst: false,
+    }];
+    let prepared = Prepared::new_with_ubm(&[0], &[pcie()], &endpoints).unwrap();
+    assert_eq!(prepared.asks.len(), 2);
+    assert_eq!(&prepared.asks[1].bytes()[0x14..0x17], &[3, 2, 0]);
+    assert_eq!(prepared.asks[1].bytes()[0x0c] & 0xf0, 0);
+    assert!(matches!(
+        Prepared::new_with_ubm(&[1], &[pcie()], &endpoints),
+        Err(Error::Lanes(_))
+    ));
+}
+
+#[test]
+fn cold_ubm_composes_replied_lanes_with_ask_perst_and_lbid() {
+    use crate::dxio::{
+        brh::{Wrapper, ports},
+        ubm,
+    };
+    let connector = ubm::Connector {
+        first: 96,
+        wire_first: None,
+        width: 8,
+        slot: 16,
+        mux: 0x70,
+        channel: 0,
+    };
+    let endpoints = ubm::endpoints::<(), 4>(&[connector], |_, _| {
+        Ok([0, 0x0001_0100, u32::from_le_bytes([0, 4, 0, 5]), 4, 0, 0])
+    })
+    .unwrap();
+    let wrappers = [Wrapper {
+        rb: 1,
+        id: 0,
+        reversed: false,
+    }];
+    let prepared = Prepared::new_brh_with_ubm(&wrappers, &[], &endpoints).unwrap();
+    let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
+    let ptr = ram.0.as_mut_ptr();
+    let hw = setup(ptr);
+    hw.set(MODE, 7);
+    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
+    let timer = ManualTimer::new();
+    // SAFETY: the synchronous host model owns the DMA window.
+    let mut owner = unsafe {
+        Session::new(
+            hw.smn(),
+            dma,
+            prepared,
+            coherent_model,
+            poll(),
+            NonZeroU32::new(3).unwrap(),
+        )
+    }
+    .unwrap();
+    owner.submit(&timer).unwrap();
+    owner.advance(&timer).unwrap();
+    let map = ports::bind(
+        &wrappers,
+        &[endpoints[0].port],
+        owner.asks().unwrap(),
+        &[[0; 17]; 8],
+    )
+    .unwrap();
+    assert_eq!((map[0].ios, map[0].slot, map[0].devfn), (1, 0, 9));
+    assert_eq!(owner.release_ubm_perst(1, 0, 0, &timer), Err(Error::State));
+    owner.advance(&timer).unwrap();
+    owner.advance(&timer).unwrap();
+    owner.release_ubm_perst(1, 0, 0, &timer).unwrap();
+    owner.advance(&timer).unwrap();
+    assert_eq!(owner.asks().unwrap()[0].training_state(), ports::TRAINED);
+    owner
+        .update(&[Some(map[0].logical_bridge)], &timer)
+        .unwrap();
+    assert_eq!(owner.state(), State::Updated);
 }
 
 #[test]

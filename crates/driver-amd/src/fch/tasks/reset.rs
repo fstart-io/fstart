@@ -96,8 +96,7 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon) {
     // RTC register 0Ah: clear DV0 (bit 4).
     rtc::register::<_, rtc::FreqSelect::Register>(io, rtc::FREQ_SELECT)
         .modify(rtc::FreqSelect::BIT4::CLEAR);
-    irq::update(io, irq::MISC, 0, 0x0A);
-    irq::update(io, irq::MISC0, 0x66, 0x10);
+    irq::legacy_defaults(io);
     if generation == Silicon::Zp {
         io.write8(u32::from(ASF_IO) + 0x0E, 0x70);
     }

@@ -6,10 +6,10 @@ pub mod uart;
 pub mod usb;
 
 use super::acpimmio::{
-    AcpiConfigHigh, AcpiPorts, CgPllConfig1, CgPllConfig3, CgPllConfig4, CgPllConfig5, Decode,
-    MISC_48, MISC_CGPLL_CONFIG1, MISC_CGPLL_CONFIG3, MISC_CGPLL_CONFIG4, MISC_CGPLL_CONFIG5,
-    MISC_CLK_CNTL1, Misc48, MiscClkCntl1, PM_ACPI_CONFIG_HIGH, PM_D2, PM_DECODE, PM_PCI_CONTROL,
-    PM_RESET_CONTROL1, PciControl, PmioDebug, ResetControl1,
+    AcpiPorts, CgPllConfig1, CgPllConfig3, CgPllConfig4, CgPllConfig5, Decode, MISC_48,
+    MISC_CGPLL_CONFIG1, MISC_CGPLL_CONFIG3, MISC_CGPLL_CONFIG4, MISC_CGPLL_CONFIG5, MISC_CLK_CNTL1,
+    Misc48, MiscClkCntl1, PM_D2, PM_DECODE, PM_PCI_CONTROL, PM_RESET_CONTROL1, PciControl,
+    PmioDebug, ResetControl1,
 };
 use super::{FchHw, irq, sx};
 use crate::window::Window;
@@ -150,7 +150,6 @@ pub fn route_legacy(fch: &impl FchHw) {
 /// supply's power-good come back without a power-button press). A device
 /// that is to wake the system does it through its GPE.
 pub fn acpi_mode(fch: &impl FchHw, ports: &AcpiPorts) {
-    use super::acpimmio::{Pm1Control, Pm1Enable};
     route_legacy(fch);
     fstart_arch::x86::legacy_pc::initialize_pic(0x20, 0x28);
     for mask in [0x21u16, 0xa1] {
@@ -161,17 +160,7 @@ pub fn acpi_mode(fch: &impl FchHw, ports: &AcpiPorts) {
         .modify(PciControl::FORCE_SLPSTATE_RETRY::CLEAR + PciControl::FORCE_STPCLK_RETRY::CLEAR);
     acpi.at(PM_RESET_CONTROL1)
         .modify(ResetControl1::SLP_TYPE_EN::SET);
-    acpi.at(PM_ACPI_CONFIG_HIGH)
-        .modify(AcpiConfigHigh::PWRBTN_EN::SET);
-    // A cold boot after an S5 shutdown still reads SLP_TYP 5.
-    let control = fch
-        .io()
-        .reg::<u16, Pm1Control::Register>(ports.control.into());
-    control.modify(Pm1Control::SLP_TYP.val(0) + Pm1Control::SLP_EN::CLEAR);
-    fch.io()
-        .reg::<u16, Pm1Enable::Register>(u32::from(ports.event) + 2)
-        .write(Pm1Enable::PCIEXP_WAKE_DIS::SET);
-    sx::acpi_mode(fch, ports, true);
+    sx::cold_direct_acpi(fch, ports);
 }
 
 /// A PCIe slot reset (PERST#) output of a board: its pad, and the drive

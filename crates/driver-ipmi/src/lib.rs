@@ -20,6 +20,9 @@ pub const NETFN_SENSOR_EVENT: u8 = 0x04;
 pub const NETFN_STORAGE: u8 = 0x0a;
 const GET_CHASSIS_STATUS: u8 = 0x01;
 const SET_ACPI_POWER_STATE: u8 = 0x06;
+const GET_SELF_TEST: u8 = 0x04;
+const SET_WATCHDOG: u8 = 0x24;
+const GET_WATCHDOG: u8 = 0x25;
 const GET_SYSTEM_GUID: u8 = 0x37;
 const GET_FRU_INVENTORY_AREA_INFO: u8 = 0x10;
 const READ_FRU_DATA: u8 = 0x11;
@@ -38,6 +41,46 @@ pub enum Error {
     /// A transaction failed and the interface could not be brought back
     /// to idle ([`kcs::Kcs::abort`]): it is not the OS's to use as it was.
     Stuck,
+}
+
+fn stop_os_load_request(data: &[u8]) -> Result<Option<[u8; 6]>, Error> {
+    let [
+        timer_use,
+        action,
+        pre_timeout,
+        _,
+        count_low,
+        count_high,
+        _,
+        _,
+    ] = *<&[u8; 8]>::try_from(data.get(..8).ok_or(Error::Short)?).map_err(|_| Error::Short)?;
+    // Get bit 6 is Running. Set bit 6 is Don't Stop, so clear it;
+    // keep Don't Log and use 3 (BIOS OS-load). Byte 3 is the expiration
+    // flag clear mask: use zero to preserve the BMC's diagnostics.
+    Ok((timer_use & 0x47 == 0x43).then_some([
+        timer_use & 0x87,
+        action & 0x77,
+        pre_timeout,
+        0,
+        count_low,
+        count_high,
+    ]))
+}
+
+#[cfg(test)]
+#[test]
+fn watchdog_cleanup_does_not_stop_other_bmc_timers() {
+    let reply = [0xc3, 0x21, 2, 8, 0x10, 0x0e, 4, 0];
+    assert_eq!(
+        stop_os_load_request(&reply),
+        Ok(Some([0x83, 0x21, 2, 0, 0x10, 0x0e]))
+    );
+    for timer in [0xc1, 0xc2, 0xc4, 0x83] {
+        let mut other = reply;
+        other[0] = timer;
+        assert_eq!(stop_os_load_request(&other), Ok(None));
+    }
+    assert_eq!(stop_os_load_request(&reply[..7]), Err(Error::Short));
 }
 
 /// A standard SEL record (IPMI 2.0 table 32-1); the BMC assigns the ID and
@@ -177,6 +220,23 @@ impl SleepNotify {
         kcs.idle().then(|| kcs.set_acpi_power_state(system, device))
     }
 
+    /// S5 notification for platforms handing ACPI to the OS with SCI
+    /// already enabled. No S3/S4 methods or firmware wake state are added.
+    #[cfg(feature = "acpi")]
+    pub fn s5_aml(&self, smi_cmd: u16) -> alloc::vec::Vec<u8> {
+        let command = self.sw_smi_base + 5;
+        fstart_acpi::acpi_dsl! {
+            Scope("\\") {
+                OperationRegion("BSMP", SystemIO, #{word smi_cmd}, 1u8);
+                Field("BSMP", ByteAcc, NoLock, Preserve) { BSMC, 8, }
+                Method("_PTS", 1, NotSerialized) {
+                    If (Arg0 == 5u8) { BSMC = #{byte command}; }
+                }
+            }
+        }
+        .into()
+    }
+
     /// The DSDT's side of AMI's BmcAcpi convention, on the chipset's SMI
     /// command port `smi_cmd`: raise `sw_smi_base + Sx` before sleep and
     /// `sw_smi_base` at boot and wake, which [`Self::report`] handles in SMM.
@@ -219,6 +279,27 @@ where
     S: tock_registers::interfaces::Readable<T = u8, R = kcs::Status::Register>
         + tock_registers::interfaces::Writeable<T = u8, R = kcs::Status::Register>,
 {
+    /// IPMI Get Self Test Results. Both result bytes are required.
+    pub fn self_test(&mut self) -> Result<[u8; 2], Error> {
+        let mut buffer = [0; 8];
+        let data = self.request(NETFN_APP, GET_SELF_TEST, &[], &mut buffer)?;
+        let pair = data.get(..2).ok_or(Error::Short)?;
+        Ok([pair[0], pair[1]])
+    }
+
+    /// Stop a stale running BIOS OS-load watchdog without replacing the
+    /// expiry configuration or touching a watchdog owned by another use.
+    /// IPMI Get/Set Watchdog Timer (27.2–27.3).
+    pub fn stop_inherited_os_load_watchdog(&mut self) -> Result<bool, Error> {
+        let mut buffer = [0; 12];
+        let data = self.request(NETFN_APP, GET_WATCHDOG, &[], &mut buffer)?;
+        let Some(request) = stop_os_load_request(data)? else {
+            return Ok(false);
+        };
+        self.request(NETFN_APP, SET_WATCHDOG, &request, &mut buffer)?;
+        Ok(true)
+    }
+
     pub fn chassis_status(&mut self) -> Result<ChassisStatus, Error> {
         let mut buffer = [0; 8];
         let data = self.request(NETFN_CHASSIS, GET_CHASSIS_STATUS, &[], &mut buffer)?;
@@ -374,6 +455,20 @@ where
             &mut buffer,
         )
         .map(drop)
+    }
+
+    /// Log `record` in the BMC's SEL as it is: Add SEL Entry, or a Platform
+    /// Event Message where the BMC refuses that with a completion code
+    /// (the S8040's). OpenBMC's Platform Event keeps only the event data
+    /// (S4056: sensor type "reserved", event type 0); its Add SEL Entry
+    /// keeps the record.
+    /// Panic-free for SMM: the record ID the BMC answers is not parsed.
+    pub fn log_event(&mut self, record: &SelRecord) -> Result<(), Error> {
+        let mut buffer = [0; 8];
+        match self.request(NETFN_STORAGE, ADD_SEL_ENTRY, record.as_bytes(), &mut buffer) {
+            Err(Error::Completion(_)) => self.platform_event(record),
+            other => other.map(drop),
+        }
     }
 
     /// Add an OEM non-timestamped entry. Unsupported BMCs return a completion

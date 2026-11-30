@@ -56,6 +56,7 @@ const _: () = {
 };
 
 impl crate::rs::Variant for Dense {
+    const SOC: crate::board::SocId = crate::board::SocId::Siena;
     const NAME: &'static str = "siena";
     /// Family 19h model A0h, the RSDN cores.
     const SIGNATURES: &'static [u32] = &[0x00aa_0f00];

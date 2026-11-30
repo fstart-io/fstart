@@ -134,7 +134,9 @@ mod tests {
                 base: 0x1000 * u64::from(id),
             }),
             ioapic_features: 0,
+            routes: None,
             iommu: None,
+            iommu_host: None,
         };
         // NBIO3 (bus 0, the FCH NBIO) has ID 0xF4 on the SP3 donors: GSI
         // 120. A root bridge without an IOAPIC has no window.

@@ -464,7 +464,8 @@ fn sp4_pci_roots_and_host_bridges() {
         ]
     );
     // Next to each root bridge, the motherboard device of its die: the
-    // non-PCI pool, and on die 0 the ECAM window.
+    // non-PCI pool but the NBIO IOAPIC page the MADT describes, and on die
+    // 0 the ECAM window.
     for (die, pool) in [(0, 0xef80_0000u32), (1, 0xe780_0000)] {
         let name = std::format!("MBR{die}");
         let device = aml.windows(4).position(|n| n == name.as_bytes()).unwrap();
@@ -476,7 +477,12 @@ fn sp4_pci_roots_and_host_bridges() {
                 .windows(fixed.len())
                 .position(|bytes| bytes == fixed)
         };
-        assert!(fixed(pool, NONPCI_MMIO_SIZE).is_some_and(|at| at < 64));
+        let ioapic = state.ioapics[die];
+        assert_eq!(ioapic, pool + (7 << 20));
+        assert!(fixed(pool, 7 << 20).is_some_and(|at| at < 64));
+        let after = NONPCI_MMIO_SIZE - (7 << 20) - 0x1000;
+        assert!(fixed(ioapic + 0x1000, after).is_some_and(|at| at < 64));
+        assert!(fixed(pool, NONPCI_MMIO_SIZE).is_none());
         // (The test's ECAM is test RAM above 4 GiB: not a 32-bit descriptor.)
         let owns_ecam = roots[die]
             .motherboard()

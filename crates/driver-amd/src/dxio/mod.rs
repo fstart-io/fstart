@@ -37,6 +37,7 @@ use lanes::Engine;
 use wire::{ANCILLARY_MAX, ENGINE_HEAP_MAX, FwEngine, Heaps, MAX_ENGINES};
 use zerocopy::FromBytes;
 
+pub mod brh;
 mod descriptor;
 pub mod encode;
 pub mod hotplug;
@@ -47,6 +48,7 @@ pub mod rv;
 pub mod ssp;
 #[rustfmt::skip]
 pub mod tables;
+pub mod ubm;
 pub mod wire;
 pub mod zp;
 /// DXIO opcodes (`args[0]`). Names as in Oxide's `milan/dxio_impl.h`,

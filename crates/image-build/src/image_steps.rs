@@ -169,6 +169,34 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                 seed.take().as_ref(),
                 &mut outputs.notes,
             )?,
+            ImageOperation::AmdEfsPair(halves) => {
+                let mut bytes = Vec::with_capacity(2 * halved_flash::HALF_SIZE);
+                let mut receipts = Vec::new();
+                let seed = seed.take();
+                for half in halves.iter() {
+                    let (image, receipt) =
+                        build_amd_efs(ctx, half, consumed.as_deref(), seed.as_ref())?;
+                    if !image.is_whole_flash(halved_flash::HALF_SIZE as u32) {
+                        return Err("AMD EFS pair contains a fragment".into());
+                    }
+                    let offset = bytes.len();
+                    bytes.extend_from_slice(&image.bytes);
+                    receipts.push(serde_json::json!({"origin": offset, "image": receipt}));
+                }
+                let output = ctx.output_dir.join(format!("{}.rom", ctx.board_name));
+                write_amd_image(
+                    ctx,
+                    &output,
+                    &bytes,
+                    &serde_json::json!({
+                        "bytes": bytes.len(), "sha256": sha256(&bytes), "halves": receipts,
+                    }),
+                )?;
+                outputs
+                    .notes
+                    .push(format!("Paired AMD flash image: {}", output.display()));
+                output
+            }
             ImageOperation::AmdHalvedFlash(operation) => amd_halved_flash(
                 ctx,
                 operation,
@@ -282,6 +310,36 @@ fn amd_efs(
     seed: Option<&crate::options::Seed>,
     notes: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
+    let (image, receipt) = build_amd_efs(ctx, operation, ffs, seed)?;
+    let whole = image.is_whole_flash(operation.flash_size);
+    let output = ctx.output_dir.join(if whole {
+        format!("{}.rom", ctx.board_name)
+    } else {
+        format!("{}-psp-fragment.bin", ctx.board_name)
+    });
+    write_amd_image(ctx, &output, &image.bytes, &receipt)?;
+    notes.push(if whole {
+        format!(
+            "AMD flash image: {} (reset image at {:#x})",
+            output.display(),
+            image.facts.reset_offset
+        )
+    } else {
+        format!(
+            "PSP partition fragment {} at flash offset {:#x}; NOT a factory/flash-ready image",
+            output.display(),
+            image.offset
+        )
+    });
+    Ok(output)
+}
+
+fn build_amd_efs(
+    ctx: &ImageContext<'_>,
+    operation: &crate::amd::assembly::AmdAssembly,
+    ffs: Option<&Path>,
+    seed: Option<&crate::options::Seed>,
+) -> Result<(crate::amd::assembly::AmdImage, serde_json::Value), String> {
     let bindings = operation.bindings()?;
     let sources = bindings
         .iter()
@@ -297,12 +355,6 @@ fn amd_efs(
     let image =
         operation.assemble_seeded(&source_refs, &reset_bytes, ffs_bytes.as_deref(), seed)?;
     let whole = image.is_whole_flash(operation.flash_size);
-    let output = ctx.output_dir.join(if whole {
-        format!("{}.rom", ctx.board_name)
-    } else {
-        format!("{}-psp-fragment.bin", ctx.board_name)
-    });
-    ctx.files.write(&output, &image.bytes)?;
     let receipt = serde_json::json!({
         "flash_offset": image.offset,
         "bytes": image.bytes.len(),
@@ -310,6 +362,9 @@ fn amd_efs(
         "sha256": sha256(&image.bytes),
         "efs": image.facts.efs,
         "reset_offset": image.facts.reset_offset,
+        "reset_destination": image.facts.reset_destination,
+        "reset_size": image.facts.reset_size,
+        "apob_destination": image.facts.apob_destination,
         "inputs": bindings.iter().zip(&sources).map(|(binding, bytes)| serde_json::json!({
             "environment": binding.environment, "path": binding.path, "sha256": sha256(bytes),
         })).collect::<Vec<_>>(),
@@ -317,25 +372,20 @@ fn amd_efs(
         "reset_sha256": sha256(&reset_bytes),
         "ffs_sha256": ffs_bytes.as_deref().map(sha256),
     });
-    let metadata = output.with_extension("json");
+    Ok((image, receipt))
+}
+
+fn write_amd_image(
+    ctx: &ImageContext<'_>,
+    output: &Path,
+    bytes: &[u8],
+    receipt: &serde_json::Value,
+) -> Result<(), String> {
+    ctx.files.write(output, bytes)?;
     ctx.files.write(
-        &metadata,
-        &serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
-    )?;
-    notes.push(if whole {
-        format!(
-            "AMD flash image: {} (reset image at {:#x})",
-            output.display(),
-            image.facts.reset_offset
-        )
-    } else {
-        format!(
-            "PSP partition fragment {} at flash offset {:#x}; NOT a factory/flash-ready image",
-            output.display(),
-            image.offset
-        )
-    });
-    Ok(output)
+        &output.with_extension("json"),
+        &serde_json::to_vec_pretty(receipt).map_err(|e| e.to_string())?,
+    )
 }
 
 /// Compose the consumed FFS artefact and the reset stage with the halves

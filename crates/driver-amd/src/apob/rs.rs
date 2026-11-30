@@ -11,12 +11,9 @@
 //!
 //! Recovered from the S8040's ApobRsPei and its memory consumers; the
 //! S8040 and the Onyx boot with them.
-use heapless::Vec;
-use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
+use super::{Apob, ApobError, topology};
 
-use super::{Apob, ApobError, group, instance};
-
-pub mod memory;
+pub use super::ddr5 as memory;
 
 /// The 9/9 hole of the PSP's ACPI EINJ command buffer (openSIL
 /// `ReservedRasEinj`, `xUSL/Include/ApobCmn.h:429`; [`crate::psp::einj`]).
@@ -26,127 +23,14 @@ pub const HOLE_RAS_EINJ: u32 = 15;
 pub const CCDS: usize = 12;
 const CCXS: usize = 2;
 const CORES: usize = 8;
-const ABSENT: u8 = super::ccx::ABSENT;
 
-#[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
-#[repr(C)]
-struct RawCore {
-    id: u8,
-    threads: [u8; 2],
-}
+pub type CoreMap = topology::CoreMap<CCDS, CCXS, CORES>;
+pub type Ccd = topology::Ccd<CCXS, CORES>;
+pub type Ccx = topology::Ccx<CORES>;
+pub use topology::Core;
 
-#[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
-#[repr(C)]
-struct RawCcx {
-    id: u8,
-    cores: [RawCore; CORES],
-}
-
-#[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
-#[repr(C)]
-struct RawCcd {
-    id: u8,
-    ccxs: [RawCcx; CCXS],
-}
-
-/// A present core: its slot in the complex and its physical ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Core {
-    pub logical: u8,
-    pub id: u8,
-    pub threads: [bool; 2],
-}
-
-/// A present L3 complex.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ccx {
-    pub logical: u8,
-    pub id: u8,
-    pub cores: Vec<Core, CORES>,
-}
-
-/// A present CCD: its slot and its physical ID (the `0x2000000` SMN stride
-/// of its registers).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ccd {
-    pub logical: u8,
-    pub id: u8,
-    pub ccxs: Vec<Ccx, CCXS>,
-}
-
-/// The present CCDs, complexes and cores of one socket, in record order.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CoreMap {
-    pub ccds: Vec<Ccd, CCDS>,
-}
-
-impl CoreMap {
-    /// Enabled threads.
-    pub fn threads(&self) -> usize {
-        self.cores()
-            .map(|(_, _, c)| c.threads.iter().filter(|&&t| t).count())
-            .sum()
-    }
-
-    /// Every present core with its CCD and complex.
-    pub fn cores(&self) -> impl Iterator<Item = (&Ccd, &Ccx, &Core)> {
-        self.ccds.iter().flat_map(|d| {
-            d.ccxs
-                .iter()
-                .flat_map(move |x| x.cores.iter().map(move |c| (d, x, c)))
-        })
-    }
-}
-
-/// The 3/3 record of `socket`. A physical ID out of range or seen twice is
-/// an error.
 pub fn core_map(apob: &Apob<'_>, socket: u8) -> Result<CoreMap, ApobError> {
-    let entry = apob.find(group::CCX, 3, instance(socket, 0))?;
-    let raw: &[RawCcd; CCDS] = entry.at(0x30)?;
-    let bad = |value: u8| ApobError::Value {
-        group: group::CCX,
-        kind: 3,
-        value: value.into(),
-    };
-    let unique = |ids: &mut u16, id: u8, limit: usize| {
-        if usize::from(id) >= limit || *ids & 1 << id != 0 {
-            return Err(bad(id));
-        }
-        *ids |= 1 << id;
-        Ok(())
-    };
-    let mut map = CoreMap::default();
-    let mut ccd_ids = 0;
-    for (logical, d) in (0u8..).zip(raw).filter(|(_, d)| d.id != ABSENT) {
-        unique(&mut ccd_ids, d.id, CCDS)?;
-        let mut ccd = Ccd {
-            logical,
-            id: d.id,
-            ccxs: Vec::new(),
-        };
-        let mut ccx_ids = 0;
-        for (logical, x) in (0u8..).zip(&d.ccxs).filter(|(_, x)| x.id != ABSENT) {
-            unique(&mut ccx_ids, x.id, CCXS)?;
-            let mut ccx = Ccx {
-                logical,
-                id: x.id,
-                cores: Vec::new(),
-            };
-            let mut core_ids = 0;
-            for (logical, c) in (0u8..).zip(&x.cores).filter(|(_, c)| c.id != ABSENT) {
-                unique(&mut core_ids, c.id, CORES)?;
-                // The capacities are the record's array lengths.
-                let _ = ccx.cores.push(Core {
-                    logical,
-                    id: c.id,
-                    threads: c.threads.map(|t| t != 0),
-                });
-            }
-            let _ = ccd.ccxs.push(ccx);
-        }
-        let _ = map.ccds.push(ccd);
-    }
-    Ok(map)
+    CoreMap::read(apob, socket, false)
 }
 
 #[cfg(test)]
@@ -192,6 +76,31 @@ mod tests {
             .entry(3, 3, 0, &topology()[..8 * 0x33])
             .build();
         assert!(core_map(&Apob::new(&short, Variant::Gn).unwrap(), 0).is_err());
+    }
+
+    #[test]
+    fn dense_launch_covers_two_ccxs_on_eight_ccds() {
+        let mut body = vec![0xff; CCDS * 0x33];
+        for ccd in 0..8 {
+            let start = ccd * 0x33;
+            body[start] = ccd as u8;
+            for ccx in 0..2 {
+                let complex = start + 1 + ccx * 0x19;
+                body[complex] = ccx as u8;
+                for core in 0..8 {
+                    let offset = complex + 1 + core * 3;
+                    body[offset..offset + 3].copy_from_slice(&[core as u8, 1, 1]);
+                }
+            }
+        }
+        let bytes = Builder::new(0x21).entry(3, 3, 0, &body).build();
+        let map = core_map(&Apob::new(&bytes, Variant::Gn).unwrap(), 0).unwrap();
+        assert_eq!(map.threads(), 256);
+        use crate::ccx::rs::{Launch, LaunchError, launch_order};
+        let slots = launch_order::<255>(&map).unwrap();
+        assert_eq!(slots.first(), Some(&Launch { ccd: 0, bit: 1 }));
+        assert_eq!(slots.last(), Some(&Launch { ccd: 7, bit: 31 }));
+        assert_eq!(launch_order::<191>(&map), Err(LaunchError::Capacity));
     }
 
     #[test]

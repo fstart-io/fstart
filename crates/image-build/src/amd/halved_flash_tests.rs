@@ -326,6 +326,7 @@ fn packed_half(generation: Generation) -> PackedHalf {
             soft_fuse: None,
             two_level: true,
             generation_mask: None,
+            generation_word: None,
             espi: None,
             psp: vec![file(0, Level::One, "key"), file(1, Level::Both, "boot")],
             bios: vec![

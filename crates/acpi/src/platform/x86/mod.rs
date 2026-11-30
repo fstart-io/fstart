@@ -229,7 +229,10 @@ fn xapic_entry(uid: usize, apic_id: u32) -> Option<(u8, u8)> {
 ///
 /// Local APIC entries for each CPU (x2APIC entries for IDs an xAPIC entry
 /// can't hold), I/O APICs, Interrupt Source Overrides and the Local APIC NMI
-/// connection.
+/// connection. A CPU whose APIC ID fits an xAPIC entry but whose UID does
+/// not makes every entry an x2APIC one: OSes ignore an x2APIC entry with an
+/// ID below 0xFF when xAPIC entries are present (Linux's
+/// `acpi_parse_x2apic`).
 fn build_madt(config: &X86Config) -> Vec<u8> {
     use acpi_tables::Aml;
     use acpi_tables::sdt::Sdt;
@@ -254,8 +257,13 @@ fn build_madt(config: &X86Config) -> Vec<u8> {
     // entries; this builder only emits enabled processors (bit 0 set).
     const LAPIC_ENABLED: u32 = 1;
     let mut x2apic = false;
+    let all_x2apic = config
+        .apic_ids
+        .iter()
+        .enumerate()
+        .any(|(uid, &apic_id)| apic_id < 0xff && xapic_entry(uid, apic_id).is_none());
     for (uid, &apic_id) in config.apic_ids.iter().enumerate() {
-        if let Some((uid, id)) = xapic_entry(uid, apic_id) {
+        if let Some((uid, id)) = xapic_entry(uid, apic_id).filter(|_| !all_x2apic) {
             // Processor Local APIC (type 0, length 8)
             madt.append_slice(&[0, 8, uid, id]);
             madt.append_slice(&LAPIC_ENABLED.to_le_bytes());
@@ -422,6 +430,32 @@ mod tests {
         assert_eq!(of(4).next().unwrap().1, &[4, 6, 0xff, 5, 0, 1]);
         assert_eq!(of(10).count(), 1);
         assert_eq!(madt.iter().fold(0u8, |a, &x| a.wrapping_add(x)), 0);
+    }
+
+    /// 384 threads, the first thread of every core first: UIDs from 255 on
+    /// have APIC IDs below 0xFF too, so every CPU is an x2APIC entry with
+    /// its own ID and UID.
+    #[test]
+    fn madt_with_uids_beyond_xapic_is_all_x2apic() {
+        let mut config = test_config();
+        let ids: Vec<u32> = (0..384u32)
+            .map(|i| if i < 192 { 2 * i } else { 2 * (i - 192) + 1 })
+            .collect();
+        config.apic_ids = ids.clone();
+        let madt = build_madt(&config);
+        let entries = madt_entries(&madt);
+        assert_eq!(entries.iter().filter(|(k, _)| *k == 0).count(), 0);
+        let x2apic: Vec<_> = entries
+            .iter()
+            .filter(|(k, _)| *k == 9)
+            .map(|(_, e)| {
+                (
+                    u32::from_le_bytes(e[4..8].try_into().unwrap()),
+                    u32::from_le_bytes(e[12..16].try_into().unwrap()),
+                )
+            })
+            .collect();
+        assert_eq!(x2apic, ids.iter().copied().zip(0..).collect::<Vec<_>>());
     }
 
     #[test]

@@ -50,6 +50,26 @@ fn a_vendor_zip_donates_the_image_with_the_boards_firmware() {
 }
 
 #[test]
+fn a_declared_zip_member_has_priority_but_still_needs_board_firmware() {
+    let slot = "ES378AMS.241/ES378AMS.241";
+    let good = vec![0x5a; 1 << 20];
+    let other = vec![0xff; 1 << 20];
+    let archive = zip(&[(slot, &good), ("msiboot.rom", &other)]);
+    assert_eq!(
+        image_with_member(&archive, Some(slot), &ours)
+            .unwrap()
+            .member
+            .as_deref(),
+        Some(slot)
+    );
+    for name in ["msiboot.rom", "ES378AMS.241", "not-present.rom"] {
+        assert!(image_with_member(&archive, Some(name), &ours).is_err());
+    }
+    let wrong = zip(&[(slot, &other), ("another.rom", &good)]);
+    assert!(image_with_member(&wrong, Some(slot), &ours).is_err());
+}
+
+#[test]
 fn copies_of_one_image_are_one() {
     // Vendor updates ship one copy per flash tool (flashabl.rom, image.bin).
     let rom = vec![0x5a; 1 << 20];

@@ -42,7 +42,7 @@ pub fn decode_pstate(index: u8, raw: u64) -> Option<Pstate> {
     })
 }
 
-/// The enabled P-states up to PstateMaxVal, for `_PSS`.
+/// The enabled P-states up to PstateMaxVal, for `_PSS` (Family 17h–19h).
 pub fn pstates<M: MsrAccess + ?Sized>(cpu: &M) -> Vec<Pstate, 8> {
     let max = cpu
         .reg(PSTATE_CURRENT_LIMIT)
@@ -50,6 +50,16 @@ pub fn pstates<M: MsrAccess + ?Sized>(cpu: &M) -> Vec<Pstate, 8> {
     (0..=max)
         .filter_map(|i| decode_pstate(i, cpu.reg(PSTATE_0.offset(i.into())).get()))
         .collect()
+}
+
+/// Family-aware `_PSS` P-states. Family 1Ah uses a 12-bit FID / SVI3 layout
+/// and native `_CPC`, so legacy `_PSS` is omitted there.
+pub fn pstates_for_family<M: MsrAccess + ?Sized>(cpu: &M, family: u32) -> Vec<Pstate, 8> {
+    if family >= 0x1a {
+        Vec::new()
+    } else {
+        pstates(cpu)
+    }
 }
 
 /// What `_CST` needs (AmdCcx C-state info protocol).
@@ -211,6 +221,8 @@ mod tests {
         assert!(decode_pstate(1, 0x8c).is_none());
         let cpu = MsrSpace::new([(0xc001_0061, 0x10), (0xc001_0064, raw), (0xc001_0065, raw)]);
         assert_eq!(pstates(&cpu).len(), 2);
+        assert_eq!(pstates_for_family(&cpu, 0x19).len(), 2);
+        assert!(pstates_for_family(&cpu, 0x1a).is_empty());
     }
 
     #[test]

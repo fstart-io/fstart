@@ -237,7 +237,7 @@ pub use fstart_smm::SmmContext;
 #[cfg(feature = "bundle-smm")]
 pub use fstart_smm::smm_bin;
 #[cfg(feature = "smm")]
-pub use handler::{Ecam, SmmFch, handle, handle_with, with, with_fch};
+pub use handler::{Ecam, SmmFch, handle, handle_with, with, with_fch, with_fch_mmio};
 
 #[cfg(feature = "smm")]
 pub(crate) mod psp;
@@ -302,6 +302,19 @@ mod handler {
     #[inline(always)]
     pub fn with_fch<R>(ecam_base: u64, f: impl FnOnce(&SmmFch) -> R) -> R {
         fstart_pci::ecam::init(ecam_base as usize);
+        let host = PciAddress::default();
+        // SAFETY: SMM owns the CPU; the index is restored below.
+        let saved = unsafe { Ecam.read(host, fstart_driver_amd::smn::SMN_INDEX) };
+        let result = with_fch_mmio(f);
+        // SAFETY: as above.
+        unsafe { Ecam.write(host, fstart_driver_amd::smn::SMN_INDEX, saved) };
+        result
+    }
+
+    /// The FCH's low MMIO and I/O ports, for a handler that never accesses
+    /// PCI configuration space or SMN. The SMM tables only map low 4 GiB.
+    #[inline(always)]
+    pub fn with_fch_mmio<R>(f: impl FnOnce(&SmmFch) -> R) -> R {
         // SAFETY: ring 0 in SMM; the P-state MSRs.
         let timer = Tsc::native(&unsafe { fstart_arch::x86::cpu::msr::NativeMsr::new() });
         // SAFETY: SMM owns the CPU; the FCH ACPI-MMIO block, MMIO and ports
@@ -316,13 +329,7 @@ mod handler {
                 timer,
             }
         };
-        let host = PciAddress::default();
-        // SAFETY: SMM owns the CPU; the index is restored below.
-        let saved = unsafe { Ecam.read(host, fstart_driver_amd::smn::SMN_INDEX) };
-        let result = f(&fch);
-        // SAFETY: as above.
-        unsafe { Ecam.write(host, fstart_driver_amd::smn::SMN_INDEX, saved) };
-        result
+        f(&fch)
     }
 
     /// The SMU of die 0 or socket 0 through bus 0, for the sleep entry;

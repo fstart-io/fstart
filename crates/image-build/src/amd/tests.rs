@@ -50,6 +50,7 @@ fn typed_operation_packs_real_reset_input_without_a_fictitious_ffs_image() {
         soft_fuse: Some(raw.soft_fuse),
         two_level: false,
         generation_mask: None,
+        generation_word: None,
         espi: None,
         psp: vec![FileBlob {
             key: raw.psp[0].key,
@@ -490,6 +491,7 @@ fn check_native_image(reset_size: u32, reset_offset: u32) {
         soft_fuse: Some(0x3000_0000),
         two_level: false,
         generation_mask: None,
+        generation_word: None,
         espi: None,
         psp: vec![FileBlob {
             key: Key::new(1, 0, 0),
@@ -621,7 +623,12 @@ fn native_settings_seed_changes_only_the_reserved_extent() {
         size: 0x4_0000,
     };
     plan.nvram = Some(store);
-    let sources: [&[u8]; 3] = [&[0x11; 0x400], &[0x22; 0x400], &[0x33; 0x400]];
+    let sources: [&[u8]; 4] = [
+        &[0x11; 0x400],
+        &[0x22; 0x400],
+        &[0x33; 0x400],
+        &[0x44; 0x400],
+    ];
     let plain = plan.assemble(&sources, &stage, Some(&ffs)).unwrap();
     let mut seed = Seed {
         offset: store.offset,
@@ -679,9 +686,13 @@ fn offset_addressed(flash_size: u32, slot: BiosDirectorySlot) -> AmdAssembly {
                 soft_fuse: None,
                 two_level: true,
                 generation_mask: Some(1),
+                generation_word: None,
                 espi: Some([0x0e, 0xff, 0xff, 0xff]),
                 psp: vec![file(0, Level::One, "key"), file(1, Level::Both, "boot")],
-                bios: vec![file(bios::APCB_BACKUP, Level::Both, "apcb")],
+                bios: vec![
+                    file(bios::APCB_BACKUP, Level::Both, "apcb"),
+                    file(bios::MICROCODE, Level::Two, "microcode"),
+                ],
                 fixed: vec![assembly::FixedEntry {
                     psp: false,
                     key: Key::new(0x63, 0, 0),
@@ -727,6 +738,14 @@ fn offset_addressed_images_span_large_parts_with_the_socs_generation_word() {
         image.bytes[0x2_0024..0x2_0028],
         0xffff_fffeu32.to_le_bytes()
     );
+    let flash = fstart_amdfw_format::Flash::new(&image.bytes)
+        .with_profile(fstart_amdfw_format::Profile::SIENA);
+    let bios_dirs = flash
+        .bios_directories_checked(BiosDirectorySlot::Family19h)
+        .unwrap();
+    let (level2, entry) = bios_dirs.find(bios::MICROCODE, None, None).unwrap();
+    assert_eq!(level2.offset, bios_dirs.level2.unwrap().offset);
+    assert_eq!(level2.data(entry).unwrap(), sources[3]);
     assert_eq!(image.facts.reset_offset, 0xa0_0000);
     assert_eq!(image.facts.apob_destination, 0x7590_0000);
     assert_eq!(image.bytes[0xa0_0000..0x100_0000], stage);

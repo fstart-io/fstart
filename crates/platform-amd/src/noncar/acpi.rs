@@ -34,6 +34,7 @@ pub fn root_bridge(
         }),
         // Every die reaches its own NBIO's registers.
         ioapic_features: IOAPIC_FEATURES_ENABLE.address(),
+        routes: None,
         iommu: iommu.map(|iommu| Iommu {
             base: iommu.base,
             registers: IommuRegisters {
@@ -46,6 +47,7 @@ pub fn root_bridge(
                 counter_config: iommu.counter_config,
             },
         }),
+        iommu_host: None,
     }
 }
 

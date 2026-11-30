@@ -8,6 +8,7 @@ pub fn map_ram(e820: &E820State, pci: &fstart_pci::PciEcam) -> Result<(), Servic
         .entries()
         .iter()
         .map(|entry| (entry.addr, entry.size))
+        .chain([(pci.ecam_base(), pci.ecam_size())])
         .chain(
             pci.assigned_memory_windows()
                 .map(|window| (window.base, window.size)),

@@ -75,6 +75,13 @@ pub struct DonorSource {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    /// Exact ZIP member when the vendor uses a version suffix or a nonstandard name.
+    #[serde(
+        default,
+        rename = "zip-member",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub zip_member: Option<String>,
     /// The vendor's terms that govern the download.
     pub terms: String,
     /// The vendor's download page.
@@ -155,7 +162,10 @@ fn donor_tables(
     }
     let tables =
         fstart_image_build::amd::blobs::tables(table, &source.platform["metadata"]["fstart"])?;
-    Ok(Some(PackedDonor { tables }))
+    Ok(Some(PackedDonor {
+        tables,
+        zip_member: table["donor"]["zip-member"].as_str().map(str::to_owned),
+    }))
 }
 
 /// What a board publishes without `--payload`: of each group, the first

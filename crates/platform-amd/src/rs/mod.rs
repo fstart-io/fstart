@@ -23,17 +23,22 @@ pub mod host;
 mod init;
 pub mod links;
 #[cfg(all(feature = "bundle", target_os = "none"))]
-mod mpio;
+pub(crate) mod mpio;
 pub mod numa;
 pub mod smm;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 mod tables;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub use init::Hw;
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) use init::{Einj, install_psp_smm, psp_einj, psp_session_at};
 
 use core::marker::PhantomData;
 
-use crate::layout::{Layout, Region};
+use crate::{
+    board::SocId,
+    layout::{Layout, Region},
+};
 use fstart_driver_amd::{
     ccx,
     df::v4::Ios,
@@ -55,12 +60,17 @@ pub const MAX_THREADS: usize = 192;
 
 /// What a SoC of the RS die differs in.
 pub trait Variant: Send + Sync + 'static {
+    /// The SoC.
+    const SOC: SocId;
     /// The log prefix and the name of its firmware tables.
     const NAME: &'static str;
     /// CPUID(1).EAX of its models, stepping masked off.
     const SIGNATURES: &'static [u32];
+    /// Its layout, unless the board's paired SP5 flash places it
+    /// ([`crate::board::Board::SP5_HALVES`]).
     const LAYOUT: Layout;
-    /// Where the PSP writes the APOB (BIOS directory entry 0x61).
+    /// Where the PSP writes the APOB (BIOS directory entry 0x61), unless
+    /// the board's paired SP5 flash places it.
     const APOB: Region;
     /// The native EFI settings store in the ROM window, outside the FFS.
     const NVRAM: Option<Region> = None;
@@ -82,7 +92,28 @@ pub struct Rs<V>(PhantomData<V>);
 
 impl<V: Variant> ccx::microcode::Family for Rs<V> {
     const SIGNATURES: &'static [u32] = V::SIGNATURES;
-    const MAX_PATCHES: usize = 2;
+    /// A paired SP5 FFS holds the patches of both SoCs.
+    const MAX_PATCHES: usize = 8;
+}
+
+/// The layout and APOB of `V` on the board: its paired SP5 flash's half
+/// ([`crate::board::Board::SP5_HALVES`]) or the SoC's own.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) fn placement<V: Variant>(board: &crate::board::Facts) -> (Layout, Region) {
+    board
+        .sp5_half(V::SOC)
+        .map_or((V::LAYOUT, V::APOB), |half| (half.layout, half.apob))
+}
+
+/// How the flow brings up the FCH's xHCIs.
+#[derive(Debug, Clone)]
+pub enum Usb {
+    /// Cold boot with the board's wiring and tuning.
+    Program(usb::Policy),
+    /// Complete the bring-up the PSP's APCB configured, for each of the two
+    /// controllers it enables, without changing its PHY or over-current
+    /// mapping.
+    Retained([bool; 2]),
 }
 
 /// How MPIO trains the board's ports.
@@ -106,6 +137,20 @@ pub struct Mpio {
     pub perst: &'static [Perst],
 }
 
+/// Cold MPIO inputs. Connector discovery is separate from fixed PCIe
+/// wiring; a populated connector is not necessarily a PCIe endpoint.
+#[derive(Clone, Copy)]
+pub struct Lanes<'a> {
+    pub fixed: &'a [fstart_driver_amd::dxio::rs::session::Config<'a>],
+    pub ubm: &'a [fstart_driver_amd::dxio::ubm::Connector],
+}
+
+impl<'a> Lanes<'a> {
+    pub const fn fixed(fixed: &'a [fstart_driver_amd::dxio::rs::session::Config<'a>]) -> Self {
+        Self { fixed, ubm: &[] }
+    }
+}
+
 /// A board's configuration of an RS SoC.
 #[derive(Clone)]
 pub struct Config {
@@ -115,8 +160,8 @@ pub struct Config {
     pub nbio: nbio::rs::Policy,
     pub ccx: ccx::rs::Policy,
     pub mpio: Mpio,
-    /// The xHCIs' wiring and tuning.
-    pub usb: usb::Policy,
+    /// The xHCIs.
+    pub usb: Usb,
     /// Spread the PCIe reference clocks (the vendors' "Clock Spread
     /// Spectrum" setup option; on in openSIL). Some endpoints log
     /// correctable errors on a spread clock, as the MJ11's I210s did.

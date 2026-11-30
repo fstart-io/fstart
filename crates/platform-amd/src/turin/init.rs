@@ -1,0 +1,765 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Turin on the shared boot flow (`soc::Init` and `flow::Soc`).
+//!
+//! | POST | Step |
+//! |---|---|
+//! | 20 | PSP tOS wait, DF4 topology, MMIO and I/O routes, FCH |
+//! | 38 | MPIO link training |
+//! | 3a | Retained Kunlun USB, NBIO IOHC/NBIF/IOAPIC/IOMMU/PSP BAR |
+//! | 50 | MP init (x2APIC, Zen 5 AP launch) |
+//! | 58 | SMM, PSP SmmInfo and optional EINJ |
+//! | 60 | PCI enumeration, legacy VGA, INTx routing |
+//! | 70 | SMU features, ACPI and SMBIOS |
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+use super::{Brh, Config, ECAM_BASE, ECAM_BUSES, MAX_THREADS, TSEG_SIZE, Variant, pcie};
+use crate::{
+    acpi,
+    board::SocId,
+    flow::{Ctx, Mapped, Silicon as Up, Tables},
+    layout::Region,
+    rs,
+    soc::{Entered, Fabric, Init},
+};
+use fstart_arch::x86::{
+    self,
+    cpu::{
+        amd::msr::{MMIO_CFG_BASE, MmioCfgBase},
+        msr::{MsrAccess, NativeMsr},
+    },
+    ioapic::IoApic,
+    lapic::Lapic,
+    mp::{CpuIdentity, CpuVendor, MpHandle},
+};
+use fstart_core::description::PciRootInfo;
+use fstart_driver_amd::{
+    apob::{self, Apob, brh as apob_brh},
+    ccx::{self, brh as cpu, microcode, mp::Fam17hCpu, tsc::Tsc},
+    df::{self, plan, v4},
+    fch::{self, FchHw, Native, acpimmio, lpc, songshan},
+    nbio::{brh, iohc, iommu},
+    psp::{self, C2pTransport},
+    smn::Smn,
+    smu::{self, Smu},
+    window::Window,
+};
+use fstart_pci::{EcamDevice, PciEcam, ecam::GlobalEcam};
+use tock_registers::interfaces::Readable;
+
+/// How long tOS may take to accept commands after x86 starts (the S4056
+/// took 394 ms; V241 AGESA waits without bound).
+const TOS_READY_US: u64 = 5_000_000;
+
+fn step<V: Variant>(code: u8, name: &str) {
+    fch::post_native(code);
+    fstart_log::info!("{}: [{:#x}] {}", V::NAME, code, name);
+}
+
+/// The handles of the Turin flow.
+pub struct Hw {
+    pub fch: Native<Tsc>,
+    pub clock: Tsc,
+}
+
+/// Per-root-bridge NBIO state gathered during chipset init and consumed by
+/// INTx routing and ACPI table generation.
+pub(super) struct Root {
+    pub ioapic: acpi::Ioapic,
+    pub features: u32,
+    pub iommu: Option<iommu::Iommu>,
+    pub routes: Vec<acpi::prt::Bridge>,
+    pub rb: u8,
+}
+
+/// What the Turin silicon steps hand from phase to phase.
+pub struct State {
+    roots: heapless::Vec<df::brh::Root, 8>,
+    pub(super) plan: plan::Plan,
+    pub(super) bars: Vec<Root>,
+    pub(super) pm_base: u16,
+    primary_bus: u8,
+    threads: u16,
+    launch: heapless::Vec<cpu::Launch, { MAX_THREADS - 1 }>,
+    expected_apics: heapless::Vec<u32, MAX_THREADS>,
+    psp_bar: u32,
+    psp: Option<psp::boot::Psp>,
+    pub(super) einj: Option<rs::Einj>,
+}
+
+/// Per-thread Zen 5 init callback for `Fam17hCpu`: apply matched microcode,
+/// apply V241's CPU watchdog-off MSR policy once per core, and mask NBIO
+/// PCIe sideband MCA errors so the OS owns AER.
+fn thread_init(patch: &microcode::Patch<'static>, msr: &NativeMsr) -> bool {
+    // SAFETY: verified immutable buffer; loader validates address and actual
+    // signature on each CPU; SMT peers enter serially.
+    if unsafe {
+        patch.apply(
+            msr,
+            patch.bytes().as_ptr() as u64,
+            x86::cpuid(1).0,
+            Default::default(),
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    // V241 Zen5 PEI 75ce93d6: apply once per core, preserve action.
+    if ccx::Thread::current().core_primary() {
+        ccx::pm::init_wdt(msr, None, None);
+    }
+    // The OS owns AER (the platform's `_OSC`), as on RS: the NBIO's PCIe
+    // errors are not machine checks as well.
+    ccx::mca::mask_by_ip(msr, &[ccx::mca::NBIO_PCIE_SIDEBAND]);
+    true
+}
+
+/// Wait for the PSP's tOS to set `READY` on Brh's SMN C2P mailbox before
+/// DF, MPIO, or MP init begins.
+#[inline]
+fn wait_for_tos(timer: &Tsc) -> Result<(), &'static str> {
+    // SAFETY: single-socket Brh's primary root is on bus zero; BSP owns SMN.
+    let transport =
+        unsafe { psp::SmnTransport::new_at(Smn::on_bus(GlobalEcam, 0), psp::mailbox::C2P_SMN_BRH) };
+    let start = fstart_core::services::Timer::timestamp_us(timer);
+    let mailbox = psp::Mailbox::new(transport, psp::Variant::Gn).with_timeout(TOS_READY_US);
+    let cmd = mailbox.wait_ready(timer).map_err(|e| match e {
+        psp::PspError::Recovery => "Brh PSP recovery firmware",
+        psp::PspError::Unavailable => "Brh PSP mailbox unavailable",
+        _ => "Brh PSP tOS not ready",
+    })?;
+    fstart_log::info!(
+        "turin: PSP ready after {} ms (C2P {:#x})",
+        (fstart_core::services::Timer::timestamp_us(timer) - start) / 1000,
+        cmd
+    );
+    Ok(())
+}
+
+#[inline]
+fn init_roots(plan: &plan::Plan) -> Result<(Vec<Root>, u32), &'static str> {
+    let mut out = Vec::new();
+    let mut psp = None;
+    let mut seen = 0u8;
+    for root in &plan.root_bridges {
+        let bus = root.bus.base;
+        let index = brh::root_bridge_index(bus).ok_or("Brh host RB index")?;
+        if seen & (1 << index) != 0 {
+            return Err("Brh host RB index");
+        }
+        seen |= 1 << index;
+        let pool = root.below_pools.non_pci;
+        let base = u32::try_from(pool.base).map_err(|_| "Brh 32-bit NBIO BAR pool")?;
+        if pool.size < 2 << 20 || base & 0xf_ffff != 0 {
+            return Err("Brh NBIO BAR pool");
+        }
+        // SAFETY: BSP owns SMN; PCI/DF discovery established this root bus.
+        let smn = unsafe { Smn::on_bus(GlobalEcam, bus) };
+        if !brh::init_iohc(&smn, index, bus, root.primary) {
+            return Err("Brh IOHC init");
+        }
+        brh::init_nbif(&smn, index, bus);
+        let id = 0xf1 + index;
+        let ioapic = base + (iommu::MMIO_SIZE as u32);
+        if !brh::map_ioapic(&smn, index, ioapic, id, root.primary) {
+            return Err("Brh IOAPIC BAR");
+        }
+        // SAFETY: the checked IOAPIC BAR is inside its routed UC pool.
+        let apic = unsafe { IoApic::new(ioapic as usize) };
+        if apic.id() != id || apic.redirection_entries() != 32 {
+            return Err("Brh IOAPIC readback");
+        }
+        apic.mask_all();
+        // SAFETY: this RB's reserved, uncached BAR pool.
+        let iommu = unsafe { brh::map_iommu(bus, base) }?;
+        if iommu.is_none() {
+            if index < 4 {
+                return Err("Brh IOMMU capability");
+            }
+            // V241 NbioCreateIvhd: the IOMMU of RB index - 4 covers it.
+            fstart_log::info!(
+                "turin: RB {} bus {:#x} is covered by RB {}'s IOMMU",
+                index,
+                bus,
+                index - 4
+            );
+        }
+        if index == 0 {
+            let bar = base + (1 << 20);
+            if let Some(existing) = iohc::PSP_BAR.base(&smn)
+                && existing != u64::from(bar)
+            {
+                return Err("Brh inherited PSP BAR disagrees with the DF plan");
+            }
+            iohc::map_psp(&smn, bar).map_err(|_| "Brh PSP BAR lock")?;
+            if iohc::PSP_BAR.base(&smn) != Some(bar.into()) {
+                return Err("Brh PSP BAR readback");
+            }
+            // SAFETY: BAR read back, below 4 GiB, exclusively owned.
+            let c2p = unsafe {
+                psp::MmioTransport::new_at(bar.into(), psp::mailbox::C2P_MMIO_OFFSET_BRH)
+            }
+            .read(psp::mailbox::C2pReg::Cmd);
+            if c2p == u32::MAX {
+                return Err("Brh PSP mailbox unavailable");
+            }
+            fstart_log::info!("turin: PSP BAR {:#x} C2P={:#x}", bar, c2p);
+            psp = Some(bar);
+        }
+        out.push(Root {
+            ioapic: acpi::Ioapic {
+                id,
+                base: ioapic.into(),
+            },
+            features: brh::ioapic_features(index).address(),
+            iommu,
+            routes: Vec::new(),
+            rb: index,
+        });
+    }
+    if out.iter().any(|root| {
+        root.iommu.is_none()
+            && !root.rb.checked_sub(4).is_some_and(|host| {
+                out.iter()
+                    .any(|other| other.rb == host && other.iommu.is_some())
+            })
+    }) {
+        return Err("Brh orphan small IOHC");
+    }
+    Ok((out, psp.ok_or("Brh PSP root")?))
+}
+
+#[inline]
+fn enable_smu_features(timer: Tsc) {
+    // SAFETY: single-socket Brh's primary PCI root is on bus zero and the
+    // BSP exclusively owns SMN before payload handoff.
+    let smn = unsafe { Smn::on_bus(GlobalEcam, 0) };
+    let smu =
+        Smu::new(smn, smu::brh::MAILBOX, timer, smu::brh::ID_LIMIT).with_timeout_us(2_000_000);
+    match smu::brh::enable_features(
+        &smu,
+        smu::brh::DEFAULT_FEATURES,
+        smu::brh::DEFAULT_FEATURES_EXT,
+        0,
+    ) {
+        Ok(()) => fstart_log::info!("turin: SMU features enabled"),
+        Err(smu::Error::Rejected(status)) => {
+            fstart_log::warn!("turin: SMU feature enable rejected ({:#x})", status);
+        }
+        Err(smu::Error::BusyTimeout) => fstart_log::warn!("turin: SMU feature enable busy timeout"),
+        Err(smu::Error::CompletionTimeout) => {
+            fstart_log::warn!("turin: SMU feature enable completion timeout");
+        }
+        Err(smu::Error::Unavailable) => fstart_log::warn!("turin: SMU unavailable"),
+    }
+}
+
+impl<V: Variant> Init for Brh<V> {
+    const NAME: &'static str = V::NAME;
+
+    type Config = Config;
+    type Identity = u32;
+    type Hw = Hw;
+    type Lanes<'a> = rs::Lanes<'a>;
+    type Runtime = ();
+    type FchUp = State;
+    type Trained = State;
+    type Chipset = State;
+    type Cpu = Fam17hCpu<Self, microcode::Patch<'static>>;
+    type State = State;
+
+    /// Retain the ABL's above-4 GiB ECAM and eSPI setup.
+    fn enter(_: &Config, msr: &NativeMsr) -> Entered<Self> {
+        let ecam = msr.reg(MMIO_CFG_BASE);
+        let base = ecam.read(MmioCfgBase::ADDRESS) << MmioCfgBase::ADDRESS.shift;
+        let live_buses = 1u16.checked_shl(ecam.read(MmioCfgBase::BUS_RANGE) as u32);
+        // The identity map reaches the ECAM above 4 GiB with 1 GiB pages.
+        let one_gib_pages = x86::cpuid(0x8000_0001).3 & (1 << 26) != 0;
+        let ecam_ok = ecam.is_set(MmioCfgBase::ENABLE)
+            && base == ECAM_BASE
+            && live_buses.is_some_and(|buses| buses >= ECAM_BUSES)
+            && one_gib_pages;
+        if !ecam_ok {
+            // Nothing is reachable without it, not even the board's console
+            // decode: halt with the POST code of an unusable ECAM.
+            fstart_driver_amd::fch::post_native(0x16);
+            fstart_arch::x86::boot::halt();
+        }
+        fstart_pci::ecam::init(base as usize);
+        // SAFETY: BSP owns ACPI MMIO/ECAM programming before console.
+        unsafe { acpimmio::enable_acpimmio() };
+        let clock = Tsc::native(msr);
+        // SAFETY: BSP owns the primary FCH through boot.
+        let fch = unsafe { Native::new(clock) };
+        let pre_init = if !fch.lpc().at(lpc::ID).matches_all(lpc::Id::VENDOR::Amd) {
+            Err("Brh FCH LPC")
+        } else {
+            Ok(())
+        };
+        Entered {
+            hw: Hw { fch, clock },
+            clock: Some(clock),
+            pre_init,
+        }
+    }
+
+    fn identify(_: &Hw, _: &Config, _: Option<Tsc>) -> Result<u32, &'static str> {
+        let cpu = CpuIdentity::current();
+        let package = (x86::cpuid(0x8000_0001).1 >> 28) as u8;
+        if cpu.vendor != CpuVendor::Amd || !super::is_turin(cpu.signature, package) {
+            return Err("not a Turin SP5 CPU");
+        }
+        Ok(cpu.signature)
+    }
+
+    fn psp(_: &Hw) -> psp::Variant {
+        psp::Variant::Gn
+    }
+
+    fn pci_segment(_: &Hw) -> PciRootInfo {
+        PciRootInfo {
+            segment: 0,
+            ecam_base: ECAM_BASE,
+            bus_start: 0,
+            bus_end: (ECAM_BUSES - 1) as u8,
+        }
+    }
+
+    fn init_fch(ctx: &Ctx<'_, Self>) -> Result<State, &'static str> {
+        step::<V>(0x20, "PSP tOS, DF4, FCH");
+        wait_for_tos(&ctx.clock)?;
+        let apob = ctx.memory.apob.ok_or("Brh APOB")?;
+        if EcamDevice::new(0, 0x18, 0).vendor_id() != 0x1022 {
+            return Err("Brh DF PCI function");
+        }
+        // SAFETY: DF node 0 is present, BSP owns DF selector before APs start.
+        let df = unsafe { v4::Df::new(GlobalEcam, 0) };
+        // The APOB's IOS order joined to the live DF instances and bus
+        // routes; model 00h has a different IOS numbering.
+        let order = apob_brh::ios_order(apob).map_err(|_| "Brh APOB IOS order")?;
+        let model_zero = ctx.identity & 0x0fff_0ff0 == 0x00b0_0f00;
+        let roots = df::brh::roots_1p(&df, model_zero, order).map_err(|_| "Brh DF roots")?;
+        for root in &roots {
+            fstart_log::info!(
+                "DF: IOS {} → fabric {:#x}, segment {}, buses {:#x}-{:#x}",
+                root.ordinal,
+                root.route.destination,
+                root.route.segment,
+                root.route.buses.base,
+                root.route.buses.limit
+            );
+        }
+        if roots
+            .iter()
+            .any(|root| root.route.segment != 0 || u16::from(root.route.buses.limit) >= ECAM_BUSES)
+        {
+            return Err("Brh PCI segment layout");
+        }
+        let bridges: heapless::Vec<_, 8> = roots
+            .iter()
+            .map(|root| df::RootBridge {
+                socket: 0,
+                index: root.ordinal,
+                fabric_id: root.route.destination,
+                bus_base: root.route.buses.base,
+                bus_limit: root.route.buses.limit,
+                primary: root.ordinal == 4,
+            })
+            .collect();
+        let primary = bridges
+            .iter()
+            .find(|root| root.primary)
+            .ok_or("Brh primary root")?;
+        let plan = plan::plan(
+            &plan::Input {
+                tom: ctx.memory.top_mem,
+                tom2: ctx.memory.top_mem2.unwrap_or(0),
+                ecam_base: ECAM_BASE,
+                ecam_size: u64::from(ECAM_BUSES) << 20,
+                phys_addr_bits: x86::physical_address_bits() as u8,
+                root_bridges: &bridges,
+                mmio_pairs: v4::MMIO_PAIRS,
+            },
+            &plan::Policy::df3(),
+        )
+        .map_err(|_| "Brh resource plan")?;
+        fstart_log::info!(
+            "turin: planned windows for {} DF roots",
+            plan.root_bridges.len()
+        );
+        df::brh::program(&df, &plan).map_err(|_| "Brh DF routing")?;
+
+        let fch = &ctx.hw.fch;
+        let pm_base = fch.acpi().at(acpimmio::PM_ACPI_PM1_EVT).get();
+        if !matches!(pm_base, 0x400 | 0x800) {
+            return Err("Brh ACPI PM base");
+        }
+        let ports = rs::acpi::soc(pm_base, true).ports;
+        acpimmio::acpi_ports(fch.acpi(), ports);
+        acpimmio::enable_hpet_ioapic(fch.acpi());
+        fch::irq::legacy_defaults(fch.io());
+        // SAFETY: the fixed FCH IOAPIC was just enabled and the BSP owns it.
+        let ioapic = unsafe { IoApic::new(fch::IOAPIC as usize) };
+        ioapic.set_id(0);
+        if ioapic.id() != 0 || ioapic.redirection_entries() != 24 {
+            return Err("Brh FCH IOAPIC");
+        }
+        ioapic.mask_all();
+        Ok(State {
+            roots,
+            plan,
+            bars: Vec::new(),
+            pm_base,
+            primary_bus: primary.bus_base,
+            threads: 0,
+            launch: heapless::Vec::new(),
+            expected_apics: heapless::Vec::new(),
+            psp_bar: 0,
+            psp: None,
+            einj: None,
+        })
+    }
+
+    fn train_dxio(
+        ctx: &Ctx<'_, Self>,
+        state: State,
+        lanes: rs::Lanes<'_>,
+    ) -> Result<State, &'static str> {
+        step::<V>(0x38, "MPIO");
+        let links = pcie::train(&state.roots, lanes, &ctx.clock, || {
+            songshan::release_perst(&ctx.hw.fch, ctx.config.perst)
+        })?;
+        for link in &links {
+            fstart_log::info!(
+                "turin: PCIe lanes {}-{} at {:02x}:{:02x}.{} {}",
+                link.start,
+                link.end,
+                link.bridge.bus(),
+                link.bridge.device(),
+                link.bridge.function(),
+                if link.trained { "up" } else { "down" }
+            );
+        }
+        Ok(state)
+    }
+
+    fn init_chipset(ctx: &Ctx<'_, Self>, mut state: State, (): ()) -> Result<State, &'static str> {
+        step::<V>(0x3a, "USB, NBIO");
+        // SAFETY: single-socket Brh's primary PCI root is on bus zero.
+        let smn = unsafe { Smn::on_bus(GlobalEcam, 0) };
+        let smu = Smu::new(smn, smu::brh::MAILBOX, ctx.clock, smu::brh::ID_LIMIT)
+            .with_timeout_us(2_000_000);
+        songshan::usb::ColdBoot::retained(ctx.config.usb, &smn, &smu)
+            .map_err(|_| "Kunlun retained USB")?;
+        let (bars, psp_bar) = init_roots(&state.plan)?;
+        state.bars = bars;
+        state.psp_bar = psp_bar;
+        // Establish the normal-mode PSP mailbox owner before SMM is installed.
+        state.psp = Some(rs::psp_session_at(
+            psp_bar,
+            psp::mailbox::C2P_MMIO_OFFSET_BRH,
+        )?);
+        Ok(state)
+    }
+
+    fn cpu_driver(
+        ctx: &Ctx<'_, Self>,
+        state: &mut State,
+        microcode: Option<&'static [u8]>,
+    ) -> Result<Self::Cpu, &'static str> {
+        step::<V>(0x50, "MP");
+        let apob = ctx.memory.apob.ok_or("Brh APOB")?;
+        let blob = microcode.ok_or("Brh microcode missing")?;
+        let patch = microcode::Bundle::<Self>::parse(blob)
+            .and_then(|patches| patches.select(ctx.identity))
+            .map_err(|_| "Brh microcode for CPU revision")?;
+        let core_map = apob_brh::core_map(apob, 0).map_err(|_| "Brh core map")?;
+        state.launch = cpu::launch_order(&core_map).map_err(|_| "Brh launch order")?;
+        if x86::cpuid(0).0 < 0xb || x86::cpuid(0x8000_0000).0 < 0x8000_0026 {
+            return Err("Brh CPU topology leaves");
+        }
+        let levels = core::array::from_fn(|index| {
+            let (eax, _, ecx, _) = x86::cpuid_count(0x8000_0026, index as u32);
+            (eax, ecx)
+        });
+        let (smt, _, _, bsp_apic) = x86::cpuid_count(0xb, 0);
+        state.expected_apics = cpu::ApicLayout::decode(levels, (smt & 31) as u8)
+            .and_then(|layout| layout.expected(&core_map))
+            .ok_or("Brh APOB/CPUID topology disagreement")?;
+        if state.expected_apics.first().copied() != Some(bsp_apic) {
+            return Err("Brh BSP APIC ID");
+        }
+        let threads = u16::try_from(core_map.threads()).map_err(|_| "Brh CPU count")?;
+        if usize::from(threads) != state.launch.len() + 1 || threads > ctx.board.max_cpus {
+            return Err("Brh launch count");
+        }
+        state.threads = threads;
+        if !Lapic::enable_x2apic() {
+            return Err("Brh x2APIC");
+        }
+        Ok(Fam17hCpu::multi_socket(V::NAME, patch, thread_init).serialized())
+    }
+
+    fn threads(_: &Ctx<'_, Self>, state: &State) -> Result<u16, &'static str> {
+        Ok(state.threads)
+    }
+
+    fn release_aps(_: &Ctx<'_, Self>, state: &State, aps: u16) -> Result<(), u32> {
+        // SAFETY: primary bus was validated and BSP owns SMN during launch.
+        let smn = unsafe { Smn::on_bus(GlobalEcam, state.primary_bus) };
+        crate::mp::release_serial(&state.launch, aps, |ap| cpu::release(&smn, ap))
+    }
+
+    fn cpu_errors(cpu: &Self::Cpu) -> u32 {
+        cpu.errors()
+    }
+
+    fn cpus_up(
+        _: &Ctx<'_, Self>,
+        state: State,
+        _: &MpHandle,
+        apic_ids: &[u32],
+    ) -> Result<State, &'static str> {
+        if apic_ids != state.expected_apics.as_slice()
+            || !x86::mp::online_apic_ids().eq(state.expected_apics.iter().copied())
+        {
+            return Err("Brh observed APIC IDs differ from the APOB/CPUID topology");
+        }
+        Ok(state)
+    }
+
+    fn fabric<'a>(ctx: &Ctx<'_, Self>, state: &'a State) -> Fabric<'a> {
+        Fabric {
+            segment: Self::pci_segment(ctx.hw),
+            bridges: &state.plan.root_bridges,
+        }
+    }
+
+    fn route_legacy_vga(_: &Ctx<'_, Self>, _: &State, root: &df::plan::RootBridgePlan) {
+        // SAFETY: host node was checked and BSP owns DF until the PSP lock.
+        let df = unsafe { v4::Df::new(GlobalEcam, 0) };
+        v4::route_vga(&df, root.fabric_id);
+    }
+
+    fn after_resources(_: &Ctx<'_, Self>, _: &mut State) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    fn ready_to_boot(
+        _: &Ctx<'_, Self>,
+        state: &mut State,
+        pci: &PciEcam,
+    ) -> Result<(), &'static str> {
+        use fstart_driver_amd::dxio::brh::ports;
+        for (root, bars) in pci.roots().iter().zip(&mut state.bars) {
+            let bus = *root.buses().start();
+            // SAFETY: same DF-validated NBIO bus and BSP-exclusive SMN pair.
+            let smn = unsafe { Smn::on_bus(GlobalEcam, bus) };
+            let devfns =
+                &ports::NATIVE_DEVFNS[..ports::slots(bars.rb).ok_or("Brh bridge count")?];
+            for (logical, &devfn) in devfns.iter().enumerate() {
+                let bridge = EcamDevice::from_devfn(bus, devfn);
+                if pci.device(bridge.address()).is_none() || bridge.read16(0x0a) != 0x0604 {
+                    continue;
+                }
+                let route = brh::route_interrupt(&smn, bars.rb, logical as u8)
+                    .ok_or("Brh PCI INTx readback")?;
+                bars.routes.push(acpi::prt::Bridge {
+                    device: bridge.address().device(),
+                    function: bridge.address().function(),
+                    route,
+                    internal: false,
+                });
+            }
+            // The internal bridges of a large IOHC: 7.1 (xHCI, NTB, PSP) and
+            // 7.2 (SATA). Without them every INTx behind them has no GSI.
+            for function in 1..=2 {
+                let bridge = EcamDevice::from_devfn(bus, fstart_pci::devfn(7, function));
+                if bars.rb >= 4
+                    || pci.device(bridge.address()).is_none()
+                    || bridge.read16(0x0a) != 0x0604
+                {
+                    continue;
+                }
+                let route = brh::route_interrupt(&smn, bars.rb, brh::nbif_routing(function))
+                    .ok_or("Brh NBIF INTx readback")?;
+                bars.routes.push(acpi::prt::Bridge {
+                    device: 7,
+                    function,
+                    route,
+                    internal: true,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn end_of_post(ctx: &Ctx<'_, Self>, _: &mut State) {
+        step::<V>(0x70, "SMU features, ACPI, SMBIOS");
+        enable_smu_features(ctx.clock);
+    }
+
+    fn finalize(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        let fch = &ctx.hw.fch;
+        let ports = rs::acpi::soc(state.pm_base, true).ports;
+        x86::legacy_pc::initialize_pic(0x20, 0x28);
+        for mask in [0x21u16, 0xa1] {
+            fch.io().write8(mask.into(), 0xff);
+        }
+        fch::sx::cold_direct_acpi(fch, &ports);
+        let psp = state.psp.as_mut().ok_or("Brh PSP")?;
+        psp::boot::lock(psp, &ctx.clock).map_err(|(name, _)| name)
+    }
+
+    fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        let psp = state.psp.as_mut().ok_or("Brh PSP")?;
+        // SAFETY: all application CPUs are parked and SMRAM/DF are locked.
+        unsafe { psp::boot::ready_to_boot(psp, &ctx.clock, crate::tpm::active()) }
+            .map_err(|(name, _)| name)
+    }
+}
+
+impl<V: Variant> crate::flow::Soc for Brh<V> {
+    const TSEG_SIZE: u32 = TSEG_SIZE;
+    type Flow = ();
+
+    fn map(
+        _: &mut Hw,
+        _: &mut Config,
+        board: &crate::board::Facts,
+        msr: &NativeMsr,
+        _: Tsc,
+    ) -> Result<Mapped<Self>, &'static str> {
+        use crate::memory::{self, Reservation, TopOfMemory};
+        // Turin's reset image and APOB are where the board's paired flash
+        // puts them.
+        let half = board.sp5_half(SocId::Turin).ok_or("Brh SP5 half")?;
+        let (layout, apob_region) = (half.layout, half.apob);
+        let (tom, tom2) = ccx::msr::memory_limits(msr).map_err(|_| "Brh TOP_MEM")?;
+        // SAFETY: the PSP wrote the APOB here before releasing the BSP and
+        // the memory map keeps it reserved.
+        let apob = unsafe {
+            Apob::from_address_bounded(
+                apob_region.base,
+                apob_region.size as usize,
+                psp::Variant::Gn,
+            )
+        }
+        .map_err(|_| "Brh APOB")?;
+        let map = apob_brh::system_memory_map(&apob).map_err(|_| "Brh APOB memory map")?;
+        let regions = apob_brh::memory_regions(&map).map_err(|_| "Brh DRAM intervals")?;
+        let tseg = memory::place_tseg(
+            &regions,
+            tom,
+            u64::from(TSEG_SIZE),
+            &[layout.early, apob_region],
+        )
+        .ok_or("Brh TSEG placement")?;
+        let reservations = [
+            Region::new(0, 0x1000),
+            Region::new(x86::mp::AP_BOOTSTRAP_ADDRESS, 0x1000),
+            Region::new(0x9_f000, 0x6_1000),
+            apob_region,
+            layout.early,
+            tseg,
+        ]
+        .map(Reservation::reserved);
+        let e820 = memory::build(V::NAME, &regions, TopOfMemory { tom, tom2 }, &reservations)
+            .map_err(|_| "Brh e820")?;
+        crate::sp3::flow::cache_ram(&regions);
+        if board.discrete_tpm {
+            // SAFETY: the boot flash below 4 GiB, read only.
+            let flash = unsafe {
+                core::slice::from_raw_parts(
+                    layout.flash.base as *const u8,
+                    layout.flash.size as usize,
+                )
+            };
+            crate::tpm::start(
+                crate::media::reset_image_for_profile(flash, fstart_amdfw_format::Profile::TURIN),
+                true,
+            )?;
+        }
+        let ffs = layout.ffs.ok_or("Brh FFS window")?;
+        x86::boot::enable_boot_media_rom_cache();
+        crate::media::mount(e820.entries(), &layout, ffs).map_err(|e| e.step())?;
+        if apob::mem::apcb_boot_info(&apob)
+            .and_then(|i| i.recovery())
+            .unwrap_or(false)
+        {
+            fstart_log::warn!("apob: APCB recovery boot");
+        }
+        Ok(Mapped {
+            top_mem: tom,
+            top_mem2: tom2,
+            apob: Some(apob),
+            tseg: tseg.base,
+            e820,
+            ffs: ffs.base..ffs.end(),
+            nvram: None,
+            options: fstart_options::Report::new(),
+            flow: (),
+        })
+    }
+
+    fn install_smm(
+        ctx: &Ctx<'_, Self>,
+        state: &mut State,
+        mp: &MpHandle,
+        (): &(),
+    ) -> Result<(), &'static str> {
+        step::<V>(0x58, "SMM");
+        let ports = rs::acpi::soc(state.pm_base, true).ports;
+        let einj_ok = rs::install_psp_smm(
+            V::NAME,
+            "turin",
+            mp,
+            &ctx.hw.fch,
+            ports,
+            state.psp_bar,
+            psp::mailbox::C2P_MMIO_OFFSET_BRH as u32,
+            0,
+            ctx.memory.tseg,
+            TSEG_SIZE,
+            ctx.board.bmc_sx_notify,
+            ctx.config.einj,
+        )?;
+        if einj_ok {
+            let apob = ctx.memory.apob.ok_or("Brh APOB")?;
+            state.einj = apob_brh::system_memory_map(apob)
+                .map_err(|_| "Brh APOB map")
+                .and_then(|map| {
+                    rs::psp_einj(
+                        &map,
+                        state.psp_bar.into(),
+                        psp::einj::MAILBOX_OFFSET_BRH,
+                        &ctx.clock,
+                    )
+                })
+                .inspect(|e| fstart_log::info!("turin: PSP EINJ buffer {:#x}", e.buffer))
+                .inspect_err(|what| fstart_log::error!("turin: no EINJ: {}", what))
+                .ok();
+        }
+        Ok(())
+    }
+
+    fn tables(
+        ctx: &Ctx<'_, Self>,
+        silicon: &mut Up<Self>,
+        pci: &PciEcam,
+        (): &(),
+        identity: &acpi::SmbiosIdentity<'_>,
+        board: acpi::Board,
+    ) -> Tables {
+        super::tables::build(ctx, silicon, pci, identity, board)
+    }
+
+    fn map_payload_ram(
+        e820: &fstart_core::services::memory_detect::E820State,
+        pci: &PciEcam,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        crate::noncar::boot::map_ram(e820, pci)
+    }
+}

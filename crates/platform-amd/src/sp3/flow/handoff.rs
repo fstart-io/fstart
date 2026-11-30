@@ -72,10 +72,12 @@ pub(crate) fn acpi(
                 base: ioapic.base,
             }),
             ioapic_features: n.at(IOAPIC_FEATURES_ENABLE.address()),
+            routes: None,
             iommu: n.iommu_info().map(|info| Iommu {
                 base: info.base,
                 registers: iommu_registers(&info),
             }),
+            iommu_host: None,
         })
         .collect();
     let threads_per_core =

@@ -22,7 +22,7 @@ fn file(kind: u8, instance: u8, level: Level, size: usize) -> Entry {
 fn image(slot: BiosDirectorySlot) -> TwoLevelImage {
     TwoLevelImage {
         slot,
-        generation_mask: Profile::for_slot(slot).generation_mask,
+        generation_word: !Profile::for_slot(slot).generation_mask,
         flash_size: 0x100_0000,
         efs_offset: 0x2_0000,
         partition_end: 0x60_0000,
@@ -263,7 +263,7 @@ fn a_socs_generation_word_overrides_its_slots() {
     // Siena's boot ROM checks only bit 0 of the Family 19h EFS generation
     // word; its vendor images keep bit 1 set.
     let mut siena = image(BiosDirectorySlot::Family19h);
-    siena.generation_mask = 1;
+    siena.generation_word = !1;
     let bytes = flash(&siena);
     assert_eq!(bytes[0x2_0024..0x2_0028], 0xffff_fffeu32.to_le_bytes());
     let mut profile = Profile::for_slot(BiosDirectorySlot::Family19h);
@@ -282,6 +282,7 @@ fn a_socs_generation_word_overrides_its_slots() {
         bios_directory: BiosDirectorySlot::Family19h,
         levels: 2,
         generation_mask,
+        generation_word: None,
         efs_offset: 0x2_0000,
         partition_end: 0x60_0000,
         spi_read_mode: None,

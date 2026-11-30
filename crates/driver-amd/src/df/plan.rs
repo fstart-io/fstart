@@ -368,15 +368,17 @@ pub fn plan(input: &Input, policy: &Policy) -> Result<Plan, PlanError> {
     }
 
     // Below 4 GiB (§3.4.1).
-    let cfg_base = input.ecam_base;
-    let cfg_end = input.ecam_base + input.ecam_size;
+    let cfg_base = input.ecam_base.min(MMIO_TOP);
+    let ecam_end = input.ecam_base.saturating_add(input.ecam_size);
+    let cfg_end = ecam_end.min(MMIO_TOP);
     let above = MMIO_TOP.saturating_sub(cfg_end);
     let below = cfg_base.saturating_sub(input.tom);
     let mut total = above + below;
-    let (mut above_small, mut below_small) = (false, false);
+    // An aperture above 4 GiB leaves one contiguous low MMIO span.
+    let (mut above_small, mut below_small) = (above == 0, below == 0);
     if n > 1 {
-        above_small = above < (below / n) * 8 / 10;
-        below_small = below < (above / n) * 8 / 10;
+        above_small |= above < (below / n) * 8 / 10;
+        below_small |= below < (above / n) * 8 / 10;
         if above_small && below_small {
             return Err(PlanError::NoMmioBelow4G);
         }
@@ -445,7 +447,7 @@ pub fn plan(input: &Input, policy: &Policy) -> Result<Plan, PlanError> {
     };
     let routed = |i: usize| {
         let w = below_w[i];
-        if i == p && !above_small {
+        if i == p && (!above_small || input.ecam_base >= MMIO_TOP) {
             Window::new(w.base, w.size + PRIMARY_EXTENSION)
         } else {
             w
@@ -456,7 +458,8 @@ pub fn plan(input: &Input, policy: &Policy) -> Result<Plan, PlanError> {
     }
 
     let free = |s: &u8| !slot.contains(s);
-    let second = (n < 8 && ((above_small && above > 0) || (below > 0 && (below_small || n == 1))))
+    let second = (n < 8
+        && ((above_small && above > 0) || (!above_small && below > 0 && (below_small || n == 1))))
         .then(|| (0..max_slots).find(free))
         .flatten()
         .map(|s| {
@@ -496,6 +499,14 @@ pub fn plan(input: &Input, policy: &Policy) -> Result<Plan, PlanError> {
         limit = limit.min(HT_HOLE);
     } else {
         base4 = input.tom2.max(TIB);
+    }
+    if input.ecam_size != 0 && base4 < ecam_end && input.ecam_base < limit {
+        // Keep the larger contiguous side; never route an MMIO BAR over ECAM.
+        if input.ecam_base.saturating_sub(base4) >= limit.saturating_sub(ecam_end) {
+            limit = input.ecam_base;
+        } else {
+            base4 = ecam_end;
+        }
     }
     let mut above_w: [Option<Window>; MAX_ROOT_BRIDGES] = [None; MAX_ROOT_BRIDGES];
     if limit > base4 {
@@ -686,6 +697,31 @@ mod tests {
             .iter()
             .map(|r| (r.pair, r.window.base, r.window.end()))
             .collect()
+    }
+
+    #[test]
+    fn high_ecam_keeps_all_low_mmio_below_four_gib() {
+        let ecam = 0x3ffb_0000_0000;
+        for count in [1, 4, 8] {
+            let roots = rbs(1, count, 0);
+            let plan = plan(
+                &Input {
+                    ecam_base: ecam,
+                    phys_addr_bits: 48,
+                    ..input(0x8000_0000, 0x1_8000_0000, &roots)
+                },
+                &Policy::df3(),
+            )
+            .unwrap();
+            assert_eq!(plan.root_bridges.len(), count as usize);
+            assert!(plan.root_bridges.iter().all(|root| {
+                root.below.base >= 0x8000_0000
+                    && root.below.end()
+                        <= MMIO_TOP + if root.primary { PRIMARY_EXTENSION } else { 0 }
+                    && root.below_pools.non_pci.end() <= MMIO_TOP
+                    && root.second_below.is_none()
+            }));
+        }
     }
 
     #[test]

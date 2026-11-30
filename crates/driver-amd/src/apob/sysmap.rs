@@ -151,19 +151,26 @@ impl MemoryMap {
 
 /// Read 9/9 instance 0.
 pub fn system_memory_map<'a>(apob: &Apob<'a>) -> Result<SystemMemoryMap<'a>, ApobError> {
-    parse(apob.find(group::FABRIC, KIND, 0)?)
+    system_memory_map_with_limit(apob, MAX_HOLES)
 }
 
 /// Read the first 9/9 record of any instance, as the noncar SoCs (Picasso,
 /// Zeppelin) do.
 pub fn first_system_memory_map<'a>(apob: &Apob<'a>) -> Result<SystemMemoryMap<'a>, ApobError> {
-    parse(apob.first(group::FABRIC, KIND)?)
+    parse(apob.first(group::FABRIC, KIND)?, MAX_HOLES)
 }
 
-fn parse(entry: Entry<'_>) -> Result<SystemMemoryMap<'_>, ApobError> {
+pub(super) fn system_memory_map_with_limit<'a>(
+    apob: &Apob<'a>,
+    limit: usize,
+) -> Result<SystemMemoryMap<'a>, ApobError> {
+    parse(apob.find(group::FABRIC, KIND, 0)?, limit)
+}
+
+fn parse(entry: Entry<'_>, limit: usize) -> Result<SystemMemoryMap<'_>, ApobError> {
     let head: &RawHead = entry.at(0x30)?;
     let count = head.count.get();
-    if count as usize > MAX_HOLES {
+    if count as usize > limit {
         return Err(ApobError::Value {
             group: group::FABRIC,
             kind: KIND,
@@ -260,7 +267,26 @@ pub fn memory_map(
     top: u64,
     holes: impl IntoIterator<Item = Hole>,
 ) -> Result<Vec<Region, MAX_REGIONS>, MapError> {
-    let mut holes: Vec<Hole, MAX_HOLES> = holes
+    memory_map_with::<MAX_HOLES, { 2 * MAX_HOLES + 1 }, MAX_REGIONS>(
+        top,
+        holes,
+        |kind| classify(variant, kind),
+        false,
+    )
+}
+
+/// Checked interval construction shared by the pre-Brh and Brh maps;
+/// only the raw hole interpretation and capacity vary between them.
+pub(super) fn memory_map_with<const HOLES: usize, const SPANS: usize, const REGIONS: usize>(
+    top: u64,
+    holes: impl IntoIterator<Item = Hole>,
+    classify: impl Fn(u32) -> HoleClass,
+    reserve_4g_tail: bool,
+) -> Result<Vec<Region, REGIONS>, MapError> {
+    if top == 0 {
+        return Err(MapError::NoDram);
+    }
+    let mut holes: Vec<Hole, HOLES> = holes
         .into_iter()
         .filter(|h| h.size != 0)
         .try_fold(Vec::new(), |mut v, h| v.push(h).map(|_| v))
@@ -275,12 +301,12 @@ pub fn memory_map(
 
     // Non-RAM intervals `(start, end, kind, synthetic)`; synthetic ones
     // give way to APOB holes at the same address.
-    let mut spans: Vec<(u64, u64, RegionKind, bool), { 2 * MAX_HOLES + 1 }> = Vec::new();
+    let mut spans: Vec<(u64, u64, RegionKind, bool), SPANS> = Vec::new();
     let mut push =
         |s: (u64, u64, RegionKind, bool)| spans.push(s).map_err(|_| MapError::TooManyHoles);
     for h in &holes {
         let end = h.base + h.size;
-        match classify(variant, h.kind) {
+        match classify(h.kind) {
             HoleClass::Uma => push((h.base, end, RegionKind::Uma, false))?,
             HoleClass::Mmio => push((h.base, end, RegionKind::Mmio, false))?,
             HoleClass::Reserved => push((h.base, end, RegionKind::Reserved(h.kind), false))?,
@@ -295,6 +321,14 @@ pub fn memory_map(
                     false,
                 ))?;
             }
+        }
+        if reserve_4g_tail && classify(h.kind) == HoleClass::Mmio && end == (1 << 32) && top > end {
+            push((
+                end,
+                (end + 0x1_0000).min(top),
+                RegionKind::Reserved(h.kind),
+                true,
+            ))?;
         }
     }
     if top > HT_HOLE_BASE {

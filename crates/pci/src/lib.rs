@@ -261,6 +261,15 @@ impl PciRoot {
         join(&mut self.forwarded, range)
     }
 
+    /// Leave `range` out of the motherboard resources: a decode inside one
+    /// that another table describes and the OS claims from there (an NBIO
+    /// IOAPIC from the MADT). Linux claims such a range first, and the
+    /// motherboard device's claim on the range around it then fails whole.
+    pub fn unclaim(&mut self, range: PciWindow) -> Result<(), PciEcamError> {
+        self.motherboard = cut(&self.motherboard, &range)?;
+        Ok(())
+    }
+
     /// The root bridge's identity and place in the ECAM.
     pub fn info(&self) -> PciRootInfo {
         self.info

@@ -51,6 +51,7 @@ pub fn acpi<V: Variant>(
                     base,
                 }),
                 ioapic_features: IOAPIC_FEATURES_ENABLE.address() + (u32::from(rb.index) << 20),
+                routes: None,
                 iommu: bars.iommu.map(|iommu| Iommu {
                     base: iommu.base,
                     registers: IommuRegisters {
@@ -63,10 +64,12 @@ pub fn acpi<V: Variant>(
                         counter_config: iommu.counter_config,
                     },
                 }),
+                iommu_host: None,
             }
         })
         .collect();
     // The first thread of every core first, as the vendors list them.
+    let mut cppc = crate::acpi::cppc::aml(ctx.board.native_cppc, &silicon.cpus);
     let mut cpus: alloc::vec::Vec<Cpu> = silicon
         .cpus
         .apic_ids
@@ -75,7 +78,7 @@ pub fn acpi<V: Variant>(
         .map(|(i, &apic_id)| Cpu {
             apic_id,
             domain: numa.as_ref().map_or(0, |numa| numa.cpus[i]),
-            aml: alloc::vec::Vec::new(),
+            aml: cppc.next().unwrap_or_default(),
         })
         .collect();
     cpus.sort_unstable_by_key(|cpu| (cpu.apic_id & 1, cpu.apic_id));
@@ -212,7 +215,11 @@ pub fn smbios<V: Variant>(
                 channels_per_die: 12,
             },
             identity,
-            rom_size: V::LAYOUT.flash.size as u32,
+            // The whole part, not the half of a paired SP5 flash.
+            rom_size: match ctx.board.sp5_half(V::SOC) {
+                Some(_) => crate::sp5::PART_SIZE,
+                None => V::LAYOUT.flash.size as u32,
+            },
             apob: ctx.memory.apob,
             regions: &regions,
             cpus: &silicon.cpus,

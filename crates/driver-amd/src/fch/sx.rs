@@ -117,6 +117,19 @@ pub fn acpi_mode<H: FchHw>(hw: &H, ports: &AcpiPorts, enable: bool) {
     }
 }
 
+/// Cold direct-ACPI ownership for SP5. Discard stale sleep requests, keep
+/// unmanaged PCIe WAKE# masked (no PCI_EXP_WAK in the FADT), and let the
+/// OS choose fixed and GPE wake events. Do not change the board's RTC or
+/// GPIO wake routing here.
+pub fn cold_direct_acpi(fch: &impl FchHw, ports: &AcpiPorts) {
+    fch.acpi()
+        .at(PM_ACPI_CONFIG_HIGH)
+        .modify(AcpiConfigHigh::PWRBTN_EN::SET);
+    pm1_control(fch.io(), ports).modify(Pm1Control::SLP_TYP.val(0) + Pm1Control::SLP_EN::CLEAR);
+    pm1_enable(fch.io(), ports).write(Pm1Enable::PCIEXP_WAKE_DIS::SET);
+    acpi_mode(fch, ports, true);
+}
+
 /// USB SMI (SmiStat1\[21\]): acknowledge in the IOHC of the USB
 /// controllers. `buses` are the root buses of every die (Naples) or socket 0
 /// (Rome/Milan, both controllers in the IOD).
@@ -355,6 +368,16 @@ mod tests {
         assert!(crate::fch::model::smn_writes(&hw.pci, 0).is_empty());
         assert!(arm(&hw, &PORTS, Version::Huashan, 1, Some(&smu), &[]).is_none());
         assert_eq!(smu.ids().len(), 2, "S1 does nothing");
+    }
+
+    #[test]
+    fn cold_direct_acpi_clears_stale_sleep_and_masks_unmanaged_wake() {
+        let hw = fch();
+        hw.io.write16(0x804, 0x3401);
+        cold_direct_acpi(&hw, &PORTS);
+        assert_eq!(hw.io.writes_to(0x804), vec![0x3401, 1, 1]);
+        assert_eq!(hw.io.writes_to(0x802), vec![0x4000]);
+        assert_eq!(hw.io.writes_to(0x824), vec![0]);
     }
 
     #[test]
