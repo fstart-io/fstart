@@ -19,7 +19,8 @@ pub type MemoryRegion = crabefi::MemoryRegion;
 pub type MemoryType = crabefi::MemoryType;
 pub type FramebufferConfig = crabefi::FramebufferConfig;
 pub use crabefi::{
-    PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig, StorageBackend,
+    BootPolicy, ExternalBoot, PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig,
+    RuntimeResetConfig, StorageBackend, UsbInit,
 };
 pub use crabefi::{peripheral, reset_mechanism};
 
@@ -66,6 +67,8 @@ pub struct PlatformConfig<'a> {
     pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
     /// The firmware settings entry of CrabEFI's boot menu.
     pub hooks: Option<&'a dyn crabefi::PlatformHooks>,
+    /// USB initialization and external-media boot policy.
+    pub boot_policy: BootPolicy,
 }
 
 /// Recommended warm-reset-preserved RAM window size for CrabEFI's deferred
@@ -109,6 +112,8 @@ pub struct UefiLaunchConfig<'a> {
     pub runtime_reset: Option<RuntimeResetConfig>,
     /// The options the firmware settings menu shows.
     pub settings: Option<settings::FirmwareSettings>,
+    /// USB initialization and external-media boot policy.
+    pub boot_policy: BootPolicy,
 }
 
 fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
@@ -168,6 +173,7 @@ fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
         fdt: config.fdt,
         rng: config.rng,
         ecam_regions: config.ecam_regions,
+        boot_policy: config.boot_policy,
         ..defaults
     })
 }
@@ -333,6 +339,7 @@ fn launch_with_adapters(
         runtime: runtime_platform_config(deferred_buffer, launch.runtime_reset),
         heap_pre_initialized: false,
         acpi_devices: launch.acpi_devices,
+        boot_policy: launch.boot_policy,
     })
 }
 

@@ -126,6 +126,10 @@ pub struct BoardFacts {
     /// Build every stage for 32-bit protected mode instead of long mode, for
     /// CPUs without AMD64 (Core Duo and older). No paging, no UEFI payload.
     pub protected_mode: bool,
+    /// Defer CrabEFI USB controller bring-up until an internal boot option
+    /// cannot be started or the firmware boot menu is entered. Appropriate
+    /// for boards with an internal non-USB keyboard (e.g. PS/2 laptops).
+    pub uefi_usb_on_demand: bool,
 }
 
 impl BoardFacts {
@@ -153,6 +157,7 @@ impl BoardFacts {
             memory_cache: false,
             variable_storage: false,
             protected_mode: false,
+            uefi_usb_on_demand: false,
         }
     }
 
@@ -167,6 +172,13 @@ impl BoardFacts {
     #[must_use]
     pub const fn with_variable_storage(mut self) -> Self {
         self.variable_storage = true;
+        self
+    }
+
+    /// Defer CrabEFI USB bring-up until needed (menu or non-internal boot).
+    #[must_use]
+    pub const fn with_uefi_usb_on_demand(mut self) -> Self {
+        self.uefi_usb_on_demand = true;
         self
     }
 

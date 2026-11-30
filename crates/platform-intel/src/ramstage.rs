@@ -1135,6 +1135,9 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         // CrabEFI shows the options in its menu and writes them to CMOS.
         #[cfg(feature = "payload-uefi-basic")]
         {
+            if B::FACTS.uefi_usb_on_demand {
+                handoff.boot_policy.usb_init = fstart_payload::crabefi::UsbInit::OnDemand;
+            }
             handoff.settings = Some(fstart_payload::crabefi::settings::FirmwareSettings {
                 cfr: fstart_options::cfr::encode(&self.options),
                 cmos: Some(crate::options::store()),
