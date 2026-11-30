@@ -438,12 +438,8 @@ impl IntelIbexPeak {
                 sata.write32(0x94, ((ports ^ 0x3f) << 24) | 0x183 | 0x4000_0000);
                 sata.write32(0x98, 0x0059_0200);
                 match sata.memory_bar(0x24) {
-                    // SAFETY: AHCI ABAR is assigned and memory-enabled (2 KiB window).
-                    Some(abar) => ahci_init(
-                        unsafe { fstart_core::mmio::MmioWindow::new(abar as usize, 0x800) },
-                        config,
-                    ),
-                    None => fstart_log::error!("ibexpeak: SATA ABAR unassigned"),
+                    Some(abar) if abar != 0 => ahci_init(abar as usize, config),
+                    _ => fstart_log::error!("ibexpeak: SATA ABAR unassigned"),
                 }
             }
             SataMode::Ide => {
@@ -595,22 +591,29 @@ fn sata_map(config: &SataConfig) -> u16 {
 }
 
 /// AHCI memory-mapped init (coreboot `sata_init()` AHCI branch).
-fn ahci_init(abar: fstart_core::mmio::MmioWindow, config: &SataConfig) {
-    const CAP: u32 = 0x00;
-    const PI: u32 = 0x0c;
-    const CAP2: u32 = 0x24;
-    const VSP: u32 = 0xa0;
-    // PSC, SSC and SALP set; SSS, SXS, EMS and PMS clear.
-    let mut cap = (abar.read32(CAP) | 0x0400_6000) & !0x0802_0060;
+fn ahci_init(abar: usize, config: &SataConfig) {
+    use crate::southbridge::ahci::{AhciRegs, CAP, CAP2};
+    // SAFETY: ABAR is the controller's assigned and decoded MMIO window.
+    let hba = unsafe { &*(abar as *const AhciRegs) };
+    let mut cap = hba.cap.extract();
+    cap.modify(
+        CAP::PSC::SET
+            + CAP::SSC::SET
+            + CAP::SALP::SET
+            + CAP::SSS::CLEAR
+            + CAP::SXS::CLEAR
+            + CAP::EMS::CLEAR
+            + CAP::PMS::CLEAR,
+    );
     if config.interface_speed != 0 {
-        cap = (cap & !0x00f0_0000) | (u32::from(config.interface_speed & 3) << 20);
+        cap.modify(CAP::ISS.val(u32::from(config.interface_speed & 3)));
     }
-    abar.write32(CAP, cap);
-    abar.write32(PI, u32::from(config.ports));
-    let _ = abar.read32(PI);
-    let _ = abar.read32(PI);
-    abar.clrbits32(CAP2, 1 << 1);
-    abar.clrbits32(VSP, 0x5);
+    hba.cap.set(cap.get());
+    hba.pi.set(u32::from(config.ports));
+    let _ = hba.pi.get();
+    let _ = hba.pi.get();
+    hba.cap2.modify(CAP2::NVMP::CLEAR);
+    hba.vsp.set(hba.vsp.get() & !5);
 }
 
 #[cfg(test)]
