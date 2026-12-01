@@ -14,7 +14,7 @@ static CONSOLE: StaticConsole<Ns16550> = StaticConsole::new();
 
 /// SPI clock limit for the boot flash; the bootblock calibrates the read
 /// delay and takes the fastest HCLK divisor at or below this that reads
-/// correctly. 50 MHz until the flash part is known.
+/// correctly: HCLK/4, 45 MHz, at the strapped 180 MHz HCLK.
 const FLASH_MAX_HZ: u32 = 50_000_000;
 
 /// Test all usable DRAM on every boot. Off: turn it on for DRAM work.
