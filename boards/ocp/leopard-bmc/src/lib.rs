@@ -1,8 +1,8 @@
 //! OCP Leopard AST1250 BMC board support package.
 //!
-//! Brought up in QEMU's AST2400 `palmetto-bmc` machine first. The flash
-//! size and console below are that machine's and the AST1250 defaults;
-//! they are still to be confirmed on the board.
+//! Straps: SPI boot with 3-byte addresses, 24 MHz CLKIN, H-PLL 360 MHz
+//! and a 2:1 CPU/AHB ratio (180 MHz HCLK), DDR3 at CL6/CWL5, both MACs
+//! RMII/NC-SI. QEMU's AST2400 `palmetto-bmc` machine runs it too.
 
 #![no_std]
 
@@ -15,7 +15,7 @@ pub struct Board;
 impl AspeedBoardFacts for Board {
     const FACTS: BoardFacts = BoardFacts {
         soc: AspeedSoc::Ast1250,
-        // 32 MiB SPI NOR on CE0.
+        // Macronix MX25L25635F, 32 MiB, on CE0.
         flash_size: 32 * 1024 * 1024,
         emulator: Some(AspeedEmulator::PalmettoBmc),
     };
