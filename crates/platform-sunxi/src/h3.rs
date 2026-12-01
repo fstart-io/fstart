@@ -167,6 +167,9 @@ mod stage {
     /// The H3's boot media: eGON MMC0 or SPI NOR.
     pub type H3BootMedia = BootMedia<H3Mmc, H3SpiFlash>;
 
+    /// Alternate eGON MMC offset (128 KiB) used to avoid GPT collision.
+    const EGON_MMC_HIGH_OFFSET: u64 = 0x0002_0000;
+
     /// Open the medium the BROM booted from, and the image's offset on it.
     fn boot_media(config: &'static H3Config) -> Result<(H3BootMedia, u64), ServiceError> {
         match boot_device_at(config.sram_base as usize) {
@@ -174,6 +177,11 @@ mod stage {
                 let mut mmc0 = H3Mmc::new_from_config(&config.mmc0);
                 mmc0.init()?;
                 Ok((BootMedia::Mmc(mmc0), H3_EGON_MMC_OFFSET))
+            }
+            BootDevice::Mmc0High => {
+                let mut mmc0 = H3Mmc::new_from_config(&config.mmc0);
+                mmc0.init()?;
+                Ok((BootMedia::Mmc(mmc0), EGON_MMC_HIGH_OFFSET))
             }
             BootDevice::Spi => {
                 let mut spi = H3Spi::new_from_config(&config.spi);
@@ -210,19 +218,32 @@ mod stage {
         slot: &'static StaticConsole<Ns16550>,
         console: Ns16550Config,
     ) -> Result<core::convert::Infallible, ServiceError> {
+        #[cfg(target_arch = "aarch64")]
+        let Ok(mmu) = crate::mmu::enable_bootblock() else {
+            fstart_arch::halt()
+        };
         fstart_stage::anchor::initial_stage();
         H3Ccu::new_from_config(&config.ccu).init_early()?;
         crate::stage::console(slot, console)?;
         fstart_log::info!("h3 bootblock: entered");
         let dram = H3Dramc::new_from_config(&config.dram).bring_up(())?;
+        #[cfg(target_arch = "aarch64")]
+        let Ok(mmu) = crate::mmu::bootblock_dram_trained(mmu, dram) else {
+            fstart_arch::halt()
+        };
+        fstart_log::info!("h3 bootblock: {} MiB DRAM", dram.size >> 20);
         let (media, media_base) = boot_media(config)?;
-        crate::stage::enter_dram_stage(
+        let entry = crate::stage::load_dram_stage(
             &media,
             media_base,
             dram,
             config.mainstage_load_addr,
             config.handoff_addr,
-        )
+        )?;
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: only the jump to the DRAM stage follows.
+        let _ = unsafe { mmu.disable() };
+        crate::stage::jump_to_dram_stage(entry, config.handoff_addr)
     }
 
     /// The H3 DRAM stage: console, the verified boot media, then the
@@ -233,19 +254,54 @@ mod stage {
         console: Ns16550Config,
         handoff: usize,
     ) -> ! {
-        let handoff = crate::stage::handoff(handoff, config.handoff_addr);
+        #[cfg(target_arch = "aarch64")]
+        let Ok(mut mmu) = crate::mmu::enable_dram_stage() else {
+            fstart_arch::halt()
+        };
         let Ok(console) = crate::stage::console(slot, console) else {
             fstart_arch::halt()
         };
-        fstart_log::info!("h3 mainstage: entered");
+        let handoff = crate::stage::handoff(handoff, config.handoff_addr);
+        #[cfg(target_arch = "aarch64")]
+        if crate::mmu::dram_stage_sized(
+            &mut mmu,
+            fstart_core::description::Range::new(H3_DRAM_BASE, handoff.dram_size.get()),
+        )
+        .is_err()
+        {
+            fstart_stage::fail("h3 DRAM map")
+        }
         let Ok((media, media_base)) = boot_media(config) else {
             fstart_stage::fail("h3 boot media")
         };
-        DramStage::new("h3", console, media, media_base, &handoff, H3_DRAM_BASE).boot(
-            config.handoff_addr,
-            config.bootargs,
-            config.fdt_dst_addr,
+        let is_mmc = media.is_mmc();
+        let extra_sd = if !is_mmc && cfg!(feature = "payload-uefi") {
+            let mut mmc0 = H3Mmc::new_from_config(&config.mmc0);
+            if mmc0.init().is_ok() {
+                fstart_log::info!("h3 mainstage: SD card detected for UEFI boot");
+                Some(mmc0)
+            } else {
+                fstart_log::info!("h3 mainstage: no SD card detected");
+                None
+            }
+        } else {
+            None
+        };
+        let stage = DramStage::<H3BootMedia, H3Mmc>::new(
+            "h3",
+            console,
+            media,
+            media_base,
+            &handoff,
+            H3_DRAM_BASE,
         )
+        .media_is_uefi_disk(is_mmc)
+        .with_extra_sd(extra_sd);
+        #[cfg(target_arch = "aarch64")]
+        let stage = stage
+            .with_firmware_window(crate::mmu::BL31_WINDOW.base, crate::mmu::BL31_WINDOW.size)
+            .with_mmu(mmu);
+        stage.boot(config.handoff_addr, config.bootargs, config.fdt_dst_addr)
     }
 }
 

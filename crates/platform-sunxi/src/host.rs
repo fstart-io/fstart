@@ -167,11 +167,11 @@ fn board_config(
     }
 }
 
-fn payload_config(facts: BoardFacts) -> PayloadConfig {
+fn payload_config(facts: BoardFacts, kind: PayloadKind) -> PayloadConfig {
     PayloadConfig {
-        kind: PayloadKind::LinuxBoot,
+        kind,
         kernel_file: None,
-        kernel_load_addr: Some(facts.kernel_load_addr),
+        kernel_load_addr: (kind == PayloadKind::LinuxBoot).then_some(facts.kernel_load_addr),
         x86_zero_page_addr: None,
         fdt: FdtSource::Override(hstr(facts.dtb)),
         dtb_addr: Some(facts.dtb_addr),
@@ -254,16 +254,19 @@ fn run(emulator: SunxiEmulator, facts: &BoardFacts) -> Result<RunRecipe, String>
 pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
     selection.reject_debug()?;
     let payload = selection.payload.unwrap_or_else(|| "halt".into());
-    // The D1 mainstage is halt-only: no D1 Linux launcher exists. Sunxi has
-    // no UEFI/FIT/Shell/ELF flow either.
-    if !matches!(payload.as_str(), "halt" | "linux") {
+    if !matches!(payload.as_str(), "halt" | "linux" | "uefi") {
         return Err(PlanError::unsupported_payload(
-            "sunxi supports halt and direct Linux, not UEFI/FIT payloads",
+            "sunxi supports halt, direct Linux, and 64-bit UEFI payloads",
         ));
     }
     if payload == "linux" && matches!(facts.soc, SunxiSoc::D1) {
         return Err(PlanError::unsupported_payload(
             "D1 mainstage is halt-only; no D1 Linux launcher exists",
+        ));
+    }
+    if payload == "uefi" && !matches!(facts.soc, SunxiSoc::H5) {
+        return Err(PlanError::unsupported_payload(
+            "sunxi UEFI (CrabEFI) currently supports 64-bit H5 boards only",
         ));
     }
     let dram_end = DRAM_BASE
@@ -275,8 +278,13 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         return Err("sunxi DRAM must cover the fixed mainstage window".into());
     }
     let linux = payload == "linux";
+    let uefi = payload == "uefi";
     let policy = policy(facts.soc);
-    let payload_config = linux.then(|| payload_config(facts));
+    let payload_config = match payload.as_str() {
+        "linux" => Some(payload_config(facts, PayloadKind::LinuxBoot)),
+        "uefi" => Some(payload_config(facts, PayloadKind::UefiPayload)),
+        _ => None,
+    };
     let config = board_config(facts, &policy, &payload_config);
 
     let sram = Span {
@@ -372,6 +380,8 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             default: None,
             capacity: kernel_capacity,
         });
+    }
+    if linux || uefi {
         if let Some(firmware) = facts.firmware {
             inputs.push(InputFile {
                 name: "firmware".into(),
@@ -398,6 +408,12 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         load_address: main.memory.base,
         flat_capacity: main.memory.size,
     };
+    let mut main_features = vec![policy.bundle_main];
+    if linux {
+        main_features.push("payload-linux");
+    } else if uefi {
+        main_features.push("payload-uefi");
+    }
     let plan = BuildPlan {
         options: Default::default(),
         payload: payload.clone(),
@@ -411,7 +427,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             ),
             unit(
                 "main",
-                &[policy.bundle_main, "payload-linux"][..1 + usize::from(linux)],
+                &main_features,
                 &policy,
                 main.linker_script,
                 main_output,
@@ -553,7 +569,26 @@ mod tests {
         assert!(d1_linux.message().contains("halt-only"));
         let uefi = resolve(BANANAPI, select("uefi")).unwrap_err();
         assert!(uefi.is_unsupported_payload());
-        assert!(uefi.message().contains("halt and direct Linux"));
+        assert!(uefi.message().contains("UEFI"));
+    }
+
+    #[test]
+    fn h5_uefi_plan_packages_bl31_and_dtb() {
+        let plan = resolve(ORANGEPI_PC2, select("uefi")).unwrap();
+        assert_eq!(plan.payload, "uefi");
+        assert_eq!(
+            plan.unit("main").unwrap().features,
+            ["bundle-aarch64-main", "payload-uefi"]
+        );
+        let payload = plan.ffs_assembly().unwrap().payload.as_ref().unwrap();
+        assert_eq!(payload.kind, PayloadKind::UefiPayload);
+        assert!(payload.kernel_load_addr.is_none());
+        assert_eq!(payload.dtb_addr, Some(0x4b00_0000));
+        let firmware = payload.firmware.as_ref().unwrap();
+        assert_eq!(firmware.load_addr, 0x0004_4000);
+        assert_eq!(plan.inputs.len(), 2);
+        assert_eq!(plan.inputs[0].name, "firmware");
+        assert_eq!(plan.inputs[1].name, Assembly::DTB);
     }
 
     #[test]

@@ -97,18 +97,25 @@ fn validate_dram(base: u64, size: u64, handoff: u64) -> Result<(), ServiceError>
 }
 
 /// Retain a DRAM policy before any block-backed FFS consumer can write memory.
-#[cfg(feature = "payload-linux")]
+#[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
 pub(crate) fn install_mainstage_policy(
     dram_base: u64,
     dram_size: u64,
     handoff_addr: u64,
     fdt_destination: u64,
+    firmware_window: Option<MemoryWindow>,
 ) -> Result<(), ServiceError> {
     validate_dram(dram_base, dram_size, handoff_addr)?;
-    let writable = [MemoryWindow {
+    let dram = MemoryWindow {
         start: dram_base,
         size: dram_size,
-    }];
+    };
+    let writable_two = [dram, firmware_window.unwrap_or(dram)];
+    let writable: &[MemoryWindow] = if firmware_window.is_some() {
+        &writable_two
+    } else {
+        &writable_two[..1]
+    };
     let reserved =
         fstart_stage::boot::running_stage_windows().map_err(|_| ServiceError::InvalidParam)?;
     let handoff = MemoryWindow {
@@ -117,7 +124,7 @@ pub(crate) fn install_mainstage_policy(
     };
     let reservations = [reserved[0], reserved[1], handoff];
     let policy = MemoryPolicy {
-        writable: &writable,
+        writable,
         reserved: &reservations,
         entry_alignment: 4,
     };
