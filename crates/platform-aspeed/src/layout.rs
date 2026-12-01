@@ -14,6 +14,11 @@ pub const FIRMWARE_WINDOW_SIZE: u64 = 16 * 1024 * 1024;
 /// offset into CE0: 4 KiB of its own code.
 pub const FLASH_CALIBRATION: u64 = 0x1000;
 pub const FLASH_CALIBRATION_SIZE: u64 = 0x1000;
+/// The SPI flash log (`fbuild --debug flash-console`): the last 256 KiB
+/// of the firmware window, erased in the image. Every stage appends its
+/// console output; read it back with a programmer.
+pub const FLASH_CONSOLE: u64 = FIRMWARE_WINDOW_SIZE - FLASH_CONSOLE_SIZE;
+pub const FLASH_CONSOLE_SIZE: u64 = 0x4_0000;
 /// The boot timestamp table at the end of SRAM.
 pub const TIMESTAMPS_SIZE: u64 = 0x400;
 

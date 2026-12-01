@@ -92,6 +92,7 @@ and passes its choices to the SoC's `bootblock`:
 - **Boot timestamps** (`TIMESTAMPS`, in the board library so both stages
   agree): timer 4 counts the milestones at 1 MHz and the main stage prints
   a report before the payload jump. Off by default.
+- **Flash log** (`--debug flash-console`, every SoC): see below.
 - **Strap block** (AST2500, `spi_head!(STRAP_WRITES)`): register writes the
   SoC replays from flash before the CPU starts, when the SPI flash strap
   auto fetch (SCU70\[31\]) is set. The MJ11 uses it for a 32 MiB VGA
@@ -135,6 +136,25 @@ QEMU runs the image in place from CE0 (`ast2500-evb` or `palmetto-bmc`,
 machines start with DRAM already initialised, so the bootblock skips
 training. The assembled image is the whole CE0 flash; write it off-board
 with an SPI programmer.
+
+## Flash log
+
+A board whose console UART is out of reach can log to its boot flash:
+`--debug flash-console` reserves the last 256 KiB of the 16 MiB firmware
+window (flash offset `0xFC_0000`) as an erased region, and every stage
+appends its console output there next to the UART, boot after boot, until
+the region is full. Read it back with a programmer, for example
+
+```sh
+dpcmd -r log.bin -a 0xFC0000 -l 0x40000
+tr -d '\377' < log.bin
+```
+
+and flash the image again (or erase the region) to start over. The stages
+program the chip through CE0's user mode with a routine that runs from
+SRAM or DRAM, since nothing may be fetched from CE0 meanwhile; a chip that
+refuses the write enable (a write-protected status register, say) leaves
+the log offline. In QEMU the log lands in the run's `.pflash` file.
 
 ## AST2600
 
