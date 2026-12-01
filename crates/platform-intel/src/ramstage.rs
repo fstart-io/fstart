@@ -951,8 +951,16 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
         // was given.
         let root = self.pci.as_ref().and_then(|pci| pci.roots().first());
         let root = root.ok_or(ServiceError::NotInitialized)?;
-        let tables = crate::acpi::collect(northbridge, southbridge, root, board, &self.video_aml)
-            .map_err(|_| ServiceError::HardwareError)?;
+        let mut tables =
+            crate::acpi::collect(northbridge, southbridge, root, board, &self.video_aml)
+                .map_err(|_| ServiceError::HardwareError)?;
+        if let Some(uart) = self.uart
+            && !fstart_acpi::spcr::has_spcr(&tables.extra)
+        {
+            tables
+                .extra
+                .push(fstart_acpi::spcr::serialize_spcr_from_uart(&uart));
+        }
         let store = self.store.as_mut().ok_or(ServiceError::NotInitialized)?;
         self.ctx.acpi = Some(
             crate::tables::prepare_acpi(
