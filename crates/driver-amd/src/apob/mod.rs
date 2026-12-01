@@ -20,6 +20,7 @@
 //! - [`phy`]: Milan 9/0x15 optional global DXIO PHY overrides
 //! - [`mem`]: 1/2, 1/0xf, 1/0x10, 1/0x11 SPD, 8/8 SMBIOS inputs
 //! - [`event`]: 7/6 ABL event log
+//! - [`restore`]: 7/3 and the flash copy the ABL restores the memory from
 
 pub mod brh;
 pub mod ccx;
@@ -28,6 +29,7 @@ pub mod event;
 pub mod mem;
 pub mod nps;
 pub mod phy;
+pub mod restore;
 pub mod rs;
 #[cfg(feature = "smbios")]
 pub mod smbios;
@@ -218,6 +220,11 @@ impl<'a> Apob<'a> {
         self.version
     }
 
+    /// The table: the header's size.
+    pub fn bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     /// Size from the header.
     pub fn size(&self) -> usize {
         self.data.len()
@@ -347,6 +354,11 @@ impl<'a> Entry<'a> {
 
     pub fn instance(&self) -> u32 {
         self.header.instance.get()
+    }
+
+    /// The PSP's HMAC of the entry.
+    pub fn hmac(&self) -> &'a [u8; 32] {
+        &self.header.hmac
     }
 
     /// The whole entry, header included (report offsets index this).

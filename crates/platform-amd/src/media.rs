@@ -8,6 +8,45 @@ use alloc::vec::Vec;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind};
 use fstart_stage::boot::{Codec, MemoryPolicy, MemoryWindow};
 
+/// The flash the PSP booted from.
+#[derive(Clone, Copy)]
+pub struct Booted {
+    /// The ROM window's view of the booted 16 MiB.
+    pub rom: &'static [u8],
+    /// Where the view starts in the part.
+    pub offset: u32,
+    /// The EFS the boot ROM took.
+    pub profile: fstart_amdfw_format::Profile,
+}
+
+impl Booted {
+    /// The flash whose booted 16 MiB, from `offset` of the part, the ROM
+    /// window `window` shows.
+    ///
+    /// # Safety
+    /// `window` is the FCH's decode of the boot flash, readable for good.
+    pub unsafe fn through(
+        window: Region,
+        offset: u32,
+        profile: fstart_amdfw_format::Profile,
+    ) -> Self {
+        Self {
+            // SAFETY: the caller's contract.
+            rom: unsafe {
+                core::slice::from_raw_parts(window.base as *const u8, window.size as usize)
+            },
+            offset,
+            profile,
+        }
+    }
+
+    /// The flash copy of the reset image the PSP loaded
+    /// ([`reset_image_for_profile`]).
+    pub fn reset_image(&self) -> Option<&'static [u8]> {
+        reset_image_for_profile(self.rom, self.profile)
+    }
+}
+
 /// The flash copy of the reset image the PSP loaded (BIOS directory entry
 /// 0x62) in `flash`, the boot ROM's view of the booted 16 MiB, found
 /// through the BIOS directory of `slot`.
