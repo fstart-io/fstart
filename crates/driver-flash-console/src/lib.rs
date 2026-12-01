@@ -23,8 +23,8 @@
 #![no_std]
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 use fstart_core::services::{Console, ServiceError};
+use portable_atomic::{AtomicBool, Ordering};
 
 /// coreboot `LINE_BUFFER_SIZE`.
 const LINE_BUFFER_SIZE: usize = 128;
