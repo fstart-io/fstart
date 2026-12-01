@@ -291,3 +291,38 @@ pub fn fdt_prepare_platform(
 pub fn fdt_workspace_capacity() -> u64 {
     workspace().map_or(0, |workspace| workspace.destination.size)
 }
+
+/// Enable a pre-populated `/chosen/<child_name>` `simple-framebuffer` node in
+/// the registered FDT workspace so Linux's `simpledrm` claims its clocks.
+#[cfg(feature = "fdt")]
+pub fn fdt_enable_chosen_simple_framebuffer(
+    dtb_addr: u64,
+    child_name: &str,
+    fb_addr: u64,
+    fb_size: u64,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    format: &str,
+) -> Result<usize, ServiceError> {
+    let config = workspace().ok_or(ServiceError::NotInitialized)?;
+    if dtb_addr != config.destination.start {
+        return Err(ServiceError::InvalidParam);
+    }
+    let capacity = config.destination.size as usize;
+    // SAFETY: `dtb_addr` matches the registered FDT workspace destination.
+    unsafe {
+        fstart_fdt::fdt_enable_chosen_simple_framebuffer(
+            dtb_addr as *mut u8,
+            capacity,
+            child_name,
+            fb_addr,
+            fb_size,
+            width,
+            height,
+            stride_bytes,
+            format,
+        )
+    }
+    .map_err(|_| ServiceError::InvalidParam)
+}
