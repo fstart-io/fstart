@@ -22,6 +22,9 @@ pub const PART_SIZE: u32 = 32 << 20;
 pub struct Half {
     /// The SoC whose PSP firmware the half holds.
     pub soc: SocId,
+    /// Where the half starts in the part: what its stage's ROM window
+    /// shows from.
+    pub offset: u32,
     /// Its stage's layout: the reset image (BIOS directory entry 0x62),
     /// the stage's DRAM and the ROM window of the half.
     pub layout: Layout,

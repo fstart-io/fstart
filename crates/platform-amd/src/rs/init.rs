@@ -524,8 +524,18 @@ impl<V: Variant> Init for Rs<V> {
     /// PSP never completed it for a TPM nobody had (the vendors send it
     /// when `0xFED4_0000` answers, which it did there). A refusal halts:
     /// the OS must not get a PSP that still takes commands from outside
-    /// SMM.
+    /// SMM. First the memory training for the ABL of the next boot
+    /// ([`crate::restore`]): this boot got here on it.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        if let Some(apob) = ctx.memory.apob {
+            crate::restore::keep(
+                V::NAME,
+                &ctx.hw.fch,
+                ctx.clock,
+                apob,
+                &super::media::<V>(ctx.board),
+            );
+        }
         let report = &raw const SMM_REPORT;
         // SAFETY: firmware data, written only by the SMM handler on a PSP
         // SMI; a torn read only garbles this line.
@@ -692,23 +702,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         // RAM below 4 GiB WB in the MTRRs, above through TOM2, as SP3.
         crate::sp3::flow::cache_ram(&regions);
         if board.discrete_tpm {
-            // SAFETY: the boot flash below 4 GiB, read only.
-            let flash = unsafe {
-                core::slice::from_raw_parts(
-                    layout.flash.base as *const u8,
-                    layout.flash.size as usize,
-                )
-            };
-            // A paired SP5 flash's lower half has the vendor's Genoa EFS
-            // word (generation bit 0 clear); an image of the SoC's own
-            // layout has its BIOS directory slot's.
-            let profile = match board.sp5_half(V::SOC) {
-                Some(_) => fstart_amdfw_format::Profile::GENOA,
-                None => fstart_amdfw_format::Profile::for_slot(
-                    fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
-                ),
-            };
-            crate::tpm::start(crate::media::reset_image_for_profile(flash, profile), true)?;
+            crate::tpm::start(super::media::<V>(board).reset_image(), true)?;
         }
         let ffs = layout.ffs.ok_or("boot media")?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
