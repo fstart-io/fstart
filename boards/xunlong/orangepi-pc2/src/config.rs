@@ -11,7 +11,7 @@ const SRAM_BASE: u64 = 0x0001_0000;
 const MAINSTAGE_LOAD_ADDR: u64 = 0x4100_0000;
 const HANDOFF_ADDR: u64 = MAINSTAGE_LOAD_ADDR - 0x1000;
 
-/// The attic's 672 MHz H5 policy; retain until validated against hardware.
+/// Standard U-Boot 672 MHz DDR3-1333 H5 policy (matches MR2=0x18 CWL=8).
 pub static ORANGEPI_PC2_H5: H3Config = H3Config::new(
     H3DramcConfig::new(672, 3_881_977, true).variant(SunxiDramcVariant::H5),
     MAINSTAGE_LOAD_ADDR,

@@ -835,20 +835,27 @@ impl H3Dramc {
         self.ccu.dram_clk_cfg.modify(H3_DRAM_CLK::RST::CLEAR);
         udelay(1000);
 
-        // 7. Program PLL5 (DDR PLL) = clock * 2
+        // 7. Program PLL5 tuning (H3/H5: LOCK_TIME=2, INIT_FREQ=16) and PLL5 = clock * 2
         // U-Boot: clock_set_pll5(CONFIG_DRAM_CLK * 2 * 1000000, false)
-        // PLL5 formula: freq = 24MHz * (N+1) * (K+1) / (M+1)
-        // We need: dram_clk_2x = clock * 2
-        // Simplest: K=1(raw 0), M=1(raw 0), N = dram_clk_2x / 24 - 1
-        let dram_clk_2x = self.clock * 2;
-        let n = dram_clk_2x / 24;
+        // PLL5 formula: freq = 24MHz * N * K / M, where N is 5-bit (1..=32),
+        // K is 2-bit (1..=4), M is 2-bit (1..=4).
+        const PLL5_TUN_MASK: u32 = (0x7 << 24) | (0x7f << 16);
+        const PLL5_TUN_VAL: u32 = (2 << 24) | (16 << 16);
+        let tun = self.ccu.pll5_tuning_cfg.get();
+        self.ccu
+            .pll5_tuning_cfg
+            .set((tun & !PLL5_TUN_MASK) | PLL5_TUN_VAL);
+
+        let (n, k, m) = solve_pll5(self.clock * 2);
         self.ccu.pll5_cfg.write(
             H3_PLL5_CFG::EN::SET
                 + H3_PLL5_CFG::UPD::SET
                 + H3_PLL5_CFG::N.val(n - 1)
-                + H3_PLL5_CFG::K.val(0) // K=1
-                + H3_PLL5_CFG::M.val(0), // M=1
+                + H3_PLL5_CFG::K.val(k - 1)
+                + H3_PLL5_CFG::M.val(m - 1),
         );
+        // Wait for PLL5 update + lock (U-Boot waits 5.5 ms).
+        udelay(5500);
 
         // 8. Configure DRAM clock: source=PLL5, divider=1, set UPD
         // U-Boot: clrsetbits(dram_clk_cfg, DIV_MASK|SRC_MASK, DIV(1)|SRC_PLL5|UPD)
@@ -1592,6 +1599,8 @@ impl H3Dramc {
             // Write two distinct patterns
             fstart_core::mmio::write32(base, 0);
             fstart_core::mmio::write32(base.add(offset / 4), 0xaa55aa55);
+            #[cfg(target_arch = "aarch64")]
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
             // Compiler fence to prevent reordering
             core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
             // Check if base was clobbered (aliasing)
@@ -1671,5 +1680,50 @@ impl H3Dramc {
 
         // Re-program CR with detected values
         self.mctl_set_cr(dual_rank, bus_full_width, page_size, row_bits, bank_bits);
+    }
+}
+
+/// Compute `(n, k, m)` factors for H3/H5 `PLL_DDR` (PLL5): `24 MHz * n * k / m`.
+///
+/// Matches U-Boot's `clock_set_pll5`: `n` is 5 bits (`1..=32`), so for target
+/// frequencies above `768 MHz` (`24 * 32`) `k` must be increased to `2` rather
+/// than overflowing the 5-bit `N` field.
+const fn solve_pll5(target_mhz: u32) -> (u32, u32, u32) {
+    const MAX_N: u32 = 32;
+    let mut k = 1u32;
+    let mut m = 2u32;
+    if target_mhz > 24 * k * MAX_N / m {
+        m = 1;
+        if target_mhz > 24 * k * MAX_N / m {
+            k = 2;
+        }
+    }
+    let step = 24 * k / m;
+    let n = target_mhz / step;
+    assert!(n >= 1 && n <= MAX_N, "PLL5 N factor exceeds 5-bit field");
+    (n, k, m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pll5_factors_stay_within_5bit_n() {
+        // 672 MHz DRAM -> 1344 MHz PLL5: N=28, K=2, M=1
+        let (n, k, m) = solve_pll5(672 * 2);
+        assert!((1..=32).contains(&n));
+        assert_eq!(24 * n * k / m, 1344);
+        assert_eq!((n, k, m), (28, 2, 1));
+
+        // 480 MHz DRAM -> 960 MHz PLL5: N=20, K=2, M=1
+        let (n, k, m) = solve_pll5(480 * 2);
+        assert!((1..=32).contains(&n));
+        assert_eq!(24 * n * k / m, 960);
+
+        // 360 MHz DRAM -> 720 MHz PLL5: N=30, K=1, M=1
+        let (n, k, m) = solve_pll5(360 * 2);
+        assert!((1..=32).contains(&n));
+        assert_eq!(24 * n * k / m, 720);
     }
 }
