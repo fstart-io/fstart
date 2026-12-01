@@ -1855,6 +1855,7 @@ dependencies = [
  "aspeed-pac",
  "fstart-arch",
  "fstart-core",
+ "fstart-driver-flash-console",
  "fstart-driver-uart",
  "fstart-ffs",
  "fstart-image-build",

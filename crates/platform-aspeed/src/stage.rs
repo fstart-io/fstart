@@ -32,6 +32,8 @@ pub(crate) struct Soc {
     pub layout: &'static Layout,
 }
 
+/// Install the board's UART as the console, and the flash log next to it
+/// in a `--debug flash-console` build.
 pub(crate) fn start_console(slot: &'static StaticConsole<Ns16550>, console: Ns16550Config) {
     let Ok(mut uart) = Ns16550::new(console) else {
         fstart_arch::halt()
@@ -40,6 +42,8 @@ pub(crate) fn start_console(slot: &'static StaticConsole<Ns16550>, console: Ns16
         fstart_arch::halt()
     }
     slot.install(uart);
+    #[cfg(feature = "flash-console")]
+    crate::flash_console::install();
 }
 
 pub(crate) fn fail(soc: &Soc, reason: &str) -> ! {

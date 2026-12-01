@@ -9,7 +9,7 @@
 //! part.
 extern crate std;
 use crate::facts::{AspeedBoardFacts, AspeedEmulator, AspeedSoc, BoardFacts};
-use crate::layout::{FIRMWARE_WINDOW_SIZE, FLASH_BASE, Layout};
+use crate::layout::{FIRMWARE_WINDOW_SIZE, FLASH_BASE, FLASH_CONSOLE, FLASH_CONSOLE_SIZE, Layout};
 use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::{
@@ -61,7 +61,13 @@ impl<B: AspeedBoardFacts> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
 }
 
 pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
-    selection.reject_debug()?;
+    let mut flash_console = false;
+    for option in &selection.debug {
+        match option.as_str() {
+            "flash-console" => flash_console = true,
+            other => return Err(format!("ASPEED platforms have no debug option '{other}'").into()),
+        }
+    }
     let payload = selection.payload.unwrap_or_else(|| "halt".into());
     let elf = match payload.as_str() {
         "halt" => false,
@@ -180,6 +186,15 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         boot_image_format: BootImageFormat::AspeedSpi,
         boot_hart_id: 0,
         build: BoardBuildPolicy {
+            reserved_regions: if flash_console {
+                hvec([fstart_core::board::ReservedFlashRegion {
+                    name: hstr("console"),
+                    offset: FLASH_CONSOLE as u32,
+                    size: FLASH_CONSOLE_SIZE as u32,
+                }])
+            } else {
+                Default::default()
+            },
             firmware_image: FirmwareImagePolicy::memory_mapped(image.base, image.size),
             flash_image: Some(FirmwareImagePolicy::memory_mapped(flash.base, flash.size)),
             ..Default::default()
@@ -195,15 +210,22 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     } else {
         vec![]
     };
-    let bootblock_bundle = format!("bundle-{bundle}-bootblock");
-    let main_bundle = format!("bundle-{bundle}-main");
+    let debug = &["flash-console"][..usize::from(flash_console)];
+    let bootblock_features =
+        [&[format!("bundle-{bundle}-bootblock")][..], &strings(debug)].concat();
+    let main_features = [
+        &[format!("bundle-{bundle}-main")][..],
+        &strings(&["payload-elf"][..usize::from(elf)]),
+        &strings(debug),
+    ]
+    .concat();
     let plan = BuildPlan {
         options: Default::default(),
         payload,
         units: vec![
             unit(
                 "bootblock",
-                &[bootblock_bundle.as_str()],
+                &bootblock_features,
                 fstart_image_build::linker::resolved_xip(&layout)?,
                 UnitOutput::Executable {
                     expectations: layout.elf_expectations()?,
@@ -213,7 +235,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             ),
             unit(
                 "main",
-                &[main_bundle.as_str(), "payload-elf"][..1 + usize::from(elf)],
+                &main_features,
                 main.linker_script,
                 UnitOutput::Executable {
                     expectations: main.expectations,
@@ -331,9 +353,13 @@ fn run(emulator: AspeedEmulator, facts: &BoardFacts) -> Result<RunRecipe, String
     })
 }
 
+fn strings(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).into()).collect()
+}
+
 fn unit(
     name: &str,
-    features: &[&str],
+    features: &[String],
     linker_script: String,
     output: UnitOutput,
 ) -> CompilationUnit {
@@ -341,7 +367,7 @@ fn unit(
         name: name.into(),
         cargo_target: CargoTarget::BoardBinary,
         target: Platform::Armv5te.target_triple().into(),
-        features: features.iter().map(|f| (*f).into()).collect(),
+        features: features.to_vec(),
         build_std: Some("core,alloc".into()),
         rustflags: vec![
             "-Zub-checks=no".into(),
@@ -366,6 +392,7 @@ fn unit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fstart_image_build::build_plan::ImageOperation;
 
     const MJ11: BoardFacts = BoardFacts {
         soc: AspeedSoc::Ast2500,
@@ -430,6 +457,36 @@ mod tests {
             ..MJ11
         };
         assert!(resolve(facts, BuildSelection::default()).is_err());
+    }
+
+    #[test]
+    fn the_flash_console_reserves_the_end_of_the_firmware_window() {
+        let selection = BuildSelection {
+            debug: vec!["flash-console".into()],
+            ..BuildSelection::default()
+        };
+        let plan = resolve(MJ11, selection).unwrap();
+        for unit in &plan.units {
+            assert!(unit.features.iter().any(|f| f == "flash-console"));
+        }
+        let [image] = &plan.images[..] else {
+            panic!("one image")
+        };
+        let ImageOperation::Ffs(assembly) = &image.operation else {
+            panic!("an FFS image")
+        };
+        let reserved = &assembly.build.reserved_regions;
+        assert_eq!(reserved.len(), 1);
+        assert_eq!(
+            (reserved[0].offset, reserved[0].size),
+            (0xfc_0000, 0x4_0000)
+        );
+
+        let selection = BuildSelection {
+            debug: vec!["ehci".into()],
+            ..BuildSelection::default()
+        };
+        assert!(resolve(MJ11, selection).is_err());
     }
 
     #[test]

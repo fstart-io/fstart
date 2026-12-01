@@ -14,6 +14,8 @@ pub mod ast2400;
 #[cfg(all(feature = "stage", feature = "ast2500", target_arch = "arm"))]
 pub mod ast2500;
 pub mod facts;
+#[cfg(all(feature = "stage", feature = "flash-console", target_arch = "arm"))]
+mod flash_console;
 pub mod head;
 #[cfg(feature = "host")]
 pub mod host;
