@@ -19,10 +19,94 @@ pub type MemoryRegion = crabefi::MemoryRegion;
 pub type MemoryType = crabefi::MemoryType;
 pub type FramebufferConfig = crabefi::FramebufferConfig;
 pub use crabefi::{
-    BootPolicy, ExternalBoot, PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig,
-    RuntimeResetConfig, StorageBackend, UsbInit,
+    BlockDevice, BlockDeviceInfo, BlockError, BootPolicy, ExternalBoot, PciEcamRegion,
+    RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig, StorageBackend, UsbInit,
 };
 pub use crabefi::{peripheral, reset_mechanism};
+
+/// Bridges an `fstart` [`fstart_core::services::BlockDevice`] to CrabEFI's
+/// [`BlockDevice`] trait so platform-owned storage (such as sunxi MMC/SD) can
+/// be exposed as an EFI block device.
+pub struct BlockDeviceAdapter<'a> {
+    inner: &'a dyn fstart_core::services::BlockDevice,
+    name: &'a str,
+    removable: bool,
+    read_only: bool,
+}
+
+impl<'a> BlockDeviceAdapter<'a> {
+    /// Wrap an `fstart` block device for CrabEFI.
+    #[must_use]
+    pub const fn new(
+        inner: &'a dyn fstart_core::services::BlockDevice,
+        name: &'a str,
+        removable: bool,
+        read_only: bool,
+    ) -> Self {
+        Self {
+            inner,
+            name,
+            removable,
+            read_only,
+        }
+    }
+}
+
+impl BlockDevice for BlockDeviceAdapter<'_> {
+    fn info(&self) -> BlockDeviceInfo {
+        let block_size = self.inner.block_size().max(512);
+        let num_blocks = self.inner.size() / u64::from(block_size);
+        BlockDeviceInfo {
+            num_blocks,
+            block_size,
+            media_id: 0,
+            removable: self.removable,
+            read_only: self.read_only,
+        }
+    }
+
+    fn read_blocks(&mut self, lba: u64, count: u32, buffer: &mut [u8]) -> Result<(), BlockError> {
+        self.validate_io(lba, count, buffer)?;
+        let block_size = u64::from(self.info().block_size);
+        let offset = lba.checked_mul(block_size).ok_or(BlockError::OutOfRange)?;
+        let len = usize::try_from(u64::from(count) * block_size)
+            .map_err(|_| BlockError::InvalidParameter)?;
+        let read = self
+            .inner
+            .read(offset, &mut buffer[..len])
+            .map_err(|_| BlockError::DeviceError)?;
+        if read < len {
+            return Err(BlockError::DeviceError);
+        }
+        Ok(())
+    }
+
+    fn write_blocks(&mut self, lba: u64, count: u32, buffer: &[u8]) -> Result<(), BlockError> {
+        if self.read_only {
+            return Err(BlockError::WriteProtected);
+        }
+        self.validate_io(lba, count, buffer)?;
+        let block_size = u64::from(self.info().block_size);
+        let offset = lba.checked_mul(block_size).ok_or(BlockError::OutOfRange)?;
+        let len = usize::try_from(u64::from(count) * block_size)
+            .map_err(|_| BlockError::InvalidParameter)?;
+        let written = self
+            .inner
+            .write(offset, &buffer[..len])
+            .map_err(|e| match e {
+                fstart_core::services::ServiceError::NotSupported => BlockError::WriteProtected,
+                _ => BlockError::DeviceError,
+            })?;
+        if written < len {
+            return Err(BlockError::DeviceError);
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> &str {
+        self.name
+    }
+}
 
 /// fstart-owned UEFI payload configuration.
 ///
@@ -84,6 +168,8 @@ pub struct UefiLaunchConfig<'a> {
     pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
     /// Console selected by board policy for UEFI debug/input adapters.
     pub console: Option<&'a dyn fstart_core::services::Console>,
+    /// Platform-supplied block devices to expose to EFI (e.g. sunxi SD/MMC).
+    pub block_devices: &'a mut [&'a mut dyn crabefi::BlockDevice],
     /// Devices on fstart-owned buses, driven by CrabEFI.
     pub peripherals: alloc::vec::Vec<peripheral::Peripheral>,
     /// Framebuffer configuration for GOP.
@@ -278,7 +364,6 @@ fn launch_with_adapters(
     reset: &dyn crabefi::ResetHandler,
     rng: Option<&dyn crabefi::Rng>,
 ) -> ! {
-    let mut block_devices: [&mut dyn crabefi::BlockDevice; 0] = [];
     let mut debug_output = launch.console.map(ConsoleAdapter::new);
     if let Some(output) = debug_output.as_mut()
         && launch.variable_storage.is_none()
@@ -311,11 +396,16 @@ fn launch_with_adapters(
     };
     let hooks = (has_settings || (cfg!(feature = "acpi-log") && launch.acpi_log.is_some()))
         .then_some(&platform_hooks as &dyn crabefi::PlatformHooks);
+    let mut block_devices: alloc::vec::Vec<&mut dyn crabefi::BlockDevice> = launch
+        .block_devices
+        .iter_mut()
+        .map(|dev| &mut **dev as &mut dyn crabefi::BlockDevice)
+        .collect();
     init_platform_raw(PlatformConfig {
         memory_map,
         timer,
         reset,
-        block_devices: &mut block_devices,
+        block_devices: block_devices.as_mut_slice(),
         variable_storage: variable_storage
             .as_mut()
             .map(|storage| &mut **storage as &mut dyn StorageBackend),
