@@ -54,6 +54,10 @@ portable-atomic = "1"
 spin = { version = "0.12", default-features = false, features = ["spin_mutex", "portable-atomic"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 tock-registers = "0.10"
+# AArch64 system registers; 11.x shares tock-registers 0.10 with the tree.
+aarch64-cpu = "11.2"
+# AArch64 VMSA translation tables, built in caller-provided pages (no alloc).
+aarch64-paging = { version = "0.12", default-features = false }
 pci_types = "0.10.1"
 x86 = { version = "0.52", default-features = false }
 x86_64_crate = { package = "x86_64", version = "0.15", default-features = false }

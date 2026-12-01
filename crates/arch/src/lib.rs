@@ -19,6 +19,7 @@ extern crate x86 as x86_crate;
 
 #[cfg(all(
     not(all(feature = "x86_64", any(target_arch = "x86", target_arch = "x86_64"))),
+    not(all(feature = "aarch64", target_arch = "aarch64")),
     any(
         feature = "armv7",
         feature = "armv5te",
@@ -32,6 +33,8 @@ pub fn udelay(us: u32) {
     }
 }
 
+#[cfg(all(feature = "aarch64", target_arch = "aarch64"))]
+pub use aarch64::{set_cntfrq, udelay};
 #[cfg(all(feature = "x86_64", any(target_arch = "x86", target_arch = "x86_64")))]
 pub use x86::udelay;
 #[cfg(all(feature = "x86_64", any(target_arch = "x86", target_arch = "x86_64")))]
@@ -83,7 +86,44 @@ pub fn sdelay(count: u32) {
     }
 }
 
-#[cfg(not(all(feature = "armv7", target_arch = "arm")))]
+#[cfg(all(feature = "aarch64", target_arch = "aarch64"))]
+pub fn sdelay(count: u32) {
+    if count == 0 {
+        return;
+    }
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "subs {cnt:w}, {cnt:w}, #1",
+            "b.ne 2b",
+            cnt = inout(reg) count => _,
+            options(nostack, nomem),
+        );
+    }
+}
+
+#[cfg(all(feature = "riscv64", target_arch = "riscv64"))]
+pub fn sdelay(count: u32) {
+    if count == 0 {
+        return;
+    }
+    let count = u64::from(count);
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "addi {cnt}, {cnt}, -1",
+            "bnez {cnt}, 2b",
+            cnt = inout(reg) count => _,
+            options(nostack, nomem),
+        );
+    }
+}
+
+#[cfg(not(any(
+    all(feature = "armv7", target_arch = "arm"),
+    all(feature = "aarch64", target_arch = "aarch64"),
+    all(feature = "riscv64", target_arch = "riscv64"),
+)))]
 pub fn sdelay(_count: u32) {}
 
 // ---------------------------------------------------------------------------
@@ -127,7 +167,10 @@ pub fn set_cntfrq(freq: u32) {
 }
 
 /// No-op on non-ARM targets.
-#[cfg(not(all(feature = "armv7", target_arch = "arm")))]
+#[cfg(not(any(
+    all(feature = "armv7", target_arch = "arm"),
+    all(feature = "aarch64", target_arch = "aarch64"),
+)))]
 pub fn set_cntfrq(_freq: u32) {}
 
 // ---------------------------------------------------------------------------
