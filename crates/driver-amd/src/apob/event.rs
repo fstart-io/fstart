@@ -148,6 +148,17 @@ impl Event {
         memory.into_iter().flatten().chain(other)
     }
 
+    /// Whether the memory failed in a way training must not be skipped
+    /// after: the fatal events Siena V2.00 AmdPspDxeV2Rs `0x134c` discards
+    /// the memory context for ([`super::restore`]).
+    pub const fn fails_memory(&self) -> bool {
+        self.class == CLASS_FATAL
+            && matches!(
+                self.info,
+                id::PMU_TRAINING | id::MEMORY_TEST | id::PMIC_RUNTIME | 0x402a
+            )
+    }
+
     /// Names of the ids AGESA acts on (Milan AmdMemTestExPei scans for them
     /// and warm-resets to map out DIMMs, PSP_APOB §3.8).
     pub const fn name(&self) -> Option<&'static str> {

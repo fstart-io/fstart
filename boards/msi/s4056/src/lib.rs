@@ -120,11 +120,11 @@ pub fn acpi_board() -> acpi::Board {
 /// Turin's in the upper, each with its APOB and reset image where its
 /// PSP directories (BIOS entries 61h and 62h) put them.
 pub const HALVES: [Half; 2] = [
-    half(SocId::Genoa, 0x75ba_0000, 0x75ca_0000),
-    half(SocId::Turin, 0x75bc_0000, 0x75cc_0000),
+    half(SocId::Genoa, 0, 0x75ba_0000, 0x75ca_0000),
+    half(SocId::Turin, 0x100_0000, 0x75bc_0000, 0x75cc_0000),
 ];
 
-const fn half(soc: SocId, apob: u64, reset: u64) -> Half {
+const fn half(soc: SocId, offset: u32, apob: u64, reset: u64) -> Half {
     // The APOB reader is bounded by the space before the reset copy; its
     // advertised length is checked.
     const EARLY: u64 = 0x7500_0000;
@@ -148,6 +148,7 @@ const fn half(soc: SocId, apob: u64, reset: u64) -> Half {
     assert!(layout.stack.end() <= apob && apob < reset);
     Half {
         soc,
+        offset,
         layout,
         apob: Region::new(apob, reset - apob),
     }

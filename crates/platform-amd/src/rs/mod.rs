@@ -105,6 +105,21 @@ pub(crate) fn placement<V: Variant>(board: &crate::board::Facts) -> (Layout, Reg
         .map_or((V::LAYOUT, V::APOB), |half| (half.layout, half.apob))
 }
 
+/// The flash `V` booted from on the board: the ROM window of
+/// [`placement`]'s layout. The EFS generation word of the RS SoCs has
+/// only bit 0 clear (`FFFFFFFEh`), in a paired SP5 flash's lower half and
+/// in an image of the SoC's own layout alike; the Family 19h slot's own
+/// mask (Milan's) rejects it.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) fn media<V: Variant>(board: &crate::board::Facts) -> crate::media::Booted {
+    let (layout, _) = placement::<V>(board);
+    let offset = board.sp5_half(V::SOC).map_or(0, |half| half.offset);
+    // SAFETY: the boot flash below 4 GiB, read only.
+    unsafe {
+        crate::media::Booted::through(layout.flash, offset, fstart_amdfw_format::Profile::GENOA)
+    }
+}
+
 /// How the flow brings up the FCH's xHCIs.
 #[derive(Debug, Clone)]
 pub enum Usb {
