@@ -6,8 +6,8 @@ such as cairn, or another bare ELF). It does not run the BMC itself.
 
 | SoC | Main core | Boot | DRAM | Status |
 | --- | --- | --- | --- | --- |
-| AST2400 | ARM926EJ-S | XIP from SPI CE0 | DDR2/DDR3 at `0x4000_0000` | stages run on QEMU `palmetto-bmc`; DRAM must already be up |
-| AST1250 | ARM926EJ-S | as AST2400 | as AST2400 | as AST2400 (OCP Leopard) |
+| AST2400 | ARM926EJ-S | XIP from SPI CE0 | DDR2/DDR3 at `0x4000_0000` | stages run on QEMU `palmetto-bmc`; DRAM calibration written, untested on hardware |
+| AST1250 | ARM926EJ-S | as AST2400 | as AST2400 | bootblock runs on the OCP Leopard (flash log) |
 | AST2500 | ARM1176JZF-S | XIP from SPI CE0 | DDR3/DDR4 at `0x8000_0000` | boots on hardware (Gigabyte MJ11-EC1) |
 | AST2600 | 2x Cortex-A7, Cortex-M3 | ROM, then SPI | DDR4 at `0x8000_0000` | named in the board facts only; plans fail |
 
@@ -55,7 +55,11 @@ addressing reaches after reset, hold the bootblock followed by the FFS.
    - switches CE0 to the dual output fast read at the fastest SPI clock up to
      the board's limit that a DMA checksum against a normal read confirms;
    - AST2500: sets up the MAC clocks and pins, then trains DRAM;
-   - AST2400/AST1250: takes over DRAM that is already up (SCU40\[6\]);
+   - AST2400/AST1250: initialises DRAM and calibrates its delay lines with
+     the controller's test engine (DLL1 phase and CK duty, DQ input delay
+     and DQS phase, per-bit DQ fine tune, DLL2 per byte lane, DQS mask),
+     logging each step, or takes over DRAM that is already up
+     (SCU40\[6\]);
    - optionally tests DRAM, authenticates the FFS root, loads the main stage
      into DRAM and writes the handoff page below it.
 2. **Main stage**, 32 MiB into DRAM: caches DRAM and the flash window
@@ -86,8 +90,9 @@ and passes its choices to the SoC's `bootblock`:
   receive clock delays, the transmit clock duty, the RMII reference clock
   output and whether MDIO goes to its pins. Which MAC is RGMII or RMII comes
   from the straps.
-- **DRAM** (AST2500, `DramConfig`): speed, organisation, DDR4 ODT and CK
-  drive, ECC range.
+- **DRAM** (`DramConfig`): AST2500 speed, organisation, DDR4 ODT and CK
+  drive, ECC range; AST2400 speed (DDR-667 or DDR-800), IO drive, ECC
+  range. The DRAM type and CAS latencies are strapped.
 - **Memory test** (`MEMTEST`): an own-address test over usable DRAM.
 - **Boot timestamps** (`TIMESTAMPS`, in the board library so both stages
   agree): timer 4 counts the milestones at 1 MHz and the main stage prints

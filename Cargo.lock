@@ -95,7 +95,7 @@ dependencies = [
 [[package]]
 name = "aspeed-hal"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=a2310692a6dd8cfeace911991a3a097a35ba92d5#a2310692a6dd8cfeace911991a3a097a35ba92d5"
+source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=13bdc49917b2e55a1ea3933c38b77ceba0213383#13bdc49917b2e55a1ea3933c38b77ceba0213383"
 dependencies = [
  "aspeed-mmio",
  "aspeed-pac",
@@ -104,12 +104,12 @@ dependencies = [
 [[package]]
 name = "aspeed-mmio"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=a2310692a6dd8cfeace911991a3a097a35ba92d5#a2310692a6dd8cfeace911991a3a097a35ba92d5"
+source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=13bdc49917b2e55a1ea3933c38b77ceba0213383#13bdc49917b2e55a1ea3933c38b77ceba0213383"
 
 [[package]]
 name = "aspeed-pac"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-data?rev=7ecc50d0fb5f346adb4a7c086b655dda7938f1a5#7ecc50d0fb5f346adb4a7c086b655dda7938f1a5"
+source = "git+https://github.com/kyanitecomputer/aspeed-data?rev=13a60a454813fb0817957f367b3ef965294faf93#13a60a454813fb0817957f367b3ef965294faf93"
 
 [[package]]
 name = "atomic_refcell"

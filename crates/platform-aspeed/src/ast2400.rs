@@ -2,13 +2,16 @@
 //! executes from SPI flash in place from the reset vector, and the main
 //! stage it loads into DRAM.
 //!
-//! The bootblock boots on DRAM that is already up (SCU40\[6\]), as QEMU
-//! and a warm reboot leave it; native DDR2/DDR3 init is still to come.
+//! The bootblock initialises and calibrates DDR2/DDR3 DRAM, or takes over
+//! DRAM that is already up (SCU40\[6\]), as QEMU and a warm reboot leave
+//! it.
 
 use crate::facts::AspeedSoc;
 use crate::layout::AST2400 as LAYOUT;
 use crate::stage::{self, SCU_UNLOCK_KEY, Soc};
 use aspeed_hal::ast2400::fmc;
+use aspeed_hal::ast2400::sdmc::{self, Dram, Event, TrainError};
+pub use aspeed_hal::ast2400::sdmc::{DEFAULT_IO_DRIVE, DramConfig, Speed};
 use aspeed_pac as pac;
 use fstart_driver_uart::ns16550::{Ns16550, Ns16550Config};
 use fstart_log::{Hex, StaticConsole};
@@ -21,10 +24,12 @@ const SOC: Soc = Soc {
 
 /// Stop what fires without us, protect the flash, bring up the console,
 /// stop the AST2400's coprocessor, switch CE0 to the fastest calibrated
-/// read up to `flash_max_hz`, take over the DRAM that is up, test it if
-/// `memtest`, then load the main stage into DRAM and enter it. `soc` is the board's AST2400 or
-/// AST1250, which the SoC cannot tell itself. With `timestamps`, the
-/// stages time their milestones and report them at the payload jump.
+/// read up to `flash_max_hz`, initialise and calibrate DRAM with the
+/// board's `dram` choices (its `graphics` follows `soc`), test it if
+/// `memtest` and it was just calibrated, then load the main stage into
+/// DRAM and enter it. `soc` is the board's AST2400 or AST1250, which the
+/// SoC cannot tell itself. With `timestamps`, the stages time their
+/// milestones and report them at the payload jump.
 ///
 /// The strap may arm WDT2 to switch to the alternate boot flash, so it is
 /// stopped first. CE0 is made read-only before any access could turn into
@@ -34,6 +39,7 @@ pub fn bootblock(
     console: Ns16550Config,
     soc: AspeedSoc,
     flash_max_hz: u32,
+    dram: DramConfig,
     memtest: bool,
     timestamps: bool,
 ) -> ! {
@@ -85,13 +91,29 @@ pub fn bootblock(
     stage::log_flash_read(fmc::fast_read(flash_max_hz, area, len));
 
     fstart_timestamp::add(id::INITRAM_START);
-    let usable = initialised_dram(soc);
+    let dram = DramConfig {
+        graphics: soc.has_host_graphics(),
+        ..dram
+    };
+    let dram = sdmc::init(&dram, log_event).unwrap_or_else(|e| {
+        match e {
+            sdmc::Error::EccRange => {
+                fstart_log::error!("dram: the ECC range does not fit or is not whole MiB")
+            }
+            sdmc::Error::Training(e) => {
+                fstart_log::error!("dram: calibration failed, last:");
+                log_train_error(e);
+            }
+        }
+        fstart_arch::halt()
+    });
+    log_dram(&dram);
     fstart_timestamp::add(id::INITRAM_END);
-    if memtest {
+    if memtest && dram.training.is_some() {
         fstart_timestamp::add(id::RAMINIT_MEMORY_TEST);
-        stage::memtest(&SOC, usable as u32);
+        stage::memtest(&SOC, dram.usable_bytes);
     }
-    stage::enter_main_stage(&SOC, usable)
+    stage::enter_main_stage(&SOC, u64::from(dram.usable_bytes))
 }
 
 /// The DRAM main stage: take over the bootblock's locator and DRAM size,
@@ -107,35 +129,100 @@ pub fn main_stage(
     stage::main_stage(&SOC, slot, console, handoff_addr, timestamps)
 }
 
-/// The usable bytes of DRAM that is already initialised: the capacity the
-/// controller was set up for, less the graphics carve-out at its top on an
-/// AST2400.
-fn initialised_dram(soc: AspeedSoc) -> u64 {
-    if !pac::SCU.VGA_HANDSHAKE0().read().DRAM_INIT_READY() {
-        stage::fail(
-            &SOC,
-            "DRAM is not up (SCU40[6]); native DRAM init is to come",
-        );
+/// One calibration step's result, as it finishes.
+fn log_event(event: Event) {
+    match event {
+        Event::Dll1 { window, sadj, duty } => {
+            fstart_log::info!(
+                "dram: DLL1 window {}..{}, SADJ {} {}",
+                window.min,
+                window.max,
+                sadj.0,
+                sadj.1
+            );
+            if let Some((setting, count)) = duty {
+                fstart_log::info!(
+                    "dram: CK duty setting {} (count {})",
+                    Hex(setting.into()),
+                    Hex(count.into())
+                );
+            }
+        }
+        Event::InputDelay(Some(d)) => fstart_log::info!(
+            "dram: DQ input delay {}, {} edge, DLL2 margin {} side {}",
+            d.delay,
+            if d.negative { "negative" } else { "positive" },
+            d.margin,
+            d.side
+        ),
+        Event::InputDelay(None) => fstart_log::warn!("dram: no DQ input delay passed"),
+        Event::FineTune { gold, dql, dqh } => fstart_log::info!(
+            "dram: DQ fine tune at DLL2 {}: {} {}",
+            gold,
+            Hex(dql.into()),
+            Hex(dqh.into())
+        ),
+        Event::Dll2 { dql, dqh } => fstart_log::info!(
+            "dram: DLL2 low byte {}..{}, high byte {}..{}",
+            dql.min,
+            dql.max,
+            dqh.min,
+            dqh.max
+        ),
+        Event::Mask {
+            normal,
+            delayed,
+            half_t,
+        } => fstart_log::info!(
+            "dram: DQS mask {}..{}, delayed {}..{}: {}",
+            normal.min,
+            normal.max,
+            delayed.min,
+            delayed.max,
+            if half_t { "delayed" } else { "normal" }
+        ),
+        Event::Retry(e) => {
+            fstart_log::warn!("dram: retrying after:");
+            log_train_error(e);
+        }
     }
-    let config = pac::SDMC.CONFIG().read();
-    if config.ECC_EN() {
-        stage::fail(&SOC, "DRAM with ECC is not supported yet");
+}
+
+fn log_train_error(e: TrainError) {
+    match e {
+        TrainError::Dll1Window => fstart_log::warn!("dram:   no MCLK2X phase window"),
+        TrainError::Duty => fstart_log::warn!("dram:   the CK duty counter never counted"),
+        TrainError::DqBits { valid } => fstart_log::warn!(
+            "dram:   DQ bits without a DLL2 window, passing {}",
+            Hex(valid.into())
+        ),
+        TrainError::Dll2Window { dql, dqh } => fstart_log::warn!(
+            "dram:   DLL2 window too narrow: low byte {}..{}, high byte {}..{}",
+            dql.min,
+            dql.max,
+            dqh.min,
+            dqh.max
+        ),
     }
-    let capacity = (64u64 << 20) << config.CAPACITY();
-    let vga = if soc.has_host_graphics() {
-        (8u64 << 20) << config.VGA_APERTURE()
-    } else {
-        0
-    };
-    let usable = capacity - vga;
+}
+
+fn log_dram(dram: &Dram) {
+    match &dram.training {
+        Some(t) => fstart_log::info!(
+            "dram: {} calibrated in {} ms after {} retries",
+            if dram.ddr2 { "DDR2" } else { "DDR3" },
+            t.elapsed_us / 1000,
+            t.retries
+        ),
+        None => fstart_log::info!("dram: already initialised (SCU40), calibration skipped"),
+    }
     fstart_log::info!(
-        "dram: already initialised (SCU40), {} MiB, VGA {} MiB, usable {} MiB at {}",
-        capacity >> 20,
-        vga >> 20,
-        usable >> 20,
+        "dram: {} MiB, VGA {} MiB, usable {} MiB at {}",
+        dram.capacity_bytes >> 20,
+        dram.vga_bytes >> 20,
+        dram.usable_bytes >> 20,
         Hex(LAYOUT.dram_base)
     );
-    usable
 }
 
 /// Hold the ColdFire coprocessor in reset. It is off after power-on, but
