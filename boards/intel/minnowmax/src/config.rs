@@ -14,6 +14,7 @@ pub const UART0_PIO_BASE: u16 = 0x3f8;
 pub const UART0_CLOCK_FREQ: u32 = 1_843_200;
 pub const UART0_BAUD_RATE: u32 = 115_200;
 pub const FLASH_SIZE: u32 = 0x80_0000;
+pub const BIOS_SIZE: u32 = 0x40_0000;
 
 /// 8 MiB Winbond W25Q64: descriptor, TXE, then the 4 MiB BIOS region.
 pub const FLASH: IntelIfdFlashLayout = {
@@ -33,7 +34,7 @@ pub const FLASH: IntelIfdFlashLayout = {
             .push(Region {
                 kind: Kind::Bios,
                 offset: 0x40_0000,
-                size: 0x40_0000,
+                size: BIOS_SIZE,
             }),
     )
 };
@@ -95,25 +96,15 @@ pub static MINNOWMAX_PLATFORM: BaytrailPlatform = BaytrailConfig::new()
     .build();
 
 pub const MINNOWMAX_AB: fstart_platform_intel::facts::AbConfig =
-    fstart_platform_intel::facts::AbConfig {
-        ro_size: 0x03_0000,
-        state_sector_0: 0x00_0000,
-        state_sector_1: 0x00_1000,
-        slot_a_offset: 0x01_0000,
-        slot_a_size: 0x1e_0000,
-        slot_b_offset: 0x1f_0000,
-        slot_b_size: 0x1e_0000,
-        nvram: None,
+    fstart_platform_intel::facts::AbConfig::auto(
+        BIOS_SIZE,
         // Deterministic UUIDv5-style ESRT firmware class GUID for intel-minnowmax A/B.
-        firmware_guid: [
+        [
             0x71, 0x3b, 0x8a, 0x42, 0x1e, 0x5c, 0x49, 0xa0, 0x9b, 0x2d, 0x64, 0xf1, 0x08, 0xc3,
             0x5e, 0x19,
         ],
-        lowest_supported_version: 1,
-        provisioned: true,
-        require_tpm: false,
-        fail_trial_before_confirm: cfg!(feature = "fail-trial"),
-    };
+    )
+    .with_fail_trial_before_confirm(cfg!(feature = "fail-trial"));
 
 impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     type Platform = Hardware;
@@ -124,4 +115,22 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
             .with_data_assets(&["data.vbt"])
             .with_memory_cache()
             .with_ab(MINNOWMAX_AB);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minnowmax_auto_ab_layout_matches_4m_bios_geometry() {
+        assert_eq!(MINNOWMAX_AB.state_sector_0, 0x00_0000);
+        assert_eq!(MINNOWMAX_AB.state_sector_1, 0x00_1000);
+        assert_eq!(MINNOWMAX_AB.slot_a_offset, 0x01_0000);
+        assert_eq!(MINNOWMAX_AB.slot_a_size, 0x1e_0000);
+        assert_eq!(MINNOWMAX_AB.slot_b_offset, 0x1f_0000);
+        assert_eq!(MINNOWMAX_AB.slot_b_size, 0x1e_0000);
+        assert_eq!(MINNOWMAX_AB.ro_size, 0x03_0000);
+        assert_eq!(MINNOWMAX_AB.ro_offset(BIOS_SIZE), 0x3d_0000);
+        assert_eq!(MINNOWMAX_AB.nvram, None);
+    }
 }

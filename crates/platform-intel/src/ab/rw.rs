@@ -10,16 +10,17 @@ use fstart_driver_intel::baytrail::spi::{
     BaytrailSpi, MAX_PROTECTED_RANGES, ProtectedRange, SECTOR_SIZE, lock_and_verify,
     program_protected_ranges,
 };
-use fstart_ffs::slot_state::confirm_trial_and_sync;
+use fstart_ffs::slot_state::{SlotLayout, confirm_trial_and_sync};
 use zerocopy::FromBytes;
 
 /// Read and validate [`IntelAbStoreHandoff`] persisted by `romstage` in `store`.
 /// Returns `Ok(None)` on regular (non-A/B) boots where no `SLOT_HANDOFF` entry exists.
-/// Verifies that the active slot bounds match `ab` and the postcar boot-media window.
+/// Verifies that the RO-provided slot layout and active slot bounds match the
+/// BIOS geometry and the postcar boot-media window.
 pub(crate) fn read_store_handoff(
     store: &fstart_store::Store,
     firmware_base: u64,
-    ab: &AbConfig,
+    bios_size: u32,
     boot_media_base: u64,
     boot_media_size: usize,
 ) -> Result<Option<IntelAbStoreHandoff>, ServiceError> {
@@ -39,7 +40,7 @@ pub(crate) fn read_store_handoff(
     };
     let handoff =
         IntelAbStoreHandoff::read_from_bytes(bytes).map_err(|_| ServiceError::InvalidParam)?;
-    if !handoff.valid(firmware_base, ab) {
+    if !handoff.valid(firmware_base, bios_size) {
         return Err(ServiceError::InvalidParam);
     }
     if handoff.slot_mmio_base.get() != boot_media_base
@@ -57,34 +58,40 @@ pub(crate) fn read_store_handoff(
     Ok(Some(handoff))
 }
 
-/// Build the 4 Bay Trail SPI Protected Ranges (`PR0..PR3`) covering:
-/// - `PR0`: immutable RO bank (`[ro_offset .. bios_size)`)
+/// Build the Bay Trail SPI Protected Ranges (`PR0..PR3`) directly from RO's
+/// handoff (`layout` + `ro_size`) so RW binaries never depend on compiled-in
+/// flash slot offsets:
+/// - `PR0`: immutable RO bank (`[bios_size - ro_size .. bios_size)`)
 /// - `PR1`: `SLOT_STATE` ping-pong journal sectors
 /// - `PR2`: `RW_A`
-/// - `PR3`: `RW_B`
-fn baytrail_protected_ranges(ab: &AbConfig, bios_size: u32) -> [ProtectedRange; 4] {
-    let ro_offset = ab.ro_offset(bios_size);
-    let state_min = ab.state_sector_0.min(ab.state_sector_1);
-    let state_max_end = ab
-        .state_sector_0
-        .max(ab.state_sector_1)
-        .saturating_add(SECTOR_SIZE);
+/// - `PR3`: `RW_B` (or zeroed unused entry in `RoA`)
+fn baytrail_protected_ranges(
+    layout: SlotLayout,
+    bios_size: u32,
+    ro_size: u32,
+) -> [ProtectedRange; 4] {
+    let ro_offset = bios_size - ro_size;
+    let (s0, s1) = layout.state_sectors();
+    let state_min = s0.min(s1);
+    let state_max_end = s0.max(s1).saturating_add(SECTOR_SIZE);
+    let slot_a = layout.extent(fstart_ffs::slot_state::Slot::A);
+    let slot_b = layout.extent(fstart_ffs::slot_state::Slot::B);
     [
         ProtectedRange {
             bios_offset: ro_offset,
-            size: ab.ro_size,
+            size: ro_size,
         },
         ProtectedRange {
             bios_offset: state_min,
             size: state_max_end.saturating_sub(state_min),
         },
         ProtectedRange {
-            bios_offset: ab.slot_a_offset,
-            size: ab.slot_a_size,
+            bios_offset: slot_a.map_or(0, |e| e.offset),
+            size: slot_a.map_or(0, |e| e.size),
         },
         ProtectedRange {
-            bios_offset: ab.slot_b_offset,
-            size: ab.slot_b_size,
+            bios_offset: slot_b.map_or(0, |e| e.offset),
+            size: slot_b.map_or(0, |e| e.size),
         },
     ]
 }
@@ -102,7 +109,13 @@ pub(crate) fn confirm_and_program_pr(
     boot_media_base: u64,
     boot_media_size: usize,
 ) -> Result<Option<[u32; MAX_PROTECTED_RANGES]>, ServiceError> {
-    let Some(h) = read_store_handoff(store, firmware_base, ab, boot_media_base, boot_media_size)?
+    let Some(h) = read_store_handoff(
+        store,
+        firmware_base,
+        bios_size,
+        boot_media_base,
+        boot_media_size,
+    )?
     else {
         return Ok(None);
     };
@@ -129,7 +142,8 @@ pub(crate) fn confirm_and_program_pr(
     }
 
     let bios_flash_offset = h.bios_flash_offset.get();
-    let ro_offset = ab.ro_offset(bios_size);
+    let ro_size = h.ro_size.get();
+    let ro_offset = bios_size - ro_size;
 
     // Open a bounded SPI handle covering only the RW half `[0 .. ro_offset)`:
     // immutable RO `[ro_offset .. bios_size)` is strictly out of bounds.
@@ -144,7 +158,7 @@ pub(crate) fn confirm_and_program_pr(
         );
     }
 
-    let ranges = baytrail_protected_ranges(ab, bios_size);
+    let ranges = baytrail_protected_ranges(trial.layout, bios_size, ro_size);
     let encoded = program_protected_ranges(bios_flash_offset, &ranges)?;
     fstart_log::info!(
         "intel-ab rw: programmed PR0..PR3 = [{:#010x}, {:#010x}, {:#010x}, {:#010x}]",
@@ -239,7 +253,8 @@ pub(crate) fn boot_uefi_with_capsule(
     }
 
     let bios_flash_offset = h.bios_flash_offset.get();
-    let ro_offset = ab.ro_offset(bios_size);
+    let ro_size = h.ro_size.get();
+    let ro_offset = bios_size - ro_size;
     let Ok(spi) = BaytrailSpi::new(bios_flash_offset, 0, ro_offset) else {
         fstart_log::error!("intel-ab rw: BaytrailSpi init failed");
         fstart_arch::x86::boot::halt();
@@ -249,7 +264,7 @@ pub(crate) fn boot_uefi_with_capsule(
         if SPI_LOCKED.load(Ordering::Acquire) {
             return Ok(());
         }
-        let ranges = baytrail_protected_ranges(ab, bios_size);
+        let ranges = baytrail_protected_ranges(slot.layout, bios_size, ro_size);
         let encoded = program_protected_ranges(bios_flash_offset, &ranges).map_err(|err| {
             fstart_log::error!("intel-ab rw: program PR0..PR3 failed ({:?})", err);
         })?;

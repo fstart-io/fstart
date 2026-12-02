@@ -53,6 +53,7 @@ const OUTPUTS = [
   { test: n => n.endsWith(".ffs"), primary: true, text: (_name, all) => all.some(o => /\.(rom|pflash|bin|fd|img|cap)$/.test(o.name) && !o.name.endsWith(".bank.rom"))
     ? "fstart firmware filesystem only, for tools that place it in flash themselves."
     : "Firmware image (fstart FFS) that the machine boots from." },
+  { test: n => n.endsWith("-ab-manifest.json"), text: "A/B deployment layout manifest. Keep it to assemble future RW updates or capsules without a full ROM dump." },
   { test: n => n === "assembly-report.json", text: "Revision and SHA-256 of every input and output. Keep it with the image." },
   { test: n => n.endsWith(".inputs.txt"), text: "List of the files that went into the image." },
 ];
@@ -68,6 +69,7 @@ const defaultUpdateState = () => ({
   lowestSupportedVersion: "",
   capsuleKey: null,
   capsuleCert: null,
+  abManifest: null,
 });
 
 const state = {
@@ -1216,10 +1218,35 @@ function parseOptionalU64(raw) {
   return { ok: true, value: s };
 }
 
+function abManifestSlotSize(parsed) {
+  const layout = parsed?.slot_layout;
+  return layout?.RoAB?.slot_a_size ?? layout?.RoA?.slot_a_size ?? null;
+}
+
+async function inspectAbManifest(file) {
+  const selected = { name: file.name, size: file.size };
+  state.update.abManifest = selected;
+  filesChanged(`Checking ${file.name}`);
+  try {
+    const data = await readFile(file);
+    if (state.update.abManifest !== selected) return;
+    const parsed = JSON.parse(await call("inspectAbManifest", { token: state.token, bytes: data }));
+    if (state.update.abManifest !== selected) return;
+    selected.bytes = data;
+    selected.parsed = parsed;
+  } catch (error) {
+    if (state.update.abManifest !== selected) return;
+    selected.error = error.message;
+  }
+  keepingFocus(renderBuild);
+  announce(selected.error ?? "Target A/B layout matched");
+}
+
 function updateValidationError() {
   const contract = updateContract();
   if (!contract) return null;
   const u = state.update;
+  if (u.abManifest?.error) return u.abManifest.error;
   const fwParsed = parseOptionalU32(u.fwVersion);
   if (!fwParsed.ok) return "Firmware version must be a 32-bit unsigned integer.";
   if (!parseOptionalU64(u.securityVersion).ok) return "Security version must be a 64-bit unsigned integer.";
@@ -1228,10 +1255,11 @@ function updateValidationError() {
     if (!mono || !parseOptionalU64(mono).ok) return "Capsule monotonic count must be a 64-bit unsigned integer.";
     const lsvParsed = parseOptionalU32(u.lowestSupportedVersion);
     if (!lsvParsed.ok) return "Lowest supported version must be a 32-bit unsigned integer.";
+    const minLsv = Math.max(contract.lowest_supported_version, u.abManifest?.parsed?.lowest_supported_version ?? 0);
     const effectiveFw = fwParsed.value ?? (ffsStepDefaults()?.fw_version ?? 0);
-    const effectiveLsv = lsvParsed.value ?? contract.lowest_supported_version;
-    if (effectiveFw < contract.lowest_supported_version) {
-      return `Firmware version (${effectiveFw}) is below the board's lowest supported version (${contract.lowest_supported_version}).`;
+    const effectiveLsv = lsvParsed.value ?? minLsv;
+    if (effectiveFw < minLsv) {
+      return `Firmware version (${effectiveFw}) is below the lowest supported version (${minLsv}).`;
     }
     if (effectiveLsv > effectiveFw) {
       return `Lowest supported version (${effectiveLsv}) exceeds firmware version (${effectiveFw}).`;
@@ -1249,6 +1277,7 @@ function updateRequest() {
   const lsv = parseOptionalU32(u.lowestSupportedVersion).value;
   const req = {
     updateOnly: u.mode === "update-only",
+    abManifest: u.abManifest?.bytes ? u.abManifest.bytes.slice() : null,
     fwVersion: fw,
     securityVersion: sec,
     capsule: u.signCapsule && u.capsuleKey && u.capsuleCert ? {
@@ -1263,7 +1292,7 @@ function updateRequest() {
 
 function updateChanged() {
   const u = state.update;
-  return u.mode === "update-only" || u.fwVersion.trim() !== "" || u.securityVersion.trim() !== "" || u.signCapsule;
+  return u.mode === "update-only" || Boolean(u.abManifest) || u.fwVersion.trim() !== "" || u.securityVersion.trim() !== "" || u.signCapsule;
 }
 
 function setUpdate(change, focus, message) {
@@ -1336,7 +1365,10 @@ function updateBlock(contract) {
       id: "update-mode", label: "Assembly mode", current: u.mode, changed: u.mode === "update-only",
       help: modeHelp,
       choices: [["full", "Full ROM"], ["update-only", "Update only"]],
-      onPick: (value, focus) => setUpdate({ mode: value }, focus, value === "update-only" ? "Update-only mode" : "Full ROM mode"),
+      onPick: (value, focus) => {
+        const change = value === "update-only" ? { mode: value } : { mode: value, abManifest: null };
+        setUpdate(change, focus, value === "update-only" ? "Update-only mode" : "Full ROM mode");
+      },
     }),
     updateFieldRow({
       id: "update-fw-version", field: "fwVersion", label: "Firmware version",
@@ -1359,6 +1391,20 @@ function updateBlock(contract) {
       },
     }),
   ];
+  const effectiveSlotSize = abManifestSlotSize(u.abManifest?.parsed) ?? contract.slot_size;
+  const abManifestControl = u.mode === "update-only" ? h("div", { class: "secure-boot-files" },
+    h("div", { class: "secure-boot-file" },
+      h("p", { class: "setting-label" }, "Target ROM or A/B manifest (optional)"),
+      h("p", { class: "muted" }, "Drop a saved ", h("code", {}, `${state.build.board}-ab-manifest.json`),
+        " or an existing full fstart A/B ROM dump to pin this update to the deployed slot size and image family."),
+      filePicker({
+        id: "ab-manifest", label: "Choose manifest or ROM", slot: "the target A/B manifest or full ROM",
+        accept: ".json,.rom,.pflash,.bin,.img", current: u.abManifest,
+        onPick: file => inspectAbManifest(file),
+        onClear: fallback => { u.abManifest = null; filesChanged("Target A/B manifest removed", fallback); },
+      }),
+      u.abManifest?.parsed ? h("p", { class: "checked" }, icon("check"),
+        `Matched ${u.abManifest.parsed.slot_layout?.RoAB ? "RO/A/B" : "RO/A"} layout · ${bytes(effectiveSlotSize)} RW slot`) : null)) : null;
   const trustNotice = !contract.capsule_trust_provisioned
     ? h("p", { class: "notice warn compact" }, icon("alert"),
       h("span", {}, "This bundle's RW firmware has no capsule PKCS#7 trust certificate provisioned. A machine running this ROM will reject signed capsules unless its RW stage was built with a matching capsule trust certificate (for QEMU testing, build with ",
@@ -1414,11 +1460,12 @@ function updateBlock(contract) {
           },
         }, "Reset"))),
     h("p", { class: "muted" },
-      `${contract.ab ? "RO/A/B" : "RO/A"} updates · ${bytes(contract.slot_size)} RW slot · ESRT GUID `,
+      `${contract.ab ? "RO/A/B" : "RO/A"} updates · ${bytes(effectiveSlotSize)} RW slot · ESRT GUID `,
       h("code", {}, formatGuid(contract.firmware_guid)), "."),
     trustNotice,
     h("div", { class: "need settings-card" },
       h("ul", { class: "settings-list" }, rows),
+      abManifestControl,
       capsuleControls,
       h("p", { class: "inline-error", id: "update-validation-error", hidden: !validationError }, validationError ?? "")));
 }
@@ -1787,10 +1834,12 @@ function updateAssemble() {
   const updateErr = updateValidationError();
   const fetching = donorRequiredNow(state.build) && state.vendor.status === "fetching" && !state.own;
   const unchecked = !updateOnly && state.intelFlash && !state.intelFlash.regions;
-  button.disabled = state.busy || fetching || unchecked || Boolean(updateErr) || blocked.length > 0;
+  const checkingAb = Boolean(state.update.abManifest && !state.update.abManifest.parsed && !state.update.abManifest.error);
+  button.disabled = state.busy || fetching || unchecked || checkingAb || Boolean(updateErr) || blocked.length > 0;
   button.closest("section")?.setAttribute("aria-busy", state.busy ? "true" : "false");
   $("assemble-status").textContent = state.busy ? "Assembling…"
     : unchecked ? (state.intelFlash.error ? "Replace or remove the rejected flash image." : "Checking the flash descriptor…")
+    : checkingAb ? "Checking the A/B manifest or ROM…"
     : fetching ? "Waiting for the vendor download…"
     : updateErr ? updateErr
     : blocked.length ? `Add ${list(blocked)} to continue.`

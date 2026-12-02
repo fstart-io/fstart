@@ -1256,7 +1256,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 let h = match crate::ab::rw::read_store_handoff(
                     store,
                     firmware_base,
-                    &ab,
+                    bios_size,
                     self.boot_media.base(),
                     self.boot_media.size(),
                 ) {

@@ -10,7 +10,7 @@
 use crate::{
     StageBinary,
     build_plan::{BuildPlan, InputFile},
-    capsule::{CapsuleSpec, sign_fmp_capsule},
+    capsule::{AbDeploymentManifest, CapsuleSpec, sign_fmp_capsule},
     files::{Files, MemoryFiles, normalize},
     image_steps::{ImageContext, execute, execute_ffs_only},
     pkcs7_sign::{RsaPrivateKey, decode_cert_pem_or_der},
@@ -163,6 +163,10 @@ pub struct Supplied<'a> {
     pub security_version: Option<u64>,
     /// Optional RSA key + X.509 certificate for emitting a PKCS#7-signed `{board}.cap`.
     pub capsule_signing: Option<CapsuleSigning<'a>>,
+    /// Optional target deployment manifest (parsed from `{board}-ab-manifest.json`
+    /// or extracted from an existing full fstart A/B ROM dump) pinning the slot
+    /// geometry and `image_family` for RW updates and capsules.
+    pub ab_manifest: Option<AbDeploymentManifest>,
 }
 
 pub struct Bundle {
@@ -287,6 +291,27 @@ impl Bundle {
         Ok(layout.into())
     }
 
+    /// Parse and validate an [`AbDeploymentManifest`] from either a saved
+    /// `{board}-ab-manifest.json` file or an existing full fstart A/B ROM dump,
+    /// checking that it matches this bundle's firmware update contract.
+    pub fn parse_ab_manifest(&self, bytes: &[u8]) -> Result<AbDeploymentManifest, String> {
+        let contract = self
+            .manifest
+            .plan
+            .update
+            .as_ref()
+            .ok_or("this build does not declare a firmware update contract")?;
+        contract.validate()?;
+        let parsed = AbDeploymentManifest::from_json_or_rom(bytes, &self.manifest.board, contract)?;
+        if parsed.firmware_guid != contract.firmware_guid {
+            return Err(format!(
+                "A/B manifest firmware_guid does not match this board ({})",
+                contract.guid_string()
+            ));
+        }
+        Ok(parsed)
+    }
+
     /// Run the plan's image steps over the bundle's files and `supplied`,
     /// in memory. Returns the files the steps wrote, by name, and an
     /// `assembly-report.json` of what went in and came out.
@@ -309,16 +334,34 @@ impl Bundle {
         }
         if let Some(contract) = &manifest.plan.update {
             contract.validate()?;
+            if let Some(target) = &supplied.ab_manifest {
+                target.validate()?;
+                if target.firmware_guid != contract.firmware_guid {
+                    return Err(format!(
+                        "A/B manifest firmware_guid does not match this board ({})",
+                        contract.guid_string()
+                    ));
+                }
+            }
             if supplied.capsule_signing.is_some() && supplied.signing_key.is_none() {
                 return Err(
                     "capsule signing requires an explicit Ed25519 --signing-key matching the board's RO TrustBlock"
                         .into(),
                 );
             }
-        } else if supplied.capsule_signing.is_some() {
-            return Err(
-                "this build does not declare a firmware update contract for capsule signing".into(),
-            );
+        } else {
+            if supplied.capsule_signing.is_some() {
+                return Err(
+                    "this build does not declare a firmware update contract for capsule signing"
+                        .into(),
+                );
+            }
+            if supplied.ab_manifest.is_some() {
+                return Err(
+                    "this build does not declare a firmware update contract for --ab-manifest"
+                        .into(),
+                );
+            }
         }
         let parsed_capsule_signing = supplied
             .capsule_signing
@@ -494,7 +537,11 @@ impl Bundle {
         }
         let mut update_report = None;
         if let (Some(contract), Some(ffs_bytes)) = (&manifest.plan.update, ffs_artifact_bytes) {
-            let slot_size = contract.slot_size as usize;
+            let effective_slot_size_u32 = supplied
+                .ab_manifest
+                .as_ref()
+                .map_or(contract.slot_size, |m| m.slot_layout.rw_slot_size());
+            let slot_size = effective_slot_size_u32 as usize;
             if ffs_bytes.len() < fstart_ffs::root::ROOT_SIZE {
                 return Err("assembled RW slot FFS image is smaller than 512-byte Root".into());
             }
@@ -507,6 +554,15 @@ impl Bundle {
             }
             let root = fstart_ffs::root::Root::parse(&ffs_bytes[..fstart_ffs::root::ROOT_SIZE])
                 .map_err(|e| format!("invalid signed RW Root: {e:?}"))?;
+            if let Some(expected_family) =
+                supplied.ab_manifest.as_ref().and_then(|m| m.image_family)
+                && root.image_family != expected_family
+            {
+                return Err(
+                    "assembled RW slot image_family does not match target A/B manifest / ROM"
+                        .into(),
+                );
+            }
             let mut rw_slot = Vec::with_capacity(slot_size);
             rw_slot.extend_from_slice(&ffs_bytes);
             rw_slot.resize(slot_size, fstart_ffs::slot_state::ERASED_BYTE);
@@ -515,6 +571,30 @@ impl Bundle {
                 return Err(format!("duplicate output filename '{rw_slot_name}'"));
             }
 
+            if supplied.mode == AssemblyMode::Full
+                && let Some(ab_manifest) = manifest
+                    .plan
+                    .ab_deployment_manifest(&manifest.board, Some(root.image_family))
+            {
+                let manifest_name = format!("{}-ab-manifest.json", manifest.board);
+                let manifest_json = ab_manifest.to_json_pretty()?;
+                if outputs
+                    .insert(manifest_name.clone(), manifest_json)
+                    .is_some()
+                {
+                    return Err(format!("duplicate output filename '{manifest_name}'"));
+                }
+            }
+
+            let min_lsv =
+                supplied
+                    .ab_manifest
+                    .as_ref()
+                    .map_or(contract.lowest_supported_version, |m| {
+                        contract
+                            .lowest_supported_version
+                            .max(m.lowest_supported_version)
+                    });
             let (capsule_signed, monotonic_count, lowest_supported_version) = if let Some((
                 key,
                 cert_der,
@@ -523,11 +603,11 @@ impl Bundle {
             )) =
                 parsed_capsule_signing
             {
-                let lsv = lsv_override.unwrap_or(contract.lowest_supported_version);
-                if root.fw_version < contract.lowest_supported_version {
+                let lsv = lsv_override.unwrap_or(min_lsv);
+                if root.fw_version < min_lsv {
                     return Err(format!(
-                        "firmware version {} is below the board's lowest_supported_version ({})",
-                        root.fw_version, contract.lowest_supported_version
+                        "firmware version {} is below the board's lowest_supported_version ({min_lsv})",
+                        root.fw_version
                     ));
                 }
                 if lsv > root.fw_version {
@@ -556,7 +636,7 @@ impl Bundle {
             };
             update_report = Some(UpdateReport {
                 firmware_guid: contract.guid_string(),
-                slot_size: contract.slot_size,
+                slot_size: effective_slot_size_u32,
                 ab: contract.ab,
                 capsule_trust_provisioned: contract.capsule_trust_provisioned,
                 fw_version: root.fw_version,

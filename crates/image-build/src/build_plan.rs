@@ -230,6 +230,46 @@ impl BuildPlan {
     pub fn config(&self, name: &str) -> Result<fstart_core::BoardConfig, String> {
         self.ffs_assembly()?.config(name)
     }
+
+    /// Build the [`crate::capsule::AbDeploymentManifest`] describing this plan's
+    /// RO/A or RO/A/B flash layout, if the plan declares an update contract and
+    /// an A/B image step.
+    pub fn ab_deployment_manifest(
+        &self,
+        board: &str,
+        image_family: Option<[u8; 16]>,
+    ) -> Option<crate::capsule::AbDeploymentManifest> {
+        let contract = self.update.as_ref()?;
+        let (slot_layout, bios_size, ro_offset, ro_size) =
+            self.images.iter().find_map(|step| match &step.operation {
+                ImageOperation::X86AbFlash(image) => {
+                    let bios_size = u32::try_from(image.size).ok()?;
+                    let ro_size = bios_size.checked_sub(image.ro_offset)?;
+                    Some((
+                        image.slot_layout,
+                        Some(bios_size),
+                        Some(image.ro_offset),
+                        Some(ro_size),
+                    ))
+                }
+                ImageOperation::AmdHalvedFlash(image) => {
+                    image.compose.ab.map(|ab| (ab, None, None, None))
+                }
+                ImageOperation::AmdEfs(image) => image.ab.map(|ab| (ab, None, None, None)),
+                _ => None,
+            })?;
+        Some(crate::capsule::AbDeploymentManifest {
+            format_version: crate::capsule::AB_MANIFEST_VERSION,
+            board: board.to_string(),
+            firmware_guid: contract.firmware_guid,
+            image_family,
+            bios_size,
+            ro_offset,
+            ro_size,
+            slot_layout,
+            lowest_supported_version: contract.lowest_supported_version,
+        })
+    }
 }
 
 /// Boot-ROM image format the first stage must carry, if the SoC's boot

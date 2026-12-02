@@ -149,7 +149,129 @@ pub struct AbConfig {
     pub fail_trial_before_confirm: bool,
 }
 
+/// Default immutable RO bank size for Intel XIP A/B boards (192 KiB).
+pub const DEFAULT_AB_RO_SIZE: u32 = 0x03_0000;
+
+/// Erase-block alignment (64 KiB) used by [`AbConfig::auto`] for `SLOT_STATE`
+/// isolation and RW slot boundaries.
+const AB_AUTO_ALIGN: u32 = 0x01_0000;
+
 impl AbConfig {
+    /// Compute a standard Intel XIP RO/A/B layout automatically from the
+    /// available BIOS region size:
+    ///
+    /// - `[0x00_0000 .. 0x00_2000)`: `SLOT_STATE` ping-pong journal sectors
+    ///   (isolated in the first 64 KiB erase block)
+    /// - `[0x01_0000 .. 0x01_0000 + slot_size)`: `RW_A` (64 KiB aligned)
+    /// - `[0x01_0000 + slot_size .. 0x01_0000 + 2 * slot_size)`: `RW_B`
+    /// - `[bios_size - ro_size .. bios_size)`: immutable top-aligned `RO`
+    pub const fn auto(bios_size: u32, firmware_guid: [u8; 16]) -> Self {
+        Self::auto_with_sizes(bios_size, DEFAULT_AB_RO_SIZE, 0, firmware_guid)
+    }
+
+    const fn auto_with_sizes(
+        bios_size: u32,
+        ro_size: u32,
+        nvram_size: u32,
+        firmware_guid: [u8; 16],
+    ) -> Self {
+        assert!(
+            ro_size >= 0x1000 && ro_size.is_multiple_of(0x1000),
+            "RO size must be a non-zero multiple of 4 KiB"
+        );
+        assert!(
+            nvram_size.is_multiple_of(0x1000),
+            "NVRAM size must be a multiple of 4 KiB"
+        );
+        let state_sector_0 = 0x00_0000;
+        let state_sector_1 = 0x00_1000;
+        let slots_start = AB_AUTO_ALIGN;
+        let reserved_top = ro_size + nvram_size;
+        assert!(
+            bios_size > slots_start + reserved_top,
+            "BIOS region too small for Intel XIP A/B layout"
+        );
+        let ro_offset = bios_size - ro_size;
+        let nvram = if nvram_size > 0 {
+            Some((ro_offset - nvram_size, nvram_size))
+        } else {
+            None
+        };
+        let available = ro_offset - nvram_size - slots_start;
+        let slot_size = (available / 2) & !(AB_AUTO_ALIGN - 1);
+        assert!(
+            slot_size >= AB_AUTO_ALIGN,
+            "BIOS region leaves less than 64 KiB per RW slot"
+        );
+        Self {
+            ro_size,
+            state_sector_0,
+            state_sector_1,
+            slot_a_offset: slots_start,
+            slot_a_size: slot_size,
+            slot_b_offset: slots_start + slot_size,
+            slot_b_size: slot_size,
+            nvram,
+            firmware_guid,
+            lowest_supported_version: 1,
+            provisioned: true,
+            require_tpm: false,
+            fail_trial_before_confirm: false,
+        }
+    }
+
+    /// Recompute the automatic layout with a custom immutable RO bank size.
+    #[must_use]
+    pub const fn with_ro_size(self, bios_size: u32, ro_size: u32) -> Self {
+        let nvram_size = match self.nvram {
+            Some((_, sz)) => sz,
+            None => 0,
+        };
+        let mut next = Self::auto_with_sizes(bios_size, ro_size, nvram_size, self.firmware_guid);
+        next.lowest_supported_version = self.lowest_supported_version;
+        next.provisioned = self.provisioned;
+        next.require_tpm = self.require_tpm;
+        next.fail_trial_before_confirm = self.fail_trial_before_confirm;
+        next
+    }
+
+    /// Recompute the automatic layout reserving `nvram_size` bytes immediately
+    /// below the immutable RO bank.
+    #[must_use]
+    pub const fn with_nvram_size(self, bios_size: u32, nvram_size: u32) -> Self {
+        let mut next =
+            Self::auto_with_sizes(bios_size, self.ro_size, nvram_size, self.firmware_guid);
+        next.lowest_supported_version = self.lowest_supported_version;
+        next.provisioned = self.provisioned;
+        next.require_tpm = self.require_tpm;
+        next.fail_trial_before_confirm = self.fail_trial_before_confirm;
+        next
+    }
+
+    #[must_use]
+    pub const fn with_lowest_supported_version(mut self, version: u32) -> Self {
+        self.lowest_supported_version = version;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_provisioned(mut self, provisioned: bool) -> Self {
+        self.provisioned = provisioned;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_require_tpm(mut self, require_tpm: bool) -> Self {
+        self.require_tpm = require_tpm;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_fail_trial_before_confirm(mut self, fail: bool) -> Self {
+        self.fail_trial_before_confirm = fail;
+        self
+    }
+
     /// BIOS-relative offset where the immutable RO bank starts.
     pub const fn ro_offset(&self, bios_size: u32) -> u32 {
         bios_size - self.ro_size

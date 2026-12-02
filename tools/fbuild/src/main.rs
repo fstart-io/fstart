@@ -99,6 +99,10 @@ enum Command {
         /// Override `lowest_supported_version` in the FMP `MSS1` capsule header.
         #[arg(long, requires = "capsule_key")]
         lowest_supported_version: Option<u32>,
+        /// Target A/B deployment manifest (`{board}-ab-manifest.json`) or existing
+        /// full fstart A/B ROM dump, pinning slot geometry and `image_family`.
+        #[arg(long)]
+        ab_manifest: Option<std::path::PathBuf>,
     },
     /// Print the CI firmware job matrix.
     Shards,
@@ -493,6 +497,7 @@ fn main() {
             capsule_cert,
             monotonic_count,
             lowest_supported_version,
+            ab_manifest,
         } => fbuild::payload::store_settings(&settings, &secure_boot).and_then(|settings| {
             fbuild::bundle::compose(fbuild::bundle::ComposeOptions {
                 bundle: &bundle,
@@ -509,6 +514,7 @@ fn main() {
                 capsule_cert: capsule_cert.as_deref(),
                 monotonic_count,
                 lowest_supported_version,
+                ab_manifest: ab_manifest.as_deref(),
             })
         }),
         Command::Shards => fbuild::shards::run(),

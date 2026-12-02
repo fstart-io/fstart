@@ -1,5 +1,6 @@
 //! WASM bindings over `Bundle` for the web UI (`www/`) and other browser callers.
 use fstart_image_build::bundle::{AssemblyMode, Bundle, CapsuleSigning, Supplied};
+use fstart_image_build::capsule::AbDeploymentManifest;
 use fstart_image_build::options::Settings;
 use fstart_image_build::pkcs7_sign::{RsaPrivateKey, decode_cert_pem_or_der};
 use fstart_image_build::secure_boot::{Keys, SecureBoot};
@@ -25,6 +26,7 @@ pub struct ImageAssembler {
     fw_version: Option<u32>,
     security_version: Option<u64>,
     capsule_signing: Option<StoredCapsuleSigning>,
+    ab_manifest: Option<AbDeploymentManifest>,
 }
 
 #[wasm_bindgen]
@@ -42,6 +44,7 @@ impl ImageAssembler {
             fw_version: None,
             security_version: None,
             capsule_signing: None,
+            ab_manifest: None,
         })
     }
 
@@ -192,6 +195,24 @@ impl ImageAssembler {
         Ok(())
     }
 
+    /// Inspect an A/B deployment manifest JSON or an existing full fstart A/B ROM
+    /// dump without mutating assembler state. Returns the parsed manifest as JSON.
+    #[wasm_bindgen(js_name = inspectAbManifest)]
+    pub fn inspect_ab_manifest(&self, bytes: &[u8]) -> Result<String, JsValue> {
+        let parsed = self.bundle.parse_ab_manifest(bytes).map_err(error)?;
+        serde_json::to_string(&parsed).map_err(error)
+    }
+
+    /// Pin the target A/B deployment layout from either a saved
+    /// `{board}-ab-manifest.json` or an existing full fstart A/B ROM dump.
+    #[wasm_bindgen(js_name = setAbManifest)]
+    pub fn set_ab_manifest(&mut self, bytes: &[u8]) -> Result<String, JsValue> {
+        let parsed = self.bundle.parse_ab_manifest(bytes).map_err(error)?;
+        let json = serde_json::to_string(&parsed).map_err(error)?;
+        self.ab_manifest = Some(parsed);
+        Ok(json)
+    }
+
     /// Forget the donor, inputs, settings and update options, so the next
     /// assembly takes only what is set after this.
     pub fn clear(&mut self) {
@@ -204,6 +225,7 @@ impl ImageAssembler {
         self.fw_version = None;
         self.security_version = None;
         self.capsule_signing = None;
+        self.ab_manifest = None;
     }
 
     #[wasm_bindgen(js_name = setDonor)]
@@ -275,6 +297,7 @@ impl ImageAssembler {
                 monotonic_count: cap.monotonic_count,
                 lowest_supported_version: cap.lowest_supported_version,
             }),
+            ab_manifest: self.ab_manifest.clone(),
         };
         let outputs = self.bundle.assemble(&supplied).map_err(error)?;
         let map = js_sys::Map::new();

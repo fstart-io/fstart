@@ -39,6 +39,9 @@ const operations = {
   async inspectIntelFlash({ token, bytes }) {
     return { result: opened(token).inspectIntelFlash(bytes) };
   },
+  async inspectAbManifest({ token, bytes }) {
+    return { result: opened(token).inspectAbManifest(bytes) };
+  },
   async assemble({ token, donor, intelFlash, inputs, settings = {}, secureBoot = null, update = null, key }) {
     const bundle = opened(token);
     // Each request names everything the image takes: a setting set back to
@@ -55,6 +58,7 @@ const operations = {
       }
       if (update) {
         if (update.updateOnly) bundle.setUpdateOnly(true);
+        if (update.abManifest) bundle.setAbManifest(update.abManifest);
         if (update.fwVersion != null) bundle.setFirmwareVersion(update.fwVersion);
         if (update.securityVersion != null) bundle.setSecurityVersion(String(update.securityVersion));
         if (update.capsule) {

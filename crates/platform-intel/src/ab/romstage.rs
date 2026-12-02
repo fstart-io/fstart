@@ -115,7 +115,7 @@ pub fn load_postcar<B: IntelBoard>(mut bb: Bootblock<B, Dram>) -> ! {
 fn load_postcar_inner<B: IntelBoard>(
     bb: &mut Bootblock<B, Dram>,
 ) -> Result<core::convert::Infallible, ServiceError> {
-    let ab = B::FACTS.ab.ok_or(ServiceError::NotSupported)?;
+    let _ab = B::FACTS.ab.ok_or(ServiceError::NotSupported)?;
     let geometry = bb.geometry();
     let boot_path = bb.boot_path();
     let (firmware_base, firmware_size) = geometry.firmware()?;
@@ -125,7 +125,7 @@ fn load_postcar_inner<B: IntelBoard>(
     // SAFETY: `ro` populated `IntelAbCarHandoff` at `CAR_BASE + 0x6000` (mapped
     // read-only above the unmapped guard page, outside `romstage` writable CAR).
     let car_handoff = unsafe { core::ptr::read_volatile(handoff_addr as *const IntelAbCarHandoff) };
-    if !car_handoff.valid(firmware_base, bios_size, &ab) {
+    if !car_handoff.valid(firmware_base, bios_size) {
         fstart_log::error!("intel-ab romstage: invalid CAR handoff");
         return Err(ServiceError::InvalidParam);
     }

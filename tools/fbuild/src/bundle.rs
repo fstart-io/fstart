@@ -578,12 +578,17 @@ pub struct ComposeOptions<'a> {
     pub capsule_cert: Option<&'a Path>,
     pub monotonic_count: Option<u64>,
     pub lowest_supported_version: Option<u32>,
+    pub ab_manifest: Option<&'a Path>,
 }
 
 /// Compiler-free native counterpart of the browser assembler.
 pub fn compose(opts: ComposeOptions<'_>) -> Result<(), String> {
     let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     let bundle = Bundle::decode(&read(opts.bundle)?)?;
+    let ab_manifest = opts
+        .ab_manifest
+        .map(|path| bundle.parse_ab_manifest(&read(path)?))
+        .transpose()?;
     let donor = opts.donor.map(crate::blobs::read_donor).transpose()?;
     let intel_flash = opts.intel_flash.map(crate::blobs::read_donor).transpose()?;
     let key = opts.key.map(read).transpose()?;
@@ -616,6 +621,7 @@ pub fn compose(opts: ComposeOptions<'_>) -> Result<(), String> {
         fw_version: opts.fw_version,
         security_version: opts.security_version,
         capsule_signing,
+        ab_manifest,
         ..Default::default()
     };
     for value in opts.inputs {

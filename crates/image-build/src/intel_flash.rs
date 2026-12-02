@@ -179,6 +179,45 @@ pub(crate) fn validate(layout: &IntelIfdFlashLayout, rom: &[u8]) -> Result<Range
     Ok(bios.offset as usize..(bios.offset + bios.size) as usize)
 }
 
+/// Best-effort extraction of the BIOS region (`FLREG1`) from an Intel
+/// descriptor-mode flash dump without requiring a pre-declared IFD layout.
+/// Returns `None` if `rom` does not carry an Intel Flash Descriptor signature.
+pub(crate) fn extract_bios_region(rom: &[u8]) -> Option<Range<usize>> {
+    const SIGNATURE: u32 = 0x0ff0_a55a;
+    const UPPER_MAP: usize = 0xefc;
+    let fd = rom.get(..4096)?;
+    let map_at = |offset: usize| {
+        IfdMapPrefix::ref_from_prefix(fd.get(offset..)?)
+            .ok()
+            .map(|(m, _)| m)
+    };
+    let ifd_map = match (
+        map_at(0).filter(|m| m.signature.get() == SIGNATURE),
+        map_at(16).filter(|m| m.signature.get() == SIGNATURE),
+    ) {
+        (Some(m), None) | (None, Some(m)) => m,
+        _ => return None,
+    };
+    let frba = (((ifd_map.flmap0.get() >> 16) & 0xff) << 4) as usize;
+    let flreg1_off = frba.checked_add(4)?;
+    if flreg1_off + 4 > UPPER_MAP {
+        return None;
+    }
+    let (reg, _) = U32::read_from_prefix(fd.get(flreg1_off..)?).ok()?;
+    let reg = reg.get();
+    if reg == u32::MAX {
+        return None;
+    }
+    let first = (reg & 0x7fff) as usize;
+    let last = ((reg >> 16) & 0x7fff) as usize;
+    if first > last {
+        return None;
+    }
+    let base = first << 12;
+    let end = (last + 1) << 12;
+    (end <= rom.len() && end > base).then_some(base..end)
+}
+
 pub(crate) fn compose(
     layout: &IntelIfdFlashLayout,
     vendor: &[u8],

@@ -473,6 +473,258 @@ pub fn populate_rw_slots(
     Ok(())
 }
 
+/// Format version for [`AbDeploymentManifest`].
+pub const AB_MANIFEST_VERSION: u32 = 1;
+
+/// Self-describing deployment manifest for an assembled RO/A or RO/A/B image.
+///
+/// Emitted alongside full ROM builds (`{board}-ab-manifest.json`) and also
+/// reconstructible directly from an existing full fstart A/B ROM dump
+/// ([`Self::from_full_rom`]) so subsequent RW-slot updates and UEFI FMP
+/// capsules pin to the exact deployed flash geometry and `image_family`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AbDeploymentManifest {
+    pub format_version: u32,
+    pub board: String,
+    pub firmware_guid: [u8; 16],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_family: Option<[u8; 16]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bios_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ro_offset: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ro_size: Option<u32>,
+    pub slot_layout: AbSlotLayout,
+    pub lowest_supported_version: u32,
+}
+
+impl AbDeploymentManifest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.format_version != AB_MANIFEST_VERSION {
+            return Err(format!(
+                "unsupported A/B deployment manifest format_version {} (expected {AB_MANIFEST_VERSION})",
+                self.format_version
+            ));
+        }
+        if self.board.is_empty() {
+            return Err("A/B deployment manifest board must be non-empty".into());
+        }
+        if self.firmware_guid == [0u8; 16] {
+            return Err("A/B deployment manifest firmware_guid must be non-zero".into());
+        }
+        let slot_size = self.slot_layout.rw_slot_size();
+        if (slot_size as usize) < ROOT_SIZE
+            || slot_size > crate::build_plan::MAX_UPDATE_SLOT_SIZE
+            || !(slot_size as usize).is_multiple_of(SECTOR_SIZE)
+        {
+            return Err(format!(
+                "A/B deployment manifest slot_size {slot_size:#x} is out of range or misaligned"
+            ));
+        }
+        let max_limit = self.ro_offset.or(self.bios_size).unwrap_or(u32::MAX);
+        self.slot_layout.validate_within(0, max_limit)?;
+        if let (Some(bios), Some(ro_off), Some(ro_sz)) =
+            (self.bios_size, self.ro_offset, self.ro_size)
+            && ro_off.checked_add(ro_sz) != Some(bios)
+        {
+            return Err(format!(
+                "A/B deployment manifest ro_offset ({ro_off:#x}) + ro_size ({ro_sz:#x}) != bios_size ({bios:#x})"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn to_json_pretty(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        serde_json::to_vec_pretty(self).map_err(|e| format!("serialize A/B manifest: {e}"))
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
+        let manifest: Self =
+            serde_json::from_slice(bytes).map_err(|e| format!("parse A/B manifest JSON: {e}"))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Reconstruct an [`AbDeploymentManifest`] by inspecting an existing full
+    /// fstart A/B ROM dump (either a complete Intel IFD SPI image, a BIOS-region
+    /// slice, a QEMU `.pflash`, or an AMD `.rom`).
+    pub fn from_full_rom(
+        rom: &[u8],
+        board: &str,
+        contract: &crate::build_plan::FirmwareUpdateContract,
+    ) -> Result<Self, String> {
+        let region = match crate::intel_flash::extract_bios_region(rom) {
+            Some(range) => &rom[range],
+            None => rom,
+        };
+        if region.len() < SECTOR_SIZE {
+            return Err("ROM image is too small to contain an fstart A/B layout".into());
+        }
+        let bios_size = u32::try_from(region.len()).map_err(|_| "ROM BIOS region exceeds 4 GiB")?;
+
+        // Locate build-patched FSTART_TRUST in immutable RO (if present).
+        let trust = find_trust_block(region);
+
+        // Scan 4 KiB-aligned sectors for SLOT_STATE journal records (FSSL) and
+        // signed RW slot Roots (FSTARTBR).
+        let mut state_sectors: Vec<u32> = Vec::new();
+        let mut roots: Vec<(u32, Root)> = Vec::new();
+        let sector_count = region.len() / SECTOR_SIZE;
+        for idx in 0..sector_count {
+            let off = idx * SECTOR_SIZE;
+            let sector = &region[off..off + SECTOR_SIZE];
+            if sector.starts_with(&fstart_ffs::slot_state::RECORD_MAGIC)
+                && SlotStateRecord::parse(&sector[..fstart_ffs::slot_state::RECORD_SIZE]).is_ok()
+            {
+                state_sectors.push(off as u32);
+            }
+            if sector.starts_with(&fstart_ffs::root::ROOT_MAGIC)
+                && let Ok(root) = Root::parse(&sector[..ROOT_SIZE])
+            {
+                let auth_ok = match &trust {
+                    Some(t) => {
+                        let policy = fstart_ffs::root::RootPolicy {
+                            image_family: t.image_family,
+                            minimum_security_version: t.minimum_security_version.get(),
+                            image_size: (region.len() - off) as u64,
+                            max_directory_size: 64 * 1024,
+                            keys: t.valid_keys(),
+                        };
+                        fstart_ffs::root::authenticate_root(&policy, &sector[..ROOT_SIZE]).is_ok()
+                    }
+                    None => true,
+                };
+                if auth_ok {
+                    roots.push((off as u32, root));
+                }
+            }
+        }
+
+        let (state_sector_0, state_sector_1) = match state_sectors.as_slice() {
+            [s0, s1, ..] => (*s0, *s1),
+            [s0] => {
+                let next = s0.checked_add(SECTOR_SIZE as u32);
+                let prev = s0.checked_sub(SECTOR_SIZE as u32);
+                let is_erased = |off: u32| {
+                    let start = off as usize;
+                    region
+                        .get(start..start + SECTOR_SIZE)
+                        .is_some_and(|s| s.iter().all(|&b| b == ERASED_BYTE))
+                };
+                if let Some(s1) = next.filter(|&o| is_erased(o)) {
+                    (*s0, s1)
+                } else if let Some(s1) = prev.filter(|&o| is_erased(o)) {
+                    (s1, *s0)
+                } else {
+                    return Err(
+                        "found only one SLOT_STATE sector and no adjacent erased ping-pong sector"
+                            .into(),
+                    );
+                }
+            }
+            [] => return Err("no fstart SLOT_STATE journal (FSSL) found in ROM".into()),
+        };
+
+        let slot_layout = if contract.ab {
+            match roots.as_slice() {
+                [(off_a, _), (off_b, _), ..] => {
+                    let slot_size = off_b
+                        .checked_sub(*off_a)
+                        .filter(|&s| s >= SECTOR_SIZE as u32)
+                        .ok_or("invalid RW slot spacing in ROM")?;
+                    AbSlotLayout::RoAB {
+                        state_sector_0,
+                        state_sector_1,
+                        slot_a_offset: *off_a,
+                        slot_a_size: slot_size,
+                        slot_b_offset: *off_b,
+                        slot_b_size: slot_size,
+                    }
+                }
+                [(off_a, _)] => {
+                    let slot_size = contract.slot_size;
+                    let off_b = off_a
+                        .checked_add(slot_size)
+                        .ok_or("RW_B offset overflow while inspecting ROM")?;
+                    AbSlotLayout::RoAB {
+                        state_sector_0,
+                        state_sector_1,
+                        slot_a_offset: *off_a,
+                        slot_a_size: slot_size,
+                        slot_b_offset: off_b,
+                        slot_b_size: slot_size,
+                    }
+                }
+                [] => return Err("no signed fstart RW slot Root (FSTARTBR) found in ROM".into()),
+            }
+        } else {
+            let (off_a, _) = roots
+                .first()
+                .ok_or("no signed fstart RW slot Root (FSTARTBR) found in ROM")?;
+            AbSlotLayout::RoA {
+                state_sector_0,
+                state_sector_1,
+                slot_a_offset: *off_a,
+                slot_a_size: contract.slot_size,
+            }
+        };
+
+        slot_layout.validate_within(0, bios_size)?;
+        let image_family = trust
+            .map(|t| t.image_family)
+            .or_else(|| roots.first().map(|(_, r)| r.image_family));
+
+        let manifest = Self {
+            format_version: AB_MANIFEST_VERSION,
+            board: board.to_string(),
+            firmware_guid: contract.firmware_guid,
+            image_family,
+            bios_size: Some(bios_size),
+            ro_offset: None,
+            ro_size: None,
+            slot_layout,
+            lowest_supported_version: contract.lowest_supported_version,
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Parse either an `ab-manifest.json` file or an existing full fstart A/B ROM dump.
+    pub fn from_json_or_rom(
+        bytes: &[u8],
+        board: &str,
+        contract: &crate::build_plan::FirmwareUpdateContract,
+    ) -> Result<Self, String> {
+        let trimmed = bytes
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .map_or(&[][..], |i| &bytes[i..]);
+        if trimmed.starts_with(b"{") {
+            Self::from_json(bytes)
+        } else {
+            Self::from_full_rom(bytes, board, contract)
+        }
+    }
+}
+
+fn find_trust_block(region: &[u8]) -> Option<fstart_core::ffs::trust::TrustBlock> {
+    use fstart_core::ffs::trust::{TRUST_MAGIC, TRUST_SIZE, TrustBlock};
+    let mut off = 0usize;
+    while off + TRUST_SIZE <= region.len() {
+        if region[off..off + TRUST_MAGIC.len()] == TRUST_MAGIC
+            && let Some(trust) =
+                TrustBlock::parse(&region[off..off + TRUST_SIZE]).filter(|t| t.key_count.get() > 0)
+        {
+            return Some(trust);
+        }
+        off += 4;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,5 +844,66 @@ mod tests {
         );
         let attrs_digest = attrs.digest();
         assert!(rsa_pub.verify_pkcs1v15_sha256::<64>(signers[0].signature, &attrs_digest));
+    }
+
+    #[test]
+    fn ab_manifest_json_and_full_rom_round_trip() {
+        let layout = SlotLayout::RoAB {
+            state_sector_0: 0x0000,
+            state_sector_1: 0x1000,
+            slot_a: SlotExtent {
+                offset: 0x1_0000,
+                size: 0x4_0000,
+            },
+            slot_b: SlotExtent {
+                offset: 0x5_0000,
+                size: 0x4_0000,
+            },
+        };
+        let contract = crate::build_plan::FirmwareUpdateContract {
+            firmware_guid: [0x42; 16],
+            // Intentionally different from the deployed ROM's 0x4_0000 slots so we
+            // verify from_full_rom recovers the deployed geometry rather than defaults.
+            slot_size: 0x8_0000,
+            ab: true,
+            lowest_supported_version: 2,
+            rmap_region: crate::build_plan::UPDATE_RMAP_REGION.into(),
+            capsule_trust_provisioned: false,
+        };
+        let mut bios = vec![ERASED_BYTE; 0xa_0000];
+        let rw_img = fake_rw_image(10, 4);
+        populate_rw_slots(&mut bios, layout, &rw_img).unwrap();
+
+        let from_bios =
+            AbDeploymentManifest::from_json_or_rom(&bios, "intel-minnowmax", &contract).unwrap();
+        assert_eq!(
+            from_bios.slot_layout,
+            AbSlotLayout::from_slot_layout(layout)
+        );
+        assert_eq!(from_bios.slot_layout.rw_slot_size(), 0x4_0000);
+        assert_eq!(from_bios.image_family, Some(*b"TEST-CAPSULE-001"));
+        assert_eq!(from_bios.bios_size, Some(0xa_0000));
+
+        // JSON round-trip via from_json_or_rom.
+        let json = from_bios.to_json_pretty().unwrap();
+        let from_json =
+            AbDeploymentManifest::from_json_or_rom(&json, "intel-minnowmax", &contract).unwrap();
+        assert_eq!(from_json, from_bios);
+
+        // Wrap the BIOS region inside an Intel IFD image (descriptor at 0..0x1000,
+        // ME at 0x1000..0x10_0000, BIOS at 0x10_0000..0x1a_0000).
+        let mut ifd_rom = vec![0x55u8; 0x1a_0000];
+        for (at, word) in [
+            (0x10, 0x0ff0_a55au32),
+            (0x14, 0x0004_0003), // FRBA = 0x40
+            (0x44, 0x019f_0100), // FLREG1 (BIOS): 0x10_0000 .. 0x1a_0000
+        ] {
+            ifd_rom[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        ifd_rom[0x10_0000..0x1a_0000].copy_from_slice(&bios);
+
+        let from_ifd =
+            AbDeploymentManifest::from_json_or_rom(&ifd_rom, "intel-minnowmax", &contract).unwrap();
+        assert_eq!(from_ifd, from_bios);
     }
 }
