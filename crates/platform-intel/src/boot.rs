@@ -54,15 +54,24 @@ pub(crate) fn handoff(
     use fstart_arch::x86::boot::car_teardown::{POSTCAR_STASH_ADDR, PostcarMtrrStash};
     // SAFETY: Intel's fixed flow reserves this low-DRAM page across CAR teardown.
     let stash = unsafe { &*(POSTCAR_STASH_ADDR as *const PostcarMtrrStash) };
-    if !stash.valid_header()
-        || stash.image_base != image_base
-        || stash.image_size != image_size as u64
-    {
+    if !stash.valid_header() {
+        return Err(ServiceError::InvalidParam);
+    }
+    // Monolithic boots pass the full firmware window (`stash.image_* == firmware_*`);
+    // A/B boots pass the active RW slot sub-window strictly within the BIOS mapping.
+    let fw_end = image_base
+        .checked_add(image_size as u64)
+        .ok_or(ServiceError::InvalidParam)?;
+    let stash_end = stash
+        .image_base
+        .checked_add(stash.image_size)
+        .ok_or(ServiceError::InvalidParam)?;
+    if stash.image_size == 0 || stash.image_base < image_base || stash_end > fw_end {
         return Err(ServiceError::InvalidParam);
     }
     let locator = fstart_core::ffs::locator::LocatorBlock::parse(&stash.locator)
         .ok_or(ServiceError::InvalidParam)?;
-    if locator.image_offset != 0 || !locator.media().validate(image_size as u64) {
+    if locator.image_offset != 0 || !locator.media().validate(stash.image_size) {
         return Err(ServiceError::InvalidParam);
     }
     Ok(stash)
@@ -123,12 +132,14 @@ pub(crate) fn load_stage_with_cache(
 
 #[cfg(feature = "ramstage")]
 pub(crate) fn import_intel_directory(
-    image_base: u64,
-    image_size: usize,
+    firmware_base: u64,
+    firmware_size: usize,
 ) -> Result<(), ServiceError> {
     use fstart_core::services::boot_media::MemoryMapped;
     use fstart_ffs::root::DirectoryRef;
-    let stash = handoff(image_base, image_size)?;
+    let stash = handoff(firmware_base, firmware_size)?;
+    let image_base = stash.image_base;
+    let image_size = stash.image_size as usize;
     let descriptor =
         BootstrapDescriptor::parse(&stash.descriptor).map_err(|_| ServiceError::InvalidParam)?;
     if descriptor.role != BootstrapRole::Mainstage {
@@ -139,13 +150,15 @@ pub(crate) fn import_intel_directory(
     directory
         .validate(image_size as u64, 64 * 1024)
         .map_err(|_| ServiceError::InvalidParam)?;
-    // SAFETY: the platform supplies the mapped firmware window. The digest was
-    // authenticated in bootblock and carried in protected-lifetime handoff RAM.
+    // SAFETY: `handoff()` verified `stash.image_base..+stash.image_size` lies
+    // within the mapped firmware window (`firmware_base..+firmware_size`). The
+    // digest was authenticated in bootblock/romstage and carried in
+    // protected-lifetime handoff RAM.
     let media = unsafe { MemoryMapped::from_raw_addr(image_base, image_size) };
     let locator = fstart_core::ffs::locator::LocatorBlock::parse(&stash.locator)
         .ok_or(ServiceError::InvalidParam)?;
     // SAFETY: same predecessor/lifetime as the directory, bounded by the
-    // independently linked firmware window. No keys or policy are transported.
+    // active FFS image window. No keys or policy are transported.
     unsafe { fstart_stage::anchor::install_locator(locator, image_size as u64) }
         .map_err(|_| ServiceError::InvalidParam)?;
     unsafe { fstart_stage::directory::install_directory_context(&media, directory) }

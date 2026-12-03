@@ -28,8 +28,10 @@ use fstart_driver_intel::{BootPath, IntelNorthbridgeDriver, IntelSouthbridgeDriv
 use fstart_log::StaticConsole;
 
 /// Boot timestamps until the firmware store exists, in CAR.
+#[cfg_attr(feature = "ab-ro", allow(dead_code))]
 #[repr(C, align(8))]
 struct CarTimestamps([u8; fstart_timestamp::table_size(32)]);
+#[cfg_attr(feature = "ab-ro", allow(dead_code))]
 static mut CAR_TIMESTAMPS: CarTimestamps = CarTimestamps([0; fstart_timestamp::table_size(32)]);
 
 /// Capacity of the store's timestamp table for the whole boot.
@@ -55,12 +57,39 @@ struct Training {
     captured: Option<&'static [u8]>,
 }
 
+/// Whether the bootblock runs monolithic from the reset vector or as an A/B
+/// XIP `romstage` entered from RO with an explicit CAR `ActiveSlotHandoff`.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum BootSource {
+    Monolithic,
+    Ab { handoff_addr: usize },
+}
+
+/// CAR-resident handoff pointer captured by `entry!(main, reset_vector)` in
+/// `ab-romstage` builds before calling the board's `bootblock` `main()`.
+#[cfg(feature = "ab-romstage")]
+static AB_HANDOFF_ADDR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Record the `%rdi` `ActiveSlotHandoff` address passed by RO (`ab-romstage`).
+#[cfg(feature = "ab-romstage")]
+#[doc(hidden)]
+pub fn set_ab_handoff(addr: usize) {
+    AB_HANDOFF_ADDR.store(addr, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "ab-romstage")]
+fn take_ab_handoff() -> usize {
+    AB_HANDOFF_ADDR.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The bootblock of an Intel CAR board, in phase `S`.
 pub struct Bootblock<B: IntelBoard, S = Early> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
     geometry: crate::layout::IntelBootLayout<'static>,
     boot_path: BootPath,
+    source: BootSource,
     training: Training,
     _state: PhantomData<(B, S)>,
 }
@@ -72,6 +101,7 @@ impl<B: IntelBoard, S> Bootblock<B, S> {
             southbridge: self.southbridge,
             geometry: self.geometry,
             boot_path: self.boot_path,
+            source: self.source,
             training: self.training,
             _state: PhantomData,
         }
@@ -174,6 +204,7 @@ fn car_page_tables<B: IntelBoard>() -> bool {
     feature = "bundle-bootblock",
     target_arch = "x86_64"
 )))]
+#[allow(clippy::extra_unused_type_parameters)]
 fn car_page_tables<B: IntelBoard>() -> bool {
     false
 }
@@ -196,6 +227,7 @@ fn restore_rom_page_tables() {
     feature = "bundle-bootblock",
     target_arch = "x86_64"
 )))]
+#[allow(dead_code)]
 fn restore_rom_page_tables() {}
 
 /// [`Bootblock::fail`], once per board rather than once per phase.
@@ -217,6 +249,26 @@ impl<B: IntelBoard> Bootblock<B, Early> {
     /// Start the boot timestamps in CAR, bind the chipset from the board's
     /// configuration and open the decode windows the console needs.
     pub fn enter() -> Self {
+        #[cfg(all(feature = "ab-ro", not(feature = "ab-romstage")))]
+        {
+            static RO_CONSOLE: StaticConsole<fstart_core::services::NoConsole> =
+                StaticConsole::new();
+            crate::ab::ro::run::<B, _>(&RO_CONSOLE, ())
+        }
+        #[cfg(feature = "ab-romstage")]
+        {
+            Self::enter_inner(BootSource::Ab {
+                handoff_addr: take_ab_handoff(),
+            })
+        }
+        #[cfg(not(any(feature = "ab-ro", feature = "ab-romstage")))]
+        {
+            Self::enter_inner(BootSource::Monolithic)
+        }
+    }
+
+    #[cfg_attr(feature = "ab-ro", allow(dead_code))]
+    fn enter_inner(source: BootSource) -> Self {
         fstart_stage::anchor::initial_stage();
         let entry = fstart_timestamp::now();
         // SAFETY: CAR-resident bootblock data, used only through the table.
@@ -256,6 +308,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             southbridge,
             geometry,
             boot_path: BootPath::Normal,
+            source,
             training: Training {
                 key: None,
                 captured: None,
@@ -372,10 +425,29 @@ impl<B: IntelBoard> Bootblock<B, Console> {
         }
         let TrainingBuffers { cached, capture } =
             B::Platform::training_buffers().ok_or(ServiceError::NotSupported)?;
+        let ab_digest = match self.source {
+            BootSource::Ab { handoff_addr } => {
+                #[cfg(feature = "bundle-bootblock")]
+                {
+                    Some(
+                        crate::ab::romstage::read_car_handoff::<B>(handoff_addr)?
+                            .handoff
+                            .root_digest,
+                    )
+                }
+                #[cfg(not(feature = "bundle-bootblock"))]
+                {
+                    let _ = handoff_addr;
+                    None
+                }
+            }
+            BootSource::Monolithic => None,
+        };
         let key = crate::memory_cache::runtime_key::<B>(
             &self.northbridge,
             &self.southbridge,
             self.geometry,
+            ab_digest.as_ref(),
         )?;
         let (firmware_base, firmware_size) = self.geometry.firmware()?;
         if firmware_size < EXTENT_SIZE as usize + 4096 {
@@ -442,20 +514,49 @@ impl<B: IntelBoard> Bootblock<B, Trained> {
 impl<B: IntelBoard> Bootblock<B, Dram> {
     /// Open the store in DRAM, authenticate the boot root, load postcar and
     /// jump to it.
+    #[cfg_attr(feature = "ab-romstage", allow(unused_mut))]
     pub fn load_postcar(mut self) -> ! {
-        let result = self.load_postcar_inner();
-        match result {
-            Ok(never) => match never {},
-            Err(_) => self.fail("postcar load"),
+        #[cfg(feature = "ab-romstage")]
+        {
+            self.load_postcar_ab()
+        }
+        #[cfg(not(feature = "ab-romstage"))]
+        {
+            let result = self.load_postcar_inner();
+            match result {
+                Ok(never) => match never {},
+                Err(_) => self.fail("postcar load"),
+            }
         }
     }
 
-    fn load_postcar_inner(&mut self) -> Result<core::convert::Infallible, ServiceError> {
+    /// Intel XIP A/B `romstage` tail: open the store in DRAM, persist
+    /// [`fstart_stage::slot::ActiveSlotHandoff`], load `postcar` from the
+    /// active RW slot, stash `restore_cr3`, and jump to it.
+    #[cfg(feature = "bundle-bootblock")]
+    pub fn load_postcar_ab(mut self) -> ! {
+        let result = (|| -> Result<core::convert::Infallible, ServiceError> {
+            let BootSource::Ab { handoff_addr } = self.source else {
+                return Err(ServiceError::InvalidParam);
+            };
+            let (mut store, ram_end) = self.prepare_store()?;
+            crate::ab::romstage::load_postcar_ab::<B>(
+                handoff_addr,
+                self.geometry,
+                self.boot_path,
+                ram_end,
+                &mut store,
+            )
+        })();
+        match result {
+            Ok(never) => match never {},
+            Err(_) => self.fail("ab postcar load"),
+        }
+    }
+
+    fn prepare_store(&mut self) -> Result<(fstart_store::Store, u64), ServiceError> {
         let geometry = self.geometry;
         let boot_path = self.boot_path;
-        let (firmware_base, firmware_size) = geometry.firmware()?;
-        let postcar_load_addr = geometry.region(RegionKind::BootstrapPostcar)?.base;
-        let ramstage_load_addr = geometry.region(RegionKind::BootstrapMainstage)?.base;
         let dram_end = geometry
             .region(RegionKind::BootstrapRam)?
             .end()
@@ -489,6 +590,17 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
             // write_back(&store) below covers this entry before CAR teardown.
             unsafe { crate::memory_cache::publish_pending(pending, key, payload)? };
         }
+        Ok((store, ram_end))
+    }
+
+    #[cfg_attr(feature = "ab-romstage", allow(dead_code))]
+    fn load_postcar_inner(&mut self) -> Result<core::convert::Infallible, ServiceError> {
+        let geometry = self.geometry;
+        let boot_path = self.boot_path;
+        let (firmware_base, firmware_size) = geometry.firmware()?;
+        let postcar_load_addr = geometry.region(RegionKind::BootstrapPostcar)?.base;
+        let ramstage_load_addr = geometry.region(RegionKind::BootstrapMainstage)?.base;
+        let (mut store, ram_end) = self.prepare_store()?;
 
         fstart_log::info!(
             "boot trust: development-integrity; RO root and rollback enforcement not established"
@@ -519,6 +631,7 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
                 &self.northbridge,
                 &self.southbridge,
                 geometry,
+                None,
             )? != key
         {
             return Err(ServiceError::HardwareError);

@@ -677,6 +677,48 @@ pub unsafe fn lock_spibar() -> Result<(), ServiceError> {
     Ok(())
 }
 
+/// Close and verify the hardware BIOS write gate (`BCR.WPD=0, BCR.LE=1` on
+/// Silvermont/Bay Trail; `BIOS_CNTL.BIOSWE=0, BIOS_CNTL.BLE=1` on ICH/PCH) so
+/// no flash region — including the mutable BIOS prefix outside `PR0..PR4` — can
+/// be written by external code outside SMM.
+///
+/// # Safety
+/// ECAM and SPIBAR must be mapped.
+pub unsafe fn lock_bios_write() -> Result<(), ServiceError> {
+    // SAFETY: caller guarantees live ECAM/SPIBAR mappings.
+    let (base, silvermont) = unsafe { detected_spibar() }?;
+    if silvermont {
+        use crate::baytrail::lpc::{BCR, SCS, SpiRegs};
+        // SAFETY: `base` is the live Silvermont SBASE mapping.
+        let spi = unsafe { &*(base as *const SpiRegs) };
+        spi.scs.modify(SCS::SMIWPEN::SET);
+        spi.bcr
+            .modify(BCR::WPD::CLEAR + BCR::LE::SET + BCR::EISS::SET);
+        let after = spi.bcr.extract();
+        if bios_cntl_allows_write(after.get())
+            || after.is_set(BCR::WPD)
+            || !after.is_set(BCR::LE)
+            || !after.is_set(BCR::EISS)
+            || !spi.scs.is_set(SCS::SMIWPEN)
+        {
+            return Err(ServiceError::HardwareError);
+        }
+        return Ok(());
+    }
+    let lpc = fstart_pci::ecam::EcamDevice::new(0, 31, 0);
+    // SAFETY: standard ICH/PCH LPC `BIOS_CNTL` register at `0:31.0` offset `0xdc`.
+    let control = unsafe { lpc.register::<u8, BIOS_CONTROL::Register>(0xdc) };
+    control.modify(BIOS_CONTROL::WRITE_ENABLE::CLEAR + BIOS_CONTROL::LOCK_ENABLE::SET);
+    let after = control.extract();
+    if bios_cntl_allows_write(u32::from(after.get()))
+        || after.is_set(BIOS_CONTROL::WRITE_ENABLE)
+        || !after.is_set(BIOS_CONTROL::LOCK_ENABLE)
+    {
+        return Err(ServiceError::HardwareError);
+    }
+    Ok(())
+}
+
 /// Minimal hardware-sequencing SPI flash handle for XIP RO stages running in
 /// CAR (zero heap, compact `#[inline(never)]` cycle loop in `.text`).
 ///

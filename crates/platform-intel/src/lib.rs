@@ -13,6 +13,7 @@ pub const SMBIOS_RELEASE_DATE: &str = env!("FSTART_SMBIOS_DATE");
 
 extern crate ufmt;
 
+pub mod ab;
 pub mod acpi;
 pub mod tables;
 
@@ -59,7 +60,9 @@ pub use host::Plan;
 
 /// Declare a board-owned stage `main`: `fstart_platform_intel::entry!(main);`.
 /// The bootblock, which the CPU enters at the reset vector, adds it:
-/// `entry!(main, reset_vector);`. Dependency names stay inside the platform.
+/// `entry!(main, reset_vector);`. When built with `ab-romstage`, the same
+/// `bootblock` binary enters via RO's `%rdi` handoff instead of the reset vector.
+#[cfg(not(feature = "ab-romstage"))]
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
@@ -68,6 +71,25 @@ macro_rules! entry {
     ($main:path, reset_vector) => {
         $crate::stage_runtime::stage_bin!(main: $main);
         $crate::arch_runtime::x86_reset_entry!();
+    };
+}
+
+/// A/B `romstage` entry variant of [`entry!`]: captures RO's `%rdi` handoff
+/// pointer before calling the board's existing `bootblock` `main()`.
+#[cfg(feature = "ab-romstage")]
+#[macro_export]
+macro_rules! entry {
+    ($main:path) => {
+        compile_error!(
+            "Intel A/B romstage requires `entry!(main, reset_vector)` so RO's handoff is captured"
+        );
+    };
+    ($main:path, reset_vector) => {
+        fn __fstart_ab_romstage_entry(handoff_addr: usize) -> ! {
+            $crate::bootblock::set_ab_handoff(handoff_addr);
+            $main()
+        }
+        $crate::stage_runtime::stage_bin!(main_handoff: __fstart_ab_romstage_entry);
     };
 }
 

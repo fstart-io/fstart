@@ -1,6 +1,20 @@
 //! Host-clean board facts and chipset identity shared by build and firmware.
 use fstart_core::FlashLayout;
+pub use fstart_ffs::slot_state::{SlotExtent, SlotLayout, TpmFloorPolicy, UpdatePolicy};
 pub use fstart_pci::{PciAddress, PciHotplugPort, PciHotplugResources};
+
+/// Default TPM 2.0 NV index for the fstart monotonic rollback floor counter.
+///
+/// Matches `fstart_ffs::slot_state::DEFAULT_ROLLBACK_NV_INDEX` (`0x0146_5301`,
+/// ASCII `"FS\x01"`), chosen to avoid legacy Intel TXT / vTPM collisions at
+/// `0x0140_0001`.
+pub const DEFAULT_TPM_ROLLBACK_NV_INDEX: u32 = fstart_ffs::slot_state::DEFAULT_ROLLBACK_NV_INDEX;
+
+/// Size of the immutable top-aligned RO bank on Intel XIP RO/A/B boards (256 KiB).
+pub const AB_RO_SIZE: u32 = 0x4_0000;
+
+/// Minimum usable RW slot size (512 KiB) for Intel XIP RO/A/B images.
+pub const AB_MIN_SLOT_SIZE: u32 = 0x8_0000;
 
 /// Physical base addresses of the DRAM stage and firmware-store windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +60,10 @@ pub trait IntelPlatform: 'static {
     /// Whether this platform retains DRAM and locked SMRAM across a CPU-only
     /// `CF9 0x04` warm reset (`X86_CF9_INIT`) for deferred UEFI variable commits.
     const RETAINING_WARM_RESET: bool = false;
+    /// Whether this platform's southbridge implements deferred SPI lockdown and
+    /// an ICH9-layout `SPIBAR` (`PR0..PR4` at `+0x74`, `HSFS.FLOCKDN` at `+0x04`)
+    /// compatible with the Intel XIP RO/A/B flow.
+    const SUPPORTS_AB: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str];
 }
 
@@ -130,6 +148,13 @@ pub struct BoardFacts {
     /// cannot be started or the firmware boot menu is entered. Appropriate
     /// for boards with an internal non-USB keyboard (e.g. PS/2 laptops).
     pub uefi_usb_on_demand: bool,
+    /// Optional RO/A/B firmware update policy (ESRT GUID, image family, TPM
+    /// rollback policy, capsule trust certificates). When `Some`, overrides the
+    /// platform-derived defaults in [`Self::resolve_update`].
+    pub update: Option<UpdatePolicy>,
+    /// Require a provisioned `SLOT_STATE` journal (applies to both explicit
+    /// `.with_update(...)` overrides and derived defaults).
+    pub provisioned_update: bool,
 }
 
 impl BoardFacts {
@@ -158,7 +183,158 @@ impl BoardFacts {
             variable_storage: false,
             protected_mode: false,
             uefi_usb_on_demand: false,
+            update: None,
+            provisioned_update: false,
         }
+    }
+
+    /// Opt in to Intel XIP RO/A/B firmware updates with explicit policy
+    /// overrides. Slot geometry is always resolved from the final board facts
+    /// in [`Self::resolve_update`] so builder call order cannot cause a
+    /// host/RO/RW layout mismatch.
+    #[must_use]
+    pub const fn with_update(
+        mut self,
+        firmware_guid: [u8; 16],
+        lowest_supported_version: u32,
+        tpm: TpmFloorPolicy,
+    ) -> Self {
+        let (layout, _) = match self.ab_layout() {
+            Some(v) => v,
+            None => panic!("BIOS flash region cannot fit Intel XIP RO/A/B slot layout"),
+        };
+        self.update = Some(UpdatePolicy {
+            layout,
+            firmware_guid,
+            lowest_supported_version,
+            tpm,
+            rollback_nv_index: DEFAULT_TPM_ROLLBACK_NV_INDEX,
+            provisioned: self.provisioned_update,
+        });
+        self
+    }
+
+    /// Resolve the effective [`UpdatePolicy`] for board `B`, using any explicit
+    /// `.with_update(...)` override or deriving deterministic platform defaults
+    /// from the board's flash geometry and type identity. Slot geometry is
+    /// always computed from the final [`BoardFacts`].
+    #[cfg(any(feature = "host", feature = "ab-ro", feature = "ramstage"))]
+    #[must_use]
+    pub fn resolve_update<B: IntelBoardFacts>(&self) -> Option<UpdatePolicy> {
+        let (layout, _) = self.ab_layout()?;
+        if let Some(mut update) = self.update {
+            update.layout = layout;
+            update.provisioned = update.provisioned || self.provisioned_update;
+            return Some(update);
+        }
+        Some(UpdatePolicy {
+            layout,
+            firmware_guid: fstart_ffs::slot_state::derive_firmware_guid(core::any::type_name::<B>()),
+            lowest_supported_version: 1,
+            tpm: TpmFloorPolicy::OptionalHeader {
+                provision: true,
+                halt_on_removal: true,
+            },
+            rollback_nv_index: DEFAULT_TPM_ROLLBACK_NV_INDEX,
+            provisioned: self.provisioned_update,
+        })
+    }
+
+    /// Require a provisioned `SLOT_STATE` journal (production boards that must
+    /// reject blank-journal factory boots).
+    #[must_use]
+    pub const fn with_provisioned_update(mut self, provisioned: bool) -> Self {
+        self.provisioned_update = provisioned;
+        if let Some(ref mut update) = self.update {
+            update.provisioned = provisioned;
+        }
+        self
+    }
+
+    /// Compute the physical SPI flash `(SlotLayout, ro_extent)` for this board's
+    /// BIOS region: `[mutable_prefix | state_0 | state_1 | Slot A | Slot B | RO]`.
+    ///
+    /// Slot geometry depends solely on board facts (`memory_cache`,
+    /// `variable_storage`) and never shifts with debug options.
+    ///
+    /// Returns `None` if the board is 32-bit protected mode or the BIOS region
+    /// cannot fit the mutable prefix, 2×4 KiB journal, 256 KiB RO bank, and two
+    /// 4 KiB-aligned RW slots of at least [`AB_MIN_SLOT_SIZE`] bytes each.
+    pub const fn ab_layout(&self) -> Option<(SlotLayout, SlotExtent)> {
+        if self.protected_mode {
+            return None;
+        }
+        let (bios_offset, bios_size) = match self.flash {
+            FlashLayout::IntelIfd(ifd) => {
+                let Some(bios) = ifd.bios_region() else {
+                    return None;
+                };
+                (bios.offset, bios.size)
+            }
+            FlashLayout::X86Legacy(legacy) => (0, legacy.size),
+        };
+        let prefix = self.mutable_prefix(false);
+        let journal_size = 2 * fstart_ffs::slot_state::SECTOR_SIZE as u32;
+        let Some(bios_end) = bios_offset.checked_add(bios_size) else {
+            return None;
+        };
+        // `rom_phys_addr` maps the top-aligned BIOS flash below 4 GiB (up to 16 MiB).
+        if bios_end != self.flash_size || self.flash_size > 16 * 1024 * 1024 {
+            return None;
+        }
+        if bios_size <= AB_RO_SIZE {
+            return None;
+        }
+        let ro_offset = bios_end - AB_RO_SIZE;
+        // `CacheSpi` requires the protected A/B extent (`[state_sector_0..ro_offset)`)
+        // to be 64 KiB aligned in both base and size.
+        const SPI_BLOCK: u32 = 0x1_0000;
+        if prefix > 0 && !bios_offset.is_multiple_of(SPI_BLOCK) {
+            return None;
+        }
+        let Some(raw_ab_base) = bios_offset.checked_add(prefix) else {
+            return None;
+        };
+        let Some(state_sector_0) = raw_ab_base.checked_next_multiple_of(SPI_BLOCK) else {
+            return None;
+        };
+        if !ro_offset.is_multiple_of(SPI_BLOCK) || state_sector_0 >= ro_offset {
+            return None;
+        }
+        let ab_span = ro_offset - state_sector_0;
+        if ab_span <= journal_size {
+            return None;
+        }
+        let available = ab_span - journal_size;
+        // Split evenly into two 4 KiB-aligned slots.
+        let slot_size = (available / 2) & !0xfff;
+        if slot_size < AB_MIN_SLOT_SIZE {
+            return None;
+        }
+        let state_sector_1 = state_sector_0 + fstart_ffs::slot_state::SECTOR_SIZE as u32;
+        let slot_a_offset = state_sector_1 + fstart_ffs::slot_state::SECTOR_SIZE as u32;
+        let slot_b_offset = slot_a_offset + slot_size;
+        if slot_b_offset + slot_size > ro_offset {
+            return None;
+        }
+        Some((
+            SlotLayout::RoAB {
+                state_sector_0,
+                state_sector_1,
+                slot_a: SlotExtent {
+                    offset: slot_a_offset,
+                    size: slot_size,
+                },
+                slot_b: SlotExtent {
+                    offset: slot_b_offset,
+                    size: slot_size,
+                },
+            },
+            SlotExtent {
+                offset: ro_offset,
+                size: AB_RO_SIZE,
+            },
+        ))
     }
 
     #[must_use]

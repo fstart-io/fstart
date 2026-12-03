@@ -105,6 +105,7 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     /// actually reserved it out of detected RAM.
     deferred_buffer: Option<fstart_core::layout::Region>,
     video_aml: Vec<u8>,
+    ab: Option<crate::ab::rw::IntelAbContext>,
     _state: PhantomData<(B, S)>,
 }
 
@@ -130,6 +131,7 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
             pci_framebuffer: self.pci_framebuffer,
             deferred_buffer: self.deferred_buffer,
             video_aml: self.video_aml,
+            ab: self.ab,
             _state: PhantomData,
         }
     }
@@ -270,15 +272,18 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         }
         let geometry = layout::IntelBootLayout::current(2).unwrap_or_else(halt);
         let (firmware_base, firmware_size) = geometry.firmware().unwrap_or_else(halt);
-        let northbridge = Nb::<B>::new_from_config(B::CONFIG.northbridge()).unwrap_or_else(halt);
+        #[allow(unused_mut)]
+        let mut northbridge =
+            Nb::<B>::new_from_config(B::CONFIG.northbridge()).unwrap_or_else(halt);
         let mut southbridge =
             Sb::<B>::new_from_config(B::CONFIG.southbridge()).unwrap_or_else(halt);
-        // S3 resume is bootblock policy transported through the postcar stash.
-        let resume = crate::boot::handoff(firmware_base, firmware_size)
-            .map(|stash| {
-                stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0
-            })
+        // S3 resume and active FFS image window transported through the postcar stash.
+        let stash = crate::boot::handoff(firmware_base, firmware_size)
             .unwrap_or_else(|_| B::Platform::reset_failed_postcar_resume());
+        let resume =
+            stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0;
+        let image_base = stash.image_base;
+        let image_size = stash.image_size as usize;
         let store = crate::store::open(geometry).unwrap_or_else(|e| {
             if resume {
                 B::Platform::reset_failed_postcar_resume();
@@ -289,6 +294,21 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         crate::store::attach_console(&store);
         fstart_timestamp::add_at(fstart_timestamp::id::RAMSTAGE_START, entry);
         southbridge.set_resume(resume);
+        // Guarded by the const `SUPPORTS_AB` so non-A/B platforms (e.g. 1 MiB
+        // flash Pineview boards) dead-code-eliminate the A/B runtime without a
+        // Cargo feature split.
+        let ab = if B::Platform::SUPPORTS_AB {
+            crate::ab::rw::open_from_store::<B>(&store)
+                .unwrap_or_else(|_| fstart_arch::x86::boot::halt())
+        } else {
+            None
+        };
+        if ab.is_some() {
+            // S3 resume is explicitly withheld on A/B boots until RO supports
+            // S3 slot pinning and resume-safe TPM handling.
+            northbridge.set_s3_enabled(false);
+            southbridge.set_s3_enabled(false);
+        }
         if cfg!(feature = "ehci-console")
             && let Some(debug) = B::CONFIG.ehci_debug()
         {
@@ -300,12 +320,9 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             pci: None,
             console: None,
             uart: None,
-            ctx: MainstageCtx::new(firmware_base, firmware_size),
+            ctx: MainstageCtx::new(image_base, image_size),
             geometry,
-            boot_media: fstart_stage::fixed_helpers::MemoryMappedFfs::new(
-                firmware_base,
-                firmware_size,
-            ),
+            boot_media: fstart_stage::fixed_helpers::MemoryMappedFfs::new(image_base, image_size),
             store: Some(store),
             #[cfg(feature = "payload-coreboot")]
             coreboot_window: None,
@@ -317,6 +334,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             pci_framebuffer: None,
             deferred_buffer: None,
             video_aml: Vec::new(),
+            ab,
             _state: PhantomData,
         };
         // Postcar authenticated our initialized image before entry. Import only
@@ -450,14 +468,22 @@ impl<B: IntelBoard> Ramstage<B, Console> {
     fn commit_memory_cache(&mut self) {
         fstart_timestamp::add(fstart_timestamp::id::COMMIT_MEMORY_CACHE);
         let store = self.store.as_ref().unwrap_or_else(|| unreachable!());
+        let ab_bounds = self
+            .ab
+            .as_ref()
+            .map(|ab| (ab.ab_base(), &ab.session.handoff().root_digest));
         let persisted = crate::memory_cache::commit_pending::<B>(
             &self.northbridge,
             &self.southbridge,
             self.geometry,
             store,
+            ab_bounds,
         );
         use fstart_resume::stage_cache::CachedStage;
-        let enabled = self.northbridge.supports_s3_replay()
+        // S3 stays withheld on A/B boots until RO pins the suspended slot and
+        // preserves TPM S3 state across resume.
+        let enabled = self.ab.is_none()
+            && self.northbridge.supports_s3_replay()
             && persisted.is_ok()
             && fstart_resume::cached(store, &[CachedStage::Postcar, CachedStage::Mainstage]);
         if let Err(error) = persisted {
@@ -1062,7 +1088,9 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 rs.northbridge.finalize_init()?;
             }
             rs.southbridge.finalize_init()?;
-            Sb::<B>::lock_spi(B::CONFIG.southbridge());
+            if rs.ab.is_none() {
+                Sb::<B>::lock_spi(B::CONFIG.southbridge());
+            }
             Ok(())
         });
         // mp_init leaves APs polling firmware mailboxes. Stop that activity before
@@ -1076,6 +1104,14 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             self.reset_system();
         }
         if self.resume {
+            if B::Platform::SUPPORTS_AB
+                && let Some(ref ab) = self.ab
+                && crate::ab::rw::lock_before_resume::<B>(ab).is_err()
+            {
+                fstart_log::error!("S3 resume: A/B SPI/TPM lockdown failed, resetting");
+                fstart_log::flush();
+                self.reset_system();
+            }
             match self.wake_vector {
                 Some(vector) => {
                     fstart_log::info!("resuming OS at wake vector {:#x}", vector);
@@ -1147,7 +1183,8 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 cmos: Some(crate::options::store()),
             });
             if let Some(relative_offset) = B::FACTS.varstore_offset() {
-                if let Some(storage) = open_variable_storage::<B>(relative_offset) {
+                let ab_base = self.ab.as_ref().map(|ab| ab.ab_base());
+                if let Some(storage) = open_variable_storage::<B>(relative_offset, ab_base) {
                     static mut STORAGE: Option<
                         fstart_payload::crabefi::settings::FlashStorage<
                             fstart_driver_intel::southbridge::spi::CacheSpi,
@@ -1174,13 +1211,20 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 }
             }
         }
-        fstart_payload::boot(handoff, ())
+        if B::Platform::SUPPORTS_AB
+            && let Some(ref ab) = self.ab
+        {
+            crate::ab::rw::launch_ab::<B>(ab, handoff)
+        } else {
+            fstart_payload::boot(handoff, ())
+        }
     }
 }
 
 #[cfg(feature = "payload-uefi-basic")]
 fn open_variable_storage<B: IntelBoard>(
     relative_offset: u32,
+    ab_base: Option<u32>,
 ) -> Option<
     fstart_payload::crabefi::settings::FlashStorage<
         fstart_driver_intel::southbridge::spi::CacheSpi,
@@ -1188,22 +1232,33 @@ fn open_variable_storage<B: IntelBoard>(
 > {
     use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
     let size = crate::facts::VARSTORE_SIZE;
-    if !fstart_stage::directory::matches_raw_reservation("varstore", relative_offset, size, 0xff) {
-        fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
-        return None;
-    }
     let bios_offset = match B::FACTS.flash {
         fstart_core::FlashLayout::IntelIfd(layout) => layout.bios_region()?.offset,
         fstart_core::FlashLayout::X86Legacy(_) => 0,
     };
+    let flash_offset = bios_offset.checked_add(relative_offset)?;
+    if let Some(limit) = ab_base {
+        if flash_offset.checked_add(size)? > limit {
+            fstart_log::warn!("varstore: overlaps RO A/B layout, variables are volatile");
+            return None;
+        }
+    } else if !fstart_stage::directory::matches_raw_reservation(
+        "varstore",
+        relative_offset,
+        size,
+        0xff,
+    ) {
+        fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
+        return None;
+    }
     let extent = FlashExtent {
-        offset: bios_offset.checked_add(relative_offset)?,
+        offset: flash_offset,
         size,
         chip_size: B::FACTS.flash_size,
     };
     // SAFETY: ramstage executes from RAM and `varstore` was verified against
-    // the authenticated directory reservation above.
-    let flash = match unsafe { CacheSpi::new(extent) } {
+    // the authenticated directory reservation (or A/B mutable prefix) above.
+    let flash = match unsafe { <B::Platform as IntelEarlyPlatform>::cache_flash(extent) } {
         Ok(flash) => flash,
         Err(error) => {
             fstart_log::warn!(

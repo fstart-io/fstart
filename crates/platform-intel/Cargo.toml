@@ -16,11 +16,14 @@ host = ["dep:fstart-image-build", "dep:serde_json", "dep:serde", "fstart-core/ho
 # Per stage binary: the fstart-stage features change code inside shared
 # functions (signature checks, ...), so each stage enables only its own.
 # The union still builds, so one selection type-checks every binary.
-bundle-bootblock = ["stage", "fstart-stage/x86_64", "fstart-stage/handoff", "fstart-stage/bootstrap", "fstart-stage/ffs-signature", "fstart-stage/ed25519", "fstart-stage/sha2-digest"]
+bundle-bootblock = ["stage", "fstart-ffs/directory", "fstart-stage/x86_64", "fstart-stage/handoff", "fstart-stage/bootstrap", "fstart-stage/ffs-signature", "fstart-stage/ed25519", "fstart-stage/sha2-digest"]
 bundle-postcar = ["stage", "fstart-stage/x86_64", "fstart-stage/handoff", "fstart-stage/bootstrap"]
 postcar-lzma = ["bundle-postcar", "fstart-stage/bootstrap-lzma"]
 bundle-ramstage = ["ramstage", "fstart-stage/x86_64", "fstart-stage/handoff", "fstart-stage/ffs", "fstart-stage/sha2-digest", "fstart-stage/acpi"]
 bundle-smm = ["dep:fstart-smm", "fstart-smm/stage-bin", "fstart-arch/smm-handler"]
+# Intel XIP RO/A/B stage roles (shared across all Intel platforms).
+ab-ro = ["stage", "fstart-stage/x86_64", "fstart-stage/ab-ro", "fstart-stage/handoff", "fstart-stage/ffs-signature", "fstart-stage/ed25519", "fstart-stage/sha2-digest", "fstart-ffs/sha2-digest", "dep:fstart-driver-tpm"]
+ab-romstage = ["bundle-bootblock"]
 payload-uefi = ["payload-uefi-basic", "fstart-payload/crabefi"]
 payload-uefi-ui = ["payload-uefi", "fstart-payload/crabefi-ui"]
 payload-uefi-basic = ["fstart-payload/crabefi-basic"]
@@ -32,12 +35,12 @@ stage = [
   "fstart-log/memconsole",
   "dep:fstart-stage", "fstart-stage/bootstrap",
   "dep:fstart-resume",
-  "dep:fstart-ffs",
   "fstart-core/pci",
 ]
 # The DRAM mainstage: payload loading over the FFS directory, with a heap.
 ramstage = [
-  "stage", "dep:fstart-payload", "fstart-payload/acpi-log", "fstart-acpi/flog", "fstart-stage/ffs", "fstart-arch/alloc",
+  "stage", "dep:fstart-payload", "fstart-payload/acpi-log", "fstart-payload/ab",
+  "fstart-acpi/flog", "fstart-stage/ffs", "fstart-ffs/sha2-digest", "fstart-arch/alloc",
   # The option report; earlier stages resolve without allocating.
   "fstart-log/alloc", "dep:fstart-driver-vbios", "dep:fstart-driver-tpm",
 ]
@@ -74,7 +77,8 @@ fstart-timestamp = { workspace = true }
 fstart-stage = { workspace = true, optional = true }
 fstart-payload = { workspace = true, optional = true }
 fstart-coreboot = { workspace = true, optional = true }
-fstart-ffs = { workspace = true, optional = true }
+fstart-ffs = { workspace = true }
+portable-atomic = { workspace = true }
 heapless = { workspace = true }
 konst = { workspace = true }
 ufmt = { workspace = true }
