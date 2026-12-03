@@ -49,6 +49,15 @@ pub struct ImageOutputs {
     /// The last step's artefact: the image `assemble` reports.
     pub image: PathBuf,
     pub notes: Vec<String>,
+    /// Ed25519 public key (32 bytes) embedded in the FFS step's `TrustBlock`.
+    pub signing_public_key: Option<[u8; 32]>,
+}
+
+fn trust_ed25519_public_key(
+    trust_bytes: &[u8; fstart_core::ffs::trust::TRUST_SIZE],
+) -> Option<[u8; 32]> {
+    let block = fstart_core::ffs::trust::TrustBlock::parse(trust_bytes)?;
+    (block.key_count.get() > 0).then(|| block.keys[0].key_lo)
 }
 
 /// A declared file input, read with its size bound enforced: a blob, or
@@ -87,6 +96,99 @@ fn stage<'a>(stages: &'a [StageBinary], unit: &str) -> Result<&'a StageBinary, S
         .ok_or_else(|| format!("stage unit {unit} was not built"))
 }
 
+/// Run the single FFS step of `plan` without executing downstream full-ROM
+/// flash steps (such as vendor donor / AMD EFS or x86 RO flash composition).
+///
+/// Used by [`crate::bundle::AssemblyMode::UpdateOnly`] to build a donor-free
+/// RW slot update image (`{board}-rw-slot.bin`) and optional UEFI FMP capsule.
+pub fn execute_ffs_only(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs, String> {
+    plan.order()?;
+    let (step_name, image) = plan
+        .ffs_step()
+        .ok_or("plan has no FFS image step for update-only assembly")?;
+    if !image.rw_slot {
+        return Err("update-only assembly requires an RW-slot FFS build plan".into());
+    }
+    if image.full_flash_image {
+        return Err("update-only assembly requires a bare RW-slot FFS image".into());
+    }
+    if !ctx.settings.options.is_empty() || ctx.settings.secure_boot.is_some() {
+        return Err(
+            "update-only assembly does not write a settings/NVRAM store; omit --setting and --secure-boot"
+                .into(),
+        );
+    }
+    ctx.files.create_dir_all(ctx.output_dir)?;
+    let (artifact, trust_bytes) = run_ffs_step(image, ctx)?;
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(step_name.to_string(), artifact.clone());
+    Ok(ImageOutputs {
+        artifacts,
+        image: artifact,
+        notes: Vec::new(),
+        signing_public_key: trust_ed25519_public_key(&trust_bytes),
+    })
+}
+
+fn run_ffs_step(
+    image: &FfsAssembly,
+    ctx: &ImageContext<'_>,
+) -> Result<(PathBuf, [u8; fstart_core::ffs::trust::TRUST_SIZE]), String> {
+    let input = |name: &str| -> Result<Option<String>, String> {
+        ctx.inputs
+            .get(name)
+            .map(|path| {
+                path.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("input {name} path is not UTF-8"))
+            })
+            .transpose()
+    };
+    let smm_bytes = match &image.smm {
+        Some(smm) => {
+            let path = ctx
+                .smm_images
+                .get(&smm.unit)
+                .ok_or_else(|| format!("SMM unit '{}' produced no image artifact", smm.unit))?;
+            let bytes = ctx
+                .files
+                .read(path)
+                .map_err(|e| format!("failed to read SMM image {}: {e}", path.display()))?;
+            if let Some(check) = smm.amd_tseg_check {
+                validate_amd_smm_tseg(&bytes, check.tseg_size, check.max_cpus)?;
+            }
+            Some(bytes)
+        }
+        None => None,
+    };
+    let config = image.config(ctx.board_name)?;
+    let root_opts = crate::assemble::FfsRootOptions {
+        fw_version: ctx.fw_version.unwrap_or(image.fw_version),
+        security_version: ctx.security_version.unwrap_or(image.security_version),
+        rw_slot: image.rw_slot,
+        omit_stages: &image.omit_stages,
+        image_family: image.image_family.as_deref(),
+    };
+    crate::assemble::assemble_with_trust(
+        ctx.files,
+        ctx.workspace_root,
+        ctx.board_dir,
+        &config,
+        ctx.stages,
+        Some(ctx.output_dir),
+        input(FfsAssembly::KERNEL)?.as_deref(),
+        input(FfsAssembly::FIRMWARE)?.as_deref(),
+        input(FfsAssembly::FIT)?.as_deref(),
+        input(FfsAssembly::DTB)?.as_deref(),
+        ctx.payload_files,
+        Some(&image.bootstrap),
+        image.boot_image_format,
+        ctx.signing_key,
+        smm_bytes.as_deref(),
+        &root_opts,
+    )
+}
+
 /// Run every image step of `plan` in order. A plan with no steps has no
 /// image contract and is an error here, not an empty success.
 pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs, String> {
@@ -106,19 +208,10 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
         artifacts: BTreeMap::new(),
         image: ctx.output_dir.to_path_buf(),
         notes: Vec::new(),
+        signing_public_key: None,
     };
     let mut ffs_trusts: BTreeMap<String, [u8; fstart_core::ffs::trust::TRUST_SIZE]> =
         BTreeMap::new();
-    let input = |name: &str| -> Result<Option<String>, String> {
-        ctx.inputs
-            .get(name)
-            .map(|path| {
-                path.to_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("input {name} path is not UTF-8"))
-            })
-            .transpose()
-    };
     for step in &plan.images {
         // order() checked that a consumed step comes earlier.
         let consumed = step
@@ -134,63 +227,40 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
             .transpose()?;
         let artifact = match &step.operation {
             ImageOperation::Ffs(image) => {
-                let smm_bytes = match &image.smm {
-                    Some(smm) => {
-                        let path = ctx.smm_images.get(&smm.unit).ok_or_else(|| {
-                            format!("SMM unit '{}' produced no image artifact", smm.unit)
-                        })?;
-                        let bytes = ctx.files.read(path).map_err(|e| {
-                            format!("failed to read SMM image {}: {e}", path.display())
-                        })?;
-                        if let Some(check) = smm.amd_tseg_check {
-                            validate_amd_smm_tseg(&bytes, check.tseg_size, check.max_cpus)?;
-                        }
-                        Some(bytes)
-                    }
-                    None => None,
-                };
-                let config = image.config(ctx.board_name)?;
-                let root_opts = crate::assemble::FfsRootOptions {
-                    fw_version: ctx.fw_version.unwrap_or(image.fw_version),
-                    security_version: ctx.security_version.unwrap_or(image.security_version),
-                    rw_slot: image.rw_slot,
-                    omit_stages: &image.omit_stages,
-                };
-                let (path, trust_bytes) = crate::assemble::assemble_with_trust(
-                    ctx.files,
-                    ctx.workspace_root,
-                    ctx.board_dir,
-                    &config,
-                    ctx.stages,
-                    Some(ctx.output_dir),
-                    input(FfsAssembly::KERNEL)?.as_deref(),
-                    input(FfsAssembly::FIRMWARE)?.as_deref(),
-                    input(FfsAssembly::FIT)?.as_deref(),
-                    input(FfsAssembly::DTB)?.as_deref(),
-                    ctx.payload_files,
-                    Some(&image.bootstrap),
-                    image.boot_image_format,
-                    ctx.signing_key,
-                    smm_bytes.as_deref(),
-                    &root_opts,
-                )?;
+                let (path, trust_bytes) = run_ffs_step(image, ctx)?;
+                outputs.signing_public_key = trust_ed25519_public_key(&trust_bytes);
                 ffs_trusts.insert(step.name.clone(), trust_bytes);
                 path
             }
-            ImageOperation::AmdEfs(operation) => amd_efs(
-                ctx,
-                operation,
-                consumed.as_deref(),
-                seed.take().as_ref(),
-                &mut outputs.notes,
-            )?,
+            ImageOperation::AmdEfs(operation) => {
+                let trust_bytes = match (&operation.ab, &operation.ffs) {
+                    (Some(_), Some(window)) => {
+                        let bytes = ffs_trusts.get(&window.step).ok_or_else(|| {
+                            format!(
+                                "AMD EFS A/B step '{}' did not receive trust policy from FFS step '{}'",
+                                step.name, window.step
+                            )
+                        })?;
+                        Some(bytes)
+                    }
+                    _ => None,
+                };
+                amd_efs(
+                    ctx,
+                    operation,
+                    consumed.as_deref(),
+                    trust_bytes,
+                    seed.take().as_ref(),
+                    &mut outputs.notes,
+                )?
+            }
             ImageOperation::AmdEfsPair(halves) => {
                 let mut bytes = Vec::with_capacity(2 * halved_flash::HALF_SIZE);
                 let mut receipts = Vec::new();
                 let seed = seed.take();
                 for half in halves.iter() {
                     let (image, receipt) =
-                        build_amd_efs(ctx, half, consumed.as_deref(), seed.as_ref())?;
+                        build_amd_efs(ctx, half, consumed.as_deref(), None, seed.as_ref())?;
                     if !image.is_whole_flash(halved_flash::HALF_SIZE as u32) {
                         return Err("AMD EFS pair contains a fragment".into());
                     }
@@ -212,13 +282,27 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     .push(format!("Paired AMD flash image: {}", output.display()));
                 output
             }
-            ImageOperation::AmdHalvedFlash(operation) => amd_halved_flash(
-                ctx,
-                operation,
-                consumed.as_deref(),
-                seed.take(),
-                &mut outputs.notes,
-            )?,
+            ImageOperation::AmdHalvedFlash(operation) => {
+                let trust_bytes = if operation.compose.ab.is_some() {
+                    let bytes = ffs_trusts.get(&operation.ffs).ok_or_else(|| {
+                        format!(
+                            "AMD halved-flash A/B step '{}' did not receive trust policy from FFS step '{}'",
+                            step.name, operation.ffs
+                        )
+                    })?;
+                    Some(bytes)
+                } else {
+                    None
+                };
+                amd_halved_flash(
+                    ctx,
+                    operation,
+                    consumed.as_deref(),
+                    trust_bytes,
+                    seed.take(),
+                    &mut outputs.notes,
+                )?
+            }
             ImageOperation::X86Flash(operation) => {
                 x86_flash(ctx, operation, consumed.as_deref(), &mut outputs.notes)?
             }
@@ -380,10 +464,11 @@ fn amd_efs(
     ctx: &ImageContext<'_>,
     operation: &crate::amd::assembly::AmdAssembly,
     ffs: Option<&Path>,
+    trust_bytes: Option<&[u8; fstart_core::ffs::trust::TRUST_SIZE]>,
     seed: Option<&crate::options::Seed>,
     notes: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
-    let (image, receipt) = build_amd_efs(ctx, operation, ffs, seed)?;
+    let (image, receipt) = build_amd_efs(ctx, operation, ffs, trust_bytes, seed)?;
     let whole = image.is_whole_flash(operation.flash_size);
     let output = ctx.output_dir.join(if whole {
         format!("{}.rom", ctx.board_name)
@@ -393,9 +478,14 @@ fn amd_efs(
     write_amd_image(ctx, &output, &image.bytes, &receipt)?;
     notes.push(if whole {
         format!(
-            "AMD flash image: {} (reset image at {:#x})",
+            "AMD flash image: {} (reset image at {:#x}{})",
             output.display(),
-            image.facts.reset_offset
+            image.facts.reset_offset,
+            if operation.ab.is_some() {
+                ", RO/A/B"
+            } else {
+                ""
+            }
         )
     } else {
         format!(
@@ -411,6 +501,7 @@ fn build_amd_efs(
     ctx: &ImageContext<'_>,
     operation: &crate::amd::assembly::AmdAssembly,
     ffs: Option<&Path>,
+    trust_bytes: Option<&[u8; fstart_core::ffs::trust::TRUST_SIZE]>,
     seed: Option<&crate::options::Seed>,
 ) -> Result<(crate::amd::assembly::AmdImage, serde_json::Value), String> {
     let bindings = operation.bindings()?;
@@ -425,8 +516,13 @@ fn build_amd_efs(
         None => None,
     };
     let source_refs: Vec<_> = sources.iter().map(Vec::as_slice).collect();
-    let image =
-        operation.assemble_seeded(&source_refs, &reset_bytes, ffs_bytes.as_deref(), seed)?;
+    let image = operation.assemble_with_trust(
+        &source_refs,
+        &reset_bytes,
+        ffs_bytes.as_deref(),
+        trust_bytes,
+        seed,
+    )?;
     let whole = image.is_whole_flash(operation.flash_size);
     let receipt = serde_json::json!({
         "flash_offset": image.offset,
@@ -467,6 +563,7 @@ fn amd_halved_flash(
     ctx: &ImageContext<'_>,
     image: &halved_flash::AmdHalvedFlashAssembly,
     ffs: Option<&Path>,
+    trust_bytes: Option<&[u8; fstart_core::ffs::trust::TRUST_SIZE]>,
     seed: Option<crate::options::Seed>,
     notes: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
@@ -496,14 +593,15 @@ fn amd_halved_flash(
     let ffs_path = ffs_artifact(ffs, "AMD halved flash")?;
     let ffs = ctx.files.read(&ffs_path)?;
     let reset = stage(ctx.stages, &image.stage_unit)?;
-    let flash = halved_flash::compose_seeded(
+    let flash = halved_flash::compose_with_trust(
         &rom,
         plan,
         &ctx.files.read(&reset.run_path)?,
         &ffs,
+        trust_bytes,
         seed.as_ref().map(|seed| seed.bytes.as_slice()),
     )?;
-    if !flash.patched.locator || !flash.patched.flash {
+    if plan.ab.is_none() && (!flash.patched.locator || !flash.patched.flash) {
         notes.push(
             "warning: the AMD reset stage unit links no FFS locator or flash anchor; \
              it cannot read its FFS"
@@ -532,12 +630,16 @@ fn amd_halved_flash(
     let out = ffs_path.with_extension("rom");
     ctx.files.write(&out, &flash.image)?;
     notes.push(format!(
-        "AMD halved flash image: {} ({} MiB); FFS {:#x} of {:#x} bytes at {:#x}..{:#x}; \
+        "AMD halved flash image: {} ({} MiB{}); FFS {:#x} of {:#x} bytes at {:#x}..{:#x}; \
          reset image {:#x} bytes at {:#x} ({reset_copies})",
         out.display(),
         flash.image.len() >> 20,
+        if plan.ab.is_some() { ", RO/A/B" } else { "" },
         ffs.len(),
-        survey.ffs_capacity(),
+        plan.ab.map_or(survey.ffs_capacity(), |ab| {
+            ab.extent(fstart_ffs::slot_state::Slot::A)
+                .map_or(0, |e| e.size) as usize
+        }),
         survey.ffs.start,
         survey.ffs.end,
         plan.reset.size,

@@ -29,6 +29,7 @@ impl fstart_platform_amd::board::Board for Board {
     const SOCS: &'static [SocId] = &[SocId::Siena];
     /// 64 cores, SMT.
     const MAX_CPUS: u16 = 128;
+    const DISCRETE_TPM: bool = true;
     const OPTION_SETS: &'static [&'static dyn fstart_options::Describe] =
         &[&options::PCIE, &options::POWER];
     /// Corrected errors counted in SMM and reported to the BMC's SEL

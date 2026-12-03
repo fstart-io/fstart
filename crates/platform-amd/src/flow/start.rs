@@ -85,6 +85,22 @@ pub fn start<B: Board>() -> Cpu<B> {
         Some(soc) if B::SOCS.contains(&soc) => soc,
         _ => unsupported(),
     };
+    #[cfg(feature = "ab-ro")]
+    {
+        match soc {
+            SocId::Zeppelin if B::SOCS.contains(&SocId::Zeppelin) => {
+                crate::zeppelin::ab::run_ro::<B>()
+            }
+            SocId::Naples | SocId::Rome | SocId::Milan if B::SOCS.iter().any(|s| s.sp3()) => {
+                crate::sp3::ab::run_ro::<B>()
+            }
+            SocId::Genoa | SocId::Siena if B::SOCS.iter().any(|s| s.rs()) => {
+                crate::rs::ab::run_ro::<B>()
+            }
+            _ => unsupported(),
+        }
+    }
+    #[cfg(not(feature = "ab-ro"))]
     match soc {
         SocId::Picasso => Cpu::Picasso(Identified(PhantomData)),
         SocId::Zeppelin => Cpu::Zeppelin(Identified(PhantomData)),

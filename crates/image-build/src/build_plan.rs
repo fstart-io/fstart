@@ -215,6 +215,10 @@ pub struct FfsAssembly {
     /// RO/A/B board whose RO selector lives in the write-protected bootblock).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omit_stages: Vec<String>,
+    /// Optional explicit firmware family name hashed into `Root.image_family`
+    /// and RO `TrustBlock.image_family` (defaults to the board name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_family: Option<String>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -992,6 +996,7 @@ mod tests {
                     security_version: 0,
                     rw_slot: false,
                     omit_stages: vec![],
+                    image_family: None,
                 }
                 .into(),
             ],
@@ -1251,6 +1256,7 @@ mod tests {
             security_version: 0,
             rw_slot: false,
             omit_stages: vec![],
+            image_family: None,
         };
         let plan = |units| BuildPlan {
             options: Default::default(),

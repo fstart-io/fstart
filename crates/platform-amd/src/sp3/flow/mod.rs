@@ -13,7 +13,8 @@ use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_core::services::memory_detect::E820State;
 use fstart_driver_amd::apob::sysmap;
 use fstart_driver_amd::apob::{self, Apob};
-use fstart_driver_amd::fch::rom3::{self, FlashMap, Rom3};
+use fstart_driver_amd::fch::rom3::Rom3;
+use fstart_driver_amd::fch::rom3::{self, FlashMap};
 use tock_registers::interfaces::Readable;
 
 use crate::layout::Region;
@@ -115,7 +116,14 @@ pub(crate) struct Flash {
 /// settings store. They are read through ROM2 when they lie in the page it
 /// shows; ROM3 is probed only for an FFS outside it, and an EFS or FFS that
 /// neither shows halts.
-pub(crate) fn flash(fch: &PrimaryFch, generation: Generation) -> Flash {
+pub(crate) fn flash(
+    fch: &PrimaryFch,
+    generation: Generation,
+    boot: &crate::ab::BootSource,
+) -> Flash {
+    if let crate::ab::BootSource::Ab(ab) = boot {
+        return flash_ab(fch, ab, generation);
+    }
     // Volatile, so the linked placeholder is not folded into the code.
     let mut anchor = [0; core::mem::size_of::<FlashAnchor>()];
     read_phys(FLASH_ANCHOR.0.get() as u64, &mut anchor);
@@ -172,6 +180,55 @@ pub(crate) fn flash(fch: &PrimaryFch, generation: Generation) -> Flash {
         #[cfg(feature = "payload-uefi")]
         ffs_offset: offset,
         size: anchor.flash_size.get(),
+        nvram,
+    }
+}
+
+/// SP3 A/B RW flash view: the booted half's EFS comes from ROM2 (`page` from
+/// RO's handoff), while the active RW FFS slot and shared NVRAM come from
+/// RO's [`AmdAbContext`](crate::ab::AmdAbContext).
+fn flash_ab(fch: &PrimaryFch, ab: &crate::ab::AmdAbContext, generation: Generation) -> Flash {
+    let flash_size = ab.tail.flash_size.get();
+    let page = ab.tail.rom_page;
+    let live_page = rom3::rom_page(fch);
+    if page != 0 || live_page != page {
+        fstart_log::error!(
+            "sp3: A/B RW requires ROM2 page 0 (handoff={}, live={})",
+            page,
+            live_page
+        );
+        fstart_arch::halt();
+    }
+    let rom2 = FlashMap::rom2(page, flash_size);
+    let halves: &[u32] = match generation {
+        Generation::Naples => &[0],
+        Generation::Rome | Generation::Milan => &[0, rom3::PAGE_SIZE],
+    };
+    let efs = halves
+        .iter()
+        .filter(|&&half| half < rom2.size)
+        .find_map(|&half| {
+            let len = (rom2.size - half).min(rom3::PAGE_SIZE);
+            let addr = rom2.address(half, len)?;
+            let view = flash_slice(addr, len);
+            generation.flash(view).efs_checked().is_ok().then_some(view)
+        })
+        .or_halt("EFS");
+    let (ffs, _ffs_offset) = crate::ab::rw::active_slot_region(ab).or_halt("A/B active slot");
+    fstart_log::info!(
+        "sp3: A/B flash {:#x} bytes, ROM2 page {}, active FFS at {:#x}+{:#x}",
+        flash_size,
+        page,
+        ffs.base,
+        ffs.size,
+    );
+    let nvram = crate::ab::rw::ab_nvram_slice(ab);
+    Flash {
+        efs,
+        ffs,
+        #[cfg(feature = "payload-uefi")]
+        ffs_offset: _ffs_offset,
+        size: flash_size,
         nvram,
     }
 }

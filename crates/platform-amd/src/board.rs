@@ -169,7 +169,6 @@ pub trait Board: 'static {
     fn acpi_soc_sb_aml(_soc: SocId) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
         Ok(alloc::vec::Vec::new())
     }
-
     /// Board-owned APCB v3 token overrides for `soc` (applied at host image
     /// assembly time, before any `Cargo.toml` `apcb-tokens` escape hatch).
     fn apcb_tokens(_soc: SocId) -> &'static [ApcbTokenOverride] {
@@ -185,6 +184,56 @@ pub trait Board: 'static {
     /// token) -> value`) for `soc` (Zeppelin/MJ11, Picasso).
     fn apcb_v2_params(_soc: SocId) -> &'static [ApcbV2ParamOverride] {
         &[]
+    }
+
+    /// Optional per-board override for RO/A/B firmware update policy (custom
+    /// LVFS/ESRT GUID, minimum version, or mandatory TPM floor). `None` uses
+    /// deterministic platform defaults derived from [`Board::NAME`] and
+    /// [`Board::DISCRETE_TPM`].
+    const AB_UPDATE: Option<AbUpdateConfig> = None;
+}
+
+/// Board-level TPM 2.0 anti-rollback floor policy for AMD RO/A/B stages.
+pub use fstart_ffs::slot_state::TpmFloorPolicy;
+
+/// Board-level RO/A/B firmware update configuration ([`Board::AB_UPDATE`]).
+#[derive(Debug, Clone, Copy)]
+pub struct AbUpdateConfig {
+    /// Stable physical-board firmware family identifier hashed into signed
+    /// `Root.image_family` and RO `TrustBlock.image_family` so `--option ab=true`
+    /// builds and `-ab` variants share one update family.
+    pub image_family: &'static str,
+    /// UEFI ESRT / FMP firmware class GUID.
+    pub firmware_guid: [u8; 16],
+    /// Minimum firmware version advertised in ESRT (`lowest_supported_version`).
+    pub lowest_supported_version: u32,
+    /// TPM 2.0 anti-rollback floor policy enforced by RO.
+    pub tpm_floor: TpmFloorPolicy,
+}
+
+impl AbUpdateConfig {
+    /// Resolve the effective A/B policy for a board, using [`Board::AB_UPDATE`]
+    /// when set or deriving deterministic defaults from the board's name and
+    /// discrete TPM declaration.
+    #[cfg(any(feature = "host", feature = "stage-runtime", feature = "ab-ro"))]
+    #[must_use]
+    pub fn resolve(name: &'static str, discrete_tpm: bool, custom: Option<Self>) -> Self {
+        if let Some(cfg) = custom {
+            return cfg;
+        }
+        Self {
+            image_family: name,
+            firmware_guid: fstart_ffs::slot_state::derive_firmware_guid(name),
+            lowest_supported_version: 1,
+            tpm_floor: if discrete_tpm {
+                TpmFloorPolicy::OptionalHeader {
+                    provision: true,
+                    halt_on_removal: true,
+                }
+            } else {
+                TpmFloorPolicy::Disabled
+            },
+        }
     }
 }
 
@@ -204,6 +253,7 @@ pub struct Facts {
     pub ras: crate::smm::ras::Policy,
     pub bmc_event: Option<BmcEvent>,
     pub acpi_board: fn() -> crate::acpi::Board,
+    pub ab_update: Option<AbUpdateConfig>,
 }
 
 impl Facts {
@@ -218,6 +268,7 @@ impl Facts {
             ras: B::RAS,
             bmc_event: B::BMC_EVENT,
             acpi_board: B::acpi_board,
+            ab_update: B::AB_UPDATE,
         }
     }
 

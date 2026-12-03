@@ -80,7 +80,7 @@ pub const fn fch_smi(generation: Generation) -> fstart_driver_amd::fch::smi::Con
 /// Route Rome's CF9 resets directly to the FCH rather than trapping them in
 /// SMM, so processor-only retaining resets (`0x00`/`0x04`) are not converted
 /// into system resets (`0x06`).
-#[cfg(feature = "bundle")]
+#[cfg(feature = "stage-runtime")]
 #[inline]
 pub fn sources(fch: &crate::sp3::silicon::hw::PrimaryFch, config: &crate::smm::SmmConfig<Sp3>) {
     use fstart_driver_amd::fch::{
