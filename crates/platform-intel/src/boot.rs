@@ -29,6 +29,7 @@ pub(crate) fn bootstrap_window(
     let kind = match role {
         BootstrapRole::Postcar => RegionKind::BootstrapPostcar,
         BootstrapRole::Mainstage => RegionKind::BootstrapMainstage,
+        BootstrapRole::Romstage => return Err(ServiceError::InvalidParam),
     };
     let window = geometry.destination(kind, ram_end)?;
     if window.base != expected_address
@@ -84,6 +85,7 @@ pub(crate) fn load_stage_with_cache(
     let stage = match descriptor.role {
         BootstrapRole::Postcar => CachedStage::Postcar,
         BootstrapRole::Mainstage => CachedStage::Mainstage,
+        BootstrapRole::Romstage => return Err(ServiceError::InvalidParam),
     };
     let policy = fstart_stage::boot::MemoryPolicy {
         writable: core::slice::from_ref(&window),

@@ -368,12 +368,15 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         for rmw in devices::perf_power::SETTINGS {
             rmw.apply(&iosf);
         }
-        lpc::lock_spi(self.config.spi_lockdown.as_ref());
         let regs = pmc::regs();
         regs.gen_pmcon2
             .modify(pmc::GEN_PMCON2::SLPSX_STR_POL_LOCK::SET + pmc::GEN_PMCON2::SMI_LOCK::SET);
         regs.etr.modify(pmc::ETR::CF9LOCK::SET);
         Ok(())
+    }
+
+    fn lock_spi(config: &Self::Config) {
+        lpc::lock_spi(config.spi_lockdown.as_ref());
     }
 
     fn system_reset(&self, hard: bool) -> ! {

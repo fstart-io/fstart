@@ -308,6 +308,12 @@ impl MemoryMappedFfs {
         self.base
     }
 
+    /// Return the byte size of the firmware image window.
+    #[must_use]
+    pub const fn size(self) -> usize {
+        self.size
+    }
+
     #[cfg_attr(not(feature = "ffs"), allow(dead_code))]
     fn media(self) -> MemoryMapped {
         // SAFETY: callers construct this descriptor from board-declared ROM/flash

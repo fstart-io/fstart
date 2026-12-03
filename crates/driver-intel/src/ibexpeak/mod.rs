@@ -593,6 +593,18 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         Ok(())
     }
 
+    fn lock_spi(config: &Self::Config) {
+        // SAFETY: RCBA/SPIBAR is decoded in ramstage; locks HSFS.FLOCKDN.
+        if unsafe { crate::southbridge::spi::lock_spibar() }.is_err() {
+            fstart_log::error!("ibexpeak: lock_spibar() failed; falling back to direct RCBA HSFS");
+            // SAFETY: RCBA is mapped at `config.rcba` (SPIBAR = RCBA + 0x3800).
+            let regs = unsafe {
+                &*((config.rcba as usize + 0x3800) as *const crate::southbridge::spibar::SpiRegs)
+            };
+            regs.lock();
+        }
+    }
+
     fn program_subsystem_id(&self, device: ecam::EcamDevice, id: u32) -> bool {
         // EHCI subsystem IDs are write-protected behind ACCESS_CNTL.
         let devfn = fstart_pci::devfn(device.dev(), device.func());

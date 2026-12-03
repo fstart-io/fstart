@@ -554,11 +554,8 @@ impl IntelIbexPeak {
     /// coreboot `intel_pch_finalize_smm()`, run from the ramstage before
     /// the payload rather than from the `APM_CNT_FINALIZE` SMI.
     pub(super) fn finalize(&self) {
-        const HSFS: u32 = 0x3804;
         let raw = self.rcba_raw();
         let rcba = self.rcba();
-        // Lock SPIBAR (HSFS.FLOCKDN).
-        raw.setbits32(HSFS, 1 << 15);
         rcba.tclockdn.modify(TCLOCKDN::LOCK::SET);
         rcba.gcs.modify(GCS::BILD::SET);
         rcba.fdsw.modify(FDSW::LOCK::SET);

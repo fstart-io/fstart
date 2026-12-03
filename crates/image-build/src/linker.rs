@@ -458,6 +458,215 @@ pub fn resolved_intel(
     Ok(out)
 }
 
+/// Intel A/B XIP RO linker script: top-aligned in `ro_image` with full-CAR
+/// MTRR symbols (`_car_base`, `_car_size`) and writable CAR laid out as
+/// `[STACK | DATA/BSS]` starting at `car.base + car_reserved_prefix` so the
+/// stack sits immediately above the not-present guard page. `.ramcode` is
+/// forbidden because Silvermont NEM raises `#UD` on CAR code execution.
+pub fn resolved_intel_ab_ro(
+    layout: &crate::intel_plan::IntelReservations,
+    ro_image: crate::plan::Span,
+    car_reserved_prefix: u64,
+    stack: u64,
+    descriptor: &crate::layout::EncodedLayout,
+    platform: Platform,
+) -> Result<String, String> {
+    layout.validate()?;
+    if platform != Platform::X86_64 {
+        return Err("Intel XIP RO/A/B requires x86_64 long mode".into());
+    }
+    if car_reserved_prefix == 0 || !car_reserved_prefix.is_multiple_of(4096) {
+        return Err("RO CAR reserved prefix must be non-zero and 4 KiB aligned".into());
+    }
+    let car = layout.bootblock.writable;
+    let writable_base = car
+        .base
+        .checked_add(car_reserved_prefix)
+        .ok_or("RO CAR prefix overflow")?;
+    let writable_size = car
+        .size
+        .checked_sub(car_reserved_prefix)
+        .ok_or("RO CAR prefix exceeds CAR size")?;
+    if stack == 0 || !stack.is_multiple_of(16) || stack >= writable_size {
+        return Err("RO CAR stack exceeds available writable CAR".into());
+    }
+    if ro_image.size <= 4096 || ro_image.end()? != layout.firmware.end()? {
+        return Err("RO image must be top-aligned at end of BIOS firmware window".into());
+    }
+    if !layout.firmware.contains(ro_image.base, ro_image.size) {
+        return Err("RO image exceeds BIOS firmware window".into());
+    }
+    let stack_base = writable_base;
+    let data_base = writable_base + stack;
+    let data_size = writable_size - stack;
+    let end = ro_image.end()?;
+    let mut out = format!(
+        "OUTPUT_ARCH({})\nENTRY(_start)\nMEMORY {{\n",
+        platform.linker_arch()
+    );
+    for (name, flags, base, size) in [
+        ("IMAGE", "rx", ro_image.base, ro_image.size),
+        ("STACK", "rw", stack_base, stack),
+        ("DATA", "rw", data_base, data_size),
+    ] {
+        writeln!(
+            out,
+            " {name} ({flags}) : ORIGIN = {base:#x}, LENGTH = {size:#x}"
+        )
+        .unwrap();
+    }
+    out.push_str("}\nSECTIONS {\n");
+    writeln!(out, " _bootblock_top = {:#x};", end - 4096).unwrap();
+    out.push_str(" _bootblock_program_size = SIZEOF(.text) + SIZEOF(.fstart.layout) + SIZEOF(.fstart.anchor) + SIZEOF(.rodata) + SIZEOF(.data.rel.ro) + SIZEOF(.fstart.keep) + SIZEOF(.got) + SIZEOF(.eh_frame_hdr) + SIZEOF(.eh_frame) + SIZEOF(.ramcode) + SIZEOF(.data);\n");
+    out.push_str(
+        " _bootblock_base = ((_bootblock_top - _bootblock_program_size) & ~0xfff) - 0x1000;\n",
+    );
+    out.push_str(" .text _bootblock_base : { _bootblock = .; _text_start = .; KEEP(*(.text.entry)) *(.text .text.* .ltext .ltext.*) _text_end = .; } > IMAGE\n");
+    out.push_str(&layout_section(descriptor, "IMAGE"));
+    // RO carries FSTART_TRUST (patched by X86AbFlashAssembly), not an FSTART01
+    // locator; disable pre-CAR early microcode loading.
+    out.push_str(" .fstart.anchor : ALIGN(16) { _fstart_anchor_early = .; *(.fstart.anchor) _fstart_early_microcode_enabled = .;\n LONG(0)\n } > IMAGE\n");
+    write_rodata_section(&mut out, "IMAGE");
+    out.push_str(" .data.rel.ro : ALIGN(8) { *(.data.rel.ro .data.rel.ro.*) } > IMAGE\n");
+    for (section, inputs) in [
+        (".fstart.keep", "*(.fstart.keep)"),
+        (".got", "*(.got) *(.got.plt)"),
+        (".eh_frame_hdr", "*(.eh_frame_hdr)"),
+        (".eh_frame", "*(.eh_frame)"),
+    ] {
+        writeln!(out, " {section} : ALIGN(8) {{ {inputs} }} > IMAGE").unwrap();
+    }
+    // Keep `.ramcode` explicitly empty: Silvermont NEM raises #UD on CAR execution.
+    out.push_str(
+        " .ramcode : ALIGN(16) { _data_start = .; KEEP(*(.ramcode .ramcode.*)) . = ALIGN(16); } > DATA AT > IMAGE =0x90909090\n",
+    );
+    out.push_str(
+        " .data : ALIGN(16) { *(.data .data.* .ldata .ldata.*) _data_end = .; } > DATA AT > IMAGE\n",
+    );
+    out.push_str(" _data_load = LOADADDR(.ramcode);\n");
+    out.push_str(" ASSERT(SIZEOF(.ramcode) == 0, \"Intel XIP A/B RO forbids .ramcode (Silvermont NEM raises #UD on CAR execution)\")\n");
+    out.push_str(" ASSERT(LOADADDR(.data) - LOADADDR(.ramcode) == ADDR(.data) - ADDR(.ramcode), \".ramcode/.data LMA/VMA skew\")\n");
+    write_bss_section(&mut out, "DATA");
+    write_stack(&mut out, stack, "STACK");
+    out.push_str(" ASSERT(_bootblock_base >= ORIGIN(IMAGE), \"RO image exceeds RO flash bank\")\n");
+    // Full CAR MTRR covers both the reserved prefix (`XipAliasTables` +
+    // `ActiveSlotHandoff` + guard page) and the writable CAR area.
+    writeln!(
+        out,
+        " _has_car = 1; _car_base = {:#x}; _car_size = {:#x}; _ecar_stack = _stack_top;",
+        car.base, car.size
+    )
+    .unwrap();
+    out.push_str(x86_entry_page_tables(true));
+    let cache = crate::intel_plan::rom_cache_window(layout.flash.size, car)?;
+    writeln!(
+        out,
+        " _rom_mtrr_base = {:#x}; _rom_mtrr_mask = {:#x};",
+        cache.base,
+        !(cache.size - 1) & 0xffff_ffff
+    )
+    .unwrap();
+    writeln!(
+        out,
+        " .x86boot {0:#x} : AT({0:#x}) {{ KEEP(*(.x86boot)) }} > IMAGE",
+        end - 4096
+    )
+    .unwrap();
+    writeln!(
+        out,
+        " .reset {0:#x} : AT({0:#x}) {{ KEEP(*(.reset)) }} > IMAGE",
+        end - 16
+    )
+    .unwrap();
+    writeln!(out, " _binary_end = {end:#x};").unwrap();
+    out.push_str(
+        " ASSERT(LOADADDR(.data) + SIZEOF(.data) <= _bootblock_top, \"RO image overlaps reset page\")\n",
+    );
+    out.push_str(
+        " ASSERT(_bss_end <= ORIGIN(DATA) + LENGTH(DATA), \"RO data/BSS exceed CAR capacity\")\n}\n",
+    );
+    Ok(out)
+}
+
+/// Intel A/B XIP `romstage` linker script: linked at a fixed virtual address
+/// window (`image`, e.g. `0x1_0000_0000`, 2 MiB) aliased by RO over either
+/// `RW_A` or `RW_B` via 4 KiB read-only PTEs. Writable CAR (`writable`) is
+/// laid out as `[STACK | DATA/BSS]` immediately above the not-present guard
+/// page so stack overflow faults instead of corrupting BSS. Entry is
+/// `_start_romstage` at byte 0 of `image`.
+pub fn resolved_intel_ab_romstage(
+    image: crate::plan::Span,
+    writable: crate::plan::Span,
+    stack: u64,
+    descriptor: &crate::layout::EncodedLayout,
+    platform: Platform,
+) -> Result<String, String> {
+    if platform != Platform::X86_64 {
+        return Err("Intel XIP romstage requires x86_64 long mode".into());
+    }
+    image.end()?;
+    writable.end()?;
+    if !(0x1_0000_0000..0x80_0000_0000).contains(&image.base)
+        || !image.base.is_multiple_of(0x20_0000)
+        || image.size == 0
+        || image.size > 0x20_0000
+    {
+        return Err(
+            "XIP romstage window must be in 4 GiB..512 GiB, 2 MiB aligned, and <= 2 MiB".into(),
+        );
+    }
+    if stack == 0 || !stack.is_multiple_of(16) || stack >= writable.size {
+        return Err("XIP romstage CAR stack exceeds writable CAR".into());
+    }
+    let stack_base = writable.base;
+    let data_base = writable.base + stack;
+    let data_size = writable.size - stack;
+    let mut out = format!(
+        "OUTPUT_ARCH({})\nENTRY(_start_romstage)\nMEMORY {{\n",
+        platform.linker_arch()
+    );
+    for (name, flags, base, size) in [
+        ("IMAGE", "rx", image.base, image.size),
+        ("STACK", "rw", stack_base, stack),
+        ("DATA", "rw", data_base, data_size),
+    ] {
+        writeln!(
+            out,
+            " {name} ({flags}) : ORIGIN = {base:#x}, LENGTH = {size:#x}"
+        )
+        .unwrap();
+    }
+    out.push_str("}\nSECTIONS {\n");
+    // XIP romstage is entered directly in 64-bit long mode at `_start_romstage`
+    // above 4 GiB; discard unused 32-bit transition stubs BEFORE `.text.*`
+    // matches them so their R_X86_64_32 relocations are never evaluated.
+    out.push_str(
+        " /DISCARD/ : { *(.text.asm._setup_rom_page_tables) *(.text.asm._setup_ram_page_tables) *(.text.asm._after_page_tables) *(.rodata.fstart_rom_page_tables) *(.bss.fstart_ram_page_tables) }\n",
+    );
+    write_text_section(&mut out, "IMAGE", entry_section("_start_romstage"));
+    out.push_str(&layout_section(descriptor, "IMAGE"));
+    out.push_str(" .fstart.anchor : ALIGN(16) { _fstart_anchor_early = .; *(.fstart.anchor) _fstart_early_microcode_enabled = .;\n LONG(0)\n } > IMAGE\n");
+    write_rodata_section(&mut out, "IMAGE");
+    out.push_str(" .data.rel.ro : ALIGN(8) { *(.data.rel.ro .data.rel.ro.*) } > IMAGE\n");
+    for (section, inputs) in [
+        (".fstart.keep", "*(.fstart.keep)"),
+        (".got", "*(.got) *(.got.plt)"),
+        (".eh_frame_hdr", "*(.eh_frame_hdr)"),
+        (".eh_frame", "*(.eh_frame)"),
+    ] {
+        writeln!(out, " {section} : ALIGN(8) {{ {inputs} }} > IMAGE").unwrap();
+    }
+    write_data_section(&mut out, "DATA AT > IMAGE");
+    write_bss_section(&mut out, "DATA");
+    write_stack(&mut out, stack, "STACK");
+    write_x86_car_symbols(&mut out, platform, false);
+    out.push_str(" ASSERT(LOADADDR(.data) + SIZEOF(.data) <= ORIGIN(IMAGE) + LENGTH(IMAGE), \"romstage exceeds XIP alias window\")\n");
+    out.push_str(
+        " ASSERT(_bss_end <= ORIGIN(DATA) + LENGTH(DATA), \"romstage data/BSS exceed CAR capacity\")\n}\n",
+    );
+    Ok(out)
+}
+
 /// Load/stack/heap selection shared by the legacy script emitter and the
 /// resolved RAM constructor.
 fn stage_memory_params(config: &BoardConfig, stage_name: Option<&str>) -> (u64, u64, u64) {
@@ -1030,6 +1239,7 @@ fn entry_section(entry: &str) -> &'static str {
     match entry {
         "_start_postcar" => ".text.entry.postcar",
         "_start_ram" => ".text.entry.ram",
+        "_start_romstage" => ".text.entry.romstage",
         _ => ".text.entry",
     }
 }
