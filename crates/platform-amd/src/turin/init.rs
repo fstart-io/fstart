@@ -88,34 +88,6 @@ pub struct State {
     pub(super) einj: Option<rs::Einj>,
 }
 
-/// Per-thread Zen 5 init callback for `Fam17hCpu`: apply matched microcode,
-/// apply V241's CPU watchdog-off MSR policy once per core, and mask NBIO
-/// PCIe sideband MCA errors so the OS owns AER.
-fn thread_init(patch: &microcode::Patch<'static>, msr: &NativeMsr) -> bool {
-    // SAFETY: verified immutable buffer; loader validates address and actual
-    // signature on each CPU; SMT peers enter serially.
-    if unsafe {
-        patch.apply(
-            msr,
-            patch.bytes().as_ptr() as u64,
-            x86::cpuid(1).0,
-            Default::default(),
-        )
-    }
-    .is_err()
-    {
-        return false;
-    }
-    // V241 Zen5 PEI 75ce93d6: apply once per core, preserve action.
-    if ccx::Thread::current().core_primary() {
-        ccx::pm::init_wdt(msr, None, None);
-    }
-    // The OS owns AER (the platform's `_OSC`), as on RS: the NBIO's PCIe
-    // errors are not machine checks as well.
-    ccx::mca::mask_by_ip(msr, &[ccx::mca::NBIO_PCIE_SIDEBAND]);
-    true
-}
-
 /// Wait for the PSP's tOS to set `READY` on Brh's SMN C2P mailbox before
 /// DF, MPIO, or MP init begins.
 #[inline]
@@ -267,7 +239,7 @@ impl<V: Variant> Init for Brh<V> {
     type FchUp = State;
     type Trained = State;
     type Chipset = State;
-    type Cpu = Fam17hCpu<Self, microcode::Patch<'static>>;
+    type Cpu = Fam17hCpu<Self, cpu::Threads>;
     type State = State;
 
     /// Retain the ABL's above-4 GiB ECAM and eSPI setup.
@@ -499,7 +471,15 @@ impl<V: Variant> Init for Brh<V> {
         if !Lapic::enable_x2apic() {
             return Err("Brh x2APIC");
         }
-        Ok(Fam17hCpu::multi_socket(V::NAME, patch, thread_init).serialized())
+        let logical_id = cpu::logical_id(ctx.identity).ok_or("Brh logical CPU ID")?;
+        let threads_cfg = cpu::Threads {
+            logical_id,
+            layout,
+            patch,
+            cstate_io_base: state.pm_base + 0x13,
+            cc6: true,
+        };
+        Ok(Fam17hCpu::multi_socket(V::NAME, threads_cfg, cpu::thread_init).serialized())
     }
 
     fn threads(_: &Ctx<'_, Self>, state: &State) -> Result<u16, &'static str> {
