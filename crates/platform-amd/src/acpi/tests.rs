@@ -852,6 +852,67 @@ fn two_dies_are_two_domains() {
     assert_eq!(tables.dsdt.windows(4).filter(|w| w == b"_PXM").count(), 2);
 }
 
+#[test]
+fn dsdt_supports_sixteen_roots_across_two_segments_and_hardened_osc() {
+    use fstart_pci::{
+        PciRole::{Own, Window},
+        PciRoot, PciRootInfo,
+    };
+
+    let mut roots = Vec::new();
+    for seg in 0u16..2 {
+        for idx in 0u8..8 {
+            let bus = idx * 32;
+            let root = PciRoot::new(
+                PciRootInfo {
+                    segment: seg,
+                    ecam_base: 0xe000_0000 + u64::from(seg) * 0x1000_0000,
+                    bus_start: bus,
+                    bus_end: bus + 31,
+                },
+                [
+                    Window.mmio(
+                        0xd000_0000 + u64::from(seg * 8 + u16::from(idx)) * 0x10_0000,
+                        0x10_0000,
+                    ),
+                    Own.mmio(
+                        0xfe00_0000 + u64::from(seg * 8 + u16::from(idx)) * 0x1000,
+                        0x1000,
+                    ),
+                ],
+            )
+            .unwrap();
+            let root = std::boxed::Box::leak(std::boxed::Box::new(root));
+            roots.push(RootBridgeAcpi {
+                root,
+                fch: seg == 0 && idx == 0,
+                domain: None,
+                ioapic: None,
+                ioapic_features: 0x1430_0000,
+                routes: None,
+                iommu: None,
+                iommu_host: None,
+            });
+        }
+    }
+    let cpus = cpus(&[0, 1], false);
+    let board = Board::default();
+    let tables = build(&inputs(&ACPI, &cpus, &roots, &board)).unwrap();
+    // 16 root bridges: PCI0..PCIF and MBR0..MBRF.
+    assert!(tables.dsdt.windows(4).any(|w| w == b"PCIF"));
+    assert!(tables.dsdt.windows(4).any(|w| w == b"MBRF"));
+    // Segment 1 emitted in _SEG (NameOp 0x08, "_SEG", OneOp 0x01).
+    assert!(
+        tables
+            .dsdt
+            .windows(6)
+            .any(|w| w == [0x08, b'_', b'S', b'E', b'G', 0x01]),
+        "segment 1 _SEG not found in DSDT"
+    );
+    // Hardened _OSC checks buffer length and emits BADR on malformed input.
+    assert!(tables.dsdt.windows(4).any(|w| w == b"BADR"));
+}
+
 /// The table with `signature`: the first match whose length and
 /// checksum hold (the DSDT names devices like tables).
 fn signature<'a>(tables: &'a [u8], signature: &[u8; 4]) -> &'a [u8] {
