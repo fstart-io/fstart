@@ -123,6 +123,22 @@ jobs:
         env:
           FSTART_BUNDLE_SHARDS: ${{ runner.temp }}/distribution-shards
         run: bash ci/build-distribution.sh
+      - name: Point the UI at the release proxy
+        env:
+          PROXY: ${{ vars.RELEASE_PROXY_URL }}
+        run: |
+          # Without a proxy the page still assembles downloaded bundles.
+          jq -n --arg proxy "$PROXY" --arg repository "$GITHUB_REPOSITORY" \
+            '{proxy: $proxy, repository: $repository}' \
+            > target/image-web/config.json
+      # Upload before the bundles so the artifact can become visible before
+      # deploy-pages lists artifacts in the next job.
+      # actions/upload-pages-artifact v5.0.0
+      - uses: >-
+          actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: target/image-web
+          retention-days: 2
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -131,24 +147,34 @@ jobs:
           compression-level: 0 # Each bundle is already ZIP/DEFLATE compressed.
           retention-days: 2
           if-no-files-found: error
-      # actions/upload-artifact v7.0.2
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: image-web
-          path: target/image-web/
-          include-hidden-files: true
-          retention-days: 2
-          if-no-files-found: error
 
-  # Publishes what `distribution` built and expires old nightlies; with
-  # nothing new, it only expires. The bundles are data here: the tool is
-  # built from this workflow's checkout, nothing downloaded is run.
+  pages:
+    needs: distribution
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy web assembler
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # A release marks the revision as done for `pending`, so publish only
+  # after Pages succeeds. With nothing new, only expire old nightlies.
+  # The bundles are data: nothing downloaded is run.
   publish:
-    needs: [pending, bundle, distribution]
+    needs: [pending, distribution, pages]
     if: >-
-      always() && needs.pending.result == 'success' &&
-      contains(fromJSON('["success", "skipped"]'), needs.bundle.result) &&
-      contains(fromJSON('["success", "skipped"]'), needs.distribution.result)
+      !cancelled() && needs.pending.result == 'success' &&
+      (needs.pending.outputs.revision == '' ||
+      (needs.distribution.result == 'success' &&
+      needs.pages.result == 'success'))
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -174,40 +200,6 @@ jobs:
               --run-id "$GITHUB_RUN_ID"
           fi
           cargo run --locked --release -p fstart-release -- nightly "$@"
-
-  pages:
-    needs: [distribution, publish]
-    runs-on: ubuntu-26.04
-    permissions:
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      # actions/download-artifact v8.0.2
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: image-web
-          path: site
-      - name: Point the UI at the release proxy
-        env:
-          PROXY: ${{ vars.RELEASE_PROXY_URL }}
-        run: |
-          # Without a proxy the page still assembles downloaded bundles.
-          jq -n --arg proxy "$PROXY" --arg repository "$GITHUB_REPOSITORY" \
-            '{proxy: $proxy, repository: $repository}' > site/config.json
-      # actions/upload-pages-artifact v3
-      - uses: >-
-          actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
-        with:
-          path: site
-      - name: Deploy web assembler
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   report-failure:
     needs: [pending, bundle, distribution, publish, pages]
