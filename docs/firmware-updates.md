@@ -137,11 +137,23 @@ Small extensions needed for RW slots:
    `BootstrapRole` in `crates/ffs/src/root.rs` (currently only `Postcar` and
    `Mainstage`).
 3. **Fixed execution address for identical A/B images**: an absolute-linked XIP
-   pre-RAM stage cannot run from two different flash offsets. RO copies (and
-   optionally decompresses) the verified RW pre-RAM stage into CAR/SRAM at a
-   fixed `load_addr` (validated against RO's allowed CAR/SRAM window) and jumps
-   to it. On platforms where DRAM is already trained before x86 runs (e.g. AMD
-   Zen PSP), the stage loads directly to fixed DRAM.
+   pre-RAM stage cannot run from two different flash offsets.
+   - **Intel XIP (`platform-intel`)**: Silvermont NEM forbids executing code
+     from CAR (`#UD`), so RO instead builds 24 KiB of CAR-resident page tables
+     (`XipAliasTables`) at RO entry (activating a not-present guard page below
+     writable CAR stack and keeping journal writes off flash page walks), maps
+     a fixed 2 MiB-aligned virtual window strictly above 4 GiB (`0x1_0000_0000`)
+     read-only to the selected slot's 4 KiB-aligned, `0xcc`-padded uncompressed
+     `romstage`, writes `ActiveSlotHandoff` + `IntelTail` to the reserved CAR
+     handoff page, latches `CR0.WP`, and enters `_start_romstage` with the
+     handoff address in `%rdi`. `romstage` trains DRAM, persists the handoff in
+     `fstart_store` (`Tag::SLOT_HANDOFF`), and stashes RO's identity `CR3` so
+     `postcar` restores ROM page tables and clears `CR0.WP` before CAR teardown
+     (updatable microcode from the active RW slot is applied to all CPUs in
+     `ramstage` MP init, since Silvermont NEM forbids microcode loads while CAR
+     is active).
+   - **AMD Zen PSP (`platform-amd`) / QEMU**: DRAM is already trained before
+     x86 RO runs, so the verified RW mainstage loads directly to fixed DRAM.
 4. **ESRT release version**: store a `u32` firmware release version (for UEFI
    ESRT/FMP) in `RootWire`'s 20 reserved bytes inside the signed area, keeping
    it distinct from `security_version: u64`.

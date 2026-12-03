@@ -344,6 +344,7 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
     northbridge: &<B::Platform as crate::IntelEarlyPlatform>::Northbridge,
     southbridge: &<B::Platform as crate::IntelEarlyPlatform>::Southbridge,
     geometry: crate::layout::IntelBootLayout<'static>,
+    ab_root_digest: Option<&[u8; 32]>,
 ) -> Result<[u8; 32], ServiceError> {
     use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
     let southbridge_identity = southbridge
@@ -352,6 +353,15 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
     let identity = northbridge
         .training_identity()
         .ok_or(ServiceError::NotSupported)?;
+    let mut hash = Sha256::new();
+    if let Some(root_digest) = ab_root_digest {
+        hash.update(b"fstart-mrc-policy-ab-v1");
+        hash.update(core::any::type_name::<B>().as_bytes());
+        hash.update(identity);
+        hash.update(southbridge_identity);
+        hash.update(root_digest);
+        return Ok(hash.finalize().into());
+    }
     let (base, size) = geometry.firmware()?;
     let locator = unsafe {
         fstart_core::ffs::locator::LocatorRef::read_volatile(fstart_stage::locator_bytes())
@@ -371,7 +381,6 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
             .map_err(|_| ServiceError::InvalidParam)?,
         &mut root,
     )?;
-    let mut hash = Sha256::new();
     hash.update(b"fstart-mrc-policy-v1");
     hash.update(core::any::type_name::<B>().as_bytes());
     hash.update(identity);
@@ -444,23 +453,9 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     southbridge: &<B::Platform as crate::IntelEarlyPlatform>::Southbridge,
     geometry: crate::layout::IntelBootLayout<'static>,
     store: &fstart_store::Store,
+    ab_bounds: Option<(u32, &[u8; 32])>,
 ) -> Result<(), ServiceError> {
     use fstart_driver_intel::southbridge::spi::FlashExtent;
-    if !fstart_stage::directory::matches_raw_reservation("mrc-cache", 0, EXTENT_SIZE, 0xff) {
-        return Err(ServiceError::InvalidParam);
-    }
-    // The bootblock publishes a record only after training; a replayed boot
-    // has nothing to commit.
-    let pending = store
-        .find(fstart_store::tag::TRAINING)
-        .ok_or(ServiceError::NotInitialized)?;
-    // SAFETY: this entry belongs to the store and only the boot CPU accesses
-    // its data here. Borrow the DRAM payload; do not allocate another copy.
-    let bytes = unsafe { store.bytes_mut(&pending) };
-    let record = Record::parse(bytes)?;
-    if record.key != runtime_key::<B>(northbridge, southbridge, geometry)? {
-        return Err(ServiceError::HardwareError);
-    }
     let bios_offset = match B::FACTS.flash {
         fstart_core::FlashLayout::IntelIfd(layout) => {
             layout
@@ -470,6 +465,32 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
         }
         fstart_core::FlashLayout::X86Legacy(_) => 0,
     };
+    let ab_root_digest = if let Some((ab_base, root_digest)) = ab_bounds {
+        if bios_offset
+            .checked_add(EXTENT_SIZE)
+            .is_none_or(|end| end > ab_base)
+        {
+            return Err(ServiceError::InvalidParam);
+        }
+        Some(root_digest)
+    } else {
+        if !fstart_stage::directory::matches_raw_reservation("mrc-cache", 0, EXTENT_SIZE, 0xff) {
+            return Err(ServiceError::InvalidParam);
+        }
+        None
+    };
+    // The bootblock publishes a record only after training; a replayed boot
+    // has nothing to commit.
+    let pending = store
+        .find(fstart_store::tag::TRAINING)
+        .ok_or(ServiceError::NotInitialized)?;
+    // SAFETY: this entry belongs to the store and only the boot CPU accesses
+    // its data here. Borrow the DRAM payload; do not allocate another copy.
+    let bytes = unsafe { store.bytes_mut(&pending) };
+    let record = Record::parse(bytes)?;
+    if record.key != runtime_key::<B>(northbridge, southbridge, geometry, ab_root_digest)? {
+        return Err(ServiceError::HardwareError);
+    }
     // Constructing the controller is deliberately confined to ramstage; its
     // dependency's code and constants reside in the RAM-linked image.
     let mut flash = unsafe {

@@ -8,8 +8,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     println!("cargo:rerun-if-env-changed=FSTART_SMBIOS_DATE");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    println!("cargo:rerun-if-env-changed=FSTART_CAPSULE_TRUST_CERT");
     let date = env::var("FSTART_SMBIOS_DATE").unwrap_or_else(|_| current_smbios_date());
     println!("cargo:rustc-env=FSTART_SMBIOS_DATE={date}");
+
+    let out_dir = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let dest = out_dir.join("capsule_trust_cert.rs");
+    let code = match env::var("FSTART_CAPSULE_TRUST_CERT") {
+        Ok(path) if !path.is_empty() => {
+            println!("cargo:rerun-if-changed={path}");
+            format!(
+                "pub const BUILD_CAPSULE_TRUST_CERT: Option<&[u8]> = Some(include_bytes!({path:?}));\n"
+            )
+        }
+        _ => "pub const BUILD_CAPSULE_TRUST_CERT: Option<&[u8]> = None;\n".to_string(),
+    };
+    std::fs::write(&dest, code).expect("write capsule_trust_cert.rs");
 }
 
 fn current_smbios_date() -> String {

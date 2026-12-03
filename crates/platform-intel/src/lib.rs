@@ -13,6 +13,7 @@ pub const SMBIOS_RELEASE_DATE: &str = env!("FSTART_SMBIOS_DATE");
 
 extern crate ufmt;
 
+pub mod ab;
 pub mod acpi;
 pub mod tables;
 
@@ -65,9 +66,38 @@ macro_rules! entry {
     ($main:path) => {
         $crate::stage_runtime::stage_bin!(main: $main);
     };
+    ($main:path, handoff) => {
+        $crate::stage_runtime::stage_bin!(main_handoff: $main);
+    };
     ($main:path, reset_vector) => {
         $crate::stage_runtime::stage_bin!(main: $main);
         $crate::arch_runtime::x86_reset_entry!();
+    };
+}
+
+/// Declare a standard Intel XIP RO stage binary for RO/A/B updates.
+#[macro_export]
+macro_rules! ro_bin {
+    ($board:ty $(,)?) => {
+        static CONSOLE: $crate::log_runtime::StaticConsole<
+            $crate::core_runtime::services::NoConsole,
+        > = $crate::log_runtime::StaticConsole::new();
+
+        $crate::entry!(main, reset_vector);
+
+        fn main() -> ! {
+            $crate::ab::ro::run::<$board, _>(&CONSOLE, ())
+        }
+    };
+    ($board:ty, $console:ty, $config:expr $(,)?) => {
+        static CONSOLE: $crate::log_runtime::StaticConsole<$console> =
+            $crate::log_runtime::StaticConsole::new();
+
+        $crate::entry!(main, reset_vector);
+
+        fn main() -> ! {
+            $crate::ab::ro::run::<$board, _>(&CONSOLE, $config)
+        }
     };
 }
 
