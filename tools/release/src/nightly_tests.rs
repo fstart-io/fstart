@@ -202,12 +202,12 @@ fn built(directory: &Path) -> Built<'_> {
     }
 }
 #[test]
-fn publishes_verified_assets_as_a_draft_before_exposing_them() {
+fn stages_verified_assets_as_a_draft_without_exposing_them() {
     let build = tempfile::tempdir().unwrap();
-    fixture(build.path(), &"a".repeat(40));
+    fixture(build.path(), REVISION);
     let mut calls = Vec::new();
-    let mut published = Value::Null;
-    publish(
+    let mut staged = Value::Null;
+    let tag = stage(
         "fstart-io/fstart",
         datetime!(2026-04-01 12:00 UTC),
         &mut |args| {
@@ -218,42 +218,76 @@ fn publishes_verified_assets_as_a_draft_before_exposing_them() {
             if args[..2] == ["release", "create"] {
                 assert!(args.contains(&"--draft"));
                 let path = Path::new(args.iter().find(|s| s.ends_with("/catalog.json")).unwrap());
-                published = serde_json::from_slice(&fs::read(path)?)?;
+                staged = serde_json::from_slice(&fs::read(path)?)?;
                 let sums = fs::read_to_string(path.parent().unwrap().join("SHA256SUMS"))?;
                 assert_eq!(sums.lines().count(), 5);
                 assert!(sums.contains("  release.json\n"));
             }
             Ok(String::new())
         },
-        Some(built(build.path())),
+        built(build.path()),
     )
     .unwrap();
-    let create = calls
-        .iter()
-        .position(|a| a[..2] == ["release", "create"])
-        .unwrap();
-    let edit = calls
-        .iter()
-        .position(|a| a[..2] == ["release", "edit"])
-        .unwrap();
-    assert!(create < edit);
-    assert!(calls[edit].iter().any(|a| a == "--draft=false"));
-    assert_eq!(published["revision"], "a".repeat(40));
-    assert_eq!(published["source_run_id"], 42);
-    assert_eq!(published["expires_at"], "2026-05-01T12:00:00Z");
-    assert_eq!(published["extra_catalog_metadata"], "preserved");
+    assert_eq!(tag.as_deref(), Some("nightly-2026-04-01-aaaaaaaaaaaa"));
+    assert!(calls.iter().any(|a| a[..2] == ["release", "create"]));
+    assert!(!calls.iter().any(|a| a[..2] == ["release", "edit"]));
+    assert_eq!(staged["revision"], REVISION);
+    assert_eq!(staged["source_run_id"], 42);
+    assert_eq!(staged["expires_at"], "2026-05-01T12:00:00Z");
+    assert_eq!(staged["extra_catalog_metadata"], "preserved");
     // The build's own directory is left as it was.
     assert!(!build.path().join("release.json").exists());
 }
 #[test]
+fn stage_replaces_stale_owned_draft_for_same_tag() {
+    let build = tempfile::tempdir().unwrap();
+    fixture(build.path(), REVISION);
+    let mut stale = release(1);
+    stale.id = 99;
+    stale.tag_name = "nightly-2026-04-01-aaaaaaaaaaaa".into();
+    stale.draft = true;
+    stale.published_at = None;
+    let mut calls = Vec::new();
+    let tag = stage(
+        "fstart-io/fstart",
+        datetime!(2026-04-01 12:00 UTC),
+        &mut |args| {
+            calls.push(args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            if args[0] == "api" && args.contains(&"--slurp") {
+                return api_response(args, &serde_json::json!([[stale]]));
+            }
+            Ok(String::new())
+        },
+        built(build.path()),
+    )
+    .unwrap();
+    assert_eq!(tag.as_deref(), Some("nightly-2026-04-01-aaaaaaaaaaaa"));
+    let delete = calls
+        .iter()
+        .position(|a| {
+            a == &[
+                "api",
+                "--method",
+                "DELETE",
+                "repos/fstart-io/fstart/releases/99",
+            ]
+        })
+        .unwrap();
+    let create = calls
+        .iter()
+        .position(|a| a[..2] == ["release", "create"])
+        .unwrap();
+    assert!(delete < create);
+}
+#[test]
 fn upload_failure_never_publishes_or_prunes() {
     let build = tempfile::tempdir().unwrap();
-    fixture(build.path(), &"a".repeat(40));
+    fixture(build.path(), REVISION);
     let mut calls = Vec::new();
     let mut staging = String::new();
     let mut old = release(1);
     old.target_commitish = "b".repeat(40);
-    let result = publish(
+    let result = stage(
         "fstart-io/fstart",
         datetime!(2026-04-01 00:00 UTC),
         &mut |args| {
@@ -268,7 +302,7 @@ fn upload_failure_never_publishes_or_prunes() {
             }
             Ok(String::new())
         },
-        Some(built(build.path())),
+        built(build.path()),
     );
     assert!(result.unwrap_err().to_string().contains("upload failed"));
     assert!(
@@ -279,30 +313,74 @@ fn upload_failure_never_publishes_or_prunes() {
     assert!(!Path::new(&staging).exists());
 }
 #[test]
-fn existing_revision_is_not_republished_and_all_release_pages_are_pruned() {
+fn existing_revision_is_not_restaged() {
     let build = tempfile::tempdir().unwrap();
-    fixture(build.path(), &"a".repeat(40));
+    fixture(build.path(), REVISION);
     let mut calls = Vec::new();
     let releases = serde_json::json!([[release(2)], [release(1)]]);
-    publish(
+    let tag = stage(
         "fstart-io/fstart",
         datetime!(2026-04-01 00:00 UTC),
+        &mut |args| {
+            calls.push(args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            api_response(args, &releases)
+        },
+        built(build.path()),
+    )
+    .unwrap();
+    assert_eq!(tag, None);
+    assert_eq!(calls.len(), 1);
+}
+#[test]
+fn publishes_staged_draft_and_prunes_all_release_pages() {
+    let mut staged = release(3);
+    staged.tag_name = "nightly-2026-04-01-aaaaaaaaaaaa".into();
+    staged.draft = true;
+    staged.published_at = None;
+    let releases = serde_json::json!([[staged], [release(1)]]);
+    let mut calls = Vec::new();
+    publish(
+        "fstart-io/fstart",
+        datetime!(2026-04-01 12:00 UTC),
         &mut |args| {
             calls.push(args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
             if args[0] == "api" {
                 return api_response(args, &releases);
             }
-            assert_eq!(args[..2], ["release", "delete"]);
-            assert_eq!(args[2], "nightly-2026-01-01-abcdef123456");
             Ok(String::new())
         },
-        Some(built(build.path())),
+        Some("nightly-2026-04-01-aaaaaaaaaaaa"),
     )
     .unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[1],
+        [
+            "release",
+            "edit",
+            "nightly-2026-04-01-aaaaaaaaaaaa",
+            "--repo",
+            "fstart-io/fstart",
+            "--draft=false"
+        ]
+    );
+    assert_eq!(calls[2][..2], ["release", "delete"]);
+    assert_eq!(calls[2][2], "nightly-2026-01-01-abcdef123456");
 }
 #[test]
-fn without_a_build_only_expired_nightlies_are_pruned() {
+fn publish_fails_closed_when_staged_draft_is_missing() {
+    let releases = serde_json::json!([[release(1)]]);
+    let err = publish(
+        "fstart-io/fstart",
+        datetime!(2026-04-01 12:00 UTC),
+        &mut |args| api_response(args, &releases),
+        Some("nightly-2026-04-01-aaaaaaaaaaaa"),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("not found"));
+}
+#[test]
+fn without_a_tag_only_expired_nightlies_are_pruned() {
     let mut calls = Vec::new();
     let releases = serde_json::json!([[release(2)], [release(1)]]);
     publish(
@@ -335,22 +413,22 @@ fn a_build_of_another_revision_or_an_invalid_one_fails_closed() {
     let build = tempfile::tempdir().unwrap();
     fixture(build.path(), &"b".repeat(40));
     let mut gh = |args: &[&str]| api_response(args, &serde_json::json!([[]]));
-    let other = publish(
+    let other = stage(
         "o/r",
         datetime!(2026-04-01 00:00 UTC),
         &mut gh,
-        Some(built(build.path())),
+        built(build.path()),
     );
     assert!(other.is_err());
-    let invalid = publish(
+    let invalid = stage(
         "o/r",
         datetime!(2026-04-01 00:00 UTC),
         &mut gh,
-        Some(Built {
+        Built {
             directory: build.path(),
             revision: "invalid",
             run_id: 42,
-        }),
+        },
     );
     assert!(invalid.is_err());
 }

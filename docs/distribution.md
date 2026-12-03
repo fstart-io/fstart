@@ -149,9 +149,12 @@ The `distribution` job checks that commit out and runs
 `ci/build-distribution.sh`: it builds the bundles, `catalog.json`, the web
 assembler and `host-tools-linux-x86_64.tar.gz` (prebuilt `fbuild` and
 `fstart-amdfw`), with SeaBIOS at the revision the boot tests pin
-(`fbuild bundle --seabios`). Once the `pages` job deploys the web assembler,
-`publish` runs `fstart-release nightly` on the distribution. A failed Pages
-deployment leaves the revision eligible for a later run. The release tool:
+(`fbuild bundle --seabios`). The `stage` job runs `fstart-release stage` on
+the distribution to verify and upload all assets to a draft release before the
+`pages` job deploys the web assembler; `publish` then runs
+`fstart-release promote` to expose the staged draft and expire old nightlies.
+A failed stage or Pages deployment leaves the revision eligible for a later
+run. The release tool:
 
 1. treats it as data (the tool is built from the workflow's checkout,
    nothing it publishes is executed),
@@ -159,8 +162,8 @@ deployment leaves the revision eligible for a later run. The release tool:
    SHA-256, and rejects unexpected files,
 3. adds `release.json` and `SHA256SUMS` and stamps `created_at`, `expires_at`
    and the source run into the catalog,
-4. creates the prerelease `nightly-YYYY-MM-DD-<12-char commit>` as a draft and
-   publishes it only after every upload finished.
+4. creates the prerelease `nightly-YYYY-MM-DD-<12-char commit>` as a draft
+   with every asset uploaded, and publishes it only after Pages succeeds.
 
 GitHub Releases do not expire, so the same job deletes nightlies it created
 (marked in the release notes) 30 days after publication, with their tags. The
