@@ -26,6 +26,7 @@ use alloc::vec::Vec;
 use fstart_core::acpi::AcpiSmiConfig;
 
 use super::FadtConfig;
+pub use super::ResetReg;
 
 pub mod wake;
 
@@ -89,6 +90,11 @@ pub struct X86Fadt {
     /// Use byte accesses for `X_GPE0_BLK` (required for 32-byte blocks such as
     /// Lynx Point-LP, where 256 bits wraps the GAS `bit_width` byte to zero).
     pub gpe0_byte_access: bool,
+    /// Set the FADT `LOW_POWER_S0_IDLE_CAPABLE` flag (S0ix / Modern Standby).
+    pub low_power_s0: bool,
+    /// Platform reset register (`RESET_REG` / `RESET_VALUE`); `None` leaves
+    /// `RESET_REG_SUP` clear.
+    pub reset_reg: Option<ResetReg>,
 }
 
 impl Default for X86Fadt {
@@ -106,6 +112,8 @@ impl Default for X86Fadt {
             pm2_cnt_offset: None,
             pm1_evt_word_access: false,
             gpe0_byte_access: false,
+            low_power_s0: false,
+            reset_reg: Some(ResetReg::CF9),
         }
     }
 }
@@ -183,7 +191,7 @@ pub fn build_platform_tables(config: &X86Config) -> (Vec<Vec<u8>>, FadtConfig) {
 
     let fadt_config = FadtConfig {
         hw_reduced: false,
-        low_power_s0: false,
+        low_power_s0: config.fadt.low_power_s0,
         arm_psci: false,
         pm_profile: config.fadt.pm_profile,
         pm1a_evt_blk: pmbase,
@@ -198,10 +206,7 @@ pub fn build_platform_tables(config: &X86Config) -> (Vec<Vec<u8>>, FadtConfig) {
         smi_cmd,
         acpi_enable,
         acpi_disable,
-        // CF9 is the common PC reset register. Platforms needing a different
-        // mechanism should override table construction rather than duplicating
-        // this hardware constant in every chipset configuration.
-        reset_reg: Some((0x0cf9, 0x06)),
+        reset_reg: config.fadt.reset_reg,
         x86_flags: config.fadt.flags,
         p_lvl2_lat: config.fadt.p_lvl2_lat,
         p_lvl3_lat: config.fadt.p_lvl3_lat,
@@ -565,5 +570,51 @@ mod tests {
         // Timer block ID at offset 36
         let tbid = u32::from_le_bytes(hpet_bytes[36..40].try_into().unwrap());
         assert_eq!(tbid, 0x8086_A201);
+    }
+
+    #[test]
+    fn fadt_honors_low_power_s0_and_reset_reg() {
+        use crate::platform::{PlatformConfig, assemble_into};
+        use acpi_tables::fadt::Flags;
+
+        let fadt_from = |config: X86Config| -> Vec<u8> {
+            let mut buf = [0u8; 4096];
+            let base = 0x10_0000;
+            assemble_into(&mut buf, base, &PlatformConfig::X86(config), &[], &[]).unwrap();
+            let xsdt = (u64::from_le_bytes(buf[24..32].try_into().unwrap()) - base) as usize;
+            let fadt_off =
+                (u64::from_le_bytes(buf[xsdt + 36..xsdt + 44].try_into().unwrap()) - base) as usize;
+            let fadt_len =
+                u32::from_le_bytes(buf[fadt_off + 4..fadt_off + 8].try_into().unwrap()) as usize;
+            buf[fadt_off..fadt_off + fadt_len].to_vec()
+        };
+
+        // MMIO reset register + low_power_s0 enabled.
+        let mut cfg = test_config();
+        cfg.fadt.low_power_s0 = true;
+        cfg.fadt.reset_reg = Some(ResetReg::Mmio {
+            address: 0xfed8_0010,
+            value: 0x0e,
+        });
+        let fadt = fadt_from(cfg);
+        let flags = u32::from_le_bytes(fadt[112..116].try_into().unwrap());
+        assert_ne!(flags & (Flags::LowPowerS0IdleCapable as u32), 0);
+        assert_ne!(flags & (Flags::ResetRegSup as u32), 0);
+        assert_eq!(fadt[116], 0); // SystemMemory
+        assert_eq!(fadt[117], 8); // 8-bit width
+        assert_eq!(
+            u64::from_le_bytes(fadt[120..128].try_into().unwrap()),
+            0xfed8_0010
+        );
+        assert_eq!(fadt[128], 0x0e);
+
+        // No reset register + low_power_s0 disabled.
+        let mut cfg = test_config();
+        cfg.fadt.low_power_s0 = false;
+        cfg.fadt.reset_reg = None;
+        let fadt = fadt_from(cfg);
+        let flags = u32::from_le_bytes(fadt[112..116].try_into().unwrap());
+        assert_eq!(flags & (Flags::LowPowerS0IdleCapable as u32), 0);
+        assert_eq!(flags & (Flags::ResetRegSup as u32), 0);
     }
 }

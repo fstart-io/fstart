@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{
     AcpiPath,
     platform::x86::{
-        HpetConfig, IAPC_LEGACY_DEVICES, IoApicConfig, IsoConfig, X86Config, X86Fadt,
+        HpetConfig, IAPC_LEGACY_DEVICES, IoApicConfig, IsoConfig, ResetReg, X86Config, X86Fadt,
         X86PlatformProvider,
     },
 };
@@ -282,6 +282,8 @@ impl X86PlatformProvider for IntelSunrisePoint {
                 pm2_cnt_offset: Some(0x50),
                 pm1_evt_word_access: true,
                 gpe0_byte_access: true,
+                low_power_s0: false,
+                reset_reg: Some(ResetReg::CF9),
             },
         }
     }
