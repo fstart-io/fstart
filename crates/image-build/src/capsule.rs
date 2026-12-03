@@ -213,6 +213,45 @@ fn wrap_fmp_capsule(
     Ok(out)
 }
 
+/// `EFI_GLOBAL_VARIABLE_GUID` (`8BE4DF61-93CA-11D2-AA0D-00E098032B8C`, UEFI mixed-endian).
+pub const EFI_GLOBAL_VARIABLE_GUID: [u8; 16] = [
+    0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11, 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c,
+];
+
+/// `EFI_OS_INDICATIONS_FILE_CAPSULE_DELIVERY_SUPPORTED` (UEFI 2.10 §8.5.4).
+pub const EFI_OS_INDICATIONS_FILE_CAPSULE_DELIVERY_SUPPORTED: u64 = 0x0000_0000_0000_0004;
+
+/// Build and Ed25519-sign a complete UEFI 2.10 FMP `.cap` binary using the
+/// board's FFS Ed25519 signing key (verified against RO's `FSTART_TRUST` via
+/// [`FSTART_ED25519_CAPSULE_CERT_TYPE_GUID`]).
+pub fn sign_fmp_capsule(
+    spec: &CapsuleSpec<'_>,
+    key: &ed25519_dalek::SigningKey,
+) -> Result<Vec<u8>, String> {
+    use ed25519_dalek::Signer as _;
+    let payload = build_fmp_payload(spec)?;
+    let digest = capsule_auth_digest(&payload, spec.monotonic_count);
+    let sig: [u8; 64] = key.sign(&digest).to_bytes();
+    wrap_fmp_capsule(spec, FSTART_ED25519_CAPSULE_CERT_TYPE_GUID, &sig, &payload)
+}
+
+/// Build an EDK2 authenticated variable store of `size` bytes (4 KiB multiple)
+/// seeded with `OsIndications = EFI_OS_INDICATIONS_FILE_CAPSULE_DELIVERY_SUPPORTED`
+/// so CrabEFI scans `\EFI\UpdateCapsule\` on the next boot.
+pub fn seed_os_indications_varstore(size: usize) -> Result<Vec<u8>, String> {
+    use fstart_options::varstore::{Variable, store};
+    let var = Variable {
+        guid: EFI_GLOBAL_VARIABLE_GUID,
+        name: "OsIndications",
+        attributes: Variable::ATTRIBUTES,
+        data: EFI_OS_INDICATIONS_FILE_CAPSULE_DELIVERY_SUPPORTED
+            .to_le_bytes()
+            .to_vec(),
+    };
+    store(size, &[var])
+        .ok_or_else(|| format!("failed to build {size:#x}-byte NVRAM variable store"))
+}
+
 /// Populate `SLOT_STATE_0`, `SLOT_STATE_1`, `RW_A`, and (in RO/A/B) `RW_B`
 /// inside a full flash image buffer using one self-contained RW FFS image.
 ///
@@ -373,5 +412,33 @@ mod tests {
         assert_eq!(record.fw_version, 42);
         assert_eq!(record.sec_version, 3);
         assert_eq!(&flash[0x2000..0x4000], &flash[0x4000..0x6000]);
+    }
+
+    #[test]
+    fn sign_fmp_capsule_produces_verifiable_ed25519_capsule() {
+        use ed25519_dalek::{Signature, SigningKey, Verifier};
+
+        let key = SigningKey::from_bytes(&[0x42; 32]);
+        let rw_img = fake_rw_image(7, 2);
+        let spec = CapsuleSpec {
+            fw_class_guid: [0x55; 16],
+            lowest_supported_version: 1,
+            monotonic_count: 3,
+            rmap_manifest: "RW_SLOT\n",
+            slot_size: 0x2000,
+            rw_slot_image: &rw_img,
+        };
+        let cap = sign_fmp_capsule(&spec, &key).unwrap();
+        let payload = build_fmp_payload(&spec).unwrap();
+        // Auth header begins at 28 + 16 + 48 = 92; dwLength at 100..104; CertType at 108..124; sig at 124..188.
+        let win_cert_len = u32::from_le_bytes(cap[100..104].try_into().unwrap()) as usize;
+        assert_eq!(win_cert_len, 4 + 2 + 2 + 16 + 64);
+        assert_eq!(&cap[108..124], &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID);
+        let sig_bytes: [u8; 64] = cap[124..188].try_into().unwrap();
+        assert_eq!(&cap[188..], payload.as_slice());
+
+        let digest = capsule_auth_digest(&payload, spec.monotonic_count);
+        let sig = Signature::from_bytes(&sig_bytes);
+        key.verifying_key().verify(&digest, &sig).unwrap();
     }
 }
