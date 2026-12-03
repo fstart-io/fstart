@@ -101,6 +101,86 @@ impl Image {
         Ok(steps)
     }
 
+    /// The composed single-half RO/A/B flash (Siena or Zeppelin): an RW-slot
+    /// FFS step, `SLOT_STATE`/`RW_A`/`RW_B`, shared NVRAM (`0xf4_0000..0xf8_0000`),
+    /// and the immutable 512 KiB `ro` selector stage at `0xf8_0000..0x100_0000`.
+    pub(super) fn ab_images(
+        &self,
+        host: &Host,
+        selection: &BuildSelection,
+        options: &HostOptions,
+        ffs: impl FnOnce(Option<MicrocodeConfig>) -> FfsAssembly,
+        board_apcb: &impl Fn(crate::board::SocId) -> fstart_image_build::amd::apcb::ApcbOverlay,
+    ) -> Result<Vec<ImageStep>, String> {
+        use crate::ab::{AB_NVRAM_OFFSET, AB_NVRAM_SIZE, AB_RO_FLASH_OFFSET, AB_RO_SIZE};
+        use crate::rs::{Variant, ab as siena_ab};
+        use crate::soc::Init;
+        use crate::zeppelin::ab as zeppelin_ab;
+
+        let (slot_a_offset, slot_size, ro_dram_base, slot_layout) = match self.soc {
+            s if s == crate::siena::Dense::NAME => (
+                siena_ab::SLOT_A_OFFSET,
+                siena_ab::SLOT_SIZE,
+                siena_ab::RO_DRAM_BASE,
+                siena_ab::slot_layout(),
+            ),
+            s if s == crate::zeppelin::Zeppelin::NAME => (
+                zeppelin_ab::SLOT_A_OFFSET,
+                zeppelin_ab::SLOT_SIZE,
+                zeppelin_ab::RO_DRAM_BASE,
+                zeppelin_ab::slot_layout(),
+            ),
+            other => {
+                return Err(format!(
+                    "{}: single-half AMD A/B firmware updates are not supported on {}",
+                    host.name, other
+                ));
+            }
+        };
+
+        let layout = &host.layout;
+        let packed = self.packed(host, selection, options, board_apcb)?;
+        let microcode = packed.as_ref().map(microcode).transpose()?.flatten();
+        let mut ffs = ffs(microcode);
+        if let Some(packed) = &packed {
+            ffs.file_assets = packed.files.assets.clone();
+        }
+        let flash_size = layout.flash.size as u32;
+        let Some(packed) = packed else {
+            return Ok(std::vec![ffs.into()]);
+        };
+        let firmware = Firmware::Packed {
+            files: packed.files,
+            reset_offset: Some(AB_RO_FLASH_OFFSET),
+        };
+        let assembly = AmdAssembly {
+            firmware,
+            ffs: Some(FfsWindow {
+                step: ImageStep::FFS.into(),
+                offset: slot_a_offset,
+                size: slot_size,
+            }),
+            nvram: Some(fstart_image_build::amd::FlashRegion {
+                offset: AB_NVRAM_OFFSET,
+                size: AB_NVRAM_SIZE,
+            }),
+            stage_unit: super::RO_UNIT.into(),
+            flash_size,
+            bios_directory: self.bios_directory,
+            reset_size: AB_RO_SIZE,
+            reset_destination: ro_dram_base,
+            apob_destination: self.apob_destination,
+            shared_memory: None,
+            psp: self.source.psp,
+            ab: Some(slot_layout),
+        };
+        assembly.validate()?;
+        Ok(std::vec![
+            ffs.into(),
+            ImageStep::new("flash", ImageOperation::AmdEfs(Box::new(assembly))),
+        ])
+    }
+
     /// The files of a packed image: the SoC's blob table
     /// (`[package.metadata.fstart.amd.<soc>]` of this crate) and the board's
     /// (`[package.metadata.fstart.amd]`) in the build's blob directory, as

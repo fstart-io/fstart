@@ -4,15 +4,19 @@
 //! ([`DieSoc`]), their reset image's layout and their host plan. A SoC
 //! module ([`crate::zeppelin`], [`crate::picasso`]) says what differs.
 pub mod acpi;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub mod boot;
 #[cfg(feature = "host")]
 pub mod host;
 pub mod smbios;
 
-#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
+#[cfg(all(
+    feature = "stage-runtime",
+    target_os = "none",
+    feature = "payload-uefi-basic"
+))]
 pub use crate::flow::Peripherals;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub use crate::flow::{
     Chipset, Console, Cpus, Early, Enumerated, FchUp, Published, Ready, Stage, Trained, fail,
 };
@@ -104,7 +108,11 @@ pub trait DieSoc: crate::soc::DieInit {
         Ok(())
     }
     /// The board's devices for CrabEFI to drive, after the buses are set up.
-    #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
+    #[cfg(all(
+        feature = "stage-runtime",
+        target_os = "none",
+        feature = "payload-uefi-basic"
+    ))]
     fn peripherals(_ctx: &Ctx<'_, Self>, _config: &Self::Config) -> Peripherals {
         Peripherals::new()
     }
@@ -117,13 +125,14 @@ impl<S: DieSoc> crate::flow::Soc for S {
     /// The APOB where the PSP's directory puts it, the e820 with the
     /// firmware's DRAM and TSEG reserved, WB DRAM and WP flash, then the
     /// FFS of the layout.
-    #[cfg(all(feature = "bundle", target_os = "none"))]
+    #[cfg(all(feature = "stage-runtime", target_os = "none"))]
     fn map(
         hw: &mut Hw<S>,
         _: &mut S::Config,
         board: &crate::board::Facts,
         msr: &fstart_arch::x86::cpu::msr::NativeMsr,
         _: fstart_driver_amd::ccx::tsc::Tsc,
+        boot: &crate::ab::BootSource,
     ) -> Result<crate::flow::Mapped<S>, &'static str> {
         use crate::memory::{self, Reservation, TopOfMemory};
         use fstart_driver_amd::{
@@ -214,15 +223,36 @@ impl<S: DieSoc> crate::flow::Soc for S {
                 crate::media::reset_image(flash, S::BIOS_DIRECTORY),
                 S::SERVER,
             )?;
+            #[cfg(feature = "ab-rw")]
+            if let crate::ab::BootSource::Ab(ab) = boot {
+                ab.session.measure_tpm(ab.handoff_addr);
+            }
         }
 
-        let ffs = S::LAYOUT.ffs.ok_or("boot media")?;
-        fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &S::LAYOUT, ffs).map_err(|error| error.step())?;
-        let nvram = S::NVRAM.map(|region| {
-            // SAFETY: the SoC reserves this read-only view of boot flash.
-            unsafe { core::slice::from_raw_parts(region.base as *const u8, region.size as usize) }
-        });
+        let (ffs, nvram) = match boot {
+            #[cfg(feature = "ab-rw")]
+            crate::ab::BootSource::Ab(ab) => {
+                let (ffs, _) = crate::ab::rw::active_slot_region(ab).ok_or("A/B active slot")?;
+                fstart_arch::x86::boot::enable_boot_media_rom_cache();
+                crate::ab::rw::mount_ab_ffs(ab, e820.entries(), &S::LAYOUT, ffs)
+                    .map_err(|error| error.step())?;
+                let nvram = crate::ab::rw::ab_nvram_slice(ab);
+                (ffs, nvram)
+            }
+            crate::ab::BootSource::Reset => {
+                let ffs = S::LAYOUT.ffs.ok_or("boot media")?;
+                fstart_arch::x86::boot::enable_boot_media_rom_cache();
+                crate::media::mount(e820.entries(), &S::LAYOUT, ffs)
+                    .map_err(|error| error.step())?;
+                let nvram = S::NVRAM.map(|region| {
+                    // SAFETY: the SoC reserves this read-only view of boot flash.
+                    unsafe {
+                        core::slice::from_raw_parts(region.base as *const u8, region.size as usize)
+                    }
+                });
+                (ffs, nvram)
+            }
+        };
         let mut options = fstart_options::Report::new();
         if nvram.is_some() {
             let mut level = fstart_log::max_level();
@@ -251,7 +281,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
 
     /// The board's handler in TSEG with the FCH as the SMI owner, then the
     /// PSP's SMM info.
-    #[cfg(all(feature = "bundle", target_os = "none"))]
+    #[cfg(all(feature = "stage-runtime", target_os = "none"))]
     fn install_smm(
         ctx: &Ctx<'_, S>,
         state: &mut S::State,
@@ -289,7 +319,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
 
     /// A host bridge per die from the root bridges `pci` was built from,
     /// with what the display and the SoC's controllers contributed.
-    #[cfg(all(feature = "bundle", target_os = "none"))]
+    #[cfg(all(feature = "stage-runtime", target_os = "none"))]
     fn tables(
         ctx: &Ctx<'_, S>,
         silicon: &mut Silicon<S>,
@@ -312,7 +342,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
         }
     }
 
-    #[cfg(all(feature = "bundle", target_os = "none"))]
+    #[cfg(all(feature = "stage-runtime", target_os = "none"))]
     fn map_payload_ram(
         e820: &fstart_core::services::memory_detect::E820State,
         pci: &fstart_pci::PciEcam,
@@ -320,12 +350,16 @@ impl<S: DieSoc> crate::flow::Soc for S {
         boot::map_ram(e820, pci)
     }
 
-    #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
+    #[cfg(all(
+        feature = "stage-runtime",
+        target_os = "none",
+        feature = "payload-uefi-basic"
+    ))]
     fn peripherals(ctx: &Ctx<'_, S>, config: &S::Config) -> Peripherals {
         <S as DieSoc>::peripherals(ctx, config)
     }
 
-    #[cfg(all(feature = "bundle", target_os = "none"))]
+    #[cfg(all(feature = "stage-runtime", target_os = "none"))]
     #[cfg_attr(not(feature = "payload-uefi"), allow(unused_mut))]
     fn launch(
         mut handoff: fstart_payload::Handoff<'_>,
@@ -333,7 +367,14 @@ impl<S: DieSoc> crate::flow::Soc for S {
         _state: &S::State,
         (): &(),
         _options: &fstart_options::Report,
+        boot: &crate::ab::BootSource,
     ) -> ! {
+        #[cfg(feature = "ab-rw")]
+        if let crate::ab::BootSource::Ab(ab) = boot {
+            crate::ab::rw::launch_ab(ab, handoff, &_ctx.hw.fch, _ctx.clock, _ctx.board, _options)
+        }
+        #[cfg(not(feature = "ab-rw"))]
+        let _ = boot;
         #[cfg(feature = "payload-uefi")]
         if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
             use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, spi::flash::Extent};
