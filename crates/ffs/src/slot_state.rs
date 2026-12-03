@@ -146,6 +146,7 @@ pub enum LayoutError {
 
 /// RO-owned flash geometry for slot selection and updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct SlotExtent {
     pub offset: u32,
     pub size: u32,
@@ -180,6 +181,7 @@ impl SlotExtent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum SlotLayout {
     /// Single RW slot (`RW_A`) with RO recovery fallback.
     RoA {
@@ -269,6 +271,90 @@ impl SlotLayout {
         }
         Ok(())
     }
+}
+
+/// Default TPM 2.0 NV index for the monotonic rollback floor.
+pub const DEFAULT_ROLLBACK_NV_INDEX: u32 = 0x0140_0001;
+
+/// How RO handles the TPM 2.0 rollback-floor NV index.
+///
+/// Shared between board declarations, host image builders, and the RO stage
+/// so every layer speaks one policy type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
+pub enum TpmFloorPolicy {
+    /// Board has no TPM; use the RO minimum floor only.
+    Disabled,
+    /// Board has an optional plug-in TPM header.
+    ///
+    /// When a TPM answers, RO uses it for the rollback floor (provisioning
+    /// the NV index on first enrollment when `provision` is set). If no TPM
+    /// answers while `FloorPending` or `Syncing` is active, RO always halts
+    /// so an in-flight floor advance cannot silently drop. On an otherwise
+    /// settled record that previously enrolled a TPM, RO halts only when
+    /// `halt_on_removal` is true; otherwise it logs a warning and falls back
+    /// to the RO minimum floor.
+    OptionalHeader {
+        provision: bool,
+        halt_on_removal: bool,
+    },
+    /// Board always has a TPM (soldered / onboard / fTPM).
+    ///
+    /// Halts whenever no TPM 2.0 answers, both before and after enrollment.
+    /// Provision the NV index on first enrollment when `provision` is set.
+    Required { provision: bool },
+}
+
+impl TpmFloorPolicy {
+    pub const fn enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub const fn required(self) -> bool {
+        matches!(self, Self::Required { .. })
+    }
+
+    pub const fn halt_on_removal(self) -> bool {
+        matches!(
+            self,
+            Self::Required { .. }
+                | Self::OptionalHeader {
+                    halt_on_removal: true,
+                    ..
+                }
+        )
+    }
+
+    pub const fn provision(self) -> bool {
+        matches!(
+            self,
+            Self::OptionalHeader {
+                provision: true,
+                ..
+            } | Self::Required { provision: true }
+        )
+    }
+}
+
+/// Unified RO/A/B firmware update policy shared across board definitions,
+/// host image builders, RO slot selection, and RW capsule verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdatePolicy<'a> {
+    /// Flash slot geometry (`SLOT_STATE` sectors + `RW_A` / `RW_B`).
+    pub layout: SlotLayout,
+    /// ESRT / UEFI FMP firmware class GUID (mixed-endian EFI_GUID bytes).
+    pub firmware_guid: [u8; 16],
+    /// Lowest firmware version accepted by FMP capsule preflight.
+    pub lowest_supported_version: u32,
+    /// TPM 2.0 rollback-floor enforcement and enrollment policy.
+    pub tpm: TpmFloorPolicy,
+    /// TPM 2.0 NV index holding the monotonic rollback floor.
+    pub rollback_nv_index: u32,
+    /// When true, a blank `SLOT_STATE` journal is treated as lost state
+    /// rather than factory bring-up.
+    pub provisioned: bool,
+    /// Trusted X.509 DER certificates for UEFI FMP PKCS#7 capsule verification.
+    pub capsule_trust_certs: &'a [&'a [u8]],
 }
 
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
