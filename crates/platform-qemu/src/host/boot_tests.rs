@@ -131,3 +131,34 @@ pub(super) fn boot_tests(machine: VirtMachine) -> Vec<BootTest> {
         ],
     }
 }
+
+/// Boot tests for `qemu-q35 --option ab=true`.
+pub(super) fn q35_ab_boot_tests() -> Vec<BootTest> {
+    use Bank::{Sha1, Sha256};
+    use TpmFamily::Tpm20;
+    let tpm20 = || Tpm {
+        family: Tpm20,
+        banks: vec![Sha1, Sha256],
+    };
+    vec![
+        halt()
+            .tpm(tpm20())
+            .expect("qemu-q35-ab ro: entered")
+            .expect("qemu-q35-ab ro: provisioned TPM rollback floor = 1")
+            .expect("qemu-q35-ab ro: TPM rollback floor locked")
+            .expect("qemu-q35-ab ro: selected slot A")
+            .expect(PCI_ROOT_READY),
+        uefi()
+            .tpm(tpm20())
+            .expect("qemu-q35-ab ro: provisioned TPM rollback floor = 1")
+            .expect("qemu-q35-ab ro: TPM rollback floor locked")
+            .expect("qemu-q35-ab ro: selected slot A")
+            .expect(RAMSTAGE_ENTERED)
+            .expect("qemu-q35-ab ramstage: A/B flash write-locked")
+            .expect("Default keys enrolled and persisted successfully")
+            .expect("OsIndicationsSupported set: FW_UI=false, FMP=true, FileCapsule=true"),
+        measured("tpm20-crabefi", "uefi", Tpm20, &[Sha1, Sha256])
+            .expect("qemu-q35-ab ro: provisioned TPM rollback floor = 1")
+            .expect("qemu-q35-ab ro: TPM rollback floor locked"),
+    ]
+}

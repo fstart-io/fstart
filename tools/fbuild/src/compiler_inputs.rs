@@ -13,6 +13,7 @@ pub struct Input {
     source: PathBuf,
     data: Vec<u8>,
 }
+
 #[derive(serde::Serialize)]
 pub struct Record {
     environment: String,

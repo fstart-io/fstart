@@ -6,7 +6,13 @@
 extern crate alloc;
 extern crate ufmt;
 
-#[cfg(feature = "stage")]
+#[cfg(all(
+    feature = "stage",
+    any(
+        feature = "bundle-q35",
+        not(any(target_arch = "x86", target_arch = "x86_64"))
+    )
+))]
 mod boot;
 #[cfg(any(
     test,
@@ -70,6 +76,15 @@ macro_rules! entry {
     };
 }
 
+/// Declare a DRAM-loaded x86_64 RW stage `main` (entered at `_start_ram`
+/// after RO loads the stage via `load_bootstrap`).
+#[macro_export]
+macro_rules! ab_ram_entry {
+    ($main:path) => {
+        $crate::stage_runtime::stage_bin!(main: $main);
+    };
+}
+
 pub mod fw_cfg;
 pub mod sbsa;
 pub mod sifive_u;
@@ -102,8 +117,15 @@ pub use virt_stage::Virt;
 pub use sbsa::QemuSbsaMainstage;
 #[cfg(all(feature = "stage", feature = "riscv64", target_arch = "riscv64"))]
 pub use sifive_u::QemuSifiveUMainstage;
+#[cfg(all(
+    any(feature = "q35-ab-ro", feature = "q35-ab-ramstage"),
+    target_arch = "x86_64"
+))]
+pub mod pflash;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod q35;
+#[cfg(any(feature = "host", target_arch = "x86", target_arch = "x86_64"))]
+pub mod q35_ab;
 #[cfg(all(
     feature = "smm",
     any(feature = "stage", test),
@@ -117,6 +139,8 @@ mod q35_smm;
 #[cfg(feature = "smm")]
 pub use fstart_smm as smm;
 
+#[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+pub use stage::run_q35_ab_ramstage;
 #[cfg(all(
     feature = "bundle-q35",
     any(target_arch = "x86", target_arch = "x86_64")
@@ -229,6 +253,12 @@ mod stage {
     struct AcpiBuffer([u8; QEMU_Q35_ACPI_BUFFER_SIZE]);
     static mut ACPI_BUFFER: AcpiBuffer = AcpiBuffer([0; QEMU_Q35_ACPI_BUFFER_SIZE]);
 
+    #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+    struct Q35AbRuntime {
+        session: fstart_stage::slot::rw::RwSession,
+        policy: fstart_ffs::slot_state::UpdatePolicy,
+    }
+
     pub struct QemuQ35Mainstage {
         config: &'static QemuQ35Config,
         console: Ns16550,
@@ -237,12 +267,17 @@ mod stage {
         e820: E820State,
         acpi_rsdp: Option<u64>,
         framebuffer: Option<fstart_core::services::FramebufferInfo>,
+        #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+        ab: Option<Q35AbRuntime>,
     }
 
     impl QemuQ35Mainstage {
         fn new(
             config: &'static QemuQ35Config,
             console: Ns16550Config,
+            #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))] ab: Option<
+                Q35AbRuntime,
+            >,
         ) -> Result<Self, ServiceError> {
             Ok(Self {
                 config,
@@ -252,6 +287,8 @@ mod stage {
                 e820: E820State::new(),
                 acpi_rsdp: None,
                 framebuffer: None,
+                #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+                ab,
             })
         }
 
@@ -261,6 +298,34 @@ mod stage {
                 .map_err(|_| ServiceError::HardwareError)?;
             // SAFETY: the mainstage owns the console until payload handoff.
             unsafe { fstart_log::init(&self.console) };
+            #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+            if let Some(ab) = &self.ab {
+                let h = ab.session.handoff();
+                fstart_log::info!(
+                    "qemu-q35-ab {} (slot={} fw={} sec={} floor={} trial={} sync={} last_ver={} last_status={})",
+                    crate::messages::RAMSTAGE_ENTERED,
+                    ab.session.running_slot().name(),
+                    h.fw_version.get(),
+                    h.sec_version.get(),
+                    h.effective_floor.get(),
+                    h.trial_active,
+                    h.sync_pending,
+                    h.last_attempt_ver.get(),
+                    h.last_attempt_status.get(),
+                );
+                fstart_log::info!(
+                    "qemu-q35-ab ramstage: slot={} fw={} sec={} floor={} trial={} sync={} last_ver={} last_status={}",
+                    ab.session.running_slot().name(),
+                    h.fw_version.get(),
+                    h.sec_version.get(),
+                    h.effective_floor.get(),
+                    h.trial_active,
+                    h.sync_pending,
+                    h.last_attempt_ver.get(),
+                    h.last_attempt_status.get(),
+                );
+                return Ok(());
+            }
             fstart_log::info!(
                 "qemu-q35 {} (monolithic)",
                 crate::messages::RAMSTAGE_ENTERED
@@ -498,7 +563,29 @@ mod stage {
             };
             let uefi = cfg!(feature = "payload-uefi");
             match fstart_tcg::start(tis, log, fstart_tcg::PlatformClass::Client, uefi) {
-                Ok(_) => fstart_stage::tcg::measure_srtm(fstart_stage::tcg::CRTM_VERSION, "stage"),
+                Ok(_) => {
+                    #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+                    if let Some(ab) = &self.ab {
+                        fstart_tcg::measure_crtm_version(fstart_stage::tcg::CRTM_VERSION);
+                        // SAFETY: RO flash (`system.flash0`, readonly=on) is mapped at Q35_AB_RO_BASE.
+                        let ro_flash = unsafe {
+                            core::slice::from_raw_parts(
+                                crate::q35_ab::Q35_AB_RO_BASE as *const u8,
+                                crate::q35_ab::Q35_AB_RO_SIZE as usize,
+                            )
+                        };
+                        fstart_tcg::measure_blob(
+                            0,
+                            fstart_tcg::event::EV_S_CRTM_CONTENTS,
+                            "ro-flash",
+                            crate::q35_ab::Q35_AB_RO_BASE,
+                            ro_flash,
+                        );
+                        ab.session.measure_tpm(crate::q35_ab::Q35_AB_HANDOFF_ADDR);
+                        return Ok(());
+                    }
+                    fstart_stage::tcg::measure_srtm(fstart_stage::tcg::CRTM_VERSION, "stage");
+                }
                 Err(error) => {
                     error.report();
                     if error.remedy() == fstart_tcg::Remedy::Halt {
@@ -512,6 +599,11 @@ mod stage {
         }
 
         fn mount_boot_media(&self) -> Result<(), ServiceError> {
+            #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+            if self.ab.is_none() {
+                fstart_arch::x86::boot::enable_boot_media_rom_cache();
+            }
+            #[cfg(not(all(feature = "q35-ab-ramstage", target_arch = "x86_64")))]
             fstart_arch::x86::boot::enable_boot_media_rom_cache();
             use fstart_core::services::memory_detect::E820Kind;
             use fstart_stage::boot::MemoryWindow;
@@ -531,6 +623,44 @@ mod stage {
                         .push(window)
                         .map_err(|_| ServiceError::InvalidParam)?;
                 }
+            }
+            #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+            if let Some(ab) = &self.ab {
+                use fstart_core::services::boot_media::MemoryMapped;
+                let extent = ab
+                    .session
+                    .layout()
+                    .extent(ab.session.running_slot())
+                    .ok_or(ServiceError::InvalidParam)?;
+                let slot_base = crate::q35_ab::Q35_AB_FLASH_BASE + u64::from(extent.offset);
+                let slot_size = extent.size as usize;
+                let policy = fstart_stage::boot::MemoryPolicy {
+                    writable: &writable,
+                    reserved: &reserved,
+                    entry_alignment: 1,
+                };
+                let codec = const { fstart_stage::boot::codec(crate::compression::PAYLOAD) };
+                // SAFETY: BSP-only, before payload loading; e820 windows cover all RAM.
+                unsafe { fstart_stage::directory::set_load_policy(&policy, codec) }
+                    .map_err(|_| ServiceError::InvalidParam)?;
+                // SAFETY: active RW slot inside Q35 pflash1 window (Read Array mode).
+                let media = unsafe { MemoryMapped::from_raw_addr(slot_base, slot_size) };
+                let auth = ab
+                    .session
+                    .authenticate_slot_media(&media, u64::from(extent.size))
+                    .map_err(|_| ServiceError::InvalidParam)?;
+                // SAFETY: DRAM heap is initialized and `auth` was just verified against RO's TrustBlock.
+                unsafe {
+                    fstart_stage::directory::install_directory_context(&media, *auth.directory())
+                }
+                .map_err(|_| ServiceError::InvalidParam)?;
+                static AB_MARKER: [u8; 4] = *b"Q3AB";
+                fstart_core::services::ffs_context::set_memory_mapped(
+                    &AB_MARKER,
+                    slot_base,
+                    u64::from(extent.size),
+                );
+                return Ok(());
             }
             // The FFS image sits at the firmware base with the locator
             // bounding its packed size; the window's erased tail stays out
@@ -604,18 +734,102 @@ mod stage {
                     )
                 });
             }
+            #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+            if let Some(ab) = &self.ab {
+                use crate::pflash::{Pflash, SharedPflash};
+                use crate::q35_ab::{
+                    Q35_AB_FLASH_BASE, Q35_AB_NVRAM_OFFSET, Q35_AB_NVRAM_SIZE, Q35_AB_RW_SIZE,
+                };
+                use fstart_payload::ab::AbLaunchConfig;
+
+                // SAFETY: Q35 maps writable RW pflash1 uncached at Q35_AB_FLASH_BASE..+Q35_AB_RW_SIZE.
+                let full_pflash =
+                    unsafe { Pflash::new(Q35_AB_FLASH_BASE as usize, Q35_AB_RW_SIZE) };
+                let (nvram_region, ab_pflash) = full_pflash
+                    .split_low_sub_region(Q35_AB_NVRAM_OFFSET + Q35_AB_NVRAM_SIZE)
+                    .unwrap_or_else(|_| {
+                        fstart_log::error!("qemu-q35-ab ramstage: invalid NVRAM subregion");
+                        fstart_arch::x86::boot::halt();
+                    });
+                let rw_pflash = spin::Mutex::new(ab_pflash);
+
+                #[cfg(feature = "tpm")]
+                self.ensure_ab_tpm_platform_locked(
+                    ab.session.handoff().tpm_present != 0,
+                    cfg!(feature = "payload-uefi"),
+                );
+
+                #[allow(unused_mut)]
+                let mut handoff = Handoff::new(description, placement);
+
+                #[cfg(feature = "payload-uefi")]
+                let mut varstore = fstart_payload::crabefi::settings::FlashStorage::new(
+                    nvram_region,
+                    Q35_AB_NVRAM_SIZE,
+                    crate::pflash::PFLASH_SECTOR_SIZE,
+                    true,
+                );
+                #[cfg(not(feature = "payload-uefi"))]
+                let _ = nvram_region;
+                #[cfg(feature = "payload-uefi")]
+                {
+                    handoff.variable_storage = Some(&mut varstore);
+                }
+
+                fstart_log::info!("qemu-q35-ab {}", crate::messages::READY);
+                fstart_payload::ab::boot(
+                    &ab.session,
+                    handoff,
+                    AbLaunchConfig {
+                        label: "qemu-q35-ab ramstage",
+                        flash_capacity: Q35_AB_RW_SIZE,
+                        ab_flash_base: 0,
+                        firmware_guid: ab.policy.firmware_guid,
+                        lowest_supported_version: ab.policy.lowest_supported_version,
+                        make_flash: || Ok(SharedPflash(&rw_pflash)),
+                        lock_ab: || {
+                            fstart_log::info!("qemu-q35-ab ramstage: A/B flash write-locked");
+                            Ok(())
+                        },
+                        lock_all: || Ok(()),
+                        _flash: core::marker::PhantomData,
+                    },
+                )
+            }
+
+            fstart_log::info!("qemu-q35 {}", crate::messages::READY);
             fstart_payload::boot(Handoff::new(description, placement), ())
+        }
+
+        #[cfg(all(feature = "q35-ab-ramstage", feature = "tpm", target_arch = "x86_64"))]
+        fn ensure_ab_tpm_platform_locked(&self, tpm_present: bool, uefi_payload: bool) {
+            if !tpm_present {
+                return;
+            }
+            if fstart_tcg::log().is_some() {
+                if !uefi_payload && fstart_tcg::handoff(fstart_tcg::Handoff::Final).is_err() {
+                    fstart_log::error!(
+                        "qemu-q35-ab ramstage: failed to finalize/lock TPM before payload"
+                    );
+                    fstart_arch::x86::boot::halt();
+                }
+                return;
+            }
+            use fstart_driver_tpm::tis::{self, Tis};
+            // SAFETY: QEMU decodes TIS at 0xfed4_0000 when a TPM is present.
+            let mut tis = unsafe { Tis::new(tis::BASE, fstart_arch::x86::Udelay) };
+            if tis.probe().is_none() || tis.is_crb() {
+                fstart_log::error!("qemu-q35-ab ramstage: TPM disappeared before platform lock");
+                fstart_arch::x86::boot::halt();
+            }
+            if fstart_driver_tpm::tpm20::lock_platform_hierarchy(&mut tis).is_err() {
+                fstart_log::error!("qemu-q35-ab ramstage: TPM platform hierarchy lock failed");
+                fstart_arch::x86::boot::halt();
+            }
         }
     }
 
-    /// The QEMU q35 stage: console, memory map and ACPI from fw_cfg, boot
-    /// media, PCI, display, MP and SMM, then the payload. QEMU boards have
-    /// no board work; their `main` calls this.
-    pub fn run_q35(config: &'static QemuQ35Config, console: Ns16550Config) -> ! {
-        fstart_stage::anchor::initial_stage();
-        let Ok(mut mainstage) = QemuQ35Mainstage::new(config, console) else {
-            fstart_arch::x86::boot::halt();
-        };
+    fn run_q35_inner(mut mainstage: QemuQ35Mainstage) -> ! {
         use fstart_stage::step;
         step("console", || mainstage.init_console());
         step("memory_detect", || mainstage.detect_memory_and_tables());
@@ -627,7 +841,49 @@ mod stage {
         #[cfg(target_arch = "x86_64")]
         step("page_tables", || mainstage.map_memory());
         step("mp_smm", || mainstage.init_mp_smm());
-        fstart_log::info!("qemu-q35 {}", crate::messages::READY);
         mainstage.hand_off()
+    }
+
+    /// The QEMU q35 stage: console, memory map and ACPI from fw_cfg, boot
+    /// media, PCI, display, MP and SMM, then the payload. QEMU boards have
+    /// no board work; their `main` calls this.
+    pub fn run_q35(config: &'static QemuQ35Config, console: Ns16550Config) -> ! {
+        fstart_stage::anchor::initial_stage();
+        let Ok(mainstage) = QemuQ35Mainstage::new(
+            config,
+            console,
+            #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+            None,
+        ) else {
+            fstart_arch::x86::boot::halt();
+        };
+        run_q35_inner(mainstage)
+    }
+
+    /// The QEMU q35 A/B RW ramstage: runs the same [`QemuQ35Mainstage`] flow
+    /// as monolithic `qemu-q35`, backed by RO's [`ActiveSlotHandoff`].
+    #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
+    pub fn run_q35_ab_ramstage(
+        config: &'static QemuQ35Config,
+        policy: fstart_ffs::slot_state::UpdatePolicy,
+        console: Ns16550Config,
+    ) -> ! {
+        // SAFETY: RO wrote ActiveSlotHandoff at Q35_AB_HANDOFF_ADDR before jumping.
+        let Some(handoff) = (unsafe {
+            fstart_stage::slot::ActiveSlotHandoff::read_from_addr(
+                crate::q35_ab::Q35_AB_HANDOFF_ADDR,
+            )
+        }) else {
+            fstart_arch::x86::boot::halt();
+        };
+        let Some(session) = fstart_stage::slot::rw::RwSession::from_handoff(handoff) else {
+            fstart_arch::x86::boot::halt();
+        };
+        let Ok(mainstage) =
+            QemuQ35Mainstage::new(config, console, Some(Q35AbRuntime { session, policy }))
+        else {
+            fstart_arch::x86::boot::halt();
+        };
+        run_q35_inner(mainstage)
     }
 }
