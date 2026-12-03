@@ -59,14 +59,18 @@ pub struct IpMask {
     pub bits: u64,
 }
 
+/// Coherent Slave v2 (HWID 0x2e, MCA type 2) bit 1 mask, set by Milan and
+/// Turin (`AmdCcxZen5Pei`) donors.
+pub const CS_V2: IpMask = IpMask {
+    hardware_id: 0x2e,
+    mca_type: 2,
+    bits: 1 << 1,
+};
+
 /// Milan's masks: CS (coherent slave) v2 bit 1, and the L3's bit 7 only
 /// (erratum 1160 forbids bits 5/6).
 const GN_MASKS: [IpMask; 2] = [
-    IpMask {
-        hardware_id: 0x2e,
-        mca_type: 2,
-        bits: 0x2,
-    },
+    CS_V2,
     IpMask {
         hardware_id: 0xb0,
         mca_type: 7,
@@ -100,10 +104,17 @@ pub fn mask_by_ip<M: MsrAccess + ?Sized>(cpu: &M, masks: &[IpMask]) {
     });
 }
 
-/// Set up the MCA banks of the executing thread.
-pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
+/// Acknowledge MCAX and configure deferred/transparent logging on every
+/// machine-check bank of the executing thread (`CPU_AP.md` §3, `CCX_SP3` §3.11).
+pub fn configure_banks<M: MsrAccess + ?Sized>(cpu: &M) {
     let banks = cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32;
     (0..banks).for_each(|b| modify(cpu, mca_config(b), |v| configure(v, banks)));
+}
+
+/// Set up the MCA banks of the executing thread.
+pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
+    configure_banks(cpu);
+    let banks = cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32;
     let clear_blk_ptr = |v| McaMisc::BLK_PTR.val(0).modify(v);
     // The first thread of a Naples die / Rome CCD owns the L3 masks.
     let l3_owner = thread.in_scope(Scope::Die);

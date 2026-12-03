@@ -5,6 +5,7 @@
 use super::table::Record;
 use crate::cpu::Silicon;
 
+pub mod brh;
 pub mod gn;
 pub mod rs;
 pub mod ssp;
