@@ -36,6 +36,7 @@ use fstart_ffs::slot_state::{
 };
 use std::vec;
 use std::vec::Vec;
+use zerocopy::IntoBytes;
 
 const NV_INDEX: u32 = tpm20::ROLLBACK_NV_INDEX;
 const FAMILY: [u8; 16] = *b"POWER-CUT-TEST-1";
@@ -562,9 +563,11 @@ fn lifecycle(cut: Option<(usize, Cut)>, used: usize) -> Outcome {
             continue;
         }
 
+        let trust_bytes: [u8; fstart_core::ffs::trust::TRUST_SIZE] =
+            board.trust.as_bytes().try_into().unwrap();
         let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
+            .handoff(LAYOUT, trust_bytes, 0)
+            .trial_confirm()
             .unwrap();
         // The broken image crashes before RW confirms its trial.
         if ctx.trial_active && boot.root_digest == broken.2 {
@@ -616,9 +619,11 @@ fn lifecycle(cut: Option<(usize, Cut)>, used: usize) -> Outcome {
         if board.flash.dead {
             continue;
         }
+        let trust_bytes: [u8; fstart_core::ffs::trust::TRUST_SIZE] =
+            board.trust.as_bytes().try_into().unwrap();
         let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
+            .handoff(LAYOUT, trust_bytes, 0)
+            .trial_confirm()
             .unwrap();
         if confirm_trial_and_sync(&mut board.flash, &mut ctx).is_err() {
             assert!(board.flash.dead);
@@ -677,9 +682,11 @@ fn late_tpm_enrollment_uses_lowest_authentic_slot_floor() {
     let mut board = Board::factory(&key, &v1, &v1_digest, 0);
     let boot1 = board.ro_with_tpm(false).expect("boot1 without TPM");
     assert!(!boot1.tpm_present);
+    let trust_bytes: [u8; fstart_core::ffs::trust::TRUST_SIZE] =
+        board.trust.as_bytes().try_into().unwrap();
     let ctx1 = boot1
-        .handoff(LAYOUT)
-        .trial_confirm(boot1.tpm_present, boot1.tpm_floor)
+        .handoff(LAYOUT, trust_bytes, 0)
+        .trial_confirm()
         .unwrap();
     assert!(board.install(&ctx1, &v2, &v2_digest, v2_meta).unwrap());
 
@@ -687,8 +694,8 @@ fn late_tpm_enrollment_uses_lowest_authentic_slot_floor() {
     let boot2 = board.ro_with_tpm(false).expect("trial boot without TPM");
     assert_eq!(boot2.slot, Slot::B);
     let mut ctx2 = boot2
-        .handoff(LAYOUT)
-        .trial_confirm(boot2.tpm_present, boot2.tpm_floor)
+        .handoff(LAYOUT, trust_bytes, 0)
+        .trial_confirm()
         .unwrap();
     confirm_trial_and_sync(&mut board.flash, &mut ctx2).unwrap();
 

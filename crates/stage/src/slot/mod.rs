@@ -11,6 +11,7 @@
 //! load-failure fallback) that platforms wrap with their flash transport,
 //! console and hardware locks.
 
+use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
 use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
 use fstart_ffs::slot_state::{
@@ -24,6 +25,7 @@ use crate::root::{SliceBootMedia, read_boot_root_with_digest};
 
 #[cfg(feature = "ab-ro")]
 pub mod ro;
+pub mod rw;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryReason {
@@ -88,6 +90,9 @@ pub const JOURNAL_REBUILD_NO_FALLBACK: u8 = 1;
 /// holds the same authenticated `Root`, as fallback.
 pub const JOURNAL_REBUILD_PEER_FALLBACK: u8 = 2;
 
+/// Opaque platform-private tail capacity inside [`ActiveSlotHandoff`].
+pub const PLATFORM_TAIL_SIZE: usize = 64;
+
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned,
 )]
@@ -102,7 +107,9 @@ pub struct ActiveSlotHandoff {
     /// `JOURNAL_REBUILD_*`: RO found no usable journal and RW must start a
     /// new one. Zero (a reserved byte before) in older RO images.
     pub journal_rebuild: u8,
-    pub reserved: [u8; 2],
+    /// `1` if RO probed a TPM 2.0 and locked its rollback floor NV index.
+    pub tpm_present: u8,
+    pub reserved: [u8; 1],
     pub state_sector_0: U32<LE>,
     pub state_sector_1: U32<LE>,
     pub slot_a_offset: U32<LE>,
@@ -114,8 +121,18 @@ pub struct ActiveSlotHandoff {
     pub last_attempt_status: U32<LE>,
     pub effective_floor: U64<LE>,
     pub sec_version: U64<LE>,
+    /// Monotonic TPM 2.0 rollback floor read/advanced by RO (0 if no TPM).
+    pub tpm_floor: U64<LE>,
+    /// Elapsed microseconds RO spent verifying and loading RW (0 if unmeasured).
+    pub ro_verify_us: U64<LE>,
     pub root_digest: [u8; 32],
+    /// Copy of RO's build-patched [`TrustBlock`].
+    pub trust_bytes: [u8; TRUST_SIZE],
+    /// Opaque platform-specific tail (e.g. AMD ROM window / AP route / BIST).
+    pub platform_tail: [u8; PLATFORM_TAIL_SIZE],
 }
+
+const _: () = assert!(core::mem::size_of::<ActiveSlotHandoff>() <= 4096);
 
 impl ActiveSlotHandoff {
     #[allow(clippy::too_many_arguments)]
@@ -129,6 +146,10 @@ impl ActiveSlotHandoff {
         trial_active: bool,
         sync_pending: bool,
         journal_rebuild: Option<Slot>,
+        tpm_present: bool,
+        tpm_floor: u64,
+        ro_verify_us: u64,
+        trust_bytes: [u8; TRUST_SIZE],
     ) -> Self {
         let (s0, s1) = layout.state_sectors();
         let (slot_a, slot_b, slot_count) = match layout {
@@ -152,7 +173,8 @@ impl ActiveSlotHandoff {
             trial_active: u8::from(trial_active),
             sync_pending: u8::from(sync_pending),
             journal_rebuild,
-            reserved: [0; 2],
+            tpm_present: u8::from(tpm_present),
+            reserved: [0; 1],
             state_sector_0: U32::new(s0),
             state_sector_1: U32::new(s1),
             slot_a_offset: U32::new(slot_a.offset),
@@ -164,8 +186,70 @@ impl ActiveSlotHandoff {
             last_attempt_status: U32::new(last_status),
             effective_floor: U64::new(effective_floor),
             sec_version: U64::new(root.root().security_version),
+            tpm_floor: U64::new(tpm_floor),
+            ro_verify_us: U64::new(ro_verify_us),
             root_digest,
+            trust_bytes,
+            platform_tail: [0; PLATFORM_TAIL_SIZE],
         }
+    }
+
+    /// Encode a platform-private tail record into [`Self::platform_tail`].
+    ///
+    /// Returns `false` if `T` is larger than [`PLATFORM_TAIL_SIZE`].
+    pub fn set_tail<T: IntoBytes + Immutable>(&mut self, tail: &T) -> bool {
+        let bytes = tail.as_bytes();
+        if bytes.len() > PLATFORM_TAIL_SIZE {
+            return false;
+        }
+        self.platform_tail.fill(0);
+        self.platform_tail[..bytes.len()].copy_from_slice(bytes);
+        true
+    }
+
+    /// Decode a platform-private tail record from [`Self::platform_tail`].
+    pub fn tail<T: FromBytes>(&self) -> Option<T> {
+        let len = core::mem::size_of::<T>();
+        if len > PLATFORM_TAIL_SIZE {
+            return None;
+        }
+        T::read_from_bytes(&self.platform_tail[..len]).ok()
+    }
+
+    /// Parse RO's build-patched [`TrustBlock`] carried in this handoff.
+    pub fn trust_block(&self) -> Option<TrustBlock> {
+        TrustBlock::parse(&self.trust_bytes).filter(|t| t.key_count.get() > 0)
+    }
+
+    /// Write this handoff record to a reserved DRAM address before jumping to RW.
+    ///
+    /// # Safety
+    /// `addr` must point to at least `size_of::<ActiveSlotHandoff>()` bytes of
+    /// writable, reserved DRAM that persists across the RO -> RW jump.
+    pub unsafe fn write_to_addr(&self, addr: u64) {
+        let bytes = self.as_bytes();
+        // SAFETY: caller guarantees `addr` is writable reserved DRAM.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+        }
+    }
+
+    /// Read and validate an [`ActiveSlotHandoff`] from a reserved DRAM address.
+    ///
+    /// # Safety
+    /// `addr` must point to at least `size_of::<ActiveSlotHandoff>()` bytes of
+    /// readable DRAM written by RO.
+    pub unsafe fn read_from_addr(addr: u64) -> Option<Self> {
+        let mut bytes = [0u8; core::mem::size_of::<Self>()];
+        // SAFETY: caller guarantees `addr` is readable DRAM.
+        unsafe {
+            core::ptr::copy_nonoverlapping(addr as *const u8, bytes.as_mut_ptr(), bytes.len());
+        }
+        let handoff = Self::read_from_bytes(&bytes).ok()?;
+        if handoff.magic != HANDOFF_MAGIC || handoff.version != HANDOFF_VERSION {
+            return None;
+        }
+        Some(handoff)
     }
 
     pub fn layout(&self) -> Option<SlotLayout> {
@@ -210,9 +294,9 @@ impl ActiveSlotHandoff {
         }
     }
 
-    /// The RW journal context ([`TrialConfirm`]) for the running slot, with
-    /// the platform's TPM state from RO (`tpm_present`, the floor RO read).
-    pub fn trial_confirm(&self, tpm_present: bool, tpm_floor: u64) -> Option<TrialConfirm> {
+    /// The RW journal context ([`TrialConfirm`]) for the running slot, using
+    /// the TPM state RO recorded in this handoff.
+    pub fn trial_confirm(&self) -> Option<TrialConfirm> {
         Some(TrialConfirm {
             layout: self.layout()?,
             running_slot: self.slot()?,
@@ -220,8 +304,8 @@ impl ActiveSlotHandoff {
             running_sec_version: self.sec_version.get(),
             running_root_digest: self.root_digest,
             effective_floor: self.effective_floor.get(),
-            has_tpm_floor: tpm_present,
-            tpm_floor,
+            has_tpm_floor: self.tpm_present != 0,
+            tpm_floor: self.tpm_floor.get(),
             trial_active: self.trial_active != 0,
             sync_pending: self.sync_pending != 0,
             journal_rebuild: self.journal_rebuild()?,
