@@ -85,6 +85,7 @@ pub fn flash_plan<B: Board>() -> FlashPlan {
             flash_offset: layout::NVRAM.offset,
             size: layout::NVRAM.size,
         }),
+        ab: None,
     }
 }
 
@@ -355,6 +356,7 @@ mod tests {
                     flash_offset: 0xcc_0000,
                     size: 0x4_0000
                 }),
+                ab: None,
             }
         );
         let config = plan.config("tyan-s8030").unwrap();

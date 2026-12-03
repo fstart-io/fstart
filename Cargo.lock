@@ -1490,6 +1490,7 @@ dependencies = [
  "libc",
  "rflasher-core",
  "rflasher-internal",
+ "spin",
  "tock-registers",
  "ufmt",
  "zerocopy",
