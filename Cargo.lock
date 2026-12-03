@@ -750,6 +750,7 @@ dependencies = [
  "fstart-acpi",
  "fstart-core",
  "fstart-crypto",
+ "fstart-ffs",
  "fstart-image-build",
  "fstart-platform-qemu",
  "fstart-tcg",
@@ -1988,6 +1989,7 @@ dependencies = [
 name = "fstart-platform-qemu"
 version = "0.1.0"
 dependencies = [
+ "crabefi-pkcs7",
  "dtoolkit",
  "fstart-arch",
  "fstart-core",
@@ -1995,6 +1997,7 @@ dependencies = [
  "fstart-driver-intel",
  "fstart-driver-tpm",
  "fstart-driver-uart",
+ "fstart-ffs",
  "fstart-image-build",
  "fstart-log",
  "fstart-payload",
@@ -2003,7 +2006,9 @@ dependencies = [
  "fstart-stage",
  "fstart-tcg",
  "heapless",
+ "serde",
  "serde_json",
+ "spin",
  "ufmt",
  "zerocopy",
 ]
