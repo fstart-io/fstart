@@ -27,6 +27,7 @@ pub mod size_report;
 pub mod sizes;
 pub mod swtpm;
 pub mod tpm_log;
+pub mod web;
 
 pub(crate) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
     use std::fmt::Write;
