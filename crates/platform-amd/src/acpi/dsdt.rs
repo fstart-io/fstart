@@ -251,7 +251,7 @@ fn root_bridge(
         name("_HID", &EISAName::new("PNP0A08")),
         name("_CID", &EISAName::new("PNP0A03")),
         name("_UID", &(uid as u32)),
-        name("_SEG", &0u8),
+        name("_SEG", &inputs.pci.segment),
         name("_BBN", &bus),
         rb.domain.map(|d| name("_PXM", &d)).unwrap_or_default(),
         fstart_acpi::pci_root::crs(rb.root),

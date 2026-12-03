@@ -897,6 +897,37 @@ fn a_hex_digit_names_sixteen_root_bridges() {
     assert!(build(&inputs(&ACPI, &cpus, &seventeen, &board)).is_err());
 }
 
+/// One PCI segment: `_SEG`, the MCFG and the IVRS name the one of
+/// [`Inputs::pci`], and a root bridge outside it is refused.
+#[test]
+fn every_table_names_the_one_pci_segment() {
+    let pci = PciRootInfo { segment: 1, ..PCI };
+    let root = fstart_pci::PciRoot::new(
+        pci,
+        [fstart_pci::PciRole::Window.mmio(0xe000_0000, 0x1000_0000)],
+    )
+    .unwrap();
+    let root = [root_bridge(0, &root, 0xfeb0_0000, Some(IOMMU), false)];
+    let (cpus, board) = (cpus(&[0, 1], false), Board::default());
+    let inputs = Inputs {
+        pci,
+        ..inputs(&ACPI, &cpus, &root, &board)
+    };
+    let tables = build(&inputs).unwrap();
+    // Name (_SEG, One)
+    const SEG: [u8; 6] = [0x08, b'_', b'S', b'E', b'G', 0x01];
+    assert!(tables.dsdt.windows(6).any(|w| w == SEG));
+    let table = |signature: &[u8; 4]| {
+        let found = tables.extra.iter().find(|t| &t[..4] == signature);
+        found.unwrap().as_slice()
+    };
+    // The segment of the MCFG's one allocation and of the first IVHD.
+    assert_eq!(table(b"MCFG")[52..54], 1u16.to_le_bytes());
+    assert_eq!(table(b"IVRS")[48 + 16..48 + 18], 1u16.to_le_bytes());
+    // The MCFG has no ECAM for a root bridge of another segment.
+    assert!(build(&Inputs { pci: PCI, ..inputs }).is_err());
+}
+
 /// The table with `signature`: the first match whose length and
 /// checksum hold (the DSDT names devices like tables).
 fn signature<'a>(tables: &'a [u8], signature: &[u8; 4]) -> &'a [u8] {
