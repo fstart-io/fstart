@@ -775,6 +775,9 @@ fn dsdt_disassembles() {
         "0x0000000000000814",
         "Name (_PSD, Package (0x01)",
         "Method (_PIC, 1, NotSerialized)",
+        // The host bridge `_OSC` grants hot plug, PME, AER, the PCIe
+        // capability, LTR and DPC and masks the rest of what is asked.
+        "CDW3 &= 0x000000BF",
         "\\_SB.PCI1.NBIO.NAPE ()",
         "NAPX = 0x14300000",
         "NAPD &= 0xFFFFFFEF",

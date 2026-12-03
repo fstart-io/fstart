@@ -10,8 +10,8 @@
 //! * one `PNP0A08` per root bridge (die, Rome/Milan NBIO), `_UID` and name
 //!   `PCIn` in bus order (the SP3 donors also number by bus, which is why
 //!   their `_UID`s run opposite to the GSI windows on Rome/Milan);
-//! * `_OSC` grants the OS every control it asks for (OS-first; no CPMRAS
-//!   firmware-first AER);
+//! * `_OSC` grants the OS the native PCIe controls it asks for (OS-first; no
+//!   CPMRAS firmware-first AER) and nothing it does not know;
 //! * APIC-mode `_PRT` only, from [`super::prt`] and the MADT GSI windows;
 //! * `_PIC(1)` clears `IOAPIC::FEATURES_ENABLE.FCH` on every NBIO through
 //!   that NBIO's own SMN pair (the donor `NAPE` reaches all NBIOs of
@@ -23,8 +23,9 @@ use alloc::vec::Vec;
 
 use fstart_acpi::aml::{EISAName, IO, Memory32Fixed, Name, PackageBuilder, Path, ResourceTemplate};
 use fstart_acpi::aml_linker::{device_vec, scope_vec};
+use fstart_acpi::osc::{PciControl, pci_host_osc};
 use fstart_acpi::processor::{ProcessorName, processor_device};
-use fstart_acpi::{Aml, AmlError, RawAml, acpi_dsl, gpe};
+use fstart_acpi::{Aml, AmlError, RawAml, gpe};
 use fstart_driver_amd::ccx::power::PowerAml;
 use fstart_driver_amd::fch::aml as fch_aml;
 use fstart_driver_amd::nbio::ioapic::acpi as ioapic_acpi;
@@ -162,19 +163,19 @@ fn wake_gpe(wake: Option<Wake>, uids: impl Iterator<Item = usize>) -> Vec<u8> {
     gpe::notify_wake(wake.gpe, false, &targets)
 }
 
-/// `_OSC` for PCI host bridges: every requested control is granted
-/// (OS-first); an unknown UUID is flagged in CDW1.
+/// `_OSC` for PCI host bridges: the OS gets native hot plug, PME, AER, the
+/// PCIe capability structure, LTR and DPC when it asks for them (OS-first),
+/// and no control beyond those.
 fn osc() -> Vec<u8> {
-    acpi_dsl! {
-        Method("_OSC", 4, NotSerialized) {
-            CreateDwordField(Arg3, 0u8, "CDW1");
-            If (Arg0 != ToUUID("33db4d5b-1ff7-401c-9657-7441c03dd766")) {
-                CDW1 = CDW1 | 4u8;
-            }
-            Return(Arg3);
-        }
-    }
-    .into()
+    pci_host_osc(
+        PciControl::NATIVE_HOT_PLUG::SET
+            + PciControl::SHPC_HOT_PLUG::SET
+            + PciControl::PME::SET
+            + PciControl::AER::SET
+            + PciControl::CAPABILITY::SET
+            + PciControl::LTR::SET
+            + PciControl::DPC::SET,
+    )
 }
 
 /// The LPC bridge (00:14.3): the FCH's ISA devices and the board's.
