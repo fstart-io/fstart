@@ -56,6 +56,7 @@ pub mod flog;
 pub mod gpe;
 pub mod gtdt;
 pub mod hest;
+pub mod hmat;
 pub mod iort;
 pub mod ivrs;
 pub mod lpit;
@@ -68,6 +69,7 @@ pub mod pcct;
 pub mod pci_root;
 pub mod pirq;
 pub mod platform;
+pub mod pptt;
 pub mod processor;
 pub mod slit;
 pub mod smbios;
@@ -78,6 +80,7 @@ pub mod usb;
 pub mod vfct;
 pub mod video;
 pub mod wake;
+pub mod wdat;
 pub mod wsmt;
 
 // Re-export commonly used types from acpi_tables.

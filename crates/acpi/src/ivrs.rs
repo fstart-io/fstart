@@ -147,6 +147,18 @@ pub enum Variety {
     Hpet = 2,
 }
 
+/// Unique ID attached to a [`DeviceEntry::AcpiHid`] (AMD IOMMU spec §5.2.2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AcpiUid {
+    /// UID Format `0`: no UID.
+    #[default]
+    None,
+    /// UID Format `1`: 64-bit integer UID.
+    Integer(u64),
+    /// UID Format `2`: ASCII string UID (e.g. `b"\\_SB.FUR0"`).
+    String(&'static [u8]),
+}
+
 /// An IVHD device entry. Device IDs are `bus << 8 | device << 3 | function`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceEntry {
@@ -175,11 +187,12 @@ pub enum DeviceEntry {
         source: u16,
         dte: u8,
     },
-    /// An ACPI device with an 8-character `_HID`, IVHD 40h only.
+    /// An ACPI device with an 8-character `_HID` and optional `_UID`, IVHD 40h only.
     AcpiHid {
         device: u16,
         hid: [u8; 8],
         dte: u8,
+        uid: AcpiUid,
     },
 }
 
@@ -193,12 +206,48 @@ pub struct Iommu<'a> {
     pub base: u64,
     pub registers: IommuRegisters,
     pub devices: &'a [DeviceEntry],
+    /// IVMD blocks emitted immediately after this IOMMU's IVHD blocks.
+    pub ivmds: &'a [Ivmd],
+}
+
+/// Scope of an IVMD (I/O Virtualization Memory Definition) block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IvmdScope {
+    /// Type `0x20`: applies to all peripherals.
+    All,
+    /// Type `0x21`: applies to one peripheral (`bus << 8 | dev << 3 | func`).
+    Single { segment: u16, device: u16 },
+    /// Type `0x22`: applies to an inclusive peripheral range `start..=end`.
+    Range { segment: u16, start: u16, end: u16 },
+}
+
+/// IVMD flags (AMD IOMMU spec §5.2.3).
+pub mod ivmd_flags {
+    /// Unity (identity) mapped region.
+    pub const UNITY: u8 = 1 << 0;
+    /// Readable by IOMMU.
+    pub const IR: u8 = 1 << 1;
+    /// Writable by IOMMU.
+    pub const IW: u8 = 1 << 2;
+    /// Exclusion range rather than unity-mapped region.
+    pub const EXCLUSION_RANGE: u8 = 1 << 3;
+}
+
+/// One IVMD memory exclusion or unity-mapped range block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ivmd {
+    pub scope: IvmdScope,
+    pub flags: u8,
+    pub start: u64,
+    pub length: u64,
 }
 
 pub struct IvrsConfig<'a> {
     pub iommus: &'a [Iommu<'a>],
     /// Add IVHD 40h blocks with the ACPI HID entries.
     pub acpi_hid: bool,
+    /// Optional IVMD memory exclusion / unity-mapped blocks.
+    pub ivmds: &'a [Ivmd],
 }
 
 #[derive(IntoBytes, Immutable)]
@@ -266,9 +315,28 @@ struct HidEntry {
     uid_length: u8,
 }
 
+#[derive(IntoBytes, Immutable)]
+#[repr(C)]
+struct IvmdBlock {
+    kind: u8,
+    flags: u8,
+    length: U16,
+    device_id: U16,
+    aux_data: U16,
+    pci_segment: U16,
+    reserved: [u8; 6],
+    start: U64,
+    block_length: U64,
+}
+
+const _: () = assert!(core::mem::size_of::<IvmdBlock>() == 32);
+
 const IVHD_10: u8 = 0x10;
 const IVHD_11: u8 = 0x11;
 const IVHD_40: u8 = 0x40;
+const IVMD_ALL: u8 = 0x20;
+const IVMD_SINGLE: u8 = 0x21;
+const IVMD_RANGE: u8 = 0x22;
 
 const SELECT: u8 = 0x02;
 const RANGE_START: u8 = 0x03;
@@ -287,6 +355,35 @@ struct IvrsTablePrefix {
 
 /// Build the IVRS, `None` without an IOMMU. IVinfo comes from the first one.
 pub fn build_ivrs(config: &IvrsConfig) -> Option<Vec<u8>> {
+    // Validate IVMDs (4 KiB aligned start/length, nonzero length, start <= end)
+    // and reject oversized ACPI HID string UIDs (> 255 bytes).
+    let valid_ivmd = |ivmd: &Ivmd| -> bool {
+        if ivmd.length == 0 || ivmd.start & 0xfff != 0 || ivmd.length & 0xfff != 0 {
+            return false;
+        }
+        if ivmd.start.checked_add(ivmd.length).is_none() {
+            return false;
+        }
+        !matches!(ivmd.scope, IvmdScope::Range { start, end, .. } if start > end)
+    };
+    for iommu in config.iommus {
+        for entry in iommu.devices {
+            if let DeviceEntry::AcpiHid {
+                uid: AcpiUid::String(s),
+                ..
+            } = *entry
+                && s.len() > u8::MAX as usize
+            {
+                return None;
+            }
+        }
+        if !iommu.ivmds.iter().all(valid_ivmd) {
+            return None;
+        }
+    }
+    if !config.ivmds.iter().all(valid_ivmd) {
+        return None;
+    }
     let first = config.iommus.first()?;
     let prefix = IvrsTablePrefix {
         iv_info: U32::new(iv_info(&first.registers)),
@@ -301,8 +398,37 @@ pub fn build_ivrs(config: &IvrsConfig) -> Option<Vec<u8>> {
         crate::OEM_REVISION,
     );
     sdt.append_slice(prefix.as_bytes());
+    let emit_ivmd = |sdt: &mut Sdt, ivmd: &Ivmd| {
+        let (kind, device_id, aux_data, pci_segment) = match ivmd.scope {
+            IvmdScope::All => (IVMD_ALL, 0, 0, 0),
+            IvmdScope::Single { segment, device } => (IVMD_SINGLE, device, 0, segment),
+            IvmdScope::Range {
+                segment,
+                start,
+                end,
+            } => (IVMD_RANGE, start, end, segment),
+        };
+        let block = IvmdBlock {
+            kind,
+            flags: ivmd.flags,
+            length: (core::mem::size_of::<IvmdBlock>() as u16).into(),
+            device_id: device_id.into(),
+            aux_data: aux_data.into(),
+            pci_segment: pci_segment.into(),
+            reserved: [0; 6],
+            start: ivmd.start.into(),
+            block_length: ivmd.length.into(),
+        };
+        sdt.append_slice(block.as_bytes());
+    };
     for iommu in config.iommus {
         sdt.append_slice(&blocks(iommu, config.acpi_hid));
+        for ivmd in iommu.ivmds {
+            emit_ivmd(&mut sdt, ivmd);
+        }
+    }
+    for ivmd in config.ivmds {
+        emit_ivmd(&mut sdt, ivmd);
     }
     Some(crate::serialize(&sdt))
 }
@@ -464,17 +590,41 @@ fn device_entry(entry: &DeviceEntry) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        DeviceEntry::AcpiHid { device, hid, dte } => HidEntry {
-            kind: ACPI_HID,
-            device: device.into(),
-            dte,
+        DeviceEntry::AcpiHid {
+            device,
             hid,
-            cid: [0; 8],
-            uid_format: 0,
-            uid_length: 0,
+            dte,
+            uid,
+        } => {
+            let (uid_format, uid_bytes): (u8, &[u8]) = match uid {
+                AcpiUid::None => (0, &[]),
+                AcpiUid::Integer(_) => (1, &[]),
+                AcpiUid::String(s) => (2, s),
+            };
+            let uid_length = match uid {
+                AcpiUid::None => 0,
+                AcpiUid::Integer(_) => 8,
+                AcpiUid::String(s) => s.len().min(u8::MAX as usize) as u8,
+            };
+            let header = HidEntry {
+                kind: ACPI_HID,
+                device: device.into(),
+                dte,
+                hid,
+                cid: [0; 8],
+                uid_format,
+                uid_length,
+            };
+            let mut out =
+                Vec::with_capacity(core::mem::size_of::<HidEntry>() + uid_length as usize);
+            out.extend_from_slice(header.as_bytes());
+            match uid {
+                AcpiUid::None => {}
+                AcpiUid::Integer(v) => out.extend_from_slice(&v.to_le_bytes()),
+                AcpiUid::String(_) => out.extend_from_slice(&uid_bytes[..uid_length as usize]),
+            }
+            out
         }
-        .as_bytes()
-        .to_vec(),
     }
 }
 
@@ -514,6 +664,7 @@ mod tests {
             device: 0x0099,
             hid: *b"AMDI0040",
             dte: 0xf7,
+            uid: AcpiUid::None,
         },
     ];
 
@@ -525,6 +676,7 @@ mod tests {
             base: 0xfe60_0000,
             registers: REGISTERS,
             devices,
+            ivmds: &[],
         }
     }
 
@@ -564,6 +716,7 @@ mod tests {
         let ivrs = build_ivrs(&IvrsConfig {
             iommus: &iommus,
             acpi_hid: false,
+            ivmds: &[],
         })
         .unwrap();
         assert_eq!(&ivrs[..4], b"IVRS");
@@ -600,6 +753,7 @@ mod tests {
         let ivrs = build_ivrs(&IvrsConfig {
             iommus: &iommus,
             acpi_hid: false,
+            ivmds: &[],
         })
         .unwrap();
         let ivhd = &ivrs[48 + 24 + 8..];
@@ -617,6 +771,7 @@ mod tests {
         let ivrs = build_ivrs(&IvrsConfig {
             iommus: &iommus,
             acpi_hid: true,
+            ivmds: &[],
         })
         .unwrap();
         let blocks = blocks_of(&ivrs);
@@ -636,6 +791,7 @@ mod tests {
         let ivrs = build_ivrs(&IvrsConfig {
             iommus: &[legacy, iommu(&DEVICES[..1])],
             acpi_hid: true,
+            ivmds: &[],
         })
         .unwrap();
         assert_eq!(ivrs[36] & 1, 0);
@@ -649,7 +805,8 @@ mod tests {
         assert!(
             build_ivrs(&IvrsConfig {
                 iommus: &[],
-                acpi_hid: false
+                acpi_hid: false,
+                ivmds: &[],
             })
             .is_none()
         );
@@ -676,5 +833,132 @@ mod tests {
                 0x43, 0x00, 0x01, 0, 0, 0xa4, 0x00, 0, 0x04, 0xff, 0x01, 0, 0x02, 0x08, 0x00, 0x01
             ]
         );
+    }
+
+    #[test]
+    fn ivmd_blocks_encode_all_single_and_range() {
+        let per_iommu = [
+            Ivmd {
+                scope: IvmdScope::Single {
+                    segment: 1,
+                    device: 0x0100,
+                },
+                flags: ivmd_flags::EXCLUSION_RANGE,
+                start: 0x8000_0000,
+                length: 0x0020_0000,
+            },
+            Ivmd {
+                scope: IvmdScope::Range {
+                    segment: 2,
+                    start: 0x0200,
+                    end: 0x02ff,
+                },
+                flags: ivmd_flags::UNITY | ivmd_flags::IR,
+                start: 0x9000_0000,
+                length: 0x0001_0000,
+            },
+        ];
+        let mut iommu0 = iommu(&DEVICES[..1]);
+        iommu0.ivmds = &per_iommu;
+        let iommu1 = iommu(&DEVICES[..1]);
+        let iommus = [iommu0, iommu1];
+        let global_ivmds = [Ivmd {
+            scope: IvmdScope::All,
+            flags: ivmd_flags::UNITY | ivmd_flags::IR | ivmd_flags::IW,
+            start: 0x7000_0000,
+            length: 0x0010_0000,
+        }];
+        let ivrs = build_ivrs(&IvrsConfig {
+            iommus: &iommus,
+            acpi_hid: false,
+            ivmds: &global_ivmds,
+        })
+        .unwrap();
+        assert_eq!(ivrs.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
+        let blocks = blocks_of(&ivrs);
+        // Per-IOMMU IVMDs follow IOMMU 0's IVHDs, before IOMMU 1's IVHDs.
+        assert_eq!(
+            blocks.iter().map(|b| b.0).collect::<std::vec::Vec<_>>(),
+            [0x10, 0x11, 0x21, 0x22, 0x10, 0x11, 0x20]
+        );
+        let single = &ivrs[blocks[2].1..blocks[2].1 + 32];
+        assert_eq!(single[1], ivmd_flags::EXCLUSION_RANGE);
+        assert_eq!(u16_at(single, 4), 0x0100);
+        assert_eq!(u16_at(single, 6), 0);
+        assert_eq!(u16_at(single, 8), 1);
+
+        let range = &ivrs[blocks[3].1..blocks[3].1 + 32];
+        assert_eq!(u16_at(range, 4), 0x0200);
+        assert_eq!(u16_at(range, 6), 0x02ff);
+        assert_eq!(u16_at(range, 8), 2);
+
+        let all = &ivrs[blocks[6].1..blocks[6].1 + 32];
+        assert_eq!(all[1], ivmd_flags::UNITY | ivmd_flags::IR | ivmd_flags::IW);
+        assert_eq!(u16_at(all, 2), 32);
+        assert_eq!(u16_at(all, 4), 0);
+        assert_eq!(u16_at(all, 6), 0);
+        assert_eq!(u16_at(all, 8), 0);
+        assert_eq!(&all[16..24], &0x7000_0000u64.to_le_bytes());
+        assert_eq!(&all[24..32], &0x0010_0000u64.to_le_bytes());
+
+        // Oversized (> 255 byte) string UID is rejected rather than truncated.
+        static LONG_UID: [u8; 256] = [b'A'; 256];
+        let bad_dev = [DeviceEntry::AcpiHid {
+            device: 0x00a5,
+            hid: *b"AMDI0020",
+            dte: 0x40,
+            uid: AcpiUid::String(&LONG_UID),
+        }];
+        let bad_iommus = [iommu(&bad_dev)];
+        assert!(
+            build_ivrs(&IvrsConfig {
+                iommus: &bad_iommus,
+                acpi_hid: true,
+                ivmds: &[],
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn acpi_hid_encodes_string_and_integer_uids() {
+        let devices = [
+            DeviceEntry::AcpiHid {
+                device: 0x00a5,
+                hid: *b"AMDI0020",
+                dte: 0x40,
+                uid: AcpiUid::String(b"\\_SB.FUR0"),
+            },
+            DeviceEntry::AcpiHid {
+                device: 0x00a5,
+                hid: *b"AMDI0020",
+                dte: 0x40,
+                uid: AcpiUid::Integer(1),
+            },
+        ];
+        let iommus = [iommu(&devices)];
+        let ivrs = build_ivrs(&IvrsConfig {
+            iommus: &iommus,
+            acpi_hid: true,
+            ivmds: &[],
+        })
+        .unwrap();
+        assert_eq!(ivrs.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
+        let blocks = blocks_of(&ivrs);
+        let ivhd40 = blocks.iter().find(|b| b.0 == 0x40).unwrap().1;
+        let e0 = &ivrs[ivhd40 + 40..ivhd40 + 40 + 31];
+        assert_eq!(e0[0], 0xf0);
+        assert_eq!(u16_at(e0, 1), 0x00a5);
+        assert_eq!(e0[3], 0x40);
+        assert_eq!(&e0[4..12], b"AMDI0020");
+        assert_eq!(e0[20], 2);
+        assert_eq!(e0[21], 9);
+        assert_eq!(&e0[22..31], b"\\_SB.FUR0");
+
+        let e1 = &ivrs[ivhd40 + 40 + 31..ivhd40 + 40 + 31 + 30];
+        assert_eq!(e1[0], 0xf0);
+        assert_eq!(e1[20], 1);
+        assert_eq!(e1[21], 8);
+        assert_eq!(&e1[22..30], &1u64.to_le_bytes());
     }
 }

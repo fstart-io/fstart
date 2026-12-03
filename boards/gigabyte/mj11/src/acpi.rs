@@ -135,6 +135,6 @@ mod tests {
             .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
                 (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
             });
-        assert_eq!((len, hash), (5936, 0x9967_9ce9_7626_1a89));
+        assert_eq!((len, hash), (6064, 0x0dad_92fa_2e44_b5b7));
     }
 }

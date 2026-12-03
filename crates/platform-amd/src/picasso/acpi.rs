@@ -6,7 +6,7 @@ use alloc::{format, vec::Vec};
 use fstart_acpi::AmlError;
 use fstart_acpi::{
     fadt::{Flags, PmProfile},
-    platform::{X86Fadt, x86::IAPC_LEGACY_DEVICES},
+    platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES},
 };
 use fstart_driver_amd::fch::sandstone::legacy::Routes;
 
@@ -30,6 +30,8 @@ pub const ACPI: SocAcpi = SocAcpi {
         pm2_cnt_offset: None,
         pm1_evt_word_access: false,
         gpe0_byte_access: false,
+        low_power_s0: false,
+        reset_reg: Some(ResetReg::CF9),
     },
     bridges: &prt::BRIDGES_RV,
     fch_intx_gsi: Some([16, 17, 18, 19]),
@@ -162,7 +164,7 @@ pub fn emmc(routes: &Routes) -> Result<fstart_core::acpi::AcpiGenericDevice, Aml
 /// The eMMC controller's IOMMU requester: not a PCI function, it gets the
 /// reference's synthetic ID 00:13.1 and passes the legacy interrupts.
 pub fn emmc_requester() -> fstart_acpi::ivrs::DeviceEntry {
-    use fstart_acpi::ivrs::{DeviceEntry, Dte};
+    use fstart_acpi::ivrs::{AcpiUid, DeviceEntry, Dte};
     DeviceEntry::AcpiHid {
         device: fstart_pci::bdf(0, 0x13, 1),
         hid: *b"AMDI0040",
@@ -173,6 +175,7 @@ pub fn emmc_requester() -> fstart_acpi::ivrs::DeviceEntry {
             + Dte::LINT0_PASS::SET
             + Dte::LINT1_PASS::SET)
             .value,
+        uid: AcpiUid::None,
     }
 }
 
@@ -232,6 +235,7 @@ mod tests {
                 device: 0x0099,
                 hid: *b"AMDI0040",
                 dte: 0xf7,
+                uid: fstart_acpi::ivrs::AcpiUid::None,
             }
         );
     }
