@@ -68,7 +68,7 @@ fn entries(raw: u32, nominal_mhz: u32) -> Option<[CpcEntry; 21]> {
     Some(entries)
 }
 
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 #[inline]
 pub(crate) fn aml(enabled: bool, cpus: &crate::mp::Cpus) -> impl Iterator<Item = Vec<u8>> {
     let aml = if enabled { collect(cpus) } else { None };
@@ -78,7 +78,7 @@ pub(crate) fn aml(enabled: bool, cpus: &crate::mp::Cpus) -> impl Iterator<Item =
     aml.unwrap_or_default().into_iter()
 }
 
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 fn collect(cpus: &crate::mp::Cpus) -> Option<Vec<Vec<u8>>> {
     use core::sync::atomic::{AtomicU32, Ordering};
     use fstart_arch::x86::{

@@ -9,17 +9,28 @@ use fstart_arch::x86::{
 };
 
 /// Arm (or park) the AP path of the shared reset entry, which the SoC
-/// releases the APs into.
-fn route_aps(route: ApRoute) {
-    #[cfg(all(feature = "bundle", target_os = "none"))]
-    fstart_arch::x86::psp_reset::set_ap_route(route);
-    #[cfg(not(all(feature = "bundle", target_os = "none")))]
-    let _ = route;
+/// releases the APs into. When `ab_ap_route_addr` is `Some(addr)`, writes
+/// RO's preserved `_sp3_ap_route` word in early DRAM.
+fn route_aps(route: ApRoute, ab_ap_route_addr: Option<u64>) {
+    #[cfg(all(feature = "stage-runtime", target_os = "none"))]
+    {
+        if let Some(addr) = ab_ap_route_addr {
+            // SAFETY: RO placed its `_sp3_ap_route` DRAM address in `AmdTail`
+            // inside the reserved early region; only the BSP writes it while
+            // APs are parked or before SMU release.
+            unsafe { fstart_arch::x86::psp_reset::set_ap_route_at(addr, route) };
+            return;
+        }
+        #[cfg(feature = "bundle")]
+        fstart_arch::x86::psp_reset::set_ap_route(route);
+    }
+    #[cfg(not(all(feature = "stage-runtime", target_os = "none")))]
+    let _ = (route, ab_ap_route_addr);
 }
 
 /// Release one AP per check-in. Shared by SoCs with a serialized PSP
 /// reset path. A failed SMN write or missing AP is fatal, never retried.
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub(crate) fn release_serial<Slot: Copy>(
     slots: &[Slot],
     expected: u16,
@@ -47,6 +58,16 @@ pub struct Cpus {
     pub apic_ids: alloc::vec::Vec<u32>,
 }
 
+/// How APs are brought out of reset for MP bringup.
+#[derive(Clone, Copy, Debug)]
+pub enum ApLaunch {
+    /// Standard INIT-SIPI-SIPI sequence.
+    Sipi,
+    /// Release APs through the reset-vector trampoline, optionally using the
+    /// RO-provided `AP_ROUTE` address in A/B RW mode.
+    ResetVector { ab_route_addr: Option<u64> },
+}
+
 /// Bring up `threads` CPUs (the BSP included, `max_cpus` at most) with the
 /// SoC's driver `cpu`; `release` lets the SoC release that many APs, and
 /// `errors` counts the threads whose init failed. `name` is the log
@@ -57,7 +78,7 @@ pub fn start(
     errors: impl Fn() -> u32,
     threads: u16,
     max_cpus: u16,
-    use_sipi: bool,
+    launch_mode: ApLaunch,
     mut release: impl FnMut(u16) -> Result<(), u32>,
 ) -> Result<Cpus, &'static str> {
     let drivers: [&dyn CpuDriver; 1] = [cpu];
@@ -66,19 +87,20 @@ pub fn start(
         num_cpus: threads,
         max_cpus,
     };
-    let mp = if use_sipi {
-        mp::mp_init(&config)
-    } else {
-        let route = ApRoute::to(mp::AP_BOOTSTRAP_ADDRESS).map_err(|_| "AP route")?;
-        let mut launch = |aps: u16| {
-            // The APs leave the reset entry for the SIPI trampoline the MP
-            // engine installed before calling this.
-            route_aps(route);
-            release(aps)
-        };
-        let mp = mp::mp_init_with_launcher(&config, &mut launch);
-        route_aps(ApRoute::PARK);
-        mp
+    let mp = match launch_mode {
+        ApLaunch::Sipi => mp::mp_init(&config),
+        ApLaunch::ResetVector { ab_route_addr } => {
+            let route = ApRoute::to(mp::AP_BOOTSTRAP_ADDRESS).map_err(|_| "AP route")?;
+            let mut launch = |aps: u16| {
+                // The APs leave the reset entry for the SIPI trampoline the MP
+                // engine installed before calling this.
+                route_aps(route, ab_route_addr);
+                release(aps)
+            };
+            let mp = mp::mp_init_with_launcher(&config, &mut launch);
+            route_aps(ApRoute::PARK, ab_route_addr);
+            mp
+        }
     };
     let errors = errors();
     let mp = match mp {

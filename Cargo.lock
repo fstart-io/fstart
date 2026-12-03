@@ -1900,6 +1900,7 @@ dependencies = [
 name = "fstart-platform-amd"
 version = "0.1.0"
 dependencies = [
+ "crabefi-pkcs7",
  "embedded-hal",
  "embedded-hal-bus",
  "fstart-acpi",
@@ -1913,6 +1914,7 @@ dependencies = [
  "fstart-driver-tpm",
  "fstart-driver-uart",
  "fstart-driver-vbios",
+ "fstart-ffs",
  "fstart-image-build",
  "fstart-log",
  "fstart-options",
@@ -1923,6 +1925,7 @@ dependencies = [
  "fstart-stage",
  "fstart-tcg",
  "heapless",
+ "portable-atomic",
  "serde",
  "serde_json",
  "sha2 0.11.0",

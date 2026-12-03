@@ -68,4 +68,98 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn siena_ab_plan_emits_ro_rw_and_slot_layout() {
+        use crate::ab::{AB_NVRAM_OFFSET, AB_NVRAM_SIZE, AB_RO_FLASH_OFFSET, AB_RO_SIZE};
+        use crate::board::{AbUpdateConfig, Board, SocId, TpmFloorPolicy};
+        use crate::rs::ab as siena_ab;
+        use fstart_image_build::build_plan::{BuildPlan, ImageOperation};
+        use fstart_image_build::plan::BuildSelection;
+
+        const TEST_GUID: [u8; 16] = [
+            0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00,
+            0x12, 0x34,
+        ];
+        struct S8040Ab;
+        impl Board for S8040Ab {
+            fn acpi_board() -> crate::acpi::Board {
+                crate::acpi::Board::default()
+            }
+            const NAME: &'static str = "tyan-s8040";
+            const SOCS: &'static [SocId] = &[SocId::Siena];
+            const MAX_CPUS: u16 = 128;
+            const AB_UPDATE: Option<AbUpdateConfig> = Some(AbUpdateConfig {
+                image_family: "tyan-s8040",
+                firmware_guid: TEST_GUID,
+                lowest_supported_version: 1,
+                capsule_trust_certs: &[],
+                tpm_floor: TpmFloorPolicy::OptionalHeader {
+                    provision: true,
+                    halt_on_removal: false,
+                },
+            });
+        }
+
+        let mut selection = BuildSelection {
+            payload: Some("uefi".into()),
+            options: [
+                ("ab".into(), "true".into()),
+                ("blobs".into(), "/tmp/siena-blobs".into()),
+                ("dev-keys".into(), "true".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        selection.manifests.board = serde_json::json!({
+            "board": "tyan-s8040",
+            "amd": {
+                "soc": "siena",
+                "apcb": { "entries": [{ "type": 0x68, "file": "tyan-s8040/apcb.bin" }] },
+            },
+        });
+        selection.manifests.platform = serde_json::json!({
+            "amd": {
+                "siena": {
+                    "bios-directory": "Family19h",
+                    "levels": 2,
+                    "efs-offset": 0x2_0000,
+                    "partition-end": 0x80_0000,
+                    "psp": [{ "type": 1, "file": "siena/boot.bin" }],
+                    "bios": [],
+                    "microcode": [{ "equivalence-id": 0xaa02, "file": "siena/ucode.bin" }],
+                }
+            }
+        });
+        let options = selection.options().unwrap();
+        let plan = crate::host::resolve_board::<S8040Ab>(&selection, &options).unwrap();
+        assert_eq!(plan.stages, ["ro", "stage"]);
+        assert_eq!(
+            plan.ffs_assembly().unwrap().image_family.as_deref(),
+            Some("tyan-s8040")
+        );
+        let efs = plan
+            .images
+            .iter()
+            .find_map(|s| match &s.operation {
+                ImageOperation::AmdEfs(a) => Some(a.as_ref()),
+                _ => None,
+            })
+            .expect("AmdEfs step");
+        assert_eq!(efs.stage_unit, "ro");
+        assert_eq!(efs.ab, Some(siena_ab::slot_layout()));
+        assert_eq!(efs.reset_size, AB_RO_SIZE);
+        assert_eq!(efs.reset_destination, siena_ab::RO_DRAM_BASE);
+        assert_eq!(
+            efs.nvram.map(|n| (n.offset, n.size)),
+            Some((AB_NVRAM_OFFSET, AB_NVRAM_SIZE))
+        );
+        let fstart_image_build::amd::assembly::Firmware::Packed { reset_offset, .. } =
+            &efs.firmware;
+        assert_eq!(*reset_offset, Some(AB_RO_FLASH_OFFSET));
+
+        let json = serde_json::to_string(&plan).unwrap();
+        let back: BuildPlan = serde_json::from_str(&json).unwrap();
+        back.order().unwrap();
+    }
 }

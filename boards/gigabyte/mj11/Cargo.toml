@@ -42,6 +42,10 @@ features = ["ec0"]
 [features]
 default = []
 ec0 = []
+# Development/CI-only capsule verification certificate (never enable in production).
+dev-keys = []
+# Fault-injection hook for automated A/B rollback testing (requires dev-keys).
+fail-trial = ["fstart-platform-amd/fail-trial"]
 # The SMM handler module, enabled only for the SMM image.
 smm = ["fstart-platform-amd/smm"]
 
@@ -65,7 +69,19 @@ tock-registers = { workspace = true }
 # The pinned ACPI tables (src/acpi.rs).
 fstart-core = { workspace = true }
 
-# The only stage, which the PSP copies to DRAM: src/bin/stage.rs.
+# The stage binary: monolithic reset image or A/B RW stage loaded by `ro`.
+[[bin]]
+name = "stage"
+path = "src/bin/stage.rs"
+test = false
+bench = false
+
+# The immutable RO selector stage (PSP BIOS directory entry 0x62) in A/B builds.
+[[bin]]
+name = "ro"
+path = "src/bin/ro.rs"
+test = false
+bench = false
 
 [lints]
 workspace = true

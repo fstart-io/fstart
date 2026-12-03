@@ -268,3 +268,89 @@ fn zeppelin_packs_a_two_level_native_image() {
     vendor.set_option("image-config", "vendor.rom");
     assert!(resolve::<Mj11>(vendor).is_err());
 }
+
+#[test]
+fn zeppelin_ab_plan_emits_ro_rw_and_update_contract() {
+    struct Mj11Ab;
+    impl Board for Mj11Ab {
+        const NAME: &'static str = "mj11-ab";
+        const SOCS: &'static [SocId] = &[SocId::Zeppelin];
+        const MAX_CPUS: u16 = 32;
+        fn acpi_board() -> crate::acpi::Board {
+            crate::acpi::Board::default()
+        }
+        const AB_UPDATE: Option<crate::board::AbUpdateConfig> =
+            Some(crate::board::AbUpdateConfig {
+                image_family: "gigabyte-mj11-ec1",
+                firmware_guid: [0x11; 16],
+                lowest_supported_version: 1,
+                capsule_trust_certs: &[],
+                tpm_floor: crate::board::TpmFloorPolicy::Disabled,
+            });
+    }
+
+    let mut selection = BuildSelection {
+        payload: Some("uefi".into()),
+        options: [
+            ("ab".into(), "true".into()),
+            ("blobs".into(), nested_blobs("mj11")),
+            ("dev-keys".into(), "true".into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    selection.manifests.board = serde_json::json!({
+        "board": "mj11",
+        "amd": { "soc": "zeppelin", "apcb": { "entries": [
+            { "type": 0x60, "level": 2, "file": "board/apcb.bin" },
+        ]}},
+    });
+    selection.manifests.platform = serde_json::json!({ "amd": { "zeppelin": {
+        "bios-directory": "Family17hModel00", "levels": 2,
+        "efs-offset": 0x2_0000, "partition-end": 0x29_4000,
+        "spi-read-mode": 7, "spi-speed": 1,
+        "psp": [
+            { "type": 0, "level": 1, "file": "psp/key.bin" },
+            { "type": 0x0b, "level": 2, "value": 1 },
+        ],
+        "bios": [{ "type": 0x63, "level": 2, "erased": 0x2_0000 }],
+    }}});
+
+    let plan = resolve::<Mj11Ab>(selection).unwrap();
+    assert_eq!(plan.stages, ["ro", "stage"]);
+
+    let ro = plan.units.iter().find(|u| u.name == "ro").unwrap();
+    let UnitOutput::Executable {
+        load_address: ro_addr,
+        flat_capacity: ro_cap,
+        ..
+    } = ro.output
+    else {
+        unreachable!()
+    };
+    assert_eq!(ro_addr, crate::zeppelin::ab::RO_DRAM_BASE);
+    assert_eq!(ro_cap, u64::from(crate::ab::AB_RO_SIZE));
+
+    let rw = plan.units.iter().find(|u| u.name == "stage").unwrap();
+    assert!(rw.features.contains(&"ab-rw".to_string()));
+    assert!(rw.board_features.contains(&"dev-keys".to_string()));
+    let UnitOutput::Executable {
+        load_address: rw_addr,
+        flat_capacity: rw_cap,
+        ..
+    } = rw.output
+    else {
+        unreachable!()
+    };
+    assert_eq!(rw_addr, crate::zeppelin::ab::RW_IMAGE_BASE);
+    assert_eq!(rw_cap, crate::ab::AB_RW_IMAGE_SIZE);
+
+    let image = amd(&plan);
+    assert_eq!(image.stage_unit, "ro");
+    assert_eq!(image.reset_destination, crate::zeppelin::ab::RO_DRAM_BASE);
+    assert_eq!(image.reset_size, crate::ab::AB_RO_SIZE);
+    assert_eq!(image.ab, Some(crate::zeppelin::ab::slot_layout()));
+    let ffs = image.ffs.as_ref().unwrap();
+    assert_eq!(ffs.offset, crate::zeppelin::ab::SLOT_A_OFFSET);
+    assert_eq!(ffs.size, crate::zeppelin::ab::SLOT_SIZE);
+}

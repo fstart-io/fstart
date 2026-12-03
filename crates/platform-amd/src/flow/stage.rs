@@ -65,11 +65,15 @@ pub struct Early<S: Soc> {
     config: S::Config,
     msr: NativeMsr,
     entered: Entered<S>,
+    boot: crate::ab::BootSource,
 }
 
 impl<S: Soc> Early<S> {
     fn enter(board: crate::board::Facts, config: S::Config) -> Self {
-        fstart_stage::anchor::initial_stage();
+        let boot = crate::ab::BootSource::from_entry();
+        if boot.is_reset() {
+            fstart_stage::anchor::initial_stage();
+        }
         // SAFETY: BSP only, single-threaded cold boot.
         let msr = unsafe { NativeMsr::new() };
         // A failure is reported once there is a console.
@@ -79,6 +83,7 @@ impl<S: Soc> Early<S> {
             config,
             msr,
             entered,
+            boot,
         }
     }
 
@@ -111,6 +116,7 @@ impl<S: Soc> Early<S> {
                     clock,
                     pre_init,
                 },
+            boot,
         } = self;
         post(0x31);
         // Nothing can be logged yet; the POST code shows where.
@@ -126,7 +132,7 @@ impl<S: Soc> Early<S> {
             fail::<S>(what);
         }
 
-        let bist = fstart_arch::x86::psp_reset::bsp_bist();
+        let bist = boot.bsp_bist();
         if bist != 0 {
             fstart_log::error!("{}: BSP BIST {}", S::NAME, Hex(bist.into()));
             fail::<S>("BIST");
@@ -148,7 +154,7 @@ impl<S: Soc> Early<S> {
             nvram,
             options,
             flow,
-        } = S::map(&mut hw, &mut soc_config, &board, &msr, clock)
+        } = S::map(&mut hw, &mut soc_config, &board, &msr, clock, &boot)
             .unwrap_or_else(|what| fail::<S>(what));
         post(0x32);
 
@@ -170,6 +176,7 @@ impl<S: Soc> Early<S> {
                 nvram,
                 options,
                 flow,
+                boot,
             },
             phase: Console,
         }
@@ -198,6 +205,8 @@ struct Machine<S: Soc> {
     options: fstart_options::Report,
     /// What the SoC's flow services keep between the phases.
     flow: S::Flow,
+    /// How this stage was entered (monolithic PSP reset image or A/B RW).
+    boot: crate::ab::BootSource,
 }
 
 /// The stage after the console, in phase `P`.
@@ -412,14 +421,20 @@ fn bring_up_cpus<S: Soc>(
     let ctx = machine.ctx();
     let cpu = S::cpu_driver(&ctx, &mut chipset, fstart_stage::microcode_blob())?;
     let threads = S::threads(&ctx, &chipset)?;
-    let use_sipi = S::use_sipi_ap_launch(&ctx, &chipset);
+    let launch = if S::use_sipi_ap_launch(&ctx, &chipset) {
+        mp::ApLaunch::Sipi
+    } else {
+        mp::ApLaunch::ResetVector {
+            ab_route_addr: machine.boot.ap_route_addr(),
+        }
+    };
     let cpus = mp::start(
         S::NAME,
         &cpu,
         || S::cpu_errors(&cpu),
         threads,
         ctx.board.max_cpus,
-        use_sipi,
+        launch,
         |aps| S::release_aps(&ctx, &chipset, aps),
     )?;
     let state = S::cpus_up(&ctx, chipset, &cpus.mp, &cpus.apic_ids)?;
@@ -622,6 +637,7 @@ impl<S: Soc> Stage<S, Published<S>> {
             &silicon.state,
             &machine.flow,
             &machine.options,
+            &machine.boot,
         )
     }
 }

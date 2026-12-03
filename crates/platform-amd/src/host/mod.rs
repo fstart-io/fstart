@@ -30,7 +30,7 @@ use fstart_core::{
     PayloadConfig, Platform, StageBuildConfig, StageLayout, hstr,
 };
 use fstart_image_build::build_plan::{
-    BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly, InputFile,
+    BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly, FileBinding, InputFile,
     SmmRelocation, SmmUnit, UnitOutput,
 };
 use fstart_image_build::plan::{
@@ -42,15 +42,27 @@ use std::string::{String, ToString};
 use std::{format, vec};
 
 /// The firmware unit (and FFS file) name of the stage, which the PSP
-/// copies to DRAM as the BIOS reset image.
+/// copies to DRAM as the BIOS reset image (or, in A/B mode, the RW stage
+/// loaded from the active RW FFS slot by `ro`).
 pub const STAGE_UNIT: &str = "stage";
-/// Platform feature that bundles the stage runtime.
+/// The immutable RO selector stage unit in A/B builds.
+pub const RO_UNIT: &str = "ro";
+/// Platform feature that bundles the monolithic stage runtime.
 pub const STAGE_FEATURE: &str = "bundle";
+/// Platform feature for the A/B RO selector stage.
+pub const AB_RO_FEATURE: &str = "ab-ro";
 /// The SMM image unit; packed into FFS as `smm.bin`.
 pub const SMM_UNIT: &str = "smm";
 /// Platform features of the SMM unit: the handler and its binding macro
 /// with the SMM panic handler.
 pub const SMM_FEATURES: [&str; 2] = ["smm", "bundle-smm"];
+/// A/B RW-unit compiler input: a production X.509 DER certificate CrabEFI
+/// trusts for capsule PKCS#7 signatures, supplied with
+/// `fbuild --compiler-input FSTART_CAPSULE_TRUST_CERT=cert.der` and linked
+/// into the RW stage only (`build.rs`, [`crate::ab::BUILD_CAPSULE_TRUST_CERT`]).
+pub const CAPSULE_TRUST_CERT_ENV: &str = "FSTART_CAPSULE_TRUST_CERT";
+/// Largest capsule trust certificate a build accepts.
+pub const CAPSULE_TRUST_CERT_CAPACITY: u64 = 0x4000;
 /// Per-thread SMM stack: the linked handler's deepest static call path
 /// (it has no indirect calls) needs about 1 KiB; 128 threads take 1 MiB of
 /// the 8 MiB TSEG.
@@ -248,6 +260,28 @@ fn smm_unit(max_cpus: u16) -> CompilationUnit {
     .into()
 }
 
+/// Static small-code-model rustflags shared by AMD stage binaries (`stage` and `ro`).
+fn amd_stage_rustflags() -> std::vec::Vec<String> {
+    [
+        "-Zub-checks=no",
+        "-Crelocation-model=static",
+        "-Ccode-model=small",
+        "-Clink-arg=-no-pie",
+        "-Cno-redzone=yes",
+        "-Zplt=yes",
+        "--cfg",
+        "curve25519_dalek_backend=\"serial\"",
+        "--cfg",
+        "sha1_backend=\"soft\"",
+        "--cfg",
+        "sha2_backend=\"soft\"",
+        "--cfg",
+        "sha2_backend_soft=\"compact\"",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 /// The reset image with the board's SMM unit and optional payload.
 fn stage_unit(host: &Host, payload: Payload) -> Result<CompilationUnit, String> {
     let mut stage = linked_stage(STAGE_UNIT, &host.layout)?;
@@ -267,24 +301,7 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
         features: vec![STAGE_FEATURE.into()],
         build_std: Some("core,alloc".into()),
         release_only: true,
-        rustflags: [
-            "-Zub-checks=no",
-            "-Crelocation-model=static",
-            "-Ccode-model=small",
-            "-Clink-arg=-no-pie",
-            "-Cno-redzone=yes",
-            "-Zplt=yes",
-            "--cfg",
-            "curve25519_dalek_backend=\"serial\"",
-            "--cfg",
-            "sha1_backend=\"soft\"",
-            "--cfg",
-            "sha2_backend=\"soft\"",
-            "--cfg",
-            "sha2_backend_soft=\"compact\"",
-        ]
-        .map(String::from)
-        .to_vec(),
+        rustflags: amd_stage_rustflags(),
         linker_script: Some(layout.linker_script()?),
         environment_values: BTreeMap::new(),
         bindings: vec![],
@@ -294,6 +311,79 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
             expectations: layout.expectations()?,
             load_address: layout.image.base,
             flat_capacity: layout.image.size,
+        },
+    })
+}
+
+/// The immutable A/B RO selector stage: linked at `AB_RO_DRAM_BASE`
+/// (`0x75f8_0000..0x7600_0000`) through `amd_psp_reset.S`.
+fn ro_unit(host: &Host, ro_layout: &Layout) -> Result<CompilationUnit, String> {
+    Ok(CompilationUnit {
+        name: RO_UNIT.into(),
+        cargo_target: CargoTarget::BoardBinary,
+        target: "x86_64-unknown-none".into(),
+        features: vec![AB_RO_FEATURE.into()],
+        build_std: Some("core,alloc".into()),
+        release_only: host.release_only,
+        rustflags: amd_stage_rustflags(),
+        linker_script: Some(ro_layout.linker_script()?),
+        environment_values: BTreeMap::new(),
+        bindings: vec![],
+        file_bindings: vec![],
+        board_features: vec![],
+        output: UnitOutput::Executable {
+            expectations: ro_layout.expectations()?,
+            load_address: ro_layout.image.base,
+            flat_capacity: ro_layout.image.size,
+        },
+    })
+}
+
+/// The updatable A/B RW stage: linked at `rw_base.early.base + AB_RW_IMAGE_OFFSET`,
+/// entered at `_start_ram` from RO.
+fn rw_stage_unit(
+    host: &Host,
+    rw_base: &Layout,
+    payload: Payload,
+    options: &HostOptions,
+    capsule_cert: Option<&str>,
+) -> Result<CompilationUnit, String> {
+    use crate::ab::host as ab_host;
+    let rw_link = ab_host::rw_link_layout(rw_base);
+    let mut board_features = std::vec::Vec::new();
+    if options.dev_keys {
+        board_features.push("dev-keys".into());
+    }
+    if options.fail_trial {
+        board_features.push("fail-trial".into());
+    }
+    Ok(CompilationUnit {
+        name: STAGE_UNIT.into(),
+        cargo_target: CargoTarget::BoardBinary,
+        target: "x86_64-unknown-none".into(),
+        features: core::iter::once("ab-rw")
+            .chain(payload.feature(host.i2c_input))
+            .map(String::from)
+            .collect(),
+        build_std: Some("core,alloc".into()),
+        release_only: host.release_only,
+        rustflags: amd_stage_rustflags(),
+        linker_script: Some(ab_host::rw_linker_script(rw_base)?),
+        environment_values: BTreeMap::new(),
+        bindings: vec![],
+        file_bindings: capsule_cert
+            .map(|path| FileBinding {
+                environment: CAPSULE_TRUST_CERT_ENV.into(),
+                path: path.into(),
+                capacity: CAPSULE_TRUST_CERT_CAPACITY,
+            })
+            .into_iter()
+            .collect(),
+        board_features,
+        output: UnitOutput::Executable {
+            expectations: ab_host::rw_expectations(rw_base)?,
+            load_address: rw_link.image.base,
+            flat_capacity: rw_link.image.size,
         },
     })
 }
@@ -384,6 +474,107 @@ pub(super) fn ffs_for_layout(
         security_version: 0,
         rw_slot: false,
         omit_stages: vec![],
+        image_family: None,
+    }
+}
+
+/// The signed RW-slot FFS image for AMD RO/A/B: carries the LZ4-compressed RW
+/// `stage` (bound as `BootstrapRole::Mainstage`), microcode, and payload.
+#[allow(clippy::too_many_arguments)]
+fn ab_ffs(
+    layout: &Layout,
+    ro_layout: &Layout,
+    slot_base: u64,
+    slot_size: u32,
+    payload: Payload,
+    config: Option<PayloadConfig>,
+    microcode: Option<MicrocodeConfig>,
+    options: &HostOptions,
+    image_family: &'static str,
+    tseg_size: u64,
+    max_cpus: u16,
+) -> FfsAssembly {
+    use crate::ab::AB_RW_IMAGE_OFFSET;
+    use fstart_core::{Compression, RunsFrom, StageConfig, hvec};
+    use fstart_image_build::build_plan::BootstrapRole;
+
+    let rw_load_addr = layout.early.base + AB_RW_IMAGE_OFFSET;
+    let region = |name: &str, span: Region, kind| MemoryRegion {
+        name: hstr(name),
+        base: span.base,
+        size: span.size,
+        kind,
+    };
+    let stages = hvec([
+        StageConfig {
+            name: hstr(RO_UNIT),
+            build: StageBuildConfig {
+                load_next_stage: Some(hstr(STAGE_UNIT)),
+                verify_firmware: true,
+                ..Default::default()
+            },
+            load_addr: ro_layout.image.base,
+            stack_size: ro_layout.stack.size as u32,
+            heap_size: Some(ro_layout.heap.size as u32),
+            runs_from: RunsFrom::Rom,
+            compression: Compression::None,
+            data_addr: Some(ro_layout.data.base),
+        },
+        StageConfig {
+            name: hstr(STAGE_UNIT),
+            build: StageBuildConfig {
+                firmware_image: Some(FirmwareImageConfig::default()),
+                verify_firmware: true,
+                payload: payload != Payload::Halt,
+                pci: true,
+                acpi: true,
+                ..Default::default()
+            },
+            load_addr: rw_load_addr,
+            stack_size: layout.stack.size as u32,
+            heap_size: Some(layout.heap.size as u32),
+            runs_from: RunsFrom::Ram,
+            compression: Compression::Lz4,
+            data_addr: Some(layout.data.base),
+        },
+    ]);
+    FfsAssembly {
+        platform: Platform::X86_64,
+        memory: vec![
+            region("flash", layout.flash, fstart_core::RegionKind::Rom),
+            region("early", layout.early, fstart_core::RegionKind::Ram),
+        ],
+        flash: None,
+        bootstrap: vec![(STAGE_UNIT.into(), BootstrapRole::Mainstage)],
+        stages: StageLayout::MultiStage(stages),
+        security: fstart_core::default_security_config(),
+        payload: config,
+        microcode,
+        data_assets: vec![],
+        file_assets: vec![],
+        smm: Some(fstart_image_build::build_plan::SmmFfsImage {
+            unit: SMM_UNIT.into(),
+            amd_tseg_check: Some(fstart_image_build::build_plan::AmdTsegCheck {
+                tseg_size,
+                max_cpus,
+            }),
+        }),
+        full_flash_image: false,
+        boot_image_format: BootImageFormat::None,
+        boot_hart_id: 0,
+        build: BoardBuildPolicy {
+            // `build_rw_slot_image_with_root` only uses the slot size (all
+            // RW-slot FFS offsets are slot-relative and no LocatorRef is
+            // embedded); at runtime `ab::rw::mount_ab_ffs` publishes the actual
+            // booted slot's CPU aperture (`rom_window_base + active_slot.offset`).
+            firmware_image: FirmwareImagePolicy::memory_mapped(slot_base, u64::from(slot_size)),
+            ..Default::default()
+        },
+        fw_version: options.fw_version.unwrap_or(1),
+        security_version: options.security_version.unwrap_or(1),
+        rw_slot: true,
+        omit_stages: vec![RO_UNIT.into()],
+        image_family: Some(image_family.into()),
     }
 }
 
@@ -394,25 +585,68 @@ pub fn resolve(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
-    resolve_with_apcb(host, selection, options, |_| Default::default())
+    if options.ab.unwrap_or(false) {
+        return Err(format!("{} does not have an A/B update policy", host.name).into());
+    }
+    resolve_inner(host, selection, options, None, |_| Default::default())
 }
 
-fn resolve_with_apcb(
+fn resolve_inner(
     host: &Host,
     selection: &BuildSelection,
     options: &HostOptions,
+    ab_cfg: Option<crate::board::AbUpdateConfig>,
     board_apcb: impl Fn(crate::board::SocId) -> fstart_image_build::amd::apcb::ApcbOverlay,
 ) -> Result<BuildPlan, PlanError> {
     selection.reject_debug()?;
     selection.validate_compiler_files()?;
-    if !selection.compiler_files.is_empty() {
-        return Err(format!("{} takes no compiler inputs", host.name).into());
+    // An A/B RW stage takes a production capsule trust certificate; nothing
+    // else takes compiler inputs.
+    if selection
+        .compiler_files
+        .iter()
+        .any(|input| ab_cfg.is_none() || input.environment != CAPSULE_TRUST_CERT_ENV)
+    {
+        return Err(format!(
+            "{} takes no compiler inputs{}",
+            host.name,
+            if ab_cfg.is_some() {
+                " but FSTART_CAPSULE_TRUST_CERT"
+            } else {
+                ""
+            }
+        )
+        .into());
     }
     if host.max_cpus == 0 {
         return Err("CPU population must be nonzero".into());
     }
     let payload = Payload::select(selection, &options.x86_linux)?;
     let config = payload.config(&options.x86_linux)?;
+
+    if let Some(ab_cfg) = ab_cfg {
+        return resolve_ab(
+            host,
+            selection,
+            options,
+            payload,
+            config,
+            ab_cfg,
+            &board_apcb,
+        );
+    }
+
+    if options.dev_keys
+        || options.fail_trial
+        || options.fw_version.is_some()
+        || options.security_version.is_some()
+    {
+        return Err(
+            "dev-keys, fail-trial, fw-version and security-version require A/B mode (--option ab=true)"
+                .into(),
+        );
+    }
+
     let window = host.layout.ffs;
     // The kernel is the one file a caller supplies (`--kernel`); the
     // assembler enforces what actually fits next to the other files.
@@ -448,6 +682,116 @@ fn resolve_with_apcb(
     Ok(plan)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn resolve_ab(
+    host: &Host,
+    selection: &BuildSelection,
+    options: &HostOptions,
+    payload: Payload,
+    config: Option<PayloadConfig>,
+    ab_cfg: crate::board::AbUpdateConfig,
+    board_apcb: &impl Fn(crate::board::SocId) -> fstart_image_build::amd::apcb::ApcbOverlay,
+) -> Result<BuildPlan, PlanError> {
+    use crate::rs::{Variant, ab as siena_ab};
+    use crate::soc::Init;
+    use crate::sp3::ab as sp3_ab;
+    use crate::zeppelin::ab as zeppelin_ab;
+
+    if payload == Payload::UefiBasic {
+        return Err(
+            "AMD A/B mode requires '--payload uefi' or '--payload uefi-ui', not 'uefi-basic'"
+                .into(),
+        );
+    }
+    if options.fail_trial && !options.dev_keys {
+        return Err("fail-trial requires dev-keys=true".into());
+    }
+    let capsule_cert = selection
+        .compiler_files
+        .iter()
+        .find(|input| input.environment == CAPSULE_TRUST_CERT_ENV)
+        .map(|input| input.path.as_str());
+    let (ro_layout, rw_base_layout, slot_offset, slot_size) = match &host.image {
+        Image::Dual(_) => (
+            sp3_ab::RO_LAYOUT,
+            host.layout,
+            sp3_ab::SLOT_A_OFFSET,
+            sp3_ab::SLOT_SIZE,
+        ),
+        Image::Single(single) if single.soc == crate::siena::Dense::NAME => (
+            siena_ab::RO_LAYOUT,
+            host.layout,
+            siena_ab::SLOT_A_OFFSET,
+            siena_ab::SLOT_SIZE,
+        ),
+        Image::Single(single) if single.soc == crate::zeppelin::Zeppelin::NAME => (
+            zeppelin_ab::RO_LAYOUT,
+            zeppelin_ab::RW_BASE_LAYOUT,
+            zeppelin_ab::SLOT_A_OFFSET,
+            zeppelin_ab::SLOT_SIZE,
+        ),
+        _ => {
+            return Err(format!(
+                "{}: AMD A/B firmware updates are currently supported on SP3, Siena, and Zeppelin",
+                host.name
+            )
+            .into());
+        }
+    };
+    let slot_base = host.layout.flash.base + u64::from(slot_offset);
+    let inputs = if payload == Payload::Linux {
+        vec![InputFile {
+            name: "kernel".into(),
+            default: None,
+            capacity: u64::from(slot_size),
+        }]
+    } else {
+        vec![]
+    };
+    let images = {
+        let make_ffs = |microcode| {
+            ab_ffs(
+                &rw_base_layout,
+                &ro_layout,
+                slot_base,
+                slot_size,
+                payload,
+                config,
+                microcode,
+                options,
+                ab_cfg.image_family,
+                host.tseg_size,
+                host.max_cpus,
+            )
+        };
+        match &host.image {
+            Image::Dual(image) => {
+                image.ab_images(host, selection, options, make_ffs, board_apcb)?
+            }
+            Image::Single(image) => {
+                image.ab_images(host, selection, options, make_ffs, board_apcb)?
+            }
+        }
+    };
+    let plan = BuildPlan {
+        payload: payload.name().into(),
+        platform: Platform::X86_64,
+        stages: vec![RO_UNIT.into(), STAGE_UNIT.into()],
+        inputs,
+        images,
+        run: None,
+        options: Default::default(),
+        units: vec![
+            smm_unit(host.max_cpus),
+            ro_unit(host, &ro_layout)?,
+            rw_stage_unit(host, &rw_base_layout, payload, options, capsule_cert)?,
+        ],
+    };
+    plan.order()?;
+    plan.validate_compiler_selections(selection)?;
+    Ok(plan)
+}
+
 /// The host data of board `B`: its SoC's image, or the SP3 flash with a
 /// half per SoC it lists.
 pub fn host<B: Board>() -> Result<Host, String> {
@@ -474,15 +818,37 @@ pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
+    use fstart_image_build::options::OptionStore;
+
+    let ab_enabled = options.ab.unwrap_or(false);
     if let Some(halves) = B::SP5_HALVES {
+        if ab_enabled
+            || options.fw_version.is_some()
+            || options.security_version.is_some()
+            || options.dev_keys
+            || options.fail_trial
+        {
+            return Err(format!("{} does not support A/B firmware updates", B::NAME).into());
+        }
         return paired::resolve::<B>(halves, selection, options);
     }
-    let host = host::<B>()?;
-    let mut plan = resolve_with_apcb(&host, selection, options, |soc| {
+    let mut host = host::<B>()?;
+    let ab_cfg = if ab_enabled {
+        let Some(cfg) = B::AB_UPDATE else {
+            return Err(format!("{} does not support A/B firmware updates", B::NAME).into());
+        };
+        host.option_store = Some(OptionStore::Varstore {
+            offset: crate::ab::AB_NVRAM_OFFSET,
+            size: crate::ab::AB_NVRAM_SIZE,
+        });
+        Some(cfg)
+    } else {
+        None
+    };
+    let mut plan = resolve_inner(&host, selection, options, ab_cfg, |soc| {
         board_apcb_overlay::<B>(soc, options.vendor_apcb)
     })?;
     plan.options = self::options::<B>(&host, selection.log_level.as_deref())?;
-    use fstart_image_build::options::OptionStore;
     plan.options.secure_boot = matches!(plan.options.store, Some(OptionStore::Varstore { .. }))
         && Payload::select(selection, &options.x86_linux)?.secure_boot();
     Ok(plan)

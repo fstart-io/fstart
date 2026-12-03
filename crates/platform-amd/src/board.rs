@@ -169,7 +169,6 @@ pub trait Board: 'static {
     fn acpi_soc_sb_aml(_soc: SocId) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
         Ok(alloc::vec::Vec::new())
     }
-
     /// Board-owned APCB v3 token overrides for `soc` (applied at host image
     /// assembly time, before any `Cargo.toml` `apcb-tokens` escape hatch).
     fn apcb_tokens(_soc: SocId) -> &'static [ApcbTokenOverride] {
@@ -186,6 +185,31 @@ pub trait Board: 'static {
     fn apcb_v2_params(_soc: SocId) -> &'static [ApcbV2ParamOverride] {
         &[]
     }
+
+    /// RO/A/B firmware update policy (ESRT/FMP GUID, capsule PKCS#7 trust
+    /// certificates, lowest supported version, and optional test fault
+    /// injection). `None` means the board does not support `--option ab=true`.
+    const AB_UPDATE: Option<AbUpdateConfig> = None;
+}
+
+/// Board-level TPM 2.0 anti-rollback floor policy for AMD RO/A/B stages.
+pub use fstart_ffs::slot_state::TpmFloorPolicy;
+
+/// Board-level RO/A/B firmware update configuration ([`Board::AB_UPDATE`]).
+#[derive(Debug, Clone, Copy)]
+pub struct AbUpdateConfig {
+    /// Stable physical-board firmware family identifier hashed into signed
+    /// `Root.image_family` and RO `TrustBlock.image_family` so `--option ab=true`
+    /// builds and `-ab` variants share one update family.
+    pub image_family: &'static str,
+    /// UEFI ESRT / FMP firmware class GUID.
+    pub firmware_guid: [u8; 16],
+    /// Minimum firmware version advertised in ESRT (`lowest_supported_version`).
+    pub lowest_supported_version: u32,
+    /// Trusted X.509 DER certificates for UEFI FMP PKCS#7 capsule authentication.
+    pub capsule_trust_certs: &'static [&'static [u8]],
+    /// TPM 2.0 anti-rollback floor policy enforced by RO.
+    pub tpm_floor: TpmFloorPolicy,
 }
 
 /// A board's BMC report of a RAS event ([`Board::BMC_EVENT`]).
@@ -204,6 +228,7 @@ pub struct Facts {
     pub ras: crate::smm::ras::Policy,
     pub bmc_event: Option<BmcEvent>,
     pub acpi_board: fn() -> crate::acpi::Board,
+    pub ab_update: Option<AbUpdateConfig>,
 }
 
 impl Facts {
@@ -218,6 +243,7 @@ impl Facts {
             ras: B::RAS,
             bmc_event: B::BMC_EVENT,
             acpi_board: B::acpi_board,
+            ab_update: B::AB_UPDATE,
         }
     }
 

@@ -16,19 +16,20 @@
 //! [`dxio::rs`]: fstart_driver_amd::dxio::rs
 //! [`fch::songshan`]: fstart_driver_amd::fch::songshan
 //! [`ccx::rs`]: fstart_driver_amd::ccx::rs
+pub mod ab;
 pub mod acpi;
 #[cfg(feature = "host")]
 pub mod host;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 mod init;
 pub mod links;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub(crate) mod mpio;
 pub mod numa;
 pub mod smm;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 mod tables;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub use init::Hw;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) use init::{Einj, install_psp_smm, psp_einj, psp_session_at};
@@ -98,7 +99,7 @@ impl<V: Variant> ccx::microcode::Family for Rs<V> {
 
 /// The layout and APOB of `V` on the board: its paired SP5 flash's half
 /// ([`crate::board::Board::SP5_HALVES`]) or the SoC's own.
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub(crate) fn placement<V: Variant>(board: &crate::board::Facts) -> (Layout, Region) {
     board
         .sp5_half(V::SOC)
