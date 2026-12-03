@@ -147,6 +147,17 @@ pub enum Variety {
     Hpet = 2,
 }
 
+/// The `_UID` that tells the ACPI device of a [`DeviceEntry::AcpiHid`] from
+/// others with its `_HID` (the entry's UID format; a string, format 2, has
+/// no user).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpiUid {
+    /// The `_HID` alone names the device.
+    None,
+    /// An integer `_UID`.
+    Integer(u64),
+}
+
 /// An IVHD device entry. Device IDs are `bus << 8 | device << 3 | function`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceEntry {
@@ -180,6 +191,7 @@ pub enum DeviceEntry {
         device: u16,
         hid: [u8; 8],
         dte: u8,
+        uid: AcpiUid,
     },
 }
 
@@ -464,17 +476,28 @@ fn device_entry(entry: &DeviceEntry) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        DeviceEntry::AcpiHid { device, hid, dte } => HidEntry {
-            kind: ACPI_HID,
-            device: device.into(),
-            dte,
+        DeviceEntry::AcpiHid {
+            device,
             hid,
-            cid: [0; 8],
-            uid_format: 0,
-            uid_length: 0,
+            dte,
+            uid,
+        } => {
+            let (uid_format, uid) = match uid {
+                AcpiUid::None => (0, None),
+                AcpiUid::Integer(uid) => (1, Some(uid.to_le_bytes())),
+            };
+            let uid = uid.as_ref().map_or(&[][..], |uid| uid);
+            let entry = HidEntry {
+                kind: ACPI_HID,
+                device: device.into(),
+                dte,
+                hid,
+                cid: [0; 8],
+                uid_format,
+                uid_length: uid.len() as u8,
+            };
+            [entry.as_bytes(), uid].concat()
         }
-        .as_bytes()
-        .to_vec(),
     }
 }
 
@@ -514,6 +537,7 @@ mod tests {
             device: 0x0099,
             hid: *b"AMDI0040",
             dte: 0xf7,
+            uid: AcpiUid::None,
         },
     ];
 
@@ -653,6 +677,32 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    /// An integer `_UID` follows its entry: format 1, eight bytes.
+    #[test]
+    fn acpi_hid_entries_carry_an_integer_uid() {
+        let devices = [0u64, 0x0102_0304_0506_0708].map(|uid| DeviceEntry::AcpiHid {
+            device: 0x00a5,
+            hid: *b"AMDI0020",
+            dte: 0x40,
+            uid: AcpiUid::Integer(uid),
+        });
+        let iommus = [iommu(&devices)];
+        let ivrs = build_ivrs(&IvrsConfig {
+            iommus: &iommus,
+            acpi_hid: true,
+        })
+        .unwrap();
+        assert_eq!(ivrs.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
+        let ivhd40 = &ivrs[blocks_of(&ivrs)[2].1..];
+        assert_eq!(u16_at(ivhd40, 2), 40 + 2 * 30);
+        let (first, second) = ivhd40[40..].split_at(30);
+        assert_eq!(&first[..4], [0xf0, 0xa5, 0x00, 0x40]);
+        assert_eq!(&first[4..12], b"AMDI0020");
+        assert_eq!(&first[12..22], [0, 0, 0, 0, 0, 0, 0, 0, 1, 8]);
+        assert_eq!(&first[22..], [0; 8]);
+        assert_eq!(&second[20..], [1, 8, 8, 7, 6, 5, 4, 3, 2, 1]);
     }
 
     #[test]
