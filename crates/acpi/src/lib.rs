@@ -78,6 +78,7 @@ pub mod usb;
 pub mod vfct;
 pub mod video;
 pub mod wake;
+pub mod wdat;
 pub mod wsmt;
 
 // Re-export commonly used types from acpi_tables.
