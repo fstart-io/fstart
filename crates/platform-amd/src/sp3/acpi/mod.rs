@@ -6,7 +6,7 @@
 
 use crate::sp3::silicon::Generation;
 use fstart_acpi::fadt::{Flags, PmProfile};
-use fstart_acpi::platform::{X86Fadt, x86::IAPC_LEGACY_DEVICES};
+use fstart_acpi::platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES};
 use fstart_driver_amd::fch::acpimmio;
 use fstart_driver_amd::fch::acpimmio::AcpiPorts;
 
@@ -61,6 +61,8 @@ const fn soc(generation: Generation) -> SocAcpi {
             pm2_cnt_offset: None,
             pm1_evt_word_access: false,
             gpe0_byte_access: false,
+            low_power_s0: false,
+            reset_reg: Some(ResetReg::CF9),
         },
         bridges: if naples {
             &prt::BRIDGES_ZP

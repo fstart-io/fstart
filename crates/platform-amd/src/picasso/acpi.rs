@@ -6,7 +6,7 @@ use alloc::{format, vec::Vec};
 use fstart_acpi::AmlError;
 use fstart_acpi::{
     fadt::{Flags, PmProfile},
-    platform::{X86Fadt, x86::IAPC_LEGACY_DEVICES},
+    platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES},
 };
 use fstart_driver_amd::fch::sandstone::legacy::Routes;
 
@@ -30,6 +30,8 @@ pub const ACPI: SocAcpi = SocAcpi {
         pm2_cnt_offset: None,
         pm1_evt_word_access: false,
         gpe0_byte_access: false,
+        low_power_s0: false,
+        reset_reg: Some(ResetReg::CF9),
     },
     bridges: &prt::BRIDGES_RV,
     fch_intx_gsi: Some([16, 17, 18, 19]),

@@ -59,6 +59,51 @@ pub enum PlatformConfig {
     X86(X86Config),
 }
 
+/// Platform ACPI reset register description for the FADT `RESET_REG` / `RESET_VALUE` fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetReg {
+    /// 8-bit System I/O port reset register.
+    Io { port: u16, value: u8 },
+    /// 8-bit System Memory (MMIO) reset register.
+    Mmio { address: u64, value: u8 },
+}
+
+impl ResetReg {
+    /// Standard PC/AT chipset reset via I/O port `0x0CF9` with value `0x06`.
+    pub const CF9: Self = Self::Io {
+        port: 0x0cf9,
+        value: 0x06,
+    };
+
+    /// Value written to trigger the reset.
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::Io { value, .. } | Self::Mmio { value, .. } => value,
+        }
+    }
+
+    /// ACPI Generic Address Structure for this reset register.
+    pub fn gas(self) -> acpi_tables::gas::GAS {
+        use acpi_tables::gas::{AccessSize, AddressSpace, GAS};
+        match self {
+            Self::Io { port, .. } => GAS::new(
+                AddressSpace::SystemIo,
+                8,
+                0,
+                AccessSize::ByteAccess,
+                port.into(),
+            ),
+            Self::Mmio { address, .. } => GAS::new(
+                AddressSpace::SystemMemory,
+                8,
+                0,
+                AccessSize::ByteAccess,
+                address,
+            ),
+        }
+    }
+}
+
 /// FADT configuration — architecture-neutral parameters that control
 /// which FADT flags and fields are set.
 ///
@@ -97,8 +142,8 @@ pub struct FadtConfig {
     pub acpi_enable: u8,
     /// Value written to `smi_cmd` to disable ACPI mode.
     pub acpi_disable: u8,
-    /// ACPI reset register (I/O port, value) when the platform has one.
-    pub reset_reg: Option<(u32, u8)>,
+    /// ACPI reset register (I/O port or MMIO) when the platform has one.
+    pub reset_reg: Option<ResetReg>,
     /// Legacy x86 FADT feature flags (`RESET_REG_SUP` comes from `reset_reg`).
     pub x86_flags: u32,
     /// C2/C3 worst-case latencies (x86).
@@ -503,11 +548,14 @@ fn build_x86_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8
     b.iapc_boot_arch = config.iapc_boot_arch.into();
 
     b.flags = config.x86_flags.into();
+    if config.low_power_s0 {
+        b = b.flag(Flags::LowPowerS0IdleCapable);
+    }
 
     // Platform reset register, when the chipset implements one.
-    if let Some((port, value)) = config.reset_reg {
-        b.reset_reg = gas_io(port, 8);
-        b.reset_value = value;
+    if let Some(reset) = config.reset_reg {
+        b.reset_reg = reset.gas();
+        b.reset_value = reset.value();
         b = b.flag(Flags::ResetRegSup);
     }
 
