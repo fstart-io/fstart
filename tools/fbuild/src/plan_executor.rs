@@ -478,6 +478,8 @@ impl Resolved {
                 payload_files: request.payload_files,
                 signing_key: request.signing_key,
                 settings: request.settings,
+                fw_version: None,
+                security_version: None,
             },
         )?;
         for note in &outputs.notes {
@@ -636,11 +638,15 @@ fn execute(
             flat_capacity,
             ..
         } => {
+            let bin_name = unit
+                .cargo_target
+                .binary_name(&unit.name)
+                .unwrap_or(unit.name.as_str());
             let executables = messages
                 .iter()
                 .filter(|v| {
                     v["reason"] == "compiler-artifact"
-                        && v["target"]["name"].as_str() == Some(unit.name.as_str())
+                        && v["target"]["name"].as_str() == Some(bin_name)
                 })
                 .filter_map(|v| v["executable"].as_str())
                 .collect::<Vec<_>>();

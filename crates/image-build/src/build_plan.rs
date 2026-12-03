@@ -54,6 +54,10 @@ pub enum ImageOperation {
     /// An x86 flash mapped below 4 GiB: the artefact of the FFS step it
     /// names at its offset and the linked stage's flash segments.
     X86Flash(Box<crate::x86_flash::X86FlashAssembly>),
+    /// An x86 RO/A or RO/A/B flash mapped below 4 GiB: top-aligned RO ELF
+    /// segments, `SLOT_STATE` journal, and `RW_A`(/`RW_B`) populated from
+    /// the consumed RW-slot FFS step.
+    X86AbFlash(Box<crate::x86_flash::X86AbFlashAssembly>),
 }
 
 impl ImageOperation {
@@ -68,6 +72,7 @@ impl ImageOperation {
             Self::AmdEfs(image) => image.ffs.as_ref().map(|window| window.step.as_str()),
             Self::AmdHalvedFlash(image) => Some(&image.ffs),
             Self::X86Flash(image) => Some(&image.ffs),
+            Self::X86AbFlash(image) => Some(&image.ffs),
         }
     }
 
@@ -76,9 +81,11 @@ impl ImageOperation {
     pub fn inputs(&self) -> &'static [&'static str] {
         match self {
             Self::Ffs(_) => FfsAssembly::INPUTS,
-            Self::AmdEfs(_) | Self::AmdEfsPair(_) | Self::AmdHalvedFlash(_) | Self::X86Flash(_) => {
-                &[]
-            }
+            Self::AmdEfs(_)
+            | Self::AmdEfsPair(_)
+            | Self::AmdHalvedFlash(_)
+            | Self::X86Flash(_)
+            | Self::X86AbFlash(_) => &[],
         }
     }
 }
@@ -194,6 +201,28 @@ pub struct FfsAssembly {
     pub boot_image_format: BootImageFormat,
     pub boot_hart_id: u32,
     pub build: fstart_core::BoardBuildPolicy,
+    /// Firmware version embedded in the signed FFS `Root` (ESRT `fw_version`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub fw_version: u32,
+    /// Rollback security version embedded in the signed FFS `Root`.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub security_version: u64,
+    /// Build a self-contained RW slot FFS image with its 512-byte signed `Root`
+    /// at byte offset 0.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rw_slot: bool,
+    /// Stage unit names omitted from the FFS container (e.g. `["ro"]` for an
+    /// RO/A/B board whose RO selector lives in the write-protected bootblock).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omit_stages: Vec<String>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 /// A standalone `FSMM` image produced by an SMM compilation unit and packed
 /// into the FFS as `smm.bin`.
@@ -444,7 +473,23 @@ impl From<SmmUnit> for CompilationUnit {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CargoTarget {
     BoardBinary,
+    /// Build an existing board binary under a different unit name (e.g.
+    /// compiling `--bin bootblock` or `--bin stage` with `ab-ro`/`ab-romstage`
+    /// features to produce `"ro"` or `"romstage"` without per-board `src/bin/*.rs`).
+    BoardBinaryNamed(String),
     BoardLibrary,
+}
+
+impl CargoTarget {
+    /// Cargo `--bin` target name for executable units, or `None` for `--lib`.
+    #[must_use]
+    pub fn binary_name<'a>(&'a self, unit_name: &'a str) -> Option<&'a str> {
+        match self {
+            Self::BoardBinary => Some(unit_name),
+            Self::BoardBinaryNamed(name) => Some(name.as_str()),
+            Self::BoardLibrary => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -560,8 +605,10 @@ impl BuildPlan {
                 return Err(format!("invalid compiler environment for {}", unit.name));
             }
             match (&unit.cargo_target, &unit.output) {
-                (CargoTarget::BoardBinary, UnitOutput::Executable { flat_capacity, .. })
-                    if unit.linker_script.is_some() && *flat_capacity != 0 => {}
+                (
+                    CargoTarget::BoardBinary | CargoTarget::BoardBinaryNamed(_),
+                    UnitOutput::Executable { flat_capacity, .. },
+                ) if unit.linker_script.is_some() && *flat_capacity != 0 => {}
                 (
                     CargoTarget::BoardLibrary,
                     UnitOutput::SmmImage {
@@ -695,6 +742,7 @@ impl BuildPlan {
                     ffs_steps.insert(step.name.as_str());
                 }
                 ImageOperation::X86Flash(image) => image.validate(self)?,
+                ImageOperation::X86AbFlash(image) => image.validate(self)?,
                 _ => {}
             }
         }
@@ -940,6 +988,10 @@ mod tests {
                     boot_image_format: BootImageFormat::None,
                     boot_hart_id: 0,
                     build: BoardBuildPolicy::default(),
+                    fw_version: 0,
+                    security_version: 0,
+                    rw_slot: false,
+                    omit_stages: vec![],
                 }
                 .into(),
             ],
@@ -1195,6 +1247,10 @@ mod tests {
             boot_image_format: BootImageFormat::None,
             boot_hart_id: 0,
             build: BoardBuildPolicy::default(),
+            fw_version: 0,
+            security_version: 0,
+            rw_slot: false,
+            omit_stages: vec![],
         };
         let plan = |units| BuildPlan {
             options: Default::default(),

@@ -467,6 +467,10 @@ fn resolve_virt(machine: VirtMachine, selection: BuildSelection) -> Result<Build
             flash_image: Some(FirmwareImagePolicy::memory_mapped(flash.base, flash.size)),
             ..Default::default()
         },
+        fw_version: 0,
+        security_version: 0,
+        rw_slot: false,
+        omit_stages: vec![],
     };
     let inputs = [
         ("kernel", policy.kernel_file, kernel),
@@ -1102,6 +1106,10 @@ fn resolve_qemu(machine: VirtMachine, selection: BuildSelection) -> Result<Build
                 .map(|f| FirmwareImagePolicy::memory_mapped(f.base, f.size)),
             ..Default::default()
         },
+        fw_version: 0,
+        security_version: 0,
+        rw_slot: false,
+        omit_stages: vec![],
     };
     let inputs = match (keep_firmware, &policy.linux) {
         // The payload ELF; the assembler enforces what actually fits.

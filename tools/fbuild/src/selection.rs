@@ -41,7 +41,6 @@ impl Selection {
         artifact_environment: &[String],
         release: bool,
     ) -> Result<Self, String> {
-        use fstart_image_build::build_plan::CargoTarget;
         if std::env::var_os("FSTART_EXTRA_RUSTFLAGS").is_some() {
             return Err("resolved builds do not accept unrecorded FSTART_EXTRA_RUSTFLAGS".into());
         }
@@ -136,10 +135,9 @@ impl Selection {
             "--package".into(),
             board.package.clone(),
         ];
-        match &unit.cargo_target {
-            // A board owns one binary per stage, named after the unit.
-            CargoTarget::BoardBinary => args.extend(["--bin".into(), unit.name.clone()]),
-            CargoTarget::BoardLibrary => args.push("--lib".into()),
+        match unit.cargo_target.binary_name(&unit.name) {
+            Some(bin) => args.extend(["--bin".into(), bin.into()]),
+            None => args.push("--lib".into()),
         }
         // Targets rustc does not ship (32-bit bare-metal x86) are JSON specs
         // in `tools/fbuild/targets/`; Cargo still names their output directory by the stem.
