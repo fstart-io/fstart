@@ -425,7 +425,7 @@ fn ehci_debug_capability_requires_explicit_live_bar_ownership() {
         if reserved {
             pci.add_fixed_bars(&[fixed]).unwrap();
         }
-        let result = pci.enumerate_and_allocate();
+        let result = pci.enumerate_and_allocate(None);
         if reserved && !initialized {
             assert_eq!(result, Err(PciEcamError::FixedBarInvalid));
             assert_eq!(pci.read32(ehci, PCI_BAR0), 0);
@@ -458,7 +458,7 @@ fn fixed_resource_for_an_absent_or_unscanned_function_is_rejected() {
         pci.write32(hidden, PCI_VENDOR_ID, 0x293c_8086);
         pci.add_fixed_bars(&[memory_bar(hidden)]).unwrap();
         assert_eq!(
-            pci.enumerate_and_allocate(),
+            pci.enumerate_and_allocate(None),
             Err(PciEcamError::FixedBarInvalid)
         );
     }
@@ -479,7 +479,7 @@ fn fixed_64bit_pair_survives_probing_and_allocation() {
     pci.write32(addr, 0x20, 0x8000_000c);
     pci.write32(addr, 0x24, 1);
     pci.add_fixed_bars(&[fixed]).unwrap();
-    let dev = pci.probe_device(addr, true).unwrap().unwrap();
+    let dev = pci.probe_device(addr, true, None).unwrap().unwrap();
     assert_eq!(dev.bars[5].bar_type, BarType::None);
     assert!(pci.devices.push(dev).is_ok());
     pci.allocate_resources().unwrap();
@@ -771,7 +771,7 @@ fn multifunction_enumeration_and_bus_255_do_not_wrap() {
             },
         );
     }
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
     assert_eq!(
         pci.devices()
             .map(|addr| addr.function())
@@ -789,7 +789,7 @@ fn multifunction_enumeration_and_bus_255_do_not_wrap() {
         .unwrap()
         .write8(PCI_HEADER_TYPE, PCI_HEADER_TYPE_BRIDGE);
     assert_eq!(
-        pci.enumerate_and_allocate(),
+        pci.enumerate_and_allocate(None),
         Err(PciEcamError::ResourceExhausted)
     );
     assert_eq!(pci.roots[0].next_bus, 256);
@@ -809,7 +809,7 @@ fn cardbus_header_preserves_its_window_registers_and_limits_reserved_buses() {
     for register in [0x1c, 0x20, 0x24, 0x28, 0x2c, 0x30, 0x34] {
         pci.write32(addr, register, 0xa5a5_5a5a);
     }
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
     assert_eq!(pci.devices[0].secondary_bus, 1);
     assert_eq!(pci.devices[0].subordinate_bus, 2);
     assert_eq!(pci.read32(addr, PCI_PRIMARY_BUS) & 0xffffff, 0x02_0100);
@@ -960,7 +960,7 @@ fn hotplug_empty_root_port_reserves_default_buses_and_windows() {
     setup_pcie_bridge(&pci, rp, 4, true, true);
     pci.add_hotplug_ports(&[PciHotplugPort::new(rp)]).unwrap();
 
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
 
     let dev = pci.devices.iter().find(|d| d.addr == rp).unwrap();
     assert_eq!(dev.secondary_bus, 1);
@@ -1014,7 +1014,7 @@ fn hotplug_thunderbolt_switch_propagates_budget_to_downstream_hotplug_port() {
     setup_endpoint(&pci, xhci);
 
     pci.add_hotplug_ports(&[PciHotplugPort::new(rp)]).unwrap();
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
 
     let find = |addr| pci.devices.iter().find(|d| d.addr == addr).unwrap();
     assert_eq!(
@@ -1089,7 +1089,7 @@ fn hotplug_dual_downstream_switch_ports_split_budget_evenly() {
         .with_pref_mmio(64 * 1024 * 1024)
         .with_io(8 * 1024)])
         .unwrap();
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
 
     let find = |addr| pci.devices.iter().find(|d| d.addr == addr).unwrap();
     assert_eq!((find(ds1).secondary_bus, find(ds1).subordinate_bus), (3, 9));
@@ -1119,6 +1119,49 @@ fn hotplug_dual_downstream_switch_ports_split_budget_evenly() {
         64 * 1024 * 1024
     );
     assert_eq!(find(rp).windows[WindowKind::Io as usize].size, 8 * 1024);
+}
+
+/// The switch of the test above, whose second port answers CRS until 1.5 s
+/// into the scan: past its second when the ports are counted, ready by the
+/// time they are probed. It is no port in either, and the first has the
+/// budget to itself rather than both a whole one.
+#[test]
+fn hotplug_budget_is_split_among_the_ports_that_are_probed() {
+    let (mut pci, mut ram) = super::tests::test_pci_with_buses(32);
+    ram.fill(u32::MAX);
+    let rp = PciAddress::new(0, 0, 0x1d, 0);
+    let up = PciAddress::new(0, 1, 0, 0);
+    let ds1 = PciAddress::new(0, 2, 1, 0);
+    let ds2 = PciAddress::new(0, 2, 4, 0);
+
+    setup_pcie_bridge(&pci, rp, 4, true, true);
+    setup_pcie_bridge(&pci, up, 5, false, true);
+    setup_pcie_bridge(&pci, ds1, 6, true, true);
+    setup_pcie_bridge(&pci, ds2, 6, true, true);
+    let late = pci.device(ds2).unwrap();
+    let id = late.read32(PCI_VENDOR_ID);
+    late.write32(PCI_VENDOR_ID, 0xffff_0001);
+    let clock = super::tests::Clock::new(|now| {
+        if now >= 1_500_000 {
+            late.write32(PCI_VENDOR_ID, id);
+        }
+    });
+
+    pci.add_hotplug_ports(&[PciHotplugPort::new(rp)
+        .with_extra_buses(12)
+        .with_mmio(32 * 1024 * 1024)
+        .with_pref_mmio(64 * 1024 * 1024)
+        .with_io(8 * 1024)])
+        .unwrap();
+    pci.enumerate_and_allocate(Some(&clock)).unwrap();
+
+    assert!(pci.devices.iter().all(|d| d.addr != ds2));
+    let port = pci.devices.iter().find(|d| d.addr == ds1).unwrap();
+    assert_eq!(
+        port.hotplug_min,
+        [8 * 1024, 32 * 1024 * 1024, 64 * 1024 * 1024]
+    );
+    assert_eq!((port.secondary_bus, port.subordinate_bus), (3, 15));
 }
 
 #[test]
@@ -1167,7 +1210,7 @@ fn add_hotplug_ports_validates_inputs() {
     );
     // Valid registration succeeds; post-enumeration registration rejected.
     pci.add_hotplug_ports(&[PciHotplugPort::new(rp)]).unwrap();
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
     assert_eq!(
         pci.add_hotplug_ports(&[PciHotplugPort::new(PciAddress::new(0, 0, 2, 0))]),
         Err(PciEcamError::ConfigError)

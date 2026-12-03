@@ -176,7 +176,8 @@ pub(crate) fn enumerate_pci(
     use fstart_core::services::ServiceError;
     let root = config.root().map_err(|_| ServiceError::InvalidParam)?;
     let mut pci = fstart_pci::PciEcam::new([root]).map_err(|_| ServiceError::InvalidParam)?;
-    pci.enumerate_and_allocate()
+    // QEMU's functions never answer CRS: nothing to wait for.
+    pci.enumerate_and_allocate(None)
         .map_err(|_| ServiceError::HardwareError)?;
     Ok(pci)
 }

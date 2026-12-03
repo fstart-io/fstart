@@ -56,6 +56,16 @@ pub const PCI_HEADER_TYPE_MULTI_FUNC: u8 = 0x80;
 
 /// Value read from PCI_VENDOR_ID when no device is present.
 pub const PCI_VENDOR_INVALID: u32 = 0xFFFF_FFFF;
+/// Vendor ID returned when PCIe Configuration Request Retry Status (CRS)
+/// Software Visibility is enabled and the endpoint is not yet ready (PCIe Base
+/// Spec §2.3.1).
+pub const PCI_VENDOR_CRS: u16 = 0x0001;
+
+/// Returns `true` when `vendor_device` indicates a PCIe CRS retry response
+/// (Vendor ID `0x0001`, typically `0xFFFF_0001`).
+pub const fn is_crs_vendor_device(vendor_device: u32) -> bool {
+    (vendor_device as u16) == PCI_VENDOR_CRS
+}
 
 /// I/O Space Enable (bit 0).
 pub const PCI_CMD_IO: u16 = 0x0001;

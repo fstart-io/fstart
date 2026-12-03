@@ -4,6 +4,39 @@ use crate::PciRootInfo;
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// A clock on which 10 ms pass at each reading. `tick` runs first, with the
+/// time: what the hardware does meanwhile.
+pub(super) struct Clock<F> {
+    now: core::sync::atomic::AtomicU64,
+    tick: F,
+}
+
+impl<F: Fn(u64) + Send + Sync> Clock<F> {
+    pub(super) fn new(tick: F) -> Self {
+        Self {
+            now: core::sync::atomic::AtomicU64::new(0),
+            tick,
+        }
+    }
+
+    pub(super) fn now(&self) -> u64 {
+        self.now.load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl<F: Fn(u64) + Send + Sync> Timer for Clock<F> {
+    fn delay_us(&self, us: u64) {
+        self.now
+            .fetch_add(us, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn timestamp_us(&self) -> u64 {
+        (self.tick)(self.now());
+        self.now
+            .fetch_add(10_000, core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 pub(super) fn test_pci() -> (PciEcam, Vec<u32>) {
     test_pci_with_buses(3)
 }
@@ -101,17 +134,18 @@ fn selected_resource_subtree_preserves_owned_bus_prefix_and_defers_dma() {
     // SAFETY: modeled ECAM and read-only callback; journal must retain
     // the allocator's reservation after temporary discovery.
     assert_eq!(
-        unsafe { pci.with_config_topology(&[selected], |p| p.devices().count()) }.unwrap(),
+        unsafe { pci.with_config_topology(&[selected], None, |p| p.devices().count()) }.unwrap(),
         2
     );
     assert_eq!(ram, before);
     assert_eq!(pci.roots[0].next_bus, 2);
     assert_eq!(
-        pci.enumerate_root_ports_and_allocate(&[child]),
+        pci.enumerate_root_ports_and_allocate(&[child], None),
         Err(PciEcamError::ConfigError)
     );
     assert_eq!(ram, before);
-    pci.enumerate_root_ports_and_allocate(&[selected]).unwrap();
+    pci.enumerate_root_ports_and_allocate(&[selected], None)
+        .unwrap();
     assert_eq!(pci.devices().count(), 2);
     assert_eq!(pci.read32(selected, PCI_PRIMARY_BUS), 0x7a020200);
     assert_eq!(pci.read32(retained, PCI_PRIMARY_BUS), 0x00010100);
@@ -137,7 +171,7 @@ fn exhausted_retained_prefix_survives_failed_config_scope_without_wraparound() {
     pci.reserve_bus_prefix(0, 0, 1).unwrap(); // Cannot shrink ownership.
     // SAFETY: modeled ECAM; no downstream bus remains to assign.
     assert_eq!(
-        unsafe { pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], |_| ()) },
+        unsafe { pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], None, |_| ()) },
         Err(PciEcamError::ResourceExhausted)
     );
     assert_eq!(ram, before);
@@ -150,7 +184,7 @@ fn config_only_walks_nested_multifunction_tree_and_restores_every_byte() {
     let (mut pci, ram) = config_topology_fixture();
     let before = ram.clone();
     let found = unsafe {
-        pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], |view| {
+        pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], None, |view| {
             assert_eq!(
                 view.read32(PciAddress::new(0, 0, 1, 0), PCI_PRIMARY_BUS),
                 0x7a020100
@@ -175,7 +209,9 @@ fn config_only_walks_nested_multifunction_tree_and_restores_every_byte() {
     assert_eq!(pci.roots[0].next_bus, 1);
     assert_eq!(
         unsafe {
-            pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], |p| p.devices().count())
+            pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], None, |p| {
+                p.devices().count()
+            })
         }
         .unwrap(),
         4
@@ -194,12 +230,12 @@ fn config_only_selected_root_port_does_not_require_function_zero() {
     pci.write32(original, PCI_VENDOR_ID, PCI_VENDOR_INVALID);
     let before = ram.clone();
     assert_eq!(
-        unsafe { pci.with_config_topology(&[selected], |p| p.devices().count()) }.unwrap(),
+        unsafe { pci.with_config_topology(&[selected], None, |p| p.devices().count()) }.unwrap(),
         4
     );
     assert_eq!(ram, before);
     assert_eq!(
-        unsafe { pci.with_config_topology(&[], |_| ()) },
+        unsafe { pci.with_config_topology(&[], None, |_| ()) },
         Err(PciEcamError::ConfigError)
     );
 }
@@ -218,7 +254,9 @@ fn pcie_downstream_bus_never_probes_nonzero_device_numbers() {
     let before = ram.clone();
     assert_eq!(
         unsafe {
-            pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], |p| p.devices().count())
+            pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], None, |p| {
+                p.devices().count()
+            })
         }
         .unwrap(),
         4
@@ -248,14 +286,15 @@ fn exact_function_fixture() -> (PciEcam, Vec<u32>, [PciAddress; 2]) {
 fn exact_config_scope_skips_hidden_function_zero_and_restores_all_bytes() {
     let (mut pci, ram, targets) = exact_function_fixture();
     let before = ram.clone();
-    let found = unsafe { pci.with_config_functions(&targets, |p| p.devices().collect::<Vec<_>>()) }
-        .unwrap();
+    let found =
+        unsafe { pci.with_config_functions(&targets, None, |p| p.devices().collect::<Vec<_>>()) }
+            .unwrap();
     assert_eq!(found.len(), 2);
     assert!(found.contains(&targets[1]));
     assert_eq!(ram, before);
     let absent = [targets[0], PciAddress::new(0, 1, 0, 7)];
     assert_eq!(
-        unsafe { pci.with_config_functions(&absent, |_| ()) },
+        unsafe { pci.with_config_functions(&absent, None, |_| ()) },
         Err(PciEcamError::ConfigError)
     );
     assert_eq!(ram, before);
@@ -265,7 +304,8 @@ fn exact_resource_scope_allocates_selected_endpoint_without_touching_siblings() 
     let (mut pci, _ram, targets) = exact_function_fixture();
     let hidden = PciAddress::new(0, 1, 0, 0);
     let original = pci.read32(hidden, PCI_PRIMARY_BUS);
-    pci.enumerate_functions_and_allocate(&targets).unwrap();
+    pci.enumerate_functions_and_allocate(&targets, None)
+        .unwrap();
     assert_eq!(pci.devices().count(), 2);
     assert_ne!(pci.read32(targets[1], PCI_BAR0), 0);
     assert_ne!(pci.read16(targets[1], PCI_COMMAND) & PCI_CMD_BUS_MASTER, 0);
@@ -279,7 +319,7 @@ fn config_only_exhaustion_restores_routes_and_resets_metadata() {
     pci.roots[0].bus_end = 1;
     for _ in 0..2 {
         let result = unsafe {
-            pci.with_config_topology::<()>(&[PciAddress::new(0, 0, 1, 0)], |_| {
+            pci.with_config_topology::<()>(&[PciAddress::new(0, 0, 1, 0)], None, |_| {
                 panic!("incomplete walk must not be inspected")
             })
         };
@@ -297,7 +337,7 @@ fn config_only_unwinding_restores_the_hierarchy() {
     let before = ram.clone();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _: Result<(), _> = unsafe {
-            pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], |_| {
+            pci.with_config_topology(&[PciAddress::new(0, 0, 1, 0)], None, |_| {
                 panic!("observer failed")
             })
         };
@@ -1447,7 +1487,7 @@ fn every_root_allocates_its_buses_and_windows() {
     ));
     let mut pci = PciEcam::new(roots.clone()).unwrap();
 
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
 
     let buses = |bus| pci.read32(PciAddress::new(0, bus, 0, 0), PCI_PRIMARY_BUS) & 0xff_ffff;
     assert_eq!((buses(0), buses(0x40)), (0x01_0100, 0x41_4140));
@@ -1680,7 +1720,7 @@ fn eight_roots_hold_the_functions_of_two_sockets() {
         .collect();
     let mut pci = PciEcam::new(roots.clone()).unwrap();
 
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
 
     assert_eq!(
         pci.device_count(),
@@ -1714,7 +1754,7 @@ fn a_root_does_not_take_bus_numbers_beyond_its_range() {
     };
     let mut pci = PciEcam::new([domain(info, 0x8000_0000)]).unwrap();
     assert_eq!(
-        pci.enumerate_and_allocate(),
+        pci.enumerate_and_allocate(None),
         Err(PciEcamError::ResourceExhausted)
     );
 }
@@ -1942,7 +1982,7 @@ fn fixed_bar_probe_preserves_bar_and_restores_original_decode_policy() {
     }])
     .unwrap();
 
-    let dev = pci.probe_device(smbus, true).unwrap().unwrap();
+    let dev = pci.probe_device(smbus, true, None).unwrap().unwrap();
     assert_ne!(pci.read16(smbus, PCI_COMMAND) & PCI_CMD_IO, 0);
     assert!(dev.bars[4].fixed);
     assert_eq!(io_bar_base(&pci, smbus, 4), 0x400);
@@ -1982,7 +2022,7 @@ fn host_bridge_chipset_registers_are_not_probed_as_bars() {
         pci.write16(host, PCI_COMMAND, PCI_CMD_MEMORY);
         pci.write32(host, PCI_BAR0, 0xdead_beef);
 
-        let dev = pci.probe_device(host, true).unwrap().unwrap();
+        let dev = pci.probe_device(host, true, None).unwrap().unwrap();
 
         assert!(dev.bars.iter().all(|bar| bar.bar_type == BarType::None));
         assert_eq!(pci.read32(host, PCI_BAR0), 0xdead_beef);
@@ -2000,7 +2040,7 @@ fn other_bridge_class_functions_have_their_bars_sized() {
     pci.write32(ntb, 0x08, 0x0680_0000);
     pci.device(ntb).unwrap().write8(PCI_HEADER_TYPE, 0);
     // Plain test RAM keeps the all-ones probe: every BAR sizes as 16 bytes.
-    let dev = pci.probe_device(ntb, true).unwrap().unwrap();
+    let dev = pci.probe_device(ntb, true, None).unwrap().unwrap();
     assert!(dev.bars.iter().any(|bar| bar.bar_type != BarType::None));
 }
 
@@ -2022,7 +2062,7 @@ fn fixed_bar_probe_rejects_live_base_mismatch() {
     .unwrap();
 
     assert!(matches!(
-        pci.probe_device(smbus, true),
+        pci.probe_device(smbus, true, None),
         Err(PciEcamError::FixedBarInvalid)
     ));
 }
@@ -2416,4 +2456,61 @@ fn bar_by_bar_reserves_a_whole_vf_bar_below_4_gib() {
     assert!(big.base >= 1 << 32, "{:#x}", big.base);
     assert!(pci.place_bar(1, PF_BAR_SLOTS));
     assert!(pci.bar(1, PF_BAR_SLOTS).base < 1 << 32);
+}
+
+#[test]
+fn a_function_that_answers_crs_gets_a_second_and_is_never_probed_meanwhile() {
+    assert!(is_crs_vendor_device(0xffff_0001));
+    assert!(!is_crs_vendor_device(0x1533_8086));
+    assert!(!is_crs_vendor_device(PCI_VENDOR_INVALID));
+
+    let (mut pci, mut ram) = test_pci();
+    ram.fill(u32::MAX);
+    let address = PciAddress::new(0, 0, 1, 0);
+    let function = pci.device(address).unwrap();
+    function.write32(PCI_VENDOR_ID, 0xffff_0001);
+    function.write8(PCI_HEADER_TYPE, 0);
+    function.write32(crate::PCI_CLASS_REVISION, 0x0200_0000);
+
+    // Without a clock there is no waiting for it.
+    assert_eq!(pci.read_vendor_device(address, None), PCI_VENDOR_INVALID);
+    assert!(pci.probe_device(address, true, None).unwrap().is_none());
+
+    // The next scan. One that does not get ready in a second is absent,
+    // and stays so for the scan, without another wait: whatever counted
+    // the functions before agrees with what probes them after.
+    pci.unready.clear();
+    let clock = Clock::new(|now| {
+        if now >= 1_500_000 {
+            function.write32(PCI_VENDOR_ID, 0x1533_8086);
+        }
+    });
+    assert_eq!(
+        pci.read_vendor_device(address, Some(&clock)),
+        PCI_VENDOR_INVALID
+    );
+    let waited = clock.now();
+    assert!((1_000_000..1_100_000).contains(&waited));
+    clock.delay_us(1_000_000);
+    assert!(
+        pci.probe_device(address, true, Some(&clock))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(clock.now(), waited + 1_000_000);
+
+    // The next scan. One that is ready after half a second is a device.
+    pci.unready.clear();
+    function.write32(PCI_VENDOR_ID, 0xffff_0001);
+    let clock = Clock::new(|now| {
+        if now >= 500_000 {
+            function.write32(PCI_VENDOR_ID, 0x1533_8086);
+        }
+    });
+    assert!(
+        pci.probe_device(address, true, Some(&clock))
+            .unwrap()
+            .is_some()
+    );
+    assert!((500_000..600_000).contains(&clock.now()));
 }

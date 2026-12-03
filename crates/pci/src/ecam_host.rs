@@ -24,6 +24,7 @@
 #[cfg(test)]
 extern crate alloc;
 
+use fstart_core::services::{Timer, poll_until};
 use heapless::Vec as HVec;
 use tock_registers::interfaces::ReadWriteable;
 
@@ -32,7 +33,7 @@ use crate::{
     PCI_HEADER_TYPE, PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_MULTI_FUNC,
     PCI_IO_BASE, PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32,
     PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS, PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot,
-    PciWindow, PciWindowKind,
+    PciWindow, PciWindowKind, is_crs_vendor_device,
 };
 
 // -----------------------------------------------------------------------
@@ -524,6 +525,9 @@ enum Scan<'a> {
     Resources {
         targets: Option<&'a [PciAddress]>,
         exact: bool,
+        /// What the scan waits on for a function that answers CRS. Without
+        /// one it does not wait, and skips the function.
+        clock: Option<&'a dyn Timer>,
     },
     ConfigOnly(ConfigScan<'a>),
 }
@@ -531,9 +535,22 @@ struct ConfigScan<'a> {
     routes: &'a mut RouteJournal,
     targets: &'a [PciAddress],
     exact: bool,
+    clock: Option<&'a dyn Timer>,
 }
 
-impl Scan<'_> {
+/// How long a function may answer CRS, in microseconds: the 1.0 s it has to
+/// get ready after a Conventional Reset (PCIe r6.0 sec. 6.6.1).
+const CRS_WAIT_US: u64 = 1_000_000;
+/// Functions a scan remembers as not ready.
+const MAX_UNREADY: usize = 16;
+
+impl<'a> Scan<'a> {
+    fn clock(&self) -> Option<&'a dyn Timer> {
+        match self {
+            Self::Resources { clock, .. } | Self::ConfigOnly(ConfigScan { clock, .. }) => *clock,
+        }
+    }
+
     fn save_route(&mut self, device: crate::EcamDevice, original: u32) -> Result<(), PciEcamError> {
         if let Self::ConfigOnly(config) = self {
             config
@@ -626,6 +643,10 @@ pub struct PciEcam {
     auto_bus_master: bool,
     excluded_functions: PciExcludedFunctions,
     enumeration_started: bool,
+    /// Functions that still answered CRS when their wait was over: absent
+    /// for the rest of the scan, at every read, without another wait. One
+    /// that the list has no room for is waited for again.
+    unready: HVec<PciAddress, MAX_UNREADY>,
     /// Which allocators run.
     #[cfg(test)]
     allocators: Allocators,
@@ -925,10 +946,11 @@ impl PciEcam {
 
     /// Count hotplug-capable downstream switch ports present on `bus`.
     fn count_hotplug_downstream_ports(
-        &self,
+        &mut self,
         root: usize,
         bus: u8,
         selected: Option<&[PciAddress]>,
+        clock: Option<&dyn Timer>,
     ) -> u8 {
         let segment = self.roots[root].segment;
         let mut count = 0u8;
@@ -944,7 +966,7 @@ impl PciEcam {
             } else {
                 let addr = PciAddress::new(segment, bus, dev, 0);
                 let excluded_zero = self.excluded_functions.contains(&addr);
-                if !excluded_zero && self.read32(addr, PCI_VENDOR_ID) == PCI_VENDOR_INVALID {
+                if !excluded_zero && self.read_vendor_device(addr, clock) == PCI_VENDOR_INVALID {
                     continue;
                 }
                 let Some(device) = self.device(addr) else {
@@ -965,7 +987,7 @@ impl PciEcam {
                     continue;
                 }
                 if (func > 0 || selected.is_some())
-                    && self.read32(faddr, PCI_VENDOR_ID) == PCI_VENDOR_INVALID
+                    && self.read_vendor_device(faddr, clock) == PCI_VENDOR_INVALID
                 {
                     continue;
                 }
@@ -1315,13 +1337,42 @@ impl PciEcam {
         }
     }
 
+    /// The vendor and device ID of the function at `addr`. One that answers
+    /// with Configuration Request Retry Status (vendor ID `0x0001`) is not
+    /// ready: it gets [`CRS_WAIT_US`] on `clock`, and is absent
+    /// (`PCI_VENDOR_INVALID`), never a device to probe, if it still is not.
+    /// It stays absent for the scan, so that every read of it agrees.
+    fn read_vendor_device(&mut self, addr: PciAddress, clock: Option<&dyn Timer>) -> u32 {
+        if self.unready.contains(&addr) {
+            return PCI_VENDOR_INVALID;
+        }
+        let ready =
+            || Some(self.read32(addr, PCI_VENDOR_ID)).filter(|id| !is_crs_vendor_device(*id));
+        let id = match clock {
+            Some(clock) => poll_until(clock, CRS_WAIT_US, ready),
+            None => ready(),
+        };
+        id.unwrap_or_else(|| {
+            fstart_log::warn!(
+                "pci: {:04x}:{:02x}:{:02x}.{} still answers CRS; skipping",
+                addr.segment(),
+                addr.bus(),
+                addr.device(),
+                addr.function()
+            );
+            let _ = self.unready.push(addr);
+            PCI_VENDOR_INVALID
+        })
+    }
+
     /// Probe a single device/function, size its BARs.
     fn probe_device(
         &mut self,
         addr: PciAddress,
         probe_bars: bool,
+        clock: Option<&dyn Timer>,
     ) -> Result<Option<PciDev>, PciEcamError> {
-        let vendor_device = self.read32(addr, PCI_VENDOR_ID);
+        let vendor_device = self.read_vendor_device(addr, clock);
         if vendor_device == PCI_VENDOR_INVALID {
             return Ok(None);
         }
@@ -1476,6 +1527,7 @@ impl PciEcam {
         let Root {
             segment, bus_end, ..
         } = self.roots[root];
+        let clock = mode.clock();
         if matches!(mode, Scan::ConfigOnly(_)) {
             fstart_log::info!("pci: config-only enter bus={:#x}", bus);
         }
@@ -1490,7 +1542,9 @@ impl PciEcam {
             Scan::ConfigOnly(config) if config.exact || bus == self.roots[root].bus_start => {
                 Some(config.targets)
             }
-            Scan::Resources { targets, exact } if *exact || bus == self.roots[root].bus_start => {
+            Scan::Resources { targets, exact, .. }
+                if *exact || bus == self.roots[root].bus_start =>
+            {
                 *targets
             }
             _ => None,
@@ -1498,7 +1552,7 @@ impl PciEcam {
         let resource_scan = matches!(mode, Scan::Resources { .. });
         let hotplug_downstream_count =
             if resource_scan && !single_device && inherited_hotplug.is_some() {
-                self.count_hotplug_downstream_ports(root, bus, selected)
+                self.count_hotplug_downstream_ports(root, bus, selected, clock)
             } else {
                 0
             };
@@ -1517,7 +1571,7 @@ impl PciEcam {
             } else {
                 let addr = PciAddress::new(segment, bus, dev, 0);
                 let excluded_zero = self.excluded_functions.contains(&addr);
-                if !excluded_zero && self.read32(addr, PCI_VENDOR_ID) == PCI_VENDOR_INVALID {
+                if !excluded_zero && self.read_vendor_device(addr, clock) == PCI_VENDOR_INVALID {
                     continue;
                 }
                 let device = self.device(addr).ok_or(PciEcamError::ConfigError)?;
@@ -1546,12 +1600,12 @@ impl PciEcam {
                     );
                 }
                 if (func > 0 || selected.is_some())
-                    && self.read32(faddr, PCI_VENDOR_ID) == PCI_VENDOR_INVALID
+                    && self.read_vendor_device(faddr, clock) == PCI_VENDOR_INVALID
                 {
                     continue;
                 }
 
-                if let Some(mut pci_dev) = self.probe_device(faddr, resource_scan)? {
+                if let Some(mut pci_dev) = self.probe_device(faddr, resource_scan, clock)? {
                     if matches!(mode, Scan::ConfigOnly(_)) {
                         fstart_log::info!(
                             "pci: config-only function bus={:#x} device={:#x} function={} header={:#x}",
@@ -2829,9 +2883,10 @@ impl PciEcam {
     pub unsafe fn with_config_topology<R>(
         &mut self,
         root_ports: &[PciAddress],
+        clock: Option<&dyn Timer>,
         inspect: impl FnOnce(&Self) -> R,
     ) -> Result<R, PciEcamError> {
-        self.inspect_config_targets(root_ports, false, inspect)
+        self.inspect_config_targets(root_ports, false, clock, inspect)
     }
 
     /// Inspect only explicitly allowed functions, including functions below
@@ -2845,15 +2900,17 @@ impl PciEcam {
     pub unsafe fn with_config_functions<R>(
         &mut self,
         targets: &[PciAddress],
+        clock: Option<&dyn Timer>,
         inspect: impl FnOnce(&Self) -> R,
     ) -> Result<R, PciEcamError> {
-        self.inspect_config_targets(targets, true, inspect)
+        self.inspect_config_targets(targets, true, clock, inspect)
     }
 
     fn inspect_config_targets<R>(
         &mut self,
         targets: &[PciAddress],
         exact: bool,
+        clock: Option<&dyn Timer>,
         inspect: impl FnOnce(&Self) -> R,
     ) -> Result<R, PciEcamError> {
         if targets.is_empty()
@@ -2872,11 +2929,13 @@ impl PciEcam {
         if !self.devices.is_empty() {
             return Err(PciEcamError::ConfigError);
         }
+        self.unready.clear();
         let mut routes = RouteJournal(HVec::new());
         let mut mode = Scan::ConfigOnly(ConfigScan {
             routes: &mut routes,
             targets,
             exact,
+            clock,
         });
         let result = (|| {
             for root in 0..self.roots.len() {
@@ -2907,8 +2966,15 @@ impl PciEcam {
     /// put back. But discovery has numbered the bridges' buses and left them
     /// so: treat a failure as fail-stop, not as a hierarchy to hand off or
     /// enumerate again.
-    pub fn enumerate_and_allocate(&mut self) -> Result<(), PciEcamError> {
-        self.enumerate_resource_targets(None, true)
+    ///
+    /// A function that answers with Configuration Request Retry Status gets
+    /// a second on `clock` to get ready. Without a clock, or if it still
+    /// answers so then, it is skipped.
+    pub fn enumerate_and_allocate(
+        &mut self,
+        clock: Option<&dyn Timer>,
+    ) -> Result<(), PciEcamError> {
+        self.enumerate_resource_targets(None, true, clock)
     }
 
     /// Allocate resources only for explicitly selected functions and their
@@ -2917,6 +2983,7 @@ impl PciEcam {
     pub fn enumerate_functions_and_allocate(
         &mut self,
         targets: &[PciAddress],
+        clock: Option<&dyn Timer>,
     ) -> Result<(), PciEcamError> {
         if targets.is_empty()
             || !self.devices.is_empty()
@@ -2924,7 +2991,7 @@ impl PciEcam {
         {
             return Err(PciEcamError::ConfigError);
         }
-        self.enumerate_resource_targets(Some(targets), true)
+        self.enumerate_resource_targets(Some(targets), true, clock)
     }
 
     /// Allocate only selected root-port subtrees, leaving unrelated host
@@ -2935,6 +3002,7 @@ impl PciEcam {
     pub fn enumerate_root_ports_and_allocate(
         &mut self,
         ports: &[PciAddress],
+        clock: Option<&dyn Timer>,
     ) -> Result<(), PciEcamError> {
         if ports.is_empty()
             || !self.devices.is_empty()
@@ -2950,13 +3018,14 @@ impl PciEcam {
         {
             return Err(PciEcamError::ConfigError);
         }
-        self.enumerate_resource_targets(Some(ports), false)
+        self.enumerate_resource_targets(Some(ports), false, clock)
     }
 
     fn enumerate_resource_targets(
         &mut self,
         targets: Option<&[PciAddress]>,
         exact: bool,
+        clock: Option<&dyn Timer>,
     ) -> Result<(), PciEcamError> {
         self.enumeration_started = true;
         // Validate preserved BAR snapshots before any probe/decode writes.
@@ -2967,7 +3036,12 @@ impl PciEcam {
         {
             self.size_bar(fixed.address, usize::from((fixed.register - PCI_BAR0) / 4))?;
         }
-        let mut mode = Scan::Resources { targets, exact };
+        self.unready.clear();
+        let mut mode = Scan::Resources {
+            targets,
+            exact,
+            clock,
+        };
         for root in 0..self.roots.len() {
             self.enumerate_bus(root, self.roots[root].bus_start, &mut mode, false, None)?;
         }
@@ -3327,6 +3401,7 @@ impl PciEcam {
             auto_bus_master: true,
             excluded_functions: PciExcludedFunctions::new(),
             enumeration_started: false,
+            unready: HVec::new(),
             #[cfg(test)]
             allocators: Allocators::Both(solver::Budget::FIRMWARE),
             #[cfg(test)]

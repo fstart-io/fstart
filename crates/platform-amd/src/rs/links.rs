@@ -115,7 +115,7 @@ mod tests {
         )
         .unwrap();
         let mut pci = PciEcam::new([root]).unwrap();
-        pci.enumerate_and_allocate().unwrap();
+        pci.enumerate_and_allocate(None).unwrap();
         (ram, pci)
     }
 
