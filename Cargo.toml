@@ -74,8 +74,8 @@ aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "5849
 
 # CrabEFI's EFI types and X.509 parsing, for host tools; the same revision
 # as crabefi-core in crates/boot.
-crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "fdbb5a024a0099b8f08a4df6ee2e18acdc7fe2bf" }
-crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "fdbb5a024a0099b8f08a4df6ee2e18acdc7fe2bf" }
+crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bc898cfffb625a028860304d8f1e2b380bbf94eb" }
+crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bc898cfffb625a028860304d8f1e2b380bbf94eb" }
 
 # Device tree
 dtoolkit = { version = "0.1", default-features = false }
