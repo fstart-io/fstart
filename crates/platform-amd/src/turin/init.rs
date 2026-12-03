@@ -144,8 +144,15 @@ fn init_roots(plan: &plan::Plan) -> Result<(Vec<Root>, u32), &'static str> {
             return Err("Brh IOAPIC readback");
         }
         apic.mask_all();
-        // SAFETY: this RB's reserved, uncached BAR pool.
-        let iommu = unsafe { brh::map_iommu(bus, base) }?;
+        // Match V241 ordering: enable the IOMMU BAR first, program L1/L2 and
+        // EFR shadow registers, then capture the post-init MMIO state for IVRS.
+        let iommu = if brh::enable_iommu_bar(bus, base)? {
+            brh::init_iommu(&smn, index);
+            // SAFETY: this RB's reserved, uncached BAR pool.
+            Some(unsafe { brh::capture_iommu(bus, base) }?)
+        } else {
+            None
+        };
         if iommu.is_none() {
             if index < 4 {
                 return Err("Brh IOMMU capability");
@@ -457,8 +464,10 @@ impl<V: Variant> Init for Brh<V> {
             (eax, ecx)
         });
         let (smt, _, _, bsp_apic) = x86::cpuid_count(0xb, 0);
-        state.expected_apics = cpu::ApicLayout::decode(levels, (smt & 31) as u8)
-            .and_then(|layout| layout.expected(&core_map))
+        let layout =
+            cpu::ApicLayout::decode(levels, (smt & 31) as u8).ok_or("Brh CPUID topology layout")?;
+        state.expected_apics = layout
+            .expected(&core_map)
             .ok_or("Brh APOB/CPUID topology disagreement")?;
         if state.expected_apics.first().copied() != Some(bsp_apic) {
             return Err("Brh BSP APIC ID");
