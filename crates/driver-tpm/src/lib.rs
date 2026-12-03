@@ -12,6 +12,7 @@
 #![no_std]
 
 mod command;
+pub mod crb;
 pub mod tis;
 pub mod tpm12;
 pub mod tpm20;
