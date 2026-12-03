@@ -391,6 +391,7 @@ impl Board {
                     halt_on_removal: true,
                 },
                 rollback_nv_index: NV_INDEX,
+                stage_role: BootstrapRole::Mainstage,
                 stage_window: WINDOW,
             },
         }
@@ -774,5 +775,24 @@ fn removable_header_tpm_allows_removal_when_settled_but_required_halts() {
     assert_eq!(
         board.ro_with_tpm(false).unwrap_err(),
         Halt("required FIFO TPM 2.0 absent")
+    );
+}
+
+#[test]
+fn verify_stage_digest_rejects_tampered_bytes() {
+    let key = SigningKey::from_bytes(&[0x77; 32]);
+    let (mut slot_bytes, _) = slot_image(&key, V1);
+    let root = Root::parse(&slot_bytes[..ROOT_SIZE]).expect("valid root");
+    let desc = root.descriptors[0].expect("mainstage descriptor");
+
+    let good_media = fstart_core::services::boot_media::SliceMedia::new(&slot_bytes);
+    assert!(verify_stage_digest(&good_media, &desc).is_ok());
+
+    // Flip one byte inside the stage while leaving the signed Root intact.
+    slot_bytes[desc.offset as usize + 17] ^= 0xff;
+    let bad_media = fstart_core::services::boot_media::SliceMedia::new(&slot_bytes);
+    assert_eq!(
+        verify_stage_digest(&bad_media, &desc),
+        Err(LoadError::StoredDigest)
     );
 }

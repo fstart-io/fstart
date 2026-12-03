@@ -118,12 +118,13 @@ pub fn run<B: IntelBoard, C: ConsoleDevice + 'static>(
             geometry,
         )?;
         let reserved = crate::boot::running_reservations(geometry)?;
-        // SAFETY: family-owned trained DRAM range, live postcar excluded, and
-        // the media mapping is trusted configuration, not descriptor data.
+        // SAFETY: family-owned trained DRAM range, live postcar excluded;
+        // `handoff()` verified `stash.image_base..+stash.image_size` lies
+        // within the linked BIOS mapping.
         let media = unsafe {
             fstart_core::services::boot_media::MemoryMapped::from_raw_addr(
-                firmware_base,
-                firmware_size,
+                stash.image_base,
+                stash.image_size as usize,
             )
         };
         let store = store.as_mut().ok_or(ServiceError::NotInitialized)?;
