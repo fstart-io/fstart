@@ -2352,7 +2352,7 @@ fn sriov_pf() -> (PciEcam, Vec<u32>, PciAddress) {
     let gpu = PciAddress::new(0, 0, 1, 0);
     pci.write32(gpu, PCI_VENDOR_ID, 0x7460_1002);
     pci.write32(gpu, 0x100, (u32::from(SRIOV_CAP) << 20) | 0x0001);
-    pci.write32(gpu, SRIOV_CAP, u32::from(EXT_CAP_ID_SRIOV));
+    pci.write32(gpu, SRIOV_CAP, u32::from(PCI_EXT_CAP_ID_SRIOV));
     pci.write16(gpu, SRIOV_CAP + SRIOV_TOTAL_VFS_OFFSET, 12);
     let vf_bar = |n: u16| SRIOV_CAP + SRIOV_VF_BAR0_OFFSET + 4 * n;
     for model in [

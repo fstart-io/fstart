@@ -5,7 +5,13 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{ConfigRegionAccess, PciAddress};
+use crate::{
+    ConfigRegionAccess, PCI_CAP_ID_PCIE, PCI_CAP_ID_SSVID, PCI_EXP_FLAGS, PCI_EXPRESS_CAPABILITIES,
+    PciAddress,
+};
+
+/// A PCI Express Capabilities word, as [`EcamDevice::pcie_capability`] reads it.
+pub type PcieFlags = tock_registers::LocalRegisterCopy<u16, PCI_EXPRESS_CAPABILITIES::Register>;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
@@ -214,6 +220,13 @@ impl EcamDevice {
             pointer = self.read8(u16::from(pointer) + 1);
         }
         None
+    }
+
+    /// The PCI Express capability: its offset and its Capabilities word,
+    /// which says what kind of port or endpoint this function is.
+    pub fn pcie_capability(&self) -> Option<(u16, PcieFlags)> {
+        let cap = self.find_capability(PCI_CAP_ID_PCIE)?;
+        Some((cap, PcieFlags::new(self.read16(cap + PCI_EXP_FLAGS))))
     }
 
     /// Return a typed config-space overlay for this device.
@@ -498,10 +511,9 @@ impl EcamDevice {
     /// bridges through their SSVID capability. Returns whether a register
     /// was found; the registers are often write-once.
     pub fn set_subsystem(&self, id: u32) -> bool {
-        const CAP_ID_SSVID: u8 = 0x0d;
         let offset = match self.read8(0x0e) & 0x7f {
             0 => Some(0x2c),
-            1 => self.find_capability(CAP_ID_SSVID).map(|cap| cap + 4),
+            1 => self.find_capability(PCI_CAP_ID_SSVID).map(|cap| cap + 4),
             _ => None,
         };
         offset.inspect(|offset| self.write32(*offset, id)).is_some()

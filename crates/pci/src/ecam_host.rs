@@ -28,8 +28,10 @@ use fstart_core::services::{Timer, poll_until};
 use heapless::Vec as HVec;
 use tock_registers::interfaces::ReadWriteable;
 
+use crate::ecam::PcieFlags;
 use crate::{
     ConfigRegionAccess, PCI_BAR0, PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND,
+    PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES, PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV,
     PCI_HEADER_TYPE, PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_MULTI_FUNC,
     PCI_IO_BASE, PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32,
     PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS, PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot,
@@ -259,8 +261,6 @@ const TOTAL_BAR_SLOTS: usize = 12;
 /// Maximum number of SR-IOV-capable functions tracked across all roots.
 const MAX_SRIOV_DEVICES: usize = 16;
 
-/// PCIe Extended Capability ID for SR-IOV (PCIe Base Spec §9.3.3).
-const EXT_CAP_ID_SRIOV: u16 = 0x0010;
 const SRIOV_CTRL_OFFSET: u16 = 0x08;
 const SRIOV_TOTAL_VFS_OFFSET: u16 = 0x0e;
 const SRIOV_VF_BAR0_OFFSET: u16 = 0x24;
@@ -590,6 +590,17 @@ use pool::{
     MAX_RESOURCE_RANGES, ResourcePool, bar_unimplemented, fixed_bars_overlap, size_from_moving_bits,
 };
 
+/// Whether these are the flags of a port that faces downstream, a Root Port
+/// or a switch Downstream Port: the upstream end of a link, with one device
+/// on its secondary bus.
+fn faces_downstream(flags: PcieFlags) -> bool {
+    use PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE::Value;
+    matches!(
+        flags.read_as_enum(PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE),
+        Some(Value::RootPort | Value::DownstreamPort)
+    )
+}
+
 // -----------------------------------------------------------------------
 // Driver struct
 // -----------------------------------------------------------------------
@@ -918,30 +929,22 @@ impl PciEcam {
             .map(|port| port.resources)
     }
 
+    /// Whether the slot of a port advertises `Hot-Plug Capable`; `cap` and
+    /// `flags` are the port's [`crate::EcamDevice::pcie_capability`].
+    fn hotplug_slot(device: crate::EcamDevice, cap: u16, flags: PcieFlags) -> bool {
+        flags.is_set(PCI_EXPRESS_CAPABILITIES::SLOT_IMPLEMENTED)
+            && cap + PCI_EXP_SLTCAP + 4 <= 0x100
+            && PCI_EXPRESS_SLOT_CAPABILITIES::HOT_PLUG_CAPABLE
+                .is_set(device.read32(cap + PCI_EXP_SLTCAP))
+    }
+
     /// Whether `device` is a PCIe Downstream Switch Port whose Slot Capabilities
     /// advertise `Hot-Plug Capable`.
     fn is_hotplug_downstream_port(device: crate::EcamDevice) -> bool {
-        use tock_registers::LocalRegisterCopy;
-        let Some(cap) = device.find_capability(0x10) else {
-            return false;
-        };
-        if cap + 0x18 > 0x100 {
-            return false;
-        }
-        let pcie_caps = LocalRegisterCopy::<u16, crate::PCI_EXPRESS_CAPABILITIES::Register>::new(
-            device.read16(cap + 2),
-        );
-        if !pcie_caps.matches_all(
-            crate::PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE::DownstreamPort
-                + crate::PCI_EXPRESS_CAPABILITIES::SLOT_IMPLEMENTED::SET,
-        ) {
-            return false;
-        }
-        let slot_caps =
-            LocalRegisterCopy::<u32, crate::PCI_EXPRESS_SLOT_CAPABILITIES::Register>::new(
-                device.read32(cap + 0x14),
-            );
-        slot_caps.is_set(crate::PCI_EXPRESS_SLOT_CAPABILITIES::HOT_PLUG_CAPABLE)
+        device.pcie_capability().is_some_and(|(cap, flags)| {
+            flags.matches_all(PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE::DownstreamPort)
+                && Self::hotplug_slot(device, cap, flags)
+        })
     }
 
     /// Count hotplug-capable downstream switch ports present on `bus`.
@@ -1266,7 +1269,7 @@ impl PciEcam {
         use tock_registers::LocalRegisterCopy;
 
         let device = self.device(addr)?;
-        let cap = device.find_extended_capability(EXT_CAP_ID_SRIOV)?;
+        let cap = device.find_extended_capability(PCI_EXT_CAP_ID_SRIOV)?;
         // VF BAR0..VF BAR5 occupy cap+0x24..cap+0x3c.
         if usize::from(cap) + usize::from(SRIOV_VF_BAR0_OFFSET) + PF_BAR_SLOTS * 4
             > crate::ecam::FUNCTION_CONFIG_BYTES
@@ -1642,21 +1645,8 @@ impl PciEcam {
                             self.write32(faddr, PCI_PRIMARY_BUS, buses.get());
 
                             let child_single_device = device
-                                .find_capability(0x10)
-                                .filter(|&c| c + 4 <= 0x100)
-                                .is_some_and(|c| {
-                                    let caps = LocalRegisterCopy::<
-                                        u16,
-                                        crate::PCI_EXPRESS_CAPABILITIES::Register,
-                                    >::new(
-                                        device.read16(c + 2)
-                                    );
-                                    caps.matches_all(
-                                        crate::PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE::RootPort,
-                                    ) || caps.matches_all(
-                                        crate::PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE::DownstreamPort,
-                                    )
-                                });
+                                .pcie_capability()
+                                .is_some_and(|(_, flags)| faces_downstream(flags));
 
                             let configured = resource_scan
                                 .then(|| self.hotplug_port_resources(faddr))

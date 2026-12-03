@@ -251,7 +251,7 @@ impl LynxPoint {
             if !(1..=63).contains(&secondary) || secondary > d.read8(0x1a) {
                 continue;
             }
-            let root_cap = d.find_capability(0x10);
+            let root_cap = d.find_capability(fstart_pci::PCI_CAP_ID_PCIE);
             let root_ltr = d.read16(0x68) & (1 << 10) != 0;
             // Point-to-point root link: endpoint device 0, including multifunction.
             let mut endpoints = [None; 8];
@@ -262,7 +262,7 @@ impl LynxPoint {
                     continue;
                 }
                 Self::program_interrupt_line(ep);
-                if let Some(cap) = ep.find_capability(0x10) {
+                if let Some(cap) = ep.find_capability(fstart_pci::PCI_CAP_ID_PCIE) {
                     endpoints[ep_count] = Some((ep, cap));
                     ep_count += 1;
                 }

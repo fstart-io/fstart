@@ -13,7 +13,7 @@ use fstart_driver_amd::dxio::rs::ask::{Kind, Status};
 use fstart_driver_amd::dxio::rs::mailbox::Poll;
 use fstart_driver_amd::dxio::rs::{ports, session, strap};
 use fstart_driver_amd::nbio::rs::{enable_aer, pcie_bridges, set_bridge_visible};
-use fstart_pci::{EcamDevice, PciAddress};
+use fstart_pci::{EcamDevice, PCI_CAP_ID_PCIE, PCI_EXP_LNKSTA, PciAddress};
 use heapless::Vec;
 
 /// PCIe link state of a trained port in its ASK.
@@ -301,9 +301,9 @@ pub fn train<V: Variant>(
 fn link_active(port: &EcamDevice) -> bool {
     use fstart_pci::config::PCI_EXPRESS_LINK_STATUS as LinkStatus;
     port.is_present()
-        && port.find_capability(0x10).is_some_and(|cap| {
+        && port.find_capability(PCI_CAP_ID_PCIE).is_some_and(|cap| {
             tock_registers::LocalRegisterCopy::<u16, LinkStatus::Register>::new(
-                port.read16(cap + 0x12),
+                port.read16(cap + PCI_EXP_LNKSTA),
             )
             .is_set(LinkStatus::DLL_ACTIVE)
         })

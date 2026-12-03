@@ -47,6 +47,26 @@ pub const PCI_PREF_BASE_UPPER32: u16 = 0x28;
 /// Prefetchable Limit Upper 32 bits (offset 0x2C, type 1 header).
 pub const PCI_PREF_LIMIT_UPPER32: u16 = 0x2C;
 
+/// Capability ID: Subsystem Vendor ID of a bridge.
+pub const PCI_CAP_ID_SSVID: u8 = 0x0D;
+/// Capability ID: PCI Express.
+pub const PCI_CAP_ID_PCIE: u8 = 0x10;
+/// Extended capability ID: SR-IOV (PCIe Base Spec §9.3.3).
+pub const PCI_EXT_CAP_ID_SRIOV: u16 = 0x0010;
+
+/// PCI Express Capabilities (16-bit, PCI Express capability + 0x02).
+pub const PCI_EXP_FLAGS: u16 = 0x02;
+/// Link Capabilities (32-bit, PCI Express capability + 0x0C).
+pub const PCI_EXP_LNKCAP: u16 = 0x0C;
+/// Link Control (16-bit, PCI Express capability + 0x10).
+pub const PCI_EXP_LNKCTL: u16 = 0x10;
+/// Link Status (16-bit, PCI Express capability + 0x12).
+pub const PCI_EXP_LNKSTA: u16 = 0x12;
+/// Slot Capabilities (32-bit, PCI Express capability + 0x14).
+pub const PCI_EXP_SLTCAP: u16 = 0x14;
+/// Slot Status (16-bit, PCI Express capability + 0x1A).
+pub const PCI_EXP_SLTSTA: u16 = 0x1A;
+
 /// Type 1 (PCI-to-PCI bridge).
 pub const PCI_HEADER_TYPE_BRIDGE: u8 = 0x01;
 /// Type 2 (PCI-to-CardBus bridge).
