@@ -14,11 +14,15 @@ use acpi_tables::tpm2::{PlatformClass, StartMethod, Tpm2, TpmClient1_2, TpmServe
 /// Locality 0 of the TIS/FIFO interface and the span the device claims.
 pub const TIS_BASE: u32 = 0xFED4_0000;
 pub const TIS_SIZE: u32 = 0x5000;
+/// Control area offset within CRB locality 0 (`TPM_CRB_CTRL_REQ_0`, Start Method 7).
+pub const CRB_CONTROL_AREA_OFFSET: u64 = 0x40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TpmFamily {
     Tpm12,
     Tpm20,
+    /// TPM 2.0 on the Command Response Buffer (CRB) interface (Start Method 7).
+    Tpm20Crb,
 }
 
 /// The pre-boot TCG event log area (LASA and LAML).
@@ -76,7 +80,7 @@ impl TpmTisAcpi {
         use acpi_tables::aml::{IO, Interrupt, Memory32Fixed, Name, ResourceTemplate};
 
         let mut body: Vec<u8> = match self.family {
-            TpmFamily::Tpm20 => fstart_acpi_macros::acpi_dsl! {
+            TpmFamily::Tpm20 | TpmFamily::Tpm20Crb => fstart_acpi_macros::acpi_dsl! {
                 Name("_HID", "MSFT0101");
                 Name("_CID", "MSFT0101");
             }
@@ -126,14 +130,21 @@ impl TpmTisAcpi {
             PlatformClass::Client
         };
         match (self.family, self.log) {
-            (TpmFamily::Tpm20, log) => {
+            (TpmFamily::Tpm20 | TpmFamily::Tpm20Crb, log) => {
+                let (control_area, method) = match self.family {
+                    TpmFamily::Tpm20Crb => (
+                        u64::from(TIS_BASE) + CRB_CONTROL_AREA_OFFSET,
+                        StartMethod::Crb,
+                    ),
+                    _ => (0, StartMethod::Mmio),
+                };
                 let mut table = Tpm2::new(
                     crate::OEM_ID,
                     crate::OEM_TABLE_ID,
                     crate::OEM_REVISION,
                     class,
-                    0,
-                    StartMethod::Mmio,
+                    control_area,
+                    method,
                 );
                 if let Some(log) = log {
                     table.set_log_area(log.size, log.base);
@@ -200,6 +211,27 @@ mod tests {
         assert_eq!(&table[48..52], &6u32.to_le_bytes(), "start method");
         assert_eq!(&table[64..68], &LOG.size.to_le_bytes());
         assert_eq!(&table[68..76], &LOG.base.to_le_bytes());
+        assert!(checksum_ok(table));
+        assert!(t.dsdt_aml().windows(8).any(|w| w == b"MSFT0101"));
+    }
+
+    #[test]
+    fn tpm2_crb_table() {
+        let t = TpmTisAcpi {
+            family: TpmFamily::Tpm20Crb,
+            server: true,
+            log: Some(LOG),
+        };
+        let tables = t.tables();
+        let table = &tables[0];
+        assert_eq!(&table[..4], b"TPM2");
+        assert_eq!(table.len(), 76);
+        assert_eq!(
+            &table[40..48],
+            &(u64::from(TIS_BASE) + 0x40).to_le_bytes(),
+            "CRB control area address"
+        );
+        assert_eq!(&table[48..52], &7u32.to_le_bytes(), "CRB start method");
         assert!(checksum_ok(table));
         assert!(t.dsdt_aml().windows(8).any(|w| w == b"MSFT0101"));
     }
