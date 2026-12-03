@@ -90,6 +90,7 @@ impl Image {
             // Entry 0x6B is only for a PSP verstage.
             shared_memory: None,
             psp: self.source.psp,
+            ab: None,
         };
         assembly.validate()?;
         let mut steps: Vec<ImageStep> = ffs.map(ImageStep::from).into_iter().collect();
