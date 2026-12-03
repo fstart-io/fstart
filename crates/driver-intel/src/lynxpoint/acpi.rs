@@ -12,6 +12,7 @@ use fstart_acpi::{
     AcpiPath, Aml,
     aml::Name,
     aml_linker::{device_vec, scope_vec},
+    osc::{PciControl, pci_host_osc},
     platform::{HpetConfig, IoApicConfig, IsoConfig, X86Config, X86Fadt, X86PlatformProvider},
 };
 use fstart_acpi_macros::acpi_dsl;
@@ -305,9 +306,15 @@ impl crate::namespace::SouthbridgeAcpi for LynxPoint {
         let mut body: Vec<u8> =
             acpi_dsl! { Device("LPCB") { Name("_ADR", 0x001f_0000u32); } }.into();
         let wake = if lp { 0x6d } else { 13 };
-        // Grant native PCIe Hot Plug, SHPC, PME, AER, Capability Structure, and LTR
-        // (PCI Firmware Spec §4.5.1, matching coreboot lynxpoint/acpi/pch.asl).
-        body.extend(fstart_acpi::osc::pci_host_osc(0x3f));
+        // Matching coreboot lynxpoint/acpi/pch.asl.
+        body.extend(pci_host_osc(
+            PciControl::NATIVE_HOT_PLUG::SET
+                + PciControl::SHPC_HOT_PLUG::SET
+                + PciControl::PME::SET
+                + PciControl::AER::SET
+                + PciControl::CAPABILITY::SET
+                + PciControl::LTR::SET,
+        ));
         if c.xhci_enabled {
             body.extend(xhci(lp, wake));
         }
