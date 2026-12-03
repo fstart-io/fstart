@@ -23,13 +23,30 @@ impl Swtpm {
     /// a Unix socket in it, whose path must stay short.
     pub fn start(tpm: &Tpm) -> io::Result<Self> {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let state = std::env::temp_dir().join(format!(
-            "fstart-swtpm-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&state);
-        fs::create_dir_all(&state)?;
+        let temp = std::env::temp_dir();
+        let base = if temp.as_os_str().len() > 60 {
+            PathBuf::from("/tmp")
+        } else {
+            temp
+        };
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        let state = loop {
+            let candidate = base.join(format!(
+                "fs-tpm-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            match builder.create(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
         let tpm2 = tpm.family == TpmFamily::Tpm20;
         let mut setup = Command::new("swtpm_setup");
         setup.args(["--tpmstate".as_ref(), state.as_os_str()]);

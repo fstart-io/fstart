@@ -8,7 +8,7 @@ license.workspace = true
 default = []
 virt-riscv64 = ["stage"]
 virt-aarch64 = ["stage", "fstart-arch/aarch64-el2-relocate-entry"]
-host = ["dep:fstart-image-build", "dep:serde_json", "fstart-core/host"]
+host = ["dep:fstart-image-build", "dep:fstart-ffs", "dep:serde", "dep:serde_json", "fstart-core/host"]
 # Firmware policy belongs to this platform, not per-board forwarding recipes.
 bundle-riscv64 = ["virt-riscv64", "riscv64", "virt-image"]
 bundle-armv7 = ["stage", "armv7", "virt-image"]
@@ -32,6 +32,13 @@ aarch64-el2-relocate-entry = ["fstart-stage?/aarch64-el2-relocate-entry"]
 bundle-q35 = [
   "stage", "x86_64", "fstart-arch/alloc", "fstart-arch/x86-identity-paging",
   "fstart-stage/ed25519", "fstart-stage/sha2-digest", "smm", "tpm",
+  "dep:fstart-ffs", "dep:spin",
+  "fstart-ffs/ed25519", "fstart-ffs/sha2-digest", "fstart-payload/ab",
+]
+q35-ab-ro = [
+  "stage", "x86_64", "dep:fstart-driver-tpm", "dep:fstart-ffs",
+  "fstart-stage/ed25519", "fstart-stage/sha2-digest", "fstart-stage/ab-ro",
+  "fstart-ffs/ed25519", "fstart-ffs/sha2-digest",
 ]
 # TIS TPM 1.2/2.0 (swtpm) and TCG measured boot into QEMU's TPM log area.
 tpm = ["dep:fstart-driver-tpm", "dep:fstart-tcg", "fstart-stage?/tcg", "fstart-payload?/tcg"]
@@ -51,6 +58,7 @@ smbios = ["fstart-stage?/smbios"]
 
 [dependencies]
 fstart-image-build = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }
 fstart-core = { workspace = true }
 fstart-arch = { workspace = true }
@@ -63,8 +71,10 @@ fstart-smm = { workspace = true, optional = true }
 fstart-driver-intel = { workspace = true, optional = true }
 fstart-driver-uart = { workspace = true, optional = true }
 fstart-driver-tpm = { workspace = true, optional = true }
+fstart-ffs = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
 dtoolkit = { workspace = true, optional = true }
+spin = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 ufmt = { workspace = true }
 zerocopy = { workspace = true }
