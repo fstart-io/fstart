@@ -18,6 +18,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use fstart_acpi::aml_linker::device_vec;
+use fstart_acpi::ivrs::{AcpiUid, DeviceEntry, Dte};
 use fstart_acpi::{AmlError, BoundAmlFragment, acpi_dsl};
 use heapless::Vec as HVec;
 
@@ -319,6 +320,13 @@ impl FchAcpi {
         }
     }
 
+    /// The UARTs [`Self::sb_aml`] describes by their MMIO as IOMMU
+    /// requesters, for a SoC whose IVRS lists them: each by the `_HID` and
+    /// `_UID` of its device.
+    pub fn uart_requesters(&self) -> Vec<DeviceEntry> {
+        self.uarts.iter().map(|u| uart_requester(u.index)).collect()
+    }
+
     /// Devices for `\_SB`: `FURn`/`COMn`, `I2Cx`, `GPIO`.
     pub fn sb_aml(&self) -> Result<Vec<u8>, AmlError> {
         let mut out = Vec::new();
@@ -377,6 +385,23 @@ pub fn uart(index: u8, irq: u8) -> Result<Vec<u8>, AmlError> {
         });
     })?;
     device_vec(&name("FUR", b'0' + index), &body)
+}
+
+/// The ID the vendors' IVRS gives the requests of the FCH's UARTs: 00:14.5.
+const UART_REQUESTER: u16 = fstart_pci::bdf(0, 0x14, 5);
+
+/// The IVHD 40h entry of FCH UART `index` as [`uart`] describes it: its
+/// `_HID` and `_UID`, passing LINT0 as in the vendors' IVRS. Theirs names
+/// the four UARTs by path (`\_SB.FUR0`, UID format 2) instead, which is no
+/// `_UID`: an OS that matches the `_UID`, as Linux does, then finds four
+/// entries for one `_HID` and maps none of them.
+fn uart_requester(index: u8) -> DeviceEntry {
+    DeviceEntry::AcpiHid {
+        device: UART_REQUESTER,
+        hid: *b"AMDI0020",
+        dte: Dte::LINT0_PASS::SET.value,
+        uid: AcpiUid::Integer(index.into()),
+    }
 }
 
 /// `prefix` plus one character (`FUR0`, `COM1`, `I2CA`).
@@ -450,6 +475,30 @@ mod fch_acpi_tests {
                 .count(),
             f.uarts.len()
         );
+    }
+
+    /// The requesters are the MMIO UARTs, each named as its device is.
+    #[test]
+    fn uart_requesters_name_the_described_uarts() {
+        // UART1 is COM1 only (range 3 on, UART1 behind it).
+        let (mmio, io) = hw(1 << 3 | 1 << 14, &[0, 1, 2], &[]);
+        let f = FchAcpi::read(&mmio, &io);
+        assert_eq!(
+            f.uart_requesters(),
+            [0, 2].map(|uid| DeviceEntry::AcpiHid {
+                device: 0x00a5,
+                hid: *b"AMDI0020",
+                dte: 0x40,
+                uid: AcpiUid::Integer(uid),
+            })
+        );
+        for u in &f.uarts {
+            let aml = uart(u.index, u.irq).unwrap();
+            // Name (_UID, index)
+            let uid = [0x08, b'_', b'U', b'I', b'D', 0x0a, u.index];
+            assert!(aml.windows(8).any(|w| w == b"AMDI0020"));
+            assert!(aml.windows(7).any(|w| w == uid));
+        }
     }
 
     #[test]

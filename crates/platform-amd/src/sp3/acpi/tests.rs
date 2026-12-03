@@ -31,8 +31,9 @@ struct System {
     generation: Generation,
     cpus: Vec<Cpu>,
     bridges: Vec<RootBridge>,
-    /// The FCH's devices.
+    /// The FCH's devices and those of them the IVRS lists.
     sb_aml: Vec<u8>,
+    ivrs_devices: Vec<fstart_acpi::ivrs::DeviceEntry>,
     /// \[EINJ\], PCCT.
     tables: Vec<Vec<u8>>,
     board: Board,
@@ -114,6 +115,7 @@ fn system(generation: Generation, sockets: u8, threads: u32) -> System {
         cpus: cpus(&apic_ids, &channels),
         bridges,
         sb_aml: fch().sb_aml().unwrap(),
+        ivrs_devices: super::ivrs_devices(generation, &fch()),
         tables: cppc::pcct(&channels).into_iter().collect(),
         board: Board {
             ipmi: Some(IpmiKcsAcpi {
@@ -237,7 +239,7 @@ fn inputs<'a>(
             }),
         }),
         devices: &[],
-        ivrs_devices: &[],
+        ivrs_devices: &s.ivrs_devices,
         sb_aml: &s.sb_aml,
         tables: &s.tables,
         apei: None,
@@ -584,8 +586,8 @@ fn tables_are_pinned() {
                 (0x1_96c0, 0xac6d_f777_2653_5729)
             ),
             (
-                (0xcb20, 0xe40c_636f_52d8_6be1),
-                (0x1_96c0, 0x688f_fbcd_52c3_bd01)
+                (0xcc30, 0x3f37_75eb_378a_2bc3),
+                (0x1_98b0, 0x19fe_0411_d1e0_43c1)
             ),
         ]
     );
@@ -599,15 +601,8 @@ fn fadt_flags_match_the_donor_pins() {
     assert_eq!(fadt_flags(Generation::Milan) | rr, 0x2052D);
 }
 
-/// The IVHD entries of the FCH NBIO (NBIO3, bus 0) and of another one.
-#[test]
-fn fch_nbio_gets_the_fch_entries() {
-    use fstart_acpi::ivrs::Variety;
-    let s = system(Generation::Rome, 1, 8);
-    let rb = root_bridges(&s);
-    let t = assemble(&build(&inputs(&s, &rb, None)).unwrap());
-    let ivrs = get(&t, b"IVRS").unwrap();
-    // 10h + 11h per IOMMU (EFR supported), in topology order.
+/// The IVHDs of `ivrs`: type, bus of the IOMMU, the block.
+fn ivhds(ivrs: &[u8]) -> Vec<(u8, u8, &[u8])> {
     let mut blocks = Vec::new();
     let mut at = 48;
     while at < ivrs.len() {
@@ -615,6 +610,18 @@ fn fch_nbio_gets_the_fch_entries() {
         blocks.push((ivrs[at], ivrs[at + 5], &ivrs[at..at + length]));
         at += length;
     }
+    blocks
+}
+
+/// The IVHD entries of the FCH NBIO (NBIO3, bus 0) and of another one.
+#[test]
+fn fch_nbio_gets_the_fch_entries() {
+    use fstart_acpi::ivrs::Variety;
+    let s = system(Generation::Rome, 1, 8);
+    let rb = root_bridges(&s);
+    let t = assemble(&build(&inputs(&s, &rb, None)).unwrap());
+    // 10h + 11h per IOMMU (EFR supported), in topology order.
+    let blocks = ivhds(get(&t, b"IVRS").unwrap());
     assert_eq!(
         blocks.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(),
         [0x20, 0x40, 0x60, 0]
@@ -646,6 +653,44 @@ fn fch_nbio_gets_the_fch_entries() {
     none.iter_mut().for_each(|rb| rb.iommu = None);
     let t = assemble(&build(&inputs(&s, &none, None)).unwrap());
     assert!(get(&t, b"IVRS").is_none());
+}
+
+/// Milan's IVRS lists the FCH's MMIO UART, by the `_HID` and `_UID` of its
+/// device, in an IVHD 40h of the FCH NBIO alone; Rome's has no 40h.
+#[test]
+fn milan_lists_the_fch_uart_as_an_iommu_requester() {
+    let ivrs = |generation| {
+        let s = system(generation, 1, 8);
+        let rb = root_bridges(&s);
+        let t = assemble(&build(&inputs(&s, &rb, None)).unwrap());
+        get(&t, b"IVRS").unwrap().to_vec()
+    };
+    // `FUR0` of `fch()`: type F0h, 00:14.5, LINT0 pass, `AMDI0020`, no
+    // `_CID`, an integer `_UID` of eight bytes: 0.
+    let mut uart = [0u8; 30];
+    uart[..4].copy_from_slice(&[0xf0, 0xa5, 0x00, 0x40]);
+    uart[4..12].copy_from_slice(b"AMDI0020");
+    uart[20..22].copy_from_slice(&[1, 8]);
+    let has = |block: &[u8]| block.windows(30).any(|w| w == uart);
+
+    let milan = ivrs(Generation::Milan);
+    let milan = ivhds(&milan);
+    assert_eq!(
+        milan.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(),
+        [0x20, 0x40, 0x60, 0]
+            .map(|bus| [(0x10, bus), (0x11, bus), (0x40, bus)])
+            .concat()
+    );
+    for &(kind, bus, block) in &milan {
+        assert_eq!(has(block), (kind, bus) == (0x40, 0), "{kind:#x} {bus:#x}");
+    }
+    // The DSDT has the device the entry names.
+    assert!(fch().sb_aml().unwrap().windows(4).any(|w| w == b"FUR0"));
+
+    let rome = ivrs(Generation::Rome);
+    for (kind, _, block) in ivhds(&rome) {
+        assert!(kind != 0x40 && !has(block));
+    }
 }
 
 const CPUS: [Cpu; 2] = [
