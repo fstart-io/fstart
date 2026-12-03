@@ -48,11 +48,15 @@ mod subtype {
     pub const FULLY_16550: u8 = 0;
     pub const ARM_PL011: u8 = 3;
     pub const ARM_SBSA_GENERIC: u8 = 0x0e;
+    /// 16550-compatible with parameters defined in Generic Address Structure.
+    pub const GENERIC_16550: u8 = 0x12;
 }
 
 /// SPCR baud rate encoding.
 #[allow(dead_code)]
 mod baud {
+    /// Preconfigured by firmware (use `precise_baud_rate` in rev 4+).
+    pub const PRECONFIGURED: u8 = 0;
     pub const B9600: u8 = 3;
     pub const B19200: u8 = 4;
     pub const B57600: u8 = 6;
@@ -84,12 +88,79 @@ pub fn build_spcr_16550_io(port: u16, irq: u8) -> Sdt {
 /// Used by AMD's AMDI0020 UART; this is not the port-I/O 16550 subtype.
 pub fn build_spcr_16550_mmio32(base: u64, clock: u32) -> Sdt {
     build_body(SpcrBody {
-        interface_type: 0x12,
+        interface_type: subtype::GENERIC_16550,
         base_address: WireGas::new(0, 32, 0, 3, base),
         clock_frequency: U32::new(clock),
         precise_baud_rate: U32::new(115200),
-        ..SpcrBody::default_for(0x12, (0, base), (0, 0, 0))
+        ..SpcrBody::default_for(subtype::GENERIC_16550, (0, base), (0, 0, 0))
     })
+}
+
+/// Build an SPCR table from a platform-neutral [`fstart_core::services::UartPort`].
+///
+/// Maps I/O-port 16550 UARTs to subtype `0x00` (with standard PC ISA IRQs for
+/// COM1–COM4, or polling otherwise) and MMIO 16550 UARTs to subtype `0x12`
+/// (16550 with GAS) using `reg_stride` to select 8-, 16-, or 32-bit access.
+pub fn build_spcr_from_uart(uart: &fstart_core::services::UartPort) -> Sdt {
+    let (interface_type, base_address, interrupt_type, irq, gsi) = if uart.io_port {
+        let (int_type, irq, gsi) = match uart.base {
+            0x3f8 | 0x3e8 => (0x01 | 0x02, 4, 4),
+            0x2f8 | 0x2e8 => (0x01 | 0x02, 3, 3),
+            _ => (0, 0, 0),
+        };
+        (
+            subtype::FULLY_16550,
+            WireGas::new(1, 8, 0, 1, uart.base),
+            int_type,
+            irq,
+            gsi,
+        )
+    } else {
+        let (bit_width, access_size) = match uart.reg_stride {
+            4 => (32, 3),
+            2 => (16, 2),
+            _ => (8, 1),
+        };
+        (
+            subtype::GENERIC_16550,
+            WireGas::new(0, bit_width, 0, access_size, uart.base),
+            0,
+            0,
+            0,
+        )
+    };
+
+    let baud_rate = match uart.baud {
+        9600 => baud::B9600,
+        19200 => baud::B19200,
+        57600 => baud::B57600,
+        115200 => baud::B115200,
+        _ => baud::PRECONFIGURED,
+    };
+
+    build_body(SpcrBody {
+        interface_type,
+        base_address,
+        interrupt_type,
+        irq,
+        global_system_interrupt: U32::new(gsi),
+        baud_rate,
+        clock_frequency: U32::new(uart.clock_hz),
+        precise_baud_rate: U32::new(uart.baud),
+        ..SpcrBody::default_for(interface_type, (0, uart.base), (interrupt_type, irq, gsi))
+    })
+}
+
+/// Serialize an SPCR table built from `uart` into ACPI wire bytes.
+pub fn serialize_spcr_from_uart(uart: &fstart_core::services::UartPort) -> alloc::vec::Vec<u8> {
+    crate::serialize(&build_spcr_from_uart(uart))
+}
+
+/// Return whether `tables` already contains an `SPCR` table.
+pub fn has_spcr(tables: &[alloc::vec::Vec<u8>]) -> bool {
+    tables
+        .iter()
+        .any(|t| t.get(..4) == Some(b"SPCR".as_slice()))
 }
 
 impl SpcrBody {
@@ -198,5 +269,53 @@ mod tests {
         assert_eq!(u64::from_le_bytes(bytes[44..52].try_into().unwrap()), 0x3f8);
         assert_eq!((bytes[52], bytes[53]), (3, 4));
         assert_eq!(u32::from_le_bytes(bytes[54..58].try_into().unwrap()), 4);
+    }
+
+    #[test]
+    fn from_uart_io_and_mmio32() {
+        use fstart_core::services::UartPort;
+
+        let com1 = UartPort {
+            base: 0x3f8,
+            io_port: true,
+            reg_stride: 1,
+            baud: 115_200,
+            clock_hz: 1_843_200,
+        };
+        let bytes = serialize_spcr_from_uart(&com1);
+        assert_eq!(bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
+        assert!(has_spcr(core::slice::from_ref(&bytes)));
+        assert_eq!((bytes[36], bytes[40]), (0, 1)); // FULLY_16550, SystemIo
+        assert_eq!((bytes[52], bytes[53]), (3, 4)); // 8259 + IOAPIC, IRQ 4
+        assert_eq!(bytes[58], baud::B115200);
+        assert_eq!(
+            u32::from_le_bytes(bytes[80..84].try_into().unwrap()),
+            115_200
+        );
+
+        let mmio = UartPort {
+            base: 0x01c2_8000,
+            io_port: false,
+            reg_stride: 4,
+            baud: 1_500_000,
+            clock_hz: 24_000_000,
+        };
+        let bytes = serialize_spcr_from_uart(&mmio);
+        assert_eq!(bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
+        assert_eq!(bytes[36], subtype::GENERIC_16550);
+        assert_eq!((bytes[40], bytes[41], bytes[43]), (0, 32, 3)); // MMIO, 32-bit, Dword
+        assert_eq!(
+            u64::from_le_bytes(bytes[44..52].try_into().unwrap()),
+            0x01c2_8000
+        );
+        assert_eq!(bytes[58], baud::PRECONFIGURED);
+        assert_eq!(
+            u32::from_le_bytes(bytes[76..80].try_into().unwrap()),
+            24_000_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(bytes[80..84].try_into().unwrap()),
+            1_500_000
+        );
     }
 }
