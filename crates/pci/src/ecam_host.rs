@@ -3474,6 +3474,8 @@ impl ConfigRegionAccess for PciEcam {
     }
 }
 
+#[path = "ecam_host/pcie.rs"]
+pub mod pcie;
 #[path = "ecam_host/plan.rs"]
 mod plan;
 #[path = "ecam_host/solver.rs"]
@@ -3486,6 +3488,10 @@ mod allocator_tests;
 #[cfg(test)]
 #[path = "ecam_host/master_tests.rs"]
 mod master_tests;
+
+#[cfg(test)]
+#[path = "ecam_host/pcie_tests.rs"]
+mod pcie_tests;
 
 #[cfg(test)]
 #[path = "ecam_host/solver_tests.rs"]
