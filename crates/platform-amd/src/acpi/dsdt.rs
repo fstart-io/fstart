@@ -8,8 +8,9 @@
 //! values, `_S5` = 5); the structure is fstart's own:
 //!
 //! * one `PNP0A08` per root bridge (die, Rome/Milan NBIO), `_UID` and name
-//!   `PCIn` in bus order (the SP3 donors also number by bus, which is why
-//!   their `_UID`s run opposite to the GSI windows on Rome/Milan);
+//!   `PCIn` (`PCI0`-`PCIF`) in bus order (the SP3 donors also number by
+//!   bus, which is why their `_UID`s run opposite to the GSI windows on
+//!   Rome/Milan);
 //! * `_OSC` grants the OS the native PCIe controls it asks for (OS-first; no
 //!   CPMRAS firmware-first AER) and nothing it does not know;
 //! * APIC-mode `_PRT` only, from [`super::prt`] and the MADT GSI windows;
@@ -52,8 +53,19 @@ fn ordered<'a>(bridges: &'a [RootBridgeAcpi<'a>]) -> Vec<(usize, &'a RootBridgeA
     v
 }
 
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The most root bridges a hexadecimal digit names.
+const MAX_ROOT_BRIDGES: usize = HEX.len();
+
+/// An object of root bridge `uid`, `prefix` and its hexadecimal digit: the
+/// bridge `PCIn`, its motherboard resources `MBRn`.
+fn root_name(prefix: &[u8; 3], uid: usize) -> [u8; 4] {
+    [prefix[0], prefix[1], prefix[2], HEX[uid % MAX_ROOT_BRIDGES]]
+}
+
 fn pci_name(uid: usize) -> [u8; 4] {
-    [b'P', b'C', b'I', b'0' + uid as u8]
+    root_name(b"PCI", uid)
 }
 
 fn as_str(n: &[u8; 4]) -> &str {
@@ -80,7 +92,6 @@ const WAKE_STATE: u8 = 4;
 /// The device object of the bridge at `device.function` of a root bus:
 /// `RPdf`.
 pub(super) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     [
         b'R',
         b'P',
@@ -270,7 +281,7 @@ fn root_bridge(
             .map_err(|_| AmlError::InvalidOperand)?;
     }
     aml.extend(fstart_acpi::pci_root::motherboard(
-        &alloc::format!("MBR{uid:X}"),
+        as_str(&root_name(b"MBR", uid)),
         &root,
     )?);
     Ok(aml)
@@ -320,7 +331,7 @@ fn processors(inputs: &Inputs) -> Result<Vec<u8>, AmlError> {
 /// The DSDT body for `fstart_acpi::platform::assemble*` (inside `\_SB`).
 pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError> {
     let bridges = ordered(inputs.root_bridges);
-    if bridges.len() > 10 || inputs.cpus.len() > 0x1000 {
+    if bridges.len() > MAX_ROOT_BRIDGES || inputs.cpus.len() > 0x1000 {
         return Err(AmlError::InvalidOperand);
     }
     let gsi_base = |index| {

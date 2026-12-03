@@ -855,6 +855,48 @@ fn two_dies_are_two_domains() {
     assert_eq!(tables.dsdt.windows(4).filter(|w| w == b"_PXM").count(), 2);
 }
 
+/// A hexadecimal digit names sixteen root bridges and their motherboard
+/// resources; the DSDT takes no more than it can name.
+#[test]
+fn a_hex_digit_names_sixteen_root_bridges() {
+    use fstart_pci::PciRole::{Own, Window};
+    use fstart_pci::PciRoot;
+    // Every root bridge decodes something itself, for its `MBRn`.
+    let roots = |count: u8| -> Vec<RootBridgeAcpi<'static>> {
+        (0..count)
+            .map(|die| {
+                let root = PciRoot::new(
+                    PciRootInfo {
+                        bus_start: die * 8,
+                        bus_end: die * 8 + 7,
+                        ..PCI
+                    },
+                    [
+                        Window.mmio(0xd000_0000 + u64::from(die) * 0x10_0000, 0x10_0000),
+                        Own.mmio(0xfd00_0000 + u64::from(die) * 0x1000, 0x1000),
+                    ],
+                )
+                .unwrap();
+                root_bridge(
+                    die,
+                    std::boxed::Box::leak(std::boxed::Box::new(root)),
+                    0xfeb0_0000 - u32::from(die) * 0x10_0000,
+                    None,
+                    false,
+                )
+            })
+            .collect()
+    };
+    let (cpus, board) = (cpus(&[0, 1], false), Board::default());
+    let sixteen = roots(16);
+    let dsdt = build(&inputs(&ACPI, &cpus, &sixteen, &board)).unwrap().dsdt;
+    for name in [b"PCI9", b"PCIA", b"PCIF", b"MBR9", b"MBRA", b"MBRF"] {
+        assert!(dsdt.windows(4).any(|w| w == name), "{name:?} missing");
+    }
+    let seventeen = roots(17);
+    assert!(build(&inputs(&ACPI, &cpus, &seventeen, &board)).is_err());
+}
+
 /// The table with `signature`: the first match whose length and
 /// checksum hold (the DSDT names devices like tables).
 fn signature<'a>(tables: &'a [u8], signature: &[u8; 4]) -> &'a [u8] {
