@@ -128,6 +128,7 @@ pub fn ivrs(inputs: &Inputs, windows: &[GsiWindow]) -> Option<Vec<u8>> {
             base: iommu.base,
             registers: iommu.registers,
             devices,
+            ivmds: &[],
         })
         .collect();
     build_ivrs(&IvrsConfig {
@@ -136,5 +137,6 @@ pub fn ivrs(inputs: &Inputs, windows: &[GsiWindow]) -> Option<Vec<u8>> {
             .ivrs_devices
             .iter()
             .any(|entry| matches!(entry, DeviceEntry::AcpiHid { .. })),
+        ivmds: &[],
     })
 }
