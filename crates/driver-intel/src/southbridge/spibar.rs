@@ -4,26 +4,60 @@
 //! `southbridge/intel/common/spi.c`). Flash access itself is [`super::spi`].
 
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::services::ServiceError;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
 register_bitfields![u16,
+    /// SPI `HSFS` (SPIBAR + 0x04, 16 bits): hardware sequencing flash status.
     pub HSFS [
         FDONE OFFSET(0) NUMBITS(1) [],
         FCERR OFFSET(1) NUMBITS(1) [],
         AEL OFFSET(2) NUMBITS(1) [],
+        BERASE OFFSET(3) NUMBITS(2) [
+            Bytes256 = 0,
+            KiB4 = 1,
+            KiB8 = 2,
+            KiB64 = 3
+        ],
         SCIP OFFSET(5) NUMBITS(1) [],
         FDOPSS OFFSET(13) NUMBITS(1) [],
         FDV OFFSET(14) NUMBITS(1) [],
         FLOCKDN OFFSET(15) NUMBITS(1) []
+    ],
+    /// SPI `HSFC` (SPIBAR + 0x06, 16 bits): hardware sequencing flash control.
+    pub HSFC [
+        FGO OFFSET(0) NUMBITS(1) [],
+        FCYCLE OFFSET(1) NUMBITS(2) [
+            Read = 0,
+            Write = 2,
+            Erase = 3
+        ],
+        FDBC OFFSET(8) NUMBITS(6) []
     ]
 ];
 
 register_bitfields![u32,
+    /// SPI `FRAP` (SPIBAR + 0x50, 32 bits): flash regions access permissions.
+    pub FRAP [
+        BRRA OFFSET(0) NUMBITS(8) [],
+        BRWA OFFSET(8) NUMBITS(8) [],
+        BMRAG OFFSET(16) NUMBITS(8) [],
+        BMWAG OFFSET(24) NUMBITS(8) []
+    ],
+    /// SPI `FREGn` (SPIBAR + 0x54..0x68, 32 bits): flash region base/limit.
     pub FREG [
         BASE OFFSET(0) NUMBITS(13) [],
         LIMIT OFFSET(16) NUMBITS(13) []
     ],
+    /// SPI `PRn` (SPIBAR + 0x74..0x88, 32 bits): protected flash range.
+    pub PR [
+        BASE OFFSET(0) NUMBITS(13) [],
+        RPE OFFSET(15) NUMBITS(1) [],
+        LIMIT OFFSET(16) NUMBITS(13) [],
+        WPE OFFSET(31) NUMBITS(1) []
+    ],
+    /// SPI `LVSCC`/`UVSCC` (SPIBAR + 0xc4/0xc8, 32 bits): vendor capabilities.
     pub VSCC [
         LOCK OFFSET(23) NUMBITS(1) []
     ]
@@ -34,14 +68,14 @@ register_structs! {
     pub SpiRegs {
         (0x00 => pub bfpr: MmioReadOnly<u32>),
         (0x04 => pub hsfs: MmioReadWrite<u16, HSFS::Register>),
-        (0x06 => pub hsfc: MmioReadWrite<u16>),
+        (0x06 => pub hsfc: MmioReadWrite<u16, HSFC::Register>),
         (0x08 => pub faddr: MmioReadWrite<u32>),
         (0x0c => _reserved0),
         (0x10 => pub fdata: [MmioReadWrite<u32>; 16]),
-        (0x50 => pub frap: MmioReadWrite<u32>),
+        (0x50 => pub frap: MmioReadWrite<u32, FRAP::Register>),
         (0x54 => pub freg: [MmioReadOnly<u32, FREG::Register>; 5]),
         (0x68 => _reserved1),
-        (0x74 => pub pr: [MmioReadWrite<u32>; 5]),
+        (0x74 => pub pr: [MmioReadWrite<u32, PR::Register>; 5]),
         (0x88 => _reserved2),
         (0x90 => pub ssfs: MmioReadWrite<u8>),
         (0x91 => pub ssfc: [MmioReadWrite<u8>; 3]),
@@ -137,5 +171,227 @@ impl SpiRegs {
     /// Set `FLOCKDN`.
     pub fn lock(&self) {
         self.hsfs.modify(HSFS::FLOCKDN::SET);
+    }
+
+    /// Encode a `PRn` register value for `[base, base + size)`.
+    ///
+    /// Both `base` and `size` must be 4 KiB-aligned, `size` non-zero, and the
+    /// inclusive 4 KiB limit must fit in 13 bits (32 MiB max).
+    pub fn encode_pr(
+        base: u32,
+        size: u32,
+        read_protect: bool,
+        write_protect: bool,
+    ) -> Result<u32, ServiceError> {
+        if size == 0 || !base.is_multiple_of(4096) || !size.is_multiple_of(4096) {
+            return Err(ServiceError::InvalidParam);
+        }
+        let end = base.checked_add(size).ok_or(ServiceError::InvalidParam)?;
+        let base_4k = base >> 12;
+        let limit_4k = (end - 1) >> 12;
+        if base_4k > 0x1fff || limit_4k > 0x1fff || base_4k > limit_4k {
+            return Err(ServiceError::InvalidParam);
+        }
+        let mut reg = PR::BASE.val(base_4k) + PR::LIMIT.val(limit_4k);
+        if read_protect {
+            reg += PR::RPE::SET;
+        }
+        if write_protect {
+            reg += PR::WPE::SET;
+        }
+        Ok(reg.value)
+    }
+
+    /// Program `PR[index]` and verify the hardware latched the exact value.
+    pub fn set_protected_range(
+        &self,
+        index: usize,
+        base: u32,
+        size: u32,
+        read_protect: bool,
+        write_protect: bool,
+    ) -> Result<(), ServiceError> {
+        let pr = self.pr.get(index).ok_or(ServiceError::InvalidParam)?;
+        if self.locked() {
+            return Err(ServiceError::NotSupported);
+        }
+        let encoded = Self::encode_pr(base, size, read_protect, write_protect)?;
+        pr.set(encoded);
+        if pr.get() != encoded {
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(())
+    }
+
+    /// Maximum flash address representable in the 25-bit ICH9+ `FADDR` register (32 MiB).
+    pub const MAX_HWSEQ_ADDR: u32 = 1 << 25;
+
+    /// Decode `FREG[region]` as `(base_offset, size)` in bytes when populated (`base <= limit`).
+    #[must_use]
+    pub fn freg_range(&self, region: usize) -> Option<(u32, u32)> {
+        let freg = self.freg.get(region)?.extract();
+        let base_4k = freg.read(FREG::BASE);
+        let limit_4k = freg.read(FREG::LIMIT);
+        if base_4k > limit_4k {
+            return None;
+        }
+        let base = base_4k << 12;
+        let size = (limit_4k - base_4k + 1) << 12;
+        Some((base, size))
+    }
+
+    /// Whether `FRAP.BRWA` grants the BIOS master write access to `region` (0 = IFD, 2 = ME/TXE).
+    #[must_use]
+    pub fn bios_can_write_region(&self, region: usize) -> bool {
+        region < 8 && (self.frap.read(FRAP::BRWA) & (1 << region)) != 0
+    }
+
+    /// Wait for any in-flight hardware-sequencing SPI cycle to finish.
+    #[inline(never)]
+    fn wait_hwseq_idle(&self) -> Result<(), ServiceError> {
+        const POLL_LIMIT: u32 = 20_000_000;
+        let mut spins = 0u32;
+        while self.hsfs.is_set(HSFS::SCIP) {
+            spins += 1;
+            if spins >= POLL_LIMIT {
+                return Err(ServiceError::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+        Ok(())
+    }
+
+    /// Execute a single hardware-sequencing SPI cycle (up to 64 bytes).
+    ///
+    /// Kept small and `#[inline(never)]` so XIP callers running with BIOS WP
+    /// caching hold the poll loop in L1i (Silvermont NEM forbids CAR code execution).
+    #[inline(never)]
+    fn hwseq_cycle(
+        &self,
+        addr: u32,
+        cycle: tock_registers::fields::FieldValue<u16, HSFC::Register>,
+        byte_len: usize,
+        write_buf: Option<&[u8]>,
+        read_buf: Option<&mut [u8]>,
+    ) -> Result<(), ServiceError> {
+        const POLL_LIMIT: u32 = 20_000_000;
+        let end = addr
+            .checked_add(byte_len as u32)
+            .ok_or(ServiceError::InvalidParam)?;
+        if addr >= Self::MAX_HWSEQ_ADDR || end > Self::MAX_HWSEQ_ADDR {
+            return Err(ServiceError::InvalidParam);
+        }
+        if !self.hsfs.is_set(HSFS::FDV) {
+            return Err(ServiceError::NotSupported);
+        }
+        self.wait_hwseq_idle()?;
+        // Clear RW1C status bits before starting the cycle.
+        self.hsfs
+            .write(HSFS::FDONE::SET + HSFS::FCERR::SET + HSFS::AEL::SET);
+        if let Some(src) = write_buf {
+            for (idx, chunk) in src.chunks(4).enumerate() {
+                let mut buf = [0u8; 4];
+                buf[..chunk.len()].copy_from_slice(chunk);
+                self.fdata[idx].set(u32::from_le_bytes(buf));
+            }
+        }
+        self.faddr.set(addr);
+        let fdbc = byte_len.saturating_sub(1) as u16;
+        self.hsfc
+            .write(HSFC::FGO::SET + cycle + HSFC::FDBC.val(fdbc));
+        let mut spins = 0u32;
+        loop {
+            let status = self.hsfs.extract();
+            if status.is_set(HSFS::FDONE) {
+                if status.is_set(HSFS::FCERR) || status.is_set(HSFS::AEL) {
+                    self.hsfs
+                        .write(HSFS::FDONE::SET + HSFS::FCERR::SET + HSFS::AEL::SET);
+                    return Err(ServiceError::HardwareError);
+                }
+                break;
+            }
+            spins += 1;
+            if spins >= POLL_LIMIT {
+                return Err(ServiceError::Timeout);
+            }
+            core::hint::spin_loop();
+        }
+        if let Some(dst) = read_buf {
+            for (idx, chunk) in dst.chunks_mut(4).enumerate() {
+                let bytes = self.fdata[idx].get().to_le_bytes();
+                chunk.copy_from_slice(&bytes[..chunk.len()]);
+            }
+        }
+        self.hsfs.write(HSFS::FDONE::SET);
+        Ok(())
+    }
+
+    /// Hardware-sequencing read of `dst.len()` bytes starting at `addr`.
+    pub fn hwseq_read(&self, mut addr: u32, mut dst: &mut [u8]) -> Result<(), ServiceError> {
+        while !dst.is_empty() {
+            let chunk = dst.len().min(64);
+            let (head, tail) = dst.split_at_mut(chunk);
+            self.hwseq_cycle(addr, HSFC::FCYCLE::Read, chunk, None, Some(head))?;
+            addr = addr
+                .checked_add(chunk as u32)
+                .ok_or(ServiceError::InvalidParam)?;
+            dst = tail;
+        }
+        Ok(())
+    }
+
+    /// Hardware-sequencing program of `src` starting at `addr` (respecting 64-byte chunks).
+    pub fn hwseq_program(&self, mut addr: u32, mut src: &[u8]) -> Result<(), ServiceError> {
+        while !src.is_empty() {
+            let page_rem = 256 - (addr as usize & 0xff);
+            let chunk = src.len().min(64).min(page_rem);
+            let (head, tail) = src.split_at(chunk);
+            self.hwseq_cycle(addr, HSFC::FCYCLE::Write, chunk, Some(head), None)?;
+            addr = addr
+                .checked_add(chunk as u32)
+                .ok_or(ServiceError::InvalidParam)?;
+            src = tail;
+        }
+        Ok(())
+    }
+
+    /// Hardware-sequencing 4 KiB sector erase at `addr`.
+    ///
+    /// Loads `FADDR` *before* checking `HSFS.BERASE` because pre-PCH100
+    /// controllers report the erase granularity of the partition currently
+    /// addressed by `FADDR`.
+    pub fn hwseq_erase_4k(&self, addr: u32) -> Result<(), ServiceError> {
+        let end = addr.checked_add(4096).ok_or(ServiceError::InvalidParam)?;
+        if !addr.is_multiple_of(4096) || end > Self::MAX_HWSEQ_ADDR {
+            return Err(ServiceError::InvalidParam);
+        }
+        if !self.hsfs.is_set(HSFS::FDV) {
+            return Err(ServiceError::NotSupported);
+        }
+        self.wait_hwseq_idle()?;
+        self.faddr.set(addr);
+        if self.hsfs.read_as_enum(HSFS::BERASE) != Some(HSFS::BERASE::Value::KiB4) {
+            return Err(ServiceError::NotSupported);
+        }
+        self.hwseq_cycle(addr, HSFC::FCYCLE::Erase, 0, None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_pr_validates_alignment_and_encodes_inclusive_4k_limit() {
+        let val = SpiRegs::encode_pr(0x0040_0000, 0x0010_0000, false, true).unwrap();
+        assert_eq!(val & 0x1fff, 0x400);
+        assert_eq!((val >> 16) & 0x1fff, 0x4ff);
+        assert_eq!((val >> 31) & 1, 1);
+        assert_eq!((val >> 15) & 1, 0);
+
+        assert!(SpiRegs::encode_pr(0x0040_0000, 0, false, true).is_err());
+        assert!(SpiRegs::encode_pr(0x0040_0100, 0x1000, false, true).is_err());
+        assert!(SpiRegs::encode_pr(0x0040_0000, 0x1800, false, true).is_err());
+        assert!(SpiRegs::encode_pr(0x0200_0000, 0x1000, false, true).is_err());
     }
 }

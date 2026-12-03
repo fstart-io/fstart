@@ -69,6 +69,7 @@ pub enum RootError {
 pub enum BootstrapRole {
     Postcar = 1,
     Mainstage = 2,
+    Romstage = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +148,7 @@ impl BootstrapDescriptor {
             role: match wire.role.get() {
                 1 => BootstrapRole::Postcar,
                 2 => BootstrapRole::Mainstage,
+                3 => BootstrapRole::Romstage,
                 _ => return Err(RootError::InvalidFormat),
             },
             compression: match wire.compression {
