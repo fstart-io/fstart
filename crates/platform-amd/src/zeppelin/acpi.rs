@@ -3,7 +3,7 @@
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, Wake, prt};
 use fstart_acpi::{
     fadt::{Flags, PmProfile},
-    platform::{X86Fadt, x86::IAPC_LEGACY_DEVICES},
+    platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES},
 };
 use fstart_driver_amd::fch::taishan;
 
@@ -30,6 +30,8 @@ pub const ACPI: SocAcpi = SocAcpi {
         pm2_cnt_offset: None,
         pm1_evt_word_access: false,
         gpe0_byte_access: false,
+        low_power_s0: false,
+        reset_reg: Some(ResetReg::CF9),
     },
     bridges: &prt::BRIDGES_ZP,
     fch_intx_gsi: Some([16, 17, 18, 19]),
