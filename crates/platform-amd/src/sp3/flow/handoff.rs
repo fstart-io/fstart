@@ -105,11 +105,16 @@ pub(crate) fn acpi(
         );
     }
     // The FCH's UARTs, I2C controllers and GPIO as the FCH tasks left them.
-    let fch_aml = {
+    let (fch_aml, ivrs_devices) = {
         use fstart_driver_amd::fch::FchHw;
-        FchAcpi::read(ctx.soc.fch.mmio(), ctx.soc.fch.io())
-            .sb_aml()
-            .or_halt("ACPI tables")
+        let fch = FchAcpi::read(ctx.soc.fch.mmio(), ctx.soc.fch.io());
+        let ivrs = match crate::sp3::silicon::Generation::of(ctx.soc.generation) {
+            crate::sp3::silicon::Generation::Milan => {
+                crate::sp3::acpi::milan_uart_ivrs_devices(&fch.uarts)
+            }
+            _ => Vec::new(),
+        };
+        (fch.sb_aml().or_halt("ACPI tables"), ivrs)
     };
     // The initialization SMI enabled the PSP backend and checked the live
     // Rome/ECC map. Only the boot flow reads this flag; SMM authorization
@@ -177,7 +182,7 @@ pub(crate) fn acpi(
             cstates: power::cstate_info(&ctx.soc.policy.ccx.cstates),
             threads_per_core,
             devices: &[],
-            ivrs_devices: &[],
+            ivrs_devices: &ivrs_devices,
             sb_aml: &fch_aml,
             tables: &tables,
             abl: &abl,

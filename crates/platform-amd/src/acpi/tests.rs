@@ -593,6 +593,7 @@ fn soc_requesters_go_to_the_fch_die() {
         device: 0x1234,
         hid: *b"TEST0001",
         dte: 0xf7,
+        uid: fstart_acpi::ivrs::AcpiUid::None,
     };
     let (dies, cpus, board) = (dies(false), cpus(&[0, 1, 8, 9], false), Board::default());
     let inputs = Inputs {

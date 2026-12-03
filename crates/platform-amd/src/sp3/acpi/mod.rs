@@ -106,5 +106,24 @@ pub const fn of(generation: Generation) -> &'static SocAcpi {
     }
 }
 
+/// Milan's FCH MMIO UARTs (`AMDI0020`, `\_SB.FUR0`..`\_SB.FUR3`) as IVHD 40h
+/// ACPI-HID device entries (device `0x00a5`, DTE `0x40`, integer `_UID`
+/// matching `fch::aml::uart`).
+pub fn milan_uart_ivrs_devices(
+    uarts: &[fstart_driver_amd::fch::aml::Uart],
+) -> alloc::vec::Vec<fstart_acpi::ivrs::DeviceEntry> {
+    use fstart_acpi::ivrs::{AcpiUid, DeviceEntry, Dte};
+    uarts
+        .iter()
+        .filter(|u| u.index < 4)
+        .map(|u| DeviceEntry::AcpiHid {
+            device: fstart_pci::bdf(0, 0x14, 5),
+            hid: *b"AMDI0020",
+            dte: Dte::LINT0_PASS::SET.value,
+            uid: AcpiUid::Integer(u64::from(u.index)),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

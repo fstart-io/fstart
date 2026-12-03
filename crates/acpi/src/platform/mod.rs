@@ -547,7 +547,9 @@ fn build_x86_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8
     // IAPC boot architecture flags.
     b.iapc_boot_arch = config.iapc_boot_arch.into();
 
-    b.flags = config.x86_flags.into();
+    let masked_flags =
+        config.x86_flags & !(Flags::LowPowerS0IdleCapable as u32 | Flags::ResetRegSup as u32);
+    b.flags = masked_flags.into();
     if config.low_power_s0 {
         b = b.flag(Flags::LowPowerS0IdleCapable);
     }
