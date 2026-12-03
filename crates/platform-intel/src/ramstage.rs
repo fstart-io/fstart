@@ -1059,7 +1059,9 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             if rs.resume {
                 rs.northbridge.finalize_init()?;
             }
-            rs.southbridge.finalize_init()
+            rs.southbridge.finalize_init()?;
+            Sb::<B>::lock_spi(B::CONFIG.southbridge());
+            Ok(())
         });
         // mp_init leaves APs polling firmware mailboxes. Stop that activity before
         // either payload or S3-resume ownership is transferred to the OS.
