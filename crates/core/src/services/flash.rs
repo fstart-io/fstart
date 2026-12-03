@@ -22,6 +22,20 @@ pub trait FlashRegion {
     fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError>;
 }
 
+impl<F: FlashRegion + ?Sized> FlashRegion for &mut F {
+    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
+        (**self).read(offset, bytes)
+    }
+
+    fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
+        (**self).program(offset, bytes)
+    }
+
+    fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
+        (**self).erase(offset, length)
+    }
+}
+
 /// Error returned by [`NorFlashAdapter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NorFlashAdapterError {

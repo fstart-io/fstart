@@ -22,12 +22,13 @@
 //!    the journal's fallback slot and persist the fallback
 //!    ([`SlotStateRecord::next_load_fallback`]).
 
-use fstart_core::ffs::trust::TrustBlock;
+use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
 use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_crypto::digest::Sha256Hasher;
 use fstart_driver_tpm::Transport;
 use fstart_driver_tpm::tpm20::{self, FloorAdvance, StartupType};
 use fstart_ffs::root::{AuthenticatedRoot, BootstrapDescriptor, BootstrapRole, RootPolicy};
+pub use fstart_ffs::slot_state::TpmFloorPolicy;
 use fstart_ffs::slot_state::{
     JournalScan, Phase, ScanStatus, Slot, SlotExtent, SlotLayout, SlotStateRecord,
     scan_journal_flash,
@@ -36,62 +37,6 @@ use fstart_ffs::slot_state::{
 use super::{ActiveSlotHandoff, SelectorPolicy, SlotDecision, append_ro, select_slot_scanned};
 use crate::boot::{LoadError, MemoryPolicy, MemoryWindow};
 use crate::root::{MAX_DIRECTORY_SIZE, SliceBootMedia, read_boot_root_with_digest};
-
-/// How RO handles the TPM 2.0 rollback-floor NV index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TpmFloorPolicy {
-    /// Board has no TPM; use the RO minimum floor only.
-    Disabled,
-    /// Board has an optional plug-in TPM header.
-    ///
-    /// When a TPM answers, RO uses it for the rollback floor (provisioning
-    /// the NV index on first enrollment when `provision` is set). If no TPM
-    /// answers while `FloorPending` or `Syncing` is active, RO always halts
-    /// so an in-flight floor advance cannot silently drop. On an otherwise
-    /// settled record that previously enrolled a TPM, RO halts only when
-    /// `halt_on_removal` is true; otherwise it logs a warning and falls back
-    /// to the RO minimum floor.
-    OptionalHeader {
-        provision: bool,
-        halt_on_removal: bool,
-    },
-    /// Board always has a TPM (soldered / onboard / fTPM).
-    ///
-    /// Halts whenever no TPM 2.0 answers, both before and after enrollment.
-    /// Provision the NV index on first enrollment when `provision` is set.
-    Required { provision: bool },
-}
-
-impl TpmFloorPolicy {
-    pub const fn enabled(self) -> bool {
-        !matches!(self, Self::Disabled)
-    }
-
-    pub const fn required(self) -> bool {
-        matches!(self, Self::Required { .. })
-    }
-
-    pub const fn halt_on_removal(self) -> bool {
-        matches!(
-            self,
-            Self::Required { .. }
-                | Self::OptionalHeader {
-                    halt_on_removal: true,
-                    ..
-                }
-        )
-    }
-
-    pub const fn provision(self) -> bool {
-        matches!(
-            self,
-            Self::OptionalHeader {
-                provision: true,
-                ..
-            } | Self::Required { provision: true }
-        )
-    }
-}
 
 /// Board policy for the RO stage, as plain values.
 #[derive(Debug, Clone, Copy)]
@@ -129,7 +74,12 @@ pub struct RoBoot<E> {
 }
 
 impl<E> RoBoot<E> {
-    pub fn handoff(&self, layout: SlotLayout) -> ActiveSlotHandoff {
+    pub fn handoff(
+        &self,
+        layout: SlotLayout,
+        trust_bytes: [u8; TRUST_SIZE],
+        ro_verify_us: u64,
+    ) -> ActiveSlotHandoff {
         ActiveSlotHandoff::from_decision(
             layout,
             self.effective_floor,
@@ -140,6 +90,10 @@ impl<E> RoBoot<E> {
             self.trial_active,
             self.sync_pending,
             self.journal_rebuild,
+            self.tpm_present,
+            self.tpm_floor,
+            ro_verify_us,
+            trust_bytes,
         )
     }
 }
