@@ -78,6 +78,27 @@ enum Command {
         #[command(flatten)]
         secure_boot: fbuild::payload::SecureBootArgs,
     },
+    /// Build the browser firmware assembler (WASM) and serve it locally.
+    Web {
+        /// Port to listen on.
+        #[arg(short, long, default_value_t = 8080)]
+        port: u16,
+        /// Existing `fbuild bundle` output directory to serve as the local catalog.
+        #[arg(long, conflicts_with = "boards")]
+        dist: Option<std::path::PathBuf>,
+        /// Restrict local bundling to one payload (used with BOARDS).
+        #[arg(long, value_enum, requires = "boards")]
+        payload: Option<PayloadChoice>,
+        /// Build `fstart-image-web` in debug mode instead of release.
+        #[arg(long, default_value_t = false, conflicts_with = "no_build")]
+        debug: bool,
+        /// Reuse existing `target/image-web` without rebuilding (pair with `--dist` to serve an existing catalog).
+        #[arg(long, default_value_t = false, conflicts_with = "boards")]
+        no_build: bool,
+        /// Optional board/variant ids to bundle locally into `target/distribution-local`.
+        /// Without any boards or `--dist`, the UI opens in local `.bundle.zip` mode.
+        boards: Vec<String>,
+    },
     /// Print the CI firmware job matrix.
     Shards,
     /// Run CI's extra Cargo checks and architecture guard (see tools/fbuild/src/checks.rs).
@@ -474,6 +495,21 @@ fn main() {
                 signing_key.as_deref(),
                 &settings,
             )
+        }),
+        Command::Web {
+            port,
+            dist,
+            payload,
+            debug,
+            no_build,
+            boards,
+        } => fbuild::web::run(fbuild::web::WebOptions {
+            port,
+            dist: dist.as_deref(),
+            boards: &boards,
+            payload,
+            debug,
+            no_build,
         }),
         Command::Shards => fbuild::shards::run(),
         Command::Checks { list } => fbuild::checks::run(list),

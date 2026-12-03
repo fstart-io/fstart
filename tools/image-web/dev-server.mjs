@@ -3,7 +3,8 @@
 //   node tools/image-web/dev-server.mjs SITE_DIR DIST_DIR [PORT]
 //
 // SITE_DIR is target/image-web (ci/build-distribution.sh), DIST_DIR holds
-// catalog.json and the bundles. The server stands in for both GitHub's
+// catalog.json and the bundles (or "-" to serve the UI in local `.bundle.zip`
+// mode without a local catalog). The server stands in for both GitHub's
 // release API (one release named "local") and the release proxy; proxy
 // requests go through the real worker.mjs handler, including vendor donor
 // downloads for boards whose catalog entry names one.
@@ -16,12 +17,24 @@ import { createHandler } from "./proxy/worker.mjs";
 
 const [site, dist, port = "8080"] = process.argv.slice(2);
 if (!site || !dist) {
-  console.error("usage: dev-server.mjs SITE_DIR DIST_DIR [PORT]");
+  console.error("usage: dev-server.mjs SITE_DIR DIST_DIR|- [PORT]");
   process.exit(2);
 }
+const hasDist = dist !== "-";
+const host = process.env.FSTART_DEV_HOST || "127.0.0.1";
 const origin = `http://localhost:${port}`;
 const TAG = "local";
 const types = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm" };
+
+function resolveWithin(rootDir, relPath) {
+  const realRoot = fs.realpathSync(rootDir);
+  const candidate = path.resolve(realRoot, relPath);
+  if (candidate !== realRoot && !candidate.startsWith(realRoot + path.sep)) return null;
+  if (!fs.existsSync(candidate)) return undefined;
+  const realFile = fs.realpathSync(candidate);
+  if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) return null;
+  return realFile;
+}
 
 // Release downloads come from DIST_DIR; vendor downloads (the /donor route)
 // go to the real vendor, as they do from the deployed worker. Some vendor
@@ -31,8 +44,8 @@ const vendor = process.env.FSTART_DEV_CURL === "1" ? curl : fetch;
 const proxy = createHandler(async (url, options) => {
   if (!url.startsWith("https://github.com/")) return vendor(url, options);
   const asset = decodeURIComponent(new URL(url).pathname.split("/").pop());
-  const file = path.join(dist, path.basename(asset));
-  if (!fs.existsSync(file)) return new Response("missing", { status: 404 });
+  const file = resolveWithin(dist, path.basename(asset));
+  if (!file) return new Response("missing", { status: file === null ? 403 : 404 });
   const data = fs.readFileSync(file);
   return new Response(data, { status: 200, headers: { "Content-Length": String(data.length), "Content-Type": "application/octet-stream" } });
 });
@@ -133,17 +146,24 @@ function release() {
 }
 
 http.createServer(async (req, res) => {
-  const url = new URL(req.url, origin);
+  let url;
+  try {
+    url = new URL(req.url, origin);
+  } catch {
+    return send(res, 400, "text/plain", "bad request");
+  }
   try {
     if (url.pathname === "/config.json") {
       // Relative, so the page works under whatever host serves it (e.g. an
-      // HTTPS reverse proxy for testing on a phone).
-      return send(res, 200, "application/json", JSON.stringify({ proxy: "/proxy/", api: "/api" }));
+      // HTTPS reverse proxy for testing on a phone). Without a local DIST_DIR,
+      // omit proxy/api so the UI runs in local `.bundle.zip` mode.
+      const cfg = hasDist ? { proxy: "/proxy/", api: "/api" } : {};
+      return send(res, 200, "application/json", JSON.stringify(cfg));
     }
-    if (url.pathname.endsWith("/releases") && url.pathname.startsWith("/api/repos/")) {
+    if (hasDist && url.pathname.endsWith("/releases") && url.pathname.startsWith("/api/repos/")) {
       return send(res, 200, "application/json", JSON.stringify([release()]));
     }
-    if (url.pathname.startsWith("/proxy/")) {
+    if (hasDist && url.pathname.startsWith("/proxy/")) {
       // A browser that goes away stops the upstream transfer too.
       const gone = new AbortController();
       res.on("close", () => { if (!res.writableFinished) gone.abort(); });
@@ -168,16 +188,26 @@ http.createServer(async (req, res) => {
       }
       return res.end();
     }
-    const root = path.resolve(site);
-    let file = path.resolve(root, `.${path.posix.normalize(decodeURIComponent(url.pathname))}`);
-    if (file !== root && !file.startsWith(root + path.sep)) return send(res, 403, "text/plain", "forbidden");
-    if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
-    if (!fs.existsSync(file)) return send(res, 404, "text/plain", "not found");
+    let decoded;
+    try {
+      decoded = decodeURIComponent(url.pathname);
+    } catch {
+      return send(res, 400, "text/plain", "bad request");
+    }
+    const rel = `.${path.posix.normalize(decoded)}`;
+    let file = resolveWithin(site, rel);
+    if (file === null) return send(res, 403, "text/plain", "forbidden");
+    if (file === undefined) return send(res, 404, "text/plain", "not found");
+    if (fs.statSync(file).isDirectory()) {
+      file = resolveWithin(site, path.join(rel, "index.html"));
+      if (file === null) return send(res, 403, "text/plain", "forbidden");
+      if (file === undefined) return send(res, 404, "text/plain", "not found");
+    }
     return send(res, 200, types[path.extname(file)] ?? "application/octet-stream", fs.readFileSync(file));
   } catch (error) {
     return send(res, 500, "text/plain", String(error));
   }
-}).listen(Number(port), () => console.log(`fstart web UI: ${origin}/`));
+}).listen(Number(port), host, () => console.log(`fstart web UI: ${origin}/`));
 
 function send(res, status, type, body) {
   res.writeHead(status, { "Content-Type": type });
