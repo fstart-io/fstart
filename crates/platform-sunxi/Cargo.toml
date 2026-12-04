@@ -33,6 +33,7 @@ riscv64 = [
   "fstart-stage?/riscv64",
 ]
 payload-linux = ["fstart-payload?/linux", "fstart-stage?/ffs", "fstart-stage?/ffs-signature"]
+payload-uefi = ["fstart-payload?/crabefi-basic", "fstart-stage?/ffs", "fstart-stage?/ffs-signature"]
 # Firmware policy belongs to this platform, not per-board forwarding recipes.
 # SRAM SPLs use only the bounded, allocation-free bootstrap loader.
 # No SoC features: every SoC for a target architecture compiles and the board's

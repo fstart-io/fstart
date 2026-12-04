@@ -232,11 +232,15 @@ mod stage {
         let Ok((media, media_base)) = boot_media(config) else {
             fstart_stage::fail("a20 boot media")
         };
-        DramStage::new("a20", console, media, media_base, &handoff, A20_DRAM_BASE).boot(
-            config.handoff_addr,
-            config.bootargs,
-            config.fdt_dst_addr,
+        DramStage::<A20BootMedia, A20Mmc>::new(
+            "a20",
+            console,
+            media,
+            media_base,
+            &handoff,
+            A20_DRAM_BASE,
         )
+        .boot(config.handoff_addr, config.bootargs, config.fdt_dst_addr)
     }
 }
 

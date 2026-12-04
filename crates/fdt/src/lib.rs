@@ -975,6 +975,248 @@ fn set_reg_in_existing_memory_node(
     splice_struct_and_strings(buf, layout, node.insert_off, prop_slice, extra_slice)
 }
 
+/// Find an immediate child node named `child_name` inside `parent_start`.
+fn find_child_node(
+    buf: &[u8],
+    layout: HeaderLayout,
+    parent_start: usize,
+    child_name: &[u8],
+) -> Result<Option<usize>, FdtPatchError> {
+    let struct_end = layout.off_struct + layout.size_struct;
+    let (_, mut off) = read_node_name(buf, parent_start + 4, struct_end)?;
+    let mut depth: u32 = 0;
+
+    loop {
+        if off >= struct_end {
+            return Err(FdtPatchError::StructureCorrupt);
+        }
+        match read_be32(buf, off)? {
+            FDT_PROP => {
+                let (prop_len, _) = read_prop_header(buf, off + 4)?;
+                off = next_after_prop(off, prop_len, struct_end)?;
+            }
+            FDT_BEGIN_NODE => {
+                let (name, next) = read_node_name(buf, off + 4, struct_end)?;
+                if depth == 0 && name == child_name {
+                    return Ok(Some(off));
+                }
+                depth += 1;
+                off = next;
+            }
+            FDT_END_NODE => {
+                if depth == 0 {
+                    return Ok(None);
+                }
+                depth -= 1;
+                off += 4;
+            }
+            FDT_NOP => off += 4,
+            _ => return Err(FdtPatchError::StructureCorrupt),
+        }
+    }
+}
+
+/// Set or replace a single property on an existing node at `node_start`.
+fn set_node_prop(
+    buf: &mut [u8],
+    node_start: usize,
+    prop_name: &[u8],
+    prop_name_nul: &[u8],
+    value: &[u8],
+) -> Result<usize, FdtPatchError> {
+    let mut layout = parse_header(buf)?;
+    let struct_end = layout.off_struct + layout.size_struct;
+    let node = scan_node_props(buf, layout, node_start, prop_name, b"")?;
+
+    if let Some((prop_off, old_len)) = node.prop_a {
+        let old_aligned_end = next_after_prop(prop_off, old_len, struct_end)?;
+        let new_aligned_end =
+            next_after_prop(prop_off, value.len(), struct_end).unwrap_or(usize::MAX);
+        if new_aligned_end <= old_aligned_end {
+            write_be32(
+                buf,
+                prop_off + 4,
+                u32::try_from(value.len()).map_err(|_| FdtPatchError::BufferTooSmall)?,
+            )?;
+            let val_start = prop_off + 12;
+            copy_bytes(buf, val_start, value)?;
+            zero_bytes(buf, val_start + value.len(), new_aligned_end)?;
+            let shrink = old_aligned_end - new_aligned_end;
+            if shrink > 0 {
+                // Compact left rather than leaving FDT_NOP tokens (which trip
+                // simpler FDT parsers like CrabEFI's `fdt 0.1.5`).
+                buf.copy_within(old_aligned_end..layout.totalsize, new_aligned_end);
+                layout.size_struct -= shrink;
+                layout.off_strings -= shrink;
+                layout.totalsize -= shrink;
+                write_header(buf, layout)?;
+            }
+            return Ok(layout.totalsize);
+        }
+    }
+
+    let strings = buf
+        .get(layout.off_strings..layout.off_strings + layout.size_strings)
+        .ok_or(FdtPatchError::StructureCorrupt)?;
+    let (nameoff, extra_strings): (usize, &[&[u8]]) = match find_in_strings(strings, prop_name) {
+        Some(n) => (n, &[]),
+        None => (layout.size_strings, &[prop_name_nul]),
+    };
+
+    let new_prop_total = 12usize
+        .checked_add(value.len())
+        .and_then(align4)
+        .ok_or(FdtPatchError::BufferTooSmall)?;
+    let add_strings: usize = extra_strings.iter().map(|s| s.len()).sum();
+    check_growth(buf.len(), layout, new_prop_total, add_strings)?;
+
+    let mut insert_off = node.insert_off;
+    if let Some((prop_off, old_len)) = node.prop_a {
+        let old_aligned_end = next_after_prop(prop_off, old_len, struct_end)?;
+        let removed = old_aligned_end - prop_off;
+        // Compact left rather than leaving FDT_NOP tokens (which trip
+        // simpler FDT parsers like CrabEFI's `fdt 0.1.5`).
+        buf.copy_within(old_aligned_end..layout.totalsize, prop_off);
+        layout.size_struct -= removed;
+        layout.off_strings -= removed;
+        layout.totalsize -= removed;
+        write_header(buf, layout)?;
+        insert_off -= removed;
+    }
+
+    let mut prop_buf = [0u8; 64];
+    let p = encode_prop(&mut prop_buf, 0, nameoff, value)?;
+    let prop_slice = prop_buf.get(..p).ok_or(FdtPatchError::BufferTooSmall)?;
+    splice_struct_and_strings(buf, &mut layout, insert_off, prop_slice, extra_strings)
+}
+
+/// Enable a pre-populated `simple-framebuffer` child node under `/chosen`
+/// (e.g. `framebuffer-hdmi` in Allwinner DTBs) with the active framebuffer
+/// geometry so Linux's `simpledrm` claims its clocks and keeps the display on.
+#[allow(clippy::too_many_arguments)]
+pub fn enable_chosen_simple_framebuffer(
+    buf: &mut [u8],
+    child_name: &str,
+    fb_addr: u64,
+    fb_size: u64,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    format: &str,
+) -> Result<usize, FdtPatchError> {
+    let layout = parse_header(buf)?;
+    let tree = scan_tree(buf, layout)?;
+    let chosen_start = tree.chosen_begin.ok_or(FdtPatchError::ChosenNotFound)?;
+
+    // Read `/chosen`'s own #address-cells / #size-cells (fallback to root).
+    let chosen_props =
+        scan_node_props(buf, layout, chosen_start, b"#address-cells", b"#size-cells")?;
+    let (addr_cells, has_addr_cells) = match chosen_props.prop_a {
+        Some((off, 4)) => (read_be32(buf, off + 12)?, true),
+        _ => (tree.addr_cells, false),
+    };
+    let (size_cells, has_size_cells) = match chosen_props.prop_b {
+        Some((off, 4)) => (read_be32(buf, off + 12)?, true),
+        _ => (tree.size_cells, false),
+    };
+    if !(addr_cells == 1 || addr_cells == 2) || !(size_cells == 1 || size_cells == 2) {
+        return Err(FdtPatchError::UnsupportedCellSize);
+    }
+    if !has_addr_cells {
+        set_node_prop(
+            buf,
+            chosen_start,
+            b"#address-cells",
+            b"#address-cells\0",
+            &addr_cells.to_be_bytes(),
+        )?;
+    }
+    if !has_size_cells {
+        set_node_prop(
+            buf,
+            chosen_start,
+            b"#size-cells",
+            b"#size-cells\0",
+            &size_cells.to_be_bytes(),
+        )?;
+    }
+    let layout = parse_header(buf)?;
+
+    let mut reg_val = [0u8; 16];
+    let mut r = write_cells(&mut reg_val, 0, fb_addr, addr_cells)?;
+    r += write_cells(&mut reg_val, r, fb_size, size_cells)?;
+    let reg_bytes = reg_val.get(..r).ok_or(FdtPatchError::StructureCorrupt)?;
+
+    let mut fmt_buf = [0u8; 32];
+    if format.len() + 1 > fmt_buf.len() {
+        return Err(FdtPatchError::BufferTooSmall);
+    }
+    fmt_buf[..format.len()].copy_from_slice(format.as_bytes());
+    let fmt_bytes = &fmt_buf[..format.len() + 1];
+
+    // Re-locate the child node before each mutation because earlier insertions
+    // may shift subsequent offsets (here we insert inside the child itself, so
+    // `child_start` stays stable, and we re-verify for clarity).
+    let Some(child_start) = find_child_node(buf, layout, chosen_start, child_name.as_bytes())?
+    else {
+        return Err(FdtPatchError::ChosenNotFound);
+    };
+
+    set_node_prop(buf, child_start, b"reg", b"reg\0", reg_bytes)?;
+    set_node_prop(buf, child_start, b"width", b"width\0", &width.to_be_bytes())?;
+    set_node_prop(
+        buf,
+        child_start,
+        b"height",
+        b"height\0",
+        &height.to_be_bytes(),
+    )?;
+    set_node_prop(
+        buf,
+        child_start,
+        b"stride",
+        b"stride\0",
+        &stride_bytes.to_be_bytes(),
+    )?;
+    set_node_prop(buf, child_start, b"format", b"format\0", fmt_bytes)?;
+    set_node_prop(buf, child_start, b"status", b"status\0", b"okay\0")
+}
+
+/// Raw-pointer wrapper around [`enable_chosen_simple_framebuffer`].
+///
+/// # Safety
+///
+/// `dtb_ptr` must point to a writable buffer of at least `buf_size` bytes
+/// containing a valid FDT blob at the start.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn fdt_enable_chosen_simple_framebuffer(
+    dtb_ptr: *mut u8,
+    buf_size: usize,
+    child_name: &str,
+    fb_addr: u64,
+    fb_size: u64,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    format: &str,
+) -> Result<usize, FdtPatchError> {
+    if dtb_ptr.is_null() || buf_size < FDT_HEADER_SIZE {
+        return Err(FdtPatchError::BufferTooSmall);
+    }
+    // SAFETY: Caller guarantees `dtb_ptr..dtb_ptr+buf_size` is writable.
+    let buf = unsafe { core::slice::from_raw_parts_mut(dtb_ptr, buf_size) };
+    enable_chosen_simple_framebuffer(
+        buf,
+        child_name,
+        fb_addr,
+        fb_size,
+        width,
+        height,
+        stride_bytes,
+        format,
+    )
+}
+
 /// Read an FDT (Flattened Device Tree) blob from a raw memory address.
 ///
 /// Validates the FDT magic at offset +0 (`0xD00DFEED`), reads the

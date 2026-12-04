@@ -41,12 +41,12 @@ const PLL_CPUX_408MHZ: u32 = (1 << 31) | (16 << 8);
 /// 24 * 25 * 2 / 2 = 600 MHz
 const PLL6_DEFAULT: u32 = 0x9004_1811;
 
-/// CPU clock source: OSC24M (safe for PLL reconfiguration).
-const CPU_CLK_SRC_OSC24M: u32 = 0x00 << 16;
+/// CPU clock source: OSC24M (safe for PLL reconfiguration; 0 = 32 kHz LOSC).
+const CPU_CLK_SRC_OSC24M: u32 = 0x01 << 16;
 /// CPU clock source: PLL_CPUX.
 const CPU_CLK_SRC_PLL_CPUX: u32 = 0x02 << 16;
-/// CPU source mask (bits [17:16]).
-const CPU_CLK_SRC_MASK: u32 = 0x03 << 16;
+/// AXI = CPUX/3 (raw 2), APB/ATB = CPUX/2 (raw 1 << 8). Matches U-Boot.
+const CPU_AXI_APB_DIV: u32 = (0x01 << 8) | 0x02;
 
 /// AHB1/APB1 dividers: AHB1 = PLL6/3 = 200 MHz, APB1 = AHB1/2 = 100 MHz.
 ///
@@ -174,24 +174,26 @@ impl H3Ccu {
     /// freezes all APB1 peripherals (including CCU register access) before
     /// the UART can ever be initialised.
     fn clock_init_safe(&self) {
-        // 1. Switch CPU to safe OSC24M before reprogramming PLL_CPUX.
-        let cfg = self.ccu.cpu_axi_cfg.get();
+        // 1. Switch CPU to safe OSC24M with AXI=CPUX/3 and APB/ATB=CPUX/2
+        //    before reprogramming PLL_CPUX (matches U-Boot clock_set_pll1).
         self.ccu
             .cpu_axi_cfg
-            .set((cfg & !CPU_CLK_SRC_MASK) | CPU_CLK_SRC_OSC24M);
+            .set(CPU_CLK_SRC_OSC24M | CPU_AXI_APB_DIV);
         sdelay(20);
 
-        // 2. Program PLL_CPUX to 408 MHz and enable.
+        // 2. Program PLL_CPUX to 408 MHz, enable, and wait for lock.
         self.ccu.pll_cpux.set(PLL_CPUX_408MHZ);
+        while (self.ccu.pll_cpux.get() & PLL6_LOCK_BIT) == 0 {
+            core::hint::spin_loop();
+        }
         sdelay(200);
 
-        // 3. Switch CPU back to PLL_CPUX.
+        // 3. Switch CPU back to PLL_CPUX (preserving AXI=CPUX/3, ATB=CPUX/2).
         //    Must happen before touching PLL6/AHB1 so the CPU is not
         //    sourced from OSC24M while AHB1 transitions.
-        let cfg = self.ccu.cpu_axi_cfg.get();
         self.ccu
             .cpu_axi_cfg
-            .set((cfg & !CPU_CLK_SRC_MASK) | CPU_CLK_SRC_PLL_CPUX);
+            .set(CPU_CLK_SRC_PLL_CPUX | CPU_AXI_APB_DIV);
         sdelay(20);
 
         // 4. Enable PLL6 (PERIPH0) at 600 MHz and wait for lock.

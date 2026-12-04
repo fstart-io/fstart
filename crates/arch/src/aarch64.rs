@@ -6,6 +6,13 @@
 
 use core::arch::global_asm;
 
+use aarch64_cpu::asm::barrier;
+use aarch64_cpu::registers::{CNTFRQ_EL0, CNTPCT_EL0, CurrentEL};
+use tock_registers::interfaces::Readable;
+
+pub mod cortex_a53;
+pub mod mmu;
+
 // Keep the reset stub separate from the common AArch64 entry.  RAM-linked
 // firmware boots at flash offset zero, copies itself to its link address, then
 // branches into the same EL setup used by normal XIP firmware.
@@ -869,11 +876,17 @@ pub fn boot_linux_atf(bl31_addr: u64, params: &BlParams) -> ! {
         core::arch::asm!(
             "dsb sy",
             "isb",
+            // Already at EL3: enter BL31 as BL2 would, x0 = &BlParams and
+            // x1-x3 zero.
             "mrs x3, CurrentEL",
             "cmp x3, #0xc",
             "b.ne 1f",
             "mov x0, x2",
-            "br x1",
+            "mov x4, x1",
+            "mov x1, xzr",
+            "mov x2, xzr",
+            "mov x3, xzr",
+            "br x4",
             "1:",
             "smc #0",
             in("x0") FSTART_BOOT_BL31,
@@ -890,10 +903,11 @@ pub fn boot_linux_atf(bl31_addr: u64, params: &BlParams) -> ! {
 
 /// Saved callee-saved register context for BL31 resume.
 ///
-/// Layout: x19-x29 (11 regs), x30/LR (1 reg), SP (1 reg) = 13 × 8 = 104 bytes.
+/// Layout: x19-x29 (11 regs), x30/LR, SP, then d8-d15 (8 regs), the
+/// AAPCS64 callee-saved registers: 21 × 8 = 168 bytes.
 #[repr(C, align(16))]
 struct ResumeContext {
-    regs: [u64; 13],
+    regs: [u64; 21],
 }
 
 /// Static context for the BL31 resume trampoline.
@@ -901,7 +915,7 @@ struct ResumeContext {
 /// Written by [`boot_bl31_and_resume`] before the SMC, read by the
 /// trampoline after BL31 ERETs to BL33.
 #[unsafe(no_mangle)]
-static mut BL31_RESUME_CTX: ResumeContext = ResumeContext { regs: [0; 13] };
+static mut BL31_RESUME_CTX: ResumeContext = ResumeContext { regs: [0; 21] };
 
 /// Static BL params for BL31 boot-and-resume.
 ///
@@ -956,7 +970,7 @@ static mut BL31_RESUME_PARAMS: BlParams = BlParams {
 /// This function appears to "return" from the caller's perspective,
 /// but control actually flows through BL31:
 ///
-/// 1. Saves callee-saved registers (x19-x30, SP) to a static.
+/// 1. Saves callee-saved registers (x19-x30, SP, d8-d15) to a static.
 /// 2. Prepares BL params with BL33 = resume trampoline.
 /// 3. Issues `SMC FSTART_BOOT_BL31` → EL3 handler → BL31 at EL3.
 /// 4. BL31 initialises GIC, PSCI, secure world.
@@ -1005,7 +1019,7 @@ global_asm!(
 
     // _bl31_save_and_smc(x0=func_id, x1=bl31_addr, x2=&BlParams)
     //
-    // Saves callee-saved registers (x19-x30, SP) to BL31_RESUME_CTX,
+    // Saves callee-saved registers (x19-x30, SP, d8-d15) to BL31_RESUME_CTX,
     // then issues SMC FSTART_BOOT_BL31.  Control never falls through —
     // the EL3 handler branches to BL31 which eventually ERETs to the
     // trampoline below.
@@ -1020,11 +1034,28 @@ _bl31_save_and_smc:
     stp x29, x30, [x3, #80]
     mov x4, sp
     str x4, [x3, #96]
+    stp d8, d9, [x3, #104]
+    stp d10, d11, [x3, #120]
+    stp d12, d13, [x3, #136]
+    stp d14, d15, [x3, #152]
 
     dsb sy
     isb
+    // Already at EL3 (a platform that resets into EL3): enter BL31
+    // directly, as BL2 would, with x0 = &BlParams and x1-x3 zero.
+    mrs x3, CurrentEL
+    cmp x3, #0xc
+    b.ne 1f
+    mov x0, x2
+    mov x4, x1
+    mov x1, xzr
+    mov x2, xzr
+    mov x3, xzr
+    br x4
+1:
     smc #0
-    // --- unreachable: EL3 handler branches to BL31 ---
+    // --- unreachable: either path enters BL31, which ERETs to the
+    // trampoline below ---
 
     // BL31 resume trampoline — BL33 entry point.
     // BL31 ERETs here at EL2h NS after completing init.
@@ -1043,9 +1074,57 @@ _bl31_resume_trampoline:
     ldp x29, x30, [x3, #80]
     ldr x4, [x3, #96]
     mov sp, x4
+    ldp d8, d9, [x3, #104]
+    ldp d10, d11, [x3, #120]
+    ldp d12, d13, [x3, #136]
+    ldp d14, d15, [x3, #152]
     ret   // returns to caller of boot_bl31_and_resume via saved LR
 "#
 );
+
+// ---------------------------------------------------------------------------
+// Generic Timer
+// ---------------------------------------------------------------------------
+
+/// Busy-wait at least `us` microseconds on the Generic Timer's physical
+/// count. Before firmware has programmed CNTFRQ_EL0 (below 1 MHz), falls
+/// back to an uncalibrated spin.
+pub fn udelay(us: u32) {
+    let freq = CNTFRQ_EL0.get();
+    if freq < 1_000_000 {
+        for _ in 0..us.saturating_mul(100) {
+            core::hint::spin_loop();
+        }
+        return;
+    }
+    // CNTFRQ_EL0 is 32 bits wide, so the product fits in 64; round up and
+    // add a tick for the partial one the count starts in.
+    let ticks = (u64::from(us) * (freq & 0xffff_ffff)).div_ceil(1_000_000) + 1;
+    let now = || {
+        // The counter read must not run ahead of earlier instructions.
+        barrier::isb(barrier::SY);
+        CNTPCT_EL0.get()
+    };
+    let start = now();
+    while now().wrapping_sub(start) < ticks {
+        core::hint::spin_loop();
+    }
+}
+
+/// Program CNTFRQ_EL0, the Generic Timer frequency later stages and the OS
+/// read. Only the highest implemented exception level may write it, so this
+/// writes at EL3 and does nothing below.
+pub fn set_cntfrq(freq: u32) {
+    if CurrentEL.read(CurrentEL::EL) != 3 {
+        return;
+    }
+    // SAFETY: at EL3, CNTFRQ_EL0 is writable and only describes the timer.
+    // aarch64-cpu models it read-only.
+    unsafe {
+        core::arch::asm!("msr cntfrq_el0, {}", in(reg) u64::from(freq), options(nomem, nostack));
+    }
+    barrier::isb(barrier::SY);
+}
 
 // ---------------------------------------------------------------------------
 // Basic helpers

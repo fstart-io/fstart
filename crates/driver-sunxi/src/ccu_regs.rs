@@ -193,13 +193,19 @@ register_structs! {
     pub SunxiH3CcuRegs {
         /// PLL_CPUX (CPU PLL) configuration.
         (0x000 => pub pll_cpux: MmioReadWrite<u32, H3_PLL_CPUX::Register>),
-        (0x004 => _res0: [u8; 0x1C]),
+        (0x004 => _res0a: [u8; 0x0C]),
+        /// PLL_VIDEO (PLL3) configuration (0x010).
+        (0x010 => pub pll3_cfg: MmioReadWrite<u32>),
+        (0x014 => _res0b: [u8; 0x0C]),
         /// PLL_DDR (DRAM PLL, also called PLL5) configuration.
         (0x020 => pub pll5_cfg: MmioReadWrite<u32, H3_PLL5_CFG::Register>),
         (0x024 => _res1: [u8; 0x04]),
         /// PLL_PERIPH0 (peripheral PLL, also called PLL6) configuration.
         (0x028 => pub pll6_cfg: MmioReadWrite<u32, H3_PLL6_CFG::Register>),
-        (0x02C => _res2: [u8; 0x24]),
+        (0x02C => _res2a: [u8; 0x1C]),
+        /// PLL_DE (PLL10) configuration (0x048).
+        (0x048 => pub pll10_cfg: MmioReadWrite<u32>),
+        (0x04C => _res2b: [u8; 0x04]),
         /// CPU / AXI clock divider configuration.
         (0x050 => pub cpu_axi_cfg: MmioReadWrite<u32>),
         /// AHB1 / APB1 clock divider configuration.
@@ -227,7 +233,10 @@ register_structs! {
         (0x0A0 => _spi0_clk: MmioReadWrite<u32>),
         /// SPI module clock 1.
         (0x0A4 => _spi1_clk: MmioReadWrite<u32>),
-        (0x0A8 => _res6: [u8; 0x4C]),
+        (0x0A8 => _res6a: [u8; 0x24]),
+        /// USB PHY clock & reset configuration (0x0CC).
+        (0x0CC => pub usb_clk_cfg: MmioReadWrite<u32>),
+        (0x0D0 => _res6b: [u8; 0x24]),
         /// DRAM clock configuration (clock source, divider, reset).
         (0x0F4 => pub dram_clk_cfg: MmioReadWrite<u32, H3_DRAM_CLK::Register>),
         (0x0F8 => _res7: [u8; 0x04]),
@@ -235,10 +244,25 @@ register_structs! {
         (0x0FC => pub mbus_reset: MmioReadWrite<u32>),
         /// DRAM gate register.
         (0x100 => pub dram_gate: MmioReadWrite<u32>),
-        (0x104 => _res8a: [u8; 0x58]),
+        /// DE2 module clock configuration (0x104).
+        (0x104 => pub de_clk_cfg: MmioReadWrite<u32>),
+        (0x108 => _res8a: [u8; 0x10]),
+        /// TCON0 / LCD0 module clock configuration (0x118).
+        (0x118 => pub lcd0_clk_cfg: MmioReadWrite<u32>),
+        /// TCON1 / LCD1 module clock configuration (0x11C).
+        (0x11C => pub lcd1_clk_cfg: MmioReadWrite<u32>),
+        (0x120 => _res8b: [u8; 0x30]),
+        /// HDMI module clock configuration (0x150).
+        (0x150 => pub hdmi_clk_cfg: MmioReadWrite<u32>),
+        /// HDMI slow / DDC module clock configuration (0x154).
+        (0x154 => pub hdmi_slow_clk_cfg: MmioReadWrite<u32>),
+        (0x158 => _res8c: [u8; 0x04]),
         /// MBUS module clock configuration (0x15C).
         (0x15C => pub mbus_clk_cfg: MmioReadWrite<u32, MBUS_CLK::Register>),
-        (0x160 => _res8b: [u8; 0x160]),
+        (0x160 => _res8d: [u8; 0x100]),
+        /// PLL5 (DDR PLL) tuning configuration (0x260, H3/H5).
+        (0x260 => pub pll5_tuning_cfg: MmioReadWrite<u32>),
+        (0x264 => _res8e: [u8; 0x5C]),
         /// Bus soft-reset register 0 (AHB1 resets: DMA, MMC, DRAM, etc.).
         (0x2C0 => pub bus_reset0: MmioReadWrite<u32>),
         /// Bus soft-reset register 1.

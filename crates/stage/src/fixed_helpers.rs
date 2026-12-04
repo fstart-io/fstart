@@ -479,7 +479,128 @@ impl MemoryMappedUefiBoot {
     #[must_use]
     pub unsafe fn fdt_reservation(&self) -> Option<(u64, u64)> {
         let size = unsafe { fdt_total_size(self.fdt_addr)? };
-        Some((self.fdt_addr, (size + 0xfff) & !0xfff))
+        let start = self.fdt_addr & !0xfff;
+        let end = (self.fdt_addr.checked_add(size)?.checked_add(0xfff)?) & !0xfff;
+        Some((start, end - start))
+    }
+}
+
+/// UEFI payload state backed by a block-device FFS image.
+pub struct BlockDeviceUefiBoot {
+    ffs: BlockDeviceFfs,
+    firmware_addr: u64,
+    fdt_addr: u64,
+}
+
+impl BlockDeviceUefiBoot {
+    /// Construct a UEFI helper with a block-device FFS window and initial DTB.
+    #[must_use]
+    pub const fn new(media_offset: u64, fdt_addr: u64) -> Self {
+        Self {
+            ffs: BlockDeviceFfs::new(media_offset),
+            firmware_addr: 0,
+            fdt_addr,
+        }
+    }
+
+    /// Current platform DTB address to expose to UEFI.
+    #[must_use]
+    pub const fn fdt_addr(&self) -> u64 {
+        self.fdt_addr
+    }
+
+    /// Mount the FFS image and cache the stage's embedded anchor.
+    pub fn mount<B>(
+        &mut self,
+        block: &B,
+        ffs_size: usize,
+        anchor_bytes: &[u8],
+    ) -> Result<(), ServiceError>
+    where
+        B: BlockDevice,
+    {
+        self.ffs.mount(block, ffs_size, anchor_bytes)
+    }
+
+    /// Verify the mounted FFS image policy.
+    pub fn verify<B>(&mut self, block: &B) -> Result<(), ServiceError>
+    where
+        B: BlockDevice,
+    {
+        self.ffs.verify(block)
+    }
+
+    /// Load board firmware, such as TF-A BL31 or OpenSBI, from FFS.
+    pub fn load_firmware<B>(&mut self, block: &B) -> Result<(), ServiceError>
+    where
+        B: BlockDevice,
+    {
+        self.firmware_addr = self.ffs.load_file(block, FileType::Firmware)?;
+        Ok(())
+    }
+
+    /// Load an override FDT from FFS and make it the current DTB.
+    pub fn load_fdt<B>(&mut self, block: &B) -> Result<(), ServiceError>
+    where
+        B: BlockDevice,
+    {
+        self.fdt_addr = self.ffs.load_file(block, FileType::Fdt)?;
+        Ok(())
+    }
+
+    /// Patch/copy the platform FDT into the dedicated workspace.
+    pub fn prepare_fdt(
+        &mut self,
+        dst_dtb_addr: u64,
+        bootargs: &str,
+        ram_base: u64,
+        ram_size: u64,
+    ) -> Result<(), ServiceError> {
+        #[cfg(feature = "fdt")]
+        {
+            crate::fdt_prepare_platform(self.fdt_addr, dst_dtb_addr, bootargs, ram_base, ram_size)?;
+            self.fdt_addr = dst_dtb_addr;
+            Ok(())
+        }
+
+        #[cfg(not(feature = "fdt"))]
+        {
+            let _ = (dst_dtb_addr, bootargs, ram_base, ram_size);
+            Err(ServiceError::NotSupported)
+        }
+    }
+
+    /// Return the actual verified firmware entry only when it matches trusted
+    /// platform configuration. Callers must use this value, not a loaded flag.
+    pub fn checked_firmware_entry(&self, expected: u64) -> Result<u64, ServiceError> {
+        checked_entry(self.firmware_addr, expected)
+    }
+
+    /// Borrow the platform FDT as bytes when a valid FDT is loaded.
+    ///
+    /// # Safety
+    ///
+    /// `self.fdt_addr()` must either be zero or point to a readable flattened
+    /// device tree that remains valid for the rest of the boot flow.
+    #[must_use]
+    pub unsafe fn fdt_bytes(&self) -> Option<&'static [u8]> {
+        let size = unsafe { fdt_total_size(self.fdt_addr)? };
+        // SAFETY: caller guarantees the address is readable for `size` bytes.
+        Some(unsafe { core::slice::from_raw_parts(self.fdt_addr as *const u8, size as usize) })
+    }
+
+    /// Return a page-aligned FDT reservation for UEFI memory-map construction.
+    ///
+    /// # Safety
+    ///
+    /// `self.fdt_addr()` must either be zero or point to a readable flattened
+    /// device tree header.
+    #[must_use]
+    pub unsafe fn fdt_reservation(&self) -> Option<(u64, u64)> {
+        let size = unsafe { fdt_total_size(self.fdt_addr)? };
+        let start = self.fdt_addr & !0xfff;
+        let end = (self.fdt_addr.checked_add(size)?.checked_add(0xfff)?) & !0xfff;
+        Some((start, end - start))
     }
 }
 

@@ -37,6 +37,8 @@ pub mod boot;
 #[cfg(feature = "bootstrap")]
 mod fdt_workspace;
 #[cfg(feature = "fdt")]
+pub use fdt_workspace::fdt_enable_chosen_simple_framebuffer;
+#[cfg(feature = "fdt")]
 pub(crate) use fdt_workspace::fdt_prepare_platform;
 #[cfg(feature = "bootstrap")]
 pub use fdt_workspace::{configure_fdt_workspace, copy_fdt_to_workspace, fdt_workspace_capacity};

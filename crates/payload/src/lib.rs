@@ -233,6 +233,7 @@ impl<D> MainstagePayload<D> for Aarch64UefiPayload {
                 acpi_s5: description.acpi_s5,
                 acpi_devices: &[],
                 console: description.console,
+                block_devices: &mut [],
                 peripherals: handoff.peripherals,
                 framebuffer: None,
                 acpi_rsdp: None,
@@ -374,6 +375,7 @@ impl Riscv64UefiPayload {
                 acpi_s5: description.acpi_s5,
                 acpi_devices: &[],
                 console: description.console,
+                block_devices: &mut [],
                 peripherals: handoff.peripherals,
                 framebuffer: None,
                 acpi_rsdp: None,
@@ -633,6 +635,7 @@ impl<D> MainstagePayload<D> for X86UefiPayload {
             UefiLaunchConfig {
                 acpi_s5: description.acpi_s5,
                 console: description.console,
+                block_devices: &mut [],
                 acpi_devices: description.acpi_devices,
                 peripherals: handoff.peripherals,
                 framebuffer: description.framebuffer.map(|info| {
