@@ -228,6 +228,7 @@ fn static_checks() -> Vec<Check> {
             "fdt",
             "fit",
             "x86_64",
+            "ab-ro",
         ]),
         Check::test("fstart-boot").lib().features(&["crabefi-ui"]),
         Check::test("fstart-driver-intel").lib(),
