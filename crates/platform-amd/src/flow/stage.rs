@@ -457,6 +457,17 @@ impl<S: Soc> Stage<S, Cpus<S>> {
         } = self;
         let ctx = machine.ctx();
         let mut pci = enumerate::<S>(&ctx, &silicon, &machine.clock);
+        if let Some(policy) = S::PCIE {
+            let pcie = pci.configure_pcie(&policy, &machine.clock);
+            fstart_log::info!(
+                "pci: fabric pass mps={} ari={} acs={} retrain={} aer={}",
+                pcie.mps_updated,
+                pcie.ari_enabled,
+                pcie.acs_enabled,
+                pcie.links_retrained,
+                pcie.aer_cleared,
+            );
+        }
         silicon.legacy_vga = legacy_vga::<S>(&ctx, &silicon.state, &mut pci);
         // PCI resources become known after AMD's required MP and SMU steps.
         // Extend cacheability coherently on all CPUs without replacing AMD's
