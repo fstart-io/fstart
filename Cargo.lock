@@ -471,30 +471,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "der"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
-dependencies = [
- "const-oid 0.10.3",
- "der_derive",
- "flagset",
- "pem-rfc7468 1.0.0",
- "zeroize",
-]
-
-[[package]]
-name = "der_derive"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59600e2c2d636fde9b65e99cc6445ac770c63d3628195ff39932b8d6d7409903"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.114",
-]
-
-[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -701,9 +677,11 @@ dependencies = [
  "base64ct",
  "byteorder",
  "clap",
+ "ed25519-dalek",
  "fstart-acpi",
  "fstart-core",
  "fstart-crypto",
+ "fstart-ffs",
  "fstart-image-build",
  "fstart-platform-qemu",
  "fstart-tcg",
@@ -1491,6 +1469,7 @@ dependencies = [
  "libc",
  "rflasher-core",
  "rflasher-internal",
+ "spin",
  "tock-registers",
  "ufmt",
  "zerocopy",
@@ -1727,6 +1706,7 @@ dependencies = [
  "lz4_flex",
  "lzma-rust2",
  "rand_core",
+ "serde",
  "zerocopy",
 ]
 
@@ -1852,6 +1832,7 @@ dependencies = [
  "fstart-driver-tpm",
  "fstart-driver-uart",
  "fstart-driver-vbios",
+ "fstart-ffs",
  "fstart-image-build",
  "fstart-log",
  "fstart-options",
@@ -1862,6 +1843,7 @@ dependencies = [
  "fstart-stage",
  "fstart-tcg",
  "heapless",
+ "portable-atomic",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1918,6 +1900,7 @@ dependencies = [
  "fstart-timestamp",
  "heapless",
  "konst",
+ "portable-atomic",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1936,6 +1919,7 @@ dependencies = [
  "fstart-driver-intel",
  "fstart-driver-tpm",
  "fstart-driver-uart",
+ "fstart-ffs",
  "fstart-image-build",
  "fstart-log",
  "fstart-payload",
@@ -1944,7 +1928,9 @@ dependencies = [
  "fstart-stage",
  "fstart-tcg",
  "heapless",
+ "serde",
  "serde_json",
+ "spin",
  "ufmt",
  "zerocopy",
 ]

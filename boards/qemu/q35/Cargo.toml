@@ -15,6 +15,9 @@ build-profile = { dependency = "fstart-platform-qemu" }
 default = []
 # The SMM handler module, enabled only for the SMM image.
 smm = ["fstart-platform-qemu/smm"]
+# RO/A/B stages enabled via `--option ab=true`.
+ab-ro = ["fstart-platform-qemu/q35-ab-ro"]
+ab-ramstage = ["fstart-platform-qemu/q35-ab-ramstage"]
 
 [dependencies]
 fstart-platform-qemu = { workspace = true, default-features = false }
