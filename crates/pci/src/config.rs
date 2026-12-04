@@ -47,6 +47,55 @@ pub const PCI_PREF_BASE_UPPER32: u16 = 0x28;
 /// Prefetchable Limit Upper 32 bits (offset 0x2C, type 1 header).
 pub const PCI_PREF_LIMIT_UPPER32: u16 = 0x2C;
 
+/// Capability ID: Subsystem Vendor ID of a bridge.
+pub const PCI_CAP_ID_SSVID: u8 = 0x0D;
+/// Capability ID: PCI Express.
+pub const PCI_CAP_ID_PCIE: u8 = 0x10;
+/// Extended capability ID: Advanced Error Reporting.
+pub const PCI_EXT_CAP_ID_AER: u16 = 0x0001;
+/// Extended capability ID: Access Control Services.
+pub const PCI_EXT_CAP_ID_ACS: u16 = 0x000D;
+/// Extended capability ID: Alternative Routing-ID Interpretation.
+pub const PCI_EXT_CAP_ID_ARI: u16 = 0x000E;
+/// Extended capability ID: SR-IOV (PCIe Base Spec §9.3.3).
+pub const PCI_EXT_CAP_ID_SRIOV: u16 = 0x0010;
+
+/// PCI Express Capabilities (16-bit, PCI Express capability + 0x02).
+pub const PCI_EXP_FLAGS: u16 = 0x02;
+/// Device Capabilities (32-bit, PCI Express capability + 0x04).
+pub const PCI_EXP_DEVCAP: u16 = 0x04;
+/// Device Control (16-bit, PCI Express capability + 0x08).
+pub const PCI_EXP_DEVCTL: u16 = 0x08;
+/// Link Capabilities (32-bit, PCI Express capability + 0x0C).
+pub const PCI_EXP_LNKCAP: u16 = 0x0C;
+/// Link Control (16-bit, PCI Express capability + 0x10).
+pub const PCI_EXP_LNKCTL: u16 = 0x10;
+/// Link Status (16-bit, PCI Express capability + 0x12).
+pub const PCI_EXP_LNKSTA: u16 = 0x12;
+/// Slot Capabilities (32-bit, PCI Express capability + 0x14).
+pub const PCI_EXP_SLTCAP: u16 = 0x14;
+/// Slot Status (16-bit, PCI Express capability + 0x1A).
+pub const PCI_EXP_SLTSTA: u16 = 0x1A;
+/// Device Capabilities 2 (32-bit, PCI Express capability + 0x24).
+pub const PCI_EXP_DEVCAP2: u16 = 0x24;
+/// Device Control 2 (16-bit, PCI Express capability + 0x28).
+pub const PCI_EXP_DEVCTL2: u16 = 0x28;
+
+/// Uncorrectable Error Status (32-bit, AER capability + 0x04). Its bits
+/// are write-1-to-clear.
+pub const PCI_AER_UNCORRECTABLE_STATUS: u16 = 0x04;
+/// Correctable Error Status (32-bit, AER capability + 0x10). Its bits are
+/// write-1-to-clear.
+pub const PCI_AER_CORRECTABLE_STATUS: u16 = 0x10;
+/// Root Error Status (32-bit, AER capability + 0x30), of Root Ports and
+/// Root Complex Event Collectors. Its status bits are write-1-to-clear.
+pub const PCI_AER_ROOT_STATUS: u16 = 0x30;
+
+/// ACS Capability (16-bit, ACS capability + 0x04).
+pub const PCI_ACS_CAPABILITY: u16 = 0x04;
+/// ACS Control (16-bit, ACS capability + 0x06).
+pub const PCI_ACS_CONTROL: u16 = 0x06;
+
 /// Type 1 (PCI-to-PCI bridge).
 pub const PCI_HEADER_TYPE_BRIDGE: u8 = 0x01;
 /// Type 2 (PCI-to-CardBus bridge).
@@ -56,6 +105,16 @@ pub const PCI_HEADER_TYPE_MULTI_FUNC: u8 = 0x80;
 
 /// Value read from PCI_VENDOR_ID when no device is present.
 pub const PCI_VENDOR_INVALID: u32 = 0xFFFF_FFFF;
+/// Vendor ID returned when PCIe Configuration Request Retry Status (CRS)
+/// Software Visibility is enabled and the endpoint is not yet ready (PCIe Base
+/// Spec §2.3.1).
+pub const PCI_VENDOR_CRS: u16 = 0x0001;
+
+/// Returns `true` when `vendor_device` indicates a PCIe CRS retry response
+/// (Vendor ID `0x0001`, typically `0xFFFF_0001`).
+pub const fn is_crs_vendor_device(vendor_device: u32) -> bool {
+    (vendor_device as u16) == PCI_VENDOR_CRS
+}
 
 /// I/O Space Enable (bit 0).
 pub const PCI_CMD_IO: u16 = 0x0001;
@@ -79,16 +138,39 @@ register_bitfields! [u32,
         SECONDARY OFFSET(8) NUMBITS(8) [],
         SUBORDINATE OFFSET(16) NUMBITS(8) []
     ],
+    /// Device Capabilities dword at PCI Express capability+04h.
+    pub PCI_EXPRESS_DEVICE_CAPABILITIES [
+        /// Largest payload the function supports, 128 bytes << value.
+        MAX_PAYLOAD_SIZE OFFSET(0) NUMBITS(3) []
+    ],
+    /// Link Capabilities dword at PCI Express capability+0Ch.
+    pub PCI_EXPRESS_LINK_CAPABILITIES [
+        /// Bit 0 is L0s, bit 1 is L1.
+        ASPM_SUPPORT OFFSET(10) NUMBITS(2) [],
+        /// Link Status reports Data Link Layer Link Active.
+        DLL_ACTIVE_REPORTING OFFSET(20) NUMBITS(1) []
+    ],
     /// Slot Capabilities dword at PCI Express capability+14h.
     pub PCI_EXPRESS_SLOT_CAPABILITIES [
         HOT_PLUG_SURPRISE OFFSET(5) NUMBITS(1) [],
         HOT_PLUG_CAPABLE OFFSET(6) NUMBITS(1) []
+    ],
+    /// Device Capabilities 2 dword at PCI Express capability+24h.
+    pub PCI_EXPRESS_DEVICE_CAPABILITIES_2 [
+        ARI_FORWARDING OFFSET(5) NUMBITS(1) []
+    ],
+    /// Root Error Status dword at AER capability+30h.
+    pub PCI_AER_ROOT_ERROR_STATUS [
+        /// The error messages received, each bit write-1-to-clear.
+        RECEIVED OFFSET(0) NUMBITS(7) [],
+        INTERRUPT_MESSAGE OFFSET(27) NUMBITS(5) []
     ]
 ];
 
 register_bitfields! [u16,
     /// PCI Express Capabilities word, at offset 0x02 within the capability.
     pub PCI_EXPRESS_CAPABILITIES [
+        VERSION OFFSET(0) NUMBITS(4) [],
         DEVICE_PORT_TYPE OFFSET(4) NUMBITS(4) [
             Endpoint=0,
             LegacyEndpoint=1,
@@ -102,12 +184,47 @@ register_bitfields! [u16,
         ],
         SLOT_IMPLEMENTED OFFSET(8) NUMBITS(1) []
     ],
+    /// Device Control word at PCI Express capability+08h.
+    pub PCI_EXPRESS_DEVICE_CONTROL [
+        /// Payload the function sends and accepts, 128 bytes << value.
+        MAX_PAYLOAD_SIZE OFFSET(5) NUMBITS(3) [],
+        MAX_READ_REQUEST_SIZE OFFSET(12) NUMBITS(3) [
+            Bytes128 = 0,
+            Bytes256 = 1,
+            Bytes512 = 2,
+            Bytes1024 = 3,
+            Bytes2048 = 4,
+            Bytes4096 = 5
+        ]
+    ],
+    /// Link Control word at PCI Express capability+10h.
+    pub PCI_EXPRESS_LINK_CONTROL [
+        /// Bit 0 is L0s, bit 1 is L1.
+        ASPM_CONTROL OFFSET(0) NUMBITS(2) [],
+        /// Reads as zero.
+        RETRAIN_LINK OFFSET(5) NUMBITS(1) [],
+        COMMON_CLOCK OFFSET(6) NUMBITS(1) []
+    ],
     /// Link Status word at PCI Express capability+12h.
     pub PCI_EXPRESS_LINK_STATUS [
         SPEED OFFSET(0) NUMBITS(4) [],
         WIDTH OFFSET(4) NUMBITS(6) [],
         TRAINING OFFSET(11) NUMBITS(1) [],
+        /// The function uses the reference clock of its connector.
+        SLOT_CLOCK OFFSET(12) NUMBITS(1) [],
         DLL_ACTIVE OFFSET(13) NUMBITS(1) []
+    ],
+    /// Device Control 2 word at PCI Express capability+28h.
+    pub PCI_EXPRESS_DEVICE_CONTROL_2 [
+        ARI_FORWARDING OFFSET(5) NUMBITS(1) []
+    ],
+    /// ACS Capability word at ACS capability+04h and ACS Control word at
+    /// +06h: a control bit enables what the same capability bit offers.
+    pub PCI_ACS [
+        SOURCE_VALIDATION OFFSET(0) NUMBITS(1) [],
+        P2P_REQUEST_REDIRECT OFFSET(2) NUMBITS(1) [],
+        P2P_COMPLETION_REDIRECT OFFSET(3) NUMBITS(1) [],
+        UPSTREAM_FORWARDING OFFSET(4) NUMBITS(1) []
     ],
     /// SR-IOV Control word at SR-IOV extended capability +08h (PCIe §9.3.3.3).
     pub PCI_SRIOV_CONTROL [

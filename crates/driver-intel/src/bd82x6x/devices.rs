@@ -6,20 +6,15 @@ use super::*;
 use crate::southbridge::hda::HdaController;
 
 use fstart_pci::{
-    PCI_CMD_BUS_MASTER as CMD_MASTER, PCI_CMD_IO as CMD_IO, PCI_CMD_MEMORY as CMD_MEMORY,
-    PCI_COMMAND,
+    PCI_CAP_ID_PCIE, PCI_CMD_BUS_MASTER as CMD_MASTER, PCI_CMD_IO as CMD_IO,
+    PCI_CMD_MEMORY as CMD_MEMORY, PCI_COMMAND, PCI_EXP_FLAGS, PCI_EXP_LNKCAP, PCI_EXP_LNKCTL,
+    PCI_EXP_SLTCAP, PCI_EXP_SLTSTA,
 };
 
 /// SERR# enable.
 const CMD_SERR: u16 = 1 << 8;
-const PCI_CAP_ID_PCIE: u8 = 0x10;
-const PCI_EXP_FLAGS: u16 = 0x02;
 const PCI_EXP_FLAGS_SLOT: u16 = 1 << 8;
-const PCI_EXP_LNKCAP: u16 = 0x0c;
-const PCI_EXP_LNKCTL: u16 = 0x10;
 const PCI_EXP_LNKCTL_LD: u32 = 1 << 4;
-const PCI_EXP_SLTCAP: u16 = 0x14;
-const PCI_EXP_SLTSTA: u16 = 0x1a;
 const PCI_EXP_SLTSTA_PDS: u16 = 1 << 6;
 /// RPFN fields of root port `port`.
 const fn rpfn_hide(port: u8) -> u32 {

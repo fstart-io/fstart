@@ -456,7 +456,7 @@ impl<S: Soc> Stage<S, Cpus<S>> {
             phase: Cpus(mut silicon),
         } = self;
         let ctx = machine.ctx();
-        let mut pci = enumerate::<S>(&ctx, &silicon);
+        let mut pci = enumerate::<S>(&ctx, &silicon, &machine.clock);
         silicon.legacy_vga = legacy_vga::<S>(&ctx, &silicon.state, &mut pci);
         // PCI resources become known after AMD's required MP and SMU steps.
         // Extend cacheability coherently on all CPUs without replacing AMD's
@@ -672,7 +672,7 @@ fn legacy_vga<S: Soc>(
 
 /// PCI enumeration and resource allocation below every root bridge of the
 /// SoC, each from what the fabric routes to it.
-fn enumerate<S: Soc>(ctx: &Ctx<'_, S>, silicon: &Silicon<S>) -> PciEcam {
+fn enumerate<S: Soc>(ctx: &Ctx<'_, S>, silicon: &Silicon<S>, clock: &Tsc) -> PciEcam {
     let Some(roots) = S::fabric(ctx, &silicon.state).roots() else {
         fail::<S>("PCI root")
     };
@@ -680,7 +680,7 @@ fn enumerate<S: Soc>(ctx: &Ctx<'_, S>, silicon: &Silicon<S>) -> PciEcam {
         Ok(ecam) => ecam,
         Err(_) => fail::<S>("PCI root"),
     };
-    if ecam.enumerate_and_allocate().is_err() {
+    if ecam.enumerate_and_allocate(Some(clock)).is_err() {
         fail::<S>("PCI enumeration");
     }
     for address in ecam.devices() {

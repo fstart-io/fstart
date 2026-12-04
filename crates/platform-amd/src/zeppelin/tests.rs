@@ -413,7 +413,7 @@ fn sp4_pci_roots_and_host_bridges() {
         })
         .collect();
     let mut pci = PciEcam::new(roots).unwrap();
-    pci.enumerate_and_allocate().unwrap();
+    pci.enumerate_and_allocate(None).unwrap();
     // The legacy VGA display is on die 0.
     pci.forward_legacy_vga_memory(0).unwrap();
     let roots = pci.roots().to_vec();

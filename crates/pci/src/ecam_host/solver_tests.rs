@@ -1351,7 +1351,7 @@ fn a_failed_enumeration_leaves_routes_and_nothing_else() {
     let before = space.clone();
     // Every BAR in RAM sizes as 16 bytes of memory; the root has none.
     assert_eq!(
-        pci.enumerate_and_allocate(),
+        pci.enumerate_and_allocate(None),
         Err(PciEcamError::ResourceExhausted)
     );
     let bridge = PciAddress::new(0, 0, 0, 0);

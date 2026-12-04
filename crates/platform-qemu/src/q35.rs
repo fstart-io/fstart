@@ -105,8 +105,9 @@ impl Q35HostBridge {
             ],
         )
         .map_err(|_| ServiceError::HardwareError)?;
+        // QEMU's functions never answer CRS: nothing to wait for.
         self.ecam
-            .enumerate_and_allocate()
+            .enumerate_and_allocate(None)
             .map_err(|_| ServiceError::HardwareError)?;
         self.assign_irqs()?;
         // Capture the TSEG window for the SMM flow while the firmware map is

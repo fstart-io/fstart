@@ -526,12 +526,14 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
         }
         let pci = self.pci.insert(pci);
         // The EHCI debug console's BAR is the allocator's like any other.
-        crate::debug_console::around_pci_allocation(|| pci.enumerate_and_allocate())
-            .inspect_err(|error| fstart_log::error!("pci: EHCI debug console busy: {:?}", error))?
-            .inspect_err(|error| {
-                fstart_log::error!("pci: enumeration/allocation failed: {:?}", error);
-            })
-            .map_err(|_| ServiceError::HardwareError)
+        crate::debug_console::around_pci_allocation(|| {
+            pci.enumerate_and_allocate(Some(&fstart_arch::x86::Udelay))
+        })
+        .inspect_err(|error| fstart_log::error!("pci: EHCI debug console busy: {:?}", error))?
+        .inspect_err(|error| {
+            fstart_log::error!("pci: enumeration/allocation failed: {:?}", error);
+        })
+        .map_err(|_| ServiceError::HardwareError)
     }
 
     fn install_page_tables(&mut self) -> Result<(), ServiceError> {
