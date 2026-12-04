@@ -22,28 +22,9 @@ pub struct Options {
     /// RW `romstage`/`postcar`/`ramstage` slots).
     #[serde(deserialize_with = "fstart_image_build::plan::option_value::flag")]
     pub ab: bool,
-    /// Enable the board's development capsule trust certificate (requires `ab=true`).
-    #[serde(
-        rename = "dev-keys",
-        deserialize_with = "fstart_image_build::plan::option_value::flag"
-    )]
-    pub dev_keys: bool,
-    /// Enable A/B trial rollback fault injection (requires `ab=true` and `dev-keys=true`).
-    #[serde(
-        rename = "fail-trial",
-        deserialize_with = "fstart_image_build::plan::option_value::flag"
-    )]
-    pub fail_trial: bool,
-    /// Path to a DER-encoded X.509 capsule trust certificate (requires `ab=true`).
-    #[serde(rename = "capsule-cert")]
-    pub capsule_cert: Option<std::string::String>,
     #[serde(flatten)]
     pub linux: X86LinuxOptions,
 }
-
-/// Environment variable consumed by `crates/platform-intel/build.rs` to embed
-/// a build-time capsule trust certificate into the RW ramstage.
-const CAPSULE_TRUST_CERT_ENV: &str = "FSTART_CAPSULE_TRUST_CERT";
 
 /// Conventional platform export consumed by the generic fbuild runner.
 pub struct Plan<B>(core::marker::PhantomData<B>);
@@ -51,19 +32,6 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
     type Options = Options;
 
     fn resolve(selection: BuildSelection, options: Options) -> Result<ResolvedPlan, PlanError> {
-        if !options.ab {
-            if options.dev_keys {
-                return Err("'--option dev-keys=true' requires '--option ab=true'".into());
-            }
-            if options.fail_trial {
-                return Err("'--option fail-trial=true' requires '--option ab=true'".into());
-            }
-            if options.capsule_cert.is_some() {
-                return Err("'--option capsule-cert=...' requires '--option ab=true'".into());
-            }
-        } else if options.fail_trial && !options.dev_keys {
-            return Err("'--option fail-trial=true' requires '--option dev-keys=true'".into());
-        }
         // Explicit image configuration carries private authenticated data (such
         // as a discrete GPU ROM), never silently discovered board-local files.
         let assets = options
@@ -302,8 +270,8 @@ fn resolve_ab<B: IntelBoardFacts>(
     use fstart_core::{StageBuildConfig, StageConfig, StageLayout};
     use fstart_ffs::slot_state::Slot;
     use fstart_image_build::build_plan::{
-        BootstrapRole, CargoTarget, CompilationUnit, FileBinding, FirmwareUpdateContract,
-        ImageOperation, ImageStep, UnitOutput,
+        BootstrapRole, CargoTarget, CompilationUnit, FirmwareUpdateContract, ImageOperation,
+        ImageStep, UnitOutput,
     };
     use fstart_image_build::elf::{Descriptor, Expectations};
     use fstart_image_build::x86_flash::X86AbFlashAssembly;
@@ -488,20 +456,6 @@ fn resolve_ab<B: IntelBoardFacts>(
     if !ramstage_unit.features.iter().any(|f| f == "ab-rw") {
         ramstage_unit.features.push("ab-rw".into());
     }
-    if options.dev_keys && !ramstage_unit.board_features.iter().any(|f| f == "dev-keys") {
-        ramstage_unit.board_features.push("dev-keys".into());
-    }
-    if options.fail_trial {
-        ramstage_unit.features.push("fail-trial".into());
-        ramstage_unit.board_features.push("fail-trial".into());
-    }
-    if let Some(cert_path) = &options.capsule_cert {
-        ramstage_unit.file_bindings.push(FileBinding {
-            environment: CAPSULE_TRUST_CERT_ENV.into(),
-            path: cert_path.clone(),
-            capacity: 64 * 1024,
-        });
-    }
 
     plan.stages = vec![
         "ro".into(),
@@ -572,9 +526,6 @@ fn resolve_ab<B: IntelBoardFacts>(
         ab: true,
         lowest_supported_version: update.lowest_supported_version,
         rmap_region: "RW_SLOT".into(),
-        capsule_trust_provisioned: options.dev_keys
-            || options.capsule_cert.is_some()
-            || !update.capsule_trust_certs.is_empty(),
     });
     plan.order()?;
     Ok(plan)
@@ -1622,7 +1573,7 @@ mod tests {
         let facts = BoardFacts::new(FlashLayout::IntelIfd(ifd_8m), 0x80_0000)
             .with_memory_cache()
             .with_variable_storage()
-            .with_update([0x42; 16], 1, TpmFloorPolicy::Disabled, &[]);
+            .with_update([0x42; 16], 1, TpmFloorPolicy::Disabled);
         let (layout, ro) = facts.ab_layout().expect("8 MiB IFD fits RoAB");
         assert_eq!(ro.offset, 0x7c_0000);
         assert_eq!(ro.size, crate::facts::AB_RO_SIZE);

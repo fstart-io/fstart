@@ -3,12 +3,16 @@
 //!
 //! Produces standard UEFI 2.10 FMP capsules (`EFI_CAPSULE_HEADER` ->
 //! `EFI_FIRMWARE_MANAGEMENT_CAPSULE_HEADER` -> v3 image header ->
-//! `EFI_FIRMWARE_IMAGE_AUTHENTICATION` (PKCS#7) -> `MSS1` payload header ->
-//! padded RW FFS slot image + RMAP manifest `"RW_SLOT\n"`), compatible with
-//! `fwupd`/LVFS and CrabEFI's `efi/capsule/apply.rs`.
+//! `EFI_FIRMWARE_IMAGE_AUTHENTICATION` (fstart Ed25519 `CertType` GUID) ->
+//! `MSS1` payload header -> padded RW FFS slot image + RMAP manifest
+//! `"RW_SLOT\n"`), compatible with `fwupd`/LVFS and CrabEFI's
+//! `efi/capsule/apply.rs`.
 
 use fstart_ffs::root::{ROOT_SIZE, Root};
-use fstart_ffs::slot_state::{ERASED_BYTE, SECTOR_SIZE, Slot, SlotLayout, SlotStateRecord};
+use fstart_ffs::slot_state::{
+    ERASED_BYTE, FSTART_ED25519_CAPSULE_CERT_TYPE_GUID, SECTOR_SIZE, Slot, SlotLayout,
+    SlotStateRecord, capsule_auth_digest,
+};
 use zerocopy::byteorder::{LE, U16, U32, U64};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -152,9 +156,8 @@ pub struct CapsuleSpec<'a> {
 }
 
 /// Construct the authenticated FMP payload bytes (`MSS1` header + padded
-/// `rw_slot_image` + RMAP manifest + manifest length) and the exact buffer
-/// signed by PKCS#7 (`payload || monotonic_count.to_le_bytes()`).
-pub fn build_fmp_payload_to_sign(spec: &CapsuleSpec<'_>) -> Result<(Vec<u8>, Vec<u8>), String> {
+/// `rw_slot_image` + RMAP manifest + manifest length).
+pub fn build_fmp_payload(spec: &CapsuleSpec<'_>) -> Result<Vec<u8>, String> {
     if spec.rw_slot_image.len() < ROOT_SIZE {
         return Err("RW slot image smaller than 512-byte Root".into());
     }
@@ -187,19 +190,17 @@ pub fn build_fmp_payload_to_sign(spec: &CapsuleSpec<'_>) -> Result<(Vec<u8>, Vec
     payload.extend_from_slice(manifest_bytes);
     payload.extend_from_slice(&manifest_len.to_le_bytes());
 
-    let mut signed_buf = Vec::with_capacity(payload.len() + 8);
-    signed_buf.extend_from_slice(&payload);
-    signed_buf.extend_from_slice(&spec.monotonic_count.to_le_bytes());
-    Ok((payload, signed_buf))
+    Ok(payload)
 }
 
-/// Assemble a complete UEFI 2.10 FMP `.cap` binary from `spec` and a DER
-/// PKCS#7 detached signature over `build_fmp_payload_to_sign(spec)?.1`.
-pub fn assemble_fmp_capsule(spec: &CapsuleSpec<'_>, pkcs7_der: &[u8]) -> Result<Vec<u8>, String> {
-    let (payload, _) = build_fmp_payload_to_sign(spec)?;
-
-    let win_cert_len = u32::try_from(4 + 2 + 2 + 16 + pkcs7_der.len())
-        .map_err(|_| "PKCS#7 signature exceeds u32")?;
+fn wrap_fmp_capsule(
+    spec: &CapsuleSpec<'_>,
+    cert_type: [u8; 16],
+    cert_data: &[u8],
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    let win_cert_len = u32::try_from(4 + 2 + 2 + 16 + cert_data.len())
+        .map_err(|_| "capsule signature exceeds u32")?;
     let auth_len = 8u32
         .checked_add(win_cert_len)
         .ok_or("auth header length overflow")?;
@@ -244,7 +245,7 @@ pub fn assemble_fmp_capsule(spec: &CapsuleSpec<'_>, pkcs7_der: &[u8]) -> Result<
         dw_length: U32::new(win_cert_len),
         w_revision: U16::new(WIN_CERT_REVISION_2),
         w_certificate_type: U16::new(WIN_CERT_TYPE_EFI_GUID),
-        cert_type: EFI_CERT_TYPE_PKCS7_GUID,
+        cert_type,
     };
 
     let mut out = Vec::with_capacity(total_size as usize);
@@ -252,8 +253,8 @@ pub fn assemble_fmp_capsule(spec: &CapsuleSpec<'_>, pkcs7_der: &[u8]) -> Result<
     out.extend_from_slice(fmp_hdr.as_bytes());
     out.extend_from_slice(img_hdr.as_bytes());
     out.extend_from_slice(auth_hdr.as_bytes());
-    out.extend_from_slice(pkcs7_der);
-    out.extend_from_slice(&payload);
+    out.extend_from_slice(cert_data);
+    out.extend_from_slice(payload);
 
     debug_assert_eq!(out.len(), total_size as usize);
     Ok(out)
@@ -267,16 +268,18 @@ pub const EFI_GLOBAL_VARIABLE_GUID: [u8; 16] = [
 /// `EFI_OS_INDICATIONS_FILE_CAPSULE_DELIVERY_SUPPORTED` (UEFI 2.10 §8.5.4).
 pub const EFI_OS_INDICATIONS_FILE_CAPSULE_DELIVERY_SUPPORTED: u64 = 0x0000_0000_0000_0004;
 
-/// Build and PKCS#7-sign a complete UEFI 2.10 FMP `.cap` binary using the
-/// pure-Rust RSA-SHA256 signer ([`crate::pkcs7_sign`]).
+/// Build and Ed25519-sign a complete UEFI 2.10 FMP `.cap` binary using the
+/// board's FFS Ed25519 signing key (verified against RO's `FSTART_TRUST` via
+/// [`FSTART_ED25519_CAPSULE_CERT_TYPE_GUID`]).
 pub fn sign_fmp_capsule(
     spec: &CapsuleSpec<'_>,
-    key: &crate::pkcs7_sign::RsaPrivateKey,
-    cert_der: &[u8],
+    key: &ed25519_dalek::SigningKey,
 ) -> Result<Vec<u8>, String> {
-    let (_, signed_buf) = build_fmp_payload_to_sign(spec)?;
-    let pkcs7_der = key.sign_pkcs7_detached_sha256(cert_der, &signed_buf)?;
-    assemble_fmp_capsule(spec, &pkcs7_der)
+    use ed25519_dalek::Signer as _;
+    let payload = build_fmp_payload(spec)?;
+    let digest = capsule_auth_digest(&payload, spec.monotonic_count);
+    let sig: [u8; 64] = key.sign(&digest).to_bytes();
+    wrap_fmp_capsule(spec, FSTART_ED25519_CAPSULE_CERT_TYPE_GUID, &sig, &payload)
 }
 
 /// Build an EDK2 authenticated variable store of `size` bytes (4 KiB multiple)
@@ -399,7 +402,14 @@ mod tests {
             slot_size: 0x2000,
             rw_slot_image: &rw_img,
         };
-        let cap = assemble_fmp_capsule(&spec, &[0x30, 0x82, 0x01, 0x00]).unwrap();
+        let payload = build_fmp_payload(&spec).unwrap();
+        let cap = wrap_fmp_capsule(
+            &spec,
+            FSTART_ED25519_CAPSULE_CERT_TYPE_GUID,
+            &[0x30, 0x82, 0x01, 0x00],
+            &payload,
+        )
+        .unwrap();
         assert_eq!(&cap[..16], &EFI_FMP_CAPSULE_GUID);
         let cap_size = u32::from_le_bytes(cap[24..28].try_into().unwrap()) as usize;
         assert_eq!(cap_size, cap.len());
@@ -452,8 +462,10 @@ mod tests {
     }
 
     #[test]
-    fn sign_fmp_capsule_produces_verifiable_pkcs7_capsule() {
-        let (key, cert_der) = crate::pkcs7_sign::dev_capsule_key_and_cert().unwrap();
+    fn sign_fmp_capsule_produces_verifiable_ed25519_capsule() {
+        use ed25519_dalek::{Signature, SigningKey, Verifier};
+
+        let key = SigningKey::from_bytes(&[0x42; 32]);
         let rw_img = fake_rw_image(7, 2);
         let spec = CapsuleSpec {
             fw_class_guid: [0x55; 16],
@@ -463,24 +475,17 @@ mod tests {
             slot_size: 0x2000,
             rw_slot_image: &rw_img,
         };
-        let cap = sign_fmp_capsule(&spec, &key, &cert_der).unwrap();
-        let (payload, signed_buf) = build_fmp_payload_to_sign(&spec).unwrap();
-        // Auth header begins at 28 + 16 + 48 = 92; dwLength at 100..104; PKCS#7 at 124..
+        let cap = sign_fmp_capsule(&spec, &key).unwrap();
+        let payload = build_fmp_payload(&spec).unwrap();
+        // Auth header begins at 28 + 16 + 48 = 92; dwLength at 100..104; CertType at 108..124; sig at 124..188.
         let win_cert_len = u32::from_le_bytes(cap[100..104].try_into().unwrap()) as usize;
-        let pkcs7_len = win_cert_len - (4 + 2 + 2 + 16);
-        let pkcs7_der = &cap[124..124 + pkcs7_len];
-        assert_eq!(&cap[124 + pkcs7_len..], payload.as_slice());
-        let signed = crabefi_pkcs7::cms::SignedData::parse(pkcs7_der).unwrap();
-        let cert = crabefi_pkcs7::x509::Certificate::parse(&cert_der).unwrap();
-        let rsa_pub = cert.rsa_public_key().unwrap();
-        let signers: Vec<_> = signed.signers().collect::<Result<Vec<_>, _>>().unwrap();
-        assert_eq!(signers.len(), 1);
-        let attrs = signers[0].signed_attributes.unwrap();
-        assert_eq!(
-            attrs.message_digest().unwrap(),
-            fstart_crypto::digest::hash_sha256(&signed_buf).as_slice()
-        );
-        let attrs_digest = attrs.digest();
-        assert!(rsa_pub.verify_pkcs1v15_sha256::<64>(signers[0].signature, &attrs_digest));
+        assert_eq!(win_cert_len, 4 + 2 + 2 + 16 + 64);
+        assert_eq!(&cap[108..124], &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID);
+        let sig_bytes: [u8; 64] = cap[124..188].try_into().unwrap();
+        assert_eq!(&cap[188..], payload.as_slice());
+
+        let digest = capsule_auth_digest(&payload, spec.monotonic_count);
+        let sig = Signature::from_bytes(&sig_bytes);
+        key.verifying_key().verify(&digest, &sig).unwrap();
     }
 }

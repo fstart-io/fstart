@@ -67,14 +67,6 @@ pub const Q35_AB_FIRMWARE_GUID: [u8; 16] = [
     0x10, 0x9f, 0x3a, 0x7c, 0x2e, 0x4b, 0x8a, 0x4d, 0x9c, 0x5e, 0x1f, 0x2a, 0x3b, 0x4c, 0x5d, 0x6e,
 ];
 
-/// Production capsule trust certificate (X.509 DER) supplied to the RW stage
-/// build (`fbuild --compiler-input FSTART_CAPSULE_TRUST_CERT=cert.der`).
-#[cfg(all(feature = "q35-ab-ramstage", fstart_qemu_capsule_trust_cert))]
-pub const BUILD_CAPSULE_TRUST_CERT: Option<&[u8]> =
-    Some(include_bytes!(env!("FSTART_CAPSULE_TRUST_CERT")));
-#[cfg(all(feature = "q35-ab-ramstage", not(fstart_qemu_capsule_trust_cert)))]
-pub const BUILD_CAPSULE_TRUST_CERT: Option<&[u8]> = None;
-
 /// Standard RO/A/B slot layout for QEMU Q35 (`--option ab=true`).
 #[cfg(any(feature = "host", feature = "q35-ab-ro", feature = "q35-ab-ramstage"))]
 pub const fn q35_ab_layout() -> fstart_ffs::slot_state::SlotLayout {
@@ -98,7 +90,7 @@ pub const fn q35_ab_layout() -> fstart_ffs::slot_state::SlotLayout {
 pub use fstart_ffs::slot_state::UpdatePolicy;
 
 #[cfg(any(feature = "host", feature = "q35-ab-ro", feature = "q35-ab-ramstage"))]
-pub const fn q35_ab_policy(capsule_trust_certs: &'static [&'static [u8]]) -> UpdatePolicy<'static> {
+pub const fn q35_ab_policy() -> UpdatePolicy {
     use fstart_ffs::slot_state::{DEFAULT_ROLLBACK_NV_INDEX, TpmFloorPolicy, UpdatePolicy};
     UpdatePolicy {
         layout: q35_ab_layout(),
@@ -107,7 +99,6 @@ pub const fn q35_ab_policy(capsule_trust_certs: &'static [&'static [u8]]) -> Upd
         tpm: TpmFloorPolicy::Required { provision: true },
         rollback_nv_index: DEFAULT_ROLLBACK_NV_INDEX,
         provisioned: true,
-        capsule_trust_certs,
     }
 }
 
@@ -140,7 +131,7 @@ mod ro {
     }
 
     /// Execute the QEMU Q35 A/B RO bootblock selector and jump to RW ramstage.
-    pub fn run_q35_ab_ro(policy: &UpdatePolicy<'_>, console_cfg: Ns16550Config) -> ! {
+    pub fn run_q35_ab_ro(policy: &UpdatePolicy, console_cfg: Ns16550Config) -> ! {
         let Ok(mut console) = Ns16550::new(console_cfg) else {
             fstart_arch::x86::boot::halt();
         };

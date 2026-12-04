@@ -93,7 +93,6 @@ mod tests {
                 image_family: "tyan-s8040",
                 firmware_guid: TEST_GUID,
                 lowest_supported_version: 1,
-                capsule_trust_certs: &[],
                 tpm_floor: TpmFloorPolicy::OptionalHeader {
                     provision: true,
                     halt_on_removal: false,
@@ -106,7 +105,6 @@ mod tests {
             options: [
                 ("ab".into(), "true".into()),
                 ("blobs".into(), "/tmp/siena-blobs".into()),
-                ("dev-keys".into(), "true".into()),
             ]
             .into(),
             ..Default::default()

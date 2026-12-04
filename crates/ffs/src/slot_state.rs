@@ -273,8 +273,42 @@ impl SlotLayout {
     }
 }
 
-/// Default TPM 2.0 NV index for the monotonic rollback floor.
-pub const DEFAULT_ROLLBACK_NV_INDEX: u32 = 0x0140_0001;
+/// Default TPM 2.0 NV index for the monotonic rollback floor (`0x0146_5301`,
+/// `"FS\x01"` in the TPM 2.0 platform-owner NV range, avoiding `0x0140_0001`
+/// which collides with legacy Intel TXT PO LCP).
+pub const DEFAULT_ROLLBACK_NV_INDEX: u32 = 0x0146_5301;
+
+/// Vendor `WIN_CERTIFICATE_UEFI_GUID.CertType` GUID (on-wire little-endian
+/// `EFI_GUID` layout) for fstart Ed25519 FMP capsule authentication.
+///
+/// The `CertData` field holds a raw 64-byte Ed25519 signature over
+/// [`capsule_auth_digest`], verified against the RO `FSTART_TRUST` Ed25519 keys.
+///
+/// UUID: `f57a0001-4653-4341-9053-454432353531`
+pub const FSTART_ED25519_CAPSULE_CERT_TYPE_GUID: [u8; 16] = [
+    0x01, 0x00, 0x7a, 0xf5, 0x53, 0x46, 0x41, 0x43, 0x90, 0x53, 0x45, 0x44, 0x32, 0x35, 0x35, 0x31,
+];
+
+/// Domain-separation prefix for Ed25519 FMP capsule signatures so a signature
+/// created for an FFS `Root` can never be replayed as a capsule signature.
+pub const FSTART_CAPSULE_SIG_DOMAIN: &[u8] = b"fstart-fmp-capsule-ed25519-v1\0";
+
+/// Compute the 32-byte domain-separated SHA-256 digest signed by Ed25519 for
+/// a UEFI 2.10 FMP capsule (`WIN_CERTIFICATE_UEFI_GUID` with
+/// [`FSTART_ED25519_CAPSULE_CERT_TYPE_GUID`]).
+///
+/// Covers `FSTART_CAPSULE_SIG_DOMAIN || (signed_image.len() as u64).to_le_bytes()
+/// || signed_image || monotonic_count.to_le_bytes()` in constant memory.
+#[cfg(any(feature = "sha2-digest", feature = "std"))]
+#[must_use]
+pub fn capsule_auth_digest(signed_image: &[u8], monotonic_count: u64) -> [u8; 32] {
+    let mut hasher = fstart_crypto::digest::Sha256Hasher::new();
+    hasher.update(FSTART_CAPSULE_SIG_DOMAIN);
+    hasher.update(&(signed_image.len() as u64).to_le_bytes());
+    hasher.update(signed_image);
+    hasher.update(&monotonic_count.to_le_bytes());
+    hasher.finalize()
+}
 
 /// How RO handles the TPM 2.0 rollback-floor NV index.
 ///
@@ -339,7 +373,7 @@ impl TpmFloorPolicy {
 /// Unified RO/A/B firmware update policy shared across board definitions,
 /// host image builders, RO slot selection, and RW capsule verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UpdatePolicy<'a> {
+pub struct UpdatePolicy {
     /// Flash slot geometry (`SLOT_STATE` sectors + `RW_A` / `RW_B`).
     pub layout: SlotLayout,
     /// ESRT / UEFI FMP firmware class GUID (mixed-endian EFI_GUID bytes).
@@ -353,8 +387,6 @@ pub struct UpdatePolicy<'a> {
     /// When true, a blank `SLOT_STATE` journal is treated as lost state
     /// rather than factory bring-up.
     pub provisioned: bool,
-    /// Trusted X.509 DER certificates for UEFI FMP PKCS#7 capsule verification.
-    pub capsule_trust_certs: &'a [&'a [u8]],
 }
 
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]

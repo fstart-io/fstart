@@ -22,7 +22,7 @@
 //!    - Verifies `ro.pflash` is byte-for-byte unmodified across the entire suite.
 //!
 //! 2. Broken trial exhaustion + automatic fallback:
-//!    - Applies signed broken v2 (`fw=2, sec=2, fail-trial=true`) capsule.
+//!    - Applies signed broken v2 (`fw=2, sec=2`, cold-reset stub) capsule.
 //!    - Across 3 automatic cold resets RO debits trial attempts 3 -> 2 -> 1 -> 0.
 //!    - On boot 5 RO falls back to Slot A (`Phase::Stable`, `last_attempt_ver=2`,
 //!      `last_attempt_status=1`) and boots cleanly without bumping the TPM floor.
@@ -52,17 +52,18 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ed25519_dalek::{Signer as _, SigningKey};
 use fbuild::board_manifest::{self, BoardManifest};
 use fbuild::build_board::workspace_root;
 use fbuild::plan_executor::{AssembleRequest, Resolved};
 use fstart_ffs::slot_state::{Phase, SECTOR_SIZE, ScanStatus, Slot, scan_journal};
 use fstart_image_build::capsule::{CapsuleSpec, seed_os_indications_varstore, sign_fmp_capsule};
 use fstart_image_build::options::Settings;
-use fstart_image_build::pkcs7_sign::dev_capsule_key_and_cert;
 use fstart_image_build::plan::BuildSelection;
 use fstart_platform_qemu::q35_ab::{
     Q35_AB_FIRMWARE_GUID, Q35_AB_FLASH_SIZE, Q35_AB_NVRAM_OFFSET, Q35_AB_NVRAM_SIZE,
-    Q35_AB_RO_SIZE, Q35_AB_RW_A_SIZE, Q35_AB_RW_SIZE, Q35_AB_STATE_SECTOR_0, Q35_AB_STATE_SECTOR_1,
+    Q35_AB_RAMSTAGE_LOAD_ADDR, Q35_AB_RO_SIZE, Q35_AB_RW_A_SIZE, Q35_AB_RW_SIZE,
+    Q35_AB_STATE_SECTOR_0, Q35_AB_STATE_SECTOR_1,
 };
 
 /// PKCS#8 v1 DER prefix for an Ed25519 32-byte private key seed (RFC 8410).
@@ -88,16 +89,11 @@ fn build_q35_ab(
     signing_key: &Path,
     fw_version: u32,
     security_version: u64,
-    fail_trial: bool,
 ) -> BuiltAbArtifacts {
     let mut options = BTreeMap::new();
     options.insert("ab".to_string(), "true".to_string());
     options.insert("fw-version".to_string(), fw_version.to_string());
     options.insert("security-version".to_string(), security_version.to_string());
-    options.insert("dev-keys".to_string(), "true".to_string());
-    if fail_trial {
-        options.insert("fail-trial".to_string(), "true".to_string());
-    }
     let selection = BuildSelection {
         payload: Some("uefi".to_string()),
         options,
@@ -670,6 +666,65 @@ fn esp_disk_builder_produces_valid_gpt_and_fat16_headers() {
     assert_eq!(&disk[2048 * 512 + 510..2048 * 512 + 512], &[0x55, 0xAA]);
 }
 
+/// Build a validly Ed25519-signed Q35 RW slot image whose `ramstage` is a tiny
+/// x86-64 Q35 cold-reset stub (`out 0xcf9, 0x06`), simulating a broken trial
+/// image that resets before confirming — with zero fault-injection hooks in
+/// production firmware.
+fn build_broken_trial_rw_ffs(
+    v1_rw_ffs: &[u8],
+    signing_key: &SigningKey,
+    fw_version: u32,
+    security_version: u64,
+) -> Vec<u8> {
+    use fstart_core::ffs::{
+        Compression, FileType, SegmentFlags, SegmentKind, Signature, VerificationKey,
+    };
+    use fstart_ffs::builder::{
+        BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment,
+        build_rw_slot_image_with_root,
+    };
+    use fstart_ffs::root::BootstrapRole;
+
+    // mov dx, 0x0cf9; mov al, 0x06 (hard reset); out dx, al; cli; hlt; jmp $-1
+    const Q35_COLD_RESET_STUB: [u8; 11] = [
+        0x66, 0xba, 0xf9, 0x0c, 0xb0, 0x06, 0xee, 0xfa, 0xf4, 0xeb, 0xfd,
+    ];
+
+    let v1_root =
+        fstart_ffs::root::Root::parse(&v1_rw_ffs[..fstart_ffs::root::ROOT_SIZE]).expect("v1 Root");
+    let pub_key = VerificationKey::ed25519(0, signing_key.verifying_key().to_bytes());
+    let config = FfsImageConfig {
+        keys: vec![pub_key],
+        regions: vec![InputRegion::Container {
+            name: "ro".into(),
+            files: vec![InputFile {
+                name: "ramstage".into(),
+                file_type: FileType::StageCode,
+                segments: vec![InputSegment {
+                    name: "text".into(),
+                    kind: SegmentKind::Code,
+                    data: Q35_COLD_RESET_STUB.to_vec(),
+                    load_addr: Q35_AB_RAMSTAGE_LOAD_ADDR,
+                    mem_size: Some(Q35_COLD_RESET_STUB.len() as u64),
+                    compression: Compression::None,
+                    flags: SegmentFlags::CODE,
+                }],
+            }],
+        }],
+    };
+    let root_cfg = BootRootConfig {
+        image_family: v1_root.image_family,
+        fw_version,
+        security_version,
+        bootstrap: vec![("ramstage".into(), BootstrapRole::Mainstage)],
+    };
+    let built = build_rw_slot_image_with_root(&config, &root_cfg, &|msg| {
+        Ok(Signature::ed25519(0, signing_key.sign(msg).to_bytes()))
+    })
+    .expect("build broken trial RW slot FFS");
+    built.image
+}
+
 #[test]
 #[ignore = "requires qemu-system-x86_64, kvm, and swtpm"]
 fn q35_ab_capsule_update_tpm_floor_and_downgrade_rejection() {
@@ -677,17 +732,18 @@ fn q35_ab_capsule_update_tpm_floor_and_downgrade_rejection() {
     let manifest = board_manifest::find(&root, "qemu-q35").expect("find qemu-q35 manifest");
     let tmp = tempfile::tempdir().expect("tempdir");
 
+    let key_seed = [0x42; 32];
+    let signing_key = SigningKey::from_bytes(&key_seed);
     let key_path = tmp.path().join("ed25519.der");
-    write_ed25519_pkcs8_der(&key_path, [0x42; 32]);
+    write_ed25519_pkcs8_der(&key_path, key_seed);
 
-    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1, false);
-    let v2 = build_q35_ab(&root, &manifest, &key_path, 2, 2, false);
+    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1);
+    let v2 = build_q35_ab(&root, &manifest, &key_path, 2, 2);
     // Higher fw_version (3 >= ESRT LSV 1) with lower security_version (1 < TPM floor 2)
     // proves rejection is enforced by the TPM rollback floor + Ed25519 Root preflight,
     // not merely by ESRT LSV.
-    let v3_downgrade = build_q35_ab(&root, &manifest, &key_path, 3, 1, false);
+    let v3_downgrade = build_q35_ab(&root, &manifest, &key_path, 3, 1);
 
-    let (rsa_key, cert_der) = dev_capsule_key_and_cert().expect("dev RSA key");
     let v2_ffs = fs::read(&v2.rw_ffs).expect("read v2 ffs");
     let v3_downgrade_ffs = fs::read(&v3_downgrade.rw_ffs).expect("read v3 downgrade ffs");
 
@@ -700,8 +756,7 @@ fn q35_ab_capsule_update_tpm_floor_and_downgrade_rejection() {
             slot_size: Q35_AB_RW_A_SIZE as usize,
             rw_slot_image: &v2_ffs,
         },
-        &rsa_key,
-        &cert_der,
+        &signing_key,
     )
     .expect("sign v2 capsule");
 
@@ -714,8 +769,7 @@ fn q35_ab_capsule_update_tpm_floor_and_downgrade_rejection() {
             slot_size: Q35_AB_RW_A_SIZE as usize,
             rw_slot_image: &v3_downgrade_ffs,
         },
-        &rsa_key,
-        &cert_der,
+        &signing_key,
     )
     .expect("sign v3 downgrade capsule");
 
@@ -865,14 +919,14 @@ fn q35_ab_broken_trial_exhausts_budget_and_falls_back() {
     let manifest = board_manifest::find(&root, "qemu-q35").expect("find qemu-q35 manifest");
     let tmp = tempfile::tempdir().expect("tempdir");
 
+    let key_seed = [0x77; 32];
+    let signing_key = SigningKey::from_bytes(&key_seed);
     let key_path = tmp.path().join("ed25519.der");
-    write_ed25519_pkcs8_der(&key_path, [0x77; 32]);
+    write_ed25519_pkcs8_der(&key_path, key_seed);
 
-    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1, false);
-    let v2_broken = build_q35_ab(&root, &manifest, &key_path, 2, 2, true);
-
-    let (rsa_key, cert_der) = dev_capsule_key_and_cert().expect("dev RSA key");
-    let v2_ffs = fs::read(&v2_broken.rw_ffs).expect("read broken v2 ffs");
+    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1);
+    let v1_ffs = fs::read(&v1.rw_ffs).expect("read v1 ffs");
+    let v2_ffs = build_broken_trial_rw_ffs(&v1_ffs, &signing_key, 2, 2);
     let v2_cap = sign_fmp_capsule(
         &CapsuleSpec {
             fw_class_guid: Q35_AB_FIRMWARE_GUID,
@@ -882,8 +936,7 @@ fn q35_ab_broken_trial_exhausts_budget_and_falls_back() {
             slot_size: Q35_AB_RW_A_SIZE as usize,
             rw_slot_image: &v2_ffs,
         },
-        &rsa_key,
-        &cert_der,
+        &signing_key,
     )
     .expect("sign broken v2 capsule");
 
@@ -906,12 +959,12 @@ fn q35_ab_broken_trial_exhausts_budget_and_falls_back() {
         Duration::from_secs(180),
     );
 
-    let reset_count = log
-        .matches("simulating broken trial before confirmation -> cold reset")
+    let trial_attempts = log
+        .matches("qemu-q35-ab ro: selected slot B fw=2 sec=2 floor=1 trial=1 sync=0")
         .count();
     assert_eq!(
-        reset_count, 3,
-        "expected exactly 3 broken trial resets before fallback, got {reset_count}.\n--- serial log ---\n{log}"
+        trial_attempts, 3,
+        "expected exactly 3 broken trial boots before fallback, got {trial_attempts}.\n--- serial log ---\n{log}"
     );
     for expected in [
         "Applied 1 pending firmware capsule(s)",
@@ -970,7 +1023,7 @@ fn q35_ab_halts_fail_closed_without_tpm() {
     let key_path = tmp.path().join("ed25519.der");
     write_ed25519_pkcs8_der(&key_path, [0x99; 32]);
 
-    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1, false);
+    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1);
     let flash = DualPflash::from_full_rom(tmp.path(), &v1.rom);
 
     let log = run_qemu_until(
@@ -996,12 +1049,13 @@ fn q35_ab_rejected_capsule_then_normal_boot_ends_locked() {
     let manifest = board_manifest::find(&root, "qemu-q35").expect("find qemu-q35 manifest");
     let tmp = tempfile::tempdir().expect("tempdir");
 
+    let key_seed = [0x31; 32];
+    let signing_key = SigningKey::from_bytes(&key_seed);
     let key_path = tmp.path().join("ed25519.der");
-    write_ed25519_pkcs8_der(&key_path, [0x31; 32]);
+    write_ed25519_pkcs8_der(&key_path, key_seed);
 
-    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1, false);
-    let v2 = build_q35_ab(&root, &manifest, &key_path, 2, 1, false);
-    let (rsa_key, cert_der) = dev_capsule_key_and_cert().expect("dev RSA key");
+    let v1 = build_q35_ab(&root, &manifest, &key_path, 1, 1);
+    let v2 = build_q35_ab(&root, &manifest, &key_path, 2, 1);
     let v2_ffs = fs::read(&v2.rw_ffs).expect("read v2 ffs");
     let mut tampered = sign_fmp_capsule(
         &CapsuleSpec {
@@ -1012,8 +1066,7 @@ fn q35_ab_rejected_capsule_then_normal_boot_ends_locked() {
             slot_size: Q35_AB_RW_A_SIZE as usize,
             rw_slot_image: &v2_ffs,
         },
-        &rsa_key,
-        &cert_der,
+        &signing_key,
     )
     .expect("sign v2 capsule");
     let flip_idx = tampered.len() - 64;

@@ -206,8 +206,6 @@ pub struct AbUpdateConfig {
     pub firmware_guid: [u8; 16],
     /// Minimum firmware version advertised in ESRT (`lowest_supported_version`).
     pub lowest_supported_version: u32,
-    /// Trusted X.509 DER certificates for UEFI FMP PKCS#7 capsule authentication.
-    pub capsule_trust_certs: &'static [&'static [u8]],
     /// TPM 2.0 anti-rollback floor policy enforced by RO.
     pub tpm_floor: TpmFloorPolicy,
 }

@@ -87,17 +87,14 @@ enum Command {
         /// Override the signed FFS `Root` rollback security version.
         #[arg(long)]
         security_version: Option<u64>,
-        /// RSA private key (PKCS#8/PKCS#1, PEM or DER) to sign a UEFI 2.10 FMP `.cap`.
-        #[arg(long, requires = "capsule_cert")]
-        capsule_key: Option<std::path::PathBuf>,
-        /// X.509 certificate (PEM or DER) matching `--capsule-key`.
-        #[arg(long, requires = "capsule_key")]
-        capsule_cert: Option<std::path::PathBuf>,
-        /// `EFI_FIRMWARE_IMAGE_AUTHENTICATION.MonotonicCount` for `--capsule-key` (default 0).
-        #[arg(long, requires = "capsule_key")]
+        /// Emit an Ed25519-signed UEFI 2.10 FMP `.cap` using `--signing-key`.
+        #[arg(long)]
+        capsule: bool,
+        /// `EFI_FIRMWARE_IMAGE_AUTHENTICATION.MonotonicCount` for `--capsule` (default 0).
+        #[arg(long, requires = "capsule")]
         monotonic_count: Option<u64>,
         /// Override `lowest_supported_version` in the FMP `MSS1` capsule header.
-        #[arg(long, requires = "capsule_key")]
+        #[arg(long, requires = "capsule")]
         lowest_supported_version: Option<u32>,
     },
     /// Print the CI firmware job matrix.
@@ -489,8 +486,7 @@ fn main() {
             update_only,
             fw_version,
             security_version,
-            capsule_key,
-            capsule_cert,
+            capsule,
             monotonic_count,
             lowest_supported_version,
         } => fbuild::payload::store_settings(&settings, &secure_boot).and_then(|settings| {
@@ -505,8 +501,7 @@ fn main() {
                 update_only,
                 fw_version,
                 security_version,
-                capsule_key: capsule_key.as_deref(),
-                capsule_cert: capsule_cert.as_deref(),
+                capsule,
                 monotonic_count,
                 lowest_supported_version,
             })

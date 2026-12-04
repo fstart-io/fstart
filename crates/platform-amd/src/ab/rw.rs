@@ -6,10 +6,7 @@
 
 extern crate alloc;
 
-use super::{
-    AB_NVRAM_OFFSET, AB_NVRAM_SIZE, AB_RO_FLASH_OFFSET, AmdAbContext, BUILD_CAPSULE_TRUST_CERT,
-    lower_half_probe,
-};
+use super::{AB_NVRAM_OFFSET, AB_NVRAM_SIZE, AB_RO_FLASH_OFFSET, AmdAbContext, lower_half_probe};
 use crate::board::Facts;
 use crate::layout::{Layout, Region};
 use crate::media::MountError;
@@ -267,13 +264,6 @@ pub(crate) fn launch_ab<H: FchHw + Sync>(
     let layout = ab.session.layout();
     let (state_base, _) = layout.state_sectors();
 
-    #[cfg(feature = "fail-trial")]
-    if ab.session.trial().trial_active {
-        fstart_log::warn!("amd-ab rw: simulating broken trial before confirmation -> cold reset");
-        fstart_log::flush();
-        fstart_arch::x86::boot::full_reset();
-    }
-
     let (probe_off, probe_bytes) = lower_half_probe(layout, ab.tail.rom_window_base.get());
     let rw_extent = Extent {
         offset: state_base,
@@ -338,13 +328,6 @@ pub(crate) fn launch_ab<H: FchHw + Sync>(
         }
     };
 
-    let trust_certs: alloc::vec::Vec<&[u8]> = ab_cfg
-        .capsule_trust_certs
-        .iter()
-        .copied()
-        .chain(BUILD_CAPSULE_TRUST_CERT)
-        .collect();
-
     fstart_payload::ab::boot(
         &ab.session,
         payload_handoff,
@@ -354,7 +337,6 @@ pub(crate) fn launch_ab<H: FchHw + Sync>(
             ab_flash_base: state_base,
             firmware_guid: ab_cfg.firmware_guid,
             lowest_supported_version: ab_cfg.lowest_supported_version,
-            trust_certs: &trust_certs,
             make_flash: || {
                 shared_flash
                     .subregion(Extent {

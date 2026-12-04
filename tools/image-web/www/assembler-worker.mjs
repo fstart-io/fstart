@@ -58,10 +58,8 @@ const operations = {
         if (update.fwVersion != null) bundle.setFirmwareVersion(update.fwVersion);
         if (update.securityVersion != null) bundle.setSecurityVersion(String(update.securityVersion));
         if (update.capsule) {
-          const { rsaKey, cert, monotonicCount, lowestSupportedVersion } = update.capsule;
+          const { monotonicCount, lowestSupportedVersion } = update.capsule;
           bundle.setCapsuleSigning(
-            rsaKey,
-            cert,
             String(monotonicCount ?? "0"),
             lowestSupportedVersion ?? undefined,
           );

@@ -42,10 +42,6 @@ features = ["ec0"]
 [features]
 default = []
 ec0 = []
-# Development/CI-only capsule verification certificate (never enable in production).
-dev-keys = []
-# Fault-injection hook for automated A/B rollback testing (requires dev-keys).
-fail-trial = ["fstart-platform-amd/fail-trial"]
 # The SMM handler module, enabled only for the SMM image.
 smm = ["fstart-platform-amd/smm"]
 

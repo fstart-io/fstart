@@ -13,7 +13,7 @@ use fstart_stage::slot::rw::RwSession;
 use crate::Handoff;
 
 /// Platform parameters for [`boot`].
-pub struct AbLaunchConfig<'a, F, MF, LA, LB> {
+pub struct AbLaunchConfig<F, MF, LA, LB> {
     /// Log prefix identifying the platform (e.g. `"qemu-q35-ab"` or `"amd-ab rw"`).
     pub label: &'static str,
     /// Flash capacity bounding `SLOT_STATE`, `RW_A`, and `RW_B`.
@@ -25,8 +25,6 @@ pub struct AbLaunchConfig<'a, F, MF, LA, LB> {
     pub firmware_guid: [u8; 16],
     /// Lowest firmware version accepted by FMP capsule preflight.
     pub lowest_supported_version: u32,
-    /// Trusted X.509 DER certificates for UEFI FMP PKCS#7 capsule verification.
-    pub trust_certs: &'a [&'a [u8]],
     /// Opens a bounded [`FlashRegion`] covering `SLOT_STATE`, `RW_A`, and `RW_B`.
     pub make_flash: MF,
     /// Stage 1B hardware lock covering `SLOT_STATE`, `RW_A`, and `RW_B`.
@@ -46,7 +44,7 @@ pub struct AbLaunchConfig<'a, F, MF, LA, LB> {
 pub fn boot<'a, F, MF, LA, LB>(
     session: &RwSession,
     handoff: Handoff<'a>,
-    cfg: AbLaunchConfig<'_, F, MF, LA, LB>,
+    cfg: AbLaunchConfig<F, MF, LA, LB>,
 ) -> !
 where
     F: FlashRegion,
@@ -67,12 +65,6 @@ where
             fstart_log::error!("{}: A/B flash handle unavailable", cfg.label);
             halt();
         };
-        if cfg.trust_certs.is_empty() {
-            fstart_log::warn!(
-                "{}: no capsule trust certificate; every capsule is rejected",
-                cfg.label
-            );
-        }
 
         let trial = session.trial();
         let fw_size = session
@@ -99,7 +91,6 @@ where
                     lowest_supported_version: cfg.lowest_supported_version,
                     fw_size,
                 },
-                trust_certs: cfg.trust_certs,
             },
         ) {
             Ok(b) => b,
@@ -173,7 +164,6 @@ where
             cfg.flash_capacity,
             cfg.firmware_guid,
             cfg.lowest_supported_version,
-            cfg.trust_certs,
         );
         let mut pre_launch_hook = || -> Result<(), &'static str> {
             let raw_flash = (cfg.make_flash)().map_err(|()| "A/B flash handle unavailable")?;

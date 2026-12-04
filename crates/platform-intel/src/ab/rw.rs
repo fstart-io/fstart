@@ -16,8 +16,6 @@ use fstart_stage::slot::ActiveSlotHandoff;
 use fstart_stage::slot::rw::RwSession;
 use zerocopy::FromBytes;
 
-include!(concat!(env!("OUT_DIR"), "/capsule_trust_cert.rs"));
-
 type Sb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::Southbridge;
 
 /// Active Intel A/B RW session reconstructed from `fstart_store`.
@@ -132,20 +130,6 @@ pub(crate) fn launch_ab<B: IntelBoard>(
     let [(ro_offset, _), (ab_base, ab_size)] = protected;
     let chip_size = ab.tail.flash_size.get();
 
-    #[cfg(feature = "fail-trial")]
-    if ab.session.trial().trial_active {
-        fstart_log::warn!("intel-ab rw: simulating broken trial before confirmation -> cold reset");
-        fstart_log::flush();
-        fstart_arch::x86::boot::full_reset();
-    }
-
-    let trust_certs: alloc::vec::Vec<&[u8]> = update
-        .capsule_trust_certs
-        .iter()
-        .copied()
-        .chain(BUILD_CAPSULE_TRUST_CERT)
-        .collect();
-
     let ab_extent = FlashExtent {
         offset: ab_base,
         size: ab_size,
@@ -161,7 +145,6 @@ pub(crate) fn launch_ab<B: IntelBoard>(
             ab_flash_base: ab_base,
             firmware_guid: update.firmware_guid,
             lowest_supported_version: update.lowest_supported_version,
-            trust_certs: &trust_certs,
             make_flash: || {
                 // SAFETY: ramstage runs in DRAM; `ab_extent` covers only
                 // SLOT_STATE + Slot A + Slot B, disjoint from RO and NVRAM.

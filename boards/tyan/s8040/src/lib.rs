@@ -27,15 +27,6 @@ pub const FIRMWARE_GUID: [u8; 16] = [
     0x40, 0xb8, 0xa4, 0xe7, 0x40, 0x80, 0x53, 0x4f, 0x91, 0xa2, 0xf5, 0x7a, 0x27, 0x58, 0x04, 0x00,
 ];
 
-#[cfg(feature = "dev-keys")]
-const DEV_CAPSULE_TRUST_CERT_DER: &[u8] = include_bytes!("../dev-capsule-cert.der");
-
-#[cfg(feature = "dev-keys")]
-static CAPSULE_TRUST_CERTS: &[&[u8]] = &[DEV_CAPSULE_TRUST_CERT_DER];
-
-#[cfg(not(feature = "dev-keys"))]
-static CAPSULE_TRUST_CERTS: &[&[u8]] = &[];
-
 pub struct Board;
 
 impl fstart_platform_amd::board::Board for Board {
@@ -66,7 +57,6 @@ impl fstart_platform_amd::board::Board for Board {
             image_family: "tyan-s8040",
             firmware_guid: FIRMWARE_GUID,
             lowest_supported_version: 1,
-            capsule_trust_certs: CAPSULE_TRUST_CERTS,
             // Removable TPM header: use the TPM when fitted, warn and fall
             // back to the RO minimum if unplugged while settled, and still
             // halt if removed mid-transition (`FloorPending`/`Syncing`).

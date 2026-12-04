@@ -109,15 +109,6 @@ pub const FIRMWARE_GUID: [u8; 16] = [
     0x11, 0xb8, 0xa4, 0xe7, 0xec, 0x11, 0x53, 0x4f, 0x91, 0xa2, 0xf5, 0x7a, 0x27, 0x51, 0x1e, 0xc1,
 ];
 
-#[cfg(feature = "dev-keys")]
-const DEV_CAPSULE_TRUST_CERT_DER: &[u8] = include_bytes!("../dev-capsule-cert.der");
-
-#[cfg(feature = "dev-keys")]
-static CAPSULE_TRUST_CERTS: &[&[u8]] = &[DEV_CAPSULE_TRUST_CERT_DER];
-
-#[cfg(not(feature = "dev-keys"))]
-static CAPSULE_TRUST_CERTS: &[&[u8]] = &[];
-
 impl fstart_platform_amd::board::Board for Board {
     const NAME: &'static str = "Gigabyte MJ11-EC1";
     const SOCS: &'static [fstart_platform_amd::board::SocId] =
@@ -141,7 +132,6 @@ impl fstart_platform_amd::board::Board for Board {
             image_family: "gigabyte-mj11-ec1",
             firmware_guid: FIRMWARE_GUID,
             lowest_supported_version: 1,
-            capsule_trust_certs: CAPSULE_TRUST_CERTS,
             // MJ11-EC1 has no discrete TPM header populated; rollback floor is
             // tracked solely in SLOT_STATE.
             tpm_floor: fstart_platform_amd::board::TpmFloorPolicy::Disabled,

@@ -42,8 +42,6 @@ q35-ab-ramstage = [
   "bundle-q35", "dep:fstart-ffs", "dep:spin",
   "fstart-ffs/ed25519", "fstart-ffs/sha2-digest", "fstart-payload/ab",
 ]
-# Fault-injection feature for automated QEMU A/B rollback E2E tests.
-fail-trial = []
 # TIS TPM 1.2/2.0 (swtpm) and TCG measured boot into QEMU's TPM log area.
 tpm = ["dep:fstart-driver-tpm", "dep:fstart-tcg", "fstart-stage?/tcg", "fstart-payload?/tcg"]
 # Q35 TSEG/SMM chipset ops (no SMM panic handler: safe inside the stage build).
@@ -86,9 +84,6 @@ zerocopy = { workspace = true }
 # The Q35 flow is compiled for every x86 target, host plan runners included.
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 fstart-arch = { workspace = true, features = ["x86_64"] }
-
-[build-dependencies]
-crabefi-pkcs7 = { workspace = true }
 
 [lints]
 workspace = true

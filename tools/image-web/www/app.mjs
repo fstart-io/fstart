@@ -47,7 +47,7 @@ const OUTPUTS = [
     const [, size, unit] = n.match(/-(\d+)([mk])\.pflash$/);
     return `Complete flash image (${size} ${unit === "m" ? "MiB" : "KiB"}). Write it to the board's flash chip.`;
   } },
-  { test: n => n.endsWith(".cap"), primary: true, text: "PKCS#7-signed UEFI 2.10 FMP update capsule. Stage via fwupd or \\EFI\\UpdateCapsule\\." },
+  { test: n => n.endsWith(".cap"), primary: true, text: "Ed25519-signed UEFI 2.10 FMP update capsule. Stage via fwupd or \\EFI\\UpdateCapsule\\." },
   { test: n => n.endsWith("-rw-slot.bin"), primary: true, text: "Padded RW slot firmware image (Ed25519-signed FFS Root at byte 0), for direct slot flashing or offline capsule signing." },
   { test: n => /\.(bin|fd|img)$/.test(n), primary: true, text: "Complete flash image." },
   { test: n => n.endsWith(".ffs"), primary: true, text: (_name, all) => all.some(o => /\.(rom|pflash|bin|fd|img|cap)$/.test(o.name) && !o.name.endsWith(".bank.rom"))
@@ -66,8 +66,6 @@ const defaultUpdateState = () => ({
   signCapsule: false,
   monotonicCount: "0",
   lowestSupportedVersion: "",
-  capsuleKey: null,
-  capsuleCert: null,
 });
 
 const state = {
@@ -1251,9 +1249,7 @@ function updateRequest() {
     updateOnly: u.mode === "update-only",
     fwVersion: fw,
     securityVersion: sec,
-    capsule: u.signCapsule && u.capsuleKey && u.capsuleCert ? {
-      rsaKey: u.capsuleKey.bytes.slice(),
-      cert: u.capsuleCert.bytes.slice(),
+    capsule: u.signCapsule ? {
       monotonicCount: String(u.monotonicCount ?? "0").trim() || "0",
       lowestSupportedVersion: lsv,
     } : null,
@@ -1350,45 +1346,15 @@ function updateBlock(contract) {
     }),
     choiceRow({
       id: "update-capsule", label: "UEFI FMP capsule (.cap)", current: u.signCapsule ? "sign" : "off", changed: u.signCapsule,
-      help: "Sign a UEFI 2.10 FMP capsule locally in this tab using pure-Rust RSA-SHA256 PKCS#7, for fwupd or \\EFI\\UpdateCapsule\\.",
+      help: "Sign a UEFI 2.10 FMP capsule locally in this tab using your Ed25519 signing key, for fwupd or \\EFI\\UpdateCapsule\\.",
       choices: [["off", "RW slot only"], ["sign", "Sign .cap"]],
       onPick: (value, focus) => {
         const signCapsule = value === "sign";
-        const change = signCapsule ? { signCapsule } : { signCapsule, capsuleKey: null, capsuleCert: null };
-        setUpdate(change, focus, signCapsule ? "UEFI capsule signing enabled" : "UEFI capsule signing disabled");
+        setUpdate({ signCapsule }, focus, signCapsule ? "UEFI capsule signing enabled" : "UEFI capsule signing disabled");
       },
     }),
   ];
-  const trustNotice = !contract.capsule_trust_provisioned
-    ? h("p", { class: "notice warn compact" }, icon("alert"),
-      h("span", {}, "This bundle's RW firmware has no capsule PKCS#7 trust certificate provisioned. A machine running this ROM will reject signed capsules unless its RW stage was built with a matching capsule trust certificate (for QEMU testing, build with ",
-        h("code", {}, "--option dev-keys=true"), ")."))
-    : null;
   const capsuleControls = u.signCapsule ? h("div", { class: "secure-boot-files" },
-    h("div", { class: "secure-boot-file" },
-      h("p", { class: "setting-label" }, "Capsule RSA private key"),
-      h("p", { class: "muted" }, "PKCS#8 or PKCS#1 RSA signing key (PEM or DER, 1024–4096 bits). Never leaves this tab."),
-      filePicker({
-        id: "capsule-key", label: "Choose RSA key", slot: "the capsule RSA key", accept: ".pem,.der,.key",
-        current: u.capsuleKey,
-        onFile: (file, data) => {
-          u.capsuleKey = { name: file.name, size: file.size, bytes: data };
-          filesChanged(`${file.name} selected as capsule RSA key`);
-        },
-        onClear: fallback => { u.capsuleKey = null; filesChanged("Capsule RSA key removed", fallback); },
-      })),
-    h("div", { class: "secure-boot-file" },
-      h("p", { class: "setting-label" }, "Capsule X.509 certificate"),
-      h("p", { class: "muted" }, "X.509 certificate (PEM or DER) matching the RSA key and trusted by RO firmware."),
-      filePicker({
-        id: "capsule-cert", label: "Choose certificate", slot: "the capsule X.509 certificate", accept: ".der,.crt,.cer,.pem",
-        current: u.capsuleCert,
-        onFile: (file, data) => {
-          u.capsuleCert = { name: file.name, size: file.size, bytes: data };
-          filesChanged(`${file.name} selected as capsule certificate`);
-        },
-        onClear: fallback => { u.capsuleCert = null; filesChanged("Capsule certificate removed", fallback); },
-      })),
     h("ul", { class: "settings-list" },
       updateFieldRow({
         id: "capsule-monotonic", field: "monotonicCount", label: "Monotonic count",
@@ -1416,7 +1382,6 @@ function updateBlock(contract) {
     h("p", { class: "muted" },
       `${contract.ab ? "RO/A/B" : "RO/A"} updates · ${bytes(contract.slot_size)} RW slot · ESRT GUID `,
       h("code", {}, formatGuid(contract.firmware_guid)), "."),
-    trustNotice,
     h("div", { class: "need settings-card" },
       h("ul", { class: "settings-list" }, rows),
       capsuleControls,
@@ -1760,10 +1725,6 @@ function missing() {
   for (const input of requiredInputs()) if (!state.inputs[input.name]) list.push(inputLabel(input.name).noun);
   if (requiresEd25519Key() && !state.key) list.push("the Ed25519 signing key");
   if (!updateOnly && secureBootOffered() && state.secureBoot.own && !state.secureBoot.files.pk) list.push("the Platform Key");
-  if (updateContract() && state.update.signCapsule) {
-    if (!state.update.capsuleKey) list.push("the capsule RSA key");
-    if (!state.update.capsuleCert) list.push("the capsule X.509 certificate");
-  }
   return list;
 }
 
@@ -1886,14 +1847,14 @@ function biosRegion(files) {
 
 // The assembler's errors are precise but terse; say what they mean.
 function explain(message) {
-  if (Boolean(updateContract() && state.update.signCapsule) && /RSA|X\.509|certificate|PKCS#1|PKCS#7/i.test(message)) {
-    return "The capsule RSA key or X.509 certificate can't be used. Provide a matching RSA private key and X.509 certificate (PEM or DER).";
+  if (/signing key|PKCS#8|pkcs8/i.test(message)) return "The signing key can't be used. It must be an Ed25519 PKCS#8 key, PEM or DER.";
+  if (Boolean(updateContract() && state.update.signCapsule) && /monotonic|lowest_supported_version|firmware version/i.test(message)) {
+    return "Check the firmware version, lowest supported version, and monotonic count values.";
   }
   if (donorRequiredNow(state.build) && /vendor|PSP|EFS|donor|directory|microcode|ZIP/i.test(message)) {
     const file = state.own ? `Your file ${state.own.name}` : "The vendor BIOS";
     return `${file} doesn't match this board's firmware layout. Check that it is a BIOS image for this board.`;
   }
-  if (/signing key|PKCS#8|pkcs8/i.test(message)) return "The signing key can't be used. It must be an Ed25519 PKCS#8 key, PEM or DER.";
   if (/capacity|too large|exceeds/i.test(message)) return "A file is too large for its place in the image.";
   return "Assembly failed.";
 }

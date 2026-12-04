@@ -5,10 +5,10 @@ pub use fstart_pci::{PciAddress, PciHotplugPort, PciHotplugResources};
 
 /// Default TPM 2.0 NV index for the fstart monotonic rollback floor counter.
 ///
-/// Matches `fstart_driver_tpm::tpm20::ROLLBACK_NV_INDEX` (`0x0146_5301`,
+/// Matches `fstart_ffs::slot_state::DEFAULT_ROLLBACK_NV_INDEX` (`0x0146_5301`,
 /// ASCII `"FS\x01"`), chosen to avoid legacy Intel TXT / vTPM collisions at
 /// `0x0140_0001`.
-pub const DEFAULT_TPM_ROLLBACK_NV_INDEX: u32 = 0x0146_5301;
+pub const DEFAULT_TPM_ROLLBACK_NV_INDEX: u32 = fstart_ffs::slot_state::DEFAULT_ROLLBACK_NV_INDEX;
 
 /// Size of the immutable top-aligned RO bank on Intel XIP RO/A/B boards (256 KiB).
 pub const AB_RO_SIZE: u32 = 0x4_0000;
@@ -151,7 +151,7 @@ pub struct BoardFacts {
     /// Optional RO/A/B firmware update policy (ESRT GUID, image family, TPM
     /// rollback policy, capsule trust certificates). When `Some`, the board
     /// supports `--option ab=true` in `fbuild`.
-    pub update: Option<UpdatePolicy<'static>>,
+    pub update: Option<UpdatePolicy>,
 }
 
 impl BoardFacts {
@@ -192,7 +192,6 @@ impl BoardFacts {
         firmware_guid: [u8; 16],
         lowest_supported_version: u32,
         tpm: TpmFloorPolicy,
-        capsule_trust_certs: &'static [&'static [u8]],
     ) -> Self {
         let (layout, _) = match self.ab_layout() {
             Some(v) => v,
@@ -205,7 +204,6 @@ impl BoardFacts {
             tpm,
             rollback_nv_index: DEFAULT_TPM_ROLLBACK_NV_INDEX,
             provisioned: false,
-            capsule_trust_certs,
         });
         self
     }

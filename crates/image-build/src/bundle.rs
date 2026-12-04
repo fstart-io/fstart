@@ -9,11 +9,11 @@
 //! into [`BLOBS_DIR`], where its plan's image steps read them.
 use crate::{
     StageBinary,
+    assemble::parse_ed25519_signing_key,
     build_plan::{BuildPlan, InputFile},
     capsule::{CapsuleSpec, sign_fmp_capsule},
     files::{Files, MemoryFiles, normalize},
     image_steps::{ImageContext, execute, execute_ffs_only},
-    pkcs7_sign::{RsaPrivateKey, decode_cert_pem_or_der},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -125,14 +125,13 @@ pub enum AssemblyMode {
     UpdateOnly,
 }
 
-/// RSA private key and matching X.509 certificate (PEM or DER) for signing a
-/// UEFI 2.10 FMP capsule (`.cap`) during [`Bundle::assemble`].
-#[derive(Debug, Clone, Copy)]
-pub struct CapsuleSigning<'a> {
-    /// RSA private key bytes (PKCS#8 or PKCS#1, PEM or DER).
-    pub rsa_key: &'a [u8],
-    /// X.509 certificate bytes matching `rsa_key` (PEM or DER).
-    pub cert: &'a [u8],
+/// Options for emitting an Ed25519-signed UEFI 2.10 FMP capsule (`{board}.cap`)
+/// during [`Bundle::assemble`].
+///
+/// The capsule is signed with [`Supplied::signing_key`] — the same Ed25519 key
+/// that signs the RW FFS `Root` and is anchored in RO's `FSTART_TRUST`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CapsuleOptions {
     /// `EFI_FIRMWARE_IMAGE_AUTHENTICATION.MonotonicCount`.
     pub monotonic_count: u64,
     /// Optional override for `FirmwareUpdateContract::lowest_supported_version`.
@@ -140,7 +139,7 @@ pub struct CapsuleSigning<'a> {
 }
 
 /// What an assembly takes besides the bundle. The donor and the signing
-/// keys are separate from `inputs`, so none can be published in an
+/// key are separate from `inputs`, so neither can be published in an
 /// output bundle by accident.
 #[derive(Debug, Default)]
 pub struct Supplied<'a> {
@@ -161,8 +160,8 @@ pub struct Supplied<'a> {
     pub fw_version: Option<u32>,
     /// Optional override for the signed FFS `Root` rollback security version.
     pub security_version: Option<u64>,
-    /// Optional RSA key + X.509 certificate for emitting a PKCS#7-signed `{board}.cap`.
-    pub capsule_signing: Option<CapsuleSigning<'a>>,
+    /// When set, emit an Ed25519-signed `{board}.cap` using `signing_key`.
+    pub capsule: Option<CapsuleOptions>,
 }
 
 pub struct Bundle {
@@ -309,33 +308,26 @@ impl Bundle {
         }
         if let Some(contract) = &manifest.plan.update {
             contract.validate()?;
-            if supplied.capsule_signing.is_some() && supplied.signing_key.is_none() {
+            if supplied.capsule.is_some() && supplied.signing_key.is_none() {
                 return Err(
                     "capsule signing requires an explicit Ed25519 --signing-key matching the board's RO TrustBlock"
                         .into(),
                 );
             }
-        } else if supplied.capsule_signing.is_some() {
+        } else if supplied.capsule.is_some() {
             return Err(
                 "this build does not declare a firmware update contract for capsule signing".into(),
             );
         }
-        let parsed_capsule_signing = supplied
-            .capsule_signing
-            .map(
-                |cap| -> Result<(RsaPrivateKey, Vec<u8>, u64, Option<u32>), String> {
-                    let key = RsaPrivateKey::from_pem_or_der(cap.rsa_key)?;
-                    let cert_der = decode_cert_pem_or_der(cap.cert)?;
-                    key.verify_matches_cert(&cert_der)?;
-                    Ok((
-                        key,
-                        cert_der,
-                        cap.monotonic_count,
-                        cap.lowest_supported_version,
-                    ))
-                },
-            )
-            .transpose()?;
+        let capsule_ed25519_key = match (supplied.capsule, supplied.signing_key) {
+            (Some(opts), Some(key_bytes)) => {
+                let key = parse_ed25519_signing_key(key_bytes).map_err(|e| {
+                    format!("capsule signing key: not an Ed25519 PKCS#8 private key ({e})")
+                })?;
+                Some((key, opts))
+            }
+            _ => None,
+        };
 
         let files = MemoryFiles(self.files.0.clone());
         let donor_needed = match supplied.mode {
@@ -480,7 +472,6 @@ impl Bundle {
             firmware_guid: String,
             slot_size: u32,
             ab: bool,
-            capsule_trust_provisioned: bool,
             fw_version: u32,
             security_version: u64,
             ephemeral_signing_key: bool,
@@ -517,13 +508,13 @@ impl Bundle {
 
             let (capsule_signed, monotonic_count, lowest_supported_version) = if let Some((
                 key,
-                cert_der,
-                monotonic_count,
-                lsv_override,
+                opts,
             )) =
-                parsed_capsule_signing
+                capsule_ed25519_key
             {
-                let lsv = lsv_override.unwrap_or(contract.lowest_supported_version);
+                let lsv = opts
+                    .lowest_supported_version
+                    .unwrap_or(contract.lowest_supported_version);
                 if root.fw_version < contract.lowest_supported_version {
                     return Err(format!(
                         "firmware version {} is below the board's lowest_supported_version ({})",
@@ -540,17 +531,17 @@ impl Bundle {
                 let spec = CapsuleSpec {
                     fw_class_guid: contract.firmware_guid,
                     lowest_supported_version: lsv,
-                    monotonic_count,
+                    monotonic_count: opts.monotonic_count,
                     rmap_manifest: &rmap_manifest,
                     slot_size,
                     rw_slot_image: &ffs_bytes,
                 };
-                let cap = sign_fmp_capsule(&spec, &key, &cert_der)?;
+                let cap = sign_fmp_capsule(&spec, &key)?;
                 let cap_name = format!("{}.cap", manifest.board);
                 if outputs.insert(cap_name.clone(), cap).is_some() {
                     return Err(format!("duplicate output filename '{cap_name}'"));
                 }
-                (true, Some(monotonic_count), Some(lsv))
+                (true, Some(opts.monotonic_count), Some(lsv))
             } else {
                 (false, None, None)
             };
@@ -558,7 +549,6 @@ impl Bundle {
                 firmware_guid: contract.guid_string(),
                 slot_size: contract.slot_size,
                 ab: contract.ab,
-                capsule_trust_provisioned: contract.capsule_trust_provisioned,
                 fw_version: root.fw_version,
                 security_version: root.security_version,
                 ephemeral_signing_key: supplied.signing_key.is_none(),

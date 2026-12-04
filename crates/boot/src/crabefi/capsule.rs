@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! fstart `CapsuleBackend` for CrabEFI Capsule-on-Disk updates.
 //!
-//! Bridges CrabEFI's FMP/PKCS#7 capsule applier directly to
+//! Bridges CrabEFI's FMP capsule applier directly to
 //! [`fstart_core::services::FlashRegion`], fstart's RO-owned [`SlotLayout`],
-//! two-sector `SLOT_STATE` journal, and Ed25519 `Root` preflight verification.
+//! two-sector `SLOT_STATE` journal, and Ed25519 authentication against RO's
+//! `FSTART_TRUST` keys (both the outer `WIN_CERTIFICATE_UEFI_GUID` capsule
+//! signature and inner RW `Root` preflight).
 
 use crabefi::{CapsuleBackend, FirmwareInfo, FirmwareSlots, FmapRegion, StorageError};
-use fstart_core::ffs::VerificationKey;
+use fstart_core::ffs::{Signature, SignatureKind, VerificationKey};
 use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_ffs::root::{ROOT_SIZE, RootPolicy, authenticate_root};
 use fstart_ffs::slot_state::{
-    SECTOR_SIZE, Slot, SlotExtent, SlotLayout, TrialConfirm, begin_install, commit_trial,
+    FSTART_ED25519_CAPSULE_CERT_TYPE_GUID, SECTOR_SIZE, Slot, SlotExtent, SlotLayout, TrialConfirm,
+    begin_install, capsule_auth_digest, commit_trial,
 };
 
 pub const REGION_RW_A: &str = "RW_A";
@@ -49,7 +52,6 @@ pub struct CapsuleConfig<'a> {
     pub image_family: [u8; 16],
     pub root_keys: &'a [VerificationKey],
     pub firmware_info: FirmwareInfo,
-    pub trust_certs: &'a [&'a [u8]],
 }
 
 pub struct FstartCapsuleBackend<'a, F, L> {
@@ -59,7 +61,6 @@ pub struct FstartCapsuleBackend<'a, F, L> {
     image_family: [u8; 16],
     root_keys: &'a [VerificationKey],
     firmware_info: FirmwareInfo,
-    trust_certs: &'a [&'a [u8]],
     regions: [FmapRegion; 3],
     region_count: usize,
     staged: Option<StagedSlot>,
@@ -118,7 +119,6 @@ impl<'a, F: FlashRegion, L: FnMut() -> Result<(), StorageError>> FstartCapsuleBa
             image_family: config.image_family,
             root_keys: config.root_keys,
             firmware_info: config.firmware_info,
-            trust_certs: config.trust_certs,
             regions,
             region_count,
             staged: None,
@@ -183,8 +183,27 @@ impl<F: FlashRegion, L: FnMut() -> Result<(), StorageError>> CapsuleBackend
         Some(&self.firmware_info)
     }
 
-    fn capsule_trust_store(&self) -> &[&[u8]] {
-        self.trust_certs
+    fn verify_vendor_capsule_auth(
+        &self,
+        cert_type: &[u8; 16],
+        cert_data: &[u8],
+        monotonic_count: u64,
+        signed_image: &[u8],
+    ) -> bool {
+        if cert_type != &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID {
+            return false;
+        }
+        let Ok(sig_bytes): Result<[u8; 64], _> = cert_data.try_into() else {
+            return false;
+        };
+        let digest = capsule_auth_digest(signed_image, monotonic_count);
+        self.root_keys
+            .iter()
+            .filter(|k| k.signature_kind() == Some(SignatureKind::Ed25519))
+            .any(|key| {
+                let sig = Signature::ed25519(key.key_id, sig_bytes);
+                fstart_crypto::verify::verify_signature(&digest, &sig, key).is_ok()
+            })
     }
 
     fn fmap_regions(&mut self) -> &[FmapRegion] {
@@ -562,7 +581,6 @@ mod tests {
                     lowest_supported_version: 1,
                     fw_size: 0x2000,
                 },
-                trust_certs: &[],
             },
         )
         .unwrap();
@@ -649,7 +667,6 @@ mod tests {
                     lowest_supported_version: 1,
                     fw_size: 0x2000,
                 },
-                trust_certs: &[],
             },
         )
         .unwrap();
@@ -722,7 +739,6 @@ mod tests {
                     lowest_supported_version: 1,
                     fw_size: 0x2000,
                 },
-                trust_certs: &[],
             },
         )
         .unwrap();
@@ -791,7 +807,6 @@ mod tests {
                     lowest_supported_version: 1,
                     fw_size: 0x2000,
                 },
-                trust_certs: &[],
             },
         )
         .unwrap();
@@ -881,7 +896,6 @@ mod tests {
                     lowest_supported_version: 1,
                     fw_size: 0x2000,
                 },
-                trust_certs: &[],
             },
         )
         .unwrap();
@@ -901,6 +915,102 @@ mod tests {
             scan.status,
             ScanStatus::Valid { record, .. }
                 if record.phase == Phase::FloorPending && record.sec_version == 2
+        ));
+    }
+
+    #[test]
+    fn vendor_capsule_auth_verifies_ed25519_against_ro_root_keys() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let key = SigningKey::from_bytes(&[0x5A; 32]);
+        let other_key = SigningKey::from_bytes(&[0xA5; 32]);
+        let vk = [VerificationKey::ed25519(0, key.verifying_key().to_bytes())];
+        let layout = SlotLayout::RoAB {
+            state_sector_0: 0x0000,
+            state_sector_1: 0x1000,
+            slot_a: SlotExtent {
+                offset: 0x2000,
+                size: 0x2000,
+            },
+            slot_b: SlotExtent {
+                offset: 0x4000,
+                size: 0x2000,
+            },
+        };
+        let backend = FstartCapsuleBackend::new(
+            MockFlash::new(0x6000),
+            || Ok(()),
+            CapsuleConfig {
+                flash_capacity: 0x6000,
+                slot: TrialConfirm {
+                    layout,
+                    running_slot: Slot::A,
+                    running_fw_version: 1,
+                    running_sec_version: 1,
+                    running_root_digest: [0x11; 32],
+                    effective_floor: 1,
+                    has_tpm_floor: false,
+                    tpm_floor: 0,
+                    trial_active: false,
+                    sync_pending: false,
+                    journal_rebuild: None,
+                },
+                image_family: *b"TEST-CAPSULE-ED!",
+                root_keys: &vk,
+                firmware_info: FirmwareInfo {
+                    guid: [0x33; 16],
+                    version: 1,
+                    lowest_supported_version: 1,
+                    fw_size: 0x2000,
+                },
+            },
+        )
+        .unwrap();
+
+        let payload = b"MSS1-signed-fmp-payload";
+        let monotonic = 9u64;
+        let digest = capsule_auth_digest(payload, monotonic);
+        let sig = key.sign(&digest).to_bytes();
+
+        // Valid signature over matching GUID, payload, and monotonic_count.
+        assert!(backend.verify_vendor_capsule_auth(
+            &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID,
+            &sig,
+            monotonic,
+            payload,
+        ));
+        // Wrong monotonic count rejected.
+        assert!(!backend.verify_vendor_capsule_auth(
+            &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID,
+            &sig,
+            monotonic + 1,
+            payload,
+        ));
+        // Wrong payload rejected.
+        assert!(!backend.verify_vendor_capsule_auth(
+            &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID,
+            &sig,
+            monotonic,
+            b"MSS1-tampered-payload!!",
+        ));
+        // Wrong CertType GUID rejected.
+        let mut wrong_guid = FSTART_ED25519_CAPSULE_CERT_TYPE_GUID;
+        wrong_guid[0] ^= 0xff;
+        assert!(!backend.verify_vendor_capsule_auth(&wrong_guid, &sig, monotonic, payload));
+        // Wrong signature length rejected.
+        assert!(!backend.verify_vendor_capsule_auth(
+            &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID,
+            &sig[..63],
+            monotonic,
+            payload,
+        ));
+        // Signature by untrusted key rejected.
+        let bad_sig = other_key.sign(&digest).to_bytes();
+        assert!(!backend.verify_vendor_capsule_auth(
+            &FSTART_ED25519_CAPSULE_CERT_TYPE_GUID,
+            &bad_sig,
+            monotonic,
+            payload,
         ));
     }
 }

@@ -41,8 +41,6 @@ ab-rw = [
   "stage-runtime",
   "fstart-payload/ab",
 ]
-# Fault-injection option for automated rollback testing.
-fail-trial = []
 # AMD RO/A/B selector reset image (BIOS directory entry 0x62): enters through
 # asm/amd_psp_reset.S, enables early SPI100 + WP MTRR, authenticates the
 # active RW slot against FSTART_TRUST, loads the RW stage to DRAM, and jumps
@@ -1465,9 +1463,6 @@ fstart-tcg = { workspace = true, optional = true }
 portable-atomic.workspace = true
 zerocopy.workspace = true
 
-# build.rs validates an optional production capsule trust certificate.
-[build-dependencies]
-crabefi-pkcs7.workspace = true
 [dev-dependencies]
 # The unit tests cover the host plans and SMM too, also in `cargo test --workspace`.
 fstart-platform-amd = { workspace = true, features = ["host", "smm"] }

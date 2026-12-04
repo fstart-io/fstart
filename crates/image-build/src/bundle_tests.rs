@@ -306,7 +306,6 @@ fn update_bundle_fixture(with_packed_donor: bool) -> Bundle {
                     ab: true,
                     lowest_supported_version: 1,
                     rmap_region: "RW_SLOT".into(),
-                    capsule_trust_provisioned: true,
                 }),
             },
             stages: vec![StageBinary {
@@ -354,20 +353,15 @@ fn update_only_assembles_donor_free_rw_slot_and_signed_capsule() {
         .unwrap_err();
     assert!(no_key_err.contains("--signing-key"), "{no_key_err}");
 
-    // UpdateOnly skips the donor and produces padded RW slot + signed .cap.
+    // UpdateOnly skips the donor and produces padded RW slot + Ed25519-signed .cap.
     let (ed25519_der, ed25519_pub_hex) = test_ed25519_key_der();
-    let (_, cert_der) = crate::pkcs7_sign::dev_capsule_key_and_cert().unwrap();
-    let cert_pem =
-        pem_rfc7468::encode_string("CERTIFICATE", pem_rfc7468::LineEnding::LF, &cert_der).unwrap();
     let outputs = bundle
         .assemble(&Supplied {
             mode: AssemblyMode::UpdateOnly,
             signing_key: Some(&ed25519_der),
             fw_version: Some(7),
             security_version: Some(3),
-            capsule_signing: Some(CapsuleSigning {
-                rsa_key: crate::pkcs7_sign::DEV_CAPSULE_RSA2048_PEM.as_bytes(),
-                cert: cert_pem.as_bytes(),
+            capsule: Some(CapsuleOptions {
                 monotonic_count: 42,
                 lowest_supported_version: Some(2),
             }),
@@ -393,7 +387,6 @@ fn update_only_assembles_donor_free_rw_slot_and_signed_capsule() {
     assert_eq!(report["assembly_mode"], "update-only");
     assert_eq!(report["update"]["fw_version"], 7);
     assert_eq!(report["update"]["security_version"], 3);
-    assert_eq!(report["update"]["capsule_trust_provisioned"], true);
     assert_eq!(report["update"]["ephemeral_signing_key"], false);
     assert_eq!(report["update"]["ed25519_public_key"], ed25519_pub_hex);
     assert_eq!(report["update"]["capsule_signed"], true);
@@ -405,14 +398,11 @@ fn update_only_assembles_donor_free_rw_slot_and_signed_capsule() {
 fn full_mode_with_update_contract_emits_ffs_rw_slot_and_capsule() {
     let bundle = update_bundle_fixture(false);
     let (ed25519_der, ed25519_pub_hex) = test_ed25519_key_der();
-    let (_, cert_der) = crate::pkcs7_sign::dev_capsule_key_and_cert().unwrap();
 
     // Capsule signing in Full mode also rejects a throwaway Ed25519 key.
     let no_key_err = bundle
         .assemble(&Supplied {
-            capsule_signing: Some(CapsuleSigning {
-                rsa_key: crate::pkcs7_sign::DEV_CAPSULE_RSA2048_PEM.as_bytes(),
-                cert: &cert_der,
+            capsule: Some(CapsuleOptions {
                 monotonic_count: 1,
                 lowest_supported_version: None,
             }),
@@ -421,14 +411,12 @@ fn full_mode_with_update_contract_emits_ffs_rw_slot_and_capsule() {
         .unwrap_err();
     assert!(no_key_err.contains("--signing-key"), "{no_key_err}");
 
-    // Full mode with explicit Ed25519 key + capsule credentials emits all outputs.
+    // Full mode with explicit Ed25519 key emits all outputs.
     let outputs = bundle
         .assemble(&Supplied {
             signing_key: Some(&ed25519_der),
             fw_version: Some(3),
-            capsule_signing: Some(CapsuleSigning {
-                rsa_key: crate::pkcs7_sign::DEV_CAPSULE_RSA2048_PEM.as_bytes(),
-                cert: &cert_der,
+            capsule: Some(CapsuleOptions {
                 monotonic_count: 5,
                 lowest_supported_version: Some(2),
             }),
@@ -473,16 +461,13 @@ fn update_only_rejects_non_update_bundle_settings_and_bad_version_floors() {
         .unwrap_err();
     assert!(err.contains("settings/NVRAM"), "{err}");
 
-    let (_, cert_der) = crate::pkcs7_sign::dev_capsule_key_and_cert().unwrap();
     // lsv > fw_version is rejected.
     let err = ab
         .assemble(&Supplied {
             mode: AssemblyMode::UpdateOnly,
             signing_key: Some(&ed25519_der),
             fw_version: Some(3),
-            capsule_signing: Some(CapsuleSigning {
-                rsa_key: crate::pkcs7_sign::DEV_CAPSULE_RSA2048_PEM.as_bytes(),
-                cert: &cert_der,
+            capsule: Some(CapsuleOptions {
                 monotonic_count: 1,
                 lowest_supported_version: Some(4),
             }),
@@ -497,9 +482,7 @@ fn update_only_rejects_non_update_bundle_settings_and_bad_version_floors() {
             mode: AssemblyMode::UpdateOnly,
             signing_key: Some(&ed25519_der),
             fw_version: Some(0),
-            capsule_signing: Some(CapsuleSigning {
-                rsa_key: crate::pkcs7_sign::DEV_CAPSULE_RSA2048_PEM.as_bytes(),
-                cert: &cert_der,
+            capsule: Some(CapsuleOptions {
                 monotonic_count: 1,
                 lowest_supported_version: Some(0),
             }),

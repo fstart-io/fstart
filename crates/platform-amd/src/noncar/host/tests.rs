@@ -284,7 +284,6 @@ fn zeppelin_ab_plan_emits_ro_rw_and_update_contract() {
                 image_family: "gigabyte-mj11-ec1",
                 firmware_guid: [0x11; 16],
                 lowest_supported_version: 1,
-                capsule_trust_certs: &[],
                 tpm_floor: crate::board::TpmFloorPolicy::Disabled,
             });
     }
@@ -294,7 +293,6 @@ fn zeppelin_ab_plan_emits_ro_rw_and_update_contract() {
         options: [
             ("ab".into(), "true".into()),
             ("blobs".into(), nested_blobs("mj11")),
-            ("dev-keys".into(), "true".into()),
         ]
         .into(),
         ..Default::default()
@@ -333,7 +331,7 @@ fn zeppelin_ab_plan_emits_ro_rw_and_update_contract() {
 
     let rw = plan.units.iter().find(|u| u.name == "stage").unwrap();
     assert!(rw.features.contains(&"ab-rw".to_string()));
-    assert!(rw.board_features.contains(&"dev-keys".to_string()));
+    assert!(rw.board_features.is_empty());
     let UnitOutput::Executable {
         load_address: rw_addr,
         flat_capacity: rw_cap,

@@ -229,7 +229,7 @@ impl X86AbFlashAssembly {
 
         // Patch FSTART_TRUST deterministically by ELF symbol offset, verifying
         // it sits inside the RO bank and currently holds the link-time placeholder.
-        let trust = TrustBlock::parse(trust_bytes)
+        let _ = TrustBlock::parse(trust_bytes)
             .filter(|t| t.key_count.get() > 0)
             .ok_or("x86 A/B flash: invalid or empty TrustBlock from FFS step")?;
         let trust_off =
@@ -259,18 +259,8 @@ impl X86AbFlashAssembly {
 
         // Authenticate the RW slot's signed Root against the exact TrustBlock
         // we just patched into RO before populating the slots.
-        if rw_ffs.len() < fstart_ffs::root::ROOT_SIZE {
-            return Err("x86 A/B flash: RW FFS image smaller than Root".into());
-        }
-        let root_policy = fstart_ffs::root::RootPolicy {
-            image_family: trust.image_family,
-            minimum_security_version: trust.minimum_security_version.get(),
-            image_size: rw_ffs.len() as u64,
-            max_directory_size: 64 * 1024,
-            keys: trust.valid_keys(),
-        };
-        fstart_ffs::root::authenticate_root(&root_policy, &rw_ffs[..fstart_ffs::root::ROOT_SIZE])
-            .map_err(|e| format!("x86 A/B flash: RW slot Root failed RO TrustBlock auth: {e:?}"))?;
+        crate::capsule::verify_rw_root_against_trust(trust_bytes, rw_ffs)
+            .map_err(|e| format!("x86 A/B flash: {e}"))?;
 
         let layout = self.slot_layout;
         crate::capsule::populate_rw_slots(&mut flash, layout, rw_ffs)?;

@@ -470,7 +470,6 @@ mod tests {
                 image_family: "tyan-s8030",
                 firmware_guid: TEST_GUID,
                 lowest_supported_version: 1,
-                capsule_trust_certs: &[],
                 tpm_floor: TpmFloorPolicy::OptionalHeader {
                     provision: true,
                     halt_on_removal: false,
@@ -481,7 +480,6 @@ mod tests {
         let mut selection = packed_selection("ab", &["rome", "milan"]);
         selection.payload = Some("uefi".into());
         selection.options.insert("ab".into(), "true".into());
-        selection.options.insert("dev-keys".into(), "true".into());
         selection.options.insert("fw-version".into(), "2".into());
         selection
             .options
@@ -519,7 +517,7 @@ mod tests {
 
         let rw = plan.unit("stage").unwrap();
         assert_eq!(rw.features, ["ab-rw", "payload-uefi"]);
-        assert_eq!(rw.board_features, ["dev-keys"]);
+        assert!(rw.board_features.is_empty());
         let UnitOutput::Executable {
             load_address,
             flat_capacity,
@@ -557,44 +555,20 @@ mod tests {
         );
         assert!(plan.options.secure_boot);
 
-        // A production certificate supplied as a compiler input is bound to
-        // the RW unit only.
-        let mut no_dev = packed_selection("ab-nodev", &["rome"]);
-        no_dev.payload = Some("uefi".into());
-        no_dev.options.insert("ab".into(), "true".into());
-        let mut prod = no_dev.clone();
-        prod.compiler_files
-            .push(CompilerFileSelection::parse("FSTART_CAPSULE_TRUST_CERT=prod-cert.der").unwrap());
-        let prod_plan = resolve::<S8030Base>(&prod).unwrap();
-        let bound: std::vec::Vec<_> = prod_plan
-            .units
-            .iter()
-            .flat_map(|u| u.file_bindings.iter().map(move |b| (u.name.as_str(), b)))
-            .collect();
-        assert_eq!(bound.len(), 1);
-        assert_eq!(bound[0].0, STAGE_UNIT);
-        assert_eq!(bound[0].1.path, "prod-cert.der");
-        // Nothing else takes compiler inputs, nor does a non-A/B build.
-        let mut other = no_dev.clone();
+        // No compiler inputs are accepted in A/B or single-image mode.
+        let mut other = packed_selection("ab-other", &["rome"]);
+        other.payload = Some("uefi".into());
+        other.options.insert("ab".into(), "true".into());
         other
             .compiler_files
             .push(CompilerFileSelection::parse("MICROCODE=ucode.bin").unwrap());
         assert!(resolve::<S8030Base>(&other).is_err());
-        let mut single = packed_selection("single", &["rome"]);
-        single.compiler_files = prod.compiler_files.clone();
-        assert!(resolve::<S8030>(&single).is_err());
 
         // --payload uefi-basic must be rejected in A/B mode.
         let mut basic = packed_selection("ab-basic", &["rome"]);
         basic.payload = Some("uefi-basic".into());
         basic.options.insert("ab".into(), "true".into());
         assert!(resolve::<S8030Base>(&basic).is_err());
-
-        // fail-trial without dev-keys must be rejected.
-        let mut bad = packed_selection("ab-bad", &["rome"]);
-        bad.options.insert("ab".into(), "true".into());
-        bad.options.insert("fail-trial".into(), "true".into());
-        assert!(resolve::<S8030Base>(&bad).is_err());
 
         // Board without AB_UPDATE rejects --option ab=true.
         let mut unsupported = BuildSelection::default();

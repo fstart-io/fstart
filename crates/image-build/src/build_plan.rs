@@ -42,7 +42,7 @@ pub struct BuildPlan {
 ///
 /// Emitted by the platform resolver into [`BuildPlan`] so [`crate::bundle::Bundle::assemble`],
 /// `fbuild compose-bundle`, and the browser WebUI can package donor-free RW slot
-/// updates (`{board}-rw-slot.bin`) and PKCS#7-signed UEFI FMP capsules (`{board}.cap`)
+/// updates (`{board}-rw-slot.bin`) and Ed25519-signed UEFI FMP capsules (`{board}.cap`)
 /// without hardcoding board geometry.
 /// Maximum RW slot size accepted by [`FirmwareUpdateContract::validate`] (64 MiB).
 /// Bounds in-memory slot padding and capsule allocations against untrusted plans.
@@ -64,10 +64,6 @@ pub struct FirmwareUpdateContract {
     pub lowest_supported_version: u32,
     /// Logical RMAP region name targeted by capsules (must be `"RW_SLOT"`).
     pub rmap_region: String,
-    /// Whether this build's RO/ramstage firmware actually embeds at least one
-    /// trusted PKCS#7 capsule verification certificate.
-    #[serde(default)]
-    pub capsule_trust_provisioned: bool,
 }
 
 impl FirmwareUpdateContract {
@@ -1414,7 +1410,6 @@ mod tests {
             ab: true,
             lowest_supported_version: 1,
             rmap_region: "RW_SLOT".into(),
-            capsule_trust_provisioned: true,
         };
         assert_eq!(valid.guid_string(), "6DCBD5ED-E82D-4C44-BDA1-7194199AD92A");
 

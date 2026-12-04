@@ -11,7 +11,7 @@ use crate::{
 use fstart_image_build::{
     build_plan::{BuildPlan, ImageOperation, InputFile},
     bundle::{
-        AssemblyMode, BLOBS_DIR, Bundle, BundledPayload, CapsuleSigning, Manifest, PackedDonor,
+        AssemblyMode, BLOBS_DIR, Bundle, BundledPayload, CapsuleOptions, Manifest, PackedDonor,
         Supplied, VERSION, WORKSPACE, sha256,
     },
     files::{Files, MemoryFiles, normalize},
@@ -574,8 +574,7 @@ pub struct ComposeOptions<'a> {
     pub update_only: bool,
     pub fw_version: Option<u32>,
     pub security_version: Option<u64>,
-    pub capsule_key: Option<&'a Path>,
-    pub capsule_cert: Option<&'a Path>,
+    pub capsule: bool,
     pub monotonic_count: Option<u64>,
     pub lowest_supported_version: Option<u32>,
 }
@@ -587,22 +586,10 @@ pub fn compose(opts: ComposeOptions<'_>) -> Result<(), String> {
     let donor = opts.donor.map(crate::blobs::read_donor).transpose()?;
     let intel_flash = opts.intel_flash.map(crate::blobs::read_donor).transpose()?;
     let key = opts.key.map(read).transpose()?;
-    let (capsule_key, capsule_cert) = match (opts.capsule_key, opts.capsule_cert) {
-        (Some(k), Some(c)) => (Some(read(k)?), Some(read(c)?)),
-        (None, None) => (None, None),
-        _ => {
-            return Err("both --capsule-key and --capsule-cert must be provided together".into());
-        }
-    };
-    let capsule_signing = match (capsule_key.as_deref(), capsule_cert.as_deref()) {
-        (Some(rsa_key), Some(cert)) => Some(CapsuleSigning {
-            rsa_key,
-            cert,
-            monotonic_count: opts.monotonic_count.unwrap_or(0),
-            lowest_supported_version: opts.lowest_supported_version,
-        }),
-        _ => None,
-    };
+    let capsule = opts.capsule.then_some(CapsuleOptions {
+        monotonic_count: opts.monotonic_count.unwrap_or(0),
+        lowest_supported_version: opts.lowest_supported_version,
+    });
     let mut supplied = Supplied {
         intel_flash: intel_flash.as_deref(),
         donor: donor.as_deref(),
@@ -615,7 +602,7 @@ pub fn compose(opts: ComposeOptions<'_>) -> Result<(), String> {
         },
         fw_version: opts.fw_version,
         security_version: opts.security_version,
-        capsule_signing,
+        capsule,
         ..Default::default()
     };
     for value in opts.inputs {

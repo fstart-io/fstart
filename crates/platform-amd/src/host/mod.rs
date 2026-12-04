@@ -30,7 +30,7 @@ use fstart_core::{
     PayloadConfig, Platform, StageBuildConfig, StageLayout, hstr,
 };
 use fstart_image_build::build_plan::{
-    BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly, FileBinding, InputFile,
+    BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly, InputFile,
     SmmRelocation, SmmUnit, UnitOutput,
 };
 use fstart_image_build::plan::{
@@ -56,13 +56,6 @@ pub const SMM_UNIT: &str = "smm";
 /// Platform features of the SMM unit: the handler and its binding macro
 /// with the SMM panic handler.
 pub const SMM_FEATURES: [&str; 2] = ["smm", "bundle-smm"];
-/// A/B RW-unit compiler input: a production X.509 DER certificate CrabEFI
-/// trusts for capsule PKCS#7 signatures, supplied with
-/// `fbuild --compiler-input FSTART_CAPSULE_TRUST_CERT=cert.der` and linked
-/// into the RW stage only (`build.rs`, [`crate::ab::BUILD_CAPSULE_TRUST_CERT`]).
-pub const CAPSULE_TRUST_CERT_ENV: &str = "FSTART_CAPSULE_TRUST_CERT";
-/// Largest capsule trust certificate a build accepts.
-pub const CAPSULE_TRUST_CERT_CAPACITY: u64 = 0x4000;
 /// Per-thread SMM stack: the linked handler's deepest static call path
 /// (it has no indirect calls) needs about 1 KiB; 128 threads take 1 MiB of
 /// the 8 MiB TSEG.
@@ -345,18 +338,9 @@ fn rw_stage_unit(
     host: &Host,
     rw_base: &Layout,
     payload: Payload,
-    options: &HostOptions,
-    capsule_cert: Option<&str>,
 ) -> Result<CompilationUnit, String> {
     use crate::ab::host as ab_host;
     let rw_link = ab_host::rw_link_layout(rw_base);
-    let mut board_features = std::vec::Vec::new();
-    if options.dev_keys {
-        board_features.push("dev-keys".into());
-    }
-    if options.fail_trial {
-        board_features.push("fail-trial".into());
-    }
     Ok(CompilationUnit {
         name: STAGE_UNIT.into(),
         cargo_target: CargoTarget::BoardBinary,
@@ -371,15 +355,8 @@ fn rw_stage_unit(
         linker_script: Some(ab_host::rw_linker_script(rw_base)?),
         environment_values: BTreeMap::new(),
         bindings: vec![],
-        file_bindings: capsule_cert
-            .map(|path| FileBinding {
-                environment: CAPSULE_TRUST_CERT_ENV.into(),
-                path: path.into(),
-                capacity: CAPSULE_TRUST_CERT_CAPACITY,
-            })
-            .into_iter()
-            .collect(),
-        board_features,
+        file_bindings: vec![],
+        board_features: vec![],
         output: UnitOutput::Executable {
             expectations: ab_host::rw_expectations(rw_base)?,
             load_address: rw_link.image.base,
@@ -600,23 +577,8 @@ fn resolve_inner(
 ) -> Result<BuildPlan, PlanError> {
     selection.reject_debug()?;
     selection.validate_compiler_files()?;
-    // An A/B RW stage takes a production capsule trust certificate; nothing
-    // else takes compiler inputs.
-    if selection
-        .compiler_files
-        .iter()
-        .any(|input| ab_cfg.is_none() || input.environment != CAPSULE_TRUST_CERT_ENV)
-    {
-        return Err(format!(
-            "{} takes no compiler inputs{}",
-            host.name,
-            if ab_cfg.is_some() {
-                " but FSTART_CAPSULE_TRUST_CERT"
-            } else {
-                ""
-            }
-        )
-        .into());
+    if !selection.compiler_files.is_empty() {
+        return Err(format!("{} takes no compiler inputs", host.name).into());
     }
     if host.max_cpus == 0 {
         return Err("CPU population must be nonzero".into());
@@ -636,15 +598,8 @@ fn resolve_inner(
         );
     }
 
-    if options.dev_keys
-        || options.fail_trial
-        || options.fw_version.is_some()
-        || options.security_version.is_some()
-    {
-        return Err(
-            "dev-keys, fail-trial, fw-version and security-version require A/B mode (--option ab=true)"
-                .into(),
-        );
+    if options.fw_version.is_some() || options.security_version.is_some() {
+        return Err("fw-version and security-version require A/B mode (--option ab=true)".into());
     }
 
     let window = host.layout.ffs;
@@ -705,14 +660,6 @@ fn resolve_ab(
                 .into(),
         );
     }
-    if options.fail_trial && !options.dev_keys {
-        return Err("fail-trial requires dev-keys=true".into());
-    }
-    let capsule_cert = selection
-        .compiler_files
-        .iter()
-        .find(|input| input.environment == CAPSULE_TRUST_CERT_ENV)
-        .map(|input| input.path.as_str());
     let (ro_layout, rw_base_layout, slot_offset, slot_size) = match &host.image {
         Image::Dual(_) => (
             sp3_ab::RO_LAYOUT,
@@ -789,15 +736,12 @@ fn resolve_ab(
             ab: true,
             lowest_supported_version: ab_cfg.lowest_supported_version,
             rmap_region: "RW_SLOT".into(),
-            capsule_trust_provisioned: options.dev_keys
-                || capsule_cert.is_some()
-                || !ab_cfg.capsule_trust_certs.is_empty(),
         }),
         ab_supported: true,
         units: vec![
             smm_unit(host.max_cpus),
             ro_unit(host, &ro_layout)?,
-            rw_stage_unit(host, &rw_base_layout, payload, options, capsule_cert)?,
+            rw_stage_unit(host, &rw_base_layout, payload)?,
         ],
     };
     plan.order()?;
@@ -835,12 +779,7 @@ pub fn resolve_board<B: Board>(
 
     let ab_enabled = options.ab.unwrap_or(false);
     if let Some(halves) = B::SP5_HALVES {
-        if ab_enabled
-            || options.fw_version.is_some()
-            || options.security_version.is_some()
-            || options.dev_keys
-            || options.fail_trial
-        {
+        if ab_enabled || options.fw_version.is_some() || options.security_version.is_some() {
             return Err(format!("{} does not support A/B firmware updates", B::NAME).into());
         }
         return paired::resolve::<B>(halves, selection, options);

@@ -99,14 +99,6 @@ pub const FIRMWARE_GUID: [u8; 16] = [
     0x7c, 0x3b, 0x2e, 0x91, 0x4a, 0x5d, 0x48, 0xc3, 0x8e, 0x17, 0x2d, 0x6f, 0x94, 0xa2, 0x5b, 0x10,
 ];
 
-#[cfg(feature = "dev-keys")]
-const DEV_CAPSULE_TRUST_CERT_DER: &[u8] = include_bytes!("../dev-capsule-cert.der");
-
-const CAPSULE_TRUST_CERTS: &[&[u8]] = &[
-    #[cfg(feature = "dev-keys")]
-    DEV_CAPSULE_TRUST_CERT_DER,
-];
-
 impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     type Platform = Hardware;
     const CONFIG: &'static BaytrailPlatform = &MINNOWMAX_PLATFORM;
@@ -125,6 +117,5 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
                     provision: true,
                     halt_on_removal: false,
                 },
-                CAPSULE_TRUST_CERTS,
             );
 }

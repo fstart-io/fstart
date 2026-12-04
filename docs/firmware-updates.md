@@ -43,8 +43,9 @@ This document describes the whole design; not all of it exists yet.
   the two lock hooks every A/B platform passes to CrabEFI: `post_capsule_lock`
   (trial confirmation, sync-before-bump, A/B region locked) right after
   capsule processing and `pre_boot_lock` before third-party code.
-- FMP capsule and PKCS#7 signing (RustCrypto `rsa`, `cms`, `x509-cert`),
-  bundle update assembly, `fbuild compose-bundle` and the WebUI.
+- Ed25519 UEFI 2.10 FMP capsule signing (using the same RO `FSTART_TRUST` key
+  that signs the RW FFS `Root`), bundle update assembly, `fbuild compose-bundle`
+  and the WebUI.
 - Boards: `qemu-q35 --option ab=true` (QEMU E2E tests: update, floor advance, downgrade and
   tampered-capsule rejection, trial exhaustion, no-TPM halt, rejected capsule
   then normal boot ends locked); Tyan S8030 (SP3, Rome lower 16 MiB half
@@ -318,7 +319,7 @@ S3 is a continuation, not a new boot:
 ## UEFI Capsule-on-Disk in CrabEFI (No SMM Initially)
 
 The pinned CrabEFI (`crabefi-core`) already implements CoD scanning, FMP
-parsing, PKCS#7 verification, ESRT, and `platform::CapsuleBackend` under
+parsing, ESRT, and `platform::CapsuleBackend` under
 `efi/capsule/{disk,auth,fmp,apply,trial,result}.rs`. fstart integrates with it
 rather than reimplementing FMP/FAT parsing:
 
@@ -339,16 +340,18 @@ rather than reimplementing FMP/FAT parsing:
      EFI drivers, no shell, no bootloader).
    - It replays the deferred variable buffer, sees `OsIndications`, and scans
      the boot ESP for `\EFI\UpdateCapsule\`.
-   - **Dual verification (kept for compatibility with stock CrabEFI):**
-     1. CrabEFI validates the FMP header + **PKCS#7 signature** against the
-        trusted update certificate embedded in the RO-authenticated RW image
-        (rejecting embedded drivers). Keeping the capsule trust certificate in
-        RW rather than RO allows rotating the capsule-signing CA by shipping an
-        RW update with a higher `security_version`.
-     2. fstart's `CapsuleBackend` validates the inner RW FFS **`Root` (Ed25519)**
-        against RO's `TrustBlock`, `image_family`, `effective_floor`, and slot
-        size *before* erasing anything; RO's `TrustBlock` remains the execution
-        root of trust.
+   - **Single Ed25519 root of trust (`FSTART_TRUST`):**
+     1. CrabEFI parses the FMP header and `WIN_CERTIFICATE_UEFI_GUID`
+        authentication envelope (rejecting embedded drivers) and delegates
+        non-PKCS#7 `CertType` GUIDs to `CapsuleBackend::verify_vendor_capsule_auth`.
+     2. fstart's `CapsuleBackend` requires `FSTART_ED25519_CAPSULE_CERT_TYPE_GUID`
+        with a 64-byte Ed25519 signature over the domain-separated SHA-256
+        digest `capsule_auth_digest(signed_image, monotonic_count)` verified
+        against RO's `FSTART_TRUST` keys (zero separate RSA keys or X.509 certs).
+     3. Before erasing flash, `CapsuleBackend` also validates the inner RW FFS
+        **`Root` (Ed25519)** against RO's `TrustBlock`, `image_family`,
+        `effective_floor`, and slot size; RO's `TrustBlock` is the single
+        execution and update root of trust.
    - **Install target:** `CapsuleBackend` exposes one logical `"RW_SLOT"`
      target resolved from RO's handoff (never a capsule-chosen flash address)
      and returns `platform_owns_trial() == true` so CrabEFI skips its own
@@ -424,46 +427,41 @@ change:
 Update-capable boards declare an explicit `FirmwareUpdateContract` on
 `BuildPlan.update` (`crates/image-build/src/build_plan.rs`), carrying the
 board's ESRT `firmware_guid`, RW `slot_size`, `ab` mode, default
-`lowest_supported_version`, logical `rmap_region` (typically `"RW_SLOT"`),
-and `capsule_trust_provisioned` (whether the built RW stage links at least one
-capsule PKCS#7 trust certificate; RO never verifies capsules and carries none). `BuildPlan::order()` validates that the
-contract agrees with the RW FFS step and any `X86AbFlash` step.
+`lowest_supported_version`, and logical `rmap_region` (typically `"RW_SLOT"`).
+`BuildPlan::order()` validates that the contract agrees with the RW FFS step
+and any `X86AbFlash` step.
 
 `Bundle::assemble()` (`crates/image-build/src/bundle.rs`) supports two modes:
 
 - **`AssemblyMode::Full`**: assembles the complete flash image (including RO
   and any vendor donor) and, when `plan.update` is present, also emits the
-  `0xff`-padded RW slot image (`{board}-rw-slot.bin`) plus an authenticated
-  UEFI 2.10 FMP capsule (`{board}.cap`) whenever capsule signing credentials
-  are supplied.
+  `0xff`-padded RW slot image (`{board}-rw-slot.bin`) plus an Ed25519-signed
+  UEFI 2.10 FMP capsule (`{board}.cap`) whenever `capsule` is enabled with an
+  explicit Ed25519 `--signing-key`.
 - **`AssemblyMode::UpdateOnly`**: executes only the RW FFS step
-  (`execute_ffs_only`) to emit `{board}-rw-slot.bin` (and `{board}.cap` if a
-  signing key + certificate are supplied). On boards whose RW FFS step does not
-  consume donated vendor blobs (`Manifest::update_requires_donor() == false`),
-  `UpdateOnly` requires **no vendor donor ROM**, making field updates and CI
-  RW-slot iteration completely donor-free.
+  (`execute_ffs_only`) to emit `{board}-rw-slot.bin` (and `{board}.cap` if
+  `capsule` is enabled). On boards whose RW FFS step does not consume donated
+  vendor blobs (`Manifest::update_requires_donor() == false`), `UpdateOnly`
+  requires **no vendor donor ROM**, making field updates and CI RW-slot
+  iteration completely donor-free.
 
-### Two Independent Trust Checks
+### Single Ed25519 Root of Trust (`FSTART_TRUST`)
 
-An installed board verifies two distinct signatures before a capsule update
-boots:
+An installed board authenticates both boot and capsule updates against the
+same immutable Ed25519 key(s) patched into RO's `FSTART_TRUST` at assembly
+time (zero board-specific key features, zero build-time certificates):
 
-1. **Outer PKCS#7 capsule signature (RSA-SHA256)**: verified by CrabEFI against
-   the capsule trust certificates linked into the running RW stage (not RO)
-   before touching flash. Because they live in RW, a capsule can replace them
-   with the next RW image; the inner `Root` check against RO below is what an
-   update cannot change.
-   Unsigned `.cap` files are intentionally never emitted; without `--capsule-key`
-   and `--capsule-cert`, `Bundle::assemble()` emits `{board}-rw-slot.bin` only.
-   Note that default CI bundles for `qemu-q35 --option ab=true` leave `dev-keys` disabled
-   (`capsule_trust_provisioned: false`) so public development keys are never
-   baked into release images by accident; for local QEMU capsule testing, build
-   with `--option dev-keys=true`.
+1. **Outer FMP capsule signature (Ed25519)**: carried in
+   `WIN_CERTIFICATE_UEFI_GUID` under `FSTART_ED25519_CAPSULE_CERT_TYPE_GUID`,
+   signing the domain-separated SHA-256 digest `capsule_auth_digest(payload, monotonic_count)`
+   and verified by `FstartCapsuleBackend::verify_vendor_capsule_auth` before
+   touching flash. Unsigned `.cap` files are never emitted; without `--capsule`,
+   `Bundle::assemble()` emits `{board}-rw-slot.bin` only.
 2. **Inner RW `Root` signature (Ed25519)**: verified both during CrabEFI's
    capsule preflight and on every cold boot by RO against RO's `TrustBlock`.
    Because a throwaway Ed25519 key can never match an installed board's RO
    `TrustBlock`, `Bundle::assemble()` **requires** an explicit `--signing-key`
-   whenever `AssemblyMode::UpdateOnly` or `capsule_signing` is used.
+   whenever `AssemblyMode::UpdateOnly` or `capsule` is used.
 
 ### CLI (`fbuild compose-bundle`)
 
@@ -474,18 +472,17 @@ cargo fbuild compose-bundle \
   --signing-key /path/to/board-ed25519.key.pem \
   --fw-version 5 \
   --security-version 2 \
-  --capsule-key /path/to/capsule.key.pem \
-  --capsule-cert /path/to/capsule.crt.pem \
+  --capsule \
   --monotonic-count 1 \
   --out /path/to/out
 ```
 
 `fbuild compose-bundle` records the assembly mode, ESRT GUID, `fw_version`,
 `security_version`, `ed25519_public_key`, `ephemeral_signing_key`,
-`capsule_trust_provisioned`, `monotonic_count`, `lowest_supported_version`,
-and SHA-256 digests of emitted outputs in `assembly-report.json`. Reusing
-`--out` across runs automatically removes stale firmware outputs recorded in a
-previous `assembly-report.json`.
+`capsule_signed`, `monotonic_count`, `lowest_supported_version`, and SHA-256
+digests of emitted outputs in `assembly-report.json`. Reusing `--out` across
+runs automatically removes stale firmware outputs recorded in a previous
+`assembly-report.json`.
 
 ### Browser WebUI (`tools/image-web`)
 
@@ -495,17 +492,14 @@ The browser assembler exposes the same `Bundle::assemble()` path over WASM:
   `catalog.json`) with an `"A/B updates"` (or `"Updates"` for RO/A) badge on
   the board card.
 - Update-capable bundles show a **Firmware update & UEFI capsule** panel with
-  **Full ROM** vs **Update only** mode selection, plus a notice whenever the
-  bundle's RW stage has no capsule trust certificate provisioned
-  (`capsule_trust_provisioned: false`).
+  **Full ROM** vs **Update only** mode selection and a **Sign .cap** toggle.
 - When **Update only** is selected, Intel flash-region inputs, firmware
   settings, and Secure Boot key inputs are hidden; the vendor donor dropzone is
   also hidden whenever `updateRequiresDonor` is `false`.
-- Optional RSA private key (PEM/DER) and matching X.509 certificate (PEM/DER)
-  inputs validate the key/certificate pair inside the WASM worker and produce
-  both `{board}-rw-slot.bin` and a PKCS#7-signed `{board}.cap` locally in the
-  browser—private keys never leave the user's machine. Both **Update only** and
-  capsule signing require supplying the board's Ed25519 signing key.
+- Enabling **Sign .cap** signs `{board}.cap` locally in the browser using the
+  user's Ed25519 signing key—private keys never leave the user's machine. Both
+  **Update only** and capsule signing require supplying the board's Ed25519
+  signing key.
 
 ## AMD Platforms (SP4r2 Gigabyte MJ11-EC1, SP3 Tyan S8030 & SP6 Siena Tyan S8040)
 
@@ -522,14 +516,9 @@ SP3, A/B packs only the single lower 16 MiB generation (Rome); upper-half
 Milan A/B is rejected at plan and assembly time until upper-half SPI lockdown
 is validated, and RO and RW halt when booted from the upper half.
 
-**Capsule trust certificates** are linked into the RW stage, never RO:
-`dev-keys` builds carry the public development certificate; a production
-build supplies its own certificate as a compiler input,
-`fbuild ... --compiler-input FSTART_CAPSULE_TRUST_CERT=capsule-cert.der`
-(X.509 DER, bound to the RW unit only, snapshotted and content-hashed like
-every compiler input, and validated with `crabefi-pkcs7` at build time). Either
-sets `capsule_trust_provisioned`; without one the RW stage trusts no
-certificate and rejects every capsule.
+Capsule authentication uses the board's RO `FSTART_TRUST` Ed25519 key directly
+(injected at assembly/WebUI time with no build-time certificates or board
+features).
 
 ### Flash and DRAM Layout (16 MiB Lower Half)
 

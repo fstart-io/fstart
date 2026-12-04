@@ -256,7 +256,7 @@ mod stage {
     #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
     struct Q35AbRuntime {
         session: fstart_stage::slot::rw::RwSession,
-        policy: fstart_ffs::slot_state::UpdatePolicy<'static>,
+        policy: fstart_ffs::slot_state::UpdatePolicy,
     }
 
     pub struct QemuQ35Mainstage {
@@ -738,19 +738,9 @@ mod stage {
             if let Some(ab) = &self.ab {
                 use crate::pflash::{Pflash, SharedPflash};
                 use crate::q35_ab::{
-                    BUILD_CAPSULE_TRUST_CERT, Q35_AB_FLASH_BASE, Q35_AB_NVRAM_OFFSET,
-                    Q35_AB_NVRAM_SIZE, Q35_AB_RW_SIZE,
+                    Q35_AB_FLASH_BASE, Q35_AB_NVRAM_OFFSET, Q35_AB_NVRAM_SIZE, Q35_AB_RW_SIZE,
                 };
                 use fstart_payload::ab::AbLaunchConfig;
-
-                #[cfg(feature = "fail-trial")]
-                if ab.session.trial().trial_active {
-                    fstart_log::warn!(
-                        "qemu-q35-ab ramstage: simulating broken trial before confirmation -> cold reset"
-                    );
-                    fstart_log::flush();
-                    fstart_arch::x86::boot::full_reset();
-                }
 
                 // SAFETY: Q35 maps writable RW pflash1 uncached at Q35_AB_FLASH_BASE..+Q35_AB_RW_SIZE.
                 let full_pflash =
@@ -768,14 +758,6 @@ mod stage {
                     ab.session.handoff().tpm_present != 0,
                     cfg!(feature = "payload-uefi"),
                 );
-
-                let trust_certs: alloc::vec::Vec<&[u8]> = ab
-                    .policy
-                    .capsule_trust_certs
-                    .iter()
-                    .copied()
-                    .chain(BUILD_CAPSULE_TRUST_CERT)
-                    .collect();
 
                 #[allow(unused_mut)]
                 let mut handoff = Handoff::new(description, placement);
@@ -804,7 +786,6 @@ mod stage {
                         ab_flash_base: 0,
                         firmware_guid: ab.policy.firmware_guid,
                         lowest_supported_version: ab.policy.lowest_supported_version,
-                        trust_certs: &trust_certs,
                         make_flash: || Ok(SharedPflash(&rw_pflash)),
                         lock_ab: || {
                             fstart_log::info!("qemu-q35-ab ramstage: A/B flash write-locked");
@@ -884,7 +865,7 @@ mod stage {
     #[cfg(all(feature = "q35-ab-ramstage", target_arch = "x86_64"))]
     pub fn run_q35_ab_ramstage(
         config: &'static QemuQ35Config,
-        policy: fstart_ffs::slot_state::UpdatePolicy<'static>,
+        policy: fstart_ffs::slot_state::UpdatePolicy,
         console: Ns16550Config,
     ) -> ! {
         // SAFETY: RO wrote ActiveSlotHandoff at Q35_AB_HANDOFF_ADDR before jumping.

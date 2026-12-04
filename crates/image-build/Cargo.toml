@@ -4,12 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-default = []
-# Exposes the deterministic development RSA-2048 capsule signing key for
-# automated E2E tests and local dev-signed capsule generation.
-dev-keys = []
-
 [dependencies]
 serde = { workspace = true, features = ["std"] }
 serde_json = "1"
@@ -28,15 +22,6 @@ fstart-coreboot = { workspace = true }
 fstart-ffs = { workspace = true, features = ["std"] }
 fstart-boot = { workspace = true, features = ["std"] }
 fstart-crypto = { workspace = true, features = ["all"] }
-# Capsule PKCS#7 signing (pkcs7_sign): constant-time RSA (rsa 0.10 / crypto-bigint),
-# X.509 and CMS DER encoding. Avoids cms/builder so no legacy rsa 0.9 / num-bigint-dig
-# or symmetric cipher crates enter the dependency graph.
-rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
-cms = { version = "0.3.0-rc.2", default-features = false }
-x509-cert = { version = "0.3", default-features = false, features = ["builder", "hazmat"] }
-der = { version = "0.8", features = ["alloc"] }
-const-oid = { version = "0.10", features = ["db"] }
-sha2_pkcs7 = { package = "sha2", version = "0.11", default-features = false, features = ["oid"] }
 ed25519-dalek = { workspace = true, features = ["std", "rand_core", "pkcs8", "pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 

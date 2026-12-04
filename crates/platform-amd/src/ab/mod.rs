@@ -168,14 +168,6 @@ impl BootSource {
     }
 }
 
-/// Optional production capsule trust certificate (X.509 DER) supplied to the
-/// RW stage build (`fbuild --compiler-input FSTART_CAPSULE_TRUST_CERT=cert.der`).
-#[cfg(all(feature = "ab-rw", fstart_amd_capsule_trust_cert))]
-pub const BUILD_CAPSULE_TRUST_CERT: Option<&[u8]> =
-    Some(include_bytes!(env!("FSTART_CAPSULE_TRUST_CERT")));
-#[cfg(all(feature = "ab-rw", not(fstart_amd_capsule_trust_cert)))]
-pub const BUILD_CAPSULE_TRUST_CERT: Option<&[u8]> = None;
-
 /// Select a 64-byte lower-half probe offset and expected bytes for SPI100
 /// `Flash::new` address-mode verification.
 #[cfg(all(any(feature = "ab-ro", feature = "ab-rw"), target_os = "none"))]

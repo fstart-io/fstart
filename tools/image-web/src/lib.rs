@@ -1,17 +1,9 @@
 //! WASM bindings over `Bundle` for the web UI (`www/`) and other browser callers.
-use fstart_image_build::bundle::{AssemblyMode, Bundle, CapsuleSigning, Supplied};
+use fstart_image_build::bundle::{AssemblyMode, Bundle, CapsuleOptions, Supplied};
 use fstart_image_build::options::Settings;
-use fstart_image_build::pkcs7_sign::{RsaPrivateKey, decode_cert_pem_or_der};
 use fstart_image_build::secure_boot::{Keys, SecureBoot};
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
-
-struct StoredCapsuleSigning {
-    rsa_key: Vec<u8>,
-    cert: Vec<u8>,
-    monotonic_count: u64,
-    lowest_supported_version: Option<u32>,
-}
 
 #[wasm_bindgen]
 pub struct ImageAssembler {
@@ -24,7 +16,7 @@ pub struct ImageAssembler {
     update_only: bool,
     fw_version: Option<u32>,
     security_version: Option<u64>,
-    capsule_signing: Option<StoredCapsuleSigning>,
+    capsule: Option<CapsuleOptions>,
 }
 
 #[wasm_bindgen]
@@ -41,7 +33,7 @@ impl ImageAssembler {
             update_only: false,
             fw_version: None,
             security_version: None,
-            capsule_signing: None,
+            capsule: None,
         })
     }
 
@@ -162,12 +154,11 @@ impl ImageAssembler {
         Ok(())
     }
 
-    /// Configure RSA-SHA256 PKCS#7 signing for a UEFI 2.10 FMP `.cap` output.
+    /// Enable Ed25519 signing for a UEFI 2.10 FMP `.cap` output (signed with
+    /// the Ed25519 key passed to [`assemble`]).
     #[wasm_bindgen(js_name = setCapsuleSigning)]
     pub fn set_capsule_signing(
         &mut self,
-        rsa_key: Vec<u8>,
-        cert: Vec<u8>,
         monotonic_count: String,
         lowest_supported_version: Option<u32>,
     ) -> Result<(), JsValue> {
@@ -180,12 +171,7 @@ impl ImageAssembler {
             .trim()
             .parse::<u64>()
             .map_err(|_| error("monotonic_count must be an unsigned 64-bit integer"))?;
-        let key = RsaPrivateKey::from_pem_or_der(&rsa_key).map_err(error)?;
-        let cert_der = decode_cert_pem_or_der(&cert).map_err(error)?;
-        key.verify_matches_cert(&cert_der).map_err(error)?;
-        self.capsule_signing = Some(StoredCapsuleSigning {
-            rsa_key,
-            cert: cert_der,
+        self.capsule = Some(CapsuleOptions {
             monotonic_count,
             lowest_supported_version,
         });
@@ -203,7 +189,7 @@ impl ImageAssembler {
         self.update_only = false;
         self.fw_version = None;
         self.security_version = None;
-        self.capsule_signing = None;
+        self.capsule = None;
     }
 
     #[wasm_bindgen(js_name = setDonor)]
@@ -252,7 +238,7 @@ impl ImageAssembler {
     /// supplies randomness for a fresh ephemeral Ed25519 key (Full ROM mode
     /// without capsule signing only).
     pub fn assemble(&mut self, signing_key: Option<Vec<u8>>) -> Result<js_sys::Map, JsValue> {
-        let capsule_signing = self.capsule_signing.take();
+        let capsule = self.capsule.take();
         let supplied = Supplied {
             donor: self.donor.as_deref(),
             intel_flash: self.intel_flash.as_deref(),
@@ -269,12 +255,7 @@ impl ImageAssembler {
             },
             fw_version: self.fw_version,
             security_version: self.security_version,
-            capsule_signing: capsule_signing.as_ref().map(|cap| CapsuleSigning {
-                rsa_key: &cap.rsa_key,
-                cert: &cap.cert,
-                monotonic_count: cap.monotonic_count,
-                lowest_supported_version: cap.lowest_supported_version,
-            }),
+            capsule,
         };
         let outputs = self.bundle.assemble(&supplied).map_err(error)?;
         let map = js_sys::Map::new();

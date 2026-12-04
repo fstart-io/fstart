@@ -134,14 +134,6 @@ pub struct HostOptions {
     /// (A/B builds only; defaults to `1`).
     #[serde(deserialize_with = "fstart_image_build::plan::option_value::integer")]
     pub security_version: Option<u64>,
-    /// Embed the public development UEFI capsule verification certificate in
-    /// the RW stage (for local/CI testing only; off by default).
-    #[serde(deserialize_with = "fstart_image_build::plan::option_value::flag")]
-    pub dev_keys: bool,
-    /// Fault-injection hook for automated A/B rollback testing: trigger a cold
-    /// reset before confirming a trial boot (requires `dev-keys=true`).
-    #[serde(deserialize_with = "fstart_image_build::plan::option_value::flag")]
-    pub fail_trial: bool,
     #[serde(flatten)]
     pub x86_linux: fstart_image_build::plan::X86LinuxOptions,
 }

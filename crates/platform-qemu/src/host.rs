@@ -38,10 +38,6 @@ pub struct QemuOptions {
         deserialize_with = "option_value::integer"
     )]
     pub security_version: Option<u64>,
-    #[serde(rename = "dev-keys", deserialize_with = "option_value::flag")]
-    pub dev_keys: bool,
-    #[serde(rename = "fail-trial", deserialize_with = "option_value::flag")]
-    pub fail_trial: bool,
 }
 
 pub struct Plan<B>(core::marker::PhantomData<B>);
@@ -348,9 +344,7 @@ pub fn resolve_with_options(
             return Err("A/B build options are only supported on qemu-q35".into());
         }
         if !options.ab {
-            return Err(
-                "fw-version, security-version, dev-keys, and fail-trial require ab=true".into(),
-            );
+            return Err("fw-version and security-version require ab=true".into());
         }
     }
     match machine {
@@ -1387,30 +1381,15 @@ fn qemu_q35_ramstage_linker_script(
     Ok(out)
 }
 
-const CAPSULE_TRUST_CERT_ENV: &str = "FSTART_CAPSULE_TRUST_CERT";
-const CAPSULE_TRUST_CERT_CAPACITY: u64 = 0x4000;
-
 fn resolve_q35_ab(selection: BuildSelection, options: QemuOptions) -> Result<BuildPlan, PlanError> {
     use crate::q35_ab::*;
     use fstart_core::layout::RegionKind as Kind;
-    use fstart_image_build::build_plan::FileBinding;
     use fstart_image_build::elf::{Architecture, Descriptor, Expectations};
 
     selection.validate_compiler_files()?;
-    if selection
-        .compiler_files
-        .iter()
-        .any(|input| input.environment != CAPSULE_TRUST_CERT_ENV)
-    {
-        return Err(
-            "qemu-q35-ab takes no compiler inputs other than FSTART_CAPSULE_TRUST_CERT".into(),
-        );
+    if !selection.compiler_files.is_empty() {
+        return Err("qemu-q35-ab takes no compiler inputs".into());
     }
-    let capsule_cert = selection
-        .compiler_files
-        .iter()
-        .find(|input| input.environment == CAPSULE_TRUST_CERT_ENV)
-        .map(|input| input.path.clone());
 
     let payload = selection.payload.clone().unwrap_or_else(|| "halt".into());
     if !matches!(payload.as_str(), "halt" | "uefi") {
@@ -1544,18 +1523,8 @@ fn resolve_q35_ab(selection: BuildSelection, options: QemuOptions) -> Result<Bui
     if payload == "uefi" {
         ramstage_features.push("payload-uefi".into());
     }
-    if options.fail_trial && !options.dev_keys {
-        return Err("fail-trial requires dev-keys=true".into());
-    }
-    let mut ramstage_board_features = vec!["ab-ramstage".into()];
-    if options.dev_keys {
-        ramstage_board_features.push("dev-keys".into());
-    }
-    if options.fail_trial {
-        ramstage_board_features.push("fail-trial".into());
-    }
+    let ramstage_board_features = vec!["ab-ramstage".into()];
 
-    let has_capsule_cert = capsule_cert.is_some();
     let units = vec![
         SmmUnit {
             name: "smm".into(),
@@ -1601,14 +1570,7 @@ fn resolve_q35_ab(selection: BuildSelection, options: QemuOptions) -> Result<Bui
             linker_script: Some(ramstage_script),
             environment_values: mp_capacity(),
             bindings: vec![],
-            file_bindings: capsule_cert
-                .map(|path| FileBinding {
-                    environment: CAPSULE_TRUST_CERT_ENV.into(),
-                    path,
-                    capacity: CAPSULE_TRUST_CERT_CAPACITY,
-                })
-                .into_iter()
-                .collect(),
+            file_bindings: vec![],
             board_features: ramstage_board_features,
             output: UnitOutput::Executable {
                 expectations: ramstage_expectations,
@@ -1734,7 +1696,6 @@ fn resolve_q35_ab(selection: BuildSelection, options: QemuOptions) -> Result<Bui
             ab: true,
             lowest_supported_version: 1,
             rmap_region: "RW_SLOT".into(),
-            capsule_trust_provisioned: options.dev_keys || has_capsule_cert,
         }),
         payload,
         units,
@@ -2082,8 +2043,6 @@ mod tests {
                 ab: true,
                 fw_version: Some(2),
                 security_version: Some(3),
-                dev_keys: true,
-                fail_trial: true,
             },
         )
         .unwrap();
@@ -2095,40 +2054,8 @@ mod tests {
         assert!(ro.file_bindings.is_empty());
         assert!(ram.features.contains(&"q35-ab-ramstage".to_string()));
         assert!(ram.features.contains(&"payload-uefi".to_string()));
-        assert_eq!(
-            ram.board_features,
-            vec!["ab-ramstage", "dev-keys", "fail-trial"]
-        );
+        assert_eq!(ram.board_features, vec!["ab-ramstage"]);
         assert!(ram.file_bindings.is_empty());
-
-        // Passing FSTART_CAPSULE_TRUST_CERT binds only to ramstage, not ro.
-        let with_cert = resolve_with_options(
-            VirtMachine::Q35,
-            BuildSelection {
-                payload: Some("uefi".into()),
-                compiler_files: vec![fstart_image_build::plan::CompilerFileSelection {
-                    environment: CAPSULE_TRUST_CERT_ENV.into(),
-                    path: "custom-capsule.der".into(),
-                }],
-                ..Default::default()
-            },
-            QemuOptions {
-                ab: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let ro_c = with_cert.units.iter().find(|u| u.name == "ro").unwrap();
-        let ram_c = with_cert
-            .units
-            .iter()
-            .find(|u| u.name == "ramstage")
-            .unwrap();
-        assert!(ro_c.file_bindings.is_empty());
-        assert_eq!(ram_c.file_bindings.len(), 1);
-        assert_eq!(ram_c.file_bindings[0].environment, CAPSULE_TRUST_CERT_ENV);
-        assert_eq!(ram_c.file_bindings[0].path, "custom-capsule.der");
-        assert!(with_cert.update.as_ref().unwrap().capsule_trust_provisioned);
 
         let ffs = plan.ffs_assembly().unwrap();
         assert!(ffs.rw_slot);
