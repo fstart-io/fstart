@@ -94,6 +94,11 @@ pub static MINNOWMAX_PLATFORM: BaytrailPlatform = BaytrailConfig::new()
     })
     .build();
 
+/// ESRT firmware class GUID for MinnowBoard MAX RO/A/B updates.
+pub const FIRMWARE_GUID: [u8; 16] = [
+    0x7c, 0x3b, 0x2e, 0x91, 0x4a, 0x5d, 0x48, 0xc3, 0x8e, 0x17, 0x2d, 0x6f, 0x94, 0xa2, 0x5b, 0x10,
+];
+
 impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     type Platform = Hardware;
     const CONFIG: &'static BaytrailPlatform = &MINNOWMAX_PLATFORM;
@@ -101,5 +106,16 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
         fstart_platform_intel::facts::BoardFacts::new(FlashLayout::IntelIfd(FLASH), FLASH_SIZE)
             .with_variable_storage()
             .with_data_assets(&["data.vbt"])
-            .with_memory_cache();
+            .with_memory_cache()
+            .with_update(
+                FIRMWARE_GUID,
+                1,
+                // MinnowBoard MAX has no soldered TPM; an optional LPC header TPM
+                // may be plugged/unplugged, so `halt_on_removal: false` deliberately
+                // falls back to the RO minimum floor when a settled header TPM is removed.
+                fstart_platform_intel::facts::TpmFloorPolicy::OptionalHeader {
+                    provision: true,
+                    halt_on_removal: false,
+                },
+            );
 }

@@ -171,6 +171,7 @@ pub(crate) fn select_and_boot_rw<B: Board>(
         provisioned: true,
         tpm: ab_cfg.tpm_floor,
         rollback_nv_index: ROLLBACK_NV_INDEX,
+        stage_role: fstart_ffs::root::BootstrapRole::Mainstage,
         stage_window: MemoryWindow {
             start: rw_image_base,
             size: AB_RW_IMAGE_SIZE,

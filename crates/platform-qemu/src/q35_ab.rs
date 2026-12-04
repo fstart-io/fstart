@@ -205,6 +205,7 @@ mod ro {
             provisioned: policy.provisioned,
             tpm: policy.tpm,
             rollback_nv_index: policy.rollback_nv_index,
+            stage_role: fstart_ffs::root::BootstrapRole::Mainstage,
             stage_window: MemoryWindow {
                 start: Q35_AB_RAMSTAGE_LOAD_ADDR,
                 size: Q35_AB_RAMSTAGE_IMAGE_SIZE,
