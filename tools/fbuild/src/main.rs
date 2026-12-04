@@ -77,6 +77,25 @@ enum Command {
         settings: Vec<(String, String)>,
         #[command(flatten)]
         secure_boot: fbuild::payload::SecureBootArgs,
+        /// Assemble only the RW slot update image (and optional signed `.cap`)
+        /// without composing a full flash ROM or requiring a vendor donor.
+        #[arg(long, conflicts_with = "intel_flash")]
+        update_only: bool,
+        /// Override the signed FFS `Root` firmware version (ESRT `fw_version`).
+        #[arg(long)]
+        fw_version: Option<u32>,
+        /// Override the signed FFS `Root` rollback security version.
+        #[arg(long)]
+        security_version: Option<u64>,
+        /// Emit an Ed25519-signed UEFI 2.10 FMP `.cap` using `--signing-key`.
+        #[arg(long)]
+        capsule: bool,
+        /// `EFI_FIRMWARE_IMAGE_AUTHENTICATION.MonotonicCount` for `--capsule` (default 0).
+        #[arg(long, requires = "capsule")]
+        monotonic_count: Option<u64>,
+        /// Override `lowest_supported_version` in the FMP `MSS1` capsule header.
+        #[arg(long, requires = "capsule")]
+        lowest_supported_version: Option<u32>,
     },
     /// Build the browser firmware assembler (WASM) and serve it locally.
     Web {
@@ -485,16 +504,28 @@ fn main() {
             signing_key,
             settings,
             secure_boot,
+            update_only,
+            fw_version,
+            security_version,
+            capsule,
+            monotonic_count,
+            lowest_supported_version,
         } => fbuild::payload::store_settings(&settings, &secure_boot).and_then(|settings| {
-            fbuild::bundle::compose(
-                &bundle,
-                &out,
-                donor.as_deref(),
-                intel_flash.as_deref(),
-                &inputs,
-                signing_key.as_deref(),
-                &settings,
-            )
+            fbuild::bundle::compose(fbuild::bundle::ComposeOptions {
+                bundle: &bundle,
+                out: &out,
+                donor: donor.as_deref(),
+                intel_flash: intel_flash.as_deref(),
+                inputs: &inputs,
+                key: signing_key.as_deref(),
+                settings: &settings,
+                update_only,
+                fw_version,
+                security_version,
+                capsule,
+                monotonic_count,
+                lowest_supported_version,
+            })
         }),
         Command::Web {
             port,
