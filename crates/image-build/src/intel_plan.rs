@@ -113,7 +113,7 @@ pub struct IntelReservations {
 /// Early ROM WP MTRR, following coreboot's CACHE_ROM_SIZE in cpu/x86/mtrr.h.
 /// Flash geometry is physical; this is a cache policy ending at 4 GiB.
 /// The cache window can include unmapped ROM or cover only the top of a large ROM.
-pub(crate) fn rom_cache_window(flash_size: u64, car: Span) -> Result<Span, String> {
+pub fn rom_cache_window(flash_size: u64, car: Span) -> Result<Span, String> {
     const TOP: u64 = 1 << 32;
     if !(4096..=TOP).contains(&flash_size) {
         return Err("invalid ROM size".into());

@@ -346,6 +346,12 @@ pub trait IntelSouthbridgeDriver: Sized {
     }
     fn finalize_init(&mut self) -> Result<(), fstart_core::services::ServiceError>;
 
+    /// Engage the southbridge's SPI controller lockdown (`PREOP`/`OPTYPE`/
+    /// `OPMENU`, `BIOS_CNTL` write-lock, `HSFS.FLOCKDN`). Called immediately
+    /// after `finalize_init` on monolithic boots, or after A/B capsule
+    /// processing (and before `FLOCKDN` latches) on A/B boots.
+    fn lock_spi(_config: &Self::Config) {}
+
     /// Reset the system through the generic x86 CF9 port. Southbridges with
     /// sticky CF9 side state (e.g. ICH7's ETR3) override this to clear it.
     /// Used on unrecoverable S3-resume paths (no wake vector, invalid stage
