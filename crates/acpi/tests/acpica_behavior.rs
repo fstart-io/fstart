@@ -127,7 +127,7 @@ DefinitionBlock ("", "SSDT", 2, "FSTART", "EXTTEST_", 1) {
 fn pci_osc_negotiates_only_validated_control_and_rejects_bad_requests() {
     let dir = std::env::temp_dir().join(format!("fstart-pci-osc-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let osc = fstart_acpi::osc::pci_host_osc(0x10);
+    let osc = fstart_acpi::osc::pci_host_osc(fstart_acpi::osc::PciControl::CAPABILITY::SET);
     let identity = acpi_dsl! { Name("_HID",EisaId("PNP0A08")); Name("_CID",EisaId("PNP0A03")); };
     let test = acpi_dsl! {
         Name("BUF0",Buffer(0u8,0u8,0u8,0u8,15u8,0u8,0u8,0u8,255u8,0u8,0u8,0u8));

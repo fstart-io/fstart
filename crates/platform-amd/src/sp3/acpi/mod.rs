@@ -95,6 +95,19 @@ const fn soc(generation: Generation) -> SocAcpi {
     }
 }
 
+/// The IOMMU requesters of `generation` that are not PCI functions: on
+/// Milan the UARTs `fch` describes by their MMIO, which its vendors' IVRS
+/// lists (ACPI HID entries of an IVHD 40h).
+pub fn ivrs_devices(
+    generation: Generation,
+    fch: &FchAcpi,
+) -> alloc::vec::Vec<fstart_acpi::ivrs::DeviceEntry> {
+    match generation {
+        Generation::Milan => fch.uart_requesters(),
+        Generation::Naples | Generation::Rome => alloc::vec::Vec::new(),
+    }
+}
+
 /// What the tables of `generation` differ in.
 pub const fn of(generation: Generation) -> &'static SocAcpi {
     match generation {
