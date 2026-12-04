@@ -16,6 +16,53 @@ use fstart_ffs::slot_state::{
 use zerocopy::byteorder::{LE, U16, U32, U64};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
+/// Validate that all `SLOT_STATE` sectors and RW slots satisfy [`SlotLayout::validate`]
+/// and lie strictly within `[min_offset, max_offset)`.
+pub fn validate_slot_layout_within(
+    layout: SlotLayout,
+    min_offset: u32,
+    max_offset: u32,
+) -> Result<(), String> {
+    layout
+        .validate(max_offset)
+        .map_err(|e| format!("invalid A/B slot layout: {e:?}"))?;
+    let (s0, s1) = layout.state_sectors();
+    let starts: &[u32] = match layout {
+        SlotLayout::RoA { slot_a, .. } => &[s0, s1, slot_a.offset],
+        SlotLayout::RoAB { slot_a, slot_b, .. } => &[s0, s1, slot_a.offset, slot_b.offset],
+    };
+    if starts.iter().any(|&start| start < min_offset) {
+        return Err(format!(
+            "A/B slot layout overlaps reserved prefix below {min_offset:#x}"
+        ));
+    }
+    Ok(())
+}
+
+/// Authenticate a signed RW FFS slot image's `Root` against a finalized RO `TrustBlock`.
+pub fn verify_rw_root_against_trust(
+    trust_bytes: &[u8; fstart_core::ffs::trust::TRUST_SIZE],
+    rw_ffs: &[u8],
+) -> Result<(), String> {
+    let trust = fstart_core::ffs::trust::TrustBlock::parse(trust_bytes)
+        .filter(|t| t.key_count.get() > 0)
+        .ok_or("invalid or empty TrustBlock from FFS step")?;
+    if rw_ffs.len() < ROOT_SIZE {
+        return Err("RW FFS image smaller than Root".into());
+    }
+    let policy = fstart_ffs::root::RootPolicy {
+        image_family: trust.image_family,
+        minimum_security_version: trust.minimum_security_version.get(),
+        image_size: rw_ffs.len() as u64,
+        // Matches `fstart_stage::directory::MAX_DIRECTORY_SIZE`.
+        max_directory_size: 64 * 1024,
+        keys: trust.valid_keys(),
+    };
+    fstart_ffs::root::authenticate_root(&policy, &rw_ffs[..ROOT_SIZE])
+        .map_err(|e| format!("RW slot Root failed RO TrustBlock auth: {e:?}"))?;
+    Ok(())
+}
+
 /// `EFI_FIRMWARE_MANAGEMENT_CAPSULE_ID_GUID` (6DCBD5ED-E82D-4C44-BDA1-7194199AD92A).
 pub const EFI_FMP_CAPSULE_GUID: [u8; 16] = [
     0xed, 0xd5, 0xcb, 0x6d, 0x2d, 0xe8, 0x44, 0x4c, 0xbd, 0xa1, 0x71, 0x94, 0x19, 0x9a, 0xd9, 0x2a,
