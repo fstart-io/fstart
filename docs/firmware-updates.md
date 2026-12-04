@@ -138,11 +138,23 @@ Small extensions needed for RW slots:
    `BootstrapRole` in `crates/ffs/src/root.rs` (currently only `Postcar` and
    `Mainstage`).
 3. **Fixed execution address for identical A/B images**: an absolute-linked XIP
-   pre-RAM stage cannot run from two different flash offsets. RO copies (and
-   optionally decompresses) the verified RW pre-RAM stage into CAR/SRAM at a
-   fixed `load_addr` (validated against RO's allowed CAR/SRAM window) and jumps
-   to it. On platforms where DRAM is already trained before x86 runs (e.g. AMD
-   Zen PSP), the stage loads directly to fixed DRAM.
+   pre-RAM stage cannot run from two different flash offsets.
+   - **Intel XIP (`platform-intel`)**: Silvermont NEM forbids executing code
+     from CAR (`#UD`), so RO instead builds 24 KiB of CAR-resident page tables
+     (`XipAliasTables`) at RO entry (activating a not-present guard page below
+     writable CAR stack and keeping journal writes off flash page walks), maps
+     a fixed 2 MiB-aligned virtual window strictly above 4 GiB (`0x1_0000_0000`)
+     read-only to the selected slot's 4 KiB-aligned, `0xcc`-padded uncompressed
+     `romstage`, writes `ActiveSlotHandoff` + `IntelTail` to the reserved CAR
+     handoff page, latches `CR0.WP`, and enters `_start_romstage` with the
+     handoff address in `%rdi`. `romstage` trains DRAM, persists the handoff in
+     `fstart_store` (`Tag::SLOT_HANDOFF`), and stashes RO's identity `CR3` so
+     `postcar` restores ROM page tables and clears `CR0.WP` before CAR teardown
+     (updatable microcode from the active RW slot is applied to all CPUs in
+     `ramstage` MP init, since Silvermont NEM forbids microcode loads while CAR
+     is active).
+   - **AMD Zen PSP (`platform-amd`) / QEMU**: DRAM is already trained before
+     x86 RO runs, so the verified RW mainstage loads directly to fixed DRAM.
 4. **ESRT release version**: store a `u32` firmware release version (for UEFI
    ESRT/FMP) in `RootWire`'s 20 reserved bytes inside the signed area, keeping
    it distinct from `security_version: u64`.
@@ -307,7 +319,7 @@ S3 is a continuation, not a new boot:
 ## UEFI Capsule-on-Disk in CrabEFI (No SMM Initially)
 
 The pinned CrabEFI (`crabefi-core`) already implements CoD scanning, FMP
-parsing, PKCS#7 verification, ESRT, and `platform::CapsuleBackend` under
+parsing, ESRT, and `platform::CapsuleBackend` under
 `efi/capsule/{disk,auth,fmp,apply,trial,result}.rs`. fstart integrates with it
 rather than reimplementing FMP/FAT parsing:
 
@@ -328,16 +340,18 @@ rather than reimplementing FMP/FAT parsing:
      EFI drivers, no shell, no bootloader).
    - It replays the deferred variable buffer, sees `OsIndications`, and scans
      the boot ESP for `\EFI\UpdateCapsule\`.
-   - **Dual verification (kept for compatibility with stock CrabEFI):**
-     1. CrabEFI validates the FMP header + **PKCS#7 signature** against the
-        trusted update certificate embedded in the RO-authenticated RW image
-        (rejecting embedded drivers). Keeping the capsule trust certificate in
-        RW rather than RO allows rotating the capsule-signing CA by shipping an
-        RW update with a higher `security_version`.
-     2. fstart's `CapsuleBackend` validates the inner RW FFS **`Root` (Ed25519)**
-        against RO's `TrustBlock`, `image_family`, `effective_floor`, and slot
-        size *before* erasing anything; RO's `TrustBlock` remains the execution
-        root of trust.
+   - **Single Ed25519 root of trust (`FSTART_TRUST`):**
+     1. CrabEFI parses the FMP header and `WIN_CERTIFICATE_UEFI_GUID`
+        authentication envelope (rejecting embedded drivers) and delegates
+        non-PKCS#7 `CertType` GUIDs to `CapsuleBackend::verify_vendor_capsule_auth`.
+     2. fstart's `CapsuleBackend` requires `FSTART_ED25519_CAPSULE_CERT_TYPE_GUID`
+        with a 64-byte Ed25519 signature over the domain-separated SHA-256
+        digest `capsule_auth_digest(signed_image, monotonic_count)` verified
+        against RO's `FSTART_TRUST` keys (zero separate RSA keys or X.509 certs).
+     3. Before erasing flash, `CapsuleBackend` also validates the inner RW FFS
+        **`Root` (Ed25519)** against RO's `TrustBlock`, `image_family`,
+        `effective_floor`, and slot size; RO's `TrustBlock` is the single
+        execution and update root of trust.
    - **Install target:** `CapsuleBackend` exposes one logical `"RW_SLOT"`
      target resolved from RO's handoff (never a capsule-chosen flash address)
      and returns `platform_owns_trial() == true` so CrabEFI skips its own
