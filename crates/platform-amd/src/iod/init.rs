@@ -174,8 +174,9 @@ impl<V: Variant> crate::flow::Soc for Iod<V> {
         board: &crate::board::Facts,
         msr: &NativeMsr,
         _: Tsc,
+        boot: &crate::ab::BootSource,
     ) -> Result<Mapped<Self>, &'static str> {
-        sp3::map(hw, config, board, msr)
+        sp3::map(hw, config, board, msr, boot)
     }
 
     /// EINJ's scratch pages, selected with the live routing map.
@@ -211,11 +212,12 @@ impl<V: Variant> crate::flow::Soc for Iod<V> {
 
     fn launch(
         handoff: fstart_payload::Handoff<'_>,
-        _: &Ctx<'_, Self>,
+        ctx: &Ctx<'_, Self>,
         state: &State,
         flow: &sp3::Flow,
         options: &fstart_options::Report,
+        boot: &crate::ab::BootSource,
     ) -> ! {
-        sp3::launch(handoff, state, flow, options)
+        sp3::launch(handoff, ctx.board, state, flow, options, boot)
     }
 }

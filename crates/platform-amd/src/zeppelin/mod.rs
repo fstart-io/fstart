@@ -2,6 +2,7 @@
 //! AMD Zeppelin (EPYC Embedded 3000) on the noncar flow: the reset image's
 //! layout, the host plan and the tables of the SoC whose silicon init is
 //! `crate::zeppelin`.
+pub mod ab;
 pub mod acpi;
 mod chip;
 mod init;

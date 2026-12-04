@@ -620,6 +620,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         board: &crate::board::Facts,
         msr: &NativeMsr,
         _: Tsc,
+        _boot: &crate::ab::BootSource,
     ) -> Result<Mapped<Self>, &'static str> {
         use crate::memory::{self, Reservation, TopOfMemory};
         // Turin's reset image and APOB are where the board's paired flash

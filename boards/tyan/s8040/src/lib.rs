@@ -22,6 +22,11 @@ use fstart_platform_amd::board::SocId;
 use fstart_platform_amd::rs::links::{Behind, Soldered};
 use fstart_platform_amd::rs::{Config, Mpio};
 
+/// ESRT firmware class GUID for Tyan S8040 (`e7a4b840-8040-4f53-91a2-f57a27580400`).
+pub const FIRMWARE_GUID: [u8; 16] = [
+    0x40, 0xb8, 0xa4, 0xe7, 0x40, 0x80, 0x53, 0x4f, 0x91, 0xa2, 0xf5, 0x7a, 0x27, 0x58, 0x04, 0x00,
+];
+
 pub struct Board;
 
 impl fstart_platform_amd::board::Board for Board {
@@ -29,6 +34,7 @@ impl fstart_platform_amd::board::Board for Board {
     const SOCS: &'static [SocId] = &[SocId::Siena];
     /// 64 cores, SMT.
     const MAX_CPUS: u16 = 128;
+    const DISCRETE_TPM: bool = true;
     const OPTION_SETS: &'static [&'static dyn fstart_options::Describe] =
         &[&options::PCIE, &options::POWER];
     /// Corrected errors counted in SMM and reported to the BMC's SEL
@@ -40,12 +46,25 @@ impl fstart_platform_amd::board::Board for Board {
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
         bmc::acpi_board()
     }
-
     fn apcb_tokens(_soc: SocId) -> &'static [fstart_platform_amd::board::ApcbTokenOverride] {
         const TOKENS: &[fstart_platform_amd::board::ApcbTokenOverride] =
             &[fstart_platform_amd::board::ApcbTokenOverride::disable_psb_auto_fuse()];
         TOKENS
     }
+
+    const AB_UPDATE: Option<fstart_platform_amd::board::AbUpdateConfig> =
+        Some(fstart_platform_amd::board::AbUpdateConfig {
+            image_family: "tyan-s8040",
+            firmware_guid: FIRMWARE_GUID,
+            lowest_supported_version: 1,
+            // Removable TPM header: use the TPM when fitted, warn and fall
+            // back to the RO minimum if unplugged while settled, and still
+            // halt if removed mid-transition (`FloorPending`/`Syncing`).
+            tpm_floor: fstart_platform_amd::board::TpmFloorPolicy::OptionalHeader {
+                provision: true,
+                halt_on_removal: false,
+            },
+        });
 }
 
 /// Soldered devices the boot needs, by their lane and what is behind the

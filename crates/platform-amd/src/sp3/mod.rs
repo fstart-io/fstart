@@ -10,12 +10,13 @@
 //! [`crate::flow::start`] returns and runs the flow's phases with its own
 //! work in between, passing its policy, console, GPIO, DXIO lanes and
 //! tables to them (feature `bundle`).
+pub mod ab;
 pub mod acpi;
 pub mod board;
 
 pub mod einj;
 pub mod entry;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub(crate) mod flow;
 #[cfg(feature = "host")]
 pub mod host;
@@ -25,7 +26,7 @@ pub mod silicon;
 pub mod smbios;
 pub mod smm;
 
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub mod soc;
-#[cfg(all(feature = "bundle", target_os = "none"))]
+#[cfg(all(feature = "stage-runtime", target_os = "none"))]
 pub use soc::{Engines, Socket};

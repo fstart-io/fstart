@@ -104,6 +104,11 @@ pub static CONFIG: Config = Config {
     },
 };
 
+/// ESRT firmware class GUID for Gigabyte MJ11-EC1 (`e7a4b811-11ec-4f53-91a2-f57a27511ec1`).
+pub const FIRMWARE_GUID: [u8; 16] = [
+    0x11, 0xb8, 0xa4, 0xe7, 0xec, 0x11, 0x53, 0x4f, 0x91, 0xa2, 0xf5, 0x7a, 0x27, 0x51, 0x1e, 0xc1,
+];
+
 impl fstart_platform_amd::board::Board for Board {
     const NAME: &'static str = "Gigabyte MJ11-EC1";
     const SOCS: &'static [fstart_platform_amd::board::SocId] =
@@ -121,6 +126,16 @@ impl fstart_platform_amd::board::Board for Board {
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
         crate::acpi()
     }
+
+    const AB_UPDATE: Option<fstart_platform_amd::board::AbUpdateConfig> =
+        Some(fstart_platform_amd::board::AbUpdateConfig {
+            image_family: "gigabyte-mj11-ec1",
+            firmware_guid: FIRMWARE_GUID,
+            lowest_supported_version: 1,
+            // MJ11-EC1 has no discrete TPM header populated; rollback floor is
+            // tracked solely in SLOT_STATE.
+            tpm_floor: fstart_platform_amd::board::TpmFloorPolicy::Disabled,
+        });
 }
 
 /// The VRs and PCIe redrivers on I2C3 (the vendor board PEIMs, once the

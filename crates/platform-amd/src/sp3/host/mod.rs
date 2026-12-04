@@ -443,4 +443,141 @@ mod tests {
         assert_eq!(find(RegionKind::Flash).base, 0xfd_0000_0000);
         assert_eq!(find(RegionKind::Stack).end(), Some(LAYOUT.stack.end()));
     }
+
+    #[test]
+    fn ab_plan_emits_ro_and_rw_units_and_halved_flash() {
+        use crate::ab::{
+            AB_NVRAM_OFFSET, AB_NVRAM_SIZE, AB_RO_FLASH_OFFSET, AB_RO_SIZE, AB_RW_IMAGE_SIZE,
+        };
+        use crate::board::{AbUpdateConfig, TpmFloorPolicy};
+        use crate::sp3::ab as sp3_ab;
+        use fstart_image_build::options::OptionStore;
+        use fstart_image_build::plan::CompilerFileSelection;
+
+        const TEST_GUID: [u8; 16] = [
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+            0xff, 0x01,
+        ];
+        struct S8030Base;
+        impl Board for S8030Base {
+            fn acpi_board() -> crate::acpi::Board {
+                crate::acpi::Board::default()
+            }
+            const NAME: &'static str = "tyan-s8030";
+            const SOCS: &'static [SocId] = &[SocId::Rome, SocId::Milan];
+            const MAX_CPUS: u16 = 256;
+            const AB_UPDATE: Option<AbUpdateConfig> = Some(AbUpdateConfig {
+                image_family: "tyan-s8030",
+                firmware_guid: TEST_GUID,
+                lowest_supported_version: 1,
+                tpm_floor: TpmFloorPolicy::OptionalHeader {
+                    provision: true,
+                    halt_on_removal: false,
+                },
+            });
+        }
+
+        let mut selection = packed_selection("ab", &["rome", "milan"]);
+        selection.payload = Some("uefi".into());
+        selection.options.insert("ab".into(), "true".into());
+        selection.options.insert("fw-version".into(), "2".into());
+        selection
+            .options
+            .insert("security-version".into(), "2".into());
+
+        let plan = resolve::<S8030Base>(&selection).unwrap();
+        assert_eq!(
+            plan.ffs_assembly().unwrap().image_family.as_deref(),
+            Some("tyan-s8030")
+        );
+        assert_eq!(plan.stages, ["ro", "stage"]);
+        let order: Vec<_> = plan
+            .order()
+            .unwrap()
+            .iter()
+            .map(|u| u.name.as_str())
+            .collect();
+        assert_eq!(order, ["smm", "ro", "stage"]);
+
+        let ro = plan.unit("ro").unwrap();
+        assert_eq!(ro.features, ["ab-ro"]);
+        let UnitOutput::Executable {
+            load_address,
+            flat_capacity,
+            expectations,
+        } = &ro.output
+        else {
+            panic!("ro not executable");
+        };
+        assert_eq!(
+            (*load_address, *flat_capacity),
+            (sp3_ab::RO_DRAM_BASE, u64::from(AB_RO_SIZE))
+        );
+        assert_eq!(expectations.entry, Some(0x75ff_fff0));
+
+        let rw = plan.unit("stage").unwrap();
+        assert_eq!(rw.features, ["ab-rw", "payload-uefi"]);
+        assert!(rw.board_features.is_empty());
+        let UnitOutput::Executable {
+            load_address,
+            flat_capacity,
+            expectations,
+        } = &rw.output
+        else {
+            panic!("stage not executable");
+        };
+        assert_eq!(
+            (*load_address, *flat_capacity),
+            (sp3_ab::RW_IMAGE_BASE, AB_RW_IMAGE_SIZE)
+        );
+        assert_eq!(expectations.entry, Some(sp3_ab::RW_IMAGE_BASE));
+
+        let ffs = plan.ffs_assembly().unwrap();
+        assert!(ffs.rw_slot);
+        assert_eq!(ffs.omit_stages, ["ro"]);
+        assert_eq!(ffs.fw_version, 2);
+        assert_eq!(ffs.security_version, 2);
+
+        let image = sp3(&plan);
+        assert_eq!(image.stage_unit, "ro");
+        assert_eq!(generations(&plan), [halved_flash::ROME]);
+        assert_eq!(image.compose.generations, [halved_flash::ROME]);
+        assert_eq!(image.compose.ab, Some(sp3_ab::slot_layout()));
+        assert_eq!(image.compose.reset.flash_offset, AB_RO_FLASH_OFFSET);
+        assert_eq!(image.compose.reset.size, AB_RO_SIZE);
+        assert_eq!(image.compose.reset.destination, sp3_ab::RO_DRAM_BASE);
+        assert_eq!(
+            plan.options.store,
+            Some(OptionStore::Varstore {
+                offset: AB_NVRAM_OFFSET,
+                size: AB_NVRAM_SIZE,
+            })
+        );
+        assert!(plan.options.secure_boot);
+
+        // No compiler inputs are accepted in A/B or single-image mode.
+        let mut other = packed_selection("ab-other", &["rome"]);
+        other.payload = Some("uefi".into());
+        other.options.insert("ab".into(), "true".into());
+        other
+            .compiler_files
+            .push(CompilerFileSelection::parse("MICROCODE=ucode.bin").unwrap());
+        assert!(resolve::<S8030Base>(&other).is_err());
+
+        // --payload uefi-basic must be rejected in A/B mode.
+        let mut basic = packed_selection("ab-basic", &["rome"]);
+        basic.payload = Some("uefi-basic".into());
+        basic.options.insert("ab".into(), "true".into());
+        assert!(resolve::<S8030Base>(&basic).is_err());
+
+        // Board without AB_UPDATE rejects --option ab=true.
+        let mut unsupported = BuildSelection::default();
+        unsupported.options.insert("ab".into(), "true".into());
+        assert!(resolve::<S8030>(&unsupported).is_err());
+
+        // JSON round-trip succeeds.
+        let json = serde_json::to_string(&plan).unwrap();
+        let back: BuildPlan = serde_json::from_str(&json).unwrap();
+        back.order().unwrap();
+    }
 }
