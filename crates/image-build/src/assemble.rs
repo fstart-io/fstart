@@ -373,6 +373,19 @@ pub fn assemble(
         None
     };
     let image_bytes = ffs_image.image;
+    if let Some(region) = config
+        .build
+        .reserved_regions
+        .iter()
+        .find(|region| (region.offset as usize) < image_bytes.len())
+    {
+        return Err(format!(
+            "FFS blob ({:#x} bytes) reaches reserved flash region '{}' at {:#x}",
+            image_bytes.len(),
+            region.name,
+            region.offset
+        ));
+    }
 
     let output_dir = output_dir
         .map(Path::to_path_buf)
@@ -450,6 +463,15 @@ fn ffs_input_regions(
     if has_mutable && !config.full_flash_image {
         return Err("mutable flash prefixes require a full-flash image".into());
     }
+    let reserved = &config.build.reserved_regions;
+    if !reserved.is_empty()
+        && (!config.full_flash_image || has_mutable || config.memory.flash_layout.is_some())
+    {
+        return Err(
+            "reserved flash regions need a full-flash image without a flash layout or mutable prefix"
+                .into(),
+        );
+    }
     let Some(FlashLayout::IntelIfd(layout)) = &config.memory.flash_layout else {
         if config.full_flash_image {
             let flash_image = firmware_image_from_policy(config)?.ok_or_else(|| {
@@ -463,6 +485,12 @@ fn ffs_input_regions(
             }
             let (files, external_files) =
                 externalize_xip_bootblock(config, ro_files, flash_size_u32)?;
+            if !reserved.is_empty() {
+                if !external_files.is_empty() {
+                    return Err("reserved flash regions need a bottom-aligned bootblock".into());
+                }
+                return reserved_raw_regions(files, reserved, flash_size_u32);
+            }
             if !external_files.is_empty() {
                 return Ok(vec![InputRegion::ContainerWithExternal {
                     name: "ro".to_string(),
@@ -524,6 +552,51 @@ fn ffs_input_regions(
         size: Some(bios.size),
     });
 
+    Ok(regions)
+}
+
+/// The RO container, then the reserved regions at their fixed offsets. The
+/// assembler checks that the FFS blob ends below them.
+fn reserved_raw_regions(
+    files: Vec<InputFile>,
+    reserved: &[fstart_core::board::ReservedFlashRegion],
+    image_size: u32,
+) -> Result<Vec<InputRegion>, String> {
+    if reserved.len() >= fstart_core::ffs::MAX_IMAGE_REGIONS {
+        return Err("reserved flash regions leave no FFS region for RO".into());
+    }
+    let mut regions = vec![InputRegion::Container {
+        name: "ro".into(),
+        files,
+    }];
+    for (index, region) in reserved.iter().enumerate() {
+        let end = region
+            .offset
+            .checked_add(region.size)
+            .filter(|&end| region.size > 0 && end <= image_size)
+            .ok_or_else(|| {
+                format!(
+                    "reserved flash region '{}' is outside the image",
+                    region.name
+                )
+            })?;
+        let clash = reserved[..index].iter().any(|other| {
+            other.name.eq_ignore_ascii_case(&region.name)
+                || (other.offset < end && region.offset < other.offset + other.size)
+        });
+        if region.name.is_empty() || region.name.eq_ignore_ascii_case("ro") || clash {
+            return Err(format!(
+                "reserved flash region '{}' repeats a name or overlaps another",
+                region.name
+            ));
+        }
+        regions.push(InputRegion::ExternalRaw {
+            name: region.name.to_string(),
+            offset: region.offset,
+            size: region.size,
+            fill: 0xff,
+        });
+    }
     Ok(regions)
 }
 
@@ -1732,6 +1805,54 @@ mod trust_copy_tests {
         assert_eq!(&initial[64..64 + TRUST_SIZE], &built.trust_bytes);
     }
 }
-
 #[cfg(test)]
 mod intel_fit_tests;
+
+#[cfg(test)]
+mod reserved_region_tests {
+    use super::*;
+    use fstart_core::board::ReservedFlashRegion;
+
+    fn region(name: &str, offset: u32, size: u32) -> ReservedFlashRegion {
+        ReservedFlashRegion {
+            name: fstart_core::hstr(name),
+            offset,
+            size,
+        }
+    }
+
+    #[test]
+    fn reserved_regions_follow_ro_at_their_offsets() {
+        let regions = reserved_raw_regions(
+            vec![],
+            &[region("console", 0xfc_0000, 0x4_0000)],
+            0x100_0000,
+        )
+        .unwrap();
+        assert!(matches!(&regions[0], InputRegion::Container { name, .. } if name == "ro"));
+        assert!(matches!(
+            &regions[1],
+            InputRegion::ExternalRaw { name, offset: 0xfc_0000, size: 0x4_0000, fill: 0xff }
+                if name == "console"
+        ));
+    }
+
+    #[test]
+    fn reserved_regions_stay_inside_the_image_and_apart() {
+        for reserved in [
+            &[region("console", 0xfc_0000, 0x8_0000)][..],
+            &[region("console", 0, 0)],
+            &[region("ro", 0x10_0000, 0x1000)],
+            &[
+                region("a", 0x10_0000, 0x2000),
+                region("b", 0x10_1000, 0x1000),
+            ],
+            &[
+                region("a", 0x10_0000, 0x1000),
+                region("A", 0x20_0000, 0x1000),
+            ],
+        ] {
+            assert!(reserved_raw_regions(vec![], reserved, 0x100_0000).is_err());
+        }
+    }
+}

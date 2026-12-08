@@ -136,6 +136,22 @@ pub struct MutableFlashRegion {
 
 pub type MutableFlashRegions = heapless::Vec<MutableFlashRegion, { crate::ffs::MAX_IMAGE_REGIONS }>;
 
+/// An erased region at a fixed offset of the firmware image, past the FFS
+/// blob, that stages write at runtime (a flash log, say). The manifest
+/// describes it as a raw region; its bytes are the image's erased fill.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "host", serde(deny_unknown_fields))]
+pub struct ReservedFlashRegion {
+    pub name: HString<32>,
+    /// Offset into the firmware image.
+    pub offset: u32,
+    pub size: u32,
+}
+
+pub type ReservedFlashRegions =
+    heapless::Vec<ReservedFlashRegion, { crate::ffs::MAX_IMAGE_REGIONS }>;
+
 /// Validate a contiguous mutable prefix at a physical flash offset.
 /// No cache format, chipset, region names or erase geometry are inferred.
 pub fn mutable_prefix_size(regions: &[MutableFlashRegion], base: u32) -> Result<u32, &'static str> {
@@ -174,6 +190,13 @@ pub struct BoardBuildPolicy {
         serde(default, skip_serializing_if = "heapless::Vec::is_empty")
     )]
     pub mutable_regions: MutableFlashRegions,
+    /// Erased regions at fixed offsets past the FFS blob of a full-flash
+    /// image whose stages are not top-aligned.
+    #[cfg_attr(
+        feature = "host",
+        serde(default, skip_serializing_if = "heapless::Vec::is_empty")
+    )]
+    pub reserved_regions: ReservedFlashRegions,
     /// How host tooling should map the runtime firmware filesystem.
     #[cfg_attr(feature = "host", serde(default))]
     pub firmware_image: FirmwareImagePolicy,

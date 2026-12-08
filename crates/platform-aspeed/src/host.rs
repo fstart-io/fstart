@@ -1,6 +1,7 @@
 //! ASPEED build plans.
 //!
-//! AST2500: the bootblock executes SPI flash in place from the reset vector,
+//! AST2400, AST1250 and AST2500: the bootblock executes SPI flash in place
+//! from the reset vector,
 //! with its data, stack and heap in the on-chip SRAM. Once DRAM is up it
 //! loads the main stage into DRAM, which boots the payload. The FFS is
 //! packed behind the bootblock inside the 16 MiB the boot-time 3-byte
@@ -8,7 +9,7 @@
 //! part.
 extern crate std;
 use crate::facts::{AspeedBoardFacts, AspeedEmulator, AspeedSoc, BoardFacts};
-use crate::layout::*;
+use crate::layout::{FIRMWARE_WINDOW_SIZE, FLASH_BASE, FLASH_CONSOLE, FLASH_CONSOLE_SIZE, Layout};
 use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::{
@@ -29,11 +30,13 @@ use std::{
     vec::Vec,
 };
 
-/// AST2500 on-chip SRAM below the boot timestamp table.
-pub const AST2500_SRAM: Span = Span {
-    base: SRAM_BASE,
-    size: TIMESTAMPS - SRAM_BASE,
-};
+/// On-chip SRAM below the boot timestamp table.
+const fn stage_sram(layout: &Layout) -> Span {
+    Span {
+        base: layout.sram_base,
+        size: layout.timestamps() - layout.sram_base,
+    }
+}
 /// The bootblock authenticates the FFS root (Ed25519) on this stack.
 pub const STACK_SIZE: u64 = 0x4000;
 pub const HEAP_SIZE: u64 = 0x1000;
@@ -58,18 +61,29 @@ impl<B: AspeedBoardFacts> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
 }
 
 pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
-    selection.reject_debug()?;
+    let mut flash_console = false;
+    for option in &selection.debug {
+        match option.as_str() {
+            "flash-console" => flash_console = true,
+            other => return Err(format!("ASPEED platforms have no debug option '{other}'").into()),
+        }
+    }
     let payload = selection.payload.unwrap_or_else(|| "halt".into());
     let elf = match payload.as_str() {
         "halt" => false,
         "elf" => true,
         _ => {
             return Err(PlanError::unsupported_payload(
-                "the AST2500 main stage boots halt or a bare ELF",
+                "the ASPEED main stage boots halt or a bare ELF",
             ));
         }
     };
-    let AspeedSoc::Ast2500 = facts.soc;
+    let bundle = match facts.soc {
+        AspeedSoc::Ast2400 | AspeedSoc::Ast1250 => "ast2400",
+        AspeedSoc::Ast2500 => "ast2500",
+        AspeedSoc::Ast2600 => return Err("the AST2600 is not supported yet".into()),
+    };
+    let soc = facts.soc.layout();
     if facts.flash_size < FIRMWARE_WINDOW_SIZE {
         return Err("the boot flash must cover the 16 MiB firmware window".into());
     }
@@ -81,7 +95,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         base: FLASH_BASE,
         size: FIRMWARE_WINDOW_SIZE,
     };
-    let writable = AST2500_SRAM;
+    let writable = stage_sram(soc);
     let stack = Span {
         base: writable.end()? - STACK_SIZE,
         size: STACK_SIZE,
@@ -133,7 +147,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
                 payload: true,
                 ..StageBuildConfig::default()
             },
-            load_addr: MAIN_STAGE_BASE,
+            load_addr: soc.main_stage_base,
             stack_size: MAIN_STACK_SIZE,
             heap_size: Some(MAIN_HEAP_SIZE),
             runs_from: RunsFrom::Ram,
@@ -141,7 +155,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             data_addr: None,
         },
     ]));
-    let main = main_stage(&stages)?;
+    let main = main_stage(bundle, soc, &stages)?;
     let assembly = Assembly {
         platform: Platform::Armv5te,
         memory: vec![
@@ -157,7 +171,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
                 size: writable.size,
                 kind: RegionKind::Ram,
             },
-            main_dram(),
+            main_dram(soc),
         ],
         flash: None,
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
@@ -172,6 +186,15 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         boot_image_format: BootImageFormat::AspeedSpi,
         boot_hart_id: 0,
         build: BoardBuildPolicy {
+            reserved_regions: if flash_console {
+                hvec([fstart_core::board::ReservedFlashRegion {
+                    name: hstr("console"),
+                    offset: FLASH_CONSOLE as u32,
+                    size: FLASH_CONSOLE_SIZE as u32,
+                }])
+            } else {
+                Default::default()
+            },
             firmware_image: FirmwareImagePolicy::memory_mapped(image.base, image.size),
             flash_image: Some(FirmwareImagePolicy::memory_mapped(flash.base, flash.size)),
             ..Default::default()
@@ -187,13 +210,22 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     } else {
         vec![]
     };
+    let debug = &["flash-console"][..usize::from(flash_console)];
+    let bootblock_features =
+        [&[format!("bundle-{bundle}-bootblock")][..], &strings(debug)].concat();
+    let main_features = [
+        &[format!("bundle-{bundle}-main")][..],
+        &strings(&["payload-elf"][..usize::from(elf)]),
+        &strings(debug),
+    ]
+    .concat();
     let plan = BuildPlan {
         options: Default::default(),
         payload,
         units: vec![
             unit(
                 "bootblock",
-                &["bundle-ast2500-bootblock"],
+                &bootblock_features,
                 fstart_image_build::linker::resolved_xip(&layout)?,
                 UnitOutput::Executable {
                     expectations: layout.elf_expectations()?,
@@ -203,7 +235,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             ),
             unit(
                 "main",
-                &["bundle-ast2500-main", "payload-elf"][..1 + usize::from(elf)],
+                &main_features,
                 main.linker_script,
                 UnitOutput::Executable {
                     expectations: main.expectations,
@@ -227,11 +259,11 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
 
 /// DRAM up to the end of the main stage: what every accepted DRAM
 /// configuration provides.
-fn main_dram() -> MemoryRegion {
+fn main_dram(soc: &Layout) -> MemoryRegion {
     MemoryRegion {
         name: hstr("dram"),
-        base: DRAM_BASE,
-        size: MAIN_STAGE_BASE + MAIN_STAGE_SIZE - DRAM_BASE,
+        base: soc.dram_base,
+        size: soc.main_stage_base + soc.main_stage_size - soc.dram_base,
         kind: RegionKind::Ram,
     }
 }
@@ -239,13 +271,15 @@ fn main_dram() -> MemoryRegion {
 /// Link the main stage into its DRAM window, with the handoff page below
 /// it reserved.
 fn main_stage(
+    name: &str,
+    soc: &Layout,
     stages: &StageLayout,
 ) -> Result<fstart_image_build::linker::ResolvedRamStage, String> {
     let config = BoardConfig {
-        name: hstr("ast2500"),
+        name: hstr(name),
         platform: Platform::Armv5te,
         memory: MemoryMap {
-            regions: hvec([main_dram()]),
+            regions: hvec([main_dram(soc)]),
             flash_layout: None,
             car: None,
         },
@@ -263,11 +297,11 @@ fn main_stage(
         smm: None,
     };
     let window = Span {
-        base: MAIN_STAGE_BASE,
-        size: MAIN_STAGE_SIZE,
+        base: soc.main_stage_base,
+        size: soc.main_stage_size,
     };
     let handoff = Span {
-        base: HANDOFF_ADDR,
+        base: soc.handoff_addr,
         size: fstart_core::handoff::HANDOFF_MAX_SIZE as u64,
     };
     let descriptor = EncodedLayout::encode(
@@ -284,42 +318,48 @@ fn main_stage(
 
 /// How `emulator` runs the image.
 fn run(emulator: AspeedEmulator, facts: &BoardFacts) -> Result<RunRecipe, String> {
-    match emulator {
-        // The EVB machine executes the composite SPI image in place with
-        // the board's CE0 flash part as its FMC model.
-        AspeedEmulator::Ast2500Evb => {
-            let model = match facts.flash_size {
-                0x400_0000 => "mt25ql512ab",
-                size => {
-                    return Err(format!(
-                        "no QEMU ast2500-evb flash model for a {size:#x}-byte CE0 flash"
-                    ));
-                }
-            };
-            Ok(RunRecipe {
-                qemu: "qemu-system-arm".into(),
-                machine: format!("ast2500-evb,execute-in-place=on,fmc-model={model}"),
-                cpu: None,
-                accel_kvm: false,
-                memory: None,
-                smp: None,
-                nographic: true,
-                media: vec![RunMedia::Mtd {
-                    artifact: RunArtifact::Step(ImageStep::FFS.into()),
-                }],
-                devices: vec![],
-                args: vec!["-no-reboot".into()],
-                disk: None,
-                tpm: None,
-                tests: vec![],
-            })
+    // The machines execute the composite SPI image in place, with a flash
+    // part of the board's CE0 size as their FMC model.
+    let machine = match emulator {
+        AspeedEmulator::PalmettoBmc => "palmetto-bmc",
+        AspeedEmulator::Ast2500Evb => "ast2500-evb",
+        AspeedEmulator::Ast2600Evb => return Err("no run recipe for ast2600-evb yet".into()),
+    };
+    let model = match facts.flash_size {
+        0x200_0000 => "n25q256a",
+        0x400_0000 => "mt25ql512ab",
+        size => {
+            return Err(format!(
+                "no QEMU {machine} flash model for a {size:#x}-byte CE0 flash"
+            ));
         }
-    }
+    };
+    Ok(RunRecipe {
+        qemu: "qemu-system-arm".into(),
+        machine: format!("{machine},execute-in-place=on,fmc-model={model}"),
+        cpu: None,
+        accel_kvm: false,
+        memory: None,
+        smp: None,
+        nographic: true,
+        media: vec![RunMedia::Mtd {
+            artifact: RunArtifact::Step(ImageStep::FFS.into()),
+        }],
+        devices: vec![],
+        args: vec!["-no-reboot".into()],
+        disk: None,
+        tpm: None,
+        tests: vec![],
+    })
+}
+
+fn strings(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).into()).collect()
 }
 
 fn unit(
     name: &str,
-    features: &[&str],
+    features: &[String],
     linker_script: String,
     output: UnitOutput,
 ) -> CompilationUnit {
@@ -327,7 +367,7 @@ fn unit(
         name: name.into(),
         cargo_target: CargoTarget::BoardBinary,
         target: Platform::Armv5te.target_triple().into(),
-        features: features.iter().map(|f| (*f).into()).collect(),
+        features: features.to_vec(),
         build_std: Some("core,alloc".into()),
         rustflags: vec![
             "-Zub-checks=no".into(),
@@ -352,6 +392,7 @@ fn unit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fstart_image_build::build_plan::ImageOperation;
 
     const MJ11: BoardFacts = BoardFacts {
         soc: AspeedSoc::Ast2500,
@@ -379,11 +420,14 @@ mod tests {
         else {
             panic!("main is an executable")
         };
+        let soc = crate::layout::AST2500;
         assert_eq!(
             (load_address, flat_capacity),
-            (MAIN_STAGE_BASE, MAIN_STAGE_SIZE)
+            (soc.main_stage_base, soc.main_stage_size)
         );
-        assert!(HANDOFF_ADDR + fstart_core::handoff::HANDOFF_MAX_SIZE as u64 <= MAIN_STAGE_BASE);
+        assert!(
+            soc.handoff_addr + fstart_core::handoff::HANDOFF_MAX_SIZE as u64 <= soc.main_stage_base
+        );
     }
 
     #[test]
@@ -403,6 +447,74 @@ mod tests {
             ..BuildSelection::default()
         };
         assert!(resolve(MJ11, linux).is_err());
+    }
+
+    #[test]
+    fn the_ast2600_fails_the_plan() {
+        let facts = BoardFacts {
+            soc: AspeedSoc::Ast2600,
+            emulator: None,
+            ..MJ11
+        };
+        assert!(resolve(facts, BuildSelection::default()).is_err());
+    }
+
+    #[test]
+    fn the_flash_console_reserves_the_end_of_the_firmware_window() {
+        let selection = BuildSelection {
+            debug: vec!["flash-console".into()],
+            ..BuildSelection::default()
+        };
+        let plan = resolve(MJ11, selection).unwrap();
+        for unit in &plan.units {
+            assert!(unit.features.iter().any(|f| f == "flash-console"));
+        }
+        let [image] = &plan.images[..] else {
+            panic!("one image")
+        };
+        let ImageOperation::Ffs(assembly) = &image.operation else {
+            panic!("an FFS image")
+        };
+        let reserved = &assembly.build.reserved_regions;
+        assert_eq!(reserved.len(), 1);
+        assert_eq!(
+            (reserved[0].offset, reserved[0].size),
+            (0xfc_0000, 0x4_0000)
+        );
+
+        let selection = BuildSelection {
+            debug: vec!["ehci".into()],
+            ..BuildSelection::default()
+        };
+        assert!(resolve(MJ11, selection).is_err());
+    }
+
+    #[test]
+    fn ast2400_generation_stages_use_its_dram_and_sram() {
+        for soc in [AspeedSoc::Ast2400, AspeedSoc::Ast1250] {
+            let facts = BoardFacts {
+                soc,
+                flash_size: 32 * 1024 * 1024,
+                emulator: Some(AspeedEmulator::PalmettoBmc),
+            };
+            let plan = resolve(facts, BuildSelection::default()).unwrap();
+            let [bootblock, main] = &plan.units[..] else {
+                panic!("bootblock and main")
+            };
+            assert_eq!(bootblock.features, ["bundle-ast2400-bootblock"]);
+            assert_eq!(main.features, ["bundle-ast2400-main"]);
+            let script = bootblock.linker_script.as_deref().unwrap();
+            assert!(script.contains("RAM (rw) : ORIGIN = 0x1e720000"));
+            let UnitOutput::Executable { load_address, .. } = main.output else {
+                panic!("main is an executable")
+            };
+            assert_eq!(load_address, 0x4200_0000);
+            let run = plan.run.unwrap();
+            assert_eq!(
+                run.machine,
+                "palmetto-bmc,execute-in-place=on,fmc-model=n25q256a"
+            );
+        }
     }
 
     #[test]
