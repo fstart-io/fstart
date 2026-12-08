@@ -21,7 +21,8 @@
 //!   APCB carrying a token entry of that kind.
 //! - Fusing tokens ([`fstart_amdfw_format::apcb::names::IN_PLACE_ONLY`], such
 //!   as `PspPsbAutoFuse` and `PspOpnPlatformComptFusing`) can only be updated
-//!   in place to `0`, never added and never set nonzero by an overlay.
+//!   in place to `0`, never added and never set nonzero by an overlay. Base
+//!   APCBs that carry none are left as they are.
 //! - Every APCB whose bytes changed is sealed via
 //!   [`fstart_amdfw_format::apcb::commit`] (`unique_instance + 1`, checksum,
 //!   and v3 HMAC tail erased to `0xFF`) and verified.
@@ -467,6 +468,12 @@ fn set_token(apcbs: &mut [(Key, &mut Vec<u8>)], wanted: &ApcbToken) -> Result<()
         .map_err(|e| format!("APCB {key:?}: {e:?}"))?;
     }
 
+    // A fusing token is cleared where the base APCBs carry it and never
+    // added, so there is nothing to do for base APCBs without it.
+    if kinds.is_empty() && apcb::names::in_place_only(wanted.id) {
+        return Ok(());
+    }
+
     let kind = match (wanted.kind, kinds.as_slice()) {
         (Some(kind), []) => kind,
         (Some(kind), found) if found.contains(&kind) => kind,
@@ -491,11 +498,6 @@ fn set_token(apcbs: &mut [(Key, &mut Vec<u8>)], wanted: &ApcbToken) -> Result<()
     let tok = Token::new(kind, wanted.id, wanted.value)
         .map_err(|_| format!("APCB token {label}: {:#x} is not a {kind:?}", wanted.value))?;
     let present = kinds.contains(&kind);
-    if !present && apcb::names::in_place_only(wanted.id) {
-        return Err(format!(
-            "APCB token {label}: no APCB carries it, and a fusing token is only updated in place, never added"
-        ));
-    }
 
     let mut applied = 0usize;
     if present {
@@ -785,6 +787,28 @@ mod tests {
         assert!(apcb::checksum_ok(&defaults).unwrap());
         assert!(apcb::checksum_ok(&overrides).unwrap());
         assert!(apcb::checksum_ok(&backup).unwrap());
+    }
+
+    #[test]
+    fn absent_fusing_token_is_left_alone() {
+        // A donor whose APCBs carry no `PspPsbAutoFuse` (the S8030's stock
+        // image): clearing it is a no-op, with or without an explicit size,
+        // and the token is not added.
+        let mut defaults = v3_token_apcb(&[(1, 0x20, 0xffff, &[(0xddb7_59da, 0)])], 0x100);
+        let mut overrides = v3_token_apcb(&[(1, 0x04, 0xffff, &[])], 0x100);
+        let before = (defaults.clone(), overrides.clone());
+        for kind in [None, Some(TokenKind::Bool)] {
+            let mut set = [
+                (Key::new(bios::APCB_BACKUP, 0, 0), &mut defaults),
+                (Key::new(bios::APCB, 0, 0), &mut overrides),
+            ];
+            apply(
+                &mut set,
+                &ApcbOverlay::new().with_token(0x2fcd_70c9, 0, kind),
+            )
+            .unwrap();
+        }
+        assert_eq!((&defaults, &overrides), (&before.0, &before.1));
     }
 
     #[test]
