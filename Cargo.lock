@@ -857,11 +857,13 @@ dependencies = [
 name = "fstart-board-framework-lotus"
 version = "0.1.0"
 dependencies = [
+ "fstart-acpi",
  "fstart-core",
  "fstart-driver-amd",
  "fstart-driver-chromeec",
  "fstart-driver-uart",
  "fstart-log",
+ "fstart-pci",
  "fstart-platform-amd",
  "ufmt",
 ]

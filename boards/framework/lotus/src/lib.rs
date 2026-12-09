@@ -6,12 +6,17 @@
 //! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
 //! through link training ([`pcie`]) to the payload.
 #![cfg_attr(not(test), no_std)]
+extern crate alloc;
+pub mod acpi;
+#[cfg(test)]
+mod acpi_tests;
 pub mod ec;
 mod gpio;
 pub mod pcie;
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
+use acpi::{I2C, SCI_PADS};
 use fstart_driver_amd::gfx::phx::{Connector, Ddi};
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::phoenix::{self, Config, FchConfig};
@@ -20,7 +25,7 @@ use fstart_platform_amd::phoenix::{self, Config, FchConfig};
 pub static CONFIG: Config = Config {
     fch: FchConfig {
         console_uart: 0,
-        early_gpios: &[&gpio::GPIOS],
+        early_gpios: &[&gpio::GPIOS, &SCI_PADS],
     },
     // The vendor's DDI list ($A26+0x2194, platform ID 0/1): the panel (via
     // the eDP mux), the expansion bay's DP and the three USB-C DP ports.
@@ -33,7 +38,7 @@ pub static CONFIG: Config = Config {
     ],
     // The 4.05 image's PMFW (its template, and openSIL's, are version 18).
     smu_table_version: 18,
-    i2c: &[],
+    i2c: &I2C,
 };
 
 /// DDI `index` with the AUX and HPD of the same index.
@@ -62,9 +67,37 @@ impl fstart_platform_amd::board::Board for Board {
         &[fstart_platform_amd::board::SocId::Phoenix];
     /// One complex of eight cores, two threads each.
     const MAX_CPUS: u16 = 16;
+    /// `amd_pstate` as with the vendor's firmware.
+    const NATIVE_CPPC: bool = true;
 
-    /// No tables yet: the flow halts at its checkpoint before them.
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
-        fstart_platform_amd::acpi::Board::default()
+        acpi::acpi(ucsi_mailbox()).unwrap_or_else(|_| {
+            fstart_log::error!("lotus: board ACPI");
+            Default::default()
+        })
     }
+
+    /// The SoC's devices as the unit has them ([`acpi::fch_baseline`]).
+    fn acpi_soc_sb_aml(
+        _soc: fstart_platform_amd::board::SocId,
+    ) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
+        phoenix::acpi::sb_aml(&acpi::fch_baseline(), CONFIG.i2c)
+            .map_err(|e| alloc::format!("lotus SoC AML: {e:?}"))
+    }
+}
+
+/// The UCSI mailbox: a page of the firmware's own DRAM, which the memory
+/// map keeps from the OS's allocator.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+fn ucsi_mailbox() -> u32 {
+    #[repr(C, align(4096))]
+    struct Page([u8; 4096]);
+    static mut MAILBOX: Page = Page([0; 4096]);
+    core::ptr::addr_of!(MAILBOX) as u32
+}
+
+/// Host builds (the ACPI baseline) describe a mailbox at a fixed page.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+fn ucsi_mailbox() -> u32 {
+    0x0981_f000
 }
