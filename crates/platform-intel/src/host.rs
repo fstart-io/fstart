@@ -193,10 +193,11 @@ pub fn compilation_plan(
                 environment: "FSTART_SMM_COREBOOT_HEADER".into(),
             });
         }
+        let stack_sizes_flag = if ram { "" } else { " -Zemit-stack-sizes" };
         units.push(CompilationUnit {
             name: row.role.name().into(), cargo_target: CargoTarget::BoardBinary, target: plan.target(),
             features: row.features.clone(), build_std: Some("core,alloc".into()), release_only: false,
-            rustflags: flags(&format!("-Zub-checks=no -Crelocation-model={relocation_model} -Ccode-model=small -Clink-arg=-no-pie -Zplt=yes --cfg sha1_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg sha2_backend_soft=\"compact\"")),
+            rustflags: flags(&format!("-Zub-checks=no -Crelocation-model={relocation_model} -Ccode-model=small -Clink-arg=-no-pie -Zplt=yes --cfg sha1_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg sha2_backend_soft=\"compact\"{stack_sizes_flag}")),
             linker_script: Some(fstart_image_build::linker::resolved_intel(&plan.reservations, row.role, !plan.intel_fit, plan.platform, plan.intel_fit)?),
             environment_values: std::collections::BTreeMap::new(),
             bindings,

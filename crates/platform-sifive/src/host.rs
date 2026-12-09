@@ -119,6 +119,7 @@ pub fn resolve(
             ("_stack_top".into(), stack.end()?),
             ("_FSTART_HEAP".into(), heap.base),
         ]),
+        stack_audit: None,
     };
     expectations.validate().map_err(|e| e.to_string())?;
 

@@ -366,7 +366,7 @@ impl crate::IntelPlatform for IronlakeIbexPeak {
     /// coreboot `DCACHE_RAM_BASE`/`DCACHE_RAM_SIZE` for Ironlake.
     const CAR_BASE: u64 = 0xfefc_0000;
     const CAR_SIZE: u64 = 0x10000;
-    const BOOTBLOCK_STACK: u64 = 0x4000;
+    const BOOTBLOCK_STACK: u64 = 0x6000;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-25-02", "06-25-05"];
 }
 

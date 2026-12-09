@@ -91,6 +91,7 @@ pub fn resolved_ram_stage(
         }),
         stored_flags: None,
         symbols: std::collections::BTreeMap::new(),
+        stack_audit: None,
     };
     expectations.validate()?;
     Ok(ResolvedRamStage {
@@ -191,6 +192,7 @@ impl Xip {
             .into_iter()
             .chain((self.heap.size != 0).then(|| ("_FSTART_HEAP".into(), self.heap.base)))
             .collect(),
+            stack_audit: None,
         })
     }
 }
@@ -454,6 +456,7 @@ pub fn resolved_intel(
     } else {
         write_x86_car_symbols(&mut out, platform, false);
     }
+    out.push_str(" .stack_sizes 0 : { *(.stack_sizes) }\n");
     out.push_str(" ASSERT(_bss_end <= ORIGIN(HEAP), \"data/BSS exceed fixed capacity\")\n}\n");
     Ok(out)
 }

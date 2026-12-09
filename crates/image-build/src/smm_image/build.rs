@@ -1,12 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::mem::{align_of, size_of};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
 use object::{
     Object, ObjectSection, ObjectSymbol, RelocationKind, RelocationTarget, SectionFlags,
-    SectionKind, SymbolKind,
+    SectionKind,
+};
+
+use crate::stack_audit::{
+    IndirectControlFlow, StackAudit, TextFunction, audit_x86_stack, collect_text_functions,
 };
 
 use zerocopy::IntoBytes;
@@ -915,56 +919,6 @@ fn is_panic_symbol(name: &str) -> bool {
         .any(|marker| name.contains(marker))
 }
 
-#[derive(Debug, Clone)]
-struct TextFunction {
-    start: u64,
-    end: u64,
-    name: String,
-}
-
-fn collect_text_functions(
-    file: &object::File<'_>,
-    text_index: object::SectionIndex,
-) -> Vec<TextFunction> {
-    let mut by_start: BTreeMap<u64, TextFunction> = BTreeMap::new();
-    for symbol in file.symbols() {
-        if symbol.is_undefined()
-            || symbol.section_index() != Some(text_index)
-            || symbol.kind() != SymbolKind::Text
-            || symbol.size() == 0
-        {
-            continue;
-        }
-        let Ok(name) = symbol.name() else {
-            continue;
-        };
-        if name.is_empty() {
-            continue;
-        }
-        let start = symbol.address();
-        let Some(end) = start.checked_add(symbol.size()) else {
-            continue;
-        };
-        by_start
-            .entry(start)
-            .and_modify(|existing| {
-                // Prefer the entry symbol name or longer range if aliases share an address.
-                let longer = end > existing.end;
-                existing.end = existing.end.max(end);
-                if name == "fstart_smm_handler" || (existing.name != "fstart_smm_handler" && longer)
-                {
-                    existing.name = name.to_string();
-                }
-            })
-            .or_insert_with(|| TextFunction {
-                start,
-                end,
-                name: name.to_string(),
-            });
-    }
-    by_start.into_values().collect()
-}
-
 fn enclosing_symbol_name<'a>(
     functions: &'a [TextFunction],
     text_symbols: &'a [(u64, String)],
@@ -1002,7 +956,7 @@ fn assert_no_traps_or_panic_calls(elf: &Path, file: &object::File<'_>) -> Result
         .checked_add(bytes.len() as u64)
         .ok_or(BuildError::Overflow)?;
     let bitness = if file.is_64() { 64 } else { 32 };
-    let functions = collect_text_functions(file, text.index());
+    let functions = collect_text_functions(file, text.index(), Some("fstart_smm_handler"));
 
     let mut text_symbols: Vec<(u64, String)> = file
         .symbols()
@@ -1094,426 +1048,27 @@ fn assert_no_traps_or_panic_calls(elf: &Path, file: &object::File<'_>) -> Result
     Ok(())
 }
 
-fn read_uleb128(bytes: &[u8], cursor: &mut usize) -> Option<u64> {
-    let mut result = 0u64;
-    let mut shift = 0u32;
-    loop {
-        let byte = *bytes.get(*cursor)?;
-        *cursor += 1;
-        let value = u64::from(byte & 0x7f);
-        if shift >= 64 || (shift == 63 && value > 1) {
-            return None;
-        }
-        result |= value << shift;
-        if byte & 0x80 == 0 {
-            return Some(result);
-        }
-        shift += 7;
-    }
-}
-
-/// Parse ELF `.stack_sizes` entries: `(function_vma, frame_bytes)`.
-fn parse_stack_sizes(
-    elf: &Path,
-    file: &object::File<'_>,
-) -> Result<Option<BTreeMap<u64, u64>>, BuildError> {
-    let Some(section) = file.section_by_name(".stack_sizes") else {
-        return Ok(None);
-    };
-    let data = section.data().map_err(|e| {
-        BuildError::Tool(format!(
-            "failed to read .stack_sizes in {}: {e}",
-            elf.display()
-        ))
-    })?;
-    let addr_len = if file.is_64() { 8 } else { 4 };
-    let mut cursor = 0usize;
-    let mut map = BTreeMap::new();
-    while cursor < data.len() {
-        let addr_bytes = data.get(cursor..cursor + addr_len).ok_or_else(|| {
-            BuildError::Tool(format!(
-                "truncated .stack_sizes address at offset {cursor:#x} in {}",
-                elf.display()
-            ))
-        })?;
-        let addr = if file.is_64() {
-            u64::from_le_bytes(addr_bytes.try_into().expect("8 bytes"))
-        } else {
-            u64::from(u32::from_le_bytes(addr_bytes.try_into().expect("4 bytes")))
-        };
-        cursor += addr_len;
-        let size = read_uleb128(data, &mut cursor).ok_or_else(|| {
-            BuildError::Tool(format!(
-                "invalid ULEB128 in .stack_sizes at offset {cursor:#x} in {}",
-                elf.display()
-            ))
-        })?;
-        map.entry(addr)
-            .and_modify(|existing: &mut u64| *existing = (*existing).max(size))
-            .or_insert(size);
-    }
-    Ok(Some(map))
-}
-
-/// Prove via `iced-x86` disassembly that a `.stack_sizes`-less function (such
-/// as `compiler_builtins`'s naked assembly `memcpy`/`memset`/`memmove`) is a
-/// pure leaf that never modifies the stack pointer and never transfers control
-/// outside `[func_start, func_end)` except via plain `ret`.
-fn is_zero_stack_leaf(bitness: u32, func_bytes: &[u8], func_start: u64, func_end: u64) -> bool {
-    if func_bytes.is_empty() {
-        return false;
-    }
-    let mut decoder = Decoder::with_ip(bitness, func_bytes, func_start, DecoderOptions::NONE);
-    while decoder.can_decode() {
-        let insn = decoder.decode();
-        if insn.is_invalid() {
-            return false;
-        }
-        match insn.mnemonic() {
-            Mnemonic::Call
-            | Mnemonic::Push
-            | Mnemonic::Pusha
-            | Mnemonic::Pushad
-            | Mnemonic::Pushf
-            | Mnemonic::Pushfd
-            | Mnemonic::Pushfq
-            | Mnemonic::Pop
-            | Mnemonic::Popa
-            | Mnemonic::Popad
-            | Mnemonic::Popf
-            | Mnemonic::Popfd
-            | Mnemonic::Popfq
-            | Mnemonic::Enter
-            | Mnemonic::Leave
-            | Mnemonic::Retf
-            | Mnemonic::Iret
-            | Mnemonic::Iretd
-            | Mnemonic::Iretq
-            | Mnemonic::Int
-            | Mnemonic::Int1
-            | Mnemonic::Int3
-            | Mnemonic::Into
-            | Mnemonic::Syscall
-            | Mnemonic::Sysenter
-            | Mnemonic::Sysexit
-            | Mnemonic::Sysret
-            | Mnemonic::Lss
-            | Mnemonic::Ud0
-            | Mnemonic::Ud1
-            | Mnemonic::Ud2 => return false,
-            Mnemonic::Ret if insn.op_count() != 0 => return false,
-            Mnemonic::Jmp
-                if !matches!(
-                    insn.op0_kind(),
-                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-                ) =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-        for op in 0..insn.op_count() {
-            match insn.op_kind(op) {
-                OpKind::Register => {
-                    if matches!(
-                        insn.op_register(op),
-                        Register::RSP | Register::ESP | Register::SP | Register::SPL
-                    ) {
-                        return false;
-                    }
-                }
-                OpKind::Memory => {
-                    if matches!(
-                        insn.memory_base(),
-                        Register::RSP | Register::ESP | Register::SP | Register::SPL
-                    ) || matches!(
-                        insn.memory_index(),
-                        Register::RSP | Register::ESP | Register::SP | Register::SPL
-                    ) {
-                        return false;
-                    }
-                }
-                OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {
-                    let target = insn.near_branch_target();
-                    if target < func_start || target >= func_end {
-                        return false;
-                    }
-                }
-                OpKind::FarBranch16 | OpKind::FarBranch32 => return false,
-                _ => {}
-            }
-        }
-    }
-    true
-}
-
-/// If `insn` is `and rsp/esp/sp, -N` with a power-of-two alignment mask `-N`,
-/// returns the worst-case stack slack (`N - 1` bytes) introduced by dynamic
-/// alignment. Returns `None` if the operand is not a constant power-of-two
-/// alignment mask.
-fn stack_realign_slack(insn: &iced_x86::Instruction, is_64: bool) -> Option<u64> {
-    let imm = match insn.op1_kind() {
-        OpKind::Immediate8 => insn.immediate8() as i8 as i64 as u64,
-        OpKind::Immediate8to16 => insn.immediate8to16() as i64 as u64,
-        OpKind::Immediate8to32 => insn.immediate8to32() as i64 as u64,
-        OpKind::Immediate8to64 => insn.immediate8to64() as u64,
-        OpKind::Immediate16 => insn.immediate16() as i16 as i64 as u64,
-        OpKind::Immediate32 => insn.immediate32() as i32 as i64 as u64,
-        OpKind::Immediate32to64 => insn.immediate32to64() as u64,
-        OpKind::Immediate64 => insn.immediate64(),
-        _ => return None,
-    };
-    let mask = if is_64 {
-        imm
-    } else {
-        imm | 0xffff_ffff_0000_0000
-    };
-    let align = mask.wrapping_neg();
-    if align >= 2 && align.is_power_of_two() && align <= 0x10000 {
-        Some(align - 1)
-    } else {
-        None
-    }
-}
-
 /// Static worst-case stack-depth proof from `fstart_smm_handler` using LLVM's
 /// `.stack_sizes` metadata and `iced-x86` call-graph reconstruction.
-///
-/// Note: `.stack_sizes` records compiler-generated stack frames; hand-written
-/// inline `asm!` that adjusts `rsp`/`esp` inside a Rust function is not
-/// tracked by LLVM's `.stack_sizes` emission. Constant power-of-two stack
-/// realignment (`and rsp/esp, -N`) adds `N - 1` bytes of conservative slack;
-/// non-constant stack realignment and all indirect calls/jumps (switch jump
-/// tables are disabled via `-Cjump-tables=no`) are rejected directly.
 fn audit_stack_sizes(elf: &Path, file: &object::File<'_>, budget: u32) -> Result<u64, BuildError> {
-    let mut stack_sizes = parse_stack_sizes(elf, file)?.ok_or_else(|| {
-        BuildError::Tool(format!(
-            "SMM blob is missing .stack_sizes section (compile with -Zemit-stack-sizes) in {}",
-            elf.display()
-        ))
-    })?;
-    let text = file
-        .section_by_name(".text")
-        .ok_or_else(|| BuildError::Tool(format!("no .text section in {}", elf.display())))?;
-    let bytes = text
-        .data()
-        .map_err(|e| BuildError::Tool(format!("failed to read .text in {}: {e}", elf.display())))?;
-    let text_vma = text.address();
-    let text_end = text_vma
-        .checked_add(bytes.len() as u64)
-        .ok_or(BuildError::Overflow)?;
-    let functions = collect_text_functions(file, text.index());
-    let func_by_addr: BTreeMap<u64, &TextFunction> =
-        functions.iter().map(|f| (f.start, f)).collect();
-
-    let entry = functions
-        .iter()
-        .find(|f| f.name == "fstart_smm_handler")
-        .ok_or_else(|| {
-            BuildError::Tool(format!(
-                "fstart_smm_handler STT_FUNC symbol not found for stack audit in {}",
-                elf.display()
-            ))
-        })?;
-
-    let is_64 = file.is_64();
-    let bitness = if is_64 { 64 } else { 32 };
-    let ret_addr_bytes = if is_64 { 8u64 } else { 4u64 };
     // Conservative entry-stub overhead: up to 15 bytes from `and $-16, sp`
     // alignment + entry stub call frame (8B return addr on x86_64; 12B align +
     // 4B arg push + 4B return addr on i686) + 8B optional stack-bottom canary.
-    let entry_overhead = if is_64 {
+    let entry_overhead = if file.is_64() {
         16 + 8 + 8
     } else {
         16 + 12 + 4 + 4 + 8
     };
-
-    // Build outgoing direct-call and tail-call edges for every reachable function.
-    // Edge tuples: (callee_addr, call_push_bytes).
-    let mut edges: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
-    let mut queue = vec![entry.start];
-    let mut visited = BTreeSet::new();
-
-    while let Some(addr) = queue.pop() {
-        if !visited.insert(addr) {
-            continue;
-        }
-        let func = func_by_addr.get(&addr).ok_or_else(|| {
-            BuildError::Tool(format!(
-                "SMM call target {addr:#x} has no STT_FUNC symbol in {}",
-                elf.display()
-            ))
-        })?;
-        if func.start < text_vma || func.end > text_end {
-            return Err(BuildError::Tool(format!(
-                "SMM function {} lies outside .text in {}",
-                func.name,
-                elf.display()
-            )));
-        }
-        let start_off = (func.start - text_vma) as usize;
-        let end_off = (func.end - text_vma) as usize;
-        let func_bytes = &bytes[start_off..end_off];
-        if let std::collections::btree_map::Entry::Vacant(entry) = stack_sizes.entry(addr) {
-            if is_zero_stack_leaf(bitness, func_bytes, func.start, func.end) {
-                entry.insert(0);
-            } else {
-                return Err(BuildError::Tool(format!(
-                    "SMM reachable function {} ({addr:#x}) has no .stack_sizes entry in {}",
-                    func.name,
-                    elf.display()
-                )));
-            }
-        }
-        let mut decoder = Decoder::with_ip(bitness, func_bytes, func.start, DecoderOptions::NONE);
-        let mut out = Vec::new();
-        let mut align_slack = 0u64;
-        while decoder.can_decode() {
-            let insn = decoder.decode();
-            if insn.mnemonic() == Mnemonic::And
-                && insn.op0_kind() == OpKind::Register
-                && matches!(
-                    insn.op0_register(),
-                    Register::RSP | Register::ESP | Register::SP
-                )
-            {
-                if let Some(slack) = stack_realign_slack(&insn, is_64) {
-                    align_slack = align_slack.checked_add(slack).ok_or(BuildError::Overflow)?;
-                } else {
-                    return Err(BuildError::Tool(format!(
-                        "SMM function {}+{:#x} dynamically realigns the stack pointer, breaking static stack-depth proof in {}",
-                        func.name,
-                        insn.ip() - func.start,
-                        elf.display()
-                    )));
-                }
-            }
-            if insn.mnemonic() == Mnemonic::Call {
-                if matches!(
-                    insn.op0_kind(),
-                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-                ) {
-                    let target = insn.near_branch_target();
-                    out.push((target, ret_addr_bytes));
-                    queue.push(target);
-                } else {
-                    return Err(BuildError::Tool(format!(
-                        "SMM function {}+{:#x} performs an indirect call, breaking static stack-depth proof in {}",
-                        func.name,
-                        insn.ip() - func.start,
-                        elf.display()
-                    )));
-                }
-            } else if insn.mnemonic() == Mnemonic::Jmp
-                && !matches!(
-                    insn.op0_kind(),
-                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-                )
-            {
-                return Err(BuildError::Tool(format!(
-                    "SMM function {}+{:#x} performs an indirect jump, breaking static stack-depth proof in {}",
-                    func.name,
-                    insn.ip() - func.start,
-                    elf.display()
-                )));
-            } else if matches!(
-                insn.op0_kind(),
-                OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-            ) {
-                let target = insn.near_branch_target();
-                if target < func.start || target >= func.end {
-                    // Tail call or cross-function branch: does not push a new
-                    // return address, but the callee executes on this stack.
-                    out.push((target, 0));
-                    queue.push(target);
-                }
-            }
-        }
-        if align_slack != 0 {
-            let entry = stack_sizes.get_mut(&addr).unwrap();
-            *entry = entry.checked_add(align_slack).ok_or(BuildError::Overflow)?;
-        }
-        edges.insert(addr, out);
-    }
-
-    // DFS with cycle detection and memoization.
-    let mut memo: BTreeMap<u64, (u64, Vec<(String, u64)>)> = BTreeMap::new();
-    let mut active: Vec<u64> = Vec::new();
-
-    #[allow(clippy::type_complexity)]
-    fn dfs(
-        addr: u64,
-        elf: &Path,
-        func_by_addr: &BTreeMap<u64, &TextFunction>,
-        stack_sizes: &BTreeMap<u64, u64>,
-        edges: &BTreeMap<u64, Vec<(u64, u64)>>,
-        active: &mut Vec<u64>,
-        memo: &mut BTreeMap<u64, (u64, Vec<(String, u64)>)>,
-    ) -> Result<(u64, Vec<(String, u64)>), BuildError> {
-        if let Some(cached) = memo.get(&addr) {
-            return Ok(cached.clone());
-        }
-        if let Some(pos) = active.iter().position(|&a| a == addr) {
-            let cycle = active[pos..]
-                .iter()
-                .chain(core::iter::once(&addr))
-                .map(|a| func_by_addr[a].name.as_str())
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            return Err(BuildError::Tool(format!(
-                "SMM call graph contains recursion ({cycle}), breaking static stack-depth proof in {}",
-                elf.display()
-            )));
-        }
-        active.push(addr);
-        let frame = stack_sizes[&addr];
-        let mut worst_child = 0u64;
-        let mut worst_chain = Vec::new();
-        if let Some(callees) = edges.get(&addr) {
-            for &(callee, push_bytes) in callees {
-                let (callee_total, callee_chain) =
-                    dfs(callee, elf, func_by_addr, stack_sizes, edges, active, memo)?;
-                let cost = push_bytes
-                    .checked_add(callee_total)
-                    .ok_or(BuildError::Overflow)?;
-                if cost > worst_child {
-                    worst_child = cost;
-                    worst_chain = callee_chain;
-                }
-            }
-        }
-        active.pop();
-        let total = frame.checked_add(worst_child).ok_or(BuildError::Overflow)?;
-        let mut chain = vec![(func_by_addr[&addr].name.clone(), frame)];
-        chain.extend(worst_chain);
-        memo.insert(addr, (total, chain.clone()));
-        Ok((total, chain))
-    }
-
-    let (handler_worst, chain) = dfs(
-        entry.start,
-        elf,
-        &func_by_addr,
-        &stack_sizes,
-        &edges,
-        &mut active,
-        &mut memo,
-    )?;
-    let total = handler_worst
-        .checked_add(entry_overhead)
-        .ok_or(BuildError::Overflow)?;
-    if total > u64::from(budget) {
-        let trace = chain
-            .iter()
-            .map(|(name, frame)| format!("{name} ({frame}B)"))
-            .collect::<Vec<_>>()
-            .join(" -> ");
-        return Err(BuildError::Tool(format!(
-            "SMM worst-case stack {total}B (entry overhead {entry_overhead}B + {trace}) exceeds stack_size budget {budget}B in {}",
-            elf.display()
-        )));
-    }
-    Ok(total)
+    let spec = StackAudit {
+        entry_symbol: "fstart_smm_handler".into(),
+        budget: u64::from(budget),
+        entry_overhead,
+        indirect: IndirectControlFlow::Forbid,
+        panic_paths: crate::stack_audit::PanicPaths::Audit,
+    };
+    let report = audit_x86_stack(file, &spec)
+        .map_err(|e| BuildError::Tool(format!("SMM {e} in {}", elf.display())))?;
+    Ok(report.worst_bytes)
 }
 
 fn find_got_indirect(
