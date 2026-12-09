@@ -162,6 +162,7 @@ pub const EC: fstart_driver_chromeec::acpi::Ec = fstart_driver_chromeec::acpi::E
     pd: true,
     tablet_mode: true,
     keyboard_backlight: true,
+    memmap: fstart_driver_chromeec::MEMMAP,
 };
 
 /// The EC: an 8042 keyboard to the OS, an ACPI EC with the lid, AC and
