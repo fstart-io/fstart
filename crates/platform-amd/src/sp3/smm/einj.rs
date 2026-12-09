@@ -13,23 +13,31 @@ use fstart_driver_amd::smn::Smn;
 use fstart_pci::ConfigRegionAccess;
 use zerocopy::IntoBytes;
 
-struct State {
-    enabled: bool,
-    active: bool,
-    failed: bool,
-    attempts: u8,
-    saved_nbio: Option<(u8, [u32; 3])>,
+/// The target socket and its NBIO address-match registers (control, low,
+/// high) before an injection changed them.
+type SavedNbio = (u8, [u32; 3]);
+
+/// Injections a boot may attempt.
+const MAX_ATTEMPTS: u8 = 4;
+
+#[derive(Clone, Copy)]
+enum State {
+    /// Not supported, or the targets did not validate.
+    Disabled,
+    /// A PSP command failed: no other is sent.
+    Failed,
+    /// Waiting for BEGIN.
+    Idle { attempts: u8 },
+    /// Between BEGIN and END: at most one injection, with what it changed.
+    Open {
+        attempts: u8,
+        saved_nbio: Option<SavedNbio>,
+    },
 }
 struct Shared(UnsafeCell<State>);
 // SAFETY: only the shared SMM dispatcher owner accesses STATE, never APs.
 unsafe impl Sync for Shared {}
-static STATE: Shared = Shared(UnsafeCell::new(State {
-    enabled: false,
-    active: false,
-    failed: false,
-    attempts: 0,
-    saved_nbio: None,
-}));
+static STATE: Shared = Shared(UnsafeCell::new(State::Disabled));
 
 // Keep this crate-local: exporting a static address across crate boundaries
 // introduces a forbidden GOT relocation into the standalone SMM image.
@@ -104,25 +112,30 @@ pub unsafe fn init(
     write(BACKEND_STATUS, result.map_or_else(status, |_| 0));
     // SAFETY: only this dispatcher accesses the state.
     let state = unsafe { &mut *state() };
-    state.enabled = result.is_ok() && validate_target();
-    state.failed = result.is_err();
-    if state.enabled {
+    *state = if result.is_err() {
+        State::Failed
+    } else if validate_target() {
+        State::Idle { attempts: 0 }
+    } else {
+        State::Disabled
+    };
+    if matches!(state, State::Idle { .. }) {
         write(SUPPORTED, MEMORY_CORRECTABLE.into());
         write(STATUS, 0);
     }
 }
 
+/// Close the operation and restore what its injection changed.
 unsafe fn end(
-    state: &mut State,
+    saved_nbio: Option<SavedNbio>,
     mailbox: &Mailbox<impl C2pTransport>,
     timer: &impl Timer,
     smns: &[Smn<impl ConfigRegionAccess>; 2],
 ) -> Result<(), PspError> {
-    state.active = false;
     let result = unsafe { send(mailbox, timer, Control::END) };
     write(BACKEND_STATUS + 24, result.map_or_else(status, |_| 0));
     if result.is_ok()
-        && let Some((socket, [control, low, high])) = state.saved_nbio.take()
+        && let Some((socket, [control, low, high])) = saved_nbio
     {
         let Some(smn) = smns.get(usize::from(socket)) else {
             return Err(PspError::Status {
@@ -152,13 +165,13 @@ pub unsafe fn dispatch(
 ) {
     // SAFETY: only the shared SMM dispatcher owner accesses the state.
     let s = unsafe { &mut *state() };
-    if !s.enabled || s.failed {
+    if matches!(s, State::Disabled | State::Failed) {
         write(STATUS, 1);
         return;
     }
     write(BUSY, 1);
-    let result = match command {
-        SW_BEGIN if !s.active && s.attempts < 4 => {
+    let result = match (command, *s) {
+        (SW_BEGIN, State::Idle { attempts }) if attempts < MAX_ATTEMPTS => {
             // Clear stale parameters; every operation needs fresh type
             // and address input, including after an invalid request.
             for offset in (PARAMETERS..PARAMETERS + 40).step_by(8) {
@@ -167,19 +180,33 @@ pub unsafe fn dispatch(
             // SAFETY: dispatch ownership and registered C2P page.
             let result = unsafe { send(mailbox, timer, Control::BEGIN) };
             write(BACKEND_STATUS + 8, result.map_or_else(status, |_| 0));
-            s.active = result.is_ok();
+            if result.is_ok() {
+                *s = State::Open {
+                    attempts,
+                    saved_nbio: None,
+                };
+            }
             result.map(|_| 0)
         }
-        SW_EXECUTE if s.active && s.attempts < 4 => {
-            s.attempts += 1;
+        (
+            SW_EXECUTE,
+            State::Open {
+                attempts,
+                saved_nbio,
+            },
+        ) if attempts < MAX_ATTEMPTS => {
+            let attempts = attempts + 1;
+            *s = State::Open {
+                attempts,
+                saved_nbio,
+            };
             // SAFETY: fixed, bounded 36-byte request. Copy once so later
             // OS changes cannot change the validated injection target.
             let mut p = Parameters::default();
             for (byte, address) in p.as_mut_bytes().iter_mut().zip(BASE + PARAMETERS..) {
                 *byte = unsafe { fstart_core::mmio::read8(address as *const u8) };
             }
-            let request = s
-                .saved_nbio
+            let request = saved_nbio
                 .is_none()
                 .then(|| p.target(owned))
                 .flatten()
@@ -189,7 +216,8 @@ pub unsafe fn dispatch(
                 None => {
                     // Linux returns immediately on INVALID and does not
                     // execute END_OPERATION. Close the PSP operation here.
-                    unsafe { end(s, mailbox, timer, smns) }.map(|_| 2)
+                    *s = State::Idle { attempts };
+                    unsafe { end(saved_nbio, mailbox, timer, smns) }.map(|_| 2)
                 }
                 Some((address, target, smn)) => {
                     // Patch only the trigger's fixed GAS address, never
@@ -198,14 +226,13 @@ pub unsafe fn dispatch(
                     // The donor saves these before action 4 and restores
                     // them after action 3 (1d54 / 1f38). Do not leave the
                     // NBIO address-match state changed by an experiment.
-                    if s.saved_nbio.is_none() {
-                        s.saved_nbio = Some((
-                            target.socket,
-                            smn.with_saved_index(|s| {
-                                [s.read32(0x1d840), s.read32(0x1d848), s.read32(0x1d84c)]
-                            }),
-                        ));
-                    }
+                    let saved = smn.with_saved_index(|s| {
+                        [s.read32(0x1d840), s.read32(0x1d848), s.read32(0x1d84c)]
+                    });
+                    *s = State::Open {
+                        attempts,
+                        saved_nbio: Some((target.socket, saved)),
+                    };
                     // SAFETY: as above; no arbitrary address/type reaches PSP.
                     let result =
                         unsafe { send(mailbox, timer, CorrectableMemory::new(address, target)) };
@@ -214,7 +241,16 @@ pub unsafe fn dispatch(
                 }
             }
         }
-        SW_END if s.active => unsafe { end(s, mailbox, timer, smns) }.map(|_| 0),
+        (
+            SW_END,
+            State::Open {
+                attempts,
+                saved_nbio,
+            },
+        ) => {
+            *s = State::Idle { attempts };
+            unsafe { end(saved_nbio, mailbox, timer, smns) }.map(|_| 0)
+        }
         _ => Ok(2),
     };
     let acpi_status = match result {
@@ -222,10 +258,12 @@ pub unsafe fn dispatch(
         Err(error) => {
             // A completed PSP rejection can be closed and restored. A
             // timeout cannot: the PSP may still be using the C2P page.
-            if matches!(error, PspError::Status { .. }) && s.active {
-                let _ = unsafe { end(s, mailbox, timer, smns) };
+            if let PspError::Status { .. } = error
+                && let State::Open { saved_nbio, .. } = *s
+            {
+                let _ = unsafe { end(saved_nbio, mailbox, timer, smns) };
             }
-            s.failed = true;
+            *s = State::Failed;
             1
         }
     };

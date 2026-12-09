@@ -242,34 +242,40 @@ fn post_training(smn: &Smn<impl ConfigRegionAccess>, topology: &Topology) {
 struct Training<'a, S, P> {
     die: &'a Die<S, P>,
     descriptors: &'a [Descriptor],
-    mapped: Option<Topology>,
-    configured: bool,
+    progress: Progress,
 }
+
+#[derive(Clone, Copy)]
+enum Progress {
+    Started,
+    Mapped(Topology),
+    Configured(Topology),
+}
+
 impl<S: Soc, P: ConfigRegionAccess + Copy> Hooks for Training<'_, S, P> {
     type Error = Error;
 
     fn mapped(&mut self, unit: &UnitView<'_>) -> Result<(), Error> {
-        if self.mapped.is_some() {
+        let Progress::Started = self.progress else {
             return Err(DxioError::StateMachine {
                 state: state::MAPPED,
             }
             .into());
-        }
+        };
         let (topology, map) = Topology::mapped(unit.engines, self.descriptors)?;
         remap(&self.die.smn(), map);
-        self.mapped = Some(topology);
+        self.progress = Progress::Mapped(topology);
         Ok(())
     }
     fn configured(&mut self, _unit: &UnitView<'_>) -> Result<(), Error> {
-        let state = DxioError::StateMachine {
-            state: state::CONFIGURED,
+        let Progress::Mapped(topology) = self.progress else {
+            return Err(DxioError::StateMachine {
+                state: state::CONFIGURED,
+            }
+            .into());
         };
-        if self.configured {
-            return Err(state.into());
-        }
-        let mapped = self.mapped.as_ref().ok_or(state)?;
-        configured(&self.die.smn(), &self.die.pci(), mapped);
-        self.configured = true;
+        configured(&self.die.smn(), &self.die.pci(), &topology);
+        self.progress = Progress::Configured(topology);
         Ok(())
     }
     // The board released PERST before the training.
@@ -340,20 +346,25 @@ pub unsafe fn train<S: Soc>(
     let mut training = Training {
         die,
         descriptors,
-        mapped: None,
-        configured: false,
+        progress: Progress::Started,
     };
     run(&mut unit, &mut training, timer, &RULES, TIMEOUT_US)?;
     // The two requested return events must precede success.
-    let mut topology = training.mapped.ok_or(DxioError::StateMachine {
-        state: state::MAPPED,
-    })?;
-    if !training.configured {
-        return Err(DxioError::StateMachine {
-            state: state::CONFIGURED,
+    let mut topology = match training.progress {
+        Progress::Configured(topology) => topology,
+        Progress::Started => {
+            return Err(DxioError::StateMachine {
+                state: state::MAPPED,
+            }
+            .into());
         }
-        .into());
-    }
+        Progress::Mapped(_) => {
+            return Err(DxioError::StateMachine {
+                state: state::CONFIGURED,
+            }
+            .into());
+        }
+    };
     unit.read_back()?;
     let inhibit = smn.reg(pcie::link_status(0)).get();
     topology.training_done(unit.engines(), descriptors, inhibit)?;
