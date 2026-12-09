@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The Phoenix silicon init as the steps of [`Init`], up to its checkpoint:
-//! [`Init::init_fch`] checks the SMU, logs the data fabric's routes to the
-//! root complex as the PSP left them and the memory map, and programs the
-//! board's early GPIOs. MPIO, the NBIO, CCX/MP, SMM, PCI and the tables
-//! aren't ported yet: the later steps' types are uninhabited, and
+//! [`Init::init_fch`] checks the SMU, routes the root complex and runs the
+//! NBIO early init ([`super::fabric`]), logs the memory map and programs
+//! the board's early GPIOs. MPIO, CCX/MP, SMM, PCI and the tables aren't
+//! ported yet: the later steps' types are uninhabited, and
 //! [`Init::train_dxio`] fails.
-use super::{Config, ECAM, ECAM_BUSES, Phoenix};
+use super::{Config, ECAM, ECAM_BUSES, Phoenix, fabric::Routed};
 use crate::soc::{Ctx, Entered, Fabric, Hw, Init, Soc as _};
 use core::convert::Infallible;
 use fstart_arch::x86::{cpu::msr::NativeMsr, mp::GenericX86CpuDriver};
 use fstart_core::description::PciRootInfo;
 use fstart_driver_amd::{
     ccx::{brand, phx::Identity, tsc::Tsc},
-    df::{self, v4},
+    df,
     fch::{
         FchHw, Native,
         gpio::{Gpio, Pad, Pull},
@@ -32,7 +32,9 @@ impl Init for Phoenix {
     type Hw = Hw<Self>;
     type Lanes<'a> = ();
     type Runtime = ();
-    type FchUp = ();
+    /// The root bridge as routed, for enumeration and the tables
+    /// ([`Routed::fabric`]).
+    type FchUp = Routed;
     type Trained = Infallible;
     type Chipset = Infallible;
     type Cpu = GenericX86CpuDriver;
@@ -87,10 +89,10 @@ impl Init for Phoenix {
         psp::Variant::Rv
     }
 
-    /// The early silicon checks: the SMU answers, the DF routes the root
-    /// complex, the memory map; then the board's early GPIOs. The board's
-    /// own work comes next, then its checkpoint.
-    fn init_fch(ctx: &Ctx<'_, Self>) -> Result<(), &'static str> {
+    /// The SMU answers, the DF routes the root complex, the NBIO early
+    /// init; the memory map, then the board's early GPIOs. The board's own
+    /// work comes next, then its checkpoint.
+    fn init_fch(ctx: &Ctx<'_, Self>) -> Result<Routed, &'static str> {
         let die = &ctx.hw.dies[0];
         let mut delay = ctx.clock;
         let smn = die.smn();
@@ -101,27 +103,7 @@ impl Init for Phoenix {
         let name = brand::read(&smu, v13_0_4::GET_NAME);
         fstart_log::info!("phoenix: {}", brand::as_str(&name).trim_end());
 
-        // SAFETY: node 0's DF, BSP only.
-        let df = unsafe { v4::Df::new(die.pci(), 0) };
-        let ioms = u16::from(die.ioms_fabric_id());
-        let buses = v4::bus_routes(&df)
-            .ok()
-            .and_then(|routes| routes.into_iter().find(|r| r.destination == ioms))
-            .ok_or("data fabric bus map")?
-            .buses;
-        fstart_log::info!("phoenix: root complex buses {}-{}", buses.base, buses.limit);
-        let mine = |route: &v4::Route| route.enabled() && route.destination == ioms;
-        let rules = v4::PHOENIX_MMIO;
-        for route in (0..rules.pairs).map(|pair| v4::mmio_route(&df, rules, pair)) {
-            if mine(&route) {
-                fstart_log::info!("phoenix: MMIO {}..{}", Hex(route.base), Hex(route.end));
-            }
-        }
-        for route in (0..v4::IO_PAIRS).map(|pair| v4::io_route(&df, pair)) {
-            if mine(&route) {
-                fstart_log::info!("phoenix: I/O {}..{}", Hex(route.base), Hex(route.end));
-            }
-        }
+        let routed = super::fabric::init(ctx)?;
 
         let memory = ctx.memory;
         fstart_log::info!(
@@ -142,11 +124,11 @@ impl Init for Phoenix {
         for table in ctx.config.fch.early_gpios {
             gpio.configure(table, &[]).map_err(|_| "board GPIOs")?;
         }
-        Ok(())
+        Ok(routed)
     }
 
     /// Phoenix trains its links through MPIO, which isn't ported.
-    fn train_dxio(_: &Ctx<'_, Self>, (): (), (): ()) -> Result<Infallible, &'static str> {
+    fn train_dxio(_: &Ctx<'_, Self>, _: Routed, (): ()) -> Result<Infallible, &'static str> {
         Err("MPIO")
     }
 

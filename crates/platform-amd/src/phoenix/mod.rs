@@ -2,14 +2,17 @@
 //! AMD Phoenix and Hawk Point on the flow, up to a checkpoint.
 //!
 //! The flow reaches the checkpoint after [`crate::soc::Init::init_fch`]:
-//! the CPU and its SMU, the data fabric's routes to the root complex as
-//! the PSP left them, the memory map and the board's early GPIOs; the
-//! board's `main` halts there ([`crate::flow::Stage::checkpoint`]). MPIO,
-//! the NBIO, CCX/MP, SMM, PCI, ACPI and the payload aren't ported yet, so
+//! the CPU and its SMU, the data fabric's routes to the root complex and
+//! the NBIO early init ([`Routed`]), the memory map and the board's early
+//! GPIOs; the board's `main` halts there ([`crate::flow::Stage::checkpoint`]).
+//! MPIO, CCX/MP, SMM, PCI, ACPI and the payload aren't ported yet, so
 //! Phoenix's [`crate::soc::Init::State`] is uninhabited and its reset
 //! image has no FFS. `docs/amd-phoenix.md` has the plan.
 mod chip;
+mod fabric;
 mod init;
+
+pub use fabric::Routed;
 
 pub use chip::*;
 

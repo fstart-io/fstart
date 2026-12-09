@@ -45,8 +45,13 @@ pub const ECAM: u64 = 0xe000_0000;
 pub const ECAM_BUSES: u16 = 256;
 /// The IOHC's SMN base.
 pub const IOHC: u32 = 0x13b1_0000;
-/// The NBIO IOAPIC.
-pub const NBIO_IOAPIC: u32 = 0xfec0_1000;
+/// The NBIO: the IOMMU on, the IOAPIC with ID 1 (the FCH's is 0), as
+/// openSIL set them on the FW16 unit. Its IOAPIC and the other NBIO BARs
+/// go to the root bridge's non-PCI MMIO ([`fstart_driver_amd::nbio::phx::Bars`]).
+pub const NBIO: fstart_driver_amd::nbio::phx::Config = fstart_driver_amd::nbio::phx::Config {
+    iommu: true,
+    ioapic_id: 1,
+};
 
 /// A board's Phoenix configuration.
 #[derive(Debug, Clone, Copy)]
