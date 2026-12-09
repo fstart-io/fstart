@@ -13,13 +13,15 @@
 //! the FFS in the layout's window.
 //!
 //! What the flash image is made of is the SoC's image kind ([`Image`]):
-//! one 16 MiB image with the PSP firmware of one SoC ([`single`]), or the
-//! SP3 flash with a half per generation ([`dual`]).
+//! one 16 MiB image with the PSP firmware of one SoC ([`single`]), the
+//! SP3 flash with a half per generation ([`dual`]), or a vendor image's
+//! PSP firmware kept as it is ([`vendor`]).
 extern crate std;
 
 pub mod dual;
 mod paired;
 pub mod single;
+pub mod vendor;
 
 use crate::HostOptions;
 use crate::board::Board;
@@ -131,6 +133,8 @@ pub enum Image {
     Single(single::Image),
     /// The SP3 flash: a 16 MiB half per generation, packed from blobs.
     Dual(dual::Image),
+    /// A vendor image's PSP firmware, kept byte for byte.
+    Vendor(vendor::Image),
 }
 
 /// The payload a build selects (`--payload`, default halt).
@@ -426,6 +430,7 @@ fn resolve_with_apcb(
         match &host.image {
             Image::Single(image) => image.images(host, selection, options, &board_apcb, ffs)?,
             Image::Dual(image) => image.images(host, selection, options, &board_apcb, ffs)?,
+            Image::Vendor(image) => image.images(host, selection, options, ffs)?,
         }
     };
     let plan = BuildPlan {

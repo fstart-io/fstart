@@ -1402,6 +1402,15 @@ file = "siena/PSP/Typex65_0_c_0_PmuData.bin"
 equivalence-id = 0xaa02
 file = "siena/PSP/Typex66_0_2_0_UCodePatch.bin"
 
+# Phoenix: no packer writes its image slot headers, so the image keeps a
+# vendor flash image's PSP firmware byte for byte (`--donor`, the whole
+# 32 MiB part; see fstart_image_build::amd::vendor).
+[package.metadata.fstart.amd.phoenix]
+bios-directory = "PspLevel2"
+levels = 2
+efs-offset = 0x20000
+vendor-image = "phoenix/flash.rom"
+
 [dependencies]
 fstart-image-build = { workspace = true, optional = true }
 serde = { workspace = true, optional = true, features = ["std"] }
