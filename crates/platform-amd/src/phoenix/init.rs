@@ -2,9 +2,10 @@
 //! The Phoenix silicon init as the steps of [`Init`], up to its checkpoint:
 //! [`Init::init_fch`] checks the SMU, routes the root complex and runs the
 //! NBIO early init ([`super::fabric`]), logs the memory map and programs
-//! the board's early GPIOs. MPIO, CCX/MP, SMM, PCI and the tables aren't
-//! ported yet: the later steps' types are uninhabited, and
-//! [`Init::train_dxio`] fails.
+//! the board's early GPIOs; [`Init::train_dxio`] trains the board's ports
+//! ([`super::mpio`]). CCX/MP, SMM, PCI and the tables aren't ported yet:
+//! the later steps' types are uninhabited, and [`Init::init_chipset`]
+//! fails.
 use super::{Config, ECAM, ECAM_BUSES, Phoenix, fabric::Routed};
 use crate::soc::{Ctx, Entered, Fabric, Hw, Init, Soc as _};
 use core::convert::Infallible;
@@ -30,12 +31,13 @@ impl Init for Phoenix {
     type Config = Config;
     type Identity = Identity;
     type Hw = Hw<Self>;
-    type Lanes<'a> = ();
+    type Lanes<'a> = super::mpio::Lanes<'a>;
     type Runtime = ();
     /// The root bridge as routed, for enumeration and the tables
     /// ([`Routed::fabric`]).
     type FchUp = Routed;
-    type Trained = Infallible;
+    /// The trained ports, and the routed root bridge the later steps need.
+    type Trained = (Routed, super::mpio::Trained);
     type Chipset = Infallible;
     type Cpu = GenericX86CpuDriver;
     type State = Infallible;
@@ -127,17 +129,23 @@ impl Init for Phoenix {
         Ok(routed)
     }
 
-    /// Phoenix trains its links through MPIO, which isn't ported.
-    fn train_dxio(_: &Ctx<'_, Self>, _: Routed, (): ()) -> Result<Infallible, &'static str> {
-        Err("MPIO")
+    /// The board's ports through MPIO.
+    fn train_dxio(
+        ctx: &Ctx<'_, Self>,
+        routed: Routed,
+        ports: super::mpio::Lanes<'_>,
+    ) -> Result<(Routed, super::mpio::Trained), &'static str> {
+        let trained = super::mpio::train(ctx, routed.buses, ports)?;
+        Ok((routed, trained))
     }
 
+    /// The NBIO and the rest of the chipset aren't ported.
     fn init_chipset(
         _: &Ctx<'_, Self>,
-        trained: Infallible,
+        _: (Routed, super::mpio::Trained),
         (): (),
     ) -> Result<Infallible, &'static str> {
-        match trained {}
+        Err("NBIO")
     }
 
     fn cpu_driver(

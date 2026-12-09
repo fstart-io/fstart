@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Lotus stage: the PSP trained DRAM, copied this image and released the BSP
-//! here; it runs to the Phoenix checkpoint.
+//! here; it trains the PCIe ports and runs to the Phoenix checkpoint.
 
 #![no_std]
 #![no_main]
@@ -22,5 +22,8 @@ fn main() -> ! {
     stage
         .console(&CONSOLE, lotus::CONSOLE)
         .init_fch()
-        .checkpoint("early init")
+        // TODO: the dual-M.2 bay module (EC 0xF50[7:6] = 01 or 10) needs
+        // `lotus::pcie::BAY_X4X4`, from the EC's memory map.
+        .train_dxio(&lotus::pcie::BAY_X8)
+        .checkpoint("MPIO")
 }

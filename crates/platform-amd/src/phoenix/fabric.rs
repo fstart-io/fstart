@@ -18,6 +18,8 @@ use fstart_log::Hex;
 /// the tables take ([`Routed::fabric`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Routed {
+    /// The root complex's buses.
+    pub buses: fstart_driver_amd::df::BusRange,
     pub bridge: RootBridgePlan,
     pub bars: Bars,
 }
@@ -124,7 +126,11 @@ pub(super) fn init(ctx: &Ctx<'_, Phoenix>) -> Result<Routed, &'static str> {
         Hex(bars.iommu.into()),
         Hex(bars.ioapic.into())
     );
-    let routed = Routed { bridge, bars };
+    let routed = Routed {
+        buses,
+        bridge,
+        bars,
+    };
     // What the allocator will take: the root bridge's PCI windows.
     let roots = routed
         .fabric(Phoenix::pci_segment(ctx.hw))

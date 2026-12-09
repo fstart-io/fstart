@@ -11,6 +11,7 @@
 mod chip;
 mod fabric;
 mod init;
+pub mod mpio;
 
 pub use fabric::Routed;
 
