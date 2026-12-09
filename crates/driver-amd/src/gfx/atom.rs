@@ -144,9 +144,7 @@ pub fn patch(rom: &mut [u8], paths: &[ExtPath; EXT_PATHS], memory: Memory) -> Re
     // and the vendor's patched one do.
     let image = (usize::from(rom[2]) * 512).min(rom.len());
     rom[0x21] = 0;
-    rom[0x21] = rom[..image]
-        .iter()
-        .fold(0u8, |sum, &b| sum.wrapping_sub(b));
+    rom[0x21] = rom[..image].iter().fold(0u8, |sum, &b| sum.wrapping_sub(b));
     Ok(())
 }
 
