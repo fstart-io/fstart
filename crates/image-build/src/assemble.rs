@@ -277,7 +277,7 @@ pub fn assemble(
         },
     };
     eprintln!("[fstart] security version 0; no rollback protection");
-    let sign = |manifest_bytes: &[u8]| sign_with_ed25519(&signing_key, manifest_bytes);
+    let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
     let mut resolved_fit = None;
     let alignments = if fit_enabled {
         vec![FileAlignment {
@@ -1683,23 +1683,21 @@ where
         .collect())
 }
 
-/// The signing key for this image: the Ed25519 PKCS#8 key at `path` (PEM or
-/// DER, e.g. from `openssl genpkey -algorithm ed25519`), or with no path a
-/// fresh in-memory key that is never written anywhere. There are no default
-/// or per-board keys.
+/// The signing key for this image: the ECDSA P-384 PKCS#8 key at `path` (PEM
+/// or DER, e.g. from `openssl genpkey -algorithm EC -pkeyopt
+/// ec_paramgen_curve:P-384`), or with no path a fresh in-memory key that is
+/// never written anywhere. There are no default or per-board keys.
 fn load_signing_key(
     files: &dyn Files,
     path: Option<&Path>,
     config: &BoardConfig,
-) -> Result<(ed25519_dalek::SigningKey, VerificationKey), String> {
-    use ed25519_dalek::SigningKey;
-    use ed25519_dalek::pkcs8::DecodePrivateKey;
+) -> Result<(p384::ecdsa::SigningKey, VerificationKey), String> {
+    use p384::ecdsa::SigningKey;
+    use p384::pkcs8::DecodePrivateKey;
 
-    if config.security.signing_algorithm != fstart_core::SignatureAlgorithm::Ed25519 {
-        return Err(format!(
-            "{:?} signing is not implemented; only Ed25519 is",
-            config.security.signing_algorithm
-        ));
+    // Exhaustive on purpose: a new algorithm must add its key loading here.
+    match config.security.signing_algorithm {
+        fstart_core::SignatureAlgorithm::EcdsaP384 => {}
     }
     let signing_key = match path {
         Some(path) => {
@@ -1714,40 +1712,61 @@ fn load_signing_key(
             }
             .map_err(|e| {
                 format!(
-                    "signing key {}: not an Ed25519 PKCS#8 private key ({e}); \
-                     create one with `openssl genpkey -algorithm ed25519 -out key.pem`",
+                    "signing key {}: not an ECDSA P-384 PKCS#8 private key ({e}); \
+                     create one with `openssl genpkey -algorithm EC \
+                     -pkeyopt ec_paramgen_curve:P-384 -out key.pem`",
                     path.display()
                 )
             })?
         }
         None => {
-            let key = SigningKey::generate(&mut rand_core::OsRng);
+            use rand_core::RngCore;
+            // Rejection sampling: 48 random bytes are a valid secret unless
+            // zero or >= n, which a uniform draw almost never hits.
+            let key = loop {
+                let mut secret = [0; 48];
+                rand_core::OsRng.fill_bytes(&mut secret);
+                if let Ok(key) = SigningKey::from_slice(&secret) {
+                    break key;
+                }
+            };
             eprintln!(
-                "[fstart] warning: no --signing-key; signed with an ephemeral Ed25519 key \
+                "[fstart] warning: no --signing-key; signed with an ephemeral P-384 key \
                  that is discarded after this build"
             );
             key
         }
     };
-    let public = signing_key.verifying_key().to_bytes();
+    let key = verification_key(&signing_key);
     eprintln!(
         "[fstart] signing public key: {}",
-        public
+        key.key
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     );
-    Ok((signing_key, VerificationKey::ed25519(0, public)))
+    Ok((signing_key, key))
 }
 
-fn sign_with_ed25519(
-    signing_key: &ed25519_dalek::SigningKey,
+/// The policy key for `signing_key`: its affine point `x || y`.
+fn verification_key(signing_key: &p384::ecdsa::SigningKey) -> VerificationKey {
+    let point = signing_key.verifying_key().to_sec1_point(false);
+    let point = point.as_bytes()[1..]
+        .try_into()
+        .expect("uncompressed P-384 point");
+    VerificationKey::ecdsa_p384(0, point)
+}
+
+/// Deterministic (RFC 6979) ECDSA P-384 over SHA-384, as `r || s`: the
+/// native and WASM assemblers produce identical images.
+fn sign_with_p384(
+    signing_key: &p384::ecdsa::SigningKey,
     message: &[u8],
 ) -> Result<Signature, String> {
-    use ed25519_dalek::Signer;
+    use p384::ecdsa::signature::Signer;
 
-    let sig = signing_key.sign(message);
-    Ok(Signature::ed25519(0, sig.to_bytes()))
+    let signature: p384::ecdsa::Signature = signing_key.sign(message);
+    Ok(Signature::ecdsa_p384(0, signature.to_bytes().into()))
 }
 
 #[cfg(test)]
@@ -1757,8 +1776,8 @@ mod trust_copy_tests {
 
     #[test]
     fn physical_reset_copy_uses_builder_policy_not_an_image_record() {
-        let signer = ed25519_dalek::SigningKey::from_bytes(&[0x22; 32]);
-        let key = VerificationKey::ed25519(0, signer.verifying_key().to_bytes());
+        let signer = p384::ecdsa::SigningKey::from_slice(&[0x22; 48]).unwrap();
+        let key = verification_key(&signer);
         let mut initial = vec![0; 512];
         TrustBlock::placeholder().write_to(&mut initial[64..64 + TRUST_SIZE]);
         let config = FfsImageConfig {
@@ -1785,12 +1804,12 @@ mod trust_copy_tests {
             ..Default::default()
         };
         let mut built = fstart_ffs::builder::build_image_with_root(&config, &root, &|b| {
-            sign_with_ed25519(&signer, b)
+            sign_with_p384(&signer, b)
         })
         .unwrap();
         let policy = TrustBlock::parse(&built.trust_bytes).unwrap();
         assert_eq!(policy.image_family, root.image_family);
-        assert_eq!(policy.valid_keys()[0].key_lo, key.key_lo);
+        assert_eq!(policy.valid_keys()[0].key, key.key);
         let mut decoy = policy;
         decoy.image_family = [0x99; 16];
         decoy.write_to(&mut built.image[..TRUST_SIZE]);

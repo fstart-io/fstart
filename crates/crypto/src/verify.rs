@@ -1,8 +1,11 @@
-//! Signature verification for manifest authentication.
+//! Signature verification for root authentication: ECDSA P-384 with SHA-384.
 //!
-//! Supports Ed25519 and ECDSA P-256, each behind a feature flag.
-//! The `verify_signature` function dispatches to the correct algorithm
-//! based on the `Signature::kind` field.
+//! Field and scalar arithmetic, the complete point formulas, the on-curve key
+//! check and the reductions mod n are RustCrypto's `p384`. Only the
+//! `u1·G + u2·Q` sum is ours: verification handles public data alone, so a
+//! plain variable-time Shamir ladder replaces the precomputed wNAF tables of
+//! `p384::ecdsa::VerifyingKey::verify`. That roughly halves the code and
+//! stack an early stage pays for the check.
 
 use fstart_core::ffs::{Signature, SignatureKind, VerificationKey};
 
@@ -17,123 +20,94 @@ pub enum VerifyError {
     UnsupportedAlgorithm,
     /// The key material is malformed.
     InvalidKey,
-    /// No key with the required `key_id` was found.
-    KeyNotFound,
 }
 
 /// Verify a signature over `message` using the given key.
 ///
-/// Dispatches to Ed25519 or ECDSA P-256 based on `signature.kind`.
-/// Returns `Ok(())` if the signature is valid, or an error otherwise.
-///
 /// # Errors
 ///
-/// - `AlgorithmMismatch` if `key.algorithm != signature.kind`.
-/// - `UnsupportedAlgorithm` if the feature for the algorithm isn't enabled.
-/// - `InvalidKey` if the key material can't be deserialized.
+/// - `UnsupportedAlgorithm` if the key names no algorithm, or the algorithm's
+///   feature isn't enabled.
+/// - `AlgorithmMismatch` if the key and signature algorithms differ.
+/// - `InvalidKey` if the key is not a point on the curve.
 /// - `InvalidSignature` if the cryptographic verification fails.
 pub fn verify_signature(
     message: &[u8],
     signature: &Signature,
     key: &VerificationKey,
 ) -> Result<(), VerifyError> {
-    // Check that the key algorithm matches the signature algorithm
     let key_kind = key
         .signature_kind()
         .ok_or(VerifyError::UnsupportedAlgorithm)?;
     if key_kind != signature.kind {
         return Err(VerifyError::AlgorithmMismatch);
     }
-
     match signature.kind {
-        SignatureKind::Ed25519 => verify_ed25519(message, signature, key),
-        SignatureKind::EcdsaP256 => verify_ecdsa_p256(message, signature, key),
+        SignatureKind::EcdsaP384 => verify_ecdsa_p384(message, &signature.bytes, &key.key),
     }
 }
 
-/// Find a key by `key_id` from a slice of keys and verify the signature.
-///
-/// Convenience wrapper that searches the anchor's key list for a matching
-/// key_id before calling `verify_signature`.
-pub fn verify_with_key_lookup(
+#[cfg(feature = "ecdsa-p384")]
+fn verify_ecdsa_p384(
     message: &[u8],
-    signature: &Signature,
-    keys: &[VerificationKey],
+    signature: &[u8; 96],
+    key: &[u8; 96],
 ) -> Result<(), VerifyError> {
-    let key = keys
-        .iter()
-        .find(|k| k.key_id == signature.key_id)
-        .ok_or(VerifyError::KeyNotFound)?;
-    verify_signature(message, signature, key)
+    use p384::elliptic_curve::Group;
+    use p384::elliptic_curve::ff::PrimeField;
+    use p384::elliptic_curve::ops::Reduce;
+    use p384::elliptic_curve::point::AffineCoordinates;
+    use p384::{AffinePoint, FieldBytes, ProjectivePoint, Scalar};
+    use sha2::{Digest, Sha384};
+
+    let bytes = |b: &[u8]| FieldBytes::try_from(b).expect("48-byte half");
+    // Rejects coordinates >= p and points off the curve; the identity has no
+    // affine coordinates, and P-384 has cofactor 1.
+    let q: Option<AffinePoint> =
+        AffinePoint::from_coordinates(&bytes(&key[..48]), &bytes(&key[48..])).into();
+    let q = ProjectivePoint::from(q.ok_or(VerifyError::InvalidKey)?);
+    // 1 <= r, s < n.
+    let scalar = |b: &[u8]| {
+        Option::<Scalar>::from(Scalar::from_repr(bytes(b))).filter(|s| !bool::from(s.is_zero()))
+    };
+    let (Some(r), Some(s)) = (scalar(&signature[..48]), scalar(&signature[48..])) else {
+        return Err(VerifyError::InvalidSignature);
+    };
+    // SHA-384 is exactly as wide as n: no truncation, one conditional reduction.
+    let e = <Scalar as Reduce<FieldBytes>>::reduce(&Sha384::digest(message));
+    let w = Option::<Scalar>::from(s.invert_vartime()).ok_or(VerifyError::InvalidSignature)?;
+    let (u1, u2) = ((e * w).to_repr(), (r * w).to_repr());
+
+    let g = ProjectivePoint::GENERATOR;
+    let gq = g + q;
+    let mut sum = ProjectivePoint::IDENTITY;
+    for (b1, b2) in u1.iter().zip(u2.iter()) {
+        for bit in (0..8).rev() {
+            sum = sum.double();
+            // The formulas are complete: identity and equal operands need no
+            // special case, so a degenerate key or u1, u2 cannot misfire.
+            match ((b1 >> bit) & 1, (b2 >> bit) & 1) {
+                (1, 1) => sum += gq,
+                (1, 0) => sum += g,
+                (0, 1) => sum += q,
+                _ => {}
+            }
+        }
+    }
+    if bool::from(sum.is_identity()) {
+        return Err(VerifyError::InvalidSignature);
+    }
+    if <Scalar as Reduce<FieldBytes>>::reduce(&sum.to_affine().x()) == r {
+        Ok(())
+    } else {
+        Err(VerifyError::InvalidSignature)
+    }
 }
 
-// ---- Ed25519 ----
-
-#[cfg(feature = "ed25519")]
-fn verify_ed25519(
-    message: &[u8],
-    signature: &Signature,
-    key: &VerificationKey,
-) -> Result<(), VerifyError> {
-    use ed25519_dalek::{Signature as Ed25519Sig, VerifyingKey};
-
-    let pubkey_bytes = key.key_lo; // Ed25519 uses only the lower 32 bytes
-    let verifying_key =
-        VerifyingKey::from_bytes(&pubkey_bytes).map_err(|_| VerifyError::InvalidKey)?;
-
-    let sig_bytes = signature.signature_bytes();
-    let sig = Ed25519Sig::from_bytes(&sig_bytes);
-
-    verifying_key
-        .verify_strict(message, &sig)
-        .map_err(|_| VerifyError::InvalidSignature)
-}
-
-#[cfg(not(feature = "ed25519"))]
-fn verify_ed25519(
-    _message: &[u8],
-    _signature: &Signature,
-    _key: &VerificationKey,
-) -> Result<(), VerifyError> {
+#[cfg(not(feature = "ecdsa-p384"))]
+fn verify_ecdsa_p384(_: &[u8], _: &[u8; 96], _: &[u8; 96]) -> Result<(), VerifyError> {
     Err(VerifyError::UnsupportedAlgorithm)
 }
 
-// ---- ECDSA P-256 ----
-
-#[cfg(feature = "ecdsa-p256")]
-fn verify_ecdsa_p256(
-    message: &[u8],
-    signature: &Signature,
-    key: &VerificationKey,
-) -> Result<(), VerifyError> {
-    use p256::EncodedPoint;
-    use p256::ecdsa::{Signature as P256Sig, VerifyingKey, signature::Verifier};
-
-    // Reconstruct 64-byte uncompressed public key (x || y)
-    let mut pubkey_uncompressed = [0u8; 65]; // 0x04 prefix + 64 bytes
-    pubkey_uncompressed[0] = 0x04; // uncompressed point marker
-    pubkey_uncompressed[1..33].copy_from_slice(&key.key_lo);
-    pubkey_uncompressed[33..65].copy_from_slice(&key.key_hi);
-
-    let point =
-        EncodedPoint::from_bytes(pubkey_uncompressed).map_err(|_| VerifyError::InvalidKey)?;
-    let verifying_key =
-        VerifyingKey::from_encoded_point(&point).map_err(|_| VerifyError::InvalidKey)?;
-
-    // r and s are in sig_lo and sig_hi respectively
-    let sig = P256Sig::from_scalars(signature.sig_lo, signature.sig_hi)
-        .map_err(|_| VerifyError::InvalidSignature)?;
-
-    verifying_key
-        .verify(message, &sig)
-        .map_err(|_| VerifyError::InvalidSignature)
-}
-
-#[cfg(not(feature = "ecdsa-p256"))]
-fn verify_ecdsa_p256(
-    _message: &[u8],
-    _signature: &Signature,
-    _key: &VerificationKey,
-) -> Result<(), VerifyError> {
-    Err(VerifyError::UnsupportedAlgorithm)
-}
+#[cfg(all(test, feature = "ecdsa-p384"))]
+mod tests;

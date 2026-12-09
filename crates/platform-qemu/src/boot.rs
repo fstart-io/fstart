@@ -83,7 +83,7 @@ fn install_image(
         .map_err(|_| ServiceError::InvalidParam)?,
     );
     firmware.mount()?;
-    // Authenticate ROOT512 and retain its exact directory bytes in RAM.
+    // Authenticate the boot root and retain its exact directory bytes in RAM.
     firmware.verify()
 }
 

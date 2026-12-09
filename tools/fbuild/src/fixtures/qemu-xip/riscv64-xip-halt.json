@@ -47,7 +47,7 @@
         "Sha256",
         "Sha3_256"
       ],
-      "signing_algorithm": "Ed25519"
+      "signing_algorithm": "EcdsaP384"
     },
     "smbios": null,
     "smm": null,

@@ -88,8 +88,8 @@ mod tests {
     fn locator() -> LocatorBlock {
         LocatorBlock {
             total_image_size: U32::new(0x10000),
-            root_offset: U32::new(0xfe00),
-            root_size: U32::new(512),
+            root_offset: U32::new(0xfde0),
+            root_size: U32::new(crate::ffs::locator::ROOT_SIZE as u32),
             ..LocatorBlock::placeholder()
         }
     }

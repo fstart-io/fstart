@@ -66,7 +66,7 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
         size: encoded.len() as u64,
         digest: hash_sha256(&encoded),
     };
-    let mut bytes = vec![0; 1536];
+    let mut bytes = vec![0; 2048];
     bytes[8..24].copy_from_slice(&microcode);
     bytes[64..88].copy_from_slice(&vbt);
     bytes[256..256 + encoded.len()].copy_from_slice(&encoded);
@@ -74,7 +74,7 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
     let locator = LocatorBlock {
         total_image_size: (image.len() as u32).into(),
         root_offset: 1024.into(),
-        root_size: 512.into(),
+        root_size: (fstart_core::ffs::locator::ROOT_SIZE as u32).into(),
         microcode_offset: 8.into(),
         microcode_size: 16.into(),
         ..LocatorBlock::placeholder()

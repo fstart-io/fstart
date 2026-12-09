@@ -156,7 +156,7 @@ impl QemuVirtConfig {
 #[must_use]
 pub fn qemu_virt_security_config() -> SecurityConfig {
     SecurityConfig {
-        signing_algorithm: SignatureAlgorithm::Ed25519,
+        signing_algorithm: SignatureAlgorithm::EcdsaP384,
         required_digests: fstart_core::hvec([DigestAlgorithm::Sha256, DigestAlgorithm::Sha3_256]),
     }
 }

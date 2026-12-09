@@ -25,8 +25,7 @@ bootstrap = ["dep:fstart-crypto", "dep:fstart-ffs", "dep:fstart-load", "fstart-c
 bootstrap-lzma = ["bootstrap", "alloc", "fstart-load/lzma"]
 # Owned directory/asset services are mainstage-only.
 ffs = ["bootstrap", "alloc", "fstart-ffs/directory", "fstart-arch/early-ffs-anchor"]
-ffs-signature = ["bootstrap", "fstart-ffs/ed25519", "fstart-arch/early-ffs-anchor"]
-ed25519 = ["ffs-signature"]
+ffs-signature = ["bootstrap", "fstart-ffs/ecdsa-p384", "fstart-arch/early-ffs-anchor"]
 sha2-digest = [
   "bootstrap",
   "fstart-crypto/sha2-digest",

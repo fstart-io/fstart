@@ -215,7 +215,7 @@ fn static_checks() -> Vec<Check> {
         .no_default_features()
         .features(&[
             "fstart-stage/ffs",
-            "fstart-stage/ed25519",
+            "fstart-stage/ffs-signature",
             "fstart-stage/fdt",
             "fstart-stage/handoff",
             "fstart-stage/alloc",

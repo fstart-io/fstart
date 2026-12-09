@@ -24,8 +24,8 @@ pub struct SecurityConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 pub enum SignatureAlgorithm {
-    Ed25519,
-    EcdsaP256,
+    /// ECDSA P-384 with SHA-384.
+    EcdsaP384,
 }
 
 /// Supported digest (hash) algorithms.

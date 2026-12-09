@@ -153,7 +153,7 @@ impl ImageAssembler {
     }
 
     /// Returns Map<filename, Uint8Array>. With no key, browser Web Crypto
-    /// supplies randomness for a fresh ephemeral Ed25519 key.
+    /// supplies randomness for a fresh ephemeral P-384 key.
     pub fn assemble(&self, signing_key: Option<Vec<u8>>) -> Result<js_sys::Map, JsValue> {
         let supplied = Supplied {
             donor: self.donor.as_deref(),

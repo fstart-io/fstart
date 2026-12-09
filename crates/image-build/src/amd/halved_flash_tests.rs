@@ -145,7 +145,7 @@ fn plan(generations: &[Generation]) -> FlashPlan {
 fn trust() -> [u8; TRUST_SIZE] {
     let mut t = TrustBlock::placeholder();
     t.set_key_count(1);
-    t.keys[0] = fstart_core::ffs::VerificationKey::ed25519(0, [7; 32]);
+    t.keys[0] = fstart_core::ffs::VerificationKey::ecdsa_p384(0, [7; 96]);
     t.image_family = [3; 16];
     let mut out = [0; TRUST_SIZE];
     t.write_to(&mut out);
@@ -580,15 +580,15 @@ fn composes_the_pinned_images() {
     let synthetic = [
         (
             pinned(&[&rome[..], &milan[..]].concat(), &[ROME, MILAN]),
-            "6517e9f70527b8a75ac4b714ad2cce39e43dbd2a68fcec3aa2893a04794a3e0f",
+            "d0cb22cfd2665e0d7bb6eafe1c16a7ec044c494c63b9bfe5bacd07eaceb9256a",
         ),
         (
             pinned(&[&naples[..], &rome[..]].concat(), &[NAPLES, ROME]),
-            "09c6ff763b9f7e75b691b0569c3c27eba4db73ab2740a857a55e6a6a942a678b",
+            "b3720586bd24c68c424dbaf5775fe703916f9a0c882f89dee696222e65ad880c",
         ),
         (
             pinned(&rome, &[ROME]),
-            "ae0d32d8e5b648ff68ba1a42257dbfc2ac30766f5486994cbb49cf40efbc63cb",
+            "62a72cb426e0a7de0a0fff1c1f836d11e8fda18e23a887e4d97fada5e5f9b453",
         ),
     ];
     for (hash, expected) in synthetic {

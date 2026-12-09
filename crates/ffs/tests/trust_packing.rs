@@ -1,19 +1,19 @@
 #![cfg(feature = "std")]
 
-use ed25519_dalek::{Signer, SigningKey};
 use fstart_core::ffs::{
     Compression, FileType, LOCATOR_SIZE, LocatorBlock, SegmentFlags, SegmentKind, Signature,
     VerificationKey,
     trust::{TRUST_SIZE, TrustBlock, TrustRef},
 };
 use fstart_ffs::{builder::*, root::*};
+use p384::ecdsa::{SigningKey, signature::Signer};
 
 fn config(key_count: u8) -> (FfsImageConfig, SigningKey) {
-    let signer = SigningKey::from_bytes(&[0x31; 32]);
+    let signer = SigningKey::from_slice(&[0x31; 48]).unwrap();
     let keys = (0..key_count)
         .map(|id| {
-            let key = SigningKey::from_bytes(&[0x31 + id; 32]);
-            VerificationKey::ed25519(id, key.verifying_key().to_bytes())
+            let key = SigningKey::from_slice(&[0x31 + id; 48]).unwrap();
+            verification_key(id, &key)
         })
         .collect();
     let mut initial = vec![0; LOCATOR_SIZE];
@@ -63,7 +63,7 @@ fn compression_uses_final_constant_policy_and_deterministic_input_identity() {
             security_version: 19,
             bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
         };
-        let sign = |b: &[u8]| Ok(Signature::ed25519(0, signer.sign(b).to_bytes()));
+        let sign = |b: &[u8]| Ok(sign(&signer, b));
         let built = build_image_with_root(&config, &root_config, &sign).unwrap();
         let repeat = build_image_with_root(&config, &root_config, &sign).unwrap();
         assert_eq!(built.image, repeat.image);
@@ -138,7 +138,7 @@ fn host_policy_inspection_accepts_unaligned_images_and_checks_the_wire_header() 
     let mut storage = Storage([0; TRUST_SIZE + 16]);
     let mut policy = TrustBlock::placeholder();
     policy.set_key_count(1);
-    policy.keys[0] = VerificationKey::ed25519(7, [0x42; 32]);
+    policy.keys[0] = VerificationKey::ecdsa_p384(7, [0x42; 96]);
     policy.image_family = [0x39; 16];
     policy.set_minimum_security_version(0x0102_0304_0506_0708);
     policy.write_to(&mut storage.0[9..9 + TRUST_SIZE]);
@@ -150,7 +150,7 @@ fn host_policy_inspection_accepts_unaligned_images_and_checks_the_wire_header() 
         parsed.minimum_security_version,
         policy.minimum_security_version
     );
-    assert_eq!(parsed.valid_keys()[0].key_lo, policy.keys[0].key_lo);
+    assert_eq!(parsed.valid_keys()[0].key, policy.keys[0].key);
     let mut encoded = [0; TRUST_SIZE];
     parsed.write_to(&mut encoded);
     assert_eq!(&encoded, &storage.0[9..9 + TRUST_SIZE]);
@@ -173,7 +173,7 @@ fn stale_prepatched_policy_cannot_survive_a_new_packaging_selection() {
         unreachable!()
     };
     stale.write_to(&mut files[1].segments[0].data[64..64 + TRUST_SIZE]);
-    let sign = |b: &[u8]| Ok(Signature::ed25519(0, signer.sign(b).to_bytes()));
+    let sign = |b: &[u8]| Ok(sign(&signer, b));
     let error = build_image(&config, &sign).err().unwrap();
     assert!(error.contains("stale or malformed constant policy"));
 }
@@ -187,7 +187,17 @@ fn compressed_locator_is_a_packaging_error_not_an_iteration_fallback() {
     let mut bytes = [0; LOCATOR_SIZE];
     LocatorBlock::placeholder().write_to(&mut bytes);
     files[1].segments[0].data[512..512 + LOCATOR_SIZE].copy_from_slice(&bytes);
-    let sign = |b: &[u8]| Ok(Signature::ed25519(0, signer.sign(b).to_bytes()));
+    let sign = |b: &[u8]| Ok(sign(&signer, b));
     let error = build_image(&config, &sign).err().unwrap();
     assert!(error.contains("compressed file 'main' contains a mutable locator"));
+}
+
+fn verification_key(id: u8, key: &SigningKey) -> VerificationKey {
+    let point = key.verifying_key().to_sec1_point(false);
+    VerificationKey::ecdsa_p384(id, point.as_bytes()[1..].try_into().unwrap())
+}
+
+fn sign(key: &SigningKey, message: &[u8]) -> Signature {
+    let signature: p384::ecdsa::Signature = key.sign(message);
+    Signature::ecdsa_p384(0, signature.to_bytes().into())
 }

@@ -1,6 +1,5 @@
 //! Integration tests: build an FFS image, then read it back and verify.
 
-use ed25519_dalek::{Signer, SigningKey};
 use fstart_core::ffs::{
     Compression, EntryContent, FileType, LOCATOR_SIZE, LocatorBlock, RegionContent, SegmentFlags,
     SegmentKind, Signature, VerificationKey,
@@ -9,22 +8,18 @@ use fstart_ffs::builder::{
     ExternalInputFile, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image,
 };
 use fstart_ffs::reader::FfsReader;
-use rand_core::OsRng;
+use p384::ecdsa::{SigningKey, signature::Signer};
 
-/// Generate a fresh Ed25519 key pair for testing.
+/// A fixed test key pair.
 fn dev_keypair() -> (SigningKey, VerificationKey) {
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let verifying_key = signing_key.verifying_key();
-    let vk = VerificationKey::ed25519(0, verifying_key.to_bytes());
+    let signing_key = SigningKey::from_slice(&[0x5a; 48]).unwrap();
+    let vk = verification_key(0, &signing_key);
     (signing_key, vk)
 }
 
 /// Signing function that uses the given key.
 fn make_signer(signing_key: &SigningKey) -> impl Fn(&[u8]) -> Result<Signature, String> + '_ {
-    move |message: &[u8]| {
-        let sig = signing_key.sign(message);
-        Ok(Signature::ed25519(0, sig.to_bytes()))
-    }
+    move |message: &[u8]| Ok(sign(signing_key, message))
 }
 
 /// Create stage binary data with an embedded anchor placeholder.
@@ -693,7 +688,7 @@ fn test_tampered_signature_fails_verification() {
 #[test]
 fn test_wrong_key_fails_verification() {
     let (signing_key, _vk) = dev_keypair();
-    let (_other_key, wrong_vk) = dev_keypair(); // different key!
+    let wrong_vk = verification_key(0, &SigningKey::from_slice(&[0x5b; 48]).unwrap());
 
     let config = FfsImageConfig {
         keys: vec![wrong_vk], // embed wrong key in anchor
@@ -1358,4 +1353,14 @@ fn test_lz4_incompressible_data() {
 
     assert_eq!(n, data.len());
     assert_eq!(&buf[..n], &data);
+}
+
+fn verification_key(id: u8, key: &SigningKey) -> VerificationKey {
+    let point = key.verifying_key().to_sec1_point(false);
+    VerificationKey::ecdsa_p384(id, point.as_bytes()[1..].try_into().unwrap())
+}
+
+fn sign(key: &SigningKey, message: &[u8]) -> Signature {
+    let signature: p384::ecdsa::Signature = key.sign(message);
+    Signature::ecdsa_p384(0, signature.to_bytes().into())
 }

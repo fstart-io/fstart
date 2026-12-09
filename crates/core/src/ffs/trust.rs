@@ -10,7 +10,7 @@ use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 pub const TRUST_MAGIC: [u8; 8] = *b"FSTRUST1";
-pub const TRUST_VERSION: u32 = 1;
+pub const TRUST_VERSION: u32 = 2;
 pub const TRUST_SIZE: usize = core::mem::size_of::<TrustBlock>();
 
 /// Fixed-size policy bytes; no root, directory, image or microcode location.
@@ -30,7 +30,7 @@ pub struct TrustBlock {
 // All fields have explicit widths and endian order, and every byte belongs
 // to a field. The borrowed key array never requires an unaligned load.
 const _: () = {
-    assert!(TRUST_SIZE == 320);
+    assert!(TRUST_SIZE == 448);
     // The packer scans initial-image patch sites at eight-byte boundaries.
     assert!(core::mem::align_of::<TrustBlock>() == 8);
     assert!(core::mem::offset_of!(TrustBlock, minimum_security_version) == 16);
@@ -164,7 +164,7 @@ mod tests {
         policy.set_minimum_security_version(7);
         policy.image_family = [0xa5; 16];
         policy.set_key_count(1);
-        policy.keys[0] = VerificationKey::ed25519(3, [0x5a; 32]);
+        policy.keys[0] = VerificationKey::ecdsa_p384(3, [0x5a; 96]);
         let mut bytes = Bytes([0; TRUST_SIZE]);
         policy.write_to(&mut bytes.0);
         // SAFETY: local aligned bytes stay immutable for each view's lifetime.
@@ -172,8 +172,8 @@ mod tests {
         assert_eq!(view.minimum_security_version(), 7);
         assert_eq!(view.image_family(), [0xa5; 16]);
         assert_eq!(view.valid_keys()[0].key_id, 3);
-        assert_eq!(view.valid_keys()[0].key_lo, [0x5a; 32]);
-        for (offset, value) in [(8, 2), (12, 0), (24, 5), (28, 1)] {
+        assert_eq!(view.valid_keys()[0].key, [0x5a; 96]);
+        for (offset, value) in [(8, 1), (12, 0), (24, 5), (28, 1)] {
             let mut bad = Bytes(bytes.0);
             bad.0[offset] = value;
             assert!(unsafe { TrustRef::read_volatile(&bad.0) }.is_none());

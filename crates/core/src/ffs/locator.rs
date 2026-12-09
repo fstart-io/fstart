@@ -7,6 +7,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 pub const LOCATOR_MAGIC: [u8; 8] = *b"FSTART01";
 pub const LOCATOR_VERSION: u32 = 7;
 pub const LOCATOR_SIZE: usize = 40;
+/// Bytes of the signed boot root a locator points at.
+pub const ROOT_SIZE: usize = 544;
 
 /// Existing x86 pre-Rust offsets through `microcode_size` are retained. The last
 /// word locates the packed filesystem within a platform-owned media window.
@@ -54,7 +56,7 @@ impl MediaLocator {
         };
         self.image_size != 0
             && within(self.image_offset, self.image_size, media_capacity)
-            && self.root_size == 512
+            && self.root_size == ROOT_SIZE as u64
             && within(self.root_offset, self.root_size, self.image_size)
             && if self.microcode_size == 0 {
                 self.microcode_offset == 0
@@ -164,8 +166,8 @@ mod tests {
         let valid = MediaLocator {
             image_offset: 0x21000,
             image_size: 0x80000,
-            root_offset: 0x7fe00,
-            root_size: 512,
+            root_offset: 0x7fde0,
+            root_size: ROOT_SIZE as u64,
             microcode_offset: 0,
             microcode_size: 0,
         };
@@ -250,7 +252,7 @@ mod proofs {
         };
         let spec = m.image_size != 0
             && within(m.image_offset, m.image_size, capacity)
-            && m.root_size == 512
+            && m.root_size == ROOT_SIZE as u64
             && within(m.root_offset, m.root_size, m.image_size)
             && microcode;
         assert_eq!(m.validate(capacity), spec);
@@ -258,7 +260,7 @@ mod proofs {
             kani::cover!(m.microcode_size != 0, "locator with microcode accepted");
             // Absolute media ranges stay inside the platform window.
             let base = u128::from(m.image_offset);
-            assert!(base + u128::from(m.root_offset) + 512 <= u128::from(capacity));
+            assert!(base + u128::from(m.root_offset) + ROOT_SIZE as u128 <= u128::from(capacity));
             assert!(
                 base + u128::from(m.microcode_offset) + u128::from(m.microcode_size)
                     <= u128::from(capacity)

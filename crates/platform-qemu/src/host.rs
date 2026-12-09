@@ -1137,8 +1137,6 @@ fn resolve_qemu(machine: VirtMachine, selection: BuildSelection) -> Result<Build
             "-Ccode-model=large".into(),
             "-Zplt=yes".into(),
             "--cfg".into(),
-            "curve25519_dalek_backend=\"serial\"".into(),
-            "--cfg".into(),
             "sha1_backend=\"soft\"".into(),
             "--cfg".into(),
             "sha2_backend=\"soft\"".into(),

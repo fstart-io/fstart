@@ -37,8 +37,7 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 sha2 = { version = "0.11", default-features = false }
 sha3 = { version = "0.10", default-features = false }
 sha1 = { version = "0.11", default-features = false }
-ed25519-dalek = { version = "2", default-features = false }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14", default-features = false }
 
 # Embedded / no_std utilities
 embedded-hal = { version = "1", default-features = false }
@@ -153,19 +152,13 @@ panic = "abort"
 [profile.dev.package.lz4_flex]
 opt-level = 2
 
-# Crypto crates are unusably slow at opt-level 0 (minutes for a single
-# Ed25519 verify on emulated RISC-V).  Always compile them with optimizations.
-[profile.dev.package.ed25519-dalek]
-opt-level = 2
-[profile.dev.package.curve25519-dalek]
-opt-level = 2
+# Hashes are unusably slow at opt-level 0 on emulated targets. Always
+# compile them with optimizations.
 [profile.dev.package.sha2]
 opt-level = 2
 [profile.dev.package.sha3]
 opt-level = 2
 [profile.dev.package.sha1]
-opt-level = 2
-[profile.dev.package.p256]
 opt-level = 2
 
 [profile.release]
@@ -175,20 +168,13 @@ codegen-units = 1
 panic = "abort"
 #strip = "symbols"
 
-# Crypto crates need speed-optimized codegen even in size-optimized release
-# builds.  opt-level "s"/"z" can be orders of magnitude slower for scalar
-# multiplication on soft-float targets (emulated RISC-V, etc.).
-[profile.release.package.ed25519-dalek]
-opt-level = 2
-[profile.release.package.curve25519-dalek]
-opt-level = 2
+# Hashes keep speed-optimized codegen in size-optimized release builds; they
+# run over whole stages. The P-384 root check runs once and stays at "s".
 [profile.release.package.sha2]
 opt-level = 2
 [profile.release.package.sha3]
 opt-level = 2
 [profile.release.package.sha1]
-opt-level = 2
-[profile.release.package.p256]
 opt-level = 2
 
 # lz4_flex hashes differently on 32-bit targets, so the web assembler
