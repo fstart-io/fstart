@@ -579,9 +579,11 @@ fn find_microcode<'a>(
     let in_directory = bios_dirs
         .all(bios::MICROCODE)
         .filter_map(|(dir, e)| {
+            let data = dir.data(e).ok()?;
             Some((
                 format!("BIOS directory {:#x}", dir.offset),
-                dir.data(e).ok()?,
+                // Phoenix signs its patches: the FFS takes the patch inside.
+                microcode::unwrap_signed(data).unwrap_or(data),
             ))
         })
         .filter(|(_, p)| plausible(p));
