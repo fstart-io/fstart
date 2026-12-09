@@ -752,6 +752,7 @@ impl BuildPlan {
                                 },
                             ..
                         } => *generation_word,
+                        Firmware::Vendor { .. } => None,
                     };
                     let shared = step.operation.consumes();
                     if word(lower).is_none()
@@ -759,7 +760,9 @@ impl BuildPlan {
                         || word(lower) == word(upper)
                         || lower.stage_unit == upper.stage_unit
                         || pair.iter().any(|image| {
-                            let Firmware::Packed { reset_offset, .. } = &image.firmware;
+                            let Firmware::Packed { reset_offset, .. } = &image.firmware else {
+                                return true;
+                            };
                             image.flash_size as usize != fstart_amdfw_format::HALF_SIZE
                                 || reset_offset.and_then(|r| r.checked_add(image.reset_size))
                                     != Some(image.flash_size)
