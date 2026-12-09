@@ -118,6 +118,24 @@ enum Command {
         /// Optional substring filters on package or harness name.
         filters: Vec<String>,
     },
+    /// Run what a change must pass before review: `fast` (default) is
+    /// formatting, Clippy, host tests and `fbuild checks`; `full` adds Miri
+    /// and Kani. Boards are `build-boards` and `boot-test`.
+    Verify {
+        #[arg(value_enum, default_value = "fast")]
+        tier: fbuild::verify::Tier,
+        /// List the steps without running them.
+        #[arg(long)]
+        list: bool,
+    },
+    /// Run the crates' library tests under Miri (see tools/fbuild/src/miri.rs).
+    Miri {
+        /// List the crates without running them.
+        #[arg(long)]
+        list: bool,
+        /// Optional substring filters on the package name.
+        filters: Vec<String>,
+    },
     /// Build boards in release and run their library tests, one after the
     /// other. A failing board never stops the ones after it.
     BuildBoards {
@@ -518,6 +536,8 @@ fn main() {
             list,
             filters,
         } => fbuild::kani::run(jobs, list, &filters),
+        Command::Miri { list, filters } => fbuild::miri::run(list, &filters),
+        Command::Verify { tier, list } => fbuild::verify::run(tier, list),
         Command::BuildBoards { size_dir, boards } => verification::build_boards(&boards, size_dir),
         Command::CheckAcpi { boards } => fbuild::acpi_check::check(&boards),
         Command::BootTest {
