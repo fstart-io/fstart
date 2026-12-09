@@ -109,6 +109,21 @@ pub const EARLY_AOAC: &[u8] = &[
     aoac::ESPI,
 ];
 
+/// The FCH's two PCIe slot resets, AGPIO26 (PCIE_RST0_L) and AGPIO27
+/// (PCIE_RST1_L), as openSIL's `SilFchGpioSlotResetControl` releases them
+/// after MPIO's PERST phase: `0xC40000`, driven high at drive strength 2
+/// ([`crate::fch::songshan::release_perst`]).
+pub const PCIE_RESETS: [crate::fch::songshan::Perst; 2] = [
+    crate::fch::songshan::Perst {
+        pin: crate::fch::gpio::Pin(26),
+        drive_strength: 2,
+    },
+    crate::fch::songshan::Perst {
+        pin: crate::fch::gpio::Pin(27),
+        drive_strength: 2,
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
