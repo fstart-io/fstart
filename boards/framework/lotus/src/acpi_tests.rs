@@ -28,7 +28,7 @@ fn lotus_dsdt_loads() {
         ],
     )
     .unwrap();
-    let root = [root_bridge(0, &root, phoenix::NBIO_IOAPIC, None, false)];
+    let root = [root_bridge(0, &root, 0xfd38_0000, None, false)];
     let cpus = cpus(&(0..16).collect::<std::vec::Vec<_>>(), false);
     let board = crate::acpi::acpi(0x0981_f000).unwrap();
     let fch = crate::acpi::fch_baseline();

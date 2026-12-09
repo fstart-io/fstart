@@ -71,7 +71,6 @@ impl Late {
     }
 }
 
-
 /// The FCH's SMI setup: fstart's SMI command values on the ACPI blocks of
 /// [`ACPI_PORTS`], the sleep path through the SMU ([`sx::Version::Tacoma`]).
 pub const SMI: smi::Config = smi::Config {
