@@ -785,10 +785,18 @@ mod tests {
         // TPM 1.2: TPM2_Startup answered with a TPM 1.2 tag, then
         // TPM_Startup, self test first, physical presence, and a log with
         // Spec ID Event00 and Event02 before the first measurement.
-        let mock = Box::leak(Box::new(Tpm12Mock(Vec::new())));
-        let sent: *const Vec<u32> = &mock.0;
+        let mock: *mut Tpm12Mock = Box::leak(Box::new(Tpm12Mock(Vec::new())));
+        // SAFETY (all `sent`): the mock is leaked; the pointer is derived
+        // before the transport borrow, so reading through it afterwards is
+        // valid while no command is in flight.
+        let sent = unsafe { &raw const (*mock).0 };
         assert_eq!(
-            start(mock, log_area(), PlatformClass::Client, true),
+            start(
+                unsafe { &mut *mock },
+                log_area(),
+                PlatformClass::Client,
+                true
+            ),
             Ok(Family::Tpm12)
         );
         measure_crtm_version("test");
@@ -816,10 +824,15 @@ mod tests {
         );
 
         // Lock falls back to disabling the platform hierarchy.
-        let mock = tpm(&[0x129], false);
-        let sent: *const Vec<u32> = &mock.sent;
+        let mock: *mut Mock = tpm(&[0x129], false);
+        let sent = unsafe { &raw const (*mock).sent };
         assert_eq!(
-            start(mock, log_area(), PlatformClass::Client, false),
+            start(
+                unsafe { &mut *mock },
+                log_area(),
+                PlatformClass::Client,
+                false
+            ),
             Ok(Family::Tpm20)
         );
         measure_crtm_version("test");
@@ -853,10 +866,16 @@ mod tests {
         // Log exhaustion happens after the extend. Cap all PCRs even
         // though the log cannot fit their separators; do not hand a
         // payload a seemingly complete measurement chain.
-        let mock = tpm(&[], false);
-        let sent: *const Vec<u32> = &mock.sent;
+        let mock: *mut Mock = tpm(&[], false);
+        let sent = unsafe { &raw const (*mock).sent };
         let tiny_log = Box::leak(std::vec![0u8; 65].into_boxed_slice());
-        start(mock, tiny_log, PlatformClass::Client, false).unwrap();
+        start(
+            unsafe { &mut *mock },
+            tiny_log,
+            PlatformClass::Client,
+            false,
+        )
+        .unwrap();
         measure_crtm_version("test");
         assert_eq!(family(), None, "log exhaustion stops measuring");
         assert_eq!(handoff(Handoff::Locked), Ok(()), "caps and lock succeeded");
