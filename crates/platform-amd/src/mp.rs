@@ -19,7 +19,6 @@ fn route_aps(route: ApRoute) {
 
 /// Release one AP per check-in. Shared by SoCs with a serialized PSP
 /// reset path. A failed SMN write or missing AP is fatal, never retried.
-#[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) fn release_serial<Slot: Copy>(
     slots: &[Slot],
     expected: u16,

@@ -32,6 +32,8 @@ pub static CONFIG: Config = Config {
         ddi(Connector::DpTypeC, 3),
         ddi(Connector::Unused, 4),
     ],
+    // The image's PMFW (silicon-pei: the vendor template is version 15).
+    smu_table_version: 15,
 };
 
 /// DDI `index` with the AUX and HPD of the same index.
