@@ -854,6 +854,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-framework-lotus"
+version = "0.1.0"
+dependencies = [
+ "fstart-driver-amd",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-amd",
+]
+
+[[package]]
 name = "fstart-board-gigabyte-ga-945gcm-s2l"
 version = "0.1.0"
 dependencies = [
