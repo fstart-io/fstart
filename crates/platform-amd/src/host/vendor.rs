@@ -46,7 +46,21 @@ impl Image {
         ffs: impl FnOnce(Option<MicrocodeConfig>, bool) -> Option<FfsAssembly>,
     ) -> Result<Vec<ImageStep>, String> {
         let layout = &host.layout;
-        let ffs = ffs(None, true);
+        // The microcode and video BIOSes of the SoC's blob table go into the
+        // FFS: the kept PSP firmware doesn't hand them to x86.
+        let resolved = match options.blobs {
+            Some(_) => Some(self.resolve(host, selection)?),
+            None => None,
+        };
+        let microcode = resolved
+            .as_ref()
+            .map(super::single::microcode)
+            .transpose()?
+            .flatten();
+        let mut ffs = ffs(microcode, true);
+        if let (Some(ffs), Some(resolved)) = (&mut ffs, &resolved) {
+            ffs.file_assets = resolved.files.assets.clone();
+        }
         let mut steps: Vec<ImageStep> = ffs.iter().cloned().map(ImageStep::from).collect();
         if options.blobs.is_none() {
             return Ok(steps);
@@ -81,6 +95,21 @@ impl Image {
             ImageOperation::AmdEfs(Box::new(assembly)),
         ));
         Ok(steps)
+    }
+
+    /// The SoC's blob table in the build's blob directory: its microcode
+    /// and video BIOS files.
+    fn resolve(&self, host: &Host, selection: &BuildSelection) -> Result<blobs::Resolved, String> {
+        let tables = &selection.manifests;
+        let inventory = blobs::tables(&tables.board, &tables.platform)?;
+        let [(soc, board)] = inventory.as_slice() else {
+            return Err("a vendor AMD image needs exactly one firmware inventory".into());
+        };
+        let name = tables.board["board"]
+            .as_str()
+            .ok_or("the board table has no board name")?;
+        blobs::resolve(soc, board, name, Path::new(BLOBS_DIR), self.flash_size)
+            .map_err(|e| format!("{}: {e}", host.name))
     }
 
     /// The vendor image in the build's blob directory, as the SoC's blob
