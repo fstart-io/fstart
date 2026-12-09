@@ -635,7 +635,7 @@ pub struct ConsoleWriter {
     /// brackets the tag, the message and the flush.
     _guard: ConsoleLockGuard,
     /// Set by `panic_writer()` so memory-log writes use try-lock and never
-    /// deadlock if a panic fires while `MEM_LOCK` is held.
+    /// deadlock if a panic fires while the memory log is locked.
     #[cfg(feature = "memconsole")]
     panicking: bool,
 }

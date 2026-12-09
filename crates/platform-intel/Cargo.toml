@@ -23,7 +23,7 @@ bundle-ramstage = ["ramstage", "fstart-stage/x86_64", "fstart-stage/handoff", "f
 bundle-smm = ["dep:fstart-smm", "fstart-smm/stage-bin", "fstart-arch/smm-handler"]
 payload-uefi = ["payload-uefi-basic", "fstart-payload/crabefi"]
 payload-uefi-ui = ["payload-uefi", "fstart-payload/crabefi-ui"]
-payload-uefi-basic = ["fstart-payload/crabefi-basic"]
+payload-uefi-basic = ["fstart-payload/crabefi-basic", "dep:spin"]
 payload-linux = ["fstart-payload/linux"]
 payload-coreboot = ["fstart-payload/coreboot", "dep:fstart-coreboot"]
 
@@ -52,6 +52,7 @@ fstart-driver-tpm = { workspace = true }
 
 [dependencies]
 sha2 = { workspace = true }
+spin = { workspace = true, optional = true }
 zerocopy = { workspace = true }
 fstart-image-build = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }

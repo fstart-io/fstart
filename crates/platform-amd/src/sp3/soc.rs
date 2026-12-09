@@ -528,10 +528,10 @@ pub(crate) fn launch<F>(
     let view = state.view(flow);
     #[cfg(feature = "payload-uefi")]
     {
-        static mut STORAGE: Option<crate::options::FlashStorage> = None;
-        // SAFETY: firmware BSS, written once here on the BSP; the
-        // payload keeps the store for as long as it runs.
-        let storage = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) };
+        use spin::mutex::{SpinMutex, SpinMutexGuard};
+        // Taken for good: the payload keeps the store for as long as it runs.
+        static STORAGE: SpinMutex<Option<crate::options::FlashStorage>> = SpinMutex::new(None);
+        let storage = SpinMutexGuard::leak(STORAGE.lock());
         *storage = parts::options::storage(&view);
         handoff.settings = Some(crate::options::settings(options));
         handoff.variable_storage = storage

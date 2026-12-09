@@ -1432,6 +1432,7 @@ fstart-options = { workspace = true, features = ["alloc", "varstore"] }
 fstart-driver-tpm = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
 zerocopy.workspace = true
+spin.workspace = true
 
 [dev-dependencies]
 # The unit tests cover the host plans and SMM too, also in `cargo test --workspace`.

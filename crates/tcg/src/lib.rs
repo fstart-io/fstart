@@ -27,17 +27,17 @@
 pub mod event;
 pub mod log;
 
-use core::sync::atomic::{AtomicBool, Ordering};
 use event::{EV_SEPARATOR, EventData};
 pub use fstart_driver_tpm::{Error as TpmError, Family, Transport};
 use fstart_driver_tpm::{tpm12, tpm20};
 use log::{Digests, EventLog, MAX_BANKS};
 pub use log::{Format, PlatformClass};
+use spin::mutex::SpinMutex;
 use zeroize::Zeroize;
 
 /// Measured-boot state, owned by the boot CPU.
 struct State {
-    tpm: &'static mut dyn Transport,
+    tpm: &'static mut (dyn Transport + Send),
     family: Family,
     /// The platform class the log was started for.
     class: PlatformClass,
@@ -62,21 +62,12 @@ enum Chain {
     Uncapped,
 }
 
-static mut STATE: Option<State> = None;
-/// Taken while [`STATE`] is borrowed: a second, concurrent or reentrant
-/// access (another CPU, a transport calling back) finds it taken and does
-/// nothing instead of aliasing the state.
-static BUSY: AtomicBool = AtomicBool::new(false);
+/// A second, concurrent or reentrant access (another CPU, a transport
+/// calling back) finds the state locked and does nothing instead of waiting.
+static STATE: SpinMutex<Option<State>> = SpinMutex::new(None);
 
 fn exclusive<R>(f: impl FnOnce(&mut Option<State>) -> R) -> Option<R> {
-    if BUSY.swap(true, Ordering::Acquire) {
-        return None;
-    }
-    // SAFETY: BUSY grants the only reference to STATE until it is cleared;
-    // none escapes the closure.
-    let result = f(unsafe { &mut *core::ptr::addr_of_mut!(STATE) });
-    BUSY.store(false, Ordering::Release);
-    Some(result)
+    STATE.try_lock().map(|mut state| f(&mut state))
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -285,7 +276,7 @@ fn prepare(
 /// error measurements are off and the platform applies
 /// [`StartError::remedy`].
 pub fn start(
-    tpm: &'static mut dyn Transport,
+    tpm: &'static mut (dyn Transport + Send),
     log_area: &'static mut [u8],
     class: PlatformClass,
     uefi: bool,
@@ -655,7 +646,7 @@ pub fn handoff(kind: Handoff) -> Result<(), HandoffError> {
 pub struct PayloadTpm {
     pub family: Family,
     /// The TPM, for the payload's own measurements and TPM commands.
-    pub transport: &'static mut dyn Transport,
+    pub transport: &'static mut (dyn Transport + Send),
     banks: [u16; MAX_BANKS],
     bank_count: usize,
     /// The event log area; the log is in its first `log_used` bytes.
