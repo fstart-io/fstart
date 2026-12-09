@@ -33,9 +33,8 @@ impl fstart_driver_amd::ccx::microcode::Family for Phoenix {
     const SIGNATURES: &'static [u32] = &[
         0x00a7_0f00,
         0x00a7_0f40,
+        0x00a7_0f50,
         0x00a7_0f80,
-        0x00a7_0f41,
-        0x00a7_0f52,
         0x00a7_0fc0,
     ];
     const MAX_PATCHES: usize = 6;
