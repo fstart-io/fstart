@@ -8,6 +8,16 @@ use core::panic::PanicInfo;
 #[cfg(all(not(test), target_os = "none"))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    use portable_atomic::{AtomicBool, Ordering};
+    // Guard against nested panics inside the console writer so the panic
+    // handler cannot recurse unboundedly on the firmware stack.
+    static PANICKING: AtomicBool = AtomicBool::new(false);
+    if PANICKING.load(Ordering::Relaxed) {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+    PANICKING.store(true, Ordering::Relaxed);
     // Best-effort output: the message when it is a plain string, and the
     // location. No `core::fmt`, and the console write is emitted once
     // (`write_parts`), not inlined per piece: SRAM stages carry this too.

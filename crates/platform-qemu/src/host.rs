@@ -983,6 +983,7 @@ fn resolve_qemu(machine: VirtMachine, selection: BuildSelection) -> Result<Build
                     ("_stack_top".into(), stack.end()?),
                     ("_FSTART_HEAP".into(), heap.base),
                 ]),
+                stack_audit: None,
             };
             expected.validate().map_err(|e| e.to_string())?;
             (script, expected, flash.base, flash.size)

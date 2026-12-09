@@ -409,7 +409,7 @@ impl crate::IntelPlatform for SandybridgeBd82x6x {
     const CAR_BASE: u64 = 0xfefe_0000;
     const CAR_SIZE: u64 = 0x20000;
     /// Native raminit keeps its SPD set and training state on the stack.
-    const BOOTBLOCK_STACK: u64 = 0x4000;
+    const BOOTBLOCK_STACK: u64 = 0x8000;
     const RETAINING_WARM_RESET: bool = true;
     /// Sandy Bridge D2/J1/Q0 and Ivy Bridge E1/L1.
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-2a-07", "06-3a-09"];

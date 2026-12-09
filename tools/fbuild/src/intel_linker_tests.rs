@@ -47,7 +47,9 @@ fn intel_packed_linker_retains_descriptors_and_rejects_growth() {
             b".text.entry".to_vec(),
             object::SectionKind::Text,
         );
-        input.append_section_data(text, &[0; 24], 8);
+        let mut text_bytes = [0u8; 25];
+        text_bytes[24] = 0xc3; // `ret` for synthetic `fstart_main`
+        input.append_section_data(text, &text_bytes, 8);
 
         for (offset, name, kind) in [
             (0, ".data", object::SectionKind::Data),
@@ -96,6 +98,35 @@ fn intel_packed_linker_retains_descriptors_and_rejects_growth() {
             section: object::write::SymbolSection::Section(entry_section),
             flags: object::SymbolFlags::None,
         });
+        let fstart_main = input.add_symbol(object::write::Symbol {
+            name: b"fstart_main".to_vec(),
+            value: 24,
+            size: 1,
+            kind: object::SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section: object::write::SymbolSection::Section(text),
+            flags: object::SymbolFlags::None,
+        });
+        let stack_sizes = input.add_section(
+            Vec::new(),
+            b".stack_sizes".to_vec(),
+            object::SectionKind::Metadata,
+        );
+        input.append_section_data(stack_sizes, &[0, 0, 0, 0, 0, 0, 0, 0, 0x40], 1);
+        input
+            .add_relocation(
+                stack_sizes,
+                object::write::Relocation {
+                    offset: 0,
+                    symbol: fstart_main,
+                    addend: 0,
+                    flags: object::RelocationFlags::Elf {
+                        r_type: object::elf::R_X86_64_64,
+                    },
+                },
+            )
+            .unwrap();
         if matches!(role, IntelStage::Bootblock) {
             // The arch crate's ROM-table routine, which the script selects.
             input.add_symbol(object::write::Symbol {
@@ -136,13 +167,20 @@ fn intel_packed_linker_retains_descriptors_and_rejects_growth() {
             String::from_utf8_lossy(&result.stderr)
         );
         let bytes = fs::read(&elf).unwrap();
-        fstart_image_build::elf::validate(
-            &bytes,
-            &config
-                .elf_expectations(role, fstart_core::Platform::X86_64)
-                .unwrap(),
-        )
-        .unwrap();
+        let expectations = config
+            .elf_expectations(role, fstart_core::Platform::X86_64)
+            .unwrap();
+        fstart_image_build::elf::validate(&bytes, &expectations).unwrap();
+        if let Some(mut tight) = expectations.stack_audit.clone() {
+            tight.budget = 64;
+            let mut tight_expected = expectations;
+            tight_expected.stack_audit = Some(tight);
+            assert!(
+                fstart_image_build::elf::validate(&bytes, &tight_expected)
+                    .unwrap_err()
+                    .contains("exceeds stack_size budget")
+            );
+        }
         let wrong_role = if role == IntelStage::Bootblock {
             IntelStage::Postcar
         } else {

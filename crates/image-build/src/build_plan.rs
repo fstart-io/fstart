@@ -906,6 +906,7 @@ mod tests {
                 }),
                 stored_flags: None,
                 symbols: BTreeMap::new(),
+                stack_audit: None,
             },
             load_address: span.base,
             flat_capacity: span.size,

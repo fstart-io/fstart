@@ -46,6 +46,9 @@ pub struct Expectations {
     /// Exact permissions for every file-backed LOAD, when required by format.
     pub stored_flags: Option<u32>,
     pub symbols: BTreeMap<String, u64>,
+    /// Optional static worst-case stack-depth audit for x86/x86-64 fixed-stack stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_audit: Option<crate::stack_audit::StackAudit>,
 }
 
 /// Check an address extent without confusing its exclusive end with an address.
@@ -86,6 +89,16 @@ impl Expectations {
                 fstart_core::layout::Layout::parse(&descriptor.bytes).map_err(|e| e.to_string())?;
             for region in layout.regions() {
                 address_extent(self.elf64, region.base, region.size)?;
+            }
+        }
+        if let Some(audit) = &self.stack_audit {
+            if !matches!(self.architecture, Architecture::X86 | Architecture::X86_64) {
+                return Err("stack_audit is only supported for x86/x86-64 ELFs".into());
+            }
+            if audit.budget == 0 || audit.entry_symbol.is_empty() {
+                return Err(
+                    "stack_audit requires a non-empty entry symbol and nonzero budget".into(),
+                );
             }
         }
         Ok(())
@@ -210,6 +223,9 @@ pub fn validate(bytes: &[u8], expected: &Expectations) -> Result<(), String> {
         if !has_symbol(name, *address) {
             return Err(format!("ELF symbol {name} differs from expectation"));
         }
+    }
+    if let Some(audit) = &expected.stack_audit {
+        crate::stack_audit::audit_x86_stack(&file, audit)?;
     }
     let Some(descriptor) = &expected.descriptor else {
         return Ok(());
