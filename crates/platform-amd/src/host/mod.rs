@@ -275,8 +275,6 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
             "-Cno-redzone=yes",
             "-Zplt=yes",
             "--cfg",
-            "curve25519_dalek_backend=\"serial\"",
-            "--cfg",
             "sha1_backend=\"soft\"",
             "--cfg",
             "sha2_backend=\"soft\"",

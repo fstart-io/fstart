@@ -22,7 +22,7 @@ fstart-coreboot = { workspace = true }
 fstart-ffs = { workspace = true, features = ["std"] }
 fstart-boot = { workspace = true, features = ["std"] }
 fstart-crypto = { workspace = true, features = ["all"] }
-ed25519-dalek = { workspace = true, features = ["std", "rand_core", "pkcs8", "pem"] }
+p384 = { workspace = true, features = ["ecdsa", "pem", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 
 # The SMM image builder links and audits handlers with the host's tools;

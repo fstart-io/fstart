@@ -37,7 +37,7 @@ cargo fbuild boot-test --assets result qemu-q35
 
 # Build a signed firmware image (FFS). Without --signing-key the image is
 # signed with a fresh throwaway key, discarded after the build.
-openssl genpkey -algorithm ed25519 -out signing.pem
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out signing.pem
 cargo fbuild assemble --board qemu-riscv64 --payload halt --signing-key signing.pem
 ```
 

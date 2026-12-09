@@ -29,7 +29,7 @@ wasm-bindgen --target web --out-dir target/image-web/pkg target/wasm32-unknown-u
 wasm-bindgen --target nodejs --out-dir target/image-web/node target/wasm32-unknown-unknown/release/fstart_image_web.wasm
 # The web UI is static: its modules, the client helper and the bindings.
 cp tools/image-web/www/* tools/image-web/client.mjs target/image-web/
-printf '{"format_version":1,"bundle_format_version":3,"revision":"%s","bindings":"pkg/fstart_image_web.js","client":"client.mjs"}\n' "$revision" > target/image-web/sdk.json
+printf '{"format_version":1,"bundle_format_version":4,"revision":"%s","bindings":"pkg/fstart_image_web.js","client":"client.mjs"}\n' "$revision" > target/image-web/sdk.json
 touch target/image-web/.nojekyll
 node --test tools/image-web/proxy/worker.test.mjs tools/image-web/client.test.mjs
 cargo test --locked -p fstart-release

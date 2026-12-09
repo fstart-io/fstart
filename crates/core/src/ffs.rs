@@ -15,7 +15,7 @@
 //! │  ┌────────────────────────────────────────────────────┐  │
 //! │  │ Locator Block (embedded in bootblock binary)       │  │
 //! │  │  • MAGIC: "FSTART01"                               │  │
-//! │  │  • pointer → signed 512-byte boot root             │  │
+//! │  │  • pointer → signed 544-byte boot root             │  │
 //! │  │  • location only; constant trust is separate       │  │
 //! │  └────────────────────────────────────────────────────┘  │
 //! │  … bootblock code …                                     │
@@ -54,7 +54,9 @@ use heapless::String as HString;
 // ============================================================================
 
 /// Location-only initial-image wire format. Version 6 combined anchors are not decoded.
-pub use locator::{LOCATOR_MAGIC, LOCATOR_SIZE, LOCATOR_VERSION, LocatorBlock, LocatorRef};
+pub use locator::{
+    LOCATOR_MAGIC, LOCATOR_SIZE, LOCATOR_VERSION, LocatorBlock, LocatorRef, ROOT_SIZE,
+};
 
 /// Bounded key capacity of the independent constant trust policy.
 pub const TRUST_MAX_KEYS: usize = 4;
@@ -64,7 +66,7 @@ pub const SMM_IMAGE_ASSET: &str = "smm.bin";
 
 /// A public key embedded in constant policy for root verification.
 ///
-/// `#[repr(C)]` fixed layout — 68 bytes per key.
+/// `#[repr(C)]` fixed layout — 100 bytes per key.
 #[derive(
     Debug,
     Clone,
@@ -78,94 +80,46 @@ pub const SMM_IMAGE_ASSET: &str = "smm.bin";
 pub struct VerificationKey {
     /// Key identifier (matches `key_id` in `Signature` for key selection).
     pub key_id: u8,
-    /// Algorithm this key is for (see `SignatureKind` ordinals).
-    /// 0 = Ed25519, 1 = EcdsaP256.
+    /// Algorithm this key is for: [`Self::ALG_ECDSA_P384`]. Any other value,
+    /// including the zero of an unused slot, names no key.
     pub algorithm: u8,
     /// Padding for alignment.
     pub _pad: [u8; 2],
-    /// Key material — lower 32 bytes.
-    ///
-    /// Ed25519 public keys are 32 bytes (only `key_lo` used).
-    /// ECDSA P-256 public keys are 64 bytes (uncompressed x||y).
-    pub key_lo: [u8; 32],
-    /// Upper 32 bytes of key material (ECDSA P-256 y coordinate).
-    /// Zeroed for Ed25519.
-    pub key_hi: [u8; 32],
+    /// The public point, big-endian affine `x || y` (SEC1 uncompressed
+    /// without its `0x04` tag).
+    pub key: [u8; 96],
 }
 
-/// Algorithm byte values for `VerificationKey::algorithm`.
 impl VerificationKey {
-    /// Algorithm byte for Ed25519.
-    pub const ALG_ED25519: u8 = 0;
-    /// Algorithm byte for ECDSA P-256.
-    pub const ALG_ECDSA_P256: u8 = 1;
+    /// Algorithm byte for ECDSA P-384 with SHA-384. Values 0 and 1 were
+    /// Ed25519 and ECDSA P-256 and stay unassigned.
+    pub const ALG_ECDSA_P384: u8 = 2;
 
     /// A zeroed key (used to fill unused slots in constant policy).
     pub const ZERO: Self = Self {
         key_id: 0,
         algorithm: 0,
         _pad: [0; 2],
-        key_lo: [0; 32],
-        key_hi: [0; 32],
+        key: [0; 96],
     };
 
-    /// Create an Ed25519 verification key.
-    pub fn ed25519(key_id: u8, pubkey: [u8; 32]) -> Self {
+    /// An ECDSA P-384 key from its affine point `x || y`.
+    pub const fn ecdsa_p384(key_id: u8, point: [u8; 96]) -> Self {
         Self {
             key_id,
-            algorithm: Self::ALG_ED25519,
+            algorithm: Self::ALG_ECDSA_P384,
             _pad: [0; 2],
-            key_lo: pubkey,
-            key_hi: [0u8; 32],
+            key: point,
         }
     }
 
-    /// Create an ECDSA P-256 verification key from 64-byte uncompressed point.
-    pub fn ecdsa_p256(key_id: u8, pubkey: [u8; 64]) -> Self {
-        let mut lo = [0u8; 32];
-        let mut hi = [0u8; 32];
-        lo.copy_from_slice(&pubkey[..32]);
-        hi.copy_from_slice(&pubkey[32..]);
-        Self {
-            key_id,
-            algorithm: Self::ALG_ECDSA_P256,
-            _pad: [0; 2],
-            key_lo: lo,
-            key_hi: hi,
-        }
-    }
-
-    /// Get the algorithm as a `SignatureKind`.
+    /// The algorithm, or `None` for an unassigned algorithm byte.
     pub fn signature_kind(&self) -> Option<SignatureKind> {
         match self.algorithm {
-            Self::ALG_ED25519 => Some(SignatureKind::Ed25519),
-            Self::ALG_ECDSA_P256 => Some(SignatureKind::EcdsaP256),
+            Self::ALG_ECDSA_P384 => Some(SignatureKind::EcdsaP384),
             _ => None,
         }
     }
-
-    /// Reconstruct the full public key bytes.
-    pub fn key_bytes(&self) -> KeyBytes {
-        match self.algorithm {
-            Self::ALG_ED25519 => KeyBytes::Ed25519(self.key_lo),
-            Self::ALG_ECDSA_P256 => {
-                let mut out = [0u8; 64];
-                out[..32].copy_from_slice(&self.key_lo);
-                out[32..].copy_from_slice(&self.key_hi);
-                KeyBytes::EcdsaP256(out)
-            }
-            _ => KeyBytes::Ed25519([0; 32]), // unknown algorithm
-        }
-    }
-}
-
-/// Reconstructed public key bytes.
-#[derive(Debug, Clone)]
-pub enum KeyBytes {
-    /// 32-byte Ed25519 public key.
-    Ed25519([u8; 32]),
-    /// 64-byte ECDSA P-256 uncompressed public key (x || y).
-    EcdsaP256([u8; 64]),
 }
 
 // ============================================================================
@@ -471,11 +425,12 @@ pub struct DigestSet {
 /// Which signature algorithm is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureKind {
-    /// Ed25519 (64-byte signature, 32-byte public key).
-    Ed25519,
-    /// ECDSA over P-256 / secp256r1 (r,s each 32 bytes).
-    EcdsaP256,
+    /// ECDSA over P-384 / secp384r1 with SHA-384.
+    EcdsaP384,
 }
+
+/// Bytes of a signature on the wire.
+pub const SIGNATURE_SIZE: usize = 96;
 
 /// Cryptographic signature over a manifest (algorithm-agile).
 #[derive(Debug, Clone)]
@@ -484,48 +439,17 @@ pub struct Signature {
     pub key_id: u8,
     /// Algorithm used.
     pub kind: SignatureKind,
-    /// First 32 bytes of the signature.
-    ///
-    /// Ed25519: first half of the 64-byte signature.
-    /// ECDSA P-256: the `r` component.
-    pub sig_lo: [u8; 32],
-    /// Last 32 bytes of the signature.
-    ///
-    /// Ed25519: second half of the 64-byte signature.
-    /// ECDSA P-256: the `s` component.
-    pub sig_hi: [u8; 32],
+    /// ECDSA P-384: big-endian `r || s` (IEEE P1363).
+    pub bytes: [u8; SIGNATURE_SIZE],
 }
 
 impl Signature {
-    /// Create an Ed25519 signature from a 64-byte array.
-    pub fn ed25519(key_id: u8, bytes: [u8; 64]) -> Self {
-        let mut lo = [0u8; 32];
-        let mut hi = [0u8; 32];
-        lo.copy_from_slice(&bytes[..32]);
-        hi.copy_from_slice(&bytes[32..]);
+    /// An ECDSA P-384 signature from big-endian `r || s`.
+    pub const fn ecdsa_p384(key_id: u8, bytes: [u8; SIGNATURE_SIZE]) -> Self {
         Self {
             key_id,
-            kind: SignatureKind::Ed25519,
-            sig_lo: lo,
-            sig_hi: hi,
+            kind: SignatureKind::EcdsaP384,
+            bytes,
         }
-    }
-
-    /// Create an ECDSA P-256 signature from r and s components.
-    pub fn ecdsa_p256(key_id: u8, r: [u8; 32], s: [u8; 32]) -> Self {
-        Self {
-            key_id,
-            kind: SignatureKind::EcdsaP256,
-            sig_lo: r,
-            sig_hi: s,
-        }
-    }
-
-    /// Reconstruct the 64-byte signature (Ed25519) or r||s (ECDSA).
-    pub fn signature_bytes(&self) -> [u8; 64] {
-        let mut out = [0u8; 64];
-        out[..32].copy_from_slice(&self.sig_lo);
-        out[32..].copy_from_slice(&self.sig_hi);
-        out
     }
 }

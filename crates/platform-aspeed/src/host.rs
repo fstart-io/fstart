@@ -37,7 +37,7 @@ const fn stage_sram(layout: &Layout) -> Span {
         size: layout.timestamps() - layout.sram_base,
     }
 }
-/// The bootblock authenticates the FFS root (Ed25519) on this stack.
+/// The bootblock authenticates the FFS root (ECDSA P-384) on this stack.
 pub const STACK_SIZE: u64 = 0x4000;
 pub const HEAP_SIZE: u64 = 0x1000;
 pub const MAIN_STACK_SIZE: u32 = 0x1_0000;

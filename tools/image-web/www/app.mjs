@@ -1412,8 +1412,8 @@ function inputRow(input) {
 function keyRow() {
   return row({
     title: "Signing key (optional)",
-    help: h("span", {}, "The image is signed with Ed25519. Without your key, a throwaway key signs it, and later updates can't be signed to match. Use your PKCS#8 key (",
-      h("code", {}, "openssl genpkey -algorithm ed25519 -out key.pem"), "), or create one here."),
+    help: h("span", {}, "The image is signed with ECDSA P-384. Without your key, a throwaway key signs it, and later updates can't be signed to match. Use your PKCS#8 key (",
+      h("code", {}, "openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem"), "), or create one here."),
     status: state.key ? { ok: true, text: `Your key ${state.key.name}` } : { kind: "neutral", text: "Throwaway key" },
     body: h("div", { class: "key-body" },
       filePicker({
@@ -1430,18 +1430,18 @@ function keyRow() {
   });
 }
 
-// Ed25519 in Web Crypto; the private key leaves the tab only as the file
+// ECDSA P-384 in Web Crypto; the private key leaves the tab only as the file
 // the user saves.
 async function createKey() {
   let pem;
   try {
-    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"]);
     const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
     const base64 = btoa(String.fromCharCode(...der)).replace(/.{64}/g, "$&\n");
     pem = `-----BEGIN PRIVATE KEY-----\n${base64}\n-----END PRIVATE KEY-----\n`;
   } catch {
-    announce("This browser can't create Ed25519 keys; use openssl instead");
-    banner("This browser can't create Ed25519 keys. Create one with openssl genpkey -algorithm ed25519 -out key.pem and choose it.");
+    announce("This browser can't create P-384 keys; use openssl instead");
+    banner("This browser can't create P-384 keys. Create one with openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem and choose it.");
     return;
   }
   const bytes = new TextEncoder().encode(pem);
@@ -1568,7 +1568,7 @@ function explain(message) {
     const file = state.own ? `Your file ${state.own.name}` : "The vendor BIOS";
     return `${file} doesn't match this board's firmware layout. Check that it is a BIOS image for this board.`;
   }
-  if (/signing key|PKCS#8|pkcs8/i.test(message)) return "The signing key can't be used. It must be an Ed25519 PKCS#8 key, PEM or DER.";
+  if (/signing key|PKCS#8|pkcs8/i.test(message)) return "The signing key can't be used. It must be an ECDSA P-384 PKCS#8 key, PEM or DER.";
   if (/capacity|too large|exceeds/i.test(message)) return "A file is too large for its place in the image.";
   return "Assembly failed.";
 }

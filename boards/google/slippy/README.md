@@ -24,7 +24,7 @@ cargo fbuild options google-peppy
 a full flash image. The BIOS contains the reset/CAR bootblock (including the
 four trusted SPD images), microcode, postcar (`postcar_bin!`), ramstage, the
 SMM image and the verified `data.vbt`. The payload depends on the selection. Use
-`--signing-key` for your own Ed25519 key; the default is an ephemeral
+`--signing-key` for your own ECDSA P-384 key; the default is an ephemeral
 development key. No MRC/PEI binary, VGA ROM, vendor BIOS or replacement EC
 firmware is needed to build.
 

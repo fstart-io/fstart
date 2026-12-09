@@ -15,7 +15,7 @@ const { ImageAssembler } = createRequire(import.meta.url)(bindings);
 const catalog = JSON.parse(fs.readFileSync(path.join(directory, 'catalog.json')));
 assert.equal(catalog.format_version, bundleFormatVersion);
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fstart-web-test-'));
-const key = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'der' });
+const key = generateKeyPairSync('ec', { namedCurve: 'P-384' }).privateKey.export({ type: 'pkcs8', format: 'der' });
 const keyPath = path.join(temporary, 'key.der');
 fs.writeFileSync(keyPath, key);
 let comparedIntel = false;

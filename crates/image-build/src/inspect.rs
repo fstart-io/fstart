@@ -74,14 +74,13 @@ pub fn inspect(path: &str) -> Result<(), String> {
 
     for (i, key) in trust.valid_keys().iter().enumerate() {
         let alg = match key.signature_kind() {
-            Some(SignatureKind::Ed25519) => "Ed25519",
-            Some(SignatureKind::EcdsaP256) => "ECDSA-P256",
+            Some(SignatureKind::EcdsaP384) => "ECDSA-P384",
             None => "unknown",
         };
         println!(
             "    [{i}] id={} algorithm={alg} fingerprint={}",
             key.key_id,
-            hex_short(&key.key_lo),
+            hex_short(&key.key),
         );
     }
     println!();
@@ -399,7 +398,7 @@ fn flags_str(f: SegmentFlags) -> String {
     s
 }
 
-fn hex_short(bytes: &[u8; 32]) -> String {
+fn hex_short(bytes: &[u8]) -> String {
     let prefix: String = bytes[..8].iter().map(|b| format!("{b:02x}")).collect();
     format!("{prefix}...")
 }

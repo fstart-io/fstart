@@ -1266,7 +1266,7 @@ mod tests {
                 },
             ])),
             security: SecurityConfig {
-                signing_algorithm: SignatureAlgorithm::Ed25519,
+                signing_algorithm: SignatureAlgorithm::EcdsaP384,
                 required_digests: hvec([fstart_core::DigestAlgorithm::Sha256]),
             },
             payload: None,
@@ -1465,7 +1465,7 @@ mod tests {
                 data_addr: None,
             }),
             security: SecurityConfig {
-                signing_algorithm: SignatureAlgorithm::Ed25519,
+                signing_algorithm: SignatureAlgorithm::EcdsaP384,
                 required_digests: hvec([]),
             },
             payload: None,

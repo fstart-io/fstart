@@ -2,7 +2,7 @@
 // the web UI (www/) and the Node tests both use these helpers.
 export const repository = "fstart-io/fstart";
 export const githubApi = "https://api.github.com";
-export const bundleFormatVersion = 3;
+export const bundleFormatVersion = 4;
 
 // GitHub's API allows CORS; release asset downloads do not, so those go
 // through the release proxy (proxy/worker.mjs).

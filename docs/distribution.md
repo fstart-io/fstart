@@ -102,7 +102,7 @@ fbuild compose-bundle --bundle gigabyte-mj11-ec1-uefi.bundle.zip \
 ```
 
 Add `--input kernel=bzImage` for named inputs, `--signing-key key.pem` for
-an Ed25519 PKCS#8 key (without one, a fresh key is generated and discarded),
+an ECDSA P-384 PKCS#8 key (without one, a fresh key is generated and discarded),
 and `--setting KEY=VALUE` and `--secure-boot` (with its key files) to seed
 the image's settings store, as `fbuild assemble` does.
 A donor may be a raw ROM, or a vendor update ZIP: of its ROM/bin/fd members,
@@ -136,7 +136,7 @@ unknown format versions, altered or extra members, oversized inputs and missing
 local inputs are rejected. The output includes `assembly-report.json` with the
 revision and the hash of every input and output.
 
-The bundle format is version 3. Older bundles must be re-exported.
+The bundle format is version 4. Older bundles must be re-exported.
 
 ## Nightly releases
 
@@ -211,7 +211,7 @@ checks its descriptor before assembly and lets you download each original
 region separately. With a matching layout the primary download is the full
 ROM; the `.pflash` file still has empty non-BIOS regions.
 
-The page can create an Ed25519 signing key with Web Crypto; the key is saved
+The page can create an ECDSA P-384 signing key with Web Crypto; the key is saved
 to a file right away and otherwise stays in the tab.
 
 The `distribution` job builds the site into `target/image-web`, runs the

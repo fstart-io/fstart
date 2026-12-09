@@ -362,7 +362,7 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
     if locator.image_offset != 0 || !locator.validate(size as u64) {
         return Err(ServiceError::InvalidParam);
     }
-    let mut root = [0; 512];
+    let mut root = [0; fstart_core::ffs::ROOT_SIZE];
     let mut media = unsafe { MappedRead::new(base as usize, size) };
     media.read(
         locator

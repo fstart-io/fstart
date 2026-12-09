@@ -139,9 +139,10 @@ pub struct AssembleArgs {
     /// payload finds it by NAME, e.g. `vgaroms/seavgabios.bin` for SeaBIOS.
     #[arg(long = "payload-file", value_parser = parse_payload_file)]
     pub payload_files: Vec<(String, String)>,
-    /// Ed25519 PKCS#8 private key (PEM or DER) that signs the image, e.g.
-    /// from `openssl genpkey -algorithm ed25519`. Without it the image is
-    /// signed with an ephemeral key that is discarded after the build.
+    /// ECDSA P-384 PKCS#8 private key (PEM or DER) that signs the image, e.g.
+    /// from `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384`.
+    /// Without it the image is signed with an ephemeral key that is
+    /// discarded after the build.
     #[arg(long)]
     pub signing_key: Option<PathBuf>,
     /// A firmware option the image's settings store starts with, as

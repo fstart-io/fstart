@@ -11,7 +11,7 @@ std = ["directory", "alloc", "fstart-core/std", "fstart-crypto/all", "dep:lz4_fl
 directory = ["dep:heapless"]
 alloc = ["fstart-core/alloc"]
 # Forward crypto features for firmware (no_std) builds that need verification
-ed25519 = ["fstart-crypto/ed25519"]
+ecdsa-p384 = ["fstart-crypto/ecdsa-p384"]
 sha2-digest = ["fstart-crypto/sha2-digest"]
 sha3-digest = ["fstart-crypto/sha3-digest"]
 
@@ -24,8 +24,7 @@ lz4_flex = { workspace = true, optional = true, features = ["alloc"] }
 lzma-rust2 = { workspace = true, optional = true, features = ["encoder"] }
 
 [dev-dependencies]
-ed25519-dalek = { workspace = true, features = ["std", "rand_core"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
+p384 = { workspace = true, features = ["ecdsa"] }
 lz4_flex = { workspace = true, features = ["alloc"] }
 
 [[test]]

@@ -1,4 +1,4 @@
-//! Small early root reader. Reads exactly 512 bytes on mmap or block media and
+//! Small early root reader. Reads exactly `ROOT_SIZE` bytes on mmap or block media and
 //! never opens/allocates the general directory. Policy is build/platform-owned.
 use fstart_core::services::BootMedia;
 use fstart_ffs::root::{AuthenticatedRoot, ROOT_SIZE, RootError, RootPolicy};

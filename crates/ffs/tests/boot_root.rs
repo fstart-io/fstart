@@ -1,10 +1,10 @@
 #![cfg(feature = "std")]
-use ed25519_dalek::{Signer, SigningKey};
 use fstart_core::ffs::{
     Compression, FileType, LOCATOR_SIZE, LocatorBlock, SegmentFlags, SegmentKind, Signature,
     VerificationKey,
 };
 use fstart_ffs::{DirectoryView, builder::*, root::*};
+use p384::ecdsa::{SigningKey, signature::Signer};
 
 fn descriptor() -> BootstrapDescriptor {
     BootstrapDescriptor {
@@ -32,12 +32,12 @@ fn root_wire_golden_and_reserved_bytes() {
             size: 28,
             digest: [0x41; 32],
         },
-        signature: [0x51; 64],
+        signature: [0x51; 96],
     };
     let b = root.encode();
     assert_eq!(
         &b[..24],
-        b"FSTARTBR\x01\x00\x40\x00\x00\x02\x00\x00\x08\x07\x06\x05\x04\x03\x02\x01"
+        b"FSTARTBR\x02\x00\x40\x00\x20\x02\x00\x00\x08\x07\x06\x05\x04\x03\x02\x01"
     );
     assert_eq!(
         &b[64..80],
@@ -49,6 +49,7 @@ fn root_wire_golden_and_reserved_bytes() {
         &b[432..448],
         b"\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     );
+    assert_eq!(&b[448..], &[0x51; 96]);
     assert_eq!(Root::parse(&b).unwrap(), root);
     for index in [44, 48, 63, 67, 68, 184, 223, 224, 436, 447] {
         let mut bad = b;
@@ -67,8 +68,8 @@ fn root_wire_golden_and_reserved_bytes() {
 }
 
 fn fixture(compression: Compression) -> (FfsImage, VerificationKey) {
-    let key = SigningKey::from_bytes(&[0x19; 32]);
-    let vk = VerificationKey::ed25519(0, key.verifying_key().to_bytes());
+    let key = SigningKey::from_slice(&[0x19; 48]).unwrap();
+    let vk = verification_key(0, &key);
     let mut initial = vec![0; LOCATOR_SIZE + 160];
     LocatorBlock::placeholder().write_to(&mut initial);
     initial[LOCATOR_SIZE..LOCATOR_SIZE + 8].copy_from_slice(b"FSTPIN01");
@@ -104,7 +105,7 @@ fn fixture(compression: Compression) -> (FfsImage, VerificationKey) {
         security_version: 5,
         bootstrap: vec![("mainstage".into(), BootstrapRole::Mainstage)],
     };
-    let signer = |b: &[u8]| Ok(Signature::ed25519(0, key.sign(b).to_bytes()));
+    let signer = |b: &[u8]| Ok(sign(&key, b));
     let mut built = build_image_with_root(&config, &policy, &signer).unwrap();
     finalize_initial_stage(
         &mut built,
@@ -152,11 +153,11 @@ fn signed_root_directory_and_compressed_bytes_authenticate_exact_buffers() {
     let (built, key) = fixture(Compression::Lz4);
     let reader = fstart_ffs::FfsReader::new(&built.image);
     let anchor = reader.read_anchor(built.anchor_offset).unwrap();
-    assert_eq!(anchor.root_size, 512);
+    assert_eq!(anchor.root_size, ROOT_SIZE as u32);
     let trust = reader.read_trust().unwrap();
     assert_eq!(trust.image_family, [0x44; 16]);
-    let bytes =
-        &built.image[anchor.root_offset.get() as usize..anchor.root_offset.get() as usize + 512];
+    let bytes = &built.image
+        [anchor.root_offset.get() as usize..anchor.root_offset.get() as usize + ROOT_SIZE];
     let keys = [key];
     let mut policy = RootPolicy {
         image_family: trust.image_family,
@@ -244,4 +245,14 @@ fn populated_directory_golden_round_trip() {
         fstart_ffs::directory::encode_manifest(&owned).unwrap(),
         golden
     );
+}
+
+fn verification_key(id: u8, key: &SigningKey) -> VerificationKey {
+    let point = key.verifying_key().to_sec1_point(false);
+    VerificationKey::ecdsa_p384(id, point.as_bytes()[1..].try_into().unwrap())
+}
+
+fn sign(key: &SigningKey, message: &[u8]) -> Signature {
+    let signature: p384::ecdsa::Signature = key.sign(message);
+    Signature::ecdsa_p384(0, signature.to_bytes().into())
 }
