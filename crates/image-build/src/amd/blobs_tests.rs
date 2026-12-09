@@ -202,6 +202,7 @@ fn vendor_tables() -> (SocBlobs, BoardBlobs) {
             equivalence_id: 0x8201,
             file: "ucode/rv2.bin".into(),
         }],
+        vendor_image: None,
         vbios: vec![VbiosFile {
             vendor: 0x1002,
             device: 0x15dd,
@@ -375,6 +376,7 @@ fn entries_share_a_file_only_with_the_same_bytes() {
         psp,
         bios,
         microcode: vec![],
+        vendor_image: None,
         vbios: vec![],
     };
     let board = BoardBlobs {
