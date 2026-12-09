@@ -213,14 +213,16 @@ fn table() -> Option<&'static mut Header> {
     unsafe { TABLE.load(Ordering::Relaxed).as_mut() }
 }
 
-fn records_of(table: &Header) -> &[Record] {
+/// The records after the attached table's header. A `&Header` covers only
+/// the header, so they are addressed through the table pointer.
+fn records() -> *mut Record {
+    TABLE.load(Ordering::Relaxed).wrapping_add(1).cast()
+}
+
+/// The records of the attached table `table`.
+fn records_of(table: &Header) -> &'static [Record] {
     // SAFETY: `count` records follow the header (`init`, `attach`).
-    unsafe {
-        core::slice::from_raw_parts(
-            (table as *const Header).add(1).cast::<Record>(),
-            table.count.min(table.capacity) as usize,
-        )
-    }
+    unsafe { core::slice::from_raw_parts(records(), table.count.min(table.capacity) as usize) }
 }
 
 /// Start an empty table of `len` bytes at `buffer`, with records relative
@@ -321,13 +323,7 @@ pub fn add_at(id: Id, stamp: u64) {
         console: table.console,
     };
     // SAFETY: below capacity, inside the attached buffer.
-    unsafe {
-        (table as *mut Header)
-            .add(1)
-            .cast::<Record>()
-            .add(table.count as usize)
-            .write(record)
-    };
+    unsafe { records().add(table.count as usize).write(record) };
     table.count += 1;
 }
 
