@@ -9,6 +9,10 @@
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
+use fstart_driver_amd::fch::{
+    acpimmio::AcpiPorts,
+    tacoma::{reset::AcpiIo, usb},
+};
 use fstart_driver_amd::gfx::phx::{Connector, Ddi};
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::phoenix::{self, Config, FchConfig};
@@ -22,6 +26,28 @@ pub static CONFIG: Config = Config {
         // The vendor's 78 GPIO rows (AmdCpmOemInitPeim table $A10) wait
         // for their CPM setting encoding to be decoded.
         early_gpios: &[],
+        // The vendor's PM blocks at 800h (`silicon-pei/opus` §4.1); its
+        // SMI command port is a provider token, fstart's is B2h.
+        acpi: AcpiIo {
+            ports: AcpiPorts {
+                event: 0x800,
+                control: 0x804,
+                timer: 0x808,
+                gpe: 0x820,
+            },
+            cpu_control: 0x810,
+            smi_command: fstart_driver_amd::fch::smi::APM_CNT,
+        },
+        // The IT8613E's windows and link settings aren't recovered yet.
+        espi: None,
+        // The vendor's I2C mask isn't recovered either.
+        i2c: None,
+        // The K11's PD controllers interrupt for the USB4 PHYs only
+        // (`typec-display/opus` §4); its PHY tuning isn't recovered.
+        usb: usb::Policy {
+            pd_interrupt: 0x0c,
+            ..usb::Policy::DEFAULT
+        },
     },
     // The vendor's DDI list for model row 0 (AmdCpmDisplayFeaturePeim):
     // DP, HDMI, two USB-C DP ports, DDI4 unused.

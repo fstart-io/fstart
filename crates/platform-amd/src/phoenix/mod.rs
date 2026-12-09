@@ -14,6 +14,7 @@ pub mod acpi;
 mod chip;
 pub mod cpu;
 mod fabric;
+pub mod fch;
 pub mod gfx;
 mod init;
 pub use init::State;

@@ -424,7 +424,13 @@ mod handler {
                 sources,
                 acpi_mode,
             };
-            smi::dispatch(fch.acpi(), fch.io(), &config.fch.ports, &handler);
+            smi::dispatch(
+                fch.acpi(),
+                fch.io(),
+                &config.fch.ports,
+                config.fch.command,
+                &handler,
+            );
         });
     }
 

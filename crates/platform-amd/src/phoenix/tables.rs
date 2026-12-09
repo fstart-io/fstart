@@ -42,7 +42,7 @@ pub fn install(
             .ok(),
         smbios: smbios(ctx, silicon, pci, identity),
         s5: fstart_core::description::AcpiSleepControl::new(
-            super::acpi::ACPI.ports.control,
+            ctx.config.fch.acpi.ports.control,
             acpi::S5_SLEEP_TYPE,
         ),
     }
@@ -90,7 +90,10 @@ fn acpi_tables(
     let storage = unsafe { &mut (*core::ptr::addr_of_mut!(STORAGE)).0 };
     acpi::install(
         &acpi::Soc {
-            soc: &super::acpi::ACPI,
+            soc: &crate::acpi::SocAcpi {
+                ports: ctx.config.fch.acpi.ports,
+                ..super::acpi::ACPI
+            },
             pci: Phoenix::pci_segment(ctx.hw),
             cpus: &cpus,
             fch_ioapic_id: crate::noncar::acpi::FCH_IOAPIC_ID,
@@ -104,7 +107,7 @@ fn acpi_tables(
             tables: &silicon.tables,
             abl: &[],
         },
-        Some(&super::late::SMI),
+        Some(&super::fch::smi_config(ctx.config)),
         ctx.board,
         board,
         storage,

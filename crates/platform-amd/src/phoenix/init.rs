@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The Phoenix silicon init as the steps of [`Init`], up to its checkpoint:
 //! [`Init::init_fch`] checks the SMU, routes the root complex and runs the
-//! NBIO early init ([`super::fabric`]), logs the memory map and programs
-//! the board's early GPIOs; [`Init::train_dxio`] trains the board's ports
-//! ([`super::mpio`]); [`Init::init_chipset`] programs the GPU's DRAM map
-//! ([`super::gfx`]) and the SMU ([`super::cpu::init_smu`]), and the CPU
-//! steps bring up every thread ([`super::cpu`]). The late steps are the
-//! PSP's commands, SMM and the tables ([`super::late`], [`super::tables`]).
+//! NBIO early init ([`super::fabric`]), logs the memory map, sets up the
+//! FCH, the board's early GPIOs and the eSPI link and stages the USB setup
+//! ([`super::fch`]); [`Init::train_dxio`] trains the board's ports
+//! ([`super::mpio`]) and starts USB; [`Init::init_chipset`] programs the
+//! GPU's DRAM map ([`super::gfx`]) and the SMU ([`super::cpu::init_smu`]),
+//! and the CPU steps bring up every thread ([`super::cpu`]). The late steps
+//! are the PSP's commands, SMM and the tables ([`super::late`],
+//! [`super::tables`]).
 use super::{Config, ECAM, ECAM_BUSES, Phoenix, fabric::Routed};
 use crate::soc::{Ctx, Entered, Fabric, Hw, Init, Soc as _};
 use fstart_arch::x86::cpu::msr::NativeMsr;
@@ -49,8 +51,9 @@ impl Init for Phoenix {
     type Lanes<'a> = super::mpio::Lanes<'a>;
     type Runtime = ();
     /// The root bridge as routed, for enumeration and the tables
-    /// ([`Routed::fabric`]).
-    type FchUp = Routed;
+    /// ([`Routed::fabric`]), and the USB setup staged in the SMU for after
+    /// MPIO ([`super::fch::usb_after_training`]).
+    type FchUp = (Routed, fstart_driver_amd::fch::tacoma::usb::Staged);
     /// The trained ports, and the routed root bridge the later steps need.
     type Trained = (Routed, super::mpio::Trained);
     type Chipset = Chipset;
@@ -107,9 +110,10 @@ impl Init for Phoenix {
     }
 
     /// The SMU answers, the DF routes the root complex, the NBIO early
-    /// init; the memory map, then the board's early GPIOs. The board's own
-    /// work comes next, then its checkpoint.
-    fn init_fch(ctx: &Ctx<'_, Self>) -> Result<Routed, &'static str> {
+    /// init; the memory map, then the FCH ([`super::fch::init`]), the
+    /// board's early GPIOs, the eSPI link and the USB setup staged for after
+    /// MPIO.
+    fn init_fch(ctx: &Ctx<'_, Self>) -> Result<Self::FchUp, &'static str> {
         let die = &ctx.hw.dies[0];
         let mut delay = ctx.clock;
         let smn = die.smn();
@@ -137,20 +141,25 @@ impl Init for Phoenix {
                 kind
             );
         }
+        super::fch::init(ctx)?;
         let gpio = ctx.hw.gpio();
         for table in ctx.config.fch.early_gpios {
             gpio.configure(table, &[]).map_err(|_| "board GPIOs")?;
         }
-        Ok(routed)
+        super::fch::espi_link(ctx)?;
+        let usb = super::fch::usb_before_training(ctx)?;
+        Ok((routed, usb))
     }
 
-    /// The board's ports through MPIO.
+    /// The board's ports through MPIO, then USB (SMU 0x2B) as openSIL
+    /// starts it after training.
     fn train_dxio(
         ctx: &Ctx<'_, Self>,
-        routed: Routed,
+        (routed, usb): Self::FchUp,
         ports: super::mpio::Lanes<'_>,
     ) -> Result<(Routed, super::mpio::Trained), &'static str> {
         let trained = super::mpio::train(ctx, routed.buses, ports)?;
+        super::fch::usb_after_training(ctx, usb)?;
         Ok((routed, trained))
     }
 
