@@ -4,8 +4,9 @@
 //! the USB-C PD controllers; the console is FCH UART0 (GPIO143/141).
 //!
 //! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
-//! through link training ([`pcie`]) to the Phoenix checkpoint.
+//! through link training ([`pcie`]) to the payload.
 #![cfg_attr(not(test), no_std)]
+pub mod ec;
 mod gpio;
 pub mod pcie;
 /// The SMM handler, built into the separate SMM image.
@@ -45,6 +46,13 @@ const fn ddi(connector: Connector, index: u8) -> Ddi {
 
 /// The console on FCH UART 0.
 pub const CONSOLE: Ns16550Config = phoenix::console(CONFIG.fch.console_uart);
+
+/// The board's SMBIOS identity.
+pub const SMBIOS: fstart_platform_amd::acpi::SmbiosIdentity<'static> =
+    fstart_platform_amd::acpi::SmbiosIdentity::new(
+        "Framework",
+        "Laptop 16 (AMD Ryzen 7040 Series)",
+    );
 
 pub struct Board;
 impl fstart_platform_amd::board::Board for Board {
