@@ -381,9 +381,8 @@ pub(crate) fn dram<S: crate::soc::Init>(
             })
             .map_err(|_| "memory map")?;
     }
-    // The cache plan makes the DRAM below the first hole above 1 GiB
-    // write-back: TSEG goes below it, and the DRAM between it and TOM,
-    // which would be uncached, is not handed out.
+    // TSEG goes below the first hole above 1 GiB, and the DRAM between it
+    // and TOM (holes and their gaps) is not handed out.
     let low_top = map.low_top_above(1 << 30).min(top_mem);
     let tseg = memory::place_tseg(
         &regions,
@@ -411,11 +410,19 @@ pub(crate) fn dram<S: crate::soc::Init>(
     };
     let e820 = memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
 
-    // The early cache plan: WB DRAM, WP flash.
+    // The early cache plan: WB DRAM, WP flash. The PSP's own holes below
+    // TOM (Phoenix's MPIO C20 and DRTM) are DRAM and needn't be 8-MiB
+    // aligned; the vendor firmware and coreboot cache them. Only a frame
+    // buffer or MMIO below TOM (Picasso's UMA) ends write-back early.
+    let cache_top = regions
+        .iter()
+        .filter(|r| matches!(r.kind, sysmap::RegionKind::Uma | sysmap::RegionKind::Mmio))
+        .filter(|r| r.base < top_mem)
+        .fold(top_mem, |top, r| top.min(r.base));
     let address_bits = fstart_arch::x86::physical_address_bits() as u8;
     // SAFETY: CPUID reported MTRRs; the cache plan rejects CPUs without.
     let mtrrs = unsafe { fstart_arch::x86::mtrr::variable_count() } as usize;
-    cache::Plan::new(low_top, address_bits, mtrrs)
+    cache::Plan::new(cache_top, address_bits, mtrrs)
         .and_then(|plan| cache::install(msr, &plan))
         .map_err(|_| "MTRR setup")?;
     Ok(Dram {
