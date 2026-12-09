@@ -4,6 +4,7 @@
 //! [`crate::fch`]. Unlike the Family 17h FCHs it has no PM index at
 //! CD6/CD7: the ACPI MMIO decode (PMx04) is on from reset.
 pub mod pinmux;
+pub mod usb;
 
 /// GPIO bank 0: 81 pads among pins 0-157.
 pub const GPIO_BANK: &crate::fch::gpio::Bank = &crate::fch::gpio::Bank {

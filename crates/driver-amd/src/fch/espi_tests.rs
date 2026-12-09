@@ -121,7 +121,13 @@ fn config() -> Config {
 fn dalboz_connection_channels_pltrst_and_exact_decode_widths() {
     let mut controller = Controller::new();
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &config(), Windows::Four).unwrap(),
+        initialize(
+            &mut controller,
+            &ManualTimer::new(),
+            &config(),
+            Windows::Four
+        )
+        .unwrap(),
         0xe200000c
     );
     assert_eq!(
@@ -190,7 +196,12 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
     }];
     let mut controller = Controller::new();
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &invalid, Windows::Four),
+        initialize(
+            &mut controller,
+            &ManualTimer::new(),
+            &invalid,
+            Windows::Four
+        ),
         Err(Error::Window)
     );
     assert!(controller.writes.is_empty());
@@ -214,7 +225,12 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
     );
     controller.fail = Some(3);
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &config(), Windows::Four),
+        initialize(
+            &mut controller,
+            &ManualTimer::new(),
+            &config(),
+            Windows::Four
+        ),
         Err(Error::Status((1 << 28) | 4))
     );
     assert_eq!(controller.frames.len(), 3);
