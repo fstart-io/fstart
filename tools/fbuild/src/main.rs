@@ -128,6 +128,18 @@ enum Command {
         #[arg(long)]
         list: bool,
     },
+    /// Fuzz the parsers of donor images, AMD directories, APCBs and device
+    /// trees (see tools/fbuild/src/fuzz.rs).
+    Fuzz {
+        /// Seconds to fuzz each target.
+        #[arg(long, default_value_t = 60)]
+        seconds: u32,
+        /// List the targets without running them.
+        #[arg(long)]
+        list: bool,
+        /// Optional substring filters on the target name.
+        filters: Vec<String>,
+    },
     /// Run the crates' library tests under Miri (see tools/fbuild/src/miri.rs).
     Miri {
         /// List the crates without running them.
@@ -537,6 +549,11 @@ fn main() {
             filters,
         } => fbuild::kani::run(jobs, list, &filters),
         Command::Miri { list, filters } => fbuild::miri::run(list, &filters),
+        Command::Fuzz {
+            seconds,
+            list,
+            filters,
+        } => fbuild::fuzz::run(seconds, list, &filters),
         Command::Verify { tier, list } => fbuild::verify::run(tier, list),
         Command::BuildBoards { size_dir, boards } => verification::build_boards(&boards, size_dir),
         Command::CheckAcpi { boards } => fbuild::acpi_check::check(&boards),

@@ -9,6 +9,7 @@ pub mod bundle;
 mod cargo_features;
 pub mod checks;
 mod compiler_inputs;
+pub mod fuzz;
 mod host_plan;
 pub mod ide;
 mod ide_graph;

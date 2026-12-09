@@ -18,4 +18,5 @@ What it cannot know is the comment: name each register's offset and width (or it
 ## Verifying a change
 - `cargo fbuild verify` before asking for review: formatting, Clippy, host tests and `fbuild checks`, as CI runs them.
 - `cargo fbuild verify full` when you touch `unsafe`, SMM, the FFS/loader path or anything with a Kani proof: it adds `fbuild miri` and `fbuild kani`.
+- `cargo fbuild fuzz` when you change a parser of user input (donor images, AMD directories, APCBs, device trees); add a target under `fuzz/` for a new one.
 - The boards you touched: `cargo fbuild build-boards BOARD...`, then `cargo fbuild boot-test BOARD...` for those QEMU boots.

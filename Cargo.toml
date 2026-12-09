@@ -12,6 +12,7 @@ members = [
   "tools/release",
   "tools/ffmt",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
