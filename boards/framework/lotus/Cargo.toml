@@ -30,11 +30,16 @@ smm = ["fstart-platform-amd/smm"]
 [dependencies]
 fstart-platform-amd = { workspace = true }
 fstart-driver-amd = { workspace = true }
+fstart-driver-chromeec = { workspace = true, features = ["acpi"] }
 fstart-driver-uart = { workspace = true }
-fstart-driver-chromeec = { workspace = true }
 fstart-core = { workspace = true }
+fstart-acpi = { workspace = true }
 fstart-log = { workspace = true }
 ufmt = { workspace = true }
+
+[dev-dependencies]
+fstart-core = { workspace = true, features = ["testing"] }
+fstart-pci = { workspace = true }
 
 # The only stage, which the PSP copies to DRAM; fbuild builds it with
 # fstart-platform-amd/bundle. Board unit tests (`cargo test`) only
