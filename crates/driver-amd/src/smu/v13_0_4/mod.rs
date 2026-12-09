@@ -31,6 +31,10 @@ pub const ARGUMENTS: SmnReg = SmnReg::new(0x03b1_0998);
 pub use crate::smu::TEST;
 /// The CPU name string, dword `argument 0` ([`crate::ccx::brand::read`]).
 pub const GET_NAME: u32 = 0x04;
+/// S3Entry, no arguments: the SMU enters the sleep state the FCH is armed
+/// for (S3, S4 and S5 alike). The FW16 vendor's SLP_TYP handler
+/// (FchSmmDispatcher `219c`) and coreboot (`SMC_MSG_S3ENTRY`) send it.
+pub const S3_ENTRY: u32 = 0x0b;
 /// The PMFW features to enable: standard, extended and 64 bits
 /// ([`Features`]).
 pub const ENABLE_SMU_FEATURES: u32 = 0x05;
