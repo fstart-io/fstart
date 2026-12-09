@@ -56,16 +56,37 @@ pub fn run<B: IntelBoard, C: ConsoleDevice + 'static>(
     slot: &'static StaticConsole<C>,
     config: C::Config,
 ) -> ! {
-    let Err(msg) = run_inner::<B, C>(slot, config);
+    run_with_early::<B, C>(slot, config, || {})
+}
+
+/// Like [`run`], but executes `early` after chipset pre-console init and
+/// before initializing the board's serial console (e.g. Super I/O UART setup).
+pub fn run_with_early<B: IntelBoard, C: ConsoleDevice + 'static>(
+    slot: &'static StaticConsole<C>,
+    config: C::Config,
+    early: impl FnOnce(),
+) -> ! {
+    const {
+        assert!(
+            Sb::<B>::SUPPORTS_AB_SPI,
+            "Intel A/B RO requires a southbridge with deferred SPI lockdown"
+        );
+    }
+    let Err(msg) = run_inner::<B, C>(slot, config, early);
     fstart_log::error!("{} ab-ro: {}", B::Platform::NAME, msg);
     fstart_arch::x86::boot::halt()
 }
 
-fn run_inner<B: IntelBoard, C: ConsoleDevice + 'static>(
+/// Initialize the northbridge, southbridge RO decodes, board early hook, and
+/// serial console in a separate stack frame so large chipset driver structs
+/// (`IntelSkylake`, `IntelSunrisePoint`) are released before Ed25519/SHA-256
+/// slot verification runs.
+#[inline(never)]
+fn init_early_hardware<B: IntelBoard, C: ConsoleDevice + 'static>(
     slot: &'static StaticConsole<C>,
     config: C::Config,
-) -> Result<core::convert::Infallible, &'static str> {
-    fstart_stage::anchor::initial_stage();
+    early: impl FnOnce(),
+) -> Result<crate::layout::IntelBootLayout<'static>, &'static str> {
     let mut northbridge =
         Nb::<B>::new_from_config(B::CONFIG.northbridge()).map_err(|_| "northbridge init failed")?;
     let mut southbridge =
@@ -75,13 +96,24 @@ fn run_inner<B: IntelBoard, C: ConsoleDevice + 'static>(
         .pre_console_init()
         .map_err(|_| "northbridge pre_console_init failed")?;
     southbridge
-        .bootblock_pre_console_init()
-        .map_err(|_| "southbridge pre_console_init failed")?;
+        .ro_pre_console_init()
+        .map_err(|_| "southbridge ro_pre_console_init failed")?;
+    early();
     if let Ok(mut console) = C::new(config)
         && console.init().is_ok()
     {
         slot.install(console);
     }
+    Ok(geometry)
+}
+
+fn run_inner<B: IntelBoard, C: ConsoleDevice + 'static>(
+    slot: &'static StaticConsole<C>,
+    config: C::Config,
+    early: impl FnOnce(),
+) -> Result<core::convert::Infallible, &'static str> {
+    fstart_stage::anchor::initial_stage();
+    let geometry = init_early_hardware::<B, C>(slot, config, early)?;
     let platform = B::Platform::NAME;
     fstart_log::info!("{} ab-ro: entered", platform);
 
@@ -114,7 +146,9 @@ fn run_inner<B: IntelBoard, C: ConsoleDevice + 'static>(
     let update = B::FACTS
         .resolve_update::<B>()
         .ok_or("BIOS flash region cannot fit Intel XIP RO/A/B slot layout")?;
-    let (layout, ro) = B::FACTS.ab_layout().ok_or("invalid BIOS A/B layout")?;
+    let (layout, ro) = B::FACTS
+        .ab_layout_for::<B::Platform>()
+        .ok_or("invalid BIOS A/B layout")?;
     let (s0, s1) = layout.state_sectors();
     let journal_end = s0.max(s1) + fstart_ffs::slot_state::SECTOR_SIZE as u32;
     let journal_base = s0.min(s1);

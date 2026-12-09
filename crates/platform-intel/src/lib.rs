@@ -93,6 +93,47 @@ macro_rules! entry {
     };
 }
 
+/// Declare the board's immutable RO stage of an RO/A/B image
+/// (`src/bin/ro.rs`): the platform's slot selector, with the board's console.
+///
+/// Boards with a serial console pass `(Board, ConsoleType, console_config)`
+/// (and optional `early = closure` for Super I/O setup); boards without a
+/// fixed serial port pass `(Board)` to use `NoConsole`.
+#[macro_export]
+macro_rules! ro_bin {
+    ($board:ty $(,)?) => {
+        static CONSOLE: $crate::log_runtime::StaticConsole<
+            $crate::core_runtime::services::NoConsole,
+        > = $crate::log_runtime::StaticConsole::new();
+
+        $crate::entry!(main, reset_vector);
+
+        fn main() -> ! {
+            $crate::ab::ro::run::<$board, _>(&CONSOLE, ())
+        }
+    };
+    ($board:ty, $console:ty, $config:expr $(,)?) => {
+        static CONSOLE: $crate::log_runtime::StaticConsole<$console> =
+            $crate::log_runtime::StaticConsole::new();
+
+        $crate::entry!(main, reset_vector);
+
+        fn main() -> ! {
+            $crate::ab::ro::run::<$board, _>(&CONSOLE, $config)
+        }
+    };
+    ($board:ty, $console:ty, $config:expr, early = $early:expr $(,)?) => {
+        static CONSOLE: $crate::log_runtime::StaticConsole<$console> =
+            $crate::log_runtime::StaticConsole::new();
+
+        $crate::entry!(main, reset_vector);
+
+        fn main() -> ! {
+            $crate::ab::ro::run_with_early::<$board, _>(&CONSOLE, $config, $early)
+        }
+    };
+}
+
 /// Declare a standard Intel postcar stage binary.
 ///
 /// Boards with a serial console pass `(Board, ConsoleType, console_config)`;

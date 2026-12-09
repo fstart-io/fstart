@@ -1654,6 +1654,29 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         rcba.regs().map.set(rcba.regs().map.get());
         Ok(())
     }
+
+    const SUPPORTS_AB_SPI: bool = true;
+
+    fn lock_spi_config(config: &Self::Config) -> Result<crate::SpiConfigLocked, ServiceError> {
+        // SAFETY: RCBA is mapped in ramstage; program SPI opcode menu before FLOCKDN.
+        let rcba = unsafe { crate::southbridge::rcba_window(config.rcba as usize) };
+        crate::southbridge::spi_menu(rcba);
+        // SAFETY: RCBA/SPIBAR is decoded in ramstage; locks HSFS.FLOCKDN and verifies readback.
+        unsafe { crate::southbridge::spi::lock_spibar() }?;
+        Ok(crate::SpiConfigLocked::new())
+    }
+
+    fn lock_bios_writes(
+        _config: &Self::Config,
+        _locked: crate::SpiConfigLocked,
+        policy: crate::BiosWriteLockPolicy,
+    ) -> Result<crate::SpiSealed, ServiceError> {
+        if policy == crate::BiosWriteLockPolicy::ForceLocked {
+            // SAFETY: ECAM is mapped in ramstage; close and lock LPC BIOS_CNTL.
+            unsafe { crate::southbridge::spi::lock_ich_bios_cntl() }?;
+        }
+        Ok(crate::SpiSealed::new())
+    }
 }
 
 impl FirmwareImageProvider for IntelIch9 {

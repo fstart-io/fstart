@@ -927,16 +927,6 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             // Permanent SMM and TCO_EN have already been installed above.
             tco::lockdown(&self.smbus, &self.pcr)?;
             self.me.ready_to_boot(&self.pcr, self.resume, &mut Udelay)?;
-            if !self.config.spi_visible_to_os {
-                spi::hide_from_os(&self.spi)?;
-            }
-            unsafe {
-                spi::lockdown(
-                    &self.spi,
-                    self.config.disable_spi_write_status,
-                    self.config.bios_writes,
-                )?;
-            }
             self.me.finish(&self.pcr, &mut Udelay)?;
             unsafe {
                 finalize::lock_native(
@@ -963,6 +953,86 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             }),
             Phase::Finalized,
         )
+    }
+
+    fn ro_pre_console_init(&mut self) -> Result<(), ServiceError> {
+        // Open only P2SB, PMC decodes, LPC decodes (Super I/O UART), and SPI
+        // BAR0 for the RO slot selector. Leave `TCOCTL` (write-once lock),
+        // HECI, and SMBus untouched for the slot romstage.
+        //
+        // Check the non-destructive power state BEFORE enabling SPI writes or
+        // returning to RO's slot selector so a warm reboot forces the mandatory
+        // cold reset without consuming a slot trial attempt.
+        let result = (|| -> Result<(), Error> {
+            let kind = self.family()?;
+            pcr::enable_p2sb(&self.p2sb, pcr::DEFAULT_BASE)?;
+            pmc::enable_decodes(&self.pmc, &self.pcr, kind)?;
+            let pmc_regs = unsafe { PmcRegisters::at(pmc::PWRM_BASE) };
+            let saved = early::capture_power_state(pmc_regs)?;
+            if saved.mode() == pmc::MemoryBootMode::Warm {
+                pmc::clear_dram_initialized(&self.pmc)?;
+                fstart_arch::x86::boot::full_reset();
+            }
+            if !matches!(
+                saved.mode(),
+                pmc::MemoryBootMode::Cold | pmc::MemoryBootMode::S3
+            ) {
+                return Err(Error::Retained);
+            }
+            lpc::configure_decodes(&self.lpc, &self.pcr, &self.config.decodes)?;
+            // SAFETY: SPI ECAM device 00:1f.5 is mapped and unlocked in RO.
+            unsafe { spi::enable_decode(&self.spi)? };
+            Ok(())
+        })();
+        result.map_err(|error| {
+            fstart_log::error!("PCH RO pre-console: {:?}", fstart_log::DebugValue(&error));
+            ServiceError::HardwareError
+        })
+    }
+
+    const SUPPORTS_AB_SPI: bool = true;
+
+    fn lock_spi_config(config: &Self::Config) -> Result<crate::SpiConfigLocked, ServiceError> {
+        let spi_dev = EcamDevice::new(0, 0x1f, 5);
+        if !config.spi_visible_to_os {
+            spi::hide_from_os(&spi_dev).map_err(|err| {
+                fstart_log::error!(
+                    "sunrise_point: hide_from_os failed: {:?}",
+                    fstart_log::DebugValue(&err)
+                );
+                ServiceError::HardwareError
+            })?;
+        }
+        // SAFETY: SPI BAR0 is mapped and permanent SMM is installed in ramstage.
+        unsafe { spi::lock_config(&spi_dev, config.disable_spi_write_status) }.map_err(|err| {
+            fstart_log::error!(
+                "sunrise_point: lock_spi_config failed: {:?}",
+                fstart_log::DebugValue(&err)
+            );
+            ServiceError::HardwareError
+        })?;
+        Ok(crate::SpiConfigLocked::new())
+    }
+
+    fn lock_bios_writes(
+        config: &Self::Config,
+        _locked: crate::SpiConfigLocked,
+        policy: crate::BiosWriteLockPolicy,
+    ) -> Result<crate::SpiSealed, ServiceError> {
+        let spi_dev = EcamDevice::new(0, 0x1f, 5);
+        let writes = match policy {
+            crate::BiosWriteLockPolicy::BoardPolicy => config.bios_writes,
+            crate::BiosWriteLockPolicy::ForceLocked => spi::BiosWrites::SmmOnly,
+        };
+        // SAFETY: SPI config was locked by `lock_spi_config` and SMM is installed.
+        unsafe { spi::lock_bios_writes(&spi_dev, writes) }.map_err(|err| {
+            fstart_log::error!(
+                "sunrise_point: lock_bios_writes failed: {:?}",
+                fstart_log::DebugValue(&err)
+            );
+            ServiceError::HardwareError
+        })?;
+        Ok(crate::SpiSealed::new())
     }
     fn excluded_pci_functions(&self) -> fstart_pci::PciExcludedFunctions {
         self.auxiliary

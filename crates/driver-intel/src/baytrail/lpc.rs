@@ -237,9 +237,10 @@ pub fn spi_init() {
 
 /// Lock the BIOS control and boot block configuration, and the SPI opcode
 /// menu when the board supplies one (coreboot `finalize_chipset`).
+/// Program Bay Trail SPI opcode lockdown, `GCS.BILD`, and `HSFSTS.FLOCKDN`
+/// (leaving `BCR.LE` / `BCR.EISS` to [`super::south::BaytrailSouth::lock_bios_writes`]).
 pub fn lock_spi(lockdown: Option<&SpiLockdown>) {
     let spi = spi();
-    spi.bcr.modify(BCR::LE::SET);
     rcba().gcs.modify(GCS::BILD::SET);
     if let Some(cfg) = lockdown {
         spi.preop.set(cfg.preop);
@@ -250,6 +251,11 @@ pub fn lock_spi(lockdown: Option<&SpiLockdown>) {
         spi.uvscc.set(cfg.uvscc);
         spi.lvscc.set(cfg.lvscc | LVSCC::VCL::SET.value);
     }
+}
+
+/// Latch `BCR.LE` for monolithic Bay Trail boots.
+pub fn lock_bcr_le() {
+    spi().bcr.modify(BCR::LE::SET);
 }
 
 /// The COM1 enable latched in the LPC bridge.

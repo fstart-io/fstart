@@ -225,6 +225,66 @@ pub trait IntelEcamConfig {
     fn ecam_base(&self) -> u64;
 }
 
+/// Proof token returned by [`IntelSouthbridgeDriver::lock_spi_config`] once
+/// SPI controller configuration (`PREOP`/`OPTYPE`/`OPMENU`, `FLOCKDN`/`DLOCK`,
+/// optional SPI hide, and `BILD`) is latched and verified. Consumed by
+/// [`IntelSouthbridgeDriver::lock_bios_writes`].
+pub struct SpiConfigLocked(());
+
+impl SpiConfigLocked {
+    pub(crate) const fn new() -> Self {
+        Self(())
+    }
+}
+
+/// Single-shot `Sync` slot transferring a [`SpiConfigLocked`] proof token
+/// between Stage 1B (`lock_ab`) and Stage 2 (`lock_all`) callbacks.
+pub struct SpiConfigLockSlot(core::sync::atomic::AtomicBool);
+
+impl Default for SpiConfigLockSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpiConfigLockSlot {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub fn store(&self, _token: SpiConfigLocked) {
+        self.0.store(true, core::sync::atomic::Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn take(&self) -> Option<SpiConfigLocked> {
+        self.0
+            .swap(false, core::sync::atomic::Ordering::AcqRel)
+            .then(SpiConfigLocked::new)
+    }
+}
+
+/// Proof token returned by [`IntelSouthbridgeDriver::lock_bios_writes`] once
+/// the BIOS write gate (`BIOS_CNTL` / `BCR`) has been finalized.
+pub struct SpiSealed(());
+
+impl SpiSealed {
+    pub(crate) const fn new() -> Self {
+        Self(())
+    }
+}
+
+/// BIOS write-gate policy applied by [`IntelSouthbridgeDriver::lock_bios_writes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BiosWriteLockPolicy {
+    /// Follow the board's configured southbridge policy (monolithic boots).
+    BoardPolicy,
+    /// Unconditionally close and lock BIOS writes (`WPD`/`BIOSWE = 0`, `LE`/`BLE = 1`,
+    /// `EISS`/`SMM_BWP = 1` where supported) before OS handoff (A/B boots).
+    ForceLocked,
+}
+
 /// Intel southbridge contract consumed by Intel platform flows.
 pub trait IntelSouthbridgeDriver: Sized {
     type Config: 'static;
@@ -346,11 +406,39 @@ pub trait IntelSouthbridgeDriver: Sized {
     }
     fn finalize_init(&mut self) -> Result<(), fstart_core::services::ServiceError>;
 
-    /// Engage the southbridge's SPI controller lockdown (`PREOP`/`OPTYPE`/
-    /// `OPMENU`, `BIOS_CNTL` write-lock, `HSFS.FLOCKDN`). Called immediately
-    /// after `finalize_init` on monolithic boots, or after A/B capsule
-    /// processing (and before `FLOCKDN` latches) on A/B boots.
-    fn lock_spi(_config: &Self::Config) {}
+    /// Minimal pre-console initialization for an A/B RO selector stage:
+    /// open only the decode windows RO needs (serial console + SPIBAR)
+    /// without latching write-once registers that the subsequent RW
+    /// `romstage` will program in [`Self::bootblock_pre_console_init`].
+    fn ro_pre_console_init(&mut self) -> Result<(), fstart_core::services::ServiceError> {
+        self.pre_console_init()
+    }
+
+    /// Whether this southbridge implements deferred SPI lockdown
+    /// ([`Self::lock_spi_config`] + [`Self::lock_bios_writes`]) and a
+    /// `southbridge::spi` range-protection SPIBAR (`Ich9`, `Silvermont`,
+    /// or `Pch100`), making it eligible for Intel XIP RO/A/B firmware updates.
+    const SUPPORTS_AB_SPI: bool = false;
+
+    /// Stage 1B SPI lockdown: program the southbridge's opcode menu, hide the
+    /// SPI PCI device if configured, latch `HSFS.FLOCKDN` (plus `DLOCK`/`WRSDIS`/
+    /// `BILD` on PCH100), and verify hardware readback. Leaves `BIOS_CNTL` write
+    /// gates open for payload `varstore` writes until [`Self::lock_bios_writes`].
+    fn lock_spi_config(
+        _config: &Self::Config,
+    ) -> Result<SpiConfigLocked, fstart_core::services::ServiceError> {
+        Ok(SpiConfigLocked::new())
+    }
+
+    /// Stage 2 SPI lockdown: finalize `BIOS_CNTL` / `BCR` according to `policy`
+    /// after [`Self::lock_spi_config`] has latched SPIBAR configuration.
+    fn lock_bios_writes(
+        _config: &Self::Config,
+        _locked: SpiConfigLocked,
+        _policy: BiosWriteLockPolicy,
+    ) -> Result<SpiSealed, fstart_core::services::ServiceError> {
+        Ok(SpiSealed::new())
+    }
 
     /// Reset the system through the generic x86 CF9 port. Southbridges with
     /// sticky CF9 side state (e.g. ICH7's ETR3) override this to clear it.

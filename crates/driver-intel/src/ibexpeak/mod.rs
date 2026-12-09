@@ -593,16 +593,24 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         Ok(())
     }
 
-    fn lock_spi(config: &Self::Config) {
-        // SAFETY: RCBA/SPIBAR is decoded in ramstage; locks HSFS.FLOCKDN.
-        if unsafe { crate::southbridge::spi::lock_spibar() }.is_err() {
-            fstart_log::error!("ibexpeak: lock_spibar() failed; falling back to direct RCBA HSFS");
-            // SAFETY: RCBA is mapped at `config.rcba` (SPIBAR = RCBA + 0x3800).
-            let regs = unsafe {
-                &*((config.rcba as usize + 0x3800) as *const crate::southbridge::spibar::SpiRegs)
-            };
-            regs.lock();
+    const SUPPORTS_AB_SPI: bool = true;
+
+    fn lock_spi_config(_config: &Self::Config) -> Result<crate::SpiConfigLocked, ServiceError> {
+        // SAFETY: RCBA/SPIBAR is decoded in ramstage; locks HSFS.FLOCKDN and verifies readback.
+        unsafe { crate::southbridge::spi::lock_spibar() }?;
+        Ok(crate::SpiConfigLocked::new())
+    }
+
+    fn lock_bios_writes(
+        _config: &Self::Config,
+        _locked: crate::SpiConfigLocked,
+        policy: crate::BiosWriteLockPolicy,
+    ) -> Result<crate::SpiSealed, ServiceError> {
+        if policy == crate::BiosWriteLockPolicy::ForceLocked {
+            // SAFETY: ECAM is mapped in ramstage; close and lock LPC BIOS_CNTL.
+            unsafe { crate::southbridge::spi::lock_ich_bios_cntl() }?;
         }
+        Ok(crate::SpiSealed::new())
     }
 
     fn program_subsystem_id(&self, device: ecam::EcamDevice, id: u32) -> bool {

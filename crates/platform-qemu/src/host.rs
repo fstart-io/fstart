@@ -1684,6 +1684,7 @@ fn resolve_q35_ab(selection: BuildSelection, options: QemuOptions) -> Result<Bui
             ro_offset: Q35_AB_RW_SIZE,
             slot_layout,
             nvram: Some((Q35_AB_NVRAM_OFFSET, Q35_AB_NVRAM_SIZE)),
+            fit_enabled: false,
         })),
     );
 

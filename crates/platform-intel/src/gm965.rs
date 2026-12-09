@@ -291,6 +291,8 @@ impl<C: crate::legacy_cpu::LegacyCpu> crate::IntelPlatform for Gm965Ich8<C> {
     const NAME: &'static str = "gm965/ich8";
     const CAR_BASE: u64 = C::CAR_BASE;
     const CAR_SIZE: u64 = C::CAR_SIZE;
+    const AB_SUPPORTED_HW: bool = false;
+    const AB_OPT_OUT: Option<&'static str> = Some("ICH8 lacks SPIBAR PR0..4 range protection");
     const MICROCODE_SIGNATURES: &'static [&'static str] = C::MICROCODE_SIGNATURES;
 }
 

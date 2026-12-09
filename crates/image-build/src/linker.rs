@@ -470,6 +470,7 @@ pub fn resolved_intel_ab_ro(
     stack: u64,
     descriptor: &crate::layout::EncodedLayout,
     platform: Platform,
+    fit: bool,
 ) -> Result<String, String> {
     layout.validate()?;
     if platform != Platform::X86_64 {
@@ -572,6 +573,22 @@ pub fn resolved_intel_ab_ro(
         end - 4096
     )
     .unwrap();
+    if fit {
+        if end != 0x1_0000_0000 {
+            return Err("an Intel FIT needs the RO reset bank at the top of 4 GiB".into());
+        }
+        let pointer = crate::intel_fit::POINTER;
+        writeln!(
+            out,
+            " .intel_fit_pointer {pointer:#x} : AT({pointer:#x}) {{ QUAD(0xffffffffffffffff) }} > IMAGE"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            " ASSERT(ADDR(.x86boot) + SIZEOF(.x86boot) <= {pointer:#x}, \"RO startup overlaps Intel FIT pointer\")"
+        )
+        .unwrap();
+    }
     writeln!(
         out,
         " .reset {0:#x} : AT({0:#x}) {{ KEEP(*(.reset)) }} > IMAGE",

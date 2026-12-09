@@ -185,11 +185,7 @@ impl Plan {
         if records.len() != self.count || table.data.len() != (self.count + 1) * 16 {
             return Err("FIT size changed after layout".into());
         }
-        let mut bytes = entry(SIGNATURE, self.count + 1, 0x80).as_bytes().to_vec();
-        for record in records {
-            bytes.extend_from_slice(entry(code_address + record.offset as u64, 0, 1).as_bytes());
-        }
-        bytes[15] = 0u8.wrapping_sub(bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)));
+        let bytes = build_fit_table(&records, code_address);
         let pointer_offset = POINTER
             .checked_sub(initial_address)
             .ok_or("FIT pointer outside reset image")? as usize;
@@ -233,6 +229,93 @@ pub struct Resolved {
     microcode_offset: usize,
     microcode_size: usize,
     digest: [u8; 32],
+}
+
+/// Build a checksummed Intel FIT table (header + Type 1 microcode entries)
+/// referencing microcode records starting at physical address `ucode_addr`.
+fn build_fit_table(records: &[fstart_core::intel_microcode::Record], ucode_addr: u64) -> Vec<u8> {
+    let mut bytes = entry(SIGNATURE, records.len() + 1, 0x80)
+        .as_bytes()
+        .to_vec();
+    for record in records {
+        bytes.extend_from_slice(entry(ucode_addr + record.offset as u64, 0, 1).as_bytes());
+    }
+    bytes[15] = 0u8.wrapping_sub(bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)));
+    bytes
+}
+
+/// Emit an RO-only Intel FIT (header + Type 1 microcode entries) and baseline
+/// microcode blob into the unused erased prefix `[ro_offset .. ro_code_start)`
+/// of a top-of-4 GiB flash image, and patch the FIT pointer at `0xffff_ffc0`.
+///
+/// Returns the CPU physical address of the emitted FIT table.
+pub fn write_ro_fit(
+    flash: &mut [u8],
+    flash_base: u64,
+    ro_offset: usize,
+    ro_code_start: usize,
+    microcode: &[u8],
+) -> Result<u64, String> {
+    let flash_end = flash_base
+        .checked_add(flash.len() as u64)
+        .ok_or("RO FIT flash address overflow")?;
+    if flash_end != 0x1_0000_0000 {
+        return Err("RO FIT requires flash image ending at 4 GiB".into());
+    }
+    if ro_offset >= ro_code_start || ro_code_start > flash.len() {
+        return Err("RO FIT has no free space below RO code".into());
+    }
+    let records = fstart_core::intel_microcode::records(microcode)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("RO FIT microcode: {e:?}"))?;
+    if records.is_empty() || records.len() >= 0xff_ffff {
+        return Err("RO FIT invalid microcode record count".into());
+    }
+    let ucode_off = ro_offset
+        .checked_next_multiple_of(16)
+        .ok_or("RO FIT microcode offset overflow")?;
+    let ucode_end = ucode_off
+        .checked_add(microcode.len())
+        .ok_or("RO FIT microcode size overflow")?;
+    let table_off = ucode_end
+        .checked_next_multiple_of(16)
+        .ok_or("RO FIT table offset overflow")?;
+    let table_len = (records.len() + 1) * 16;
+    let table_end = table_off
+        .checked_add(table_len)
+        .ok_or("RO FIT table size overflow")?;
+    if table_end > ro_code_start {
+        return Err(format!(
+            "RO FIT + microcode ({:#x} bytes) exceeds free RO space [{ro_offset:#x}..{ro_code_start:#x})",
+            table_end - ro_offset
+        ));
+    }
+    if flash[ucode_off..table_end].iter().any(|&b| b != 0xff) {
+        return Err("RO FIT target range is not erased (overlaps RO data)".into());
+    }
+    let pointer_off = POINTER
+        .checked_sub(flash_base)
+        .ok_or("RO FIT pointer outside flash image")? as usize;
+    if flash.get(pointer_off..pointer_off + 8) != Some(&[0xff; 8]) {
+        return Err(
+            "RO FIT pointer slot at 0xffff_ffc0 is not the reserved 0xff placeholder".into(),
+        );
+    }
+
+    let ucode_addr = flash_base + ucode_off as u64;
+    let table_addr = flash_base + table_off as u64;
+    let table_bytes = build_fit_table(&records, ucode_addr);
+
+    flash[ucode_off..ucode_end].copy_from_slice(microcode);
+    flash[table_off..table_end].copy_from_slice(&table_bytes);
+    flash[pointer_off..pointer_off + 8].copy_from_slice(&table_addr.to_le_bytes());
+
+    // Audit the emitted RO bank bytes through the standard FIT parser.
+    let report = inspect(&flash[ro_offset..], flash_base + ro_offset as u64)?;
+    if report.table_address != table_addr || report.microcode.len() != records.len() {
+        return Err("RO FIT post-write audit mismatch".into());
+    }
+    Ok(table_addr)
 }
 impl Resolved {
     /// Audit the actual emitted BIOS bytes, not the compiler ELF or draft.

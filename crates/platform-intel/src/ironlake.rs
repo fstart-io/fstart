@@ -368,6 +368,8 @@ impl crate::IntelPlatform for IronlakeIbexPeak {
     const CAR_SIZE: u64 = 0x10000;
     const BOOTBLOCK_STACK: u64 = 0x4000;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-25-02", "06-25-05"];
+    const AB_OPT_OUT: Option<&'static str> =
+        Some("Ironlake 64 KiB CAR cannot fit the XIP A/B prefix alongside raminit BSS");
 }
 
 impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {

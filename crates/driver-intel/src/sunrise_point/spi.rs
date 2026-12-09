@@ -239,6 +239,13 @@ pub(crate) unsafe fn initialize_cold(device: &EcamDevice, power: PowerState) -> 
     if !matches!(power.mode(), MemoryBootMode::Cold | MemoryBootMode::S3) {
         return Err(Error::Retained);
     }
+    // SAFETY: caller guarantees SPI ECAM device is valid in cold/S3 boot.
+    unsafe { enable_decode(device) }
+}
+
+/// Idempotent early SPI BAR0 + BIOS write-enable decode setup shared by cold
+/// `bootblock_pre_console_init` and the minimal A/B RO `ro_pre_console_init`.
+pub(crate) unsafe fn enable_decode(device: &EcamDevice) -> Result<(), Error> {
     if let Err(error) = require(device) {
         fstart_log::error!(
             "SPI 00:1f.5: unexpected PCI ID {}",
@@ -359,10 +366,9 @@ pub(crate) fn hide_from_os(device: &EcamDevice) -> Result<(), Error> {
 /// Actual complete allocated SPI BAR is mapped UC, the engine is quiescent,
 /// and the permanent SMM/TCO write-protection handler has actually installed.
 /// Errors after writes are irreversible partial lockdown, never retryable.
-pub(crate) unsafe fn lockdown(
+pub(crate) unsafe fn lock_config(
     device: &EcamDevice,
     disable_write_status: bool,
-    writes: BiosWrites,
 ) -> Result<(), Error> {
     require(device)?;
     let base = device.memory_bar(0x10).ok_or(Error::Decode)?;
@@ -453,6 +459,16 @@ pub(crate) unsafe fn lockdown(
     if !bios.is_set(BiosControl::INTERFACE_LOCK) {
         return Err(Error::Readback);
     }
+    Ok(())
+}
+
+/// Finalize `BIOS_CNTL` write protection after [`lock_config`] has latched
+/// `FLOCKDN`, `DLOCK`, and `BILD`.
+pub(crate) unsafe fn lock_bios_writes(
+    device: &EcamDevice,
+    writes: BiosWrites,
+) -> Result<(), Error> {
+    let bios = unsafe { device.register::<u32, BiosControl::Register>(BIOS_CONTROL) };
     if writes == BiosWrites::Open {
         // Leave the OS a writable BIOS region: no EISS, no LE.
         bios.modify(

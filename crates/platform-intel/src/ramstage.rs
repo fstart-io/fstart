@@ -294,10 +294,10 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         crate::store::attach_console(&store);
         fstart_timestamp::add_at(fstart_timestamp::id::RAMSTAGE_START, entry);
         southbridge.set_resume(resume);
-        // Guarded by the const `SUPPORTS_AB` so non-A/B platforms (e.g. 1 MiB
+        // Guarded by the const eligibility check so non-A/B platforms (e.g. 1 MiB
         // flash Pineview boards) dead-code-eliminate the A/B runtime without a
         // Cargo feature split.
-        let ab = if B::Platform::SUPPORTS_AB {
+        let ab = if const { B::FACTS.ab_opt_out_reason::<B::Platform>().is_none() } {
             crate::ab::rw::open_from_store::<B>(&store)
                 .unwrap_or_else(|_| fstart_arch::x86::boot::halt())
         } else {
@@ -1089,7 +1089,12 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             }
             rs.southbridge.finalize_init()?;
             if rs.ab.is_none() {
-                Sb::<B>::lock_spi(B::CONFIG.southbridge());
+                let locked = Sb::<B>::lock_spi_config(B::CONFIG.southbridge())?;
+                Sb::<B>::lock_bios_writes(
+                    B::CONFIG.southbridge(),
+                    locked,
+                    fstart_driver_intel::BiosWriteLockPolicy::BoardPolicy,
+                )?;
             }
             Ok(())
         });
@@ -1104,7 +1109,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             self.reset_system();
         }
         if self.resume {
-            if B::Platform::SUPPORTS_AB
+            if const { B::FACTS.ab_opt_out_reason::<B::Platform>().is_none() }
                 && let Some(ref ab) = self.ab
                 && crate::ab::rw::lock_before_resume::<B>(ab).is_err()
             {
@@ -1211,7 +1216,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 }
             }
         }
-        if B::Platform::SUPPORTS_AB
+        if const { B::FACTS.ab_opt_out_reason::<B::Platform>().is_none() }
             && let Some(ref ab) = self.ab
         {
             crate::ab::rw::launch_ab::<B>(ab, handoff)

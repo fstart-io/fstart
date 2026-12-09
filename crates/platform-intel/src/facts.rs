@@ -10,11 +10,33 @@ pub use fstart_pci::{PciAddress, PciHotplugPort, PciHotplugResources};
 /// `0x0140_0001`.
 pub const DEFAULT_TPM_ROLLBACK_NV_INDEX: u32 = fstart_ffs::slot_state::DEFAULT_ROLLBACK_NV_INDEX;
 
-/// Size of the immutable top-aligned RO bank on Intel XIP RO/A/B boards (256 KiB).
-pub const AB_RO_SIZE: u32 = 0x4_0000;
-
 /// Minimum usable RW slot size (512 KiB) for Intel XIP RO/A/B images.
 pub const AB_MIN_SLOT_SIZE: u32 = 0x8_0000;
+
+/// Board-level Intel XIP RO/A/B policy override.
+///
+/// Hardware invariants (64-bit long mode, `CAR_SIZE >= 64 KiB`, and a BIOS
+/// region that fits [`BoardFacts::ab_layout_for`]) are always enforced
+/// regardless of this policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbPolicy {
+    /// Inherit [`IntelPlatform::AB_OPT_OUT`].
+    Inherit,
+    /// Opt this board out of Intel XIP RO/A/B with a human-readable reason.
+    OptOut(&'static str),
+    /// Override a platform-level policy opt-out on this board.
+    Enable,
+}
+
+/// Board-level override for [`UpdatePolicy`] fields that do not depend on
+/// platform-derived flash layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateOverride {
+    pub firmware_guid: [u8; 16],
+    pub lowest_supported_version: u32,
+    pub tpm: TpmFloorPolicy,
+    pub rollback_nv_index: u32,
+}
 
 /// Physical base addresses of the DRAM stage and firmware-store windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,10 +82,21 @@ pub trait IntelPlatform: 'static {
     /// Whether this platform retains DRAM and locked SMRAM across a CPU-only
     /// `CF9 0x04` warm reset (`X86_CF9_INIT`) for deferred UEFI variable commits.
     const RETAINING_WARM_RESET: bool = false;
-    /// Whether this platform's southbridge implements deferred SPI lockdown and
-    /// an ICH9-layout `SPIBAR` (`PR0..PR4` at `+0x74`, `HSFS.FLOCKDN` at `+0x04`)
-    /// compatible with the Intel XIP RO/A/B flow.
-    const SUPPORTS_AB: bool = false;
+    /// Whether this platform's southbridge has hardware SPIBAR range protection
+    /// (`PR0..4`) and deferred SPI lockdown (`IntelSouthbridgeDriver::SUPPORTS_AB_SPI`).
+    /// Cannot be overridden by [`AbPolicy::Enable`].
+    const AB_SUPPORTED_HW: bool = true;
+    /// Platform-level policy opt-out from Intel XIP RO/A/B firmware updates
+    /// (e.g. tight CAR budget). Unlike [`Self::AB_SUPPORTED_HW`], a board may
+    /// override a policy opt-out with [`AbPolicy::Enable`].
+    const AB_OPT_OUT: Option<&'static str> = None;
+    /// Immutable RO flash bank size for Intel XIP RO/A/B images.
+    ///
+    /// Intel FIT lives exclusively in immutable RO (the CPU reads the pointer
+    /// at `0xffff_ffc0` out of reset), so FIT platforms reserve 1 MiB to hold
+    /// the RO stage plus multi-stepping baseline microcode; non-FIT platforms
+    /// reserve 256 KiB.
+    const AB_RO_SIZE: u32 = if Self::FIT { 0x10_0000 } else { 0x4_0000 };
     const MICROCODE_SIGNATURES: &'static [&'static str];
 }
 
@@ -148,13 +181,15 @@ pub struct BoardFacts {
     /// cannot be started or the firmware boot menu is entered. Appropriate
     /// for boards with an internal non-USB keyboard (e.g. PS/2 laptops).
     pub uefi_usb_on_demand: bool,
-    /// Optional RO/A/B firmware update policy (ESRT GUID, image family, TPM
-    /// rollback policy, capsule trust certificates). When `Some`, overrides the
+    /// Optional RO/A/B firmware update policy override (ESRT GUID, lowest
+    /// supported version, TPM rollback policy). When `Some`, overrides the
     /// platform-derived defaults in [`Self::resolve_update`].
-    pub update: Option<UpdatePolicy>,
+    pub update: Option<UpdateOverride>,
     /// Require a provisioned `SLOT_STATE` journal (applies to both explicit
     /// `.with_update(...)` overrides and derived defaults).
     pub provisioned_update: bool,
+    /// Board-level override for Intel XIP RO/A/B opt-out policy.
+    pub ab_policy: AbPolicy,
 }
 
 impl BoardFacts {
@@ -185,13 +220,47 @@ impl BoardFacts {
             uefi_usb_on_demand: false,
             update: None,
             provisioned_update: false,
+            ab_policy: AbPolicy::Inherit,
         }
     }
 
-    /// Opt in to Intel XIP RO/A/B firmware updates with explicit policy
-    /// overrides. Slot geometry is always resolved from the final board facts
-    /// in [`Self::resolve_update`] so builder call order cannot cause a
-    /// host/RO/RW layout mismatch.
+    /// Override platform-level Intel XIP RO/A/B opt-out policy for this board.
+    #[must_use]
+    pub const fn with_ab_policy(mut self, policy: AbPolicy) -> Self {
+        self.ab_policy = policy;
+        self
+    }
+
+    /// Returns `None` when this board + platform `P` can build and boot an
+    /// Intel XIP RO/A/B image, or `Some(reason)` explaining why it is opted out
+    /// or hardware-ineligible.
+    pub const fn ab_opt_out_reason<P: IntelPlatform>(&self) -> Option<&'static str> {
+        if !P::AB_SUPPORTED_HW {
+            return Some(match P::AB_OPT_OUT {
+                Some(reason) => reason,
+                None => "platform southbridge lacks SPIBAR range protection / deferred SPI lock",
+            });
+        }
+        if self.protected_mode {
+            return Some("Intel XIP RO/A/B requires 64-bit long mode");
+        }
+        if P::CAR_SIZE < 0x1_0000 {
+            return Some("platform CAR size is smaller than the 64 KiB Intel XIP RO/A/B minimum");
+        }
+        if self.ab_layout_for::<P>().is_none() {
+            return Some("BIOS flash region cannot fit Intel XIP RO/A/B slot layout");
+        }
+        match self.ab_policy {
+            AbPolicy::Inherit => P::AB_OPT_OUT,
+            AbPolicy::OptOut(reason) => Some(reason),
+            AbPolicy::Enable => None,
+        }
+    }
+
+    /// Override Intel XIP RO/A/B firmware update policy fields (ESRT GUID,
+    /// lowest supported version, TPM rollback policy). Slot geometry is always
+    /// resolved from the final board facts and platform `AB_RO_SIZE` in
+    /// [`Self::resolve_update`].
     #[must_use]
     pub const fn with_update(
         mut self,
@@ -199,17 +268,11 @@ impl BoardFacts {
         lowest_supported_version: u32,
         tpm: TpmFloorPolicy,
     ) -> Self {
-        let (layout, _) = match self.ab_layout() {
-            Some(v) => v,
-            None => panic!("BIOS flash region cannot fit Intel XIP RO/A/B slot layout"),
-        };
-        self.update = Some(UpdatePolicy {
-            layout,
+        self.update = Some(UpdateOverride {
             firmware_guid,
             lowest_supported_version,
             tpm,
             rollback_nv_index: DEFAULT_TPM_ROLLBACK_NV_INDEX,
-            provisioned: self.provisioned_update,
         });
         self
     }
@@ -221,11 +284,16 @@ impl BoardFacts {
     #[cfg(any(feature = "host", feature = "ab-ro", feature = "ramstage"))]
     #[must_use]
     pub fn resolve_update<B: IntelBoardFacts>(&self) -> Option<UpdatePolicy> {
-        let (layout, _) = self.ab_layout()?;
-        if let Some(mut update) = self.update {
-            update.layout = layout;
-            update.provisioned = update.provisioned || self.provisioned_update;
-            return Some(update);
+        let (layout, _) = self.ab_layout_for::<B::Platform>()?;
+        if let Some(ov) = self.update {
+            return Some(UpdatePolicy {
+                layout,
+                firmware_guid: ov.firmware_guid,
+                lowest_supported_version: ov.lowest_supported_version,
+                tpm: ov.tpm,
+                rollback_nv_index: ov.rollback_nv_index,
+                provisioned: self.provisioned_update,
+            });
         }
         Some(UpdatePolicy {
             layout,
@@ -245,23 +313,22 @@ impl BoardFacts {
     #[must_use]
     pub const fn with_provisioned_update(mut self, provisioned: bool) -> Self {
         self.provisioned_update = provisioned;
-        if let Some(ref mut update) = self.update {
-            update.provisioned = provisioned;
-        }
         self
+    }
+
+    /// Compute the physical SPI flash `(SlotLayout, ro_extent)` for this board's
+    /// BIOS region using platform `P`'s [`IntelPlatform::AB_RO_SIZE`].
+    pub const fn ab_layout_for<P: IntelPlatform>(&self) -> Option<(SlotLayout, SlotExtent)> {
+        self.ab_layout_with_ro(P::AB_RO_SIZE)
     }
 
     /// Compute the physical SPI flash `(SlotLayout, ro_extent)` for this board's
     /// BIOS region: `[mutable_prefix | state_0 | state_1 | Slot A | Slot B | RO]`.
     ///
     /// Slot geometry depends solely on board facts (`memory_cache`,
-    /// `variable_storage`) and never shifts with debug options.
-    ///
-    /// Returns `None` if the board is 32-bit protected mode or the BIOS region
-    /// cannot fit the mutable prefix, 2×4 KiB journal, 256 KiB RO bank, and two
-    /// 4 KiB-aligned RW slots of at least [`AB_MIN_SLOT_SIZE`] bytes each.
-    pub const fn ab_layout(&self) -> Option<(SlotLayout, SlotExtent)> {
-        if self.protected_mode {
+    /// `variable_storage`) and `ro_size`, and never shifts with debug options.
+    pub const fn ab_layout_with_ro(&self, ro_size: u32) -> Option<(SlotLayout, SlotExtent)> {
+        if self.protected_mode || ro_size == 0 || !ro_size.is_multiple_of(0x1_0000) {
             return None;
         }
         let (bios_offset, bios_size) = match self.flash {
@@ -282,10 +349,10 @@ impl BoardFacts {
         if bios_end != self.flash_size || self.flash_size > 16 * 1024 * 1024 {
             return None;
         }
-        if bios_size <= AB_RO_SIZE {
+        if bios_size <= ro_size {
             return None;
         }
-        let ro_offset = bios_end - AB_RO_SIZE;
+        let ro_offset = bios_end - ro_size;
         // `CacheSpi` requires the protected A/B extent (`[state_sector_0..ro_offset)`)
         // to be 64 KiB aligned in both base and size.
         const SPI_BLOCK: u32 = 0x1_0000;
@@ -332,7 +399,7 @@ impl BoardFacts {
             },
             SlotExtent {
                 offset: ro_offset,
-                size: AB_RO_SIZE,
+                size: ro_size,
             },
         ))
     }

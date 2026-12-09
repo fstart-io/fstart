@@ -37,9 +37,9 @@ use fstart_core::{
 };
 use fstart_pci::{PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice};
 use regs::{
-    ACPI_CNTL, ETR3, FD, FD2, FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, GPIO_CNTL, HSFS,
-    LPC_FINAL_LOCK, LynxPointLpcConfig, OIC, PMSYNC_CONFIG, PRSTS, RC, RCBA as RCBA_REG, RcbaRegs,
-    TCLOCKDN, ThermalMmio, dev,
+    ACPI_CNTL, ETR3, FD, FD2, FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, GPIO_CNTL, LPC_FINAL_LOCK,
+    LynxPointLpcConfig, OIC, PMSYNC_CONFIG, PRSTS, RC, RCBA as RCBA_REG, RcbaRegs, TCLOCKDN,
+    ThermalMmio, dev,
 };
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
@@ -374,10 +374,10 @@ pub(crate) fn finalize_lpc_menu(rcba: MmioWindow) {
     rcba.setbits32(LPC_FINAL_LOCK_OFF, LPC_FINAL_LOCK::LOCK::SET.value);
 }
 
-/// Set the PCH lockdown bits at payload handoff, including `GEN_PMCON_1.SMI_LOCK`
-/// unconditionally (matching coreboot `southbridge/intel/common/finalize.c`).
+/// Set the non-SPI PCH lockdown bits at payload handoff, including
+/// `GEN_PMCON_1.SMI_LOCK` unconditionally. `HSFS.FLOCKDN` is latched by
+/// [`IntelLynxPoint::lock_spi`] so A/B boots can program `PR0..PR4` first.
 pub(crate) fn apply_chipset_locks(rcba: &RcbaRegs, lpc: &LynxPointLpcConfig) {
-    rcba.hsfs.modify(HSFS::FLOCKDN::SET);
     rcba.tclockdn.modify(TCLOCKDN::LOCK::SET);
     rcba.gcs.modify(GCS::BILD::SET);
     rcba.fdsw.modify(FDSW::LOCK::SET);
@@ -388,10 +388,9 @@ pub(crate) fn apply_chipset_locks(rcba: &RcbaRegs, lpc: &LynxPointLpcConfig) {
     rcba.pmsync_config.modify(PMSYNC_CONFIG::LOCK::SET);
 }
 
-/// Verify that all PCH lockdown bits latched as expected.
+/// Verify that all non-SPI PCH lockdown bits latched as expected.
 pub(crate) fn chipset_locks_held(rcba: &RcbaRegs, lpc: &LynxPointLpcConfig) -> bool {
-    rcba.hsfs.is_set(HSFS::FLOCKDN)
-        && rcba.lpc_final_lock.is_set(LPC_FINAL_LOCK::LOCK)
+    rcba.lpc_final_lock.is_set(LPC_FINAL_LOCK::LOCK)
         && rcba.fdsw.is_set(FDSW::LOCK)
         && rcba.gcs.is_set(GCS::BILD)
         && rcba.pmsync_config.is_set(PMSYNC_CONFIG::LOCK)
@@ -735,8 +734,8 @@ impl IntelSouthbridgeDriver for LynxPoint {
         }
         let protected = self.config.smm_bios_protection;
         let installed = self.smm_installed.load(Ordering::Acquire);
-        let flash_ok = unsafe { lpc::flash_config() }.finalize_bios_protection(protected)
-            && (!protected || (installed && self.pm().read32(pmio::SMI_EN) & pmio::TCO_EN != 0));
+        let flash_ok =
+            !protected || (installed && self.pm().read32(pmio::SMI_EN) & pmio::TCO_EN != 0);
         let r_win = rcba_window();
         let r_regs = rcba_regs();
         let l_regs = lpc_regs();
@@ -775,6 +774,30 @@ impl IntelSouthbridgeDriver for LynxPoint {
             return Err(ServiceError::HardwareError);
         }
         Ok(())
+    }
+
+    const SUPPORTS_AB_SPI: bool = true;
+
+    fn lock_spi_config(_config: &Self::Config) -> Result<crate::SpiConfigLocked, ServiceError> {
+        // SAFETY: RCBA/SPIBAR is decoded in ramstage; locks HSFS.FLOCKDN and verifies readback.
+        unsafe { crate::southbridge::spi::lock_spibar() }?;
+        Ok(crate::SpiConfigLocked::new())
+    }
+
+    fn lock_bios_writes(
+        config: &Self::Config,
+        _locked: crate::SpiConfigLocked,
+        policy: crate::BiosWriteLockPolicy,
+    ) -> Result<crate::SpiSealed, ServiceError> {
+        let smm_protect = match policy {
+            crate::BiosWriteLockPolicy::BoardPolicy => config.smm_bios_protection,
+            crate::BiosWriteLockPolicy::ForceLocked => true,
+        };
+        // SAFETY: LPC `BIOS_CNTL` is mapped in ramstage; fails closed if BLE/SMM_BWP do not latch.
+        if !unsafe { lpc::flash_config() }.finalize_bios_protection(smm_protect) {
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(crate::SpiSealed::new())
     }
 
     fn smbus_mut(&mut self) -> Option<&mut dyn SmBus> {

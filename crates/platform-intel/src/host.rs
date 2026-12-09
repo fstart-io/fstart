@@ -49,11 +49,7 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
             resolve_ab::<B>(selection, &options)?
         } else {
             let mut p = compilation_plan(resolve::<B>(selection, options.linux)?)?;
-            p.ab_supported = !B::FACTS.protected_mode
-                && B::Platform::SUPPORTS_AB
-                && !B::Platform::FIT
-                && B::Platform::CAR_SIZE >= 0x1_0000
-                && B::FACTS.ab_layout().is_some();
+            p.ab_supported = B::FACTS.ab_opt_out_reason::<B::Platform>().is_none();
             p
         };
         plan.options = self::options::<B>(log_level.as_deref())?;
@@ -276,30 +272,8 @@ fn resolve_ab<B: IntelBoardFacts>(
     use fstart_image_build::elf::{Descriptor, Expectations};
     use fstart_image_build::x86_flash::X86AbFlashAssembly;
 
-    if B::FACTS.protected_mode {
-        return Err("Intel XIP RO/A/B requires 64-bit long mode".into());
-    }
-    if !B::Platform::SUPPORTS_AB {
-        return Err(format!(
-            "platform '{}' does not support Intel XIP RO/A/B deferred SPI lockdown",
-            B::Platform::NAME
-        )
-        .into());
-    }
-    if B::Platform::FIT {
-        return Err(format!(
-            "platform '{}' requires Intel FIT, which is not yet supported with '--option ab=true'",
-            B::Platform::NAME
-        )
-        .into());
-    }
-    if B::Platform::CAR_SIZE < 0x1_0000 {
-        return Err(format!(
-            "platform '{}' CAR size ({:#x}) is smaller than the 64 KiB Intel XIP RO/A/B minimum",
-            B::Platform::NAME,
-            B::Platform::CAR_SIZE
-        )
-        .into());
+    if let Some(reason) = B::FACTS.ab_opt_out_reason::<B::Platform>() {
+        return Err(format!("platform '{}': {reason}", B::Platform::NAME).into());
     }
     let debug = Debug::select(B::CONFIG.ehci_debug().is_some(), &selection.debug)?;
     if debug.flash_console {
@@ -310,7 +284,7 @@ fn resolve_ab<B: IntelBoardFacts>(
     let Some(update) = B::FACTS.resolve_update::<B>() else {
         return Err("BIOS flash region cannot fit Intel XIP RO/A/B slot layout".into());
     };
-    let Some((layout, ro)) = B::FACTS.ab_layout() else {
+    let Some((layout, ro)) = B::FACTS.ab_layout_for::<B::Platform>() else {
         return Err("BIOS flash region cannot fit Intel XIP RO/A/B slot layout".into());
     };
     let slot_a = layout
@@ -343,10 +317,16 @@ fn resolve_ab<B: IntelBoardFacts>(
             .ok_or("CAR too small for Intel XIP A/B reserved prefix")?,
     };
     // RO verifies Ed25519 signatures and stream-hashes the RW romstage in CAR
-    // (~14-18 KiB worst-case call chain on fallback); give RO 20 KiB of stack
-    // directly above the not-present guard page, leaving 12 KiB for RO's ~8 KiB
-    // `.data`/`.bss`. Give `romstage` 12 KiB of stack above the guard page.
-    let ro_stack = 0x5000u64.min(writable_car.size - 0x3000);
+    // (20+ KiB worst-case call chain with larger chipset drivers like Skylake/
+    // Sunrise Point); give RO up to 64 KiB of stack directly above the
+    // not-present guard page when CAR permits, while always leaving at least
+    // 12 KiB for RO's ~8 KiB `.data`/`.bss` on 64 KiB CAR platforms.
+    let ro_stack = 0x1_0000u64.min(
+        writable_car
+            .size
+            .checked_sub(0x3000)
+            .ok_or("CAR too small for RO .data/.bss")?,
+    );
     let romstage_stack = B::Platform::BOOTBLOCK_STACK.max(0x3000);
     let bb_descriptor = reservations.descriptor(IntelStage::Bootblock)?;
     let ro_linker = fstart_image_build::linker::resolved_intel_ab_ro(
@@ -356,6 +336,7 @@ fn resolve_ab<B: IntelBoardFacts>(
         ro_stack,
         &bb_descriptor,
         platform,
+        B::Platform::FIT,
     )?;
     let romstage_linker = fstart_image_build::linker::resolved_intel_ab_romstage(
         alias_span,
@@ -409,7 +390,7 @@ fn resolve_ab<B: IntelBoardFacts>(
     ro_features.extend(debug.features());
     let ro_unit = CompilationUnit {
         name: "ro".into(),
-        cargo_target: CargoTarget::BoardBinaryNamed("bootblock".into()),
+        cargo_target: CargoTarget::BoardBinaryNamed("ro".into()),
         target: bb_unit.target.clone(),
         features: ro_features,
         build_std: bb_unit.build_std.clone(),
@@ -483,6 +464,12 @@ fn resolve_ab<B: IntelBoardFacts>(
         ("postcar".into(), BootstrapRole::Postcar),
     ];
     ffs.flash = None;
+    if let Some(fstart_core::board::MicrocodeConfig::Intel(mc)) = &mut ffs.microcode {
+        // Intel FIT is strictly RO-only: the RW slot carries the uncompressed
+        // microcode blob for `X86AbFlashAssembly` to copy into RO, and never
+        // emits a FIT inside the mutable RW FFS.
+        mc.fit = false;
+    }
     if let StageLayout::MultiStage(stages) = &mut ffs.stages
         && let Some(bb) = stages.iter_mut().find(|s| s.name.as_str() == "bootblock")
     {
@@ -515,6 +502,7 @@ fn resolve_ab<B: IntelBoardFacts>(
             ro_offset: ro.offset,
             slot_layout: layout,
             nvram,
+            fit_enabled: B::Platform::FIT,
         })),
     ));
 
@@ -1573,15 +1561,67 @@ mod tests {
             .with_memory_cache()
             .with_variable_storage()
             .with_update([0x42; 16], 1, TpmFloorPolicy::Disabled);
-        let (layout, ro) = facts.ab_layout().expect("8 MiB IFD fits RoAB");
+        let (layout, ro) = facts
+            .ab_layout_for::<crate::baytrail::Baytrail>()
+            .expect("8 MiB IFD fits RoAB");
         assert_eq!(ro.offset, 0x7c_0000);
-        assert_eq!(ro.size, crate::facts::AB_RO_SIZE);
+        assert_eq!(
+            ro.size,
+            <crate::baytrail::Baytrail as IntelPlatform>::AB_RO_SIZE
+        );
         assert!(layout.validate(ro.offset).is_ok());
         assert_eq!(layout.extent(Slot::A).unwrap().size, 0x1a_f000);
         assert_eq!(layout.extent(Slot::B).unwrap().size, 0x1a_f000);
 
         let pm_facts =
             BoardFacts::new(FlashLayout::IntelIfd(ifd_8m), 0x80_0000).with_protected_mode();
-        assert!(pm_facts.ab_layout().is_none());
+        assert!(
+            pm_facts
+                .ab_layout_for::<crate::baytrail::Baytrail>()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ab_supported_hw_matches_southbridge_capability() {
+        use fstart_driver_intel::IntelSouthbridgeDriver;
+
+        fn check<P: IntelPlatform, S: IntelSouthbridgeDriver>() {
+            assert_eq!(
+                P::AB_SUPPORTED_HW,
+                S::SUPPORTS_AB_SPI,
+                "platform {} AB_SUPPORTED_HW drifted from southbridge SUPPORTS_AB_SPI",
+                P::NAME
+            );
+        }
+
+        check::<crate::baytrail::Baytrail, fstart_driver_intel::baytrail::BaytrailSouth>();
+        check::<
+            crate::gm45::Gm45Ich9<crate::legacy_cpu::SocketP>,
+            fstart_driver_intel::ich9::IntelIch9,
+        >();
+        check::<crate::ironlake::IronlakeIbexPeak, fstart_driver_intel::ibexpeak::IntelIbexPeak>();
+        check::<crate::sandybridge::SandybridgeBd82x6x, fstart_driver_intel::bd82x6x::IntelBd82x6x>(
+        );
+        check::<crate::haswell::HaswellLynxPoint<true>, fstart_driver_intel::lynxpoint::LynxPoint>(
+        );
+        check::<crate::haswell::HaswellLynxPoint<false>, fstart_driver_intel::lynxpoint::LynxPoint>(
+        );
+        check::<
+            crate::skylake::SkylakeSunrisePoint,
+            fstart_driver_intel::sunrise_point::IntelSunrisePoint,
+        >();
+        check::<
+            crate::i945::I945Ich7<crate::legacy_cpu::SocketM>,
+            fstart_driver_intel::ich7::IntelIch7,
+        >();
+        check::<
+            crate::pineview::PineviewIch7<crate::legacy_cpu::Fcbga559>,
+            fstart_driver_intel::ich7::IntelIch7,
+        >();
+        check::<
+            crate::gm965::Gm965Ich8<crate::legacy_cpu::SocketP>,
+            fstart_driver_intel::ich8::IntelIch8,
+        >();
     }
 }

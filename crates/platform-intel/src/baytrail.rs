@@ -228,7 +228,6 @@ impl crate::IntelPlatform for Baytrail {
     const CAR_BASE: u64 = 0xfe00_0000;
     const CAR_SIZE: u64 = 0x1_0000;
     const RETAINING_WARM_RESET: bool = true;
-    const SUPPORTS_AB: bool = true;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-37-08", "06-37-09"];
 }
 

@@ -574,7 +574,6 @@ impl IntelBd82x6x {
         if me.device_id().is_some() {
             r.fd2.modify(FD2::MEI1::SET);
         }
-        self.spi().lock();
         r.cir0.modify(regs::CIR0::TC_LOCKDOWN::SET);
         r.gcs.modify(GCS::BILD::SET);
         r.fdsw.set(r.fdsw.get() | 1 << 7);
@@ -861,6 +860,29 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
         self.lockdown();
         Ok(())
+    }
+
+    const SUPPORTS_AB_SPI: bool = true;
+
+    fn lock_spi_config(_config: &Self::Config) -> Result<crate::SpiConfigLocked, ServiceError> {
+        // SAFETY: RCBA/SPIBAR is decoded in ramstage; locks HSFS.FLOCKDN and verifies readback.
+        unsafe { crate::southbridge::spi::lock_spibar() }?;
+        Ok(crate::SpiConfigLocked::new())
+    }
+
+    fn lock_bios_writes(
+        _config: &Self::Config,
+        _locked: crate::SpiConfigLocked,
+        policy: crate::BiosWriteLockPolicy,
+    ) -> Result<crate::SpiSealed, ServiceError> {
+        if policy == crate::BiosWriteLockPolicy::ForceLocked {
+            // SAFETY: ECAM is mapped in ramstage; close and lock LPC BIOS_CNTL
+            // with SMM_BWP (Cougar/Panther Point hardware SMM write protection).
+            if !unsafe { crate::southbridge::lpc::flash_config() }.finalize_bios_protection(true) {
+                return Err(ServiceError::HardwareError);
+            }
+        }
+        Ok(crate::SpiSealed::new())
     }
 }
 

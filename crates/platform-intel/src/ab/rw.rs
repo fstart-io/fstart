@@ -9,9 +9,9 @@ extern crate alloc;
 use super::IntelTail;
 use crate::{IntelBoard, IntelChipsetConfig, IntelEarlyPlatform};
 use fstart_arch::x86::boot::halt;
-use fstart_driver_intel::IntelSouthbridgeDriver;
-use fstart_driver_intel::southbridge::spi::{
-    FlashExtent, lock_bios_write, lock_spibar, protect_ranges,
+use fstart_driver_intel::southbridge::spi::{FlashExtent, lock_spibar, protect_ranges};
+use fstart_driver_intel::{
+    BiosWriteLockPolicy, IntelSouthbridgeDriver, SpiConfigLockSlot, SpiConfigLocked,
 };
 use fstart_payload::ab::AbLaunchConfig;
 use fstart_stage::slot::ActiveSlotHandoff;
@@ -72,7 +72,9 @@ pub fn open_from_store<B: IntelBoard>(
     let tail =
         IntelTail::read_from_bytes(&handoff.platform_tail).map_err(|_| "invalid IntelTail")?;
     let session = RwSession::from_handoff(handoff).ok_or("invalid RwSession")?;
-    let (expected_layout, expected_ro) = B::FACTS.ab_layout().ok_or("missing A/B layout")?;
+    let (expected_layout, expected_ro) = B::FACTS
+        .ab_layout_for::<B::Platform>()
+        .ok_or("missing A/B layout")?;
     if session.layout() != update.layout
         || session.layout() != expected_layout
         || tail.flash_size.get() != B::FACTS.flash_size
@@ -123,18 +125,21 @@ fn lock_tpm_platform(
 }
 
 /// Program `PR0..PR1` (RO + A/B + journal, plus writable IFD/ME via `FRAP`),
-/// engage the southbridge SPI opcode lockdown *before* `FLOCKDN`, and latch
-/// `HSFS.FLOCKDN` with readback verification.
-fn lock_spi_full<B: IntelBoard>(protected: &[(u32, u32)]) -> Result<(), ()> {
+/// engage the southbridge SPI opcode/config lockdown, and latch `HSFS.FLOCKDN`
+/// (plus `DLOCK`/`WRSDIS`/`BILD` on PCH100) with readback verification.
+fn lock_spi_full<B: IntelBoard>(protected: &[(u32, u32)]) -> Result<SpiConfigLocked, ()> {
+    if !Sb::<B>::SUPPORTS_AB_SPI {
+        fstart_log::error!("intel-ab rw: southbridge lacks deferred SPI lockdown");
+        return Err(());
+    }
     // SAFETY: ECAM + SPIBAR mapped; program PR0..PR1 (plus IFD/ME if FRAP writable).
     unsafe { protect_ranges(protected) }.map_err(|_| {
         fstart_log::error!("intel-ab rw: SPIBAR PR0..PR1 write-protect failed");
     })?;
-    // Program PREOP/OPTYPE/OPMENU and southbridge BCR lock BEFORE FLOCKDN latches.
-    Sb::<B>::lock_spi(B::CONFIG.southbridge());
-    // SAFETY: ECAM + SPIBAR mapped; latch HSFS.FLOCKDN and verify readback.
-    unsafe { lock_spibar() }.map_err(|_| {
-        fstart_log::error!("intel-ab rw: SPIBAR FLOCKDN latch failed");
+    // Program PREOP/OPTYPE/OPMENU, hide SPI if configured, and latch FLOCKDN
+    // (leaving BIOS write gates open for payload varstore writes until Stage 2).
+    Sb::<B>::lock_spi_config(B::CONFIG.southbridge()).map_err(|_| {
+        fstart_log::error!("intel-ab rw: southbridge SPI config lockdown failed");
     })
 }
 
@@ -143,9 +148,13 @@ fn lock_spi_full<B: IntelBoard>(protected: &[(u32, u32)]) -> Result<(), ()> {
 pub(crate) fn lock_before_resume<B: IntelBoard>(ab: &IntelAbContext) -> Result<(), ()> {
     let update = B::FACTS.resolve_update::<B>().ok_or(())?;
     let protected = ab.protected_ranges().ok_or(())?;
-    lock_spi_full::<B>(&protected)?;
-    // SAFETY: ECAM + SPIBAR mapped; close BIOSWE/WPD before OS wake.
-    unsafe { lock_bios_write() }.map_err(|_| {
+    let locked = lock_spi_full::<B>(&protected)?;
+    Sb::<B>::lock_bios_writes(
+        B::CONFIG.southbridge(),
+        locked,
+        BiosWriteLockPolicy::ForceLocked,
+    )
+    .map_err(|_| {
         fstart_log::error!("intel-ab rw: S3 resume BIOS write lock failed");
     })?;
     lock_tpm_platform(ab, update.tpm)
@@ -173,6 +182,7 @@ pub(crate) fn launch_ab<B: IntelBoard>(
         size: ab_size,
         chip_size,
     };
+    let spi_config_locked = SpiConfigLockSlot::new();
 
     fstart_payload::ab::boot(
         &ab.session,
@@ -197,18 +207,27 @@ pub(crate) fn launch_ab<B: IntelBoard>(
                 // after capsule processing (before UEFI drivers / shell / bootloaders
                 // run). FLOCKDN does not block UEFI variable writes to the mutable
                 // prefix outside PR0..PR1.
-                lock_spi_full::<B>(&protected)?;
+                let locked = lock_spi_full::<B>(&protected)?;
+                spi_config_locked.store(locked);
                 fstart_log::info!(
                     "intel-ab rw: post-capsule SPIBAR PR0..PR1 + southbridge + FLOCKDN engaged"
                 );
                 Ok(())
             },
             lock_all: || {
-                // Close BIOSWE/WPD + latch BLE/LE so the mutable BIOS prefix
-                // outside PR0..PR1 is also write-protected before external code
-                // runs, verify FLOCKDN remains latched, and lock TPM platform
-                // hierarchy.
-                unsafe { lock_bios_write() }.map_err(|_| {
+                // Close BIOSWE/WPD + latch BLE/LE (and EISS/SMM_BWP where supported)
+                // so the mutable BIOS prefix outside PR0..PR1 is also write-protected
+                // before external code runs, verify FLOCKDN remains latched, and lock
+                // TPM platform hierarchy.
+                let locked = spi_config_locked.take().ok_or_else(|| {
+                    fstart_log::error!("intel-ab rw: pre-boot lock called before Stage 1B lock");
+                })?;
+                Sb::<B>::lock_bios_writes(
+                    B::CONFIG.southbridge(),
+                    locked,
+                    BiosWriteLockPolicy::ForceLocked,
+                )
+                .map_err(|_| {
                     fstart_log::error!("intel-ab rw: pre-boot BIOS write lock failed");
                 })?;
                 unsafe { lock_spibar() }.map_err(|_| {

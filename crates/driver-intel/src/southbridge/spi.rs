@@ -563,17 +563,35 @@ impl fstart_driver_flash_console::Medium for CacheSpi {
     }
 }
 
-/// Detect the southbridge's ICH9-layout `SPIBAR` MMIO base address (`PR0..PR4`
-/// at `+0x74`, `HSFS` at `+0x04`) and whether BIOS write-enable lives in
-/// Silvermont `SPIBAR+0xfc` (`true`) or LPC PCI config `0xdc` (`false`).
+/// Detected Intel southbridge SPIBAR layout and MMIO base address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectedSpibar {
+    /// ICH9 / 5–8 Series PCH (`RCBA + 0x3800`, `PR0..PR4` at `+0x74`, `BIOS_CNTL` at `00:1f.0+0xdc`).
+    Ich9 { base: u64 },
+    /// Silvermont / Bay Trail (`SBASE`, `PR0..PR4` at `+0x74`, `BCR` at `SBASE+0xfc`).
+    Silvermont { base: u64 },
+    /// 100 Series+ PCH / Sunrise Point (`00:1f.5` BAR0, `FPR0..FPR4` at `+0x84`, `DLOCK` at `+0x0c`, `BIOS_CNTL` at `00:1f.5+0xdc`).
+    Pch100 { base: u64 },
+}
+
+impl DetectedSpibar {
+    /// Base MMIO address of the SPIBAR window.
+    #[must_use]
+    pub const fn base(self) -> u64 {
+        match self {
+            Self::Ich9 { base } | Self::Silvermont { base } | Self::Pch100 { base } => base,
+        }
+    }
+}
+
+/// Detect the southbridge's SPIBAR layout and MMIO base address.
 ///
-/// Explicitly returns `NotSupported` for chipsets with a different SPI register
-/// layout (e.g. ICH7/ICH8 without `PR0..PR4`, or Sunrise Point PCH100 where
-/// `FPR0` starts at `+0x84` and range locks live in `DLOCK`).
+/// Returns `NotSupported` for chipsets without `PR0..PR4` range protection
+/// (e.g. ICH7/ICH8).
 ///
 /// # Safety
-/// ECAM and the southbridge's RCBA/SBASE must be mapped.
-pub unsafe fn detected_spibar() -> Result<(u64, bool), ServiceError> {
+/// ECAM and the southbridge's RCBA/SBASE/SPI BAR0 must be mapped.
+pub unsafe fn detected_spibar() -> Result<DetectedSpibar, ServiceError> {
     // SAFETY: caller guarantees live ECAM and southbridge mappings.
     let lpc = unsafe { lpc::flash_config() };
     let entry = rflasher_internal::find_chipset(
@@ -591,19 +609,26 @@ pub unsafe fn detected_spibar() -> Result<(u64, bool), ServiceError> {
         | IchChipset::Series8LynxPointLp => {
             // SAFETY: caller guarantees live ECAM/RCBA mappings.
             let base = unsafe { rcba_spibar(0x3800) }.ok_or(ServiceError::HardwareError)?;
-            Ok((base, false))
+            Ok(DetectedSpibar::Ich9 { base })
         }
         IchChipset::BayTrail => {
             let raw = crate::baytrail::lpc::device().read32(crate::baytrail::lpc::SBASE);
             let base = silvermont_sbase_addr(raw).ok_or(ServiceError::HardwareError)?;
-            Ok((base, true))
+            Ok(DetectedSpibar::Silvermont { base })
+        }
+        IchChipset::Series100SunrisePoint => {
+            let spi_dev = EcamDevice::new(0, 0x1f, 5);
+            let base = spi_dev
+                .memory_bar(0x10)
+                .filter(|&b| b != 0 && b.is_multiple_of(4096))
+                .ok_or(ServiceError::HardwareError)?;
+            Ok(DetectedSpibar::Pch100 { base })
         }
         _ => Err(ServiceError::NotSupported),
     }
 }
 
-/// Program write-protection `PR0..PR4` ranges on the detected ICH9-layout Intel
-/// `SPIBAR`.
+/// Program write-protection `PR0..PR4` ranges on the detected Intel `SPIBAR`.
 ///
 /// Each entry in `ranges` is `(phys_offset, size)` in SPI flash coordinates
 /// (4 KiB-aligned, non-zero). If `FRAP.BRWA` grants the BIOS master write
@@ -615,101 +640,158 @@ pub unsafe fn detected_spibar() -> Result<(u64, bool), ServiceError> {
 /// ECAM and the southbridge's SPIBAR must be mapped.
 pub unsafe fn protect_ranges(ranges: &[(u32, u32)]) -> Result<(), ServiceError> {
     // SAFETY: caller guarantees live ECAM/SPIBAR mappings.
-    let (base, _) = unsafe { detected_spibar() }?;
-    // SAFETY: `base` is the detected ICH9-layout SPIBAR window.
-    let regs = unsafe { &*(base as *const super::spibar::SpiRegs) };
-    let mut all = heapless::Vec::<(u32, u32), 5>::new();
-    for &r in ranges {
-        all.push(r).map_err(|_| ServiceError::InvalidParam)?;
-    }
-    // Protect IFD (region 0) and ME/TXE (region 2) when FRAP allows BIOS writes.
-    for region in [0usize, 2usize] {
-        if regs.bios_can_write_region(region)
-            && let Some(r) = regs.freg_range(region)
-            && !all.contains(&r)
-        {
-            all.push(r).map_err(|_| ServiceError::InvalidParam)?;
+    match unsafe { detected_spibar() }? {
+        DetectedSpibar::Ich9 { base } | DetectedSpibar::Silvermont { base } => {
+            // SAFETY: `base` is the detected ICH9/Silvermont SPIBAR window.
+            let regs = unsafe { &*(base as *const super::spibar::SpiRegs) };
+            let mut all = heapless::Vec::<(u32, u32), 5>::new();
+            for &r in ranges {
+                all.push(r).map_err(|_| ServiceError::InvalidParam)?;
+            }
+            for region in [0usize, 2usize] {
+                if regs.bios_can_write_region(region)
+                    && let Some(r) = regs.freg_range(region)
+                    && !all.contains(&r)
+                {
+                    all.push(r).map_err(|_| ServiceError::InvalidParam)?;
+                }
+            }
+            for &(offset, size) in &all {
+                if size == 0
+                    || !offset.is_multiple_of(4096)
+                    || !size.is_multiple_of(4096)
+                    || offset
+                        .checked_add(size)
+                        .is_none_or(|end| end > super::spibar::SpiRegs::MAX_HWSEQ_ADDR)
+                {
+                    return Err(ServiceError::InvalidParam);
+                }
+            }
+            let mut free_slots = heapless::Vec::<usize, 5>::new();
+            for (idx, pr) in regs.pr.iter().enumerate() {
+                if pr.get() & ((1 << 31) | (1 << 15)) == 0 {
+                    let _ = free_slots.push(idx);
+                }
+            }
+            if all.len() > free_slots.len() {
+                return Err(ServiceError::InvalidParam);
+            }
+            for (&slot_idx, &(offset, size)) in free_slots.iter().zip(all.iter()) {
+                regs.set_protected_range(slot_idx, offset, size, false, true)?;
+            }
+            Ok(())
+        }
+        DetectedSpibar::Pch100 { base } => {
+            // SAFETY: `base` is the detected PCH100 SPIBAR window.
+            let regs = unsafe { &*(base as *const super::spibar::Pch100SpiRegs) };
+            let mut all = heapless::Vec::<(u32, u32), 5>::new();
+            for &r in ranges {
+                all.push(r).map_err(|_| ServiceError::InvalidParam)?;
+            }
+            for region in [0usize, 2usize] {
+                if regs.bios_can_write_region(region)
+                    && let Some(r) = regs.freg_range(region)
+                    && !all.contains(&r)
+                {
+                    all.push(r).map_err(|_| ServiceError::InvalidParam)?;
+                }
+            }
+            for &(offset, size) in &all {
+                if size == 0
+                    || !offset.is_multiple_of(4096)
+                    || !size.is_multiple_of(4096)
+                    || offset
+                        .checked_add(size)
+                        .is_none_or(|end| end > super::spibar::Pch100SpiRegs::MAX_HWSEQ_ADDR)
+                {
+                    return Err(ServiceError::InvalidParam);
+                }
+            }
+            let mut free_slots = heapless::Vec::<usize, 5>::new();
+            for (idx, pr) in regs.pr.iter().enumerate() {
+                if !regs.pr_locked(idx) && pr.get() & ((1 << 31) | (1 << 15)) == 0 {
+                    let _ = free_slots.push(idx);
+                }
+            }
+            if all.len() > free_slots.len() {
+                return Err(ServiceError::InvalidParam);
+            }
+            for (&slot_idx, &(offset, size)) in free_slots.iter().zip(all.iter()) {
+                regs.set_protected_range(slot_idx, offset, size, false, true)?;
+            }
+            Ok(())
         }
     }
-    // Validate every requested range upfront before mutating any PR register.
-    for &(offset, size) in &all {
-        if size == 0
-            || !offset.is_multiple_of(4096)
-            || !size.is_multiple_of(4096)
-            || offset
-                .checked_add(size)
-                .is_none_or(|end| end > super::spibar::SpiRegs::MAX_HWSEQ_ADDR + 1)
-        {
-            return Err(ServiceError::InvalidParam);
-        }
-    }
-    // Preserve any already-enabled PR0..PR4 slots; assign new ranges only into
-    // free slots, rejecting the whole request if insufficient free slots exist.
-    let mut free_slots = heapless::Vec::<usize, 5>::new();
-    for (idx, pr) in regs.pr.iter().enumerate() {
-        if pr.get() & ((1 << 31) | (1 << 15)) == 0 {
-            let _ = free_slots.push(idx);
-        }
-    }
-    if all.len() > free_slots.len() {
-        return Err(ServiceError::InvalidParam);
-    }
-    for (&slot_idx, &(offset, size)) in free_slots.iter().zip(all.iter()) {
-        regs.set_protected_range(slot_idx, offset, size, false, true)?;
-    }
-    Ok(())
 }
 
-/// Latch `HSFS.FLOCKDN` on the detected ICH9-layout Intel `SPIBAR` and verify
-/// hardware readback.
+/// Latch `HSFS.FLOCKDN` (and `DLOCK.PR_ALL` + `PRR34_LOCKDN` on PCH100) on the
+/// detected Intel `SPIBAR` and verify hardware readback.
 ///
 /// # Safety
 /// ECAM and the southbridge's SPIBAR must be mapped.
 pub unsafe fn lock_spibar() -> Result<(), ServiceError> {
     // SAFETY: caller guarantees live ECAM/SPIBAR mappings.
-    let (base, _) = unsafe { detected_spibar() }?;
-    // SAFETY: `base` is the detected ICH9-layout SPIBAR window.
-    let regs = unsafe { &*(base as *const super::spibar::SpiRegs) };
-    regs.lock();
-    if !regs.locked() {
+    match unsafe { detected_spibar() }? {
+        DetectedSpibar::Ich9 { base } | DetectedSpibar::Silvermont { base } => {
+            // SAFETY: `base` is the detected ICH9/Silvermont SPIBAR window.
+            let regs = unsafe { &*(base as *const super::spibar::SpiRegs) };
+            regs.lock();
+            if !regs.locked() {
+                return Err(ServiceError::HardwareError);
+            }
+            Ok(())
+        }
+        DetectedSpibar::Pch100 { base } => {
+            // SAFETY: `base` is the detected PCH100 SPIBAR window.
+            let regs = unsafe { &*(base as *const super::spibar::Pch100SpiRegs) };
+            regs.lock();
+            if !regs.locked() || regs.dlock.read(super::spibar::PCH100_DLOCK::PR_ALL) != 0x1f {
+                return Err(ServiceError::HardwareError);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Close and verify the Silvermont/Bay Trail BIOS write gate (`SCS.SMIWPEN=1`,
+/// `BCR.WPD=0, LE=1, EISS=1`) so no flash region can be written outside SMM.
+///
+/// # Safety
+/// ECAM and Silvermont `SBASE` must be mapped.
+pub(crate) unsafe fn lock_silvermont_bcr() -> Result<(), ServiceError> {
+    use crate::baytrail::lpc::{BCR, SCS, SpiRegs};
+    // SAFETY: caller guarantees live ECAM/SBASE mappings.
+    let DetectedSpibar::Silvermont { base } = (unsafe { detected_spibar() })? else {
+        return Err(ServiceError::NotSupported);
+    };
+    // SAFETY: `base` is the live Silvermont SBASE mapping.
+    let spi = unsafe { &*(base as *const SpiRegs) };
+    spi.scs.modify(SCS::SMIWPEN::SET);
+    spi.bcr
+        .modify(BCR::WPD::CLEAR + BCR::LE::SET + BCR::EISS::SET);
+    let after = spi.bcr.extract();
+    if bios_cntl_allows_write(after.get())
+        || after.is_set(BCR::WPD)
+        || !after.is_set(BCR::LE)
+        || !after.is_set(BCR::EISS)
+        || !spi.scs.is_set(SCS::SMIWPEN)
+    {
         return Err(ServiceError::HardwareError);
     }
     Ok(())
 }
 
-/// Close and verify the hardware BIOS write gate (`BCR.WPD=0, BCR.LE=1` on
-/// Silvermont/Bay Trail; `BIOS_CNTL.BIOSWE=0, BIOS_CNTL.BLE=1` on ICH/PCH) so
-/// no flash region — including the mutable BIOS prefix outside `PR0..PR4` — can
-/// be written by external code outside SMM.
+/// Close and verify the standard ICH/PCH LPC `BIOS_CNTL` write gate
+/// (`BIOSWE=0, BLE=1`) at `0:31.0+0xdc`.
 ///
 /// # Safety
-/// ECAM and SPIBAR must be mapped.
-pub unsafe fn lock_bios_write() -> Result<(), ServiceError> {
-    // SAFETY: caller guarantees live ECAM/SPIBAR mappings.
-    let (base, silvermont) = unsafe { detected_spibar() }?;
-    if silvermont {
-        use crate::baytrail::lpc::{BCR, SCS, SpiRegs};
-        // SAFETY: `base` is the live Silvermont SBASE mapping.
-        let spi = unsafe { &*(base as *const SpiRegs) };
-        spi.scs.modify(SCS::SMIWPEN::SET);
-        spi.bcr
-            .modify(BCR::WPD::CLEAR + BCR::LE::SET + BCR::EISS::SET);
-        let after = spi.bcr.extract();
-        if bios_cntl_allows_write(after.get())
-            || after.is_set(BCR::WPD)
-            || !after.is_set(BCR::LE)
-            || !after.is_set(BCR::EISS)
-            || !spi.scs.is_set(SCS::SMIWPEN)
-        {
-            return Err(ServiceError::HardwareError);
-        }
-        return Ok(());
-    }
-    let lpc = fstart_pci::ecam::EcamDevice::new(0, 31, 0);
+/// ECAM must be mapped.
+pub(crate) unsafe fn lock_ich_bios_cntl() -> Result<(), ServiceError> {
     // SAFETY: standard ICH/PCH LPC `BIOS_CNTL` register at `0:31.0` offset `0xdc`.
-    let control = unsafe { lpc.register::<u8, BIOS_CONTROL::Register>(0xdc) };
-    control.modify(BIOS_CONTROL::WRITE_ENABLE::CLEAR + BIOS_CONTROL::LOCK_ENABLE::SET);
-    let after = control.extract();
+    let lpc = unsafe { lpc::flash_config() };
+    lpc.bios_control
+        .modify(BIOS_CONTROL::WRITE_ENABLE::CLEAR + BIOS_CONTROL::LOCK_ENABLE::SET);
+    let after = lpc.bios_control.extract();
     if bios_cntl_allows_write(u32::from(after.get()))
         || after.is_set(BIOS_CONTROL::WRITE_ENABLE)
         || !after.is_set(BIOS_CONTROL::LOCK_ENABLE)
@@ -726,8 +808,7 @@ pub unsafe fn lock_bios_write() -> Result<(), ServiceError> {
 /// allocations that do not fit in a pre-RAM CAR RO stage. RO runs on CAR page
 /// tables (`init_ro_car_tables`) so SPI cycles never trigger flash page walks.
 pub struct HwseqCarFlash {
-    spibar: usize,
-    silvermont: bool,
+    spibar: DetectedSpibar,
     extent: FlashExtent,
 }
 
@@ -737,65 +818,85 @@ impl HwseqCarFlash {
     /// # Safety
     /// ECAM and SPIBAR must be mapped. `extent` must be disjoint from RO code.
     pub unsafe fn new(extent: FlashExtent) -> Result<Self, ServiceError> {
+        // SAFETY: caller guarantees live ECAM/SPIBAR mappings.
+        let spibar = unsafe { detected_spibar() }?;
+        let max_addr = match spibar {
+            DetectedSpibar::Ich9 { .. } | DetectedSpibar::Silvermont { .. } => {
+                super::spibar::SpiRegs::MAX_HWSEQ_ADDR
+            }
+            DetectedSpibar::Pch100 { .. } => super::spibar::Pch100SpiRegs::MAX_HWSEQ_ADDR,
+        };
         if extent.size == 0
             || extent.chip_size == 0
             || extent
                 .offset
                 .checked_add(extent.size)
-                .is_none_or(|e| e > extent.chip_size || e > super::spibar::SpiRegs::MAX_HWSEQ_ADDR)
+                .is_none_or(|e| e > extent.chip_size || e > max_addr)
         {
             return Err(ServiceError::InvalidParam);
         }
-        // SAFETY: caller guarantees live ECAM/SPIBAR mappings.
-        let (base, silvermont) = unsafe { detected_spibar() }?;
-        Ok(Self {
-            spibar: base as usize,
-            silvermont,
-            extent,
-        })
+        Ok(Self { spibar, extent })
     }
 
-    fn regs(&self) -> &super::spibar::SpiRegs {
-        // SAFETY: `spibar` was validated in `HwseqCarFlash::new`.
-        unsafe { &*(self.spibar as *const super::spibar::SpiRegs) }
-    }
-
-    fn with_write_enable<F: FnOnce(&super::spibar::SpiRegs) -> Result<(), ServiceError>>(
+    fn with_write_enable<F: FnOnce() -> Result<(), ServiceError>>(
         &self,
         f: F,
     ) -> Result<(), ServiceError> {
-        if self.silvermont {
-            // SAFETY: `spibar` is the enabled Silvermont SBASE window.
-            let bt = unsafe { &*(self.spibar as *const crate::baytrail::lpc::SpiRegs) };
-            let prev = bt.bcr.extract();
-            if !bios_cntl_allows_write(prev.get()) {
-                return Err(ServiceError::NotSupported);
+        match self.spibar {
+            DetectedSpibar::Silvermont { base } => {
+                // SAFETY: `base` is the enabled Silvermont SBASE window.
+                let bt = unsafe { &*(base as *const crate::baytrail::lpc::SpiRegs) };
+                let prev = bt.bcr.extract();
+                if !bios_cntl_allows_write(prev.get()) {
+                    return Err(ServiceError::NotSupported);
+                }
+                let was_enabled = prev.is_set(crate::baytrail::lpc::BCR::WPD);
+                if !was_enabled {
+                    bt.bcr.modify(crate::baytrail::lpc::BCR::WPD::SET);
+                }
+                let res = f();
+                if !was_enabled {
+                    bt.bcr.modify(crate::baytrail::lpc::BCR::WPD::CLEAR);
+                }
+                res
             }
-            let was_enabled = prev.is_set(crate::baytrail::lpc::BCR::WPD);
-            if !was_enabled {
-                bt.bcr.modify(crate::baytrail::lpc::BCR::WPD::SET);
+            DetectedSpibar::Ich9 { .. } => {
+                // SAFETY: ECAM is mapped per `HwseqCarFlash::new`.
+                let lpc = unsafe { lpc::flash_config() };
+                let prev = lpc.bios_control.extract();
+                if !bios_cntl_allows_write(u32::from(prev.get())) {
+                    return Err(ServiceError::NotSupported);
+                }
+                let was_enabled = prev.is_set(BIOS_CONTROL::WRITE_ENABLE);
+                if !was_enabled {
+                    lpc.bios_control.modify(BIOS_CONTROL::WRITE_ENABLE::SET);
+                }
+                let res = f();
+                if !was_enabled {
+                    lpc.bios_control.modify(BIOS_CONTROL::WRITE_ENABLE::CLEAR);
+                }
+                res
             }
-            let res = f(self.regs());
-            if !was_enabled {
-                bt.bcr.modify(crate::baytrail::lpc::BCR::WPD::CLEAR);
+            DetectedSpibar::Pch100 { .. } => {
+                use crate::sunrise_point::spi::{BIOS_CONTROL as PCH_BIOS_CONTROL, BiosControl};
+                let spi_dev = EcamDevice::new(0, 0x1f, 5);
+                // SAFETY: ECAM is mapped per `HwseqCarFlash::new`.
+                let bios =
+                    unsafe { spi_dev.register::<u32, BiosControl::Register>(PCH_BIOS_CONTROL) };
+                let prev = bios.extract();
+                if !bios_cntl_allows_write(prev.get()) {
+                    return Err(ServiceError::NotSupported);
+                }
+                let was_enabled = prev.is_set(BiosControl::WRITE_ENABLE);
+                if !was_enabled {
+                    bios.modify(BiosControl::WRITE_ENABLE::SET + BiosControl::SYNC_STATUS::CLEAR);
+                }
+                let res = f();
+                if !was_enabled {
+                    bios.modify(BiosControl::WRITE_ENABLE::CLEAR + BiosControl::SYNC_STATUS::CLEAR);
+                }
+                res
             }
-            res
-        } else {
-            // SAFETY: ECAM is mapped per `HwseqCarFlash::new`.
-            let lpc = unsafe { lpc::flash_config() };
-            let prev = lpc.bios_control.extract();
-            if !bios_cntl_allows_write(u32::from(prev.get())) {
-                return Err(ServiceError::NotSupported);
-            }
-            let was_enabled = prev.is_set(BIOS_CONTROL::WRITE_ENABLE);
-            if !was_enabled {
-                lpc.bios_control.modify(BIOS_CONTROL::WRITE_ENABLE::SET);
-            }
-            let res = f(self.regs());
-            if !was_enabled {
-                lpc.bios_control.modify(BIOS_CONTROL::WRITE_ENABLE::CLEAR);
-            }
-            res
         }
     }
 }
@@ -803,12 +904,31 @@ impl HwseqCarFlash {
 impl FlashRegion for HwseqCarFlash {
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
         let addr = self.extent.address(offset, bytes.len())?;
-        self.regs().hwseq_read(addr, bytes)
+        match self.spibar {
+            DetectedSpibar::Ich9 { base } | DetectedSpibar::Silvermont { base } => {
+                // SAFETY: `base` validated in `HwseqCarFlash::new`.
+                unsafe { &*(base as *const super::spibar::SpiRegs) }.hwseq_read(addr, bytes)
+            }
+            DetectedSpibar::Pch100 { base } => {
+                // SAFETY: `base` validated in `HwseqCarFlash::new`.
+                unsafe { &*(base as *const super::spibar::Pch100SpiRegs) }.hwseq_read(addr, bytes)
+            }
+        }
     }
 
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
         let addr = self.extent.address(offset, bytes.len())?;
-        self.with_write_enable(|regs| regs.hwseq_program(addr, bytes))
+        self.with_write_enable(|| match self.spibar {
+            DetectedSpibar::Ich9 { base } | DetectedSpibar::Silvermont { base } => {
+                // SAFETY: `base` validated in `HwseqCarFlash::new`.
+                unsafe { &*(base as *const super::spibar::SpiRegs) }.hwseq_program(addr, bytes)
+            }
+            DetectedSpibar::Pch100 { base } => {
+                // SAFETY: `base` validated in `HwseqCarFlash::new`.
+                unsafe { &*(base as *const super::spibar::Pch100SpiRegs) }
+                    .hwseq_program(addr, bytes)
+            }
+        })
     }
 
     fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
@@ -817,11 +937,21 @@ impl FlashRegion for HwseqCarFlash {
         if !addr.is_multiple_of(4096) || !length.is_multiple_of(4096) {
             return Err(ServiceError::InvalidParam);
         }
-        self.with_write_enable(|regs| {
+        self.with_write_enable(|| {
             let mut cur = addr;
             let end = addr.checked_add(length).ok_or(ServiceError::InvalidParam)?;
             while cur < end {
-                regs.hwseq_erase_4k(cur)?;
+                match self.spibar {
+                    DetectedSpibar::Ich9 { base } | DetectedSpibar::Silvermont { base } => {
+                        // SAFETY: `base` validated in `HwseqCarFlash::new`.
+                        unsafe { &*(base as *const super::spibar::SpiRegs) }.hwseq_erase_4k(cur)?;
+                    }
+                    DetectedSpibar::Pch100 { base } => {
+                        // SAFETY: `base` validated in `HwseqCarFlash::new`.
+                        unsafe { &*(base as *const super::spibar::Pch100SpiRegs) }
+                            .hwseq_erase_4k(cur)?;
+                    }
+                }
                 cur += 4096;
             }
             Ok(())

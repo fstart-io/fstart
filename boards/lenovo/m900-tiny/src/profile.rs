@@ -296,7 +296,8 @@ impl IntelBoardFacts for crate::Board {
     const CONFIG: &'static SkylakeSunrisePointConfig = &PLATFORM;
     const FACTS: BoardFacts = BoardFacts::new(FlashLayout::IntelIfd(FLASH), 0x1000000)
         .with_data_assets(&["data.vbt"])
-        .with_memory_cache();
+        .with_memory_cache()
+        .with_variable_storage();
 }
 
 #[cfg(test)]

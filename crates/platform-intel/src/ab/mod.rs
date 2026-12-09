@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Generic Intel XIP RO/A/B firmware update support.
 //!
-//! Supported on 64-bit Intel platforms that opt in via
-//! [`crate::IntelPlatform::SUPPORTS_AB`] (`CAR_SIZE >= 64 KiB`, non-FIT,
-//! ICH9-layout `SPIBAR` + deferred SPI lockdown):
+//! Supported on 64-bit Intel platforms that do not opt out via
+//! [`crate::IntelPlatform::AB_OPT_OUT`] / [`crate::facts::BoardFacts::ab_opt_out`]
+//! (`CAR_SIZE >= 64 KiB`, `SPIBAR` range protection + deferred SPI lockdown,
+//! with Intel FIT placed in immutable RO when [`crate::IntelPlatform::FIT`] is set):
 //! - **RO** ([`ro`]): immutable top-aligned bootblock in CAR; installs
 //!   CAR-resident [`XipAliasTables`] at entry (guarding RO's stack and keeping
 //!   journal writes off flash page walks), verifies `SLOT_STATE`, TPM2 floor,

@@ -375,8 +375,28 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    fn lock_spi(config: &Self::Config) {
+    const SUPPORTS_AB_SPI: bool = true;
+
+    fn lock_spi_config(config: &Self::Config) -> Result<crate::SpiConfigLocked, ServiceError> {
         lpc::lock_spi(config.spi_lockdown.as_ref());
+        // SAFETY: Silvermont SBASE is decoded in ramstage; locks HSFS.FLOCKDN and verifies readback.
+        unsafe { crate::southbridge::spi::lock_spibar() }?;
+        Ok(crate::SpiConfigLocked::new())
+    }
+
+    fn lock_bios_writes(
+        _config: &Self::Config,
+        _locked: crate::SpiConfigLocked,
+        policy: crate::BiosWriteLockPolicy,
+    ) -> Result<crate::SpiSealed, ServiceError> {
+        match policy {
+            crate::BiosWriteLockPolicy::BoardPolicy => lpc::lock_bcr_le(),
+            crate::BiosWriteLockPolicy::ForceLocked => {
+                // SAFETY: ECAM + SBASE mapped in ramstage; close and lock Silvermont BCR + SMIWPEN.
+                unsafe { crate::southbridge::spi::lock_silvermont_bcr() }?;
+            }
+        }
+        Ok(crate::SpiSealed::new())
     }
 
     fn system_reset(&self, hard: bool) -> ! {

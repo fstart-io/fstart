@@ -128,6 +128,11 @@ pub struct X86AbFlashAssembly {
     /// Optional NVRAM variable store `(flash_offset, size)` for seeded settings/variables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvram: Option<(u32, u32)>,
+    /// Emit an RO-only Intel FIT (header + baseline microcode extracted from
+    /// `ffs`) into the unused prefix of `[ro_offset..size)` and patch the FIT
+    /// pointer at `0xffff_ffc0`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fit_enabled: bool,
 }
 
 impl X86AbFlashAssembly {
@@ -231,7 +236,7 @@ impl X86AbFlashAssembly {
 
         audit_ro_ramcode(ro_elf, ro_path, flash_base, self.size)?;
 
-        overlay_elf_segments_checked(
+        let ro_code_start = overlay_elf_segments_checked(
             ro_elf,
             ro_path,
             &mut flash,
@@ -275,9 +280,26 @@ impl X86AbFlashAssembly {
         ));
 
         // Authenticate the RW slot's signed Root against the exact TrustBlock
-        // we just patched into RO before populating the slots.
+        // we just patched into RO before extracting RO microcode or populating
+        // the slots.
         crate::capsule::verify_rw_root_against_trust(trust_bytes, rw_ffs)
             .map_err(|e| format!("x86 A/B flash: {e}"))?;
+
+        if self.fit_enabled {
+            crate::intel_fit::validate_pointer_section(ro_elf)?;
+            let microcode = extract_ffs_microcode(rw_ffs)?;
+            let table_addr = crate::intel_fit::write_ro_fit(
+                &mut flash,
+                flash_base,
+                ro_min_offset,
+                ro_code_start,
+                microcode,
+            )?;
+            notes.push(format!(
+                "x86 A/B flash: wrote RO-only Intel FIT at {table_addr:#x} ({} bytes microcode)",
+                microcode.len()
+            ));
+        }
 
         let layout = self.slot_layout;
         crate::capsule::populate_rw_slots(&mut flash, layout, rw_ffs)?;
@@ -499,7 +521,7 @@ fn overlay_elf_segments(
     flash: &mut [u8],
     flash_base: u64,
 ) -> Result<(), String> {
-    overlay_elf_segments_checked(elf, path, flash, flash_base, 0, &[])
+    overlay_elf_segments_checked(elf, path, flash, flash_base, 0, &[]).map(|_| ())
 }
 
 fn overlay_elf_segments_checked(
@@ -509,9 +531,10 @@ fn overlay_elf_segments_checked(
     flash_base: u64,
     min_offset: usize,
     reserved: &[(usize, usize)],
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let flash_end = flash_base + flash.len() as u64;
     let mut overlaid = 0u32;
+    let mut lowest = flash.len();
     for segment in crate::assemble::elf_load_segments(elf, path)? {
         if segment.filesz == 0 {
             continue;
@@ -551,6 +574,7 @@ fn overlay_elf_segments_checked(
             ));
         }
         flash[destination..dst_end].copy_from_slice(source);
+        lowest = lowest.min(destination);
         overlaid += 1;
     }
     if overlaid == 0 {
@@ -559,7 +583,58 @@ fn overlay_elf_segments_checked(
             path.display()
         ));
     }
-    Ok(())
+    Ok(lowest)
+}
+
+/// Extract the uncompressed `cpu_microcode_blob.bin` bytes from an RW-slot FFS
+/// image so an RO-only Intel FIT can embed the baseline microcode in RO.
+fn extract_ffs_microcode(rw_ffs: &[u8]) -> Result<&[u8], String> {
+    use fstart_ffs::directory::DirectoryView;
+    use fstart_ffs::root::{ROOT_SIZE, Root};
+
+    if rw_ffs.len() < ROOT_SIZE {
+        return Err("RW-slot FFS image shorter than Root header".into());
+    }
+    let root = Root::parse(&rw_ffs[..ROOT_SIZE]).map_err(|e| format!("RW FFS Root: {e:?}"))?;
+    let dir_off = root.directory.offset as usize;
+    let dir_end = dir_off
+        .checked_add(root.directory.size as usize)
+        .ok_or("RW FFS directory range overflow")?;
+    let dir_bytes = rw_ffs
+        .get(dir_off..dir_end)
+        .ok_or("RW FFS directory out of bounds")?;
+    root.directory
+        .verify_bytes(dir_bytes)
+        .map_err(|e| format!("RW FFS directory digest: {e:?}"))?;
+    let dir = DirectoryView::parse(dir_bytes).map_err(|e| format!("RW FFS directory: {e:?}"))?;
+    let file = dir
+        .find_file_by_name(crate::intel_fit::MICROCODE)
+        .map_err(|_| "RO-only Intel FIT requires cpu_microcode_blob.bin in RW FFS".to_string())?;
+    if file.segments().len() != 1 {
+        return Err("RO-only Intel FIT requires single-segment cpu_microcode_blob.bin".into());
+    }
+    let seg = &file.segments()[0];
+    if seg.compression() != Ok(fstart_core::ffs::Compression::None) {
+        return Err("RO-only Intel FIT requires uncompressed cpu_microcode_blob.bin".into());
+    }
+    let off = (file.region_offset() as usize)
+        .checked_add(file.entry_offset() as usize)
+        .and_then(|v| v.checked_add(seg.offset() as usize))
+        .ok_or("RO-only Intel FIT microcode offset overflow")?;
+    let end = off
+        .checked_add(seg.stored_size() as usize)
+        .ok_or("RO-only Intel FIT microcode size overflow")?;
+    let bytes = rw_ffs
+        .get(off..end)
+        .ok_or_else(|| "RO-only Intel FIT microcode out of FFS bounds".to_string())?;
+    let expected = file
+        .digests()
+        .sha256
+        .ok_or("RO-only Intel FIT microcode missing SHA-256 digest in directory")?;
+    if fstart_crypto::digest::hash_sha256(bytes) != expected {
+        return Err("RO-only Intel FIT microcode failed SHA-256 digest verification".into());
+    }
+    Ok(bytes)
 }
 
 /// Copy the finalized FFS trust policy over the stage's placeholder trust
