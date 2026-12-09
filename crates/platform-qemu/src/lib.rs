@@ -467,9 +467,15 @@ mod stage {
                 fstart_log::info!("qemu-q35: no TPM");
                 return Ok(());
             };
-            static mut TIS: Option<Tis<fstart_arch::x86::Udelay>> = None;
+            use spin::mutex::{SpinMutex, SpinMutexGuard};
+            /// Taken for good by the TPM measured boot starts on.
+            static TIS: SpinMutex<Option<Tis<fstart_arch::x86::Udelay>>> = SpinMutex::new(None);
+            let Some(slot) = TIS.try_lock().map(SpinMutexGuard::leak) else {
+                fstart_log::warn!("qemu-q35: TPM already started");
+                return Ok(());
+            };
             // SAFETY: QEMU decodes the TIS window when it describes a TPM,
-            // and nothing else drives it.
+            // and the slot taken for good above makes this its only driver.
             let tis = unsafe { Tis::new(tis::BASE, fstart_arch::x86::Udelay) };
             let Some(id) = tis.probe() else {
                 fstart_log::warn!("qemu-q35: TPM tables, but no FIFO TPM at {:#x}", tis::BASE);
@@ -485,8 +491,7 @@ mod stage {
                 id.device,
                 id.revision
             );
-            // SAFETY: single-threaded init; the slot is written once.
-            let tis = unsafe { (*core::ptr::addr_of_mut!(TIS)).insert(tis) };
+            let tis = slot.insert(tis);
             // SAFETY: the table loader placed the log area inside
             // ACPI_BUFFER, a firmware static reserved from the OS; nothing
             // else references it.

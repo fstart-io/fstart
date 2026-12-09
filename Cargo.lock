@@ -1395,6 +1395,7 @@ dependencies = [
  "fstart-options",
  "fstart-tcg",
  "heapless",
+ "spin",
 ]
 
 [[package]]
@@ -1667,6 +1668,7 @@ dependencies = [
  "fstart-log",
  "fstart-pci",
  "rsemu",
+ "spin",
  "tock-registers",
  "ufmt",
  "zerocopy",
@@ -1753,6 +1755,7 @@ dependencies = [
  "fstart-options",
  "fstart-timestamp",
  "portable-atomic",
+ "spin",
  "ufmt",
 ]
 
@@ -1827,6 +1830,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spin",
  "tock-registers",
  "ufmt",
  "zerocopy",
@@ -1884,6 +1888,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spin",
  "ufmt",
  "zerocopy",
 ]
@@ -1908,6 +1913,7 @@ dependencies = [
  "fstart-tcg",
  "heapless",
  "serde_json",
+ "spin",
  "ufmt",
  "zerocopy",
 ]
@@ -2019,6 +2025,7 @@ dependencies = [
  "fstart-crypto",
  "fstart-driver-tpm",
  "fstart-log",
+ "spin",
  "ufmt",
  "zerocopy",
  "zeroize",

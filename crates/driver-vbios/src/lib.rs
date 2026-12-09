@@ -9,7 +9,7 @@ mod native;
 use alloc::{vec, vec::Vec};
 use core::{
     cell::UnsafeCell,
-    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    sync::atomic::{AtomicPtr, Ordering},
 };
 use fstart_core::{
     mmio,
@@ -17,6 +17,7 @@ use fstart_core::{
     services::{FramebufferInfo, Timer},
 };
 use fstart_pci::{PciAddress, PciEcam, PciWindow, cf8};
+use spin::mutex::{SpinMutex, SpinMutexGuard};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use zerocopy::{
     FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned,
@@ -27,7 +28,8 @@ const ROM_BASE: usize = 0xc0000;
 const ROM_CAPACITY: usize = 0x20000;
 const BUFFER: usize = 0x20000;
 const GUEST_SIZE: usize = 0x110000;
-static BUSY: AtomicBool = AtomicBool::new(false);
+/// Held while a ROM runs: one emulator at a time.
+static BUSY: SpinMutex<()> = SpinMutex::new(());
 static ACTIVE: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,8 +190,10 @@ impl Drop for Machine<'_> {
         ACTIVE.store(core::ptr::null_mut(), Ordering::Release);
     }
 }
+/// Clears ACTIVE and restores the CF8 selector, then releases [`BUSY`].
 struct Guard {
     cf8: Option<u32>,
+    _busy: SpinMutexGuard<'static, ()>,
 }
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -197,7 +201,6 @@ impl Drop for Guard {
         if let Some(selector) = self.cf8 {
             PioRegister::<u32>::new(cf8::ADDRESS_PORT).set(selector);
         }
-        BUSY.store(false, Ordering::Release);
     }
 }
 fn context() -> &'static mut Context<'static> {
@@ -625,11 +628,10 @@ pub unsafe fn initialize(
     windows: &[PciWindow],
     timer: &dyn Timer,
 ) -> Result<InitializedDisplay, Error> {
-    if BUSY.swap(true, Ordering::Acquire) {
-        return Err(Error::Busy);
-    }
+    let busy = BUSY.try_lock().ok_or(Error::Busy)?;
     let _guard = Guard {
         cf8: Some(PioRegister::<u32>::new(cf8::ADDRESS_PORT).get()),
+        _busy: busy,
     };
     let device = pci.device(address).ok_or(Error::Rom)?;
     // The platform may select a silicon-specific compatible ROM alias.
@@ -795,8 +797,10 @@ mod tests {
     }
     #[test]
     fn emulator_far_return_uses_private_ram_and_callbacks_reject_unmapped_memory() {
-        assert!(!BUSY.swap(true, Ordering::Acquire));
-        let _guard = Guard { cf8: None };
+        let _guard = Guard {
+            cf8: None,
+            _busy: BUSY.try_lock().unwrap(),
+        };
         let machine = Machine::new(Context {
             memory: vec![0; GUEST_SIZE],
             pci: None,

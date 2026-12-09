@@ -17,6 +17,7 @@ use fstart_driver_tpm::{
     tis::{self, Tis},
 };
 use fstart_tcg::event::EV_S_CRTM_CONTENTS;
+use spin::mutex::{SpinMutex, SpinMutexGuard};
 
 /// The event log area (LAML), as EDK2 sizes it.
 const LOG_SIZE: usize = 0x1_0000;
@@ -26,22 +27,21 @@ enum Slot {
     Crb(Crb<fstart_arch::x86::Udelay>),
 }
 
-static mut TRANSPORT: Option<Slot> = None;
-static INITIALIZED: AtomicBool = AtomicBool::new(false);
+/// Taken for good by the first [`start`]: the TPM it finds is lent to
+/// measured boot for the rest of the boot.
+static TRANSPORT: SpinMutex<Option<Slot>> = SpinMutex::new(None);
+/// The started TPM speaks CRB, for ACPI.
 static IS_CRB: AtomicBool = AtomicBool::new(false);
 
 /// Start measured boot on the discrete TPM (FIFO/TIS or CRB at `FED4_0000h`),
 /// if one answers, and measure the flash copy of the reset image the PSP
 /// loaded, `image`. `server`: the TCG platform class of the event log.
 pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static str> {
-    if INITIALIZED
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
+    let Some(transport) = TRANSPORT.try_lock().map(SpinMutexGuard::leak) else {
         return Err("TPM already started");
-    }
+    };
     // SAFETY: the FCH decodes FED4_0xxx to the discrete TPM (FIFO/TIS or CRB);
-    // INITIALIZED guarantees single-shot ownership.
+    // the lock taken for good above makes this the only driver of it.
     let tis = unsafe { Tis::new(tis::BASE, fstart_arch::x86::Udelay) };
     let (id, slot) = if tis.is_crb() {
         // SAFETY: same exclusive FED4_0xxx window, speaking CRB.
@@ -69,13 +69,10 @@ pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static 
         id.revision,
         tis::BASE
     );
-    // SAFETY: INITIALIZED guarantees this slot is written at most once and
-    // never read again outside the &'static mut returned here.
-    let transport: &'static mut dyn Transport =
-        match unsafe { (*core::ptr::addr_of_mut!(TRANSPORT)).insert(slot) } {
-            Slot::Tis(tis) => tis,
-            Slot::Crb(crb) => crb,
-        };
+    let transport: &'static mut (dyn Transport + Send) = match transport.insert(slot) {
+        Slot::Tis(tis) => tis,
+        Slot::Crb(crb) => crb,
+    };
     let log = crate::memory::dma_alloc(LOG_SIZE, 0x1000)?;
     let uefi = fstart_payload::SELECTED == fstart_payload::Selected::Uefi;
     let class = if server {

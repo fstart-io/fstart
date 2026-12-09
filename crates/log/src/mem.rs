@@ -9,11 +9,10 @@
 //! and detach the sink atomically with the final snapshot at handoff.
 //!
 //! All buffer access and state transitions are serialized by an internal
-//! spinlock (`MEM_LOCK`). Without an attached buffer, every operation is a
+//! spinlock (`SLOT`). Without an attached buffer, every operation is a
 //! cheap no-op.
 
-use core::cell::UnsafeCell;
-use portable_atomic::{AtomicBool, Ordering};
+use spin::mutex::SpinMutex;
 
 /// Header size in bytes preceding the ring-buffer body.
 pub const HEADER_SIZE: usize = size_of::<Header>();
@@ -42,46 +41,15 @@ struct Slot {
     ptr: *mut u8,
 }
 
-struct SlotCell(UnsafeCell<Option<Slot>>);
+// SAFETY: the buffer is firmware memory every CPU reaches; it is only
+// accessed while `SLOT` is locked.
+unsafe impl Send for Slot {}
 
-// SAFETY: Every access to the inner `Option<Slot>` and the memory it points to
-// is serialized by `MEM_LOCK`.
-unsafe impl Sync for SlotCell {}
-
-static MEM_LOCK: AtomicBool = AtomicBool::new(false);
-static SLOT: SlotCell = SlotCell(UnsafeCell::new(None));
-
-struct MemLockGuard;
-
-impl MemLockGuard {
-    fn acquire() -> Self {
-        while MEM_LOCK
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
-        }
-        Self
-    }
-
-    fn try_acquire() -> Option<Self> {
-        MEM_LOCK
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-            .map(|_| Self)
-    }
-}
-
-impl Drop for MemLockGuard {
-    fn drop(&mut self) {
-        MEM_LOCK.store(false, Ordering::Release);
-    }
-}
+/// Serializes every buffer access and state transition.
+static SLOT: SpinMutex<Option<Slot>> = SpinMutex::new(None);
 
 fn with_slot<R>(f: impl FnOnce(&mut Option<Slot>) -> R) -> R {
-    let _guard = MemLockGuard::acquire();
-    // SAFETY: `MEM_LOCK` grants exclusive access to `SLOT`.
-    f(unsafe { &mut *SLOT.0.get() })
+    f(&mut SLOT.lock())
 }
 
 /// Total bytes needed for a ring buffer holding `body_bytes` of log text.
@@ -296,7 +264,7 @@ pub unsafe fn attach(buffer: *mut u8, len: usize) -> bool {
     };
     with_slot(|slot| {
         // SAFETY: `check_buffer_bounds` verified alignment and `len > HEADER_SIZE`;
-        // `MEM_LOCK` serializes against any writer if `buffer` is already attached.
+        // the `SLOT` lock serializes against any writer if `buffer` is already attached.
         let header = unsafe { read_header(buffer) };
         if !valid_header(header, max_body) {
             return false;
@@ -411,7 +379,7 @@ pub fn write_bytes(bytes: &[u8]) -> bool {
             return false;
         };
         if !bytes.is_empty() {
-            // SAFETY: `MEM_LOCK` is held and `s` is a validated slot.
+            // SAFETY: the `SLOT` lock is held and `s` is a validated slot.
             unsafe { append_to_slot(s, bytes) };
         }
         true
@@ -419,20 +387,19 @@ pub fn write_bytes(bytes: &[u8]) -> bool {
 }
 
 /// Best-effort append used by the panic handler: skips the memory log if
-/// `MEM_LOCK` is already held (e.g. a panic inside a memory-log call) rather
+/// `SLOT` is already locked (e.g. a panic inside a memory-log call) rather
 /// than deadlocking or violating exclusivity. Returns `true` if the bytes were
 /// written to an attached buffer.
 #[inline]
 pub(crate) fn try_write_bytes(bytes: &[u8]) -> bool {
-    let Some(_guard) = MemLockGuard::try_acquire() else {
+    let Some(slot) = SLOT.try_lock() else {
         return false;
     };
-    // SAFETY: `_guard` holds `MEM_LOCK` exclusively.
-    let Some(s) = (unsafe { *SLOT.0.get() }) else {
+    let Some(s) = *slot else {
         return false;
     };
     if !bytes.is_empty() {
-        // SAFETY: `s` is a validated slot and we hold `MEM_LOCK`.
+        // SAFETY: `s` is a validated slot and `SLOT` is locked.
         unsafe { append_to_slot(s, bytes) };
     }
     true
@@ -452,7 +419,7 @@ pub fn copy_to_and_detach(dst: &mut [u8]) -> usize {
 
 fn snapshot(slot: Option<Slot>, dst: &mut [u8]) -> usize {
     slot.map_or(0, |s| {
-        // SAFETY: called with MEM_LOCK held and a validated slot.
+        // SAFETY: called with the `SLOT` lock held and a validated slot.
         unsafe { copy_from_slot(s, dst) }
     })
 }

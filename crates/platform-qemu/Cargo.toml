@@ -34,7 +34,7 @@ bundle-q35 = [
   "fstart-stage/sha2-digest", "smm", "tpm",
 ]
 # TIS TPM 1.2/2.0 (swtpm) and TCG measured boot into QEMU's TPM log area.
-tpm = ["dep:fstart-driver-tpm", "dep:fstart-tcg", "fstart-stage?/tcg", "fstart-payload?/tcg"]
+tpm = ["dep:fstart-driver-tpm", "dep:fstart-tcg", "fstart-stage?/tcg", "fstart-payload?/tcg", "dep:spin"]
 # Q35 TSEG/SMM chipset ops (no SMM panic handler: safe inside the stage build).
 # bundle-q35 enables this; the smm image unit additionally enables bundle-smm.
 smm = ["dep:fstart-smm", "dep:fstart-driver-intel", "fstart-arch/x86_64"]
@@ -66,6 +66,7 @@ fstart-driver-tpm = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
 dtoolkit = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
+spin = { workspace = true, optional = true }
 ufmt = { workspace = true }
 zerocopy = { workspace = true }
 

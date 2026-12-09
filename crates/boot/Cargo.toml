@@ -17,7 +17,7 @@ crabefi-hid-i2c = ["crabefi-basic", "crabefi/hid-i2c"]
 # CrabEFI's own xHCI driver, without the rest of `full` (SPI flash, TPM, ...).
 crabefi-xhci = ["crabefi-basic", "crabefi/xhci"]
 # Continue fstart's measured boot (fstart-tcg) in CrabEFI's full profile.
-tcg = ["dep:fstart-tcg", "dep:fstart-driver-tpm"]
+tcg = ["dep:fstart-tcg", "dep:fstart-driver-tpm", "dep:spin"]
 crabefi-basic = ["dep:crabefi", "crabefi/cfr", "dep:fstart-arch", "dep:fstart-core", "dep:fstart-log", "dep:fstart-options"]
 std = ["fit", "fstart-crypto?/all"]
 sha2-digest = ["fit", "fstart-crypto/sha2-digest"]
@@ -31,6 +31,7 @@ fstart-log = { workspace = true, optional = true }
 fstart-options = { workspace = true, optional = true, features = ["alloc"] }
 fstart-tcg = { workspace = true, optional = true }
 fstart-driver-tpm = { workspace = true, optional = true }
+spin = { workspace = true, optional = true }
 dtoolkit = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 # Upstream split into a workspace; package `crabefi-core` keeps lib name `crabefi`.

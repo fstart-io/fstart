@@ -11,10 +11,11 @@ use crabefi::{
 };
 use fstart_driver_tpm::{Error, Transport, tpm20};
 use fstart_tcg::Family;
+use spin::mutex::{SpinMutex, SpinMutexGuard};
 
 /// fstart's TPM 2.0 as CrabEFI's platform TPM.
 struct Tpm2 {
-    transport: &'static mut dyn Transport,
+    transport: &'static mut (dyn Transport + Send),
     banks: TpmPcrBanks,
 }
 
@@ -43,11 +44,9 @@ impl Tpm2Device for Tpm2 {
     }
 }
 
-// SAFETY: CrabEFI runs its TPM code on the boot CPU only; the transport is
-// owned by this value alone.
-unsafe impl Send for Tpm2 {}
-
-static mut TPM2: Option<Tpm2> = None;
+/// Taken for good by the one TPM CrabEFI gets ([`fstart_tcg::take_for_payload`]
+/// hands it out once).
+static TPM2: SpinMutex<Option<Tpm2>> = SpinMutex::new(None);
 
 /// Take fstart's TPM and event log for CrabEFI; `None` without measured
 /// boot.
@@ -60,14 +59,10 @@ pub(super) fn event_log_config() -> Option<TpmEventLogConfig<'static>> {
     });
     Some(match tpm.family {
         Family::Tpm20 => {
-            // SAFETY: the boot CPU launches CrabEFI once; the slot is
-            // written once and owned by CrabEFI afterwards.
-            let device = unsafe {
-                (*core::ptr::addr_of_mut!(TPM2)).insert(Tpm2 {
-                    transport: tpm.transport,
-                    banks,
-                })
-            };
+            let device = TPM2.try_lock().map(SpinMutexGuard::leak)?.insert(Tpm2 {
+                transport: tpm.transport,
+                banks,
+            });
             TpmEventLogConfig {
                 existing_log: None,
                 log_area,

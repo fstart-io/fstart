@@ -9,11 +9,12 @@ license.workspace = true
 # the log writes to the one console, at no cost to builds without them.
 debug-consoles = []
 # Carry console output between stages in a platform-owned RAM buffer.
-memconsole = []
+memconsole = ["dep:spin"]
 # Option resolution into a report (`option::resolve_into`).
 alloc = ["fstart-options/alloc"]
 
 [dependencies]
+spin = { workspace = true, optional = true }
 ufmt = { workspace = true }
 embedded-io = { workspace = true }
 fstart-core = { workspace = true }

@@ -1146,14 +1146,17 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             });
             if let Some(relative_offset) = B::FACTS.varstore_offset() {
                 if let Some(storage) = open_variable_storage::<B>(relative_offset) {
-                    static mut STORAGE: Option<
-                        fstart_payload::crabefi::settings::FlashStorage<
-                            fstart_driver_intel::southbridge::spi::CacheSpi,
+                    use spin::mutex::{SpinMutex, SpinMutexGuard};
+                    // Taken for good: CrabEFI takes exclusive ownership of the
+                    // bounded variable store extent.
+                    static STORAGE: SpinMutex<
+                        Option<
+                            fstart_payload::crabefi::settings::FlashStorage<
+                                fstart_driver_intel::southbridge::spi::CacheSpi,
+                            >,
                         >,
-                    > = None;
-                    // SAFETY: BSP only, single handoff from RAM; CrabEFI takes
-                    // exclusive ownership of the bounded variable store extent.
-                    let slot = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) };
+                    > = SpinMutex::new(None);
+                    let slot = SpinMutexGuard::leak(STORAGE.lock());
                     *slot = Some(storage);
                     handoff.variable_storage = slot
                         .as_mut()
