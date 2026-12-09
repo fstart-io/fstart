@@ -3,13 +3,14 @@
 //! [`Init::init_fch`] checks the SMU, routes the root complex and runs the
 //! NBIO early init ([`super::fabric`]), logs the memory map and programs
 //! the board's early GPIOs; [`Init::train_dxio`] trains the board's ports
-//! ([`super::mpio`]). CCX/MP, SMM, PCI and the tables aren't ported yet:
-//! the later steps' types are uninhabited, and [`Init::init_chipset`]
-//! fails.
+//! ([`super::mpio`]); [`Init::init_chipset`] programs the GPU's DRAM map
+//! ([`super::gfx`]) and the SMU ([`super::cpu::init_smu`]), and the CPU
+//! steps bring up every thread ([`super::cpu`]). SMM, PCI and the tables
+//! aren't ported yet: [`Init::cpus_up`] stops the flow.
 use super::{Config, ECAM, ECAM_BUSES, Phoenix, fabric::Routed};
 use crate::soc::{Ctx, Entered, Fabric, Hw, Init, Soc as _};
 use core::convert::Infallible;
-use fstart_arch::x86::{cpu::msr::NativeMsr, mp::GenericX86CpuDriver};
+use fstart_arch::x86::cpu::msr::NativeMsr;
 use fstart_core::description::PciRootInfo;
 use fstart_driver_amd::{
     ccx::{brand, phx::Identity, tsc::Tsc},
@@ -25,6 +26,19 @@ use fstart_driver_amd::{
 use fstart_log::Hex;
 use fstart_pci::ecam::GlobalEcam;
 
+/// What the chipset step leaves for the CPU steps and, once SMM and PCI
+/// are ported, the State after them.
+#[expect(dead_code, reason = "read by the State after cpus_up, not ported yet")]
+pub struct Chipset {
+    /// The root bridge as routed.
+    pub(super) routed: Routed,
+    /// The trained PCIe ports.
+    pub(super) trained: super::mpio::Trained,
+    /// The GPU's frame buffer.
+    pub(super) uma: fstart_driver_amd::apob::sysmap::Hole,
+    pub(super) cpu: super::cpu::Cpus,
+}
+
 impl Init for Phoenix {
     const NAME: &'static str = "phoenix";
 
@@ -38,8 +52,8 @@ impl Init for Phoenix {
     type FchUp = Routed;
     /// The trained ports, and the routed root bridge the later steps need.
     type Trained = (Routed, super::mpio::Trained);
-    type Chipset = Infallible;
-    type Cpu = GenericX86CpuDriver;
+    type Chipset = Chipset;
+    type Cpu = super::cpu::Cpu;
     type State = Infallible;
 
     /// ECAM, then the console: legacy decode, AOAC power of the early
@@ -139,42 +153,53 @@ impl Init for Phoenix {
         Ok((routed, trained))
     }
 
-    /// The NBIO and the rest of the chipset aren't ported.
+    /// The GPU's DRAM map, then the SMU's power init.
     fn init_chipset(
-        _: &Ctx<'_, Self>,
-        _: (Routed, super::mpio::Trained),
+        ctx: &Ctx<'_, Self>,
+        trained: (Routed, super::mpio::Trained),
         (): (),
-    ) -> Result<Infallible, &'static str> {
-        Err("NBIO")
+    ) -> Result<Chipset, &'static str> {
+        let (routed, trained) = trained;
+        let uma = super::gfx::initialize(ctx)?;
+        let cpu = super::cpu::init_smu(ctx, ctx.config.smu_table_version)?;
+        Ok(Chipset {
+            routed,
+            trained,
+            uma,
+            cpu,
+        })
     }
 
     fn cpu_driver(
-        _: &Ctx<'_, Self>,
-        chipset: &mut Infallible,
-        _: Option<&'static [u8]>,
-    ) -> Result<GenericX86CpuDriver, &'static str> {
-        match *chipset {}
+        ctx: &Ctx<'_, Self>,
+        chipset: &mut Chipset,
+        microcode: Option<&'static [u8]>,
+    ) -> Result<Self::Cpu, &'static str> {
+        super::cpu::cpu_driver(ctx, &mut chipset.cpu, microcode)
     }
 
-    fn threads(_: &Ctx<'_, Self>, chipset: &Infallible) -> Result<u16, &'static str> {
-        match *chipset {}
+    fn threads(_: &Ctx<'_, Self>, chipset: &Chipset) -> Result<u16, &'static str> {
+        Ok(super::cpu::threads(&chipset.cpu))
     }
 
-    fn release_aps(_: &Ctx<'_, Self>, chipset: &Infallible, _: u16) -> Result<(), u32> {
-        match *chipset {}
+    fn release_aps(ctx: &Ctx<'_, Self>, chipset: &Chipset, aps: u16) -> Result<(), u32> {
+        super::cpu::release_aps(ctx, &chipset.cpu, aps)
     }
 
-    fn cpu_errors(_: &GenericX86CpuDriver) -> u32 {
-        0
+    fn cpu_errors(cpu: &Self::Cpu) -> u32 {
+        cpu.errors()
     }
 
+    /// The PMFW features; then the flow stops: SMM, PCI and the tables
+    /// aren't ported.
     fn cpus_up(
-        _: &Ctx<'_, Self>,
-        chipset: Infallible,
+        ctx: &Ctx<'_, Self>,
+        chipset: Chipset,
         _: &fstart_arch::x86::mp::MpHandle,
-        _: &[u32],
+        apic_ids: &[u32],
     ) -> Result<Infallible, &'static str> {
-        match chipset {}
+        super::cpu::cpus_up(ctx, &chipset.cpu, apic_ids)?;
+        Err("SMM, PCI and the tables")
     }
 
     fn fabric<'a>(_: &Ctx<'_, Self>, state: &'a Infallible) -> Fabric<'a> {

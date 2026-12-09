@@ -9,6 +9,7 @@
 //! Phoenix's [`crate::soc::Init::State`] is uninhabited and its reset
 //! image has no FFS. `docs/amd-phoenix.md` has the plan.
 mod chip;
+pub mod cpu;
 mod fabric;
 pub mod gfx;
 mod init;

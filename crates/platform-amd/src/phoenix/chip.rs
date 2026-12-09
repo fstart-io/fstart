@@ -24,10 +24,11 @@ impl Soc for Phoenix {
         0x13
     }
 }
-/// The equivalence IDs of the K11 vendor patches (BIOS directory type 0x66,
-/// instances 0-5): a700, a740, a780, a741, a752 and a7c0. They are wrapped
-/// (a 256-byte header and signature around the patch), which
-/// [`fstart_driver_amd::ccx::microcode`] does not take yet.
+/// The equivalence IDs of the vendor patches (BIOS directory type 0x66,
+/// instances 0-5 of the K11 and Framework 16 images): a700, a740, a780,
+/// a741, a752 and a7c0. The directory wraps each (a 256-byte header and
+/// signature around the patch); the FFS carries the patch
+/// ([`fstart_amdfw_format::microcode::unwrap_signed`]).
 impl fstart_driver_amd::ccx::microcode::Family for Phoenix {
     const SIGNATURES: &'static [u32] = &[
         0x00a7_0f00,
@@ -59,6 +60,9 @@ pub struct Config {
     pub fch: FchConfig,
     /// What the board wires to each DDI, for the video BIOS amdgpu gets.
     pub ddis: [fstart_driver_amd::gfx::phx::Ddi; fstart_driver_amd::gfx::phx::DDIS],
+    /// The version of the SMU's BIOS interface table the image's PMFW
+    /// takes: 18 in the Framework 16 4.05 image, 15 in the K11's.
+    pub smu_table_version: u32,
 }
 
 /// The FCH setup before and right after the console.

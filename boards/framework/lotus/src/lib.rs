@@ -30,6 +30,8 @@ pub static CONFIG: Config = Config {
         ddi(Connector::DpTypeC, 3),
         ddi(Connector::DpTypeC, 4),
     ],
+    // The 4.05 image's PMFW (its template, and openSIL's, are version 18).
+    smu_table_version: 18,
 };
 
 /// DDI `index` with the AUX and HPD of the same index.
@@ -49,7 +51,7 @@ impl fstart_platform_amd::board::Board for Board {
     const NAME: &'static str = "Framework Laptop 16 (AMD Ryzen 7040)";
     const SOCS: &'static [fstart_platform_amd::board::SocId] =
         &[fstart_platform_amd::board::SocId::Phoenix];
-    /// Two CCXs of four cores, two threads each.
+    /// One complex of eight cores, two threads each.
     const MAX_CPUS: u16 = 16;
 
     /// No tables yet: the flow halts at its checkpoint before them.
