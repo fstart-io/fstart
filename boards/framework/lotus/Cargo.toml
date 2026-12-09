@@ -1,0 +1,30 @@
+[package]
+name = "fstart-board-framework-lotus"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Framework Laptop 16, AMD Ryzen 7040 (Phoenix): runs to the Phoenix
+# checkpoint on lab unit 516.
+[package.metadata.fstart]
+board = "framework-lotus"
+name = "Framework 16"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-amd" }
+
+[features]
+default = []
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-amd/smm"]
+
+[dependencies]
+fstart-platform-amd = { workspace = true }
+fstart-driver-amd = { workspace = true }
+fstart-driver-uart = { workspace = true }
+fstart-log = { workspace = true }
+
+# The only stage, which the PSP copies to DRAM: src/bin/stage.rs.
+
+[lints]
+workspace = true
