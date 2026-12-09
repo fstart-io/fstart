@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! K11 stage: the PSP trained DRAM, copied this image and released the BSP
-//! here; it runs to the Phoenix checkpoint.
+//! here; it trains the PCIe ports and runs to the payload.
 
 #![no_std]
 #![no_main]
@@ -22,5 +22,11 @@ fn main() -> ! {
     stage
         .console(&CONSOLE, k11::CONSOLE)
         .init_fch()
-        .checkpoint("early init")
+        .train_dxio(&k11::pcie::PORTS)
+        .init_chipset(())
+        .start_cpus()
+        .scan_bus()
+        .ready_to_boot()
+        .emit_tables(&k11::SMBIOS)
+        .boot()
 }

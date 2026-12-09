@@ -4,8 +4,9 @@
 //! `docs/amd-phoenix.md`.
 //!
 //! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
-//! to the Phoenix checkpoint.
-#![no_std]
+//! through link training ([`pcie`]) to the payload.
+#![cfg_attr(not(test), no_std)]
+pub mod pcie;
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
@@ -76,6 +77,10 @@ const fn ddi(connector: Connector, index: u8) -> Ddi {
 /// fails the build.
 pub const CONSOLE: Ns16550Config = phoenix::console(CONFIG.fch.console_uart);
 
+/// The board's SMBIOS identity.
+pub const SMBIOS: fstart_platform_amd::acpi::SmbiosIdentity<'static> =
+    fstart_platform_amd::acpi::SmbiosIdentity::new("GMKtec", "NucBox K11");
+
 pub struct Board;
 impl fstart_platform_amd::board::Board for Board {
     const NAME: &'static str = "GMKtec K11";
@@ -84,7 +89,7 @@ impl fstart_platform_amd::board::Board for Board {
     /// Eight cores of two threads (Hawk Point's one CCX).
     const MAX_CPUS: u16 = 16;
 
-    /// No tables yet: the flow halts at its checkpoint before them.
+    /// No board devices in the tables yet: the SoC's.
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
         fstart_platform_amd::acpi::Board::default()
     }
