@@ -180,7 +180,6 @@ pub fn acpi() -> fstart_platform_amd::acpi::Board {
         peripheral_io: policy::ESPI
             .io
             .iter()
-            .flatten()
             .map(|range| (range.base, range.size))
             .collect(),
         ..Default::default()

@@ -175,23 +175,23 @@ pub const PCIE: &[Descriptor] = &[
 pub const ESPI: fstart_driver_amd::fch::espi::Config = {
     use fstart_driver_amd::fch::espi::{Alert, Config, Frequency, IoRange, Mode};
     Config {
-        io: [
-            Some(IoRange {
+        io: &[
+            IoRange {
                 base: 0x62,
                 size: 5,
-            }),
-            Some(IoRange {
+            },
+            IoRange {
                 base: 0x800,
                 size: 256,
-            }),
-            Some(IoRange {
+            },
+            IoRange {
                 base: 0x900,
                 size: 255,
-            }),
-            Some(IoRange {
+            },
+            IoRange {
                 base: 0x200,
                 size: 8,
-            }),
+            },
         ],
         port80: true,
         keyboard: true,
