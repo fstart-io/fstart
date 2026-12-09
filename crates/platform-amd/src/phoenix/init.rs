@@ -181,12 +181,26 @@ impl Init for Phoenix {
         match *state {}
     }
 
+    /// The GPU's bridge: the legacy VGA display is the GPU, not a display
+    /// in the expansion bay.
+    fn display_port(
+        _: &Ctx<'_, Self>,
+        _: &Infallible,
+        _: &fstart_pci::PciEcam,
+    ) -> Option<fstart_pci::PciAddress> {
+        Some(super::gfx::bridge())
+    }
+
+    /// VGAEn to the root bridge (openSIL `FabricEnableVgaMmio`, with
+    /// `GfxProgramVgaEn`'s target, root bridge 0).
     fn route_legacy_vga(
         _: &Ctx<'_, Self>,
-        state: &Infallible,
-        _: &fstart_driver_amd::df::plan::RootBridgePlan,
+        _: &Infallible,
+        root: &fstart_driver_amd::df::plan::RootBridgePlan,
     ) {
-        match *state {}
+        // SAFETY: node 0's DF, BSP only.
+        let df = unsafe { df::v4::Df::new(GlobalEcam, 0) };
+        df::v4::route_vga(&df, root.fabric_id);
     }
 
     fn after_resources(_: &Ctx<'_, Self>, state: &mut Infallible) -> Result<(), &'static str> {
