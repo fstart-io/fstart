@@ -566,7 +566,7 @@ impl ConfigRegionAccess for GlobalEcam {
 /// accumulator, as Linux does in `mmio_config_*`. Each access is a single
 /// instruction of its exact width, also for the explicitly unaligned spans,
 /// with the same `mfence` ordering as `fstart_core::mmio`.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(not(any(miri, kani)), any(target_arch = "x86", target_arch = "x86_64")))]
 mod access {
     use core::arch::asm;
 
@@ -637,6 +637,34 @@ mod access {
     }
     pub(super) unsafe fn write32(addr: usize, value: u32) {
         unsafe { mmio::write32(addr as *mut u32, value) }
+    }
+}
+
+/// Under Miri and Kani, which run no assembly, the x86 accesses go through
+/// `fstart_core::mmio`, whose fallbacks treat config space as the test's RAM
+/// at the exact width, aligned or not.
+#[cfg(all(any(miri, kani), any(target_arch = "x86", target_arch = "x86_64")))]
+mod access {
+    use fstart_core::mmio;
+    // SAFETY (all): the caller provides a live allocation covering the
+    // complete access width.
+    pub(super) unsafe fn read8(addr: usize) -> u8 {
+        unsafe { mmio::read8(addr as *const u8) }
+    }
+    pub(super) unsafe fn read16(addr: usize) -> u16 {
+        unsafe { mmio::read16_unaligned(addr as *const u8) }
+    }
+    pub(super) unsafe fn read32(addr: usize) -> u32 {
+        unsafe { mmio::read32_unaligned(addr as *const u8) }
+    }
+    pub(super) unsafe fn write8(addr: usize, value: u8) {
+        unsafe { mmio::write8(addr as *mut u8, value) }
+    }
+    pub(super) unsafe fn write16(addr: usize, value: u16) {
+        unsafe { mmio::write16_unaligned(addr as *mut u8, value) }
+    }
+    pub(super) unsafe fn write32(addr: usize, value: u32) {
+        unsafe { mmio::write32_unaligned(addr as *mut u8, value) }
     }
 }
 
