@@ -1411,6 +1411,21 @@ levels = 2
 efs-offset = 0x20000
 vendor-image = "phoenix/flash.rom"
 
+# Phoenix A1 (CPUID 00a70f41, the Framework 16's 7840HS) and Hawk Point A2
+# (00a70f52, the K11's 8945HS): BIOS directory type 0x66, signed wrappers.
+[[package.metadata.fstart.amd.phoenix.microcode]]
+equivalence-id = 0xa741
+file = "phoenix/UcodePatch_PHX_A1.bin"
+
+[[package.metadata.fstart.amd.phoenix.microcode]]
+equivalence-id = 0xa752
+file = "phoenix/UcodePatch_HPT_A2.bin"
+
+# The iGPU's video BIOS, which the VFCT hands to amdgpu.
+[[package.metadata.fstart.amd.phoenix.vbios]]
+device = 0x15bf
+file = "phoenix/pci1002,15bf.rom"
+
 [dependencies]
 fstart-image-build = { workspace = true, optional = true }
 serde = { workspace = true, optional = true, features = ["std"] }

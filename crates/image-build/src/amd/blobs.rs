@@ -713,6 +713,11 @@ pub fn extract_donor(
     for (soc, board) in tables {
         if let Some(file) = &soc.vendor_image {
             donated.found.push(vendor_image(rom, soc, file)?);
+            // The kept image's PSP firmware doesn't hand x86 its microcode
+            // or video BIOS; the FFS does, from wherever the image has them.
+            let (found, missing) = vendor_extras(rom, soc)?;
+            donated.found.extend(found);
+            donated.missing.extend(missing);
             continue;
         }
         let Some(donor) = board_donor(rom, soc, board) else {
@@ -737,6 +742,32 @@ pub fn extract_donor(
         return Err("the vendor image has firmware for none of the board's SoCs".into());
     }
     Ok(donated)
+}
+
+/// The microcode patches and video BIOSes of `soc`'s table that the kept
+/// vendor image `rom` has, and the files it lacks.
+fn vendor_extras(rom: &[u8], soc: &SocBlobs) -> Result<(Vec<Extracted>, Vec<String>), String> {
+    let flash = Flash::new(rom).with_profile(soc.profile());
+    let bios_dirs = flash
+        .bios_directories_checked(soc.bios_directory)
+        .map_err(|e| format!("vendor BIOS directory: {e:?}"))?;
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    let mut take = |file: &str, origin: Option<(String, &[u8])>| match origin {
+        Some((origin, bytes)) => found.push(Extracted {
+            file: file.into(),
+            bytes: bytes.to_vec(),
+            origin,
+        }),
+        None => missing.push(file.into()),
+    };
+    for m in &soc.microcode {
+        take(&m.file, find_microcode(rom, &bios_dirs, m.equivalence_id)?);
+    }
+    for v in &soc.vbios {
+        take(&v.file, find_vbios(rom, v.vendor, v.device)?);
+    }
+    Ok((found, missing))
 }
 
 /// The whole flash image `rom` as the blob `file` of a SoC whose PSP
