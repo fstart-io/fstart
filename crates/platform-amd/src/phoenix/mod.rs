@@ -99,14 +99,18 @@ impl crate::flow::Soc for Phoenix {
     /// The GPU's VFCT, if it is the legacy VGA display.
     fn init_display(
         silicon: &mut crate::flow::Silicon<Self>,
-        _: &crate::flow::Ctx<'_, Self>,
+        ctx: &crate::flow::Ctx<'_, Self>,
         pci: &fstart_pci::PciEcam,
     ) -> Result<(), &'static str> {
         let gpu = silicon.legacy_vga.filter(|&display| {
             pci.device_path(display)
                 .is_some_and(|path| path.contains(&gfx::bridge()))
         });
-        if let Some(vfct) = gpu.map(|gpu| gfx::vfct(pci, gpu)).transpose()?.flatten() {
+        if let Some(vfct) = gpu
+            .map(|gpu| gfx::vfct(ctx, pci, gpu))
+            .transpose()?
+            .flatten()
+        {
             silicon.tables.push(vfct);
         }
         Ok(())

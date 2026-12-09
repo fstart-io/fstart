@@ -9,6 +9,7 @@
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
+use fstart_driver_amd::gfx::phx::{Connector, Ddi};
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::phoenix::{self, Config, FchConfig};
 
@@ -22,7 +23,25 @@ pub static CONFIG: Config = Config {
         // for their CPM setting encoding to be decoded.
         early_gpios: &[],
     },
+    // The vendor's DDI list for model row 0 (AmdCpmDisplayFeaturePeim):
+    // DP, HDMI, two USB-C DP ports, DDI4 unused.
+    ddis: [
+        ddi(Connector::Dp, 0),
+        ddi(Connector::Hdmi, 1),
+        ddi(Connector::DpTypeC, 2),
+        ddi(Connector::DpTypeC, 3),
+        ddi(Connector::Unused, 4),
+    ],
 };
+
+/// DDI `index` with the AUX and HPD of the same index.
+const fn ddi(connector: Connector, index: u8) -> Ddi {
+    Ddi {
+        connector,
+        aux: index,
+        hpd: index,
+    }
+}
 
 /// The console on FCH UART 0. A constant: a UART the FCH doesn't have
 /// fails the build.
