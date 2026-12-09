@@ -57,6 +57,8 @@ pub const NBIO: fstart_driver_amd::nbio::phx::Config = fstart_driver_amd::nbio::
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub fch: FchConfig,
+    /// What the board wires to each DDI, for the video BIOS amdgpu gets.
+    pub ddis: [fstart_driver_amd::gfx::phx::Ddi; fstart_driver_amd::gfx::phx::DDIS],
 }
 
 /// The FCH setup before and right after the console.

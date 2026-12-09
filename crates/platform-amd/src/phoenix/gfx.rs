@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The GPU (DCN 3.1.4, 1002:15bf on Phoenix) as Linux amdgpu needs it:
 //! the DRAM map in its registers, the legacy VGA ranges and a VFCT with its
-//! video BIOS. No pre-OS display: amdgpu runs the BIOS's ASIC_Init, loads
-//! DMCUB and trains every link itself.
+//! video BIOS, which describes the board's displays. No pre-OS display:
+//! amdgpu runs the BIOS's ASIC_Init, loads DMCUB and trains every link
+//! itself.
 use super::Phoenix;
 use crate::soc::Ctx;
 use fstart_driver_amd::{apob::sysmap::Hole, gfx};
@@ -32,9 +33,12 @@ pub fn initialize(ctx: &Ctx<'_, Phoenix>) -> Result<Hole, &'static str> {
 /// The VFCT for the GPU at `address`, with the FFS's video BIOS
 /// `pci1002,<device>.rom`: amdgpu's only source for it on an APU the
 /// firmware did not post (`amdgpu_get_bios_apu` tries the VFCT first, then
-/// the frame buffer BAR, which holds no image here). `Ok(None)`: the FFS
-/// has no video BIOS for this GPU, and amdgpu will not probe.
+/// the frame buffer BAR, which holds no image here). The image gets the
+/// board's displays and the DRAM ([`gfx::atom::patch`]), so a generic one
+/// as AMD ships it works. `Ok(None)`: the FFS has no video BIOS for this
+/// GPU, and amdgpu will not probe.
 pub(super) fn vfct(
+    ctx: &Ctx<'_, Phoenix>,
     pci: &fstart_pci::PciEcam,
     address: PciAddress,
 ) -> Result<Option<alloc::vec::Vec<u8>>, &'static str> {
@@ -46,6 +50,10 @@ pub(super) fn vfct(
         return Ok(None);
     };
     gfx::atom::check(rom, vendor, device).map_err(|_| "VGA ROM")?;
+    let memory = gfx::phx::memory(&ctx.hw.dies[0].smn())?;
+    let mut rom = rom.to_vec();
+    let paths = gfx::phx::display_paths(&ctx.config.ddis);
+    gfx::atom::patch(&mut rom, &paths, memory).map_err(|_| "VGA ROM tables")?;
     fstart_log::info!("phoenix: VFCT with {}", name.as_str());
     fstart_acpi::vfct::build_vfct(
         [0; 16],
@@ -60,7 +68,7 @@ pub(super) fn vfct(
             subsystem_id: gpu.read16(0x2e),
             // As coreboot: no image revision, not the PCI revision ID.
             revision: 0,
-            rom,
+            rom: &rom,
         }],
     )
     .map(Some)

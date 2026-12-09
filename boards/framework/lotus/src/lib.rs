@@ -11,6 +11,7 @@
 pub mod smm;
 mod gpio;
 pub mod pcie;
+use fstart_driver_amd::gfx::phx::{Connector, Ddi};
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::phoenix::{self, Config, FchConfig};
 
@@ -20,7 +21,25 @@ pub static CONFIG: Config = Config {
         console_uart: 0,
         early_gpios: &[&gpio::GPIOS],
     },
+    // The vendor's DDI list ($A26+0x2194, platform ID 0/1): the panel (via
+    // the eDP mux), the expansion bay's DP and the three USB-C DP ports.
+    ddis: [
+        ddi(Connector::Edp, 0),
+        ddi(Connector::Dp, 1),
+        ddi(Connector::DpTypeC, 2),
+        ddi(Connector::DpTypeC, 3),
+        ddi(Connector::DpTypeC, 4),
+    ],
 };
+
+/// DDI `index` with the AUX and HPD of the same index.
+const fn ddi(connector: Connector, index: u8) -> Ddi {
+    Ddi {
+        connector,
+        aux: index,
+        hpd: index,
+    }
+}
 
 /// The console on FCH UART 0.
 pub const CONSOLE: Ns16550Config = phoenix::console(CONFIG.fch.console_uart);
