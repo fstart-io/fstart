@@ -1,9 +1,9 @@
 //! Miri undefined-behavior checks (`fbuild miri`).
 //!
 //! Every crate whose host tests exercise `unsafe` code (SMM, the FFS boot
-//! path, config space, the console and timestamp buffers, the TPM log) runs
-//! its library tests under Miri. A
-//! failing crate never stops the ones after it.
+//! path, config space, the console and timestamp buffers, the TPM drivers
+//! and log) runs its library tests under Miri. A failing crate never stops
+//! the ones after it.
 
 use std::process::Command;
 use std::time::Instant;
@@ -105,6 +105,7 @@ const SUITES: &[Suite] = &[
     // The config-space accessors and register views; the allocator tests go
     // through the same accessors and take minutes each under Miri.
     Suite::lib("fstart-pci").tests(&["ecam::", "overlay::", "register::"]),
+    Suite::lib("fstart-driver-tpm"),
     // The transport is `&'static mut`: the tests leak one TPM mock per
     // scenario.
     Suite::lib("fstart-tcg").flags(&["-Zmiri-ignore-leaks"]),
