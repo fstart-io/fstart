@@ -463,13 +463,21 @@ mod tests {
         page.init();
         let base = page.0.as_mut_ptr() as usize;
         let rsp_addr = (base + 0x200) as u64;
-        page.0[0x064..0x068].copy_from_slice(&0x200u32.to_le_bytes());
-        page.0[0x068..0x06C].copy_from_slice(&(rsp_addr as u32).to_le_bytes());
-        page.0[0x06C..0x070].copy_from_slice(&((rsp_addr >> 32) as u32).to_le_bytes());
         let expected_rsp = [
             0x80, 0x01, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00, 0xde, 0xad,
         ];
-        page.0[0x200..0x200 + expected_rsp.len()].copy_from_slice(&expected_rsp);
+        // Through `base`, like the driver: writing `page.0` directly would
+        // invalidate the pointer the driver holds.
+        unsafe {
+            fstart_core::mmio::write32((base + 0x064) as *mut u32, 0x200);
+            fstart_core::mmio::write32((base + 0x068) as *mut u32, rsp_addr as u32);
+            fstart_core::mmio::write32((base + 0x06C) as *mut u32, (rsp_addr >> 32) as u32);
+            core::ptr::copy_nonoverlapping(
+                expected_rsp.as_ptr(),
+                (base + 0x200) as *mut u8,
+                expected_rsp.len(),
+            );
+        }
 
         let mut crb = unsafe {
             Crb::new(

@@ -14,3 +14,8 @@ What it cannot know is the comment: name each register's offset and width (or it
 - Prefer an existing PAC (Peripheral Access Crate) and/or HAL (Hardware Abstraction Layer) for the hardware over defining registers or drivers ourselves. Reuse these directly rather than rewriting them with tock-registers or adding boilerplate wrappers.
 - When no suitable PAC or HAL is available, use tock-registers to define registers and per-register bitfields.
   This is not only for MMIO registers. For mailboxes or staged offset + data writes (common in Super I/O), implement the tock-registers access traits so the same register definitions and bitfields can be used.
+
+## Verifying a change
+- `cargo fbuild verify` before asking for review: formatting, Clippy, host tests and `fbuild checks`, as CI runs them.
+- `cargo fbuild verify full` when you touch `unsafe`, SMM, the FFS/loader path or anything with a Kani proof: it adds `fbuild miri` and `fbuild kani`.
+- The boards you touched: `cargo fbuild build-boards BOARD...`, then `cargo fbuild boot-test BOARD...` for those QEMU boots.

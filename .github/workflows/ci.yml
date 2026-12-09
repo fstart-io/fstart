@@ -348,7 +348,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Miri undefined-behavior checks on SMM and SMM-adjacent crates.
+  # Miri undefined-behavior checks on the crates whose host tests exercise
+  # unsafe code (tools/fbuild/src/miri.rs).
   miri:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -360,7 +361,7 @@ jobs:
       - name: Install Miri component
         run: rustup component add miri
       - name: Run Miri
-        run: ./ci/miri.sh
+        run: cargo fbuild miri
 
   # Kani formal verification proofs for SMM isolation, layout, header,
   # rendezvous, and hardware TSEG/SMRR register math.
