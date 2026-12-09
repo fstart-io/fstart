@@ -26,7 +26,6 @@ pub mod layout;
 pub mod memory;
 pub mod memory_info;
 pub mod meta;
-pub mod once;
 pub mod platform;
 pub mod security;
 pub mod smbios;

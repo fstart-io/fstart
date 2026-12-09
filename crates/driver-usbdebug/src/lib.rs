@@ -23,11 +23,10 @@
 
 #![no_std]
 
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use fstart_core::services::{Console, ConsoleDevice, ServiceError};
 use fstart_pci::{PCI_COMMAND_BITS, PciAddress, PciType0Config, ecam};
+use spin::mutex::SpinMutex;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 use zerocopy::byteorder::{LE, U16};
@@ -611,12 +610,9 @@ fn unpack(words: [u32; 2], bytes: &mut [u8]) {
 
 pub struct EhciDebug {
     config: Config,
-    busy: AtomicBool,
-    state: UnsafeCell<State>,
+    /// Serializes all shared state and MMIO transactions.
+    state: SpinMutex<State>,
 }
-// SAFETY: all shared state and MMIO transactions are serialized by busy.
-unsafe impl Send for EhciDebug {}
-unsafe impl Sync for EhciDebug {}
 
 impl EhciDebug {
     /// Failure recorded by init; board code can inspect this without logging
@@ -631,22 +627,8 @@ impl EhciDebug {
     ) -> Result<T, ServiceError> {
         // Do not spin on recursive/SMM logging: the interrupted owner cannot
         // release its lock while this caller is waiting.
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err(ServiceError::IoError);
-        }
-        struct Unlock<'a>(&'a AtomicBool);
-        impl Drop for Unlock<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
-            }
-        }
-        let _guard = Unlock(&self.busy);
-        // SAFETY: busy exclusively guards this cell for the closure's lifetime.
-        f(unsafe { &mut *self.state.get() })
+        let mut state = self.state.try_lock().ok_or(ServiceError::IoError)?;
+        f(&mut state)
     }
 
     /// Stop touching the controller while PCI enumeration sizes and moves
@@ -924,8 +906,7 @@ impl ConsoleDevice for EhciDebug {
         }
         Ok(Self {
             config,
-            busy: AtomicBool::new(false),
-            state: UnsafeCell::new(State::new()),
+            state: SpinMutex::new(State::new()),
         })
     }
     fn init(&mut self) -> Result<(), ServiceError> {
@@ -1082,8 +1063,9 @@ mod tests {
         };
         let console = EhciDebug::new(config).unwrap();
         assert_eq!(config.address(), PciAddress::new(0, 0, 0x1a, 7));
-        console.busy.store(true, Ordering::Relaxed);
+        let held = console.state.lock();
         assert!(matches!(console.write_byte(0), Err(ServiceError::IoError)));
+        drop(held);
         config.bar += 1;
         assert!(matches!(
             EhciDebug::new(config),
@@ -1111,7 +1093,7 @@ mod tests {
         assert!(state.paused);
         assert_eq!(state.tx_len, 0);
         // A console in use cannot be suspended.
-        console.busy.store(true, Ordering::Relaxed);
+        let _held = console.state.lock();
         assert!(matches!(console.suspend(), Err(ServiceError::IoError)));
     }
 

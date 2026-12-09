@@ -18,6 +18,7 @@ spi-flash = ["dep:rflasher-core", "dep:rflasher-internal"]
 testing = ["dep:libc", "fstart-core/testing"]
 
 [dependencies]
+spin.workspace = true
 tock-registers.workspace = true
 fstart-core.workspace = true
 zerocopy.workspace = true
