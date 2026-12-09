@@ -17,17 +17,22 @@ pub(super) fn bridge() -> PciAddress {
 
 /// openSIL `GfxInitPhx` at its place in timepoint 1 (after the NBIO's
 /// top of memory, before MPIO): the GPU's copy of the DRAM map. Returns
-/// the UMA, which stays reserved through the OS handoff.
-pub fn initialize(ctx: &Ctx<'_, Phoenix>) -> Result<Hole, &'static str> {
+/// the UMA, which stays reserved through the OS handoff; `None` without
+/// one (the PSP carved no frame buffer), where openSIL leaves the GPU's
+/// DRAM map alone too.
+pub fn initialize(ctx: &Ctx<'_, Phoenix>) -> Result<Option<Hole>, &'static str> {
     let memory = ctx.memory;
-    let uma = gfx::phx::uma(memory.apob.ok_or("GFX APOB")?)?;
+    let Ok(uma) = gfx::phx::uma(memory.apob.ok_or("GFX APOB")?) else {
+        fstart_log::warn!("phoenix: no UMA, the GPU's DRAM map left alone");
+        return Ok(None);
+    };
     fstart_log::info!(
         "phoenix: UMA {} + {}",
         fstart_log::Hex(uma.base),
         fstart_log::Hex(uma.size)
     );
     gfx::phx::initialize(&ctx.hw.dies[0].smn(), memory.top_mem, memory.top_mem2);
-    Ok(uma)
+    Ok(Some(uma))
 }
 
 /// The VFCT for the GPU at `address`, with the FFS's video BIOS
