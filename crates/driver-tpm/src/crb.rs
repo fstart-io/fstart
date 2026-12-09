@@ -500,6 +500,11 @@ mod tests {
         assert_eq!(&rsp[..12], &expected_rsp);
         assert_eq!(crb.transmit(&cmd, &mut rsp), Ok(12));
 
+        // The timeout takes TIMEOUT_COMMAND of 10 us polls: 12 million
+        // mock register accesses, hours under Miri.
+        if cfg!(miri) {
+            return;
+        }
         // Simulate a timeout: CANCEL is asserted, START clears, CANCEL is cleared,
         // and the following command still succeeds.
         crb.delay.timeout_next = true;

@@ -1,15 +1,22 @@
-//! One command for what a change must pass before review (`fbuild verify`).
+//! One command for what a change must pass before review (`fbuild verify`),
+//! and the steps CI runs for it: its `boards` job runs `format`, its `test`
+//! job `host`, so the two lists cannot drift.
 //!
-//! `fast` is the host part of CI's `boards` and `test` jobs, with CI's
-//! warning policy; `full` adds the `miri` and `kani` jobs. Board builds and QEMU boots stay with
-//! `fbuild build-boards` and `fbuild boot-test`, which take the boards a
-//! change touches. Every step runs even after an earlier one failed.
+//! `fast` is both, with CI's warning policy; `full` adds what the `miri` and
+//! `kani` jobs run. Board builds and QEMU boots stay with `fbuild
+//! build-boards` and `fbuild boot-test`, which take the boards a change
+//! touches. Every step runs even after an earlier one failed.
 
 use std::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Tier {
-    /// Formatting, Clippy, host tests and `fbuild checks`.
+    /// Formatting and register layout (CI's `boards` job).
+    Format,
+    /// Clippy, host tests, the i686 ramstage check and `fbuild checks`
+    /// (CI's `test` job).
+    Host,
+    /// `format` and `host`.
     Fast,
     /// `fast`, then Miri and the Kani proofs.
     Full,
@@ -50,9 +57,13 @@ impl Step {
 }
 
 fn steps(tier: Tier) -> Vec<Step> {
-    let mut steps = vec![
+    let format = [
         Step::Cargo(&["fmt", "--all", "--", "--check"]),
         Step::Cargo(&["ffmt", "--check"]),
+    ];
+    let host = [
+        // What `cargo test` builds: the host libraries and tools with their
+        // default features, tests included.
         Step::Cargo(&["clippy", "--all-targets"]),
         Step::Cargo(&["test"]),
         // Shared Intel ramstage code must not depend on x86_64-only drivers.
@@ -68,10 +79,16 @@ fn steps(tier: Tier) -> Vec<Step> {
         ]),
         Step::Checks,
     ];
-    if tier == Tier::Full {
-        steps.extend([Step::Miri, Step::Kani]);
+    match tier {
+        Tier::Format => format.into(),
+        Tier::Host => host.into(),
+        Tier::Fast => format.into_iter().chain(host).collect(),
+        Tier::Full => format
+            .into_iter()
+            .chain(host)
+            .chain([Step::Miri, Step::Kani])
+            .collect(),
     }
-    steps
 }
 
 /// Run every step of `tier`, or list them.
@@ -91,11 +108,28 @@ pub fn run(tier: Tier, list: bool) -> Result<(), String> {
         std::env::set_var("CARGO_UNSTABLE_WARNINGS", "true");
         std::env::set_var("CARGO_BUILD_WARNINGS", "deny");
     }
+    let github = std::env::var_os("GITHUB_ACTIONS").is_some();
     let failed: Vec<String> = steps
         .iter()
         .filter_map(|step| {
-            println!("==> {}", step.name());
-            step.run(&root).err().map(|error| {
+            // `fbuild checks` and the others group their own output.
+            let group = github && matches!(step, Step::Cargo(_));
+            if group {
+                println!("::group::{}", step.name());
+            } else {
+                println!("==> {}", step.name());
+            }
+            let result = step.run(&root);
+            if group {
+                println!("::endgroup::");
+            }
+            result.err().map(|error| {
+                if github {
+                    println!(
+                        "::error title=fbuild verify::{} failed: {error}",
+                        step.name()
+                    );
+                }
                 eprintln!("FAIL {}: {error}", step.name());
                 step.name()
             })
