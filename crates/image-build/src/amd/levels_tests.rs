@@ -293,6 +293,7 @@ fn a_socs_generation_word_overrides_its_slots() {
         psp: vec![],
         bios: vec![],
         microcode: vec![],
+        vendor_image: None,
         vbios: vec![],
     };
     assert!(crate::amd::blobs::donor_image(&bytes, &soc(None)).is_none());
