@@ -15,7 +15,7 @@ pub fn program<P: ConfigRegionAccess>(df: &Df<P>, plan: &super::plan::Plan) -> R
     {
         return Err(Error::Conflict);
     }
-    v4::program_windows(df, &plan.mmio, &plan.io, true);
+    v4::program_windows(df, v4::RS_MMIO, &plan.mmio, &plan.io, true);
     Ok(())
 }
 use heapless::Vec;

@@ -111,7 +111,8 @@ impl Init for Phoenix {
             .buses;
         fstart_log::info!("phoenix: root complex buses {}-{}", buses.base, buses.limit);
         let mine = |route: &v4::Route| route.enabled() && route.destination == ioms;
-        for route in (0..v4::MMIO_PAIRS).map(|pair| v4::mmio_route(&df, pair)) {
+        let rules = v4::PHOENIX_MMIO;
+        for route in (0..rules.pairs).map(|pair| v4::mmio_route(&df, rules, pair)) {
             if mine(&route) {
                 fstart_log::info!("phoenix: MMIO {}..{}", Hex(route.base), Hex(route.end));
             }
