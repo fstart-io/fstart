@@ -53,7 +53,9 @@ const IMAGE: Region = Region::new(0x09a7_ffe0, 0x58_0020);
 const EARLY: u64 = 0x0980_0000;
 
 /// The flash part: 32 MiB on the Framework Laptop 16 and the K11. ROM2
-/// shows its lower half below 4 GiB.
+/// shows one 16 MiB half below 4 GiB: which one the PSP leaves isn't
+/// fixed (the Framework 16 with a coreboot layout shows the lower, the
+/// vendor K11 image runs from the upper), so [`ffs`] looks.
 pub const FLASH_SIZE: u32 = 0x200_0000;
 const ROM2: Region = Region::new(0xff00_0000, 0x100_0000);
 
@@ -62,11 +64,28 @@ const ROM2: Region = Region::new(0xff00_0000, 0x100_0000);
 /// 0xe90000; the composer checks it for the image's own).
 const FFS: Region = Region::new(ROM2.base + 0xa8_0000, 0x40_0000);
 
+/// Where x86 reads the FFS: through ROM2 if it shows the lower half, which
+/// the EFS at 0x20000 marks (there is no other EFS), else through ROM3,
+/// the whole flash above 4 GiB.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+fn ffs() -> Region {
+    use fstart_driver_amd::fch::rom3;
+    // SAFETY: ROM2 decodes the flash from reset; a read has no effect.
+    let efs = unsafe { core::ptr::read_volatile((ROM2.base + 0x2_0000) as *const u32) };
+    if efs == 0x55aa_55aa {
+        fstart_log::info!("phoenix: ROM2 shows the lower half");
+        return FFS;
+    }
+    fstart_log::info!("phoenix: ROM2 shows the upper half, FFS through ROM3");
+    Region::new(rom3::BASE + (FFS.base - ROM2.base), FFS.size)
+}
+
 /// The reset image in DRAM.
 pub const LAYOUT: Layout = Layout {
     early: Region::new(EARLY, IMAGE.end() - EARLY),
     page_tables: EARLY,
-    pdpts: 1,
+    // Two: ROM3 ([`fstart_driver_amd::fch::rom3::BASE`]) lies above 512 GiB.
+    pdpts: 2,
     data: Region::new(0x0981_0000, 0x10_0000),
     heap: Region::new(0x0991_0000, 0x8_0000),
     stack: Region::new(0x0999_0000, 0x09a7_0000 - 0x0999_0000),
@@ -103,14 +122,15 @@ impl crate::flow::Soc for Phoenix {
             e820,
         } = crate::noncar::dram::<Self>(hw, msr, APOB, LAYOUT.early)?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &LAYOUT, FFS).map_err(|error| error.step())?;
+        let ffs = ffs();
+        crate::media::mount(e820.entries(), &LAYOUT, ffs).map_err(|error| error.step())?;
         Ok(crate::flow::Mapped {
             top_mem,
             top_mem2,
             apob,
             tseg: tseg.base,
             e820,
-            ffs: FFS.base..FFS.end(),
+            ffs: ffs.base..ffs.end(),
             nvram: None,
             options: fstart_options::Report::new(),
             flow: (),
