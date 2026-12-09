@@ -283,7 +283,13 @@ fn read_bios_directory_as(
         }
         Ok(first)
     };
-    let reset = find(bios::RESET_IMAGE)?;
+    // A vendor image may carry the reset image as several instances (the
+    // K11's two); the check below makes them all name the same one.
+    let reset = boot
+        .entries
+        .iter()
+        .find(|e| e.kind == bios::RESET_IMAGE)
+        .ok_or("missing BIOS reset/APOB entry")?;
     let apob = find(bios::APOB)?;
     if !reset.reset() || !reset.copy() {
         return Err("reset image must have reset and copy flags".into());
@@ -300,8 +306,9 @@ fn read_bios_directory_as(
             let range = directory
                 .range(entry)
                 .map_err(|e| format!("reset image: {e:?}"))?;
+            // The instance (flags 7:4) is all two copies may differ in.
             if range != reset_range
-                || entry.flags != reset.flags
+                || entry.flags & 0x0f != reset.flags & 0x0f
                 || entry.destination != reset.destination
                 || entry.subprogram != reset.subprogram
                 || entry.region != reset.region
