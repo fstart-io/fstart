@@ -156,13 +156,13 @@ pub const SMBIOS: fstart_platform_amd::acpi::SmbiosIdentity<'static> =
 /// waking on GEVENT 15 (GPIO 24), with a USB-PD controller, tablet mode on
 /// the convertibles and a keyboard backlight where fitted.
 pub const EC: fstart_driver_chromeec::acpi::Ec = fstart_driver_chromeec::acpi::Ec {
+    host: fstart_driver_chromeec::acpi::Host::Chromebook,
     sci_gpe: 3,
     wake_gpe: Some(15),
     mkbp: true,
     pd: true,
     tablet_mode: true,
     keyboard_backlight: true,
-    memmap: fstart_driver_chromeec::MEMMAP,
 };
 
 /// The EC: an 8042 keyboard to the OS, an ACPI EC with the lid, AC and
