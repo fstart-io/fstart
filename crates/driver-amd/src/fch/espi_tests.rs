@@ -81,26 +81,27 @@ impl Registers for Controller {
         self.regs.insert(offset, u32::from(value));
     }
 }
+const DALBOZ: &[IoRange] = &[
+    IoRange {
+        base: 0x62,
+        size: 5,
+    },
+    IoRange {
+        base: 0x800,
+        size: 256,
+    },
+    IoRange {
+        base: 0x900,
+        size: 255,
+    },
+    IoRange {
+        base: 0x200,
+        size: 8,
+    },
+];
 fn config() -> Config {
     Config {
-        io: [
-            Some(IoRange {
-                base: 0x62,
-                size: 5,
-            }),
-            Some(IoRange {
-                base: 0x800,
-                size: 256,
-            }),
-            Some(IoRange {
-                base: 0x900,
-                size: 255,
-            }),
-            Some(IoRange {
-                base: 0x200,
-                size: 8,
-            }),
-        ],
+        io: DALBOZ,
         port80: true,
         keyboard: true,
         superio: false,
@@ -120,7 +121,7 @@ fn config() -> Config {
 fn dalboz_connection_channels_pltrst_and_exact_decode_widths() {
     let mut controller = Controller::new();
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &config()).unwrap(),
+        initialize(&mut controller, &ManualTimer::new(), &config(), Windows::Four).unwrap(),
         0xe200000c
     );
     assert_eq!(
@@ -183,28 +184,23 @@ fn dalboz_connection_channels_pltrst_and_exact_decode_widths() {
 #[test]
 fn malformed_ranges_preflight_and_command_error_stops_connection() {
     let mut invalid = config();
-    invalid.io[0] = Some(IoRange {
+    invalid.io = &[IoRange {
         base: 0xfffe,
         size: 3,
-    });
+    }];
     let mut controller = Controller::new();
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &invalid),
+        initialize(&mut controller, &ManualTimer::new(), &invalid, Windows::Four),
         Err(Error::Window)
     );
     assert!(controller.writes.is_empty());
     let mut split = config();
-    split.io = [
-        Some(IoRange {
-            base: 0x800,
-            size: 512,
-        }),
-        None,
-        None,
-        None,
-    ];
+    split.io = &[IoRange {
+        base: 0x800,
+        size: 512,
+    }];
     assert_eq!(
-        windows(&split).unwrap().as_slice(),
+        windows(&split, Windows::Four).unwrap().as_slice(),
         &[
             IoRange {
                 base: 0x800,
@@ -218,7 +214,7 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
     );
     controller.fail = Some(3);
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &config()),
+        initialize(&mut controller, &ManualTimer::new(), &config(), Windows::Four),
         Err(Error::Status((1 << 28) | 4))
     );
     assert_eq!(controller.frames.len(), 3);
@@ -228,4 +224,40 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
             .iter()
             .any(|&(offset, _, _)| offset == 0xac)
     );
+}
+
+/// The Framework 16 EC's ranges (EC0 `_CRS`, `cros_ec_lpc`): five windows,
+/// one more than Picasso's controller has; Phoenix's puts the fifth in its
+/// second group and sets ALERT_ENABLE.
+#[test]
+fn a_fifth_window_takes_the_extended_group() {
+    let mut ec = config();
+    ec.io = &[
+        IoRange {
+            base: 0x62,
+            size: 5,
+        },
+        IoRange {
+            base: 0x200,
+            size: 8,
+        },
+        IoRange {
+            base: 0x800,
+            size: 0x100,
+        },
+        IoRange {
+            base: 0xe00,
+            size: 0x200,
+        },
+    ];
+    assert_eq!(windows(&ec, Windows::Four), Err(Error::Window));
+    let mut controller = Controller::new();
+    initialize(&mut controller, &ManualTimer::new(), &ec, Windows::Sixteen).unwrap();
+    assert_eq!(controller.regs[&0x40], 0x1_0f06);
+    assert_eq!(
+        [0x44, 0x46, 0x48, 0x4a, 0x80].map(|offset| controller.regs[&offset]),
+        [0x62, 0x200, 0x800, 0xe00, 0xf00]
+    );
+    assert_eq!(controller.regs[&0x88], 255);
+    assert_eq!(controller.regs[&0x34] & (1 << 20 | 2), 1 << 20 | 2);
 }
