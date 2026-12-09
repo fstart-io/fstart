@@ -322,6 +322,8 @@ pub struct SuperIo<C: SuperIoChip> {
     base_port: u16,
     /// Saved config (used at `init()` time to actually program the chip).
     pub(crate) config: SuperIoConfig,
+    /// S3 resume: restore the KBC resources without touching the 8042.
+    resume: bool,
     _phantom: PhantomData<C>,
 }
 
@@ -435,6 +437,10 @@ impl<C: SuperIoChip> SuperIo<C> {
         device.set_io_base(IoResource::Secondary(cfg.io_ext));
         device.set_irq(IrqResource::Primary(cfg.irq));
         device.set_enabled(true);
+        // coreboot pc_keyboard_init: the OS owns the 8042 across S3.
+        if self.resume {
+            return;
+        }
         self.init_kbc_coreboot(
             cfg.io_base,
             cfg.io_ext,
@@ -725,6 +731,14 @@ impl<C: SuperIoChip> SuperIo<C> {
         result
     }
 
+    /// On S3 resume, [`Self::init`] restores logical-device resources but
+    /// sends no controller or keyboard commands.
+    #[must_use]
+    pub const fn resuming(mut self, resume: bool) -> Self {
+        self.resume = resume;
+        self
+    }
+
     /// Construct a SuperIO at a fixed LPC PnP config port.
     pub fn new_at_base(config: SuperIoConfig, base_port: u16) -> Result<Self, DeviceError> {
         C::validate_config(&config)?;
@@ -734,6 +748,7 @@ impl<C: SuperIoChip> SuperIo<C> {
         Ok(Self {
             base_port,
             config,
+            resume: false,
             _phantom: PhantomData,
         })
     }
