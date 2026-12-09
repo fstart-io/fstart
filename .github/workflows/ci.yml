@@ -109,11 +109,9 @@ jobs:
         with:
           save-cache: "true"
 
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      - name: Register layout
-        run: cargo ffmt --check
+      # Formatting and register layout (tools/fbuild/src/verify.rs).
+      - name: Format
+        run: cargo fbuild verify format
 
       - name: List firmware shards
         id: list
@@ -153,22 +151,11 @@ jobs:
           shared-key: test
           save-cache: "true"
 
-      # What `cargo test` builds: the host libraries and tools with their
-      # default features, tests included. A warning fails the step
-      # (CARGO_BUILD_WARNINGS).
-      - name: Clippy
-        run: cargo clippy --all-targets
-
-      - name: Tests
-        run: cargo test
-
-      # Shared Intel ramstage code must not depend on x86_64-only drivers.
-      - name: Check i686 ramstage
-        run: cargo fbuild check lenovo-t60 --release --stage ramstage --payload halt
-
-      # The feature selections and targets beyond those (fbuild's checks.rs).
-      - name: Crate checks
-        run: cargo fbuild checks
+      # Clippy, host tests, the i686 ramstage check and the crate checks,
+      # as `fbuild verify` runs them locally (tools/fbuild/src/verify.rs).
+      # A warning fails a step (CARGO_BUILD_WARNINGS).
+      - name: Host checks
+        run: cargo fbuild verify host
 
   # Every discovered board and variant must link in release, and pass the
   # boot tests its plan's run recipe declares. Runners are the scarce

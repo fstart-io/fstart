@@ -120,7 +120,7 @@ enum Command {
     },
     /// Run what a change must pass before review: `fast` (default) is
     /// formatting, Clippy, host tests and `fbuild checks`; `full` adds Miri
-    /// and Kani. Boards are `build-boards` and `boot-test`.
+    /// and Kani. `format` and `host` are the halves CI's jobs run.
     Verify {
         #[arg(value_enum, default_value = "fast")]
         tier: fbuild::verify::Tier,
