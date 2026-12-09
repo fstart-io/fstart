@@ -12,11 +12,15 @@
 //! ([`crate::host::vendor`]): the 32 MiB part, the stage at its top (the
 //! upper half, which x86 doesn't see) and the FFS with the payload in the
 //! lower half, which ROM2 shows at 4 GiB - 16 MiB.
+pub mod acpi;
 mod chip;
 pub mod cpu;
 mod fabric;
 pub mod gfx;
 mod init;
+pub mod late;
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub mod tables;
 pub mod mpio;
 
 pub use fabric::Routed;

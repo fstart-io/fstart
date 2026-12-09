@@ -13,6 +13,15 @@ pub const GPIO_BANK: &crate::fch::gpio::Bank = &crate::fch::gpio::Bank {
     events: EVENTS,
 };
 
+/// The ACPI PM blocks as the FW16 vendor's FACP and coreboot's Phoenix have
+/// them (PM 0x60-0x6A).
+pub const ACPI_PORTS: crate::fch::acpimmio::AcpiPorts = crate::fch::acpimmio::AcpiPorts {
+    event: 0x400,
+    control: 0x404,
+    timer: 0x408,
+    gpe: 0x420,
+};
+
 /// MMIO bases of I2C0-I2C3, all masters.
 pub const I2C: &[usize] = &[0xfedc_2000, 0xfedc_3000, 0xfedc_4000, 0xfedc_5000];
 
