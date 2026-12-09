@@ -1,0 +1,47 @@
+[package]
+name = "fstart-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# libFuzzer and its sanitizers build only under `cargo fuzz`; keep the
+# targets out of the firmware workspace.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fstart-amdfw-format = { path = "../crates/amdfw-format" }
+fstart-fdt = { path = "../crates/fdt" }
+fstart-image-build = { path = "../crates/image-build" }
+
+[[bin]]
+name = "amd_directories"
+path = "fuzz_targets/amd_directories.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apcb"
+path = "fuzz_targets/apcb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "donor_image"
+path = "fuzz_targets/donor_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fdt_patch"
+path = "fuzz_targets/fdt_patch.rs"
+test = false
+doc = false
+bench = false

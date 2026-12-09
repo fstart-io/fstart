@@ -1,0 +1,12 @@
+# Directory, combo and EFS cookies.
+"$PSP"
+"$PL2"
+"$BHD"
+"$BL2"
+"2PSP"
+"2BHD"
+"\xaa\x55\xaa\x55"
+"\x00\x00\x00\xff"
+"\x00\x00\x00\x40"
+"\x00\x00\x00\x80"
+"\x00\x00\x00\xc0"
