@@ -5,11 +5,10 @@
 //! the board's early GPIOs; [`Init::train_dxio`] trains the board's ports
 //! ([`super::mpio`]); [`Init::init_chipset`] programs the GPU's DRAM map
 //! ([`super::gfx`]) and the SMU ([`super::cpu::init_smu`]), and the CPU
-//! steps bring up every thread ([`super::cpu`]). SMM, PCI and the tables
-//! aren't ported yet: [`Init::cpus_up`] stops the flow.
+//! steps bring up every thread ([`super::cpu`]). The late steps are the
+//! PSP's commands, SMM and the tables ([`super::late`], [`super::tables`]).
 use super::{Config, ECAM, ECAM_BUSES, Phoenix, fabric::Routed};
 use crate::soc::{Ctx, Entered, Fabric, Hw, Init, Soc as _};
-use core::convert::Infallible;
 use fstart_arch::x86::cpu::msr::NativeMsr;
 use fstart_core::description::PciRootInfo;
 use fstart_driver_amd::{
@@ -26,17 +25,19 @@ use fstart_driver_amd::{
 use fstart_log::Hex;
 use fstart_pci::ecam::GlobalEcam;
 
-/// What the chipset step leaves for the CPU steps and, once SMM and PCI
-/// are ported, the State after them.
-#[expect(dead_code, reason = "read by the State after cpus_up, not ported yet")]
+/// What the chipset step leaves for the CPU steps.
 pub struct Chipset {
     /// The root bridge as routed.
     pub(super) routed: Routed,
-    /// The trained PCIe ports.
-    pub(super) trained: super::mpio::Trained,
-    /// The GPU's frame buffer.
-    pub(super) uma: fstart_driver_amd::apob::sysmap::Hole,
     pub(super) cpu: super::cpu::Cpus,
+}
+
+/// What the late steps keep: the root bridge, the PSP and the bridges'
+/// interrupt routes ([`super::late::Late`]), the BSP's APIC ID.
+pub struct State {
+    pub(super) routed: Routed,
+    pub(super) late: super::late::Late,
+    pub(super) bsp_apic: u8,
 }
 
 impl Init for Phoenix {
@@ -54,7 +55,7 @@ impl Init for Phoenix {
     type Trained = (Routed, super::mpio::Trained);
     type Chipset = Chipset;
     type Cpu = super::cpu::Cpu;
-    type State = Infallible;
+    type State = State;
 
     /// ECAM, then the console: legacy decode, AOAC power of the early
     /// devices and the console UART, its pads. The FCH has no PM index:
@@ -159,15 +160,10 @@ impl Init for Phoenix {
         trained: (Routed, super::mpio::Trained),
         (): (),
     ) -> Result<Chipset, &'static str> {
-        let (routed, trained) = trained;
-        let uma = super::gfx::initialize(ctx)?;
+        let (routed, _) = trained;
+        super::gfx::initialize(ctx)?;
         let cpu = super::cpu::init_smu(ctx, ctx.config.smu_table_version)?;
-        Ok(Chipset {
-            routed,
-            trained,
-            uma,
-            cpu,
-        })
+        Ok(Chipset { routed, cpu })
     }
 
     fn cpu_driver(
@@ -190,27 +186,32 @@ impl Init for Phoenix {
         cpu.errors()
     }
 
-    /// The PMFW features; then the flow stops: SMM, PCI and the tables
-    /// aren't ported.
+    /// The PMFW features, then the late steps' state.
     fn cpus_up(
         ctx: &Ctx<'_, Self>,
         chipset: Chipset,
         _: &fstart_arch::x86::mp::MpHandle,
         apic_ids: &[u32],
-    ) -> Result<Infallible, &'static str> {
+    ) -> Result<State, &'static str> {
         super::cpu::cpus_up(ctx, &chipset.cpu, apic_ids)?;
-        Err("SMM, PCI and the tables")
+        let bsp_apic = apic_ids.first().copied().ok_or("BSP APIC ID")?;
+        let nbio_ioapic = chipset.routed.bars.ioapic;
+        Ok(State {
+            routed: chipset.routed,
+            late: super::late::Late::new(nbio_ioapic),
+            bsp_apic: u8::try_from(bsp_apic).map_err(|_| "BSP APIC ID")?,
+        })
     }
 
-    fn fabric<'a>(_: &Ctx<'_, Self>, state: &'a Infallible) -> Fabric<'a> {
-        match *state {}
+    fn fabric<'a>(ctx: &Ctx<'_, Self>, state: &'a State) -> Fabric<'a> {
+        state.routed.fabric(Self::pci_segment(ctx.hw))
     }
 
     /// The GPU's bridge: the legacy VGA display is the GPU, not a display
     /// in the expansion bay.
     fn display_port(
         _: &Ctx<'_, Self>,
-        _: &Infallible,
+        _: &State,
         _: &fstart_pci::PciEcam,
     ) -> Option<fstart_pci::PciAddress> {
         Some(super::gfx::bridge())
@@ -220,7 +221,7 @@ impl Init for Phoenix {
     /// `GfxProgramVgaEn`'s target, root bridge 0).
     fn route_legacy_vga(
         _: &Ctx<'_, Self>,
-        _: &Infallible,
+        _: &State,
         root: &fstart_driver_amd::df::plan::RootBridgePlan,
     ) {
         // SAFETY: node 0's DF, BSP only.
@@ -228,24 +229,29 @@ impl Init for Phoenix {
         df::v4::route_vga(&df, root.fabric_id);
     }
 
-    fn after_resources(_: &Ctx<'_, Self>, state: &mut Infallible) -> Result<(), &'static str> {
-        match *state {}
+    /// LockDFReg (C2P 0x1B).
+    fn after_resources(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        super::late::after_resources(ctx, &mut state.late)
     }
 
+    /// The IOAPICs, the vendor's late DF write and the bridges' routes.
     fn ready_to_boot(
-        _: &Ctx<'_, Self>,
-        state: &mut Infallible,
-        _: &fstart_pci::PciEcam,
+        ctx: &Ctx<'_, Self>,
+        state: &mut State,
+        pci: &fstart_pci::PciEcam,
     ) -> Result<(), &'static str> {
-        match *state {}
+        super::late::ready_to_boot(ctx, &mut state.late, pci, state.bsp_apic)
     }
 
-    fn finalize(_: &Ctx<'_, Self>, state: &mut Infallible) -> Result<(), &'static str> {
-        match *state {}
+    /// SmmLock (C2P 0x6C).
+    fn finalize(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        super::late::finalize(ctx, &mut state.late)
     }
 
-    fn boot_done(_: &Ctx<'_, Self>, state: &mut Infallible) -> Result<(), &'static str> {
-        match *state {}
+    /// BootDone (C2P 0x06); a refusal is logged.
+    fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        super::late::boot_done(ctx, &mut state.late);
+        Ok(())
     }
 }
 

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD Phoenix and Hawk Point on the flow, up to a checkpoint.
+//! AMD Phoenix and Hawk Point on the flow.
 //!
-//! The flow reaches the checkpoint after [`crate::soc::Init::init_fch`]:
-//! the CPU and its SMU, the data fabric's routes to the root complex and
-//! the NBIO early init ([`Routed`]), MPIO, the GPU's DRAM map, the SMU and
-//! every thread. SMM, PCI and ACPI aren't ported yet, so Phoenix's
-//! [`crate::soc::Init::State`] is uninhabited. `docs/amd-phoenix.md` has
-//! the plan.
+//! [`crate::soc::Init::init_fch`] checks the CPU and its SMU, then come
+//! the data fabric's routes to the root complex and the NBIO early init
+//! ([`Routed`]), MPIO, the GPU's DRAM map, the SMU and every thread, then
+//! SMM, PCI, the PSP's late commands and the tables to the payload. `docs/amd-phoenix.md` has the plan.
 //!
 //! The flash image keeps a vendor image's PSP firmware
 //! ([`crate::host::vendor`]): the 32 MiB part, the stage at its top (the
@@ -18,10 +16,11 @@ pub mod cpu;
 mod fabric;
 pub mod gfx;
 mod init;
+pub use init::State;
 pub mod late;
+pub mod mpio;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub mod tables;
-pub mod mpio;
 
 pub use fabric::Routed;
 
@@ -139,24 +138,24 @@ impl crate::flow::Soc for Phoenix {
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn install_smm(
-        _: &crate::flow::Ctx<'_, Self>,
-        state: &mut core::convert::Infallible,
-        _: &fstart_arch::x86::mp::MpHandle,
+        ctx: &crate::flow::Ctx<'_, Self>,
+        state: &mut State,
+        mp: &fstart_arch::x86::mp::MpHandle,
         (): &(),
     ) -> Result<(), &'static str> {
-        match *state {}
+        late::install_smm(ctx, &mut state.late, mp)
     }
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn tables(
-        _: &crate::flow::Ctx<'_, Self>,
+        ctx: &crate::flow::Ctx<'_, Self>,
         silicon: &mut crate::flow::Silicon<Self>,
-        _: &fstart_pci::PciEcam,
+        pci: &fstart_pci::PciEcam,
         (): &(),
-        _: &crate::acpi::SmbiosIdentity<'_>,
-        _: crate::acpi::Board,
+        smbios: &crate::acpi::SmbiosIdentity<'_>,
+        board: crate::acpi::Board,
     ) -> crate::flow::Tables {
-        match silicon.state {}
+        tables::install(ctx, silicon, &silicon.state.late, pci, smbios, board)
     }
 }
 
