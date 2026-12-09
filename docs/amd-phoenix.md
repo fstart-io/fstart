@@ -34,8 +34,12 @@ No flash image is assembled yet and nothing has run on hardware.
   `$BL2` (`BiosDirectorySlot::PspLevel2`).
 - `crates/driver-amd`, the Phoenix die's IP versions:
   - `df::v4`: the DF4 layout the RS I/O die has too: FICAA/FICAD at
-    D18F4x8c/b8, bus maps at D18F0xc80, I/O at 0xd00, MMIO at 0xd80; the
-    PSP leaves every route, `mmio_route`/`io_route`/`bus_routes` read them.
+    D18F4x8c/b8, bus maps at D18F0xc80, I/O at 0xd00, MMIO at 0xd80, with
+    8 MMIO rules and no address extension (`PHOENIX_MMIO`). The PSP leaves
+    the bus maps and an I/O route but no MMIO route; x86 writes the MMIO
+    and I/O routes (`df::plan::Policy::phoenix`, `v4::program_rules`).
+  - `nbio::phx`: the NBIO early init (base configuration and the vendor
+    GNB tables, SMU/PSP BARs, IOMMU, IOAPIC, DRAM tops).
   - `smu::v13_0_4`: the BIOS mailbox, response at SMN 0x03b10578.
   - `fch::tacoma`: pads and IOMUX, GEVENTs, I2C0-3, UART0-4, AOAC devices.
     The FCH has no PM index at CD6/CD7; ACPI MMIO decodes from reset.
@@ -84,9 +88,12 @@ supplies board data and checks, not code.
 3. **Board GPIOs**: the vendor's 78 rows (AmdCpmOemInitPeim `$A10`) use the
    CPM GPIO setting encoding, which still has to be decoded into `Pad`s.
    The NBIO board hook drives GPIO 0x4e/0x4f/0x1a/0x1b with delays.
-4. **NBIO** (openSIL `Nbio/Phx`): IOHC at SMN 0x13b10000, its PSP and
-   IOAPIC BARs (IOHC+0x2e0/0x2f0), the NBIO IOAPIC at 0xfec01000, IOMMU,
-   SMU features, the DRAM routing below TOM/TOM2.
+4. **DF routes and NBIO** (done, `phoenix::fabric`): the one root
+   bridge's MMIO and I/O routes as on the FW16 unit under coreboot and
+   openSIL (0xf0000000-0xfeb00000, TOM-0xe0000000, 0xfed00000 + 64 KiB,
+   TOM2 up to the HyperTransport hole, I/O 0-0x1ffffff), then the NBIO
+   early init with the SMU, PSP, IOMMU and IOAPIC BARs from 0xfd000000
+   in the root bridge's non-PCI MMIO. Still open: SMU features.
 5. **MPIO** (openSIL `Mpio/Phx`): the mailbox at SMN 0x0c9109c8 (arguments
    0x0c9109cc..e0, doorbell 0x0c910554); the vendor sends the request ID
    as `(id & 0xff) << 8`, openSIL masks 12 bits. The K11's PCIe/DDI
