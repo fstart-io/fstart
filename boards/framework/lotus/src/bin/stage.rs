@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Lotus stage: the PSP trained DRAM, copied this image and released the BSP
-//! here; it trains the PCIe ports and runs to the Phoenix checkpoint.
+//! here; it trains the PCIe ports and runs to the payload.
 
 #![no_std]
 #![no_main]
@@ -19,13 +19,23 @@ fn main() -> ! {
         Cpu::Phoenix(id) => id.enter(lotus::CONFIG),
         cpu => cpu.unsupported(),
     };
-    stage
-        .console(&CONSOLE, lotus::CONSOLE)
-        .init_fch()
+    let stage = stage.console(&CONSOLE, lotus::CONSOLE).init_fch();
+    // eSPI decodes the EC now; it applies the SoC power limits only after
+    // this.
+    if let Err(error) = lotus::ec::boot(&stage.clock()) {
+        fstart_log::warn!("lotus: EC non-ACPI notify: {}", error.description());
+    }
+    let stage = stage
         // TODO: the dual-M.2 bay module (EC 0xF50[7:6] = 01 or 10) needs
         // `lotus::pcie::BAY_X4X4`, from the EC's memory map.
         .train_dxio(&lotus::pcie::BAY_X8)
         .init_chipset(())
         .start_cpus()
-        .checkpoint("CPUs")
+        .scan_bus()
+        .ready_to_boot()
+        .emit_tables(&lotus::SMBIOS);
+    if let Err(error) = lotus::ec::bios_complete(&stage.clock()) {
+        fstart_log::warn!("lotus: EC BIOS complete: {}", error.description());
+    }
+    stage.boot()
 }

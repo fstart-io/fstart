@@ -237,7 +237,9 @@ pub use fstart_smm::SmmContext;
 #[cfg(feature = "bundle-smm")]
 pub use fstart_smm::smm_bin;
 #[cfg(feature = "smm")]
-pub use handler::{Ecam, SmmFch, handle, handle_with, with, with_fch, with_fch_mmio};
+pub use handler::{
+    Ecam, SmmFch, handle, handle_with, handle_with_acpi, with, with_fch, with_fch_mmio,
+};
 
 #[cfg(feature = "smm")]
 pub(crate) mod psp;
@@ -353,19 +355,23 @@ mod handler {
     }
 
     /// The FCH's own SMI work: ACPI mode, the BMC's sleep notification,
-    /// power button and sleep; the board's `sources` besides.
-    struct Fch0<'a, F> {
+    /// power button and sleep; the board's `sources` and its part of the
+    /// ACPI-mode switch (`acpi_mode`) besides.
+    struct Fch0<'a, F, A> {
         fch: &'a SmmFch,
         smu: Option<&'a Smu<Ecam, Tsc>>,
         config: &'a SmmConfig,
         sources: F,
+        acpi_mode: A,
     }
 
-    impl<F: Fn(&SmmFch, &Pending)> smi::Handler for Fch0<'_, F> {
+    impl<F: Fn(&SmmFch, &Pending), A: Fn(&SmmFch, bool)> smi::Handler for Fch0<'_, F, A> {
         fn command(&self, command: u8) {
             let fch = &self.config.fch;
             if command == fch.acpi_enable || command == fch.acpi_disable {
-                sx::acpi_mode(self.fch, &fch.ports, command == fch.acpi_enable);
+                let enable = command == fch.acpi_enable;
+                sx::acpi_mode(self.fch, &fch.ports, enable);
+                (self.acpi_mode)(self.fch, enable);
             } else if let Some(bmc) = self.config.bmc {
                 // SAFETY: the board's KCS ports; SMM owns the CPUs.
                 unsafe { bmc.report(command, self.fch.timer) };
@@ -393,9 +399,20 @@ mod handler {
     /// Zeppelin) on a board with SMI sources of its own: `sources` gets
     /// every SMI's sources before the power button and sleep.
     pub fn handle_with(
+        ctx: &mut SmmContext<'_>,
+        config: &SmmConfig,
+        sources: impl Fn(&SmmFch, &Pending),
+    ) {
+        handle_with_acpi(ctx, config, sources, |_, _| {});
+    }
+
+    /// [`handle_with`] on a board that has its part of the OS's ACPI-mode
+    /// switch: `acpi_mode` runs after the FCH's, with whether ACPI is on.
+    pub fn handle_with_acpi(
         _ctx: &mut SmmContext<'_>,
         config: &SmmConfig,
         sources: impl Fn(&SmmFch, &Pending),
+        acpi_mode: impl Fn(&SmmFch, bool),
     ) {
         with(config, |fch, smu| {
             let handler = Fch0 {
@@ -403,6 +420,7 @@ mod handler {
                 smu,
                 config,
                 sources,
+                acpi_mode,
             };
             smi::dispatch(fch.acpi(), fch.io(), &config.fch.ports, &handler);
         });
