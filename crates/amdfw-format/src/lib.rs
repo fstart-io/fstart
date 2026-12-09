@@ -410,8 +410,37 @@ impl<'a> Flash<'a> {
         if kept > self.bytes.len() {
             return Err(Error::Truncated(kept));
         }
+        let whole = kept == self.bytes.len();
+        self.visit(slot, |range, extent| match extent {
+            Extent::Ancillary {
+                pointer,
+                bounded: false,
+            } if !whole => Err(Error::AncillaryPointer(pointer)),
+            Extent::File {
+                bios: true,
+                kind: directory::bios::RESET_IMAGE,
+            } if reset.as_ref() == Some(&range) => Ok(()),
+            _ if range.end > kept => Err(Error::OutsidePrefix {
+                start: range.start,
+                end: range.end,
+            }),
+            _ => Ok(()),
+        })
+    }
+    /// Every extent of the image the PSP and the firmware it loads read,
+    /// each with what it is: the EFS, its ancillary blobs, every PSP and
+    /// BIOS directory reachable from it (all levels, combo branches, both
+    /// image slots and every populated BIOS slot, not only the booted ones)
+    /// and every file they describe, the reset images (whose flags are
+    /// checked) included. An extent may be visited more than once.
+    pub fn visit(
+        &self,
+        slot: BiosDirectorySlot,
+        mut f: impl FnMut(Range<usize>, Extent) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let f = &mut f;
         let (offset, efs) = self.efs_checked()?;
-        self.within(offset..offset + size_of::<Efs>(), kept)?;
+        f(offset..offset + size_of::<Efs>(), Extent::Efs)?;
         let lowest_directory = [
             efs.psp_directory,
             efs.new_psp_directory,
@@ -446,14 +475,18 @@ impl<'a> Flash<'a> {
             let pointer = pointer.get();
             if !matches!(pointer, 0 | u32::MAX) {
                 let blob = self.resolve(pointer.into(), 0, 0)?;
-                if kept != self.bytes.len() && blob >= lowest_directory {
-                    return Err(Error::AncillaryPointer(pointer));
-                }
+                let bounded = blob < lowest_directory;
+                let end = if bounded {
+                    lowest_directory
+                } else {
+                    self.bytes.len()
+                };
+                f(blob..end, Extent::Ancillary { pointer, bounded })?;
             }
         }
         let bios = self.bios_directories_checked(slot)?;
         for dir in bios.iter() {
-            self.validate_bios_directory(dir, kept, reset.as_ref())?;
+            Self::visit_bios_directory(dir, f)?;
         }
         // Other populated BIOS slots remain reachable from the retained EFS.
         // Use this EFS, not another generation's first accepted probe.
@@ -475,12 +508,12 @@ impl<'a> Flash<'a> {
                 for dir in
                     Levels::<BiosEntry>::read_checked(flash, flash.resolve(pointer, 0, 0)?)?.iter()
                 {
-                    self.validate_bios_directory(dir, kept, reset.as_ref())?;
+                    Self::visit_bios_directory(dir, f)?;
                 }
             }
         }
         // Both PSP pointers, plus every combo branch, remain reachable after
-        // overlay. Validate all of them, not just the selected CPU's branch.
+        // overlay. Visit all of them, not just the selected CPU's branch.
         let pointers = [
             efs.psp_directory,
             efs.new_psp_directory,
@@ -497,96 +530,110 @@ impl<'a> Flash<'a> {
             let offset = self.resolve(pointer.into(), 0, 0)?;
             match directory::Combo::read(*self, offset)? {
                 Some(combo) => {
-                    self.within(combo.extent(), kept)?;
+                    f(combo.extent(), Extent::Combo)?;
                     for entry in combo.entries() {
-                        self.validate_psp(
-                            self.resolve(entry.directory, 0, offset)?,
-                            kept,
-                            reset.as_ref(),
-                        )?;
+                        self.visit_psp(self.resolve(entry.directory, 0, offset)?, f)?;
                     }
                 }
-                None => self.validate_psp(offset, kept, reset.as_ref())?,
+                None => self.visit_psp(offset, f)?,
             }
         }
         Ok(())
     }
-    fn validate_bios_directory(
-        &self,
+    fn visit_bios_directory(
         dir: Directory<'a, BiosEntry>,
-        kept: usize,
-        reset: Option<&Range<usize>>,
+        f: &mut impl FnMut(Range<usize>, Extent) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.within(dir.extent()?, kept)?;
+        f(dir.extent()?, Extent::Directory { bios: true })?;
         for entry in dir.entries {
             if !entry.has_data() {
                 continue;
             }
-            let range = dir.range(entry)?;
-            if entry.kind == directory::bios::RESET_IMAGE {
-                if !entry.reset() || !entry.copy() {
-                    return Err(Error::ResetFlags);
-                }
-                if reset == Some(&range) {
-                    continue;
-                }
+            if entry.kind == directory::bios::RESET_IMAGE && (!entry.reset() || !entry.copy()) {
+                return Err(Error::ResetFlags);
             }
-            self.within(range, kept)?;
+            f(
+                dir.range(entry)?,
+                Extent::File {
+                    bios: true,
+                    kind: entry.kind,
+                },
+            )?;
         }
         Ok(())
     }
-    fn validate_psp(
+    fn visit_psp(
         &self,
         offset: usize,
-        kept: usize,
-        reset: Option<&Range<usize>>,
+        f: &mut impl FnMut(Range<usize>, Extent) -> Result<(), Error>,
     ) -> Result<(), Error> {
         for dir in Levels::<PspEntry>::read_checked(*self, offset)?.iter() {
-            self.validate_psp_directory(dir, kept, reset)?;
+            self.visit_psp_directory(dir, f)?;
             // Both image slots stay bootable: A and its recovery copy B.
             for slot in self.image_slots(dir) {
                 let slot = slot?;
-                self.within(slot.ish_offset..slot.ish_offset + size_of::<Ish>(), kept)?;
-                self.validate_psp_directory(slot.level2, kept, reset)?;
+                f(
+                    slot.ish_offset..slot.ish_offset + size_of::<Ish>(),
+                    Extent::ImageSlot,
+                )?;
+                self.visit_psp_directory(slot.level2, f)?;
             }
         }
         Ok(())
     }
-    fn validate_psp_directory(
+    fn visit_psp_directory(
         &self,
         dir: Directory<'a, PspEntry>,
-        kept: usize,
-        reset: Option<&Range<usize>>,
+        f: &mut impl FnMut(Range<usize>, Extent) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        {
-            self.within(dir.extent()?, kept)?;
-            for entry in dir.entries {
-                if !entry.has_data() {
-                    continue;
-                }
-                let range = dir.range(entry)?;
-                self.within(range.clone(), kept)?;
-                if entry.kind == directory::psp::BIOS_TABLE
-                    && let Some(bios) = self.bios_table(dir)?
-                {
-                    for bios in bios.iter() {
-                        self.validate_bios_directory(bios, kept, reset)?;
-                    }
+        f(dir.extent()?, Extent::Directory { bios: false })?;
+        for entry in dir.entries {
+            if !entry.has_data() {
+                continue;
+            }
+            f(
+                dir.range(entry)?,
+                Extent::File {
+                    bios: false,
+                    kind: entry.kind,
+                },
+            )?;
+            if entry.kind == directory::psp::BIOS_TABLE
+                && let Some(bios) = self.bios_table(dir)?
+            {
+                for bios in bios.iter() {
+                    Self::visit_bios_directory(bios, f)?;
                 }
             }
         }
         Ok(())
     }
-    fn within(&self, range: Range<usize>, kept: usize) -> Result<(), Error> {
-        if range.end > kept {
-            Err(Error::OutsidePrefix {
-                start: range.start,
-                end: range.end,
-            })
-        } else {
-            Ok(())
-        }
-    }
+}
+
+/// What an extent [`Flash::visit`] reports is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    Efs,
+    /// An EFS ancillary blob (IMC, GEC, xHCI, Promontory) at EFS `pointer`.
+    /// It has no length: one starting below the lowest directory is
+    /// `bounded` by it, any other reaches to the end of the image.
+    Ancillary {
+        pointer: u32,
+        bounded: bool,
+    },
+    /// A PSP combo directory.
+    Combo,
+    /// A PSP or BIOS directory with its allocation.
+    Directory {
+        bios: bool,
+    },
+    /// An image slot header.
+    ImageSlot,
+    /// The data of a PSP or BIOS directory entry of type `kind`.
+    File {
+        bios: bool,
+        kind: u8,
+    },
 }
 
 /// Size of one flash half of a "Two 16M in 32MB" image (AMD #55758
