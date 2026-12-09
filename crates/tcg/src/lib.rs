@@ -45,14 +45,21 @@ struct State {
     banks: [(u16, u32); MAX_BANKS],
     bank_count: usize,
     log: EventLog,
-    /// A measurement failed and PCR 0-7 are capped; nothing more is
-    /// measured.
-    failed: bool,
+    chain: Chain,
     /// The TPM is locked against later firmware (see [`lock`]).
     locked: bool,
-    /// A PCR could not be capped after a failure: PCR 0-7 may look valid
-    /// without a complete measurement chain (PFP §3.3.2.2 (3)).
-    cap_failed: bool,
+}
+
+/// The measurement chain in PCR 0-7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    Measuring,
+    /// A measurement failed and PCR 0-7 are capped; nothing more is
+    /// measured.
+    Capped,
+    /// A measurement failed and a PCR could not be capped: PCR 0-7 may look
+    /// valid without a complete measurement chain (PFP §3.3.2.2 (3)).
+    Uncapped,
 }
 
 static mut STATE: Option<State> = None;
@@ -320,9 +327,8 @@ pub fn start(
         banks,
         bank_count,
         log,
-        failed: false,
+        chain: Chain::Measuring,
         locked: false,
-        cap_failed: false,
     };
     exclusive(|slot| *slot = Some(state)).ok_or(StartError::Started)?;
     Ok(family)
@@ -330,7 +336,7 @@ pub fn start(
 
 /// The TPM family when measured boot is on.
 pub fn family() -> Option<Family> {
-    with(|state| (!state.failed).then_some(state.family)).flatten()
+    with(|state| (state.chain == Chain::Measuring).then_some(state.family)).flatten()
 }
 
 impl State {
@@ -374,7 +380,7 @@ impl State {
     }
 
     fn record(&mut self, pcr: u32, event_type: u32, digests: &Digests, event: &[u8]) {
-        if self.failed {
+        if self.chain != Chain::Measuring {
             return;
         }
         if let Err(error) = self.extend(pcr, digests) {
@@ -391,19 +397,20 @@ impl State {
     /// PFP §3.3.2.2: cap PCR 0-7 with the digest of `00000001h` and log the
     /// separators, then stop measuring.
     fn fail(&mut self, _error: TpmError) {
-        self.failed = true;
+        let mut chain = Chain::Capped;
         for pcr in 0..8 {
             let digests = self.digests(&1u32.to_le_bytes(), pcr);
             if self.extend(pcr, &digests).is_err() {
-                self.cap_failed = true;
+                chain = Chain::Uncapped;
             }
             let _ = self
                 .log
                 .append(pcr, EV_SEPARATOR, &digests, &1u32.to_le_bytes());
         }
-        if self.cap_failed {
+        if chain == Chain::Uncapped {
             fstart_log::error!("tcg: PCR 0-7 could not be capped");
         }
+        self.chain = chain;
     }
 
     /// Protect the platform hierarchy (TPM 2.0, PFP §11) or physical
@@ -471,7 +478,7 @@ impl State {
 /// PCR 0-7 and stop measuring.
 pub fn measurement_error() {
     with(|state| {
-        if !state.failed {
+        if state.chain == Chain::Measuring {
             fstart_log::error!("tcg: measurement failed, PCR 0-7 capped");
             state.fail(TpmError::Response);
         }
@@ -613,11 +620,11 @@ pub enum HandoffError {
 /// measurements after [`handoff`] (the direct Linux launcher).
 pub fn check() -> Result<(), HandoffError> {
     // The payload's own TPM accesses claim the locality again.
-    let cap_failed = with(|state| {
+    let chain = with(|state| {
         state.tpm.release();
-        state.cap_failed
+        state.chain
     });
-    if cap_failed.unwrap_or(false) {
+    if chain == Some(Chain::Uncapped) {
         return Err(HandoffError::Cap);
     }
     Ok(())
@@ -670,7 +677,8 @@ impl PayloadTpm {
 pub fn take_for_payload() -> Option<PayloadTpm> {
     // A failed measured boot stays here: `log` still describes its capped
     // log for the platform's ACPI tables.
-    let state = exclusive(|slot| slot.take_if(|state| !state.failed)).flatten()?;
+    let state =
+        exclusive(|slot| slot.take_if(|state| state.chain == Chain::Measuring)).flatten()?;
     let (log_area, log_used) = state.log.into_area();
     Some(PayloadTpm {
         family: state.family,
