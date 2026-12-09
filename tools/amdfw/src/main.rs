@@ -37,6 +37,7 @@ enum Platform {
     Milan,
     Siena,
     Genoa,
+    Phoenix,
 }
 impl Platform {
     fn profile(self) -> fstart_amdfw_format::Profile {
@@ -46,6 +47,7 @@ impl Platform {
             Self::Zeppelin | Self::Naples => Slot::Family17hModel00,
             Self::Rome => Slot::Family17hModel30,
             Self::Milan => Slot::Family19h,
+            Self::Phoenix => Slot::PspLevel2,
             Self::Siena => return Profile::SIENA,
             Self::Genoa => return Profile::GENOA,
         };
