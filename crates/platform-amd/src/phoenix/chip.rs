@@ -62,6 +62,30 @@ pub struct Config {
     /// The version of the SMU's BIOS interface table the image's PMFW
     /// takes: 18 in the Framework 16 4.05 image, 15 in the K11's.
     pub smu_table_version: u32,
+    /// The FCH I2C controllers the OS gets, with the devices on them.
+    pub i2c: &'static [I2cBus],
+}
+
+/// An FCH I2C controller (0-3) and the devices on it, for ACPI.
+#[derive(Debug, Clone, Copy)]
+pub struct I2cBus {
+    pub controller: u8,
+    pub devices: &'static [I2cDevice],
+}
+
+/// A device on an FCH I2C controller.
+#[derive(Debug, Clone, Copy)]
+pub struct I2cDevice {
+    /// ACPI NameSeg.
+    pub name: &'static str,
+    /// Hardware ID, then compatible IDs.
+    pub ids: &'static [&'static str],
+    pub address: u16,
+    pub speed_hz: u32,
+    /// The level interrupt on an FCH GPIO pad: `(pin, active_low)`.
+    pub interrupt: Option<(u16, bool)>,
+    /// HID over I2C: the register of the HID descriptor.
+    pub hid_descriptor: Option<u16>,
 }
 
 /// The FCH setup before and right after the console.

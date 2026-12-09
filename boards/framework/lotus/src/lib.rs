@@ -33,6 +33,7 @@ pub static CONFIG: Config = Config {
     ],
     // The 4.05 image's PMFW (its template, and openSIL's, are version 18).
     smu_table_version: 18,
+    i2c: &[],
 };
 
 /// DDI `index` with the AUX and HPD of the same index.
