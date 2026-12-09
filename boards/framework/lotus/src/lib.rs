@@ -11,6 +11,7 @@ pub mod acpi;
 #[cfg(test)]
 mod acpi_tests;
 pub mod ec;
+mod fch;
 mod gpio;
 pub mod pcie;
 /// The SMM handler, built into the separate SMM image.
@@ -26,6 +27,10 @@ pub static CONFIG: Config = Config {
     fch: FchConfig {
         console_uart: 0,
         early_gpios: &[&gpio::GPIOS, &SCI_PADS],
+        acpi: fch::ACPI,
+        espi: Some(fch::ESPI),
+        i2c: Some(fch::I2C),
+        usb: fch::USB,
     },
     // The vendor's DDI list ($A26+0x2194, platform ID 0/1): the panel (via
     // the eDP mux), the expansion bay's DP and the three USB-C DP ports.

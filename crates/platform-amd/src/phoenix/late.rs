@@ -20,7 +20,7 @@ use crate::acpi::prt;
 use crate::soc::Ctx;
 use fstart_arch::x86::cpu::amd::smm::InstalledTseg;
 use fstart_driver_amd::{
-    fch::{acpimmio::AcpiPorts, smi, sx, tacoma},
+    fch::{acpimmio::AcpiPorts, tacoma},
     nbio::{
         ioapic::{BridgeRouting, Route, br_interrupt_routing},
         iohc::PSP_BAR,
@@ -71,16 +71,6 @@ impl Late {
     }
 }
 
-/// The FCH's SMI setup: fstart's SMI command values on the ACPI blocks of
-/// [`ACPI_PORTS`], the sleep path through the SMU ([`sx::Version::Tacoma`]).
-pub const SMI: smi::Config = smi::Config {
-    ports: ACPI_PORTS,
-    acpi_enable: smi::ACPI_ENABLE,
-    acpi_disable: smi::ACPI_DISABLE,
-    gevents: 0,
-    version: sx::Version::Tacoma,
-};
-
 /// The board's SMM handler in TSEG with the FCH as the SMI owner (the
 /// ACPI blocks decoded first), then the PSP's SMM info
 /// ([`smm_installed`]): `crate::flow::Soc::install_smm`.
@@ -92,11 +82,11 @@ pub fn install_smm(
 ) -> Result<(), &'static str> {
     use crate::soc::Init as _;
     use fstart_driver_amd::fch::FchHw;
-    fstart_driver_amd::fch::acpimmio::acpi_ports(ctx.hw.fch.acpi(), ACPI_PORTS);
+    fstart_driver_amd::fch::acpimmio::acpi_ports(ctx.hw.fch.acpi(), ctx.config.fch.acpi.ports);
     let smi = crate::smm::Smi {
         fch: &ctx.hw.fch,
         config: crate::smm::SmmConfig {
-            fch: SMI,
+            fch: super::fch::smi_config(ctx.config),
             ecam_base: Phoenix::pci_segment(ctx.hw).ecam_base,
             bmc: ctx.board.bmc_sx_notify,
             soc: (),

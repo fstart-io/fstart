@@ -3,7 +3,9 @@
 //! IOMUX, AOAC, LPC/SPI and SMBus register layer is the common one of
 //! [`crate::fch`]. Unlike the Family 17h FCHs it has no PM index at
 //! CD6/CD7: the ACPI MMIO decode (PMx04) is on from reset.
+pub mod late;
 pub mod pinmux;
+pub mod reset;
 pub mod usb;
 
 /// GPIO bank 0: 81 pads among pins 0-157.

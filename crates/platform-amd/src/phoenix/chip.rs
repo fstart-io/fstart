@@ -3,8 +3,9 @@
 //! board's configuration of it.
 use crate::soc::Soc;
 use fstart_driver_amd::fch::{
+    espi,
     gpio::{Bank, Pad},
-    tacoma,
+    tacoma::{self, reset::AcpiIo, usb},
 };
 
 /// AMD Phoenix and Hawk Point (Family 19h Models 70h-7Fh, FP7/FP8, AM5
@@ -88,11 +89,21 @@ pub struct I2cDevice {
     pub hid_descriptor: Option<u16>,
 }
 
-/// The FCH setup before and right after the console.
+/// The FCH setup: before and right after the console, and the board's
+/// FCH devices ([`super::fch`]).
 #[derive(Debug, Clone, Copy)]
 pub struct FchConfig {
     /// The FCH UART of the console (0-4).
     pub console_uart: u8,
     /// GPIO tables programmed in [`crate::soc::Init::init_fch`], in order.
     pub early_gpios: &'static [&'static [Pad]],
+    /// The ACPI fixed I/O and SMI command port.
+    pub acpi: AcpiIo,
+    /// The eSPI link to the board's EC or Super I/O, after the GPIOs.
+    pub espi: Option<espi::Config>,
+    /// The I2C/I3C controllers powered and routed, bit = AOAC device
+    /// ([`tacoma::reset::I2C_I3C`]): I2C0-3 are bits 5-8; the others
+    /// off. `None` leaves them as the console setup did (I2C0-3 on).
+    pub i2c: Option<u32>,
+    pub usb: usb::Policy,
 }
