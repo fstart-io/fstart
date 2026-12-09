@@ -4,12 +4,13 @@
 //! the USB-C PD controllers; the console is FCH UART0 (GPIO143/141).
 //!
 //! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
-//! to the Phoenix checkpoint.
-#![no_std]
+//! through link training ([`pcie`]) to the Phoenix checkpoint.
+#![cfg_attr(not(test), no_std)]
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
 mod gpio;
+pub mod pcie;
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::phoenix::{self, Config, FchConfig};
 

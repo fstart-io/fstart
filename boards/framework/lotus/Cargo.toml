@@ -24,7 +24,14 @@ fstart-driver-amd = { workspace = true }
 fstart-driver-uart = { workspace = true }
 fstart-log = { workspace = true }
 
-# The only stage, which the PSP copies to DRAM: src/bin/stage.rs.
+# The only stage, which the PSP copies to DRAM; fbuild builds it with
+# fstart-platform-amd/bundle. Board unit tests (`cargo test`) only
+# build the library.
+[[bin]]
+name = "stage"
+path = "src/bin/stage.rs"
+test = false
+bench = false
 
 [lints]
 workspace = true
