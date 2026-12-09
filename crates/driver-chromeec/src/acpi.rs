@@ -55,6 +55,9 @@ pub struct Ec {
     pub tablet_mode: bool,
     /// A keyboard backlight the EC drives (`GOOG0002`).
     pub keyboard_backlight: bool,
+    /// The memory map's I/O port: [`crate::MEMMAP`], or
+    /// [`crate::framework::MEMMAP`].
+    pub memmap: u16,
 }
 
 /// Board ACPI targets for ChromeEC thermal query notifications (`_Q0A`/`_Q0B`/`_Q10`)
@@ -138,7 +141,7 @@ impl Ec {
         if policy.external_crec.is_some() && (self.pd || self.tablet_mode) {
             return Err(fstart_acpi::AmlError::InvalidPath);
         }
-        let mut aml = sio();
+        let mut aml = sio(self.memmap);
         aml.extend(self.ec0(policy)?);
         Ok(aml)
     }
@@ -146,6 +149,7 @@ impl Ec {
     fn ec0(&self, policy: LpcPolicy) -> Result<Vec<u8>, fstart_acpi::AmlError> {
         use fstart_acpi::aml_linker::device_vec;
         let sci_gpe = u64::from(self.sci_gpe);
+        let memmap = u64::from(self.memmap);
         let mut body = Vec::new();
         acpi_dsl! {
             Name("_HID", EisaId("PNP0C09"));
@@ -166,7 +170,7 @@ impl Ec {
                 MTNS, 1,
             }
             // The memory map at EC_LPC_ADDR_MEMMAP (emem.asl).
-            OperationRegion("EMEM", SystemIO, 0x900u32, 0xFFu32);
+            OperationRegion("EMEM", SystemIO, #{word memmap}, 0xFFu32);
             Field("EMEM", ByteAcc, NoLock, Preserve) {
                 Offset(0x30),
                 LIDS, 1,
@@ -289,10 +293,10 @@ impl Ec {
                 Aml, RawAml,
                 aml::{Acquire, Else, If, Method, MethodCall, Notify, Path, Return},
             };
-            body.extend_from_slice(&acpi_dsl! {
+            acpi_dsl! {
                 Name("TNCA", 0xfcu8); Name("TNOP", 0xfdu8); Name("TBAD", 0xfeu8); Name("TNPR", 0xffu8); Name("TOFS", 200u8);
                 Method("TINS", 1, Serialized) {
-                    Local0 = 0x900u32;
+                    Local0 = #{word memmap};
                     If (Arg0 < 10u32) { Local0 = Local0 + Arg0; }
                     OperationRegion("TMAP", SystemIO, Local0, 1u32);
                     Field("TMAP", ByteAcc, NoLock, Preserve) { TEMP, 8, }
@@ -304,7 +308,8 @@ impl Ec {
                 Method("PAT0", 2, Serialized) { Return(PATS(Arg0, Arg1, 2u8)); }
                 Method("PAT1", 2, Serialized) { Return(PATS(Arg0, Arg1, 3u8)); }
                 Method("CHGS", 1, Serialized) { CHGL = Arg0; } Method("CHGD", 0, Serialized) { CHGL = 0xffu8; }
-            });
+            }
+            .emit(&mut body)?;
             let acquire = Acquire::new("PATM".into(), 1000);
             let zero = Return::new(&0u8);
             let timeout = If::new(&acquire, alloc::vec![&zero]);
@@ -424,7 +429,8 @@ fn prw(gpe: u8) -> Result<Vec<u8>, fstart_acpi::AmlError> {
 
 /// The EC's host interface and memory map as motherboard resources
 /// (superio.asl with `SIO_EC_MEMMAP_ENABLE` and `SIO_EC_HOST_ENABLE`).
-fn sio() -> Vec<u8> {
+fn sio(memmap: u16) -> Vec<u8> {
+    let memmap = u64::from(memmap);
     acpi_dsl! {
         Device("SIO") {
             Name("_UID", 0u8);
@@ -434,7 +440,7 @@ fn sio() -> Vec<u8> {
                 Name("_UID", 4u8);
                 Method("_STA", 0, NotSerialized) { Return(0x0Fu8); }
                 Name("_CRS", ResourceTemplate {
-                    IO(0x900u16, 0x900u16, 8u8, 0xFFu8);
+                    IO(#{word memmap}, #{word memmap}, 8u8, 0xFFu8);
                 });
             }
             Device("ECUI") {
@@ -611,6 +617,7 @@ mod tests {
         pd: true,
         tablet_mode: true,
         keyboard_backlight: true,
+        memmap: crate::MEMMAP,
     };
 
     /// A DSDT with `\_SB.PCI0.LPCB` holding the EC, in a fresh directory.
