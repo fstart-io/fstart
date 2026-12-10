@@ -39,6 +39,10 @@ pub struct BootRootConfig {
     pub security_version: u64,
     pub fw_version: u32,
     pub bootstrap: Vec<(String, BootstrapRole)>,
+    /// Place the signed [`Root`] at offset `0` of the FFS image instead of
+    /// appending it after the directory. Required when the same FFS image is
+    /// placed into RO/A/B slots (the selector reads `Root` at slot offset 0).
+    pub root_at_start: bool,
 }
 
 /// A file being assembled into the FFS image.
@@ -250,7 +254,11 @@ where
             return Err("duplicate bootstrap name or role".into());
         }
     }
-    let mut image: Vec<u8> = Vec::new();
+    let mut image: Vec<u8> = if root_config.root_at_start {
+        vec![0u8; ROOT_SIZE]
+    } else {
+        Vec::new()
+    };
     let mut file_data: Vec<FileDataLocation> = Vec::new();
 
     // ---- Phase 1: Lay out all regions ----
@@ -437,9 +445,14 @@ where
     let directory_bytes = crate::directory::encode_manifest(&manifest)?;
     let directory_offset = u32::try_from(image.len()).map_err(|_| "image exceeds u32")?;
     image.extend_from_slice(&directory_bytes);
-    let root_offset = u32::try_from(image.len()).map_err(|_| "image exceeds u32")?;
     let root_size = ROOT_SIZE as u32;
-    image.resize(image.len() + ROOT_SIZE, 0);
+    let root_offset = if root_config.root_at_start {
+        0u32
+    } else {
+        let off = u32::try_from(image.len()).map_err(|_| "image exceeds u32")?;
+        image.resize(image.len() + ROOT_SIZE, 0);
+        off
+    };
 
     // ---- Phase 3: Build anchor and patch it into the bootblock binary ----
     if config.keys.len() > TRUST_MAX_KEYS {

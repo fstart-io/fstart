@@ -667,7 +667,7 @@ fn select_payloads_for_board<T>(
                     break;
                 }
                 Err(PlanError::UnsupportedPayload(_)) => continue,
-                Err(PlanError::Failed(error)) => {
+                Err(error) => {
                     return Err(format!("{board} {}: {error}", choice.as_str()));
                 }
             }

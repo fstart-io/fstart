@@ -27,6 +27,7 @@ pub mod memory;
 pub mod memory_info;
 pub mod meta;
 pub mod platform;
+pub mod prolog;
 pub mod security;
 pub mod smbios;
 pub mod smm;

@@ -94,8 +94,7 @@ impl Selection {
         // them once.
         let mut board_flags: Vec<String> = Vec::new();
         if let Some(script) = &unit.linker_script {
-            let path = directory.join("link.ld");
-            fs::write(&path, script).map_err(|e| e.to_string())?;
+            let path = shared_linker_script(root, script)?;
             board_flags.push(format!("-Clink-arg=-T{}", path.display()));
         }
         fs::write(
@@ -352,4 +351,21 @@ fn shared_target_dir(root: &Path, rustflags: &[String]) -> PathBuf {
     }
     let key = &crate::hex_digest(hash.finalize())[..16];
     root.join("target/fstart-build/cargo").join(key)
+}
+
+/// Content-addressed linker script path shared across plans whose compilation
+/// units are identical (for example plain, RO/A, and RO/A/B layouts), so Cargo
+/// sees the exact same `-Clink-arg=-T...` flag and never recompiles the stage
+/// when only image assembly changes.
+fn shared_linker_script(root: &Path, script: &str) -> Result<PathBuf, String> {
+    let key = &crate::hex_digest(Sha256::digest(script.as_bytes()))[..16];
+    let dir = root.join("target/fstart-build/linker");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{key}.ld"));
+    if fs::read_to_string(&path).ok().as_deref() != Some(script) {
+        let tmp = dir.join(format!("{key}.{}.tmp", std::process::id()));
+        fs::write(&tmp, script).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
 }

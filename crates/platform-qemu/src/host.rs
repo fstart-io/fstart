@@ -5,14 +5,15 @@ use crate::facts::{VirtBoardFacts, VirtMachine};
 use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
-        BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly as Assembly,
-        FileAlignment, ImageOperation, ImageStep, InputFile, SmmRelocation, SmmUnit, UnitOutput,
+        BootImageFormat, BootstrapRole, BuildPlan, CargoTarget, CompilationUnit,
+        FfsAssembly as Assembly, FileAlignment, ImageOperation, ImageStep, InputFile,
+        SmmRelocation, SmmUnit, UnitOutput,
     },
     layout::EncodedLayout,
     linker::{X86BodyShape, X86PrologBody, Xip},
     plan::{BuildSelection, HostPlan, PlanError, ResolvedPlan, Span},
     run::{RunArtifact, RunDisk, RunMedia, RunRecipe},
-    x86_flash::{X86FlashAssembly, X86PrologBodyFlash},
+    x86_flash::{SlotLayoutKind, X86FlashAssembly, X86PrologBodyFlash, compute_slot_layout},
 };
 use std::{
     boxed::Box,
@@ -30,6 +31,8 @@ mod boot_tests;
 pub struct QemuOptions {
     /// Entry mechanism for x86_64 `qemu-q35`: `load-and-jump` (default) or `xip-alias`.
     pub entry_mode: Option<String>,
+    /// Flash slot layout for x86_64 `qemu-q35`: `plain` (default), `ro-a`, or `ro-a-b`.
+    pub layout: Option<String>,
 }
 
 /// Split prolog+body entry mechanism selected for x86_64 `qemu-q35`.
@@ -230,16 +233,18 @@ const X86_FLASH: &str = "flash";
 fn flash_steps(
     machine: VirtMachine,
     policy: &QemuPolicy,
+    flash_size: u64,
+    ffs_offset: u64,
     prolog_body: Option<X86PrologBodyFlash>,
 ) -> Vec<ImageStep> {
     match (machine.is_q35(), &policy.link) {
-        (true, QemuLink::X86 { flash, .. }) => vec![ImageStep::new(
+        (true, QemuLink::X86 { .. }) => vec![ImageStep::new(
             X86_FLASH,
             ImageOperation::X86Flash(Box::new(X86FlashAssembly {
                 ffs: ImageStep::FFS.into(),
                 stage_unit: "stage".into(),
-                size: flash.size,
-                ffs_offset: policy.firmware_image.base - flash.base,
+                size: flash_size,
+                ffs_offset,
                 prolog_body,
             })),
         )],
@@ -247,11 +252,23 @@ fn flash_steps(
     }
 }
 
-/// q35 booting the top-mapped x86 flash image step. A protected-mode
-/// build runs on a CPU without long mode, like the Core Duo it exists
-/// for.
-fn q35_recipe(machine: VirtMachine) -> RunRecipe {
+/// q35 booting the top-mapped x86 flash image step. Plain images boot from
+/// `-bios`; slot layouts (`ro-a`, `ro-a-b`) boot from writable `-drive if=pflash`
+/// so the `SLOT_STATE` journal can be programmed and erased. A protected-mode
+/// build runs on a CPU without long mode, like the Core Duo it exists for.
+fn q35_recipe(machine: VirtMachine, layout: SlotLayoutKind) -> RunRecipe {
     let protected_mode = matches!(machine, VirtMachine::Q35ProtectedMode);
+    let media = match layout {
+        SlotLayoutKind::Plain => vec![RunMedia::Bios {
+            artifact: RunArtifact::Step(X86_FLASH.into()),
+        }],
+        SlotLayoutKind::RoA | SlotLayoutKind::RoAB => vec![RunMedia::Pflash {
+            artifact: RunArtifact::Step(X86_FLASH.into()),
+            unit: 0,
+            size: crate::QEMU_Q35_PFLASH_SIZE,
+            readonly: false,
+        }],
+    };
     RunRecipe {
         qemu: "qemu-system-x86_64".into(),
         machine: "q35".into(),
@@ -260,9 +277,7 @@ fn q35_recipe(machine: VirtMachine) -> RunRecipe {
         memory: Some("1G".into()),
         smp: Some("1".into()),
         nographic: false,
-        media: vec![RunMedia::Bios {
-            artifact: RunArtifact::Step(X86_FLASH.into()),
-        }],
+        media,
         devices: strings(&["bochs-display"]),
         args: strings(&[
             "-no-reboot",
@@ -284,9 +299,9 @@ fn q35_recipe(machine: VirtMachine) -> RunRecipe {
 }
 
 /// The launch recipe of a non-virt machine model.
-fn qemu_recipe(machine: VirtMachine) -> RunRecipe {
+fn qemu_recipe(machine: VirtMachine, layout: SlotLayoutKind) -> RunRecipe {
     match machine {
-        VirtMachine::Q35 | VirtMachine::Q35ProtectedMode => q35_recipe(machine),
+        VirtMachine::Q35 | VirtMachine::Q35ProtectedMode => q35_recipe(machine, layout),
         VirtMachine::Sbsa => RunRecipe {
             qemu: "qemu-system-aarch64".into(),
             machine: "sbsa-ref".into(),
@@ -349,7 +364,14 @@ fn resolve_with_options(
     match machine {
         VirtMachine::Riscv64 | VirtMachine::Armv7 | VirtMachine::Aarch64 => {
             if options.entry_mode.is_some() {
-                return Err("entry-mode is only supported on qemu-q35".into());
+                return Err(PlanError::unsupported_option(
+                    "entry-mode is only supported on qemu-q35",
+                ));
+            }
+            if options.layout.is_some() {
+                return Err(PlanError::unsupported_option(
+                    "layout is only supported on qemu-q35",
+                ));
             }
             resolve_virt(machine, selection)
         }
@@ -903,10 +925,30 @@ fn resolve_qemu(
             )
             .into());
         }
-        (_, Some(_)) => return Err("entry-mode is only supported on qemu-q35".into()),
+        (_, Some(_)) => {
+            return Err(PlanError::unsupported_option(
+                "entry-mode is only supported on qemu-q35",
+            ));
+        }
         (_, None) => None,
     };
-    let run = qemu_recipe(machine);
+    let slot_layout_kind = match (machine, options.layout.as_deref()) {
+        (VirtMachine::Q35, None | Some("plain")) => SlotLayoutKind::Plain,
+        (VirtMachine::Q35, Some("ro-a")) => SlotLayoutKind::RoA,
+        (VirtMachine::Q35, Some("ro-a-b")) => SlotLayoutKind::RoAB,
+        (VirtMachine::Q35, Some(other)) => {
+            return Err(
+                std::format!("unknown layout '{other}'; expected plain, ro-a or ro-a-b").into(),
+            );
+        }
+        (_, Some(_)) => {
+            return Err(PlanError::unsupported_option(
+                "layout is only supported on qemu-q35",
+            ));
+        }
+        (_, None) => SlotLayoutKind::Plain,
+    };
+    let run = qemu_recipe(machine, slot_layout_kind);
     let payload = selection
         .payload
         .unwrap_or_else(|| policy.default_payload.into());
@@ -959,6 +1001,14 @@ fn resolve_qemu(
     ];
     // Linker text and ELF expectations per link model.
     let mut prolog_body_flash = None;
+    let mut flash_image_size = match policy.link {
+        QemuLink::X86 { flash, .. } => flash.size,
+        QemuLink::Xip { image, .. } => image.size,
+    };
+    let mut flash_ffs_offset = match policy.link {
+        QemuLink::X86 { flash, .. } => policy.firmware_image.base - flash.base,
+        QemuLink::Xip { .. } => 0,
+    };
     let (linker_script, expectations, load_address, flat_capacity) = match policy.link {
         QemuLink::Xip {
             image, execution, ..
@@ -1035,7 +1085,20 @@ fn resolve_qemu(
             let script = layout.linker_script()?;
             let expected = layout.elf_expectations()?;
             let flat_capacity = layout.body_storage().size;
-            prolog_body_flash = Some(layout.flash_config(policy.firmware_image.size)?);
+            let (region_size, slot_layout) = match slot_layout_kind {
+                SlotLayoutKind::Plain => (policy.firmware_image.size, None),
+                SlotLayoutKind::RoA | SlotLayoutKind::RoAB => {
+                    let computed = compute_slot_layout(
+                        crate::QEMU_Q35_PFLASH_SIZE,
+                        crate::QEMU_Q35_PROLOG_SIZE,
+                        slot_layout_kind,
+                    )?;
+                    flash_image_size = crate::QEMU_Q35_PFLASH_SIZE;
+                    flash_ffs_offset = computed.ro_offset;
+                    (computed.region_size, computed.slot_layout)
+                }
+            };
+            prolog_body_flash = Some(layout.flash_config(region_size, slot_layout)?);
             (script, expected, layout.body_entry(), flat_capacity)
         }
         QemuLink::X86 { flash, .. } => {
@@ -1084,7 +1147,13 @@ fn resolve_qemu(
             (script, expected, flash.base, flash.size)
         }
     };
-    let flash_steps = flash_steps(machine, &policy, prolog_body_flash);
+    let flash_steps = flash_steps(
+        machine,
+        &policy,
+        flash_image_size,
+        flash_ffs_offset,
+        prolog_body_flash,
+    );
     let mut features = vec![policy.bundle.into()];
     if payload == "linux" {
         features.push("payload-linux".into());
@@ -1154,7 +1223,11 @@ fn resolve_qemu(
         platform: policy.platform,
         memory: policy.memory,
         flash: None,
-        bootstrap: vec![],
+        bootstrap: if entry_mode.is_some() {
+            vec![("stage".into(), BootstrapRole::Mainstage)]
+        } else {
+            vec![]
+        },
         stages: StageLayout::Monolithic(MonolithicConfig {
             external: false,
             build: StageBuildConfig {
@@ -1714,6 +1787,51 @@ mod tests {
 
         let mut bad = BuildSelection::default();
         bad.set_option("entry-mode", "unknown");
+        assert!(resolve(VirtMachine::Q35, bad).is_err());
+    }
+
+    #[test]
+    fn q35_slot_layouts_keep_compilation_units_identical_and_use_pflash() {
+        for mode in ["load-and-jump", "xip-alias"] {
+            let mut plain_sel = BuildSelection::default();
+            plain_sel.set_option("entry-mode", mode);
+            plain_sel.set_option("layout", "plain");
+            let plain = resolve(VirtMachine::Q35, plain_sel).unwrap();
+            let plain_units = serde_json::to_value(&plain.units).unwrap();
+
+            for layout in ["ro-a", "ro-a-b"] {
+                let mut sel = BuildSelection::default();
+                sel.set_option("entry-mode", mode);
+                sel.set_option("layout", layout);
+                let plan = resolve(VirtMachine::Q35, sel).unwrap();
+                assert_eq!(
+                    serde_json::to_value(&plan.units).unwrap(),
+                    plain_units,
+                    "units differed for mode={mode} layout={layout}"
+                );
+                assert_eq!(plan.stages, plain.stages);
+                let run = plan.run.as_ref().unwrap();
+                assert!(
+                    matches!(
+                        run.media.as_slice(),
+                        [RunMedia::Pflash {
+                            unit: 0,
+                            size,
+                            readonly: false,
+                            ..
+                        }] if *size == crate::QEMU_Q35_PFLASH_SIZE
+                    ),
+                    "expected writable 8 MiB pflash for {layout}"
+                );
+            }
+        }
+        let mut ro_ab = BuildSelection::default();
+        ro_ab.set_option("layout", "ro-a-b");
+        assert!(resolve(VirtMachine::Q35ProtectedMode, ro_ab.clone()).is_err());
+        assert!(resolve(VirtMachine::Riscv64, ro_ab).is_err());
+
+        let mut bad = BuildSelection::default();
+        bad.set_option("layout", "bogus");
         assert!(resolve(VirtMachine::Q35, bad).is_err());
     }
 }

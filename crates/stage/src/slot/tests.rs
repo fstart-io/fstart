@@ -74,6 +74,7 @@ pub(super) fn build_slot_image(
         security_version,
         fw_version,
         bootstrap: vec![("mainstage".into(), BootstrapRole::Mainstage)],
+        root_at_start: false,
     };
     let signer = |b: &[u8]| Ok(sign_p384(key, b));
     let built = build_image_with_root(&config, &root_config, &signer).unwrap();

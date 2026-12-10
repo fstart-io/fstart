@@ -169,6 +169,7 @@ fn linker_script_rustflags_are_scoped_to_board_package() {
     )
     .unwrap();
     assert_eq!(selection.target_dir(root), same.target_dir(root));
+    assert_eq!(board_flags(&selection), board_flags(&same));
 
     let mut other_unit = unit;
     other_unit.rustflags.push("-Crelocation-model=pic".into());

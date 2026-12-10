@@ -14,9 +14,10 @@
 use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
 use fstart_ffs::slot_state::{
-    AppendPlan, JournalScan, Phase, ScanStatus, Slot, SlotExtent, SlotLayout, SlotStateRecord,
-    TrialConfirm, plan_ro_append, program_record_verified, scan_journal_flash,
+    AppendPlan, JournalScan, Phase, ScanStatus, SlotStateRecord, TrialConfirm, plan_ro_append,
+    program_record_verified, scan_journal_flash,
 };
+pub use fstart_ffs::slot_state::{Slot, SlotExtent, SlotLayout};
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 

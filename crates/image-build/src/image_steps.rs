@@ -143,6 +143,12 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     }
                     None => None,
                 };
+                let root_at_start = plan.images.iter().any(|later| {
+                    matches!(
+                        &later.operation,
+                        ImageOperation::X86Flash(flash) if flash.prolog_body.is_some()
+                    )
+                });
                 let config = image.config(ctx.board_name)?;
                 crate::assemble::assemble(
                     ctx.files,
@@ -161,6 +167,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     ctx.signing_key,
                     smm_bytes.as_deref(),
                     &image.file_alignments,
+                    root_at_start,
                 )?
             }
             ImageOperation::AmdEfs(operation) => amd_efs(

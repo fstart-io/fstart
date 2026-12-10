@@ -659,6 +659,109 @@ fn check_no_ab_cargo_features(root: &Path) -> Result<(), String> {
     check_no_ab_cargo_features_from_metadata(root, &workspace_metadata(root)?)
 }
 
+/// Check that every board offering the `layout` option resolves identical
+/// compilation units and stage lists across `plain`, `ro-a`, and `ro-a-b`
+/// (and across any alternative `entry-mode`s its boot tests exercise).
+fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
+    use fstart_image_build::plan::{BuildSelection, PlanError};
+    use std::collections::BTreeMap;
+
+    let boards = crate::board_manifest::discover(root)?;
+    let mut by_platform: BTreeMap<String, Vec<crate::board_manifest::BoardManifest>> =
+        BTreeMap::new();
+    for board in boards {
+        if let Some(profile) = &board.build_profile {
+            by_platform
+                .entry(profile.dependency.clone())
+                .or_default()
+                .push(board);
+        }
+    }
+
+    let mut checked_boards = 0usize;
+    let mut violations = Vec::new();
+    for (_platform, platform_boards) in by_platform {
+        for board in &platform_boards {
+            let mut plain_sel = BuildSelection::default();
+            plain_sel.set_option("layout", "plain");
+            let plain = match crate::plan_executor::Resolved::try_load(root, board, plain_sel) {
+                Ok(resolved) => resolved,
+                // The platform's Options type does not declare `layout`: skip
+                // every remaining board on this platform.
+                Err(PlanError::UnknownOption(_)) => break,
+                // The platform declares `layout`, but this board does not.
+                Err(PlanError::UnsupportedOption(_)) => continue,
+                Err(err) => {
+                    violations.push(format!(
+                        "{}: layout=plain failed to resolve: {err}",
+                        board.board
+                    ));
+                    continue;
+                }
+            };
+            checked_boards += 1;
+            // Collect entry modes exercised by this board's run recipe (plus default).
+            let mut entry_modes: Vec<Option<String>> = vec![None];
+            if let Some(run) = &plain.plan.run {
+                for test in &run.tests {
+                    if let Some(mode) = test.options.get("entry-mode")
+                        && !entry_modes
+                            .iter()
+                            .any(|m| m.as_deref() == Some(mode.as_str()))
+                    {
+                        entry_modes.push(Some(mode.clone()));
+                    }
+                }
+            }
+            for mode in entry_modes {
+                let mut baseline_units: Option<serde_json::Value> = None;
+                let mut baseline_stages: Option<Vec<String>> = None;
+                for layout in ["plain", "ro-a", "ro-a-b"] {
+                    let mut sel = BuildSelection::default();
+                    sel.set_option("layout", layout);
+                    if let Some(mode) = &mode {
+                        sel.set_option("entry-mode", mode.clone());
+                    }
+                    let resolved = match crate::plan_executor::Resolved::try_load(root, board, sel)
+                    {
+                        Ok(resolved) => resolved,
+                        Err(err) => {
+                            violations.push(format!(
+                                "{}: layout={layout} mode={:?} failed to resolve: {err}",
+                                board.board, mode
+                            ));
+                            continue;
+                        }
+                    };
+                    let units = serde_json::to_value(&resolved.plan.units)
+                        .map_err(|e| format!("{}: serialize units: {e}", board.board))?;
+                    if let Some(expected) = &baseline_units {
+                        if &units != expected
+                            || baseline_stages.as_ref() != Some(&resolved.plan.stages)
+                        {
+                            violations.push(format!(
+                                "{}: layout={layout} (mode={:?}) changed compilation units relative to layout=plain",
+                                board.board, mode
+                            ));
+                        }
+                    } else {
+                        baseline_units = Some(units);
+                        baseline_stages = Some(resolved.plan.stages.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if checked_boards == 0 {
+        return Err("no board in workspace offered the layout option".to_owned());
+    }
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(violations.join("\n"))
+}
+
 /// `fbuild checks`: run (or list) every check; one failing never stops
 /// the others.
 pub fn run(list: bool) -> Result<(), String> {
@@ -668,6 +771,7 @@ pub fn run(list: bool) -> Result<(), String> {
         WorkspaceDependencies,
         BoardUpdateSelector,
         NoAbCargoFeatures,
+        LayoutInvariantUnits,
         Cargo(Command),
     }
 
@@ -705,6 +809,7 @@ pub fn run(list: bool) -> Result<(), String> {
         Step::WorkspaceDependencies,
         Step::BoardUpdateSelector,
         Step::NoAbCargoFeatures,
+        Step::LayoutInvariantUnits,
     ];
     for step in policy_steps.into_iter().chain(cargo_checks) {
         total += 1;
@@ -714,6 +819,9 @@ pub fn run(list: bool) -> Result<(), String> {
             Step::WorkspaceDependencies => "Check workspace dependency entries".to_owned(),
             Step::BoardUpdateSelector => "Check boards carry no update-selector code".to_owned(),
             Step::NoAbCargoFeatures => "Check workspace has no A/B Cargo features".to_owned(),
+            Step::LayoutInvariantUnits => {
+                "Check layout option keeps compilation units identical".to_owned()
+            }
             Step::Cargo(command) => show(command),
         };
         if list {
@@ -746,6 +854,7 @@ pub fn run(list: bool) -> Result<(), String> {
                 .as_ref()
                 .map_err(Clone::clone)
                 .and_then(|meta| check_no_ab_cargo_features_from_metadata(&root, meta)),
+            Step::LayoutInvariantUnits => check_layout_invariant_units(&root),
             Step::Cargo(mut command) => command
                 .current_dir(&root)
                 .status()
@@ -894,6 +1003,11 @@ testing-tool = "1"
     #[test]
     fn workspace_has_no_ab_cargo_features() {
         check_no_ab_cargo_features(&workspace_root()).unwrap();
+    }
+
+    #[test]
+    fn workspace_layout_option_keeps_units_identical() {
+        check_layout_invariant_units(&workspace_root()).unwrap();
     }
 
     #[test]
