@@ -45,6 +45,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           wasm: "true"
+          compiler-cache: web
       - name: Client and release proxy tests
         run: |
           node --test tools/image-web/client.test.mjs \
@@ -107,6 +108,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
+          compiler-cache: tools
           save-cache: "true"
 
       # Formatting and register layout (tools/fbuild/src/verify.rs).
@@ -147,6 +149,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           packages: acpica-tools
+          compiler-cache: test
           cache-targets: "true"
           shared-key: test
           save-cache: "true"
@@ -184,6 +187,7 @@ jobs:
         with:
           llvm-tools: "true"
           packages: acpica-tools ${{ matrix.packages }}
+          compiler-cache: firmware-${{ matrix.shard }}
 
       # NOTE: FSTART_EXTRA_RUSTFLAGS must NOT be set here. Resolved builds
       # fail closed on unrecorded ambient inputs (tools/fbuild/src/selection.rs).
@@ -282,7 +286,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # fbuild merges the records; sccache has its units from the boards job.
+      # fbuild merges the records.
       - uses: ./.github/actions/setup
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
