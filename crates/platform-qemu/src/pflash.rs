@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! QEMU Intel CFI `pflash_cfi01` driver (`-drive if=pflash,format=raw,...`).
 //!
-//! Implements [`FlashRegion`] over an 8-bit memory-mapped CFI NOR flash window
-//! below 4 GiB (uncached MMIO). Supports 4 KiB sector erase and buffered writes
-//! (`0xE8`, discovered via the CFI `QRY` table) with single-byte (`0x40`)
-//! fallback.
+//! Implements [`FlashRegion`] and a read-only [`BootMedia`] view ([`PflashReader`])
+//! over an 8-bit memory-mapped CFI NOR flash window below 4 GiB (uncached MMIO).
+//! Supports 4 KiB sector erase and buffered writes (`0xE8`, discovered via the
+//! CFI `QRY` table) with single-byte (`0x40`) fallback.
 //!
 //! Every CFI command-mode sequence (`probe`, `erase`, `program`) executes from
 //! `.ramcode` (copied into RAM alongside `.data`) and leaves the flash in Read
@@ -13,7 +13,7 @@
 //! is disabled.
 
 use fstart_core::mmio::{read8, write8};
-use fstart_core::services::{FlashRegion, ServiceError};
+use fstart_core::services::{BootMedia, FlashRegion, ServiceError};
 
 const CMD_READ_ARRAY: u8 = 0xff;
 const CMD_CLEAR_STATUS: u8 = 0x50;
@@ -199,6 +199,42 @@ impl Pflash {
     fn read_byte(&self, offset: u32) -> u8 {
         // SAFETY: caller validated `offset < self.size` and MMIO window at `new`.
         unsafe { read8((self.base + offset as usize) as *const u8) }
+    }
+
+    /// Read-only [`BootMedia`] handle over this pflash window.
+    #[must_use]
+    pub const fn reader(&self) -> PflashReader {
+        PflashReader {
+            base: self.base,
+            size: self.size,
+        }
+    }
+}
+
+/// Read-only [`BootMedia`] view of a `pflash_cfi01` window.
+#[derive(Clone, Copy)]
+pub struct PflashReader {
+    base: usize,
+    size: u32,
+}
+
+impl BootMedia for PflashReader {
+    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, ServiceError> {
+        let end = offset
+            .checked_add(buf.len())
+            .ok_or(ServiceError::InvalidParam)?;
+        if end > self.size as usize {
+            return Err(ServiceError::InvalidParam);
+        }
+        for (i, dst) in buf.iter_mut().enumerate() {
+            // SAFETY: bounds verified against `self.size` and MMIO validated at `Pflash::new`.
+            *dst = unsafe { read8((self.base + offset + i) as *const u8) };
+        }
+        Ok(buf.len())
+    }
+
+    fn size(&self) -> usize {
+        self.size as usize
     }
 }
 

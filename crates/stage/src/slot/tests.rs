@@ -45,44 +45,33 @@ pub(super) fn build_slot_image(
         .collect();
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![
-            InputRegion::Raw {
-                name: "root".into(),
-                size: ROOT_SIZE as u32,
-                fill: 0,
-            },
-            InputRegion::Container {
-                name: "rw".into(),
-                files: vec![InputFile {
-                    name: "mainstage".into(),
-                    file_type: FileType::StageCode,
-                    segments: vec![InputSegment {
-                        name: ".flat".into(),
-                        kind: SegmentKind::Code,
-                        data: stage,
-                        mem_size: None,
-                        load_addr,
-                        compression: Compression::None,
-                        flags: SegmentFlags::CODE,
-                    }],
+        regions: vec![InputRegion::Container {
+            name: "rw".into(),
+            files: vec![InputFile {
+                name: "mainstage".into(),
+                file_type: FileType::StageCode,
+                segments: vec![InputSegment {
+                    name: ".flat".into(),
+                    kind: SegmentKind::Code,
+                    data: stage,
+                    mem_size: None,
+                    load_addr,
+                    compression: Compression::None,
+                    flags: SegmentFlags::CODE,
                 }],
-            },
-        ],
+            }],
+        }],
     };
     let root_config = BootRootConfig {
         image_family: family,
         security_version,
         fw_version,
         bootstrap: vec![("mainstage".into(), BootstrapRole::Mainstage)],
-        root_at_start: false,
+        root_at_start: true,
     };
     let signer = |b: &[u8]| Ok(sign_p384(key, b));
     let built = build_image_with_root(&config, &root_config, &signer).unwrap();
-    let anchor = fstart_ffs::FfsReader::new(&built.image)
-        .read_anchor(built.anchor_offset)
-        .unwrap();
-    let root_off = anchor.root_offset.get() as usize;
-    let root_bytes = &built.image[root_off..root_off + ROOT_SIZE];
+    let root_bytes = &built.image[..ROOT_SIZE];
     assert!(
         built.image.len() <= slot_size,
         "built FFS image ({}) exceeds slot size ({slot_size})",
@@ -90,7 +79,6 @@ pub(super) fn build_slot_image(
     );
     let mut slot = vec![ERASED_BYTE; slot_size];
     slot[..built.image.len()].copy_from_slice(&built.image);
-    slot[..ROOT_SIZE].copy_from_slice(root_bytes);
     let digest = fstart_crypto::digest::hash_sha256(root_bytes);
     (slot, digest)
 }
@@ -448,4 +436,83 @@ fn floor_pending_with_broken_active_slot_resyncs_from_the_peer() {
             ..
         }
     ));
+}
+
+#[test]
+fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
+    let key = test_key();
+    let vk = [verification_key(0, &key)];
+    let policy = test_policy(&vk);
+    let (layout, mut flash) = ab_fixture();
+    let (slot_v1, _) = test_slot(&key, 1, 1);
+    flash.0[0x2000..0x2000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v1);
+    flash.0[0x6000..0x6000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v1);
+    let media = MemFlash(flash.0.clone());
+    let SlotDecision::BootRw {
+        slot,
+        root,
+        root_digest,
+        ..
+    } = select_slot(
+        layout,
+        SelectorPolicy { provisioned: false },
+        &mut flash,
+        &media,
+        &policy,
+    )
+    else {
+        panic!("expected slot A");
+    };
+    let handoff = ActiveSlotHandoff::from_decision(
+        layout,
+        1,
+        slot,
+        &root,
+        root_digest,
+        None,
+        false,
+        false,
+        None,
+    );
+
+    // Round-trip through write_to_addr / read_from_addr.
+    let mut storage = [0u8; core::mem::size_of::<ActiveSlotHandoff>()];
+    let addr = storage.as_mut_ptr() as u64;
+    // SAFETY: stack buffer covers `ActiveSlotHandoff` bytes.
+    unsafe { handoff.write_to_addr(addr) };
+    let loaded = unsafe { ActiveSlotHandoff::read_from_addr(addr) }.unwrap();
+    assert_eq!(loaded, handoff);
+
+    let flash_base = 0xff80_0000u64;
+    let capacity = 0xa000u32;
+    let region = BootRegion::from_rw_handoff(loaded, layout, flash_base, capacity).unwrap();
+    assert_eq!(region.rw_slot(), Some(RwSlot::A));
+    assert_eq!(region.label(), "slot A");
+    assert_eq!(
+        region.ffs,
+        fstart_core::description::Range::new(flash_base + 0x2000, TEST_SLOT_SIZE as u64)
+    );
+
+    // Recovery handoff is rejected as an RW slot handoff.
+    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1, None);
+    assert!(BootRegion::from_rw_handoff(recovery, layout, flash_base, capacity).is_none());
+
+    // Mismatched layout, bad magic, or bad reserved bytes are rejected.
+    let mut bad_magic = loaded;
+    bad_magic.magic = *b"NOPE";
+    assert!(BootRegion::from_rw_handoff(bad_magic, layout, flash_base, capacity).is_none());
+
+    let mut bad_reserved = loaded;
+    bad_reserved.reserved = [1, 0];
+    assert!(BootRegion::from_rw_handoff(bad_reserved, layout, flash_base, capacity).is_none());
+
+    let other_layout = SlotLayout::RoA {
+        state_sector_0: 0,
+        state_sector_1: 0x1000,
+        slot_a: SlotExtent {
+            offset: 0x2000,
+            size: TEST_SLOT_SIZE as u32,
+        },
+    };
+    assert!(BootRegion::from_rw_handoff(loaded, other_layout, flash_base, capacity).is_none());
 }

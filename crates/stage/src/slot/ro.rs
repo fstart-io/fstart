@@ -34,7 +34,8 @@ use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_crypto::digest::Sha256Hasher;
 use fstart_driver_tpm::Transport;
 use fstart_driver_tpm::tpm20::{self, FloorAdvance, StartupType};
-use fstart_ffs::root::{AuthenticatedRoot, BootstrapDescriptor, BootstrapRole, RootPolicy};
+pub use fstart_ffs::root::BootstrapDescriptor;
+use fstart_ffs::root::{AuthenticatedRoot, BootstrapRole, RootPolicy};
 use fstart_ffs::slot_state::{
     JournalScan, Phase, ScanStatus, Slot, SlotExtent, SlotLayout, SlotStateRecord,
     scan_journal_flash,
@@ -342,6 +343,42 @@ fn mainstage(root: &AuthenticatedRoot, window: MemoryWindow) -> Option<Bootstrap
         .filter(|d| d.load_addr == window.start && d.loaded_size <= window.size)
 }
 
+/// Stream-hash a slot stage entry in place against `descriptor.stored_digest`
+/// without copying or decompressing it into its target memory window.
+pub fn verify_stage_digest<M: BootMedia + ?Sized>(
+    media: &SliceBootMedia<'_, M>,
+    descriptor: &BootstrapDescriptor,
+) -> Result<(), LoadError> {
+    let end = descriptor
+        .offset
+        .checked_add(descriptor.stored_size)
+        .ok_or(LoadError::Bounds)?;
+    if end > media.size() as u64 {
+        return Err(LoadError::Bounds);
+    }
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = [0u8; 4096];
+    let mut pos = usize::try_from(descriptor.offset).map_err(|_| LoadError::Bounds)?;
+    let mut remaining = usize::try_from(descriptor.stored_size).map_err(|_| LoadError::Bounds)?;
+    while remaining > 0 {
+        let chunk = remaining.min(buf.len());
+        if media
+            .read_at(pos, &mut buf[..chunk])
+            .map_err(|_| LoadError::Io)?
+            != chunk
+        {
+            return Err(LoadError::Io);
+        }
+        hasher.update(&buf[..chunk]);
+        pos += chunk;
+        remaining -= chunk;
+    }
+    if hasher.finalize() != descriptor.stored_digest {
+        return Err(LoadError::StoredDigest);
+    }
+    Ok(())
+}
+
 /// Authenticate a slot's `Root` (at least `min_sec_version`, and
 /// `expected_digest` when given), check its mainstage descriptor against
 /// `window`, and stream-hash the stored stage against its digest.
@@ -368,26 +405,7 @@ fn verify_slot_bootable<M: BootMedia + ?Sized>(
         return None;
     }
     let descriptor = mainstage(&root, window)?;
-    let end = descriptor.offset.checked_add(descriptor.stored_size)?;
-    if end > extent.size as u64 {
-        return None;
-    }
-    let mut hasher = Sha256Hasher::new();
-    let mut buf = [0u8; 4096];
-    let mut pos = descriptor.offset as usize;
-    let mut remaining = descriptor.stored_size as usize;
-    while remaining > 0 {
-        let chunk = remaining.min(buf.len());
-        if slice.read_at(pos, &mut buf[..chunk]).ok()? != chunk {
-            return None;
-        }
-        hasher.update(&buf[..chunk]);
-        pos += chunk;
-        remaining -= chunk;
-    }
-    if hasher.finalize() != descriptor.stored_digest {
-        return None;
-    }
+    verify_stage_digest(&slice, &descriptor).ok()?;
     Some((root, digest, descriptor))
 }
 
@@ -934,6 +952,51 @@ where
                 trial_active: false,
                 sync_pending: fb_record.phase == Phase::Syncing,
                 journal_rebuild: None,
+                tpm_present,
+                tpm_floor,
+                effective_floor,
+                stage,
+            }));
+        }
+    } else if record.is_none()
+        && layout.is_ab()
+        && let Some(fallback) = match journal_rebuild {
+            // Factory bring-up with a blank journal: Slot A failed stage
+            // verification/load, so try Slot B next.
+            None if slot == RwSlot::A => Some(RwSlot::B),
+            // Unusable journal where both slots held the same Root: Slot A's
+            // stage was damaged, so fall back to Slot B without an RW fallback.
+            Some(peer) => RwSlot::from_slot(peer).filter(|&fb| fb != slot),
+            _ => None,
+        }
+        && let Some(fb_extent) = layout.extent(fallback.as_slot())
+    {
+        let expected_digest = journal_rebuild.map(|_| &root_digest);
+        if let Some((fb_root, fb_digest, fb_descriptor)) = verify_slot_bootable(
+            media,
+            fb_extent,
+            &root_policy,
+            effective_floor,
+            expected_digest,
+            window,
+        ) && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, window, load)
+        {
+            fstart_log::warn!(
+                "{}: fell back to slot {} fw={} sec={}",
+                label,
+                fallback.name(),
+                fb_root.root().fw_version,
+                fb_root.root().security_version,
+            );
+            return Ok(RoBoot::Rw(RwBoot {
+                slot: fallback,
+                extent: fb_extent,
+                root: fb_root,
+                root_digest: fb_digest,
+                record: None,
+                trial_active: false,
+                sync_pending: false,
+                journal_rebuild: journal_rebuild.map(|_| Slot::Recovery),
                 tpm_present,
                 tpm_floor,
                 effective_floor,
