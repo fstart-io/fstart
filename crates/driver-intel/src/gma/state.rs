@@ -641,6 +641,10 @@ impl GmaDisplayState {
                     *config = None;
                     continue;
                 }
+                if !G::HOTPLUG {
+                    self.clear_wait_for_hpd(pipe_config.port);
+                    continue;
+                }
                 match G::hotplug_detect(mmio, pipe_config.port) {
                     Ok(true) => self.clear_wait_for_hpd(pipe_config.port),
                     Ok(false) | Err(_) => {

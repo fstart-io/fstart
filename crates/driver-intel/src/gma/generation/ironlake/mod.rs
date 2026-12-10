@@ -596,6 +596,7 @@ fn panel_port(outputs: &[OutputConfig]) -> Option<Port> {
 
 impl GenerationOps for Ironlake {
     const GENERATION: Generation = Generation::Ironlake;
+    const HOTPLUG: bool = true;
 
     fn initialize(mmio: &Mmio, cpu: Cpu, config: &GmaInitConfig<'_>, state: &mut GenerationState) {
         let Ok(caps) = Caps::new(cpu) else {
