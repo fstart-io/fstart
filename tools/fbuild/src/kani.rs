@@ -141,6 +141,14 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
             "proofs::verify_memory_policy_permits_only_writable_unreserved_ranges",
         ],
     },
+    ProofGroup {
+        name: "fstart-stage",
+        package: "fstart-stage",
+        features: &["bootstrap", "x86_64"],
+        kani_args: ARCH_KANI_ARGS,
+        cbmc_args: &[],
+        harnesses: &["slot::proofs::verify_select_slot_only_boots_verified_slot_or_ro"],
+    },
 ];
 
 #[cfg(test)]
@@ -402,7 +410,7 @@ mod tests {
                 total += 1;
             }
         }
-        assert_eq!(total, 43);
+        assert_eq!(total, 44);
     }
 
     #[test]

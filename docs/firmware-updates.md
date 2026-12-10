@@ -159,9 +159,10 @@ Reserve **two 4 KiB erase-aligned NOR flash sectors** (`SLOT_STATE_0` and
   unambiguous, and the handoff then asks RW to rebuild the journal
   (`journal_rebuild`): both slots verify with the same `Root` (the peer
   becomes the fallback), or exactly one slot verifies (no RW fallback). When
-  two *different* images verify RO halts: one of them may be a trial
-  candidate that already failed, or an image the journal had retired, and
-  without the journal RO cannot tell which one was confirmed.
+  two *different* images verify, RO falls back to booting itself as recovery:
+  one of them may be a trial candidate that already failed, or an image the
+  journal had retired, and without the journal RO cannot tell which one was
+  confirmed.
 - **Append:** program bytes `0x00..0x70` into the next fully erased (`0xff`)
   128-byte slot, read back, then program the dedicated commit line (`0x70..0x80`,
   with `commit = 0x5a` at `0x7f`) and verify. A power cut
@@ -236,6 +237,18 @@ Reserve **two 4 KiB erase-aligned NOR flash sectors** (`SLOT_STATE_0` and
    `effective_floor`, stream-verify the pre-RAM `BootstrapDescriptor` into the
    fixed CAR/SRAM load address (never loading the full directory or whole slot
    into CAR), and hand off slot bounds + authenticated `Root` digest to RW.
+7. When no RW slot is bootable, RO continues in its own copy with
+   `ActiveSlotHandoff.active_slot = Slot::Recovery` instead of halting. This
+   covers an invalid slot layout, an unreadable `SLOT_STATE` journal, a failed
+   journal write for a trial debit or fallback switch, and verification or
+   stage-load failures on the active and fallback slots. A failed debit or
+   fallback write never boots the trial or unpersisted fallback slot. When a
+   TPM answers, RO starts it, runs self-test, reads any existing rollback
+   floor, and write-locks the NV index before continuing in RO. An RO boot
+   writes nothing to the journal, never advances the TPM floor, and never
+   confirms a trial. Only a TPM policy decision or command fault, or
+   `RoBelowFloorPolicy::Halt` when RO is below `effective_floor`, halts the
+   boot. `RoBelowFloorPolicy::Boot` is the default.
 
 ### S3 Resume
 
@@ -350,8 +363,10 @@ change:
     before locking it. This ensures a CVE fix actually closes rollback
     immediately after confirmation without leaving the other slot unbootable.
   - *RO/A*: once `RW_A` is confirmed `Good`, append `FloorPending`; on the next
-    cold boot RO advances the TPM NV index. RO recovery itself is exempt from
-    the RW floor (but refuses to install capsules below the floor).
+    cold boot RO advances the TPM NV index. RO recovery boots below the floor by
+    default (`RoBelowFloorPolicy::Boot`), or halts if board policy selects
+    `RoBelowFloorPolicy::Halt`; either way it refuses to install capsules below
+    the floor.
 
 ## Implementation Roadmap
 
