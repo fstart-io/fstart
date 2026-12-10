@@ -171,7 +171,6 @@ fn uncompressed_bytes_are_checked_at_destination() {
     assert_eq!(&workspace, b"hello");
 }
 
-#[cfg(feature = "lzma")]
 #[test]
 fn lzma_bootstrap_load_checks_size_and_decode_limits() {
     // LZMA-Alone, known output size, 1 MiB dictionary.

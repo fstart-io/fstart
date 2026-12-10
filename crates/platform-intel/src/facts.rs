@@ -1,5 +1,5 @@
 //! Host-clean board facts and chipset identity shared by build and firmware.
-use fstart_core::FlashLayout;
+use fstart_core::{Compression, FlashLayout};
 pub use fstart_pci::{PciAddress, PciHotplugPort, PciHotplugResources};
 
 /// Physical base addresses of the DRAM stage and firmware-store windows.
@@ -46,6 +46,9 @@ pub trait IntelPlatform: 'static {
     /// Whether this platform retains DRAM and locked SMRAM across a CPU-only
     /// `CF9 0x04` warm reset (`X86_CF9_INIT`) for deferred UEFI variable commits.
     const RETAINING_WARM_RESET: bool = false;
+    /// Default ramstage compression when neither a board override nor the
+    /// small-BIOS size rule applies.
+    const RAMSTAGE_COMPRESSION: Compression = Compression::Lz4;
     const MICROCODE_SIGNATURES: &'static [&'static str];
 }
 
@@ -130,6 +133,10 @@ pub struct BoardFacts {
     /// cannot be started or the firmware boot menu is entered. Appropriate
     /// for boards with an internal non-USB keyboard (e.g. PS/2 laptops).
     pub uefi_usb_on_demand: bool,
+    /// Optional ramstage compression override; when `None`, 64-bit boards
+    /// with a BIOS region at most `0x18_0000` bytes use LZMA and all other
+    /// boards use [`IntelPlatform::RAMSTAGE_COMPRESSION`].
+    pub ramstage_compression: Option<Compression>,
 }
 
 impl BoardFacts {
@@ -158,6 +165,7 @@ impl BoardFacts {
             variable_storage: false,
             protected_mode: false,
             uefi_usb_on_demand: false,
+            ramstage_compression: None,
         }
     }
 
@@ -222,6 +230,39 @@ impl BoardFacts {
     pub const fn with_data_assets(mut self, assets: &'static [&'static str]) -> Self {
         self.data_assets = assets;
         self
+    }
+
+    /// Override the ramstage compression (see [`Self::ramstage_compression`]).
+    #[must_use]
+    pub const fn with_ramstage_compression(mut self, compression: Compression) -> Self {
+        self.ramstage_compression = Some(compression);
+        self
+    }
+
+    /// Size of the BIOS region in bytes.
+    #[must_use]
+    pub const fn bios_size(&self) -> u32 {
+        match self.flash {
+            FlashLayout::IntelIfd(ifd) => match ifd.bios_region() {
+                Some(region) => region.size,
+                None => 0,
+            },
+            FlashLayout::X86Legacy(legacy) => legacy.size,
+        }
+    }
+
+    /// Resolve the ramstage compression for a board on `P`: board override,
+    /// then the small-BIOS rule (64-bit boards with a BIOS region of at most
+    /// `0x18_0000` bytes use LZMA), then `P::RAMSTAGE_COMPRESSION`.
+    #[must_use]
+    pub const fn ramstage_compression<P: IntelPlatform>(&self) -> Compression {
+        if let Some(compression) = self.ramstage_compression {
+            return compression;
+        }
+        if !self.protected_mode && self.bios_size() <= 0x18_0000 {
+            return Compression::Lzma;
+        }
+        P::RAMSTAGE_COMPRESSION
     }
 }
 

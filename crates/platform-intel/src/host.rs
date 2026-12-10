@@ -303,6 +303,25 @@ pub fn reservations<P: IntelPlatform>(
         return Err("mutable flash regions leave no reset image capacity".into());
     }
     let windows = P::STAGE_WINDOWS;
+    let postcar = if facts.ramstage_compression::<P>() == fstart_core::Compression::Lzma {
+        let stack = 0x1_0000;
+        // 1088 KiB for the decoder's bounded allocations, rounded up for
+        // heap metadata. Leave another 64 KiB for BSS and alignment.
+        let heap = 0x12_0000;
+        StageReservation {
+            image: span(windows.postcar, 0x20000),
+            writable: span(windows.postcar + 0x20000, heap + stack + 0x1_0000),
+            stack,
+            heap,
+        }
+    } else {
+        StageReservation {
+            image: span(windows.postcar, 0x20000),
+            writable: span(windows.postcar + 0x20000, 0x10000),
+            stack: 0x2000,
+            heap: 0,
+        }
+    };
     let reservations = IntelReservations {
         flash,
         firmware,
@@ -315,12 +334,7 @@ pub fn reservations<P: IntelPlatform>(
             stack: P::BOOTBLOCK_STACK,
             heap: 0,
         },
-        postcar: StageReservation {
-            image: span(windows.postcar, 0x20000),
-            writable: span(windows.postcar + 0x20000, 0x10000),
-            stack: 0x2000,
-            heap: 0,
-        },
+        postcar,
         ramstage: StageReservation {
             image: span(windows.ramstage, 0x400000),
             writable: span(windows.ramstage + 0x400000, 0xc00000),
@@ -376,7 +390,7 @@ fn resolve_for<P: IntelPlatform>(
     } else {
         requested_payload.clone()
     };
-    let mut reservations = reservations::<P>(facts, debug.flash_console)?;
+    let reservations = reservations::<P>(facts, debug.flash_console)?;
     let bios_size = reservations.firmware.size;
     if payload == "uefi" && facts.protected_mode {
         return Err(PlanError::unsupported_payload(
@@ -388,18 +402,7 @@ fn resolve_for<P: IntelPlatform>(
             "UEFI payloads do not fit in the {bios_size:#x}-byte BIOS window"
         )));
     }
-    // On 1–1.5 MiB BIOS windows, the LZ4-compressed UEFI ramstage can
-    // overlap the reset image. Use denser storage without changing the
-    // payload or the fixed flash layout. Only postcar needs the decoder.
-    let dense = payload == "uefi" && !facts.protected_mode && bios_size <= 0x18_0000;
-    if dense {
-        let postcar = &mut reservations.postcar;
-        postcar.stack = 0x1_0000;
-        // 1088 KiB for the decoder's bounded allocations, rounded up for
-        // heap metadata. Leave another 64 KiB for BSS and alignment.
-        postcar.heap = 0x12_0000;
-        postcar.writable.size = postcar.heap + postcar.stack + 0x1_0000;
-    }
+    let ramstage_compression = facts.ramstage_compression::<P>();
     let stages = [
         (IntelStage::Bootblock, "bundle-bootblock"),
         (IntelStage::Postcar, "bundle-postcar"),
@@ -411,11 +414,7 @@ fn resolve_for<P: IntelPlatform>(
         } else {
             "halt"
         };
-        let mut features = if dense && role == IntelStage::Postcar {
-            vec!["postcar-lzma".into()]
-        } else {
-            vec![bundle.into()]
-        };
+        let mut features = vec![bundle.into()];
         features.extend(debug.features());
         if selected_payload == "uefi" {
             features.push(
@@ -438,8 +437,7 @@ fn resolve_for<P: IntelPlatform>(
             compression: match role {
                 IntelStage::Bootblock => fstart_core::Compression::None,
                 IntelStage::Postcar => crate::compression::POSTCAR,
-                IntelStage::Ramstage if dense => fstart_core::Compression::Lzma,
-                IntelStage::Ramstage => crate::compression::RAMSTAGE,
+                IntelStage::Ramstage => ramstage_compression,
             },
         }
     });
@@ -729,14 +727,16 @@ mod tests {
         let default = resolve(FACTS, BuildSelection::default()).unwrap();
         assert_eq!(default.target(), "x86_64-unknown-none");
         assert_eq!(default.payload, "halt");
+        // FACTS has a 1.5 MiB BIOS region, so every payload uses LZMA.
         assert_eq!(
             default.stages.map(|stage| stage.compression),
             [
                 fstart_core::Compression::None,
                 crate::compression::POSTCAR,
-                crate::compression::RAMSTAGE
+                fstart_core::Compression::Lzma,
             ]
         );
+        assert_ne!(default.reservations.postcar.heap, 0);
         let uefi = resolve(
             FACTS,
             BuildSelection {
@@ -746,10 +746,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(uefi.stages[0].features, ["bundle-bootblock"]);
-        assert_eq!(uefi.stages[1].features, ["postcar-lzma"]);
+        assert_eq!(uefi.stages[1].features, ["bundle-postcar"]);
         assert_eq!(uefi.stages[2].compression, fstart_core::Compression::Lzma);
         assert_ne!(uefi.reservations.postcar.heap, 0);
-        assert_eq!(default.reservations.postcar.heap, 0);
         assert_eq!(uefi.stages[2].features, ["bundle-ramstage", "payload-uefi"]);
         assert_eq!(uefi.smm_features, ["bundle-smm"]);
         let units = compilation_plan(uefi).unwrap().units;
@@ -805,11 +804,20 @@ mod tests {
         assert!(smm32.rustflags.contains(&"-Zplt=yes".into()));
         for name in ["bootblock", "postcar", "ramstage"] {
             let unit = plan.unit(name).unwrap();
-            // Board ACPI, and the heap it needs, belong to the ramstage only.
+            // Board ACPI belongs to the ramstage only.
             let board_features: &[&str] = if name == "ramstage" { &["acpi"] } else { &[] };
             assert_eq!(unit.board_features, board_features);
             let script = unit.linker_script.as_ref().unwrap();
-            assert_eq!(script.contains("_FSTART_HEAP ="), name == "ramstage");
+            // FACTS has a 1.5 MiB BIOS region so postcar gets a heap for LZMA.
+            assert_eq!(script.contains("_FSTART_HEAP ="), name != "bootblock");
+            // Protected-mode boards stay on LZ4, leaving postcar without a heap.
+            let script32 = protected
+                .unit(name)
+                .unwrap()
+                .linker_script
+                .as_ref()
+                .unwrap();
+            assert_eq!(script32.contains("_FSTART_HEAP ="), name == "ramstage");
             assert!(unit.rustflags.contains(&"-Ccode-model=small".into()));
             assert!(unit.rustflags.contains(&"-Clink-arg=-no-pie".into()));
             assert!(unit.rustflags.contains(&"-Zplt=yes".into()));
@@ -860,10 +868,43 @@ mod tests {
         }
         let dense = select(0x10_0000, "uefi-ui").unwrap();
         assert_eq!(dense.stages[2].compression, fstart_core::Compression::Lzma);
+        assert_ne!(dense.reservations.postcar.heap, 0);
+        let dense_halt = select(0x10_0000, "halt").unwrap();
+        assert_eq!(
+            dense_halt.stages[2].compression,
+            fstart_core::Compression::Lzma
+        );
+        assert_ne!(dense_halt.reservations.postcar.heap, 0);
         let roomy = select(0x20_0000, "uefi-ui").unwrap();
-        assert_eq!(roomy.stages[2].compression, crate::compression::RAMSTAGE);
+        assert_eq!(roomy.stages[2].compression, Gm965::RAMSTAGE_COMPRESSION);
         assert_eq!(roomy.reservations.postcar.heap, 0);
         assert!(select(0x8_0000, "halt").is_ok());
+
+        // Board override takes precedence over both the size rule and platform default.
+        let small_lz4 = resolve(
+            FACTS.with_ramstage_compression(fstart_core::Compression::Lz4),
+            BuildSelection::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            small_lz4.stages[2].compression,
+            fstart_core::Compression::Lz4
+        );
+        assert_eq!(small_lz4.reservations.postcar.heap, 0);
+        let large_lzma = resolve(
+            BoardFacts::new(
+                FlashLayout::X86Legacy(X86LegacyFlashLayout { size: 0x20_0000 }),
+                0x20_0000,
+            )
+            .with_ramstage_compression(fstart_core::Compression::Lzma),
+            BuildSelection::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            large_lzma.stages[2].compression,
+            fstart_core::Compression::Lzma
+        );
+        assert_ne!(large_lzma.reservations.postcar.heap, 0);
     }
 
     #[test]
@@ -1099,13 +1140,13 @@ mod tests {
 
     #[test]
     fn pineview_pairing_reuses_family_reservations_with_real_car_delta() {
-        let gm = reservations::<Gm965>(FACTS, false).unwrap();
         let facts = BoardFacts::new(
             fstart_core::FlashLayout::X86Legacy(fstart_core::X86LegacyFlashLayout {
                 size: 0x1000000,
             }),
             0x1000000,
         );
+        let gm = reservations::<Gm965>(facts, false).unwrap();
         let plan = resolve_for::<Pineview>(
             facts,
             4,
