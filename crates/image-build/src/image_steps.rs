@@ -144,7 +144,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     None => None,
                 };
                 let config = image.config(ctx.board_name)?;
-                crate::assemble::assemble(
+                let out = crate::assemble::assemble(
                     ctx.files,
                     ctx.workspace_root,
                     ctx.board_dir,
@@ -160,7 +160,14 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     image.boot_image_format,
                     ctx.signing_key,
                     smm_bytes.as_deref(),
-                )?
+                )?;
+                // A whole-flash FFS image holds the settings store itself.
+                if image.full_flash_image
+                    && let Some(seed) = seed.take()
+                {
+                    seed_flash(ctx, &config, &out, &seed)?;
+                }
+                out
             }
             ImageOperation::AmdEfs(operation) => amd_efs(
                 ctx,
@@ -216,6 +223,37 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
     }
     outputs.notes.extend(ctx.settings.notes());
     Ok(outputs)
+}
+
+/// Write `seed` into the flash image at `path`, over the erased mutable
+/// region of `config` it fills exactly: the one the image reserves for the
+/// store.
+fn seed_flash(
+    ctx: &ImageContext<'_>,
+    config: &fstart_core::BoardConfig,
+    path: &Path,
+    seed: &crate::options::Seed,
+) -> Result<(), String> {
+    let extent = (seed.offset, seed.bytes.len() as u32);
+    if !crate::assemble::mutable_extents(config)?.contains(&extent) {
+        return Err(format!(
+            "settings: the image reserves no region at {:#x} of {:#x} bytes",
+            extent.0, extent.1
+        ));
+    }
+    let mut image = ctx.files.read(path)?;
+    let store = (seed.offset as usize)
+        .checked_add(seed.bytes.len())
+        .and_then(|end| image.get_mut(seed.offset as usize..end))
+        .filter(|store| store.iter().all(|&b| b == 0xff))
+        .ok_or_else(|| {
+            format!(
+                "settings: the image has no erased store at {:#x}",
+                seed.offset
+            )
+        })?;
+    store.copy_from_slice(&seed.bytes);
+    ctx.files.write(path, &image)
 }
 
 fn ffs_artifact(ffs: Option<&Path>, format: &str) -> Result<PathBuf, String> {
