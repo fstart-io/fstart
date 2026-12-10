@@ -1,4 +1,5 @@
 //! Trusted CI-side tooling. Downloaded artifacts are data, never executables.
+mod archive;
 mod nightly;
 mod sdk;
 
@@ -50,6 +51,17 @@ enum Action {
     PackSdk {
         #[arg(long)]
         root: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Add the web assemblers of older bundle formats, from their newest
+    /// published release, to the Pages site in `out`.
+    ArchiveSites {
+        #[arg(long, env = "GITHUB_REPOSITORY", default_value = "fstart-io/fstart")]
+        repo: String,
+        /// The release proxy the archived sites download through.
+        #[arg(long)]
+        proxy: String,
         #[arg(long)]
         out: PathBuf,
     },
@@ -117,6 +129,7 @@ fn main() -> Result<()> {
             tag.as_deref().filter(|s| !s.is_empty()),
         ),
         Action::PackSdk { root, out } => sdk::archive(&root, &out),
+        Action::ArchiveSites { repo, proxy, out } => archive::sites(&repo, &proxy, &out, &mut gh),
         Action::ReportFailure {
             repo,
             run_id,

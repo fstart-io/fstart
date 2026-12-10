@@ -220,6 +220,14 @@ The `pages` job deploys it before the release is published. Bundles stay on
 Releases and do not count against Pages' 1 GB limit. Each nightly also
 carries the site as `image-web.zip`, matching its bundles exactly.
 
+A page opens only bundles of its own format, so the job also runs
+`fstart-release archive-sites`: for each older format that a published
+release still uses, it unpacks the `image-web.zip` of that format's newest
+release into `format-<N>/` and lists it in `archives.json`. Choosing such a
+release on the current page opens `format-<N>/?api=tags/<tag>`, where a
+static copy of the GitHub API's release list names only that release.
+Nightlies expire after 30 days, and so do the archived sites.
+
 Setup:
 
 - **Settings → Pages → Source: GitHub Actions.**
