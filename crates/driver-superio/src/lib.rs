@@ -12,6 +12,7 @@ pub mod ite_env;
 pub mod ite_gpio;
 pub mod nct6687d;
 pub mod nct6776;
+pub mod nct6791d;
 pub mod nct6797d;
 mod nsc;
 pub mod nuvoton;
