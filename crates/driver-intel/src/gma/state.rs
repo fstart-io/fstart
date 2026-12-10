@@ -265,7 +265,9 @@ impl GmaDisplayState {
                     }
                     mode
                 } else {
-                    crate::gma::choose_mode(resources, &candidate)?
+                    crate::gma::choose_mode_where(resources, &candidate, |mode| {
+                        G::accepts_mode(config.cpu, port, mode)
+                    })?
                 };
                 fstart_log::info!(
                     "intel-gma: connector {:?} mode {}x{}@{}kHz",

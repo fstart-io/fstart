@@ -40,6 +40,13 @@ pub(crate) fn output_pipe<G: GenerationOps>(
             .iter()
             .find(|pipe| crate::gma::port::legacy_gmch_port_can_use_pipe(cpu, port, **pipe))
             .ok_or(GmaError::UnsupportedPort)?,
+        // Lynx Point's one FDI receiver takes pipe A (Linux `intel_crt_init`).
+        Generation::Haswell if port == Port::Vga => {
+            if !available.contains(&Pipe::A) {
+                fstart_log::warn!("intel-gma: VGA needs pipe A, which another output took");
+            }
+            Pipe::A
+        }
         Generation::Skylake
             if !matches!(
                 port,
@@ -175,6 +182,12 @@ pub(crate) trait GenerationOps: sealed::Sealed {
     /// could read exist only on the generations that implement it.
     fn port_detect(_mmio: &Mmio, _cpu: Cpu, _initialize: bool) -> Option<PortDetectState> {
         None
+    }
+
+    /// Whether `port` can drive `mode`; probing takes the first EDID mode
+    /// that passes.
+    fn accepts_mode(_cpu: Cpu, _port: Port, _mode: &Mode) -> bool {
+        true
     }
 
     /// Whether [`Self::hotplug_detect`] reports real events. Without it, a

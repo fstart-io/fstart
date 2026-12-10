@@ -133,6 +133,18 @@ const PORTS_DDI: &[Port] = &[
     Port::DpC,
     Port::DpD,
 ];
+/// Desktop Haswell adds VGA through FDI to the Lynx Point-H DAC.
+const PORTS_HASWELL: &[Port] = &[
+    Port::Edp,
+    Port::Vga,
+    Port::HdmiA,
+    Port::HdmiB,
+    Port::HdmiC,
+    Port::DpA,
+    Port::DpB,
+    Port::DpC,
+    Port::DpD,
+];
 /// Haswell ULT/ULX (Lynx Point-LP) expose DDI A, B, C (no DDI-D).
 const PORTS_HASWELL_LP: &[Port] = &[
     Port::Edp,
@@ -257,9 +269,14 @@ pub const fn caps_for(cpu: Cpu) -> PlatformCaps {
             generation: Generation::Haswell,
             cpu,
             pipes: PIPES_ABC,
-            ports: PORTS_DDI,
+            // VGA is implemented for Haswell only.
+            ports: if matches!(cpu, Cpu::Haswell) {
+                PORTS_HASWELL
+            } else {
+                PORTS_DDI
+            },
             has_pch_split: true,
-            has_fdi: false,
+            has_fdi: matches!(cpu, Cpu::Haswell),
             has_gmbus: true,
             has_lvds: false,
             has_ddi: true,
@@ -569,6 +586,7 @@ pub(crate) fn detected_ports(
     match caps_for(cpu).generation {
         Generation::I945 | Generation::G45 => Some(port_detect::legacy_gmch_detected(&mmio, cpu)),
         Generation::Ironlake => Some(generation::ironlake::port_detect::detect(&mmio, false)),
+        Generation::Haswell => Some(generation::haswell::detect_ports(&mmio, cpu).valid_ports()),
         _ => None,
     }
 }
