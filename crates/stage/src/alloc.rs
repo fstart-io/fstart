@@ -1,13 +1,17 @@
 //! The stage's global allocator: a linked-list heap over the linker-owned
 //! arena, so a dropped buffer's memory is reused.
 //!
-//! [`init`] hands the arena over at stage entry. That reference to
-//! `_FSTART_HEAP` is reachable from the entry point, so a stage without a heap
-//! that selects the allocator fails to link even when nothing allocates.
+//! The first allocation initializes the heap from `_FSTART_HEAP` and
+//! `_FSTART_HEAP_SIZE`. Section garbage collection drops the allocator and
+//! those symbol references when nothing the stage runs can allocate (for
+//! example, a postcar linking only the LZ4 decoder), so a heapless stage can
+//! still compile against the same allocator without a linker-reserved arena.
+//! Any reachable allocation still requires the linker script to provide the
+//! heap symbols.
 //!
 //! The spin lock must not be taken by an interrupt or exception handler that
 //! may have interrupted an allocation; panic and logging paths do not
-//! allocate. An x86 stage with a heap must enter with caching enabled: the
+//! allocate. An x86 stage that allocates must run with caching enabled: the
 //! lock's locked RMW hangs with CR0.CD=1 on i945.
 
 use core::alloc::{GlobalAlloc, Layout};
@@ -31,9 +35,19 @@ impl StageHeap {
 // arena it was given.
 unsafe impl GlobalAlloc for StageHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        self.0
-            .lock()
-            .allocate_first_fit(layout)
+        let mut heap = self.0.lock();
+        #[cfg(target_os = "none")]
+        if heap.bottom().is_null() {
+            // Defined by the stage's linker script.
+            unsafe extern "C" {
+                static mut _FSTART_HEAP: u8;
+                static _FSTART_HEAP_SIZE: usize;
+            }
+            // SAFETY: the link reserves the arena for the allocator alone, and
+            // this lock guards the one-time initialization of the empty heap.
+            unsafe { heap.init(&raw mut _FSTART_HEAP, _FSTART_HEAP_SIZE) };
+        }
+        heap.allocate_first_fit(layout)
             .map_or(ptr::null_mut(), NonNull::as_ptr)
     }
 
@@ -51,24 +65,6 @@ unsafe impl GlobalAlloc for StageHeap {
 #[cfg(target_os = "none")]
 #[global_allocator]
 static ALLOCATOR: StageHeap = StageHeap::empty();
-
-/// Give the stage heap to the allocator, before anything allocates.
-#[cfg(target_os = "none")]
-pub(crate) fn init() {
-    // Defined by the stage's linker script.
-    unsafe extern "C" {
-        static mut _FSTART_HEAP: u8;
-        static _FSTART_HEAP_SIZE: usize;
-    }
-    // SAFETY: the link reserves the arena for the allocator alone, and the
-    // stage entry calls this once, before any allocation.
-    unsafe {
-        ALLOCATOR
-            .0
-            .lock()
-            .init(&raw mut _FSTART_HEAP, _FSTART_HEAP_SIZE)
-    };
-}
 
 #[cfg(test)]
 mod tests {
