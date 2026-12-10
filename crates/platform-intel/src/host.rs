@@ -908,6 +908,26 @@ mod tests {
     }
 
     #[test]
+    fn baytrail_defaults_to_lzma_ramstage() {
+        let facts = BoardFacts::new(
+            fstart_core::FlashLayout::X86Legacy(fstart_core::X86LegacyFlashLayout {
+                size: 0x20_0000,
+            }),
+            0x20_0000,
+        );
+        let plan = resolve_for::<crate::baytrail::Baytrail>(
+            facts,
+            4,
+            false,
+            BuildSelection::default(),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.stages[2].compression, fstart_core::Compression::Lzma);
+        assert_ne!(plan.reservations.postcar.heap, 0);
+    }
+
+    #[test]
     fn protected_mode_rejects_uefi_as_unsupported_payload() {
         let protected = FACTS.with_protected_mode();
         for payload in ["uefi", "uefi-basic", "uefi-ui"] {
