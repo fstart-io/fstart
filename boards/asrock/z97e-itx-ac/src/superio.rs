@@ -69,7 +69,7 @@ pub fn setup(resume: bool, after_power_failure: AfterPowerFailure) -> Result<(),
         Function::Watchdog,
         Function::GpioBaseDecode,
     ])?;
-    sio.configure_gpio(&[
+    sio.configure_gpio_banks(&[
         (
             Gpio8,
             Configured {

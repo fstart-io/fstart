@@ -7,6 +7,9 @@
 //! `superio/nuvoton/nct6776`. Linux `nct6775` identifies the family by the
 //! chip ID with the low three bits masked.
 
+pub use crate::nuvoton::{
+    ACPI_E0, ACPI_E4, ACPI_LDN, AfterPowerFailure, GpioBankConfig, HWM_LDN, NuvotonChip,
+};
 use crate::{IoResource, IrqResource, SuperIo, SuperIoChip, SuperIoConfig};
 use fstart_core::services::device::DeviceError;
 use tock_registers::{
@@ -16,8 +19,6 @@ use tock_registers::{
 };
 
 pub const FDC_LDN: u8 = 0x00;
-pub const ACPI_LDN: u8 = 0x0a;
-pub const HWM_LDN: u8 = 0x0b;
 pub const CIR_WAKEUP_LDN: u8 = 0x0e;
 pub const DEEP_SLEEP_LDN: u8 = 0x16;
 pub const GPIOA_LDN: u8 = 0x17;
@@ -143,29 +144,6 @@ register_bitfields![u8,
         LPT_EN OFFSET(1) NUMBITS(1) [],
         CLK_24M_48M_SEL OFFSET(0) NUMBITS(1) []
     ],
-    /// ACPI LDN CRE0 (VRTC).
-    pub ACPI_E0 [
-        DIS_PSIN OFFSET(7) NUMBITS(1) [],
-        KB_WAKE OFFSET(6) NUMBITS(1) [],
-        MS_WAKE OFFSET(5) NUMBITS(1) [],
-        MSRKEY OFFSET(4) NUMBITS(1) [],
-        CIR_WAKE OFFSET(3) NUMBITS(1) [],
-        KB_MS_SWAP OFFSET(2) NUMBITS(1) [],
-        MSXKEY OFFSET(1) NUMBITS(1) [],
-        KB_ANY_CHARACTER OFFSET(0) NUMBITS(1) []
-    ],
-    /// ACPI LDN CRE4 (VRTC).
-    pub ACPI_E4 [
-        POWER_LOSS OFFSET(5) NUMBITS(2) [
-            AlwaysOff = 0,
-            AlwaysOn = 1,
-            PreviousState = 2,
-            UserDefined = 3
-        ],
-        VSBSW_EN OFFSET(4) NUMBITS(1) [],
-        KB_WAKE_ANY_KEY OFFSET(3) NUMBITS(1) [],
-        WAKE_HUNT OFFSET(2) NUMBITS(1) []
-    ],
     /// ACPI LDN CRE6 (VRTC). Bit 6 is the read-only SKTOCC# status.
     pub ACPI_E6 [
         ENMDAT_UP OFFSET(7) NUMBITS(1) [],
@@ -276,6 +254,10 @@ impl SuperIoChip for Nct6776Chip {
         Ok(())
     }
 }
+impl NuvotonChip for Nct6776Chip {
+    type Bank = GpioBank;
+    const NAME: &'static str = "NCT6776";
+}
 pub type Nct6776 = SuperIo<Nct6776Chip>;
 
 /// The board's multifunction pin routing and strap overrides, written whole.
@@ -305,9 +287,8 @@ pub enum GpioBank {
     GpioA,
 }
 
-impl GpioBank {
-    /// `(ldn, CR30 bit)` that activates the bank.
-    const fn activation(self) -> (u8, u8) {
+impl crate::nuvoton::GpioBank for GpioBank {
+    fn activation(self) -> (u8, u8) {
         match self {
             Self::Gpio0 => (8, 1),
             Self::GpioA => (8, 2),
@@ -323,8 +304,7 @@ impl GpioBank {
         }
     }
 
-    /// `(ldn, I/O register)`; the data register follows it.
-    const fn io_register(self) -> (u8, u8) {
+    fn io_register(self) -> (u8, u8) {
         match self {
             Self::Gpio0 => (8, 0xe0),
             Self::Gpio1 => (8, 0xf0),
@@ -339,28 +319,6 @@ impl GpioBank {
             Self::GpioA => (GPIOA_LDN, 0xe0),
         }
     }
-}
-
-/// One bank's activation and, when active, its direction and output latch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GpioBankConfig {
-    Inactive,
-    /// Activate without touching the direction or data registers.
-    Active,
-    /// `inputs`: bit set = input. `outputs`: latch for output pins; written
-    /// after the direction, because the chip ignores data writes to inputs.
-    Configured {
-        inputs: u8,
-        outputs: Option<u8>,
-    },
-}
-
-/// Power state after AC loss, `CRE4[6:5]` of the ACPI LDN.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterPowerFailure {
-    Off,
-    On,
-    PreviousState,
 }
 
 /// ACPI LDN policy.
@@ -396,22 +354,6 @@ pub struct HwmConfig {
 }
 
 impl Nct6776 {
-    fn require_chip(&self) -> Result<(), DeviceError> {
-        let id = self.read_chip_id();
-        if !Nct6776Chip::matches_chip_id(id) {
-            fstart_log::error!("NCT6776: unexpected chip ID {:#06x}", id);
-            return Err(DeviceError::InitFailed);
-        }
-        Ok(())
-    }
-
-    fn session(&mut self, f: impl FnOnce(&Self)) -> Result<(), DeviceError> {
-        self.enter_config();
-        let result = self.require_chip().map(|()| f(self));
-        self.exit_config();
-        result
-    }
-
     /// Write the board's pin routing in register order, as the bootblock must
     /// before any routed function is used.
     pub fn configure_pins(&mut self, pins: &PinMux) -> Result<(), DeviceError> {
@@ -425,36 +367,10 @@ impl Nct6776 {
         })
     }
 
-    /// Activate or deactivate each listed bank, then program its pins.
-    pub fn configure_gpio(
-        &mut self,
-        banks: &[(GpioBank, GpioBankConfig)],
-    ) -> Result<(), DeviceError> {
-        self.session(|s| {
-            for &(bank, config) in banks {
-                let (ldn, bit) = bank.activation();
-                s.logical_device(ldn)
-                    .set_activation_bit(bit, config != GpioBankConfig::Inactive);
-                if let GpioBankConfig::Configured { inputs, outputs } = config {
-                    let (ldn, io) = bank.io_register();
-                    let mut device = s.logical_device(ldn);
-                    device.write(io, inputs);
-                    if let Some(outputs) = outputs {
-                        device.write(io + 1, outputs);
-                    }
-                }
-            }
-        })
-    }
-
     /// Keyboard wake on any key, the AC-loss policy and pin 70 (coreboot
     /// `nuvoton_common_init` and the board's ACPI LDN resources).
     pub fn configure_acpi(&mut self, config: &AcpiConfig) -> Result<(), DeviceError> {
-        let power_loss = match config.after_power_failure {
-            AfterPowerFailure::Off => ACPI_E4::POWER_LOSS::AlwaysOff,
-            AfterPowerFailure::On => ACPI_E4::POWER_LOSS::AlwaysOn,
-            AfterPowerFailure::PreviousState => ACPI_E4::POWER_LOSS::PreviousState,
-        };
+        let power_loss = config.after_power_failure.field();
         self.session(|s| {
             s.logical_device(ACPI_LDN);
             s.register::<ACPI_E6::Register>(0xe6)
@@ -483,17 +399,6 @@ impl Nct6776 {
             s.register::<HWM_30::Register>(0x30)
                 .write(config.fan_sources + HWM_30::ACTIVE::SET);
         })
-    }
-
-    /// Switch 3VSB to the DIMMs through 3VSBSW# while in S3 (ACPI LDN
-    /// `CRE4[4]`). Write-only, without a chip-ID check or logging, for the
-    /// S3-entry SMI.
-    pub fn enable_s3_dram_power(&mut self) {
-        self.enter_config();
-        self.logical_device(ACPI_LDN);
-        self.register::<ACPI_E4::Register>(0xe4)
-            .modify(ACPI_E4::VSBSW_EN::SET);
-        self.exit_config();
     }
 
     /// Turn off functions outside the generic inventory.
