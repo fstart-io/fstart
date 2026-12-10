@@ -2,8 +2,7 @@
 //!
 //! Used by stages linked as one ELF with two address ranges:
 //! - an RO-only `PROLOG` below 4 GiB (reset vector, 16/32-bit startup,
-//!   prolog page-table setup, long-mode switch, and identity-mapped
-//!   trampolines), and
+//!   prolog page-table setup and long-mode switch), and
 //! - a 64-bit body entered at `_start_body(handoff_ptr: usize)` in `%rdi`,
 //!   linked either at a fixed DRAM address (load-and-jump) or at a 2 MiB-aligned
 //!   virtual alias above 4 GiB (XIP-alias).
@@ -240,8 +239,8 @@ core::arch::global_asm!(
     "addl $8, %ebx",
     "addl $0x1000, %eax",
     "loop 3b",
-    // CR0.WP, so the read-only alias PTEs also hold for ring 0, as they do
-    // after `_xip_alias_switch_and_jump`. The reset entry cleared it.
+    // CR0.WP, so the read-only alias PTEs also hold for ring 0. The reset
+    // entry cleared it.
     "movl %cr0, %eax",
     "orl $0x10000, %eax",
     "movl %eax, %cr0",
@@ -250,77 +249,3 @@ core::arch::global_asm!(
     "jmp _prolog_enter_long_mode",
     options(att_syntax),
 );
-
-// Identity-mapped 64-bit trampoline in PROLOG (outside the DRAM body):
-// copies `len` bytes from `src_phys` to `dst_entry`, then jumps to
-// `dst_entry` with `handoff_ptr` in `%rdi`.
-// ABI: extern "C" fn(dst_entry: u64, src_phys: u64, len: u64, handoff_ptr: u64) -> !
-#[cfg(target_os = "none")]
-core::arch::global_asm!(
-    ".section .prolog.text.load_jump_trampoline, \"ax\"",
-    ".code64",
-    ".global _load_and_jump_trampoline",
-    "_load_and_jump_trampoline:",
-    "movq %rdi, %r8",
-    "movq %rcx, %r9",
-    "movq %rdx, %rcx",
-    "cld",
-    "rep movsb",
-    "movq %r9, %rdi",
-    "jmp *%r8",
-    options(att_syntax),
-);
-
-// Identity-mapped 64-bit trampoline in PROLOG: latches CR0.WP, loads
-// `new_cr3`, and jumps to `entry` with `handoff_ptr` in `%rdi`.
-// ABI: extern "C" fn(entry: u64, handoff_ptr: u64, new_cr3: u64) -> !
-#[cfg(target_os = "none")]
-core::arch::global_asm!(
-    ".section .prolog.text.xip_alias_trampoline, \"ax\"",
-    ".code64",
-    ".global _xip_alias_switch_and_jump",
-    "_xip_alias_switch_and_jump:",
-    "movq %rdi, %rcx",
-    "movq %rsi, %rdi",
-    "movq %cr0, %rax",
-    "orq $0x10000, %rax", // CR0.WP
-    "movq %rax, %cr0",
-    "movq %rdx, %cr3",
-    "jmp *%rcx",
-    options(att_syntax),
-);
-
-#[cfg(target_os = "none")]
-unsafe extern "C" {
-    fn _load_and_jump_trampoline(dst_entry: u64, src_phys: u64, len: u64, handoff_ptr: u64) -> !;
-    fn _xip_alias_switch_and_jump(entry: u64, handoff_ptr: u64, new_cr3: u64) -> !;
-}
-
-/// Copy `len` bytes from `src_phys` to `dst_entry` via the identity-mapped
-/// prolog trampoline and jump to `dst_entry` with `handoff_ptr` in `%rdi`.
-///
-/// # Safety
-/// The trampoline must be linked in identity-mapped memory outside
-/// `[dst_entry..dst_entry + len)`. `src_phys` must point to a valid 64-bit
-/// body image of `len` bytes that does not overlap the destination (the copy
-/// runs forward), and `handoff_ptr` must be 0 or point to memory outside the
-/// target body's image, BSS, and stack.
-#[cfg(target_os = "none")]
-pub unsafe fn load_and_jump(dst_entry: u64, src_phys: u64, len: u64, handoff_ptr: u64) -> ! {
-    // SAFETY: caller upholds trampoline and target body invariants.
-    unsafe { _load_and_jump_trampoline(dst_entry, src_phys, len, handoff_ptr) }
-}
-
-/// Switch `CR3` to `new_cr3` with `CR0.WP` latched via the identity-mapped
-/// prolog trampoline and jump to `entry` with `handoff_ptr` in `%rdi`.
-///
-/// # Safety
-/// The trampoline must be linked in identity-mapped memory that remains mapped
-/// in both the current and `new_cr3` page tables. `entry` must be mapped by
-/// `new_cr3`, and `handoff_ptr` must be 0 or point to memory outside the
-/// target body's BSS and stack.
-#[cfg(target_os = "none")]
-pub unsafe fn xip_alias_switch_and_jump(entry: u64, handoff_ptr: u64, new_cr3: u64) -> ! {
-    // SAFETY: caller upholds trampoline, page-table, and target body invariants.
-    unsafe { _xip_alias_switch_and_jump(entry, handoff_ptr, new_cr3) }
-}

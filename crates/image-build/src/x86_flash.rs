@@ -160,6 +160,12 @@ impl X86FlashAssembly {
         let mut flash = vec![0xffu8; size];
         let mut notes = Vec::new();
 
+        let prolog_off = cfg
+            .prolog
+            .base
+            .checked_sub(flash_base)
+            .ok_or("x86 prolog lies below the flash")? as usize;
+
         // 1. Overlay only the identity-mapped prolog PT_LOAD segments at top of 4 GiB.
         overlay_elf_segments_range(
             stage_elf,
@@ -179,7 +185,6 @@ impl X86FlashAssembly {
         let ffs_end = ffs_offset
             .checked_add(ffs.len())
             .ok_or("FFS range overflows the x86 flash")?;
-        let prolog_off = (cfg.prolog.base - flash_base) as usize;
         if ffs_end > prolog_off {
             return Err(format!(
                 "x86 prolog+body flash regions overlap (ffs=[{ffs_offset:#x}..{ffs_end:#x}), prolog={prolog_off:#x})"
@@ -302,7 +307,7 @@ impl X86FlashAssembly {
             cfg.prolog.size,
         )?
         .ok_or("missing _fstart_prolog_config in prolog")?;
-        let cfg_flash_off = (cfg.prolog.base - flash_base) as usize + cfg_off;
+        let cfg_flash_off = prolog_off + cfg_off;
         let fields = [
             PROLOG_CONFIG_MAGIC,
             body_phys,

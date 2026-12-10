@@ -508,11 +508,9 @@ impl X86PrologBody {
         // Discard legacy monolithic page-table setup and the inactive prolog shape.
         let extra_discard = match self.shape {
             X86BodyShape::XipAlias { .. } => {
-                " *(.text.asm._fstart_identity_tables) *(.prolog.text.load_jump) *(.prolog.text.load_jump_trampoline)"
+                " *(.text.asm._fstart_identity_tables) *(.prolog.text.load_jump)"
             }
-            X86BodyShape::LoadAndJump { .. } => {
-                " *(.prolog.text.xip_alias) *(.prolog.text.xip_alias_trampoline)"
-            }
+            X86BodyShape::LoadAndJump { .. } => " *(.prolog.text.xip_alias)",
         };
         writeln!(
             out,

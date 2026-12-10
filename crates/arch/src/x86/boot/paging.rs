@@ -174,30 +174,23 @@ impl IdentityTables {
         current_cr3: u64,
         alias_vaddr: u64,
     ) -> Result<(), ServiceError> {
-        let present = PageTableFlags::PRESENT.bits();
-        if !(XIP_GIB_4..XIP_GIB_512).contains(&alias_vaddr) {
+        let alias = VirtAddr::try_new(alias_vaddr).map_err(|_| ServiceError::InvalidParam)?;
+        // The identity map and the alias share PML4 entry 0 (the low 512 GiB).
+        if alias_vaddr < 1 << 32 || u16::from(alias.p4_index()) != 0 {
             return Err(ServiceError::InvalidParam);
         }
-        let pdpt_idx = ((alias_vaddr >> 30) & 0x1ff) as usize;
-        // SAFETY: live identity-mapped tables in `current_cr3` and `self.base`.
-        let src_pml4 = unsafe { &*((current_cr3 & XIP_ADDR_MASK) as *const [u64; 512]) };
-        if src_pml4[0] & present == 0 {
+        let index = alias.p3_index();
+        // Copy the entry out before borrowing these tables: the two roots may
+        // share a PDPT.
+        // SAFETY: the caller's live tables are identity mapped.
+        let entry =
+            unsafe { low_pdpt(current_cr3) }.ok_or(ServiceError::InvalidParam)?[index].clone();
+        // SAFETY: these tables are identity mapped and `self` owns them.
+        let own = unsafe { low_pdpt(self.base) }.ok_or(ServiceError::InvalidParam)?;
+        if !entry.flags().contains(PageTableFlags::PRESENT) || !own[index].is_unused() {
             return Err(ServiceError::InvalidParam);
         }
-        let src_pdpt = unsafe { &*((src_pml4[0] & XIP_ADDR_MASK) as *const [u64; 512]) };
-        let entry = src_pdpt[pdpt_idx];
-        if entry & present == 0 {
-            return Err(ServiceError::InvalidParam);
-        }
-        let dst_pml4 = unsafe { &*(self.base as *const [u64; 512]) };
-        if dst_pml4[0] & present == 0 {
-            return Err(ServiceError::InvalidParam);
-        }
-        let dst_pdpt = unsafe { &mut *((dst_pml4[0] & XIP_ADDR_MASK) as *mut [u64; 512]) };
-        if dst_pdpt[pdpt_idx] & present != 0 {
-            return Err(ServiceError::InvalidParam);
-        }
-        dst_pdpt[pdpt_idx] = entry;
+        own[index] = entry;
         Ok(())
     }
 }
@@ -320,148 +313,22 @@ pub fn load_cr3(value: u64) {
     }
 }
 
-const XIP_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
-const XIP_GIB_4: u64 = 1 << 32;
-const XIP_GIB_512: u64 = 1 << 39;
-/// Maximum virtual window mapped by one 4 KiB page table (`pt_alias`): 2 MiB.
-pub const XIP_ALIAS_WINDOW_MAX: u64 = 2 * 1024 * 1024;
-/// Directory entry flags: Present | Writable | User | Accessed.
-const XIP_DIR_FLAGS: u64 = 0x027;
-/// Read-only 4 KiB PTE flags: Present | User | Accessed (WRITABLE clear).
-const XIP_PTE_RO_FLAGS: u64 = 0x025;
-
-/// Page tables for aliasing one 2 MiB-aligned virtual window in
-/// `[4 GiB, 512 GiB)` to a 4 KiB-aligned physical flash range while keeping
-/// the low 4 GiB identity map.
-#[repr(C, align(4096))]
-pub struct XipAliasTables {
-    pub pml4: [u64; 512],
-    pub pdpt: [u64; 512],
-    pub pd_alias: [u64; 512],
-    pub pt_alias: [u64; 512],
-}
-
-impl XipAliasTables {
-    pub const fn new() -> Self {
-        Self {
-            pml4: [0; 512],
-            pdpt: [0; 512],
-            pd_alias: [0; 512],
-            pt_alias: [0; 512],
-        }
-    }
-}
-
-impl Default for XipAliasTables {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Build `tables` from `base_cr3`, keeping the low 4 GiB identity map
-/// (`pdpt[0..4]`) and mapping `[alias_vaddr .. +size)` read-only to
-/// `[phys_base .. +size)`.
-///
-/// Copies only `pdpt[0..4]` so any existing above-4 GiB alias in `base_cr3`
-/// is replaced cleanly.
+/// The page-directory-pointer table behind PML4 entry 0 of the tables `cr3`
+/// names, if that entry is present.
 ///
 /// # Safety
-/// `base_cr3` must point to live identity-mapped tables whose low-4 GiB
-/// directories remain valid while `tables` is active; `tables` must be
-/// identity-mapped and remain reserved while installed in CR3.
-pub unsafe fn build_xip_alias_tables(
-    tables: &mut XipAliasTables,
-    base_cr3: u64,
-    alias_vaddr: u64,
-    phys_base: u64,
-    size: u64,
-) -> Result<u64, ServiceError> {
-    let present = PageTableFlags::PRESENT.bits();
-    if !(XIP_GIB_4..XIP_GIB_512).contains(&alias_vaddr)
-        || !alias_vaddr.is_multiple_of(XIP_ALIAS_WINDOW_MAX)
-        || !phys_base.is_multiple_of(4096)
-        || size == 0
-        || !size.is_multiple_of(4096)
-        || size > XIP_ALIAS_WINDOW_MAX
-        || phys_base.checked_add(size).is_none()
-    {
-        return Err(ServiceError::InvalidParam);
-    }
-    let src_pml4_addr = base_cr3 & XIP_ADDR_MASK;
-    if src_pml4_addr == 0 {
-        return Err(ServiceError::InvalidParam);
-    }
-    // SAFETY: caller guarantees `base_cr3` points to live identity-mapped tables.
-    let src_pml4 = unsafe { &*(src_pml4_addr as *const [u64; 512]) };
-    if src_pml4[0] & present == 0 {
-        return Err(ServiceError::InvalidParam);
-    }
-    let src_pdpt = unsafe { &*((src_pml4[0] & XIP_ADDR_MASK) as *const [u64; 512]) };
-
-    tables.pml4.fill(0);
-    tables.pdpt.fill(0);
-    tables.pd_alias.fill(0);
-    tables.pt_alias.fill(0);
-
-    // Keep low 4 GiB identity mapping only; drop any prior above-4 GiB alias.
-    tables.pdpt[..4].copy_from_slice(&src_pdpt[..4]);
-
-    let pages = (size / 4096) as usize;
-    for (i, pte) in tables.pt_alias.iter_mut().take(pages).enumerate() {
-        *pte = (phys_base + (i as u64) * 4096) | XIP_PTE_RO_FLAGS;
-    }
-    let pdpt_idx = ((alias_vaddr >> 30) & 0x1ff) as usize;
-    let pd_idx = ((alias_vaddr >> 21) & 0x1ff) as usize;
-    tables.pd_alias[pd_idx] = (tables.pt_alias.as_ptr() as u64) | XIP_DIR_FLAGS;
-    tables.pdpt[pdpt_idx] = (tables.pd_alias.as_ptr() as u64) | XIP_DIR_FLAGS;
-    tables.pml4[0] = (tables.pdpt.as_ptr() as u64) | XIP_DIR_FLAGS;
-    Ok(tables.pml4.as_ptr() as u64)
-}
-
-/// Walk the active `CR3` 4-level page tables to translate `vaddr` into its
-/// backing physical address. Assumes all page-table frames are identity-mapped
-/// below 4 GiB.
-pub fn translate_active_vaddr(vaddr: u64) -> Option<u64> {
-    let present = PageTableFlags::PRESENT.bits();
-    let huge = PageTableFlags::HUGE_PAGE.bits();
-    let pml4_addr = read_cr3() & XIP_ADDR_MASK;
-    if pml4_addr == 0 {
-        return None;
-    }
-    let pml4_idx = ((vaddr >> 39) & 0x1ff) as usize;
-    let pdpt_idx = ((vaddr >> 30) & 0x1ff) as usize;
-    let pd_idx = ((vaddr >> 21) & 0x1ff) as usize;
-    let pt_idx = ((vaddr >> 12) & 0x1ff) as usize;
-    // SAFETY: active CR3 page-table frames are identity-mapped in low 4 GiB.
-    unsafe {
-        let pml4 = &*(pml4_addr as *const [u64; 512]);
-        let pml4e = pml4[pml4_idx];
-        if pml4e & present == 0 {
-            return None;
-        }
-        let pdpt = &*((pml4e & XIP_ADDR_MASK) as *const [u64; 512]);
-        let pdpte = pdpt[pdpt_idx];
-        if pdpte & present == 0 {
-            return None;
-        }
-        if pdpte & huge != 0 {
-            return Some((pdpte & 0x000f_ffff_c000_0000) | (vaddr & 0x3fff_ffff));
-        }
-        let pd = &*((pdpte & XIP_ADDR_MASK) as *const [u64; 512]);
-        let pde = pd[pd_idx];
-        if pde & present == 0 {
-            return None;
-        }
-        if pde & huge != 0 {
-            return Some((pde & 0x000f_ffff_ffe0_0000) | (vaddr & 0x1f_ffff));
-        }
-        let pt = &*((pde & XIP_ADDR_MASK) as *const [u64; 512]);
-        let pte = pt[pt_idx];
-        if pte & present == 0 {
-            return None;
-        }
-        Some((pte & XIP_ADDR_MASK) | (vaddr & 0xfff))
-    }
+/// `cr3` names live, identity-mapped page tables, and no other reference to
+/// that table is alive while the returned one is.
+unsafe fn low_pdpt<'a>(cr3: u64) -> Option<&'a mut PageTable> {
+    let root = PhysFrame::<Size4KiB>::containing_address(PhysAddr::try_new(cr3).ok()?);
+    // SAFETY: the caller's tables are identity mapped.
+    let pml4 = unsafe { &*(root.start_address().as_u64() as *const PageTable) };
+    let entry = &pml4[0];
+    entry
+        .flags()
+        .contains(PageTableFlags::PRESENT)
+        // SAFETY: a present PML4 entry of live tables names a PDPT frame.
+        .then(|| unsafe { &mut *(entry.addr().as_u64() as *mut PageTable) })
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -578,54 +445,21 @@ mod tests {
     }
 
     #[test]
-    fn xip_alias_tables_map_alias_ro_and_preserve_into_identity_tables() {
-        let base_tables = heap(false, &[]).unwrap();
-        for alias in [0x1_0000_0000u64, 0x7f_c000_0000, 0x7f_ffe0_0000] {
-            let alias_tables = std::boxed::Box::leak(std::boxed::Box::new(XipAliasTables::new()));
-            let cr3 = unsafe {
-                build_xip_alias_tables(
-                    alias_tables,
-                    base_tables.base,
-                    alias,
-                    0xffe0_0000,
-                    0x10_0000,
-                )
-            }
-            .unwrap();
-            let mut alias_view = IdentityTables {
-                base: cr3,
-                used: 0,
-                capacity: 0,
-            };
-            // Low 4 GiB identity map stays intact; alias maps RO to flash.
-            assert_eq!(translate(&mut alias_view, 0x10_0000), Some(0x10_0000));
-            assert_eq!(translate(&mut alias_view, alias), Some(0xffe0_0000));
-            assert_eq!(
-                translate(&mut alias_view, alias + 0x0f_f123),
-                Some(0xffef_f123)
-            );
-            assert_eq!(translate(&mut alias_view, alias + 0x10_0000), None);
-            assert_eq!(
-                alias_tables.pt_alias[0] & PageTableFlags::WRITABLE.bits(),
-                0
-            );
-
-            // Preserve the alias into newly built IdentityTables (both 2 MiB and 1 GiB leaves)
-            // alongside a 64-bit PCI BAR at a non-colliding address.
-            let bar = if alias == 0x1_0000_0000 {
-                0x2_0000_0000
-            } else {
-                0x1_0000_0000
-            };
-            for gib in [false, true] {
-                let mut id = heap(gib, &[(bar, 0x100_0000)]).unwrap();
-                unsafe { id.preserve_xip_alias(cr3, alias) }.unwrap();
-                assert_eq!(translate(&mut id, bar), Some(bar));
-                assert_eq!(translate(&mut id, alias + 0x2000), Some(0xffe0_2000));
-            }
-            // A colliding span in the same 1 GiB PDPT slot must be rejected.
-            let mut colliding = heap(false, &[(alias, 0x100_0000)]).unwrap();
-            assert!(unsafe { colliding.preserve_xip_alias(cr3, alias) }.is_err());
+    fn an_alias_survives_into_new_tables_unless_its_slot_is_taken() {
+        let alias = 0x7f_c000_0000u64;
+        // Live tables that map the alias slot, and a BAR elsewhere.
+        let live = heap(false, &[(alias, 0x20_0000)]).unwrap();
+        let bar = 0x1_0000_0000u64;
+        for gib in [false, true] {
+            let mut new = heap(gib, &[(bar, 0x100_0000)]).unwrap();
+            assert_eq!(translate(&mut new, alias), None);
+            unsafe { new.preserve_xip_alias(live.base, alias) }.unwrap();
+            assert_eq!(translate(&mut new, alias + 0x2000), Some(alias + 0x2000));
+            assert_eq!(translate(&mut new, bar), Some(bar));
         }
+        let mut taken = heap(false, &[(alias, 0x100_0000)]).unwrap();
+        assert!(unsafe { taken.preserve_xip_alias(live.base, alias) }.is_err());
+        let mut plain = heap(false, &[]).unwrap();
+        assert!(unsafe { plain.preserve_xip_alias(plain.base, alias) }.is_err());
     }
 }

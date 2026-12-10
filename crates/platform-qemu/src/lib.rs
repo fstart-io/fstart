@@ -57,36 +57,12 @@ pub use fstart_arch as arch_runtime;
 #[doc(hidden)]
 pub use fstart_stage as stage_runtime;
 
-#[cfg(all(feature = "stage", target_arch = "x86_64"))]
-static ENTRY_HANDOFF: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(all(feature = "stage", target_arch = "x86_64"))]
-#[doc(hidden)]
-pub fn set_entry_handoff(handoff: usize) {
-    ENTRY_HANDOFF.store(handoff, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// The handoff pointer passed into `fstart_main` in `%rdi` (0 when entered
-/// from the RO reset prolog).
-#[cfg(all(feature = "stage", target_arch = "x86_64"))]
-pub fn entry_handoff() -> usize {
-    ENTRY_HANDOFF.load(core::sync::atomic::Ordering::Relaxed)
-}
-
 /// Declare a board's stage `main`: `fstart_platform_qemu::entry!(main);`.
 /// RISC-V boards that can launch CrabEFI also name the function OpenSBI
 /// returns to: `entry!(main, sbi_resume: resume);`.
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
-        #[cfg(target_arch = "x86_64")]
-        $crate::stage_runtime::stage_bin!(main_handoff: __fstart_q35_entry);
-        #[cfg(target_arch = "x86_64")]
-        fn __fstart_q35_entry(handoff: usize) -> ! {
-            $crate::set_entry_handoff(handoff);
-            $main()
-        }
-        #[cfg(not(target_arch = "x86_64"))]
         $crate::stage_runtime::stage_bin!(main: $main);
         // q35 starts at the reset vector.
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
