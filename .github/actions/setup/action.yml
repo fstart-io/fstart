@@ -1,8 +1,8 @@
 name: Set up the Rust CI environment
 description: >-
-  Install the pinned Rust toolchain, sccache and the shared cargo
-  cache, and optionally install apt packages and put llvm-tools on
-  PATH. Run after actions/checkout.
+  Install the pinned Rust toolchain, sccache with its compiler cache
+  and the shared cargo cache, and optionally install apt packages and
+  put llvm-tools on PATH. Run after actions/checkout.
 
 inputs:
   packages:
@@ -11,6 +11,13 @@ inputs:
   llvm-tools:
     description: Put the toolchain's llvm-tools bin directory on PATH.
     default: "false"
+  compiler-cache:
+    description: >-
+      Name of the job's sccache entry, which a push to master saves. Jobs
+      that compile the same units share a name. Without one a job reads
+      `tools`, the entry of the boards job, and saves nothing: that is for
+      jobs that compile no more than fbuild.
+    default: ""
   cache-targets:
     description: Also cache compiled dependencies in target/ (cache only).
     default: "false"
@@ -28,15 +35,18 @@ runs:
   using: composite
   steps:
     # Shared Cargo and sccache defaults so every workflow (CI, nightlies, etc.)
-    # reuses the same GitHub Actions sccache and build settings automatically.
+    # uses the same build settings.
     - name: Configure Cargo and sccache environment
+      id: config
       shell: bash
+      env:
+        COMPILER_CACHE: ${{ inputs.compiler-cache }}
       run: | # zizmor: ignore[github-env]
         {
           echo "CARGO_INCREMENTAL=0"
           echo "CARGO_PROFILE_DEV_DEBUG=0"
-          echo "SCCACHE_GHA_ENABLED=true"
           echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_DIR=$HOME/.cache/fstart-sccache/cache"
           # sccache up to 0.19.0 caps client<->daemon frames at 8 MiB, but a
           # frame carries a whole compiler output, and rustc's future-incompat
           # report when building core for x86 is a single 18 MiB JSON line.
@@ -44,23 +54,79 @@ runs:
           # Some host tests need more than libtest's 2 MiB thread stack.
           echo "RUST_MIN_STACK=8388608"
         } >> "$GITHUB_ENV"
+        # Only a push to master saves sccache's directory. Every other run
+        # can read master's cache entries, but what it saved only its own
+        # ref could read.
+        if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/master &&
+              -n "$COMPILER_CACHE" ]]; then
+          echo "save-compiler-cache=true" >> "$GITHUB_OUTPUT"
+        fi
 
     # Toolchain, components and targets all come from rust-toolchain.toml.
     - name: Install Rust toolchain
       shell: bash
       run: rustup toolchain install
 
-    # Compilation results are shared across jobs and runs through the
-    # GitHub Actions cache backend, firmware units included.
     - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       with:
         version: v0.19.0
 
+    # sccache keeps its results on the runner's disk, and the directory
+    # travels between runs as one cache entry per job, firmware units
+    # included. sccache's own GitHub Actions backend stores every result as
+    # an entry: a run asked for about 6,000 of them within two minutes,
+    # GitHub allows a repository 1,500 downloads a minute, and what it
+    # refused was compiled again.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: compiler-cache
+      if: steps.config.outputs.save-compiler-cache == 'true'
+      with:
+        path: ~/.cache/fstart-sccache
+        key: sccache/${{ inputs.compiler-cache || 'tools' }}/${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: sccache/${{ inputs.compiler-cache || 'tools' }}/
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: compiler-cache-read
+      if: steps.config.outputs.save-compiler-cache != 'true'
+      with:
+        path: ~/.cache/fstart-sccache
+        key: sccache/${{ inputs.compiler-cache || 'tools' }}/${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: sccache/${{ inputs.compiler-cache || 'tools' }}/
+    # A restore the rate limit refused looks like a job without an entry,
+    # and builds everything. The limit resets within half a minute; a job
+    # that really has no entry yet waits that long for nothing.
+    - name: Wait before restoring again
+      if: >-
+        steps.compiler-cache.outputs.cache-hit == '' &&
+        steps.compiler-cache-read.outputs.cache-hit == ''
+      shell: bash
+      run: sleep 30
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: >-
+        steps.compiler-cache.outputs.cache-hit == '' &&
+        steps.compiler-cache-read.outputs.cache-hit == ''
+      with:
+        path: ~/.cache/fstart-sccache
+        key: sccache/${{ inputs.compiler-cache || 'tools' }}/${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: sccache/${{ inputs.compiler-cache || 'tools' }}/
+
+    # A run that saves the directory first drops what the run that saved it
+    # last did not use (sccache sets a result's modification time when it
+    # reads it), so the entry holds what two runs needed and does not grow.
+    - name: Drop unused compiler results
+      if: steps.config.outputs.save-compiler-cache == 'true'
+      shell: bash
+      run: |
+        mkdir -p "$SCCACHE_DIR"
+        cd "$SCCACHE_DIR/.."
+        if [[ -e saved-run-start ]]; then
+          find cache -type f ! -newer saved-run-start -delete
+        fi
+        touch saved-run-start
+
     # The cargo registry (and optionally dependency artifacts), keyed
     # automatically on the toolchain and Cargo.lock. Build outputs beyond
-    # that come from sccache per compiler invocation, which also covers
-    # the -Zbuild-std firmware units - rust-cache's target cleanup would
-    # discard those.
+    # that come from sccache, which also covers the -Zbuild-std firmware
+    # units - rust-cache's target cleanup would discard those.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         cache-targets: ${{ inputs.cache-targets }}
