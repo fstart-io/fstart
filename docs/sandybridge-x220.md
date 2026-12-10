@@ -84,8 +84,8 @@ and native modeset; ACPI/SMBIOS; and the finalize locks.
   clear) for the training cache, the flash log and payload writes.
 * The RCE822 function-disable mask is written after allocation, so the
   allocator still sizes the functions it hides.
-* `cmos.layout` options use the platform's CMOS option store by key, not
-  coreboot's bit layout. `hyper_threading` and the PCIe root port enables
+* `cmos.layout` options live in the flash variable store, one variable per
+  option by key (docs/options.md), not in coreboot's CMOS bit layout. `hyper_threading` and the PCIe root port enables
   remain board configuration; `me_state` defaults to leaving the ME as it
   is rather than to "Normal".
 * S1 is not advertised, as on Ibex Peak.

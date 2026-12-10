@@ -75,11 +75,17 @@ the report is skipped and logged.
 
 A `Source` reads stored values by key; `Layered` reads one before another.
 
-- **Flash variable store** (`varstore` feature, SP3): CrabEFI's EDK2
-  variable store at the top of the FFS window, one variable per option
-  under coreboot's CFR GUID holding a little-endian `u32`. Every payload's
-  boot reads it through the ROM window; CrabEFI's menu writes it.
-- **CMOS** (`cmos`, Intel CAR platforms): a window of RTC RAM bank 0 the
+- **Flash variable store** (`varstore` feature): CrabEFI's EDK2 variable
+  store, one variable per option under coreboot's CFR GUID holding a
+  little-endian `u32`. Every payload's boot reads it through the ROM
+  window; CrabEFI's menu writes it, and an image can start with values in
+  it (`--setting`, the web assembler's settings). SP3 keeps it at the top
+  of the FFS window, and an Intel board with
+  `BoardFacts::with_variable_storage` in the 256 KiB `varstore` region at
+  the start of its BIOS window, after the memory cache: the GM45, Ironlake,
+  Sandy Bridge and Skylake ThinkPads, the M900 Tiny and MinnowMax. The T61
+  and X61 keep CMOS: their UEFI builds do not fit the store.
+- **CMOS** (`cmos`, the other Intel CAR boards): a window of RTC RAM bank 0 the
   platform leaves free (`platform-intel` uses `0x40`..`0x7f`). An override
   is a record of its key's 16-bit hash and its value, so nothing about the
   options is declared and later firmware reads the same records. An on/off
@@ -94,7 +100,7 @@ A `Source` reads stored values by key; `Layered` reads one before another.
 
 The chipset drivers declare `Options` and `KNOBS`; the platform applies
 them in the stages that run the driver, before its early init, reading
-CMOS without allocating:
+the board's store (`platform_intel::options::store`) without allocating:
 
 | Stage | Knobs |
 |---|---|
@@ -102,8 +108,13 @@ CMOS without allocating:
 | postcar | none: the bootblock hands it its console level in the post-CAR stash |
 | ramstage | the same, into the report; board knobs through `Ramstage::resolve_options` (the ThinkPads' EC knobs) |
 
-With the UEFI payload the ramstage hands CrabEFI the CFR form and the CMOS
-store; the menu writes the options there and they apply at the next boot.
+With the UEFI payload the ramstage hands CrabEFI the CFR form and the
+board's store, the flash variable store or CMOS; the menu writes the
+options there and they apply at the next boot. Options in flash do not
+reset with CMOS: a setting that stops the boot is undone in the menu or by
+flashing an image without it. A board that moved from CMOS to flash boots
+its board's values once after the update, since its overrides in CMOS are
+not read again: set them in the new image or in the menu.
 
 ## The UEFI payload's own settings
 

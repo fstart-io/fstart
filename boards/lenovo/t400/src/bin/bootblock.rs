@@ -24,7 +24,7 @@ fn main() -> ! {
     // board's IGD/PEG policy first so those bits already agree at raminit.
     let mut hg = mainboard::HYBRID_GRAPHICS.board;
     if !fstart_board_lenovo_t400::config::IS_R500 {
-        let source = fstart_platform_intel::options::store();
+        let source = fstart_platform_intel::options::store::<Board>();
         fstart_log::option::resolve(mainboard::HYBRID_GRAPHICS.knobs, &source, &mut hg, |_| {
             Ok(())
         });

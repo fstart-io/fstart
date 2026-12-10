@@ -294,7 +294,11 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             C::NAME
         );
         // Stolen memory and the SATA mode are programmed in early init.
-        crate::options::chipset(&mut self.northbridge, &mut self.southbridge);
+        crate::options::chipset(
+            &crate::options::store::<B>(),
+            &mut self.northbridge,
+            &mut self.southbridge,
+        );
         fstart_timestamp::add(fstart_timestamp::id::EARLY_INIT);
         let early = self
             .northbridge
