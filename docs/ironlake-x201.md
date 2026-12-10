@@ -61,7 +61,8 @@ and chipset lockdown).
   same: the first five registers back, with the FSB word in the first two.
 * PCH GPIOs are programmed at the start of training rather than in
   `early_pch_init()` before S3 detection. The X201 reads no GPIO earlier.
-* CMOS options are compile-time defaults from `cmos.default`.
+* coreboot's `cmos.default` values are the board's option values; the
+  user's overrides live in the flash variable store (docs/options.md).
 * There is no VBIOS: the IGD is set up by the native modeset, so the
   INT15 hooks are absent.
 * The `MCHC` CTDP methods coreboot inherits from Sandy Bridge are omitted:

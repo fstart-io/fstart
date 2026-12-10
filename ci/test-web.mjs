@@ -69,7 +69,7 @@ try {
         }
         const outputs = assembler.assemble(key);
         if (build.board === 'lenovo-x201' && ['uefi', 'uefi-ui'].includes(build.payload)) {
-          testIntelFlash({ assembler, outputs, key, temporary, native, archive, keyPath });
+          testIntelFlash({ assembler, outputs, key, temporary, native, archive, keyPath, settings });
           comparedIntel = true;
         }
         // Without a key, Web Crypto supplies an ephemeral one.

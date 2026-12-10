@@ -6,7 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
-export function testIntelFlash({ assembler, outputs, key, temporary, native, archive, keyPath }) {
+// `settings`: the native arguments of the settings the WASM assembler has.
+export function testIntelFlash({ assembler, outputs, key, temporary, native, archive, keyPath, settings = [] }) {
   const digest = b => createHash('sha256').update(b).digest('hex');
   const vendor = Buffer.alloc(8 << 20, 0x6b);
   // Legacy 8 MiB single-component descriptor. Move BIOS by one page first:
@@ -23,7 +24,7 @@ export function testIntelFlash({ assembler, outputs, key, temporary, native, arc
   const input = path.join(temporary, 'synthetic-intel.rom');
   const out = fs.mkdtempSync(path.join(temporary, 'intel-full-'));
   fs.writeFileSync(input, vendor);
-  execFileSync(native, ['compose-bundle', '--bundle', archive, '--signing-key', keyPath, '--intel-flash', input, '--out', out], { stdio: 'inherit' });
+  execFileSync(native, ['compose-bundle', '--bundle', archive, '--signing-key', keyPath, '--intel-flash', input, '--out', out, ...settings], { stdio: 'inherit' });
   assembler.setIntelFlash(vendor);
   const withFlash = assembler.assemble(key);
   const name = 'lenovo-x201-full.rom';

@@ -131,7 +131,8 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     const FACTS: fstart_platform_intel::facts::BoardFacts =
         fstart_platform_intel::facts::BoardFacts::new(FlashLayout::IntelIfd(FLASH), FLASH_SIZE)
             .with_data_assets(&[VBT])
-            .with_memory_cache();
+            .with_memory_cache()
+            .with_variable_storage();
 }
 
 /// Coreboot `t400/devicetree.cb`: root port 4 (00:1c.3) carries
