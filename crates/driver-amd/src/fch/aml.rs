@@ -362,7 +362,9 @@ impl FchAcpi {
 
 /// FCH UART `index` (`AMDI0020`), `FUR0`-`FUR3`: its MMIO and DMA blocks,
 /// interrupting on the edge-high FCH IRQ `irq`, with the 8250 properties
-/// of its MMIO mode.
+/// of its MMIO mode: 32-bit registers on a 4-byte stride, as Linux's own
+/// description of `AMDI0020` has them (`acpi_apd.c`), so that kernels with
+/// and without it agree (and `console=uart8250,mmio32,...` matches).
 pub fn uart(index: u8, irq: u8) -> Result<Vec<u8>, AmlError> {
     let &(mmio, dma) = UART_MMIO
         .get(usize::from(index))
@@ -375,7 +377,7 @@ pub fn uart(index: u8, irq: u8) -> Result<Vec<u8>, AmlError> {
             Package(
                 Package("clock-frequency", #{const dword uart::MMIO_CLOCK_HZ}),
                 Package("reg-shift", 2u8),
-                Package("reg-io-width", 1u8),
+                Package("reg-io-width", 4u8),
             )
         ));
         Name("_CRS", ResourceTemplate {
