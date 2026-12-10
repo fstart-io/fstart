@@ -145,7 +145,7 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
         config: &mut C,
         check: impl FnOnce(&C) -> Result<(), &'static str>,
     ) {
-        let source = crate::options::store();
+        let source = crate::options::store::<B>();
         fstart_log::option::resolve_into(knobs, &source, config, &mut self.options, check);
     }
 
@@ -369,6 +369,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             C::NAME
         );
         crate::options::chipset_into(
+            &crate::options::store::<B>(),
             &mut self.northbridge,
             &mut self.southbridge,
             &mut self.options,
@@ -430,10 +431,12 @@ impl<B: IntelBoard> Ramstage<B, Console> {
         // allocation reads the map: on resume the OS may not own the bytes the
         // next boot reloads postcar and the ramstage into.
         self.phase(fstart_timestamp::id::RESERVE_FIRMWARE_MEMORY, |rs| {
+            // CrabEFI replays the runtime writes it journals in RAM at the
+            // next boot: only where a warm reset keeps the RAM.
             rs.deferred_buffer = crate::boot::reserve_firmware_memory(
                 rs.ctx.e820_state_mut(),
                 rs.geometry,
-                B::FACTS.variable_storage,
+                B::FACTS.variable_storage && B::Platform::RETAINING_WARM_RESET,
             )?;
             Ok(())
         });
@@ -1134,7 +1137,8 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         }
         #[allow(unused_mut)]
         let mut handoff = Handoff::new(description, placement);
-        // CrabEFI shows the options in its menu and writes them to CMOS.
+        // CrabEFI shows the options in its menu and writes them where the
+        // board keeps them: as variables in its store, or to CMOS.
         #[cfg(feature = "payload-uefi-basic")]
         {
             if B::FACTS.uefi_usb_on_demand {
@@ -1142,7 +1146,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             }
             handoff.settings = Some(fstart_payload::crabefi::settings::FirmwareSettings {
                 cfr: fstart_options::cfr::encode(&self.options),
-                cmos: Some(crate::options::store()),
+                cmos: (!B::FACTS.variable_storage).then(crate::options::cmos),
             });
             if let Some(relative_offset) = B::FACTS.varstore_offset() {
                 if let Some(storage) = open_variable_storage::<B>(relative_offset) {
@@ -1161,16 +1165,16 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                     handoff.variable_storage = slot
                         .as_mut()
                         .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
+                    // Only reserved on a platform whose warm reset keeps
+                    // the RAM.
                     if let Some(deferred) = self.deferred_buffer {
+                        use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
                         handoff.deferred_buffer = Some(Range::new(deferred.base, deferred.size));
-                        if B::Platform::RETAINING_WARM_RESET {
-                            use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
-                            handoff.runtime_reset = Some(RuntimeResetConfig {
-                                mechanism: reset_mechanism::X86_CF9_INIT,
-                                reserved: 0,
-                                io_or_mmio_base: 0xcf9,
-                            });
-                        }
+                        handoff.runtime_reset = Some(RuntimeResetConfig {
+                            mechanism: reset_mechanism::X86_CF9_INIT,
+                            reserved: 0,
+                            io_or_mmio_base: 0xcf9,
+                        });
                     }
                 }
             }
@@ -1193,18 +1197,14 @@ fn open_variable_storage<B: IntelBoard>(
         fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
         return None;
     }
-    let bios_offset = match B::FACTS.flash {
-        fstart_core::FlashLayout::IntelIfd(layout) => layout.bios_region()?.offset,
-        fstart_core::FlashLayout::X86Legacy(_) => 0,
-    };
     let extent = FlashExtent {
-        offset: bios_offset.checked_add(relative_offset)?,
+        offset: B::FACTS.varstore_flash_offset()?,
         size,
         chip_size: B::FACTS.flash_size,
     };
     // SAFETY: ramstage executes from RAM and `varstore` was verified against
     // the authenticated directory reservation above.
-    let flash = match unsafe { CacheSpi::new(extent) } {
+    let flash = match unsafe { <B::Platform as crate::IntelEarlyPlatform>::cache_flash(extent) } {
         Ok(flash) => flash,
         Err(error) => {
             fstart_log::warn!(

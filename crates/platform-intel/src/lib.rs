@@ -253,8 +253,8 @@ pub trait IntelEarlyPlatform:
             capture,
         })
     }
-    /// The SPI controller the memory cache and the flash console write
-    /// through. A PCH whose SPI controller is its own PCI function
+    /// The SPI controller the memory cache, the variable store and the
+    /// flash console write through. A PCH whose SPI controller is its own PCI function
     /// overrides this.
     ///
     /// # Safety

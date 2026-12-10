@@ -204,6 +204,22 @@ impl BoardFacts {
         }
     }
 
+    /// Offset of the `"varstore"` region in the flash chip, if enabled.
+    pub const fn varstore_flash_offset(&self) -> Option<u32> {
+        let Some(offset) = self.varstore_offset() else {
+            return None;
+        };
+        let bios = match self.flash {
+            FlashLayout::IntelIfd(layout) => match layout.bios_region() {
+                Some(region) => region.offset,
+                None => return None,
+            },
+            // The whole chip is the BIOS window.
+            FlashLayout::X86Legacy(_) => 0,
+        };
+        Some(bios + offset)
+    }
+
     /// Bytes of mutable flash (memory cache, variable store, then the flash
     /// console when the build selects it) before the read-only image at the
     /// beginning of the BIOS mapping.

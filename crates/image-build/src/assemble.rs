@@ -601,6 +601,32 @@ fn reserved_raw_regions(
     Ok(regions)
 }
 
+/// The flash offset and size of each mutable region of a whole-flash image,
+/// in the order they prefix the firmware image: from the start of the IFD
+/// BIOS region, or of the flash.
+pub(crate) fn mutable_extents(config: &BoardConfig) -> Result<Vec<(u32, u32)>, String> {
+    let base = match &config.memory.flash_layout {
+        Some(FlashLayout::IntelIfd(layout)) => {
+            layout
+                .bios_region()
+                .ok_or("Intel IFD flash_layout requires a BIOS region")?
+                .offset
+        }
+        _ => 0,
+    };
+    let mutable = &config.build.mutable_regions;
+    fstart_core::board::mutable_prefix_size(mutable, base)?;
+    let mut offset = base;
+    Ok(mutable
+        .iter()
+        .map(|region| {
+            let extent = (offset, region.size);
+            offset += region.size;
+            extent
+        })
+        .collect())
+}
+
 /// Platform-supplied mutable regions physically prefix the firmware image;
 /// RO offsets must be relative to its shortened container,
 /// while linked external load addresses stay fixed.

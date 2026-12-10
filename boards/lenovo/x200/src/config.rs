@@ -72,7 +72,8 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     const FACTS: fstart_platform_intel::facts::BoardFacts =
         fstart_platform_intel::facts::BoardFacts::new(FlashLayout::IntelIfd(FLASH), 0x800000)
             .with_data_assets(&[LED_VBT, CCFL_VBT])
-            .with_memory_cache();
+            .with_memory_cache()
+            .with_variable_storage();
 }
 
 /// Coreboot `variants/x200/overridetree.cb`: root port 4 (00:1c.3)
