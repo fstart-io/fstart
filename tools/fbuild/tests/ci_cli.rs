@@ -28,6 +28,14 @@ fn checks_list_shows_the_guard_and_discovered_platform_commands() {
         text.lines()
             .any(|line| line == "# Check driver-amd capability features")
     );
+    assert!(
+        text.lines()
+            .any(|line| line == "# Check boards carry no update-selector code")
+    );
+    assert!(
+        text.lines()
+            .any(|line| line == "# Check workspace has no A/B Cargo features")
+    );
     assert!(text.lines().any(|line| {
         line.starts_with("cargo clippy -p fstart-driver-amd --target x86_64-unknown-none")
     }));
