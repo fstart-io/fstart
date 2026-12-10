@@ -57,7 +57,7 @@ fn sio() -> Result<Nct6776, DeviceError> {
 pub fn setup_early() -> Result<(), DeviceError> {
     let sio = sio()?;
     sio.configure_pins(&pin_mux())?;
-    sio.configure_gpio(&[(
+    sio.configure_gpio_banks(&[(
         Gpio5,
         Configured {
             inputs: 0x7f,
@@ -79,7 +79,7 @@ pub fn setup(resume: bool, after_power_failure: AfterPowerFailure) -> Result<(),
         Function::Watchdog,
         Function::GpioBaseDecode,
     ])?;
-    sio.configure_gpio(&[
+    sio.configure_gpio_banks(&[
         (Gpio8, Inputs),
         (Gpio9, Inactive),
         (Gpio0, Inactive),

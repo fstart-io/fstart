@@ -14,6 +14,7 @@ pub mod nct6687d;
 pub mod nct6776;
 pub mod nct6797d;
 mod nsc;
+pub mod nuvoton;
 pub mod pc87382;
 pub mod pc87384;
 pub mod pc87392;

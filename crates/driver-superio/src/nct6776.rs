@@ -7,7 +7,11 @@
 //! `superio/nuvoton/nct6776`. Linux `nct6775` identifies the family by the
 //! chip ID with the low three bits masked.
 
-use crate::{IoResource, IrqResource, SuperIo, SuperIoChip, generic::ConfigMode};
+use crate::nuvoton::ps2_wake;
+pub use crate::nuvoton::{
+    ACPI_E0, ACPI_E4, ACPI_LDN, AfterPowerFailure, GpioBankConfig, HWM_LDN, NuvotonChip,
+};
+use crate::{SuperIo, SuperIoChip};
 use fstart_core::services::device::DeviceError;
 use tock_registers::{
     fields::FieldValue,
@@ -16,8 +20,6 @@ use tock_registers::{
 };
 
 pub const FDC_LDN: u8 = 0x00;
-pub const ACPI_LDN: u8 = 0x0a;
-pub const HWM_LDN: u8 = 0x0b;
 pub const CIR_WAKEUP_LDN: u8 = 0x0e;
 pub const DEEP_SLEEP_LDN: u8 = 0x16;
 pub const GPIOA_LDN: u8 = 0x17;
@@ -143,29 +145,6 @@ register_bitfields![u8,
         LPT_EN OFFSET(1) NUMBITS(1) [],
         CLK_24M_48M_SEL OFFSET(0) NUMBITS(1) []
     ],
-    /// ACPI LDN CRE0h (8 bits, VRTC).
-    pub ACPI_E0 [
-        DIS_PSIN OFFSET(7) NUMBITS(1) [],
-        KB_WAKE OFFSET(6) NUMBITS(1) [],
-        MS_WAKE OFFSET(5) NUMBITS(1) [],
-        MSRKEY OFFSET(4) NUMBITS(1) [],
-        CIR_WAKE OFFSET(3) NUMBITS(1) [],
-        KB_MS_SWAP OFFSET(2) NUMBITS(1) [],
-        MSXKEY OFFSET(1) NUMBITS(1) [],
-        KB_ANY_CHARACTER OFFSET(0) NUMBITS(1) []
-    ],
-    /// ACPI LDN CRE4h (8 bits, VRTC).
-    pub ACPI_E4 [
-        POWER_LOSS OFFSET(5) NUMBITS(2) [
-            AlwaysOff = 0,
-            AlwaysOn = 1,
-            PreviousState = 2,
-            UserDefined = 3
-        ],
-        VSBSW_EN OFFSET(4) NUMBITS(1) [],
-        KB_WAKE_ANY_KEY OFFSET(3) NUMBITS(1) [],
-        WAKE_HUNT OFFSET(2) NUMBITS(1) []
-    ],
     /// ACPI LDN CRE6h (8 bits, VRTC). Bit 6 is the read-only SKTOCC# status.
     pub ACPI_E6 [
         ENMDAT_UP OFFSET(7) NUMBITS(1) [],
@@ -251,6 +230,9 @@ impl SuperIoChip for Nct6776Chip {
     const IO_WINDOW_MASK: Option<u16> = Some(0x0ff8);
     const KBC_IO_MASK: Option<u16> = Some(0x0fff);
 }
+impl NuvotonChip for Nct6776Chip {
+    type Bank = GpioBank;
+}
 pub type Nct6776 = SuperIo<Nct6776Chip>;
 
 /// The board's multifunction pin routing and strap overrides, written whole.
@@ -280,9 +262,8 @@ pub enum GpioBank {
     GpioA,
 }
 
-impl GpioBank {
-    /// `(ldn, CR30 bit)` that activates the bank.
-    const fn activation(self) -> (u8, u8) {
+impl crate::nuvoton::GpioBank for GpioBank {
+    fn activation(self) -> (u8, u8) {
         match self {
             Self::Gpio0 => (8, 1),
             Self::GpioA => (8, 2),
@@ -298,8 +279,7 @@ impl GpioBank {
         }
     }
 
-    /// `(ldn, I/O register)`; the data register follows it.
-    const fn io_register(self) -> (u8, u8) {
+    fn io_register(self) -> (u8, u8) {
         match self {
             Self::Gpio0 => (8, 0xe0),
             Self::Gpio1 => (8, 0xf0),
@@ -314,30 +294,6 @@ impl GpioBank {
             Self::GpioA => (GPIOA_LDN, 0xe0),
         }
     }
-}
-
-/// One bank's activation and, when active, its direction and output latch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GpioBankConfig {
-    Inactive,
-    /// Activate without touching the direction or data registers.
-    Active,
-    /// Every pin an input.
-    Inputs,
-    /// `inputs`: bit set = input. `outputs`: latch for output pins; written
-    /// after the direction, because the chip ignores data writes to inputs.
-    Configured {
-        inputs: u8,
-        outputs: u8,
-    },
-}
-
-/// Power state after AC loss, `CRE4[6:5]` of the ACPI LDN.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterPowerFailure {
-    Off,
-    On,
-    PreviousState,
 }
 
 /// ACPI LDN policy.
@@ -373,13 +329,6 @@ pub struct HwmConfig {
 }
 
 impl Nct6776 {
-    /// Enter configuration mode and check the chip ID.
-    fn session(&self) -> Result<ConfigMode<'_, Nct6776Chip>, DeviceError> {
-        let session = self.config_mode();
-        session.require_chip()?;
-        Ok(session)
-    }
-
     /// Write the board's pin routing in register order, as the bootblock must
     /// before any routed function is used.
     pub fn configure_pins(&self, pins: &PinMux) -> Result<(), DeviceError> {
@@ -393,68 +342,26 @@ impl Nct6776 {
         Ok(())
     }
 
-    /// Activate or deactivate each listed bank, then program its pins.
-    pub fn configure_gpio(&self, banks: &[(GpioBank, GpioBankConfig)]) -> Result<(), DeviceError> {
-        let s = self.session()?;
-        for &(bank, config) in banks {
-            let (ldn, bit) = bank.activation();
-            s.logical_device(ldn)
-                .set_activation_bit(bit, config != GpioBankConfig::Inactive);
-            let (ldn, io) = bank.io_register();
-            match config {
-                GpioBankConfig::Inactive | GpioBankConfig::Active => {}
-                GpioBankConfig::Inputs => s.logical_device(ldn).write(io, 0xff),
-                GpioBankConfig::Configured { inputs, outputs } => {
-                    let mut device = s.logical_device(ldn);
-                    device.write(io, inputs);
-                    device.write(io + 1, outputs);
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Keyboard wake on any key, the AC-loss policy and pin 70 (coreboot
     /// `nuvoton_common_init` and the board's ACPI LDN resources).
     pub fn configure_acpi(&self, config: &AcpiConfig) -> Result<(), DeviceError> {
-        let power_loss = match config.after_power_failure {
-            AfterPowerFailure::Off => ACPI_E4::POWER_LOSS::AlwaysOff,
-            AfterPowerFailure::On => ACPI_E4::POWER_LOSS::AlwaysOn,
-            AfterPowerFailure::PreviousState => ACPI_E4::POWER_LOSS::PreviousState,
-        };
         let s = self.session()?;
         s.logical_device(ACPI_LDN);
         s.register::<ACPI_E6::Register>(0xe6)
             .write(config.pwrok_delay + ACPI_E6::LAST_STATE::On);
         s.register::<ACPI_F0::Register>(0xf0).write(config.pin70);
-        // CRE0 is battery-backed: clear the wake sources an earlier firmware
-        // may have left on. Any character wakes when keyboard wake is on.
-        s.register::<ACPI_E0::Register>(0xe0).modify(
-            ACPI_E0::DIS_PSIN::CLEAR
-                + ACPI_E0::KB_WAKE.val(config.keyboard_wake.into())
-                + ACPI_E0::MS_WAKE::CLEAR
-                + ACPI_E0::MSRKEY::CLEAR
-                + ACPI_E0::MSXKEY::CLEAR
-                + ACPI_E0::KB_ANY_CHARACTER::SET,
+        s.register::<ACPI_E0::Register>(0xe0)
+            .modify(ps2_wake(config.keyboard_wake));
+        s.register::<ACPI_E4::Register>(0xe4).modify(
+            config.after_power_failure.field()
+                + ACPI_E4::KB_WAKE_ANY_KEY.val(config.keyboard_wake.into()),
         );
-        s.register::<ACPI_E4::Register>(0xe4)
-            .modify(power_loss + ACPI_E4::KB_WAKE_ANY_KEY.val(config.keyboard_wake.into()));
         Ok(())
     }
 
     /// Allocate the HWM window without an IRQ and set its fan and LED pins.
     pub fn configure_hwm(&self, config: &HwmConfig) -> Result<(), DeviceError> {
-        // CR60/61: a two-byte aligned base in 0x100..=0xffe.
-        if config.base < 0x100 || config.base & !0x0ffe != 0 {
-            return Err(DeviceError::ConfigError);
-        }
-        let s = self.session()?;
-        let mut device = s.logical_device(HWM_LDN);
-        // CR30[0] also decodes the SB-TSI window at CR62/63, which is unused.
-        device.set_enabled(false);
-        device.set_io_base(IoResource::Primary(config.base));
-        device.set_io_base(IoResource::Secondary(0));
-        device.set_irq(IrqResource::Primary(0));
+        let s = self.relocate_hwm(config.base)?;
         s.register::<HWM_F7::Register>(0xf7).write(config.green_led);
         s.register::<HWM_30::Register>(0x30)
             .write(config.fan_sources + HWM_30::ACTIVE::SET);
