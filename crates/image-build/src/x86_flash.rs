@@ -879,6 +879,65 @@ fn patch_stage_trust(flash: &mut [u8], ffs: &[u8]) -> Result<usize, String> {
     Ok(destination)
 }
 
+/// Apply one boot-test slot corruption to a copy of a slot-layout flash image.
+///
+/// Locates the slot from `layout` and, for [`crate::boot_test::SlotDamage::CorruptStage`],
+/// parses the slot's signed `Root` at offset 0 so only bytes inside the `Mainstage`
+/// entry are flipped while `Root` itself remains intact.
+pub fn apply_slot_damage(
+    flash: &mut [u8],
+    layout: X86SlotLayout,
+    target: crate::boot_test::TargetSlot,
+    damage: crate::boot_test::SlotDamage,
+) -> Result<(), String> {
+    use crate::boot_test::{SlotDamage, TargetSlot};
+    use fstart_ffs::root::{BootstrapRole, ROOT_SIZE, Root};
+    use fstart_ffs::slot_state::Slot;
+
+    let slot = match target {
+        TargetSlot::A => Slot::A,
+        TargetSlot::B => Slot::B,
+    };
+    let extent = layout.to_slot_layout().extent(slot).ok_or_else(|| {
+        format!(
+            "layout {} has no slot {}",
+            layout.kind().name(),
+            slot.name()
+        )
+    })?;
+    let base = extent.offset as usize;
+    let end = base
+        .checked_add(extent.size as usize)
+        .filter(|&e| e <= flash.len())
+        .ok_or_else(|| format!("slot {} extent exceeds flash image", slot.name()))?;
+    match damage {
+        SlotDamage::CorruptRoot => {
+            if extent.size < ROOT_SIZE as u32 {
+                return Err(format!("slot {} smaller than Root", slot.name()));
+            }
+            // Flip a byte inside the signed Root body (offset 64).
+            flash[base + 64] ^= 0xff;
+        }
+        SlotDamage::CorruptStage => {
+            let root = Root::parse(&flash[base..base + ROOT_SIZE])
+                .map_err(|e| format!("slot {} Root parse failed: {e:?}", slot.name()))?;
+            let desc = root
+                .descriptors
+                .iter()
+                .flatten()
+                .find(|d| d.role == BootstrapRole::Mainstage)
+                .ok_or_else(|| format!("slot {} Root missing Mainstage descriptor", slot.name()))?;
+            let flip = base
+                .checked_add(desc.offset as usize)
+                .and_then(|off| off.checked_add((desc.stored_size as usize) / 2))
+                .filter(|&off| off < end)
+                .ok_or_else(|| format!("slot {} stage offset out of bounds", slot.name()))?;
+            flash[flip] ^= 0xff;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

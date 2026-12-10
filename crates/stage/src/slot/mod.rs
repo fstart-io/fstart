@@ -318,6 +318,134 @@ impl ActiveSlotHandoff {
             journal_rebuild: self.journal_rebuild()?,
         })
     }
+
+    /// Write the serialized handoff bytes to `addr` in reserved handoff RAM.
+    ///
+    /// # Safety
+    /// `addr..addr + size_of::<ActiveSlotHandoff>()` must point to writable,
+    /// mapped reserved RAM outside the target stage's image, BSS, and stack.
+    pub unsafe fn write_to_addr(&self, addr: u64) {
+        let dst = addr as *mut u8;
+        for (i, &byte) in self.as_bytes().iter().enumerate() {
+            // SAFETY: caller guarantees mapped writable reserved handoff memory.
+            unsafe { fstart_core::mmio::write8(dst.add(i), byte) };
+        }
+    }
+
+    /// Read and structurally parse a handoff record from `addr`.
+    ///
+    /// # Safety
+    /// `addr..addr + size_of::<ActiveSlotHandoff>()` must point to readable,
+    /// mapped memory containing a written handoff record.
+    #[must_use]
+    pub unsafe fn read_from_addr(addr: u64) -> Option<Self> {
+        let mut bytes = [0u8; core::mem::size_of::<Self>()];
+        let src = addr as *const u8;
+        for (i, dst) in bytes.iter_mut().enumerate() {
+            // SAFETY: caller guarantees mapped readable handoff memory.
+            *dst = unsafe { fstart_core::mmio::read8(src.add(i)) };
+        }
+        Self::read_from_bytes(&bytes).ok()
+    }
+}
+
+/// The flash region a stage is running from and where its FFS sits.
+///
+/// Built directly on [`RwSlot`], [`RecoveryReason`] and [`ActiveSlotHandoff`]
+/// so stages carry one description across plain, RW-slot and RO-recovery boots:
+/// - Plain image (no slot layout): `handoff = None`, `recovery = None`.
+/// - RW slot boot: `handoff = Some(h)` with `h.slot() == Some(Slot::A | Slot::B)`,
+///   `recovery = None`.
+/// - RO recovery boot: `handoff = Some(h)` with `h.slot() == Some(Slot::Recovery)`,
+///   `recovery = Some(reason)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootRegion {
+    /// Physical flash range of this boot's FFS window.
+    pub ffs: fstart_core::description::Range,
+    /// Slot handoff produced by RO selection, or `None` for a plain image.
+    pub handoff: Option<ActiveSlotHandoff>,
+    /// Why RO fell back to booting itself, when this is an RO recovery boot.
+    pub recovery: Option<RecoveryReason>,
+}
+
+impl BootRegion {
+    /// Plain (non-slot) boot running from RO with `ffs`.
+    #[must_use]
+    pub const fn plain(ffs: fstart_core::description::Range) -> Self {
+        Self {
+            ffs,
+            handoff: None,
+            recovery: None,
+        }
+    }
+
+    /// RO recovery boot continuing in RO with RO's `ffs`.
+    #[must_use]
+    pub const fn recovery(
+        ffs: fstart_core::description::Range,
+        handoff: ActiveSlotHandoff,
+        reason: RecoveryReason,
+    ) -> Self {
+        Self {
+            ffs,
+            handoff: Some(handoff),
+            recovery: Some(reason),
+        }
+    }
+
+    /// Validate an RW slot handoff received from RO against RO's authoritative
+    /// `expected_layout`, `flash_base`, and `flash_capacity` (RO excluded).
+    ///
+    /// Rejects malformed headers, reserved-field tampering, layout mismatches,
+    /// out-of-bounds extents, and [`Slot::Recovery`] (RO recovery continues in
+    /// place and never enters a slot via handoff).
+    #[must_use]
+    pub fn from_rw_handoff(
+        handoff: ActiveSlotHandoff,
+        expected_layout: SlotLayout,
+        flash_base: u64,
+        flash_capacity: u32,
+    ) -> Option<Self> {
+        if handoff.reserved != [0; 2] || handoff.trial_active > 1 || handoff.sync_pending > 1 {
+            return None;
+        }
+        let layout = handoff.layout()?;
+        if layout != expected_layout || layout.validate(flash_capacity).is_err() {
+            return None;
+        }
+        let slot = RwSlot::from_slot(handoff.slot()?)?;
+        handoff.journal_rebuild()?;
+        let extent = layout.extent(slot.as_slot())?;
+        let base = flash_base.checked_add(u64::from(extent.offset))?;
+        let size = u64::from(extent.size);
+        base.checked_add(size)?;
+        Some(Self {
+            ffs: fstart_core::description::Range::new(base, size),
+            handoff: Some(handoff),
+            recovery: None,
+        })
+    }
+
+    /// The authenticated RW slot this stage runs from, or `None` when running
+    /// from RO (plain or recovery).
+    #[must_use]
+    pub fn rw_slot(&self) -> Option<RwSlot> {
+        self.handoff
+            .and_then(|handoff| handoff.slot())
+            .and_then(RwSlot::from_slot)
+    }
+
+    /// Human-readable name for logs and boot tests: `"slot A"`, `"slot B"`,
+    /// `"RO recovery"`, or `"RO"`.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match (self.rw_slot(), self.recovery) {
+            (Some(RwSlot::A), _) => "slot A",
+            (Some(RwSlot::B), _) => "slot B",
+            (None, Some(_)) => "RO recovery",
+            (None, None) => "RO",
+        }
+    }
 }
 
 /// Metadata extracted from a verified slot's `Root`.

@@ -1043,3 +1043,44 @@ fn failed_fallback_persist_boots_ro_without_booting_fallback() {
     assert!(board.flash.dead);
     assert_eq!(ro.handoff(LAYOUT).slot(), Some(Slot::Recovery));
 }
+
+#[test]
+fn blank_journal_stage_corruption_falls_back_to_slot_b_and_then_ro() {
+    let key = ro_key();
+    let (v1, v1_digest) = slot_image(&key, V1);
+    let mut board = Board::factory(&key, &v1, &v1_digest, 1);
+    // Erase the journal (factory bring-up, TPM disabled) and keep both slots.
+    board.flash.data[0..2 * SECTOR_SIZE].fill(ERASED_BYTE);
+    board.policy.provisioned = false;
+    board.policy.tpm = TpmFloorPolicy::Disabled;
+
+    // Corrupt Slot A's stage bytes while leaving its Root intact.
+    let ext_a = LAYOUT.extent(Slot::A).unwrap();
+    board.flash.data[ext_a.offset as usize + ROOT_SIZE] ^= 0xff;
+    let boot = expect_rw(
+        board
+            .ro()
+            .expect("RO falls back to Slot B on blank journal"),
+    );
+    assert_eq!(boot.slot, RwSlot::B);
+    assert_eq!(boot.record, None);
+
+    // Corrupt Slot B's stage bytes too: RO falls back to itself.
+    let ext_b = LAYOUT.extent(Slot::B).unwrap();
+    board.flash.data[ext_b.offset as usize + ROOT_SIZE] ^= 0xff;
+    let ro = expect_ro(
+        board
+            .ro()
+            .expect("RO recovers when both stages are corrupt"),
+    );
+    assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
+
+    // RO/A with Slot A's stage corrupted also falls back to RO.
+    board.layout = RO_A_LAYOUT;
+    let ro = expect_ro(
+        board
+            .ro()
+            .expect("RO/A recovers when Slot A stage is corrupt"),
+    );
+    assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
+}

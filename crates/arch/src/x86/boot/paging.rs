@@ -19,12 +19,19 @@ pub const TABLE_BYTES: usize = 6 * 4096;
 use fstart_core::services::ServiceError;
 use x86_64_crate::structures::paging::{
     FrameAllocator, Mapper, OffsetPageTable, Page, PageSize, PageTable, PageTableFlags, PhysFrame,
-    Size1GiB, Size2MiB, Size4KiB, mapper::MapToError,
+    Size1GiB, Size2MiB, Size4KiB, Translate, mapper::MapToError,
 };
 use x86_64_crate::{PhysAddr, VirtAddr};
 
 /// Pages are present and writable; leaf entries map 1 GiB or 2 MiB directly.
 const TABLE_FLAGS: PageTableFlags = PageTableFlags::PRESENT.union(PageTableFlags::WRITABLE);
+/// Directory flags for an XIP alias hierarchy: present, writable, user-accessible.
+const XIP_DIR_FLAGS: PageTableFlags = PageTableFlags::PRESENT
+    .union(PageTableFlags::WRITABLE)
+    .union(PageTableFlags::USER_ACCESSIBLE);
+/// Read-only 4 KiB PTE flags for an XIP alias leaf (`WRITABLE` clear).
+const XIP_PTE_RO_FLAGS: PageTableFlags =
+    PageTableFlags::PRESENT.union(PageTableFlags::USER_ACCESSIBLE);
 
 /// Whether the CPU maps 1 GiB pages (CPUID 8000_0001h EDX bit 26).
 pub fn gib_pages() -> bool {
@@ -331,6 +338,139 @@ unsafe fn low_pdpt<'a>(cr3: u64) -> Option<&'a mut PageTable> {
         .then(|| unsafe { &mut *(entry.addr().as_u64() as *mut PageTable) })
 }
 
+/// Page tables mapping one 2 MiB-aligned virtual alias in `[4 GiB, 512 GiB)`
+/// read-only to a 4 KiB-aligned physical flash range while reusing the live
+/// tables' low-4 GiB identity directories (`PDPT[0..4]`).
+#[repr(C, align(4096))]
+pub struct XipAliasTables {
+    pml4: PageTable,
+    pdpt: PageTable,
+    pd_alias: PageTable,
+    pt_alias: PageTable,
+}
+
+const _: () = assert!(core::mem::size_of::<XipAliasTables>() == 4 * 4096);
+
+impl XipAliasTables {
+    /// Zeroed tables ready for [`Self::build_from_cr3`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            pml4: PageTable::new(),
+            pdpt: PageTable::new(),
+            pd_alias: PageTable::new(),
+            pt_alias: PageTable::new(),
+        }
+    }
+
+    /// Populate `self` to keep the low-4 GiB identity map from `current_cr3`
+    /// and map `[alias_vaddr .. alias_vaddr + round_up_4k(size))` read-only to
+    /// `[phys_base .. phys_base + round_up_4k(size))`. Returns the physical
+    /// address of `self.pml4` for CR3.
+    ///
+    /// # Safety
+    /// - `self` and the tables named by `current_cr3` must be identity-mapped,
+    ///   with `self` disjoint from `current_cr3`'s active tables.
+    /// - The low-4 GiB directory frames referenced by `current_cr3`'s
+    ///   `PDPT[0..4]` and `self` must stay reserved for as long as the returned
+    ///   CR3 (or any table inheriting its alias via
+    ///   [`IdentityTables::preserve_xip_alias`]) is active.
+    pub unsafe fn build_from_cr3(
+        &mut self,
+        current_cr3: u64,
+        alias_vaddr: u64,
+        phys_base: u64,
+        size: u64,
+    ) -> Result<u64, ServiceError> {
+        let alias = VirtAddr::try_new(alias_vaddr).map_err(|_| ServiceError::InvalidParam)?;
+        if alias_vaddr < 1 << 32
+            || u16::from(alias.p4_index()) != 0
+            || !alias_vaddr.is_multiple_of(Size2MiB::SIZE)
+            || !phys_base.is_multiple_of(Size4KiB::SIZE)
+            || size == 0
+            || size > Size2MiB::SIZE
+        {
+            return Err(ServiceError::InvalidParam);
+        }
+        let pages = size.div_ceil(Size4KiB::SIZE) as usize;
+        let mapped_bytes = (pages as u64) * Size4KiB::SIZE;
+        let last_phys = phys_base
+            .checked_add(mapped_bytes - 1)
+            .ok_or(ServiceError::InvalidParam)?;
+        PhysAddr::try_new(last_phys).map_err(|_| ServiceError::InvalidParam)?;
+
+        // Copy the low-4 GiB PDPT entries out before building the new tables.
+        // SAFETY: `current_cr3` names live identity-mapped tables disjoint from `self`.
+        let src_pdpt = unsafe { low_pdpt(current_cr3) }.ok_or(ServiceError::InvalidParam)?;
+        let mut low = [
+            src_pdpt[0].clone(),
+            src_pdpt[1].clone(),
+            src_pdpt[2].clone(),
+            src_pdpt[3].clone(),
+        ];
+        if !low
+            .iter()
+            .all(|entry| entry.flags().contains(PageTableFlags::PRESENT))
+        {
+            return Err(ServiceError::InvalidParam);
+        }
+
+        self.pml4.zero();
+        self.pdpt.zero();
+        self.pd_alias.zero();
+        self.pt_alias.zero();
+
+        let pml4_addr = PhysAddr::try_new((&raw const self.pml4) as u64)
+            .map_err(|_| ServiceError::InvalidParam)?;
+        let pdpt_addr = PhysAddr::try_new((&raw const self.pdpt) as u64)
+            .map_err(|_| ServiceError::InvalidParam)?;
+        let pd_alias_addr = PhysAddr::try_new((&raw const self.pd_alias) as u64)
+            .map_err(|_| ServiceError::InvalidParam)?;
+        let pt_alias_addr = PhysAddr::try_new((&raw const self.pt_alias) as u64)
+            .map_err(|_| ServiceError::InvalidParam)?;
+
+        for (dst, src) in self.pdpt.iter_mut().take(4).zip(low.iter_mut()) {
+            *dst = src.clone();
+        }
+        self.pml4[0].set_addr(pdpt_addr, XIP_DIR_FLAGS);
+        self.pdpt[alias.p3_index()].set_addr(pd_alias_addr, XIP_DIR_FLAGS);
+        self.pd_alias[alias.p2_index()].set_addr(pt_alias_addr, XIP_DIR_FLAGS);
+
+        for (i, entry) in self.pt_alias.iter_mut().take(pages).enumerate() {
+            let frame = PhysAddr::try_new(phys_base + (i as u64) * Size4KiB::SIZE)
+                .map_err(|_| ServiceError::InvalidParam)?;
+            entry.set_addr(frame, XIP_PTE_RO_FLAGS);
+        }
+
+        Ok(pml4_addr.as_u64())
+    }
+}
+
+impl Default for XipAliasTables {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Translate `vaddr` through the live identity-mapped page tables at `cr3`.
+///
+/// # Safety
+/// `cr3` must name live, identity-mapped page tables with no concurrent mutable
+/// alias to its PML4.
+pub unsafe fn translate_vaddr(cr3: u64, vaddr: u64) -> Option<u64> {
+    let root = PhysFrame::<Size4KiB>::containing_address(PhysAddr::try_new(cr3).ok()?);
+    let virt = VirtAddr::try_new(vaddr).ok()?;
+    // SAFETY: caller guarantees `cr3` names live identity-mapped tables;
+    // `translate_addr` only reads the hierarchy.
+    let mapper = unsafe {
+        OffsetPageTable::new(
+            &mut *(root.start_address().as_u64() as *mut PageTable),
+            VirtAddr::zero(),
+        )
+    };
+    mapper.translate_addr(virt).map(PhysAddr::as_u64)
+}
+
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
@@ -461,5 +601,62 @@ mod tests {
         assert!(unsafe { taken.preserve_xip_alias(live.base, alias) }.is_err());
         let mut plain = heap(false, &[]).unwrap();
         assert!(unsafe { plain.preserve_xip_alias(plain.base, alias) }.is_err());
+    }
+
+    #[test]
+    fn xip_alias_tables_map_alias_read_only_and_translate() {
+        let base_tables = heap(false, &[]).unwrap();
+        for alias in [0x1_0000_0000u64, 0x7f_c000_0000, 0x7f_ffe0_0000] {
+            let alias_tables = std::boxed::Box::leak(std::boxed::Box::new(XipAliasTables::new()));
+            let cr3 = unsafe {
+                alias_tables.build_from_cr3(base_tables.base, alias, 0xff80_3000, 0x10_0123)
+            }
+            .unwrap();
+            assert_eq!(unsafe { translate_vaddr(cr3, 0x10_0000) }, Some(0x10_0000));
+            assert_eq!(unsafe { translate_vaddr(cr3, alias) }, Some(0xff80_3000));
+            assert_eq!(
+                unsafe { translate_vaddr(cr3, alias + 0x10_0122) },
+                Some(0xff90_3122)
+            );
+            // Rounds up to full 4 KiB pages; the page after is unmapped.
+            assert_eq!(unsafe { translate_vaddr(cr3, alias + 0x10_1000) }, None);
+            assert!(
+                !alias_tables.pt_alias[0]
+                    .flags()
+                    .contains(PageTableFlags::WRITABLE)
+            );
+            assert!(
+                alias_tables.pt_alias[0]
+                    .flags()
+                    .contains(PageTableFlags::PRESENT)
+            );
+
+            // Preserve the alias into newly built IdentityTables (both leaf sizes).
+            let bar = if alias == 0x1_0000_0000 {
+                0x2_0000_0000
+            } else {
+                0x1_0000_0000
+            };
+            for gib in [false, true] {
+                let mut id = heap(gib, &[(bar, 0x100_0000)]).unwrap();
+                unsafe { id.preserve_xip_alias(cr3, alias) }.unwrap();
+                assert_eq!(translate(&mut id, bar), Some(bar));
+                assert_eq!(translate(&mut id, alias + 0x2000), Some(0xff80_5000));
+            }
+        }
+        // Invalid alias/size combinations fail cleanly.
+        let alias_tables = std::boxed::Box::leak(std::boxed::Box::new(XipAliasTables::new()));
+        for (alias, phys, size) in [
+            (0x8000_0000, 0xff80_3000, 0x1000),       // below 4 GiB
+            (0x7f_c000_1000, 0xff80_3000, 0x1000),    // not 2 MiB-aligned
+            (0x7f_c000_0000, 0xff80_3001, 0x1000),    // unaligned phys
+            (0x7f_c000_0000, 0xff80_3000, 0),         // empty
+            (0x7f_c000_0000, 0xff80_3000, 0x20_0001), // > 2 MiB
+        ] {
+            assert!(
+                unsafe { alias_tables.build_from_cr3(base_tables.base, alias, phys, size) }
+                    .is_err()
+            );
+        }
     }
 }
