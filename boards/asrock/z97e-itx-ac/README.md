@@ -92,10 +92,11 @@ Not ported from the vendor:
 - **Native raminit only.** coreboot's port was tested with the Broadwell
   MRC.bin; fstart has no MRC path. Its raminit accepts Haswell, Haswell
   Refresh and Broadwell desktop CPUs, none of them tried on this board.
-- **No VGA through DVI-I.** libgfxinit drives the DVI-I analog pins through
-  the PCH DAC (`Analog`); fstart's Haswell GMA has no FDI/CRT path. The DVI-I
-  digital link (DDI-B), DisplayPort (DDI-C, DP or dual-mode HDMI) and HDMI
-  (DDI-D) are configured.
+- **VGA through DVI-I** (passive DVI-to-VGA adapter) runs over FDI to the
+  PCH DAC. Two FDI lanes with spread headroom carry about 171 MHz, below
+  the DAC's own 180 MHz: 1920x1080@60 and reduced-blanking 1920x1200@60
+  (154 MHz) fit, the 193 MHz 1920x1200@60 timing does not. No interlaced
+  modes. Haswell CPUs only: a Broadwell CPU drives just the digital outputs.
 - **No TPM.** coreboot lists the LPC TPM header (`pc80/tpm`); fstart does
   not probe it.
 - **USB ports** start on xHCI and the EHCI controllers are turned off, unless
