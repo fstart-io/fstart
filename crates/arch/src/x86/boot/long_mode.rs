@@ -234,7 +234,14 @@ core::arch::global_asm!(
     "jmp 3b",
     // =====================================================================
     // IDT setup — builds a 256-entry IDT pointing to _exc_stub.
+    //
+    // In its own section (matching protected_mode.rs) so a body linked
+    // above 4 GiB can call `_setup_idt` without dragging in the 32-bit
+    // `_after_page_tables` sequence and its 32-bit `_start64bit` relocation.
     // =====================================================================
+    ".section .text.asm._setup_idt, \"ax\"",
+    ".code64",
+    ".global _setup_idt",
     "_setup_idt:",
     "pushq %rax",
     "pushq %rbx",

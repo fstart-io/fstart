@@ -364,6 +364,7 @@ pub(super) fn ffs_for_layout(
         microcode,
         data_assets: vec![],
         file_assets: vec![],
+        file_alignments: vec![],
         smm: Some(fstart_image_build::build_plan::SmmFfsImage {
             unit: SMM_UNIT.into(),
             amd_tseg_check: Some(fstart_image_build::build_plan::AmdTsegCheck {

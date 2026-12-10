@@ -59,20 +59,38 @@ pub(crate) fn host_target(root: &Path) -> Result<String, String> {
         .ok_or_else(|| "rustc did not report its host target".into())
 }
 
+#[cfg(test)]
 pub(crate) fn write_flat_binary(elf_path: &Path, bin_path: &Path) -> Result<(), String> {
+    write_flat_binary_in_span(elf_path, bin_path, None)
+}
+
+/// Flatten file-backed `PT_LOAD` segments of `elf_path` into `bin_path`.
+///
+/// When `span` is `Some`, only segments contained in `span` are flattened
+/// (for split prolog+body ELFs, `stored[0]` selects the body without the RO
+/// prolog).
+pub(crate) fn write_flat_binary_in_span(
+    elf_path: &Path,
+    bin_path: &Path,
+    span: Option<fstart_image_build::plan::Span>,
+) -> Result<(), String> {
     let elf_data = fs::read(elf_path)
         .map_err(|e| format!("failed to read ELF {}: {e}", elf_path.display()))?;
-    let load_segments = elf_load_segments(&elf_data, elf_path)?;
+    let load_segments: Vec<ElfLoadSegment> = elf_load_segments(&elf_data, elf_path)?
+        .into_iter()
+        .filter(|segment| {
+            segment.filesz != 0
+                && span.is_none_or(|span| span.contains(segment.paddr, segment.filesz))
+        })
+        .collect();
 
     let min_paddr = load_segments
         .iter()
-        .filter(|segment| segment.filesz != 0)
         .map(|segment| segment.paddr)
         .min()
         .ok_or_else(|| format!("no loadable file-backed segments in {}", elf_path.display()))?;
     let max_paddr = load_segments
         .iter()
-        .filter(|segment| segment.filesz != 0)
         .map(|segment| segment.paddr.saturating_add(segment.filesz))
         .max()
         .unwrap_or(min_paddr);
@@ -87,7 +105,7 @@ pub(crate) fn write_flat_binary(elf_path: &Path, bin_path: &Path) -> Result<(), 
         })?;
 
     let mut flat = vec![0u8; len];
-    for segment in load_segments.iter().filter(|segment| segment.filesz != 0) {
+    for segment in &load_segments {
         let start = usize::try_from(segment.paddr - min_paddr)
             .map_err(|_| format!("segment offset is too large in {}", elf_path.display()))?;
         let size = usize::try_from(segment.filesz)

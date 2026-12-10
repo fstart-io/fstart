@@ -4,9 +4,28 @@
 //! load addresses, with the stage's anchor and trust copies patched from
 //! the FFS it carries.
 use crate::build_plan::BuildPlan;
+use crate::plan::Span;
 use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Magic identifying a patched `PrologConfig` block in the reset prolog.
+/// Matches `fstart_arch::x86::boot::prolog::PROLOG_CONFIG_MAGIC`.
+pub const PROLOG_CONFIG_MAGIC: u64 = 0x4653_5450_524f_4c47;
+
+/// Split prolog+body placement in an x86 flash image: the prolog sits at the
+/// top of 4 GiB, the body is the FFS `stage` entry in place (already patched
+/// and signed by the FFS builder), and `_fstart_prolog_config` in the prolog
+/// points directly at that FFS entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct X86PrologBodyFlash {
+    /// Prolog window at the top of 4 GiB.
+    pub prolog: Span,
+    /// Virtual entry address of the body (DRAM address or XIP alias vaddr).
+    pub body_entry: u64,
+    /// Reserved 4 KiB-aligned RAM/CAR address for the prolog's initial page tables.
+    pub tables_base: u64,
+}
 
 /// The x86 flash image operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +38,9 @@ pub struct X86FlashAssembly {
     pub size: u64,
     /// Where the FFS sits in the flash.
     pub ffs_offset: u64,
+    /// Optional split prolog+body placement (load-and-jump or XIP-alias).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prolog_body: Option<X86PrologBodyFlash>,
 }
 
 impl X86FlashAssembly {
@@ -35,6 +57,20 @@ impl X86FlashAssembly {
         if self.size == 0 || self.size > 1 << 32 || self.ffs_offset >= self.size {
             return Err("x86 flash size or FFS offset out of range".into());
         }
+        if let Some(cfg) = &self.prolog_body {
+            let flash_base = (1u64 << 32) - self.size;
+            let prolog_end = cfg.prolog.end()?;
+            if prolog_end != 1u64 << 32
+                || cfg.prolog.base < flash_base
+                || !cfg.prolog.base.is_multiple_of(4096)
+                || !self.ffs_offset.is_multiple_of(4096)
+                || self.ffs_offset >= cfg.prolog.base - flash_base
+                || !cfg.tables_base.is_multiple_of(4096)
+                || cfg.tables_base >= 1u64 << 32
+            {
+                return Err("x86 prolog+body flash parameters out of range".into());
+            }
+        }
         Ok(())
     }
 
@@ -46,6 +82,9 @@ impl X86FlashAssembly {
         stage_elf: &[u8],
         stage_path: &Path,
     ) -> Result<(Vec<u8>, Vec<String>), String> {
+        if let Some(cfg) = &self.prolog_body {
+            return self.compose_prolog_body(cfg, ffs, stage_elf, stage_path);
+        }
         let size = usize::try_from(self.size).map_err(|_| "x86 flash size exceeds memory")?;
         let flash_base = (1u64 << 32) - self.size;
         let mut flash = vec![0xffu8; size];
@@ -104,6 +143,189 @@ impl X86FlashAssembly {
         ));
         Ok((flash, notes))
     }
+
+    fn compose_prolog_body(
+        &self,
+        cfg: &X86PrologBodyFlash,
+        ffs: &[u8],
+        stage_elf: &[u8],
+        stage_path: &Path,
+    ) -> Result<(Vec<u8>, Vec<String>), String> {
+        use fstart_core::ffs::{Compression, EntryContent, FileType};
+        use fstart_ffs::FfsReader;
+
+        let size = usize::try_from(self.size).map_err(|_| "x86 flash size exceeds memory")?;
+        let flash_base = (1u64 << 32) - self.size;
+        let prolog_end = cfg.prolog.end()?;
+        let mut flash = vec![0xffu8; size];
+        let mut notes = Vec::new();
+
+        // 1. Overlay only the identity-mapped prolog PT_LOAD segments at top of 4 GiB.
+        overlay_elf_segments_range(
+            stage_elf,
+            stage_path,
+            &mut flash,
+            flash_base,
+            cfg.prolog.base,
+            prolog_end,
+        )?;
+        notes.push(format!(
+            "x86 prolog+body flash: overlaid prolog PT_LOAD segments from {}",
+            stage_path.display()
+        ));
+
+        // 2. Check flash layout non-overlap and place the signed FFS image.
+        let ffs_offset = self.ffs_offset as usize;
+        let ffs_end = ffs_offset
+            .checked_add(ffs.len())
+            .ok_or("FFS range overflows the x86 flash")?;
+        let prolog_off = (cfg.prolog.base - flash_base) as usize;
+        if ffs_end > prolog_off {
+            return Err(format!(
+                "x86 prolog+body flash regions overlap (ffs=[{ffs_offset:#x}..{ffs_end:#x}), prolog={prolog_off:#x})"
+            ));
+        }
+        flash[ffs_offset..ffs_end].copy_from_slice(ffs);
+
+        // 3. Locate and verify the body inside the FFS `stage` entry.
+        let reader = FfsReader::new(ffs);
+        let ffs_anchor = ffs_anchor_offset(ffs)
+            .ok_or("failed to locate the patched FSTART anchor in the FFS image")?;
+        let anchor = reader
+            .read_anchor(ffs_anchor)
+            .map_err(|e| format!("failed to read FFS anchor: {e:?}"))?;
+        let manifest = reader
+            .read_manifest(&anchor)
+            .map_err(|e| format!("failed to verify FFS manifest: {e:?}"))?;
+        let ro = FfsReader::find_region(&manifest, "ro")
+            .map_err(|e| format!("FFS missing 'ro' region: {e:?}"))?;
+        let entry = FfsReader::find_entry(ro, &self.stage_unit)
+            .map_err(|e| format!("FFS 'ro' region missing '{}' entry: {e:?}", self.stage_unit))?;
+        let EntryContent::File {
+            file_type: FileType::StageCode,
+            segments,
+            ..
+        } = &entry.content
+        else {
+            return Err(format!("FFS entry '{}' is not StageCode", self.stage_unit));
+        };
+        let [seg] = segments.as_slice() else {
+            return Err(format!(
+                "FFS stage '{}' must be a single flat segment",
+                self.stage_unit
+            ));
+        };
+        if seg.compression != Compression::None || seg.stored_size == 0 {
+            return Err(format!(
+                "FFS stage '{}' must be non-empty and uncompressed",
+                self.stage_unit
+            ));
+        }
+        reader
+            .verify_entry_digests(entry, ro)
+            .map_err(|e| format!("FFS stage '{}' digest mismatch: {e:?}", self.stage_unit))?;
+
+        let entry_ffs_off = u64::from(ro.offset)
+            .checked_add(u64::from(entry.offset))
+            .and_then(|off| off.checked_add(u64::from(seg.offset)))
+            .ok_or("FFS stage offset overflow")?;
+        let body_len = u64::from(seg.stored_size);
+        let body_flash_off = self
+            .ffs_offset
+            .checked_add(entry_ffs_off)
+            .ok_or("body flash offset overflow")?;
+        let body_phys = flash_base
+            .checked_add(body_flash_off)
+            .ok_or("body physical address overflow")?;
+        if !body_phys.is_multiple_of(4096) {
+            return Err(format!(
+                "FFS stage '{}' flash address {body_phys:#x} is not 4 KiB-aligned",
+                self.stage_unit
+            ));
+        }
+        // The prolog builds its tables (at most 8 pages) after copying a
+        // load-and-jump body: they must not land on it.
+        const PROLOG_TABLES_SIZE: u64 = 8 * 4096;
+        if cfg.body_entry < (1u64 << 32)
+            && cfg.tables_base < cfg.body_entry + body_len
+            && cfg.body_entry < cfg.tables_base + PROLOG_TABLES_SIZE
+        {
+            return Err(format!(
+                "prolog page tables at {:#x} overlap the body at {:#x}",
+                cfg.tables_base, cfg.body_entry
+            ));
+        }
+        const XIP_ALIAS_WINDOW_MAX: u64 = 2 * 1024 * 1024;
+        if cfg.body_entry >= (1u64 << 32) && body_len > XIP_ALIAS_WINDOW_MAX {
+            return Err(format!(
+                "XIP-aliased body ({body_len:#x} bytes) exceeds 2 MiB alias window"
+            ));
+        }
+
+        // Verify the FFS builder patched the body's anchor and trust block in place.
+        let body_anchor =
+            elf_symbol_flash_offset(stage_elf, "_fstart_body_anchor", cfg.body_entry, body_len)?
+                .ok_or("missing _fstart_body_anchor in split body")?;
+        let expected_ffs_anchor = usize::try_from(entry_ffs_off)
+            .ok()
+            .and_then(|off| off.checked_add(body_anchor))
+            .ok_or("body anchor offset overflow")?;
+        if ffs_anchor != expected_ffs_anchor {
+            return Err(format!(
+                "FFS anchor at {ffs_anchor:#x} does not match stage '{}' _fstart_body_anchor at {expected_ffs_anchor:#x}",
+                self.stage_unit,
+            ));
+        }
+        let mut trust_placeholder = [0u8; TRUST_SIZE];
+        TrustBlock::placeholder().write_to(&mut trust_placeholder);
+        let stage_bytes = reader.read_segment_data(seg, ro, entry).map_err(|e| {
+            format!(
+                "failed to read FFS stage '{}' bytes: {e:?}",
+                self.stage_unit
+            )
+        })?;
+        if (0..stage_bytes.len().saturating_sub(TRUST_SIZE - 1))
+            .step_by(8)
+            .any(|off| stage_bytes[off..off + TRUST_SIZE] == trust_placeholder)
+        {
+            return Err(format!(
+                "unpatched trust placeholder found in FFS stage '{}'",
+                self.stage_unit,
+            ));
+        }
+
+        // 4. Patch the 40-byte PrologConfig header in the prolog.
+        let cfg_off = elf_symbol_flash_offset(
+            stage_elf,
+            "_fstart_prolog_config",
+            cfg.prolog.base,
+            cfg.prolog.size,
+        )?
+        .ok_or("missing _fstart_prolog_config in prolog")?;
+        let cfg_flash_off = (cfg.prolog.base - flash_base) as usize + cfg_off;
+        let fields = [
+            PROLOG_CONFIG_MAGIC,
+            body_phys,
+            body_len,
+            cfg.body_entry,
+            cfg.tables_base,
+        ];
+        if cfg_flash_off + fields.len() * 8 > flash.len() {
+            return Err("prolog config patch exceeds flash bounds".into());
+        }
+        for (i, val) in fields.iter().enumerate() {
+            let off = cfg_flash_off + i * 8;
+            flash[off..off + 8].copy_from_slice(&val.to_le_bytes());
+        }
+
+        notes.push(format!(
+            "x86 prolog+body flash: body={body_len:#x} bytes at FFS entry '{}' phys={body_phys:#x} (flash+{body_flash_off:#x}), entry={:#x}, prolog_cfg={:#x}",
+            self.stage_unit,
+            cfg.body_entry,
+            flash_base + cfg_flash_off as u64,
+        ));
+        Ok((flash, notes))
+    }
 }
 
 /// The offset of the FFS's own anchor: the `FSTART01` block whose total
@@ -151,6 +373,17 @@ fn overlay_elf_segments(
     flash_base: u64,
 ) -> Result<(), String> {
     let flash_end = flash_base + flash.len() as u64;
+    overlay_elf_segments_range(elf, path, flash, flash_base, flash_base, flash_end)
+}
+
+fn overlay_elf_segments_range(
+    elf: &[u8],
+    path: &Path,
+    flash: &mut [u8],
+    flash_base: u64,
+    range_start: u64,
+    range_end: u64,
+) -> Result<(), String> {
     let mut overlaid = 0u32;
     for segment in crate::assemble::elf_load_segments(elf, path)? {
         if segment.filesz == 0 {
@@ -160,8 +393,15 @@ fn overlay_elf_segments(
             .paddr
             .checked_add(segment.filesz)
             .ok_or("stage ELF segment address overflow")?;
-        if segment.paddr < flash_base || end > flash_end {
+        if end <= range_start || segment.paddr >= range_end {
             continue;
+        }
+        if segment.paddr < range_start || end > range_end {
+            return Err(format!(
+                "stage ELF segment [{:#x}..{end:#x}) straddles [{range_start:#x}..{range_end:#x}) in {}",
+                segment.paddr,
+                path.display()
+            ));
         }
         let source = usize::try_from(segment.offset)
             .ok()
@@ -179,7 +419,7 @@ fn overlay_elf_segments(
     }
     if overlaid == 0 {
         return Err(format!(
-            "no flash PT_LOAD segments overlaid from {}",
+            "no flash PT_LOAD segments overlaid in [{range_start:#x}..{range_end:#x}) from {}",
             path.display()
         ));
     }

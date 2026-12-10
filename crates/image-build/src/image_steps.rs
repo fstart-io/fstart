@@ -160,6 +160,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     image.boot_image_format,
                     ctx.signing_key,
                     smm_bytes.as_deref(),
+                    &image.file_alignments,
                 )?
             }
             ImageOperation::AmdEfs(operation) => amd_efs(

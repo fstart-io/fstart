@@ -140,6 +140,9 @@ pub struct BootTest {
     pub name: String,
     /// The payload the plan of this test is selected with.
     pub payload: String,
+    /// Platform-owned build options (`--option NAME=VALUE`) for this test's plan.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, String>,
     /// `-smp` for this run, verbatim like [`crate::run::RunRecipe::smp`].
     pub smp: Option<String>,
     pub bindings: Vec<Binding>,
@@ -158,6 +161,7 @@ impl BootTest {
         Self {
             name: name.into(),
             payload: payload.into(),
+            options: std::collections::BTreeMap::new(),
             smp: None,
             bindings: Vec::new(),
             expect: Vec::new(),
@@ -165,6 +169,14 @@ impl BootTest {
             timeout: None,
             measured: None,
         }
+    }
+
+    /// Pass a platform-owned build option (`--option NAME=VALUE`) when
+    /// resolving this test's plan.
+    #[must_use]
+    pub fn option(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.options.insert(name.into(), value.into());
+        self
     }
 
     #[must_use]

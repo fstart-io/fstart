@@ -32,6 +32,7 @@ pub fn assemble(
     boot_format: crate::build_plan::BootImageFormat,
     signing_key: Option<&Path>,
     smm_image: Option<&[u8]>,
+    file_alignments: &[crate::build_plan::FileAlignment],
 ) -> Result<PathBuf, String> {
     let (signing_key, verification_key) = load_signing_key(files, signing_key, config)?;
 
@@ -280,14 +281,19 @@ pub fn assemble(
     eprintln!("[fstart] security version 0; no rollback protection");
     let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
     let mut resolved_fit = None;
-    let alignments = if fit_enabled {
-        vec![FileAlignment {
+    let mut alignments: Vec<FileAlignment> = file_alignments
+        .iter()
+        .map(|req| FileAlignment {
+            file: req.file.clone(),
+            alignment: req.alignment,
+        })
+        .collect();
+    if fit_enabled {
+        alignments.push(FileAlignment {
             file: crate::intel_fit::NAME.into(),
             alignment: 16,
-        }]
-    } else {
-        vec![]
-    };
+        });
+    }
     let mut ffs_image = build_image_with_root_and_fixups(
         &image_config,
         &root_config,

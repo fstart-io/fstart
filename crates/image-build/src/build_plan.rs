@@ -168,6 +168,13 @@ pub enum BootImageFormat {
     AspeedSpi,
 }
 
+/// Byte alignment required for a flat, read-only FFS entry's stored data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileAlignment {
+    pub file: String,
+    pub alignment: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FfsAssembly {
     pub platform: fstart_core::Platform,
@@ -187,6 +194,10 @@ pub struct FfsAssembly {
     /// assets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_assets: Vec<fstart_core::board::FileAsset>,
+    /// Per-file alignment requirements enforced by the FFS builder (for
+    /// example, 4 KiB alignment for a stage entry mapped via an XIP alias).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_alignments: Vec<FileAlignment>,
     /// Standalone `FSMM` handler image packaged into FFS as `smm.bin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smm: Option<SmmFfsImage>,
@@ -691,7 +702,18 @@ impl BuildPlan {
                 ImageOperation::Ffs(_) if !ffs_steps.is_empty() => {
                     return Err("plan has more than one FFS step".into());
                 }
-                ImageOperation::Ffs(_) => {
+                ImageOperation::Ffs(image) => {
+                    for req in &image.file_alignments {
+                        if req.file.is_empty()
+                            || !req.alignment.is_power_of_two()
+                            || req.alignment > 4096
+                        {
+                            return Err(format!(
+                                "invalid FFS file alignment for '{}': {}",
+                                req.file, req.alignment
+                            ));
+                        }
+                    }
                     ffs_steps.insert(step.name.as_str());
                 }
                 ImageOperation::X86Flash(image) => image.validate(self)?,
@@ -936,6 +958,7 @@ mod tests {
                     microcode: None,
                     data_assets: vec![],
                     file_assets: vec![],
+                    file_alignments: vec![],
                     smm: None,
                     full_flash_image: false,
                     boot_image_format: BootImageFormat::None,
@@ -1017,6 +1040,7 @@ mod tests {
                 stage_unit: "launch".into(),
                 size: 0x100_0000,
                 ffs_offset: 0x10_0000,
+                prolog_body: None,
             })),
         );
         plan.images = vec![flash.clone(), ffs];
@@ -1191,6 +1215,7 @@ mod tests {
             microcode: None,
             data_assets: vec![],
             file_assets: vec![],
+            file_alignments: vec![],
             smm: None,
             full_flash_image: false,
             boot_image_format: BootImageFormat::None,
