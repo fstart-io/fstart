@@ -106,4 +106,9 @@ pub struct FchConfig {
     /// off. `None` leaves them as the console setup did (I2C0-3 on).
     pub i2c: Option<u32>,
     pub usb: usb::Policy,
+    /// The PCI_INTR routes (C00h/C01h) of the board's FCH interrupts; the
+    /// FCH controllers the tables describe are the routed ones
+    /// (`fstart_driver_amd::fch::aml::FchAcpi`). Empty leaves the table as
+    /// it is.
+    pub irq_routes: &'static [fstart_driver_amd::fch::irq::Route],
 }

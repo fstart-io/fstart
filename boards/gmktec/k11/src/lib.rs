@@ -12,6 +12,7 @@ pub mod pcie;
 pub mod smm;
 use fstart_driver_amd::fch::{
     acpimmio::AcpiPorts,
+    irq::{self, Route},
     tacoma::{reset::AcpiIo, usb},
 };
 use fstart_driver_amd::gfx::phx::{Connector, Ddi};
@@ -49,6 +50,14 @@ pub static CONFIG: Config = Config {
             pd_interrupt: 0x0c,
             ..usb::Policy::DEFAULT
         },
+        // UART0 on IRQ 3, as the vendor routes it: its DSDT gives FUR0 and
+        // COM1 the PCI_INTR route IUA0, and Linux on the vendor firmware
+        // has `ttyS0 I/O:0x3f8 (irq = 3)`.
+        irq_routes: &[Route {
+            source: irq::UART0,
+            pic: 3,
+            apic: 3,
+        }],
     },
     // The vendor's DDI list for model row 0 (AmdCpmDisplayFeaturePeim):
     // DP, HDMI, two USB-C DP ports, DDI4 unused.

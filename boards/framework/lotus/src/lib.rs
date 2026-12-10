@@ -31,6 +31,7 @@ pub static CONFIG: Config = Config {
         espi: Some(fch::ESPI),
         i2c: Some(fch::I2C),
         usb: fch::USB,
+        irq_routes: &[],
     },
     // The vendor's DDI list ($A26+0x2194, platform ID 0/1): the panel (via
     // the eDP mux), the expansion bay's DP and the three USB-C DP ports.
