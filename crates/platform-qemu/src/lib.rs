@@ -127,15 +127,16 @@ pub use fstart_smm as smm;
 pub use stage::{QemuQ35Mainstage, run_q35};
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_PLATFORM_NODE: &str = "q35";
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_FLASH_BASE: u64 = 0xff00_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_FLASH_SIZE: u64 = 0x0100_0000;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+/// Legacy 32-bit q35 compile-time FFS window (`qemu-q35-i686` only; 64-bit
+/// split prolog+body q35 learns its active region from `PrologConfig`).
+#[cfg(target_arch = "x86")]
 pub const QEMU_Q35_FFS_BASE: u64 = 0xff10_0000;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86")]
 pub const QEMU_Q35_FFS_SIZE: u64 = 0x00ef_f000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_RAM_BASE: u64 = 0x0010_0000;
@@ -155,12 +156,13 @@ pub const QEMU_Q35_PROLOG_SIZE: u64 = 0x0000_8000;
 pub const QEMU_Q35_XIP_ALIAS_VADDR: u64 = 0x0000_007f_c000_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
 pub const QEMU_Q35_XIP_ALIAS_SIZE: u64 = 0x0020_0000;
-/// Reserved 32 KiB DRAM region below `QEMU_Q35_DATA_ADDR` holding the prolog's
-/// initial page tables (outside the body image, BSS, heap, and stack).
+/// Reserved DRAM range below `QEMU_Q35_DATA_ADDR` holding the prolog's
+/// initial page tables (and later handoff data), disjoint from the body
+/// image, BSS, heap, and stack.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
-pub const QEMU_Q35_PROLOG_TABLES_BASE: u64 = 0x00fe_0000;
+pub const QEMU_Q35_PROLOG_RAM_BASE: u64 = 0x00fe_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
-pub const QEMU_Q35_PROLOG_TABLES_SIZE: u64 = 0x0000_8000;
+pub const QEMU_Q35_PROLOG_RAM_SIZE: u64 = 0x0000_8000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_STACK_SIZE: u32 = 0x0040_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -183,7 +185,9 @@ pub const QEMU_Q35_UART_BAUD_RATE: u32 = 115_200;
 pub struct QemuQ35Config {
     pub fw_cfg: fw_cfg::QemuFwCfgConfig,
     pub hostbridge: q35::Q35HostBridgeConfig,
+    #[cfg(target_arch = "x86")]
     pub firmware_base: u64,
+    #[cfg(target_arch = "x86")]
     pub firmware_size: u64,
 }
 
@@ -199,13 +203,16 @@ impl QemuQ35Config {
                 bus_start: 0,
                 bus_end: 255,
             },
+            #[cfg(target_arch = "x86")]
             firmware_base: QEMU_Q35_FFS_BASE,
+            #[cfg(target_arch = "x86")]
             firmware_size: QEMU_Q35_FFS_SIZE,
         }
     }
 
     #[must_use]
     pub const fn build(self) -> Self {
+        #[cfg(target_arch = "x86")]
         if self.firmware_size == 0 {
             panic!("QEMU q35 firmware window must not be empty");
         }
@@ -267,6 +274,8 @@ mod stage {
 
     pub struct QemuQ35Mainstage {
         config: &'static QemuQ35Config,
+        /// Where this boot's FFS sits in flash.
+        ffs: fstart_core::description::Range,
         console: Ns16550,
         fw_cfg: QemuFwCfg,
         hostbridge: Q35HostBridge,
@@ -279,9 +288,11 @@ mod stage {
         fn new(
             config: &'static QemuQ35Config,
             console: Ns16550Config,
+            ffs: fstart_core::description::Range,
         ) -> Result<Self, ServiceError> {
             Ok(Self {
                 config,
+                ffs,
                 console: Ns16550::new(console).map_err(|_| ServiceError::HardwareError)?,
                 fw_cfg: QemuFwCfg::new(config.fw_cfg),
                 hostbridge: Q35HostBridge::new(config.hostbridge)?,
@@ -298,8 +309,10 @@ mod stage {
             // SAFETY: the mainstage owns the console until payload handoff.
             unsafe { fstart_log::init(&self.console) };
             fstart_log::info!(
-                "qemu-q35 {} (monolithic)",
-                crate::messages::RAMSTAGE_ENTERED
+                "qemu-q35 {} (monolithic, RO FFS window {:#x}+{:#x})",
+                crate::messages::RAMSTAGE_ENTERED,
+                self.ffs.base,
+                self.ffs.size,
             );
             Ok(())
         }
@@ -314,8 +327,8 @@ mod stage {
                 // Keep the prolog's alias page-table frames reserved because
                 // `IdentityTables::preserve_xip_alias` retains that subtree.
                 self.e820.reserve_range(
-                    crate::QEMU_Q35_PROLOG_TABLES_BASE,
-                    crate::QEMU_Q35_PROLOG_TABLES_SIZE,
+                    crate::QEMU_Q35_PROLOG_RAM_BASE,
+                    crate::QEMU_Q35_PROLOG_RAM_SIZE,
                 )?;
             }
             self.reserve_tseg()?;
@@ -592,15 +605,10 @@ mod stage {
                         .map_err(|_| ServiceError::InvalidParam)?;
                 }
             }
-            // The FFS image sits at the firmware base with the locator
+            // The FFS image sits at the active region's base with the locator
             // bounding its packed size; the window's erased tail stays out
             // of the authenticated view.
-            crate::boot::install_packed(
-                &writable,
-                &reserved,
-                self.config.firmware_base,
-                self.config.firmware_size,
-            )
+            crate::boot::install_packed(&writable, &reserved, self.ffs.base, self.ffs.size)
         }
     }
 
@@ -624,10 +632,7 @@ mod stage {
             );
             let tables = [acpi_buffer];
             let config = self.config.hostbridge;
-            let mut description = Description::new(
-                self.e820.entries(),
-                Range::new(self.config.firmware_base, self.config.firmware_size),
-            );
+            let mut description = Description::new(self.e820.entries(), self.ffs);
             description.console = Some(&self.console);
             description.uart = self.console.uart_port();
             description.pci_root = Some(PciRootInfo {
@@ -668,12 +673,35 @@ mod stage {
         }
     }
 
+    /// Where the FFS of this boot sits in flash. The split x86_64 stage
+    /// reads it from the block image assembly patched into the RO prolog,
+    /// so the stage's bytes do not depend on where its FFS is placed.
+    #[cfg(target_arch = "x86_64")]
+    fn ffs_window(_: &QemuQ35Config) -> Option<fstart_core::description::Range> {
+        let prolog = fstart_arch::x86::boot::prolog::PrologConfig::read()?;
+        Some(fstart_core::description::Range::new(
+            prolog.region_base,
+            prolog.region_size,
+        ))
+    }
+
+    #[cfg(target_arch = "x86")]
+    fn ffs_window(config: &QemuQ35Config) -> Option<fstart_core::description::Range> {
+        Some(fstart_core::description::Range::new(
+            config.firmware_base,
+            config.firmware_size,
+        ))
+    }
+
     /// The QEMU q35 stage: console, memory map and ACPI from fw_cfg, boot
     /// media, PCI, display, MP and SMM, then the payload. QEMU boards have
     /// no board work; their `main` calls this.
     pub fn run_q35(config: &'static QemuQ35Config, console: Ns16550Config) -> ! {
         fstart_stage::anchor::initial_stage();
-        let Ok(mut mainstage) = QemuQ35Mainstage::new(config, console) else {
+        let Some(ffs) = ffs_window(config) else {
+            fstart_arch::x86::boot::halt();
+        };
+        let Ok(mut mainstage) = QemuQ35Mainstage::new(config, console, ffs) else {
             fstart_arch::x86::boot::halt();
         };
         use fstart_stage::step;
