@@ -336,6 +336,10 @@ pub enum X86BodyShape {
 /// `_start_body`).
 pub struct X86PrologBody {
     pub prolog: crate::plan::Span,
+    /// Reserved RAM/CAR span for the prolog's initial page tables (and later
+    /// RO-to-slot handoff data). Checked against `prolog`, `writable`, and the
+    /// body's execution window, then forwarded directly to `X86PrologBodyFlash`.
+    pub prolog_ram: crate::plan::Span,
     pub shape: X86BodyShape,
     /// Writable RAM/CAR reservation holding `.data`, `.bss`, optional heap,
     /// and stack (carved top-down). In `LoadAndJump`, `execution` may equal
@@ -351,6 +355,9 @@ impl X86PrologBody {
     const TOP_4G: u64 = 1u64 << 32;
     const GIB_512: u64 = 1u64 << 39;
     const XIP_WINDOW_MAX: u64 = 2 * 1024 * 1024;
+    /// Minimum reserved prolog RAM size: 8 x 4 KiB frames for the XIP-alias
+    /// prolog's PML4, PDPT, four identity PDs, PD_ALIAS, and PT_ALIAS.
+    pub const PROLOG_TABLES_MIN_SIZE: u64 = 8 * 4096;
 
     pub fn validate(&self) -> Result<(), String> {
         let prolog_end = self.prolog.end()?;
@@ -360,6 +367,16 @@ impl X86PrologBody {
             || !self.prolog.size.is_multiple_of(4096)
         {
             return Err("x86 prolog must be page-aligned, at least 8 KiB, and end at 4 GiB".into());
+        }
+        let prolog_ram_end = self.prolog_ram.end()?;
+        if !self.prolog_ram.base.is_multiple_of(4096)
+            || !self.prolog_ram.size.is_multiple_of(4096)
+            || self.prolog_ram.size < Self::PROLOG_TABLES_MIN_SIZE
+            || prolog_ram_end > Self::TOP_4G
+        {
+            return Err(
+                "x86 prolog RAM must be page-aligned, at least 32 KiB, and below 4 GiB".into(),
+            );
         }
         for range in [self.writable, self.stack] {
             let end = range.end()?;
@@ -395,6 +412,9 @@ impl X86PrologBody {
         if self.prolog.overlaps(self.writable) {
             return Err("x86 prolog overlaps writable memory".into());
         }
+        if self.prolog_ram.overlaps(self.prolog) || self.prolog_ram.overlaps(self.writable) {
+            return Err("x86 prolog RAM overlaps PROLOG or writable memory".into());
+        }
         match self.shape {
             X86BodyShape::LoadAndJump { execution } => {
                 let exec_end = execution.end()?;
@@ -402,9 +422,10 @@ impl X86PrologBody {
                     || !execution.size.is_multiple_of(4096)
                     || exec_end > Self::TOP_4G
                     || execution.overlaps(self.prolog)
+                    || execution.overlaps(self.prolog_ram)
                 {
                     return Err(
-                        "load-and-jump execution window must be page-aligned below 4 GiB and disjoint from PROLOG".into(),
+                        "load-and-jump execution window must be page-aligned below 4 GiB and disjoint from PROLOG and prolog RAM".into(),
                     );
                 }
                 if execution != self.writable {
@@ -430,6 +451,21 @@ impl X86PrologBody {
         fstart_core::layout::Layout::parse(self.descriptor.as_bytes())
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Build the matching flash-assembly descriptor from this validated layout
+    /// so `prolog`, `prolog_ram`, and `body_entry` have one source of truth.
+    pub fn flash_config(
+        &self,
+        region_size: u64,
+    ) -> Result<crate::x86_flash::X86PrologBodyFlash, String> {
+        self.validate()?;
+        Ok(crate::x86_flash::X86PrologBodyFlash {
+            prolog: self.prolog,
+            prolog_ram: self.prolog_ram,
+            body_entry: self.body_entry(),
+            region_size,
+        })
     }
 
     /// Virtual entry address of the body (`_start_body`).
@@ -1866,5 +1902,73 @@ mod tests {
             generate_linker_script(&config, None, crate::build_plan::BootImageFormat::None);
         assert!(script.contains("RWDATA (rwx) : ORIGIN = 0x90000000"));
         assert!(script.contains(".bss (NOLOAD) : ALIGN(8) {"));
+    }
+
+    #[test]
+    fn x86_prolog_body_checks_prolog_ram_against_writable_and_prolog() {
+        use super::{X86BodyShape, X86PrologBody};
+        use crate::plan::Span;
+        use fstart_core::layout::RegionKind as Kind;
+
+        let span = |base, size| Span { base, size };
+        let writable = span(0x0100_0000, 0x3e00_0000);
+        let stack = span(0x3ec0_0000, 0x0040_0000);
+        let heap = span(0x3ea0_0000, 0x0020_0000);
+        let prolog = span(0xffff_8000, 0x0000_8000);
+        let prolog_ram = span(0x00fe_0000, 0x0000_8000);
+        let descriptor = crate::layout::EncodedLayout::encode(
+            0,
+            &[
+                writable.region(Kind::Writable),
+                stack.region(Kind::Stack),
+                heap.region(Kind::Heap),
+                prolog_ram.region(Kind::Reserved),
+            ],
+        )
+        .unwrap();
+
+        let make = |prolog_ram, shape| X86PrologBody {
+            prolog,
+            prolog_ram,
+            shape,
+            writable,
+            heap,
+            stack,
+            boot_hart_id: 0,
+            descriptor: descriptor.clone(),
+        };
+
+        for shape in [
+            X86BodyShape::LoadAndJump {
+                execution: writable,
+            },
+            X86BodyShape::XipAlias {
+                alias: span(0x0000_007f_c000_0000, 0x0020_0000),
+            },
+        ] {
+            let valid = make(prolog_ram, shape);
+            let flash = valid.flash_config(0x00ef_8000).unwrap();
+            assert_eq!(flash.prolog_ram, prolog_ram);
+            assert_eq!(flash.prolog, prolog);
+            assert_eq!(flash.body_entry, valid.body_entry());
+            assert_eq!(flash.region_size, 0x00ef_8000);
+
+            // Overlapping writable (body/BSS), heap, stack, or prolog fails.
+            for bad in [
+                span(0x0100_0000, 0x8000),   // body/BSS base
+                span(0x00ff_c000, 0x8000),   // straddles writable start
+                span(0x3ea0_0000, 0x8000),   // heap
+                span(0x3ec0_0000, 0x8000),   // stack
+                span(0xffff_8000, 0x8000),   // PROLOG
+                span(0x00fe_0000, 0x4000),   // too small (< 8 pages)
+                span(0x00fe_0800, 0x8000),   // unaligned
+                span(0x1_0000_0000, 0x8000), // above 4 GiB
+            ] {
+                assert!(
+                    make(bad, shape).validate().is_err(),
+                    "expected validation error for prolog_ram={bad:?} in shape={shape:?}"
+                );
+            }
+        }
     }
 }

@@ -230,33 +230,19 @@ const X86_FLASH: &str = "flash";
 fn flash_steps(
     machine: VirtMachine,
     policy: &QemuPolicy,
-    entry_mode: Option<Q35EntryMode>,
+    prolog_body: Option<X86PrologBodyFlash>,
 ) -> Vec<ImageStep> {
     match (machine.is_q35(), &policy.link) {
-        (true, QemuLink::X86 { flash, ram }) => {
-            let prolog = span(crate::QEMU_Q35_PROLOG_BASE, crate::QEMU_Q35_PROLOG_SIZE);
-            let prolog_body = entry_mode.map(|mode| {
-                let body_entry = match mode {
-                    Q35EntryMode::LoadAndJump => ram.base,
-                    Q35EntryMode::XipAlias => crate::QEMU_Q35_XIP_ALIAS_VADDR,
-                };
-                X86PrologBodyFlash {
-                    prolog,
-                    body_entry,
-                    tables_base: crate::QEMU_Q35_PROLOG_TABLES_BASE,
-                }
-            });
-            vec![ImageStep::new(
-                X86_FLASH,
-                ImageOperation::X86Flash(Box::new(X86FlashAssembly {
-                    ffs: ImageStep::FFS.into(),
-                    stage_unit: "stage".into(),
-                    size: flash.size,
-                    ffs_offset: policy.firmware_image.base - flash.base,
-                    prolog_body,
-                })),
-            )]
-        }
+        (true, QemuLink::X86 { flash, .. }) => vec![ImageStep::new(
+            X86_FLASH,
+            ImageOperation::X86Flash(Box::new(X86FlashAssembly {
+                ffs: ImageStep::FFS.into(),
+                stage_unit: "stage".into(),
+                size: flash.size,
+                ffs_offset: policy.firmware_image.base - flash.base,
+                prolog_body,
+            })),
+        )],
         _ => vec![],
     }
 }
@@ -689,7 +675,11 @@ impl VirtMachine {
                         kind: RegionKind::Ram,
                     },
                 ],
-                firmware_image: span(0xff10_0000, 0x00ef_f000),
+                firmware_image: if matches!(self, Self::Q35) {
+                    span(0xff10_0000, crate::QEMU_Q35_PROLOG_BASE - 0xff10_0000)
+                } else {
+                    span(0xff10_0000, 0x00ef_f000)
+                },
                 flash_image: None,
                 full_flash_image: false,
                 default_security: true,
@@ -917,7 +907,6 @@ fn resolve_qemu(
         (_, None) => None,
     };
     let run = qemu_recipe(machine);
-    let flash_steps = flash_steps(machine, &policy, entry_mode);
     let payload = selection
         .payload
         .unwrap_or_else(|| policy.default_payload.into());
@@ -969,6 +958,7 @@ fn resolve_qemu(
         heap.region(Kind::Heap),
     ];
     // Linker text and ELF expectations per link model.
+    let mut prolog_body_flash = None;
     let (linker_script, expectations, load_address, flat_capacity) = match policy.link {
         QemuLink::Xip {
             image, execution, ..
@@ -1010,6 +1000,10 @@ fn resolve_qemu(
         }
         QemuLink::X86 { flash, .. } if entry_mode.is_some() => {
             let prolog = span(crate::QEMU_Q35_PROLOG_BASE, crate::QEMU_Q35_PROLOG_SIZE);
+            let prolog_ram = span(
+                crate::QEMU_Q35_PROLOG_RAM_BASE,
+                crate::QEMU_Q35_PROLOG_RAM_SIZE,
+            );
             let shape = match entry_mode.unwrap() {
                 Q35EntryMode::LoadAndJump => {
                     regions.push(writable.region(Kind::Image));
@@ -1027,9 +1021,10 @@ fn resolve_qemu(
                 }
             };
             regions.push(flash.region(Kind::Flash));
-            regions.push(policy.firmware_image.region(Kind::Firmware));
+            regions.push(prolog_ram.region(Kind::Reserved));
             let layout = X86PrologBody {
                 prolog,
+                prolog_ram,
                 shape,
                 writable,
                 heap,
@@ -1040,6 +1035,7 @@ fn resolve_qemu(
             let script = layout.linker_script()?;
             let expected = layout.elf_expectations()?;
             let flat_capacity = layout.body_storage().size;
+            prolog_body_flash = Some(layout.flash_config(policy.firmware_image.size)?);
             (script, expected, layout.body_entry(), flat_capacity)
         }
         QemuLink::X86 { flash, .. } => {
@@ -1088,6 +1084,7 @@ fn resolve_qemu(
             (script, expected, flash.base, flash.size)
         }
     };
+    let flash_steps = flash_steps(machine, &policy, prolog_body_flash);
     let mut features = vec![policy.bundle.into()];
     if payload == "linux" {
         features.push("payload-linux".into());
@@ -1434,7 +1431,7 @@ mod tests {
                 0x0100_0000,
                 0x0040_0000,
                 0x0020_0000,
-                (0xff10_0000, 0x00ef_f000),
+                None,
                 "bundle-q35",
             ),
             (
@@ -1442,7 +1439,7 @@ mod tests {
                 0x100_0010_0000,
                 0x04_0000,
                 0x04_0000,
-                (0x1010_0000, 0x0ff0_0000),
+                Some((0x1010_0000, 0x0ff0_0000)),
                 "bundle-sbsa",
             ),
             (
@@ -1450,7 +1447,7 @@ mod tests {
                 0x8000_0000,
                 0x04_0000,
                 0x04_0000,
-                (0x8000_0000, 0x0100_0000),
+                Some((0x8000_0000, 0x0100_0000)),
                 "bundle-sifive-u",
             ),
         ] {
@@ -1477,8 +1474,17 @@ mod tests {
             let layout = Layout::parse(&expectations.descriptor.as_ref().unwrap().bytes).unwrap();
             assert_eq!(layout.region(Kind::Stack).unwrap().size, stack_size);
             assert_eq!(layout.region(Kind::Heap).unwrap().size, heap_size);
-            let window = layout.region(Kind::Firmware).unwrap();
-            assert_eq!((window.base, window.size), firmware);
+            match firmware {
+                Some(expected) => {
+                    let window = layout.region(Kind::Firmware).unwrap();
+                    assert_eq!((window.base, window.size), expected);
+                }
+                None => {
+                    // Split prolog+body q35 does not bake RO's flash offset into
+                    // the body; the RO prolog block supplies the active window.
+                    assert!(layout.region(Kind::Firmware).is_none());
+                }
+            }
             assert!(plan.ffs_assembly().unwrap().payload.is_none());
             assert!(plan.inputs.is_empty());
             // Stack and heap stay inside the writable reservation with the
@@ -1498,6 +1504,34 @@ mod tests {
                 // statics must end below it so locking SMRAM cannot hide
                 // the stack (see the `ram` span in `qemu_policy`).
                 assert_eq!(stack.base + stack.size, 0x3f00_0000);
+                let prolog_ram = layout.region(Kind::Reserved).unwrap();
+                assert_eq!(
+                    (prolog_ram.base, prolog_ram.size),
+                    (
+                        crate::QEMU_Q35_PROLOG_RAM_BASE,
+                        crate::QEMU_Q35_PROLOG_RAM_SIZE
+                    )
+                );
+                let flash_step = plan
+                    .images
+                    .iter()
+                    .find_map(|step| match &step.operation {
+                        ImageOperation::X86Flash(op) => Some(op),
+                        _ => None,
+                    })
+                    .unwrap();
+                let prolog_body = flash_step.prolog_body.as_ref().unwrap();
+                assert_eq!(
+                    prolog_body.prolog_ram,
+                    span(
+                        crate::QEMU_Q35_PROLOG_RAM_BASE,
+                        crate::QEMU_Q35_PROLOG_RAM_SIZE
+                    )
+                );
+                assert_eq!(
+                    prolog_body.region_size,
+                    crate::QEMU_Q35_PROLOG_BASE - 0xff10_0000
+                );
             }
         }
     }

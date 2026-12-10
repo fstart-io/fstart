@@ -16,15 +16,18 @@ pub const PROLOG_CONFIG_MAGIC: u64 = 0x4653_5450_524f_4c47;
 /// Split prolog+body placement in an x86 flash image: the prolog sits at the
 /// top of 4 GiB, the body is the FFS `stage` entry in place (already patched
 /// and signed by the FFS builder), and `_fstart_prolog_config` in the prolog
-/// points directly at that FFS entry.
+/// records RO's FFS window and the body's offset within it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct X86PrologBodyFlash {
     /// Prolog window at the top of 4 GiB.
     pub prolog: Span,
+    /// Reserved RAM/CAR span for the prolog's initial page tables (and later
+    /// RO-to-slot handoff data), taken from `X86PrologBody`.
+    pub prolog_ram: Span,
     /// Virtual entry address of the body (DRAM address or XIP alias vaddr).
     pub body_entry: u64,
-    /// Reserved 4 KiB-aligned RAM/CAR address for the prolog's initial page tables.
-    pub tables_base: u64,
+    /// Byte length of RO's FFS window in flash (nonzero, 4 KiB-aligned).
+    pub region_size: u64,
 }
 
 /// The x86 flash image operation.
@@ -60,13 +63,25 @@ impl X86FlashAssembly {
         if let Some(cfg) = &self.prolog_body {
             let flash_base = (1u64 << 32) - self.size;
             let prolog_end = cfg.prolog.end()?;
+            let prolog_ram_end = cfg.prolog_ram.end()?;
+            let region_base = flash_base
+                .checked_add(self.ffs_offset)
+                .ok_or("x86 prolog+body FFS base overflow")?;
+            let region_end = region_base
+                .checked_add(cfg.region_size)
+                .ok_or("x86 prolog+body FFS window overflow")?;
             if prolog_end != 1u64 << 32
                 || cfg.prolog.base < flash_base
                 || !cfg.prolog.base.is_multiple_of(4096)
                 || !self.ffs_offset.is_multiple_of(4096)
-                || self.ffs_offset >= cfg.prolog.base - flash_base
-                || !cfg.tables_base.is_multiple_of(4096)
-                || cfg.tables_base >= 1u64 << 32
+                || cfg.region_size == 0
+                || !cfg.region_size.is_multiple_of(4096)
+                || region_end > cfg.prolog.base
+                || !cfg.prolog_ram.base.is_multiple_of(4096)
+                || !cfg.prolog_ram.size.is_multiple_of(4096)
+                || cfg.prolog_ram.size < crate::linker::X86PrologBody::PROLOG_TABLES_MIN_SIZE
+                || prolog_ram_end > 1u64 << 32
+                || cfg.prolog_ram.overlaps(cfg.prolog)
             {
                 return Err("x86 prolog+body flash parameters out of range".into());
             }
@@ -181,6 +196,25 @@ impl X86FlashAssembly {
         ));
 
         // 2. Check flash layout non-overlap and place the signed FFS image.
+        let region_base = flash_base
+            .checked_add(self.ffs_offset)
+            .ok_or("FFS region base overflow")?;
+        let region_end = region_base
+            .checked_add(cfg.region_size)
+            .ok_or("FFS region end overflow")?;
+        if region_end > cfg.prolog.base {
+            return Err(format!(
+                "x86 prolog+body RO region [{region_base:#x}..{region_end:#x}) overlaps prolog at {:#x}",
+                cfg.prolog.base
+            ));
+        }
+        if ffs.len() as u64 > cfg.region_size {
+            return Err(format!(
+                "FFS image ({:#x} bytes) exceeds RO region size ({:#x} bytes)",
+                ffs.len(),
+                cfg.region_size
+            ));
+        }
         let ffs_offset = self.ffs_offset as usize;
         let ffs_end = ffs_offset
             .checked_add(ffs.len())
@@ -235,12 +269,27 @@ impl X86FlashAssembly {
             .and_then(|off| off.checked_add(u64::from(seg.offset)))
             .ok_or("FFS stage offset overflow")?;
         let body_len = u64::from(seg.stored_size);
+        if !entry_ffs_off.is_multiple_of(4096) {
+            return Err(format!(
+                "FFS stage '{}' region offset {entry_ffs_off:#x} is not 4 KiB-aligned",
+                self.stage_unit
+            ));
+        }
+        if entry_ffs_off
+            .checked_add(body_len)
+            .is_none_or(|end| end > cfg.region_size)
+        {
+            return Err(format!(
+                "FFS stage '{}' exceeds RO region size {:#x}",
+                self.stage_unit, cfg.region_size
+            ));
+        }
         let body_flash_off = self
             .ffs_offset
             .checked_add(entry_ffs_off)
             .ok_or("body flash offset overflow")?;
-        let body_phys = flash_base
-            .checked_add(body_flash_off)
+        let body_phys = region_base
+            .checked_add(entry_ffs_off)
             .ok_or("body physical address overflow")?;
         if !body_phys.is_multiple_of(4096) {
             return Err(format!(
@@ -248,16 +297,17 @@ impl X86FlashAssembly {
                 self.stage_unit
             ));
         }
-        // The prolog builds its tables (at most 8 pages) after copying a
+        // The prolog builds its tables inside `prolog_ram` after copying a
         // load-and-jump body: they must not land on it.
-        const PROLOG_TABLES_SIZE: u64 = 8 * 4096;
         if cfg.body_entry < (1u64 << 32)
-            && cfg.tables_base < cfg.body_entry + body_len
-            && cfg.body_entry < cfg.tables_base + PROLOG_TABLES_SIZE
+            && cfg.prolog_ram.overlaps(Span {
+                base: cfg.body_entry,
+                size: body_len,
+            })
         {
             return Err(format!(
-                "prolog page tables at {:#x} overlap the body at {:#x}",
-                cfg.tables_base, cfg.body_entry
+                "prolog RAM at {:#x}+{:#x} overlaps the body at {:#x}+{:#x}",
+                cfg.prolog_ram.base, cfg.prolog_ram.size, cfg.body_entry, body_len
             ));
         }
         const XIP_ALIAS_WINDOW_MAX: u64 = 2 * 1024 * 1024;
@@ -299,7 +349,7 @@ impl X86FlashAssembly {
             ));
         }
 
-        // 4. Patch the 40-byte PrologConfig header in the prolog.
+        // 4. Patch the 56-byte PrologConfig header in the prolog.
         let cfg_off = elf_symbol_flash_offset(
             stage_elf,
             "_fstart_prolog_config",
@@ -310,10 +360,12 @@ impl X86FlashAssembly {
         let cfg_flash_off = prolog_off + cfg_off;
         let fields = [
             PROLOG_CONFIG_MAGIC,
-            body_phys,
+            region_base,
+            cfg.region_size,
+            entry_ffs_off,
             body_len,
             cfg.body_entry,
-            cfg.tables_base,
+            cfg.prolog_ram.base,
         ];
         if cfg_flash_off + fields.len() * 8 > flash.len() {
             return Err("prolog config patch exceeds flash bounds".into());
@@ -324,9 +376,12 @@ impl X86FlashAssembly {
         }
 
         notes.push(format!(
-            "x86 prolog+body flash: body={body_len:#x} bytes at FFS entry '{}' phys={body_phys:#x} (flash+{body_flash_off:#x}), entry={:#x}, prolog_cfg={:#x}",
+            "x86 prolog+body flash: region={region_base:#x}+{:#x}, body={body_len:#x} bytes at FFS entry '{}' (region+{entry_ffs_off:#x}, phys={body_phys:#x}, flash+{body_flash_off:#x}), entry={:#x}, prolog_ram={:#x}+{:#x}, prolog_cfg={:#x}",
+            cfg.region_size,
             self.stage_unit,
             cfg.body_entry,
+            cfg.prolog_ram.base,
+            cfg.prolog_ram.size,
             flash_base + cfg_flash_off as u64,
         ));
         Ok((flash, notes))
