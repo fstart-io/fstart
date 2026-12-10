@@ -408,7 +408,14 @@ pub(crate) fn dram<S: crate::soc::Init>(
         tom: top_mem,
         tom2: top_mem2,
     };
-    let e820 = memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
+    let mut e820 =
+        memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
+    // The ECAM window, as the vendor's e820 has it: Linux uses ECAM early
+    // only if e820 reserves it.
+    let ecam = S::pci_segment(hw);
+    let buses = u64::from(ecam.bus_end - ecam.bus_start) + 1;
+    e820.add_reserved(ecam.ecam_base, buses << 20)
+        .map_err(|_| "memory map")?;
 
     // The early cache plan: WB DRAM, WP flash. The PSP's own holes below
     // TOM (Phoenix's MPIO C20 and DRTM) are DRAM and needn't be 8-MiB
