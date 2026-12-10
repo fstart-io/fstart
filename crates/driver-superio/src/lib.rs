@@ -14,6 +14,7 @@ pub mod ite_gpio;
 pub mod nct6687d;
 pub mod nct6776;
 mod nsc;
+pub mod nuvoton;
 pub mod pc87382;
 pub mod pc87384;
 pub mod pc87392;
