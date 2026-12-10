@@ -235,17 +235,17 @@ impl BuildSelection {
     /// Parse the options as the platform's typed options `T`. A name `T`
     /// does not declare is an error listing the names it does, so a typo
     /// or another platform's option is never silently dropped.
-    pub fn options<T: PlatformOptions>(&self) -> Result<T, String> {
+    pub fn options<T: PlatformOptions>(&self) -> Result<T, PlanError> {
         let names = option_names::<T>();
         if let Some(unknown) = self.options.keys().find(|name| !names.contains(name)) {
-            return Err(if names.is_empty() {
+            return Err(PlanError::unknown_option(if names.is_empty() {
                 format!("this platform takes no options, not '{unknown}'")
             } else {
                 format!(
                     "this platform has no option '{unknown}'; it takes {}",
                     names.join(", ")
                 )
-            });
+            }));
         }
         let options = self
             .options
@@ -253,7 +253,7 @@ impl BuildSelection {
             .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
             .collect();
         serde_json::from_value(serde_json::Value::Object(options))
-            .map_err(|e| format!("invalid platform option: {e}"))
+            .map_err(|e| PlanError::failed(format!("invalid platform option: {e}")))
     }
 
     /// For platforms that offer no `--debug` facilities.
@@ -282,7 +282,7 @@ pub type ResolvedPlan = crate::build_plan::BuildPlan;
 /// [`ResolvedPlan`] change shape incompatibly; the runner and the
 /// adapter are built from the same tree, so this catches stale cached
 /// runners rather than negotiating between releases.
-pub const PLAN_SCHEMA: u32 = 2;
+pub const PLAN_SCHEMA: u32 = 3;
 
 /// Why a platform's host adapter could not produce a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +291,10 @@ pub enum PlanError {
     /// This board or platform intentionally does not support the requested
     /// payload (for example UEFI on a 512 KiB BIOS window or D1 Linux).
     UnsupportedPayload(String),
+    /// This platform's `Options` type does not declare the requested option.
+    UnknownOption(String),
+    /// The platform declares the option, but this board does not support it.
+    UnsupportedOption(String),
     /// Any other failure: bad options, invalid board facts, missing files, etc.
     Failed(String),
 }
@@ -298,6 +302,14 @@ pub enum PlanError {
 impl PlanError {
     pub fn unsupported_payload(message: impl Into<String>) -> Self {
         Self::UnsupportedPayload(message.into())
+    }
+
+    pub fn unknown_option(message: impl Into<String>) -> Self {
+        Self::UnknownOption(message.into())
+    }
+
+    pub fn unsupported_option(message: impl Into<String>) -> Self {
+        Self::UnsupportedOption(message.into())
     }
 
     pub fn failed(message: impl Into<String>) -> Self {
@@ -312,7 +324,10 @@ impl PlanError {
     #[must_use]
     pub fn message(&self) -> &str {
         match self {
-            Self::UnsupportedPayload(msg) | Self::Failed(msg) => msg,
+            Self::UnsupportedPayload(msg)
+            | Self::UnknownOption(msg)
+            | Self::UnsupportedOption(msg)
+            | Self::Failed(msg) => msg,
         }
     }
 }
@@ -343,6 +358,8 @@ impl From<&str> for PlanError {
 pub enum PlanOutcome {
     Plan { plan: Box<ResolvedPlan> },
     UnsupportedPayload { message: String },
+    UnknownOption { message: String },
+    UnsupportedOption { message: String },
     Error { message: String },
 }
 
@@ -369,6 +386,10 @@ impl PlanEnvelope {
             PlanOutcome::UnsupportedPayload { message } => {
                 Err(PlanError::UnsupportedPayload(message))
             }
+            PlanOutcome::UnknownOption { message } => Err(PlanError::UnknownOption(message)),
+            PlanOutcome::UnsupportedOption { message } => {
+                Err(PlanError::UnsupportedOption(message))
+            }
             PlanOutcome::Error { message } => Err(PlanError::Failed(message)),
         }
     }
@@ -388,6 +409,8 @@ pub fn emit_envelope(
             plan: Box::new(plan),
         },
         Err(PlanError::UnsupportedPayload(message)) => PlanOutcome::UnsupportedPayload { message },
+        Err(PlanError::UnknownOption(message)) => PlanOutcome::UnknownOption { message },
+        Err(PlanError::UnsupportedOption(message)) => PlanOutcome::UnsupportedOption { message },
         Err(PlanError::Failed(message)) => PlanOutcome::Error { message },
     };
     let envelope = PlanEnvelope {
@@ -684,18 +707,23 @@ mod tests {
         let unknown = selection(&[("donor", "rom")])
             .options::<Composite>()
             .unwrap_err();
-        assert!(unknown.contains("no option 'donor'") && unknown.contains("blobs"));
+        assert!(matches!(unknown, PlanError::UnknownOption(_)));
         assert!(
-            selection(&[("blobs", "dir")])
-                .options::<NoOptions>()
-                .unwrap_err()
-                .contains("takes no options")
+            unknown.message().contains("no option 'donor'") && unknown.message().contains("blobs")
         );
+        let no_opts = selection(&[("blobs", "dir")])
+            .options::<NoOptions>()
+            .unwrap_err();
+        assert!(matches!(no_opts, PlanError::UnknownOption(_)));
+        assert!(no_opts.message().contains("takes no options"));
         for bad in [
             (options::X86_LINUX_PRINT_MTRRS, "yes"),
             (options::X86_LINUX_KERNEL_LOAD_ADDR, "0xg"),
         ] {
-            assert!(selection(&[bad]).options::<Composite>().is_err());
+            assert!(matches!(
+                selection(&[bad]).options::<Composite>().unwrap_err(),
+                PlanError::Failed(_)
+            ));
         }
     }
 
@@ -777,6 +805,25 @@ mod tests {
         assert_eq!(
             err,
             PlanError::UnsupportedPayload("no UEFI on this board".into())
+        );
+
+        let unknown_opt_json = emit_envelope("{}", |_| Err(PlanError::unknown_option("no layout")));
+        assert_eq!(
+            serde_json::from_str::<PlanEnvelope>(&unknown_opt_json)
+                .unwrap()
+                .into_plan()
+                .unwrap_err(),
+            PlanError::UnknownOption("no layout".into())
+        );
+
+        let unsupported_opt_json =
+            emit_envelope("{}", |_| Err(PlanError::unsupported_option("q35 only")));
+        assert_eq!(
+            serde_json::from_str::<PlanEnvelope>(&unsupported_opt_json)
+                .unwrap()
+                .into_plan()
+                .unwrap_err(),
+            PlanError::UnsupportedOption("q35 only".into())
         );
 
         let failed_json = emit_envelope("{}", |_| Err(PlanError::failed("broken facts")));

@@ -92,6 +92,22 @@ Small extensions needed for RW slots:
    `RootWire`'s signed area (leaving 16 reserved bytes), keeping it distinct
    from `security_version: u64`.
 
+## Contract between RO and a slot
+
+RO is written once at manufacturing and is never updated in the field, while RW
+slots ship from newer builds. A newer slot build must accept every version of
+the RO-produced blocks that a fielded RO image can carry.
+
+| Block | Location | Magic / version | Written by | Read by |
+|---|---|---|---|---|
+| `PrologConfig` | `crates/core/src/prolog.rs` | `b"FSTPROLG"`, `PROLOG_CONFIG_VERSION` (`1`) | Image assembly into RO `.prolog.config` | RO prolog assembly, RO body, and every RW slot body |
+| `ActiveSlotHandoff` | `crates/stage/src/slot/mod.rs` | `b"FSSH"`, `HANDOFF_VERSION` (`1`) | RO selector into reserved handoff RAM | Selected RW slot body and downstream stages |
+
+Breaking either layout in place bricks field updates from older RO builds. To
+evolve either block, consume zeroed reserved bytes in a backward-compatible way
+or increment the version constant while keeping decoders for every fielded
+version in the slot reader.
+
 ## Slot-State Journal (`SLOT_STATE_0` / `SLOT_STATE_1`)
 
 RO is the sole boot selector and needs durable, power-fail-safe metadata that

@@ -105,6 +105,8 @@ pub use virt_stage::Virt;
 pub use sbsa::QemuSbsaMainstage;
 #[cfg(all(feature = "stage", feature = "riscv64", target_arch = "riscv64"))]
 pub use sifive_u::QemuSifiveUMainstage;
+#[cfg(all(feature = "bundle-q35", target_arch = "x86_64"))]
+mod pflash;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod q35;
 #[cfg(all(
@@ -162,7 +164,11 @@ pub const QEMU_Q35_XIP_ALIAS_SIZE: u64 = 0x0020_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
 pub const QEMU_Q35_PROLOG_RAM_BASE: u64 = 0x00fe_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
-pub const QEMU_Q35_PROLOG_RAM_SIZE: u64 = 0x0000_8000;
+pub const QEMU_Q35_PROLOG_RAM_SIZE: u64 = 0x0001_0000;
+/// Total flash size for slot-layout pflash images on QEMU q35: QEMU's x86
+/// `pflash_cfi01` enforces an 8 MiB ceiling (`0xff80_0000..4 GiB`).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
+pub const QEMU_Q35_PFLASH_SIZE: u64 = 0x0080_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_STACK_SIZE: u32 = 0x0040_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -314,6 +320,28 @@ mod stage {
                 self.ffs.base,
                 self.ffs.size,
             );
+            #[cfg(target_arch = "x86_64")]
+            if let Some(prolog) = fstart_arch::x86::boot::prolog::read()
+                && let Some(layout) = fstart_stage::slot::SlotLayout::from_prolog(&prolog)
+                && let Ok(flash_size) = u32::try_from(prolog.flash_size.get())
+            {
+                use fstart_core::services::FlashRegion;
+                let (state_sector_0, _) = layout.state_sectors();
+                let flash_base = prolog.flash_base.get();
+                // SAFETY: slot-layout q35 images boot from `pflash_cfi01` mapped
+                // at `prolog.flash_base..+prolog.flash_size` below 4 GiB.
+                let mut flash =
+                    unsafe { crate::pflash::Pflash::new(flash_base as usize, flash_size) };
+                let mut head = [0u8; 4];
+                flash.read(state_sector_0, &mut head)?;
+                fstart_log::info!(
+                    "qemu-q35: pflash {:#x}+{:#x} (slots={}, journal0={:#x})",
+                    flash_base,
+                    prolog.flash_size.get(),
+                    if layout.is_ab() { 2 } else { 1 },
+                    u32::from_le_bytes(head),
+                );
+            }
             Ok(())
         }
 
@@ -678,10 +706,10 @@ mod stage {
     /// so the stage's bytes do not depend on where its FFS is placed.
     #[cfg(target_arch = "x86_64")]
     fn ffs_window(_: &QemuQ35Config) -> Option<fstart_core::description::Range> {
-        let prolog = fstart_arch::x86::boot::prolog::PrologConfig::read()?;
+        let prolog = fstart_arch::x86::boot::prolog::read()?;
         Some(fstart_core::description::Range::new(
-            prolog.region_base,
-            prolog.region_size,
+            prolog.region_base.get(),
+            prolog.region_size.get(),
         ))
     }
 

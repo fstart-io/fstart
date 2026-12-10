@@ -6,28 +6,288 @@
 use crate::build_plan::BuildPlan;
 use crate::plan::Span;
 use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
+use fstart_core::prolog::{PROLOG_CONFIG_MAGIC, PROLOG_CONFIG_VERSION, PrologConfig};
+use fstart_ffs::slot_state::{ERASED_BYTE, SECTOR_SIZE, SlotExtent, SlotLayout};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use zerocopy::IntoBytes;
+use zerocopy::byteorder::{U32, U64};
 
-/// Magic identifying a patched `PrologConfig` block in the reset prolog.
-/// Matches `fstart_arch::x86::boot::prolog::PROLOG_CONFIG_MAGIC`.
-pub const PROLOG_CONFIG_MAGIC: u64 = 0x4653_5450_524f_4c47;
+/// User-selected flash slot layout for split prolog+body x86_64 images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotLayoutKind {
+    Plain,
+    RoA,
+    RoAB,
+}
+
+impl SlotLayoutKind {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::RoA => "ro-a",
+            Self::RoAB => "ro-a-b",
+        }
+    }
+}
+
+/// Serializable extent mirroring [`SlotExtent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct X86SlotExtent {
+    pub offset: u32,
+    pub size: u32,
+}
+
+impl From<SlotExtent> for X86SlotExtent {
+    fn from(ext: SlotExtent) -> Self {
+        Self {
+            offset: ext.offset,
+            size: ext.size,
+        }
+    }
+}
+
+impl From<X86SlotExtent> for SlotExtent {
+    fn from(ext: X86SlotExtent) -> Self {
+        Self {
+            offset: ext.offset,
+            size: ext.size,
+        }
+    }
+}
+
+/// Serializable RO/A or RO/A/B layout mirroring [`SlotLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum X86SlotLayout {
+    RoA {
+        state_sector_0: u32,
+        state_sector_1: u32,
+        slot_a: X86SlotExtent,
+    },
+    RoAB {
+        state_sector_0: u32,
+        state_sector_1: u32,
+        slot_a: X86SlotExtent,
+        slot_b: X86SlotExtent,
+    },
+}
+
+impl X86SlotLayout {
+    #[must_use]
+    pub const fn kind(self) -> SlotLayoutKind {
+        match self {
+            Self::RoA { .. } => SlotLayoutKind::RoA,
+            Self::RoAB { .. } => SlotLayoutKind::RoAB,
+        }
+    }
+
+    #[must_use]
+    pub fn to_slot_layout(self) -> SlotLayout {
+        match self {
+            Self::RoA {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+            } => SlotLayout::RoA {
+                state_sector_0,
+                state_sector_1,
+                slot_a: slot_a.into(),
+            },
+            Self::RoAB {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+                slot_b,
+            } => SlotLayout::RoAB {
+                state_sector_0,
+                state_sector_1,
+                slot_a: slot_a.into(),
+                slot_b: slot_b.into(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn from_slot_layout(layout: SlotLayout) -> Self {
+        match layout {
+            SlotLayout::RoA {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+            } => Self::RoA {
+                state_sector_0,
+                state_sector_1,
+                slot_a: slot_a.into(),
+            },
+            SlotLayout::RoAB {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+                slot_b,
+            } => Self::RoAB {
+                state_sector_0,
+                state_sector_1,
+                slot_a: slot_a.into(),
+                slot_b: slot_b.into(),
+            },
+        }
+    }
+}
+
+/// Computed slot and RO FFS geometry for one flash size and layout kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComputedFlashLayout {
+    pub slot_layout: Option<X86SlotLayout>,
+    pub ro_offset: u64,
+    pub region_size: u64,
+}
+
+/// Compute equal 4 KiB-aligned regions for `kind` inside a `flash_size`-byte
+/// flash whose top `prolog_size` bytes hold the RO reset prolog.
+///
+/// Places `SLOT_STATE_0/1` at flash offset `0`/`0x1000`, `RW_A` (and `RW_B`)
+/// immediately after the journal, and RO's FFS contiguously below the prolog so
+/// `layout.validate(ro_offset)` excludes RO from all writable extents.
+pub fn compute_slot_layout(
+    flash_size: u64,
+    prolog_size: u64,
+    kind: SlotLayoutKind,
+) -> Result<ComputedFlashLayout, String> {
+    let sector = SECTOR_SIZE as u64;
+    if flash_size == 0
+        || flash_size > (1u64 << 32)
+        || !flash_size.is_multiple_of(sector)
+        || prolog_size == 0
+        || !prolog_size.is_multiple_of(sector)
+        || prolog_size >= flash_size
+    {
+        return Err(format!(
+            "invalid flash/prolog geometry ({flash_size:#x}/{prolog_size:#x})"
+        ));
+    }
+    let usable = flash_size - prolog_size;
+    if kind == SlotLayoutKind::Plain {
+        return Ok(ComputedFlashLayout {
+            slot_layout: None,
+            ro_offset: 0,
+            region_size: usable,
+        });
+    }
+    let journal = 2 * sector;
+    let copies: u64 = match kind {
+        SlotLayoutKind::RoA => 2,
+        SlotLayoutKind::RoAB => 3,
+        SlotLayoutKind::Plain => unreachable!(),
+    };
+    let region_size = usable
+        .checked_sub(journal)
+        .map(|space| (space / copies) & !(sector - 1))
+        .unwrap_or(0);
+    if region_size == 0 {
+        return Err(format_unfitting_layout_error(
+            sector,
+            flash_size,
+            prolog_size,
+            kind,
+            0,
+        ));
+    }
+    let slot_size = u32::try_from(region_size).map_err(|_| "slot size exceeds u32")?;
+    let ro_offset = usable - region_size;
+    let ro_offset_u32 = u32::try_from(ro_offset).map_err(|_| "RO offset exceeds u32")?;
+    let state_sector_0 = 0u32;
+    let state_sector_1 = SECTOR_SIZE as u32;
+    let slot_a = SlotExtent {
+        offset: (2 * SECTOR_SIZE) as u32,
+        size: slot_size,
+    };
+    let layout = match kind {
+        SlotLayoutKind::RoA => SlotLayout::RoA {
+            state_sector_0,
+            state_sector_1,
+            slot_a,
+        },
+        SlotLayoutKind::RoAB => SlotLayout::RoAB {
+            state_sector_0,
+            state_sector_1,
+            slot_a,
+            slot_b: SlotExtent {
+                offset: slot_a.offset + slot_size,
+                size: slot_size,
+            },
+        },
+        SlotLayoutKind::Plain => unreachable!(),
+    };
+    layout
+        .validate(ro_offset_u32)
+        .map_err(|e| format!("computed {} slot layout invalid: {e:?}", kind.name()))?;
+    Ok(ComputedFlashLayout {
+        slot_layout: Some(X86SlotLayout::from_slot_layout(layout)),
+        ro_offset,
+        region_size,
+    })
+}
+
+fn format_unfitting_layout_error(
+    ffs_len: u64,
+    flash_size: u64,
+    prolog_size: u64,
+    requested: SlotLayoutKind,
+    requested_region_size: u64,
+) -> String {
+    let alternatives: Vec<String> = [
+        SlotLayoutKind::RoAB,
+        SlotLayoutKind::RoA,
+        SlotLayoutKind::Plain,
+    ]
+    .into_iter()
+    .filter(|&candidate| candidate != requested)
+    .filter_map(|candidate| {
+        let computed = compute_slot_layout(flash_size, prolog_size, candidate).ok()?;
+        (computed.region_size >= ffs_len).then(|| {
+            format!(
+                "{} (region size {:#x})",
+                candidate.name(),
+                computed.region_size
+            )
+        })
+    })
+    .collect();
+    if alternatives.is_empty() {
+        let plain_max = flash_size.saturating_sub(prolog_size);
+        format!(
+            "FFS image ({ffs_len:#x} bytes) does not fit in {} layout (region size {requested_region_size:#x}) or any other layout in {flash_size:#x}-byte flash (max plain region size {plain_max:#x})",
+            requested.name(),
+        )
+    } else {
+        format!(
+            "FFS image ({ffs_len:#x} bytes) does not fit in {} layout (region size {requested_region_size:#x} in {flash_size:#x}-byte flash); fits in: {}",
+            requested.name(),
+            alternatives.join(", "),
+        )
+    }
+}
 
 /// Split prolog+body placement in an x86 flash image: the prolog sits at the
 /// top of 4 GiB, the body is the FFS `stage` entry in place (already patched
 /// and signed by the FFS builder), and `_fstart_prolog_config` in the prolog
-/// records RO's FFS window and the body's offset within it.
+/// records RO's FFS window, the body's offset within it, and any RO/A(/B) slot
+/// layout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct X86PrologBodyFlash {
     /// Prolog window at the top of 4 GiB.
     pub prolog: Span,
-    /// Reserved RAM/CAR span for the prolog's initial page tables (and later
-    /// RO-to-slot handoff data), taken from `X86PrologBody`.
+    /// Reserved RAM/CAR span for the prolog's initial page tables, slot alias
+    /// page tables, and RO-to-slot handoff data, taken from `X86PrologBody`.
     pub prolog_ram: Span,
     /// Virtual entry address of the body (DRAM address or XIP alias vaddr).
     pub body_entry: u64,
     /// Byte length of RO's FFS window in flash (nonzero, 4 KiB-aligned).
     pub region_size: u64,
+    /// Optional RO/A or RO/A/B slot layout placed below RO's FFS region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_layout: Option<X86SlotLayout>,
 }
 
 /// The x86 flash image operation.
@@ -79,11 +339,18 @@ impl X86FlashAssembly {
                 || region_end > cfg.prolog.base
                 || !cfg.prolog_ram.base.is_multiple_of(4096)
                 || !cfg.prolog_ram.size.is_multiple_of(4096)
-                || cfg.prolog_ram.size < crate::linker::X86PrologBody::PROLOG_TABLES_MIN_SIZE
+                || cfg.prolog_ram.size < crate::linker::X86PrologBody::PROLOG_RAM_MIN_SIZE
                 || prolog_ram_end > 1u64 << 32
                 || cfg.prolog_ram.overlaps(cfg.prolog)
             {
                 return Err("x86 prolog+body flash parameters out of range".into());
+            }
+            if let Some(slot_layout) = cfg.slot_layout {
+                let ro_off = u32::try_from(self.ffs_offset).map_err(|_| "RO offset exceeds u32")?;
+                slot_layout
+                    .to_slot_layout()
+                    .validate(ro_off)
+                    .map_err(|e| format!("x86 prolog+body slot layout invalid: {e:?}"))?;
             }
         }
         Ok(())
@@ -209,10 +476,15 @@ impl X86FlashAssembly {
             ));
         }
         if ffs.len() as u64 > cfg.region_size {
-            return Err(format!(
-                "FFS image ({:#x} bytes) exceeds RO region size ({:#x} bytes)",
-                ffs.len(),
-                cfg.region_size
+            let requested = cfg
+                .slot_layout
+                .map_or(SlotLayoutKind::Plain, X86SlotLayout::kind);
+            return Err(format_unfitting_layout_error(
+                ffs.len() as u64,
+                self.size,
+                cfg.prolog.size,
+                requested,
+                cfg.region_size,
             ));
         }
         let ffs_offset = self.ffs_offset as usize;
@@ -225,6 +497,43 @@ impl X86FlashAssembly {
             ));
         }
         flash[ffs_offset..ffs_end].copy_from_slice(ffs);
+        if let Some(slot_layout) = cfg.slot_layout {
+            let layout = slot_layout.to_slot_layout();
+            let ro_off_u32 = u32::try_from(self.ffs_offset).map_err(|_| "RO offset exceeds u32")?;
+            layout
+                .validate(ro_off_u32)
+                .map_err(|e| format!("x86 slot layout invalid: {e:?}"))?;
+            for slot in [
+                fstart_ffs::slot_state::Slot::A,
+                fstart_ffs::slot_state::Slot::B,
+            ] {
+                let Some(extent) = layout.extent(slot) else {
+                    continue;
+                };
+                if ffs.len() as u64 > u64::from(extent.size) {
+                    return Err(format_unfitting_layout_error(
+                        ffs.len() as u64,
+                        self.size,
+                        cfg.prolog.size,
+                        slot_layout.kind(),
+                        u64::from(extent.size),
+                    ));
+                }
+                let dst = extent.offset as usize;
+                flash[dst..dst + ffs.len()].copy_from_slice(ffs);
+            }
+            let (s0, s1) = layout.state_sectors();
+            for sector_off in [s0 as usize, s1 as usize] {
+                if !flash[sector_off..sector_off + SECTOR_SIZE]
+                    .iter()
+                    .all(|&b| b == ERASED_BYTE)
+                {
+                    return Err(format!(
+                        "SLOT_STATE sector at {sector_off:#x} was not left erased"
+                    ));
+                }
+            }
+        }
 
         // 3. Locate and verify the body inside the FFS `stage` entry.
         let reader = FfsReader::new(ffs);
@@ -348,8 +657,41 @@ impl X86FlashAssembly {
                 self.stage_unit,
             ));
         }
+        if cfg.slot_layout.is_some() {
+            use fstart_ffs::root::{BootstrapRole, ROOT_SIZE, Root};
+            if anchor.root_offset.get() != 0 {
+                return Err(format!(
+                    "slot layout requires FFS Root at offset 0 (found {:#x})",
+                    anchor.root_offset.get()
+                ));
+            }
+            let root = ffs
+                .get(..ROOT_SIZE)
+                .ok_or_else(|| "FFS smaller than Root".to_string())
+                .and_then(|bytes| {
+                    Root::parse(bytes).map_err(|e| format!("invalid Root at offset 0: {e:?}"))
+                })?;
+            let desc = root
+                .descriptors
+                .iter()
+                .flatten()
+                .find(|d| d.role == BootstrapRole::Mainstage)
+                .ok_or("slot FFS Root missing Mainstage bootstrap descriptor")?;
+            if desc.offset != entry_ffs_off
+                || desc.stored_size != body_len
+                || desc.loaded_size != body_len
+                || desc.load_addr != cfg.body_entry
+                || desc.entry_offset != 0
+                || desc.compression != Compression::None
+            {
+                return Err(format!(
+                    "slot FFS Root Mainstage descriptor does not match stage '{}' (offset={:#x}/{entry_ffs_off:#x}, size={:#x}/{body_len:#x}, load={:#x}/{:#x})",
+                    self.stage_unit, desc.offset, desc.stored_size, desc.load_addr, cfg.body_entry
+                ));
+            }
+        }
 
-        // 4. Patch the 56-byte PrologConfig header in the prolog.
+        // 4. Patch the PrologConfig wire struct in the prolog.
         let cfg_off = elf_symbol_flash_offset(
             stage_elf,
             "_fstart_prolog_config",
@@ -358,25 +700,48 @@ impl X86FlashAssembly {
         )?
         .ok_or("missing _fstart_prolog_config in prolog")?;
         let cfg_flash_off = prolog_off + cfg_off;
-        let fields = [
-            PROLOG_CONFIG_MAGIC,
-            region_base,
-            cfg.region_size,
-            entry_ffs_off,
-            body_len,
-            cfg.body_entry,
-            cfg.prolog_ram.base,
-        ];
-        if cfg_flash_off + fields.len() * 8 > flash.len() {
-            return Err("prolog config patch exceeds flash bounds".into());
+        let prolog_ram_size =
+            u32::try_from(cfg.prolog_ram.size).map_err(|_| "prolog RAM size exceeds u32")?;
+        let mut prolog_cfg = PrologConfig {
+            magic: PROLOG_CONFIG_MAGIC,
+            version: U32::new(PROLOG_CONFIG_VERSION),
+            reserved: U32::new(0),
+            region_base: U64::new(region_base),
+            region_size: U64::new(cfg.region_size),
+            body_offset: U64::new(entry_ffs_off),
+            body_size: U64::new(body_len),
+            body_entry: U64::new(cfg.body_entry),
+            tables_base: U64::new(cfg.prolog_ram.base),
+            flash_base: U64::new(flash_base),
+            flash_size: U64::new(self.size),
+            slot_count: U32::new(0),
+            state_sector_0: U32::new(0),
+            state_sector_1: U32::new(0),
+            slot_a_offset: U32::new(0),
+            slot_a_size: U32::new(0),
+            slot_b_offset: U32::new(0),
+            slot_b_size: U32::new(0),
+            prolog_ram_size: U32::new(prolog_ram_size),
+        };
+        SlotLayout::encode_into_prolog(
+            cfg.slot_layout.map(X86SlotLayout::to_slot_layout),
+            &mut prolog_cfg,
+        );
+        if !prolog_cfg.is_valid() {
+            return Err("assembled PrologConfig failed validation".into());
         }
-        for (i, val) in fields.iter().enumerate() {
-            let off = cfg_flash_off + i * 8;
-            flash[off..off + 8].copy_from_slice(&val.to_le_bytes());
-        }
+        let cfg_bytes = prolog_cfg.as_bytes();
+        let cfg_end = cfg_flash_off
+            .checked_add(cfg_bytes.len())
+            .filter(|&end| end <= flash.len())
+            .ok_or("prolog config patch exceeds flash bounds")?;
+        flash[cfg_flash_off..cfg_end].copy_from_slice(cfg_bytes);
 
         notes.push(format!(
-            "x86 prolog+body flash: region={region_base:#x}+{:#x}, body={body_len:#x} bytes at FFS entry '{}' (region+{entry_ffs_off:#x}, phys={body_phys:#x}, flash+{body_flash_off:#x}), entry={:#x}, prolog_ram={:#x}+{:#x}, prolog_cfg={:#x}",
+            "x86 prolog+body flash: layout={}, region={region_base:#x}+{:#x}, body={body_len:#x} bytes at FFS entry '{}' (region+{entry_ffs_off:#x}, phys={body_phys:#x}, flash+{body_flash_off:#x}), entry={:#x}, prolog_ram={:#x}+{:#x}, prolog_cfg={:#x}",
+            cfg.slot_layout
+                .map_or(SlotLayoutKind::Plain, X86SlotLayout::kind)
+                .name(),
             cfg.region_size,
             self.stage_unit,
             cfg.body_entry,
@@ -559,5 +924,53 @@ mod tests {
             overlay_elf_segments(&elf, Path::new("stage.elf"), &mut flash, flash_base).unwrap();
             assert_eq!(&flash[0x20..0x24], b"data");
         }
+    }
+
+    #[test]
+    fn compute_slot_layout_places_journal_slots_and_ro_below_prolog() {
+        let flash = 8 * 1024 * 1024;
+        let prolog = 32 * 1024;
+        let ab = compute_slot_layout(flash, prolog, SlotLayoutKind::RoAB).unwrap();
+        assert_eq!(ab.ro_offset + ab.region_size, flash - prolog);
+        let SlotLayout::RoAB {
+            state_sector_0,
+            state_sector_1,
+            slot_a,
+            slot_b,
+        } = ab.slot_layout.unwrap().to_slot_layout()
+        else {
+            panic!("expected RoAB");
+        };
+        assert_eq!((state_sector_0, state_sector_1), (0, 0x1000));
+        assert_eq!(slot_a.offset, 0x2000);
+        assert_eq!(slot_a.size, slot_b.size);
+        assert_eq!(u64::from(slot_a.size), ab.region_size);
+        assert!(u64::from(slot_b.offset + slot_b.size) <= ab.ro_offset);
+
+        let a = compute_slot_layout(flash, prolog, SlotLayoutKind::RoA).unwrap();
+        assert_eq!(a.ro_offset + a.region_size, flash - prolog);
+        assert!(a.region_size > ab.region_size);
+
+        // Oversized for ro-a-b names ro-a and plain; oversized for ro-a names plain.
+        let err_ab = format_unfitting_layout_error(
+            ab.region_size + 4096,
+            flash,
+            prolog,
+            SlotLayoutKind::RoAB,
+            ab.region_size,
+        );
+        assert!(
+            err_ab.contains("ro-a-b") && err_ab.contains("ro-a") && err_ab.contains("plain"),
+            "{err_ab}"
+        );
+        let err_a = format_unfitting_layout_error(
+            a.region_size + 4096,
+            flash,
+            prolog,
+            SlotLayoutKind::RoA,
+            a.region_size,
+        );
+        assert!(err_a.contains("ro-a") && err_a.contains("plain"), "{err_a}");
+        assert!(!err_a.contains("ro-a-b"), "{err_a}");
     }
 }

@@ -330,6 +330,8 @@ pub(crate) fn load(
         .map_err(|e| format!("platform plan transport: {e}"))?;
     envelope.into_plan().map_err(|e| match e {
         PlanError::UnsupportedPayload(msg) => PlanError::UnsupportedPayload(msg),
+        PlanError::UnknownOption(msg) => PlanError::UnknownOption(msg),
+        PlanError::UnsupportedOption(msg) => PlanError::UnsupportedOption(msg),
         PlanError::Failed(msg) => PlanError::Failed(format!("platform plan failed: {msg}")),
     })
 }

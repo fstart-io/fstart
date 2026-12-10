@@ -811,8 +811,19 @@ impl BuildPlan {
                 image.validate(self)?;
             }
         }
+        let has_prolog_body = self.images.iter().any(|step| {
+            matches!(
+                &step.operation,
+                ImageOperation::X86Flash(image) if image.prolog_body.is_some()
+            )
+        });
+        let bootstrap_stages = if has_prolog_body {
+            self.stages.as_slice()
+        } else {
+            self.stages.get(1..).unwrap_or(&[])
+        };
         for (name, _) in self.bootstrap() {
-            if !self.stages.iter().skip(1).any(|s| s == name) || !bootstrap.insert(name) {
+            if !bootstrap_stages.iter().any(|s| s == name) || !bootstrap.insert(name) {
                 return Err(format!("unknown or duplicate bootstrap binding {name}"));
             }
         }

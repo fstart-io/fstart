@@ -33,6 +33,7 @@ pub fn assemble(
     signing_key: Option<&Path>,
     smm_image: Option<&[u8]>,
     file_alignments: &[crate::build_plan::FileAlignment],
+    root_at_start: bool,
 ) -> Result<PathBuf, String> {
     let (signing_key, verification_key) = load_signing_key(files, signing_key, config)?;
 
@@ -277,6 +278,7 @@ pub fn assemble(
                 })
                 .collect(),
         },
+        root_at_start,
     };
     eprintln!("[fstart] security version 0; no rollback protection");
     let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);

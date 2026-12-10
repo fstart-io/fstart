@@ -107,6 +107,7 @@ fn fixture(compression: Compression) -> (FfsImage, VerificationKey) {
         security_version: 5,
         fw_version: 0,
         bootstrap: vec![("mainstage".into(), BootstrapRole::Mainstage)],
+        root_at_start: false,
     };
     let signer = |b: &[u8]| Ok(sign(&key, b));
     let mut built = build_image_with_root(&config, &policy, &signer).unwrap();

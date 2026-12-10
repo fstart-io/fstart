@@ -188,6 +188,36 @@ impl Runner {
             Ok(built) => built,
             Err(e) => return Verdict::Fail(format!("build: {e}")),
         };
+        let mut image = built.image;
+        let uses_pflash = built
+            .recipe
+            .media
+            .iter()
+            .any(|m| matches!(m, fstart_image_build::run::RunMedia::Pflash { .. }));
+        let mut temp_flash: Option<PathBuf> = None;
+        if uses_pflash {
+            let copy = log.with_extension("pflash");
+            if let Err(e) = fs::copy(&image.image, &copy)
+                .and_then(|_| fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)))
+            {
+                return Verdict::Fail(format!("copy {}: {e}", image.image.display()));
+            }
+            image.image = copy.clone();
+            for (name, path) in &mut image.artifacts {
+                if built.recipe.media.iter().any(|m| {
+                    matches!(
+                        m,
+                        fstart_image_build::run::RunMedia::Pflash {
+                            artifact: fstart_image_build::run::RunArtifact::Step(step),
+                            ..
+                        } if step == name
+                    )
+                }) {
+                    *path = copy.clone();
+                }
+            }
+            temp_flash = Some(copy);
+        }
         // The guest may write its disk: boot a copy, so tests stay
         // independent and read-only assets (a Nix store path) work.
         let disk = match disk {
@@ -216,7 +246,7 @@ impl Runner {
             tpm: socket.as_deref(),
             ..Default::default()
         };
-        let command = crate::qemu::command(&built.recipe, &built.image, &built.external, &launch);
+        let command = crate::qemu::command(&built.recipe, &image, &built.external, &launch);
         let outcome = match command {
             Ok(command) => {
                 let program = command.get_program().to_os_string();
@@ -231,6 +261,9 @@ impl Runner {
         }
         if disk.is_some() {
             let _ = fs::remove_file(log.with_extension("disk"));
+        }
+        if let Some(path) = temp_flash {
+            let _ = fs::remove_file(path);
         }
         let outcome = match outcome {
             Ok(outcome) => outcome,

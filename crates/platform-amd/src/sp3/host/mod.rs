@@ -160,7 +160,7 @@ mod tests {
     /// The plan of `B` with the selection's options parsed as the plan
     /// runner parses them.
     fn resolve<B: Board>(selection: &BuildSelection) -> Result<BuildPlan, std::string::String> {
-        let options = selection.options()?;
+        let options = selection.options().map_err(|e| e.to_string())?;
         crate::host::resolve_board::<B>(selection, &options).map_err(|e| e.to_string())
     }
 

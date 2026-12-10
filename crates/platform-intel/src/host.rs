@@ -559,7 +559,7 @@ mod tests {
         facts: BoardFacts,
         selection: BuildSelection,
     ) -> Result<IntelPlan, std::string::String> {
-        let options = selection.options()?;
+        let options = selection.options().map_err(|e| e.to_string())?;
         resolve_for::<Gm965>(facts, 2, false, selection, options).map_err(|e| e.to_string())
     }
 

@@ -355,9 +355,10 @@ impl X86PrologBody {
     const TOP_4G: u64 = 1u64 << 32;
     const GIB_512: u64 = 1u64 << 39;
     const XIP_WINDOW_MAX: u64 = 2 * 1024 * 1024;
-    /// Minimum reserved prolog RAM size: 8 x 4 KiB frames for the XIP-alias
-    /// prolog's PML4, PDPT, four identity PDs, PD_ALIAS, and PT_ALIAS.
-    pub const PROLOG_TABLES_MIN_SIZE: u64 = 8 * 4096;
+    /// Minimum reserved prolog RAM size: 8 pages for RO's initial prolog page
+    /// tables, 4 pages for a slot's `XipAliasTables`, and 1 page for the
+    /// RO-to-slot `ActiveSlotHandoff`.
+    pub const PROLOG_RAM_MIN_SIZE: u64 = fstart_core::prolog::PROLOG_RAM_MIN_SIZE;
 
     pub fn validate(&self) -> Result<(), String> {
         let prolog_end = self.prolog.end()?;
@@ -371,11 +372,11 @@ impl X86PrologBody {
         let prolog_ram_end = self.prolog_ram.end()?;
         if !self.prolog_ram.base.is_multiple_of(4096)
             || !self.prolog_ram.size.is_multiple_of(4096)
-            || self.prolog_ram.size < Self::PROLOG_TABLES_MIN_SIZE
+            || self.prolog_ram.size < Self::PROLOG_RAM_MIN_SIZE
             || prolog_ram_end > Self::TOP_4G
         {
             return Err(
-                "x86 prolog RAM must be page-aligned, at least 32 KiB, and below 4 GiB".into(),
+                "x86 prolog RAM must be page-aligned, at least 52 KiB, and below 4 GiB".into(),
             );
         }
         for range in [self.writable, self.stack] {
@@ -458,6 +459,7 @@ impl X86PrologBody {
     pub fn flash_config(
         &self,
         region_size: u64,
+        slot_layout: Option<crate::x86_flash::X86SlotLayout>,
     ) -> Result<crate::x86_flash::X86PrologBodyFlash, String> {
         self.validate()?;
         Ok(crate::x86_flash::X86PrologBodyFlash {
@@ -465,6 +467,7 @@ impl X86PrologBody {
             prolog_ram: self.prolog_ram,
             body_entry: self.body_entry(),
             region_size,
+            slot_layout,
         })
     }
 
@@ -638,14 +641,25 @@ impl X86PrologBody {
         }
         writeln!(
             out,
-            "    .data : ALIGN(16) {{\n\
+            "    .ramcode : ALIGN(16) {{\n\
              \x20       _data_start = .;\n\
+             \x20       *(.ramcode .ramcode.*)\n\
+             \x20       . = ALIGN(16);\n\
+             \x20   }} > {data_region} =0x90909090"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    .data : ALIGN(16) {{\n\
              \x20       *(.data .data.* .ldata .ldata.*)\n\
              \x20       _data_end = .;\n\
              \x20   }} > {data_region}"
         )
         .unwrap();
-        out.push_str("    _data_load = LOADADDR(.data);\n");
+        out.push_str("    _data_load = LOADADDR(.ramcode);\n");
+        out.push_str(
+            "    ASSERT(LOADADDR(.data) - LOADADDR(.ramcode) == ADDR(.data) - ADDR(.ramcode), \".ramcode/.data LMA/VMA skew\")\n",
+        );
         write_bss_section(&mut out, "RAM");
         write_heap(&mut out, self.heap.size, "HEAP");
         write_stack(&mut out, self.stack.size, "STACK");
@@ -1915,7 +1929,7 @@ mod tests {
         let stack = span(0x3ec0_0000, 0x0040_0000);
         let heap = span(0x3ea0_0000, 0x0020_0000);
         let prolog = span(0xffff_8000, 0x0000_8000);
-        let prolog_ram = span(0x00fe_0000, 0x0000_8000);
+        let prolog_ram = span(0x00fe_0000, 0x0001_0000);
         let descriptor = crate::layout::EncodedLayout::encode(
             0,
             &[
@@ -1947,7 +1961,7 @@ mod tests {
             },
         ] {
             let valid = make(prolog_ram, shape);
-            let flash = valid.flash_config(0x00ef_8000).unwrap();
+            let flash = valid.flash_config(0x00ef_8000, None).unwrap();
             assert_eq!(flash.prolog_ram, prolog_ram);
             assert_eq!(flash.prolog, prolog);
             assert_eq!(flash.body_entry, valid.body_entry());
@@ -1955,14 +1969,14 @@ mod tests {
 
             // Overlapping writable (body/BSS), heap, stack, or prolog fails.
             for bad in [
-                span(0x0100_0000, 0x8000),   // body/BSS base
-                span(0x00ff_c000, 0x8000),   // straddles writable start
-                span(0x3ea0_0000, 0x8000),   // heap
-                span(0x3ec0_0000, 0x8000),   // stack
-                span(0xffff_8000, 0x8000),   // PROLOG
-                span(0x00fe_0000, 0x4000),   // too small (< 8 pages)
-                span(0x00fe_0800, 0x8000),   // unaligned
-                span(0x1_0000_0000, 0x8000), // above 4 GiB
+                span(0x0100_0000, 0x1_0000),   // body/BSS base
+                span(0x00ff_c000, 0x1_0000),   // straddles writable start
+                span(0x3ea0_0000, 0x1_0000),   // heap
+                span(0x3ec0_0000, 0x1_0000),   // stack
+                span(0xffff_8000, 0x1_0000),   // PROLOG
+                span(0x00fe_0000, 0xc000),     // too small (< 13 pages)
+                span(0x00fe_0800, 0x1_0000),   // unaligned
+                span(0x1_0000_0000, 0x1_0000), // above 4 GiB
             ] {
                 assert!(
                     make(bad, shape).validate().is_err(),

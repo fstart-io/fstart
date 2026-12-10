@@ -269,6 +269,77 @@ impl SlotLayout {
         }
         Ok(())
     }
+
+    /// Encode an optional slot layout into a [`fstart_core::prolog::PrologConfig`]'s
+    /// wire fields (`None` zeroes all seven slot fields for a plain image).
+    pub fn encode_into_prolog(
+        layout: Option<Self>,
+        prolog: &mut fstart_core::prolog::PrologConfig,
+    ) {
+        let (slot_count, s0, s1, slot_a, slot_b) = match layout {
+            None => (
+                0u32,
+                0u32,
+                0u32,
+                SlotExtent { offset: 0, size: 0 },
+                SlotExtent { offset: 0, size: 0 },
+            ),
+            Some(Self::RoA {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+            }) => (
+                1u32,
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+                SlotExtent { offset: 0, size: 0 },
+            ),
+            Some(Self::RoAB {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+                slot_b,
+            }) => (2u32, state_sector_0, state_sector_1, slot_a, slot_b),
+        };
+        prolog.slot_count = U32::new(slot_count);
+        prolog.state_sector_0 = U32::new(s0);
+        prolog.state_sector_1 = U32::new(s1);
+        prolog.slot_a_offset = U32::new(slot_a.offset);
+        prolog.slot_a_size = U32::new(slot_a.size);
+        prolog.slot_b_offset = U32::new(slot_b.offset);
+        prolog.slot_b_size = U32::new(slot_b.size);
+    }
+
+    /// Decode the RO-owned slot layout carried in a [`fstart_core::prolog::PrologConfig`],
+    /// returning `None` for a plain (non-slot) image or a malformed encoding.
+    #[must_use]
+    pub const fn from_prolog(prolog: &fstart_core::prolog::PrologConfig) -> Option<Self> {
+        let state_sector_0 = prolog.state_sector_0.get();
+        let state_sector_1 = prolog.state_sector_1.get();
+        let slot_a = SlotExtent {
+            offset: prolog.slot_a_offset.get(),
+            size: prolog.slot_a_size.get(),
+        };
+        let slot_b = SlotExtent {
+            offset: prolog.slot_b_offset.get(),
+            size: prolog.slot_b_size.get(),
+        };
+        match prolog.slot_count.get() {
+            1 if slot_a.size != 0 && slot_b.offset == 0 && slot_b.size == 0 => Some(Self::RoA {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+            }),
+            2 if slot_a.size != 0 && slot_b.size == slot_a.size => Some(Self::RoAB {
+                state_sector_0,
+                state_sector_1,
+                slot_a,
+                slot_b,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
@@ -1617,6 +1688,57 @@ mod tests {
             },
         };
         assert_eq!(unaligned.validate(0x10000), Err(LayoutError::Unaligned));
+    }
+
+    #[test]
+    fn prolog_slot_layout_round_trips_plain_ro_a_and_ro_ab() {
+        use fstart_core::prolog::{PROLOG_CONFIG_MAGIC, PROLOG_CONFIG_VERSION, PrologConfig};
+        let mut prolog = PrologConfig {
+            magic: PROLOG_CONFIG_MAGIC,
+            version: U32::new(PROLOG_CONFIG_VERSION),
+            reserved: U32::new(0),
+            region_base: U64::new(0xffd0_0000),
+            region_size: U64::new(0x002f_8000),
+            body_offset: U64::new(0x1000),
+            body_size: U64::new(0x2_0000),
+            body_entry: U64::new(0x0100_0000),
+            tables_base: U64::new(0x00fe_0000),
+            flash_base: U64::new(0xff80_0000),
+            flash_size: U64::new(0x0080_0000),
+            slot_count: U32::new(0),
+            state_sector_0: U32::new(0),
+            state_sector_1: U32::new(0),
+            slot_a_offset: U32::new(0),
+            slot_a_size: U32::new(0),
+            slot_b_offset: U32::new(0),
+            slot_b_size: U32::new(0),
+            prolog_ram_size: U32::new(0x1_0000),
+        };
+        let ro_a = SlotLayout::RoA {
+            state_sector_0: 0,
+            state_sector_1: 0x1000,
+            slot_a: SlotExtent {
+                offset: 0x2000,
+                size: 0x20_0000,
+            },
+        };
+        let ro_ab = SlotLayout::RoAB {
+            state_sector_0: 0,
+            state_sector_1: 0x1000,
+            slot_a: SlotExtent {
+                offset: 0x2000,
+                size: 0x20_0000,
+            },
+            slot_b: SlotExtent {
+                offset: 0x20_2000,
+                size: 0x20_0000,
+            },
+        };
+        for expected in [None, Some(ro_a), Some(ro_ab)] {
+            SlotLayout::encode_into_prolog(expected, &mut prolog);
+            assert!(prolog.is_valid());
+            assert_eq!(SlotLayout::from_prolog(&prolog), expected);
+        }
     }
 
     #[test]

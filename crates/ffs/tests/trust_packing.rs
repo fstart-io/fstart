@@ -63,6 +63,7 @@ fn compression_uses_final_constant_policy_and_deterministic_input_identity() {
             security_version: 19,
             fw_version: 0,
             bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
+            root_at_start: false,
         };
         let sign = |b: &[u8]| Ok(sign(&signer, b));
         let built = build_image_with_root(&config, &root_config, &sign).unwrap();
