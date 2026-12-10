@@ -9,7 +9,7 @@
 //! ([`Fam17hCpu::multi_socket`]).
 use core::{
     marker::PhantomData,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::atomic::{AtomicU32, Ordering},
 };
 use fstart_arch::x86::{
     cpu::{
@@ -19,6 +19,7 @@ use fstart_arch::x86::{
     mp::{CpuDriver, CpuIdMatch, CpuIdentity, CpuVendor, MpError, SipiUnlock},
     mtrr::{self, SipiMsrs},
 };
+use spin::mutex::SpinMutex;
 use tock_registers::interfaces::ReadWriteable;
 
 use crate::ccx::{
@@ -41,7 +42,7 @@ pub struct Fam17hCpu<M, P> {
     /// SYSCFG) besides its MTRRs: the multi-socket SoCs' PSP/ABL leave the
     /// APs' copies to the BIOS (CCX §3.7).
     routing: bool,
-    lock: AtomicBool,
+    lock: SpinMutex<()>,
     errors: AtomicU32,
     family: PhantomData<M>,
 }
@@ -77,7 +78,7 @@ impl<M: Family, P> Fam17hCpu<M, P> {
             init,
             serial: true,
             routing: false,
-            lock: AtomicBool::new(false),
+            lock: SpinMutex::new(()),
             errors: AtomicU32::new(0),
             family: PhantomData,
         }
@@ -94,7 +95,7 @@ impl<M: Family, P> Fam17hCpu<M, P> {
             init,
             serial: false,
             routing: true,
-            lock: AtomicBool::new(false),
+            lock: SpinMutex::new(()),
             errors: AtomicU32::new(0),
             family: PhantomData,
         }
@@ -118,17 +119,10 @@ impl<M: Family, P> Fam17hCpu<M, P> {
             }
             return;
         }
-        while self
-            .lock
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
-        }
+        let _lock = self.lock.lock();
         if !work() {
             self.errors.fetch_add(1, Ordering::AcqRel);
         }
-        self.lock.store(false, Ordering::Release);
     }
 }
 

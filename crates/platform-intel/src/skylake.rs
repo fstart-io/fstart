@@ -130,6 +130,8 @@ mod stage {
         -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
             use core::sync::atomic::{AtomicBool, Ordering};
             use fstart_arch::x86::boot::paging::EntryTables;
+            // Not a SpinMutex: its lock byte would pad the 4 KiB-aligned
+            // tables by another 4 KiB of CAR.
             static TAKEN: AtomicBool = AtomicBool::new(false);
             static mut TABLES: EntryTables = EntryTables::new();
             if TAKEN.swap(true, Ordering::AcqRel) {

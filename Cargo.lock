@@ -1454,6 +1454,7 @@ dependencies = [
  "libc",
  "rflasher-core",
  "rflasher-internal",
+ "spin",
  "tock-registers",
  "ufmt",
  "zerocopy",
@@ -1485,7 +1486,7 @@ name = "fstart-driver-flash-console"
 version = "0.1.0"
 dependencies = [
  "fstart-core",
- "portable-atomic",
+ "spin",
 ]
 
 [[package]]
@@ -1520,6 +1521,7 @@ dependencies = [
  "rflasher-core",
  "rflasher-internal",
  "sha2",
+ "spin",
  "tempfile",
  "tock-registers",
  "ufmt",
@@ -1655,6 +1657,7 @@ dependencies = [
  "fstart-arch",
  "fstart-core",
  "fstart-pci",
+ "spin",
  "tock-registers",
  "zerocopy",
 ]

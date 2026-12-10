@@ -158,13 +158,11 @@ unsafe impl Send for IntelSunrisePoint {}
 unsafe impl Sync for IntelSunrisePoint {}
 
 /// The CSE's MBP and HSIO messages, in the ramstage only.
+/// Taken for good by the first caller.
 fn mbp_scratch() -> Option<&'static mut [u8; cse::MBP_BUFFER_BYTES]> {
-    static TAKEN: fstart_core::once::TakeOnce = fstart_core::once::TakeOnce::new();
-    static mut MBP: [u8; cse::MBP_BUFFER_BYTES] = [0; cse::MBP_BUFFER_BYTES];
-    // SAFETY: the claim hands out the buffer once.
-    TAKEN
-        .take()
-        .then(|| unsafe { &mut *core::ptr::addr_of_mut!(MBP) })
+    use spin::mutex::{SpinMutex, SpinMutexGuard};
+    static MBP: SpinMutex<[u8; cse::MBP_BUFFER_BYTES]> = SpinMutex::new([0; cse::MBP_BUFFER_BYTES]);
+    MBP.try_lock().map(SpinMutexGuard::leak)
 }
 impl IntelSunrisePoint {
     /// Pure policy validation shared by host planning and actual owners.
