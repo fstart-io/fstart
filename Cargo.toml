@@ -153,13 +153,39 @@ panic = "abort"
 [profile.dev.package.lz4_flex]
 opt-level = 2
 
-# Hashes are unusably slow at opt-level 0 on emulated targets. Always
-# compile them with optimizations.
+# Hashes and P-384 verification are unusably slow at opt-level 0 in host tests
+# and on emulated targets. Always compile them with optimizations.
 [profile.dev.package.sha2]
 opt-level = 2
 [profile.dev.package.sha3]
 opt-level = 2
 [profile.dev.package.sha1]
+opt-level = 2
+[profile.dev.package.p384]
+opt-level = 2
+[profile.dev.package.ecdsa]
+opt-level = 2
+[profile.dev.package.elliptic-curve]
+opt-level = 2
+[profile.dev.package.primefield]
+opt-level = 2
+[profile.dev.package.primeorder]
+opt-level = 2
+[profile.dev.package.crypto-bigint]
+opt-level = 2
+[profile.dev.package.subtle]
+opt-level = 2
+[profile.dev.package.ctutils]
+opt-level = 2
+[profile.dev.package.cmov]
+opt-level = 2
+[profile.dev.package.ff]
+opt-level = 2
+[profile.dev.package.group]
+opt-level = 2
+[profile.dev.package.wnaf]
+opt-level = 2
+[profile.dev.package.fstart-crypto]
 opt-level = 2
 
 [profile.release]

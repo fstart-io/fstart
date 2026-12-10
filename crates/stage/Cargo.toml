@@ -23,7 +23,7 @@ x86_64 = ["fstart-arch/x86_64"]
 bootstrap = ["dep:fstart-crypto", "dep:fstart-ffs", "dep:fstart-load", "fstart-crypto/sha2-digest", "fstart-ffs/sha2-digest"]
 # Owned directory/asset services are mainstage-only.
 ffs = ["bootstrap", "alloc", "fstart-ffs/directory", "fstart-arch/early-ffs-anchor"]
-ffs-signature = ["bootstrap", "fstart-ffs/ecdsa-p384", "fstart-arch/early-ffs-anchor"]
+ffs-signature = ["bootstrap", "fstart-ffs/ecdsa-p384", "fstart-arch/early-ffs-anchor", "dep:fstart-driver-tpm"]
 sha2-digest = [
   "bootstrap",
   "fstart-crypto/sha2-digest",
@@ -71,12 +71,14 @@ fstart-fdt = { workspace = true, optional = true }
 fstart-boot = { workspace = true, optional = true }
 fstart-coreboot = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
+fstart-driver-tpm = { workspace = true, optional = true }
 
 # CrabEFI adapter lives in fstart-boot behind the crabefi feature.
 
 [dev-dependencies]
-# Locator tests construct authenticated directory fixtures on the host.
+# Locator and slot tests construct authenticated fixtures on the host.
 fstart-ffs = { workspace = true, features = ["std"] }
+p384 = { workspace = true, features = ["ecdsa"] }
 
 [lints]
 workspace = true
