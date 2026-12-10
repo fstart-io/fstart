@@ -124,6 +124,13 @@ pub const HALVES: [Half; 2] = [
     half(SocId::Turin, 0x75bc_0000, 0x75cc_0000),
 ];
 
+/// Each half's settings store: CrabEFI's variables and the board's options,
+/// between the FFS and the lower half's reset image. A CPU sees only its
+/// half, so each SoC keeps its own.
+const NVRAM: Region = Region::new(0xffc6_0000, 0x4_0000);
+/// CrabEFI's deferred variable writes, between the stack and the APOBs.
+const DEFERRED_BUFFER: Region = Region::new(0x75b0_0000, 0x2_0000);
+
 const fn half(soc: SocId, apob: u64, reset: u64) -> Half {
     // The APOB reader is bounded by the space before the reset copy; its
     // advertised length is checked.
@@ -141,14 +148,21 @@ const fn half(soc: SocId, apob: u64, reset: u64) -> Half {
         store: None,
         image: Region::new(reset, END - reset),
         flash: Region::new(0xff00_0000, 0x100_0000),
-        // The same in both halves; the lower half's reset image bounds it.
-        ffs: Some(Region::new(0xff80_0000, 0x4a_0000)),
+        // The same in both halves; the settings store bounds it.
+        ffs: Some(Region::new(0xff80_0000, NVRAM.base - 0xff80_0000)),
     }
     .check();
     assert!(layout.stack.end() <= apob && apob < reset);
+    // The store ends where the reset image starts in the flash (the lower
+    // half's), below the upper half's.
+    assert!(NVRAM.end() == layout.flash.end() - (END - 0x75ca_0000));
+    assert!(NVRAM.end() <= layout.flash.end() - (END - reset));
+    assert!(layout.stack.end() <= DEFERRED_BUFFER.base && DEFERRED_BUFFER.end() <= apob);
     Half {
         soc,
         layout,
         apob: Region::new(apob, reset - apob),
+        nvram: Some(NVRAM),
+        deferred_buffer: Some(DEFERRED_BUFFER),
     }
 }

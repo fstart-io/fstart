@@ -674,6 +674,12 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         let ffs = layout.ffs.ok_or("Brh FFS window")?;
         x86::boot::enable_boot_media_rom_cache();
         crate::media::mount(e820.entries(), &layout, ffs).map_err(|e| e.step())?;
+        // SAFETY: the board's half reserves the store in the ROM window.
+        let nvram = half
+            .nvram
+            .map(|region| unsafe { crate::options::view(region) });
+        // SAFETY: BSP only, before MP.
+        let options = unsafe { crate::options::start(nvram) };
         if apob::mem::apcb_boot_info(&apob)
             .and_then(|i| i.recovery())
             .unwrap_or(false)
@@ -687,10 +693,37 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
             tseg: tseg.base,
             e820,
             ffs: ffs.base..ffs.end(),
-            nvram: None,
-            options: fstart_options::Report::new(),
+            nvram,
+            options,
             flow: (),
         })
+    }
+
+    #[cfg_attr(not(feature = "payload-uefi"), allow(unused_mut))]
+    fn launch(
+        mut handoff: fstart_payload::Handoff<'_>,
+        _ctx: &Ctx<'_, Self>,
+        _state: &State,
+        (): &(),
+        _options: &fstart_options::Report,
+    ) -> ! {
+        #[cfg(feature = "payload-uefi")]
+        if let Some(half) = _ctx.board.sp5_half(SocId::Turin)
+            && let Some(nvram) = half.nvram
+        {
+            let store = crate::options::Store {
+                flash: half.layout.flash,
+                // The FFS is the same in both halves.
+                probe: half.reset_image(),
+                nvram,
+                deferred_buffer: half.deferred_buffer,
+            };
+            // SAFETY: BSP only, from DRAM.
+            unsafe {
+                crate::options::hand_off(&mut handoff, _options, &_ctx.hw.fch, _ctx.clock, store)
+            };
+        }
+        fstart_payload::boot(handoff, ())
     }
 
     fn install_smm(

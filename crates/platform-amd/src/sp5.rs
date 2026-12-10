@@ -27,4 +27,19 @@ pub struct Half {
     pub layout: Layout,
     /// Where the PSP writes the APOB (BIOS directory entry 0x61).
     pub apob: Region,
+    /// The native EFI settings store in the half's ROM window, outside its
+    /// FFS ([`crate::options`]).
+    pub nvram: Option<Region>,
+    /// Warm-reset-preserved RAM for CrabEFI's deferred runtime variable
+    /// writes, inside `layout.early` and disjoint from stack, heap and APOB.
+    pub deferred_buffer: Option<Region>,
+}
+
+impl Half {
+    /// The reset image in the half's ROM window: it ends the window, and
+    /// unlike the FFS it differs between the halves.
+    pub const fn reset_image(&self) -> Region {
+        let flash = self.layout.flash;
+        Region::new(flash.end() - self.layout.image.size, self.layout.image.size)
+    }
 }
