@@ -16,29 +16,37 @@ use time::{
 const MARKER: &str = "fstart-nightly-v1";
 const FAILURE_MARKER: &str = "fstart-nightly-failure-v1";
 /// The catalog format, `fstart_image_build::bundle::VERSION`.
-const FORMAT_VERSION: u32 = 4;
+pub(crate) const FORMAT_VERSION: u32 = 4;
 const DAYS: i64 = 30;
-type Github<'a> = dyn FnMut(&[&str]) -> Result<String> + 'a;
+pub(crate) type Github<'a> = dyn FnMut(&[&str]) -> Result<String> + 'a;
 
 #[cfg(test)]
 #[path = "nightly_tests.rs"]
 mod tests;
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Release {
+pub(crate) struct Release {
     /// The release's REST id; a draft is deleted by it.
     #[serde(default)]
-    id: u64,
-    tag_name: String,
+    pub(crate) id: u64,
+    pub(crate) tag_name: String,
     #[serde(default)]
-    body: Option<String>,
-    draft: bool,
+    pub(crate) name: Option<String>,
     #[serde(default)]
-    prerelease: bool,
+    pub(crate) body: Option<String>,
+    pub(crate) draft: bool,
     #[serde(default)]
-    target_commitish: String,
+    pub(crate) prerelease: bool,
+    #[serde(default)]
+    pub(crate) target_commitish: String,
     #[serde(default, with = "time::serde::rfc3339::option")]
-    published_at: Option<OffsetDateTime>,
+    pub(crate) published_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    pub(crate) assets: Vec<Asset>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Asset {
+    pub(crate) name: String,
 }
 impl Release {
     fn owned(&self) -> bool {
@@ -200,7 +208,7 @@ fn verify(directory: &Path, revision: &str) -> Result<Value> {
 fn json<T: DeserializeOwned>(gh: &mut Github<'_>, args: &[&str]) -> Result<T> {
     Ok(serde_json::from_str(&gh(args)?)?)
 }
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     fs::write(path, format!("{}\n", serde_json::to_string_pretty(value)?))?;
     Ok(())
 }
@@ -224,7 +232,7 @@ struct Metadata<'a> {
     source_run_id: u64,
 }
 
-fn releases(repo: &str, gh: &mut Github<'_>) -> Result<Vec<Release>> {
+pub(crate) fn releases(repo: &str, gh: &mut Github<'_>) -> Result<Vec<Release>> {
     // Follow all release pages: stable releases must not hide old nightlies.
     let pages: Vec<Vec<Release>> = json(
         gh,

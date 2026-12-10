@@ -25,7 +25,10 @@ export async function catalog(proxy, tag, { fetch: request = fetch } = {}) {
   const response = await request(assetURL(proxy, tag, "catalog.json"));
   if (!response.ok) throw new Error(`Catalog download failed (${response.status})`);
   const value = await response.json();
-  if (value.format_version !== bundleFormatVersion || !Array.isArray(value.builds)) throw new Error("Unsupported catalog format");
+  if (value.format_version !== bundleFormatVersion || !Array.isArray(value.builds)) {
+    // `format` lets a caller send the release to the site of its format.
+    throw Object.assign(new Error("Unsupported catalog format"), { format: value.format_version });
+  }
   return value;
 }
 

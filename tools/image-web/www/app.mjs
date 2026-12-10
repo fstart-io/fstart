@@ -282,7 +282,25 @@ async function loadConfig() {
     proxy: absolute(query.get("proxy") ?? config.proxy ?? ""),
     api: absolute(query.get("api") ?? config.api ?? githubApi),
     repository: config.repository ?? repository,
+    // Set on the site of an older bundle format: the current site.
+    home: config.home ? absolute(config.home) : null,
   };
+}
+
+// The site of an older bundle format that opens `tag` (archives.json, written
+// by `fstart-release archive-sites`), or null.
+async function archiveFor(format, tag) {
+  if (state.config.home || !Number.isInteger(format)) return null;
+  try {
+    const response = await fetch("archives.json", { cache: "no-store" });
+    const directory = response.ok ? (await response.json())[format] : null;
+    if (typeof directory !== "string") return null;
+    const url = new URL(directory, location.href);
+    url.searchParams.set("api", `tags/${tag}`);
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 async function loadReleases() {
@@ -347,6 +365,13 @@ async function selectRelease(tag) {
     catalog = await fetchCatalog(state.config.proxy, tag);
   } catch (error) {
     if (generation !== state.releaseGen) return;
+    const archive = await archiveFor(error.format, tag);
+    if (generation !== state.releaseGen) return;
+    if (archive) {
+      fill($("release-meta"), `${release?.name || tag} was built for an older assembler; opening it…`);
+      location.assign(archive);
+      return;
+    }
     sourceMessage(`Could not load ${release?.name || tag}: ${error.message.replace(/\.$/, "")}.`, () => selectRelease(tag));
     return;
   }
@@ -377,7 +402,8 @@ function renderReleaseMeta() {
     built ? ` · built ${day(built)}` : "",
     " from ",
     h("a", { href: `https://github.com/${state.config.repository}/commit/${catalog.revision}`, target: "_blank", rel: "noopener" }, catalog.revision.slice(0, 12)),
-    catalog.expires_at ? ` · kept until ${day(catalog.expires_at)}` : "");
+    catalog.expires_at ? ` · kept until ${day(catalog.expires_at)}` : "",
+    state.config.home ? [" · ", h("a", { href: state.config.home }, "newer releases")] : "");
 }
 
 // --- Board list ---------------------------------------------------------------
@@ -1700,6 +1726,9 @@ $("bundle-file").addEventListener("change", event => {
 
 // A file dropped next to a drop zone must not replace the page.
 for (const type of ["dragover", "drop"]) window.addEventListener(type, event => event.preventDefault());
+// Back from an older format's site: the page restored from the cache is
+// the one that left for it.
+window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 window.addEventListener("beforeunload", event => {
   if (state.outputs && !state.outputs.saved) event.preventDefault();
 });

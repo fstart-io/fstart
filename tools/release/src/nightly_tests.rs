@@ -9,6 +9,7 @@ fn release(day: u8) -> Release {
     Release {
         id: u64::from(day),
         tag_name: format!("nightly-2026-01-{day:02}-abcdef123456"),
+        name: None,
         body: Some(format!(
             "{MARKER}\nexpires_at={}",
             (date + Duration::days(DAYS)).format(&Rfc3339).unwrap()
@@ -17,6 +18,7 @@ fn release(day: u8) -> Release {
         prerelease: true,
         target_commitish: "a".repeat(40),
         published_at: Some(date),
+        assets: Vec::new(),
     }
 }
 fn tags(releases: &[Release], now: OffsetDateTime) -> Vec<&str> {

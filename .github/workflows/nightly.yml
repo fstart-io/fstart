@@ -126,11 +126,19 @@ jobs:
       - name: Point the UI at the release proxy
         env:
           PROXY: ${{ vars.RELEASE_PROXY_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Without a proxy the page still assembles downloaded bundles.
           jq -n --arg proxy "$PROXY" --arg repository "$GITHUB_REPOSITORY" \
             '{proxy: $proxy, repository: $repository}' \
             > target/image-web/config.json
+          # Releases of older bundle formats open in their own sites. The
+          # tool is the built revision's, which may predate the command;
+          # without the sites those releases only fail to load.
+          if [ -n "$PROXY" ] && ! target/release/fstart-release \
+            archive-sites --proxy "$PROXY" --out target/image-web; then
+            echo "::warning::older bundle formats have no web assembler"
+          fi
       # Upload before the bundles so the artifact can become visible before
       # deploy-pages lists artifacts in the next job.
       # actions/upload-pages-artifact v5.0.0
