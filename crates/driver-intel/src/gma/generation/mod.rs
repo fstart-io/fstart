@@ -96,6 +96,18 @@ pub(crate) trait GenerationOps: sealed::Sealed {
         Self::clean(mmio, cpu);
     }
 
+    /// Whether `port` can drive `mode`; probing takes the first EDID mode
+    /// that passes.
+    fn accepts_mode(_cpu: Cpu, _port: Port, _mode: &Mode) -> bool {
+        true
+    }
+
+    /// Whether [`Self::hotplug_detect`] reports events of `port`. Without
+    /// them, a port that failed is probed again at the hotplug poll cadence.
+    fn has_hotplug(_port: Port) -> bool {
+        true
+    }
+
     fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
         match Self::GENERATION {
             Generation::I945 | Generation::G45 => port_detect::hotplug_detect(mmio, port),

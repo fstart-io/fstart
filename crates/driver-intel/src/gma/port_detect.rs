@@ -106,6 +106,18 @@ pub(crate) fn initialize(
     }
 }
 
+/// Whether desktop Haswell can drive VGA: Lynx Point-H's DAC is not fused
+/// off and DDI A leaves DDI E its lanes. Broadwell has no VGA path here.
+pub(crate) fn haswell_vga(cpu: Cpu, mmio: &Mmio) -> bool {
+    vga_strapped(cpu, mmio.read32(DDI_BUF_CTL_A), mmio.read32(SFUSE_STRAP))
+}
+
+fn vga_strapped(cpu: Cpu, buf_a: u32, fuse: u32) -> bool {
+    cpu == Cpu::Haswell
+        && buf_a & super::ddi::DDI_BUF_CTL_REG::DDI_A_LANE_CAP::SET.value == 0
+        && fuse & super::regs::SFUSE_STRAP::CRT_DAC_DISABLE::SET.value == 0
+}
+
 fn haswell_ports(cpu: Cpu, buf_a: u32, fuse: u32) -> PortDetectState {
     use super::ddi::DDI_BUF_CTL_REG;
     use super::regs::SFUSE_STRAP;
@@ -116,7 +128,7 @@ fn haswell_ports(cpu: Cpu, buf_a: u32, fuse: u32) -> PortDetectState {
             Ok(DdiPort::B) => fuse & SFUSE_STRAP::DDI_B::SET.value != 0,
             Ok(DdiPort::C) => fuse & SFUSE_STRAP::DDI_C::SET.value != 0,
             Ok(DdiPort::D) => fuse & SFUSE_STRAP::DDI_D::SET.value != 0,
-            _ => false,
+            _ => port == Port::Vga && vga_strapped(cpu, buf_a, fuse),
         };
         if present {
             ports = ports.push(port);
@@ -341,6 +353,22 @@ mod tests {
         assert!(ports.is_valid(Port::HdmiA) && ports.is_valid(Port::DpB));
         assert!(!ports.is_valid(Port::HdmiB) && !ports.is_valid(Port::DpC));
         assert!(!ports.is_valid(Port::DpD));
+    }
+
+    #[test]
+    fn vga_needs_the_dac_and_the_lanes_of_ddi_e() {
+        assert!(haswell_ports(Cpu::Haswell, 0, 0).is_valid(Port::Vga));
+        assert!(!haswell_ports(Cpu::Haswell, 1 << 4, 0).is_valid(Port::Vga));
+        assert!(!haswell_ports(Cpu::Haswell, 0, 1 << 6).is_valid(Port::Vga));
+        assert!(!haswell_ports(Cpu::HaswellUlt, 0, 0).is_valid(Port::Vga));
+        // The board's list must still pass, or Broadwell loses every output.
+        let outputs = [Port::Vga, Port::HdmiA].map(|port| crate::gma::OutputConfig {
+            port,
+            enabled: true,
+        });
+        assert!(crate::gma::validate_outputs(Cpu::Broadwell, &outputs).is_ok());
+        let broadwell = haswell_ports(Cpu::Broadwell, 0, 1 << 2);
+        assert!(!broadwell.is_valid(Port::Vga) && broadwell.is_valid(Port::HdmiA));
     }
 
     #[test]

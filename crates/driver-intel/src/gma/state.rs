@@ -244,7 +244,9 @@ impl GmaDisplayState {
                     }
                     mode
                 } else {
-                    crate::gma::choose_mode(resources, &candidate)?
+                    crate::gma::choose_mode_where(resources, &candidate, |mode| {
+                        G::accepts_mode(config.cpu, port, mode)
+                    })?
                 };
                 fstart_log::info!(
                     "intel-gma: connector {:?} mode {}x{}@{}kHz",
@@ -618,6 +620,10 @@ impl GmaDisplayState {
             if self.waits_for_hpd(pipe_config.port) {
                 if !self.hpd_poll_due(pipe_config.port, now_us) {
                     *config = None;
+                    continue;
+                }
+                if !G::has_hotplug(pipe_config.port) {
+                    self.clear_wait_for_hpd(pipe_config.port);
                     continue;
                 }
                 match G::hotplug_detect(mmio, pipe_config.port) {

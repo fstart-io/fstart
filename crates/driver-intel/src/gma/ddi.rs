@@ -28,7 +28,7 @@ register_bitfields! [u32,
         PORT_REVERSAL OFFSET(16) NUMBITS(1) [],
         IDLE_STATUS OFFSET(7) NUMBITS(1) [],
         DDI_A_LANE_CAP OFFSET(4) NUMBITS(1) [],
-        PORT_WIDTH OFFSET(1) NUMBITS(2) [
+        PORT_WIDTH OFFSET(1) NUMBITS(3) [
             OneLane = 0,
             TwoLanes = 1,
             FourLanes = 3
@@ -88,6 +88,13 @@ register_bitfields! [u32,
             Pattern3 = 4
         ],
         SCRAMBLE_DISABLE OFFSET(7) NUMBITS(1) []
+    ],
+
+    /// DisplayPort transport status (`DP_TP_STATUS`, DP_TP_CTL + 4).
+    pub DP_TP_STATUS_REG [
+        MIN_IDLES_SENT OFFSET(25) NUMBITS(1) [],
+        /// DDI E: the FDI receiver finished auto-training.
+        FDI_AUTOTRAIN_DONE OFFSET(12) NUMBITS(1) []
     ]
 ];
 
@@ -767,11 +774,11 @@ const DP_TP_CTL_SCRAMBLE_DISABLE: u32 = DP_TP_CTL_REG::SCRAMBLE_DISABLE::SET.val
 ///
 /// Matches libgfxinit `Connectors.DDI.Set_Signal_Levels`: clears only
 /// `TRANS_SELECT` (bits 27:24), `PORT_REVERSAL` (bit 16), and `PORT_WIDTH`
-/// (bits 2:1), preserving `DDI_A_4_LANES` (bit 4) and `INIT_DISPLAY_DETECT`
+/// (bits 3:1), preserving `DDI_A_4_LANES` (bit 4) and `INIT_DISPLAY_DETECT`
 /// (bit 0).
 pub const DDI_BUF_CTL_DP_RMW_CLEAR_MASK: u32 = DDI_BUF_CTL_REG::TRANS_SELECT.val(0xf).value
     | DDI_BUF_CTL_PORT_REVERSAL
-    | DDI_BUF_CTL_REG::PORT_WIDTH.val(0b11).value;
+    | DDI_BUF_CTL_REG::PORT_WIDTH.val(0b111).value;
 
 pub const DDI_BUF_CTL_HDMI_RMW_CLEAR_MASK: u32 =
     DDI_BUF_CTL_REG::TRANS_SELECT.val(0xf).value | DDI_BUF_CTL_PORT_REVERSAL;
