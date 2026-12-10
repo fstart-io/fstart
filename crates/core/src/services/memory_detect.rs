@@ -200,6 +200,44 @@ impl E820State {
         self.retype(base, size, kind, true)
     }
 
+    /// Reserve `[base, base + size)` whatever it covers: entries in it are
+    /// retyped and the gaps between them become reserved entries. For MMIO
+    /// the OS must leave alone, such as the PCI ECAM window, which is in
+    /// no entry until then.
+    pub fn add_reserved(&mut self, base: u64, size: u64) -> Result<(), ServiceError> {
+        self.retype(base, size, E820Kind::Reserved, false)?;
+        let end = base.checked_add(size).ok_or(ServiceError::InvalidParam)?;
+        let mut out = [E820Entry::zeroed(); MAX_E820_ENTRIES];
+        let mut out_count = 0usize;
+        let mut cursor = base;
+        for entry in self.entries().iter().copied() {
+            let entry_end = entry.addr.saturating_add(entry.size);
+            if cursor < end && entry.addr > cursor {
+                let gap_end = entry.addr.min(end);
+                append_entry(
+                    &mut out,
+                    &mut out_count,
+                    E820Entry::new(cursor, gap_end - cursor, E820Kind::Reserved),
+                )?;
+                cursor = gap_end;
+            }
+            if entry.addr <= cursor {
+                cursor = cursor.max(entry_end.min(end));
+            }
+            append_entry(&mut out, &mut out_count, entry)?;
+        }
+        if cursor < end {
+            append_entry(
+                &mut out,
+                &mut out_count,
+                E820Entry::new(cursor, end - cursor, E820Kind::Reserved),
+            )?;
+        }
+        self.entries = out;
+        self.count = out_count;
+        Ok(())
+    }
+
     /// Give `[base, base + size)` the e820 `kind`, whatever it was before.
     /// Used for firmware-owned memory that changes role, such as returning
     /// an unused firmware window to RAM.
@@ -320,6 +358,22 @@ pub trait MemoryDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_reserved_fills_the_gap_between_entries() {
+        let mut map = E820State::new();
+        map.entries_mut()[0] = E820Entry::new(0, 0x8000_0000, E820Kind::Ram);
+        map.entries_mut()[1] = E820Entry::new(0xfd_0000_0000, 0x1_0000_0000, E820Kind::Reserved);
+        map.set_detected(2, 0x8000_0000).unwrap();
+        map.add_reserved(0xe000_0000, 0x1000_0000).unwrap();
+        let reserved = E820Kind::Reserved as u32;
+        let want = [
+            (0, 0x8000_0000, E820Kind::Ram as u32),
+            (0xe000_0000, 0x1000_0000, reserved),
+            (0xfd_0000_0000, 0x1_0000_0000, reserved),
+        ];
+        assert!(map.entries().iter().map(|e| (e.addr, e.size, e.kind)).eq(want));
+    }
 
     #[test]
     fn reserving_with_a_full_map_fails_without_truncating() {
