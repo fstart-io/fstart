@@ -65,6 +65,10 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
         fstart_log::warn!("phoenix: SD didn't power off");
     }
     reset::hpet(acpi);
+    if !config.irq_routes.is_empty() {
+        fstart_driver_amd::fch::irq::write_routing(io, config.irq_routes)
+            .map_err(|_| "PCI interrupt routing")?;
+    }
     spi_bar(fch)
 }
 
