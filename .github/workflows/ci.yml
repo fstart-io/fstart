@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Workflows
         run: nix develop .#lint --command actionlint
       - name: Workflow security
@@ -321,7 +321,7 @@ jobs:
         with:
           path: boot-assets
           key: boot-assets-${{ hashFiles('flake.nix', 'flake.lock', 'ci/boot-assets/**') }}
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         if: steps.cache.outputs.cache-hit != 'true'
       - name: Build boot assets
         if: steps.cache.outputs.cache-hit != 'true'
