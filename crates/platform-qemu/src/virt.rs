@@ -167,7 +167,7 @@ pub fn qemu_virt_security_config() -> SecurityConfig {
     any(
         target_arch = "aarch64",
         target_arch = "arm",
-        all(feature = "virt-riscv64", target_arch = "riscv64")
+        all(feature = "riscv64", target_arch = "riscv64")
     )
 ))]
 pub(crate) fn enumerate_pci(

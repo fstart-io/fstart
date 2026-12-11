@@ -6,13 +6,12 @@ license.workspace = true
 
 [features]
 default = []
-virt-riscv64 = ["stage"]
-virt-aarch64 = ["stage", "fstart-arch/aarch64-el2-relocate-entry"]
 host = ["dep:fstart-image-build", "dep:serde", "dep:serde_json", "fstart-core/host"]
 # Firmware policy belongs to this platform, not per-board forwarding recipes.
-bundle-riscv64 = ["virt-riscv64", "riscv64", "virt-image"]
+# One bundle per target architecture; each board's stage `main` selects its machine.
+bundle-riscv64 = ["stage", "riscv64", "virt-image"]
 bundle-armv7 = ["stage", "armv7", "virt-image"]
-bundle-aarch64 = ["virt-aarch64", "aarch64", "virt-image"]
+bundle-aarch64 = ["stage", "aarch64", "fstart-stage?/aarch64-el2-relocate-entry", "virt-image"]
 virt-image = [
   "fstart-stage/sha2-digest", "fstart-stage/sha3-digest",
   "fstart-stage/fdt", ]
@@ -28,7 +27,6 @@ x86_64 = ["fstart-arch/x86_64", "fstart-stage?/x86_64"]
 riscv64 = ["fstart-arch/riscv64", "fstart-stage?/riscv64"]
 aarch64 = ["fstart-arch/aarch64", "fstart-stage?/aarch64"]
 armv7 = ["fstart-arch/armv7", "fstart-stage?/armv7"]
-aarch64-el2-relocate-entry = ["fstart-stage?/aarch64-el2-relocate-entry"]
 bundle-q35 = [
   "stage", "x86_64", "fstart-arch/alloc", "fstart-arch/x86-identity-paging",
   "fstart-stage/sha2-digest", "smm", "tpm",
@@ -42,8 +40,6 @@ smm = ["dep:fstart-smm", "dep:fstart-driver-intel", "fstart-arch/x86_64"]
 # SMM-unit builds only: never enable inside a stage build, where fstart-stage
 # already provides the panic handler. Mirrors fstart-platform-intel's bundle-smm.
 bundle-smm = ["smm", "fstart-smm/stage-bin", "fstart-arch/smm-handler"]
-bundle-sbsa = ["stage", "aarch64", "aarch64-el2-relocate-entry", "virt-image"]
-bundle-sifive-u = ["stage", "riscv64", "virt-image"]
 payload-linux = ["fstart-payload?/linux"]
 payload-uefi = ["fstart-payload?/crabefi"]
 payload-coreboot = ["fstart-payload?/coreboot", "dep:fstart-coreboot"]
