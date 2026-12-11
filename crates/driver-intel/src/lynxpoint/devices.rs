@@ -432,8 +432,10 @@ impl LynxPoint {
                 + SERIRQ_CNTL::CONTINUOUS::SET
                 + SERIRQ_CNTL::FRAME_SIZE.val(4),
         );
-        l.serirq_cntl
-            .write(SERIRQ_CNTL::ENABLE::SET + SERIRQ_CNTL::FRAME_SIZE.val(4));
+        if !c.serirq_continuous {
+            l.serirq_cntl
+                .write(SERIRQ_CNTL::ENABLE::SET + SERIRQ_CNTL::FRAME_SIZE.val(4));
+        }
         for reg in &l.pirq_a_d {
             reg.set(0x80);
         }
