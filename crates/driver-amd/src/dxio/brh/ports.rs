@@ -59,6 +59,21 @@ pub fn register(rb: u8, slot: usize) -> Option<SmnReg<NbProgDeviceRemap::Registe
     })
 }
 
+/// Brh WritePcieStrapBrh numbers cores by RB, with all bonus lanes
+/// sharing instance 8. Only mapped PCIe slots have a strap instance.
+pub(crate) fn strap_instance(binding: &Binding) -> Option<usize> {
+    let slot = usize::from(binding.slot);
+    (slot < slots(binding.ios)?).then_some(if slot < 9 {
+        usize::from(binding.ios)
+    } else {
+        8
+    })
+}
+
+/// MpioCfgPointsBrh.c and S4056 V241: completer abort, AER, ECRC
+/// generation and checking. Both copies of each capability must agree.
+pub(crate) const AER_STRAPS: [u16; 7] = [0x63, 0x07, 0xf1, 0x4d, 0xf3, 0x4e, 0xf2];
+
 /// IOHC bridge control, addressed by the logical bridge ID (not slot).
 /// `IOHC_BRIDGE_SPACE`, public Brh MpioPortVisibilityBrh.c.
 fn bridge_control(rb: u8, logical: u8) -> Option<SmnReg<IohcBridgeCntl::Register>> {
