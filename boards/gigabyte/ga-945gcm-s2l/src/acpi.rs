@@ -15,6 +15,15 @@ impl fstart_acpi::device::AcpiDevice for Acpi {
         )
         .expect("GA-945GCM Super I/O AML")
     }
+
+    fn extra_tables(&self, _: &Self::Config) -> Vec<Vec<u8>> {
+        fstart_driver_superio::superio_com1_spcr(
+            &crate::ga945gcm_superio_config(),
+            <crate::config::Hardware as fstart_acpi::PcNamespace>::LPC,
+        )
+        .into_iter()
+        .collect()
+    }
 }
 
 impl fstart_platform_intel::acpi::BoardAcpi for crate::Board {
