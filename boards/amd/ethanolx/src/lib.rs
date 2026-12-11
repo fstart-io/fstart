@@ -157,6 +157,10 @@ pub fn policy(generation: Generation) -> Policy {
             ..Default::default()
         },
         sata: [sata0, sata1],
+        usb: [
+            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(generation.silicon(), 0),
+            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(generation.silicon(), 1),
+        ],
         dxio,
     }
 }

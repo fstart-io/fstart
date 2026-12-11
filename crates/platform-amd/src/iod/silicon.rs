@@ -35,7 +35,6 @@ use fstart_driver_amd::dxio::wire::MAX_ENGINES;
 use fstart_driver_amd::dxio::{DMA_SIZE, DmaBuffer, Dxio, Unit};
 use fstart_driver_amd::fch;
 use fstart_driver_amd::fch::FchHw;
-use fstart_driver_amd::fch::huashan::usb::UsbPolicy;
 use fstart_driver_amd::nbio::fuse::Fuses;
 use fstart_driver_amd::nbio::ioapic::nbio_ioapic_id;
 use fstart_driver_amd::nbio::iohc::DramTops;
@@ -463,7 +462,7 @@ impl Silicon {
             generation,
             0,
             &si.smus[0],
-            &UsbPolicy::default_for(generation, 0),
+            &ctx.policy.usb[0],
             ctx.resume,
         )
         .step("USB socket 0")?;
@@ -473,7 +472,7 @@ impl Silicon {
                 &fch1,
                 generation,
                 &si.smus[1],
-                &UsbPolicy::default_for(generation, 1),
+                &ctx.policy.usb[1],
                 &ctx.policy.sata[1],
                 ctx.resume,
             )

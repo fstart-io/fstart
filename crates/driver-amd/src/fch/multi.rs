@@ -154,7 +154,7 @@ pub fn huashan_socket1<H: FchHw, S: crate::smu::SmuMessages + ?Sized>(
     usb: &crate::fch::huashan::usb::UsbPolicy,
     sata: &crate::fch::huashan::sata::SataPolicy,
     resume: bool,
-) -> Result<(), crate::smu::Error> {
+) -> Result<(), crate::fch::huashan::usb::Error> {
     with_legacy_io(hw.pci(), route_target(generation, 1), || {
         let pmio = PmIo(hw.io());
         pmio.write16(PM_AB_REG_BAR.offset, alink::INDEX);

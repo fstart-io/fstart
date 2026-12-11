@@ -16,7 +16,7 @@ const PHY: u32 = 0x01000002;
 const CONTROLLER1: u32 = 0x01000003;
 const TAIL: u32 = 0x8200000f;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Phy2 {
     pub com_pds: u8,
     pub sq_rx: u8,
@@ -45,7 +45,7 @@ impl Phy2 {
         vref: 5,
         ..Self::DEFAULT
     };
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         self.com_pds < 8
             && self.sq_rx < 8
             && self.tx_fsls < 16
@@ -55,7 +55,7 @@ impl Phy2 {
             && self.hsxv < 4
             && self.resistance < 4
     }
-    fn bits(self) -> u32 {
+    pub(crate) fn bits(self) -> u32 {
         u32::from(self.com_pds)
             | u32::from(self.sq_rx) << 12
             | u32::from(self.tx_fsls) << 16
@@ -75,7 +75,7 @@ impl Phy2 {
             | u32::from(self.hsxv) << 14
             | u32::from(self.resistance) << 8
     }
-    fn crossing(self) -> u32 {
+    pub(crate) fn crossing(self) -> u32 {
         u32::from(self.resistance) << 2 | u32::from(self.hsxv)
     }
 }
