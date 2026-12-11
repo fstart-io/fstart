@@ -14,7 +14,7 @@ use crate::generic::training::{HardwareIdentity, identity};
 use fstart_core::{memory_info::MemoryInfo, services::SmBus};
 use fstart_pci::ecam::EcamDevice;
 use sha2::{Digest, Sha256};
-use zerocopy::{FromZeros, Immutable, IntoBytes, KnownLayout};
+use zerocopy::{Immutable, IntoBytes, KnownLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootMode {
@@ -250,7 +250,7 @@ macro_rules! task {
 }
 
 fn finish_replay(mode: BootMode, m: MchBar, t: &Topology, step: Stepping) -> Result<(), Error> {
-    task!("EXIT_SR", ddr3::exit_selfrefresh(m, t));
+    task!("EXIT_SR", ddr3::exit_selfrefresh(m, t, step.is_broadwell()));
     activate::normal_state(m, t);
     // Fast and warm reuse training, not contents or ECC parity.
     if mode.destructive() && t.lanes == 9 {
@@ -285,7 +285,8 @@ pub unsafe fn raminit<'a>(
     let host = EcamDevice::new(0, 0, 0);
     let (cpu, _, ecx, _) = fstart_arch::x86::cpuid(1);
     let step = Stepping::from_cpuid(cpu).ok_or(Error::UnsupportedCpu)?;
-    if board.config.ult != matches!(cpu, 0x40650 | 0x40651)
+    let bdw = step.is_broadwell();
+    if board.config.ult != fstart_arch::x86::cpu::intel::haswell::is_ult(cpu)
         || board.config.ult != matches!(pin, ResetPin::LynxPointLp(_))
     {
         return Err(Error::UnsupportedCpu);
@@ -309,8 +310,8 @@ pub unsafe fn raminit<'a>(
         frame,
         margins,
     } = workspace;
-    s.zero();
-    frame.magic = *b"HSW3";
+    s.reset(bdw);
+    frame.magic = *b"HSW4";
     frame.key = board.cache_key(host, cpu);
     let t = task!(
         "PROCSPD",
@@ -338,7 +339,13 @@ pub unsafe fn raminit<'a>(
                 configure_mc::configure(m, &t, c, &mut tm, board.config, s)
             );
             let map = task!("MEMMAP", unsafe {
-                memory_map::configure(host, m, t.channel_size_mib.iter().sum(), board.reservations)
+                memory_map::configure(
+                    host,
+                    m,
+                    t.channel_size_mib.iter().sum(),
+                    board.reservations,
+                    bdw,
+                )
             });
             let mrs = ModeRegisters::derive(&t, tm, board.config.ult);
             task!(
@@ -369,12 +376,12 @@ pub unsafe fn raminit<'a>(
                     late_command::train(m, &t, step, tm.cmd, s, &mrs, &mut pin)
                 );
                 activate::activate(m, &t, c, tm, step, board.config.ult, s);
-                frame.regs.capture(m);
+                frame.regs.capture(m, bdw);
                 frame.tck = c.tck;
                 task!("ALIASCHK", memory_scrub::alias_check(m, &t, step));
                 task!("ECCSCRUB", memory_scrub::ecc_scrub(m, &t, step));
             } else {
-                unsafe { frame.regs.restore(m) };
+                unsafe { frame.regs.restore(m, bdw) };
                 frame.tck = c.tck;
                 finish_replay(mode, m, &t, step)?;
             }
@@ -387,13 +394,13 @@ pub unsafe fn raminit<'a>(
             Err(e @ (Error::PllBusy | Error::Timeout)) => return Err(e),
             Err(_) if mode == BootMode::Fast || mode == BootMode::Warm => {
                 fstart_log::warn!("Haswell cache replay failed; retraining");
-                s.zero();
+                s.reset(bdw);
                 mode = BootMode::Cold;
             }
             Err(e) => return Err(e),
         }
     };
-    task!("RAMINITEND", activate::done(m, host));
+    task!("RAMINITEND", activate::done(m, host, bdw));
     info::report(m);
     Ok(Initialized {
         memory_lost: boot.self_refresh && mode.destructive(),
@@ -556,13 +563,13 @@ mod tests {
         .unwrap();
         frame.magic = *b"HSW2";
         frame.tck = 320;
-        assert_eq!(CACHE_BYTES, 3560);
+        assert_eq!(CACHE_BYTES, 3776);
         let mut bytes = [0; CACHE_BYTES + 1];
         bytes[1..].copy_from_slice(frame.as_bytes());
         let data = &mut bytes[1..];
         let (c, regs) = frame.accept(data, &t, 0).unwrap();
         assert_eq!(c.mhz, 800);
-        assert_eq!(regs.len(), 624 * 4);
+        assert_eq!(regs.len(), save_restore::WORDS * 4);
         assert!(frame.accept(&data[1..], &t, 0).is_none());
         for off in [0, 4, 36, core::mem::offset_of!(Frame, tck)] {
             data[off] ^= 1;

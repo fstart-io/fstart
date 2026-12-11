@@ -147,12 +147,12 @@ fn peppy_and_traditional_controller_programming() {
         assert_eq!(mr.0[0][0], [0xd70, 0]);
         assert_eq!(mr.0[2][0][0], if ult { 0x498 } else { 0x298 });
         let mut regs = save_restore::TrainingRegisters::EMPTY;
-        regs.capture(m);
+        regs.capture(m, false);
         let saved = m.read32(0x429c);
         m.write32(0x429c, 0xdeadcafe);
         m.write32(0x4298, 0x55);
         // SAFETY: a local snapshot, replayed into its same RAM aperture.
-        unsafe { regs.restore(m) };
+        unsafe { regs.restore(m, false) };
         assert_eq!(m.read32(0x429c), saved);
         assert_eq!(m.read32(0x4298), 0x55); // regenerated, not captured
     }
@@ -340,7 +340,7 @@ fn command_rejection_is_channel_local_and_exit_zq_errors_are_tolerated() {
                 if failed & (1 << ch) == 0 { 6 } else { 0 }
             );
         }
-        assert_eq!(ddr3::exit_selfrefresh(m, &t), Ok(()));
+        assert_eq!(ddr3::exit_selfrefresh(m, &t, false), Ok(()));
     }
     // An error ends the wait as in coreboot; exit ZQ_LONG errors only warn.
     m.write32(0x4804, 3);
@@ -348,10 +348,10 @@ fn command_rejection_is_channel_local_and_exit_zq_errors_are_tolerated() {
         reut::zq(m, &t, 1, reut::Calibration::Long),
         Err(Error::Reut)
     );
-    assert_eq!(ddr3::exit_selfrefresh(m, &t), Ok(()));
+    assert_eq!(ddr3::exit_selfrefresh(m, &t, false), Ok(()));
     // Neither done nor error: the controller is stuck.
     m.write32(0x4804, 0);
-    assert_eq!(ddr3::exit_selfrefresh(m, &t), Err(Error::Timeout));
+    assert_eq!(ddr3::exit_selfrefresh(m, &t, false), Err(Error::Timeout));
 }
 
 #[test]
@@ -444,10 +444,10 @@ fn common_cas_and_ecc_fuses() {
 
 #[test]
 fn ggc_value_sets_ivd_when_igd_disabled() {
-    assert_eq!(memory_map::ggc_value(true), 0x210);
-    assert_eq!(memory_map::ggc_value(false), 0x002);
-    assert_ne!(memory_map::ggc_value(false) & memory_map::GGC_IVD, 0);
-    assert_eq!(memory_map::ggc_value(true) & memory_map::GGC_IVD, 0);
+    assert_eq!(memory_map::ggc_value(true, false), 0x210);
+    assert_eq!(memory_map::ggc_value(false, false), 0x002);
+    assert_ne!(memory_map::ggc_value(false, false) & memory_map::GGC_IVD, 0);
+    assert_eq!(memory_map::ggc_value(true, false) & memory_map::GGC_IVD, 0);
 }
 
 #[test]
@@ -550,34 +550,44 @@ fn mchbar_accessors_rcomp_and_io_reset_on_host_buffer() {
 
 #[test]
 fn save_restore_round_trips_every_training_register() {
-    let mut aperture = [0u64; crate::haswell::MCHBAR_SIZE / 8];
-    let m = host_mch(&mut aperture);
-    let offsets = save_restore::offsets();
+    for bdw in [false, true] {
+        let mut aperture = [0u64; crate::haswell::MCHBAR_SIZE / 8];
+        let m = host_mch(&mut aperture);
+        let offsets = save_restore::offsets(bdw);
 
-    // Seed every saved register with a unique deterministic pattern.
-    for (i, &off) in offsets.iter().enumerate() {
-        m.write32(off, 0xa500_0000 | (i as u32) | (off << 12));
+        // Seed every saved register with a unique deterministic pattern.
+        for (i, off) in offsets.iter().enumerate() {
+            if let Some(off) = *off {
+                m.write32(off, 0xa500_0000 | (i as u32) | (off << 12));
+            }
+        }
+        // Also mark a non-saved register (0x4298 is regenerated, not saved).
+        m.write32(0x4298, 0x1122_3344);
+
+        let mut saved = save_restore::TrainingRegisters::EMPTY;
+        saved.capture(m, bdw);
+
+        // Corrupt every saved register and update the non-saved register.
+        for off in offsets.iter().flatten() {
+            m.write32(*off, 0xdead_beef);
+        }
+        m.write32(0x4298, 0x5566_7788);
+
+        // SAFETY: replaying a snapshot captured from this same host test buffer.
+        unsafe { saved.restore(m, bdw) };
+
+        for (i, off) in offsets.iter().enumerate() {
+            if let Some(off) = *off {
+                let expected = 0xa500_0000 | (i as u32) | (off << 12);
+                assert_eq!(
+                    m.read32(off),
+                    expected,
+                    "mismatch at offset {off:#x} (bdw={bdw})"
+                );
+            }
+        }
+        assert_eq!(m.read32(0x4298), 0x5566_7788);
     }
-    // Also mark a non-saved register (0x4298 is regenerated, not saved).
-    m.write32(0x4298, 0x1122_3344);
-
-    let mut saved = save_restore::TrainingRegisters::EMPTY;
-    saved.capture(m);
-
-    // Corrupt every saved register and update the non-saved register.
-    for &off in &offsets {
-        m.write32(off, 0xdead_beef);
-    }
-    m.write32(0x4298, 0x5566_7788);
-
-    // SAFETY: replaying a snapshot captured from this same host test buffer.
-    unsafe { saved.restore(m) };
-
-    for (i, &off) in offsets.iter().enumerate() {
-        let expected = 0xa500_0000 | (i as u32) | (off << 12);
-        assert_eq!(m.read32(off), expected, "mismatch at offset {off:#x}");
-    }
-    assert_eq!(m.read32(0x4298), 0x5566_7788);
 }
 
 #[test]
@@ -693,7 +703,7 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
     let mut aperture = [0u64; crate::haswell::MCHBAR_SIZE / 8];
     let m = host_mch(&mut aperture);
     m.write32(0x4000, 0x1986_716b);
-    frame.regs.capture(m);
+    frame.regs.capture(m, false);
 
     let mut blob = [0u8; CACHE_BYTES];
     blob.copy_from_slice(frame.as_bytes());
@@ -706,7 +716,7 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
     replayed.as_mut_bytes().copy_from_slice(regs_bytes);
     m.write32(0x4000, 0);
     // SAFETY: replaying into the same host RAM test buffer.
-    unsafe { replayed.restore(m) };
+    unsafe { replayed.restore(m, false) };
     assert_eq!(m.read32(0x4000), 0x1986_716b);
 
     // Wrong length (truncated or oversized) is rejected.

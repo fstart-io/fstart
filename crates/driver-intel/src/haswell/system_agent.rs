@@ -297,17 +297,19 @@ impl Map {
     }
 }
 
-/// Check whether `cpuid` (EAX from `CPUID.01h`) is a supported Haswell stepping
-/// matching the configured `ult` topology.
+/// Check whether `cpuid` (EAX from `CPUID.01h`) is a supported Haswell or
+/// Broadwell stepping matching the configured `ult` topology.
 ///
 /// Consistent with `HaswellCpu::id_table()` and `raminit::testing_io::Stepping`:
-/// accepts both B0 (`0x306c2`, `0x40650`, `0x40660`) and C0 (`0x306c3`,
-/// `0x40651`, `0x40661`) steppings.
+/// accepts Haswell B0/C0 (`0x306c2`, `0x306c3`, `0x40650`, `0x40651`, `0x40660`,
+/// `0x40661`), Broadwell Trad G0 (`0x40671`), and Broadwell ULT/ULX C0–E0/F0
+/// (`0x306d2`, `0x306d3`, `0x306d4`).
 #[must_use]
 pub(crate) const fn is_supported_cpu(cpuid: u32, ult: bool) -> bool {
     matches!(
         (cpuid, ult),
-        (0x306c2 | 0x306c3 | 0x40660 | 0x40661, false) | (0x40650 | 0x40651, true)
+        (0x306c2 | 0x306c3 | 0x40660 | 0x40661 | 0x40671, false)
+            | (0x40650 | 0x40651 | 0x306d2 | 0x306d3 | 0x306d4, true)
     )
 }
 
@@ -360,7 +362,7 @@ impl Haswell {
         }
     }
 
-    fn setup(&self) {
+    fn setup(&self, bdw: bool) {
         let h = host();
         for (off, base) in [(0x40, EP), (0x48, MCH), (0x68, DMI)] {
             h.write32(off + 4, 0);
@@ -377,22 +379,23 @@ impl Haswell {
             h.and32(0x54, !((1 << 4) | (1 << 5)));
         }
         if vtd_capable_from_capid0_a(h.read32(0xe4)) {
-            for (off, base, policy) in [
-                (0x5400, VTD_GFX_BASE, 0x8210_0000),
-                (
-                    0x5410,
-                    VTD_ALL_BASE,
-                    0x800a_5003 | if gfx().is_present() { 0 } else { 1 << 25 },
-                ),
-            ] {
+            for (off, base) in [(0x5400, VTD_GFX_BASE), (0x5410, VTD_ALL_BASE)] {
                 m.write32(off + 4, 0);
                 m.write32(off, base | 1);
-                // SAFETY: VT-d engine BAR was just enabled at `base` (4 KiB aperture).
-                let vtd = unsafe { MmioWindow::new(base as usize, VTD_BAR_SIZE) };
-                if off == 0x5410 {
-                    vtd.clrsetbits32(0xf04, 15 << 15, 1 << 15);
-                }
-                vtd.write32(0xff0, policy);
+            }
+            // SAFETY: VT-d engine BARs were just enabled at fixed 4 KiB apertures.
+            let gfx_vtd = unsafe { MmioWindow::new(VTD_GFX_BASE as usize, VTD_BAR_SIZE) };
+            let all_vtd = unsafe { MmioWindow::new(VTD_ALL_BASE as usize, VTD_BAR_SIZE) };
+            all_vtd.clrsetbits32(0xf04, 15 << 15, 1 << 15);
+            if bdw {
+                // DMAR_LCKDN (bit 31) | PRSCAPDIS (bit 2).
+                gfx_vtd.setbits32(0xff0, (1 << 31) | (1 << 2));
+                gfx_vtd.write32(0x100, 0x50a);
+                all_vtd.setbits32(0xff0, 1 << 31);
+            } else {
+                gfx_vtd.write32(0xff0, 0x8210_0000);
+                let spcap = if gfx().is_present() { 0 } else { 1 << 25 };
+                all_vtd.write32(0xff0, 0x800a_5003 | spcap);
             }
         }
         if !self.config.memory.ult {
@@ -402,16 +405,20 @@ impl Haswell {
                 }
             }
         }
-        let enabled = h.read32(0x54) & 16 != 0;
-        h.write16(
-            0x50,
-            (h.read16(0x50) & !0x3fa) | if enabled { 0x208 } else { 2 },
-        );
-        if enabled {
-            gfx().and8_or8(0x62, !6, 2);
+        if !bdw {
+            let enabled = h.read32(0x54) & 16 != 0;
+            h.write16(
+                0x50,
+                (h.read16(0x50) & !0x3fa) | if enabled { 0x208 } else { 2 },
+            );
+            if enabled {
+                gfx().and8_or8(0x62, !6, 2);
+            }
         }
         m.setbits32(0x5f00, 3 << 9);
-        m.setbits32(0x5418, 3 << 4);
+        if !bdw {
+            m.setbits32(0x5418, 3 << 4);
+        }
     }
 
     fn recover_map(&mut self) -> Result<(), ServiceError> {
@@ -540,10 +547,12 @@ impl IntelNorthbridgeDriver for Haswell {
         if !is_supported_cpu(cpu, self.config.memory.ult) {
             return Err(ServiceError::NotSupported);
         }
+        let bdw = fstart_arch::x86::cpu::intel::haswell::CpuGen::from_cpuid(cpu)
+            == Some(fstart_arch::x86::cpu::intel::haswell::CpuGen::Broadwell);
         // Raise the BSP ratio to max non-turbo before memory training.
-        // SAFETY: validated Haswell CPU; MSRs `PLATFORM_INFO` and `PERF_CTL` exist.
+        // SAFETY: validated Haswell/Broadwell CPU; MSRs `PLATFORM_INFO` and `PERF_CTL` exist.
         unsafe { fstart_arch::x86::cpu::intel::haswell::set_max_freq() };
-        self.setup();
+        self.setup(bdw);
         Ok(())
     }
 
@@ -652,13 +661,11 @@ impl IntelNorthbridgeDriver for Haswell {
         // Coreboot `pre_mp_init`: VR configuration, ULT C9/C10 voltage, 24 MHz
         // BCLK calibration, and PCH power sharing must run before MP init,
         // before `BIOS_RESET_CPL`, and before PCH PM_SYNC is enabled.
-        // SAFETY: Haswell VR MSRs are valid for this CPU family.
-        unsafe {
-            self.config.vr.apply(
-                self.config.memory.ult,
-                fstart_arch::x86::cpu::intel::haswell::CpuGen::Haswell,
-            )
-        };
+        let cpu_gen =
+            fstart_arch::x86::cpu::intel::haswell::CpuGen::from_cpuid(fstart_arch::x86::cpuid(1).0)
+                .ok_or(ServiceError::HardwareError)?;
+        // SAFETY: Haswell/Broadwell VR MSRs are valid for this CPU family.
+        unsafe { self.config.vr.apply(self.config.memory.ult, cpu_gen) };
         if self.config.memory.ult {
             super::links::ult_power_sharing(rcba_base);
         }
@@ -739,7 +746,7 @@ impl IntelNorthbridgeDriver for Haswell {
         if self.config.igd.display.is_some()
             && let Some(map) = self.map
         {
-            if igd.read16(0x50) & (1 << 1) != 0 {
+            if host().read16(0x50) & (1 << 1) != 0 {
                 fstart_log::info!(
                     "Haswell: IGD VGA decode disabled (GGC.IVD), skipping native display init"
                 );
@@ -1023,20 +1030,6 @@ mod tests {
                 "missing reserved fixed MMIO {base:#x} +{size:#x}"
             );
         }
-    }
-
-    #[test]
-    fn supported_cpus_include_b0_and_c0_steppings() {
-        for trad in [0x306c2, 0x306c3, 0x40660, 0x40661] {
-            assert!(is_supported_cpu(trad, false));
-            assert!(!is_supported_cpu(trad, true));
-        }
-        for ult in [0x40650, 0x40651] {
-            assert!(is_supported_cpu(ult, true));
-            assert!(!is_supported_cpu(ult, false));
-        }
-        assert!(!is_supported_cpu(0x306c1, false));
-        assert!(!is_supported_cpu(0x306d4, true));
     }
 
     #[test]

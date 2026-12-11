@@ -11,8 +11,62 @@ use fstart_driver_spd::ChipWidth;
 pub(super) const fn io(base: u32, ch: usize, rank: usize, byte: usize) -> u32 {
     base + 0x100 * ch as u32 + 4 * rank as u32 + 0x200 * byte as u32
 }
+
+/// DDRIO DATA registers whose MCHBAR offsets shift by `+0xc` on Broadwell
+/// (Haswell `0x54..=0x78` -> Broadwell `0x60..=0x84`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum DdrioReg {
+    TrainFeedback = 0x54,
+    OffsetComp = 0x5c,
+    Control1 = 0x60,
+    Control2 = 0x64,
+    VrefControl = 0x68,
+    VsshiControl = 0x6c,
+    OffsetTrain = 0x70,
+    Control0 = 0x74,
+    VrefAdjust = 0x78,
+}
+
+impl DdrioReg {
+    pub(super) const fn byte(self, bdw: bool, ch: usize, byte: usize) -> u32 {
+        io(self as u32, ch, 0, byte) + if bdw { 0xc } else { 0 }
+    }
+
+    pub(super) const fn channel(self, bdw: bool, ch: usize) -> u32 {
+        io(0x3000 + self as u32, ch, 0, 0) + if bdw { 0xc } else { 0 }
+    }
+
+    pub(super) const fn broadcast(self, bdw: bool) -> u32 {
+        0x3600 + self as u32 + if bdw { 0xc } else { 0 }
+    }
+}
+
+/// Write `RX_OFFSET_VDQ` across all channels/bytes (and all 4 ranks on Broadwell).
+pub(super) fn write_rx_offset_vdq_bcast(m: MchBar, bdw: bool, value: u32) {
+    if bdw {
+        for rank in 0..4 {
+            m.write32(0x3650 + 4 * rank, value);
+        }
+    } else {
+        m.write32(0x364c, value);
+    }
+}
+
+/// Write `RX_OFFSET_VDQ` for one `(ch, byte)` (and all 4 ranks on Broadwell).
+pub(super) fn write_rx_offset_vdq(m: MchBar, bdw: bool, ch: usize, byte: usize, value: u32) {
+    if bdw {
+        for rank in 0..4 {
+            m.write32(io(0x50, ch, rank, byte), value);
+        }
+    } else {
+        m.write32(io(0x4c, ch, 0, byte), value);
+    }
+}
+
 #[derive(Default, zerocopy::FromZeros)]
 pub struct TrainingState {
+    pub bdw: bool,
     pub dq0: [u32; 2],
     pub dq1: [[u32; 9]; 2],
     pub dq2: [[u32; 9]; 2],
@@ -30,6 +84,7 @@ pub struct TrainingState {
 impl TrainingState {
     const EMPTY_RANKS: [[[u32; 9]; 4]; 2] = [[[0; 9]; 4]; 2];
     pub(super) const EMPTY: Self = Self {
+        bdw: false,
         dq0: [0; 2],
         dq1: [[0; 9]; 2],
         dq2: [[0; 9]; 2],
@@ -44,6 +99,12 @@ impl TrainingState {
         tx_bit: Self::EMPTY_RANKS,
         vref_bit: Self::EMPTY_RANKS,
     };
+
+    /// Zero all mutable training registers while pinning the silicon generation.
+    pub(super) fn reset(&mut self, bdw: bool) {
+        zerocopy::FromZeros::zero(self);
+        self.bdw = bdw;
+    }
 }
 /// Effective compensation divider and target resistances in ohms, in
 /// coreboot `rcomp_cfg` order: read ODT, write DQ, CMD, CTL, CLK. These
@@ -107,8 +168,16 @@ fn data(m: MchBar, t: &Topology, c: Clock, tm: Timings, ult: bool, s: &mut Train
     use DDR_DATA_CONTROL_2 as d2;
     use DDR_DATA_RX_TRAIN_RANK as rx;
     use DDR_DATA_TX_TRAIN_RANK as tx;
-    let rx = (rx::RCVEN.val(64) + rx::DQS_P.val(32) + rx::DQS_N.val(32) + rx::RX_EQ.val(1)).value;
-    let tx = (tx::TX_EQ.val(0x3b) + tx::DQ_DELAY.val(96) + tx::DQS_DELAY.val(64)).value;
+    let bdw = s.bdw;
+    let rx = (rx::RCVEN.val(64)
+        + rx::DQS_P.val(32)
+        + rx::DQS_N.val(32)
+        + rx::RX_EQ.val(if bdw { 7 } else { 1 }))
+    .value;
+    let tx = (tx::TX_EQ.val(if bdw { 0x2c } else { 0x3b })
+        + tx::DQ_DELAY.val(96)
+        + tx::DQS_DELAY.val(64))
+    .value;
     for rank in 0..4 {
         if (t.rankmap[0] | t.rankmap[1]) & (1 << rank) == 0 {
             continue;
@@ -127,27 +196,36 @@ fn data(m: MchBar, t: &Topology, c: Clock, tm: Timings, ult: bool, s: &mut Train
             s.tx_bit[ch][rank].fill(0x88888888);
         }
     }
-    for (off, val) in [(0x3648, 0), (0x364c, 0x88888888), (0x3670, 0), (0x365c, 0)] {
-        m.write32(off, val);
-    }
+    m.write32(0x3648, 0);
+    write_rx_offset_vdq_bcast(m, bdw, 0x8888_8888);
+    m.write32(DdrioReg::OffsetTrain.broadcast(bdw), 0);
+    m.write32(DdrioReg::OffsetComp.broadcast(bdw), 0);
     let dq0 = (d0::INTERNAL_CLOCKS_ON.val((!ult).into())
         + d0::DATA_VCCDDQ_HI.val((!ult).into())
         + d0::DISABLE_ODT_STATIC.val(ult.into()))
     .value;
-    m.write32(0x3674, dq0);
+    m.write32(DdrioReg::Control0.broadcast(bdw), dq0);
+    let rx_bias = if bdw {
+        4
+    } else {
+        bias(c, ult, m.read32(0x3918) & 3)
+    };
     let dq1 = (d1::DLL_MASK.val(1)
-        + d1::RX_BIAS_CTL.val(bias(c, ult, m.read32(0x3918) & 3))
+        + d1::RX_BIAS_CTL.val(rx_bias)
         + d1::ODT_DELAY.val(14)
         + d1::ODT_DURATION.val(7)
         + d1::SENSE_AMP_DELAY.val(14)
         + d1::SENSE_AMP_DURATION.val(7))
     .value;
-    m.write32(0x3660, dq1);
-    let dq2 = if ult {
+    m.write32(DdrioReg::Control1.broadcast(bdw), dq1);
+    let mut dq2 = if bdw || ult {
         (d2::RX_DQS_AMP_OFFSET.val(8) + d2::RX_CLK_STG_NUM.val(31)).value
     } else {
         0
     };
+    if bdw {
+        dq2 |= (d2::CBEN.val(3) + d2::TX_DESKEW_DISABLE::SET + d2::RX_DESKEW_DISABLE::SET).value;
+    }
     for ch in t.channels() {
         s.dq0[ch] = dq0;
         s.dq1[ch].fill(dq1);
@@ -160,12 +238,12 @@ fn data(m: MchBar, t: &Topology, c: Clock, tm: Timings, ult: bool, s: &mut Train
                 | d2::RX_STAGGER_CTL
                     .val((2 * tm.aa - 6) * stg / u32::from(t.lanes))
                     .value;
-            m.write32(io(0x64, ch, 0, b), val);
+            m.write32(DdrioReg::Control2.byte(bdw, ch, b), val);
             s.dq2[ch][b] = val;
         }
     }
 }
-fn ca(m: MchBar, t: &Topology, ult: bool) {
+fn ca(m: MchBar, t: &Topology, ult: bool, bdw: bool) {
     use DDR_CKE_CTL_CONTROLS as ctl;
     use DDR_CLK_CONTROLS as clk;
     use DDR_CMD_CONTROLS as cmd;
@@ -181,7 +259,7 @@ fn ca(m: MchBar, t: &Topology, ult: bool) {
         + ctl::CTL_TX_EQ.val(1)
         + ctl::CTL_SR_DRV.val(2);
     let cke = (common + ctl::EARLY_WEAK_DRIVE.val(3) + ctl::CMD_TX_EQ.val(1)).value;
-    let ctl = (common + ctl::LA_DRV_EN_OVRD::SET).value;
+    let ctl = (common + ctl::LA_DRV_EN_OVRD.val(u32::from(!bdw))).value;
     let two = 64 | 64 << 7;
     let four = two | two << 14;
     for ch in t.channels() {
@@ -200,6 +278,12 @@ fn ca(m: MchBar, t: &Topology, ult: bool) {
         ] {
             m.write32(io(off, ch, 0, 0), val);
         }
+        if bdw {
+            m.write32(io(0x1204, ch, 0, 0), 0);
+        }
+    }
+    if bdw {
+        m.write32(0x3664, 0xc000_0000);
     }
 }
 fn rcomp(r: i32, target: i32, odt: bool) -> u32 {
@@ -231,12 +315,16 @@ pub(super) fn force_comp(m: MchBar, us: u32) {
     );
     fstart_arch::x86::udelay(us);
 }
-fn address_decode(m: MchBar, t: &Topology, ult: bool) {
+fn address_decode(m: MchBar, t: &Topology, ult: bool, bdw: bool) {
     use MAD_DIMM as d;
     m.write32(
         0x5024,
         (CHANNEL_HASH::ADDR_MASK.val(0x30ce)
-            + CHANNEL_HASH::LSB_MASK_BIT.val(1)
+            + if bdw {
+                CHANNEL_HASH::LSB_MASK_BIT_BDW.val(1)
+            } else {
+                CHANNEL_HASH::LSB_MASK_BIT.val(1)
+            }
             + CHANNEL_HASH::ENABLE::SET)
             .value,
     );
@@ -250,7 +338,11 @@ fn address_decode(m: MchBar, t: &Topology, ult: bool) {
     let zone = t.channel_size_mib[small] / 256;
     m.write32(
         0x5014,
-        (MAD_ZR::CH_B_DOUBLE.val(zone * 2) + MAD_ZR::CH_B_SINGLE.val(zone)).value,
+        if bdw {
+            MAD_ZR::CH_B_SINGLE_BDW.val(zone).value
+        } else {
+            (MAD_ZR::CH_B_DOUBLE.val(zone * 2) + MAD_ZR::CH_B_SINGLE.val(zone)).value
+        },
     );
     for (ch, slots) in t.dimms.iter().enumerate() {
         let sizes = slots.map(|s| s.map_or(0, |d| d.size_mb() / 256));
@@ -312,6 +404,7 @@ pub fn configure(
     use DDR_DATA_VREF_CONTROL as vr;
     use DDR_SCRAM_MISC_CONTROL as misc;
     let ult = cfg.ult;
+    let bdw = s.bdw;
     let comp = cfg
         .rcomp
         .unwrap_or(Rcomp::native(ult, t.dpc.contains(&2)))
@@ -341,16 +434,31 @@ pub fn configure(
     let control = (vc::VSSHI_TARGET.val(vsshi * 192 / vdd - 20)
         + vc::HI_BW_DIVIDER.val(1)
         + vc::LO_BW_DIVIDER.val(1)
-        + vc::BW_ERROR.val(2)
+        + vc::SAMPLE_DIVIDER.val(if bdw { 4 } else { 0 })
+        + vc::BW_ERROR.val(if bdw { 1 } else { 2 })
         + vc::PANIC_DRIVER_EN::SET
         + vc::PANIC_VOLTAGE.val(3)
         + vc::GAIN_BOOST::SET)
         .value;
-    m.write32(if ult { 0x366c } else { 0x306c }, control);
+    let vsshi_ctl = if bdw {
+        0x3678
+    } else if ult {
+        0x366c
+    } else {
+        0x306c
+    };
+    m.write32(vsshi_ctl, control);
     m.write32(0x3a24, control);
     // With 1 V VCCIO and 1.5 V VDD the traditional target slope is zero.
+    let vref_ctrl_offset = if bdw {
+        0xf74
+    } else if ult {
+        0xf68
+    } else {
+        0xf6c
+    };
     m.write32(
-        if ult { 0xf68 } else { 0xf6c },
+        vref_ctrl_offset,
         (vr::HI_BW_DIVIDER.val(if ult { 0 } else { 3 })
             + vr::LO_BW_DIVIDER.val(3)
             + vr::SAMPLE_DIVIDER.val(if ult { 1 } else { 3 })
@@ -359,8 +467,11 @@ pub fn configure(
             + vr::VT_SLOPE_A.val(if ult { 4 } else { 0 }))
         .value,
     );
+    if bdw {
+        m.write32(vref_ctrl_offset, 0x5f05_351c);
+    }
     m.write32(
-        0x3678,
+        DdrioReg::VrefAdjust.broadcast(bdw),
         (va::EN_DIMM_VREF_CA::SET
             + va::EN_DIMM_VREF_CH0::SET
             + va::EN_DIMM_VREF_CH1::SET
@@ -368,7 +479,7 @@ pub fn configure(
             + va::HI_Z_TIMER_CTRL.val(3))
         .value,
     );
-    ca(m, t, ult);
+    ca(m, t, ult, bdw);
     s.comp_ctl[0] = (cc0::DISABLE_ODT_STATIC.val(ult.into())
         + cc0::DQ_ODT_VREF.val(comp[0])
         + cc0::DQ_DRV_VREF.val(comp[1])
@@ -382,18 +493,35 @@ pub fn configure(
         + cc1::CMD_SCOMP.val(slew(if tm.cmd == 2 { 89 } else { 53 }, 70, q))
         + cc1::CTL_SCOMP.val(slew(53, 70, q))
         + cc1::CLK_SCOMP.val(slew(53, 46, q))
-        + cc1::VCCDDQ_HI.val(hi))
+        + cc1::VCCDDQ_HI.val(hi)
+        + cc1::DIS_QUICK_COMP.val(bdw.into()))
     .value;
     m.write32(0x3a18, s.comp_ctl[1]);
-    let down = vsshi + 24;
-    m.write32(
-        0x3a1c,
-        (DDR_COMP_VSSHI::PANIC_DRV_DOWN_VREF.val(vsshi_ref(q, down, false))
-            + DDR_COMP_VSSHI::PANIC_DRV_UP_VREF.val(vsshi_ref(q, 1000 - down, true))
-            + DDR_COMP_VSSHI::VT_OFFSET.val(28)
-            + DDR_COMP_VSSHI::VT_SLOPE_A.val(4))
-        .value,
-    );
+    if bdw {
+        let i_target = 45_000 / q;
+        let i_comp_up = (vsshi / 100) / if vdd > 1350 { 2 } else { 1 };
+        let i_comp_dn = (1000 - vsshi) / 100;
+        m.write32(
+            0x3a1c,
+            (DDR_COMP_VSSHI_BDW::PANIC_DRV_UP_VREF.val(vsshi * 192 / vdd - 20)
+                + DDR_COMP_VSSHI_BDW::VT_OFFSET.val(0x1f)
+                + DDR_COMP_VSSHI_BDW::VT_SLOPE_A.val(4)
+                + DDR_COMP_VSSHI_BDW::VT_SLOPE_B.val(2)
+                + DDR_COMP_VSSHI_BDW::PANIC_COMP_UP_MULT.val(i_target / i_comp_up)
+                + DDR_COMP_VSSHI_BDW::PANIC_COMP_DN_MULT.val(i_target / i_comp_dn))
+            .value,
+        );
+    } else {
+        let down = vsshi + 24;
+        m.write32(
+            0x3a1c,
+            (DDR_COMP_VSSHI::PANIC_DRV_DOWN_VREF.val(vsshi_ref(q, down, false))
+                + DDR_COMP_VSSHI::PANIC_DRV_UP_VREF.val(vsshi_ref(q, 1000 - down, true))
+                + DDR_COMP_VSSHI::VT_OFFSET.val(28)
+                + DDR_COMP_VSSHI::VT_SLOPE_A.val(4))
+            .value,
+        );
+    }
     s.misc = (misc::WEAKLOCK_LATENCY.val(12)
         + misc::WL_SLEEP_CYCLES.val(5)
         + misc::WL_WAKE_CYCLES.val(2))
@@ -402,19 +530,21 @@ pub fn configure(
     m.write32(0x2000, 0);
     m.write32(0x2004, 0);
     force_comp(m, 10);
-    for (off, width, shift) in [
-        (0x3644, 3, 28),
-        (0x3700, 3, 24),
-        (0x3810, 3, 24),
-        (0x3904, 3, 23),
-        (0x3a04, 3, 28),
-        (0x3a08, 3, 24),
-        (0x3a0c, 4, 24),
-        (0x3a10, 4, 23),
-        (0x3a20, 3, 24),
-    ] {
-        m.clrsetbits32(off, ((1 << width) - 1) << shift, 2 << shift);
+    if !bdw {
+        for (off, width, shift) in [
+            (0x3644, 3, 28),
+            (0x3700, 3, 24),
+            (0x3810, 3, 24),
+            (0x3904, 3, 23),
+            (0x3a04, 3, 28),
+            (0x3a08, 3, 24),
+            (0x3a0c, 4, 24),
+            (0x3a10, 4, 23),
+        ] {
+            m.clrsetbits32(off, ((1 << width) - 1) << shift, 2 << shift);
+        }
     }
+    m.clrsetbits32(0x3a20, 7 << 24, 2 << 24);
     m.write32(0x2008, s.misc | misc::FORCE_COMP_UPDATE::SET.value);
     let odt = m.read32(0x3a04);
     let diff = DDR_DATA_COMP_1::RCOMP_ODT_DOWN
@@ -423,17 +553,64 @@ pub fn configure(
     s.comp_ctl[0] =
         (cc0::ODT_UP_DOWN_OFF.val(diff) + cc0::FIXED_ODT_OFFSET::SET).modify(s.comp_ctl[0]);
     m.write32(0x3a14, s.comp_ctl[0]);
+    if bdw {
+        for (off, val) in [
+            (0x3664, 1u32 << 31),
+            (0x3824, 1 << 25),
+            (0x3914, 1 << 25),
+            (0x3724, 1 << 25),
+            (0x3688, 0),
+        ] {
+            m.write32(off, val);
+        }
+        let no_interleave = ult && !cfg.dq_pins_interleaved;
+        let vtt_groups: [(u32, [u32; 2]); 3] = [
+            (0xc0, [0xd8c, if no_interleave { 0xc8c } else { 0x58c }]),
+            (
+                0x80,
+                if no_interleave {
+                    [0x58c, 0x48c]
+                } else {
+                    [0x98c, 0x18c]
+                },
+            ),
+            (
+                0x40,
+                if no_interleave {
+                    [0x78c, 0x68c]
+                } else {
+                    [0xb8c, 0x38c]
+                },
+            ),
+        ];
+        for (base_ctl, regs) in vtt_groups {
+            for view_ofst_sel in 0..6u32 {
+                let ctl = base_ctl | (view_ofst_sel << 13);
+                for reg in regs {
+                    m.write32(reg, ctl);
+                }
+            }
+        }
+        let vsshi_regs = if no_interleave {
+            [0x38c, 0x88c, 0x3920]
+        } else {
+            [0xa8c, 0x48c, 0x3920]
+        };
+        for reg in vsshi_regs {
+            m.write32(reg, 0);
+        }
+    }
     if cfg.double_refresh {
         double_refresh(m, t, tm);
     }
     m.write32(0x58a4, ult.into());
     tm.configure(m, t, c);
-    tm.configure_refresh(m, t, c, ult);
+    tm.configure_refresh(m, t, c, ult, bdw);
     m.write32(
         0x4c20,
         (MCSCHEDS_CBIT::DIS_WRITE_GAP::SET + MCSCHEDS_CBIT::DIS_ODT.val(ult.into())).value,
     );
     m.write32(0x4f8c, 0x553c3038);
-    address_decode(m, t, ult);
+    address_decode(m, t, ult, bdw);
     Ok(())
 }

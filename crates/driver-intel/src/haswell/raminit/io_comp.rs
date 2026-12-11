@@ -1,7 +1,7 @@
 //! Move average per-byte drive/ODT/slew offsets into global compensation,
 //! keeping all individual lane codes as close to their trained values as possible.
 use super::{
-    configure_mc::{TrainingState, force_comp, io},
+    configure_mc::{DdrioReg, TrainingState, force_comp},
     spd::Topology,
     *,
 };
@@ -70,7 +70,7 @@ pub fn update_global(
                 let w = DDR_DATA_CONTROL_0::DISABLE_ODT_STATIC
                     .val(disable)
                     .modify(s.dq0[ch]);
-                m.write32(io(0x3074, ch, 0, 0), w);
+                m.write32(DdrioReg::Control0.channel(s.bdw, ch), w);
                 if commit {
                     s.dq0[ch] = w;
                 }
@@ -92,7 +92,7 @@ pub fn update_global(
             s.dq0[ch] = DDR_DATA_CONTROL_0::DISABLE_ODT_STATIC
                 .val(disable)
                 .modify(s.dq0[ch]);
-            m.write32(io(0x3074, ch, 0, 0), s.dq0[ch]);
+            m.write32(DdrioReg::Control0.channel(s.bdw, ch), s.dq0[ch]);
         }
         m.write32(0x3a14, a);
         s.comp_ctl[0] = c0::DISABLE_ODT_STATIC.val(disable).modify(s.comp_ctl[0]);
@@ -232,7 +232,7 @@ impl LaneComp {
             Self::Tco => off::T_CLK_OUT.val(n),
         };
         let val = field.modify(s.comp[ch][b]);
-        m.write32(io(0x5c, ch, 0, b), val);
+        m.write32(DdrioReg::OffsetComp.byte(s.bdw, ch, b), val);
         if commit {
             s.comp[ch][b] = val;
         }

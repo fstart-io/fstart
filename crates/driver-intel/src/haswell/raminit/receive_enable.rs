@@ -3,7 +3,7 @@
 use super::{
     centering::restore_dq,
     change_margin::set_rx,
-    configure_mc::{TrainingState, io},
+    configure_mc::{DdrioReg, TrainingState},
     ranges::Phase,
     spd::Topology,
     testing_io::{Profile, Stepping, rank_channels},
@@ -24,11 +24,11 @@ fn rcven(
     }
     let w = &mut s.rx[ch][r][b];
     *w = RCVEN.val(value as u32).modify(*w);
-    set_rx(m, ch, r, b, *w);
+    set_rx(m, s.bdw, ch, r, b, *w);
     Ok(())
 }
-fn high(m: MchBar, ch: usize, b: usize) -> bool {
-    m.read32(io(0x54, ch, 0, b)) & 511 >= 32
+fn high(m: MchBar, bdw: bool, ch: usize, b: usize) -> bool {
+    m.read32(DdrioReg::TrainFeedback.byte(bdw, ch, b)) & 511 >= 32
 }
 fn sync(
     m: MchBar,
@@ -93,10 +93,10 @@ fn sync(
     Ok(())
 }
 /// Initial round-trip delta matching coreboot `get_rt_delta()` (`8859e389cf8`):
-/// Haswell ULT uses 2, Crystalwell (`0x4066x`) uses 4, Haswell Trad uses 0.
+/// Haswell ULT and Broadwell use 2, Crystalwell (`0x4066x`) uses 4, Haswell Trad uses 0.
 pub const fn rt_delta(cpuid: u32) -> u32 {
     match cpuid & 0xffff_fff0 {
-        0x40650 => 2,
+        0x40650 | 0x306d0 | 0x40670 => 2,
         0x40660 => 4,
         _ => 0,
     }
@@ -110,6 +110,7 @@ pub fn train(
     cpuid: u32,
     s: &mut TrainingState,
 ) -> Result<(), Error> {
+    let bdw = s.bdw;
     let lanes = usize::from(t.lanes);
     let all = (1u16 << lanes) - 1;
     let delta = rt_delta(cpuid);
@@ -118,12 +119,12 @@ pub fn train(
     for ch in t.channels() {
         for b in 0..lanes {
             m.write32(
-                io(0x64, ch, 0, b),
+                DdrioReg::Control2.byte(bdw, ch, b),
                 DDR_DATA_CONTROL_2::FORCE_RX_ON::SET.modify(s.dq2[ch][b]),
             );
         }
         m.write32(
-            io(0x3074, ch, 0, 0),
+            DdrioReg::Control0.channel(bdw, ch),
             (DDR_DATA_CONTROL_0::FORCE_ODT_ON::SET + DDR_DATA_CONTROL_0::RL_TRAINING_MODE::SET)
                 .modify(s.dq0[ch]),
         );
@@ -147,13 +148,20 @@ pub fn train(
             for delay in (280..408).step_by(8) {
                 for ch in channels() {
                     for b in 0..lanes {
-                        set_rx(m, ch, r, b, RCVEN.val(delay as u32).modify(s.rx[ch][r][b]));
+                        set_rx(
+                            m,
+                            bdw,
+                            ch,
+                            r,
+                            b,
+                            RCVEN.val(delay as u32).modify(s.rx[ch][r][b]),
+                        );
                     }
                 }
                 Profile::Receive.run(m, mask)?;
                 for ch in channels() {
                     for (b, p) in regions[ch][..lanes].iter_mut().enumerate() {
-                        p.record(high(m, ch, b), delay, 280, 8);
+                        p.record(high(m, bdw, ch, b), delay, 280, 8);
                     }
                 }
             }
@@ -172,7 +180,7 @@ pub fn train(
                 let mut done = true;
                 for ch in channels() {
                     let bits =
-                        (0..lanes).fold(0, |mask, b| mask | (u16::from(high(m, ch, b)) << b));
+                        (0..lanes).fold(0, |mask, b| mask | (u16::from(high(m, bdw, ch, b)) << b));
                     if bits == 0 {
                         continue;
                     }
@@ -207,7 +215,7 @@ pub fn train(
                         if passed[ch] & (1 << b) != 0 {
                             continue;
                         }
-                        if high(m, ch, b) {
+                        if high(m, bdw, ch, b) {
                             passed[ch] |= 1 << b;
                         } else {
                             rcven(m, s, ch, r, b, RCVEN.read(s.rx[ch][r][b]) as i32 + 1)?;

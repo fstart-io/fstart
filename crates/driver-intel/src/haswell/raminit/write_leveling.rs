@@ -2,7 +2,7 @@
 use super::{
     centering::restore_dq,
     change_margin::{Margin, Param, RegFile, Target, set_tx},
-    configure_mc::{TrainingState, io},
+    configure_mc::{DdrioReg, TrainingState},
     ddr3::ModeRegisters,
     ranges::Phase,
     spd::Topology,
@@ -64,7 +64,7 @@ fn cleanup(
     'coarse: for wr in [0, 1, -1, 2, 3] {
         for ch in channels() {
             for b in 0..lanes {
-                set_tx(m, ch, r, b, shift(s.tx[ch][r][b], global(wr)));
+                set_tx(m, s.bdw, ch, r, b, shift(s.tx[ch][r][b], global(wr)));
             }
             add_delay(m, ch, r, wr);
         }
@@ -136,7 +136,7 @@ fn cleanup(
         for (b, &off) in offs[ch][..lanes].iter().enumerate() {
             let w = &mut s.tx[ch][r][b];
             *w = shift(*w, (off - tgt) * 128 + global(tgt));
-            set_tx(m, ch, r, b, *w);
+            set_tx(m, s.bdw, ch, r, b, *w);
         }
         add_delay(m, ch, r, tgt);
         dll(ch)?;
@@ -154,17 +154,18 @@ pub fn train(
     mrs: &ModeRegisters,
     s: &mut TrainingState,
 ) -> Result<(), Error> {
+    let bdw = s.bdw;
     let us = (c.qclk_ps() * 1024).div_ceil(1_000_000);
     let lanes = usize::from(t.lanes);
     for ch in t.channels() {
         m.write32(
-            io(0x3074, ch, 0, 0),
+            DdrioReg::Control0.channel(bdw, ch),
             (dq::READ_RF_RD::CLEAR + dq::READ_RF_WR::SET + dq::READ_RF_RANK.val(0))
                 .modify(s.dq0[ch]),
         );
         for b in 0..lanes {
             m.write32(
-                io(0x64, ch, 0, b),
+                DdrioReg::Control2.byte(bdw, ch, b),
                 (dq2::FORCE_BIAS_ON::SET + dq2::FORCE_RX_ON::CLEAR + dq2::WL_LONG_DELAY::CLEAR)
                     .modify(s.dq2[ch][b]),
             );
@@ -205,7 +206,7 @@ pub fn train(
             }
             for ch in channels() {
                 m.write32(
-                    io(0x3074, ch, 0, 0),
+                    DdrioReg::Control0.channel(bdw, ch),
                     (dq::WL_TRAINING_MODE::SET
                         + dq::TX_PI_ON::SET
                         + dq::READ_RF_RD::CLEAR
@@ -220,6 +221,7 @@ pub fn train(
                     for b in 0..lanes {
                         set_tx(
                             m,
+                            bdw,
                             ch,
                             r,
                             b,
@@ -234,7 +236,12 @@ pub fn train(
                 udelay(us);
                 for ch in channels() {
                     for (b, p) in regions[ch][..lanes].iter_mut().enumerate() {
-                        p.record(m.read32(io(0x54, ch, 0, b)) & 511 >= 16, delay, 192, 2);
+                        p.record(
+                            m.read32(DdrioReg::TrainFeedback.byte(bdw, ch, b)) & 511 >= 16,
+                            delay,
+                            192,
+                            2,
+                        );
                     }
                 }
             }
@@ -266,7 +273,7 @@ pub fn train(
                     let w = &mut s.tx[ch][r][b];
                     *w = (tx::DQS_DELAY.val(start as u32) + tx::DQ_DELAY.val((start + 32) as u32))
                         .modify(*w);
-                    set_tx(m, ch, r, b, *w);
+                    set_tx(m, s.bdw, ch, r, b, *w);
                 }
             }
         }
@@ -294,7 +301,7 @@ pub fn train(
     let result = (0..4).try_for_each(|r| cleanup(m, t, mrs, r, s));
     wdb::va_pattern(m, t, 0, 0x01010101, 8, 0);
     wdb::program_lfsr(m, t, false);
-    m.write32(0x3670, 0);
+    m.write32(DdrioReg::OffsetTrain.broadcast(bdw), 0);
     io_reset(m)?;
     result
 }

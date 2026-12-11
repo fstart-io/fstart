@@ -1,6 +1,6 @@
 //! Final timings, scrambling, power policy and host-bridge lockdown.
 use super::{
-    configure_mc::{TrainingState, io},
+    configure_mc::{DdrioReg, TrainingState},
     reut::write_qword,
     spd::Topology,
     testing_io::Stepping,
@@ -69,6 +69,7 @@ pub fn activate(
     ult: bool,
     s: &mut TrainingState,
 ) {
+    let bdw = step.is_broadwell();
     let lanes = usize::from(t.lanes);
     for ch in t.channels() {
         let off = mc(0x4004, ch);
@@ -84,7 +85,12 @@ pub fn activate(
         }
         m.write32(
             0x2000 + 4 * ch as u32,
-            (DDR_SCRAMBLE::SCRAM_KEY.val(seed(ch)) + DDR_SCRAMBLE::SCRAM_EN::SET).value,
+            (DDR_SCRAMBLE::SCRAM_KEY.val(seed(ch))
+                + DDR_SCRAMBLE::SCRAM_EN::SET
+                + DDR_SCRAMBLE::CLK_GATE_AB.val(if bdw { 3 } else { 0 })
+                + DDR_SCRAMBLE::CLK_GATE_C.val(if bdw { 3 } else { 0 })
+                + DDR_SCRAMBLE::EN_DBI_AB.val(bdw.into()))
+            .value,
         );
         if tm.cmd == 1 {
             let off = mc(0x4010, ch);
@@ -115,7 +121,7 @@ pub fn activate(
             s.dq0[ch] = DDR_DATA_CONTROL_0::INTERNAL_CLOCKS_ON
                 .val(keep.into())
                 .modify(s.dq0[ch]);
-            m.write32(io(0x3074, ch, 0, 0), s.dq0[ch]);
+            m.write32(DdrioReg::Control0.channel(bdw, ch), s.dq0[ch]);
         }
     }
     for ch in t.channels() {
@@ -134,22 +140,24 @@ pub fn activate(
             *w = d1::SDLL_SEGMENT_DISABLE
                 .val((7 - (max >> 3)) & !1)
                 .modify(*w);
-            m.write32(io(0x60, ch, 0, b), *w);
+            m.write32(DdrioReg::Control1.byte(bdw, ch, b), *w);
         }
     }
-    let beod = match ((2860 + c.qclk_ps() / 2) / c.qclk_ps()).min(7) {
-        0..=2 => 0,
-        3 => 4,
-        n => n,
-    };
-    for ch in t.channels() {
-        for b in 0..lanes {
-            let w = &mut s.dq1[ch][b];
-            *w = d1::BURST_END_ODT_DELAY.val(beod).modify(*w);
-            m.write32(io(0x60, ch, 0, b), *w);
+    if !bdw {
+        let beod = match ((2860 + c.qclk_ps() / 2) / c.qclk_ps()).min(7) {
+            0..=2 => 0,
+            3 => 4,
+            n => n,
+        };
+        for ch in t.channels() {
+            for b in 0..lanes {
+                let w = &mut s.dq1[ch][b];
+                *w = d1::BURST_END_ODT_DELAY.val(beod).modify(*w);
+                m.write32(DdrioReg::Control1.byte(bdw, ch, b), *w);
+            }
         }
     }
-    if ult {
+    if ult || bdw {
         for ch in t.channels() {
             for b in 0..lanes {
                 let d = s.dq1[ch][b];
@@ -157,7 +165,7 @@ pub fn activate(
                     .max(17) as u32;
                 let w = &mut s.dq2[ch][b];
                 *w = DDR_DATA_CONTROL_2::RX_CLK_STG_NUM.val(clk).modify(*w);
-                m.write32(io(0x64, ch, 0, b), *w);
+                m.write32(DdrioReg::Control2.byte(bdw, ch, b), *w);
             }
         }
     }
@@ -199,7 +207,7 @@ pub fn activate(
     }
     m.write32(0x5880, 0x40);
 }
-pub fn done(m: MchBar, host: EcamDevice) -> Result<(), Error> {
+pub fn done(m: MchBar, host: EcamDevice, bdw: bool) -> Result<(), Error> {
     m.setbits32(
         0x5030,
         (MC_INIT_STATE_G::REFRESH_ENABLE::SET
@@ -218,7 +226,7 @@ pub fn done(m: MchBar, host: EcamDevice) -> Result<(), Error> {
         || MC_INIT_STATE_G::MC_INIT_DONE_ACK.is_set(m.read32(0x5030)),
         2_000_000,
     )?;
-    m.write32(0x5d10, 0x05a2404f);
+    m.write32(0x5d10, if bdw { 0x0825a32f } else { 0x05a2404f });
     m.write32(0x5d14, 0x140000a0);
     Ok(())
 }

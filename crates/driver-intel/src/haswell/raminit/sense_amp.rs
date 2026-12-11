@@ -2,7 +2,7 @@
 //! four-bit offset at the last-one/first-zero crossover.
 use super::{
     change_margin::{Margin, Param, RegFile, Target, download, set_rx},
-    configure_mc::{TrainingState, io},
+    configure_mc::{DdrioReg, TrainingState, write_rx_offset_vdq, write_rx_offset_vdq_bcast},
     spd::Topology,
     *,
 };
@@ -15,9 +15,10 @@ fn propagate(m: MchBar, s: &TrainingState, ch: usize) {
         + dq::FORCE_ODT_ON::SET
         + dq::SAMP_TRAIN_MODE::SET)
         .modify(s.dq0[ch]);
-    m.write32(io(0x3074, ch, 0, 0), v);
+    let reg = DdrioReg::Control0.channel(s.bdw, ch);
+    m.write32(reg, v);
     fstart_arch::x86::udelay(1);
-    m.write32(io(0x3074, ch, 0, 0), dq::SAMP_TRAIN_MODE::CLEAR.modify(v));
+    m.write32(reg, dq::SAMP_TRAIN_MODE::CLEAR.modify(v));
 }
 #[derive(Clone, Copy)]
 struct Eye {
@@ -29,6 +30,7 @@ struct Eye {
     right: i8,
 }
 fn vref(m: MchBar, t: &Topology, s: &mut TrainingState) -> Result<(), Error> {
+    let bdw = s.bdw;
     let mut eye = [[Eye {
         high: 0,
         low: 255,
@@ -41,7 +43,7 @@ fn vref(m: MchBar, t: &Topology, s: &mut TrainingState) -> Result<(), Error> {
     for ch in t.channels() {
         for b in 0..lanes {
             let f = DDR_DATA_CONTROL_2::FORCE_BIAS_ON::SET + DDR_DATA_CONTROL_2::FORCE_RX_ON::SET;
-            m.write32(io(0x64, ch, 0, b), f.modify(s.dq2[ch][b]));
+            m.write32(DdrioReg::Control2.byte(bdw, ch, b), f.modify(s.dq2[ch][b]));
         }
     }
     let margin = Margin {
@@ -54,11 +56,11 @@ fn vref(m: MchBar, t: &Topology, s: &mut TrainingState) -> Result<(), Error> {
     for v in -15..=15 {
         margin.apply(m, t, s, v.into())?;
         for (positive, pattern) in [(true, 0xffffffff), (false, 0x11111111)] {
-            m.write32(0x364c, pattern);
+            write_rx_offset_vdq_bcast(m, bdw, pattern);
             for ch in t.channels() {
                 propagate(m, s, ch);
                 for (b, e) in eye[ch][..lanes].iter_mut().enumerate() {
-                    let fb = m.read32(io(0x54, ch, 0, b)) as u8;
+                    let fb = m.read32(DdrioReg::TrainFeedback.byte(bdw, ch, b)) as u8;
                     if positive {
                         e.low &= fb;
                         e.sum = -(fb.count_ones() as i8);
@@ -89,7 +91,7 @@ fn vref(m: MchBar, t: &Topology, s: &mut TrainingState) -> Result<(), Error> {
             for r in t.populated_ranks(ch) {
                 let word = &mut s.rx[ch][r][b];
                 *word = DDR_DATA_RX_TRAIN_RANK::VREF.val(v as u32).modify(*word);
-                set_rx(m, ch, r, b, *word);
+                set_rx(m, bdw, ch, r, b, *word);
             }
         }
     }
@@ -108,14 +110,15 @@ fn pack(bits: [(u8, u8); 8]) -> u32 {
         .fold(0, |w, (bit, pair)| w | bit_center(pair) << (4 * bit))
 }
 fn samp(m: MchBar, t: &Topology, s: &mut TrainingState) {
+    let bdw = s.bdw;
     let mut crossings = [[[(0, 0); 8]; 9]; 2];
     let lanes = usize::from(t.lanes);
     for step in 1..=15 {
-        m.write32(0x364c, 0x11111111 * u32::from(step));
+        write_rx_offset_vdq_bcast(m, bdw, 0x11111111 * u32::from(step));
         for ch in t.channels() {
             propagate(m, s, ch);
             for (b, bits) in crossings[ch][..lanes].iter_mut().enumerate() {
-                let fb = m.read32(io(0x54, ch, 0, b));
+                let fb = m.read32(DdrioReg::TrainFeedback.byte(bdw, ch, b));
                 for (bit, (zero, one)) in bits.iter_mut().enumerate() {
                     if fb & (1 << bit) != 0 {
                         *one = step;
@@ -130,18 +133,19 @@ fn samp(m: MchBar, t: &Topology, s: &mut TrainingState) {
         for (b, &bits) in crossings[ch][..lanes].iter().enumerate() {
             let word = pack(bits);
             s.vref_bit[ch][0][b] = word;
-            m.write32(io(0x4c, ch, 0, b), word);
-            download(m, ch, None, 0, RegFile::Rank, true, false);
+            write_rx_offset_vdq(m, bdw, ch, b, word);
+            download(m, bdw, ch, None, 0, RegFile::Rank, true);
         }
     }
 }
 pub fn train(m: MchBar, t: &Topology, s: &mut TrainingState) -> Result<(), Error> {
+    let bdw = s.bdw;
     let result = vref(m, t, s);
     samp(m, t, s);
     for ch in t.channels() {
-        m.write32(io(0x3074, ch, 0, 0), s.dq0[ch]);
+        m.write32(DdrioReg::Control0.channel(bdw, ch), s.dq0[ch]);
         for b in 0..usize::from(t.lanes) {
-            m.write32(io(0x64, ch, 0, b), s.dq2[ch][b]);
+            m.write32(DdrioReg::Control2.byte(bdw, ch, b), s.dq2[ch][b]);
         }
     }
     io_reset(m)?;

@@ -249,12 +249,17 @@ impl Timings {
             mch.write8(mc(0x40d0, ch), (dec as u8 + 1) * 0x55);
         }
     }
-    pub fn configure_refresh(self, mch: MchBar, t: &Topology, c: Clock, ult: bool) {
+    pub fn configure_refresh(self, mch: MchBar, t: &Topology, c: Clock, ult: bool, bdw: bool) {
         let zq = lookup(c.mhz, [256, 256, 256, 256, 299, 342, 384, 427]);
+        let tmod = lookup(c.mhz, [12, 12, 12, 12, 14, 16, 18, 20]) - 8;
         let sr = (TC_SRFTP::TXSDLL.val(512)
             + TC_SRFTP::TXS_OFFSET.val(c.mhz.div_ceil(100))
             + TC_SRFTP::TZQOPER.val(zq)
-            + TC_SRFTP::TMOD.val(lookup(c.mhz, [12, 12, 12, 12, 14, 16, 18, 20]) - 8))
+            + if bdw {
+                TC_SRFTP::TMOD_BDW.val(tmod.min(31))
+            } else {
+                TC_SRFTP::TMOD.val(tmod.min(15))
+            })
         .value;
         let rf = (TC_RFTP::TREFI.val(self.refi)
             + TC_RFTP::TRFC.val(self.rfc)
@@ -266,7 +271,7 @@ impl Timings {
             mch.write32(mc(0x42a4, ch), sr);
             mch.write32(
                 mc(0x4290, ch),
-                (zq.div_ceil(4) << if ult { 10 } else { 8 }) | 128,
+                (zq.div_ceil(4) << if ult || bdw { 10 } else { 8 }) | 128,
             );
         }
     }
