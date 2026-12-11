@@ -138,6 +138,7 @@ pub(crate) fn inputs<'a>(
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &[],
+        claimed_mmio: &[],
         tables: &[],
         apei: None,
         board,

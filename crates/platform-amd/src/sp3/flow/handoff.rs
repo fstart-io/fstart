@@ -186,6 +186,7 @@ pub(crate) fn acpi(
             devices: &[],
             ivrs_devices: &ivrs_devices,
             sb_aml: &fch_aml,
+            claimed_mmio: &[],
             tables: &tables,
             abl: &abl,
             platform_errors: &[],
