@@ -166,23 +166,15 @@ fn board_config(
 fn payload_config(facts: BoardFacts, kind: PayloadKind) -> PayloadConfig {
     PayloadConfig {
         kind,
-        kernel_file: None,
-        kernel_load_addr: (kind == PayloadKind::LinuxBoot).then_some(facts.kernel_load_addr),
-        x86_zero_page_addr: None,
         fdt: FdtSource::Override(hstr(facts.dtb)),
         dtb_addr: Some(facts.dtb_addr),
         src_dtb_addr: None,
-        bootargs: Some(hstr(facts.bootargs)),
-        print_x86_mtrrs: false,
         compression: crate::compression::PAYLOAD,
         firmware: facts.firmware.map(|firmware| FirmwareConfig {
             kind: firmware.kind,
             file: hstr(firmware.file),
             load_addr: firmware.load_addr,
         }),
-        fit_file: None,
-        fit_config: None,
-        fit_parse: None,
     }
 }
 
@@ -277,7 +269,15 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     let uefi = payload == "uefi";
     let policy = policy(facts.soc);
     let payload_config = match payload.as_str() {
-        "linux" => Some(payload_config(facts, PayloadKind::LinuxBoot)),
+        "linux" => Some(payload_config(
+            facts,
+            PayloadKind::LinuxBoot(fstart_core::LinuxPayload {
+                kernel_file: None,
+                kernel_load_addr: facts.kernel_load_addr,
+                x86: None,
+                bootargs: Some(hstr(facts.bootargs)),
+            }),
+        )),
         "uefi" => Some(payload_config(facts, PayloadKind::UefiPayload)),
         _ => None,
     };
@@ -530,7 +530,10 @@ mod tests {
         assert_eq!(stages[1].stack_size, MAINSTAGE_STACK_SIZE);
         assert!(stages.iter().all(|s| s.compression == Compression::None));
         let payload = assembly.payload.as_ref().unwrap();
-        assert_eq!(payload.kernel_load_addr, Some(0x4200_0000));
+        let PayloadKind::LinuxBoot(linux) = &payload.kind else {
+            panic!("expected Linux")
+        };
+        assert_eq!(linux.kernel_load_addr, 0x4200_0000);
         assert_eq!(payload.dtb_addr, Some(0x4300_0000));
         assert!(payload.firmware.is_none());
         assert_eq!(plan.inputs.len(), 2);
@@ -578,8 +581,7 @@ mod tests {
             ["bundle-aarch64", "payload-uefi"]
         );
         let payload = plan.ffs_assembly().unwrap().payload.as_ref().unwrap();
-        assert_eq!(payload.kind, PayloadKind::UefiPayload);
-        assert!(payload.kernel_load_addr.is_none());
+        assert!(matches!(payload.kind, PayloadKind::UefiPayload));
         assert_eq!(payload.dtb_addr, Some(0x4b00_0000));
         let firmware = payload.firmware.as_ref().unwrap();
         assert_eq!(firmware.load_addr, 0x0004_4000);
@@ -603,7 +605,10 @@ mod tests {
         let firmware = payload.firmware.as_ref().unwrap();
         assert_eq!(firmware.load_addr, 0x0004_4000);
         assert_eq!(firmware.file.as_str(), "bl31-sun50i-a64.bin");
-        assert_eq!(payload.kernel_load_addr, Some(0x4a00_0000));
+        let PayloadKind::LinuxBoot(linux) = &payload.kind else {
+            panic!("expected Linux")
+        };
+        assert_eq!(linux.kernel_load_addr, 0x4a00_0000);
         assert_eq!(payload.dtb_addr, Some(0x4b00_0000));
         assert_eq!(plan.inputs.len(), 3);
         assert_eq!(plan.inputs[1].name, "firmware");

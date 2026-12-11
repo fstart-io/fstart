@@ -385,7 +385,10 @@ mod tests {
         assert_eq!(unit.features.last().unwrap(), "payload-linux");
         assert_eq!(linux.inputs[0].name, "kernel");
         let payload = linux.ffs_assembly().unwrap().payload.as_ref().unwrap();
-        assert_eq!(payload.bootargs.as_deref(), Some("console=ttyS0,115200"));
+        let fstart_core::PayloadKind::LinuxBoot(kernel) = &payload.kind else {
+            panic!("expected Linux")
+        };
+        assert_eq!(kernel.bootargs.as_deref(), Some("console=ttyS0,115200"));
         let uefi = resolve::<S8030>(&select("uefi")).unwrap();
         assert_eq!(
             uefi.unit(STAGE_UNIT).unwrap().features.last().unwrap(),

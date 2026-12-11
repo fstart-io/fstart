@@ -10,8 +10,8 @@ use crate::{
 /// Direct x86 Linux launch policy for PC-compatible boards.
 ///
 /// The single constructor for the manifest-backed Linux payload: `bootargs`
-/// is checked against [`X86_LINUX_MAX_BOOTARGS`] (the `PayloadConfig::bootargs`
-/// capacity) so platform hosts never hand-roll the 15-field literal or their
+/// is checked against [`X86_LINUX_MAX_BOOTARGS`] (the `LinuxPayload::bootargs`
+/// capacity) so platform hosts never hand-roll the manifest or their
 /// own length error. An empty `bootargs` means no command line: there is
 /// deliberately no implicit serial-console default, so boards cannot inherit
 /// silent policy — callers pass `--linux-bootargs` explicitly.
@@ -28,77 +28,51 @@ pub fn x86_linux_payload(
     if bootargs.len() > X86_LINUX_MAX_BOOTARGS {
         return Err(X86_LINUX_BOOTARGS_TOO_LONG);
     }
-    Ok(PayloadConfig {
-        kind: PayloadKind::LinuxBoot,
-        kernel_file: None,
-        kernel_load_addr: Some(kernel_load_addr),
-        x86_zero_page_addr: Some(zero_page_addr),
+    Ok(pc_payload(
+        PayloadKind::LinuxBoot(crate::LinuxPayload {
+            kernel_file: None,
+            kernel_load_addr,
+            x86: Some(crate::X86LinuxBoot {
+                zero_page_addr,
+                print_mtrrs: print_x86_mtrrs,
+            }),
+            bootargs: Some(
+                bootargs
+                    .try_into()
+                    .map_err(|_| X86_LINUX_BOOTARGS_TOO_LONG)?,
+            ),
+        }),
+        compression,
+    ))
+}
+
+fn pc_payload(kind: PayloadKind, compression: Compression) -> PayloadConfig {
+    PayloadConfig {
+        kind,
         fdt: FdtSource::Platform,
         dtb_addr: None,
         src_dtb_addr: None,
-        bootargs: Some(
-            bootargs
-                .try_into()
-                .map_err(|_| X86_LINUX_BOOTARGS_TOO_LONG)?,
-        ),
-        print_x86_mtrrs,
         compression,
         firmware: None,
-        fit_file: None,
-        fit_config: None,
-        fit_parse: None,
-    })
+    }
 }
 
 /// Default x86 UEFI payload policy used by PC-compatible boards.
 #[must_use]
 pub fn x86_uefi_payload(compression: Compression) -> PayloadConfig {
-    PayloadConfig {
-        kind: PayloadKind::UefiPayload,
-        kernel_file: None,
-        kernel_load_addr: None,
-        x86_zero_page_addr: None,
-        fdt: FdtSource::Platform,
-        dtb_addr: None,
-        src_dtb_addr: None,
-        bootargs: None,
-        print_x86_mtrrs: true,
-        compression,
-        firmware: None,
-        fit_file: None,
-        fit_config: None,
-        fit_parse: None,
-    }
+    pc_payload(PayloadKind::UefiPayload, compression)
 }
 
 /// Default x86 coreboot payload policy used by PC-compatible boards.
 #[must_use]
 pub fn x86_coreboot_payload(compression: Compression) -> PayloadConfig {
-    PayloadConfig {
-        kind: PayloadKind::Coreboot,
-        ..x86_uefi_payload(compression)
-    }
+    pc_payload(PayloadKind::Coreboot { file: None }, compression)
 }
 
-/// Bare ELF payload policy; the ELF comes from the build's `kernel` input.
+/// Bare ELF payload supplied by the build's `kernel` input.
 #[must_use]
 pub fn elf_payload(compression: Compression) -> PayloadConfig {
-    PayloadConfig {
-        kind: PayloadKind::CustomElf,
-        kernel_file: None,
-        kernel_load_addr: None,
-        x86_zero_page_addr: None,
-        fdt: FdtSource::Platform,
-        dtb_addr: None,
-        src_dtb_addr: None,
-        bootargs: None,
-        print_x86_mtrrs: false,
-        compression,
-        firmware: None,
-        fit_file: None,
-        fit_config: None,
-        fit_parse: None,
-    }
+    pc_payload(PayloadKind::CustomElf { file: None }, compression)
 }
 
 /// ECDSA P-384 signatures over SHA-256 file digests.

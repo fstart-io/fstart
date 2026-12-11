@@ -4,7 +4,9 @@ use fstart_core::ffs::{
     Compression, FileType, SegmentFlags, SegmentKind, Signature, VerificationKey,
 };
 use fstart_core::memory::{FlashLayout, IntelIfdFlashLayout};
-use fstart_core::{BoardConfig, FdtSource, FirmwareImagePolicy, RunsFrom, StageLayout};
+use fstart_core::{
+    BoardConfig, FdtSource, FirmwareImagePolicy, PayloadKind, RunsFrom, StageLayout,
+};
 use fstart_ffs::builder::{
     BootRootConfig, ExternalInputFile, FfsImageConfig, FileAlignment, FinalizedExternalFile,
     InputFile, InputRegion, InputSegment, build_image_with_root_and_fixups, finalize_initial_stage,
@@ -163,42 +165,58 @@ pub fn assemble(
         );
     }
 
-    let coreboot = config
-        .payload
-        .as_ref()
-        .is_some_and(|payload| payload.kind == fstart_core::PayloadKind::Coreboot);
-    if !payload_files.is_empty() && !coreboot {
+    if !payload_files.is_empty()
+        && !matches!(
+            config.payload.as_ref().map(|p| &p.kind),
+            Some(PayloadKind::Coreboot { .. })
+        )
+    {
         return Err("--payload-file is only for coreboot payloads".into());
     }
     if let Some(ref payload) = config.payload {
-        if payload.kind == fstart_core::PayloadKind::FitImage {
-            assemble_fit_payload(
+        let input_path = |file: Option<&str>| {
+            kernel_path
+                .map(PathBuf::from)
+                .or_else(|| file.map(|name| board_dir.join(name)))
+        };
+        match &payload.kind {
+            PayloadKind::FitImage(fit) => assemble_fit_payload(
                 files,
                 payload,
+                fit,
                 board_dir,
                 fit_path.or(kernel_path),
                 &mut ro_files,
-            )?;
-        } else if coreboot {
-            crate::coreboot_payload::add(
-                files,
-                payload,
-                board_dir,
-                kernel_path,
-                payload_files,
-                &mut ro_files,
-            )?;
-        } else if payload.kind == fstart_core::PayloadKind::CustomElf {
-            crate::elf_payload::add(files, payload, board_dir, kernel_path, &mut ro_files)?;
-        } else {
-            assemble_linux_payload(
-                files,
-                payload,
-                board_dir,
-                kernel_path,
-                firmware_path,
-                &mut ro_files,
-            )?;
+            )?,
+            PayloadKind::Coreboot { file } => {
+                let elf = input_path(file.as_deref())
+                    .ok_or("coreboot payload needs its ELF (--kernel)")?;
+                crate::coreboot_payload::add(
+                    files,
+                    payload.compression,
+                    &elf,
+                    payload_files,
+                    &mut ro_files,
+                )?;
+            }
+            PayloadKind::CustomElf { file } => {
+                let elf =
+                    input_path(file.as_deref()).ok_or("ELF payload needs its ELF (--kernel)")?;
+                crate::elf_payload::add(files, payload.compression, &elf, &mut ro_files)?;
+            }
+            PayloadKind::LinuxBoot(linux) => {
+                add_firmware_blob(files, payload, board_dir, firmware_path, &mut ro_files)?;
+                assemble_linux_payload(
+                    files,
+                    linux,
+                    payload.compression,
+                    input_path(linux.kernel_file.as_deref()),
+                    &mut ro_files,
+                )?;
+            }
+            PayloadKind::UefiPayload | PayloadKind::Shell => {
+                add_firmware_blob(files, payload, board_dir, firmware_path, &mut ro_files)?;
+            }
         }
 
         if let FdtSource::Override(ref dtb_name) = payload.fdt {
@@ -1368,38 +1386,15 @@ fn stage_loaded_via_stage_load(stages: &[fstart_core::StageConfig], stage_name: 
 fn assemble_fit_payload(
     files: &dyn Files,
     payload: &fstart_core::PayloadConfig,
+    settings: &fstart_core::FitPayload,
     board_dir: &Path,
     kernel_override: Option<&str>,
     ro_files: &mut Vec<InputFile>,
 ) -> Result<(), String> {
-    let fit_parse = payload
-        .fit_parse
-        .unwrap_or(fstart_core::FitParseMode::Buildtime);
-
-    let fit_path = kernel_override.map(PathBuf::from).or_else(|| {
-        payload
-            .fit_file
-            .as_ref()
-            .map(|f| board_dir.join(f.as_str()))
-    });
-
-    let fit_path = match fit_path {
-        Some(p) => p,
-        None => {
-            eprintln!(
-                "[fstart] warning: FIT image: no fit_file specified and no --kernel override"
-            );
-            return Ok(());
-        }
-    };
-
-    if !files.exists(&fit_path) {
-        eprintln!(
-            "[fstart] warning: FIT image not found: {}",
-            fit_path.display()
-        );
-        return Ok(());
-    }
+    let fit_path = kernel_override
+        .map(PathBuf::from)
+        .or_else(|| settings.file.as_ref().map(|f| board_dir.join(f.as_str())))
+        .ok_or("FIT payload needs an image (--fit or --kernel)")?;
 
     let fit_data = files
         .read(Path::new(&fit_path))
@@ -1408,9 +1403,9 @@ fn assemble_fit_payload(
     let fit = fstart_boot::fit::FitImage::parse(&fit_data)
         .map_err(|e| format!("failed to parse FIT image: {e:?}"))?;
 
-    let config_name = payload.fit_config.as_ref().map(|s| s.as_str());
+    let config_name = settings.config.as_deref();
 
-    match fit_parse {
+    match settings.parse {
         fstart_core::FitParseMode::Runtime => {
             ro_files.push(InputFile {
                 name: "fit_image".to_string(),
@@ -1438,7 +1433,7 @@ fn assemble_fit_payload(
             let kernel_load = boot
                 .kernel
                 .load_addr()
-                .unwrap_or(payload.kernel_load_addr.unwrap_or(0));
+                .unwrap_or(settings.kernel_load_addr.unwrap_or(0));
 
             ro_files.push(InputFile {
                 name: boot.kernel.name().to_string(),
@@ -1503,22 +1498,17 @@ fn assemble_fit_payload(
 
 fn assemble_linux_payload(
     files: &dyn Files,
-    payload: &fstart_core::PayloadConfig,
-    board_dir: &Path,
-    kernel_path: Option<&str>,
-    firmware_path: Option<&str>,
+    linux: &fstart_core::LinuxPayload,
+    compression: Compression,
+    kernel_file: Option<PathBuf>,
     ro_files: &mut Vec<InputFile>,
 ) -> Result<(), String> {
-    add_firmware_blob(files, payload, board_dir, firmware_path, ro_files)?;
-
-    if let Some(zero_page_addr) = payload.x86_zero_page_addr {
+    if let Some(x86) = &linux.x86 {
         let manifest = fstart_core::payload_manifest::X86LinuxManifest::encode(
-            payload
-                .kernel_load_addr
-                .unwrap_or(fstart_core::payload_manifest::X86_LINUX_DEFAULT_KERNEL_LOAD_ADDR),
-            zero_page_addr,
-            payload.bootargs.as_deref().unwrap_or(""),
-            payload.print_x86_mtrrs,
+            linux.kernel_load_addr,
+            x86.zero_page_addr,
+            linux.bootargs.as_deref().unwrap_or(""),
+            x86.print_mtrrs,
         )
         .map_err(str::to_owned)?;
         ro_files.push(InputFile {
@@ -1536,13 +1526,6 @@ fn assemble_linux_payload(
         });
     }
 
-    let kernel_file = kernel_path.map(PathBuf::from).or_else(|| {
-        payload
-            .kernel_file
-            .as_ref()
-            .map(|kf| board_dir.join(kf.as_str()))
-    });
-
     if let Some(ref k_path) = kernel_file {
         if files.exists(Path::new(&k_path)) {
             let kernel_data = files
@@ -1551,9 +1534,7 @@ fn assemble_linux_payload(
             // Kernel blobs are stored verbatim and the platform jumps to the
             // configured kernel_addr, so an ELF (vmlinux) would have its ELF
             // header executed — a silent hang at boot. Require flat images.
-            if payload.kind == fstart_core::PayloadKind::LinuxBoot
-                && kernel_data.starts_with(b"\x7fELF")
-            {
+            if kernel_data.starts_with(b"\x7fELF") {
                 return Err(format!(
                     "kernel blob {} is an ELF (vmlinux); Linux payloads are loaded \
                      verbatim at kernel_addr, so pass a flat kernel image instead \
@@ -1561,8 +1542,8 @@ fn assemble_linux_payload(
                     k_path.display()
                 ));
             }
-            let kernel_load_addr = payload.kernel_load_addr.unwrap_or(0);
-            let kernel_name = payload
+
+            let kernel_name = linux
                 .kernel_file
                 .as_ref()
                 .map(|kf| kf.to_string())
@@ -1576,8 +1557,8 @@ fn assemble_linux_payload(
                     kind: SegmentKind::Code,
                     data: kernel_data,
                     mem_size: None,
-                    load_addr: kernel_load_addr,
-                    compression: payload.compression,
+                    load_addr: linux.kernel_load_addr,
+                    compression,
                     flags: SegmentFlags::CODE,
                 }],
             });

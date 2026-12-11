@@ -488,28 +488,24 @@ fn resolve_virt(machine: VirtMachine, selection: BuildSelection) -> Result<Build
         }),
         security,
         payload: (payload != "halt").then(|| PayloadConfig {
-            kind: if payload == "linux" {
-                PayloadKind::LinuxBoot
-            } else {
-                PayloadKind::UefiPayload
+            kind: match kernel {
+                Some(range) => PayloadKind::LinuxBoot(LinuxPayload {
+                    kernel_file: Some(hstr(policy.kernel_file)),
+                    kernel_load_addr: range.base,
+                    x86: None,
+                    bootargs: None,
+                }),
+                None => PayloadKind::UefiPayload,
             },
-            kernel_file: kernel.map(|_| hstr(policy.kernel_file)),
-            kernel_load_addr: kernel.map(|r| r.base),
-            x86_zero_page_addr: None,
             fdt: FdtSource::Platform,
             dtb_addr: dtb.map(|r| r.base),
             src_dtb_addr: None,
-            bootargs: None,
-            print_x86_mtrrs: false,
             compression: crate::compression::PAYLOAD,
             firmware: runtime.map(|(range, kind, file)| FirmwareConfig {
                 kind,
                 file: hstr(file),
                 load_addr: range.base,
             }),
-            fit_file: None,
-            fit_config: None,
-            fit_parse: None,
         }),
         microcode: None,
         data_assets: vec![],
@@ -1175,48 +1171,37 @@ fn resolve_qemu(
         ))
     } else if let Some(p) = linux {
         Some(PayloadConfig {
-            kind: PayloadKind::LinuxBoot,
-            kernel_file: Some(hstr(p.kernel_file)),
-            kernel_load_addr: Some(p.kernel_addr),
-            x86_zero_page_addr: None,
+            kind: PayloadKind::LinuxBoot(LinuxPayload {
+                kernel_file: Some(hstr(p.kernel_file)),
+                kernel_load_addr: p.kernel_addr,
+                bootargs: Some(hstr(p.bootargs)),
+                x86: None,
+            }),
             fdt: match p.dtb_override {
                 Some(name) => FdtSource::Override(hstr(name)),
                 None => FdtSource::Platform,
             },
             dtb_addr: Some(p.dtb_addr),
             src_dtb_addr: None,
-            bootargs: Some(hstr(p.bootargs)),
-            print_x86_mtrrs: false,
             compression: crate::compression::PAYLOAD,
             firmware: Some(FirmwareConfig {
                 kind: FirmwareKind::RiscvDynamicFirmware,
                 file: hstr(p.firmware_file),
                 load_addr: p.firmware_addr,
             }),
-            fit_file: None,
-            fit_config: None,
-            fit_parse: None,
         })
     } else {
         Some(PayloadConfig {
             kind: PayloadKind::UefiPayload,
-            kernel_file: None,
-            kernel_load_addr: None,
-            x86_zero_page_addr: None,
             fdt: FdtSource::Platform,
             dtb_addr: None,
             src_dtb_addr: None,
-            bootargs: None,
-            print_x86_mtrrs: false,
             compression: crate::compression::PAYLOAD,
             firmware: policy.linux.as_ref().map(|p| FirmwareConfig {
                 kind: FirmwareKind::RiscvDynamicFirmware,
                 file: hstr(p.firmware_file),
                 load_addr: p.firmware_addr,
             }),
-            fit_file: None,
-            fit_config: None,
-            fit_parse: None,
         })
     };
     let assembly = Assembly {
@@ -1686,12 +1671,14 @@ mod tests {
             .unwrap();
             assert_eq!(linux.payload, "linux");
             let payload = linux.ffs_assembly().unwrap().payload.clone().unwrap();
-            assert!(matches!(payload.kind, PayloadKind::LinuxBoot));
-            assert_eq!(payload.kernel_file.unwrap().as_str(), "Image-riscv64");
-            assert_eq!(payload.kernel_load_addr, Some(0x8400_0000));
+            let PayloadKind::LinuxBoot(kernel) = payload.kind else {
+                panic!("expected Linux")
+            };
+            assert_eq!(kernel.kernel_file.unwrap().as_str(), "Image-riscv64");
+            assert_eq!(kernel.kernel_load_addr, 0x8400_0000);
             assert_eq!(payload.dtb_addr, Some(0x8f00_0000));
             assert_eq!(
-                payload.bootargs.unwrap().as_str(),
+                kernel.bootargs.unwrap().as_str(),
                 "console=ttySIF0 earlycon=sbi"
             );
             let firmware = payload.firmware.unwrap();

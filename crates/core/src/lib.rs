@@ -47,7 +47,7 @@ pub use acpi::{
 #[cfg(feature = "host")]
 pub use board::{
     BoardBuildPolicy, BoardConfig, FdtSource, FirmwareConfig, FirmwareImagePolicy, FitParseMode,
-    PayloadConfig, PayloadKind,
+    FitPayload, LinuxPayload, PayloadConfig, PayloadKind, X86LinuxBoot,
 };
 #[cfg(feature = "host")]
 pub use builder::{
