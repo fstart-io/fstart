@@ -174,6 +174,9 @@ pub fn train(
         let smn = unsafe { Smn::on_bus(GlobalEcam, n.bus) };
         ports::program(&smn, n.rb, table).map_err(|_| "Brh devfn remap write/readback")?;
     }
+    session
+        .enable_brh_aer(&mapped, timer)
+        .map_err(|_| "Brh MPIO AER straps")?;
     session.advance(timer).map_err(|_| "Brh MPIO CONFIGURE")?;
     session
         .advance(timer)

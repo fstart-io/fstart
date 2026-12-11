@@ -89,6 +89,10 @@ fn firmware(hw: &SmnSpace, address: u32, _: u32) {
             // Only between map and configure.
             assert_eq!(hw.get(PHASE), 1);
             assert_eq!(args[2..], [0; 4]);
+            if brh {
+                let index = [0x63, 7, 0xf1, 0x4d, 0xf3, 0x4e, 0xf2][hw.get(STRAPS) as usize];
+                assert_eq!(args[..2], [0x1_0000 | index, 1]);
+            }
             hw.set(STRAPS, hw.get(STRAPS) + 1);
         }
         msg::UBM_PERST => {
@@ -291,8 +295,11 @@ fn cold_ubm_composes_replied_lanes_with_ask_perst_and_lbid() {
     )
     .unwrap();
     assert_eq!((map[0].ios, map[0].slot, map[0].devfn), (1, 0, 9));
+    owner.enable_brh_aer(&map, &timer).unwrap();
+    assert_eq!(hw.get(STRAPS), 7);
     assert_eq!(owner.release_ubm_perst(1, 0, 0, &timer), Err(Error::State));
     owner.advance(&timer).unwrap();
+    assert_eq!(owner.enable_brh_aer(&map, &timer), Err(Error::State));
     owner.advance(&timer).unwrap();
     owner.release_ubm_perst(1, 0, 0, &timer).unwrap();
     owner.advance(&timer).unwrap();

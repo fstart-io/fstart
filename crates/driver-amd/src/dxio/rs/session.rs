@@ -502,6 +502,33 @@ impl<A: SmnAccess> Session<A> {
         self.state = State::Mapped;
         Ok(())
     }
+    /// Advertise AER and ECRC once per mapped Brh core before CONFIGURE.
+    pub fn enable_brh_aer(
+        &mut self,
+        bindings: &[super::ports::Binding],
+        timer: &dyn Timer,
+    ) -> Result<(), Error> {
+        use crate::dxio::brh::ports::{AER_STRAPS, strap_instance};
+        self.require(State::Mapped)?;
+        if !self.prepared.brh {
+            return Err(Error::Unsupported);
+        }
+        let mut cores = [false; 9];
+        for binding in bindings {
+            cores[strap_instance(binding).ok_or(Error::Unsupported)?] = true;
+        }
+        for (core, active) in cores.into_iter().enumerate() {
+            if active {
+                for index in AER_STRAPS {
+                    let strap = ((core as u32) << 16) | u32::from(index);
+                    self.exchange(mailbox::msg::WRITE_STRAP, [strap, 1, 0, 0, 0, 0], timer)?;
+                }
+            }
+        }
+        self.state = State::Mapped;
+        Ok(())
+    }
+
     /// Release a cold UBM DFC's own PERST# after the board reset. The
     /// controller is already past CONFIGURE and its PERST callout.
     pub fn release_ubm_perst(
