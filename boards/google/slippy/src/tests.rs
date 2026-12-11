@@ -151,7 +151,6 @@ fn alc283_matches_cim_and_beep_tables() {
     );
 }
 
-#[cfg(feature = "acpi")]
 #[test]
 fn absent_i2c_controller_has_no_children_and_tpm2_has_a_table() {
     use fstart_acpi::device::AcpiDevice;
@@ -193,7 +192,6 @@ fn absent_i2c_controller_has_no_children_and_tpm2_has_a_table() {
     }
 }
 
-#[cfg(feature = "acpi")]
 #[test]
 fn board_dsdt_round_trip() {
     use fstart_acpi::device::AcpiDevice;

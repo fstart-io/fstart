@@ -3,12 +3,10 @@
 //! Sunrise Point-LP PCH, Microchip MEC1653 / Lenovo H8 EC, and PMH7 hub.
 #![no_std]
 
-#[cfg(feature = "acpi")]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-#[cfg(feature = "acpi")]
 pub mod acpi;
 pub mod gpio;
 pub mod hda;

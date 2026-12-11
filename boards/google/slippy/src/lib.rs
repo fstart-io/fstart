@@ -6,7 +6,6 @@
 #![no_std]
 #[cfg(test)]
 extern crate std;
-#[cfg(feature = "acpi")]
 pub mod acpi;
 mod config;
 mod hda;

@@ -4,7 +4,6 @@
 #[cfg(test)]
 extern crate std;
 
-#[cfg(feature = "acpi")]
 pub mod acpi;
 pub mod config;
 pub mod mainboard;
@@ -13,5 +12,5 @@ pub mod smm;
 
 pub struct Board;
 pub use config::*;
-#[cfg(all(test, feature = "acpi"))]
+#[cfg(test)]
 mod tests;

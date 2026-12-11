@@ -3,10 +3,8 @@
 //! Sunrise Point-H PCH and an NCT6687D Super I/O (experimental).
 #![no_std]
 
-#[cfg(feature = "acpi")]
 extern crate alloc;
 
-#[cfg(feature = "acpi")]
 pub mod acpi;
 pub mod gpio;
 pub mod hda;
