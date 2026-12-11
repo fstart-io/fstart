@@ -5,6 +5,20 @@ use crate::gma::error::GmaError;
 use crate::gma::mmio::Mmio;
 use crate::gma::mode::Mode;
 use crate::gma::port_detect::{self, PortDetectState};
+
+/// GMCH port presence and hotplug ([`GenerationOps::port_detect`] for
+/// i945 and G45).
+pub(crate) fn legacy_gmch_port_detect(
+    mmio: &Mmio,
+    cpu: Cpu,
+    initialize: bool,
+) -> Option<PortDetectState> {
+    Some(if initialize {
+        port_detect::initialize_legacy_gmch(mmio, cpu)
+    } else {
+        port_detect::legacy_gmch_detected(mmio, cpu)
+    })
+}
 use crate::gma::state::GenerationState;
 use crate::gma::types::{Cpu, Generation, Pipe, Plane, Port};
 
@@ -26,6 +40,13 @@ pub(crate) fn output_pipe<G: GenerationOps>(
             .iter()
             .find(|pipe| crate::gma::port::legacy_gmch_port_can_use_pipe(cpu, port, **pipe))
             .ok_or(GmaError::UnsupportedPort)?,
+        // Lynx Point's one FDI receiver takes pipe A (Linux `intel_crt_init`).
+        Generation::Haswell if port == Port::Vga => {
+            if !available.contains(&Pipe::A) {
+                fstart_log::warn!("intel-gma: VGA needs pipe A, which another output took");
+            }
+            Pipe::A
+        }
         Generation::Skylake
             if !matches!(
                 port,
@@ -157,18 +178,26 @@ pub(crate) trait GenerationOps: sealed::Sealed {
 
     /// libgfxinit `Port_Detect.Initialize`: the ports that may carry a
     /// display. With `initialize`, hotplug detection is (re)armed as well.
-    fn port_detect(mmio: &Mmio, cpu: Cpu, initialize: bool) -> Option<PortDetectState> {
-        Some(if initialize {
-            port_detect::initialize_legacy_gmch(mmio, cpu)
-        } else {
-            port_detect::legacy_gmch_detected(mmio, cpu)
-        })
+    /// `None` accepts every configured port; the GMCH port registers this
+    /// could read exist only on the generations that implement it.
+    fn port_detect(_mmio: &Mmio, _cpu: Cpu, _initialize: bool) -> Option<PortDetectState> {
+        None
     }
 
+    /// Whether `port` can drive `mode`; probing takes the first EDID mode
+    /// that passes.
+    fn accepts_mode(_cpu: Cpu, _port: Port, _mode: &Mode) -> bool {
+        true
+    }
+
+    /// Whether [`Self::hotplug_detect`] reports real events. Without it, a
+    /// port that failed is simply probed again at the hotplug poll cadence.
+    const HOTPLUG: bool = false;
+
     /// libgfxinit `Port_Detect.Hotplug_Detect`: report and clear a pending
-    /// hotplug event of `port`.
-    fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
-        port_detect::hotplug_detect(mmio, port)
+    /// hotplug event of `port`. Without hotplug detection, never.
+    fn hotplug_detect(_mmio: &Mmio, _port: Port) -> Result<bool, GmaError> {
+        Ok(false)
     }
 
     /// Power panels before probing them (libgfxinit `Scan_Ports`).

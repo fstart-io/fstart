@@ -669,7 +669,103 @@ register_bitfields! [u32,
     /// Sandy Bridge+ PCH transcoder chicken bits (`TRANSx_CHICKEN2`).
     pub TRANS_CHICKEN2 [
         /// Take timings from the transcoder (`Has_Trans_Timing_Ovrrde`).
-        TIMING_OVERRIDE OFFSET(31) NUMBITS(1) []
+        TIMING_OVERRIDE OFFSET(31) NUMBITS(1) [],
+        /// Lynx Point: frame start delay, matching the CPU transcoder's.
+        FRAME_START_DELAY OFFSET(27) NUMBITS(2) []
+    ],
+
+    /// Lynx Point `SOUTH_CHICKEN2` (0xc2004, 32 bits).
+    pub SOUTH_CHICKEN2 [
+        /// FDI mPHY sideband reset acknowledge.
+        FDI_MPHY_IOSFSB_RESET_STATUS OFFSET(13) NUMBITS(1) [],
+        /// FDI mPHY sideband reset request.
+        FDI_MPHY_IOSFSB_RESET_CTL OFFSET(12) NUMBITS(1) [],
+        /// Backlight PWM granularity: 1 = 16 steps, 0 = 128.
+        LPT_PWM_GRANULARITY OFFSET(5) NUMBITS(1) []
+    ],
+
+    /// Lynx Point sideband interface control and status (`SBI_CTL_STAT`,
+    /// 0xc6008, 32 bits). `SBI_ADDR` (0xc6000) holds the target register in
+    /// bits 31:16, `SBI_DATA` (0xc6004) the dword.
+    pub SBI_CTL_STAT [
+        /// Endpoint of the access.
+        DESTINATION OFFSET(16) NUMBITS(1) [
+            Iclk = 0,
+            Mphy = 1
+        ],
+        /// Opcode: I/O space for the mPHY, config space for iCLK.
+        OPCODE OFFSET(8) NUMBITS(8) [
+            IoRead = 2,
+            IoWrite = 3,
+            ConfigRead = 6,
+            ConfigWrite = 7
+        ],
+        /// Completion status of the last access.
+        RESPONSE OFFSET(1) NUMBITS(2) [
+            Success = 0,
+            Fail = 1
+        ],
+        /// Set to start an access; clears when it completes.
+        BUSY OFFSET(0) NUMBITS(1) []
+    ],
+
+    /// iCLK spread-spectrum control (sideband `SSCCTL` 0x020c for
+    /// CLKOUT_DP, `SSCCTL6` 0x060c for the iCLKIP pixel clock).
+    pub SBI_SSCCTL [
+        /// Bypass the spread modulator.
+        PATHALT OFFSET(3) NUMBITS(1) [],
+        /// Stop the clock output.
+        DISABLE OFFSET(0) NUMBITS(1) []
+    ],
+
+    /// iCLK divider and phase (sideband `SSCDIVINTPHASE` 0x0200,
+    /// `SSCDIVINTPHASE6` 0x0600).
+    pub SBI_SSCDIVINTPHASE [
+        /// Phase direction.
+        DIR OFFSET(15) NUMBITS(1) [],
+        /// Phase increment, in 1/64 of the integer divider.
+        INCVAL OFFSET(8) NUMBITS(7) [],
+        /// Integer divider minus two.
+        DIVSEL OFFSET(1) NUMBITS(7) [],
+        /// Latch the new divider.
+        PROPAGATE OFFSET(0) NUMBITS(1) []
+    ],
+
+    /// iCLKIP final divider (sideband `SSCAUXDIV6`, 0x0610).
+    pub SBI_SSCAUXDIV [
+        /// Divide the output by two more.
+        FINALDIV2SEL OFFSET(4) NUMBITS(1) []
+    ],
+
+    /// CLKOUT_DP buffer (sideband `DBUFF0` 0x2a00 on Lynx Point-H,
+    /// `GEN0` 0x1f00 on Lynx Point-LP).
+    pub SBI_GEN0 [
+        /// Set to enable the CLKOUT_DP output buffer.
+        CFG_BUFFENABLE_DISABLE OFFSET(0) NUMBITS(1) []
+    ],
+
+    /// Lynx Point pixel clock gate (`PIXCLK_GATE`, 0xc6020, 32 bits).
+    pub PIXCLK_GATE [
+        /// Pass the iCLKIP clock to the PCH transcoder.
+        UNGATE OFFSET(0) NUMBITS(1) []
+    ],
+
+    /// Haswell `SPLL_CTL` (0x46020, 32 bits).
+    pub SPLL_CTL [
+        ENABLE OFFSET(31) NUMBITS(1) [],
+        /// Reference clock.
+        REFERENCE OFFSET(28) NUMBITS(2) [
+            Bclk = 0,
+            PchSsc = 1,
+            NonSsc = 2,
+            Lcpll = 3
+        ],
+        /// Output frequency.
+        FREQUENCY OFFSET(26) NUMBITS(2) [
+            Mhz810 = 0,
+            Mhz1350 = 1,
+            Mhz2700 = 2
+        ]
     ],
 
     /// PCH digital port hotplug control (`SHOTPLUG_CTL`, 0xc4030).
@@ -865,6 +961,10 @@ register_bitfields! [u32,
     pub FDI_RX_CTL [
         /// Enable FDI receiver.
         FDI_RX_ENABLE OFFSET(31) NUMBITS(1) [],
+        /// Lynx Point: lane polarity reversed (reuses the BPC field).
+        POLARITY_REVERSED_LPT OFFSET(16) NUMBITS(1) [],
+        /// Lynx Point: lane reversal override.
+        LINK_REVERSAL_OVERRIDE OFFSET(15) NUMBITS(1) [],
         /// Frame-start error correction enable.
         FS_ERROR_CORRECTION_ENABLE OFFSET(27) NUMBITS(1) [],
         /// Frame-end error correction enable.

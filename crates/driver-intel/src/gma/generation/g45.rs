@@ -41,6 +41,19 @@ impl sealed::Sealed for G45 {}
 
 impl GenerationOps for G45 {
     const GENERATION: Generation = Generation::G45;
+    const HOTPLUG: bool = true;
+
+    fn port_detect(
+        mmio: &Mmio,
+        cpu: Cpu,
+        initialize: bool,
+    ) -> Option<crate::gma::port_detect::PortDetectState> {
+        super::legacy_gmch_port_detect(mmio, cpu, initialize)
+    }
+
+    fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
+        crate::gma::port_detect::hotplug_detect(mmio, port)
+    }
 
     fn init_display(ctx: &mut GmaContext<'_>, mode: Mode) -> Result<(), GmaError> {
         let port = selected_port(ctx)?;

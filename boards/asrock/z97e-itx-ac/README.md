@@ -91,10 +91,12 @@ Not ported from the vendor:
   Broadwell MRC.bin. fstart has no MRC path, and its native raminit does not
   support Broadwell CPUs (i5-5675C, i7-5775C). Haswell and Haswell Refresh
   (`06-3c`) only.
-- **No VGA through DVI-I.** libgfxinit drives the DVI-I analog pins through
-  the PCH DAC (`Analog`); fstart's Haswell GMA has no FDI/CRT path. The DVI-I
-  digital link (DDI-B), DisplayPort (DDI-C, DP or dual-mode HDMI) and HDMI
-  (DDI-D) are configured.
+- **VGA through DVI-I** (passive DVI-to-VGA adapter) runs over FDI to the
+  PCH DAC. Two FDI lanes with spread headroom carry about 171 MHz, below
+  the DAC's own 180 MHz: 1920x1080@60 and reduced-blanking 1920x1200@60
+  (154 MHz) fit, the 193 MHz 1920x1200@60 timing does not. No interlaced
+  modes. It always takes pipe A, so a VGA monitor becomes the
+  primary display.
 - **No TPM.** coreboot lists the LPC TPM header (`pc80/tpm`); fstart does
   not probe it.
 - **AC-loss "keep"** uses the NCT6776's hardware previous-state mode.

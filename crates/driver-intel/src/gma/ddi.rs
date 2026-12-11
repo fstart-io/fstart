@@ -43,7 +43,7 @@ register_bitfields! [u32,
         PORT_REVERSAL OFFSET(16) NUMBITS(1) [],
         IDLE_STATUS OFFSET(7) NUMBITS(1) [],
         DDI_A_LANE_CAP OFFSET(4) NUMBITS(1) [],
-        PORT_WIDTH OFFSET(1) NUMBITS(2) [
+        PORT_WIDTH OFFSET(1) NUMBITS(3) [
             OneLane = 0,
             TwoLanes = 1,
             FourLanes = 3
@@ -115,6 +115,13 @@ register_bitfields! [u32,
             Pattern3 = 4
         ],
         SCRAMBLE_DISABLE OFFSET(7) NUMBITS(1) []
+    ],
+
+    /// DisplayPort transport status (`DP_TP_STATUS`, DP_TP_CTL + 4).
+    pub DP_TP_STATUS_REG [
+        MIN_IDLES_SENT OFFSET(25) NUMBITS(1) [],
+        /// DDI E: the FDI receiver finished auto-training.
+        FDI_AUTOTRAIN_DONE OFFSET(12) NUMBITS(1) []
     ]
 ];
 
