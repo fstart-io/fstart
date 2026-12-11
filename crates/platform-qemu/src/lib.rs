@@ -41,6 +41,8 @@ pub mod messages {
     pub const READY: &str = "ramstage: ready for payload";
     /// `<machine>: PCI root ready (N devices)`.
     pub const PCI_ROOT_READY: &str = "PCI root ready";
+    /// Logged when q35 runs its monolithic stage under the above-4 GiB XIP alias.
+    pub const XIP_ALIAS_SMM_SKIPPED: &str = "skipping SMM relocation under monolithic XIP alias";
 }
 
 pub mod facts;
@@ -54,6 +56,7 @@ pub use fstart_arch as arch_runtime;
 #[cfg(feature = "stage")]
 #[doc(hidden)]
 pub use fstart_stage as stage_runtime;
+
 /// Declare a board's stage `main`: `fstart_platform_qemu::entry!(main);`.
 /// RISC-V boards that can launch CrabEFI also name the function OpenSBI
 /// returns to: `entry!(main, sbi_resume: resume);`.
@@ -140,6 +143,24 @@ pub const QEMU_Q35_RAM_BASE: u64 = 0x0010_0000;
 pub const QEMU_Q35_RAM_SIZE: u64 = 0x3ff0_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_DATA_ADDR: u64 = 0x0100_0000;
+/// Top-of-4-GiB RO prolog window for x86_64 q35 split prolog+body images.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
+pub const QEMU_Q35_PROLOG_BASE: u64 = 0xffff_8000;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
+pub const QEMU_Q35_PROLOG_SIZE: u64 = 0x0000_8000;
+/// XIP alias virtual base (`PDPT[511]`, 511 GiB): high inside `PML4[0]` so
+/// q35's 64-bit PCI MMIO window (`MMIO64_LIMIT = QEMU_Q35_XIP_ALIAS_VADDR`)
+/// cannot allocate a BAR here.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
+pub const QEMU_Q35_XIP_ALIAS_VADDR: u64 = 0x0000_007f_c000_0000;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
+pub const QEMU_Q35_XIP_ALIAS_SIZE: u64 = 0x0020_0000;
+/// Reserved 32 KiB DRAM region below `QEMU_Q35_DATA_ADDR` holding the prolog's
+/// initial page tables (outside the body image, BSS, heap, and stack).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
+pub const QEMU_Q35_PROLOG_TABLES_BASE: u64 = 0x00fe_0000;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
+pub const QEMU_Q35_PROLOG_TABLES_SIZE: u64 = 0x0000_8000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_STACK_SIZE: u32 = 0x0040_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -215,10 +236,25 @@ mod stage {
     use crate::q35::Q35HostBridge;
     use crate::{QEMU_Q35_ACPI_BUFFER_SIZE, QEMU_Q35_PLATFORM_NODE, QemuQ35Config};
 
+    /// Whether this stage was linked and entered at the above-4 GiB XIP alias.
+    #[cfg(target_arch = "x86_64")]
+    fn running_at_alias() -> bool {
+        (run_q35 as *const () as u64) >= crate::QEMU_Q35_XIP_ALIAS_VADDR
+    }
+
     /// The board's verified `FSMM` handler image (`smm.bin`) from FFS, when
     /// present. `None` without an SMM image; MP setup then skips SMM
     /// relocation and SMRAM stays unlocked.
     fn smm_image() -> Option<&'static [u8]> {
+        #[cfg(target_arch = "x86_64")]
+        if running_at_alias() {
+            // q35 is one monolithic stage, so under the XIP alias the whole
+            // stage runs above 4 GiB and the SMM relocation callback address
+            // is rejected (it must sit below 4 GiB). Real Intel boards do not
+            // hit this because only their pre-RAM bootblock runs at the alias.
+            fstart_log::info!("qemu-q35: {}", crate::messages::XIP_ALIAS_SMM_SKIPPED);
+            return None;
+        }
         fstart_core::services::ffs_context::read_verified_asset(fstart_core::ffs::SMM_IMAGE_ASSET)
     }
 
@@ -273,6 +309,15 @@ mod stage {
             let count = self.fw_cfg.detect_memory(self.e820.entries_mut())?;
             let total = self.fw_cfg.total_ram_bytes()?;
             self.e820.set_detected(count, total)?;
+            #[cfg(target_arch = "x86_64")]
+            if running_at_alias() {
+                // Keep the prolog's alias page-table frames reserved because
+                // `IdentityTables::preserve_xip_alias` retains that subtree.
+                self.e820.reserve_range(
+                    crate::QEMU_Q35_PROLOG_TABLES_BASE,
+                    crate::QEMU_Q35_PROLOG_TABLES_SIZE,
+                )?;
+            }
             self.reserve_tseg()?;
             fstart_log::info!(
                 "Detected {} MiB RAM, {} e820 entries from {}",
@@ -380,8 +425,18 @@ mod stage {
                 .map(|window| (window.base, window.size));
             // SAFETY: BSP only, before APs and the payload; the frames come
             // from the firmware heap, identity mapped by the entry tables.
-            let tables =
+            let mut tables =
                 unsafe { fstart_arch::x86::boot::paging::IdentityTables::build(ram.chain(bars))? };
+            if running_at_alias() {
+                // SAFETY: current CR3 holds the live XIP alias subtree in the
+                // reserved prolog-tables range; keep it mapped across CR3 swap.
+                unsafe {
+                    tables.preserve_xip_alias(
+                        fstart_arch::x86::boot::paging::read_cr3(),
+                        crate::QEMU_Q35_XIP_ALIAS_VADDR,
+                    )?;
+                }
+            }
             let base = unsafe { tables.install() };
             fstart_log::info!("qemu-q35: identity tables at {:#x}", base);
             Ok(())

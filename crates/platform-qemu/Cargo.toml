@@ -8,7 +8,7 @@ license.workspace = true
 default = []
 virt-riscv64 = ["stage"]
 virt-aarch64 = ["stage", "fstart-arch/aarch64-el2-relocate-entry"]
-host = ["dep:fstart-image-build", "dep:serde_json", "fstart-core/host"]
+host = ["dep:fstart-image-build", "dep:serde", "dep:serde_json", "fstart-core/host"]
 # Firmware policy belongs to this platform, not per-board forwarding recipes.
 bundle-riscv64 = ["virt-riscv64", "riscv64", "virt-image"]
 bundle-armv7 = ["stage", "armv7", "virt-image"]
@@ -51,6 +51,7 @@ smbios = ["fstart-stage?/smbios"]
 
 [dependencies]
 fstart-image-build = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }
 fstart-core = { workspace = true }
 fstart-arch = { workspace = true }

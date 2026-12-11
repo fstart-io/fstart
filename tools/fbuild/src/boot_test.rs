@@ -177,9 +177,13 @@ impl Runner {
         }
 
         let payload = PayloadChoice::from_str(&test.payload, false).ok();
-        let built = Resolved::load(root, board, PlanArgs::default().selection(payload)).and_then(
-            |resolved| crate::board_tool::qemu_image(board, &resolved, true, supplied, &assemble),
-        );
+        let mut selection = PlanArgs::default().selection(payload);
+        for (name, value) in &test.options {
+            selection.set_option(name, value.clone());
+        }
+        let built = Resolved::load(root, board, selection).and_then(|resolved| {
+            crate::board_tool::qemu_image(board, &resolved, true, supplied, &assemble)
+        });
         let built = match built {
             Ok(built) => built,
             Err(e) => return Verdict::Fail(format!("build: {e}")),

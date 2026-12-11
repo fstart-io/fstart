@@ -715,6 +715,8 @@ macro_rules! postcar_stash_reset {
 
 #[cfg(target_arch = "x86_64")]
 mod long_mode;
+#[cfg(target_arch = "x86_64")]
+pub mod prolog;
 #[cfg(target_arch = "x86")]
 mod protected_mode;
 #[cfg(target_arch = "x86_64")]

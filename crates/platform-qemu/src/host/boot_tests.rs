@@ -4,7 +4,7 @@
 //! recipe, so a test boots the machine as `fbuild qemu` does.
 
 use crate::facts::VirtMachine;
-use crate::messages::{PCI_ROOT_READY, RAMSTAGE_ENTERED, READY};
+use crate::messages::{PCI_ROOT_READY, RAMSTAGE_ENTERED, READY, XIP_ALIAS_SMM_SKIPPED};
 use fstart_arch::messages::{
     MP_COMPLETE, SMI_ENABLE_LOCKED, SMI_RETURNED, SMM_RELOCATED, SMRAM_LOCKED,
 };
@@ -105,6 +105,24 @@ pub(super) fn boot_tests(machine: VirtMachine) -> Vec<BootTest> {
             measured("tpm12-crabefi", "uefi", Tpm12, &[Sha1]),
             measured("tpm20-crabefi", "uefi", Tpm20, &[Sha1, Sha256]),
             measured("tpm20-crabefi-sha384", "uefi", Tpm20, &[Sha256, Sha384]),
+            // Exercise the XIP-alias prolog/body shape used by Intel boards.
+            // Monolithic q35 runs above 4 GiB here, so SMM relocation is skipped.
+            BootTest::new("halt-xip-alias", "halt")
+                .option("entry-mode", "xip-alias")
+                .expect(RAMSTAGE_ENTERED)
+                .expect(PCI_ROOT_READY)
+                .expect(XIP_ALIAS_SMM_SKIPPED)
+                .expect(READY),
+            BootTest::new("halt-smp4-hotplug-xip-alias", "halt")
+                .option("entry-mode", "xip-alias")
+                .smp("4,maxcpus=8")
+                .expect(format!("{MP_COMPLETE} (4 CPUs)"))
+                .expect(XIP_ALIAS_SMM_SKIPPED)
+                .expect(READY),
+            BootTest::new("uefi-xip-alias", "uefi")
+                .option("entry-mode", "xip-alias")
+                .expect(XIP_ALIAS_SMM_SKIPPED)
+                .expect(CRABEFI_FINISHED),
         ],
         // 32-bit stages on a CPU without long mode (-cpu coreduo).
         VirtMachine::Q35ProtectedMode => vec![halt(), smm("halt-smp2", 2, "")],

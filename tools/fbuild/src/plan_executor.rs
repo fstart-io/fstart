@@ -656,7 +656,11 @@ fn execute(
                 expectations,
             )?;
             let flat = selection.directory.join("stage.bin");
-            crate::build_board::write_flat_binary(&elf, &flat)?;
+            crate::build_board::write_flat_binary_in_span(
+                &elf,
+                &flat,
+                expectations.stored.first().copied(),
+            )?;
             let size = fs::metadata(&flat).map_err(|e| e.to_string())?.len();
             if size > *flat_capacity {
                 return Err("flat image exceeds its load window".into());

@@ -1915,6 +1915,7 @@ dependencies = [
  "fstart-stage",
  "fstart-tcg",
  "heapless",
+ "serde",
  "serde_json",
  "spin",
  "ufmt",

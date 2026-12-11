@@ -86,6 +86,7 @@ impl IntelPlan {
             })),
             data_assets: self.data_assets.clone(),
             file_assets: vec![],
+            file_alignments: vec![],
             smm: Some(crate::build_plan::SmmFfsImage {
                 unit: "smm".into(),
                 amd_tseg_check: None,

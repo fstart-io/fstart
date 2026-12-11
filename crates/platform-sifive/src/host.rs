@@ -209,6 +209,7 @@ pub fn resolve(
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
+        file_alignments: vec![],
         smm: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,

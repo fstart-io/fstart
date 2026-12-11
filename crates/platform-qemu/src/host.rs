@@ -6,13 +6,13 @@ use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
         BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly as Assembly,
-        ImageOperation, ImageStep, InputFile, SmmRelocation, SmmUnit, UnitOutput,
+        FileAlignment, ImageOperation, ImageStep, InputFile, SmmRelocation, SmmUnit, UnitOutput,
     },
     layout::EncodedLayout,
-    linker::Xip,
-    plan::{BuildSelection, HostPlan, NoOptions, PlanError, ResolvedPlan, Span},
+    linker::{X86BodyShape, X86PrologBody, Xip},
+    plan::{BuildSelection, HostPlan, PlanError, ResolvedPlan, Span},
     run::{RunArtifact, RunDisk, RunMedia, RunRecipe},
-    x86_flash::X86FlashAssembly,
+    x86_flash::{X86FlashAssembly, X86PrologBodyFlash},
 };
 use std::{
     boxed::Box,
@@ -24,12 +24,29 @@ use std::{
 
 mod boot_tests;
 
+/// Platform-owned `--option`s for QEMU plans.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct QemuOptions {
+    /// Entry mechanism for x86_64 `qemu-q35`: `load-and-jump` (default) or `xip-alias`.
+    pub entry_mode: Option<String>,
+}
+
+/// Split prolog+body entry mechanism selected for x86_64 `qemu-q35`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Q35EntryMode {
+    /// Body linked in DRAM; RO prolog copies it from flash and jumps.
+    LoadAndJump,
+    /// Body linked at `QEMU_Q35_XIP_ALIAS_VADDR`; RO prolog maps it XIP.
+    XipAlias,
+}
+
 pub struct Plan<B>(core::marker::PhantomData<B>);
 impl<B: VirtBoardFacts> HostPlan<B> for Plan<B> {
-    type Options = NoOptions;
+    type Options = QemuOptions;
 
-    fn resolve(selection: BuildSelection, _: NoOptions) -> Result<ResolvedPlan, PlanError> {
-        resolve(B::MACHINE, selection)
+    fn resolve(selection: BuildSelection, options: QemuOptions) -> Result<ResolvedPlan, PlanError> {
+        resolve_with_options(B::MACHINE, selection, options)
     }
 }
 
@@ -210,17 +227,36 @@ const X86_FLASH: &str = "flash";
 
 /// The image steps of a machine model after its FFS: q35 boots the
 /// top-mapped x86 flash composed from the FFS and the linked stage.
-fn flash_steps(machine: VirtMachine, policy: &QemuPolicy) -> Vec<ImageStep> {
+fn flash_steps(
+    machine: VirtMachine,
+    policy: &QemuPolicy,
+    entry_mode: Option<Q35EntryMode>,
+) -> Vec<ImageStep> {
     match (machine.is_q35(), &policy.link) {
-        (true, QemuLink::X86 { flash, .. }) => vec![ImageStep::new(
-            X86_FLASH,
-            ImageOperation::X86Flash(Box::new(X86FlashAssembly {
-                ffs: ImageStep::FFS.into(),
-                stage_unit: "stage".into(),
-                size: flash.size,
-                ffs_offset: policy.firmware_image.base - flash.base,
-            })),
-        )],
+        (true, QemuLink::X86 { flash, ram }) => {
+            let prolog = span(crate::QEMU_Q35_PROLOG_BASE, crate::QEMU_Q35_PROLOG_SIZE);
+            let prolog_body = entry_mode.map(|mode| {
+                let body_entry = match mode {
+                    Q35EntryMode::LoadAndJump => ram.base,
+                    Q35EntryMode::XipAlias => crate::QEMU_Q35_XIP_ALIAS_VADDR,
+                };
+                X86PrologBodyFlash {
+                    prolog,
+                    body_entry,
+                    tables_base: crate::QEMU_Q35_PROLOG_TABLES_BASE,
+                }
+            });
+            vec![ImageStep::new(
+                X86_FLASH,
+                ImageOperation::X86Flash(Box::new(X86FlashAssembly {
+                    ffs: ImageStep::FFS.into(),
+                    stage_unit: "stage".into(),
+                    size: flash.size,
+                    ffs_offset: policy.firmware_image.base - flash.base,
+                    prolog_body,
+                })),
+            )]
+        }
         _ => vec![],
     }
 }
@@ -314,15 +350,27 @@ fn qemu_recipe(machine: VirtMachine) -> RunRecipe {
 }
 
 pub fn resolve(machine: VirtMachine, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
+    let options = selection.options::<QemuOptions>()?;
+    resolve_with_options(machine, selection, options)
+}
+
+fn resolve_with_options(
+    machine: VirtMachine,
+    selection: BuildSelection,
+    options: QemuOptions,
+) -> Result<BuildPlan, PlanError> {
     selection.reject_debug()?;
     match machine {
         VirtMachine::Riscv64 | VirtMachine::Armv7 | VirtMachine::Aarch64 => {
+            if options.entry_mode.is_some() {
+                return Err("entry-mode is only supported on qemu-q35".into());
+            }
             resolve_virt(machine, selection)
         }
         VirtMachine::Q35
         | VirtMachine::Q35ProtectedMode
         | VirtMachine::Sbsa
-        | VirtMachine::SifiveU => resolve_qemu(machine, selection),
+        | VirtMachine::SifiveU => resolve_qemu(machine, selection, options),
     }
 }
 
@@ -458,6 +506,7 @@ fn resolve_virt(machine: VirtMachine, selection: BuildSelection) -> Result<Build
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
+        file_alignments: vec![],
         smm: None,
         full_flash_image: true,
         boot_image_format: BootImageFormat::None,
@@ -847,12 +896,28 @@ fn qemu_q35_linker_script(
     Ok(out)
 }
 
-fn resolve_qemu(machine: VirtMachine, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
+fn resolve_qemu(
+    machine: VirtMachine,
+    selection: BuildSelection,
+    options: QemuOptions,
+) -> Result<BuildPlan, PlanError> {
     use fstart_core::layout::RegionKind as Kind;
     use fstart_image_build::elf::{Architecture, Descriptor, Expectations};
     let policy = machine.qemu_policy()?;
+    let entry_mode = match (machine, options.entry_mode.as_deref()) {
+        (VirtMachine::Q35, None | Some("load-and-jump")) => Some(Q35EntryMode::LoadAndJump),
+        (VirtMachine::Q35, Some("xip-alias")) => Some(Q35EntryMode::XipAlias),
+        (VirtMachine::Q35, Some(other)) => {
+            return Err(std::format!(
+                "unknown entry-mode '{other}'; expected load-and-jump or xip-alias"
+            )
+            .into());
+        }
+        (_, Some(_)) => return Err("entry-mode is only supported on qemu-q35".into()),
+        (_, None) => None,
+    };
     let run = qemu_recipe(machine);
-    let flash_steps = flash_steps(machine, &policy);
+    let flash_steps = flash_steps(machine, &policy, entry_mode);
     let payload = selection
         .payload
         .unwrap_or_else(|| policy.default_payload.into());
@@ -942,6 +1007,40 @@ fn resolve_qemu(machine: VirtMachine, selection: BuildSelection) -> Result<Build
             let script = fstart_image_build::linker::resolved_xip(&layout)?;
             let expected = layout.elf_expectations()?;
             (script, expected, code.base, image.size)
+        }
+        QemuLink::X86 { flash, .. } if entry_mode.is_some() => {
+            let prolog = span(crate::QEMU_Q35_PROLOG_BASE, crate::QEMU_Q35_PROLOG_SIZE);
+            let shape = match entry_mode.unwrap() {
+                Q35EntryMode::LoadAndJump => {
+                    regions.push(writable.region(Kind::Image));
+                    X86BodyShape::LoadAndJump {
+                        execution: writable,
+                    }
+                }
+                Q35EntryMode::XipAlias => {
+                    let alias = span(
+                        crate::QEMU_Q35_XIP_ALIAS_VADDR,
+                        crate::QEMU_Q35_XIP_ALIAS_SIZE,
+                    );
+                    regions.push(alias.region(Kind::Image));
+                    X86BodyShape::XipAlias { alias }
+                }
+            };
+            regions.push(flash.region(Kind::Flash));
+            regions.push(policy.firmware_image.region(Kind::Firmware));
+            let layout = X86PrologBody {
+                prolog,
+                shape,
+                writable,
+                heap,
+                stack,
+                boot_hart_id: policy.boot_hart_id,
+                descriptor: EncodedLayout::encode(0, &regions).map_err(|e| e.to_string())?,
+            };
+            let script = layout.linker_script()?;
+            let expected = layout.elf_expectations()?;
+            let flat_capacity = layout.body_storage().size;
+            (script, expected, layout.body_entry(), flat_capacity)
         }
         QemuLink::X86 { flash, .. } => {
             regions.push(flash.region(Kind::Image));
@@ -1084,6 +1183,14 @@ fn resolve_qemu(machine: VirtMachine, selection: BuildSelection) -> Result<Build
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
+        file_alignments: if entry_mode.is_some() {
+            vec![FileAlignment {
+                file: "stage".into(),
+                alignment: 4096,
+            }]
+        } else {
+            vec![]
+        },
         smm: machine
             .is_q35()
             .then(|| fstart_image_build::build_plan::SmmFfsImage {
@@ -1324,7 +1431,7 @@ mod tests {
         for (machine, load, stack_size, heap_size, firmware, bundle) in [
             (
                 VirtMachine::Q35,
-                0xff00_0000,
+                0x0100_0000,
                 0x0040_0000,
                 0x0020_0000,
                 (0xff10_0000, 0x00ef_f000),
@@ -1533,5 +1640,46 @@ mod tests {
         assert_eq!(expectations.runtime[1].base, 0x4080_0000);
         assert!(plan.units[0].bindings.is_empty());
         assert!(plan.inputs.is_empty());
+    }
+
+    #[test]
+    fn q35_entry_modes_share_compilation_inputs_and_reject_other_machines() {
+        let default_plan = resolve(VirtMachine::Q35, BuildSelection::default()).unwrap();
+        let mut xip_sel = BuildSelection::default();
+        xip_sel.set_option("entry-mode", "xip-alias");
+        let xip_plan = resolve(VirtMachine::Q35, xip_sel.clone()).unwrap();
+
+        let default_stage = default_plan
+            .units
+            .iter()
+            .find(|u| u.name == "stage")
+            .unwrap();
+        let xip_stage = xip_plan.units.iter().find(|u| u.name == "stage").unwrap();
+        assert_eq!(default_stage.target, xip_stage.target);
+        assert_eq!(default_stage.features, xip_stage.features);
+        assert_eq!(default_stage.rustflags, xip_stage.rustflags);
+        assert_eq!(
+            default_stage.environment_values,
+            xip_stage.environment_values
+        );
+        assert_ne!(default_stage.linker_script, xip_stage.linker_script);
+
+        let UnitOutput::Executable {
+            load_address: xip_load,
+            expectations: xip_exp,
+            ..
+        } = &xip_stage.output
+        else {
+            panic!("not executable");
+        };
+        assert_eq!(*xip_load, crate::QEMU_Q35_XIP_ALIAS_VADDR);
+        assert_eq!(xip_exp.stored.len(), 2);
+
+        assert!(resolve(VirtMachine::Q35ProtectedMode, xip_sel.clone()).is_err());
+        assert!(resolve(VirtMachine::Riscv64, xip_sel).is_err());
+
+        let mut bad = BuildSelection::default();
+        bad.set_option("entry-mode", "unknown");
+        assert!(resolve(VirtMachine::Q35, bad).is_err());
     }
 }

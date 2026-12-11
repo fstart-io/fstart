@@ -314,6 +314,379 @@ pub fn resolved_xip(layout: &Xip) -> Result<String, String> {
     Ok(out)
 }
 
+/// How a split x86_64 prolog+body stage links and enters its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum X86BodyShape {
+    /// Body is linked at a DRAM address (`execution`); the RO prolog copies
+    /// the FFS stage entry from flash to DRAM and jumps.
+    LoadAndJump {
+        /// DRAM execution reservation where the body is copied and runs.
+        execution: crate::plan::Span,
+    },
+    /// Body is linked at a 2 MiB-aligned virtual alias in `[4 GiB, 512 GiB)`;
+    /// the RO prolog maps the alias to flash via page tables and enters XIP.
+    XipAlias {
+        /// Virtual alias window (2 MiB-aligned, at most 2 MiB).
+        alias: crate::plan::Span,
+    },
+}
+
+/// Fixed geometry for one x86_64 split prolog+body ELF (two address ranges:
+/// RO-only `PROLOG` at the top of 4 GiB and the 64-bit body entered at
+/// `_start_body`).
+pub struct X86PrologBody {
+    pub prolog: crate::plan::Span,
+    pub shape: X86BodyShape,
+    /// Writable RAM/CAR reservation holding `.data`, `.bss`, optional heap,
+    /// and stack (carved top-down). In `LoadAndJump`, `execution` may equal
+    /// `writable` so body text/rodata/data sit at `writable.base` ahead of BSS.
+    pub writable: crate::plan::Span,
+    pub heap: crate::plan::Span,
+    pub stack: crate::plan::Span,
+    pub boot_hart_id: u32,
+    pub descriptor: crate::layout::EncodedLayout,
+}
+
+impl X86PrologBody {
+    const TOP_4G: u64 = 1u64 << 32;
+    const GIB_512: u64 = 1u64 << 39;
+    const XIP_WINDOW_MAX: u64 = 2 * 1024 * 1024;
+
+    pub fn validate(&self) -> Result<(), String> {
+        let prolog_end = self.prolog.end()?;
+        if prolog_end != Self::TOP_4G
+            || !self.prolog.base.is_multiple_of(4096)
+            || self.prolog.size < 0x2000
+            || !self.prolog.size.is_multiple_of(4096)
+        {
+            return Err("x86 prolog must be page-aligned, at least 8 KiB, and end at 4 GiB".into());
+        }
+        for range in [self.writable, self.stack] {
+            let end = range.end()?;
+            if !range.base.is_multiple_of(16)
+                || !range.size.is_multiple_of(16)
+                || end > Self::TOP_4G
+            {
+                return Err(
+                    "x86 writable and stack reservations must be 16-byte aligned below 4 GiB"
+                        .into(),
+                );
+            }
+        }
+        if self.heap.size != 0 {
+            let heap_end = self.heap.end()?;
+            if !self.heap.base.is_multiple_of(16)
+                || !self.heap.size.is_multiple_of(16)
+                || !self.writable.contains(self.heap.base, self.heap.size)
+                || self.heap.base <= self.writable.base
+                || heap_end != self.stack.base
+            {
+                return Err("x86 heap reservation is unaligned or inconsistent with stack".into());
+            }
+        } else if self.heap.base != self.stack.base {
+            return Err("empty x86 heap must sit at stack base".into());
+        }
+        if !self.writable.contains(self.stack.base, self.stack.size)
+            || self.stack.end()? != self.writable.end()?
+            || self.heap.base <= self.writable.base
+        {
+            return Err("x86 stack reservation must sit at top of writable memory".into());
+        }
+        if self.prolog.overlaps(self.writable) {
+            return Err("x86 prolog overlaps writable memory".into());
+        }
+        match self.shape {
+            X86BodyShape::LoadAndJump { execution } => {
+                let exec_end = execution.end()?;
+                if !execution.base.is_multiple_of(4096)
+                    || !execution.size.is_multiple_of(4096)
+                    || exec_end > Self::TOP_4G
+                    || execution.overlaps(self.prolog)
+                {
+                    return Err(
+                        "load-and-jump execution window must be page-aligned below 4 GiB and disjoint from PROLOG".into(),
+                    );
+                }
+                if execution != self.writable {
+                    return Err(
+                        "load-and-jump body must be linked at the base of writable memory".into(),
+                    );
+                }
+            }
+            X86BodyShape::XipAlias { alias } => {
+                let alias_end = alias.end()?;
+                if !(Self::TOP_4G..Self::GIB_512).contains(&alias.base)
+                    || !alias.base.is_multiple_of(Self::XIP_WINDOW_MAX)
+                    || !alias.size.is_multiple_of(4096)
+                    || alias.size > Self::XIP_WINDOW_MAX
+                    || alias_end > Self::GIB_512
+                {
+                    return Err(
+                        "XIP alias must be 2 MiB-aligned, at most 2 MiB, and within [4 GiB, 512 GiB)".into(),
+                    );
+                }
+            }
+        }
+        fstart_core::layout::Layout::parse(self.descriptor.as_bytes())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Virtual entry address of the body (`_start_body`).
+    pub fn body_entry(&self) -> u64 {
+        match self.shape {
+            X86BodyShape::LoadAndJump { execution } => execution.base,
+            X86BodyShape::XipAlias { alias } => alias.base,
+        }
+    }
+
+    /// ELF LMA reservation holding the body's file bytes.
+    pub fn body_storage(&self) -> crate::plan::Span {
+        match self.shape {
+            X86BodyShape::LoadAndJump { execution } => execution,
+            X86BodyShape::XipAlias { alias } => alias,
+        }
+    }
+
+    /// Emit the one-ELF, two-address-range linker script for this prolog/body
+    /// layout, reusing the shared section helpers.
+    pub fn linker_script(&self) -> Result<String, String> {
+        self.validate()?;
+        let prolog_end = self.prolog.end()?;
+        let data_len = self.heap.base - self.writable.base;
+        let mut out = format!(
+            "OUTPUT_ARCH(i386:x86-64)\nENTRY(_start)\n_boot_hart_id = {};\nMEMORY {{\n",
+            self.boot_hart_id,
+        );
+        writeln!(
+            out,
+            " PROLOG (rx) : ORIGIN = {:#x}, LENGTH = {:#x}",
+            self.prolog.base, self.prolog.size
+        )
+        .unwrap();
+        let (body_origin, body_region, data_region) = match self.shape {
+            X86BodyShape::XipAlias { alias } => {
+                writeln!(
+                    out,
+                    " ALIAS (rx) : ORIGIN = {:#x}, LENGTH = {:#x}",
+                    alias.base, alias.size
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    " RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}",
+                    self.writable.base, data_len
+                )
+                .unwrap();
+                (alias.base, "ALIAS", "RAM AT > ALIAS")
+            }
+            X86BodyShape::LoadAndJump { execution } => {
+                writeln!(
+                    out,
+                    " RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}",
+                    self.writable.base, data_len
+                )
+                .unwrap();
+                (execution.base, "RAM", "RAM")
+            }
+        };
+        if self.heap.size != 0 {
+            writeln!(
+                out,
+                " HEAP (rw) : ORIGIN = {:#x}, LENGTH = {:#x}",
+                self.heap.base, self.heap.size
+            )
+            .unwrap();
+        }
+        writeln!(
+            out,
+            " STACK (rw) : ORIGIN = {:#x}, LENGTH = {:#x}\n}}\nSECTIONS {{",
+            self.stack.base, self.stack.size
+        )
+        .unwrap();
+
+        // Discard legacy monolithic page-table setup and the inactive prolog shape.
+        let extra_discard = match self.shape {
+            X86BodyShape::XipAlias { .. } => {
+                " *(.text.asm._fstart_identity_tables) *(.prolog.text.load_jump)"
+            }
+            X86BodyShape::LoadAndJump { .. } => " *(.prolog.text.xip_alias)",
+        };
+        writeln!(
+            out,
+            "    /DISCARD/ : {{ *(.text.asm._setup_rom_page_tables) *(.text.asm._setup_ram_page_tables) *(.text.asm._after_page_tables) *(.rodata.fstart_rom_page_tables) *(.bss.fstart_ram_page_tables){extra_discard} }}"
+        )
+        .unwrap();
+
+        // RO prolog at the top of 4 GiB: top-align `.prolog.text` right below
+        // `.x86boot` so the prolog's flat footprint has no multi-page gap.
+        let boot_block_addr = prolog_end - 0x1000;
+        let prolog_cfg_addr = prolog_end - 0x200;
+        let reset_addr = prolog_end - 16;
+        writeln!(out, "    _prolog_top = {boot_block_addr:#x};").unwrap();
+        out.push_str(
+            "    _prolog_text_base = (_prolog_top - SIZEOF(.prolog.text)) & ~0xfff;\n\
+             \x20   .prolog.text _prolog_text_base : {\n\
+             \x20       KEEP(*(.text.asm._start32bit))\n\
+             \x20       KEEP(*(.text.asm._early_intel_microcode))\n\
+             \x20       KEEP(*(.text.asm._car_setup))\n\
+             \x20       KEEP(*(.text.asm._car_enhanced_nem))\n\
+             \x20       *(.text.asm._fstart_identity_tables)\n\
+             \x20       *(.prolog.text .prolog.text.*)\n\
+             \x20       *(.text.pm32call)\n\
+             \x20   } > PROLOG\n",
+        );
+        writeln!(
+            out,
+            "    .x86boot {boot_block_addr:#x} : AT({boot_block_addr:#x}) {{ KEEP(*(.x86boot)) }} > PROLOG"
+        )
+        .unwrap();
+        // The 32-bit entry references the early-microcode switch and anchor
+        // with 32-bit relocations, so both stay below 4 GiB. No split stage
+        // loads early microcode yet.
+        writeln!(
+            out,
+            "    .prolog.config {prolog_cfg_addr:#x} : AT({prolog_cfg_addr:#x}) {{\n\
+             \x20       KEEP(*(.prolog.config))\n\
+             \x20       _fstart_early_microcode_enabled = .;\n\
+             \x20       LONG(0)\n\
+             \x20       _fstart_anchor_early = _fstart_early_microcode_enabled;\n\
+             \x20   }} > PROLOG"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    .reset {reset_addr:#x} : AT({reset_addr:#x}) {{ KEEP(*(.reset)) }} > PROLOG"
+        )
+        .unwrap();
+        out.push_str(
+            "    ASSERT(_prolog_text_base >= ORIGIN(PROLOG), \"prolog exceeds PROLOG window\")\n\
+             \x20   ASSERT(ADDR(.prolog.text) + SIZEOF(.prolog.text) <= _prolog_top, \"prolog overlaps x86boot page\")\n\
+             \x20   ASSERT(ADDR(.x86boot) + SIZEOF(.x86boot) <= ADDR(.prolog.config), \"x86boot overlaps prolog config\")\n\
+             \x20   ASSERT(ADDR(.prolog.config) + SIZEOF(.prolog.config) <= ADDR(.reset), \"prolog config overlaps reset vector\")\n",
+        );
+
+        // Unified 64-bit body, entered at `_start_body` at offset 0.
+        writeln!(
+            out,
+            "    .text {body_origin:#x} : {{\n\
+             \x20       _text_start = .;\n\
+             \x20       KEEP(*(.text.entry.body))\n\
+             \x20       *(.text.asm._setup_idt)\n\
+             \x20       *(.text .text.* .ltext .ltext.*)\n\
+             \x20       _text_end = .;\n\
+             \x20   }} > {body_region}"
+        )
+        .unwrap();
+        out.push_str(&layout_section(&self.descriptor, body_region));
+        out.push_str(
+            "    .fstart.anchor : ALIGN(16) {\n\
+             \x20       _fstart_body_anchor = .;\n\
+             \x20       *(.fstart.anchor)\n",
+        );
+        write_heap_size_constant(&mut out, Platform::X86_64, self.heap.size);
+        writeln!(out, "    }} > {body_region}\n").unwrap();
+        write_rodata_section(&mut out, body_region);
+        for (section, inputs) in [
+            (".data.rel.ro", "*(.data.rel.ro .data.rel.ro.*)"),
+            (".fstart.keep", "KEEP(*(.fstart.keep))"),
+            (".got", "*(.got) *(.got.plt)"),
+            (".eh_frame_hdr", "*(.eh_frame_hdr)"),
+            (".eh_frame", "*(.eh_frame)"),
+        ] {
+            writeln!(
+                out,
+                "    {section} : ALIGN(8) {{ {inputs} }} > {body_region}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            out,
+            "    .data : ALIGN(16) {{\n\
+             \x20       _data_start = .;\n\
+             \x20       *(.data .data.* .ldata .ldata.*)\n\
+             \x20       _data_end = .;\n\
+             \x20   }} > {data_region}"
+        )
+        .unwrap();
+        out.push_str("    _data_load = LOADADDR(.data);\n");
+        write_bss_section(&mut out, "RAM");
+        write_heap(&mut out, self.heap.size, "HEAP");
+        write_stack(&mut out, self.stack.size, "STACK");
+
+        write_x86_car_symbols(&mut out, Platform::X86_64, false);
+        match self.shape {
+            X86BodyShape::XipAlias { .. } => {
+                out.push_str("    _setup_page_tables = _setup_xip_alias_entry;\n");
+                out.push_str("    _binary_end = LOADADDR(.data) + SIZEOF(.data);\n");
+                out.push_str("    ASSERT(LOADADDR(.data) + SIZEOF(.data) <= ORIGIN(ALIAS) + LENGTH(ALIAS), \"XIP body exceeds alias window\")\n");
+            }
+            X86BodyShape::LoadAndJump { .. } => {
+                out.push_str("    _setup_page_tables = _setup_load_and_jump_entry;\n");
+            }
+        }
+        let bss_limit = if self.heap.size != 0 {
+            "ORIGIN(HEAP)"
+        } else {
+            "ORIGIN(STACK)"
+        };
+        writeln!(
+            out,
+            "    ASSERT(_bss_end <= {bss_limit}, \"stage data/BSS exceed resolved capacity\")\n}}"
+        )
+        .unwrap();
+        Ok(out)
+    }
+
+    /// Post-link ELF expectations for the split prolog+body executable.
+    pub fn elf_expectations(&self) -> Result<crate::elf::Expectations, String> {
+        use crate::elf::{Architecture, Descriptor, Expectations};
+        self.validate()?;
+        let body_storage = self.body_storage();
+        let body_reservation = match self.shape {
+            X86BodyShape::LoadAndJump { execution, .. } => execution,
+            X86BodyShape::XipAlias { alias } => alias,
+        };
+        let mut runtime = vec![self.prolog, self.writable];
+        if body_reservation != self.writable {
+            runtime.push(body_reservation);
+        }
+        let mut symbols = std::collections::BTreeMap::from([
+            ("_stack_bottom".into(), self.stack.base),
+            ("_stack_top".into(), self.stack.end()?),
+            ("_start_body".into(), self.body_entry()),
+        ]);
+        if self.heap.size != 0 {
+            symbols.insert("_FSTART_HEAP".into(), self.heap.base);
+        }
+        let expected = Expectations {
+            architecture: Architecture::X86_64,
+            elf64: true,
+            little_endian: true,
+            // Two disjoint stored spans: `stored[0]` is the body flattened into
+            // `stage.bin` for the FFS `stage` entry; `stored[1]` is the RO prolog
+            // overlaid directly from the ELF at the top of flash.
+            stored: vec![body_storage, self.prolog],
+            runtime,
+            identity_mapping: false,
+            entry: Some(0xffff_fff0),
+            copy: None,
+            descriptor: Some(Descriptor {
+                section: ".fstart.layout".into(),
+                start_symbol: "_fstart_layout_start".into(),
+                end_symbol: "_fstart_layout_end".into(),
+                bytes: self.descriptor.as_bytes().to_vec(),
+                reservation: body_reservation,
+            }),
+            stored_flags: None,
+            symbols,
+            stack_audit: None,
+        };
+        expected.validate()?;
+        Ok(expected)
+    }
+}
+
 /// Intel runtime reservations with compact initialized storage. The XIP image
 /// sizes itself at the top of flash in one link; RAM heap/stack bounds stay fixed.
 pub fn resolved_intel(
