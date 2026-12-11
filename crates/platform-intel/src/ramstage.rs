@@ -785,7 +785,7 @@ impl<B: IntelBoard> Ramstage<B, Cpus> {
             rs.northbridge.stage_local_init()
         });
         self.phase(fstart_timestamp::id::VERIFY_BOOT_MEDIA, |rs| {
-            rs.boot_media.verify()
+            rs.boot_media.verify_installed()
         });
         self.into()
     }
