@@ -165,24 +165,12 @@ impl SandybridgeBd82x6xConfig {
         mut self,
         windows: [LpcGenericIoDecode; N],
     ) -> Self {
-        if N > 4 {
-            panic!("the PCH has four generic LPC decodes");
-        }
         let mut index = 0;
         while index < N {
-            if windows[index].encode().is_none() {
-                panic!("LPC generic decode must be a naturally aligned power of two");
-            }
-            let mut other = 0;
-            while other < index {
-                if windows[index].overlaps(windows[other]) {
-                    panic!("LPC generic decodes overlap");
-                }
-                other += 1;
-            }
             self.southbridge.lpc_generic_io = self.southbridge.lpc_generic_io.push(windows[index]);
             index += 1;
         }
+        LpcGenericIoDecode::validate_all(&self.southbridge.lpc_generic_io);
         self
     }
 
@@ -536,17 +524,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "LPC generic decodes overlap")]
-    fn rejects_overlapping_decodes() {
-        let _ = SandybridgeBd82x6xConfig::new().lpc_generic_io([
-            LpcGenericIoDecode {
+    #[should_panic(expected = "LPC generic I/O decodes overlap")]
+    fn rejects_overlapping_decodes_across_calls() {
+        let _ = SandybridgeBd82x6xConfig::new()
+            .lpc_generic_io([LpcGenericIoDecode {
                 base: 0x200,
                 size: 0x20,
-            },
-            LpcGenericIoDecode {
+            }])
+            .lpc_generic_io([LpcGenericIoDecode {
                 base: 0x210,
                 size: 0x10,
-            },
-        ]);
+            }]);
     }
 }
