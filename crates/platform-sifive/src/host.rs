@@ -130,36 +130,25 @@ pub fn resolve(
     };
     let assembly_payload = match payload.as_str() {
         "linux" => Some(PayloadConfig {
-            kind: PayloadKind::LinuxBoot,
-            kernel_file: Some(hstr(KERNEL_FILE)),
-            kernel_load_addr: Some(config.kernel_addr),
-            x86_zero_page_addr: None,
+            kind: PayloadKind::LinuxBoot(LinuxPayload {
+                kernel_file: Some(hstr(KERNEL_FILE)),
+                kernel_load_addr: config.kernel_addr,
+                bootargs: Some(hstr(config.bootargs)),
+                x86: None,
+            }),
             fdt: FdtSource::Override(hstr(device_tree)),
             dtb_addr: Some(config.dtb_addr),
             src_dtb_addr: None,
-            bootargs: Some(hstr(config.bootargs)),
-            print_x86_mtrrs: false,
             compression: crate::compression::PAYLOAD,
             firmware: Some(opensbi()),
-            fit_file: None,
-            fit_config: None,
-            fit_parse: None,
         }),
         "uefi" => Some(PayloadConfig {
             kind: PayloadKind::UefiPayload,
-            kernel_file: None,
-            kernel_load_addr: None,
-            x86_zero_page_addr: None,
             fdt: FdtSource::Platform,
             dtb_addr: None,
             src_dtb_addr: None,
-            bootargs: None,
-            print_x86_mtrrs: false,
             compression: crate::compression::PAYLOAD,
             firmware: Some(opensbi()),
-            fit_file: None,
-            fit_config: None,
-            fit_parse: None,
         }),
         _ => None,
     };
@@ -415,7 +404,10 @@ mod tests {
         assert!(payload("halt").is_none());
         let linux = payload("linux").unwrap();
         assert!(matches!(linux.fdt, FdtSource::Override(name) if name.as_str() == "board.dtb"));
-        assert_eq!(linux.kernel_load_addr, Some(0x8400_0000));
+        let PayloadKind::LinuxBoot(kernel) = linux.kind else {
+            panic!("expected Linux")
+        };
+        assert_eq!(kernel.kernel_load_addr, 0x8400_0000);
         assert!(payload("uefi").unwrap().firmware.is_some());
         let coreboot = BuildSelection {
             payload: Some("coreboot".into()),

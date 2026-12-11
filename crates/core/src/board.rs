@@ -297,97 +297,214 @@ const fn default_true() -> bool {
     true
 }
 
-/// Payload configuration: what to boot after firmware init.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "host", serde(deny_unknown_fields))]
+/// Platform resources shared by the payload and its optional firmware.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(into = "WirePayload", try_from = "WirePayload")]
 pub struct PayloadConfig {
-    /// Kind of payload
     pub kind: PayloadKind,
-    /// Filename of kernel in FFS (e.g., "vmlinux")
-    pub kernel_file: Option<HString<64>>,
-    /// Load address for the kernel in RAM
-    pub kernel_load_addr: Option<u64>,
-    /// Physical address of the x86 Linux boot-parameter zero page.
-    #[cfg_attr(
-        feature = "host",
-        serde(default, skip_serializing_if = "Option::is_none")
-    )]
-    pub x86_zero_page_addr: Option<u64>,
-    /// FDT source.
     pub fdt: FdtSource,
-    /// Target address for the patched DTB in RAM
     pub dtb_addr: Option<u64>,
-    /// Explicit source address for the platform-provided DTB.
-    ///
-    /// On RISC-V, QEMU passes DTB in `a1` and the platform crate saves it,
-    /// so this field is unnecessary. On AArch64 firmware boot (`-bios`),
-    /// QEMU zeroes all registers and places the DTB at the base of RAM —
-    /// `x0` is 0, not a DTB pointer. Set this to the known DTB address
-    /// (e.g., `0x40000000` for QEMU AArch64 virt).
-    ///
-    /// When `None`, platform payload code uses its default DTB address.
-    #[cfg_attr(feature = "host", serde(default))]
     pub src_dtb_addr: Option<u64>,
-    /// Kernel command line (set in /chosen/bootargs)
-    pub bootargs: Option<HString<256>>,
-    /// Print BSP x86 MTRR/control-register state immediately before Linux handoff.
-    #[cfg_attr(feature = "host", serde(default))]
-    pub print_x86_mtrrs: bool,
-    /// Compression to use for raw kernel payload segments stored in FFS.
-    #[cfg_attr(feature = "host", serde(default = "default_payload_compression"))]
     pub compression: crate::ffs::Compression,
-    /// SBI / ATF firmware blob configuration
     pub firmware: Option<FirmwareConfig>,
-    /// Path to a FIT (.itb) image file (relative to board directory).
-    ///
-    /// Used when `kind` is `FitImage`. The FIT bundles kernel, ramdisk,
-    /// and optionally FDT into a single DTB-format blob.
-    #[cfg_attr(feature = "host", serde(default))]
-    pub fit_file: Option<HString<128>>,
-    /// FIT configuration name to use (e.g., "conf-1").
-    ///
-    /// When `None`, the FIT's `default` configuration is used.
-    #[cfg_attr(feature = "host", serde(default))]
-    pub fit_config: Option<HString<64>>,
-    /// Whether to parse the FIT at buildtime or runtime.
-    ///
-    /// Defaults to `None` (same as `Buildtime` when `kind` is `FitImage`).
-    #[cfg_attr(feature = "host", serde(default))]
-    pub fit_parse: Option<FitParseMode>,
+}
+
+/// The selected boot protocol owns the inputs that make sense for it.
+#[derive(Debug, Clone)]
+pub enum PayloadKind {
+    LinuxBoot(LinuxPayload),
+    FitImage(FitPayload),
+    Shell,
+    CustomElf { file: Option<HString<64>> },
+    UefiPayload,
+    Coreboot { file: Option<HString<64>> },
+}
+
+#[derive(Debug, Clone)]
+pub struct LinuxPayload {
+    pub kernel_file: Option<HString<64>>,
+    pub kernel_load_addr: u64,
+    pub bootargs: Option<HString<256>>,
+    pub x86: Option<X86LinuxBoot>,
+}
+
+#[derive(Debug, Clone)]
+pub struct X86LinuxBoot {
+    pub zero_page_addr: u64,
+    pub print_mtrrs: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FitPayload {
+    /// A build input may supply the image instead of the board.
+    pub file: Option<HString<128>>,
+    pub config: Option<HString<64>>,
+    pub parse: FitParseMode,
+    /// Used when the selected kernel has no load address in the FIT.
+    pub kernel_load_addr: Option<u64>,
+}
+
+// Existing assembly bundles and plan runners use a flat JSON object. Keep
+// nullable fields here, not in every platform's construction of a payload.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum WireKind {
+    LinuxBoot,
+    FitImage,
+    Shell,
+    CustomElf,
+    UefiPayload,
+    Coreboot,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WirePayload {
+    kind: WireKind,
+    kernel_file: Option<HString<64>>,
+    kernel_load_addr: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x86_zero_page_addr: Option<u64>,
+    fdt: FdtSource,
+    dtb_addr: Option<u64>,
+    src_dtb_addr: Option<u64>,
+    bootargs: Option<HString<256>>,
+    #[serde(default)]
+    print_x86_mtrrs: bool,
+    #[serde(default = "default_payload_compression")]
+    compression: crate::ffs::Compression,
+    firmware: Option<FirmwareConfig>,
+    fit_file: Option<HString<128>>,
+    fit_config: Option<HString<64>>,
+    fit_parse: Option<FitParseMode>,
 }
 
 fn default_payload_compression() -> crate::ffs::Compression {
     crate::ffs::Compression::Lz4
 }
 
-/// What kind of payload to boot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
-pub enum PayloadKind {
-    /// Boot Linux kernel via platform boot protocol
-    LinuxBoot,
-    /// Boot from a FIT (Flattened Image Tree) image.
-    ///
-    /// FIT images bundle kernel, ramdisk, FDT, and firmware into a single
-    /// DTB-format blob with hash integrity and configuration selection.
-    /// See `fit_parse` for whether the FIT is parsed at buildtime or runtime.
-    FitImage,
-    /// Interactive debug shell
-    Shell,
-    /// Bare ELF: its loadable segments loaded with BSS cleared, entered at
-    /// `e_entry` with no arguments.
-    CustomElf,
-    /// UEFI payload via CrabEFI library.
-    ///
-    /// Links the CrabEFI library and calls `init_platform()` with a
-    /// `PlatformConfig` constructed from fstart's drivers.  fstart
-    /// handles hardware init (console, PCI BAR allocation, etc.) and
-    /// injects drivers as trait objects.
-    UefiPayload,
-    /// coreboot payload: an ELF entered in 32-bit protected mode with the
-    /// coreboot table, plus named files handed over in RAM through it.
-    Coreboot,
+impl TryFrom<WirePayload> for PayloadConfig {
+    type Error = &'static str;
+
+    fn try_from(w: WirePayload) -> Result<Self, Self::Error> {
+        if !matches!(w.kind, WireKind::FitImage)
+            && (w.fit_file.is_some() || w.fit_config.is_some() || w.fit_parse.is_some())
+        {
+            return Err("FIT settings require a FIT image");
+        }
+        if !matches!(w.kind, WireKind::LinuxBoot) && w.x86_zero_page_addr.is_some() {
+            return Err("the x86 zero page requires Linux");
+        }
+        // Version 4 bundles set the MTRR flag on PC UEFI and coreboot
+        // payloads, and Sunxi carried its Linux command line on UEFI too.
+        if w.print_x86_mtrrs
+            && w.x86_zero_page_addr.is_none()
+            && !matches!(w.kind, WireKind::UefiPayload | WireKind::Coreboot)
+        {
+            return Err("printing MTRRs requires x86 Linux");
+        }
+        if w.bootargs.is_some() && !matches!(w.kind, WireKind::LinuxBoot | WireKind::UefiPayload) {
+            return Err("boot arguments require Linux");
+        }
+        if w.kernel_file.is_some()
+            && !matches!(
+                w.kind,
+                WireKind::LinuxBoot | WireKind::Coreboot | WireKind::CustomElf
+            )
+        {
+            return Err("unexpected kernel file for this payload");
+        }
+        if w.kernel_load_addr.is_some()
+            && !matches!(w.kind, WireKind::LinuxBoot | WireKind::FitImage)
+        {
+            return Err("a kernel load address requires Linux or FIT");
+        }
+        let kind = match w.kind {
+            WireKind::LinuxBoot => PayloadKind::LinuxBoot(LinuxPayload {
+                kernel_file: w.kernel_file,
+                kernel_load_addr: w
+                    .kernel_load_addr
+                    .ok_or("Linux requires a kernel load address")?,
+                bootargs: w.bootargs,
+                x86: w.x86_zero_page_addr.map(|zero_page_addr| X86LinuxBoot {
+                    zero_page_addr,
+                    print_mtrrs: w.print_x86_mtrrs,
+                }),
+            }),
+            WireKind::FitImage => PayloadKind::FitImage(FitPayload {
+                file: w.fit_file,
+                config: w.fit_config,
+                parse: w.fit_parse.unwrap_or(FitParseMode::Buildtime),
+                kernel_load_addr: w.kernel_load_addr,
+            }),
+            WireKind::Shell => PayloadKind::Shell,
+            WireKind::CustomElf => PayloadKind::CustomElf {
+                file: w.kernel_file,
+            },
+            WireKind::UefiPayload => PayloadKind::UefiPayload,
+            WireKind::Coreboot => PayloadKind::Coreboot {
+                file: w.kernel_file,
+            },
+        };
+        Ok(Self {
+            kind,
+            fdt: w.fdt,
+            dtb_addr: w.dtb_addr,
+            src_dtb_addr: w.src_dtb_addr,
+            compression: w.compression,
+            firmware: w.firmware,
+        })
+    }
+}
+
+impl From<PayloadConfig> for WirePayload {
+    fn from(p: PayloadConfig) -> Self {
+        let mut wire = Self {
+            kind: WireKind::Shell,
+            kernel_file: None,
+            kernel_load_addr: None,
+            x86_zero_page_addr: None,
+            fdt: p.fdt,
+            dtb_addr: p.dtb_addr,
+            src_dtb_addr: p.src_dtb_addr,
+            bootargs: None,
+            print_x86_mtrrs: false,
+            compression: p.compression,
+            firmware: p.firmware,
+            fit_file: None,
+            fit_config: None,
+            fit_parse: None,
+        };
+        wire.kind = match p.kind {
+            PayloadKind::LinuxBoot(linux) => {
+                wire.kernel_file = linux.kernel_file;
+                wire.kernel_load_addr = Some(linux.kernel_load_addr);
+                wire.bootargs = linux.bootargs;
+                if let Some(x86) = linux.x86 {
+                    wire.x86_zero_page_addr = Some(x86.zero_page_addr);
+                    wire.print_x86_mtrrs = x86.print_mtrrs;
+                }
+                WireKind::LinuxBoot
+            }
+            PayloadKind::FitImage(fit) => {
+                wire.fit_file = fit.file;
+                wire.fit_config = fit.config;
+                wire.fit_parse = Some(fit.parse);
+                wire.kernel_load_addr = fit.kernel_load_addr;
+                WireKind::FitImage
+            }
+            PayloadKind::Shell => WireKind::Shell,
+            PayloadKind::CustomElf { file } => {
+                wire.kernel_file = file;
+                WireKind::CustomElf
+            }
+            PayloadKind::UefiPayload => WireKind::UefiPayload,
+            PayloadKind::Coreboot { file } => {
+                wire.kernel_file = file;
+                WireKind::Coreboot
+            }
+        };
+        wire
+    }
 }
 
 /// When to parse a FIT image.

@@ -9,26 +9,16 @@ use crate::files::Files;
 use fstart_core::ffs::{Compression, FileType, SegmentFlags, SegmentKind};
 use fstart_coreboot::manifest;
 use fstart_ffs::builder::{InputFile, InputSegment};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(crate) fn add(
     source: &dyn Files,
-    payload: &fstart_core::PayloadConfig,
-    board_dir: &Path,
-    elf_path: Option<&str>,
+    compression: fstart_core::ffs::Compression,
+    elf_path: &Path,
     files: &[(String, String)],
     ro_files: &mut Vec<InputFile>,
 ) -> Result<(), String> {
-    let elf_path = elf_path
-        .map(PathBuf::from)
-        .or_else(|| {
-            payload
-                .kernel_file
-                .as_ref()
-                .map(|f| board_dir.join(f.as_str()))
-        })
-        .ok_or("coreboot payload needs its ELF (--kernel)")?;
-    let data = source.read(&elf_path).map_err(|e| {
+    let data = source.read(elf_path).map_err(|e| {
         format!(
             "failed to read coreboot payload {}: {e}",
             elf_path.display()
@@ -38,7 +28,7 @@ pub(crate) fn add(
         .map_err(|e| format!("coreboot payload {}: {e}", elf_path.display()))?;
 
     let entry = image.entry;
-    ro_files.push(crate::elf_flat::payload_file(image, payload.compression));
+    ro_files.push(crate::elf_flat::payload_file(image, compression));
 
     let contents = files
         .iter()
@@ -52,11 +42,7 @@ pub(crate) fn add(
     let files: Vec<(&str, &[u8])> = contents.iter().map(|(n, d)| (*n, d.as_slice())).collect();
     let mut bytes = vec![0; manifest::encoded_len(&files)];
     manifest::encode(entry, &files, &mut bytes)?;
-    ro_files.push(data_file(
-        manifest::ASSET.into(),
-        bytes,
-        payload.compression,
-    ));
+    ro_files.push(data_file(manifest::ASSET.into(), bytes, compression));
     Ok(())
 }
 

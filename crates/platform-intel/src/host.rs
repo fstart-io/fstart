@@ -219,15 +219,14 @@ pub fn compilation_plan(
     let inputs = plan
         .payload_config
         .as_ref()
-        .filter(|payload| {
-            matches!(
-                payload.kind,
-                fstart_core::PayloadKind::LinuxBoot | fstart_core::PayloadKind::Coreboot
-            )
+        .and_then(|payload| match &payload.kind {
+            fstart_core::PayloadKind::LinuxBoot(linux) => Some(&linux.kernel_file),
+            fstart_core::PayloadKind::Coreboot { file } => Some(file),
+            _ => None,
         })
-        .map(|payload| InputFile {
+        .map(|file| InputFile {
             name: "kernel".into(),
-            default: payload.kernel_file.as_ref().map(ToString::to_string),
+            default: file.as_ref().map(ToString::to_string),
             capacity: plan.reservations.firmware.size,
         })
         .into_iter()
@@ -773,10 +772,14 @@ mod tests {
         .unwrap();
         assert_eq!(linux.stages[2].features, ["bundle", "payload-linux"]);
         let payload = linux.payload_config.as_ref().unwrap();
-        assert_eq!(payload.kernel_load_addr, Some(0x0200_0000));
-        assert_eq!(payload.x86_zero_page_addr, Some(0x0009_0000));
-        assert_eq!(payload.bootargs.as_deref(), Some("console=ttyS0"));
-        assert!(payload.print_x86_mtrrs);
+        let fstart_core::PayloadKind::LinuxBoot(linux) = &payload.kind else {
+            panic!("expected Linux")
+        };
+        let x86 = linux.x86.as_ref().unwrap();
+        assert_eq!(linux.kernel_load_addr, 0x0200_0000);
+        assert_eq!(x86.zero_page_addr, 0x0009_0000);
+        assert_eq!(linux.bootargs.as_deref(), Some("console=ttyS0"));
+        assert!(x86.print_mtrrs);
     }
 
     #[test]

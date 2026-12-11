@@ -28,7 +28,7 @@ pub const X86_LINUX_DEFAULT_KERNEL_LOAD_ADDR: u64 = 0x1000_0000;
 pub const X86_LINUX_DEFAULT_ZERO_PAGE_ADDR: u64 = 0x0009_0000;
 /// Maximum accepted x86 Linux command-line length in bytes.
 ///
-/// Mirrors the `PayloadConfig::bootargs` (`HString<256>`) capacity so the
+/// Mirrors the `LinuxPayload::bootargs` (`HString<256>`) capacity so the
 /// manifest, the board schema, and the CLI agree on one bound.
 pub const X86_LINUX_MAX_BOOTARGS: usize = 256;
 /// Shared error when x86 Linux boot arguments exceed [`X86_LINUX_MAX_BOOTARGS`].
