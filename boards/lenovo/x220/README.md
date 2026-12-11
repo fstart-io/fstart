@@ -1,9 +1,7 @@
 # Lenovo ThinkPad X220 bring-up
 
 Sandy Bridge / QM67 (Cougar Point) binding ported from coreboot's
-`mainboard/lenovo/x220` (variant `x220`). **Not tested on hardware.** For
-what was ported where, and the remaining differences from coreboot, see
-[`docs/sandybridge-x220.md`](../../../docs/sandybridge-x220.md).
+`mainboard/lenovo/x220` (variant `x220`). **Not tested on hardware.**
 
 ## Build
 

@@ -383,32 +383,3 @@ change:
     default (`RoBelowFloorPolicy::Boot`), or halts if board policy selects
     `RoBelowFloorPolicy::Halt`; either way it refuses to install capsules below
     the floor.
-
-## Implementation Roadmap
-
-1. **FFS & stage primitives (`crates/core`, `crates/ffs`, `crates/stage`):**
-   - Add `BootstrapRole::Romstage` and `fw_version: u32` to `RootWire`.
-   - Support slot-relative `BootMedia` slicing (`image_offset != 0`) in
-     `crates/stage/src/root.rs` and carry active slot + `Root` digest in
-     handoff.
-2. **Slot-state journal (new `crates/slot-state` or module in `crates/ffs`):**
-   - Implement the 128-byte record format, two-sector scanner, pre-RAM
-     append-only writer (no erase), and CrabEFI rollover helper with unit tests
-     covering torn writes, wraparound, and power-cut recovery.
-3. **Host image assembly (`crates/image-build`):**
-   - Support RO/A and RO/A/B layouts in the board plan: build identical RW FFS
-     images linked for fixed CAR/SRAM `load_addr`, patch RO `TrustBlock` + slot
-     table, and emit a signed `.cap` artifact alongside the full ROM image.
-4. **RO pre-RAM selector & hardware SPI locks (`crates/platform-intel`, `crates/platform-amd`):**
-   - Wire RO slot selection, CAR/SRAM bounds checks, pre-RAM try debit,
-     watchdog arming, and hardware SPI range locks (`PR0..PR4`/`FLOCKDN`,
-     `RomProtect`) + S3 slot pinning.
-5. **CrabEFI CoD integration (`crates/boot/src/crabefi`):**
-   - Enable `DeferredBufferConfig` for warm-reset variable persistence.
-   - Implement `platform::CapsuleBackend` backed by RO handoff + `SLOT_STATE` +
-     ECDSA P-384 `Root` preflight verification, firmware confirmation, and
-     sync-before-bump.
-   - Enforce SPI lockdown before launching any third-party EFI code.
-6. **Optional TPM 2.0 NV rollback (`crates/driver-tpm`):**
-   - Add `NV_DefineSpace`, `NV_Read`, `NV_Write`, and `NV_WriteLock` to
-     `crates/driver-tpm/src/tpm20.rs` and wire RO floor check/bump/lock.
