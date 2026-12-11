@@ -469,14 +469,21 @@ pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
-    if let Some(halves) = B::SP5_HALVES {
-        return paired::resolve::<B>(halves, selection, options);
-    }
-    let host = host::<B>()?;
-    let mut plan = resolve_with_apcb(&host, selection, options, |soc| {
-        board_apcb_overlay::<B>(soc, options.vendor_apcb)
-    })?;
-    plan.options = self::options::<B>(&host, selection.log_level.as_deref())?;
+    let mut plan = if let Some(halves) = B::SP5_HALVES {
+        let mut plan = paired::resolve::<B>(halves, selection, options)?;
+        let store = paired::store(&halves[0]).map(|(offset, size)| {
+            fstart_image_build::options::OptionStore::Varstore { offset, size }
+        });
+        plan.options = self::options::<B>(store, selection.log_level.as_deref())?;
+        plan
+    } else {
+        let host = host::<B>()?;
+        let mut plan = resolve_with_apcb(&host, selection, options, |soc| {
+            board_apcb_overlay::<B>(soc, options.vendor_apcb)
+        })?;
+        plan.options = self::options::<B>(host.option_store, selection.log_level.as_deref())?;
+        plan
+    };
     use fstart_image_build::options::OptionStore;
     plan.options.secure_boot = matches!(plan.options.store, Some(OptionStore::Varstore { .. }))
         && Payload::select(selection, &options.x86_linux)?.secure_boot();
@@ -487,10 +494,10 @@ pub fn resolve_board<B: Board>(
 /// settings store: the console level it starts at, then the board's sets
 /// ([`Board::OPTION_SETS`]), in the order the boot resolves them.
 pub fn options<B: Board>(
-    host: &Host,
+    store: Option<fstart_image_build::options::OptionStore>,
     log_level: Option<&str>,
 ) -> Result<fstart_image_build::options::Options, String> {
-    let Some(store) = host.option_store else {
+    let Some(store) = store else {
         return Ok(Default::default());
     };
     let level = fstart_log::start_level(log_level.map(fstart_log::parse_verbosity));

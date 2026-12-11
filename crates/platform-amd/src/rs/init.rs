@@ -656,7 +656,8 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         _: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
         use crate::memory::{self, Reservation, TopOfMemory};
-        let (layout, apob_region) = super::placement::<V>(board);
+        let placement = super::placement::<V>(board);
+        let (layout, apob_region) = (placement.layout, placement.apob);
         let (tom, tom2) = ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM")?;
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
         // the memory map keeps it reserved.
@@ -713,23 +714,13 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         let ffs = layout.ffs.ok_or("boot media")?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
         crate::media::mount(e820.entries(), &layout, ffs).map_err(|error| error.step())?;
-        let nvram = V::NVRAM.map(|region| {
-            // SAFETY: the variant reserves this read-only view of boot flash.
-            unsafe { core::slice::from_raw_parts(region.base as *const u8, region.size as usize) }
-        });
-        let mut options = fstart_options::Report::new();
-        if nvram.is_some() {
-            let mut level = fstart_log::max_level();
-            crate::options::resolve(
-                nvram,
-                &fstart_log::option::KNOBS,
-                &mut level,
-                &mut options,
-                |_| Ok(()),
-            );
-            // SAFETY: BSP only, before MP.
-            unsafe { fstart_log::set_max_level(level) };
-        }
+        // SAFETY: the variant or the board's half reserves the store in the
+        // ROM window.
+        let nvram = placement
+            .nvram
+            .map(|region| unsafe { crate::options::view(region) });
+        // SAFETY: BSP only, before MP.
+        let options = unsafe { crate::options::start(nvram) };
         if apob::mem::apcb_boot_info(&apob)
             .and_then(|i| i.recovery())
             .unwrap_or(false)
@@ -758,55 +749,30 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         _options: &fstart_options::Report,
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), (layout, _)) = (V::NVRAM, super::placement::<V>(_ctx.board))
-            && let Some(ffs) = layout.ffs
         {
-            use fstart_driver_amd::fch::{SPI_BASE, lpc, spi::flash::Extent};
-            use fstart_driver_amd::window::Window;
-            let base = _ctx
-                .hw
-                .fch
-                .lpc()
-                .at(lpc::SPI_BASE_ADDRESS)
-                .read(lpc::SpiBase::BASE);
-            handoff.settings = Some(crate::options::settings(_options));
-            if base == SPI_BASE >> 8 {
-                let flash_base = layout.flash.base;
-                let extent = Extent {
-                    offset: (nvram.base - flash_base) as u32,
-                    size: nvram.size as u32,
+            let half = super::placement::<V>(_ctx.board);
+            if let (Some(nvram), Some(ffs)) = (half.nvram, half.layout.ffs) {
+                let store = crate::options::Store {
+                    flash: half.layout.flash,
+                    // A paired flash repeats its FFS in both halves.
+                    probe: if _ctx.board.sp5_half(V::SOC).is_some() {
+                        half.reset_image()
+                    } else {
+                        ffs
+                    },
+                    nvram,
+                    deferred_buffer: half.deferred_buffer,
                 };
-                use spin::mutex::{SpinMutex, SpinMutexGuard};
-                // Taken for good: CrabEFI keeps the store for as long as it
-                // runs.
-                static STORAGE: SpinMutex<Option<crate::options::FlashStorage>> =
-                    SpinMutex::new(None);
-                let storage = SpinMutexGuard::leak(STORAGE.lock());
-                // SAFETY: BSP only. It now hands exclusive ownership of SPI100
-                // to CrabEFI, from DRAM, and writes only the reserved extent.
-                // The command engine must match the ROM view of the FFS.
-                *storage = unsafe {
-                    let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
-                    crate::options::storage(
+                // SAFETY: BSP only, from DRAM.
+                unsafe {
+                    crate::options::hand_off(
+                        &mut handoff,
+                        _options,
+                        &_ctx.hw.fch,
                         _ctx.clock,
-                        extent,
-                        (ffs.base - flash_base) as u32,
-                        probe,
+                        store,
                     )
                 };
-                handoff.variable_storage = storage
-                    .as_mut()
-                    .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-                if handoff.variable_storage.is_some()
-                    && let Some(deferred) = V::DEFERRED_BUFFER
-                {
-                    handoff.deferred_buffer =
-                        Some(fstart_payload::Range::new(deferred.base, deferred.size));
-                }
-            } else {
-                fstart_log::warn!(
-                    "options: SPI100 not decoded at its fixed base, settings are volatile"
-                );
             }
         }
         fstart_payload::boot(handoff, ())
