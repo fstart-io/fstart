@@ -7,6 +7,11 @@ use fstart_acpi::devices::tpm::{TpmFamily, TpmTisAcpi};
 use fstart_acpi_macros::acpi_dsl;
 use fstart_driver_superio::SuperIoConfig;
 
+const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
+    fstart_driver_intel::skylake::driver::IntelSkylake,
+    fstart_driver_intel::sunrise_point::driver::IntelSunrisePoint,
+>();
+
 pub struct M900Acpi {
     config: SuperIoConfig,
     tpm: Option<TpmFamily>,
@@ -72,15 +77,8 @@ impl AcpiDevice for M900Acpi {
                 IO(0xa20u16,0xa20u16,1u8,8u8);
             });
         }});
-        let mut aml = fstart_acpi::aml_linker::scope_vec(
-            fstart_driver_intel::namespace::lpc::<
-                fstart_driver_intel::skylake::driver::IntelSkylake,
-                fstart_driver_intel::sunrise_point::driver::IntelSunrisePoint,
-            >()
-            .as_str(),
-            &children,
-        )
-        .expect("M900 LPC scope");
+        let mut aml =
+            fstart_acpi::aml_linker::scope_vec(LPC.as_str(), &children).expect("M900 LPC scope");
         if let Some(family) = self.tpm {
             // coreboot lpc_tpm_fill_ssdt() places it under \_SB_.PCI0.
             let tpm = TpmTisAcpi {
@@ -103,12 +101,8 @@ impl AcpiDevice for M900Acpi {
     }
     /// SPCR for the NCT6687D COM1 the firmware console uses, as native.
     fn extra_tables(&self, _: &()) -> Vec<Vec<u8>> {
-        let com = self.config.com1.as_ref().expect("M900 COM1");
-        let mut spcr = Vec::new();
-        fstart_acpi::Aml::to_aml_bytes(
-            &fstart_acpi::spcr::build_spcr_16550_io(com.io_base, com.irq),
-            &mut spcr,
-        );
-        alloc::vec![spcr]
+        fstart_driver_superio::superio_com1_spcr(&self.config, LPC)
+            .into_iter()
+            .collect()
     }
 }

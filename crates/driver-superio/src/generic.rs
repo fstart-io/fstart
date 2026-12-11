@@ -955,7 +955,7 @@ impl<C: SuperIoChip> fstart_core::services::Console for SuperIo<C> {
 mod acpi_impl {
     extern crate alloc;
     use alloc::vec::Vec;
-    use fstart_acpi::device::AcpiDevice;
+    use fstart_acpi::{AcpiPath, device::AcpiDevice};
 
     use super::*;
 
@@ -1072,15 +1072,36 @@ mod acpi_impl {
         })
     }
 
+    const UART_NAMES: [&str; 9] = [
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    ];
+    const DEFAULT_UART_POLICY: UartAcpiPolicy = UartAcpiPolicy {
+        numbers: [1, 2],
+        shared_irq: false,
+    };
+
+    fn uart_name(number: u8) -> &'static str {
+        UART_NAMES[usize::from(number) - 1]
+    }
+
     /// Produce unscoped DSDT AML for all enabled SuperIO logical devices.
     pub fn superio_dsdt_aml(config: &SuperIoConfig) -> Vec<u8> {
-        superio_dsdt_aml_with_uart_policy(
-            config,
-            UartAcpiPolicy {
-                numbers: [1, 2],
-                shared_irq: false,
-            },
-        )
+        superio_dsdt_aml_with_uart_policy(config, DEFAULT_UART_POLICY)
+    }
+
+    /// SPCR for a board's fixed COM1 console. The board must have enabled COM1
+    /// and placed `superio_dsdt_aml(config)` under `lpc`, with ISA IRQ = GSI.
+    pub fn superio_com1_spcr(config: &SuperIoConfig, lpc: AcpiPath) -> Option<Vec<u8>> {
+        let com = config.com1.as_ref()?;
+        let path = lpc.child(uart_name(DEFAULT_UART_POLICY.numbers[0]));
+        Some(fstart_acpi::serialize(
+            &fstart_acpi::spcr::build_spcr_16550_io_named(
+                com.io_base,
+                com.irq,
+                com.baud_rate,
+                &path,
+            ),
+        ))
     }
 
     /// Board-assigned UART identity and ISA interrupt-sharing policy.
@@ -1107,7 +1128,7 @@ mod acpi_impl {
 
         if let Some(ref com) = config.com1 {
             aml.extend(ldn_device(
-                &alloc::format!("COM{}", uart_numbers[0]),
+                uart_name(uart_numbers[0]),
                 HID_COM,
                 u32::from(uart_numbers[0] - 1),
                 com.io_base,
@@ -1118,7 +1139,7 @@ mod acpi_impl {
         }
         if let Some(ref com) = config.com2 {
             aml.extend(ldn_device(
-                &alloc::format!("COM{}", uart_numbers[1]),
+                uart_name(uart_numbers[1]),
                 HID_COM,
                 u32::from(uart_numbers[1] - 1),
                 com.io_base,
@@ -1226,7 +1247,9 @@ mod acpi_impl {
 }
 
 #[cfg(feature = "acpi")]
-pub use acpi_impl::{UartAcpiPolicy, superio_dsdt_aml, superio_dsdt_aml_with_uart_policy};
+pub use acpi_impl::{
+    UartAcpiPolicy, superio_com1_spcr, superio_dsdt_aml, superio_dsdt_aml_with_uart_policy,
+};
 
 #[cfg(test)]
 mod lifecycle_tests {
