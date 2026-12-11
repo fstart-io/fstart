@@ -1,5 +1,6 @@
-//! Haswell package voltage-regulator policy.
+//! Haswell and Broadwell package voltage-regulator policy.
 
+use super::haswell::CpuGen;
 use crate::x86::cpu::msr::{Msr, MsrAccess, NativeMsr};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -30,30 +31,32 @@ const MSR_VR_CURRENT_CONFIG: Msr<VrCurrentConfig::Register> = Msr::new(0x601);
 const MSR_VR_MISC_CONFIG: Msr<VrMiscConfig::Register> = Msr::new(0x603);
 const MSR_VR_MISC_CONFIG2: Msr = Msr::new(0x636);
 
-/// Haswell-ULT fast-ramp voltage/time encoding (coreboot `VR_MISC_CONFIG2`).
-const ULT_FAST_RAMP_DEFAULT: u64 = 0x006f;
+/// Haswell-ULT fast-ramp voltage/time encoding (`VR_MISC_CONFIG2`, 1.60 V).
+const HSW_ULT_FAST_RAMP_DEFAULT: u64 = 0x006f;
+/// Broadwell-ULT fast-ramp voltage/time encoding (`VR_MISC_CONFIG2`, 1.56 V).
+const BDW_ULT_FAST_RAMP_DEFAULT: u64 = 0x006a;
 
 /// Package voltage-regulator policy supplied by the platform.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VrConfig {
     /// Minimum VID floor written to `MSR_VR_MISC_CONFIG[31:24]`.
     pub min_vid: u8,
-    /// Slow-ramp rate override for Haswell-ULT (`None` enables fast exit).
+    /// Slow-ramp rate override for ULT (`None` enables fast exit).
     pub slow_ramp: Option<u8>,
 }
 
 impl VrConfig {
-    /// Apply package VR policy on the Haswell BSP during package power setup.
+    /// Apply package VR policy on the Haswell/Broadwell BSP during package power setup.
     ///
     /// # Safety
     ///
-    /// Must run once on a Haswell BSP.
-    pub unsafe fn apply(self, ult: bool) {
-        // SAFETY: caller guarantees Haswell BSP.
-        self.program(&unsafe { NativeMsr::new() }, ult);
+    /// Must run once on a Haswell or Broadwell BSP.
+    pub unsafe fn apply(self, ult: bool, cpu_gen: CpuGen) {
+        // SAFETY: caller guarantees Haswell/Broadwell BSP.
+        self.program(&unsafe { NativeMsr::new() }, ult, cpu_gen);
     }
 
-    fn program(self, cpu: &impl MsrAccess, ult: bool) {
+    fn program(self, cpu: &impl MsrAccess, ult: bool, cpu_gen: CpuGen) {
         let mut psi = VrCurrentConfig::PSI1.val(20)
             + VrCurrentConfig::PSI2.val(5)
             + VrCurrentConfig::PSI3.val(1);
@@ -74,8 +77,12 @@ impl VrConfig {
         cpu.reg(MSR_VR_MISC_CONFIG).modify(config);
 
         if ult {
+            let fast_ramp = match cpu_gen {
+                CpuGen::Haswell => HSW_ULT_FAST_RAMP_DEFAULT,
+                CpuGen::Broadwell => BDW_ULT_FAST_RAMP_DEFAULT,
+            };
             let reg = cpu.reg(MSR_VR_MISC_CONFIG2);
-            reg.set((reg.get() & !0xffff) | ULT_FAST_RAMP_DEFAULT);
+            reg.set((reg.get() & !0xffff) | fast_ramp);
         }
     }
 }
@@ -87,13 +94,17 @@ mod tests {
 
     #[test]
     fn single_composed_vr_writes() {
-        for ult in [false, true] {
+        for (ult, cpu_gen, expected_ramp) in [
+            (false, CpuGen::Haswell, 0),
+            (true, CpuGen::Haswell, HSW_ULT_FAST_RAMP_DEFAULT),
+            (true, CpuGen::Broadwell, BDW_ULT_FAST_RAMP_DEFAULT),
+        ] {
             let cpu = MsrSpace::new([(0x601, 1), (0x603, 2)]);
             VrConfig {
                 min_vid: 4,
                 slow_ramp: Some(3),
             }
-            .program(&cpu, ult);
+            .program(&cpu, ult, cpu_gen);
             let m = cpu.borrow();
             assert_eq!(m.writes.len(), 2 + usize::from(ult));
             assert_eq!(m.writes[0].0, 0x601);
@@ -101,7 +112,7 @@ mod tests {
             assert_eq!((m.get(0x603) >> 50) & 1, u64::from(!ult));
             assert_eq!(m.get(0x601) & 1, 1);
             if ult {
-                assert_eq!(m.writes[2], (0x636, ULT_FAST_RAMP_DEFAULT));
+                assert_eq!(m.writes[2], (0x636, expected_ramp));
             }
         }
     }

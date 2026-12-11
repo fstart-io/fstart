@@ -132,9 +132,9 @@ impl<const LP: bool> crate::IntelPlatform for HaswellLynxPoint<LP> {
     const FIT: bool = true;
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
     const MICROCODE_SIGNATURES: &'static [&'static str] = if LP {
-        &["06-45-01"]
+        &["06-45-01", "06-3d-04"]
     } else {
-        &["06-3c-03", "06-46-01"]
+        &["06-3c-03", "06-46-01", "06-47-01"]
     };
 }
 

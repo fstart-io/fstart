@@ -1,4 +1,5 @@
-//! Intel Haswell CPU model driver (traditional, ULT, and Crystal Well).
+//! Intel Haswell and Broadwell CPU model driver (traditional, ULT/ULX, and
+//! Crystal Well).
 //!
 //! Follows coreboot's `cpu/intel/haswell`: early nominal ratio / flex-ratio
 //! setup, SMM IED + PRMRR relocation and fetch-lock verification, per-CPU
@@ -84,7 +85,41 @@ const PKG_THERM_ENABLE_POWER_LIMIT: u64 = 1 << 4;
 const CPUID1_ECX_DCA: u32 = 1 << 18;
 const CPUID6_ECX_EPB: u32 = 1 << 3;
 const EPB_NORMAL_POLICY: u64 = 6;
+const CPUID_MODEL_HASWELL_TRAD: u32 = 0x306c0;
 const CPUID_MODEL_HASWELL_ULT: u32 = 0x40650;
+const CPUID_MODEL_CRYSTALWELL: u32 = 0x40660;
+const CPUID_MODEL_BROADWELL_TRAD: u32 = 0x40670;
+const CPUID_MODEL_BROADWELL_ULT: u32 = 0x306d0;
+
+/// CPU microarchitecture generation within the Haswell/Broadwell family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuGen {
+    Haswell,
+    Broadwell,
+}
+
+impl CpuGen {
+    /// Classify a `CPUID.01h` EAX signature into Haswell or Broadwell.
+    #[must_use]
+    pub const fn from_cpuid(signature: u32) -> Option<Self> {
+        match signature & !0xf {
+            CPUID_MODEL_HASWELL_TRAD | CPUID_MODEL_HASWELL_ULT | CPUID_MODEL_CRYSTALWELL => {
+                Some(Self::Haswell)
+            }
+            CPUID_MODEL_BROADWELL_TRAD | CPUID_MODEL_BROADWELL_ULT => Some(Self::Broadwell),
+            _ => None,
+        }
+    }
+}
+
+/// True when `signature` (`CPUID.01h` EAX) is a Haswell or Broadwell ULT/ULX SKU.
+#[must_use]
+pub const fn is_ult(signature: u32) -> bool {
+    matches!(
+        signature & !0xf,
+        CPUID_MODEL_HASWELL_ULT | CPUID_MODEL_BROADWELL_ULT
+    )
+}
 
 /// Set the CPU to its maximum non-turbo (or nominal cTDP) frequency early in
 /// the bootblock, before memory initialization (coreboot
@@ -280,11 +315,12 @@ impl SmmCpu for HaswellCpu {
 
 impl CpuDriver for HaswellCpu {
     fn name(&self) -> &'static str {
-        "Intel Haswell"
+        "Intel Haswell/Broadwell"
     }
 
     fn id_table(&self) -> &'static [CpuIdMatch] {
-        // Traditional (B0/C0), ULT (B0/C0/D0), and Crystal Well (B0/C0).
+        // Haswell Trad (B0/C0), Haswell ULT (B0/C0/D0), Crystal Well (B0/C0),
+        // Broadwell Trad (G0), and Broadwell ULT/ULX (C0/D0/E0/F0).
         const IDS: &[CpuIdMatch] = &[
             id(0x306c2),
             id(0x306c3),
@@ -292,6 +328,10 @@ impl CpuDriver for HaswellCpu {
             id(0x40651),
             id(0x40660),
             id(0x40661),
+            id(0x40671),
+            id(0x306d2),
+            id(0x306d3),
+            id(0x306d4),
         ];
         IDS
     }
@@ -365,7 +405,7 @@ impl HaswellCpu {
             (MSR_PKGC9_IRTL, 0x145),
             (MSR_PKGC10_IRTL, 0x1ef),
         ] {
-            if msr >= MSR_PKGC8_IRTL && (signature & !0xf) != CPUID_MODEL_HASWELL_ULT {
+            if msr >= MSR_PKGC8_IRTL && !is_ult(signature) {
                 break;
             }
             cpu.reg(Msr::<()>::new(msr))
