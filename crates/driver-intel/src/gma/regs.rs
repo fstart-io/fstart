@@ -958,33 +958,6 @@ register_bitfields! [u32,
         TILED_SURFACE OFFSET(10) NUMBITS(1) []
     ],
 
-    // ---------------------------------------------------------------------
-    // Later-generation planning/stub metadata and AUX registers.
-    // ---------------------------------------------------------------------
-
-    /// Tigerlake DPLL selection/register hint value used by the current
-    /// libgfxinit-compatible allocation stub.
-    pub TGL_DPLL_SELECT [
-        /// Raw PLL register hint. Current libgfxinit returns zero for invalid/no PLL.
-        REGISTER_VALUE OFFSET(0) NUMBITS(32) []
-    ],
-
-    /// Tigerlake Type-C/DDI orientation metadata for future live routing.
-    pub TGL_TYPEC_ORIENTATION [
-        /// Encoded Type-C orientation. Current libgfxinit live path uses `None`.
-        VALUE OFFSET(0) NUMBITS(2) [
-            None = 0,
-            Normal = 1,
-            Reversed = 2
-        ]
-    ],
-
-    /// Tigerlake hotplug detect status model for current no-op detection.
-    pub TGL_HOTPLUG_STATUS [
-        /// Any HPD detected bit. Current libgfxinit Tigerlake stub returns clear.
-        DETECTED OFFSET(0) NUMBITS(1) []
-    ],
-
     /// Intel DisplayPort AUX control register.
     pub DP_AUX_CTL [
         /// Start/request busy bit.
