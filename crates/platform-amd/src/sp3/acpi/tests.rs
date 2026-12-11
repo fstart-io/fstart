@@ -241,6 +241,7 @@ fn inputs<'a>(
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &s.sb_aml,
+        claimed_mmio: &[],
         tables: &s.tables,
         apei: None,
         board: &s.board,

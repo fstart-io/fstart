@@ -258,6 +258,11 @@ pub struct Inputs<'a> {
     /// The SoC's own AML for `\_SB`, after its [`Inputs::devices`]: FCH
     /// controllers and the devices behind them, a posted video ROM.
     pub sb_aml: &'a [u8],
+    /// MMIO ranges (`(base, size)`) already claimed by dedicated ACPI devices
+    /// under `\_SB` (e.g., `AMDI0097` HSMP windows) so root-bridge motherboard
+    /// devices (`MBRx`) carve around them instead of failing Linux `pnp_system`
+    /// reservation.
+    pub claimed_mmio: &'a [(u64, u64)],
     /// The SoC's own tables.
     pub tables: &'a [Vec<u8>],
     /// The machine-check sources and the last boot's errors.
@@ -282,6 +287,7 @@ pub struct Soc<'a> {
     pub devices: &'a [AcpiGenericDevice],
     pub ivrs_devices: &'a [fstart_acpi::ivrs::DeviceEntry],
     pub sb_aml: &'a [u8],
+    pub claimed_mmio: &'a [(u64, u64)],
     pub tables: &'a [Vec<u8>],
     /// The errors the ABL found before x86 ran (its APOB event log), for
     /// the BERT and the BMC.
@@ -351,6 +357,7 @@ pub fn install(
         devices: soc.devices,
         ivrs_devices: soc.ivrs_devices,
         sb_aml: soc.sb_aml,
+        claimed_mmio: soc.claimed_mmio,
         tables: soc.tables,
         apei,
         board,

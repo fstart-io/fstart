@@ -25,13 +25,17 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use fstart_acpi::aml::{EISAName, IO, Memory32Fixed, Name, PackageBuilder, Path, ResourceTemplate};
+use fstart_acpi::aml::{
+    AddressSpace, AddressSpaceCacheable, EISAName, IO, Memory32Fixed, Name, PackageBuilder, Path,
+    ResourceTemplate,
+};
 use fstart_acpi::aml_linker::{device_vec, scope_vec};
 use fstart_acpi::processor::{ProcessorName, processor_device};
 use fstart_acpi::{Aml, AmlError, RawAml, acpi_dsl, gpe};
 use fstart_driver_amd::ccx::power::PowerAml;
 use fstart_driver_amd::fch::aml as fch_aml;
 use fstart_driver_amd::nbio::ioapic::acpi as ioapic_acpi;
+use fstart_pci::PciWindowKind;
 
 use super::fixed::{FCH_IOAPIC_BASE, GsiWindow, LAPIC_BASE};
 use super::{Inputs, RootBridgeAcpi, SocAcpi, Wake, prt};
@@ -326,11 +330,117 @@ fn root_bridge(
     // Next to the bridge: what it decodes itself, which `_CRS` leaves out.
     let mut aml = device_vec(as_str(&pci_name(uid)), &body)?;
     // `MBR0`..`MBRF`: [`build`] takes at most [`MAX_ROOT_BRIDGES`] (16).
-    aml.extend(fstart_acpi::pci_root::motherboard(
+    // Carve out sub-ranges already claimed by MADT (`IOAPIC`) or dedicated
+    // ACPI devices (such as `AMDI0097` HSMP) when the SoC lists them in
+    // `claimed_mmio`, so Linux `pnp_system` reserves the surrounding non-PCI
+    // pool (IOMMU, PSP BAR, secondary FCH, CXL RCRB) instead of rejecting the
+    // entire overlapping `_CRS` entry.
+    aml.extend(motherboard_excluding(
         &alloc::format!("MBR{uid:X}"),
         rb.root,
+        inputs.claimed_mmio,
     )?);
     Ok(aml)
+}
+
+fn subtract_mmio(base: u64, size: u64, exclude: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut spans = alloc::vec![(base, base.saturating_add(size))];
+    for &(ex_base, ex_size) in exclude {
+        if ex_size == 0 {
+            continue;
+        }
+        let ex_end = ex_base.saturating_add(ex_size);
+        let mut next = Vec::with_capacity(spans.len() + 1);
+        for (s, e) in spans {
+            if ex_end <= s || ex_base >= e {
+                next.push((s, e));
+            } else {
+                if s < ex_base {
+                    next.push((s, ex_base));
+                }
+                if ex_end < e {
+                    next.push((ex_end, e));
+                }
+            }
+        }
+        spans = next;
+    }
+    spans.into_iter().map(|(s, e)| (s, e - s)).collect()
+}
+
+fn motherboard_excluding(
+    name: &str,
+    root: &fstart_pci::PciRoot,
+    exclude: &[(u64, u64)],
+) -> Result<Vec<u8>, AmlError> {
+    let overlaps = root.motherboard().iter().any(|range| {
+        range.kind == PciWindowKind::Mmio
+            && exclude.iter().any(|&(ex_base, ex_size)| {
+                ex_size > 0
+                    && ex_base < range.end()
+                    && range.base < ex_base.saturating_add(ex_size)
+            })
+    });
+    if !overlaps {
+        return fstart_acpi::pci_root::motherboard(name, root);
+    }
+
+    let mut resources = Vec::new();
+    let narrow = |value: u64| value.try_into().map_err(|_| AmlError::InvalidOperand);
+    for range in root.motherboard() {
+        match range.kind {
+            PciWindowKind::Io => match u8::try_from(range.size) {
+                Ok(ports) => {
+                    let base = narrow(range.base)?;
+                    IO::new(base, base, 1, ports).to_aml_bytes(&mut resources);
+                }
+                Err(_) => {
+                    let (base, last) = (narrow(range.base)?, narrow(range.end() - 1)?);
+                    AddressSpace::<u16>::new_io(base, last, None).to_aml_bytes(&mut resources);
+                }
+            },
+            PciWindowKind::Mmio => {
+                for (sub_base, sub_size) in subtract_mmio(range.base, range.size, exclude) {
+                    let sub_end = sub_base + sub_size;
+                    match (u32::try_from(sub_base), u32::try_from(sub_size)) {
+                        (Ok(base), Ok(size)) if sub_end <= (1u64 << 32) => {
+                            Memory32Fixed::new(true, base, size).to_aml_bytes(&mut resources);
+                        }
+                        _ => {
+                            let cacheable = AddressSpaceCacheable::NotCacheable;
+                            let last = sub_end - 1;
+                            match u32::try_from(last) {
+                                Ok(end) => AddressSpace::<u32>::new_memory(
+                                    cacheable,
+                                    true,
+                                    sub_base as u32,
+                                    end,
+                                    None,
+                                )
+                                .to_aml_bytes(&mut resources),
+                                Err(_) => AddressSpace::<u64>::new_memory(
+                                    cacheable, true, sub_base, last, None,
+                                )
+                                .to_aml_bytes(&mut resources),
+                            }
+                        }
+                    }
+                }
+            }
+            _ => return Err(AmlError::InvalidOperand),
+        }
+    }
+    if resources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut body = Vec::new();
+    Name::new(Path::new("_HID"), &EISAName::new("PNP0C02")).to_aml_bytes(&mut body);
+    Name::new(
+        Path::new("_CRS"),
+        &ResourceTemplate::new(alloc::vec![&RawAml(&resources)]),
+    )
+    .to_aml_bytes(&mut body);
+    device_vec(name, &body)
 }
 
 /// `\PICM`, `\_PIC` and the sleep states.
@@ -431,4 +541,31 @@ pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError
     out.extend_from_slice(inputs.sb_aml);
     out.extend_from_slice(&board.sb_aml);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtract_mmio_carves_ioapic_and_hsmp_out_of_non_pci_pool() {
+        let remaining = subtract_mmio(
+            0xfd00_0000,
+            0x0100_0000,
+            &[(0xfd08_0000, 0x1000), (0xfd20_0000, 0x0010_0000)],
+        );
+        assert_eq!(
+            remaining,
+            alloc::vec![
+                (0xfd00_0000, 0x0008_0000),
+                (0xfd08_1000, 0x0017_f000),
+                (0xfd30_0000, 0x00d0_0000),
+            ]
+        );
+        // Leading-edge IOAPIC (e.g. RB2/RB5 without an IOMMU).
+        assert_eq!(
+            subtract_mmio(0xd300_0000, 0x0100_0000, &[(0xd300_0000, 0x1000)]),
+            alloc::vec![(0xd300_1000, 0x00ff_f000)]
+        );
+    }
 }

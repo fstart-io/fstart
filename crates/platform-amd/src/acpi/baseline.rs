@@ -355,6 +355,7 @@ fn baseline_with<B: Board>(
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &sb_aml,
+        claimed_mmio: &[],
         tables: &[],
         apei: matches!(soc, SocId::Venice).then_some(venice_apei),
         board,

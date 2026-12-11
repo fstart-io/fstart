@@ -125,6 +125,7 @@ pub fn acpi<V: Variant>(
             devices: &silicon.devices,
             ivrs_devices: &[],
             sb_aml: &sb_aml,
+            claimed_mmio: &[],
             tables: &silicon.tables,
             abl: &abl,
             platform_errors: &[],

@@ -274,9 +274,21 @@ pub fn acpi<V: Variant>(
     sb_aml.extend_from_slice(&silicon.aml);
     // HSMP: an `AMDI0097` per socket and the `HSMP` table.
     let hsmp = super::hsmp::instances(ctx, state);
+    let mut claimed_mmio = alloc::vec::Vec::with_capacity(root_bridges.len() + hsmp.len());
+    for rb in &root_bridges {
+        if let Some(ioapic) = rb.ioapic {
+            claimed_mmio.push((ioapic.base, 0x1000));
+        }
+    }
     for instance in &hsmp {
         match crate::acpi::hsmp::device(instance) {
-            Ok(aml) => sb_aml.extend_from_slice(&aml),
+            Ok(aml) => {
+                sb_aml.extend_from_slice(&aml);
+                claimed_mmio.push((
+                    u64::from(instance.bar),
+                    u64::from(crate::acpi::hsmp::SMU_WINDOW),
+                ));
+            }
             Err(_) => fstart_log::error!("ACPI: HSMP device"),
         }
     }
@@ -358,6 +370,7 @@ pub fn acpi<V: Variant>(
             devices: &silicon.devices,
             ivrs_devices: &[],
             sb_aml: &sb_aml,
+            claimed_mmio: &claimed_mmio,
             tables: &tables,
             abl: &abl,
             platform_errors: state.platform_errors(),

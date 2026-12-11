@@ -197,6 +197,7 @@ fn two_sockets_of_b0_fit() {
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &sb_aml,
+        claimed_mmio: &[],
         tables: &tables,
         apei: Some(apei::Apei {
             mcg_cap: 64,
@@ -517,6 +518,7 @@ fn two_segments_of_b0() {
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &[],
+        claimed_mmio: &[],
         tables: &extra,
         apei: None,
         board: &board,
@@ -642,6 +644,7 @@ fn one_socket_ivrs_covers_every_ioapic() {
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &[],
+        claimed_mmio: &[],
         tables: &[],
         apei: None,
         board: &board,
