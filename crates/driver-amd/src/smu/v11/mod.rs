@@ -87,7 +87,7 @@ pub mod rome {
     pub const GET_SUSTAINED_POWER_AND_THM_LIMIT: u32 = 0x23;
     /// APCB token 0x41315.
     pub const CAC_WEIGHT_ADJ: u32 = 0x36;
-    /// FchHuashanDxe `0x688..0x717`: PCD `0x19c` (`PcdResetCpuOnSyncFlood`).
+    /// Enable/disable CPU reset on sync flood.
     pub const RESET_CPU_ON_SYNC_FLOOD: u32 = 0x37;
     /// APCB token 0x500A8 (VID cap). Milan uses 0x38 for SocDcBtc.
     pub const VID_CAP: u32 = 0x38;
@@ -99,7 +99,7 @@ pub mod rome {
 pub mod milan {
     pub const FLL_BTC: u32 = 0x37;
     pub const SOC_DC_BTC: u32 = 0x38;
-    /// FchHuashanDxe `0x9a9..0xa91`: PCD `0x114` (`PcdResetCpuOnSyncFlood`).
+    /// Enable/disable CPU reset on sync flood.
     pub const RESET_CPU_ON_SYNC_FLOOD: u32 = 0x3B;
     pub const ENABLE_HSMP_INTERRUPTS: u32 = 0x41;
     pub const SET_APML_FLOOD: u32 = 0x42;
@@ -502,9 +502,8 @@ pub fn sp3_workarounds<M: SmuMessages + ?Sized>(
     .try_for_each(|(id, a)| send1(smu, id, a).map(drop))
 }
 
-/// Notify socket 0's SMU of the `PcdResetCpuOnSyncFlood` policy
-/// (`FchHuashanDxe`: Rome `0x688..0x717` sends `0x37`, Milan
-/// `0x9a9..0xa91` sends `0x3B`).
+/// Notify socket 0's SMU whether to reset the CPU on a sync flood
+/// (Rome `0x37`, Milan `0x3B`).
 pub fn reset_cpu_on_sync_flood<M: SmuMessages + ?Sized>(
     smu: &M,
     generation: Silicon,
