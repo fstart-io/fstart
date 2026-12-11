@@ -76,11 +76,22 @@ fn setup_abar(a: &ahci::AhciRegs, c: &LynxPointConfig) {
 /// legacy secondary SATA2 function (`00:1f.5`) is hidden via `FD.SATA2`.
 fn disable_unused_functions(
     c: &LynxPointConfig,
+    wpt: bool,
     debug_devfn: Option<u8>,
     rcba: &RcbaRegs,
     device: impl Fn(u8) -> EcamDevice,
 ) {
     let lp = c.gpio.lp();
+    if wpt {
+        let hda = device(dev::HDA);
+        if hda.is_present() {
+            hda.or8(0x43, 0x6f);
+            if c.hda.is_none() {
+                // Route I/O buffers to the ADSP function before disabling HDA.
+                hda.or8(0x42, (1 << 7) | (1 << 6));
+            }
+        }
+    }
     for (devfn, field, disabled) in [
         (dev::XHCI, FD::XHCI::SET, !c.xhci_enabled),
         (dev::HDA, FD::HDA::SET, c.hda.is_none()),
@@ -162,9 +173,13 @@ impl LynxPoint {
         let lp = c.gpio.lp();
         let r = rcba_regs();
         self.configure_root_ports();
-        disable_unused_functions(c, self.ehci_debug.map(|(d, _)| d), r, |devfn| {
-            EcamDevice::from_devfn(0, devfn)
-        });
+        disable_unused_functions(
+            c,
+            self.pch_gen.is_wpt(),
+            self.ehci_debug.map(|(d, _)| d),
+            r,
+            |devfn| EcamDevice::from_devfn(0, devfn),
+        );
         if lp {
             for i in 0..8 {
                 if c.serialio_enable & (1 << i) == 0 {
@@ -365,6 +380,12 @@ impl LynxPoint {
                 }
                 self.serial_bars[i as usize] = None;
                 self.s3 = false;
+            } else if c.sio_acpi_mode && self.pch_gen.is_wpt() && i != 0 {
+                // Wildcat Point-LP puts ACPI-mode Serial IO devices (except SDMA)
+                // into D3hot via BAR1 PCH_PCS (offset 0x84).
+                // SAFETY: Serial IO BAR1 is assigned and memory-enabled above.
+                let bar1 = unsafe { MmioWindow::new(b as usize, 0x1000) };
+                bar1.setbits32(0x84, 3);
             }
         }
         Ok(())
@@ -388,7 +409,9 @@ impl LynxPoint {
                     d.modify32(0x120, 0x7fff_ffff, if lp { 0 } else { 1 << 31 });
                 }
                 if lp {
-                    d.and8(0x43, !64);
+                    if !self.pch_gen.is_wpt() {
+                        d.and8(0x43, !64);
+                    }
                     d.or32(0xc4, 1 << 24);
                 } else {
                     d.or8(0x43, 16);
@@ -561,7 +584,7 @@ mod tests {
         // SAFETY: aligned 16 KiB buffer matching RcbaRegs.
         let r_h = unsafe { &*rcba_h.as_mut_ptr().cast::<RcbaRegs>() };
         let cfg_h = LynxPointConfig::new(Gpios::Traditional(&H_GPIO));
-        disable_unused_functions(&cfg_h, None, r_h, |devfn| {
+        disable_unused_functions(&cfg_h, false, None, r_h, |devfn| {
             pci.device(PciAddress::new(0, 0, devfn >> 3, devfn & 7))
                 .unwrap()
         });
@@ -572,7 +595,7 @@ mod tests {
         // SAFETY: aligned 16 KiB buffer matching RcbaRegs.
         let r_lp = unsafe { &*rcba_lp.as_mut_ptr().cast::<RcbaRegs>() };
         let cfg_lp = LynxPointConfig::new(Gpios::Lp(&LP_PADS));
-        disable_unused_functions(&cfg_lp, None, r_lp, |devfn| {
+        disable_unused_functions(&cfg_lp, false, None, r_lp, |devfn| {
             pci.device(PciAddress::new(0, 0, devfn >> 3, devfn & 7))
                 .unwrap()
         });

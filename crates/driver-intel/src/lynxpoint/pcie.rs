@@ -103,9 +103,20 @@ impl LynxPoint {
     pub(super) fn configure_root_ports(&mut self) {
         let c = self.config;
         let lp = c.gpio.lp();
+        let wpt = self.pch_gen.is_wpt();
+        let bdw =
+            fstart_arch::x86::cpu::intel::haswell::CpuGen::from_cpuid(fstart_arch::x86::cpuid(1).0)
+                == Some(fstart_arch::x86::cpu::intel::haswell::CpuGen::Broadwell);
         let r = rcba_regs();
+        let r_win = super::rcba_window();
         let rpfn = r.rpfn.get();
         let port = |n: u8| EcamDevice::new(0, dev::PCIE, ((rpfn >> (4 * n)) & 7) as u8);
+        if wpt && port(0).is_present() {
+            port(0).and8_or8(0xf5, !0xf, 0x5);
+            // Set RP0 PCICFG E2h[5:4] = 11b and E1h[6] = 1 via sideband before ASPM.
+            let route_id = 0xe0 + (rpfn & 7) as u8;
+            super::hsio::pcicfg_update(0xe000_00e0, route_id, 0, (0x30 << 16) | (0x40 << 8));
+        }
         let strap = |n, reg| {
             let d = port(n);
             if d.is_present() { d.read32(reg) } else { 0 }
@@ -130,6 +141,9 @@ impl LynxPoint {
         let straps = [strap(0, 0x32c), strap(4, 0x32c), strap(5, 0x32c)];
         for n in 0..count {
             let d = port(n);
+            if wpt && present & (1 << n) != 0 {
+                d.write32(0x418, 0x0200_0430);
+            }
             if mask & (1 << n) == 0 {
                 continue;
             }
@@ -162,7 +176,11 @@ impl LynxPoint {
             );
             d.write32(0x314, 0x743a_361b);
             d.modify32(0xd8, !(7 << 15), 3 << 15);
-            d.modify32(0x33c, 0xff00_0000, 0x0085_4c74);
+            d.modify32(
+                0x33c,
+                0xff00_0000,
+                if wpt { 0x0085_4d74 } else { 0x0085_4c74 },
+            );
             d.or32(0xd8, 1 << 25);
             d.and8(0xf5, 15);
             if n == 0 || n == 4 || (lp && n == 5) {
@@ -191,17 +209,26 @@ impl LynxPoint {
                     d.or8(0xe2, 64);
                     d.and8_or8(0xe8, !12, 8);
                 }
-                d.or8(0xe8, 1);
-                d.or32(0x324, 32);
+                d.or8(0xe8, if wpt { 3 } else { 1 });
+                d.or32(0x324, (1 << 5) | if bdw { 1 << 14 } else { 0 });
             } else if lp {
                 d.or8(0xe2, 0x30);
                 d.or32(0x420, 1 << 31);
             }
             if lp && gpio::LpGpio::native_at(c.gpio_base(), 18 + n) {
-                d.or32(0x420, 3 << 29);
+                if on && wpt {
+                    d.modify32(0x420, !(1 << 17), (3 << 29) | 1);
+                } else {
+                    d.or32(0x420, 3 << 29);
+                }
             }
             if n == 0 || n == 4 || (lp && n == 5) {
                 d.or8(0xe1, 0x3c);
+            }
+            if on && wpt && lp {
+                let bit = 1 << (16 + u32::from(n));
+                self.pcie_vr_idle_mask |= bit;
+                r_win.setbits32(0x2b1c, bit);
             }
             if !on
                 && ((n == 0 && mask & 15 == 0)

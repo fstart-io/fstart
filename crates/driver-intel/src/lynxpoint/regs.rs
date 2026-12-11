@@ -158,6 +158,8 @@ register_bitfields![u16,
         BUSY OFFSET(0) NUMBITS(1) [],
         RESPONSE OFFSET(1) NUMBITS(2) [],
         OPCODE OFFSET(8) NUMBITS(8) [
+            PciCfgRead = 4,
+            PciCfgWrite = 5,
             Read = 6,
             Write = 7
         ]

@@ -1,4 +1,4 @@
-//! Intel 8 Series PCH-H and PCH-LP (Lynx Point).
+//! Intel 8/9 Series PCH-H and PCH-LP (Lynx Point and Wildcat Point).
 //!
 //! Pads, decode windows, USB port tables, and interrupt assignments are board
 //! inputs; no board names enter the driver.
@@ -270,8 +270,37 @@ impl LynxPointConfig {
     }
 }
 
+/// Southbridge silicon generation within the Lynx Point / Wildcat Point family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PchGen {
+    LynxPoint,
+    WildcatPoint { ulx: bool },
+}
+
+impl PchGen {
+    #[must_use]
+    pub(crate) const fn from_lpc_did(did: u16) -> Self {
+        if (did & 0xfff0) == 0x9cc0 {
+            Self::WildcatPoint {
+                ulx: matches!(did, 0x9cc6 | 0x9cc7 | 0x9cc9),
+            }
+        } else {
+            Self::LynxPoint
+        }
+    }
+
+    pub(crate) const fn is_wpt(self) -> bool {
+        matches!(self, Self::WildcatPoint { .. })
+    }
+
+    pub(crate) const fn is_wpt_ulx(self) -> bool {
+        matches!(self, Self::WildcatPoint { ulx: true })
+    }
+}
+
 pub struct LynxPoint {
     config: &'static LynxPointConfig,
+    pch_gen: PchGen,
     bus: I801SmBus,
     s3: bool,
     resume: bool,
@@ -282,6 +311,8 @@ pub struct LynxPoint {
     d28ir: u16,
     root_functions: [Option<u8>; 8],
     requested_ports: u8,
+    pcie_vr_idle_mask: u32,
+    me_mbp: me::MbpOutcome,
     options: Options,
 }
 
@@ -410,7 +441,21 @@ fn onboard_subsystem(board: u32, silicon: u32) -> u32 {
 
 fn supported_lpc(lp: bool, did: u16) -> bool {
     if lp {
-        matches!(did, 0x9c41 | 0x9c43 | 0x9c45 | 0x9c47)
+        matches!(
+            did,
+            0x9c41
+                | 0x9c43
+                | 0x9c45
+                | 0x9c47
+                | 0x9cc1
+                | 0x9cc2
+                | 0x9cc3
+                | 0x9cc5
+                | 0x9cc6
+                | 0x9cc7
+                | 0x9cc9
+                | 0x9ccb
+        )
     } else {
         matches!(
             did,
@@ -436,7 +481,7 @@ fn supported_lpc(lp: bool, did: u16) -> bool {
 fn hsio_supported(lp: bool, did: u16, rev: u8) -> bool {
     supported_lpc(lp, did)
         && if lp {
-            (2..=4).contains(&rev)
+            !PchGen::from_lpc_did(did).is_wpt() && (2..=4).contains(&rev)
         } else {
             rev >= 3 || did & 0xfff0 == 0x8cc0
         }
@@ -510,6 +555,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
             .unwrap_or(0x3210);
         Ok(Self {
             config,
+            pch_gen: PchGen::LynxPoint,
             bus: I801SmBus::new(0x400),
             s3: false,
             resume: false,
@@ -520,6 +566,8 @@ impl IntelSouthbridgeDriver for LynxPoint {
             d28ir,
             root_functions: [None; 8],
             requested_ports: config.pcie_ports,
+            pcie_vr_idle_mask: 0,
+            me_mbp: me::MbpOutcome::Pending,
             options: Self::board_options(config),
         })
     }
@@ -531,9 +579,11 @@ impl IntelSouthbridgeDriver for LynxPoint {
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         let c = self.config;
         let l = lpc::device();
-        if l.vendor_id() != 0x8086 || !supported_lpc(c.gpio.lp(), l.device_id()) {
+        let did = l.device_id();
+        if l.vendor_id() != 0x8086 || !supported_lpc(c.gpio.lp(), did) {
             return Err(ServiceError::NoDevice);
         }
+        self.pch_gen = PchGen::from_lpc_did(did);
         let l_regs = lpc_regs();
         l_regs
             .rcba
@@ -701,11 +751,18 @@ impl IntelSouthbridgeDriver for LynxPoint {
             th.and32(0x40, !1);
             th.write32(0x40, 0);
         }
-        usb::init(c, mobile, self.resume, self.ehci_debug);
+        usb::init(
+            c,
+            self.pch_gen.is_wpt(),
+            mobile,
+            self.resume,
+            self.ehci_debug,
+        );
         Ok(())
     }
 
     fn chip_init(&mut self) -> Result<(), ServiceError> {
+        self.pch_gen = PchGen::from_lpc_did(lpc::device().device_id());
         if self.resume && (self.options.me_disable || me::is_disabled_mode()) {
             me::hide();
         }
@@ -715,7 +772,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.init_devices()?;
         if !self.resume {
-            me::mbp(self.config.icc_clock_disable);
+            self.me_mbp = me::mbp(self.config.icc_clock_disable, self.pch_gen);
         }
         Ok(())
     }
@@ -731,7 +788,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
 
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         if !self.resume {
-            me::finalize(self.options.me_disable);
+            me::finalize(self.options.me_disable, self.pch_gen, self.me_mbp);
         }
         let protected = self.config.smm_bios_protection;
         let installed = self.smm_installed.load(Ordering::Acquire);

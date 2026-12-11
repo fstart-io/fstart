@@ -5,7 +5,7 @@
 //! caller so this southbridge module has zero coupling to the northbridge.
 
 use super::{
-    lpc_regs, rcba_regs,
+    PchGen, lpc_regs, rcba_regs,
     regs::{ETR3, FD2, MEI_DID, dev},
 };
 use crate::southbridge::mei::{
@@ -152,22 +152,43 @@ fn reset_host_csr(transport: Mei) {
     transport.write_dword(MEI_H_CSR, val);
 }
 
+/// Result of the early MBP consumption phase, passed into late `finalize()`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ufmt::derive::uDebug)]
+pub(super) enum MbpOutcome {
+    #[default]
+    Pending,
+    DeferredMe9,
+    FinalizedMe10Ack,
+    FinalizedMe10NoAck,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MbpFlow {
+    DeferredMe9,
+    Me10Ack,
+    Me10NoAck,
+}
+
 /// Consume BIOS payload words directly from the circular buffer rather than
 /// allocating a firmware-sized buffer. Signal the ME only after the complete MBP.
-pub(super) fn mbp(icc_clock_disable: u32) {
+///
+/// On Wildcat Point (ME10), also sends `HMRFPO LOCK` and `END OF POST`
+/// (or their NOACK variants when the host read/write pointers already match).
+pub(super) fn mbp(icc_clock_disable: u32, pch_gen: PchGen) -> MbpOutcome {
     let dev = mei();
     let Some(bar) = dev.memory_bar(0x10) else {
         if dev.is_present() {
             dev.write32(H_GS2, MBP_GIVE_UP);
         }
-        fstart_log::warn!("ME9 MBP: no MEI BAR");
-        return;
+        fstart_log::warn!("ME MBP: no MEI BAR");
+        return MbpOutcome::Failed;
     };
     let status = dev.read32(0x40);
     crate::southbridge::mei::log_status(status, dev.read32(0x48));
     if disabled_mode(status) {
-        fstart_log::info!("ME9 disabled (HFS={:#x}), skipping MBP", status);
-        return;
+        fstart_log::info!("ME disabled (HFS={:#x}), skipping MBP", status);
+        return MbpOutcome::Failed;
     }
     if normal(status) && HFS::ERROR_CODE.read(status) == 0 {
         extend_valid(dev);
@@ -175,12 +196,15 @@ pub(super) fn mbp(icc_clock_disable: u32) {
     dev.or16(4, 6);
     // SAFETY: MEI BAR0 was assigned by the PCI allocator and memory-enabled above.
     let transport = unsafe { Mei::new(bar as usize) };
-    if let Err(e) = consume(dev, transport) {
-        fstart_log::warn!("ME9: giving up MBP: {:?}", e);
-        dev.write32(H_GS2, MBP_GIVE_UP);
-        reset_host_csr(transport);
-        return;
-    }
+    let flow = match consume(dev, transport, pch_gen) {
+        Ok(flow) => flow,
+        Err(e) => {
+            fstart_log::warn!("ME: giving up MBP: {:?}", e);
+            dev.write32(H_GS2, MBP_GIVE_UP);
+            reset_host_csr(transport);
+            return MbpOutcome::Failed;
+        }
+    };
     if icc_clock_disable != 0 {
         use zerocopy::IntoBytes;
         let msg = [0x0003_0000u32, 3, 0, 12, 0, 0, icc_clock_disable, 1];
@@ -189,15 +213,34 @@ pub(super) fn mbp(icc_clock_disable: u32) {
             .and_then(|()| transport.send_part(msg[5..].as_bytes(), 0, 8, true))
         {
             fstart_log::warn!(
-                "ME9 ICC SET CLOCK ENABLES mask {:#x}: {:?}",
+                "ME ICC SET CLOCK ENABLES mask {:#x}: {:?}",
                 icc_clock_disable,
                 e
             );
         }
     }
+    match flow {
+        MbpFlow::DeferredMe9 => MbpOutcome::DeferredMe9,
+        MbpFlow::Me10Ack | MbpFlow::Me10NoAck => {
+            if normal(dev.read32(0x40)) {
+                finalize_wpt(transport, flow == MbpFlow::Me10NoAck)
+            } else {
+                MbpOutcome::Failed
+            }
+        }
+    }
 }
 
-fn consume(dev: EcamDevice, transport: Mei) -> Result<(), ServiceError> {
+fn wait_mbp_cleared(dev: EcamDevice) -> Result<(), ServiceError> {
+    if fstart_arch::x86::wait_us(1_000_000, || GMES::MBP_CLEARED.is_set(dev.read32(0x48))) {
+        Ok(())
+    } else {
+        fstart_log::warn!("ME: MBP clear timeout, HFS2={:#x}", dev.read32(0x48));
+        Err(ServiceError::Timeout)
+    }
+}
+
+fn consume(dev: EcamDevice, transport: Mei, pch_gen: PchGen) -> Result<MbpFlow, ServiceError> {
     // Check MBP_READY before waiting on MEI CSR ready (coreboot intel_me_read_mbp)
     // so disabled/AltDisableBit ME doesn't stall boot for the full MEI timeout.
     if !GMES::MBP_READY.is_set(dev.read32(0x48)) {
@@ -213,9 +256,83 @@ fn consume(dev: EcamDevice, transport: Mei) -> Result<(), ServiceError> {
         return Err(ServiceError::HardwareError);
     }
     drain_mbp(count, || transport.read_dword(MEI_ME_CB_RW))?;
-    let host_csr = transport.read_dword(MEI_H_CSR) | CSR::INTERRUPT_GENERATE::SET.value;
-    transport.write_dword(MEI_H_CSR, host_csr);
+    let host_raw = transport.read_dword(MEI_H_CSR);
+    let host = LocalRegisterCopy::<u32, CSR::Register>::new(host_raw);
+    if pch_gen.is_wpt() {
+        if host.read(CSR::READ_PTR) != host.read(CSR::WRITE_PTR) {
+            let next = (host_raw & !CSR::RESET::SET.value) | CSR::INTERRUPT_GENERATE::SET.value;
+            transport.write_dword(MEI_H_CSR, next);
+            wait_mbp_cleared(dev)?;
+            Ok(MbpFlow::Me10Ack)
+        } else {
+            Ok(MbpFlow::Me10NoAck)
+        }
+    } else {
+        transport.write_dword(MEI_H_CSR, host_raw | CSR::INTERRUPT_GENERATE::SET.value);
+        Ok(MbpFlow::DeferredMe9)
+    }
+}
+
+fn hmrfpo_lock_ack(bytes: usize, reply: [u32; 2]) -> Result<(), ServiceError> {
+    let [mkhi, _] = reply;
+    // MKHI group 0x05 (HMRFPO), command 0x02 (LOCK) with response bit 0x80.
+    if bytes != 8 || mkhi & 0x00ff_ffff != 0x8205 {
+        return Err(ServiceError::IoError);
+    }
+    if mkhi >> 24 != 0 {
+        return Err(ServiceError::HardwareError);
+    }
     Ok(())
+}
+
+fn finalize_wpt(t: Mei, no_ack: bool) -> MbpOutcome {
+    if no_ack {
+        // MKHI_GROUP_ID_HMRFPO (0x05), MKHI_HMRFPO_LOCK_NOACK (0x05).
+        let lock_ok = t
+            .send(&[0x05, 0x05, 0, 0], 0, MEI_ADDRESS_MKHI)
+            .inspect_err(|e| fstart_log::warn!("ME10 HMRFPO LOCK NOACK send: {:?}", e))
+            .is_ok();
+        // MKHI_GROUP_ID_GEN (0xff), MKHI_END_OF_POST_NOACK (0x1a).
+        let eop_ok = t
+            .send(&[0xff, 0x1a, 0, 0], 0, MEI_ADDRESS_MKHI)
+            .inspect_err(|e| fstart_log::warn!("ME10 EOP NOACK send: {:?}", e))
+            .is_ok();
+        reset_host_csr(t);
+        if lock_ok && eop_ok {
+            MbpOutcome::FinalizedMe10NoAck
+        } else {
+            MbpOutcome::Failed
+        }
+    } else {
+        // MKHI_GROUP_ID_HMRFPO (0x05), MKHI_HMRFPO_LOCK (0x02).
+        let lock_ok = match t.send(&[0x05, 0x02, 0, 0], 0, MEI_ADDRESS_MKHI) {
+            Err(e) => {
+                fstart_log::warn!("ME10 HMRFPO LOCK send: {:?}", e);
+                false
+            }
+            Ok(()) => {
+                let mut reply = [0; 2];
+                match t
+                    .receive(&mut reply)
+                    .and_then(|bytes| hmrfpo_lock_ack(bytes, reply))
+                {
+                    Ok(()) => true,
+                    Err(e) => {
+                        fstart_log::warn!("ME10 HMRFPO LOCK failed: {:?} (hdr={:#x})", e, reply[0]);
+                        false
+                    }
+                }
+            }
+        };
+        let eop_ok = end_of_post(t)
+            .inspect_err(|e| fstart_log::warn!("ME10 EOP incomplete: {:?}", e))
+            .is_ok();
+        if lock_ok && eop_ok {
+            MbpOutcome::FinalizedMe10Ack
+        } else {
+            MbpOutcome::Failed
+        }
+    }
 }
 
 fn drain_mbp(count: u32, mut read: impl FnMut() -> u32) -> Result<(), ServiceError> {
@@ -252,7 +369,7 @@ pub(super) fn hide() {
     }
 }
 
-pub(super) fn finalize(disable: bool) {
+pub(super) fn finalize(disable: bool, pch_gen: PchGen, mbp_outcome: MbpOutcome) {
     let dev = mei();
     if !dev.is_present() {
         return;
@@ -262,14 +379,28 @@ pub(super) fn finalize(disable: bool) {
         finalize_mode(status, disable, || Ok(()), hide);
         return;
     }
+    if pch_gen.is_wpt() {
+        if !matches!(
+            mbp_outcome,
+            MbpOutcome::FinalizedMe10Ack | MbpOutcome::FinalizedMe10NoAck
+        ) {
+            fstart_log::warn!(
+                "ME10 finalize: early MBP/EOP phase did not complete ({:?})",
+                mbp_outcome
+            );
+        }
+        if disable {
+            hide();
+        }
+        return;
+    }
     let Some(base) = dev.memory_bar(0x10) else {
         fstart_log::warn!("ME9 EOP: no MEI BAR");
         return;
     };
     // SAFETY: MEI BAR0 was assigned by the PCI allocator.
     let t = unsafe { Mei::new(base as usize) };
-    if !fstart_arch::x86::wait_us(1_000_000, || GMES::MBP_CLEARED.is_set(dev.read32(0x48))) {
-        fstart_log::warn!("ME9: MBP clear timeout, HFS2={:#x}", dev.read32(0x48));
+    if wait_mbp_cleared(dev).is_err() {
         dev.write32(H_GS2, MBP_GIVE_UP);
         reset_host_csr(t);
     }

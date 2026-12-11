@@ -1,7 +1,7 @@
 //! PCH power optimizer and dynamic clock gating (Lynx Point `lpc.c`).
 
 use super::{
-    LynxPoint, hsio, lpc_regs, rcba_regs, rcba_window,
+    LynxPoint, gpio, hsio, lpc_regs, rcba_regs, rcba_window,
     regs::{BUC, ETR3, FD, dev},
 };
 use crate::southbridge::{lpc, options, pmio_ich as pmio};
@@ -68,13 +68,52 @@ impl LynxPoint {
             0
         };
         let root = EcamDevice::new(0, dev::PCIE, 0);
+        let wpt = self.pch_gen.is_wpt();
         if lp {
+            if wpt {
+                // Wildcat Point-LP enables MPHY power gating before PM magic init.
+                let mut clear = 0u32;
+                let mut set = (1 << 14) | (1 << 13) | (1 << 12);
+                if gpio::LpGpio::native_at(c.gpio_base(), 71) {
+                    set |= (1 << 0) | (1 << 5) | (1 << 4);
+                    clear |= (1 << 7) | (1 << 6) | (1 << 3);
+                    if self.pch_gen.is_wpt_ulx() {
+                        // Soft strap 19 bits [31:30]: 3 enables single-domain MPHY PG.
+                        let fdoc = (r.read32(0x38b0) & !0x7ffc) | 0x4000 | (19 * 4);
+                        r.write32(0x38b0, fdoc);
+                        if (r.read32(0x38b4) >> 30) & 3 == 3 {
+                            set |= 1 << 3;
+                        }
+                    } else {
+                        set |= 1 << 3;
+                    }
+                }
+                hsio::update(0xcf00_0000, clear, set);
+            }
             r.clrbits32(0x232c, 1);
             r.setbits32(0x1100, 0xc13f);
             r.clrsetbits32(0x2320, 0x60, 0x10);
+            // Compose the final RCBA[0x2b1c] value here so PCIe VR-idle bits
+            // recorded during `configure_root_ports` are preserved across PM init.
+            let pm_2b1c = 0x0380_8033
+                | self.pcie_vr_idle_mask
+                | if wpt {
+                    (1 << 22) | (1 << 14) | (1 << 13)
+                } else {
+                    0
+                }
+                | if r_regs.fd.is_set(FD::ADSP) {
+                    1 << 29
+                } else {
+                    0
+                };
+            r.write32(0x3314, 0x0001_2fff);
+            if wpt {
+                r.clrsetbits32(0x3318, 0x000f_0330, 0x0dcf_0400);
+            } else {
+                r.write32(0x3318, 0x0dcf_0400);
+            }
             for (off, v) in [
-                (0x3314, 0x0001_2fff),
-                (0x3318, 0x0dcf_0400),
                 (0x3324, 0x0400_0000),
                 (0x3368, 0x0004_1400),
                 (0x3388, 0x3f8d_dbff),
@@ -83,8 +122,8 @@ impl LynxPoint {
                 (0x33c0, 0x0006_0a00),
                 (0x33d0, 0x0620_0840),
                 (0x3a28, 0x0101_0101),
-                (0x3a2c, 0x0404_0404),
-                (0x2b1c, 0x0380_8033),
+                (0x3a2c, if wpt { 0x040c_0404 } else { 0x0404_0404 }),
+                (0x2b1c, pm_2b1c),
                 (0x2b34, 0x8000_0009),
                 (0x3348, 0x022d_dfff),
                 (0x334c, 1),
@@ -96,11 +135,14 @@ impl LynxPoint {
                 (0x33a8, 0x0018_1900),
                 (0x33dc, 0x0008_0000),
                 (0x33e0, 1),
-                (0x3a20, 0x0404),
+                (0x3a20, if wpt { 0x040c } else { 0x0404 }),
                 (0x3a24, 0x0101_0101),
                 (0x3a30, 0x0101_0101),
             ] {
                 r.write32(off, v);
+            }
+            if wpt {
+                r.write32(0x3a9c, 0x9000_000a);
             }
             for (off, v) in [(0x410, 3), (0x2618, 0x0800_0000), (0x2300, 2), (0x2600, 8)] {
                 r.setbits32(off, v);
@@ -119,19 +161,24 @@ impl LynxPoint {
             ] {
                 r.write32(off, v);
             }
-            l_regs.etr3.modify(ETR3::LP_PM_BIT21::SET);
-            for (a, clear, set) in [
-                (0xed00_015c, 1 << 11, 0x3700),
-                (0xed00_0118, 0, 0x00c0_0000),
-                (0xed00_0120, 0, 0x0024_0000),
-                (0xca00_0000, 0, 9),
-            ] {
-                hsio::update(a, clear, set);
+            if wpt {
+                l_regs.etr3.modify(ETR3::LP_PM_BIT21::CLEAR);
+                r.setbits32(0x33e0, (1 << 4) | (1 << 1));
+                r.write32(0x33e4, 0x16bf_0002);
+                r.setbits32(0x33e4, 1);
+                hsio::update(0xca00_0000, 0, 9);
+            } else {
+                l_regs.etr3.modify(ETR3::LP_PM_BIT21::SET);
+                for (a, clear, set) in [
+                    (0xed00_015c, 1 << 11, 0x3700),
+                    (0xed00_0118, 0, 0x00c0_0000),
+                    (0xed00_0120, 0, 0x0024_0000),
+                    (0xca00_0000, 0, 9),
+                ] {
+                    hsio::update(a, clear, set);
+                }
             }
-            r.write32(0x3a84, 0x1005 | sata_gating);
-            if r_regs.fd.is_set(FD::ADSP) {
-                r.setbits32(0x2b1c, 1 << 29);
-            }
+            r.write32(0x3a84, if wpt { 0x1005 } else { 0x1005 | sata_gating });
             r.setbits32(0x33d4, 0x2fff_2fb1);
             r.setbits32(0x33c8, 1 << 15);
         } else {
@@ -194,20 +241,30 @@ impl LynxPoint {
         }
         r.setbits32(0x2234, 15);
         if lp {
-            l_regs
-                .gen_pmcon_1
-                .set((l_regs.gen_pmcon_1.get() & !0x4800) | 0x30e4);
-            l.or32(0x64, 64);
-            r.clrsetbits32(0x2614, 0x7400_0000, 0x0a20_6500);
+            if wpt {
+                l_regs
+                    .gen_pmcon_1
+                    .set((l_regs.gen_pmcon_1.get() & !0x0c00) | 0x10e4);
+            } else {
+                l_regs
+                    .gen_pmcon_1
+                    .set((l_regs.gen_pmcon_1.get() & !0x4800) | 0x30e4);
+                l.or32(0x64, 64);
+            }
+            r.clrsetbits32(
+                0x2614,
+                if wpt { 0x64ff_0000 } else { 0x7400_0000 },
+                0x0a20_6500,
+            );
             let gfx = EcamDevice::new(0, 2, 0);
-            if gfx.is_present() && gfx.read8(8) >= 11 {
+            if wpt || (gfx.is_present() && gfx.read8(8) >= 11) {
                 r.setbits32(0x2614, 1 << 26);
             }
             r.setbits32(0x900, 0x31f);
             r.clrsetbits32(
                 0x341c,
                 1 << 29,
-                0xdc41_0000
+                if wpt { 0xdc40_0000 } else { 0xdc41_0000 }
                     | if r.read32(0x3454) & 16 == 0 {
                         1 << 29
                     } else {
@@ -217,11 +274,22 @@ impl LynxPoint {
                         1 << 23
                     } else {
                         0
+                    }
+                    | if wpt && r_regs.fd.is_set(FD::HDA) {
+                        1 << 21
+                    } else {
+                        0
                     },
             );
-            r.setbits32(0x3434, 7);
+            if wpt {
+                r.clrsetbits32(0x3434, 0x1f, 0x17);
+            } else {
+                r.setbits32(0x3434, 7);
+            }
             r.setbits32(0x38c0, 0x3c07);
-            hsio::update(0xcf00_0000, 0, 0x7001);
+            if !wpt {
+                hsio::update(0xcf00_0000, 0, 0x7001);
+            }
             hsio::update(0xce00_c000, 1, 0);
         } else {
             l_regs.gen_pmcon_1.set(l_regs.gen_pmcon_1.get() | 0x5804);

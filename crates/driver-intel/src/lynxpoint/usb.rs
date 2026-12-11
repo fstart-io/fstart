@@ -253,6 +253,7 @@ fn early_routing(
 
 pub(super) fn init(
     c: &super::LynxPointConfig,
+    wpt: bool,
     mobile: bool,
     resume: bool,
     ehci_debug: Option<(u8, u32)>,
@@ -384,6 +385,10 @@ pub(super) fn init(
     }
     if lp {
         b.setbits32(0x80fc, 1 << 25);
+    }
+    if wpt {
+        // Wildcat Point-LP: disable xHCI compliance mode entry.
+        b.setbits32(0x80ec, 1);
     }
     b.clrsetbits32(0x8110, if lp { 260 } else { 4 }, 0x0010_0800);
     b.write32(0x8140, if lp { 0xff00_f03c } else { 0xff03_c132 });

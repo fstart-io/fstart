@@ -5,8 +5,8 @@ driver in `crates/driver-intel/src/haswell/raminit/`. See
 [Haswell / Lynx Point](haswell.md) for the full System Agent, Lynx Point PCH,
 and `platform-intel` integration. The reference is coreboot `1958b5d923a`, in
 `src/northbridge/intel/haswell/`. Both traditional and ULT use DDR3 mode
-registers; soldered 1.35 V DDR3L is **not** LPDDR3. Like the reference, this
-driver does not implement LPDDR3, Broadwell, A0, or XMP. There is no
+registers; soldered 1.35 V DDR3L is **not** LPDDR3. This driver supports
+Haswell and Broadwell DDR3/DDR3L, and does not implement LPDDR3, A0, or XMP. There is no
 Haswell-specific Cargo feature or binary MRC dependency.
 
 ## Integration contract
