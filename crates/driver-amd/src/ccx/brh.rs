@@ -83,6 +83,7 @@ pub const fn logical_id(signature: u32) -> Option<LogicalId> {
 
 /// Per-thread policy for [`thread_init`] on Turin (`Brh`).
 pub struct Threads {
+    pub name: super::brand::Name,
     pub logical_id: LogicalId,
     pub layout: ApicLayout,
     pub patch: Patch<'static>,
@@ -195,6 +196,7 @@ pub fn thread_init(threads: &Threads, msr: &impl MsrAccess) -> bool {
             return false;
         }
     }
+    super::brand::write(msr, &threads.name);
     init_msrs(
         msr,
         &threads.logical_id,
