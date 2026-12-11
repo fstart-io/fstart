@@ -79,23 +79,32 @@ pub enum Profile {
     Basic,
     Cadb,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stepping {
     B0,
     C0,
+    BdwC0,
+    BdwD0,
+    BdwE0,
+    BdwG0,
 }
 impl Stepping {
-    pub fn from_cpuid(id: u32) -> Option<Self> {
+    pub const fn from_cpuid(id: u32) -> Option<Self> {
         match id {
             0x306c2 | 0x40650 | 0x40660 => Some(Self::B0),
             0x306c3 | 0x40651 | 0x40661 => Some(Self::C0),
+            0x306d2 => Some(Self::BdwC0),
+            0x306d3 => Some(Self::BdwD0),
+            0x306d4 => Some(Self::BdwE0),
+            0x40671 => Some(Self::BdwG0),
             _ => None,
         }
     }
+    pub const fn is_broadwell(self) -> bool {
+        matches!(self, Self::BdwC0 | Self::BdwD0 | Self::BdwE0 | Self::BdwG0)
+    }
     pub fn loop_count(self, m: MchBar, ch: usize, exp: u32) {
-        if self == Self::C0 {
-            m.write32(0x4980 + 4 * ch as u32, 1u32.checked_shl(exp).unwrap_or(0));
-        } else {
+        if self == Self::B0 {
             let off = 0x48a8 + 8 * ch as u32;
             write_qword(
                 m,
@@ -104,6 +113,9 @@ impl Stepping {
                     .val(if exp >= 32 { 0 } else { u64::from(exp + 1) })
                     .modify(read_qword(m, off)),
             );
+        } else {
+            let base = if self.is_broadwell() { 0x49a0 } else { 0x4980 };
+            m.write32(base + 4 * ch as u32, 1u32.checked_shl(exp).unwrap_or(0));
         }
     }
 }

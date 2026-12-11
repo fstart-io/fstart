@@ -56,12 +56,13 @@ impl Search<'_, '_> {
                     // The coupled DQ offset is a signed byte in the MRC. A
                     // wrapped CLK eye may return a center above 127.
                     let offset = i32::from(value as i8);
+                    let bdw = self.s.bdw;
                     for b in 0..usize::from(self.t.lanes) {
                         let rx = &mut self.s.rx[ch][r][b];
                         let val = rx::RCVEN
                             .val((rx::RCVEN.read(*rx) as i32 + offset).clamp(0, 511) as u32)
                             .modify(*rx);
-                        set_rx(m, ch, r, b, val);
+                        set_rx(m, bdw, ch, r, b, val);
                         if commit {
                             *rx = val;
                         }
@@ -71,7 +72,7 @@ impl Search<'_, '_> {
                             + tx::DQS_DELAY
                                 .val(tx::DQS_DELAY.read(*tx).wrapping_add_signed(offset)))
                         .modify(*tx);
-                        set_tx(m, ch, r, b, val);
+                        set_tx(m, bdw, ch, r, b, val);
                         if commit {
                             *tx = val;
                         }

@@ -13,13 +13,21 @@ pub const GGC_IVD: u16 = 1 << 1;
 
 /// Compute the host-bridge `GGC` (`0x50`) value before locking.
 ///
-/// When IGD is enabled, reserves 2 MiB GTT (`2 << 8`) and 64 MiB stolen memory
-/// (`2 << 3`, in 32 MiB units) with VGA decode enabled (`IVD = 0`).
+/// When IGD is enabled, reserves 2 MiB GTT and 64 MiB stolen memory with VGA
+/// decode enabled (`IVD = 0`). Haswell encodes GTT in `[9:8]` and GMS in `[7:3]`
+/// (`0x210`); Broadwell encodes `GGMS` in `[7:6]` (`gtt_mib / 2`) and `GMS` in
+/// `[15:8]` (`0x240`).
 /// When IGD is disabled, reserves 0 MiB GTT/GMS and sets `IVD` (`0x002`) so
 /// VGA decode is not claimed by the disabled IGD.
 #[must_use]
-pub const fn ggc_value(igd: bool) -> u16 {
-    if igd { 0x210 } else { GGC_IVD }
+pub const fn ggc_value(igd: bool, bdw: bool) -> u16 {
+    if !igd {
+        GGC_IVD
+    } else if bdw {
+        (1 << 6) | (2 << 8)
+    } else {
+        0x210
+    }
 }
 
 /// Clear both GDXC trace reservations (MOT and OCLA), then lock OCLA (not MOT).
@@ -96,6 +104,7 @@ pub unsafe fn configure(
     mch: MchBar,
     tom: u32,
     r: Reservations,
+    bdw: bool,
 ) -> Result<MemoryMap, Error> {
     let igd = host.read32(0x54) & (1 << 4) != 0 || r.igd_primary;
     let map = MemoryMap::compute(tom, r, igd)?;
@@ -130,7 +139,7 @@ pub unsafe fn configure(
         host.write32(off, val << 20);
     }
     host.write32(0x5c, (map.tseg << 20) | (r.dpr << 4));
-    host.write16(0x50, ggc_value(igd));
+    host.write16(0x50, ggc_value(igd, bdw));
     let base = (gdxc & !1) as usize;
     // SAFETY: caller guarantees the enabled 4 KiB GDXCBAR is mapped.
     let gdxc_window = unsafe { MmioWindow::new(base, GDXCBAR_SIZE) };

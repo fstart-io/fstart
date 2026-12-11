@@ -273,13 +273,22 @@ register_bitfields![u32,
         SEL_CODE OFFSET(21) NUMBITS(3) [],
         OUTPUT_CODE OFFSET(24) NUMBITS(8) []
     ],
-    /// MCHBAR 0x3a1c, 32 bits.
+    /// MCHBAR 0x3a1c, 32 bits (Haswell).
     pub DDR_COMP_VSSHI [
         PANIC_DRV_DOWN_VREF OFFSET(0) NUMBITS(6) [],
         PANIC_DRV_UP_VREF OFFSET(6) NUMBITS(6) [],
         VT_OFFSET OFFSET(12) NUMBITS(5) [],
         VT_SLOPE_A OFFSET(17) NUMBITS(3) [],
         VT_SLOPE_B OFFSET(20) NUMBITS(3) []
+    ],
+    /// MCHBAR 0x3a1c, 32 bits (Broadwell).
+    pub DDR_COMP_VSSHI_BDW [
+        PANIC_DRV_UP_VREF OFFSET(0) NUMBITS(6) [],
+        VT_OFFSET OFFSET(6) NUMBITS(5) [],
+        VT_SLOPE_A OFFSET(11) NUMBITS(3) [],
+        VT_SLOPE_B OFFSET(14) NUMBITS(3) [],
+        PANIC_COMP_UP_MULT OFFSET(17) NUMBITS(7) [],
+        PANIC_COMP_DN_MULT OFFSET(24) NUMBITS(7) []
     ],
     /// MCHBAR 0x3a24, 32 bits.
     pub DDR_COMP_VSSHI_CONTROL [
@@ -643,6 +652,9 @@ register_bitfields![u32,
         TXSDLL OFFSET(0) NUMBITS(12) [],
         TXS_OFFSET OFFSET(12) NUMBITS(4) [],
         TZQOPER OFFSET(16) NUMBITS(10) [],
+        /// Broadwell 5-bit tMOD field (`[31:27]`).
+        TMOD_BDW OFFSET(27) NUMBITS(5) [],
+        /// Haswell 4-bit tMOD field (`[31:28]`).
         TMOD OFFSET(28) NUMBITS(4) []
     ],
     /// MCHBAR 0x429c, 32 bits.
@@ -688,12 +700,16 @@ register_bitfields![u32,
     ],
     /// MCHBAR 0x5014, 32 bits.
     pub MAD_ZR [
+        /// Broadwell single-channel zone size (`[7:0]`).
+        CH_B_SINGLE_BDW OFFSET(0) NUMBITS(8) [],
         CH_B_DOUBLE OFFSET(16) NUMBITS(8) [],
         CH_B_SINGLE OFFSET(24) NUMBITS(8) []
     ],
     /// MCHBAR 0x5024, 32 bits.
     pub CHANNEL_HASH [
         ADDR_MASK OFFSET(0) NUMBITS(14) [],
+        /// Broadwell 3-bit LSB mask position (`[22:20]`).
+        LSB_MASK_BIT_BDW OFFSET(20) NUMBITS(3) [],
         LSB_MASK_BIT OFFSET(21) NUMBITS(2) [],
         ENABLE OFFSET(23) NUMBITS(1) []
     ],

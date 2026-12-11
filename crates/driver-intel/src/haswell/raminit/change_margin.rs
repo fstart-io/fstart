@@ -1,6 +1,6 @@
 //! DDRIO train-offset and per-bit margin controls (`change_margin.c`).
 use super::{
-    configure_mc::{TrainingState, io},
+    configure_mc::{DdrioReg, TrainingState, io},
     reut::read_qword,
     spd::Topology,
     *,
@@ -34,12 +34,12 @@ pub enum Param {
 
 pub(super) fn download(
     m: MchBar,
+    bdw: bool,
     ch: usize,
     byte: Option<usize>,
     rank: usize,
     regfile: RegFile,
     read: bool,
-    write: bool,
 ) {
     let mapped = |base| {
         let addr = read_qword(m, base + 8 * ch as u32);
@@ -50,22 +50,24 @@ pub(super) fn download(
         RegFile::Start => mapped(0x48d8),
         RegFile::Current => mapped(0x48f8),
     };
-    let reg = byte.map_or(io(0x3074, ch, 0, 0), |b| io(0x74, ch, 0, b));
+    let reg = byte.map_or(DdrioReg::Control0.channel(bdw, ch), |b| {
+        DdrioReg::Control0.byte(bdw, ch, b)
+    });
     m.write32(
         reg,
         (dq::READ_RF_RD.val(read.into())
-            + dq::READ_RF_WR.val(write.into())
+            + dq::READ_RF_WR.val((!read).into())
             + dq::READ_RF_RANK.val(phys))
         .modify(m.read32(reg)),
     );
 }
-pub(super) fn set_rx(m: MchBar, ch: usize, r: usize, b: usize, word: u32) {
+pub(super) fn set_rx(m: MchBar, bdw: bool, ch: usize, r: usize, b: usize, word: u32) {
     m.write32(io(0, ch, r, b), word);
-    download(m, ch, Some(b), r, RegFile::Rank, true, false);
+    download(m, bdw, ch, Some(b), r, RegFile::Rank, true);
 }
-pub(super) fn set_tx(m: MchBar, ch: usize, r: usize, b: usize, word: u32) {
+pub(super) fn set_tx(m: MchBar, bdw: bool, ch: usize, r: usize, b: usize, word: u32) {
     m.write32(io(0x20, ch, r, b), word);
-    download(m, ch, Some(b), r, RegFile::Rank, false, true);
+    download(m, bdw, ch, Some(b), r, RegFile::Rank, false);
 }
 
 pub fn update_vref(
@@ -83,10 +85,14 @@ pub fn update_vref(
     }
     let field = [va::VREF_DQ_CH0_CTRL, va::VREF_DQ_CH1_CTRL, va::VREF_CA_CTRL][circuit];
     let done = [va::CH0_SLOW_BW, va::CH1_SLOW_BW, va::CA_SLOW_BW][circuit];
-    m.write32(0xf78, field.val(offset as u32).modify(m.read32(0xf78)));
+    let vref_reg = DdrioReg::VrefAdjust.byte(s.bdw, 1, 7);
+    m.write32(
+        vref_reg,
+        field.val(offset as u32).modify(m.read32(vref_reg)),
+    );
     // CA Vref in particular settles slowly; like coreboot's
     // update_vref_and_wait, a slow circuit is reported, not fatal.
-    if wait && poll(|| done.is_set(m.read32(0xf78)), 50).is_err() {
+    if wait && poll(|| done.is_set(m.read32(vref_reg)), 50).is_err() {
         fstart_log::warn!("Haswell: Vref circuit {} failed to converge", circuit);
     }
     Ok(())
@@ -141,37 +147,56 @@ impl Margin {
             }
             return Ok(());
         }
+        let bdw = s.bdw;
         let read = matches!(
             p,
             Param::RdT | Param::RdV | Param::RcvEna | Param::RdTBit | Param::RdVBit
         );
-        let (base, rank, word) = match p {
-            Param::RdTBit => (0x10, r, value as u32),
-            Param::WrTBit => (0x30, r, value as u32),
-            Param::RdVBit => (0x4c, 0, value as u32),
+        let (reg, word) = match p {
+            Param::RdTBit => (
+                if all {
+                    io(0x3610, 0, r, 0)
+                } else {
+                    io(0x10, ch, r, b)
+                },
+                value as u32,
+            ),
+            Param::WrTBit => (
+                if all {
+                    io(0x3630, 0, r, 0)
+                } else {
+                    io(0x30, ch, r, b)
+                },
+                value as u32,
+            ),
+            Param::RdVBit => (
+                match (bdw, all) {
+                    (true, true) => io(0x3650, 0, r, 0),
+                    (true, false) => io(0x50, ch, r, b),
+                    (false, true) => 0x364c,
+                    (false, false) => io(0x4c, ch, 0, b),
+                },
+                value as u32,
+            ),
             _ => (
-                0x70,
-                0,
+                if all {
+                    DdrioReg::OffsetTrain.broadcast(bdw)
+                } else {
+                    DdrioReg::OffsetTrain.byte(bdw, ch, b)
+                },
                 offset_word(p, if all { 0 } else { s.offset[ch][b] }, value),
             ),
         };
-        m.write32(
-            if all {
-                io(0x3600 + base, 0, rank, 0)
-            } else {
-                io(base, ch, rank, b)
-            },
-            word,
-        );
+        m.write32(reg, word);
         for c in t.channels().filter(|&c| all || c == ch) {
             download(
                 m,
+                bdw,
                 c,
                 if all { None } else { Some(b) },
                 r,
                 regfile,
                 read,
-                !read,
             );
             if commit {
                 for lane in (0..usize::from(t.lanes)).filter(|&l| all || l == b) {
@@ -225,21 +250,22 @@ impl Lane {
             t.populated_ranks(ch)
                 .filter(|r| self.rankmask & (1 << r) != 0)
         };
+        let bdw = s.bdw;
         match which {
             Adjustment::Restore => {
-                m.write32(io(0x5c, ch, 0, b), s.comp[ch][b]);
+                m.write32(DdrioReg::OffsetComp.byte(bdw, ch, b), s.comp[ch][b]);
                 for r in ranks() {
-                    set_rx(m, ch, r, b, s.rx[ch][r][b]);
-                    set_tx(m, ch, r, b, s.tx[ch][r][b]);
+                    set_rx(m, bdw, ch, r, b, s.rx[ch][r][b]);
+                    set_tx(m, bdw, ch, r, b, s.tx[ch][r][b]);
                 }
-                m.write32(io(0x60, ch, 0, b), s.dq1[ch][b]);
+                m.write32(DdrioReg::Control1.byte(bdw, ch, b), s.dq1[ch][b]);
             }
             Adjustment::TxEq => {
                 for r in ranks() {
                     let w = DDR_DATA_TX_TRAIN_RANK::TX_EQ
                         .val(value.clamp(0, 11) as u32 | 0x30)
                         .modify(s.tx[ch][r][b]);
-                    set_tx(m, ch, r, b, w);
+                    set_tx(m, bdw, ch, r, b, w);
                     if commit {
                         s.tx[ch][r][b] = w;
                     }
@@ -251,7 +277,7 @@ impl Lane {
                     let w = DDR_DATA_RX_TRAIN_RANK::RX_EQ
                         .val((x / 5) * 8 + x % 5)
                         .modify(s.rx[ch][r][b]);
-                    set_rx(m, ch, r, b, w);
+                    set_rx(m, bdw, ch, r, b, w);
                     if commit {
                         s.rx[ch][r][b] = w;
                     }
@@ -261,7 +287,7 @@ impl Lane {
                 let w = DDR_DATA_CONTROL_1::RX_BIAS_CTL
                     .val(value.clamp(0, 7) as u32)
                     .modify(s.dq1[ch][b]);
-                m.write32(io(0x60, ch, 0, b), w);
+                m.write32(DdrioReg::Control1.byte(bdw, ch, b), w);
                 if commit {
                     s.dq1[ch][b] = w;
                 }

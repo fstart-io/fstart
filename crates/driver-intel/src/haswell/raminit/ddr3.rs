@@ -166,12 +166,14 @@ pub(super) fn reset_and_program(
     result.map(|()| failed)
 }
 
-pub fn exit_selfrefresh(mch: MchBar, t: &Topology) -> Result<(), Error> {
+pub fn exit_selfrefresh(mch: MchBar, t: &Topology, bdw: bool) -> Result<(), Error> {
+    use super::configure_mc::DdrioReg;
     for ch in t.channels() {
-        let dq0 = mch.read32(0x74 + ch as u32 * 0x100) | DDR_DATA_CONTROL_0::READ_RF_RD::SET.value;
+        let dq0 = mch.read32(DdrioReg::Control0.byte(bdw, ch, 0))
+            | DDR_DATA_CONTROL_0::READ_RF_RD::SET.value;
         for rank in t.populated_ranks(ch) {
             mch.write32(
-                0x3074 + ch as u32 * 0x100,
+                DdrioReg::Control0.channel(bdw, ch),
                 DDR_DATA_CONTROL_0::READ_RF_RANK
                     .val(rank as u32)
                     .modify(dq0),
