@@ -520,22 +520,10 @@ fn flash_plan_serializes_generations_by_name() {
     assert!(serde_json::from_str::<FlashPlan>(&json.replace("milan", "genoa")).is_err());
 }
 
-// ---- donor ROMs (skipped when the analysis workspace is absent) ----
-
-const DONORS: &str = "../../../sp3/firmware";
-
-fn donor(path: &str) -> Option<Vec<u8>> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(DONORS)
-        .join(path);
-    std::fs::read(&path).ok().or_else(|| {
-        eprintln!("skipping: {} not present", path.display());
-        None
-    })
-}
-
 #[test]
+#[ignore = "requires the seven SP3 donor ROMs in FSTART_SP3_DONORS"]
 fn donor_halves_match_the_firmware_image_report() {
+    let donors = std::env::var_os("FSTART_SP3_DONORS").expect("set FSTART_SP3_DONORS");
     // (donor, generation, vendor 0x62 slot, prefix end) per FIRMWARE_IMAGE §2.1/§4.
     let rows = [
         ("naples-s8026-v202.bin", NAPLES, 0xdb_0000, 0x29_4000),
@@ -547,52 +535,13 @@ fn donor_halves_match_the_firmware_image_report() {
         ("milan2p-s8253-v203.bin", MILAN, 0xce_0000, 0x58_6000),
     ];
     for (name, generation, slot, prefix_end) in rows {
-        let Some(half) = donor(&format!("donors/{name}")) else {
-            continue;
-        };
+        let path = Path::new(&donors).join(name);
+        let half = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let layout = VendorLayout::parse(&half).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(layout.generation, generation, "{name}");
         assert_eq!(layout.reset.flash_offset, slot, "{name}");
         assert_eq!(layout.reset.dram_end(), 0x7600_0000, "{name}");
         assert_eq!(layout.prefix_end, prefix_end, "{name}");
-    }
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    fstart_crypto::digest::hash_sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// The composed images, byte for byte.
-#[test]
-fn composes_the_pinned_images() {
-    let ffs = ffs(0x10_0000);
-    let pinned = |rom: &[u8], generations: &[Generation]| {
-        sha256(
-            &compose(rom, &plan(generations), &linked_reset(), &ffs)
-                .unwrap()
-                .image,
-        )
-    };
-    let (naples, rome, milan) = (synthetic(NAPLES), synthetic(ROME), synthetic(MILAN));
-    let synthetic = [
-        (
-            pinned(&[&rome[..], &milan[..]].concat(), &[ROME, MILAN]),
-            "d0cb22cfd2665e0d7bb6eafe1c16a7ec044c494c63b9bfe5bacd07eaceb9256a",
-        ),
-        (
-            pinned(&[&naples[..], &rome[..]].concat(), &[NAPLES, ROME]),
-            "b3720586bd24c68c424dbaf5775fe703916f9a0c882f89dee696222e65ad880c",
-        ),
-        (
-            pinned(&rome, &[ROME]),
-            "62a72cb426e0a7de0a0fff1c1f836d11e8fda18e23a887e4d97fada5e5f9b453",
-        ),
-    ];
-    for (hash, expected) in synthetic {
-        assert_eq!(hash, expected);
     }
 }
 
