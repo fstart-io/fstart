@@ -177,7 +177,8 @@ pub fn dxio(id: Option<u8>) -> DxioConfig {
     dxio
 }
 
-/// The vendor's PCIe TX presets and USB2 PHY values, after link training.
+/// The vendor's PCIe TX presets and USB2 PHY values, applied after
+/// `init_chipset` so generic Taishan USB PHY init does not clobber them.
 pub fn apply_phy_tuning(die0: &Die<GlobalEcam>) {
     let records = variant::POST_TRAINING_SMN
         .iter()
