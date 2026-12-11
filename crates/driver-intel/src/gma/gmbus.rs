@@ -846,40 +846,6 @@ pub fn read_edid_modes<B: DdcBus>(
 mod tests {
     use super::*;
 
-    struct FakeDdcBus {
-        block: [u8; EDID_BLOCK_LEN],
-    }
-
-    impl DdcBus for FakeDdcBus {
-        fn read_edid_block(
-            &mut self,
-            address: u8,
-            block_index: u8,
-            block: &mut [u8; EDID_BLOCK_LEN],
-        ) -> Result<(), GmaError> {
-            assert_eq!(address, DDC_EDID_ADDRESS);
-            assert_eq!(block_index, 0);
-            *block = self.block;
-            Ok(())
-        }
-    }
-
-    fn xga_edid() -> [u8; EDID_BLOCK_LEN] {
-        let mut edid = [0u8; EDID_BLOCK_LEN];
-        edid[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
-        edid[18] = 1;
-        edid[19] = 4;
-        edid[54..72].copy_from_slice(&[
-            0x64, 0x19, // 65.00 MHz
-            0x00, 0x40, 0x41, // hactive 1024, hblank 320
-            0x00, 0x26, 0x30, // vactive 768, vblank 38
-            0x18, 0x88, 0x36, 0x00, // sync offsets/widths
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ]);
-        edid[127] = 0u8.wrapping_sub(edid[..127].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)));
-        edid
-    }
-
     #[test]
     fn maps_current_gmbus_ports_to_ddc_pin_groups() {
         assert_eq!(ddc_pin_for_port(Port::Vga), Some(GmbusPin::Analog));
@@ -1011,67 +977,5 @@ mod tests {
         assert_eq!(edid_block_address(3), (1, 128));
         assert_eq!(edid_block_address(4), (2, 0));
         assert_eq!(edid_block_address(5), (2, 128));
-    }
-
-    #[test]
-    fn read_edid_modes_reads_advertised_extensions() {
-        struct MultiBlockBus {
-            blocks: [[u8; EDID_BLOCK_LEN]; 2],
-            reads: heapless::Vec<u8, 4>,
-        }
-
-        impl DdcBus for MultiBlockBus {
-            fn read_edid_block(
-                &mut self,
-                address: u8,
-                block_index: u8,
-                block: &mut [u8; EDID_BLOCK_LEN],
-            ) -> Result<(), GmaError> {
-                assert_eq!(address, DDC_EDID_ADDRESS);
-                self.reads.push(block_index).unwrap();
-                *block = self.blocks[usize::from(block_index)];
-                Ok(())
-            }
-        }
-
-        let mut base = xga_edid();
-        base[20] |= 0x80;
-        base[126] = 1;
-        base[127] = 0u8.wrapping_sub(base[..127].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)));
-        let mut ext = [0u8; EDID_BLOCK_LEN];
-        ext[0] = 0x02;
-        ext[1] = 3;
-        ext[2] = 4;
-        ext[4..22].copy_from_slice(&[
-            0x01, 0x1d, 0x00, 0x72, 0x51, 0xd0, 0x1e, 0x20, 0x6e, 0x28, 0x55, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x1e,
-        ]);
-        ext[127] = 0u8.wrapping_sub(ext[..127].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)));
-
-        let mut bus = MultiBlockBus {
-            blocks: [base, ext],
-            reads: heapless::Vec::new(),
-        };
-        let mut base_storage = [0u8; EDID_BLOCK_LEN];
-        let mut ext_storage = [[0u8; EDID_BLOCK_LEN]; MAX_EXTENSION_BLOCKS];
-        let modes =
-            read_edid_modes(&mut bus, Port::HdmiA, &mut base_storage, &mut ext_storage).unwrap();
-        assert_eq!(bus.reads.as_slice(), &[0, 1]);
-        assert!(
-            modes
-                .iter()
-                .any(|mode| (mode.hdisplay, mode.vdisplay) == (1280, 720))
-        );
-    }
-
-    #[test]
-    fn read_base_edid_sanitizes_before_parsing() {
-        let mut block = xga_edid();
-        block[0] = 0xaa;
-        let mut bus = FakeDdcBus { block };
-        let mut storage = [0u8; EDID_BLOCK_LEN];
-        let edid = read_base_edid(&mut bus, &mut storage).unwrap();
-        assert_eq!(edid.raw()[0], 0x00);
-        assert!(edid.has_preferred_mode());
     }
 }

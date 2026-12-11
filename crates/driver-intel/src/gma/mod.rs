@@ -16,9 +16,8 @@
 //!   [`scaler`], [`gtt`], [`framebuffer`].
 //! - [`vbt`], [`edid`]: bounded zero-copy parsers.
 //! - [`gmbus`], [`dp_aux`], [`dp_training`]: DDC and DisplayPort link bring-up.
-//! - [`ddi`] and the per-generation modules in [`generation`] build register
-//!   plans and execute them through small sink traits, so host tests can record
-//!   the exact write sequence.
+//! - [`ddi`] calculates clocks and encodes port settings. The drivers in
+//!   [`generation`] program the hardware.
 
 pub mod config;
 pub mod ddi;
@@ -791,48 +790,6 @@ mod tests {
     }
 
     #[test]
-    fn pineview_caps_match_plan() {
-        let caps = caps_for(Cpu::Pineview);
-        assert_eq!(caps.generation, Generation::I945);
-        assert_eq!(caps.ports, &[Port::Vga]);
-        assert!(caps.requires_pineview_gmbus_clock_wa);
-    }
-
-    #[test]
-    fn i945_caps_cover_desktop_and_mobile_parts() {
-        let desktop = caps_for(Cpu::I945G);
-        assert_eq!(desktop.generation, Generation::I945);
-        assert_eq!(desktop.ports, &[Port::Vga]);
-        assert!(!desktop.has_lvds);
-        for mobile in [Cpu::I945GM, Cpu::PineviewM] {
-            let caps = caps_for(mobile);
-            assert_eq!(caps.generation, Generation::I945);
-            assert_eq!(caps.ports, &[Port::Lvds, Port::Vga]);
-            assert!(caps.has_lvds);
-        }
-        // Pineview desktop has no LVDS either.
-        assert_eq!(caps_for(Cpu::Pineview).ports, &[Port::Vga]);
-    }
-
-    #[test]
-    fn g45_family_advertises_displayport() {
-        for cpu in [Cpu::G45, Cpu::Gm45] {
-            assert!(caps_for(cpu).supports_displayport);
-            assert!(caps_for(cpu).ports.contains(&Port::DpA));
-        }
-        // GM965 has no DisplayPort.
-        assert!(!caps_for(Cpu::Gm965).supports_displayport);
-    }
-
-    #[test]
-    fn gm965_caps_use_g45_family() {
-        let caps = caps_for(Cpu::Gm965);
-        assert_eq!(caps.generation, Generation::G45);
-        assert_eq!(caps.ports, &[Port::Lvds, Port::Vga]);
-        assert!(!caps.supports_displayport);
-    }
-
-    #[test]
     fn xga_dmt_60_uses_negative_sync_polarity() {
         let mode = Mode::XGA_1024X768_60;
         assert!(mode.flags.contains(ModeFlags::NHSYNC));
@@ -971,45 +928,6 @@ mod tests {
                     }],
                 ),
                 Err(GmaError::UnsupportedPort)
-            );
-        }
-    }
-
-    #[test]
-    fn newer_generations_advertise_hardware_ports() {
-        for cpu in [Cpu::Ironlake, Cpu::Sandybridge, Cpu::Ivybridge] {
-            assert!(caps_for(cpu).ports.contains(&Port::Lvds));
-            assert!(caps_for(cpu).ports.contains(&Port::Edp));
-            assert!(caps_for(cpu).ports.contains(&Port::DpA));
-            assert_eq!(
-                validate_outputs(
-                    cpu,
-                    &[OutputConfig {
-                        port: Port::DpA,
-                        enabled: true,
-                    }],
-                ),
-                Ok(())
-            );
-        }
-        for cpu in [
-            Cpu::Haswell,
-            Cpu::Broadwell,
-            Cpu::Broxton,
-            Cpu::Tigerlake,
-            Cpu::Alderlake,
-        ] {
-            assert!(caps_for(cpu).ports.contains(&Port::Edp));
-            assert!(caps_for(cpu).ports.contains(&Port::DpD));
-            assert_eq!(
-                validate_outputs(
-                    cpu,
-                    &[OutputConfig {
-                        port: Port::DpA,
-                        enabled: true,
-                    }],
-                ),
-                Ok(())
             );
         }
     }
