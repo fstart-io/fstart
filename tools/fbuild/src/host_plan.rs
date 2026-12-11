@@ -342,13 +342,7 @@ pub(crate) fn acpi_baselines(
     base: u64,
 ) -> Result<fstart_image_build::acpi::AcpiOutcome, String> {
     let source = crate::profile_source::load_profile(root, board)?;
-    let mut features = board.variant_features.clone();
-    if source.package["features"].get("acpi").is_some()
-        && !features.iter().any(|feature| feature == "acpi")
-    {
-        features.push("acpi".into());
-    }
-    let manifest_body = runner_manifest(root, &source, &features)?;
+    let manifest_body = runner_manifest(root, &source, &board.variant_features)?;
     let runner = build_runner(root, &manifest_body, ACPI_RUNNER_MAIN)?;
     let output = Command::new(runner)
         .arg(base.to_string())

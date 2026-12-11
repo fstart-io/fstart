@@ -1,7 +1,6 @@
 //! MinnowBoard MAX: Bay Trail E38xx with memory-down DDR3L.
 #![no_std]
 
-#[cfg(feature = "acpi")]
 extern crate alloc;
 
 pub mod config;

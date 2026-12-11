@@ -2,7 +2,6 @@
 
 #![no_std]
 
-#[cfg(feature = "acpi")]
 pub mod acpi;
 pub mod config;
 pub mod mainboard;

@@ -13,8 +13,8 @@ use fstart_driver_intel::{IntelNorthbridgeDriver, namespace};
 
 /// Board ACPI contribution consumed by the host baseline check.
 ///
-/// Boards implement this under `#[cfg(feature = "acpi")]`, reusing their
-/// existing `mainboard::Acpi` device without enabling any host-only features.
+/// Boards implement this directly, reusing their existing `mainboard::Acpi`
+/// device without enabling any host-only features.
 pub trait BoardAcpi: crate::IntelBoardFacts {
     type Acpi: AcpiDevice<Config = ()>;
     fn acpi_baseline() -> Self::Acpi;

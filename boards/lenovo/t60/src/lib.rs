@@ -9,7 +9,6 @@
 extern crate std;
 #[cfg(all(feature = "r60", feature = "z61t"))]
 compile_error!("r60 and z61t are distinct board selections");
-#[cfg(feature = "acpi")]
 pub mod acpi;
 pub mod config;
 pub mod mainboard;

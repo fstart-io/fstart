@@ -202,7 +202,7 @@ pub fn compilation_plan(
             environment_values: std::collections::BTreeMap::new(),
             bindings,
             file_bindings: vec![],
-            board_features: if ram { vec!["acpi".into()] } else { vec![] },
+            board_features: vec![],
             output: UnitOutput::Executable {
                 expectations: plan.reservations.elf_expectations(row.role, plan.platform)?, load_address: reservation.image.base,
                 flat_capacity: if boot { reservation.image.size } else { reservation.load_window()?.size },
@@ -804,9 +804,7 @@ mod tests {
         assert!(smm32.rustflags.contains(&"-Zplt=yes".into()));
         for name in ["bootblock", "postcar", "ramstage"] {
             let unit = plan.unit(name).unwrap();
-            // Board ACPI belongs to the ramstage only.
-            let board_features: &[&str] = if name == "ramstage" { &["acpi"] } else { &[] };
-            assert_eq!(unit.board_features, board_features);
+            assert!(unit.board_features.is_empty());
             let script = unit.linker_script.as_ref().unwrap();
             // FACTS has a 1.5 MiB BIOS region so postcar gets a heap for LZMA.
             assert_eq!(script.contains("_FSTART_HEAP ="), name != "bootblock");
