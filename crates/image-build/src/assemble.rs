@@ -32,6 +32,8 @@ pub fn assemble(
     boot_format: crate::build_plan::BootImageFormat,
     signing_key: Option<&Path>,
     smm_image: Option<&[u8]>,
+    file_alignments: &[crate::build_plan::FileAlignment],
+    root_at_start: bool,
 ) -> Result<PathBuf, String> {
     let (signing_key, verification_key) = load_signing_key(files, signing_key, config)?;
 
@@ -256,6 +258,7 @@ pub fn assemble(
     let root_config = BootRootConfig {
         image_family: family_digest[..16].try_into().unwrap(),
         security_version: 0,
+        fw_version: 0,
         bootstrap: match bootstrap {
             Some(bindings) => bindings
                 .iter()
@@ -275,18 +278,24 @@ pub fn assemble(
                 })
                 .collect(),
         },
+        root_at_start,
     };
     eprintln!("[fstart] security version 0; no rollback protection");
-    let sign = |manifest_bytes: &[u8]| sign_with_ed25519(&signing_key, manifest_bytes);
+    let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
     let mut resolved_fit = None;
-    let alignments = if fit_enabled {
-        vec![FileAlignment {
+    let mut alignments: Vec<FileAlignment> = file_alignments
+        .iter()
+        .map(|req| FileAlignment {
+            file: req.file.clone(),
+            alignment: req.alignment,
+        })
+        .collect();
+    if fit_enabled {
+        alignments.push(FileAlignment {
             file: crate::intel_fit::NAME.into(),
             alignment: 16,
-        }]
-    } else {
-        vec![]
-    };
+        });
+    }
     let mut ffs_image = build_image_with_root_and_fixups(
         &image_config,
         &root_config,
@@ -373,6 +382,19 @@ pub fn assemble(
         None
     };
     let image_bytes = ffs_image.image;
+    if let Some(region) = config
+        .build
+        .reserved_regions
+        .iter()
+        .find(|region| (region.offset as usize) < image_bytes.len())
+    {
+        return Err(format!(
+            "FFS blob ({:#x} bytes) reaches reserved flash region '{}' at {:#x}",
+            image_bytes.len(),
+            region.name,
+            region.offset
+        ));
+    }
 
     let output_dir = output_dir
         .map(Path::to_path_buf)
@@ -450,6 +472,15 @@ fn ffs_input_regions(
     if has_mutable && !config.full_flash_image {
         return Err("mutable flash prefixes require a full-flash image".into());
     }
+    let reserved = &config.build.reserved_regions;
+    if !reserved.is_empty()
+        && (!config.full_flash_image || has_mutable || config.memory.flash_layout.is_some())
+    {
+        return Err(
+            "reserved flash regions need a full-flash image without a flash layout or mutable prefix"
+                .into(),
+        );
+    }
     let Some(FlashLayout::IntelIfd(layout)) = &config.memory.flash_layout else {
         if config.full_flash_image {
             let flash_image = firmware_image_from_policy(config)?.ok_or_else(|| {
@@ -463,6 +494,12 @@ fn ffs_input_regions(
             }
             let (files, external_files) =
                 externalize_xip_bootblock(config, ro_files, flash_size_u32)?;
+            if !reserved.is_empty() {
+                if !external_files.is_empty() {
+                    return Err("reserved flash regions need a bottom-aligned bootblock".into());
+                }
+                return reserved_raw_regions(files, reserved, flash_size_u32);
+            }
             if !external_files.is_empty() {
                 return Ok(vec![InputRegion::ContainerWithExternal {
                     name: "ro".to_string(),
@@ -524,6 +561,51 @@ fn ffs_input_regions(
         size: Some(bios.size),
     });
 
+    Ok(regions)
+}
+
+/// The RO container, then the reserved regions at their fixed offsets. The
+/// assembler checks that the FFS blob ends below them.
+fn reserved_raw_regions(
+    files: Vec<InputFile>,
+    reserved: &[fstart_core::board::ReservedFlashRegion],
+    image_size: u32,
+) -> Result<Vec<InputRegion>, String> {
+    if reserved.len() >= fstart_core::ffs::MAX_IMAGE_REGIONS {
+        return Err("reserved flash regions leave no FFS region for RO".into());
+    }
+    let mut regions = vec![InputRegion::Container {
+        name: "ro".into(),
+        files,
+    }];
+    for (index, region) in reserved.iter().enumerate() {
+        let end = region
+            .offset
+            .checked_add(region.size)
+            .filter(|&end| region.size > 0 && end <= image_size)
+            .ok_or_else(|| {
+                format!(
+                    "reserved flash region '{}' is outside the image",
+                    region.name
+                )
+            })?;
+        let clash = reserved[..index].iter().any(|other| {
+            other.name.eq_ignore_ascii_case(&region.name)
+                || (other.offset < end && region.offset < other.offset + other.size)
+        });
+        if region.name.is_empty() || region.name.eq_ignore_ascii_case("ro") || clash {
+            return Err(format!(
+                "reserved flash region '{}' repeats a name or overlaps another",
+                region.name
+            ));
+        }
+        regions.push(InputRegion::ExternalRaw {
+            name: region.name.to_string(),
+            offset: region.offset,
+            size: region.size,
+            fill: 0xff,
+        });
+    }
     Ok(regions)
 }
 
@@ -1610,23 +1692,21 @@ where
         .collect())
 }
 
-/// The signing key for this image: the Ed25519 PKCS#8 key at `path` (PEM or
-/// DER, e.g. from `openssl genpkey -algorithm ed25519`), or with no path a
-/// fresh in-memory key that is never written anywhere. There are no default
-/// or per-board keys.
+/// The signing key for this image: the ECDSA P-384 PKCS#8 key at `path` (PEM
+/// or DER, e.g. from `openssl genpkey -algorithm EC -pkeyopt
+/// ec_paramgen_curve:P-384`), or with no path a fresh in-memory key that is
+/// never written anywhere. There are no default or per-board keys.
 fn load_signing_key(
     files: &dyn Files,
     path: Option<&Path>,
     config: &BoardConfig,
-) -> Result<(ed25519_dalek::SigningKey, VerificationKey), String> {
-    use ed25519_dalek::SigningKey;
-    use ed25519_dalek::pkcs8::DecodePrivateKey;
+) -> Result<(p384::ecdsa::SigningKey, VerificationKey), String> {
+    use p384::ecdsa::SigningKey;
+    use p384::pkcs8::DecodePrivateKey;
 
-    if config.security.signing_algorithm != fstart_core::SignatureAlgorithm::Ed25519 {
-        return Err(format!(
-            "{:?} signing is not implemented; only Ed25519 is",
-            config.security.signing_algorithm
-        ));
+    // Exhaustive on purpose: a new algorithm must add its key loading here.
+    match config.security.signing_algorithm {
+        fstart_core::SignatureAlgorithm::EcdsaP384 => {}
     }
     let signing_key = match path {
         Some(path) => {
@@ -1641,40 +1721,61 @@ fn load_signing_key(
             }
             .map_err(|e| {
                 format!(
-                    "signing key {}: not an Ed25519 PKCS#8 private key ({e}); \
-                     create one with `openssl genpkey -algorithm ed25519 -out key.pem`",
+                    "signing key {}: not an ECDSA P-384 PKCS#8 private key ({e}); \
+                     create one with `openssl genpkey -algorithm EC \
+                     -pkeyopt ec_paramgen_curve:P-384 -out key.pem`",
                     path.display()
                 )
             })?
         }
         None => {
-            let key = SigningKey::generate(&mut rand_core::OsRng);
+            use rand_core::RngCore;
+            // Rejection sampling: 48 random bytes are a valid secret unless
+            // zero or >= n, which a uniform draw almost never hits.
+            let key = loop {
+                let mut secret = [0; 48];
+                rand_core::OsRng.fill_bytes(&mut secret);
+                if let Ok(key) = SigningKey::from_slice(&secret) {
+                    break key;
+                }
+            };
             eprintln!(
-                "[fstart] warning: no --signing-key; signed with an ephemeral Ed25519 key \
+                "[fstart] warning: no --signing-key; signed with an ephemeral P-384 key \
                  that is discarded after this build"
             );
             key
         }
     };
-    let public = signing_key.verifying_key().to_bytes();
+    let key = verification_key(&signing_key);
     eprintln!(
         "[fstart] signing public key: {}",
-        public
+        key.key
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     );
-    Ok((signing_key, VerificationKey::ed25519(0, public)))
+    Ok((signing_key, key))
 }
 
-fn sign_with_ed25519(
-    signing_key: &ed25519_dalek::SigningKey,
+/// The policy key for `signing_key`: its affine point `x || y`.
+fn verification_key(signing_key: &p384::ecdsa::SigningKey) -> VerificationKey {
+    let point = signing_key.verifying_key().to_sec1_point(false);
+    let point = point.as_bytes()[1..]
+        .try_into()
+        .expect("uncompressed P-384 point");
+    VerificationKey::ecdsa_p384(0, point)
+}
+
+/// Deterministic (RFC 6979) ECDSA P-384 over SHA-384, as `r || s`: the
+/// native and WASM assemblers produce identical images.
+fn sign_with_p384(
+    signing_key: &p384::ecdsa::SigningKey,
     message: &[u8],
 ) -> Result<Signature, String> {
-    use ed25519_dalek::Signer;
+    use p384::ecdsa::signature::Signer;
 
-    let sig = signing_key.sign(message);
-    Ok(Signature::ed25519(0, sig.to_bytes()))
+    let signature: p384::ecdsa::Signature = signing_key.sign(message);
+    Ok(Signature::ecdsa_p384(0, signature.to_bytes().into()))
 }
 
 #[cfg(test)]
@@ -1684,8 +1785,8 @@ mod trust_copy_tests {
 
     #[test]
     fn physical_reset_copy_uses_builder_policy_not_an_image_record() {
-        let signer = ed25519_dalek::SigningKey::from_bytes(&[0x22; 32]);
-        let key = VerificationKey::ed25519(0, signer.verifying_key().to_bytes());
+        let signer = p384::ecdsa::SigningKey::from_slice(&[0x22; 48]).unwrap();
+        let key = verification_key(&signer);
         let mut initial = vec![0; 512];
         TrustBlock::placeholder().write_to(&mut initial[64..64 + TRUST_SIZE]);
         let config = FfsImageConfig {
@@ -1712,12 +1813,12 @@ mod trust_copy_tests {
             ..Default::default()
         };
         let mut built = fstart_ffs::builder::build_image_with_root(&config, &root, &|b| {
-            sign_with_ed25519(&signer, b)
+            sign_with_p384(&signer, b)
         })
         .unwrap();
         let policy = TrustBlock::parse(&built.trust_bytes).unwrap();
         assert_eq!(policy.image_family, root.image_family);
-        assert_eq!(policy.valid_keys()[0].key_lo, key.key_lo);
+        assert_eq!(policy.valid_keys()[0].key, key.key);
         let mut decoy = policy;
         decoy.image_family = [0x99; 16];
         decoy.write_to(&mut built.image[..TRUST_SIZE]);
@@ -1732,6 +1833,54 @@ mod trust_copy_tests {
         assert_eq!(&initial[64..64 + TRUST_SIZE], &built.trust_bytes);
     }
 }
-
 #[cfg(test)]
 mod intel_fit_tests;
+
+#[cfg(test)]
+mod reserved_region_tests {
+    use super::*;
+    use fstart_core::board::ReservedFlashRegion;
+
+    fn region(name: &str, offset: u32, size: u32) -> ReservedFlashRegion {
+        ReservedFlashRegion {
+            name: fstart_core::hstr(name),
+            offset,
+            size,
+        }
+    }
+
+    #[test]
+    fn reserved_regions_follow_ro_at_their_offsets() {
+        let regions = reserved_raw_regions(
+            vec![],
+            &[region("console", 0xfc_0000, 0x4_0000)],
+            0x100_0000,
+        )
+        .unwrap();
+        assert!(matches!(&regions[0], InputRegion::Container { name, .. } if name == "ro"));
+        assert!(matches!(
+            &regions[1],
+            InputRegion::ExternalRaw { name, offset: 0xfc_0000, size: 0x4_0000, fill: 0xff }
+                if name == "console"
+        ));
+    }
+
+    #[test]
+    fn reserved_regions_stay_inside_the_image_and_apart() {
+        for reserved in [
+            &[region("console", 0xfc_0000, 0x8_0000)][..],
+            &[region("console", 0, 0)],
+            &[region("ro", 0x10_0000, 0x1000)],
+            &[
+                region("a", 0x10_0000, 0x2000),
+                region("b", 0x10_1000, 0x1000),
+            ],
+            &[
+                region("a", 0x10_0000, 0x1000),
+                region("A", 0x20_0000, 0x1000),
+            ],
+        ] {
+            assert!(reserved_raw_regions(vec![], reserved, 0x100_0000).is_err());
+        }
+    }
+}

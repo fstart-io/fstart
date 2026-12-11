@@ -526,12 +526,14 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
         }
         let pci = self.pci.insert(pci);
         // The EHCI debug console's BAR is the allocator's like any other.
-        crate::debug_console::around_pci_allocation(|| pci.enumerate_and_allocate())
-            .inspect_err(|error| fstart_log::error!("pci: EHCI debug console busy: {:?}", error))?
-            .inspect_err(|error| {
-                fstart_log::error!("pci: enumeration/allocation failed: {:?}", error);
-            })
-            .map_err(|_| ServiceError::HardwareError)
+        crate::debug_console::around_pci_allocation(|| {
+            pci.enumerate_and_allocate(Some(&fstart_arch::x86::Udelay))
+        })
+        .inspect_err(|error| fstart_log::error!("pci: EHCI debug console busy: {:?}", error))?
+        .inspect_err(|error| {
+            fstart_log::error!("pci: enumeration/allocation failed: {:?}", error);
+        })
+        .map_err(|_| ServiceError::HardwareError)
     }
 
     fn install_page_tables(&mut self) -> Result<(), ServiceError> {
@@ -783,7 +785,7 @@ impl<B: IntelBoard> Ramstage<B, Cpus> {
             rs.northbridge.stage_local_init()
         });
         self.phase(fstart_timestamp::id::VERIFY_BOOT_MEDIA, |rs| {
-            rs.boot_media.verify()
+            rs.boot_media.verify_installed()
         });
         self.into()
     }
@@ -1144,14 +1146,17 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             });
             if let Some(relative_offset) = B::FACTS.varstore_offset() {
                 if let Some(storage) = open_variable_storage::<B>(relative_offset) {
-                    static mut STORAGE: Option<
-                        fstart_payload::crabefi::settings::FlashStorage<
-                            fstart_driver_intel::southbridge::spi::CacheSpi,
+                    use spin::mutex::{SpinMutex, SpinMutexGuard};
+                    // Taken for good: CrabEFI takes exclusive ownership of the
+                    // bounded variable store extent.
+                    static STORAGE: SpinMutex<
+                        Option<
+                            fstart_payload::crabefi::settings::FlashStorage<
+                                fstart_driver_intel::southbridge::spi::CacheSpi,
+                            >,
                         >,
-                    > = None;
-                    // SAFETY: BSP only, single handoff from RAM; CrabEFI takes
-                    // exclusive ownership of the bounded variable store extent.
-                    let slot = unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) };
+                    > = SpinMutex::new(None);
+                    let slot = SpinMutexGuard::leak(STORAGE.lock());
                     *slot = Some(storage);
                     handoff.variable_storage = slot
                         .as_mut()

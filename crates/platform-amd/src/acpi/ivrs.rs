@@ -9,8 +9,7 @@
 //! AMD IOMMU driver expects for the southbridge IOAPIC/HPET), and the
 //! requesters of the SoC's devices that are not PCI functions
 //! ([`Inputs::ivrs_devices`]). Types 10h and 11h on every SoC; type 40h
-//! only with ACPI-HID requesters (Milan's ACPI-HID UART entries are an
-//! open item).
+//! only with ACPI-HID requesters (Picasso's eMMC, Milan's FCH UARTs).
 
 extern crate alloc;
 
@@ -129,6 +128,7 @@ pub fn ivrs(inputs: &Inputs, windows: &[GsiWindow]) -> Option<Vec<u8>> {
             base: iommu.base,
             registers: iommu.registers,
             devices,
+            ivmds: &[],
         })
         .collect();
     build_ivrs(&IvrsConfig {
@@ -137,5 +137,6 @@ pub fn ivrs(inputs: &Inputs, windows: &[GsiWindow]) -> Option<Vec<u8>> {
             .ivrs_devices
             .iter()
             .any(|entry| matches!(entry, DeviceEntry::AcpiHid { .. })),
+        ivmds: &[],
     })
 }

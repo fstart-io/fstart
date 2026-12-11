@@ -6,7 +6,7 @@
 //! (typically the memory-mapped flash region). It can:
 //!
 //! - Locate the `LocatorBlock` (at a known offset or by scanning for `LOCATOR_MAGIC`)
-//! - Authenticate the signed 512-byte boot root against constant trust policy
+//! - Authenticate the signed 544-byte boot root against constant trust policy
 //! - Parse the revision-2 directory (`DirectoryView`) referenced by the root
 //! - Look up files by name or type and read segment data from the image
 //!
@@ -27,6 +27,7 @@ pub mod lz4;
 #[cfg(feature = "directory")]
 pub mod reader;
 pub mod root;
+pub mod slot_state;
 
 #[cfg(feature = "std")]
 pub mod builder;

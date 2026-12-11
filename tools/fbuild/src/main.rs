@@ -118,6 +118,36 @@ enum Command {
         /// Optional substring filters on package or harness name.
         filters: Vec<String>,
     },
+    /// Run what a change must pass before review: `fast` (default) is
+    /// formatting, Clippy, host tests and `fbuild checks`; `full` adds Miri
+    /// and Kani. `format` and `host` are the halves CI's jobs run.
+    Verify {
+        #[arg(value_enum, default_value = "fast")]
+        tier: fbuild::verify::Tier,
+        /// List the steps without running them.
+        #[arg(long)]
+        list: bool,
+    },
+    /// Fuzz the parsers of donor images, AMD directories, APCBs and device
+    /// trees (see tools/fbuild/src/fuzz.rs).
+    Fuzz {
+        /// Seconds to fuzz each target.
+        #[arg(long, default_value_t = 60)]
+        seconds: u32,
+        /// List the targets without running them.
+        #[arg(long)]
+        list: bool,
+        /// Optional substring filters on the target name.
+        filters: Vec<String>,
+    },
+    /// Run the crates' library tests under Miri (see tools/fbuild/src/miri.rs).
+    Miri {
+        /// List the crates without running them.
+        #[arg(long)]
+        list: bool,
+        /// Optional substring filters on the package name.
+        filters: Vec<String>,
+    },
     /// Build boards in release and run their library tests, one after the
     /// other. A failing board never stops the ones after it.
     BuildBoards {
@@ -518,6 +548,13 @@ fn main() {
             list,
             filters,
         } => fbuild::kani::run(jobs, list, &filters),
+        Command::Miri { list, filters } => fbuild::miri::run(list, &filters),
+        Command::Fuzz {
+            seconds,
+            list,
+            filters,
+        } => fbuild::fuzz::run(seconds, list, &filters),
+        Command::Verify { tier, list } => fbuild::verify::run(tier, list),
         Command::BuildBoards { size_dir, boards } => verification::build_boards(&boards, size_dir),
         Command::CheckAcpi { boards } => fbuild::acpi_check::check(&boards),
         Command::BootTest {

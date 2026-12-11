@@ -2,8 +2,8 @@
 //! against existing destinations but is not retained after successful loading.
 use crate::boot::{LoadError, MemoryWindow};
 use crate::heap::boxed::Box;
-use core::cell::UnsafeCell;
-use portable_atomic::{AtomicBool, AtomicPtr, Ordering};
+use portable_atomic::{AtomicPtr, Ordering};
+use spin::mutex::{SpinMutex, SpinMutexGuard};
 
 const MAX_LOADED_WINDOWS: usize = 32;
 // Current consumers load one FFS segment or a FIT kernel+ramdisk pair.
@@ -14,16 +14,12 @@ struct State {
     count: usize,
 }
 struct Ledger {
-    busy: AtomicBool,
-    state: UnsafeCell<State>,
+    state: SpinMutex<State>,
 }
-// SAFETY: state is accessed only by the exclusive busy-lock owner.
-unsafe impl Sync for Ledger {}
 impl Ledger {
     const fn new() -> Self {
         Self {
-            busy: AtomicBool::new(false),
-            state: UnsafeCell::new(State {
+            state: SpinMutex::new(State {
                 windows: [MemoryWindow { start: 0, size: 0 }; MAX_LOADED_WINDOWS],
                 count: 0,
             }),
@@ -38,20 +34,12 @@ impl Ledger {
         if footprints.len() != live.len() || live.is_empty() || live.len() > MAX_PLAN_WINDOWS {
             return Err(LoadError::MemoryPolicy);
         }
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err(LoadError::MemoryPolicy);
-        }
-        // Construct guard immediately, so every failure unlocks the ledger.
+        // Every failure below drops the guard, which unlocks the ledger.
         let mut pending = PendingLoad {
-            ledger: self,
+            state: self.state.try_lock().ok_or(LoadError::MemoryPolicy)?,
             live: heapless::Vec::new(),
         };
-        // SAFETY: pending owns the ledger lock until completion or drop.
-        let state = unsafe { &*self.state.get() };
+        let state = &*pending.state;
         if state.count + live.len() > MAX_LOADED_WINDOWS {
             return Err(LoadError::MemoryPolicy);
         }
@@ -131,23 +119,18 @@ pub(crate) fn begin_fdt(range: MemoryWindow) -> Result<PendingLoad<'static>, Loa
 /// Holds the exclusive load lock from complete preflight through final hashes.
 /// A failed load unlocks without publishing an executable/live reservation.
 pub(crate) struct PendingLoad<'a> {
-    ledger: &'a Ledger,
+    state: SpinMutexGuard<'a, State>,
     live: heapless::Vec<MemoryWindow, MAX_PLAN_WINDOWS>,
 }
 impl PendingLoad<'_> {
-    pub(crate) fn commit(self) {
-        // SAFETY: this guard owns the exclusive lock, and begin checked capacity
-        // before any writes. Commit cannot fail after executable bytes are ready.
-        let state = unsafe { &mut *self.ledger.state.get() };
+    /// `begin` checked capacity before any writes: commit cannot fail after
+    /// executable bytes are ready.
+    pub(crate) fn commit(mut self) {
         for window in &self.live {
-            state.windows[state.count] = *window;
-            state.count += 1;
+            let count = self.state.count;
+            self.state.windows[count] = *window;
+            self.state.count += 1;
         }
-    }
-}
-impl Drop for PendingLoad<'_> {
-    fn drop(&mut self) {
-        self.ledger.busy.store(false, Ordering::Release);
     }
 }
 

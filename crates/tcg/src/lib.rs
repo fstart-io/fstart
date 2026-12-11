@@ -27,17 +27,17 @@
 pub mod event;
 pub mod log;
 
-use core::sync::atomic::{AtomicBool, Ordering};
 use event::{EV_SEPARATOR, EventData};
 pub use fstart_driver_tpm::{Error as TpmError, Family, Transport};
 use fstart_driver_tpm::{tpm12, tpm20};
 use log::{Digests, EventLog, MAX_BANKS};
 pub use log::{Format, PlatformClass};
+use spin::mutex::SpinMutex;
 use zeroize::Zeroize;
 
 /// Measured-boot state, owned by the boot CPU.
 struct State {
-    tpm: &'static mut dyn Transport,
+    tpm: &'static mut (dyn Transport + Send),
     family: Family,
     /// The platform class the log was started for.
     class: PlatformClass,
@@ -45,31 +45,29 @@ struct State {
     banks: [(u16, u32); MAX_BANKS],
     bank_count: usize,
     log: EventLog,
-    /// A measurement failed and PCR 0-7 are capped; nothing more is
-    /// measured.
-    failed: bool,
+    chain: Chain,
     /// The TPM is locked against later firmware (see [`lock`]).
     locked: bool,
-    /// A PCR could not be capped after a failure: PCR 0-7 may look valid
-    /// without a complete measurement chain (PFP §3.3.2.2 (3)).
-    cap_failed: bool,
 }
 
-static mut STATE: Option<State> = None;
-/// Taken while [`STATE`] is borrowed: a second, concurrent or reentrant
-/// access (another CPU, a transport calling back) finds it taken and does
-/// nothing instead of aliasing the state.
-static BUSY: AtomicBool = AtomicBool::new(false);
+/// The measurement chain in PCR 0-7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    Measuring,
+    /// A measurement failed and PCR 0-7 are capped; nothing more is
+    /// measured.
+    Capped,
+    /// A measurement failed and a PCR could not be capped: PCR 0-7 may look
+    /// valid without a complete measurement chain (PFP §3.3.2.2 (3)).
+    Uncapped,
+}
+
+/// A second, concurrent or reentrant access (another CPU, a transport
+/// calling back) finds the state locked and does nothing instead of waiting.
+static STATE: SpinMutex<Option<State>> = SpinMutex::new(None);
 
 fn exclusive<R>(f: impl FnOnce(&mut Option<State>) -> R) -> Option<R> {
-    if BUSY.swap(true, Ordering::Acquire) {
-        return None;
-    }
-    // SAFETY: BUSY grants the only reference to STATE until it is cleared;
-    // none escapes the closure.
-    let result = f(unsafe { &mut *core::ptr::addr_of_mut!(STATE) });
-    BUSY.store(false, Ordering::Release);
-    Some(result)
+    STATE.try_lock().map(|mut state| f(&mut state))
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -278,7 +276,7 @@ fn prepare(
 /// error measurements are off and the platform applies
 /// [`StartError::remedy`].
 pub fn start(
-    tpm: &'static mut dyn Transport,
+    tpm: &'static mut (dyn Transport + Send),
     log_area: &'static mut [u8],
     class: PlatformClass,
     uefi: bool,
@@ -320,9 +318,8 @@ pub fn start(
         banks,
         bank_count,
         log,
-        failed: false,
+        chain: Chain::Measuring,
         locked: false,
-        cap_failed: false,
     };
     exclusive(|slot| *slot = Some(state)).ok_or(StartError::Started)?;
     Ok(family)
@@ -330,7 +327,7 @@ pub fn start(
 
 /// The TPM family when measured boot is on.
 pub fn family() -> Option<Family> {
-    with(|state| (!state.failed).then_some(state.family)).flatten()
+    with(|state| (state.chain == Chain::Measuring).then_some(state.family)).flatten()
 }
 
 impl State {
@@ -374,7 +371,7 @@ impl State {
     }
 
     fn record(&mut self, pcr: u32, event_type: u32, digests: &Digests, event: &[u8]) {
-        if self.failed {
+        if self.chain != Chain::Measuring {
             return;
         }
         if let Err(error) = self.extend(pcr, digests) {
@@ -391,19 +388,20 @@ impl State {
     /// PFP §3.3.2.2: cap PCR 0-7 with the digest of `00000001h` and log the
     /// separators, then stop measuring.
     fn fail(&mut self, _error: TpmError) {
-        self.failed = true;
+        let mut chain = Chain::Capped;
         for pcr in 0..8 {
             let digests = self.digests(&1u32.to_le_bytes(), pcr);
             if self.extend(pcr, &digests).is_err() {
-                self.cap_failed = true;
+                chain = Chain::Uncapped;
             }
             let _ = self
                 .log
                 .append(pcr, EV_SEPARATOR, &digests, &1u32.to_le_bytes());
         }
-        if self.cap_failed {
+        if chain == Chain::Uncapped {
             fstart_log::error!("tcg: PCR 0-7 could not be capped");
         }
+        self.chain = chain;
     }
 
     /// Protect the platform hierarchy (TPM 2.0, PFP §11) or physical
@@ -471,7 +469,7 @@ impl State {
 /// PCR 0-7 and stop measuring.
 pub fn measurement_error() {
     with(|state| {
-        if !state.failed {
+        if state.chain == Chain::Measuring {
             fstart_log::error!("tcg: measurement failed, PCR 0-7 capped");
             state.fail(TpmError::Response);
         }
@@ -613,11 +611,11 @@ pub enum HandoffError {
 /// measurements after [`handoff`] (the direct Linux launcher).
 pub fn check() -> Result<(), HandoffError> {
     // The payload's own TPM accesses claim the locality again.
-    let cap_failed = with(|state| {
+    let chain = with(|state| {
         state.tpm.release();
-        state.cap_failed
+        state.chain
     });
-    if cap_failed.unwrap_or(false) {
+    if chain == Some(Chain::Uncapped) {
         return Err(HandoffError::Cap);
     }
     Ok(())
@@ -648,7 +646,7 @@ pub fn handoff(kind: Handoff) -> Result<(), HandoffError> {
 pub struct PayloadTpm {
     pub family: Family,
     /// The TPM, for the payload's own measurements and TPM commands.
-    pub transport: &'static mut dyn Transport,
+    pub transport: &'static mut (dyn Transport + Send),
     banks: [u16; MAX_BANKS],
     bank_count: usize,
     /// The event log area; the log is in its first `log_used` bytes.
@@ -670,7 +668,8 @@ impl PayloadTpm {
 pub fn take_for_payload() -> Option<PayloadTpm> {
     // A failed measured boot stays here: `log` still describes its capped
     // log for the platform's ACPI tables.
-    let state = exclusive(|slot| slot.take_if(|state| !state.failed)).flatten()?;
+    let state =
+        exclusive(|slot| slot.take_if(|state| state.chain == Chain::Measuring)).flatten()?;
     let (log_area, log_used) = state.log.into_area();
     Some(PayloadTpm {
         family: state.family,
@@ -785,10 +784,18 @@ mod tests {
         // TPM 1.2: TPM2_Startup answered with a TPM 1.2 tag, then
         // TPM_Startup, self test first, physical presence, and a log with
         // Spec ID Event00 and Event02 before the first measurement.
-        let mock = Box::leak(Box::new(Tpm12Mock(Vec::new())));
-        let sent: *const Vec<u32> = &mock.0;
+        let mock: *mut Tpm12Mock = Box::leak(Box::new(Tpm12Mock(Vec::new())));
+        // SAFETY (all `sent`): the mock is leaked; the pointer is derived
+        // before the transport borrow, so reading through it afterwards is
+        // valid while no command is in flight.
+        let sent = unsafe { &raw const (*mock).0 };
         assert_eq!(
-            start(mock, log_area(), PlatformClass::Client, true),
+            start(
+                unsafe { &mut *mock },
+                log_area(),
+                PlatformClass::Client,
+                true
+            ),
             Ok(Family::Tpm12)
         );
         measure_crtm_version("test");
@@ -816,10 +823,15 @@ mod tests {
         );
 
         // Lock falls back to disabling the platform hierarchy.
-        let mock = tpm(&[0x129], false);
-        let sent: *const Vec<u32> = &mock.sent;
+        let mock: *mut Mock = tpm(&[0x129], false);
+        let sent = unsafe { &raw const (*mock).sent };
         assert_eq!(
-            start(mock, log_area(), PlatformClass::Client, false),
+            start(
+                unsafe { &mut *mock },
+                log_area(),
+                PlatformClass::Client,
+                false
+            ),
             Ok(Family::Tpm20)
         );
         measure_crtm_version("test");
@@ -853,10 +865,16 @@ mod tests {
         // Log exhaustion happens after the extend. Cap all PCRs even
         // though the log cannot fit their separators; do not hand a
         // payload a seemingly complete measurement chain.
-        let mock = tpm(&[], false);
-        let sent: *const Vec<u32> = &mock.sent;
+        let mock: *mut Mock = tpm(&[], false);
+        let sent = unsafe { &raw const (*mock).sent };
         let tiny_log = Box::leak(std::vec![0u8; 65].into_boxed_slice());
-        start(mock, tiny_log, PlatformClass::Client, false).unwrap();
+        start(
+            unsafe { &mut *mock },
+            tiny_log,
+            PlatformClass::Client,
+            false,
+        )
+        .unwrap();
         measure_crtm_version("test");
         assert_eq!(family(), None, "log exhaustion stops measuring");
         assert_eq!(handoff(Handoff::Locked), Ok(()), "caps and lock succeeded");

@@ -132,7 +132,8 @@ mod tests {
         struct Image([u8; 64]);
         let mut image = Image([0; 64]);
         image.0[6..8].copy_from_slice(&0xa55au16.to_le_bytes());
-        let registers = unsafe { &*(image.0.as_ptr().cast::<PciType1Config>()) };
+        // SAFETY: 64 aligned bytes, written only through the registers below.
+        let registers = unsafe { &*(image.0.as_mut_ptr().cast::<PciType1Config>()) };
         registers.memory_base.set(0xb001);
         registers.memory_limit.set(0xb00a);
         registers.prefetchable_memory_base.set(0x1234);

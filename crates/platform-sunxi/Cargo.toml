@@ -33,37 +33,26 @@ riscv64 = [
   "fstart-stage?/riscv64",
 ]
 payload-linux = ["fstart-payload?/linux", "fstart-stage?/ffs", "fstart-stage?/ffs-signature"]
+payload-uefi = ["fstart-payload?/crabefi-basic", "fstart-stage?/ffs", "fstart-stage?/ffs-signature"]
 # Firmware policy belongs to this platform, not per-board forwarding recipes.
-# SRAM SPLs use only the bounded, allocation-free bootstrap loader.
-# No SoC features: every SoC for a target architecture compiles and the board's
-# stage `main` selects which one links.
-bundle-armv7-bootblock = ["stage", "armv7", "fstart-stage?/armv7"]
-bundle-armv7-main = [
+# One bundle per target architecture: bootblock and main share the same crate
+# graph and section garbage collection drops unused services (heap, FFS
+# directory, signature check, FDT) from the SRAM bootblock.
+bundle-armv7 = [
   "stage", "armv7",
-  "fstart-stage?/armv7", "fstart-stage?/ffs", "fstart-stage?/ed25519",
-  "fstart-stage?/ffs-signature", "fstart-stage?/sha2-digest",
+  "fstart-stage?/armv7", "fstart-stage?/ffs", "fstart-stage?/ffs-signature", "fstart-stage?/sha2-digest",
   "fstart-stage?/fdt",
 ]
-bundle-aarch64-bootblock = [
+bundle-aarch64 = [
   "stage", "aarch64",
   "fstart-stage?/aarch64",
-]
-bundle-aarch64-main = [
-  "stage", "aarch64",
-  "fstart-stage?/aarch64",
-  "fstart-stage?/ffs", "fstart-stage?/ed25519",
-  "fstart-stage?/ffs-signature", "fstart-stage?/sha2-digest",
+  "fstart-stage?/ffs", "fstart-stage?/ffs-signature", "fstart-stage?/sha2-digest",
   "fstart-stage?/fdt",
 ]
-bundle-riscv64-bootblock = [
+bundle-riscv64 = [
   "stage", "riscv64",
   "fstart-stage?/riscv64",
-]
-bundle-riscv64-main = [
-  "stage", "riscv64",
-  "fstart-stage?/riscv64",
-  "fstart-stage?/ffs", "fstart-stage?/ed25519",
-  "fstart-stage?/ffs-signature", "fstart-stage?/sha2-digest",
+  "fstart-stage?/ffs", "fstart-stage?/ffs-signature", "fstart-stage?/sha2-digest",
   "fstart-stage?/fdt",
 ]
 

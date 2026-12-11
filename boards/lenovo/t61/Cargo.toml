@@ -14,12 +14,12 @@ build-profile = { dependency = "fstart-platform-intel" }
 [dependencies]
 fstart-core = { workspace = true, features = ["pci"] }
 fstart-platform-intel = { workspace = true }
-fstart-acpi = { workspace = true, features = ["x86"], optional = true }
-fstart-acpi-macros = { workspace = true, optional = true }
+fstart-acpi = { workspace = true, features = ["x86"] }
+fstart-acpi-macros = { workspace = true }
 fstart-arch = { workspace = true, features = ["x86_64"] }
 fstart-driver-intel = { workspace = true }
 fstart-pci = { workspace = true }
-fstart-driver-lenovo = { workspace = true }
+fstart-driver-lenovo = { workspace = true, features = ["acpi"] }
 fstart-driver-ricoh = { workspace = true }
 fstart-driver-uart = { workspace = true, features = ["pio"] }
 fstart-options = { workspace = true }
@@ -29,8 +29,6 @@ embedded-hal = { workspace = true }
 ufmt = { workspace = true }
 
 [features]
-default = ["acpi"]
-acpi = ["dep:fstart-acpi", "dep:fstart-acpi-macros", "fstart-driver-lenovo/acpi"]
 smm = ["fstart-platform-intel/bundle-smm"]
 
 [lints]

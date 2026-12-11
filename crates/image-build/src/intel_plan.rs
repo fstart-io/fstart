@@ -172,6 +172,15 @@ impl IntelReservations {
             }),
             stored_flags: None,
             symbols,
+            stack_audit: (role != IntelStage::Ramstage).then(|| crate::stack_audit::StackAudit {
+                entry_symbol: "fstart_main".into(),
+                budget: stage.stack,
+                entry_overhead: 64,
+                indirect: crate::stack_audit::IndirectControlFlow::AllowWithSlack {
+                    per_indirect_call: 1024,
+                },
+                panic_paths: crate::stack_audit::PanicPaths::TerminalSink { slack: 1024 },
+            }),
         })
     }
 

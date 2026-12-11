@@ -357,7 +357,7 @@ impl crate::IntelPlatformConfig for I945Ich7Platform {
     }
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod stage {
     use super::*;
     use crate::{IntelChipsetConfig, IntelEarlyPlatform};
@@ -368,9 +368,9 @@ mod stage {
         const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelI945;
         type Southbridge = IntelIch7;
-        #[cfg(feature = "stage")]
+        #[cfg(feature = "bundle")]
         type Cpu = C::Driver;
-        #[cfg(feature = "stage")]
+        #[cfg(feature = "bundle")]
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
             _northbridge: &Self::Northbridge,

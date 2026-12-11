@@ -4,7 +4,7 @@
 
 use fstart_core::services::BootMedia;
 pub use fstart_load::{
-    Codec, Event, InPlace, LoadError, Lz4, Measure, Measurement, MemoryPolicy, MemoryWindow,
+    Codec, Event, InPlace, LoadError, Lz4, Lzma, Measure, Measurement, MemoryPolicy, MemoryWindow,
     Stored, Unmeasured, VerifiedExecutable, bootstrap_footprint, codec, load_bootstrap,
     load_bootstrap_into, place, stored_input,
 };

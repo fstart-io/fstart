@@ -814,15 +814,15 @@ impl MemoryInit for Haswell {
         } else {
             ResetPin::SystemAgent
         };
-        struct Car(core::cell::UnsafeCell<Workspace>);
-        // SAFETY: only the successful one-shot TAKEN claimant accesses the cell.
-        unsafe impl Sync for Car {}
-        static WORK: Car = Car(core::cell::UnsafeCell::new(Workspace::EMPTY));
-        static TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-        if TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
-            return Err(ServiceError::HardwareError);
-        }
-        // Exclusive BSP workspace; no reference escapes CAR.
+        /// The BSP's CAR workspace, taken for good by the first training.
+        static WORK: spin::mutex::SpinMutex<Workspace> =
+            spin::mutex::SpinMutex::new(Workspace::EMPTY);
+        let work = WORK
+            .try_lock()
+            .map(spin::mutex::SpinMutexGuard::leak)
+            .ok_or(ServiceError::HardwareError)?;
+        // SAFETY: as raminit requires; no reference to the workspace escapes
+        // CAR.
         let result = unsafe {
             raminit::raminit(
                 mch(),
@@ -831,7 +831,7 @@ impl MemoryInit for Haswell {
                 Some(input.smbus),
                 pin,
                 input.cached,
-                &mut *WORK.0.get(),
+                work,
             )
         };
         let h = host();

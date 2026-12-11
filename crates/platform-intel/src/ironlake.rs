@@ -366,7 +366,7 @@ impl crate::IntelPlatform for IronlakeIbexPeak {
     /// coreboot `DCACHE_RAM_BASE`/`DCACHE_RAM_SIZE` for Ironlake.
     const CAR_BASE: u64 = 0xfefc_0000;
     const CAR_SIZE: u64 = 0x10000;
-    const BOOTBLOCK_STACK: u64 = 0x4000;
+    const BOOTBLOCK_STACK: u64 = 0x6000;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-25-02", "06-25-05"];
 }
 
@@ -399,7 +399,7 @@ impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {
     }
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod stage {
     use super::*;
     use crate::{IntelChipsetConfig, IntelEarlyPlatform};
@@ -413,7 +413,7 @@ mod stage {
             WORKSPACE.take()
         }
 
-        #[cfg(feature = "bundle-bootblock")]
+        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();
@@ -424,9 +424,9 @@ mod stage {
         const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelIronlake;
         type Southbridge = IntelIbexPeak;
-        #[cfg(feature = "stage")]
+        #[cfg(feature = "bundle")]
         type Cpu = fstart_arch::x86::cpu::intel::model_2065x::Model2065xCpuDriver;
-        #[cfg(feature = "stage")]
+        #[cfg(feature = "bundle")]
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
             northbridge: &Self::Northbridge,

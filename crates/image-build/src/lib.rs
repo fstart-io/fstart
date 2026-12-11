@@ -25,6 +25,7 @@ pub mod plan;
 pub mod run;
 pub mod secure_boot;
 pub mod smm_image;
+pub mod stack_audit;
 mod summary;
 pub mod x86_flash;
 

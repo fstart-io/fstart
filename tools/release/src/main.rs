@@ -1,4 +1,5 @@
 //! Trusted CI-side tooling. Downloaded artifacts are data, never executables.
+mod archive;
 mod nightly;
 mod sdk;
 
@@ -22,25 +23,45 @@ enum Action {
         #[arg(long, env = "GITHUB_REPOSITORY", default_value = "fstart-io/fstart")]
         repo: String,
     },
-    /// Publish a built distribution as a nightly, then expire only managed
-    /// nightly releases. Without a distribution, only expire.
-    Nightly {
+    /// Verify a built distribution and upload it as a draft nightly release,
+    /// printing its tag (or nothing if the revision already has a nightly).
+    Stage {
         #[arg(long, env = "GITHUB_REPOSITORY", default_value = "fstart-io/fstart")]
         repo: String,
         /// `ci/build-distribution.sh`'s output (target/distribution).
-        #[arg(long, requires_all = ["revision", "run_id"])]
-        distribution: Option<PathBuf>,
+        #[arg(long)]
+        distribution: PathBuf,
         /// The commit the distribution was built from.
         #[arg(long)]
-        revision: Option<String>,
+        revision: String,
         /// The workflow run that built it.
         #[arg(long, env = "GITHUB_RUN_ID")]
-        run_id: Option<u64>,
+        run_id: u64,
+    },
+    /// Promote a staged nightly draft (if `--tag` is given) to published, then
+    /// expire managed nightly releases. Without `--tag`, only expire.
+    Promote {
+        #[arg(long, env = "GITHUB_REPOSITORY", default_value = "fstart-io/fstart")]
+        repo: String,
+        /// Tag of the staged draft release to promote.
+        #[arg(long)]
+        tag: Option<String>,
     },
     /// ZIP/DEFLATE the Pages SDK, excluding test-only Node bindings.
     PackSdk {
         #[arg(long)]
         root: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Add the web assemblers of older bundle formats, from their newest
+    /// published release, to the Pages site in `out`.
+    ArchiveSites {
+        #[arg(long, env = "GITHUB_REPOSITORY", default_value = "fstart-io/fstart")]
+        repo: String,
+        /// The release proxy the archived sites download through.
+        #[arg(long)]
+        proxy: String,
         #[arg(long)]
         out: PathBuf,
     },
@@ -81,24 +102,34 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Action::Nightly {
+        Action::Stage {
             repo,
             distribution,
             revision,
             run_id,
         } => {
-            let built = match (&distribution, &revision, run_id) {
-                (Some(directory), Some(revision), Some(run_id)) => Some(nightly::Built {
-                    directory,
-                    revision,
+            if let Some(tag) = nightly::stage(
+                &repo,
+                time::OffsetDateTime::now_utc(),
+                &mut gh,
+                nightly::Built {
+                    directory: &distribution,
+                    revision: &revision,
                     run_id,
-                }),
-                (None, ..) => None,
-                _ => return Err("--distribution needs --revision and --run-id".into()),
-            };
-            nightly::publish(&repo, time::OffsetDateTime::now_utc(), &mut gh, built)
+                },
+            )? {
+                println!("{tag}");
+            }
+            Ok(())
         }
+        Action::Promote { repo, tag } => nightly::publish(
+            &repo,
+            time::OffsetDateTime::now_utc(),
+            &mut gh,
+            tag.as_deref().filter(|s| !s.is_empty()),
+        ),
         Action::PackSdk { root, out } => sdk::archive(&root, &out),
+        Action::ArchiveSites { repo, proxy, out } => archive::sites(&repo, &proxy, &out, &mut gh),
         Action::ReportFailure {
             repo,
             run_id,

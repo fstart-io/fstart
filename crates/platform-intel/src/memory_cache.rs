@@ -7,6 +7,7 @@
 use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_driver_intel::BootPath;
 use sha2::{Digest, Sha256};
+use spin::mutex::{SpinMutex, SpinMutexGuard};
 use zerocopy::byteorder::{LittleEndian, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -19,31 +20,17 @@ pub struct TrainingBuffers<'a> {
 
 /// One-shot static storage, instantiated at the platform's chosen capacity.
 /// The common journal and boot flow only see the borrowed slices.
-pub struct TrainingWorkspace<const N: usize> {
-    buffers: core::cell::UnsafeCell<[[u8; N]; 2]>,
-    taken: core::sync::atomic::AtomicBool,
-}
-
-// SAFETY: only the successful take() can access the private buffers; the
-// token is never released, so no second mutable reference can be created.
-unsafe impl<const N: usize> Sync for TrainingWorkspace<N> {}
+pub struct TrainingWorkspace<const N: usize>(SpinMutex<[[u8; N]; 2]>);
 
 impl<const N: usize> TrainingWorkspace<N> {
     pub const fn new() -> Self {
         assert!(N > 0, "training buffers must not be empty");
-        Self {
-            buffers: core::cell::UnsafeCell::new([[0; N]; 2]),
-            taken: core::sync::atomic::AtomicBool::new(false),
-        }
+        Self(SpinMutex::new([[0; N]; 2]))
     }
 
+    /// The buffers, to the first caller only: the lock is taken for good.
     pub fn take(&'static self) -> Option<TrainingBuffers<'static>> {
-        use core::sync::atomic::Ordering;
-        self.taken
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .ok()?;
-        // SAFETY: this call owns the only token, and the storage is static.
-        let [cached, capture] = unsafe { &mut *self.buffers.get() };
+        let [cached, capture] = SpinMutexGuard::leak(self.0.try_lock()?);
         Some(TrainingBuffers { cached, capture })
     }
 }
@@ -299,12 +286,12 @@ impl Journal {
 }
 /// Volatile reads from linked flash or reserved RAM. This never provides a
 /// programming interface and never trusts a directory as an address authority.
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub(crate) struct MappedRead {
     base: usize,
     size: usize,
 }
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl MappedRead {
     /// # Safety
     /// The entire window must be mapped/readable and have a trusted extent.
@@ -312,7 +299,7 @@ impl MappedRead {
         Self { base, size }
     }
 }
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl FlashRegion for MappedRead {
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
         let offset = offset as usize;
@@ -339,7 +326,7 @@ impl FlashRegion for MappedRead {
 pub const BANK_SIZE: u32 = 0x10000;
 pub const EXTENT_SIZE: u32 = 2 * BANK_SIZE;
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn runtime_key<B: crate::IntelBoard>(
     northbridge: &<B::Platform as crate::IntelEarlyPlatform>::Northbridge,
     southbridge: &<B::Platform as crate::IntelEarlyPlatform>::Southbridge,
@@ -362,7 +349,7 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
     if locator.image_offset != 0 || !locator.validate(size as u64) {
         return Err(ServiceError::InvalidParam);
     }
-    let mut root = [0; 512];
+    let mut root = [0; fstart_core::ffs::ROOT_SIZE];
     let mut media = unsafe { MappedRead::new(base as usize, size) };
     media.read(
         locator
@@ -389,7 +376,7 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
 /// `region` must be exclusively owned, mapped RAM, disjoint from `payload`.
 /// The caller must write the store back before a transition that could discard
 /// dirty cache lines.
-#[cfg(any(feature = "stage", test))]
+#[cfg(any(feature = "bundle", test))]
 pub(crate) unsafe fn publish_pending(
     region: fstart_core::layout::Region,
     key: [u8; 32],
@@ -438,7 +425,7 @@ pub(crate) unsafe fn publish_pending(
     Ok(())
 }
 
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn commit_pending<B: crate::IntelBoard>(
     northbridge: &<B::Platform as crate::IntelEarlyPlatform>::Northbridge,
     southbridge: &<B::Platform as crate::IntelEarlyPlatform>::Southbridge,

@@ -6,7 +6,7 @@
 
 use crate::sp3::silicon::Generation;
 use fstart_acpi::fadt::{Flags, PmProfile};
-use fstart_acpi::platform::{X86Fadt, x86::IAPC_LEGACY_DEVICES};
+use fstart_acpi::platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES};
 use fstart_driver_amd::fch::acpimmio;
 use fstart_driver_amd::fch::acpimmio::AcpiPorts;
 
@@ -61,6 +61,8 @@ const fn soc(generation: Generation) -> SocAcpi {
             pm2_cnt_offset: None,
             pm1_evt_word_access: false,
             gpe0_byte_access: false,
+            low_power_s0: false,
+            reset_reg: Some(ResetReg::CF9),
         },
         bridges: if naples {
             &prt::BRIDGES_ZP
@@ -92,6 +94,19 @@ const fn soc(generation: Generation) -> SocAcpi {
         // 16; Rome/Milan "auto" (PCD 0x179 ≠ 0) with PCD 0x17A TRUE → same
         // socket 12.
         socket_distance: if naples { 16 } else { 12 },
+    }
+}
+
+/// The IOMMU requesters of `generation` that are not PCI functions: on
+/// Milan the UARTs `fch` describes by their MMIO, which its vendors' IVRS
+/// lists (ACPI HID entries of an IVHD 40h).
+pub fn ivrs_devices(
+    generation: Generation,
+    fch: &FchAcpi,
+) -> alloc::vec::Vec<fstart_acpi::ivrs::DeviceEntry> {
+    match generation {
+        Generation::Milan => fch.uart_requesters(),
+        Generation::Naples | Generation::Rome => alloc::vec::Vec::new(),
     }
 }
 

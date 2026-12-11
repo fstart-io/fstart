@@ -26,7 +26,7 @@ bundle = [
   "fstart-arch/alloc",
   "fstart-arch/amd-psp-reset",
   "fstart-stage/x86_64", "fstart-stage/ffs", "fstart-stage/acpi",
-  "fstart-stage/ffs-signature", "fstart-stage/ed25519", "fstart-stage/sha2-digest",
+  "fstart-stage/ffs-signature", "fstart-stage/sha2-digest",
   "fstart-stage/tcg", "fstart-payload/tcg",
   "dep:fstart-driver-tpm", "dep:fstart-tcg", "fstart-driver-uart/pio",
 ]
@@ -1432,6 +1432,7 @@ fstart-options = { workspace = true, features = ["alloc", "varstore"] }
 fstart-driver-tpm = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
 zerocopy.workspace = true
+spin.workspace = true
 
 [dev-dependencies]
 # The unit tests cover the host plans and SMM too, also in `cargo test --workspace`.

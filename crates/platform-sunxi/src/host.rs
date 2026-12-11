@@ -66,8 +66,7 @@ impl<B: SunxiBoardFacts> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
 struct SocPolicy {
     platform: Platform,
     target: &'static str,
-    bundle_bootblock: &'static str,
-    bundle_main: &'static str,
+    bundle: &'static str,
 }
 
 fn policy(soc: SunxiSoc) -> SocPolicy {
@@ -75,20 +74,17 @@ fn policy(soc: SunxiSoc) -> SocPolicy {
         SunxiSoc::A20 | SunxiSoc::H3 => SocPolicy {
             platform: Platform::Armv7,
             target: "armv7a-none-eabi",
-            bundle_bootblock: "bundle-armv7-bootblock",
-            bundle_main: "bundle-armv7-main",
+            bundle: "bundle-armv7",
         },
         SunxiSoc::H5 => SocPolicy {
             platform: Platform::Aarch64,
             target: "aarch64-unknown-none",
-            bundle_bootblock: "bundle-aarch64-bootblock",
-            bundle_main: "bundle-aarch64-main",
+            bundle: "bundle-aarch64",
         },
         SunxiSoc::D1 => SocPolicy {
             platform: Platform::Riscv64,
             target: "riscv64gc-unknown-none-elf",
-            bundle_bootblock: "bundle-riscv64-bootblock",
-            bundle_main: "bundle-riscv64-main",
+            bundle: "bundle-riscv64",
         },
     }
 }
@@ -167,11 +163,11 @@ fn board_config(
     }
 }
 
-fn payload_config(facts: BoardFacts) -> PayloadConfig {
+fn payload_config(facts: BoardFacts, kind: PayloadKind) -> PayloadConfig {
     PayloadConfig {
-        kind: PayloadKind::LinuxBoot,
+        kind,
         kernel_file: None,
-        kernel_load_addr: Some(facts.kernel_load_addr),
+        kernel_load_addr: (kind == PayloadKind::LinuxBoot).then_some(facts.kernel_load_addr),
         x86_zero_page_addr: None,
         fdt: FdtSource::Override(hstr(facts.dtb)),
         dtb_addr: Some(facts.dtb_addr),
@@ -254,16 +250,19 @@ fn run(emulator: SunxiEmulator, facts: &BoardFacts) -> Result<RunRecipe, String>
 pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
     selection.reject_debug()?;
     let payload = selection.payload.unwrap_or_else(|| "halt".into());
-    // The D1 mainstage is halt-only: no D1 Linux launcher exists. Sunxi has
-    // no UEFI/FIT/Shell/ELF flow either.
-    if !matches!(payload.as_str(), "halt" | "linux") {
+    if !matches!(payload.as_str(), "halt" | "linux" | "uefi") {
         return Err(PlanError::unsupported_payload(
-            "sunxi supports halt and direct Linux, not UEFI/FIT payloads",
+            "sunxi supports halt, direct Linux, and 64-bit UEFI payloads",
         ));
     }
     if payload == "linux" && matches!(facts.soc, SunxiSoc::D1) {
         return Err(PlanError::unsupported_payload(
             "D1 mainstage is halt-only; no D1 Linux launcher exists",
+        ));
+    }
+    if payload == "uefi" && !matches!(facts.soc, SunxiSoc::H5) {
+        return Err(PlanError::unsupported_payload(
+            "sunxi UEFI (CrabEFI) currently supports 64-bit H5 boards only",
         ));
     }
     let dram_end = DRAM_BASE
@@ -275,8 +274,13 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         return Err("sunxi DRAM must cover the fixed mainstage window".into());
     }
     let linux = payload == "linux";
+    let uefi = payload == "uefi";
     let policy = policy(facts.soc);
-    let payload_config = linux.then(|| payload_config(facts));
+    let payload_config = match payload.as_str() {
+        "linux" => Some(payload_config(facts, PayloadKind::LinuxBoot)),
+        "uefi" => Some(payload_config(facts, PayloadKind::UefiPayload)),
+        _ => None,
+    };
     let config = board_config(facts, &policy, &payload_config);
 
     let sram = Span {
@@ -353,6 +357,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
+        file_alignments: vec![],
         smm: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::AllwinnerEgon,
@@ -372,6 +377,8 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             default: None,
             capacity: kernel_capacity,
         });
+    }
+    if linux || uefi {
         if let Some(firmware) = facts.firmware {
             inputs.push(InputFile {
                 name: "firmware".into(),
@@ -398,20 +405,26 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         load_address: main.memory.base,
         flat_capacity: main.memory.size,
     };
+    let mut main_features = vec![policy.bundle];
+    if linux {
+        main_features.push("payload-linux");
+    } else if uefi {
+        main_features.push("payload-uefi");
+    }
     let plan = BuildPlan {
         options: Default::default(),
         payload: payload.clone(),
         units: vec![
             unit(
                 "bootblock",
-                &[policy.bundle_bootblock],
+                &[policy.bundle],
                 &policy,
                 bootblock.linker_script,
                 bootblock_output,
             ),
             unit(
                 "main",
-                &[policy.bundle_main, "payload-linux"][..1 + usize::from(linux)],
+                &main_features,
                 &policy,
                 main.linker_script,
                 main_output,
@@ -482,9 +495,9 @@ mod tests {
         );
         let bootblock = plan.unit("bootblock").unwrap();
         assert_eq!(bootblock.target, "armv7a-none-eabi");
-        assert_eq!(bootblock.features, ["bundle-armv7-bootblock"]);
+        assert_eq!(bootblock.features, ["bundle-armv7"]);
         let main = plan.unit("main").unwrap();
-        assert_eq!(main.features, ["bundle-armv7-main", "payload-linux"]);
+        assert_eq!(main.features, ["bundle-armv7", "payload-linux"]);
         for unit in &plan.units {
             assert_eq!(unit.build_std.as_deref(), Some("core,alloc"));
         }
@@ -535,7 +548,7 @@ mod tests {
         let plan = resolve(BANANAPI, select("halt")).unwrap();
         assert!(plan.ffs_assembly().unwrap().payload.is_none());
         assert!(plan.inputs.is_empty());
-        assert_eq!(plan.unit("main").unwrap().features, ["bundle-armv7-main"]);
+        assert_eq!(plan.unit("main").unwrap().features, ["bundle-armv7"]);
         let dock = BoardFacts {
             soc: SunxiSoc::D1,
             sram_base: 0x0002_0000,
@@ -553,7 +566,26 @@ mod tests {
         assert!(d1_linux.message().contains("halt-only"));
         let uefi = resolve(BANANAPI, select("uefi")).unwrap_err();
         assert!(uefi.is_unsupported_payload());
-        assert!(uefi.message().contains("halt and direct Linux"));
+        assert!(uefi.message().contains("UEFI"));
+    }
+
+    #[test]
+    fn h5_uefi_plan_packages_bl31_and_dtb() {
+        let plan = resolve(ORANGEPI_PC2, select("uefi")).unwrap();
+        assert_eq!(plan.payload, "uefi");
+        assert_eq!(
+            plan.unit("main").unwrap().features,
+            ["bundle-aarch64", "payload-uefi"]
+        );
+        let payload = plan.ffs_assembly().unwrap().payload.as_ref().unwrap();
+        assert_eq!(payload.kind, PayloadKind::UefiPayload);
+        assert!(payload.kernel_load_addr.is_none());
+        assert_eq!(payload.dtb_addr, Some(0x4b00_0000));
+        let firmware = payload.firmware.as_ref().unwrap();
+        assert_eq!(firmware.load_addr, 0x0004_4000);
+        assert_eq!(plan.inputs.len(), 2);
+        assert_eq!(plan.inputs[0].name, "firmware");
+        assert_eq!(plan.inputs[1].name, Assembly::DTB);
     }
 
     #[test]
@@ -565,7 +597,7 @@ mod tests {
         );
         assert_eq!(
             plan.unit("main").unwrap().features,
-            ["bundle-aarch64-main", "payload-linux"]
+            ["bundle-aarch64", "payload-linux"]
         );
         let payload = plan.ffs_assembly().unwrap().payload.as_ref().unwrap();
         let firmware = payload.firmware.as_ref().unwrap();
@@ -583,7 +615,7 @@ mod tests {
         };
         let plan = resolve(r1, select("halt")).unwrap();
         assert_eq!(plan.run.as_ref().unwrap().machine, "orangepi-pc");
-        assert_eq!(plan.unit("main").unwrap().features, ["bundle-armv7-main"]);
+        assert_eq!(plan.unit("main").unwrap().features, ["bundle-armv7"]);
         let UnitOutput::Executable { flat_capacity, .. } = &plan.unit("main").unwrap().output
         else {
             panic!("main is not executable")

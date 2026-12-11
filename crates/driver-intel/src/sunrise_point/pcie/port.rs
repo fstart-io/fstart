@@ -158,7 +158,7 @@ impl HardwarePort {
                 if !ep.is_present() {
                     continue;
                 }
-                let Some(cap) = ep.find_capability(0x10) else {
+                let Some(cap) = ep.find_capability(fstart_pci::PCI_CAP_ID_PCIE) else {
                     return Err(Error::Capability);
                 };
                 if cap > 0xec {
@@ -192,7 +192,9 @@ impl HardwarePort {
             if !endpoint.is_present() {
                 return Err(Error::Endpoint);
             }
-            let cap = endpoint.find_capability(0x10).ok_or(Error::Capability)?;
+            let cap = endpoint
+                .find_capability(fstart_pci::PCI_CAP_ID_PCIE)
+                .ok_or(Error::Capability)?;
             if cap > 0xec {
                 return Err(Error::Capability);
             }

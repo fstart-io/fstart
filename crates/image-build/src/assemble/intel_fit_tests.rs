@@ -1,12 +1,12 @@
 //! Format/signing fixtures only: not CPU-authentic updates or a board profile.
 use super::*;
 use crate::intel_fit::{self, Plan, Resolved};
-use ed25519_dalek::{Signer, SigningKey};
 use fstart_core::ffs::{
     EntryContent, LocatorBlock, RegionContent,
     trust::{TRUST_SIZE, TrustBlock},
 };
 use fstart_ffs::builder::{ExternalInputFile, FfsImage};
+use p384::ecdsa::SigningKey;
 use std::{cell::Cell, fs};
 const SIZE: usize = 0x100000;
 const BASE: u64 = 0xfff00000;
@@ -83,7 +83,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let signer = SigningKey::from_bytes(&[0x42; 32]);
+        let signer = SigningKey::from_slice(&[0x42; 48]).unwrap();
         let mut code = record(false, false);
         code.extend(record(false, true));
         let mut files = vec![InputFile {
@@ -96,10 +96,7 @@ impl Fixture {
         LocatorBlock::placeholder().write_to(&mut initial[0x100..]);
         TrustBlock::placeholder().write_to(&mut initial[0x200..0x200 + TRUST_SIZE]);
         let config = FfsImageConfig {
-            keys: vec![VerificationKey::ed25519(
-                0,
-                signer.verifying_key().to_bytes(),
-            )],
+            keys: vec![verification_key(&signer)],
             regions: vec![
                 InputRegion::Raw {
                     name: "mutable-prefix".into(),
@@ -148,7 +145,7 @@ impl Fixture {
             },
             &|message| {
                 calls.set(calls.get() + 1);
-                Ok(Signature::ed25519(0, self.signer.sign(message).to_bytes()))
+                sign_with_p384(&self.signer, message)
             },
         )?;
         Ok((built, resolved.unwrap()))
@@ -250,7 +247,7 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
         },
         stages: StageLayout::MultiStage(heapless::Vec::new()),
         security: fstart_core::SecurityConfig {
-            signing_algorithm: fstart_core::SignatureAlgorithm::Ed25519,
+            signing_algorithm: fstart_core::SignatureAlgorithm::EcdsaP384,
             required_digests: heapless::Vec::new(),
         },
         payload: None,

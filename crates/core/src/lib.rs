@@ -26,8 +26,8 @@ pub mod layout;
 pub mod memory;
 pub mod memory_info;
 pub mod meta;
-pub mod once;
 pub mod platform;
+pub mod prolog;
 pub mod security;
 pub mod smbios;
 pub mod smm;
@@ -55,8 +55,8 @@ pub use builder::{
 };
 pub use const_vec::ConstVec;
 pub use ffs::{
-    Compression, DigestSet, FileType, KeyBytes, LOCATOR_MAGIC, LOCATOR_SIZE, LOCATOR_VERSION,
-    LocatorBlock, LocatorRef, Segment, SegmentFlags, SegmentKind, Signature, SignatureKind,
+    Compression, DigestSet, FileType, LOCATOR_MAGIC, LOCATOR_SIZE, LOCATOR_VERSION, LocatorBlock,
+    LocatorRef, SIGNATURE_SIZE, Segment, SegmentFlags, SegmentKind, Signature, SignatureKind,
     VerificationKey,
 };
 #[cfg(feature = "alloc")]

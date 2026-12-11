@@ -1,14 +1,18 @@
-//! Boot root revision 1: explicit LE, 64 + 2*160 + 64 + 64 bytes.
+//! Boot root revision 2: explicit LE, 64 + 2*160 + 64 signed bytes, then a
+//! 96-byte ECDSA P-384 signature (`r || s`).
 //!
 //! Parsing proves wire invariants only. Authentication additionally checks trusted
 //! family/version/key policy. Neither grants memory-write or executable authority.
-use fstart_core::ffs::{Compression, Signature, SignatureKind, VerificationKey};
+pub use fstart_core::ffs::ROOT_SIZE;
+use fstart_core::ffs::{Compression, SIGNATURE_SIZE, Signature, VerificationKey};
 use zerocopy::byteorder::{LE, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-pub const ROOT_SIZE: usize = 512;
 pub const SIGNED_SIZE: usize = 448;
 pub const ROOT_MAGIC: [u8; 8] = *b"FSTARTBR";
+/// Revision 1 carried a 64-byte Ed25519 signature and is no longer read.
+pub const ROOT_VERSION: u16 = 2;
+const _: () = assert!(ROOT_SIZE == SIGNED_SIZE + SIGNATURE_SIZE);
 pub const DIRECTORY_REVISION: u32 = 2;
 
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
@@ -46,7 +50,8 @@ struct RootWire {
     security_version: U64<LE>,
     image_family: [u8; 16],
     key_id: U32<LE>,
-    reserved: [u8; 20],
+    fw_version: U32<LE>,
+    reserved: [u8; 16],
 }
 const _: () = assert!(core::mem::size_of::<BootstrapWire>() == 160);
 const _: () = assert!(core::mem::size_of::<DirectoryWire>() == 64);
@@ -222,24 +227,26 @@ impl DirectoryRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Root {
     pub security_version: u64,
+    pub fw_version: u32,
     pub image_family: [u8; 16],
     pub key_id: u32,
     pub descriptors: [Option<BootstrapDescriptor>; 2],
     pub directory: DirectoryRef,
-    pub signature: [u8; 64],
+    pub signature: [u8; SIGNATURE_SIZE],
 }
 impl Root {
     pub fn encode(&self) -> [u8; ROOT_SIZE] {
         let mut b = [0; ROOT_SIZE];
         let header = RootWire {
             magic: ROOT_MAGIC,
-            version: U16::new(1),
+            version: U16::new(ROOT_VERSION),
             header_len: U16::new(64),
             root_size: U32::new(ROOT_SIZE as u32),
             security_version: U64::new(self.security_version),
             image_family: self.image_family,
             key_id: U32::new(self.key_id),
-            reserved: [0; 20],
+            fw_version: U32::new(self.fw_version),
+            reserved: [0; 16],
         };
         b[..64].copy_from_slice(header.as_bytes());
         for (i, d) in self.descriptors.iter().enumerate() {
@@ -247,8 +254,8 @@ impl Root {
                 b[64 + i * 160..224 + i * 160].copy_from_slice(&d.encode());
             }
         }
-        b[384..448].copy_from_slice(&self.directory.encode());
-        b[448..].copy_from_slice(&self.signature);
+        b[384..SIGNED_SIZE].copy_from_slice(&self.directory.encode());
+        b[SIGNED_SIZE..].copy_from_slice(&self.signature);
         b
     }
     pub fn parse(b: &[u8]) -> Result<Self, RootError> {
@@ -259,11 +266,11 @@ impl Root {
         if wire.magic != ROOT_MAGIC
             || wire.header_len.get() != 64
             || wire.root_size.get() != ROOT_SIZE as u32
-            || wire.reserved != [0; 20]
+            || wire.reserved != [0; 16]
         {
             return Err(RootError::InvalidFormat);
         }
-        if wire.version.get() != 1 {
+        if wire.version.get() != ROOT_VERSION {
             return Err(RootError::UnsupportedVersion);
         }
         let mut descriptors = [None; 2];
@@ -278,11 +285,12 @@ impl Root {
         }
         Ok(Self {
             security_version: wire.security_version.get(),
+            fw_version: wire.fw_version.get(),
             image_family: wire.image_family,
             key_id: wire.key_id.get(),
             descriptors,
-            directory: DirectoryRef::parse(&b[384..448])?,
-            signature: b[448..].try_into().unwrap(),
+            directory: DirectoryRef::parse(&b[384..SIGNED_SIZE])?,
+            signature: b[SIGNED_SIZE..].try_into().unwrap(),
         })
     }
 }
@@ -339,12 +347,8 @@ pub fn authenticate_root(
         }
     }
     let key = key.ok_or(RootError::PolicyRejected)?;
-    let sig = Signature {
-        key_id,
-        kind: SignatureKind::Ed25519,
-        sig_lo: root.signature[..32].try_into().unwrap(),
-        sig_hi: root.signature[32..].try_into().unwrap(),
-    };
+    // Revision 2 carries P-384 signatures; a key for anything else mismatches.
+    let sig = Signature::ecdsa_p384(key_id, root.signature);
     fstart_crypto::verify::verify_signature(&bytes[..SIGNED_SIZE], &sig, key).map_err(
         |e| match e {
             fstart_crypto::verify::VerifyError::UnsupportedAlgorithm
@@ -381,6 +385,7 @@ fn range(offset: u64, size: u64, limit: u64) -> Result<(), RootError> {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+    use fstart_core::ffs::SignatureKind;
     use fstart_core::ffs::TRUST_MAX_KEYS;
     use fstart_crypto::verify::VerifyError;
 
@@ -488,7 +493,10 @@ mod proofs {
         kani::cover!(root.descriptors[1].is_some(), "root with two descriptors");
         kani::cover!(root.descriptors[0].is_none(), "root without descriptors");
         assert!(bytes[..8] == ROOT_MAGIC);
-        assert!(bytes[44..64] == [0; 20]);
+        assert!(
+            root.fw_version == u32::from_le_bytes([bytes[44], bytes[45], bytes[46], bytes[47]])
+        );
+        assert!(bytes[48..64] == [0; 16]);
         // Slots fill in order; an empty slot is all-zero on the wire.
         assert!(root.descriptors[0].is_some() || root.descriptors[1].is_none());
         for (i, d) in root.descriptors.iter().enumerate() {
@@ -517,9 +525,8 @@ mod proofs {
         message_len: usize,
         key: *const VerificationKey,
         key_id: u8,
-        ed25519: bool,
-        sig_lo: [u8; 32],
-        sig_hi: [u8; 32],
+        kind: SignatureKind,
+        signature: [u8; SIGNATURE_SIZE],
         result: Result<(), VerifyError>,
     }
 
@@ -538,8 +545,7 @@ mod proofs {
             1 => Err(VerifyError::InvalidSignature),
             2 => Err(VerifyError::AlgorithmMismatch),
             3 => Err(VerifyError::UnsupportedAlgorithm),
-            4 => Err(VerifyError::InvalidKey),
-            _ => Err(VerifyError::KeyNotFound),
+            _ => Err(VerifyError::InvalidKey),
         };
         // SAFETY: Kani harnesses are single-threaded.
         unsafe {
@@ -549,9 +555,8 @@ mod proofs {
                 message_len: message.len(),
                 key,
                 key_id: signature.key_id,
-                ed25519: signature.kind == SignatureKind::Ed25519,
-                sig_lo: signature.sig_lo,
-                sig_hi: signature.sig_hi,
+                kind: signature.kind,
+                signature: signature.bytes,
                 result,
             });
         }
@@ -563,8 +568,7 @@ mod proofs {
             key_id: kani::any(),
             algorithm: kani::any(),
             _pad: kani::any(),
-            key_lo: kani::any(),
-            key_hi: kani::any(),
+            key: kani::any(),
         }
     }
 
@@ -635,9 +639,8 @@ mod proofs {
         assert!(core::ptr::eq(call.message, bytes.as_ptr()));
         assert_eq!(call.message_len, SIGNED_SIZE);
         assert_eq!(call.key_id, keys[i].key_id);
-        assert!(call.ed25519);
-        assert!(call.sig_lo == bytes[448..480]);
-        assert!(call.sig_hi == bytes[480..512]);
+        assert!(call.kind == SignatureKind::EcdsaP384);
+        assert!(call.signature == bytes[SIGNED_SIZE..]);
         match call.result {
             Ok(()) => {
                 let auth = result.unwrap();

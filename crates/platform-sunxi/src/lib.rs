@@ -5,6 +5,8 @@
 
 #![no_std]
 
+#[cfg(feature = "payload-uefi")]
+extern crate alloc;
 #[cfg(feature = "stage")]
 extern crate ufmt;
 
@@ -43,6 +45,8 @@ pub mod compression {
 
 #[cfg(all(feature = "stage", target_arch = "arm"))]
 pub mod fel;
+#[cfg(all(feature = "stage", target_arch = "aarch64"))]
+mod mmu;
 #[cfg(feature = "stage")]
 mod stage;
 #[cfg(all(

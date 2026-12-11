@@ -275,8 +275,6 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
             "-Cno-redzone=yes",
             "-Zplt=yes",
             "--cfg",
-            "curve25519_dalek_backend=\"serial\"",
-            "--cfg",
             "sha1_backend=\"soft\"",
             "--cfg",
             "sha2_backend=\"soft\"",
@@ -366,6 +364,7 @@ pub(super) fn ffs_for_layout(
         microcode,
         data_assets: vec![],
         file_assets: vec![],
+        file_alignments: vec![],
         smm: Some(fstart_image_build::build_plan::SmmFfsImage {
             unit: SMM_UNIT.into(),
             amd_tseg_check: Some(fstart_image_build::build_plan::AmdTsegCheck {

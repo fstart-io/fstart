@@ -16,29 +16,37 @@ use time::{
 const MARKER: &str = "fstart-nightly-v1";
 const FAILURE_MARKER: &str = "fstart-nightly-failure-v1";
 /// The catalog format, `fstart_image_build::bundle::VERSION`.
-const FORMAT_VERSION: u32 = 3;
+pub(crate) const FORMAT_VERSION: u32 = 4;
 const DAYS: i64 = 30;
-type Github<'a> = dyn FnMut(&[&str]) -> Result<String> + 'a;
+pub(crate) type Github<'a> = dyn FnMut(&[&str]) -> Result<String> + 'a;
 
 #[cfg(test)]
 #[path = "nightly_tests.rs"]
 mod tests;
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Release {
+pub(crate) struct Release {
     /// The release's REST id; a draft is deleted by it.
     #[serde(default)]
-    id: u64,
-    tag_name: String,
+    pub(crate) id: u64,
+    pub(crate) tag_name: String,
     #[serde(default)]
-    body: Option<String>,
-    draft: bool,
+    pub(crate) name: Option<String>,
     #[serde(default)]
-    prerelease: bool,
+    pub(crate) body: Option<String>,
+    pub(crate) draft: bool,
     #[serde(default)]
-    target_commitish: String,
+    pub(crate) prerelease: bool,
+    #[serde(default)]
+    pub(crate) target_commitish: String,
     #[serde(default, with = "time::serde::rfc3339::option")]
-    published_at: Option<OffsetDateTime>,
+    pub(crate) published_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    pub(crate) assets: Vec<Asset>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Asset {
+    pub(crate) name: String,
 }
 impl Release {
     fn owned(&self) -> bool {
@@ -200,7 +208,7 @@ fn verify(directory: &Path, revision: &str) -> Result<Value> {
 fn json<T: DeserializeOwned>(gh: &mut Github<'_>, args: &[&str]) -> Result<T> {
     Ok(serde_json::from_str(&gh(args)?)?)
 }
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     fs::write(path, format!("{}\n", serde_json::to_string_pretty(value)?))?;
     Ok(())
 }
@@ -224,7 +232,7 @@ struct Metadata<'a> {
     source_run_id: u64,
 }
 
-fn releases(repo: &str, gh: &mut Github<'_>) -> Result<Vec<Release>> {
+pub(crate) fn releases(repo: &str, gh: &mut Github<'_>) -> Result<Vec<Release>> {
     // Follow all release pages: stable releases must not hide old nightlies.
     let pages: Vec<Vec<Release>> = json(
         gh,
@@ -275,115 +283,129 @@ pub(super) struct Built<'a> {
     pub run_id: u64,
 }
 
-/// Publish `built` as a nightly (unless that revision has one), then
-/// delete the expired nightlies.
+/// Verify `built` and upload it as a draft nightly release, returning its tag
+/// (or `None` when `built.revision` already has a published nightly).
+/// An existing owned draft for the same tag is replaced so retries on the same
+/// day succeed.
+pub(super) fn stage(
+    repo: &str,
+    now: OffsetDateTime,
+    gh: &mut Github<'_>,
+    built: Built<'_>,
+) -> Result<Option<String>> {
+    let now = now.replace_nanosecond(0)?;
+    let releases = releases(repo, gh)?;
+    if published(&releases, built.revision) {
+        return Ok(None);
+    }
+    let revision = built.revision;
+    if !hex(revision, 40) {
+        return Err("invalid revision".into());
+    }
+    let date = now.date().to_string();
+    let tag = format!("nightly-{date}-{}", &revision[..12]);
+    for existing in releases.iter().filter(|r| r.tag_name == tag) {
+        if !(existing.owned() && existing.draft) {
+            return Err(format!("{tag} already exists as a non-draft or unmanaged release").into());
+        }
+        let args = delete_args(repo, existing);
+        gh(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    }
+    // The build's files are data: they are checked and staged, never run.
+    let temp = tempfile::tempdir()?;
+    let directory = temp.path();
+    for entry in fs::read_dir(built.directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            return Err("release assets must be regular files".into());
+        }
+        fs::copy(entry.path(), directory.join(entry.file_name()))?;
+    }
+    let mut catalog = verify(directory, revision)?;
+    let metadata = Metadata {
+        format_version: FORMAT_VERSION,
+        revision,
+        created_at: now.format(&Rfc3339)?,
+        expires_at: (now + Duration::days(DAYS)).format(&Rfc3339)?,
+        source_run_id: built.run_id,
+    };
+    write_json(&directory.join("release.json"), &metadata)?;
+    catalog
+        .as_object_mut()
+        .ok_or("catalog is not an object")?
+        .extend(
+            serde_json::to_value(&metadata)?
+                .as_object()
+                .ok_or("invalid release metadata")?
+                .clone(),
+        );
+    write_json(&directory.join("catalog.json"), &catalog)?;
+    let mut paths = fs::read_dir(directory)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+    let mut sums = String::new();
+    for path in &paths {
+        sums.push_str(&format!(
+            "{}  {}\n",
+            identity(path)?.1,
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("invalid asset name")?
+        ));
+    }
+    fs::write(directory.join("SHA256SUMS"), sums)?;
+    paths.push(directory.join("SHA256SUMS"));
+    let assets = paths
+        .iter()
+        .map(|p| p.to_str().ok_or("invalid asset path"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let notes = format!(
+        "{MARKER}\nrevision={revision}\nexpires_at={}\n\nAll declared boards, variants, payload selections and unit binaries. Vendor firmware is not included. See catalog.json for required local inputs. Nightlies expire after 30 days; the latest successful nightly is retained. Locally assembled images use an ephemeral signing key unless you provide your own.\n",
+        metadata.expires_at
+    );
+    let title = format!("Nightly {date}");
+    let mut create = vec![
+        "release",
+        "create",
+        &tag,
+        "--repo",
+        repo,
+        "--target",
+        revision,
+        "--title",
+        &title,
+        "--notes",
+        &notes,
+        "--prerelease",
+        "--latest=false",
+        "--draft",
+    ];
+    create.extend(assets);
+    gh(&create)?;
+    Ok(Some(tag))
+}
+
+/// Publish a previously staged nightly draft `tag` (if given), then delete
+/// expired nightlies.
 pub(super) fn publish(
     repo: &str,
     now: OffsetDateTime,
     gh: &mut Github<'_>,
-    built: Option<Built<'_>>,
+    tag: Option<&str>,
 ) -> Result<()> {
     let now = now.replace_nanosecond(0)?;
     let mut releases = releases(repo, gh)?;
-    if let Some(built) = built
-        && !published(&releases, built.revision)
-    {
-        let revision = built.revision;
-        if !hex(revision, 40) {
-            return Err("invalid revision".into());
+    if let Some(tag) = tag {
+        let staged = releases
+            .iter_mut()
+            .find(|r| r.tag_name == tag && r.owned())
+            .ok_or_else(|| format!("staged nightly draft {tag} not found"))?;
+        if staged.draft {
+            gh(&["release", "edit", tag, "--repo", repo, "--draft=false"])?;
+            staged.draft = false;
+            staged.published_at = Some(now);
         }
-        let date = now.date().to_string();
-        let tag = format!("nightly-{date}-{}", &revision[..12]);
-        if releases.iter().any(|r| r.tag_name == tag) {
-            return Err(format!(
-                "{tag} already exists; inspect/remove the incomplete draft before retrying"
-            )
-            .into());
-        }
-        // The build's files are data: they are checked and staged, never run.
-        let temp = tempfile::tempdir()?;
-        let directory = temp.path();
-        for entry in fs::read_dir(built.directory)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                return Err("release assets must be regular files".into());
-            }
-            fs::copy(entry.path(), directory.join(entry.file_name()))?;
-        }
-        let mut catalog = verify(directory, revision)?;
-        let metadata = Metadata {
-            format_version: FORMAT_VERSION,
-            revision,
-            created_at: now.format(&Rfc3339)?,
-            expires_at: (now + Duration::days(DAYS)).format(&Rfc3339)?,
-            source_run_id: built.run_id,
-        };
-        write_json(&directory.join("release.json"), &metadata)?;
-        catalog
-            .as_object_mut()
-            .ok_or("catalog is not an object")?
-            .extend(
-                serde_json::to_value(&metadata)?
-                    .as_object()
-                    .ok_or("invalid release metadata")?
-                    .clone(),
-            );
-        write_json(&directory.join("catalog.json"), &catalog)?;
-        let mut paths = fs::read_dir(directory)?
-            .map(|entry| entry.map(|e| e.path()))
-            .collect::<io::Result<Vec<_>>>()?;
-        paths.sort();
-        let mut sums = String::new();
-        for path in &paths {
-            sums.push_str(&format!(
-                "{}  {}\n",
-                identity(path)?.1,
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or("invalid asset name")?
-            ));
-        }
-        fs::write(directory.join("SHA256SUMS"), sums)?;
-        paths.push(directory.join("SHA256SUMS"));
-        let assets = paths
-            .iter()
-            .map(|p| p.to_str().ok_or("invalid asset path"))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let notes = format!(
-            "{MARKER}\nrevision={revision}\nexpires_at={}\n\nAll declared boards, variants, payload selections and unit binaries. Vendor firmware is not included. See catalog.json for required local inputs. Nightlies expire after 30 days; the latest successful nightly is retained. Locally assembled images use an ephemeral signing key unless you provide your own.\n",
-            metadata.expires_at
-        );
-        let title = format!("Nightly {date}");
-        let mut create = vec![
-            "release",
-            "create",
-            &tag,
-            "--repo",
-            repo,
-            "--target",
-            revision,
-            "--title",
-            &title,
-            "--notes",
-            &notes,
-            "--prerelease",
-            "--latest=false",
-            "--draft",
-        ];
-        create.extend(assets);
-        gh(&create)?;
-        // The release remains a draft if any upload fails.
-        gh(&["release", "edit", &tag, "--repo", repo, "--draft=false"])?;
-        releases.push(Release {
-            // Published, so never deleted as a draft by id.
-            id: 0,
-            tag_name: tag,
-            body: Some(notes),
-            draft: false,
-            prerelease: true,
-            target_commitish: revision.into(),
-            published_at: Some(now),
-        });
     }
     for release in prune_candidates(&releases, now) {
         let args = delete_args(repo, release);

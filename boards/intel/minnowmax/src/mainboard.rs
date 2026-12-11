@@ -46,10 +46,8 @@ pub fn select_spd(north: &mut BaytrailNorth) {
 }
 
 /// No board devices in the namespace beyond the SoC's.
-#[cfg(feature = "acpi")]
 pub struct Acpi;
 
-#[cfg(feature = "acpi")]
 impl fstart_acpi::device::AcpiDevice for Acpi {
     type Config = ();
     fn dsdt_aml(&self, _config: &Self::Config) -> alloc::vec::Vec<u8> {
@@ -57,7 +55,6 @@ impl fstart_acpi::device::AcpiDevice for Acpi {
     }
 }
 
-#[cfg(feature = "acpi")]
 impl fstart_platform_intel::acpi::BoardAcpi for crate::Board {
     type Acpi = Acpi;
 
@@ -66,7 +63,6 @@ impl fstart_platform_intel::acpi::BoardAcpi for crate::Board {
     }
 }
 
-#[cfg(feature = "acpi")]
 pub static MINNOWMAX_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
     fstart_acpi::smbios::SmbiosIdentity {
         bios_vendor: "fstart",

@@ -212,7 +212,7 @@ pub(crate) unsafe fn discover(
         }
         if dev.vendor_id() != 0x8086
             || dev.read16(0x0a) != 0x0604
-            || dev.find_capability(0x10) != Some(0x40)
+            || dev.find_capability(fstart_pci::PCI_CAP_ID_PCIE) != Some(0x40)
             || dev.read32(0x4c) != lcap.get()
         {
             return Err(Error::Device);

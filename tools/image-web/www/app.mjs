@@ -282,7 +282,25 @@ async function loadConfig() {
     proxy: absolute(query.get("proxy") ?? config.proxy ?? ""),
     api: absolute(query.get("api") ?? config.api ?? githubApi),
     repository: config.repository ?? repository,
+    // Set on the site of an older bundle format: the current site.
+    home: config.home ? absolute(config.home) : null,
   };
+}
+
+// The site of an older bundle format that opens `tag` (archives.json, written
+// by `fstart-release archive-sites`), or null.
+async function archiveFor(format, tag) {
+  if (state.config.home || !Number.isInteger(format)) return null;
+  try {
+    const response = await fetch("archives.json", { cache: "no-store" });
+    const directory = response.ok ? (await response.json())[format] : null;
+    if (typeof directory !== "string") return null;
+    const url = new URL(directory, location.href);
+    url.searchParams.set("api", `tags/${tag}`);
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 async function loadReleases() {
@@ -347,6 +365,13 @@ async function selectRelease(tag) {
     catalog = await fetchCatalog(state.config.proxy, tag);
   } catch (error) {
     if (generation !== state.releaseGen) return;
+    const archive = await archiveFor(error.format, tag);
+    if (generation !== state.releaseGen) return;
+    if (archive) {
+      fill($("release-meta"), `${release?.name || tag} was built for an older assembler; opening it…`);
+      location.assign(archive);
+      return;
+    }
     sourceMessage(`Could not load ${release?.name || tag}: ${error.message.replace(/\.$/, "")}.`, () => selectRelease(tag));
     return;
   }
@@ -377,7 +402,8 @@ function renderReleaseMeta() {
     built ? ` · built ${day(built)}` : "",
     " from ",
     h("a", { href: `https://github.com/${state.config.repository}/commit/${catalog.revision}`, target: "_blank", rel: "noopener" }, catalog.revision.slice(0, 12)),
-    catalog.expires_at ? ` · kept until ${day(catalog.expires_at)}` : "");
+    catalog.expires_at ? ` · kept until ${day(catalog.expires_at)}` : "",
+    state.config.home ? [" · ", h("a", { href: state.config.home }, "newer releases")] : "");
 }
 
 // --- Board list ---------------------------------------------------------------
@@ -1412,8 +1438,8 @@ function inputRow(input) {
 function keyRow() {
   return row({
     title: "Signing key (optional)",
-    help: h("span", {}, "The image is signed with Ed25519. Without your key, a throwaway key signs it, and later updates can't be signed to match. Use your PKCS#8 key (",
-      h("code", {}, "openssl genpkey -algorithm ed25519 -out key.pem"), "), or create one here."),
+    help: h("span", {}, "The image is signed with ECDSA P-384. Without your key, a throwaway key signs it, and later updates can't be signed to match. Use your PKCS#8 key (",
+      h("code", {}, "openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem"), "), or create one here."),
     status: state.key ? { ok: true, text: `Your key ${state.key.name}` } : { kind: "neutral", text: "Throwaway key" },
     body: h("div", { class: "key-body" },
       filePicker({
@@ -1430,18 +1456,18 @@ function keyRow() {
   });
 }
 
-// Ed25519 in Web Crypto; the private key leaves the tab only as the file
+// ECDSA P-384 in Web Crypto; the private key leaves the tab only as the file
 // the user saves.
 async function createKey() {
   let pem;
   try {
-    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"]);
     const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
     const base64 = btoa(String.fromCharCode(...der)).replace(/.{64}/g, "$&\n");
     pem = `-----BEGIN PRIVATE KEY-----\n${base64}\n-----END PRIVATE KEY-----\n`;
   } catch {
-    announce("This browser can't create Ed25519 keys; use openssl instead");
-    banner("This browser can't create Ed25519 keys. Create one with openssl genpkey -algorithm ed25519 -out key.pem and choose it.");
+    announce("This browser can't create P-384 keys; use openssl instead");
+    banner("This browser can't create P-384 keys. Create one with openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem and choose it.");
     return;
   }
   const bytes = new TextEncoder().encode(pem);
@@ -1568,7 +1594,7 @@ function explain(message) {
     const file = state.own ? `Your file ${state.own.name}` : "The vendor BIOS";
     return `${file} doesn't match this board's firmware layout. Check that it is a BIOS image for this board.`;
   }
-  if (/signing key|PKCS#8|pkcs8/i.test(message)) return "The signing key can't be used. It must be an Ed25519 PKCS#8 key, PEM or DER.";
+  if (/signing key|PKCS#8|pkcs8/i.test(message)) return "The signing key can't be used. It must be an ECDSA P-384 PKCS#8 key, PEM or DER.";
   if (/capacity|too large|exceeds/i.test(message)) return "A file is too large for its place in the image.";
   return "Assembly failed.";
 }
@@ -1700,6 +1726,9 @@ $("bundle-file").addEventListener("change", event => {
 
 // A file dropped next to a drop zone must not replace the page.
 for (const type of ["dragover", "drop"]) window.addEventListener(type, event => event.preventDefault());
+// Back from an older format's site: the page restored from the cache is
+// the one that left for it.
+window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 window.addEventListener("beforeunload", event => {
   if (state.outputs && !state.outputs.saved) event.preventDefault();
 });

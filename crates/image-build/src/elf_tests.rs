@@ -66,6 +66,7 @@ fn reset_without_descriptor_still_checks_permissions_entry_and_symbols() {
         descriptor: None,
         stored_flags: Some(5),
         symbols: BTreeMap::new(),
+        stack_audit: None,
     };
     validate(&bytes, &expected).unwrap();
     for offset in [121u64, 122, u64::MAX] {
@@ -202,4 +203,51 @@ fn xip_and_elf_expectations_reject_unrepresentable_ranges_entries_and_symbols() 
     layout.heap.base = LIMIT - 0x2000;
     layout.stack.base = LIMIT - 0x1000;
     assert!(layout.validate().unwrap_err().contains("32-bit"));
+}
+
+#[test]
+fn stack_audit_expectations_validate_arch_budget_and_symbol() {
+    use crate::stack_audit::{IndirectControlFlow, PanicPaths, StackAudit};
+    let span = Span {
+        base: 0x1000,
+        size: 0x1000,
+    };
+    let valid_audit = StackAudit {
+        entry_symbol: "fstart_main".into(),
+        budget: 4096,
+        entry_overhead: 64,
+        indirect: IndirectControlFlow::Forbid,
+        panic_paths: PanicPaths::Audit,
+    };
+    let mut expected = Expectations {
+        architecture: Architecture::X86_64,
+        elf64: true,
+        little_endian: true,
+        stored: vec![span],
+        runtime: vec![span],
+        identity_mapping: true,
+        entry: Some(0x1000),
+        copy: None,
+        descriptor: None,
+        stored_flags: None,
+        symbols: BTreeMap::new(),
+        stack_audit: Some(valid_audit.clone()),
+    };
+    expected.validate().unwrap();
+
+    expected.architecture = Architecture::Aarch64;
+    assert!(expected.validate().unwrap_err().contains("x86/x86-64"));
+
+    expected.architecture = Architecture::X86_64;
+    expected.stack_audit = Some(StackAudit {
+        budget: 0,
+        ..valid_audit.clone()
+    });
+    assert!(expected.validate().unwrap_err().contains("nonzero budget"));
+
+    expected.stack_audit = Some(StackAudit {
+        entry_symbol: String::new(),
+        ..valid_audit
+    });
+    assert!(expected.validate().unwrap_err().contains("entry symbol"));
 }

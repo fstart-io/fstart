@@ -37,7 +37,6 @@ pub enum Error {
 /// The Super I/O's ramstage devicetree: COM1, the ACPI and EC decodes, the
 /// power-loss policy and the hardware monitor. Returns the board's ACPI
 /// device, which describes what it set up.
-#[cfg(feature = "acpi")]
 pub fn init_superio(
     tpm: Option<fstart_driver_tpm::Family>,
 ) -> Result<crate::acpi::M900Acpi, Error> {

@@ -27,9 +27,9 @@ test('verifies downloaded bundle size and digest', async () => {
 });
 
 test('accepts the current catalog and rejects older formats', async () => {
-  const current = {format_version:3,builds:[]};
+  const current = {format_version:4,builds:[]};
   assert.deepEqual(await catalog('https://proxy.example','tag',{fetch:async () => Response.json(current)}), current);
-  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:2,builds:[]})}), /Unsupported/);
+  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:3,builds:[]})}), /Unsupported/);
 });
 
 test('rejects unsupported catalogs and missing assets', async () => {

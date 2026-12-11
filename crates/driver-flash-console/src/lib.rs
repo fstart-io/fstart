@@ -22,9 +22,8 @@
 
 #![no_std]
 
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 use fstart_core::services::{Console, ServiceError};
+use spin::mutex::SpinMutex;
 
 /// coreboot `LINE_BUFFER_SIZE`.
 const LINE_BUFFER_SIZE: usize = 128;
@@ -135,14 +134,8 @@ impl<M: Medium> Log<M> {
 
 pub struct FlashConsole<M> {
     xip: Option<XipImage>,
-    busy: AtomicBool,
-    log: UnsafeCell<Log<M>>,
+    log: SpinMutex<Log<M>>,
 }
-
-// SAFETY: every access to `log` holds `busy`.
-unsafe impl<M: Send> Send for FlashConsole<M> {}
-// SAFETY: as for Send.
-unsafe impl<M: Send> Sync for FlashConsole<M> {}
 
 impl<M: Medium> FlashConsole<M> {
     /// Continue the log in the `size`-byte region `medium` reaches. Offline
@@ -150,8 +143,7 @@ impl<M: Medium> FlashConsole<M> {
     pub fn open(medium: M, size: u32, xip: Option<XipImage>) -> Self {
         Self {
             xip,
-            busy: AtomicBool::new(false),
-            log: UnsafeCell::new(Log::open(medium, size)),
+            log: SpinMutex::new(Log::open(medium, size)),
         }
     }
 
@@ -186,18 +178,9 @@ impl<M: Medium> FlashConsole<M> {
         f: impl FnOnce(&mut Log<M>, &dyn Fn()) -> Result<(), ServiceError>,
     ) -> Result<(), ServiceError> {
         // A recursive call (the medium logging) must not spin or re-enter.
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err(ServiceError::IoError);
-        }
+        let mut log = self.log.try_lock().ok_or(ServiceError::IoError)?;
         let xip = self.xip;
-        // SAFETY: busy exclusively guards the cell for the closure's lifetime.
-        let result = f(unsafe { &mut *self.log.get() }, &|| Self::warm_xip(xip));
-        self.busy.store(false, Ordering::Release);
-        result
+        f(&mut log, &|| Self::warm_xip(xip))
     }
 }
 

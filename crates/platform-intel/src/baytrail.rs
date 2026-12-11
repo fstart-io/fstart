@@ -228,6 +228,7 @@ impl crate::IntelPlatform for Baytrail {
     const CAR_BASE: u64 = 0xfe00_0000;
     const CAR_SIZE: u64 = 0x1_0000;
     const RETAINING_WARM_RESET: bool = true;
+    const RAMSTAGE_COMPRESSION: fstart_core::Compression = fstart_core::Compression::Lzma;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-37-08", "06-37-09"];
 }
 
@@ -239,7 +240,7 @@ impl crate::IntelPlatformConfig for BaytrailPlatform {
     }
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod stage {
     use super::*;
     use crate::{IntelChipsetConfig, IntelEarlyPlatform};
@@ -270,7 +271,7 @@ mod stage {
             WORK.take()
         }
 
-        #[cfg(feature = "bundle-bootblock")]
+        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();

@@ -537,12 +537,8 @@ impl<'a> Raminit<'a> {
         (val & ((1 << split) - 1)) as u16
     }
 
-    /// Write a channel's scan chain (coreboot `write_500()`).
-    fn write_500(&mut self, channel: usize, val: u32, addr: u16, bits: u32, flag: u32) {
-        if self.info.last_500_command[channel] == 1 << 31 {
-            self.info.last_500_command[channel] = 1 << 30;
-            self.write_500(channel, 0, 0xb61, 0, 0);
-        }
+    /// Emit one raw scan-chain write transaction on `channel`.
+    fn write_500_raw(&mut self, channel: usize, val: u32, addr: u16, bits: u32, flag: u32) {
         let base = 0x500 + ((channel as u32) << 10);
         self.mch.write32(base, 0);
         self.wait_clear(base, 23);
@@ -552,6 +548,15 @@ impl<'a> Raminit<'a> {
         );
         self.mch.write32(base, (1 << 30) | u32::from(addr));
         self.wait_clear(base, 23);
+    }
+
+    /// Write a channel's scan chain (coreboot `write_500()`).
+    fn write_500(&mut self, channel: usize, val: u32, addr: u16, bits: u32, flag: u32) {
+        if self.info.last_500_command[channel] == 1 << 31 {
+            self.info.last_500_command[channel] = 1 << 30;
+            self.write_500_raw(channel, 0, 0xb61, 0, 0);
+        }
+        self.write_500_raw(channel, val, addr, bits, flag);
     }
 
     fn rmw_500(&mut self, channel: usize, addr: u16, bits: u32, and: u32, or: u32) {

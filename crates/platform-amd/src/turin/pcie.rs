@@ -18,7 +18,7 @@ use fstart_driver_amd::{
     },
     smn::Smn,
 };
-use fstart_pci::{EcamDevice, PciAddress, ecam::GlobalEcam};
+use fstart_pci::{EcamDevice, PCI_CAP_ID_PCIE, PCI_EXP_LNKSTA, PciAddress, ecam::GlobalEcam};
 use heapless::Vec;
 use tock_registers::interfaces::Readable;
 
@@ -255,10 +255,10 @@ pub fn train(
             let pci = EcamDevice::from_devfn(n.bus, devfn);
             let active = pci.vendor_id() == 0x1022
                 && pci.read16(0x0a) == 0x0604
-                && pci.find_capability(0x10).is_some_and(|cap| {
+                && pci.find_capability(PCI_CAP_ID_PCIE).is_some_and(|cap| {
                     use fstart_pci::config::PCI_EXPRESS_LINK_STATUS as LinkStatus;
                     tock_registers::LocalRegisterCopy::<u16, LinkStatus::Register>::new(
-                        pci.read16(cap + 0x12),
+                        pci.read16(cap + PCI_EXP_LNKSTA),
                     )
                     .is_set(LinkStatus::DLL_ACTIVE)
                 });
@@ -298,7 +298,7 @@ pub fn train(
         let pci = EcamDevice::new_address(link.bridge);
         if pci.vendor_id() != 0x1022
             || pci.read16(0x0a) != 0x0604
-            || pci.find_capability(0x10).is_none()
+            || pci.find_capability(PCI_CAP_ID_PCIE).is_none()
         {
             return Err("Brh trained PCIe bridge did not decode");
         }

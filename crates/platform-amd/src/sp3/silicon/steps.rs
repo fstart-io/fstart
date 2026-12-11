@@ -44,6 +44,9 @@ pub struct Policy {
     /// A secondary socket with SATA lanes must not inherit the donor's
     /// all-disabled secondary-controller policy.
     pub sata: [fstart_driver_amd::fch::huashan::sata::SataPolicy; 2],
+    /// Per-socket USB policy (OC maps, optional USB2 PHY tuning and USB3
+    /// force-Gen1).
+    pub usb: [fstart_driver_amd::fch::huashan::usb::UsbPolicy; 2],
     pub dxio: DxioPolicy,
 }
 

@@ -1,6 +1,10 @@
 //! Architecture policy and extra Cargo checks run by CI (`fbuild checks`).
 
-use std::{path::Path, process::Command};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -215,7 +219,7 @@ fn static_checks() -> Vec<Check> {
         .no_default_features()
         .features(&[
             "fstart-stage/ffs",
-            "fstart-stage/ed25519",
+            "fstart-stage/ffs-signature",
             "fstart-stage/fdt",
             "fstart-stage/handoff",
             "fstart-stage/alloc",
@@ -460,6 +464,304 @@ fn check_workspace_dependencies(root: &Path) -> Result<(), String> {
     check_workspace_dependencies_from_metadata(root, &workspace_metadata(root)?)
 }
 
+/// Permitted binary filenames under `boards/*/*/src/bin/`.
+///
+/// Any new per-board binary kind must be added here intentionally; update
+/// slot selection belongs in the platform, not in a per-board `ro.rs`.
+const ALLOWED_BOARD_BINS: &[&str] = &[
+    "bootblock.rs",
+    "genoa.rs",
+    "main.rs",
+    "postcar.rs",
+    "ramstage.rs",
+    "stage.rs",
+    "turin.rs",
+];
+
+/// Tokens that indicate update-selector code leaking into `boards/`.
+///
+/// Board-level policy constants and PCIe slot names are allowed; only
+/// slot-selector symbols and macros are forbidden.
+const FORBIDDEN_BOARD_TOKENS: &[&str] = &["ro_bin!", "::ab::", "q35_ab", "ab_ro", "slot::ro"];
+
+/// Whether `line` names `token` as whole snake_case words: `slot::ro`
+/// matches `slot::ro::run` but not `slot::rom`; `ab_ro` matches
+/// `ab_ro_policy` and `run_q35_ab_ro` but not `tab_row`.
+fn names_token(line: &str, token: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric();
+    line.match_indices(token).any(|(start, _)| {
+        let before = line[..start].chars().next_back();
+        let after = line[start + token.len()..].chars().next();
+        let open = token.starts_with(word) && before.is_some_and(word);
+        let close = token.ends_with(word) && after.is_some_and(word);
+        !open && !close
+    })
+}
+
+fn rel_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn sorted_dir_entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("failed to read {}: {e}", dir.display()))?
+        .map(|entry| {
+            entry
+                .map(|e| e.path())
+                .map_err(|e| format!("failed to read entry in {}: {e}", dir.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    entries.sort();
+    Ok(entries)
+}
+
+/// Boards carry no update-selector binary (`src/bin/ro.rs`), only explicitly
+/// allowed per-board binary filenames, and no board source may name the slot
+/// selector.
+fn check_board_update_selector(root: &Path) -> Result<(), String> {
+    let boards_dir = root.join("boards");
+    if !boards_dir.is_dir() {
+        return Err("boards/: directory not found".to_owned());
+    }
+
+    let mut stack = vec![boards_dir];
+    let mut violations = Vec::new();
+    let mut bin_dirs_checked = 0usize;
+    let mut rs_files_checked = 0usize;
+
+    while let Some(dir) = stack.pop() {
+        let is_src_bin = dir.file_name() == Some(OsStr::new("bin"))
+            && dir.parent().and_then(Path::file_name) == Some(OsStr::new("src"));
+        let entries = sorted_dir_entries(&dir)?;
+        if is_src_bin {
+            bin_dirs_checked += 1;
+            for entry in &entries {
+                let rel = rel_path(root, entry);
+                let name = entry
+                    .file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default();
+                if name == "ro.rs" || name == "ro" {
+                    violations.push(format!(
+                        "{rel}: boards carry no update-selector binary; slot selection lives in the platform"
+                    ));
+                } else if !entry.is_file() || !ALLOWED_BOARD_BINS.contains(&name.as_ref()) {
+                    violations.push(format!(
+                        "{rel}: unapproved board binary `{name}`; allowed names are {}",
+                        ALLOWED_BOARD_BINS.join(", ")
+                    ));
+                }
+            }
+        }
+
+        let mut subdirs = Vec::new();
+        for entry in entries {
+            if entry.is_dir() {
+                if entry.file_name() != Some(OsStr::new("target")) {
+                    subdirs.push(entry);
+                }
+                continue;
+            }
+            if entry.extension() != Some(OsStr::new("rs")) {
+                continue;
+            }
+            rs_files_checked += 1;
+            let text = std::fs::read_to_string(&entry)
+                .map_err(|e| format!("failed to read {}: {e}", entry.display()))?;
+            let rel = rel_path(root, &entry);
+            for (idx, line) in text.lines().enumerate() {
+                for &token in FORBIDDEN_BOARD_TOKENS {
+                    if names_token(line, token) {
+                        violations.push(format!(
+                            "{rel}:{}: board source names forbidden token `{token}`; slot selection lives in the platform",
+                            idx + 1
+                        ));
+                    }
+                }
+            }
+        }
+        stack.extend(subdirs.into_iter().rev());
+    }
+
+    if bin_dirs_checked == 0 || rs_files_checked == 0 {
+        return Err("boards/: found no board binaries or Rust sources".to_owned());
+    }
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(violations.join("\n"))
+}
+
+fn is_ab_feature(name: &str) -> bool {
+    name.split('-').any(|segment| segment == "ab")
+}
+
+/// No workspace `Cargo.toml` may define an A/B Cargo feature (`ab`, `ab-*`,
+/// `*-ab`, or `*-ab-*`).
+fn check_no_ab_cargo_features_from_metadata(
+    root: &Path,
+    metadata: &serde_json::Value,
+) -> Result<(), String> {
+    let ws_root = metadata["workspace_root"]
+        .as_str()
+        .map(Path::new)
+        .unwrap_or(root);
+    let members = metadata["workspace_members"]
+        .as_array()
+        .ok_or("cargo metadata is missing workspace members")?;
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("cargo metadata is missing packages")?;
+
+    let mut checked = 0usize;
+    let mut hits: Vec<(String, String)> = Vec::new();
+    for package in packages {
+        if !members.contains(&package["id"]) {
+            continue;
+        }
+        let manifest_path = package["manifest_path"]
+            .as_str()
+            .ok_or("cargo metadata package is missing manifest_path")?;
+        let features = package["features"]
+            .as_object()
+            .ok_or("cargo metadata package is missing features")?;
+        checked += 1;
+        let rel = rel_path(ws_root, Path::new(manifest_path));
+        for feature in features.keys() {
+            if is_ab_feature(feature) {
+                hits.push((rel.clone(), feature.clone()));
+            }
+        }
+    }
+    if checked == 0 {
+        return Err("cargo metadata reported zero workspace members".to_owned());
+    }
+    if hits.is_empty() {
+        return Ok(());
+    }
+    hits.sort();
+    let violations: Vec<String> = hits
+        .into_iter()
+        .map(|(rel, feature)| {
+            format!(
+                "{rel}: forbidden A/B Cargo feature `{feature}`; A/B layout is selected by the build plan, not Cargo features"
+            )
+        })
+        .collect();
+    Err(violations.join("\n"))
+}
+
+#[cfg(test)]
+fn check_no_ab_cargo_features(root: &Path) -> Result<(), String> {
+    check_no_ab_cargo_features_from_metadata(root, &workspace_metadata(root)?)
+}
+
+/// Check that every board offering the `layout` option resolves identical
+/// compilation units and stage lists across `plain`, `ro-a`, and `ro-a-b`
+/// (and across any alternative `entry-mode`s its boot tests exercise).
+fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
+    use fstart_image_build::plan::{BuildSelection, PlanError};
+    use std::collections::BTreeMap;
+
+    let boards = crate::board_manifest::discover(root)?;
+    let mut by_platform: BTreeMap<String, Vec<crate::board_manifest::BoardManifest>> =
+        BTreeMap::new();
+    for board in boards {
+        if let Some(profile) = &board.build_profile {
+            by_platform
+                .entry(profile.dependency.clone())
+                .or_default()
+                .push(board);
+        }
+    }
+
+    let mut checked_boards = 0usize;
+    let mut violations = Vec::new();
+    for (_platform, platform_boards) in by_platform {
+        for board in &platform_boards {
+            let mut plain_sel = BuildSelection::default();
+            plain_sel.set_option("layout", "plain");
+            let plain = match crate::plan_executor::Resolved::try_load(root, board, plain_sel) {
+                Ok(resolved) => resolved,
+                // The platform's Options type does not declare `layout`: skip
+                // every remaining board on this platform.
+                Err(PlanError::UnknownOption(_)) => break,
+                // The platform declares `layout`, but this board does not.
+                Err(PlanError::UnsupportedOption(_)) => continue,
+                Err(err) => {
+                    violations.push(format!(
+                        "{}: layout=plain failed to resolve: {err}",
+                        board.board
+                    ));
+                    continue;
+                }
+            };
+            checked_boards += 1;
+            // Collect entry modes exercised by this board's run recipe (plus default).
+            let mut entry_modes: Vec<Option<String>> = vec![None];
+            if let Some(run) = &plain.plan.run {
+                for test in &run.tests {
+                    if let Some(mode) = test.options.get("entry-mode")
+                        && !entry_modes
+                            .iter()
+                            .any(|m| m.as_deref() == Some(mode.as_str()))
+                    {
+                        entry_modes.push(Some(mode.clone()));
+                    }
+                }
+            }
+            for mode in entry_modes {
+                let mut baseline_units: Option<serde_json::Value> = None;
+                let mut baseline_stages: Option<Vec<String>> = None;
+                for layout in ["plain", "ro-a", "ro-a-b"] {
+                    let mut sel = BuildSelection::default();
+                    sel.set_option("layout", layout);
+                    if let Some(mode) = &mode {
+                        sel.set_option("entry-mode", mode.clone());
+                    }
+                    let resolved = match crate::plan_executor::Resolved::try_load(root, board, sel)
+                    {
+                        Ok(resolved) => resolved,
+                        Err(err) => {
+                            violations.push(format!(
+                                "{}: layout={layout} mode={:?} failed to resolve: {err}",
+                                board.board, mode
+                            ));
+                            continue;
+                        }
+                    };
+                    let units = serde_json::to_value(&resolved.plan.units)
+                        .map_err(|e| format!("{}: serialize units: {e}", board.board))?;
+                    if let Some(expected) = &baseline_units {
+                        if &units != expected
+                            || baseline_stages.as_ref() != Some(&resolved.plan.stages)
+                        {
+                            violations.push(format!(
+                                "{}: layout={layout} (mode={:?}) changed compilation units relative to layout=plain",
+                                board.board, mode
+                            ));
+                        }
+                    } else {
+                        baseline_units = Some(units);
+                        baseline_stages = Some(resolved.plan.stages.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if checked_boards == 0 {
+        return Err("no board in workspace offered the layout option".to_owned());
+    }
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(violations.join("\n"))
+}
+
 /// `fbuild checks`: run (or list) every check; one failing never stops
 /// the others.
 pub fn run(list: bool) -> Result<(), String> {
@@ -467,6 +769,9 @@ pub fn run(list: bool) -> Result<(), String> {
         DriverAmdFeatures,
         WorkspaceLints,
         WorkspaceDependencies,
+        BoardUpdateSelector,
+        NoAbCargoFeatures,
+        LayoutInvariantUnits,
         Cargo(Command),
     }
 
@@ -502,6 +807,9 @@ pub fn run(list: bool) -> Result<(), String> {
         Step::DriverAmdFeatures,
         Step::WorkspaceLints,
         Step::WorkspaceDependencies,
+        Step::BoardUpdateSelector,
+        Step::NoAbCargoFeatures,
+        Step::LayoutInvariantUnits,
     ];
     for step in policy_steps.into_iter().chain(cargo_checks) {
         total += 1;
@@ -509,6 +817,11 @@ pub fn run(list: bool) -> Result<(), String> {
             Step::DriverAmdFeatures => "Check driver-amd capability features".to_owned(),
             Step::WorkspaceLints => "Check workspace lint inheritance".to_owned(),
             Step::WorkspaceDependencies => "Check workspace dependency entries".to_owned(),
+            Step::BoardUpdateSelector => "Check boards carry no update-selector code".to_owned(),
+            Step::NoAbCargoFeatures => "Check workspace has no A/B Cargo features".to_owned(),
+            Step::LayoutInvariantUnits => {
+                "Check layout option keeps compilation units identical".to_owned()
+            }
             Step::Cargo(command) => show(command),
         };
         if list {
@@ -536,6 +849,12 @@ pub fn run(list: bool) -> Result<(), String> {
                 .as_ref()
                 .map_err(Clone::clone)
                 .and_then(|meta| check_workspace_dependencies_from_metadata(&root, meta)),
+            Step::BoardUpdateSelector => check_board_update_selector(&root),
+            Step::NoAbCargoFeatures => metadata
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|meta| check_no_ab_cargo_features_from_metadata(&root, meta)),
+            Step::LayoutInvariantUnits => check_layout_invariant_units(&root),
             Step::Cargo(mut command) => command
                 .current_dir(&root)
                 .status()
@@ -552,7 +871,11 @@ pub fn run(list: bool) -> Result<(), String> {
             println!("::endgroup::");
         }
         if let Err(error) = result {
-            println!("FAIL {shown}: {error}");
+            if error.contains('\n') {
+                println!("FAIL {shown}:\n{error}");
+            } else {
+                println!("FAIL {shown}: {error}");
+            }
             if github {
                 println!("::error title=fbuild checks::{shown}");
             }
@@ -670,6 +993,21 @@ testing-tool = "1"
     #[test]
     fn workspace_crates_are_in_workspace_dependencies() {
         check_workspace_dependencies(&workspace_root()).unwrap();
+    }
+
+    #[test]
+    fn workspace_boards_have_no_update_selector() {
+        check_board_update_selector(&workspace_root()).unwrap();
+    }
+
+    #[test]
+    fn workspace_has_no_ab_cargo_features() {
+        check_no_ab_cargo_features(&workspace_root()).unwrap();
+    }
+
+    #[test]
+    fn workspace_layout_option_keeps_units_identical() {
+        check_layout_invariant_units(&workspace_root()).unwrap();
     }
 
     #[test]

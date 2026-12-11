@@ -10,38 +10,69 @@
 //! event log lives in the reserved early region and ACPI points the OS at
 //! it (`TPM2`/`TCPA`).
 
-use fstart_driver_tpm::tis::{self, Tis};
+use core::sync::atomic::{AtomicBool, Ordering};
+use fstart_driver_tpm::{
+    Transport,
+    crb::Crb,
+    tis::{self, Tis},
+};
 use fstart_tcg::event::EV_S_CRTM_CONTENTS;
+use spin::mutex::{SpinMutex, SpinMutexGuard};
 
 /// The event log area (LAML), as EDK2 sizes it.
 const LOG_SIZE: usize = 0x1_0000;
 
-static mut TIS: Option<Tis<fstart_arch::x86::Udelay>> = None;
+enum Slot {
+    Tis(Tis<fstart_arch::x86::Udelay>),
+    Crb(Crb<fstart_arch::x86::Udelay>),
+}
 
-/// Start measured boot on the TPM, if one answers, and measure the flash
-/// copy of the reset image the PSP loaded, `image`. `server`: the TCG
-/// platform class of the event log.
+/// Taken for good by the first [`start`]: the TPM it finds is lent to
+/// measured boot for the rest of the boot.
+static TRANSPORT: SpinMutex<Option<Slot>> = SpinMutex::new(None);
+/// The started TPM speaks CRB, for ACPI.
+static IS_CRB: AtomicBool = AtomicBool::new(false);
+
+/// Start measured boot on the discrete TPM (FIFO/TIS or CRB at `FED4_0000h`),
+/// if one answers, and measure the flash copy of the reset image the PSP
+/// loaded, `image`. `server`: the TCG platform class of the event log.
 pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static str> {
-    // SAFETY: the FCH decodes FED4_0xxx to the TPM on LPC (D14F3x7C
-    // Tpm12En, set at reset); nothing else drives it.
-    let tis = unsafe { Tis::new(tis::BASE, fstart_arch::x86::Udelay) };
-    let Some(id) = tis.probe() else {
-        fstart_log::info!("tpm: no TPM at {:#x}", tis::BASE);
-        return Ok(());
+    let Some(transport) = TRANSPORT.try_lock().map(SpinMutexGuard::leak) else {
+        return Err("TPM already started");
     };
-    if tis.is_crb() {
-        fstart_log::warn!("tpm: CRB TPM at {:#x} not supported, left alone", tis::BASE);
-        return Ok(());
-    }
+    // SAFETY: the FCH decodes FED4_0xxx to the discrete TPM (FIFO/TIS or CRB);
+    // the lock taken for good above makes this the only driver of it.
+    let tis = unsafe { Tis::new(tis::BASE, fstart_arch::x86::Udelay) };
+    let (id, slot) = if tis.is_crb() {
+        // SAFETY: same exclusive FED4_0xxx window, speaking CRB.
+        let crb = unsafe { Crb::new(tis::BASE, fstart_arch::x86::Udelay) };
+        let Some(id) = crb.probe() else {
+            fstart_log::info!("tpm: no CRB TPM at {:#x}", tis::BASE);
+            return Ok(());
+        };
+        (id, Slot::Crb(crb))
+    } else {
+        let Some(id) = tis.probe() else {
+            fstart_log::info!("tpm: no TPM at {:#x}", tis::BASE);
+            return Ok(());
+        };
+        (id, Slot::Tis(tis))
+    };
+    let is_crb = matches!(slot, Slot::Crb(_));
+    IS_CRB.store(is_crb, Ordering::Release);
+    let kind = if is_crb { "CRB" } else { "FIFO" };
     fstart_log::info!(
-        "tpm: {:#x}:{:#x} revision {} at {:#x}",
+        "tpm: {} {:#x}:{:#x} revision {} at {:#x}",
+        kind,
         id.vendor,
         id.device,
         id.revision,
         tis::BASE
     );
-    // SAFETY: the boot CPU runs this once; the slot is written once.
-    let tis = unsafe { (*core::ptr::addr_of_mut!(TIS)).insert(tis) };
+    let transport: &'static mut (dyn Transport + Send) = match transport.insert(slot) {
+        Slot::Tis(tis) => tis,
+        Slot::Crb(crb) => crb,
+    };
     let log = crate::memory::dma_alloc(LOG_SIZE, 0x1000)?;
     let uefi = fstart_payload::SELECTED == fstart_payload::Selected::Uefi;
     let class = if server {
@@ -49,7 +80,7 @@ pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static 
     } else {
         fstart_tcg::PlatformClass::Client
     };
-    if let Err(error) = fstart_tcg::start(tis, log, class, uefi) {
+    if let Err(error) = fstart_tcg::start(transport, log, class, uefi) {
         error.report();
         match error.remedy() {
             fstart_tcg::Remedy::Halt => return Err("TPM protection"),
@@ -106,10 +137,12 @@ pub fn acpi() -> Option<fstart_acpi::devices::tpm::TpmTisAcpi> {
     use fstart_acpi::devices::tpm::{LogArea, TpmFamily, TpmTisAcpi};
     let log = fstart_tcg::log()?;
     fstart_log::info!("acpi: TPM event log at {:#x}", log.base);
+    let is_crb = IS_CRB.load(Ordering::Acquire);
     Some(TpmTisAcpi {
-        family: match log.family {
-            fstart_tcg::Family::Tpm12 => TpmFamily::Tpm12,
-            fstart_tcg::Family::Tpm20 => TpmFamily::Tpm20,
+        family: match (log.family, is_crb) {
+            (fstart_tcg::Family::Tpm12, _) => TpmFamily::Tpm12,
+            (fstart_tcg::Family::Tpm20, true) => TpmFamily::Tpm20Crb,
+            (fstart_tcg::Family::Tpm20, false) => TpmFamily::Tpm20,
         },
         server: log.class == fstart_tcg::PlatformClass::Server,
         log: Some(LogArea {

@@ -163,6 +163,7 @@ impl Layout {
                 ("_sp3_entry16".into(), end - 0x1000),
                 ("_sp3_page_tables".into(), self.pages.base),
             ]),
+            stack_audit: None,
         };
         expectations.validate()?;
         Ok(expectations)

@@ -25,9 +25,12 @@ fn main() -> ! {
     let riser = mj11::program_i2c_devices(&stage.hw().gpio(), stage.clock());
     mj11::clear_pm1(&stage.hw().fch);
     let stage = stage.train_dxio(&mj11::dxio(riser));
-    mj11::apply_phy_tuning(&stage.hw().dies[0]);
     bmc::wait_ready(&stage.hw().gpio(), stage.clock());
-    let mut stage = stage.init_chipset(()).start_cpus().scan_bus();
+    let stage = stage.init_chipset(());
+    // Apply board PCIe TX presets and USB2 PHY tuning after init_chipset so
+    // taishan::usb::init does not overwrite the board's USB2 PHY registers.
+    mj11::apply_phy_tuning(&stage.hw().dies[0]);
+    let mut stage = stage.start_cpus().scan_bus();
     mj11::program_vendor_gpios(&stage.hw().gpio());
     bmc::set_vga_ssid(&stage.hw().dies[0]);
     // The board waited for its BMC above; use its initialized shared DRAM.

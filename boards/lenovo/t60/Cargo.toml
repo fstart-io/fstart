@@ -18,11 +18,6 @@ features = ["r60"]
 name = "ThinkPad Z61t"
 features = ["z61t"]
 [features]
-# Host tests and tools see the whole board. fbuild builds every stage with
-# --no-default-features and adds `acpi` to the ramstage only.
-default = ["acpi"]
-# The ACPI and SMBIOS tables (`src/acpi.rs`), which need the ramstage heap.
-acpi = ["dep:fstart-acpi", "fstart-driver-lenovo/acpi"]
 r60 = []
 z61t = []
 # The SMM handler module, enabled only for the SMM image.
@@ -31,12 +26,12 @@ smm = ["fstart-platform-intel/bundle-smm"]
 [dependencies]
 fstart-core = { workspace = true, features = ["pci"] }
 fstart-platform-intel = { workspace = true }
-fstart-acpi = { workspace = true, features = ["x86"], optional = true }
+fstart-acpi = { workspace = true, features = ["x86"] }
 fstart-arch = { workspace = true, features = ["x86_64"] }
 fstart-driver-intel = { workspace = true }
 fstart-pci = { workspace = true }
 embedded-hal = { workspace = true }
-fstart-driver-lenovo = { workspace = true }
+fstart-driver-lenovo = { workspace = true, features = ["acpi"] }
 fstart-options = { workspace = true }
 fstart-driver-uart = { workspace = true, features = ["pio"] }
 fstart-log = { workspace = true }

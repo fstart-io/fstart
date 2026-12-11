@@ -5,8 +5,7 @@
 //!
 //! - `sha2-digest` — SHA-256 hashing
 //! - `sha3-digest` — SHA3-256 hashing
-//! - `ed25519` — Ed25519 signature verification
-//! - `ecdsa-p256` — ECDSA P-256 signature verification
+//! - `ecdsa-p384` — ECDSA P-384 (SHA-384) signature verification
 //!
 //! The `all` feature enables everything.
 //!

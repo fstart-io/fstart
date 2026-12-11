@@ -12,8 +12,7 @@ host = ["dep:fstart-image-build", "dep:serde_json", "fstart-core/host"]
 stage = [
   "dep:fstart-arch", "dep:fstart-driver-uart", "dep:fstart-log", "dep:fstart-stage", "dep:fstart-payload",
   "fstart-arch/riscv64", "fstart-stage/riscv64",
-  "fstart-stage/ffs", "fstart-stage/ffs-signature", "fstart-stage/ed25519",
-  "fstart-stage/sha2-digest", "fstart-stage/fdt",
+  "fstart-stage/ffs", "fstart-stage/ffs-signature", "fstart-stage/sha2-digest", "fstart-stage/fdt",
 ]
 # The FU740 stage, the one firmware unit.
 bundle-fu740 = ["stage"]

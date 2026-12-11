@@ -156,7 +156,7 @@ impl QemuVirtConfig {
 #[must_use]
 pub fn qemu_virt_security_config() -> SecurityConfig {
     SecurityConfig {
-        signing_algorithm: SignatureAlgorithm::Ed25519,
+        signing_algorithm: SignatureAlgorithm::EcdsaP384,
         required_digests: fstart_core::hvec([DigestAlgorithm::Sha256, DigestAlgorithm::Sha3_256]),
     }
 }
@@ -167,7 +167,7 @@ pub fn qemu_virt_security_config() -> SecurityConfig {
     any(
         target_arch = "aarch64",
         target_arch = "arm",
-        all(feature = "virt-riscv64", target_arch = "riscv64")
+        all(feature = "riscv64", target_arch = "riscv64")
     )
 ))]
 pub(crate) fn enumerate_pci(
@@ -176,7 +176,8 @@ pub(crate) fn enumerate_pci(
     use fstart_core::services::ServiceError;
     let root = config.root().map_err(|_| ServiceError::InvalidParam)?;
     let mut pci = fstart_pci::PciEcam::new([root]).map_err(|_| ServiceError::InvalidParam)?;
-    pci.enumerate_and_allocate()
+    // QEMU's functions never answer CRS: nothing to wait for.
+    pci.enumerate_and_allocate(None)
         .map_err(|_| ServiceError::HardwareError)?;
     Ok(pci)
 }

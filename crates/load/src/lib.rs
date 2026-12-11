@@ -129,10 +129,8 @@ impl Codec for Lz4 {
 
 /// LZMA-Alone decompression, with a fixed memory limit for the dictionary
 /// and probability tables. The calling stage must provision a heap.
-#[cfg(feature = "lzma")]
 pub struct Lzma;
 
-#[cfg(feature = "lzma")]
 impl Codec for Lzma {
     fn supports(&self, compression: Compression) -> bool {
         compression == Compression::Lzma
@@ -182,10 +180,7 @@ pub const fn codec(compression: Compression) -> &'static dyn Codec {
     match compression {
         Compression::None => &Stored,
         Compression::Lz4 => &Lz4,
-        #[cfg(feature = "lzma")]
         Compression::Lzma => &Lzma,
-        #[cfg(not(feature = "lzma"))]
-        Compression::Lzma => panic!("LZMA decoder not enabled"),
     }
 }
 

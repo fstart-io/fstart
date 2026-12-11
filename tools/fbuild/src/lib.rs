@@ -9,12 +9,14 @@ pub mod bundle;
 mod cargo_features;
 pub mod checks;
 mod compiler_inputs;
+pub mod fuzz;
 mod host_plan;
 pub mod ide;
 mod ide_graph;
 #[cfg(test)]
 mod intel_linker_tests;
 pub mod kani;
+pub mod miri;
 pub mod payload;
 pub mod plan_executor;
 mod profile_source;
@@ -27,6 +29,7 @@ pub mod size_report;
 pub mod sizes;
 pub mod swtpm;
 pub mod tpm_log;
+pub mod verify;
 pub mod web;
 
 pub(crate) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {

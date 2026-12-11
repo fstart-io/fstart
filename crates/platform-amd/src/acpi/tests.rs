@@ -593,6 +593,7 @@ fn soc_requesters_go_to_the_fch_die() {
         device: 0x1234,
         hid: *b"TEST0001",
         dte: 0xf7,
+        uid: fstart_acpi::ivrs::AcpiUid::None,
     };
     let (dies, cpus, board) = (dies(false), cpus(&[0, 1, 8, 9], false), Board::default());
     let inputs = Inputs {
@@ -775,6 +776,9 @@ fn dsdt_disassembles() {
         "0x0000000000000814",
         "Name (_PSD, Package (0x01)",
         "Method (_PIC, 1, NotSerialized)",
+        // The host bridge `_OSC` grants hot plug, PME, AER, the PCIe
+        // capability, LTR and DPC and masks the rest of what is asked.
+        "CDW3 &= 0x000000BF",
         "\\_SB.PCI1.NBIO.NAPE ()",
         "NAPX = 0x14300000",
         "NAPD &= 0xFFFFFFEF",
@@ -850,6 +854,79 @@ fn two_dies_are_two_domains() {
     let slit = &tables.extra[3];
     assert_eq!(&slit[44..48], &[10, 16, 16, 10]);
     assert_eq!(tables.dsdt.windows(4).filter(|w| w == b"_PXM").count(), 2);
+}
+
+/// A hexadecimal digit names sixteen root bridges and their motherboard
+/// resources; the DSDT takes no more than it can name.
+#[test]
+fn a_hex_digit_names_sixteen_root_bridges() {
+    use fstart_pci::PciRole::{Own, Window};
+    use fstart_pci::PciRoot;
+    // Every root bridge decodes something itself, for its `MBRn`.
+    let roots = |count: u8| -> Vec<RootBridgeAcpi<'static>> {
+        (0..count)
+            .map(|die| {
+                let root = PciRoot::new(
+                    PciRootInfo {
+                        bus_start: die * 8,
+                        bus_end: die * 8 + 7,
+                        ..PCI
+                    },
+                    [
+                        Window.mmio(0xd000_0000 + u64::from(die) * 0x10_0000, 0x10_0000),
+                        Own.mmio(0xfd00_0000 + u64::from(die) * 0x1000, 0x1000),
+                    ],
+                )
+                .unwrap();
+                root_bridge(
+                    die,
+                    std::boxed::Box::leak(std::boxed::Box::new(root)),
+                    0xfeb0_0000 - u32::from(die) * 0x10_0000,
+                    None,
+                    false,
+                )
+            })
+            .collect()
+    };
+    let (cpus, board) = (cpus(&[0, 1], false), Board::default());
+    let sixteen = roots(16);
+    let dsdt = build(&inputs(&ACPI, &cpus, &sixteen, &board)).unwrap().dsdt;
+    for name in [b"PCI9", b"PCIA", b"PCIF", b"MBR9", b"MBRA", b"MBRF"] {
+        assert!(dsdt.windows(4).any(|w| w == name), "{name:?} missing");
+    }
+    let seventeen = roots(17);
+    assert!(build(&inputs(&ACPI, &cpus, &seventeen, &board)).is_err());
+}
+
+/// One PCI segment: `_SEG`, the MCFG and the IVRS name the one of
+/// [`Inputs::pci`], and a root bridge outside it is refused.
+#[test]
+fn every_table_names_the_one_pci_segment() {
+    let pci = PciRootInfo { segment: 1, ..PCI };
+    let root = fstart_pci::PciRoot::new(
+        pci,
+        [fstart_pci::PciRole::Window.mmio(0xe000_0000, 0x1000_0000)],
+    )
+    .unwrap();
+    let root = [root_bridge(0, &root, 0xfeb0_0000, Some(IOMMU), false)];
+    let (cpus, board) = (cpus(&[0, 1], false), Board::default());
+    let inputs = Inputs {
+        pci,
+        ..inputs(&ACPI, &cpus, &root, &board)
+    };
+    let tables = build(&inputs).unwrap();
+    // Name (_SEG, One)
+    const SEG: [u8; 6] = [0x08, b'_', b'S', b'E', b'G', 0x01];
+    assert!(tables.dsdt.windows(6).any(|w| w == SEG));
+    let table = |signature: &[u8; 4]| {
+        let found = tables.extra.iter().find(|t| &t[..4] == signature);
+        found.unwrap().as_slice()
+    };
+    // The segment of the MCFG's one allocation and of the first IVHD.
+    assert_eq!(table(b"MCFG")[52..54], 1u16.to_le_bytes());
+    assert_eq!(table(b"IVRS")[48 + 16..48 + 18], 1u16.to_le_bytes());
+    // The MCFG has no ECAM for a root bridge of another segment.
+    assert!(build(&Inputs { pci: PCI, ..inputs }).is_err());
 }
 
 /// The table with `signature`: the first match whose length and

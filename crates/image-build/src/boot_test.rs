@@ -134,12 +134,35 @@ pub struct MeasuredBoot {
     pub events: Vec<(u32, u32)>,
 }
 
+/// RW slot targeted by a boot-test corruption ([`BootTest::damage`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TargetSlot {
+    A,
+    B,
+}
+
+/// Corruption the boot-test harness applies to a copy of a slot-layout flash
+/// image before booting QEMU. Never exposed as a user-facing build option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlotDamage {
+    /// Corrupt a byte inside the slot's signed `Root` at offset 0.
+    CorruptRoot,
+    /// Corrupt a byte inside the slot's `stage` entry while leaving `Root` intact.
+    CorruptStage,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BootTest {
     /// Unique per board.
     pub name: String,
     /// The payload the plan of this test is selected with.
     pub payload: String,
+    /// Platform-owned build options (`--option NAME=VALUE`) for this test's plan.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, String>,
+    /// Slot corruptions applied to a copy of the flash image before launching QEMU.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub damage: Vec<(TargetSlot, SlotDamage)>,
     /// `-smp` for this run, verbatim like [`crate::run::RunRecipe::smp`].
     pub smp: Option<String>,
     pub bindings: Vec<Binding>,
@@ -158,6 +181,8 @@ impl BootTest {
         Self {
             name: name.into(),
             payload: payload.into(),
+            options: std::collections::BTreeMap::new(),
+            damage: Vec::new(),
             smp: None,
             bindings: Vec::new(),
             expect: Vec::new(),
@@ -165,6 +190,21 @@ impl BootTest {
             timeout: None,
             measured: None,
         }
+    }
+
+    /// Pass a platform-owned build option (`--option NAME=VALUE`) when
+    /// resolving this test's plan.
+    #[must_use]
+    pub fn option(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.options.insert(name.into(), value.into());
+        self
+    }
+
+    /// Corrupt `slot` in a copy of the flash image before launching QEMU.
+    #[must_use]
+    pub fn damage(mut self, slot: TargetSlot, kind: SlotDamage) -> Self {
+        self.damage.push((slot, kind));
+        self
     }
 
     #[must_use]

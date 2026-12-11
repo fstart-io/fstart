@@ -352,20 +352,23 @@ impl<S: DieSoc> crate::flow::Soc for S {
                     offset: (nvram.base - flash_base) as u32,
                     size: nvram.size as u32,
                 };
-                static mut STORAGE: Option<crate::options::FlashStorage> = None;
+                use spin::mutex::{SpinMutex, SpinMutexGuard};
+                // Taken for good: CrabEFI keeps the store for as long as it
+                // runs.
+                static STORAGE: SpinMutex<Option<crate::options::FlashStorage>> =
+                    SpinMutex::new(None);
+                let storage = SpinMutexGuard::leak(STORAGE.lock());
                 // SAFETY: BSP only. It now hands exclusive ownership of SPI100
                 // to CrabEFI, from DRAM, and writes only the reserved extent.
                 // The command engine must match the ROM view of the FFS.
-                let storage = unsafe {
+                *storage = unsafe {
                     let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
-                    let storage = &mut *core::ptr::addr_of_mut!(STORAGE);
-                    *storage = crate::options::storage(
+                    crate::options::storage(
                         _ctx.clock,
                         extent,
                         (ffs.base - flash_base) as u32,
                         probe,
-                    );
-                    storage
+                    )
                 };
                 handoff.variable_storage = storage
                     .as_mut()

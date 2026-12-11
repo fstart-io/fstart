@@ -8,10 +8,11 @@
 //! values, `_S5` = 5); the structure is fstart's own:
 //!
 //! * one `PNP0A08` per root bridge (die, Rome/Milan NBIO), `_UID` and name
-//!   `PCIn` in bus order (the SP3 donors also number by bus, which is why
-//!   their `_UID`s run opposite to the GSI windows on Rome/Milan);
-//! * `_OSC` grants the OS every control it asks for (OS-first; no CPMRAS
-//!   firmware-first AER);
+//!   `PCIn` (`PCI0`-`PCIF`) in bus order (the SP3 donors also number by
+//!   bus, which is why their `_UID`s run opposite to the GSI windows on
+//!   Rome/Milan);
+//! * `_OSC` grants the OS the native PCIe controls it asks for (OS-first; no
+//!   CPMRAS firmware-first AER) and nothing it does not know;
 //! * APIC-mode `_PRT` only, from [`super::prt`] and the MADT GSI windows;
 //! * `_PIC(1)` clears `IOAPIC::FEATURES_ENABLE.FCH` on every NBIO through
 //!   that NBIO's own SMN pair (the donor `NAPE` reaches all NBIOs of
@@ -23,8 +24,9 @@ use alloc::vec::Vec;
 
 use fstart_acpi::aml::{EISAName, IO, Memory32Fixed, Name, PackageBuilder, Path, ResourceTemplate};
 use fstart_acpi::aml_linker::{device_vec, scope_vec};
+use fstart_acpi::osc::{PciControl, pci_host_osc};
 use fstart_acpi::processor::{ProcessorName, processor_device};
-use fstart_acpi::{Aml, AmlError, RawAml, acpi_dsl, gpe};
+use fstart_acpi::{Aml, AmlError, RawAml, gpe};
 use fstart_driver_amd::ccx::power::PowerAml;
 use fstart_driver_amd::fch::aml as fch_aml;
 use fstart_driver_amd::nbio::ioapic::acpi as ioapic_acpi;
@@ -51,8 +53,19 @@ fn ordered<'a>(bridges: &'a [RootBridgeAcpi<'a>]) -> Vec<(usize, &'a RootBridgeA
     v
 }
 
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The most root bridges a hexadecimal digit names.
+const MAX_ROOT_BRIDGES: usize = HEX.len();
+
+/// An object of root bridge `uid`, `prefix` and its hexadecimal digit: the
+/// bridge `PCIn`, its motherboard resources `MBRn`.
+fn root_name(prefix: &[u8; 3], uid: usize) -> [u8; 4] {
+    [prefix[0], prefix[1], prefix[2], HEX[uid % MAX_ROOT_BRIDGES]]
+}
+
 fn pci_name(uid: usize) -> [u8; 4] {
-    [b'P', b'C', b'I', b'0' + uid as u8]
+    root_name(b"PCI", uid)
 }
 
 fn as_str(n: &[u8; 4]) -> &str {
@@ -79,7 +92,6 @@ const WAKE_STATE: u8 = 4;
 /// The device object of the bridge at `device.function` of a root bus:
 /// `RPdf`.
 pub(super) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     [
         b'R',
         b'P',
@@ -162,19 +174,19 @@ fn wake_gpe(wake: Option<Wake>, uids: impl Iterator<Item = usize>) -> Vec<u8> {
     gpe::notify_wake(wake.gpe, false, &targets)
 }
 
-/// `_OSC` for PCI host bridges: every requested control is granted
-/// (OS-first); an unknown UUID is flagged in CDW1.
+/// `_OSC` for PCI host bridges: the OS gets native hot plug, PME, AER, the
+/// PCIe capability structure, LTR and DPC when it asks for them (OS-first),
+/// and no control beyond those.
 fn osc() -> Vec<u8> {
-    acpi_dsl! {
-        Method("_OSC", 4, NotSerialized) {
-            CreateDwordField(Arg3, 0u8, "CDW1");
-            If (Arg0 != ToUUID("33db4d5b-1ff7-401c-9657-7441c03dd766")) {
-                CDW1 = CDW1 | 4u8;
-            }
-            Return(Arg3);
-        }
-    }
-    .into()
+    pci_host_osc(
+        PciControl::NATIVE_HOT_PLUG::SET
+            + PciControl::SHPC_HOT_PLUG::SET
+            + PciControl::PME::SET
+            + PciControl::AER::SET
+            + PciControl::CAPABILITY::SET
+            + PciControl::LTR::SET
+            + PciControl::DPC::SET,
+    )
 }
 
 /// The LPC bridge (00:14.3): the FCH's ISA devices and the board's.
@@ -239,7 +251,7 @@ fn root_bridge(
         name("_HID", &EISAName::new("PNP0A08")),
         name("_CID", &EISAName::new("PNP0A03")),
         name("_UID", &(uid as u32)),
-        name("_SEG", &0u8),
+        name("_SEG", &inputs.pci.segment),
         name("_BBN", &bus),
         rb.domain.map(|d| name("_PXM", &d)).unwrap_or_default(),
         fstart_acpi::pci_root::crs(rb.root),
@@ -269,7 +281,7 @@ fn root_bridge(
             .map_err(|_| AmlError::InvalidOperand)?;
     }
     aml.extend(fstart_acpi::pci_root::motherboard(
-        &alloc::format!("MBR{uid:X}"),
+        as_str(&root_name(b"MBR", uid)),
         &root,
     )?);
     Ok(aml)
@@ -319,7 +331,7 @@ fn processors(inputs: &Inputs) -> Result<Vec<u8>, AmlError> {
 /// The DSDT body for `fstart_acpi::platform::assemble*` (inside `\_SB`).
 pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError> {
     let bridges = ordered(inputs.root_bridges);
-    if bridges.len() > 10 || inputs.cpus.len() > 0x1000 {
+    if bridges.len() > MAX_ROOT_BRIDGES || inputs.cpus.len() > 0x1000 {
         return Err(AmlError::InvalidOperand);
     }
     let gsi_base = |index| {

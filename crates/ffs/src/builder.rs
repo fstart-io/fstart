@@ -37,7 +37,12 @@ use heapless::String as HString;
 pub struct BootRootConfig {
     pub image_family: [u8; 16],
     pub security_version: u64,
+    pub fw_version: u32,
     pub bootstrap: Vec<(String, BootstrapRole)>,
+    /// Place the signed [`Root`] at offset `0` of the FFS image instead of
+    /// appending it after the directory. Required when the same FFS image is
+    /// placed into RO/A/B slots (the selector reads `Root` at slot offset 0).
+    pub root_at_start: bool,
 }
 
 /// A file being assembled into the FFS image.
@@ -196,7 +201,7 @@ pub struct FfsImage {
 ///
 /// This convenience entry uses the development family ID and no bootstrap
 /// descriptors. Real board packaging calls `build_image_with_root` with explicit
-/// policy. `sign` receives the first 448 root bytes and must return Ed25519.
+/// policy. `sign` receives the signed root bytes and must return ECDSA P-384.
 pub fn build_image<F>(config: &FfsImageConfig, sign: &F) -> Result<FfsImage, String>
 where
     F: Fn(&[u8]) -> Result<Signature, String>,
@@ -249,7 +254,11 @@ where
             return Err("duplicate bootstrap name or role".into());
         }
     }
-    let mut image: Vec<u8> = Vec::new();
+    let mut image: Vec<u8> = if root_config.root_at_start {
+        vec![0u8; ROOT_SIZE]
+    } else {
+        Vec::new()
+    };
     let mut file_data: Vec<FileDataLocation> = Vec::new();
 
     // ---- Phase 1: Lay out all regions ----
@@ -436,9 +445,14 @@ where
     let directory_bytes = crate::directory::encode_manifest(&manifest)?;
     let directory_offset = u32::try_from(image.len()).map_err(|_| "image exceeds u32")?;
     image.extend_from_slice(&directory_bytes);
-    let root_offset = u32::try_from(image.len()).map_err(|_| "image exceeds u32")?;
     let root_size = ROOT_SIZE as u32;
-    image.resize(image.len() + ROOT_SIZE, 0);
+    let root_offset = if root_config.root_at_start {
+        0u32
+    } else {
+        let off = u32::try_from(image.len()).map_err(|_| "image exceeds u32")?;
+        image.resize(image.len() + ROOT_SIZE, 0);
+        off
+    };
 
     // ---- Phase 3: Build anchor and patch it into the bootblock binary ----
     if config.keys.len() > TRUST_MAX_KEYS {
@@ -1087,12 +1101,15 @@ where
             .map_err(|e| format!("invalid bootstrap '{name}': {e:?}"))?;
         descriptors[i] = Some(descriptor);
     }
-    let key = keys.first().ok_or("boot root requires an Ed25519 key")?;
-    if key.signature_kind() != Some(fstart_core::ffs::SignatureKind::Ed25519) {
-        return Err("boot root revision 1 requires Ed25519; ECDSA roots unsupported".into());
+    let key = keys
+        .first()
+        .ok_or("boot root requires an ECDSA P-384 key")?;
+    if key.signature_kind() != Some(fstart_core::ffs::SignatureKind::EcdsaP384) {
+        return Err("boot root revision 2 requires an ECDSA P-384 key".into());
     }
     let mut root = Root {
         security_version: config.security_version,
+        fw_version: config.fw_version,
         image_family: config.image_family,
         key_id: u32::from(key.key_id),
         descriptors,
@@ -1101,17 +1118,18 @@ where
             size: directory.len() as u64,
             digest: digest::hash_sha256(directory),
         },
-        signature: [0; 64],
+        signature: [0; fstart_core::ffs::SIGNATURE_SIZE],
     };
     let bytes = root.encode();
     let signature = sign(&bytes[..SIGNED_SIZE])?;
-    if signature.kind != fstart_core::ffs::SignatureKind::Ed25519 || signature.key_id != key.key_id
+    if signature.kind != fstart_core::ffs::SignatureKind::EcdsaP384
+        || signature.key_id != key.key_id
     {
-        return Err("root signer must use the selected Ed25519 key".into());
+        return Err("root signer must use the selected ECDSA P-384 key".into());
     }
     fstart_crypto::verify::verify_signature(&bytes[..SIGNED_SIZE], &signature, key)
         .map_err(|e| format!("root signer verification: {e:?}"))?;
-    root.signature = signature.signature_bytes();
+    root.signature = signature.bytes;
     Ok(root.encode().to_vec())
 }
 
@@ -1219,12 +1237,12 @@ where
     built.image[dir_start..dir_start + dir_size].copy_from_slice(&directory);
     root.directory.digest = digest::hash_sha256(&directory);
     let signature = sign(&root.encode()[..SIGNED_SIZE])?;
-    if signature.kind != fstart_core::ffs::SignatureKind::Ed25519
+    if signature.kind != fstart_core::ffs::SignatureKind::EcdsaP384
         || u32::from(signature.key_id) != root.key_id
     {
         return Err("invalid root signer".into());
     }
-    root.signature = signature.signature_bytes();
+    root.signature = signature.bytes;
     built.image[root_start..root_start + ROOT_SIZE].copy_from_slice(&root.encode());
     Ok(())
 }

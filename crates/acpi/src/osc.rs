@@ -1,8 +1,25 @@
 //! Platform-wide `\_SB._OSC` (ACPI 6.5 §6.2.11.2).
 
 use alloc::vec::Vec;
+use tock_registers::{fields::FieldValue, register_bitfields};
 
 use crate::acpi_dsl;
+
+register_bitfields![u32,
+    /// Control field of the PCI host bridge `_OSC`: the third DWORD (offset
+    /// 8, 32 bits) of its capabilities buffer, the features the OS asks to
+    /// control natively (PCI Firmware Specification 3.3 §4.5.1).
+    pub PciControl [
+        NATIVE_HOT_PLUG OFFSET(0) NUMBITS(1) [],
+        SHPC_HOT_PLUG OFFSET(1) NUMBITS(1) [],
+        PME OFFSET(2) NUMBITS(1) [],
+        AER OFFSET(3) NUMBITS(1) [],
+        /// The PCI Express capability structure.
+        CAPABILITY OFFSET(4) NUMBITS(1) [],
+        LTR OFFSET(5) NUMBITS(1) [],
+        DPC OFFSET(7) NUMBITS(1) []
+    ]
+];
 
 /// `\_SB._OSC` for an OS-first platform: every capability the OS offers
 /// (CPPC, CPPC2, APEI, ...) is granted by returning its CDW2 unchanged; a
@@ -25,11 +42,13 @@ pub fn platform_osc() -> Vec<u8> {
     .into()
 }
 
-/// PCI host bridge _OSC (PCI Firmware specification): grant only explicitly
-/// supported native service control bits, never an unconditional pass-through.
-/// This is stateless for query and commit; unknown UUID/revision or malformed
-/// classic three-DWORD requests return protocol errors, not AML field faults.
-pub fn pci_host_osc(controls: u32) -> Vec<u8> {
+/// PCI host bridge _OSC (PCI Firmware specification): grant only the
+/// `controls` the platform supports natively, never an unconditional
+/// pass-through. This is stateless for query and commit; unknown
+/// UUID/revision or malformed classic three-DWORD requests return protocol
+/// errors, not AML field faults.
+pub fn pci_host_osc(controls: FieldValue<u32, PciControl::Register>) -> Vec<u8> {
+    let controls = controls.value;
     acpi_dsl! {
         Method("_OSC", 4, Serialized) {
             If (SizeOf(Arg3) < 4u8) { Name("BADR",Buffer(2u8,0u8,0u8,0u8)); Return(BADR); }

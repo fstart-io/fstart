@@ -4,15 +4,18 @@
 //! recipe, so a test boots the machine as `fbuild qemu` does.
 
 use crate::facts::VirtMachine;
-use crate::messages::{PCI_ROOT_READY, RAMSTAGE_ENTERED, READY};
+use crate::messages::{
+    PCI_ROOT_READY, RAMSTAGE_ENTERED, READY, REGION_RO_RECOVERY, REGION_SLOT_A, REGION_SLOT_B,
+    XIP_ALIAS_CODE_PHYS, XIP_ALIAS_SMM_SKIPPED,
+};
 use fstart_arch::messages::{
     MP_COMPLETE, SMI_ENABLE_LOCKED, SMI_RETURNED, SMM_RELOCATED, SMRAM_LOCKED,
 };
 use fstart_core::services::measure::kind::*;
 use fstart_image_build::{
     boot_test::{
-        Asset, Bank, BootTest, CRABEFI_FINISHED, GUEST_BOOTED, MeasuredBoot, TPM_REPORT_END, Tpm,
-        TpmFamily,
+        Asset, Bank, BootTest, CRABEFI_FINISHED, GUEST_BOOTED, MeasuredBoot, SlotDamage,
+        TPM_REPORT_END, TargetSlot, Tpm, TpmFamily,
     },
     build_plan::FfsAssembly,
 };
@@ -86,26 +89,135 @@ fn measured(name: &str, payload: &str, family: TpmFamily, banks: &[Bank]) -> Boo
     })
 }
 
+fn q35_slot_tests() -> Vec<BootTest> {
+    let mut tests = Vec::new();
+    for (entry_mode, suffix, is_xip) in [(None, "", false), (Some("xip-alias"), "-xip-alias", true)]
+    {
+        let with_mode = |mut test: BootTest| {
+            if let Some(mode) = entry_mode {
+                test = test
+                    .option("entry-mode", mode)
+                    .expect(XIP_ALIAS_SMM_SKIPPED);
+            }
+            test
+        };
+
+        // RO/A/B intact: boots slot A to the halt payload.
+        let mut intact = with_mode(
+            BootTest::new(&format!("ro-ab-slot-a{suffix}"), "halt")
+                .option("layout", "ro-a-b")
+                .expect(REGION_SLOT_A)
+                .expect(PCI_ROOT_READY)
+                .expect(READY)
+                .reject(REGION_SLOT_B)
+                .reject(REGION_RO_RECOVERY),
+        );
+        if is_xip {
+            intact = intact.expect(XIP_ALIAS_CODE_PHYS);
+        }
+        tests.push(intact);
+
+        // RO/A/B slot A stage corrupted (Root intact): boots slot B.
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-slot-b-stage-corrupt{suffix}"), "halt")
+                .option("layout", "ro-a-b")
+                .damage(TargetSlot::A, SlotDamage::CorruptStage)
+                .expect(REGION_SLOT_B)
+                .expect(READY)
+                .reject(REGION_SLOT_A)
+                .reject(REGION_RO_RECOVERY),
+        ));
+
+        // RO/A/B slot A Root corrupted: boots slot B.
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-slot-b-root-corrupt{suffix}"), "halt")
+                .option("layout", "ro-a-b")
+                .damage(TargetSlot::A, SlotDamage::CorruptRoot)
+                .expect(REGION_SLOT_B)
+                .expect(READY)
+                .reject(REGION_SLOT_A)
+                .reject(REGION_RO_RECOVERY),
+        ));
+
+        // RO/A/B both slots damaged: continues in RO as recovery.
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-ro-recovery{suffix}"), "halt")
+                .option("layout", "ro-a-b")
+                .damage(TargetSlot::A, SlotDamage::CorruptStage)
+                .damage(TargetSlot::B, SlotDamage::CorruptStage)
+                .expect(REGION_RO_RECOVERY)
+                .expect("no_valid_rw_slot")
+                .expect(READY)
+                .reject(REGION_SLOT_A)
+                .reject(REGION_SLOT_B),
+        ));
+
+        // RO/A slot A damaged: continues in RO as recovery.
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-a-ro-recovery{suffix}"), "halt")
+                .option("layout", "ro-a")
+                .damage(TargetSlot::A, SlotDamage::CorruptStage)
+                .expect(REGION_RO_RECOVERY)
+                .expect("no_valid_rw_slot")
+                .expect(READY)
+                .reject(REGION_SLOT_A),
+        ));
+
+        // RO/A/B UEFI payload intact: reaches CrabEFI from slot A.
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-uefi{suffix}"), "uefi")
+                .option("layout", "ro-a-b")
+                .expect(REGION_SLOT_A)
+                .expect(CRABEFI_FINISHED)
+                .reject(REGION_SLOT_B)
+                .reject(REGION_RO_RECOVERY),
+        ));
+    }
+    tests
+}
+
 pub(super) fn boot_tests(machine: VirtMachine) -> Vec<BootTest> {
     use Bank::*;
     use TpmFamily::*;
     match machine {
-        VirtMachine::Q35 => vec![
-            halt().expect(PCI_ROOT_READY),
-            smm("halt-smp4", 4, ""),
-            smm("halt-smp4-multisocket", 4, ",sockets=2,cores=2,threads=1"),
-            smm("halt-smp4-hotplug", 4, ",maxcpus=8"),
-            uefi(),
-            // The whole chain: fstart, CrabEFI, GRUB from the ESP, Linux.
-            BootTest::new("uefi-disk", "uefi")
-                .disk(Asset::UefiDisk)
-                .expect(GUEST_BOOTED),
-            measured("tpm12-seabios", "coreboot", Tpm12, &[Sha1]),
-            measured("tpm20-seabios", "coreboot", Tpm20, &[Sha1, Sha256]),
-            measured("tpm12-crabefi", "uefi", Tpm12, &[Sha1]),
-            measured("tpm20-crabefi", "uefi", Tpm20, &[Sha1, Sha256]),
-            measured("tpm20-crabefi-sha384", "uefi", Tpm20, &[Sha256, Sha384]),
-        ],
+        VirtMachine::Q35 => {
+            let mut tests = vec![
+                halt().expect(PCI_ROOT_READY),
+                smm("halt-smp4", 4, ""),
+                smm("halt-smp4-multisocket", 4, ",sockets=2,cores=2,threads=1"),
+                smm("halt-smp4-hotplug", 4, ",maxcpus=8"),
+                uefi(),
+                // The whole chain: fstart, CrabEFI, GRUB from the ESP, Linux.
+                BootTest::new("uefi-disk", "uefi")
+                    .disk(Asset::UefiDisk)
+                    .expect(GUEST_BOOTED),
+                measured("tpm12-seabios", "coreboot", Tpm12, &[Sha1]),
+                measured("tpm20-seabios", "coreboot", Tpm20, &[Sha1, Sha256]),
+                measured("tpm12-crabefi", "uefi", Tpm12, &[Sha1]),
+                measured("tpm20-crabefi", "uefi", Tpm20, &[Sha1, Sha256]),
+                measured("tpm20-crabefi-sha384", "uefi", Tpm20, &[Sha256, Sha384]),
+                // Exercise the XIP-alias prolog/body shape used by Intel boards.
+                // Monolithic q35 runs above 4 GiB here, so SMM relocation is skipped.
+                BootTest::new("halt-xip-alias", "halt")
+                    .option("entry-mode", "xip-alias")
+                    .expect(RAMSTAGE_ENTERED)
+                    .expect(PCI_ROOT_READY)
+                    .expect(XIP_ALIAS_SMM_SKIPPED)
+                    .expect(READY),
+                BootTest::new("halt-smp4-hotplug-xip-alias", "halt")
+                    .option("entry-mode", "xip-alias")
+                    .smp("4,maxcpus=8")
+                    .expect(format!("{MP_COMPLETE} (4 CPUs)"))
+                    .expect(XIP_ALIAS_SMM_SKIPPED)
+                    .expect(READY),
+                BootTest::new("uefi-xip-alias", "uefi")
+                    .option("entry-mode", "xip-alias")
+                    .expect(XIP_ALIAS_SMM_SKIPPED)
+                    .expect(CRABEFI_FINISHED),
+            ];
+            tests.extend(q35_slot_tests());
+            tests
+        }
         // 32-bit stages on a CPU without long mode (-cpu coreduo).
         VirtMachine::Q35ProtectedMode => vec![halt(), smm("halt-smp2", 2, "")],
         VirtMachine::Riscv64 => vec![

@@ -5,7 +5,13 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{ConfigRegionAccess, PciAddress};
+use crate::{
+    ConfigRegionAccess, PCI_CAP_ID_PCIE, PCI_CAP_ID_SSVID, PCI_EXP_FLAGS, PCI_EXPRESS_CAPABILITIES,
+    PciAddress,
+};
+
+/// A PCI Express Capabilities word, as [`EcamDevice::pcie_capability`] reads it.
+pub type PcieFlags = tock_registers::LocalRegisterCopy<u16, PCI_EXPRESS_CAPABILITIES::Register>;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
@@ -214,6 +220,13 @@ impl EcamDevice {
             pointer = self.read8(u16::from(pointer) + 1);
         }
         None
+    }
+
+    /// The PCI Express capability: its offset and its Capabilities word,
+    /// which says what kind of port or endpoint this function is.
+    pub fn pcie_capability(&self) -> Option<(u16, PcieFlags)> {
+        let cap = self.find_capability(PCI_CAP_ID_PCIE)?;
+        Some((cap, PcieFlags::new(self.read16(cap + PCI_EXP_FLAGS))))
     }
 
     /// Return a typed config-space overlay for this device.
@@ -498,10 +511,9 @@ impl EcamDevice {
     /// bridges through their SSVID capability. Returns whether a register
     /// was found; the registers are often write-once.
     pub fn set_subsystem(&self, id: u32) -> bool {
-        const CAP_ID_SSVID: u8 = 0x0d;
         let offset = match self.read8(0x0e) & 0x7f {
             0 => Some(0x2c),
-            1 => self.find_capability(CAP_ID_SSVID).map(|cap| cap + 4),
+            1 => self.find_capability(PCI_CAP_ID_SSVID).map(|cap| cap + 4),
             _ => None,
         };
         offset.inspect(|offset| self.write32(*offset, id)).is_some()
@@ -554,7 +566,7 @@ impl ConfigRegionAccess for GlobalEcam {
 /// accumulator, as Linux does in `mmio_config_*`. Each access is a single
 /// instruction of its exact width, also for the explicitly unaligned spans,
 /// with the same `mfence` ordering as `fstart_core::mmio`.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(not(any(miri, kani)), any(target_arch = "x86", target_arch = "x86_64")))]
 mod access {
     use core::arch::asm;
 
@@ -625,6 +637,34 @@ mod access {
     }
     pub(super) unsafe fn write32(addr: usize, value: u32) {
         unsafe { mmio::write32(addr as *mut u32, value) }
+    }
+}
+
+/// Under Miri and Kani, which run no assembly, the x86 accesses go through
+/// `fstart_core::mmio`, whose fallbacks treat config space as the test's RAM
+/// at the exact width, aligned or not.
+#[cfg(all(any(miri, kani), any(target_arch = "x86", target_arch = "x86_64")))]
+mod access {
+    use fstart_core::mmio;
+    // SAFETY (all): the caller provides a live allocation covering the
+    // complete access width.
+    pub(super) unsafe fn read8(addr: usize) -> u8 {
+        unsafe { mmio::read8(addr as *const u8) }
+    }
+    pub(super) unsafe fn read16(addr: usize) -> u16 {
+        unsafe { mmio::read16_unaligned(addr as *const u8) }
+    }
+    pub(super) unsafe fn read32(addr: usize) -> u32 {
+        unsafe { mmio::read32_unaligned(addr as *const u8) }
+    }
+    pub(super) unsafe fn write8(addr: usize, value: u8) {
+        unsafe { mmio::write8(addr as *mut u8, value) }
+    }
+    pub(super) unsafe fn write16(addr: usize, value: u16) {
+        unsafe { mmio::write16_unaligned(addr as *mut u8, value) }
+    }
+    pub(super) unsafe fn write32(addr: usize, value: u32) {
+        unsafe { mmio::write32_unaligned(addr as *mut u8, value) }
     }
 }
 

@@ -101,11 +101,11 @@ pub fn elf_payload(compression: Compression) -> PayloadConfig {
     }
 }
 
-/// Ed25519 signatures over SHA-256 file digests.
+/// ECDSA P-384 signatures over SHA-256 file digests.
 #[must_use]
 pub fn default_security_config() -> SecurityConfig {
     SecurityConfig {
-        signing_algorithm: SignatureAlgorithm::Ed25519,
+        signing_algorithm: SignatureAlgorithm::EcdsaP384,
         required_digests: hvec([DigestAlgorithm::Sha256]),
     }
 }

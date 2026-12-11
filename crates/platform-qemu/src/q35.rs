@@ -85,7 +85,14 @@ impl Q35HostBridge {
         let mmio32_base = tolud.max(ecam_end);
         let mmio32_size = MMIO32_LIMIT.saturating_sub(mmio32_base);
         let mmio64_base = touud;
-        let mmio64_size = 0x0010_0000_0000_0000u64.saturating_sub(mmio64_base);
+        // Stop below `QEMU_Q35_XIP_ALIAS_VADDR` (511 GiB) when below it so no
+        // 64-bit PCI BAR can land in the PDPT slot reserved for the XIP alias.
+        let mmio64_limit = if mmio64_base < crate::QEMU_Q35_XIP_ALIAS_VADDR {
+            crate::QEMU_Q35_XIP_ALIAS_VADDR
+        } else {
+            0x0010_0000_0000_0000u64
+        };
+        let mmio64_size = mmio64_limit.saturating_sub(mmio64_base);
 
         fstart_log::info!("Q35: TOLUD={:#x} TOUUD={:#x}", tolud, touud);
         fstart_log::info!("Q35: MMIO32={:#x}..{:#x}", mmio32_base, MMIO32_LIMIT);
@@ -105,8 +112,9 @@ impl Q35HostBridge {
             ],
         )
         .map_err(|_| ServiceError::HardwareError)?;
+        // QEMU's functions never answer CRS: nothing to wait for.
         self.ecam
-            .enumerate_and_allocate()
+            .enumerate_and_allocate(None)
             .map_err(|_| ServiceError::HardwareError)?;
         self.assign_irqs()?;
         // Capture the TSEG window for the SMM flow while the firmware map is

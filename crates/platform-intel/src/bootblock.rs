@@ -138,18 +138,10 @@ impl<B: IntelBoard, S> Bootblock<B, S> {
 /// flash-console` can program SPI flash without page walks hitting the busy
 /// chip. The original ROM CR3 is saved and restored right before jumping to
 /// postcar so `_car_teardown` never runs on CAR-resident page tables.
-#[cfg(all(
-    feature = "flash-console",
-    feature = "bundle-bootblock",
-    target_arch = "x86_64"
-))]
+#[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
 static SAVED_ROM_CR3: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-#[cfg(all(
-    feature = "flash-console",
-    feature = "bundle-bootblock",
-    target_arch = "x86_64"
-))]
+#[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
 fn car_page_tables<B: IntelBoard>() -> bool {
     use core::sync::atomic::Ordering;
     use fstart_arch::x86::boot::paging::{copy_entry_tables, load_cr3, read_cr3};
@@ -169,20 +161,12 @@ fn car_page_tables<B: IntelBoard>() -> bool {
     }
 }
 
-#[cfg(not(all(
-    feature = "flash-console",
-    feature = "bundle-bootblock",
-    target_arch = "x86_64"
-)))]
+#[cfg(not(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64")))]
 fn car_page_tables<B: IntelBoard>() -> bool {
     false
 }
 
-#[cfg(all(
-    feature = "flash-console",
-    feature = "bundle-bootblock",
-    target_arch = "x86_64"
-))]
+#[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
 fn restore_rom_page_tables() {
     use core::sync::atomic::Ordering;
     let original = SAVED_ROM_CR3.swap(0, Ordering::AcqRel);
@@ -191,11 +175,7 @@ fn restore_rom_page_tables() {
     }
 }
 
-#[cfg(not(all(
-    feature = "flash-console",
-    feature = "bundle-bootblock",
-    target_arch = "x86_64"
-)))]
+#[cfg(not(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64")))]
 fn restore_rom_page_tables() {}
 
 /// [`Bootblock::fail`], once per board rather than once per phase.
@@ -229,7 +209,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             );
         }
         fstart_timestamp::add_at(fstart_timestamp::id::BOOTBLOCK_START, entry);
-        #[cfg(feature = "bundle-bootblock")]
+        #[cfg(feature = "bundle")]
         if let Some(car_log) = B::Platform::bootblock_car_log() {
             // SAFETY: platform-owned CAR BSS slice, exclusive for bootblock lifetime.
             unsafe { fstart_log::mem::init(car_log.as_mut_ptr(), car_log.len()) };

@@ -123,6 +123,31 @@ jobs:
         env:
           FSTART_BUNDLE_SHARDS: ${{ runner.temp }}/distribution-shards
         run: bash ci/build-distribution.sh
+      - name: Point the UI at the release proxy
+        env:
+          PROXY: ${{ vars.RELEASE_PROXY_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Without a proxy the page still assembles downloaded bundles.
+          jq -n --arg proxy "$PROXY" --arg repository "$GITHUB_REPOSITORY" \
+            '{proxy: $proxy, repository: $repository}' \
+            > target/image-web/config.json
+          # Releases of older bundle formats open in their own sites. The
+          # tool is the built revision's, which may predate the command;
+          # without the sites those releases only fail to load.
+          if [ -n "$PROXY" ] && ! target/release/fstart-release \
+            archive-sites --proxy "$PROXY" --out target/image-web; then
+            echo "::warning::older bundle formats have no web assembler"
+          fi
+      # Upload before the bundles so the artifact can become visible before
+      # deploy-pages lists artifacts in the next job.
+      # actions/upload-pages-artifact v5.0.0
+      - uses: >-
+          actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: target/image-web
+          include-hidden-files: true
+          retention-days: 2
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -131,27 +156,18 @@ jobs:
           compression-level: 0 # Each bundle is already ZIP/DEFLATE compressed.
           retention-days: 2
           if-no-files-found: error
-      # actions/upload-artifact v7.0.2
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: image-web
-          path: target/image-web/
-          include-hidden-files: true
-          retention-days: 2
-          if-no-files-found: error
 
-  # Publishes what `distribution` built and expires old nightlies; with
-  # nothing new, it only expires. The bundles are data here: the tool is
-  # built from this workflow's checkout, nothing downloaded is run.
-  publish:
-    needs: [pending, bundle, distribution]
-    if: >-
-      always() && needs.pending.result == 'success' &&
-      contains(fromJSON('["success", "skipped"]'), needs.bundle.result) &&
-      contains(fromJSON('["success", "skipped"]'), needs.distribution.result)
+  # Verify the bundles and upload them to a draft release before Pages deploys,
+  # so a verification or asset-upload failure never exposes an unmatched web UI.
+  # The bundles are data: nothing downloaded is run.
+  stage:
+    needs: [pending, distribution]
+    if: needs.pending.outputs.revision != ''
     runs-on: ubuntu-26.04
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.stage.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,24 +175,23 @@ jobs:
       - uses: ./.github/actions/setup
       # actions/download-artifact v8.0.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.distribution.result == 'success'
         with:
           name: distribution
           path: ${{ runner.temp }}/distribution
-      - name: Publish the nightly and expire old ones
+      - name: Verify bundles and upload draft release
+        id: stage
         env:
           GH_TOKEN: ${{ github.token }}
           REVISION: ${{ needs.pending.outputs.revision }}
           DISTRIBUTION: ${{ runner.temp }}/distribution
         run: |
-          if [ -n "$REVISION" ]; then
-            set -- --distribution "$DISTRIBUTION" --revision "$REVISION" \
-              --run-id "$GITHUB_RUN_ID"
-          fi
-          cargo run --locked --release -p fstart-release -- nightly "$@"
+          tag=$(cargo run --locked --release -p fstart-release -- stage \
+            --distribution "$DISTRIBUTION" --revision "$REVISION" \
+            --run-id "$GITHUB_RUN_ID")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   pages:
-    needs: [distribution, publish]
+    needs: stage
     runs-on: ubuntu-26.04
     permissions:
       pages: write
@@ -188,36 +203,48 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      # actions/download-artifact v8.0.2
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: image-web
-          path: site
-      - name: Point the UI at the release proxy
-        env:
-          PROXY: ${{ vars.RELEASE_PROXY_URL }}
-        run: |
-          # Without a proxy the page still assembles downloaded bundles.
-          jq -n --arg proxy "$PROXY" --arg repository "$GITHUB_REPOSITORY" \
-            '{proxy: $proxy, repository: $repository}' > site/config.json
-      # actions/upload-pages-artifact v3
-      - uses: >-
-          actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
-        with:
-          path: site
       - name: Deploy web assembler
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
+  # A published release marks the revision as done for `pending`, so expose the
+  # staged draft only after Pages succeeds. With nothing new, only expire old
+  # nightlies.
+  publish:
+    needs: [pending, stage, pages]
+    if: >-
+      !cancelled() && needs.pending.result == 'success' &&
+      (needs.pending.outputs.revision == '' ||
+      (needs.stage.result == 'success' &&
+      needs.pages.result == 'success'))
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Publish the staged nightly and expire old ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.stage.outputs.tag }}
+        run: |
+          if [ -n "$TAG" ]; then
+            set -- --tag "$TAG"
+          fi
+          cargo run --locked --release -p fstart-release -- promote "$@"
+
   report-failure:
-    needs: [pending, bundle, distribution, publish, pages]
+    needs: [pending, bundle, distribution, stage, pages, publish]
     if: >-
       always() && (
         needs.pending.result == 'failure' ||
         needs.bundle.result == 'failure' ||
         needs.distribution.result == 'failure' ||
-        needs.publish.result == 'failure' ||
-        needs.pages.result == 'failure'
+        needs.stage.result == 'failure' ||
+        needs.pages.result == 'failure' ||
+        needs.publish.result == 'failure'
       )
     runs-on: ubuntu-26.04
     permissions:
@@ -235,8 +262,9 @@ jobs:
           PENDING_RESULT: ${{ needs.pending.result }}
           BUNDLE_RESULT: ${{ needs.bundle.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
-          PUBLISH_RESULT: ${{ needs.publish.result }}
+          STAGE_RESULT: ${{ needs.stage.result }}
           PAGES_RESULT: ${{ needs.pages.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
         run: |
           args=(--run-id "$GITHUB_RUN_ID")
           if [ -n "$REVISION" ]; then
@@ -245,6 +273,7 @@ jobs:
           [ "$PENDING_RESULT" = failure ] && args+=(--failed-job pending)
           [ "$BUNDLE_RESULT" = failure ] && args+=(--failed-job bundle)
           [ "$DISTRIBUTION_RESULT" = failure ] && args+=(--failed-job distribution)
-          [ "$PUBLISH_RESULT" = failure ] && args+=(--failed-job publish)
+          [ "$STAGE_RESULT" = failure ] && args+=(--failed-job stage)
           [ "$PAGES_RESULT" = failure ] && args+=(--failed-job pages)
+          [ "$PUBLISH_RESULT" = failure ] && args+=(--failed-job publish)
           cargo run --locked --release -p fstart-release -- report-failure "${args[@]}"

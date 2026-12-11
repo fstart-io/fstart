@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 fstart-core = { workspace = true }
+spin = { workspace = true }
 
 [lints]
 workspace = true

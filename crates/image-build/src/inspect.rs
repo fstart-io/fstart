@@ -11,11 +11,6 @@ pub fn inspect(path: &str) -> Result<(), String> {
     let path = Path::new(path);
     let data = fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
 
-    println!("FFS image: {} ({} bytes)", path.display(), data.len());
-    println!();
-
-    let _full_reader = FfsReader::new(&data);
-
     let anchors = find_anchors(&data);
     let (anchor_offset, anchor) = choose_display_anchor(&anchors)
         .ok_or_else(|| "no FFS anchor found (FSTART01 magic not present)".to_string())?;
@@ -31,6 +26,18 @@ pub fn inspect(path: &str) -> Result<(), String> {
     let image_data = data
         .get(image_base..)
         .ok_or_else(|| format!("computed image base {image_base:#x} is outside input"))?;
+
+    if image_base != 0 {
+        println!(
+            "FFS image: {} ({} bytes, FFS at file offset {image_base:#x})",
+            path.display(),
+            data.len(),
+        );
+    } else {
+        println!("FFS image: {} ({} bytes)", path.display(), data.len());
+    }
+    println!();
+
     let reader = FfsReader::new(image_data);
     let trust = reader
         .read_trust()
@@ -38,14 +45,20 @@ pub fn inspect(path: &str) -> Result<(), String> {
 
     println!("Anchor");
     if image_base != 0 {
-        println!("  image base:       {image_base:#x} ({image_base})");
+        println!("  file offset:      {anchor_offset:#x} ({anchor_offset})");
+    } else {
+        println!("  offset:           {anchor_offset:#x} ({anchor_offset})");
     }
-    println!("  offset:           {anchor_offset:#x} ({anchor_offset})");
     println!("  size:             {LOCATOR_SIZE} bytes");
     println!("  version:          {}", anchor.version.get());
     println!(
         "  image size:       {} bytes",
         anchor.total_image_size.get()
+    );
+    println!(
+        "  image offset:     {:#x} ({})",
+        anchor.image_offset.get(),
+        anchor.image_offset.get()
     );
     println!(
         "  anchor offset:    {:#x} ({})",
@@ -74,14 +87,13 @@ pub fn inspect(path: &str) -> Result<(), String> {
 
     for (i, key) in trust.valid_keys().iter().enumerate() {
         let alg = match key.signature_kind() {
-            Some(SignatureKind::Ed25519) => "Ed25519",
-            Some(SignatureKind::EcdsaP256) => "ECDSA-P256",
+            Some(SignatureKind::EcdsaP384) => "ECDSA-P384",
             None => "unknown",
         };
         println!(
             "    [{i}] id={} algorithm={alg} fingerprint={}",
             key.key_id,
-            hex_short(&key.key_lo),
+            hex_short(&key.key),
         );
     }
     println!();
@@ -399,7 +411,7 @@ fn flags_str(f: SegmentFlags) -> String {
     s
 }
 
-fn hex_short(bytes: &[u8; 32]) -> String {
+fn hex_short(bytes: &[u8]) -> String {
     let prefix: String = bytes[..8].iter().map(|b| format!("{b:02x}")).collect();
     format!("{prefix}...")
 }

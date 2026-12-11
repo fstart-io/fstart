@@ -79,6 +79,10 @@ pub struct Mapped<S: Soc> {
 pub trait Soc: Init {
     /// TSEG size.
     const TSEG_SIZE: u32;
+    /// What the flow programs across the PCI Express fabric once it is
+    /// enumerated ([`fstart_pci::PciEcam::configure_pcie`]). `None` leaves
+    /// the links and hierarchies as they came up.
+    const PCIE: Option<fstart_pci::pcie::FabricPolicy> = None;
     /// What the SoC's services here keep between the phases.
     type Flow;
 

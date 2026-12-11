@@ -102,7 +102,7 @@ fbuild compose-bundle --bundle gigabyte-mj11-ec1-uefi.bundle.zip \
 ```
 
 Add `--input kernel=bzImage` for named inputs, `--signing-key key.pem` for
-an Ed25519 PKCS#8 key (without one, a fresh key is generated and discarded),
+an ECDSA P-384 PKCS#8 key (without one, a fresh key is generated and discarded),
 and `--setting KEY=VALUE` and `--secure-boot` (with its key files) to seed
 the image's settings store, as `fbuild assemble` does.
 A donor may be a raw ROM, or a vendor update ZIP: of its ROM/bin/fd members,
@@ -136,7 +136,7 @@ unknown format versions, altered or extra members, oversized inputs and missing
 local inputs are rejected. The output includes `assembly-report.json` with the
 revision and the hash of every input and output.
 
-The bundle format is version 3. Older bundles must be re-exported.
+The bundle format is version 4. Older bundles must be re-exported.
 
 ## Nightly releases
 
@@ -149,8 +149,12 @@ The `distribution` job checks that commit out and runs
 `ci/build-distribution.sh`: it builds the bundles, `catalog.json`, the web
 assembler and `host-tools-linux-x86_64.tar.gz` (prebuilt `fbuild` and
 `fstart-amdfw`), with SeaBIOS at the revision the boot tests pin
-(`fbuild bundle --seabios`). The `publish` job then runs
-`fstart-release nightly` on that output; it
+(`fbuild bundle --seabios`). The `stage` job runs `fstart-release stage` on
+the distribution to verify and upload all assets to a draft release before the
+`pages` job deploys the web assembler; `publish` then runs
+`fstart-release promote` to expose the staged draft and expire old nightlies.
+A failed stage or Pages deployment leaves the revision eligible for a later
+run. The release tool:
 
 1. treats it as data (the tool is built from the workflow's checkout,
    nothing it publishes is executed),
@@ -158,8 +162,8 @@ assembler and `host-tools-linux-x86_64.tar.gz` (prebuilt `fbuild` and
    SHA-256, and rejects unexpected files,
 3. adds `release.json` and `SHA256SUMS` and stamps `created_at`, `expires_at`
    and the source run into the catalog,
-4. creates the prerelease `nightly-YYYY-MM-DD-<12-char commit>` as a draft and
-   publishes it only after every upload finished.
+4. creates the prerelease `nightly-YYYY-MM-DD-<12-char commit>` as a draft
+   with every asset uploaded, and publishes it only after Pages succeeds.
 
 GitHub Releases do not expire, so the same job deletes nightlies it created
 (marked in the release notes) 30 days after publication, with their tags. The
@@ -207,21 +211,29 @@ checks its descriptor before assembly and lets you download each original
 region separately. With a matching layout the primary download is the full
 ROM; the `.pflash` file still has empty non-BIOS regions.
 
-The page can create an Ed25519 signing key with Web Crypto; the key is saved
+The page can create an ECDSA P-384 signing key with Web Crypto; the key is saved
 to a file right away and otherwise stays in the tab.
 
-The `distribution` job builds the site into `target/image-web` (and runs the
-native/WASM parity test, `ci/test-web.mjs`); the nightly's `pages` job deploys
-it to Pages once the release is published. Bundles stay on Releases and do
-not count against Pages' 1 GB limit. Each nightly also carries the site as
-`image-web.zip`, matching its bundles exactly.
+The `distribution` job builds the site into `target/image-web`, runs the
+native/WASM parity test (`ci/test-web.mjs`), and uploads the Pages artifact.
+The `pages` job deploys it before the release is published. Bundles stay on
+Releases and do not count against Pages' 1 GB limit. Each nightly also
+carries the site as `image-web.zip`, matching its bundles exactly.
+
+A page opens only bundles of its own format, so the job also runs
+`fstart-release archive-sites`: for each older format that a published
+release still uses, it unpacks the `image-web.zip` of that format's newest
+release into `format-<N>/` and lists it in `archives.json`. Choosing such a
+release on the current page opens `format-<N>/?api=tags/<tag>`, where a
+static copy of the GitHub API's release list names only that release.
+Nightlies expire after 30 days, and so do the archived sites.
 
 Setup:
 
 - **Settings → Pages → Source: GitHub Actions.**
-- Repository variable `RELEASE_PROXY_URL`: the deployed proxy URL. The deploy
-  job writes it into the site's `config.json`. Without it, the page only opens
-  downloaded bundles.
+- Repository variable `RELEASE_PROXY_URL`: the deployed proxy URL. The
+  `distribution` job writes it into the site's `config.json`. Without it, the
+  page only opens downloaded bundles.
 
 ### Release proxy
 

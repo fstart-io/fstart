@@ -1,7 +1,6 @@
 //! Shared Gigabyte GA-945GCM-S2L/S2C wiring and board sequencing.
 #![no_std]
 
-#[cfg(feature = "acpi")]
 pub mod acpi;
 pub mod config;
 pub mod mainboard;

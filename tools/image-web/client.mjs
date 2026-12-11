@@ -2,7 +2,7 @@
 // the web UI (www/) and the Node tests both use these helpers.
 export const repository = "fstart-io/fstart";
 export const githubApi = "https://api.github.com";
-export const bundleFormatVersion = 3;
+export const bundleFormatVersion = 4;
 
 // GitHub's API allows CORS; release asset downloads do not, so those go
 // through the release proxy (proxy/worker.mjs).
@@ -25,7 +25,10 @@ export async function catalog(proxy, tag, { fetch: request = fetch } = {}) {
   const response = await request(assetURL(proxy, tag, "catalog.json"));
   if (!response.ok) throw new Error(`Catalog download failed (${response.status})`);
   const value = await response.json();
-  if (value.format_version !== bundleFormatVersion || !Array.isArray(value.builds)) throw new Error("Unsupported catalog format");
+  if (value.format_version !== bundleFormatVersion || !Array.isArray(value.builds)) {
+    // `format` lets a caller send the release to the site of its format.
+    throw Object.assign(new Error("Unsupported catalog format"), { format: value.format_version });
+  }
   return value;
 }
 

@@ -20,34 +20,23 @@ pub(crate) const CONSOLE_LOG_CAPACITY: usize = 64 * 1024;
 ///
 /// One-shot exclusive take, mirroring `TrainingWorkspace`. Only compiled into
 /// bootblock binaries so later stages carry zero bytes of CAR log BSS.
-#[cfg(feature = "bundle-bootblock")]
+#[cfg(feature = "bundle")]
+pub(crate) struct CarLogWorkspace<const N: usize>(spin::mutex::SpinMutex<CarLog<N>>);
+
+/// 8-byte aligned for `fstart_log::mem::init`.
+#[cfg(feature = "bundle")]
 #[repr(C, align(8))]
-pub(crate) struct CarLogWorkspace<const N: usize> {
-    // First field inherits the struct's 8-byte alignment for `fstart_log::mem::init`.
-    buf: core::cell::UnsafeCell<[u8; N]>,
-    taken: core::sync::atomic::AtomicBool,
-}
+struct CarLog<const N: usize>([u8; N]);
 
-#[cfg(feature = "bundle-bootblock")]
-// SAFETY: bootblock runs single-threaded on the BSP; `taken` enforces one-shot
-// exclusive mutable access.
-unsafe impl<const N: usize> Sync for CarLogWorkspace<N> {}
-
-#[cfg(feature = "bundle-bootblock")]
+#[cfg(feature = "bundle")]
 impl<const N: usize> CarLogWorkspace<N> {
     pub(crate) const fn new() -> Self {
-        Self {
-            buf: core::cell::UnsafeCell::new([0; N]),
-            taken: core::sync::atomic::AtomicBool::new(false),
-        }
+        Self(spin::mutex::SpinMutex::new(CarLog([0; N])))
     }
 
+    /// The buffer, to the first caller only: the lock is taken for good.
     pub(crate) fn take(&'static self) -> Option<&'static mut [u8]> {
-        if self.taken.swap(true, core::sync::atomic::Ordering::AcqRel) {
-            return None;
-        }
-        // SAFETY: one-shot exclusive take in BSP CAR BSS.
-        Some(unsafe { &mut *self.buf.get() })
+        Some(&mut spin::mutex::SpinMutexGuard::leak(self.0.try_lock()?).0)
     }
 }
 
@@ -155,7 +144,7 @@ pub(crate) fn write_back(store: &Store) {
 
 /// Stop the store's growth and return the window above it to the OS.
 /// Run once per normal boot, after the last entry is added.
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn seal(
     store: &mut Store,
     e820: &mut fstart_core::services::memory_detect::E820State,

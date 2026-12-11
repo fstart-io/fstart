@@ -31,7 +31,7 @@ impl Board for Mj11 {
 /// The plan of `B` with the selection's options parsed as the plan
 /// runner parses them.
 fn resolve<B: Board>(selection: BuildSelection) -> Result<BuildPlan, String> {
-    let options = selection.options()?;
+    let options = selection.options().map_err(|e| e.to_string())?;
     crate::host::resolve_board::<B>(&selection, &options).map_err(|e| e.to_string())
 }
 
@@ -185,8 +185,9 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
 /// expanding the Zeppelin reset image to 3 MiB, for stage `-Zplt=yes`
 /// with compact soft `sha1`/`sha2`, for moving `smm.bin` to FFS without
 /// per-board `FSTART_SMM_IMAGE`/`FSTART_MP_MAX_CPUS` unit env, for
-/// Zeppelin's NVRAM reservation, and for separating `.data` VMA/LMA in the
-/// AMD PSP reset image.)
+/// Zeppelin's NVRAM reservation, for separating `.data` VMA/LMA in the
+/// AMD PSP reset image, and for dropping the curve25519 backend cfg with
+/// Ed25519.)
 #[test]
 fn zeppelin_units_are_pinned() {
     let units = |payload: &str| {
@@ -201,9 +202,9 @@ fn zeppelin_units_are_pinned() {
     assert_eq!(
         ["halt", "linux", "uefi"].map(units),
         [
-            "5c051e045e193283d4964e43443c506d11022cb272ecedc8a77cce3118cc55ee",
-            "2e823c086cf2be417ab2d61d0b562d0d100ef54d81eae87207bc88ffa4571140",
-            "fa745ef4359ab91ee2f888de84bdb9232b3f995f965c04a90f8c96e0ccb824d8",
+            "111dbb5e7d7a3d6d28b6268ce11c741885eb8ff6e2611c872987bbab62e22b6c",
+            "1da9b51084e94cb4a77459d643c01151d0b5286c53476c88e7ce08e789635002",
+            "2402722b311d428e7bcb6b0e7532555e03349c45503ef323eaf1fbde97283e67",
         ]
     );
 }

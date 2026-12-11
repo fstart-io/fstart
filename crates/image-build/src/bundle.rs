@@ -24,7 +24,8 @@ use std::{
 #[path = "bundle_tests.rs"]
 mod tests;
 
-pub const VERSION: u32 = 3;
+/// 4: stages carry the P-384 trust block and boot root.
+pub const VERSION: u32 = 4;
 /// Where a bundle's assembly finds the blobs it extracts from the donor,
 /// and the blob directory its AMD plan names.
 pub use crate::files::BLOBS_DIR;

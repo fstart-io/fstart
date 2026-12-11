@@ -345,7 +345,6 @@ pub use handler::{
 
 #[cfg(feature = "smm")]
 mod handler {
-    use core::cell::UnsafeCell;
     use core::sync::atomic::{
         AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering,
     };
@@ -358,6 +357,7 @@ mod handler {
     use fstart_driver_amd::cpu::Silicon;
     use fstart_driver_amd::fch::smi::{self as fch_smi, source};
     use fstart_driver_amd::window::{Mmio, Window};
+    use spin::mutex::SpinMutex;
     use tock_registers::interfaces::Readable;
 
     use super::{Bucket, Delivery, Event, Policy};
@@ -433,7 +433,10 @@ mod handler {
 
     /// The storm: the counters count without an interrupt.
     static STORM: AtomicBool = AtomicBool::new(false);
-    static BUCKET: TryLock<Bucket> = TryLock::new(Bucket {
+    /// Taken with `try_lock` only, as the journal: a CPU that finds it
+    /// taken goes on without it (it never spins: a sibling may wait in a
+    /// #MC).
+    static BUCKET: SpinMutex<Bucket> = SpinMutex::new(Bucket {
         level: 0,
         last_us: 0,
     });
@@ -451,45 +454,6 @@ mod handler {
     static HOLD_LAST: AtomicU32 = AtomicU32::new(0);
     static HOLD_LONGEST_US: AtomicU32 = AtomicU32::new(0);
     static HOLD_TOTAL: AtomicU32 = AtomicU32::new(0);
-
-    /// A value one CPU at a time works on; a CPU that finds it taken goes
-    /// on without it (it never spins: a sibling may wait in a #MC).
-    struct TryLock<T> {
-        locked: AtomicBool,
-        value: UnsafeCell<T>,
-    }
-
-    // SAFETY: every access to the value is behind `with`'s acquire/release
-    // lock; no reference to it escapes the closure.
-    unsafe impl<T: Send> Sync for TryLock<T> {}
-
-    impl<T> TryLock<T> {
-        const fn new(value: T) -> Self {
-            Self {
-                locked: AtomicBool::new(false),
-                value: UnsafeCell::new(value),
-            }
-        }
-
-        fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-            if self
-                .locked
-                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_err()
-            {
-                return None;
-            }
-            struct Unlock<'a>(&'a AtomicBool);
-            impl Drop for Unlock<'_> {
-                fn drop(&mut self) {
-                    self.0.store(false, Ordering::Release);
-                }
-            }
-            let _unlock = Unlock(&self.locked);
-            // SAFETY: exclusive access until Unlock drops; `f` cannot leak the borrow.
-            Some(f(unsafe { &mut *self.value.get() }))
-        }
-    }
 
     /// The thresholding blocks SMM armed, each by its hardware instance
     /// (`ras::Sharing::key`: its scope, the thread, the CCX or the node,
@@ -672,7 +636,7 @@ mod handler {
 
     struct Journal {
         dropped: AtomicU32,
-        state: TryLock<State>,
+        state: SpinMutex<State>,
     }
 
     struct State {
@@ -686,7 +650,7 @@ mod handler {
         const fn new() -> Self {
             Self {
                 dropped: AtomicU32::new(0),
-                state: TryLock::new(State {
+                state: SpinMutex::new(State {
                     records: [Record::EMPTY; RECORDS],
                     count: 0,
                     pending: 0,
@@ -695,8 +659,11 @@ mod handler {
             }
         }
 
+        /// `f` on the state, unless another CPU has it: a CPU that finds it
+        /// taken goes on without it (it never spins: a sibling may wait in
+        /// a #MC).
         fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> Option<T> {
-            self.state.with(f)
+            self.state.try_lock().map(|mut state| f(&mut state))
         }
 
         /// Keep `record`, unless it is a deferred error already kept (it
@@ -913,7 +880,11 @@ mod handler {
             {
                 // SAFETY: SMM, ring 0; the P-state MSRs.
                 let now = Tsc::native(&cpu).timestamp_us();
-                if BUCKET.with(|bucket| bucket.hit(&policy.storm, now)) == Some(true) {
+                if BUCKET
+                    .try_lock()
+                    .map(|mut bucket| bucket.hit(&policy.storm, now))
+                    == Some(true)
+                {
                     STORM.store(true, Ordering::Release);
                     SWITCHES.fetch_add(1, Ordering::Relaxed);
                 }

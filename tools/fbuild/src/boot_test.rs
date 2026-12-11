@@ -177,13 +177,32 @@ impl Runner {
         }
 
         let payload = PayloadChoice::from_str(&test.payload, false).ok();
-        let built = Resolved::load(root, board, PlanArgs::default().selection(payload)).and_then(
-            |resolved| crate::board_tool::qemu_image(board, &resolved, true, supplied, &assemble),
-        );
-        let built = match built {
+        let mut selection = PlanArgs::default().selection(payload);
+        for (name, value) in &test.options {
+            selection.set_option(name, value.clone());
+        }
+        let resolved = match Resolved::load(root, board, selection) {
+            Ok(resolved) => resolved,
+            Err(e) => return Verdict::Fail(format!("build: {e}")),
+        };
+        let built = match crate::board_tool::qemu_image(board, &resolved, true, supplied, &assemble)
+        {
             Ok(built) => built,
             Err(e) => return Verdict::Fail(format!("build: {e}")),
         };
+        let mut image = built.image;
+        let mut temp_flash: Option<PathBuf> = None;
+        let uses_pflash = built
+            .recipe
+            .media
+            .iter()
+            .any(|m| matches!(m, fstart_image_build::run::RunMedia::Pflash { .. }));
+        if !test.damage.is_empty() || uses_pflash {
+            match prepare_test_flash(&resolved.plan, &mut image, test, log) {
+                Ok(path) => temp_flash = path,
+                Err(e) => return Verdict::Fail(e),
+            }
+        }
         // The guest may write its disk: boot a copy, so tests stay
         // independent and read-only assets (a Nix store path) work.
         let disk = match disk {
@@ -212,7 +231,7 @@ impl Runner {
             tpm: socket.as_deref(),
             ..Default::default()
         };
-        let command = crate::qemu::command(&built.recipe, &built.image, &built.external, &launch);
+        let command = crate::qemu::command(&built.recipe, &image, &built.external, &launch);
         let outcome = match command {
             Ok(command) => {
                 let program = command.get_program().to_os_string();
@@ -220,7 +239,10 @@ impl Runner {
                 supervise(command, log, deadline, Some((&test.expect, self.quiet)))
                     .map_err(|e| crate::qemu::launch_error(&program, &e))
             }
-            Err(e) => return Verdict::Fail(e),
+            Err(e) => {
+                cleanup_temp_flash(temp_flash.as_deref());
+                return Verdict::Fail(e);
+            }
         };
         if let Some(swtpm) = swtpm {
             swtpm.keep_logs(log);
@@ -228,6 +250,7 @@ impl Runner {
         if disk.is_some() {
             let _ = fs::remove_file(log.with_extension("disk"));
         }
+        cleanup_temp_flash(temp_flash.as_deref());
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => return Verdict::Fail(format!("run: {e}")),
@@ -241,6 +264,53 @@ impl Runner {
             Ok(None) => Verdict::Pass,
             Err(why) => fail_with_log(&why, log),
         }
+    }
+}
+
+/// Copy the flash image for a pflash or slot-damage test so neither QEMU writes
+/// nor injected corruptions ever mutate the cached build artifact.
+fn prepare_test_flash(
+    plan: &fstart_image_build::build_plan::BuildPlan,
+    image: &mut crate::assemble::AssembledImage,
+    test: &BootTest,
+    log: &Path,
+) -> Result<Option<PathBuf>, String> {
+    use fstart_image_build::build_plan::ImageOperation;
+    let x86_flash = plan.images.iter().find_map(|step| match &step.operation {
+        ImageOperation::X86Flash(op) => Some((step.name.as_str(), op.as_ref())),
+        _ => None,
+    });
+    let Some((step_name, flash_op)) = x86_flash else {
+        if !test.damage.is_empty() {
+            return Err("boot test requests slot damage, but plan has no x86 flash step".into());
+        }
+        return Ok(None);
+    };
+    let source = image
+        .artifacts
+        .get(step_name)
+        .ok_or_else(|| format!("missing artifact for flash step {step_name}"))?;
+    let mut bytes = fs::read(source).map_err(|e| format!("read {}: {e}", source.display()))?;
+    if !test.damage.is_empty() {
+        let layout = flash_op
+            .prolog_body
+            .as_ref()
+            .and_then(|cfg| cfg.slot_layout)
+            .ok_or("boot test requests slot damage on a non-slot flash layout")?;
+        for &(slot, kind) in &test.damage {
+            fstart_image_build::x86_flash::apply_slot_damage(&mut bytes, layout, slot, kind)?;
+        }
+    }
+    let copy = log.with_extension("flash");
+    fs::write(&copy, &bytes).map_err(|e| format!("write {}: {e}", copy.display()))?;
+    image.artifacts.insert(step_name.to_string(), copy.clone());
+    Ok(Some(copy))
+}
+
+fn cleanup_temp_flash(path: Option<&Path>) {
+    if let Some(path) = path {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(path.with_extension("pflash"));
     }
 }
 

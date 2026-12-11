@@ -188,7 +188,8 @@ pub struct Board {
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
     pub soc: &'a SocAcpi,
-    /// The PCI segment (`Init::pci_segment`), as the payload gets it.
+    /// The PCI segment (`Init::pci_segment`), as the payload gets it: the
+    /// one every root bridge is in.
     pub pci: PciRootInfo,
     pub cpus: &'a [Cpu],
     /// The ID the FCH IOAPIC was programmed with.
@@ -477,6 +478,11 @@ impl Tables {
 /// Build every table from `inputs`.
 pub fn build(inputs: &Inputs) -> Result<Tables, AmlError> {
     if inputs.cpus.is_empty() {
+        return Err(AmlError::InvalidOperand);
+    }
+    // One PCI segment: the MCFG has the ECAM of `inputs.pci` alone, so
+    // `_SEG` and the IVRS name its segment and no root bridge is outside it.
+    if (inputs.root_bridges.iter()).any(|rb| rb.root.info().segment != inputs.pci.segment) {
         return Err(AmlError::InvalidOperand);
     }
     let windows = fixed::gsi_windows(inputs.fch_ioapic_id, inputs.root_bridges);

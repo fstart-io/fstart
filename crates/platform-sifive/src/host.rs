@@ -119,6 +119,7 @@ pub fn resolve(
             ("_stack_top".into(), stack.end()?),
             ("_FSTART_HEAP".into(), heap.base),
         ]),
+        stack_audit: None,
     };
     expectations.validate().map_err(|e| e.to_string())?;
 
@@ -208,6 +209,7 @@ pub fn resolve(
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
+        file_alignments: vec![],
         smm: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,

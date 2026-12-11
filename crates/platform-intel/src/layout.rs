@@ -93,7 +93,7 @@ impl<'a> IntelBootLayout<'a> {
 /// Linked stage geometry for fixed Intel flows. All Intel boards resolve
 /// their windows from the linked runtime descriptor; there is no authored
 /// board geometry fallback.
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl IntelBootLayout<'static> {
     pub fn firmware(self) -> Result<(u64, usize), ServiceError> {
         let region = self.region(RegionKind::Firmware)?;

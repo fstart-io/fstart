@@ -35,7 +35,6 @@ use fstart_driver_amd::dxio::wire::MAX_ENGINES;
 use fstart_driver_amd::dxio::{DMA_SIZE, DmaBuffer, Dxio, Unit};
 use fstart_driver_amd::fch;
 use fstart_driver_amd::fch::FchHw;
-use fstart_driver_amd::fch::huashan::usb::UsbPolicy;
 use fstart_driver_amd::nbio::fuse::Fuses;
 use fstart_driver_amd::nbio::ioapic::nbio_ioapic_id;
 use fstart_driver_amd::nbio::iohc::DramTops;
@@ -463,7 +462,7 @@ impl Silicon {
             generation,
             0,
             &si.smus[0],
-            &UsbPolicy::default_for(generation, 0),
+            &ctx.policy.usb[0],
             ctx.resume,
         )
         .step("USB socket 0")?;
@@ -473,7 +472,7 @@ impl Silicon {
                 &fch1,
                 generation,
                 &si.smus[1],
-                &UsbPolicy::default_for(generation, 1),
+                &ctx.policy.usb[1],
                 &ctx.policy.sata[1],
                 ctx.resume,
             )
@@ -641,8 +640,13 @@ impl Silicon {
         Ok(())
     }
 
-    /// SATA env per socket (FCH_SP3 §3.1).
-    pub fn fch_env<V: super::Variant>(ctx: &Ctx, _si: &Silicon) -> Result<(), &'static str> {
+    /// SATA env per socket and socket-0 SMU `ResetCpuOnSyncFlood` (FCH_SP3 §3.1).
+    pub fn fch_env<V: super::Variant>(ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
+        if !ctx.retained_locks
+            && v11::reset_cpu_on_sync_flood(&si.smus[0], V::SILICON, true).is_err()
+        {
+            fstart_log::warn!("sp3: SMU ResetCpuOnSyncFlood failed");
+        }
         if !fstart_driver_amd::fch::huashan::sata::env(&ctx.fch, V::SILICON, &ctx.policy.sata[0]) {
             // Enclosure messages only drive LEDs; the controller stays usable.
             fstart_log::warn!("sp3: SATA socket 0 SGPIO messages timed out");

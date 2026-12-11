@@ -37,6 +37,8 @@ pub mod boot;
 #[cfg(feature = "bootstrap")]
 mod fdt_workspace;
 #[cfg(feature = "fdt")]
+pub use fdt_workspace::fdt_enable_chosen_simple_framebuffer;
+#[cfg(feature = "fdt")]
 pub(crate) use fdt_workspace::fdt_prepare_platform;
 #[cfg(feature = "bootstrap")]
 pub use fdt_workspace::{configure_fdt_workspace, copy_fdt_to_workspace, fdt_workspace_capacity};
@@ -46,6 +48,8 @@ pub mod directory;
 mod loaded;
 #[cfg(feature = "bootstrap")]
 pub mod root;
+#[cfg(feature = "bootstrap")]
+pub mod slot;
 
 pub mod fixed_helpers;
 pub mod layout;
@@ -95,14 +99,6 @@ pub fn step<T, E: ufmt::uDebug>(name: &str, f: impl FnOnce() -> Result<T, E>) ->
     }
 }
 
-/// Stage setup before the board's `main`: hand the heap to the allocator.
-#[doc(hidden)]
-#[inline(always)]
-pub fn enter() {
-    #[cfg(all(feature = "runtime", feature = "alloc", target_os = "none"))]
-    alloc::init();
-}
-
 /// Bind a board's stage `main` to the stage entry (`fstart_main`). Platform
 /// `entry!` macros expand to this.
 ///
@@ -115,7 +111,6 @@ macro_rules! stage_bin {
     (main: $main:path) => {
         #[unsafe(no_mangle)]
         pub extern "Rust" fn fstart_main(_handoff: usize) -> ! {
-            $crate::enter();
             $main()
         }
         #[used]
@@ -126,7 +121,6 @@ macro_rules! stage_bin {
     (main_handoff: $main:path) => {
         #[unsafe(no_mangle)]
         pub extern "Rust" fn fstart_main(handoff: usize) -> ! {
-            $crate::enter();
             $main(handoff)
         }
         #[used]

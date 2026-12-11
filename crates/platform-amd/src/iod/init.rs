@@ -164,6 +164,8 @@ impl<V: Variant> Init for Iod<V> {
 
 impl<V: Variant> crate::flow::Soc for Iod<V> {
     const TSEG_SIZE: u32 = crate::sp3::smm::TSEG_SIZE as u32;
+    const PCIE: Option<fstart_pci::pcie::FabricPolicy> =
+        Some(fstart_pci::pcie::FabricPolicy::SERVER);
     type Flow = sp3::Flow;
 
     fn map(

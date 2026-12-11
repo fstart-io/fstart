@@ -12,6 +12,7 @@ members = [
   "tools/release",
   "tools/ffmt",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -37,8 +38,7 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 sha2 = { version = "0.11", default-features = false }
 sha3 = { version = "0.10", default-features = false }
 sha1 = { version = "0.11", default-features = false }
-ed25519-dalek = { version = "2", default-features = false }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14", default-features = false }
 
 # Embedded / no_std utilities
 embedded-hal = { version = "1", default-features = false }
@@ -54,6 +54,10 @@ portable-atomic = "1"
 spin = { version = "0.12", default-features = false, features = ["spin_mutex", "portable-atomic"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 tock-registers = "0.10"
+# AArch64 system registers; 11.x shares tock-registers 0.10 with the tree.
+aarch64-cpu = "11.2"
+# AArch64 VMSA translation tables, built in caller-provided pages (no alloc).
+aarch64-paging = { version = "0.12", default-features = false }
 pci_types = "0.10.1"
 x86 = { version = "0.52", default-features = false }
 x86_64_crate = { package = "x86_64", version = "0.15", default-features = false }
@@ -64,14 +68,14 @@ rflasher-core = { git = "https://github.com/ArthurHeymans/rflasher.git", rev = "
 rflasher-internal = { git = "https://github.com/ArthurHeymans/rflasher.git", rev = "a37c758fd373b4c23d631c20b78a64c1210205c3", default-features = false }
 
 # ASPEED register access, generated from kyanitecomputer/aspeed-data.
-aspeed-pac = { git = "https://github.com/kyanitecomputer/aspeed-data", rev = "e2834759833ae2247ed0c7647460fd4507389ad3", default-features = false }
+aspeed-pac = { git = "https://github.com/kyanitecomputer/aspeed-data", rev = "13a60a454813fb0817957f367b3ef965294faf93", default-features = false }
 # Blocking ASPEED driver cores; pins the same aspeed-data revision.
-aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "584969669dfa6d5820a346f771bc7f70f5d322ac", default-features = false }
+aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "13bdc49917b2e55a1ea3933c38b77ceba0213383", default-features = false }
 
 # CrabEFI's EFI types and X.509 parsing, for host tools; the same revision
 # as crabefi-core in crates/boot.
-crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "fdbb5a024a0099b8f08a4df6ee2e18acdc7fe2bf" }
-crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "fdbb5a024a0099b8f08a4df6ee2e18acdc7fe2bf" }
+crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bc898cfffb625a028860304d8f1e2b380bbf94eb" }
+crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bc898cfffb625a028860304d8f1e2b380bbf94eb" }
 
 # Device tree
 dtoolkit = { version = "0.1", default-features = false }
@@ -149,19 +153,39 @@ panic = "abort"
 [profile.dev.package.lz4_flex]
 opt-level = 2
 
-# Crypto crates are unusably slow at opt-level 0 (minutes for a single
-# Ed25519 verify on emulated RISC-V).  Always compile them with optimizations.
-[profile.dev.package.ed25519-dalek]
-opt-level = 2
-[profile.dev.package.curve25519-dalek]
-opt-level = 2
+# Hashes and P-384 verification are unusably slow at opt-level 0 in host tests
+# and on emulated targets. Always compile them with optimizations.
 [profile.dev.package.sha2]
 opt-level = 2
 [profile.dev.package.sha3]
 opt-level = 2
 [profile.dev.package.sha1]
 opt-level = 2
-[profile.dev.package.p256]
+[profile.dev.package.p384]
+opt-level = 2
+[profile.dev.package.ecdsa]
+opt-level = 2
+[profile.dev.package.elliptic-curve]
+opt-level = 2
+[profile.dev.package.primefield]
+opt-level = 2
+[profile.dev.package.primeorder]
+opt-level = 2
+[profile.dev.package.crypto-bigint]
+opt-level = 2
+[profile.dev.package.subtle]
+opt-level = 2
+[profile.dev.package.ctutils]
+opt-level = 2
+[profile.dev.package.cmov]
+opt-level = 2
+[profile.dev.package.ff]
+opt-level = 2
+[profile.dev.package.group]
+opt-level = 2
+[profile.dev.package.wnaf]
+opt-level = 2
+[profile.dev.package.fstart-crypto]
 opt-level = 2
 
 [profile.release]
@@ -171,20 +195,13 @@ codegen-units = 1
 panic = "abort"
 #strip = "symbols"
 
-# Crypto crates need speed-optimized codegen even in size-optimized release
-# builds.  opt-level "s"/"z" can be orders of magnitude slower for scalar
-# multiplication on soft-float targets (emulated RISC-V, etc.).
-[profile.release.package.ed25519-dalek]
-opt-level = 2
-[profile.release.package.curve25519-dalek]
-opt-level = 2
+# Hashes keep speed-optimized codegen in size-optimized release builds; they
+# run over whole stages. The P-384 root check runs once and stays at "s".
 [profile.release.package.sha2]
 opt-level = 2
 [profile.release.package.sha3]
 opt-level = 2
 [profile.release.package.sha1]
-opt-level = 2
-[profile.release.package.p256]
 opt-level = 2
 
 # lz4_flex hashes differently on 32-bit targets, so the web assembler
