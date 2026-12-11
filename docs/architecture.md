@@ -66,11 +66,3 @@ firmware crate with `opt-level = "s"`, in dev builds too
   `fstart_acpi_macros::acpi_dsl!`.
 - **Policy guards**: `clippy.toml` (barrier-aware MMIO) and
   `cargo fbuild checks` (`driver-amd` feature hygiene).
-
-## Known Legacy Areas (Do Not Copy)
-
-When adding new code, do not model it on these older areas—they are tracked for
-cleanup:
-
-- `crates/driver-intel`: `ich7/mod.rs`, `ich8/mod.rs`, `ich9/mod.rs` (partially
-  extracted into `southbridge/`).

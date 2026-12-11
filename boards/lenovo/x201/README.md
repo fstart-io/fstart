@@ -2,9 +2,7 @@
 
 Arrandale (Ironlake uncore) / QM57 (Ibex Peak) binding ported from
 coreboot's `mainboard/lenovo/x201`. Validated on one X201 with an i7 M620
-and 8 GiB of RAM, including Linux boot and RTC-timed S3 resume. For what
-was ported where, and the remaining differences from coreboot, see
-[`docs/ironlake-x201.md`](../../../docs/ironlake-x201.md).
+and 8 GiB of RAM, including Linux boot and RTC-timed S3 resume.
 
 ## Build
 
