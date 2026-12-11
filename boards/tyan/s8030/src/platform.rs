@@ -92,6 +92,7 @@ pub fn policy(generation: Generation) -> Policy {
             fstart_driver_amd::fch::huashan::sata::SataPolicy::socket0(),
             fstart_driver_amd::fch::huashan::sata::SataPolicy::socket1(),
         ],
+        usb: [policy::usb(generation, 0), policy::usb(generation, 1)],
         dxio: policy::dxio(generation),
     }
 }

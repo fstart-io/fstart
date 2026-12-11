@@ -29,6 +29,7 @@ use fstart_driver_amd::ccx::init as ccx;
 use fstart_driver_amd::df::plan::Policy as DfPolicy;
 use fstart_driver_amd::df::topology::MAX_ROOT_BRIDGES;
 use fstart_driver_amd::dxio::DxioPolicy;
+use fstart_driver_amd::fch::huashan::usb::{Phy2, Usb3Ports, UsbPolicy};
 use fstart_driver_amd::fch::tasks::env::{EnvPolicy, PowerFailState};
 use fstart_driver_amd::nbio::NbioPolicy;
 use fstart_driver_amd::smu::v11::pptable::PowerPolicy;
@@ -115,4 +116,23 @@ pub fn ccx() -> ccx::Policy {
 /// DXIO policy: the generation's donor defaults; the S8030 changes none.
 pub const fn dxio(generation: Generation) -> DxioPolicy {
     DxioPolicy::new(generation.silicon())
+}
+
+/// USB policy: on Rome socket 0, apply the OEM USB platform table from the
+/// Rome PEI PCD DB (`9b3ada4f-ae56-4c24-8dea-f03b7558ae50` @ `0x998`,
+/// version `0x0d.0x02`, length `0x50`, consumed by `FchHuashanPei` at
+/// `0x354d` -> `0x3176`/`0x3004`): `Phy2::DEFAULT` (`0x6133_3003` / `0x7`)
+/// on all four ports and `Usb3PortForceGen1 = 0xFF` (all four ports forced
+/// to Gen1). The Milan half has no OEM USB platform table in its PEI PCD DB
+/// and keeps `USB_CONFIG_MILAN`'s `force_gen1 = 0`.
+pub const fn usb(generation: Generation, socket: u8) -> UsbPolicy {
+    let base = UsbPolicy::default_for(generation.silicon(), socket);
+    match (generation, socket) {
+        (Generation::Rome, 0) => UsbPolicy {
+            usb2_phy: Some([Phy2::DEFAULT; 4]),
+            force_gen1: Some(Usb3Ports::ALL),
+            ..base
+        },
+        _ => base,
+    }
 }
