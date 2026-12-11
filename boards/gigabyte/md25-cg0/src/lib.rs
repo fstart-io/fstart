@@ -181,7 +181,25 @@ pub fn config() -> Config {
             expected,
             perst: &wiring::PERST,
         },
-        usb: [None, None],
+        // Qilian xHCI 0/1 cold-boot SMU sequence on socket 0 IOD0, matching
+        // vendor MD25-CG0 F01 (`SilVenicePei` / `FchQlXhciPassParameter`):
+        // both controllers enabled, active-low over-current (`0xf0f0` map),
+        // sparse mode on, debug-pipe switch off, no per-port PHY tuning.
+        usb: [
+            Some(fstart_driver_amd::fch::qilian::usb::Policy {
+                enabled: [true, true],
+                over_current: [0xf0f0, 0xf0f0],
+                device_removable: 0,
+                ras: false,
+                over_current_low: true,
+                sparse: true,
+                debug_pipe_switch: false,
+                force_gen1: 0x0f,
+                usb2: None,
+                usb3: None,
+            }),
+            None,
+        ],
         // The F01 APCB's `DfPciMmioBaseLo/Hi` and `DfPciMmioSize`
         // (`0x2FFC_8000_0000`, one segment; 2P_COMPLETE §2.2), used if the
         // ABL left `MMIO_CFG_BASE` off.
@@ -573,7 +591,15 @@ mod tests {
         let cfg = config();
         assert!(cfg.legacy_devices);
         assert!(!cfg.kcs_decoded);
-        assert!(cfg.usb.iter().all(Option::is_none));
+        let usb0 = cfg.usb[0].expect("socket 0 Qilian xHCI SMU policy");
+        assert!(cfg.usb[1].is_none());
+        assert_eq!(usb0.enabled, [true, true]);
+        assert_eq!(usb0.over_current, [0xf0f0, 0xf0f0]);
+        assert!(usb0.over_current_low);
+        assert!(usb0.sparse);
+        assert!(!usb0.debug_pipe_switch);
+        assert_eq!(usb0.force_gen1, 0x0f);
+        assert!(fstart_driver_amd::fch::qilian::usb::cold_boot(&usb0).is_ok());
         let ecam = cfg.ecam.unwrap();
         assert_eq!((ecam.base, ecam.segments), (0x2ffc_8000_0000, 1));
         assert!(!cfg.einj);

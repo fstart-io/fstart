@@ -45,7 +45,7 @@ apcb-tokens = [
   # the link it trained at lane 0x80 (Dell has 0 and an early BMC link too:
   # what the token adds is not established).
   { name = "BmcInitBeforeDram", value = 1 },
-  # xHCI 0..3 on: fstart leaves USB as the ABL set it up (`Config::usb`).
+  # xHCI 0..3 on (cold-boot SMU configuration runs in `Config::usb[0]`).
   { name = "CbsCmnFchUsbXHCI0Enable", value = 1 },
   { name = "CbsCmnFchUsbXHCI1Enable", value = 1 },
   { name = "CbsCmnFchUsbXHCI2Enable", value = 1 },
