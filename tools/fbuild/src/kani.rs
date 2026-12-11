@@ -66,6 +66,7 @@ pub const FFS_GROUP: ProofGroup = ProofGroup {
         "root::proofs::verify_directory_ref_parse_validate_encode_round_trip",
         "directory::proofs::verify_from_utf8_ascii_matches_core",
         "lz4::proofs::verify_read_length_extension_meets_spec",
+        "slot_state::proofs::verify_record_transitions_preserve_invariants",
     ],
 };
 
@@ -127,6 +128,7 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
             "ffs::trust::proofs::verify_trust_block_parse_round_trips_and_bounds_keys",
             "ffs::locator::proofs::verify_locator_block_parse_round_trips",
             "ffs::locator::proofs::verify_media_locator_validate_matches_u128_spec",
+            "prolog::proofs::verify_prolog_config_parse_never_panics_and_round_trips",
         ],
     },
     ProofGroup {
@@ -410,7 +412,7 @@ mod tests {
                 total += 1;
             }
         }
-        assert_eq!(total, 44);
+        assert_eq!(total, 46);
     }
 
     #[test]

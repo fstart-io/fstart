@@ -318,3 +318,20 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// `PrologConfig::parse` never panics on arbitrary bytes, every accepted
+    /// config satisfies `is_valid()`, and accepted configs round-trip cleanly.
+    #[kani::proof]
+    fn verify_prolog_config_parse_never_panics_and_round_trips() {
+        let bytes: [u8; PROLOG_CONFIG_SIZE] = kani::any();
+        if let Some(cfg) = PrologConfig::parse(&bytes) {
+            assert!(cfg.is_valid());
+            assert_eq!(PrologConfig::parse(cfg.as_bytes()), Some(cfg));
+            assert!(cfg.ro_flash_offset().is_some());
+        }
+    }
+}

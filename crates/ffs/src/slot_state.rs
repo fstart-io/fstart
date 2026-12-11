@@ -2336,3 +2336,142 @@ mod tests {
         assert_eq!(scan.sectors[0].next_erased_index, 3);
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn any_slot() -> Slot {
+        match kani::any::<u8>() % 3 {
+            0 => Slot::A,
+            1 => Slot::B,
+            _ => Slot::Recovery,
+        }
+    }
+
+    fn any_phase() -> Phase {
+        match kani::any::<u8>() % 6 {
+            0 => Phase::Stable,
+            1 => Phase::Installing,
+            2 => Phase::Trial,
+            3 => Phase::FloorPending,
+            4 => Phase::Recovery,
+            _ => Phase::Syncing,
+        }
+    }
+
+    fn any_record() -> SlotStateRecord {
+        SlotStateRecord {
+            phase: any_phase(),
+            active_slot: any_slot(),
+            fallback_slot: any_slot(),
+            tries_left: kani::any(),
+            flags: kani::any(),
+            fw_version: kani::any(),
+            seq: kani::any(),
+            sec_version: kani::any(),
+            last_attempt_ver: kani::any(),
+            last_attempt_status: kani::any(),
+            root_digest: kani::any(),
+        }
+    }
+
+    fn check_common_invariants(prev: &SlotStateRecord, next: &SlotStateRecord) {
+        assert_eq!(next.seq, prev.seq + 1);
+        if prev.is_tpm_enrolled() {
+            assert!(next.is_tpm_enrolled());
+        }
+    }
+
+    /// Every journal transition increments `seq` by 1, never clears
+    /// `TPM_ENROLLED`, and respects phase guards (`next_installing` never
+    /// overwrites `Trial`/`Syncing`/`FloorPending`, `next_try_debit` strictly
+    /// decrements `tries_left`, `next_floor_finalized` only leaves `FloorPending`).
+    #[kani::proof]
+    fn verify_record_transitions_preserve_invariants() {
+        let rec = any_record();
+        let fw: u32 = kani::any();
+        let sec: u64 = kani::any();
+        let digest: [u8; 32] = kani::any();
+
+        if let Some(next) = rec.next_try_debit() {
+            check_common_invariants(&rec, &next);
+            assert_eq!(rec.phase, Phase::Trial);
+            assert!(rec.tries_left > 0);
+            assert_eq!(next.tries_left, rec.tries_left - 1);
+            assert_eq!(next.phase, Phase::Trial);
+        }
+        if let Some(next) = rec.next_trial_exhausted(fw, sec, &digest) {
+            check_common_invariants(&rec, &next);
+            assert_eq!(rec.phase, Phase::Trial);
+            assert_ne!(rec.fallback_slot, Slot::Recovery);
+            assert_eq!(next.phase, Phase::Stable);
+            assert_eq!(next.active_slot, rec.fallback_slot);
+            assert_eq!(next.tries_left, 0);
+        }
+        if let Some(next) = rec.next_trial_exhausted_to_recovery() {
+            check_common_invariants(&rec, &next);
+            assert_eq!(rec.phase, Phase::Trial);
+            assert_eq!(next.phase, Phase::Recovery);
+            assert_eq!(next.active_slot, Slot::Recovery);
+            assert_eq!(next.fallback_slot, Slot::Recovery);
+        }
+        if let Some(next) = rec.next_load_fallback(fw, sec, &digest) {
+            check_common_invariants(&rec, &next);
+            assert!(matches!(rec.fallback_slot, Slot::A | Slot::B));
+            assert_ne!(rec.fallback_slot, rec.active_slot);
+            assert_eq!(next.active_slot, rec.fallback_slot);
+            if rec.phase == Phase::FloorPending {
+                assert_eq!(next.phase, Phase::Syncing);
+                assert_eq!(next.root_digest, rec.root_digest);
+            } else {
+                assert!(matches!(rec.phase, Phase::Stable | Phase::Trial));
+                assert_eq!(next.phase, Phase::Stable);
+            }
+        }
+        if let Some(next) = rec.next_tpm_enrolled() {
+            check_common_invariants(&rec, &next);
+            assert_eq!(rec.phase, Phase::Stable);
+            assert!(!rec.is_tpm_enrolled());
+            assert!(next.is_tpm_enrolled());
+        }
+        if let Some(next) = rec.next_installing(any_slot(), any_slot(), fw, sec, &digest) {
+            check_common_invariants(&rec, &next);
+            assert!(!matches!(
+                rec.phase,
+                Phase::Trial | Phase::Syncing | Phase::FloorPending
+            ));
+            assert_eq!(next.phase, Phase::Installing);
+        }
+        if let Some(next) = rec.next_trial(any_slot(), any_slot(), kani::any(), fw, sec, &digest) {
+            check_common_invariants(&rec, &next);
+            assert_eq!(next.phase, Phase::Trial);
+            assert!(next.tries_left > 0);
+        }
+        if let Some(next) = rec.next_syncing() {
+            check_common_invariants(&rec, &next);
+            assert_eq!(next.phase, Phase::Syncing);
+            assert_eq!(next.fallback_slot, Slot::Recovery);
+            assert!(next.is_confirmed());
+        }
+        let sync_done: bool = kani::any();
+        let needs_floor: bool = kani::any();
+        if let Some(next) = rec.next_confirm(sync_done, needs_floor) {
+            check_common_invariants(&rec, &next);
+            assert!(next.is_confirmed());
+            assert_eq!(
+                next.phase,
+                if needs_floor {
+                    Phase::FloorPending
+                } else {
+                    Phase::Stable
+                }
+            );
+        }
+        if let Some(next) = rec.next_floor_finalized() {
+            check_common_invariants(&rec, &next);
+            assert_eq!(rec.phase, Phase::FloorPending);
+            assert_eq!(next.phase, Phase::Stable);
+        }
+    }
+}

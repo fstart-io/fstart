@@ -345,7 +345,7 @@ mod stage {
                 .map_err(|_| ServiceError::HardwareError)?;
             // SAFETY: the mainstage owns the console until payload handoff.
             unsafe { fstart_log::init(&self.console) };
-            if let Some(reason) = self.region.recovery {
+            if let Some(reason) = self.region.recovery_reason() {
                 fstart_log::warn!(
                     "qemu-q35 {} (region={}, reason={}, FFS {:#x}+{:#x})",
                     crate::messages::RAMSTAGE_ENTERED,
@@ -407,7 +407,7 @@ mod stage {
             let total = self.fw_cfg.total_ram_bytes()?;
             self.e820.set_detected(count, total)?;
             #[cfg(target_arch = "x86_64")]
-            if running_at_alias() || self.region.handoff.is_some() {
+            if running_at_alias() || self.region.handoff().is_some() {
                 // Keep the prolog RAM span reserved: XIP alias retains the
                 // alias page-table subtree there, and slot boots keep the
                 // handoff page there.
