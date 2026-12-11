@@ -1,6 +1,6 @@
 //! ICH8 RCBA and LPC PCI configuration register definitions.
 
-use crate::southbridge::ich::{CG, DMIC, HPTC, LpcDecodeRegs, OIC_REG, SPI_PREFETCH_REG};
+use crate::southbridge::ich::{CG, DMIC, HPTC, LpcDecodeRegs, OIC_REG, SPI_CLOCK_GATING};
 use crate::southbridge::lpc::{IOTR_HI, IOTR_LO};
 use fstart_core::mmio::MmioReadWrite;
 use fstart_pci::pci_type0_config;
@@ -266,7 +266,7 @@ register_structs! {
         (0x3530 => _reserved30),
         (0x35f0 => pub map: MmioReadWrite<u32>),
         (0x35f4 => _reserved31),
-        (0x38c0 => pub spi_prefetch: MmioReadWrite<u32, SPI_PREFETCH_REG::Register>),
+        (0x38c0 => pub spi_clock_gating: MmioReadWrite<u32, SPI_CLOCK_GATING::Register>),
         (0x38c4 => @END),
     }
 }
