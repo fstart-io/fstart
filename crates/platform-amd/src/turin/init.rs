@@ -211,14 +211,16 @@ fn init_roots(plan: &plan::Plan) -> Result<(Vec<Root>, u32), &'static str> {
 }
 
 #[inline]
-fn enable_smu_features(timer: Tsc) {
+fn primary_smu(timer: Tsc) -> Smu<GlobalEcam, Tsc> {
     // SAFETY: single-socket Brh's primary PCI root is on bus zero and the
     // BSP exclusively owns SMN before payload handoff.
     let smn = unsafe { Smn::on_bus(GlobalEcam, 0) };
-    let smu =
-        Smu::new(smn, smu::brh::MAILBOX, timer, smu::brh::ID_LIMIT).with_timeout_us(2_000_000);
+    Smu::new(smn, smu::brh::MAILBOX, timer, smu::brh::ID_LIMIT).with_timeout_us(2_000_000)
+}
+
+fn enable_smu_features(timer: Tsc) {
     match smu::brh::enable_features(
-        &smu,
+        &primary_smu(timer),
         smu::brh::DEFAULT_FEATURES,
         smu::brh::DEFAULT_FEATURES_EXT,
         0,
@@ -481,7 +483,9 @@ impl<V: Variant> Init for Brh<V> {
             return Err("Brh x2APIC");
         }
         let logical_id = cpu::logical_id(ctx.identity).ok_or("Brh logical CPU ID")?;
+        use fstart_driver_amd::ccx::brand;
         let threads_cfg = cpu::Threads {
+            name: brand::read(&primary_smu(ctx.clock), brand::GET_NAME_STRING),
             logical_id,
             layout,
             patch,

@@ -222,6 +222,7 @@ impl Default for Policy {
 
 /// What every thread runs, from what the BSP found.
 pub struct Threads {
+    pub name: super::brand::Name,
     pub revision: Revision,
     pub policy: Policy,
     /// The patch for the CPUs, if the FFS has one.
@@ -238,6 +239,7 @@ pub struct Threads {
 /// watchdog and the write-combining speculation. False if the microcode
 /// load failed.
 pub fn thread_init<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
+    super::brand::write(cpu, &threads.name);
     let thread = Thread::current(cpu);
     super::table::apply_scoped(
         cpu,
@@ -372,6 +374,7 @@ mod tests {
     fn siena_threads_take_the_reset_table_and_the_policy() {
         let cpu = MsrSpace::new([(0xc001_0402, 0xff), (0xc001_1022, 0), (0x1b, 0xfee0_0900)]);
         let threads = Threads {
+            name: [0; 48],
             revision: Revision::RsdnA2,
             policy: Policy {
                 wdt: Some(Wdt::DEFAULT),

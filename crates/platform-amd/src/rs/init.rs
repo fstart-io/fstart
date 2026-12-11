@@ -25,6 +25,7 @@ use fstart_arch::x86::cpu::msr::NativeMsr;
 use fstart_arch::x86::mp::{CpuIdentity, MpHandle};
 use fstart_core::description::PciRootInfo;
 use fstart_driver_amd::apob::{self, Apob, sysmap};
+use fstart_driver_amd::ccx::brand;
 use fstart_driver_amd::ccx::{self, mp::Fam17hCpu, rs as cpu, tsc::Tsc};
 use fstart_driver_amd::df::plan::RootBridgePlan;
 use fstart_driver_amd::df::{RootBridge, plan, v4};
@@ -410,6 +411,7 @@ impl<V: Variant> Init for Rs<V> {
         Ok(Fam17hCpu::multi_socket(
             V::NAME,
             cpu::Threads {
+                name: brand::read(&smu_of::<V>(state, ctx.clock), brand::GET_NAME_STRING),
                 revision: ctx.hw.revision,
                 policy: ctx.config.ccx,
                 microcode: patch,
