@@ -602,12 +602,26 @@ impl<V: Variant> Init for Brh<V> {
         psp::boot::lock(psp, &ctx.clock).map_err(|(name, _)| name)
     }
 
+    /// The memory training for the ABL of the next boot
+    /// ([`crate::restore`]): this boot got here on it. Then the PSP's
+    /// ReadyToBoot.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        if let (Some(apob), Some(half)) = (ctx.memory.apob, ctx.board.sp5_half(SocId::Turin)) {
+            crate::restore::keep(V::NAME, &ctx.hw.fch, ctx.clock, apob, &media(&half));
+        }
         let psp = state.psp.as_mut().ok_or("Brh PSP")?;
         // SAFETY: all application CPUs are parked and SMRAM/DF are locked.
         unsafe { psp::boot::ready_to_boot(psp, &ctx.clock, crate::tpm::active()) }
             .map_err(|(name, _)| name)
     }
+}
+
+/// The flash Turin booted from: its half of the board's paired SP5 flash
+/// through the ROM window, with Turin's EFS.
+fn media(half: &crate::sp5::Half) -> crate::media::Booted {
+    let profile = fstart_amdfw_format::Profile::TURIN;
+    // SAFETY: the boot flash below 4 GiB, read only.
+    unsafe { crate::media::Booted::through(half.layout.flash, half.offset, profile) }
 }
 
 impl<V: Variant> crate::flow::Soc for Brh<V> {
@@ -659,17 +673,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
             .map_err(|_| "Brh e820")?;
         crate::sp3::flow::cache_ram(&regions);
         if board.discrete_tpm {
-            // SAFETY: the boot flash below 4 GiB, read only.
-            let flash = unsafe {
-                core::slice::from_raw_parts(
-                    layout.flash.base as *const u8,
-                    layout.flash.size as usize,
-                )
-            };
-            crate::tpm::start(
-                crate::media::reset_image_for_profile(flash, fstart_amdfw_format::Profile::TURIN),
-                true,
-            )?;
+            crate::tpm::start(media(&half).reset_image(), true)?;
         }
         let ffs = layout.ffs.ok_or("Brh FFS window")?;
         x86::boot::enable_boot_media_rom_cache();

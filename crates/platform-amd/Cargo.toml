@@ -19,9 +19,11 @@ media = ["dep:fstart-stage", "fstart-stage/ffs"]
 # A reset image: one DRAM stage from the PSP's release of the BSP to the
 # payload, entered through the arch crate's asm/amd_psp_reset.S: the stage
 # runtime, the FFS the payload comes from, whose root the signature
-# features authenticate, and the TPM.
+# features authenticate, the TPM, and the flash it keeps the ABL's memory
+# training in.
 bundle = [
   "media",
+  "fstart-driver-amd/spi-flash",
   "dep:fstart-stage", "dep:fstart-payload",
   "fstart-arch/alloc",
   "fstart-arch/amd-psp-reset",

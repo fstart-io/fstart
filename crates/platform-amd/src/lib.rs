@@ -48,6 +48,9 @@ pub mod noncar;
 /// The user's option overrides, for every SoC.
 pub mod options;
 pub mod picasso;
+/// Memory context restore: the ABL's training kept in the flash.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) mod restore;
 pub mod rome;
 pub mod rs;
 pub mod siena;
