@@ -115,23 +115,23 @@ pub use virt::{QemuPciRootConfig, QemuVirtConfig};
 #[cfg(all(
     feature = "stage",
     any(
-        all(feature = "virt-aarch64", target_arch = "aarch64"),
+        all(feature = "aarch64", target_arch = "aarch64"),
         all(feature = "armv7", target_arch = "arm"),
-        all(feature = "virt-riscv64", target_arch = "riscv64")
+        all(feature = "riscv64", target_arch = "riscv64")
     )
 ))]
 mod virt_stage;
 #[cfg(all(
     feature = "stage",
     any(
-        all(feature = "virt-aarch64", target_arch = "aarch64"),
+        all(feature = "aarch64", target_arch = "aarch64"),
         all(feature = "armv7", target_arch = "arm"),
-        all(feature = "virt-riscv64", target_arch = "riscv64")
+        all(feature = "riscv64", target_arch = "riscv64")
     )
 ))]
 pub use virt_stage::Virt;
 
-#[cfg(all(feature = "bundle-sbsa", target_arch = "aarch64"))]
+#[cfg(all(feature = "stage", feature = "aarch64", target_arch = "aarch64"))]
 pub use sbsa::QemuSbsaMainstage;
 #[cfg(all(feature = "stage", feature = "riscv64", target_arch = "riscv64"))]
 pub use sifive_u::QemuSifiveUMainstage;

@@ -711,7 +711,7 @@ impl VirtMachine {
             Self::Sbsa => QemuPolicy {
                 platform: Platform::Aarch64,
                 target: "aarch64-unknown-none",
-                bundle: "bundle-sbsa",
+                bundle: "bundle-aarch64",
                 boot_hart_id: 0,
                 default_payload: "halt",
                 uefi: false,
@@ -747,7 +747,7 @@ impl VirtMachine {
             Self::SifiveU => QemuPolicy {
                 platform: Platform::Riscv64,
                 target: "riscv64gc-unknown-none-elf",
-                bundle: "bundle-sifive-u",
+                bundle: "bundle-riscv64",
                 boot_hart_id: 1,
                 default_payload: "linux",
                 uefi: true,
@@ -1513,7 +1513,7 @@ mod tests {
                 0x04_0000,
                 0x04_0000,
                 Some((0x1010_0000, 0x0ff0_0000)),
-                "bundle-sbsa",
+                "bundle-aarch64",
             ),
             (
                 VirtMachine::SifiveU,
@@ -1521,7 +1521,7 @@ mod tests {
                 0x04_0000,
                 0x04_0000,
                 Some((0x8000_0000, 0x0100_0000)),
-                "bundle-sifive-u",
+                "bundle-riscv64",
             ),
         ] {
             let plan = resolve(
