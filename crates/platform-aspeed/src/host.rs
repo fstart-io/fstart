@@ -212,10 +212,9 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         vec![]
     };
     let debug = &["flash-console"][..usize::from(flash_console)];
-    let bootblock_features =
-        [&[format!("bundle-{bundle}-bootblock")][..], &strings(debug)].concat();
+    let bootblock_features = [&[format!("bundle-{bundle}")][..], &strings(debug)].concat();
     let main_features = [
-        &[format!("bundle-{bundle}-main")][..],
+        &[format!("bundle-{bundle}")][..],
         &strings(&["payload-elf"][..usize::from(elf)]),
         &strings(debug),
     ]
@@ -412,7 +411,7 @@ mod tests {
         assert!(script.contains("KEEP(*(.head.aspeed))"));
         assert!(script.contains("ROM (rx) : ORIGIN = 0x0, LENGTH = 0x1000000"));
         assert!(script.contains("RAM (rw) : ORIGIN = 0x1e720000"));
-        assert_eq!(main.features, ["bundle-ast2500-main"]);
+        assert_eq!(main.features, ["bundle-ast2500"]);
         let UnitOutput::Executable {
             load_address,
             flat_capacity,
@@ -438,10 +437,7 @@ mod tests {
             ..BuildSelection::default()
         };
         let plan = resolve(MJ11, selection).unwrap();
-        assert_eq!(
-            plan.units[1].features,
-            ["bundle-ast2500-main", "payload-elf"]
-        );
+        assert_eq!(plan.units[1].features, ["bundle-ast2500", "payload-elf"]);
         assert_eq!(plan.inputs[0].name, "kernel");
         let linux = BuildSelection {
             payload: Some("linux".into()),
@@ -502,8 +498,8 @@ mod tests {
             let [bootblock, main] = &plan.units[..] else {
                 panic!("bootblock and main")
             };
-            assert_eq!(bootblock.features, ["bundle-ast2400-bootblock"]);
-            assert_eq!(main.features, ["bundle-ast2400-main"]);
+            assert_eq!(bootblock.features, ["bundle-ast2400"]);
+            assert_eq!(main.features, ["bundle-ast2400"]);
             let script = bootblock.linker_script.as_deref().unwrap();
             assert!(script.contains("RAM (rw) : ORIGIN = 0x1e720000"));
             let UnitOutput::Executable { load_address, .. } = main.output else {
