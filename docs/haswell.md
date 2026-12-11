@@ -38,9 +38,9 @@ Paths in the middle column are relative to `crates/`.
   and `PchResources`, which `platform-intel/src/haswell.rs` binds to Lynx Point
   during `Config::build()`.
 * **Typed MMIO windows:** All System Agent MMIO uses bounded `MmioWindow`
-  wrappers (`MchBar`, `DmiBar`, `EpBar`, 4 MiB GTTMMADR, 16 KiB Mini-HD,
-  VT-d BARs, and `southbridge::rcba_window`), with no raw pointer casts or
-  `read_volatile`/`write_volatile` helpers.
+  wrappers (`MchBar`, `DmiBar`, `EpBar`, 4 MiB Haswell / 16 MiB Broadwell
+  GTTMMADR, 16 KiB Mini-HD, VT-d BARs, and `southbridge::rcba_window`), with no
+  raw pointer casts or `read_volatile`/`write_volatile` helpers.
 * **Persistent storage:** Training cache records and retained S3 stage/BAR
   handoffs use `fstart-store` (not CBMEM), sharing the common Intel bootblock,
   postcar, and ramstage pipeline.
@@ -117,12 +117,12 @@ actual descriptor.
 
 * This is the **native** DDR3/DDR3L flow, not a binary `pei_data` ABI.
   No MRC scratch BAR, magic SPD address, `tx_byte`, CBFS pointer, arbitrary
-  `max_ddr3_freq`, LPDDR3, Broadwell, engineering A0, OC undervolting or vboot.
+  `max_ddr3_freq`, LPDDR3, engineering A0, OC undervolting or vboot.
   Microcode uses the fstart reset-entry loader; this does not provision an
   Intel FIT/Boot Guard authenticated startup module for fused machines.
   Diagnostics report the native steps rather than replicating coreboot's
   strings, MBP item dumps and event log. PHY recipes are for LPT-LP B0–B2
-  and LPT-H C0 or later, not Wildcat Point.
+  and LPT-H C0 or later (Wildcat Point-LP skips HSIO tables).
 * As in coreboot, an absent, unready or `FPT_BAD` ME is reported and the
   boot continues without ME UMA (and without a DRAM Init Done message).
   A missing DID acknowledgement or an S3/S4/S5 action is logged; only the
@@ -187,11 +187,11 @@ cargo fbuild checks
 ## CPU / system agent
 
 * **Steppings:** Both the native IMC and the System Agent accept Haswell B0
-  (`0x306c2`, `0x40650`, `0x40660`) and C0 (`0x306c3`, `0x40651`, `0x40661`)
-  steppings. Note that the default platform microcode asset list pins C0
-  microcode (`06-45-01` for ULT; `06-3c-03` and `06-46-01` for traditional /
-  Crystal Well), so B0 engineering samples require matching microcode assets
-  if microcode patching is desired.
+  (`0x306c2`, `0x40650`, `0x40660`), Haswell C0 (`0x306c3`, `0x40651`,
+  `0x40661`), Broadwell Trad G0 (`0x40671`), and Broadwell ULT/ULX C0–E0/F0
+  (`0x306d2`, `0x306d3`, `0x306d4`) steppings. The default platform microcode
+  asset list pins `06-45-01` and `06-3d-04` for ULT/LP and `06-3c-03`,
+  `06-46-01`, and `06-47-01` for traditional / Crystal Well / Broadwell Trad.
 * Haswell patches all CPUs before relocation. The second load is best effort:
   it may reapply an equal revision, never a lower one. Missing microcode is not
   an SMRR failure. Every CPU must relocate and install the required SMRR before
@@ -233,12 +233,14 @@ cargo fbuild checks
 
 ## Lynx Point
 
-* **ME9:** An ICC or End of Post timeout does not prevent SPI, LPC or TCO
-  lockdown. LPT reports the EOP action, including action 1; this is not the
+* **ME9 / ME10:** An ICC or End of Post timeout does not prevent SPI, LPC or
+  TCO lockdown. LPT reports the EOP action, including action 1; this is not the
   pre-memory DID reset protocol. `me_disable` defaults on and hides MEI1 after
   eligible cold finalization, or before resource enumeration on S3. WPT-LP
-  (ME10) is unsupported and rejected by LPC DID. An unknown stepping of a
-  supported LPT skips only the stepping-specific HSIO tables.
+  (ME10, LPC DID `0x9ccx`) sends `HMRFPO LOCK` + `END OF POST` (or NOACK
+  variants) immediately after MBP consumption and skips stepping-specific HSIO
+  tables. An unknown stepping of a supported LPT skips only the
+  stepping-specific HSIO tables.
 * **Flash:** `smm_bios_protection` defaults off. When selected, SMM installation,
   BIOSWE clear, BLE, SMM_BWP and TCO SMI are required. With it off, handoff
   does not enable TCO SMI or open writes, and preserves any stronger existing

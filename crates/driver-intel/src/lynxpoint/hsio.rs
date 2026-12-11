@@ -13,6 +13,24 @@ use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 fn transaction(addr: u32, data: Option<u32>) -> Result<u32, ServiceError> {
+    exec(
+        addr,
+        if data.is_some() {
+            IOBP_STATUS::OPCODE::Write
+        } else {
+            IOBP_STATUS::OPCODE::Read
+        },
+        0,
+        data,
+    )
+}
+
+fn exec(
+    addr: u32,
+    opcode: tock_registers::fields::FieldValue<u16, IOBP_STATUS::Register>,
+    route_id: u8,
+    data: Option<u32>,
+) -> Result<u32, ServiceError> {
     let r = rcba_regs();
     let wait = || {
         if fstart_arch::x86::wait_us(10_000, || !r.iobp_stat.is_set(IOBP_STATUS::BUSY)) {
@@ -23,15 +41,11 @@ fn transaction(addr: u32, data: Option<u32>) -> Result<u32, ServiceError> {
     };
     wait()?;
     r.iobp_addr.set(addr);
-    r.iobp_stat.modify(if data.is_some() {
-        IOBP_STATUS::OPCODE::Write
-    } else {
-        IOBP_STATUS::OPCODE::Read
-    });
+    r.iobp_stat.modify(opcode);
     if let Some(v) = data {
         r.iobp_data.set(v);
     }
-    r.iobp_be.set(0xf000);
+    r.iobp_be.set(0xf000 | u16::from(route_id));
     r.iobp_stat.modify(IOBP_STATUS::BUSY::SET);
     wait()?;
     let status = r.iobp_stat.extract();
@@ -40,6 +54,26 @@ fn transaction(addr: u32, data: Option<u32>) -> Result<u32, ServiceError> {
         return Err(ServiceError::HardwareError);
     }
     Ok(r.iobp_data.get())
+}
+
+/// Read-modify-write a sideband PCI config register via IOBP (`PCICFG_READ`/`PCICFG_WRITE`).
+pub(super) fn pcicfg_update(addr: u32, route_id: u8, clear: u32, set: u32) -> bool {
+    recipe(
+        addr,
+        |v| (v & !clear) | set,
+        |a, data| {
+            exec(
+                a,
+                if data.is_some() {
+                    IOBP_STATUS::OPCODE::PciCfgWrite
+                } else {
+                    IOBP_STATUS::OPCODE::PciCfgRead
+                },
+                route_id,
+                data,
+            )
+        },
+    )
 }
 
 /// Apply one optional recipe entry. A failed read skips only its dependent write.

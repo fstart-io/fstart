@@ -101,24 +101,27 @@ pub(super) fn root_port_gsis(port: u8, d28ir: u16) -> [u32; 4] {
     })
 }
 
-fn serial_node(i: usize, b0: u32, b1: u32, dma: bool) -> Vec<u8> {
+fn serial_node(i: usize, b0: u32, b1: u32, dma: bool, wpt: bool) -> Vec<u8> {
     use fstart_acpi::{
         aml::{Interrupt, Memory32Fixed, ResourceTemplate},
         descriptors::dma::{FixedDma, TransferWidth},
     };
-    let (name, hid, irq) = [
-        ("SDMA", "INTL9C60", 6),
-        ("I2C0", "INT33C2", 7),
-        ("I2C1", "INT33C3", 7),
-        ("SPI0", "INT33C0", 7),
-        ("SPI1", "INT33C1", 7),
-        ("UAR0", "INT33C4", 13),
-        ("UAR1", "INT33C5", 13),
-        ("SDIO", "INT33C6", 5),
+    let (name, lpt_hid, wpt_hid, irq) = [
+        ("SDMA", "INTL9C60", "INTL9C60", 6),
+        ("I2C0", "INT33C2", "INT3432", 7),
+        ("I2C1", "INT33C3", "INT3433", 7),
+        ("SPI0", "INT33C0", "INT3430", 7),
+        ("SPI1", "INT33C1", "INT3431", 7),
+        ("UAR0", "INT33C4", "INT3434", 13),
+        ("UAR1", "INT33C5", "INT3435", 13),
+        ("SDIO", "INT33C6", "INT3436", 5),
     ][i];
+    let hid = if wpt { wpt_hid } else { lpt_hid };
     let mut body: Vec<u8> = acpi_dsl! { Name("_UID", 1u32); }.into();
     if i == 7 {
         body.extend_from_slice(&acpi_dsl! { Name("_CID", "PNP0D40"); });
+    } else if wpt && i != 0 {
+        Name::new("_CID".into(), &lpt_hid).to_aml_bytes(&mut body);
     }
     if (1..7).contains(&i) {
         body.extend(Vec::<u8>::from(acpi_dsl! {
@@ -131,12 +134,22 @@ fn serial_node(i: usize, b0: u32, b1: u32, dma: bool) -> Vec<u8> {
     let bar0 = Memory32Fixed::new(true, b0, 4096);
     let interrupt = Interrupt::new(true, false, true, true, irq);
     let mut resources: Vec<&dyn Aml> = vec![&bar0, &interrupt];
-    let pair = match i {
-        1 => Some((0x18, 4)),
-        2 => Some((0x1a, 6)),
-        4 => Some((0x10, 0)),
-        5 => Some((0x16, 2)),
-        _ => None,
+    let pair = if wpt {
+        match i {
+            3 => Some((2, 2)), // SPI0: Tx=2, Rx=3
+            4 => Some((0, 0)), // SPI1: Tx=0, Rx=1
+            5 => Some((4, 4)), // UAR0: Tx=4, Rx=5
+            6 => Some((6, 6)), // UAR1: Tx=6, Rx=7
+            _ => None,
+        }
+    } else {
+        match i {
+            1 => Some((0x18, 4)),
+            2 => Some((0x1a, 6)),
+            4 => Some((0x10, 0)),
+            5 => Some((0x16, 2)),
+            _ => None,
+        }
     }
     .filter(|_| dma)
     .map(|(request, channel)| {
@@ -162,35 +175,38 @@ fn serial_node(i: usize, b0: u32, b1: u32, dma: bool) -> Vec<u8> {
 
 /// `LPCB.GPIO` owns the LP GPIO range. Keep `GWAK` serialized across the
 /// ownership, SCI routing, and pad configuration read-modify-writes.
-fn lp_gpio(gpio_base: u16) -> Vec<u8> {
+fn lp_gpio(gpio_base: u16, wpt: bool) -> Vec<u8> {
     let base = u32::from(gpio_base);
     let end = base + 0x3ff;
     let conf_base = base + 0x100;
-    acpi_dsl! {
-        Device("GPIO") {
-            Name("_HID", "INT33C7");
-            Name("_UID", 1u32);
-            Name("_CRS", ResourceTemplate { DWordIO(#{dword base}, #{dword end}); });
-            Method("GWAK", 1, Serialized) {
-                If (Arg0 < 95u32) {
-                    Local0 = #{dword base} + ((Arg0 >> 5u32) << 2u32);
-                    Local1 = Local0 + 0x30u32;
-                    Local2 = #{dword conf_base} + (Arg0 << 3u32);
-                    Local3 = ~(1u32 << (Arg0 & 31u32));
-                    OperationRegion("OWNR", SystemIO, Local0, 4u32);
-                    Field("OWNR", DWordAcc, NoLock, Preserve) { OWNB, 32, }
-                    OperationRegion("ROUT", SystemIO, Local1, 4u32);
-                    Field("ROUT", DWordAcc, NoLock, Preserve) { RTGB, 32, }
-                    OperationRegion("PADR", SystemIO, Local2, 4u32);
-                    Field("PADR", DWordAcc, NoLock, Preserve) { PCFG, 32, }
-                    OWNB = OWNB & Local3;
-                    RTGB = RTGB & Local3;
-                    PCFG = PCFG | 0x0du32;
-                }
+    let mut body: Vec<u8> = Vec::new();
+    let hid = if wpt { "INT3437" } else { "INT33C7" };
+    Name::new("_HID".into(), &hid).to_aml_bytes(&mut body);
+    if wpt {
+        body.extend_from_slice(&acpi_dsl! { Name("_CID", "INT33C7"); });
+    }
+    body.extend(Vec::<u8>::from(acpi_dsl! {
+        Name("_UID", 1u32);
+        Name("_CRS", ResourceTemplate { DWordIO(#{dword base}, #{dword end}); });
+        Method("GWAK", 1, Serialized) {
+            If (Arg0 < 95u32) {
+                Local0 = #{dword base} + ((Arg0 >> 5u32) << 2u32);
+                Local1 = Local0 + 0x30u32;
+                Local2 = #{dword conf_base} + (Arg0 << 3u32);
+                Local3 = ~(1u32 << (Arg0 & 31u32));
+                OperationRegion("OWNR", SystemIO, Local0, 4u32);
+                Field("OWNR", DWordAcc, NoLock, Preserve) { OWNB, 32, }
+                OperationRegion("ROUT", SystemIO, Local1, 4u32);
+                Field("ROUT", DWordAcc, NoLock, Preserve) { RTGB, 32, }
+                OperationRegion("PADR", SystemIO, Local2, 4u32);
+                Field("PADR", DWordAcc, NoLock, Preserve) { PCFG, 32, }
+                OWNB = OWNB & Local3;
+                RTGB = RTGB & Local3;
+                PCFG = PCFG | 0x0du32;
             }
         }
-    }
-    .into()
+    }));
+    device_vec("GPIO", &body).expect("LP GPIO")
 }
 
 fn xhci(lp: bool, gpe: u32) -> Vec<u8> {
@@ -325,7 +341,9 @@ impl crate::namespace::SouthbridgeAcpi for LynxPoint {
         };
         body.extend(scope_vec("LPCB", &acpi::legacy_devices(ldrc)).expect("LPC children"));
         if lp {
-            body.extend(scope_vec("LPCB", &lp_gpio(c.gpio_base())).expect("LP GPIO"));
+            body.extend(
+                scope_vec("LPCB", &lp_gpio(c.gpio_base(), self.pch_gen.is_wpt())).expect("LP GPIO"),
+            );
         }
         if c.sata_port_map != 0 {
             body.extend(acpi::sata_node(dev::SATA1));
@@ -363,7 +381,13 @@ impl crate::namespace::SouthbridgeAcpi for LynxPoint {
         }
         for (i, bars) in self.serial_bars.iter().enumerate() {
             if let Some((b0, b1)) = bars {
-                body.extend(serial_node(i, *b0, *b1, self.serial_bars[0].is_some()));
+                body.extend(serial_node(
+                    i,
+                    *b0,
+                    *b1,
+                    self.serial_bars[0].is_some(),
+                    self.pch_gen.is_wpt(),
+                ));
             }
         }
         if !self.serial_io_populated().is_empty() {
@@ -472,10 +496,10 @@ mod tests {
 
     #[test]
     fn i2c_resources_include_both_bars() {
-        let a = serial_node(1, 0xd000_1000, 0xd000_2000, true);
+        let a = serial_node(1, 0xd000_1000, 0xd000_2000, true, false);
         assert!(a.windows(6).any(|b| b == [0x55, 0x18, 0, 4, 0, 2]));
         assert!(
-            !serial_node(1, 0xd000_1000, 0xd000_2000, false)
+            !serial_node(1, 0xd000_1000, 0xd000_2000, false, false)
                 .windows(6)
                 .any(|b| b == [0x55, 0x18, 0, 4, 0, 2])
         );
@@ -483,7 +507,7 @@ mod tests {
             assert!(a.windows(4).any(|w| w == b.to_le_bytes()));
         }
         assert!(a.windows(7).any(|w| w == b"INT33C2"));
-        let sdio = serial_node(7, 0x1000, 0x2000, false);
+        let sdio = serial_node(7, 0x1000, 0x2000, false, false);
         assert!(sdio.windows(7).any(|w| w == b"PNP0D40"));
         assert!(!sdio.windows(4).any(|w| w == b"_PS3"));
     }
