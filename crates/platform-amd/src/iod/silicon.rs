@@ -640,8 +640,13 @@ impl Silicon {
         Ok(())
     }
 
-    /// SATA env per socket (FCH_SP3 §3.1).
-    pub fn fch_env<V: super::Variant>(ctx: &Ctx, _si: &Silicon) -> Result<(), &'static str> {
+    /// SATA env per socket and socket-0 SMU `ResetCpuOnSyncFlood` (FCH_SP3 §3.1).
+    pub fn fch_env<V: super::Variant>(ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
+        if !ctx.retained_locks
+            && v11::reset_cpu_on_sync_flood(&si.smus[0], V::SILICON, true).is_err()
+        {
+            fstart_log::warn!("sp3: SMU ResetCpuOnSyncFlood failed");
+        }
         if !fstart_driver_amd::fch::huashan::sata::env(&ctx.fch, V::SILICON, &ctx.policy.sata[0]) {
             // Enclosure messages only drive LEDs; the controller stays usable.
             fstart_log::warn!("sp3: SATA socket 0 SGPIO messages timed out");

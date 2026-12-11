@@ -87,6 +87,8 @@ pub mod rome {
     pub const GET_SUSTAINED_POWER_AND_THM_LIMIT: u32 = 0x23;
     /// APCB token 0x41315.
     pub const CAC_WEIGHT_ADJ: u32 = 0x36;
+    /// FchHuashanDxe `0x688..0x717`: PCD `0x19c` (`PcdResetCpuOnSyncFlood`).
+    pub const RESET_CPU_ON_SYNC_FLOOD: u32 = 0x37;
     /// APCB token 0x500A8 (VID cap). Milan uses 0x38 for SocDcBtc.
     pub const VID_CAP: u32 = 0x38;
     pub const SET_EDC_EXCURSION_REPORTING: u32 = 0x39;
@@ -97,6 +99,8 @@ pub mod rome {
 pub mod milan {
     pub const FLL_BTC: u32 = 0x37;
     pub const SOC_DC_BTC: u32 = 0x38;
+    /// FchHuashanDxe `0x9a9..0xa91`: PCD `0x114` (`PcdResetCpuOnSyncFlood`).
+    pub const RESET_CPU_ON_SYNC_FLOOD: u32 = 0x3B;
     pub const ENABLE_HSMP_INTERRUPTS: u32 = 0x41;
     pub const SET_APML_FLOOD: u32 = 0x42;
     pub const FDD_BTC: u32 = 0x43;
@@ -498,6 +502,22 @@ pub fn sp3_workarounds<M: SmuMessages + ?Sized>(
     .try_for_each(|(id, a)| send1(smu, id, a).map(drop))
 }
 
+/// Notify socket 0's SMU of the `PcdResetCpuOnSyncFlood` policy
+/// (`FchHuashanDxe`: Rome `0x688..0x717` sends `0x37`, Milan
+/// `0x9a9..0xa91` sends `0x3B`).
+pub fn reset_cpu_on_sync_flood<M: SmuMessages + ?Sized>(
+    smu: &M,
+    generation: Silicon,
+    enable: bool,
+) -> Result<(), SmuError> {
+    let id = match generation {
+        Silicon::Ssp => rome::RESET_CPU_ON_SYNC_FLOOD,
+        Silicon::Gn => milan::RESET_CPU_ON_SYNC_FLOOD,
+        _ => return Err(SmuError::Rejected(crate::smu::response::UNKNOWN_CMD)),
+    };
+    send1(smu, id, u32::from(enable)).map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,5 +589,23 @@ mod tests {
             !CppcInfo::from_answer(0x007E_FFFF).enabled(),
             "bit 16 clear"
         );
+    }
+
+    #[test]
+    fn reset_cpu_on_sync_flood_per_generation() {
+        let rome = SmuModel::new(MAILBOX, response::OK);
+        reset_cpu_on_sync_flood(&mailbox(&rome, Silicon::Ssp), Silicon::Ssp, true).unwrap();
+        assert_eq!(rome.sent.borrow()[..], [(0x37, [1, 0, 0, 0, 0, 0])]);
+
+        let milan = SmuModel::new(MAILBOX, response::OK);
+        reset_cpu_on_sync_flood(&mailbox(&milan, Silicon::Gn), Silicon::Gn, false).unwrap();
+        assert_eq!(milan.sent.borrow()[..], [(0x3B, [0, 0, 0, 0, 0, 0])]);
+
+        let zp = SmuModel::new(MAILBOX, response::OK);
+        assert_eq!(
+            reset_cpu_on_sync_flood(&mailbox(&zp, Silicon::Zp), Silicon::Zp, true),
+            Err(SmuError::Rejected(response::UNKNOWN_CMD))
+        );
+        assert!(zp.sent.borrow().is_empty());
     }
 }
