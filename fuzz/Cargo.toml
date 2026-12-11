@@ -15,8 +15,11 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 fstart-amdfw-format = { path = "../crates/amdfw-format" }
+fstart-core = { path = "../crates/core" }
 fstart-fdt = { path = "../crates/fdt" }
+fstart-ffs = { path = "../crates/ffs" }
 fstart-image-build = { path = "../crates/image-build" }
+zerocopy = "0.8"
 
 [[bin]]
 name = "amd_directories"
@@ -42,6 +45,20 @@ bench = false
 [[bin]]
 name = "fdt_patch"
 path = "fuzz_targets/fdt_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prolog_config"
+path = "fuzz_targets/prolog_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slot_state"
+path = "fuzz_targets/slot_state.rs"
 test = false
 doc = false
 bench = false

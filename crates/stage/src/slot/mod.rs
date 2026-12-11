@@ -349,23 +349,31 @@ impl ActiveSlotHandoff {
     }
 }
 
+/// Which mode a boot is running in: plain (no slot layout), an authenticated
+/// RW slot, or RO recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootMode {
+    /// Plain (non-slot) image running from RO.
+    Plain,
+    /// Authenticated RW slot entered via handoff from RO.
+    RwSlot {
+        slot: RwSlot,
+        handoff: ActiveSlotHandoff,
+    },
+    /// RO recovery boot continuing in RO after RW slot selection failed.
+    RoRecovery {
+        handoff: ActiveSlotHandoff,
+        reason: RecoveryReason,
+    },
+}
+
 /// The flash region a stage is running from and where its FFS sits.
-///
-/// Built directly on [`RwSlot`], [`RecoveryReason`] and [`ActiveSlotHandoff`]
-/// so stages carry one description across plain, RW-slot and RO-recovery boots:
-/// - Plain image (no slot layout): `handoff = None`, `recovery = None`.
-/// - RW slot boot: `handoff = Some(h)` with `h.slot() == Some(Slot::A | Slot::B)`,
-///   `recovery = None`.
-/// - RO recovery boot: `handoff = Some(h)` with `h.slot() == Some(Slot::Recovery)`,
-///   `recovery = Some(reason)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootRegion {
     /// Physical flash range of this boot's FFS window.
     pub ffs: fstart_core::description::Range,
-    /// Slot handoff produced by RO selection, or `None` for a plain image.
-    pub handoff: Option<ActiveSlotHandoff>,
-    /// Why RO fell back to booting itself, when this is an RO recovery boot.
-    pub recovery: Option<RecoveryReason>,
+    /// Whether this boot is plain RO, an authenticated RW slot, or RO recovery.
+    pub mode: BootMode,
 }
 
 impl BootRegion {
@@ -374,8 +382,7 @@ impl BootRegion {
     pub const fn plain(ffs: fstart_core::description::Range) -> Self {
         Self {
             ffs,
-            handoff: None,
-            recovery: None,
+            mode: BootMode::Plain,
         }
     }
 
@@ -388,8 +395,7 @@ impl BootRegion {
     ) -> Self {
         Self {
             ffs,
-            handoff: Some(handoff),
-            recovery: Some(reason),
+            mode: BootMode::RoRecovery { handoff, reason },
         }
     }
 
@@ -421,29 +427,53 @@ impl BootRegion {
         base.checked_add(size)?;
         Some(Self {
             ffs: fstart_core::description::Range::new(base, size),
-            handoff: Some(handoff),
-            recovery: None,
+            mode: BootMode::RwSlot { slot, handoff },
         })
+    }
+
+    /// Slot handoff produced by RO selection, or `None` for a plain image.
+    #[must_use]
+    pub const fn handoff(&self) -> Option<&ActiveSlotHandoff> {
+        match &self.mode {
+            BootMode::Plain => None,
+            BootMode::RwSlot { handoff, .. } | BootMode::RoRecovery { handoff, .. } => {
+                Some(handoff)
+            }
+        }
+    }
+
+    /// Why RO fell back to booting itself, when this is an RO recovery boot.
+    #[must_use]
+    pub const fn recovery_reason(&self) -> Option<RecoveryReason> {
+        match self.mode {
+            BootMode::RoRecovery { reason, .. } => Some(reason),
+            BootMode::Plain | BootMode::RwSlot { .. } => None,
+        }
     }
 
     /// The authenticated RW slot this stage runs from, or `None` when running
     /// from RO (plain or recovery).
     #[must_use]
-    pub fn rw_slot(&self) -> Option<RwSlot> {
-        self.handoff
-            .and_then(|handoff| handoff.slot())
-            .and_then(RwSlot::from_slot)
+    pub const fn rw_slot(&self) -> Option<RwSlot> {
+        match self.mode {
+            BootMode::RwSlot { slot, .. } => Some(slot),
+            BootMode::Plain | BootMode::RoRecovery { .. } => None,
+        }
     }
 
     /// Human-readable name for logs and boot tests: `"slot A"`, `"slot B"`,
     /// `"RO recovery"`, or `"RO"`.
     #[must_use]
-    pub fn label(&self) -> &'static str {
-        match (self.rw_slot(), self.recovery) {
-            (Some(RwSlot::A), _) => "slot A",
-            (Some(RwSlot::B), _) => "slot B",
-            (None, Some(_)) => "RO recovery",
-            (None, None) => "RO",
+    pub const fn label(&self) -> &'static str {
+        match self.mode {
+            BootMode::RwSlot {
+                slot: RwSlot::A, ..
+            } => "slot A",
+            BootMode::RwSlot {
+                slot: RwSlot::B, ..
+            } => "slot B",
+            BootMode::RoRecovery { .. } => "RO recovery",
+            BootMode::Plain => "RO",
         }
     }
 }

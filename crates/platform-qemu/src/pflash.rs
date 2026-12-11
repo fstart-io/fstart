@@ -27,9 +27,23 @@ const STATUS_READY: u8 = 0x80;
 /// Erase error (bit 5), program error (bit 4), Vpp range error (bit 3).
 const STATUS_ERROR_MASK: u8 = 0x38;
 
-const RAM_OP_OK: u8 = 0;
-const RAM_OP_HW_ERR: u8 = 1;
-const RAM_OP_TIMEOUT: u8 = 2;
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RamOpStatus {
+    Ok = 0,
+    HardwareError = 1,
+    Timeout = 2,
+}
+
+impl RamOpStatus {
+    const fn into_result(self) -> Result<(), ServiceError> {
+        match self {
+            Self::Ok => Ok(()),
+            Self::Timeout => Err(ServiceError::Timeout),
+            Self::HardwareError => Err(ServiceError::HardwareError),
+        }
+    }
+}
 
 /// Erase sector granularity of QEMU Q35 `pflash_cfi01` (4 KiB).
 const PFLASH_SECTOR_SIZE: u32 = 4096;
@@ -47,7 +61,7 @@ unsafe fn raw_read_byte(base: usize, offset: u32) -> u8 {
 }
 
 #[inline(always)]
-unsafe fn raw_wait_ready(base: usize, offset: u32) -> u8 {
+unsafe fn raw_wait_ready(base: usize, offset: u32) -> RamOpStatus {
     let mut i = 0u32;
     while i < 10_000_000 {
         // SAFETY: caller validated bounds and MMIO mapping.
@@ -58,10 +72,10 @@ unsafe fn raw_wait_ready(base: usize, offset: u32) -> u8 {
                     raw_write_cmd(base, offset, CMD_CLEAR_STATUS);
                     raw_write_cmd(base, offset, CMD_READ_ARRAY);
                 }
-                return RAM_OP_HW_ERR;
+                return RamOpStatus::HardwareError;
             }
             unsafe { raw_write_cmd(base, offset, CMD_READ_ARRAY) };
-            return RAM_OP_OK;
+            return RamOpStatus::Ok;
         }
         core::hint::spin_loop();
         i = i.wrapping_add(1);
@@ -70,7 +84,7 @@ unsafe fn raw_wait_ready(base: usize, offset: u32) -> u8 {
         raw_write_cmd(base, offset, CMD_CLEAR_STATUS);
         raw_write_cmd(base, offset, CMD_READ_ARRAY);
     }
-    RAM_OP_TIMEOUT
+    RamOpStatus::Timeout
 }
 
 /// RAM-resident CFI query leaf: never fetches from flash while out of Read Array mode.
@@ -102,7 +116,7 @@ unsafe fn ram_probe_cfi(base: usize) -> usize {
 /// RAM-resident 4 KiB sector erase leaf.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".ramcode"))]
 #[inline(never)]
-unsafe fn ram_erase_sector(base: usize, offset: u32) -> u8 {
+unsafe fn ram_erase_sector(base: usize, offset: u32) -> RamOpStatus {
     unsafe {
         raw_write_cmd(base, offset, CMD_CLEAR_STATUS);
         raw_write_cmd(base, offset, CMD_BLOCK_ERASE);
@@ -114,7 +128,12 @@ unsafe fn ram_erase_sector(base: usize, offset: u32) -> u8 {
 /// RAM-resident CFI Write-to-Buffer leaf (`ptr` must point into RAM, `1 <= len <= 256`).
 #[cfg_attr(target_os = "none", unsafe(link_section = ".ramcode"))]
 #[inline(never)]
-unsafe fn ram_program_buffered(base: usize, offset: u32, ptr: *const u8, len: usize) -> u8 {
+unsafe fn ram_program_buffered(
+    base: usize,
+    offset: u32,
+    ptr: *const u8,
+    len: usize,
+) -> RamOpStatus {
     let mut ready = false;
     let mut tries = 0u32;
     while tries < 100_000 {
@@ -132,7 +151,7 @@ unsafe fn ram_program_buffered(base: usize, offset: u32, ptr: *const u8, len: us
             raw_write_cmd(base, offset, CMD_CLEAR_STATUS);
             raw_write_cmd(base, offset, CMD_READ_ARRAY);
         }
-        return RAM_OP_TIMEOUT;
+        return RamOpStatus::Timeout;
     }
     unsafe {
         raw_write_cmd(base, offset, len.wrapping_sub(1) as u8);
@@ -150,20 +169,12 @@ unsafe fn ram_program_buffered(base: usize, offset: u32, ptr: *const u8, len: us
 /// RAM-resident single-byte program leaf.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".ramcode"))]
 #[inline(never)]
-unsafe fn ram_program_byte(base: usize, offset: u32, byte: u8) -> u8 {
+unsafe fn ram_program_byte(base: usize, offset: u32, byte: u8) -> RamOpStatus {
     unsafe {
         raw_write_cmd(base, offset, CMD_CLEAR_STATUS);
         raw_write_cmd(base, offset, CMD_PROGRAM_BYTE);
         raw_write_cmd(base, offset, byte);
         raw_wait_ready(base, offset)
-    }
-}
-
-fn ram_op_result(code: u8) -> Result<(), ServiceError> {
-    match code {
-        RAM_OP_OK => Ok(()),
-        RAM_OP_TIMEOUT => Err(ServiceError::Timeout),
-        _ => Err(ServiceError::HardwareError),
     }
 }
 
@@ -264,7 +275,7 @@ impl FlashRegion for Pflash {
         let mut cur = offset;
         while cur < end {
             // SAFETY: `cur < end <= self.size` and 4 KiB-aligned.
-            ram_op_result(unsafe { ram_erase_sector(self.base, cur) })?;
+            unsafe { ram_erase_sector(self.base, cur) }.into_result()?;
             cur += PFLASH_SECTOR_SIZE;
         }
         Ok(())
@@ -295,7 +306,7 @@ impl FlashRegion for Pflash {
                         // Single-byte writes use 0x40 directly: QEMU pflash_cfi01
                         // skips the data cycle on 0xE8 when count-1 == 0.
                         // SAFETY: `addr < self.size`.
-                        ram_op_result(unsafe { ram_program_byte(self.base, addr, b) })?;
+                        unsafe { ram_program_byte(self.base, addr, b) }.into_result()?;
                     }
                 } else if chunk.iter().any(|&b| b != 0xff) {
                     // Enforce NOR `old & new` semantics (QEMU CFI overwrites
@@ -312,9 +323,10 @@ impl FlashRegion for Pflash {
                     }
                     if changed {
                         // SAFETY: `addr + chunk_len <= self.size`, `ram_chunk` is in RAM.
-                        ram_op_result(unsafe {
+                        unsafe {
                             ram_program_buffered(self.base, addr, ram_chunk.as_ptr(), chunk_len)
-                        })?;
+                        }
+                        .into_result()?;
                     }
                 }
                 pos += chunk_len;
@@ -328,7 +340,7 @@ impl FlashRegion for Pflash {
                     let merged = existing[0] & b;
                     if merged != existing[0] {
                         // SAFETY: `addr < self.size`.
-                        ram_op_result(unsafe { ram_program_byte(self.base, addr, merged) })?;
+                        unsafe { ram_program_byte(self.base, addr, merged) }.into_result()?;
                     }
                 }
             }
