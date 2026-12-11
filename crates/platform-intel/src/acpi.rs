@@ -1,14 +1,14 @@
 //! Intel table collection shared by ramstage and the host ACPI check.
 
-#[cfg(any(feature = "ramstage", all(feature = "host", not(target_os = "none"))))]
+#[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 extern crate alloc;
 
-#[cfg(any(feature = "ramstage", all(feature = "host", not(target_os = "none"))))]
+#[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 use alloc::vec::Vec;
-#[cfg(any(feature = "ramstage", all(feature = "host", not(target_os = "none"))))]
+#[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 use fstart_acpi::AmlError;
 use fstart_acpi::device::AcpiDevice;
-#[cfg(any(feature = "ramstage", all(feature = "host", not(target_os = "none"))))]
+#[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 use fstart_driver_intel::{IntelNorthbridgeDriver, namespace};
 
 /// Board ACPI contribution consumed by the host baseline check.
@@ -20,13 +20,13 @@ pub trait BoardAcpi: crate::IntelBoardFacts {
     fn acpi_baseline() -> Self::Acpi;
 }
 
-#[cfg(any(feature = "ramstage", all(feature = "host", not(target_os = "none"))))]
+#[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 pub(crate) struct Tables {
     pub dsdt: Vec<u8>,
     pub extra: Vec<Vec<u8>>,
 }
 
-#[cfg(any(feature = "ramstage", all(feature = "host", not(target_os = "none"))))]
+#[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 pub(crate) fn collect<NB, SB>(
     north: &NB,
     south: &SB,

@@ -37,21 +37,21 @@ pub mod compression {
 pub use facts::{IntelBoardFacts, IntelPlatform, IntelPlatformConfig};
 #[cfg(feature = "host")]
 pub mod host;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 #[doc(hidden)]
 pub use fstart_arch as arch_runtime;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 #[doc(hidden)]
 pub use fstart_core as core_runtime;
 #[cfg(feature = "bundle-smm")]
 #[doc(hidden)]
 pub use fstart_driver_intel as driver_intel_runtime;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 #[doc(hidden)]
 pub use fstart_log as log_runtime;
 #[cfg(feature = "bundle-smm")]
 pub use fstart_smm as smm;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 #[doc(hidden)]
 pub use fstart_stage as stage_runtime;
 #[cfg(feature = "host")]
@@ -133,32 +133,32 @@ pub mod skylake;
 /// Shared IGD display bring-up types used by board display policy.
 pub use fstart_driver_intel::igd;
 
-#[cfg(any(test, feature = "ramstage"))]
+#[cfg(any(test, feature = "bundle"))]
 mod acpi_bars;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod boot;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub mod bootblock;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod memory_info;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub mod options;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub mod postcar;
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub mod ramstage;
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod store;
-#[cfg(any(test, feature = "ramstage"))]
+#[cfg(any(test, feature = "bundle"))]
 pub mod tpm;
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub use fstart_driver_intel::{
     BootPath, IntelEcamConfig, IntelNorthbridgeDriver, IntelSouthbridgeDriver,
 };
 
 /// Whether the mounted FFS carries a standalone `FSMM` handler image (`smm.bin`).
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 #[must_use]
 pub fn has_smm_image() -> bool {
     fstart_stage::has_ffs_asset(fstart_core::ffs::SMM_IMAGE_ASSET)
@@ -171,7 +171,7 @@ pub fn has_smm_image() -> bool {
 /// An Intel hardware binding driven by the shared flow below. Legacy chipset
 /// pairs take a board-selected CPU-package parameter; newer platforms can
 /// supply their CPU family directly. The family flow is not duplicated.
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub trait IntelEarlyPlatform:
     Sized
     + IntelPlatform<
@@ -209,7 +209,7 @@ pub trait IntelEarlyPlatform:
     /// DRAM is trained. Platforms with tight CAR (e.g. 32 KiB legacy CPUs)
     /// leave this `None` and begin recording once DRAM and the firmware store
     /// are up.
-    #[cfg(feature = "bundle-bootblock")]
+    #[cfg(feature = "bundle")]
     fn bootblock_car_log() -> Option<&'static mut [u8]> {
         None
     }
@@ -217,11 +217,7 @@ pub trait IntelEarlyPlatform:
     /// page tables so `--debug flash-console` can program SPI flash without
     /// page-table walks hitting the busy flash chip. Only platforms with
     /// ample CAR space (e.g. Skylake 256 KiB CAR) opt in.
-    #[cfg(all(
-        feature = "flash-console",
-        feature = "bundle-bootblock",
-        target_arch = "x86_64"
-    ))]
+    #[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
     fn bootblock_car_page_tables()
     -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
         None
@@ -280,9 +276,9 @@ pub trait IntelEarlyPlatform:
     }
     /// CPU family driver for MP bring-up; also supplies the CPU-model facts
     /// the shared SMM installer needs.
-    #[cfg(feature = "stage")]
+    #[cfg(feature = "bundle")]
     type Cpu: fstart_arch::x86::mp::CpuDriver + fstart_arch::x86::cpu::intel::smm::SmmCpu;
-    #[cfg(feature = "stage")]
+    #[cfg(feature = "bundle")]
     fn cpu_driver(
         microcode: Option<&'static [u8]>,
         northbridge: &Self::Northbridge,
@@ -291,12 +287,12 @@ pub trait IntelEarlyPlatform:
 }
 
 /// ACPI contribution required of a northbridge driver.
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub trait NorthbridgeAcpi<NB: IntelNorthbridgeDriver>:
     fstart_acpi::device::AcpiDevice<Config = NB::Config>
 {
 }
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl<NB, T> NorthbridgeAcpi<NB> for T
 where
     NB: IntelNorthbridgeDriver,
@@ -305,12 +301,12 @@ where
 }
 
 /// ACPI contribution required of a southbridge driver.
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub trait SouthbridgeAcpi<SB: IntelSouthbridgeDriver>:
     fstart_driver_intel::namespace::SouthbridgeAcpi + fstart_acpi::platform::X86PlatformProvider
 {
 }
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl<SB, T> SouthbridgeAcpi<SB> for T
 where
     SB: IntelSouthbridgeDriver,
@@ -319,7 +315,7 @@ where
 }
 
 /// Built chipset policy: the derived driver configs and the CPU population.
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub trait IntelChipsetConfig: IntelPlatformConfig {
     type Northbridge: IntelNorthbridgeDriver;
     type Southbridge: IntelSouthbridgeDriver;
@@ -331,9 +327,9 @@ pub trait IntelChipsetConfig: IntelPlatformConfig {
 
 /// A board on an Intel CAR platform: its hardware binding and facts. The
 /// board's stage `main`s drive [`bootblock`], [`postcar`] and [`ramstage`].
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 pub trait IntelBoard: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl<B> IntelBoard for B where B: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 
 /// FFS name of the DRAM mainstage.

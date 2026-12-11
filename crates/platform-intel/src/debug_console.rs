@@ -18,7 +18,7 @@
 /// the board's console is already installed. `flash_log` requires page tables
 /// off flash (in DRAM or CAR) and, for XIP bootblock execution, a WP-cached
 /// BIOS window so `XipImage` warming keeps instruction/rodata fetches in cache.
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 #[cfg_attr(
     not(any(feature = "ehci-console", feature = "flash-console")),
     expect(
@@ -44,7 +44,7 @@ pub(crate) fn install<B: crate::IntelBoard>(flash_log: bool) {
 /// (coreboot `pci_ehci_set_resources`). Its output in between is lost; the
 /// other consoles still have it. A console that cannot be suspended would
 /// fault once its BAR moves, so allocation does not run.
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn around_pci_allocation<T>(
     allocate: impl FnOnce() -> T,
 ) -> Result<T, fstart_core::services::ServiceError> {
@@ -64,7 +64,7 @@ pub(crate) fn around_pci_allocation<T>(
     Ok(result)
 }
 
-#[cfg(all(feature = "stage", feature = "ehci-console"))]
+#[cfg(all(feature = "bundle", feature = "ehci-console"))]
 mod ehci {
     use crate::IntelPlatformConfig;
     use fstart_core::services::ConsoleDevice;
@@ -88,7 +88,7 @@ mod ehci {
 }
 
 #[cfg(all(
-    feature = "stage",
+    feature = "bundle",
     feature = "flash-console",
     any(target_arch = "x86", target_arch = "x86_64")
 ))]
@@ -136,20 +136,12 @@ mod flash {
     /// The running image when it executes in place from the flash mapping
     /// below 4 GiB: the bootblock. Later stages run from RAM.
     fn running_xip_image(flash_size: u32) -> Option<XipImage> {
-        #[cfg(feature = "bundle-bootblock")]
-        {
-            let [image, _] = fstart_stage::boot::running_stage_windows().ok()?;
-            let flash_base = (1u64 << 32) - u64::from(flash_size);
-            let end = image.start.checked_add(image.size)?;
-            (image.start >= flash_base && end <= 1 << 32).then_some(XipImage {
-                base: image.start as usize,
-                size: image.size as usize,
-            })
-        }
-        #[cfg(not(feature = "bundle-bootblock"))]
-        {
-            let _ = flash_size;
-            None
-        }
+        let [image, _] = fstart_stage::boot::running_stage_windows().ok()?;
+        let flash_base = (1u64 << 32) - u64::from(flash_size);
+        let end = image.start.checked_add(image.size)?;
+        (image.start >= flash_base && end <= 1 << 32).then_some(XipImage {
+            base: image.start as usize,
+            size: image.size as usize,
+        })
     }
 }

@@ -180,11 +180,16 @@ pub fn compilation_plan(
         let boot = row.role == IntelStage::Bootblock;
         let reservation = plan.reservations.stage(row.role);
         // RIP-relative XIP references span ROM and CAR without the large
-        // model's absolute calls. Link a fixed executable, not a dynamic PIE.
-        // DRAM stages also fit the small model, using static references.
+        // model's absolute calls; DRAM stages share the same relocation model
+        // (linked with -no-pie) so all three stages reuse one Cargo target dir.
+        // 32-bit x86 reaches the whole 4 GiB space with static references.
         // These legacy CPUs lack SHA/AVX2. Select SHA-2 0.11's compact scalar
         // backend, matching 0.10's force-soft-compact workspace feature.
-        let relocation_model = if boot { "pic" } else { "static" };
+        let relocation_model = if plan.platform == fstart_core::Platform::X86_64 {
+            "pic"
+        } else {
+            "static"
+        };
         let mut bindings = vec![];
         if ram && plan.smm.coreboot.emit_header {
             bindings.push(ArtifactBinding {
@@ -193,11 +198,10 @@ pub fn compilation_plan(
                 environment: "FSTART_SMM_COREBOOT_HEADER".into(),
             });
         }
-        let stack_sizes_flag = if ram { "" } else { " -Zemit-stack-sizes" };
         units.push(CompilationUnit {
             name: row.role.name().into(), cargo_target: CargoTarget::BoardBinary, target: plan.target(),
             features: row.features.clone(), build_std: Some("core,alloc".into()), release_only: false,
-            rustflags: flags(&format!("-Zub-checks=no -Crelocation-model={relocation_model} -Ccode-model=small -Clink-arg=-no-pie -Zplt=yes --cfg sha1_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg sha2_backend_soft=\"compact\"{stack_sizes_flag}")),
+            rustflags: flags(&format!("-Zub-checks=no -Crelocation-model={relocation_model} -Ccode-model=small -Clink-arg=-no-pie -Zplt=yes --cfg sha1_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg sha2_backend_soft=\"compact\" -Zemit-stack-sizes")),
             linker_script: Some(fstart_image_build::linker::resolved_intel(&plan.reservations, row.role, !plan.intel_fit, plan.platform, plan.intel_fit)?),
             environment_values: std::collections::BTreeMap::new(),
             bindings,
@@ -404,9 +408,9 @@ fn resolve_for<P: IntelPlatform>(
     }
     let ramstage_compression = facts.ramstage_compression::<P>();
     let stages = [
-        (IntelStage::Bootblock, "bundle-bootblock"),
-        (IntelStage::Postcar, "bundle-postcar"),
-        (IntelStage::Ramstage, "bundle-ramstage"),
+        (IntelStage::Bootblock, "bundle"),
+        (IntelStage::Postcar, "bundle"),
+        (IntelStage::Ramstage, "bundle"),
     ]
     .map(|(role, bundle)| {
         let selected_payload = if role == IntelStage::Ramstage {
@@ -745,11 +749,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(uefi.stages[0].features, ["bundle-bootblock"]);
-        assert_eq!(uefi.stages[1].features, ["bundle-postcar"]);
+        assert_eq!(uefi.stages[0].features, ["bundle"]);
+        assert_eq!(uefi.stages[1].features, ["bundle"]);
         assert_eq!(uefi.stages[2].compression, fstart_core::Compression::Lzma);
         assert_ne!(uefi.reservations.postcar.heap, 0);
-        assert_eq!(uefi.stages[2].features, ["bundle-ramstage", "payload-uefi"]);
+        assert_eq!(uefi.stages[2].features, ["bundle", "payload-uefi"]);
         assert_eq!(uefi.smm_features, ["bundle-smm"]);
         let units = compilation_plan(uefi).unwrap().units;
         assert!(units.iter().all(|unit| unit.environment_values.is_empty()));
@@ -767,10 +771,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(
-            linux.stages[2].features,
-            ["bundle-ramstage", "payload-linux"]
-        );
+        assert_eq!(linux.stages[2].features, ["bundle", "payload-linux"]);
         let payload = linux.payload_config.as_ref().unwrap();
         assert_eq!(payload.kernel_load_addr, Some(0x0200_0000));
         assert_eq!(payload.x86_zero_page_addr, Some(0x0009_0000));
@@ -819,10 +820,13 @@ mod tests {
             assert!(unit.rustflags.contains(&"-Ccode-model=small".into()));
             assert!(unit.rustflags.contains(&"-Clink-arg=-no-pie".into()));
             assert!(unit.rustflags.contains(&"-Zplt=yes".into()));
-            let relocation = if name == "bootblock" { "pic" } else { "static" };
+            assert!(unit.rustflags.contains(&"-Crelocation-model=pic".into()));
             assert!(
-                unit.rustflags
-                    .contains(&format!("-Crelocation-model={relocation}"))
+                protected
+                    .unit(name)
+                    .unwrap()
+                    .rustflags
+                    .contains(&"-Crelocation-model=static".into())
             );
             assert!(
                 unit.linker_script
@@ -975,15 +979,9 @@ mod tests {
         let full = select("uefi");
         let ui = select("uefi-ui");
         let basic = select("uefi-basic");
-        assert_eq!(full.stages[2].features, ["bundle-ramstage", "payload-uefi"]);
-        assert_eq!(
-            ui.stages[2].features,
-            ["bundle-ramstage", "payload-uefi-ui"]
-        );
-        assert_eq!(
-            basic.stages[2].features,
-            ["bundle-ramstage", "payload-uefi-basic"]
-        );
+        assert_eq!(full.stages[2].features, ["bundle", "payload-uefi"]);
+        assert_eq!(ui.stages[2].features, ["bundle", "payload-uefi-ui"]);
+        assert_eq!(basic.stages[2].features, ["bundle", "payload-uefi-basic"]);
         assert_eq!(full.reservations.flash, ui.reservations.flash);
         assert_eq!(full.reservations.flash, basic.reservations.flash);
         assert_eq!(
@@ -1113,7 +1111,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "stage")]
+    #[cfg(feature = "bundle")]
     #[test]
     fn i945_runtime_cpu_driver_follows_the_package() {
         use crate::IntelEarlyPlatform;

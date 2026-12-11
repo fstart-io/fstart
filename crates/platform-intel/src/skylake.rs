@@ -94,7 +94,7 @@ impl fstart_acpi::PcNamespace for SkylakeSunrisePoint {
     const IGD: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::igd::<nb::IntelSkylake>();
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod stage {
     use super::*;
     use crate::{IntelChipsetConfig, IntelEarlyPlatform};
@@ -114,18 +114,14 @@ mod stage {
             WORKSPACE.take()
         }
 
-        #[cfg(feature = "bundle-bootblock")]
+        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x4000> =
                 crate::store::CarLogWorkspace::new();
             LOG.take()
         }
 
-        #[cfg(all(
-            feature = "flash-console",
-            feature = "bundle-bootblock",
-            target_arch = "x86_64"
-        ))]
+        #[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
         fn bootblock_car_page_tables()
         -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
             use core::sync::atomic::{AtomicBool, Ordering};

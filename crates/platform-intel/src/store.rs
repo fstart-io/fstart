@@ -20,15 +20,15 @@ pub(crate) const CONSOLE_LOG_CAPACITY: usize = 64 * 1024;
 ///
 /// One-shot exclusive take, mirroring `TrainingWorkspace`. Only compiled into
 /// bootblock binaries so later stages carry zero bytes of CAR log BSS.
-#[cfg(feature = "bundle-bootblock")]
+#[cfg(feature = "bundle")]
 pub(crate) struct CarLogWorkspace<const N: usize>(spin::mutex::SpinMutex<CarLog<N>>);
 
 /// 8-byte aligned for `fstart_log::mem::init`.
-#[cfg(feature = "bundle-bootblock")]
+#[cfg(feature = "bundle")]
 #[repr(C, align(8))]
 struct CarLog<const N: usize>([u8; N]);
 
-#[cfg(feature = "bundle-bootblock")]
+#[cfg(feature = "bundle")]
 impl<const N: usize> CarLogWorkspace<N> {
     pub(crate) const fn new() -> Self {
         Self(spin::mutex::SpinMutex::new(CarLog([0; N])))
@@ -144,7 +144,7 @@ pub(crate) fn write_back(store: &Store) {
 
 /// Stop the store's growth and return the window above it to the OS.
 /// Run once per normal boot, after the last entry is added.
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn seal(
     store: &mut Store,
     e820: &mut fstart_core::services::memory_detect::E820State,

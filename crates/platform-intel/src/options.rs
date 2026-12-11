@@ -47,7 +47,7 @@ fn level(source: &dyn Source) {
 
 /// [`chipset`], keeping the outcomes in `report` for the payload's menu
 /// (the ramstage).
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub fn chipset_into<N: IntelNorthbridgeDriver, S: IntelSouthbridgeDriver>(
     northbridge: &mut N,
     southbridge: &mut S,

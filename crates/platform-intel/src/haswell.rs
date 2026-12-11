@@ -138,7 +138,7 @@ impl<const LP: bool> crate::IntelPlatform for HaswellLynxPoint<LP> {
     };
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
     const RESUME_DISPLAY_INIT: bool = false;
     const RELOCATE_BEFORE_CPU_INIT: bool = true;
@@ -167,14 +167,14 @@ impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
         WORK.take()
     }
 
-    #[cfg(feature = "bundle-bootblock")]
+    #[cfg(feature = "bundle")]
     fn bootblock_car_log() -> Option<&'static mut [u8]> {
         static LOG: crate::store::CarLogWorkspace<0x4000> = crate::store::CarLogWorkspace::new();
         LOG.take()
     }
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 impl<const LP: bool> crate::IntelChipsetConfig for Config<LP> {
     type Northbridge = Haswell;
     type Southbridge = LynxPoint;
