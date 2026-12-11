@@ -12,6 +12,7 @@ const COUNT: u32 = RAM_LO + 12;
 const PHASE: u32 = RAM_LO + 16;
 const COMMANDS: u32 = RAM_LO + 20;
 const STRAPS: u32 = RAM_LO + 24;
+const ATTRIBUTES_SENT: u32 = RAM_LO + 28;
 #[repr(align(64))]
 struct Ram([u8; DMA_SIZE]);
 
@@ -41,8 +42,14 @@ fn firmware(hw: &SmnSpace, address: u32, _: u32) {
             args,
             [if hw.get(MODE) == 6 { 0xc1 } else { 0xc0 }, 0, 0, 0, 0, 0]
         ),
-        msg::EXT_ATTRIBUTES => assert_eq!(args, [0, 0x9000, 7, 0, 0, 0]),
+        msg::EXT_ATTRIBUTES => {
+            assert_eq!(args, if brh { [0; 6] } else { [0, 0x9000, 7, 0, 0, 0] });
+            hw.set(ATTRIBUTES_SENT, 1);
+        }
         msg::TRANSFER_ASK => {
+            if brh {
+                assert_eq!(hw.get(ATTRIBUTES_SENT), 1);
+            }
             assert_eq!(
                 (args[0], args[1], args[2], args[3], args[5]),
                 (0, 0x1000, 3, 0, 0)

@@ -431,17 +431,18 @@ impl<A: SmnAccess> Session<A> {
             [global.get(), 0, 0, 0, 0, 0],
             timer,
         )?;
-        if self.prepared.ancillary.dwords() != 0 {
+        // Turin openSIL SendAncData runs even for an empty table. V241
+        // passes a null address and zero length before the first ASK.
+        let dwords = self.prepared.ancillary.dwords();
+        if dwords != 0 || self.prepared.brh {
+            let address = if dwords == 0 {
+                0
+            } else {
+                self.dma.phys(ANCILLARY_OFFSET)
+            };
             self.exchange(
                 mailbox::msg::EXT_ATTRIBUTES,
-                [
-                    0,
-                    self.dma.phys(ANCILLARY_OFFSET),
-                    self.prepared.ancillary.dwords(),
-                    0,
-                    0,
-                    0,
-                ],
+                [0, address, dwords, 0, 0, 0],
                 timer,
             )?;
         }
