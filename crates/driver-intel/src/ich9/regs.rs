@@ -1,8 +1,9 @@
 //! ICH9 RCBA and LPC PCI configuration register definitions.
 
+use crate::southbridge::ich::{CG, DMIC, HPTC, LpcDecodeRegs, OIC_REG, SPI_PREFETCH_REG};
 use crate::southbridge::lpc::{IOTR_HI, IOTR_LO};
 use fstart_core::mmio::MmioReadWrite;
-use fstart_pci::{PCI_COMMAND_BITS, pci_type0_config};
+use fstart_pci::pci_type0_config;
 use tock_registers::{register_bitfields, register_structs};
 
 register_bitfields! [u32,
@@ -34,15 +35,6 @@ register_bitfields! [u32,
         FUNCTION_DISABLE_LOCK OFFSET(7) NUMBITS(1) [],
         LAN_DISABLE OFFSET(0) NUMBITS(1) []
     ],
-    /// HPET Configuration.
-    pub HPTC [
-        ADDRESS_SELECT OFFSET(0) NUMBITS(2) [],
-        ENABLE OFFSET(7) NUMBITS(1) []
-    ],
-    /// Clock gating control.
-    pub CG [
-        RAW OFFSET(0) NUMBITS(32) []
-    ],
     /// Root-port function-number map.
     pub RPFN [
         RAW OFFSET(0) NUMBITS(32) []
@@ -50,9 +42,6 @@ register_bitfields! [u32,
     /// DMI controls.
     pub DMC [
         MOBILE_POWER_SAVINGS OFFSET(19) NUMBITS(1) []
-    ],
-    pub DMIC [
-        VIRTUAL_CHANNEL_ENABLE OFFSET(0) NUMBITS(2) []
     ],
     pub LCAP_REG [
         ASPM_SUPPORT OFFSET(10) NUMBITS(2) []
@@ -81,9 +70,6 @@ register_bitfields! [u32,
     ],
     pub BIOS_CNTL_REG [
         EXTENDED_CMOS_ENABLE OFFSET(2) NUMBITS(1) []
-    ],
-    pub SPI_PREFETCH_REG [
-        ENABLE OFFSET(0) NUMBITS(3) []
     ],
     /// LPC PMIR register.
     pub PMIR_REG [
@@ -149,30 +135,7 @@ register_bitfields! [u8,
         C5_EXIT OFFSET(0) NUMBITS(3) [],
         C6_EXIT OFFSET(3) NUMBITS(3) []
     ],
-    /// Other Interrupt Control.
-    pub OIC_REG [
-        AEN OFFSET(0) NUMBITS(1) [],
-        OAEN OFFSET(1) NUMBITS(1) []
-    ],
 ];
-
-register_structs! {
-    /// Small Type 0 PCI config overlay for exact programming of the class-code
-    /// Prog IF byte. The shared generic overlay intentionally exposes Prog IF
-    /// as read-only for normal code; ICH9 mode switching requires an explicit
-    /// chipset-driver write.
-    pub PciType0ProgIfConfig {
-        (0x00 => _vendor_id: fstart_core::mmio::MmioReadOnly<u16>),
-        (0x02 => _device_id: fstart_core::mmio::MmioReadOnly<u16>),
-        (0x04 => _command: fstart_core::mmio::MmioReadWrite<u16, PCI_COMMAND_BITS::Register>),
-        (0x06 => _status_raw: fstart_core::mmio::MmioReadWrite<u16>),
-        (0x08 => _revision_id: fstart_core::mmio::MmioReadOnly<u8>),
-        (0x09 => pub prog_if: MmioReadWrite<u8>),
-        (0x0a => _subclass: fstart_core::mmio::MmioReadOnly<u8>),
-        (0x0b => _class_code: fstart_core::mmio::MmioReadOnly<u8>),
-        (0x0c => @END),
-    }
-}
 
 pci_type0_config! {
     /// ICH9 LPC bridge PCI configuration space.
@@ -188,9 +151,7 @@ pci_type0_config! {
         (0x65 => _reserved_lpc2),
         (0x68 => pub pirqe_rout: MmioReadWrite<u32>),
         (0x6c => _reserved_lpc3),
-        (0x80 => pub lpc_io_dec: MmioReadWrite<u16>),
-        (0x82 => pub lpc_en: MmioReadWrite<u16>),
-        (0x84 => pub gen_dec: [MmioReadWrite<u32>; 4]),
+        (0x80 => pub decode: LpcDecodeRegs),
         (0x94 => _reserved_lpc4),
         (0xa0 => pub gen_pmcon_1: MmioReadWrite<u16, GEN_PMCON_1_REG::Register>),
         (0xa2 => _reserved_lpc5),

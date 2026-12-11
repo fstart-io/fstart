@@ -204,9 +204,9 @@ pub mod ich8 {
 }
 
 mod regs;
+use crate::southbridge::ich;
 use regs::*;
 
-const HPET_BASE: usize = 0xfed0_0000;
 const ICH8_SPIBAR_OFFSET: usize = 0x3020;
 /// SPIBAR + 0xc1, low 16 bits of Vendor Specific Component Capabilities.
 const SPIBAR_VSCC: usize = 0xc1;
@@ -214,16 +214,6 @@ const SPIBAR_VSCC: usize = 0xc1;
 mod spi_tests;
 const GPE0_STS_ICH8: u16 = 0x20;
 const GPE0_EN_ICH8: u16 = 0x28;
-const LPC_EN_CNF2: u16 = 1 << 13;
-const LPC_EN_CNF1: u16 = 1 << 12;
-const LPC_EN_MC: u16 = 1 << 11;
-const LPC_EN_KBC: u16 = 1 << 10;
-const LPC_EN_FDD: u16 = 1 << 3;
-const LPC_EN_LPT: u16 = 1 << 2;
-const LPC_EN_COMB: u16 = 1 << 1;
-const LPC_EN_COMA: u16 = 1 << 0;
-const LPC_EN_COREBOOT_BASE: u16 =
-    LPC_EN_CNF2 | LPC_EN_CNF1 | LPC_EN_MC | LPC_EN_KBC | LPC_EN_COMB | LPC_EN_COMA;
 
 /// SATA configuration.
 #[derive(Debug, Clone, Copy)]
@@ -473,12 +463,6 @@ impl IntelIch8 {
         unsafe { dev.regs::<PciType1Config>() }
     }
 
-    fn prog_if_regs(dev: ecam::EcamDevice) -> &'static PciType0ProgIfConfig {
-        // SAFETY: callers use this only for present Type 0 ICH8 functions
-        // whose programming model explicitly allows changing Prog IF.
-        unsafe { dev.regs::<PciType0ProgIfConfig>() }
-    }
-
     fn rcba(&self) -> Rcba {
         Rcba::new((self.config.rcba & 0xffff_c000) as usize)
     }
@@ -514,37 +498,6 @@ impl IntelIch8 {
         lpc.gpio_cntl.modify(GPIO_CNTL_REG::GPIO_EN::SET);
     }
 
-    fn program_lpc_decode(&self) {
-        let lpc = self.lpc_regs();
-        let mut generic = [0u32; 4];
-        for (idx, range) in self
-            .config
-            .lpc_decode
-            .generic_io
-            .as_slice()
-            .iter()
-            .copied()
-            .enumerate()
-        {
-            generic[idx] = range.encode().unwrap_or(0);
-        }
-
-        let mut lpc_en = LPC_EN_COREBOOT_BASE;
-        if self.config.lpc_decode.fixed_io.lpt.is_some() {
-            lpc_en |= LPC_EN_LPT;
-        }
-        if self.config.lpc_decode.fixed_io.fdd.is_some() {
-            lpc_en |= LPC_EN_FDD;
-        }
-
-        lpc.serirq_cntl.set(0xd0);
-        lpc.lpc_io_dec.set(self.config.lpc_decode.fixed_io.encode());
-        lpc.lpc_en.set(lpc_en);
-        for (idx, value) in generic.iter().copied().enumerate() {
-            lpc.gen_dec[idx].set(value);
-        }
-    }
-
     fn reset_watchdog_and_cmos(&self) {
         // Disable PCI interrupts.
         self.lpc_regs()
@@ -573,23 +526,12 @@ impl IntelIch8 {
     }
 
     fn enable_smbus(&mut self) {
-        self.smbus = Some(crate::southbridge::ich::enable_i801_smbus(
+        self.smbus = Some(ich::enable_i801_smbus(
             ich8::SMBUS_DEV,
             ich8::SMBUS_FUNC,
             ich8::SMBUS,
             self.config.smbus_base,
         ));
-    }
-
-    fn enable_hpet(&self) {
-        let rcba = self.rcba();
-        rcba.regs()
-            .hptc
-            .modify(HPTC::ENABLE::SET + HPTC::ADDRESS_SELECT.val(0));
-        let _ = rcba.regs().hptc.get();
-
-        // SAFETY: HPTC has decoded this UC HPET register block.
-        unsafe { fstart_arch::x86::hpet::Hpet::new(HPET_BASE) }.enable();
     }
 
     fn setup_dmi(&self) {
@@ -738,30 +680,6 @@ impl IntelIch8 {
         lpc.c4timing_cnt.modify(C4TIMING_CNT_REG::VALUE.val(0x0a));
     }
 
-    fn enable_clock_gating(&self) {
-        let rcba = self.rcba();
-        rcba.regs().dmic.modify(DMIC::VIRTUAL_CHANNEL_ENABLE.val(3));
-        let mut cg = rcba.regs().cg.get();
-        cg |= (1 << 31) | (1 << 29) | (1 << 28);
-        cg |= (1 << 27) | (1 << 26) | (1 << 25) | (1 << 24);
-        cg |= (1 << 23) | (1 << 22);
-        cg &= !(1 << 21);
-        cg &= !(1 << 20);
-        cg |= (1 << 19) | (1 << 18) | (1 << 17) | (1 << 16);
-        cg |= (1 << 4) | (1 << 3) | (1 << 2) | (1 << 1) | 1;
-        rcba.regs().cg.set(cg);
-        rcba.regs()
-            .spi_prefetch
-            .modify(SPI_PREFETCH_REG::ENABLE.val(7));
-    }
-
-    fn enable_ioapic(&self) {
-        let rcba = self.rcba();
-        // Keep APIC range select at zero; coreboot writes this byte exactly.
-        rcba.regs().oic.set(0x03);
-        let _ = rcba.regs().oic.get();
-    }
-
     /// Configure the CMOS clock, restoring the build date when it lost power.
     pub fn rtc_init(&self) {
         // Sticky battery-dead flag, cleared here exactly like coreboot.
@@ -787,7 +705,7 @@ impl IntelIch8 {
     fn ramstage_lpc_init(&self) {
         let rcba = self.rcba();
         Self::configure_spi_vscc(rcba, self.config.spi_vscc);
-        self.enable_ioapic();
+        ich::enable_ioapic(&self.rcba().regs().oic);
         self.lpc_regs().serirq_cntl.set(0xc0);
         self.configure_power_options();
         self.configure_cstates();
@@ -795,13 +713,17 @@ impl IntelIch8 {
         if !self.resume {
             self.rtc_init();
         }
-        self.isa_dma_init();
+        ich::init_isa_dma();
         self.i8259_init();
-        self.enable_hpet();
+        ich::enable_hpet(&self.rcba().regs().hptc);
         rcba.regs()
             .bios_cntl
             .modify(BIOS_CNTL_REG::EXTENDED_CMOS_ENABLE::SET);
-        self.enable_clock_gating();
+        ich::enable_clock_gating(
+            &rcba.regs().dmic,
+            &rcba.regs().cg,
+            &rcba.regs().spi_prefetch,
+        );
         self.enable_acpi_pm1();
     }
 
@@ -954,7 +876,7 @@ impl IntelIch8 {
             SataMode::Ahci => sata.write8(ich8::SATA_MAP, 0x60),
             SataMode::Ide => {
                 sata.write8(ich8::SATA_MAP, 0);
-                Self::prog_if_regs(sata).prog_if.set(0x8f);
+                sata.write8(0x09, 0x8f);
             }
         }
     }
@@ -1046,17 +968,12 @@ impl IntelIch8 {
             self.ehci_init_controller(ich8::EHCI2_DEV, ich8::EHCI2_FUNC);
         }
         const UHCI: [(u8, u8); 5] = [(0x1d, 0), (0x1d, 1), (0x1d, 2), (0x1a, 0), (0x1a, 1)];
-        crate::southbridge::ich::enable_uhci_controllers(&UHCI, &usb.uhci);
+        ich::enable_uhci_controllers(&UHCI, &usb.uhci);
         fstart_log::info!("intel-ich8: USB init complete");
     }
 
     fn hda_init(&self, config: &HdaConfig) {
-        crate::southbridge::ich::init_hda_ich8_ich9(
-            "intel-ich8",
-            ich8::HDA_DEV,
-            ich8::HDA_FUNC,
-            config,
-        );
+        ich::init_hda_ich8_ich9("intel-ich8", ich8::HDA_DEV, ich8::HDA_FUNC, config);
     }
 
     fn pcie_port_cir_init(&self) {
@@ -1126,31 +1043,16 @@ impl IntelIch8 {
         }
         rcba.regs().rpfn.set(rpfn);
         self.pcie_slot_config();
-        self.pcie_aspm_lock();
+        ich::lock_pcie_aspm();
         fstart_log::info!("intel-ich8: PCIe root port init complete");
     }
 
     fn pcie_slot_config(&self) {
-        crate::southbridge::ich::configure_pcie_slots(
-            &self.config.pcie_slots,
-            &self.config.pcie_power_limits,
-        );
-    }
-
-    fn pcie_aspm_lock(&self) {
-        crate::southbridge::ich::lock_pcie_aspm();
-    }
-
-    fn pci_bridge_init(&self) {
-        crate::southbridge::ich::init_pci_bridge();
-    }
-
-    fn isa_dma_init(&self) {
-        crate::southbridge::ich::init_isa_dma();
+        ich::configure_pcie_slots(&self.config.pcie_slots, &self.config.pcie_power_limits);
     }
 
     fn i8259_init(&self) {
-        crate::southbridge::ich::init_i8259_sci_irq9();
+        ich::init_i8259_sci_irq9();
     }
 
     fn enable_acpi_pm1(&self) {
@@ -1188,7 +1090,7 @@ impl IntelIch8 {
     }
 
     fn clear_pci_command(dev: u8, func: u8) {
-        crate::southbridge::ich::clear_pci_command(dev, func);
+        ich::clear_pci_command(dev, func);
     }
 
     fn clear_disabled_device_commands(&self) {
@@ -1236,22 +1138,18 @@ impl IntelIch8 {
         {
             return false;
         }
-        crate::southbridge::ich::detect_s3_resume(&self.pm())
+        ich::detect_s3_resume(&self.pm())
     }
 
     fn write_pirq_routes(&self) {
         let lpc = self.lpc_regs();
-        crate::southbridge::ich::write_pirq_routes(
-            &lpc.pirqa_rout,
-            &lpc.pirqe_rout,
-            &self.config.pirq_routing,
-        );
+        ich::write_pirq_routes(&lpc.pirqa_rout, &lpc.pirqe_rout, &self.config.pirq_routing);
     }
 
     fn configure_io_traps(&self) {
         let rcba = self.rcba();
         let regs = rcba.regs();
-        crate::southbridge::ich::program_io_traps(
+        ich::program_io_traps(
             [
                 (&regs.iotr0_lo, &regs.iotr0_hi),
                 (&regs.iotr1_lo, &regs.iotr1_hi),
@@ -1280,7 +1178,7 @@ impl IntelIch8 {
         rcba.regs().d27ir.set(routing.ir_value(0x1b));
         rcba.regs().d26ir.set(routing.ir_value(0x1a));
         rcba.regs().d25ir.set(routing.ir_value(0x19));
-        self.enable_ioapic();
+        ich::enable_ioapic(&self.rcba().regs().oic);
     }
 }
 
@@ -1370,7 +1268,10 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
         self.reset_watchdog_and_cmos();
-        self.program_lpc_decode();
+        let lpc = self.lpc_regs();
+        lpc.serirq_cntl.set(0xd0);
+        lpc.decode
+            .program(&self.config.lpc_decode, ich::LpcEnable::Ich8);
         self.setup_gpios();
         Ok(())
     }
@@ -1393,7 +1294,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.early_chipset_settings();
         self.pm().write32(GPE0_STS_ICH8, 0xffff_ffff);
         self.pm().write32(GPE0_EN_ICH8, self.config.gpe0_en);
-        self.enable_hpet();
+        ich::enable_hpet(&self.rcba().regs().hptc);
         if let Some(sata) = self.sata().as_ref() {
             self.sata_enable(sata);
         }
@@ -1447,7 +1348,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.early_chipset_settings();
         self.pcie_init();
-        self.pci_bridge_init();
+        ich::init_pci_bridge();
         self.usb_init();
         if let Some(ide) = self.config.ide {
             crate::southbridge::ide::init(&IdeConfig {
@@ -1480,7 +1381,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
 impl FirmwareImageProvider for IntelIch8 {
     fn firmware_image(&self) -> Result<FirmwareImage, ServiceError> {
         // SAFETY: RCBA (and its SPIBAR window) is mapped during early init.
-        unsafe { crate::southbridge::ich::ifd_firmware_image(self.spibar_base(), "intel-ich8") }
+        unsafe { ich::ifd_firmware_image(self.spibar_base(), "intel-ich8") }
     }
 }
 
@@ -1489,9 +1390,7 @@ impl IntelIch8 {
     /// build-time layout, before trusting the boot medium's regions.
     pub fn verify_flash_layout(&self, expected: &FlashLayout) -> Result<(), ServiceError> {
         // SAFETY: RCBA (and its SPIBAR window) is mapped during early init.
-        unsafe {
-            crate::southbridge::ich::verify_flash_layout(self.spibar_base(), "intel-ich8", expected)
-        }
+        unsafe { ich::verify_flash_layout(self.spibar_base(), "intel-ich8", expected) }
     }
 }
 

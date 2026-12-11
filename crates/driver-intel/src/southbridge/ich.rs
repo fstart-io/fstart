@@ -15,6 +15,139 @@ use super::lpc::IoTrapConfig;
 use super::pmio_ich as pmio;
 use super::smbus::I801SmBus;
 
+register_bitfields! [u32,
+    /// ICH8/9 RCBA 0x3404, 32-bit HPET configuration.
+    pub HPTC [
+        ADDRESS_SELECT OFFSET(0) NUMBITS(2) [],
+        ENABLE OFFSET(7) NUMBITS(1) []
+    ],
+    /// ICH8/9 RCBA 0x0234, 32-bit DMI control.
+    pub DMIC [
+        VIRTUAL_CHANNEL_ENABLE OFFSET(0) NUMBITS(2) []
+    ],
+    /// ICH8/9 RCBA 0x38c0, 32-bit SPI prefetch control.
+    pub SPI_PREFETCH_REG [
+        ENABLE OFFSET(0) NUMBITS(3) []
+    ],
+    /// ICH8/9 RCBA 0x341c, 32-bit clock gating control.
+    pub CG [
+        PCIE_DMI OFFSET(0) NUMBITS(5) [],
+        PCI OFFSET(16) NUMBITS(1) [],
+        SATA_HIGH OFFSET(17) NUMBITS(2) [],
+        EHCI OFFSET(19) NUMBITS(1) [],
+        EHCI_STATIC OFFSET(20) NUMBITS(1) [],
+        HDA_STATIC OFFSET(21) NUMBITS(1) [],
+        HDA OFFSET(22) NUMBITS(1) [],
+        LAN_STATIC OFFSET(23) NUMBITS(1) [],
+        SATA_LOW OFFSET(24) NUMBITS(4) [],
+        UHCI OFFSET(28) NUMBITS(2) [],
+        LPC OFFSET(31) NUMBITS(1) []
+    ]
+];
+
+register_bitfields! [u8,
+    /// ICH8/9 RCBA 0x31ff, 8-bit other interrupt control.
+    pub OIC_REG [
+        AEN OFFSET(0) NUMBITS(1) [],
+        OAEN OFFSET(1) NUMBITS(1) []
+    ]
+];
+
+register_bitfields! [u16,
+    /// ICH8/9 LPC PCI 0x82, 16-bit fixed I/O decode enables.
+    LPC_EN [
+        COMA OFFSET(0) NUMBITS(1) [],
+        COMB OFFSET(1) NUMBITS(1) [],
+        LPT OFFSET(2) NUMBITS(1) [],
+        FDD OFFSET(3) NUMBITS(1) [],
+        GAME OFFSET(8) NUMBITS(2) [],
+        KBC OFFSET(10) NUMBITS(1) [],
+        MC OFFSET(11) NUMBITS(1) [],
+        CNF1 OFFSET(12) NUMBITS(1) [],
+        CNF2 OFFSET(13) NUMBITS(1) []
+    ]
+];
+
+register_structs! {
+    /// ICH8/9 LPC PCI decode registers, starting at 0x80.
+    pub LpcDecodeRegs {
+        (0x00 => fixed: MmioReadWrite<u16>),
+        (0x02 => enable: MmioReadWrite<u16, LPC_EN::Register>),
+        (0x04 => generic: [MmioReadWrite<u32>; 4]),
+        (0x14 => @END),
+    }
+}
+
+pub(crate) enum LpcEnable {
+    Ich8,
+    Ich9,
+}
+
+impl LpcDecodeRegs {
+    pub(crate) fn program(&self, config: &super::lpc::LpcDecodeConfig, chipset: LpcEnable) {
+        let mut enable = LPC_EN::CNF2::SET
+            + LPC_EN::CNF1::SET
+            + LPC_EN::MC::SET
+            + LPC_EN::KBC::SET
+            + LPC_EN::COMB::SET
+            + LPC_EN::COMA::SET;
+        if matches!(chipset, LpcEnable::Ich9) {
+            enable += LPC_EN::GAME.val(3);
+        }
+        if config.fixed_io.lpt.is_some() {
+            enable += LPC_EN::LPT::SET;
+        }
+        if config.fixed_io.fdd.is_some() {
+            enable += LPC_EN::FDD::SET;
+        }
+        self.fixed.set(config.fixed_io.encode());
+        self.enable.write(enable);
+        let ranges = config.generic_io.as_slice();
+        for (index, reg) in self.generic.iter().enumerate() {
+            reg.set(
+                ranges
+                    .get(index)
+                    .and_then(|range| range.encode())
+                    .unwrap_or(0),
+            );
+        }
+    }
+}
+
+pub(crate) fn enable_ioapic(oic: &MmioReadWrite<u8, OIC_REG::Register>) {
+    oic.write(OIC_REG::AEN::SET + OIC_REG::OAEN::SET);
+    let _ = oic.get();
+}
+
+pub(crate) fn enable_hpet(hptc: &MmioReadWrite<u32, HPTC::Register>) {
+    hptc.modify(HPTC::ENABLE::SET + HPTC::ADDRESS_SELECT.val(0));
+    let _ = hptc.get();
+    // SAFETY: HPTC address select zero decodes the UC HPET block here.
+    unsafe { fstart_arch::x86::hpet::Hpet::new(0xfed0_0000) }.enable();
+}
+
+pub(crate) fn enable_clock_gating(
+    dmic: &MmioReadWrite<u32, DMIC::Register>,
+    cg: &MmioReadWrite<u32, CG::Register>,
+    prefetch: &MmioReadWrite<u32, SPI_PREFETCH_REG::Register>,
+) {
+    dmic.modify(DMIC::VIRTUAL_CHANNEL_ENABLE.val(3));
+    cg.modify(
+        CG::LPC::SET
+            + CG::UHCI.val(3)
+            + CG::SATA_LOW.val(15)
+            + CG::LAN_STATIC::SET
+            + CG::HDA::SET
+            + CG::HDA_STATIC::CLEAR
+            + CG::EHCI_STATIC::CLEAR
+            + CG::EHCI::SET
+            + CG::SATA_HIGH.val(3)
+            + CG::PCI::SET
+            + CG::PCIE_DMI.val(31),
+    );
+    prefetch.modify(SPI_PREFETCH_REG::ENABLE.val(7));
+}
+
 /// ICH PCIe root-port PCI device number (`D28:F0..F5`).
 const PCIE_DEV: u8 = 0x1c;
 /// ICH PCI-to-PCI bridge PCI device/function (`D30:F0`).
