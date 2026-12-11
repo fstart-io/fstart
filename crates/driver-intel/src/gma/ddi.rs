@@ -516,7 +516,7 @@ pub const fn hsw_ddi_buffer_table_kind(
             }
             DdiPort::E => Ok(HswDdiBufferTableKind::HaswellFdi),
         },
-        Cpu::Broadwell => match ddi {
+        Cpu::Broadwell | Cpu::BroadwellUlt | Cpu::BroadwellUlx => match ddi {
             DdiPort::A if edp_low_voltage_swing => Ok(HswDdiBufferTableKind::BroadwellEdpLowVswing),
             DdiPort::A | DdiPort::B | DdiPort::C | DdiPort::D => {
                 Ok(HswDdiBufferTableKind::BroadwellDp)
@@ -547,7 +547,7 @@ pub fn hsw_ddi_buffer_translations(
             .get(hdmi_translation as usize)
             .copied()
             .ok_or(GmaError::InvalidConfig)?,
-        Cpu::Broadwell => BROADWELL_TRANS_HDMI
+        Cpu::Broadwell | Cpu::BroadwellUlt | Cpu::BroadwellUlx => BROADWELL_TRANS_HDMI
             .get(hdmi_translation as usize)
             .copied()
             .ok_or(GmaError::InvalidConfig)?,
@@ -1637,7 +1637,12 @@ pub fn hsw_hdmi_init_sequence_plan(
     } = params;
     if !matches!(
         cpu,
-        Cpu::Haswell | Cpu::HaswellUlt | Cpu::HaswellUlx | Cpu::Broadwell
+        Cpu::Haswell
+            | Cpu::HaswellUlt
+            | Cpu::HaswellUlx
+            | Cpu::Broadwell
+            | Cpu::BroadwellUlt
+            | Cpu::BroadwellUlx
     ) {
         return Err(GmaError::UnsupportedPlatform);
     }
@@ -1761,7 +1766,12 @@ pub fn hsw_dp_init_sequence_plan(
     } = params;
     if !matches!(
         cpu,
-        Cpu::Haswell | Cpu::HaswellUlt | Cpu::HaswellUlx | Cpu::Broadwell
+        Cpu::Haswell
+            | Cpu::HaswellUlt
+            | Cpu::HaswellUlx
+            | Cpu::Broadwell
+            | Cpu::BroadwellUlt
+            | Cpu::BroadwellUlx
     ) {
         return Err(GmaError::UnsupportedPlatform);
     }

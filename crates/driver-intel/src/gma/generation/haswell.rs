@@ -150,6 +150,19 @@ const LCPLL_CTL_CD_FREQ_SEL_MASK: u32 = 3 << 26;
 const LCPLL_CTL_CD_FREQ_SEL_HSW_ALT: u32 = 1 << 26;
 
 const DEFAULT_HASWELL_HDMI_TRANSLATION: u8 = 6;
+const DEFAULT_BROADWELL_HDMI_TRANSLATION: u8 = 7;
+const PCODE_MAILBOX: usize = 0x138124;
+const PCODE_DATA0: usize = 0x138128;
+const PCODE_DATA1: usize = 0x13812c;
+const PCODE_READY: u32 = 1 << 31;
+const DISPLAY_IPS_CONTROL: u32 = 0x19;
+const POLL_TIMEOUT_IPS_US: u32 = 42_000;
+const BDW_SRD_REGS: [(usize, usize); 4] = [
+    (0x6f800, 0x6f840), // Transcoder eDP
+    (0x60800, 0x60840), // Transcoder A
+    (0x61800, 0x61840), // Transcoder B
+    (0x62800, 0x62840), // Transcoder C
+];
 const DEFAULT_BACKLIGHT_PWM_HZ: u32 = 200;
 const DEFAULT_BACKLIGHT_DUTY_PERCENT: u8 = 100;
 
@@ -336,13 +349,23 @@ pub(crate) const fn rawclk_hz(cpu: Cpu) -> u64 {
     }
 }
 
-/// Decode Haswell CDCLK in Hz from `LCPLL_CTL` (`0x130040`) and CPU SKU.
+/// Decode Haswell or Broadwell CDCLK in Hz from `LCPLL_CTL` (`0x130040`) and CPU SKU.
 ///
-/// Mirrors libgfxinit `HW.GFX.GMA.Power_And_Clocks.Get_Cur_CDClk` for Haswell:
-/// when `LCPLL_CTL` bits 27:26 equal `1` (`HSW_ALTERNATE`), ULX runs at
-/// 337.5 MHz, ULT at 450 MHz, and Traditional at 540 MHz; otherwise 450 MHz.
+/// Mirrors libgfxinit `HW.GFX.GMA.Power_And_Clocks.Get_Cur_CDClk`:
+/// - On Haswell, `LCPLL_CTL[27:26] == 1` (`HSW_ALTERNATE`) selects 337.5 MHz
+///   (ULX), 450 MHz (ULT), or 540 MHz (Trad); otherwise 450 MHz.
+/// - On Broadwell, `LCPLL_CTL[27:26]` directly encodes 0 => 450 MHz,
+///   1 => 540 MHz, 2 => 337.5 MHz, 3 => 675 MHz.
 pub(crate) const fn decode_cdclk_hz(cpu: Cpu, lcpll_ctl: u32) -> u64 {
-    if (lcpll_ctl & LCPLL_CTL_CD_FREQ_SEL_MASK) == LCPLL_CTL_CD_FREQ_SEL_HSW_ALT {
+    let sel = (lcpll_ctl & LCPLL_CTL_CD_FREQ_SEL_MASK) >> 26;
+    if cpu.is_broadwell() {
+        match sel {
+            0 => 450_000_000,
+            1 => 540_000_000,
+            2 => 337_500_000,
+            _ => 675_000_000,
+        }
+    } else if (lcpll_ctl & LCPLL_CTL_CD_FREQ_SEL_MASK) == LCPLL_CTL_CD_FREQ_SEL_HSW_ALT {
         match cpu {
             Cpu::HaswellUlx => 337_500_000,
             Cpu::HaswellUlt => 450_000_000,
@@ -358,12 +381,13 @@ pub(crate) fn detect_cdclk_hz<M: HaswellMmio>(mmio: &M, cpu: Cpu) -> u64 {
     decode_cdclk_hz(cpu, mmio.read32(LCPLL_CTL))
 }
 
-/// Whether the Haswell Power Down Well (PDW) is required for `(port, pipe, scaled)`.
+/// Whether the Haswell/Broadwell Power Down Well (PDW) is required for `(cpu, port, pipe, scaled)`.
 ///
-/// Matches libgfxinit `Need_PDW`: eDP on Pipe A without scaling runs purely in
-/// the Always-On well; any other port, pipe B/C, or scaled eDP requires PDW.
-pub(crate) const fn need_pdw(port: Port, pipe: Pipe, scaled: bool) -> bool {
-    !matches!(port, Port::Edp) || !matches!(pipe, Pipe::A) || scaled
+/// Matches libgfxinit `Need_PDW`: eDP on Pipe A runs purely in the Always-On
+/// well unless scaling on Haswell (`Use_PDW_For_EDP_Scaling`); Broadwell scales
+/// eDP on Pipe A without PDW.
+pub(crate) const fn need_pdw(cpu: Cpu, port: Port, pipe: Pipe, scaled: bool) -> bool {
+    !matches!(port, Port::Edp) || !matches!(pipe, Pipe::A) || (scaled && cpu.is_haswell())
 }
 
 /// Detected Haswell digital/analog port straps from `DDI_BUF_CTL_A` and `SFUSE_STRAP`.
@@ -405,14 +429,33 @@ pub(crate) fn detect_ports<M: HaswellMmio>(mmio: &M, cpu: Cpu) -> HaswellDetecte
     decode_detected_ports(cpu, mmio.read32(DDI_BUF_CTL_A), mmio.read32(SFUSE_STRAP))
 }
 
-/// Disable PSR (`SRD_CTL`) and, on ULT/ULX, IPS (`IPS_CTL` + 20 ms wait).
+/// Disable PSR (`SRD_CTL` on Haswell, per-transcoder `SRD_CTL_*` on Broadwell)
+/// and IPS (`IPS_CTL` directly on Haswell-LP, PCODE `0x19` mailbox on Broadwell).
 pub(crate) fn pre_all_off<M: HaswellMmio>(mmio: &mut M, cpu: Cpu) {
-    if (mmio.read32(SRD_CTL) & SRD_CTL_ENABLE) != 0 {
+    if cpu.is_broadwell() {
+        for (ctl, status) in BDW_SRD_REGS {
+            if (mmio.read32(ctl) & SRD_CTL_ENABLE) != 0 {
+                mmio.update32(ctl, SRD_CTL_ENABLE, 0);
+                let _ = mmio.poll_mask(status, SRD_STATUS_STATE_MASK, 0, POLL_TIMEOUT_PSR_US);
+            }
+        }
+    } else if (mmio.read32(SRD_CTL) & SRD_CTL_ENABLE) != 0 {
         mmio.update32(SRD_CTL, SRD_CTL_ENABLE, 0);
         let _ = mmio.poll_mask(SRD_STATUS, SRD_STATUS_STATE_MASK, 0, POLL_TIMEOUT_PSR_US);
     }
-    if cpu.is_haswell_lp() && (mmio.read32(IPS_CTL) & IPS_CTL_ENABLE) != 0 {
-        mmio.update32(IPS_CTL, IPS_CTL_ENABLE, 0);
+    let has_ips = cpu.is_broadwell() || cpu.is_haswell_lp();
+    if has_ips && (mmio.read32(IPS_CTL) & IPS_CTL_ENABLE) != 0 {
+        if cpu.is_broadwell() {
+            if mmio.poll_mask(PCODE_MAILBOX, PCODE_READY, 0, POLL_TIMEOUT_IPS_US) {
+                mmio.write32(PCODE_DATA0, 0);
+                mmio.write32(PCODE_DATA1, 0);
+                mmio.write32(PCODE_MAILBOX, PCODE_READY | DISPLAY_IPS_CONTROL);
+                let _ = mmio.poll_mask(PCODE_MAILBOX, PCODE_READY, 0, POLL_TIMEOUT_IPS_US);
+            }
+            let _ = mmio.poll_mask(IPS_CTL, IPS_CTL_ENABLE, 0, POLL_TIMEOUT_IPS_US);
+        } else {
+            mmio.update32(IPS_CTL, IPS_CTL_ENABLE, 0);
+        }
         mmio.delay_us(20_000);
     }
 }
@@ -702,9 +745,9 @@ const fn trans_clk_sel_for_ddi(ddi: DdiPort) -> u32 {
     }
 }
 
-const fn edp_select_bits(pipe: Pipe, scaled: bool) -> u32 {
+const fn edp_select_bits(cpu: Cpu, pipe: Pipe, scaled: bool) -> u32 {
     match pipe {
-        Pipe::A if !scaled => DDI_FUNC_CTL_EDP_SELECT_ALWAYS_ON,
+        Pipe::A if !(scaled && cpu.is_haswell()) => DDI_FUNC_CTL_EDP_SELECT_ALWAYS_ON,
         Pipe::A => DDI_FUNC_CTL_EDP_SELECT_PIPE_A,
         Pipe::B => DDI_FUNC_CTL_EDP_SELECT_PIPE_B,
         Pipe::C => DDI_FUNC_CTL_EDP_SELECT_PIPE_C,
@@ -725,7 +768,12 @@ pub(crate) fn init_ddi_buf_trans<M: HaswellMmio>(
     cpu: Cpu,
     ddi: DdiPort,
 ) -> Result<(), GmaError> {
-    let table = hsw_ddi_buffer_translations(cpu, ddi, false, DEFAULT_HASWELL_HDMI_TRANSLATION)?;
+    let hdmi_index = if cpu.is_broadwell() {
+        DEFAULT_BROADWELL_HDMI_TRANSLATION
+    } else {
+        DEFAULT_HASWELL_HDMI_TRANSLATION
+    };
+    let table = hsw_ddi_buffer_translations(cpu, ddi, false, hdmi_index)?;
     let base = ddi.buf_trans_base();
     for (index, &word) in table.iter().enumerate() {
         mmio.write32(base + index * 4, word);
@@ -754,24 +802,28 @@ pub(crate) fn digital_off<M: HaswellMmio>(mmio: &mut M, ddi: DdiPort) {
     mmio.write32(port_clk_sel_reg, PORT_CLK_SEL_NONE);
 }
 
-fn disable_transcoder<M: HaswellMmio>(mmio: &mut M, trans: Transcoder) {
+fn disable_transcoder<M: HaswellMmio>(mmio: &mut M, cpu: Cpu, trans: Transcoder) {
     let regs = trans.regs();
     let enabled = (mmio.read32(regs.conf) & TRANS_CONF_ENABLE) != 0;
     if enabled {
         mmio.update32(regs.conf, TRANS_CONF_ENABLE, 0);
     }
-    let _ = mmio.poll_mask(
-        regs.conf,
-        TRANS_CONF_ENABLED_STATUS,
-        0,
-        POLL_TIMEOUT_PIPE_OFF_US,
-    );
+    // Broadwell workaround: TRANS_CONF_ENABLED_STATUS may read stuck if the
+    // pipe was never enabled since reset.
+    if !cpu.is_broadwell() || enabled {
+        let _ = mmio.poll_mask(
+            regs.conf,
+            TRANS_CONF_ENABLED_STATUS,
+            0,
+            POLL_TIMEOUT_PIPE_OFF_US,
+        );
+    }
     if (mmio.read32(regs.ddi_func_ctl) & DDI_FUNC_CTL_ENABLE) != 0 {
         mmio.write32(regs.ddi_func_ctl, 0);
     }
 }
 
-fn disable_pipe_transcoders<M: HaswellMmio>(mmio: &mut M, pipe: Pipe) {
+fn disable_pipe_transcoders<M: HaswellMmio>(mmio: &mut M, cpu: Cpu, pipe: Pipe) {
     let edp_func = mmio.read32(Transcoder::Edp.regs().ddi_func_ctl) & DDI_FUNC_CTL_EDP_SELECT_MASK;
     let edp_bound_to_pipe = match pipe {
         Pipe::A => {
@@ -782,9 +834,9 @@ fn disable_pipe_transcoders<M: HaswellMmio>(mmio: &mut M, pipe: Pipe) {
         Pipe::C => edp_func == DDI_FUNC_CTL_EDP_SELECT_PIPE_C,
     };
     if edp_bound_to_pipe {
-        disable_transcoder(mmio, Transcoder::Edp);
+        disable_transcoder(mmio, cpu, Transcoder::Edp);
     }
-    disable_transcoder(mmio, Transcoder::for_pipe(pipe));
+    disable_transcoder(mmio, cpu, Transcoder::for_pipe(pipe));
     if let Some(clk_sel) = Transcoder::for_pipe(pipe).regs().clk_sel {
         mmio.write32(clk_sel, TRANS_CLK_SEL_NONE);
     }
@@ -1138,7 +1190,7 @@ pub(crate) fn clean_state<M: HaswellMmio>(mmio: &mut M, cpu: Cpu) {
 
     for pipe in [Pipe::A, Pipe::B, Pipe::C] {
         disable_pipe_planes_and_pfit(mmio, pipe);
-        disable_pipe_transcoders(mmio, pipe);
+        disable_pipe_transcoders(mmio, cpu, pipe);
     }
 
     let ddis: &[DdiPort] = if cpu.is_haswell_lp() {
@@ -1176,7 +1228,7 @@ pub(crate) fn prepare_port_probe_on<M: HaswellMmio>(
     outputs: &[OutputConfig],
     _vbt: Option<&[u8]>,
 ) {
-    if !cpu.is_haswell() {
+    if !cpu.is_haswell_family() {
         return;
     }
     let wants_non_edp = outputs
@@ -1202,7 +1254,7 @@ pub(crate) fn cleanup_unused_panel_probe_on<M: HaswellMmio>(
     outputs: &[OutputConfig],
     resolved_ports: &[Option<Port>],
 ) {
-    if !cpu.is_haswell() {
+    if !cpu.is_haswell_family() {
         return;
     }
     let wants_edp = outputs
@@ -1244,7 +1296,7 @@ pub(crate) fn init_output<M: HaswellMmio, A: HaswellAux>(
     scaling: ScalingPolicy,
     vbt: Option<&[u8]>,
 ) -> Result<(), GmaError> {
-    if !cpu.is_haswell() {
+    if !cpu.is_haswell_family() {
         return Err(GmaError::UnsupportedPlatform);
     }
     let ddi = DdiPort::from_port(port)?;
@@ -1257,7 +1309,7 @@ pub(crate) fn init_output<M: HaswellMmio, A: HaswellAux>(
     }
 
     let scaled = scaler::requires_scaling(surface, mode);
-    if need_pdw(port, pipe, scaled) {
+    if need_pdw(cpu, port, pipe, scaled) {
         pdw_on(mmio);
     }
 
@@ -1358,6 +1410,12 @@ pub(crate) fn init_output<M: HaswellMmio, A: HaswellAux>(
     mmio.write32(base + 0x180, DSPCNTR_ENABLE | plane_fmt);
     mmio.write32(base + 0x19c, surface.plane_surface_offset());
 
+    if cpu.is_broadwell() {
+        // Broadwell moved pipe BPC/dither config from PIPECONF to PIPE_MISC
+        // (offset +0x30 from pipe base); 0 selects 8 bpc with dithering off.
+        mmio.write32(base + 0x30, 0);
+    }
+
     // Configure & enable TRANS_DDI_FUNC_CTL, then TRANS_CONF (no BPC in PIPECONF).
     let ddi_select = match ddi {
         DdiPort::A => 0,
@@ -1381,7 +1439,7 @@ pub(crate) fn init_output<M: HaswellMmio, A: HaswellAux>(
         0
     });
     let edp_sel = if trans == Transcoder::Edp {
-        edp_select_bits(pipe, scaled)
+        edp_select_bits(cpu, pipe, scaled)
     } else {
         0
     };
@@ -1432,7 +1490,7 @@ pub(crate) fn disable_output_on<M: HaswellMmio>(
         panel_off(mmio);
     }
     disable_pipe_planes_and_pfit(mmio, pipe);
-    disable_pipe_transcoders(mmio, pipe);
+    disable_pipe_transcoders(mmio, cpu, pipe);
     digital_off(mmio, ddi);
 
     // Disable WRPLLs that are no longer referenced by any active DDI port.
@@ -1699,20 +1757,23 @@ pub(crate) fn dp_modeset_plan(params: HswDpInitParams) -> Result<HswDdiModesetPl
 
 const fn power_clock_plan(cpu: Cpu, port: Port) -> Result<HswPowerClockPlan, GmaError> {
     match cpu {
-        Cpu::Haswell | Cpu::HaswellUlt | Cpu::HaswellUlx | Cpu::Broadwell => {
-            Ok(HswPowerClockPlan {
-                cpu,
+        Cpu::Haswell
+        | Cpu::HaswellUlt
+        | Cpu::HaswellUlx
+        | Cpu::Broadwell
+        | Cpu::BroadwellUlt
+        | Cpu::BroadwellUlx => Ok(HswPowerClockPlan {
+            cpu,
+            port,
+            uses_aux_power: matches!(
                 port,
-                uses_aux_power: matches!(
-                    port,
-                    Port::Edp | Port::DpA | Port::DpB | Port::DpC | Port::DpD
-                ),
-                requires_pch_power: matches!(
-                    port,
-                    Port::HdmiA | Port::HdmiB | Port::HdmiC | Port::DpB | Port::DpC | Port::DpD
-                ),
-            })
-        }
+                Port::Edp | Port::DpA | Port::DpB | Port::DpC | Port::DpD
+            ),
+            requires_pch_power: matches!(
+                port,
+                Port::HdmiA | Port::HdmiB | Port::HdmiC | Port::DpB | Port::DpC | Port::DpD
+            ),
+        }),
         _ => Err(GmaError::UnsupportedPlatform),
     }
 }
@@ -2034,11 +2095,12 @@ mod tests {
 
     #[test]
     fn haswell_need_pdw_matches_libgfxinit() {
-        assert!(!need_pdw(Port::Edp, Pipe::A, false));
-        assert!(need_pdw(Port::Edp, Pipe::A, true));
-        assert!(need_pdw(Port::Edp, Pipe::B, false));
-        assert!(need_pdw(Port::HdmiA, Pipe::A, false));
-        assert!(need_pdw(Port::DpB, Pipe::A, false));
+        assert!(!need_pdw(Cpu::Haswell, Port::Edp, Pipe::A, false));
+        assert!(need_pdw(Cpu::Haswell, Port::Edp, Pipe::A, true));
+        assert!(!need_pdw(Cpu::Broadwell, Port::Edp, Pipe::A, true));
+        assert!(need_pdw(Cpu::Haswell, Port::Edp, Pipe::B, false));
+        assert!(need_pdw(Cpu::Haswell, Port::HdmiA, Pipe::A, false));
+        assert!(need_pdw(Cpu::Haswell, Port::DpB, Pipe::A, false));
     }
 
     #[test]

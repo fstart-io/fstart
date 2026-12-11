@@ -48,8 +48,12 @@ pub enum Cpu {
     HaswellUlt,
     /// Haswell-ULX (Y-series ultra-low-power) platform.
     HaswellUlx,
-    /// Broadwell platform.
+    /// Broadwell desktop/mobile (Traditional/Halo) platform.
     Broadwell,
+    /// Broadwell-ULT (U-series low-power) platform.
+    BroadwellUlt,
+    /// Broadwell-ULX (Y-series ultra-low-power) platform.
+    BroadwellUlx,
     /// Broxton platform.
     Broxton,
     /// Skylake platform.
@@ -91,10 +95,29 @@ impl Cpu {
         matches!(self, Self::Haswell | Self::HaswellUlt | Self::HaswellUlx)
     }
 
-    /// Return `true` for Haswell low-power SKUs (ULT or ULX, paired with Lynx Point-LP).
+    /// Return `true` for any Broadwell SKU (Traditional/Halo, ULT, or ULX).
+    #[must_use]
+    pub const fn is_broadwell(self) -> bool {
+        matches!(
+            self,
+            Self::Broadwell | Self::BroadwellUlt | Self::BroadwellUlx
+        )
+    }
+
+    /// Return `true` for any CPU handled by the Haswell/Broadwell GMA executor.
+    #[must_use]
+    pub const fn is_haswell_family(self) -> bool {
+        self.is_haswell() || self.is_broadwell()
+    }
+
+    /// Return `true` for Haswell/Broadwell low-power SKUs (ULT or ULX, paired
+    /// with Lynx Point-LP or Wildcat Point-LP).
     #[must_use]
     pub const fn is_haswell_lp(self) -> bool {
-        matches!(self, Self::HaswellUlt | Self::HaswellUlx)
+        matches!(
+            self,
+            Self::HaswellUlt | Self::HaswellUlx | Self::BroadwellUlt | Self::BroadwellUlx
+        )
     }
 }
 
