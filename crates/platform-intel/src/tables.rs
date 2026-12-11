@@ -23,7 +23,7 @@ const EBDA_RSDP_OFFSET: usize = 0;
 
 /// The BDA pointer, our EBDA, and retained ACPI allocation are known RAM;
 /// arbitrary E820 reservations (including stolen memory and MMIO) are not.
-#[cfg(any(test, feature = "ramstage"))]
+#[cfg(any(test, feature = "bundle"))]
 pub(crate) fn wake_readable(
     entries: &[fstart_core::services::memory_detect::E820Entry],
     acpi: Option<(u64, u64)>,
@@ -111,7 +111,7 @@ fn print_acpi_table(data: &[u8]) {
     let sig = &data[..4];
     // Dumping FLOG at TRACE level would log the firmware log back into itself
     // and flood the serial console.
-    #[cfg(feature = "ramstage")]
+    #[cfg(feature = "bundle")]
     if sig == fstart_acpi::flog::SIGNATURE {
         return;
     }

@@ -240,7 +240,7 @@ impl crate::IntelPlatformConfig for BaytrailPlatform {
     }
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod stage {
     use super::*;
     use crate::{IntelChipsetConfig, IntelEarlyPlatform};
@@ -271,7 +271,7 @@ mod stage {
             WORK.take()
         }
 
-        #[cfg(feature = "bundle-bootblock")]
+        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();

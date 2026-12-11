@@ -119,7 +119,7 @@ pub(crate) fn load_stage_with_cache(
     }
 }
 
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn import_intel_directory(
     image_base: u64,
     image_size: usize,
@@ -174,12 +174,12 @@ pub(crate) fn running_reservations(
 /// Size of the warm-reset-preserved CrabEFI deferred variable buffer (128 KiB),
 /// placed immediately after the [`RegionKind::FirmwareStore`] window so it is
 /// disjoint from postcar, ramstage, the recreated store, and early memtest.
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) const DEFERRED_BUFFER_SIZE: u64 = 0x2_0000;
 
 /// Compute the physical DRAM window for CrabEFI's deferred variable journal
 /// right after the firmware store window.
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn deferred_buffer_region(
     geometry: IntelBootLayout<'static>,
 ) -> Result<fstart_core::layout::Region, ServiceError> {
@@ -215,7 +215,7 @@ pub(crate) fn deferred_buffer_region(
 ///
 /// Without this, Linux is free to allocate over the very bytes that postcar
 /// and the ramstage are reloaded into on wake.
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn reserve_firmware_memory(
     e820: &mut fstart_core::services::memory_detect::E820State,
     geometry: IntelBootLayout<'static>,
@@ -258,7 +258,7 @@ pub(crate) fn reserve_firmware_memory(
     Ok(reserved_deferred)
 }
 
-#[cfg(feature = "ramstage")]
+#[cfg(feature = "bundle")]
 pub(crate) fn install_intel_load_policy(
     entries: &[fstart_core::services::memory_detect::E820Entry],
     geometry: IntelBootLayout<'static>,

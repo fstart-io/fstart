@@ -446,7 +446,7 @@ impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
     }
 }
 
-#[cfg(feature = "stage")]
+#[cfg(feature = "bundle")]
 mod stage {
     use super::*;
     use crate::{IntelChipsetConfig, IntelEarlyPlatform};
