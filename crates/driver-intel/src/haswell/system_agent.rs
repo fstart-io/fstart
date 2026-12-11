@@ -653,7 +653,12 @@ impl IntelNorthbridgeDriver for Haswell {
         // BCLK calibration, and PCH power sharing must run before MP init,
         // before `BIOS_RESET_CPL`, and before PCH PM_SYNC is enabled.
         // SAFETY: Haswell VR MSRs are valid for this CPU family.
-        unsafe { self.config.vr.apply(self.config.memory.ult) };
+        unsafe {
+            self.config.vr.apply(
+                self.config.memory.ult,
+                fstart_arch::x86::cpu::intel::haswell::CpuGen::Haswell,
+            )
+        };
         if self.config.memory.ult {
             super::links::ult_power_sharing(rcba_base);
         }

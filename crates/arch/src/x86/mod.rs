@@ -233,7 +233,7 @@ fn amd_tsc_frequency_hz() -> Option<u64> {
     cpu::amd::msr::tsc_mhz(&msr).map(|mhz| u64::from(mhz) * 1_000_000)
 }
 
-/// Nehalem through Haswell: the TSC runs at the maximum non-turbo ratio
+/// Nehalem through Broadwell: the TSC runs at the maximum non-turbo ratio
 /// (`MSR_PLATFORM_INFO[15:8]`) times the base clock, 133 MHz before Sandy
 /// Bridge and 100 MHz after (coreboot `cpu/intel/common/fsb.c`).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -244,7 +244,7 @@ fn platform_info_tsc_frequency_hz() -> Option<u64> {
     }
     let bclk_khz: u64 = match family_model() {
         (6, 0x1a | 0x1e | 0x1f | 0x2e | 0x25 | 0x2c | 0x2f) => 133_333,
-        (6, 0x2a | 0x2d | 0x3a | 0x3e | 0x3c | 0x45 | 0x46) => 100_000,
+        (6, 0x2a | 0x2d | 0x3a | 0x3e | 0x3c | 0x3d | 0x45 | 0x46 | 0x47) => 100_000,
         // Skylake/Kaby Lake desktop parts report no crystal in CPUID 0x15.
         (6, 0x4e | 0x5e | 0x8e | 0x9e) => 100_000,
         _ => return None,
