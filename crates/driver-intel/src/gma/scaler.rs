@@ -360,11 +360,10 @@ pub const fn caps_for(cpu: Cpu) -> ScalerCaps {
             implemented: true,
             single_global_scaler: false,
         },
-        Cpu::Broadwell => ScalerCaps {
-            // Broadwell still uses a PCH-style panel fitter in the libgfxinit
-            // model. Do not group it with Skylake+ pipe scalers.
+        Cpu::Broadwell | Cpu::BroadwellUlt | Cpu::BroadwellUlx => ScalerCaps {
+            // Broadwell uses a PCH-style panel fitter programmed by `generation::haswell`.
             kind: Some(ScalerKind::IronlakePanelFitter),
-            implemented: false,
+            implemented: true,
             single_global_scaler: false,
         },
         Cpu::Skylake | Cpu::Kabylake => ScalerCaps {
@@ -1357,9 +1356,6 @@ mod tests {
             },
             ScalingPolicy::PreserveAspect,
         );
-        assert_eq!(
-            broadwell.validate_current(),
-            Err(GmaError::UnsupportedPlatform)
-        );
+        assert_eq!(broadwell.validate_current(), Ok(()));
     }
 }

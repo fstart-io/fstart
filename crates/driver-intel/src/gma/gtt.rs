@@ -81,7 +81,9 @@ pub(crate) const fn gtt_pte_encoding(cpu: Cpu) -> Option<GttPteEncoding> {
         | Cpu::HaswellUlt
         | Cpu::HaswellUlx => Some(GttPteEncoding::Bits32),
         // Broadwell and later use 64-bit PTEs (libgfxinit Has_64bit_GTT := Broadwell_On).
-        Cpu::Skylake | Cpu::Kabylake => Some(GttPteEncoding::Gen9),
+        Cpu::Broadwell | Cpu::BroadwellUlt | Cpu::BroadwellUlx | Cpu::Skylake | Cpu::Kabylake => {
+            Some(GttPteEncoding::Gen9)
+        }
         _ => None,
     }
 }
@@ -104,7 +106,9 @@ pub(crate) const fn gtt_pte_offset(cpu: Cpu) -> Option<usize> {
         | Cpu::HaswellUlt
         | Cpu::HaswellUlx => Some(0x0020_0000),
         // libgfxinit MMIO_GTT_64_Offset.
-        Cpu::Skylake | Cpu::Kabylake => Some(0x0080_0000),
+        Cpu::Broadwell | Cpu::BroadwellUlt | Cpu::BroadwellUlx | Cpu::Skylake | Cpu::Kabylake => {
+            Some(0x0080_0000)
+        }
         _ => None,
     }
 }
@@ -587,7 +591,7 @@ pub(crate) fn flush_gfx(mmio: &Mmio) {
 
 /// Flush graphics/GTT writes for `cpu`, using `GFX_FLSH_CNTL_GEN6` on Haswell+.
 pub(crate) fn flush_gfx_for_cpu(mmio: &Mmio, cpu: Cpu) {
-    if cpu.is_haswell() {
+    if cpu.is_haswell_family() {
         mmio.write32(GFX_FLSH_CNTL_GEN6, GFX_FLSH_CNTL_GEN6_EN);
         mmio.posting_read(GFX_FLSH_CNTL_GEN6);
     } else {
@@ -743,8 +747,6 @@ mod tests {
             assert_eq!(gtt_pte_encoding(cpu), Some(GttPteEncoding::Bits32));
             assert_eq!(gtt_pte_offset(cpu), Some(0x0020_0000));
         }
-        assert!(gtt_pte_encoding(Cpu::Broadwell).is_none());
-        assert!(gtt_pte_offset(Cpu::Broadwell).is_none());
         assert_eq!(gtt_pte_offset(Cpu::Skylake), Some(0x0080_0000));
         assert_eq!(
             gtt_pte_encoding(Cpu::I945G),

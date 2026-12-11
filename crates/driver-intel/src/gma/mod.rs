@@ -266,7 +266,7 @@ pub const fn caps_for(cpu: Cpu) -> PlatformCaps {
             supports_displayport: true,
             requires_pineview_gmbus_clock_wa: false,
         },
-        Cpu::HaswellUlt | Cpu::HaswellUlx => PlatformCaps {
+        Cpu::HaswellUlt | Cpu::HaswellUlx | Cpu::BroadwellUlt | Cpu::BroadwellUlx => PlatformCaps {
             generation: Generation::Haswell,
             cpu,
             pipes: PIPES_ABC,
@@ -436,7 +436,7 @@ pub(crate) fn prepare_framebuffer(
 ) -> Result<(), GmaError> {
     let supported = match caps_for(cpu).generation {
         Generation::I945 | Generation::G45 | Generation::Ironlake | Generation::Skylake => true,
-        Generation::Haswell => cpu.is_haswell(),
+        Generation::Haswell => cpu.is_haswell_family(),
         _ => false,
     };
     if !supported {
@@ -489,11 +489,14 @@ pub(crate) fn mmio_from_validated_resources(resources: &GmaResources) -> mmio::M
 /// Reject a CPU from another generation than the executor `G`, or a
 /// generation without an executor, before touching display registers.
 pub(crate) fn validate_generation<G: GenerationOps>(cpu: Cpu) -> Result<(), GmaError> {
-    let executable = match G::GENERATION {
-        Generation::I945 | Generation::G45 | Generation::Ironlake | Generation::Skylake => true,
-        Generation::Haswell => cpu.is_haswell(),
-        _ => false,
-    };
+    let executable = matches!(
+        G::GENERATION,
+        Generation::I945
+            | Generation::G45
+            | Generation::Ironlake
+            | Generation::Haswell
+            | Generation::Skylake
+    );
     (executable && caps_for(cpu).generation == G::GENERATION)
         .then_some(())
         .ok_or(GmaError::UnsupportedPlatform)
@@ -532,6 +535,8 @@ const fn hdmi_max_dotclock_khz(cpu: Cpu) -> u32 {
         | Cpu::HaswellUlt
         | Cpu::HaswellUlx
         | Cpu::Broadwell
+        | Cpu::BroadwellUlt
+        | Cpu::BroadwellUlx
         | Cpu::Broxton
         | Cpu::Skylake
         | Cpu::Kabylake => 300_000,
@@ -777,7 +782,9 @@ mod tests {
         assert!(validate_generation::<Haswell>(Cpu::Haswell).is_ok());
         assert!(validate_generation::<Haswell>(Cpu::HaswellUlt).is_ok());
         assert!(validate_generation::<Haswell>(Cpu::HaswellUlx).is_ok());
-        assert!(validate_generation::<Haswell>(Cpu::Broadwell).is_err());
+        assert!(validate_generation::<Haswell>(Cpu::Broadwell).is_ok());
+        assert!(validate_generation::<Haswell>(Cpu::BroadwellUlt).is_ok());
+        assert!(validate_generation::<Haswell>(Cpu::BroadwellUlx).is_ok());
         assert!(validate_generation::<generation::skylake::Skylake>(Cpu::Skylake).is_ok());
         assert!(validate_generation::<generation::skylake::Skylake>(Cpu::Kabylake).is_ok());
         assert!(validate_generation::<generation::skylake::Skylake>(Cpu::Haswell).is_err());

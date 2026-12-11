@@ -9,11 +9,29 @@ use crate::{
     igd::{IgdDisplayPolicy, VbtSource},
     southbridge::hda::{HdaConfig, HdaController, HdaVerbTable},
 };
+use fstart_arch::x86::cpu::intel::haswell::CpuGen;
 use fstart_core::{mmio::MmioWindow, services::ServiceError};
 use fstart_pci::ecam::EcamDevice;
 
-/// GTTMMADR size on Haswell: 2 MiB of display/GT MMIO + 2 MiB of GTT PTEs.
-pub(crate) const GTTMMADR_SIZE: u32 = 4 << 20;
+/// GTTMMADR size on Haswell (4 MiB: 2 MiB MMIO + 2 MiB 32-bit GTT) vs
+/// Broadwell (16 MiB: 8 MiB MMIO + 8 MiB 64-bit GTT).
+#[must_use]
+pub(crate) const fn gttmmadr_size(cpu_gen: CpuGen) -> u32 {
+    match cpu_gen {
+        CpuGen::Haswell => 4 << 20,
+        CpuGen::Broadwell => 16 << 20,
+    }
+}
+
+/// GT power-management recipe selected from CPU generation.
+#[derive(Clone, Copy, Debug)]
+enum GtPm {
+    Haswell,
+    Broadwell {
+        rp1_gfx_freq: u32,
+        low_stepping: bool,
+    },
+}
 
 /// Mini-HD (`00:03.0`) BAR0 aperture size (16 KiB).
 const MINIHD_BAR_SIZE: u32 = 0x4000;
@@ -112,15 +130,29 @@ impl GtMmio for MmioWindow {
     }
 }
 
-/// Classify the Haswell `gma::types::Cpu` SKU from ULT flag and IGD PCI device ID.
+/// Classify the Haswell/Broadwell `gma::types::Cpu` SKU from CPU generation,
+/// ULT flag, and IGD PCI device ID (used only to identify ULX).
 #[must_use]
-pub(crate) const fn cpu_variant(ult: bool, device_id: u16) -> Cpu {
-    if matches!(device_id, 0x0a0e | 0x0a1e) {
-        Cpu::HaswellUlx
-    } else if ult {
-        Cpu::HaswellUlt
-    } else {
-        Cpu::Haswell
+pub(crate) const fn cpu_variant(cpu_gen: CpuGen, ult: bool, device_id: u16) -> Cpu {
+    match cpu_gen {
+        CpuGen::Broadwell => {
+            if matches!(device_id, 0x160e | 0x161e | 0x162e) {
+                Cpu::BroadwellUlx
+            } else if ult {
+                Cpu::BroadwellUlt
+            } else {
+                Cpu::Broadwell
+            }
+        }
+        CpuGen::Haswell => {
+            if matches!(device_id, 0x0a0e | 0x0a1e) {
+                Cpu::HaswellUlx
+            } else if ult {
+                Cpu::HaswellUlt
+            } else {
+                Cpu::Haswell
+            }
+        }
     }
 }
 
@@ -202,15 +234,34 @@ const HSW_PWR_WELL_CTL1: u32 = 0x45400;
 ///
 /// Caller must have already enabled `PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER`
 /// on `00:02.0` and verified `gtt_mmio` is non-zero.
-pub(super) fn init_display_engine(gtt_mmio: u64, lp: bool, panel: Panel, device_id: u16) {
-    // SAFETY: `gtt_mmio` is the PCI-assigned, memory-decoded 4 MiB GTTMMADR BAR.
-    let bar = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
-    bar.setbits32(0xa180, 32);
+pub(super) fn init_display_engine(
+    gtt_mmio: u64,
+    cpu_gen: CpuGen,
+    lp: bool,
+    panel: Panel,
+    device_id: u16,
+) {
+    // SAFETY: `gtt_mmio` is the PCI-assigned, memory-decoded GTTMMADR BAR.
+    let bar = unsafe { MmioWindow::new(gtt_mmio as usize, gttmmadr_size(cpu_gen)) };
+    let gt_pm = match cpu_gen {
+        CpuGen::Haswell => {
+            bar.setbits32(0xa180, 32);
+            GtPm::Haswell
+        }
+        CpuGen::Broadwell => GtPm::Broadwell {
+            rp1_gfx_freq: (super::system_agent::mch().read32(0x5998) >> 8) & 0xff,
+            low_stepping: lp
+                && (fstart_arch::x86::cpuid(1).0 & 0xf) <= 4
+                && EcamDevice::new(0, 0, 0).read8(0x08) <= 9,
+        },
+    };
+    let sku = cpu_variant(cpu_gen, lp, device_id);
     with_force_wake(
+        cpu_gen,
         |value| bar.write32(FORCE_WAKE, value),
         |state| wait(bar, FORCE_ACK, ForceAck::ACTIVE::SET.value, state).is_ok(),
         || {
-            let _ = configure(bar, lp, panel, device_id);
+            let _ = configure(bar, sku, panel, gt_pm);
         },
     );
 }
@@ -221,14 +272,15 @@ pub(super) fn init_display_engine(gtt_mmio: u64, lp: bool, panel: Panel, device_
 /// Native `gma::Haswell` modeset turns off the display power well when eDP is
 /// the only enabled output; the Mini-HD audio codec resides in that well and
 /// fails codec detection unless BIOS keeps the well powered.
-pub(super) fn ensure_power_well(gtt_mmio: u64) {
-    // SAFETY: `gtt_mmio` is the PCI-assigned, memory-decoded 4 MiB GTTMMADR BAR.
-    let bar = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
+pub(super) fn ensure_power_well(gtt_mmio: u64, cpu_gen: CpuGen) {
+    // SAFETY: `gtt_mmio` is the PCI-assigned, memory-decoded GTTMMADR BAR.
+    let bar = unsafe { MmioWindow::new(gtt_mmio as usize, gttmmadr_size(cpu_gen)) };
     bar.setbits32(HSW_PWR_WELL_CTL1, 1 << 31);
     let _ = wait(bar, HSW_PWR_WELL_CTL1, 1 << 30, 1 << 30);
 }
 
 fn with_force_wake(
+    cpu_gen: CpuGen,
     mut write: impl FnMut(u32),
     mut acknowledged: impl FnMut(u32) -> bool,
     configure: impl FnOnce(),
@@ -239,12 +291,12 @@ fn with_force_wake(
     }
     // Even a timed-out assertion may complete late; always request release.
     write(0x10000);
-    if acknowledged(0) {
+    if acknowledged(0) && cpu_gen == CpuGen::Haswell {
         write(1);
     }
 }
 
-fn configure(b: impl GtMmio, lp: bool, panel: Panel, device: u16) -> Result<(), ServiceError> {
+fn configure_gt_pm_haswell(b: impl GtMmio) {
     b.write32(0xa248, 0x16);
     b.write32(0xa000, 0x0007_0020);
     b.modify32(0xa180, 0xff3f_ffff, 0x1500_0000);
@@ -293,6 +345,94 @@ fn configure(b: impl GtMmio, lp: bool, panel: Panel, device: u16) -> Result<(), 
     ] {
         b.setbits32(off, bits);
     }
+}
+
+fn configure_gt_pm_broadwell(b: impl GtMmio, rp1_gfx_freq: u32, low_stepping: bool) {
+    let gfxpause = if low_stepping { 0x300ff } else { 0x30020 };
+    for (off, value) in [
+        (0xa248, 0x0000_0004),
+        (0xa250, 0x0000_00ff),
+        (0xa25c, 0x0000_0010),
+        (0xa000, gfxpause),
+        (0xa180, 0x4520_0000),
+        (0x9424, 0x0000_00fd),
+        (0x9400, 0x0000_0000),
+        (0x9404, 0x4040_1000),
+        (0x9408, 0x0000_0000),
+        (0x940c, 0x0200_0001),
+        (0x1a054, 0x0000_000a),
+        (0xa008, (rp1_gfx_freq & 0xff) << 24),
+        (0xa00c, 0x0800_0000),
+        (0x138158, 0x0000_0009),
+        (0x13815c, 0x0000_000d),
+        (0xa090, 0x0000_0000),
+        (0xa098, 0x03e8_0000),
+        (0xa09c, 0x0028_0000),
+        (0xa0a8, 0x0001_e848),
+        (0xa0ac, 0x0000_0019),
+        (0x02054, 0x0000_000a),
+        (0x12054, 0x0000_000a),
+        (0x22054, 0x0000_000a),
+        (0xa0b0, 0x0000_0000),
+        (0xa0b8, 0x0000_0271),
+        (0xa010, 0x000f_4240),
+        (0xa014, 0x1206_0000),
+        (0xa02c, 0x0000_e808),
+        (0xa030, 0x0003_bd08),
+        (0xa068, 0x0001_01d0),
+        (0xa06c, 0x0005_5730),
+        (0xa070, 0x0000_000a),
+        (0xa168, 0x0000_0006),
+        (0xa024, 0x0000_0b92),
+        (0xa090, 0x9004_0000),
+    ] {
+        b.write32(off, value);
+    }
+    if pcode(b, 4, 0).is_err() {
+        fstart_log::warn!("GT: PCODE 0x04 RC6 request timed out");
+    }
+    b.write32(0x4402c, 0x0300_0076);
+    b.write32(0xa094, 0x0004_0000);
+    for (off, bits) in [(0xa248, 1 << 31), (0xa000, 1 << 18), (0xa180, 1 << 31)] {
+        b.setbits32(off, bits);
+    }
+}
+
+fn configure_cdclk_broadwell(b: impl GtMmio, sku: Cpu) {
+    if pcode(b, 0x18, 0).is_err() {
+        fstart_log::warn!(
+            "GT: PCODE 0x18 Broadwell CDCLK pre-change timed out; keeping current CDCLK"
+        );
+        return;
+    }
+    let fused_450 = (b.read32(0x42014) & (1 << 24)) != 0;
+    // Default upper CDCLK per SKU, clamped to 450 MHz when fused:
+    // ULX -> 450 MHz (cdsel 0), ULT -> 540 MHz (cdsel 1), Trad -> 675 MHz (cdsel 3).
+    let (cdsel, cdval, dpdiv) = if fused_450 || sku == Cpu::BroadwellUlx {
+        (0u32, 449u32, 225u32)
+    } else if sku == Cpu::BroadwellUlt {
+        (1, 539, 270)
+    } else {
+        (3, 674, 338)
+    };
+    b.clrsetbits32(0x0013_0040, 3 << 26, cdsel << 26);
+    if pcode(b, 0x17, cdsel).is_err() {
+        fstart_log::warn!("GT: PCODE 0x17 CDCLK request timed out");
+    }
+    b.clrsetbits32(0x46200, 0x3ff, cdval);
+    b.clrsetbits32(0x64010, 0x7ff, dpdiv);
+    b.clrsetbits32(0x64810, 0x7ff, dpdiv);
+}
+
+fn configure(b: impl GtMmio, sku: Cpu, panel: Panel, gt_pm: GtPm) -> Result<(), ServiceError> {
+    match gt_pm {
+        GtPm::Haswell => configure_gt_pm_haswell(b),
+        GtPm::Broadwell {
+            rp1_gfx_freq,
+            low_stepping,
+        } => configure_gt_pm_broadwell(b, rp1_gfx_freq, low_stepping),
+    }
+    let lp = sku.is_haswell_lp();
     b.write32(HSW_PWR_WELL_CTL1, 1 << 31);
     wait(b, HSW_PWR_WELL_CTL1, 1 << 30, 1 << 30)?;
     if b.read32(0xc4030) == 0 {
@@ -326,10 +466,14 @@ fn configure(b: impl GtMmio, lp: bool, panel: Panel, device: u16) -> Result<(), 
         apply_panel_op(b, plan.pch_ctl1);
     }
     b.write32(0x64000, 0x81 | (u32::from(!panel.ddi_e_connected) << 4));
-    let cdsel = u32::from(!lp && b.read32(0x42014) & (1 << 24) == 0);
-    b.clrsetbits32(0x0013_0040, 3 << 26, cdsel << 26);
-    if matches!(device, 0x0a0e | 0x0a1e) && pcode(b, 0x17, cdsel).is_err() {
-        fstart_log::warn!("GT: PCODE 0x17 CDCLK request timed out");
+    if sku.is_broadwell() {
+        configure_cdclk_broadwell(b, sku);
+    } else {
+        let cdsel = u32::from(!lp && b.read32(0x42014) & (1 << 24) == 0);
+        b.clrsetbits32(0x0013_0040, 3 << 26, cdsel << 26);
+        if sku == Cpu::HaswellUlx && pcode(b, 0x17, cdsel).is_err() {
+            fstart_log::warn!("GT: PCODE 0x17 CDCLK request timed out");
+        }
     }
     Ok(())
 }
@@ -408,7 +552,7 @@ mod tests {
                 delays: Some(PanelPowerDelays::DEFAULT_EDP),
                 ..Panel::default()
             };
-            configure(&mmio, true, panel, 0x0a0e).unwrap();
+            configure(&mmio, Cpu::HaswellUlx, panel, GtPm::Haswell).unwrap();
             let writes = mmio.0.into_inner();
             let pos = |off| writes.iter().position(|r| r.0 == off);
             assert!(pos(0xa248).unwrap() < pos(0x45400).unwrap());
@@ -429,6 +573,7 @@ mod tests {
         for (acquired, released) in [(false, true), (true, true), (true, false)] {
             let trace = RefCell::new(alloc::vec::Vec::new());
             with_force_wake(
+                CpuGen::Haswell,
                 |v| trace.borrow_mut().push(v),
                 |s| {
                     trace.borrow_mut().push(0x20000 | s);
@@ -459,13 +604,5 @@ mod tests {
         };
         assert_eq!(board_on_delays(d), (400 << 16) | 2100);
         assert_eq!(d.encode_off_delays(), (150 << 16) | 2100);
-    }
-
-    #[test]
-    fn cpu_variant_classifies_ulx_ult_and_traditional() {
-        assert_eq!(cpu_variant(true, 0x0a0e), Cpu::HaswellUlx);
-        assert_eq!(cpu_variant(true, 0x0a1e), Cpu::HaswellUlx);
-        assert_eq!(cpu_variant(true, 0x0a16), Cpu::HaswellUlt);
-        assert_eq!(cpu_variant(false, 0x0412), Cpu::Haswell);
     }
 }

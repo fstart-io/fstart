@@ -569,8 +569,13 @@ impl IntelNorthbridgeDriver for Haswell {
             if let Some(bars) = self.igd_bars {
                 // Enable memory decode and bus master before touching GTTMMADR.
                 igd.or16(0x04, (1 << 1) | (1 << 2));
+                let cpu_gen = fstart_arch::x86::cpu::intel::haswell::CpuGen::from_cpuid(
+                    fstart_arch::x86::cpuid(1).0,
+                )
+                .ok_or(ServiceError::HardwareError)?;
                 super::igd::init_display_engine(
                     bars.gtt_mmio,
+                    cpu_gen,
                     self.config.memory.ult,
                     self.config.igd.panel,
                     igd.device_id(),
@@ -743,6 +748,9 @@ impl IntelNorthbridgeDriver for Haswell {
                 igd::OpRegionVersion::V20,
             )
         });
+        let cpu_gen =
+            fstart_arch::x86::cpu::intel::haswell::CpuGen::from_cpuid(fstart_arch::x86::cpuid(1).0)
+                .ok_or(ServiceError::HardwareError)?;
         if self.config.igd.display.is_some()
             && let Some(map) = self.map
         {
@@ -754,7 +762,7 @@ impl IntelNorthbridgeDriver for Haswell {
                 let addresses = igd::IgdAddresses {
                     pci_bdf: crate::gma::types::PciAddress::new(0, 0, 2, 0),
                     gtt_mmio_base: bars.gtt_mmio,
-                    gtt_mmio_size: super::igd::GTTMMADR_SIZE,
+                    gtt_mmio_size: super::igd::gttmmadr_size(cpu_gen),
                     gtt_pte_base: None,
                     gmadr_base: Some(bars.gmadr),
                     gmadr_size: igd::gmadr_size_from_msac(igd.read8(0x62)),
@@ -763,7 +771,7 @@ impl IntelNorthbridgeDriver for Haswell {
                     gtt_size: map.bdsm.saturating_sub(map.gtt),
                     gcfgc: None,
                 };
-                let cpu = super::igd::cpu_variant(self.config.memory.ult, igd.device_id());
+                let cpu = super::igd::cpu_variant(cpu_gen, self.config.memory.ult, igd.device_id());
                 self.display.initialize::<crate::gma::Haswell>(
                     cpu,
                     self.config.igd.display.as_ref(),
@@ -775,7 +783,7 @@ impl IntelNorthbridgeDriver for Haswell {
         if self.config.minihd {
             // Native eDP-only modeset drops the display power well; re-request
             // it so the Mini-HD audio codec responds to detection and verbs.
-            super::igd::ensure_power_well(bars.gtt_mmio);
+            super::igd::ensure_power_well(bars.gtt_mmio, cpu_gen);
             super::igd::minihd();
         }
         Ok(())
