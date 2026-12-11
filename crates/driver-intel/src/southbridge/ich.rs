@@ -25,8 +25,8 @@ register_bitfields! [u32,
     pub DMIC [
         VIRTUAL_CHANNEL_ENABLE OFFSET(0) NUMBITS(2) []
     ],
-    /// ICH8/9 RCBA 0x38c0, 32-bit SPI prefetch control.
-    pub SPI_PREFETCH_REG [
+    /// ICH8/9 RCBA 0x38c0, 32-bit SPI dynamic clock gating.
+    pub SPI_CLOCK_GATING [
         ENABLE OFFSET(0) NUMBITS(3) []
     ],
     /// ICH8/9 RCBA 0x341c, 32-bit clock gating control.
@@ -129,7 +129,7 @@ pub(crate) fn enable_hpet(hptc: &MmioReadWrite<u32, HPTC::Register>) {
 pub(crate) fn enable_clock_gating(
     dmic: &MmioReadWrite<u32, DMIC::Register>,
     cg: &MmioReadWrite<u32, CG::Register>,
-    prefetch: &MmioReadWrite<u32, SPI_PREFETCH_REG::Register>,
+    spi: &MmioReadWrite<u32, SPI_CLOCK_GATING::Register>,
 ) {
     dmic.modify(DMIC::VIRTUAL_CHANNEL_ENABLE.val(3));
     cg.modify(
@@ -145,7 +145,7 @@ pub(crate) fn enable_clock_gating(
             + CG::PCI::SET
             + CG::PCIE_DMI.val(31),
     );
-    prefetch.modify(SPI_PREFETCH_REG::ENABLE.val(7));
+    spi.modify(SPI_CLOCK_GATING::ENABLE.val(7));
 }
 
 /// ICH PCIe root-port PCI device number (`D28:F0..F5`).

@@ -21,6 +21,28 @@ pub const IDE_DEV: u8 = 0x1f;
 pub const IDE_FUNC: u8 = 1;
 
 const PROG_IF: u16 = 0x09;
+
+register_bitfields![u8,
+    /// IDE programming interface, PCI offset 0x09, 8 bits.
+    IDE_PROG_IF [
+        PRIMARY_NATIVE OFFSET(0) NUMBITS(1) [],
+        PRIMARY_SWITCHABLE OFFSET(1) NUMBITS(1) [],
+        SECONDARY_NATIVE OFFSET(2) NUMBITS(1) [],
+        SECONDARY_SWITCHABLE OFFSET(3) NUMBITS(1) [],
+        BUS_MASTER OFFSET(7) NUMBITS(1) []
+    ]
+];
+
+/// The SATA function allows an exact byte write to the normally read-only
+/// programming interface. Both channels use native PCI resources.
+pub(crate) fn set_sata_native_mode(sata: EcamDevice) {
+    let mode = IDE_PROG_IF::BUS_MASTER::SET
+        + IDE_PROG_IF::PRIMARY_SWITCHABLE::SET
+        + IDE_PROG_IF::SECONDARY_SWITCHABLE::SET
+        + IDE_PROG_IF::PRIMARY_NATIVE::SET
+        + IDE_PROG_IF::SECONDARY_NATIVE::SET;
+    sata.write8(PROG_IF, mode.value);
+}
 const IDE_TIM_PRI: u16 = 0x40;
 const IDE_TIM_SEC: u16 = 0x42;
 const IDE_CONFIG: u16 = 0x54;

@@ -741,7 +741,7 @@ impl IntelIch9 {
         ich::enable_clock_gating(
             &rcba.regs().dmic,
             &rcba.regs().cg,
-            &rcba.regs().spi_prefetch,
+            &rcba.regs().spi_clock_gating,
         );
         self.enable_acpi_pm1();
     }
@@ -910,7 +910,7 @@ impl IntelIch9 {
             SataMode::Ahci => sata.write16(ich9::SATA_MAP, sata_map(config.ports, true)),
             SataMode::Ide => {
                 sata.write16(ich9::SATA_MAP, sata_map(config.ports, false));
-                sata.write8(0x09, 0x8f);
+                crate::southbridge::ide::set_sata_native_mode(sata);
             }
         }
     }
