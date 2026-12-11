@@ -350,6 +350,21 @@ impl MemoryMappedFfs {
         }
     }
 
+    /// Check the predecessor-installed directory context without linking the
+    /// boot-root signature verifier into later stages.
+    pub fn verify_installed(self) -> Result<(), ServiceError> {
+        #[cfg(feature = "ffs")]
+        {
+            crate::directory::view(&self.media())
+                .map(|_| ())
+                .map_err(|_| ServiceError::NotInitialized)
+        }
+        #[cfg(not(feature = "ffs"))]
+        {
+            Err(ServiceError::NotSupported)
+        }
+    }
+
     /// Load one file by FFS type into its packaged load address.
     pub fn load_file(self, file_type: FileType) -> Result<u64, ServiceError> {
         self.load_file_measured(file_type, &fstart_core::services::Measurement::NONE)
