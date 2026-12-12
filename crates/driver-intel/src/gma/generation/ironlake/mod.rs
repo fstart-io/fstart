@@ -28,7 +28,6 @@ use crate::gma::generation::{GenerationOps, sealed};
 use crate::gma::mmio::{Mmio, delay_us};
 use crate::gma::mode::Mode;
 use crate::gma::panel::{PanelPowerRegs, PanelSequencer, PanelSequencerCaps};
-use crate::gma::port_detect::PortDetectState;
 use crate::gma::regs::{CPU_DP_CTL, PCH_DREF_CONTROL, PCH_RAWCLK_FREQ};
 use crate::gma::scaler::ScalingPolicy;
 use crate::gma::state::GenerationState;
@@ -614,14 +613,6 @@ impl GenerationOps for Ironlake {
                 .val((RAW_CLOCK_HZ / 1_000_000) as u32)
                 .value,
         );
-    }
-
-    fn port_detect(mmio: &Mmio, _cpu: Cpu, initialize: bool) -> Option<PortDetectState> {
-        Some(port_detect::detect(mmio, initialize))
-    }
-
-    fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
-        Ok(port_detect::hotplug_detect(mmio, port))
     }
 
     fn prepare_panel_probe(mmio: &Mmio, config: &GmaInitConfig<'_>, state: &mut GenerationState) {

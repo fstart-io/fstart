@@ -4,9 +4,9 @@ use crate::gma::GmaInitConfig;
 use crate::gma::error::GmaError;
 use crate::gma::mmio::Mmio;
 use crate::gma::mode::Mode;
-use crate::gma::port_detect::{self, PortDetectState};
+use crate::gma::port_detect;
 use crate::gma::state::GenerationState;
-use crate::gma::types::{Cpu, Generation, Pipe, Plane, Port};
+use crate::gma::types::{Cpu, Generation, Pipe, Port};
 
 /// Select a pipe within the existing generation's routing constraints.
 /// libgfxinit's `Scan_Ports` hands out the pipes in order; only pre-i965
@@ -55,53 +55,12 @@ pub(crate) fn output_pipe<G: GenerationOps>(
 /// [`G45`](g45::G45), [`Ironlake`](ironlake::Ironlake)), so a stage links only
 /// that generation's executor; the [`Cpu`] then only picks a variant within it.
 /// The generation stays internal: it is the northbridge's fact, not the board's.
-#[allow(dead_code)]
 pub(crate) trait GenerationOps: sealed::Sealed {
     /// Display generation implemented by this marker.
     const GENERATION: Generation;
 
     /// Program generation-specific display path for one mode.
     fn init_display(_ctx: &mut crate::gma::GmaContext<'_>, _mode: Mode) -> Result<(), GmaError> {
-        Err(GmaError::UnsupportedPlatform)
-    }
-
-    /// Program display clocks.
-    fn program_clocks(_ctx: &mut crate::gma::GmaContext<'_>, _mode: Mode) -> Result<(), GmaError> {
-        Err(GmaError::UnsupportedPlatform)
-    }
-
-    /// Program pipe PLL.
-    fn program_pll(
-        _ctx: &mut crate::gma::GmaContext<'_>,
-        _pipe: Pipe,
-        _mode: Mode,
-    ) -> Result<(), GmaError> {
-        Err(GmaError::UnsupportedPlatform)
-    }
-
-    /// Program pipe timings.
-    fn program_pipe(
-        _ctx: &mut crate::gma::GmaContext<'_>,
-        _pipe: Pipe,
-        _mode: Mode,
-    ) -> Result<(), GmaError> {
-        Err(GmaError::UnsupportedPlatform)
-    }
-
-    /// Program primary plane.
-    fn program_primary_plane(
-        _ctx: &mut crate::gma::GmaContext<'_>,
-        _plane: Plane,
-    ) -> Result<(), GmaError> {
-        Err(GmaError::UnsupportedPlatform)
-    }
-
-    /// Enable output port.
-    fn enable_port(
-        _ctx: &mut crate::gma::GmaContext<'_>,
-        _port: Port,
-        _pipe: Pipe,
-    ) -> Result<(), GmaError> {
         Err(GmaError::UnsupportedPlatform)
     }
 
@@ -155,28 +114,26 @@ pub(crate) trait GenerationOps: sealed::Sealed {
         Self::clean(mmio, cpu);
     }
 
-    /// libgfxinit `Port_Detect.Initialize`: the ports that may carry a
-    /// display. With `initialize`, hotplug detection is (re)armed as well.
-    fn port_detect(mmio: &Mmio, cpu: Cpu, initialize: bool) -> Option<PortDetectState> {
-        Some(if initialize {
-            port_detect::initialize_legacy_gmch(mmio, cpu)
-        } else {
-            port_detect::legacy_gmch_detected(mmio, cpu)
-        })
-    }
-
     /// libgfxinit `Port_Detect.Hotplug_Detect`: report and clear a pending
     /// hotplug event of `port`.
     fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
-        port_detect::hotplug_detect(mmio, port)
+        match Self::GENERATION {
+            Generation::I945 | Generation::G45 => port_detect::hotplug_detect(mmio, port),
+            Generation::Ironlake => Ok(ironlake::port_detect::hotplug_detect(mmio, port)),
+            Generation::Haswell | Generation::Skylake => {
+                port_detect::ddi_hotplug(mmio, Self::GENERATION, port)
+            }
+            Generation::Broxton | Generation::Tigerlake => Err(GmaError::UnsupportedPlatform),
+        }
     }
 
     /// Power panels before probing them (libgfxinit `Scan_Ports`).
     fn prepare_panel_probe(mmio: &Mmio, config: &GmaInitConfig<'_>, _state: &mut GenerationState) {
-        if config
-            .outputs
-            .iter()
-            .any(|output| output.enabled && output.port == Port::Lvds)
+        if matches!(Self::GENERATION, Generation::I945 | Generation::G45)
+            && config
+                .outputs
+                .iter()
+                .any(|output| output.enabled && output.port == Port::Lvds)
         {
             g45::prepare_panel_probe(mmio, config.vbt);
         }
@@ -187,8 +144,10 @@ pub(crate) trait GenerationOps: sealed::Sealed {
 
     /// Turn off a probed panel that no pipe drives (libgfxinit `Scan_Ports`).
     fn release_unused_panel(mmio: &Mmio, _state: &mut GenerationState) {
-        g45::panel_backlight_off(mmio);
-        g45::panel_power_off(mmio);
+        if matches!(Self::GENERATION, Generation::I945 | Generation::G45) {
+            g45::panel_backlight_off(mmio);
+            g45::panel_power_off(mmio);
+        }
     }
 }
 

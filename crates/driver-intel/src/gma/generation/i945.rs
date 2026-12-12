@@ -25,7 +25,7 @@ use crate::gma::pll::{self, LegacyPll};
 use crate::gma::port::{self, LegacyPortPlan};
 use crate::gma::power;
 use crate::gma::regs::{DSPCNTR, GmchPipeTimingRegs, GmchPlaneRegs, PIPECONF, PP_CONTROL};
-use crate::gma::types::{Cpu, Generation, Pipe, Plane, Port};
+use crate::gma::types::{Cpu, Generation, Pipe, Port};
 
 /// i945 generation marker.
 pub struct I945;
@@ -70,34 +70,6 @@ impl GenerationOps for I945 {
             panel_backlight_on(&mmio, ctx.config.cpu, panel);
         }
         Ok(())
-    }
-
-    fn program_pll(ctx: &mut GmaContext<'_>, pipe: Pipe, mode: Mode) -> Result<(), GmaError> {
-        let port = selected_port(ctx)?;
-        if pipe_for_i945_port(port)? != pipe {
-            return Err(GmaError::UnsupportedPort);
-        }
-        let pll = legacy_pll_for_pipe(pipe)?;
-        let mmio = ctx.mmio();
-        let clock = pll::find_legacy_clock_with_ref(ctx.config.cpu, port, mode, refclk(ctx, port))?;
-        pll::disable_legacy_pll(&mmio, pll);
-        delay_us(150);
-        pll::program_legacy_pll(&mmio, ctx.config.cpu, pll, port, clock);
-        Ok(())
-    }
-
-    fn program_pipe(ctx: &mut GmaContext<'_>, pipe: Pipe, mode: Mode) -> Result<(), GmaError> {
-        program_pipe(&ctx.mmio(), pipe, mode, ctx.surface)
-    }
-
-    fn program_primary_plane(ctx: &mut GmaContext<'_>, plane: Plane) -> Result<(), GmaError> {
-        let pipe = pipe_for_plane(plane)?;
-        program_primary_plane(ctx, pipe, selected_port(ctx)?)
-    }
-
-    fn enable_port(ctx: &mut GmaContext<'_>, port: Port, pipe: Pipe) -> Result<(), GmaError> {
-        let mode = crate::gma::choose_mode(ctx.resources, ctx.config)?;
-        enable_port(&ctx.mmio(), port, pipe, mode)
     }
 
     fn disable_output(
@@ -148,14 +120,6 @@ pub(crate) const fn pipe_for_i945_port(port: Port) -> Result<Pipe, GmaError> {
 
 const fn legacy_pll_for_pipe(pipe: Pipe) -> Result<LegacyPll, GmaError> {
     port::legacy_pll_for_pipe(pipe)
-}
-
-const fn pipe_for_plane(plane: Plane) -> Result<Pipe, GmaError> {
-    match plane {
-        Plane::PrimaryA => Ok(Pipe::A),
-        Plane::PrimaryB => Ok(Pipe::B),
-        Plane::PrimaryC => Err(GmaError::InvalidConfig),
-    }
 }
 
 /// Plane register block for a Gen3 pipe.

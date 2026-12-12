@@ -1,20 +1,14 @@
 //! DDI port encodings, buffer translations and display clock calculations.
 
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::{register_bitfields, register_structs};
-
+use crate::gma::dp_aux::DpLinkRate;
 use crate::gma::error::GmaError;
-use crate::gma::types::{Cpu, Pipe, Port};
+use crate::gma::types::{Cpu, Port};
+use tock_registers::register_bitfields;
 
 register_bitfields! [u32,
     /// Skylake/Kabylake per-DPLL control register.
     pub SKL_DPLL_CTL_REG [
         PLL_ENABLE OFFSET(31) NUMBITS(1) []
-    ],
-
-    /// Skylake/Kabylake DPLL status register.
-    pub SKL_DPLL_STATUS_REG [
-        LOCK OFFSET(0) NUMBITS(32) []
     ],
 
     /// Skylake/Kabylake DPLL control register 1 fields.
@@ -42,18 +36,6 @@ register_bitfields! [u32,
             FourLanes = 3
         ],
         INIT_DISPLAY_DETECT OFFSET(0) NUMBITS(1) []
-    ],
-
-    /// Haswell/Broadwell WRPLL control register fields.
-    pub HSW_WRPLL_CTL_REG [
-        /// Raw WRPLL control payload produced by the PLL calculator.
-        RAW OFFSET(0) NUMBITS(32) []
-    ],
-
-    /// DDI port clock select register fields.
-    pub PORT_CLK_SEL_REG [
-        /// Clock source selector in bits 31:29.
-        CLOCK_SELECT OFFSET(29) NUMBITS(3) []
     ],
 
     /// Skylake/Kabylake shared DPLL_CTRL2 routing register fields.
@@ -111,41 +93,6 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
-    /// Haswell/Broadwell WRPLL control registers, relative to WRPLL0.
-    pub HswWrpllRegs {
-        (0x00 => pub wrpll0: MmioReadWrite<u32, HSW_WRPLL_CTL_REG::Register>),
-        (0x04 => _reserved0),
-        (0x20 => pub wrpll1: MmioReadWrite<u32, HSW_WRPLL_CTL_REG::Register>),
-        (0x24 => @END),
-    }
-}
-
-register_structs! {
-    /// HSW/SKL-style DDI port-local register block, relative to `DDI_BUF_CTL`.
-    pub DdiPortRegs {
-        (0x00 => pub buf_ctl: MmioReadWrite<u32, DDI_BUF_CTL_REG::Register>),
-        (0x04 => _reserved1),
-        (0x40 => pub dp_tp_ctl: MmioReadWrite<u32, DP_TP_CTL_REG::Register>),
-        (0x44 => pub dp_tp_status: MmioReadWrite<u32>),
-        (0x48 => @END),
-    }
-}
-
-register_structs! {
-    /// Per-DDI port clock select registers, relative to DDI A `PORT_CLK_SEL`.
-    pub HswPortClockSelectRegs {
-        (0x00 => pub ddi_a: MmioReadWrite<u32, PORT_CLK_SEL_REG::Register>),
-        (0x04 => pub ddi_b: MmioReadWrite<u32, PORT_CLK_SEL_REG::Register>),
-        (0x08 => pub ddi_c: MmioReadWrite<u32, PORT_CLK_SEL_REG::Register>),
-        (0x0c => pub ddi_d: MmioReadWrite<u32, PORT_CLK_SEL_REG::Register>),
-        (0x10 => pub ddi_e: MmioReadWrite<u32, PORT_CLK_SEL_REG::Register>),
-        (0x14 => @END),
-    }
-}
-
-/// Haswell/Broadwell WRPLL0 register offset.
-pub const HSW_WRPLL_BASE: usize = 0x46040;
 /// Haswell/Broadwell DDI A port-clock select register offset.
 pub const HSW_PORT_CLK_SEL_BASE: usize = 0x46100;
 
@@ -205,57 +152,6 @@ impl DdiPort {
     }
 }
 
-/// DDI register offsets used by the shared HSW/SKL-style connector model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DdiRegisters {
-    /// DDI buffer control register.
-    pub buf_ctl: usize,
-    /// DP transport control register.
-    pub dp_tp_ctl: usize,
-    /// DP transport status register, when the port has one.
-    pub dp_tp_status: Option<usize>,
-    /// Port clock select register.
-    pub port_clk_sel: usize,
-}
-
-impl DdiRegisters {
-    /// Return HSW/SKL-style shared DDI register offsets.
-    pub const fn for_port(port: DdiPort) -> Self {
-        match port {
-            DdiPort::A => Self {
-                buf_ctl: 0x64000,
-                dp_tp_ctl: 0x64040,
-                dp_tp_status: None,
-                port_clk_sel: 0x46100,
-            },
-            DdiPort::B => Self {
-                buf_ctl: 0x64100,
-                dp_tp_ctl: 0x64140,
-                dp_tp_status: Some(0x64144),
-                port_clk_sel: 0x46104,
-            },
-            DdiPort::C => Self {
-                buf_ctl: 0x64200,
-                dp_tp_ctl: 0x64240,
-                dp_tp_status: Some(0x64244),
-                port_clk_sel: 0x46108,
-            },
-            DdiPort::D => Self {
-                buf_ctl: 0x64300,
-                dp_tp_ctl: 0x64340,
-                dp_tp_status: Some(0x64344),
-                port_clk_sel: 0x4610c,
-            },
-            DdiPort::E => Self {
-                buf_ctl: 0x64400,
-                dp_tp_ctl: 0x64440,
-                dp_tp_status: Some(0x64444),
-                port_clk_sel: 0x46110,
-            },
-        }
-    }
-}
-
 /// DP lane count for DDI buffer/transport planning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DdiLaneCount {
@@ -283,39 +179,6 @@ impl DdiLaneCount {
             Self::One => DDI_BUF_CTL_PORT_WIDTH_1_LANE,
             Self::Two => DDI_BUF_CTL_PORT_WIDTH_2_LANES,
             Self::Four => DDI_BUF_CTL_PORT_WIDTH_4_LANES,
-        }
-    }
-}
-
-/// Transcoder/pipe selector used by DDI buffer control.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DdiTranscoder {
-    /// Transcoder A.
-    A,
-    /// Transcoder B.
-    B,
-    /// Transcoder C.
-    C,
-    /// Embedded DisplayPort transcoder.
-    Edp,
-}
-
-impl DdiTranscoder {
-    /// Return a basic transcoder mapping for a pipe.
-    pub const fn from_pipe(pipe: Pipe) -> Self {
-        match pipe {
-            Pipe::A => Self::A,
-            Pipe::B => Self::B,
-            Pipe::C => Self::C,
-        }
-    }
-
-    const fn select_index(self) -> u32 {
-        match self {
-            Self::A => 0,
-            Self::B => 1,
-            Self::C => 2,
-            Self::Edp => 0xf,
         }
     }
 }
@@ -795,12 +658,12 @@ pub const fn skl_hdmi_dpll_ctrl1_update(pll: SklDpll) -> (usize, u32, u32) {
 /// Return DPLL_CTRL1 update masks for Skylake/Kabylake DP mode on a configurable DPLL.
 pub const fn skl_dp_dpll_ctrl1_update(
     pll: SklDpll,
-    clock: DdiClockSelect,
+    clock: DpLinkRate,
 ) -> Result<(usize, u32, u32), GmaError> {
     let link_rate = match clock {
-        DdiClockSelect::Lcpll2700 => SKL_DPLL_CTRL1_LINK_RATE_2700,
-        DdiClockSelect::Lcpll1350 => SKL_DPLL_CTRL1_LINK_RATE_1350,
-        DdiClockSelect::Lcpll810 => SKL_DPLL_CTRL1_LINK_RATE_810,
+        DpLinkRate::Hbr2 => SKL_DPLL_CTRL1_LINK_RATE_2700,
+        DpLinkRate::Hbr => SKL_DPLL_CTRL1_LINK_RATE_1350,
+        DpLinkRate::Rbr => SKL_DPLL_CTRL1_LINK_RATE_810,
         _ => return Err(GmaError::InvalidConfig),
     };
     let shift = pll.registers().ctrl1_shift;
@@ -822,7 +685,7 @@ pub const fn skl_dpll_enable_ops(pll: SklDpll) -> (usize, u32, usize, u32) {
     )
 }
 
-/// Generic register operation used by DDI plans.
+/// Clock routing update for a Gen9 DDI port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DdiRegisterOp {
     /// Register offset.
@@ -831,118 +694,6 @@ pub struct DdiRegisterOp {
     pub mask_unset: u32,
     /// Bits to set after clearing `mask_unset`.
     pub mask_set: u32,
-}
-
-/// DDI port clock source selector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DdiClockSelect {
-    /// LCPLL 2700 MHz source.
-    Lcpll2700,
-    /// LCPLL 1350 MHz source.
-    Lcpll1350,
-    /// LCPLL 810 MHz source.
-    Lcpll810,
-    /// SPLL source.
-    Spll,
-    /// WRPLL1 source.
-    Wrpll1,
-    /// WRPLL2 source.
-    Wrpll2,
-    /// No clock routed to the port.
-    None,
-}
-
-impl DdiClockSelect {
-    /// Encode a Haswell/Broadwell PORT_CLK_SEL value.
-    pub const fn encode(self) -> u32 {
-        match self {
-            Self::Lcpll2700 => PORT_CLK_SEL_REG::CLOCK_SELECT.val(0).value,
-            Self::Lcpll1350 => PORT_CLK_SEL_REG::CLOCK_SELECT.val(1).value,
-            Self::Lcpll810 => PORT_CLK_SEL_REG::CLOCK_SELECT.val(2).value,
-            Self::Spll => PORT_CLK_SEL_REG::CLOCK_SELECT.val(3).value,
-            Self::Wrpll1 => PORT_CLK_SEL_REG::CLOCK_SELECT.val(4).value,
-            Self::Wrpll2 => PORT_CLK_SEL_REG::CLOCK_SELECT.val(5).value,
-            Self::None => PORT_CLK_SEL_REG::CLOCK_SELECT.val(7).value,
-        }
-    }
-}
-
-/// Haswell/Broadwell PLL selected for a DDI port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HswPllSelect {
-    /// LCPLL0, 2700 MHz.
-    Lcpll0,
-    /// LCPLL1, 1350 MHz.
-    Lcpll1,
-    /// LCPLL2, 810 MHz.
-    Lcpll2,
-    /// SPLL.
-    Spll,
-    /// WRPLL0.
-    Wrpll0,
-    /// WRPLL1.
-    Wrpll1,
-}
-
-impl HswPllSelect {
-    /// Return libgfxinit's `PLLs.Register_Value` hint for the selected PLL.
-    pub const fn register_value(self) -> u32 {
-        match self {
-            Self::Lcpll0 => DdiClockSelect::Lcpll2700.encode(),
-            Self::Lcpll1 => DdiClockSelect::Lcpll1350.encode(),
-            Self::Lcpll2 => DdiClockSelect::Lcpll810.encode(),
-            Self::Spll => DdiClockSelect::Spll.encode(),
-            Self::Wrpll0 => DdiClockSelect::Wrpll1.encode(),
-            Self::Wrpll1 => DdiClockSelect::Wrpll2.encode(),
-        }
-    }
-
-    /// Return the matching DDI clock selector for older helpers.
-    pub const fn clock_select(self) -> DdiClockSelect {
-        match self {
-            Self::Lcpll0 => DdiClockSelect::Lcpll2700,
-            Self::Lcpll1 => DdiClockSelect::Lcpll1350,
-            Self::Lcpll2 => DdiClockSelect::Lcpll810,
-            Self::Spll => DdiClockSelect::Spll,
-            Self::Wrpll0 => DdiClockSelect::Wrpll1,
-            Self::Wrpll1 => DdiClockSelect::Wrpll2,
-        }
-    }
-}
-
-/// Skylake/Kabylake PLL selected for a DDI port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SklPllSelect {
-    /// Fixed DPLL0, only valid for DDI A DP/eDP rates accepted by DPLL0.
-    Dpll0,
-    /// Configurable DPLL1.
-    Dpll1,
-    /// Configurable DPLL2.
-    Dpll2,
-    /// Configurable DPLL3.
-    Dpll3,
-}
-
-impl SklPllSelect {
-    /// Return libgfxinit's `PLLs.Register_Value` hint for PORT_CLK_SEL.
-    pub const fn register_value(self) -> u32 {
-        match self {
-            Self::Dpll0 => 0,
-            Self::Dpll1 => 1,
-            Self::Dpll2 => 2,
-            Self::Dpll3 => 3,
-        }
-    }
-
-    /// Return the configurable DPLL enum when this is not DPLL0.
-    pub const fn configurable(self) -> Option<SklDpll> {
-        match self {
-            Self::Dpll0 => None,
-            Self::Dpll1 => Some(SklDpll::Dpll1),
-            Self::Dpll2 => Some(SklDpll::Dpll2),
-            Self::Dpll3 => Some(SklDpll::Dpll3),
-        }
-    }
 }
 
 /// Pure Haswell WRPLL divider plan, matching libgfxinit's WRPLL R2/N2/P search.
@@ -1065,11 +816,9 @@ fn update_hsw_wrpll(
 const DDI_BUF_CTL_BUFFER_ENABLE: u32 = DDI_BUF_CTL_REG::BUFFER_ENABLE::SET.value;
 const DDI_BUF_CTL_TRANS_SELECT_SHIFT: u32 = 24;
 const DDI_BUF_CTL_PORT_REVERSAL: u32 = DDI_BUF_CTL_REG::PORT_REVERSAL::SET.value;
-const DDI_BUF_CTL_DDI_A_LANE_CAP: u32 = DDI_BUF_CTL_REG::DDI_A_LANE_CAP::SET.value;
 const DDI_BUF_CTL_PORT_WIDTH_1_LANE: u32 = DDI_BUF_CTL_REG::PORT_WIDTH::OneLane.value;
 const DDI_BUF_CTL_PORT_WIDTH_2_LANES: u32 = DDI_BUF_CTL_REG::PORT_WIDTH::TwoLanes.value;
 const DDI_BUF_CTL_PORT_WIDTH_4_LANES: u32 = DDI_BUF_CTL_REG::PORT_WIDTH::FourLanes.value;
-const DDI_BUF_CTL_INIT_DISPLAY_DETECT: u32 = DDI_BUF_CTL_REG::INIT_DISPLAY_DETECT::SET.value;
 
 const DP_TP_CTL_TRANSPORT_ENABLE: u32 = DP_TP_CTL_REG::TRANSPORT_ENABLE::SET.value;
 const DP_TP_CTL_MODE_SST: u32 = DP_TP_CTL_REG::MODE::Sst.value;
@@ -1083,23 +832,6 @@ const DP_TP_CTL_LINK_TRAIN_IDLE: u32 = DP_TP_CTL_REG::LINK_TRAIN::Idle.value;
 const DP_TP_CTL_LINK_TRAIN_NORMAL: u32 = DP_TP_CTL_REG::LINK_TRAIN::Normal.value;
 const DP_TP_CTL_LINK_TRAIN_PAT3: u32 = DP_TP_CTL_REG::LINK_TRAIN::Pattern3.value;
 const DP_TP_CTL_SCRAMBLE_DISABLE: u32 = DP_TP_CTL_REG::SCRAMBLE_DISABLE::SET.value;
-
-/// Build a DDI_BUF_CTL value for a digital port.
-pub const fn encode_ddi_buf_ctl(
-    transcoder: DdiTranscoder,
-    lanes: DdiLaneCount,
-    enable: bool,
-    port_reversal: bool,
-    init_display_detect: bool,
-    ddi_a_lane_cap: bool,
-) -> u32 {
-    bool_bit(enable, DDI_BUF_CTL_BUFFER_ENABLE)
-        | (transcoder.select_index() << DDI_BUF_CTL_TRANS_SELECT_SHIFT)
-        | bool_bit(port_reversal, DDI_BUF_CTL_PORT_REVERSAL)
-        | bool_bit(ddi_a_lane_cap, DDI_BUF_CTL_DDI_A_LANE_CAP)
-        | lanes.buf_ctl_bits()
-        | bool_bit(init_display_detect, DDI_BUF_CTL_INIT_DISPLAY_DETECT)
-}
 
 /// Mask of `DDI_BUF_CTL` bits cleared before programming DP signal levels.
 ///
@@ -1179,88 +911,20 @@ const fn bool_bit(condition: bool, bit: u32) -> u32 {
     if condition { bit } else { 0 }
 }
 
-/// DDI clock-routing mechanism used by a generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DdiClockRouting {
-    /// Per-DDI PORT_CLK_SEL register write used by Haswell.
-    PortClkSel {
-        /// Register write operation.
-        op: DdiRegisterOp,
-    },
-    /// Shared DPLL_CTRL2 update used by Haswell/Broadwell variants without per-DDI clock select.
-    DpllCtrl2 {
-        /// Register update operation.
-        op: DdiRegisterOp,
-    },
-}
-
-impl DdiClockRouting {
-    /// Build libgfxinit's per-DDI PORT_CLK_SEL write.
-    pub const fn port_clk_sel(ddi: DdiPort, pll_hint: u32) -> Self {
-        Self::PortClkSel {
-            op: DdiRegisterOp {
-                register: DdiRegisters::for_port(ddi).port_clk_sel,
-                mask_unset: u32::MAX,
-                mask_set: pll_hint,
-            },
-        }
-    }
-
-    /// Build libgfxinit's DPLL_CTRL2 route/override update for older DDI routing.
-    pub const fn dpll_ctrl2(ddi: DdiPort, pll_hint: u32) -> Result<Self, GmaError> {
-        match dpll_ctrl2_fields(ddi) {
-            Ok(fields) => Ok(Self::DpllCtrl2 {
-                op: DdiRegisterOp {
-                    register: SKL_DPLL_CTRL2,
-                    mask_unset: fields.clock_off | fields.select_mask,
-                    mask_set: (pll_hint << fields.select_shift) | fields.select_override,
-                },
-            }),
-            Err(err) => Err(err),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DpllCtrl2Fields {
-    clock_off: u32,
-    select_mask: u32,
-    select_shift: u32,
-    select_override: u32,
-}
-
-const fn dpll_ctrl2_fields(ddi: DdiPort) -> Result<DpllCtrl2Fields, GmaError> {
-    match ddi {
-        DdiPort::A => Ok(DpllCtrl2Fields {
-            clock_off: SKL_DPLL_CTRL2_REG::DDI_A_CLOCK_OFF::SET.value,
-            select_mask: SKL_DPLL_CTRL2_REG::DDI_A_SELECT.val(3).value,
-            select_shift: SKL_DPLL_CTRL2_REG::DDI_A_SELECT.shift as u32,
-            select_override: SKL_DPLL_CTRL2_REG::DDI_A_SELECT_OVERRIDE::SET.value,
-        }),
-        DdiPort::B => Ok(DpllCtrl2Fields {
-            clock_off: SKL_DPLL_CTRL2_REG::DDI_B_CLOCK_OFF::SET.value,
-            select_mask: SKL_DPLL_CTRL2_REG::DDI_B_SELECT.val(3).value,
-            select_shift: SKL_DPLL_CTRL2_REG::DDI_B_SELECT.shift as u32,
-            select_override: SKL_DPLL_CTRL2_REG::DDI_B_SELECT_OVERRIDE::SET.value,
-        }),
-        DdiPort::C => Ok(DpllCtrl2Fields {
-            clock_off: SKL_DPLL_CTRL2_REG::DDI_C_CLOCK_OFF::SET.value,
-            select_mask: SKL_DPLL_CTRL2_REG::DDI_C_SELECT.val(3).value,
-            select_shift: SKL_DPLL_CTRL2_REG::DDI_C_SELECT.shift as u32,
-            select_override: SKL_DPLL_CTRL2_REG::DDI_C_SELECT_OVERRIDE::SET.value,
-        }),
-        DdiPort::D => Ok(DpllCtrl2Fields {
-            clock_off: SKL_DPLL_CTRL2_REG::DDI_D_CLOCK_OFF::SET.value,
-            select_mask: SKL_DPLL_CTRL2_REG::DDI_D_SELECT.val(3).value,
-            select_shift: SKL_DPLL_CTRL2_REG::DDI_D_SELECT.shift as u32,
-            select_override: SKL_DPLL_CTRL2_REG::DDI_D_SELECT_OVERRIDE::SET.value,
-        }),
-        DdiPort::E => Ok(DpllCtrl2Fields {
-            clock_off: SKL_DPLL_CTRL2_REG::DDI_E_CLOCK_OFF::SET.value,
-            select_mask: SKL_DPLL_CTRL2_REG::DDI_E_SELECT.val(3).value,
-            select_shift: SKL_DPLL_CTRL2_REG::DDI_E_SELECT.shift as u32,
-            select_override: SKL_DPLL_CTRL2_REG::DDI_E_SELECT_OVERRIDE::SET.value,
-        }),
+/// Select the PLL while the port clock is gated.
+pub(crate) fn skl_clock_route(ddi: DdiPort, pll: u32) -> DdiRegisterOp {
+    use SKL_DPLL_CTRL2_REG as reg;
+    let (select, enable) = match ddi {
+        DdiPort::A => (reg::DDI_A_SELECT, reg::DDI_A_SELECT_OVERRIDE::SET),
+        DdiPort::B => (reg::DDI_B_SELECT, reg::DDI_B_SELECT_OVERRIDE::SET),
+        DdiPort::C => (reg::DDI_C_SELECT, reg::DDI_C_SELECT_OVERRIDE::SET),
+        DdiPort::D => (reg::DDI_D_SELECT, reg::DDI_D_SELECT_OVERRIDE::SET),
+        DdiPort::E => (reg::DDI_E_SELECT, reg::DDI_E_SELECT_OVERRIDE::SET),
+    };
+    DdiRegisterOp {
+        register: SKL_DPLL_CTRL2,
+        mask_unset: select.val(3).value,
+        mask_set: (select.val(pll) + enable).value,
     }
 }
 
@@ -1371,9 +1035,9 @@ mod tests {
     }
 
     #[test]
-    fn skylake_dp_dpll_rejects_non_dp_clocks() {
+    fn skylake_dp_dpll_rejects_unknown_link_rates() {
         assert_eq!(
-            skl_dp_dpll_ctrl1_update(SklDpll::Dpll1, DdiClockSelect::Wrpll1),
+            skl_dp_dpll_ctrl1_update(SklDpll::Dpll1, DpLinkRate::Unknown(0xff)),
             Err(GmaError::InvalidConfig)
         );
     }

@@ -38,11 +38,6 @@ const VGA_DISPLAY_DISABLE: u32 = 1 << 31;
 const IPS_CTL: usize = 0x43408;
 const IPS_CTL_ENABLE: u32 = 1 << 31;
 
-const SFUSE_STRAP_DDI_B: u32 = 1 << 2;
-const SFUSE_STRAP_DDI_C: u32 = 1 << 1;
-const SFUSE_STRAP_DDI_D: u32 = 1 << 0;
-const SFUSE_STRAP_CRT_DAC_DISABLE: u32 = 1 << 6;
-
 const WM_LINETIME_A: usize = 0x45270;
 const WM_LINETIME_B: usize = 0x45274;
 const WM_LINETIME_C: usize = 0x45278;
@@ -89,8 +84,6 @@ const SRD_CTL_ENABLE: u32 = 1 << 31;
 const SRD_STATUS_STATE_MASK: u32 = 7 << 29;
 
 const DDI_BUF_CTL_ENABLE: u32 = 1 << 31;
-const DDI_BUF_CTL_A_4_LANES: u32 = 1 << 4;
-const DDI_BUF_CTL_INIT_DISPLAY_DETECTED: u32 = 1 << 0;
 
 const DP_TP_CTL_TRANSPORT_ENABLE: u32 = 1 << 31;
 const DP_TP_CTL_ENHANCED_FRAME_ENABLE: u32 = 1 << 18;
@@ -300,40 +293,6 @@ pub(crate) fn detect_cdclk_hz(mmio: &Mmio, cpu: Cpu) -> u64 {
 /// eDP on Pipe A without PDW.
 const fn need_pdw(cpu: Cpu, port: Port, pipe: Pipe, scaled: bool) -> bool {
     !matches!(port, Port::Edp) || !matches!(pipe, Pipe::A) || (scaled && cpu.is_haswell())
-}
-
-/// Detected Haswell digital/analog port straps from `DDI_BUF_CTL_A` and `SFUSE_STRAP`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HaswellDetectedPorts {
-    /// eDP detected via `DDI_BUF_CTL_A` bit 0.
-    pub edp: bool,
-    /// DDI-A configured for 4 lanes (`DDI_BUF_CTL_A` bit 4).
-    pub ddi_a_4_lanes: bool,
-    /// DDI-B strapped present (`SFUSE_STRAP` bit 2).
-    pub ddi_b: bool,
-    /// DDI-C strapped present (`SFUSE_STRAP` bit 1).
-    pub ddi_c: bool,
-    /// DDI-D strapped present (`SFUSE_STRAP` bit 0; always false on ULT/ULX).
-    pub ddi_d: bool,
-    /// CRT/VGA DAC present (`SFUSE_STRAP` bit 6 clear; always false on ULT/ULX).
-    pub crt: bool,
-}
-
-/// Decode Haswell hardware port straps from `DDI_BUF_CTL_A` and `SFUSE_STRAP`.
-pub const fn decode_detected_ports(
-    cpu: Cpu,
-    ddi_buf_ctl_a: u32,
-    sfuse_strap: u32,
-) -> HaswellDetectedPorts {
-    let is_lp = cpu.is_haswell_lp();
-    HaswellDetectedPorts {
-        edp: (ddi_buf_ctl_a & DDI_BUF_CTL_INIT_DISPLAY_DETECTED) != 0,
-        ddi_a_4_lanes: (ddi_buf_ctl_a & DDI_BUF_CTL_A_4_LANES) != 0,
-        ddi_b: (sfuse_strap & SFUSE_STRAP_DDI_B) != 0,
-        ddi_c: (sfuse_strap & SFUSE_STRAP_DDI_C) != 0,
-        ddi_d: !is_lp && (sfuse_strap & SFUSE_STRAP_DDI_D) != 0,
-        crt: !is_lp && (sfuse_strap & SFUSE_STRAP_CRT_DAC_DISABLE) == 0,
-    }
 }
 
 /// Disable PSR (`SRD_CTL` on Haswell, per-transcoder `SRD_CTL_*` on Broadwell)
@@ -1483,19 +1442,6 @@ mod tests {
         assert_eq!((ctl >> 26) & 3, 3);
         assert_eq!((ctl >> 16) & 0xf, 5);
         assert_eq!(ctl & 0x7ff, 225);
-    }
-
-    #[test]
-    fn haswell_port_detection_masks_ddi_d_and_crt_on_lp() {
-        let trad = decode_detected_ports(Cpu::Haswell, 0x11, 0x07);
-        assert!(
-            trad.edp && trad.ddi_a_4_lanes && trad.ddi_b && trad.ddi_c && trad.ddi_d && trad.crt
-        );
-
-        let ult = decode_detected_ports(Cpu::HaswellUlt, 0x11, 0x07);
-        assert!(ult.edp && ult.ddi_a_4_lanes && ult.ddi_b && ult.ddi_c);
-        assert!(!ult.ddi_d);
-        assert!(!ult.crt);
     }
 
     #[test]

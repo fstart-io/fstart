@@ -227,7 +227,7 @@ impl GmaDisplayState {
         {
             skylake::prepare_ports(mmio, requested_ports(), config.vbt)?;
         }
-        let detect = G::port_detect(&mmio, config.cpu, true);
+        let detect = crate::gma::port_detect::detect(&mmio, config.cpu, true);
         let is_panel = |port: Port| matches!(port, Port::Lvds | Port::Edp);
         let wants_panel = config
             .outputs

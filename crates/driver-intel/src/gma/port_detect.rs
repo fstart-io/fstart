@@ -11,10 +11,12 @@
 
 use tock_registers::interfaces::{Readable, Writeable};
 
+use super::ddi::DdiPort;
+use super::regs::{HOTPLUG_CTL, SHOTPLUG_CTL};
 use crate::gma::error::GmaError;
 use crate::gma::mmio::Mmio;
 use crate::gma::regs::{GmchHotplugRegs, PORT_HOTPLUG_EN as HP_EN, PORT_HOTPLUG_STAT as HP_STAT};
-use crate::gma::types::{Cpu, Port};
+use crate::gma::types::{Cpu, Generation, Port};
 
 const PORT_DETECTED: u32 = HP_STAT::PORT_DETECTED::SET.value;
 
@@ -75,6 +77,147 @@ impl PortDetectState {
         }
         self
     }
+}
+
+/// One source of port policy for initial scanout and subsequent EDID reads.
+pub(crate) fn detect(mmio: &Mmio, cpu: Cpu, initialize: bool) -> Option<PortDetectState> {
+    match super::caps_for(cpu).generation {
+        Generation::I945 | Generation::G45 => Some(if initialize {
+            initialize_legacy_gmch(mmio, cpu)
+        } else {
+            legacy_gmch_detected(mmio, cpu)
+        }),
+        Generation::Ironlake => Some(super::generation::ironlake::port_detect::detect(
+            mmio, initialize,
+        )),
+        Generation::Haswell => {
+            let ports = ddi_ports(cpu, mmio.read32(0x64000), mmio.read32(0xc2014));
+            if initialize {
+                arm_ddi(mmio, cpu, &ports);
+            }
+            Some(ports)
+        }
+        // Gen9 boards describe the connectors. Presence straps are not
+        // reliable here; let AUX/DDC decide which sinks actually answer.
+        Generation::Skylake => {
+            if initialize {
+                arm_ddi(mmio, cpu, &ddi_ports(cpu, 0, 0));
+            }
+            None
+        }
+        Generation::Broxton | Generation::Tigerlake => None,
+    }
+}
+
+fn ddi_ports(cpu: Cpu, buf_a: u32, fuse: u32) -> PortDetectState {
+    use super::ddi::DDI_BUF_CTL_REG;
+    use super::regs::SFUSE_STRAP;
+    let mut ports = PortDetectState::empty();
+    for &port in super::caps_for(cpu).ports {
+        let present = if cpu.is_haswell_family() {
+            match DdiPort::from_port(port) {
+                Ok(DdiPort::A) => buf_a & DDI_BUF_CTL_REG::INIT_DISPLAY_DETECT::SET.value != 0,
+                Ok(DdiPort::B) => fuse & SFUSE_STRAP::DDI_B::SET.value != 0,
+                Ok(DdiPort::C) => fuse & SFUSE_STRAP::DDI_C::SET.value != 0,
+                Ok(DdiPort::D) => fuse & SFUSE_STRAP::DDI_D::SET.value != 0,
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if present {
+            ports = ports.push(port);
+        }
+    }
+    ports
+}
+
+const HOTPLUG: usize = 0x44030;
+const SOUTH_HOTPLUG: usize = 0xc4030;
+const SOUTH_STATUS: u32 = SHOTPLUG_CTL::PORTA_HPD_STATUS.val(3).value
+    | SHOTPLUG_CTL::PORTB_HPD_STATUS.val(3).value
+    | SHOTPLUG_CTL::PORTC_HPD_STATUS.val(3).value
+    | SHOTPLUG_CTL::PORTD_HPD_STATUS.val(3).value;
+
+fn arm_ddi(mmio: &Mmio, cpu: Cpu, ports: &PortDetectState) {
+    let mut clear = SOUTH_STATUS;
+    let mut set = 0;
+    if ports.is_valid(Port::Edp) {
+        if cpu.is_haswell_family() {
+            mmio.update32(
+                HOTPLUG,
+                0,
+                HOTPLUG_CTL::INPUT_ENABLE::SET.value | HOTPLUG_CTL::STATUS.val(3).value,
+            );
+        } else {
+            set |= SHOTPLUG_CTL::PORTA_HPD_STATUS.val(3).value;
+        }
+        if !cpu.is_haswell_family() || cpu.is_haswell_lp() {
+            set |= SHOTPLUG_CTL::PORTA_HPD_ENABLE::SET.value;
+        }
+    }
+    for (port, enable, status) in [
+        (
+            Port::DpB,
+            SHOTPLUG_CTL::PORTB_HPD_ENABLE,
+            SHOTPLUG_CTL::PORTB_HPD_STATUS,
+        ),
+        (
+            Port::DpC,
+            SHOTPLUG_CTL::PORTC_HPD_ENABLE,
+            SHOTPLUG_CTL::PORTC_HPD_STATUS,
+        ),
+        (
+            Port::DpD,
+            SHOTPLUG_CTL::PORTD_HPD_ENABLE,
+            SHOTPLUG_CTL::PORTD_HPD_STATUS,
+        ),
+    ] {
+        if port == Port::DpD && cpu.is_haswell_lp() {
+            continue;
+        }
+        clear |= enable.val(1).value;
+        if ports.is_valid(port) {
+            set |= enable.val(1).value | status.val(3).value;
+        }
+    }
+    mmio.update32(SOUTH_HOTPLUG, clear, set);
+}
+
+pub(crate) fn ddi_hotplug(
+    mmio: &Mmio,
+    generation: Generation,
+    port: Port,
+) -> Result<bool, GmaError> {
+    let ddi = if generation == Generation::Haswell {
+        DdiPort::from_port(port)?
+    } else {
+        DdiPort::from_gen9_port(port)?
+    };
+    let (reg, all, status, long) = if ddi == DdiPort::A && generation == Generation::Haswell {
+        let mask = HOTPLUG_CTL::STATUS.val(3).value;
+        (HOTPLUG, mask, mask, HOTPLUG_CTL::STATUS.val(2).value)
+    } else {
+        let field = match ddi {
+            DdiPort::A => SHOTPLUG_CTL::PORTA_HPD_STATUS,
+            DdiPort::B => SHOTPLUG_CTL::PORTB_HPD_STATUS,
+            DdiPort::C => SHOTPLUG_CTL::PORTC_HPD_STATUS,
+            DdiPort::D => SHOTPLUG_CTL::PORTD_HPD_STATUS,
+            DdiPort::E => return Err(GmaError::UnsupportedPort),
+        };
+        (
+            SOUTH_HOTPLUG,
+            SOUTH_STATUS,
+            field.val(3).value,
+            field.val(2).value,
+        )
+    };
+    let value = mmio.read32(reg);
+    // Status is write-one-to-clear. Never acknowledge a sibling's event.
+    if value & status != 0 {
+        mmio.write32(reg, (value & !all) | status);
+    }
+    Ok(value & long != 0)
 }
 
 /// Compute the libgfxinit-style valid-port and hotplug-enable state from GMCH
@@ -202,6 +345,15 @@ const fn hotplug_status_mask(port: Port) -> Result<u32, GmaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ddi_scan_keeps_the_panel_and_both_protocols_on_strapped_ports() {
+        let ports = ddi_ports(Cpu::HaswellUlt, 1, 0b101);
+        assert!(ports.is_valid(Port::Edp));
+        assert!(ports.is_valid(Port::HdmiA) && ports.is_valid(Port::DpB));
+        assert!(!ports.is_valid(Port::HdmiB) && !ports.is_valid(Port::DpC));
+        assert!(!ports.is_valid(Port::DpD));
+    }
 
     #[test]
     fn gm965_accepts_vga_and_lvds_without_digital_detect_bits() {

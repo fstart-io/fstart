@@ -570,11 +570,7 @@ pub(crate) fn detected_ports(
     cpu: Cpu,
 ) -> Option<port_detect::PortDetectState> {
     let mmio = mmio_from_validated_resources(resources);
-    match caps_for(cpu).generation {
-        Generation::I945 | Generation::G45 => Some(port_detect::legacy_gmch_detected(&mmio, cpu)),
-        Generation::Ironlake => Some(generation::ironlake::port_detect::detect(&mmio, false)),
-        _ => None,
-    }
+    port_detect::detect(&mmio, cpu, false)
 }
 
 pub(crate) fn choose_mode(
