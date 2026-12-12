@@ -4,9 +4,9 @@
 //! Transcoder and Pipe_Setup.
 
 use crate::gma::ddi::{
-    DdiClockRouting, DdiClockSelect, DdiPort, DpTrainingPattern, SKL_DPLL_CTRL2, SklDpll,
-    SklDpllPlan, calculate_skl_hdmi_dpll, encode_dp_tp_ctl, skl_dp_dpll_ctrl1_update,
-    skl_dpll_enable_ops, skl_hdmi_dpll_ctrl1_update,
+    DdiPort, DpTrainingPattern, SKL_DPLL_CTRL2, SklDpll, SklDpllPlan, calculate_skl_hdmi_dpll,
+    encode_dp_tp_ctl, skl_clock_route, skl_dp_dpll_ctrl1_update, skl_dpll_enable_ops,
+    skl_hdmi_dpll_ctrl1_update,
 };
 use crate::gma::dp_aux::{
     AuxRegs, DPCD_RECEIVER_CAPS, DpLinkRate, PreEmphasis, ReceiverCaps, TrainSet, TrainingPattern,
@@ -804,11 +804,11 @@ pub(super) fn disable(mmio: &Mmio, pipe: Pipe, port: Port) -> Result<(), GmaErro
 }
 
 enum LinkClock {
-    Dp(DdiClockSelect),
+    Dp(DpLinkRate),
     Hdmi(SklDpllPlan),
 }
 
-fn dpll0_matches_dp_rate(mmio: &Mmio, rate: DdiClockSelect) -> Result<bool, GmaError> {
+fn dpll0_matches_dp_rate(mmio: &Mmio, rate: DpLinkRate) -> Result<bool, GmaError> {
     let (ctrl, clear, value) = skl_dp_dpll_ctrl1_update(SklDpll::Dpll1, rate)?;
     let shift = SklDpll::Dpll1.registers().ctrl1_shift;
     let mask = (clear >> shift) | 1; // HDMI_MODE | SSC | LINK_RATE | OVERRIDE
@@ -832,11 +832,7 @@ fn program_link_clock(
         _ => false,
     };
     let hint = if use_dpll0 { 0 } else { out.pipe as u32 + 1 };
-    let DdiClockRouting::DpllCtrl2 { op } =
-        DdiClockRouting::dpll_ctrl2(DdiPort::from_gen9_port(port)?, hint)?
-    else {
-        return Err(GmaError::InvalidConfig);
-    };
+    let op = skl_clock_route(DdiPort::from_gen9_port(port)?, hint);
     if use_dpll0 {
         wait(mmio, LCPLL1, RUNNING, RUNNING)?;
     } else {
@@ -869,7 +865,7 @@ fn program_link_clock(
     let clock_off = 1u32 << (15 + out.ddi);
     mmio.update32(op.register, 0, clock_off);
     let _ = mmio.read32(op.register);
-    mmio.update32(op.register, op.mask_unset & !clock_off, op.mask_set);
+    mmio.update32(op.register, op.mask_unset, op.mask_set);
     let _ = mmio.read32(op.register);
     mmio.update32(op.register, clock_off, 0);
     let _ = mmio.read32(op.register);
@@ -970,14 +966,11 @@ pub(super) fn init(ctx: &mut GmaContext<'_>, mode: Mode) -> Result<(), GmaError>
     let mut error = GmaError::ModeUnavailable;
     for i in 0..links.len() {
         let link = links.get(i).ok_or(GmaError::InvalidConfig)?;
-        let clock = match link.link_rate {
-            DpLinkRate::Rbr => DdiClockSelect::Lcpll810,
-            DpLinkRate::Hbr => DdiClockSelect::Lcpll1350,
-            DpLinkRate::Hbr2 => DdiClockSelect::Lcpll2700,
-            DpLinkRate::Unknown(_) => continue,
-        };
+        if matches!(link.link_rate, DpLinkRate::Unknown(_)) {
+            continue;
+        }
         let result: Result<(), GmaError> = (|| {
-            program_link_clock(&mmio, out, port, LinkClock::Dp(clock))?;
+            program_link_clock(&mmio, out, port, LinkClock::Dp(link.link_rate))?;
             train_ddi_link(
                 &mmio,
                 port,

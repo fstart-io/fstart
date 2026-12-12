@@ -672,8 +672,24 @@ register_bitfields! [u32,
         TIMING_OVERRIDE OFFSET(31) NUMBITS(1) []
     ],
 
+    /// DDI presence straps, SFUSE_STRAP 0xc2014, 32 bits.
+    pub SFUSE_STRAP [
+        DDI_B OFFSET(2) NUMBITS(1) [],
+        DDI_C OFFSET(1) NUMBITS(1) [],
+        DDI_D OFFSET(0) NUMBITS(1) []
+    ],
+
+    /// Haswell/Broadwell DDI A hotplug control, 0x44030, 32 bits.
+    pub HOTPLUG_CTL [
+        INPUT_ENABLE OFFSET(4) NUMBITS(1) [],
+        STATUS OFFSET(0) NUMBITS(2) []
+    ],
+
     /// PCH digital port hotplug control (`SHOTPLUG_CTL`, 0xc4030).
     pub SHOTPLUG_CTL [
+        /// DDI A on low-power Haswell/Broadwell and Gen9.
+        PORTA_HPD_ENABLE OFFSET(28) NUMBITS(1) [],
+        PORTA_HPD_STATUS OFFSET(24) NUMBITS(2) [],
         /// Port D hotplug input enable.
         PORTD_HPD_ENABLE OFFSET(20) NUMBITS(1) [],
         /// Port D short pulse duration.

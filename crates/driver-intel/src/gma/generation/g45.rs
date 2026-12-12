@@ -103,13 +103,31 @@ impl GenerationOps for G45 {
         Ok(())
     }
 
-    fn program_pll(ctx: &mut GmaContext<'_>, pipe: Pipe, mode: Mode) -> Result<(), GmaError> {
-        let port = selected_port(ctx)?;
-        let pipeline =
-            OutputPipeline::legacy_gmch_on(ctx.config.cpu, port, pipe, mode, ctx.surface)?;
-        program_pll_for_port(ctx, &pipeline)
+    fn disable_output(
+        mmio: &Mmio,
+        cpu: Cpu,
+        pipe: Pipe,
+        port: Port,
+        _state: &mut crate::gma::state::GenerationState,
+    ) -> Result<(), GmaError> {
+        if port == Port::Lvds {
+            panel_backlight_off(mmio);
+            panel_power_off(mmio);
+        }
+        disable_pipe_state(mmio, cpu, pipe);
+        disable_port(mmio, port);
+        let pll = crate::gma::port::legacy_pll_for_pipe(pipe)?;
+        pll::disable_legacy_pll(mmio, pll);
+        Ok(())
     }
 
+    fn clean(mmio: &Mmio, cpu: Cpu) {
+        disable_legacy_display_state(mmio, cpu);
+        disable_legacy_path(mmio, cpu);
+    }
+}
+
+impl G45 {
     fn program_pipe(ctx: &mut GmaContext<'_>, pipe: Pipe, mode: Mode) -> Result<(), GmaError> {
         let port = selected_port(ctx)?;
         let regs = PipeRegs::for_pipe(pipe)?;
@@ -151,38 +169,6 @@ impl GenerationOps for G45 {
             ctx.surface,
             crate::gma::port::legacy_plane_address_model(ctx.config.cpu),
         )
-    }
-
-    fn enable_port(ctx: &mut GmaContext<'_>, port: Port, pipe: Pipe) -> Result<(), GmaError> {
-        enable_port_with_mode(
-            &ctx.mmio(),
-            port,
-            pipe,
-            crate::gma::choose_mode(ctx.resources, ctx.config)?,
-        )
-    }
-
-    fn disable_output(
-        mmio: &Mmio,
-        cpu: Cpu,
-        pipe: Pipe,
-        port: Port,
-        _state: &mut crate::gma::state::GenerationState,
-    ) -> Result<(), GmaError> {
-        if port == Port::Lvds {
-            panel_backlight_off(mmio);
-            panel_power_off(mmio);
-        }
-        disable_pipe_state(mmio, cpu, pipe);
-        disable_port(mmio, port);
-        let pll = crate::gma::port::legacy_pll_for_pipe(pipe)?;
-        pll::disable_legacy_pll(mmio, pll);
-        Ok(())
-    }
-
-    fn clean(mmio: &Mmio, cpu: Cpu) {
-        disable_legacy_display_state(mmio, cpu);
-        disable_legacy_path(mmio, cpu);
     }
 }
 
@@ -242,10 +228,6 @@ fn pre_pll_enable_port(mmio: &Mmio, port: Port, pipe: Pipe, mode: Mode) -> Resul
         apply_port_op(mmio, op);
     }
     Ok(())
-}
-
-fn enable_port_with_mode(mmio: &Mmio, port: Port, pipe: Pipe, mode: Mode) -> Result<(), GmaError> {
-    enable_port_with_mode_and_panel(mmio, port, pipe, mode, None)
 }
 
 fn enable_port_with_mode_and_panel(
