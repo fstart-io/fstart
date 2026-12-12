@@ -25,9 +25,15 @@ pub static CONFIG: Config = Config {
         // FCH UART0 (TX GPIO143, RX GPIO141). The vendor firmware leaves
         // these pads GPIOs; whether they reach test points is unknown.
         console_uart: 0,
-        // The vendor's 78 GPIO rows (AmdCpmOemInitPeim table $A10) wait
-        // for their CPM setting encoding to be decoded.
+        // $A10 holds the two slot outputs low until the NBIO reset hook.
         early_gpios: &[],
+        slot_power: Some(phoenix::SlotPower {
+            pins: &[78, 79],
+            before_power_ms: 10,
+            // Allow the $A80 power-to-reset interval even without an EC.
+            settle_ms: 10,
+            after_reset_ms: 100,
+        }),
         // The vendor's PM blocks at 800h (`silicon-pei/opus` §4.1); its
         // SMI command port is a provider token, fstart's is B2h.
         acpi: AcpiIo {
