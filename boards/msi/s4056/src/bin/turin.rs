@@ -21,6 +21,8 @@ fn main() -> ! {
     };
     let stage = id.enter(turin::Config {
         perst: &wiring::PERST,
+        // The ABL trains the BMC on bonus lanes 134/135 before x86 runs.
+        early_cores: &[fstart_driver_amd::dxio::brh::ports::BONUS_CORE],
         usb: wiring::USB,
         max_dimm_mib: 256 * 1024,
         // The PSP's EINJ, as on the Onyx and the S8040.

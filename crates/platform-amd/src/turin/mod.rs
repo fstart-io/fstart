@@ -88,6 +88,8 @@ impl<V: Variant> ccx::microcode::Family for Brh<V> {
 pub struct Config {
     /// PCIe slot resets, released between MPIO PERST and training.
     pub perst: &'static [Perst],
+    /// PCIe strap instances with links already trained by the ABL.
+    pub early_cores: &'static [u8],
     /// The Kunlun xHCI controllers the board's APCB enables: the flow
     /// completes their retained bring-up.
     pub usb: [bool; 2],
