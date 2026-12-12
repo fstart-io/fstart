@@ -91,6 +91,8 @@ pub struct Config {
     /// The Kunlun xHCI controllers the board's APCB enables: the flow
     /// completes their retained bring-up.
     pub usb: [bool; 2],
+    /// Request reset on a sync flood. `false` leaves the SMU default.
+    pub reset_on_sync_flood: bool,
     /// The largest DIMM a slot takes, MiB.
     pub max_dimm_mib: u32,
     /// Publish the PSP's ACPI EINJ service.

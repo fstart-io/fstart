@@ -387,6 +387,16 @@ impl<V: Variant> Init for Rs<V> {
                     .map_err(|_| "retained USB")?
             }
         }
+        if ctx.config.reset_on_sync_flood {
+            let flood = match V::SOC {
+                crate::board::SocId::Genoa => songshan::SyncFlood::Genoa,
+                crate::board::SocId::Siena => songshan::SyncFlood::Siena,
+                _ => return Err("unsupported RS sync flood policy"),
+            };
+            if flood.enable(&smu).is_err() {
+                fstart_log::warn!("rs: SMU reset on sync flood failed");
+            }
+        }
         Ok(state)
     }
 

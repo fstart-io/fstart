@@ -435,6 +435,9 @@ impl<V: Variant> Init for Brh<V> {
             .with_timeout_us(2_000_000);
         songshan::usb::ColdBoot::retained(ctx.config.usb, &smn, &smu)
             .map_err(|_| "Kunlun retained USB")?;
+        if ctx.config.reset_on_sync_flood && songshan::SyncFlood::Turin.enable(&smu).is_err() {
+            fstart_log::warn!("turin: SMU reset on sync flood failed");
+        }
         let (bars, psp_bar) = init_roots(&state.plan)?;
         state.bars = bars;
         state.psp_bar = psp_bar;
