@@ -646,12 +646,18 @@ impl Silicon {
         {
             fstart_log::warn!("sp3: SMU ResetCpuOnSyncFlood failed");
         }
+        if !ctx.retained_locks {
+            fch::huashan::usb::env(&ctx.fch, &ctx.policy.usb[0]);
+        }
         if !fstart_driver_amd::fch::huashan::sata::env(&ctx.fch, V::SILICON, &ctx.policy.sata[0]) {
             // Enclosure messages only drive LEDs; the controller stays usable.
             fstart_log::warn!("sp3: SATA socket 0 SGPIO messages timed out");
         }
         if ctx.topology.sockets > 1 {
             let fch1 = secondary_fch(socket_bus(ctx, 1)?, ctx.timer);
+            if !ctx.retained_locks {
+                fch::huashan::usb::env(&fch1, &ctx.policy.usb[1]);
+            }
             if !fch::multi::huashan_socket1_env(&fch1, V::SILICON, &ctx.policy.sata[1]) {
                 fstart_log::warn!("sp3: SATA socket 1 SGPIO messages timed out");
             }

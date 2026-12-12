@@ -7,7 +7,11 @@ pub use crate::fch::sandstone::usb::Phy2;
 use crate::fch::{FchHw, hide_nbif_function};
 use crate::nbio::nbif::func_strap0;
 use crate::smu::{Error as SmuError, SmuMessages};
-use crate::window::update;
+use crate::window::{Window, update};
+use tock_registers::{
+    interfaces::{Readable, Writeable},
+    register_bitfields,
+};
 
 /// SMU V11 messages (`smu::v11::msg`).
 const USB_CONFIG_UPDATE: u32 = 0x13;
@@ -96,6 +100,8 @@ pub struct UsbPolicy {
     /// `USB_CONFIG_MILAN`; on Rome (`Silicon::Ssp`), appends them before
     /// `UsbInitDone`/`S3ResumeDone`.
     pub force_gen1: Option<Usb3Ports>,
+    /// Optional disable masks for the high and low port count fields.
+    pub container_counts: Option<ContainerCounts>,
 }
 
 impl UsbPolicy {
@@ -110,6 +116,43 @@ impl UsbPolicy {
             oc_map,
             usb2_phy: None,
             force_gen1: None,
+            container_counts: None,
+        }
+    }
+}
+
+register_bitfields![u32,
+    /// USB container +130h, port control (32 bits).
+    PortControl [
+        USB2_COUNT OFFSET(0) NUMBITS(4) [],
+        USB3_COUNT OFFSET(4) NUMBITS(4) [],
+        POLICY OFFSET(8) NUMBITS(8) []
+    ]
+];
+
+/// Two disable masks, each with a pair of bits per controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerCounts {
+    pub disabled_usb3: Usb3Ports,
+    pub disabled_usb2: Usb3Ports,
+}
+
+/// The late container write carries forward only byte 1 (including OC
+/// polarity), not the earlier SMU force-Gen1 request in bits 17:16.
+pub fn env(hw: &impl FchHw, policy: &UsbPolicy) {
+    if let Some(counts) = policy.container_counts {
+        let smn = hw.smn_window();
+        for (c, address) in PORT_CONTROL.into_iter().enumerate() {
+            let enabled = |mask: Usb3Ports| 2 - mask.controller_bits(c).count_ones();
+            let reg = smn.reg::<u32, PortControl::Register>(address);
+            let value = reg.get();
+            if value != u32::MAX {
+                reg.write(
+                    PortControl::POLICY.val((value >> 8) & 0xff)
+                        + PortControl::USB2_COUNT.val(enabled(counts.disabled_usb2))
+                        + PortControl::USB3_COUNT.val(enabled(counts.disabled_usb3)),
+                );
+            }
         }
     }
 }
@@ -261,6 +304,20 @@ pub fn reset<H: FchHw, S: SmuMessages + ?Sized>(
 mod tests {
     use super::*;
     use crate::fch::model::{Smu, fch, smn};
+
+    #[test]
+    fn container_counts_split_masks_by_controller() {
+        let hw = fch();
+        let mut policy = UsbPolicy::default_for(Silicon::Ssp, 0);
+        policy.container_counts = Some(ContainerCounts {
+            disabled_usb3: Usb3Ports(0b1100),
+            disabled_usb2: Usb3Ports(0b0001),
+        });
+        hw.pci.0.borrow_mut().smn.insert((0, 0x16d8_0130), 0x30100);
+        env(&hw, &policy);
+        assert_eq!(smn(&hw.pci, 0, 0x16d8_0130), 0x121);
+        assert_eq!(smn(&hw.pci, 0, 0x16f8_0130), 0x02);
+    }
 
     #[test]
     fn rome_socket1_list() {
