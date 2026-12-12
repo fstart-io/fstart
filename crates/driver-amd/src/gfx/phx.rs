@@ -25,11 +25,9 @@ const AUDIO_ENDPOINTS: u32 = 4;
 /// The UMA the ABL carved out: the APOB system memory map's hole of type
 /// 0 (openSIL `GetUmaInformation`), above 4 GiB on the Framework 16
 /// (`0x2_8000_0000 + 0x2000_0000`).
-pub fn uma(apob: &Apob<'_>) -> Result<Hole, &'static str> {
+pub fn uma(apob: &Apob<'_>) -> Result<Option<Hole>, &'static str> {
     let map = sysmap::first_system_memory_map(apob).map_err(|_| "GFX APOB")?;
-    map.holes()
-        .find(|hole| hole.kind == 0 && hole.size != 0)
-        .ok_or("GFX UMA")
+    Ok(map.holes().find(|hole| hole.kind == 0 && hole.size != 0))
 }
 
 /// The DRAM map as the GPU's NBIO registers (SMN 0x6a340-0x6a358) and
