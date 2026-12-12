@@ -374,13 +374,23 @@ pub struct PlanEnvelope {
 }
 
 impl PlanEnvelope {
-    pub fn into_plan(self) -> Result<ResolvedPlan, PlanError> {
-        if self.schema != PLAN_SCHEMA {
+    /// Check the runner version before decoding its version-specific outcome.
+    pub fn decode(bytes: &[u8]) -> Result<Self, PlanError> {
+        #[derive(Deserialize)]
+        struct Header {
+            schema: u32,
+        }
+        let transport = |e| PlanError::failed(format!("platform plan transport: {e}"));
+        let Header { schema } = serde_json::from_slice(bytes).map_err(transport)?;
+        if schema != PLAN_SCHEMA {
             return Err(PlanError::Failed(format!(
-                "platform plan schema {} does not match fbuild's {PLAN_SCHEMA}; rebuild the plan runner",
-                self.schema
+                "platform plan schema {schema} does not match fbuild's {PLAN_SCHEMA}; rebuild the plan runner"
             )));
         }
+        serde_json::from_slice(bytes).map_err(transport)
+    }
+
+    pub fn into_plan(self) -> Result<ResolvedPlan, PlanError> {
         match self.outcome {
             PlanOutcome::Plan { plan } => Ok(*plan),
             PlanOutcome::UnsupportedPayload { message } => {
@@ -833,13 +843,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, PlanError::Failed("broken facts".into()));
 
-        let stale = PlanEnvelope {
-            schema: PLAN_SCHEMA - 1,
-            outcome: PlanOutcome::Error {
-                message: "old".into(),
-            },
-        };
-        let err = stale.into_plan().unwrap_err();
+        let stale = serde_json::json!({"schema": PLAN_SCHEMA - 1, "obsolete": true});
+        let err = PlanEnvelope::decode(&serde_json::to_vec(&stale).unwrap()).unwrap_err();
         assert!(!err.is_unsupported_payload());
         assert!(err.message().contains("does not match"));
     }

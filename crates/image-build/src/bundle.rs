@@ -25,7 +25,7 @@ use std::{
 mod tests;
 
 /// 5: payload inputs are tagged by boot protocol in the assembly plan.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = include!("../bundle-version");
 /// Where a bundle's assembly finds the blobs it extracts from the donor,
 /// and the blob directory its AMD plan names.
 pub use crate::files::BLOBS_DIR;
@@ -176,9 +176,17 @@ impl Bundle {
         if zip.has_duplicate_names() {
             return Err("unexpected or duplicate bundle members".into());
         }
+        let bytes = read_member(&mut zip, "manifest.json", 4 << 20)?;
+        // An older payload need not deserialize as a current assembly plan.
+        #[derive(Deserialize)]
+        struct Header {
+            format_version: u32,
+        }
+        let header: Header =
+            serde_json::from_slice(&bytes).map_err(|e| format!("bundle manifest: {e}"))?;
+        check_version(header.format_version)?;
         let manifest: Manifest =
-            serde_json::from_slice(&read_member(&mut zip, "manifest.json", 4 << 20)?)
-                .map_err(|e| format!("bundle manifest: {e}"))?;
+            serde_json::from_slice(&bytes).map_err(|e| format!("bundle manifest: {e}"))?;
         manifest.check()?;
         if zip.len() != manifest.files.len() + 1 {
             return Err("unexpected or duplicate bundle members".into());
@@ -406,11 +414,16 @@ impl Bundle {
     }
 }
 
+fn check_version(version: u32) -> Result<(), String> {
+    if version != VERSION {
+        return Err(format!("unsupported bundle format {version}"));
+    }
+    Ok(())
+}
+
 impl Manifest {
     fn check(&self) -> Result<(), String> {
-        if self.format_version != VERSION {
-            return Err(format!("unsupported bundle format {}", self.format_version));
-        }
+        check_version(self.format_version)?;
         if self.board.is_empty()
             || !self
                 .board

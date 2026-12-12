@@ -16,7 +16,7 @@ use time::{
 const MARKER: &str = "fstart-nightly-v1";
 const FAILURE_MARKER: &str = "fstart-nightly-failure-v1";
 /// The catalog format, `fstart_image_build::bundle::VERSION`.
-pub(crate) const FORMAT_VERSION: u32 = 4;
+pub(crate) const FORMAT_VERSION: u32 = include!("../../../crates/image-build/bundle-version");
 const DAYS: i64 = 30;
 pub(crate) type Github<'a> = dyn FnMut(&[&str]) -> Result<String> + 'a;
 
