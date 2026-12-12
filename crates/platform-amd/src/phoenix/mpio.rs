@@ -54,7 +54,7 @@ pub async fn train(
     buses: BusRange,
     ports: Lanes<'_>,
 ) -> Result<Trained, &'static str> {
-    use fstart_core::services::Timer;
+    use fstart_core::task::delay_ms;
     let timer = &ctx.clock;
     let die = &ctx.hw.dies[0];
     let smn = die.smn();
@@ -132,18 +132,18 @@ pub async fn train(
     let controller = controller.perst(timer).await.map_err(|_| "MPIO PERST")?;
     let power = ctx.config.fch.slot_power;
     if let Some(power) = power {
-        timer.delay_ms(power.before_power_ms.into());
+        delay_ms(timer, power.before_power_ms.into()).await;
         let gpio = ctx.hw.gpio();
         for &pin in power.pins {
             gpio.set(pin, true).map_err(|_| "PCIe slot power")?;
         }
-        timer.delay_ms(power.settle_ms.into());
+        delay_ms(timer, power.settle_ms.into()).await;
     }
     if !songshan::release_perst(&ctx.hw.fch, &tacoma::PCIE_RESETS) {
         return Err("PCIe slot reset");
     }
     if let Some(power) = power {
-        timer.delay_ms(power.after_reset_ms.into());
+        delay_ms(timer, power.after_reset_ms.into()).await;
     }
     let (controller, trained) = controller.train(timer).await.map_err(|_| "MPIO train")?;
     controller
