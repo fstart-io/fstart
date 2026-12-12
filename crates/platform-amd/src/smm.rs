@@ -237,7 +237,10 @@ pub use fstart_smm::SmmContext;
 #[cfg(feature = "bundle-smm")]
 pub use fstart_smm::smm_bin;
 #[cfg(feature = "smm")]
-pub use handler::{Ecam, SmmFch, handle, handle_with, with, with_fch, with_fch_mmio};
+pub use handler::{
+    Ecam, SmmFch, handle, handle_with, handle_with_acpi, preserving_indices, with, with_fch,
+    with_fch_mmio,
+};
 
 #[cfg(feature = "smm")]
 pub(crate) mod psp;
@@ -250,7 +253,7 @@ mod handler {
     use fstart_driver_amd::fch::sx::{self, Version};
     use fstart_driver_amd::fch::{Fch, FchHw, acpimmio};
     use fstart_driver_amd::smn::Smn;
-    use fstart_driver_amd::smu::{Smu, v9, v11};
+    use fstart_driver_amd::smu::{Smu, v9, v11, v13_0_4};
     use fstart_driver_amd::window::{Mmio, Ports};
     use fstart_pci::{ConfigRegionAccess, EcamDevice, PciAddress};
 
@@ -345,6 +348,7 @@ mod handler {
                 v11::MAILBOX,
                 v11::id_limit(fstart_driver_amd::cpu::Silicon::Gn),
             ),
+            Version::Tacoma => (v13_0_4::MAILBOX, v13_0_4::MESSAGE_COUNT),
         };
         // SAFETY: the handler owns this bus's SMN index/data pair while it
         // runs ([`with`] restores the index).
@@ -353,19 +357,23 @@ mod handler {
     }
 
     /// The FCH's own SMI work: ACPI mode, the BMC's sleep notification,
-    /// power button and sleep; the board's `sources` besides.
-    struct Fch0<'a, F> {
+    /// power button and sleep; the board's `sources` and its part of the
+    /// ACPI-mode switch (`acpi_mode`) besides.
+    struct Fch0<'a, F, A> {
         fch: &'a SmmFch,
         smu: Option<&'a Smu<Ecam, Tsc>>,
         config: &'a SmmConfig,
         sources: F,
+        acpi_mode: A,
     }
 
-    impl<F: Fn(&SmmFch, &Pending)> smi::Handler for Fch0<'_, F> {
+    impl<F: Fn(&SmmFch, &Pending), A: Fn(&SmmFch, bool)> smi::Handler for Fch0<'_, F, A> {
         fn command(&self, command: u8) {
             let fch = &self.config.fch;
             if command == fch.acpi_enable || command == fch.acpi_disable {
-                sx::acpi_mode(self.fch, &fch.ports, command == fch.acpi_enable);
+                let enable = command == fch.acpi_enable;
+                sx::acpi_mode(self.fch, &fch.ports, enable);
+                (self.acpi_mode)(self.fch, enable);
             } else if let Some(bmc) = self.config.bmc {
                 // SAFETY: the board's KCS ports; SMM owns the CPUs.
                 unsafe { bmc.report(command, self.fch.timer) };
@@ -393,9 +401,20 @@ mod handler {
     /// Zeppelin) on a board with SMI sources of its own: `sources` gets
     /// every SMI's sources before the power button and sleep.
     pub fn handle_with(
+        ctx: &mut SmmContext<'_>,
+        config: &SmmConfig,
+        sources: impl Fn(&SmmFch, &Pending),
+    ) {
+        handle_with_acpi(ctx, config, sources, |_, _| {});
+    }
+
+    /// [`handle_with`] on a board that has its part of the OS's ACPI-mode
+    /// switch: `acpi_mode` runs after the FCH's, with whether ACPI is on.
+    pub fn handle_with_acpi(
         _ctx: &mut SmmContext<'_>,
         config: &SmmConfig,
         sources: impl Fn(&SmmFch, &Pending),
+        acpi_mode: impl Fn(&SmmFch, bool),
     ) {
         with(config, |fch, smu| {
             let handler = Fch0 {
@@ -403,8 +422,15 @@ mod handler {
                 smu,
                 config,
                 sources,
+                acpi_mode,
             };
-            smi::dispatch(fch.acpi(), fch.io(), &config.fch.ports, &handler);
+            smi::dispatch(
+                fch.acpi(),
+                fch.io(),
+                &config.fch.ports,
+                config.fch.command,
+                &handler,
+            );
         });
     }
 
@@ -412,5 +438,40 @@ mod handler {
     /// without SMI sources of its own.
     pub fn handle(ctx: &mut SmmContext<'_>, config: &SmmConfig) {
         handle_with(ctx, config, |_, _| {});
+    }
+
+    /// Run `f`, an SMI handler, with every index register the interrupted
+    /// code may be using saved around it, as the FW16 vendor's FCH
+    /// dispatcher does on SMI entry and restores before RSM: the PCI
+    /// configuration address (CF8), the RTC/CMOS and PCI_INTR indices and
+    /// the root complex's index registers in its configuration space at
+    /// `ecam_base` (D0F0 0x60 misc, 0x94, 0xB8 SMN, 0xE0, 0xE8). The ACPI
+    /// enable path writes PCI_INTR and the sleep path SMN: without this an
+    /// SMI in the middle of the OS's own access to one of them corrupts
+    /// it. Phoenix's handlers run in it.
+    pub fn preserving_indices<R>(ecam_base: u64, f: impl FnOnce() -> R) -> R {
+        use fstart_core::pio::{inb, inl, outb, outl};
+        const D0F0: [u16; 5] = [0x60, 0x94, 0xb8, 0xe0, 0xe8];
+        fstart_pci::ecam::init(ecam_base as usize);
+        let host = PciAddress::default();
+        // SAFETY: SMM owns the CPU; each register is restored below.
+        let (cf8, rtc, rtc_ext, pci_intr) =
+            unsafe { (inl(0xcf8), inb(0x70), inb(0x72), inb(0xc00)) };
+        // SAFETY: as above, through the installer's ECAM.
+        let d0f0 = D0F0.map(|offset| unsafe { Ecam.read(host, offset) });
+        let result = f();
+        fstart_pci::ecam::init(ecam_base as usize);
+        for (offset, value) in D0F0.into_iter().zip(d0f0) {
+            // SAFETY: the value read on entry.
+            unsafe { Ecam.write(host, offset, value) };
+        }
+        // SAFETY: the values read on entry.
+        unsafe {
+            outb(0xc00, pci_intr);
+            outb(0x72, rtc_ext);
+            outb(0x70, rtc);
+            outl(0xcf8, cf8);
+        }
+        result
     }
 }

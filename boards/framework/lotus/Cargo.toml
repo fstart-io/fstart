@@ -1,0 +1,54 @@
+[package]
+name = "fstart-board-framework-lotus"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Framework Laptop 16, AMD Ryzen 7040 (Phoenix): runs the flow to the
+# payload as far as Phoenix's silicon init goes (lab unit 516).
+[package.metadata.fstart]
+board = "framework-lotus"
+name = "Framework 16"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-amd" }
+
+# The image keeps the PSP firmware of the unit's own flash, the 32 MiB
+# dump `--donor` names (Phoenix's blob table): its PSP and BIOS
+# directories, blobs, APCB and NV stores (PSP NVRAM, RPMC, APOB_NV) stay
+# where they are; the stage goes to the top of the part, the FFS into the
+# lower half.
+[package.metadata.fstart.amd]
+soc = "phoenix"
+apcb = { entries = [] }
+
+[features]
+default = []
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-amd/smm"]
+
+[dependencies]
+fstart-platform-amd = { workspace = true }
+fstart-driver-amd = { workspace = true }
+fstart-driver-chromeec = { workspace = true, features = ["acpi"] }
+fstart-driver-uart = { workspace = true }
+fstart-core = { workspace = true }
+fstart-acpi = { workspace = true }
+fstart-log = { workspace = true }
+ufmt = { workspace = true }
+
+[dev-dependencies]
+fstart-core = { workspace = true, features = ["testing"] }
+fstart-pci = { workspace = true }
+
+# The only stage, which the PSP copies to DRAM; fbuild builds it with
+# fstart-platform-amd/bundle. Board unit tests (`cargo test`) only
+# build the library.
+[[bin]]
+name = "stage"
+path = "src/bin/stage.rs"
+test = false
+bench = false
+
+[lints]
+workspace = true

@@ -27,6 +27,7 @@ pub mod ddr5;
 pub mod event;
 pub mod mem;
 pub mod nps;
+pub mod phx;
 pub mod phy;
 pub mod rs;
 #[cfg(feature = "smbios")]

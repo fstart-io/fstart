@@ -13,13 +13,15 @@
 //! the FFS in the layout's window.
 //!
 //! What the flash image is made of is the SoC's image kind ([`Image`]):
-//! one 16 MiB image with the PSP firmware of one SoC ([`single`]), or the
-//! SP3 flash with a half per generation ([`dual`]).
+//! one 16 MiB image with the PSP firmware of one SoC ([`single`]), the
+//! SP3 flash with a half per generation ([`dual`]), or a vendor image's
+//! PSP firmware kept as it is ([`vendor`]).
 extern crate std;
 
 pub mod dual;
 mod paired;
 pub mod single;
+pub mod vendor;
 
 use crate::HostOptions;
 use crate::board::Board;
@@ -88,7 +90,7 @@ pub(super) const fn v3_layout(
         SocId::Rome | SocId::Milan => Some(V3Layout::SP3),
         SocId::Genoa => Some(V3Layout::GENOA),
         SocId::Siena => Some(V3Layout::SIENA),
-        SocId::Picasso | SocId::Zeppelin | SocId::Naples | SocId::Turin => None,
+        SocId::Picasso | SocId::Zeppelin | SocId::Naples | SocId::Turin | SocId::Phoenix => None,
     }
 }
 
@@ -131,6 +133,8 @@ pub enum Image {
     Single(single::Image),
     /// The SP3 flash: a 16 MiB half per generation, packed from blobs.
     Dual(dual::Image),
+    /// A vendor image's PSP firmware, kept byte for byte.
+    Vendor(vendor::Image),
 }
 
 /// The payload a build selects (`--payload`, default halt).
@@ -426,6 +430,7 @@ fn resolve_with_apcb(
         match &host.image {
             Image::Single(image) => image.images(host, selection, options, &board_apcb, ffs)?,
             Image::Dual(image) => image.images(host, selection, options, &board_apcb, ffs)?,
+            Image::Vendor(image) => image.images(host, selection, options, ffs)?,
         }
     };
     let plan = BuildPlan {
@@ -455,9 +460,10 @@ pub fn host<B: Board>() -> Result<Host, String> {
         }
         [SocId::Genoa] => crate::rs::host::host::<crate::genoa::Stones>(B::MAX_CPUS),
         [SocId::Siena] => crate::rs::host::host::<crate::siena::Dense>(B::MAX_CPUS),
+        [SocId::Phoenix] => crate::phoenix::host(B::MAX_CPUS),
         _ => {
             return Err(format!(
-                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa and Siena, or the SP3 SoCs",
+                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena and Phoenix, or the SP3 SoCs",
                 B::NAME
             ));
         }

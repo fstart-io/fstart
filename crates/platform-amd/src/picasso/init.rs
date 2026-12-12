@@ -460,7 +460,8 @@ fn fch_init(
         // SAFETY: the SPI/eSPI BAR prepare_lpc set up; BSP only.
         let mut controller =
             unsafe { espi::Native::new(fstart_driver_amd::fch::SPI_BASE as usize) };
-        espi::initialize(&mut controller, timer, espi).map_err(|_| "eSPI link")?;
+        espi::initialize(&mut controller, timer, espi, espi::Windows::Four)
+            .map_err(|_| "eSPI link")?;
         fstart_log::info!("picasso: eSPI link up");
     }
     preinit::configure_spi(fch, config.spi).map_err(|_| "SPI setup")?;
@@ -471,6 +472,7 @@ impl DieInit for Picasso {
     fn smi(_: &Ctx<'_, Self>, _: &State) -> smi::Config {
         smi::Config {
             ports: sandstone::ACPI_PORTS,
+            command: smi::APM_CNT,
             acpi_enable: smi::ACPI_ENABLE,
             acpi_disable: smi::ACPI_DISABLE,
             gevents: 0,

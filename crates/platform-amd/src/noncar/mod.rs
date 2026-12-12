@@ -125,82 +125,13 @@ impl<S: DieSoc> crate::flow::Soc for S {
         msr: &fstart_arch::x86::cpu::msr::NativeMsr,
         _: fstart_driver_amd::ccx::tsc::Tsc,
     ) -> Result<crate::flow::Mapped<S>, &'static str> {
-        use crate::memory::{self, Reservation, TopOfMemory};
-        use fstart_driver_amd::{
-            apob::{Apob, sysmap},
-            ccx::cache,
-        };
-        use fstart_log::Hex;
-        let (top_mem, top_mem2) =
-            fstart_driver_amd::ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM from the PSP")?;
-        // SAFETY: the PSP wrote the APOB here before releasing the BSP and
-        // the memory map keeps it reserved.
-        let bytes = unsafe {
-            core::slice::from_raw_parts(S::APOB.base as *const u8, S::APOB.size as usize)
-        };
-        let apob = Apob::new(bytes, S::psp(hw)).ok();
-        let map = apob
-            .as_ref()
-            .and_then(|apob| sysmap::first_system_memory_map(apob).ok()?.sorted().ok())
-            .ok_or("APOB")?;
-        fstart_log::info!(
-            "{}: TOM {}, TOM2 {}, APOB top {}",
-            S::NAME,
-            Hex(top_mem),
-            Hex(top_mem2.unwrap_or(0)),
-            Hex(map.top)
-        );
-        let mut regions = sysmap::memory_map(S::psp(hw), map.top, map.holes().iter().copied())
-            .map_err(|_| "memory map")?;
-        // The IOMMU's window in the old HyperTransport range below 1 TiB
-        // stays reserved, also when DRAM ends below it.
-        if map.top <= sysmap::HT_HOLE_BASE {
-            regions
-                .push(sysmap::Region {
-                    base: sysmap::HT_HOLE_BASE,
-                    size: 4 << 30,
-                    kind: sysmap::RegionKind::HyperTransport,
-                })
-                .map_err(|_| "memory map")?;
-        }
-        // The cache plan makes the DRAM below the first hole above 1 GiB
-        // write-back: TSEG goes below it, and the DRAM between it and TOM,
-        // which would be uncached, is not handed out.
-        let low_top = map.low_top_above(1 << 30).min(top_mem);
-        let tseg = memory::place_tseg(
-            &regions,
-            low_top,
-            u64::from(TSEG_SIZE),
-            &[S::LAYOUT.early, S::APOB],
-        )
-        .ok_or("TSEG placement")?;
-        // Page zero, the AP bootstrap page, the EBDA page and the legacy
-        // area; the APOB, the firmware's DRAM, TSEG and what the cache plan
-        // leaves uncached.
-        let reservations = [
-            Region::new(0, 0x1000),
-            Region::new(fstart_arch::x86::mp::AP_BOOTSTRAP_ADDRESS, 0x1000),
-            Region::new(0x9_f000, 0x6_1000),
-            S::APOB,
-            S::LAYOUT.early,
+        let Dram {
+            top_mem,
+            top_mem2,
+            apob,
             tseg,
-            Region::new(low_top, top_mem - low_top),
-        ]
-        .map(Reservation::reserved);
-        let limits = TopOfMemory {
-            tom: top_mem,
-            tom2: top_mem2,
-        };
-        let e820 =
-            memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
-
-        // The early cache plan: WB DRAM, WP flash.
-        let address_bits = fstart_arch::x86::physical_address_bits() as u8;
-        // SAFETY: CPUID reported MTRRs; the cache plan rejects CPUs without.
-        let mtrrs = unsafe { fstart_arch::x86::mtrr::variable_count() } as usize;
-        cache::Plan::new(low_top, address_bits, mtrrs)
-            .and_then(|plan| cache::install(msr, &plan))
-            .map_err(|_| "MTRR setup")?;
+            e820,
+        } = dram::<S>(hw, msr, S::APOB, S::LAYOUT.early)?;
 
         if board.discrete_tpm {
             // SAFETY: the boot flash below 4 GiB, read only.
@@ -391,3 +322,121 @@ impl<S: DieSoc> crate::flow::Soc for S {
 
 /// The DRAM ranges of the dies, the domain being the die.
 pub type DieMemory = heapless::Vec<fstart_acpi::numa::MemoryAffinity, 48>;
+
+/// DRAM as the PSP left it ([`dram`]).
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) struct Dram {
+    pub top_mem: u64,
+    pub top_mem2: Option<u64>,
+    pub apob: Option<fstart_driver_amd::apob::Apob<'static>>,
+    pub tseg: Region,
+    pub e820: fstart_core::services::memory_detect::E820State,
+}
+
+/// The memory map of a SoC `S` with one PSP: the APOB the PSP wrote at
+/// `apob_region`, the e820 with the firmware's DRAM (`early`), the APOB and
+/// TSEG reserved, WB DRAM and WP flash.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) fn dram<S: crate::soc::Init>(
+    hw: &S::Hw,
+    msr: &fstart_arch::x86::cpu::msr::NativeMsr,
+    apob_region: Region,
+    early: Region,
+) -> Result<Dram, &'static str> {
+    use crate::memory::{self, Reservation, TopOfMemory};
+    use fstart_driver_amd::{
+        apob::{Apob, sysmap},
+        ccx::cache,
+    };
+    use fstart_log::Hex;
+    let (top_mem, top_mem2) =
+        fstart_driver_amd::ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM from the PSP")?;
+    // SAFETY: the PSP wrote the APOB here before releasing the BSP and
+    // the memory map keeps it reserved.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(apob_region.base as *const u8, apob_region.size as usize)
+    };
+    let apob = Apob::new(bytes, S::psp(hw)).ok();
+    let map = apob
+        .as_ref()
+        .and_then(|apob| sysmap::first_system_memory_map(apob).ok()?.sorted().ok())
+        .ok_or("APOB")?;
+    fstart_log::info!(
+        "{}: TOM {}, TOM2 {}, APOB top {}",
+        S::NAME,
+        Hex(top_mem),
+        Hex(top_mem2.unwrap_or(0)),
+        Hex(map.top)
+    );
+    let mut regions = sysmap::memory_map(S::psp(hw), map.top, map.holes().iter().copied())
+        .map_err(|_| "memory map")?;
+    // The IOMMU's window in the old HyperTransport range below 1 TiB
+    // stays reserved, also when DRAM ends below it.
+    if map.top <= sysmap::HT_HOLE_BASE {
+        regions
+            .push(sysmap::Region {
+                base: sysmap::HT_HOLE_BASE,
+                size: 4 << 30,
+                kind: sysmap::RegionKind::HyperTransport,
+            })
+            .map_err(|_| "memory map")?;
+    }
+    // TSEG goes below the first hole above 1 GiB, and the DRAM between it
+    // and TOM (holes and their gaps) is not handed out.
+    let low_top = map.low_top_above(1 << 30).min(top_mem);
+    let tseg = memory::place_tseg(
+        &regions,
+        low_top,
+        u64::from(TSEG_SIZE),
+        &[early, apob_region],
+    )
+    .ok_or("TSEG placement")?;
+    // Page zero, the AP bootstrap page, the EBDA page and the legacy
+    // area; the APOB, the firmware's DRAM, TSEG and what the cache plan
+    // leaves uncached.
+    let reservations = [
+        Region::new(0, 0x1000),
+        Region::new(fstart_arch::x86::mp::AP_BOOTSTRAP_ADDRESS, 0x1000),
+        Region::new(0x9_f000, 0x6_1000),
+        apob_region,
+        early,
+        tseg,
+        Region::new(low_top, top_mem - low_top),
+    ]
+    .map(Reservation::reserved);
+    let limits = TopOfMemory {
+        tom: top_mem,
+        tom2: top_mem2,
+    };
+    let mut e820 =
+        memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
+    // The ECAM window, as the vendor's e820 has it: Linux uses ECAM early
+    // only if e820 reserves it.
+    let ecam = S::pci_segment(hw);
+    let buses = u64::from(ecam.bus_end - ecam.bus_start) + 1;
+    e820.add_reserved(ecam.ecam_base, buses << 20)
+        .map_err(|_| "memory map")?;
+
+    // The early cache plan: WB DRAM, WP flash. The PSP's own holes below
+    // TOM (Phoenix's MPIO C20 and DRTM) are DRAM and needn't be 8-MiB
+    // aligned; the vendor firmware and coreboot cache them. Only a frame
+    // buffer or MMIO below TOM (Picasso's UMA) ends write-back early.
+    let cache_top = regions
+        .iter()
+        .filter(|r| matches!(r.kind, sysmap::RegionKind::Uma | sysmap::RegionKind::Mmio))
+        .filter(|r| r.base < top_mem)
+        .fold(top_mem, |top, r| top.min(r.base));
+    let address_bits = fstart_arch::x86::physical_address_bits() as u8;
+    // SAFETY: CPUID reported MTRRs; the cache plan rejects CPUs without.
+    let mtrrs = unsafe { fstart_arch::x86::mtrr::variable_count() } as usize;
+    cache::Plan::new(cache_top, address_bits, mtrrs)
+        .and_then(|plan| cache::install(msr, &plan))
+        .map_err(|_| "MTRR setup")?;
+    Ok(Dram {
+        top_mem,
+        top_mem2,
+        apob,
+        tseg,
+        e820,
+    })
+}

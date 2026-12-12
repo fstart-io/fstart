@@ -92,7 +92,9 @@ impl Addressing {
                 Self::Physical
             }
             BiosDirectorySlot::Family17hModel30 => Self::Offsets { mode: 0 },
-            BiosDirectorySlot::Family19h => Self::Offsets { mode: 1 },
+            BiosDirectorySlot::Family19h | BiosDirectorySlot::PspLevel2 => {
+                Self::Offsets { mode: 1 }
+            }
         }
     }
     const fn mode(self) -> u32 {
@@ -419,12 +421,15 @@ impl TwoLevelImage {
                 BiosDirectorySlot::Family17hModel10,
                 BiosDirectorySlot::Family17hModel30,
             ] {
-                if slot != self.slot {
-                    efs.bios_directory_mut(slot).set(0);
+                if slot != self.slot
+                    && let Some(pointer) = efs.bios_directory_mut(slot)
+                {
+                    pointer.set(0);
                 }
             }
         }
         efs.bios_directory_mut(self.slot)
+            .ok_or("the BIOS directory slot has no EFS pointer")?
             .set(self.address(bios1) as u32);
         if let Some((mode, speed)) = self.spi {
             efs.set_spi(self.slot, mode, speed);

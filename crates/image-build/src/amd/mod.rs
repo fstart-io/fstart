@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AMD PSP flash images, in the format of `fstart_amdfw_format`: [`assembly`]
-//! composes a stage's image from a vendor image or packed blobs.
+//! composes a stage's image from packed blobs, or from a vendor image whose
+//! PSP firmware it keeps ([`vendor`]).
 //! [`SingleLevelImage`] packs a single-level PSP partition (Picasso's),
 //! [`levels::TwoLevelImage`] a two-level one (Zeppelin's, Naples', Rome's
 //! and Milan's). Which SoC uses which, and with which files, is the SoC's
@@ -17,6 +18,7 @@ pub mod halved_flash;
 pub mod levels;
 pub mod psp_app;
 pub mod reset;
+pub mod vendor;
 
 use fstart_amdfw_format::{
     directory::{BIOS_COOKIE, BiosEntry, PSP_COOKIE, PspEntry, bios, psp, write_table},
@@ -466,6 +468,7 @@ impl SingleLevelImage {
         }
         efs.new_psp_directory.set(physical(psp_start) as u32);
         efs.bios_directory_mut(self.bios_directory)
+            .ok_or("the BIOS directory slot has no EFS pointer")?
             .set(physical(bios_start) as u32);
         efs.spi_read_mode = self.spi_read_mode;
         efs.spi_speed = self.spi_speed;

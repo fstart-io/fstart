@@ -300,7 +300,7 @@ const RULES: LoopRules = LoopRules {
 /// any post-submission error. The caller exclusively owns SMN/PHY/PCI access,
 /// supplies a working monotonic microsecond timer, and has released board PERST
 /// and power sequencing before training. Firmware must honor DMA completion.
-pub async unsafe fn train<S: Soc>(
+pub async unsafe fn train<S: super::super::DxioSoc>(
     die: &Die<S, impl ConfigRegionAccess + Copy>,
     buffers: &'static mut DmaArea,
     descriptors: &[Descriptor],

@@ -38,10 +38,41 @@ pub fn keyboard_aml_with_irq(irq: &dyn fstart_acpi::Aml) -> Vec<u8> {
     device_vec("PS2K", &body).expect("EC keyboard")
 }
 
+/// Whose ChromeEC host interface the EC has: where its memory map is in
+/// I/O space, and the command device's `_HID` the OS's driver
+/// (`cros_ec_lpcs`) binds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    /// A Chromebook's: the memory map at `EC_LPC_ADDR_MEMMAP` (0x900),
+    /// `GOOG0004`.
+    Chromebook,
+    /// The Framework EC's: the memory map at 0xE00 and `FRMWC004`
+    /// (Linux `cros_ec_lpc` remaps the memory map for that `_HID`).
+    Framework,
+}
+
+impl Host {
+    /// The I/O port of the EC's memory map.
+    pub const fn memmap(self) -> u16 {
+        match self {
+            Self::Chromebook => 0x900,
+            Self::Framework => 0xe00,
+        }
+    }
+
+    const fn command_hid(self) -> &'static str {
+        match self {
+            Self::Chromebook => "GOOG0004",
+            Self::Framework => "FRMWC004",
+        }
+    }
+}
+
 /// What the EC's ACPI devices say of a board, coreboot's
 /// `ec/google/chromeec/acpi` with its board defines.
 #[derive(Debug, Clone, Copy)]
 pub struct Ec {
+    pub host: Host,
     /// The GPE of the EC's SCI (`EC_SCI_GPI`).
     pub sci_gpe: u8,
     /// The GPE the EC wakes the system on (`EC_ENABLE_WAKE_PIN`): `_PRW`
@@ -138,7 +169,7 @@ impl Ec {
         if policy.external_crec.is_some() && (self.pd || self.tablet_mode) {
             return Err(fstart_acpi::AmlError::InvalidPath);
         }
-        let mut aml = sio();
+        let mut aml = sio(self.host.memmap());
         aml.extend(self.ec0(policy)?);
         Ok(aml)
     }
@@ -146,6 +177,7 @@ impl Ec {
     fn ec0(&self, policy: LpcPolicy) -> Result<Vec<u8>, fstart_acpi::AmlError> {
         use fstart_acpi::aml_linker::device_vec;
         let sci_gpe = u64::from(self.sci_gpe);
+        let memmap = u64::from(self.host.memmap());
         let mut body = Vec::new();
         acpi_dsl! {
             Name("_HID", EisaId("PNP0C09"));
@@ -166,7 +198,7 @@ impl Ec {
                 MTNS, 1,
             }
             // The memory map at EC_LPC_ADDR_MEMMAP (emem.asl).
-            OperationRegion("EMEM", SystemIO, 0x900u32, 0xFFu32);
+            OperationRegion("EMEM", SystemIO, #{word memmap}, 0xFFu32);
             Field("EMEM", ByteAcc, NoLock, Preserve) {
                 Offset(0x30),
                 LIDS, 1,
@@ -289,10 +321,10 @@ impl Ec {
                 Aml, RawAml,
                 aml::{Acquire, Else, If, Method, MethodCall, Notify, Path, Return},
             };
-            body.extend_from_slice(&acpi_dsl! {
+            acpi_dsl! {
                 Name("TNCA", 0xfcu8); Name("TNOP", 0xfdu8); Name("TBAD", 0xfeu8); Name("TNPR", 0xffu8); Name("TOFS", 200u8);
                 Method("TINS", 1, Serialized) {
-                    Local0 = 0x900u32;
+                    Local0 = #{word memmap};
                     If (Arg0 < 10u32) { Local0 = Local0 + Arg0; }
                     OperationRegion("TMAP", SystemIO, Local0, 1u32);
                     Field("TMAP", ByteAcc, NoLock, Preserve) { TEMP, 8, }
@@ -304,7 +336,8 @@ impl Ec {
                 Method("PAT0", 2, Serialized) { Return(PATS(Arg0, Arg1, 2u8)); }
                 Method("PAT1", 2, Serialized) { Return(PATS(Arg0, Arg1, 3u8)); }
                 Method("CHGS", 1, Serialized) { CHGL = Arg0; } Method("CHGD", 0, Serialized) { CHGL = 0xffu8; }
-            });
+            }
+            .emit(&mut body)?;
             let acquire = Acquire::new("PATM".into(), 1000);
             let zero = Return::new(&0u8);
             let timeout = If::new(&acquire, alloc::vec![&zero]);
@@ -365,13 +398,19 @@ impl Ec {
     /// (`GOOG0007`), PD and tablet-mode children.
     pub fn crec(&self) -> Result<Vec<u8>, fstart_acpi::AmlError> {
         use fstart_acpi::aml_linker::device_vec;
-        let mut body: Vec<u8> = acpi_dsl! {
-            Name("_HID", "GOOG0004");
+        let mut body = Vec::new();
+        fstart_acpi::Aml::to_aml_bytes(
+            &fstart_acpi::aml::Name::new(
+                "_HID".into(),
+                &alloc::string::String::from(self.host.command_hid()),
+            ),
+            &mut body,
+        );
+        body.extend_from_slice(&acpi_dsl! {
             Name("_UID", 1u8);
             Name("_DDN", "EC Command Device");
             Method("_STA", 0, NotSerialized) { Return(0x0Fu8); }
-        }
-        .into();
+        });
         if self.mkbp {
             body.extend_from_slice(&acpi_dsl! {Device("CKSC") {
                 Name("_HID", "GOOG0007");
@@ -424,7 +463,8 @@ fn prw(gpe: u8) -> Result<Vec<u8>, fstart_acpi::AmlError> {
 
 /// The EC's host interface and memory map as motherboard resources
 /// (superio.asl with `SIO_EC_MEMMAP_ENABLE` and `SIO_EC_HOST_ENABLE`).
-fn sio() -> Vec<u8> {
+fn sio(memmap: u16) -> Vec<u8> {
+    let memmap = u64::from(memmap);
     acpi_dsl! {
         Device("SIO") {
             Name("_UID", 0u8);
@@ -434,7 +474,7 @@ fn sio() -> Vec<u8> {
                 Name("_UID", 4u8);
                 Method("_STA", 0, NotSerialized) { Return(0x0Fu8); }
                 Name("_CRS", ResourceTemplate {
-                    IO(0x900u16, 0x900u16, 8u8, 0xFFu8);
+                    IO(#{word memmap}, #{word memmap}, 8u8, 0xFFu8);
                 });
             }
             Device("ECUI") {
@@ -605,6 +645,7 @@ mod tests {
     use std::{fs, process::Command, string::String};
 
     const VILBOZ: Ec = Ec {
+        host: Host::Chromebook,
         sci_gpe: 3,
         mkbp: true,
         wake_gpe: Some(15),

@@ -3,7 +3,8 @@
 //! and the thread release ([`threads`]). The register addresses and the
 //! message numbers differ per SMU version; the protocol does not. The
 //! versions, by their AGESA names: [`v9`] (AmdNbioSmuV9, Zeppelin and
-//! Naples), [`v10`] (AmdNbioSmuV10, Raven/Picasso) and `v11` (Rome, Milan).
+//! Naples), [`v10`] (AmdNbioSmuV10, Raven/Picasso), `v11` (Rome, Milan)
+//! and [`v13_0_4`] (the Phoenix die).
 //!
 //! [`SmuMessages`] is the contract the blocks that talk to the SMU program
 //! against; [`Smu`] implements it for one mailbox.
@@ -24,6 +25,7 @@ pub mod threads;
 pub mod v10;
 pub mod v11;
 pub mod v13;
+pub mod v13_0_4;
 pub mod v9;
 register_bitfields![u32,
     pub ThreadConfig [

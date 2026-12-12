@@ -293,7 +293,7 @@ pub fn install(
         }),
         // The OS enables SCI_EN through the SMM handler.
         acpi_smi: smi.map(|smi| AcpiSmiConfig {
-            smi_cmd: fstart_driver_amd::fch::smi::APM_CNT.into(),
+            smi_cmd: smi.command.into(),
             acpi_enable: smi.acpi_enable,
             acpi_disable: smi.acpi_disable,
         }),

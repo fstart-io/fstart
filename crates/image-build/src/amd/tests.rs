@@ -111,7 +111,9 @@ fn typed_operation_packs_real_reset_input_without_a_fictitious_ffs_image() {
     );
     let with_files = |change: fn(&mut PspFiles)| {
         let mut changed = operation.clone();
-        let Firmware::Packed { files, .. } = &mut changed.firmware;
+        let Firmware::Packed { files, .. } = &mut changed.firmware else {
+            panic!("a packed image")
+        };
         change(files);
         changed
     };
@@ -612,7 +614,10 @@ fn native_settings_seed_changes_only_the_reserved_extent() {
     let Firmware::Packed {
         files,
         reset_offset,
-    } = &mut plan.firmware;
+    } = &mut plan.firmware
+    else {
+        panic!("a packed image")
+    };
     files.partition_end = 0x80_0000;
     *reset_offset = Some(0xd0_0000);
     plan.reset_size = 0x30_0000;

@@ -329,6 +329,7 @@ fn pending_output_is_neither_read_nor_overwritten_in_smm() {
     }
     let mut ec = Ec {
         io: Pending,
+        memmap: MEMMAP,
         host_pending: false,
         v3: true,
         query_pending: false,
@@ -366,6 +367,7 @@ fn acpi_query_requires_idle_then_output_not_just_an_empty_input_buffer() {
         }
     }
     let mut ec = Ec {
+        memmap: MEMMAP,
         v3: true,
         query_pending: false,
         host_pending: false,

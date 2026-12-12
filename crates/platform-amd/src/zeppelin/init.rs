@@ -273,6 +273,7 @@ impl DieInit for Zeppelin {
     fn smi(ctx: &Ctx<'_, Self>, _: &Up) -> smi::Config {
         smi::Config {
             ports: taishan::ACPI_PORTS,
+            command: smi::APM_CNT,
             acpi_enable: smi::ACPI_ENABLE,
             acpi_disable: smi::ACPI_DISABLE,
             gevents: ctx.config.fch.smi_gevents,

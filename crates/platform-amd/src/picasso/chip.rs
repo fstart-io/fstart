@@ -21,13 +21,15 @@ pub enum Picasso {}
 impl Soc for Picasso {
     const MAX_DIES: usize = 1;
     const SMU: fstart_driver_amd::smu::Mailbox = fstart_driver_amd::smu::v10::MAILBOX;
-    const DXIO_SERVICE: u32 = fstart_driver_amd::smu::v10::DXIO_SERVICE;
     /// GPIO bank 0: pins 0-144, no pad 63.
     const GPIO_BANK: &'static Bank = fstart_driver_amd::fch::sandstone::GPIO_BANK;
     const I2C: &'static [usize] = fstart_driver_amd::fch::sandstone::I2C;
     fn ioms_fabric_id(_: u8) -> u8 {
         9
     }
+}
+impl fstart_driver_amd::dxio::DxioSoc for Picasso {
+    const DXIO_SERVICE: u32 = fstart_driver_amd::smu::v10::DXIO_SERVICE;
 }
 /// Microcode for PCO B0/B1 and RV2 A0, the three vendor .bin inputs.
 impl fstart_driver_amd::ccx::microcode::Family for Picasso {

@@ -43,7 +43,8 @@ pub struct SocBlobs {
     pub generation_word: Option<u32>,
     /// Flash offset of the EFS, the start of the PSP partition.
     pub efs_offset: u32,
-    /// End of the PSP partition.
+    /// End of the PSP partition; none for a [`Self::vendor_image`].
+    #[serde(default)]
     pub partition_end: u32,
     /// The PSP's SPI read mode and speed (EFS), erased if absent.
     #[serde(default)]
@@ -60,8 +61,15 @@ pub struct SocBlobs {
     /// read it from the directory rather than fixing it.
     #[serde(default)]
     pub apob_destination: Option<u64>,
+    #[serde(default)]
     pub psp: Vec<DirectoryFile>,
+    #[serde(default)]
     pub bios: Vec<DirectoryFile>,
+    /// The SoC's PSP firmware is a vendor flash image's, kept byte for
+    /// byte ([`super::vendor`]): the whole donor, as this file of the blob
+    /// directory. Such a table names no `psp` or `bios` files.
+    #[serde(default)]
+    pub vendor_image: Option<String>,
     /// Patches the FFS carries for MP init.
     #[serde(default)]
     pub microcode: Vec<MicrocodeFile>,
@@ -579,9 +587,11 @@ fn find_microcode<'a>(
     let in_directory = bios_dirs
         .all(bios::MICROCODE)
         .filter_map(|(dir, e)| {
+            let data = dir.data(e).ok()?;
             Some((
                 format!("BIOS directory {:#x}", dir.offset),
-                dir.data(e).ok()?,
+                // Phoenix signs its patches: the FFS takes the patch inside.
+                microcode::unwrap_signed(data).unwrap_or(data),
             ))
         })
         .filter(|(_, p)| plausible(p));
@@ -701,6 +711,15 @@ pub fn extract_donor(
         ..Default::default()
     };
     for (soc, board) in tables {
+        if let Some(file) = &soc.vendor_image {
+            donated.found.push(vendor_image(rom, soc, file)?);
+            // The kept image's PSP firmware doesn't hand x86 its microcode
+            // or video BIOS; the FFS does, from wherever the image has them.
+            let (found, missing) = vendor_extras(rom, soc)?;
+            donated.found.extend(found);
+            donated.missing.extend(missing);
+            continue;
+        }
         let Some(donor) = board_donor(rom, soc, board) else {
             if board.donor_half.is_some() && !allow_missing {
                 return Err(format!("missing or mismatched {} donor half", board.soc));
@@ -723,6 +742,62 @@ pub fn extract_donor(
         return Err("the vendor image has firmware for none of the board's SoCs".into());
     }
     Ok(donated)
+}
+
+/// The microcode patches and video BIOSes of `soc`'s table that the kept
+/// vendor image `rom` has, and the files it lacks.
+fn vendor_extras(rom: &[u8], soc: &SocBlobs) -> Result<(Vec<Extracted>, Vec<String>), String> {
+    let flash = Flash::new(rom).with_profile(soc.profile());
+    let bios_dirs = flash
+        .bios_directories_checked(soc.bios_directory)
+        .map_err(|e| format!("vendor BIOS directory: {e:?}"))?;
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    let mut take = |file: &str, origin: Option<(String, &[u8])>| match origin {
+        Some((origin, bytes)) => found.push(Extracted {
+            file: file.into(),
+            bytes: bytes.to_vec(),
+            origin,
+        }),
+        None => missing.push(file.into()),
+    };
+    for m in &soc.microcode {
+        take(&m.file, find_microcode(rom, &bios_dirs, m.equivalence_id)?);
+    }
+    for v in &soc.vbios {
+        take(&v.file, find_vbios(rom, v.vendor, v.device)?);
+    }
+    Ok((found, missing))
+}
+
+/// The whole flash image `rom` as the blob `file` of a SoC whose PSP
+/// firmware is kept from it: its EFS where the SoC's table says, its PSP
+/// and BIOS directories readable.
+fn vendor_image(rom: &[u8], soc: &SocBlobs, file: &str) -> Result<Extracted, String> {
+    if !soc.psp.is_empty() || !soc.bios.is_empty() {
+        return Err("a table of a kept vendor image names no PSP or BIOS files".into());
+    }
+    let flash = Flash::new(rom).with_profile(soc.profile());
+    let (efs, _) = flash
+        .efs_checked()
+        .map_err(|e| format!("vendor EFS: {e:?}"))?;
+    if efs != soc.efs_offset as usize {
+        return Err(format!(
+            "the vendor EFS is at {efs:#x}, not {:#x}",
+            soc.efs_offset
+        ));
+    }
+    flash
+        .psp_directories()
+        .map_err(|e| format!("vendor PSP directory: {e:?}"))?;
+    flash
+        .bios_directories_checked(soc.bios_directory)
+        .map_err(|e| format!("vendor BIOS directory: {e:?}"))?;
+    Ok(Extracted {
+        file: file.into(),
+        bytes: rom.to_vec(),
+        origin: "the vendor flash image".into(),
+    })
 }
 
 /// Whether the flash image `rom` has firmware of any SoC of `tables`

@@ -7,6 +7,7 @@ use crate::cpu::Silicon;
 
 pub mod brh;
 pub mod gn;
+pub mod phx;
 pub mod rs;
 pub mod ssp;
 pub mod zp;

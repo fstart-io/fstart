@@ -39,8 +39,9 @@ const TIB: u64 = 1 << 40;
 const ALIGN_16M: u64 = !(16 * MIB - 1);
 /// Top of the MMIO region the DF routes above the ECAM (§3.4.1).
 const MMIO_TOP: u64 = 0xFE00_0000;
-/// The primary's window above the ECAM extends to 0xFEBF_FFFF.
-const PRIMARY_EXTENSION: u64 = 0xC0_0000;
+/// AGESA's BOTTOM_OF_COMPAT: the primary's window above the ECAM extends
+/// to it, the fixed decodes above stay the compatibility destination's.
+const COMPAT_BOTTOM: u64 = 0xFEC0_0000;
 /// The HyperTransport hole \[0xFD_0000_0000, 1 TiB) the above-4G split skips.
 const HT_HOLE: u64 = 0xFD_0000_0000;
 /// I/O space the DF routes (25 bits).
@@ -104,6 +105,9 @@ pub struct Policy {
     /// (AGESA ZP: the NBIO BARs at 0xFE40_0000–0xFEBF_FFFF). DF3 keeps the
     /// pools below the extension.
     pub pools_cover_extension: bool,
+    /// Where the primary's window above the ECAM ends: AGESA's
+    /// BOTTOM_OF_COMPAT, 0xFEC0_0000 unless the policy says otherwise.
+    pub compat_bottom: u64,
     /// PCI buses per root bridge, logical order (0 = keep).
     pub bus_counts: Option<[u16; MAX_ROOT_BRIDGES]>,
     /// I/O bytes per root bridge, logical order; root bridges with 0 get no
@@ -124,8 +128,23 @@ impl Policy {
             above_region_share: true,
             spare: Some(Window::new(0xFED0_0000, 0x1_0000)),
             pools_cover_extension: false,
+            compat_bottom: COMPAT_BOTTOM,
             bus_counts: None,
             io_sizes: None,
+        }
+    }
+
+    /// Phoenix's equal split, DF3's with two limits: openSIL's
+    /// `SilInitMmioEqually4` as the FW16 unit's coreboot ran it (3mdeb
+    /// openSIL: BOTTOM_OF_COMPAT 0xFEB0_0000, the FCH watchdog at
+    /// 0xFEB0_0000 stays compatibility space) and the vendor's above-4G
+    /// limit (AmdSocFp7r2PhxPei: below the HyperTransport hole at
+    /// 0xFD_0000_0000, where openSIL routes across it).
+    pub const fn phoenix() -> Self {
+        Self {
+            above_cap: Some(HT_HOLE - 1),
+            compat_bottom: 0xFEB0_0000,
+            ..Self::df3()
         }
     }
 
@@ -141,6 +160,7 @@ impl Policy {
             above_region_share: false,
             spare: Some(Window::new(0xFED0_0000, 0x1_0000)),
             pools_cover_extension: true,
+            compat_bottom: COMPAT_BOTTOM,
             bus_counts: None,
             io_sizes: None,
         }
@@ -445,10 +465,11 @@ pub fn plan(input: &Input, policy: &Policy) -> Result<Plan, PlanError> {
         })
         .map_err(|_| PlanError::OutOfPairs)
     };
+    let extension = policy.compat_bottom.saturating_sub(MMIO_TOP);
     let routed = |i: usize| {
         let w = below_w[i];
         if i == p && (!above_small || input.ecam_base >= MMIO_TOP) {
-            Window::new(w.base, w.size + PRIMARY_EXTENSION)
+            Window::new(w.base, w.size + extension)
         } else {
             w
         }
@@ -464,7 +485,7 @@ pub fn plan(input: &Input, policy: &Policy) -> Result<Plan, PlanError> {
         .flatten()
         .map(|s| {
             let w = if above_small {
-                Window::new(cfg_end, above + PRIMARY_EXTENSION)
+                Window::new(cfg_end, above + extension)
             } else {
                 Window::new(input.tom, below)
             };
@@ -717,7 +738,11 @@ mod tests {
             assert!(plan.root_bridges.iter().all(|root| {
                 root.below.base >= 0x8000_0000
                     && root.below.end()
-                        <= MMIO_TOP + if root.primary { PRIMARY_EXTENSION } else { 0 }
+                        <= if root.primary {
+                            COMPAT_BOTTOM
+                        } else {
+                            MMIO_TOP
+                        }
                     && root.below_pools.non_pci.end() <= MMIO_TOP
                     && root.second_below.is_none()
             }));
@@ -850,6 +875,42 @@ mod tests {
             ]
         );
         assert_eq!(io(&plan), [(0, 0, 0x200_0000)]);
+    }
+
+    /// The FW16 unit's windows under coreboot and openSIL (TOM 0x6000_0000,
+    /// TOM2 0x2_A000_0000, 256 buses at 0xE000_0000): its DF routes and
+    /// the NBIO's non-PCI pool, the PSP, SMU, IOMMU and IOAPIC BARs at
+    /// 0xFD00_0000; above 4 GiB the vendor's limit.
+    #[test]
+    fn phoenix_matches_the_fw16_unit() {
+        let r = [RootBridge {
+            socket: 0,
+            index: 0,
+            fabric_id: 0x13,
+            bus_base: 0,
+            bus_limit: 0xff,
+            primary: true,
+        }];
+        let i = Input {
+            phys_addr_bits: 48,
+            mmio_pairs: 8,
+            ..input(0x6000_0000, 0x2_A000_0000, &r)
+        };
+        let plan = plan(&i, &Policy::phoenix()).unwrap();
+        assert_eq!(
+            mmio(&plan),
+            [
+                (0, 0xF000_0000, 0xFEB0_0000, 0x13),
+                (1, 0x2_A000_0000, HT_HOLE, 0x13),
+                (2, 0x6000_0000, 0xE000_0000, 0x13),
+                (4, 0xFED0_0000, 0xFED1_0000, 0x13),
+            ]
+        );
+        assert_eq!(io(&plan), [(0, 0, 0x200_0000)]);
+        let pools = plan.root_bridges[0].below_pools;
+        assert_eq!(pools.prefetch, Window::new(0xF000_0000, 0xA00_0000));
+        assert_eq!(pools.non_prefetch, Window::new(0xFA00_0000, 0x300_0000));
+        assert_eq!(pools.non_pci, Window::new(0xFD00_0000, 16 * MIB));
     }
 
     #[test]

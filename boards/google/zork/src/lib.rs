@@ -156,6 +156,7 @@ pub const SMBIOS: fstart_platform_amd::acpi::SmbiosIdentity<'static> =
 /// waking on GEVENT 15 (GPIO 24), with a USB-PD controller, tablet mode on
 /// the convertibles and a keyboard backlight where fitted.
 pub const EC: fstart_driver_chromeec::acpi::Ec = fstart_driver_chromeec::acpi::Ec {
+    host: fstart_driver_chromeec::acpi::Host::Chromebook,
     sci_gpe: 3,
     wake_gpe: Some(15),
     mkbp: true,
@@ -179,7 +180,6 @@ pub fn acpi() -> fstart_platform_amd::acpi::Board {
         peripheral_io: policy::ESPI
             .io
             .iter()
-            .flatten()
             .map(|range| (range.base, range.size))
             .collect(),
         ..Default::default()

@@ -311,12 +311,15 @@ pub fn clear_all<W: Window>(acpi: &W) {
 }
 
 /// What an FCH's SMIs are set up with: its ACPI blocks, the SMI command
-/// values of ACPI enable and disable (the FADT's), the GEVENTs the board
-/// handles in SMM (bit n = GEVENTn) and the FCH's generation.
+/// port (PMx6A, the FADT's SMI_CMD; [`APM_CNT`] but where a board's OS
+/// interface fixes another) and the values of ACPI enable and disable
+/// (the FADT's), the GEVENTs the board handles in SMM (bit n = GEVENTn)
+/// and the FCH's generation.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     pub ports: AcpiPorts,
+    pub command: u16,
     pub acpi_enable: u8,
     pub acpi_disable: u8,
     pub gevents: u32,
@@ -333,7 +336,7 @@ pub fn disable<W: Window>(acpi: &W) {
 /// enable, the power button powering off through SMM. Then SMIs on.
 pub fn enable<H: super::FchHw>(fch: &H, config: &Config) {
     let acpi = fch.acpi();
-    acpi.at(PM_ACPI_SMI_CMD).set(APM_CNT);
+    acpi.at(PM_ACPI_SMI_CMD).set(config.command);
     set_route(acpi, source::SMI_CMD, Route::Smi);
     // SMI on SlpTyp requires sending SMI before completion response of
     // the I/O write; the SMM handler takes over the sleep entry.
@@ -442,13 +445,19 @@ pub trait Handler {
 }
 
 /// The FCH SMI dispatcher of every SoC: read the sources, hand the SMI
-/// command, the SoC's sources, the power button and the sleep request to
-/// `handler`, then clear them and end the SMI.
+/// command written to port `command`, the SoC's sources, the power button
+/// and the sleep request to `handler`, then clear them and end the SMI.
 #[inline(always)]
-pub fn dispatch<A: Window, I: Window>(acpi: &A, io: &I, ports: &AcpiPorts, handler: &impl Handler) {
+pub fn dispatch<A: Window, I: Window>(
+    acpi: &A,
+    io: &I,
+    ports: &AcpiPorts,
+    command: u16,
+    handler: &impl Handler,
+) {
     let pending = Pending::take(acpi);
     if pending.has(source::SMI_CMD) {
-        handler.command(io.read8(APM_CNT.into()));
+        handler.command(io.read8(command.into()));
     }
     handler.sources(&pending);
     if pending.has(source::PWR_BTN) {

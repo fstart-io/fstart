@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+use directory::Directory;
 use directory::{BiosEntry, PspEntry, bios, fletcher32};
 use efs::{BiosDirectorySlot as Slot, Efs};
 use std::{vec, vec::Vec};
@@ -18,7 +19,7 @@ fn image(slot: Slot) -> Vec<u8> {
     let mut image = vec![0xff; 0x80000];
     let mut efs = Efs::erased();
     efs.generation.set(0xffff_fffc);
-    efs.bios_directory_mut(slot).set(0x31000);
+    efs.bios_directory_mut(slot).unwrap().set(0x31000);
     efs.new_psp_directory.set(0x30000);
     image[0x20000..0x20060].copy_from_slice(efs.as_bytes());
     put::<PspEntry>(
@@ -124,6 +125,8 @@ fn physical_image_table_slot_and_entry_override_modes() {
         Ok(0x52000)
     );
     assert_eq!(flash.resolve(2 << 62 | 0x2000, 1, 0x40000), Ok(0x42000));
+    // An entry's own mode wins over the table's, also a lower one.
+    assert_eq!(flash.resolve(1 << 62 | 0x2000, 2, 0x40000), Ok(0x12000));
     assert!(flash.resolve(u64::MAX, 0, 0).is_err());
 }
 #[test]
@@ -217,7 +220,7 @@ fn other_efs_bios_slots_are_preserved() {
 }
 
 #[test]
-fn psp_bios_table_links_are_traversed_and_recovery_is_not_guessed() {
+fn psp_bios_table_links_are_traversed_and_recovery_needs_an_image_slot_header() {
     let mut image = image(Slot::Family19h);
     put(
         &mut image,
@@ -264,9 +267,159 @@ fn psp_bios_table_links_are_traversed_and_recovery_is_not_guessed() {
             0x34000,
         )],
     );
+    // A recovery entry is followed to its image slot header, never guessed.
     assert_eq!(
         Flash::new(&image).validate_prefix(Slot::Family19h, image.len(), None),
-        Err(Error::UnsupportedTopology(0x48))
+        Err(Error::Checksum(0x34000))
+    );
+}
+
+fn kinds<'a>(
+    dir: Directory<'a, BiosEntry>,
+    kind: u8,
+) -> impl Iterator<Item = &'a BiosEntry> + use<'a> {
+    dir.entries.iter().filter(move |e| e.kind == kind)
+}
+
+fn ish(image: &mut [u8], offset: usize, priority: u32, psp_id: u32, level2: u32) {
+    let mut header = directory::Ish::read_from_bytes(&[0xff; 32]).unwrap();
+    header.priority.set(priority);
+    header.update_retries.set(0xf);
+    header.glitch_retries = 0;
+    header.level2.set(level2);
+    header.psp_id.set(psp_id);
+    header.seal();
+    image[offset..offset + 32].copy_from_slice(header.as_bytes());
+}
+
+/// A Phoenix image: no BIOS pointer in the EFS; level 1 at 0x30000 has the
+/// image slot headers of two PSP IDs, A (0x31000) and B (0x31800), each
+/// pointing to its level 2 (0x40000, 0x50000) with its own `$BL2`.
+fn phoenix_image() -> Vec<u8> {
+    let mut image = vec![0xff; 0x80000];
+    let mut efs = Efs::erased();
+    efs.generation.set(0);
+    efs.new_psp_directory.set(0x30000);
+    image[0x20000..0x20060].copy_from_slice(efs.as_bytes());
+    let (a, b) = (directory::psp::RECOVERY_A, directory::psp::RECOVERY_B);
+    put::<PspEntry>(
+        &mut image,
+        0x30000,
+        *b"$PSP",
+        1 << 29,
+        &[
+            PspEntry::new(a, 0, 0, 0, 0x31000),
+            PspEntry::new(b, 0, 0, 0, 0x31800),
+            PspEntry::new(a, 0, 0, 0, 0x31100),
+            PspEntry::new(b, 0, 0, 0, 0x31900),
+        ],
+    );
+    ish(&mut image, 0x31000, u32::MAX, 0xbc0d_0400, 0x40000);
+    ish(&mut image, 0x31800, 2, 0xbc0d_0400, 0x50000);
+    ish(&mut image, 0x31100, u32::MAX, 0xbc0d_0b00, 0x40000);
+    ish(&mut image, 0x31900, 2, 0xbc0d_0b00, 0x50000);
+    for (level2, bios, reset) in [(0x40000, 0x41000, 0x60000), (0x50000, 0x51000, 0x70000)] {
+        put::<PspEntry>(
+            &mut image,
+            level2,
+            *b"$PL2",
+            1 << 29,
+            &[
+                PspEntry::new(1, 0, 0, 0x100, 0x42000 + level2 as u64 - 0x40000),
+                PspEntry::new(directory::psp::BIOS_TABLE, 0, 0, 0x400, 2 << 62 | 0x1000),
+            ],
+        );
+        put(
+            &mut image,
+            bios,
+            *b"$BL2",
+            1 << 29,
+            &[
+                BiosEntry::new(bios::APOB, 0, 0, 0, 0, 0, 0x0200_1000),
+                BiosEntry::new(bios::RESET_IMAGE, 0, 0, 3, 0x8000, reset, 0x0230_0000),
+            ],
+        );
+    }
+    image
+}
+#[test]
+fn image_slot_headers_select_the_psp_level2_and_its_bios_table() {
+    let image = phoenix_image();
+    let flash = Flash::new(&image).with_profile(Profile::for_slot(Slot::PspLevel2));
+    let psp = flash.psp_directories().unwrap();
+    assert_eq!(psp.boot().offset, 0x40000);
+    let bios = flash.bios_directories_checked(Slot::PspLevel2).unwrap();
+    assert_eq!(bios.boot().offset, 0x41000);
+    let dir = bios.boot();
+    let reset = kinds(dir, bios::RESET_IMAGE).next().unwrap();
+    assert_eq!(dir.range(reset), Ok(0x60000..0x68000));
+    // Every slot of every PSP ID.
+    let level1 = Directory::<PspEntry>::read_checked(flash, 0x30000, 0).unwrap();
+    let slots: Vec<_> = flash
+        .image_slots(level1)
+        .map(|s| s.map(|s| (s.kind, s.ish.psp_id.get(), s.level2.offset)))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        slots,
+        [
+            (0x48, 0xbc0d_0400, 0x40000),
+            (0x4a, 0xbc0d_0400, 0x50000),
+            (0x48, 0xbc0d_0b00, 0x40000),
+            (0x4a, 0xbc0d_0b00, 0x50000),
+        ]
+    );
+    // An unknown PSP ID has no slot to boot.
+    let other = flash.with_profile(Profile {
+        psp_id: Some(0xbc0e_0000),
+        ..Profile::for_slot(Slot::PspLevel2)
+    });
+    assert_eq!(other.psp_directories().err(), Some(Error::NoImageSlot));
+}
+#[test]
+fn image_slot_validation_covers_the_recovery_copy() {
+    let mut image = phoenix_image();
+    let flash = Flash::new(&image).with_profile(Profile::for_slot(Slot::PspLevel2));
+    assert_eq!(
+        flash.validate_prefix(Slot::PspLevel2, image.len(), None),
+        Ok(())
+    );
+    // B's own reset image is not A's.
+    assert!(matches!(
+        flash.validate_prefix(Slot::PspLevel2, 0x60000, Some(0x60000..0x68000)),
+        Err(Error::OutsidePrefix { start: 0x70000, .. })
+    ));
+    // A corrupt recovery header is an error, not a skipped slot.
+    image[0x31804] ^= 1;
+    assert_eq!(
+        Flash::new(&image)
+            .with_profile(Profile::for_slot(Slot::PspLevel2))
+            .validate_prefix(Slot::PspLevel2, image.len(), None),
+        Err(Error::Checksum(0x31800))
+    );
+}
+
+/// The K11's 32-MiB vendor image, if `FSTART_PHOENIX_ROM` names one.
+#[test]
+fn phoenix_vendor_image() {
+    let Ok(path) = std::env::var("FSTART_PHOENIX_ROM") else {
+        std::eprintln!("skipping: FSTART_PHOENIX_ROM unset");
+        return;
+    };
+    let image = std::fs::read(path).unwrap();
+    let flash = Flash::new(&image).with_profile(Profile::for_slot(Slot::PspLevel2));
+    assert_eq!(flash.efs_checked().unwrap().0, 0x20000);
+    assert_eq!(flash.psp_directories().unwrap().boot().offset, 0x85000);
+    let bios = flash.bios_directories_checked(Slot::PspLevel2).unwrap();
+    assert_eq!(bios.boot().offset, 0x484000);
+    let dir = bios.boot();
+    assert_eq!(kinds(dir, bios::RESET_IMAGE).count(), 2);
+    let apob = kinds(dir, bios::APOB).next().unwrap();
+    assert_eq!(apob.destination.get(), 0x0a20_0000);
+    assert_eq!(kinds(dir, bios::MICROCODE).count(), 6);
+    assert_eq!(
+        flash.validate_prefix(Slot::PspLevel2, image.len(), None),
+        Ok(())
     );
 }
 
@@ -308,7 +461,9 @@ fn milan_half() -> Vec<u8> {
     let mut efs = Efs::erased();
     efs.generation.set(0xffff_fffc);
     efs.new_psp_directory.set(0x30000);
-    efs.bios_directory_mut(Slot::Family19h).set(0x31000);
+    efs.bios_directory_mut(Slot::Family19h)
+        .unwrap()
+        .set(0x31000);
     half[0x20000..0x20060].copy_from_slice(efs.as_bytes());
     let reset = BiosEntry::new(bios::RESET_IMAGE, 0, 0, 3, 0x8000, 0x38000, 0x75ff_8000);
     put::<PspEntry>(&mut half, 0x30000, *b"$PSP", 1 << 29, &[]);
@@ -559,7 +714,7 @@ fn bios_file(kind: u8, instance: u8, size: u32, source: u64) -> BiosEntry {
 fn one_mib_flash() -> Vec<u8> {
     let mut flash = vec![0xffu8; 0x10_0000];
     let mut efs = Efs::erased();
-    efs.bios_directory_mut(SLOT).set(0xfff3_0000);
+    efs.bios_directory_mut(SLOT).unwrap().set(0xfff3_0000);
     // The probe 0xfff20000.
     flash[0x2_0000..0x2_0060].copy_from_slice(efs.as_bytes());
     put(

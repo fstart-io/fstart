@@ -4,8 +4,9 @@
 //! (BIOS directory entry 0x62) the PSP copies to DRAM, and the FFS with the
 //! payload, if the image has one. The PSP firmware is packed from blobs
 //! ([`super::SingleLevelImage`], [`super::levels::TwoLevelImage`]) into a
-//! native image fstart lays out completely; a vendor image only donates
-//! the blobs. Paths are explicit build inputs, never discovered.
+//! native image fstart lays out completely, or, for a SoC no packer
+//! writes (Phoenix), kept byte for byte from a vendor image
+//! ([`super::vendor`]). Paths are explicit build inputs, never discovered.
 use super::{
     Blob, FlashRegion, Key, SingleLevelImage,
     levels::{self, Level, TwoLevelImage},
@@ -136,9 +137,10 @@ impl ApcbFiles {
     }
 }
 
-/// Where the PSP firmware comes from. A vendor image is only ever a donor
-/// of blobs (`fbuild blobs`, `--donor`), never composed into.
+/// Where the PSP firmware comes from: blobs (`fbuild blobs`, `--donor`), or
+/// a whole vendor image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)] // one per image step
 pub enum Firmware {
     /// Blobs packed into a PSP partition, as the SoC and board tables
     /// ([`super::blobs`]) resolve them in a blob directory. With `reset_offset`
@@ -149,6 +151,10 @@ pub enum Firmware {
         files: PspFiles,
         reset_offset: Option<u32>,
     },
+    /// The PSP firmware of the vendor flash image `image` (a path as in
+    /// [`FileBlob`]), kept byte for byte ([`super::vendor`]); the reset
+    /// image at flash offset `reset_offset`, the FFS in its window.
+    Vendor { image: String, reset_offset: u32 },
 }
 /// The flash window the artefact of an earlier FFS image step occupies.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,7 +283,13 @@ fn read_bios_directory_as(
         }
         Ok(first)
     };
-    let reset = find(bios::RESET_IMAGE)?;
+    // A vendor image may carry the reset image as several instances (the
+    // K11's two); the check below makes them all name the same one.
+    let reset = boot
+        .entries
+        .iter()
+        .find(|e| e.kind == bios::RESET_IMAGE)
+        .ok_or("missing BIOS reset/APOB entry")?;
     let apob = find(bios::APOB)?;
     if !reset.reset() || !reset.copy() {
         return Err("reset image must have reset and copy flags".into());
@@ -294,8 +306,9 @@ fn read_bios_directory_as(
             let range = directory
                 .range(entry)
                 .map_err(|e| format!("reset image: {e:?}"))?;
+            // The instance (flags 7:4) is all two copies may differ in.
             if range != reset_range
-                || entry.flags != reset.flags
+                || entry.flags & 0x0f != reset.flags & 0x0f
                 || entry.destination != reset.destination
                 || entry.subprogram != reset.subprogram
                 || entry.region != reset.region
@@ -323,7 +336,9 @@ impl AmdAssembly {
     /// for a packed image, the SoC's EFS generation bits.
     fn profile(&self) -> Profile {
         let mut profile = Profile::for_slot(self.bios_directory);
-        let Firmware::Packed { files, .. } = &self.firmware;
+        let Firmware::Packed { files, .. } = &self.firmware else {
+            return profile;
+        };
         if let Some(mask) = files.generation_mask {
             profile.generation_mask = mask;
         } else if files.generation_word.is_some() {
@@ -335,9 +350,11 @@ impl AmdAssembly {
 
     /// The largest flash: 16 MiB, the window the boot ROM maps, unless the
     /// image is a packed two-level partition that addresses its files by
-    /// flash offset; those boot ROMs read flash parts up to 64 MiB.
+    /// flash offset, or a vendor image's; those boot ROMs read flash parts
+    /// up to 64 MiB.
     fn max_flash_size(&self) -> u32 {
         match &self.firmware {
+            Firmware::Vendor { .. } => 0x400_0000,
             Firmware::Packed { files, .. }
                 if files.two_level
                     && matches!(
@@ -373,6 +390,31 @@ impl AmdAssembly {
             return Err("FFS window outside AMD flash".into());
         }
         match (&self.firmware, &self.ffs) {
+            (
+                Firmware::Vendor {
+                    image,
+                    reset_offset,
+                },
+                ffs,
+            ) => {
+                // Where the vendor's firmware is the composer finds out.
+                let reset_end = end(*reset_offset, self.reset_size)?;
+                if image.is_empty()
+                    || image.contains('\0')
+                    || reset_end > self.flash_size
+                    || self.psp.compress_reset
+                    || self.nvram.is_some()
+                    || self.shared_memory.is_some()
+                    || ffs.as_ref().is_some_and(|ffs| {
+                        ffs.offset < reset_end && ffs.offset + ffs.size > *reset_offset
+                    })
+                {
+                    return Err("invalid vendor AMD image: its reset image and FFS windows \
+                                overlap or leave the flash, or it has a setting only packed \
+                                images have"
+                        .into());
+                }
+            }
             (
                 Firmware::Packed {
                     files,
@@ -491,6 +533,11 @@ impl AmdAssembly {
     pub fn bindings(&self) -> Result<Vec<FileBinding>, String> {
         self.validate()?;
         Ok(match &self.firmware {
+            Firmware::Vendor { image, .. } => vec![FileBinding {
+                environment: "VENDOR_IMAGE".into(),
+                path: image.clone(),
+                capacity: u64::from(self.flash_size),
+            }],
             Firmware::Packed { files, .. } => {
                 let capacity = u64::from(files.partition_end - files.efs_offset);
                 let blobs = [("PSP", &files.psp), ("BIOS", &files.bios)]
@@ -610,6 +657,32 @@ impl AmdAssembly {
         // The EFS, the BIOS directory and the reset image's flash offset
         // the PSP must find.
         let (offset, bytes, kept, efs, reset_offset) = match &self.firmware {
+            Firmware::Vendor { reset_offset, .. } => {
+                let donor = sources[0];
+                if donor.len() != self.flash_size as usize {
+                    return Err(format!(
+                        "the vendor image is {:#x} bytes, not the {:#x} of the flash",
+                        donor.len(),
+                        self.flash_size
+                    ));
+                }
+                let image = super::vendor::compose(
+                    donor,
+                    self.profile(),
+                    &super::vendor::Placement {
+                        stage: &stage,
+                        reset_offset: *reset_offset,
+                        reset_destination: self.reset_destination,
+                        apob_destination: self.apob_destination,
+                        ffs: self.ffs.as_ref().zip(ffs).map(|(w, ffs)| (w.offset, ffs)),
+                    },
+                )?;
+                let (efs, _) = Flash::new(&image)
+                    .with_profile(self.profile())
+                    .efs_checked()
+                    .map_err(|e| format!("EFS: {e:?}"))?;
+                (0, image, self.flash_size, efs, Some(*reset_offset))
+            }
             Firmware::Packed {
                 files,
                 reset_offset: None,

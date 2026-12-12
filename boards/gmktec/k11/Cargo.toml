@@ -1,0 +1,55 @@
+[package]
+name = "fstart-board-gmktec-k11"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# GMKtec K11 (Ryzen 9 8945HS, Hawk Point).
+[package.metadata.fstart]
+board = "gmktec-k11"
+name = "K11"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-amd" }
+
+# The image keeps the PSP firmware of the vendor's 32 MiB image (BIOS
+# 260514, `--donor`, Phoenix's blob table); the stage goes to the top of the
+# part, the FFS into the lower half.
+[package.metadata.fstart.amd]
+soc = "phoenix"
+apcb = { entries = [] }
+
+# Phoenix's inventory without its video BIOS: the K11's GPU is Hawk Point's
+# 1002:1900, whose VBIOS the AMI image keeps compressed. Hawk Point A2
+# microcode only.
+[package.metadata.fstart.amd.firmware]
+bios-directory = "PspLevel2"
+levels = 2
+efs-offset = 0x20000
+vendor-image = "phoenix/flash.rom"
+
+[[package.metadata.fstart.amd.firmware.microcode]]
+equivalence-id = 0xa752
+file = "phoenix/UcodePatch_HPT_A2.bin"
+
+[features]
+default = []
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-amd/smm"]
+
+[dependencies]
+fstart-platform-amd = { workspace = true }
+fstart-driver-amd = { workspace = true }
+fstart-driver-uart = { workspace = true }
+fstart-log = { workspace = true }
+
+# The only stage, which the PSP copies to DRAM; board unit tests (`cargo
+# test`) only build the library.
+[[bin]]
+name = "stage"
+path = "src/bin/stage.rs"
+test = false
+bench = false
+
+[lints]
+workspace = true

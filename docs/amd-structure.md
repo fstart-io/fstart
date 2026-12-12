@@ -17,18 +17,19 @@ otherwise; product names (Naples, Rome, ...) do not appear.
 
 | Block | Common | Versions |
 |---|---|---|
-| `df` | registers, `Df` (one node), `Fabric` (every node), `topology`, `plan`, `program`, `map`, `dram` | `v2`/`v3` layouts; `rv`, `zp`, `ssp`, `gn` init; `v4` (RS: its own `Df`, IOS, bus maps, rules); `brh` (Family 1Ah SP5 roots, DRAM domains, window programming) |
+| `df` | registers, `Df` (one node), `Fabric` (every node), `topology`, `plan`, `program`, `map`, `dram` | `v2`/`v3` layouts; `rv`, `zp`, `ssp`, `gn` init; `v4` (RS: its own `Df`, IOS, bus maps, rules; the Phoenix die's routes as its PSP leaves them); `brh` (Family 1Ah SP5 roots, DRAM domains, window programming) |
 | `nbio` | `iohc`, `ioapic`, `iommu`, `nbif`, `pcie`, `fuse`, `table`, `Nbio` (a root bridge's NBIO) | `rv`, `zp`, `ssp`, `rs` (`Ios`: an IOS's NBIO), `brh` (two-bank IOHC init, IOAPIC, INTx routing, IOMMU) |
-| `smu` | mailbox, thread release | `v9`, `v10`, `v11`, `v13`, `brh` |
+| `smu` | mailbox, thread release | `v9`, `v10`, `v11`, `v13`, `v13_0_4` (the Phoenix die), `brh` |
 | `dxio` | firmware client, `wire`, `lanes`, `encode`, `ports`, `hotplug` | `rv`, `zp` (`zp::sequence`), `ssp`; `rs` (MPIO: `ask`, `mailbox`, `session`, `ports`); `brh` (wrappers, UBM discovery, two-bank port remap/visibility) |
-| `ccx` | MSRs, microcode, MP, cache, power, the table engine (`table`) and the vendor sequence (`init`), MCA setup and the banks' errors at boot (`mca`), MCA work in SMM: thresholds, their polling in a storm, PFEH (`ras`) | `rv`, `zp`, `rs`, `brh` (Zen 5 APIC layout and launch order); `tables::{zp, ssp, gn, rs}` |
-| `fch` | one handle for every FCH (`FchHw`, FCH 0 as `Native`), one register set per block, the SMI dispatcher and its periodic SMI (`smi`) and sleep path (`sx`), the SP3 vendor tasks (`tasks`) | `sandstone`, `taishan`, `huashan`, `songshan` |
+| `ccx` | MSRs, microcode, MP, cache, power, the table engine (`table`) and the vendor sequence (`init`), MCA setup and the banks' errors at boot (`mca`), MCA work in SMM: thresholds, their polling in a storm, PFEH (`ras`) | `rv`, `zp`, `rs`, `brh` (Zen 5 APIC layout and launch order); `phx` (the Phoenix die's CPUID identity); `tables::{zp, ssp, gn, rs}` |
+| `fch` | one handle for every FCH (`FchHw`, FCH 0 as `Native`), one register set per block, the SMI dispatcher and its periodic SMI (`smi`) and sleep path (`sx`), the SP3 vendor tasks (`tasks`) | `sandstone`, `taishan`, `huashan`, `songshan`, `tacoma` (the Phoenix die: pads, UARTs, AOAC) |
 | `psp`, `apob` | C2P mailbox and commands, the P2C mailbox an SMM handler answers (`p2c`), the APOB (with the ABL's event log and the errors in it, `apob::event`) | `psp::ras` (Rome's RAS-EINJ commands), `psp::einj` (the RS PSP's own EINJ service), `apob::rs` (the RS records that differ from Milan's), `apob::brh` (Brh core map, IOS order, memory map, DDR5 DIMM inventory) |
 
 `cpu::Silicon` (`Zp`, `Ssp`, `Gn`) is what IP code tells apart when a
 sequence depends on the die; everything a SoC decides is an argument or a
 policy value. What a block needs to know of the chip it is part of is the
-`soc::Soc` trait, which the platform's SoCs implement. `testing` holds the
+`soc::Soc` trait, which the platform's SoCs implement, and `dxio::DxioSoc`
+that of the SoCs whose SMU runs the DXIO firmware. `testing` holds the
 host models of the dies.
 
 driver-amd has no features for SoCs or IP versions: it builds every block,
@@ -43,7 +44,8 @@ separate feature.
 ## platform-amd: SoCs
 
 One module per SoC: `picasso`, `zeppelin`, `naples`, `rome`, `milan`,
-`genoa`, `siena`, `turin`.
+`genoa`, `siena`, `turin`, and `phoenix` up to its checkpoint (a
+board's `main` halts there with `Stage::checkpoint`).
 A SoC module says which IP versions it runs, in which order
 (`soc::Init`), with which constants (ECAM, layout, APOB, packages), and
 what the flow needs of it beyond the silicon (`flow::Soc`). SoCs that share

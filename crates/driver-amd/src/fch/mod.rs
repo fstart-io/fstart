@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The FCH of every Family 17h SoC: Raven/Picasso's Sandstone, the
 //! Taishan of the Zeppelin dies (the die SoC's and Naples') and the Huashan
-//! of the Rome and Milan IODs.
+//! of the Rome and Milan IODs; the Tacoma FCH of the Phoenix die
+//! ([`tacoma`]) so far has its pads, UARTs and AOAC devices.
 //!
 //! # Access
 //!
@@ -72,6 +73,7 @@ pub mod songshan;
 pub mod spi;
 pub mod sx;
 pub(crate) mod tables;
+pub mod tacoma;
 pub mod taishan;
 pub mod tasks;
 #[cfg(any(test, feature = "testing"))]

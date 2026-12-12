@@ -45,10 +45,35 @@ pub struct Config<'a> {
 
 pub struct Prepared {
     asks: Vec<Ask, MAX_PORTS>,
-    ancillary: Ancillary,
+    ancillary: Attributes,
     psp_vetting: bool,
+    /// GLOBAL_CONFIG's second word, the power management (zero on RS and
+    /// Brh, [`super::super::phx::POWER`] on Phoenix).
+    power: u32,
     encoding: mailbox::Encoding,
     brh: bool,
+}
+
+/// What EXT_ATTRIBUTES sends: the RS records ([`Ancillary`]) or a stream
+/// the SoC built itself (Phoenix's strap lists, [`super::super::phx`]).
+enum Attributes {
+    Records(Ancillary),
+    Stream(Vec<zerocopy::little_endian::U32, { super::ancillary::MAX_DWORDS }>),
+}
+impl Attributes {
+    fn bytes(&self) -> &[u8] {
+        use zerocopy::IntoBytes;
+        match self {
+            Self::Records(records) => records.bytes(),
+            Self::Stream(words) => words.as_slice().as_bytes(),
+        }
+    }
+    fn dwords(&self) -> u32 {
+        match self {
+            Self::Records(records) => records.dwords(),
+            Self::Stream(words) => words.len() as u32,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -172,10 +197,12 @@ impl Prepared {
         if ports.len() > MAX_PORTS {
             return Err(Error::Capacity);
         }
+        let mut ancillary = Ancillary::new(instance);
         let mut result = Self {
             asks: Vec::new(),
-            ancillary: Ancillary::new(instance),
+            ancillary: Attributes::Stream(Vec::new()),
             psp_vetting: true,
+            power: 0,
             encoding: mailbox::Encoding::Retained,
             brh,
         };
@@ -193,14 +220,41 @@ impl Prepared {
                     return Err(Error::Overlap);
                 }
             }
-            let index = result
-                .ancillary
+            let index = ancillary
                 .add(&config.port, config.phy, config.speed)
                 .map_err(Error::Ancillary)?;
             let ask = encode(&config.port, index)?;
             result.asks.push(ask).map_err(|_| Error::Capacity)?;
         }
+        result.ancillary = Attributes::Records(ancillary);
         Ok(result)
+    }
+
+    /// Phoenix's ASKs and attribute stream as [`super::super::phx`] built
+    /// them, with the global configuration openSIL sends on Phoenix:
+    /// vetting skipped (`CfgSkipPspMessage`), power management `power`,
+    /// and the request in bits 19:8 as openSIL's `MpioServiceRequestCommon`
+    /// writes it (the vendor writes the low byte only).
+    pub(in crate::dxio) fn phoenix(
+        asks: &[Ask],
+        attributes: &[u32],
+        power: u32,
+    ) -> Result<Self, Error> {
+        if asks.is_empty() {
+            return Err(Error::Empty);
+        }
+        let mut stream = Vec::new();
+        for &word in attributes {
+            stream.push(word.into()).map_err(|_| Error::Capacity)?;
+        }
+        Ok(Self {
+            asks: Vec::from_slice(asks).map_err(|_| Error::Capacity)?,
+            ancillary: Attributes::Stream(stream),
+            psp_vetting: false,
+            power,
+            encoding: mailbox::Encoding::Retained,
+            brh: false,
+        })
     }
     /// Explicit firmware-policy selection. Siena's donor enables vetting;
     /// public Onyx sets CfgSkipPspMessage=1. This is not an error fallback.
@@ -432,7 +486,7 @@ impl<A: SmnAccess> Session<A> {
         );
         self.exchange(
             mailbox::msg::GLOBAL_CONFIG,
-            [global.get(), 0, 0, 0, 0, 0],
+            [global.get(), self.prepared.power, 0, 0, 0, 0],
             timer,
         )
         .await?;
@@ -536,6 +590,36 @@ impl<A: SmnAccess> Session<A> {
             }
         }
         self.state = State::Mapped;
+        Ok(())
+    }
+
+    /// Write a strap whose request argument the SoC encodes itself
+    /// (Phoenix's instance numbering, [`super::super::phx::strap`]), at the
+    /// same point as [`Self::write_strap`].
+    pub(in crate::dxio) async fn write_strap_argument(
+        &mut self,
+        argument: u32,
+        value: u32,
+        timer: &dyn Timer,
+    ) -> Result<(), Error> {
+        self.require(State::Mapped)?;
+        self.exchange(
+            mailbox::msg::WRITE_STRAP,
+            [argument, value, 0, 0, 0, 0],
+            timer,
+        )
+        .await?;
+        self.state = State::Mapped;
+        Ok(())
+    }
+
+    /// Send the trained ASKs back unchanged, as openSIL's
+    /// `MpioEarlyInitV1` does after training on a SoC without hotplug or
+    /// UBM: no UPDATE_LINK.
+    pub(in crate::dxio) async fn return_asks(&mut self, timer: &dyn Timer) -> Result<(), Error> {
+        self.require(State::Trained)?;
+        self.send_asks(timer).await?;
+        self.state = State::Updated;
         Ok(())
     }
 

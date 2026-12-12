@@ -70,6 +70,7 @@ pub const fn fch_smi(generation: Generation) -> fstart_driver_amd::fch::smi::Con
             timer: acpimmio::PM_TMR as u16,
             gpe: acpimmio::GPE0_STS as u16,
         },
+        command: smi::APM_CNT,
         acpi_enable: smi::sw::ACPI_ENABLE,
         acpi_disable: smi::sw::ACPI_DISABLE,
         gevents: 0,
@@ -173,7 +174,13 @@ mod handler {
                 config,
                 policy,
             };
-            smi::dispatch(fch.acpi(), fch.io(), &config.fch.ports, &handler);
+            smi::dispatch(
+                fch.acpi(),
+                fch.io(),
+                &config.fch.ports,
+                config.fch.command,
+                &handler,
+            );
             // After the SMI's end: the PSP may send its next request.
             smm_psp::release();
         });
