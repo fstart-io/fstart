@@ -41,19 +41,18 @@
     "microcode": null,
     "name": "fixture",
     "payload": {
-      "bootargs": null,
       "compression": "Lz4",
       "dtb_addr": 1089470464,
       "fdt": "Platform",
       "firmware": null,
-      "fit_config": null,
-      "fit_file": null,
-      "fit_parse": null,
-      "kernel_file": "zImage",
-      "kernel_load_addr": 1090519040,
-      "kind": "LinuxBoot",
-      "print_x86_mtrrs": false,
-      "src_dtb_addr": null
+      "kind": {
+        "LinuxBoot": {
+          "bootargs": null,
+          "kernel_file": "zImage",
+          "kernel_load_addr": 1090519040,
+          "x86": null
+        }
+      }
     },
     "platform": "Armv7",
     "security": {

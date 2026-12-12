@@ -282,7 +282,7 @@ pub type ResolvedPlan = crate::build_plan::BuildPlan;
 /// [`ResolvedPlan`] change shape incompatibly; the runner and the
 /// adapter are built from the same tree, so this catches stale cached
 /// runners rather than negotiating between releases.
-pub const PLAN_SCHEMA: u32 = 3;
+pub const PLAN_SCHEMA: u32 = 4;
 
 /// Why a platform's host adapter could not produce a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

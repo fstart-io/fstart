@@ -41,7 +41,6 @@
     "microcode": null,
     "name": "fixture",
     "payload": {
-      "bootargs": null,
       "compression": "Lz4",
       "dtb_addr": 2163212288,
       "fdt": "Platform",
@@ -50,14 +49,7 @@
         "kind": "RiscvDynamicFirmware",
         "load_addr": 2148532224
       },
-      "fit_config": null,
-      "fit_file": null,
-      "fit_parse": null,
-      "kernel_file": null,
-      "kernel_load_addr": null,
-      "kind": "UefiPayload",
-      "print_x86_mtrrs": false,
-      "src_dtb_addr": null
+      "kind": "UefiPayload"
     },
     "platform": "Riscv64",
     "security": {

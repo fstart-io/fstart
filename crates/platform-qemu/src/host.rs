@@ -499,7 +499,6 @@ fn resolve_virt(machine: VirtMachine, selection: BuildSelection) -> Result<Build
             },
             fdt: FdtSource::Platform,
             dtb_addr: dtb.map(|r| r.base),
-            src_dtb_addr: None,
             compression: crate::compression::PAYLOAD,
             firmware: runtime.map(|(range, kind, file)| FirmwareConfig {
                 kind,
@@ -1182,7 +1181,6 @@ fn resolve_qemu(
                 None => FdtSource::Platform,
             },
             dtb_addr: Some(p.dtb_addr),
-            src_dtb_addr: None,
             compression: crate::compression::PAYLOAD,
             firmware: Some(FirmwareConfig {
                 kind: FirmwareKind::RiscvDynamicFirmware,
@@ -1195,7 +1193,6 @@ fn resolve_qemu(
             kind: PayloadKind::UefiPayload,
             fdt: FdtSource::Platform,
             dtb_addr: None,
-            src_dtb_addr: None,
             compression: crate::compression::PAYLOAD,
             firmware: policy.linux.as_ref().map(|p| FirmwareConfig {
                 kind: FirmwareKind::RiscvDynamicFirmware,

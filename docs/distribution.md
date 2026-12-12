@@ -136,7 +136,7 @@ unknown format versions, altered or extra members, oversized inputs and missing
 local inputs are rejected. The output includes `assembly-report.json` with the
 revision and the hash of every input and output.
 
-The bundle format is version 4. Older bundles must be re-exported.
+The bundle format is version 5. Re-export older bundles or use the assembler shipped with their release.
 
 ## Nightly releases
 
