@@ -433,7 +433,9 @@ impl<W: Window> Gpio<W> {
             if !self.bank.has(pad.pin)
                 || matches!(pad.function, Some(Function::Native(function)) if function > 3)
                 || pad.control & !pad.mask != 0
-                || pad.mask & !CONFIG_MASK != 0
+                // CPM pull settings explicitly select bit 19. Do not put
+                // it in CONFIG_MASK: ordinary pads must preserve it.
+                || pad.mask & !(CONFIG_MASK | Control::CPM_BIT19::SET.value) != 0
             {
                 return Err(Error::InvalidPad);
             }
