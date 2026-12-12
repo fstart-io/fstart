@@ -205,33 +205,36 @@ impl E820State {
     /// the OS must leave alone, such as the PCI ECAM window, which is in
     /// no entry until then.
     pub fn add_reserved(&mut self, base: u64, size: u64) -> Result<(), ServiceError> {
-        self.retype(base, size, E820Kind::Reserved, false)?;
+        if size == 0 {
+            return Ok(());
+        }
         let end = base.checked_add(size).ok_or(ServiceError::InvalidParam)?;
         let mut out = [E820Entry::zeroed(); MAX_E820_ENTRIES];
         let mut out_count = 0usize;
-        let mut cursor = base;
-        for entry in self.entries().iter().copied() {
-            let entry_end = entry.addr.saturating_add(entry.size);
-            if cursor < end && entry.addr > cursor {
-                let gap_end = entry.addr.min(end);
+        // Insert one reservation, including gaps, retaining only the portions
+        // of old entries outside it. Commit only after all fragments fit.
+        for &entry in self.entries().iter().take_while(|e| e.addr < base) {
+            let size = entry.size.min(base - entry.addr);
+            append_entry(&mut out, &mut out_count, E820Entry { size, ..entry })?;
+        }
+        append_entry(
+            &mut out,
+            &mut out_count,
+            E820Entry::new(base, size, E820Kind::Reserved),
+        )?;
+        for &entry in self.entries() {
+            let skip = end.saturating_sub(entry.addr);
+            if skip < entry.size {
                 append_entry(
                     &mut out,
                     &mut out_count,
-                    E820Entry::new(cursor, gap_end - cursor, E820Kind::Reserved),
+                    E820Entry {
+                        addr: entry.addr + skip,
+                        size: entry.size - skip,
+                        ..entry
+                    },
                 )?;
-                cursor = gap_end;
             }
-            if entry.addr <= cursor {
-                cursor = cursor.max(entry_end.min(end));
-            }
-            append_entry(&mut out, &mut out_count, entry)?;
-        }
-        if cursor < end {
-            append_entry(
-                &mut out,
-                &mut out_count,
-                E820Entry::new(cursor, end - cursor, E820Kind::Reserved),
-            )?;
         }
         self.entries = out;
         self.count = out_count;
@@ -360,6 +363,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn full_map_rejects_an_extra_reservation_without_changes() {
+        let mut map = E820State::new();
+        for (i, entry) in map.entries_mut().iter_mut().enumerate() {
+            *entry = E820Entry::new(i as u64 * 0x2000, 0x1000, E820Kind::Ram);
+        }
+        map.set_detected(MAX_E820_ENTRIES, 0).unwrap();
+        assert_eq!(
+            map.add_reserved(0x1000, 0x1000),
+            Err(ServiceError::HardwareError)
+        );
+        assert_eq!(map.entries().len(), MAX_E820_ENTRIES);
+        for (i, entry) in map.entries().iter().enumerate() {
+            assert_eq!(
+                (entry.addr, entry.size, entry.kind),
+                (i as u64 * 0x2000, 0x1000, E820Kind::Ram as u32)
+            );
+        }
+    }
+
+    #[test]
     fn add_reserved_fills_the_gap_between_entries() {
         let mut map = E820State::new();
         map.entries_mut()[0] = E820Entry::new(0, 0x8000_0000, E820Kind::Ram);
@@ -372,7 +395,12 @@ mod tests {
             (0xe000_0000, 0x1000_0000, reserved),
             (0xfd_0000_0000, 0x1_0000_0000, reserved),
         ];
-        assert!(map.entries().iter().map(|e| (e.addr, e.size, e.kind)).eq(want));
+        assert!(
+            map.entries()
+                .iter()
+                .map(|e| (e.addr, e.size, e.kind))
+                .eq(want)
+        );
     }
 
     #[test]
