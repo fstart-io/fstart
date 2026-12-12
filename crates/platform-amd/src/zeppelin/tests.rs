@@ -243,8 +243,8 @@ fn mj11_ec1_flow_on(hw: &Hw, dma: usize) -> State {
 fn mj11_ec1_flow() {
     let hw = model(1);
     mj11_ec1_flow_on(&hw, 0x5000_0000);
-    assert_eq!(hw.fingerprint(), (9688, 0x4ac0_5ea4_eded_1d68));
-    assert_eq!(hw.state(), 0xa9dd_6d88_a609_f199);
+    assert_eq!(hw.fingerprint(), (9689, 0xf6bc_0b82_ca14_c101));
+    assert_eq!(hw.state(), 0x5c2e_24e4_5e76_5a85);
 }
 
 /// The ECAM segment of the tests: 128 buses at `base`.
@@ -338,8 +338,8 @@ fn sp4_flow_on(hw: &Hw, dma: usize) -> State {
 fn sp4_flow() {
     let hw = model(2);
     sp4_flow_on(&hw, 0x5800_0000);
-    assert_eq!(hw.fingerprint(), (17245, 0xdd93_41c4_a1e9_3f9e));
-    assert_eq!(hw.state(), 0x41e3_ce1e_ba2b_c4ef);
+    assert_eq!(hw.fingerprint(), (17246, 0xc55f_5ab2_972b_440f));
+    assert_eq!(hw.state(), 0xa33c_1be2_3099_17bb);
 }
 
 /// The address space descriptors (type, min, max) in `aml`: buses (2), I/O

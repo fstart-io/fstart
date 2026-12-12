@@ -203,8 +203,8 @@ mod zeppelin {
         for die in &dies {
             df::zp::disable_ext_cfg(&die.df());
         }
-        assert_eq!(hw.fingerprint(), (16908, 0x0c7c_065b_d9a9_f9fb));
-        assert_eq!(hw.state(), 0x4da7_ea77_8e39_4fe8);
+        assert_eq!(hw.fingerprint(), (16909, 0x3c99_5308_9bb0_a9ae));
+        assert_eq!(hw.state(), 0x3619_f948_f0fb_b51c);
     }
 
     /// The DF routes disjoint buses and windows to the two root complexes.

@@ -329,8 +329,14 @@ fn reset_init_conditionals() {
 
     let world = RefCell::new(World::default());
     world.borrow_mut().indexed.insert((0x70, 0x0d), 0x9e);
+    // eSPI powered, with unrelated AOAC control bits set.
+    world
+        .borrow_mut()
+        .bytes
+        .insert((Space::Mmio, 0xfed8_1e76), 0xab);
     reset_init(&Hw(&world).fch(), Revision::ZpB2);
     let w = world.borrow();
+    assert_eq!(w.mmio8(0xfed8_1e76), 0xa3);
     assert_eq!(w.indexed[&(0x70, 0x0d)], 0x9e);
     assert!(!w.bytes.contains_key(&(Space::Io, 0x801)));
     assert_eq!(w.mmio8(0xfed8_0308), 0x14);

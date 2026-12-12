@@ -263,6 +263,9 @@ pub fn reset_init(fch: &impl FchHw, revision: Revision) {
     fch.lpc()
         .at(lpc::CLOCK_CONTROL_BYTE1)
         .modify(Bits::B5::SET + Bits::B6::SET);
+
+    // Taishan uses LPC for the BMC, not eSPI.
+    crate::fch::tasks::reset::espi(fch, false);
 }
 
 // ---- DXE env tasks ----
