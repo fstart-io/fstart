@@ -162,6 +162,8 @@ pub struct Config {
     pub mpio: Mpio,
     /// The xHCIs.
     pub usb: Usb,
+    /// Request reset on a sync flood. `false` leaves the SMU default.
+    pub reset_on_sync_flood: bool,
     /// Spread the PCIe reference clocks (the vendors' "Clock Spread
     /// Spectrum" setup option; on in openSIL). Some endpoints log
     /// correctable errors on a spread clock, as the MJ11's I210s did.

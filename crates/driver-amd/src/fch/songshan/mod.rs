@@ -119,6 +119,32 @@ pub struct Spread {
     pub changed: bool,
 }
 
+/// The companion request after enabling reset differs by SMU generation.
+/// Genoa's supported message range ends at 47h, below Songshan's 4Eh.
+#[derive(Clone, Copy)]
+pub enum SyncFlood {
+    Genoa,
+    Siena,
+    Turin,
+}
+
+impl SyncFlood {
+    /// Enable reset on the primary SMU, independent of APML reporting.
+    /// Use the board firmware's zero companion argument where supported.
+    pub fn enable(self, smu: &impl crate::smu::SmuMessages) -> Result<(), crate::smu::Error> {
+        use crate::smu::send1;
+        const SET_RESET_CPU_ON_SYNC_FLOOD: u32 = 0x3b;
+        send1(smu, SET_RESET_CPU_ON_SYNC_FLOOD, 1)?;
+        let companion = match self {
+            Self::Genoa => return Ok(()),
+            Self::Siena => 0x4e,
+            Self::Turin => 0x4d,
+        };
+        send1(smu, companion, 0)?;
+        Ok(())
+    }
+}
+
 /// PCI_INTR 08h/09h as AMD's FCH init leaves them (Picasso AGESA, openSIL,
 /// the S8040's NFX FchSongshanPei; both RS vendor firmwares read back
 /// FAh/91h): the keyboard, mouse and IRQ14/15 inputs of the IOAPIC come
@@ -200,6 +226,23 @@ pub fn release_perst(fch: &impl FchHw, outputs: &[Perst]) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::fch::model::fch;
+
+    #[test]
+    fn sync_flood_sequence_respects_the_mailbox_generation() {
+        use super::SyncFlood;
+        for (generation, companion) in [
+            (SyncFlood::Genoa, None),
+            (SyncFlood::Siena, Some(0x4e)),
+            (SyncFlood::Turin, Some(0x4d)),
+        ] {
+            let smu = crate::fch::model::Smu::default();
+            generation.enable(&smu).unwrap();
+            let messages = smu.0.borrow();
+            assert_eq!(messages[0], (0x3b, [1, 0, 0, 0, 0, 0]));
+            assert_eq!(messages.get(1).copied(), companion.map(|id| (id, [0; 6])));
+            assert_eq!(messages.len(), 1 + usize::from(companion.is_some()));
+        }
+    }
 
     use super::{Spread, spread_spectrum};
     const MISC: u32 = crate::fch::acpimmio::MISC;

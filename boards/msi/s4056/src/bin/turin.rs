@@ -22,6 +22,7 @@ fn main() -> ! {
     let stage = id.enter(turin::Config {
         perst: &wiring::PERST,
         usb: wiring::USB,
+        reset_on_sync_flood: true,
         max_dimm_mib: 256 * 1024,
         // The PSP's EINJ, as on the Onyx and the S8040.
         einj: true,
