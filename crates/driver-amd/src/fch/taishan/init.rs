@@ -141,9 +141,26 @@ fn hwacpi_reset(fch: &impl FchHw) {
         .at(pm::at::<u8, Pm00::Register>(0))
         .modify(Pm00::PCD_A1::SET);
 
-    // RTC: no daylight saving, register A bit 4 clear.
+    // Taishan clears indices 0–4 and 10h–14h only after battery loss.
+    // Otherwise preserve the other bits of index 0 around the CMOS B write.
+    let index = acpimmio::PM_RTC_EXT_INDEX.offset;
+    let data = acpimmio::PM_RTC_EXT_DATA.offset;
+    let ext = |at| crate::window::indexed::<_, u8, ()>(fch.acpi(), index, data, at);
+    if ext(1).get() == 0xff {
+        for at in (0..=4).chain(0x10..=0x14) {
+            ext(at).set(0);
+        }
+    }
+    let control = crate::window::indexed::<_, u8, rtc::ExtensionControl::Register>(
+        fch.acpi(),
+        index,
+        data,
+        0,
+    );
+    control.modify(rtc::ExtensionControl::ENABLE::SET);
     rtc::register::<_, rtc::Control::Register>(fch.io(), rtc::CONTROL)
         .modify(rtc::Control::DST_EN::CLEAR);
+    control.modify(rtc::ExtensionControl::ENABLE::CLEAR);
     rtc::register::<_, rtc::FreqSelect::Register>(fch.io(), rtc::FREQ_SELECT)
         .modify(rtc::FreqSelect::BIT4::CLEAR);
     let valid = rtc::register::<_, rtc::Valid::Register>(fch.io(), rtc::VALID);

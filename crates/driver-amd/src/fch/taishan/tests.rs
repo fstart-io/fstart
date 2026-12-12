@@ -309,6 +309,44 @@ fn sata_reset_waits_for_each_phy_but_never_longer_than_1ms() {
 }
 
 #[test]
+fn rtc_extension_brackets_the_daylight_saving_write() {
+    let world = RefCell::new(World::default());
+    world
+        .borrow_mut()
+        .bytes
+        .insert((Space::Mmio, 0xfed8_035f), 0x80);
+    world.borrow_mut().indexed.insert((0x70, 0x0b), 0x43);
+    reset_init(&Hw(&world).fch(), Revision::ZpB2);
+    let w = world.borrow();
+    let rtc = w.position(Event::Bus(Space::Io, 0x71, 0x42));
+    assert!(w.position(Event::Bus(Space::Mmio, 0xfed8_035f, 0x81)) < rtc);
+    assert!(w.position(Event::Bus(Space::Mmio, 0xfed8_035f, 0x80)) > rtc);
+}
+
+#[test]
+fn rtc_extension_clears_the_battery_backed_indices_after_loss() {
+    let world = RefCell::new(World::default());
+    world
+        .borrow_mut()
+        .bytes
+        .insert((Space::Mmio, 0xfed8_035f), 0xff);
+    reset_init(&Hw(&world).fch(), Revision::ZpB2);
+    let w = world.borrow();
+    let cleared: Vec<_> = w
+        .events
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [
+                Event::Bus(Space::Mmio, 0xfed8_035e, index),
+                Event::Bus(Space::Mmio, 0xfed8_035f, 0),
+            ] => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cleared, [0, 1, 2, 3, 4, 16, 17, 18, 19, 20, 0]);
+}
+
+#[test]
 fn reset_init_conditionals() {
     let world = RefCell::new(World::default());
     {
