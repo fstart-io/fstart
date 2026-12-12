@@ -22,7 +22,7 @@ pub(super) fn bridge() -> PciAddress {
 /// DRAM map alone too.
 pub fn initialize(ctx: &Ctx<'_, Phoenix>) -> Result<Option<Hole>, &'static str> {
     let memory = ctx.memory;
-    let Ok(uma) = gfx::phx::uma(memory.apob.ok_or("GFX APOB")?) else {
+    let Some(uma) = gfx::phx::uma(memory.apob.ok_or("GFX APOB")?)? else {
         fstart_log::warn!("phoenix: no UMA, the GPU's DRAM map left alone");
         return Ok(None);
     };

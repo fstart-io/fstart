@@ -67,17 +67,47 @@ const FFS: Region = Region::new(ROM2.base + 0xa8_0000, 0x40_0000);
 /// Where x86 reads the FFS: through ROM2 if it shows the lower half, which
 /// the EFS at 0x20000 marks (there is no other EFS), else through ROM3,
 /// the whole flash above 4 GiB.
-#[cfg(all(feature = "bundle", target_os = "none"))]
-fn ffs() -> Region {
+#[cfg(any(test, all(feature = "bundle", target_os = "none")))]
+fn ffs(read: impl Fn(u64) -> u32) -> Result<Region, &'static str> {
     use fstart_driver_amd::fch::rom3;
-    // SAFETY: ROM2 decodes the flash from reset; a read has no effect.
-    let efs = unsafe { core::ptr::read_volatile((ROM2.base + 0x2_0000) as *const u32) };
-    if efs == 0x55aa_55aa {
-        fstart_log::info!("phoenix: ROM2 shows the lower half");
-        return FFS;
+    let has_efs = |base| read(base + 0x2_0000) == 0x55aa_55aa;
+    if has_efs(ROM2.base) {
+        return Ok(FFS);
     }
-    fstart_log::info!("phoenix: ROM2 shows the upper half, FFS through ROM3");
-    Region::new(rom3::BASE + (FFS.base - ROM2.base), FFS.size)
+    // ROM3 can be linear or XOR the page with ROM2's selector. Unlike
+    // SP3, the page visible in ROM2 here has no EFS to compare against.
+    let other = rom3::BASE + ROM2.size;
+    let lower = match (has_efs(rom3::BASE), has_efs(other)) {
+        (true, false) => rom3::BASE,
+        (false, true) => other,
+        _ => return Err("Phoenix: cannot identify lower flash page"),
+    };
+    Ok(Region::new(lower + (FFS.base - ROM2.base), FFS.size))
+}
+
+#[test]
+fn locate_ffs_by_unique_lower_page() {
+    use fstart_driver_amd::fch::rom3;
+    for page in [ROM2.base, rom3::BASE, rom3::BASE + ROM2.size] {
+        let found = ffs(|address| {
+            if address == page + 0x2_0000 {
+                0x55aa_55aa
+            } else {
+                0
+            }
+        })
+        .unwrap();
+        assert_eq!(found.base, page + 0xa8_0000);
+    }
+    assert!(ffs(|_| u32::MAX).is_err());
+    assert!(
+        ffs(|address| if address > u64::from(u32::MAX) {
+            0x55aa_55aa
+        } else {
+            0
+        })
+        .is_err()
+    );
 }
 
 /// The reset image in DRAM.
@@ -122,7 +152,8 @@ impl crate::flow::Soc for Phoenix {
             e820,
         } = crate::noncar::dram::<Self>(hw, msr, APOB, LAYOUT.early)?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        let ffs = ffs();
+        // SAFETY: the probe only reads aligned EFS words in ROM2 and ROM3.
+        let ffs = ffs(|address| unsafe { core::ptr::read_volatile(address as *const u32) })?;
         crate::media::mount(e820.entries(), &LAYOUT, ffs).map_err(|error| error.step())?;
         Ok(crate::flow::Mapped {
             top_mem,
