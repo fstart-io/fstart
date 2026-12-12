@@ -15,6 +15,10 @@ pub const CONTROL: u8 = 0x0b;
 pub const VALID: u8 = 0x0d;
 
 register_bitfields![u8,
+    /// PMx5E/5F, RTC extension index 0 (8 bits).
+    pub ExtensionControl [
+        ENABLE OFFSET(0) NUMBITS(1) []
+    ],
     /// Register A.
     pub FreqSelect [
         /// DV0.
