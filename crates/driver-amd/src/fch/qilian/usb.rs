@@ -27,6 +27,7 @@ pub const USB3_TUNE: u32 = 0x12_00a4;
 pub const QILIAN: Version = Version {
     usb3_tune: USB3_TUNE,
     debug_pipe: DebugPipe::PerController,
+    fabric: crate::fch::songshan::usb::UsbFabric::Qilian,
 };
 
 /// Validate a Qilian cold-boot message stream for `policy`.
@@ -82,6 +83,20 @@ mod tests {
         assert_eq!(tune.len(), 4, "two ports of two controllers");
         assert!(calls.iter().all(|c| c.1[0] != 0x12_0088));
         assert_eq!(calls.last().unwrap(), &(0x0a, [3, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn two_iohcs_do_not_require_songshan_iohc2() {
+        let space = SmnSpace::default();
+        space.set(0x13d0_004cu32, u32::MAX);
+        space.set(0x1013_4800u32, u32::MAX);
+        let smu = Smu::default();
+        let mut p = policy();
+        p.enabled = [true, false];
+        cold_boot(&p).unwrap().run(&space.smn(), &smu).unwrap();
+        assert_eq!(smu.0.borrow().last().unwrap().1[0], 1);
+        assert_eq!(space.get(0x1013_4800u32), u32::MAX);
+        assert_eq!(space.get(0x13b0_004cu32), 0);
     }
 
     #[test]

@@ -144,12 +144,21 @@ pub struct Version {
     /// Offset (space 2) of the USB3 PHY's 4-field tuning register.
     pub usb3_tune: u32,
     pub debug_pipe: DebugPipe,
+    pub(crate) fabric: UsbFabric,
+}
+
+/// The SMU command stream is common, the host bridge registers are not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsbFabric {
+    Songshan,
+    Qilian,
 }
 
 /// Songshan's.
 pub const SONGSHAN: Version = Version {
     usb3_tune: USB3_TUNE_SONGSHAN,
     debug_pipe: DebugPipe::Single,
+    fabric: UsbFabric::Songshan,
 };
 
 /// Semantic tuning coefficients, not a packed vendor structure or pointer.
@@ -200,6 +209,7 @@ struct Step {
 pub struct ColdBoot {
     steps: Vec<Step, 64>,
     enabled: [bool; 2],
+    fabric: UsbFabric,
     attempted: bool,
 }
 impl ColdBoot {
@@ -217,6 +227,7 @@ impl ColdBoot {
         let mut this = Self {
             steps: Vec::new(),
             enabled: policy.enabled,
+            fabric: version.fabric,
             attempted: false,
         };
         let switch = Selector::DEBUG_PIPE.val(policy.debug_pipe_switch.into());
@@ -386,9 +397,15 @@ impl ColdBoot {
             return Err(Error::Consumed);
         }
         self.attempted = true;
+        // Qilian reports enabled controllers in INIT_DONE. Do not require
+        // Songshan's IOHC2 on a two-IOHC die or write its NBIF straps.
+        let pme_banks: &[u32] = match self.fabric {
+            UsbFabric::Songshan => &PME_BANKS,
+            UsbFabric::Qilian => &[],
+        };
         let guard = smn.reg(GUARD).extract();
         if guard.get() == u32::MAX
-            || PME_BANKS
+            || pme_banks
                 .iter()
                 .any(|&bank| smn.reg(NB_PCI_CTRL.offset(bank)).get() == u32::MAX)
         {
@@ -398,7 +415,7 @@ impl ColdBoot {
             return Err(Error::Disabled);
         }
         for (c, &enabled) in self.enabled.iter().enumerate() {
-            if !enabled {
+            if self.fabric == UsbFabric::Songshan && !enabled {
                 smn.reg(VISIBILITY[c]).modify(Visibility::ENABLE::CLEAR);
             }
         }
@@ -425,7 +442,7 @@ impl ColdBoot {
             );
             smu.send(step.id, &mut args).map_err(Error::Smu)?;
         }
-        for bank in PME_BANKS {
+        for &bank in pme_banks {
             let reg = smn.reg(NB_PCI_CTRL.offset(bank));
             reg.modify(NbPciCtrl::USB_PME_DISABLE::SET);
             if !reg.is_set(NbPciCtrl::USB_PME_DISABLE) {
