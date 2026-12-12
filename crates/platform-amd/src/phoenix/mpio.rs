@@ -49,7 +49,7 @@ const IDLE_READS: NonZeroU32 = NonZeroU32::new(100_000).unwrap();
 
 /// Train `ports`. Any failed request stops the boot: MPIO may still own
 /// its DMA window.
-pub fn train(
+pub async fn train(
     ctx: &Ctx<'_, Phoenix>,
     buses: BusRange,
     ports: Lanes<'_>,
@@ -91,8 +91,8 @@ pub fn train(
         )
     }
     .map_err(|_| "MPIO")?;
-    let controller = controller.submit(timer).map_err(|_| "MPIO submit")?;
-    let (mut controller, mapped) = controller.map(timer).map_err(|_| "MPIO map")?;
+    let controller = controller.submit(timer).await.map_err(|_| "MPIO submit")?;
+    let (mut controller, mapped) = controller.map(timer).await.map_err(|_| "MPIO map")?;
     for b in &mapped {
         fstart_log::info!(
             "phoenix: MPIO {:02x}.{} wrapper {} port {} bridge {} logical {}",
@@ -114,10 +114,14 @@ pub fn train(
         for (wrapper, index, value) in pcie::dlf_straps(b) {
             controller
                 .write_strap(wrapper, index, value, timer)
+                .await
                 .map_err(|_| "MPIO straps")?;
         }
     }
-    let controller = controller.configure(timer).map_err(|_| "MPIO configure")?;
+    let controller = controller
+        .configure(timer)
+        .await
+        .map_err(|_| "MPIO configure")?;
     for port in pcie::after_configure(&smn, &mapped) {
         fstart_log::warn!(
             "phoenix: DPC had triggered on core {} port {}",
@@ -125,7 +129,7 @@ pub fn train(
             port & 15
         );
     }
-    let controller = controller.perst(timer).map_err(|_| "MPIO PERST")?;
+    let controller = controller.perst(timer).await.map_err(|_| "MPIO PERST")?;
     let power = ctx.config.fch.slot_power;
     if let Some(power) = power {
         timer.delay_ms(power.before_power_ms.into());
@@ -141,8 +145,11 @@ pub fn train(
     if let Some(power) = power {
         timer.delay_ms(power.after_reset_ms.into());
     }
-    let (controller, trained) = controller.train(timer).map_err(|_| "MPIO train")?;
-    controller.finish(timer).map_err(|_| "MPIO ASK return")?;
+    let (controller, trained) = controller.train(timer).await.map_err(|_| "MPIO train")?;
+    controller
+        .finish(timer)
+        .await
+        .map_err(|_| "MPIO ASK return")?;
     pcie::after_training(&smn, &trained, &policy, (buses.base, buses.limit));
     usb4_hotplug();
     let mut links = Vec::new();

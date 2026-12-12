@@ -596,7 +596,7 @@ impl<A: SmnAccess> Session<A> {
     /// Write a strap whose request argument the SoC encodes itself
     /// (Phoenix's instance numbering, [`super::super::phx::strap`]), at the
     /// same point as [`Self::write_strap`].
-    pub(in crate::dxio) fn write_strap_argument(
+    pub(in crate::dxio) async fn write_strap_argument(
         &mut self,
         argument: u32,
         value: u32,
@@ -607,7 +607,8 @@ impl<A: SmnAccess> Session<A> {
             mailbox::msg::WRITE_STRAP,
             [argument, value, 0, 0, 0, 0],
             timer,
-        )?;
+        )
+        .await?;
         self.state = State::Mapped;
         Ok(())
     }
@@ -615,9 +616,9 @@ impl<A: SmnAccess> Session<A> {
     /// Send the trained ASKs back unchanged, as openSIL's
     /// `MpioEarlyInitV1` does after training on a SoC without hotplug or
     /// UBM: no UPDATE_LINK.
-    pub(in crate::dxio) fn return_asks(&mut self, timer: &dyn Timer) -> Result<(), Error> {
+    pub(in crate::dxio) async fn return_asks(&mut self, timer: &dyn Timer) -> Result<(), Error> {
         self.require(State::Trained)?;
-        self.send_asks(timer)?;
+        self.send_asks(timer).await?;
         self.state = State::Updated;
         Ok(())
     }

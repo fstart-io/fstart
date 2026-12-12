@@ -8,7 +8,7 @@ use std::vec::Vec;
 #[derive(Default)]
 struct Messages(RefCell<Vec<(u32, [u32; 4])>>);
 impl SmuMessages for Messages {
-    fn send(&self, id: u32, args: &mut [u32; 6]) -> Result<(), smu::Error> {
+    async fn send_async(&self, id: u32, args: &mut [u32; 6]) -> Result<(), smu::Error> {
         self.0
             .borrow_mut()
             .push((id, [args[0], args[1], args[2], args[3]]));
