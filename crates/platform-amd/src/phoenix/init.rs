@@ -160,12 +160,12 @@ impl Init for Phoenix {
 
     /// The board's ports through MPIO, then USB (SMU 0x2B) as openSIL
     /// starts it after training.
-    fn train_dxio(
-        ctx: &Ctx<'_, Self>,
+    async fn train_dxio<'a, 'b>(
+        ctx: &'a Ctx<'a, Self>,
         (routed, usb): Self::FchUp,
-        ports: super::mpio::Lanes<'_>,
+        ports: Self::Lanes<'b>,
     ) -> Result<(Routed, super::mpio::Trained), &'static str> {
-        let trained = super::mpio::train(ctx, routed.buses, ports)?;
+        let trained = super::mpio::train(ctx, routed.buses, ports).await?;
         super::fch::usb_after_training(ctx, usb)?;
         Ok((routed, trained))
     }

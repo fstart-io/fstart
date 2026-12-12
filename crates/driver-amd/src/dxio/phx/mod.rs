@@ -416,8 +416,8 @@ impl<A: SmnAccess> Controller<A, Fresh> {
     }
 
     /// GLOBAL_CONFIG, EXT_ATTRIBUTES, TRANSFER_ASK.
-    pub fn submit(mut self, timer: &dyn Timer) -> Result<Controller<A, Submitted>, Error> {
-        self.session.submit(timer).map_err(Error::Session)?;
+    pub async fn submit(mut self, timer: &dyn Timer) -> Result<Controller<A, Submitted>, Error> {
+        self.session.submit(timer).await.map_err(Error::Session)?;
         Ok(self.next())
     }
 }
@@ -437,11 +437,11 @@ impl<A, S> Controller<A, S> {
 
 impl<A: SmnAccess> Controller<A, Submitted> {
     /// SETUP_LINK map, then the ports as MPIO placed them.
-    pub fn map(
+    pub async fn map(
         mut self,
         timer: &dyn Timer,
     ) -> Result<(Controller<A, Mapped>, Vec<Binding, MAX_PORTS>), Error> {
-        self.session.advance(timer).map_err(Error::Session)?;
+        self.session.advance(timer).await.map_err(Error::Session)?;
         let asks = self.session.asks().map_err(Error::Session)?;
         let bindings = bind(&self.engines, asks)?;
         Ok((self.next(), bindings))
@@ -450,7 +450,7 @@ impl<A: SmnAccess> Controller<A, Submitted> {
 
 impl<A: SmnAccess> Controller<A, Mapped> {
     /// Strap `index` of `wrapper`: configure latches it.
-    pub fn write_strap(
+    pub async fn write_strap(
         &mut self,
         wrapper: u8,
         index: u16,
@@ -459,11 +459,15 @@ impl<A: SmnAccess> Controller<A, Mapped> {
     ) -> Result<(), Error> {
         self.session
             .write_strap_argument(strap::argument(wrapper, index), value, timer)
+            .await
             .map_err(Error::Session)
     }
     /// SETUP_LINK configure and reconfigure.
-    pub fn configure(mut self, timer: &dyn Timer) -> Result<Controller<A, Configured>, Error> {
-        self.session.advance(timer).map_err(Error::Session)?;
+    pub async fn configure(
+        mut self,
+        timer: &dyn Timer,
+    ) -> Result<Controller<A, Configured>, Error> {
+        self.session.advance(timer).await.map_err(Error::Session)?;
         Ok(self.next())
     }
 }
@@ -471,19 +475,19 @@ impl<A: SmnAccess> Controller<A, Mapped> {
 impl<A: SmnAccess> Controller<A, Configured> {
     /// SETUP_LINK PERST: MPIO's own reset step. The slots' PERST# is the
     /// FCH's, next.
-    pub fn perst(mut self, timer: &dyn Timer) -> Result<Controller<A, Reset>, Error> {
-        self.session.advance(timer).map_err(Error::Session)?;
+    pub async fn perst(mut self, timer: &dyn Timer) -> Result<Controller<A, Reset>, Error> {
+        self.session.advance(timer).await.map_err(Error::Session)?;
         Ok(self.next())
     }
 }
 
 impl<A: SmnAccess> Controller<A, Reset> {
     /// SETUP_LINK train and enumerate, then the trained ports.
-    pub fn train(
+    pub async fn train(
         mut self,
         timer: &dyn Timer,
     ) -> Result<(Controller<A, Trained>, Vec<Binding, MAX_PORTS>), Error> {
-        self.session.advance(timer).map_err(Error::Session)?;
+        self.session.advance(timer).await.map_err(Error::Session)?;
         let asks = self.session.asks().map_err(Error::Session)?;
         let bindings = bind(&self.engines, asks)?;
         Ok((self.next(), bindings))
@@ -492,8 +496,11 @@ impl<A: SmnAccess> Controller<A, Reset> {
 
 impl<A: SmnAccess> Controller<A, Trained> {
     /// The trained ASKs back to MPIO.
-    pub fn finish(mut self, timer: &dyn Timer) -> Result<Controller<A, Done>, Error> {
-        self.session.return_asks(timer).map_err(Error::Session)?;
+    pub async fn finish(mut self, timer: &dyn Timer) -> Result<Controller<A, Done>, Error> {
+        self.session
+            .return_asks(timer)
+            .await
+            .map_err(Error::Session)?;
         Ok(self.next())
     }
 }
