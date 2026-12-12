@@ -1,13 +1,4 @@
-//! Port-detect state and the legacy GMCH port-detect and hotplug helpers.
-//!
-//! Split-PCH detection lives with its generation
-//! (`generation::ironlake::port_detect`).
-//!
-//! This mirrors the small G45-family libgfxinit `Port_Detect` layer used before
-//! probing EDID: analog is always considered valid, GM965/GM45 LVDS is valid by
-//! platform policy, and digital GMCH ports are accepted only when their port
-//! control register reports the `PORT_DETECTED` strap/status bit.  The live path
-//! also enables hotplug status generation for the detected ports.
+//! Connector presence and hotplug setup for GMCH, split PCH and DDI displays.
 
 use tock_registers::interfaces::{Readable, Writeable};
 
@@ -79,51 +70,65 @@ impl PortDetectState {
     }
 }
 
-/// One source of port policy for initial scanout and subsequent EDID reads.
-pub(crate) fn detect(mmio: &Mmio, cpu: Cpu, initialize: bool) -> Option<PortDetectState> {
+const DDI_BUF_CTL_A: usize = 0x64000;
+const SFUSE_STRAP: usize = 0xc2014;
+
+/// Read connector presence without acknowledging any hotplug pulses.
+pub(crate) fn detect(mmio: &Mmio, cpu: Cpu) -> Option<PortDetectState> {
     match super::caps_for(cpu).generation {
-        Generation::I945 | Generation::G45 => Some(if initialize {
-            initialize_legacy_gmch(mmio, cpu)
-        } else {
-            legacy_gmch_detected(mmio, cpu)
-        }),
+        Generation::I945 | Generation::G45 => Some(legacy_gmch_detected(mmio, cpu)),
         Generation::Ironlake => Some(super::generation::ironlake::port_detect::detect(
-            mmio, initialize,
+            mmio, false,
         )),
+        Generation::Haswell => Some(haswell_ports(
+            cpu,
+            mmio.read32(DDI_BUF_CTL_A),
+            mmio.read32(SFUSE_STRAP),
+        )),
+        // Gen9 uses board wiring and AUX/DDC, not presence straps.
+        Generation::Skylake | Generation::Broxton | Generation::Tigerlake => None,
+    }
+}
+
+/// Arm once, before the first probe. Status bits are write-one-to-clear.
+pub(crate) fn initialize(
+    mmio: &Mmio,
+    cpu: Cpu,
+    outputs: &[super::config::OutputConfig],
+) -> Option<PortDetectState> {
+    match super::caps_for(cpu).generation {
+        Generation::I945 | Generation::G45 => Some(initialize_legacy_gmch(mmio, cpu)),
+        Generation::Ironlake => Some(super::generation::ironlake::port_detect::detect(mmio, true)),
         Generation::Haswell => {
-            let ports = ddi_ports(cpu, mmio.read32(0x64000), mmio.read32(0xc2014));
-            if initialize {
-                arm_ddi(mmio, cpu, &ports);
-            }
+            let ports = haswell_ports(cpu, mmio.read32(DDI_BUF_CTL_A), mmio.read32(SFUSE_STRAP));
+            arm_ddi(mmio, cpu, |port| ports.is_valid(port));
             Some(ports)
         }
-        // Gen9 boards describe the connectors. Presence straps are not
-        // reliable here; let AUX/DDC decide which sinks actually answer.
         Generation::Skylake => {
-            if initialize {
-                arm_ddi(mmio, cpu, &ddi_ports(cpu, 0, 0));
-            }
+            // Avoid programming unconnected ports, notably DDI D on LP parts.
+            arm_ddi(mmio, cpu, |port| {
+                outputs.iter().any(|output| {
+                    output.enabled
+                        && DdiPort::from_gen9_port(output.port) == DdiPort::from_gen9_port(port)
+                })
+            });
             None
         }
         Generation::Broxton | Generation::Tigerlake => None,
     }
 }
 
-fn ddi_ports(cpu: Cpu, buf_a: u32, fuse: u32) -> PortDetectState {
+fn haswell_ports(cpu: Cpu, buf_a: u32, fuse: u32) -> PortDetectState {
     use super::ddi::DDI_BUF_CTL_REG;
     use super::regs::SFUSE_STRAP;
     let mut ports = PortDetectState::empty();
     for &port in super::caps_for(cpu).ports {
-        let present = if cpu.is_haswell_family() {
-            match DdiPort::from_port(port) {
-                Ok(DdiPort::A) => buf_a & DDI_BUF_CTL_REG::INIT_DISPLAY_DETECT::SET.value != 0,
-                Ok(DdiPort::B) => fuse & SFUSE_STRAP::DDI_B::SET.value != 0,
-                Ok(DdiPort::C) => fuse & SFUSE_STRAP::DDI_C::SET.value != 0,
-                Ok(DdiPort::D) => fuse & SFUSE_STRAP::DDI_D::SET.value != 0,
-                _ => false,
-            }
-        } else {
-            true
+        let present = match DdiPort::from_port(port) {
+            Ok(DdiPort::A) => buf_a & DDI_BUF_CTL_REG::INIT_DISPLAY_DETECT::SET.value != 0,
+            Ok(DdiPort::B) => fuse & SFUSE_STRAP::DDI_B::SET.value != 0,
+            Ok(DdiPort::C) => fuse & SFUSE_STRAP::DDI_C::SET.value != 0,
+            Ok(DdiPort::D) => fuse & SFUSE_STRAP::DDI_D::SET.value != 0,
+            _ => false,
         };
         if present {
             ports = ports.push(port);
@@ -139,10 +144,10 @@ const SOUTH_STATUS: u32 = SHOTPLUG_CTL::PORTA_HPD_STATUS.val(3).value
     | SHOTPLUG_CTL::PORTC_HPD_STATUS.val(3).value
     | SHOTPLUG_CTL::PORTD_HPD_STATUS.val(3).value;
 
-fn arm_ddi(mmio: &Mmio, cpu: Cpu, ports: &PortDetectState) {
+fn arm_ddi(mmio: &Mmio, cpu: Cpu, present: impl Fn(Port) -> bool) {
     let mut clear = SOUTH_STATUS;
     let mut set = 0;
-    if ports.is_valid(Port::Edp) {
+    if present(Port::Edp) {
         if cpu.is_haswell_family() {
             mmio.update32(
                 HOTPLUG,
@@ -176,9 +181,10 @@ fn arm_ddi(mmio: &Mmio, cpu: Cpu, ports: &PortDetectState) {
         if port == Port::DpD && cpu.is_haswell_lp() {
             continue;
         }
-        clear |= enable.val(1).value;
-        if ports.is_valid(port) {
+        if present(port) {
             set |= enable.val(1).value | status.val(3).value;
+        } else if cpu.is_haswell_family() {
+            clear |= enable.val(1).value;
         }
     }
     mmio.update32(SOUTH_HOTPLUG, clear, set);
@@ -348,7 +354,7 @@ mod tests {
 
     #[test]
     fn ddi_scan_keeps_the_panel_and_both_protocols_on_strapped_ports() {
-        let ports = ddi_ports(Cpu::HaswellUlt, 1, 0b101);
+        let ports = haswell_ports(Cpu::HaswellUlt, 1, 0b101);
         assert!(ports.is_valid(Port::Edp));
         assert!(ports.is_valid(Port::HdmiA) && ports.is_valid(Port::DpB));
         assert!(!ports.is_valid(Port::HdmiB) && !ports.is_valid(Port::DpC));

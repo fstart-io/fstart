@@ -570,7 +570,7 @@ pub(crate) fn detected_ports(
     cpu: Cpu,
 ) -> Option<port_detect::PortDetectState> {
     let mmio = mmio_from_validated_resources(resources);
-    port_detect::detect(&mmio, cpu, false)
+    port_detect::detect(&mmio, cpu)
 }
 
 pub(crate) fn choose_mode(

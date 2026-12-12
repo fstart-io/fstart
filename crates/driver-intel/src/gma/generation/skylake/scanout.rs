@@ -4,8 +4,8 @@
 //! Transcoder and Pipe_Setup.
 
 use crate::gma::ddi::{
-    DdiPort, DpTrainingPattern, SKL_DPLL_CTRL2, SklDpll, SklDpllPlan, calculate_skl_hdmi_dpll,
-    encode_dp_tp_ctl, skl_clock_route, skl_dp_dpll_ctrl1_update, skl_dpll_enable_ops,
+    DpTrainingPattern, SKL_DPLL_CTRL2, SKL_DPLL_CTRL2_REG as route, SklDpll, SklDpllPlan,
+    calculate_skl_hdmi_dpll, encode_dp_tp_ctl, skl_dp_dpll_ctrl1_update, skl_dpll_enable_ops,
     skl_hdmi_dpll_ctrl1_update,
 };
 use crate::gma::dp_aux::{
@@ -103,8 +103,63 @@ impl Scanout {
     fn pll(self) -> SklDpll {
         [SklDpll::Dpll1, SklDpll::Dpll2, SklDpll::Dpll3][self.pipe]
     }
+    // DPLL0 is shared with CDCLK. The other sources belong to one pipe.
+    fn route(self) -> ClockRoute {
+        const ROUTES: [ClockRoute; 4] = [
+            ClockRoute {
+                gate: route::DDI_A_CLOCK_OFF::SET.value,
+                select: route::DDI_A_SELECT,
+                enable: route::DDI_A_SELECT_OVERRIDE::SET.value,
+            },
+            ClockRoute {
+                gate: route::DDI_B_CLOCK_OFF::SET.value,
+                select: route::DDI_B_SELECT,
+                enable: route::DDI_B_SELECT_OVERRIDE::SET.value,
+            },
+            ClockRoute {
+                gate: route::DDI_C_CLOCK_OFF::SET.value,
+                select: route::DDI_C_SELECT,
+                enable: route::DDI_C_SELECT_OVERRIDE::SET.value,
+            },
+            ClockRoute {
+                gate: route::DDI_D_CLOCK_OFF::SET.value,
+                select: route::DDI_D_SELECT,
+                enable: route::DDI_D_SELECT_OVERRIDE::SET.value,
+            },
+        ];
+        ROUTES[self.ddi]
+    }
     fn buffer(self) -> usize {
         0x64000 + 0x100 * self.ddi
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ClockRoute {
+    gate: u32,
+    select: tock_registers::fields::Field<u32, route::Register>,
+    enable: u32,
+}
+
+impl ClockRoute {
+    fn program(self, mmio: &Mmio, source: Option<SklDpll>) {
+        let pll = match source {
+            None => 0,
+            Some(SklDpll::Dpll1) => 1,
+            Some(SklDpll::Dpll2) => 2,
+            Some(SklDpll::Dpll3) => 3,
+        };
+        // DDIx_CLOCK_OFF must stay set throughout the source change.
+        mmio.update32(SKL_DPLL_CTRL2, 0, self.gate);
+        mmio.posting_read(SKL_DPLL_CTRL2);
+        mmio.update32(
+            SKL_DPLL_CTRL2,
+            self.select.val(3).value,
+            self.select.val(pll).value | self.enable,
+        );
+        mmio.posting_read(SKL_DPLL_CTRL2);
+        mmio.update32(SKL_DPLL_CTRL2, self.gate, 0);
+        mmio.posting_read(SKL_DPLL_CTRL2);
     }
 }
 
@@ -610,7 +665,7 @@ fn initialize_hdmi(
         translations + 9 * 8 + 4,
         if is_ulx(ctx) { 0x000000a1 } else { 0x000000ac },
     );
-    program_link_clock(&mmio, out, port, LinkClock::Hdmi(clock))?;
+    program_link_clock(&mmio, out, LinkClock::Hdmi(clock))?;
     let sink = if hdmi_sink(ctx, port)? {
         OutputLink::Hdmi
     } else {
@@ -762,9 +817,9 @@ fn disable_link(mmio: &Mmio, out: Scanout) -> Result<(), GmaError> {
     if enabled {
         wait(mmio, buf, 1 << 7, 1 << 7)?;
     }
-    let ctrl2 = mmio.read32(0x6c05c);
-    let selected_pll = (ctrl2 >> (1 + 3 * out.ddi)) & 0x3;
-    mmio.update32(0x6c05c, 0, 1 << (15 + out.ddi)); // DPLL_CTRL2 DDI clock off
+    let route = out.route();
+    let selected_pll = route.select.read(mmio.read32(SKL_DPLL_CTRL2));
+    mmio.update32(SKL_DPLL_CTRL2, 0, route.gate);
     // DPLL0 also supplies CDCLK; never disable it during panel teardown.
     if selected_pll != 0 {
         mmio.update32(out.pll().registers().ctl, ENABLE, 0);
@@ -816,12 +871,7 @@ fn dpll0_matches_dp_rate(mmio: &Mmio, rate: DpLinkRate) -> Result<bool, GmaError
     Ok((mmio.read32(ctrl) & mask) == expected)
 }
 
-fn program_link_clock(
-    mmio: &Mmio,
-    out: Scanout,
-    port: Port,
-    clock: LinkClock,
-) -> Result<(), GmaError> {
+fn program_link_clock(mmio: &Mmio, out: Scanout, clock: LinkClock) -> Result<(), GmaError> {
     let pll = out.pll();
     // DPLL0 is already running for CDCLK. Only reuse DPLL0 for eDP if its
     // current link rate already matches; otherwise allocate a configurable
@@ -831,8 +881,6 @@ fn program_link_clock(
         LinkClock::Dp(rate) if out.panel => dpll0_matches_dp_rate(mmio, rate)?,
         _ => false,
     };
-    let hint = if use_dpll0 { 0 } else { out.pipe as u32 + 1 };
-    let op = skl_clock_route(DdiPort::from_gen9_port(port)?, hint);
     if use_dpll0 {
         wait(mmio, LCPLL1, RUNNING, RUNNING)?;
     } else {
@@ -861,14 +909,7 @@ fn program_link_clock(
         let _ = mmio.read32(enable);
         wait(mmio, status, lock, lock)?;
     }
-    // Skylake PRM: DDIx_CLOCK_OFF must be 1 while changing DDIx_SELECT.
-    let clock_off = 1u32 << (15 + out.ddi);
-    mmio.update32(op.register, 0, clock_off);
-    let _ = mmio.read32(op.register);
-    mmio.update32(op.register, op.mask_unset, op.mask_set);
-    let _ = mmio.read32(op.register);
-    mmio.update32(op.register, clock_off, 0);
-    let _ = mmio.read32(op.register);
+    out.route().program(mmio, (!use_dpll0).then_some(pll));
     Ok(())
 }
 
@@ -970,7 +1011,7 @@ pub(super) fn init(ctx: &mut GmaContext<'_>, mode: Mode) -> Result<(), GmaError>
             continue;
         }
         let result: Result<(), GmaError> = (|| {
-            program_link_clock(&mmio, out, port, LinkClock::Dp(link.link_rate))?;
+            program_link_clock(&mmio, out, LinkClock::Dp(link.link_rate))?;
             train_ddi_link(
                 &mmio,
                 port,
