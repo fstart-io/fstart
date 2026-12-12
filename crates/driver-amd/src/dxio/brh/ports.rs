@@ -66,13 +66,40 @@ pub(crate) fn strap_instance(binding: &Binding) -> Option<usize> {
     (slot < slots(binding.ios)?).then_some(if slot < 9 {
         usize::from(binding.ios)
     } else {
-        8
+        usize::from(BONUS_CORE)
     })
 }
 
-/// MpioCfgPointsBrh.c and S4056 V241: completer abort, AER, ECRC
-/// generation and checking. Both copies of each capability must agree.
-pub(crate) const AER_STRAPS: [u16; 7] = [0x63, 0x07, 0xf1, 0x4d, 0xf3, 0x4e, 0xf2];
+/// All Brh bonus lanes share one strap instance regardless of the root bus.
+pub const BONUS_CORE: u8 = 8;
+
+/// MpioCfgWrapperBeforeBifurcationBrh, populated wrappers on S4056 V241.
+/// These are capability advertisements, not port control register writes.
+pub(crate) const WRAPPER_STRAPS: &[(u16, u32)] = &[
+    (0xaf, 1), // unconditional wrapper setup
+    (0x63, 1), // completer abort
+    (0x3b, 3), // multicast
+    // ACS capabilities
+    (0x7c, 1),
+    (0x7d, 1),
+    (0x7e, 1),
+    (0x7f, 1),
+    (0x80, 1),
+    (0x81, 1),
+    (0x82, 1),
+    (0xfd, 1), // ARI forwarding
+    (0x16, 1), // lane margining
+    (0x18, 1), // native enclosure management
+    // Both copies of AER, ECRC generation and ECRC checking must agree.
+    (0x07, 1),
+    (0xf1, 1),
+    (0x4d, 1),
+    (0xf3, 1),
+    (0x4e, 1),
+    (0xf2, 1),
+    (0x22, 1), // latency tolerance reporting
+    (0x67, 1), // surprise down
+];
 
 /// IOHC bridge control, addressed by the logical bridge ID (not slot).
 /// `IOHC_BRIDGE_SPACE`, public Brh MpioPortVisibilityBrh.c.

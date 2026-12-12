@@ -511,26 +511,31 @@ impl<A: SmnAccess> Session<A> {
         self.state = State::Mapped;
         Ok(())
     }
-    /// Advertise AER and ECRC once per mapped Brh core before CONFIGURE.
-    pub async fn enable_brh_aer(
+    /// Program populated Brh wrappers once before CONFIGURE, except for
+    /// wrappers carrying a link already trained by the ABL.
+    pub async fn configure_brh_cores(
         &mut self,
         bindings: &[super::ports::Binding],
+        early_cores: &[u8],
         timer: &dyn Timer,
     ) -> Result<(), Error> {
-        use crate::dxio::brh::ports::{AER_STRAPS, strap_instance};
+        use crate::dxio::brh::ports::{BONUS_CORE, WRAPPER_STRAPS, strap_instance};
         self.require(State::Mapped)?;
         if !self.prepared.brh {
             return Err(Error::Unsupported);
         }
-        let mut cores = [false; 9];
+        let mut cores = [false; BONUS_CORE as usize + 1];
         for binding in bindings {
             cores[strap_instance(binding).ok_or(Error::Unsupported)?] = true;
         }
+        for &core in early_cores {
+            *cores.get_mut(usize::from(core)).ok_or(Error::Unsupported)? = false;
+        }
         for (core, active) in cores.into_iter().enumerate() {
             if active {
-                for index in AER_STRAPS {
+                for &(index, value) in WRAPPER_STRAPS {
                     let strap = ((core as u32) << 16) | u32::from(index);
-                    self.exchange(mailbox::msg::WRITE_STRAP, [strap, 1, 0, 0, 0, 0], timer)
+                    self.exchange(mailbox::msg::WRITE_STRAP, [strap, value, 0, 0, 0, 0], timer)
                         .await?;
                 }
             }
