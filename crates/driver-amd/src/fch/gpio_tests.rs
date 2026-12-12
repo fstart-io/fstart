@@ -31,6 +31,21 @@ fn writes(world: &World, address: u32) -> Vec<u32> {
         .collect()
 }
 #[test]
+fn tacoma_accepts_cpm_pull_settings_without_changing_normal_pad_masks() {
+    let world = world();
+    let bank = gpio(&world, crate::fch::tacoma::GPIO_BANK);
+    let address = ACPI_MMIO + 0x1500 + 4 * 92;
+    world.set(Space::Mmio, address, 4, 1 << 19);
+    bank.configure(&[Pad::input(92, Pull::Down)], &[]).unwrap();
+    assert_ne!(writes(&world, address)[0] & (1 << 19), 0);
+    // Framework Lotus $A10: CLK_REQ0_L, native function 0, pull-up.
+    bank.configure(&[Pad::from_cpm(Pin(92), 0x08a8)], &[])
+        .unwrap();
+    let value = *writes(&world, address).last().unwrap();
+    assert_eq!(value & (7 << 19), 1 << 20);
+}
+
+#[test]
 fn override_preserves_strength_clears_status_and_routes_sci() {
     let world = world();
     gpio(&world, crate::fch::sandstone::GPIO_BANK)
