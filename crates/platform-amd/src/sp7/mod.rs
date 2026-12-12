@@ -45,7 +45,7 @@
 //!   a board's console ([`console`]); the
 //!   secondary FCH of every other IOD relocated and initialized
 //!   (HwAcpi, A-Link, SD off); a secondary that fails is logged and left
-//!   out, the boot goes on. USB only with `Config::usb` (off on MD25).
+//!   out, the boot goes on. USB only with `Config::usb` (socket 0 on MD25).
 //! - WH MPIO v2 per IOD (`dxio::wh`, `mpio`): ASKs, port binding by lane
 //!   and kind, devfn remaps, straps, reconfigure, PERST release on every
 //!   FCH, training, `UPDATE_LINK` and UBM PERST only with `ubm_hotplug`,
