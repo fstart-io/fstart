@@ -93,6 +93,7 @@ fn discover(roots: &[Root]) -> Result<(Vec<Nbio, 8>, Vec<Wrapper, 24>), &'static
 pub async fn train(
     roots: &[Root],
     lanes: crate::rs::Lanes<'_>,
+    early_cores: &[u8],
     timer: &dyn Timer,
     release_perst: impl FnOnce() -> bool,
 ) -> Result<Vec<Link, PORTS>, &'static str> {
@@ -176,9 +177,9 @@ pub async fn train(
         ports::program(&smn, n.rb, table).map_err(|_| "Brh devfn remap write/readback")?;
     }
     session
-        .enable_brh_aer(&mapped, timer)
+        .configure_brh_cores(&mapped, early_cores, timer)
         .await
-        .map_err(|_| "Brh MPIO AER straps")?;
+        .map_err(|_| "Brh MPIO wrapper straps")?;
     session
         .advance(timer)
         .await

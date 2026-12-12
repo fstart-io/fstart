@@ -409,9 +409,13 @@ impl<V: Variant> Init for Brh<V> {
         lanes: Self::Lanes<'b>,
     ) -> Result<State, &'static str> {
         step::<V>(0x38, "MPIO");
-        let links = pcie::train(&state.roots, lanes, &ctx.clock, || {
-            songshan::release_perst(&ctx.hw.fch, ctx.config.perst)
-        })
+        let links = pcie::train(
+            &state.roots,
+            lanes,
+            ctx.config.early_cores,
+            &ctx.clock,
+            || songshan::release_perst(&ctx.hw.fch, ctx.config.perst),
+        )
         .await?;
         for link in &links {
             fstart_log::info!(
