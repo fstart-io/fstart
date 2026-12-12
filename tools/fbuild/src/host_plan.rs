@@ -326,8 +326,7 @@ pub(crate) fn load(
         )
         .into());
     }
-    let envelope: PlanEnvelope = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("platform plan transport: {e}"))?;
+    let envelope = PlanEnvelope::decode(&output.stdout)?;
     envelope.into_plan().map_err(|e| match e {
         PlanError::UnsupportedPayload(msg) => PlanError::UnsupportedPayload(msg),
         PlanError::UnknownOption(msg) => PlanError::UnknownOption(msg),

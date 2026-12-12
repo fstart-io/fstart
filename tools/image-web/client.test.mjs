@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { assetURL, bundle, catalog, donor, releases } from './client.mjs';
 
 test('constructs restricted proxy asset paths', () => {
@@ -27,9 +28,10 @@ test('verifies downloaded bundle size and digest', async () => {
 });
 
 test('accepts the current catalog and rejects older formats', async () => {
-  const current = {format_version:5,builds:[]};
+  const version = Number(await readFile(new URL('../../crates/image-build/bundle-version', import.meta.url), 'utf8'));
+  const current = {format_version:version,builds:[]};
   assert.deepEqual(await catalog('https://proxy.example','tag',{fetch:async () => Response.json(current)}), current);
-  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:4,builds:[]})}), /Unsupported/);
+  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:version - 1,builds:[]})}), /Unsupported/);
 });
 
 test('rejects unsupported catalogs and missing assets', async () => {

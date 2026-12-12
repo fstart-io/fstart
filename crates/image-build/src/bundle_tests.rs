@@ -95,7 +95,9 @@ fn rejects_unknown_formats_and_expansion_limits() {
     let mut bundle = fixture();
     let encoded = bundle.encode().unwrap();
     let mut manifest = serde_json::to_value(&bundle.manifest).unwrap();
-    manifest["format_version"] = 99.into();
+    manifest["format_version"] = (VERSION - 1).into();
+    // The old schema need not have a plan we can decode.
+    let plan = manifest["plan"].take();
     let changed = rewrite(
         &encoded,
         "manifest.json",
@@ -108,6 +110,7 @@ fn rejects_unknown_formats_and_expansion_limits() {
             .contains("unsupported bundle format")
     );
     manifest["format_version"] = VERSION.into();
+    manifest["plan"] = plan;
     manifest["files"]["/units/stage/stage.bin"]["size"] = (MAX_FILE + 1).into();
     let changed = rewrite(
         &encoded,
