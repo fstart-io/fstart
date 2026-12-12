@@ -108,6 +108,7 @@ pub fn config() -> Config {
             perst: &PERST,
         },
         usb: fstart_platform_amd::rs::Usb::Program(usb::POLICY),
+        reset_on_sync_flood: true,
         // "Clock Spread Spectrum" off, the V2.00 Setup default (`Setup
         // 0xbf` = 0; FchSongshanDxe takes its policy from PCD 0x370,
         // also 0), as on the S8030's Milan image and the MJ11, whose
