@@ -166,7 +166,7 @@ impl Init for Phoenix {
         ports: Self::Lanes<'b>,
     ) -> Result<(Routed, super::mpio::Trained), &'static str> {
         let trained = super::mpio::train(ctx, routed.buses, ports).await?;
-        super::fch::usb_after_training(ctx, usb)?;
+        super::fch::usb_after_training(ctx, usb).await?;
         Ok((routed, trained))
     }
 

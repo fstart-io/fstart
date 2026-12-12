@@ -65,7 +65,7 @@ fn the_lotus_stream_is_what_opensil_sent_on_unit_516() {
         .before_training(&smn.smn(), &messages)
         .unwrap();
     assert_eq!(staged.updates(), UNIT_516.len());
-    staged.after_training(&messages).unwrap();
+    fstart_core::task::block_on(staged.after_training(&messages)).unwrap();
     let sent = messages.0.borrow();
     assert_eq!(sent[..UNIT_516.len()], UNIT_516[..]);
     assert_eq!(sent[UNIT_516.len()], (USB_INIT, [0x8303_001b, 0, 0, 0]));

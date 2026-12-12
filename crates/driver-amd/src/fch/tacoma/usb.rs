@@ -403,9 +403,10 @@ impl Staged {
     /// After PCIe training (openSIL `FchUsbAfterPcieTrainingDoneTc`):
     /// the SMU brings up the PHYs and controllers. The xHCIs and NHIs
     /// enumerate afterwards.
-    pub fn after_training(self, smu: &impl SmuMessages) -> Result<(), Error> {
+    pub async fn after_training(self, smu: &impl SmuMessages) -> Result<(), Error> {
         let [a, b, c, d] = self.init;
-        smu.send(USB_INIT, &mut [a, b, c, d, 0, 0])
+        smu.send_async(USB_INIT, &mut [a, b, c, d, 0, 0])
+            .await
             .map_err(|e| Error::Smu(self.updates, e))
     }
 }

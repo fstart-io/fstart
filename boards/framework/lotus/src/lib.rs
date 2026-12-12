@@ -18,9 +18,18 @@ pub mod pcie;
 #[cfg(feature = "smm")]
 pub mod smm;
 use acpi::{I2C, SCI_PADS};
+use fstart_driver_amd::fch::irq::{self, Route};
 use fstart_driver_amd::gfx::phx::{Connector, Ddi};
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::phoenix::{self, Config, FchConfig};
+
+const fn route(source: u8, line: u8) -> Route {
+    Route {
+        source,
+        pic: irq::NC,
+        apic: line,
+    }
+}
 
 /// How the lotus wires the Phoenix blocks.
 pub static CONFIG: Config = Config {
@@ -32,7 +41,16 @@ pub static CONFIG: Config = Config {
         espi: Some(fch::ESPI),
         i2c: Some(fch::I2C),
         usb: fch::USB,
-        irq_routes: &[],
+        // Lotus unit 516: the PIC inputs are disconnected. The APIC
+        // routes match the DSDT's I2CA..D, GPIO and FUR0 resources.
+        irq_routes: &[
+            route(irq::I2C0, 10),
+            route(irq::I2C1, 11),
+            route(irq::I2C2, 4),
+            route(irq::I2C3, 6),
+            route(irq::GPIO, 7),
+            route(irq::UART0, 3),
+        ],
     },
     // The vendor's DDI list ($A26+0x2194, platform ID 0/1): the panel (via
     // the eDP mux), the expansion bay's DP and the three USB-C DP ports.

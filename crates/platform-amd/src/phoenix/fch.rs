@@ -75,6 +75,16 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     {
         return Err("PCI interrupt routing");
     }
+    // Keep root-bus INTx routes in sync with the _PRT we publish.
+    if let Some(lines) = super::acpi::ACPI.fch_intx_gsi {
+        for (pin, gsi) in lines.into_iter().enumerate() {
+            write(
+                io,
+                index(fstart_driver_amd::fch::irq::A + pin as u8, Mode::Apic),
+                gsi,
+            );
+        }
+    }
     for route in config.irq_routes {
         write(io, index(route.source, Mode::Pic), route.pic);
         write(io, index(route.source, Mode::Apic), route.apic);
@@ -144,8 +154,11 @@ pub fn usb_before_training(ctx: &Ctx<'_, Phoenix>) -> Result<usb::Staged, &'stat
 /// After MPIO trained the links: BIOS-SMU 2Bh starts the controllers.
 /// Afterwards Linux enumerates the xHCIs (unit 516: c0:00.3/.4 and
 /// c2:00.3/.4) and the USB4 NHIs (c2:00.5/.6).
-pub fn usb_after_training(ctx: &Ctx<'_, Phoenix>, staged: usb::Staged) -> Result<(), &'static str> {
-    staged.after_training(&smu(ctx)).map_err(usb_error)?;
+pub async fn usb_after_training(
+    ctx: &Ctx<'_, Phoenix>,
+    staged: usb::Staged,
+) -> Result<(), &'static str> {
+    staged.after_training(&smu(ctx)).await.map_err(usb_error)?;
     fstart_log::info!("phoenix: USB up");
     Ok(())
 }
