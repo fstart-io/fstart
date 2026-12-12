@@ -29,7 +29,7 @@ use fstart_driver_amd::ccx::init as ccx;
 use fstart_driver_amd::df::plan::Policy as DfPolicy;
 use fstart_driver_amd::df::topology::MAX_ROOT_BRIDGES;
 use fstart_driver_amd::dxio::DxioPolicy;
-use fstart_driver_amd::fch::huashan::usb::{Phy2, Usb3Ports, UsbPolicy};
+use fstart_driver_amd::fch::huashan::usb::{ContainerCounts, Phy2, Usb3Ports, UsbPolicy};
 use fstart_driver_amd::fch::tasks::env::{EnvPolicy, PowerFailState};
 use fstart_driver_amd::nbio::NbioPolicy;
 use fstart_driver_amd::smu::v11::pptable::PowerPolicy;
@@ -131,6 +131,11 @@ pub const fn usb(generation: Generation, socket: u8) -> UsbPolicy {
         (Generation::Rome, 0) => UsbPolicy {
             usb2_phy: Some([Phy2::DEFAULT; 4]),
             force_gen1: Some(Usb3Ports::ALL),
+            // V404 PEI tokens C8h and C9h both default to zero.
+            container_counts: Some(ContainerCounts {
+                disabled_usb3: Usb3Ports::NONE,
+                disabled_usb2: Usb3Ports::NONE,
+            }),
             ..base
         },
         _ => base,
