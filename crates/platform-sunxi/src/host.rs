@@ -168,7 +168,6 @@ fn payload_config(facts: BoardFacts, kind: PayloadKind) -> PayloadConfig {
         kind,
         fdt: FdtSource::Override(hstr(facts.dtb)),
         dtb_addr: Some(facts.dtb_addr),
-        src_dtb_addr: None,
         compression: crate::compression::PAYLOAD,
         firmware: facts.firmware.map(|firmware| FirmwareConfig {
             kind: firmware.kind,

@@ -41,7 +41,6 @@
     "microcode": null,
     "name": "fixture",
     "payload": {
-      "bootargs": null,
       "compression": "Lz4",
       "dtb_addr": 2280652800,
       "fdt": "Platform",
@@ -50,14 +49,14 @@
         "kind": "RiscvDynamicFirmware",
         "load_addr": 2148532224
       },
-      "fit_config": null,
-      "fit_file": null,
-      "fit_parse": null,
-      "kernel_file": "Image",
-      "kernel_load_addr": 2181038080,
-      "kind": "LinuxBoot",
-      "print_x86_mtrrs": false,
-      "src_dtb_addr": null
+      "kind": {
+        "LinuxBoot": {
+          "bootargs": null,
+          "kernel_file": "Image",
+          "kernel_load_addr": 2181038080,
+          "x86": null
+        }
+      }
     },
     "platform": "Riscv64",
     "security": {

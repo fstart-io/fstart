@@ -51,7 +51,6 @@ fn pc_payload(kind: PayloadKind, compression: Compression) -> PayloadConfig {
         kind,
         fdt: FdtSource::Platform,
         dtb_addr: None,
-        src_dtb_addr: None,
         compression,
         firmware: None,
     }
