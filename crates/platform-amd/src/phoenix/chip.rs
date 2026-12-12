@@ -89,6 +89,16 @@ pub struct I2cDevice {
     pub hid_descriptor: Option<u16>,
 }
 
+/// Board outputs held low during MPIO configuration and released before
+/// the FCH's PCIe reset lines. Delays are relative to the PERST callout.
+#[derive(Debug, Clone, Copy)]
+pub struct SlotPower {
+    pub pins: &'static [u8],
+    pub before_power_ms: u32,
+    pub settle_ms: u32,
+    pub after_reset_ms: u32,
+}
+
 /// The FCH setup: before and right after the console, and the board's
 /// FCH devices ([`super::fch`]).
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +107,8 @@ pub struct FchConfig {
     pub console_uart: u8,
     /// GPIO tables programmed in [`crate::soc::Init::init_fch`], in order.
     pub early_gpios: &'static [&'static [Pad]],
+    /// Optional slot power sequencing between MPIO configuration and training.
+    pub slot_power: Option<SlotPower>,
     /// The ACPI fixed I/O and SMI command port.
     pub acpi: AcpiIo,
     /// The eSPI link to the board's EC or Super I/O, after the GPIOs.

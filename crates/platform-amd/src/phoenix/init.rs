@@ -146,6 +146,13 @@ impl Init for Phoenix {
         for table in ctx.config.fch.early_gpios {
             gpio.configure(table, &[]).map_err(|_| "board GPIOs")?;
         }
+        if let Some(power) = ctx.config.fch.slot_power {
+            use fstart_driver_amd::fch::gpio::{Pad, Pull};
+            for &pin in power.pins {
+                let low = Pad::output(pin, false).pull(Pull::Down);
+                gpio.configure(&[low], &[]).map_err(|_| "PCIe slot GPIO")?;
+            }
+        }
         super::fch::espi_link(ctx)?;
         let usb = super::fch::usb_before_training(ctx)?;
         Ok((routed, usb))

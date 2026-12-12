@@ -27,6 +27,7 @@ pub static CONFIG: Config = Config {
     fch: FchConfig {
         console_uart: 0,
         early_gpios: &[&gpio::GPIOS, &SCI_PADS],
+        slot_power: None,
         acpi: fch::ACPI,
         espi: Some(fch::ESPI),
         i2c: Some(fch::I2C),

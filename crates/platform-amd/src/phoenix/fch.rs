@@ -65,9 +65,19 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
         fstart_log::warn!("phoenix: SD didn't power off");
     }
     reset::hpet(acpi);
-    if !config.irq_routes.is_empty() {
-        fstart_driver_amd::fch::irq::write_routing(io, config.irq_routes)
-            .map_err(|_| "PCI interrupt routing")?;
+    // A board supplies overrides, not a complete routing table. Leave the
+    // SCI, GPIO and other sources alone unless explicitly listed.
+    use fstart_driver_amd::fch::irq::{ENTRIES, MISC, MISC2, Mode, index, write};
+    if config
+        .irq_routes
+        .iter()
+        .any(|r| r.source >= ENTRIES || (MISC..=MISC2).contains(&r.source))
+    {
+        return Err("PCI interrupt routing");
+    }
+    for route in config.irq_routes {
+        write(io, index(route.source, Mode::Pic), route.pic);
+        write(io, index(route.source, Mode::Apic), route.apic);
     }
     spi_bar(fch)
 }

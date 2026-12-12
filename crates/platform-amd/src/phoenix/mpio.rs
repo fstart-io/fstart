@@ -54,6 +54,7 @@ pub fn train(
     buses: BusRange,
     ports: Lanes<'_>,
 ) -> Result<Trained, &'static str> {
+    use fstart_core::services::Timer;
     let timer = &ctx.clock;
     let die = &ctx.hw.dies[0];
     let smn = die.smn();
@@ -125,10 +126,21 @@ pub fn train(
         );
     }
     let controller = controller.perst(timer).map_err(|_| "MPIO PERST")?;
+    let power = ctx.config.fch.slot_power;
+    if let Some(power) = power {
+        timer.delay_ms(power.before_power_ms.into());
+        let gpio = ctx.hw.gpio();
+        for &pin in power.pins {
+            gpio.set(pin, true).map_err(|_| "PCIe slot power")?;
+        }
+        timer.delay_ms(power.settle_ms.into());
+    }
     if !songshan::release_perst(&ctx.hw.fch, &tacoma::PCIE_RESETS) {
         return Err("PCIe slot reset");
     }
-    // openSIL's `AfterResetDelay` is 0 on the lotus: training follows.
+    if let Some(power) = power {
+        timer.delay_ms(power.after_reset_ms.into());
+    }
     let (controller, trained) = controller.train(timer).map_err(|_| "MPIO train")?;
     controller.finish(timer).map_err(|_| "MPIO ASK return")?;
     pcie::after_training(&smn, &trained, &policy, (buses.base, buses.limit));
