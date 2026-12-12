@@ -685,17 +685,6 @@ pub const fn skl_dpll_enable_ops(pll: SklDpll) -> (usize, u32, usize, u32) {
     )
 }
 
-/// Clock routing update for a Gen9 DDI port.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DdiRegisterOp {
-    /// Register offset.
-    pub register: usize,
-    /// Bits to clear before setting `mask_set`.
-    pub mask_unset: u32,
-    /// Bits to set after clearing `mask_unset`.
-    pub mask_set: u32,
-}
-
 /// Pure Haswell WRPLL divider plan, matching libgfxinit's WRPLL R2/N2/P search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HswWrpllPlan {
@@ -909,23 +898,6 @@ pub const fn encode_training_pattern(pattern: DpTrainingPattern) -> u32 {
 
 const fn bool_bit(condition: bool, bit: u32) -> u32 {
     if condition { bit } else { 0 }
-}
-
-/// Select the PLL while the port clock is gated.
-pub(crate) fn skl_clock_route(ddi: DdiPort, pll: u32) -> DdiRegisterOp {
-    use SKL_DPLL_CTRL2_REG as reg;
-    let (select, enable) = match ddi {
-        DdiPort::A => (reg::DDI_A_SELECT, reg::DDI_A_SELECT_OVERRIDE::SET),
-        DdiPort::B => (reg::DDI_B_SELECT, reg::DDI_B_SELECT_OVERRIDE::SET),
-        DdiPort::C => (reg::DDI_C_SELECT, reg::DDI_C_SELECT_OVERRIDE::SET),
-        DdiPort::D => (reg::DDI_D_SELECT, reg::DDI_D_SELECT_OVERRIDE::SET),
-        DdiPort::E => (reg::DDI_E_SELECT, reg::DDI_E_SELECT_OVERRIDE::SET),
-    };
-    DdiRegisterOp {
-        register: SKL_DPLL_CTRL2,
-        mask_unset: select.val(3).value,
-        mask_set: (select.val(pll) + enable).value,
-    }
 }
 
 #[cfg(test)]

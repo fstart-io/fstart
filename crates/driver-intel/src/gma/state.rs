@@ -213,7 +213,8 @@ impl GmaDisplayState {
         let old_configs = self.current;
         // libgfxinit `Initialize`, before probing: cleaning after `Panel.On`
         // would undo the power used for EDID. Never again for another output.
-        if !self.clean {
+        let first_init = !self.clean;
+        if first_init {
             if is_gen9::<G>()
                 && let Some(gen9_mmio) = &gen9
             {
@@ -227,7 +228,13 @@ impl GmaDisplayState {
         {
             skylake::prepare_ports(mmio, requested_ports(), config.vbt)?;
         }
-        let detect = crate::gma::port_detect::detect(&mmio, config.cpu, true);
+        // Arming acknowledges pending events. Later updates must leave them
+        // intact for the HPD filter and unplug handling below.
+        let detect = if first_init {
+            crate::gma::port_detect::initialize(&mmio, config.cpu, config.outputs)
+        } else {
+            crate::gma::port_detect::detect(&mmio, config.cpu)
+        };
         let is_panel = |port: Port| matches!(port, Port::Lvds | Port::Edp);
         let wants_panel = config
             .outputs
