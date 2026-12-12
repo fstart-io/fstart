@@ -22,7 +22,7 @@ use fstart_acpi::{
     devices::i2c::{GpioInterrupt, I2cDevice},
     ext::cond_ref_of::CondRefOf,
     fadt::{Flags, PmProfile},
-    platform::{X86Fadt, x86::IAPC_LEGACY_DEVICES},
+    platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES},
 };
 use fstart_driver_amd::fch::aml::{self as fch_aml, FchAcpi};
 
@@ -43,8 +43,9 @@ pub const ACPI: SocAcpi = SocAcpi {
             | Flags::RtcS4 as u32
             | Flags::TmrValExt as u32
             | Flags::PciExpWak as u32
-            | Flags::UsePlatformClock as u32
-            | Flags::LowPowerS0IdleCapable as u32,
+            | Flags::UsePlatformClock as u32,
+        low_power_s0: true,
+        reset_reg: Some(ResetReg::CF9),
         // The vendor's FACP; C-states come from `_CST`.
         p_lvl2_lat: 101,
         p_lvl3_lat: 1001,
