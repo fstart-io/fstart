@@ -170,6 +170,7 @@ register_bitfields![u32,
 pub struct Prepared {
     asks: Vec<Ask, MAX_ASKS>,
     ancillary: Ancillary,
+    send_ancillary: bool,
     global: [u32; 6],
     early: bool,
 }
@@ -243,6 +244,7 @@ impl Prepared {
             Self {
                 asks,
                 ancillary: stream,
+                send_ancillary: ancillary,
                 global: global.dwords(layout.is_a0()),
                 early,
             },
@@ -488,17 +490,19 @@ impl<A: SmnAccess> Session<A> {
             .write(ANCILLARY_OFFSET, self.prepared.ancillary.bytes());
         self.state = State::Fresh;
         self.exchange(mailbox::msg::GLOBAL_CONFIG, self.prepared.global, timer)?;
-        if self.prepared.ancillary.dwords() != 0 {
+        // Venice openSIL MpioCommonInitPhase1 calls SendAncData whenever
+        // MPIOAncDataSupport is enabled, passing a null address and zero
+        // length when no port carries ancillary overrides.
+        let dwords = self.prepared.ancillary.dwords();
+        if dwords != 0 || self.prepared.send_ancillary {
+            let address = if dwords == 0 {
+                0
+            } else {
+                self.dma.phys(ANCILLARY_OFFSET)
+            };
             self.exchange(
                 mailbox::msg::EXT_ATTRIBUTES,
-                [
-                    0,
-                    self.dma.phys(ANCILLARY_OFFSET),
-                    self.prepared.ancillary.dwords(),
-                    0,
-                    0,
-                    0,
-                ],
+                [0, address, dwords, 0, 0, 0],
                 timer,
             )?;
         }
@@ -1377,6 +1381,50 @@ mod tests {
         s.update(&[Some(8)], true, &FakeTimer).unwrap();
         let last = model.model().doorbells.last().unwrap().0;
         assert_eq!(last, 0x322);
+    }
+
+    #[test]
+    fn ancillary_enabled_sends_empty_ext_attributes_before_first_ask() {
+        let ports = [PortDesc::pcie(0, 15)];
+
+        let mut backing = Buffer([0u8; DMA_SIZE]);
+        let model = SmnTest::new(MockWhMpio::new(0x2000_0000, backing.0.as_mut_ptr(), None));
+        let (prepared, _) =
+            Prepared::for_iod(Layout::Sp7B0, 0, 0, &ports, &GlobalConfig::default(), true)
+                .unwrap()
+                .unwrap();
+        let mut s = session(&model, &mut backing, prepared);
+        s.submit(&FakeTimer).unwrap();
+        let sent: StdVec<(u32, [u32; 6])> = model
+            .model()
+            .doorbells
+            .iter()
+            .copied()
+            .filter(|&(cmd, _)| cmd != 1)
+            .collect();
+        assert_eq!(
+            sent.iter().map(|&(c, _)| c).collect::<StdVec<_>>(),
+            [0x02, 0x08, 0x07]
+        );
+        assert_eq!(sent[1].1, [0; 6]);
+
+        let mut backing = Buffer([0u8; DMA_SIZE]);
+        let model = SmnTest::new(MockWhMpio::new(0x2000_0000, backing.0.as_mut_ptr(), None));
+        let (prepared, _) =
+            Prepared::for_iod(Layout::Sp7B0, 0, 0, &ports, &GlobalConfig::default(), false)
+                .unwrap()
+                .unwrap();
+        let mut s = session(&model, &mut backing, prepared);
+        s.submit(&FakeTimer).unwrap();
+        let cmds: StdVec<u32> = model
+            .model()
+            .doorbells
+            .iter()
+            .copied()
+            .filter(|&(cmd, _)| cmd != 1)
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(cmds, [0x02, 0x07]);
     }
 }
 
