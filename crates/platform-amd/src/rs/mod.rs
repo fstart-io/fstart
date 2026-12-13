@@ -31,7 +31,7 @@ mod tables;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub use init::Hw;
 #[cfg(all(feature = "bundle", target_os = "none"))]
-pub(crate) use init::{Einj, install_psp_smm, psp_einj, psp_session_at};
+pub(crate) use init::{Einj, install_psp_smm, psp_einj, psp_session_at, warn_smu_error};
 
 use core::marker::PhantomData;
 
@@ -164,6 +164,8 @@ pub struct Config {
     pub usb: Usb,
     /// Request reset on a sync flood. `false` leaves the SMU default.
     pub reset_on_sync_flood: bool,
+    /// Forward sync-flood events to APML (`SMC_MSG_SetSyncFloodToApml`, 0x42).
+    pub sync_flood_to_apml: bool,
     /// Spread the PCIe reference clocks (the vendors' "Clock Spread
     /// Spectrum" setup option; on in openSIL). Some endpoints log
     /// correctable errors on a spread clock, as the MJ11's I210s did.

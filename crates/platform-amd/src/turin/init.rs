@@ -218,22 +218,56 @@ fn primary_smu(timer: Tsc) -> Smu<GlobalEcam, Tsc> {
     Smu::new(smn, smu::brh::MAILBOX, timer, smu::brh::ID_LIMIT).with_timeout_us(2_000_000)
 }
 
-fn enable_smu_features(timer: Tsc) {
-    match smu::brh::enable_features(
-        &primary_smu(timer),
+fn enable_smu_and_mpio_pm(timer: Tsc, sync_flood_to_apml: bool) {
+    use fstart_driver_amd::dxio::rs::mailbox::{Error as MpioError, Mailbox};
+    let smu = primary_smu(timer);
+    let features_ok = match smu::brh::enable_features(
+        &smu,
         smu::brh::DEFAULT_FEATURES,
         smu::brh::DEFAULT_FEATURES_EXT,
         0,
     ) {
-        Ok(()) => fstart_log::info!("turin: SMU features enabled"),
-        Err(smu::Error::Rejected(status)) => {
-            fstart_log::warn!("turin: SMU feature enable rejected ({:#x})", status);
+        Ok(()) => {
+            fstart_log::info!("turin: SMU features enabled");
+            true
         }
-        Err(smu::Error::BusyTimeout) => fstart_log::warn!("turin: SMU feature enable busy timeout"),
-        Err(smu::Error::CompletionTimeout) => {
-            fstart_log::warn!("turin: SMU feature enable completion timeout");
+        Err(err) => {
+            rs::warn_smu_error("turin", "feature enable", err);
+            false
         }
-        Err(smu::Error::Unavailable) => fstart_log::warn!("turin: SMU unavailable"),
+    };
+    if let Err(err) = smu::brh::fll_btc(&smu) {
+        rs::warn_smu_error("turin", "FLL BTC", err);
+    }
+    if let Err(err) = smu::brh::set_sync_flood_to_apml(&smu, sync_flood_to_apml) {
+        rs::warn_smu_error("turin", "SetSyncFloodToApml", err);
+    }
+    if let Err(err) = smu::brh::enable_hsmp_interrupts(&smu) {
+        rs::warn_smu_error("turin", "EnableHSMPInterrupts", err);
+    }
+    if features_ok {
+        let cg_args = [
+            u32::from(smu::brh::DEFAULT_FEATURES & smu::brh::FEATURE_CLOCK_GATING != 0),
+            u32::from(smu::brh::DEFAULT_FEATURES & smu::brh::FEATURE_LCLK_DEEP_SLEEP != 0),
+            0,
+        ];
+        // SAFETY: single-socket Brh's primary PCI root is on bus zero and the
+        // BSP exclusively owns the idle MPIO mailbox before payload handoff.
+        let smn = unsafe { Smn::on_bus(GlobalEcam, 0) };
+        let mut mailbox = unsafe { Mailbox::new_brh(crate::rs::mpio::UBM_POLL) };
+        let res = fstart_core::task::block_on(async {
+            mailbox
+                .wait_idle(&smn, &timer, core::num::NonZeroU32::new(1024).unwrap())
+                .await?;
+            mailbox.enable_clock_gating(&smn, cg_args, &timer).await
+        });
+        match res {
+            Ok(()) => fstart_log::info!("turin: MPIO clock gating enabled"),
+            Err(MpioError::Rejected(status)) => {
+                fstart_log::warn!("turin: MPIO clock gating rejected ({:#x})", status);
+            }
+            Err(_) => fstart_log::warn!("turin: MPIO clock gating failed"),
+        }
     }
 }
 
@@ -599,7 +633,7 @@ impl<V: Variant> Init for Brh<V> {
 
     fn end_of_post(ctx: &Ctx<'_, Self>, _: &mut State) {
         step::<V>(0x70, "SMU features, ACPI, SMBIOS");
-        enable_smu_features(ctx.clock);
+        enable_smu_and_mpio_pm(ctx.clock, ctx.config.sync_flood_to_apml);
     }
 
     fn finalize(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {

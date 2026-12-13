@@ -42,6 +42,8 @@ pub mod msg {
     pub const STATUS: u16 = 1;
     pub const GLOBAL_CONFIG: u16 = 2;
     pub const GET_ASK: u16 = 3;
+    /// Enable MPIO clock gating after SMU clock gating (`MPIO_ENABLE_CG`).
+    pub const ENABLE_CG: u16 = 5;
     pub const TRANSFER_ASK: u16 = 7;
     pub const EXT_ATTRIBUTES: u16 = 8;
     /// A PCIe core strap ([`super::super::strap`]).
@@ -288,6 +290,29 @@ impl Mailbox {
             self.request(smn, msg::STATUS, [0; ARGUMENT_COUNT], timer)
                 .await
         }
+    }
+
+    /// Enable MPIO clock gating (`MPIO_ENABLE_CG`, 0x05) after SMU feature
+    /// enablement (`SmuMpioClockGatingRTBCallBack`: Genoa/Siena `AmdNbioDxe`
+    /// `0x1648` sends `[0, 0, 0]`; Turin `AmdNbioDxe` `0x3aa0` sends
+    /// `[clock_gating, lclk_deep_sleep, unused_tile_cg]`).
+    pub async fn enable_clock_gating(
+        &mut self,
+        smn: &impl SmnAccess,
+        args: [u32; 3],
+        timer: &dyn Timer,
+    ) -> Result<(), Error> {
+        // SAFETY: MPIO_ENABLE_CG takes three scalar flags and no DMA addresses.
+        unsafe {
+            self.request(
+                smn,
+                msg::ENABLE_CG,
+                [args[0], args[1], args[2], 0, 0, 0],
+                timer,
+            )
+            .await
+        }
+        .map(drop)
     }
 
     /// Status command has no pointers. Bound the protocol-level idle loop
@@ -543,5 +568,21 @@ mod tests {
             Err(Error::IdleTimeout)
         );
         assert_eq!(fw.model.0.borrow().log.len(), 3 * 8);
+    }
+
+    #[test]
+    fn enable_clock_gating_sends_command_5_with_scalar_flags() {
+        let (fw, smn, mut mailbox) = setup(0x8000_0001);
+        let timer = ManualTimer::ticking();
+        block_on(mailbox.enable_clock_gating(&smn, [1, 1, 0], &timer)).unwrap();
+        let log = &fw.model.0.borrow().log;
+        assert_eq!(log[0], (0x80, ARGUMENTS.address(), 1));
+        assert_eq!(log[1], (0x80, ARGUMENTS.offset(4).address(), 1));
+        assert_eq!(log[2], (0x80, ARGUMENTS.offset(8).address(), 0));
+        assert_eq!(
+            log[6],
+            (0x80, CONTROL.address(), u32::from(msg::ENABLE_CG) << 8)
+        );
+        assert_eq!(log[7], (0x80, DOORBELL.address(), u32::MAX));
     }
 }

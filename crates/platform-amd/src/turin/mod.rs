@@ -95,6 +95,8 @@ pub struct Config {
     pub usb: [bool; 2],
     /// Request reset on a sync flood. `false` leaves the SMU default.
     pub reset_on_sync_flood: bool,
+    /// Forward sync-flood events to APML (`SMC_MSG_SetSyncFloodToApml`, 0x42).
+    pub sync_flood_to_apml: bool,
     /// The largest DIMM a slot takes, MiB.
     pub max_dimm_mib: u32,
     /// Publish the PSP's ACPI EINJ service.

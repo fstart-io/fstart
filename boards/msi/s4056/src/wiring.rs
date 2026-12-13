@@ -258,6 +258,7 @@ pub fn rs_config() -> rs::Config {
         },
         usb: rs::Usb::Retained(USB),
         reset_on_sync_flood: true,
+        sync_flood_to_apml: true,
         spread_spectrum: false,
         display: Some(134),
         legacy_devices: true,

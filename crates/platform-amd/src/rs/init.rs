@@ -512,6 +512,65 @@ impl<V: Variant> Init for Rs<V> {
         Ok(())
     }
 
+    /// Late SMU feature enablement, boot-time FLL calibration, APML
+    /// sync-flood policy, HSMP interrupt enablement (`AmdNbioDxe`
+    /// `InitializeSmu`), and MPIO clock gating (`MPIO_ENABLE_CG`,
+    /// `SmuMpioClockGatingRTBCallBack`). Runs before ACPI table emission so
+    /// CPPC MSRs are live when `_CPC` is built.
+    fn end_of_post(ctx: &Ctx<'_, Self>, state: &mut State) {
+        let smu = smu_of::<V>(state, ctx.clock);
+        let features_ok =
+            match v13::enable_features(&smu, v13::DEFAULT_FEATURES, v13::DEFAULT_FEATURES_EXT, 0) {
+                Ok(()) => {
+                    fstart_log::info!("{}: SMU features enabled", V::NAME);
+                    true
+                }
+                Err(err) => {
+                    warn_smu_error(V::NAME, "feature enable", err);
+                    false
+                }
+            };
+        if let Err(err) = v13::fll_btc(&smu) {
+            warn_smu_error(V::NAME, "FLL BTC", err);
+        }
+        if let Err(err) = v13::set_sync_flood_to_apml(&smu, ctx.config.sync_flood_to_apml) {
+            warn_smu_error(V::NAME, "SetSyncFloodToApml", err);
+        }
+        if let Err(err) = v13::enable_hsmp_interrupts(&smu) {
+            warn_smu_error(V::NAME, "EnableHSMPInterrupts", err);
+        }
+        if features_ok && v13::DEFAULT_FEATURES & v13::FEATURE_CLOCK_GATING != 0 {
+            let primary = state.primary();
+            // SAFETY: BSP exclusively owns the primary IOS's MPIO mailbox
+            // after training completed and before payload handoff.
+            let mut mailbox = unsafe {
+                mpio::mailbox::Mailbox::new_with_encoding(
+                    super::mpio::UBM_POLL,
+                    ctx.config.mpio.encoding,
+                )
+            };
+            let res = fstart_core::task::block_on(async {
+                mailbox
+                    .wait_idle(
+                        primary.smn(),
+                        &ctx.clock,
+                        core::num::NonZeroU32::new(1024).unwrap(),
+                    )
+                    .await?;
+                mailbox
+                    .enable_clock_gating(primary.smn(), [0, 0, 0], &ctx.clock)
+                    .await
+            });
+            match res {
+                Ok(()) => fstart_log::info!("{}: MPIO clock gating enabled", V::NAME),
+                Err(mpio::mailbox::Error::Rejected(status)) => {
+                    fstart_log::warn!("{}: MPIO clock gating rejected ({:#x})", V::NAME, status);
+                }
+                Err(_) => fstart_log::warn!("{}: MPIO clock gating failed", V::NAME),
+            }
+        }
+    }
+
     /// Direct ACPI mode: the OS gets SCI_EN set and no SMI command port.
     /// Then the PSP's locks: no DF write follows and SMM was locked when
     /// it was installed ([`psp::boot::lock`]: LockDFReg, then SmmLock, as
@@ -652,6 +711,19 @@ fn smu_of<V: Variant>(state: &State, clock: Tsc) -> Smu<GlobalEcam, Tsc> {
     // SAFETY: the BSP owns the SMN pair of the FCH's root bus.
     let smn = unsafe { fstart_driver_amd::smn::Smn::on_bus(GlobalEcam, primary.bus()) };
     Smu::new(smn, v13::MAILBOX, clock, V::SMU_ID_LIMIT).with_timeout_us(2_000_000)
+}
+
+pub(crate) fn warn_smu_error(prefix: &str, what: &str, err: smu::Error) {
+    match err {
+        smu::Error::Rejected(status) => {
+            fstart_log::warn!("{}: SMU {} rejected ({:#x})", prefix, what, status);
+        }
+        smu::Error::BusyTimeout => fstart_log::warn!("{}: SMU {} busy timeout", prefix, what),
+        smu::Error::CompletionTimeout => {
+            fstart_log::warn!("{}: SMU {} completion timeout", prefix, what);
+        }
+        smu::Error::Unavailable => fstart_log::warn!("{}: SMU unavailable", prefix),
+    }
 }
 
 impl<V: Variant> crate::flow::Soc for Rs<V> {
