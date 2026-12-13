@@ -111,6 +111,8 @@ register_bitfields![u32,
         F15_14 OFFSET(14) NUMBITS(2) []
     ],
     pub CORE_STRAP_F0 [
+        /// WAFL core AER capability enable.
+        AER_EN OFFSET(5) NUMBITS(1) [],
         F14_13 OFFSET(13) NUMBITS(2) [],
         BIT18 OFFSET(18) NUMBITS(1) [],
         BIT20 OFFSET(20) NUMBITS(1) []
@@ -239,9 +241,18 @@ pub mod cfg {
 
 /// RSMU PCIe straps (Oxide `pcie_rsmu.h` numbering).
 pub mod strap {
+    pub const AER_EN: u16 = 0x02;
+    pub const TPH_EN: u16 = 0x0B;
     pub const DLF_EN: u16 = 0x10;
+    pub const LTR_SUP: u16 = 0x1D;
+    pub const ECRC_GEN_EN: u16 = 0x45;
+    pub const ECRC_CHECK_EN: u16 = 0x46;
+    pub const CPL_ABORT_ERR_EN: u16 = 0x58;
     pub const GEN3_DIS: u16 = 0x7A;
+    pub const MCAST_EN: u16 = 0x7B;
     pub const GEN4_DIS: u16 = 0x84;
+    pub const SUBVID: u16 = 0x99;
+    pub const SUBDID: u16 = 0x9A;
     pub const EQ_DS_RX_PRESET_HINT: u16 = 0x9F;
     pub const EQ_US_RX_PRESET_HINT: u16 = 0xA0;
     pub const EQ_DS_TX_PRESET: u16 = 0xA1;
@@ -252,6 +263,8 @@ pub mod strap {
     pub const PORT_BASE: u16 = 0xD2;
     pub const PER_PORT: u16 = 0x61;
     pub const P_SPC_MODE_8GT: u16 = 0xF9;
+    pub const P_EXT_FMT_SUP: u16 = 0x10A;
+    pub const P_E2E_TLP_PREFIX_EN: u16 = 0x10B;
     pub const P_10B_TAG_CMPL_SUP: u16 = 0x110;
     pub const P_10B_TAG_REQ_SUP: u16 = 0x111;
     pub const P_DLF_SUP: u16 = 0x12E;
@@ -540,13 +553,41 @@ pub fn before_reconfig<P: ConfigRegionAccess + Clone>(
     );
     c.port_reg::<LC_CTL8::Register>(port, port::LC_CTL8)
         .modify(LC_CTL8::BIT11::CLEAR + LC_CTL8::BIT8::CLEAR + LC_CTL8::EQ_16GT_MODE.val(0));
-    // Rome PCD 0x13D (1): 8 GT/s SKP mode 2 on x1 and x4 links.
-    if width == 1 || width == 4 {
-        c.write_strap(strap::port(strap::P_SPC_MODE_8GT, port), 2);
-    }
+    // 8 GT/s SKP mode: 2 on x1 and x4 links, 1 on wider links.
+    let spc_mode = if width == 1 || width == 4 { 2 } else { 1 };
+    c.write_strap(strap::port(strap::P_SPC_MODE_8GT, port), spc_mode);
+    c.write_strap(strap::port(strap::P_EXT_FMT_SUP, port), 1);
+    c.write_strap(strap::port(strap::P_E2E_TLP_PREFIX_EN, port), 1);
     c.port_reg::<LC_CTL11::Register>(port, port::LC_CTL11)
         .modify(LC_CTL11::BIT13::SET);
     tx.modify(TX_CTL::BIT20::SET);
+}
+
+/// State 0xF, per used core on Rome and Milan: core-level AER, ECRC,
+/// root-port subsystem IDs (`1022:1453`), WAFL `STRAP_F0` AER enable,
+/// and Milan's completion-abort, multicast, TPH, and LTR straps.
+pub fn before_reconfig_core<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>) {
+    let generation = c.nbio.generation;
+    if generation == Silicon::Zp {
+        return;
+    }
+    if generation == Silicon::Gn {
+        c.write_strap(strap::CPL_ABORT_ERR_EN, 1);
+        c.write_strap(strap::MCAST_EN, 1);
+    }
+    c.write_strap(strap::AER_EN, 1);
+    if c.core == 2 {
+        c.core_reg::<CORE_STRAP_F0::Register>(core_reg::STRAP_F0)
+            .modify(CORE_STRAP_F0::AER_EN::SET);
+    }
+    c.write_strap(strap::ECRC_GEN_EN, 1);
+    c.write_strap(strap::ECRC_CHECK_EN, 1);
+    if generation == Silicon::Gn {
+        c.write_strap(strap::TPH_EN, 1);
+        c.write_strap(strap::LTR_SUP, 1);
+    }
+    c.write_strap(strap::SUBDID, 0x1453);
+    c.write_strap(strap::SUBVID, 0x1022);
 }
 
 /// Optional Milan pre-training capabilities. Values are board policy,
@@ -1255,10 +1296,12 @@ impl<P: ConfigRegionAccess + Clone, R: PcieReset> Hooks for PortSetup<'_, '_, P,
                 self.ports.push(p).map_err(|_| DxioError::TooManyEngines)?;
             }
         }
-        if let Some(features) = self.features {
-            for (index, core) in self.cores_of(socket, die) {
-                if let Some(nbio) = self.nbio(socket, index) {
-                    before_reconfig_features_core(&PcieCore::new(nbio, core), features);
+        for (index, core) in self.cores_of(socket, die) {
+            if let Some(nbio) = self.nbio(socket, index) {
+                let pcie_core = PcieCore::new(nbio, core);
+                before_reconfig_core(&pcie_core);
+                if let Some(features) = self.features {
+                    before_reconfig_features_core(&pcie_core, features);
                 }
             }
         }
@@ -1812,5 +1855,80 @@ mod tests {
         assert!(model.0.borrow().log.is_empty(), "not socket 1's");
         m.release(1, 0);
         assert_eq!(model.0.borrow().smn[&(0x80, 0x02D0_2228)], 0xC4_0000);
+    }
+
+    #[test]
+    fn before_reconfig_writes_spc_ext_fmt_and_core_capability_straps() {
+        let (m, n) = nbio(Silicon::Ssp, 0, 0);
+        let c = PcieCore::new(&n, 0);
+        before_reconfig(&c, 3, &PcieEngine::new(), 16);
+        let pairs: std::vec::Vec<_> =
+            m.0.borrow()
+                .log
+                .windows(2)
+                .filter(|w| w[0].1 == RSMU_STRAP_INDEX && w[1].1 == RSMU_STRAP_INDEX + 4)
+                .map(|w| (w[0].2 as u16, w[1].2))
+                .collect();
+        assert!(pairs.contains(&(strap::port(strap::P_SPC_MODE_8GT, 3), 1)));
+        assert!(pairs.contains(&(strap::port(strap::P_EXT_FMT_SUP, 3), 1)));
+        assert!(pairs.contains(&(strap::port(strap::P_E2E_TLP_PREFIX_EN, 3), 1)));
+
+        // Rome non-WAFL core vs WAFL core 2.
+        m.0.borrow_mut().log.clear();
+        before_reconfig_core(&c);
+        let rome_core: std::vec::Vec<_> =
+            m.0.borrow()
+                .log
+                .windows(2)
+                .filter(|w| w[0].1 == RSMU_STRAP_INDEX && w[1].1 == RSMU_STRAP_INDEX + 4)
+                .map(|w| (w[0].2 as u16, w[1].2))
+                .collect();
+        assert_eq!(
+            rome_core,
+            [
+                (strap::AER_EN, 1),
+                (strap::ECRC_GEN_EN, 1),
+                (strap::ECRC_CHECK_EN, 1),
+                (strap::SUBDID, 0x1453),
+                (strap::SUBVID, 0x1022),
+            ]
+        );
+        assert!(!m.0.borrow().smn.contains_key(&(0, 0x1118_02C0)));
+
+        let wafl = PcieCore::new(&n, 2);
+        before_reconfig_core(&wafl);
+        assert_eq!(m.0.borrow().smn[&(0, 0x1198_02C0)], 1 << 5);
+
+        // Milan adds completion-abort, multicast, TPH, and LTR straps.
+        let (gm, gn) = nbio(Silicon::Gn, 1, 0x40);
+        let gc = PcieCore::new(&gn, 1);
+        before_reconfig_core(&gc);
+        let index = RSMU_STRAP_INDEX + (1 << 12) + (1 << 14);
+        let milan_core: std::vec::Vec<_> =
+            gm.0.borrow()
+                .log
+                .windows(2)
+                .filter(|w| w[0].0 == 0x40 && w[0].1 == index && w[1].1 == index + 4)
+                .map(|w| (w[0].2 as u16, w[1].2))
+                .collect();
+        assert_eq!(
+            milan_core,
+            [
+                (strap::CPL_ABORT_ERR_EN, 1),
+                (strap::MCAST_EN, 1),
+                (strap::AER_EN, 1),
+                (strap::ECRC_GEN_EN, 1),
+                (strap::ECRC_CHECK_EN, 1),
+                (strap::TPH_EN, 1),
+                (strap::LTR_SUP, 1),
+                (strap::SUBDID, 0x1453),
+                (strap::SUBVID, 0x1022),
+            ]
+        );
+
+        // Naples is a no-op.
+        let (zm, zn) = nbio(Silicon::Zp, 0, 0);
+        before_reconfig_core(&PcieCore::new(&zn, 0));
+        assert!(zm.0.borrow().log.is_empty());
     }
 }

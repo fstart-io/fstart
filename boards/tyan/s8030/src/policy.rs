@@ -29,6 +29,7 @@ use fstart_driver_amd::ccx::init as ccx;
 use fstart_driver_amd::df::plan::Policy as DfPolicy;
 use fstart_driver_amd::df::topology::MAX_ROOT_BRIDGES;
 use fstart_driver_amd::dxio::DxioPolicy;
+use fstart_driver_amd::dxio::ports::PcieFeatures;
 use fstart_driver_amd::fch::huashan::usb::{ContainerCounts, Phy2, Usb3Ports, UsbPolicy};
 use fstart_driver_amd::fch::tasks::env::{EnvPolicy, PowerFailState};
 use fstart_driver_amd::nbio::NbioPolicy;
@@ -113,9 +114,19 @@ pub fn ccx() -> ccx::Policy {
     }
 }
 
-/// DXIO policy: the generation's donor defaults; the S8030 changes none.
+/// DXIO policy: Milan enables Data Link Feature and exchange straps
+/// (plus core Gen3/Gen4 enable) while keeping 10-bit tags at hardware
+/// default; Rome keeps the generation's defaults.
 pub const fn dxio(generation: Generation) -> DxioPolicy {
-    DxioPolicy::new(generation.silicon())
+    let mut policy = DxioPolicy::new(generation.silicon());
+    if matches!(generation, Generation::Milan) {
+        policy.pcie_features = Some(PcieFeatures {
+            ten_bit_tags: false,
+            data_link_feature: true,
+            data_link_exchange: true,
+        });
+    }
+    policy
 }
 
 /// USB policy: on Rome socket 0, apply the OEM USB platform table from the
@@ -139,5 +150,23 @@ pub const fn usb(generation: Generation, socket: u8) -> UsbPolicy {
             ..base
         },
         _ => base,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dxio_milan_enables_dlf_without_ten_bit_tags() {
+        assert_eq!(dxio(Generation::Rome).pcie_features, None);
+        assert_eq!(
+            dxio(Generation::Milan).pcie_features,
+            Some(PcieFeatures {
+                ten_bit_tags: false,
+                data_link_feature: true,
+                data_link_exchange: true,
+            })
+        );
     }
 }
