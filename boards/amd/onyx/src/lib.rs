@@ -151,6 +151,7 @@ pub fn config() -> Config {
         },
         usb: fstart_platform_amd::rs::Usb::Program(wiring::USB),
         reset_on_sync_flood: false,
+        sync_flood_to_apml: false,
         // openSIL's FCH default (`FchHwAcpi.c`: SpreadSpectrum = true),
         // applied where the vendors' AGESA does, after training (openSIL
         // itself spreads before MPIO).
