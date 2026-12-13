@@ -376,9 +376,7 @@ fn motherboard_excluding(
     let overlaps = root.motherboard().iter().any(|range| {
         range.kind == PciWindowKind::Mmio
             && exclude.iter().any(|&(ex_base, ex_size)| {
-                ex_size > 0
-                    && ex_base < range.end()
-                    && range.base < ex_base.saturating_add(ex_size)
+                ex_size > 0 && ex_base < range.end() && range.base < ex_base.saturating_add(ex_size)
             })
     });
     if !overlaps {

@@ -17,8 +17,8 @@ pub mod einj;
 pub mod mailbox;
 pub mod p2c;
 pub mod ras;
-pub mod s5ras;
 pub mod recovery;
+pub mod s5ras;
 
 pub use command::{C2pBuffer, Command};
 pub use mailbox::{C2pTransport, Mailbox, MmioTransport, PspError, Session, SmnTransport, Storage};
