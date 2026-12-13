@@ -623,7 +623,10 @@ mod tests {
     fn partition_commands_match_the_vendor_buffers() {
         let get = C2pBuffer::new(GetActiveBootPartitionId::new());
         assert_eq!((get.header.size, get.request.id), (0xc, u32::MAX));
-        assert_eq!(C2pBuffer::new(SetBootPartitionId { id: 1 }).header.size, 0xc);
+        assert_eq!(
+            C2pBuffer::new(SetBootPartitionId { id: 1 }).header.size,
+            0xc
+        );
         let validate = C2pBuffer::new(ValidateBinary::new(0x1_0000_2000, 0x3800));
         assert_eq!(validate.header.size, 0x14);
         assert_eq!(
