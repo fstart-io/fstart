@@ -42,7 +42,7 @@ register_bitfields![u32,
         VALID OFFSET(0) NUMBITS(1) [],
         INTERLEAVE_DIE OFFSET(4) NUMBITS(1) [],
         INTERLEAVE_SOCKET OFFSET(5) NUMBITS(2) [],
-        DESTINATION OFFSET(16) NUMBITS(8) []
+        DESTINATION OFFSET(16) NUMBITS(12) []
     ],
     /// D18F6x410, 32-bit. V241 75d0477a tests the low byte for zero to
     /// select the small/large PCIe wrapper templates.
@@ -181,9 +181,9 @@ pub fn dram_domains_multi<P: ConfigRegionAccess>(
         })
     };
     let mut local = [[[None; 4]; 12]; 2];
-    for s in 0..usize::from(sockets) {
+    for (s, sock_local) in local.iter_mut().take(usize::from(sockets)).enumerate() {
         let df = df_of(s as u8);
-        for (cs, bank) in local[s].iter_mut().enumerate() {
+        for (cs, bank) in sock_local.iter_mut().enumerate() {
             for (slot, decoded) in bank.iter_mut().enumerate() {
                 let word = df.instance(CONTROL.at(slot as u8, 16), cs as u8).get();
                 if word != u32::MAX {

@@ -576,8 +576,14 @@ impl<V: Variant> Init for Rs<V> {
     /// them (INVALID_DEVICE_REQUEST, posted write to the interrupt range).
     fn after_resources(_: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         for socket in 0..state.sockets {
+            // Socket 0 ports may have been remapped by MPIO; socket 1 keeps native devfns.
+            let ports = if socket == 0 {
+                state.ports.as_slice()
+            } else {
+                &[]
+            };
             for n in state.ios_of(socket) {
-                let devfns = mpio::ports::remap(n.index, &state.ports);
+                let devfns = mpio::ports::remap(n.index, ports);
                 for slot in 0..nbio::rs::pcie_bridges(n.index) {
                     let devfn = devfns[usize::from(slot)];
                     if fstart_pci::EcamDevice::new(n.bus(), devfn >> 3, devfn & 7).is_present() {

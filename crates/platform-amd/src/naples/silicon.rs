@@ -401,9 +401,12 @@ impl Silicon {
             .collect();
         memory.sort_unstable();
         memory.dedup();
+        if memory.is_empty() {
+            return None;
+        }
         let smt = this_thread(ctx.generation).smt();
         let layout = ApicLayout::new(ctx.generation, smt);
-        let cpus = ctx
+        let cpus: alloc::vec::Vec<u32> = ctx
             .apic_ids
             .iter()
             .map(|&id| {
@@ -412,9 +415,9 @@ impl Silicon {
                     .nodes
                     .iter()
                     .position(|n| n.socket == at.socket && n.die == at.die)
-                    .unwrap_or(0) as u32
+                    .map(|idx| idx as u32)
             })
-            .collect();
+            .collect::<Option<_>>()?;
         let root_bridges = ctx
             .topology
             .root_bridges

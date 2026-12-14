@@ -204,7 +204,10 @@ fn discover_df3<P: ConfigRegionAccess + Clone>(
                 .iter()
                 .filter_map(|&m| Df3::decode_cfg_map(m))
                 .find(|(_, dst)| (*dst >> 5) as u8 == s)
-                .map_or(0, |(bus, _)| bus.base);
+                .map(|(bus, _)| bus.base)
+                .ok_or(TopologyError::NoBusMap {
+                    fabric_id: v3::fabric_id(s, v3::IOMS[0]),
+                })?;
             // SAFETY: the BSP owns this socket's SMN index/data pair during init.
             let smn = unsafe { crate::smn::Smn::on_bus(df.pci().clone(), sock_bus) };
             let fused = smn

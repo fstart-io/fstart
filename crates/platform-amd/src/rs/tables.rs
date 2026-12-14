@@ -215,7 +215,10 @@ pub fn smbios<V: Variant>(
         .unwrap_or_default();
     let sockets = silicon.state.sockets();
     let smt = fstart_driver_amd::ccx::Thread::current().threads_per_core() > 1;
-    let socket_shift = 7 + u32::from(smt);
+    let cpuid_shift = (fstart_arch::x86::cpuid(0).0 >= 0xb)
+        .then(|| fstart_arch::x86::cpuid_count(0xb, 1).0 & 31)
+        .filter(|&s| s > 0);
+    let socket_shift = cpuid_shift.unwrap_or(7 + u32::from(smt));
     // SAFETY: firmware BSS in the reserved early region, written once.
     let storage = unsafe { &mut (*core::ptr::addr_of_mut!(TABLES)).0 };
     let address = storage.as_ptr() as u64;
