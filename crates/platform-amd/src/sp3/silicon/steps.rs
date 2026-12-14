@@ -248,8 +248,13 @@ pub fn fch_reset(
 /// root bus the DF routes.
 pub fn data_fabric<V: Version>(ctx: &mut Ctx) -> Result<(), &'static str> {
     let mut topology = topology::discover(&ctx.df, ctx.generation).step("DF topology")?;
-    if let Some(ranges) =
-        plan::plan_buses(&topology.root_bridges, &ctx.policy.df).step("DF bus plan")?
+    let single_socket_bus_policy = topology.sockets > 1
+        && ctx.policy.df.bus_counts.is_some_and(|c| {
+            c[4..].iter().all(|&n| n == 0) && c[..4].iter().copied().sum::<u16>() >= 256
+        });
+    if !single_socket_bus_policy
+        && let Some(ranges) =
+            plan::plan_buses(&topology.root_bridges, &ctx.policy.df).step("DF bus plan")?
     {
         sp3_df::program::bus_maps::<V, _>(&ctx.df, &mut topology, &ranges);
     }
