@@ -456,6 +456,7 @@ impl<V: Variant> Init for Rs<V> {
     fn fabric<'a>(ctx: &Ctx<'_, Self>, state: &'a State) -> Fabric<'a> {
         Fabric {
             segment: Self::pci_segment(ctx.hw),
+            segments: 1,
             bridges: &state.plan.root_bridges,
         }
     }

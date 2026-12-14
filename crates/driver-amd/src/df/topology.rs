@@ -174,6 +174,7 @@ fn discover_df2<P: ConfigRegionAccess + Clone>(df: &Fabric<P>) -> Result<Topolog
             });
             let _ = rbs.push(RootBridge {
                 socket: s,
+                segment: 0,
                 index: d,
                 fabric_id,
                 bus_base: base,
@@ -223,6 +224,7 @@ fn discover_df3<P: ConfigRegionAccess + Clone>(
                 .read(regs::CFG_ADDR_CTL::BUS_NUM) as u8;
             let _ = rbs.push(RootBridge {
                 socket: s,
+                segment: 0,
                 index: i as u8,
                 fabric_id,
                 bus_base: base,
@@ -381,6 +383,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|&(i, b)| RootBridge {
                     socket: 0,
+                    segment: 0,
                     index: i,
                     fabric_id: 0x18 + u16::from(i),
                     bus_base: b,

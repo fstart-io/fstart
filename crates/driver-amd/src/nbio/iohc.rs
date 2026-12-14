@@ -583,6 +583,7 @@ mod nbio_tests {
         // Bench order: IOMS 0..3 own buses c0, 80, 40, 00.
         let rbs: [RootBridge; 4] = core::array::from_fn(|i| RootBridge {
             socket: 0,
+            segment: 0,
             index: i as u8,
             fabric_id: 0x18 + i as u16,
             bus_base: 0xC0 - 0x40 * i as u8,

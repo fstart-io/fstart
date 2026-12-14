@@ -89,6 +89,7 @@ pub fn root_bridges<S: Soc, P: ConfigRegionAccess + Copy>(
         .enumerate()
         .map(|(i, die)| RootBridge {
             socket: die.index / 4,
+            segment: 0,
             index: die.index % 4,
             fabric_id: die.ioms_fabric_id().into(),
             bus_base: die.bus,

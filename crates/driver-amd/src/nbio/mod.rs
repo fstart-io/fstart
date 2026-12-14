@@ -391,6 +391,7 @@ pub(crate) mod nbio_tests {
         let model = Model::default();
         let rb = RootBridge {
             socket: 0,
+            segment: 0,
             index,
             fabric_id: 0,
             bus_base: bus,

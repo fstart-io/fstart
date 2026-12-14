@@ -99,6 +99,7 @@ fn system(generation: Generation, sockets: u8, threads: u32) -> System {
         .flat_map(|s| {
             (0..4u8).map(move |i| RootBridge {
                 socket: s,
+                segment: 0,
                 index: i,
                 fabric_id: 0,
                 // NBIO3 of socket 0 owns bus 0, as on the S8030.

@@ -443,6 +443,7 @@ pub fn root_bridges(
                 .ok_or(Error::MissingRoute)?;
             Ok(RootBridge {
                 socket,
+                segment: 0,
                 index: io.index,
                 fabric_id: io.fabric_id(socket),
                 bus_base: route.buses.base,

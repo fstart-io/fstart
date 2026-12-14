@@ -638,7 +638,7 @@ impl Root {
 }
 
 /// The most root bridges one allocator owns.
-pub const MAX_PCI_ROOTS: usize = 8;
+pub const MAX_PCI_ROOTS: usize = 16;
 
 /// PCI ECAM host bridge driver.
 pub struct PciEcam {

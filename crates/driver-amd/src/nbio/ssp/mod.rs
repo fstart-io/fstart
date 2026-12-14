@@ -174,6 +174,7 @@ mod tests {
         let model = Model::default();
         let rb = RootBridge {
             socket: 0,
+            segment: 0,
             index: 1,
             fabric_id: 0,
             bus_base: 0x20,
