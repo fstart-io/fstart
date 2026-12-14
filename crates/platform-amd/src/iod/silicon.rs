@@ -173,9 +173,16 @@ async fn hotplug<V: super::Variant>(
     if unsafe { fch::smbus::i2c_for_smu(ctx.timer) }.is_err() {
         fstart_log::error!("dxio: I2C0 not ready for the SMU hotplug firmware");
     }
-    if let Err(error) = hotplug::enable_v11(sockets[0], policy).await {
-        let detail = alloc::format!("{error:?}");
-        fstart_log::error!("dxio: hotplug start: {}", detail.as_str());
+    let mut all_ok = true;
+    for smu in sockets {
+        if let Err(error) = hotplug::enable_v11(smu, policy).await {
+            let detail = alloc::format!("{error:?}");
+            fstart_log::error!("dxio: hotplug start: {}", detail.as_str());
+            all_ok = false;
+            continue;
+        }
+    }
+    if !all_ok {
         return Ok(());
     }
     // The SMU may hide the slots' bridges shortly after the start.
@@ -679,10 +686,12 @@ impl Silicon {
         let policy = ctx.policy.ccx;
         let threads: usize = si.maps.iter().map(CoreMap::threads).sum();
         let decision = x2apic::decide(generation, policy.apic, threads);
-        if decision.mode == ApicMode::X2Apic || decision.downcore_to_7 {
-            // The arch MP core drives the LAPIC through xAPIC MMIO.
-            fstart_log::error!("sp3: {} threads need x2APIC", threads as u32);
+        if decision.downcore_to_7 {
+            fstart_log::error!("sp3: {} threads require downcoring", threads as u32);
             return Err("APIC mode");
+        }
+        if decision.mode == ApicMode::X2Apic && !fstart_arch::x86::lapic::Lapic::enable_x2apic() {
+            return Err("x2APIC");
         }
         let ccx = Ccx::new(ctx.identity, decision.mode, policy.table).step("CCX")?;
         let cpu = msr();
@@ -836,15 +845,17 @@ impl Silicon {
         Ok(())
     }
 
-    /// The USB SMI acknowledges go to socket 0's IOD (both controllers there).
+    /// The USB SMI acknowledges go to every socket's primary IOD.
     pub fn usb_buses(ctx: &Ctx, _si: &Silicon) -> Result<[u8; 8], &'static str> {
         let mut buses = [0; 8];
-        buses[0] = socket_bus(ctx, 0)?;
+        for s in 0..ctx.topology.sockets {
+            buses[usize::from(s)] = socket_bus(ctx, s)?;
+        }
         Ok(buses)
     }
 
-    pub fn usb_bus_count(_ctx: &Ctx) -> u8 {
-        1
+    pub fn usb_bus_count(ctx: &Ctx) -> u8 {
+        ctx.topology.sockets
     }
 
     /// NUMA from the APOB NPS mode (ACPI_SMM §3.5): DRAM by the channel of

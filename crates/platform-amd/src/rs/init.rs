@@ -61,17 +61,18 @@ pub(super) struct Bars {
 
 /// What the silicon steps hand on.
 pub struct State {
-    roots: Vec<RootBridge, 4>,
+    sockets: u8,
+    roots: Vec<RootBridge, 8>,
     plan: plan::Plan,
-    bars: [Bars; 4],
-    cores: apob::rs::CoreMap,
-    launch: Vec<cpu::Launch, MAX_THREADS>,
-    /// The trained ports in PCI.
+    bars: [Bars; 8],
+    cores: Vec<apob::rs::CoreMap, 2>,
+    launch: Vec<(u8, cpu::Launch), MAX_THREADS>,
+    /// The trained ports in PCI (socket 0).
     ports: Vec<mpio::ports::Binding, 32>,
     /// The root port of every board port, MPIO's and the PSP's, by its
     /// first lane, and whether its link is up.
     lanes: Vec<(u8, PciAddress, bool), 32>,
-    /// IOS0's PSP BAR, below 4 GiB: the PSP answers there
+    /// Socket 0 IOS0's PSP BAR, below 4 GiB: the PSP answers there
     /// ([`Init::init_fch`]).
     psp_bar: u32,
     /// The normal-mode PSP mailbox's one owner, from the PSP BAR on: its
@@ -91,13 +92,23 @@ pub(crate) struct Einj {
 
 impl State {
     #[inline]
+    const fn slot(socket: u8, ios: u8) -> usize {
+        (socket as usize) * 4 + ios as usize
+    }
+
+    #[inline]
+    pub(super) fn sockets(&self) -> u8 {
+        self.sockets
+    }
+
+    #[inline]
     pub(super) fn roots(&self) -> &[RootBridge] {
         &self.roots
     }
 
     #[inline]
-    pub(super) fn bars(&self, ios: u8) -> Bars {
-        self.bars[usize::from(ios)]
+    pub(super) fn bars(&self, socket: u8, ios: u8) -> Bars {
+        self.bars[Self::slot(socket, ios)]
     }
 
     #[inline]
@@ -109,14 +120,33 @@ impl State {
             .map(|rb| unsafe { Ios::new(GlobalEcam, rb.index, rb.bus_base) })
     }
 
-    /// The physical CCD of every thread in MP order: the BSP's, then the
-    /// APs' in release order.
     #[inline]
-    pub(super) fn thread_ccds(&self) -> alloc::vec::Vec<u8> {
-        let bsp = self.cores.ccds.first().map(|ccd| ccd.id);
+    pub(super) fn ios_of(&self, socket: u8) -> impl Iterator<Item = Ios<GlobalEcam>> + '_ {
+        // SAFETY: the bus is routed to the IOS; the BSP owns the SMN pairs
+        // during the silicon init.
+        self.roots
+            .iter()
+            .filter(move |rb| rb.socket == socket)
+            .map(|rb| unsafe { Ios::new(GlobalEcam, rb.index, rb.bus_base) })
+    }
+
+    /// The `(socket, physical CCD)` of every thread in MP order: the BSP's,
+    /// then the APs' in release order.
+    #[inline]
+    pub(super) fn thread_ccds(&self) -> alloc::vec::Vec<(u8, u8)> {
+        let bsp = self
+            .cores
+            .first()
+            .and_then(|map| map.ccds.first())
+            .map(|ccd| (0u8, ccd.id));
         bsp.into_iter()
-            .chain(self.launch.iter().map(|ap| ap.ccd))
+            .chain(self.launch.iter().map(|&(socket, ap)| (socket, ap.ccd)))
             .collect()
+    }
+
+    #[inline]
+    pub(super) fn total_threads(&self) -> usize {
+        self.cores.iter().map(|m| m.threads()).sum()
     }
 
     /// The root port of the board port whose first lane is `lane`.
@@ -128,12 +158,21 @@ impl State {
             .map(|&(_, port, _)| port)
     }
 
-    /// The FCH's IOS; [`v4::root_bridges`] made sure there is one.
+    /// The FCH's IOS on socket 0; [`v4::system_root_bridges`] made sure there
+    /// is one.
     #[inline]
     pub(super) fn primary(&self) -> Ios<GlobalEcam> {
-        self.ios()
+        self.primary_of(0)
+    }
+
+    /// The FCH's IOS on `socket` (falling back to its first root bridge if
+    /// fused off).
+    #[inline]
+    pub(super) fn primary_of(&self, socket: u8) -> Ios<GlobalEcam> {
+        self.ios_of(socket)
             .find(|ios| ios.fch())
-            .expect("the topology has the FCH's IOS")
+            .or_else(|| self.ios_of(socket).next())
+            .expect("socket has at least one IOS")
     }
 }
 
@@ -216,15 +255,31 @@ impl<V: Variant> Init for Rs<V> {
         step::<V>(0x20, "DF4");
         // SAFETY: the BSP owns the DF's indirect pair during the init.
         let df = unsafe { v4::Df::new(GlobalEcam, 0) };
-        if df
+        let sockets = if df
             .reg(v4::SYSTEM_CONFIG)
             .is_set(v4::SystemConfig::OTHER_SOCKET_PRESENT)
         {
-            return Err("one RS socket");
-        }
-        let ios = V::ios(&fch.smn()).ok_or("IOS fuses")?;
+            2u8
+        } else {
+            1u8
+        };
         let routes = v4::bus_routes(&df).map_err(|_| "DF4 bus maps")?;
-        let roots = v4::root_bridges(0, &ios, &routes).map_err(|_| "DF4 bus maps")?;
+        let ios0 = V::ios(&fch.smn()).ok_or("IOS fuses")?;
+        let ios1 = if sockets > 1 {
+            let s1_bus = routes
+                .iter()
+                .find(|r| (r.destination >> 8) == 1)
+                .map(|r| r.buses.base)
+                .ok_or("DF4 S1 bus map")?;
+            // SAFETY: S1 primary bus is routed; BSP owns its SMN pair during init.
+            let s1_smn = unsafe { fstart_driver_amd::smn::Smn::on_bus(GlobalEcam, s1_bus) };
+            V::ios(&s1_smn).ok_or("S1 IOS fuses")?
+        } else {
+            ios0.clone()
+        };
+        let ios_slices: [&[v4::Ios]; 2] = [&ios0, &ios1];
+        let roots = v4::system_root_bridges(&ios_slices[..usize::from(sockets)], &routes)
+            .map_err(|_| "DF4 bus maps")?;
         let tops = ccx::msr::memory_limits(ctx.msr).map_err(|_| "TOP_MEM")?;
         let plan = plan::plan(
             &plan::Input {
@@ -239,10 +294,15 @@ impl<V: Variant> Init for Rs<V> {
             &plan::Policy::df3(),
         )
         .map_err(|_| "DF plan")?;
-        v4::program(&df, &plan.mmio, &plan.io);
+        for socket in 0..sockets {
+            // SAFETY: the BSP owns every DF node's indirect pair during init.
+            let node = unsafe { v4::Df::new(GlobalEcam, socket) };
+            v4::program(&node, &plan.mmio, &plan.io);
+        }
         for rb in &plan.root_bridges {
             fstart_log::info!(
-                "rs: IOS {} buses {:#x}-{:#x} mmio {:#x}+{:#x} above {:#x} io {:#x}",
+                "rs: S{} IOS {} buses {:#x}-{:#x} mmio {:#x}+{:#x} above {:#x} io {:#x}",
+                rb.socket,
                 rb.index,
                 rb.bus.base,
                 rb.bus.limit,
@@ -252,12 +312,18 @@ impl<V: Variant> Init for Rs<V> {
                 rb.io.map_or(0, |w| w.base)
             );
         }
+        let apob = ctx.memory.apob.ok_or("APOB")?;
+        let mut cores = Vec::new();
+        for socket in 0..sockets {
+            let map = apob::rs::core_map(apob, socket).map_err(|_| "APOB core map")?;
+            cores.push(map).map_err(|_| "APOB core map")?;
+        }
         let mut state = State {
+            sockets,
             roots,
             plan,
             bars: Default::default(),
-            cores: apob::rs::core_map(ctx.memory.apob.ok_or("APOB")?, 0)
-                .map_err(|_| "APOB core map")?,
+            cores,
             launch: Vec::new(),
             ports: Vec::new(),
             lanes: Vec::new(),
@@ -297,8 +363,12 @@ impl<V: Variant> Init for Rs<V> {
                 return Err("IOMMU capability");
             }
             nbio::rs::iommu_init(&n, dense, config.nbio.clock_gating);
-            nbio::rs::map_ioapic(&n, ioapic, super::tables::ioapic_id(n.index));
-            state.bars[usize::from(n.index)] = Bars {
+            nbio::rs::map_ioapic(
+                &n,
+                ioapic,
+                super::tables::ioapic_id(rb.socket * 4 + n.index),
+            );
+            state.bars[State::slot(rb.socket, n.index)] = Bars {
                 // SAFETY: the IOMMU's registers in the non-PCI MMIO,
                 // identity mapped uncached.
                 iommu: unsafe { nbio::rs::iommu(&n, iommu) },
@@ -307,7 +377,9 @@ impl<V: Variant> Init for Rs<V> {
             if n.index == nbio::rs::PSP_IOS {
                 let bar = pool + PSP_OFFSET;
                 iohc::map_psp(&n, bar as u32).map_err(|_| "PSP BAR")?;
-                psp_bar = Some(bar);
+                if rb.socket == 0 {
+                    psp_bar = Some(bar);
+                }
             }
         }
         // The PSP answers in the window: a window routed to an IOS without
@@ -343,12 +415,14 @@ impl<V: Variant> Init for Rs<V> {
         );
 
         step::<V>(0x31, "SMU");
-        let smu = smu_of::<V>(&state, ctx.clock);
-        let mut test = [0xaa55_aa55, 0, 0, 0, 0, 0];
-        smu::SmuMessages::send(&smu, smu::TEST, &mut test).map_err(|_| "SMU test")?;
-        let mut version = [0; 6];
-        smu::SmuMessages::send(&smu, v13::GET_VERSION, &mut version).map_err(|_| "SMU")?;
-        fstart_log::info!("rs: SMU firmware {:#x}", version[0]);
+        for socket in 0..state.sockets {
+            let smu = smu_of::<V>(&state, socket, ctx.clock);
+            let mut test = [0xaa55_aa55, 0, 0, 0, 0, 0];
+            smu::SmuMessages::send(&smu, smu::TEST, &mut test).map_err(|_| "SMU test")?;
+            let mut version = [0; 6];
+            smu::SmuMessages::send(&smu, v13::GET_VERSION, &mut version).map_err(|_| "SMU")?;
+            fstart_log::info!("rs: S{} SMU firmware {:#x}", socket, version[0]);
+        }
         Ok(state)
     }
 
@@ -377,7 +451,7 @@ impl<V: Variant> Init for Rs<V> {
             if spread.changed { " (changed)" } else { "" }
         );
         step::<V>(0x3a, "USB");
-        let smu = smu_of::<V>(&state, ctx.clock);
+        let smu = smu_of::<V>(&state, 0, ctx.clock);
         match &ctx.config.usb {
             Usb::Program(usb) => songshan::usb::ColdBoot::new(usb)
                 .and_then(|mut usb| usb.run(state.primary().smn(), &smu))
@@ -393,8 +467,13 @@ impl<V: Variant> Init for Rs<V> {
                 crate::board::SocId::Siena => songshan::SyncFlood::Siena,
                 _ => return Err("unsupported RS sync flood policy"),
             };
-            if flood.enable(&smu).is_err() {
-                fstart_log::warn!("rs: SMU reset on sync flood failed");
+            for socket in 0..state.sockets {
+                if flood
+                    .enable(&smu_of::<V>(&state, socket, ctx.clock))
+                    .is_err()
+                {
+                    fstart_log::warn!("rs: S{} SMU reset on sync flood failed", socket);
+                }
             }
         }
         Ok(state)
@@ -406,7 +485,17 @@ impl<V: Variant> Init for Rs<V> {
         microcode: Option<&'static [u8]>,
     ) -> Result<Self::Cpu, &'static str> {
         step::<V>(0x50, "MP");
-        state.launch = cpu::launch_order(&state.cores).map_err(|_| "CPU topology")?;
+        state.launch.clear();
+        for (socket, map) in state.cores.iter().enumerate() {
+            let aps = cpu::launch_order_socket::<MAX_THREADS>(map, socket == 0)
+                .map_err(|_| "CPU topology")?;
+            for ap in aps {
+                state
+                    .launch
+                    .push((socket as u8, ap))
+                    .map_err(|_| "CPU topology")?;
+            }
+        }
         let signature = CpuIdentity::current().signature;
         let patch = microcode.and_then(|bytes| {
             ccx::microcode::Bundle::<Self>::parse(bytes)
@@ -421,7 +510,7 @@ impl<V: Variant> Init for Rs<V> {
         Ok(Fam17hCpu::multi_socket(
             V::NAME,
             cpu::Threads {
-                name: brand::read(&smu_of::<V>(state, ctx.clock), brand::GET_NAME_STRING),
+                name: brand::read(&smu_of::<V>(state, 0, ctx.clock), brand::GET_NAME_STRING),
                 revision: ctx.hw.revision,
                 policy: ctx.config.ccx,
                 microcode: patch,
@@ -431,13 +520,19 @@ impl<V: Variant> Init for Rs<V> {
     }
 
     fn threads(_: &Ctx<'_, Self>, state: &State) -> Result<u16, &'static str> {
-        Ok(state.cores.threads() as u16)
+        u16::try_from(state.total_threads()).map_err(|_| "CPU count")
+    }
+
+    fn x2apic(_: &Ctx<'_, Self>, state: &State) -> bool {
+        state.sockets > 1 || state.total_threads() > 254
     }
 
     /// One AP at a time, each released once the previous one checked in.
     fn release_aps(_: &Ctx<'_, Self>, state: &State, aps: u16) -> Result<(), u32> {
-        let primary = state.primary();
-        crate::mp::release_serial(&state.launch, aps, |ap| cpu::release(primary.smn(), ap))
+        crate::mp::release_serial(&state.launch, aps, |(socket, ap)| {
+            let primary = state.primary_of(socket);
+            cpu::release(primary.smn(), ap)
+        })
     }
 
     fn cpu_errors(cpu: &Self::Cpu) -> u32 {
@@ -465,10 +560,12 @@ impl<V: Variant> Init for Rs<V> {
         state.port(ctx.config.display?)
     }
 
-    fn route_legacy_vga(_: &Ctx<'_, Self>, _: &State, root: &RootBridgePlan) {
-        // SAFETY: the BSP owns the DF.
-        let df = unsafe { v4::Df::new(GlobalEcam, 0) };
-        v4::route_vga(&df, root.fabric_id);
+    fn route_legacy_vga(_: &Ctx<'_, Self>, state: &State, root: &RootBridgePlan) {
+        for socket in 0..state.sockets {
+            // SAFETY: the BSP owns every DF node.
+            let df = unsafe { v4::Df::new(GlobalEcam, socket) };
+            v4::route_vga(&df, root.fabric_id);
+        }
     }
 
     /// The transmit requester ID of every visible PCIe root port, at the
@@ -478,12 +575,20 @@ impl<V: Variant> Init for Rs<V> {
     /// reset value 0, its MSIs reach the IOMMU as 00:00.0's, which blocks
     /// them (INVALID_DEVICE_REQUEST, posted write to the interrupt range).
     fn after_resources(_: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
-        for n in state.ios() {
-            let devfns = mpio::ports::remap(n.index, &state.ports);
-            for slot in 0..nbio::rs::pcie_bridges(n.index) {
-                let devfn = devfns[usize::from(slot)];
-                if fstart_pci::EcamDevice::new(n.bus(), devfn >> 3, devfn & 7).is_present() {
-                    nbio::rs::set_requester(&n, slot, n.bus(), devfn);
+        for socket in 0..state.sockets {
+            // Socket 0 ports may have been remapped by MPIO; socket 1 keeps native devfns.
+            let ports = if socket == 0 {
+                state.ports.as_slice()
+            } else {
+                &[]
+            };
+            for n in state.ios_of(socket) {
+                let devfns = mpio::ports::remap(n.index, ports);
+                for slot in 0..nbio::rs::pcie_bridges(n.index) {
+                    let devfn = devfns[usize::from(slot)];
+                    if fstart_pci::EcamDevice::new(n.bus(), devfn >> 3, devfn & 7).is_present() {
+                        nbio::rs::set_requester(&n, slot, n.bus(), devfn);
+                    }
                 }
             }
         }
@@ -519,11 +624,16 @@ impl<V: Variant> Init for Rs<V> {
     /// `SmuMpioClockGatingRTBCallBack`). Runs before ACPI table emission so
     /// CPPC MSRs are live when `_CPC` is built.
     fn end_of_post(ctx: &Ctx<'_, Self>, state: &mut State) {
-        let smu = smu_of::<V>(state, ctx.clock);
-        let features_ok =
-            match v13::enable_features(&smu, v13::DEFAULT_FEATURES, v13::DEFAULT_FEATURES_EXT, 0) {
+        for socket in 0..state.sockets {
+            let smu = smu_of::<V>(state, socket, ctx.clock);
+            let features_ok = match v13::enable_features(
+                &smu,
+                v13::DEFAULT_FEATURES,
+                v13::DEFAULT_FEATURES_EXT,
+                0,
+            ) {
                 Ok(()) => {
-                    fstart_log::info!("{}: SMU features enabled", V::NAME);
+                    fstart_log::info!("{}: S{} SMU features enabled", V::NAME, socket);
                     true
                 }
                 Err(err) => {
@@ -531,43 +641,53 @@ impl<V: Variant> Init for Rs<V> {
                     false
                 }
             };
-        if let Err(err) = v13::fll_btc(&smu) {
-            warn_smu_error(V::NAME, "FLL BTC", err);
-        }
-        if let Err(err) = v13::set_sync_flood_to_apml(&smu, ctx.config.sync_flood_to_apml) {
-            warn_smu_error(V::NAME, "SetSyncFloodToApml", err);
-        }
-        if let Err(err) = v13::enable_hsmp_interrupts(&smu) {
-            warn_smu_error(V::NAME, "EnableHSMPInterrupts", err);
-        }
-        if features_ok && v13::DEFAULT_FEATURES & v13::FEATURE_CLOCK_GATING != 0 {
-            let primary = state.primary();
-            // SAFETY: BSP exclusively owns the primary IOS's MPIO mailbox
-            // after training completed and before payload handoff.
-            let mut mailbox = unsafe {
-                mpio::mailbox::Mailbox::new_with_encoding(
-                    super::mpio::UBM_POLL,
-                    ctx.config.mpio.encoding,
-                )
-            };
-            let res = fstart_core::task::block_on(async {
-                mailbox
-                    .wait_idle(
-                        primary.smn(),
-                        &ctx.clock,
-                        core::num::NonZeroU32::new(1024).unwrap(),
+            if let Err(err) = v13::fll_btc(&smu) {
+                warn_smu_error(V::NAME, "FLL BTC", err);
+            }
+            if let Err(err) = v13::set_sync_flood_to_apml(&smu, ctx.config.sync_flood_to_apml) {
+                warn_smu_error(V::NAME, "SetSyncFloodToApml", err);
+            }
+            if let Err(err) = v13::enable_hsmp_interrupts(&smu) {
+                warn_smu_error(V::NAME, "EnableHSMPInterrupts", err);
+            }
+            if features_ok && v13::DEFAULT_FEATURES & v13::FEATURE_CLOCK_GATING != 0 {
+                let primary = state.primary_of(socket);
+                // SAFETY: BSP exclusively owns the socket's primary IOS MPIO
+                // mailbox after training completed and before payload handoff.
+                let mut mailbox = unsafe {
+                    mpio::mailbox::Mailbox::new_with_encoding(
+                        super::mpio::UBM_POLL,
+                        ctx.config.mpio.encoding,
                     )
-                    .await?;
-                mailbox
-                    .enable_clock_gating(primary.smn(), [0, 0, 0], &ctx.clock)
-                    .await
-            });
-            match res {
-                Ok(()) => fstart_log::info!("{}: MPIO clock gating enabled", V::NAME),
-                Err(mpio::mailbox::Error::Rejected(status)) => {
-                    fstart_log::warn!("{}: MPIO clock gating rejected ({:#x})", V::NAME, status);
+                };
+                let res = fstart_core::task::block_on(async {
+                    mailbox
+                        .wait_idle(
+                            primary.smn(),
+                            &ctx.clock,
+                            core::num::NonZeroU32::new(1024).unwrap(),
+                        )
+                        .await?;
+                    mailbox
+                        .enable_clock_gating(primary.smn(), [0, 0, 0], &ctx.clock)
+                        .await
+                });
+                match res {
+                    Ok(()) => {
+                        fstart_log::info!("{}: S{} MPIO clock gating enabled", V::NAME, socket)
+                    }
+                    Err(mpio::mailbox::Error::Rejected(status)) => {
+                        fstart_log::warn!(
+                            "{}: S{} MPIO clock gating rejected ({:#x})",
+                            V::NAME,
+                            socket,
+                            status
+                        );
+                    }
+                    Err(_) => {
+                        fstart_log::warn!("{}: S{} MPIO clock gating failed", V::NAME, socket)
+                    }
                 }
-                Err(_) => fstart_log::warn!("{}: MPIO clock gating failed", V::NAME),
             }
         }
     }
@@ -716,10 +836,10 @@ pub(crate) fn psp_session_at(bar: u32, offset: u64) -> Result<psp::boot::Psp, &'
     psp::Session::new(mailbox, unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) }).map_err(|_| "PSP")
 }
 
-/// The SMU, through the FCH's IOS.
-fn smu_of<V: Variant>(state: &State, clock: Tsc) -> Smu<GlobalEcam, Tsc> {
-    let primary = state.primary();
-    // SAFETY: the BSP owns the SMN pair of the FCH's root bus.
+/// The SMU of `socket`, through its primary IOS.
+fn smu_of<V: Variant>(state: &State, socket: u8, clock: Tsc) -> Smu<GlobalEcam, Tsc> {
+    let primary = state.primary_of(socket);
+    // SAFETY: the BSP owns the SMN pair of the socket's primary root bus.
     let smn = unsafe { fstart_driver_amd::smn::Smn::on_bus(GlobalEcam, primary.bus()) };
     Smu::new(smn, v13::MAILBOX, clock, V::SMU_ID_LIMIT).with_timeout_us(2_000_000)
 }
@@ -802,9 +922,6 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         // RAM below 4 GiB WB in the MTRRs, above through TOM2, as SP3.
         if let Err(step) = crate::memory::cache_ram(&regions) {
             crate::flow::fail::<Self>(step);
-        }
-        if board.discrete_tpm {
-            crate::tpm::start(|| super::media::<V>(board).reset_image(), true)?;
         }
         let ffs = layout.ffs.ok_or("boot media")?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();

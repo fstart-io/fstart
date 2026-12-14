@@ -48,7 +48,8 @@ impl board::Board for Board {
     /// Turin's: 12 CCDs of 16 cores with SMT.
     const MAX_CPUS: u16 = fstart_platform_amd::turin::MAX_THREADS as u16;
     const NATIVE_CPPC: bool = true;
-    const DISCRETE_TPM: bool = true;
+    const TPM: Option<fstart_platform_amd::board::TpmBus> =
+        Some(fstart_platform_amd::board::TpmBus::Lpc);
     const BMC_SX_NOTIFY: Option<fstart_platform_amd::smm::SleepNotify> =
         Some(fstart_platform_amd::smm::SleepNotify {
             kcs_port: KCS_PORT,

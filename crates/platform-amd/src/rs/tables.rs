@@ -32,22 +32,22 @@ pub fn acpi<V: Variant>(
 
     let state: &State = &silicon.state;
     let numa = numa(ctx, state, &silicon.cpus.apic_ids);
-    let ios_domain = |ios| {
+    let ios_domain = |socket, ios| {
         numa.as_ref()
-            .and_then(|numa| super::numa::ios_domain(numa.nps, ios))
+            .and_then(|numa| super::numa::ios_domain_for(numa.nps, socket, ios))
     };
     let root_bridges: alloc::vec::Vec<RootBridgeAcpi<'_>> = pci
         .roots()
         .iter()
         .zip(state.roots())
         .map(|(root, rb)| {
-            let bars = state.bars(rb.index);
+            let bars = state.bars(rb.socket, rb.index);
             RootBridgeAcpi {
                 root,
                 fch: rb.primary,
-                domain: ios_domain(rb.index),
+                domain: ios_domain(rb.socket, rb.index),
                 ioapic: bars.ioapic.map(|base| Ioapic {
-                    id: ioapic_id(rb.index),
+                    id: ioapic_id(rb.socket * 4 + rb.index),
                     base,
                 }),
                 ioapic_features: IOAPIC_FEATURES_ENABLE.address() + (u32::from(rb.index) << 20),
@@ -85,9 +85,19 @@ pub fn acpi<V: Variant>(
         })
         .collect();
     cpus.sort_unstable_by_key(|cpu| (cpu.apic_id & 1, cpu.apic_id));
-    let domains = numa
-        .as_ref()
-        .map(|numa| alloc::vec![crate::acpi::Domain::cpu(0); numa.domains]);
+    let domains: Option<alloc::vec::Vec<_>> = numa.as_ref().map(|numa| {
+        let per_socket = usize::from(numa.nps.domains_per_socket().unwrap_or(1));
+        (0..numa.domains)
+            .map(|d| {
+                let socket = if numa.nps == fstart_driver_amd::apob::nps::Nps::Nps0 {
+                    0
+                } else {
+                    (d / per_socket) as u8
+                };
+                crate::acpi::Domain::cpu(socket)
+            })
+            .collect()
+    });
     let memory: alloc::vec::Vec<_> = numa
         .iter()
         .flat_map(|numa| &numa.memory)
@@ -169,8 +179,9 @@ fn numa<V: Variant>(
     if ccds.len() != apic_ids.len() {
         return None;
     }
-    super::numa::domains(
+    super::numa::domains_multi(
         nps,
+        state.sockets(),
         ctx.config.memory_channels,
         dram.ranges(),
         &regions,
@@ -178,9 +189,10 @@ fn numa<V: Variant>(
     )
     .inspect(|numa| {
         fstart_log::info!(
-            "rs: NPS{} domains={}",
+            "rs: NPS{} domains={} ({} socket(s))",
             nps.domains_per_socket().unwrap_or(0),
-            numa.domains
+            numa.domains,
+            state.sockets()
         )
     })
     .inspect_err(|_| fstart_log::error!("rs: the NUMA domains don't add up: no SRAT"))
@@ -207,7 +219,12 @@ pub fn smbios<V: Variant>(
         })
         .map(|regions| dram_ranges(&regions))
         .unwrap_or_default();
+    let sockets = silicon.state.sockets();
     let smt = fstart_driver_amd::ccx::Thread::current().threads_per_core() > 1;
+    let cpuid_shift = (fstart_arch::x86::cpuid(0).0 >= 0xb)
+        .then(|| fstart_arch::x86::cpuid_count(0xb, 1).0 & 31)
+        .filter(|&s| s > 0);
+    let socket_shift = cpuid_shift.unwrap_or(7 + u32::from(smt));
     // SAFETY: firmware BSS in the reserved early region, written once.
     let storage = unsafe { &mut (*core::ptr::addr_of_mut!(TABLES)).0 };
     let address = storage.as_ptr() as u64;
@@ -233,7 +250,15 @@ pub fn smbios<V: Variant>(
             bridges: &super::acpi::BRIDGES,
             ports: &[],
         },
-        |apic_id| (0, apic_id >> u32::from(smt)),
+        |apic_id| {
+            let socket = if sockets > 1 {
+                (apic_id >> socket_shift) as u8
+            } else {
+                0
+            };
+            let core = (apic_id & ((1u32 << socket_shift) - 1)) >> u32::from(smt);
+            (socket, core)
+        },
         // The DDR5 SPD copies and positions of the RS APOB, of the board's
         // channels.
         || {

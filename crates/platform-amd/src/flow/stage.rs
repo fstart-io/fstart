@@ -438,6 +438,9 @@ fn bring_up_cpus<S: Soc>(
     let ctx = machine.ctx();
     let cpu = S::cpu_driver(&ctx, &mut chipset, fstart_stage::microcode_blob())?;
     let threads = S::threads(&ctx, &chipset)?;
+    if S::x2apic(&ctx, &chipset) && !fstart_arch::x86::lapic::Lapic::enable_x2apic() {
+        return Err("x2APIC");
+    }
     let use_sipi = S::use_sipi_ap_launch(&ctx, &chipset);
     let cpus = mp::start(
         S::NAME,
