@@ -26,7 +26,7 @@ use {
     crate::{df::Die, soc::Soc},
     fstart_core::mmio::MmioReadOnly,
     fstart_log::Hex,
-    fstart_pci::ConfigRegionAccess,
+    fstart_pci::{ConfigRegionAccess, ConfigRegister, PciAddress},
     tock_registers::{
         interfaces::{ReadWriteable, Readable, Writeable},
         register_structs,
@@ -372,6 +372,67 @@ pub unsafe fn read<S: Soc, P: ConfigRegionAccess + Copy>(die: &Die<S, P>) -> Opt
     Some(iommu)
 }
 
+/// Read the IOMMU capability registers (`D0F2`, offsets `0x40..0x54`) from PCI
+/// configuration space on `bus`, returning `(base, capability, range, misc)`
+/// when the capability is present and its MMIO BAR is enabled.
+fn read_pci_capability<P: ConfigRegionAccess + Clone>(
+    pci: &P,
+    bus: u8,
+) -> Option<(u64, u32, u32, u32)> {
+    let d0f2 = PciAddress::new(0, bus, 0, 2);
+    // SAFETY: D0F2's IOMMU capability registers; BSP only.
+    let reg = |offset: u16| unsafe {
+        ConfigRegister::<_, ()>::new(pci.clone(), d0f2, CAPABILITY + offset)
+    };
+    let capability = reg(cap::HEADER).get();
+    if CapHeader::ID.read(capability) != CAPABILITY_ID {
+        return None;
+    }
+    // SAFETY: as above.
+    let low = unsafe {
+        ConfigRegister::<_, IommuBar::Register>::new(pci.clone(), d0f2, CAPABILITY + cap::BAR_LOW)
+    }
+    .extract();
+    if !low.is_set(IommuBar::ENABLE) {
+        return None;
+    }
+    // SAFETY: as above.
+    let high = unsafe {
+        ConfigRegister::<_, BarHigh::Register>::new(pci.clone(), d0f2, CAPABILITY + cap::BAR_HIGH)
+    }
+    .read(BarHigh::ADDRESS);
+    let base = u64::from(high) << 32 | u64::from(low.read(IommuBar::BASE)) << IommuBar::BASE.shift;
+    (base != 0).then(|| {
+        (
+            base,
+            capability,
+            reg(cap::RANGE).get(),
+            reg(cap::MISC).get(),
+        )
+    })
+}
+
+/// The IOMMU on `bus:00.2` from its PCI capability registers, `None` if the
+/// capability is absent, its BAR isn't enabled, or its MMIO doesn't decode.
+///
+/// # Safety
+/// The IOMMU MMIO is identity mapped and uncached.
+pub unsafe fn read_pci<P: ConfigRegionAccess + Clone>(pci: &P, bus: u8) -> Option<Iommu> {
+    let (base, capability, range, misc) = read_pci_capability(pci, bus)?;
+    // SAFETY: the enabled IOMMU register window, per the caller.
+    let Some(iommu) = (unsafe { capture(base, capability, range, misc) }) else {
+        fstart_log::error!("IOMMU bus {}: MMIO at {} doesn't decode", bus, Hex(base));
+        return None;
+    };
+    fstart_log::debug!(
+        "IOMMU bus {}: capability {} EFR {}",
+        bus,
+        Hex(iommu.capability.into()),
+        Hex(iommu.efr)
+    );
+    Some(iommu)
+}
+
 /// L1 offset whose bit 4 Milan's SNP policy clears (unnamed).
 const L1_0DC: SmnAddr = 0xdc;
 
@@ -505,6 +566,55 @@ mod tests {
         assert_eq!(init_bar(&dies[1], 0xc000_0000), None);
         assert_eq!(pci.smn(1, IOMMU_BAR.low), 0);
         assert_eq!(unsafe { read(&dies[1]) }, None);
+    }
+
+    #[test]
+    fn reads_iommu_capability_from_d0f2_pci_config() {
+        extern crate std;
+        use std::collections::BTreeMap;
+
+        #[derive(Clone, Default)]
+        struct D0f2Cfg(BTreeMap<(u8, u16), u32>);
+
+        impl ConfigRegionAccess for D0f2Cfg {
+            unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
+                assert_eq!((address.device(), address.function()), (0, 2));
+                self.0.get(&(address.bus(), offset)).copied().unwrap_or(0)
+            }
+            unsafe fn write(&self, _: PciAddress, _: u16, _: u32) {
+                unreachable!("read_pci_capability is read-only")
+            }
+        }
+
+        // Absent capability returns None.
+        let mut cfg = D0f2Cfg::default();
+        assert_eq!(read_pci_capability(&cfg, 0), None);
+
+        // Capability present but BAR disabled returns None.
+        cfg.0.insert((0, CAPABILITY + cap::HEADER), 0x080b_000f);
+        cfg.0.insert((0, CAPABILITY + cap::BAR_LOW), 0xfd30_0000);
+        cfg.0.insert((0, CAPABILITY + cap::RANGE), 0x0000_0000);
+        cfg.0.insert((0, CAPABILITY + cap::MISC), 0x0020_3040);
+        assert_eq!(read_pci_capability(&cfg, 0), None);
+
+        // Enabled BAR with zero address returns None.
+        cfg.0.insert((0, CAPABILITY + cap::BAR_LOW), 0x0000_0001);
+        assert_eq!(read_pci_capability(&cfg, 0), None);
+
+        // Enabled 32-bit BAR returns base, capability, range, and misc.
+        cfg.0.insert((0, CAPABILITY + cap::BAR_LOW), 0xfd30_0001);
+        assert_eq!(
+            read_pci_capability(&cfg, 0),
+            Some((0xfd30_0000, 0x080b_000f, 0, 0x0020_3040))
+        );
+
+        // 64-bit BAR combines BAR_HIGH[15:0] and 512 KiB-aligned BAR_LOW[31:19].
+        cfg.0.insert((0, CAPABILITY + cap::BAR_HIGH), 0x0000_0012);
+        cfg.0.insert((0, CAPABILITY + cap::BAR_LOW), 0xfd37_ffff);
+        assert_eq!(
+            read_pci_capability(&cfg, 0),
+            Some((0x0012_fd30_0000, 0x080b_000f, 0, 0x0020_3040))
+        );
     }
 }
 
