@@ -39,26 +39,182 @@ pub const CAPABILITY_ID: u32 = 0x0f;
 
 register_bitfields![u32,
     pub CapHeader [ID OFFSET(0) NUMBITS(8) []],
-    /// The writable EFR shadow, D0F2x80 and its L2A copy (INF names).
+    /// The writable EFR shadow, D0F2x80 (`0x13f0_0080`, 32-bit) and its L2A
+    /// copy (`0x1570_4330`, 32-bit; INF names).
     pub EfrShadow0 [
         XT OFFSET(2) NUMBITS(1) [],
         /// Milan SNP-style bits 4, 5 (cleared by PCD 0x1C2).
         SNP_LO OFFSET(4) NUMBITS(2) [],
         GA OFFSET(7) NUMBITS(1) [],
+        /// RS's AVIC capability bits.
+        SNP_AVIC OFFSET(18) NUMBITS(3) [],
         GAM OFFSET(21) NUMBITS(3) []
     ],
-    /// D0F2x84 and its L2A copy.
+    /// D0F2x84 (`0x13f0_0084`, 32-bit) and its L2A copy (`0x1570_4334`, 32-bit).
     pub EfrShadow1 [
+        INVALIDATE_ALL OFFSET(19) NUMBITS(1) [],
         BIT21 OFFSET(21) NUMBITS(1) [],
         BIT22 OFFSET(22) NUMBITS(1) [],
-        BIT31 OFFSET(31) NUMBITS(1) []
+        /// Bit 31 (RS `SNP`).
+        SNP OFFSET(31) NUMBITS(1) []
+    ],
+    /// L2 `IOMMU_INTERRUPT` (`0x13F0007C`, 32-bit).
+    pub Interrupt [
+        PIN OFFSET(0) NUMBITS(3) []
+    ],
+    /// D0F2x50 IOMMU misc (`0x13F00050`, 32-bit).
+    pub IommuMisc [
+        HT_ATS_RESERVED OFFSET(22) NUMBITS(1) []
+    ],
+    /// L1 control 4 (`+0xC8`, 32-bit).
+    pub L1Control4 [
+        MULTIPLE_ATS OFFSET(0) NUMBITS(1) [],
+        TIMEOUT_EXTEND OFFSET(2) NUMBITS(1) []
+    ],
+    /// L1 misc (`+0x1C`, 32-bit).
+    pub L1Misc [
+        FORCE_INVALID_FILTER OFFSET(6) NUMBITS(1) [],
+        DISABLE_4K_WAIT OFFSET(12) NUMBITS(1) [],
+        ENABLE_NW OFFSET(17) NUMBITS(1) []
+    ],
+    /// L1 feature control (`+0x9C`, 32-bit).
+    pub L1Feature [
+        PMR_LOCK OFFSET(1) NUMBITS(1) [],
+        EXE_LOCK OFFSET(2) NUMBITS(1) []
+    ],
+    /// L1 control 2 (`+0x38`, 32-bit).
+    pub L1Control2 [
+        RESPONSE_MODE OFFSET(24) NUMBITS(3) [],
+        NONCONSUMED_ERROR OFFSET(27) NUMBITS(1) [],
+        CONSUMED_ERROR OFFSET(28) NUMBITS(1) []
+    ],
+    /// L1 wake / SDP clock request (`+0xD4`, 32-bit).
+    pub L1SdpClkreq [
+        /// Wake/DMA request bit 0 (RS `L1Wake`).
+        DMA OFFSET(0) NUMBITS(1) [],
+        /// All five SDP clock-request enable bits (Brh).
+        ALL OFFSET(0) NUMBITS(5) []
+    ],
+    /// L1 clock control (`+0xCC`, 32-bit).
+    pub L1Clock [
+        DMA OFFSET(4) NUMBITS(1) [],
+        CACHE OFFSET(5) NUMBITS(1) [],
+        SLAVE OFFSET(6) NUMBITS(1) [],
+        PERF OFFSET(8) NUMBITS(1) [],
+        MEMORY OFFSET(9) NUMBITS(1) [],
+        REG OFFSET(10) NUMBITS(1) [],
+        HOSTREQ OFFSET(11) NUMBITS(1) [],
+        DMARSP OFFSET(12) NUMBITS(1) [],
+        HOSTRSP OFFSET(13) NUMBITS(1) [],
+        SION OFFSET(14) NUMBITS(1) [],
+        HYSTERESIS OFFSET(15) NUMBITS(8) [],
+        L2 OFFSET(31) NUMBITS(1) []
+    ],
+    /// L1 interrupt mask (`+0x274`, 32-bit).
+    pub L1IntrMask [
+        MASK OFFSET(0) NUMBITS(17) []
+    ],
+    /// IOAGR L1 XT support (`0x153000DC`, 32-bit).
+    pub L1Support [
+        XT OFFSET(5) NUMBITS(1) []
+    ],
+    /// IOAGR credit mode / L1 relocation mode (`+0x10C`, 32-bit).
+    pub CreditMode [
+        RELOCATE OFFSET(31) NUMBITS(1) []
+    ],
+    /// IOAGR VC1/VC7 credits (`0x15300118`, `0x15300120`, 32-bit).
+    pub IoagrCredit [
+        VC1 OFFSET(8) NUMBITS(8) [],
+        VC7 OFFSET(24) NUMBITS(8) []
+    ],
+    /// IOAGR read credits (`0x15300124`, 32-bit).
+    pub ReadCredit [
+        VC4 OFFSET(16) NUMBITS(4) []
+    ],
+    /// IOAGR write credits (`0x15300128`, 32-bit).
+    pub WriteCredit [
+        VC4 OFFSET(16) NUMBITS(4) [],
+        VC6 OFFSET(24) NUMBITS(4) []
+    ],
+    /// L1 non-SNP default policy (`+0x288`, 32-bit).
+    pub L1NonSnp [
+        DEFAULT_POLICY OFFSET(0) NUMBITS(9) [],
+        ENABLE OFFSET(30) NUMBITS(1) []
+    ],
+    /// L1 SDP max credit (`+0x4018`, 32-bit).
+    pub L1SdpMaxCred [
+        LIMIT OFFSET(5) NUMBITS(3) []
+    ],
+    /// L2 error rule lock (`0x13F01200`, `0x157000C0`, 32-bit).
+    pub ErrorRule [
+        LOCK OFFSET(0) NUMBITS(1) []
+    ],
+    /// Supported page sizes (`0x157000D0`, `0x13F01250`, 32-bit).
+    pub PageSize [
+        GUEST OFFSET(0) NUMBITS(7) [],
+        HOST OFFSET(8) NUMBITS(7) []
+    ],
+    /// L2 control 5 (`0x13F01130`, 32-bit).
+    pub Control5 [
+        PARTIAL_GUEST OFFSET(12) NUMBITS(7) []
+    ],
+    /// L2 misc (`0x13F0111C`, 32-bit).
+    pub L2Misc [
+        ATS_IW OFFSET(0) NUMBITS(1) [],
+        MASK_NW OFFSET(1) NUMBITS(1) [],
+        ATOMIC_FILTER OFFSET(2) NUMBITS(1) []
+    ],
+    /// L2 command control (`0x13F01158`, 32-bit).
+    pub Command [
+        FLUSH_WAIT OFFSET(1) NUMBITS(1) [],
+        FLUSH_INVALIDATE OFFSET(2) NUMBITS(1) []
+    ],
+    /// L2 filter control (`0x13F0114C`, `0x15700088`, 32-bit).
+    pub Filter [
+        BYPASS OFFSET(0) NUMBITS(1) []
+    ],
+    /// L2 table walker control (`0x13F01150`, 32-bit).
+    pub Walker [
+        COHERENT OFFSET(6) NUMBITS(1) [],
+        PREFETCH OFFSET(8) NUMBITS(1) [],
+        RANGE OFFSET(12) NUMBITS(3) [],
+        NESTED OFFSET(25) NUMBITS(1) []
+    ],
+    /// L2A clock control (`0x157000CC`, 32-bit).
+    pub ClockA [
+        REG_DISABLE OFFSET(0) NUMBITS(1) [],
+        DYNAMIC_DISABLE OFFSET(1) NUMBITS(1) [],
+        CACHE_DISABLE OFFSET(2) NUMBITS(1) []
+    ],
+    /// L2B clock control (`0x13F01240`, 32-bit).
+    pub ClockB [
+        REG_DISABLE OFFSET(0) NUMBITS(1) [],
+        DYNAMIC_DISABLE OFFSET(1) NUMBITS(1) [],
+        MISC_DISABLE OFFSET(2) NUMBITS(1) [],
+        CACHE_DISABLE OFFSET(3) NUMBITS(1) []
+    ],
+    /// L2 credit control (`0x13F000E8`, `0x15704398`, 32-bit).
+    pub L2Credit [
+        ENABLE OFFSET(2) NUMBITS(1) []
+    ],
+    /// L2 SDP clock-request control (`0x13F00308`, 32-bit).
+    pub L2SdpClkreq [
+        ALL OFFSET(0) NUMBITS(5) []
+    ],
+    /// L2A timeout (`0x15700154`, 32-bit).
+    pub L2aTimeout [
+        LIMIT OFFSET(0) NUMBITS(28) []
     ]
 ];
 /// The IOMMU's PCI config space (D0F2) in SMN.
 const L2_CONFIG: u32 = 0x13f0_0000;
+/// Writable EFR shadow low dword (D0F2x80, `0x13f0_0080`, 32-bit).
 pub const EFR_SHADOW0: SmnReg<EfrShadow0::Register> = SmnReg::new(L2_CONFIG + 0x80);
+/// Writable EFR shadow high dword (D0F2x84, `0x13f0_0084`, 32-bit).
 pub const EFR_SHADOW1: SmnReg<EfrShadow1::Register> = SmnReg::new(L2_CONFIG + 0x84);
+/// L2A copy of EFR shadow low dword (`0x1570_4330`, 32-bit).
 pub const L2A_EFR_SHADOW0: SmnReg<EfrShadow0::Register> = SmnReg::new(0x1570_4330);
+/// L2A copy of EFR shadow high dword (`0x1570_4334`, 32-bit).
 pub const L2A_EFR_SHADOW1: SmnReg<EfrShadow1::Register> = SmnReg::new(0x1570_4334);
 pub const L2_CP_CONTROL_1: SmnReg = SmnReg::new(0x13f0_115c);
 /// The L2's copy of IOHC SB_LOCATION.
@@ -66,6 +222,55 @@ pub const L2_SB_LOCATION: SmnReg = SmnReg::new(0x13f0_112c);
 /// The L1 instances: PCIE0, PCIE1, NBIF, IOAGR on SSP/GN; four on ZP.
 pub const L1_SSP: [SmnAddr; 4] = [0x1470_0000, 0x14b0_0000, 0x14f0_0000, 0x1530_0000];
 pub const L1_ZP: [SmnAddr; 4] = [0x1470_0000, 0x1480_0000, 0x1490_0000, 0x14a0_0000];
+/// The IOMMU L1s of an RS/Brh IO die: PCIE0, PCIE1 and IOAGR.
+pub(super) const IOMMU_L1: [SmnAddr; 3] = [0x1470_0000, 0x14b0_0000, 0x1530_0000];
+/// L2 `IOMMU_INTERRUPT` (`0x13f0_007c`, 32-bit).
+pub(super) const L2_INTERRUPT: SmnReg<Interrupt::Register> = SmnReg::new(0x13f0_007c);
+/// D0F2x50 IOMMU misc (`0x13f0_0050`, 32-bit).
+pub(super) const L2_MISC: SmnReg<IommuMisc::Register> = SmnReg::new(0x13f0_0050);
+/// L2 misc control (`0x13f0_111c`, 32-bit).
+pub(super) const L2_MISC_CONTROL: SmnReg<L2Misc::Register> = SmnReg::new(0x13f0_111c);
+/// L2 control 5 (`0x13f0_1130`, 32-bit).
+pub(super) const L2_PARTIAL: SmnReg<Control5::Register> = SmnReg::new(0x13f0_1130);
+/// L2B filter control (`0x13f0_114c`, 32-bit).
+pub(super) const L2_FILTER: SmnReg<Filter::Register> = SmnReg::new(0x13f0_114c);
+/// L2 table walker control (`0x13f0_1150`, 32-bit).
+pub(super) const L2_WALKER: SmnReg<Walker::Register> = SmnReg::new(0x13f0_1150);
+/// L2 command control (`0x13f0_1158`, 32-bit).
+pub(super) const L2_COMMAND: SmnReg<Command::Register> = SmnReg::new(0x13f0_1158);
+/// L2B error rule lock (`0x13f0_1200`, 32-bit).
+pub(super) const L2_ERROR_RULE: SmnReg<ErrorRule::Register> = SmnReg::new(0x13f0_1200);
+/// L2B clock control (`0x13f0_1240`, 32-bit).
+pub(super) const L2_CLOCK: SmnReg<ClockB::Register> = SmnReg::new(0x13f0_1240);
+/// L2B supported page sizes (`0x13f0_1250`, 32-bit).
+pub(super) const L2_PAGE_SIZE: SmnReg<PageSize::Register> = SmnReg::new(0x13f0_1250);
+/// L2A filter control (`0x1570_0088`, 32-bit).
+pub(super) const L2A_FILTER: SmnReg<Filter::Register> = SmnReg::new(0x1570_0088);
+/// L2A error rule lock (`0x1570_00c0`, 32-bit).
+pub(super) const L2A_ERROR_RULE: SmnReg<ErrorRule::Register> = SmnReg::new(0x1570_00c0);
+/// L2A clock control (`0x1570_00cc`, 32-bit).
+pub(super) const L2A_CLOCK: SmnReg<ClockA::Register> = SmnReg::new(0x1570_00cc);
+/// L2A supported page sizes (`0x1570_00d0`, 32-bit).
+pub(super) const L2A_PAGE_SIZE: SmnReg<PageSize::Register> = SmnReg::new(0x1570_00d0);
+/// L2B credit control (`0x13f0_00e8`, 32-bit).
+pub(super) const L2_CREDIT: SmnReg<L2Credit::Register> = SmnReg::new(0x13f0_00e8);
+/// L2A credit control (`0x1570_4398`, 32-bit).
+pub(super) const L2A_CREDIT: SmnReg<L2Credit::Register> = SmnReg::new(0x1570_4398);
+/// L2 SDP clock-request control (`0x13f0_0308`, 32-bit).
+pub(super) const L2_SDP_CLKREQ: SmnReg<L2SdpClkreq::Register> = SmnReg::new(0x13f0_0308);
+/// L2A timeout (`0x1570_0154`, 32-bit).
+pub(super) const L2A_TIMEOUT: SmnReg<L2aTimeout::Register> = SmnReg::new(0x1570_0154);
+/// IOAGR L1 XT support (`0x1530_00dc`, 32-bit).
+pub(super) const IOAGR_SUPPORT: SmnReg<L1Support::Register> = SmnReg::new(0x1530_00dc);
+/// IOAGR credit mode (`0x1530_010c`, 32-bit).
+pub(super) const IOAGR_CREDIT_MODE: SmnReg<CreditMode::Register> = SmnReg::new(0x1530_010c);
+/// IOAGR VC1/VC7 credit registers (`0x1530_0118`, `0x1530_0120`, 32-bit).
+pub(super) const IOAGR_CREDITS: [SmnReg<IoagrCredit::Register>; 2] =
+    [SmnReg::new(0x1530_0118), SmnReg::new(0x1530_0120)];
+/// IOAGR read credits (`0x1530_0124`, 32-bit).
+pub(super) const IOAGR_READ_CREDIT: SmnReg<ReadCredit::Register> = SmnReg::new(0x1530_0124);
+/// IOAGR write credits (`0x1530_0128`, 32-bit).
+pub(super) const IOAGR_WRITE_CREDIT: SmnReg<WriteCredit::Register> = SmnReg::new(0x1530_0128);
 /// An L1's copy of IOHC SB_LOCATION (the IOAGR's on SSP/GN, the second
 /// L1's on RV).
 pub const fn l1_sb_location(l1: SmnAddr) -> SmnReg {
@@ -249,7 +454,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
             shadow1.modify(EfrShadow1::BIT21::CLEAR + EfrShadow1::BIT22::CLEAR);
             self.reg(L2A_EFR_SHADOW1).modify(EfrShadow1::BIT21::CLEAR);
         } else {
-            shadow1.modify(EfrShadow1::BIT31::CLEAR);
+            shadow1.modify(EfrShadow1::SNP::CLEAR);
             shadow0.modify(EfrShadow0::GAM.val(m.iommu_gam as u32));
             l2a0.modify(EfrShadow0::GAM.val(m.iommu_gam as u32));
         }

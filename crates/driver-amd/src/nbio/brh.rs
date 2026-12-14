@@ -2,6 +2,15 @@
 //! Brh IOHC interrupt, BAR, and NBIF routing. Register layout and policy
 //! from openSIL `turin_poc` (`NbioIoApic.c`, `NbioNbifInit.c`,
 //! `NbioNbifBrhTbl.h`) and MSI S4056 V241 `AmdNbioPei`.
+use super::iommu::{
+    ClockA, ClockB, Command, Control5, CreditMode, EFR_SHADOW0, EFR_SHADOW1, EfrShadow0,
+    EfrShadow1, ErrorRule, Filter, IOAGR_CREDITS, IOAGR_READ_CREDIT, IOAGR_WRITE_CREDIT, Interrupt,
+    IoagrCredit, IommuMisc, L1Clock, L1Control2, L1Control4, L1Feature, L1IntrMask, L1Misc,
+    L1NonSnp, L1SdpClkreq, L1SdpMaxCred, L2_CLOCK, L2_COMMAND, L2_CREDIT, L2_ERROR_RULE, L2_FILTER,
+    L2_INTERRUPT, L2_MISC, L2_MISC_CONTROL, L2_PAGE_SIZE, L2_PARTIAL, L2_SDP_CLKREQ, L2_WALKER,
+    L2A_CLOCK, L2A_CREDIT, L2A_EFR_SHADOW0, L2A_ERROR_RULE, L2A_FILTER, L2A_PAGE_SIZE, L2A_TIMEOUT,
+    L2Credit, L2Misc, L2SdpClkreq, L2aTimeout, PageSize, ReadCredit, Walker, WriteCredit,
+};
 use super::{
     ioapic::{BridgeRouting, IoapicFeatures, IoapicId, Route},
     iohc::{self, IoapicBar},
@@ -50,150 +59,6 @@ register_bitfields![u32,
         W2 OFFSET(16) NUMBITS(8) [],
         W3 OFFSET(24) NUMBITS(8) []
     ],
-    /// IOMMU L2 interrupt pin (`0x13f0_007c`, 32-bit).
-    IommuInterrupt [
-        PIN OFFSET(0) NUMBITS(3) []
-    ],
-    /// IOMMU D0F2x50 misc (`0x13f0_0050`, 32-bit).
-    IommuMisc [
-        HT_ATS_RESERVED OFFSET(22) NUMBITS(1) []
-    ],
-    /// IOMMU L1 control 4 (`L1 + 0x00c8`, 32-bit).
-    L1Control4 [
-        MULTIPLE_ATS OFFSET(0) NUMBITS(1) [],
-        TIMEOUT_EXTEND OFFSET(2) NUMBITS(1) []
-    ],
-    /// IOMMU L1 misc (`L1 + 0x001c`, 32-bit).
-    L1Misc [
-        FORCE_INVALID_FILTER OFFSET(6) NUMBITS(1) [],
-        DISABLE_4K_WAIT OFFSET(12) NUMBITS(1) [],
-        ENABLE_NW OFFSET(17) NUMBITS(1) []
-    ],
-    /// IOMMU L1 feature control (`L1 + 0x009c`, 32-bit).
-    L1Feature [
-        PMR_LOCK OFFSET(1) NUMBITS(1) [],
-        EXE_LOCK OFFSET(2) NUMBITS(1) []
-    ],
-    /// IOMMU L1 control 2 (`L1 + 0x0038`, 32-bit).
-    L1Control2 [
-        RESPONSE_MODE OFFSET(24) NUMBITS(3) [],
-        NONCONSUMED_ERROR OFFSET(27) NUMBITS(1) [],
-        CONSUMED_ERROR OFFSET(28) NUMBITS(1) []
-    ],
-    /// IOMMU L1 SDP clock-request control (`L1 + 0x00d4`, 32-bit).
-    L1SdpClkreq [
-        ALL OFFSET(0) NUMBITS(5) []
-    ],
-    /// IOMMU L1 SDP DMA data credit mode (`L1 + 0x010c`, 32-bit).
-    L1CreditMode [
-        RELOCATE OFFSET(31) NUMBITS(1) []
-    ],
-    /// IOAGR L1 VC1/VC7 credit allocation (`0x1530_0118` / `0x1530_0120`, 32-bit).
-    IoagrCredit [
-        VC1 OFFSET(8) NUMBITS(8) [],
-        VC7 OFFSET(24) NUMBITS(8) []
-    ],
-    /// IOAGR L1 read credit allocation (`0x1530_0124`, 32-bit).
-    IoagrReadCredit [
-        VC4 OFFSET(16) NUMBITS(4) []
-    ],
-    /// IOAGR L1 write credit allocation (`0x1530_0128`, 32-bit).
-    IoagrWriteCredit [
-        VC4 OFFSET(16) NUMBITS(4) [],
-        VC6 OFFSET(24) NUMBITS(4) []
-    ],
-    /// IOMMU L1 non-SNP default policy (`L1 + 0x0288`, 32-bit).
-    L1NonSnp [
-        DEFAULT_POLICY OFFSET(0) NUMBITS(9) [],
-        ENABLE OFFSET(30) NUMBITS(1) []
-    ],
-    /// IOMMU L1 SDP max credit (`L1 + 0x4018`, 32-bit).
-    L1SdpMaxCred [
-        LIMIT OFFSET(5) NUMBITS(3) []
-    ],
-    /// IOMMU L1 clock control (`L1 + 0x00cc`, 32-bit).
-    L1Clock [
-        DMA OFFSET(4) NUMBITS(1) [],
-        CACHE OFFSET(5) NUMBITS(1) [],
-        SLAVE OFFSET(6) NUMBITS(1) [],
-        PERF OFFSET(8) NUMBITS(1) [],
-        MEMORY OFFSET(9) NUMBITS(1) [],
-        REG OFFSET(10) NUMBITS(1) [],
-        HOSTREQ OFFSET(11) NUMBITS(1) [],
-        DMARSP OFFSET(12) NUMBITS(1) [],
-        HOSTRSP OFFSET(13) NUMBITS(1) [],
-        SION OFFSET(14) NUMBITS(1) [],
-        HYSTERESIS OFFSET(15) NUMBITS(8) [],
-        L2 OFFSET(31) NUMBITS(1) []
-    ],
-    /// IOMMU L1 interrupt mask (`L1 + 0x0274`, 32-bit).
-    L1IntrMask [
-        MASK OFFSET(0) NUMBITS(17) []
-    ],
-    /// IOMMU L2 error rule lock (`0x13f0_1200` / `0x1570_00c0`, 32-bit).
-    L2ErrorRule [
-        LOCK OFFSET(0) NUMBITS(1) []
-    ],
-    /// IOMMU L2 supported page sizes (`0x1570_00d0` / `0x13f0_1250`, 32-bit).
-    L2PageSize [
-        GUEST OFFSET(0) NUMBITS(7) [],
-        HOST OFFSET(8) NUMBITS(7) []
-    ],
-    /// IOMMU L2 control 5 (`0x13f0_1130`, 32-bit).
-    L2Control5 [
-        PARTIAL_GUEST OFFSET(12) NUMBITS(7) []
-    ],
-    /// IOMMU L2 debug 3 (`0x13f0_111c`, 32-bit).
-    L2Debug3 [
-        ATS_IW OFFSET(0) NUMBITS(1) [],
-        MASK_NW OFFSET(1) NUMBITS(1) [],
-        ATOMIC_FILTER OFFSET(2) NUMBITS(1) []
-    ],
-    /// IOMMU L2 command control (`0x13f0_1158`, 32-bit).
-    L2Command [
-        FLUSH_WAIT OFFSET(1) NUMBITS(1) [],
-        FLUSH_INVALIDATE OFFSET(2) NUMBITS(1) []
-    ],
-    /// IOMMU L2 filter control (`0x13f0_114c` / `0x1570_0088`, 32-bit).
-    L2Filter [
-        BYPASS OFFSET(0) NUMBITS(1) []
-    ],
-    /// IOMMU L2 table walker control (`0x13f0_1150`, 32-bit).
-    L2Walker [
-        COHERENT OFFSET(6) NUMBITS(1) [],
-        PREFETCH OFFSET(8) NUMBITS(1) [],
-        RANGE OFFSET(12) NUMBITS(3) [],
-        NESTED OFFSET(25) NUMBITS(1) []
-    ],
-    /// IOMMU EFR shadow 1 (`0x13f0_0084`, 32-bit).
-    IommuEfrShadow1 [
-        INVALIDATE_ALL OFFSET(19) NUMBITS(1) []
-    ],
-    /// IOMMU L2 credit control (`0x13f0_00e8` / `0x1570_4398`, 32-bit).
-    L2Credit [
-        ENABLE OFFSET(2) NUMBITS(1) []
-    ],
-    /// IOMMU L2 SDP clock-request control (`0x13f0_0308`, 32-bit).
-    L2SdpClkreq [
-        ALL OFFSET(0) NUMBITS(5) []
-    ],
-    /// IOMMU L2A timeout (`0x1570_0154`, 32-bit).
-    L2aTimeout [
-        LIMIT OFFSET(0) NUMBITS(28) []
-    ],
-    /// IOMMU L2A clock control (`0x1570_00cc`, 32-bit).
-    L2ClockA [
-        REG_DISABLE OFFSET(0) NUMBITS(1) [],
-        DYNAMIC_DISABLE OFFSET(1) NUMBITS(1) [],
-        CACHE_DISABLE OFFSET(2) NUMBITS(1) []
-    ],
-    /// IOMMU L2B clock control (`0x13f0_1240`, 32-bit).
-    L2ClockB [
-        REG_DISABLE OFFSET(0) NUMBITS(1) [],
-        DYNAMIC_DISABLE OFFSET(1) NUMBITS(1) [],
-        MISC_DISABLE OFFSET(2) NUMBITS(1) [],
-        CACHE_DISABLE OFFSET(3) NUMBITS(1) []
-    ]
 ];
 
 register_bitfields![u8,
@@ -458,8 +323,9 @@ pub fn route_interrupt(smn: &impl SmnAccess, rb: u8, logical: u8) -> Option<Rout
     })
 }
 
-/// The three IOMMU L1 instances of a large Brh IOHC (`IOAGR`, `PCIE0`, `PCIE1`;
-/// MSI S4056 V241 `AmdNbioPei` `DAT_75d11540`).
+/// The three IOMMU L1 instances of a large Brh IOHC in the donor table's
+/// IOAGR-first order (`IOAGR`, `PCIE0`, `PCIE1`; MSI S4056 V241 `AmdNbioPei`
+/// `DAT_75d11540`).
 const IOMMU_L1S: [u32; 3] = [iommu::L1_SSP[3], iommu::L1_SSP[0], iommu::L1_SSP[1]];
 
 /// Program a large Brh IOHC's IOMMU L1/L2, dynamic clock gating, and EFR
@@ -478,11 +344,9 @@ pub fn init_iommu(smn: &impl SmnAccess, rb: u8) {
     let stride = u32::from(rb) * 0x10_0000;
 
     // Subtable 75d11914: IOMMU L2 capability / control defaults.
-    smn.reg(SmnReg::<IommuInterrupt::Register>::new(
-        0x13f0_007c + stride,
-    ))
-    .modify(IommuInterrupt::PIN.val(0));
-    smn.reg(SmnReg::<IommuMisc::Register>::new(0x13f0_0050 + stride))
+    smn.reg(L2_INTERRUPT.offset(stride))
+        .modify(Interrupt::PIN.val(0));
+    smn.reg(L2_MISC.offset(stride))
         .modify(IommuMisc::HT_ATS_RESERVED::CLEAR);
 
     // Subtable 75d11540: IOMMU L1 init across IOAGR, PCIE0, PCIE1.
@@ -506,84 +370,76 @@ pub fn init_iommu(smn: &impl SmnAccess, rb: u8) {
             );
         smn.reg(SmnReg::<L1SdpClkreq::Register>::new(base + 0x00d4))
             .modify(L1SdpClkreq::ALL.val(0x1f));
-        smn.reg(SmnReg::<L1CreditMode::Register>::new(base + 0x010c))
-            .modify(L1CreditMode::RELOCATE::SET);
+        smn.reg(SmnReg::<CreditMode::Register>::new(base + 0x010c))
+            .modify(CreditMode::RELOCATE::SET);
     }
 
     // IOAGR-specific L1 credit allocation while RELOCATE is set.
-    let ioagr = iommu::L1_SSP[3] + stride;
-    for off in [0x0118u32, 0x0120] {
-        smn.reg(SmnReg::<IoagrCredit::Register>::new(ioagr + off))
+    for register in IOAGR_CREDITS {
+        smn.reg(register.offset(stride))
             .modify(IoagrCredit::VC1.val(3) + IoagrCredit::VC7.val(1));
     }
-    smn.reg(SmnReg::<IoagrReadCredit::Register>::new(ioagr + 0x0124))
-        .modify(IoagrReadCredit::VC4.val(1));
-    smn.reg(SmnReg::<IoagrWriteCredit::Register>::new(ioagr + 0x0128))
-        .modify(IoagrWriteCredit::VC4.val(1) + IoagrWriteCredit::VC6.val(1));
+    smn.reg(IOAGR_READ_CREDIT.offset(stride))
+        .modify(ReadCredit::VC4.val(1));
+    smn.reg(IOAGR_WRITE_CREDIT.offset(stride))
+        .modify(WriteCredit::VC4.val(1) + WriteCredit::VC6.val(1));
 
     for &l1 in &IOMMU_L1S {
         let base = l1 + stride;
         smn.reg(SmnReg::<L1NonSnp::Register>::new(base + 0x0288))
             .modify(L1NonSnp::DEFAULT_POLICY.val(0x0c) + L1NonSnp::ENABLE::SET);
-        smn.reg(SmnReg::<L1CreditMode::Register>::new(base + 0x010c))
-            .modify(L1CreditMode::RELOCATE::CLEAR);
+        smn.reg(SmnReg::<CreditMode::Register>::new(base + 0x010c))
+            .modify(CreditMode::RELOCATE::CLEAR);
         smn.reg(SmnReg::<L1SdpMaxCred::Register>::new(base + 0x4018))
             .modify(L1SdpMaxCred::LIMIT.val(6));
     }
 
     // Subtable 75d11810: IOMMU L2A/L2B init.
-    for addr in [0x13f0_1200u32, 0x1570_00c0] {
-        smn.reg(SmnReg::<L2ErrorRule::Register>::new(addr + stride))
-            .modify(L2ErrorRule::LOCK::SET);
+    for register in [L2_ERROR_RULE, L2A_ERROR_RULE] {
+        smn.reg(register.offset(stride))
+            .modify(ErrorRule::LOCK::SET);
     }
-    for addr in [0x1570_00d0u32, 0x13f0_1250] {
-        smn.reg(SmnReg::<L2PageSize::Register>::new(addr + stride))
-            .modify(L2PageSize::GUEST.val(0x49) + L2PageSize::HOST.val(0x49));
+    for register in [L2A_PAGE_SIZE, L2_PAGE_SIZE] {
+        smn.reg(register.offset(stride))
+            .modify(PageSize::GUEST.val(0x49) + PageSize::HOST.val(0x49));
     }
-    smn.reg(SmnReg::<L2Control5::Register>::new(0x13f0_1130 + stride))
-        .modify(L2Control5::PARTIAL_GUEST.val(0x49));
-    smn.reg(SmnReg::<L2Debug3::Register>::new(0x13f0_111c + stride))
-        .modify(L2Debug3::ATS_IW::SET + L2Debug3::MASK_NW::CLEAR + L2Debug3::ATOMIC_FILTER::SET);
-    smn.reg(SmnReg::<L2Command::Register>::new(0x13f0_1158 + stride))
-        .modify(L2Command::FLUSH_WAIT::SET + L2Command::FLUSH_INVALIDATE::CLEAR);
-    for addr in [0x13f0_114cu32, 0x1570_0088] {
-        smn.reg(SmnReg::<L2Filter::Register>::new(addr + stride))
-            .modify(L2Filter::BYPASS::CLEAR);
+    smn.reg(L2_PARTIAL.offset(stride))
+        .modify(Control5::PARTIAL_GUEST.val(0x49));
+    smn.reg(L2_MISC_CONTROL.offset(stride))
+        .modify(L2Misc::ATS_IW::SET + L2Misc::MASK_NW::CLEAR + L2Misc::ATOMIC_FILTER::SET);
+    smn.reg(L2_COMMAND.offset(stride))
+        .modify(Command::FLUSH_WAIT::SET + Command::FLUSH_INVALIDATE::CLEAR);
+    for register in [L2_FILTER, L2A_FILTER] {
+        smn.reg(register.offset(stride))
+            .modify(Filter::BYPASS::CLEAR);
     }
-    smn.reg(SmnReg::<L2Walker::Register>::new(0x13f0_1150 + stride))
-        .modify(
-            L2Walker::COHERENT::CLEAR
-                + L2Walker::PREFETCH::SET
-                + L2Walker::RANGE.val(1)
-                + L2Walker::NESTED::SET,
-        );
-    smn.reg(SmnReg::<IommuEfrShadow1::Register>::new(
-        iommu::EFR_SHADOW1.address() + stride,
-    ))
-    .modify(IommuEfrShadow1::INVALIDATE_ALL::CLEAR);
-    for addr in [0x13f0_00e8u32, 0x1570_4398] {
-        smn.reg(SmnReg::<L2Credit::Register>::new(addr + stride))
+    smn.reg(L2_WALKER.offset(stride)).modify(
+        Walker::COHERENT::CLEAR
+            + Walker::PREFETCH::SET
+            + Walker::RANGE.val(1)
+            + Walker::NESTED::SET,
+    );
+    smn.reg(EFR_SHADOW1.offset(stride))
+        .modify(EfrShadow1::INVALIDATE_ALL::CLEAR);
+    for register in [L2_CREDIT, L2A_CREDIT] {
+        smn.reg(register.offset(stride))
             .modify(L2Credit::ENABLE::SET);
     }
-    smn.reg(SmnReg::<L2SdpClkreq::Register>::new(0x13f0_0308 + stride))
+    smn.reg(L2_SDP_CLKREQ.offset(stride))
         .modify(L2SdpClkreq::ALL.val(0x1f));
-    smn.reg(SmnReg::<L2aTimeout::Register>::new(0x1570_0154 + stride))
+    smn.reg(L2A_TIMEOUT.offset(stride))
         .modify(L2aTimeout::LIMIT.val(0x00ff_ffff));
 
     // Subtable 75d11740: IOMMU L1/L2 dynamic clock gating enabled.
-    smn.reg(SmnReg::<L2ClockA::Register>::new(0x1570_00cc + stride))
-        .modify(
-            L2ClockA::REG_DISABLE::CLEAR
-                + L2ClockA::DYNAMIC_DISABLE::CLEAR
-                + L2ClockA::CACHE_DISABLE::CLEAR,
-        );
-    smn.reg(SmnReg::<L2ClockB::Register>::new(0x13f0_1240 + stride))
-        .modify(
-            L2ClockB::REG_DISABLE::CLEAR
-                + L2ClockB::DYNAMIC_DISABLE::CLEAR
-                + L2ClockB::MISC_DISABLE::CLEAR
-                + L2ClockB::CACHE_DISABLE::CLEAR,
-        );
+    smn.reg(L2A_CLOCK.offset(stride)).modify(
+        ClockA::REG_DISABLE::CLEAR + ClockA::DYNAMIC_DISABLE::CLEAR + ClockA::CACHE_DISABLE::CLEAR,
+    );
+    smn.reg(L2_CLOCK.offset(stride)).modify(
+        ClockB::REG_DISABLE::CLEAR
+            + ClockB::DYNAMIC_DISABLE::CLEAR
+            + ClockB::MISC_DISABLE::CLEAR
+            + ClockB::CACHE_DISABLE::CLEAR,
+    );
     let l1_clk = L1Clock::DMA::SET
         + L1Clock::CACHE::SET
         + L1Clock::SLAVE::SET
@@ -603,11 +459,10 @@ pub fn init_iommu(smn: &impl SmnAccess, rb: u8) {
 
     // EFR shadow policy: advertise x2APIC (XT) and Guest APIC (GA), keep GAM
     // off (matching RS), and program the L1 0x274 masks.
-    smn.reg(iommu::EFR_SHADOW0.offset(stride)).modify(
-        iommu::EfrShadow0::XT::SET + iommu::EfrShadow0::GA::SET + iommu::EfrShadow0::GAM::CLEAR,
-    );
-    smn.reg(iommu::L2A_EFR_SHADOW0.offset(stride))
-        .modify(iommu::EfrShadow0::GAM::CLEAR);
+    smn.reg(EFR_SHADOW0.offset(stride))
+        .modify(EfrShadow0::XT::SET + EfrShadow0::GA::SET + EfrShadow0::GAM::CLEAR);
+    smn.reg(L2A_EFR_SHADOW0.offset(stride))
+        .modify(EfrShadow0::GAM::CLEAR);
     for &l1 in &IOMMU_L1S {
         smn.reg(SmnReg::<L1IntrMask::Register>::new(l1 + 0x0274 + stride))
             .write(L1IntrMask::MASK.val(0x1_ffff));
