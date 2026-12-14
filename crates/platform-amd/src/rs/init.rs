@@ -17,6 +17,7 @@
 //! | 70 | ACPI, SMBIOS |
 extern crate alloc;
 
+use super::power::{ClockGating, late_smu};
 use super::{Config, ECAM_BASE, ECAM_BUSES, MAX_THREADS, Rs, TSEG_SIZE, Usb, Variant};
 use crate::flow::{Ctx, Mapped, Silicon as Up, Tables};
 use crate::layout::Region;
@@ -626,69 +627,32 @@ impl<V: Variant> Init for Rs<V> {
     fn end_of_post(ctx: &Ctx<'_, Self>, state: &mut State) {
         for socket in 0..state.sockets {
             let smu = smu_of::<V>(state, socket, ctx.clock);
-            let features_ok = match v13::enable_features(
-                &smu,
-                v13::DEFAULT_FEATURES,
-                v13::DEFAULT_FEATURES_EXT,
-                0,
-            ) {
-                Ok(()) => {
-                    fstart_log::info!("{}: S{} SMU features enabled", V::NAME, socket);
-                    true
-                }
-                Err(err) => {
-                    warn_smu_error(V::NAME, "feature enable", err);
-                    false
-                }
-            };
-            if let Err(err) = v13::fll_btc(&smu) {
-                warn_smu_error(V::NAME, "FLL BTC", err);
-            }
-            if let Err(err) = v13::set_sync_flood_to_apml(&smu, ctx.config.sync_flood_to_apml) {
-                warn_smu_error(V::NAME, "SetSyncFloodToApml", err);
-            }
-            if let Err(err) = v13::enable_hsmp_interrupts(&smu) {
-                warn_smu_error(V::NAME, "EnableHSMPInterrupts", err);
-            }
-            if features_ok && v13::DEFAULT_FEATURES & v13::FEATURE_CLOCK_GATING != 0 {
-                let primary = state.primary_of(socket);
-                // SAFETY: BSP exclusively owns the socket's primary IOS MPIO
-                // mailbox after training completed and before payload handoff.
-                let mut mailbox = unsafe {
-                    mpio::mailbox::Mailbox::new_with_encoding(
-                        super::mpio::UBM_POLL,
-                        ctx.config.mpio.encoding,
-                    )
-                };
-                let res = fstart_core::task::block_on(async {
-                    mailbox
-                        .wait_idle(
-                            primary.smn(),
-                            &ctx.clock,
-                            core::num::NonZeroU32::new(1024).unwrap(),
+            let primary = state.primary_of(socket);
+            let clock_gating =
+                (v13::DEFAULT_FEATURES & v13::FEATURE_CLOCK_GATING != 0).then(|| ClockGating {
+                    // SAFETY: BSP exclusively owns the socket's primary IOS MPIO
+                    // mailbox after training completed and before payload handoff.
+                    mailbox: unsafe {
+                        mpio::mailbox::Mailbox::new_with_encoding(
+                            super::mpio::UBM_POLL,
+                            ctx.config.mpio.encoding,
                         )
-                        .await?;
-                    mailbox
-                        .enable_clock_gating(primary.smn(), [0, 0, 0], &ctx.clock)
-                        .await
+                    },
+                    smn: primary.smn(),
+                    args: [0, 0, 0],
                 });
-                match res {
-                    Ok(()) => {
-                        fstart_log::info!("{}: S{} MPIO clock gating enabled", V::NAME, socket)
-                    }
-                    Err(mpio::mailbox::Error::Rejected(status)) => {
-                        fstart_log::warn!(
-                            "{}: S{} MPIO clock gating rejected ({:#x})",
-                            V::NAME,
-                            socket,
-                            status
-                        );
-                    }
-                    Err(_) => {
-                        fstart_log::warn!("{}: S{} MPIO clock gating failed", V::NAME, socket)
-                    }
-                }
-            }
+            late_smu(
+                V::NAME,
+                socket,
+                &smu,
+                super::power::LateSmu {
+                    features: v13::DEFAULT_FEATURES,
+                    features_ext: v13::DEFAULT_FEATURES_EXT,
+                    sync_flood_to_apml: ctx.config.sync_flood_to_apml,
+                },
+                &ctx.clock,
+                clock_gating,
+            );
         }
     }
 
@@ -844,19 +808,6 @@ fn smu_of<V: Variant>(state: &State, socket: u8, clock: Tsc) -> Smu<GlobalEcam, 
     Smu::new(smn, v13::MAILBOX, clock, V::SMU_ID_LIMIT).with_timeout_us(2_000_000)
 }
 
-pub(crate) fn warn_smu_error(prefix: &str, what: &str, err: smu::Error) {
-    match err {
-        smu::Error::Rejected(status) => {
-            fstart_log::warn!("{}: SMU {} rejected ({:#x})", prefix, what, status);
-        }
-        smu::Error::BusyTimeout => fstart_log::warn!("{}: SMU {} busy timeout", prefix, what),
-        smu::Error::CompletionTimeout => {
-            fstart_log::warn!("{}: SMU {} completion timeout", prefix, what);
-        }
-        smu::Error::Unavailable => fstart_log::warn!("{}: SMU unavailable", prefix),
-    }
-}
-
 impl<V: Variant> crate::flow::Soc for Rs<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
@@ -948,6 +899,13 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         })
     }
 
+    fn map_payload_ram(
+        e820: &fstart_core::services::memory_detect::E820State,
+        pci: &fstart_pci::PciEcam,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        crate::noncar::boot::map_ram(e820, pci)
+    }
+
     #[cfg_attr(not(feature = "payload-uefi"), allow(unused_mut))]
     fn launch(
         mut handoff: fstart_payload::Handoff<'_>,
@@ -960,53 +918,13 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         if let (Some(nvram), (layout, _)) = (V::NVRAM, super::placement::<V>(_ctx.board))
             && let Some(ffs) = layout.ffs
         {
-            use fstart_driver_amd::fch::{SPI_BASE, lpc, spi::flash::Extent};
-            use fstart_driver_amd::window::Window;
-            let base = _ctx
-                .hw
-                .fch
-                .lpc()
-                .at(lpc::SPI_BASE_ADDRESS)
-                .read(lpc::SpiBase::BASE);
-            handoff.settings = Some(crate::options::settings(_options));
-            if base == SPI_BASE >> 8 {
-                let flash_base = layout.flash.base;
-                let extent = Extent {
-                    offset: (nvram.base - flash_base) as u32,
-                    size: nvram.size as u32,
-                };
-                use spin::mutex::{SpinMutex, SpinMutexGuard};
-                // Taken for good: CrabEFI keeps the store for as long as it
-                // runs.
-                static STORAGE: SpinMutex<Option<crate::options::FlashStorage>> =
-                    SpinMutex::new(None);
-                let storage = SpinMutexGuard::leak(STORAGE.lock());
-                // SAFETY: BSP only. It now hands exclusive ownership of SPI100
-                // to CrabEFI, from DRAM, and writes only the reserved extent.
-                // The command engine must match the ROM view of the FFS.
-                *storage = unsafe {
-                    let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
-                    crate::options::storage(
-                        _ctx.clock,
-                        extent,
-                        (ffs.base - flash_base) as u32,
-                        probe,
-                    )
-                };
-                handoff.variable_storage = storage
-                    .as_mut()
-                    .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-                if handoff.variable_storage.is_some()
-                    && let Some(deferred) = V::DEFERRED_BUFFER
-                {
-                    handoff.deferred_buffer =
-                        Some(fstart_payload::Range::new(deferred.base, deferred.size));
-                }
-            } else {
-                fstart_log::warn!(
-                    "options: SPI100 not decoded at its fixed base, settings are volatile"
-                );
-            }
+            // SAFETY: BSP only, running from DRAM; `nvram` and `ffs` are the
+            // board's mapped flash regions within `layout.flash.base`, and
+            // launch hands exclusive SPI100 ownership to CrabEFI.
+            let storage = unsafe {
+                crate::options::spi_store(&_ctx.hw.fch, _ctx.clock, nvram, ffs, layout.flash.base)
+            };
+            crate::options::hand_off(&mut handoff, storage, V::DEFERRED_BUFFER, _options);
         }
         fstart_payload::boot(handoff, ())
     }
@@ -1074,13 +992,6 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
                 crate::acpi::S5_SLEEP_TYPE,
             ),
         }
-    }
-
-    fn map_payload_ram(
-        e820: &fstart_core::services::memory_detect::E820State,
-        pci: &PciEcam,
-    ) -> Result<(), fstart_core::services::ServiceError> {
-        crate::noncar::boot::map_ram(e820, pci)
     }
 }
 

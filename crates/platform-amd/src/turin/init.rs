@@ -242,63 +242,35 @@ fn smu_on(segment: u16, bus: u8, timer: Tsc) -> Smu<GlobalEcam, Tsc> {
     Smu::new(smn, smu::brh::MAILBOX, timer, smu::brh::ID_LIMIT).with_timeout_us(2_000_000)
 }
 
-fn enable_smu_and_mpio_pm(state: &State, timer: Tsc, sync_flood_to_apml: bool) {
-    use fstart_driver_amd::dxio::rs::mailbox::{Error as MpioError, Mailbox};
+fn enable_smu_and_mpio_pm<V: Variant>(state: &State, timer: Tsc, sync_flood_to_apml: bool) {
+    use fstart_driver_amd::dxio::rs::mailbox::Mailbox;
     for socket in 0..state.sockets {
         let (segment, bus) = state.primary_roots[usize::from(socket)];
         let smu = smu_on(segment, bus, timer);
-        let features_ok = match smu::brh::enable_features(
-            &smu,
-            smu::brh::DEFAULT_FEATURES,
-            smu::brh::DEFAULT_FEATURES_EXT,
-            0,
-        ) {
-            Ok(()) => {
-                fstart_log::info!("turin: S{} SMU features enabled", socket);
-                true
-            }
-            Err(err) => {
-                rs::warn_smu_error("turin", "feature enable", err);
-                false
-            }
-        };
-        if let Err(err) = smu::brh::fll_btc(&smu) {
-            rs::warn_smu_error("turin", "FLL BTC", err);
-        }
-        if let Err(err) = smu::brh::set_sync_flood_to_apml(&smu, sync_flood_to_apml) {
-            rs::warn_smu_error("turin", "SetSyncFloodToApml", err);
-        }
-        if let Err(err) = smu::brh::enable_hsmp_interrupts(&smu) {
-            rs::warn_smu_error("turin", "EnableHSMPInterrupts", err);
-        }
-        if features_ok {
-            let cg_args = [
+        // SAFETY: BSP exclusively owns the socket's primary root SMN pair
+        // and idle MPIO mailbox before payload handoff.
+        let smn = unsafe { Smn::on_root(GlobalEcam, PciAddress::new(segment, bus, 0, 0)) };
+        let clock_gating = Some(crate::rs::power::ClockGating {
+            mailbox: unsafe { Mailbox::new_brh(crate::rs::mpio::UBM_POLL) },
+            smn: &smn,
+            args: [
                 u32::from(smu::brh::DEFAULT_FEATURES & smu::brh::FEATURE_CLOCK_GATING != 0),
                 u32::from(smu::brh::DEFAULT_FEATURES & smu::brh::FEATURE_LCLK_DEEP_SLEEP != 0),
                 0,
-            ];
-            // SAFETY: BSP exclusively owns the socket's primary root SMN pair
-            // and idle MPIO mailbox before payload handoff.
-            let smn = unsafe { Smn::on_root(GlobalEcam, PciAddress::new(segment, bus, 0, 0)) };
-            let mut mailbox = unsafe { Mailbox::new_brh(crate::rs::mpio::UBM_POLL) };
-            let res = fstart_core::task::block_on(async {
-                mailbox
-                    .wait_idle(&smn, &timer, core::num::NonZeroU32::new(1024).unwrap())
-                    .await?;
-                mailbox.enable_clock_gating(&smn, cg_args, &timer).await
-            });
-            match res {
-                Ok(()) => fstart_log::info!("turin: S{} MPIO clock gating enabled", socket),
-                Err(MpioError::Rejected(status)) => {
-                    fstart_log::warn!(
-                        "turin: S{} MPIO clock gating rejected ({:#x})",
-                        socket,
-                        status
-                    );
-                }
-                Err(_) => fstart_log::warn!("turin: S{} MPIO clock gating failed", socket),
-            }
-        }
+            ],
+        });
+        crate::rs::power::late_smu(
+            V::NAME,
+            socket,
+            &smu,
+            crate::rs::power::LateSmu {
+                features: smu::brh::DEFAULT_FEATURES,
+                features_ext: smu::brh::DEFAULT_FEATURES_EXT,
+                sync_flood_to_apml,
+            },
+            &timer,
+            clock_gating,
+        );
     }
 }
 
@@ -747,7 +719,7 @@ impl<V: Variant> Init for Brh<V> {
 
     fn end_of_post(ctx: &Ctx<'_, Self>, state: &mut State) {
         step::<V>(0x70, "SMU features, ACPI, SMBIOS");
-        enable_smu_and_mpio_pm(state, ctx.clock, ctx.config.sync_flood_to_apml);
+        enable_smu_and_mpio_pm::<V>(state, ctx.clock, ctx.config.sync_flood_to_apml);
     }
 
     fn finalize(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
@@ -898,6 +870,13 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         Ok(())
     }
 
+    fn map_payload_ram(
+        e820: &fstart_core::services::memory_detect::E820State,
+        pci: &fstart_pci::PciEcam,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        crate::noncar::boot::map_ram(e820, pci)
+    }
+
     fn tables(
         ctx: &Ctx<'_, Self>,
         silicon: &mut Up<Self>,
@@ -907,12 +886,5 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         board: acpi::Board,
     ) -> Tables {
         super::tables::build(ctx, silicon, pci, identity, board)
-    }
-
-    fn map_payload_ram(
-        e820: &fstart_core::services::memory_detect::E820State,
-        pci: &PciEcam,
-    ) -> Result<(), fstart_core::services::ServiceError> {
-        crate::noncar::boot::map_ram(e820, pci)
     }
 }
