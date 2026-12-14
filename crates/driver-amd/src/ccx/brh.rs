@@ -224,6 +224,15 @@ pub fn launch_order<const N: usize>(
     thread_launch::order(map, 32)
 }
 
+/// Every AP of one socket's `map` in release order. Set `skip_bsp` on
+/// socket 0 and `false` on peer sockets.
+pub fn launch_order_socket<const N: usize>(
+    map: &CoreMap,
+    skip_bsp: bool,
+) -> Result<heapless::Vec<Launch, N>, LaunchError> {
+    thread_launch::order_socket(map, 32, skip_bsp)
+}
+
 /// CPUID topology widths for the one-socket, one-complex-per-CCD path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApicLayout {
@@ -262,10 +271,26 @@ impl ApicLayout {
             })
     }
 
-    /// Expected IDs in release order. Reject APOB/CPUID width disagreement
-    /// instead of permitting one logical field to spill into the next.
+    /// Bit position of the socket field in an x2APIC ID.
+    pub const fn socket_shift(self) -> u8 {
+        self.socket
+    }
+
+    /// Expected IDs in release order for socket 0.
     pub fn expected<const N: usize>(self, map: &CoreMap) -> Option<heapless::Vec<u32, N>> {
+        self.expected_for_socket(0, map)
+    }
+
+    /// Expected IDs in release order for `socket`. Reject APOB/CPUID width
+    /// disagreement instead of permitting one logical field to spill into
+    /// the next.
+    pub fn expected_for_socket<const N: usize>(
+        self,
+        socket: u8,
+        map: &CoreMap,
+    ) -> Option<heapless::Vec<u32, N>> {
         let mut ids = heapless::Vec::new();
+        let socket_bits = u32::from(socket) << self.socket;
         for (ccd, ccx, core) in map.cores() {
             if ccx.logical != 0
                 || !core.threads[0]
@@ -275,13 +300,15 @@ impl ApicLayout {
             {
                 return None;
             }
-            let id = (u32::from(ccd.logical) << self.ccd) | (u32::from(core.logical) << self.core);
+            let id = socket_bits
+                | (u32::from(ccd.logical) << self.ccd)
+                | (u32::from(core.logical) << self.core);
             ids.push(id).ok()?;
             if self.core != 0 {
                 ids.push(id | 1).ok()?;
             }
         }
-        (ids.first() == Some(&0)).then_some(ids)
+        (ids.first() == Some(&socket_bits)).then_some(ids)
     }
 }
 

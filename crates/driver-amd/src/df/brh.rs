@@ -7,15 +7,23 @@ use super::{
 };
 use fstart_pci::ConfigRegionAccess;
 
-/// Brh uses the DF4 transport, but the rule writers accept 8-bit
-/// destinations and write the I/O limit before its base (V241 75d39985h).
-pub fn program<P: ConfigRegionAccess>(df: &Df<P>, plan: &super::plan::Plan) -> Result<(), Error> {
-    if plan.mmio.iter().any(|route| route.fabric_id > 255)
-        || plan.io.iter().any(|route| route.fabric_id > 255)
+/// Brh DF4.5 has 32 MMIO pairs (`0xD80..0xF7C`) and 16 I/O pairs (`0xD00..0xD7C`).
+pub const MMIO_PAIRS: u8 = 32;
+pub const IO_PAIRS: u8 = 16;
+
+/// Brh uses the DF4 transport, writing the I/O limit before its base
+/// (V241 75d39985h). Destinations are 12-bit DF fabric IDs (socket in
+/// `[11:8]`, local instance in `[7:0]`).
+pub fn program<P: ConfigRegionAccess, const RB: usize, const MMIO: usize, const IO: usize>(
+    df: &Df<P>,
+    plan: &super::plan::Plan<RB, MMIO, IO>,
+) -> Result<(), Error> {
+    if plan.mmio.iter().any(|route| route.fabric_id > 0xfff)
+        || plan.io.iter().any(|route| route.fabric_id > 0xfff)
     {
         return Err(Error::Conflict);
     }
-    v4::program_windows(df, &plan.mmio, &plan.io, true);
+    v4::program_windows(df, &plan.mmio, &plan.io, true, MMIO_PAIRS, IO_PAIRS);
     Ok(())
 }
 use heapless::Vec;
@@ -62,9 +70,23 @@ const PRIMARY_IOS: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Root {
+    pub socket: u8,
     /// Physical IOS ordinal, not bus number or fabric ID.
     pub ordinal: u8,
     pub route: BusRoute,
+}
+
+/// Socket count reported by DF node 0 (`F4x1A8[31:30] + 1`), verified against
+/// `F4x184[7:0]` (one IOD per socket on Brh).
+pub fn socket_count<P: ConfigRegionAccess>(df: &Df<P>) -> Option<u8> {
+    let raw_s = df.reg(SOCKET_COUNT).get();
+    let raw_d = df.reg(DIE_COUNT).get();
+    if raw_s == u32::MAX || raw_d == u32::MAX {
+        return None;
+    }
+    let sockets = SocketCount::MINUS_ONE.read(raw_s) as u8 + 1;
+    let dies = DieCount::TOTAL.read(raw_d) as u8;
+    (matches!(sockets, 1 | 2) && dies == sockets).then_some(sockets)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,9 +156,93 @@ pub fn dram_domains<P: ConfigRegionAccess>(df: &Df<P>) -> Option<Vec<(u64, u64, 
     Some(ranges)
 }
 
-/// Read the DF state left by the PSP. `model_zero` selects the eight-pair
-/// layout for Family 1Ah Model 00h (any stepping); other Brh models have 16.
-/// The caller supplies ECAM at segment zero and owns the DF index pair.
+/// Multi-socket Brh DRAM decoders across `0..sockets`: returns
+/// `(base, exclusive end, socket, normalized CS mask)` where `socket == u8::MAX`
+/// indicates a socket-interleaved (NPS0) rule.
+pub fn dram_domains_multi<P: ConfigRegionAccess>(
+    sockets: u8,
+    df_of: impl Fn(u8) -> Df<P>,
+) -> Option<Vec<(u64, u64, u8, u16), 20>> {
+    use tock_registers::LocalRegisterCopy;
+    const BASE: DfReg = DfReg::new(7, 0x200);
+    const LIMIT: DfReg = DfReg::new(7, 0x204);
+    const CONTROL: DfReg<DramControl::Register> = DfReg::new(7, 0x208);
+    if !matches!(sockets, 1 | 2) {
+        return None;
+    }
+    let decode = |word: u32| {
+        let r = LocalRegisterCopy::<u32, DramControl::Register>::new(word);
+        r.is_set(DramControl::VALID).then(|| {
+            (
+                r.read(DramControl::DESTINATION),
+                r.read(DramControl::INTERLEAVE_DIE),
+                r.read(DramControl::INTERLEAVE_SOCKET),
+            )
+        })
+    };
+    let mut local = [[[None; 4]; 12]; 2];
+    for s in 0..usize::from(sockets) {
+        let df = df_of(s as u8);
+        for (cs, bank) in local[s].iter_mut().enumerate() {
+            for (slot, decoded) in bank.iter_mut().enumerate() {
+                let word = df.instance(CONTROL.at(slot as u8, 16), cs as u8).get();
+                if word != u32::MAX {
+                    *decoded = decode(word);
+                }
+            }
+        }
+    }
+    let df0 = df_of(0);
+    let mut ranges = Vec::new();
+    for rule in 0..20 {
+        let word = df0.instance(CONTROL.at(rule, 16), 0x22).get();
+        if word == u32::MAX {
+            return None;
+        }
+        let Some(key) = decode(word) else {
+            continue;
+        };
+        let base = df0.instance(BASE.at(rule, 16), 0x22).get();
+        let limit = df0.instance(LIMIT.at(rule, 16), 0x22).get();
+        if base > limit || limit == u32::MAX {
+            return None;
+        }
+        let mut matched_socket = None;
+        let mut matched_mask = 0u16;
+        for (s, sock_bank) in local.iter().take(usize::from(sockets)).enumerate() {
+            let mask = sock_bank
+                .iter()
+                .enumerate()
+                .filter(|(_, bank)| bank.contains(&Some(key)))
+                .fold(0u16, |acc, (i, _)| acc | (1 << i));
+            if mask != 0 {
+                if matched_socket.is_some() {
+                    matched_socket = Some(u8::MAX);
+                    matched_mask |= mask;
+                } else {
+                    matched_socket = Some(s as u8);
+                    matched_mask = mask;
+                }
+            }
+        }
+        let socket = if key.2 != 0 {
+            u8::MAX
+        } else {
+            matched_socket.unwrap_or(0)
+        };
+        ranges
+            .push((
+                u64::from(base) << 28,
+                (u64::from(limit) + 1) << 28,
+                socket,
+                matched_mask,
+            ))
+            .ok()?;
+    }
+    Some(ranges)
+}
+
+/// Read the DF state left by the PSP on a single-socket Brh system.
 pub fn roots_1p<P: ConfigRegionAccess>(
     df: &Df<P>,
     model_zero: bool,
@@ -147,6 +253,79 @@ pub fn roots_1p<P: ConfigRegionAccess>(
     {
         return Err(Error::Topology);
     }
+    let ids = read_ios_ids(df)?;
+    let routes = read_routes(df, model_zero)?;
+    bind(&ids, &routes, order)
+}
+
+/// Read the DF state left by the PSP on a 1P or 2P Brh system.
+pub fn roots_multi<P: ConfigRegionAccess>(
+    sockets: u8,
+    df_of: impl Fn(u8) -> Df<P>,
+    model_zero: bool,
+    orders: &[&[u8]],
+) -> Result<Vec<Root, 16>, Error> {
+    if !matches!(sockets, 1 | 2) || orders.len() != usize::from(sockets) {
+        return Err(Error::Topology);
+    }
+    let df0 = df_of(0);
+    if socket_count(&df0) != Some(sockets) {
+        return Err(Error::Topology);
+    }
+    let routes = read_routes(&df0, model_zero)?;
+    let mut all = Vec::new();
+    for socket in 0..sockets {
+        let df = df_of(socket);
+        let ids = read_ios_ids(&df)?;
+        let order = orders[usize::from(socket)];
+        if ids.iter().flatten().count() != order.len() {
+            return Err(Error::Order);
+        }
+        for &ordinal in order {
+            let local_id = ids
+                .get(usize::from(ordinal))
+                .copied()
+                .flatten()
+                .ok_or(Error::Order)?;
+            let full_id = (u16::from(socket) << 8) | u16::from(local_id);
+            if all.iter().any(|root: &Root| {
+                (root.socket, root.ordinal) == (socket, ordinal)
+                    || root.route.destination == full_id
+            }) {
+                return Err(Error::Conflict);
+            }
+            let mut matching = routes.iter().filter(|route| route.destination == full_id);
+            let route = matching.next().copied().ok_or(Error::Unrouted)?;
+            if matching.next().is_some()
+                || routes.iter().any(|other| {
+                    other != &route
+                        && other.segment == route.segment
+                        && other.buses.base <= route.buses.limit
+                        && route.buses.base <= other.buses.limit
+                })
+            {
+                return Err(Error::Conflict);
+            }
+            all.push(Root {
+                socket,
+                ordinal,
+                route,
+            })
+            .map_err(|_| Error::Order)?;
+        }
+    }
+    if !all.iter().any(|root| {
+        root.socket == 0
+            && root.ordinal == PRIMARY_IOS
+            && root.route.segment == 0
+            && root.route.buses.base == 0
+    }) {
+        return Err(Error::Primary);
+    }
+    Ok(all)
+}
+
+fn read_ios_ids<P: ConfigRegionAccess>(df: &Df<P>) -> Result<[Option<u8>; 8], Error> {
     let mut ids = [None; 8];
     for (ordinal, id) in ids.iter_mut().enumerate() {
         let instance = FIRST_IOS + ordinal as u8;
@@ -164,8 +343,15 @@ pub fn roots_1p<P: ConfigRegionAccess>(
             *id = Some(fabric_id);
         }
     }
+    Ok(ids)
+}
+
+fn read_routes<P: ConfigRegionAccess>(
+    df: &Df<P>,
+    model_zero: bool,
+) -> Result<Vec<BusRoute, 16>, Error> {
     let pairs = if model_zero { 8 } else { 16 };
-    let routes: Vec<_, 16> = v4::bus_routes_with(df, pairs, |base, limit| {
+    v4::bus_routes_with(df, pairs, |base, limit| {
         // Bit 15 of the base word is a marker in the Brh bus reader, not
         // part of the segment. Keep the shared all-ones and range checks.
         Ok(BusRoute::decode(base, limit)?.map(|mut route| {
@@ -173,8 +359,7 @@ pub fn roots_1p<P: ConfigRegionAccess>(
             route
         }))
     })
-    .map_err(Error::Route)?;
-    bind(&ids, &routes, order)
+    .map_err(Error::Route)
 }
 
 fn bind(ids: &[Option<u8>; 8], routes: &[BusRoute], order: &[u8]) -> Result<Vec<Root, 8>, Error> {
@@ -209,7 +394,11 @@ fn bind(ids: &[Option<u8>; 8], routes: &[BusRoute], order: &[u8]) -> Result<Vec<
             return Err(Error::Conflict);
         }
         roots
-            .push(Root { ordinal, route })
+            .push(Root {
+                socket: 0,
+                ordinal,
+                route,
+            })
             .map_err(|_| Error::Order)?;
     }
     if !roots.iter().any(|root| {
@@ -255,14 +444,17 @@ mod tests {
             roots.as_slice(),
             &[
                 Root {
+                    socket: 0,
                     ordinal: 4,
                     route: routes[0]
                 },
                 Root {
+                    socket: 0,
                     ordinal: 7,
                     route: routes[1]
                 },
                 Root {
+                    socket: 0,
                     ordinal: 0,
                     route: routes[2]
                 },

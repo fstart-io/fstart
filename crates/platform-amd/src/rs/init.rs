@@ -468,7 +468,10 @@ impl<V: Variant> Init for Rs<V> {
                 _ => return Err("unsupported RS sync flood policy"),
             };
             for socket in 0..state.sockets {
-                if flood.enable(&smu_of::<V>(&state, socket, ctx.clock)).is_err() {
+                if flood
+                    .enable(&smu_of::<V>(&state, socket, ctx.clock))
+                    .is_err()
+                {
                     fstart_log::warn!("rs: S{} SMU reset on sync flood failed", socket);
                 }
             }

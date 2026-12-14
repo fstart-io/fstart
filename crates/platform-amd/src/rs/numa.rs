@@ -176,19 +176,6 @@ pub fn domains_multi(
     )
 }
 
-/// Validate complete, non-overlapping DRAM coverage for one socket's
-/// already decoded proximity domains. The hardware reader owns routing.
-#[allow(dead_code)]
-pub(crate) fn checked_domains(
-    nps: Nps,
-    dram: impl Iterator<Item = Result<(u64, u64, u32), Error>>,
-    regions: &[Region],
-    cpus: impl Iterator<Item = Result<u32, Error>>,
-) -> Result<Numa, Error> {
-    let domains: usize = nps.domains_per_socket().ok_or(Error::Topology)?.into();
-    checked_domains_count(nps, domains, dram, regions, cpus)
-}
-
 /// Validate complete, non-overlapping DRAM coverage for the system's
 /// already decoded proximity domains. The hardware reader owns routing.
 pub(crate) fn checked_domains_count(
