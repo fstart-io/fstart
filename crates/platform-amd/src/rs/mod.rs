@@ -96,13 +96,17 @@ impl<V: Variant> ccx::microcode::Family for Rs<V> {
     const MAX_PATCHES: usize = 8;
 }
 
-/// The layout and APOB of `V` on the board: its paired SP5 flash's half
-/// ([`crate::board::Board::SP5_HALVES`]) or the SoC's own.
+/// Where `V` is on the board: its paired SP5 flash's half
+/// ([`crate::board::Board::SP5_HALVES`]) or the SoC's own layout.
 #[cfg(all(feature = "bundle", target_os = "none"))]
-pub(crate) fn placement<V: Variant>(board: &crate::board::Facts) -> (Layout, Region) {
-    board
-        .sp5_half(V::SOC)
-        .map_or((V::LAYOUT, V::APOB), |half| (half.layout, half.apob))
+pub(crate) fn placement<V: Variant>(board: &crate::board::Facts) -> crate::sp5::Half {
+    board.sp5_half(V::SOC).unwrap_or(crate::sp5::Half {
+        soc: V::SOC,
+        layout: V::LAYOUT,
+        apob: V::APOB,
+        nvram: V::NVRAM,
+        deferred_buffer: V::DEFERRED_BUFFER,
+    })
 }
 
 /// How the flow brings up the FCH's xHCIs.

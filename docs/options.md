@@ -75,8 +75,10 @@ the report is skipped and logged.
 
 A `Source` reads stored values by key; `Layered` reads one before another.
 
-- **Flash variable store** (`varstore` feature, SP3): CrabEFI's EDK2
-  variable store at the top of the FFS window, one variable per option
+- **Flash variable store** (`varstore` feature, AMD): CrabEFI's EDK2
+  variable store in the boot flash's ROM window (SP3 at the top of the FFS
+  window; Zeppelin, Siena and each half of the MSI S4056 between the FFS
+  and the reset image), one variable per option
   under coreboot's CFR GUID holding a little-endian `u32`. Every payload's
   boot reads it through the ROM window; CrabEFI's menu writes it.
 - **CMOS** (`cmos`, Intel CAR platforms): a window of RTC RAM bank 0 the

@@ -46,7 +46,10 @@ connectors, as the vendor firmware does. The ABL trains the BMC's link.
 
 fstart packs a 32 MiB paired AMD EFS image carrying two independently linked
 16 MiB halves, each with its own EFS, two-level PSP/BIOS directories, and reset
-image, and a duplicate signed FFS at half-relative offset `[0x800000, 0xca0000)`:
+image, a duplicate signed FFS at half-relative offset `[0x800000, 0xc60000)`,
+and a settings store at `[0xc60000, 0xca0000)`. A CPU sees only its half, so
+each SoC keeps its own UEFI variables and options (the console level, Secure
+Boot); `--setting` and the web assembler seed both halves alike.
 
 | Half | EFS offset | EFS word | Reset (half-relative / size) | DRAM destination | APOB |
 |---|---:|---:|---:|---:|---:|

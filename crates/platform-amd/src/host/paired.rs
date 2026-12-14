@@ -24,6 +24,15 @@ use fstart_image_build::{
 };
 use std::{boxed::Box, format, path::Path, vec, vec::Vec};
 
+/// The half-relative offset and size of `half`'s settings store.
+pub(super) fn store(half: &Half) -> Option<(u32, u32)> {
+    let nvram = half.nvram?;
+    Some((
+        (nvram.base - half.layout.flash.base) as u32,
+        nvram.size as u32,
+    ))
+}
+
 pub(super) fn resolve<B: Board>(
     halves: [Half; 2],
     selection: &BuildSelection,
@@ -52,6 +61,13 @@ pub(super) fn resolve<B: Board>(
     if upper.layout.ffs != Some(window) || lower.layout.flash != upper.layout.flash {
         return Err("SP5 reset units must agree on the shared FFS window".into());
     }
+    // One store offset for both halves: the plan seeds each with the same
+    // settings.
+    if lower.nvram != upper.nvram {
+        return Err("SP5 halves must agree on the settings store".into());
+    }
+    let nvram =
+        store(&lower).map(|(offset, size)| fstart_image_build::amd::FlashRegion { offset, size });
     let mut units = Vec::new();
     let mut images = Vec::new();
     let mut stages = Vec::new();
@@ -109,7 +125,7 @@ pub(super) fn resolve<B: Board>(
                     offset: (window.base - half.layout.flash.base) as u32,
                     size: window.size as u32,
                 }),
-                nvram: None,
+                nvram,
                 stage_unit: unit_name,
                 flash_size,
                 bios_directory: soc.bios_directory,

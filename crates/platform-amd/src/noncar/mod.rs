@@ -219,23 +219,10 @@ impl<S: DieSoc> crate::flow::Soc for S {
         let ffs = S::LAYOUT.ffs.ok_or("boot media")?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
         crate::media::mount(e820.entries(), &S::LAYOUT, ffs).map_err(|error| error.step())?;
-        let nvram = S::NVRAM.map(|region| {
-            // SAFETY: the SoC reserves this read-only view of boot flash.
-            unsafe { core::slice::from_raw_parts(region.base as *const u8, region.size as usize) }
-        });
-        let mut options = fstart_options::Report::new();
-        if nvram.is_some() {
-            let mut level = fstart_log::max_level();
-            crate::options::resolve(
-                nvram,
-                &fstart_log::option::KNOBS,
-                &mut level,
-                &mut options,
-                |_| Ok(()),
-            );
-            // SAFETY: BSP only, before MP.
-            unsafe { fstart_log::set_max_level(level) };
-        }
+        // SAFETY: the SoC reserves the store in the ROM window.
+        let nvram = S::NVRAM.map(|region| unsafe { crate::options::view(region) });
+        // SAFETY: BSP only, before MP.
+        let options = unsafe { crate::options::start(nvram) };
         Ok(crate::flow::Mapped {
             top_mem,
             top_mem2,
@@ -336,54 +323,16 @@ impl<S: DieSoc> crate::flow::Soc for S {
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
         if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
-            use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, spi::flash::Extent};
-            use fstart_driver_amd::window::Window;
-            use tock_registers::interfaces::Readable;
-            let base = _ctx
-                .hw
-                .fch
-                .lpc()
-                .at(lpc::SPI_BASE_ADDRESS)
-                .read(lpc::SpiBase::BASE);
-            handoff.settings = Some(crate::options::settings(_options));
-            if base == SPI_BASE >> 8 {
-                let flash_base = S::LAYOUT.flash.base;
-                let extent = Extent {
-                    offset: (nvram.base - flash_base) as u32,
-                    size: nvram.size as u32,
-                };
-                use spin::mutex::{SpinMutex, SpinMutexGuard};
-                // Taken for good: CrabEFI keeps the store for as long as it
-                // runs.
-                static STORAGE: SpinMutex<Option<crate::options::FlashStorage>> =
-                    SpinMutex::new(None);
-                let storage = SpinMutexGuard::leak(STORAGE.lock());
-                // SAFETY: BSP only. It now hands exclusive ownership of SPI100
-                // to CrabEFI, from DRAM, and writes only the reserved extent.
-                // The command engine must match the ROM view of the FFS.
-                *storage = unsafe {
-                    let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
-                    crate::options::storage(
-                        _ctx.clock,
-                        extent,
-                        (ffs.base - flash_base) as u32,
-                        probe,
-                    )
-                };
-                handoff.variable_storage = storage
-                    .as_mut()
-                    .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-                if handoff.variable_storage.is_some()
-                    && let Some(deferred) = S::DEFERRED_BUFFER
-                {
-                    handoff.deferred_buffer =
-                        Some(fstart_payload::Range::new(deferred.base, deferred.size));
-                }
-            } else {
-                fstart_log::warn!(
-                    "options: SPI100 not decoded at its fixed base, settings are volatile"
-                );
-            }
+            let store = crate::options::Store {
+                flash: S::LAYOUT.flash,
+                probe: ffs,
+                nvram,
+                deferred_buffer: S::DEFERRED_BUFFER,
+            };
+            // SAFETY: BSP only, from DRAM.
+            unsafe {
+                crate::options::hand_off(&mut handoff, _options, &_ctx.hw.fch, _ctx.clock, store)
+            };
         }
         fstart_payload::boot(handoff, ())
     }
