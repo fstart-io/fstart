@@ -106,18 +106,7 @@ pub fn discover<P: ConfigRegionAccess + Clone>(
 ) -> Result<Topology, TopologyError> {
     match generation {
         Silicon::Zp => discover_df2(df),
-        Silicon::Ssp => discover_df3(df, generation, 0b1111),
-        Silicon::Gn => {
-            // SAFETY: the BSP owns this bus's SMN index/data pair during init.
-            let smn = unsafe { crate::smn::Smn::on_bus(df.pci().clone(), 0) };
-            // A read-only fuse register.
-            let fused = smn
-                .reg(crate::smn::SmnReg::<IOMS_FUSE::Register>::new(
-                    IOMS_FUSE_SMN,
-                ))
-                .read(IOMS_FUSE::IOMS_DISABLE);
-            discover_df3(df, generation, !fused as u8 & 0b1111)
-        }
+        Silicon::Ssp | Silicon::Gn => discover_df3(df, generation),
         #[allow(unreachable_patterns)]
         g => {
             let _ = df;
@@ -174,6 +163,7 @@ fn discover_df2<P: ConfigRegionAccess + Clone>(df: &Fabric<P>) -> Result<Topolog
             });
             let _ = rbs.push(RootBridge {
                 socket: s,
+                segment: 0,
                 index: d,
                 fabric_id,
                 bus_base: base,
@@ -197,11 +187,9 @@ fn discover_df2<P: ConfigRegionAccess + Clone>(df: &Fabric<P>) -> Result<Topolog
     })
 }
 
-/// `present`: bit `i` = IOMS `i` present (Milan fuse, all four on Rome).
 fn discover_df3<P: ConfigRegionAccess + Clone>(
     df: &Fabric<P>,
     generation: Silicon,
-    present: u8,
 ) -> Result<Topology, TopologyError> {
     use super::v3::{self, Df3, SYSTEM_CFG};
 
@@ -209,20 +197,39 @@ fn discover_df3<P: ConfigRegionAccess + Clone>(
     // CfgAddressMap of CCM0 on present nodes.
     let sockets = unsafe { df.node(0, v3::SYSTEM_CFG) }.read(SYSTEM_CFG::OTHER_SOCK) as u8 + 1;
     let maps = read_maps::<P, Df3>(df, super::Target::Instance(v3::CCM0));
-    let ioms = || {
-        v3::IOMS
-            .iter()
-            .enumerate()
-            .filter(move |(i, _)| present & (1 << i) != 0)
-    };
     let mut rbs = Vec::new();
     for s in 0..sockets {
-        for (i, &id) in ioms() {
+        let present = if generation == Silicon::Gn {
+            let sock_bus = maps
+                .iter()
+                .filter_map(|&m| Df3::decode_cfg_map(m))
+                .find(|(_, dst)| (*dst >> 5) as u8 == s)
+                .map(|(bus, _)| bus.base)
+                .ok_or(TopologyError::NoBusMap {
+                    fabric_id: v3::fabric_id(s, v3::IOMS[0]),
+                })?;
+            // SAFETY: the BSP owns this socket's SMN index/data pair during init.
+            let smn = unsafe { crate::smn::Smn::on_bus(df.pci().clone(), sock_bus) };
+            let fused = smn
+                .reg(crate::smn::SmnReg::<IOMS_FUSE::Register>::new(
+                    IOMS_FUSE_SMN,
+                ))
+                .read(IOMS_FUSE::IOMS_DISABLE);
+            !fused as u8 & 0b1111
+        } else {
+            0b1111
+        };
+        for (i, &id) in v3::IOMS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| present & (1 << i) != 0)
+        {
             let fabric_id = v3::fabric_id(s, id);
             let base = unsafe { df.inst(s, id, regs::CFG_ADDR_CTL) }
                 .read(regs::CFG_ADDR_CTL::BUS_NUM) as u8;
             let _ = rbs.push(RootBridge {
                 socket: s,
+                segment: 0,
                 index: i as u8,
                 fabric_id,
                 bus_base: base,
@@ -381,6 +388,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|&(i, b)| RootBridge {
                     socket: 0,
+                    segment: 0,
                     index: i,
                     fabric_id: 0x18 + u16::from(i),
                     bus_base: b,

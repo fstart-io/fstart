@@ -7,10 +7,16 @@ use super::{Apob, ApobError, group, sysmap, topology};
 use zerocopy::little_endian::U32;
 
 /// Physical IOS ordinals (DF instance minus 0x28) in the PSP's assigned
-/// order. V241 AmdSocSp5BrhPei 0x75d3a361, record 9/2ch, instance zero.
+/// order for socket 0. V241 AmdSocSp5BrhPei 0x75d3a361, record 9/2ch.
 pub fn ios_order<'a>(apob: &Apob<'a>) -> Result<&'a [u8], ApobError> {
+    ios_order_socket(apob, 0)
+}
+
+/// Physical IOS ordinals (DF instance minus 0x28) in the PSP's assigned
+/// order for `socket`, record 9/2ch, instance `socket << 8`.
+pub fn ios_order_socket<'a>(apob: &Apob<'a>, socket: u8) -> Result<&'a [u8], ApobError> {
     const KIND: u32 = 0x2c;
-    let entry = apob.find(group::FABRIC, KIND, 0)?;
+    let entry = apob.find(group::FABRIC, KIND, u32::from(socket) << 8)?;
     let count = entry.at::<U32>(0x30)?.get();
     let bad = |value| ApobError::Value {
         group: group::FABRIC,
@@ -65,7 +71,15 @@ pub fn memory_regions(
 
 /// Physical DIMM inventory from Brh's cached DDR5 SPD and DMI positions.
 #[cfg(feature = "smbios")]
-pub fn dimms(apob: &Apob<'_>) -> Result<(heapless::Vec<super::smbios::Dimm, 24>, bool), ApobError> {
+pub fn dimms(
+    apob: &Apob<'_>,
+) -> Result<
+    (
+        heapless::Vec<super::smbios::Dimm, { super::ddr5::MAX_POSITIONS }>,
+        bool,
+    ),
+    ApobError,
+> {
     use super::ddr5::{inventory_from, read_brh};
     let memory = read_brh(apob)?;
     Ok((inventory_from(&memory)?, memory.ecc_capable))

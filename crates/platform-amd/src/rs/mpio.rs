@@ -110,7 +110,12 @@ pub async fn train<V: Variant>(
     lanes: super::Lanes<'_>,
 ) -> Result<Trained, &'static str> {
     let mpio = &ctx.config.mpio;
-    let ios: Vec<u8, 4> = state.roots().iter().map(|rb| rb.index).collect();
+    let ios: Vec<u8, 4> = state
+        .roots()
+        .iter()
+        .filter(|rb| rb.socket == 0)
+        .map(|rb| rb.index)
+        .collect();
     use fstart_driver_amd::dxio::rs::{ask, mailbox};
     let primary = state.primary();
     let endpoints = if lanes.ubm.is_empty() {
@@ -175,7 +180,7 @@ pub async fn train<V: Variant>(
     controller.advance(timer).await.map_err(|_| "MPIO map")?;
     let mapped = ports::bind(&ios, &board, controller.asks().map_err(|_| "MPIO")?)
         .map_err(|_| "MPIO map results")?;
-    for n in state.ios() {
+    for n in state.ios_of(0) {
         ports::program(&n, n.index, &mapped);
     }
     // The AER capability on the root ports of every wrapper a port went
@@ -215,7 +220,7 @@ pub async fn train<V: Variant>(
         let rb = state
             .roots()
             .iter()
-            .find(|rb| rb.index == b.ios)
+            .find(|rb| rb.socket == 0 && rb.index == b.ios)
             .ok_or("IOS")?;
         let (device, function) = fstart_pci::devfn_parts(b.devfn);
         let port = PciAddress::new(0, rb.bus_base, device, function);
@@ -244,11 +249,11 @@ pub async fn train<V: Variant>(
     // port with an active link MPIO did not train (a PSP-trained BMC link)
     // stays too, and is the board's PSP-trained link on its wrapper.
     let mut psp: Vec<(u8, PciAddress), 4> = Vec::new();
-    for n in state.ios() {
+    for n in state.ios_of(0) {
         let rb = state
             .roots()
             .iter()
-            .find(|rb| rb.index == n.index)
+            .find(|rb| rb.socket == 0 && rb.index == n.index)
             .ok_or("IOS")?;
         for lbid in 0..pcie_bridges(n.index) {
             let ours = trained

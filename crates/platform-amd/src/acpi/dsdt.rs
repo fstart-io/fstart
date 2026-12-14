@@ -49,7 +49,7 @@ fn name(path: &str, value: &dyn Aml) -> Vec<u8> {
 /// index in [`Inputs::root_bridges`].
 fn ordered<'a>(bridges: &'a [RootBridgeAcpi<'a>]) -> Vec<(usize, &'a RootBridgeAcpi<'a>)> {
     let mut v: Vec<_> = bridges.iter().enumerate().collect();
-    v.sort_unstable_by_key(|(_, r)| *r.root.buses().start());
+    v.sort_unstable_by_key(|(_, r)| (r.root.info().segment, *r.root.buses().start()));
     v
 }
 
@@ -251,7 +251,7 @@ fn root_bridge(
         name("_HID", &EISAName::new("PNP0A08")),
         name("_CID", &EISAName::new("PNP0A03")),
         name("_UID", &(uid as u32)),
-        name("_SEG", &inputs.pci.segment),
+        name("_SEG", &rb.root.info().segment),
         name("_BBN", &bus),
         rb.domain.map(|d| name("_PXM", &d)).unwrap_or_default(),
         fstart_acpi::pci_root::crs(rb.root),

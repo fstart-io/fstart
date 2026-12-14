@@ -263,6 +263,7 @@ impl<F> State<F> {
     pub fn fabric(&self) -> crate::soc::Fabric<'_> {
         crate::soc::Fabric {
             segment: self.soc.pci_root,
+            segments: 1,
             bridges: &self.soc.plan.root_bridges,
         }
     }

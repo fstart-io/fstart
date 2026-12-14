@@ -281,6 +281,7 @@ mod tests {
                 let bus_base = socket * 0x80 + (3 - index) * 0x20;
                 RootBridge {
                     socket,
+                    segment: 0,
                     index,
                     fabric_id: (u16::from(socket) << 5) + 0x18 + u16::from(index),
                     bus_base,

@@ -238,8 +238,8 @@ impl Silicon {
             .step("thread release order")?;
         let threads = order.len() + 1;
         let decision = x2apic::decide(generation, policy.apic, threads);
-        if decision.mode == ApicMode::X2Apic {
-            return Err("APIC mode");
+        if decision.mode == ApicMode::X2Apic && !fstart_arch::x86::lapic::Lapic::enable_x2apic() {
+            return Err("x2APIC");
         }
         let ccx = Ccx::new(ctx.identity, decision.mode, policy.table).step("CCX")?;
         let cpu = msr();
@@ -267,7 +267,13 @@ impl Silicon {
             wdt,
             wdt_severity: policy.wdt_severity,
             cac: cac.clone(),
-            psp_addr: [Some(ctx.psp_bar), None],
+            psp_addr: [
+                Some(ctx.psp_bar),
+                si.nbios
+                    .iter()
+                    .find(|n| n.socket == 1)
+                    .and_then(|n| n.psp_bar()),
+            ],
         };
         si.threads = threads as u16;
         si.order = order;
@@ -365,10 +371,75 @@ impl Silicon {
         ctx.topology.root_bridges.len() as u8
     }
 
-    /// Naples domains (one per die unless interleaved, ACPI_SMM §3.5) are not
-    /// wired: one domain.
-    pub fn numa(_ctx: &Ctx, _si: &Silicon) -> Option<NumaPlan> {
-        None
+    /// Naples NUMA: one proximity domain per die when multi-die / 2P.
+    pub fn numa(ctx: &Ctx, _si: &Silicon) -> Option<NumaPlan> {
+        use fstart_driver_amd::ccx::topology::ApicLayout;
+        use fstart_driver_amd::df::v2::Df2;
+        use fstart_driver_amd::df::{Target, dram};
+
+        let dies = ctx.topology.nodes.len();
+        if dies <= 1 {
+            return None;
+        }
+        // DF2 DRAM destination fabric ID encodes socket in bit 7 and die in bits [6:5].
+        // Read per-die IOMS (instance 5) and fail closed on any interleaved rule or
+        // unmapped destination rather than attributing memory to the wrong domain.
+        let mut memory: alloc::vec::Vec<(u64, u64, u32)> = alloc::vec::Vec::new();
+        for node in 0..dies as u8 {
+            let map = dram::read::<Df2, _>(
+                &ctx.df,
+                node,
+                Target::Instance(fstart_driver_amd::df::v2::IOMS_INSTANCE),
+            );
+            if map
+                .rules
+                .iter()
+                .any(|r| r.socket_interleave || r.die_interleave != 0)
+            {
+                return None;
+            }
+            for (base, end, dst) in map.ranges() {
+                let socket = ((dst >> 7) & 1) as u8;
+                let die = ((dst >> 5) & 3) as u8;
+                let domain = ctx
+                    .topology
+                    .nodes
+                    .iter()
+                    .position(|n| n.socket == socket && n.die == die)?;
+                memory.push((base, end, domain as u32));
+            }
+        }
+        memory.sort_unstable();
+        memory.dedup();
+        if memory.is_empty() {
+            return None;
+        }
+        let smt = this_thread(ctx.generation).smt();
+        let layout = ApicLayout::new(ctx.generation, smt);
+        let cpus: alloc::vec::Vec<u32> = ctx
+            .apic_ids
+            .iter()
+            .map(|&id| {
+                let at = layout.decode(id);
+                ctx.topology
+                    .nodes
+                    .iter()
+                    .position(|n| n.socket == at.socket && n.die == at.die)
+                    .map(|idx| idx as u32)
+            })
+            .collect::<Option<_>>()?;
+        let root_bridges = ctx
+            .topology
+            .root_bridges
+            .iter()
+            .map(|rb| u32::from(ctx.topology.node_of(rb)))
+            .collect();
+        Some(NumaPlan {
+            domains: ctx.topology.nodes.iter().map(|n| n.socket).collect(),
+            memory,
+            cpus,
+            root_bridges,
+        })
     }
 
     pub fn nbios(&self) -> &[Nbio<Pci>] {

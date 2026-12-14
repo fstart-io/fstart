@@ -76,6 +76,26 @@ pub const fn ios_domain(nps: Nps, ios: u8) -> Option<u32> {
     }
 }
 
+/// The domain of the root on physical IOS `ios` of `socket`. NPS2 half H
+/// holds the quadrants 2H and 2H+1; NPS0 collapses both sockets into domain 0.
+pub const fn ios_domain_for(nps: Nps, socket: u8, ios: u8) -> Option<u32> {
+    if ios >= 4 {
+        return None;
+    }
+    match nps {
+        Nps::Nps0 => Some(0),
+        _ => {
+            let Some(local) = ios_domain(nps, ios) else {
+                return None;
+            };
+            let Some(per_socket) = nps.domains_per_socket() else {
+                return None;
+            };
+            Some(socket as u32 * per_socket as u32 + local)
+        }
+    }
+}
+
 /// The domain of the CS with fabric ID `cs`, the `cs`-th of the present
 /// UMCs `umcs`.
 pub const fn cs_domain(nps: Nps, umcs: u16, cs: u16) -> Option<u32> {
@@ -107,25 +127,64 @@ pub fn domains(
     regions: &[Region],
     ccds: impl Iterator<Item = u8>,
 ) -> Result<Numa, Error> {
-    checked_domains(
+    domains_multi(nps, 1, umcs, dram, regions, ccds.map(|ccd| (0, ccd)))
+}
+
+/// Assign the CPUs (`ccds`: each one's `(socket, physical CCD)`) and every
+/// RAM byte of `regions` to their domains across `sockets` RS sockets; `dram`
+/// are the DF's `(base, end, dst)` where `dst >> 8` is the target socket and
+/// `dst & 0xff` is the local CS fabric ID.
+pub fn domains_multi(
+    nps: Nps,
+    sockets: u8,
+    umcs: u16,
+    dram: impl Iterator<Item = (u64, u64, u16)>,
+    regions: &[Region],
+    ccds: impl Iterator<Item = (u8, u8)>,
+) -> Result<Numa, Error> {
+    let total_domains: usize = match nps {
+        Nps::Nps0 if sockets > 1 => 1,
+        Nps::Nps0 => return Err(Error::Topology),
+        _ => usize::from(sockets) * usize::from(nps.domains_per_socket().ok_or(Error::Topology)?),
+    };
+    let per_socket = u32::from(nps.domains_per_socket().unwrap_or(1));
+    checked_domains_count(
         nps,
-        dram.map(|(base, end, cs)| {
-            Ok((base, end, cs_domain(nps, umcs, cs).ok_or(Error::Topology)?))
+        total_domains,
+        dram.map(|(base, end, dst)| {
+            if nps == Nps::Nps0 {
+                return Ok((base, end, 0));
+            }
+            let socket = (dst >> 8) as u8;
+            if socket >= sockets {
+                return Err(Error::Topology);
+            }
+            let local = cs_domain(nps, umcs, dst & 0xff).ok_or(Error::Topology)?;
+            Ok((base, end, u32::from(socket) * per_socket + local))
         }),
         regions,
-        ccds.map(|ccd| ccd_domain(nps, ccd).ok_or(Error::Topology)),
+        ccds.map(|(socket, ccd)| {
+            if socket >= sockets {
+                return Err(Error::Topology);
+            }
+            if nps == Nps::Nps0 {
+                return Ok(0);
+            }
+            let local = ccd_domain(nps, ccd).ok_or(Error::Topology)?;
+            Ok(u32::from(socket) * per_socket + local)
+        }),
     )
 }
 
-/// Validate complete, non-overlapping DRAM coverage for the socket's
+/// Validate complete, non-overlapping DRAM coverage for the system's
 /// already decoded proximity domains. The hardware reader owns routing.
-pub(crate) fn checked_domains(
+pub(crate) fn checked_domains_count(
     nps: Nps,
+    domains: usize,
     dram: impl Iterator<Item = Result<(u64, u64, u32), Error>>,
     regions: &[Region],
     cpus: impl Iterator<Item = Result<u32, Error>>,
 ) -> Result<Numa, Error> {
-    let domains: usize = nps.domains_per_socket().ok_or(Error::Topology)?.into();
     let cpus = cpus.collect::<Result<Vec<_>, _>>()?;
     if cpus.iter().any(|&d| d >= domains as u32) {
         return Err(Error::Topology);

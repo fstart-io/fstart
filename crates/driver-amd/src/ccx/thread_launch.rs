@@ -35,6 +35,14 @@ pub(super) fn order<const N: usize, const D: usize, const X: usize, const C: usi
     map: &CoreMap<D, X, C>,
     ccx_stride: u8,
 ) -> Result<heapless::Vec<Launch, N>, LaunchError> {
+    order_socket(map, ccx_stride, true)
+}
+
+pub(super) fn order_socket<const N: usize, const D: usize, const X: usize, const C: usize>(
+    map: &CoreMap<D, X, C>,
+    ccx_stride: u8,
+    skip_bsp: bool,
+) -> Result<heapless::Vec<Launch, N>, LaunchError> {
     let (ccd, ccx, core) = map.cores().next().ok_or(LaunchError::Bsp)?;
     if (ccd.logical, ccx.logical, core.logical) != (0, 0, 0) || !core.threads[0] {
         return Err(LaunchError::Bsp);
@@ -52,7 +60,7 @@ pub(super) fn order<const N: usize, const D: usize, const X: usize, const C: usi
             if bit >= 32 {
                 return Err(LaunchError::Threads);
             }
-            if (ccd.logical, bit) != (0, 0) {
+            if !skip_bsp || (ccd.logical, bit) != (0, 0) {
                 order
                     .push(Launch {
                         ccd: ccd.id,
