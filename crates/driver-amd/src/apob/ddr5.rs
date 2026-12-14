@@ -33,6 +33,12 @@ pub struct SpdRecord {
     shadow: u8,
     pub data: [u8; 1024],
 }
+
+impl SpdRecord {
+    pub const fn is_present(&self) -> bool {
+        self.present != 0
+    }
+}
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 pub struct Position {

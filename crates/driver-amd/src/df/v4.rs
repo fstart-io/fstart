@@ -442,6 +442,7 @@ pub fn root_bridges(
                 .find(|r| r.destination == io.fabric_id(socket))
                 .ok_or(Error::MissingRoute)?;
             Ok(RootBridge {
+                segment: 0,
                 socket,
                 index: io.index,
                 fabric_id: io.fabric_id(socket),
@@ -453,8 +454,8 @@ pub fn root_bridges(
         .collect()
 }
 
-/// The bus maps of node `df`, in pair order.
-pub fn bus_routes<P: fstart_pci::ConfigRegionAccess>(
+/// The bus maps of node `df` across `0..N` CfgAddressMap pairs, in pair order.
+pub fn bus_routes_n<const N: usize, P: fstart_pci::ConfigRegionAccess>(
     df: &Df<P>,
 ) -> Result<Vec<BusRoute, { CONFIG_PAIRS as usize }>, Error> {
     bus_routes_with(df, CONFIG_PAIRS, BusRoute::decode)
@@ -478,6 +479,13 @@ pub(super) fn bus_routes_with<P: ConfigRegionAccess, const N: usize>(
         }
     }
     Ok(routes)
+}
+
+/// The bus maps of node `df`, in pair order.
+pub fn bus_routes<P: fstart_pci::ConfigRegionAccess>(
+    df: &Df<P>,
+) -> Result<Vec<BusRoute, { CONFIG_PAIRS as usize }>, Error> {
+    bus_routes_n::<{ CONFIG_PAIRS as usize }, _>(df)
 }
 
 /// Decode a DRAM rule (address\[55:28\]); `None` if it is not valid.

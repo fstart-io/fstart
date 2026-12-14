@@ -9,6 +9,7 @@ pub const MAILBOX: Mailbox = Mailbox {
     message: SmnReg::new(0x03b1_0930),
     response: SmnReg::new(0x03b1_097c),
     arguments: SmnReg::new(0x03b1_09c4),
+    argument_count: super::ARGUMENT_COUNT,
     wait_before: false,
 };
 pub const ID_LIMIT: u32 = 0x56;
