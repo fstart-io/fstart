@@ -45,8 +45,8 @@ pub const ECAM_BUSES: u16 = 256;
 /// TSEG: 256 MiB, as the vendors' SMM Access2 reserves it.
 pub const TSEG_SIZE: u32 = 256 << 20;
 
-/// The most threads of one Turin socket (twelve 16-core CCDs, SMT).
-pub const MAX_THREADS: usize = 384;
+/// The most threads of a 1P or 2P Turin system (up to 2 sockets × twelve 16-core CCDs, SMT).
+pub const MAX_THREADS: usize = 768;
 
 /// What the Turin flow takes as a type. Its one implementation is
 /// [`Parts`]; being generic, the flow's code (and its strings) is linked

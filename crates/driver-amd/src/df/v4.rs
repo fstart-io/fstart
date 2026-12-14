@@ -228,7 +228,7 @@ impl<P: ConfigRegionAccess, R: RegisterLongName> Writeable for Instance<'_, P, R
 /// layout, base, limit, then control (FabricRsPei's writer `ffa6d46d`),
 /// and clear every other enabled rule: the x86 routes the whole space.
 pub fn program<P: ConfigRegionAccess>(df: &Df<P>, mmio: &[MmioRoute], io: &[IoRoute]) {
-    program_windows(df, mmio, io, false);
+    program_windows(df, mmio, io, false, MMIO_PAIRS, IO_PAIRS);
 }
 
 pub(super) fn program_windows<P: ConfigRegionAccess>(
@@ -236,8 +236,10 @@ pub(super) fn program_windows<P: ConfigRegionAccess>(
     mmio: &[MmioRoute],
     io: &[IoRoute],
     limit_first: bool,
+    mmio_pairs: u8,
+    io_pairs: u8,
 ) {
-    for pair in 0..MMIO_PAIRS {
+    for pair in 0..mmio_pairs {
         let control = df.reg(MMIO_CONTROL.at(pair, MMIO_STRIDE));
         match mmio.iter().find(|r| r.pair == pair) {
             Some(r) => {
@@ -261,7 +263,7 @@ pub(super) fn program_windows<P: ConfigRegionAccess>(
             None => {}
         }
     }
-    for pair in 0..IO_PAIRS {
+    for pair in 0..io_pairs {
         let base = df.reg(IO_BASE.at(pair, IO_STRIDE));
         match io.iter().find(|r| r.pair == pair) {
             Some(r) => {
@@ -470,10 +472,10 @@ pub fn system_root_bridges(
         return Err(Error::Segment);
     }
     for (i, route) in routes.iter().enumerate() {
-        let matched = ios_per_socket
-            .iter()
-            .enumerate()
-            .any(|(socket, ios)| ios.iter().any(|io| io.fabric_id(socket as u8) == route.destination));
+        let matched = ios_per_socket.iter().enumerate().any(|(socket, ios)| {
+            ios.iter()
+                .any(|io| io.fabric_id(socket as u8) == route.destination)
+        });
         if !matched {
             return Err(Error::MissingRoute);
         }

@@ -85,18 +85,24 @@ pub(super) fn build<V: Variant>(
         .collect();
     let numa = (|| {
         let nps = nps::nps(apob).ok()?;
-        let core_map = apob_brh::core_map(apob, 0).ok()?;
-        let ccds: Vec<_> = core_map
-            .cores()
-            .flat_map(|(ccd, _, core)| core.threads.into_iter().filter(|t| *t).map(move |_| ccd.id))
-            .collect();
+        let mut ccds = Vec::new();
+        for socket in 0..state.sockets {
+            let core_map = apob_brh::core_map(apob, socket).ok()?;
+            ccds.extend(core_map.cores().flat_map(|(ccd, _, core)| {
+                core.threads
+                    .into_iter()
+                    .filter(|t| *t)
+                    .map(move |_| (socket, ccd.id))
+            }));
+        }
         if ccds.len() != silicon.cpus.apic_ids.len() {
             return None;
         }
-        // SAFETY: BSP owns the DF indirect pair; read-only before its lock.
-        let df = unsafe { v4::Df::new(GlobalEcam, 0) };
-        let decode = fstart_driver_amd::df::brh::dram_domains(&df)?;
-        super::numa::domains(nps, &decode, &usable, &ccds).ok()
+        let decode = fstart_driver_amd::df::brh::dram_domains_multi(state.sockets, |s| {
+            // SAFETY: BSP owns every DF indirect pair; read-only before lock.
+            unsafe { v4::Df::new(GlobalEcam, s) }
+        })?;
+        super::numa::domains_multi(nps, state.sockets, &decode, &usable, &ccds).ok()
     })();
     if numa.is_none() {
         fstart_log::warn!("turin: incomplete DRAM locality; no SRAT/SLIT");
@@ -115,9 +121,19 @@ pub(super) fn build<V: Variant>(
         .collect();
     // Primary thread of every core first, then SMT siblings, matching rs/tables.rs.
     cpu.sort_unstable_by_key(|c| (c.apic_id & 1, c.apic_id));
-    let domains = numa
-        .as_ref()
-        .map(|numa| alloc::vec![acpi::Domain::cpu(0); numa.domains]);
+    let domains: Option<Vec<_>> = numa.as_ref().map(|numa| {
+        let per_socket = usize::from(numa.nps.domains_per_socket().unwrap_or(1));
+        (0..numa.domains)
+            .map(|d| {
+                let socket = if numa.nps == nps::Nps::Nps0 {
+                    0
+                } else {
+                    (d / per_socket) as u8
+                };
+                acpi::Domain::cpu(socket)
+            })
+            .collect()
+    });
     let affinity: Vec<_> = numa
         .iter()
         .flat_map(|numa| &numa.memory)
@@ -134,7 +150,7 @@ pub(super) fn build<V: Variant>(
             fch: plan.primary,
             domain: numa
                 .as_ref()
-                .and_then(|numa| super::numa::ios_domain(numa.nps, plan.index)),
+                .and_then(|numa| super::numa::ios_domain_for(numa.nps, plan.socket, plan.index)),
             ioapic: Some(bars.ioapic),
             ioapic_features: bars.features,
             routes: Some(&bars.routes),
@@ -151,15 +167,16 @@ pub(super) fn build<V: Variant>(
                 },
                 also: None,
             }),
-            // A small IOHC's IVHD entries go to its large IOHC's IOMMU.
+            // A small IOHC's IVHD entries go to its socket's large IOHC IOMMU.
             iommu_host: bars
                 .iommu
                 .is_none()
                 .then(|| bars.rb.checked_sub(4))
                 .flatten()
                 .and_then(|host| {
-                    all.iter()
-                        .position(|other| other.rb == host && other.iommu.is_some())
+                    all.iter().position(|other| {
+                        other.socket == bars.socket && other.rb == host && other.iommu.is_some()
+                    })
                 }),
             bridges: None,
             cxl: None,
@@ -239,7 +256,19 @@ pub(super) fn build<V: Variant>(
                     bridges: &[],
                     ports: &[],
                 },
-                |id| (0, id >> u32::from(threads > 1)),
+                |id| {
+                    let socket = if state.sockets > 1 && state.socket_shift > 0 {
+                        (id >> state.socket_shift) as u8
+                    } else {
+                        0
+                    };
+                    let mask = if state.socket_shift > 0 && state.socket_shift < 32 {
+                        (1u32 << state.socket_shift) - 1
+                    } else {
+                        u32::MAX
+                    };
+                    (socket, (id & mask) >> u32::from(threads > 1))
+                },
                 || match apob_brh::dimms(apob) {
                     Ok((dimms, ecc)) => (dimms.into_iter().collect(), ecc),
                     Err(_) => {

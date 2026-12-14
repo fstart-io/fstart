@@ -9,7 +9,7 @@ use super::{
     nbif::{self, FUNC_STRAP0},
 };
 use crate::smn::{SmnAccess, SmnReg};
-use fstart_pci::EcamDevice;
+use fstart_pci::{EcamDevice, PciAddress};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
@@ -210,7 +210,11 @@ const SATA_BRIDGE_LOGICAL: usize = 29;
 
 /// Read the NBIO root-bridge index (`D0F0x70`) on a discovered root bus.
 pub fn root_bridge_index(bus: u8) -> Option<u8> {
-    let host = EcamDevice::new(bus, 0, 0);
+    root_bridge_index_at(0, bus)
+}
+
+pub fn root_bridge_index_at(segment: u16, bus: u8) -> Option<u8> {
+    let host = EcamDevice::new_address(PciAddress::new(segment, bus, 0, 0));
     if host.vendor_id() != 0x1022 {
         return None;
     }
@@ -613,10 +617,15 @@ pub fn init_iommu(smn: &impl SmnAccess, rb: u8) {
 /// Enable a Brh IOMMU PF's MMIO BAR (`D0F2x44/x48`). Returns `Ok(false)` if no
 /// IOMMU capability is present (expected on small RBs).
 pub fn enable_iommu_bar(bus: u8, base: u32) -> Result<bool, &'static str> {
+    enable_iommu_bar_at(0, bus, base)
+}
+
+/// Segment-aware [`enable_iommu_bar`].
+pub fn enable_iommu_bar_at(segment: u16, bus: u8, base: u32) -> Result<bool, &'static str> {
     use super::iohc::{BarHigh, IommuBar};
     use iommu::{CAPABILITY, cap};
     use tock_registers::LocalRegisterCopy;
-    let cfg = EcamDevice::new(bus, 0, 2);
+    let cfg = EcamDevice::new_address(PciAddress::new(segment, bus, 0, 2));
     let capability = cfg.read32(CAPABILITY + cap::HEADER);
     if iommu::CapHeader::ID.read(capability) != iommu::CAPABILITY_ID {
         return Ok(false);
@@ -647,8 +656,20 @@ pub fn enable_iommu_bar(bus: u8, base: u32) -> Result<bool, &'static str> {
 /// # Safety
 /// `base` is an enabled, reserved uncached, routed below-4-GiB IOMMU MMIO window.
 pub unsafe fn capture_iommu(bus: u8, base: u32) -> Result<iommu::Iommu, &'static str> {
+    // SAFETY: caller's contract.
+    unsafe { capture_iommu_at(0, bus, base) }
+}
+
+/// Segment-aware [`capture_iommu`].
+/// # Safety
+/// `base` is an enabled, reserved uncached, routed below-4-GiB IOMMU MMIO window.
+pub unsafe fn capture_iommu_at(
+    segment: u16,
+    bus: u8,
+    base: u32,
+) -> Result<iommu::Iommu, &'static str> {
     use iommu::{CAPABILITY, cap};
-    let cfg = EcamDevice::new(bus, 0, 2);
+    let cfg = EcamDevice::new_address(PciAddress::new(segment, bus, 0, 2));
     let capability = cfg.read32(CAPABILITY + cap::HEADER);
     // SAFETY: the BAR was enabled and verified at `base` by `enable_iommu_bar`,
     // which is reserved uncached in the identity map.
