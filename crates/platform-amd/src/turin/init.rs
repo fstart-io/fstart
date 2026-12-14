@@ -377,6 +377,7 @@ impl<V: Variant> Init for Brh<V> {
             .map(|root| df::RootBridge {
                 socket: 0,
                 index: root.ordinal,
+                segment: 0,
                 fabric_id: root.route.destination,
                 bus_base: root.route.buses.base,
                 bus_limit: root.route.buses.limit,
@@ -568,6 +569,7 @@ impl<V: Variant> Init for Brh<V> {
     fn fabric<'a>(ctx: &Ctx<'_, Self>, state: &'a State) -> Fabric<'a> {
         Fabric {
             segment: Self::pci_segment(ctx.hw),
+            segments: 1,
             bridges: &state.plan.root_bridges,
         }
     }
@@ -674,6 +676,10 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
 
+    fn reset_image(_: &Hw, (): &()) -> Option<&'static [u8]> {
+        None
+    }
+
     fn map(
         _: &mut Hw,
         _: &mut Config,
@@ -719,7 +725,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
             .map_err(|_| "Brh e820")?;
         crate::sp3::flow::cache_ram(&regions);
         if board.discrete_tpm {
-            crate::tpm::start(media(&half).reset_image(), true)?;
+            crate::tpm::start(|| media(&half).reset_image(), true)?;
         }
         let ffs = layout.ffs.ok_or("Brh FFS window")?;
         x86::boot::enable_boot_media_rom_cache();

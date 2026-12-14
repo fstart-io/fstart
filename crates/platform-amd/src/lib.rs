@@ -35,6 +35,8 @@ pub mod host;
 pub mod iod;
 /// The reset image's DRAM layout and boot flash, for every SoC.
 pub mod layout;
+/// The devices a board soldered behind its ports, for the SoCs with MPIO.
+pub mod links;
 /// The boot media mount every AMD flow shares.
 #[cfg(feature = "media")]
 pub mod media;
@@ -45,6 +47,9 @@ pub mod milan;
 pub mod mp;
 pub mod naples;
 pub mod noncar;
+/// The non-PCI MMIO of a root bridge (NBIO BARs, CXL RCRBs), for the SoCs
+/// that place it.
+pub mod nonpci;
 /// The user's option overrides, for every SoC.
 pub mod options;
 pub mod picasso;
@@ -66,6 +71,8 @@ pub mod soc;
 pub mod sp3;
 /// The paired SP5 flash: a half for Genoa, a half for Turin.
 pub mod sp5;
+/// The SP7 socket: Venice (WH I/O die + Qilian FCH).
+pub mod sp7;
 /// Measured boot on a discrete TPM, for every SoC.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub mod tpm;
@@ -74,6 +81,7 @@ pub mod tpm;
 pub mod tseg;
 /// Turin: the Breithorn I/O die in SP5.
 pub mod turin;
+pub mod venice;
 pub mod zeppelin;
 #[cfg(feature = "bundle")]
 #[doc(hidden)]

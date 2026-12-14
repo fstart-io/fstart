@@ -117,7 +117,7 @@ pub(super) fn build<V: Variant>(
     cpu.sort_unstable_by_key(|c| (c.apic_id & 1, c.apic_id));
     let domains = numa
         .as_ref()
-        .map(|numa| alloc::vec![acpi::Domain { socket: 0 }; numa.domains]);
+        .map(|numa| alloc::vec![acpi::Domain::cpu(0); numa.domains]);
     let affinity: Vec<_> = numa
         .iter()
         .flat_map(|numa| &numa.memory)
@@ -149,6 +149,7 @@ pub(super) fn build<V: Variant>(
                     efr2: i.efr2,
                     counter_config: i.counter_config,
                 },
+                also: None,
             }),
             // A small IOHC's IVHD entries go to its large IOHC's IOMMU.
             iommu_host: bars
@@ -160,6 +161,8 @@ pub(super) fn build<V: Variant>(
                     all.iter()
                         .position(|other| other.rb == host && other.iommu.is_some())
                 }),
+            bridges: None,
+            cxl: None,
         })
         .collect();
     let threads = fstart_driver_amd::ccx::Thread::current().threads_per_core();
@@ -202,6 +205,9 @@ pub(super) fn build<V: Variant>(
                     sb_aml: &sb_aml,
                     tables: &extra,
                     abl: &abl,
+                    claimed_mmio: &[],
+                    firmware_first: None,
+                    platform_errors: &[],
                 },
                 None,
                 ctx.board,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Measured boot on a discrete TPM, for every SoC
-//! ([`crate::board::Board::DISCRETE_TPM`], `fstart-tcg`).
+//! ([`crate::board::Board::TPM`], `fstart-tcg`), on the bus the board names
+//! and the SoC routed ([`crate::flow::Soc::route_tpm`]).
 //!
 //! The reset image is the static root of trust: the PSP copies it from the
 //! booted flash (BIOS directory entry `0x62`) and releases x86 into it, so
@@ -32,11 +33,25 @@ enum Slot {
 static TRANSPORT: SpinMutex<Option<Slot>> = SpinMutex::new(None);
 /// The started TPM speaks CRB, for ACPI.
 static IS_CRB: AtomicBool = AtomicBool::new(false);
+/// A TPM answered at `FED4_0000h` ([`start`]).
+static PRESENT: AtomicBool = AtomicBool::new(false);
+
+/// A TPM answered the probe of [`start`]: what the vendors test before the
+/// PSP resets its establishment flag at ReadyToBoot (`byte [FED4_0000h] !=
+/// FFh`, Dell AmdPspDxeV2Wh). `false` without a board TPM or before
+/// [`start`].
+pub fn present() -> bool {
+    PRESENT.load(Ordering::Relaxed)
+}
 
 /// Start measured boot on the discrete TPM (FIFO/TIS or CRB at `FED4_0000h`),
 /// if one answers, and measure the flash copy of the reset image the PSP
-/// loaded, `image`. `server`: the TCG platform class of the event log.
-pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static str> {
+/// loaded, which `image` finds only once a TPM answered. `server`: the TCG
+/// platform class of the event log.
+pub fn start(
+    image: impl FnOnce() -> Option<&'static [u8]>,
+    server: bool,
+) -> Result<(), &'static str> {
     let Some(transport) = TRANSPORT.try_lock().map(SpinMutexGuard::leak) else {
         return Err("TPM already started");
     };
@@ -58,6 +73,7 @@ pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static 
         };
         (id, Slot::Tis(tis))
     };
+    PRESENT.store(true, Ordering::Relaxed);
     let is_crb = matches!(slot, Slot::Crb(_));
     IS_CRB.store(is_crb, Ordering::Release);
     let kind = if is_crb { "CRB" } else { "FIFO" };
@@ -93,7 +109,7 @@ pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static 
     fstart_tcg::measure_crtm_version(fstart_stage::tcg::CRTM_VERSION);
     // The PSP copied the stage to DRAM, where it already ran and changed its
     // data: the root of trust measures the image where the flash maps it.
-    match image.map(fstart_stage::boot::InPlace::mapped) {
+    match image().map(fstart_stage::boot::InPlace::mapped) {
         Some(image) => {
             let event = fstart_stage::boot::Event {
                 pcr: 0,
