@@ -20,6 +20,7 @@ use tock_registers::{
 };
 
 pub mod brh;
+pub mod late;
 pub mod threads;
 pub mod v10;
 pub mod v11;

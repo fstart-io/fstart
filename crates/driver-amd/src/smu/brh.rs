@@ -2,8 +2,14 @@
 //! Brh's six-argument SMU mailbox (S4056 V241 FchKunlunPei 75d1f350h) and
 //! feature enablement (openSIL `SmuInitBrh.c` / `SmuClassDflts.c`, V241
 //! `AmdNbioDxe` `0x8b5c`).
-use super::{Error, Mailbox, SmuMessages, send1};
+use super::Mailbox;
 use crate::smn::SmnReg;
+
+pub use super::late::{
+    ENABLE_HSMP_INTERRUPTS, ENABLE_SMU_FEATURES, FEATURE_CLOCK_GATING, FLL_BTC,
+    SET_SYNC_FLOOD_TO_APML, enable_features, enable_hsmp_interrupts, fll_btc,
+    set_sync_flood_to_apml,
+};
 
 pub const MAILBOX: Mailbox = Mailbox {
     message: SmnReg::new(0x03b1_0930),
@@ -13,19 +19,8 @@ pub const MAILBOX: Mailbox = Mailbox {
 };
 pub const ID_LIMIT: u32 = 0x56;
 
-/// `BIOSSMC_MSG_EnableSmuFeatures`: args `[standard, extended, high, 0, 0, 0]`.
-pub const ENABLE_SMU_FEATURES: u32 = 0x03;
-/// `BIOSSMC_MSG_FllBootTimeCalibration` (openSIL `SmuInitBrh.c` `0x37`).
-pub const FLL_BTC: u32 = 0x37;
-/// `SMC_MSG_EnableHSMPInterrupts` (openSIL `SmuInitBrh.c` `0x41`).
-pub const ENABLE_HSMP_INTERRUPTS: u32 = 0x41;
-/// `SMC_MSG_SetSyncFloodToApml` (openSIL `SmuInitBrh.c` `0x42`).
-pub const SET_SYNC_FLOOD_TO_APML: u32 = 0x42;
-
 /// LCLK deep-sleep bit in the primary feature word (bit 14).
 pub const FEATURE_LCLK_DEEP_SLEEP: u32 = 1 << 14;
-/// SMU clock-gating bit in the primary feature word (bit 20).
-pub const FEATURE_CLOCK_GATING: u32 = 1 << 20;
 
 /// Default SP5 Brh SMU feature mask (openSIL `mSmuClassDflts.SmuFeatureControl`
 /// and V241 `AmdNbioDxe` `0x8b5c`), including `FEATURE_CPPC` (bit 22),
@@ -34,33 +29,6 @@ pub const DEFAULT_FEATURES: u32 = 0x7adb_4fff;
 
 /// Default SP5 Brh extended SMU feature mask (`SmuFeatureControlExt`).
 pub const DEFAULT_FEATURES_EXT: u32 = 0x0000_0001;
-
-/// Enable SMU firmware features on a Brh socket. Call on the BSP before
-/// reading CPPC capability MSRs (`0xC001_02B0`) for ACPI `_CPC`.
-pub fn enable_features(
-    smu: &impl SmuMessages,
-    standard: u32,
-    extended: u32,
-    high: u32,
-) -> Result<(), Error> {
-    let mut args = [standard, extended, high, 0, 0, 0];
-    smu.send(ENABLE_SMU_FEATURES, &mut args)
-}
-
-/// Run core FLL boot-time calibration (`FllBtcEnable`).
-pub fn fll_btc(smu: &impl SmuMessages) -> Result<(), Error> {
-    send1(smu, FLL_BTC, 0).map(drop)
-}
-
-/// Configure whether the SMU forwards sync-flood events to APML.
-pub fn set_sync_flood_to_apml(smu: &impl SmuMessages, enable: bool) -> Result<(), Error> {
-    send1(smu, SET_SYNC_FLOOD_TO_APML, u32::from(enable)).map(drop)
-}
-
-/// Enable Host System Management Port (HSMP) interrupts on the SMU.
-pub fn enable_hsmp_interrupts(smu: &impl SmuMessages) -> Result<(), Error> {
-    send1(smu, ENABLE_HSMP_INTERRUPTS, 0).map(drop)
-}
 
 #[cfg(test)]
 mod tests {
