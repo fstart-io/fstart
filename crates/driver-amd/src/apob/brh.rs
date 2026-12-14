@@ -65,7 +65,9 @@ pub fn memory_regions(
 
 /// Physical DIMM inventory from Brh's cached DDR5 SPD and DMI positions.
 #[cfg(feature = "smbios")]
-pub fn dimms(apob: &Apob<'_>) -> Result<(heapless::Vec<super::smbios::Dimm, 24>, bool), ApobError> {
+pub fn dimms(
+    apob: &Apob<'_>,
+) -> Result<(heapless::Vec<super::smbios::Dimm, { super::ddr5::MAX_POSITIONS }>, bool), ApobError> {
     use super::ddr5::{inventory_from, read_brh};
     let memory = read_brh(apob)?;
     Ok((inventory_from(&memory)?, memory.ecc_capable))

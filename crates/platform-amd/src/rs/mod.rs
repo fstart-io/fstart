@@ -53,10 +53,10 @@ pub const ECAM_BASE: u64 = 0xe000_0000;
 pub const ECAM_BUSES: u16 = 256;
 
 /// TSEG, at the top of the DRAM below 4 GiB.
-pub const TSEG_SIZE: u32 = 8 << 20;
+pub const TSEG_SIZE: u32 = 16 << 20;
 
-/// The most threads of one RS socket (12 CCDs of 8 cores, SMT).
-pub const MAX_THREADS: usize = 192;
+/// The most threads of a 1P or 2P RS system (up to 2 sockets × 16 CCDs × 8 cores × SMT).
+pub const MAX_THREADS: usize = 512;
 
 /// What a SoC of the RS die differs in.
 pub trait Variant: Send + Sync + 'static {

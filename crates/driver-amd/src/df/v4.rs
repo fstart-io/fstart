@@ -454,6 +454,64 @@ pub fn root_bridges(
         .collect()
 }
 
+/// The root bridges of a 1P or 2P DF4 system on segment 0: every present IOS
+/// of every socket `0..ios_per_socket.len()` bound to its `CfgAddressMap`
+/// pair. Every route must name a present `(socket, IOS)`, no two routes may
+/// share a destination or overlap in bus range, and socket 0 must have the
+/// primary FCH IOS.
+pub fn system_root_bridges(
+    ios_per_socket: &[&[Ios]],
+    routes: &[BusRoute],
+) -> Result<Vec<RootBridge, { (IOS_COUNT as usize) * 2 }>, Error> {
+    if ios_per_socket.is_empty() || ios_per_socket.len() > 2 {
+        return Err(Error::InvalidRoute);
+    }
+    if routes.iter().any(|route| route.segment != 0) {
+        return Err(Error::Segment);
+    }
+    for (i, route) in routes.iter().enumerate() {
+        let matched = ios_per_socket
+            .iter()
+            .enumerate()
+            .any(|(socket, ios)| ios.iter().any(|io| io.fabric_id(socket as u8) == route.destination));
+        if !matched {
+            return Err(Error::MissingRoute);
+        }
+        let earlier = &routes[..i];
+        if earlier.iter().any(|r| {
+            r.destination == route.destination
+                || (r.buses.base <= route.buses.limit && route.buses.base <= r.buses.limit)
+        }) {
+            return Err(Error::DuplicateRoute);
+        }
+    }
+    if !ios_per_socket[0].iter().any(|io| io.primary()) {
+        return Err(Error::NoPrimary);
+    }
+    let mut roots = Vec::new();
+    for (socket, ios) in ios_per_socket.iter().enumerate() {
+        let socket = socket as u8;
+        for &io in *ios {
+            let route = routes
+                .iter()
+                .find(|r| r.destination == io.fabric_id(socket))
+                .ok_or(Error::MissingRoute)?;
+            roots
+                .push(RootBridge {
+                    socket,
+                    segment: 0,
+                    index: io.index,
+                    fabric_id: io.fabric_id(socket),
+                    bus_base: route.buses.base,
+                    bus_limit: route.buses.limit,
+                    primary: socket == 0 && io.primary(),
+                })
+                .map_err(|_| Error::InvalidRoute)?;
+        }
+    }
+    Ok(roots)
+}
+
 /// The bus maps of node `df`, in pair order.
 pub fn bus_routes<P: fstart_pci::ConfigRegionAccess>(
     df: &Df<P>,
