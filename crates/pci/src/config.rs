@@ -116,6 +116,17 @@ pub const fn is_crs_vendor_device(vendor_device: u32) -> bool {
     (vendor_device as u16) == PCI_VENDOR_CRS
 }
 
+/// Secondary bus number of a type-1 header (byte 1 of [`PCI_PRIMARY_BUS`]).
+pub const PCI_SECONDARY_BUS: u16 = 0x19;
+/// Class code (base, sub) of a PCI-to-PCI bridge, the high word of
+/// [`PCI_CLASS_REVISION`].
+pub const PCI_CLASS_BRIDGE_PCI: u16 = 0x0604;
+
+/// The PCI Express capability's ID ([`crate::EcamDevice::find_capability`]).
+pub const PCI_CAP_ID_EXP: u8 = 0x10;
+/// Link Status 2 word, at PCI Express capability+32h.
+pub const PCI_EXP_LNKSTA2: u16 = 0x32;
+
 /// I/O Space Enable (bit 0).
 pub const PCI_CMD_IO: u16 = 0x0001;
 /// Memory Space Enable (bit 1).
@@ -145,10 +156,13 @@ register_bitfields! [u32,
     ],
     /// Link Capabilities dword at PCI Express capability+0Ch.
     pub PCI_EXPRESS_LINK_CAPABILITIES [
+        MAX_SPEED OFFSET(0) NUMBITS(4) [],
+        MAX_WIDTH OFFSET(4) NUMBITS(6) [],
         /// Bit 0 is L0s, bit 1 is L1.
         ASPM_SUPPORT OFFSET(10) NUMBITS(2) [],
         /// Link Status reports Data Link Layer Link Active.
-        DLL_ACTIVE_REPORTING OFFSET(20) NUMBITS(1) []
+        DLL_ACTIVE_REPORTING OFFSET(20) NUMBITS(1) [],
+        PORT_NUMBER OFFSET(24) NUMBITS(8) []
     ],
     /// Slot Capabilities dword at PCI Express capability+14h.
     pub PCI_EXPRESS_SLOT_CAPABILITIES [

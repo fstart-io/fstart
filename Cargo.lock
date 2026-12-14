@@ -1801,6 +1801,7 @@ dependencies = [
  "pci_types",
  "tock-registers",
  "ufmt",
+ "zerocopy",
 ]
 
 [[package]]
