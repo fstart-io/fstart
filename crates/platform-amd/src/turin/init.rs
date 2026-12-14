@@ -333,7 +333,8 @@ impl<V: Variant> Init for Brh<V> {
             fstart_driver_amd::fch::post_native(0x16);
             fstart_arch::x86::boot::halt();
         }
-        let ecam_segments = (live_buses.unwrap_or(ECAM_BUSES) / ECAM_BUSES).clamp(1, 16) as u8;
+        let ecam_segments = (live_buses.unwrap_or(ECAM_BUSES) / ECAM_BUSES)
+            .clamp(1, crate::soc::MAX_PCI_SEGMENTS as u16) as u8;
         fstart_pci::ecam::init_segments(base as usize, ecam_segments.into());
         // SAFETY: BSP owns ACPI MMIO/ECAM programming before console.
         unsafe { acpimmio::enable_acpimmio() };
@@ -459,7 +460,7 @@ impl<V: Variant> Init for Brh<V> {
                 tom: ctx.memory.top_mem,
                 tom2: ctx.memory.top_mem2.unwrap_or(0),
                 ecam_base: ECAM_BASE,
-                ecam_size: u64::from(ECAM_BUSES) * u64::from(ctx.hw.ecam_segments) << 20,
+                ecam_size: (u64::from(ECAM_BUSES) * u64::from(ctx.hw.ecam_segments)) << 20,
                 phys_addr_bits: x86::physical_address_bits() as u8,
                 root_bridges: &bridges,
                 mmio_pairs: df::brh::MMIO_PAIRS,

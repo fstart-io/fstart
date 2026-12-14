@@ -173,16 +173,11 @@ async fn hotplug<V: super::Variant>(
     if unsafe { fch::smbus::i2c_for_smu(ctx.timer) }.is_err() {
         fstart_log::error!("dxio: I2C0 not ready for the SMU hotplug firmware");
     }
-    let mut all_ok = true;
-    for smu in sockets {
-        if let Err(error) = hotplug::enable_v11(smu, policy).await {
-            let detail = alloc::format!("{error:?}");
-            fstart_log::error!("dxio: hotplug start: {}", detail.as_str());
-            all_ok = false;
-            continue;
-        }
-    }
-    if !all_ok {
+    // AGESA 0x3FE8: the table goes to every socket, Enable goes to socket 0
+    // only (which drives FCH I2C0).
+    if let Err(error) = hotplug::enable_v11(sockets[0], policy).await {
+        let detail = alloc::format!("{error:?}");
+        fstart_log::error!("dxio: hotplug start: {}", detail.as_str());
         return Ok(());
     }
     // The SMU may hide the slots' bridges shortly after the start.

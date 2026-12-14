@@ -124,7 +124,7 @@ pub fn ivrs(inputs: &Inputs, windows: &[GsiWindow]) -> Option<Vec<u8>> {
         .map(|(&(_, rb, iommu), devices)| fstart_acpi::ivrs::Iommu {
             device_id: bdf(*rb.root.buses().start(), 0, 2),
             capability_offset: CAPABILITY,
-            segment: inputs.pci.segment,
+            segment: rb.root.info().segment,
             base: iommu.base,
             registers: iommu.registers,
             devices,

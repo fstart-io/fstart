@@ -925,8 +925,35 @@ fn every_table_names_the_one_pci_segment() {
     // The segment of the MCFG's one allocation and of the first IVHD.
     assert_eq!(table(b"MCFG")[52..54], 1u16.to_le_bytes());
     assert_eq!(table(b"IVRS")[48 + 16..48 + 18], 1u16.to_le_bytes());
-    // The MCFG has no ECAM for a root bridge of another segment.
-    assert!(build(&Inputs { pci: PCI, ..inputs }).is_err());
+    // Multi-segment: root on segment 1 with `inputs.pci` on segment 0 emits
+    // two MCFG allocations (segments 0 and 1) and keeps `_SEG`/IVHD on 1.
+    let multi = build(&Inputs { pci: PCI, ..inputs }).unwrap();
+    let multi_mcfg = multi
+        .extra
+        .iter()
+        .find(|t| &t[..4] == b"MCFG")
+        .unwrap()
+        .as_slice();
+    assert_eq!(multi_mcfg.len(), 44 + 2 * 16);
+    assert_eq!(multi_mcfg[52..54], 0u16.to_le_bytes());
+    assert_eq!(multi_mcfg[68..70], 1u16.to_le_bytes());
+    // A root bridge outside `MAX_PCI_SEGMENTS` is refused.
+    let out_of_range = fstart_pci::PciRoot::new(
+        PciRootInfo {
+            segment: crate::soc::MAX_PCI_SEGMENTS as u16,
+            ..PCI
+        },
+        [fstart_pci::PciRole::Window.mmio(0xe000_0000, 0x1000_0000)],
+    )
+    .unwrap();
+    let bad = [root_bridge(
+        0,
+        &out_of_range,
+        0xfeb0_0000,
+        Some(IOMMU),
+        false,
+    )];
+    assert!(build(&self::inputs(&ACPI, &cpus, &bad, &board)).is_err());
 }
 
 /// The table with `signature`: the first match whose length and

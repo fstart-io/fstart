@@ -480,15 +480,22 @@ pub fn build(inputs: &Inputs) -> Result<Tables, AmlError> {
     if inputs.cpus.is_empty() {
         return Err(AmlError::InvalidOperand);
     }
-    // One PCI segment: the MCFG has the ECAM of `inputs.pci` alone, so
-    // `_SEG` and the IVRS name its segment and no root bridge is outside it.
-    if (inputs.root_bridges.iter()).any(|rb| rb.root.info().segment != inputs.pci.segment) {
-        return Err(AmlError::InvalidOperand);
+    // Every root bridge must fall inside the contiguous ECAM segments starting
+    // at `inputs.pci` (up to `MAX_PCI_SEGMENTS`).
+    let base_seg = inputs.pci.segment;
+    let mut max_seg = base_seg;
+    for rb in inputs.root_bridges {
+        let seg = rb.root.info().segment;
+        if seg < base_seg || usize::from(seg - base_seg) >= crate::soc::MAX_PCI_SEGMENTS {
+            return Err(AmlError::InvalidOperand);
+        }
+        max_seg = max_seg.max(seg);
     }
+    let mcfg_segments = crate::soc::segments(inputs.pci, max_seg - base_seg + 1);
     let windows = fixed::gsi_windows(inputs.fch_ioapic_id, inputs.root_bridges);
     let dsdt = dsdt::build(inputs, &windows)?;
     let board = inputs.board;
-    let extra = core::iter::once(fstart_acpi::build_mcfg(&[inputs.pci]))
+    let extra = core::iter::once(fstart_acpi::build_mcfg(&mcfg_segments))
         .chain(
             inputs
                 .numa

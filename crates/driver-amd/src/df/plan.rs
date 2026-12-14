@@ -583,17 +583,35 @@ pub fn plan_for<const RB: usize, const MMIO: usize, const IO: usize>(
         None if n == 1 => io_w[p] = Some(Window::new(0, IO_SPACE)),
         None => {
             let q = (0xF000 / n) & !0xFFF;
-            let mut cursor = q + IO_LEGACY;
-            let mut k = 0;
-            for &i in order.iter() {
-                if i == p {
-                    io_w[i] = Some(Window::new(0, q + IO_LEGACY));
-                    continue;
+            if q == 0 {
+                // More than 15 root bridges: primary takes legacy 0..0x1000,
+                // remaining bridges get 4 KiB each until 0x10000 is exhausted.
+                io_w[p] = Some(Window::new(0, IO_LEGACY));
+                let mut cursor = IO_LEGACY;
+                for &i in order.iter() {
+                    if i == p {
+                        continue;
+                    }
+                    if cursor + 0x1000 <= IO_SPACE {
+                        io_w[i] = Some(Window::new(cursor, 0x1000));
+                        cursor += 0x1000;
+                    }
                 }
-                let sz = if k == n - 2 { IO_SPACE - cursor } else { q };
-                io_w[i] = Some(Window::new(cursor, sz));
-                cursor += sz;
-                k += 1;
+            } else {
+                let mut cursor = q + IO_LEGACY;
+                let mut k = 0;
+                for &i in order.iter() {
+                    if i == p {
+                        io_w[i] = Some(Window::new(0, q + IO_LEGACY));
+                        continue;
+                    }
+                    let sz = if k == n - 2 { IO_SPACE - cursor } else { q };
+                    if sz > 0 {
+                        io_w[i] = Some(Window::new(cursor, sz));
+                        cursor += sz;
+                    }
+                    k += 1;
+                }
             }
         }
         Some(sizes) => {
