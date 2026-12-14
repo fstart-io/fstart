@@ -168,6 +168,16 @@ pub fn launch_order<const N: usize>(
     super::thread_launch::order(map, 16)
 }
 
+/// Every AP of one socket's `map` in release order. Set `skip_bsp` on
+/// socket 0 (whose first thread is the running BSP) and `false` on peer
+/// sockets.
+pub fn launch_order_socket<const N: usize>(
+    map: &crate::apob::rs::CoreMap,
+    skip_bsp: bool,
+) -> Result<heapless::Vec<Launch, N>, LaunchError> {
+    super::thread_launch::order_socket(map, 16, skip_bsp)
+}
+
 pub fn release(smn: &impl SmnAccess, ap: Launch) -> bool {
     super::thread_launch::release(smn, thread_enable(ap.ccd), ap.bit)
 }

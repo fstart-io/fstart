@@ -19,7 +19,7 @@ register_bitfields![u8,
         PRESENT OFFSET(7) NUMBITS(1) []
     ]
 ];
-pub const MAX_POSITIONS: usize = 24;
+pub const MAX_POSITIONS: usize = 48;
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 pub struct SpdRecord {
@@ -111,19 +111,26 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
     };
     let dimms = spd.byte(0x30)?;
     let channels = spd.byte(0x31)?;
-    let count = usize::from(dimms) * usize::from(channels);
+    let per_socket = usize::from(dimms) * usize::from(channels);
+    let count = usize::from(dmi.byte(0x31)?);
+    let sockets = if per_socket != 0 && count.is_multiple_of(per_socket) {
+        count / per_socket
+    } else {
+        0
+    };
     let kind = dmi.byte(0x30)?;
     if dimms == 0
         || dimms > 2
         || channels == 0
         || channels > 12
-        || dmi.byte(0x31)? as usize != count
+        || !matches!(sockets, 1 | 2)
         || kind & 0x7f != 0x22
         || spd.bytes().len() < 0x34
         || !(spd.bytes().len() - 0x34).is_multiple_of(size_of::<SpdRecord>())
     {
         return Err(bad());
     }
+    let sockets = sockets as u8;
     let capacity = (spd.bytes().len() - 0x34) / size_of::<SpdRecord>();
     if capacity < count || capacity > MAX_POSITIONS {
         return Err(bad());
@@ -142,7 +149,7 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
         if brh && r.present == 0 {
             continue;
         }
-        if r.socket != 0
+        if r.socket >= sockets
             || r.channel >= channels
             || r.dimm >= dimms
             || r.present > 1
@@ -158,7 +165,7 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
     }
     let positions = dmi.slice::<Position>(0x34, count)?;
     for (i, p) in positions.iter().enumerate() {
-        if p.socket() != 0
+        if p.socket() >= sockets
             || p.channel() >= channels
             || p.dimm() >= dimms
             || p.configured_mts().is_none()
