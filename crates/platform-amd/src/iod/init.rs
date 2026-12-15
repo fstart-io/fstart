@@ -1,221 +1,111 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SoC on the flow: its silicon steps at the flow's phases and the
-//! socket's services.
+//! The IOD SoCs' silicon steps for the SP3 flow glue
+//! ([`crate::sp3::soc::Steps`]): the shared DF3/NBIO/SMU/DXIO/CCX sequences
+//! of [`super::silicon`] with the die's `V`.
 use super::silicon::Silicon;
-use super::{Iod, State, Variant};
-use crate::flow::{Ctx, Mapped, Reserved, Silicon as Up, Tables};
-use crate::soc::{Entered, Fabric, Init};
-use crate::sp3::flow::step;
-use crate::sp3::silicon::{Identity, steps};
-use crate::sp3::soc as sp3;
-use fstart_arch::x86::cpu::msr::NativeMsr;
-use fstart_arch::x86::mp::MpHandle;
-use fstart_core::description::PciRootInfo;
-use fstart_driver_amd::ccx::tsc::Tsc;
-use fstart_driver_amd::ccx::{init::Threads, mp::Fam17hCpu};
-use fstart_driver_amd::df::plan::RootBridgePlan;
+use super::{Iod, Variant};
+use crate::sp3::silicon::hw;
+use crate::sp3::soc::{Engines, Steps, flow_soc};
+use fstart_driver_amd::ccx::init::Threads;
 use fstart_driver_amd::df::v3::Df3;
-use fstart_driver_amd::psp;
-use fstart_pci::{PciAddress, PciEcam};
+use fstart_driver_amd::nbio::Nbio;
+use fstart_pci::pcie::FabricPolicy;
 
-impl<V: Variant> Init for Iod<V> {
+impl<V: Variant> Steps for Iod<V> {
     const NAME: &'static str = V::NAME;
+    type Fabric = Df3;
+    type Silicon = Silicon;
+    const PCIE: Option<FabricPolicy> = Some(FabricPolicy::SERVER);
 
-    type Config = sp3::Config;
-    type Identity = Identity;
-    type Hw = sp3::Hw;
-    /// The DXIO engines of the board's lanes.
-    type Lanes<'a> = &'a sp3::Engines;
-    type Runtime = ();
-    type FchUp = State;
-    type Trained = State;
-    type Chipset = State;
-    type Cpu = Fam17hCpu<Self, Threads>;
-    type State = State;
-
-    /// ECAM, then the reset tasks of socket 0's FCH.
-    fn enter(config: &sp3::Config, _: &NativeMsr) -> Entered<Self> {
-        sp3::enter(config)
+    fn df_init(soc: &mut crate::sp3::silicon::Ctx) -> Result<(), &'static str> {
+        Silicon::df_init::<V>(soc)
     }
 
-    fn identify(hw: &sp3::Hw, _: &sp3::Config, _: Option<Tsc>) -> Result<Identity, &'static str> {
-        sp3::check_identity(hw)
+    fn nbio_early(soc: &mut crate::sp3::silicon::Ctx) -> Result<Silicon, &'static str> {
+        Silicon::nbio_early::<V>(soc)
     }
 
-    fn pci_segment(hw: &sp3::Hw) -> PciRootInfo {
-        hw.pci_root
+    fn smu_init(soc: &mut crate::sp3::silicon::Ctx, si: &mut Silicon) -> Result<(), &'static str> {
+        Silicon::smu_init::<V>(soc, si)
     }
 
-    fn psp(hw: &sp3::Hw) -> psp::Variant {
-        hw.identity.silicon().into()
+    fn fch_secondaries(
+        soc: &mut crate::sp3::silicon::Ctx,
+        si: &Silicon,
+    ) -> Result<(), &'static str> {
+        Silicon::fch_secondaries::<V>(soc, si)
     }
 
-    /// The fabric, NBIO, the SMU and the secondary FCHs: everything up to
-    /// DXIO. The board reads its detect pads and programs its GPIO table
-    /// next.
-    fn init_fch(ctx: &Ctx<'_, Self>) -> Result<State, &'static str> {
-        let mut soc = sp3::fabric::<Df3, Self>(ctx)?;
-        step(0x21, "DF init");
-        Silicon::df_init::<V>(&mut soc)?;
-        step(0x30, "NBIO early");
-        let mut si = Silicon::nbio_early::<V>(&mut soc)?;
-        step(0x31, "SMU");
-        Silicon::smu_init::<V>(&mut soc, &mut si)?;
-        step(0x32, "FCH secondaries, USB");
-        Silicon::fch_secondaries::<V>(&mut soc, &si)?;
-        Ok(State::new(soc, si))
+    fn dxio<'a>(
+        soc: &'a mut crate::sp3::silicon::Ctx,
+        si: &'a Silicon,
+        engines: &'a Engines,
+    ) -> impl core::future::Future<Output = Result<(), &'static str>> + 'a {
+        Silicon::dxio::<V>(soc, si, engines)
     }
 
-    async fn train_dxio<'a, 'b>(
-        _: &'a Ctx<'a, Self>,
-        mut state: State,
-        engines: Self::Lanes<'b>,
-    ) -> Result<State, &'static str> {
-        step(0x38, "DXIO");
-        Silicon::dxio::<V>(&mut state.soc, &state.si, engines).await?;
-        Ok(state)
-    }
-
-    fn init_chipset(_: &Ctx<'_, Self>, state: State, (): ()) -> Result<State, &'static str> {
-        step(0x40, "FCH env");
-        steps::fch_env(&state.soc);
-        Silicon::fch_env::<V>(&state.soc, &state.si)?;
-        Ok(state)
+    fn fch_env(soc: &crate::sp3::silicon::Ctx, si: &Silicon) -> Result<(), &'static str> {
+        Silicon::fch_env::<V>(soc, si)
     }
 
     fn cpu_driver(
-        _: &Ctx<'_, Self>,
-        state: &mut State,
+        soc: &mut crate::sp3::silicon::Ctx,
+        si: &mut Silicon,
         microcode: Option<&'static [u8]>,
-    ) -> Result<Self::Cpu, &'static str> {
-        step(0x50, "MP and CCX");
-        let threads = Silicon::cpu_driver::<V>(&mut state.soc, &mut state.si, microcode)?;
-        Ok(Fam17hCpu::multi_socket(
-            Self::NAME,
-            threads,
-            fstart_driver_amd::ccx::init::thread_init,
-        ))
+    ) -> Result<Threads, &'static str> {
+        Silicon::cpu_driver::<V>(soc, si, microcode)
     }
 
-    fn threads(_: &Ctx<'_, Self>, state: &State) -> Result<u16, &'static str> {
-        Ok(Silicon::threads(&state.si))
+    fn threads(si: &Silicon) -> u16 {
+        Silicon::threads(si)
     }
 
-    fn release_aps(_: &Ctx<'_, Self>, state: &State, aps: u16) -> Result<(), u32> {
-        Silicon::release_aps::<V>(&state.soc, &state.si, aps)
+    fn release_aps(soc: &crate::sp3::silicon::Ctx, si: &Silicon, aps: u16) -> Result<(), u32> {
+        Silicon::release_aps::<V>(soc, si, aps)
     }
 
-    fn use_sipi_ap_launch(_: &Ctx<'_, Self>, state: &State) -> bool {
-        state.soc.retained_locks
-    }
-
-    fn cpu_errors(cpu: &Self::Cpu) -> u32 {
-        cpu.errors()
+    fn use_sipi(soc: &crate::sp3::silicon::Ctx) -> bool {
+        soc.retained_locks
     }
 
     fn cpus_up(
-        _: &Ctx<'_, Self>,
-        mut state: State,
-        mp: &MpHandle,
+        soc: &mut crate::sp3::silicon::Ctx,
+        si: &mut Silicon,
+        mp: &fstart_arch::x86::mp::MpHandle,
         apic_ids: &[u32],
-    ) -> Result<State, &'static str> {
-        Silicon::cpus_up::<V>(&mut state.soc, &mut state.si, mp, apic_ids)?;
-        Ok(state)
-    }
-
-    fn before_enumeration(_: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
-        step(0x60, "PCI enumeration");
-        Silicon::pci_pre::<V>(&mut state.soc, &mut state.si)
-    }
-
-    fn fabric<'a>(_: &Ctx<'_, Self>, state: &'a State) -> Fabric<'a> {
-        state.fabric()
-    }
-
-    fn display_port(_: &Ctx<'_, Self>, state: &State, _: &PciEcam) -> Option<PciAddress> {
-        state.display_port()
-    }
-
-    fn route_legacy_vga(_: &Ctx<'_, Self>, state: &State, root: &RootBridgePlan) {
-        state.route_legacy_vga::<Df3>(root);
-    }
-
-    fn after_resources(_: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
-        Silicon::pci_post(&state.soc, &state.si)
-    }
-
-    fn ready_to_boot(_: &Ctx<'_, Self>, _: &mut State, _: &PciEcam) -> Result<(), &'static str> {
-        Ok(())
-    }
-
-    /// ReadyToBoot (SOC_DF §3.7, PSP_APOB §3.4, FCH_SP3 §2.3): the FCH late
-    /// tasks, the DF's extended config off, PSP LockDFReg, and BootDone
-    /// last, before the APs are parked.
-    fn finalize(_: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
-        step(0x80, "ReadyToBoot");
-        steps::ready_to_boot(&state.soc, || Silicon::fch_late::<V>(&state.soc, &state.si))
-    }
-
-    /// BootDone is the last command of [`Init::finalize`].
-    fn boot_done(_: &Ctx<'_, Self>, _: &mut State) -> Result<(), &'static str> {
-        Ok(())
-    }
-}
-
-impl<V: Variant> crate::flow::Soc for Iod<V> {
-    const TSEG_SIZE: u32 = crate::sp3::smm::TSEG_SIZE as u32;
-    const PCIE: Option<fstart_pci::pcie::FabricPolicy> =
-        Some(fstart_pci::pcie::FabricPolicy::SERVER);
-    type Flow = sp3::Flow;
-
-    fn map(
-        hw: &mut sp3::Hw,
-        config: &mut sp3::Config,
-        board: &crate::board::Facts,
-        msr: &NativeMsr,
-        _: Tsc,
-    ) -> Result<Mapped<Self>, &'static str> {
-        sp3::map(hw, config, board, msr)
-    }
-
-    /// EINJ's scratch pages, selected with the live routing map.
-    fn smm_memory(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<Reserved, &'static str> {
-        sp3::smm_memory(ctx.memory.e820, state)
-    }
-
-    fn install_smm(
-        ctx: &Ctx<'_, Self>,
-        state: &mut State,
-        mp: &MpHandle,
-        flow: &sp3::Flow,
     ) -> Result<(), &'static str> {
-        let usb = (
-            Silicon::usb_buses(&state.soc, &state.si)?,
-            Silicon::usb_bus_count(&state.soc),
-        );
-        sp3::install_smm(ctx.board, state, mp, flow, usb)
+        Silicon::cpus_up::<V>(soc, si, mp, apic_ids)
     }
 
-    fn tables(
-        ctx: &Ctx<'_, Self>,
-        silicon: &mut Up<Self>,
-        pci: &PciEcam,
-        flow: &sp3::Flow,
-        smbios: &fstart_acpi::smbios::SmbiosIdentity<'_>,
-        acpi: crate::acpi::Board,
-    ) -> Tables {
-        let numa = Silicon::numa::<V>(&silicon.state.soc, &silicon.state.si);
-        let nbios = silicon.state.si.nbios.clone();
-        sp3::tables(ctx.board, silicon, (numa, &nbios), pci, flow, smbios, acpi)
+    fn pci_pre(soc: &mut crate::sp3::silicon::Ctx, si: &mut Silicon) -> Result<(), &'static str> {
+        Silicon::pci_pre::<V>(soc, si)
     }
 
-    fn launch(
-        handoff: fstart_payload::Handoff<'_>,
-        _: &Ctx<'_, Self>,
-        state: &State,
-        flow: &sp3::Flow,
-        options: &fstart_options::Report,
-    ) -> ! {
-        sp3::launch(handoff, state, flow, options)
+    fn pci_post(soc: &crate::sp3::silicon::Ctx, si: &Silicon) -> Result<(), &'static str> {
+        Silicon::pci_post(soc, si)
+    }
+
+    fn fch_late(soc: &crate::sp3::silicon::Ctx, si: &Silicon) -> Result<(), &'static str> {
+        Silicon::fch_late::<V>(soc, si)
+    }
+
+    fn usb_buses(soc: &crate::sp3::silicon::Ctx, si: &Silicon) -> Result<[u8; 8], &'static str> {
+        Silicon::usb_buses(soc, si)
+    }
+
+    fn usb_bus_count(soc: &crate::sp3::silicon::Ctx) -> u8 {
+        Silicon::usb_bus_count(soc)
+    }
+
+    fn numa(soc: &crate::sp3::silicon::Ctx, si: &Silicon) -> Option<crate::sp3::silicon::NumaPlan> {
+        Silicon::numa::<V>(soc, si)
+    }
+
+    fn nbios(
+        si: &Silicon,
+    ) -> heapless::Vec<Nbio<hw::Pci>, { fstart_driver_amd::df::topology::MAX_ROOT_BRIDGES }> {
+        si.nbios.clone()
     }
 }
+
+flow_soc!((V: Variant) Iod<V>, Silicon);

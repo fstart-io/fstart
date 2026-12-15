@@ -25,13 +25,15 @@ pub mod links;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) mod mpio;
 pub mod numa;
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) mod power;
 pub mod smm;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 mod tables;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub use init::Hw;
 #[cfg(all(feature = "bundle", target_os = "none"))]
-pub(crate) use init::{Einj, install_psp_smm, psp_einj, psp_session_at, warn_smu_error};
+pub(crate) use init::{Einj, install_psp_smm, psp_einj, psp_session_at};
 
 use core::marker::PhantomData;
 

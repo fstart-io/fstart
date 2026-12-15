@@ -14,6 +14,15 @@
 //! [`after_training`] and [`set_bridge_visible`].
 use super::ioapic::Route;
 use super::iohc::{IohcBridgeCntl, NB_BUS_NUM_CNTL, NbBusNumCntl, iohc_bridge_cntl};
+use super::iommu::{
+    ClockA, ClockB, Command, Control5, CreditMode, EFR_SHADOW0, EFR_SHADOW1, EfrShadow0,
+    EfrShadow1, ErrorRule, Filter, IOAGR_CREDIT_MODE, IOAGR_CREDITS, IOAGR_READ_CREDIT,
+    IOAGR_SUPPORT, IOAGR_WRITE_CREDIT, IOMMU_L1, Interrupt, IoagrCredit, IommuMisc, L1Clock,
+    L1Control2, L1Control4, L1Feature, L1Misc, L1SdpClkreq, L1Support, L2_CLOCK, L2_COMMAND,
+    L2_ERROR_RULE, L2_FILTER, L2_INTERRUPT, L2_MISC, L2_MISC_CONTROL, L2_PAGE_SIZE, L2_PARTIAL,
+    L2_WALKER, L2A_CLOCK, L2A_EFR_SHADOW0, L2A_EFR_SHADOW1, L2A_ERROR_RULE, L2A_FILTER,
+    L2A_PAGE_SIZE, L2Misc, PageSize, ReadCredit, Walker, WriteCredit,
+};
 use crate::smn::{Smn, SmnAccess, SmnReg, SmnRegister};
 use crate::table;
 use fstart_pci::ConfigRegionAccess;
@@ -385,166 +394,6 @@ pub fn set_bridge_visible<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, lbid: u8
     });
 }
 
-register_bitfields![u32,
-    /// L2 `IOMMU_INTERRUPT` (D0F2x7C).
-    Interrupt [
-        PIN OFFSET(0) NUMBITS(3) []
-    ],
-    /// D0F2x50 IOMMU misc.
-    IommuMisc [
-        HT_ATS_RESERVED OFFSET(22) NUMBITS(1) []
-    ],
-    /// L1 control 4 (+0xC8).
-    L1Control4 [
-        MULTIPLE_ATS OFFSET(0) NUMBITS(1) [],
-        TIMEOUT_EXTEND OFFSET(2) NUMBITS(1) []
-    ],
-    /// L1 misc (+0x1C).
-    L1Misc [
-        FORCE_INVALID_FILTER OFFSET(6) NUMBITS(1) [],
-        DISABLE_4K_WAIT OFFSET(12) NUMBITS(1) [],
-        ENABLE_NW OFFSET(17) NUMBITS(1) []
-    ],
-    /// L1 feature control (+0x9C).
-    L1Feature [
-        PMR_LOCK OFFSET(1) NUMBITS(1) [],
-        EXE_LOCK OFFSET(2) NUMBITS(1) []
-    ],
-    /// L1 control 2 (+0x38).
-    L1Control2 [
-        RESPONSE_MODE OFFSET(24) NUMBITS(3) [],
-        NONCONSUMED_ERROR OFFSET(27) NUMBITS(1) [],
-        CONSUMED_ERROR OFFSET(28) NUMBITS(1) []
-    ],
-    /// L1 wake (+0xD4).
-    L1Wake [
-        DMA OFFSET(0) NUMBITS(1) []
-    ],
-    /// L1 clock control (+0xCC).
-    L1Clock [
-        DMA OFFSET(4) NUMBITS(1) [],
-        CACHE OFFSET(5) NUMBITS(1) [],
-        SLAVE OFFSET(6) NUMBITS(1) [],
-        PERF OFFSET(8) NUMBITS(1) [],
-        MEMORY OFFSET(9) NUMBITS(1) [],
-        REG OFFSET(10) NUMBITS(1) [],
-        HOSTREQ OFFSET(11) NUMBITS(1) [],
-        DMARSP OFFSET(12) NUMBITS(1) [],
-        HOSTRSP OFFSET(13) NUMBITS(1) [],
-        SION OFFSET(14) NUMBITS(1) [],
-        HYSTERESIS OFFSET(15) NUMBITS(8) [],
-        L2 OFFSET(31) NUMBITS(1) []
-    ],
-    /// IOAGR L1 XT support (0x153000DC).
-    L1Support [
-        XT OFFSET(5) NUMBITS(1) []
-    ],
-    /// IOAGR credit mode (0x1530010C).
-    CreditMode [
-        RELOCATE OFFSET(31) NUMBITS(1) []
-    ],
-    /// IOAGR VC7 credits (0x15300118, 0x15300120).
-    Credit7 [
-        VC7 OFFSET(24) NUMBITS(8) []
-    ],
-    /// IOAGR read credits (0x15300124).
-    ReadCredit [
-        VC4 OFFSET(16) NUMBITS(4) []
-    ],
-    /// IOAGR write credits (0x15300128).
-    WriteCredit [
-        VC4 OFFSET(16) NUMBITS(4) [],
-        VC6 OFFSET(24) NUMBITS(4) []
-    ],
-    /// L2 error rule lock (0x13F01200, 0x157000C0).
-    ErrorRule [
-        LOCK OFFSET(0) NUMBITS(1) []
-    ],
-    /// Supported page sizes (0x157000D0, 0x13F01250).
-    PageSize [
-        GUEST OFFSET(0) NUMBITS(7) [],
-        HOST OFFSET(8) NUMBITS(7) []
-    ],
-    /// L2 control 5 (0x13F01130).
-    Control5 [
-        PARTIAL_GUEST OFFSET(12) NUMBITS(7) []
-    ],
-    /// L2 misc (0x13F0111C).
-    L2Misc [
-        ATS_IW OFFSET(0) NUMBITS(1) [],
-        MASK_NW OFFSET(1) NUMBITS(1) [],
-        ATOMIC_FILTER OFFSET(2) NUMBITS(1) []
-    ],
-    /// L2 command control (0x13F01158).
-    Command [
-        FLUSH_WAIT OFFSET(1) NUMBITS(1) [],
-        FLUSH_INVALIDATE OFFSET(2) NUMBITS(1) []
-    ],
-    /// L2 filter control (0x13F0114C, 0x15700088).
-    Filter [
-        BYPASS OFFSET(0) NUMBITS(1) []
-    ],
-    /// L2 table walker control (0x13F01150).
-    Walker [
-        COHERENT OFFSET(6) NUMBITS(1) [],
-        PREFETCH OFFSET(8) NUMBITS(1) [],
-        RANGE OFFSET(12) NUMBITS(3) [],
-        NESTED OFFSET(25) NUMBITS(1) []
-    ],
-    /// L2A clock control (0x157000CC).
-    ClockA [
-        REG_DISABLE OFFSET(0) NUMBITS(1) [],
-        DYNAMIC_DISABLE OFFSET(1) NUMBITS(1) [],
-        CACHE_DISABLE OFFSET(2) NUMBITS(1) []
-    ],
-    /// The EFR shadow (D0F2x80, L2A 0x15704330) as RS has it.
-    EfrShadow0 [
-        SNP_AVIC OFFSET(18) NUMBITS(3) [],
-        GAM OFFSET(21) NUMBITS(3) []
-    ],
-    /// D0F2x84, L2A 0x15704334.
-    EfrShadow1 [
-        INVALIDATE_ALL OFFSET(19) NUMBITS(1) [],
-        SNP OFFSET(31) NUMBITS(1) []
-    ],
-    /// L2B clock control (0x13F01240).
-    ClockB [
-        REG_DISABLE OFFSET(0) NUMBITS(1) [],
-        DYNAMIC_DISABLE OFFSET(1) NUMBITS(1) [],
-        MISC_DISABLE OFFSET(2) NUMBITS(1) [],
-        CACHE_DISABLE OFFSET(3) NUMBITS(1) []
-    ]
-];
-
-/// The IOMMU L1s of an RS IOS: PCIE0, PCIE1 and IOAGR.
-pub const IOMMU_L1: [u32; 3] = [0x1470_0000, 0x14b0_0000, 0x1530_0000];
-const L2_INTERRUPT: SmnReg<Interrupt::Register> = SmnReg::new(0x13f0_007c);
-const L2_MISC: SmnReg<IommuMisc::Register> = SmnReg::new(0x13f0_0050);
-const L2_MISC_CONTROL: SmnReg<L2Misc::Register> = SmnReg::new(0x13f0_111c);
-const L2_PARTIAL: SmnReg<Control5::Register> = SmnReg::new(0x13f0_1130);
-const L2_FILTER: SmnReg<Filter::Register> = SmnReg::new(0x13f0_114c);
-const L2_WALKER: SmnReg<Walker::Register> = SmnReg::new(0x13f0_1150);
-const L2_COMMAND: SmnReg<Command::Register> = SmnReg::new(0x13f0_1158);
-const L2_ERROR_RULE: SmnReg<ErrorRule::Register> = SmnReg::new(0x13f0_1200);
-const L2_CLOCK: SmnReg<ClockB::Register> = SmnReg::new(0x13f0_1240);
-const L2_PAGE_SIZE: SmnReg<PageSize::Register> = SmnReg::new(0x13f0_1250);
-const L2A_FILTER: SmnReg<Filter::Register> = SmnReg::new(0x1570_0088);
-const L2A_ERROR_RULE: SmnReg<ErrorRule::Register> = SmnReg::new(0x1570_00c0);
-const L2A_CLOCK: SmnReg<ClockA::Register> = SmnReg::new(0x1570_00cc);
-const L2A_PAGE_SIZE: SmnReg<PageSize::Register> = SmnReg::new(0x1570_00d0);
-const IOAGR_SUPPORT: SmnReg<L1Support::Register> = SmnReg::new(0x1530_00dc);
-const EFR_SHADOW0: SmnReg<EfrShadow0::Register> = SmnReg::new(super::iommu::EFR_SHADOW0.address());
-const EFR_SHADOW1: SmnReg<EfrShadow1::Register> = SmnReg::new(super::iommu::EFR_SHADOW1.address());
-const L2A_EFR_SHADOW0: SmnReg<EfrShadow0::Register> =
-    SmnReg::new(super::iommu::L2A_EFR_SHADOW0.address());
-const L2A_EFR_SHADOW1: SmnReg<EfrShadow1::Register> =
-    SmnReg::new(super::iommu::L2A_EFR_SHADOW1.address());
-const IOAGR_CREDIT_MODE: SmnReg<CreditMode::Register> = SmnReg::new(0x1530_010c);
-const IOAGR_CREDIT7: [SmnReg<Credit7::Register>; 2] =
-    [SmnReg::new(0x1530_0118), SmnReg::new(0x1530_0120)];
-const IOAGR_READ_CREDIT: SmnReg<ReadCredit::Register> = SmnReg::new(0x1530_0124);
-const IOAGR_WRITE_CREDIT: SmnReg<WriteCredit::Register> = SmnReg::new(0x1530_0128);
-
 /// The IOMMU L1 and L2 policy of an IOS, before any device masters (openSIL
 /// `NbioIommuTbl.h`, Genoa B0; the Siena vendor firmware leaves the same
 /// state except the NW bits, with `dense`). The EFR shadows keep SNP, AVIC
@@ -569,14 +418,14 @@ pub fn iommu_init<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, dense: bool, clo
                     + L1Control2::NONCONSUMED_ERROR::SET
                     + L1Control2::CONSUMED_ERROR::SET,
             );
-        nbio.reg::<L1Wake::Register>(SmnReg::new(l1 + 0xd4))
-            .modify(L1Wake::DMA::SET);
+        nbio.reg::<L1SdpClkreq::Register>(SmnReg::new(l1 + 0xd4))
+            .modify(L1SdpClkreq::DMA::SET);
     }
     // The credits change with the relocation mode set, then it is cleared.
     nbio.reg(IOAGR_CREDIT_MODE)
         .modify(CreditMode::RELOCATE::SET);
-    for credit in IOAGR_CREDIT7 {
-        nbio.reg(credit).modify(Credit7::VC7.val(1));
+    for credit in IOAGR_CREDITS {
+        nbio.reg(credit).modify(IoagrCredit::VC7.val(1));
     }
     nbio.reg(IOAGR_READ_CREDIT).modify(ReadCredit::VC4.val(1));
     nbio.reg(IOAGR_WRITE_CREDIT)

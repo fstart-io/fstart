@@ -336,54 +336,19 @@ impl<S: DieSoc> crate::flow::Soc for S {
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
         if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
-            use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, spi::flash::Extent};
-            use fstart_driver_amd::window::Window;
-            use tock_registers::interfaces::Readable;
-            let base = _ctx
-                .hw
-                .fch
-                .lpc()
-                .at(lpc::SPI_BASE_ADDRESS)
-                .read(lpc::SpiBase::BASE);
-            handoff.settings = Some(crate::options::settings(_options));
-            if base == SPI_BASE >> 8 {
-                let flash_base = S::LAYOUT.flash.base;
-                let extent = Extent {
-                    offset: (nvram.base - flash_base) as u32,
-                    size: nvram.size as u32,
-                };
-                use spin::mutex::{SpinMutex, SpinMutexGuard};
-                // Taken for good: CrabEFI keeps the store for as long as it
-                // runs.
-                static STORAGE: SpinMutex<Option<crate::options::FlashStorage>> =
-                    SpinMutex::new(None);
-                let storage = SpinMutexGuard::leak(STORAGE.lock());
-                // SAFETY: BSP only. It now hands exclusive ownership of SPI100
-                // to CrabEFI, from DRAM, and writes only the reserved extent.
-                // The command engine must match the ROM view of the FFS.
-                *storage = unsafe {
-                    let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
-                    crate::options::storage(
-                        _ctx.clock,
-                        extent,
-                        (ffs.base - flash_base) as u32,
-                        probe,
-                    )
-                };
-                handoff.variable_storage = storage
-                    .as_mut()
-                    .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-                if handoff.variable_storage.is_some()
-                    && let Some(deferred) = S::DEFERRED_BUFFER
-                {
-                    handoff.deferred_buffer =
-                        Some(fstart_payload::Range::new(deferred.base, deferred.size));
-                }
-            } else {
-                fstart_log::warn!(
-                    "options: SPI100 not decoded at its fixed base, settings are volatile"
-                );
-            }
+            // SAFETY: BSP only, running from DRAM; `S::NVRAM` and `S::LAYOUT.ffs`
+            // are the board's mapped flash regions within `S::LAYOUT.flash.base`,
+            // and launch hands exclusive SPI100 ownership to CrabEFI.
+            let storage = unsafe {
+                crate::options::spi_store(
+                    &_ctx.hw.fch,
+                    _ctx.clock,
+                    nvram,
+                    ffs,
+                    S::LAYOUT.flash.base,
+                )
+            };
+            crate::options::hand_off(&mut handoff, storage, S::DEFERRED_BUFFER, _options);
         }
         fstart_payload::boot(handoff, ())
     }

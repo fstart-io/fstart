@@ -24,7 +24,7 @@ pub fn resolve<C: Clone>(
     fstart_log::option::resolve_into(knobs, &source(nvram), config, report, check);
 }
 
-#[cfg(feature = "payload-uefi")]
+#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) type FlashStorage = fstart_payload::crabefi::settings::FlashStorage<
     fstart_driver_amd::fch::spi::flash::Flash<fstart_driver_amd::ccx::tsc::Tsc>,
 >;
@@ -35,7 +35,7 @@ pub(crate) type FlashStorage = fstart_payload::crabefi::settings::FlashStorage<
 /// # Safety
 /// SPI100 must be decoded at its fixed base. The payload owns it exclusively
 /// and the caller runs from RAM. The extent is reserved for EFI variables.
-#[cfg(feature = "payload-uefi")]
+#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) unsafe fn storage(
     clock: fstart_driver_amd::ccx::tsc::Tsc,
     extent: fstart_driver_amd::fch::spi::flash::Extent,
@@ -54,10 +54,80 @@ pub(crate) unsafe fn storage(
 }
 
 /// The options' CFR form for the payload's menu.
-#[cfg(feature = "payload-uefi")]
+#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) fn settings(options: &Report) -> fstart_payload::crabefi::settings::FirmwareSettings {
     fstart_payload::crabefi::settings::FirmwareSettings {
         cfr: fstart_options::cfr::encode(options),
         cmos: None,
+    }
+}
+
+/// Bind `storage` (and the deferred variable buffer) to the payload's
+/// CrabEFI variable storage and attach the options' form. Without storage
+/// the variables stay volatile.
+#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
+pub(crate) fn hand_off(
+    handoff: &mut fstart_payload::Handoff<'_>,
+    storage: Option<FlashStorage>,
+    deferred: Option<crate::layout::Region>,
+    options: &Report,
+) {
+    use spin::mutex::{SpinMutex, SpinMutexGuard};
+    // Taken for good: the payload keeps the store for as long as it runs.
+    static STORAGE: SpinMutex<Option<FlashStorage>> = SpinMutex::new(None);
+    let slot = SpinMutexGuard::leak(STORAGE.lock());
+    *slot = storage;
+    handoff.settings = Some(settings(options));
+    handoff.variable_storage = slot
+        .as_mut()
+        .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
+    if handoff.variable_storage.is_some()
+        && let Some(deferred) = deferred
+    {
+        handoff.deferred_buffer = Some(fstart_payload::Range::new(deferred.base, deferred.size));
+    }
+}
+
+/// The settings store of `nvram` in the flash window at `flash_base`, if
+/// SPI100 is decoded at its fixed base and reads the FFS window `ffs` as
+/// the ROM window shows it.
+///
+/// # Safety
+/// - BSP only, running from DRAM, handing exclusive ownership of the SPI100
+///   command engine to the payload.
+/// - `nvram` is reserved for EFI variable storage and lies within the flash
+///   window starting at `flash_base`.
+/// - `ffs` is mapped read-only in the ROM window at `ffs.base` for at least
+///   64 bytes and lies within the flash window starting at `flash_base`.
+#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
+pub(crate) unsafe fn spi_store(
+    fch: &impl fstart_driver_amd::fch::FchHw,
+    clock: fstart_driver_amd::ccx::tsc::Tsc,
+    nvram: crate::layout::Region,
+    ffs: crate::layout::Region,
+    flash_base: u64,
+) -> Option<FlashStorage> {
+    use fstart_driver_amd::fch::{SPI_BASE, lpc, spi::flash::Extent};
+    use fstart_driver_amd::window::Window;
+    use tock_registers::interfaces::Readable;
+
+    let base = fch.lpc().at(lpc::SPI_BASE_ADDRESS).read(lpc::SpiBase::BASE);
+    if base != SPI_BASE >> 8 {
+        fstart_log::warn!("options: SPI100 not decoded at its fixed base, settings are volatile");
+        return None;
+    }
+    if ffs.size < 64 {
+        return None;
+    }
+    let extent = Extent {
+        offset: u32::try_from(nvram.base.checked_sub(flash_base)?).ok()?,
+        size: u32::try_from(nvram.size).ok()?,
+    };
+    let ffs_offset = u32::try_from(ffs.base.checked_sub(flash_base)?).ok()?;
+    // SAFETY: caller guarantees `ffs` is mapped for at least 64 bytes and
+    // hands exclusive SPI100 ownership to CrabEFI from DRAM for `extent`.
+    unsafe {
+        let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
+        storage(clock, extent, ffs_offset, probe)
     }
 }
