@@ -595,6 +595,61 @@ fn check_board_update_selector(root: &Path) -> Result<(), String> {
     Err(violations.join("\n"))
 }
 
+/// The only sources that may suppress the MMIO rule in `clippy.toml`
+/// (`disallowed_methods` / `disallowed_types`): the barrier-aware accessors
+/// themselves, and memory that is not MMIO.
+const RAW_VOLATILE_SOURCES: &[&str] = &[
+    "crates/arch/src/x86/boot/car_teardown.rs",
+    "crates/core/src/ffs/trust.rs",
+    "crates/core/src/mmio.rs",
+    "crates/core/src/services/boot_media.rs",
+    "crates/memtest/src/lib.rs",
+];
+
+/// Hardware access goes through `fstart_core::mmio`: no source outside
+/// [`RAW_VOLATILE_SOURCES`] may name the lints that enforce it.
+fn check_mmio_suppressions(root: &Path) -> Result<(), String> {
+    let mut stack: Vec<PathBuf> = ["crates", "boards"]
+        .iter()
+        .map(|dir| root.join(dir))
+        .collect();
+    let mut violations = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in sorted_dir_entries(&dir)? {
+            if entry.is_dir() {
+                if entry.file_name() != Some(OsStr::new("target")) {
+                    stack.push(entry);
+                }
+                continue;
+            }
+            if entry.extension() != Some(OsStr::new("rs")) {
+                continue;
+            }
+            let rel = rel_path(root, &entry);
+            if RAW_VOLATILE_SOURCES.contains(&rel.as_str()) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&entry)
+                .map_err(|e| format!("failed to read {}: {e}", entry.display()))?;
+            for (idx, line) in text.lines().enumerate() {
+                if line.contains("clippy::disallowed_methods")
+                    || line.contains("clippy::disallowed_types")
+                {
+                    violations.push(format!(
+                        "{rel}:{}: suppresses the MMIO rule; use fstart_core::mmio, or add the file to RAW_VOLATILE_SOURCES if it is not MMIO",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations.join("\n"))
+    }
+}
+
 fn is_ab_feature(name: &str) -> bool {
     name.split('-').any(|segment| segment == "ab")
 }
@@ -770,6 +825,7 @@ pub fn run(list: bool) -> Result<(), String> {
         WorkspaceLints,
         WorkspaceDependencies,
         BoardUpdateSelector,
+        MmioSuppressions,
         NoAbCargoFeatures,
         LayoutInvariantUnits,
         Cargo(Command),
@@ -808,6 +864,7 @@ pub fn run(list: bool) -> Result<(), String> {
         Step::WorkspaceLints,
         Step::WorkspaceDependencies,
         Step::BoardUpdateSelector,
+        Step::MmioSuppressions,
         Step::NoAbCargoFeatures,
         Step::LayoutInvariantUnits,
     ];
@@ -818,6 +875,7 @@ pub fn run(list: bool) -> Result<(), String> {
             Step::WorkspaceLints => "Check workspace lint inheritance".to_owned(),
             Step::WorkspaceDependencies => "Check workspace dependency entries".to_owned(),
             Step::BoardUpdateSelector => "Check boards carry no update-selector code".to_owned(),
+            Step::MmioSuppressions => "Check only MMIO accessors suppress the MMIO rule".to_owned(),
             Step::NoAbCargoFeatures => "Check workspace has no A/B Cargo features".to_owned(),
             Step::LayoutInvariantUnits => {
                 "Check layout option keeps compilation units identical".to_owned()
@@ -850,6 +908,7 @@ pub fn run(list: bool) -> Result<(), String> {
                 .map_err(Clone::clone)
                 .and_then(|meta| check_workspace_dependencies_from_metadata(&root, meta)),
             Step::BoardUpdateSelector => check_board_update_selector(&root),
+            Step::MmioSuppressions => check_mmio_suppressions(&root),
             Step::NoAbCargoFeatures => metadata
                 .as_ref()
                 .map_err(Clone::clone)

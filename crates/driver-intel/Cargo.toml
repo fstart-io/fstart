@@ -33,6 +33,7 @@ heapless = { workspace = true }
 tock-registers = { workspace = true }
 ufmt = { workspace = true }
 zerocopy = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 fstart-arch = { workspace = true, features = ["testing"] }
