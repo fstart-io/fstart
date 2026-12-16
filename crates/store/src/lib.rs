@@ -292,7 +292,10 @@ impl Store {
     ///
     /// The entry belongs to this list and nothing else accesses its data
     /// while the returned slice lives.
-    #[allow(clippy::mut_from_ref)]
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "the caller guarantees exclusive access; see the safety contract"
+    )]
     pub unsafe fn bytes_mut(&self, entry: &Entry) -> &mut [u8] {
         // SAFETY: the entry lies within the used size the caller owns; the
         // caller guarantees exclusive access to its data.

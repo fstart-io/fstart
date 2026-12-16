@@ -4,7 +4,10 @@
 //! two byte lanes each); CMD and CLKCTL are per channel (0x800 apart); the
 //! compensation pad targets are per channel (0x100 apart); the rest is
 //! global. Generated from the coreboot header, so field names follow it.
-#![allow(missing_docs)]
+#![expect(
+    missing_docs,
+    reason = "generated from the coreboot header; its field names are the docs"
+)]
 
 use crate::baytrail::iosf::{DDRIO, IosfReg};
 use tock_registers::register_bitfields;

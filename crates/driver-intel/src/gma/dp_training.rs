@@ -299,17 +299,6 @@ pub fn adjusted_train_set(status: LinkStatus, lane_count: u8) -> Result<TrainSet
     adjusted_train_set_with_max(status, lane_count, max_voltage_swing())
 }
 
-/// Train a GMCH DP link using live AUX transactions and source register ops.
-#[allow(dead_code)]
-pub(crate) fn train_gmch_dp(
-    mmio: &Mmio,
-    port: Port,
-    pipe: Pipe,
-    mode: Mode,
-) -> Result<DpLinkConfig, GmaError> {
-    train_gmch_dp_with_retry(mmio, port, pipe, mode, |_| Ok(()), || {})
-}
-
 /// Train a GMCH DP link, trying each usable link setting with rollback between failures.
 ///
 /// libgfxinit's `Enable_Output` loops over `Preferred_Link_Setting` and

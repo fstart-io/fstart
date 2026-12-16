@@ -619,7 +619,10 @@ impl Resources<'_> {
     }
     /// Actual native PEG flow. All mandatory present-card failures are fatal,
     /// even where native merely logged or ignored a timed-out wait.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the DMI link, policies and services PEG init uses"
+    )]
     pub fn init(
         &self,
         dmi: &sa_dmi::Dmi<'_>,

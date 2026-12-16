@@ -29,8 +29,6 @@ pub(crate) fn acpi_mmio_table(generation: Silicon) -> &'static [Op] {
         Silicon::Zp => super::tables::ACPI_MMIO_NAPLES,
         Silicon::Ssp => super::tables::ACPI_MMIO_ROME,
         Silicon::Gn => super::tables::ACPI_MMIO_MILAN,
-        #[allow(unreachable_patterns)]
-        g => not_built(g),
     }
 }
 
@@ -39,7 +37,5 @@ pub(crate) fn sci_map(generation: Silicon) -> &'static [Op] {
         Silicon::Zp => super::tables::SCI_MAP_NAPLES,
         Silicon::Ssp => super::tables::SCI_MAP_ROME,
         Silicon::Gn => super::tables::SCI_MAP_MILAN,
-        #[allow(unreachable_patterns)]
-        g => not_built(g),
     }
 }

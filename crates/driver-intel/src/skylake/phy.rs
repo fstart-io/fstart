@@ -351,7 +351,10 @@ fn initial_drive_comp(
 /// accepted memory PLL and initial RCOMP. Caller must stop on error. This
 /// leaves periodic RCOMP disabled, scrambling off and only initial PHY values;
 /// timing/MAD setup, JEDEC and ALL actual feedback training must still follow.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the register blocks and inputs of MC programming"
+)]
 pub fn program_mc_registers(
     r: &MchRegisters,
     delay: &mut impl DelayNs,

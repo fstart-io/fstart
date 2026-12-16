@@ -346,7 +346,7 @@ pub fn merge(out: &Path, revision: &str, dirs: &[PathBuf]) -> Result<(), String>
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)] // one build of the export loop
+#[expect(clippy::too_many_arguments, reason = "one build of the export loop")]
 fn export_one(
     out: &Path,
     revision: &str,

@@ -34,8 +34,6 @@
 //! Since you only list pins that are GPIO (not Native), the default for
 //! `mode` is `Gpio` — if you list a pin, you want it in GPIO mode.
 
-#![allow(clippy::derivable_impls)]
-
 use fstart_core::ConstVec;
 
 /// Destination for an ICH GPIO event; its enable gate is separate.
@@ -137,48 +135,33 @@ impl Default for GpioMode {
 }
 
 /// GPIO pin direction (only meaningful in GPIO mode).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpioDir {
     /// Pin drives an output (IO_SEL = 0).
+    #[default]
     Output,
     /// Pin reads an input (IO_SEL = 1).
     Input,
 }
 
-impl Default for GpioDir {
-    fn default() -> Self {
-        Self::Output
-    }
-}
-
 /// GPIO output level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpioLevel {
     /// Output driven low / reads as low (LVL = 0).
+    #[default]
     Low,
     /// Output driven high / reads as high (LVL = 1).
     High,
 }
 
-impl Default for GpioLevel {
-    fn default() -> Self {
-        Self::Low
-    }
-}
-
 /// GPIO reset type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpioReset {
     /// Reset on PWROK de-assertion (RST_SEL = 0).
+    #[default]
     Pwrok,
     /// Reset on RSMRST# de-assertion — survives S3/S4 (RST_SEL = 1).
     Rsmrst,
-}
-
-impl Default for GpioReset {
-    fn default() -> Self {
-        Self::Pwrok
-    }
 }
 
 /// Configuration for a single GPIO pin.

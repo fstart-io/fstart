@@ -2,7 +2,10 @@
 //! Sunrise Point PCH register interfaces. No ICH9 compatibility is implied.
 // Ported from per-channel/rank/lane C loops over hardware register arrays,
 // with the source's argument lists.
-#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "index loops walk the per-port arrays in step"
+)]
 pub mod auxiliary;
 pub mod dmi;
 pub mod driver;

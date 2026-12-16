@@ -3461,16 +3461,13 @@ impl PciEcam {
     }
 }
 
-#[allow(unused_unsafe)]
 impl ConfigRegionAccess for PciEcam {
     unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
-        // SAFETY: the caller guarantees that the PCI address and offset are valid.
-        unsafe { self.read32(address, offset) }
+        self.read32(address, offset)
     }
 
     unsafe fn write(&self, address: PciAddress, offset: u16, value: u32) {
-        // SAFETY: the caller guarantees that the PCI address and offset are valid.
-        unsafe { self.write32(address, offset, value) }
+        self.write32(address, offset, value)
     }
 }
 

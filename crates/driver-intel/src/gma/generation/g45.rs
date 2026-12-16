@@ -840,7 +840,6 @@ impl PlaneRegs {
 
 pub(crate) const BLC_PWM_GMCH_CTL: usize = 0x61254;
 pub(crate) const BLC_PWM_GMCH_CTL2: usize = 0x61250;
-#[allow(dead_code)]
 const CPU_BLC_PWM_DUTY_MAX: u32 = 0x0000_ffff;
 pub(crate) const PP_CONTROL_UNLOCK_MASK: u32 = PP_CONTROL::UNLOCK_KEY.val(0xffff).value;
 pub(crate) const PP_CONTROL_UNLOCK_KEY: u32 = PP_CONTROL::UNLOCK_KEY.val(0xabcd).value;

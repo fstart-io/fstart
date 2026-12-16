@@ -501,7 +501,10 @@ impl Engine<'_> {
 
     /// Whole-cycle cleanup followed by the mandatory saved-MR/PDA JEDEC reset.
     /// Unlike first initialization, this preserves measured calibration state.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the training state and profile flags of the cleanup"
+    )]
     pub fn write_leveling_cleanup(
         &self,
         state: &mut CalibrationState,

@@ -195,7 +195,6 @@ fn read_length_extension(
 ///
 /// Source and destination are disjoint; matches within output use other helpers.
 #[inline(always)]
-#[allow(clippy::manual_memcpy)]
 fn copy_within(src: &[u8], si: usize, dst: &mut [u8], di: usize, len: usize) {
     dst[di..di + len].copy_from_slice(&src[si..si + len]);
 }

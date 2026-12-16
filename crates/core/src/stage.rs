@@ -18,7 +18,10 @@ pub const POSTCAR_STAGE_NAME: &str = "postcar";
 /// How stages are laid out for this board.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
-#[allow(clippy::large_enum_variant)] // no_std: can't Box heapless containers
+#[expect(
+    clippy::large_enum_variant,
+    reason = "no_std: can't Box heapless containers"
+)]
 #[cfg(feature = "host")]
 pub enum StageLayout {
     /// Single binary firmware image.

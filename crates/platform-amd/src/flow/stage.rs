@@ -634,12 +634,11 @@ impl<S: Soc> Stage<S, Published<S>> {
         description.acpi_devices = &silicon.devices;
         description.framebuffer = silicon.framebuffer;
         description.pci_root = Some(S::pci_segment(&machine.hw));
-        #[allow(unused_mut)]
-        let mut handoff = Handoff::new(description, Placement::default());
-        #[cfg(feature = "payload-uefi-basic")]
-        {
-            handoff.peripherals = peripherals;
-        }
+        let handoff = Handoff {
+            #[cfg(feature = "payload-uefi-basic")]
+            peripherals,
+            ..Handoff::new(description, Placement::default())
+        };
         S::launch(
             handoff,
             &ctx,

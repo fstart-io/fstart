@@ -100,7 +100,10 @@ unsafe extern "Rust" {
     ///
     /// `handoff_ptr` is the address of a serialized `StageHandoff` from a
     /// previous stage, or 0 if this is the first/only stage.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "called from the entry assembly, which dead-code analysis cannot see"
+    )]
     fn fstart_main(handoff_ptr: usize) -> !;
 }
 // RISC-V 64-bit platform support.

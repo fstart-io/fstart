@@ -1,6 +1,7 @@
-#![allow(clippy::identity_op)]
-#![allow(clippy::too_many_arguments)]
-#![allow(clippy::needless_range_loop)]
+#![expect(
+    clippy::identity_op,
+    reason = "`x << 0` keeps the field positions readable"
+)]
 //! Allwinner D1/T113 (sun20i) DRAM controller driver.
 //!
 //! Performs full DDR3 DRAM initialization: PLL_DDR0 setup, PHY training,

@@ -318,7 +318,10 @@ pub(crate) unsafe fn initialize(
     }
     fabric.fix_lanes(pmc, delay)?;
     // No stored ECAM overlay may be used after function mapping changes.
-    #[allow(clippy::drop_non_drop)]
+    #[expect(
+        clippy::drop_non_drop,
+        reason = "moves `ports` out so no stale ECAM overlay is used after remapping"
+    )]
     drop(ports);
     let functions = fabric.mapping(enabled, &pins, pmc, delay)?;
     let routes = core::array::from_fn(|rp| {

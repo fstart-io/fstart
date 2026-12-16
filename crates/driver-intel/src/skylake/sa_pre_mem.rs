@@ -58,7 +58,10 @@ pub enum Outcome {
 
 /// Only returns Complete after every invoked native constituent completed.
 /// The ULT/ULX flow-credit hook is genuinely empty in the source.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the system agent blocks and services pre-memory init uses"
+)]
 pub fn init<H, M, W, R>(
     resources: &sa_peg::Resources<'_>,
     dmi: &sa_dmi::Dmi<'_>,

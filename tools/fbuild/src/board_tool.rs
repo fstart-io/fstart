@@ -64,7 +64,6 @@ pub fn build(
     resolved.build(&root, manifest, release)
 }
 
-#[allow(clippy::too_many_arguments)] // the CLI's flat assemble options
 pub fn assemble(
     manifest: &crate::board_manifest::BoardManifest,
     release: bool,
@@ -97,7 +96,7 @@ pub fn assemble(
         .image)
 }
 
-#[allow(clippy::too_many_arguments)] // the CLI's flat flash options
+#[expect(clippy::too_many_arguments, reason = "the CLI's flat flash options")]
 pub fn flash(
     manifest: &crate::board_manifest::BoardManifest,
     release: bool,

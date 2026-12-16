@@ -7,8 +7,6 @@
 //! connects the dock-side LPC bus when present, and enables the dock PC87392
 //! COM1 before the NS16550 console driver probes port 0x3f8.
 
-#![allow(clippy::result_unit_err)]
-
 use crate::dock;
 use embedded_hal::digital::{InputPin, OutputPin, PinState};
 use fstart_core::services::{ServiceError, SmBus};

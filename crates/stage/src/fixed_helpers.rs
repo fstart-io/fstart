@@ -10,18 +10,27 @@ use fstart_core::services::boot_media::{BlockDeviceMedia, MemoryMapped};
 use fstart_core::services::memory_detect::E820Entry;
 use fstart_core::services::{BlockDevice, ServiceError};
 
-#[cfg_attr(not(feature = "ffs"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "ffs"),
+    expect(dead_code, reason = "the FFS loader is its only user")
+)]
 #[repr(align(8))]
 struct AlignedAnchorBytes([u8; LOCATOR_SIZE]);
 
-#[cfg_attr(not(feature = "ffs"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "ffs"),
+    expect(dead_code, reason = "the FFS loader is its only user")
+)]
 pub struct BlockDeviceFfs {
     media_offset: u64,
     anchor: Option<AlignedAnchorBytes>,
     ffs_size: usize,
 }
 
-#[cfg_attr(not(feature = "ffs"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "ffs"),
+    expect(dead_code, reason = "the FFS loader is its only user")
+)]
 impl BlockDeviceFfs {
     /// Construct a block-backed FFS helper.
     #[must_use]
@@ -308,7 +317,10 @@ impl MemoryMappedFfs {
         self.base
     }
 
-    #[cfg_attr(not(feature = "ffs"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "ffs"),
+        expect(dead_code, reason = "the FFS loader is its only user")
+    )]
     fn media(self) -> MemoryMapped {
         // SAFETY: callers construct this descriptor from board-declared ROM/flash
         // windows that remain readable for the whole boot flow.

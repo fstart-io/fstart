@@ -953,7 +953,10 @@ mod proofs {
 
     /// Table contents are `validate`'s job, proven phase by phase below.
     // `'a: 'a` makes the lifetime early-bound, matching the impl's generic.
-    #[allow(clippy::extra_unused_lifetimes)]
+    #[expect(
+        clippy::extra_unused_lifetimes,
+        reason = "`'a: 'a` makes the lifetime early-bound, matching the impl's generic"
+    )]
     fn validate_any<'a>(_: &DirectoryView<'a>) -> Result<(), ReaderError>
     where
         'a: 'a,

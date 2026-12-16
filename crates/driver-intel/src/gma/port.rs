@@ -49,27 +49,17 @@ const GMCH_HDMI_SDVO_ENCODING_MASK: u32 = GMCH_HDMI::SDVO_ENCODING.val(3).value;
 const GMCH_HDMI_MODE_SELECT_HDMI: u32 = GMCH_HDMI::MODE_SELECT_HDMI::SET.value;
 const GMCH_HDMI_VSYNC_ACTIVE_HIGH: u32 = GMCH_HDMI::VSYNC_ACTIVE_HIGH::SET.value;
 const GMCH_HDMI_HSYNC_ACTIVE_HIGH: u32 = GMCH_HDMI::HSYNC_ACTIVE_HIGH::SET.value;
-#[allow(dead_code)]
 const GMCH_DP_DISPLAY_PORT_ENABLE: u32 = GMCH_DP::DISPLAY_PORT_ENABLE::SET.value;
-#[allow(dead_code)]
 const GMCH_DP_LINK_TRAIN_PAT1: u32 = GMCH_DP::LINK_TRAIN::Pattern1.value;
-#[allow(dead_code)]
 const GMCH_DP_LINK_TRAIN_PAT2: u32 = GMCH_DP::LINK_TRAIN::Pattern2.value;
 const GMCH_DP_LINK_TRAIN_IDLE: u32 = GMCH_DP::LINK_TRAIN::Idle.value;
-#[allow(dead_code)]
 const GMCH_DP_LINK_TRAIN_NORMAL: u32 = GMCH_DP::LINK_TRAIN::Normal.value;
 const GMCH_DP_LINK_TRAIN_MASK: u32 = GMCH_DP::LINK_TRAIN.val(3).value;
-#[allow(dead_code)]
 const GMCH_DP_VSWING_LEVEL_SET_MASK: u32 = GMCH_DP::VSWING_LEVEL_SET.val(7).value;
-#[allow(dead_code)]
 const GMCH_DP_PREEMPH_LEVEL_SET_MASK: u32 = GMCH_DP::PREEMPH_LEVEL_SET.val(7).value;
-#[allow(dead_code)]
 const GMCH_DP_ENHANCED_FRAMING_ENABLE: u32 = GMCH_DP::ENHANCED_FRAMING_ENABLE::SET.value;
-#[allow(dead_code)]
 const GMCH_DP_COLOR_RANGE_16_235: u32 = GMCH_DP::COLOR_RANGE_16_235::SET.value;
-#[allow(dead_code)]
 const GMCH_DP_VSYNC_ACTIVE_HIGH: u32 = GMCH_DP::VSYNC_ACTIVE_HIGH::SET.value;
-#[allow(dead_code)]
 const GMCH_DP_HSYNC_ACTIVE_HIGH: u32 = GMCH_DP::HSYNC_ACTIVE_HIGH::SET.value;
 
 /// Mask of ADPA bits that libgfxinit clears before enabling VGA.
@@ -122,7 +112,6 @@ pub(crate) enum PortRegisterOp {
 }
 
 /// Link parameters needed to program a legacy GMCH DP control register.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GmchDpLinkConfig {
     /// Number of DisplayPort lanes, encoded as 1, 2, or 4.
@@ -131,14 +120,7 @@ pub(crate) struct GmchDpLinkConfig {
     pub enhanced_framing: bool,
 }
 
-#[allow(dead_code)]
 impl GmchDpLinkConfig {
-    /// Conservative single-lane config used by planning tests.
-    pub const SINGLE_LANE: Self = Self {
-        lane_count: 1,
-        enhanced_framing: true,
-    };
-
     /// Validate the lane count against DP's supported lane-count values.
     pub const fn validate(self) -> Result<(), GmaError> {
         match self.lane_count {
@@ -233,7 +215,7 @@ impl LegacyPortPlan {
 ///
 /// The live G45 cleanup path uses generation-local disable helpers today; this
 /// data-only off plan is retained for parity tests and future shared sequencing.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LegacyPortOffPlan {
     /// Port this plan disables.
@@ -242,12 +224,12 @@ pub(crate) struct LegacyPortOffPlan {
     pub ops: [Option<PortRegisterOp>; 2],
 }
 
+#[cfg(test)]
 impl LegacyPortOffPlan {
     /// Build a GMCH connector off plan without touching MMIO.
     ///
     /// Test/staged helper until live connector-off sequencing consumes
     /// `LegacyPortOffPlan` directly.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn for_port(port: Port) -> Result<Self, GmaError> {
         match port {
             Port::Lvds => Ok(Self {
@@ -439,7 +421,6 @@ pub(crate) const fn hdmi_disable_op(port: Port) -> Result<PortRegisterOp, GmaErr
 }
 
 /// Return the libgfxinit-style initial DP control write for a GMCH DP port.
-#[allow(dead_code)]
 pub(crate) const fn dp_enable_op(
     port: Port,
     pipe: Pipe,
@@ -466,7 +447,6 @@ pub(crate) const fn dp_enable_op(
 }
 
 /// Return the libgfxinit-style DP training-pattern operation for a GMCH DP port.
-#[allow(dead_code)]
 pub(crate) const fn dp_training_pattern_op(
     port: Port,
     pattern: crate::gma::dp_aux::TrainingPattern,
@@ -482,7 +462,6 @@ pub(crate) const fn dp_training_pattern_op(
 }
 
 /// Return the libgfxinit-style DP signal-level operation for a GMCH DP port.
-#[allow(dead_code)]
 pub(crate) const fn dp_signal_levels_op(
     port: Port,
     train_set: crate::gma::dp_aux::TrainSet,
@@ -627,7 +606,6 @@ pub(crate) const fn lvds_port_value_with_config(
 }
 
 /// Encode libgfxinit-style DP training-pattern bits.
-#[allow(dead_code)]
 pub(crate) const fn gmch_dp_training_pattern_bits(
     pattern: crate::gma::dp_aux::TrainingPattern,
 ) -> u32 {
@@ -640,7 +618,6 @@ pub(crate) const fn gmch_dp_training_pattern_bits(
 }
 
 /// Encode libgfxinit-style DP signal-level bits.
-#[allow(dead_code)]
 pub(crate) const fn gmch_dp_signal_level_bits(train_set: crate::gma::dp_aux::TrainSet) -> u32 {
     GMCH_DP::VSWING_LEVEL_SET
         .val(train_set.voltage_swing as u32)
@@ -651,13 +628,11 @@ pub(crate) const fn gmch_dp_signal_level_bits(train_set: crate::gma::dp_aux::Tra
 }
 
 /// Encode libgfxinit-style DP port-width bits.
-#[allow(dead_code)]
 pub(crate) const fn dp_port_width(lane_count: u8) -> u32 {
     GMCH_DP::PORT_WIDTH.val((lane_count as u32) - 1).value
 }
 
 /// Encode libgfxinit/Linux GMCH DP sync polarity bits.
-#[allow(dead_code)]
 pub(crate) const fn dp_sync_polarity(mode: Mode) -> u32 {
     let h = if mode.flags.contains(crate::gma::mode::ModeFlags::PHSYNC) {
         GMCH_DP_HSYNC_ACTIVE_HIGH
@@ -672,7 +647,6 @@ pub(crate) const fn dp_sync_polarity(mode: Mode) -> u32 {
     h | v
 }
 
-#[allow(dead_code)]
 const fn if_bool(condition: bool, value: u32) -> u32 {
     if condition { value } else { 0 }
 }
@@ -721,12 +695,6 @@ pub(crate) const fn lvds_sync_polarity(mode: Mode) -> u32 {
 /// libgfxinit threshold for powering dual-channel LVDS B lanes when VBT does
 /// not provide per-panel channel metadata.
 const LVDS_DUAL_CHANNEL_THRESHOLD_KHZ: u32 = 95_000;
-
-/// Return LVDS dual-channel lane power bits for high pixel clocks.
-#[allow(dead_code)]
-pub(crate) const fn lvds_dual_channel_bits(mode: Mode) -> u32 {
-    lvds_dual_channel_bits_with_config(mode, LvdsPortConfig::DEFAULT)
-}
 
 const fn lvds_dual_channel_bits_with_config(mode: Mode, config: LvdsPortConfig) -> u32 {
     let dual_channel = match config.force_dual_channel {

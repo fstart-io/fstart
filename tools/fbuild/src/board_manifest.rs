@@ -75,7 +75,7 @@ struct BoardMetadata {
     /// The board's AMD firmware table, read by the AMD platform
     /// (`fstart_image_build::amd::blobs::BoardBlobs`), not by fbuild.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the AMD platform reads this table, not fbuild")]
     amd: Option<toml::Value>,
     /// See [`BoardManifest::name`].
     name: Option<String>,

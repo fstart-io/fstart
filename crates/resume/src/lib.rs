@@ -50,7 +50,10 @@ fn entry_media(store: &Store, entry: &fstart_store::Entry) -> MemoryMapped {
 /// # Safety
 /// As [`fstart_load::load_bootstrap`]: `policy` describes exclusive writable
 /// RAM, and its reservations exclude live code, stack, heap and the store.
-#[allow(clippy::too_many_arguments)] // the loader's, plus the store and the path
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the loader's, plus the store and the path"
+)]
 pub unsafe fn load_stage(
     media: &(impl BootMedia + ?Sized),
     stage: CachedStage,
@@ -132,7 +135,10 @@ pub fn blob_footprint(descriptor: &BootstrapDescriptor) -> Result<usize, Error> 
 /// verified stored bytes into a store entry; returns `(loaded_len, cached)`.
 /// Resume: load and re-authenticate the blob from that store entry without
 /// reading flash; returns `Err(Error::NotCached)` if missing or corrupt.
-#[allow(clippy::too_many_arguments)] // the loader's, plus the store and the path
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the loader's, plus the store and the path"
+)]
 pub fn load_blob(
     media: &(impl BootMedia + ?Sized),
     stage: CachedStage,

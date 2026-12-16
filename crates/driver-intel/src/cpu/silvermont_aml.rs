@@ -6,8 +6,6 @@
 //! The reference's T-states (`_TSS`/`_PTC`/`_TPC`) depend on a GNVS
 //! throttling limit this firmware does not publish and are not emitted.
 
-#![cfg_attr(not(target_os = "none"), allow(dead_code))]
-
 extern crate alloc;
 
 use alloc::vec::Vec;

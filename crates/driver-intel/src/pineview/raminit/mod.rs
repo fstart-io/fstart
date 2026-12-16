@@ -18,7 +18,10 @@
 
 // The DRAM training loops index several per-channel and per-rank arrays in
 // lockstep, as coreboot's raminit does; the shared index keeps them comparable.
-#![allow(clippy::needless_range_loop)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "index loops walk the per-channel and per-lane arrays in step"
+)]
 
 mod jedec;
 mod mmap;

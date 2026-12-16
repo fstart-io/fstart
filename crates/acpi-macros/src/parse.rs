@@ -156,8 +156,6 @@ pub enum DslItem {
     },
     Return {
         value: DslReturnValue,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `OperationRegion("NAME", space, offset, length);`
     OpRegion {
@@ -187,32 +185,24 @@ pub enum DslItem {
     Store {
         value: DslValue,
         target: DslValue,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `ShiftLeft(target, value, count);` (legacy ASL 1.0 syntax)
     ShiftLeft {
         target: DslValue,
         value: DslValue,
         count: DslValue,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `Subtract(target, a, b);` (legacy ASL 1.0 syntax)
     Subtract {
         target: DslValue,
         a: DslValue,
         b: DslValue,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `Add(target, a, b);` (legacy ASL 1.0 syntax)
     Add {
         target: DslValue,
         a: DslValue,
         b: DslValue,
-        #[allow(dead_code)]
-        span: Span,
     },
 
     /// `If (condition) { body } [Else { body }]`
@@ -220,91 +210,66 @@ pub enum DslItem {
         condition: DslExpr,
         body: Vec<DslItem>,
         else_body: Option<Vec<DslItem>>,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `While (condition) { body }`
     While {
         condition: DslExpr,
         body: Vec<DslItem>,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `target = expr;` (ASL 2.0 assignment)
     Assign {
         target: DslExpr,
         value: DslExpr,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `Notify(object, value);`
     Notify {
         object: DslExpr,
         value: DslExpr,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `Sleep(msec);`
     Sleep {
         msec: DslExpr,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `Stall(usec);`
     Stall {
         usec: DslExpr,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `Break;`
-    Break {
-        #[allow(dead_code)]
-        span: Span,
-    },
+    Break,
     /// `target++` or `Increment(target);`
     Increment {
         target: DslExpr,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `target--` or `Decrement(target);`
     Decrement {
         target: DslExpr,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `METHOD(arg0, arg1, ...);`
     MethodCall {
         name: NameOrInterp,
         args: Vec<DslExpr>,
-        #[allow(dead_code)]
         span: Span,
     },
     /// `target /= value;` -- in-place AML Divide (quotient into target).
     DivideAssign {
         target: DslExpr,
         value: DslExpr,
-        #[allow(dead_code)]
-        span: Span,
     },
     /// `Mutex("NAME", sync_level);`
     Mutex {
         name: String,
         sync_level: TokenStream,
-        #[allow(dead_code)]
         span: Span,
     },
     /// `Acquire(NAME, timeout);` -- bare statement form.
     Acquire {
         mutex: String,
         timeout: TokenStream,
-        #[allow(dead_code)]
         span: Span,
     },
     /// `Release(NAME);`
     Release {
         mutex: String,
-        #[allow(dead_code)]
         span: Span,
     },
     /// `ThermalZone("NAME") { ... }` container.
@@ -341,7 +306,10 @@ pub enum RegionSpace {
 
 /// Field access type.
 #[derive(Debug, Clone, Copy)]
-#[allow(clippy::enum_variant_names)] // Names match ACPI spec terminology
+#[expect(
+    clippy::enum_variant_names,
+    reason = "Names match ACPI spec terminology"
+)]
 pub enum FieldAccess {
     AnyAcc,
     ByteAcc,
@@ -825,11 +793,7 @@ impl Parser {
                 self.expect_punct('=')?;
                 let value = self.parse_expr(0)?;
                 self.expect_punct(';')?;
-                Ok(DslItem::DivideAssign {
-                    target,
-                    value,
-                    span,
-                })
+                Ok(DslItem::DivideAssign { target, value })
             }
             Some(TokenTree::Punct(p))
                 if (p.as_char() == '+' || p.as_char() == '-')
@@ -841,9 +805,9 @@ impl Parser {
                 self.advance();
                 self.expect_punct(';')?;
                 Ok(if dec {
-                    DslItem::Decrement { target, span }
+                    DslItem::Decrement { target }
                 } else {
-                    DslItem::Increment { target, span }
+                    DslItem::Increment { target }
                 })
             }
             // `IDENT += expr` / `IDENT -= expr` / `IDENT *= expr` --
@@ -864,18 +828,13 @@ impl Parser {
                 Ok(DslItem::Assign {
                     target: target.clone(),
                     value: DslExpr::Binary(binop, Box::new(target), Box::new(value)),
-                    span,
                 })
             }
             Some(TokenTree::Punct(p)) if p.as_char() == '=' => {
                 self.advance(); // consume '='
                 let value = self.parse_expr(0)?;
                 self.expect_punct(';')?;
-                Ok(DslItem::Assign {
-                    target,
-                    value,
-                    span,
-                })
+                Ok(DslItem::Assign { target, value })
             }
             _ => Err(Error::new(span, "expected `=`, `++`, or `--` after target")),
         }
@@ -1061,7 +1020,7 @@ impl Parser {
     }
 
     fn parse_return(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Return")?;
+        self.expect_ident("Return")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut args_parser = Parser::new(args);
 
@@ -1080,7 +1039,7 @@ impl Parser {
         }
         self.expect_punct(';')?;
 
-        Ok(DslItem::Return { value, span })
+        Ok(DslItem::Return { value })
     }
 
     /// Heuristic: does the parenthesized content look like an expression?
@@ -1125,13 +1084,13 @@ impl Parser {
     // -------------------------------------------------------------------
 
     fn parse_if(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("If")?;
-        self.parse_if_chain(span)
+        self.expect_ident("If")?;
+        self.parse_if_chain()
     }
 
     /// Parse `(condition) { body } [Else ...]` -- the `If` keyword must
     /// already be consumed.
-    fn parse_if_chain(&mut self, span: Span) -> Result<DslItem> {
+    fn parse_if_chain(&mut self) -> Result<DslItem> {
         let (cond_tokens, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut cond_parser = Parser::new(cond_tokens);
         let condition = cond_parser.parse_expr(0)?;
@@ -1147,13 +1106,11 @@ impl Parser {
             // `ElseIf (...) { ... }`: the chain continues with a nested If.
             // Plain `Else { ... }`: a statement list.
             if was_else_if {
-                let span = self.span();
-                let nested_if = self.parse_if_chain(span)?;
+                let nested_if = self.parse_if_chain()?;
                 Some(vec![nested_if])
             } else if self.peek_ident_eq("If") {
                 self.advance(); // consume "If"
-                let span = self.span();
-                let nested_if = self.parse_if_chain(span)?;
+                let nested_if = self.parse_if_chain()?;
                 Some(vec![nested_if])
             } else {
                 let (else_tokens, _) = self.expect_group(Delimiter::Brace)?;
@@ -1168,12 +1125,11 @@ impl Parser {
             condition,
             body,
             else_body,
-            span,
         })
     }
 
     fn parse_while(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("While")?;
+        self.expect_ident("While")?;
         let (cond_tokens, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut cond_parser = Parser::new(cond_tokens);
         let condition = cond_parser.parse_expr(0)?;
@@ -1182,68 +1138,60 @@ impl Parser {
         let mut body_parser = Parser::new(body_tokens);
         let body = body_parser.parse_items()?;
 
-        Ok(DslItem::While {
-            condition,
-            body,
-            span,
-        })
+        Ok(DslItem::While { condition, body })
     }
 
     fn parse_break(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Break")?;
+        self.expect_ident("Break")?;
         self.expect_punct(';')?;
-        Ok(DslItem::Break { span })
+        Ok(DslItem::Break)
     }
 
     fn parse_notify(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Notify")?;
+        self.expect_ident("Notify")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let object = p.parse_expr(0)?;
         p.expect_punct(',')?;
         let value = p.parse_expr(0)?;
         self.expect_punct(';')?;
-        Ok(DslItem::Notify {
-            object,
-            value,
-            span,
-        })
+        Ok(DslItem::Notify { object, value })
     }
 
     fn parse_sleep_stmt(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Sleep")?;
+        self.expect_ident("Sleep")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let msec = p.parse_expr(0)?;
         self.expect_punct(';')?;
-        Ok(DslItem::Sleep { msec, span })
+        Ok(DslItem::Sleep { msec })
     }
 
     fn parse_stall_stmt(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Stall")?;
+        self.expect_ident("Stall")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let usec = p.parse_expr(0)?;
         self.expect_punct(';')?;
-        Ok(DslItem::Stall { usec, span })
+        Ok(DslItem::Stall { usec })
     }
 
     fn parse_increment_call(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Increment")?;
+        self.expect_ident("Increment")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let target = p.parse_expr(0)?;
         self.expect_punct(';')?;
-        Ok(DslItem::Increment { target, span })
+        Ok(DslItem::Increment { target })
     }
 
     fn parse_decrement_call(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Decrement")?;
+        self.expect_ident("Decrement")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let target = p.parse_expr(0)?;
         self.expect_punct(';')?;
-        Ok(DslItem::Decrement { target, span })
+        Ok(DslItem::Decrement { target })
     }
 
     fn parse_mutex(&mut self) -> Result<DslItem> {
@@ -1529,22 +1477,18 @@ impl Parser {
     }
 
     fn parse_store(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Store")?;
+        self.expect_ident("Store")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let value = p.parse_value();
         p.expect_punct(',')?;
         let target = p.parse_value();
         self.expect_punct(';')?;
-        Ok(DslItem::Store {
-            value,
-            target,
-            span,
-        })
+        Ok(DslItem::Store { value, target })
     }
 
     fn parse_shift_left(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("ShiftLeft")?;
+        self.expect_ident("ShiftLeft")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let target = p.parse_value();
@@ -1557,12 +1501,11 @@ impl Parser {
             target,
             value,
             count,
-            span,
         })
     }
 
     fn parse_subtract(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Subtract")?;
+        self.expect_ident("Subtract")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let target = p.parse_value();
@@ -1571,11 +1514,11 @@ impl Parser {
         p.expect_punct(',')?;
         let b = p.parse_value();
         self.expect_punct(';')?;
-        Ok(DslItem::Subtract { target, a, b, span })
+        Ok(DslItem::Subtract { target, a, b })
     }
 
     fn parse_add(&mut self) -> Result<DslItem> {
-        let span = self.expect_ident("Add")?;
+        self.expect_ident("Add")?;
         let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
         let mut p = Parser::new(args);
         let target = p.parse_value();
@@ -1584,7 +1527,7 @@ impl Parser {
         p.expect_punct(',')?;
         let b = p.parse_value();
         self.expect_punct(';')?;
-        Ok(DslItem::Add { target, a, b, span })
+        Ok(DslItem::Add { target, a, b })
     }
 
     fn parse_interpolation(&mut self) -> Result<DslValue> {

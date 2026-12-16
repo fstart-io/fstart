@@ -336,7 +336,6 @@ impl PhyRegisters for NativePhy {
         self.layout().values[index].set(value);
     }
 }
-#[allow(clippy::too_many_arguments)]
 pub fn initialize(
     smn: &Smn<impl fstart_pci::ConfigRegionAccess>,
     phy: &mut impl PhyRegisters,

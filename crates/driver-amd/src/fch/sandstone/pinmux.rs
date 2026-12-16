@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Picasso pin function selectors.
 //! Keep native selector names so board wiring can be compared to the PPR.
-#![allow(non_upper_case_globals)]
+#![expect(
+    non_upper_case_globals,
+    reason = "selector names as the PPR spells them"
+)]
 pub const GPIO_0_PWR_BTN_L: u8 = 0;
 pub const GPIO_0_GPIOxx: u8 = 1;
 pub const GPIO_1_SYS_RESET_L: u8 = 0;

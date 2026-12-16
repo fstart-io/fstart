@@ -5,7 +5,6 @@
 //! Offsets are ACPI-MMIO relative (`0xFED8_0000` + offset) unless noted.
 
 // Each generation uses its own tables.
-#![allow(dead_code, unused_imports)]
 
 use crate::window::Op;
 

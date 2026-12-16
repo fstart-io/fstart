@@ -745,20 +745,19 @@ mod stage {
             description.acpi_s5 = &acpi_s5;
             description.mainboard = ("QEMU", "Q35");
             description.tables = &tables;
-            #[allow(unused_mut)]
-            let mut placement = Placement::default();
-            // SAFETY: fstart programs PAM0-6 to DRAM during PCI init and keeps
-            // nothing in the legacy shadow; the window is a firmware static
-            // that only the launcher touches.
-            #[cfg(feature = "payload-coreboot")]
-            {
-                placement.coreboot_window = Some(unsafe {
+            let placement = Placement {
+                // SAFETY: fstart programs PAM0-6 to DRAM during PCI init and
+                // keeps nothing in the legacy shadow; the window is a firmware
+                // static that only the launcher touches.
+                #[cfg(feature = "payload-coreboot")]
+                coreboot_window: Some(unsafe {
                     fstart_payload::coreboot::Window::new(
                         core::ptr::addr_of!(COREBOOT_WINDOW) as u64,
                         COREBOOT_WINDOW_SIZE,
                     )
-                });
-            }
+                }),
+                ..Placement::default()
+            };
             fstart_payload::boot(Handoff::new(description, placement), ())
         }
     }

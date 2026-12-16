@@ -319,7 +319,10 @@ pub(super) fn preflight(
     Ok((kind, clock))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the DDR3 inputs of the post-map programming step"
+)]
 pub(super) fn program(
     mch: &Mchbar,
     hb: &super::super::Gm45HostBridgePciConfig,

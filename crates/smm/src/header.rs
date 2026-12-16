@@ -92,7 +92,10 @@ pub struct SmmImageHeader {
 
 impl SmmImageHeader {
     /// Construct a header with the ABI constants filled in.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per SMM image header field"
+    )]
     pub const fn new(
         flags: u32,
         image_size: u32,

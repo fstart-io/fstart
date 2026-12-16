@@ -47,13 +47,9 @@ const REG_TPR: u32 = 0x080;
 const REG_EOI: u32 = 0x0B0;
 /// Spurious Interrupt Vector Register.
 const REG_SVR: u32 = 0x0F0;
-/// Error Status Register.
-#[allow(dead_code)]
-const REG_ESR: u32 = 0x280;
 /// Interrupt Command Register (low 32 bits).
 const REG_ICR_LO: u32 = 0x300;
 /// Interrupt Command Register (high 32 bits — destination field).
-#[allow(dead_code)]
 const REG_ICR_HI: u32 = 0x310;
 
 /// Spin budget for the ICR delivery-status wait (~1 ms), matching coreboot's
@@ -63,9 +59,6 @@ const ICR_READY_SPINS: u32 = 10_000;
 const REG_LVT0: u32 = 0x350;
 /// LVT Local Interrupt 1 (LINT1).
 const REG_LVT1: u32 = 0x360;
-/// LVT Error.
-#[allow(dead_code)]
-const REG_LVTERR: u32 = 0x370;
 /// Timer Initial Count Register.
 const REG_TMICT: u32 = 0x380;
 /// Timer Current Count Register.

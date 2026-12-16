@@ -3,7 +3,10 @@
 
 // Training loops use a common lane index for the DDRIO address, register
 // shadow and REUT feedback, as in the GM45/Ironlake implementations.
-#![allow(clippy::needless_range_loop)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "index loops walk the per-channel and per-lane arrays in step"
+)]
 
 pub mod activate;
 mod flow;

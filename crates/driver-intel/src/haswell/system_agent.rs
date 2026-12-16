@@ -224,7 +224,10 @@ struct Map {
 }
 
 impl Map {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per system agent memory map register"
+    )]
     fn decode(
         tom: u64,
         touud: u64,

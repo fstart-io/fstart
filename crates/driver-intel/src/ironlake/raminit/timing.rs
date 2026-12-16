@@ -539,7 +539,10 @@ impl Raminit<'_> {
     }
 
     /// coreboot `program_board_delay()`.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the board delay sequence in its reference order"
+    )]
     pub(super) fn program_board_delay(&mut self) {
         let mut high_multiplier = 0u32;
         let mut some_delay_ns = 200u32;

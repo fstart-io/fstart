@@ -220,7 +220,10 @@ impl Raminit<'_> {
     }
 
     /// coreboot `set_2d5x_reg()`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the cycle counts of one QuickPath register write"
+    )]
     fn set_2d5x_reg(
         &self,
         reg: u32,
@@ -276,7 +279,10 @@ impl Raminit<'_> {
     }
 
     /// coreboot `set_2dx8_reg()`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the cycle counts of one QuickPath register write"
+    )]
     fn set_2dx8_reg(
         &self,
         reg: u32,

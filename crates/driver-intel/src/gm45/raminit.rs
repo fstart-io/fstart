@@ -8,7 +8,10 @@
 
 // The DRAM training loops index several per-channel and per-rank arrays in
 // lockstep, as coreboot's raminit does; the shared index keeps them comparable.
-#![allow(clippy::needless_range_loop)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "index loops walk the per-channel and per-lane arrays in step"
+)]
 
 use crate::generic::spd::ddr3::read_spd;
 use fstart_core::mmio::MmioReadWrite;
@@ -1474,7 +1477,10 @@ enum RecProbe {
     AnyLow,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the receive-enable search position and its probe"
+)]
 fn seek_rec<S>(
     mch: &Mchbar,
     ch: usize,
@@ -1645,7 +1651,10 @@ fn receive_enable_calibration(
 /// fail closed. `replay` is a validated S3 record: like coreboot's
 /// `raminit(s3resume)`, the self-refreshing DIMMs skip the power-up reset and
 /// JEDEC commands and get their read/write training restored, never retested.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the DDR3 inputs of one raminit run"
+)]
 pub(super) fn prepare_ddr3(
     base: u64,
     epbar: u64,

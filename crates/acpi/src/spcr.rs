@@ -46,7 +46,7 @@ struct SpcrBody {
 const _: () = assert!(NAMESPACE_OFFSET == 88);
 
 /// SPCR interface subtypes (ACPI DBG2 / SPCR spec).
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the SPCR interface subtype table, kept whole")]
 mod subtype {
     pub const FULLY_16550: u8 = 0;
     pub const ARM_PL011: u8 = 3;

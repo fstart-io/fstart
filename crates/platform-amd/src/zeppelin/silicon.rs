@@ -164,7 +164,10 @@ pub struct Trained {
 /// AmdCcxZenZpPei, AmdNbioPcieZPPei): NBIO and the BSP, the DRAM map, the
 /// IOAPIC and IOMMU BARs, then DXIO link training. Board work that needs
 /// trained links runs after this.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the dies, services and buffers of DXIO training"
+)]
 pub async fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
     dies: &[Die<P>],
     fch: &impl FchHw,
@@ -244,7 +247,10 @@ pub async fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
 
 /// The silicon init before MP, last step (FchTaishanPei USB, then the DXE
 /// drivers): USB, the SMU, the late DF, the NBIO and FCH environment.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the dies, services and SMU tables of the pre-MP finish"
+)]
 pub fn pre_mp_finish<P: ConfigRegionAccess + Copy>(
     dies: &[Die<P>],
     fch: &impl FchHw,

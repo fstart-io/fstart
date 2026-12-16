@@ -314,7 +314,7 @@ fn encode_item(item: &DslItem) -> Result<Encoded> {
         }
         DslItem::Sleep { msec, .. } => op_args(&[0x5b, 0x22], [encode_expr(msec)?]),
         DslItem::Stall { usec, .. } => op_args(&[0x5b, 0x21], [encode_expr(usec)?]),
-        DslItem::Break { .. } => Ok(Encoded::byte(0xa5)),
+        DslItem::Break => Ok(Encoded::byte(0xa5)),
         DslItem::Increment { target, .. } => op_args(&[0x75], [encode_expr(target)?]),
         DslItem::Decrement { target, .. } => op_args(&[0x76], [encode_expr(target)?]),
         DslItem::MethodCall { name, args, .. } => {

@@ -385,7 +385,10 @@ where
 /// SMRAM binding, not hardware changes. ResetRequired carries genuine outputs
 /// and the actual requested action without executing it; Stopped retains the
 /// non-authorizing action. DISB remains external.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the register blocks, policies and workspaces of cold training"
+)]
 pub unsafe fn train_and_handoff_cold<'a, H, M, W, R>(
     registers: &MchRegisters,
     pmc: &PmcRegisters,

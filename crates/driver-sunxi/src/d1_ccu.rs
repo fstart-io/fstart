@@ -14,8 +14,6 @@
 //! Register defs: U-Boot `arch/arm/include/asm/arch-sunxi/clock_sun50i_h6.h`
 //! Clock driver: U-Boot `drivers/clk/sunxi/clk_d1.c`
 
-#![allow(clippy::identity_op)] // Bit-field shifts like (x << 0) document register layout
-
 use crate::ccu_regs::{D1_CPUX_AXI_CFG, D1_PLL_CPUX, D1_PLL_PERIPH0, SunxiD1CcuRegs};
 use crate::pio::{PORT_B, PioGen, Pull, SunxiPio};
 use fstart_arch::udelay;

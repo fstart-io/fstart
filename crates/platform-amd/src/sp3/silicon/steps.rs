@@ -267,8 +267,6 @@ pub fn fch_reset(
         Silicon::Ssp | Silicon::Gn => {
             fstart_driver_amd::fch::huashan::sata::reset(fch, generation, &policy.sata[0])
         }
-        #[allow(unreachable_patterns)]
-        _ => return Err("FCH SATA reset"),
     }
     fch::lpc::reset(fch, generation);
     reset::espi(fch, false);

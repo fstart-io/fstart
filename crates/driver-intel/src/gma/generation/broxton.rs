@@ -5,7 +5,7 @@
 //! callers can validate clock selection and register programming order without
 //! touching MMIO.
 
-#![allow(dead_code)]
+#![expect(dead_code, reason = "no Broxton output uses these PLL plans yet")]
 
 use crate::gma::error::GmaError;
 use crate::gma::generation::{GenerationOps, sealed};

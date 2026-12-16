@@ -89,7 +89,6 @@ pub enum BootMedia<M, S> {
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 impl<M, S> BootMedia<M, S> {
     /// Returns `true` when the BROM booted from SD/MMC rather than SPI NOR.
-    #[allow(dead_code)]
     pub(crate) fn is_mmc(&self) -> bool {
         matches!(self, Self::Mmc(_))
     }
@@ -133,35 +132,25 @@ pub struct DramStage<M, S = M> {
     console: &'static Ns16550,
     #[cfg_attr(
         not(any(feature = "payload-linux", feature = "payload-uefi")),
-        allow(dead_code)
+        expect(dead_code, reason = "only the payload launchers read the boot medium")
     )]
     media: M,
     /// Image offset on the boot medium (8 KiB / 128 KiB eGON MMC, 0 SPI).
     #[cfg_attr(
         not(any(feature = "payload-linux", feature = "payload-uefi")),
-        allow(dead_code)
+        expect(dead_code, reason = "only the payload launchers read the boot medium")
     )]
     media_base: u64,
     /// Optional SD/MMC device to expose to UEFI when the BROM booted from SPI NOR
     /// (or when `media` itself is MMC, set `media_is_uefi_disk = true`).
-    #[cfg_attr(not(feature = "payload-uefi"), allow(dead_code))]
     extra_sd: Option<S>,
-    #[cfg_attr(not(feature = "payload-uefi"), allow(dead_code))]
     media_is_uefi_disk: bool,
     /// Optional SRAM window (e.g. SRAM A2 for BL31) permitted by the loader's
     /// memory policy alongside DRAM.
-    #[cfg_attr(
-        not(any(feature = "payload-linux", feature = "payload-uefi")),
-        allow(dead_code)
-    )]
     firmware_window: Option<fstart_stage::boot::MemoryWindow>,
     dram: Range,
     /// The EL3 identity map; the payload turns it off before BL31.
     #[cfg(target_arch = "aarch64")]
-    #[cfg_attr(
-        not(any(feature = "payload-linux", feature = "payload-uefi")),
-        allow(dead_code)
-    )]
     mmu: Option<crate::mmu::El3Mmu>,
 }
 
@@ -207,21 +196,19 @@ impl<M: BlockDevice, S: BlockDevice> DramStage<M, S> {
     }
 
     /// Expose `media` itself as a UEFI block device (when booted from SD/MMC).
-    #[allow(dead_code)]
     pub(crate) fn media_is_uefi_disk(mut self, enabled: bool) -> Self {
         self.media_is_uefi_disk = enabled;
         self
     }
 
     /// Attach an additional SD/MMC block device for UEFI (e.g. when booted from SPI NOR).
-    #[allow(dead_code)]
     pub(crate) fn with_extra_sd(mut self, sd: Option<S>) -> Self {
         self.extra_sd = sd;
         self
     }
 
     /// Permit loading runtime firmware (e.g. TF-A BL31) into an SRAM window.
-    #[allow(dead_code)]
+    #[cfg(target_arch = "aarch64")]
     pub(crate) fn with_firmware_window(mut self, base: u64, size: u64) -> Self {
         self.firmware_window = Some(fstart_stage::boot::MemoryWindow { start: base, size });
         self
@@ -244,7 +231,7 @@ impl<M: BlockDevice, S: BlockDevice> DramStage<M, S> {
             fstart_arch::halt();
         }
         #[cfg(not(any(feature = "payload-linux", feature = "payload-uefi")))]
-        let _ = (handoff_addr, bootargs, fdt_addr);
+        let _ = (handoff_addr, bootargs, fdt_addr, self.firmware_window);
         let memory = [fstart_core::services::memory_detect::E820Entry::new(
             self.dram.base,
             self.dram.size,
@@ -252,16 +239,20 @@ impl<M: BlockDevice, S: BlockDevice> DramStage<M, S> {
         )];
         let mut description = fstart_payload::Description::new(&memory, Default::default());
         description.console = Some(self.console);
-        #[allow(unused_mut)]
-        let mut placement = fstart_payload::Placement::default();
-        #[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
-        {
-            placement.device_tree = fdt_addr;
-            placement.bootargs = bootargs;
-            if let Some(fw) = self.firmware_window {
-                placement.firmware = Range::new(fw.start, fw.size);
+        let placement = cfg_select! {
+            any(feature = "payload-linux", feature = "payload-uefi") => {
+                fstart_payload::Placement {
+                    device_tree: fdt_addr,
+                    bootargs,
+                    firmware: self
+                        .firmware_window
+                        .map(|fw| Range::new(fw.start, fw.size))
+                        .unwrap_or_default(),
+                    ..Default::default()
+                }
             }
-        }
+            _ => fstart_payload::Placement::default(),
+        };
         <Selected as fstart_payload::MainstagePayload<Self>>::boot(
             fstart_payload::Handoff::new(description, placement),
             self,

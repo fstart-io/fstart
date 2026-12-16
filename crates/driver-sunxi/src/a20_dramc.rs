@@ -11,8 +11,6 @@
 //! CCU (for PLL5/MBUS/gates): `0x01C2_0000`
 //! DRAM physical base: `0x4000_0000`
 
-#![allow(clippy::modulo_one)] // tock-registers alignment test
-
 use core::cell::Cell;
 
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -197,7 +195,10 @@ const DRAM_BASE: usize = 0x4000_0000;
 const DRAM_MAX_SIZE: usize = 0x8000_0000;
 
 /// IOCR ODT enable mask (bits [31:30] and [1:0]).
-#[allow(clippy::identity_op)]
+#[expect(
+    clippy::identity_op,
+    reason = "`x << 0` keeps the field positions readable"
+)]
 const IOCR_ODT_EN: u32 = (3 << 30) | (3 << 0);
 
 /// AHB gate bit: SDRAM controller.
@@ -262,7 +263,10 @@ impl A20DramcConfig {
     /// Construct static A20 DDR3 policy.
     #[must_use]
     // The parameters of a board's DRAM, in the order of the vendor's table.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per DRAM parameter of the board"
+    )]
     pub const fn new(
         clock: u32,
         mbus_clock: u32,

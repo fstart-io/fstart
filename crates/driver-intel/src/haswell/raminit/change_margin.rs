@@ -230,7 +230,10 @@ pub struct Lane {
     pub rankmask: u8,
 }
 impl Lane {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the training state a margin change reads and updates"
+    )]
     pub fn adjust(
         self,
         m: MchBar,

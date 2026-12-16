@@ -2,7 +2,6 @@
 // reports/nbio-smu-contracts.json (ssp.*, gn.*; fuse table from the Milan donor). Do not edit.
 // Each line: record VA in the donor table, register name when known.
 
-#![allow(dead_code)] // *_AM4: package class 4, kept for its predicate
 
 pub mod rome {
     use crate::nbio::table::{Cmp, Entry, Knob};

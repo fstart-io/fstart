@@ -6,7 +6,10 @@
 //! `sdram_new_trd`, `sdram_enhancedmode`, `sdram_powersettings`,
 //! `sdram_programddr`, `sdram_programdqdqs`, `sdram_periodic_rcomp`.
 
-#![allow(clippy::needless_range_loop)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "index loops walk the per-channel and per-lane arrays in step"
+)]
 use super::{FsbClock, PllParam, SysInfo};
 use crate::generic::spd::MemClock;
 use crate::pineview::regs::{MchBar, mchbar, rcomp as rcomp_regs};

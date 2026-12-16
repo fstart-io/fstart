@@ -757,7 +757,10 @@ fn reset_ports(
 /// exclusively; controller/DMAs are quiescent and no OS/AP/SMI/other USB driver
 /// competes. Errors are fatal partial initialization, never a reset/replay
 /// permission.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the devices and window xHCI init programs"
+)]
 pub(crate) unsafe fn initialize(
     prepared: Prepared,
     config: &Config,

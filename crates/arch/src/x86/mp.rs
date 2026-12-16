@@ -53,13 +53,10 @@
 //! // timing still valid, all CPUs configured
 //! ```
 
-#![allow(
-    clippy::declare_interior_mutable_const,
-    clippy::doc_lazy_continuation,
-    clippy::missing_transmute_annotations,
-    clippy::needless_range_loop
+#![cfg_attr(
+    not(any(feature = "alloc", test)),
+    expect(dead_code, reason = "the MP bring-up needs alloc")
 )]
-#![cfg_attr(not(any(feature = "alloc", test)), allow(dead_code))]
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering, fence};
@@ -389,7 +386,6 @@ fn mailboxes() -> &'static [ApMailbox] {
 const AP_STACK_SIZE: usize = 4 * 1024;
 
 #[repr(C, align(16))]
-#[allow(dead_code)]
 struct ApStack([u8; AP_STACK_SIZE]);
 
 static AP_STACKS_PTR: AtomicPtr<ApStack> = AtomicPtr::new(core::ptr::null_mut());
