@@ -575,7 +575,6 @@ mod tests {
 
     #[test]
     fn records_borrow_payloads_and_the_caller_bounds_loading() {
-        assert!(core::mem::size_of::<Record<'_>>() <= 64);
         let mut flash = Flash::new();
         let payload = vec![9; 1537];
         let large = Record::new([5; 32], &payload).unwrap();

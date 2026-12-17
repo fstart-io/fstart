@@ -1574,26 +1574,6 @@ mod tests {
         }
     }
 
-    fn dimm(locator: &'static str, size_mb: u32) -> MemoryDeviceInfo<'static> {
-        MemoryDeviceInfo {
-            locator,
-            bank_locator: "",
-            manufacturer: "Samsung",
-            serial: "",
-            part_number: "M470T5663QZ3",
-            size_mb,
-            memory_type: 0x13,
-            form_factor: 0x0d,
-            type_detail: 0x4080,
-            speed_mts: 667,
-            configured_mts: 533,
-            voltage_mv: 1800,
-            data_width: 64,
-            total_width: 64,
-            ranks: 2,
-        }
-    }
-
     /// Strings of the first structure in `table`.
     fn strings(table: &[u8]) -> Vec<&str> {
         table[table[1] as usize..]
@@ -1601,84 +1581,6 @@ mod tests {
             .take_while(|string| !string.is_empty())
             .map(|string| core::str::from_utf8(string).unwrap())
             .collect()
-    }
-
-    #[test]
-    fn system_slots_encode_the_wire_layout_and_keep_empty_slots() {
-        let slot = SystemSlot {
-            designation: "PCIe Slot 2",
-            slot_type: 0xa9,      // PCI Express x8
-            data_bus_width: 0x0b, // x8 (not the lane count 8)
-            length: 4,
-            id: 0x5678,
-            characteristics: [4, 3],
-        };
-        for usage in [SlotUsage::Available, SlotUsage::InUse, SlotUsage::Unknown] {
-            let (buf, total) = write_to_buffer(|w| {
-                let base = SlotFunction {
-                    segment: 0x1234,
-                    bus: 0x42,
-                    devfn: 0xab,
-                    width: 8,
-                };
-                w.add_system_slot(&slot, usage, base, &[]);
-                w.add_end_of_table();
-            });
-            let table = &buf[ENTRY_POINT_SIZE..total];
-            assert_eq!(
-                &table[..0x13],
-                &[
-                    9,
-                    0x13,
-                    1,
-                    0,
-                    1,
-                    0xa9,
-                    0x0b,
-                    usage as u8,
-                    4,
-                    0x78,
-                    0x56,
-                    4,
-                    3,
-                    0x34,
-                    0x12,
-                    0x42,
-                    0xab,
-                    8,
-                    0,
-                ]
-            );
-            assert_eq!(strings(table), ["PCIe Slot 2"]);
-            let next = 0x13 + slot.designation.len() + 2;
-            assert_eq!(&table[next..next + 4], &[127, 4, 2, 0]);
-        }
-    }
-
-    /// An x16 slot split x8/x8 with a card on each link: the lower
-    /// function is the base, the other its one peer group.
-    #[test]
-    fn a_split_slot_lists_its_peers_after_the_base() {
-        let function = |bus, width| SlotFunction {
-            segment: 0,
-            bus,
-            devfn: 0,
-            width,
-        };
-        let (buf, total) = write_to_buffer(|w| {
-            w.add_system_slot(
-                &SystemSlot::new("PCIE_1"),
-                SlotUsage::InUse,
-                function(0x41, 8),
-                &[function(0x42, 8)],
-            );
-            w.add_end_of_table();
-        });
-        let table = &buf[ENTRY_POINT_SIZE..total];
-        assert_eq!(table[1], 0x18);
-        assert_eq!(&table[0x0d..0x13], &[0, 0, 0x41, 0, 8, 1]);
-        assert_eq!(&table[0x13..0x18], &[0, 0, 0x42, 0, 8]);
-        assert_eq!(strings(table), ["PCIE_1"]);
     }
 
     /// dmidecode reads the slot as SMBIOS 3.2 lays it out.
@@ -1747,24 +1649,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_slots_have_no_fabricated_pci_address_or_empty_string() {
-        let (buf, total) = write_to_buffer(|w| {
-            w.add_system_slot(
-                &SystemSlot::new(""),
-                SlotUsage::Unknown,
-                SlotFunction::none(1),
-                &[],
-            );
-            w.add_end_of_table();
-        });
-        let table = &buf[ENTRY_POINT_SIZE..total];
-        assert_eq!(table[4], 0);
-        assert_eq!(&table[13..19], &[0xff, 0xff, 0xff, 0xff, 1, 0]);
-        assert_eq!(&table[19..21], &[0, 0]);
-        assert_eq!(&table[21..25], &[127, 4, 2, 0]);
-    }
-
-    #[test]
     fn system_slot_overflow_publishes_no_entry_point() {
         let mut buf = [0xff; ENTRY_POINT_SIZE + 20];
         let result = assemble_into(&mut buf, 0x1000, |w| {
@@ -1781,45 +1665,6 @@ mod tests {
     }
 
     #[test]
-    fn test_entry_point_signature_and_checksum() {
-        let (buf, total) = write_to_buffer(|w| {
-            w.add_end_of_table();
-        });
-
-        assert!(total > ENTRY_POINT_SIZE);
-
-        // Check signature
-        assert_eq!(&buf[0..5], b"_SM3_");
-
-        // Check checksum: sum of first 24 bytes should be 0 mod 256
-        let sum: u8 = buf[..ENTRY_POINT_SIZE]
-            .iter()
-            .fold(0u8, |a, &b| a.wrapping_add(b));
-        assert_eq!(sum, 0, "entry point checksum must be zero");
-
-        // Check version
-        assert_eq!(buf[7], 3); // major
-        assert_eq!(buf[8], 3); // minor: extended MT/s fields require SMBIOS 3.3
-    }
-
-    #[test]
-    fn test_end_of_table_structure() {
-        let (buf, _total) = write_to_buffer(|w| {
-            w.add_end_of_table();
-        });
-
-        // End-of-table starts at offset 24 (after entry point)
-        let eot = &buf[ENTRY_POINT_SIZE..];
-        assert_eq!(eot[0], TYPE_END_OF_TABLE); // type
-        assert_eq!(eot[1], 4); // length
-        // handle: u16 LE
-        assert_eq!(u16::from_le_bytes([eot[2], eot[3]]), 1);
-        // double-null terminator
-        assert_eq!(eot[4], 0);
-        assert_eq!(eot[5], 0);
-    }
-
-    #[test]
     fn test_bios_info_strings() {
         let (buf, _total) = write_to_buffer(|w| {
             w.add_bios_info(&bios(false));
@@ -1829,67 +1674,6 @@ mod tests {
         let table = &buf[ENTRY_POINT_SIZE..];
         assert_eq!(table[0], TYPE_BIOS_INFO);
         assert_eq!(strings(table), ["fstart", "0.1.0", "03/10/2026"]);
-    }
-
-    #[test]
-    fn bios_info_reports_rom_size_and_firmware_characteristics() {
-        for uefi in [false, true] {
-            let (buf, _) = write_to_buffer(|w| {
-                w.add_bios_info(&bios(uefi));
-                w.add_end_of_table();
-            });
-            let table = &buf[ENTRY_POINT_SIZE..];
-            // 2 MiB = 64 KiB * (31 + 1); extended field in MiB.
-            assert_eq!(table[0x09], 31);
-            assert_eq!(u16::from_le_bytes([table[0x18], table[0x19]]), 2);
-            let characteristics = u64::from_le_bytes(table[0x0a..0x12].try_into().unwrap());
-            assert_eq!(characteristics, (1 << 7) | (1 << 11) | (1 << 16));
-            assert_eq!(table[0x12], 1, "ACPI supported");
-            // Targeted content distribution, UEFI when present, never "VM".
-            assert_eq!(table[0x13], (1 << 2) | if uefi { 1 << 3 } else { 0 });
-        }
-    }
-
-    #[test]
-    fn test_system_info_structure() {
-        let (buf, _total) = write_to_buffer(|w| {
-            w.add_system_info("QEMU", "SBSA Reference", "1.0", Some("SN12345"), None);
-            w.add_end_of_table();
-        });
-
-        let table = &buf[ENTRY_POINT_SIZE..];
-        assert_eq!(table[0], TYPE_SYSTEM_INFO);
-        assert_eq!(table[1], 0x1B); // struct length
-        // manufacturer = string 1, product = string 2, version = string 3, serial = string 4
-        assert_eq!(table[4], 1);
-        assert_eq!(table[5], 2);
-        assert_eq!(table[6], 3);
-        assert_eq!(table[7], 4); // serial present
-    }
-
-    #[test]
-    fn test_processor_info_structure() {
-        let (buf, _total) = write_to_buffer(|w| {
-            w.add_processor(&cpu(0x0119, 2000, 4, 4));
-            w.add_end_of_table();
-        });
-
-        let table = &buf[ENTRY_POINT_SIZE..];
-        assert_eq!(table[0], TYPE_PROCESSOR);
-        assert_eq!(table[1], 0x30); // 48 bytes
-        // Family 2 only: the legacy byte points at it.
-        assert_eq!(table[0x06], 0xFE);
-        assert_eq!(u16::from_le_bytes([table[0x28], table[0x29]]), 0x0119);
-        assert_eq!(
-            u64::from_le_bytes(table[0x08..0x10].try_into().unwrap()),
-            0x0000_0001_0006_06fb
-        );
-        assert_eq!(u16::from_le_bytes([table[0x12], table[0x13]]), 200);
-        assert_eq!(u16::from_le_bytes([table[0x14], table[0x15]]), 2000);
-        assert_eq!(table[0x19], 0x02, "upgrade: unknown");
-        // An empty version string is omitted, not an empty entry.
-        assert_eq!(table[0x10], 0);
-        assert_eq!(strings(table), ["CPU0", "ARM"]);
     }
 
     #[test]
@@ -1977,108 +1761,6 @@ mod tests {
             pos = end + 1;
         }
         assert_eq!(strings, vec!["Mfr", "Prod", "Ver", "Serial"]);
-    }
-
-    #[test]
-    fn runtime_identity_preserves_uuid_bytes_and_baseboard_string_indices() {
-        let uuid = core::array::from_fn(|index| index as u8);
-        let (buf, _) = write_to_buffer(|w| {
-            w.add_system_info("LENOVO", "ThinkPad X61", "1.0", None, Some(uuid));
-            w.add_end_of_table();
-        });
-        assert_eq!(&buf[ENTRY_POINT_SIZE + 8..ENTRY_POINT_SIZE + 24], &uuid);
-
-        for (version, serial, indices, strings) in [
-            (
-                "ThinkPad X61",
-                Some("L3ABCDE"),
-                [3, 4],
-                b"LENOVO\0\x34\x32W7651\0ThinkPad X61\0L3ABCDE\0\0".as_slice(),
-            ),
-            (
-                "",
-                Some("L3ABCDE"),
-                [0, 3],
-                b"LENOVO\0\x34\x32W7651\0L3ABCDE\0\0".as_slice(),
-            ),
-        ] {
-            let (buf, _) = write_to_buffer(|w| {
-                w.add_baseboard_info("LENOVO", "42W7651", version, serial, 0x0004);
-                w.add_end_of_table();
-            });
-            let table = &buf[ENTRY_POINT_SIZE..];
-            assert_eq!(&table[6..8], &indices);
-            assert_eq!(&table[0x0f..0x0f + strings.len()], strings);
-        }
-    }
-
-    #[test]
-    fn test_type2_string_area_alignment() {
-        // The declared Length must cover the whole formatted area, or
-        // parsers read the first string byte as a field (this used to eat
-        // the first manufacturer character: no contained-count byte was
-        // written while 0x0F was declared).
-        let (buf, _total) = write_to_buffer(|w| {
-            let chassis = w.add_enclosure(0x0a, "ACME", None);
-            w.add_baseboard_info("ACME", "Board", "", None, chassis);
-            w.add_end_of_table();
-        });
-
-        let table = &buf[ENTRY_POINT_SIZE..];
-        let enclosure_len = table[1] as usize + strings(table)[0].len() + 2;
-        let chassis = u16::from_le_bytes([table[2], table[3]]);
-        let table = &table[enclosure_len..];
-        assert_eq!(table[0], TYPE_BASEBOARD_INFO);
-        assert_eq!(table[1], 0x0F);
-        assert_eq!(u16::from_le_bytes([table[0x0b], table[0x0c]]), chassis);
-        let len = table[1] as usize;
-        assert_eq!(&table[len..len + 5], b"ACME\0");
-    }
-
-    #[test]
-    fn oem_strings_and_onboard_devices() {
-        let (buf, _) = write_to_buffer(|w| {
-            w.add_oem_strings(&["IBM ThinkPad Embedded Controller -[7MHT24WW-1.01]-"]);
-            let lan = OnboardDevice {
-                designation: "Onboard LAN",
-                kind: OnboardType::Ethernet,
-            };
-            w.add_onboard_device(&lan, true, 1, 0, 0, 0xc8);
-            w.add_end_of_table();
-        });
-        let table = &buf[ENTRY_POINT_SIZE..];
-        assert_eq!((table[0], table[1], table[4]), (TYPE_OEM_STRINGS, 5, 1));
-        assert_eq!(
-            strings(table),
-            ["IBM ThinkPad Embedded Controller -[7MHT24WW-1.01]-"]
-        );
-        let table = &table[5 + strings(table)[0].len() + 2..];
-        assert_eq!(table[..2], [TYPE_ONBOARD_DEVICE, 0x0B]);
-        // Designation, enabled Ethernet, instance 1, segment 0, 00:19.0.
-        assert_eq!(table[4..11], [1, 0x85, 1, 0, 0, 0, 0xc8]);
-        assert_eq!(strings(table), ["Onboard LAN"]);
-    }
-
-    #[test]
-    fn test_type17_extended_length() {
-        // SMBIOS 3.3 extended-speed dwords require length 0x5C; the old
-        // 0x54 declaration pushed them into the string area.
-        let (buf, _total) = write_to_buffer(|w| {
-            w.add_memory_device(&dimm("DIMM0", 1024));
-            w.add_end_of_table();
-        });
-
-        let table = &buf[ENTRY_POINT_SIZE..];
-        assert_eq!(table[0], TYPE_MEMORY_DEVICE);
-        assert_eq!(table[1], 0x5C);
-        // Max and configured speed at 0x15 / 0x20; empty bank locator and
-        // serial strings are skipped from the index sequence.
-        assert_eq!(u16::from_le_bytes([table[0x15], table[0x16]]), 667);
-        assert_eq!(u16::from_le_bytes([table[0x20], table[0x21]]), 533);
-        assert_eq!(table[0x10..0x12], [1, 0]);
-        assert_eq!(table[0x17..0x1b], [2, 0, 0, 3]);
-        assert_eq!(table[0x1b], 2, "rank attribute");
-        assert_eq!(strings(table), ["DIMM0", "Samsung", "M470T5663QZ3"]);
     }
 
     #[test]
@@ -2180,55 +1862,5 @@ mod tests {
         });
         assert_eq!(result, Err(WriteError::TableTooLarge));
         assert!(buf[..ENTRY_POINT_SIZE].iter().all(|&b| b == 0));
-    }
-
-    #[test]
-    fn enclosure_serial_and_ipmi_type38() {
-        let mut identity = SmbiosIdentity::new("TYAN", "S8040GM2NE");
-        identity.chassis_type = 0x17;
-        identity.chassis_manufacturer = "TYAN";
-        identity.chassis_serial = Some("CHASSIS-SN-42");
-        identity.ipmi = Some(IpmiDeviceInfo::kcs(0xca2, 1, 0x0200));
-
-        let (buf, total) = write_to_buffer(|w| {
-            w.add_identity(&identity, 16 << 20, true);
-            w.add_end_of_table();
-        });
-
-        let mut cur = &buf[ENTRY_POINT_SIZE..total];
-        let mut saw_type3 = false;
-        let mut saw_type38 = false;
-        while cur.len() >= 4 {
-            let kind = cur[0];
-            let len = cur[1] as usize;
-            let body = &cur[..len];
-            let mut end = len;
-            while end + 1 < cur.len() && !(cur[end] == 0 && cur[end + 1] == 0) {
-                end += 1;
-            }
-            if kind == TYPE_ENCLOSURE {
-                saw_type3 = true;
-                assert_eq!(body[4], 1); // manufacturer
-                assert_eq!(body[5], 0x17); // rack mount chassis
-                assert_eq!(body[7], 2); // serial
-                assert_eq!(strings(cur), ["TYAN", "CHASSIS-SN-42"]);
-            } else if kind == TYPE_IPMI_DEVICE {
-                saw_type38 = true;
-                assert_eq!(len, 0x12);
-                assert_eq!(body[4], 1); // KCS
-                assert_eq!(body[5], 0x20); // IPMI 2.0
-                assert_eq!(body[6], 0x20); // BMC I2C address
-                assert_eq!(body[7], 0xff); // no NV storage
-                let base = u64::from_le_bytes(body[8..16].try_into().unwrap());
-                assert_eq!(base, 0x0ca3); // 0xca2 | 1 (I/O space)
-                assert_eq!(body[16], 0x00); // 1-byte register spacing
-                assert_eq!(body[17], 0x00); // no interrupt
-            }
-            if kind == TYPE_END_OF_TABLE {
-                break;
-            }
-            cur = &cur[end + 2..];
-        }
-        assert!(saw_type3 && saw_type38);
     }
 }

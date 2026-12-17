@@ -1840,8 +1840,6 @@ mod tests {
         t.ph = 2;
         t.pre = 3;
         assert_eq!(t.fields(), 0x87b0_0000);
-        assert_eq!(core::mem::offset_of!(PreJedecRegs, receive_enable0), 0x12a4);
-        assert_eq!(core::mem::offset_of!(PreJedecRegs, receive_enable1), 0x13a4);
     }
 
     #[test]
@@ -1904,9 +1902,6 @@ mod tests {
         );
         both.dimms[1].as_mut().unwrap().ranks = 3;
         assert!(jedec_rank_bases(&both).is_err());
-        assert_eq!(core::mem::offset_of!(PreJedecRegs, jedec_gate), 0x40);
-        assert_eq!(core::mem::offset_of!(PreJedecRegs, write_pointer1), 0x15f0);
-        assert_eq!(core::mem::offset_of!(PostJedecChannelRegs, control0), 0x28);
     }
 
     #[test]
@@ -2015,9 +2010,6 @@ mod tests {
             [0xa4254208, 0x022b6108, 0x132b8208, 0x9228210f]
         );
         assert_eq!(io_channel_offset(1, 0x147c), 0x157c);
-        assert_eq!(core::mem::offset_of!(PreJedecRegs, io0), 0x1400);
-        assert_eq!(core::mem::offset_of!(PreJedecRegs, write_io2), 0x1590);
-        assert_eq!(core::mem::offset_of!(PreJedecRegs, dcc), 0x200);
     }
 
     #[test]

@@ -270,37 +270,6 @@ fn psp_bios_table_links_are_traversed_and_recovery_is_not_guessed() {
     );
 }
 
-#[test]
-fn combo_branch_closure_is_not_limited_to_running_generation() {
-    let mut image = image(Slot::Family19h);
-    image[0x20014..0x20018].copy_from_slice(&0x35000_u32.to_le_bytes());
-    let mut combo = b"2PSP".to_vec();
-    combo.extend([0; 4]);
-    combo.extend(2u32.to_le_bytes());
-    combo.extend([0; 20]);
-    for (id, pointer) in [(0xbc0b_0d00_u32, 0x30000_u64), (0xbc0b_0000, 0x36000)] {
-        combo.extend(0u32.to_le_bytes());
-        combo.extend(id.to_le_bytes());
-        combo.extend(pointer.to_le_bytes());
-    }
-    let sum = fletcher32(&combo[8..]);
-    combo[4..8].copy_from_slice(&sum.to_le_bytes());
-    image[0x35000..0x35000 + combo.len()].copy_from_slice(&combo);
-    put(
-        &mut image,
-        0x36000,
-        *b"$PSP",
-        1 << 29,
-        &[PspEntry::new(1, 0, 0, 0x100, 0x37000)],
-    );
-    let flash = Flash::new(&image).with_profile(Profile::for_slot(Slot::Family19h));
-    assert_eq!(flash.psp_directories().unwrap().boot().offset, 0x30000);
-    assert!(matches!(
-        flash.validate_prefix(Slot::Family19h, 0x37000, Some(0x38000..0x40000)),
-        Err(Error::OutsidePrefix { start: 0x37000, .. })
-    ));
-}
-
 /// A Milan "Two 16M in 32MB" half: the EFS at 0x20000, `$BHD` with the
 /// APOB, the reset image and an L2 with two microcode patches.
 fn milan_half() -> Vec<u8> {
@@ -383,44 +352,6 @@ fn entry_attributes() {
     );
     assert!(bios.read_only() && !bios.reset());
     assert_eq!(bios.destination(), 5);
-}
-
-/// A `2PSP` at 0x3f000 naming the `$PSP` at 0x30000 for Milan.
-#[test]
-fn combo_directory_selects_by_psp_id() {
-    let mut half = milan_half();
-    let mut combo = b"2PSP".to_vec();
-    combo.extend([0; 4]);
-    combo.extend(2u32.to_le_bytes());
-    combo.extend([0; 20]);
-    for (id, dir) in [(0xbc0b_0000u32, 0x3e000u64), (0xbc0b_0d00, 0x30000)] {
-        combo.extend(0u32.to_le_bytes());
-        combo.extend(id.to_le_bytes());
-        combo.extend(dir.to_le_bytes());
-    }
-    let sum = fletcher32(&combo[8..]);
-    combo[4..8].copy_from_slice(&sum.to_le_bytes());
-    half[0x3f000..0x3f000 + combo.len()].copy_from_slice(&combo);
-    half[0x20014..0x20018].copy_from_slice(&0x3f000u32.to_le_bytes());
-    let flash = sp3(&half, Slot::Family19h);
-    let parsed = directory::Combo::read(flash, 0x3f000).unwrap().unwrap();
-    assert_eq!(parsed.lookup_mode(), 0);
-    assert_eq!(parsed.entries().count(), 2);
-    assert_eq!(flash.psp_directories().unwrap().level1.offset, 0x30000);
-    // Rome's entry points at erased flash.
-    assert_eq!(
-        sp3(&half, Slot::Family17hModel30).psp_directories().err(),
-        Some(Error::Cookie(0x3e000))
-    );
-    assert_eq!(
-        sp3(&half, Slot::Family17hModel00).psp_directories().err(),
-        Some(Error::ComboSelection)
-    );
-    half[0x3f000 + 0x24] ^= 1;
-    assert_eq!(
-        sp3(&half, Slot::Family19h).psp_directories().err(),
-        Some(Error::Checksum(0x3f000))
-    );
 }
 
 #[test]

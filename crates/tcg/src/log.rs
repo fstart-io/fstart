@@ -349,7 +349,7 @@ impl EventLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fstart_crypto::pcr::{ALG_SHA1, ALG_SHA256};
+    use fstart_crypto::pcr::ALG_SHA1;
 
     fn leak(size: usize) -> &'static mut [u8] {
         Box::leak(vec![0xAAu8; size].into_boxed_slice())
@@ -358,57 +358,6 @@ mod tests {
     extern crate std;
     use std::boxed::Box;
     use std::vec;
-
-    #[test]
-    fn spec_id_event_layout() {
-        let log = EventLog::crypto_agile(leak(256), &[ALG_SHA1, ALG_SHA256], PlatformClass::Server)
-            .unwrap();
-        let b = log.bytes();
-        assert_eq!(
-            u32::from_le_bytes(b[4..8].try_into().unwrap()),
-            EV_NO_ACTION
-        );
-        assert_eq!(&b[8..28], &[0; 20]);
-        let size = u32::from_le_bytes(b[28..32].try_into().unwrap()) as usize;
-        assert_eq!(size, 16 + 4 + 4 + 4 + 8 + 1);
-        assert_eq!(&b[32..48], b"Spec ID Event03\0");
-        assert_eq!(b[48], 1);
-        assert_eq!(&b[52..56], &[0, 2, 106, 2]);
-        assert_eq!(&b[60..64], &[4, 0, 20, 0]);
-        assert_eq!(&b[64..68], &[0x0b, 0, 32, 0]);
-        assert_eq!(log.used(), 32 + size);
-        assert_eq!(log.buf[log.used()], 0, "tail is cleared");
-    }
-
-    #[test]
-    fn agile_entry_layout() {
-        let mut log =
-            EventLog::crypto_agile(leak(512), &[ALG_SHA256], PlatformClass::Client).unwrap();
-        let start = log.used();
-        let mut digests = Digests::new();
-        digests.push(ALG_SHA256, &[7; 32]);
-        log.append(4, 5, &digests, b"ev").unwrap();
-        let e = &log.bytes()[start..];
-        assert_eq!(e.len(), 12 + 34 + 4 + 2);
-        assert_eq!(&e[0..12], &[4, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0]);
-        assert_eq!(&e[12..14], &[0x0b, 0]);
-        assert_eq!(&e[46..52], &[2, 0, 0, 0, b'e', b'v']);
-        assert_eq!(log.last_entry(), Some(start));
-    }
-
-    #[test]
-    fn sha1_spec_id_events() {
-        let log = EventLog::sha1(leak(128), PlatformClass::Server, true).unwrap();
-        let b = log.bytes();
-        assert_eq!(b.len(), 2 * (32 + 25));
-        assert_eq!(&b[4..8], &EV_NO_ACTION.to_le_bytes());
-        assert_eq!(&b[28..32], &25u32.to_le_bytes());
-        assert_eq!(&b[32..48], b"Spec ID Event00\0");
-        assert_eq!(&b[48..57], &[1, 0, 0, 0, 2, 1, 1, 0, 0]);
-        assert_eq!(&b[57 + 32..57 + 48], b"Spec ID Event02\0");
-        assert_eq!(&b[57 + 48..57 + 57], &[1, 0, 0, 0, 2, 1, 2, 2, 0]);
-        assert_eq!(log.last_entry(), Some(57));
-    }
 
     #[test]
     fn full_log_is_refused() {

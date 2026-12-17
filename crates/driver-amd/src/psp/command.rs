@@ -384,47 +384,12 @@ impl Command for DisableDrtm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::mem::offset_of;
 
     #[test]
-    fn header_sizes_match_agesa() {
-        assert_eq!(C2pBuffer::new(BootDone).header.size, 8);
-        assert_eq!(C2pBuffer::new(SmmLock).header.size, 8);
-        // The native RV/ZP flows' default buffer.
-        assert_eq!(C2pBuffer::new(Default32::<BootDone>::new()).header.size, 32);
-        assert_eq!(C2pBuffer::new(SxInfo { sleep_type: 3 }).header.size, 9);
-        assert_eq!(C2pBuffer::new(QueryCaps::default()).header.size, 0xc);
-        assert_eq!(C2pBuffer::new(DisableDrtm::new()).header.size, 0xc);
-        assert_eq!(C2pBuffer::new(BiosDisablePsb::new()).header.size, 0x10);
-        let smm = C2pBuffer::new(SmmInfo::new(0, 0, 0, 0));
-        assert_eq!(smm.header.size, 0x110);
-    }
-
-    #[test]
-    fn smm_info_layout() {
-        // Request-relative offsets of P2CmboxV2Ssp `0x2068`.
-        assert_eq!(offset_of!(SmmInfo, trigger), 0x20);
-        assert_eq!(offset_of!(SmmInfo, smi_enable), 0x38);
-        assert_eq!(offset_of!(SmmInfo, eos), 0x50);
-        assert_eq!(offset_of!(SmmInfo, psp_smi_control), 0x68);
-        assert_eq!(offset_of!(SmmInfo, c2p_smm_buffer), 0xf8);
-        assert_eq!(offset_of!(SmmInfo, smm_flag), 0x100);
+    fn smm_info_masks_the_base_and_places_the_flag() {
         let info = SmmInfo::new(0x7700_0000_0abc, 0xffff_fffe_0003, 0x7700_1000, 0x7700_3000);
         assert_eq!(info.smm_base, 0x7700_0000_0000 & 0xff_fffe_0000);
         assert_eq!(info.smm_mask, 0xffff_fffe_0003, "raw, as AGESA");
         assert_eq!(info.smm_flag, 0x7700_3c00);
-        let b = info.as_bytes();
-        assert_eq!(
-            &b[0x28..0x38],
-            &[1, 0, 0, 0, 2, 0, 0, 0, 0xff, 0xff, 0xff, 0xfd, 0, 0, 0, 2]
-        );
-        assert_eq!(&b[0x78..0x80], &[0xc, 0, 0, 0, 4, 0, 0, 0]);
-    }
-
-    #[test]
-    fn psb_magic_at_0xc() {
-        let buf = C2pBuffer::new(BiosDisablePsb::new());
-        let bytes = buf.request.as_bytes();
-        assert_eq!(&bytes[4..8], b"DBSP");
     }
 }

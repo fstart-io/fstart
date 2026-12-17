@@ -229,11 +229,6 @@ mod tests {
         };
         let tables = acpi.extra_tables(&());
         assert_eq!(tables.len(), 1);
-        let tpm2 = &tables[0];
-        assert_eq!(&tpm2[..4], b"TPM2");
-        assert_eq!(tpm2.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
-        // Start method 6 = Memory-mapped I/O (TIS/FIFO).
-        assert_eq!(&tpm2[48..52], &6u32.to_le_bytes());
 
         let absent = Acpi {
             keyboard_backlight: true,

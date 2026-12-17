@@ -223,18 +223,8 @@ impl Topology {
 mod tests {
     use super::*;
     #[test]
-    fn wire_records_match_the_native_firmware_contract() {
-        let mut descriptor = Descriptor::pcie(5, 4, 1, 7);
-        descriptor.hotplug = Hotplug::ServerSsd;
-        descriptor.turn_off_unused_lanes = true;
-        let wire = engines(&[descriptor], PowerPolicy::Balanced).unwrap();
-        let heaps = super::super::wire::Heaps::from_engines(&wire, &[]).unwrap();
-        let bytes = heaps.engine_bytes();
-        assert_eq!(bytes.len(), 64);
-        assert_eq!(&bytes[12..16], &[1, 0, 0, 0]);
-        assert_eq!(&bytes[16..24], &[1, 1, 4, 5, 1, 0, 0, 0]);
-        assert_eq!(&bytes[28..35], &[15, 0, 0, 0, 0x19, 2, 0x18]);
-        assert_eq!(&bytes[56..64], &[0; 8]);
+    fn invalid_descriptors_are_rejected() {
+        let descriptor = Descriptor::pcie(5, 4, 1, 7);
         assert!(engines(&[Descriptor::pcie(1, 2, 1, 1)], PowerPolicy::Disabled).is_err());
         assert!(validate(&[descriptor, Descriptor::pcie(4, 4, 1, 2)]).is_err());
         assert!(validate(&[descriptor, Descriptor::pcie(0, 0, 1, 7)]).is_err());

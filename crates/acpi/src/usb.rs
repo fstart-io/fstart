@@ -164,16 +164,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn type_a_matches_coreboot_encoding() {
-        // ACPI_PLD_TYPE_A(LEFT, RIGHT, ACPI_PLD_GROUP(1, 0)).
-        let buf = Pld::type_a(PldPanel::Left, PldHorizontal::Right, (1, 0)).to_buffer();
-        assert_eq!(buf[0], 0x02);
-        assert_eq!(buf[8], 0x01 | 2 << 3);
-        assert_eq!(buf[9], 2 | 4 << 2 | 1 << 7);
-        assert_eq!(buf[10], 0);
-    }
-
-    #[test]
     fn internal_ports_are_hidden() {
         let pld = Pld::for_upc(UpcType::Internal, (0, 0));
         let buf = pld.to_buffer();

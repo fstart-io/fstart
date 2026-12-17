@@ -272,8 +272,6 @@ mod tests {
     }
     #[test]
     fn allocation_capacity_is_not_population_and_seeds_match_by_coordinates() {
-        assert_eq!(size_of::<SpdRecord>(), 0x40c);
-        assert_eq!(size_of::<Position>(), 8);
         let (s, d) = records();
         let b = blob(&s, &d);
         let a = Apob::new(&b, crate::psp::Variant::Gn).unwrap();

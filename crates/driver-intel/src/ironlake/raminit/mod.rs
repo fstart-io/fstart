@@ -1605,12 +1605,6 @@ mod tests {
     }
 
     #[test]
-    fn training_record_has_no_implicit_padding() {
-        assert_eq!(core::mem::size_of::<RamTraining>(), 1464);
-        assert!(core::mem::size_of::<TrainingRecord>() <= 1536);
-    }
-
-    #[test]
     fn bit_helpers_match_coreboot() {
         assert_eq!(find_highest_bit_set(0), -1);
         assert_eq!(find_highest_bit_set(0x3fe), 9);

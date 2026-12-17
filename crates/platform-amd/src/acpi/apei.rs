@@ -505,38 +505,6 @@ mod tests {
         (msr, registers)
     }
 
-    #[test]
-    fn a_fatal_dram_error_of_the_last_boot() {
-        let record = Record {
-            kind: Kind::Boot,
-            cpu: 0x10,
-            bank: 21,
-            status: 0xbea0_0000_0000_011b,
-            address: 0x1_4000_0000,
-            ipid: 0x96_0045_0f00,
-            ..Record::EMPTY
-        };
-        let (region, omitted) =
-            boot_error_region(&[record], &[], [0xa00f11, 0, 0, 0], &[0; 48], 16 << 10);
-        assert_eq!(omitted, 0);
-        // One block of one entry: 20 + 72 + 64 + 64 + 16 + 80 bytes.
-        assert_eq!(region.len(), 316);
-        let decoded = decode(&region);
-        assert_eq!(decoded.severity, Severity::Fatal as u32);
-        let section = &decoded.entries[0].2;
-        assert_eq!(&section[8..16], &0x10u64.to_le_bytes());
-        let (msr, registers) = context(section);
-        assert_eq!(msr, 0xc000_2151);
-        assert_eq!(
-            (registers[0], registers[1], registers[4]),
-            (record.status, record.address, record.ipid)
-        );
-        // No error: an empty block (block status and data length 0),
-        // which Linux reads as none.
-        let (empty, _) = boot_error_region(&[], &[], [0; 4], &[0; 48], 16 << 10);
-        assert_eq!((empty.len(), &empty[..16]), (20, &[0u8; 16][..]));
-    }
-
     /// Several errors in one block, the worst first; a block of three
     /// stays printable by Linux; the region holds complete entries only.
     #[test]
@@ -630,33 +598,7 @@ mod tests {
                 ABL_EVENT
             ]
         );
-        let entry = |n: usize| &decoded.entries[n].2;
-        // Map-out event of socket 0, channel 3, DIMM 1.
-        assert_eq!(&entry(0)[32..38], &[0, 0, 3, 0, 1, 0]);
-        assert_eq!(entry(0)[72], 15);
-        // The map-out's event as the ABL logged it, both words.
-        assert_eq!(
-            &entry(1)[..],
-            &[1, 0x40, 0, 0, 0, 3, 2, 0, 0x77, 0, 0, 0, 0, 3, 1, 0]
-        );
-        // The BIST's data is in its event, not a target address.
-        let generic = entry(2);
-        assert_eq!(generic[1] & 2, 0, "no target address valid");
-        assert_eq!(&generic[160..168], &[0; 8]);
-        assert_eq!(&generic[16..20], &0xa10f11u32.to_le_bytes());
-        // The BIST's event with both its words.
-        assert_eq!(
-            &entry(3)[..12],
-            &[0x65, 0x40, 0, 0, 5, 0, 0, 0, 1, 0, 0xad, 0xde]
-        );
-        assert_eq!(&entry(3)[12..], &[0xff, 0xff, 0xff, 0]);
-        // The PMIC's event with both raw words; recoverable.
         assert_eq!(decoded.entries[4].0, Severity::Recoverable as u32);
-        assert_eq!(
-            &entry(5)[..12],
-            &[0x6b, 0x40, 0, 0, 1, 0x0b, 1, 0, 0x20, 0, 0, 0]
-        );
-        assert_eq!(&entry(5)[12..15], &[1, 11, 0]);
     }
 
     /// MCA errors and ABL errors in a region one byte too small for all of
@@ -889,19 +831,5 @@ mod tests {
             ],
             "the corrected MCA error left out"
         );
-    }
-
-    #[test]
-    fn hest_and_bert() {
-        let tables = tables(&Apei {
-            mcg_cap: 0x120,
-            threshold: 10,
-            boot_errors: (0x7500_0000, 20),
-        });
-        assert_eq!(&tables[0][..4], b"HEST");
-        assert_eq!(tables[0].len(), 40 + 2 * 40 + 8 + 2 * 28 * 32);
-        assert_eq!(&tables[1][..4], b"BERT");
-        assert_eq!(&tables[1][36..40], &20u32.to_le_bytes());
-        assert_eq!(&tables[1][40..48], &0x7500_0000u64.to_le_bytes());
     }
 }

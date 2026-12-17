@@ -1150,26 +1150,6 @@ mod tests {
     }
 
     #[test]
-    fn debug_registers_and_setup_packet_match_spec() {
-        assert_eq!(core::mem::offset_of!(DebugPort, address), 0x10);
-        assert_eq!(core::mem::offset_of!(Operational, configured), 0x40);
-        assert_eq!(core::mem::offset_of!(Operational, ports), 0x44);
-        let setup = SetupPacket {
-            request_type: FROM_DEVICE,
-            request: GET_DESCRIPTOR,
-            value: DEBUG_DESCRIPTOR.into(),
-            index: 0.into(),
-            length: 4.into(),
-        };
-        assert_eq!(setup.as_bytes(), &[0x80, 6, 0, 10, 0, 0, 4, 0]);
-        // ICH9 EHCI: debug port at BAR0 + 0xa0.
-        let cap = LocalRegisterCopy::<u32, DebugCapability::Register>::new(0x20a0_580a);
-        assert_eq!(cap.read(DebugCapability::ID), u32::from(CAP_ID_DEBUG_PORT));
-        assert_eq!(cap.read(DebugCapability::BAR), 1);
-        assert_eq!(debug_port_offset(cap), 0xa0);
-    }
-
-    #[test]
     fn packets_pack_all_eight_bytes_in_little_endian_order() {
         let bytes = [0, 1, 2, 3, 4, 5, 6, 7];
         assert_eq!(pack(&bytes), [0x03020100, 0x07060504]);

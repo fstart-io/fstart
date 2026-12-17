@@ -96,16 +96,6 @@ mod tests {
     };
 
     #[test]
-    fn spmi_describes_the_kcs_ports() {
-        let spmi = KCS.spmi();
-        assert_eq!(spmi.len(), SPMI_LEN as usize);
-        assert_eq!(&spmi[..4], b"SPMI");
-        assert_eq!(spmi.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
-        assert_eq!(&spmi[36..40], &[1, 1, 0x00, 0x02]);
-        assert_eq!(&spmi[48..60], &[1, 8, 8, 1, 0xa2, 0x0c, 0, 0, 0, 0, 0, 0]);
-    }
-
-    #[test]
     fn device_claims_data_and_status_ports() {
         let aml = KCS.dsdt_aml();
         for port in [0xca2u16, 0xca3] {

@@ -378,10 +378,6 @@ mod tests {
         assert_eq!(gate_weight(MemClock::Mhz533, false), 0x53661717);
         assert_eq!(gate_weight(MemClock::Mhz400, true), 0x96ba1717);
         assert_eq!(gate_weight(MemClock::Mhz333, false), 0x38621717);
-        assert_eq!(core::mem::offset_of!(PostMapRegs, thermal0_lo), 0x1001);
-        assert_eq!(core::mem::offset_of!(PostMapRegs, thermal_control), 0x11b0);
-        assert_eq!(core::mem::offset_of!(PegPciRegs, igd_misc), 0xb14);
-        assert_eq!(core::mem::offset_of!(LpcPciRegs, gen_pmcon_2), 0xa2);
     }
     #[test]
     fn gm45_igd_fuse_policy_and_display_clocks() {

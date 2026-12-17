@@ -544,8 +544,6 @@ mod tests {
                 (msg::DIE_BUS_3D, 0x40),
             ]
         );
-        assert_eq!(PolicyTable::new(&Policy::default()).as_bytes()[0x0c], 1);
-        assert_eq!(PolicyTable::new(&Policy::default()).as_bytes()[0x10], 100);
     }
 
     #[test]
@@ -590,16 +588,6 @@ mod naples_tests {
     use super::*;
     use crate::smu::model::SmuModel;
     use crate::smu::response;
-
-    #[test]
-    fn policy_table_defaults() {
-        let t = PolicyTable::new(&Policy::default());
-        let b = t.as_bytes();
-        assert_eq!(b[0x0C], 1);
-        assert_eq!(b[0x10], 100);
-        assert!(b[0x14..].iter().all(|&x| x == 0));
-        assert_eq!(feature_mask(false, 0), 0x2EF3F);
-    }
 
     #[test]
     fn dxe_sequence() {

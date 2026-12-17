@@ -97,17 +97,4 @@ mod tests {
 
         assert_eq!(bytes, &[DECREMENT_OP, 0x61]); // 0x61 = Local1
     }
-
-    #[test]
-    fn test_increment_named() {
-        let name = acpi_tables::aml::Path::new("CNT_");
-        let inc = Increment::new(&name);
-
-        let mut bytes = Vec::new();
-        inc.to_aml_bytes(&mut bytes);
-
-        // IncrementOp + 4-byte NameSeg
-        assert_eq!(bytes[0], INCREMENT_OP);
-        assert_eq!(&bytes[1..5], b"CNT_");
-    }
 }

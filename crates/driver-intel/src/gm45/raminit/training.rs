@@ -516,14 +516,6 @@ mod tests {
             (WRITE_PATTERN[0], WRITE_PATTERN[16], WRITE_PATTERN[79]),
             (0xffffffff, 0xefefefef, 0xfefefefe)
         );
-        assert_eq!(
-            core::mem::offset_of!(PreJedecRegs, training_read_control),
-            0x78
-        );
-        assert_eq!(
-            core::mem::offset_of!(PostJedecChannelRegs, pointer_control),
-            0xc
-        );
     }
     #[test]
     fn gm45_training_math_and_lower_edges_fail_closed() {

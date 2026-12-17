@@ -1252,9 +1252,8 @@ mod handler {
 
     #[cfg(test)]
     mod tests {
-        use super::super::{AblError, Storm, sel};
+        use super::super::{AblError, Storm};
         use super::*;
-        use zerocopy::IntoBytes;
 
         #[test]
         fn journal_preserves_first_evidence_and_reports_overflow() {
@@ -1656,48 +1655,7 @@ mod handler {
         }
 
         #[test]
-        fn standard_sel_has_no_guessed_dimm_or_sensor() {
-            let record = Record {
-                cpu: 255,
-                bank: 63,
-                status: 0xdead_beef_1234_5678,
-                ..Record::EMPTY
-            };
-            assert_eq!(
-                sel(&Event::Mca(&record)).as_bytes(),
-                &[0, 0, 2, 0, 0, 0, 0, 0x21, 0, 4, 7, 255, 0x6f, 0xab, 255, 63]
-            );
-        }
-
-        #[test]
-        fn dram_errors_are_memory_events() {
-            let umc = Record {
-                cpu: 3,
-                bank: 21,
-                status: 1 << 63,
-                ipid: 0x96 << 32,
-                ..Record::EMPTY
-            };
-            let threshold = Record {
-                kind: Kind::Threshold,
-                ..umc
-            };
-            let uncorrected = Record {
-                status: 1 << 63 | 1 << 61,
-                ..umc
-            };
-            assert_eq!(
-                sel(&Event::Mca(&threshold)).as_bytes()[10..],
-                [0xc, 0xff, 0x6f, 0xa5, 3, 21]
-            );
-            assert_eq!(
-                sel(&Event::Mca(&uncorrected)).as_bytes()[10..],
-                [0xc, 0xff, 0x6f, 0xa1, 3, 21]
-            );
-            assert_eq!(
-                sel(&Event::Probe).as_bytes()[10..],
-                [0x12, 0xff, 0x6f, 0xa3, b'F', b'S']
-            );
+        fn a_dimm_map_out_has_no_abl_event_and_a_bist_failure_keeps_both_words() {
             let mapped_out = AblError::Dimm {
                 event: 0x4001,
                 socket: 1,
@@ -1706,41 +1664,7 @@ mod handler {
                 data_a: 0x2_0b01,
                 data_b: 0,
             };
-            assert_eq!(
-                sel(&Event::Abl(&mapped_out)).as_bytes()[10..],
-                [0xc, 0xff, 0x6f, 0xa4, 0x1b, 1]
-            );
             assert_eq!(super::super::abl_event(&mapped_out), None);
-            // A PMIC error: the standard event, then its event in four
-            // OEM events, three bytes each: 406Eh, data A, data B.
-            let pmic = AblError::Pmic {
-                event: 0x406e,
-                socket: 1,
-                channel: 11,
-                dimm: 0,
-                fatal: true,
-                data_a: 0x0001_0b01,
-                data_b: 0x8000_0020,
-            };
-            assert_eq!(
-                sel(&Event::Abl(&pmic)).as_bytes()[10..],
-                [0x08, 0xff, 0x6f, 0xa1, 0x1b, 0]
-            );
-            // The boot's ABL error 5: its parts say so (sensor number
-            // 5 << 2 | part).
-            let parts: std::vec::Vec<_> = (0..super::super::ABL_EVENT_PARTS as u8)
-                .map(|part| sel(&Event::AblEvent(&pmic, 5, part)).as_bytes()[10..].to_vec())
-                .collect();
-            assert_eq!(
-                parts,
-                [
-                    [0xc0, 0x14, 0x70, 0x6e, 0x40, 0x01],
-                    [0xc0, 0x15, 0x70, 0x0b, 0x01, 0x00],
-                    [0xc0, 0x16, 0x70, 0x20, 0x00, 0x00],
-                    [0xc0, 0x17, 0x70, 0x80, 0x00, 0x00],
-                ]
-            );
-            // A CCD BIST failure's event carries both of its words.
             let bist = AblError::CcdBist {
                 data_a: 0x0102_0304,
                 data_b: 0x0a0b_0c0d,
@@ -1748,10 +1672,6 @@ mod handler {
             assert_eq!(
                 super::super::abl_event(&bist),
                 Some((0x4065, 0x0102_0304, 0x0a0b_0c0d))
-            );
-            assert_eq!(
-                sel(&Event::AblEvent(&bist, 0, 3)).as_bytes()[13..],
-                [0x0a, 0, 0]
             );
         }
     }

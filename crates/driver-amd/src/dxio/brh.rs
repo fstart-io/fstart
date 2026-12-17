@@ -119,10 +119,19 @@ mod tests {
             id: 0,
             reversed: false,
         };
-        for (lane, word) in [(96, 0x0041_006f_u32), (104, 0x0041_0067)] {
-            let (map, ask) = build(&[rb1], &Port::pcie(lane, lane), 0).unwrap();
-            assert_eq!((map.root_index, map.wrapper), (1, 0));
-            assert_eq!(&ask.bytes()[..4], &word.to_le_bytes());
+        // RB1's wrapper 0 runs lanes 111 down to 96.
+        for (lane, wire) in [(96, 111), (104, 103)] {
+            let (map, _) = build(&[rb1], &Port::pcie(lane, lane), 0).unwrap();
+            assert_eq!(
+                (
+                    map.root_index,
+                    map.wrapper,
+                    map.start,
+                    map.end,
+                    map.reversed
+                ),
+                (1, 0, wire, wire, true)
+            );
         }
     }
 

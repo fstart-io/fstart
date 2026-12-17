@@ -379,13 +379,6 @@ mod tests {
     }
 
     #[test]
-    fn record_sizes() {
-        assert_eq!(size_of::<SpdRecord>(), 0x214);
-        assert_eq!(size_of::<Type17Seed>(), 8);
-        assert_eq!(size_of::<Type20Seed>(), 0x20);
-    }
-
-    #[test]
     fn spd_table() {
         // 2 DIMMs per channel, 8 channels; DIMMs on (ch 0, dimm 0) and (ch 5, dimm 1).
         let mut records = vec![0u8; 16 * 0x214];

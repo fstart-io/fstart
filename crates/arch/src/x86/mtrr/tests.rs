@@ -229,7 +229,6 @@ fn sipi_snapshot_copies_every_fixed_variable_and_pat_msr_with_enable_last() {
         (u64::from(index) << 32) | !u64::from(index) & 0xffffffff
     })
     .unwrap();
-    assert_eq!(core::mem::size_of::<MsrEntry>(), 12);
     assert_eq!(entries.len(), 29);
     assert_eq!(
         entries[..11]

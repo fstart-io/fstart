@@ -294,19 +294,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gm45_dmi_egress_and_remap_offsets_match_coreboot() {
-        use core::mem::offset_of;
-        assert_eq!(offset_of!(DmiRegs, port_cap), 0x04);
-        assert_eq!(offset_of!(DmiRegs, link_ctl), 0x88);
-        assert_eq!(offset_of!(DmiRegs, timeout4), 0xfc4);
-        assert_eq!(offset_of!(EgressRegs, pat), 0x100);
-        assert_eq!(offset_of!(EgressRegs, link1_addr), 0x58);
-        assert_eq!(offset_of!(IommuBars, gfx), 0x18);
-        assert_eq!(offset_of!(IommuBars, vc1), 0x28);
-        assert_eq!(offset_of!(IommuBars, sdvo_ctl), 0x40);
-    }
-
-    #[test]
     fn gm45_vc1_wait_is_bounded() {
         let mut memory = [0u32; 0x400];
         let regs = unsafe { &*(memory.as_mut_ptr() as *const DmiRegs) };

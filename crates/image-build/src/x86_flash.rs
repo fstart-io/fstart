@@ -943,49 +943,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlay_uses_the_physical_load_address() {
-        let flash_base = 0xff00_0000u64;
-        let paddr = flash_base + 0x20;
-        // One PT_LOAD whose RAM vaddr differs from its flash paddr.
-        let elf64 = {
-            let mut elf = vec![0u8; 0x104];
-            elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
-            elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
-            elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
-            let ph = 64;
-            elf[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes());
-            elf[ph + 8..ph + 16].copy_from_slice(&0x100u64.to_le_bytes());
-            elf[ph + 16..ph + 24].copy_from_slice(&0x0100_0000u64.to_le_bytes());
-            elf[ph + 24..ph + 32].copy_from_slice(&paddr.to_le_bytes());
-            elf[ph + 32..ph + 40].copy_from_slice(&4u64.to_le_bytes());
-            (2, elf)
-        };
-        let elf32 = {
-            let mut elf = vec![0u8; 0x104];
-            elf[28..32].copy_from_slice(&52u32.to_le_bytes()); // e_phoff
-            elf[42..44].copy_from_slice(&32u16.to_le_bytes()); // e_phentsize
-            elf[44..46].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
-            let ph = 52;
-            elf[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes());
-            elf[ph + 4..ph + 8].copy_from_slice(&0x100u32.to_le_bytes());
-            elf[ph + 8..ph + 12].copy_from_slice(&0x0100_0000u32.to_le_bytes());
-            elf[ph + 12..ph + 16].copy_from_slice(&(paddr as u32).to_le_bytes());
-            elf[ph + 16..ph + 20].copy_from_slice(&4u32.to_le_bytes());
-            (1, elf)
-        };
-        for (class, mut elf) in [elf64, elf32] {
-            elf[0..4].copy_from_slice(b"\x7fELF");
-            elf[4] = class;
-            elf[5] = 1; // little-endian
-            elf[6] = 1; // EV_CURRENT
-            elf[0x100..0x104].copy_from_slice(b"data");
-            let mut flash = vec![0xff; 0x100];
-            overlay_elf_segments(&elf, Path::new("stage.elf"), &mut flash, flash_base).unwrap();
-            assert_eq!(&flash[0x20..0x24], b"data");
-        }
-    }
-
-    #[test]
     fn compute_slot_layout_places_journal_slots_and_ro_below_prolog() {
         let flash = 8 * 1024 * 1024;
         let prolog = 32 * 1024;

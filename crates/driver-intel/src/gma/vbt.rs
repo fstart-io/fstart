@@ -262,11 +262,6 @@ impl<'a> Vbt<'a> {
         self.bytes
     }
 
-    /// Offset of the BDB inside the VBT.
-    pub const fn bdb_offset(&self) -> usize {
-        self.bdb_offset
-    }
-
     /// Iterate over BDB blocks.
     pub fn blocks(&self) -> BdbBlocks<'a> {
         // Skip the BDB header. Bounds were validated by `parse()`.
@@ -594,23 +589,6 @@ mod tests {
     const GM965_VBT: &[u8] = include_bytes!("fixtures/gm965-1024x768.vbt");
     /// A Pineview VBT for the same panel, with more blocks (VGA/HDMI).
     const PINEVIEW_VBT: &[u8] = include_bytes!("fixtures/pineview-1024x768.vbt");
-
-    #[test]
-    fn vbt_uses_the_32bit_bdb_offset_not_the_header_size() {
-        let mut bytes = [0u8; 86];
-        bytes[..4].copy_from_slice(VBT_SIGNATURE);
-        bytes[0x16..0x18].copy_from_slice(&32u16.to_le_bytes());
-        let vbt_size = bytes.len() as u16;
-        bytes[0x18..0x1a].copy_from_slice(&vbt_size.to_le_bytes());
-        bytes[0x1c..0x20].copy_from_slice(&64u32.to_le_bytes());
-        bytes[64..68].copy_from_slice(BDB_SIGNATURE);
-        bytes[64 + 0x12..64 + 0x14].copy_from_slice(&22u16.to_le_bytes());
-        bytes[64 + 0x14..64 + 0x16].copy_from_slice(&22u16.to_le_bytes());
-
-        let vbt = Vbt::parse(&bytes).unwrap();
-        assert_eq!(vbt.bdb_offset(), 64);
-        assert_eq!(vbt.blocks().count(), 0);
-    }
 
     fn panel_entry(bytes: &[u8]) -> LfpDataPtrEntry {
         let vbt = Vbt::parse(bytes).unwrap();

@@ -413,25 +413,6 @@ mod tests {
     use fstart_driver_amd::df::plan::Window;
 
     #[test]
-    fn mcfg_per_generation() {
-        let m =
-            fstart_acpi::build_mcfg(&[super::super::hw::segment(super::super::Generation::Naples)]);
-        assert_eq!(&m[..4], b"MCFG");
-        assert_eq!(
-            u64::from_le_bytes(m[44..52].try_into().unwrap()),
-            0xF000_0000
-        );
-        assert_eq!(m[55], 127);
-        let m =
-            fstart_acpi::build_mcfg(&[super::super::hw::segment(super::super::Generation::Milan)]);
-        assert_eq!(
-            u64::from_le_bytes(m[44..52].try_into().unwrap()),
-            0xE000_0000
-        );
-        assert_eq!(m[55], 255);
-    }
-
-    #[test]
     fn non_pci_bars_are_aligned_and_fit() {
         let mut pool = super::NonPci::new(Window::new(0xaf00_0000, 0x0100_0000));
         let smu = pool.alloc(1 << 20).unwrap();

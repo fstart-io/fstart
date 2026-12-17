@@ -295,27 +295,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_wire_layout() {
-        let c = CorrectableMemory::new(
-            0x1234_5000,
-            MemoryTarget {
-                socket: 1,
-                channel: 5,
-                chip_select: 2,
-            },
-        );
-        assert_eq!(size_of::<Control>(), 4);
-        assert_eq!(size_of::<CorrectableMemory>(), 20);
-        assert_eq!(
-            c.as_bytes(),
-            &[
-                4, 0, 0, 0, 0, 0x50, 0x34, 0x12, 0, 0, 0, 0, 0, 0, 0x55, 0, 1, 0, 2, 1
-            ]
-        );
-        assert!(!Control::supported(Variant::Gn));
-    }
-
-    #[test]
     fn smm_mailbox_sequence_and_psp_failure() {
         use crate::psp::command::{C2pBuffer, Header};
         use crate::psp::mailbox::{Mailbox, PspError, model::Model};

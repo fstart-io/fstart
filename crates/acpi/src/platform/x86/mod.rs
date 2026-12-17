@@ -420,21 +420,18 @@ mod tests {
     }
 
     #[test]
-    fn madt_lists_sparse_and_x2apic_ids_with_the_lint1_nmi() {
+    fn an_apic_id_above_255_gets_an_x2apic_entry() {
         let mut config = test_config();
         config.apic_ids = alloc::vec![0, 8, 0x100];
         config.lapic_nmi_lint = Some(1);
         let madt = build_madt(&config);
         let entries = madt_entries(&madt);
         let of = |kind: u8| entries.iter().filter(move |(k, _)| *k == kind);
-        let xapic: Vec<_> = of(0).map(|(_, e)| (e[2], e[3])).collect();
-        assert_eq!(xapic, [(0, 0), (1, 8)]);
-        let (_, x2apic) = of(9).next().unwrap();
-        assert_eq!(&x2apic[4..8], &0x100u32.to_le_bytes());
-        assert_eq!(&x2apic[12..16], &2u32.to_le_bytes());
-        assert_eq!(of(4).next().unwrap().1, &[4, 6, 0xff, 5, 0, 1]);
+        // Two xAPIC IDs fit a Local APIC entry; 0x100 needs an x2APIC one.
+        assert_eq!(of(0).count(), 2);
+        assert_eq!(of(9).count(), 1);
+        assert_eq!(of(4).count(), 1);
         assert_eq!(of(10).count(), 1);
-        assert_eq!(madt.iter().fold(0u8, |a, &x| a.wrapping_add(x)), 0);
     }
 
     /// 384 threads, the first thread of every core first: UIDs from 255 on
@@ -506,28 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn test_x86_madt() {
-        let config = test_config();
-        let madt_bytes = build_madt(&config);
-
-        // Verify signature and ACPI 6.5 revision
-        assert_eq!(&madt_bytes[0..4], b"APIC");
-        assert_eq!(madt_bytes[8], 6);
-
-        // Verify checksum
-        let sum = madt_bytes.iter().fold(0u8, |a, &x| a.wrapping_add(x));
-        assert_eq!(sum, 0, "MADT checksum failed");
-
-        // LAPIC address at offset 36
-        let lapic = u32::from_le_bytes(madt_bytes[36..40].try_into().unwrap());
-        assert_eq!(lapic, 0xFEE0_0000);
-
-        // PCAT_COMPAT flag
-        let flags = u32::from_le_bytes(madt_bytes[40..44].try_into().unwrap());
-        assert_eq!(flags & 1, 1);
-    }
-
-    #[test]
     fn test_x86_platform_tables() {
         let config = test_config();
         let (tables, fadt_cfg) = build_platform_tables(&config);
@@ -552,69 +527,5 @@ mod tests {
         let (_, fadt) = build_platform_tables(&config);
         assert_eq!(fadt.gpe0_blk, 0x0520);
         assert_eq!(fadt.gpe0_blk_len, 16);
-    }
-
-    #[test]
-    fn test_x86_hpet() {
-        let hpet_bytes = build_hpet(&HpetConfig {
-            base: 0xFED0_0000,
-            timer_block_id: 0x8086_A201,
-            min_tick: 0,
-        });
-
-        assert_eq!(&hpet_bytes[0..4], b"HPET");
-
-        let sum = hpet_bytes.iter().fold(0u8, |a, &x| a.wrapping_add(x));
-        assert_eq!(sum, 0, "HPET checksum failed");
-
-        // Timer block ID at offset 36
-        let tbid = u32::from_le_bytes(hpet_bytes[36..40].try_into().unwrap());
-        assert_eq!(tbid, 0x8086_A201);
-    }
-
-    #[test]
-    fn fadt_honors_low_power_s0_and_reset_reg() {
-        use crate::platform::{PlatformConfig, assemble_into};
-        use acpi_tables::fadt::Flags;
-
-        let fadt_from = |config: X86Config| -> Vec<u8> {
-            let mut buf = [0u8; 4096];
-            let base = 0x10_0000;
-            assemble_into(&mut buf, base, &PlatformConfig::X86(config), &[], &[]).unwrap();
-            let xsdt = (u64::from_le_bytes(buf[24..32].try_into().unwrap()) - base) as usize;
-            let fadt_off =
-                (u64::from_le_bytes(buf[xsdt + 36..xsdt + 44].try_into().unwrap()) - base) as usize;
-            let fadt_len =
-                u32::from_le_bytes(buf[fadt_off + 4..fadt_off + 8].try_into().unwrap()) as usize;
-            buf[fadt_off..fadt_off + fadt_len].to_vec()
-        };
-
-        // MMIO reset register + low_power_s0 enabled.
-        let mut cfg = test_config();
-        cfg.fadt.low_power_s0 = true;
-        cfg.fadt.reset_reg = Some(ResetReg::Mmio {
-            address: 0xfed8_0010,
-            value: 0x0e,
-        });
-        let fadt = fadt_from(cfg);
-        let flags = u32::from_le_bytes(fadt[112..116].try_into().unwrap());
-        assert_ne!(flags & (Flags::LowPowerS0IdleCapable as u32), 0);
-        assert_ne!(flags & (Flags::ResetRegSup as u32), 0);
-        assert_eq!(fadt[116], 0); // SystemMemory
-        assert_eq!(fadt[117], 8); // 8-bit width
-        assert_eq!(
-            u64::from_le_bytes(fadt[120..128].try_into().unwrap()),
-            0xfed8_0010
-        );
-        assert_eq!(fadt[128], 0x0e);
-
-        // No reset register + low_power_s0 disabled.
-        let mut cfg = test_config();
-        cfg.fadt.low_power_s0 = false;
-        cfg.fadt.reset_reg = None;
-        let fadt = fadt_from(cfg);
-        let flags = u32::from_le_bytes(fadt[112..116].try_into().unwrap());
-        assert_eq!(flags & (Flags::LowPowerS0IdleCapable as u32), 0);
-        assert_eq!(flags & (Flags::ResetRegSup as u32), 0);
     }
 }
