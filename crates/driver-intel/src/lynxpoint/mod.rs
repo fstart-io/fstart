@@ -181,6 +181,9 @@ pub struct LynxPointConfig {
     /// `USBDEBUG_HCD_INDEX`). On Lynx Point-LP only [`EhciController::Ehci1`]
     /// exists; on Lynx Point-H `None` prefers EHCI2 then EHCI1.
     pub ehci_debug_controller: Option<EhciController>,
+    /// Serial IRQ stays in continuous mode (coreboot
+    /// `SERIRQ_CONTINUOUS_MODE`).
+    pub serirq_continuous: bool,
     pub thermal_enabled: bool,
     pub smbus_enabled: bool,
     /// Advertise ACPI S1 (standby) when supported by the board.
@@ -229,6 +232,7 @@ impl LynxPointConfig {
             xhci_enabled: true,
             ehci_enabled: true,
             ehci_debug_controller: None,
+            serirq_continuous: false,
             thermal_enabled: true,
             smbus_enabled: true,
             s1: false,
