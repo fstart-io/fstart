@@ -7,7 +7,10 @@
 //!
 //! No chipset, board, or CPU-model decision is made here.
 
-#![cfg_attr(not(any(feature = "alloc", test)), allow(dead_code))]
+#![cfg_attr(
+    not(any(feature = "alloc", test)),
+    expect(dead_code, reason = "SMM relocation runs only in the alloc builds")
+)]
 
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 

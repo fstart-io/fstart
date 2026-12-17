@@ -1167,7 +1167,10 @@ fn write_x86_car_symbols(out: &mut String, platform: Platform, has_x86_car: bool
     writeln!(out, "    _rom_mtrr_mask = 0;").unwrap();
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per linker script parameter"
+)]
 fn generate_xip_layout(
     out: &mut String,
     rom_origin: u64,
@@ -1368,7 +1371,10 @@ fn generate_xip_layout(
     writeln!(out, "}}").unwrap();
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per linker script parameter"
+)]
 fn generate_ram_layout(
     out: &mut String,
     ram_origin: u64,

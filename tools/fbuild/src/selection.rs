@@ -30,7 +30,10 @@ pub(crate) struct Selection {
 
 impl Selection {
     /// Concrete compiler unit shared by the common build/check/editor executor.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every input of one compilation unit"
+    )]
     pub fn prepare_unit(
         root: &Path,
         board: &BoardManifest,

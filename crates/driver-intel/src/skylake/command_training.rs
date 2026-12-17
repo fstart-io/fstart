@@ -474,7 +474,10 @@ impl Engine<'_> {
     /// winning center are RELATIVE shifts from live hardware, not absolute CLK
     /// codes. Rejected scans restore hardware AND independently different hosts.
     /// Caller sets up CADB and rank maps before invoking this measurement.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the scan range and step of one command clock sweep"
+    )]
     pub fn cmd_clock_scan(
         &self,
         state: &mut CalibrationState,

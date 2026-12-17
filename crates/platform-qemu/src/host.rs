@@ -1619,7 +1619,10 @@ mod tests {
 
     #[test]
     // The machines with the legacy Linux defaults are a list of one.
-    #[allow(clippy::single_element_loop)]
+    #[expect(
+        clippy::single_element_loop,
+        reason = "the machines with the legacy Linux defaults are a list of one"
+    )]
     fn new_machine_payload_selection_matches_legacy_contract() {
         use fstart_core::layout::{Layout, RegionKind as Kind};
         // SBSA is halt-only; q35 rejects direct Linux like the legacy plan.

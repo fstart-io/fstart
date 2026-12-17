@@ -113,7 +113,10 @@ fn write_group_header(buf: &mut [u8], at: usize, sig: &[u8; 4], gid: u16, size: 
     buf[at + 12..at + 16].copy_from_slice(&size.to_le_bytes());
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per APCB entry header field"
+)]
 fn write_entry_header(
     buf: &mut [u8],
     at: usize,

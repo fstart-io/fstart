@@ -1093,7 +1093,10 @@ fn set_node_prop(
 /// Enable a pre-populated `simple-framebuffer` child node under `/chosen`
 /// (e.g. `framebuffer-hdmi` in Allwinner DTBs) with the active framebuffer
 /// geometry so Linux's `simpledrm` claims its clocks and keeps the display on.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per simple-framebuffer property"
+)]
 pub fn enable_chosen_simple_framebuffer(
     buf: &mut [u8],
     child_name: &str,
@@ -1188,7 +1191,10 @@ pub fn enable_chosen_simple_framebuffer(
 ///
 /// `dtb_ptr` must point to a writable buffer of at least `buf_size` bytes
 /// containing a valid FDT blob at the start.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per simple-framebuffer property"
+)]
 pub unsafe fn fdt_enable_chosen_simple_framebuffer(
     dtb_ptr: *mut u8,
     buf_size: usize,

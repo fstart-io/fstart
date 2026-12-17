@@ -2,8 +2,6 @@
 //! `northbridge/intel/ironlake/raminit_tables.c` (reverse engineered from
 //! vendor firmware; the names keep the vendor table addresses).
 
-#![allow(clippy::unreadable_literal)]
-
 pub(super) const U8_FFFD1240: [[[[[u8; 4]; 4]; 9]; 5]; 2] = [
     [
         [
@@ -731,7 +729,7 @@ pub(super) const U8_FFFD17E0: [[[[u8; 4]; 4]; 5]; 2] = [
     ],
 ];
 
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "a six-dimensional lookup table")]
 pub(super) const U8_FFFD0C78: [[[[[[u8; 4]; 2]; 2]; 4]; 5]; 2] = [
     [
         [

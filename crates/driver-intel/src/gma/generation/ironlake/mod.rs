@@ -525,7 +525,10 @@ fn power_and_clocks_initialize(mmio: &Mmio) {
 }
 
 /// libgfxinit `Enable_Output` without the failure's `Panel.Off`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one output's port, pipe, mode and plane"
+)]
 fn enable_output(
     mmio: &Mmio,
     caps: Caps,

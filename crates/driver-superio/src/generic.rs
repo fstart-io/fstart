@@ -26,8 +26,6 @@
 //! ([`ComPortConfig`], [`KbcConfig`], etc.) and the driver maps names
 //! to the chip's LDNs via the trait's associated constants.
 
-#![allow(clippy::redundant_locals)]
-
 use fstart_core::services::device::DeviceError;
 
 use crate::{IoResource, IrqResource, LogicalDevice};

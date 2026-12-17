@@ -330,7 +330,13 @@ impl<F> State<F> {
     }
 
     /// What the tables and the handoff read.
-    #[cfg_attr(not(feature = "payload-uefi"), allow(unused_variables))]
+    #[cfg_attr(
+        not(feature = "payload-uefi"),
+        expect(
+            unused_variables,
+            reason = "only the UEFI launcher reads the flow's options"
+        )
+    )]
     fn view<'a>(&'a self, flow: &'a Flow) -> parts::Ctx<'a> {
         parts::Ctx {
             soc: &self.soc,
@@ -534,7 +540,6 @@ pub(crate) fn install_smm<F>(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
     board: &crate::board::Facts,
     silicon: &mut Up<S>,
@@ -563,7 +568,14 @@ pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
 
 /// CrabEFI keeps its variables, the option overrides among them, in the
 /// settings store, and shows the options in its menu.
-#[cfg_attr(not(feature = "payload-uefi"), allow(unused_mut, unused_variables))]
+#[cfg_attr(
+    not(feature = "payload-uefi"),
+    expect(
+        unused_mut,
+        unused_variables,
+        reason = "only the UEFI launcher writes to the handoff"
+    )
+)]
 pub(crate) fn launch<F>(
     mut handoff: fstart_payload::Handoff<'_>,
     state: &State<F>,

@@ -1136,7 +1136,10 @@ fn allocate_wrpll(mmio: &Mmio, pipe: Pipe) -> (usize, u32) {
 }
 
 /// Execute a full Haswell modeset for one output (`eDP`, `DP`, or `HDMI/DVI`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one output's port, pipe, mode and plane"
+)]
 fn init_output(
     mmio: &Mmio,
     aux: &HaswellAux<'_>,

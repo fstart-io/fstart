@@ -50,7 +50,7 @@ const GAS_SIZE: usize = core::mem::size_of::<WireGas>();
 const ADDR_SIZE_FIELD: usize = core::mem::size_of::<U32>();
 
 /// Port types.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the DBG2 port type table, kept whole")]
 mod port_type {
     pub const SERIAL: u16 = 0x8000;
     pub const IEEE1394: u16 = 0x8001;
@@ -59,7 +59,7 @@ mod port_type {
 }
 
 /// Serial port subtypes.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the DBG2 serial subtype table, kept whole")]
 mod serial_subtype {
     pub const FULL_16550_IO: u16 = 0x0000;
     pub const FULL_16550_DBGP: u16 = 0x0001;

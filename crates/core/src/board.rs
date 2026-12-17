@@ -251,7 +251,6 @@ pub struct FileAsset {
 
 /// CPU microcode packaging configuration.
 // Build-time board configuration, not hot data; no_std has no Box.
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 pub enum MicrocodeConfig {

@@ -12,12 +12,6 @@
 //! All PCI config access goes through ECAM MMIO (the Pineview
 //! `early_init` has already enabled PCIEXBAR before this driver runs).
 
-#![allow(
-    clippy::empty_line_after_doc_comments,
-    clippy::unnecessary_cast,
-    dead_code
-)]
-
 use fstart_pci::ecam;
 use fstart_pci::{
     PCI_COMMAND_BITS, PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, PciType0Config,
@@ -47,7 +41,10 @@ impl Rcba {
 
 /// ICH7 / NM10 PCI config and RCBA register constants.
 // The boards and the platform name them `ich7::ich7::*`.
-#[allow(clippy::module_inception)]
+#[expect(
+    clippy::module_inception,
+    reason = "ich7::ich7 is the public path of the southbridge type"
+)]
 pub mod ich7 {
     // The functions whose ACPI node this chipset emits.
     use fstart_pci::devfn;
@@ -166,12 +163,6 @@ pub const HPET: fstart_arch::x86::hpet::Hpet =
 // PM register offsets and bit definitions live in the shared
 // fstart-pmio-ich crate.  Import the ones used locally.
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
-
-// GEN_PMCON_1 bits
-#[allow(dead_code)]
-const GEN_PMCON_1: u16 = 0xA0;
-#[allow(dead_code)]
-const SMI_LOCK: u16 = 1 << 4;
 
 // ETR3 register (LPC dev 0x1F func 0)
 const ETR3: u16 = 0xAC;
@@ -312,14 +303,6 @@ pub struct IntelIch7Config {
 
 const fn default_c3_latency() -> u16 {
     85 // typical ICH7 value
-}
-
-const fn default_smbus_base() -> u16 {
-    ich7::DEFAULT_SMBUS_BASE
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 impl IntelIch7Config {
@@ -1750,7 +1733,10 @@ mod acpi;
 
 /// Software-sequencing cycle type of one SPI opcode menu entry.
 // The datasheet's names of the four types.
-#[allow(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the SPI opcode type names of the datasheet"
+)]
 #[derive(Clone, Copy)]
 enum SpiOpType {
     ReadNoAddr = 0,

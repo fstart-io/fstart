@@ -6,7 +6,11 @@
 //! `romstage_native.c` in coreboot_KabyLakeNative.
 // Ported from per-channel/rank/lane C loops over hardware register arrays,
 // with the source's argument lists.
-#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+#![expect(
+    clippy::needless_range_loop,
+    clippy::too_many_arguments,
+    reason = "index loops walk the per-channel arrays in step; training steps take their register blocks and policies"
+)]
 
 pub mod activation;
 pub mod additional_steps;

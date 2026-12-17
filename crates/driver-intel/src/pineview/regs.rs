@@ -12,7 +12,7 @@
 //! - **[`EcamPci`]** — ECAM-based PCI config accessor. After the single
 //!   CF8/CFC write that enables PCIEXBAR, *all* PCI config goes here.
 
-#![allow(dead_code)]
+#![expect(dead_code, reason = "the Pineview register map, kept whole")]
 
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::register_bitfields;

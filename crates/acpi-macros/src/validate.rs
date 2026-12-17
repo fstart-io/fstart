@@ -112,7 +112,7 @@ fn validate_item(item: &DslItem) -> Result<()> {
         | DslItem::Notify { .. }
         | DslItem::Sleep { .. }
         | DslItem::Stall { .. }
-        | DslItem::Break { .. }
+        | DslItem::Break
         | DslItem::Increment { .. }
         | DslItem::Decrement { .. }
         | DslItem::DivideAssign { .. } => {}

@@ -12,8 +12,6 @@
 //!
 //! Register definitions live in the crate-local [`regs`] module.
 
-#![allow(clippy::empty_line_after_doc_comments, dead_code)]
-
 pub mod raminit;
 mod regs;
 
@@ -122,10 +120,6 @@ pub struct IntelPineviewConfig {
     /// SPD EEPROM SMBus addresses for DIMM slots A/B. Zero means absent.
     /// The board's wiring; `new()` wires none.
     pub spd_addresses: [u8; 4],
-}
-
-const fn default_ecam_base() -> u64 {
-    hostbridge::DEFAULT_ECAM_BASE as u64
 }
 
 impl PineviewIgdConfig {
@@ -791,10 +785,6 @@ impl MemoryDetector for IntelPineview {
 }
 
 impl IntelPineview {
-    fn detected_size_bytes(&self) -> u64 {
-        self.detected_size
-    }
-
     fn memory_test(&self) -> Result<(), ServiceError> {
         let tolud = self.tolud();
         let usable_top = self.usable_low_memory_top();

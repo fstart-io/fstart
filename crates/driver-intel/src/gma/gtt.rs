@@ -406,7 +406,6 @@ pub(crate) fn map_surface_to_stolen(
 /// # Safety
 ///
 /// The caller must have validated that the alias range fits `gtt_entries`.
-#[allow(clippy::too_many_arguments)]
 unsafe fn map_rotated_y_tiled_alias(
     surface: &SurfaceConfig,
     gtt_aperture: *mut GttPte,

@@ -30,7 +30,10 @@ pub use crate::southbridge::hda::{
 };
 
 /// ICH9/ICH9-M PCI config and RCBA constants.
-#[allow(clippy::module_inception)]
+#[expect(
+    clippy::module_inception,
+    reason = "ich9::ich9 is the public path of the southbridge type"
+)]
 pub mod ich9 {
     // The functions whose ACPI node this chipset emits.
     use fstart_pci::devfn;

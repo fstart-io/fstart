@@ -199,7 +199,10 @@ impl<'a> Iosav<'a> {
     }
 
     /// MR3 MPR enable, `loops` reads `gap` apart, `loops2` more, MPR disable.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the IOSAV sequence's timing parameters"
+    )]
     pub fn read_mpr(
         &mut self,
         ch: usize,
@@ -311,7 +314,10 @@ impl<'a> Iosav<'a> {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the IOSAV sequence's timing parameters"
+    )]
     pub fn misc_write(
         &mut self,
         c: &Ctrl,

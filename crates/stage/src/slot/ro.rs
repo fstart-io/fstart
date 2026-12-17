@@ -136,7 +136,10 @@ pub struct RoPolicy {
 /// RO's decision: either boot an authenticated RW slot (A or B) or continue in
 /// RO itself as a recovery boot.
 #[derive(Debug, Clone, Copy)]
-#[allow(clippy::large_enum_variant)] // no_std: returned once per boot, no heap to Box
+#[expect(
+    clippy::large_enum_variant,
+    reason = "no_std: returned once per boot, no heap to Box"
+)]
 pub enum RoBoot<E> {
     /// Boot the selected, authenticated RW slot with its loaded stage.
     Rw(RwBoot<E>),
@@ -286,7 +289,10 @@ fn tpm_policy_halt(label: &str, what: &'static str) -> Halt {
 }
 
 /// Check the RO-below-floor policy and build an RO recovery result.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the recovery reason and the floors it is decided against"
+)]
 fn boot_ro(
     label: &str,
     reason: RecoveryReason,
@@ -530,7 +536,10 @@ fn read_or_provision_floor<M: BootMedia + ?Sized, T: Transport + ?Sized>(
 
 /// Advance the floor for a `FloorPending` record once every slot holds the
 /// confirmed image, then append the finalizing `Stable`. Returns the floor.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the TPM, the flash and the journal the floor is finalized in"
+)]
 fn finalize_floor<F, M, T>(
     label: &str,
     tpm: &mut T,
@@ -628,7 +637,10 @@ enum TpmOutcome {
 
 /// Start, self-test, read (or provision/advance when a journal scan exists),
 /// and write-lock the TPM rollback floor, or enforce absent-TPM policy.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the TPM, the flash and the journal it is initialized against"
+)]
 fn init_tpm<F, M, T>(
     label: &str,
     policy: &RoPolicy,
@@ -725,7 +737,10 @@ where
 /// `flash` addresses the `SLOT_STATE` sectors by absolute flash offset and
 /// `media` maps the slots. `tpm` is the probed TPM 2.0 FIFO transport, if
 /// one answered. `load` places the stage ([`LoadStage`]).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the RO stage's devices and policy"
+)]
 pub fn run<F, M, T, E>(
     label: &str,
     layout: SlotLayout,

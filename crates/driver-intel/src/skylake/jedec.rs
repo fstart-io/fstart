@@ -527,7 +527,10 @@ impl super::reut::Engine<'_> {
 /// On any error stop memory bring-up; no memory or training record is valid.
 /// Retained boots are rejected *before* touching RESET#, CKE or MCHBAR.
 /// Returned mode registers are initial state, not a trained-memory certificate.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the electrical settings of one JEDEC init"
+)]
 pub fn initialize_cold(
     registers: &MchRegisters,
     pmc: &PmcRegisters,

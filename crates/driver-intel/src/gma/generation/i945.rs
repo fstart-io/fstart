@@ -169,7 +169,7 @@ const fn pipe_regs(pipe: Pipe) -> Result<(usize, usize), GmaError> {
 }
 
 /// DSPCNTR pipe-select bit, keyed on the pipe (not the plane register letter).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 const fn dspcntr_pipe_select(pipe: Pipe) -> Result<u32, GmaError> {
     match pipe {
         Pipe::A => Ok(DSPCNTR::PIPE_SELECT::PipeA.value),

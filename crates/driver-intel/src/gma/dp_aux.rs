@@ -73,40 +73,28 @@ pub const DPCD_MAIN_LINK_CHANNEL_CODING_SET: u32 = 0x00108;
 /// DPCD link status base address.
 pub const DPCD_LINK_STATUS: u32 = 0x00202;
 
-#[allow(dead_code)]
 const DP_AUX_CTL_SEND_BUSY: u32 = DP_AUX_CTL::SEND_BUSY::SET.value;
-#[allow(dead_code)]
 const DP_AUX_CTL_DONE: u32 = DP_AUX_CTL::DONE::SET.value;
-#[allow(dead_code)]
 const DP_AUX_CTL_INTERRUPT_ON_DONE: u32 = DP_AUX_CTL::INTERRUPT_ON_DONE::SET.value;
-#[allow(dead_code)]
 const DP_AUX_CTL_TIME_OUT_ERROR: u32 = DP_AUX_CTL::TIME_OUT_ERROR::SET.value;
-#[allow(dead_code)]
 const DP_AUX_CTL_TIME_OUT_TIMER_MASK: u32 = DP_AUX_CTL::TIME_OUT_TIMER.val(0b11).value;
-#[allow(dead_code)]
 const DP_AUX_CTL_TIME_OUT_TIMER_600US: u32 = DP_AUX_CTL::TIME_OUT_TIMER::Timer600us.value;
 const DP_AUX_CTL_TIME_OUT_TIMER_1600US: u32 = DP_AUX_CTL::TIME_OUT_TIMER::Timer1600us.value;
 const DP_AUX_CTL_PRECHARGE_TIME_SHIFT: u32 = 16;
 /// Haswell AUX precharge time (5, matching Haswell PRM / i915).
 pub const HASWELL_AUX_PRECHARGE_TIME: u8 = 5;
-#[allow(dead_code)]
 const DP_AUX_CTL_RECEIVE_ERROR: u32 = DP_AUX_CTL::RECEIVE_ERROR::SET.value;
 const DP_AUX_CTL_MESSAGE_SIZE_MASK: u32 = DP_AUX_CTL::MESSAGE_SIZE.val(0b1_1111).value;
 const DP_AUX_CTL_MESSAGE_SIZE_SHIFT: u32 = 20;
-#[allow(dead_code)]
 const DP_AUX_CTL_PRECHARGE_TIME_MASK: u32 = DP_AUX_CTL::PRECHARGE_TIME.val(0b1111).value;
 const DP_AUX_CTL_2X_BIT_CLOCK_DIV_MASK: u32 = DP_AUX_CTL::BIT_CLOCK_2X_DIVIDER.val(2047).value;
-#[allow(dead_code)]
 const AUX_RAW_RETRY_COUNT: usize = 3;
-#[allow(dead_code)]
 const AUX_DEFER_RETRY_COUNT: usize = 32;
-#[allow(dead_code)]
 const AUX_DEFER_DELAY_US: u32 = 500;
 const AUX_I2C_DEFER_RETRY_COUNT: usize = 7;
 const AUX_I2C_READ_EMPTY_RETRIES: usize = 4;
 const AUX_BUSY_POLL_US: u32 = 10;
 const AUX_BUSY_TIMEOUT_POLLS: u32 = 1_000;
-#[allow(dead_code)]
 const AUX_DEFAULT_2X_CLOCK_DIV: u16 = 0;
 
 /// Native AUX command kind.
@@ -404,7 +392,6 @@ pub const fn haswell_aux_ctl_start_value(
     aux_ctl_start_value_with_timing(message_len, AuxCtlTiming::haswell(clock_div))
 }
 
-#[allow(dead_code)]
 const AUX_CTL_START_CLEAR_MASK: u32 = DP_AUX_CTL_INTERRUPT_ON_DONE
     | DP_AUX_CTL_TIME_OUT_TIMER_MASK
     | DP_AUX_CTL_MESSAGE_SIZE_MASK
@@ -611,7 +598,6 @@ pub fn unpack_aux_data(
 }
 
 /// Perform one raw AUX transaction against explicit AUX registers using legacy timing.
-#[allow(dead_code)]
 pub(crate) fn raw_aux_request(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -704,7 +690,6 @@ fn raw_aux_request_once(
 }
 
 /// Perform a native AUX read with ACK/DEFER retry handling.
-#[allow(dead_code)]
 pub(crate) fn native_aux_read(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -755,7 +740,6 @@ pub(crate) fn native_aux_read_with_timing(
 }
 
 /// Perform a native AUX write with ACK/DEFER retry handling.
-#[allow(dead_code)]
 pub(crate) fn native_aux_write(
     mmio: &Mmio,
     regs: AuxRegs,

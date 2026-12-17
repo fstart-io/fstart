@@ -244,7 +244,7 @@ pub enum RegionKind {
 /// Physical flash layout for platforms with non-BIOS firmware regions.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "host", derive(serde::Serialize))]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "board constants must be Copy and available before there is a heap"
 )]

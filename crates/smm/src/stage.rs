@@ -38,7 +38,7 @@ macro_rules! smm_bin {
             unsafe { $crate::handle(params, $enter_cpu, $handler) }
         }
         #[repr(align(16))]
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "only the static's storage matters; nothing reads the field")]
         struct FstartSmmHeap([u8; 4096]);
 
         // Emit these roots beside the board's handler entry so archive member

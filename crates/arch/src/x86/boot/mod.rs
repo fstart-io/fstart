@@ -19,8 +19,6 @@
 //! MTRRs are no-ops. The firmware runs XIP from pflash mapped at the
 //! top of the 4 GiB address space.
 
-#![allow(clippy::doc_lazy_continuation)]
-
 /// Reset the system through the architected x86 CF9 reset register.
 ///
 /// Used by early stages that have no chipset driver bound (e.g. the postcar
@@ -692,8 +690,7 @@ core::arch::global_asm!(
     ".skip 4096",
 );
 
-#[cfg(feature = "x86-postcar-uart-debug")]
-#[allow(unused_macros)]
+#[cfg(all(target_os = "none", feature = "x86-postcar-uart-debug"))]
 macro_rules! postcar_uart_checkpoint {
     ($code:literal) => {
         concat!(
@@ -706,8 +703,7 @@ macro_rules! postcar_uart_checkpoint {
     };
 }
 
-#[cfg(not(feature = "x86-postcar-uart-debug"))]
-#[allow(unused_macros)]
+#[cfg(all(target_os = "none", not(feature = "x86-postcar-uart-debug")))]
 macro_rules! postcar_uart_checkpoint {
     ($code:literal) => {
         ""
@@ -738,7 +734,10 @@ use protected_mode as mode;
 // Make sure the linker pulls in the entry code. This symbol is called from
 // `global_asm!`, which Rust's dead-code analysis cannot see.
 #[cfg(all(not(test), target_os = "none"))]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "called from the entry assembly, which dead-code analysis cannot see"
+)]
 unsafe extern "Rust" {
     fn fstart_main(handoff_ptr: usize) -> !;
 }
@@ -957,6 +956,7 @@ fn log_bsp_x86_cache_state(label: &str) {
 /// - `bootargs`: kernel command line string
 /// - `zero_page_addr`: physical address for boot_params (0x90000 on QEMU,
 ///   should be in e820-reported free conventional memory on real hardware)
+///
 /// Unified Linux boot entry point.
 ///
 /// All fields are used: `kernel_addr`, `rsdp_addr`, `e820_entries`,

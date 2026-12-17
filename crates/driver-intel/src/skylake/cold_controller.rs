@@ -149,7 +149,10 @@ fn preflight(
 /// WB/save-state readiness (generic SMM's optional legacy SMRR policy is not it).
 /// CSE DID/reset actions, E820/reservations, CPU/SMM install and CAR/stages/image
 /// remain separate outer contracts. No MemoryInit/ReadyMemory certificate.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the register blocks, policies and workspaces of cold training"
+)]
 pub unsafe fn train_and_finalize_cold<'a>(
     registers: &MchRegisters,
     pmc: &PmcRegisters,
@@ -260,7 +263,10 @@ pub unsafe fn train_and_finalize_cold<'a>(
 
 // Private tail-only seam permits disclosed synthetic calibration/keys in tests.
 // There is no production entry bypassing genuine train_cold or TSC sampling.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the register blocks, policies and workspaces of cold training"
+)]
 unsafe fn finish_cold<'a>(
     engine: &Engine<'_>,
     sa: &'a EcamDevice,
@@ -327,7 +333,10 @@ unsafe fn finish_cold<'a>(
 /// The tail shared by cold training and cached replay (fast cold and S3):
 /// optional destructive checks (cold only), EPG, MC done, CPU first-4-KiB test
 /// (non-destructive on S3) and compatible SMRAM.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the register blocks, policies and workspaces of cold training"
+)]
 unsafe fn finish<'a>(
     engine: &Engine<'_>,
     sa: &'a EcamDevice,

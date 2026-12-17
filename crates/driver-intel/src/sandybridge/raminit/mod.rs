@@ -12,7 +12,10 @@
 //! modules and CPU are unchanged replays it (coreboot's fast boot, and the
 //! only way to bring DRAM out of self-refresh on S3 resume).
 // Index-based loops follow coreboot's per-channel/per-lane C structure.
-#![allow(clippy::needless_range_loop)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "index loops walk the per-channel and per-lane arrays in step"
+)]
 
 mod iosav;
 mod record;

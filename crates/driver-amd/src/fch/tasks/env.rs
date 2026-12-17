@@ -109,8 +109,6 @@ pub fn hw_acpi_pre<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) ->
             acpi.write8(PM + 0x70, 0x01);
             Some(acpimmio::cg1_spread_spectrum(acpi, policy.spread_spectrum))
         }
-        #[allow(unreachable_patterns)]
-        g => super::not_built(g),
     }
 }
 

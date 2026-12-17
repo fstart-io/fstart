@@ -1,7 +1,5 @@
 //! A20 Clock Control Unit register definitions.
 
-#![allow(clippy::modulo_one)]
-
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::{register_bitfields, register_structs};
 

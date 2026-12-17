@@ -906,7 +906,10 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         crate::noncar::boot::map_ram(e820, pci)
     }
 
-    #[cfg_attr(not(feature = "payload-uefi"), allow(unused_mut))]
+    #[cfg_attr(
+        not(feature = "payload-uefi"),
+        expect(unused_mut, reason = "only the UEFI launcher writes to the handoff")
+    )]
     fn launch(
         mut handoff: fstart_payload::Handoff<'_>,
         _ctx: &Ctx<'_, Self>,
@@ -998,7 +1001,10 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
 /// Install the shared PSP SMM handler (`rs::smm::Smi`), trigger `PSP_SMM_INFO`,
 /// wait for `SmmInfo` (and optional `RasEinj ENABLE`), and return whether
 /// `RasEinj ENABLE` succeeded.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the PSP SMM install inputs, as the PSP takes them"
+)]
 #[inline]
 pub(crate) fn install_psp_smm(
     tseg_label: &'static str,

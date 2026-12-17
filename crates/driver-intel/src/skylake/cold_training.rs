@@ -779,7 +779,6 @@ pub unsafe fn train_cold(
 /// # Safety
 /// All `train_cold` obligations apply. `record` must have been parsed for
 /// this boot's identity (CPU, fuses, exact SPDs) and the same firmware.
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn restore_fast(
     registers: &MchRegisters,
     pmc: &PmcRegisters,

@@ -23,7 +23,10 @@
 
 // The DRAM training loops index several per-channel and per-rank arrays in
 // lockstep, as coreboot's raminit does; the shared index keeps them comparable.
-#![allow(clippy::needless_range_loop)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "index loops walk the per-channel and per-lane arrays in step"
+)]
 
 use super::fields::*;
 use super::{I945Variant, IntelI945, MchBar, hostbridge, mchbar};
@@ -35,7 +38,10 @@ use fstart_pci::ecam::EcamDevice;
 // MCHBAR register block (offsets from coreboot `i945.h`)
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "the MCHBAR register map from coreboot's i945.h, kept whole"
+)]
 mod r {
     pub const C0DRB0: u32 = 0x100;
     pub const C0DRA0: u32 = 0x108;

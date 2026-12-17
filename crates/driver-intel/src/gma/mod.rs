@@ -341,7 +341,6 @@ pub struct GmaInitResult {
 }
 
 /// Internal init context shared by generation-specific code.
-#[allow(dead_code)]
 pub(crate) struct GmaContext<'a> {
     resources: &'a GmaResources,
     config: &'a GmaInitConfig<'a>,

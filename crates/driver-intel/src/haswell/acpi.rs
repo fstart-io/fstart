@@ -187,37 +187,41 @@ impl AcpiDevice for Haswell {
     }
 
     fn extra_tables(&self, _: &Self::Config) -> Vec<Vec<u8>> {
-        #[allow(unused_mut)]
-        let mut tables = alloc::vec![fstart_acpi::build_mcfg(&[fstart_pci::PciRootInfo {
+        let mcfg = fstart_acpi::build_mcfg(&[fstart_pci::PciRootInfo {
             segment: 0,
             ecam_base: ECAM,
             bus_start: 0,
             bus_end: 63,
-        }])];
-        #[cfg(target_os = "none")]
-        {
-            let m = super::system_agent::mch();
-            let host = fstart_pci::ecam::EcamDevice::new(0, 0, 0);
-            if super::system_agent::vtd_capable_from_capid0_a(host.read32(0xe4)) {
-                let bounds = (
-                    host.read32(0xb4) & 0xfff0_0000,
-                    host.read32(0xbc) & 0xfff0_0000,
-                );
-                if let Some(table) = remapping(
-                    (u64::from(m.read32(0x5404)) << 32) | u64::from(m.read32(0x5400)),
-                    (u64::from(m.read32(0x5414)) << 32) | u64::from(m.read32(0x5410)),
-                    // SAFETY: IOAPIC is mapped at standard x86 base `0xfec0_0000`.
-                    unsafe { fstart_arch::x86::ioapic::IoApic::new(0xfec0_0000) }.id(),
-                    host.read32(0x54) & 16 != 0,
-                    bounds,
-                    (fstart_arch::x86::cpuid(0x8000_0008).0 as u8) - 1,
-                ) {
-                    tables.push(table);
-                }
-            }
-        }
-        tables
+        }]);
+        let dmar = cfg_select! {
+            target_os = "none" => live_remapping(),
+            _ => None,
+        };
+        core::iter::once(mcfg).chain(dmar).collect()
     }
+}
+
+/// The DMAR table for the VT-d units this system agent reports, if it has
+/// them enabled.
+#[cfg(target_os = "none")]
+fn live_remapping() -> Option<Vec<u8>> {
+    let m = super::system_agent::mch();
+    let host = fstart_pci::ecam::EcamDevice::new(0, 0, 0);
+    if !super::system_agent::vtd_capable_from_capid0_a(host.read32(0xe4)) {
+        return None;
+    }
+    remapping(
+        (u64::from(m.read32(0x5404)) << 32) | u64::from(m.read32(0x5400)),
+        (u64::from(m.read32(0x5414)) << 32) | u64::from(m.read32(0x5410)),
+        // SAFETY: IOAPIC is mapped at standard x86 base `0xfec0_0000`.
+        unsafe { fstart_arch::x86::ioapic::IoApic::new(0xfec0_0000) }.id(),
+        host.read32(0x54) & 16 != 0,
+        (
+            host.read32(0xb4) & 0xfff0_0000,
+            host.read32(0xbc) & 0xfff0_0000,
+        ),
+        (fstart_arch::x86::cpuid(0x8000_0008).0 as u8) - 1,
+    )
 }
 
 #[cfg(any(test, target_os = "none"))]

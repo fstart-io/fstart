@@ -27,7 +27,10 @@ pub use crate::southbridge::hda::{
 
 /// ICH8/ICH8-M PCI config and RCBA constants.
 // The boards and the platform name them `ich8::ich8::*`.
-#[allow(clippy::module_inception)]
+#[expect(
+    clippy::module_inception,
+    reason = "ich8::ich8 is the public path of the southbridge type"
+)]
 pub mod ich8 {
     // The functions whose ACPI node this chipset emits.
     use fstart_pci::devfn;

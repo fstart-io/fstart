@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::StageBinary;
 
-#[allow(clippy::too_many_arguments)] // fbuild's flat assemble options
+#[expect(clippy::too_many_arguments, reason = "fbuild's flat assemble options")]
 pub fn assemble(
     files: &dyn Files,
     workspace_root: &Path,
@@ -774,7 +774,7 @@ struct FullFlashInput<'a> {
 
 /// Compose a non-x86 XIP image from the linked stage and its separate FFS
 /// window. The two windows are board data: no board-name dispatch is needed.
-#[allow(clippy::too_many_arguments)] // the full-flash inputs, unpacked
+#[expect(clippy::too_many_arguments, reason = "the full-flash inputs, unpacked")]
 fn create_xip_flash_image(
     files: &dyn Files,
     config: &BoardConfig,

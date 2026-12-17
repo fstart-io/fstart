@@ -93,7 +93,6 @@ impl RecoveryReason {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(clippy::large_enum_variant)] // no_std: returned once per boot, no heap to Box
 pub enum SlotDecision<V = AuthenticatedRoot> {
     BootRw {
         slot: RwSlot,
@@ -160,7 +159,10 @@ pub struct ActiveSlotHandoff {
 }
 
 impl ActiveSlotHandoff {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per slot decision input"
+    )]
     pub fn from_decision(
         layout: SlotLayout,
         effective_floor: u64,

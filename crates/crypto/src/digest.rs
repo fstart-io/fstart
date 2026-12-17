@@ -115,7 +115,10 @@ pub fn verify_digest_set(data: &[u8], expected: &DigestSet) -> Result<(), Digest
     // Suppress unused-variable warnings when no features are enabled
     let _ = data;
 
-    #[allow(unused_mut)]
+    #[cfg_attr(
+        not(any(feature = "sha2-digest", feature = "sha3-digest")),
+        expect(unused_mut, reason = "only the digest features verify anything")
+    )]
     let mut verified_count: u32 = 0;
 
     // Every advertised algorithm is mandatory. Unsupported is never success.

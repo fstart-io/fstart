@@ -326,7 +326,10 @@ impl<S: DieSoc> crate::flow::Soc for S {
     }
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
-    #[cfg_attr(not(feature = "payload-uefi"), allow(unused_mut))]
+    #[cfg_attr(
+        not(feature = "payload-uefi"),
+        expect(unused_mut, reason = "only the UEFI launcher writes to the handoff")
+    )]
     fn launch(
         mut handoff: fstart_payload::Handoff<'_>,
         _ctx: &Ctx<'_, S>,

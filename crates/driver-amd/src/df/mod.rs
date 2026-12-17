@@ -43,7 +43,7 @@ mod fabric;
 pub mod gn;
 pub mod map;
 #[cfg(test)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "a test model; each test uses part of it")]
 pub(crate) mod model;
 pub mod plan;
 pub mod program;

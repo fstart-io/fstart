@@ -171,8 +171,6 @@ pub enum DxioError {
     Tuning(u8),
     /// DMA buffer too small or not reachable below 4 GiB.
     Buffer,
-    /// The generation is not built into this firmware.
-    Unsupported,
     /// A requested devfn is not in the default devfn table.
     BadDevfn(u8),
 }
@@ -281,7 +279,6 @@ impl DxioError {
             Self::TooManyEngines => ("too many engines", 0, 0),
             Self::Tuning(id) => ("unsupported tuning", id as u32, 0),
             Self::Buffer => ("DMA buffer", 0, 0),
-            Self::Unsupported => ("generation not built", 0, 0),
             Self::BadDevfn(d) => ("devfn not a root port", d as u32, 0),
         }
     }
@@ -884,12 +881,6 @@ where
     match generation {
         Silicon::Zp => zp::sequence::train(units, hooks, timer, policy).await,
         Silicon::Ssp | Silicon::Gn => ssp::train(generation, units, hooks, timer, policy).await,
-        // Fail closed on a generation this build does not carry.
-        #[allow(unreachable_patterns)]
-        _ => {
-            let _ = (units, hooks, timer, policy);
-            Err(DxioError::Unsupported)
-        }
     }
 }
 

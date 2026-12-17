@@ -200,7 +200,10 @@ fn reset_early_ports(b: &impl XhciBar, start: u32, count: u32, reset: u32, skip_
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the xHCI port counts and routing of one early setup"
+)]
 fn early_routing(
     x: EcamDevice,
     lpc: EcamDevice,

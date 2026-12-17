@@ -37,8 +37,6 @@ tock_registers::register_bitfields![u32,
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopologyError {
-    /// This build has no support for the generation.
-    Unsupported(Silicon),
     /// A socket reports no present die (DF2).
     NoDies { socket: u8 },
     /// The node or root-bridge total in F1x204 disagrees with the per-socket
@@ -107,11 +105,6 @@ pub fn discover<P: ConfigRegionAccess + Clone>(
     match generation {
         Silicon::Zp => discover_df2(df),
         Silicon::Ssp | Silicon::Gn => discover_df3(df, generation),
-        #[allow(unreachable_patterns)]
-        g => {
-            let _ = df;
-            Err(TopologyError::Unsupported(g))
-        }
     }
 }
 
@@ -283,7 +276,6 @@ pub struct Node {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    #[allow(unused_imports)]
     use super::super::model::DfModel;
     use super::*;
 

@@ -88,7 +88,6 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     #[cfg(feature = "payload-coreboot")]
     coreboot_window: Option<(u64, usize)>,
     /// Board manufacturer and product for payloads that name the board.
-    #[cfg_attr(not(feature = "payload-coreboot"), allow(dead_code))]
     mainboard: (String, String),
     /// S3 resume: the OS wake vector is where this boot ends, and hardware
     /// that survived in RAM must not be reinitialized blindly.
@@ -1121,18 +1120,23 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         description.smbios = self.ctx.smbios();
         description.mainboard = (&self.mainboard.0, &self.mainboard.1);
         description.tables = &tables;
-        #[allow(unused_mut)]
-        let mut placement = Placement::default();
-        // SAFETY: the northbridge opened the PAM shadow at early init and
-        // nothing of the firmware lives in it; the window is a sealed,
-        // reserved store entry.
-        #[cfg(feature = "payload-coreboot")]
-        {
-            placement.coreboot_window = self
+        let placement = Placement {
+            // SAFETY: the northbridge opened the PAM shadow at early init and
+            // nothing of the firmware lives in it; the window is a sealed,
+            // reserved store entry.
+            #[cfg(feature = "payload-coreboot")]
+            coreboot_window: self
                 .coreboot_window
-                .map(|(base, size)| unsafe { fstart_payload::coreboot::Window::new(base, size) });
-        }
-        #[allow(unused_mut)]
+                .map(|(base, size)| unsafe { fstart_payload::coreboot::Window::new(base, size) }),
+            ..Placement::default()
+        };
+        #[cfg_attr(
+            not(feature = "payload-uefi-basic"),
+            expect(
+                unused_mut,
+                reason = "only the UEFI launcher's settings change the handoff"
+            )
+        )]
         let mut handoff = Handoff::new(description, placement);
         // CrabEFI shows the options in its menu and writes them to CMOS.
         #[cfg(feature = "payload-uefi-basic")]

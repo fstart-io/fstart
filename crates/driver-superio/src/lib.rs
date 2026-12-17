@@ -1,5 +1,4 @@
 #![no_std]
-#![allow(clippy::redundant_locals)]
 
 mod generic;
 mod ldn;

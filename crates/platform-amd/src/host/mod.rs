@@ -319,7 +319,10 @@ fn ffs(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the layout inputs of one FFS assembly"
+)]
 pub(super) fn ffs_for_layout(
     layout: &Layout,
     max_cpus: u16,

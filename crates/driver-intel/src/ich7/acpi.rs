@@ -19,10 +19,6 @@ fn pci0_scope_aml(pci_root: &AcpiPath, children: &[u8]) -> Vec<u8> {
         .expect("ICH7 required PCI scope emission failed")
 }
 
-/// ICH7 PCI device IDs (LPC bridge variants).
-#[allow(dead_code)]
-const LPC_PIDS: &[u16] = &[0x27B0, 0x27B8, 0x27B9, 0x27BC, 0x27BD];
-
 const LAPIC_BASE: u64 = 0xFEE0_0000;
 const IOAPIC_BASE: u64 = 0xFEC0_0000;
 const HPET_BASE: u64 = 0xFED0_0000;

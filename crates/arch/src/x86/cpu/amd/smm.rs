@@ -5,7 +5,10 @@
 //! SMM_ADDR, SMM_MASK and SMM_BASE and locks them. The southbridge owns its SMI sources through
 //! [`SmiControl`]; nothing here is chipset specific.
 
-#![cfg_attr(not(any(feature = "alloc", test)), allow(dead_code))]
+#![cfg_attr(
+    not(any(feature = "alloc", test)),
+    expect(dead_code, reason = "SMM relocation runs only in the alloc builds")
+)]
 
 use core::ops::Range;
 #[cfg(any(feature = "alloc", test))]

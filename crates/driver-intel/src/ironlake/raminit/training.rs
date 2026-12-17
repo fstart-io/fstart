@@ -279,7 +279,10 @@ fn validate_state(state: &[State; 8]) -> bool {
 
 /// coreboot `do_fsm()`: advance each lane's search for a passing window
 /// of at least `margin` values.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the per-lane state machine and its result arrays"
+)]
 fn do_fsm(
     state: &mut [State; 8],
     counter: &mut [u16; 8],
@@ -387,7 +390,10 @@ impl Raminit<'_> {
     }
 
     /// coreboot `train_ram_at_178()`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the rank under training and its timing bounds"
+    )]
     fn train_ram_at_178(
         &mut self,
         channel: usize,
@@ -665,7 +671,6 @@ impl Raminit<'_> {
     }
 
     /// coreboot `choose_training()`.
-    #[allow(clippy::too_many_arguments)]
     fn choose_training(
         &self,
         channel: usize,

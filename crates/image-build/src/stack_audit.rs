@@ -716,7 +716,10 @@ pub fn audit_x86_stack(
     let mut memo: BTreeMap<u64, (u64, Vec<(String, u64)>)> = BTreeMap::new();
     let mut active: Vec<u64> = Vec::new();
 
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "the call graph maps of one depth-first walk"
+    )]
     fn dfs(
         addr: u64,
         func_by_addr: &BTreeMap<u64, &TextFunction>,

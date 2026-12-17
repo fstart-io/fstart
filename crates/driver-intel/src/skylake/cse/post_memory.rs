@@ -19,15 +19,7 @@ pub enum EndOfPostAction {
 struct PayloadBuffer<'a>(&'a mut [u8]);
 impl Drop for PayloadBuffer<'_> {
     fn drop(&mut self) {
-        for byte in self.0.iter_mut() {
-            // A volatile store the optimizer cannot drop, on plain memory.
-            // SAFETY: exclusively borrowed initialized output byte, no aliases.
-            #[allow(clippy::disallowed_methods)]
-            unsafe {
-                core::ptr::write_volatile(byte, 0)
-            };
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        zeroize::Zeroize::zeroize(self.0);
     }
 }
 #[repr(C)]

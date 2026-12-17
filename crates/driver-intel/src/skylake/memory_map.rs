@@ -427,7 +427,10 @@ impl MapWord {
 /// All other platform resources must lie outside this candidate RAM geometry;
 /// fixed decode/ECAM overlaps are checked here. Errors after the first write
 /// are fatal partial configuration; there is no hardware rollback claim.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the register blocks and requests the memory map is built from"
+)]
 pub unsafe fn program_cold(
     sa: &EcamDevice,
     mch: &MchRegisters,

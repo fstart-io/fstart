@@ -14,7 +14,10 @@
 //! The H3 CCU register block is at `0x01C2_0000`.
 //! The PIO (GPIO) register block is at `0x01C2_0800`.
 
-#![allow(clippy::identity_op)] // Bit-field shifts like (x << 0) document register layout
+#![expect(
+    clippy::identity_op,
+    reason = "Bit-field shifts like (x << 0) document register layout"
+)]
 
 use crate::ccu_regs::{H3_CCU_SEC_SWITCH, SunxiH3CcuRegs};
 use fstart_arch::{sdelay, set_cntfrq};

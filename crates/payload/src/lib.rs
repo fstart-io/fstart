@@ -565,29 +565,28 @@ pub const SELECTED: Selected = if cfg!(feature = "crabefi-basic") {
 };
 
 /// Boot the [`SELECTED`] payload.
-#[allow(unreachable_code, clippy::diverging_sub_expression)]
 pub fn boot<D>(handoff: Handoff<'_>, devices: D) -> ! {
-    #[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
-    return <Aarch64UefiPayload as MainstagePayload<D>>::boot(handoff, devices);
-    #[cfg(all(feature = "crabefi-basic", target_arch = "riscv64"))]
-    return <Riscv64UefiPayload as MainstagePayload<D>>::boot(handoff, devices);
-    #[cfg(all(
-        feature = "crabefi-basic",
-        any(target_arch = "x86", target_arch = "x86_64")
-    ))]
-    return <X86UefiPayload as MainstagePayload<D>>::boot(handoff, devices);
-    #[cfg(all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
-    return <X86LinuxPayload as MainstagePayload<D>>::boot(handoff, devices);
-    #[cfg(all(
-        feature = "linux",
-        not(any(target_arch = "x86", target_arch = "x86_64"))
-    ))]
-    return <LinuxPayload as MainstagePayload<D>>::boot(handoff, devices);
-    #[cfg(all(feature = "coreboot", any(target_arch = "x86", target_arch = "x86_64")))]
-    return <crate::coreboot::X86CorebootPayload as MainstagePayload<D>>::boot(handoff, devices);
-    #[cfg(feature = "elf")]
-    return <crate::elf::ElfPayload as MainstagePayload<D>>::boot(handoff, devices);
-    <HaltPayload as MainstagePayload<D>>::boot(handoff, devices)
+    cfg_select! {
+        all(feature = "crabefi-basic", target_arch = "aarch64") => {
+            <Aarch64UefiPayload as MainstagePayload<D>>::boot(handoff, devices)
+        }
+        all(feature = "crabefi-basic", target_arch = "riscv64") => {
+            <Riscv64UefiPayload as MainstagePayload<D>>::boot(handoff, devices)
+        }
+        all(
+            feature = "crabefi-basic",
+            any(target_arch = "x86", target_arch = "x86_64")
+        ) => <X86UefiPayload as MainstagePayload<D>>::boot(handoff, devices),
+        all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")) => {
+            <X86LinuxPayload as MainstagePayload<D>>::boot(handoff, devices)
+        }
+        feature = "linux" => <LinuxPayload as MainstagePayload<D>>::boot(handoff, devices),
+        all(feature = "coreboot", any(target_arch = "x86", target_arch = "x86_64")) => {
+            <crate::coreboot::X86CorebootPayload as MainstagePayload<D>>::boot(handoff, devices)
+        }
+        feature = "elf" => <crate::elf::ElfPayload as MainstagePayload<D>>::boot(handoff, devices),
+        _ => <HaltPayload as MainstagePayload<D>>::boot(handoff, devices),
+    }
 }
 
 /// Common x86 CrabEFI payload launcher.

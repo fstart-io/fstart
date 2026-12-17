@@ -168,8 +168,6 @@ pub const fn routes(generation: Silicon) -> &'static [(u8, u8)] {
         Silicon::Zp => crate::fch::tables::PCI_INTR_NAPLES,
         Silicon::Ssp => crate::fch::tables::PCI_INTR_ROME,
         Silicon::Gn => crate::fch::tables::PCI_INTR_MILAN,
-        #[allow(unreachable_patterns)]
-        _ => &[],
     }
 }
 

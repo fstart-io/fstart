@@ -45,7 +45,10 @@ pub(super) enum Pattern {
     /// Training pattern 2 (symbol lock).
     Tp2 = 1,
     /// Idle pattern.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "hardware encoding; nothing selects the idle pattern"
+    )]
     Idle = 2,
     /// Normal operation.
     None = 3,

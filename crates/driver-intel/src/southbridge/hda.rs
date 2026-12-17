@@ -45,7 +45,10 @@
 //! };
 //! ```
 
-#![allow(clippy::derivable_impls, clippy::identity_op)]
+#![expect(
+    clippy::identity_op,
+    reason = "`x << 0` keeps verb field positions readable"
+)]
 
 use embedded_hal::delay::DelayNs;
 use fstart_core::{
@@ -112,9 +115,10 @@ pub const MAX_CODECS: u8 = 15;
 // ---------------------------------------------------------------------------
 
 /// Port connectivity (bits [31:30]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PinConn {
     /// External jack.
+    #[default]
     Jack,
     /// No physical connection.
     Nc,
@@ -135,16 +139,11 @@ impl PinConn {
     }
 }
 
-impl Default for PinConn {
-    fn default() -> Self {
-        Self::Jack
-    }
-}
-
 /// Gross location (bits [29:28] of location field).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PinLoc {
     /// External, on primary chassis.
+    #[default]
     External,
     /// Internal, not user-accessible.
     Internal,
@@ -154,15 +153,10 @@ pub enum PinLoc {
     Other,
 }
 
-impl Default for PinLoc {
-    fn default() -> Self {
-        Self::External
-    }
-}
-
 /// Geometric location (bits [27:24] — fine location within gross).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PinGeoLoc {
+    #[default]
     NA,
     Rear,
     Front,
@@ -176,12 +170,6 @@ pub enum PinGeoLoc {
     Special8,
     /// Special 9: ATAPI (Internal only).
     Special9,
-}
-
-impl Default for PinGeoLoc {
-    fn default() -> Self {
-        Self::NA
-    }
 }
 
 /// Encode the 6-bit location field from gross + geometric.
@@ -208,8 +196,9 @@ const fn encode_location(gross: PinLoc, geo: PinGeoLoc) -> u32 {
 }
 
 /// Default device function (bits [23:20]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PinDevice {
+    #[default]
     LineOut,
     Speaker,
     HpOut,
@@ -249,15 +238,10 @@ impl PinDevice {
     }
 }
 
-impl Default for PinDevice {
-    fn default() -> Self {
-        Self::LineOut
-    }
-}
-
 /// Connection type / connector (bits [19:16]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PinConnector {
+    #[default]
     Unknown,
     /// 1/8" (3.5mm) stereo/mono jack.
     StereoMono18,
@@ -296,15 +280,10 @@ impl PinConnector {
     }
 }
 
-impl Default for PinConnector {
-    fn default() -> Self {
-        Self::Unknown
-    }
-}
-
 /// Jack color (bits [15:12]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PinColor {
+    #[default]
     ColorUnknown,
     Black,
     Grey,
@@ -335,12 +314,6 @@ impl PinColor {
             Self::White => 0xE,
             Self::ColorOther => 0xF,
         }
-    }
-}
-
-impl Default for PinColor {
-    fn default() -> Self {
-        Self::ColorUnknown
     }
 }
 
@@ -590,7 +563,10 @@ impl HdaVerbTable {
 }
 
 /// Construct a typed HDA pin configuration for board metadata.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per HDA pin configuration field"
+)]
 #[must_use]
 pub const fn pin_config(
     nid: u8,

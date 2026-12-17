@@ -495,7 +495,10 @@ impl Resolved {
     /// the caller's inputs, payload files, signing key and settings. Two
     /// assemblies share their intermediate files only if they make the
     /// same ones.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every input that keys one assembly"
+    )]
     fn assembly_key(
         &self,
         files: &dyn Files,

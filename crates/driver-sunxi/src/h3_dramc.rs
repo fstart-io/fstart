@@ -12,11 +12,22 @@
 //! CCU (for PLL5/MBUS/gates): `0x01C2_0000`
 //! DRAM physical base: `0x4000_0000`
 
-#![allow(clippy::modulo_one)] // tock-registers alignment test
-#![allow(clippy::identity_op)] // Bit-field shifts like (x << 0) document register layout
-#![allow(clippy::too_many_arguments)] // mbus_configure_port mirrors U-Boot signature
-#![allow(clippy::unnecessary_cast)] // Explicit casts clarify register-width intent
-#![allow(clippy::needless_range_loop)] // Index-based loops match U-Boot's C style
+#![expect(
+    clippy::identity_op,
+    reason = "Bit-field shifts like (x << 0) document register layout"
+)]
+#![expect(
+    clippy::too_many_arguments,
+    reason = "mbus_configure_port mirrors U-Boot signature"
+)]
+#![expect(
+    clippy::unnecessary_cast,
+    reason = "Explicit casts clarify register-width intent"
+)]
+#![expect(
+    clippy::needless_range_loop,
+    reason = "Index-based loops match U-Boot's C style"
+)]
 
 use core::cell::Cell;
 
@@ -1529,30 +1540,6 @@ impl H3Dramc {
                 + MCTL_CR::PAGE_SIZE.val((fls(page_size as u32) - 4) as u32)
                 + MCTL_CR::ROW_BITS.val((row_bits as u32) - 1),
         );
-    }
-
-    /// Extract page_size from CR value.
-    #[allow(dead_code)]
-    fn cr_to_page_size(&self) -> u16 {
-        let enc = self.com.cr.read(MCTL_CR::PAGE_SIZE);
-        1u16 << (enc + 4) // inverse of fls(page_size) - 4
-    }
-
-    /// Extract row_bits from CR value.
-    #[allow(dead_code)]
-    fn cr_to_row_bits(&self) -> u8 {
-        let enc = self.com.cr.read(MCTL_CR::ROW_BITS);
-        (enc + 1) as u8
-    }
-
-    /// Extract bank_bits from CR value.
-    #[allow(dead_code)]
-    fn cr_to_bank_bits(&self) -> u8 {
-        if self.com.cr.is_set(MCTL_CR::BANK_BITS) {
-            3
-        } else {
-            2
-        }
     }
 }
 

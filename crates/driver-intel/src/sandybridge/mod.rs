@@ -8,7 +8,10 @@
 //! the host bridge's ACPI (DSDT, MCFG, DMAR).
 
 mod gma;
-#[allow(clippy::unreadable_literal)]
+#[expect(
+    clippy::unreadable_literal,
+    reason = "register values as the reference lists them"
+)]
 mod powermeter;
 pub mod raminit;
 pub mod regs;

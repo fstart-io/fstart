@@ -777,7 +777,6 @@ mod access {
     }
 }
 
-#[allow(unused_unsafe)]
 impl ConfigRegionAccess for EcamDevice {
     unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
         assert_eq!(

@@ -99,7 +99,10 @@ pub struct SmiSources {
 
 /// Execute ChromeEC event-channel work for one SMM entry (legacy GPI drain,
 /// ACPI enable/disable mask transfer, and sleep-entry preparation).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the EC, the event policy and one callback per board action"
+)]
 pub fn handle_events<I: Io>(
     ec: &mut Ec<I>,
     masks: EventMasks,
@@ -227,7 +230,10 @@ impl SmmState {
     }
 
     /// Handle one SMI for a board using ChromeEC LPC handoff.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the event policy and one callback per board action"
+    )]
     pub fn dispatch<I: Io>(
         &self,
         policy: &EventPolicy,
