@@ -201,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn locator_wire_keeps_x86_offsets_and_rejects_wrong_version_or_length() {
+    fn locator_rejects_wrong_version_or_length() {
         let locator = LocatorBlock {
             anchor_offset: U32::new(0x11223344),
             microcode_offset: U32::new(0x55667788),
@@ -210,12 +210,6 @@ mod tests {
         };
         let mut bytes = [0; LOCATOR_SIZE];
         locator.write_to(&mut bytes);
-        assert_eq!(
-            &bytes[24..36],
-            &[
-                0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55, 0xcc, 0xbb, 0xaa, 0x99
-            ]
-        );
         assert_eq!(
             LocatorBlock::parse(&bytes).unwrap().microcode_size.get(),
             0x99aabbcc

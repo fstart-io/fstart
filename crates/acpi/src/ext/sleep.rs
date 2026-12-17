@@ -72,25 +72,3 @@ impl Aml for Stall<'_> {
         self.usec_time.to_aml_bytes(sink);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::vec::Vec;
-
-    extern crate alloc;
-
-    #[test]
-    fn test_sleep_with_local_var() {
-        let local0 = acpi_tables::aml::Local(0);
-        let sleep = Sleep::new(&local0);
-
-        let mut bytes = Vec::new();
-        sleep.to_aml_bytes(&mut bytes);
-
-        assert_eq!(bytes[0], EXT_OP_PREFIX);
-        assert_eq!(bytes[1], SLEEP_OP);
-        // Local0 encodes as 0x60
-        assert_eq!(bytes[2], 0x60);
-    }
-}

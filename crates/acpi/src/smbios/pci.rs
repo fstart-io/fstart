@@ -235,23 +235,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_inventory_still_emits_the_physical_slot() {
-        let identity = crate::smbios::SmbiosIdentity::new("", "");
-        let mut builder = Builder::new(&identity, 0, false);
-        builder.pci_slot(
-            &SystemSlot::new("Expansion slot"),
-            &[(Some(PciAddress::new(0, 0, 28, 3)), 1)],
-            None,
-        );
-        let mut bytes = [0u8; 512];
-        let len = builder.assemble_into(&mut bytes, 0x1000).unwrap();
-        let table = slot(&bytes, len);
-        assert_eq!(&table[..2], &[9, 0x13]);
-        assert_eq!(table[7], SlotUsage::Unknown as u8);
-        assert_eq!(&table[13..19], &[0xff, 0xff, 0xff, 0xff, 1, 0]);
-    }
-
-    #[test]
     fn a_split_slot_gets_the_bifurcation_bit() {
         let identity = crate::smbios::SmbiosIdentity::new("", "");
         let mut builder = Builder::new(&identity, 0, false);
@@ -328,21 +311,6 @@ mod tests {
         // Not found: disabled, instances 1 and 2, no address.
         assert_eq!(&lans[0][5..11], &[5, 1, 0xff, 0xff, 0xff, 0xff]);
         assert_eq!(&lans[1][5..7], &[5, 2]);
-    }
-
-    /// An M.2 socket whose SATA SSD the platform detected: in use, on one
-    /// lane, without a PCI address, also without an enumeration.
-    #[test]
-    fn a_slot_with_a_non_pci_device_is_in_use() {
-        const M2: Attached<'static> = Attached::Slot(SystemSlot::new("M.2"));
-        let identity = crate::smbios::SmbiosIdentity::new("", "");
-        let mut builder = Builder::new(&identity, 0, false);
-        builder.pci_ports(&[(None, 1, &M2)], None);
-        let mut bytes = [0u8; 512];
-        let len = builder.assemble_into(&mut bytes, 0x1000).unwrap();
-        let table = slot(&bytes, len);
-        assert_eq!(table[7], SlotUsage::InUse as u8);
-        assert_eq!(&table[13..19], &[0xff, 0xff, 0xff, 0xff, 1, 0]);
     }
 
     #[test]

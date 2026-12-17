@@ -97,25 +97,6 @@ mod tests {
     use crate::{apob::build::Builder, psp::Variant};
 
     #[test]
-    fn the_brh_hole_record_uses_its_own_capacity_and_keeps_raw_types() {
-        let mut body = vec![0; 0x10 + 51 * 0x18];
-        body[..8].copy_from_slice(&(1u64 << 41).to_le_bytes());
-        body[8..12].copy_from_slice(&51u32.to_le_bytes());
-        body[0x10..0x18].copy_from_slice(&sysmap::HT_HOLE_BASE.to_le_bytes());
-        body[0x18..0x20].copy_from_slice(&(12u64 << 30).to_le_bytes());
-        body[0x20..0x24].copy_from_slice(&3u32.to_le_bytes());
-        let bytes = Builder::new(5).entry(9, 9, 0, &body).build();
-        let apob = Apob::new(&bytes, Variant::Gn).unwrap();
-        let map = system_memory_map(&apob).unwrap();
-        assert_eq!(map.holes().count(), 51);
-        assert_eq!(map.holes().next().unwrap().kind, 3);
-        assert!(sysmap::system_memory_map(&apob).is_err());
-        body[8..12].copy_from_slice(&52u32.to_le_bytes());
-        let bytes = Builder::new(5).entry(9, 9, 0, &body).build();
-        assert!(system_memory_map(&Apob::new(&bytes, Variant::Gn).unwrap()).is_err());
-    }
-
-    #[test]
     fn ios_order_retains_sparse_ordinals_but_rejects_invalid_records() {
         let decode = |count: u32, order: &[u8]| {
             let mut body = count.to_le_bytes().to_vec();

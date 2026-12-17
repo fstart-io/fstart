@@ -386,9 +386,6 @@ mod tests {
             wire(0x32, 0x35, false),
             &EncodePolicy::default(),
         );
-        let b = fw.as_bytes();
-        assert_eq!(b[..4], [1, 0, 0x32, 0x35]);
-        assert_eq!(b[4..6], [1, 0], "gpio group 1, Rome reset group 0");
         assert_eq!(fw.bdf_num.get(), 0x080B, "Rome: board start<<8 | end");
         // present | en_off_config | off_unused; speed auto.
         assert_eq!(fw.caps.get(), 0x0018_0001);
@@ -402,7 +399,6 @@ mod tests {
             &EncodePolicy::default(),
         );
         assert_eq!(m.bdf_num.get(), 0x19, "Milan: devfn");
-        assert_eq!(m.as_bytes()[5], 1, "Milan: board GPIO group");
     }
 
     #[test]

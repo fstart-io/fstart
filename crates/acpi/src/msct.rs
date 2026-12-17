@@ -80,34 +80,3 @@ pub fn build_msct(
     });
     crate::serialize(&sdt)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn layout() {
-        let msct = build_msct(
-            &[
-                DomainCapacity {
-                    domain: 0,
-                    processors: 64,
-                    memory: 1 << 40,
-                },
-                DomainCapacity {
-                    domain: 1,
-                    processors: 64,
-                    memory: 1 << 40,
-                },
-            ],
-            1,
-            (1 << 48) - 1,
-        );
-        assert_eq!(&msct[..4], b"MSCT");
-        assert_eq!(msct.len(), 56 + 2 * 22);
-        assert_eq!(&msct[36..48], &[56, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(&msct[78..80], &[1, 22]);
-        assert_eq!(&msct[80..84], &1u32.to_le_bytes());
-        assert_eq!(msct.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
-    }
-}

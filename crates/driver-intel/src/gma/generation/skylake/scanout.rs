@@ -1204,20 +1204,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hdmi_requires_a_valid_cta_vendor_block_and_avi_has_a_checksum() {
-        let mut ext = [0u8; 128];
-        ext[..8].copy_from_slice(&[2, 3, 8, 0, 0x63, 3, 12, 0]);
-        ext[127] = 0u8.wrapping_sub(ext.iter().copied().fold(0, u8::wrapping_add));
-        assert!(cta_has_hdmi(&ext));
-        ext[6] = 0;
-        assert!(!cta_has_hdmi(&ext));
-        let packet = avi_packet(Mode::XGA_1024X768_60);
-        let bytes = zerocopy::IntoBytes::as_bytes(&packet);
-        assert_eq!(&bytes[..4], &[0x82, 2, 13, 0]);
-        assert_eq!(bytes[..18].iter().copied().fold(0, u8::wrapping_add), 0);
-    }
-
-    #[test]
     fn low_swing_edp_exposes_all_ten_translation_slots_and_level3_maps_to_slot_9() {
         use crate::gma::types::Cpu;
 

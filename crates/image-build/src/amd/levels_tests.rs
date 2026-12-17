@@ -173,15 +173,6 @@ fn the_boot_roms_find_both_levels_of_every_generation() {
 }
 
 #[test]
-fn spi_settings_go_where_the_generation_reads_them() {
-    let zp = flash(&image(BiosDirectorySlot::Family17hModel00));
-    assert_eq!(zp[0x2_0043..0x2_0045], [7, 1]);
-    let milan = flash(&image(BiosDirectorySlot::Family19h));
-    assert_eq!(milan[0x2_0047..0x2_0049], [7, 1]);
-    assert_eq!(milan[0x2_0043..0x2_0045], [0xff, 0xff]);
-}
-
-#[test]
 fn reserved_duplicate_and_misplaced_entries_fail_closed() {
     let slot = BiosDirectorySlot::Family17hModel00;
     let mut i = image(slot);

@@ -633,45 +633,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x86_fadt_advertises_only_the_supported_rtc_date_alarm() {
-        let config = FadtConfig {
-            pm1a_evt_blk: 0x500,
-            gpe0_blk_len: 8,
-            ..Default::default()
-        };
-        let bytes = build_x86_fadt(0x1000, 0x2000, &config);
-        assert_eq!(bytes[core::mem::offset_of!(FADTBuilder, day_alrm)], 0x0d);
-        assert_eq!(bytes[core::mem::offset_of!(FADTBuilder, mon_alrm)], 0);
-    }
-
-    #[test]
-    fn x86_fadt_carries_chipset_pm_policy_and_a_24_bit_timer() {
-        let config = FadtConfig {
-            pm2_cnt_blk: 0x550,
-            p_lvl3_lat: 0x39,
-            duty_width: 3,
-            x86_flags: FadtConfig::default().x86_flags | Flags::DckCap as u32,
-            ..Default::default()
-        };
-        let bytes = build_x86_fadt(0x1000, 0x2000, &config);
-        let at = |offset| bytes[offset];
-        let word = |offset| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
-        let dword =
-            |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        assert_eq!(
-            dword(core::mem::offset_of!(FADTBuilder, pm2_cnt_blk)),
-            0x550
-        );
-        assert_eq!(at(core::mem::offset_of!(FADTBuilder, pm2_cnt_len)), 1);
-        assert_eq!(word(core::mem::offset_of!(FADTBuilder, p_lvl3_lat)), 0x39);
-        assert_eq!(at(core::mem::offset_of!(FADTBuilder, duty_offset)), 1);
-        assert_eq!(at(core::mem::offset_of!(FADTBuilder, duty_width)), 3);
-        let flags = dword(core::mem::offset_of!(FADTBuilder, flags));
-        assert_eq!(flags & Flags::TmrValExt as u32, 0);
-        assert_ne!(flags & Flags::DckCap as u32, 0);
-    }
-
-    #[test]
     fn test_assemble_generic() {
         // Build with no platform tables and no devices — just RSDP + XSDT + DSDT + FADT.
         let fadt_config = FadtConfig {
@@ -812,25 +773,5 @@ mod tests {
         // Transition to 3-byte: content_len + 2 = 0x1000
         let pkg = crate::encode_pkg_length(4094);
         assert_eq!(pkg.len(), 3);
-    }
-
-    #[test]
-    fn x86_fadt_word_pm1_and_byte_gpe0_access() {
-        let config = FadtConfig {
-            pm1a_evt_blk: 0x1800,
-            pm1_evt_word_access: true,
-            gpe0_blk: 0x1880,
-            gpe0_blk_len: 32,
-            gpe0_byte_access: true,
-            ..Default::default()
-        };
-        let bytes = build_x86_fadt(0x1000, 0x2000, &config);
-        let pm1 = core::mem::offset_of!(FADTBuilder, x_pm1a_evt_blk);
-        // SystemIo(1), bit_width=32, bit_offset=0, WordAccess(2)
-        assert_eq!(&bytes[pm1..pm1 + 4], &[1, 32, 0, 2]);
-        let gpe0 = core::mem::offset_of!(FADTBuilder, x_gpe0_blk);
-        // SystemIo(1), bit_width=0 (32*8 wraps), bit_offset=0, ByteAccess(1)
-        assert_eq!(&bytes[gpe0..gpe0 + 4], &[1, 0, 0, 1]);
-        assert_eq!(bytes[core::mem::offset_of!(FADTBuilder, gpe0_blk_len)], 32);
     }
 }

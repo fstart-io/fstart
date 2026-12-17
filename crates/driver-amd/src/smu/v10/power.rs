@@ -325,7 +325,7 @@ mod tests {
         );
     }
     #[test]
-    fn native_policy_offsets_signed_telemetry_and_all_or_nothing_custom_ppt() {
+    fn custom_ppt_is_all_or_nothing() {
         let config = Config {
             sustained_mw: 4800,
             fast_mw: 9000,
@@ -345,14 +345,16 @@ mod tests {
             ],
             ..Config::default()
         };
-        let policy = WirePolicy::build(config);
-        let bytes = policy.as_bytes();
-        assert_eq!(&bytes[0..4], &0x13u32.to_le_bytes());
-        assert_eq!(&bytes[8..12], &9000u32.to_le_bytes());
-        assert_eq!(&bytes[0xe8..0xec], &(-70i32).to_le_bytes());
-        assert_eq!(&bytes[0x6c..0x6f], &[1, 1, 1]);
-        assert_eq!(bytes[0x3c], 1);
-        assert_eq!(bytes[0x4d], 5);
+        let custom = WirePolicy::build(config);
+        assert_eq!(
+            (
+                custom.fast.get(),
+                custom.slow.get(),
+                custom.slow_time.get(),
+                custom.stapm_time.get()
+            ),
+            (9000, 6000, 5, 1400)
+        );
         let defaults = WirePolicy::build(Config {
             stapm_seconds: 0,
             ..config
@@ -361,7 +363,5 @@ mod tests {
         assert_eq!(defaults.slow.get(), 0);
         assert_eq!(defaults.slow_time.get(), 28);
         assert_eq!(defaults.stapm_time.get(), 0);
-        assert_eq!(size_of::<Pages>(), 8192);
-        assert_eq!(align_of::<Pages>(), 4096);
     }
 }

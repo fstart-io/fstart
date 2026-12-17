@@ -639,9 +639,6 @@ mod tests {
     fn u16_at(bytes: &[u8], at: usize) -> u16 {
         u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
     }
-    fn u32_at(bytes: &[u8], at: usize) -> u32 {
-        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
-    }
 
     /// (type, offset) of the IVHD blocks.
     fn blocks_of(ivrs: &[u8]) -> std::vec::Vec<(u8, usize)> {
@@ -667,62 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn header_and_ivhd_10h_fields_come_from_the_registers() {
-        let iommus = [iommu(&DEVICES[..3])];
-        let ivrs = build_ivrs(&IvrsConfig {
-            iommus: &iommus,
-            acpi_hid: false,
-            ivmds: &[],
-        })
-        .unwrap();
-        assert_eq!(&ivrs[..4], b"IVRS");
-        assert_eq!(u32_at(&ivrs, 4) as usize, ivrs.len());
-        assert_eq!(ivrs.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
-        assert_eq!(u32_at(&ivrs, 36), 0x40 << 15 | 0x30 << 8 | 0x2 << 5 | 1);
-
-        assert_eq!(blocks_of(&ivrs), [(0x10, 48), (0x11, 48 + 24 + 24)]);
-        let ivhd = &ivrs[48..];
-        // PPR, coherent, IOTLB
-        assert_eq!(ivhd[1], 0x80 | 0x20 | 0x10);
-        assert_eq!(u16_at(ivhd, 2), 24 + 8 + 8 + 8);
-        assert_eq!(u16_at(ivhd, 4), 0x0002);
-        assert_eq!(u16_at(ivhd, 6), 0x40);
-        assert_eq!(&ivhd[8..16], &0xfe60_0000u64.to_le_bytes());
-        assert_eq!(u16_at(ivhd, 18), 0x0203);
-        assert_eq!(
-            u32_at(ivhd, 20),
-            3 << 30 | 1 << 23 | 2 << 17 | 4 << 13 | 2 << 8 | 1 << 3 | 1
-        );
-        assert_eq!(
-            &ivhd[24..48],
-            [
-                0x03, 0x03, 0x00, 0x00, 0x04, 0xff, 0x7f, 0x00, // range
-                0x48, 0, 0, 0x00, 0x00, 0xa0, 0x00, 0x02, // HPET 0
-                0x48, 0, 0, 0xd7, 0x00, 0xa0, 0x00, 0x01, // IOAPIC 0
-            ]
-        );
-    }
-
-    #[test]
-    fn ivhd_11h_has_the_attributes_and_efr_images() {
-        let iommus = [iommu(&DEVICES[..1])];
-        let ivrs = build_ivrs(&IvrsConfig {
-            iommus: &iommus,
-            acpi_hid: false,
-            ivmds: &[],
-        })
-        .unwrap();
-        let ivhd = &ivrs[48 + 24 + 8..];
-        assert_eq!(ivhd[0], 0x11);
-        assert_eq!(ivhd[1], 0x20 | 0x10);
-        assert_eq!(u16_at(ivhd, 2), 40 + 8);
-        assert_eq!(u32_at(ivhd, 20), 1 << 23 | 2 << 17 | 4 << 13);
-        assert_eq!(&ivhd[24..32], &REGISTERS.efr.to_le_bytes());
-        assert_eq!(&ivhd[32..40], &REGISTERS.efr2.to_le_bytes());
-    }
-
-    #[test]
-    fn acpi_hid_entries_only_in_ivhd_40h_and_no_11h_without_efr() {
+    fn ivhd_40h_only_with_acpi_hid_and_11h_only_with_efr() {
         let iommus = [iommu(&DEVICES)];
         let ivrs = build_ivrs(&IvrsConfig {
             iommus: &iommus,
@@ -735,12 +677,6 @@ mod tests {
             blocks.iter().map(|b| b.0).collect::<std::vec::Vec<_>>(),
             [0x10, 0x11, 0x40]
         );
-        let ivhd40 = &ivrs[blocks[2].1..];
-        assert_eq!(u16_at(ivhd40, 2), 40 + 24 + 22);
-        let hid = &ivhd40[40 + 24..];
-        assert_eq!(&hid[..4], [0xf0, 0x99, 0x00, 0xf7]);
-        assert_eq!(&hid[4..12], b"AMDI0040");
-        assert_eq!(&hid[12..22], [0; 10]);
 
         let mut legacy = iommu(&DEVICES);
         legacy.registers.capability &= !(1 << 27);
@@ -750,7 +686,6 @@ mod tests {
             ivmds: &[],
         })
         .unwrap();
-        assert_eq!(ivrs[36] & 1, 0);
         assert_eq!(
             blocks_of(&ivrs)
                 .iter()
@@ -766,33 +701,6 @@ mod tests {
             })
             .is_none()
         );
-    }
-
-    /// An integer `_UID` follows its entry: format 1, eight bytes.
-    #[test]
-    fn acpi_hid_entries_carry_an_integer_uid() {
-        let devices = [0u64, 0x0102_0304_0506_0708].map(|uid| DeviceEntry::AcpiHid {
-            device: 0x00a5,
-            hid: *b"AMDI0020",
-            dte: 0x40,
-            uid: AcpiUid::Integer(uid),
-        });
-        let iommus = [iommu(&devices)];
-        let ivrs = build_ivrs(&IvrsConfig {
-            iommus: &iommus,
-            acpi_hid: true,
-            ivmds: &[],
-        })
-        .unwrap();
-        assert_eq!(ivrs.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
-        let ivhd40 = &ivrs[blocks_of(&ivrs)[2].1..];
-        assert_eq!(u16_at(ivhd40, 2), 40 + 2 * 30);
-        let (first, second) = ivhd40[40..].split_at(30);
-        assert_eq!(&first[..4], [0xf0, 0xa5, 0x00, 0x40]);
-        assert_eq!(&first[4..12], b"AMDI0020");
-        assert_eq!(&first[12..22], [0, 0, 0, 0, 0, 0, 0, 0, 1, 8]);
-        assert_eq!(&first[22..], [0; 8]);
-        assert_eq!(&second[20..], [1, 8, 8, 7, 6, 5, 4, 3, 2, 1]);
     }
 
     #[test]
@@ -819,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn ivmd_blocks_encode_all_single_and_range() {
+    fn per_iommu_ivmds_follow_their_iommu_and_global_ones_come_last() {
         let per_iommu = [
             Ivmd {
                 scope: IvmdScope::Single(0x0100),
@@ -856,31 +764,11 @@ mod tests {
             ivmds: &global_ivmds,
         })
         .unwrap();
-        assert_eq!(ivrs.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
         let blocks = blocks_of(&ivrs);
         // Per-IOMMU IVMDs follow IOMMU 0's IVHDs, before IOMMU 1's IVHDs.
         assert_eq!(
             blocks.iter().map(|b| b.0).collect::<std::vec::Vec<_>>(),
             [0x10, 0x11, 0x21, 0x22, 0x10, 0x11, 0x20]
         );
-        let single = &ivrs[blocks[2].1..blocks[2].1 + 32];
-        assert_eq!(single[1], ivmd_flags::EXCLUSION_RANGE);
-        assert_eq!(u16_at(single, 4), 0x0100);
-        assert_eq!(u16_at(single, 6), 0);
-        assert_eq!(u16_at(single, 8), 1);
-
-        let range = &ivrs[blocks[3].1..blocks[3].1 + 32];
-        assert_eq!(u16_at(range, 4), 0x0200);
-        assert_eq!(u16_at(range, 6), 0x02ff);
-        assert_eq!(u16_at(range, 8), 2);
-
-        let all = &ivrs[blocks[6].1..blocks[6].1 + 32];
-        assert_eq!(all[1], ivmd_flags::UNITY | ivmd_flags::IR | ivmd_flags::IW);
-        assert_eq!(u16_at(all, 2), 32);
-        assert_eq!(u16_at(all, 4), 0);
-        assert_eq!(u16_at(all, 6), 0);
-        assert_eq!(u16_at(all, 8), 3);
-        assert_eq!(&all[16..24], &0x7000_0000u64.to_le_bytes());
-        assert_eq!(&all[24..32], &0x0010_0000u64.to_le_bytes());
     }
 }

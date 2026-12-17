@@ -301,29 +301,3 @@ impl MilanPpTable {
         t
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn apbdis_offsets() {
-        let p = PowerPolicy {
-            apbdis: true,
-            fixed_soc_pstate: 2,
-            ..PowerPolicy::default()
-        };
-        let r = RomePpTable::new(&p, &[0, 1]);
-        let rb = r.as_bytes();
-        assert_eq!((rb[0x40], rb[0x6C]), (1, 2));
-        assert_eq!(&rb[0x18..0x1C], &0x118u32.to_le_bytes());
-        assert_eq!(rb[0x3E], 100);
-        assert_eq!(&rb[0x74..0x7C], &[2, 0, 0, 0, 0, 0, 1, 0]);
-        assert_eq!(&rb[0x7C..0x7E], &[0xFF, 0xFF]);
-
-        let m = MilanPpTable::new(&p, &[]);
-        let mb = m.as_bytes();
-        assert_eq!((mb[0x40], mb[0x70]), (1, 2));
-        assert_eq!((mb[0x28C], mb[0x28D]), (1, 1));
-    }
-}

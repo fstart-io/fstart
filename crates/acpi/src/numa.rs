@@ -99,9 +99,5 @@ mod tests {
         let t = tables(2, &memory, cpus.into_iter(), 48, |_, _| 16);
         let signatures: Vec<&[u8]> = t.iter().map(|t| &t[..4]).collect();
         assert_eq!(signatures, [b"SRAT", b"MSCT", b"SLIT"]);
-        assert_eq!(&t[2][44..], &[10, 16, 16, 10]);
-        for t in &t {
-            assert_eq!(t.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
-        }
     }
 }

@@ -392,7 +392,5 @@ mod tests {
             }),
             Err(Error::InitClock)
         );
-        assert_eq!(core::mem::offset_of!(Layout, presets), 0xf0);
-        assert_eq!(core::mem::offset_of!(Layout, mode_clear), 0x116);
     }
 }

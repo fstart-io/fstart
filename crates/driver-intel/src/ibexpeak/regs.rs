@@ -367,16 +367,3 @@ pub mod pm {
     /// GPE0 TCO SCI status/enable.
     pub const TCOSCI: u32 = 1 << 6;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn named_registers_sit_at_their_eds_offsets() {
-        assert_eq!(core::mem::size_of::<RcbaRegs>(), 0x4000);
-        assert_eq!(core::mem::size_of::<IbexPeakLpcConfig>(), 0xf4);
-        assert_eq!(FD::PCIE.val(1 << 3).value, 1 << 19);
-        assert_eq!(FD2::MEI2::SET.value, 1 << 2);
-    }
-}

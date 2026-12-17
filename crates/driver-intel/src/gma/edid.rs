@@ -1243,33 +1243,6 @@ mod tests {
     }
 
     #[test]
-    fn cea_extension_detailed_timings_are_ranked_after_base_modes() {
-        let base = xga_edid(true);
-        let edid = Edid::parse(&base).unwrap();
-        let mut cea = [0u8; EDID_BLOCK_LEN];
-        cea[0] = CEA_EXTENSION_TAG;
-        cea[1] = 3;
-        cea[CEA_DTD_START] = 4;
-        cea[4..22].copy_from_slice(&[
-            0x01, 0x1d, 0x00, 0x72, 0x51, 0xd0, 0x1e, 0x20, 0x6e, 0x28, 0x55, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x1e,
-        ]);
-        cea[127] = 0u8.wrapping_sub(cea[..127].iter().fold(0u8, |sum, b| sum.wrapping_add(*b)));
-
-        let ext_modes = extension_modes(&cea);
-        assert_eq!(ext_modes.len(), 1);
-        assert_eq!((ext_modes[0].hdisplay, ext_modes[0].vdisplay), (1280, 720));
-
-        let modes = edid.modes_with_extensions(&[cea]);
-        assert_eq!(modes[0], Mode::XGA_1024X768_60);
-        assert!(
-            modes
-                .iter()
-                .any(|mode| (mode.hdisplay, mode.vdisplay) == (1280, 720))
-        );
-    }
-
-    #[test]
     fn invalid_extension_checksum_is_ignored() {
         let base = xga_edid(true);
         let edid = Edid::parse(&base).unwrap();

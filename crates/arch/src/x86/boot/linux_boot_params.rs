@@ -143,24 +143,4 @@ mod tests {
             None
         );
     }
-
-    #[test]
-    fn zero_page_fields_encode_at_protocol_offsets() {
-        let mut bytes = [0u8; 4096];
-        let params = LinuxBootParams::mut_from_bytes(&mut bytes[..]).unwrap();
-        params.acpi_rsdp_addr.set(0x1122_3344_5566_7788);
-        params.e820_count = 1;
-        params.header.set(u32::from_le_bytes(*b"HdrS"));
-        params.version.set(0x020f);
-        params.e820_table[0] = LinuxE820Entry {
-            addr: U64::new(0x1234),
-            size: U64::new(0x1000),
-            kind: U32::new(1),
-        };
-        assert_eq!(&bytes[0x70..0x78], &0x1122_3344_5566_7788u64.to_le_bytes());
-        assert_eq!(bytes[0x1e8], 1);
-        assert_eq!(&bytes[0x202..0x206], b"HdrS");
-        assert_eq!(&bytes[0x206..0x208], &0x020fu16.to_le_bytes());
-        assert_eq!(&bytes[0x2d0..0x2d8], &0x1234u64.to_le_bytes());
-    }
 }

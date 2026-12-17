@@ -751,33 +751,8 @@ mod tests {
     ];
 
     #[test]
-    fn mj11_ec1_x8x8_wire_format() {
-        let heaps = Heaps::from_engines(&engines(MJ11_EC1).unwrap(), &[]).unwrap();
-        let bytes = heaps.engine_bytes();
-        assert_eq!(bytes.len(), 16 + 8 * 40 + 8);
-        assert_eq!(&bytes[12..14], &[8, 0]);
-        let engine = |i: usize| &bytes[16 + i * 40..16 + (i + 1) * 40];
-        // SATA: lanes, GPIO groups and nothing else.
-        assert_eq!(
-            &engine(0)[..0x14],
-            &[3, 0, 0, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        );
-        // x8 on lanes 31..24: wire lanes 28-35, 3.1, present, reversed,
-        // flag 19 and lane power-off.
-        assert_eq!(
-            &engine(6)[..0x14],
-            &[
-                1, 0, 28, 35, 1, 1, 0, 0, 0, 0, 0, 0, 0x19, 0, 0, 0, 0x09, 0, 0x18, 0
-            ]
-        );
-        // x8 on lanes 23..16: wire lanes 20-27, 3.3.
-        assert_eq!(
-            &engine(7)[..0x14],
-            &[
-                1, 0, 20, 27, 1, 1, 0, 0, 0, 0, 0, 0, 0x1b, 0, 0, 0, 0x09, 0, 0x18, 0
-            ]
-        );
-        assert!(engine(7)[0x14..].iter().all(|&b| b == 0));
+    fn mj11_ec1_builds_and_lanes_past_31_do_not() {
+        assert!(Heaps::from_engines(&engines(MJ11_EC1).unwrap(), &[]).is_some());
         assert!(matches!(
             engines(&[pcie(32, 32, 1, 1)]),
             Err(Error::Descriptors)

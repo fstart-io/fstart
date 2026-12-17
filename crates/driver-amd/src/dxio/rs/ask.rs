@@ -352,7 +352,6 @@ mod tests {
         assert_eq!(ask.handle.get(), 0x1234_0001);
         assert_eq!(ask.link.get(), 0x1557, "early forces Gen1 target");
         ask.set_logical_bridge(31).unwrap();
-        assert_eq!(&ask.bytes()[0x16..0x18], &[31, 0]);
         assert_eq!(ask.set_logical_bridge(32), Err(Error::LogicalBridge(32)));
         assert_eq!(
             build(

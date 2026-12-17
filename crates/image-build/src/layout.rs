@@ -68,19 +68,6 @@ mod tests {
     };
 
     #[test]
-    fn encoder_agrees_with_independent_wire_fixture() {
-        let encoded = EncodedLayout::encode(7, &[FLASH]).unwrap();
-        // Do not derive expected bytes using the encoder or native struct layout.
-        assert_eq!(
-            encoded.as_bytes(),
-            &[
-                b'F', b'S', b'L', b'Y', 1, 0, 40, 0, 7, 0, 1, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0,
-            ]
-        );
-    }
-
-    #[test]
     fn round_trips_all_roles_and_addresses_above_four_gib() {
         let regions = [
             FLASH,

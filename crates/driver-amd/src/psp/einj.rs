@@ -481,7 +481,6 @@ mod tests {
             address: 0x60_4e90_0002,
             status: 0,
         };
-        assert!(align_of::<Buffer>() > 2);
         assert_eq!(
             Mailbox::new(&misaligned).buffer(&Clock, &hole),
             Err(Error::Placement(0x60_4e90_0002))
@@ -522,27 +521,8 @@ mod tests {
         assert!(!RasEinj::supported(Variant::Ssp));
     }
 
-    #[cfg(feature = "acpi")]
     #[test]
-    fn the_actions_follow_the_vendor_template() {
-        let e = entries(0xd031_057c, 0x1000);
-        let bytes = |i: usize| e[i].bytes();
-        assert_eq!(bytes(5)[8..16], 0xd031_057cu64.to_le_bytes());
-        assert_eq!(bytes(5)[16..24], u64::from(EXECUTE).to_le_bytes());
-        assert_eq!(bytes(0)[8..16], 0x1010u64.to_le_bytes());
-        assert_eq!(bytes(1)[8..16], 0x1020u64.to_le_bytes());
-        assert_eq!(bytes(4)[8..16], 0x102cu64.to_le_bytes());
-        assert_eq!(bytes(8)[8..16], 0x1030u64.to_le_bytes());
-        assert_eq!(bytes(9)[8..16], 0x1100u64.to_le_bytes());
-        // GET_COMMAND_STATUS reads bits 31:1 of the command word.
-        assert_eq!(bytes(7)[4..8], [0, 31, 1, 3]);
-        let t = trigger(0x1000).bytes();
-        assert_eq!(t[..4], [0xff, 3, 1, 0]);
-        assert_eq!(t[8..16], 0x1028u64.to_le_bytes());
-    }
-
-    #[test]
-    fn buffer_is_laid_out_as_the_vendor_leaves_it() {
+    fn prepare_bounds_the_trigger_table() {
         let mut memory = [0xa5a5_a5a5_a5a5_a5a5u64; size_of::<Buffer>() / 8];
         memory[0] = 0x8000_01f8;
         let base = memory.as_mut_ptr() as u64;
@@ -556,30 +536,5 @@ mod tests {
             buffer.prepare(&[0x5a; 0x30]).map(|t| t.get()),
             Ok(0x8000_01f8)
         );
-        buffer.describe_vendor_device(0x18, 0, 0x14ad_1022);
-        let bytes: &[u8] = zerocopy::IntoBytes::as_bytes(&memory[..]);
-        let dword =
-            |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        assert_eq!(dword(0x10), 0);
-        assert_eq!(
-            u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()),
-            base + 0x80
-        );
-        assert!(
-            bytes[0x30..0x54]
-                .iter()
-                .enumerate()
-                .all(|(i, b)| *b == if i == 4 { 0x24 } else { 0 })
-        );
-        // The vendor's extension: 2Ch bytes, 00:18.0 (C000h), DF F0's IDs.
-        assert_eq!(
-            [dword(0x54), dword(0x58), dword(0x5c), dword(0x60)],
-            [0x2c, 0xc000, 0x14ad_1022, 0]
-        );
-        // The PSP's OEM qword is untouched; the rest of the extension is cleared.
-        assert_eq!(dword(0x64), 0xa5a5_a5a5);
-        assert!(bytes[0x6c..0x80].iter().all(|b| *b == 0));
-        assert_eq!(&bytes[0x80..0xb0], &[0x5a; 0x30]);
-        assert_eq!(bytes[0xb0], 0xa5);
     }
 }

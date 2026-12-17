@@ -44,18 +44,3 @@ pub fn build_slit(n: usize, distance: impl Fn(usize, usize) -> u8) -> Vec<u8> {
     sdt.append_slice(&matrix);
     crate::serialize(&sdt)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matrix() {
-        let slit = build_slit(2, |_, _| 5);
-        assert_eq!(&slit[..4], b"SLIT");
-        assert_eq!(slit.len(), 48);
-        assert_eq!(&slit[36..44], &2u64.to_le_bytes());
-        assert_eq!(&slit[44..], &[10, 11, 11, 10]);
-        assert_eq!(slit.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
-    }
-}

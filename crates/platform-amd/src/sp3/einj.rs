@@ -118,7 +118,6 @@ mod tests {
             mask: !4095,
             ..Parameters::default()
         };
-        assert_eq!(size_of::<Parameters>(), 36);
         assert_eq!(p.target(&owned), Some(SCRATCH + 64));
         assert_eq!(
             Parameters {

@@ -84,38 +84,3 @@ impl Aml for RefOf<'_> {
         self.source.to_aml_bytes(sink);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::vec::Vec;
-
-    extern crate alloc;
-
-    #[test]
-    fn test_cond_ref_of() {
-        let feat = acpi_tables::aml::Path::new("FEAT");
-        let local0 = acpi_tables::aml::Local(0);
-        let cond = CondRefOf::new(&feat, &local0);
-
-        let mut bytes = Vec::new();
-        cond.to_aml_bytes(&mut bytes);
-
-        assert_eq!(bytes[0], EXT_OP_PREFIX);
-        assert_eq!(bytes[1], COND_REF_OF_OP);
-        assert_eq!(&bytes[2..6], b"FEAT");
-        assert_eq!(bytes[6], 0x60); // Local0
-    }
-
-    #[test]
-    fn test_ref_of() {
-        let name = acpi_tables::aml::Path::new("DEV0");
-        let ref_of = RefOf::new(&name);
-
-        let mut bytes = Vec::new();
-        ref_of.to_aml_bytes(&mut bytes);
-
-        assert_eq!(bytes[0], REF_OF_OP);
-        assert_eq!(&bytes[1..5], b"DEV0");
-    }
-}

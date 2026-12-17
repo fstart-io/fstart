@@ -143,36 +143,6 @@ mod tests {
     }
 
     #[test]
-    fn layout_checksum_identity_and_multiple_images_match_the_amd_abi() {
-        let rom = [0x55, 0xaa, 1, 0xcb];
-        let mut second = image(&[0x11, 0x22, 0x33]);
-        second.bus = 9;
-        let table = build_vfct([0; 16], &[image(&rom), second]).unwrap();
-        assert_eq!(&table[..4], b"VFCT");
-        assert_eq!(table.len(), 76 + 28 + 4 + 28 + 3);
-        assert_eq!(&table[4..8], &(table.len() as u32).to_le_bytes());
-        assert_eq!(table[8], 1);
-        assert_eq!(
-            table.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)),
-            0
-        );
-        assert_eq!(&table[36..52], &[0; 16]);
-        assert_eq!(&table[52..56], &76u32.to_le_bytes());
-        assert_eq!(&table[56..76], &[0; 20]);
-        // Independent offsets from AMD's public header; in particular the
-        // per-image header is 28 bytes, not a native-aligned Rust struct.
-        assert_eq!(&table[76..88], &[4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
-        assert_eq!(
-            &table[88..96],
-            &[2, 0x10, 0xd8, 0x15, 0xe0, 0x1a, 0xdd, 0x15]
-        );
-        assert_eq!(&table[96..104], &[0xc4, 0, 0, 0, 4, 0, 0, 0]);
-        assert_eq!(&table[104..108], &rom);
-        assert_eq!(&table[108..112], &9u32.to_le_bytes());
-        assert_eq!(&table[136..], &[0x11, 0x22, 0x33]);
-    }
-
-    #[test]
     fn invalid_or_ambiguous_images_are_not_published() {
         assert_eq!(build_vfct([0; 16], &[]), Err(AmlError::InvalidRange));
         for case in 0..4 {

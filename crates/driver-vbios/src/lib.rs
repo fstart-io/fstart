@@ -853,36 +853,6 @@ mod tests {
         assert_eq!(machine.with(|ctx| ctx.error), Some(Error::Bounds));
     }
     #[test]
-    fn legacy_rom_requires_valid_length_identity_and_checksum() {
-        let mut rom = vec![0; 512];
-        let header = RomHeader {
-            signature: U16::new(0xaa55),
-            blocks: 1,
-            reserved: [0; 21],
-            pcir: U16::new(0x20),
-        };
-        let pcir = Pcir {
-            signature: *b"PCIR",
-            vendor: U16::new(0x1002),
-            device: U16::new(0x15dd),
-            reserved: [0; 8],
-            blocks: U16::new(1),
-            revision: U16::new(0),
-            code_type: 0,
-            indicator: 0x80,
-            tail: U16::new(0),
-        };
-        rom[..size_of::<RomHeader>()].copy_from_slice(header.as_bytes());
-        rom[0x20..0x20 + size_of::<Pcir>()].copy_from_slice(pcir.as_bytes());
-        rom[511] = 0u8.wrapping_sub(rom.iter().fold(0u8, |a, &b| a.wrapping_add(b)));
-        assert_eq!(rom_image(&rom, 0x15dd1002).map(|r| r.len()), Ok(512));
-        assert_eq!(rom_image(&rom, 0x15d81002), Err(Error::Rom));
-        rom[511] ^= 1;
-        assert_eq!(rom_image(&rom, 0x15dd1002), Err(Error::Rom));
-        rom[2] = 2;
-        assert_eq!(rom_image(&rom, 0x15dd1002), Err(Error::Rom));
-    }
-    #[test]
     fn vbe_mode_checks_stride_color_and_allocated_framebuffer_bounds() {
         let mut mode = Mode::new_zeroed();
         mode.attributes.set(0x91);

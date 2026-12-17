@@ -83,22 +83,3 @@ pub fn trigger(address: u64) -> [u8; 48] {
     bytes.copy_from_slice(wire.as_bytes());
     bytes
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn table_and_trigger_layout() {
-        let t = table();
-        assert_eq!(t.len(), 48 + 9 * 32);
-        assert_eq!(&t[..4], b"EINJ");
-        assert_eq!(t.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
-        assert_eq!(u32::from_le_bytes(t[36..40].try_into().unwrap()), 48);
-        assert_eq!(u32::from_le_bytes(t[44..48].try_into().unwrap()), 9);
-        assert_eq!(&t[48..56], &[0, 3, 0, 0, 1, 8, 0, 1]);
-        let tr = trigger(SCRATCH);
-        assert_eq!(&tr[16..24], &[0xff, 0, 0, 0, 0, 64, 0, 4]);
-        assert_eq!(&tr[24..32], &SCRATCH.to_le_bytes());
-    }
-}

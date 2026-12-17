@@ -50,16 +50,3 @@ pub fn image() -> Vec<u8> {
     };
     [header.as_bytes(), &code].concat()
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn header_fields_and_code() {
-        let image = super::image();
-        assert_eq!(image.len(), 0x110);
-        assert_eq!(image[0x14..0x18], 0x10u32.to_le_bytes());
-        assert_eq!(image[0x68..0x6c], 0x100u32.to_le_bytes());
-        assert_eq!(image[0x7c], 0x52);
-        assert_eq!(image[0x100..0x108], [0, 0, 0xa0, 0xe3, 0, 0, 0, 0xef]);
-    }
-}

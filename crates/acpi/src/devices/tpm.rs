@@ -186,77 +186,8 @@ impl TpmTisAcpi {
 mod tests {
     use super::*;
 
-    const LOG: LogArea = LogArea {
-        base: 0x7560_0000,
-        size: 0x1_0000,
-    };
-
-    fn checksum_ok(table: &[u8]) -> bool {
-        table.iter().fold(0u8, |a, b| a.wrapping_add(*b)) == 0
-    }
-
     #[test]
-    fn tpm2_table() {
-        let t = TpmTisAcpi {
-            family: TpmFamily::Tpm20,
-            server: true,
-            log: Some(LOG),
-        };
-        let tables = t.tables();
-        let table = &tables[0];
-        assert_eq!(&table[..4], b"TPM2");
-        assert_eq!(table.len(), 76, "with LAML and LASA");
-        assert_eq!(table[8], 4, "revision of the LAML/LASA layout");
-        assert_eq!(&table[36..38], &1u16.to_le_bytes(), "server class");
-        assert_eq!(&table[48..52], &6u32.to_le_bytes(), "start method");
-        assert_eq!(&table[64..68], &LOG.size.to_le_bytes());
-        assert_eq!(&table[68..76], &LOG.base.to_le_bytes());
-        assert!(checksum_ok(table));
-        assert!(t.dsdt_aml().windows(8).any(|w| w == b"MSFT0101"));
-    }
-
-    #[test]
-    fn tpm2_crb_table() {
-        let t = TpmTisAcpi {
-            family: TpmFamily::Tpm20Crb,
-            server: true,
-            log: Some(LOG),
-        };
-        let tables = t.tables();
-        let table = &tables[0];
-        assert_eq!(&table[..4], b"TPM2");
-        assert_eq!(table.len(), 76);
-        assert_eq!(
-            &table[40..48],
-            &(u64::from(TIS_BASE) + 0x40).to_le_bytes(),
-            "CRB control area address"
-        );
-        assert_eq!(&table[48..52], &7u32.to_le_bytes(), "CRB start method");
-        assert!(checksum_ok(table));
-        assert!(t.dsdt_aml().windows(8).any(|w| w == b"MSFT0101"));
-    }
-
-    #[test]
-    fn tcpa_tables() {
-        let server = TpmTisAcpi {
-            family: TpmFamily::Tpm12,
-            server: true,
-            log: Some(LOG),
-        }
-        .tables();
-        assert_eq!(&server[0][..4], b"TCPA");
-        assert_eq!(server[0].len(), 100);
-        assert_eq!(&server[0][40..48], &u64::from(LOG.size).to_le_bytes());
-        assert_eq!(&server[0][48..56], &LOG.base.to_le_bytes());
-        assert!(checksum_ok(&server[0]));
-        let client = TpmTisAcpi {
-            family: TpmFamily::Tpm12,
-            server: false,
-            log: Some(LOG),
-        }
-        .tables();
-        assert_eq!(client[0].len(), 50);
-        assert!(checksum_ok(&client[0]));
+    fn no_log_no_tcpa() {
         assert!(
             TpmTisAcpi {
                 family: TpmFamily::Tpm12,

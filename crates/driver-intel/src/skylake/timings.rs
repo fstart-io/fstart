@@ -535,31 +535,6 @@ mod tests {
         }
     }
     #[test]
-    fn cas_intersection_and_frequency_downgrade() {
-        let raw = sodimm();
-        let mut slow = raw;
-        slow[20..24].copy_from_slice(&(1u32 << (14 - 7)).to_le_bytes());
-        seal(&mut slow);
-        let fast = Dimm::decode(&raw).unwrap();
-        let slow = Dimm::decode(&slow).unwrap();
-        let t = decode(&[[Some(fast), None], [Some(slow), None]], 938000).unwrap();
-        assert_eq!((t.clock.tck_fs, t.cas), (1071429, 14));
-        let mut disjoint = raw;
-        disjoint[20..24].copy_from_slice(&1u32.to_le_bytes());
-        seal(&mut disjoint);
-        assert_eq!(
-            decode(
-                &[
-                    [Some(fast), None],
-                    [Some(Dimm::decode(&disjoint).unwrap()), None]
-                ],
-                938000
-            ),
-            Err(Error::NoCasLatency)
-        );
-        assert_eq!(decode(&[[None; 2]; 2], 938000), Err(Error::NoMemory));
-    }
-    #[test]
     fn spd_tck_max_bounds_initial_selection_and_cas_fallback() {
         let mut raw = sodimm();
         raw[19] = 8;

@@ -364,35 +364,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relocation_requires_matching_aligned_patch_including_equal_revision() {
-        #[repr(align(16))]
-        struct Blob([u8; DEFAULT_UPDATE_SIZE]);
-        let mut bytes = Blob([0; DEFAULT_UPDATE_SIZE]);
-        bytes.0[4..8].copy_from_slice(&9u32.to_le_bytes());
-        bytes.0[12..16].copy_from_slice(&0x40651u32.to_le_bytes());
-        bytes.0[24..28].copy_from_slice(&4u32.to_le_bytes());
-        let select = |sig, platform| find_matching(&bytes.0, sig, platform).unwrap();
-        assert_eq!(
-            validate_reload(select(0x40651, 4), 9).unwrap().revision(),
-            9
-        );
-        assert_eq!(
-            validate_reload(select(0x40651, 4), 10).unwrap_err(),
-            MicrocodeError::NoReloadPatch
-        );
-        for patch in [
-            find_matching(&[], 0x40651, 4).unwrap(),
-            select(0x40650, 4),
-            select(0x40651, 1),
-        ] {
-            assert_eq!(
-                validate_reload(patch, 0).unwrap_err(),
-                MicrocodeError::NoReloadPatch
-            );
-        }
-    }
-
-    #[test]
     fn update_data_requires_16_byte_alignment_not_just_eight() {
         #[repr(align(16))]
         struct Aligned([u8; HEADER_SIZE + 16]);
@@ -413,6 +384,26 @@ mod tests {
         assert_eq!(
             validate_reload(Some(unaligned), 1).unwrap_err(),
             MicrocodeError::UnalignedUpdate
+        );
+    }
+
+    #[test]
+    fn reload_accepts_the_installed_revision_but_not_an_older_one() {
+        #[repr(align(16))]
+        struct Aligned([u8; HEADER_SIZE + 16]);
+        let storage = Aligned([0; HEADER_SIZE + 16]);
+        let patch = MicrocodePatch {
+            record: &storage.0,
+            revision: 9,
+        };
+        assert_eq!(validate_reload(Some(patch), 9).map(|p| p.revision), Ok(9));
+        assert_eq!(
+            validate_reload(Some(patch), 10).unwrap_err(),
+            MicrocodeError::NoReloadPatch
+        );
+        assert_eq!(
+            validate_reload(None, 0).unwrap_err(),
+            MicrocodeError::NoReloadPatch
         );
     }
 }

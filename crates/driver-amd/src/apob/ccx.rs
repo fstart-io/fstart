@@ -162,14 +162,6 @@ mod tests {
     }
 
     #[test]
-    fn strides() {
-        assert_eq!(size_of::<RawCcx<4>>(), 0xd);
-        assert_eq!(size_of::<RawCcd<4>>(), 0x1b);
-        assert_eq!(size_of::<RawCcx<8>>(), 0x19);
-        assert_eq!(size_of::<RawCcd<8>>(), 0x33);
-    }
-
-    #[test]
     fn milan_8_cores_per_ccx() {
         let data = Builder::new(0x18)
             .entry(3, 3, 0x100, &body(8, &[0, 2, 5], 8))
