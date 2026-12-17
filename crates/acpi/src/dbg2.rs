@@ -68,21 +68,14 @@ mod serial_subtype {
     pub const FULL_16550: u16 = 0x0012;
 }
 
-/// DBG2 PL011 configuration.
+/// DBG2 MMIO UART configuration.
 pub struct Dbg2MmioConfig<'a> {
-    /// Physical MMIO base address of the PL011 peripheral.
+    /// Physical MMIO base address of the UART.
     pub base_addr: u64,
     /// Size of the MMIO region in bytes (e.g., 0x1000).
     pub addr_size: u32,
     /// ACPI namespace path (e.g., `"\\_SB.COM0"`).
     pub namespace: &'a str,
-}
-
-pub type Dbg2Pl011Config<'a> = Dbg2MmioConfig<'a>;
-
-/// Build a DBG2 table for a PL011 UART debug port.
-pub fn build_dbg2_pl011(config: &Dbg2Pl011Config<'_>) -> Sdt {
-    build_mmio(config, serial_subtype::ARM_PL011)
 }
 
 /// Generic 16550 with 32-bit accesses/four-byte stride.
