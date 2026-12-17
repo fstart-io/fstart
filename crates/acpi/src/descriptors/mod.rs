@@ -6,7 +6,6 @@
 //!
 //! - [`gpio`] -- GPIO Connection Descriptors (GpioIo, GpioInt)
 //! - [`i2c`] -- I2C Serial Bus Connection Descriptor
-//! - [`spi`] -- SPI Serial Bus Connection Descriptor
 //!
 //! These are essential for SoC platforms where GPIO controllers,
 //! I2C buses, and SPI buses expose devices to the OS via ACPI.
@@ -16,4 +15,3 @@
 pub mod dma;
 pub mod gpio;
 pub mod i2c;
-pub mod spi;

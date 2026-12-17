@@ -1,4 +1,4 @@
-//! SPCR (Serial Port Console Redirection) for PL011 and 16550 UARTs.
+//! SPCR (Serial Port Console Redirection) for 16550 UARTs.
 //!
 //! ACPI 6.5 / Microsoft SPCR spec. The upstream `acpi_tables` crate
 //! only provides an SBI (RISC-V) constructor.
@@ -90,25 +90,6 @@ impl Baud {
             Self::Precise(rate) => (0, U32::new(rate.get())),
         }
     }
-}
-
-/// Build an SPCR table for an ARM PL011 UART.
-///
-/// # Arguments
-///
-/// * `base_addr` — Physical MMIO base address of the PL011 peripheral.
-/// * `gsiv` — GIC System Interrupt Vector for the UART.
-pub fn build_spcr_pl011(base_addr: u64, gsiv: u32) -> Sdt {
-    // SystemMemory, 8 bits, byte access; ARM GIC interrupt.
-    build_body(
-        SpcrBody::new(
-            subtype::ARM_PL011,
-            WireGas::new(0, 8, 0, 1, base_addr),
-            (0x08, 0, gsiv),
-            Baud::B115200,
-        ),
-        ".",
-    )
 }
 
 /// Build an SPCR table for a 16550 at I/O port `port` on ISA IRQ `irq`

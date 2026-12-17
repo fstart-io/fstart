@@ -414,7 +414,6 @@ struct RawComboEntry {
 }
 pub struct Combo<'a> {
     offset: usize,
-    header: &'a ComboHeader,
     entries: &'a [RawComboEntry],
 }
 pub struct ComboEntry {
@@ -443,17 +442,10 @@ impl<'a> Combo<'a> {
         if fletcher32(&bytes[8..end]) != header.checksum.get() {
             return Err(Error::Checksum(offset));
         }
-        Ok(Some(Self {
-            offset,
-            header,
-            entries,
-        }))
+        Ok(Some(Self { offset, entries }))
     }
     pub fn extent(&self) -> Range<usize> {
         self.offset..self.offset + size_of::<ComboHeader>() + size_of_val(self.entries)
-    }
-    pub fn lookup_mode(&self) -> u32 {
-        self.header.mode.get()
     }
     pub fn entries(&self) -> impl Iterator<Item = ComboEntry> + '_ {
         self.entries.iter().map(|e| ComboEntry {

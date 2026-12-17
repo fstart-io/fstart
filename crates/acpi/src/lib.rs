@@ -10,7 +10,7 @@
 //! - **AML extensions** ([`ext`]): `Sleep`, `Stall`, `ThermalZone`,
 //!   `CondRefOf`, `RefOf`, `Increment`, `Decrement`.
 //! - **Resource descriptors** ([`descriptors`]): GPIO Connection
-//!   (GpioIo, GpioInt), I2C and SPI Serial Bus Connection.
+//!   (GpioIo, GpioInt) and I2C Serial Bus Connection.
 //! - **Platform assemblers** ([`platform`]): architecture-specific ACPI
 //!   table sets with a generic RSDP/XSDT/DSDT/FADT assembler.
 //! - **AML linker** ([`aml_linker::AmlWriter`]): fragment composition and
@@ -80,7 +80,6 @@ pub mod usb;
 pub mod vfct;
 pub mod video;
 pub mod wake;
-pub mod wdat;
 pub mod wsmt;
 
 // Re-export commonly used types from acpi_tables.
