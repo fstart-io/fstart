@@ -226,7 +226,8 @@ pub const L1_ZP: [SmnAddr; 4] = [0x1470_0000, 0x1480_0000, 0x1490_0000, 0x14a0_0
 pub(super) const IOMMU_L1: [SmnAddr; 3] = [0x1470_0000, 0x14b0_0000, 0x1530_0000];
 /// L2 `IOMMU_INTERRUPT` (`0x13f0_007c`, 32-bit).
 pub(super) const L2_INTERRUPT: SmnReg<Interrupt::Register> = SmnReg::new(0x13f0_007c);
-/// D0F2x50 IOMMU misc (`0x13f0_0050`, 32-bit).
+/// D0F2x50 IOMMU misc (`0x13f0_0050`, 32-bit): the capability's
+/// miscellaneous information 0 ([`cap::MISC`]).
 pub(super) const L2_MISC: SmnReg<IommuMisc::Register> = SmnReg::new(0x13f0_0050);
 /// L2 misc control (`0x13f0_111c`, 32-bit).
 pub(super) const L2_MISC_CONTROL: SmnReg<L2Misc::Register> = SmnReg::new(0x13f0_111c);
@@ -294,7 +295,7 @@ pub const CAP_HEADER: SmnReg<CapHeader::Register> =
     SmnReg::new(L2_CONFIG + (CAPABILITY + cap::HEADER) as u32);
 const _: () = assert!(IOMMU_BAR.low.address() == CAP_HEADER.address() + cap::BAR_LOW as u32);
 pub const RANGE: SmnReg = SmnReg::new(CAP_HEADER.address() + cap::RANGE as u32);
-pub const MISC: SmnReg = SmnReg::new(CAP_HEADER.address() + cap::MISC as u32);
+const _: () = assert!(L2_MISC.address() == CAP_HEADER.address() + cap::MISC as u32);
 
 register_structs! {
     Mmio {
@@ -353,7 +354,7 @@ pub unsafe fn read<S: Soc, P: ConfigRegionAccess + Copy>(die: &Die<S, P>) -> Opt
         base,
         capability: smn.reg(CAP_HEADER).get(),
         range: smn.reg(RANGE).get(),
-        misc: smn.reg(MISC).get(),
+        misc: smn.reg(L2_MISC).get(),
         control: mmio.control.get(),
         efr: mmio.efr.get(),
         efr2: mmio.efr2.get(),
