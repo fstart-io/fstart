@@ -485,20 +485,19 @@ mod tests {
             next: Cell::new(true),
         };
         let acpi = Acpi(&psp);
-        unsafe { ready(buffer.as_mut_ptr()) };
+        unsafe { ready(psp.buffer) };
         psp.request(0x81);
         let pending = Pending::take(&acpi);
         assert!(pending.has(source::PSP));
         pending.acknowledged(source::PSP);
-        let command =
-            unsafe { answer(buffer.as_mut_ptr(), cached, || smi::acknowledge_psp(&acpi)) };
+        let command = unsafe { answer(psp.buffer, cached, || smi::acknowledge_psp(&acpi)) };
         assert_eq!((command, buffer[STATUS]), (0x81, OK));
         if ready_before_eos {
-            unsafe { release(buffer.as_mut_ptr(), cached) };
+            unsafe { release(psp.buffer, cached) };
             pending.finish(&acpi);
         } else {
             pending.finish(&acpi);
-            unsafe { release(buffer.as_mut_ptr(), cached) };
+            unsafe { release(psp.buffer, cached) };
             // Not before READY: the PSP sends it now.
             assert!(psp.next.get());
             psp.poll();
@@ -531,16 +530,15 @@ mod tests {
             next: Cell::new(true),
         };
         let acpi = Acpi(&psp);
-        unsafe { ready(buffer.as_mut_ptr()) };
+        unsafe { ready(psp.buffer) };
         psp.request(0x81);
         for expected in [0x81, 0x82] {
             let pending = Pending::take(&acpi);
             assert!(pending.has(source::PSP));
             pending.acknowledged(source::PSP);
-            let command =
-                unsafe { answer(buffer.as_mut_ptr(), cached, || smi::acknowledge_psp(&acpi)) };
+            let command = unsafe { answer(psp.buffer, cached, || smi::acknowledge_psp(&acpi)) };
             pending.finish(&acpi);
-            unsafe { release(buffer.as_mut_ptr(), cached) };
+            unsafe { release(psp.buffer, cached) };
             psp.poll();
             assert_eq!(command, expected);
         }
@@ -666,8 +664,7 @@ mod tests {
             answer_with(buf.as_mut_ptr(), cached, || {}, Some(&mut spi));
         }
         assert_eq!(buf[STATUS], OK);
-        let out = unsafe { core::slice::from_raw_parts(cmd_ptr.add(40), 4) };
-        assert_eq!(out, b"TPM!");
+        assert_eq!(buf[SIZE + 10].to_le_bytes(), *b"TPM!");
 
         // 0x86 SPI_ERASE LBA 1
         buf = [0u32; 32];
@@ -771,6 +768,7 @@ mod tests {
         }
         assert_eq!(buf[STATUS], OK);
         assert_eq!(rpmc.last_req, Some((1, [0x11; 12], [0x22; 32])));
+        let cmd_ptr = unsafe { buf.as_ptr().add(SIZE).cast::<u8>() };
         assert_eq!(
             unsafe { read_bytes_at::<4>(cmd_ptr, 56) },
             [0xde, 0xad, 0xbe, 0xef]
