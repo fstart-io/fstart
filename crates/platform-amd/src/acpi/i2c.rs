@@ -77,10 +77,10 @@ fn device_aml(
     bus: &str,
     speed_hz: u32,
 ) -> Result<Vec<u8>, AmlError> {
-    let ids: Vec<_> = device.ids().collect();
     i2c::I2cDevice {
         name: &format!("D{:02X}{position:X}", device.address),
-        ids: &ids,
+        hid: device.hid,
+        cids: device.cids,
         uid: position as u32,
         bus,
         address: device.address.into(),

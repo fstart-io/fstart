@@ -54,7 +54,8 @@ fn lp_board_children() -> Vec<u8> {
     let bus = "\\_SB_.PCI0.I2C0";
     let child = I2cDevice {
         name: "ETPA",
-        ids: &["ELAN0000"],
+        hid: "ELAN0000",
+        cids: &[],
         uid: 1,
         bus,
         address: 0x15,
