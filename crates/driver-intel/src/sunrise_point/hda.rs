@@ -11,8 +11,7 @@ use super::{
 use crate::{
     skylake::sa_graphics_pm::{self, Graphics},
     southbridge::hda::{
-        ALL_CODECS, ControllerError, HdaConfig, HdaController, codec_addresses, hda_get_param,
-        hda_verb,
+        CodecAddr, CodecMask, ControllerError, HdaConfig, HdaController, hda_get_param, hda_verb,
     },
 };
 use embedded_hal::delay::DelayNs;
@@ -75,8 +74,13 @@ impl From<sa_graphics_pm::Error> for Error {
 pub enum Outcome {
     Disabled,
     NoCodecs,
-    Parked6Mhz { detected: u16 },
-    Active { detected: u16, programmed: u16 },
+    Parked6Mhz {
+        detected: CodecMask,
+    },
+    Active {
+        detected: CodecMask,
+        programmed: CodecMask,
+    },
 }
 register_bitfields![u32,
     ClockGate [ SROTCGE OFFSET(18) NUMBITS(1) [] ],
@@ -323,23 +327,24 @@ impl NativeHda<'_> {
     }
     fn frequencies(
         &self,
-        detected: u16,
+        detected: CodecMask,
         graphics: Option<&Graphics<'_>>,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
-        for sdi in 0..3u8 {
-            if detected & (1 << sdi) == 0 || sdi == 2 && graphics.is_none() {
+        for codec in detected.addresses() {
+            let sdi = codec.get();
+            if sdi > 2 || sdi == 2 && graphics.is_none() {
                 continue;
             }
             let (link, frequency) = if sdi == 2 { (1, 4) } else { (0, 2) };
             if link == 0 {
                 self.bar.reg(INPAY).set(0x1c);
             }
-            let support = self.codec.send_verb(hda_get_param(sdi, 0, 0x16), delay)?;
+            let support = self.codec.send_verb(hda_get_param(codec, 0, 0x16), delay)?;
             if support & (1 << frequency) == 0 {
                 continue;
             }
-            let query = hda_verb(sdi, 0, 0xf37, 0);
+            let query = hda_verb(codec, 0, 0xf37, 0);
             if self.codec.send_verb(query, delay)? & (1 << frequency) != 0 {
                 continue;
             }
@@ -414,30 +419,37 @@ pub(crate) unsafe fn initialize(
         graphics.configure_audio_frequency(mhz96, tmode2t)?;
     }
     let graphics = audio.map(|(graphics, _, _)| graphics);
-    let detected = native.codec.detect_codecs(ALL_CODECS, delay)?;
-    if detected == 0 {
+    let detected = native.codec.detect_codecs(CodecMask::ALL, delay)?;
+    if detected.is_empty() {
         return Ok(Outcome::NoCodecs);
     }
     native.frequencies(detected, graphics, delay)?;
     bar.reg(LATENCY).modify(Latency::VALUE.val(0x29));
     bar.reg(POWER)
         .modify(PowerControl::LOW.val(0) + PowerControl::BIT3::SET + PowerControl::BIT5::SET);
-    if detected & 1 != 0 && native.codec.send_verb(hda_verb(0, 0, 0xf37, 0), delay)? & 1 != 0 {
+    let first = CodecAddr::new(0);
+    if detected.contains(first)
+        && native
+            .codec
+            .send_verb(hda_verb(first, 0, 0xf37, 0), delay)?
+            & 1
+            != 0
+    {
         native.codec.enter_reset(delay)?;
         unsafe { device.register::<u16, PowerState::Register>(0x54) }
             .modify(PowerState::STATE.val(3) + PowerState::PME_STATUS::CLEAR);
         return Ok(Outcome::Parked6Mhz { detected });
     }
     // Shared azalia_audio_init's second discovery, then the real board verbs.
-    let detected = native.codec.detect_codecs(ALL_CODECS, delay)?;
-    if detected == 0 {
+    let detected = native.codec.detect_codecs(CodecMask::ALL, delay)?;
+    if detected.is_empty() {
         return Ok(Outcome::NoCodecs);
     }
     // A failed command ends the init: no codec after it is programmed.
-    let mut programmed = 0;
-    for addr in codec_addresses(detected) {
+    let mut programmed = CodecMask::default();
+    for addr in detected.addresses() {
         if native.codec.program_codec(addr, verbs, delay)? {
-            programmed |= 1 << addr;
+            programmed.insert(addr);
         }
     }
     Ok(Outcome::Active {

@@ -229,10 +229,10 @@ pub const fn d510mo_hda_config() -> hda::HdaConfig {
             ))
             .pin(hda::pin_not_connected(0x1c, 0))
             // Codec-specific reserved color nibble 0xc: preserve the exact beep pin value.
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4015_c603)[0])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4015_c603)[1])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4015_c603)[2])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4015_c603)[3])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4015_c603)[0])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4015_c603)[1])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4015_c603)[2])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4015_c603)[3])
             .pin(hda::pin_config(
                 0x1e,
                 D::SpdifOut,
@@ -300,7 +300,7 @@ mod tests {
         );
         assert_eq!(
             table.extra_verbs.as_slice(),
-            &hda::hda_pin_cfg(0, 0x1d, 0x4015_c603)
+            &hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4015_c603)
         );
     }
 }

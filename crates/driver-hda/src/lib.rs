@@ -97,9 +97,80 @@ const RESPONSE: BarReg<u32> = BarReg::new(0x64);
 const COMMAND_STATUS: BarReg<u16, ICS::Register> = BarReg::new(0x68);
 
 /// Maximum number of codec addresses (0..14, spec limit).
-pub const MAX_CODECS: u8 = 15;
-/// Every codec address a link can have, as a codec mask.
-pub const ALL_CODECS: u16 = 0x7fff;
+const MAX_CODECS: u8 = 15;
+
+/// A codec's address on the link, 0 to 14: the number of the SDI line the
+/// codec answers on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodecAddr(u8);
+
+impl CodecAddr {
+    /// The codec at `addr`. Panics above 14, which in a `const` verb table is
+    /// a compile error.
+    #[must_use]
+    pub const fn new(addr: u8) -> Self {
+        assert!(addr < MAX_CODECS, "HDA codec addresses are 0 to 14");
+        Self(addr)
+    }
+
+    /// The address as a number.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// A set of codec addresses, one bit per SDI line as in STATESTS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CodecMask(u16);
+
+impl CodecMask {
+    /// Every address a link can have.
+    pub const ALL: Self = Self(0x7fff);
+
+    /// The codecs whose bits are set in `bits`. Panics if bit 15 is set: no
+    /// SDI line has that number.
+    #[must_use]
+    pub const fn new(bits: u16) -> Self {
+        assert!(bits & !Self::ALL.0 == 0, "HDA codec masks are 15 bits");
+        Self(bits)
+    }
+
+    /// The set as STATESTS shows it.
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[must_use]
+    pub const fn contains(self, codec: CodecAddr) -> bool {
+        self.0 & (1 << codec.0) != 0
+    }
+
+    pub fn insert(&mut self, codec: CodecAddr) {
+        self.0 |= 1 << codec.0;
+    }
+
+    /// The addresses in the set, lowest first.
+    pub fn addresses(self) -> impl Iterator<Item = CodecAddr> {
+        (0..MAX_CODECS)
+            .map(CodecAddr)
+            .filter(move |codec| self.contains(*codec))
+    }
+}
+
+impl core::ops::BitAnd for CodecMask {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Pin Configuration Default — typed enums (HDA Spec §7.3.3.31)
@@ -314,8 +385,8 @@ const SET_SUBSYSTEM_ID: u16 = 0x720;
 
 /// Encode a single 12-bit HDA verb for widget `nid` of `codec`.
 #[inline]
-pub const fn hda_verb(codec: u8, nid: u8, verb_id: u16, payload: u8) -> u32 {
-    VERB12::CODEC.val(codec as u32).value
+pub const fn hda_verb(codec: CodecAddr, nid: u8, verb_id: u16, payload: u8) -> u32 {
+    VERB12::CODEC.val(codec.0 as u32).value
         | VERB12::NID.val(nid as u32).value
         | VERB12::ID.val(verb_id as u32).value
         | VERB12::PAYLOAD.val(payload as u32).value
@@ -323,7 +394,7 @@ pub const fn hda_verb(codec: u8, nid: u8, verb_id: u16, payload: u8) -> u32 {
 
 /// The four verbs that write `val` to a 32-bit codec register one byte at a
 /// time, lowest byte first. `byte0` is the verb of the lowest byte.
-const fn set_bytes(codec: u8, nid: u8, byte0: u16, val: u32) -> [u32; 4] {
+const fn set_bytes(codec: CodecAddr, nid: u8, byte0: u16, val: u32) -> [u32; 4] {
     let bytes = val.to_le_bytes();
     let mut verbs = [0; 4];
     let mut i = 0;
@@ -336,7 +407,7 @@ const fn set_bytes(codec: u8, nid: u8, byte0: u16, val: u32) -> [u32; 4] {
 
 /// Expand a pin configuration value into four SET_CONFIGURATION_DEFAULT verbs.
 #[inline]
-pub const fn hda_pin_cfg(codec: u8, pin: u8, val: u32) -> [u32; 4] {
+pub const fn hda_pin_cfg(codec: CodecAddr, pin: u8, val: u32) -> [u32; 4] {
     set_bytes(codec, pin, SET_CONFIG_DEFAULT, val)
 }
 
@@ -361,14 +432,14 @@ const fn hda_pin_nc(seq: u8) -> u32 {
 }
 
 /// Encode a SET_SUBSYSTEM_ID verb sequence (4 verbs writing to NID 1).
-const fn hda_subvendor(codec: u8, val: u32) -> [u32; 4] {
+const fn hda_subvendor(codec: CodecAddr, val: u32) -> [u32; 4] {
     set_bytes(codec, 1, SET_SUBSYSTEM_ID, val)
 }
 
 /// GET_PARAMETER verb for reading a parameter from a widget. Parameter
 /// `0x00` of the root node is the codec's vendor and device ID.
 #[inline]
-pub const fn hda_get_param(codec: u8, nid: u8, param: u8) -> u32 {
+pub const fn hda_get_param(codec: CodecAddr, nid: u8, param: u8) -> u32 {
     hda_verb(codec, nid, GET_PARAMETER, param)
 }
 
@@ -474,7 +545,7 @@ impl HdaVerbTable {
 
     /// The verbs the codec at `addr` is sent, in order. Raw verbs go out as
     /// written; the subsystem ID and the pin defaults are addressed to `addr`.
-    fn verbs(&self, addr: u8) -> impl Iterator<Item = u32> + '_ {
+    fn verbs(&self, addr: CodecAddr) -> impl Iterator<Item = u32> + '_ {
         self.pre_verbs
             .iter()
             .copied()
@@ -567,11 +638,6 @@ const CODEC_ADDRESS_US: u32 = 521;
 const COMMAND_POLL_US: u32 = 5;
 const COMMAND_POLLS: u32 = 2000;
 
-/// The codec addresses set in `mask`, lowest first.
-pub fn codec_addresses(mask: u16) -> impl Iterator<Item = u8> {
-    (0..MAX_CODECS).filter(move |addr| mask & (1 << addr) != 0)
-}
-
 /// HDA controller register interface.
 ///
 /// Operates on any HDA-compliant controller through BAR0 MMIO.
@@ -648,27 +714,31 @@ impl HdaController {
     /// itself, clear the codec wake status, cycle the reset, and read which
     /// codecs woke. A controller whose GCAP is write-once locks it with the
     /// write-back.
-    fn discover(&self, sdins: u16, delay: &mut impl DelayNs) -> Result<u16, ControllerError> {
+    fn discover(
+        &self,
+        sdins: CodecMask,
+        delay: &mut impl DelayNs,
+    ) -> Result<CodecMask, ControllerError> {
         self.exit_reset(delay)?;
         self.capabilities.set(self.capabilities.get());
-        self.codec_status.write(STATESTS::CODECS.val(sdins));
+        self.codec_status.write(STATESTS::CODECS.val(sdins.0));
         self.enter_reset(delay)?;
         self.exit_reset(delay)?;
-        Ok(self.codec_status.read(STATESTS::CODECS) & sdins)
+        Ok(CodecMask(self.codec_status.read(STATESTS::CODECS)) & sdins)
     }
 
     /// Reset the link and return which of the `sdins` codec addresses
-    /// answered. `Ok(0)` is a link without codecs, not a failed reset. The
-    /// link is back in reset unless a codec answered.
+    /// answered. An empty set is a link without codecs, not a failed reset.
+    /// The link is back in reset unless a codec answered.
     pub fn detect_codecs(
         &self,
-        sdins: u16,
+        sdins: CodecMask,
         delay: &mut impl DelayNs,
-    ) -> Result<u16, ControllerError> {
+    ) -> Result<CodecMask, ControllerError> {
         let found = self.discover(sdins, delay);
         match found {
-            Ok(0) => fstart_log::info!("hda: no codecs detected"),
-            Ok(_) => return found,
+            Ok(codecs) if !codecs.is_empty() => return found,
+            Ok(_) => fstart_log::info!("hda: no codecs detected"),
             Err(_) => fstart_log::warn!("hda: link reset timed out"),
         }
         self.enter_reset(delay)?;
@@ -734,18 +804,18 @@ impl HdaController {
     /// the board has no table for.
     pub fn program_codec(
         &self,
-        addr: u8,
+        addr: CodecAddr,
         config: &HdaConfig,
         delay: &mut impl DelayNs,
     ) -> Result<bool, ControllerError> {
         let id = self.send_verb(hda_get_param(addr, 0, 0), delay)?;
         let Some(table) = config.find(id) else {
-            fstart_log::info!("hda: codec {} = {:#010x}, no verb table", addr, id);
+            fstart_log::info!("hda: codec {} = {:#010x}, no verb table", addr.0, id);
             return Ok(false);
         };
         fstart_log::info!(
             "hda: codec {} = {:#010x}, {} pins + {} extra verbs",
-            addr,
+            addr.0,
             id,
             table.pins.len() as u32,
             table.extra_verbs.len() as u32,
@@ -760,14 +830,14 @@ impl HdaController {
     pub fn program_verb_tables(
         &self,
         config: &HdaConfig,
-        mask: u16,
+        mask: CodecMask,
         delay: &mut impl DelayNs,
     ) -> u8 {
         let mut programmed = 0;
-        for addr in codec_addresses(mask) {
+        for addr in mask.addresses() {
             match self.program_codec(addr, config, delay) {
                 Ok(found) => programmed += u8::from(found),
-                Err(_) => fstart_log::error!("hda: codec {} not programmed", addr),
+                Err(_) => fstart_log::error!("hda: codec {} not programmed", addr.0),
             }
         }
         programmed
@@ -819,11 +889,11 @@ mod tests {
     #[test]
     fn register_writes_go_out_lowest_byte_first_to_their_codec() {
         assert_eq!(
-            hda_pin_cfg(2, 0x12, 0x4111_11f0),
+            hda_pin_cfg(CodecAddr::new(2), 0x12, 0x4111_11f0),
             [0x2127_1cf0, 0x2127_1d11, 0x2127_1e11, 0x2127_1f41]
         );
         assert_eq!(
-            hda_subvendor(2, 0x1179_0670),
+            hda_subvendor(CodecAddr::new(2), 0x1179_0670),
             [0x2017_2070, 0x2017_2106, 0x2017_2279, 0x2017_2311]
         );
     }

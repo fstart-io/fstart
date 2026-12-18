@@ -11,7 +11,7 @@ use super::{
 };
 use crate::southbridge::{
     ahci,
-    hda::{self, HdaController},
+    hda::{self, CodecMask, HdaController},
     ich,
     pmio_ich::PmIo,
 };
@@ -437,7 +437,9 @@ impl LynxPoint {
                     d.or8(0x42, 4);
                 }
                 if let Some(codec) = HdaController::new(win) {
-                    let codecs = codec.detect_codecs(15, &mut Udelay).unwrap_or(0);
+                    let codecs = codec
+                        .detect_codecs(CodecMask::new(0x0f), &mut Udelay)
+                        .unwrap_or_default();
                     codec.program_verb_tables(cfg, codecs, &mut Udelay);
                 }
             } else {

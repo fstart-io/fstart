@@ -111,7 +111,7 @@ pub mod ich7 {
     /// GCS register in RCBA (General Control and Status).
     pub const GCS: u32 = 0x3410;
 }
-use crate::southbridge::hda::ALL_CODECS;
+use crate::southbridge::hda::CodecMask;
 use crate::southbridge::smbus::I801SmBus;
 use fstart_arch::x86::Udelay;
 use fstart_core::services::device::DeviceError;
@@ -1496,11 +1496,13 @@ impl IntelIch7 {
             fstart_log::error!("intel-ich7: HDA BAR0 is not addressable");
             return;
         };
-        let codec_mask = hda_ctrl.detect_codecs(ALL_CODECS, &mut Udelay).unwrap_or(0);
-        if codec_mask == 0 {
+        let codec_mask = hda_ctrl
+            .detect_codecs(CodecMask::ALL, &mut Udelay)
+            .unwrap_or_default();
+        if codec_mask.is_empty() {
             return;
         }
-        fstart_log::info!("intel-ich7: HDA codec mask = {:#x}", codec_mask);
+        fstart_log::info!("intel-ich7: HDA codec mask = {:#x}", codec_mask.bits());
         hda_ctrl.program_verb_tables(hda, codec_mask, &mut Udelay);
     }
 

@@ -10,7 +10,7 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, RegisterLongName, register_bitfields, register_structs};
 
 use super::PciePowerLimit;
-use super::hda::{ALL_CODECS, HdaConfig, HdaController};
+use super::hda::{CodecMask, HdaConfig, HdaController};
 use super::lpc::IoTrapConfig;
 use super::pmio_ich as pmio;
 use super::smbus::I801SmBus;
@@ -552,14 +552,14 @@ pub(crate) fn init_hda_ich8_ich9(label: &str, hda_dev: u8, hda_func: u8, config:
         return;
     };
     let codec_mask = controller
-        .detect_codecs(ALL_CODECS, &mut Udelay)
-        .unwrap_or(0);
-    if codec_mask != 0 {
+        .detect_codecs(CodecMask::ALL, &mut Udelay)
+        .unwrap_or_default();
+    if !codec_mask.is_empty() {
         let programmed = controller.program_verb_tables(config, codec_mask, &mut Udelay);
         fstart_log::info!(
             "{}: HDA codec_mask={:#x}, programmed={} tables",
             label,
-            codec_mask as u32,
+            codec_mask.bits() as u32,
             programmed as u32,
         );
     }

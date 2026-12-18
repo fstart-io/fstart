@@ -3,7 +3,7 @@
 
 use super::regs::FD;
 use super::*;
-use crate::southbridge::hda::{ALL_CODECS, HdaController};
+use crate::southbridge::hda::{CodecMask, HdaController};
 use fstart_arch::x86::Udelay;
 
 use fstart_pci::{
@@ -462,14 +462,14 @@ impl IntelBd82x6x {
         pci.or8(0x40, 1);
         pci.and8(0x4d, !(1 << 7));
         let codecs = controller
-            .detect_codecs(ALL_CODECS, &mut Udelay)
-            .unwrap_or(0);
-        if codecs != 0 {
+            .detect_codecs(CodecMask::ALL, &mut Udelay)
+            .unwrap_or_default();
+        if !codecs.is_empty() {
             if let Some(hda) = self.config.hda.as_ref() {
                 let programmed = controller.program_verb_tables(hda, codecs, &mut Udelay);
                 fstart_log::info!(
                     "bd82x6x: HDA codec mask {:#x}, {} verb tables",
-                    codecs,
+                    codecs.bits(),
                     programmed
                 );
             }

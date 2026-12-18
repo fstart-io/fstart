@@ -3,7 +3,7 @@
 
 use super::regs::{FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, PRSTS, SERIRQ_CNTL, TCLOCKDN};
 use super::{IntelIbexPeak, SataConfig, SataMode};
-use crate::southbridge::hda::{ALL_CODECS, HdaConfig, HdaController};
+use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController};
 use crate::southbridge::pmio_ich as pmio;
 use fstart_arch::x86::Udelay;
 use fstart_pci::ecam::EcamDevice;
@@ -367,15 +367,16 @@ impl IntelIbexPeak {
         // Azalia mode; docking not supported.
         hda.or8(0x40, 1);
         hda.and8(0x4d, !(1 << 7));
+        // The PCH has four SDI lines.
         let codecs = controller
-            .detect_codecs(ALL_CODECS, &mut Udelay)
-            .unwrap_or(0)
-            & 0x0f;
-        if codecs != 0 {
+            .detect_codecs(CodecMask::ALL, &mut Udelay)
+            .unwrap_or_default()
+            & CodecMask::new(0x0f);
+        if !codecs.is_empty() {
             let programmed = controller.program_verb_tables(config, codecs, &mut Udelay);
             fstart_log::info!(
                 "ibexpeak: HDA codec mask {:#x}, {} verb tables",
-                u32::from(codecs),
+                u32::from(codecs.bits()),
                 u32::from(programmed)
             );
         } else {

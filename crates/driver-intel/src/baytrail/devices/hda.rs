@@ -3,7 +3,7 @@
 use super::Function;
 use crate::baytrail::iosf::{Iosf, PUNIT};
 use crate::baytrail::punit;
-use crate::southbridge::hda::{ALL_CODECS, HdaConfig, HdaController, HdaVerbTable, bar0_window};
+use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController, HdaVerbTable, bar0_window};
 use fstart_arch::x86::Udelay;
 use fstart_pci::ConfigRegionAccess;
 
@@ -52,10 +52,10 @@ pub fn init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
         return;
     };
     let codecs = controller
-        .detect_codecs(ALL_CODECS, &mut Udelay)
-        .unwrap_or(0);
-    fstart_log::debug!("baytrail: HDA codec mask {:#x}", codecs);
-    if codecs != 0 {
+        .detect_codecs(CodecMask::ALL, &mut Udelay)
+        .unwrap_or_default();
+    fstart_log::debug!("baytrail: HDA codec mask {:#x}", codecs.bits());
+    if !codecs.is_empty() {
         controller.program_verb_tables(&HdaConfig::new().verb(HDMI_CODEC), codecs, &mut Udelay);
     }
 }

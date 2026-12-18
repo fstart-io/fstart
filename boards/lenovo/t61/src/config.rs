@@ -350,7 +350,7 @@ const fn hda_extra() -> [u32; 16] {
     let mut verbs = [0; 16];
     let mut i = 0;
     while i < pins.len() {
-        let pin = hda::hda_pin_cfg(0, pins[i].0, pins[i].1);
+        let pin = hda::hda_pin_cfg(hda::CodecAddr::new(0), pins[i].0, pins[i].1);
         let mut j = 0;
         while j < 4 {
             verbs[4 * i + j] = pin[j];

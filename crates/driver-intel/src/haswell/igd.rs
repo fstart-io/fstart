@@ -7,7 +7,7 @@ use crate::{
         types::Cpu,
     },
     igd::{IgdDisplayPolicy, VbtSource},
-    southbridge::hda::HdaController,
+    southbridge::hda::{CodecMask, HdaController},
 };
 use fstart_arch::x86::Udelay;
 use fstart_arch::x86::cpu::intel::haswell::CpuGen;
@@ -516,8 +516,8 @@ pub(super) fn minihd() {
         return;
     };
     if codec
-        .detect_codecs(15, &mut Udelay)
-        .is_ok_and(|codecs| codecs != 0)
+        .detect_codecs(CodecMask::new(0x0f), &mut Udelay)
+        .is_ok_and(|codecs| !codecs.is_empty())
     {
         // The codec is the controller's own: no ID probe, no subsystem ID.
         // A verb that fails is logged and ends the list.
