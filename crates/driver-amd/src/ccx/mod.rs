@@ -3,7 +3,8 @@
 //! SoC's reset MSR table, MMCONFIG, the PSP base, TOM2 write-back, MCA, the DPM weights,
 //! C-states and the P0 rewrite. What the SoCs do differently is a [`Ccx`]
 //! parameter; their MSR tables stay theirs: [`rv`] (AGESA AmdCcxZenRv)
-//! and [`zp`] (AmdCcxZenZp, the [`tables::zp`] records).
+//! and [`zp`] (AmdCcxZenZp, the [`tables::zp`] records). [`phx`] only
+//! identifies the Phoenix die's silicon so far.
 //!
 //! The vendor sequence of the SP3 donors is [`init`]: the [`table`] engine
 //! over [`tables`] with the [`logical`] IDs, the [`topology`] and
@@ -25,6 +26,7 @@ pub mod mca;
 pub mod microcode;
 pub mod mp;
 pub mod msr;
+pub mod phx;
 pub mod pm;
 pub mod power;
 pub mod ras;

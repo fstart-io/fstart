@@ -32,6 +32,7 @@ pub mod iohc;
 pub mod iommu;
 pub mod nbif;
 pub mod pcie;
+pub mod phx;
 pub mod rs;
 pub mod rv;
 pub mod ssp;

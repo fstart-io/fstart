@@ -146,7 +146,10 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
     let Firmware::Packed {
         files,
         reset_offset,
-    } = &image.firmware;
+    } = &image.firmware
+    else {
+        panic!("a packed image")
+    };
     assert_eq!(*reset_offset, Some(0x78_0000));
     assert_eq!(image.reset_size, 0x40_0000);
     assert_eq!(image.reset_destination, 0x0300_0000);
@@ -239,7 +242,10 @@ fn zeppelin_packs_a_two_level_native_image() {
     let Firmware::Packed {
         files,
         reset_offset,
-    } = &image.firmware;
+    } = &image.firmware
+    else {
+        panic!("a packed image")
+    };
     assert_eq!(*reset_offset, Some(0xd0_0000));
     assert!(files.two_level && image.psp.compress_reset);
     assert_eq!((files.spi_read_mode, files.spi_speed), (Some(7), Some(1)));

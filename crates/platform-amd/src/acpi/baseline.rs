@@ -108,6 +108,23 @@ pub fn baseline_for_soc<B: Board>(
         Option<AcpiSmiConfig>,
         bool,
     ) = match soc {
+        SocId::Phoenix => (
+            &crate::phoenix::acpi::ACPI,
+            PciRootInfo {
+                segment: 0,
+                ecam_base: crate::phoenix::ECAM,
+                bus_start: 0,
+                bus_end: (crate::phoenix::ECAM_BUSES - 1) as u8,
+            },
+            crate::noncar::acpi::FCH_IOAPIC_ID,
+            1,
+            Some(AcpiSmiConfig {
+                smi_cmd: smi::APM_CNT.into(),
+                acpi_enable: smi::ACPI_ENABLE,
+                acpi_disable: smi::ACPI_DISABLE,
+            }),
+            false,
+        ),
         SocId::Picasso => (
             &crate::picasso::acpi::ACPI,
             PciRootInfo {

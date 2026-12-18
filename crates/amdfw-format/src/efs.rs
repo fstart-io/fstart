@@ -13,6 +13,9 @@ pub enum BiosDirectorySlot {
     Family17hModel10,
     Family17hModel30,
     Family19h,
+    /// No EFS pointer: the PSP level 2 an image slot header selects points
+    /// to the BIOS directory (PSP entry 0x49). Phoenix and later.
+    PspLevel2,
 }
 pub type Pointer = U32;
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
@@ -72,12 +75,14 @@ impl Efs {
         raw.signature.set(SIGNATURE);
         raw
     }
-    pub fn bios_directory_mut(&mut self, slot: BiosDirectorySlot) -> &mut Pointer {
+    /// The EFS field of `slot`, `None` for [`BiosDirectorySlot::PspLevel2`].
+    pub fn bios_directory_mut(&mut self, slot: BiosDirectorySlot) -> Option<&mut Pointer> {
         match slot {
-            BiosDirectorySlot::Family17hModel00 => &mut self.bios0,
-            BiosDirectorySlot::Family17hModel10 => &mut self.bios1,
-            BiosDirectorySlot::Family17hModel30 => &mut self.bios2,
-            BiosDirectorySlot::Family19h => &mut self.bios3,
+            BiosDirectorySlot::Family17hModel00 => Some(&mut self.bios0),
+            BiosDirectorySlot::Family17hModel10 => Some(&mut self.bios1),
+            BiosDirectorySlot::Family17hModel30 => Some(&mut self.bios2),
+            BiosDirectorySlot::Family19h => Some(&mut self.bios3),
+            BiosDirectorySlot::PspLevel2 => None,
         }
     }
     pub fn bios_directory(&self, slot: BiosDirectorySlot) -> Option<u64> {
@@ -86,6 +91,7 @@ impl Efs {
             BiosDirectorySlot::Family17hModel10 => self.bios1,
             BiosDirectorySlot::Family17hModel30 => self.bios2,
             BiosDirectorySlot::Family19h => self.bios3,
+            BiosDirectorySlot::PspLevel2 => return None,
         }
         .get();
         (!matches!(value, 0 | u32::MAX)).then_some(u64::from(value))
@@ -96,7 +102,9 @@ impl Efs {
                 self.spi_read_mode = mode;
                 self.spi_speed = speed;
             }
-            BiosDirectorySlot::Family17hModel30 | BiosDirectorySlot::Family19h => {
+            BiosDirectorySlot::Family17hModel30
+            | BiosDirectorySlot::Family19h
+            | BiosDirectorySlot::PspLevel2 => {
                 self.spi_read_mode_f17_30 = mode;
                 self.spi_speed_f17_30 = speed;
             }

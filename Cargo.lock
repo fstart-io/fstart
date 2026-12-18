@@ -854,6 +854,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-framework-lotus"
+version = "0.1.0"
+dependencies = [
+ "fstart-acpi",
+ "fstart-core",
+ "fstart-driver-amd",
+ "fstart-driver-chromeec",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-pci",
+ "fstart-platform-amd",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-board-gigabyte-ga-945gcm-s2l"
 version = "0.1.0"
 dependencies = [
@@ -911,6 +926,16 @@ dependencies = [
  "fstart-driver-uart",
  "fstart-log",
  "fstart-platform-aspeed",
+]
+
+[[package]]
+name = "fstart-board-gmktec-k11"
+version = "0.1.0"
+dependencies = [
+ "fstart-driver-amd",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-amd",
 ]
 
 [[package]]

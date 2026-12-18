@@ -297,6 +297,14 @@ impl<S: Soc, P> Stage<S, P> {
         fail::<S>(what)
     }
 
+    /// Stop the boot where a SoC's bring-up ends for now: log that the
+    /// checkpoint `what` is reached, flush the log and halt.
+    pub fn checkpoint(&self, what: &'static str) -> ! {
+        fstart_log::info!("{}: {} checkpoint reached, halting", S::NAME, what);
+        fstart_log::flush();
+        halt()
+    }
+
     /// Apply the stored overrides of `knobs` to the board's `config`
     /// (`fstart_options`), before the board uses it. `check` is the
     /// whole-set validation of the consumer: if the overridden

@@ -23,7 +23,17 @@ pub fn program<P: ConfigRegionAccess, const RB: usize, const MMIO: usize, const 
     {
         return Err(Error::Conflict);
     }
-    v4::program_windows(df, &plan.mmio, &plan.io, true, MMIO_PAIRS, IO_PAIRS);
+    v4::program_windows(
+        df,
+        v4::MmioRules {
+            pairs: MMIO_PAIRS,
+            extension: true,
+        },
+        &plan.mmio,
+        &plan.io,
+        true,
+        IO_PAIRS,
+    );
     Ok(())
 }
 use heapless::Vec;

@@ -640,7 +640,7 @@ fn bus_routing(smn: &Smn<impl ConfigRegionAccess>, die: usize, buses: &[u8], eca
 /// `buffers` is identity-mapped DRAM below 4 GiB that stays reserved: the
 /// DXIO firmware accesses it with DMA, and a failure does not establish DMA
 /// quiescence. `dies` are all dies in order.
-pub async unsafe fn init<S: Soc, P: ConfigRegionAccess + Copy, const N: usize>(
+pub async unsafe fn init<S: super::DxioSoc, P: ConfigRegionAccess + Copy, const N: usize>(
     dies: &[Die<S, P>],
     descriptors: &[&[Descriptor]],
     subsystem_id: u32,

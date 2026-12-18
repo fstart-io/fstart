@@ -6,7 +6,9 @@
 //! The sleep entry is the vendor FchTaishanSmmInit/FchHuashan Sx path
 //! (FCH_SP3 §5, sp4r2 FCH_TAISHAN): the Sx callbacks, the USB entry, the
 //! FCH armed for the OS's SLP_TYP, the SMU's SleepEntry, then SLP_EN.
-//! Sandstone (Picasso) has no Sx callbacks and no SMU message.
+//! Sandstone (Picasso) has no Sx callbacks and no SMU message. Tacoma
+//! (Phoenix) has no Sx callbacks either, and its SMU enters the state:
+//! x86 never sets SLP_EN there ([`Version::Tacoma`]).
 //!
 //! A sleep request is committed once the handler takes it: the OS has put
 //! its devices to sleep and the callbacks mask its interrupts, so the
@@ -24,7 +26,7 @@ use super::acpimmio::{
 };
 use super::smi::{self, Route, source};
 use super::{IOAPIC, SCI_IRQ, irq};
-use crate::smu::{Error as SmuError, SmuMessages, v9, v11};
+use crate::smu::{Error as SmuError, SmuMessages, v9, v11, v13_0_4};
 use crate::window::{At, Reg, Window, update};
 
 /// The FCH and SMU generation the sleep path distinguishes.
@@ -39,6 +41,24 @@ pub enum Version {
     Huashan,
     /// Milan: SMU v11 with a DXIO request first.
     Milan,
+    /// Phoenix: SMU v13.0.4. The FW16 vendor dispatcher (FchSmmDispatcher
+    /// `219c`) and coreboot's `smi_sleep.c` arm the FCH, leave SLP_EN
+    /// clear and send the SMU S3Entry (0x0B) for every state from S3 up;
+    /// the SMU completes the transition.
+    Tacoma,
+}
+
+impl Version {
+    /// The vendor's Sx callbacks (PM 0xEE, AOAC 0x94, the FCH IOAPIC
+    /// masked) and the power button's MISC+0x50 clear: the server FCHs'.
+    const fn callbacks(self) -> bool {
+        matches!(self, Self::Taishan | Self::Huashan | Self::Milan)
+    }
+
+    /// x86 sets SLP_EN after the SMU's message; on Tacoma the SMU does.
+    const fn sets_slp_en(self) -> bool {
+        !matches!(self, Self::Tacoma)
+    }
 }
 
 /// Why an Sx step failed.
@@ -135,7 +155,7 @@ pub fn cold_direct_acpi(fch: &impl FchHw, ports: &AcpiPorts) {
 /// (Rome/Milan, both controllers in the IOD).
 pub fn usb_smi<H: FchHw>(hw: &H, version: Version, buses: &[u8]) {
     let acks: &[(u32, u32)] = match version {
-        Version::Sandstone => &[],
+        Version::Sandstone | Version::Tacoma => &[],
         Version::Taishan => &[(0x13B1_0120, 1), (0x13B2_0020, 0x100)],
         Version::Huashan | Version::Milan => &[
             (0x13D1_0120, 1),
@@ -170,16 +190,19 @@ fn mask_ioapic<H: FchHw>(hw: &H) {
 pub struct Armed<'a, H: FchHw> {
     hw: &'a H,
     ports: AcpiPorts,
+    version: Version,
     /// How the USB and SMU steps went; the entry goes on either way.
     pub preparation: Result<(), SxError>,
 }
 
 impl<H: FchHw> Armed<'_, H> {
-    /// Set SLP_EN: the FCH enters the armed state. If it is still running a
-    /// second later, a full reset, whose power cycle also clears the
-    /// half-entered sleep state.
+    /// Set SLP_EN (but on Tacoma, whose SMU sets it): the FCH enters the
+    /// armed state. If it is still running a second later, a full reset,
+    /// whose power cycle also clears the half-entered sleep state.
     pub fn enter(self) -> ! {
-        pm1_control(self.hw.io(), &self.ports).modify(Pm1Control::SLP_EN::SET);
+        if self.version.sets_slp_en() {
+            pm1_control(self.hw.io(), &self.ports).modify(Pm1Control::SLP_EN::SET);
+        }
         fstart_core::services::Timer::delay_us(self.hw.timer(), 1_000_000);
         fstart_arch::x86::boot::full_reset()
     }
@@ -222,7 +245,7 @@ fn arm_state<'a, H: FchHw, S: SmuMessages + ?Sized>(
     unsafe {
         fstart_arch::x86::writeback_invalidate_caches()
     };
-    if version != Version::Sandstone {
+    if version.callbacks() {
         // The Sx callbacks.
         if slp_typ != 5 {
             update::<u8, _>(acpi, PM_EE.offset, 0, 0x03);
@@ -269,6 +292,7 @@ fn arm_state<'a, H: FchHw, S: SmuMessages + ?Sized>(
         Version::Sandstone => None,
         Version::Taishan => Some(v9::msg::SLEEP_ENTRY),
         Version::Huashan | Version::Milan => Some(v11::msg::SLEEP_ENTRY),
+        Version::Tacoma => Some(v13_0_4::S3_ENTRY),
     };
     if let (Some(smu), Some(message)) = (smu, sleep_entry) {
         if version == Version::Milan {
@@ -282,6 +306,7 @@ fn arm_state<'a, H: FchHw, S: SmuMessages + ?Sized>(
     Armed {
         hw,
         ports: *ports,
+        version,
         preparation,
     }
 }
@@ -311,7 +336,7 @@ pub fn power_button<H: FchHw, S: SmuMessages + ?Sized>(
 ) -> ! {
     let (acpi, io) = (hw.acpi(), hw.io());
     smi::clear(acpi, source::PWR_BTN);
-    if version != Version::Sandstone {
+    if version.callbacks() {
         acpi.write32(MISC + 0x50, 0);
     }
     clear_pm_gpe_status(io, ports);

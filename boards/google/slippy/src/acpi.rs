@@ -14,7 +14,7 @@ use fstart_acpi::{
     smbios::SmbiosIdentity,
 };
 use fstart_acpi_macros::acpi_dsl;
-use fstart_driver_chromeec::acpi::{Ec, LpcPolicy, PowerNotify, ThermalPolicy};
+use fstart_driver_chromeec::acpi::{Ec, Host, LpcPolicy, PowerNotify, ThermalPolicy};
 use fstart_driver_tpm::Family;
 use fstart_platform_intel::haswell::{HaswellUlt, SerialIoMask};
 
@@ -96,6 +96,7 @@ impl fstart_platform_intel::acpi::BoardAcpi for crate::Board {
 }
 
 const EC: Ec = Ec {
+    host: Host::Chromebook,
     sci_gpe: 36,
     wake_gpe: Some(0x69),
     mkbp: false,

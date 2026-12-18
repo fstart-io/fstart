@@ -151,6 +151,7 @@ mod handler {
             fch.acpi(),
             fch.io(),
             &config.ports,
+            smi::APM_CNT,
             &Handler { fch, config },
         );
         // After the SMI's end: the PSP may send its next request.
