@@ -1,35 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Codec recipes with raw pin defaults, including codec-specific SKU words.
-use super::{
-    Command, GCTL, HdaController, STATESTS, deliver, hda_get_param, hda_pin_cfg, hda_subvendor,
-};
+//! Codec programs whose reset, subsystem and tuning commands must stay in order.
+use super::{Command, GCTL, HdaController, STATESTS, deliver, hda_get_param};
 use fstart_core::services::{Timer, poll_until};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 #[derive(Debug, Clone, Copy)]
 pub struct CodecTable {
     pub vendor_id: u32,
-    pub subsystem_id: u32,
-    /// Codec-relative verbs after the subsystem ID, before pin setup.
-    pub before_pins: &'static [u32],
-    /// Node ID and configuration default.
-    pub pins: &'static [(u8, u32)],
-    pub after_pins: &'static [u32],
+    /// Complete verb stream at codec address zero. Discovery selects the SDIN.
+    pub verbs: &'static [u32],
 }
 
 impl CodecTable {
     fn verbs(&self, addr: u8) -> impl Iterator<Item = u32> + '_ {
-        let codec = u32::from(addr);
-        let addressed = move |&verb: &u32| (codec << 28) | (verb & 0x0fff_ffff);
-        hda_subvendor(codec, self.subsystem_id)
-            .into_iter()
-            .chain(self.before_pins.iter().map(addressed))
-            .chain(
-                self.pins
-                    .iter()
-                    .flat_map(move |&(nid, value)| hda_pin_cfg(codec, nid.into(), value)),
-            )
-            .chain(self.after_pins.iter().map(addressed))
+        self.verbs
+            .iter()
+            .map(move |verb| (u32::from(addr) << 28) | (verb & 0x0fff_ffff))
     }
 }
 
@@ -77,10 +63,10 @@ pub unsafe fn init_controller(base: u64, codecs: &[CodecTable], timer: &impl Tim
         {
             programmed += 1;
             fstart_log::info!(
-                "hda: codec #{} ({:#x}, ssid {:#x}) programmed",
+                "hda: codec #{} ({:#x}) programmed, {} verbs",
                 addr,
                 id,
-                table.subsystem_id
+                table.verbs.len() as u32
             );
         }
     }

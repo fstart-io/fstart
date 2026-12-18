@@ -413,6 +413,15 @@ pub const fn hda_verb(codec: u32, nid: u32, verb_id: u32, payload: u32) -> u32 {
     (codec << 28) | (nid << 20) | (verb_id << 8) | payload
 }
 
+/// SET_COEF_INDEX followed by SET_PROC_COEF at codec address zero.
+/// Both are four-bit verbs with a 16-bit payload (HDA 1.0a, 7.3.3).
+pub const fn hda_coef(nid: u8, index: u16, value: u16) -> [u32; 2] {
+    [
+        hda_verb(0, nid as u32, 0x500, index as u32),
+        hda_verb(0, nid as u32, 0x400, value as u32),
+    ]
+}
+
 /// Expand a pin configuration value into four SET_CONFIGURATION_DEFAULT verbs.
 ///
 /// Equivalent to coreboot's `AZALIA_PIN_CFG(codec, pin, val)`.
