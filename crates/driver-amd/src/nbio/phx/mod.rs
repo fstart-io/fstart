@@ -19,11 +19,11 @@ use super::iohc::{
     NB_UPPER_TOP_OF_DRAM2, NbBusNumCntl, PSP_BAR, PspBar, SMU_BAR, SmuBar, TopOfDram, TopOfDram3,
     UpperTopOfDram2,
 };
-use super::iommu::{CAPABILITY, CAPABILITY_ID, CapHeader, L1_ZP, L2_SB_LOCATION, l1_sb_location};
+use super::iommu::{self, L1_ZP, L2_SB_LOCATION, l1_sb_location};
 use super::rs::NbifUpstream;
 use crate::smn::{Smn, SmnReg};
 use crate::table;
-use fstart_pci::{ConfigRegionAccess, ConfigRegister, PciAddress};
+use fstart_pci::{ConfigRegionAccess, ConfigRegister};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
@@ -129,7 +129,7 @@ const SYSHUB_USB_VC5: u32 = 0xf;
 /// [`PSP_BAR`].
 pub const CCP_BAR: iohc::Bar<PspBar::Register> =
     iohc::Bar::new(0x13b1_02d8, PspBar::BASE, PspBar::ENABLE);
-/// D0F2's command register; its IOMMU capability at [`CAPABILITY`].
+/// D0F2's command register; its IOMMU capability at [`iommu::CAPABILITY`].
 const IOMMU_COMMAND: u16 = 0x04;
 
 /// Where the NBIO's own blocks decode.
@@ -279,7 +279,7 @@ fn enable_nbif_acs<P: ConfigRegionAccess>(smn: &Smn<P>) {
 /// The base configuration, IOMMU, IOAPIC and DRAM tops of the NBIO behind
 /// `smn` (bus 0, configuration space `pci`), its blocks at `bars`. Returns
 /// where they decode: a PSP window the PSP decoded already stays.
-pub fn early<P: ConfigRegionAccess + Clone>(
+pub fn early<P: ConfigRegionAccess>(
     smn: &Smn<P>,
     pci: &P,
     config: &Config,
@@ -325,25 +325,20 @@ pub fn early<P: ConfigRegionAccess + Clone>(
     smn.reg(SYSHUB_USB_SELECT).set(SYSHUB_USB_VC5);
 
     // IOMMU (NbioIommuInit): the BAR in D0F2's capability, then its table.
-    let d0f2 = PciAddress::new(0, bus, 0, 2);
     // SAFETY: the IOMMU function's capability and command registers; the
     // BSP owns them during the silicon init.
-    let iommu = |offset: u16| unsafe { ConfigRegister::<_, ()>::new(pci.clone(), d0f2, offset) };
+    let iommu = unsafe { iommu::Capability::new(pci, smn.segment(), bus) };
     if config.iommu {
-        // SAFETY: as above.
-        let header =
-            unsafe { ConfigRegister::<_, CapHeader::Register>::new(pci.clone(), d0f2, CAPABILITY) };
-        if header.read(CapHeader::ID) != CAPABILITY_ID {
+        if !iommu.is_present() {
             return Err(Error::NoIommu);
         }
-        iommu(CAPABILITY + super::iommu::cap::BAR_HIGH).set(0);
-        iommu(CAPABILITY + super::iommu::cap::BAR_LOW).set(bars.iommu | 1);
+        iommu.map_below_4g(bars.iommu);
     }
     apply(smn, tables::IOMMU, live);
     if config.iommu {
         // SAFETY: as above.
         unsafe {
-            ConfigRegister::<_, IommuCommand::Register>::new(pci.clone(), d0f2, IOMMU_COMMAND)
+            ConfigRegister::<_, IommuCommand::Register>::new(pci, iommu.address, IOMMU_COMMAND)
         }
         .modify(IommuCommand::BUS_MASTER::SET);
     }
