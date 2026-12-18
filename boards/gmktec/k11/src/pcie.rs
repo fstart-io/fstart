@@ -18,7 +18,10 @@ const fn port(start: u8, end: u8, device: u8, function: u8, clk_req: u8) -> Port
         device,
         function,
         aspm: Aspm::L0sL1,
+        l1ss: false,
         clock_pm: true,
+        // The vendor zeroes its `$A33` port list: MPIO retrains every port.
+        skip_s0i3_retrain: false,
         clk_req,
     }
 }

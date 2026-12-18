@@ -3,7 +3,7 @@
 //! **observed** wrapper inventory, after template selection and harvest;
 //! the DF ordinal or a PCI bus number is not a substitute for the PCI RB
 //! index. S4056 V241 AmdNbioPei 75d041e2, 75d16918/75d16920.
-use super::rs::ask::{self, Ask, Mapping, Port};
+use super::mpio::ask::{self, Ask, Mapping, Port};
 
 pub mod ports;
 

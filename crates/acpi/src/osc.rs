@@ -42,6 +42,29 @@ pub fn platform_osc() -> Vec<u8> {
     .into()
 }
 
+/// `\_SB._OSC` for an OS-first platform with native USB4 host routers: grants
+/// both the platform-wide UUID (`0811b06e-4a27-44f9-8d60-3cbbc22e7b48`) and
+/// the USB4 UUID (`23a0d13a-26ab-486c-9c5f-0ffa525a575a`: USB3/DP/PCIe/XDomain
+/// tunneling) by returning `Arg3` unchanged. Place it in `\_SB`.
+pub fn platform_osc_usb4() -> Vec<u8> {
+    acpi_dsl! {
+        Method("_OSC", 4, NotSerialized) {
+            CreateDwordField(Arg3, 0u8, "CDW1");
+            If ((Arg0 == ToUUID("0811b06e-4a27-44f9-8d60-3cbbc22e7b48"))
+                || (Arg0 == ToUUID("23a0d13a-26ab-486c-9c5f-0ffa525a575a")))
+            {
+                If (Arg1 != 1u8) {
+                    CDW1 = CDW1 | 8u8;
+                }
+                Return(Arg3);
+            }
+            CDW1 = CDW1 | 4u8;
+            Return(Arg3);
+        }
+    }
+    .into()
+}
+
 /// PCI host bridge _OSC (PCI Firmware specification): grant only the
 /// `controls` the platform supports natively, never an unconditional
 /// pass-through. This is stateless for query and commit; unknown

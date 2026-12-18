@@ -8,33 +8,22 @@
 //! - [`usb_before_training`], before MPIO, and [`usb_after_training`],
 //!   after it (openSIL `InitializeFchUsbTcTp1` and
 //!   `FchUsbAfterPcieTrainingDoneTc`);
-//! - [`ready_to_boot`] and [`memory_restore_signoff`], the vendor's
-//!   ReadyToBoot work;
+//! - [`ready_to_boot`], the vendor's ReadyToBoot work (xHCI PME wake routing
+//!   and USB NBIF straps);
 //! - [`smi_config`], the FCH SMI setup for [`crate::soc::DieInit::smi`].
 use super::{Config, Phoenix};
-use crate::soc::{Ctx, Soc as _};
+use crate::soc::Ctx;
 use fstart_driver_amd::{
-    ccx::tsc::Tsc,
     fch::{
-        FchHw, SPI_BASE, espi, lpc, smi, sx,
+        FchHw, SPI_BASE, acpimmio, espi, lpc, smi, sx,
         tacoma::{late, reset, usb},
     },
     smn::Smn,
-    smu::{Smu, v13_0_4},
     window::Window,
 };
 use fstart_log::Hex;
 use fstart_pci::ecam::GlobalEcam;
-use tock_registers::interfaces::{ReadWriteable, Readable};
-
-fn smu(ctx: &Ctx<'_, Phoenix>) -> Smu<GlobalEcam, Tsc> {
-    Smu::new(
-        ctx.hw.dies[0].smn(),
-        Phoenix::SMU,
-        ctx.clock,
-        v13_0_4::MESSAGE_COUNT,
-    )
-}
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 fn smn(ctx: &Ctx<'_, Phoenix>) -> Smn<GlobalEcam> {
     ctx.hw.dies[0].smn()
@@ -64,7 +53,13 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     if reset::sd_off(acpi, &mut delay).is_err() {
         fstart_log::warn!("phoenix: SD didn't power off");
     }
-    reset::hpet(acpi);
+    acpimmio::enable_hpet_ioapic(acpi);
+    reset::clock_gating(acpi);
+    reset::alink_init(fch, &smn(ctx));
+    reset::aoac_shadow_and_zstate_timing(acpi);
+    // Route legacy 8254/HPET IRQ0 to FCH IOAPIC pin 2 before programming
+    // board overrides; without Misc/Misc0 Linux's IO-APIC timer check panics.
+    fstart_driver_amd::fch::irq::legacy_defaults(io);
     // A board supplies overrides, not a complete routing table. Leave the
     // SCI, GPIO and other sources alone unless explicitly listed.
     use fstart_driver_amd::fch::irq::{ENTRIES, MISC, MISC2, Mode, index, write};
@@ -89,7 +84,9 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
         write(io, index(route.source, Mode::Pic), route.pic);
         write(io, index(route.source, Mode::Apic), route.apic);
     }
-    spi_bar(fch)
+    spi_bar(fch)?;
+    fstart_driver_amd::fch::spi::lock_hfp_rom_access(fch);
+    Ok(())
 }
 
 /// After the board's GPIOs (its eSPI pads): the eSPI link to its EC or
@@ -141,7 +138,7 @@ fn spi_bar(fch: &impl FchHw) -> Result<(), &'static str> {
 pub fn usb_before_training(ctx: &Ctx<'_, Phoenix>) -> Result<usb::Staged, &'static str> {
     let staged = usb::Usb::new(&ctx.config.fch.usb)
         .map_err(|_| "USB policy")?
-        .before_training(&smn(ctx), &smu(ctx))
+        .before_training(&smn(ctx), &super::smu(ctx))
         .map_err(usb_error)?;
     fstart_log::info!(
         "phoenix: USB staged, {} updates, init {}",
@@ -158,7 +155,10 @@ pub async fn usb_after_training(
     ctx: &Ctx<'_, Phoenix>,
     staged: usb::Staged,
 ) -> Result<(), &'static str> {
-    staged.after_training(&smu(ctx)).await.map_err(usb_error)?;
+    staged
+        .after_training(&super::smu(ctx))
+        .await
+        .map_err(usb_error)?;
     fstart_log::info!("phoenix: USB up");
     Ok(())
 }
@@ -175,17 +175,46 @@ fn usb_error(error: usb::Error) -> &'static str {
     }
 }
 
-/// ReadyToBoot (vendor FchInitLate): the USB functions' NBIF straps.
+/// Program `FCH::MISC::GPPCLKCNTRL` (`0xfed8_0e00`) from the active PCIe
+/// ports' `clk_req` pins (`ClkReq` for each active port, `Off` for unused).
+pub fn gpp_clocks(ctx: &Ctx<'_, Phoenix>, ports: &[fstart_driver_amd::dxio::phx::Port]) {
+    use fstart_driver_amd::fch::acpimmio::{GppClkMode, set_gpp_clocks};
+    let mut modes = [GppClkMode::Off; 7];
+    for port in ports {
+        if let Some(slot) = modes.get_mut(usize::from(port.clk_req)) {
+            *slot = GppClkMode::ClkReq;
+        }
+    }
+    set_gpp_clocks(ctx.hw.fch.acpi(), &modes);
+}
+
+/// GPE for USB3 xHCI PME wake (`XHC0`/`XHC1` on `RP81`, SCI sources 56/57).
+pub const XHCI_USB3_WAKE_GPE: u8 = 0x19;
+/// GPE for USB4 xHCI / tunnel root-port PME wake (`XHC3`/`XHC4`/`RP31`/`RP41`,
+/// SCI sources 61/62).
+pub const XHCI_USB4_WAKE_GPE: u8 = 0x1a;
+
+/// ReadyToBoot (vendor FchInitLate): the USB functions' NBIF straps and
+/// xHCI PME wake routing to GPE 0x19 (XHC0/XHC1) and GPE 0x1a (XHC3/XHC4),
+/// level-triggered active-high to match `\_GPE._L19`/`_L1A` and `_PRW`.
 /// PMxA0's board bits are not known for any board yet
 /// ([`late::pm_a0`]).
 pub fn ready_to_boot(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
+    let acpi = ctx.hw.fch.acpi();
+    let bits = (1u32 << XHCI_USB3_WAKE_GPE) | (1u32 << XHCI_USB4_WAKE_GPE);
+    let level = acpi.at(smi::SCI_LEVEL);
+    level.set(level.get() | bits);
+    let trigger = acpi.at(smi::SCI_TRIGGER);
+    trigger.set(trigger.get() | bits);
+    for (source, gpe) in [
+        (56, XHCI_USB3_WAKE_GPE),
+        (57, XHCI_USB3_WAKE_GPE),
+        (61, XHCI_USB4_WAKE_GPE),
+        (62, XHCI_USB4_WAKE_GPE),
+    ] {
+        smi::map_sci(acpi, source, gpe);
+    }
     late::usb_straps(&smn(ctx)).map_err(|_| "USB straps")
-}
-
-/// ReadyToBoot, for an image that keeps the vendor's APCB and its
-/// memory-context restore (AmdMemRestoreDxe): sign the restore off.
-pub fn memory_restore_signoff(ctx: &Ctx<'_, Phoenix>) {
-    late::memory_restore_signoff(ctx.hw.fch.io());
 }
 
 /// The FCH's SMI setup: the board's ACPI blocks and SMI command port
@@ -200,19 +229,5 @@ pub fn smi_config(config: &Config) -> smi::Config {
         acpi_disable: smi::ACPI_DISABLE,
         gevents: 0,
         version: sx::Version::Tacoma,
-    }
-}
-
-impl crate::soc::DieInit for Phoenix {
-    fn smi(ctx: &Ctx<'_, Self>, _: &Self::State) -> smi::Config {
-        smi_config(ctx.config)
-    }
-
-    fn smm_installed(
-        ctx: &Ctx<'_, Self>,
-        state: &mut Self::State,
-        tseg: &fstart_arch::x86::cpu::amd::smm::InstalledTseg,
-    ) -> Result<(), &'static str> {
-        super::late::smm_installed(ctx, &mut state.late, tseg)
     }
 }

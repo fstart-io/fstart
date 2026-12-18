@@ -10,9 +10,10 @@
 //! buffer `{size, status, data}`. Layout and answers are AGESA's
 //! (AmdPspP2CmboxV2Ssp `0x720`, Rome a9724bd1, instruction-checked); the
 //! RS donors register the same 2000h-byte buffer with the same header
-//! (sp5 `reports/PSP_SMM_ABI.md` §2). Neither the SPI NV, the RPMC nor
-//! the ARS service is implemented: they get the donors' RPMC answer,
-//! "unsupported".
+//! (sp5 `reports/PSP_SMM_ABI.md` §2). SPI NV (`0x83..=0x86`) and RPMC
+//! (`0x88..=0x89`) are dispatched through [`SpiNv`] when provided to
+//! [`answer_with`]; ARS (`0x8a`) and calls via [`answer`] return
+//! [`UNSUPPORTED`].
 
 use fstart_core::mmio::{read8, read32, write32};
 
@@ -31,11 +32,75 @@ pub const CHECKSUM: u32 = 1 << 8;
 /// Largest command buffer that stays inside the P2C buffer (the donor
 /// accepts 0x2000, 8 bytes more than it has).
 pub const MAX_SIZE: u32 = super::command::P2C_BUFFER_SIZE as u32 - 8;
-/// Statuses the donor writes: done, invalid request, and what its RPMC
-/// services return ("unsupported").
+/// Statuses the donor writes: done, invalid request, CRC error, process error
+/// / unsupported (AGESA uses `4` for both `MBOX_STATUS_PROCESS_ERROR` and
+/// `MBOX_STATUS_UNSUPPORTED`), SPI unsupported, and SPI busy (PSP retries).
 pub const OK: u32 = 0;
 pub const INVALID: u32 = 1;
+pub const CRC_ERROR: u32 = 2;
+pub const PROCESS_ERROR: u32 = 4;
 pub const UNSUPPORTED: u32 = 4;
+pub const SPI_UNSUPPORTED: u32 = 8;
+pub const SPI_BUSY: u32 = 0x0b;
+
+/// P2C SPI NV command IDs.
+pub const CMD_SPI_INFO: u32 = 0x83;
+pub const CMD_SPI_READ: u32 = 0x84;
+pub const CMD_SPI_WRITE: u32 = 0x85;
+pub const CMD_SPI_ERASE: u32 = 0x86;
+pub const CMD_SPI_RPMC_INC_MC: u32 = 0x88;
+pub const CMD_SPI_RPMC_REQ_MC: u32 = 0x89;
+
+/// Target NV store IDs in Gen2 P2C SPI requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpiTarget {
+    Nvram,
+    VmGuard,
+    RpmcNvram,
+}
+
+impl SpiTarget {
+    fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Nvram),
+            2 => Some(Self::VmGuard),
+            5 => Some(Self::RpmcNvram),
+            _ => None,
+        }
+    }
+}
+
+/// SPI NV operations serviced by SMM for PSP P2C commands `0x83..=0x86`.
+pub trait SpiNv {
+    /// Returns `(block_size, num_blocks)` for `target`, or a P2C error status.
+    fn info(&mut self, target: SpiTarget) -> Result<(u64, u64), u32>;
+    /// Reads `buf.len()` bytes at byte `offset` within `target`.
+    fn read(&mut self, target: SpiTarget, offset: u64, buf: &mut [u8]) -> Result<(), u32>;
+    /// Writes `data` at byte `offset` within `target`.
+    fn write(&mut self, target: SpiTarget, offset: u64, data: &[u8]) -> Result<(), u32>;
+    /// Erases `num_blocks` blocks starting at `lba` within `target`.
+    fn erase(&mut self, target: SpiTarget, lba: u64, num_blocks: u64) -> Result<(), u32>;
+    /// Increments an RPMC monotonic counter (`0x88`).
+    fn rpmc_inc(
+        &mut self,
+        _counter_addr: u32,
+        _counter_data: &[u8; 4],
+        _signature: &[u8; 32],
+    ) -> Result<(), u32> {
+        Err(SPI_UNSUPPORTED)
+    }
+    /// Requests an RPMC monotonic counter value and signature (`0x89`).
+    fn rpmc_req(
+        &mut self,
+        _counter_addr: u32,
+        _tag: &[u8; 12],
+        _signature: &[u8; 32],
+        _out_counter: &mut [u8; 4],
+        _out_signature: &mut [u8; 32],
+    ) -> Result<(), u32> {
+        Err(SPI_UNSUPPORTED)
+    }
+}
 
 /// Idle and ready, before SmmInfo registers the buffer.
 ///
@@ -51,11 +116,27 @@ pub unsafe fn ready(buffer: *mut u32) {
     }
 }
 
-/// Answer the PSP's request: busy, status, checksum when asked, write
-/// back, then `acknowledge` the PSP's SMI. 0x81/0x82 need nothing from
-/// x86; SPI NV (0x83–0x86), RPMC (0x88/0x89) and ARS (0x8a) get
-/// "unsupported", anything else "invalid". Returns the command. The
-/// buffer stays busy: the caller ends the SMI, then [`release`]s it.
+/// Zero-sized no-op [`SpiNv`] used by [`answer`].
+struct NoSpiNv;
+
+impl SpiNv for NoSpiNv {
+    fn info(&mut self, _: SpiTarget) -> Result<(u64, u64), u32> {
+        Err(UNSUPPORTED)
+    }
+    fn read(&mut self, _: SpiTarget, _: u64, _: &mut [u8]) -> Result<(), u32> {
+        Err(UNSUPPORTED)
+    }
+    fn write(&mut self, _: SpiTarget, _: u64, _: &[u8]) -> Result<(), u32> {
+        Err(UNSUPPORTED)
+    }
+    fn erase(&mut self, _: SpiTarget, _: u64, _: u64) -> Result<(), u32> {
+        Err(UNSUPPORTED)
+    }
+}
+
+/// Answer the PSP's request without SPI NV support: 0x81/0x82 need nothing from
+/// x86; SPI NV (`0x83..=0x86`), RPMC (`0x88..=0x89`) and ARS (`0x8a`) get
+/// [`UNSUPPORTED`], anything else [`INVALID`].
 ///
 /// The order is the protocol's: the PSP sends its next request, and sets
 /// its trigger (SmiTrig0\[25\]) again, once it sees READY with command 0.
@@ -63,10 +144,8 @@ pub unsafe fn ready(buffer: *mut u32) {
 /// that drops the trigger, and the end of the SMI, a read-modify-write of
 /// the same register (`fch::smi::eos`), which would write back a trigger
 /// the PSP set between its read and its write as 0, and the next
-/// request's SMI would never come. AGESA's mailbox sets READY first and
-/// drops the trigger after it (AmdPspP2CmboxV2Ssp `0x944`), then ends the
-/// SMI: it has both races. The PSP reads only the buffer, so when the
-/// trigger dropped, before or after READY, is not its to see.
+/// request's SMI would never come. The buffer stays busy: the caller ends
+/// the SMI, then [`release`]s it.
 ///
 /// `writeback` makes the answer visible to the PSP, which reads DRAM
 /// (`fstart_arch::x86::writeback_invalidate_caches` in SMM).
@@ -76,23 +155,234 @@ pub unsafe fn ready(buffer: *mut u32) {
 /// `writeback` is safe to call here.
 #[inline(always)]
 pub unsafe fn answer(buffer: *mut u32, writeback: unsafe fn(), acknowledge: impl FnOnce()) -> u32 {
+    // SAFETY: forwarded to `answer_with`.
+    unsafe { answer_with::<NoSpiNv>(buffer, writeback, acknowledge, None) }
+}
+
+/// Read an unaligned little-endian `u64` from `base + offset` bytes.
+///
+/// # Safety
+/// `base..base + offset + 8` must be readable.
+unsafe fn read_u64_at(base: *const u8, offset: usize) -> u64 {
+    // SAFETY: the caller checked all eight bytes. The buffer only has dword alignment.
+    u64::from_le_bytes(unsafe { read_bytes_at(base, offset) })
+}
+
+/// Write an unaligned little-endian `u64` to `base + offset` bytes.
+///
+/// # Safety
+/// `base..base + offset + 8` must be writable.
+unsafe fn write_u64_at(base: *mut u8, offset: usize, value: u64) {
+    // SAFETY: the caller checked all eight bytes.
+    unsafe { write_bytes_at(base, offset, &value.to_le_bytes()) };
+}
+
+/// Read `N` bytes starting at `base + offset`.
+///
+/// # Safety
+/// `base..base + offset + N` must be readable.
+unsafe fn read_bytes_at<const N: usize>(base: *const u8, offset: usize) -> [u8; N] {
+    let mut out = [0u8; N];
+    for (i, slot) in out.iter_mut().enumerate() {
+        // SAFETY: caller bounds check.
+        *slot = unsafe { read8(base.add(offset + i)) };
+    }
+    out
+}
+
+/// Write `bytes` starting at `base + offset`.
+///
+/// # Safety
+/// `base..base + offset + N` must be writable.
+unsafe fn write_bytes_at<const N: usize>(base: *mut u8, offset: usize, bytes: &[u8; N]) {
+    for (i, &byte) in bytes.iter().enumerate() {
+        // SAFETY: caller bounds check.
+        unsafe { fstart_core::mmio::write8(base.add(offset + i), byte) };
+    }
+}
+
+/// Dispatch P2C SPI RPMC commands `0x88` and `0x89` against `spi`.
+///
+/// # Safety
+/// `cmd_buf` points to `size` readable/writable bytes (`8 <= size <= MAX_SIZE`).
+unsafe fn handle_rpmc<S: SpiNv>(command: u32, cmd_buf: *mut u8, size: usize, spi: &mut S) -> u32 {
+    match command {
+        CMD_SPI_RPMC_INC_MC => {
+            if size < 48 {
+                return PROCESS_ERROR;
+            }
+            // SAFETY: `size >= 48`.
+            let counter_addr = u32::from_le_bytes(unsafe { read_bytes_at(cmd_buf, 8) });
+            let counter_data = unsafe { read_bytes_at::<4>(cmd_buf, 12) };
+            let signature = unsafe { read_bytes_at::<32>(cmd_buf, 16) };
+            spi.rpmc_inc(counter_addr, &counter_data, &signature)
+                .err()
+                .unwrap_or(OK)
+        }
+        CMD_SPI_RPMC_REQ_MC => {
+            if size < 92 {
+                return PROCESS_ERROR;
+            }
+            // SAFETY: `size >= 92`.
+            let counter_addr = u32::from_le_bytes(unsafe { read_bytes_at(cmd_buf, 8) });
+            let tag = unsafe { read_bytes_at::<12>(cmd_buf, 12) };
+            let signature = unsafe { read_bytes_at::<32>(cmd_buf, 24) };
+            let mut out_counter = [0u8; 4];
+            let mut out_signature = [0u8; 32];
+            match spi.rpmc_req(
+                counter_addr,
+                &tag,
+                &signature,
+                &mut out_counter,
+                &mut out_signature,
+            ) {
+                Ok(()) => {
+                    // SAFETY: `size >= 92`.
+                    unsafe {
+                        write_bytes_at(cmd_buf, 56, &out_counter);
+                        write_bytes_at(cmd_buf, 60, &out_signature);
+                    }
+                    OK
+                }
+                Err(status) => status,
+            }
+        }
+        _ => INVALID,
+    }
+}
+
+/// Dispatch Gen2 P2C SPI NV commands `0x83..=0x86` against `spi`.
+///
+/// # Safety
+/// `cmd_buf` points to `size` readable/writable bytes (`8 <= size <= MAX_SIZE`).
+unsafe fn handle_spi<S: SpiNv>(command: u32, cmd_buf: *mut u8, size: usize, spi: &mut S) -> u32 {
+    // Gen2 layouts after the 8-byte {size, status} header:
+    //   0x83 INFO : target_nv_id(8), lba(8), block_size(8), num_blocks(8) = 40 B
+    //   0x84 READ : target_nv_id(8), lba(8), offset(8), num_bytes(8), data[] = 40+ B
+    //   0x85 WRITE: target_nv_id(8), lba(8), offset(8), num_bytes(8), data[] = 40+ B
+    //   0x86 ERASE: target_nv_id(8), lba(8), num_blocks(8) = 32 B
+    let min_size = match command {
+        CMD_SPI_ERASE => 32,
+        CMD_SPI_INFO | CMD_SPI_READ | CMD_SPI_WRITE => 40,
+        _ => return INVALID,
+    };
+    if size < min_size {
+        return PROCESS_ERROR;
+    }
+    // SAFETY: `size >= 32` so bytes 8..16 are in bounds.
+    let Some(target) = SpiTarget::from_raw(unsafe { read_u64_at(cmd_buf, 8) }) else {
+        return PROCESS_ERROR;
+    };
+    match command {
+        CMD_SPI_INFO => match spi.info(target) {
+            Ok((block_size, num_blocks)) if block_size != 0 => {
+                // SAFETY: `size >= 40`.
+                unsafe {
+                    write_u64_at(cmd_buf, 16, 0);
+                    write_u64_at(cmd_buf, 24, block_size);
+                    write_u64_at(cmd_buf, 32, num_blocks);
+                }
+                OK
+            }
+            Ok(_) => PROCESS_ERROR,
+            Err(status) => status,
+        },
+        CMD_SPI_READ | CMD_SPI_WRITE => {
+            // SAFETY: `size >= 40`.
+            let lba = unsafe { read_u64_at(cmd_buf, 16) };
+            let offset = unsafe { read_u64_at(cmd_buf, 24) };
+            let num_bytes = unsafe { read_u64_at(cmd_buf, 32) };
+            let Ok(len) = usize::try_from(num_bytes) else {
+                return PROCESS_ERROR;
+            };
+            if len > size - 40 {
+                return PROCESS_ERROR;
+            }
+            let (block_size, _) = match spi.info(target) {
+                Ok(info) if info.0 != 0 => info,
+                Ok(_) => return PROCESS_ERROR,
+                Err(status) => return status,
+            };
+            let Some(byte_off) = lba
+                .checked_mul(block_size)
+                .and_then(|base| base.checked_add(offset))
+            else {
+                return PROCESS_ERROR;
+            };
+            // SAFETY: `40 + len <= size` inside the caller's P2C buffer.
+            let data = unsafe { core::slice::from_raw_parts_mut(cmd_buf.add(40), len) };
+            let res = if command == CMD_SPI_READ {
+                spi.read(target, byte_off, data)
+            } else {
+                spi.write(target, byte_off, data)
+            };
+            res.err().unwrap_or(OK)
+        }
+        CMD_SPI_ERASE => {
+            // SAFETY: `size >= 32`.
+            let lba = unsafe { read_u64_at(cmd_buf, 16) };
+            let num_blocks = unsafe { read_u64_at(cmd_buf, 24) };
+            spi.erase(target, lba, num_blocks).err().unwrap_or(OK)
+        }
+        _ => INVALID,
+    }
+}
+
+/// Answer the PSP's request with an optional SMM [`SpiNv`] backend.
+///
+/// # Safety
+/// As [`ready`]; the PSP only writes the buffer while READY is set;
+/// `writeback` is safe to call here.
+#[inline(always)]
+pub unsafe fn answer_with<S: SpiNv>(
+    buffer: *mut u32,
+    writeback: unsafe fn(),
+    acknowledge: impl FnOnce(),
+    spi: Option<&mut S>,
+) -> u32 {
     // SAFETY: the caller's contract.
     unsafe {
+        // Invalidate cached lines so we observe the PSP's DRAM writes.
+        writeback();
         let flags = read32(buffer.add(FLAGS)) & !READY;
         write32(buffer.add(FLAGS), flags);
         let size = read32(buffer.add(SIZE));
         let command = read32(buffer.add(COMMAND));
+        let cmd_buf = buffer.add(SIZE).cast::<u8>();
+        let checksum_ok =
+            if spi.is_some() && flags & CHECKSUM != 0 && (8..=MAX_SIZE).contains(&size) {
+                let sum = (0..size as usize)
+                    .map(|i| read8(cmd_buf.add(i)))
+                    .fold(0u8, u8::wrapping_add);
+                sum == (flags & 0xff) as u8
+            } else {
+                true
+            };
         let status = match command {
-            _ if size > MAX_SIZE => INVALID,
+            _ if !(8..=MAX_SIZE).contains(&size) => INVALID,
+            _ if !checksum_ok => CRC_ERROR,
             0x81 | 0x82 => OK,
-            0x83..=0x86 | 0x88..=0x8a => UNSUPPORTED,
+            CMD_SPI_INFO..=CMD_SPI_ERASE => match spi {
+                Some(spi) => handle_spi(command, cmd_buf, size as usize, spi),
+                None => UNSUPPORTED,
+            },
+            CMD_SPI_RPMC_INC_MC | CMD_SPI_RPMC_REQ_MC => match spi {
+                Some(spi) => handle_rpmc(command, cmd_buf, size as usize, spi),
+                None => UNSUPPORTED,
+            },
+            0x8a => {
+                if spi.is_some() {
+                    SPI_UNSUPPORTED
+                } else {
+                    UNSUPPORTED
+                }
+            }
             _ => INVALID,
         };
         write32(buffer.add(STATUS), status);
         if status == OK && flags & CHECKSUM != 0 {
-            let bytes = buffer.add(SIZE).cast::<u8>();
             let sum = (0..size as usize)
-                .map(|i| read8(bytes.add(i)))
+                .map(|i| read8(cmd_buf.add(i)))
                 .fold(0u8, u8::wrapping_add);
             write32(buffer.add(FLAGS), flags & !0xff | u32::from(sum));
         }
@@ -195,20 +485,19 @@ mod tests {
             next: Cell::new(true),
         };
         let acpi = Acpi(&psp);
-        unsafe { ready(buffer.as_mut_ptr()) };
+        unsafe { ready(psp.buffer) };
         psp.request(0x81);
         let pending = Pending::take(&acpi);
         assert!(pending.has(source::PSP));
         pending.acknowledged(source::PSP);
-        let command =
-            unsafe { answer(buffer.as_mut_ptr(), cached, || smi::acknowledge_psp(&acpi)) };
+        let command = unsafe { answer(psp.buffer, cached, || smi::acknowledge_psp(&acpi)) };
         assert_eq!((command, buffer[STATUS]), (0x81, OK));
         if ready_before_eos {
-            unsafe { release(buffer.as_mut_ptr(), cached) };
+            unsafe { release(psp.buffer, cached) };
             pending.finish(&acpi);
         } else {
             pending.finish(&acpi);
-            unsafe { release(buffer.as_mut_ptr(), cached) };
+            unsafe { release(psp.buffer, cached) };
             // Not before READY: the PSP sends it now.
             assert!(psp.next.get());
             psp.poll();
@@ -241,16 +530,15 @@ mod tests {
             next: Cell::new(true),
         };
         let acpi = Acpi(&psp);
-        unsafe { ready(buffer.as_mut_ptr()) };
+        unsafe { ready(psp.buffer) };
         psp.request(0x81);
         for expected in [0x81, 0x82] {
             let pending = Pending::take(&acpi);
             assert!(pending.has(source::PSP));
             pending.acknowledged(source::PSP);
-            let command =
-                unsafe { answer(buffer.as_mut_ptr(), cached, || smi::acknowledge_psp(&acpi)) };
+            let command = unsafe { answer(psp.buffer, cached, || smi::acknowledge_psp(&acpi)) };
             pending.finish(&acpi);
-            unsafe { release(buffer.as_mut_ptr(), cached) };
+            unsafe { release(psp.buffer, cached) };
             psp.poll();
             assert_eq!(command, expected);
         }

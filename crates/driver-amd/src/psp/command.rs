@@ -381,6 +381,86 @@ impl Command for DisableDrtm {
     }
 }
 
+/// ROM Armor 2/3 Enter SMM Mode (C2P 0x50, `MBOX_BIOS_CMD_ARMOR_ENTER_SMM_MODE`).
+/// Sent from SMM with `smm_flag = 1`: locks normal-mode SPI100 writes and
+/// returns the flash size in bytes in `flash_size`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+#[repr(C)]
+pub struct RomArmorEnterSmmMode {
+    /// Returned by PSP: SPI flash size in bytes.
+    pub flash_size: u32,
+    /// `1` for capsule update / recovery mode, `0` for normal lockdown.
+    pub capsule_update: u32,
+}
+
+impl RomArmorEnterSmmMode {
+    pub const fn new(capsule_update: bool) -> Self {
+        Self {
+            flash_size: 0,
+            capsule_update: capsule_update as u32,
+        }
+    }
+}
+
+impl Command for RomArmorEnterSmmMode {
+    const ID: u8 = 0x50;
+    const NAME: &'static str = "ArmorEnterSmmMode";
+
+    fn supported(generation: Variant) -> bool {
+        generation == Variant::Gn
+    }
+}
+
+/// ROM Armor SPI transaction kind (`C2P 0x51`).
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RomArmorOp {
+    /// ROM Armor 2 only (ROM Armor 3 reads directly from ROM2/ROM3 MMIO).
+    Read = 1,
+    Write = 2,
+    Erase = 3,
+}
+
+/// ROM Armor 2/3 SPI transaction (C2P 0x51, `MBOX_BIOS_CMD_ARMOR_SPI_TRANSACTION`).
+/// Sent from SMM with `smm_flag = 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
+#[repr(C, packed)]
+pub struct RomArmorSpiTransaction {
+    /// [`RomArmorOp`] discriminant (`1` = read, `2` = write, `3` = erase).
+    pub transaction: u32,
+    /// Physical address of the SMRAM transfer buffer (must be non-null even for erase).
+    pub buffer_ptr: u64,
+    /// SPI flash offset in bytes.
+    pub offset: u32,
+    /// Transfer or erase size in bytes (4 KiB max for write; 4 KiB / 64 KiB aligned for erase).
+    pub size: u32,
+    /// Non-zero to have PSP read back and validate after write.
+    pub read_back: u32,
+}
+
+impl RomArmorSpiTransaction {
+    pub const fn new(op: RomArmorOp, buffer_ptr: u64, offset: u32, size: u32) -> Self {
+        Self {
+            transaction: op as u32,
+            buffer_ptr,
+            offset,
+            size,
+            read_back: 0,
+        }
+    }
+}
+
+impl Command for RomArmorSpiTransaction {
+    const ID: u8 = 0x51;
+    const NAME: &'static str = "ArmorSpiTransaction";
+
+    fn supported(generation: Variant) -> bool {
+        generation == Variant::Gn
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

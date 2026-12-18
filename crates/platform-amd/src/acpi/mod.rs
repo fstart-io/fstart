@@ -52,6 +52,7 @@ pub(crate) mod cppc;
 pub mod dsdt;
 pub mod fixed;
 pub mod ivrs;
+pub mod mobile;
 pub mod numa;
 pub mod prt;
 mod video;
@@ -96,6 +97,10 @@ pub struct SocAcpi {
     pub sleep_states: &'static [(u8, u8)],
     /// SLIT distance between two domains of a socket (32 between sockets).
     pub socket_distance: u8,
+    /// Grant native USB4 host router control in `\_SB._OSC`.
+    pub usb4_osc: bool,
+    /// Optional `\_SB_.PCIx._DEP` target (e.g. `Some("\\_SB_.PEP_")` on Phoenix).
+    pub pci_dep: Option<&'static str>,
 }
 
 /// PME wake of the internal bridges: `_PRW` on each and the GPE's handler
@@ -288,6 +293,9 @@ pub fn install(
             cstates: soc.cstates,
             threads_per_core: soc.threads_per_core,
             c2_latency_us: fstart_driver_amd::ccx::power::c2_latency_us(
+                fstart_arch::x86::mp::CpuIdentity::current(),
+            ),
+            c3_latency_us: fstart_driver_amd::ccx::power::c3_latency_us(
                 fstart_arch::x86::mp::CpuIdentity::current(),
             ),
         }),

@@ -239,6 +239,45 @@ register_bitfields![u32,
     pub AbRegBar [
         PORT OFFSET(0) NUMBITS(16) []
     ],
+    /// MISCx00, 32 bits: FCH::MISC::GPPCLKCNTRL. Note CLK4 sits at bits 5:4
+    /// before CLK2 at bits 7:6 (AMD PPR 55570).
+    pub GppClkCntrl [
+        CLK0 OFFSET(0) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK1 OFFSET(2) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK4 OFFSET(4) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK2 OFFSET(6) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK3 OFFSET(8) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK5 OFFSET(10) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK6 OFFSET(12) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ]
+    ],
     /// MISCx08, 32 bits: CGPLLConfig1.
     pub CgPllConfig1 [
         /// cg1_spread_spectrum_enable: the CG1 PLL spreads the PCIe
@@ -257,15 +296,32 @@ register_bitfields![u32,
     pub CgPllConfig5 [
         CG1_FCW_SLEW_FRAC_OVERRIDE OFFSET(16) NUMBITS(16) []
     ],
+    /// MISCx2C, 32 bits: FCH::MISC::CLKGATEDCNTL.
+    pub ClkGateDCntl [
+        ALINK_GATE_OFF OFFSET(16) NUMBITS(1) [],
+        BLINK_GATE_OFF OFFSET(17) NUMBITS(1) [],
+        XTAL_PAD_S0I3_OFF OFFSET(19) NUMBITS(1) [],
+        XTAL_PAD_S3_OFF OFFSET(20) NUMBITS(1) [],
+        XTAL_PAD_S5_OFF OFFSET(21) NUMBITS(1) []
+    ],
+    /// MISCx30, 32 bits: FCH::MISC::CGPLL_CONFIGURATION0.
+    pub CgPllConfig0 [
+        /// Vendor PEI sets bit 1 alongside bits 8..10 (`0x702`).
+        CGPLL_S0I3_EN OFFSET(1) NUMBITS(1) [],
+        USB_PHY_CMCLK_S3_DIS OFFSET(8) NUMBITS(1) [],
+        USB_PHY_CMCLK_S0I3_DIS OFFSET(9) NUMBITS(1) [],
+        USB_PHY_CMCLK_S5_DIS OFFSET(10) NUMBITS(1) []
+    ],
     /// MISCx48, 32 bits. Bit 11 is set with every CG1 update request of
     /// the FCH 8.0 spread sequence (openSIL `Fch80.c`); not publicly
     /// named.
     pub Misc48 [
         BIT11 OFFSET(11) NUMBITS(1) []
     ],
-    /// MISCx40, 32 bits: MiscClkCntl1.
+    /// MISCx40, 32 bits: MiscClkCntl1 (Phoenix `MISC_CLK_CNTL0`).
     pub MiscClkCntl1 [
         ALINK_GATE OFFSET(1) NUMBITS(1) [],
+        BP_X48M0_S0I3_DIS OFFSET(4) NUMBITS(1) [],
         CG1_FBDIV_LOADEN OFFSET(25) NUMBITS(1) [],
         /// Applies the CG1 PLL settings; self-clearing.
         CG1_CFG_UPDATE_REQ OFFSET(30) NUMBITS(1) []
@@ -312,10 +368,13 @@ pub const PM_AB_REG_BAR: At<u32, AbRegBar::Register> = pm::at(0xe0);
 pub const PM_SD_ENABLE: At<u8, SdEnable::Register> = pm::at(0xe8);
 pub const PM_LPC_GATING: At<u8, LpcGating::Register> = pm::at(0xec);
 pub const PM_EE: At<u8> = pm::at(0xee);
+pub const MISC_GPP_CLK_CNTRL: At<u32, GppClkCntrl::Register> = misc::at(0x00);
 pub const MISC_CGPLL_CONFIG1: At<u32, CgPllConfig1::Register> = misc::at(0x08);
 pub const MISC_CGPLL_CONFIG3: At<u32, CgPllConfig3::Register> = misc::at(0x10);
 pub const MISC_CGPLL_CONFIG4: At<u32, CgPllConfig4::Register> = misc::at(0x14);
 pub const MISC_CGPLL_CONFIG5: At<u32, CgPllConfig5::Register> = misc::at(0x18);
+pub const MISC_CLK_GATE_CNTL: At<u32, ClkGateDCntl::Register> = misc::at(0x2c);
+pub const MISC_CGPLL_CONFIG0: At<u32, CgPllConfig0::Register> = misc::at(0x30);
 pub const MISC_CLK_CNTL1: At<u32, MiscClkCntl1::Register> = misc::at(0x40);
 pub const MISC_48: At<u32, Misc48::Register> = misc::at(0x48);
 /// MISCx82, 8 bits: byte 2 of the strap status (MISCx80).
@@ -586,6 +645,32 @@ pub fn cg1_spread_spectrum(acpi: &impl Window, enable: bool) -> bool {
     acpi.at(MISC_CLK_CNTL1)
         .modify(MiscClkCntl1::CG1_CFG_UPDATE_REQ::SET);
     enable
+}
+
+/// Mode of one FCH GPP PCIe reference clock output (`FCH::MISC::GPPCLKCNTRL`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum GppClkMode {
+    /// Clock output forced off.
+    Off = 0,
+    /// Clock output gated by its `#CLK_REQx` pin.
+    ClkReq = 1,
+    /// Clock output forced always on.
+    AlwaysOn = 3,
+}
+
+/// Program the seven FCH GPP PCIe reference clock outputs (`GPP_CLK0..6`) in
+/// `FCH::MISC::GPPCLKCNTRL` (`0xfed8_0e00`), preserving upper reserved bits.
+pub fn set_gpp_clocks(acpi: &impl Window, modes: &[GppClkMode; 7]) {
+    acpi.at(MISC_GPP_CLK_CNTRL).modify(
+        GppClkCntrl::CLK0.val(modes[0] as u32)
+            + GppClkCntrl::CLK1.val(modes[1] as u32)
+            + GppClkCntrl::CLK2.val(modes[2] as u32)
+            + GppClkCntrl::CLK3.val(modes[3] as u32)
+            + GppClkCntrl::CLK4.val(modes[4] as u32)
+            + GppClkCntrl::CLK5.val(modes[5] as u32)
+            + GppClkCntrl::CLK6.val(modes[6] as u32),
+    );
 }
 
 /// The legacy SD controller off: its decode and its AOAC power.

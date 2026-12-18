@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The FCH ACPI-mode, sleep and power-button SMI handling; the K11 has no
-//! SMI sources of its own. The flow halts before it installs SMM.
+//! The FCH ACPI-mode, sleep, power-button, and PSP P2C SMI handling; the K11
+//! has no board-specific SMI sources of its own.
 
-fstart_platform_amd::smm::smm_bin!(handler: fstart_platform_amd::smm::handle);
+fstart_platform_amd::smm::smm_bin!(handler: fstart_platform_amd::phoenix::smm::handle);

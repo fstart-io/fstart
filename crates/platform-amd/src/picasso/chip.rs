@@ -73,27 +73,7 @@ impl Config {
 pub struct I2cBus {
     pub controller: usize,
     pub timing: fstart_driver_amd::fch::i2c::Timing,
-    pub devices: &'static [I2cDevice],
-}
-
-/// An I2C device, possibly one of several fitted alternatives.
-#[derive(Debug, Clone, Copy)]
-pub struct I2cDevice {
-    /// ACPI hardware and compatible IDs, which select the payload's driver.
-    pub ids: &'static [&'static str],
-    pub address: u8,
-    pub interrupt: Option<GpioInterrupt>,
-    /// HID descriptor register of a HID-over-I2C device.
-    pub hid_descriptor_register: Option<u16>,
-}
-
-/// A GPIO interrupt as its pad is configured.
-#[derive(Debug, Clone, Copy)]
-pub enum GpioInterrupt {
-    /// Level-triggered, read from the pad.
-    Level { pin: u8, active_low: bool },
-    /// Edge-triggered, latched in the pad's interrupt status.
-    Edge { pin: u8, falling: bool },
+    pub devices: &'static [crate::board::i2c::Device],
 }
 
 /// The Sandstone FCH setup before and right after the console.

@@ -51,8 +51,17 @@ const LC_TRAINING_CNTL: u32 = 0x284;
 const LC_CNTL3: u32 = 0x2d4;
 const LC_CNTL4: u32 = 0x2d8;
 const LC_L1_POWERDOWN: u32 = 1 << 4;
-const LC_L1SS_POWERDOWN: u32 = 0x318;
+const LC_L1_PM_SUBSTATE: u32 = 0x318;
+const LC_L1_PM_SUBSTATE2: u32 = 0x320;
+const LC_CLKREQ_FILTER_EN: u32 = 1 << 5;
+const LC_TPWRON_FCH_COPY: u32 = 3 << 13;
+const LC_DYN_PHY_PG: u32 = 1 << 27;
+const LC_378: u32 = 0x378;
+const LC_388: u32 = 0x388;
 const LC_SPEED_CNTL: u32 = 0x414;
+/// NBIO CLKREQb crossbar registers (FW16 4.05 `AmdNbioDxe` `PcieClkReqInterface`).
+const NBIO_CLKREQB_MAP_CNTL: u32 = 0x1128_0190;
+const NBIO_CLKREQB_MAP_CNTL2: u32 = 0x1128_019c;
 /// Root-port config registers.
 const PCIE_CAP: u32 = 0x058;
 const SLOT_IMPLEMENTED: u32 = 1 << (8 + 16);
@@ -77,7 +86,7 @@ pub fn remap<P: ConfigRegionAccess>(smn: &Smn<P>, table: &[u8; MAX_PORTS]) {
             .modify(iohc::NbProgDeviceRemap::DEVFN.val(devfn.into()));
     }
 }
-const fn remap_register(bridge: usize) -> SmnReg<iohc::NbProgDeviceRemap::Register> {
+pub const fn remap_register(bridge: usize) -> SmnReg<iohc::NbProgDeviceRemap::Register> {
     SmnReg::new(0x13b1_00b8 + bridge as u32 * 4)
 }
 
@@ -173,10 +182,23 @@ pub fn after_training<P: ConfigRegionAccess>(
             1 << 18 | 1 << 20,
             atomics << 18 | atomics << 20,
         );
+        // `PcieDynamicPhyPowerGating` (FW16 4.05 `AmdNbioDxe`).
+        smn.modify32(pcie::core_raw(c, 0x4c0), 0x00ff_3dff, 0x000f_0000);
+        smn.modify32(pcie::core_raw(c, 0x4c4), 0x1f, 0x4);
+        smn.modify32(pcie::core_raw(c, 0x460), 0xc400_001c, 0x8400_001c);
+        smn.modify32(pcie::core_raw(c, 0x468), 0x11e, 0x11a);
+        let port_count = if wrapper == 0 { 3 } else { 6 };
+        for local in 0..port_count {
+            let p = port(wrapper, local);
+            smn.modify32(pcie::port_raw(p, LC_378), 0, 1 << 18);
+            smn.modify32(pcie::port_raw(p, LC_L1_PM_SUBSTATE), 0, LC_DYN_PHY_PG);
+            smn.write32(pcie::port_raw(p, LC_388), 0);
+        }
     }
     for b in bindings.iter().filter(|b| b.trained()) {
         port_after_training(smn, b, buses.0);
     }
+    program_clkreq_map(smn, bindings);
     smn.reg(iohc::iohc_rb_bus_route(0)).write(
         iohc::IohcRbBusRoute::BASE.val(buses.0.into())
             + iohc::IohcRbBusRoute::LIMIT.val(buses.1.into()),
@@ -224,10 +246,76 @@ fn port_after_training<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding, bus: u8
     smn.modify32(pcie::port_raw(p, LC_CNTL3), 0, 1 << 12);
     smn.modify32(pcie::port_raw(p, LC_TRAINING_CNTL), 0, 1 << 6);
     smn.modify32(rc(w, l, LINK_CNTL2), TX_MARGIN, 0);
-    smn.modify32(pcie::port_raw(p, LC_CNTL4), LC_L1_POWERDOWN, 0);
-    smn.modify32(pcie::port_raw(p, LC_L1SS_POWERDOWN), 7 << 16 | 7 << 20, 0);
+    // openSIL `PkgTypeFixups.c` + `MpioCfgPointsPhx.c`: L1PowerDown = 1;
+    // L11PowerDown / L12PowerDown = 0xFF (preserve MPIO's trained 0x318 state).
+    smn.modify32(
+        pcie::port_raw(p, LC_CNTL4),
+        LC_L1_POWERDOWN,
+        LC_L1_POWERDOWN,
+    );
     smn.modify32(pcie::port_raw(p, LC_CNTL3), 0, 1 << 14);
     smn.modify32(pcie::port_raw(p, LC_SPEED_CNTL), 1 << 12, 0);
+    if b.engine.port.l1ss {
+        // Map this root port's L1.1/L1.2 CLKREQ# handshaking to its FCH
+        // CLK_REQn register (`0x02d0_1ef0` for 0..3, `0x02d0_1ef4` for 4..6)
+        // and enable the LC CLKREQ filter (`AmdNbioDxe`).
+        let clk_req = u32::from(b.engine.port.clk_req);
+        let fch_clkreq = if clk_req < 4 {
+            0x02d0_1ef0 | (clk_req & 3)
+        } else {
+            0x02d0_1ef4 | (clk_req & 3)
+        };
+        smn.write32(pcie::port_raw(p, LC_L1_PM_SUBSTATE2), fch_clkreq);
+        smn.modify32(
+            pcie::port_raw(p, LC_L1_PM_SUBSTATE),
+            LC_CLKREQ_FILTER_EN | LC_TPWRON_FCH_COPY,
+            LC_CLKREQ_FILTER_EN | LC_TPWRON_FCH_COPY,
+        );
+    }
+}
+
+/// Program `NBIO_CLKREQb_MAP_CNTL` (`0x1128_0190`) and `NBIO_CLKREQb_MAP_CNTL2`
+/// (`0x1128_019c`) to route each trained root port's `CLK_REQn#` pin to its
+/// physical bridge (`wrapper * 6 + local_port`), matching FW16 4.05
+/// `AmdNbioDxe` `PcieClkReqInterface`.
+fn program_clkreq_map<P: ConfigRegionAccess>(smn: &Smn<P>, bindings: &[Binding]) {
+    let mut unused = [1u8; MAX_PORTS];
+    let mut bridge_id: [u8; MAX_PORTS] = core::array::from_fn(|i| i as u8);
+    let mut bridge_used = [0u8; MAX_PORTS];
+
+    for b in bindings.iter().filter(|b| b.trained()) {
+        let clk_req = usize::from(b.engine.port.clk_req);
+        let bridge = usize::from(b.bridge);
+        if clk_req < 7 && bridge < MAX_PORTS {
+            unused[clk_req] = 0;
+            bridge_id[clk_req] = b.bridge;
+            bridge_used[bridge] = 1;
+        }
+    }
+
+    // Reassign any unused CLKREQ slot whose default bridge ID was claimed by
+    // an active port so no two CLKREQ inputs alias the same bridge.
+    for i in 0..MAX_PORTS {
+        if unused[i] == 1
+            && bridge_used[i] == 1
+            && let Some(free) = (0..MAX_PORTS).find(|&j| bridge_used[j] == 0)
+        {
+            bridge_id[i] = free as u8;
+            bridge_used[free] = 1;
+        }
+    }
+
+    let map_cntl = (0..8).fold(0u32, |acc, i| {
+        acc | (u32::from(bridge_id[i] & 0xf) << (i * 4))
+    });
+    let map_cntl2 = (0..MAX_PORTS)
+        .fold(0u32, |acc, i| acc | (u32::from(unused[i] & 1) << (16 + i)))
+        | (8..MAX_PORTS).fold(0u32, |acc, i| {
+            acc | (u32::from(bridge_id[i] & 0xf) << ((i - 8) * 4))
+        });
+
+    smn.write32(NBIO_CLKREQB_MAP_CNTL, map_cntl);
+    smn.write32(NBIO_CLKREQB_MAP_CNTL2, map_cntl2);
 }
 
 /// Logical bridge `logical`'s IOHC bridge control: GPP0's six, then GFX's
@@ -276,8 +364,13 @@ const ROUTES: [(u8, u32); 20] = [
 const PHYSICAL: [u8; 20] = [
     0, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 16, 6, 7, 8, 9, 10, 17, 18, 19,
 ];
-/// The NBIO IOAPIC's bridge routing registers.
-const IOAPIC_BRIDGE_ROUTE: u32 = 0x1430_0040;
+
+/// The NBIO IOAPIC bridge routing register index programmed by
+/// [`route_interrupts`] for the bridge at `devfn`, or `None` if `devfn` is not
+/// in Phoenix's bridge table.
+pub fn interrupt_route_register(devfn: u8) -> Option<usize> {
+    ROUTES.iter().position(|&(d, _)| d == devfn)
+}
 
 /// The routes for the IOHC's 20 remap registers `devfns`, as `(register,
 /// value)`: openSIL's algorithm, which pairs the n-th devfn found through
@@ -306,9 +399,17 @@ pub fn interrupt_routes(devfns: &[u8; 20]) -> [(u8, u32); 20] {
 /// Route every bridge's interrupt through the NBIO IOAPIC by the devfns
 /// the remap registers now hold.
 pub fn route_interrupts<P: ConfigRegionAccess>(smn: &Smn<P>) {
-    let devfns: [u8; 20] = core::array::from_fn(|i| smn.read32(0x13b1_00b8 + 4 * i as u32) as u8);
+    use tock_registers::interfaces::Readable;
+    use tock_registers::interfaces::Writeable;
+    let devfns = core::array::from_fn(|i| {
+        smn.reg(remap_register(i))
+            .read(iohc::NbProgDeviceRemap::DEVFN) as u8
+    });
     for (register, value) in interrupt_routes(&devfns) {
-        smn.write32(IOAPIC_BRIDGE_ROUTE + 4 * u32::from(register), value);
+        smn.reg(crate::nbio::ioapic::br_interrupt_routing(usize::from(
+            register,
+        )))
+        .set(value);
     }
 }
 

@@ -50,8 +50,65 @@ register_bitfields![u32,
     /// D0F2x04, the IOMMU's PCI command register.
     IommuCommand [
         BUS_MASTER OFFSET(2) NUMBITS(1) []
+    ],
+    /// `NBIFMMx10131000` (+0x200 per port 0..2), 32-bit NBIF port strap 0.
+    NbifPortStrap0 [
+        ACS_EN OFFSET(2) NUMBITS(1) []
+    ],
+    /// `NBIFMMx10131014` (+0x200 per port 0..2), 32-bit NBIF port ACS capability strap.
+    NbifPortAcsStrap [
+        SOURCE_VALIDATION OFFSET(23) NUMBITS(1) [],
+        TRANSLATION_BLOCKING OFFSET(24) NUMBITS(1) [],
+        P2P_REQUEST_REDIRECT OFFSET(25) NUMBITS(1) [],
+        P2P_COMPLETION_REDIRECT OFFSET(26) NUMBITS(1) [],
+        UPSTREAM_FORWARDING OFFSET(27) NUMBITS(1) [],
+        DIRECT_TRANSLATED_P2P OFFSET(29) NUMBITS(1) []
+    ],
+    /// `NBIFMMx10134008` / `10135008` / `10135208` / `10136008` / `10136608`, 32-bit NBIF function strap 2.
+    NbifFuncStrap2 [
+        NO_SOFT_RST OFFSET(7) NUMBITS(1) [],
+        ACS_EXT_CAP_EN OFFSET(16) NUMBITS(1) [],
+        ACS_EN OFFSET(17) NUMBITS(1) [],
+        DEV_CLASS OFFSET(24) NUMBITS(3) [],
+        ACS_MULTI_FUNC OFFSET(28) NUMBITS(1) []
+    ],
+    /// `IOHC::IOHC_PGMST_CNTL` (`0x13b1_0340`) and `IOAGR::IOAGR_PGMST_CNTL` (`0x15b0_0080`), 32 bits.
+    PgmstCntl [
+        CFG_PG_EN OFFSET(8) NUMBITS(1) []
+    ],
+    /// `IOHC::IOHC_PGSLV_CNTL` (`0x13b1_0348`), 32 bits.
+    IohcPgslvCntl [
+        CFG_PG_EN OFFSET(0) NUMBITS(2) []
+    ],
+    /// `IOAGR::IOAGR_PGSLV_CNTL` (`0x15b0_0090`), 32 bits.
+    IoagrPgslvCntl [
+        CFG_PG_EN OFFSET(0) NUMBITS(1) []
+    ],
+    /// `IOHC::PCIE_VDM_NODE_CTRL4` (`0x13b1_0190`), 32 bits.
+    PcieVdmNodeCtrl4 [
+        BUS_RANGE_BASE OFFSET(0) NUMBITS(8) [],
+        BUS_RANGE_LIMIT OFFSET(8) NUMBITS(8) [],
+        SYSTEM_FABRIC_ID OFFSET(16) NUMBITS(12) [],
+        NODE_PRESENT OFFSET(31) NUMBITS(1) []
     ]
 ];
+
+const IOHC_PGMST_CNTL: SmnReg<PgmstCntl::Register> = SmnReg::new(0x13b1_0340);
+const IOAGR_PGMST_CNTL: SmnReg<PgmstCntl::Register> = SmnReg::new(0x15b0_0080);
+const IOHC_PGSLV_CNTL: SmnReg<IohcPgslvCntl::Register> = SmnReg::new(0x13b1_0348);
+const IOAGR_PGSLV_CNTL: SmnReg<IoagrPgslvCntl::Register> = SmnReg::new(0x15b0_0090);
+const PCIE_VDM_NODE_CTRL4: SmnReg<PcieVdmNodeCtrl4::Register> = SmnReg::new(0x13b1_0190);
+
+/// Enable IOHC and IOAGR power gating (openSIL `NBIO_IOHC_POWER_GATING_TBL`;
+/// vendor `AmdNbioSmm` ACPI-enable handler).
+pub fn enable_iohc_power_gating(smn: &impl crate::smn::SmnAccess) {
+    smn.reg(IOHC_PGMST_CNTL).modify(PgmstCntl::CFG_PG_EN::SET);
+    smn.reg(IOAGR_PGMST_CNTL).modify(PgmstCntl::CFG_PG_EN::SET);
+    smn.reg(IOHC_PGSLV_CNTL)
+        .modify(IohcPgslvCntl::CFG_PG_EN.val(1));
+    smn.reg(IOAGR_PGSLV_CNTL)
+        .modify(IoagrPgslvCntl::CFG_PG_EN::SET);
+}
 
 const FUSE: SmnReg<Fuse::Register> = SmnReg::new(0x0005_d528);
 /// The NBIF bridges' upstream identity: NBIF0..2 behind device 8,
@@ -62,6 +119,8 @@ const NBIF_UPSTREAM: [(SmnReg<NbifUpstream::Register>, u32); 3] = [
     (SmnReg::new(0x1013_141c), 3),
 ];
 const NBIF_UPSTREAM_DEVICE: u32 = 8;
+/// NBIF0 Dev0 Func7 (MP2 / Sensor Fusion Hub) function strap 0 (`NBIFMMx10134E00`).
+const NBIF0_MP2_STRAP0: SmnReg<super::nbif::FUNC_STRAP0::Register> = SmnReg::new(0x1013_4e00);
 /// SYSHUB USB select: USB0..2 on virtual channel 5 (openSIL for Phoenix 2
 /// and Hawk Point 2, the vendor's PCD 0x41328 default on every part).
 const SYSHUB_USB_SELECT: SmnReg = SmnReg::new(0x0141_1034);
@@ -117,6 +176,10 @@ impl Bars {
 pub struct Config {
     /// Decode and enable the IOMMU; off, D0F2 is hidden.
     pub iommu: bool,
+    /// Expose NBIF0 Dev0 Func7 (MP2 / Sensor Fusion Hub). Must stay off when
+    /// PSP SoftFuse bit 29 disables MP2 firmware loading, otherwise the OS
+    /// `amd_sfh` driver hangs on suspend waiting for MP2 firmware.
+    pub mp2: bool,
     /// The NBIO IOAPIC's ID (the FCH's is 0).
     pub ioapic_id: u8,
 }
@@ -153,23 +216,64 @@ fn apply<P: ConfigRegionAccess>(smn: &Smn<P>, table: &[Record], live: u32) {
     );
 }
 
-/// A PSP window at `base` unless the PSP's own setup decoded it already:
-/// enabled and locked (openSIL `NonPciPspBarInit`). Where it decodes.
-fn map_psp_window<P: ConfigRegionAccess>(
-    smn: &Smn<P>,
-    bar: &iohc::Bar<PspBar::Register>,
-    base: u32,
-) -> Result<u32, Error> {
-    if let Some(decoded) = bar.base_below_4g(smn) {
-        return Ok(decoded);
+/// Expose PCIe ACS extended capabilities on NBIF0..2 root ports and internal
+/// functions so the OS places each internal device in its own IOMMU group
+/// (openSIL `NbioBaseInitPhx`).
+fn enable_nbif_acs<P: ConfigRegionAccess>(smn: &Smn<P>) {
+    for port in 0..3u32 {
+        smn.reg(SmnReg::<NbifPortStrap0::Register>::new(
+            0x1013_1000 + port * 0x200,
+        ))
+        .modify(NbifPortStrap0::ACS_EN::SET);
+        smn.reg(SmnReg::<NbifPortAcsStrap::Register>::new(
+            0x1013_1014 + port * 0x200,
+        ))
+        .modify(
+            NbifPortAcsStrap::SOURCE_VALIDATION::SET
+                + NbifPortAcsStrap::TRANSLATION_BLOCKING::SET
+                + NbifPortAcsStrap::P2P_REQUEST_REDIRECT::SET
+                + NbifPortAcsStrap::P2P_COMPLETION_REDIRECT::SET
+                + NbifPortAcsStrap::UPSTREAM_FORWARDING::SET
+                + NbifPortAcsStrap::DIRECT_TRANSLATED_P2P::SET,
+        );
     }
-    let low = smn.reg(bar.low).extract();
-    if low.is_set(PspBar::LOCK) {
-        return Err(Error::PspLocked(low.get()));
+    for func in 0..8u32 {
+        smn.reg(SmnReg::<NbifFuncStrap2::Register>::new(
+            0x1013_4008 + func * 0x200,
+        ))
+        .modify(NbifFuncStrap2::ACS_EN::SET);
     }
-    smn.reg(bar.high).set(0);
-    smn.reg(bar.low).write(iohc::psp_bar(base));
-    Ok(base)
+    smn.reg(SmnReg::<NbifFuncStrap2::Register>::new(0x1013_5008))
+        .modify(NbifFuncStrap2::ACS_EN::SET);
+    smn.reg(SmnReg::<NbifFuncStrap2::Register>::new(0x1013_5208))
+        .modify(
+            NbifFuncStrap2::ACS_EXT_CAP_EN::SET
+                + NbifFuncStrap2::ACS_EN::SET
+                + NbifFuncStrap2::DEV_CLASS.val(4)
+                + NbifFuncStrap2::ACS_MULTI_FUNC::SET,
+        );
+    smn.reg(SmnReg::<NbifFuncStrap2::Register>::new(0x1013_6008))
+        .modify(NbifFuncStrap2::ACS_EN::SET);
+    for func in 0..4u32 {
+        smn.reg(SmnReg::<NbifFuncStrap2::Register>::new(
+            0x1013_6608 + func * 0x200,
+        ))
+        .modify(NbifFuncStrap2::ACS_EN::SET + NbifFuncStrap2::NO_SOFT_RST::CLEAR);
+    }
+    // USB4 RT0/RT1 clock and power gating (vendor `AmdNbioPei` lines 193-204).
+    for (addr, mask, value) in [
+        (0x1134_0388, 0x0000_001f, 0),
+        (0x1144_0388, 0x0000_001f, 0),
+        (0x1134_0318, 0x0800_0000, 0x0800_0000),
+        (0x1144_0318, 0x0800_0000, 0x0800_0000),
+        (0x1138_0460, 0xc720_01ff, 0x8720_01ff),
+        (0x1148_0460, 0xc720_01ff, 0x8720_01ff),
+        (0x1138_04c0, 0x0000_0100, 0),
+        (0x1148_04c0, 0x0000_0100, 0),
+    ] {
+        let reg = smn.reg(SmnReg::<()>::new(addr));
+        reg.set((reg.get() & !mask) | value);
+    }
 }
 
 /// The base configuration, IOMMU, IOAPIC and DRAM tops of the NBIO behind
@@ -190,6 +294,10 @@ pub fn early<P: ConfigRegionAccess + Clone>(
     smn.reg(l1_sb_location(L1_ZP[1])).set(sb);
     smn.reg(L2_SB_LOCATION).set(sb);
     apply(smn, tables::BASE_INIT, live);
+    if !config.mp2 {
+        smn.reg(NBIF0_MP2_STRAP0)
+            .modify(super::nbif::FUNC_STRAP0::EXIST::CLEAR);
+    }
     for (reg, function) in NBIF_UPSTREAM {
         smn.reg(reg).modify(
             NbifUpstream::BUS.val(bus.into())
@@ -197,10 +305,23 @@ pub fn early<P: ConfigRegionAccess + Clone>(
                 + NbifUpstream::FUNCTION.val(function),
         );
     }
+    enable_nbif_acs(smn);
+    // Program local IOHC VDM node entry (openSIL `MpioCfgPointsPhx.c:1367`,
+    // vendor `AmdNbioPei`: `0x0012_ff00`, bus 0..0xff, fabric ID 0x12).
+    smn.reg(PCIE_VDM_NODE_CTRL4).write(
+        PcieVdmNodeCtrl4::BUS_RANGE_BASE.val(0)
+            + PcieVdmNodeCtrl4::BUS_RANGE_LIMIT.val(0xff)
+            + PcieVdmNodeCtrl4::SYSTEM_FABRIC_ID.val(0x12)
+            + PcieVdmNodeCtrl4::NODE_PRESENT::CLEAR,
+    );
     SMU_BAR.map(smn, bars.smu);
     smn.reg(SMU_BAR.low).modify(SmuBar::LOCK::SET);
-    let ccp = map_psp_window(smn, &CCP_BAR, bars.ccp)?;
-    let psp = map_psp_window(smn, &PSP_BAR, bars.psp)?;
+    let ccp = CCP_BAR
+        .map_or_keep(smn, bars.ccp)
+        .map_err(Error::PspLocked)?;
+    let psp = PSP_BAR
+        .map_or_keep(smn, bars.psp)
+        .map_err(Error::PspLocked)?;
     smn.reg(SYSHUB_USB_SELECT).set(SYSHUB_USB_VC5);
 
     // IOMMU (NbioIommuInit): the BAR in D0F2's capability, then its table.

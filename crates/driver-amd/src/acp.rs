@@ -98,3 +98,40 @@ pub fn power_off(
     smn.reg(NBIF_STRAP).modify(NbifStrap::ENABLE::CLEAR);
     Ok(())
 }
+
+/// ACP 6.3 (Phoenix / Hawk Point) `ACP_PGFSM_CONTROL` (SMN `0x0124_1024`).
+const PGFSM_CONTROL_V6_3: SmnReg<PgfsmControl::Register> = SmnReg::new(0x0124_1024);
+/// ACP 6.3 `ACP_PGFSM_STATUS` (SMN `0x0124_1028`).
+const PGFSM_STATUS_V6_3: SmnReg<PgfsmStatus::Register> = SmnReg::new(0x0124_1028);
+/// ACP 6.3 `ACP_PIN_CONFIG` (SMN `0x0124_1440`).
+const PIN_CONFIG_V6_3: SmnReg = SmnReg::new(0x0124_1440);
+/// ACP 6.3 `ACP_PAD_DISABLE_OE_CTRL` (SMN `0x0124_1468`).
+const PAD_DISABLE_OE_CTRL_V6_3: SmnReg = SmnReg::new(0x0124_1468);
+
+/// ACP 6.3 audio pad mux selection (`ACP_PIN_CONFIG`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PinConfig {
+    /// HDA link + internal DMIC (openSIL Phoenix `ACP_PIN_CONFIG = 0x0a`).
+    HdaDmic = 0x0a,
+}
+
+/// Power on ACP 6.3 if needed, select its audio pin mux (`ACP_PIN_CONFIG`),
+/// and enable the audio pad outputs (`ACP_PAD_DISABLE_OE_CTRL = 0`).
+pub fn configure_v6_3(
+    smn: &Smn<impl ConfigRegionAccess>,
+    pin_config: PinConfig,
+    delay: &mut impl DelayNs,
+) -> Result<(), Error> {
+    if !smn
+        .reg(PGFSM_STATUS_V6_3)
+        .matches_all(PgfsmStatus::STATE::On)
+    {
+        smn.reg(PGFSM_CONTROL_V6_3)
+            .modify(PgfsmControl::POWER_ON::SET);
+        wait(smn, PGFSM_STATUS_V6_3, PgfsmStatus::STATE::On, delay)?;
+    }
+    smn.reg(PIN_CONFIG_V6_3).set(pin_config as u32);
+    smn.reg(PAD_DISABLE_OE_CTRL_V6_3).set(0);
+    Ok(())
+}

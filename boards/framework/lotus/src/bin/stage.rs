@@ -20,20 +20,23 @@ fn main() -> ! {
         cpu => cpu.unsupported(),
     };
     let stage = stage.console(&CONSOLE, lotus::CONSOLE).init_fch();
-    // eSPI decodes the EC now; it applies the SoC power limits only after
-    // this.
-    if let Err(error) = lotus::ec::boot(&stage.clock()) {
-        fstart_log::warn!("lotus: EC non-ACPI notify: {}", error.description());
-    }
+    // eSPI now decodes the EC. Use the same powered configuration for
+    // MPIO and the OS, even when the module fails to assert PWROK.
+    let bay = lotus::ec::boot(&stage.clock());
+    let prepared = lotus::bay::prepare(&stage.hw().gpio(), bay, &stage.clock());
     let stage = stage
-        // TODO: the dual-M.2 bay module (EC 0xF50[7:6] = 01 or 10) needs
-        // `lotus::pcie::BAY_X4X4`, from the EC's memory map.
-        .train_dxio(&lotus::pcie::BAY_X8)
+        .train_dxio(prepared.lanes())
         .init_chipset(())
         .start_cpus()
         .scan_bus()
         .ready_to_boot()
-        .emit_tables(&lotus::SMBIOS);
+        .emit_tables_with(&lotus::SMBIOS, |state| {
+            lotus::board_acpi(
+                prepared,
+                state.bridges(),
+                state.physical_port(lotus::pcie::SSD_2280),
+            )
+        });
     if let Err(error) = lotus::ec::bios_complete(&stage.clock()) {
         fstart_log::warn!("lotus: EC BIOS complete: {}", error.description());
     }

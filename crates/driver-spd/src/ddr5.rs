@@ -65,13 +65,17 @@ pub fn inventory(
     {
         return Err(Error::Header);
     }
+    // Accept JESD400-5 encoding 1.x and pre-1.0 rev 0.9 (0x09), which shares
+    // the same bytes 0..511 and manufacturing layout on early DDR5 SO-DIMMs.
     for offset in [1, 192] {
-        if LocalRegisterCopy::<u8, Revision::Register>::new(base[offset]).read(Revision::MAJOR) != 1
-        {
+        let rev = LocalRegisterCopy::<u8, Revision::Register>::new(base[offset]);
+        if rev.read(Revision::MAJOR) != 1 && base[offset] != 0x09 {
             return Err(Error::Revision);
         }
     }
-    if crc16(&base[..510]) != u16::from_le_bytes([base[510], base[511]]) {
+    // JESD400-5 1.x mandates CRC-16 over bytes 0..509 at 510..511; pre-1.0
+    // rev 0.9 modules predate that rule.
+    if base[1] != 0x09 && crc16(&base[..510]) != u16::from_le_bytes([base[510], base[511]]) {
         return Err(Error::Crc);
     }
     let module = LocalRegisterCopy::<u8, Module::Register>::new(base[3]);
@@ -247,5 +251,21 @@ mod tests {
         let mut identity = s;
         identity[521] = b'X';
         assert!(inventory(&identity, 0, 0, 0).is_ok()); // outside CRC
+    }
+    #[test]
+    fn accepts_pre_1_0_rev_0_9_sodimm_without_crc() {
+        let mut s = module();
+        s[1] = 0x09;
+        s[3] = 0x03; // SO-DIMM
+        s[4] = 0x04; // 16 Gb die
+        s[6] = 0x40; // x16
+        s[192] = 0x09;
+        s[234] = 0x00; // 1 rank
+        s[235] = 0x22; // 2 subchannels, 32-bit primary, non-ECC
+        s[510] = 0;
+        s[511] = 0;
+        let d = inventory(&s, 4800, 0, 0).unwrap();
+        assert_eq!(d.size_mib.get(), 8192);
+        assert_eq!(d.configured_mts.get(), 4800);
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! MPIO, the PCIe and SATA lane firmware of the RS I/O die (Genoa, Siena):
-//! DXIO's successor, a mailbox of its own instead of an SMU message, and a
-//! port description (the ASK) instead of DXIO's engines.
+//! MPIO: the common mailbox, DMA session and ASK wire format for RS,
+//! Brh and Phoenix. The default lane translation, straps and port mapping
+//! here are RS's. Brh and Phoenix supply their own mappings.
 //!
 //! A board describes its ports in board lanes ([`Port`]); [`ask`]
 //! translates them to an IOS's wrapper and builds the ASKs, [`ancillary`]

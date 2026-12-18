@@ -243,7 +243,7 @@ fn smu_on(segment: u16, bus: u8, timer: Tsc) -> Smu<GlobalEcam, Tsc> {
 }
 
 fn enable_smu_and_mpio_pm<V: Variant>(state: &State, timer: Tsc, sync_flood_to_apml: bool) {
-    use fstart_driver_amd::dxio::rs::mailbox::Mailbox;
+    use fstart_driver_amd::dxio::mpio::mailbox::Mailbox;
     for socket in 0..state.sockets {
         let (segment, bus) = state.primary_roots[usize::from(socket)];
         let smu = smu_on(segment, bus, timer);
@@ -662,7 +662,11 @@ impl<V: Variant> Init for Brh<V> {
         }
     }
 
-    fn after_resources(_: &Ctx<'_, Self>, _: &mut State) -> Result<(), &'static str> {
+    fn after_resources(
+        _: &Ctx<'_, Self>,
+        _: &mut State,
+        _: &fstart_pci::PciEcam,
+    ) -> Result<(), &'static str> {
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use fstart_driver_amd::fch::{
     espi::{Alert, Config, Frequency, IoRange, Mode},
     tacoma::{
         reset::AcpiIo,
-        usb::{Phy, Policy, Usb2Phy, Usb3Phy},
+        usb::{Phy, Policy, Usb2Phy, Usb3Phy, Usb4},
     },
 };
 
@@ -32,10 +32,22 @@ pub const ACPI: AcpiIo = AcpiIo {
 /// 516: quad I/O at 16 MHz, CRC, open-drain alert, the peripheral and
 /// virtual wire channels.
 pub const ESPI: Config = Config {
+    // S0i3 resume rewrites window 0 to COM1. Match the APCB: EC memory
+    // in slots 2/3, ACPI data and command in 4/5, host commands in 6/7.
+    // Losing the 0x66 decode leaves UCSI completions pending at GPE 11.
+    first_io_window: 2,
     io: &[
         IoRange {
+            base: 0xe00,
+            size: 0x200,
+        },
+        IoRange {
             base: 0x62,
-            size: 5,
+            size: 2,
+        },
+        IoRange {
+            base: 0x66,
+            size: 2,
         },
         IoRange {
             base: 0x200,
@@ -44,10 +56,6 @@ pub const ESPI: Config = Config {
         IoRange {
             base: 0x800,
             size: 0x100,
-        },
-        IoRange {
-            base: 0xe00,
-            size: 0x200,
         },
     ],
     port80: true,
@@ -70,6 +78,8 @@ pub const ESPI: Config = Config {
 /// and I2C3 (touchpad, 2Ch), as coreboot's lotus devicetree enables them.
 pub const I2C: u32 = 1 << 5 | 1 << 6 | 1 << 8;
 
+/// Base USB2 PHY tuning from the Framework 16 4.05 firmware's
+/// `FCH_USB_OEM_PLATFORM_TABLE` (ports 1-3).
 const USB2: Usb2Phy = Usb2Phy {
     compdistune: 1,
     pllbtune: 1,
@@ -77,16 +87,24 @@ const USB2: Usb2Phy = Usb2Phy {
     pllptune: 0xc,
     sqrxtune: 2,
     txfslstune: 1,
-    txpreempamptune: 3,
+    txpreempamptune: 1,
     txpreemppulsetune: 0,
     txrisetune: 1,
     txvreftune: 3,
     txhsxvtune: 3,
     txrestune: 2,
 };
-/// The USB4 ports' USB2 (JUSBC1, JUSBC6).
-const USB2_USB4: Usb2Phy = Usb2Phy {
+/// Port 0 and USB4 port 7 (JUSBC6).
+const USB2_HIGH_VREF: Usb2Phy = Usb2Phy {
+    compdistune: 2,
+    txpreempamptune: 3,
+    txvreftune: 6,
+    ..USB2
+};
+/// USB4 port 6 (JUSBC1).
+const USB2_USB4_P6: Usb2Phy = Usb2Phy {
     compdistune: 3,
+    txpreempamptune: 3,
     txvreftune: 6,
     ..USB2
 };
@@ -97,14 +115,34 @@ const USB3: Usb3Phy = Usb3Phy {
     tx_vboost_lvl: 5,
 };
 
-/// Every controller and router on; the PHY tuning of coreboot's lotus
-/// devicetree (its "TODO: proper PHY tuning", what unit 516 runs); the PD
-/// controllers interrupt for HC0 and both USB4 PHYs (Framework's PCD
+/// Every controller and router on; per-port PHY tuning from the Framework
+/// 16 4.05 firmware (`FCH_USB_OEM_PLATFORM_TABLE`, version 0x0f.0x01); the
+/// PD controllers interrupt for HC0 and both USB4 PHYs (Framework's PCD
 /// default 0Dh, `typec-display/opus` §4).
 pub const USB: Policy = Policy {
+    over_current_low: true,
+    usb4: [Usb4 {
+        p4_power_gating: true,
+        ..Usb4::DEFAULT
+    }; 2],
     pd_interrupt: 0x0d,
     phy: Some(Phy {
-        usb2: [USB2, USB2, USB2, USB2, USB2, USB2, USB2_USB4, USB2_USB4],
+        usb2: [
+            USB2_HIGH_VREF,
+            USB2,
+            USB2,
+            USB2,
+            Usb2Phy {
+                txpreempamptune: 3,
+                ..USB2
+            },
+            Usb2Phy {
+                txpreempamptune: 2,
+                ..USB2
+            },
+            USB2_USB4_P6,
+            USB2_HIGH_VREF,
+        ],
         usb3: [USB3; 3],
         combo: [0; 3],
     }),

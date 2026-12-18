@@ -51,6 +51,7 @@ pub const IOHC: u32 = 0x13b1_0000;
 /// go to the root bridge's non-PCI MMIO ([`fstart_driver_amd::nbio::phx::Bars`]).
 pub const NBIO: fstart_driver_amd::nbio::phx::Config = fstart_driver_amd::nbio::phx::Config {
     iommu: true,
+    mp2: false,
     ioapic_id: 1,
 };
 
@@ -58,45 +59,27 @@ pub const NBIO: fstart_driver_amd::nbio::phx::Config = fstart_driver_amd::nbio::
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub fch: FchConfig,
+    /// Free space in the donor's lower flash page.
+    pub flash: super::Flash,
+    /// Board ACPI method taking 1 on standby entry and 0 on resume.
+    pub standby_hook: Option<&'static str>,
     /// What the board wires to each DDI, for the video BIOS amdgpu gets.
     pub ddis: [fstart_driver_amd::gfx::phx::Ddi; fstart_driver_amd::gfx::phx::DDIS],
-    /// The version of the SMU's BIOS interface table the image's PMFW
-    /// takes: 18 in the Framework 16 4.05 image, 15 in the K11's.
-    pub smu_table_version: u32,
+    pub power: fstart_driver_amd::smu::v13_0_4::power::Config,
     /// The FCH I2C controllers the OS gets, with the devices on them.
     pub i2c: &'static [I2cBus],
+    /// Optional ACP 6.3 audio pad mux configuration (`ACP_PIN_CONFIG`).
+    pub acp_pin_config: Option<fstart_driver_amd::acp::PinConfig>,
+    /// HDA codec verb tables loaded into the internal HD Audio controller (`1022:15e3`).
+    pub hda_codecs: &'static [fstart_driver_hda::CodecTable],
 }
 
 /// An FCH I2C controller (0-3) and the devices on it, for ACPI.
 #[derive(Debug, Clone, Copy)]
 pub struct I2cBus {
     pub controller: u8,
-    pub devices: &'static [I2cDevice],
-}
-
-/// A device on an FCH I2C controller.
-#[derive(Debug, Clone, Copy)]
-pub struct I2cDevice {
-    /// ACPI NameSeg.
-    pub name: &'static str,
-    /// Hardware ID, then compatible IDs.
-    pub ids: &'static [&'static str],
-    pub address: u16,
     pub speed_hz: u32,
-    /// The level interrupt on an FCH GPIO pad: `(pin, active_low)`.
-    pub interrupt: Option<(u16, bool)>,
-    /// HID over I2C: the register of the HID descriptor.
-    pub hid_descriptor: Option<u16>,
-}
-
-/// Board outputs held low during MPIO configuration and released before
-/// the FCH's PCIe reset lines. Delays are relative to the PERST callout.
-#[derive(Debug, Clone, Copy)]
-pub struct SlotPower {
-    pub pins: &'static [u8],
-    pub before_power_ms: u32,
-    pub settle_ms: u32,
-    pub after_reset_ms: u32,
+    pub devices: &'static [crate::board::i2c::Device],
 }
 
 /// The FCH setup: before and right after the console, and the board's
@@ -107,8 +90,6 @@ pub struct FchConfig {
     pub console_uart: u8,
     /// GPIO tables programmed in [`crate::soc::Init::init_fch`], in order.
     pub early_gpios: &'static [&'static [Pad]],
-    /// Optional slot power sequencing between MPIO configuration and training.
-    pub slot_power: Option<SlotPower>,
     /// The ACPI fixed I/O and SMI command port.
     pub acpi: AcpiIo,
     /// The eSPI link to the board's EC or Super I/O, after the GPIOs.
@@ -123,4 +104,8 @@ pub struct FchConfig {
     /// (`fstart_driver_amd::fch::aml::FchAcpi`). Empty leaves the table as
     /// it is.
     pub irq_routes: &'static [fstart_driver_amd::fch::irq::Route],
+    /// Persist APOB NV to flash (when changed) and sign off ABL memory-context
+    /// restore in CMOS bank 1 `0x0D` at `boot_done` (for images that keep the
+    /// vendor APCB).
+    pub memory_restore_signoff: bool,
 }

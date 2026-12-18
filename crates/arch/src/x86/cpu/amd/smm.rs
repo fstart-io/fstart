@@ -120,7 +120,8 @@ unsafe fn program_cpu(base: u64, mask: u64, smbase: u64) -> [u64; 4] {
     cpu.reg(SMM_ADDR).set(base);
     cpu.reg(SMM_MASK).set(mask);
     cpu.reg(SMM_BASE).set(smbase);
-    cpu.reg(HWCR).modify(Hwcr::SMM_LOCK::SET);
+    cpu.reg(HWCR)
+        .modify(Hwcr::SMM_LOCK::SET + Hwcr::SMM_BASE_LOCK::SET);
     [
         cpu.reg(SMM_ADDR).get(),
         cpu.reg(SMM_MASK).get(),

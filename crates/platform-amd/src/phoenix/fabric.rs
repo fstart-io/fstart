@@ -6,7 +6,7 @@
 //! bridge's non-PCI MMIO ([`nbio::phx`]). The checkpoint log shows the
 //! routes as the DF has them afterwards and where the NBIO blocks decode.
 use super::{ECAM, ECAM_BUSES, NBIO, Phoenix};
-use crate::soc::{Ctx, Fabric, Hw, Init};
+use crate::soc::{Ctx, Fabric, Init};
 use fstart_core::description::PciRootInfo;
 use fstart_driver_amd::{
     df::{RootBridge, plan, plan::RootBridgePlan, v4},
@@ -33,13 +33,6 @@ impl Routed {
             segments: 1,
             bridges: core::slice::from_ref(&self.bridge),
         }
-    }
-
-    /// The legacy VGA ranges to the root bridge.
-    pub fn route_vga(&self, hw: &Hw<Phoenix>) {
-        // SAFETY: node 0's DF, BSP only.
-        let df = unsafe { v4::Df::new(hw.dies[0].pci(), 0) };
-        v4::route_vga(&df, self.bridge.fabric_id);
     }
 }
 

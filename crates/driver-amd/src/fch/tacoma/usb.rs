@@ -56,15 +56,11 @@ register_bitfields![u32,
     pub Guard [
         SKIP_CONTROLLERS OFFSET(9) NUMBITS(1) [],
         SKIP_PHY OFFSET(10) NUMBITS(1) []
-    ],
-    /// An NBIF function's strap: EXIST.
-    pub Strap [EXIST OFFSET(28) NUMBITS(1) []],
-    /// IOHC bridge control of a USB4 router's PCIe tunnel bridge.
-    pub BridgeControl [
-        BRIDGE_DISABLE OFFSET(0) NUMBITS(1) [],
-        CONFIG_DISABLE OFFSET(2) NUMBITS(1) []
     ]
 ];
+
+pub use crate::nbio::iohc::IohcBridgeCntl as BridgeControl;
+pub use crate::nbio::nbif::FUNC_STRAP0 as Strap;
 
 pub const GUARD: SmnReg<Guard::Register> = SmnReg::new(0x0381_0a84);
 /// The NBIF straps of HC0, HC1, HC3, HC4 and the routers 0 and 1.
@@ -223,6 +219,16 @@ impl Usb4 {
     fn routed(&self) -> bool {
         self.enable && self.router
     }
+
+    /// USB_INIT starts the host router only on a SuperSpeed-capable port.
+    pub const fn nhi(&self) -> bool {
+        self.enable && self.router && !self.no_superspeed
+    }
+
+    /// A visible PCIe tunnel needs a router, a tunnel and its adapter.
+    pub const fn pcie(&self) -> bool {
+        self.nhi() && !self.no_pcie_tunnel && !self.hide_pcie
+    }
 }
 
 /// A board's USB (openSIL `FCHUSB_INPUT_BLK`; Framework's FchTacomaPei
@@ -332,10 +338,18 @@ impl Usb {
         let guard = read(smn, GUARD)?;
         for (on, strap) in [(p.xhci[0], STRAP_HC0), (p.xhci[1], STRAP_HC1)]
             .into_iter()
-            .chain((0..2).map(|r| (p.usb4[r].routed(), STRAP_ROUTER[r])))
+            .chain((0..2).map(|r| (p.usb4[r].nhi(), STRAP_ROUTER[r])))
         {
             if !on {
                 hide(smn, strap)?;
+            }
+        }
+        for (r, router) in p.usb4.iter().enumerate() {
+            if !router.enable || !router.xhci {
+                hide(smn, [STRAP_HC3, STRAP_HC4][r])?;
+            }
+            if !router.pcie() {
+                bridge_off(smn, r)?;
             }
         }
         let mut stream = Stream { smu, sent: 0 };
@@ -365,19 +379,14 @@ impl Usb {
             if guard.is_set(Guard::SKIP_CONTROLLERS) {
                 return Err(Error::Skipped);
             }
-            usb4(p, smn, &mut stream, guard.is_set(Guard::SKIP_PHY))?;
+            usb4(p, &mut stream, guard.is_set(Guard::SKIP_PHY))?;
             for (r, router) in p.usb4.iter().enumerate().filter(|(_, r)| r.enable) {
                 init[0] |= u32::from(router.phy) << (24 + r);
-                if router.router && !router.no_superspeed {
+                if router.nhi() {
                     init[0] |= 1 << (16 + r);
-                }
-                if !router.router {
-                    bridge_off(smn, r)?;
                 }
                 if router.xhci {
                     init[0] |= 1 << (3 + r);
-                } else {
-                    hide(smn, [STRAP_HC3, STRAP_HC4][r])?;
                 }
                 init[3] |= u32::from(router.no_superspeed) << (24 + r);
                 init[2] |= u32::from(p.phy.map_or(0, |phy| phy.combo[1 + r] & 0xf)) << (8 * r);
@@ -433,7 +442,7 @@ fn hide(smn: &impl SmnAccess, strap: SmnReg<Strap::Register>) -> Result<(), Erro
 fn bridge_off(smn: &impl SmnAccess, r: usize) -> Result<(), Error> {
     read(smn, TUNNEL_BRIDGE[r])?;
     smn.reg(TUNNEL_BRIDGE[r])
-        .modify(BridgeControl::BRIDGE_DISABLE::SET + BridgeControl::CONFIG_DISABLE::SET);
+        .modify(BridgeControl::BRIDGE_DIS::SET + BridgeControl::CFG_DIS::SET);
     Ok(())
 }
 
@@ -487,9 +496,7 @@ const XHCI_C12C: u32 = 0xc12c;
 /// HC0, HC1 and their PHYs (openSIL `FchXhciInitBootProgramTc`).
 fn xhci(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Result<(), Error> {
     let hosts = [Host::Xhci0, Host::Xhci1];
-    // FchXhciCommonRegInitTc: what openSIL calls platform independent.
-    // 0x124790/0x124B8C/0x124B90 write bit 0 under mask bit 20, as
-    // openSIL and unit 516 sent them.
+    // FchXhciCommonRegInitTc: platform-independent PHY/xHCI init (vendor `FchTacomaPei.c:1808`).
     for (&host, _) in hosts.iter().zip(p.xhci).filter(|(_, on)| *on) {
         let b = |n: u32| 1 << n;
         for (group, reg, mask, value) in [
@@ -500,9 +507,9 @@ fn xhci(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Res
             (1, 0x16_8440, b(20), b(20)),
             (2, PORT_CONTROL, 0xf000, 0),
             (2, 0x12_478c, b(0), b(0)),
-            (2, 0x12_4790, b(20), b(0)),
-            (2, 0x12_4b8c, b(20), b(0)),
-            (2, 0x12_4b90, b(20), b(0)),
+            (2, 0x12_4790, b(0), b(0)),
+            (2, 0x12_4b8c, b(0), b(0)),
+            (2, 0x12_4b90, b(0), b(0)),
             (2, 0x12_4788, b(3), b(3)),
             (2, 0x12_4b88, b(3), b(3)),
             (3, 0xc1b0, b(29), b(29)),
@@ -582,7 +589,9 @@ fn xhci(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Res
     if p.xhci[0] {
         s.op(0xd0, Host::Xhci0, p.ddi_mode.into())?;
     }
-    s.send(DEBUG_CLOCK, [p.debug_clock_off.into(), 0, 0, 0])?;
+    if p.debug_clock_off {
+        s.send(DEBUG_CLOCK, [1, 0, 0, 0])?;
+    }
     if p.xhci[0] && p.pd_interrupt & 1 != 0 {
         s.op(0xe0, Host::Xhci0, 1)?;
     }
@@ -626,12 +635,7 @@ const GEN3_D8264: u32 = 0xd_8264;
 const GEN3_D8270: u32 = 0xd_8270;
 
 /// HC3, HC4, the routers and their PHYs (openSIL `FchCioInitBootProgramTc`).
-fn usb4(
-    p: &Policy,
-    smn: &impl SmnAccess,
-    s: &mut Stream<'_, impl SmuMessages>,
-    skip_phy: bool,
-) -> Result<(), Error> {
+fn usb4(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Result<(), Error> {
     let (usb2, usb3) = (u32::from(p.usb2_off), u32::from(p.usb3_off));
     for (r, host) in [Host::Xhci3, Host::Xhci4].into_iter().enumerate() {
         let off = usb2 >> (8 + 4 * r) & 1 | (usb3 >> (4 + 2 * r) & 1) << 16;
@@ -643,18 +647,12 @@ fn usb4(
     s.write(Host::Xhci3, 1, PORT_CONTROL, 1 << 16, (gen1 >> 3 & 1) << 16)?;
     s.write(Host::Xhci4, 1, PORT_CONTROL, 1 << 16, (gen1 >> 4 & 1) << 16)?;
     for (r, router) in p.usb4.iter().enumerate().filter(|(_, r)| r.routed()) {
-        if router.no_pcie_tunnel {
-            bridge_off(smn, r)?;
-        }
         let off = u32::from(router.no_usb3_tunnel)
             | u32::from(router.no_pcie_tunnel) << 8
             | u32::from(router.no_dp_tunnel) << 16;
         s.write(ROUTERS[r], 6, TUNNEL_OFF, 0x1_0101, off)?;
     }
     for (r, router) in p.usb4.iter().enumerate().filter(|(_, r)| r.routed()) {
-        if router.hide_pcie {
-            bridge_off(smn, r)?;
-        }
         let hidden = u32::from(router.hide_usb3)
             | u32::from(router.hide_pcie) << 8
             | u32::from(router.hide_dp) << 16;

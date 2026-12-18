@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! MPIO on the Phoenix die (Phoenix, Phoenix2, Hawk Point): the RS MPIO
-//! protocol ([`super::rs`]: the mailbox at SMN 0x0C9109C8, its doorbell
+//! protocol ([`super::mpio`]: the mailbox at SMN 0x0C9109C8, its doorbell
 //! at 0x0C910554, the ASK, the map/configure/PERST/train phases), with
 //! what Phoenix does differently, after openSIL `Mpio/Phx` (3mdeb
 //! 68ea1160, the code coreboot ran on Framework 16 unit 516):
@@ -25,7 +25,7 @@
 //!
 //! [`Controller`] runs the phases as a typestate; the register work around
 //! them is [`pcie`]'s.
-use super::rs::{
+use super::mpio::{
     ask::{self, Ask, Kind, Lane, LinkSpeed, Mapping, Status},
     mailbox::Poll,
     session::{self, CacheSync, Dma, Prepared, Session},
@@ -38,6 +38,8 @@ use heapless::Vec;
 
 pub mod ancillary;
 pub mod pcie;
+mod post;
+pub use post::{NvmeEndpoint, Post};
 pub mod strap;
 
 /// Root-port bridges of the die: six per wrapper.
@@ -52,12 +54,9 @@ pub const WRAPPERS: [(u8, u8); 2] = [(0, 19), (20, 27)];
 pub const NATIVE_DEVFNS: [u8; MAX_PORTS] = [
     0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
 ];
-/// GLOBAL_CONFIG's power management word with openSIL's Phoenix defaults
-/// (`CfgDxioClockGating`, `CfgDxioRefClkShutDown`,
-/// `CfgDxioPmaPowerGating`, `CfgDxioPmaClockGating`,
-/// `CfgDxioStaticPowerGating`): clock gating, static power gating, refclk
-/// shutdown, PMA power and clock gating. The unit's log: `0xc1 | 0x37`.
-pub const POWER: u32 = 1 | 1 << 1 | 1 << 2 | 1 << 4 | 1 << 5;
+/// GLOBAL_CONFIG's power management word (FW16 4.05 `AmdNbioPei`: `0xc1 | 0x27`):
+/// clock gating, static power gating, refclk shutdown, and PMA clock gating.
+pub const POWER: u32 = 1 | 1 << 1 | 1 << 2 | 1 << 5;
 /// An ASK's link state after training (openSIL `LINK_TRAINED`).
 pub const TRAINED: u32 = 6;
 
@@ -106,24 +105,11 @@ impl LaneMap {
     }
 }
 
-/// Which ASPM states a port supports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Aspm {
-    Disabled,
-    L0s,
-    L1,
-    L0sL1,
-}
-impl Aspm {
-    pub const fn l1(self) -> bool {
-        matches!(self, Self::L1 | Self::L0sL1)
-    }
-}
+pub use fstart_pci::pcie::Aspm;
 
 /// A board's PCIe port, as coreboot's `drivers/amd/opensil/mpio` chip
 /// describes it: package lanes, the root port's devfn, ASPM, clock PM and
-/// its FCH clock request. No hotplug, L1 substates or EQ overrides: no
-/// Phoenix board here has them.
+/// its FCH clock request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port {
     pub start: u8,
@@ -131,7 +117,14 @@ pub struct Port {
     pub device: u8,
     pub function: u8,
     pub aspm: Aspm,
+    /// Enable PCI-PM and ASPM L1.1/L1.2 substates (`MpioCfgPointsPhx.c`).
+    pub l1ss: bool,
     pub clock_pm: bool,
+    /// Leave the link to the OS on S0i3 exit: MPIO doesn't retrain it
+    /// (`0x24` action 3, the vendor's per-board `$A33` port list). Set it
+    /// where the OS powers the slot back on (D3cold), or MPIO waits out
+    /// its link timeout on every resume.
+    pub skip_s0i3_retrain: bool,
     /// The FCH GPP clock request line (CLK_REQn) of the port's reference
     /// clock. MPIO doesn't take it: the FCH's clock setup does.
     pub clk_req: u8,
@@ -154,6 +147,10 @@ pub struct Policy {
     pub ten_bit_tag: bool,
     /// Subsystem vendor, device of every root port.
     pub subsystem: (u16, u16),
+    /// Append the enabled USB4-over-PCIe ASKs (lanes 30 and 34, Gen1)
+    /// and their controller strap lists (openSIL `Usb4LaneNumberCfgPhx` +
+    /// `MpioCfgAddUsb4CtrllerStrapList`).
+    pub usb4_pcie: [bool; 2],
 }
 impl Policy {
     /// What coreboot's lotus port ran: openSIL's Phoenix defaults
@@ -170,6 +167,7 @@ impl Policy {
         dlf_exchange: true,
         ten_bit_tag: true,
         subsystem: (0x1022, 0x1453),
+        usb4_pcie: [false; 2],
     };
 }
 
@@ -198,7 +196,7 @@ impl Engine {
         }
     }
     pub const fn devfn(&self) -> u8 {
-        self.port.device << 3 | self.port.function
+        fstart_pci::devfn(self.port.device, self.port.function)
     }
 }
 
@@ -266,8 +264,9 @@ impl Plan {
             // Capacity checked above.
             let _ = engines.push(engine);
         }
-        let (stream, indices) = ancillary::build(policy, &engines).map_err(|_| Error::Ancillary)?;
-        let mut asks: Vec<Ask, MAX_PORTS> = Vec::new();
+        let (stream, indices, usb4_indices) =
+            ancillary::build_with_usb4(policy, &engines).map_err(|_| Error::Ancillary)?;
+        let mut asks: Vec<Ask, { MAX_PORTS + 2 }> = Vec::new();
         for (engine, &index) in engines.iter().zip(&indices) {
             let mapping = Mapping {
                 root_index: 0,
@@ -293,6 +292,33 @@ impl Plan {
             };
             let ask = ask::encode(mapping, &port, index).map_err(Error::Ask)?;
             let _ = asks.push(ask);
+        }
+        for (lane, index) in [30u8, 34].into_iter().zip(usb4_indices) {
+            if let Some(index) = index {
+                let mapping = Mapping {
+                    root_index: 0,
+                    wrapper: 0,
+                    start: lane,
+                    end: lane,
+                    reversed: false,
+                };
+                let port = ask::Port {
+                    start: lane,
+                    end: lane,
+                    kind: Kind::Pcie,
+                    gpio_group: 0,
+                    present: true,
+                    device: 0,
+                    function: 0,
+                    max_speed: LinkSpeed::Gen1,
+                    target_speed: LinkSpeed::Auto,
+                    compliance: false,
+                    early_train: false,
+                    hotplug: 0,
+                };
+                let ask = ask::encode(mapping, &port, index).map_err(Error::Ask)?;
+                let _ = asks.push(ask);
+            }
         }
         let prepared = Prepared::phoenix(&asks, &stream, POWER).map_err(Error::Session)?;
         Ok(Self { engines, prepared })
@@ -322,9 +348,21 @@ impl Binding {
 }
 
 /// Match MPIO's `asks` to the board's `engines` (same order, as sent) and
-/// place each (openSIL `MpioPortMapping`, `PcieMapPortPciAddress`).
+/// place each (openSIL `MpioPortMapping`, `PcieMapPortPciAddress`). Trailing
+/// USB4-over-PCIe ASKs (lanes 30 and 34) are skipped as in openSIL
+/// `MpioMappingResults.c`.
 pub fn bind(engines: &[Engine], asks: &[Ask]) -> Result<Vec<Binding, MAX_PORTS>, Error> {
-    if engines.len() != asks.len() {
+    let Some(tunnels) = asks.get(engines.len()..) else {
+        return Err(Error::Unmatched);
+    };
+    let lane = |ask: &Ask| ask.lane().read(Lane::START);
+    let valid = match tunnels {
+        [] => true,
+        [one] => matches!(lane(one), 30 | 34),
+        [first, second] => lane(first) == 30 && lane(second) == 34,
+        _ => false,
+    };
+    if !valid {
         return Err(Error::Unmatched);
     }
     let mut bindings: Vec<Binding, MAX_PORTS> = Vec::new();
@@ -381,7 +419,6 @@ pub struct Mapped;
 pub struct Configured;
 pub struct Reset;
 pub struct Trained;
-pub struct Done;
 
 /// The die's MPIO controller through the phases openSIL's `MpioEarlyInitV1`
 /// runs on Phoenix. A failed request poisons it: the DMA window stays the
@@ -496,11 +533,18 @@ impl<A: SmnAccess> Controller<A, Reset> {
 
 impl<A: SmnAccess> Controller<A, Trained> {
     /// The trained ASKs back to MPIO.
-    pub async fn finish(mut self, timer: &dyn Timer) -> Result<Controller<A, Done>, Error> {
-        self.session
+    pub async fn finish(
+        self,
+        resets: &[crate::fch::songshan::Perst],
+        timer: &dyn Timer,
+    ) -> Result<Post<A>, Error> {
+        let (smn, mailbox) = self
+            .session
             .return_asks(timer)
             .await
             .map_err(Error::Session)?;
-        Ok(self.next())
+        let mut post = Post { smn, mailbox };
+        post.reset_policy(resets, timer).await;
+        Ok(post)
     }
 }

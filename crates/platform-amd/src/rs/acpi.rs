@@ -7,7 +7,7 @@
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, prt::Bridge};
 use fstart_acpi::fadt::{Flags, PmProfile};
 use fstart_acpi::platform::{ResetReg, X86Fadt};
-use fstart_driver_amd::dxio::rs::ports::NATIVE_DEVFNS;
+use fstart_driver_amd::dxio::mpio::ports::NATIVE_DEVFNS;
 use fstart_driver_amd::fch::acpimmio::AcpiPorts;
 use fstart_driver_amd::nbio::ioapic::nbio_ioapic_id;
 use fstart_driver_amd::nbio::rs::ROUTES;
@@ -88,6 +88,8 @@ pub const fn soc(pmbase: u16, legacy: bool) -> SocAcpi {
         xhci: None,
         sleep_states: &[(0, 0), (5, S5_SLEEP_TYPE)],
         socket_distance: 12,
+        usb4_osc: false,
+        pci_dep: None,
     }
 }
 

@@ -80,8 +80,8 @@ pub fn dimms(
     ),
     ApobError,
 > {
-    use super::ddr5::{inventory_from, read_brh};
-    let memory = read_brh(apob)?;
+    use super::ddr5::{inventory_from, read_all};
+    let memory = read_all(apob)?;
     Ok((inventory_from(&memory)?, memory.ecc_capable))
 }
 

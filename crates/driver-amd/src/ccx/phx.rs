@@ -182,6 +182,10 @@ pub struct Threads {
     pub cc6: bool,
     /// The I/O range the C-state requests use (`_CST`, openSIL 813h).
     pub cstate_io_base: u16,
+    /// CCP MMIO BAR (`0x13b1_02d8/dc` & `!0xf_ffff`) loaded into
+    /// `PSP_ADDRESS` (`MSR 0xC001_10A2`) on every thread so APs can execute
+    /// `RDRAND`/`RDSEED` (vendor `AmdPspDxeV2Phx` `0x0d40`).
+    pub psp_addr: Option<u64>,
 }
 
 /// DC_CFG (Core::X86::Msr::DC_CFG) and L2_PREFETCH_CFG.
@@ -259,6 +263,9 @@ pub fn thread_init<M: MsrAccess>(threads: &Threads, cpu: &M) -> bool {
     cpu.reg(CSTATE_BASE_ADDR)
         .write(CstateBaseAddr::CSTATE_ADDR.val(threads.cstate_io_base.into()));
     cpu.reg(TW_CFG).modify(TwCfg::COMBINE_CR0_CD::SET);
+    if let Some(bar) = threads.psp_addr {
+        cpu.reg(msr::PSP_ADDRESS).set(bar);
+    }
     if let Some(name) = &threads.name {
         brand::write(cpu, name);
     }

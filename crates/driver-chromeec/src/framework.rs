@@ -3,6 +3,9 @@
 //! `zephyr/program/framework`) the firmware sends at boot and at the OS's
 //! ACPI-mode switch. Framework's NPCX ECs map the memory map at
 //! [`MEMMAP`], not at the Chromebooks' [`crate::MEMMAP`].
+#[cfg(feature = "acpi")]
+pub mod acpi;
+
 use crate::{Ec, Error, Io};
 use fstart_core::services::Timer;
 

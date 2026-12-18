@@ -3,7 +3,7 @@
 //! all-port, controller and per-port strap lists MPIO applies itself
 //! (openSIL `MpioCfgAddStrapListPhx` and its callbacks, `InitGlobal-
 //! AncillaryData`). RS sends PHY and speed records instead
-//! ([`super::super::rs::ancillary`]); Phoenix boards have none, so this
+//! ([`super::super::mpio::ancillary`]); Phoenix boards have none, so this
 //! stream has the strap lists only.
 //!
 //! Record indices are dwords from the stream's start, its one-dword header
@@ -106,12 +106,60 @@ fn controller(policy: &Policy, wrapper: u8) -> [(u16, u32); 26] {
     ]
 }
 
-/// The per-port straps of `engine`: its ASPM L1 support, nothing else on
-/// a port without L1 substates or EQ preset masks.
+/// The two USB4-over-PCIe controller strap lists (openSIL `USB4CtrllerStraps`,
+/// `MpioCfgPointsPhx.c`): `SDP_UNIT_ID` (`0x7c`) is `0x22` for router 0 and
+/// `0x26` for router 1.
+fn usb4_controller(router: u8) -> [(u16, u32); 26] {
+    [
+        (strap::SDP_UNIT_ID, if router == 0 { 0x22 } else { 0x26 }),
+        (0x006, 1),
+        (strap::TPH, 1),
+        (0x014, 0),
+        (0x015, 0),
+        (0x016, 0),
+        (0x021, 1),
+        (0x04a, 1),
+        (0x04b, 1),
+        (0x05f, 0),
+        (0x060, 0),
+        (0x088, 1),
+        (0x089, 1),
+        (strap::SUBSYS_DEVICE, 0x1453),
+        (0x0fd, 0),
+        (0x10b, 2),
+        (0x10c, 7),
+        (0x114, 0),
+        (0x13f, 1),
+        (0x140, 1),
+        (0x145, 1),
+        (0x146, 1),
+        (0x154, 0xff),
+        (0x163, 1),
+        (0x164, 1),
+        (0x06f, 0),
+    ]
+}
+
+/// The per-port straps of `engine`: its ASPM L1 support and optional L1.1/L1.2
+/// substates (openSIL `MpioCfgPointsPhx.c`).
 fn per_port(engine: &Engine) -> Vec<(u16, u32), 11> {
     let port = &engine.port;
     let mut straps = Vec::new();
     let _ = straps.push((strap::PM_SUPPORT, u32::from(port.aspm.l1()) << 1));
+    if port.l1ss {
+        for pair in [
+            (strap::PM_L1_2, 1),
+            (strap::ASPM_L1_2, 1),
+            (strap::PM_L1_1, 1),
+            (strap::ASPM_L1_1, 1),
+            (strap::L1SS_SUPPORT, 1),
+            (strap::L1SS_CM_RESTORE_TIME, 0x0a),
+            (strap::L1SS_T_PWR_ON_SCALE, 1),
+            (strap::L1SS_T_PWR_ON_VALUE, 0x0f),
+        ] {
+            let _ = straps.push(pair);
+        }
+    }
     straps
 }
 
@@ -121,9 +169,26 @@ pub fn build(
     policy: &Policy,
     engines: &[Engine],
 ) -> Result<(Vec<u32, MAX_DWORDS>, Vec<u16, { super::MAX_PORTS }>), Capacity> {
+    let (stream, indices, _) = build_with_usb4(policy, engines)?;
+    Ok((stream, indices))
+}
+
+/// Output of [`build_with_usb4`]: ancillary dword stream, per-engine record
+/// indices, and optional wrapper-0 USB4 controller strap record indices.
+pub type BuiltWithUsb4 = (
+    Vec<u32, MAX_DWORDS>,
+    Vec<u16, { super::MAX_PORTS }>,
+    [Option<u16>; 2],
+);
+
+/// As [`build`], but also emits the selected routers'
+/// USB4-over-PCIe controller strap lists on wrapper 0 (openSIL
+/// `MpioCfgAddUsb4CtrllerStrapList`) and returns their record indices.
+pub fn build_with_usb4(policy: &Policy, engines: &[Engine]) -> Result<BuiltWithUsb4, Capacity> {
     let mut stream = Stream(Vec::new());
     stream.push(0)?;
     let mut indices: Vec<u16, { super::MAX_PORTS }> = engines.iter().map(|_| 0).collect();
+    let mut usb4_indices = [None; 2];
     for wrapper in 0..super::WRAPPERS.len() as u8 {
         let list = stream.at();
         stream.push(header(ANC_LIST, 3))?;
@@ -157,9 +222,16 @@ pub fn build(
                 at
             };
         }
+        if wrapper == 0 {
+            for (i, slot) in usb4_indices.iter_mut().enumerate() {
+                if policy.usb4_pcie[i] {
+                    *slot = Some(stream.list(CONTROLLER, &usb4_controller(i as u8))?);
+                }
+            }
+        }
         stream.0[usize::from(list) + 1] = u32::from(ctrl) | u32::from(all) << 16;
         stream.0[usize::from(list) + 2] = u32::from(first);
     }
     stream.0[0] = header(ANCILLARY, stream.0.len() as u8);
-    Ok((stream.0, indices))
+    Ok((stream.0, indices, usb4_indices))
 }

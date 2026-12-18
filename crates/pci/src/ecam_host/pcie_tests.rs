@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::alloc::vec::Vec;
-use super::pcie::{FabricPolicy, MaxReadRequest};
+use super::pcie::{FabricPolicy, LinkPower, MaxReadRequest};
 use super::tests::{Clock, test_pci_with_buses};
 use super::{PciEcam, PciHotplugPort};
 use crate::PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE::Value as Kind;
@@ -111,7 +111,7 @@ fn a_link_gets_its_payload_size_its_clock_and_what_the_policy_opts_into() {
     endpoint.write32(0x100, u32::from(PCI_EXT_CAP_ID_ARI) | 1 << 16);
     pci.enumerate_and_allocate(None).unwrap();
 
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle());
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| None);
 
     assert_eq!((mps(port), mps(endpoint)), (1, 1));
     assert_eq!((mrrs(port), mrrs(endpoint)), (0, 2));
@@ -138,10 +138,9 @@ fn a_link_gets_its_payload_size_its_clock_and_what_the_policy_opts_into() {
     let opted_in = FabricPolicy {
         ari: true,
         acs: true,
-        aspm: true,
         ..FabricPolicy::SERVER
     };
-    let report = pci.configure_pcie(&opted_in, &idle());
+    let report = pci.configure_pcie(&opted_in, &idle(), |_| Some(LinkPower::ASPM));
 
     assert!(DevCtl2::ARI_FORWARDING.is_set(port.read16(CAP + PCI_EXP_DEVCTL2)));
     assert_eq!(port.read16(ACS + PCI_ACS_CONTROL), ISOLATION);
@@ -198,7 +197,15 @@ fn a_hot_plug_slot_keeps_the_payload_size_of_its_hierarchy() {
             mrrs: None,
             ..FabricPolicy::SERVER
         };
-        let report = pci.configure_pcie(&policy, &idle());
+        let report = pci.configure_pcie(&policy, &idle(), |root| {
+            // The downstream link must inherit the slot's restrictions.
+            assert_eq!(root, functions[0].address());
+            Some(LinkPower {
+                aspm: super::pcie::Aspm::L0s,
+                ..LinkPower::ASPM
+            })
+        });
+        assert_eq!(functions.map(aspm), [1; 4]);
         (functions.map(mps), report.mps_updated, ram)
     };
 
@@ -226,7 +233,7 @@ fn no_read_request_size_leaves_the_endpoints_theirs() {
         mrrs: None,
         ..FabricPolicy::SERVER
     };
-    let report = pci.configure_pcie(&policy, &idle());
+    let report = pci.configure_pcie(&policy, &idle(), |_| None);
 
     assert_eq!(mrrs(endpoint), MaxReadRequest::Bytes256 as u16);
     assert_eq!(report.mps_updated, 0);
@@ -267,7 +274,7 @@ fn a_link_finishes_training_before_it_is_retrained() {
         }
     });
 
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &clock);
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &clock, |_| None);
 
     assert!(!early.load(Ordering::Relaxed));
     assert!(LinkCtl::RETRAIN_LINK.is_set(port.read16(CAP + PCI_EXP_LNKCTL)));
@@ -279,7 +286,7 @@ fn a_link_finishes_training_before_it_is_retrained() {
 fn a_link_that_stays_in_training_keeps_its_clock_configuration() {
     let (pci, _ram, port, endpoint) = training();
 
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle());
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| None);
 
     assert_eq!(report.links_retrained, 0);
     assert!(!common_clock(port) && !common_clock(endpoint));
@@ -305,7 +312,7 @@ fn a_link_that_does_not_retrain_gets_its_clock_configuration_back() {
             );
         }
     });
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &clock);
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &clock, |_| None);
 
     assert!(LinkCtl::RETRAIN_LINK.is_set(port.read16(CAP + PCI_EXP_LNKCTL)));
     assert_eq!(report.links_retrained, 0);
@@ -325,7 +332,7 @@ fn a_link_that_is_not_active_again_gets_its_clock_configuration_back() {
     );
     pci.enumerate_and_allocate(None).unwrap();
 
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle());
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| None);
 
     assert!(LinkCtl::RETRAIN_LINK.is_set(port.read16(CAP + PCI_EXP_LNKCTL)));
     assert_eq!(report.links_retrained, 0);
@@ -337,7 +344,7 @@ fn a_link_that_is_not_active_again_gets_its_clock_configuration_back() {
         CAP + PCI_EXP_LNKSTA,
         LinkStatus::DLL_ACTIVE::SET.modify(status),
     );
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle());
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| None);
 
     assert_eq!(report.links_retrained, 1);
     assert!(common_clock(port) && common_clock(endpoint));
@@ -359,11 +366,8 @@ fn a_link_to_a_function_without_the_capability_is_left_alone() {
     pci.enumerate_and_allocate(None).unwrap();
     assert_eq!(pci.device_count(), 3);
 
-    let policy = FabricPolicy {
-        aspm: true,
-        ..FabricPolicy::SERVER
-    };
-    let report = pci.configure_pcie(&policy, &idle());
+    let policy = FabricPolicy::SERVER;
+    let report = pci.configure_pcie(&policy, &idle(), |_| Some(LinkPower::ASPM));
 
     assert_eq!((report.links_retrained, report.aspm_configured), (0, 0));
     assert!(!common_clock(port) && !common_clock(endpoint));
@@ -382,9 +386,73 @@ fn reserved_payload_sizes_are_not_programmed() {
         mrrs: None,
         ..FabricPolicy::SERVER
     };
-    let report = pci.configure_pcie(&policy, &idle());
+    let report = pci.configure_pcie(&policy, &idle(), |_| None);
 
     assert_eq!((mps(port), mps(endpoint), report.mps_updated), (0, 0, 0));
+}
+
+#[test]
+fn switch_ltr_requires_the_complete_upstream_path() {
+    use super::pcie::Latency;
+    for root_supports_ltr in [false, true] {
+        let (mut pci, _ram) = empty();
+        let root = function(&pci, 0, Kind::RootPort, 2);
+        let upstream = function(&pci, 1, Kind::UpstreamPort, 2);
+        let downstream = function(&pci, 2, Kind::DownstreamPort, 2);
+        let endpoint = function(&pci, 3, Kind::Endpoint, 2);
+        if root_supports_ltr {
+            root.write32(CAP + PCI_EXP_DEVCAP2, DevCap2::LTR::SET.value);
+        }
+        for dev in [upstream, downstream, endpoint] {
+            dev.write32(CAP + PCI_EXP_DEVCAP2, DevCap2::LTR::SET.value);
+        }
+        pci.enumerate_and_allocate(None).unwrap();
+        pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| {
+            Some(LinkPower {
+                max_latency: Latency::ns(1_048_576),
+                ..LinkPower::ASPM
+            })
+        });
+        for dev in [root, upstream, downstream, endpoint] {
+            assert_eq!(
+                DevCtl2::LTR.is_set(dev.read16(CAP + PCI_EXP_DEVCTL2)),
+                root_supports_ltr,
+                "{:?}",
+                dev.address()
+            );
+        }
+    }
+}
+
+#[test]
+fn pci_pm_and_latency_do_not_require_aspm() {
+    use super::pcie::{Aspm, Latency};
+    use crate::{
+        PCI_EXT_CAP_ID_L1SS, PCI_EXT_CAP_ID_LTR, PCI_L1SS_CAP, PCI_L1SS_CAPABILITIES as Cap,
+        PCI_L1SS_CTL1, PCI_LTR_MAX_SNOOP,
+    };
+    let (mut pci, _ram) = empty();
+    let port = function(&pci, 0, Kind::RootPort, 2);
+    let ep = function(&pci, 1, Kind::Endpoint, 2);
+    for dev in [port, ep] {
+        dev.write32(CAP + PCI_EXP_DEVCAP2, DevCap2::LTR::SET.value);
+        dev.write32(0x100, u32::from(PCI_EXT_CAP_ID_LTR) | 0x1101_0000);
+        dev.write32(0x110, u32::from(PCI_EXT_CAP_ID_L1SS) | 0x0001_0000);
+        dev.write32(0x110 + PCI_L1SS_CAP, Cap::SUPPORTED::SET.value | 0xf);
+    }
+    pci.enumerate_and_allocate(None).unwrap();
+    pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| {
+        Some(LinkPower {
+            aspm: Aspm::Disabled,
+            max_latency: Latency::ns(1_048_576),
+            l1ss_threshold: Latency::ns(1_016_832),
+        })
+    });
+    assert_eq!(ep.read32(0x100 + PCI_LTR_MAX_SNOOP), 0x1001_1001);
+    for dev in [port, ep] {
+        assert_eq!(aspm(dev), 0);
+        assert_eq!(dev.read32(0x110 + PCI_L1SS_CTL1) & 0xf, 3);
+    }
 }
 
 #[test]
@@ -398,11 +466,10 @@ fn aspm_adds_to_the_states_a_link_has() {
     pci.enumerate_and_allocate(None).unwrap();
 
     let policy = FabricPolicy {
-        aspm: true,
         common_clock: false,
         ..FabricPolicy::SERVER
     };
-    let report = pci.configure_pcie(&policy, &idle());
+    let report = pci.configure_pcie(&policy, &idle(), |_| Some(LinkPower::ASPM));
 
     assert_eq!(report.aspm_configured, 1);
     assert_eq!((aspm(port), aspm(endpoint)), (0b11, 0b10));
@@ -422,13 +489,13 @@ fn the_errors_reported_to_a_root_port_are_aer_status_too() {
     }
     pci.enumerate_and_allocate(None).unwrap();
 
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle());
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| None);
 
     assert_eq!(report.aer_cleared, 1);
 
     // The number of its interrupt message is not an error.
     port.write32(AER + PCI_AER_ROOT_STATUS, 5 << 27);
-    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle());
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &idle(), |_| None);
 
     assert_eq!(report.aer_cleared, 0);
 }

@@ -3,7 +3,7 @@
 //! ([`crate::siena`], SP6), one socket each. They share their silicon
 //! steps, which take the SoC as a type ([`Variant`]): DF4 ([`df::v4`]) with
 //! the planner of the earlier fabrics, the RS NBIO of every IOS
-//! ([`nbio::rs`]), MPIO ([`dxio::rs`]), SMU v13, the Songshan FCH's USB
+//! ([`nbio::rs`]), MPIO ([`dxio::mpio`]), SMU v13, the Songshan FCH's USB
 //! ([`fch::songshan`]) and the RS cores ([`ccx::rs`]); the flow's services
 //! are the shared ones.
 //!
@@ -13,7 +13,7 @@
 //!
 //! [`df::v4`]: fstart_driver_amd::df::v4
 //! [`nbio::rs`]: fstart_driver_amd::nbio::rs
-//! [`dxio::rs`]: fstart_driver_amd::dxio::rs
+//! [`dxio::mpio`]: fstart_driver_amd::dxio::mpio
 //! [`fch::songshan`]: fstart_driver_amd::fch::songshan
 //! [`ccx::rs`]: fstart_driver_amd::ccx::rs
 pub mod acpi;
@@ -44,7 +44,7 @@ use crate::{
 use fstart_driver_amd::{
     ccx,
     df::v4::Ios,
-    dxio::rs::mailbox::Encoding,
+    dxio::mpio::mailbox::Encoding,
     fch::gpio::Pad,
     fch::songshan::{Perst, usb},
     nbio,
@@ -158,12 +158,12 @@ pub struct Mpio {
 /// wiring; a populated connector is not necessarily a PCIe endpoint.
 #[derive(Clone, Copy)]
 pub struct Lanes<'a> {
-    pub fixed: &'a [fstart_driver_amd::dxio::rs::session::Config<'a>],
+    pub fixed: &'a [fstart_driver_amd::dxio::mpio::session::Config<'a>],
     pub ubm: &'a [fstart_driver_amd::dxio::ubm::Connector],
 }
 
 impl<'a> Lanes<'a> {
-    pub const fn fixed(fixed: &'a [fstart_driver_amd::dxio::rs::session::Config<'a>]) -> Self {
+    pub const fn fixed(fixed: &'a [fstart_driver_amd::dxio::mpio::session::Config<'a>]) -> Self {
         Self { fixed, ubm: &[] }
     }
 }

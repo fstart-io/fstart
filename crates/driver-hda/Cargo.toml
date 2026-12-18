@@ -1,0 +1,20 @@
+[package]
+name = "fstart-driver-hda"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+embedded-hal.workspace = true
+fstart-arch = { workspace = true, features = ["x86_64"] }
+fstart-core.workspace = true
+fstart-log.workspace = true
+tock-registers.workspace = true
+ufmt.workspace = true
+
+[dev-dependencies]
+fstart-arch = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

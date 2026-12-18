@@ -24,12 +24,33 @@ const fn at<T>(offset: usize) -> Field<T> {
 }
 
 pub const VERSION: Field<u32> = at(0x000);
+pub const SUSTAINED_POWER_LIMIT: Field<u32> = at(0x004);
+pub const FAST_PPT_LIMIT: Field<u32> = at(0x008);
+pub const SLOW_PPT_LIMIT: Field<u32> = at(0x00c);
+pub const SYSTEM_TEMPERATURE_TRACKING: Field<u8> = at(0x014);
+pub const AA_MODE_EN: Field<u8> = at(0x017);
 pub const SW_SCI_GPE_ID: Field<u8> = at(0x045);
+/// `FCH_IOMUX_19` and `FCH_IOMUX_20`: pad mux functions PMFW restores on
+/// S0i3 exit (`0`: SMBUS1, `1`: I2C3, `2`: I3C3).
+pub const FCH_IOMUX_19_20: Field<[u8; 2]> = at(0x046);
+pub const STT_PCB_SENSOR_COUNT: Field<u8> = at(0x048);
+pub const STT_MIN_POWER_LIMIT: Field<u16> = at(0x04a);
+pub const STT_M1: Field<u16> = at(0x04c);
+pub const STT_M2: Field<u16> = at(0x04e);
+pub const STT_C_APU: Field<u16> = at(0x058);
+pub const STT_ALPHA_APU: Field<u16> = at(0x05c);
+pub const STT_SKIN_TEMPERATURE_LIMIT_APU: Field<u16> = at(0x060);
+pub const STT_ERROR_COEFF: Field<u16> = at(0x064);
+pub const STT_ERROR_RATE_COEFF: Field<u16> = at(0x066);
 /// `FanTable_Override` and the ten fields after it, in [`FanPolicy`] order.
 pub const FAN_TABLE: Field<[u8; 11]> = at(0x068);
 pub const CORE_DLDO_PSM_MARGIN: Field<u16> = at(0x084);
 pub const CORE_COUNT_CONTROL_EN: Field<u8> = at(0x09a);
 pub const STB_VERBOSITY_LEVEL: Field<u8> = at(0x0a9);
+/// `DfCstateConfigOverride` and the six DF C-state fields after it
+/// (`MmStutterOptEn`, `DceElptModeEn`, `PwrGateEn`, `FclkPwrDnEn`,
+/// `SelfRefrEn`, `UclkPwrDnEn`).
+pub const DF_CSTATE: Field<[u8; 7]> = at(0x0dc);
 /// `DfLightCstateConfigOverride` and the nine CCM monitor fields after it.
 pub const DF_LIGHT_CSTATE: Field<[u8; 10]> = at(0x0e4);
 pub const GFX_CLK_SOURCE: Field<u8> = at(0x109);
@@ -88,10 +109,13 @@ pub struct FanPolicy {
 #[derive(Clone)]
 pub struct PpTable(pub [u8; SIZE]);
 impl PpTable {
-    /// openSIL's `PPTableDefault` with `version`.
+    /// openSIL's `PPTableDefault` with `version` (matched against the
+    /// Framework 16 4.05 and K11 `AmdNbioPei` templates, which set
+    /// `DF_CSTATE = [1, 1, 0, 0, 1, 1, 1]` -> `D18F5x300 = 0x3500`).
     pub fn opensil_default(version: u32) -> Self {
         let mut table = Self([0; SIZE]);
         table.set(VERSION, version);
+        table.set(DF_CSTATE, [1, 1, 0, 0, 1, 1, 1]);
         table.set(DF_LIGHT_CSTATE, [1, 8, 2, 4, 2, 7, 6, 2, 3, 0]);
         table.set(APCC_ENABLE, 1);
         table.set(VDDCR_VDD_PSI7_EN, 1);

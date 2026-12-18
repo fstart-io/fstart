@@ -55,8 +55,8 @@ impl Host {
     /// The I/O port of the EC's memory map.
     pub const fn memmap(self) -> u16 {
         match self {
-            Self::Chromebook => 0x900,
-            Self::Framework => 0xe00,
+            Self::Chromebook => crate::MEMMAP,
+            Self::Framework => crate::framework::MEMMAP,
         }
     }
 

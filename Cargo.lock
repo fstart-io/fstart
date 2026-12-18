@@ -861,6 +861,7 @@ dependencies = [
  "fstart-core",
  "fstart-driver-amd",
  "fstart-driver-chromeec",
+ "fstart-driver-hda",
  "fstart-driver-uart",
  "fstart-log",
  "fstart-pci",
@@ -1516,6 +1517,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-driver-hda"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal",
+ "fstart-arch",
+ "fstart-core",
+ "fstart-log",
+ "tock-registers",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-driver-i2c"
 version = "0.1.0"
 dependencies = [
@@ -1533,6 +1546,7 @@ dependencies = [
  "fstart-arch",
  "fstart-core",
  "fstart-driver-flash-console",
+ "fstart-driver-hda",
  "fstart-driver-lenovo",
  "fstart-driver-rtc",
  "fstart-driver-spd",
@@ -1841,6 +1855,7 @@ dependencies = [
  "fstart-arch",
  "fstart-core",
  "fstart-driver-amd",
+ "fstart-driver-hda",
  "fstart-driver-i2c",
  "fstart-driver-ipmi",
  "fstart-driver-tpm",

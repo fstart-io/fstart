@@ -112,6 +112,7 @@ mod tests {
                 }),
                 threads_per_core: 2,
                 c2_latency_us: 400,
+                c3_latency_us: None,
             }),
             acpi_smi: Some(AcpiSmiConfig {
                 smi_cmd: smi::APM_CNT.into(),

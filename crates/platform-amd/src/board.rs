@@ -134,6 +134,9 @@ pub trait Board: 'static {
     /// of [`Self::SOCS`]. Its vendor's PSP and ABL firmware decide them,
     /// so they are the board's, not the SoC's defaults.
     const SP5_HALVES: Option<[crate::sp5::Half; 2]> = None;
+
+    /// Phoenix host plans and ACPI baselines use the stage's configuration.
+    const PHOENIX: Option<&'static crate::phoenix::Config> = None;
     /// Publish CPPC to the OS with the native (FFH) `_CPC` of every thread
     /// (`amd_pstate`), as the vendor's setup option does.
     const NATIVE_CPPC: bool = false;
@@ -190,6 +193,8 @@ pub trait Board: 'static {
         &[]
     }
 }
+
+pub mod i2c;
 
 /// A board's BMC report of a RAS event ([`Board::BMC_EVENT`]).
 pub type BmcEvent =

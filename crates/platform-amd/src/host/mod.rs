@@ -463,7 +463,12 @@ pub fn host<B: Board>() -> Result<Host, String> {
         }
         [SocId::Genoa] => crate::rs::host::host::<crate::genoa::Stones>(B::MAX_CPUS),
         [SocId::Siena] => crate::rs::host::host::<crate::siena::Dense>(B::MAX_CPUS),
-        [SocId::Phoenix] => crate::phoenix::host(B::MAX_CPUS),
+        [SocId::Phoenix] => crate::phoenix::host(
+            B::MAX_CPUS,
+            &B::PHOENIX
+                .ok_or("missing Phoenix board configuration")?
+                .flash,
+        ),
         _ => {
             return Err(format!(
                 "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena and Phoenix, or the SP3 SoCs",

@@ -136,6 +136,9 @@ pub const PCIE_RESETS: [crate::fch::songshan::Perst; 2] = [
     },
 ];
 
+/// Only AGPIO27 (`PCIE_RST1_L`), for boards holding AGPIO26 (`PCIE_RST0_L`) low.
+pub const PCIE_RST1: [crate::fch::songshan::Perst; 1] = [PCIE_RESETS[1]];
+
 #[cfg(test)]
 mod tests {
     use super::*;

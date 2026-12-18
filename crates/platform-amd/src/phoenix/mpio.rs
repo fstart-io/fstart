@@ -8,35 +8,96 @@ use super::Phoenix;
 use crate::soc::Ctx;
 use core::num::NonZeroU32;
 use fstart_driver_amd::df::BusRange;
+use fstart_driver_amd::dxio::mpio::{mailbox::Poll, session};
 use fstart_driver_amd::dxio::phx::{
     self, Binding, Controller, LaneMap, MAX_PORTS, Plan, Policy, Port, pcie,
 };
-use fstart_driver_amd::dxio::rs::{mailbox::Poll, session};
-use fstart_driver_amd::fch::{songshan, tacoma};
+use fstart_driver_amd::fch::{gpio::Pad, songshan, tacoma};
 use fstart_pci::config::PCI_EXPRESS_LINK_STATUS as LinkStatus;
-use fstart_pci::{EcamDevice, PCI_CAP_ID_PCIE, PCI_EXP_LNKSTA, PciAddress};
+use fstart_pci::{EcamDevice, PCI_CAP_ID_PCIE, PCI_EXP_LNKSTA, PciEcam, ecam::GlobalEcam};
 use heapless::Vec;
 use tock_registers::LocalRegisterCopy;
 
-/// The board's ports, in its order: coreboot numbers their slots from 1
-/// in this order.
-pub type Lanes<'a> = &'a [Port];
-
-/// A board port after training.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Link {
-    pub port: Port,
-    pub bridge: PciAddress,
-    /// MPIO's ASK state (6: trained, 8: training failed or empty slot).
-    pub state: u32,
-    /// The root port's link status: speed (1 = 2.5 GT/s ... 4 = 16 GT/s)
-    /// and width, if the link is up.
-    pub up: Option<(u8, u8)>,
+/// Board outputs released right before the FCH's PCIe reset lines during MPIO
+/// training (driven low earlier via `early_gpios`). Delays are relative to the
+/// PERST callout.
+#[derive(Debug, Clone, Copy)]
+pub struct SlotPower {
+    pub pins: &'static [u8],
+    pub before_power_ms: u32,
+    pub settle_ms: u32,
+    pub after_reset_ms: u32,
 }
 
-/// What training leaves: every board port's link.
+/// What the board hands to Phoenix MPIO link training: the PCIe ports,
+/// the FCH PERST# pins to release after MPIO's PERST phase (default:
+/// `PCIE_RST0_L` and `PCIE_RST1_L`), optional slot power sequencing,
+/// any board reset pads to program right before PERST# release, and
+/// whether to program `GPPCLKCNTRL` from `ports` (only for boards with
+/// verified `clk_req` mappings).
+#[derive(Clone, Copy)]
+pub struct Lanes<'a> {
+    pub ports: &'a [Port],
+    pub perst: &'a [songshan::Perst],
+    pub slot_power: Option<SlotPower>,
+    pub reset_pads: &'a [Pad],
+    pub gpp_clocks: bool,
+}
+
+impl<'a> Lanes<'a> {
+    pub const fn new(ports: &'a [Port]) -> Self {
+        Self {
+            ports,
+            perst: &tacoma::PCIE_RESETS,
+            slot_power: None,
+            reset_pads: &[],
+            gpp_clocks: false,
+        }
+    }
+}
+
+/// Each trained board port's physical MPIO assignment, in bridge order.
 pub struct Trained {
-    pub links: Vec<Link, MAX_PORTS>,
+    pub(super) bus: u8,
+    pub(super) ports: Vec<Binding, MAX_PORTS>,
+    pub(super) post: phx::Post<fstart_driver_amd::smn::Smn<GlobalEcam>>,
+}
+
+impl Trained {
+    pub(super) fn register_nvme(
+        &mut self,
+        pci: &PciEcam,
+        timer: &impl fstart_core::services::Timer,
+    ) {
+        use fstart_pci::{PCI_CAP_ID_PM, PCI_CLASS_REVISION, PCI_PM_CTRL};
+        let endpoints = self
+            .ports
+            .iter()
+            .filter(|port| port.trained())
+            .flat_map(|port| {
+                let root = fstart_pci::address(0, self.bus, port.engine.devfn());
+                // MPIO identifies an endpoint by its root port and function.
+                // A device beyond a switch cannot be encoded in this record.
+                pci.bridge_devices(root)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |addr| {
+                        let dev = pci.device(addr)?;
+                        if addr.device() != 0 || dev.read16(PCI_CLASS_REVISION + 2) != 0x0108 {
+                            return None;
+                        }
+                        let offset = dev.find_capability(PCI_CAP_ID_PM)? + PCI_PM_CTRL;
+                        Some(phx::NvmeEndpoint {
+                            port,
+                            function: addr.function(),
+                            pmcsr: u8::try_from(offset).ok()?,
+                        })
+                    })
+            });
+        if fstart_core::task::block_on(self.post.s0i3(endpoints, timer)).is_err() {
+            fstart_log::warn!("phoenix: MPIO S0i3 endpoint setup failed");
+        }
+    }
 }
 
 /// openSIL's request polling is unbounded; these bounds are well above
@@ -47,20 +108,23 @@ const POLL: Poll = Poll {
 };
 const IDLE_READS: NonZeroU32 = NonZeroU32::new(100_000).unwrap();
 
-/// Train `ports`. Any failed request stops the boot: MPIO may still own
-/// its DMA window.
+/// Train `lanes.ports`. Any failed request stops the boot: MPIO may still
+/// own its DMA window.
 pub async fn train(
     ctx: &Ctx<'_, Phoenix>,
     buses: BusRange,
-    ports: Lanes<'_>,
+    lanes: Lanes<'_>,
 ) -> Result<Trained, &'static str> {
     use fstart_core::task::delay_ms;
     let timer = &ctx.clock;
     let die = &ctx.hw.dies[0];
     let smn = die.smn();
-    let policy = Policy::OPENSIL;
-    let plan =
-        Plan::new(LaneMap::of(ctx.identity.silicon), ports, &policy).map_err(|_| "MPIO ports")?;
+    let policy = Policy {
+        usb4_pcie: ctx.config.fch.usb.usb4.map(|router| router.pcie()),
+        ..Policy::OPENSIL
+    };
+    let plan = Plan::new(LaneMap::of(ctx.identity.silicon), lanes.ports, &policy)
+        .map_err(|_| "MPIO ports")?;
     for e in plan.engines() {
         fstart_log::info!(
             "phoenix: MPIO lanes {}-{} PHY {}-{} wrapper {} -> {:02x}.{} slot {}",
@@ -130,7 +194,7 @@ pub async fn train(
         );
     }
     let controller = controller.perst(timer).await.map_err(|_| "MPIO PERST")?;
-    let power = ctx.config.fch.slot_power;
+    let power = lanes.slot_power;
     if let Some(power) = power {
         delay_ms(timer, power.before_power_ms.into()).await;
         let gpio = ctx.hw.gpio();
@@ -139,20 +203,27 @@ pub async fn train(
         }
         delay_ms(timer, power.settle_ms.into()).await;
     }
-    if !songshan::release_perst(&ctx.hw.fch, &tacoma::PCIE_RESETS) {
+    if !lanes.reset_pads.is_empty() {
+        ctx.hw
+            .gpio()
+            .configure(lanes.reset_pads, &[])
+            .map_err(|_| "PCIe board reset pads")?;
+    }
+    if !songshan::release_perst(&ctx.hw.fch, lanes.perst) {
         return Err("PCIe slot reset");
     }
     if let Some(power) = power {
         delay_ms(timer, power.after_reset_ms.into()).await;
     }
-    let (controller, trained) = controller.train(timer).await.map_err(|_| "MPIO train")?;
-    controller
-        .finish(timer)
+    let (controller, mut trained) = controller.train(timer).await.map_err(|_| "MPIO train")?;
+    let mut post = controller
+        .finish(&tacoma::PCIE_RESETS, timer)
         .await
         .map_err(|_| "MPIO ASK return")?;
+    let os_links = trained.iter().filter(|b| b.engine.port.skip_s0i3_retrain);
+    post.s0i3_skip_retrain(os_links.map(|b| b.engine.first()), timer)
+        .await;
     pcie::after_training(&smn, &trained, &policy, (buses.base, buses.limit));
-    usb4_hotplug();
-    let mut links = Vec::new();
     for b in &trained {
         let state = pcie::lc_state(&smn, b);
         fstart_log::debug!(
@@ -189,14 +260,13 @@ pub async fn train(
                 b.state
             ),
         }
-        let _ = links.push(Link {
-            port: b.engine.port,
-            bridge: bridge.address(),
-            state: b.state,
-            up,
-        });
     }
-    Ok(Trained { links })
+    trained.sort_unstable_by_key(|binding| binding.bridge);
+    Ok(Trained {
+        bus: buses.base,
+        ports: trained,
+        post,
+    })
 }
 
 /// The root port's negotiated speed and width, if its data link is up.
@@ -216,9 +286,12 @@ fn link(bridge: &EcamDevice) -> Option<(u8, u8)> {
 }
 
 /// The USB4 tunnel bridges as hotplug slots, as openSIL leaves them after
-/// training.
-fn usb4_hotplug() {
-    for devfn in pcie::USB4_BRIDGES {
+/// training and USB4 init.
+pub fn usb4_hotplug(usb: &tacoma::usb::Policy) {
+    for (devfn, router) in pcie::USB4_BRIDGES.into_iter().zip(&usb.usb4) {
+        if !router.pcie() {
+            continue;
+        }
         let bridge = EcamDevice::from_devfn(0, devfn);
         if !bridge.is_present() {
             continue;

@@ -83,19 +83,27 @@ fn acpi_tables(
     cpus.sort_unstable_by_key(|cpu| (cpu.apic_id & 1, cpu.apic_id));
     let fch = &ctx.hw.fch;
     let fch_acpi = FchAcpi::read(fch.mmio(), fch.io());
-    let mut sb_aml =
-        super::acpi::sb_aml(&fch_acpi, ctx.config.i2c).map_err(|_| "Phoenix devices")?;
+    let engines = late.mpio.ports.iter().map(|b| b.engine);
+    let mut sb_aml = super::acpi::sb_aml(&fch_acpi, ctx.config, &late.routes, engines)
+        .map_err(|_| "Phoenix devices")?;
     sb_aml.extend_from_slice(&silicon.aml);
+    let mut tables = silicon.tables.clone();
+    if let Some(uart) =
+        fstart_driver_amd::fch::tacoma::UARTS.get(ctx.config.fch.console_uart as usize)
+    {
+        use fstart_acpi::Aml as _;
+        let mut spcr = Vec::new();
+        fstart_acpi::spcr::build_spcr_16550_mmio32(uart.base as u64, 48_000_000)
+            .to_aml_bytes(&mut spcr);
+        tables.push(spcr);
+    }
     // SAFETY: the BSP, reading the architectural C-state MSRs.
     let msr = unsafe { fstart_arch::x86::cpu::msr::NativeMsr::new() };
     // SAFETY: firmware BSS in the reserved early region, written once.
     let storage = unsafe { &mut (*core::ptr::addr_of_mut!(STORAGE)).0 };
     acpi::install(
         &acpi::Soc {
-            soc: &crate::acpi::SocAcpi {
-                ports: ctx.config.fch.acpi.ports,
-                ..super::acpi::ACPI
-            },
+            soc: &super::acpi::soc(ctx.config.fch.acpi.ports, &ctx.config.fch.usb),
             pci: Phoenix::pci_segment(ctx.hw),
             cpus: &cpus,
             fch_ioapic_id: crate::noncar::acpi::FCH_IOAPIC_ID,
@@ -106,7 +114,7 @@ fn acpi_tables(
             devices: &silicon.devices,
             ivrs_devices: &fch_acpi.uart_requesters(),
             sb_aml: &sb_aml,
-            tables: &silicon.tables,
+            tables: &tables,
             abl: &[],
         },
         Some(&super::fch::smi_config(ctx.config)),
@@ -117,15 +125,15 @@ fn acpi_tables(
     .map_err(|_| "tables don't fit")
 }
 
-/// One socket, the DRAM of the APOB's memory map. The DIMMs are left out:
-/// the Phoenix APOB's DDR5 SPD seeds aren't decoded yet.
+/// One socket, the DRAM of the APOB's memory map, and the DDR5 DIMM
+/// inventory from APOB `1/17` + `8/8`.
 fn smbios(
     ctx: &Ctx<'_, Phoenix>,
     silicon: &Silicon<Phoenix>,
     pci: &PciEcam,
     identity: &acpi::SmbiosIdentity<'_>,
 ) -> Option<u64> {
-    use fstart_driver_amd::apob::{smbios::dram_ranges, sysmap};
+    use fstart_driver_amd::apob::{phx as apob_phx, smbios::dram_ranges, sysmap};
     #[repr(C, align(4096))]
     struct Storage([u8; fstart_acpi::smbios::BUFFER_SIZE]);
     static mut STORAGE: Storage = Storage([0; fstart_acpi::smbios::BUFFER_SIZE]);
@@ -147,7 +155,7 @@ fn smbios(
         &crate::smbios::System {
             soc: &SMBIOS,
             identity,
-            rom_size: super::LAYOUT.flash.size as u32,
+            rom_size: super::FLASH_SIZE,
             apob,
             regions: &regions,
             cpus: &silicon.cpus,
@@ -156,7 +164,14 @@ fn smbios(
             ports: &[],
         },
         |apic_id| (0, apic_id / u32::from(threads)),
-        || (Vec::new(), false),
+        || match apob.map(apob_phx::dimms) {
+            Some(Ok((dimms, ecc))) => (dimms.into_iter().collect(), ecc),
+            Some(Err(_)) => {
+                fstart_log::warn!("phoenix: DDR5 APOB inventory invalid; omitting DIMMs");
+                (Vec::new(), false)
+            }
+            None => (Vec::new(), false),
+        },
     )
     .inspect_err(|what| fstart_log::error!("phoenix: SMBIOS: {}", *what))
     .ok()

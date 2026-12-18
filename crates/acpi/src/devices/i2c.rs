@@ -85,6 +85,7 @@ impl I2cDevice<'_> {
                     GpioIntPolarity::ActiveHigh
                 },
                 shared: false,
+                wake: false,
                 pin_config: GpioPinConfig::Default,
                 debounce: 0,
             });

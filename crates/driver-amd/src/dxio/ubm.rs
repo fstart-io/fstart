@@ -6,7 +6,7 @@
 use crate::{
     dxio::{
         DmaBuffer,
-        rs::{
+        mpio::{
             ask::{Kind, LinkSpeed, Port},
             mailbox::{Error as MailboxError, Mailbox, msg},
             session::CacheSync,
@@ -285,8 +285,8 @@ mod tests {
         .unwrap();
         assert_eq!(rows[0].port.kind, Kind::Sata);
         assert!(!rows[0].perst);
-        let ask = crate::dxio::rs::ask::encode(
-            crate::dxio::rs::ask::Mapping {
+        let ask = crate::dxio::mpio::ask::encode(
+            crate::dxio::mpio::ask::Mapping {
                 root_index: 0,
                 wrapper: 0,
                 start: 96,

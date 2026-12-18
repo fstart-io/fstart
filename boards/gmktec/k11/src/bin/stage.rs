@@ -22,7 +22,10 @@ fn main() -> ! {
     stage
         .console(&CONSOLE, k11::CONSOLE)
         .init_fch()
-        .train_dxio(&k11::pcie::PORTS)
+        .train_dxio(fstart_platform_amd::phoenix::mpio::Lanes {
+            slot_power: Some(k11::SLOT_POWER),
+            ..fstart_platform_amd::phoenix::mpio::Lanes::new(&k11::pcie::PORTS)
+        })
         .init_chipset(())
         .start_cpus()
         .scan_bus()

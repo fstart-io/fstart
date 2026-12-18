@@ -97,6 +97,9 @@ pub fn baseline_for_soc<B: Board>(
     base: u64,
 ) -> Result<Vec<u8>, String> {
     let rs_legacy = !board.lpc_aml.is_empty() || board.i8042;
+    let phoenix_soc = B::PHOENIX.map_or(crate::phoenix::acpi::ACPI, |config| {
+        crate::phoenix::acpi::soc(config.fch.acpi.ports, &config.fch.usb)
+    });
     let genoa_soc = crate::rs::acpi::soc(crate::genoa::Stones::PMBASE, rs_legacy);
     let siena_soc = crate::rs::acpi::soc(crate::siena::Dense::PMBASE, rs_legacy);
 
@@ -109,7 +112,7 @@ pub fn baseline_for_soc<B: Board>(
         bool,
     ) = match soc {
         SocId::Phoenix => (
-            &crate::phoenix::acpi::ACPI,
+            &phoenix_soc,
             PciRootInfo {
                 segment: 0,
                 ecam_base: crate::phoenix::ECAM,

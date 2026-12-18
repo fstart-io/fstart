@@ -54,17 +54,23 @@ fn hmacs<'a>(
         .map(|entry| entry.ok().map(|entry| entry.hmac()))
 }
 
+/// The first trained `(group, kind)` whose HMACs differ between `apob` and
+/// `saved`, or `None` when `saved` holds the training of `apob`.
+pub fn first_mismatch(apob: &Apob<'_>, saved: &Apob<'_>) -> Option<(u32, u32)> {
+    TRAINED
+        .iter()
+        .flat_map(|&(group, first, types)| (first..first + types).map(move |kind| (group, kind)))
+        .find(|&(group, kind)| {
+            hmacs(apob, group, kind).next().is_some()
+                && !hmacs(apob, group, kind).eq(hmacs(saved, group, kind))
+        })
+}
+
 /// Whether `saved`, the flash copy, holds the training of `apob`: every
 /// trained type `apob` has entries of has as many in `saved`, with the
 /// same HMACs.
 pub fn current(apob: &Apob<'_>, saved: &Apob<'_>) -> bool {
-    TRAINED
-        .iter()
-        .flat_map(|&(group, first, types)| (first..first + types).map(move |kind| (group, kind)))
-        .all(|(group, kind)| {
-            hmacs(apob, group, kind).next().is_none()
-                || hmacs(apob, group, kind).eq(hmacs(saved, group, kind))
-        })
+    first_mismatch(apob, saved).is_none()
 }
 
 #[cfg(test)]
