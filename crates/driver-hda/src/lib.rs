@@ -526,6 +526,13 @@ impl HdaConfig {
         self.verbs = self.verbs.push(verb);
         self
     }
+
+    fn find(&self, vendor_id: u32) -> Option<&HdaVerbTable> {
+        self.verbs
+            .as_slice()
+            .iter()
+            .find(|table| table.vendor_id == vendor_id)
+    }
 }
 
 impl Default for HdaConfig {
@@ -556,6 +563,21 @@ impl HdaVerbTable {
     pub const fn extra_verb(mut self, verb: u32) -> Self {
         self.extra_verbs = self.extra_verbs.push(verb);
         self
+    }
+
+    fn verbs(&self, addr: u8) -> impl Iterator<Item = u32> + '_ {
+        let codec = u32::from(addr);
+        self.pre_verbs
+            .iter()
+            .copied()
+            .chain(hda_subvendor(codec, self.subsystem_id))
+            .chain(
+                self.pins
+                    .as_slice()
+                    .iter()
+                    .flat_map(move |p| hda_pin_cfg(codec, u32::from(p.nid), p.encode())),
+            )
+            .chain(self.extra_verbs.as_slice().iter().copied())
     }
 }
 
@@ -873,72 +895,29 @@ impl HdaController {
                 continue;
             }
 
-            let viddid = match self.read_codec_vendor_id(addr) {
-                Some(id) => id,
-                None => {
-                    fstart_log::error!("hda: codec {} vendor ID read timeout", addr);
-                    continue;
-                }
+            let Some(viddid) = self.read_codec_vendor_id(addr) else {
+                fstart_log::error!("hda: codec {} vendor ID read timeout", addr);
+                continue;
             };
 
-            let mut found = false;
-            for table in config.verbs.as_slice() {
-                if table.vendor_id == viddid {
-                    fstart_log::info!(
-                        "hda: codec {} = {:#010x}, {} pins + {} extra verbs",
-                        addr,
-                        viddid,
-                        table.pins.len() as u32,
-                        table.extra_verbs.len() as u32,
-                    );
+            let Some(table) = config.find(viddid) else {
+                fstart_log::info!("hda: codec {} = {:#010x}, no verb table", addr, viddid);
+                continue;
+            };
 
-                    let verbs =
-                        table
-                            .pre_verbs
-                            .iter()
-                            .copied()
-                            .chain(hda_subvendor(addr.into(), table.subsystem_id))
-                            .chain(
-                                table.pins.as_slice().iter().flat_map(|p| {
-                                    hda_pin_cfg(addr.into(), p.nid.into(), p.encode())
-                                }),
-                            )
-                            .chain(table.extra_verbs.as_slice().iter().copied());
-                    programmed += u8::from(self.program_list(verbs));
-                    found = true;
-                    break;
-                }
-            }
-
-            if !found {
-                fstart_log::info!("hda: codec {} = {:#010x}, no verb table", addr, viddid,);
-            }
+            fstart_log::info!(
+                "hda: codec {} = {:#010x}, {} pins + {} extra verbs",
+                addr,
+                viddid,
+                table.pins.len() as u32,
+                table.extra_verbs.len() as u32,
+            );
+            programmed += u8::from(self.program_list(table.verbs(addr)));
         }
 
         programmed
     }
-}
 
-impl HdaController {
-    fn program_codec(
-        &self,
-        addr: u8,
-        table: &HdaVerbTable,
-        delay: &mut impl DelayNs,
-    ) -> Result<(), ControllerError> {
-        for verb in hda_subvendor(u32::from(addr), table.subsystem_id) {
-            self.send_verb_with_delay(verb, delay)?;
-        }
-        for pin in table.pins.as_slice() {
-            for verb in hda_pin_cfg(u32::from(addr), u32::from(pin.nid), pin.encode()) {
-                self.send_verb_with_delay(verb, delay)?;
-            }
-        }
-        for &verb in table.extra_verbs.as_slice() {
-            self.send_verb_with_delay(verb, delay)?;
-        }
-        Ok(())
-    }
     /// Strict native consumer: a failed command never increments success.
     /// Unknown codecs have no board recipe and remain explicitly unmatched.
     pub fn program_verb_tables_checked(
@@ -953,13 +932,10 @@ impl HdaController {
                 continue;
             }
             let id = self.send_verb_with_delay(hda_get_param(u32::from(addr), 0, 0), delay)?;
-            if let Some(table) = config
-                .verbs
-                .as_slice()
-                .iter()
-                .find(|table| table.vendor_id == id)
-            {
-                self.program_codec(addr, table, delay)?;
+            if let Some(table) = config.find(id) {
+                table
+                    .verbs(addr)
+                    .try_for_each(|verb| self.send_verb_with_delay(verb, delay).map(|_| ()))?;
                 programmed |= 1 << addr;
             }
         }

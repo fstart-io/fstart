@@ -494,35 +494,16 @@ pub fn iommu_init<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, dense: bool, clo
     nbio.reg(IOAGR_SUPPORT).modify(L1Support::XT::SET);
 }
 
-/// The IOMMU's function (D0F2) on IOS `nbio`'s root bus. Its BAR and
-/// capability are reached there, not through an SMN alias (openSIL Genoa).
-fn iommu_function<P: ConfigRegionAccess + Clone, R: tock_registers::RegisterLongName>(
-    nbio: &Ios<P>,
-    offset: u16,
-) -> fstart_pci::ConfigRegister<P, R> {
-    // SAFETY: the IOMMU's capability registers; the BSP owns them.
-    unsafe {
-        fstart_pci::ConfigRegister::new(
-            nbio.pci().clone(),
-            fstart_pci::PciAddress::new(0, nbio.bus(), 0, 2),
-            super::iommu::CAPABILITY + offset,
-        )
-    }
-}
-
 /// Decode IOS `nbio`'s IOMMU registers at `base` (512 KiB aligned, below
 /// 4 GiB). `false` if the function has no IOMMU capability.
 pub fn map_iommu<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, base: u32) -> bool {
-    use super::iohc::{BarHigh, IommuBar};
-    use super::iommu::{CAPABILITY_ID, CapHeader};
-    if iommu_function::<_, CapHeader::Register>(nbio, 0).read(CapHeader::ID) != CAPABILITY_ID {
+    // SAFETY: the IOMMU's capability registers; the BSP owns them.
+    let cap =
+        unsafe { super::iommu::Capability::new(nbio.pci(), nbio.smn().segment(), nbio.bus()) };
+    if !cap.is_present() {
         return false;
     }
-    let low = iommu_function::<_, IommuBar::Register>(nbio, 4);
-    let address = IommuBar::BASE.val(base >> IommuBar::BASE.shift);
-    iommu_function::<_, BarHigh::Register>(nbio, 8).write(BarHigh::ADDRESS.val(0));
-    low.write(address);
-    low.write(address + IommuBar::ENABLE::SET);
+    cap.map_below_4g_two_step(base);
     true
 }
 
@@ -534,9 +515,11 @@ pub unsafe fn iommu<P: ConfigRegionAccess + Clone>(
     nbio: &Ios<P>,
     base: u32,
 ) -> Option<super::iommu::Iommu> {
-    let read = |offset| iommu_function::<_, ()>(nbio, offset).get();
+    // SAFETY: the IOMMU's capability registers; the BSP owns them.
+    let cap =
+        unsafe { super::iommu::Capability::new(nbio.pci(), nbio.smn().segment(), nbio.bus()) };
     // SAFETY: the caller's contract.
-    unsafe { super::iommu::capture(base.into(), read(0), read(0x0c), read(0x10)) }
+    unsafe { cap.capture_at(base.into()) }
 }
 
 /// Decode IOS `nbio`'s IOAPIC at `base` (64 KiB aligned) with ID `id`. The

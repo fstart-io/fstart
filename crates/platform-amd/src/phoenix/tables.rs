@@ -62,7 +62,11 @@ fn acpi_tables(
     let root = pci.roots().first().ok_or("PCI root")?;
     // SAFETY: the IOMMU MMIO is in the identity-mapped pool.
     let iommu = unsafe {
-        fstart_driver_amd::nbio::iommu::read_pci(&ctx.hw.dies[0].pci(), *root.buses().start())
+        fstart_driver_amd::nbio::iommu::read_pci(
+            &ctx.hw.dies[0].pci(),
+            root.info().segment,
+            *root.buses().start(),
+        )
     };
     if iommu.is_none() {
         fstart_log::warn!("phoenix: no IOMMU, no IVRS");
