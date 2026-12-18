@@ -18,9 +18,9 @@ otherwise; product names (Naples, Rome, ...) do not appear.
 | Block | Common | Versions |
 |---|---|---|
 | `df` | registers, `Df` (one node), `Fabric` (every node), `topology`, `plan`, `program`, `map`, `dram` | `v2`/`v3` layouts; `rv`, `zp`, `ssp`, `gn` init; `v4` (RS: its own `Df`, IOS, bus maps, rules; the Phoenix die's routes as its PSP leaves them); `brh` (Family 1Ah SP5 roots, DRAM domains, window programming) |
-| `nbio` | `iohc`, `ioapic`, `iommu`, `nbif`, `pcie`, `fuse`, `table`, `Nbio` (a root bridge's NBIO) | `rv`, `zp`, `ssp`, `rs` (`Ios`: an IOS's NBIO), `brh` (two-bank IOHC init, IOAPIC, INTx routing, IOMMU) |
+| `nbio` | `iohc`, `ioapic`, `iommu`, `nbif`, `pcie`, `fuse`, `table`, `Nbio` (a root bridge's NBIO) | `rv`, `zp`, `ssp`, `phx`, `rs` (`Ios`: an IOS's NBIO), `brh` (two-bank IOHC init, IOAPIC, INTx routing, IOMMU) |
 | `smu` | mailbox, thread release | `v9`, `v10`, `v11`, `v13`, `v13_0_4` (the Phoenix die), `brh` |
-| `dxio` | firmware client, `wire`, `lanes`, `encode`, `ports`, `hotplug` | `rv`, `zp` (`zp::sequence`), `ssp`; `rs` (MPIO: `ask`, `mailbox`, `session`, `ports`); `brh` (wrappers, UBM discovery, two-bank port remap/visibility) |
+| `dxio` | firmware client, `wire`, `lanes`, `encode`, `ports`, `hotplug`, `mpio` (ASK, mailbox, session, RS port defaults) | `rv`, `zp` (`zp::sequence`), `ssp`, `phx` (lane mapping, straps, post-training commands), `brh` (wrappers, UBM discovery, two-bank port remap/visibility) |
 | `ccx` | MSRs, microcode, MP, cache, power, the table engine (`table`) and the vendor sequence (`init`), MCA setup and the banks' errors at boot (`mca`), MCA work in SMM: thresholds, their polling in a storm, PFEH (`ras`) | `rv`, `zp`, `rs`, `brh` (Zen 5 APIC layout and launch order); `phx` (the Phoenix die's CPUID identity); `tables::{zp, ssp, gn, rs}` |
 | `fch` | one handle for every FCH (`FchHw`, FCH 0 as `Native`), one register set per block, the SMI dispatcher and its periodic SMI (`smi`) and sleep path (`sx`), the SP3 vendor tasks (`tasks`) | `sandstone`, `taishan`, `huashan`, `songshan`, `tacoma` (the Phoenix die: pads, UARTs, AOAC) |
 | `psp`, `apob` | C2P mailbox and commands, the P2C mailbox an SMM handler answers (`p2c`), the APOB (with the ABL's event log and the errors in it, `apob::event`, and what says whether the flash copy the ABL restores the memory training from is this boot's, `apob::restore`) | `psp::ras` (Rome's RAS-EINJ commands), `psp::einj` (the RS PSP's own EINJ service), `apob::rs` (the RS records that differ from Milan's), `apob::brh` (Brh core map, IOS order, memory map, DDR5 DIMM inventory) |
@@ -44,8 +44,7 @@ separate feature.
 ## platform-amd: SoCs
 
 One module per SoC: `picasso`, `zeppelin`, `naples`, `rome`, `milan`,
-`genoa`, `siena`, `turin`, and `phoenix` up to its checkpoint (a
-board's `main` halts there with `Stage::checkpoint`).
+`genoa`, `siena`, `turin`, and `phoenix`.
 A SoC module says which IP versions it runs, in which order
 (`soc::Init`), with which constants (ECAM, layout, APOB, packages), and
 what the flow needs of it beyond the silicon (`flow::Soc`). SoCs that share
@@ -75,7 +74,7 @@ that register with it, `smm::psp`, and the machine-check handler of the
 SoCs that run one, `smm::ras`), options (`options`), measured boot
 (`tpm`), memory context restore (`restore`: the ABL's training kept in the
 flash's APOB NV entry and signed off in CMOS, for the SoCs whose ABL then
-skips training, the RS SoCs and Turin), the ACPI tables (`acpi::install`, from what the SoC gathers; the
+skips training, the RS SoCs, Turin, and Phoenix), the ACPI tables (`acpi::install`, from what the SoC gathers; the
 HEST and the BERT of the last boot's machine checks and of the ABL's
 errors, `acpi::apei`) and the SMBIOS
 builder, and the host build plan (`host`, with the image kinds

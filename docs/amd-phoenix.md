@@ -1,134 +1,99 @@
-# Native AMD Phoenix / Hawk Point and the GMKtec K11
+# Native AMD Phoenix and Hawk Point
 
-Native (no AGESA, no openSIL binary) support for AMD Phoenix and Hawk Point
-(Family 19h Models 70h-7Fh: Ryzen 7040/8040 mobile on FP7/FP8, Ryzen 8000G
-on AM5), and the GMKtec K11 (Ryzen 9 8945HS, Hawk Point A2, CPUID
-00a70f52) as its first board. The target is full platform support: every
-board on the SoC reuses the silicon code, a board crate holds only its
-wiring and policy.
+`framework-lotus` and `gmktec-k11` use the same Phoenix boot flow. The
+Framework Laptop 16 has a Framework EC and a removable expansion bay. The
+K11 has fixed PCIe wiring and switches slot power with GPIOs. Start with
+the K11 for a board without an EC, or Lotus for a laptop. Neither board
+needs its own PCI enumerator, SMU mailbox or controller register definitions.
 
-Status: the reset image builds and runs the early flow to a checkpoint.
-No flash image is assembled yet and nothing has run on hardware.
+The supported CPU packages are the ones accepted by `smu::v13_0_4::plan`.
+Family 19h model 70h identification alone does not imply AM5 support.
 
-## Sources
+## Porting a board
 
-- The public openSIL `phoenix_poc` (MIT; coreboot's
-  `src/vendorcode/amd/opensil/phoenix_poc`) and the 3mdeb AM5 fork of it:
-  the IP blocks' register layouts and init algorithms (xUSL `DF/DfX`,
-  `Nbio/Phx`, `Mpio/Phx`, `SMU/Phx`, `CCX/Zen4/PHX`, `FCH/Tacoma`).
-- coreboot `soc/amd/phoenix` and `soc/amd/common` for facts the openSIL
-  drop leaves out (IOMUX tables, UART pads, AOAC devices).
-- The K11 vendor image (AMI, 2025-05-14 "260514") as analysed in the
-  `gmktec-k11` workspace: its directory layout, its PSP/SMU/MPIO
-  transports and board tables. Its `reports/VALIDATION-2026-10-24.md`
-  lists which of those findings are confirmed.
-- Linux `drivers/gpu/drm/amd` (DCN 3.1.4, PSP 13.0.4, SMU 13.0.4) and
-  `drivers/thunderbolt` (USB4) for the OS-visible blocks.
+1. Describe the board in `boards/<vendor>/<board>`. Set `Board::SOCS`,
+   `MAX_CPUS`, SMBIOS identity and `Board::PHOENIX = Some(&CONFIG)`.
+   Select the Phoenix SoC
+   in the board's Cargo metadata and enter its flow in `src/bin/stage.rs`.
+2. Fill in `phoenix::Config`. The FCH section selects the console, ACPI
+   ports, eSPI decodes, IRQ routes, early pads, I2C controller power and
+   USB wiring. `board::i2c::Device` describes peripherals on each bus.
+   Supply DDI routing, ACP pin mux and HDA codec recipes where fitted.
+3. Set `smu::v13_0_4::power::Config` from the board's electrical and
+   thermal limits. The driver applies the same milliwatt values to the
+   BIOS interface table and the post-CCX commands. The configured table
+   version is a fallback if PMFW cannot report its version. The K11 donor
+   uses 15 and the Lotus 4.05 donor uses 18.
+4. Describe each PCIe port in package lanes, with its requested device and
+   function, CLKREQ line and link power policy. Pass `phoenix::mpio::Lanes`
+   to `train_dxio`. Use `slot_power` for GPIOs released at PERST. For a
+   removable module, prepare its power and select the lane plan after
+   `init_fch`, when the EC is accessible. Lotus uses the result of that
+   step for ACPI too. If the GPU never asserts PWROK, the bay stays off and
+   the OS sees neither its GPU nor its thermal zones or USB-C connector.
+5. Supply board ACPI devices. `emit_tables` uses the board's fixed
+   contribution. `emit_tables_with` accepts a contribution built from the
+   effective board configuration and the trained SoC state. The host ACPI
+   check also needs a deterministic description of the fitted hardware.
+   Do not read the EC or PCI config space in the host path.
 
-## Code layout
+## What the platform owns
 
-- `crates/amdfw-format`: the flash format. Phoenix has no BIOS directory in
-  the EFS: the PSP level 1 has A/B recovery entries pointing to image slot
-  headers (ISH), the boot ROM boots the level 2 of its PSP ID (0xbc0d0400)
-  with the highest priority, and that level 2's entry 0x49 points to the
-  `$BL2` (`BiosDirectorySlot::PspLevel2`).
-- `crates/driver-amd`, the Phoenix die's IP versions:
-  - `df::v4`: the DF4 layout the RS I/O die has too: FICAA/FICAD at
-    D18F4x8c/b8, bus maps at D18F0xc80, I/O at 0xd00, MMIO at 0xd80, with
-    8 MMIO rules and no address extension (`PHOENIX_MMIO`). The PSP leaves
-    the bus maps and an I/O route but no MMIO route; x86 writes the MMIO
-    and I/O routes (`df::plan::Policy::phoenix`, `v4::program_rules`).
-  - `nbio::phx`: the NBIO early init (base configuration and the vendor
-    GNB tables, SMU/PSP BARs, IOMMU, IOAPIC, DRAM tops).
-  - `smu::v13_0_4`: the BIOS mailbox, response at SMN 0x03b10578.
-  - `fch::tacoma`: pads and IOMUX, GEVENTs, I2C0-3, UART0-4, AOAC devices.
-    The FCH has no PM index at CD6/CD7; ACPI MMIO decodes from reset.
-  - `ccx::phx`: the silicon revisions (openSIL's logical ID table).
-- `crates/platform-amd/src/phoenix`: the SoC (`Phoenix`: one die, IOMS0
-  fabric ID 0x13, ECAM 0xe0000000 with 256 buses, MSR C001_0058 =
-  e0000021 in the vendor reset image, the microcode signatures), its
-  silicon init up to the checkpoint (`soc::Init`) and its place on the
-  flow (`flow::Soc`, `board::SocId::Phoenix`;
-  [amd-structure.md](amd-structure.md)).
-- `boards/gmktec/k11`: the K11.
+`crates/platform-amd/src/phoenix` selects the IP versions and orders the
+steps of `soc::Init` and `flow::Soc`. See [AMD structure](amd-structure.md).
 
-## The K11 DRAM layout
+* `dxio::mpio` owns the mailbox, ASK records and DMA session. `dxio::phx`
+  maps lanes and runs the Phoenix phases. The final ASK transfer returns
+  the same mailbox for reset policy, S0i3 endpoint registration and clock
+  gating. A transport timeout cannot be bypassed by opening another one.
+* `phoenix::mpio::Trained` keeps each board port's physical wrapper and
+  local port. PCI enumeration supplies the children of each bridge. MPIO
+  can describe a directly attached NVMe function, not an arbitrary device
+  behind a switch. `phoenix::acpi::storage` uses the physical port for the
+  training hold register, the logical PCI address for link control, and
+  the board's reset pin and CLKREQ line for D3cold.
+* `fch::tacoma::usb::Policy` controls controller visibility, USB4 PCIe
+  tunnels, hotplug and the ACPI devices and wake targets. The board owns
+  connector locations and matching `_PLD` group tokens. The Framework EC
+  driver implements the UCSI mailbox and event protocol. AMD mobile ACPI
+  supplies AC/DC and thermal profile methods through named hooks.
+* `fstart-driver-hda` owns the standard controller and codec verbs. The
+  platform finds the controller's assigned BAR. Intel-specific PCI link
+  setup stays in the Intel driver.
 
-The vendor BIOS directories (both A/B slots) have the PSP inflate the
-reset image to 0x09a7ffe0..0x0a000000 (0x580020 bytes, entry 0x62, two
-instances) and write the APOB to 0x0a200000 (entry 0x61). The port keeps
-both, so the PSP's directory entries stay as they are:
+## Flash and DRAM
 
-| Use | Range |
-| --- | --- |
-| Page tables | `09800000..09802000` |
-| Data, BSS | `09810000..09910000` |
-| Heap | `09910000..09990000` |
-| BSP stack | `09990000..09a70000` |
-| Reset image | `09a7ffe0..0a000000` |
-| Reset vector | `09fffff0` |
-| APOB (PSP) | `0a200000..0a240000` |
+The composer keeps a 32 MiB donor's PSP firmware, A/B directories, APCB
+and nonvolatile data. It places the uncompressed reset image in a free
+range, preferring the top of flash, and updates the BIOS directory entries.
+The flash offset can differ between donors. The PSP loads the stage at
+`0x09a7ffe0..0x0a000000` and puts the APOB at `0x0a200000`. `phoenix::LAYOUT`
+reserves the firmware's DRAM below the image, including a separate buffer
+for deferred EFI variable writes.
 
-## Plan
+`phoenix::Flash::new` takes a lower-page offset, FFS size and variable
+store size in bytes. Both current boards use `0xa44000`, `0x10000` and
+`0x30000`. Check the free ranges in a new donor rather than copying these
+values. The platform identifies the lower page by its EFS in ROM2 or ROM3.
+Assembly, SPI probing, FFS mounting and variable writes must agree on those
+windows. The composer rejects overlaps with retained firmware.
 
-In boot order. Each step names its public reference; the vendor image
-supplies board data and checks, not code.
-
-1. **Flash image.** Compose a 32-MiB image from the vendor one: keep every
-   PSP/BIOS directory and signed blob, put the stage as an amdcompress file
-   into both 0x62 instances' flash, and an FFS (payload, microcode) into
-   flash the vendor image doesn't use. `AmdAssembly` today assumes a
-   prefix plus a top-aligned reset image of at most 16 MiB; it needs a
-   vendor-ISH mode. Open: which 16 MiB of the 32-MiB flash x86 sees at
-   0xff000000, for the FFS.
-2. **Early FCH**: LPC/SPI base, eSPI (the K11's IT8613E Super I/O and any
-   EC are on eSPI; Phoenix has no LPC), SPI ROM speed, SMBus, the CF9 and
-   legacy I/O decodes. The Sandstone `preinit` code mostly applies; move
-   the common parts out of `fch::sandstone`.
-3. **Board GPIOs**: the vendor's 78 rows (AmdCpmOemInitPeim `$A10`) use the
-   CPM GPIO setting encoding, which still has to be decoded into `Pad`s.
-   The NBIO board hook drives GPIO 0x4e/0x4f/0x1a/0x1b with delays.
-4. **DF routes and NBIO** (done, `phoenix::fabric`): the one root
-   bridge's MMIO and I/O routes as on the FW16 unit under coreboot and
-   openSIL (0xf0000000-0xfeb00000, TOM-0xe0000000, 0xfed00000 + 64 KiB,
-   TOM2 up to the HyperTransport hole, I/O 0-0x1ffffff), then the NBIO
-   early init with the SMU, PSP, IOMMU and IOAPIC BARs from 0xfd000000
-   in the root bridge's non-PCI MMIO. Still open: SMU features.
-5. **MPIO** (openSIL `Mpio/Phx`): the mailbox at SMN 0x0c9109c8 (arguments
-   0x0c9109cc..e0, doorbell 0x0c910554); the vendor sends the request ID
-   as `(id & 0xff) << 8`, openSIL masks 12 bits. The K11's PCIe/DDI
-   descriptors (NVMe, WLAN, LAN, the display PHYs) from the vendor's
-   templates.
-6. **CCX and MP**: the Zen 4 reset MSR values, the AP release through SMN
-   0x5a818 (thread-enable bits complex * 8 + core * threads + thread), the
-   wrapped microcode (256-byte header and signature around the patch; the
-   vendor validates it through PSP command 0x38), MCA.
-7. **SMM**: the shared SMM (`smm`, `tseg`) with Phoenix's TSEG and the PSP SMM info
-   (C2P 0x02, buffers 0x110 bytes), SMM lock (0x6c), LockDFReg (0x1b),
-   BootDone (0x06). The PSP mailbox is MMIO at the BAR in IOHC+0x2e0
-   (+0x10570/74/78), not the SMN path the Family 17h code uses.
-8. **PCI, ACPI, payload**: the shared flow. Phoenix-specific: the GPIO
-   controller (AMDI0030), the S0i3/Modern Standby or S3 decision, CPPC
-   through the SMU.
-9. **USB**: xHCI and the USB PHYs (SMU messages 0x2b/0x2c in openSIL),
-   USB4 and the K11's external Type-C ports. The
-   PD controller's identity, bootstrap and control interface are not
-   known yet; this is the largest open item.
-10. **Graphics** (DCN 3.1.4, like Linux): the PSP loads DMCUB; the cold
-    PHY/PLL/clock/power-up the OS driver expects, and a framebuffer for
-    the payload.
-11. **Thermal and fans**: the IT8613E hardware monitor (LDN4 at 0xa30,
-    index/data 0xa35/0xa36) with the vendor's fan curves.
-
-Never assumed: a debug console. The vendor leaves the UART0-3 pads GPIOs;
-whether any reaches a test point is a hardware question. The K11 build
-uses FCH UART0 (GPIO143/141) until that is known.
-
-## Building
+## Verification
 
 ```sh
-cargo fbuild build --board gmktec-k11 --release
+cargo fbuild build-boards framework-lotus gmktec-k11
+cargo fbuild check-acpi framework-lotus gmktec-k11 google-vilboz
+cargo test --lib -p fstart-board-framework-lotus -p fstart-board-gmktec-k11
+cargo fbuild assemble -r -b framework-lotus --payload halt --blobs <lotus-blobs>
+cargo fbuild assemble -r -b gmktec-k11 --payload halt --donor <k11-dump>
 ```
 
-This builds the reset image (`stage.bin`, 0x580020 bytes, reset vector at
-its last 16 bytes) and the board's SMM image; no FFS or flash image.
+The Lotus blob set must include the GPU video ROM as well as the donor
+and microcode. Install `iasl` and `acpiexec` to run the AML checks. In
+femu use `--machine fw16` or `--machine k11`, `--cores 8`, `--no-trace`,
+`--event-log <file>` and `--expect-serial 'starting the payload'` with the
+assembled image. This checks boot through payload handoff, not sleep.
+
+For Lotus, verify cold boot, USB4, UCSI, audio, and two consecutive s2idle
+cycles on hardware. Check `amd_pmc` residency, NVMe link recovery and I/O
+on each resume. The working reference is unit 00516 at `3fb7a488`.
