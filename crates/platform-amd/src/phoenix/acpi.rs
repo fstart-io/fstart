@@ -285,39 +285,21 @@ fn alib() -> Result<Vec<u8>, AmlError> {
             }
             Return(0u32);
         }
+        // ALIB(0x0C): SMU message by DPTC/STT parameter ID. Zero means unsupported.
+        Name("DMSG", Buffer(
+            /* 00 */ 0u8, 0x18u8, 0u8, 0x19u8, 0u8, 0x14u8, 0x15u8, 0x16u8,
+            /* 08 */ 0x17u8, 0x1fu8, 0u8, 0x1au8, 0x1cu8, 0x1eu8, 0x1bu8, 0u8,
+            /* 10 */ 0u8, 0x1du8, 0x54u8, 0x23u8, 0u8, 0u8, 0u8, 0u8,
+            /* 18 */ 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+            /* 20 */ 0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8, 0x38u8,
+            /* 28 */ 0x39u8, 0x3au8, 0x3bu8, 0x3cu8, 0x3du8, 0x3eu8, 0x4au8, 0u8,
+            /* 30 */ 0u8, 0x56u8, 0x20u8
+        ));
         Method("DPTC", 2, NotSerialized) {
-            // Vendor ALIB(0x0C) DPTC/STT parameter ID -> SMU BIOS message.
-            If (Arg0 == 0x01u8) { SMU0(0x18u32, Arg1); }
-            ElseIf (Arg0 == 0x03u8) { SMU0(0x19u32, Arg1); }
-            ElseIf (Arg0 == 0x05u8) { SMU0(0x14u32, Arg1); }
-            ElseIf (Arg0 == 0x06u8) { SMU0(0x15u32, Arg1); }
-            ElseIf (Arg0 == 0x07u8) { SMU0(0x16u32, Arg1); }
-            ElseIf (Arg0 == 0x08u8) { SMU0(0x17u32, Arg1); }
-            ElseIf (Arg0 == 0x09u8) { SMU0(0x1fu32, Arg1); }
-            ElseIf (Arg0 == 0x0bu8) { SMU0(0x1au32, Arg1); }
-            ElseIf (Arg0 == 0x0cu8) { SMU0(0x1cu32, Arg1); }
-            ElseIf (Arg0 == 0x0du8) { SMU0(0x1eu32, Arg1); }
-            ElseIf (Arg0 == 0x0eu8) { SMU0(0x1bu32, Arg1); }
-            ElseIf (Arg0 == 0x11u8) { SMU0(0x1du32, Arg1); }
-            ElseIf (Arg0 == 0x12u8) { SMU0(0x54u32, Arg1); }
-            ElseIf (Arg0 == 0x13u8) { SMU0(0x23u32, Arg1); }
-            ElseIf (Arg0 == 0x20u8) { SMU0(0x31u32, Arg1); }
-            ElseIf (Arg0 == 0x21u8) { SMU0(0x32u32, Arg1); }
-            ElseIf (Arg0 == 0x22u8) { SMU0(0x33u32, Arg1); }
-            ElseIf (Arg0 == 0x23u8) { SMU0(0x34u32, Arg1); }
-            ElseIf (Arg0 == 0x24u8) { SMU0(0x35u32, Arg1); }
-            ElseIf (Arg0 == 0x25u8) { SMU0(0x36u32, Arg1); }
-            ElseIf (Arg0 == 0x26u8) { SMU0(0x37u32, Arg1); }
-            ElseIf (Arg0 == 0x27u8) { SMU0(0x38u32, Arg1); }
-            ElseIf (Arg0 == 0x28u8) { SMU0(0x39u32, Arg1); }
-            ElseIf (Arg0 == 0x29u8) { SMU0(0x3au32, Arg1); }
-            ElseIf (Arg0 == 0x2au8) { SMU0(0x3bu32, Arg1); }
-            ElseIf (Arg0 == 0x2bu8) { SMU0(0x3cu32, Arg1); }
-            ElseIf (Arg0 == 0x2cu8) { SMU0(0x3du32, Arg1); }
-            ElseIf (Arg0 == 0x2du8) { SMU0(0x3eu32, Arg1); }
-            ElseIf (Arg0 == 0x2eu8) { SMU0(0x4au32, Arg1); }
-            ElseIf (Arg0 == 0x31u8) { SMU0(0x56u32, Arg1); }
-            ElseIf (Arg0 == 0x32u8) { SMU0(0x20u32, Arg1); }
+            If (Arg0 < SizeOf(DMSG)) {
+                Local0 = DeRefOf(Index(DMSG, Arg0));
+                If (Local0 != 0u8) { SMU0(Local0, Arg1); }
+            }
         }
         Method("ALIB", 2, Serialized) {
             If (Arg0 == 0x00u32) {
