@@ -1,30 +1,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What the lotus adds to the tables: the Framework EC under the eSPI
-//! bridge, its s2idle and sleep notifications, the I2C HID devices and the
-//! EC's UCSI mailbox.
+//! bridge (with thermal sensors, AC/DC and STT `ALIB` hooks, s2idle and
+//! sleep notifications), the I2C HID devices, the EC's UCSI mailbox,
+//! xHCI `_UPC`/`_PLD` port metadata, NVMe `StorageD3Enable`, expansion bay
+//! `Prepared` devices, iGPU `_DOD`/`LCD`, and GPIO `_AEI`/`_EVT` wake pins.
 //!
 //! The EC is a ChromeEC fork ([`EC`]): its ACPI EC at 0x62/0x66 raises
 //! its SCI on GPIO 7, GEVENT 11, GPE 0x0B (the vendor's `EC0._GPE`, EC
 //! `CONFIG_PLATFORM_EC_SCI_GPIO`), its memory map is at 0xE00, and the
-//! Framework fields above it at 0xF00 (`customized_shared_memory.h`). No
-//! AML here calls ALIB: coreboot's lotus port does from `EC0._REG` and
-//! aborts it on a missing `\_SB.ALIB`, which leaves the EC in its pre-OS
-//! mode.
+//! Framework fields above it at 0xF00 (`customized_shared_memory.h`).
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 use fstart_acpi::{
     Aml, AmlError, acpi_dsl,
-    aml::{Arg, Method, MethodCall, Path},
+    aml::{Arg, Method, MethodCall, Name, PackageBuilder, Path, Return},
     aml_linker::{device_vec, scope_vec},
+    usb::{Pld, PldPanel, UpcType},
 };
 use fstart_driver_amd::fch::{
     aml::FchAcpi,
     gpio::{Pad, Pull, Trigger},
 };
-use fstart_driver_chromeec::acpi::{Ec, Host};
+use fstart_driver_chromeec::{
+    acpi::{Ec, Host},
+    framework::acpi::{self as framework, Connector, Trips},
+};
+use fstart_platform_amd::acpi::mobile;
 use fstart_platform_amd::board::i2c::{Device as I2cDevice, GpioInterrupt};
-use fstart_platform_amd::phoenix::I2cBus;
+use fstart_platform_amd::phoenix::{
+    I2cBus,
+    acpi::{display, storage},
+};
+
+use crate::{bay::Prepared, pcie};
+
+/// Unit 516's 2280 slot at 02.4, as MPIO placed it. Only the host uses this.
+pub const SSD_BASELINE: storage::PhysicalPort = storage::PhysicalPort {
+    wrapper: 1,
+    local: 1,
+};
 
 /// The EC as the vendor's DSDT and coreboot's lotus port describe it,
 /// waking on its SCI. Keyboard and touchpad are USB and I2C: no 8042, no
@@ -43,9 +58,10 @@ pub const EC: Ec = Ec {
 /// GEVENT (and GPE) of the EC's SCI line, GPIO 7.
 const SCI_GEVENT: u8 = 11;
 
-/// The EC's SCI line as a level-low SCI source, GEVENT 11 to GPE 0x0B,
-/// with the vendor pad's pull-up (CPM setting 0x08A2).
-pub static SCI_PADS: [Pad; 1] = [Pad::sci(7, Pull::Up, Trigger::LevelLow)];
+/// The EC's SCI line as an edge-low SCI source, GEVENT 11 to GPE 0x0B
+/// (vendor `$A11` event 11: `sci_trigger_high=false, sci_level=false`),
+/// preserving the `$A10` pull-up on pin 7 (`0x08a2`).
+pub static SCI_PADS: [Pad; 1] = [Pad::sci(7, Pull::Up, Trigger::EdgeLow)];
 
 /// The I2C HID devices, as the vendor's DSDT and coreboot's lotus port
 /// have them: the EC's sensor hub on I2C0 and the touchpad on I2C3, both
@@ -111,15 +127,63 @@ const EC_IO: [(u16, u16); 5] = [
 /// The EC's memory map, then at +0x100 the Framework fields.
 const FRAMEWORK_MEMMAP: u16 = Host::Framework.memmap();
 
-/// The lotus's tables: the EC (with what [`framework`] adds to it) below
+const BOARD: Trips = Trips {
+    hot: 0x10ec,
+    critical: 0x1150,
+    clamp_invalid: true,
+};
+const GPU: Trips = Trips {
+    hot: 0x1218,
+    critical: 0x12e0,
+    clamp_invalid: false,
+};
+const SENSORS: [Trips; 8] = [BOARD, BOARD, BOARD, BOARD, GPU, GPU, GPU, GPU];
+
+/// The lotus's tables: the EC (with its power notifications) below
 /// the eSPI bridge, `\_SB.MS0X` for the SoC's PEP, the UCSI device on
-/// `mailbox`, a reserved 4 KiB page, and `\_PTS`/`\_WAK`.
-pub fn acpi(mailbox: u32) -> Result<fstart_platform_amd::acpi::Board, AmlError> {
-    let mut lpc_aml = EC.lpc_aml()?;
-    lpc_aml.extend(framework()?);
-    let mut sb_aml = modern_standby()?;
-    sb_aml.extend(ucsi(mailbox)?);
-    sb_aml.extend(sleep()?);
+/// `mailbox`, thermal zones `\_TZ.TZ00..TZ03` (+ `TZ04..TZ07` for dGPU),
+/// xHCI `_UPC`/`_PLD`, NVMe `StorageD3Enable`, expansion bay devices,
+/// iGPU `_DOD`/`LCD_`, GPIO `_AEI`/`_EVT`, and `\_PTS`/`\_WAK`.
+pub fn acpi(
+    mailbox: u32,
+    bay: Prepared,
+    ssd: Option<storage::PhysicalPort>,
+) -> Result<fstart_platform_amd::acpi::Board, AmlError> {
+    let trips = if matches!(bay, Prepared::Gpu { .. }) {
+        &SENSORS[..]
+    } else {
+        &SENSORS[..4]
+    };
+    use crate::stt;
+    let power = framework::PowerHooks {
+        ac_changed: "\\_SB_.ACDC",
+        profile_changed: "\\_SB_.STTP",
+    };
+    let lpc_aml = framework::lpc_aml(&EC, trips, Some(power))?;
+    let connectors = UCSI_CONNECTORS
+        .iter()
+        .chain(matches!(bay, Prepared::Gpu { usb_c: true }).then_some(&UCSI_GPU_CONNECTOR));
+    let mut sb_aml = framework::modern_standby()?;
+    sb_aml.extend(mobile::power(&stt::PARAM_IDS, &stt::PROFILES, &stt::INDEX)?);
+    sb_aml.extend(mobile::pmf(60)?);
+    sb_aml.extend(framework::ucsi(mailbox, connectors)?);
+    sb_aml.extend(framework::thermal_zones(trips)?);
+    sb_aml.extend(usb_ports()?);
+    if let Some(port) = ssd {
+        sb_aml.extend(storage::nvme(
+            pcie::SSD_2280,
+            Some((crate::gpio::SSD_RESET, port)),
+        )?);
+    }
+    if bay == Prepared::DualX4 {
+        sb_aml.extend(storage::nvme(pcie::BAY_SSD1, None)?);
+        sb_aml.extend(storage::nvme(pcie::BAY_SSD2, None)?);
+    }
+    sb_aml.extend(expansion_bay(bay)?);
+    sb_aml.extend(igpu_display()?);
+    sb_aml.extend(gpio_events(bay)?);
+    sb_aml.extend(framework::sleep()?);
+
     Ok(fstart_platform_amd::acpi::Board {
         lpc_aml,
         sb_aml,
@@ -128,140 +192,236 @@ pub fn acpi(mailbox: u32) -> Result<fstart_platform_amd::acpi::Board, AmlError> 
     })
 }
 
-/// Into `EC0`: the Framework fields, ACPI-driver-ready on `_REG` (the EC
-/// then raises SCIs instead of pressing the power button itself), the
-/// power button (`_Q03`), UCSI events (`_Q3B`) and the s2idle
-/// notifications for `\_SB.MS0X`.
-fn framework() -> Result<Vec<u8>, AmlError> {
-    let fields = u64::from(FRAMEWORK_MEMMAP + 0x100);
+/// Framework 16 Type-C connectors (vendor `SSDT_UsbCTabl`).
+const UCSI_CONNECTORS: [Connector; 4] = [
+    Connector {
+        name: "CR01",
+        adr: 1,
+        group: (3, 1),
+        upc: UpcType::CUsb2SsSwitch, // JUSB1 (USB4 IP0)
+    },
+    Connector {
+        name: "CR02",
+        adr: 2,
+        group: (0, 2),
+        upc: UpcType::CUsb2Ss, // JUSB2 (XHC0)
+    },
+    Connector {
+        name: "CR03",
+        adr: 3,
+        group: (0, 1),
+        upc: UpcType::CUsb2SsSwitch, // JUSB5 (XHC0 DP-alt)
+    },
+    Connector {
+        name: "CR04",
+        adr: 4,
+        group: (4, 1),
+        upc: UpcType::CUsb2SsSwitch, // JUSB6 (USB4 IP1)
+    },
+];
+
+/// Optional 5th Type-C connector on GPU expansion bay modules (`BTYP == 5`).
+const UCSI_GPU_CONNECTOR: Connector = Connector {
+    name: "CR05",
+    adr: 5,
+    group: (0, 3),
+    upc: UpcType::CUsb2Ss,
+};
+
+/// Emit `_UPC` + `_PLD` for a USB port; supports non-connectable (`0x00`) ports.
+fn usb_port_meta(connectable: bool, upc: UpcType, mut pld: Pld, visible: bool) -> Vec<u8> {
+    pld.visible = visible;
+    fstart_acpi::usb::port_aml_with_connection(None, upc, &pld, connectable)
+}
+
+/// Framework 16 xHCI port `_UPC`/`_PLD` matching [`UCSI_CONNECTORS`] group
+/// tokens (`3:1`, `0:2`, `0:1`, `4:1`) so Linux links Type-C ports to USB hubs.
+fn usb_ports() -> Result<Vec<u8>, AmlError> {
+    let mut out = Vec::new();
+
+    // RP81.XHC0: RHUB with PRT1..PRT7.
+    let mut xhc0_ports = Vec::new();
+    Name::new("_ADR".into(), &0u32).to_aml_bytes(&mut xhc0_ports);
+    for (name, adr, upc, visible, group) in [
+        ("PRT1", 1u32, UpcType::CUsb2SsSwitch, true, (0, 1)),
+        ("PRT2", 2, UpcType::A, false, (0, 2)),
+        ("PRT3", 3, UpcType::A, false, (0, 3)),
+        ("PRT4", 4, UpcType::A, false, (0, 4)),
+        ("PRT5", 5, UpcType::Internal, false, (0, 5)),
+        ("PRT6", 6, UpcType::CUsb2SsSwitch, true, (0, 1)),
+        ("PRT7", 7, UpcType::Usb3A, false, (0, 2)),
+    ] {
+        let mut p = Vec::new();
+        Name::new("_ADR".into(), &adr).to_aml_bytes(&mut p);
+        p.extend(usb_port_meta(true, upc, Pld::for_upc(upc, group), visible));
+        xhc0_ports.extend(device_vec(name, &p)?);
+    }
+    out.extend(scope_vec(
+        "\\_SB_.PCI0.RP81.XHC0",
+        &device_vec("RHUB", &xhc0_ports)?,
+    )?);
+
+    // RP81.XHC1: RHUB with PRT1 (webcam, front panel) and PRT2 (not connectable).
+    let mut xhc1_ports = Vec::new();
+    Name::new("_ADR".into(), &0u32).to_aml_bytes(&mut xhc1_ports);
+    let mut cam_pld = Pld::for_upc(UpcType::Internal, (1, 1));
+    cam_pld.panel = PldPanel::Front;
+    for (name, adr, connectable, pld) in [
+        ("PRT1", 1u32, true, cam_pld),
+        ("PRT2", 2, false, Pld::for_upc(UpcType::Internal, (1, 1))),
+    ] {
+        let mut p = Vec::new();
+        Name::new("_ADR".into(), &adr).to_aml_bytes(&mut p);
+        p.extend(usb_port_meta(connectable, UpcType::Internal, pld, false));
+        xhc1_ports.extend(device_vec(name, &p)?);
+    }
+    out.extend(scope_vec(
+        "\\_SB_.PCI0.RP81.XHC1",
+        &device_vec("RHUB", &xhc1_ports)?,
+    )?);
+
+    // RP83.XHC3 / XHC4: SoC already emits `RHUB` + `RHUB.PRT2` (USB4 `_DSD`),
+    // so add `PRT1` under `RHUB` and scope `PRT2` for `_UPC`/`_PLD`.
+    for (xhc, group) in [
+        ("\\_SB_.PCI0.RP83.XHC3.RHUB", (3u8, 1u8)),
+        ("\\_SB_.PCI0.RP83.XHC4.RHUB", (4u8, 1u8)),
+    ] {
+        let meta = usb_port_meta(
+            true,
+            UpcType::CUsb2SsSwitch,
+            Pld::for_upc(UpcType::CUsb2SsSwitch, group),
+            true,
+        );
+        let mut prt1 = Vec::new();
+        Name::new("_ADR".into(), &1u32).to_aml_bytes(&mut prt1);
+        prt1.extend_from_slice(&meta);
+        let mut body = device_vec("PRT1", &prt1)?;
+        body.extend(scope_vec("PRT2", &meta)?);
+        out.extend(scope_vec(xhc, &body)?);
+    }
+
+    Ok(out)
+}
+
+/// Expansion bay `Prepared::Gpu` (`RP11`, `00:01.1`): BOCO `PowerResource`
+/// holding/releasing the PCIe link via `ALIB(0x12/0x13)` and the Navi 33
+/// `SWUS.SWDS.{VGA_,HDAU}` switch hierarchy.
+fn expansion_bay(bay: Prepared) -> Result<Vec<u8>, AmlError> {
+    if !matches!(bay, Prepared::Gpu { .. }) {
+        return Ok(Vec::new());
+    }
     let mut body = Vec::new();
-    acpi_dsl! {
-        OperationRegion("FWMM", SystemIO, #{word fields}, 0x100u32);
-        Field("FWMM", ByteAcc, NoLock, Preserve) {
-            // SYSTEM_FLAGS: ACPI driver ready, -, UCSI event.
-            ADRD, 1,
-            , 1,
-            UCEV, 1,
-            Offset(0x01),
-            // POWER_STATE: S0ix entry and resume.
-            , 6,
-            S0IE, 1,
-            S0IR, 1,
-            Offset(0x12),
-            UVER, 16,
-            UCCI, 32,
-            UCTL, 64,
-            Offset(0x20),
-            UMGI, 128,
-            Offset(0x30),
-            UMGO, 128,
-        }
-        Method("_REG", 2, NotSerialized) {
-            If ((Arg0 == 3u8) && (Arg1 == 1u8)) { ADRD = 1u8; }
-        }
-        // ACPI driver ready, for `\_PTS` and `\_WAK`.
-        Method("ADRS", 1, Serialized) { ADRD = Arg0; }
-        Device("PWRB") {
-            Name("_HID", EisaId("PNP0C0C"));
-            Name("_UID", 1u8);
-        }
-        Method("_Q03", 0, NotSerialized) { Notify(PWRB, 0x80u8); }
-        Method("_Q3B", 0, NotSerialized) { Notify(#{const "\\_SB.UBTC"}, 0x80u8); }
-        // Modern Standby entry: the EC changes its power state after the
-        // vendor's 210 ms; exit.
-        Method("MS0X", 1, Serialized) {
-            If (Arg0) {
-                S0IE = 1u8;
-                Sleep(210u32);
-            } Else {
-                S0IR = 1u8;
+    // Helper invoking `\_SB_.ALIB(Arg0, 0x0001_0001)` (bridge 00:01.1) and
+    // returning the MPIO mailbox status (1 = OK, 0 = timeout/error).
+    let hold_call = MethodCall::new(Path::new("\\_SB_.ALIB"), vec![&Arg(0), &0x0001_0001u32]);
+    let ret = Return::new(&hold_call);
+    Method::new("MPHL".into(), 1, false, vec![&ret]).to_aml_bytes(&mut body);
+
+    body.extend_from_slice(&acpi_dsl! {
+        Name("_S0W", 4u8);
+        PowerResource("DGPU", 0u8, 0u16) {
+            Name("PSTA", 1u8);
+            Method("_STA", 0, NotSerialized) { Return(PSTA); }
+            Method("_ON", 0, Serialized) {
+                If (PSTA == 0u8) {
+                    If (MPHL(0x13u32) == 1u32) {
+                        PSTA = 1u8;
+                    }
+                }
+            }
+            Method("_OFF", 0, Serialized) {
+                If (PSTA == 1u8) {
+                    If (MPHL(0x12u32) == 1u32) {
+                        PSTA = 0u8;
+                    }
+                }
             }
         }
-        Device("FWIO") {
-            Name("_HID", EisaId("PNP0C02"));
-            Name("_UID", 5u8);
-            Name("_CRS", ResourceTemplate {
-                IO(#{word fields}, #{word fields}, 1u8, 0xFFu8);
-            });
-        }
-    }
-    .emit(&mut body)?;
-    scope_vec("EC0_", &body)
-}
-
-/// `\_SB.MS0X`, the hook the SoC's PEP calls on Modern Standby entry (1)
-/// and exit (0): the EC's.
-fn modern_standby() -> Result<Vec<u8>, AmlError> {
-    let argument = Arg(0);
-    let call = MethodCall::new(Path::new("\\_SB_.PCI0.LPCB.EC0_.MS0X"), vec![&argument]);
-    let mut aml = Vec::new();
-    Method::new("MS0X".into(), 1, true, vec![&call]).to_aml_bytes(&mut aml);
-    Ok(aml)
-}
-
-/// The UCSI device (`USBC000`, Linux `ucsi_acpi`) on the 4 KiB `mailbox`:
-/// the OS writes CONTROL and MESSAGE_OUT there and calls `_DSM` 1, which
-/// copies them to the EC and flags the command (UCSI_EVENT); `_DSM` 2
-/// copies the EC's VERSION, CCI and MESSAGE_IN back. The EC raises
-/// `_Q3B` when it has an answer.
-fn ucsi(mailbox: u32) -> Result<Vec<u8>, AmlError> {
-    let mailbox = u64::from(mailbox);
-    let mut body = Vec::new();
-    acpi_dsl! {
-        Name("_HID", "USBC000");
-        Name("_CID", EisaId("PNP0CA0"));
-        Name("_UID", 0u8);
-        Name("_DDN", "USB Type C");
-        Name("_CRS", ResourceTemplate {
-            Memory32Fixed(ReadWrite, #{dword mailbox}, 0x1000u32);
-        });
-        OperationRegion("UBOX", SystemMemory, #{dword mailbox}, 0x30u32);
-        Field("UBOX", ByteAcc, NoLock, Preserve) {
-            VER, 16,
-            RSV, 16,
-            CCI, 32,
-            CTL, 64,
-            MGI, 128,
-            MGO, 128,
-        }
-        Method("_STA", 0, NotSerialized) { Return(0x0Fu8); }
-        Method("_DSM", 4, Serialized) {
-            If (Arg0 == ToUUID("6f8398c2-7ca4-11e4-ad36-631042b5008f")) {
-                If (Arg2 == 0u8) { Return(Buffer(0x07u8)); }
-                If (Arg2 == 1u8) {
-                    Store(MGO, ^^PCI0.LPCB.EC0.UMGO);
-                    Store(CTL, ^^PCI0.LPCB.EC0.UCTL);
-                    Store(1u8, ^^PCI0.LPCB.EC0.UCEV);
-                    Return(0u8);
+        Device("SWUS") {
+            Name("_ADR", 0u32);
+            Method("_RMV", 0, NotSerialized) { Return(0u8); }
+            Device("SWDS") {
+                Name("_ADR", 0u32);
+                Device("VGA_") {
+                    Name("_ADR", 0u32);
                 }
-                If (Arg2 == 2u8) {
-                    VER = ^^PCI0.LPCB.EC0.UVER;
-                    MGI = ^^PCI0.LPCB.EC0.UMGI;
-                    CCI = ^^PCI0.LPCB.EC0.UCCI;
-                    Return(0u8);
+                Device("HDAU") {
+                    Name("_ADR", 1u32);
                 }
             }
-            Return(Buffer(0x00u8));
         }
-    }
-    .emit(&mut body)?;
-    device_vec("UBTC", &body)
+    });
+
+    let mut pr = PackageBuilder::new();
+    pr.add_element(&Path::new("DGPU"));
+    Name::new("_PR0".into(), &pr).to_aml_bytes(&mut body);
+    Name::new("_PR3".into(), &pr).to_aml_bytes(&mut body);
+
+    scope_vec("\\_SB_.PCI0.RP11", &body)
 }
 
-/// `\_PTS` and `\_WAK`: before S4/S5 the EC goes back to its pre-OS mode,
-/// in which the power button powers on the system itself; after it the
-/// OS has it again (coreboot's `framework/common/ec.asl`).
-fn sleep() -> Result<Vec<u8>, AmlError> {
-    use fstart_acpi::aml::{If, Package, Return};
-    let ready =
-        |value: &'static u8| MethodCall::new(Path::new("\\_SB_.PCI0.LPCB.EC0_.ADRS"), vec![value]);
-    let (off, on) = (ready(&0), ready(&1));
-    let mut body = Vec::new();
-    let leaving = If::new(&Arg(0), vec![&off]);
-    Method::new("_PTS".into(), 1, false, vec![&leaving]).to_aml_bytes(&mut body);
-    let back = If::new(&Arg(0), vec![&on]);
-    let result = Package::new(vec![&0u8, &0u8]);
-    let done = Return::new(&result);
-    Method::new("_WAK".into(), 1, false, vec![&back, &done]).to_aml_bytes(&mut body);
-    scope_vec("\\", &body)
+fn igpu_display() -> Result<Vec<u8>, AmlError> {
+    let outputs = [
+        0x0001_0110u32,
+        0x0001_0210,
+        0x0001_0220,
+        0x0001_0230,
+        0x0001_0240,
+        0x0003_1000,
+        0x0003_2000,
+    ];
+    display::panel(&outputs, 0x0110, 90, 60, (2..=100).step_by(2))
+}
+
+fn gpio_events(bay: Prepared) -> Result<Vec<u8>, AmlError> {
+    use Trigger::*;
+    use fstart_driver_amd::fch::aml::wake::{self, WakePin};
+    use fstart_driver_amd::fch::gpio::Pin;
+    let pin2_targets: &[&str] = match bay {
+        Prepared::DualX4 => &["\\_SB_.PCI0.RP15", "\\_SB_.PCI0.RP14"],
+        Prepared::Gpu { .. } => &["\\_SB_.PCI0.RP11"],
+        Prepared::Empty | Prepared::BayOff => &[],
+    };
+    wake::gpio_events(&[
+        WakePin {
+            pin: Pin(0x3a),
+            trigger: LevelHigh,
+            targets: &["\\_SB_.PCI0.RP81.XHC0"],
+        },
+        WakePin {
+            pin: Pin(0x3b),
+            trigger: LevelHigh,
+            targets: &["\\_SB_.PCI0.RP81.XHC1"],
+        },
+        WakePin {
+            pin: Pin(0x3d),
+            trigger: LevelHigh,
+            targets: &["\\_SB_.PCI0.RP81"],
+        },
+        WakePin {
+            pin: Pin(0x3e),
+            trigger: LevelHigh,
+            targets: &["\\_SB_.PCI0.RP81"],
+        },
+        WakePin {
+            pin: Pin(2),
+            trigger: EdgeLow,
+            targets: pin2_targets,
+        },
+        WakePin {
+            pin: Pin(6),
+            trigger: EdgeLow,
+            targets: &["\\_SB_.PCI0.RP22"],
+        },
+        WakePin {
+            pin: Pin(0x12),
+            trigger: EdgeLow,
+            targets: &["\\_SB_.PCI0.RP22"],
+        },
+        WakePin {
+            pin: Pin(0x36),
+            trigger: EdgeHigh,
+            targets: &["\\_SB_.PCI0.RP81"],
+        },
+    ])
 }

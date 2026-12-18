@@ -175,6 +175,7 @@ pub const PCIE: &[Descriptor] = &[
 pub const ESPI: fstart_driver_amd::fch::espi::Config = {
     use fstart_driver_amd::fch::espi::{Alert, Config, Frequency, IoRange, Mode};
     Config {
+        first_io_window: 0,
         io: &[
             IoRange {
                 base: 0x62,

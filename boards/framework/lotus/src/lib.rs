@@ -11,13 +11,15 @@ pub mod acpi;
 #[cfg(test)]
 mod acpi_tests;
 pub mod audio;
+pub mod bay;
 pub mod ec;
 mod fch;
-mod gpio;
+pub mod gpio;
 pub mod pcie;
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
+mod stt;
 use acpi::{I2C, SCI_PADS};
 use fstart_driver_amd::fch::irq::{self, Route};
 use fstart_driver_amd::gfx::phx::{Connector, Ddi};
@@ -127,10 +129,8 @@ impl fstart_platform_amd::board::Board for Board {
     const NATIVE_CPPC: bool = true;
 
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
-        acpi::acpi(ucsi_mailbox()).unwrap_or_else(|_| {
-            fstart_log::error!("lotus: board ACPI");
-            Default::default()
-        })
+        // Host baseline. The stage supplies the powered bay at table time.
+        board_acpi(bay::Prepared::Empty, Some(acpi::SSD_BASELINE))
     }
 
     /// The SoC's devices as the unit has them ([`acpi::fch_baseline`]).
@@ -156,4 +156,14 @@ fn ucsi_mailbox() -> u32 {
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 fn ucsi_mailbox() -> u32 {
     0x0981_f000
+}
+
+pub fn board_acpi(
+    bay: bay::Prepared,
+    ssd: Option<phoenix::acpi::storage::PhysicalPort>,
+) -> fstart_platform_amd::acpi::Board {
+    acpi::acpi(ucsi_mailbox(), bay, ssd).unwrap_or_else(|_| {
+        fstart_log::error!("lotus: board ACPI");
+        Default::default()
+    })
 }

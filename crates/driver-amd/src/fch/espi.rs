@@ -68,6 +68,9 @@ impl Windows {
 const ALERT_ENABLE: u32 = 1 << 20;
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
+    /// First generic decode slot for board devices. Earlier slots stay
+    /// disabled at boot and may be repurposed by the resume firmware.
+    pub first_io_window: u8,
     /// The board's I/O ranges, split into windows of at most 256 ports.
     pub io: &'static [IoRange],
     pub port80: bool,
@@ -194,7 +197,7 @@ pub fn windows(config: &Config, controller: Windows) -> Result<Vec<IoRange, 16>,
             }) {
                 return Err(Error::Window);
             }
-            if windows.len() == controller.count() {
+            if usize::from(config.first_io_window) + windows.len() >= controller.count() {
                 return Err(Error::Window);
             }
             windows
@@ -349,8 +352,8 @@ pub fn initialize(
     let standard =
         u32::from(config.port80) << 2 | u32::from(config.keyboard) << 1 | u32::from(config.superio);
     update(r, 0x40, 0, standard)?;
-    for (n, range) in ranges.iter().enumerate() {
-        let (base, size, enable) = Windows::registers(n);
+    for (i, range) in ranges.iter().enumerate() {
+        let (base, size, enable) = Windows::registers(usize::from(config.first_io_window) + i);
         r.write16(base, range.base);
         r.write8(size, (range.size - 1) as u8);
         update(r, 0x40, 0, enable)?;

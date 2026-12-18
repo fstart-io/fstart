@@ -101,6 +101,7 @@ const DALBOZ: &[IoRange] = &[
 ];
 fn config() -> Config {
     Config {
+        first_io_window: 0,
         io: DALBOZ,
         port80: true,
         keyboard: true,
@@ -242,16 +243,25 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
     );
 }
 
-/// The Framework 16 EC's ranges (EC0 `_CRS`, `cros_ec_lpc`): five windows,
-/// one more than Picasso's controller has; Phoenix's puts the fifth in its
-/// second group and sets ALERT_ENABLE.
+/// Lotus resume changes window 0 to 0x3f8. The EC must remain reachable
+/// through the extended group without enabling either reserved window.
 #[test]
-fn a_fifth_window_takes_the_extended_group() {
+fn ec_decodes_survive_the_resume_console() {
     let mut ec = config();
+    ec.first_io_window = 2;
+    ec.keyboard = false;
     ec.io = &[
         IoRange {
+            base: 0xe00,
+            size: 0x200,
+        },
+        IoRange {
             base: 0x62,
-            size: 5,
+            size: 2,
+        },
+        IoRange {
+            base: 0x66,
+            size: 2,
         },
         IoRange {
             base: 0x200,
@@ -261,19 +271,28 @@ fn a_fifth_window_takes_the_extended_group() {
             base: 0x800,
             size: 0x100,
         },
-        IoRange {
-            base: 0xe00,
-            size: 0x200,
-        },
     ];
     assert_eq!(windows(&ec, Windows::Four), Err(Error::Window));
+    assert_eq!(
+        windows(
+            &Config {
+                first_io_window: 11,
+                ..ec
+            },
+            Windows::Sixteen
+        ),
+        Err(Error::Window)
+    );
     let mut controller = Controller::new();
     initialize(&mut controller, &ManualTimer::new(), &ec, Windows::Sixteen).unwrap();
-    assert_eq!(controller.regs[&0x40], 0x1_0f06);
+    assert_eq!(controller.regs[&0x40], 0xf_0c04);
     assert_eq!(
-        [0x44, 0x46, 0x48, 0x4a, 0x80].map(|offset| controller.regs[&offset]),
-        [0x62, 0x200, 0x800, 0xe00, 0xf00]
+        [0x44, 0x46, 0x48, 0x4a, 0x80, 0x82, 0x84, 0x86].map(|offset| controller.regs[&offset]),
+        [0, 0, 0xe00, 0xf00, 0x62, 0x66, 0x200, 0x800]
     );
-    assert_eq!(controller.regs[&0x88], 255);
+    assert_eq!(
+        [0x88, 0x89, 0x8a, 0x8b].map(|offset| controller.regs[&offset]),
+        [1, 1, 7, 255]
+    );
     assert_eq!(controller.regs[&0x34] & (1 << 20 | 2), 1 << 20 | 2);
 }

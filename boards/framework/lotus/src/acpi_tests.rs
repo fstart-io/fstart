@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The lotus DSDT as the stage builds it: Phoenix's FCH devices with the
-//! I2C HID devices, the PEP, the Framework EC and UCSI. It disassembles
-//! with `iasl`, and loads and runs in `acpiexec`, when they are installed:
-//! an unresolved reference (coreboot's `\_SB.ALIB` from `EC0._REG`) fails
-//! it.
+//! I2C HID devices, AOAC power methods, native `\_SB.ALIB`, the PEP, the
+//! Framework EC (thermal zones, AC/DC + STT hooks), UCSI, xHCI `_UPC`/`_PLD`,
+//! NVMe `StorageD3Enable`, expansion bay modes, iGPU `_DOD`/`LCD_`, and GPIO
+//! `_AEI`/`_EVT`. Disassembles with `iasl` and executes in `acpiexec`.
 extern crate std;
 
+use crate::bay::Prepared;
 use fstart_core::acpi::AcpiSmiConfig;
 use fstart_driver_amd::fch::smi;
 use fstart_pci::PciRole::{Forwarded, Own, Window};
 use fstart_pci::{PciRoot, PciRootInfo};
-use fstart_platform_amd::acpi::{Inputs, build};
+use fstart_platform_amd::acpi::{Inputs, build, prt::Bridge};
 use fstart_platform_amd::noncar::acpi::{FCH_IOAPIC_ID, cpus, root_bridge};
 use fstart_platform_amd::phoenix;
+use fstart_platform_amd::phoenix::acpi::baseline_bridge as bridge;
 
-#[test]
-fn lotus_dsdt_loads() {
+fn build_lotus_dsdt(bay: Prepared) -> std::vec::Vec<u8> {
     let pci = phoenix_segment();
     let root = PciRoot::new(
         pci,
@@ -28,11 +29,14 @@ fn lotus_dsdt_loads() {
         ],
     )
     .unwrap();
-    let root = [root_bridge(0, &root, 0xfd38_0000, None, false)];
+    let bridges = phoenix_bridges(bay);
+    let mut rb = root_bridge(0, &root, 0xfd38_0000, None, false);
+    rb.routes = Some(&bridges);
+    let root = [rb];
     let cpus = cpus(&(0..16).collect::<std::vec::Vec<_>>(), false);
-    let board = crate::acpi::acpi(0x0981_f000).unwrap();
+    let board = crate::acpi::acpi(0x0981_f000, bay, Some(crate::acpi::SSD_BASELINE)).unwrap();
     let fch = crate::acpi::fch_baseline();
-    let soc_aml = phoenix::acpi::sb_aml(&fch, &crate::CONFIG, phoenix::acpi::ACPI.bridges).unwrap();
+    let soc_aml = phoenix::acpi::sb_aml(&fch, &crate::CONFIG, &bridges).unwrap();
     let tables = build(&Inputs {
         soc: &phoenix::acpi::ACPI,
         pci,
@@ -57,73 +61,202 @@ fn lotus_dsdt_loads() {
         board: &board,
     })
     .unwrap();
-    let dir = std::env::temp_dir().join(std::format!("fstart-lotus-dsdt-{}", std::process::id()));
+    fstart_acpi::platform::build_dsdt(&tables.dsdt)
+}
+
+fn disassemble(tag: &str, dsdt: &[u8]) -> Option<(std::path::PathBuf, std::string::String)> {
+    let dir = std::env::temp_dir().join(std::format!(
+        "fstart-lotus-dsdt-{tag}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("dsdt.aml"),
-        fstart_acpi::platform::build_dsdt(&tables.dsdt),
-    )
-    .unwrap();
-    let Some(output) = run(&dir, "iasl", &["-d", "dsdt.aml"]) else {
-        return;
-    };
+    std::fs::write(dir.join("dsdt.aml"), dsdt).unwrap();
+    let output = run(&dir, "iasl", &["-d", "dsdt.aml"])?;
     let log = std::string::String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && !log.contains("Error"),
-        "iasl: {log}"
+        "iasl ({tag}): {log}"
     );
     let dsl = std::fs::read_to_string(dir.join("dsdt.dsl")).unwrap();
+    Some((dir, dsl))
+}
+
+#[test]
+fn lotus_dsdt_loads() {
+    let dsdt = build_lotus_dsdt(Prepared::Empty);
+    let Some((dir, dsl)) = disassemble("empty", &dsdt) else {
+        return;
+    };
     for object in [
         "Name (_HID, \"FRMWC004\"",
         "OperationRegion (EMEM, SystemIO, 0x0E00, 0xFF)",
         "Name (_GPE, 0x0B)",
         "Name (_HID, \"AMDI0009\"",
         "Name (_HID, \"AMDI0030\"",
+        "Name (_HID, \"AMDI0102\"",
+        "Method (APMF, 2, Serialized)",
         "Name (_HID, \"PIXA3854\"",
         "Name (_HID, \"FRMW0003\"",
         "Name (_HID, \"USBC000\"",
+        "Device (CR01)",
+        "Device (CR04)",
+        "Method (ALIB, 2, Serialized)",
+        "ThermalZone (TZ00)",
+        "ThermalZone (TZ03)",
+        "PowerResource (P0NV",
+        "Device (NVME)",
+        "StorageD3Enable",
+        "Device (LCD)",
+        "Name (_AEI,",
+        "Method (_EVT, 1, Serialized)",
+        "Method (_Q39, 0, Serialized)",
         "Name (_S0,",
         "Name (_S5,",
     ] {
         assert!(dsl.contains(object), "{object} missing:\n{dsl}");
     }
     assert!(!dsl.contains("Name (_S3,"), "s2idle only:\n{dsl}");
-    // The EC's `_REG` and queries, the PEP's Modern Standby entry and
-    // exit into the EC, the UCSI read and write, `_PTS` and `_WAK`.
+    assert!(!dsl.contains("External (SMNI"), "SMNR field broken:\n{dsl}");
+    assert!(!dsl.contains("External (TDST"), "AOAC field broken:\n{dsl}");
+    assert!(!dsl.contains("Device (CR05)"), "no CR05 without BTYP=5");
+    assert!(!dsl.contains("ThermalZone (TZ04)"), "no TZ04 without dGPU");
+
     const AMD_LPS0: &str = "(52 24 f3 e3 bc fe ce 43 90 39 93 21 22 d3 77 21)";
     const MS_LPS0: &str = "(56 0d e0 11 64 ce ce 47 83 7b 1f 89 8f 9a a4 61)";
     const UCSI: &str = "(c2 98 83 6f a4 7c e4 11 ad 36 63 10 42 b5 00 8f)";
-    let batch = [
+    let methods = [
         std::string::String::from(r"\_SB.PCI0.LPCB.EC0._REG 3 1"),
         std::string::String::from(r"\_SB.PCI0.LPCB.EC0.LID0._LID"),
         std::string::String::from(r"\_SB.PCI0.LPCB.EC0._Q03"),
+        std::string::String::from(r"\_SB.PCI0.LPCB.EC0._Q04"),
+        std::string::String::from(r"\_SB.PCI0.LPCB.EC0._Q05"),
+        std::string::String::from(r"\_SB.PCI0.LPCB.EC0._Q39"),
         std::string::String::from(r"\_SB.PCI0.LPCB.EC0._Q3B"),
+        std::string::String::from(r"\_SB.PCI0.LPCB.EC0._Q3C"),
+        std::string::String::from(r"\_SB.PCI0.LPCB.EC0._Q3D"),
+        std::string::String::from(r"\_TZ.TZ00._TMP"),
+        std::string::String::from(r"\_SB.PCI0.RP81.VGA._DOD"),
+        std::string::String::from(r"\_SB.PCI0.RP81.VGA.LCD._BCL"),
+        std::string::String::from(r"\_SB.GPIO._EVT 0x3A"),
         std::format!(r"\_SB.PEP._DSM {AMD_LPS0} 0 0 [0]"),
         std::format!(r"\_SB.PEP._DSM {MS_LPS0} 0 7 [0]"),
         std::format!(r"\_SB.PEP._DSM {MS_LPS0} 0 8 [0]"),
+        std::format!(r"\_SB.UBTC._DSM {UCSI} 1 0 [0]"),
         std::format!(r"\_SB.UBTC._DSM {UCSI} 1 1 [0]"),
         std::format!(r"\_SB.UBTC._DSM {UCSI} 1 2 [0]"),
+        std::format!(r"\_SB.UBTC._DSM {UCSI} 1 5 [0]"),
+        std::string::String::from(r"\_SB.UBTC.CR01._PLD"),
+        std::string::String::from(r"\_SB.PCI0.RP83.XHC3.RHUB.PRT2._PLD"),
+        std::string::String::from(r"\_SB.PMF.APMF 0 0"),
+        std::string::String::from(r"\_SB.PMF.APMF 1 0"),
+        std::string::String::from(r"\_SB.PMF.APMF 2 0"),
         std::string::String::from(r"\_PTS 5"),
         std::string::String::from(r"\_WAK 5"),
-    ]
-    .map(|method| std::format!("execute {method}"))
-    .join(";");
-    let Some(output) = run(
-        &dir,
-        "acpiexec",
-        &["-dt", "-fv", "0", "-b", &batch, "dsdt.aml"],
-    ) else {
-        return;
-    };
-    let log = std::string::String::from_utf8_lossy(&output.stdout);
+    ];
+    let mut combined = std::string::String::new();
+    for chunk in methods.chunks(12) {
+        let batch = chunk
+            .iter()
+            .map(|method| std::format!("execute {method}"))
+            .collect::<std::vec::Vec<_>>()
+            .join(";");
+        let Some(output) = run(
+            &dir,
+            "acpiexec",
+            &["-dt", "-fv", "0", "-b", &batch, "dsdt.aml"],
+        ) else {
+            return;
+        };
+        let log = std::string::String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && !log.contains("AE_")
+                && !log.contains("Warning")
+                && log.matches("Evaluating ").count() == chunk.len(),
+            "{log}"
+        );
+        combined.push_str(&log);
+    }
+    let log = combined;
     assert!(
-        output.status.success()
-            && !log.contains("AE_")
-            && !log.contains("Warning")
-            && log.matches("Evaluating ").count() == 11,
-        "{log}"
+        log.contains("[Buffer] Length 01 =     0000: 27"),
+        "expected _DSM fn0 Buffer(0x27):\n{log}"
     );
+    assert!(
+        log.contains("[Buffer] Length 01 =     0000: 01"),
+        "expected _DSM fn5 Buffer(0x01):\n{log}"
+    );
+    assert!(
+        log.contains("PLD_GroupToken : 3") && log.contains("PLD_GroupPosition : 1"),
+        "expected CR01 _PLD group (3, 1):\n{log}"
+    );
+}
+
+#[test]
+fn failed_gpu_power_does_not_publish_a_gpu() {
+    let off = Prepared::BayOff;
+    assert_eq!(off.lanes().ports, &crate::pcie::ONBOARD_ONLY);
+    // The disabled bay adds no GPU, wake targets, thermal zones or USB-C port.
+    assert_eq!(build_lotus_dsdt(off), build_lotus_dsdt(Prepared::Empty));
+}
+
+#[test]
+fn lotus_dsdt_gpu_bay_and_dual_nvme() {
+    let dsdt_gpu = build_lotus_dsdt(Prepared::Gpu { usb_c: true });
+    if let Some((dir, dsl)) = disassemble("gpu", &dsdt_gpu) {
+        for obj in [
+            "Device (CR05)",
+            "ThermalZone (TZ04)",
+            "ThermalZone (TZ07)",
+            "PowerResource (DGPU,",
+            "Device (SWUS)",
+            "Device (SWDS)",
+            "Device (HDAU)",
+        ] {
+            assert!(dsl.contains(obj), "gpu bay missing {obj}:\n{dsl}");
+        }
+        if let Some(output) = run(
+            &dir,
+            "acpiexec",
+            &[
+                "-dt",
+                "-fv",
+                "0",
+                "-b",
+                r"execute \_TZ.TZ04._TMP;execute \_SB.PCI0.RP11.DGPU._OFF;execute \_SB.PCI0.RP11.DGPU._ON",
+                "dsdt.aml",
+            ],
+        ) {
+            let log = std::string::String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && !log.contains("AE_") && !log.contains("Warning"),
+                "gpu acpiexec:\n{log}"
+            );
+        }
+    }
+
+    let dsdt_x4 = build_lotus_dsdt(Prepared::DualX4);
+    if let Some((_, dsl)) = disassemble("dualx4", &dsdt_x4) {
+        assert_eq!(
+            dsl.matches("Device (NVME)").count(),
+            3,
+            "expected RP24 + RP15 + RP14 NVME devices:\n{dsl}"
+        );
+    }
+}
+
+fn phoenix_bridges(bay: Prepared) -> std::vec::Vec<Bridge> {
+    let mut bridges = phoenix::acpi::ACPI.bridges.to_vec();
+    match bay {
+        Prepared::Empty | Prepared::BayOff => {}
+        Prepared::Gpu { .. } => bridges.push(bridge(1, 1, 0)),
+        Prepared::DualX4 => {
+            bridges.push(bridge(1, 5, 0));
+            bridges.push(bridge(1, 4, 1));
+        }
+    }
+    bridges
 }
 
 fn phoenix_segment() -> PciRootInfo {

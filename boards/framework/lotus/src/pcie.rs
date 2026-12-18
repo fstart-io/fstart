@@ -31,6 +31,9 @@ const WLAN: Port = port(15, 15, 2, 2, 6, true);
 /// M.2 2280 SSD: lanes 16-19 at 02.4, CLKREQ4.
 pub const SSD_2280: Port = port(16, 19, 2, 4, 4, true);
 
+/// On-board PCIe ports without the expansion bay (used when dGPU power-up fails).
+pub const ONBOARD_ONLY: [Port; 3] = [SSD_2230, WLAN, SSD_2280];
+
 /// The bay as one x8 port: lanes 0-7 at 01.1, CLKREQ0.
 pub const BAY_X8: [Port; 4] = [port(0, 7, 1, 1, 0, false), SSD_2230, WLAN, SSD_2280];
 
