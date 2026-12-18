@@ -1,45 +1,43 @@
 //! MMIO helpers for Intel GMA display initialization.
 
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::interfaces::{Readable, Writeable};
-
+use fstart_core::mmio::MmioWindow;
 use fstart_core::typed::{Mmio32, MmioAddr};
 
-/// Volatile 32-bit MMIO register window.
+#[inline]
+const fn offset_u32(offset: usize) -> u32 {
+    assert!(offset <= u32::MAX as usize, "GMA MMIO offset overflow");
+    offset as u32
+}
+
+/// Volatile 32-bit MMIO register window backed by a bounded [`MmioWindow`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mmio {
-    base: *mut u8,
+    window: MmioWindow,
 }
 
 impl Mmio {
-    /// Create a register window from a physical MMIO base.
+    /// Create a register window from a physical MMIO base and BAR size.
     ///
     /// # Safety
     ///
-    /// The caller must ensure `base` is mapped and points at the GMA MMIO BAR
-    /// for the duration of all accesses through the returned value.
-    pub(crate) const unsafe fn new(base: MmioAddr<Mmio32>) -> Self {
+    /// The caller must ensure `[base, base + size)` is mapped and points at
+    /// the GMA MMIO BAR for the duration of all accesses through the returned
+    /// value.
+    pub(crate) const unsafe fn new(base: MmioAddr<Mmio32>, size: u32) -> Self {
         Self {
-            base: base.raw() as *mut u8,
+            // SAFETY: forwarded to the caller contract above.
+            window: unsafe { MmioWindow::new(base.raw() as usize, size) },
         }
     }
 
     /// Read a 32-bit register at byte `offset`.
     pub(crate) fn read32(&self, offset: usize) -> u32 {
-        self.reg32(offset).get()
+        self.window.read32(offset_u32(offset))
     }
 
     /// Write a 32-bit register at byte `offset`.
     pub(crate) fn write32(&self, offset: usize, value: u32) {
-        self.reg32(offset).set(value);
-    }
-
-    fn reg32(&self, offset: usize) -> &'static MmioReadWrite<u32> {
-        // SAFETY: construction requires a valid MMIO window; offsets are chosen
-        // from generation register tables and point to aligned 32-bit GMA
-        // registers. The returned reference is only used for volatile register
-        // access through tock-registers.
-        unsafe { self.reg_block(offset) }
+        self.window.write32(offset_u32(offset), value);
     }
 
     /// Return a typed register block at byte `offset` from this MMIO window.
@@ -50,7 +48,22 @@ impl Mmio {
     /// the decoded GMA MMIO BAR and that the block's register layout matches
     /// the hardware generation being accessed.
     pub(crate) unsafe fn reg_block<T>(&self, offset: usize) -> &'static T {
-        unsafe { &*(self.base.add(offset) as *const T) }
+        let width = core::mem::size_of::<T>();
+        assert!(
+            width <= u32::MAX as usize,
+            "GMA register block size overflow"
+        );
+        let addr = self
+            .window
+            .register_address(offset_u32(offset), width as u32);
+        assert!(
+            addr.is_multiple_of(core::mem::align_of::<T>()),
+            "GMA register block address is not aligned"
+        );
+        // SAFETY: `MmioWindow::register_address` checked `[offset, offset + width)`
+        // against the BAR size and natural alignment is checked above; the caller
+        // guarantees `T` matches the hardware generation layout.
+        unsafe { &*(addr as *const T) }
     }
 
     /// Read back a register to flush posted writes.
@@ -60,12 +73,12 @@ impl Mmio {
 
     /// Clear selected bits in a 32-bit register.
     pub(crate) fn clear_bits32(&self, offset: usize, mask: u32) {
-        self.write32(offset, self.read32(offset) & !mask);
+        self.window.clrbits32(offset_u32(offset), mask);
     }
 
     /// Clear and set selected bits in a 32-bit register.
     pub(crate) fn update32(&self, offset: usize, clear: u32, set: u32) {
-        self.write32(offset, (self.read32(offset) & !clear) | set);
+        self.window.clrsetbits32(offset_u32(offset), clear, set);
     }
 
     /// Poll until `register & mask == value` (libgfxinit `Registers.Wait`).

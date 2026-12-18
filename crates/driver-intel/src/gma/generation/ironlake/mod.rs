@@ -768,7 +768,12 @@ mod tests {
         // Plain memory never reports FDI lock, so both tries fail.
         let mut regs = alloc::vec![0u32; 0x11_0000 / 4];
         // SAFETY: the backing vector covers every register touched here.
-        let mmio = unsafe { Mmio::new(fstart_core::typed::mmio32(regs.as_mut_ptr() as u64)) };
+        let mmio = unsafe {
+            Mmio::new(
+                fstart_core::typed::mmio32(regs.as_mut_ptr() as u64),
+                (regs.len() * core::mem::size_of::<u32>()) as u32,
+            )
+        };
         let caps = Caps::new(Cpu::Sandybridge).unwrap();
         let mode = Mode {
             hdisplay: 1366,

@@ -145,7 +145,12 @@ mod tests {
         set(&mut regs, dp_reg(PchDigital::C), 1 << 2);
         set(&mut regs, SHOTPLUG_CTL_REG, 0x0000_0303);
         // SAFETY: the backing vector covers every register touched here.
-        let mmio = unsafe { Mmio::new(fstart_core::typed::mmio32(regs.as_mut_ptr() as u64)) };
+        let mmio = unsafe {
+            Mmio::new(
+                fstart_core::typed::mmio32(regs.as_mut_ptr() as u64),
+                (regs.len() * core::mem::size_of::<u32>()) as u32,
+            )
+        };
         let state = detect(&mmio, true);
         assert!(state.is_valid(Port::Vga));
         assert!(state.is_valid(Port::Lvds));

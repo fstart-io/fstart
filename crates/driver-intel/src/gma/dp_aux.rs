@@ -847,6 +847,15 @@ pub struct HardwareDpAuxDdc {
 }
 
 impl HardwareDpAuxDdc {
+    const fn aux_window_size(regs: AuxRegs) -> u32 {
+        (regs.ctl + core::mem::size_of::<DpAuxRegs>()) as u32
+    }
+
+    /// Create a DP AUX DDC reader over an already-validated GMA [`Mmio`] window.
+    pub(crate) const fn with_mmio(mmio: Mmio, regs: AuxRegs, timing: AuxCtlTiming) -> Self {
+        Self { mmio, regs, timing }
+    }
+
     /// Create a GMCH DP AUX DDC reader for `port`.
     ///
     /// # Safety
@@ -854,13 +863,10 @@ impl HardwareDpAuxDdc {
     /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
     /// registers for `port` are accessible.
     pub unsafe fn gmch(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::gmch_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
+        let regs = AuxRegs::gmch_for_port(port)?;
+        // SAFETY: forwarded to the caller contract above.
+        let mmio = unsafe { Mmio::new(mmio_base, Self::aux_window_size(regs)) };
+        Ok(Self::with_mmio(mmio, regs, AuxCtlTiming::LEGACY))
     }
 
     /// Create a split-PCH DP AUX DDC reader for `port`.
@@ -870,13 +876,10 @@ impl HardwareDpAuxDdc {
     /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
     /// registers for `port` are accessible.
     pub unsafe fn pch(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::pch_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
+        let regs = AuxRegs::pch_for_port(port)?;
+        // SAFETY: forwarded to the caller contract above.
+        let mmio = unsafe { Mmio::new(mmio_base, Self::aux_window_size(regs)) };
+        Ok(Self::with_mmio(mmio, regs, AuxCtlTiming::LEGACY))
     }
 
     /// Create an Ironlake/Sandy Bridge/Ivy Bridge DP AUX DDC reader for `port`.
@@ -886,13 +889,10 @@ impl HardwareDpAuxDdc {
     /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
     /// registers for `port` are accessible.
     pub unsafe fn ironlake(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::ironlake_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
+        let regs = AuxRegs::ironlake_for_port(port)?;
+        // SAFETY: forwarded to the caller contract above.
+        let mmio = unsafe { Mmio::new(mmio_base, Self::aux_window_size(regs)) };
+        Ok(Self::with_mmio(mmio, regs, AuxCtlTiming::LEGACY))
     }
 
     /// Create a Haswell DP AUX DDC reader for `port`, programming the CPU/PCH
@@ -910,13 +910,13 @@ impl HardwareDpAuxDdc {
     ) -> Result<Self, GmaError> {
         let regs = AuxRegs::haswell_for_port(port)?;
         let clock_div = haswell_aux_clock_div(port, cdclk_hz, rawclk_hz)?;
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs,
-                timing: AuxCtlTiming::haswell(clock_div),
-            })
-        }
+        // SAFETY: forwarded to the caller contract above.
+        let mmio = unsafe { Mmio::new(mmio_base, Self::aux_window_size(regs)) };
+        Ok(Self::with_mmio(
+            mmio,
+            regs,
+            AuxCtlTiming::haswell(clock_div),
+        ))
     }
 
     /// Create a DDI AUX DDC reader for `port`.
@@ -926,23 +926,18 @@ impl HardwareDpAuxDdc {
     /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
     /// registers for `port` are accessible.
     pub unsafe fn ddi(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::ddi_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
+        let regs = AuxRegs::ddi_for_port(port)?;
+        // SAFETY: forwarded to the caller contract above.
+        let mmio = unsafe { Mmio::new(mmio_base, Self::aux_window_size(regs)) };
+        Ok(Self::with_mmio(mmio, regs, AuxCtlTiming::LEGACY))
     }
 
-    /// # Safety
-    /// The Gen9 display BAR and the selected AUX channel must be live.
-    pub(crate) unsafe fn gen9(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        Ok(Self {
-            mmio: unsafe { Mmio::new(mmio_base) },
-            regs: AuxRegs::gen9_for_port(port)?,
-            timing: AuxCtlTiming::LEGACY,
-        })
+    pub(crate) fn gen9(mmio: Mmio, port: Port) -> Result<Self, GmaError> {
+        Ok(Self::with_mmio(
+            mmio,
+            AuxRegs::gen9_for_port(port)?,
+            AuxCtlTiming::LEGACY,
+        ))
     }
 
     fn regs(self) -> AuxRegs {
