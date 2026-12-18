@@ -112,6 +112,7 @@ fstart-driver-aspeed = { path = "crates/driver-aspeed" }
 fstart-driver-chromeec = { path = "crates/driver-chromeec" }
 fstart-driver-flash-console = { path = "crates/driver-flash-console" }
 fstart-driver-i2c = { path = "crates/driver-i2c" }
+fstart-driver-hda = { path = "crates/driver-hda" }
 fstart-driver-intel = { path = "crates/driver-intel" }
 fstart-driver-ipmi = { path = "crates/driver-ipmi" }
 fstart-driver-lenovo = { path = "crates/driver-lenovo" }
