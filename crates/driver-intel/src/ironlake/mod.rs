@@ -216,12 +216,6 @@ impl Default for IntelIronlakeConfig {
     }
 }
 
-impl crate::IntelEcamConfig for IntelIronlakeConfig {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
-    }
-}
-
 /// The raminit working set lives in CAR, like coreboot's `timings_car`.
 static mut RAM_STATE: raminit::RamState = raminit::RamState::new();
 

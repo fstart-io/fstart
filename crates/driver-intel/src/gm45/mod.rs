@@ -401,12 +401,6 @@ impl IntelGm45 {
     }
 }
 
-impl crate::IntelEcamConfig for IntelGm45Config {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
-    }
-}
-
 /// Stolen memory of each GMS value, in MiB (GM45 GGC bits 7:4).
 const GMS_UMA_MIB: [u16; 14] = [0, 1, 4, 8, 16, 32, 48, 64, 128, 256, 96, 160, 224, 352];
 

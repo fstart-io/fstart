@@ -1344,12 +1344,6 @@ impl IntelGm965 {
     }
 }
 
-impl crate::IntelEcamConfig for IntelGm965Config {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
-    }
-}
-
 /// The stolen-memory sizes the GMS field encodes, in MiB.
 const UMA_SIZES: &[fstart_options::Choice] = &[
     fstart_options::Choice::new(1, "1 MiB"),

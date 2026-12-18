@@ -501,12 +501,6 @@ impl IntelPineview {
     }
 }
 
-impl crate::IntelEcamConfig for IntelPineviewConfig {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
-    }
-}
-
 /// The stolen-memory sizes the GMS field encodes, in MiB.
 const UMA_SIZES: &[fstart_options::Choice] = &[
     fstart_options::Choice::new(8, "8 MiB"),

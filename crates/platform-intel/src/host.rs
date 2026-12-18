@@ -1129,16 +1129,32 @@ mod tests {
 
     #[test]
     fn i945_payload_ecam_matches_the_config_used_by_pciexbar_setup() {
-        use fstart_driver_intel::IntelEcamConfig;
-        let mut config = crate::i945::I945Ich7Config::new()
+        use fstart_driver_intel::{IntelNorthbridgeDriver, i945::IntelI945};
+        static CONFIG: crate::i945::I945Ich7Platform = crate::i945::I945Ich7Config::new()
             .spd_addresses([0x50, 0, 0, 0])
             .variant(crate::i945::I945Variant::DesktopGc)
-            .build()
-            .northbridge;
-        assert_eq!(config.ecam_base(), crate::i945::I945_ECAM_BASE);
-        assert_eq!(config.ecam_buses, 64);
-        config.ecam_base = 0xe0000000;
-        assert_eq!(config.ecam_base(), 0xe0000000);
+            .build();
+        static CUSTOM: crate::i945::IntelI945Config = {
+            let mut config = CONFIG.northbridge;
+            config.ecam_base = 0xe000_0000;
+            config
+        };
+
+        assert_eq!(CONFIG.northbridge.ecam_base, crate::i945::I945_ECAM_BASE);
+        assert_eq!(CONFIG.northbridge.ecam_buses, 64);
+
+        let default_root = IntelI945::new_from_config(&CONFIG.northbridge)
+            .unwrap()
+            .pci_root()
+            .unwrap();
+        assert_eq!(default_root.info().ecam_base, crate::i945::I945_ECAM_BASE);
+        assert_eq!(default_root.info().bus_end, 63);
+
+        let custom_root = IntelI945::new_from_config(&CUSTOM)
+            .unwrap()
+            .pci_root()
+            .unwrap();
+        assert_eq!(custom_root.info().ecam_base, 0xe000_0000);
     }
 
     #[test]

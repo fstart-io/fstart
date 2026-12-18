@@ -127,12 +127,6 @@ impl Default for IntelSandybridgeConfig {
     }
 }
 
-impl crate::IntelEcamConfig for IntelSandybridgeConfig {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
-    }
-}
-
 /// The Sandy Bridge / Ivy Bridge system agent.
 pub struct IntelSandybridge {
     config: &'static IntelSandybridgeConfig,

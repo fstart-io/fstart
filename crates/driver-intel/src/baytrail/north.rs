@@ -62,12 +62,6 @@ impl Default for NorthConfig {
     }
 }
 
-impl crate::IntelEcamConfig for NorthConfig {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
-    }
-}
-
 /// The north cluster driver.
 pub struct BaytrailNorth {
     config: &'static NorthConfig,
