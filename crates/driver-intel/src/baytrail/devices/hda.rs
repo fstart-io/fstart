@@ -1,4 +1,4 @@
-//! HD Audio (00:1b.0) with the SoC's HDMI codec (coreboot `hda.c`).
+//! HD Audio (00:1b.0) with the SoC's HDMI codec.
 
 use super::Function;
 use crate::baytrail::iosf::{Iosf, PUNIT};
@@ -7,8 +7,8 @@ use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController, HdaVerbTable,
 use fstart_arch::x86::Udelay;
 use fstart_pci::ConfigRegionAccess;
 
-/// The HDMI codec's pin widgets 5-7 (ports B-D), sent as the reference
-/// sends them: raw verbs addressed to codec 2.
+/// The HDMI codec's pin widgets, nodes 4 to 6 (ports B to D), as raw verbs
+/// addressed to codec 2.
 pub const HDMI_CODEC: HdaVerbTable = HdaVerbTable::new(0x8086_2882, 0)
     .extra_verb(0x2047_1c10)
     .extra_verb(0x2047_1d00)

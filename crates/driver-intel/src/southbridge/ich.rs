@@ -528,7 +528,7 @@ pub(crate) fn init_hda_ich8_ich9(label: &str, hda_dev: u8, hda_func: u8, config:
         return;
     }
 
-    // Coreboot i82801{hx,ix}/azalia.c: ESD/link/VC setup before codec reset.
+    // ESD, link and virtual channel setup before codec reset.
     super::hda::setup_ich_link(hda);
     hda.and8(0x4d, !(1 << 7));
     hda.write32(0x74, hda.read32(0x74));

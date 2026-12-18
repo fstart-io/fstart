@@ -1449,8 +1449,6 @@ impl IntelIch7 {
     /// Enables the HDA controller at dev 0x1B func 0, performs codec
     /// discovery via the STATESTS register, and programs verb tables
     /// from the board configuration.
-    ///
-    /// Ported from coreboot `azalia.c::azalia_init()`.
     fn hda_init(&self, hda: &HdaConfig) {
         let hda_dev = ecam::EcamDevice::new(0, ich7::HDA_DEV, ich7::HDA_FUNC);
 

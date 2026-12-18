@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Native src/soc/intel/skylake/hda.c, PCH-H.
-//! Source SHA256: 96a1c47d93cf59cf1e70733f8ccc0cbb0362e31789c12c3d17485632ace346bb.
-//! The standard reset, codec
-//! commands and verb programming remain in southbridge::hda. IGD operations
-//! consume the NB's scoped real Graphics binding, never another BAR owner.
+//! HD Audio of the Sunrise Point PCH-H (00:1f.3): function and DSP selection,
+//! link frequency and power gating. The standard reset, codec commands and
+//! verb programming remain in southbridge::hda. IGD operations consume the
+//! NB's scoped real Graphics binding, never another BAR owner.
 use super::{
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
@@ -319,7 +318,7 @@ impl NativeHda<'_> {
         }
         control.modify(Link::FREQUENCY.val(frequency));
         control.modify(Link::SPA::SET);
-        // Unlike the source's warning-only path, a missing CPA is not success.
+        // A link that does not report CPA is not active: that is an error.
         if !self.wait_link(link, true, delay) {
             return Err(Error::LinkActive);
         }
@@ -351,8 +350,8 @@ impl NativeHda<'_> {
             self.set_frequency(link, frequency, graphics, delay)?;
             delay.delay_us(600);
             if self.codec.send_verb(query, delay)? & (1 << frequency) == 0 {
-                // Source default restore (24 MHz analog / 96 MHz display),
-                // with actual re-verification rather than presumed recovery.
+                // The codec did not take the frequency (24 MHz analog, 96 MHz
+                // display): set it once more and ask again.
                 self.set_frequency(link, frequency, graphics, delay)?;
                 delay.delay_us(600);
                 if self.codec.send_verb(query, delay)? & (1 << frequency) == 0 {
@@ -394,8 +393,8 @@ pub(crate) unsafe fn initialize(
     {
         return Err(Error::Resource);
     }
-    // The native HDA BAR assignment is below 4 GiB. Never truncate a canonical
-    // 64-bit allocation as the source does when it clears HDAUBA.
+    // The BAR is used below 4 GiB only. An assignment above it is refused,
+    // not truncated to its low half.
     if window.base >= 1 << 32 {
         return Err(Error::Resource);
     }
@@ -412,8 +411,8 @@ pub(crate) unsafe fn initialize(
         kind,
     };
     native.configure(dsp, vc1)?;
-    // Source-order GPU display power-up belongs HERE, before codec discovery,
-    // not a second independent owner or an earlier duplicate SA invocation.
+    // The display audio power-up belongs here, before codec discovery, and
+    // runs once: no second owner, no earlier call from the system agent.
     if let Some((graphics, mhz96, tmode2t)) = audio {
         graphics.init_display_audio(delay)?;
         graphics.configure_audio_frequency(mhz96, tmode2t)?;
@@ -440,7 +439,7 @@ pub(crate) unsafe fn initialize(
             .modify(PowerState::STATE.val(3) + PowerState::PME_STATUS::CLEAR);
         return Ok(Outcome::Parked6Mhz { detected });
     }
-    // Shared azalia_audio_init's second discovery, then the real board verbs.
+    // Discover the codecs again, then send the board's verbs.
     let detected = native.codec.detect_codecs(CodecMask::ALL, delay)?;
     if detected.is_empty() {
         return Ok(Outcome::NoCodecs);

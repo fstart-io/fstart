@@ -322,7 +322,8 @@ impl IntelIbexPeak {
         });
     }
 
-    /// coreboot `azalia_init()`.
+    /// HD Audio: the DMI virtual channel, the HDMI codec link, codec
+    /// discovery and the board's verb tables.
     pub(super) fn hda_init(&self, config: &HdaConfig) {
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::HDA);
         let hda = EcamDevice::new(0, dev, func);

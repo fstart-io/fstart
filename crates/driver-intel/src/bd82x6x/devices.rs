@@ -420,7 +420,8 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `azalia_init`.
+    /// HD Audio (00:1b.0): the DMI virtual channel, the HDMI codec link,
+    /// codec discovery and the board's verb tables.
     pub(super) fn hda_init(&self) {
         let pci = EcamDevice::new(0, 0x1b, 0);
         if !pci.is_present() {
