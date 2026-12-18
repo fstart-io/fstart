@@ -349,9 +349,8 @@ pub(crate) fn dram<S: crate::soc::Init>(
             })
             .map_err(|_| "memory map")?;
     }
-    // The cache plan makes the DRAM below the first hole above 1 GiB
-    // write-back: TSEG goes below it, and the DRAM between it and TOM,
-    // which would be uncached, is not handed out.
+    // TSEG goes below the first hole above 1 GiB, and the DRAM between it
+    // and TOM (holes and their gaps) is not handed out.
     let low_top = map.low_top_above(1 << 30).min(top_mem);
     let tseg = memory::place_tseg(
         &regions,
@@ -361,8 +360,8 @@ pub(crate) fn dram<S: crate::soc::Init>(
     )
     .ok_or("TSEG placement")?;
     // Page zero, the AP bootstrap page, the EBDA page and the legacy
-    // area; the APOB, the firmware's DRAM, TSEG and what the cache plan
-    // leaves uncached.
+    // area; the APOB, the firmware's DRAM, TSEG and the DRAM from the
+    // first hole to TOM.
     let reservations = [
         Region::new(0, 0x1000),
         Region::new(fstart_arch::x86::mp::AP_BOOTSTRAP_ADDRESS, 0x1000),
@@ -379,11 +378,19 @@ pub(crate) fn dram<S: crate::soc::Init>(
     };
     let e820 = memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
 
-    // The early cache plan: WB DRAM, WP flash.
+    // The early cache plan: WB DRAM, WP flash. The holes the PSP keeps
+    // for itself below TOM are DRAM, cached like the rest, and needn't be
+    // 8-MiB aligned. Only a frame buffer or MMIO below TOM ends write-back
+    // early.
+    let cache_top = regions
+        .iter()
+        .filter(|r| matches!(r.kind, sysmap::RegionKind::Uma | sysmap::RegionKind::Mmio))
+        .map(|r| r.base)
+        .fold(top_mem, u64::min);
     let address_bits = fstart_arch::x86::physical_address_bits() as u8;
     // SAFETY: CPUID reported MTRRs; the cache plan rejects CPUs without.
     let mtrrs = unsafe { fstart_arch::x86::mtrr::variable_count() } as usize;
-    cache::Plan::new(low_top, address_bits, mtrrs)
+    cache::Plan::new(cache_top, address_bits, mtrrs)
         .and_then(|plan| cache::install(msr, &plan))
         .map_err(|_| "MTRR setup")?;
     Ok(Dram {
