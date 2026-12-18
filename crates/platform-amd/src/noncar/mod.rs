@@ -302,8 +302,8 @@ pub(crate) struct Dram {
 }
 
 /// The memory map of a SoC `S` with one PSP: the APOB the PSP wrote at
-/// `apob_region`, the e820 with the firmware's DRAM (`early`), the APOB and
-/// TSEG reserved, WB DRAM and WP flash.
+/// `apob_region`, the e820 with the firmware's DRAM (`early`), the APOB,
+/// TSEG and the ECAM window reserved, WB DRAM and WP flash.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) fn dram<S: crate::soc::Init>(
     hw: &S::Hw,
@@ -376,7 +376,14 @@ pub(crate) fn dram<S: crate::soc::Init>(
         tom: top_mem,
         tom2: top_mem2,
     };
-    let e820 = memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
+    let mut e820 =
+        memory::build(S::NAME, &regions, limits, &reservations).map_err(|_| "memory map")?;
+    // The ECAM window is in the MMIO hole, which the map leaves out. An OS
+    // that needs ECAM before it has the ACPI namespace takes the window
+    // from the MCFG only if the memory map reserves it.
+    let ecam = S::pci_segment(hw);
+    e820.add_reserved(ecam.ecam_base, ecam.ecam_size())
+        .map_err(|_| "memory map")?;
 
     // The early cache plan: WB DRAM, WP flash. The holes the PSP keeps
     // for itself below TOM are DRAM, cached like the rest, and needn't be
