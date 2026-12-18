@@ -30,7 +30,7 @@ use fstart_driver_amd::ccx::brand;
 use fstart_driver_amd::ccx::{self, mp::Fam17hCpu, rs as cpu, tsc::Tsc};
 use fstart_driver_amd::df::plan::RootBridgePlan;
 use fstart_driver_amd::df::{RootBridge, plan, v4};
-use fstart_driver_amd::dxio::rs as mpio;
+use fstart_driver_amd::dxio::{self, mpio};
 use fstart_driver_amd::fch::{FchHw, Native, songshan};
 use fstart_driver_amd::nbio::{self, iohc, rs::Ios};
 use fstart_driver_amd::psp::{self, C2pTransport};
@@ -69,7 +69,7 @@ pub struct State {
     cores: Vec<apob::rs::CoreMap, 2>,
     launch: Vec<(u8, cpu::Launch), MAX_THREADS>,
     /// The trained ports in PCI (socket 0).
-    ports: Vec<mpio::ports::Binding, 32>,
+    ports: Vec<mpio::ask::Binding, 32>,
     /// The root port of every board port, MPIO's and the PSP's, by its
     /// first lane, and whether its link is up.
     lanes: Vec<(u8, PciAddress, bool), 32>,
@@ -584,7 +584,7 @@ impl<V: Variant> Init for Rs<V> {
                 &[]
             };
             for n in state.ios_of(socket) {
-                let devfns = mpio::ports::remap(n.index, ports);
+                let devfns = dxio::rs::ports::remap(n.index, ports);
                 for slot in 0..nbio::rs::pcie_bridges(n.index) {
                     let devfn = devfns[usize::from(slot)];
                     if fstart_pci::EcamDevice::new(n.bus(), devfn >> 3, devfn & 7).is_present() {

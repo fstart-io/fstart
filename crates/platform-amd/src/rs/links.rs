@@ -4,7 +4,7 @@
 //! lane and by the topology behind its port, not by its PCI IDs: the lane
 //! is the board's wiring, the vendor of the chip on it is not the SoC's
 //! business.
-use fstart_driver_amd::dxio::rs::{ask, ports};
+use fstart_driver_amd::dxio::rs::{ports, translate};
 use fstart_pci::{PciAddress, PciEcam};
 
 /// A device a board has soldered behind one of its ports: the boot needs it.
@@ -64,7 +64,7 @@ pub fn missing<'a>(
 /// not say which port is whose.
 pub fn psp_trained(present: &[u8], psp_trained: &[(u8, u8)], ios: u8, wrapper: u8) -> Option<u8> {
     let mut on_wrapper = psp_trained.iter().filter(|&&(first, last)| {
-        ask::translate(present, first, last)
+        translate(present, first, last)
             .is_ok_and(|lanes| lanes.root_index == ios && lanes.wrapper == wrapper)
     });
     let &(first, _) = on_wrapper.next()?;

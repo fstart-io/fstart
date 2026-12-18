@@ -46,7 +46,8 @@ pub mod msg {
     pub const ENABLE_CG: u16 = 5;
     pub const TRANSFER_ASK: u16 = 7;
     pub const EXT_ATTRIBUTES: u16 = 8;
-    /// A PCIe core strap ([`super::super::strap`]).
+    /// A PCIe core strap, in the die's numbering (the RS die's:
+    /// [`crate::dxio::rs::strap`]).
     pub const WRITE_STRAP: u16 = 0x0c;
     pub const I2C_ENUMERATE: u16 = 0x10;
     pub const I2C_DEVICE: u16 = 0x11;

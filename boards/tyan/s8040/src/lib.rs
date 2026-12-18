@@ -15,7 +15,7 @@ mod smm;
 pub mod usb;
 
 use fstart_driver_amd::ccx::{pm::Wdt, rs as ccx};
-use fstart_driver_amd::dxio::rs::{mailbox::Encoding, session};
+use fstart_driver_amd::dxio::mpio::{mailbox::Encoding, session};
 use fstart_driver_amd::fch::{gpio::Pin, songshan::Perst};
 use fstart_driver_amd::nbio::rs as nbio;
 use fstart_platform_amd::board::SocId;

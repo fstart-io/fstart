@@ -9,9 +9,10 @@ use super::init::State;
 use super::{Rs, Variant, links};
 use crate::flow::Ctx;
 use core::num::NonZeroU32;
-use fstart_driver_amd::dxio::rs::ask::{Kind, Status};
-use fstart_driver_amd::dxio::rs::mailbox::Poll;
-use fstart_driver_amd::dxio::rs::{ports, session, strap};
+use fstart_driver_amd::dxio::mpio::ask::{Binding, Kind, Status};
+use fstart_driver_amd::dxio::mpio::mailbox::Poll;
+use fstart_driver_amd::dxio::mpio::session;
+use fstart_driver_amd::dxio::rs::{ports, strap, translate};
 use fstart_driver_amd::nbio::rs::{enable_aer, pcie_bridges, set_bridge_visible};
 use fstart_pci::{EcamDevice, PCI_CAP_ID_PCIE, PCI_EXP_LNKSTA, PciAddress};
 use heapless::Vec;
@@ -22,7 +23,7 @@ const TRAINED: u32 = 6;
 /// The board's ports in PCI after training.
 pub struct Trained {
     /// MPIO's ports.
-    pub ports: Vec<ports::Binding, 32>,
+    pub ports: Vec<Binding, 32>,
     /// The root port of every board port by its first lane, MPIO's and the
     /// PSP's, and whether its link is up.
     pub lanes: Vec<(u8, PciAddress, bool), 32>,
@@ -54,7 +55,7 @@ pub(crate) fn dma() -> Result<session::Dma, &'static str> {
 /// controller, which the BSP owns; no request is in flight.
 #[inline]
 pub(crate) async unsafe fn discover_ubm(
-    mailbox: &mut fstart_driver_amd::dxio::rs::mailbox::Mailbox,
+    mailbox: &mut fstart_driver_amd::dxio::mpio::mailbox::Mailbox,
     lanes: super::Lanes<'_>,
     timer: &dyn fstart_core::services::Timer,
     window: impl Fn(u8, u8) -> bool,
@@ -116,7 +117,7 @@ pub async fn train<V: Variant>(
         .filter(|rb| rb.socket == 0)
         .map(|rb| rb.index)
         .collect();
-    use fstart_driver_amd::dxio::rs::{ask, mailbox};
+    use fstart_driver_amd::dxio::mpio::mailbox;
     let primary = state.primary();
     let endpoints = if lanes.ubm.is_empty() {
         Vec::new()
@@ -129,7 +130,7 @@ pub async fn train<V: Variant>(
         // SAFETY: the RS MPIO mailbox, BSP-exclusive.
         let mut endpoints = unsafe {
             discover_ubm(&mut mailbox, lanes, &ctx.clock, |first, last| {
-                ask::translate(&ios, first, last).is_ok()
+                translate(&ios, first, last).is_ok()
             })
             .await
         }?;

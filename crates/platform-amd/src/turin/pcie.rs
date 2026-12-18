@@ -9,7 +9,7 @@ use fstart_driver_amd::{
     df::brh::Root,
     dxio::{
         brh::{self, Wrapper, ports},
-        rs::{
+        mpio::{
             Port,
             ask::Status,
             mailbox::Mailbox,
@@ -155,7 +155,7 @@ pub async fn train(
     .map_err(|_| "Brh MPIO session")?;
     session.submit(timer).await.map_err(|_| "Brh ASK upload")?;
     session.advance(timer).await.map_err(|_| "Brh MPIO MAP")?;
-    let bind = |asks: &[fstart_driver_amd::dxio::rs::ask::Ask]| {
+    let bind = |asks: &[fstart_driver_amd::dxio::mpio::ask::Ask]| {
         ports::bind(&wrappers, &board, asks, &inherited).map_err(|_| "Brh ASK/bridge binding")
     };
     let mapped = bind(session.asks().map_err(|_| "Brh MAP snapshot")?)?;

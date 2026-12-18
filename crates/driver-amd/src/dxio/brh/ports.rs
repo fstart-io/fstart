@@ -4,10 +4,7 @@
 //! translated lane, never use the ASK list position as a bridge ID.
 use super::{Wrapper, build};
 use crate::{
-    dxio::rs::{
-        ask::{Ask, Kind, Lane, Port, Status},
-        ports::Binding,
-    },
+    dxio::mpio::ask::{Ask, Binding, Kind, Lane, Port, Status},
     nbio::iohc::{IohcBridgeCntl, NbProgDeviceRemap},
     smn::{SmnAccess, SmnReg},
 };
@@ -150,13 +147,13 @@ pub fn hide_pcie6(smn: &impl SmnAccess, rb: u8) -> Result<(), Error> {
 /// # Safety
 /// `mailbox` and `smn` refer to the same exclusive Brh controller and RB.
 pub async unsafe fn set_requester(
-    mailbox: &mut crate::dxio::rs::mailbox::Mailbox,
+    mailbox: &mut crate::dxio::mpio::mailbox::Mailbox,
     smn: &impl SmnAccess,
     binding: Binding,
     bus: u8,
     timer: &dyn fstart_core::services::Timer,
-) -> Result<(), crate::dxio::rs::mailbox::Error> {
-    use crate::dxio::rs::mailbox::{Error, msg};
+) -> Result<(), crate::dxio::mpio::mailbox::Error> {
+    use crate::dxio::mpio::mailbox::{Error, msg};
     use crate::nbio::rs::TxRequester;
     let slot = binding.slot;
     let bank = match (binding.ios, slot) {

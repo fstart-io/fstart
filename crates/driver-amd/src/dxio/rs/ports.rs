@@ -11,7 +11,8 @@
 //! [`bind`] matches each ASK to its board port by the start lane it was
 //! sent with and gives it its slot, devfn and logical bridge; [`remap`]
 //! then lays every IOS's devfns out, the board's requests first.
-use super::ask::{self, Ask, Kind, Lane, Port, Status};
+use super::translate;
+use crate::dxio::mpio::ask::{self, Ask, Binding, Kind, Lane, Port, Status};
 use crate::nbio::iohc::NbProgDeviceRemap;
 use crate::smn::{SmnAccess, SmnReg};
 use heapless::Vec;
@@ -67,19 +68,6 @@ pub const fn remap_register(slot: u8) -> SmnReg<NbProgDeviceRemap::Register> {
     SmnReg::new(0x13b1_00b8 + slot as u32 * 4 + if slot >= 20 { 0x280 } else { 0 })
 }
 
-/// A trained PCIe port in PCI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Binding {
-    /// The ASK, and the board port it was sent as, by index.
-    pub ask: usize,
-    pub port: usize,
-    pub ios: u8,
-    pub slot: u8,
-    pub devfn: u8,
-    /// The index of `devfn` in [`NATIVE_DEVFNS`].
-    pub logical_bridge: u8,
-}
-
 /// The root port of every PCIe ASK that trained or whose board port is
 /// present, by the board port it was sent as (`ports`, by start lane and
 /// kind; the ASKs come back in any order). `ios` are the present IOS.
@@ -90,7 +78,7 @@ pub fn bind(ios: &[u8], ports: &[Port], asks: &[Ask]) -> Result<Vec<Binding, 32>
         let start = sent.lane().read(Lane::START);
         let mut candidates = ports.iter().enumerate().filter(|(_, port)| {
             Some(port.kind) == sent.kind()
-                && ask::translate(ios, port.start, port.end)
+                && translate(ios, port.start, port.end)
                     .is_ok_and(|lanes| u32::from(lanes.start) == start)
         });
         let (number, port) = candidates.next().ok_or(Error::Unmatched)?;
@@ -102,7 +90,7 @@ pub fn bind(ios: &[u8], ports: &[Port], asks: &[Ask]) -> Result<Vec<Binding, 32>
         if port.kind != Kind::Pcie || !(trained || port.present) {
             continue;
         }
-        let lanes = ask::translate(ios, port.start, port.end).map_err(Error::Lanes)?;
+        let lanes = translate(ios, port.start, port.end).map_err(Error::Lanes)?;
         let local = sent.status().read(Status::LOCAL_PORT_ID) as u8;
         let slot = slot(lanes.root_index, lanes.wrapper, local)?;
         let devfn = match (port.device, port.function) {
@@ -196,7 +184,7 @@ mod tests {
                 function,
                 ..Port::pcie(start, end)
             };
-            let (_, sent) = ask::build(&[0, 2, 3], &port, 0).unwrap();
+            let (_, sent) = crate::dxio::rs::build(&[0, 2, 3], &port, 0).unwrap();
             let mut bytes = [0; 52];
             bytes.copy_from_slice(sent.bytes());
             let status = Status::STATE.val(2) + Status::LOCAL_PORT_ID.val(local);

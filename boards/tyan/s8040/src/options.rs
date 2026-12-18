@@ -2,7 +2,7 @@
 //! Stock GM2NE Setup choices backed by the native board policy.
 
 use crate::mpio::{Bifurcation8, Bifurcation16, Options};
-use fstart_driver_amd::{dxio::rs::LinkSpeed, fch::tasks::env::PowerFailState};
+use fstart_driver_amd::{dxio::mpio::LinkSpeed, fch::tasks::env::PowerFailState};
 use fstart_options::{Choice, Kind, Knob, Meta, OptionSet};
 
 const X16: Kind = Kind::Enum(&[
