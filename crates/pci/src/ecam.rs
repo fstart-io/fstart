@@ -270,8 +270,9 @@ impl EcamDevice {
         }
     }
 
-    /// Find PCIe extended capability `id` (the header's low 16 bits).
-    pub fn find_ext_capability(&self, id: u16) -> Option<u16> {
+    /// Find the first PCIe extended capability `id` (the header's low 16 bits).
+    /// A returned header offset does not prove the capability body's length.
+    pub fn find_extended_capability(&self, id: u16) -> Option<u16> {
         self.ext_capabilities()
             .find(|&(_, header)| header as u16 == id)
             .map(|(offset, _)| offset)
@@ -552,27 +553,6 @@ impl EcamDevice {
     pub fn and8_or8(&self, reg: u16, mask: u8, bits: u8) {
         let v = self.read8(reg);
         self.write8(reg, (v & mask) | bits);
-    }
-
-    /// First PCIe extended capability of this ID. Reject out-of-function or
-    /// unaligned links; a cycle cannot exceed the 960 possible dword headers.
-    /// A returned header does not prove a particular capability body's size.
-    pub fn find_extended_capability(&self, id: u16) -> Option<u16> {
-        let mut offset = 0x100u16;
-        for _ in 0..960 {
-            if !(0x100..=0xffc).contains(&offset) || offset & 3 != 0 {
-                return None;
-            }
-            let header = self.read32(offset);
-            if header == 0 || header == u32::MAX {
-                return None;
-            }
-            if header as u16 == id {
-                return Some(offset);
-            }
-            offset = (header >> 20) as u16;
-        }
-        None
     }
 
     /// Program the subsystem vendor/device dword (vendor in the low half),
@@ -866,6 +846,13 @@ mod tests {
         dev.write32(0x100, 0x24010001); // AER -> non-adjacent L1SS
         dev.write32(0x240, 0x0001001e);
         assert_eq!(dev.find_extended_capability(0x1e), Some(0x240));
+        // Null capability (ID 0) with a next pointer does not terminate the list.
+        dev.write32(0x100, 0x24000000);
+        assert_eq!(dev.find_extended_capability(0x1e), Some(0x240));
+        // Absent function has no extended capability list.
+        dev.write16(0, u16::MAX);
+        assert_eq!(dev.find_extended_capability(0x1e), None);
+        dev.write16(0, 0x8086);
         for bad in [0x1001000d, 0x2411000d, 0x0801000d] {
             dev.write32(0x240, bad);
             assert_eq!(dev.find_extended_capability(0x1e), None);
