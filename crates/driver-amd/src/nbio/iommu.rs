@@ -25,13 +25,10 @@ use core::num::NonZeroU64;
 use tock_registers::{fields::FieldValue, register_bitfields};
 use {
     crate::{df::Die, soc::Soc},
-    fstart_core::mmio::MmioReadOnly,
+    fstart_core::mmio::{BarReg, MmioWindow},
     fstart_log::Hex,
     fstart_pci::ConfigRegionAccess,
-    tock_registers::{
-        interfaces::{ReadWriteable, Readable, Writeable},
-        register_structs,
-    },
+    tock_registers::interfaces::{ReadWriteable, Readable, Writeable},
 };
 
 /// Offset of the IOMMU capability in D0F2's configuration space.
@@ -330,18 +327,18 @@ const BAR_HIGH: At<u32, BarHigh::Register> = At::new(CAPABILITY as u32 + 0x08);
 const RANGE: At<u32> = At::new(CAPABILITY as u32 + 0x0c);
 const MISC: At<u32, IommuMisc::Register> = At::new(CAPABILITY as u32 + 0x10);
 
-register_structs! {
-    Mmio {
-        (0x0000 => _reserved0),
-        (0x0018 => control: MmioReadOnly<u64>),
-        (0x0020 => _reserved1),
-        (0x0030 => efr: MmioReadOnly<u64>),
-        (0x0038 => _reserved2),
-        (0x01a0 => efr2: MmioReadOnly<u64>),
-        (0x01a8 => _reserved3),
-        (0x4000 => counter_config: MmioReadOnly<u64>),
-        (0x4008 => @END),
-    }
+/// The 64-bit registers of the MMIO window that the IVRS describes.
+mod mmio {
+    use fstart_core::mmio::BarReg;
+
+    /// Control, at 0x18.
+    pub const CONTROL: BarReg<u64> = BarReg::new(0x0018);
+    /// Extended features, at 0x30.
+    pub const EFR: BarReg<u64> = BarReg::new(0x0030);
+    /// Extended features 2, at 0x1a0.
+    pub const EFR2: BarReg<u64> = BarReg::new(0x01a0);
+    /// Counter configuration, at 0x4000.
+    pub const COUNTER_CONFIG: BarReg<u64> = BarReg::new(0x4000);
 }
 
 /// Map the 512 KiB of IOMMU registers of `die` at `base` (outside the PCI
@@ -426,15 +423,13 @@ pub enum Width {
 }
 
 impl Width {
-    fn read(self, register: &MmioReadOnly<u64>) -> u64 {
+    fn read(self, window: MmioWindow, register: BarReg<u64>) -> u64 {
         match self {
-            Self::Qword => register.get(),
+            Self::Qword => window.reg(register).get(),
             Self::Dword => {
-                // SAFETY: a 64-bit register is its two dwords, the low one
-                // first.
-                let [low, high] =
-                    unsafe { &*core::ptr::from_ref(register).cast::<[MmioReadOnly<u32>; 2]>() };
-                u64::from(low.get()) | u64::from(high.get()) << 32
+                let low = window.read32(register.offset());
+                let high = window.read32(register.offset() + 4);
+                u64::from(low) | u64::from(high) << 32
             }
         }
     }
@@ -560,16 +555,16 @@ impl<W: Window> Capability<W> {
         let range = self.function.at(RANGE).get();
         let misc = self.function.at(MISC).get();
         // SAFETY: the caller's contract.
-        let mmio = unsafe { &*(base.get() as usize as *const Mmio) };
+        let window = unsafe { MmioWindow::new(base.get() as usize, MMIO_SIZE as u32) };
         let iommu = Iommu {
             base: base.get(),
             capability: header.get(),
             range,
             misc,
-            control: width.read(&mmio.control),
-            efr: width.read(&mmio.efr),
-            efr2: width.read(&mmio.efr2),
-            counter_config: width.read(&mmio.counter_config),
+            control: width.read(window, mmio::CONTROL),
+            efr: width.read(window, mmio::EFR),
+            efr2: width.read(window, mmio::EFR2),
+            counter_config: width.read(window, mmio::COUNTER_CONFIG),
         };
         if iommu.efr == u64::MAX {
             return Err(Missing::Window {
