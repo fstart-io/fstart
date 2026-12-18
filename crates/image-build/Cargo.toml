@@ -20,6 +20,7 @@ pem-rfc7468 = { version = "0.7", features = ["alloc"] }
 fstart-amdfw-format = { workspace = true, features = ["serde"] }
 fstart-coreboot = { workspace = true }
 fstart-ffs = { workspace = true, features = ["std"] }
+fstart-pci = { workspace = true }
 fstart-boot = { workspace = true, features = ["std"] }
 fstart-crypto = { workspace = true, features = ["all"] }
 p384 = { workspace = true, features = ["ecdsa", "pem", "std"] }

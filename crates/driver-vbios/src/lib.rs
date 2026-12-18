@@ -16,11 +16,11 @@ use fstart_core::{
     pio::PioRegister,
     services::{FramebufferInfo, Timer},
 };
-use fstart_pci::{PciAddress, PciEcam, PciWindow, cf8};
+use fstart_pci::{PciAddress, PciEcam, PciWindow, cf8, rom};
 use spin::mutex::{SpinMutex, SpinMutexGuard};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use zerocopy::{
-    FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned,
+    FromBytes, Immutable, KnownLayout, Unaligned,
     little_endian::{U16, U32},
 };
 
@@ -96,14 +96,11 @@ impl Context<'_> {
             .memory
             .get(ROM_BASE..ROM_BASE + ROM_CAPACITY)
             .ok_or(Error::Bounds)?;
-        let (header, _) = RomHeader::ref_from_prefix(window).map_err(|_| Error::Rom)?;
-        if header.signature.get() != 0xaa55 || header.blocks == 0 {
-            return Err(Error::Rom);
-        }
-        // Like coreboot, honor the posted size: a ROM may expand/shrink its
-        // shadow image. Never expose bytes outside the private ROM window.
+        // Honor the posted size: a ROM may expand or shrink its shadow
+        // image. Never expose bytes outside the private ROM window.
+        let size = rom::x86_size(window).ok_or(Error::Rom)?;
         window
-            .get(..usize::from(header.blocks) * 512)
+            .get(..size)
             .map(|rom| rom.to_vec())
             .ok_or(Error::Bounds)
     }
@@ -460,48 +457,13 @@ fn bios_interrupt(number: u32, regs: &mut Registers) -> i32 {
     1
 }
 
-#[repr(C)]
-#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
-struct RomHeader {
-    signature: U16,
-    blocks: u8,
-    reserved: [u8; 21],
-    pcir: U16,
-}
-#[repr(C)]
-#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
-struct Pcir {
-    signature: [u8; 4],
-    vendor: U16,
-    device: U16,
-    reserved: [u8; 8],
-    blocks: U16,
-    revision: U16,
-    code_type: u8,
-    indicator: u8,
-    tail: U16,
-}
-fn rom_image(rom: &[u8], id: u32) -> Result<&[u8], Error> {
-    let (header, _) = RomHeader::ref_from_prefix(rom).map_err(|_| Error::Rom)?;
-    if header.signature.get() != 0xaa55 || header.blocks == 0 {
-        return Err(Error::Rom);
-    }
-    let size = usize::from(header.blocks) * 512;
-    let bytes = rom
-        .get(..size)
-        .filter(|b| b.len() <= ROM_CAPACITY)
-        .ok_or(Error::Rom)?;
-    let pcir_bytes = bytes.get(header.pcir.get() as usize..).ok_or(Error::Rom)?;
-    let (pcir, _) = Pcir::ref_from_prefix(pcir_bytes).map_err(|_| Error::Rom)?;
-    if pcir.signature != *b"PCIR"
-        || pcir.vendor.get() != id as u16
-        || pcir.device.get() != (id >> 16) as u16
-        || pcir.code_type != 0
-        || bytes.iter().fold(0u8, |sum, &b| sum.wrapping_add(b)) != 0
-    {
-        return Err(Error::Rom);
-    }
-    Ok(bytes)
+/// The legacy x86 image `rom` starts with, if it is for `vendor:device`
+/// and fits the ROM window.
+fn rom_image(rom: &[u8], vendor: u16, device: u16) -> Result<&[u8], Error> {
+    rom::X86Image::parse(rom)
+        .filter(|image| image.bytes().len() <= ROM_CAPACITY && image.is_for(vendor, device))
+        .map(rom::X86Image::bytes)
+        .ok_or(Error::Rom)
 }
 
 #[repr(C)]
@@ -635,10 +597,7 @@ pub unsafe fn initialize(
     };
     let device = pci.device(address).ok_or(Error::Rom)?;
     // The platform may select a silicon-specific compatible ROM alias.
-    let rom = rom_image(
-        rom,
-        u32::from(device.read16(0)) | (u32::from(rom_device) << 16),
-    )?;
+    let rom = rom_image(rom, device.read16(0), rom_device)?;
     if device.read8(0x0b) != 3
         || device.read8(0x0e) & 0x7f != 0
         || windows.iter().any(|w| {

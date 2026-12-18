@@ -1711,6 +1711,7 @@ dependencies = [
  "fstart-crypto",
  "fstart-ffs",
  "fstart-options",
+ "fstart-pci",
  "fstart-smm",
  "getrandom 0.2.17",
  "heapless",
@@ -1802,6 +1803,7 @@ dependencies = [
  "pci_types",
  "tock-registers",
  "ufmt",
+ "zerocopy",
 ]
 
 [[package]]

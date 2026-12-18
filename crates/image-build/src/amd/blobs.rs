@@ -611,25 +611,15 @@ fn find_microcode<'a>(
 /// The legacy x86 option ROM for PCI `vendor:device` anywhere in the image
 /// (header, PCI data structure and checksum checked).
 fn find_vbios(rom: &[u8], vendor: u16, device: u16) -> Result<Option<(String, &[u8])>, String> {
-    let le16 = |b: &[u8], at: usize| b.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let option_rom = |at: usize| -> Option<&[u8]> {
-        let image = rom.get(at..)?;
-        if image.get(..2)? != [0x55, 0xaa] {
-            return None;
-        }
-        let size = usize::from(*image.get(2)?) * 512;
-        let bytes = image.get(..size).filter(|_| size != 0)?;
-        let pcir = usize::from(le16(bytes, 0x18)?);
-        (bytes.get(pcir..pcir + 4)? == b"PCIR"
-            && le16(bytes, pcir + 4)? == vendor
-            && le16(bytes, pcir + 6)? == device
-            && *bytes.get(pcir + 0x14)? == 0
-            && bytes.iter().fold(0u8, |sum, &b| sum.wrapping_add(b)) == 0)
-            .then_some(bytes)
-    };
-    let mut found: Vec<_> = (0..rom.len().saturating_sub(1))
-        .filter(|&at| rom[at] == 0x55 && rom[at + 1] == 0xaa)
-        .filter_map(|at| option_rom(at).map(|bytes| (at, bytes)))
+    use fstart_pci::rom::{SIGNATURE, X86Image};
+    let mut found: Vec<_> = rom
+        .windows(SIGNATURE.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == SIGNATURE)
+        .filter_map(|(at, _)| {
+            let image = X86Image::parse(&rom[at..])?;
+            image.is_for(vendor, device).then_some((at, image.bytes()))
+        })
         .collect();
     found.dedup_by(|a, b| a.1 == b.1);
     let mut distinct = found.clone();

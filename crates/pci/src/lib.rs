@@ -14,6 +14,7 @@ pub mod ecam;
 pub mod ecam_host;
 pub mod overlay;
 pub mod register;
+pub mod rom;
 pub mod window;
 
 pub use config::*;
