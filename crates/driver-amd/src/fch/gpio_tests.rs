@@ -31,6 +31,25 @@ fn writes(world: &World, address: u32) -> Vec<u32> {
         .collect()
 }
 #[test]
+fn cpm_setting_writes_bit_19_and_other_pads_keep_it() {
+    let world = world();
+    let gpio = gpio(&world, crate::fch::sandstone::GPIO_BANK);
+    let address = ACPI_MMIO + 0x1500 + 4 * 92;
+    let bit19 = Control::CPM_BIT19::SET.value;
+    world.set(Space::Mmio, address, 4, bit19);
+    gpio.configure(&[Pad::input(92, Pull::Down)], &[]).unwrap();
+    assert_eq!(writes(&world, address)[0] & bit19, bit19);
+    // Setting 0x8a8: native function 0, the pull field with a pull-up and
+    // bit 19 clear, the direction kept.
+    gpio.configure(&[Pad::from_cpm(Pin(92), 0x08a8)], &[])
+        .unwrap();
+    let pulls = Control::PULL_UP::SET.value | Control::PULL_DOWN::SET.value;
+    assert_eq!(
+        *writes(&world, address).last().unwrap() & (bit19 | pulls),
+        Control::PULL_UP::SET.value
+    );
+}
+#[test]
 fn override_preserves_strength_clears_status_and_routes_sci() {
     let world = world();
     gpio(&world, crate::fch::sandstone::GPIO_BANK)
