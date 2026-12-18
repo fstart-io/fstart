@@ -38,7 +38,7 @@ fn vilboz_dsdt_loads() {
     let config = &crate::CONFIG;
     let routes = config.routes().unwrap();
     let soc_aml =
-        picasso::acpi::devices(config.fch.console_uart, config.i2c, &routes, false).unwrap();
+        picasso::acpi::devices(config.fch.console_uart, &config.i2c, &routes, false).unwrap();
     let tables = build(&Inputs {
         soc: &picasso::acpi::ACPI,
         pci,

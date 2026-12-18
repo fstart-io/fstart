@@ -18,7 +18,7 @@ pub mod smm;
 pub mod vilboz;
 use fstart_driver_amd::fch::gpio::Trigger;
 use fstart_driver_uart::ns16550::Ns16550Config;
-use fstart_platform_amd::board::i2c::{Device, GpioInterrupt};
+use fstart_platform_amd::board::i2c::{Bus, Device, GpioInterrupt};
 use fstart_platform_amd::picasso::{self, Config, FchConfig};
 
 /// How Vilboz wires the Picasso blocks.
@@ -32,9 +32,11 @@ pub static CONFIG: Config = Config {
     usb: policy::USB,
     // Fitted or not per CBI.
     emmc: Some(policy::EMMC),
-    i2c: &[
-        picasso::I2cBus {
-            controller: 2,
+    // I2C2 and I2C3.
+    i2c: [
+        None,
+        None,
+        Some(Bus {
             // 150-MHz controller, 400-kHz bus; 18/57-ns board rise/fall.
             timing: fstart_driver_amd::fch::i2c::Timing {
                 speed: fstart_driver_amd::fch::i2c::Speed::Fast,
@@ -66,9 +68,8 @@ pub static CONFIG: Config = Config {
                     hid_descriptor_register: Some(0x20),
                 },
             ],
-        },
-        picasso::I2cBus {
-            controller: 3,
+        }),
+        Some(Bus {
             // 150-MHz controller, 400-kHz bus; 110/5-ns board rise/fall.
             timing: fstart_driver_amd::fch::i2c::Timing {
                 speed: fstart_driver_amd::fch::i2c::Speed::Fast,
@@ -88,7 +89,8 @@ pub static CONFIG: Config = Config {
                 }),
                 hid_descriptor_register: None,
             }],
-        },
+        }),
+        None,
     ],
     graphics: fstart_driver_amd::nbio::rv::gfx::Config {
         displays: policy::DISPLAYS,
@@ -113,7 +115,7 @@ impl fstart_platform_amd::board::Board for Board {
         let routes = CONFIG
             .routes()
             .map_err(|e| alloc::format!("vilboz ({}) FCH routes: {e:?}", soc.name()))?;
-        picasso::acpi::devices(CONFIG.fch.console_uart, CONFIG.i2c, &routes, false)
+        picasso::acpi::devices(CONFIG.fch.console_uart, &CONFIG.i2c, &routes, false)
             .map_err(|e| alloc::format!("vilboz ({}) FCH AML: {e:?}", soc.name()))
     }
 

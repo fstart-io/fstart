@@ -2,7 +2,7 @@
 //! Picasso interrupt routing, matching the native NBIO bridge table.
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, prt};
 use crate::picasso::Picasso;
-use alloc::{format, vec::Vec};
+use alloc::vec::Vec;
 use fstart_acpi::AmlError;
 use fstart_acpi::{
     fadt::{Flags, PmProfile},
@@ -46,25 +46,17 @@ pub const ACPI: SocAcpi = SocAcpi {
     socket_distance: 10,
 };
 
-/// NameSeg of FCH I2C controller `index`.
-pub fn fch_i2c_name(index: u8) -> alloc::string::String {
-    format!("I2C{index:X}")
-}
-
 /// The FCH GPIO controller, the console UART and the board's I2C
 /// controllers with the devices behind them, for `\_SB`, on the FCH IRQs
 /// `routes` gives them.
 pub fn devices(
     console_uart: u8,
-    buses: &[super::I2cBus],
+    buses: &super::I2cBuses,
     routes: &Routes,
     emmc_enabled: bool,
 ) -> Result<Vec<u8>, AmlError> {
-    use fstart_acpi::devices::i2c::{self, DesignWareSpeed};
-    use fstart_driver_amd::{
-        fch::{self, i2c::Speed},
-        soc::Soc,
-    };
+    use crate::acpi::i2c::{Controller, controller_aml};
+    use fstart_driver_amd::{fch, soc::Soc};
     let irq = |source| routes.irq(source).ok_or(AmlError::InvalidPath);
     // Picasso's four GPIO banks (coreboot's mmio.asl).
     let mut aml = fch::aml::gpio(irq(fch::irq::GPIO)?, 0x400)?;
@@ -75,35 +67,17 @@ pub fn devices(
     if emmc_enabled {
         aml.extend(emmc_card()?);
     }
-    for bus in buses {
-        let index = bus.controller;
-        let (Some(&base), Some(&source)) = (Picasso::I2C.get(index), fch::irq::I2C.get(index))
-        else {
+    for (index, bus) in crate::board::i2c::buses(buses) {
+        let slot = usize::from(index);
+        let (Some(&base), Some(&source)) = (Picasso::I2C.get(slot), fch::irq::I2C.get(slot)) else {
             return Err(AmlError::InvalidPath);
         };
-        let index = index as u8;
-        let path = format!("\\_SB.{}", fch_i2c_name(index));
-        let timing = &bus.timing;
-        let (speed, speed_hz) = match timing.speed {
-            Speed::Standard => (DesignWareSpeed::Standard, 100_000),
-            Speed::Fast => (DesignWareSpeed::Fast, 400_000),
-        };
-        let mut body = i2c::designware_timing_aml(
-            speed,
-            timing.scl_high,
-            timing.scl_low,
-            timing.sda_hold.unwrap_or(0),
-        )?;
-        for (n, device) in bus.devices.iter().enumerate() {
-            body.extend(crate::acpi::i2c::device_aml(device, n, &path, speed_hz)?);
-        }
-        aml.extend(fch::aml::i2c(
-            &fch_i2c_name(index),
+        let controller = Controller {
             index,
-            base as u32,
-            irq(source)?,
-            &body,
-        )?);
+            base: base as u32,
+            irq: irq(source)?,
+        };
+        aml.extend(controller_aml(controller, bus)?);
     }
     Ok(aml)
 }
@@ -175,7 +149,7 @@ mod tests {
 
     #[test]
     fn the_console_uart_is_described_on_its_own_irq() {
-        let aml = devices(0, &[], &routes(), false).unwrap();
+        let aml = devices(0, &[None; 5], &routes(), false).unwrap();
         assert!(aml.windows(4).any(|w| w == b"FUR0"));
         assert!(aml.windows(8).any(|w| w == b"AMDI0020"));
         // Extended Interrupt: consumer, edge, active-high, exclusive, IRQ 4.
@@ -216,8 +190,8 @@ mod tests {
 
     #[test]
     fn disabled_emmc_is_not_described() {
-        let disabled = devices(0, &[], &routes(), false).unwrap();
-        let enabled = devices(0, &[], &routes(), true).unwrap();
+        let disabled = devices(0, &[None; 5], &routes(), false).unwrap();
+        let enabled = devices(0, &[None; 5], &routes(), true).unwrap();
         assert!(!disabled.windows(4).any(|w| w == b"MMC0"));
         assert!(enabled.windows(4).any(|w| w == b"MMC0"));
     }

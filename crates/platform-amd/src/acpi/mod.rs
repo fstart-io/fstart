@@ -51,7 +51,7 @@ pub mod baseline;
 pub(crate) mod cppc;
 pub mod dsdt;
 pub mod fixed;
-pub mod i2c;
+pub(crate) mod i2c;
 pub mod ivrs;
 pub mod numa;
 pub mod prt;

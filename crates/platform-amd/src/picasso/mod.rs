@@ -101,7 +101,7 @@ impl noncar::DieSoc for Picasso {
             .map_err(|_| "eMMC ACPI")?;
         let aml = acpi::devices(
             config.fch.console_uart,
-            config.i2c,
+            &config.i2c,
             &routes,
             state.emmc.is_some(),
         )
@@ -198,10 +198,8 @@ impl noncar::DieSoc for Picasso {
 
     #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
     fn peripherals(ctx: &Ctx<'_, Self>, config: &Config) -> noncar::Peripherals {
-        config
-            .i2c
-            .iter()
-            .flat_map(|bus| uefi::i2c_peripherals(ctx, bus))
+        crate::board::i2c::buses(&config.i2c)
+            .flat_map(|(controller, bus)| uefi::i2c_peripherals(ctx, controller, bus))
             .collect()
     }
 
@@ -226,8 +224,8 @@ impl noncar::DieSoc for Picasso {
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 mod uefi {
     extern crate alloc;
-    use super::{I2cBus, Picasso};
-    use crate::board::i2c::GpioInterrupt;
+    use super::Picasso;
+    use crate::board::i2c::{Bus, GpioInterrupt};
     use crate::noncar::{Ctx, Peripherals};
     use alloc::{boxed::Box, rc::Rc};
     use core::cell::RefCell;
@@ -266,9 +264,14 @@ mod uefi {
         })
     }
 
-    /// The devices on `bus` that the payload can drive, sharing the
-    /// controller. A controller without such devices is left alone.
-    pub(super) fn i2c_peripherals(ctx: &Ctx<'_, Picasso>, bus: &I2cBus) -> Peripherals {
+    /// The devices on the `bus` of `controller` that the payload can drive,
+    /// sharing the controller. A controller without such devices is left
+    /// alone.
+    pub(super) fn i2c_peripherals(
+        ctx: &Ctx<'_, Picasso>,
+        controller: u8,
+        bus: &Bus,
+    ) -> Peripherals {
         let devices = bus
             .devices
             .iter()
@@ -278,16 +281,16 @@ mod uefi {
         }
         // SAFETY: configured pads, decoded UC controller, no other user
         // before payload/OS handoff. CrabEFI owns the bus thereafter.
-        let controller = match unsafe {
+        let driver = match unsafe {
             fstart_driver_amd::fch::i2c::controller::<Picasso, _>(
-                bus.controller,
+                controller.into(),
                 &bus.timing,
                 ctx.clock,
             )
         } {
-            Ok(controller) => Rc::new(RefCell::new(controller)),
+            Ok(driver) => Rc::new(RefCell::new(driver)),
             Err(_) => {
-                fstart_log::warn!("picasso: I2C{} unavailable", bus.controller);
+                fstart_log::warn!("picasso: I2C{} unavailable", controller);
                 return Peripherals::new();
             }
         };
@@ -295,7 +298,7 @@ mod uefi {
             .map(|device| {
                 Peripheral::I2c(I2cPeripheral {
                     ids: device.ids().map(Into::into).collect(),
-                    bus: peripheral::I2cBus::new(RcDevice::new(controller.clone())),
+                    bus: peripheral::I2cBus::new(RcDevice::new(driver.clone())),
                     address: device.address,
                     interrupt: device.interrupt.and_then(|config| interrupt(ctx, config)),
                     hid_descriptor_register: device.hid_descriptor_register,

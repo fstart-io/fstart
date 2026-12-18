@@ -1,8 +1,26 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The devices a board wires to the FCH's I2C buses: one description for
-//! the OS, which finds them in ACPI ([`crate::acpi::i2c`]), and for the
-//! payload, which drives the ones it has a driver for.
-use fstart_driver_amd::fch::gpio::Trigger;
+//! The FCH I2C buses a board uses and the devices it wires to them: one
+//! description for the OS, which finds them in ACPI
+//! ([`crate::acpi::i2c`]), and for the payload, which drives the devices
+//! it has a driver for.
+use fstart_driver_amd::fch::{gpio::Trigger, i2c::Timing};
+
+/// The bus of an FCH I2C controller: the controller's timing and the
+/// devices on it. A SoC's configuration has one for each controller a
+/// board uses, in an array with an entry per controller of its FCH.
+#[derive(Debug, Clone, Copy)]
+pub struct Bus {
+    pub timing: Timing,
+    pub devices: &'static [Device],
+}
+
+/// The buses of `controllers`, which has an entry per controller of the
+/// FCH, each with its controller's number.
+pub(crate) fn buses(controllers: &[Option<Bus>]) -> impl Iterator<Item = (u8, &Bus)> {
+    (0..=u8::MAX)
+        .zip(controllers)
+        .filter_map(|(controller, bus)| Some((controller, bus.as_ref()?)))
+}
 
 /// An I2C device, possibly one of several fitted alternatives.
 #[derive(Debug, Clone, Copy)]

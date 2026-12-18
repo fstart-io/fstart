@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Family 17h Raven/Picasso/Pollock register geometry, not Intel-compatible IP.
+use crate::board::i2c;
 use crate::soc::Soc;
 use fstart_driver_amd::{
     dxio::Descriptor,
@@ -50,9 +51,9 @@ pub struct Config {
     /// The eMMC controller, if the board can have eMMC fitted.
     pub emmc: Option<emmc::Config>,
     pub graphics: nbio::gfx::Config,
-    /// FCH I2C controllers and their devices, for the UEFI payload to
-    /// drive and the OS to find in ACPI.
-    pub i2c: &'static [I2cBus],
+    /// The FCH I2C buses and their devices, for the UEFI payload to drive
+    /// and the OS to find in ACPI.
+    pub i2c: I2cBuses,
 }
 
 impl Config {
@@ -61,18 +62,14 @@ impl Config {
     pub fn routes(&self) -> Result<legacy::Routes, legacy::TooManyControllers> {
         legacy::Routes::new(
             [self.fch.console_uart],
-            self.i2c.iter().map(|bus| bus.controller as u8),
+            i2c::buses(&self.i2c).map(|(controller, _)| controller),
         )
     }
 }
 
-/// An FCH I2C controller and the devices on it.
-#[derive(Debug, Clone, Copy)]
-pub struct I2cBus {
-    pub controller: usize,
-    pub timing: fstart_driver_amd::fch::i2c::Timing,
-    pub devices: &'static [crate::board::i2c::Device],
-}
+/// The bus of each FCH I2C controller, by the controller's number: `None`
+/// for one the board doesn't use.
+pub type I2cBuses = [Option<i2c::Bus>; fstart_driver_amd::fch::sandstone::I2C.len()];
 
 /// The Sandstone FCH setup before and right after the console.
 #[derive(Debug, Clone, Copy)]
