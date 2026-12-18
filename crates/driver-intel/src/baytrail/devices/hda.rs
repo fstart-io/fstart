@@ -3,7 +3,8 @@
 use super::Function;
 use crate::baytrail::iosf::{Iosf, PUNIT};
 use crate::baytrail::punit;
-use crate::southbridge::hda::{HdaConfig, HdaController, HdaVerbTable};
+use crate::southbridge::hda::{ALL_CODECS, HdaConfig, HdaController, HdaVerbTable, bar0_window};
+use fstart_arch::x86::Udelay;
 use fstart_pci::ConfigRegionAccess;
 
 /// The HDMI codec's pin widgets 5-7 (ports B-D), sent as the reference
@@ -40,13 +41,21 @@ pub fn init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     hda.and32(0xd0, !(1 << 31));
     hda.and8(0x4d, !(1 << 7));
 
-    let Some(base) = hda.memory_bar(0x10).map(|b| b as usize) else {
+    let Some(base) = hda.memory_bar(0x10) else {
         return;
     };
-    let controller = HdaController::new(base);
-    let codecs = controller.detect_codecs();
+    // SAFETY: BAR0 as PCI enumeration assigned it. Enumeration enabled its
+    // memory decode too.
+    let window = unsafe { bar0_window(base) };
+    let Some(controller) = window.and_then(HdaController::new) else {
+        fstart_log::error!("baytrail: HDA BAR0 is not addressable");
+        return;
+    };
+    let codecs = controller
+        .detect_codecs(ALL_CODECS, &mut Udelay)
+        .unwrap_or(0);
     fstart_log::debug!("baytrail: HDA codec mask {:#x}", codecs);
     if codecs != 0 {
-        controller.program_verb_tables(&HdaConfig::new().verb(HDMI_CODEC), codecs);
+        controller.program_verb_tables(&HdaConfig::new().verb(HDMI_CODEC), codecs, &mut Udelay);
     }
 }

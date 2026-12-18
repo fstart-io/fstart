@@ -8,14 +8,10 @@ publish = false
 
 [dependencies]
 embedded-hal = { workspace = true }
-fstart-arch = { workspace = true, features = ["x86_64"] }
 fstart-core = { workspace = true }
 fstart-log = { workspace = true }
 tock-registers = { workspace = true }
 ufmt = { workspace = true }
-
-[dev-dependencies]
-fstart-arch = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

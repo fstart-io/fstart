@@ -9,7 +9,13 @@ use super::{
     },
     usb,
 };
-use crate::southbridge::{ahci, hda::HdaController, ich, pmio_ich::PmIo};
+use crate::southbridge::{
+    ahci,
+    hda::{self, HdaController},
+    ich,
+    pmio_ich::PmIo,
+};
+use fstart_arch::x86::Udelay;
 use fstart_core::{mmio::MmioWindow, services::ServiceError};
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -420,14 +426,20 @@ impl LynxPoint {
                     d.and32(0xd0, 0x7fff_ffff);
                 }
                 d.and8(0x4d, 0x7f);
+                // SAFETY: HDA BAR0 is assigned and memory-enabled above.
+                let Some(win) = (unsafe { hda::bar0_window(base) }) else {
+                    fstart_log::warn!("LPT HDA: BAR not addressable, codec setup skipped");
+                    return;
+                };
                 if lp {
-                    // SAFETY: HDA BAR0 is assigned and memory-enabled above; preserve 16-bit RMW.
-                    let win = unsafe { MmioWindow::new(base as usize, 0x20) };
+                    // Preserve the 16-bit RMW.
                     win.setbits16(0x12, 1);
                     d.or8(0x42, 4);
                 }
-                let codec = HdaController::new(base as usize);
-                codec.program_verb_tables(cfg, codec.detect_sdins(15));
+                if let Some(codec) = HdaController::new(win) {
+                    let codecs = codec.detect_codecs(15, &mut Udelay).unwrap_or(0);
+                    codec.program_verb_tables(cfg, codecs, &mut Udelay);
+                }
             } else {
                 fstart_log::warn!("LPT HDA: no BAR, codec setup skipped");
             }

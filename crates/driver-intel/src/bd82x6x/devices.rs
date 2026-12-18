@@ -3,7 +3,8 @@
 
 use super::regs::FD;
 use super::*;
-use crate::southbridge::hda::HdaController;
+use crate::southbridge::hda::{ALL_CODECS, HdaController};
+use fstart_arch::x86::Udelay;
 
 use fstart_pci::{
     PCI_CAP_ID_PCIE, PCI_CMD_BUS_MASTER as CMD_MASTER, PCI_CMD_IO as CMD_IO,
@@ -448,16 +449,24 @@ impl IntelBd82x6x {
         }
         pci.or16(PCI_COMMAND, CMD_MASTER);
         pci.write8(0x3c, 0x0a);
-        let controller = HdaController::new(base as usize);
-        let _ = controller.exit_reset();
+        // SAFETY: BAR0 as PCI enumeration assigned it. Enumeration enabled
+        // its memory decode too.
+        let window = unsafe { crate::southbridge::hda::bar0_window(base) };
+        let Some(controller) = window.and_then(HdaController::new) else {
+            fstart_log::error!("bd82x6x: HDA BAR0 is not addressable");
+            return;
+        };
+        let _ = controller.exit_reset(&mut Udelay);
         fstart_arch::udelay(1000);
         // Azalia mode; no docking.
         pci.or8(0x40, 1);
         pci.and8(0x4d, !(1 << 7));
-        let codecs = controller.detect_codecs();
+        let codecs = controller
+            .detect_codecs(ALL_CODECS, &mut Udelay)
+            .unwrap_or(0);
         if codecs != 0 {
             if let Some(hda) = self.config.hda.as_ref() {
-                let programmed = controller.program_verb_tables(hda, codecs);
+                let programmed = controller.program_verb_tables(hda, codecs, &mut Udelay);
                 fstart_log::info!(
                     "bd82x6x: HDA codec mask {:#x}, {} verb tables",
                     codecs,
@@ -465,7 +474,7 @@ impl IntelBd82x6x {
                 );
             }
         } else {
-            let _ = controller.enter_reset();
+            let _ = controller.enter_reset(&mut Udelay);
         }
         pci.and8_or8(0x43, !0x07, 1 << 2 | 1);
     }

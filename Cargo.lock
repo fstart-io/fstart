@@ -1495,7 +1495,6 @@ name = "fstart-driver-hda"
 version = "0.1.0"
 dependencies = [
  "embedded-hal",
- "fstart-arch",
  "fstart-core",
  "fstart-log",
  "tock-registers",

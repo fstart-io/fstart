@@ -7,8 +7,9 @@ use crate::{
         types::Cpu,
     },
     igd::{IgdDisplayPolicy, VbtSource},
-    southbridge::hda::{HdaConfig, HdaController, HdaVerbTable},
+    southbridge::hda::HdaController,
 };
+use fstart_arch::x86::Udelay;
 use fstart_arch::x86::cpu::intel::haswell::CpuGen;
 use fstart_core::{mmio::MmioWindow, services::ServiceError};
 use fstart_pci::ecam::EcamDevice;
@@ -478,54 +479,49 @@ fn configure(b: impl GtMmio, sku: Cpu, panel: Panel, gt_pm: GtPm) -> Result<(), 
     Ok(())
 }
 
-const DISPLAY: HdaConfig = {
-    let mut t = HdaVerbTable::new(0x8086_2807, 0x8086_0101);
-    let verbs = [
-        0x0087_8101,
-        0x0057_1c10,
-        0x0057_1d00,
-        0x0057_1e56,
-        0x0057_1f18,
-        0x0067_1c20,
-        0x0067_1d00,
-        0x0067_1e56,
-        0x0067_1f18,
-        0x0077_1c30,
-        0x0077_1d00,
-        0x0077_1e56,
-        0x0077_1f18,
-        0x0087_8100,
-    ];
-    let mut i = 0;
-    while i < verbs.len() {
-        t = t.extra_verb(verbs[i]);
-        i += 1;
-    }
-    HdaConfig::new().verb(t)
-};
+/// What the Mini-HD codec is sent, as written: vendor verb 0x781 of node 8
+/// with payload 1, the Configuration Defaults of pins 5 to 7, then the vendor
+/// verb with payload 0 three times.
+const DISPLAY_VERBS: [u32; 16] = [
+    0x0087_8101,
+    0x0057_1c10,
+    0x0057_1d00,
+    0x0057_1e56,
+    0x0057_1f18,
+    0x0067_1c20,
+    0x0067_1d00,
+    0x0067_1e56,
+    0x0067_1f18,
+    0x0077_1c30,
+    0x0077_1d00,
+    0x0077_1e56,
+    0x0077_1f18,
+    0x0087_8100,
+    0x0087_8100,
+    0x0087_8100,
+];
 
 /// Initialize the CPU-integrated Haswell Mini-HD display audio controller (`00:03.0`).
 pub(super) fn minihd() {
     let d = EcamDevice::new(0, 3, 0);
-    let Some(addr) = d.memory_bar(0x10) else {
+    let Some(addr) = d.memory_bar(0x10).and_then(|bar| usize::try_from(bar).ok()) else {
         return;
     };
     d.or16(4, 6);
     // SAFETY: Mini-HD BAR0 was assigned by PCI allocation and memory-decoded above.
-    let bar = unsafe { MmioWindow::new(addr as usize, MINIHD_BAR_SIZE) };
+    let bar = unsafe { MmioWindow::new(addr, MINIHD_BAR_SIZE) };
     bar.clrsetbits32(0x100c, 0x3ffff, 4);
     bar.clrsetbits32(0x1010, 0x3ffff, 0x4b);
-    let codec = HdaController::new(addr as usize);
-    if codec.detect_sdins(15) != 0 {
-        let display = &DISPLAY.verbs.as_slice()[0];
-        codec.program_list(
-            display
-                .extra_verbs
-                .as_slice()
-                .iter()
-                .copied()
-                .chain([0x0087_8100; 2]),
-        );
+    let Some(codec) = HdaController::new(bar) else {
+        return;
+    };
+    if codec
+        .detect_codecs(15, &mut Udelay)
+        .is_ok_and(|codecs| codecs != 0)
+    {
+        // The codec is the controller's own: no ID probe, no subsystem ID.
+        // A verb that fails is logged and ends the list.
+        let _ = codec.send_verbs(DISPLAY_VERBS, &mut Udelay);
     }
 }
 

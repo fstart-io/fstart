@@ -111,7 +111,9 @@ pub mod ich7 {
     /// GCS register in RCBA (General Control and Status).
     pub const GCS: u32 = 0x3410;
 }
+use crate::southbridge::hda::ALL_CODECS;
 use crate::southbridge::smbus::I801SmBus;
+use fstart_arch::x86::Udelay;
 use fstart_core::services::device::DeviceError;
 use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError, SmBus};
 
@@ -1485,16 +1487,21 @@ impl IntelIch7 {
             fstart_log::error!("intel-ich7: HDA BAR0 not assigned");
             return;
         };
-        let base = base as usize;
 
         // Use the shared HDA controller for codec detection + verb programming.
-        let hda_ctrl = HdaController::new(base);
-        let codec_mask = hda_ctrl.detect_codecs();
+        // SAFETY: BAR0 as PCI enumeration assigned it, memory decode enabled
+        // above.
+        let window = unsafe { crate::southbridge::hda::bar0_window(base) };
+        let Some(hda_ctrl) = window.and_then(HdaController::new) else {
+            fstart_log::error!("intel-ich7: HDA BAR0 is not addressable");
+            return;
+        };
+        let codec_mask = hda_ctrl.detect_codecs(ALL_CODECS, &mut Udelay).unwrap_or(0);
         if codec_mask == 0 {
             return;
         }
         fstart_log::info!("intel-ich7: HDA codec mask = {:#x}", codec_mask);
-        hda_ctrl.program_verb_tables(hda, codec_mask);
+        hda_ctrl.program_verb_tables(hda, codec_mask, &mut Udelay);
     }
 
     /// Platform lockdown (from coreboot `lpc_final`).

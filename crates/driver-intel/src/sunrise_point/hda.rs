@@ -10,10 +10,13 @@ use super::{
 };
 use crate::{
     skylake::sa_graphics_pm::{self, Graphics},
-    southbridge::hda::{ControllerError, HdaConfig, HdaController},
+    southbridge::hda::{
+        ALL_CODECS, ControllerError, HdaConfig, HdaController, codec_addresses, hda_get_param,
+        hda_verb,
+    },
 };
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::MmioReadWrite as RW;
+use fstart_core::mmio::{MmioReadWrite as RW, MmioWindow};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -320,7 +323,7 @@ impl NativeHda<'_> {
         graphics: Option<&Graphics<'_>>,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
-        for sdi in 0..3u32 {
+        for sdi in 0..3u8 {
             if detected & (1 << sdi) == 0 || sdi == 2 && graphics.is_none() {
                 continue;
             }
@@ -328,24 +331,22 @@ impl NativeHda<'_> {
             if link == 0 {
                 self.regs.inpay.set(0x1c);
             }
-            let support = self
-                .codec
-                .send_verb_with_delay((sdi << 28) | 0x000f0016, delay)?;
+            let support = self.codec.send_verb(hda_get_param(sdi, 0, 0x16), delay)?;
             if support & (1 << frequency) == 0 {
                 continue;
             }
-            let query = (sdi << 28) | 0x000f3700;
-            if self.codec.send_verb_with_delay(query, delay)? & (1 << frequency) != 0 {
+            let query = hda_verb(sdi, 0, 0xf37, 0);
+            if self.codec.send_verb(query, delay)? & (1 << frequency) != 0 {
                 continue;
             }
             self.set_frequency(link, frequency, graphics, delay)?;
             delay.delay_us(600);
-            if self.codec.send_verb_with_delay(query, delay)? & (1 << frequency) == 0 {
+            if self.codec.send_verb(query, delay)? & (1 << frequency) == 0 {
                 // Source default restore (24 MHz analog / 96 MHz display),
                 // with actual re-verification rather than presumed recovery.
                 self.set_frequency(link, frequency, graphics, delay)?;
                 delay.delay_us(600);
-                if self.codec.send_verb_with_delay(query, delay)? & (1 << frequency) == 0 {
+                if self.codec.send_verb(query, delay)? & (1 << frequency) == 0 {
                     return Err(Error::Frequency);
                 }
             }
@@ -392,10 +393,12 @@ pub(crate) unsafe fn initialize(
     if EcamDevice::new(0, 2, 0).is_present() && audio.is_none() {
         return Err(Error::MissingDisplayAudio);
     }
+    // SAFETY: the BAR checked above, mapped by the caller's contract.
+    let bar = unsafe { MmioWindow::new(base, size_of::<Registers>() as u32) };
     let native = NativeHda {
         device,
         regs: unsafe { &*(base as *const Registers) },
-        codec: HdaController::new(base),
+        codec: HdaController::new(bar).ok_or(Error::Resource)?,
         pcr,
         kind,
     };
@@ -407,7 +410,7 @@ pub(crate) unsafe fn initialize(
         graphics.configure_audio_frequency(mhz96, tmode2t)?;
     }
     let graphics = audio.map(|(graphics, _, _)| graphics);
-    let detected = native.codec.detect_codecs_checked(delay)?;
+    let detected = native.codec.detect_codecs(ALL_CODECS, delay)?;
     if detected == 0 {
         return Ok(Outcome::NoCodecs);
     }
@@ -417,20 +420,24 @@ pub(crate) unsafe fn initialize(
         .regs
         .power
         .modify(PowerControl::LOW.val(0) + PowerControl::BIT3::SET + PowerControl::BIT5::SET);
-    if detected & 1 != 0 && native.codec.send_verb_with_delay(0x000f3700, delay)? & 1 != 0 {
-        native.codec.reset_with_delay(true, delay)?;
+    if detected & 1 != 0 && native.codec.send_verb(hda_verb(0, 0, 0xf37, 0), delay)? & 1 != 0 {
+        native.codec.enter_reset(delay)?;
         unsafe { device.register::<u16, PowerState::Register>(0x54) }
             .modify(PowerState::STATE.val(3) + PowerState::PME_STATUS::CLEAR);
         return Ok(Outcome::Parked6Mhz { detected });
     }
     // Shared azalia_audio_init's second discovery, then the real board verbs.
-    let detected = native.codec.detect_codecs_checked(delay)?;
+    let detected = native.codec.detect_codecs(ALL_CODECS, delay)?;
     if detected == 0 {
         return Ok(Outcome::NoCodecs);
     }
-    let programmed = native
-        .codec
-        .program_verb_tables_checked(verbs, detected, delay)?;
+    // A failed command ends the init: no codec after it is programmed.
+    let mut programmed = 0;
+    for addr in codec_addresses(detected) {
+        if native.codec.program_codec(addr, verbs, delay)? {
+            programmed |= 1 << addr;
+        }
+    }
     Ok(Outcome::Active {
         detected,
         programmed,

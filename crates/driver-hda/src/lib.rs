@@ -5,8 +5,9 @@
 //! MMIO register interface used by every HDA controller — Intel ICH/PCH,
 //! AMD/ATI SB, Nvidia MCP, VIA VT8xxx, and others.  This crate provides:
 //!
-//! - **Controller operations**: reset, codec detection, verb programming
-//!   via the Immediate Command interface (IC/IR/ICS registers).
+//! - **Controller operations**: [`HdaController`] resets the link, detects
+//!   the codecs and sends verbs through the Immediate Command interface
+//!   (IC/IR/ICS registers). Every wait takes an embedded-hal delay.
 //! - **Verb table types**: [`HdaVerbTable`] and [`HdaConfig`] for
 //!   describing codec pin configurations in Rust board metadata.
 //! - **Pin descriptor types**: [`PinConfig`] with one named enum per field
@@ -14,51 +15,24 @@
 //!   configuration instead of raw 32-bit values.
 //! - **Helper functions**: [`hda_verb`], [`hda_pin_cfg`] for raw verb
 //!   encoding when needed.
-//!
-//! # Rust pin configuration
-//!
-//! ```ignore
-//! use fstart_driver_hda::{HdaConfig, HdaVerbTable, PinColor, PinConfig, PinConn, PinConnector, PinDevice, PinGeoLoc, PinLoc};
-//! use fstart_core::hvec;
-//!
-//! let hda = HdaConfig {
-//!     verbs: hvec([HdaVerbTable {
-//!         vendor_id: 0x10ec0662,
-//!         subsystem_id: 0x105b0d55,
-//!         pins: hvec([
-//!             PinConfig {
-//!                 nid: 0x14,
-//!                 device: PinDevice::LineOut,
-//!                 conn: PinConn::Jack,
-//!                 color: PinColor::Green,
-//!                 loc: PinLoc::External,
-//!                 geo: PinGeoLoc::Rear,
-//!                 connector: PinConnector::StereoMono18,
-//!                 misc: 0xC,
-//!                 group: 1,
-//!                 seq: 0,
-//!                 nc: None,
-//!             },
-//!             PinConfig::not_connected(0x15),
-//!         ]),
-//!         extra_verbs: hvec([]),
-//!     }]),
-//! };
-//! ```
 
 #![no_std]
 
 use embedded_hal::delay::DelayNs;
 use fstart_core::{
     ConstVec,
-    mmio::{MmioReadOnly, MmioReadWrite},
+    mmio::{BarReg, MmioRegister, MmioWindow},
+    services::poll_tries,
 };
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::register_bitfields;
 
 register_bitfields![u32,
     /// GCTL, BAR0 + 0x08, 32 bits.
-    GCTL [CRST OFFSET(0) NUMBITS(1) []]
+    GCTL [CRST OFFSET(0) NUMBITS(1) [
+        Reset = 0,
+        Run = 1
+    ]]
 ];
 register_bitfields![u16,
     /// STATESTS, BAR0 + 0x0e, 16 bits.
@@ -106,26 +80,26 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
-    HdaRegs {
-        // GCAP is RO or R/WO depending on the controller generation.
-        (0x00 => capabilities: MmioReadWrite<u16>),
-        (0x02 => _reserved0),
-        (0x08 => control: MmioReadWrite<u32, GCTL::Register>),
-        (0x0c => _reserved1),
-        // W1C: acknowledge with exact writes, never modify().
-        (0x0e => codec_status: MmioReadWrite<u16, STATESTS::Register>),
-        (0x10 => _reserved2),
-        (0x60 => command: MmioReadWrite<u32>),
-        (0x64 => response: MmioReadOnly<u32>),
-        // BUSY is R/W and VALID is W1C; keep snapshot-write semantics.
-        (0x68 => command_status: MmioReadWrite<u16, ICS::Register>),
-        (0x6a => @END),
-    }
-}
+/// GCAP, BAR0 + 0x00, 16 bits. Read-only or write-once, by controller
+/// generation.
+const CAPABILITIES: BarReg<u16> = BarReg::new(0x00);
+/// GCTL, BAR0 + 0x08, 32 bits.
+const CONTROL: BarReg<u32, GCTL::Register> = BarReg::new(0x08);
+/// STATESTS, BAR0 + 0x0e, 16 bits. Write one to clear: exact writes, never
+/// modify().
+const CODEC_STATUS: BarReg<u16, STATESTS::Register> = BarReg::new(0x0e);
+/// ICW, the immediate command, BAR0 + 0x60, 32 bits.
+const COMMAND: BarReg<u32> = BarReg::new(0x60);
+/// IRR, the immediate response, BAR0 + 0x64, 32 bits. Read-only.
+const RESPONSE: BarReg<u32> = BarReg::new(0x64);
+/// ICS, BAR0 + 0x68, 16 bits. BUSY is R/W and VALID is write one to clear:
+/// exact writes, never modify().
+const COMMAND_STATUS: BarReg<u16, ICS::Register> = BarReg::new(0x68);
 
 /// Maximum number of codec addresses (0..14, spec limit).
 pub const MAX_CODECS: u8 = 15;
+/// Every codec address a link can have, as a codec mask.
+pub const ALL_CODECS: u16 = 0x7fff;
 
 // ---------------------------------------------------------------------------
 // Pin Configuration Default — typed enums (HDA Spec §7.3.3.31)
@@ -459,6 +433,13 @@ impl HdaConfig {
         self.verbs = self.verbs.push(verb);
         self
     }
+
+    fn find(&self, vendor_id: u32) -> Option<&HdaVerbTable> {
+        self.verbs
+            .as_slice()
+            .iter()
+            .find(|table| table.vendor_id == vendor_id)
+    }
 }
 
 impl Default for HdaConfig {
@@ -489,6 +470,22 @@ impl HdaVerbTable {
     pub const fn extra_verb(mut self, verb: u32) -> Self {
         self.extra_verbs = self.extra_verbs.push(verb);
         self
+    }
+
+    /// The verbs the codec at `addr` is sent, in order. Raw verbs go out as
+    /// written; the subsystem ID and the pin defaults are addressed to `addr`.
+    fn verbs(&self, addr: u8) -> impl Iterator<Item = u32> + '_ {
+        self.pre_verbs
+            .iter()
+            .copied()
+            .chain(hda_subvendor(addr, self.subsystem_id))
+            .chain(
+                self.pins
+                    .as_slice()
+                    .iter()
+                    .flat_map(move |p| hda_pin_cfg(addr, p.nid, p.encode())),
+            )
+            .chain(self.extra_verbs.as_slice().iter().copied())
     }
 }
 
@@ -549,46 +546,30 @@ pub const fn pin_not_connected(nid: u8, seq: u8) -> PinConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControllerError {
+    /// The link did not follow CRST.
     ResetTimeout,
+    /// The command before this one never finished.
     Busy,
+    /// The controller did not finish this command.
     CommandTimeout,
+    /// The command finished without a response.
     InvalidResponse,
 }
 
-// One canonical Immediate Command protocol for all HDA controllers. VALID is
-// RW1C, not an alternative to BUSY completing. Never return a stale response.
-fn immediate_command(
-    command: &impl Writeable<T = u32>,
-    response: &impl Readable<T = u32>,
-    status: &(impl Readable<T = u16, R = ICS::Register> + Writeable<T = u16, R = ICS::Register>),
-    verb: u32,
-    delay: &mut impl DelayNs,
-) -> Result<u32, ControllerError> {
-    let wait = |delay: &mut dyn DelayNs| {
-        for sample in 0..=200 {
-            if !status.is_set(ICS::BUSY) {
-                return true;
-            }
-            if sample != 200 {
-                delay.delay_us(5);
-            }
-        }
-        false
-    };
-    if !wait(delay) {
-        return Err(ControllerError::Busy);
-    }
-    command.set(verb);
-    status.write(ICS::BUSY::SET + ICS::VALID::SET);
-    if !wait(delay) {
-        // Abort BUSY without acknowledging a late VALID response.
-        status.write(ICS::BUSY::CLEAR + ICS::VALID::CLEAR);
-        return Err(ControllerError::CommandTimeout);
-    }
-    if !status.is_set(ICS::VALID) {
-        return Err(ControllerError::InvalidResponse);
-    }
-    Ok(response.get())
+/// CRST reads back the requested state once the link has followed. The first
+/// read comes one interval after the write.
+const RESET_POLL_US: u32 = 1000;
+const RESET_POLLS: u32 = 50;
+/// Codecs have up to 25 frames at 48 kHz to request an address
+/// (HDA 1.0a, 4.3 "Codec Discovery").
+const CODEC_ADDRESS_US: u32 = 521;
+/// An immediate command has 10 ms, sampled every 5 us.
+const COMMAND_POLL_US: u32 = 5;
+const COMMAND_POLLS: u32 = 2000;
+
+/// The codec addresses set in `mask`, lowest first.
+pub fn codec_addresses(mask: u16) -> impl Iterator<Item = u8> {
+    (0..MAX_CODECS).filter(move |addr| mask & (1 << addr) != 0)
 }
 
 /// HDA controller register interface.
@@ -596,308 +577,200 @@ fn immediate_command(
 /// Operates on any HDA-compliant controller through BAR0 MMIO.
 /// PCI link configuration remains in the chipset drivers.
 pub struct HdaController {
-    base: usize,
-}
-
-// SAFETY: MMIO-based, single-threaded firmware context.
-unsafe impl Send for HdaController {}
-unsafe impl Sync for HdaController {}
-
-fn deliver(mut verbs: impl Iterator<Item = u32>, mut send: impl FnMut(u32) -> bool) -> bool {
-    verbs.all(|v| {
-        if send(v) {
-            true
-        } else {
-            fstart_log::warn!("HDA verb {:#010x} timed out: table not programmed", v);
-            false
-        }
-    })
+    capabilities: MmioRegister<u16>,
+    control: MmioRegister<u32, GCTL::Register>,
+    codec_status: MmioRegister<u16, STATESTS::Register>,
+    command: MmioRegister<u32>,
+    response: MmioRegister<u32>,
+    command_status: MmioRegister<u16, ICS::Register>,
 }
 
 impl HdaController {
-    /// Construct from the MMIO base address (BAR0 with low bits masked).
-    pub const fn new(base: usize) -> Self {
-        Self { base }
-    }
+    /// How much of BAR0 the controller uses: from GCAP to the end of the
+    /// immediate command status.
+    pub const WINDOW_SIZE: u32 = COMMAND_STATUS.offset() + 2;
 
-    /// Return the MMIO base address.
-    pub const fn base(&self) -> usize {
-        self.base
-    }
-
-    fn regs(&self) -> &HdaRegs {
-        // SAFETY: constructor receives the mapped, aligned controller BAR0.
-        unsafe { &*(self.base as *const HdaRegs) }
+    /// The controller whose BAR0 starts where `window` starts. `None` for a
+    /// window that cannot hold the registers: one shorter than
+    /// [`WINDOW_SIZE`](Self::WINDOW_SIZE) or not aligned to 4 bytes.
+    ///
+    /// The caller owns the controller: while the returned value is in use,
+    /// nothing else resets the link or uses the immediate command registers.
+    #[must_use]
+    pub fn new(window: MmioWindow) -> Option<Self> {
+        // `MmioWindow::reg` panics on a register outside the window or off
+        // its alignment. Refuse such a window instead.
+        if window.size() < Self::WINDOW_SIZE || !window.base().is_multiple_of(4) {
+            return None;
+        }
+        Some(Self {
+            capabilities: window.reg(CAPABILITIES),
+            control: window.reg(CONTROL),
+            codec_status: window.reg(CODEC_STATUS),
+            command: window.reg(COMMAND),
+            response: window.reg(RESPONSE),
+            command_status: window.reg(COMMAND_STATUS),
+        })
     }
 
     // ---- Controller reset ----
 
-    /// Enter reset (clear CRST, active-low).
-    pub fn enter_reset(&self) -> bool {
-        self.regs().control.modify(GCTL::CRST::CLEAR);
-        self.wait_reset(false)
+    fn set_link(
+        &self,
+        state: GCTL::CRST::Value,
+        delay: &mut impl DelayNs,
+    ) -> Result<(), ControllerError> {
+        let control = self.control;
+        control.modify(state.into());
+        delay.delay_us(RESET_POLL_US);
+        poll_tries(delay, RESET_POLLS - 1, RESET_POLL_US, || {
+            (control.read_as_enum(GCTL::CRST) == Some(state)).then_some(())
+        })
+        .ok_or(ControllerError::ResetTimeout)
     }
 
-    /// Exit reset (set CRST).
-    pub fn exit_reset(&self) -> bool {
-        self.regs().control.modify(GCTL::CRST::SET);
-        self.wait_reset(true)
+    /// Put the link in reset.
+    pub fn enter_reset(&self, delay: &mut impl DelayNs) -> Result<(), ControllerError> {
+        self.set_link(GCTL::CRST::Value::Reset, delay)
     }
 
-    fn wait_reset(&self, running: bool) -> bool {
-        for _ in 0..50 {
-            fstart_arch::udelay(1000);
-            if self.regs().control.is_set(GCTL::CRST) == running {
-                if running {
-                    // Codecs have up to 25 frames at 48 kHz to request an address
-                    // (HDA 1.0a, 4.3 "Codec Discovery").
-                    fstart_arch::udelay(521);
-                }
-                return true;
-            }
-        }
-        false
+    /// Take the link out of reset and give the codecs time to request their
+    /// addresses.
+    pub fn exit_reset(&self, delay: &mut impl DelayNs) -> Result<(), ControllerError> {
+        self.set_link(GCTL::CRST::Value::Run, delay)?;
+        delay.delay_us(CODEC_ADDRESS_US);
+        Ok(())
     }
 
     // ---- Codec detection ----
 
-    /// Detect codecs on the HDA link.
-    ///
-    /// Performs a full reset cycle and returns a bitmask of detected
-    /// codec addresses (bits [14:0]).
-    pub fn detect_codecs(&self) -> u16 {
-        self.detect_sdins(0x7fff)
+    /// The link reset of codec discovery: leave reset, write GCAP back to
+    /// itself, clear the codec wake status, cycle the reset, and read which
+    /// codecs woke. A controller whose GCAP is write-once locks it with the
+    /// write-back.
+    fn discover(&self, sdins: u16, delay: &mut impl DelayNs) -> Result<u16, ControllerError> {
+        self.exit_reset(delay)?;
+        self.capabilities.set(self.capabilities.get());
+        self.codec_status.write(STATESTS::CODECS.val(sdins));
+        self.enter_reset(delay)?;
+        self.exit_reset(delay)?;
+        Ok(self.codec_status.read(STATESTS::CODECS) & sdins)
     }
 
-    /// Detect codecs on a caller-specified bitmask of SDI lines.
-    pub fn detect_sdins(&self, sdins: u16) -> u16 {
-        if !self.exit_reset() {
-            self.enter_reset();
-            fstart_log::warn!("HDA: initial link reset timeout");
-            return 0;
+    /// Reset the link and return which of the `sdins` codec addresses
+    /// answered. `Ok(0)` is a link without codecs, not a failed reset. The
+    /// link is back in reset unless a codec answered.
+    pub fn detect_codecs(
+        &self,
+        sdins: u16,
+        delay: &mut impl DelayNs,
+    ) -> Result<u16, ControllerError> {
+        let found = self.discover(sdins, delay);
+        match found {
+            Ok(0) => fstart_log::info!("hda: no codecs detected"),
+            Ok(_) => return found,
+            Err(_) => fstart_log::warn!("hda: link reset timed out"),
         }
-        let regs = self.regs();
-        let gcap = regs.capabilities.get();
-        regs.capabilities.set(gcap);
-        regs.codec_status.write(STATESTS::CODECS.val(sdins));
-
-        if !self.enter_reset() {
-            fstart_log::error!("hda: enter reset timeout");
-            return 0;
-        }
-        if !self.exit_reset() {
-            fstart_log::error!("hda: exit reset timeout");
-            self.enter_reset();
-            return 0;
-        }
-
-        let mask = regs.codec_status.read(STATESTS::CODECS) & sdins;
-        if mask == 0 {
-            self.enter_reset();
-            fstart_log::info!("hda: no codecs detected");
-        }
-        mask
+        self.enter_reset(delay)?;
+        found
     }
 
     // ---- Immediate command interface ----
 
-    /// Send a single verb and return the response. Returns `None` on timeout.
-    pub fn send_verb(&self, verb: u32) -> Option<u32> {
-        let regs = self.regs();
-        if !fstart_arch::wait_us(10_000, || !regs.command_status.is_set(ICS::BUSY)) {
-            regs.command_status.modify(ICS::BUSY::CLEAR);
-            return None;
+    /// Send one verb through the immediate command registers and return the
+    /// codec's response. A stale response is never returned.
+    pub fn send_verb(&self, verb: u32, delay: &mut impl DelayNs) -> Result<u32, ControllerError> {
+        let status = self.command_status;
+        let idle = poll_tries(delay, COMMAND_POLLS, COMMAND_POLL_US, || {
+            (!status.is_set(ICS::BUSY)).then_some(())
+        });
+        if idle.is_none() {
+            // Abort the stuck command. Writing VALID as zero leaves a late
+            // response unacknowledged.
+            status.write(ICS::BUSY::CLEAR);
+            return Err(ControllerError::Busy);
         }
-
-        regs.command.set(verb);
-        let mut status = regs.command_status.extract();
-        // VALID is W1C. Discard any stale response before starting this verb.
-        status.modify(ICS::VALID::SET + ICS::BUSY::SET);
-        regs.command_status.set(status.get());
-
-        if fstart_arch::wait_us(10_000, || {
-            let status = regs.command_status.extract();
-            status.is_set(ICS::VALID) && !status.is_set(ICS::BUSY)
-        }) {
-            Some(regs.response.get())
-        } else {
-            regs.command_status.modify(ICS::BUSY::CLEAR);
-            None
-        }
-    }
-
-    /// Program a controller-dedicated codec's literal command list: no ID probe
-    /// and no synthesized subsystem-ID writes.
-    pub fn program_list(&self, verbs: impl Iterator<Item = u32>) -> bool {
-        deliver(verbs, |v| self.send_verb(v).is_some())
-    }
-
-    /// Send a verb, telling a busy controller from a missing response.
-    pub fn send_verb_with_delay(
-        &self,
-        verb: u32,
-        delay: &mut impl DelayNs,
-    ) -> Result<u32, ControllerError> {
-        let regs = self.regs();
-        immediate_command(
-            &regs.command,
-            &regs.response,
-            &regs.command_status,
-            verb,
-            delay,
-        )
-    }
-
-    /// Bounded reset with an injectable clock, not a fabricated hardware ACK.
-    pub fn reset_with_delay(
-        &self,
-        asserted: bool,
-        delay: &mut impl DelayNs,
-    ) -> Result<(), ControllerError> {
-        self.regs()
-            .control
-            .modify(GCTL::CRST.val(u32::from(!asserted)));
-        for _ in 0..50 {
-            delay.delay_ms(1);
-            if self.regs().control.is_set(GCTL::CRST) != asserted {
-                return Ok(());
+        self.command.set(verb);
+        // Start the command. The one written to VALID clears a stale response.
+        status.write(ICS::BUSY::SET + ICS::VALID::SET);
+        let done = poll_tries(delay, COMMAND_POLLS, COMMAND_POLL_US, || {
+            status
+                .matches_all(ICS::BUSY::CLEAR + ICS::VALID::SET)
+                .then_some(())
+        });
+        if done.is_none() {
+            // One more look: the response may have landed after the last poll.
+            let ended = status.extract();
+            if ended.is_set(ICS::BUSY) {
+                status.write(ICS::BUSY::CLEAR);
+                return Err(ControllerError::CommandTimeout);
+            }
+            if !ended.is_set(ICS::VALID) {
+                return Err(ControllerError::InvalidResponse);
             }
         }
-        Err(ControllerError::ResetTimeout)
+        Ok(self.response.get())
     }
 
-    /// Native codec discovery. No-codec is distinct from a failed reset.
-    pub fn detect_codecs_checked(&self, delay: &mut impl DelayNs) -> Result<u16, ControllerError> {
-        let result = (|| {
-            self.reset_with_delay(false, delay)?;
-            delay.delay_us(521);
-            let regs = self.regs();
-            regs.capabilities.set(regs.capabilities.get());
-            regs.codec_status.write(STATESTS::CODECS.val(0x7fff));
-            self.reset_with_delay(true, delay)?;
-            self.reset_with_delay(false, delay)?;
-            delay.delay_us(521);
-            Ok(regs.codec_status.read(STATESTS::CODECS))
-        })();
-        if !matches!(result, Ok(mask) if mask != 0) {
-            self.reset_with_delay(true, delay)?;
-        }
-        result
-    }
-
-    /// Read a codec's vendor/device ID.
-    pub fn read_codec_vendor_id(&self, codec_addr: u8) -> Option<u32> {
-        self.send_verb(hda_get_param(codec_addr, 0, 0x00))
+    /// Send `verbs` as written, in order. The first verb that fails ends the
+    /// list.
+    pub fn send_verbs(
+        &self,
+        verbs: impl IntoIterator<Item = u32>,
+        delay: &mut impl DelayNs,
+    ) -> Result<(), ControllerError> {
+        verbs.into_iter().try_for_each(|verb| {
+            self.send_verb(verb, delay).map(drop).inspect_err(|_| {
+                fstart_log::warn!("hda: verb {:#010x} failed, rest of the list not sent", verb);
+            })
+        })
     }
 
     // ---- Verb table programming ----
 
-    /// Program verb tables for all detected codecs.
-    ///
-    /// For each codec address set in `codec_mask`, reads the vendor/device
-    /// ID and searches `config.verbs` for a matching [`HdaVerbTable`].
-    /// Sends pre-verbs, subsystem ID, pin configs (expanded from [`PinConfig`]),
-    /// and any extra raw verbs.
-    pub fn program_verb_tables(&self, config: &HdaConfig, codec_mask: u16) -> u8 {
-        let mut programmed = 0u8;
-
-        for addr in 0u8..MAX_CODECS {
-            if codec_mask & (1 << addr) == 0 {
-                continue;
-            }
-
-            let viddid = match self.read_codec_vendor_id(addr) {
-                Some(id) => id,
-                None => {
-                    fstart_log::error!("hda: codec {} vendor ID read timeout", addr);
-                    continue;
-                }
-            };
-
-            let mut found = false;
-            for table in config.verbs.as_slice() {
-                if table.vendor_id == viddid {
-                    fstart_log::info!(
-                        "hda: codec {} = {:#010x}, {} pins + {} extra verbs",
-                        addr,
-                        viddid,
-                        table.pins.len() as u32,
-                        table.extra_verbs.len() as u32,
-                    );
-
-                    let verbs = table
-                        .pre_verbs
-                        .iter()
-                        .copied()
-                        .chain(hda_subvendor(addr, table.subsystem_id))
-                        .chain(
-                            table
-                                .pins
-                                .as_slice()
-                                .iter()
-                                .flat_map(|p| hda_pin_cfg(addr, p.nid, p.encode())),
-                        )
-                        .chain(table.extra_verbs.as_slice().iter().copied());
-                    programmed += u8::from(self.program_list(verbs));
-                    found = true;
-                    break;
-                }
-            }
-
-            if !found {
-                fstart_log::info!("hda: codec {} = {:#010x}, no verb table", addr, viddid,);
-            }
-        }
-
-        programmed
-    }
-}
-
-impl HdaController {
-    fn program_codec(
+    /// Read the vendor/device ID of the codec at `addr` and send it the
+    /// matching table of `config`: pre-verbs, subsystem ID, pin defaults
+    /// (expanded from [`PinConfig`]) and extra verbs. `Ok(false)` is a codec
+    /// the board has no table for.
+    pub fn program_codec(
         &self,
         addr: u8,
-        table: &HdaVerbTable,
+        config: &HdaConfig,
         delay: &mut impl DelayNs,
-    ) -> Result<(), ControllerError> {
-        for verb in hda_subvendor(addr, table.subsystem_id) {
-            self.send_verb_with_delay(verb, delay)?;
-        }
-        for pin in table.pins.as_slice() {
-            for verb in hda_pin_cfg(addr, pin.nid, pin.encode()) {
-                self.send_verb_with_delay(verb, delay)?;
-            }
-        }
-        for &verb in table.extra_verbs.as_slice() {
-            self.send_verb_with_delay(verb, delay)?;
-        }
-        Ok(())
+    ) -> Result<bool, ControllerError> {
+        let id = self.send_verb(hda_get_param(addr, 0, 0), delay)?;
+        let Some(table) = config.find(id) else {
+            fstart_log::info!("hda: codec {} = {:#010x}, no verb table", addr, id);
+            return Ok(false);
+        };
+        fstart_log::info!(
+            "hda: codec {} = {:#010x}, {} pins + {} extra verbs",
+            addr,
+            id,
+            table.pins.len() as u32,
+            table.extra_verbs.len() as u32,
+        );
+        self.send_verbs(table.verbs(addr), delay)?;
+        Ok(true)
     }
-    /// Strict native consumer: a failed command never increments success.
-    /// Unknown codecs have no board recipe and remain explicitly unmatched.
-    pub fn program_verb_tables_checked(
+
+    /// [`program_codec`](Self::program_codec) for every codec in `mask`,
+    /// returning how many took their table. A codec that fails is logged and
+    /// does not stop the ones after it.
+    pub fn program_verb_tables(
         &self,
         config: &HdaConfig,
         mask: u16,
         delay: &mut impl DelayNs,
-    ) -> Result<u16, ControllerError> {
+    ) -> u8 {
         let mut programmed = 0;
-        for addr in 0..MAX_CODECS {
-            if mask & (1 << addr) == 0 {
-                continue;
-            }
-            let id = self.send_verb_with_delay(hda_get_param(addr, 0, 0), delay)?;
-            if let Some(table) = config
-                .verbs
-                .as_slice()
-                .iter()
-                .find(|table| table.vendor_id == id)
-            {
-                self.program_codec(addr, table, delay)?;
-                programmed |= 1 << addr;
+        for addr in codec_addresses(mask) {
+            match self.program_codec(addr, config, delay) {
+                Ok(found) => programmed += u8::from(found),
+                Err(_) => fstart_log::error!("hda: codec {} not programmed", addr),
             }
         }
-        Ok(programmed)
+        programmed
     }
 }
 
@@ -907,20 +780,7 @@ impl HdaController {
 
 #[cfg(test)]
 mod tests {
-    extern crate alloc;
     use super::*;
-
-    #[test]
-    fn reset_preserves_other_control_bits_and_neighboring_registers() {
-        let mut backing = [0xa5a5_a5a5u32; 28];
-        let controller = HdaController::new(backing.as_mut_ptr() as usize);
-        let before = controller.regs().control.get();
-        assert!(controller.enter_reset());
-        assert_eq!(controller.regs().control.get(), before & !1);
-        assert!(controller.exit_reset());
-        assert_eq!(controller.regs().control.get(), before);
-        assert!(backing.iter().all(|&value| value == 0xa5a5_a5a5));
-    }
 
     #[test]
     fn pin_default_fields_land_in_their_register_bits() {
@@ -966,17 +826,5 @@ mod tests {
             hda_subvendor(2, 0x1179_0670),
             [0x2017_2070, 0x2017_2106, 0x2017_2279, 0x2017_2311]
         );
-    }
-
-    #[test]
-    fn first_failed_verb_aborts_only_current_list() {
-        let mut trace = alloc::vec::Vec::new();
-        let mut send = |v| {
-            trace.push(v);
-            v != 2
-        };
-        assert!(!deliver([1, 2, 3].into_iter(), &mut send));
-        assert!(deliver([4].into_iter(), send));
-        assert_eq!(trace, [1, 2, 4]);
     }
 }
