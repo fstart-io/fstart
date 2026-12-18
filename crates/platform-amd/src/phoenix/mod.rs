@@ -202,11 +202,12 @@ pub const APOB: Region = Region::new(0x0a20_0000, 0x4_0000);
 /// (16 MiB, matching stock FW16 4.05 `AmdNbioDxe` and Linux `amd_pmc`).
 pub const STB_S2D_SIZE: u64 = 16 * 1024 * 1024;
 
-/// Place the 16 MiB STB spill-to-DRAM buffer directly below TSEG when low
-/// DRAM has room above the APOB.
+/// Keep the entire optional trace buffer in the hole-free interval that
+/// `noncar::dram` found above 1 GiB and below TSEG. Reserving an e820
+/// range alone does not guarantee that every byte in it was RAM.
 pub(super) const fn stb_s2d_base(tseg_base: u64) -> Option<u64> {
     match tseg_base.checked_sub(STB_S2D_SIZE) {
-        Some(base) if base >= APOB.end() => Some(base),
+        Some(base) if base >= crate::noncar::LOW_TOP_FLOOR => Some(base),
         _ => None,
     }
 }
