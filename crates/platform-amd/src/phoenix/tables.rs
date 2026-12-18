@@ -86,6 +86,16 @@ fn acpi_tables(
     let mut sb_aml =
         super::acpi::sb_aml(&fch_acpi, ctx.config.i2c).map_err(|_| "Phoenix devices")?;
     sb_aml.extend_from_slice(&silicon.aml);
+    let mut tables = silicon.tables.clone();
+    if let Some(uart) =
+        fstart_driver_amd::fch::tacoma::UARTS.get(ctx.config.fch.console_uart as usize)
+    {
+        use fstart_acpi::Aml as _;
+        let mut spcr = Vec::new();
+        fstart_acpi::spcr::build_spcr_16550_mmio32(uart.base as u64, 48_000_000)
+            .to_aml_bytes(&mut spcr);
+        tables.push(spcr);
+    }
     // SAFETY: the BSP, reading the architectural C-state MSRs.
     let msr = unsafe { fstart_arch::x86::cpu::msr::NativeMsr::new() };
     // SAFETY: firmware BSS in the reserved early region, written once.
@@ -106,7 +116,7 @@ fn acpi_tables(
             devices: &silicon.devices,
             ivrs_devices: &fch_acpi.uart_requesters(),
             sb_aml: &sb_aml,
-            tables: &silicon.tables,
+            tables: &tables,
             abl: &[],
         },
         Some(&super::fch::smi_config(ctx.config)),

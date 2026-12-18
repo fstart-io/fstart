@@ -131,6 +131,8 @@ pub const APOB: Region = Region::new(0x0a20_0000, 0x4_0000);
 
 impl crate::flow::Soc for Phoenix {
     const TSEG_SIZE: u32 = crate::noncar::TSEG_SIZE;
+    const PCIE: Option<fstart_pci::pcie::FabricPolicy> =
+        Some(fstart_pci::pcie::FabricPolicy::SERVER);
     type Flow = ();
 
     /// The APOB where the PSP's directory puts it, the e820 with the

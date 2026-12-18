@@ -65,6 +65,9 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
         fstart_log::warn!("phoenix: SD didn't power off");
     }
     reset::hpet(acpi);
+    // Route legacy 8254/HPET IRQ0 to FCH IOAPIC pin 2 before programming
+    // board overrides; without Misc/Misc0 Linux's IO-APIC timer check panics.
+    fstart_driver_amd::fch::irq::legacy_defaults(io);
     // A board supplies overrides, not a complete routing table. Leave the
     // SCI, GPIO and other sources alone unless explicitly listed.
     use fstart_driver_amd::fch::irq::{ENTRIES, MISC, MISC2, Mode, index, write};

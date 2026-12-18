@@ -41,8 +41,7 @@ pub const ACPI: SocAcpi = SocAcpi {
             | Flags::SlpButton as u32
             | Flags::RtcS4 as u32
             | Flags::TmrValExt as u32
-            | Flags::PciExpWak as u32
-            | Flags::UsePlatformClock as u32,
+            | Flags::PciExpWak as u32,
         low_power_s0: true,
         reset_reg: Some(ResetReg::CF9),
         // The vendor's FACP; C-states come from `_CST`.

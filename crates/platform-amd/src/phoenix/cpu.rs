@@ -110,14 +110,9 @@ pub fn cpu_driver(
         name: Some(name),
         ecam: (ECAM, ECAM_BUSES),
         cc6: true,
-        cstate_io_base: 0x813,
+        cstate_io_base: ctx.config.fch.acpi.cpu_control + 3,
     };
-    Ok(Fam17hCpu::new(
-        "phoenix",
-        microcode,
-        threads,
-        phx::thread_init::<NativeMsr>,
-    ))
+    Ok(Fam17hCpu::new("phoenix", microcode, threads, phx::thread_init::<NativeMsr>).with_routing())
 }
 
 /// The threads [`cpu_driver`] found, the BSP included.
