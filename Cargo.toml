@@ -30,6 +30,8 @@ correctness = { level = "deny", priority = -1 }
 # fails once the code no longer needs it, so stale ones cannot spread.
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
