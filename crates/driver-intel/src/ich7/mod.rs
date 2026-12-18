@@ -214,7 +214,7 @@ pub struct UsbConfig {
 }
 
 // HDA verb table types are defined in the Intel HDA module.
-// See crate::southbridge::hda::{hda_verb, hda_pin_cfg, hda_pin_nc} for helpers.
+// See crate::southbridge::hda::{hda_verb, hda_pin_cfg} for helpers.
 
 pub use crate::southbridge::gpio_ich::GpiRoute;
 use crate::southbridge::gpio_ich::encode_gpi_routes;

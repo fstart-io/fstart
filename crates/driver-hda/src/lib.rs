@@ -12,8 +12,8 @@
 //! - **Pin descriptor types**: [`PinConfig`] with one named enum per field
 //!   of the Configuration Default register — readable per-pin
 //!   configuration instead of raw 32-bit values.
-//! - **Helper functions**: [`hda_verb`], [`hda_pin_cfg`], [`hda_pin_nc`]
-//!   for raw verb encoding when needed.
+//! - **Helper functions**: [`hda_verb`], [`hda_pin_cfg`] for raw verb
+//!   encoding when needed.
 //!
 //! # Rust pin configuration
 //!
@@ -47,10 +47,6 @@
 //! ```
 
 #![no_std]
-#![expect(
-    clippy::identity_op,
-    reason = "`x << 0` keeps verb field positions readable"
-)]
 
 use embedded_hal::delay::DelayNs;
 use fstart_core::{
@@ -71,6 +67,42 @@ register_bitfields![u16,
     ICS [
         BUSY OFFSET(0) NUMBITS(1) [],
         VALID OFFSET(1) NUMBITS(1) []
+    ]
+];
+
+register_bitfields![u32,
+    /// Codec command with a 12-bit verb and an 8-bit payload, 32 bits
+    /// (HDA 1.0a, 7.3 "Controls").
+    VERB12 [
+        /// Codec address.
+        CODEC OFFSET(28) NUMBITS(4) [],
+        /// Node ID of the addressed widget.
+        NID OFFSET(20) NUMBITS(8) [],
+        ID OFFSET(8) NUMBITS(12) [],
+        PAYLOAD OFFSET(0) NUMBITS(8) []
+    ],
+    /// Configuration Default of a pin widget, 32 bits: read with verb 0xf1c,
+    /// written one byte at a time with verbs 0x71c to 0x71f
+    /// (HDA 1.0a, 7.3.3.31).
+    CONFIG_DEFAULT [
+        /// Port connectivity, a [`PinConn`].
+        CONN OFFSET(30) NUMBITS(2) [],
+        /// Gross location, a [`PinLoc`].
+        LOC OFFSET(28) NUMBITS(2) [],
+        /// Geometric location, a [`PinGeoLoc`].
+        GEO OFFSET(24) NUMBITS(4) [],
+        /// Default device, a [`PinDevice`].
+        DEVICE OFFSET(20) NUMBITS(4) [],
+        /// Connection type, a [`PinConnector`].
+        CONNECTOR OFFSET(16) NUMBITS(4) [],
+        /// Jack color, a [`PinColor`].
+        COLOR OFFSET(12) NUMBITS(4) [],
+        /// Bit 0 is the jack presence detect override.
+        MISC OFFSET(8) NUMBITS(4) [],
+        /// Default association.
+        GROUP OFFSET(4) NUMBITS(4) [],
+        /// Sequence within the association.
+        SEQ OFFSET(0) NUMBITS(4) []
     ]
 ];
 
@@ -101,205 +133,116 @@ pub const MAX_CODECS: u8 = 15;
 
 /// Port connectivity (bits [31:30]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum PinConn {
     /// External jack.
     #[default]
-    Jack,
+    Jack = 0,
     /// No physical connection.
-    Nc,
+    Nc = 1,
     /// Fixed / integrated device (e.g. internal speaker).
-    Integrated,
+    Integrated = 2,
     /// Both jack and integrated.
-    JackAndIntegrated,
+    JackAndIntegrated = 3,
 }
 
-impl PinConn {
-    const fn bits(self) -> u32 {
-        match self {
-            Self::Jack => 0,
-            Self::Nc => 1,
-            Self::Integrated => 2,
-            Self::JackAndIntegrated => 3,
-        }
-    }
-}
-
-/// Gross location (bits [29:28] of location field).
+/// Gross location (bits [29:28]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum PinLoc {
     /// External, on primary chassis.
     #[default]
-    External,
+    External = 0,
     /// Internal, not user-accessible.
-    Internal,
+    Internal = 1,
     /// Separate chassis (e.g. docking station).
-    SeparateChassis,
+    SeparateChassis = 2,
     /// Other location.
-    Other,
+    Other = 3,
 }
 
 /// Geometric location (bits [27:24] — fine location within gross).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum PinGeoLoc {
     #[default]
-    NA,
-    Rear,
-    Front,
-    Left,
-    Right,
-    Top,
-    Bottom,
+    NA = 0,
+    Rear = 1,
+    Front = 2,
+    Left = 3,
+    Right = 4,
+    Top = 5,
+    Bottom = 6,
     /// Special 7: Rear panel (External) / Riser (Internal) / Mobile lid inside (Other).
-    Special7,
+    Special7 = 7,
     /// Special 8: Drive bay (External) / Digital display (Internal) / Mobile lid outside (Other).
-    Special8,
+    Special8 = 8,
     /// Special 9: ATAPI (Internal only).
-    Special9,
-}
-
-/// Encode the 6-bit location field from gross + geometric.
-const fn encode_location(gross: PinLoc, geo: PinGeoLoc) -> u32 {
-    let g = match gross {
-        PinLoc::External => 0x00,
-        PinLoc::Internal => 0x10,
-        PinLoc::SeparateChassis => 0x20,
-        PinLoc::Other => 0x30,
-    };
-    let f = match geo {
-        PinGeoLoc::NA => 0,
-        PinGeoLoc::Rear => 1,
-        PinGeoLoc::Front => 2,
-        PinGeoLoc::Left => 3,
-        PinGeoLoc::Right => 4,
-        PinGeoLoc::Top => 5,
-        PinGeoLoc::Bottom => 6,
-        PinGeoLoc::Special7 => 7,
-        PinGeoLoc::Special8 => 8,
-        PinGeoLoc::Special9 => 9,
-    };
-    g | f
+    Special9 = 9,
 }
 
 /// Default device function (bits [23:20]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum PinDevice {
     #[default]
-    LineOut,
-    Speaker,
-    HpOut,
-    Cd,
-    SpdifOut,
-    DigitalOtherOut,
-    ModemLineSide,
-    ModemHandsetSide,
-    LineIn,
-    Aux,
-    MicIn,
-    Telephony,
-    SpdifIn,
-    DigitalOtherIn,
-    DeviceOther,
-}
-
-impl PinDevice {
-    const fn bits(self) -> u32 {
-        match self {
-            Self::LineOut => 0x0,
-            Self::Speaker => 0x1,
-            Self::HpOut => 0x2,
-            Self::Cd => 0x3,
-            Self::SpdifOut => 0x4,
-            Self::DigitalOtherOut => 0x5,
-            Self::ModemLineSide => 0x6,
-            Self::ModemHandsetSide => 0x7,
-            Self::LineIn => 0x8,
-            Self::Aux => 0x9,
-            Self::MicIn => 0xA,
-            Self::Telephony => 0xB,
-            Self::SpdifIn => 0xC,
-            Self::DigitalOtherIn => 0xD,
-            Self::DeviceOther => 0xF,
-        }
-    }
+    LineOut = 0x0,
+    Speaker = 0x1,
+    HpOut = 0x2,
+    Cd = 0x3,
+    SpdifOut = 0x4,
+    DigitalOtherOut = 0x5,
+    ModemLineSide = 0x6,
+    ModemHandsetSide = 0x7,
+    LineIn = 0x8,
+    Aux = 0x9,
+    MicIn = 0xa,
+    Telephony = 0xb,
+    SpdifIn = 0xc,
+    DigitalOtherIn = 0xd,
+    DeviceOther = 0xf,
 }
 
 /// Connection type / connector (bits [19:16]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum PinConnector {
     #[default]
-    Unknown,
+    Unknown = 0x0,
     /// 1/8" (3.5mm) stereo/mono jack.
-    StereoMono18,
+    StereoMono18 = 0x1,
     /// 1/4" (6.35mm) stereo/mono jack.
-    StereoMono14,
+    StereoMono14 = 0x2,
     /// ATAPI internal connector.
-    AtapiInternal,
-    Rca,
-    Optical,
-    OtherDigital,
-    OtherAnalog,
-    MultichannelAnalog,
-    Xlr,
-    Rj11,
-    Combination,
-    ConnectorOther,
-}
-
-impl PinConnector {
-    const fn bits(self) -> u32 {
-        match self {
-            Self::Unknown => 0x0,
-            Self::StereoMono18 => 0x1,
-            Self::StereoMono14 => 0x2,
-            Self::AtapiInternal => 0x3,
-            Self::Rca => 0x4,
-            Self::Optical => 0x5,
-            Self::OtherDigital => 0x6,
-            Self::OtherAnalog => 0x7,
-            Self::MultichannelAnalog => 0x8,
-            Self::Xlr => 0x9,
-            Self::Rj11 => 0xA,
-            Self::Combination => 0xB,
-            Self::ConnectorOther => 0xF,
-        }
-    }
+    AtapiInternal = 0x3,
+    Rca = 0x4,
+    Optical = 0x5,
+    OtherDigital = 0x6,
+    OtherAnalog = 0x7,
+    MultichannelAnalog = 0x8,
+    Xlr = 0x9,
+    Rj11 = 0xa,
+    Combination = 0xb,
+    ConnectorOther = 0xf,
 }
 
 /// Jack color (bits [15:12]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum PinColor {
     #[default]
-    ColorUnknown,
-    Black,
-    Grey,
-    Blue,
-    Green,
-    Red,
-    Orange,
-    Yellow,
-    Purple,
-    Pink,
-    White,
-    ColorOther,
-}
-
-impl PinColor {
-    const fn bits(self) -> u32 {
-        match self {
-            Self::ColorUnknown => 0x0,
-            Self::Black => 0x1,
-            Self::Grey => 0x2,
-            Self::Blue => 0x3,
-            Self::Green => 0x4,
-            Self::Red => 0x5,
-            Self::Orange => 0x6,
-            Self::Yellow => 0x7,
-            Self::Purple => 0x8,
-            Self::Pink => 0x9,
-            Self::White => 0xE,
-            Self::ColorOther => 0xF,
-        }
-    }
+    ColorUnknown = 0x0,
+    Black = 0x1,
+    Grey = 0x2,
+    Blue = 0x3,
+    Green = 0x4,
+    Red = 0x5,
+    Orange = 0x6,
+    Yellow = 0x7,
+    Purple = 0x8,
+    Pink = 0x9,
+    White = 0xe,
+    ColorOther = 0xf,
 }
 
 /// Misc field values (bits [11:8]).
@@ -366,31 +309,19 @@ pub struct PinConfig {
 impl PinConfig {
     /// Encode the 32-bit pin configuration value.
     pub const fn encode(&self) -> u32 {
-        if let Some(s) = self.nc {
-            return 0x411111f0 | (s as u32 & 0xF);
+        use CONFIG_DEFAULT::{COLOR, CONN, CONNECTOR, DEVICE, GEO, GROUP, LOC, MISC, SEQ};
+        if let Some(seq) = self.nc {
+            return hda_pin_nc(seq);
         }
-        let conn = self.conn.bits();
-        let location = encode_location(self.loc, self.geo);
-        let dev = self.device.bits();
-        let ctype = self.connector.bits();
-        let color = self.color.bits();
-        let misc = (self.misc as u32) & 0xF;
-        let assoc = (self.group as u32) & 0xF;
-        let seq = (self.seq as u32) & 0xF;
-
-        (conn << 30)
-            | (location << 24)
-            | (dev << 20)
-            | (ctype << 16)
-            | (color << 12)
-            | (misc << 8)
-            | (assoc << 4)
-            | seq
-    }
-
-    /// Expand into four SET_CONFIGURATION_DEFAULT verbs for codec address 0.
-    pub const fn to_verbs(&self) -> [u32; 4] {
-        hda_pin_cfg(0, self.nid as u32, self.encode())
+        CONN.val(self.conn as u32).value
+            | LOC.val(self.loc as u32).value
+            | GEO.val(self.geo as u32).value
+            | DEVICE.val(self.device as u32).value
+            | CONNECTOR.val(self.connector as u32).value
+            | COLOR.val(self.color as u32).value
+            | MISC.val(self.misc as u32).value
+            | GROUP.val(self.group as u32).value
+            | SEQ.val(self.seq as u32).value
     }
 }
 
@@ -398,47 +329,73 @@ impl PinConfig {
 // Verb encoding helpers
 // ---------------------------------------------------------------------------
 
-/// Encode a single 12-bit HDA verb.
-///
-/// Format: `[31:28]=codec, [27:20]=nid, [19:8]=verb_id, [7:0]=payload`.
+/// GET_PARAMETER.
+const GET_PARAMETER: u16 = 0xf00;
+/// SET_CONFIGURATION_DEFAULT, lowest byte. The next three verbs write the
+/// bytes above it.
+const SET_CONFIG_DEFAULT: u16 = 0x71c;
+/// SET_SUBSYSTEM_ID, lowest byte. The next three verbs write the bytes
+/// above it.
+const SET_SUBSYSTEM_ID: u16 = 0x720;
+
+/// Encode a single 12-bit HDA verb for widget `nid` of `codec`.
 #[inline]
-pub const fn hda_verb(codec: u32, nid: u32, verb_id: u32, payload: u32) -> u32 {
-    (codec << 28) | (nid << 20) | (verb_id << 8) | payload
+pub const fn hda_verb(codec: u8, nid: u8, verb_id: u16, payload: u8) -> u32 {
+    VERB12::CODEC.val(codec as u32).value
+        | VERB12::NID.val(nid as u32).value
+        | VERB12::ID.val(verb_id as u32).value
+        | VERB12::PAYLOAD.val(payload as u32).value
+}
+
+/// The four verbs that write `val` to a 32-bit codec register one byte at a
+/// time, lowest byte first. `byte0` is the verb of the lowest byte.
+const fn set_bytes(codec: u8, nid: u8, byte0: u16, val: u32) -> [u32; 4] {
+    let bytes = val.to_le_bytes();
+    let mut verbs = [0; 4];
+    let mut i = 0;
+    while i < verbs.len() {
+        verbs[i] = hda_verb(codec, nid, byte0 + i as u16, bytes[i]);
+        i += 1;
+    }
+    verbs
 }
 
 /// Expand a pin configuration value into four SET_CONFIGURATION_DEFAULT verbs.
 #[inline]
-pub const fn hda_pin_cfg(codec: u32, pin: u32, val: u32) -> [u32; 4] {
-    [
-        hda_verb(codec, pin, 0x71c, (val >> 0) & 0xff),
-        hda_verb(codec, pin, 0x71d, (val >> 8) & 0xff),
-        hda_verb(codec, pin, 0x71e, (val >> 16) & 0xff),
-        hda_verb(codec, pin, 0x71f, (val >> 24) & 0xff),
-    ]
+pub const fn hda_pin_cfg(codec: u8, pin: u8, val: u32) -> [u32; 4] {
+    set_bytes(codec, pin, SET_CONFIG_DEFAULT, val)
 }
 
-/// Pin configuration value for "not connected".
-#[inline]
-pub const fn hda_pin_nc(seq: u32) -> u32 {
-    0x411111f0 | (seq & 0xf)
+/// Pin configuration value for "not connected", `0x411111f0 | seq`: no
+/// physical connection, association 15 and 1 in every field between them,
+/// the value firmware conventionally gives a pin with nothing attached.
+const fn hda_pin_nc(seq: u8) -> u32 {
+    PinConfig {
+        nid: 0,
+        nc: None,
+        conn: PinConn::Nc,
+        loc: PinLoc::External,
+        geo: PinGeoLoc::Rear,
+        device: PinDevice::Speaker,
+        connector: PinConnector::StereoMono18,
+        color: PinColor::Black,
+        misc: MISC_NO_PRESENCE_DETECT,
+        group: 15,
+        seq,
+    }
+    .encode()
 }
 
 /// Encode a SET_SUBSYSTEM_ID verb sequence (4 verbs writing to NID 1).
-#[inline]
-pub const fn hda_subvendor(codec: u32, val: u32) -> [u32; 4] {
-    [
-        hda_verb(codec, 1, 0x720, (val >> 0) & 0xff),
-        hda_verb(codec, 1, 0x721, (val >> 8) & 0xff),
-        hda_verb(codec, 1, 0x722, (val >> 16) & 0xff),
-        hda_verb(codec, 1, 0x723, (val >> 24) & 0xff),
-    ]
+const fn hda_subvendor(codec: u8, val: u32) -> [u32; 4] {
+    set_bytes(codec, 1, SET_SUBSYSTEM_ID, val)
 }
 
 /// GET_PARAMETER verb for reading a parameter from a widget. Parameter
 /// `0x00` of the root node is the codec's vendor and device ID.
 #[inline]
-pub const fn hda_get_param(codec: u32, nid: u32, param: u32) -> u32 {
-    hda_verb(codec, nid, 0xF00, param)
+pub const fn hda_get_param(codec: u8, nid: u8, param: u8) -> u32 {
+    hda_verb(codec, nid, GET_PARAMETER, param)
 }
 
 // ---------------------------------------------------------------------------
@@ -830,7 +787,7 @@ impl HdaController {
 
     /// Read a codec's vendor/device ID.
     pub fn read_codec_vendor_id(&self, codec_addr: u8) -> Option<u32> {
-        self.send_verb(hda_get_param(codec_addr as u32, 0, 0x00))
+        self.send_verb(hda_get_param(codec_addr, 0, 0x00))
     }
 
     // ---- Verb table programming ----
@@ -868,18 +825,19 @@ impl HdaController {
                         table.extra_verbs.len() as u32,
                     );
 
-                    let verbs =
-                        table
-                            .pre_verbs
-                            .iter()
-                            .copied()
-                            .chain(hda_subvendor(addr.into(), table.subsystem_id))
-                            .chain(
-                                table.pins.as_slice().iter().flat_map(|p| {
-                                    hda_pin_cfg(addr.into(), p.nid.into(), p.encode())
-                                }),
-                            )
-                            .chain(table.extra_verbs.as_slice().iter().copied());
+                    let verbs = table
+                        .pre_verbs
+                        .iter()
+                        .copied()
+                        .chain(hda_subvendor(addr, table.subsystem_id))
+                        .chain(
+                            table
+                                .pins
+                                .as_slice()
+                                .iter()
+                                .flat_map(|p| hda_pin_cfg(addr, p.nid, p.encode())),
+                        )
+                        .chain(table.extra_verbs.as_slice().iter().copied());
                     programmed += u8::from(self.program_list(verbs));
                     found = true;
                     break;
@@ -902,11 +860,11 @@ impl HdaController {
         table: &HdaVerbTable,
         delay: &mut impl DelayNs,
     ) -> Result<(), ControllerError> {
-        for verb in hda_subvendor(u32::from(addr), table.subsystem_id) {
+        for verb in hda_subvendor(addr, table.subsystem_id) {
             self.send_verb_with_delay(verb, delay)?;
         }
         for pin in table.pins.as_slice() {
-            for verb in hda_pin_cfg(u32::from(addr), u32::from(pin.nid), pin.encode()) {
+            for verb in hda_pin_cfg(addr, pin.nid, pin.encode()) {
                 self.send_verb_with_delay(verb, delay)?;
             }
         }
@@ -928,7 +886,7 @@ impl HdaController {
             if mask & (1 << addr) == 0 {
                 continue;
             }
-            let id = self.send_verb_with_delay(hda_get_param(u32::from(addr), 0, 0), delay)?;
+            let id = self.send_verb_with_delay(hda_get_param(addr, 0, 0), delay)?;
             if let Some(table) = config
                 .verbs
                 .as_slice()
@@ -965,141 +923,49 @@ mod tests {
     }
 
     #[test]
-    fn pin_cfg_nc() {
-        assert_eq!(hda_pin_nc(0), 0x411111f0);
-        assert_eq!(hda_pin_nc(5), 0x411111f5);
-
-        // PinConfig NC shorthand should match.
-        let p = PinConfig {
-            nid: 0x15,
-            nc: Some(0),
-            conn: PinConn::default(),
-            loc: PinLoc::default(),
-            geo: PinGeoLoc::default(),
-            device: PinDevice::default(),
-            connector: PinConnector::default(),
-            color: PinColor::default(),
-            misc: 0,
-            group: 0,
-            seq: 0,
-        };
-        assert_eq!(p.encode(), 0x411111f0);
+    fn pin_default_fields_land_in_their_register_bits() {
+        // S/PDIF out of the Foxconn D41S: every field but color and
+        // sequence is non-zero.
+        let spdif = pin_config(
+            0x1e,
+            PinDevice::SpdifOut,
+            PinConn::Integrated,
+            PinLoc::Internal,
+            PinGeoLoc::Special9,
+            PinConnector::AtapiInternal,
+            PinColor::ColorUnknown,
+            1,
+            2,
+            0,
+        );
+        assert_eq!(spdif.encode(), 0x9943_0120);
+        // Its front headphone jack has the color and the sequence.
+        let headphone = pin_config(
+            0x1b,
+            PinDevice::HpOut,
+            PinConn::Jack,
+            PinLoc::External,
+            PinGeoLoc::Front,
+            PinConnector::StereoMono18,
+            PinColor::Green,
+            0xc,
+            1,
+            15,
+        );
+        assert_eq!(headphone.encode(), 0x0221_4c1f);
+        assert_eq!(pin_not_connected(0x15, 5).encode(), 0x4111_11f5);
     }
 
-    /// NID 0x14 of the Foxconn D41S, Configuration Default 0x01014c10:
-    ///   conn=Jack, loc=External|Rear, dev=LineOut, type=StereoMono18,
-    ///   color=Green, misc=0xC (BIOS-extracted), group=1, seq=0
     #[test]
-    fn pin_desc_foxconn_line_out() {
-        let p = PinConfig {
-            nid: 0x14,
-            nc: None,
-            conn: PinConn::Jack,
-            loc: PinLoc::External,
-            geo: PinGeoLoc::Rear,
-            device: PinDevice::LineOut,
-            connector: PinConnector::StereoMono18,
-            color: PinColor::Green,
-            misc: 0xC,
-            group: 1,
-            seq: 0,
-        };
-        assert_eq!(p.encode(), 0x01014c10, "line-out pin config mismatch");
-    }
-
-    /// Rear mic-in: NID 0x18, 0x01a19c30.
-    #[test]
-    fn pin_desc_foxconn_mic_in() {
-        let p = PinConfig {
-            nid: 0x18,
-            nc: None,
-            conn: PinConn::Jack,
-            loc: PinLoc::External,
-            geo: PinGeoLoc::Rear,
-            device: PinDevice::MicIn,
-            connector: PinConnector::StereoMono18,
-            color: PinColor::Pink,
-            misc: 0xC,
-            group: 3,
-            seq: 0,
-        };
-        assert_eq!(p.encode(), 0x01a19c30, "mic-in pin config mismatch");
-    }
-
-    /// Front headphone: NID 0x1b, 0x02214c1f.
-    #[test]
-    fn pin_desc_foxconn_hp_out() {
-        let p = PinConfig {
-            nid: 0x1b,
-            nc: None,
-            conn: PinConn::Jack,
-            loc: PinLoc::External,
-            geo: PinGeoLoc::Front,
-            device: PinDevice::HpOut,
-            connector: PinConnector::StereoMono18,
-            color: PinColor::Green,
-            misc: 0xC,
-            group: 1,
-            seq: 15,
-        };
-        assert_eq!(p.encode(), 0x02214c1f, "hp-out pin config mismatch");
-    }
-
-    /// Front mic: NID 0x19, 0x02a19c31.
-    #[test]
-    fn pin_desc_foxconn_front_mic() {
-        let p = PinConfig {
-            nid: 0x19,
-            nc: None,
-            conn: PinConn::Jack,
-            loc: PinLoc::External,
-            geo: PinGeoLoc::Front,
-            device: PinDevice::MicIn,
-            connector: PinConnector::StereoMono18,
-            color: PinColor::Pink,
-            misc: 0xC,
-            group: 3,
-            seq: 1,
-        };
-        assert_eq!(p.encode(), 0x02a19c31, "front-mic pin config mismatch");
-    }
-
-    /// SPDIF out: NID 0x1e, 0x99430120.
-    #[test]
-    fn pin_desc_foxconn_spdif() {
-        let pin = PinConfig {
-            nid: 0x1e,
-            nc: None,
-            conn: PinConn::Integrated,
-            loc: PinLoc::Internal,
-            geo: PinGeoLoc::Special9,
-            device: PinDevice::SpdifOut,
-            connector: PinConnector::AtapiInternal,
-            color: PinColor::ColorUnknown,
-            misc: 1,
-            group: 2,
-            seq: 0,
-        };
-        assert_eq!(pin.encode(), 0x99430120, "spdif pin config mismatch");
-    }
-
-    /// Line-in: NID 0x1a, 0x0181343f.
-    #[test]
-    fn pin_desc_foxconn_line_in() {
-        let p = PinConfig {
-            nid: 0x1a,
-            nc: None,
-            conn: PinConn::Jack,
-            loc: PinLoc::External,
-            geo: PinGeoLoc::Rear,
-            device: PinDevice::LineIn,
-            connector: PinConnector::StereoMono18,
-            color: PinColor::Blue,
-            misc: 0x4,
-            group: 3,
-            seq: 15,
-        };
-        assert_eq!(p.encode(), 0x0181343f, "line-in pin config mismatch");
+    fn register_writes_go_out_lowest_byte_first_to_their_codec() {
+        assert_eq!(
+            hda_pin_cfg(2, 0x12, 0x4111_11f0),
+            [0x2127_1cf0, 0x2127_1d11, 0x2127_1e11, 0x2127_1f41]
+        );
+        assert_eq!(
+            hda_subvendor(2, 0x1179_0670),
+            [0x2017_2070, 0x2017_2106, 0x2017_2279, 0x2017_2311]
+        );
     }
 
     #[test]
