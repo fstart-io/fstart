@@ -182,6 +182,10 @@ pub fn sb_aml(
 /// - `ALIB(0x14, idx)`: USB4 D3 notification (`SMU 0x61`)
 /// - `ALIB(0x15, idx)`: USB4 router reset (`SMU 0x65`)
 fn alib() -> Result<Vec<u8>, AmlError> {
+    use fstart_driver_amd::{dxio::mpio::mailbox as mpio, smu::v13_0_4::MAILBOX as SMU};
+    const LINK_POLICY: u32 = mpio::Control::REQUEST
+        .val(mpio::msg::S0I3_LINK_POLICY as u32)
+        .value;
     let smn_base = super::ECAM + u64::from(fstart_driver_amd::smn::SMN_INDEX);
     let pmet_base = (super::ECAM as u32) + 0x84;
     Ok(acpi_dsl! {
@@ -190,13 +194,28 @@ fn alib() -> Result<Vec<u8>, AmlError> {
             SMNI, 32,
             SMND, 32,
         }
+        // Field Lock protects one access, not an index/data pair. Share the
+        // mutex with the NVMe link controls, never across a poll or sleep.
+        Mutex("SMLK", 0u8);
+        Method("SMRD", 1, NotSerialized) {
+            Acquire(SMLK, 0xffffu16);
+            SMNI = Arg0;
+            Local0 = SMND;
+            Release(SMLK);
+            Return(Local0);
+        }
+        Method("SMWR", 2, NotSerialized) {
+            Acquire(SMLK, 0xffffu16);
+            SMNI = Arg0;
+            SMND = Arg1;
+            Release(SMLK);
+        }
         OperationRegion("PMET", SystemMemory, #{dword pmet_base}, 0x04u32);
         Field("PMET", DWordAcc, NoLock, Preserve) {
             PMTR, 32,
         }
         Method("PTO_", 2, Serialized) {
-            SMNI = Arg1;
-            If ((SMND & 0x3fu32) == 0u32) { Return(0u32); }
+            If ((SMRD(Arg1) & 0x3fu32) == 0u32) { Return(0u32); }
             Local1 = (PMTR & 0xff00_fcffu32) | (Arg0 << 19u32) | 0x0001_0000u32;
             PMTR = Local1 | 0x0100u32;
             PMTR = Local1 | 0x0300u32;
@@ -206,11 +225,9 @@ fn alib() -> Result<Vec<u8>, AmlError> {
                 Local0 = Local0 + 1u32;
             }
             Local0 = 0u32;
-            SMNI = Arg1;
-            While ((Local0 < 2000u32) && ((SMND & 0x3fu32) != 0x1fu32)) {
+            While ((Local0 < 2000u32) && ((SMRD(Arg1) & 0x3fu32) != 0x1fu32)) {
                 Stall(99u8);
                 Local0 = Local0 + 1u32;
-                SMNI = Arg1;
             }
             PMTR = Local1 | 0x0100u32;
             Return(0u32);
@@ -218,68 +235,51 @@ fn alib() -> Result<Vec<u8>, AmlError> {
         Method("SMU0", 2, Serialized) {
             Local0 = 0u32;
             While (Local0 < 1000u32) {
-                SMNI = 0x03b1_0578u32;
-                If (SMND != 0u32) { Break; }
+                If (SMRD(#{const dword SMU.response.address()}) != 0u32) { Break; }
                 Stall(10u8);
                 Local0 = Local0 + 1u32;
             }
             If (Local0 == 1000u32) { Return(0u32); }
-            SMNI = 0x03b1_0578u32;
-            SMND = 0u32;
-            SMNI = 0x03b1_0998u32;
-            SMND = Arg1;
-            SMNI = 0x03b1_099cu32;
-            SMND = 0u32;
-            SMNI = 0x03b1_09a0u32;
-            SMND = 0u32;
-            SMNI = 0x03b1_09a4u32;
-            SMND = 0u32;
-            SMNI = 0x03b1_09a8u32;
-            SMND = 0u32;
-            SMNI = 0x03b1_09acu32;
-            SMND = 0u32;
-            SMNI = 0x03b1_0528u32;
-            SMND = Arg0;
+            SMWR(#{const dword SMU.response.address()}, 0u32);
+            SMWR(#{const dword SMU.argument(0).address()}, Arg1);
+            SMWR(#{const dword SMU.argument(1).address()}, 0u32);
+            SMWR(#{const dword SMU.argument(2).address()}, 0u32);
+            SMWR(#{const dword SMU.argument(3).address()}, 0u32);
+            SMWR(#{const dword SMU.argument(4).address()}, 0u32);
+            SMWR(#{const dword SMU.argument(5).address()}, 0u32);
+            SMWR(#{const dword SMU.message.address()}, Arg0);
             Local0 = 0u32;
             While (Local0 < 1000u32) {
-                SMNI = 0x03b1_0578u32;
-                Local1 = SMND;
+                Local1 = SMRD(#{const dword SMU.response.address()});
                 If (Local1 != 0u32) { Return(Local1); }
                 Stall(10u8);
                 Local0 = Local0 + 1u32;
             }
             Return(0u32);
         }
-        Method("MPI0", 3, Serialized) {
+        Method("MPI0", 2, Serialized) {
             Local0 = 0u32;
             While (Local0 < 1000u32) {
-                SMNI = 0x0c91_09c8u32;
-                If ((SMND & 0x8000_0000u32) != 0u32) { Break; }
+                Local1 = SMRD(#{const dword mpio::CONTROL.address()});
+                If ((Local1 & #{const dword mpio::Control::READY::SET.value}) != 0u32) { Break; }
                 Stall(10u8);
                 Local0 = Local0 + 1u32;
             }
             If (Local0 == 1000u32) { Return(0u32); }
-            SMNI = 0x0c91_09ccu32;
-            SMND = Arg1;
-            SMNI = 0x0c91_09d0u32;
-            SMND = Arg2;
-            SMNI = 0x0c91_09d4u32;
-            SMND = 0u32;
-            SMNI = 0x0c91_09d8u32;
-            SMND = 0u32;
-            SMNI = 0x0c91_09dcu32;
-            SMND = 0u32;
-            SMNI = 0x0c91_09e0u32;
-            SMND = 0u32;
-            SMNI = 0x0c91_09c8u32;
-            SMND = (Arg0 & 0xffu32) << 8u32;
-            SMNI = 0x0c91_0554u32;
-            SMND = 0xffff_ffffu32;
+            SMWR(#{const dword mpio::ARGUMENTS.address()}, Arg0);
+            SMWR(#{const dword mpio::ARGUMENTS.offset(4).address()}, Arg1);
+            SMWR(#{const dword mpio::ARGUMENTS.offset(8).address()}, 0u32);
+            SMWR(#{const dword mpio::ARGUMENTS.offset(12).address()}, 0u32);
+            SMWR(#{const dword mpio::ARGUMENTS.offset(16).address()}, 0u32);
+            SMWR(#{const dword mpio::ARGUMENTS.offset(20).address()}, 0u32);
+            SMWR(#{const dword mpio::CONTROL.address()}, #{const dword LINK_POLICY});
+            SMWR(#{const dword mpio::DOORBELL.address()}, 0xffff_ffffu32);
             Local0 = 0u32;
             While (Local0 < 1000u32) {
-                SMNI = 0x0c91_09c8u32;
-                Local1 = SMND;
-                If ((Local1 & 0x8000_0000u32) != 0u32) { Return(Local1 & 0xffu32); }
+                Local1 = SMRD(#{const dword mpio::CONTROL.address()});
+                If ((Local1 & #{const dword mpio::Control::READY::SET.value}) != 0u32) {
+                    Return(Local1 & #{const dword mpio::Control::STATUS.mask});
+                }
                 Stall(10u8);
                 Local0 = Local0 + 1u32;
             }
@@ -346,10 +346,10 @@ fn alib() -> Result<Vec<u8>, AmlError> {
                 Return(0u32);
             }
             If (Arg0 == 0x12u32) {
-                Return(MPI0(0x24u32, Arg1, 2u32));
+                Return(MPI0(Arg1, 2u32));
             }
             If (Arg0 == 0x13u32) {
-                Return(MPI0(0x24u32, Arg1, 1u32));
+                Return(MPI0(Arg1, 1u32));
             }
             If (Arg0 == 0x14u32) {
                 Return(SMU0(0x61u32, Arg1));

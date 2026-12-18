@@ -19,7 +19,6 @@ use fstart_driver_amd::{
         gpio::{Control, Pin},
     },
     nbio::pcie,
-    smn::SMN_INDEX,
 };
 
 /// The physical port assigned by the MPIO map phase. The host ACPI
@@ -84,7 +83,6 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
     let enable = Control::OUTPUT_ENABLE::SET.value;
     let high = enable | Control::OUTPUT::SET.value;
     let low = !Control::OUTPUT::SET.value;
-    let smn_base = super::super::ECAM + u64::from(SMN_INDEX);
     let address = fstart_pci::PciAddress::new(0, 0, port.device, port.function);
     let config = super::super::ECAM + fstart_pci::ecam::function_offset(address) as u64;
     let mut body: Vec<u8> = acpi_dsl! {
@@ -96,11 +94,6 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
         OperationRegion("NVCL", SystemMemory, #{dword clock_control}, 0x04u32);
         Field("NVCL", DWordAcc, NoLock, Preserve) {
             GCLK, 32,
-        }
-        OperationRegion("NVSM", SystemMemory, #{dword smn_base}, 0x08u32);
-        Field("NVSM", DWordAcc, Lock, Preserve) {
-            NVSI, 32,
-            NVSD, 32,
         }
         OperationRegion("NVPC", SystemMemory, #{dword config}, 0x90u32);
         Field("NVPC", ByteAcc, NoLock, Preserve) {
@@ -130,8 +123,10 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
                     GCLK = Local0 & #{dword clock_mask};
                     GCLK = Local0;
                     Sleep(50u8);
-                    NVSI = #{dword hold_reg};
-                    NVSD = NVSD & #{dword release};
+                    Acquire(SMLK, 0xffffu16);
+                    SMNI = #{dword hold_reg};
+                    SMND = SMND & #{dword release};
+                    Release(SMLK);
                     NVGC = NVGC | #{dword high};
                     Local1 = 0u32;
                     While ((Local1 < 500u32) && ((LSTS & 0x28u8) != 0x20u8)) {
@@ -146,8 +141,10 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
                     SLCT = LCTL;
                     SLC2 = LCT2;
                     NVGC = (NVGC & #{dword low}) | #{dword enable};
-                    NVSI = #{dword hold_reg};
-                    NVSD = NVSD | #{dword hold};
+                    Acquire(SMLK, 0xffffu16);
+                    SMNI = #{dword hold_reg};
+                    SMND = SMND | #{dword hold};
+                    Release(SMLK);
                 }
             }
         }
