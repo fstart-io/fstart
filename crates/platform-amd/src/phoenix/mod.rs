@@ -187,6 +187,8 @@ pub const LAYOUT: Layout = Layout {
 .check();
 
 const _: () = {
+    assert!(LAYOUT.early.end() <= crate::noncar::LOW_TOP_FLOOR);
+    assert!(APOB.end() <= crate::noncar::LOW_TOP_FLOOR);
     assert!(DEFERRED_BUFFER.base >= LAYOUT.stack.end());
     assert!(DEFERRED_BUFFER.end() <= IMAGE.base);
     assert!(DEFERRED_BUFFER.base >= LAYOUT.early.base);
