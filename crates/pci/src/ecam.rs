@@ -223,33 +223,47 @@ impl EcamDevice {
     }
 
     /// Find a conventional capability with bounded, cycle-checked traversal.
-    /// Returns None for an absent/malformed list; never follows it into ECAM
-    /// extended capability space or beyond the function's mapping.
-    pub fn find_capability(&self, id: u8) -> Option<u16> {
-        use crate::config::{PCI_CAPABILITIES_PTR, PCI_STATUS, PCI_STATUS_BITS};
+    ///
+    /// Returns `Ok(None)` when the function is absent, has a header type
+    /// other than Type 0/1, does not advertise a capability list, or ends
+    /// cleanly at `0` without `id`. Every nonzero pointer must be aligned,
+    /// unvisited and in `0x40..=last`. Use `0xfc` for header-only access.
+    pub fn try_find_capability(
+        &self,
+        id: u8,
+        last: u8,
+    ) -> Result<Option<u16>, CapabilityListError> {
+        use crate::config::{PCI_CAPABILITIES_PTR, PCI_HEADER_TYPE, PCI_STATUS, PCI_STATUS_BITS};
         if !self.is_present()
-            || self.read8(crate::config::PCI_HEADER_TYPE) & 0x7f > 1
+            || self.read8(PCI_HEADER_TYPE) & 0x7f > 1
             || !PCI_STATUS_BITS::CAPABILITIES_LIST.is_set(self.read16(PCI_STATUS))
         {
-            return None;
+            return Ok(None);
         }
         let mut pointer = self.read8(PCI_CAPABILITIES_PTR);
         let mut seen = 0u64;
-        for _ in 0..48 {
-            if !(0x40..=0xfc).contains(&pointer) || pointer & 3 != 0 {
-                return None;
+        while pointer != 0 {
+            if !(0x40..=last).contains(&pointer) || pointer & 3 != 0 {
+                return Err(CapabilityListError::InvalidPointer(pointer));
             }
             let bit = 1u64 << (pointer / 4);
             if seen & bit != 0 {
-                return None;
+                return Err(CapabilityListError::Cycle(pointer));
             }
             seen |= bit;
-            if self.read8(pointer.into()) == id {
-                return Some(pointer.into());
+            if self.read8(u16::from(pointer)) == id {
+                return Ok(Some(u16::from(pointer)));
             }
             pointer = self.read8(u16::from(pointer) + 1);
         }
-        None
+        Ok(None)
+    }
+
+    /// Find a conventional capability with bounded, cycle-checked traversal.
+    /// Returns `None` for an absent or malformed list; never follows it into
+    /// ECAM extended capability space or beyond the function's mapping.
+    pub fn find_capability(&self, id: u8) -> Option<u16> {
+        self.try_find_capability(id, 0xfc).ok().flatten()
     }
 
     /// The PCI Express capability: its offset and its Capabilities word,
@@ -591,6 +605,15 @@ impl EcamDevice {
         let base = high | u64::from(low & !0xf);
         (base != 0).then_some(base)
     }
+}
+
+/// Why a conventional PCI capability list walk failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityListError {
+    /// A nonzero capability pointer was out of range or not dword-aligned.
+    InvalidPointer(u8),
+    /// The capability list repeated a visited offset.
+    Cycle(u8),
 }
 
 /// PCIe extended capability ID of a Designated Vendor-Specific Extended
