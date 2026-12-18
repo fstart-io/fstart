@@ -80,6 +80,8 @@ pub static CONFIG: Config = Config {
     // The image's PMFW (silicon-pei: the vendor template is version 15).
     smu_table_version: 15,
     i2c: &[],
+    acp_pin_config: None,
+    hda_codecs: &[],
 };
 
 /// DDI `index` with the AUX and HPD of the same index.

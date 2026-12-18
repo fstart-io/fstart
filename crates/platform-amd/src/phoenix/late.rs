@@ -313,6 +313,28 @@ pub fn ready_to_boot(
         route.route.map = 4 * routing.read(BridgeRouting::MAP) as u8 + route.intx();
         late.routes.push(route).map_err(|_| "PCI bridges")?;
     }
+    if !ctx.config.hda_codecs.is_empty() {
+        for addr in pci.devices() {
+            let Some(dev) = pci.device(addr) else {
+                continue;
+            };
+            // AMD Phoenix internal HD Audio controller (1022:15e3).
+            if dev.read32(0x00) != 0x15e3_1022 {
+                continue;
+            }
+            if let Some(bar0) = pci.assigned_memory_bar(addr, 0x10) {
+                // SAFETY: `bar0.base` is the assigned MMIO BAR0 of the Phoenix
+                // HDA controller (1022:15e3), memory-space enabled by PCI alloc.
+                unsafe {
+                    fstart_driver_hda::init_controller(
+                        bar0.base,
+                        ctx.config.hda_codecs,
+                        &ctx.clock,
+                    );
+                }
+            }
+        }
+    }
     #[cfg(all(feature = "bundle", target_os = "none"))]
     if !ctx.board.discrete_tpm
         && let Some(bar) = PSP_BAR.base_below_4g(&smn)

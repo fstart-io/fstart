@@ -67,6 +67,10 @@ pub struct Config {
     pub smu_table_version: u32,
     /// The FCH I2C controllers the OS gets, with the devices on them.
     pub i2c: &'static [I2cBus],
+    /// Optional ACP 6.3 audio pad mux configuration (`ACP_PIN_CONFIG`).
+    pub acp_pin_config: Option<fstart_driver_amd::acp::PinConfig>,
+    /// HDA codec verb tables loaded into the internal HD Audio controller (`1022:15e3`).
+    pub hda_codecs: &'static [fstart_driver_hda::CodecTable],
 }
 
 /// An FCH I2C controller (0-3) and the devices on it, for ACPI.

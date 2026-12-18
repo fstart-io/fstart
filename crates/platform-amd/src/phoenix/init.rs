@@ -124,6 +124,17 @@ impl Init for Phoenix {
         fstart_log::info!("phoenix: {}", brand::as_str(&name).trim_end());
 
         let routed = super::fabric::init(ctx)?;
+        if let Some(pin_config) = ctx.config.acp_pin_config {
+            if let Err(err) = fstart_driver_amd::acp::configure_v6_3(&smn, pin_config, &mut delay) {
+                fstart_log::warn!(
+                    "phoenix: ACP pin config failed at {:#x} (val={:#x})",
+                    err.register,
+                    err.value
+                );
+            } else {
+                fstart_log::info!("phoenix: ACP pin config {:#x}", pin_config as u32);
+            }
+        }
 
         let memory = ctx.memory;
         fstart_log::info!(

@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod acpi;
 #[cfg(test)]
 mod acpi_tests;
+pub mod audio;
 pub mod ec;
 mod fch;
 mod gpio;
@@ -67,6 +68,8 @@ pub static CONFIG: Config = Config {
     // The 4.05 image's PMFW (its template, and openSIL's, are version 18).
     smu_table_version: 18,
     i2c: &I2C,
+    acp_pin_config: Some(fstart_driver_amd::acp::PinConfig::HdaDmic),
+    hda_codecs: &audio::CODECS,
 };
 
 /// DDI `index` with the AUX and HPD of the same index.
