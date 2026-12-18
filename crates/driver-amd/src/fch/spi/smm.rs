@@ -13,14 +13,12 @@ use tock_registers::{
     register_bitfields, register_structs,
 };
 
-use super::{MiscCntrl, RpmcCaps, SPI_BASE, Status};
+use super::{
+    ERASE_SIZE, Extent, MiscCntrl, PAGE_SIZE, PROGRAM_CHUNK, RpmcCaps, SPI_BASE, SpiMode, Status,
+};
 
-/// 4 KiB sector size (`SE_20`).
-pub const ERASE_SIZE: u32 = 0x1000;
-const PAGE_SIZE: usize = 256;
 const FIFO_DEPTH: usize = 71;
 const MAX_READ_CHUNK: usize = 64;
-const MAX_PROG_CHUNK: usize = 64;
 
 const CMD_WREN: u8 = 0x06;
 const CMD_RDSR: u8 = 0x05;
@@ -74,15 +72,19 @@ pub enum Error {
     RpmcFailed,
 }
 
-/// Panic-free bounded SPI100 flash region accessor for SMM.
-pub struct SmmFlash<T: Timer> {
-    offset: u32,
-    size: u32,
-    addr_4byte: bool,
+/// The SPI100 command engine. RPMC commands do not address a flash region.
+pub struct SmmSpi<T: Timer> {
     timer: T,
 }
 
-impl<T: Timer> SmmFlash<T> {
+/// The same engine bound to one reserved PSP flash region.
+pub struct SmmFlash<T: Timer> {
+    spi: SmmSpi<T>,
+    extent: Extent,
+    mode: SpiMode,
+}
+
+impl<T: Timer> SmmSpi<T> {
     /// Returns true when SPI100 or another coprocessor holds the SPI bus.
     ///
     /// # Safety
@@ -97,33 +99,20 @@ impl<T: Timer> SmmFlash<T> {
             || regs.misc_cntrl.is_set(MiscCntrl::HFP_OWNS)
     }
 
-    /// Bind a 4 KiB-aligned reserved flash extent `[offset, offset + size)`.
+    /// Check that SMM can use the controller and the part is idle.
     ///
     /// Returns [`Error::Busy`] when the controller, a hardware semaphore
     /// (including `HBIOS_OWNS` held by normal-mode `Flash`), or the flash
     /// chip's own write-in-progress bit (`RDSR` bit 0) is active.
     ///
     /// # Safety
-    /// The FCH decodes SPI100 at [`SPI_BASE`], SMM owns all CPUs, and `offset..offset+size`
-    /// is a reserved PSP NV extent.
-    pub unsafe fn new(timer: T, offset: u32, size: u32, addr_4byte: bool) -> Result<Self, Error> {
-        if size == 0
-            || offset.checked_add(size).is_none()
-            || !offset.is_multiple_of(ERASE_SIZE)
-            || !size.is_multiple_of(ERASE_SIZE)
-        {
-            return Err(Error::InvalidRange);
-        }
+    /// The FCH decodes SPI100 at [`SPI_BASE`] and SMM owns all CPUs.
+    pub unsafe fn new(timer: T) -> Result<Self, Error> {
         // SAFETY: caller guarantees SPI100 is decoded at `SPI_BASE`.
         if unsafe { Self::controller_busy() } {
             return Err(Error::Busy);
         }
-        let flash = Self {
-            offset,
-            size,
-            addr_4byte,
-            timer,
-        };
+        let flash = Self { timer };
         let mut sr = [0u8; 1];
         flash.xfer(CMD_RDSR, &[], &mut sr)?;
         if sr[0] & 1 != 0 {
@@ -176,19 +165,6 @@ impl<T: Timer> SmmFlash<T> {
         Ok(())
     }
 
-    fn encode_addr(&self, addr: u32, buf: &mut [u8; 4]) -> usize {
-        if self.addr_4byte {
-            *buf = addr.to_be_bytes();
-            4
-        } else {
-            let b = addr.to_be_bytes();
-            buf[0] = b[1];
-            buf[1] = b[2];
-            buf[2] = b[3];
-            3
-        }
-    }
-
     fn wait_wip_clear(&self, timeout_us: u64) -> Result<(), Error> {
         let start = self.timer.timestamp_us();
         loop {
@@ -203,19 +179,40 @@ impl<T: Timer> SmmFlash<T> {
             self.timer.delay_us(100);
         }
     }
+}
 
-    fn checked_addr(&self, rel: u32, len: usize) -> Result<u32, Error> {
-        let len = u32::try_from(len).map_err(|_| Error::InvalidRange)?;
-        let end = rel.checked_add(len).ok_or(Error::InvalidRange)?;
-        if end > self.size {
+impl<T: Timer> SmmFlash<T> {
+    /// Bind the command engine to one complete, addressable set of sectors.
+    ///
+    /// # Safety
+    /// The extent is reserved for the PSP and the mode matches the flash part.
+    pub unsafe fn new(spi: SmmSpi<T>, extent: Extent, mode: SpiMode) -> Result<Self, Error> {
+        if !extent.writable_in(mode) {
             return Err(Error::InvalidRange);
         }
-        self.offset.checked_add(rel).ok_or(Error::InvalidRange)
+        Ok(Self { spi, extent, mode })
+    }
+
+    fn encode_addr(&self, addr: u32, buf: &mut [u8; 4]) -> usize {
+        let [a, b, c, d] = addr.to_be_bytes();
+        match self.mode {
+            SpiMode::Addr3Byte => {
+                *buf = [b, c, d, 0];
+                3
+            }
+            SpiMode::Addr4Byte => {
+                *buf = [a, b, c, d];
+                4
+            }
+        }
     }
 
     /// Read `buf.len()` bytes starting at region-relative `rel`.
     pub fn read(&self, rel: u32, buf: &mut [u8]) -> Result<(), Error> {
-        let base = self.checked_addr(rel, buf.len())?;
+        let base = self
+            .extent
+            .address(rel, buf.len())
+            .map_err(|_| Error::InvalidRange)?;
         let mut done = 0usize;
         while done < buf.len() {
             let chunk = (buf.len() - done).min(MAX_READ_CHUNK);
@@ -223,7 +220,7 @@ impl<T: Timer> SmmFlash<T> {
             let addr_len = self.encode_addr(base + done as u32, &mut addr_buf);
             let tx = addr_buf.get(..addr_len).ok_or(Error::InvalidRange)?;
             let rx = buf.get_mut(done..done + chunk).ok_or(Error::InvalidRange)?;
-            self.xfer(CMD_READ, tx, rx)?;
+            self.spi.xfer(CMD_READ, tx, rx)?;
             done += chunk;
         }
         Ok(())
@@ -231,13 +228,16 @@ impl<T: Timer> SmmFlash<T> {
 
     /// Program `data` starting at region-relative `rel`, respecting 256-byte pages.
     pub fn program(&self, rel: u32, data: &[u8]) -> Result<(), Error> {
-        let base = self.checked_addr(rel, data.len())?;
+        let base = self
+            .extent
+            .address(rel, data.len())
+            .map_err(|_| Error::InvalidRange)?;
         let mut done = 0usize;
         while done < data.len() {
             let at = base + done as u32;
             let page_rem = PAGE_SIZE - (at as usize % PAGE_SIZE);
-            let chunk = (data.len() - done).min(MAX_PROG_CHUNK).min(page_rem);
-            let mut tx = [0u8; 4 + MAX_PROG_CHUNK];
+            let chunk = (data.len() - done).min(PROGRAM_CHUNK).min(page_rem);
+            let mut tx = [0u8; 4 + PROGRAM_CHUNK];
             let mut addr_buf = [0u8; 4];
             let addr_len = self.encode_addr(at, &mut addr_buf);
             for (dst, &src) in tx.iter_mut().zip(addr_buf.iter()).take(addr_len) {
@@ -247,10 +247,10 @@ impl<T: Timer> SmmFlash<T> {
             for (dst, &src) in tx.iter_mut().skip(addr_len).zip(src_slice.iter()) {
                 *dst = src;
             }
-            self.xfer(CMD_WREN, &[], &mut [])?;
+            self.spi.xfer(CMD_WREN, &[], &mut [])?;
             let tx_slice = tx.get(..addr_len + chunk).ok_or(Error::InvalidRange)?;
-            self.xfer(CMD_PP, tx_slice, &mut [])?;
-            self.wait_wip_clear(PROG_TIMEOUT_US)?;
+            self.spi.xfer(CMD_PP, tx_slice, &mut [])?;
+            self.spi.wait_wip_clear(PROG_TIMEOUT_US)?;
             done += chunk;
         }
         Ok(())
@@ -258,7 +258,10 @@ impl<T: Timer> SmmFlash<T> {
 
     /// Erase `length` bytes (4 KiB aligned) starting at region-relative `rel`.
     pub fn erase(&self, rel: u32, length: u32) -> Result<(), Error> {
-        let base = self.checked_addr(rel, length as usize)?;
+        let base = self
+            .extent
+            .address(rel, length as usize)
+            .map_err(|_| Error::InvalidRange)?;
         if !base.is_multiple_of(ERASE_SIZE) || !length.is_multiple_of(ERASE_SIZE) {
             return Err(Error::InvalidRange);
         }
@@ -267,14 +270,16 @@ impl<T: Timer> SmmFlash<T> {
             let mut addr_buf = [0u8; 4];
             let addr_len = self.encode_addr(base + off, &mut addr_buf);
             let tx = addr_buf.get(..addr_len).ok_or(Error::InvalidRange)?;
-            self.xfer(CMD_WREN, &[], &mut [])?;
-            self.xfer(CMD_SE_20, tx, &mut [])?;
-            self.wait_wip_clear(ERASE_TIMEOUT_US)?;
+            self.spi.xfer(CMD_WREN, &[], &mut [])?;
+            self.spi.xfer(CMD_SE_20, tx, &mut [])?;
+            self.spi.wait_wip_clear(ERASE_TIMEOUT_US)?;
             off += ERASE_SIZE;
         }
         Ok(())
     }
+}
 
+impl<T: Timer> SmmSpi<T> {
     fn wait_rpmc_ready(&self, caps: RpmcCaps) -> Result<(), Error> {
         if caps.poll_op2 == 0 {
             return self.wait_wip_clear(RPMC_TIMEOUT_US);

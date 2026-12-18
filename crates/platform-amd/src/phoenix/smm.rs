@@ -7,14 +7,7 @@
 //! page in the handler's own SMRAM statics, passes the raw `SMM_MASK`, and
 //! answers any P2C SMI the PSP raises (including during or after `BootDone`).
 
-/// SPI100 addressing mode probed before SMM install.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpiMode {
-    Disabled = 0,
-    Addr3Byte = 1,
-    Addr4Byte = 2,
-}
+use fstart_driver_amd::fch::spi::{Extent, SpiMode};
 
 /// The Phoenix part of [`crate::smm::SmmConfig`].
 #[repr(C)]
@@ -25,14 +18,14 @@ pub struct PhoenixSmm {
     /// Where the handler reports `SmmInfo` ([`crate::smm::status`]): a word in
     /// the firmware's reserved DRAM below 4 GiB.
     pub smm_info: u64,
-    /// `PSP_NVRAM` flash extent `[offset, size]` from the PSP directory (0 if absent).
-    pub nvram: [u32; 2],
-    /// `PSP_RPMC_NVRAM` flash extent `[offset, size]` from the PSP directory (0 if absent).
-    pub rpmc_nvram: [u32; 2],
+    /// `PSP_NVRAM` from the PSP directory, empty if absent.
+    pub nvram: Extent,
+    /// `PSP_RPMC_NVRAM` from the PSP directory, empty if absent.
+    pub rpmc_nvram: Extent,
     /// JEDEC SFDP RPMC parameters probed before SMM install.
     pub rpmc: fstart_driver_amd::fch::spi::RpmcCaps,
     /// SPI100 addressing mode probed before SMM install.
-    pub spi_mode: SpiMode,
+    pub spi_mode: Option<SpiMode>,
 }
 
 #[cfg(feature = "smm")]
@@ -40,13 +33,16 @@ pub use handler::{handle, handle_with_acpi};
 
 #[cfg(feature = "smm")]
 mod handler {
-    use super::{PhoenixSmm, SpiMode};
+    use super::{Extent, PhoenixSmm, SpiMode};
     use crate::smm::{Ecam, SmmConfig, SmmContext, SmmFch, psp as smm_psp, sw};
     use fstart_core::mmio::write32;
     use fstart_driver_amd::ccx::tsc::Tsc;
     use fstart_driver_amd::fch::FchHw;
     use fstart_driver_amd::fch::smi::{self, Pending, source};
-    use fstart_driver_amd::fch::spi::smm::{ERASE_SIZE, Error as SpiError, SmmFlash};
+    use fstart_driver_amd::fch::spi::{
+        ERASE_SIZE,
+        smm::{Error as SpiError, SmmFlash, SmmSpi},
+    };
     use fstart_driver_amd::fch::sx;
     use fstart_driver_amd::psp::Variant;
     use fstart_driver_amd::psp::command::SmmInfo;
@@ -119,12 +115,12 @@ mod handler {
 
         fn sources(&self, pending: &Pending) {
             if pending.has(source::PSP) {
-                let mut spi = SmmSpiNv {
+                let mut backend = self.config.soc.spi_mode.map(|mode| SmmSpiNv {
                     soc: &self.config.soc,
+                    mode,
                     timer: self.fch.timer,
-                };
-                let backend = (self.config.soc.spi_mode != SpiMode::Disabled).then_some(&mut spi);
-                let _ = smm_psp::answer_with(self.fch.acpi(), pending, backend);
+                });
+                let _ = smm_psp::answer_with(self.fch.acpi(), pending, backend.as_mut());
             }
             (self.sources)(self.fch, pending);
         }
@@ -144,20 +140,21 @@ mod handler {
 
     struct SmmSpiNv<'a> {
         soc: &'a PhoenixSmm,
+        mode: SpiMode,
         timer: Tsc,
     }
 
     impl SmmSpiNv<'_> {
-        fn extent(&self, target: SpiTarget) -> Result<(u32, u32), u32> {
-            let [offset, size] = match target {
+        fn extent(&self, target: SpiTarget) -> Result<Extent, u32> {
+            let extent = match target {
                 SpiTarget::Nvram => self.soc.nvram,
                 SpiTarget::RpmcNvram => self.soc.rpmc_nvram,
-                SpiTarget::VmGuard => [0, 0],
+                SpiTarget::VmGuard => return Err(p2c::PROCESS_ERROR),
             };
-            if size == 0 {
-                return Err(p2c::PROCESS_ERROR);
-            }
-            Ok((offset, size))
+            extent
+                .writable_in(self.mode)
+                .then_some(extent)
+                .ok_or(p2c::PROCESS_ERROR)
         }
 
         fn spi_status(err: SpiError) -> u32 {
@@ -170,29 +167,30 @@ mod handler {
         }
 
         fn open(&self, target: SpiTarget) -> Result<SmmFlash<Tsc>, u32> {
-            let (offset, size) = self.extent(target)?;
-            let addr_4byte = self.soc.spi_mode == SpiMode::Addr4Byte;
+            let extent = self.extent(target)?;
             // SAFETY: SMM owns all CPUs during rendezvous; SPI100 is decoded
-            // at `SPI_BASE` and `(offset, size)` came from the PSP directory.
-            unsafe { SmmFlash::new(self.timer, offset, size, addr_4byte) }.map_err(Self::spi_status)
+            // at `SPI_BASE` and the extent came from the PSP directory.
+            let spi = unsafe { SmmSpi::new(self.timer) }.map_err(Self::spi_status)?;
+            // SAFETY: the stage only publishes writable directory extents in this mode.
+            unsafe { SmmFlash::new(spi, extent, self.mode) }.map_err(Self::spi_status)
         }
 
-        fn open_rpmc(&self) -> Result<SmmFlash<Tsc>, u32> {
+        fn open_rpmc(&self) -> Result<SmmSpi<Tsc>, u32> {
             if !self.soc.rpmc.is_supported() {
                 return Err(p2c::SPI_UNSUPPORTED);
             }
-            // SAFETY: SMM owns all CPUs during rendezvous; SPI100 is decoded at `SPI_BASE`.
-            unsafe { SmmFlash::new(self.timer, 0, ERASE_SIZE, false) }.map_err(Self::spi_status)
+            // SAFETY: SMM owns all CPUs and the stage established SPI100 decode.
+            unsafe { SmmSpi::new(self.timer) }.map_err(Self::spi_status)
         }
     }
 
     impl SpiNv for SmmSpiNv<'_> {
         fn info(&mut self, target: SpiTarget) -> Result<(u64, u64), u32> {
             // SAFETY: SPI100 is decoded at `SPI_BASE` on Phoenix.
-            if unsafe { SmmFlash::<Tsc>::controller_busy() } {
+            if unsafe { SmmSpi::<Tsc>::controller_busy() } {
                 return Err(p2c::SPI_BUSY);
             }
-            let (_, size) = self.extent(target)?;
+            let size = self.extent(target)?.size;
             Ok((u64::from(ERASE_SIZE), u64::from(size / ERASE_SIZE)))
         }
 

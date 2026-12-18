@@ -17,6 +17,62 @@ pub mod smm;
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 use tock_registers::register_bitfields;
 
+/// The 4 KiB sector erase (opcode 0x20).
+pub const ERASE_SIZE: u32 = 0x1000;
+/// SPI100's 71-byte FIFO holds the opcode, four address bytes and a 64-byte chunk.
+pub const PROGRAM_CHUNK: usize = 64;
+pub const PAGE_SIZE: usize = 256;
+const LIMIT_3BYTE: u32 = 16 << 20;
+
+/// Legacy opcode addressing established by comparing SPI reads with the ROM window.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpiMode {
+    Addr3Byte = 1,
+    Addr4Byte = 2,
+}
+
+/// Absolute flash offsets shared by the stage and the SMM handler.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Extent {
+    pub offset: u32,
+    pub size: u32,
+}
+
+impl Extent {
+    /// A complete, addressable set of erase sectors. Never truncate an
+    /// upper-page address when a second region uses the same probed mode.
+    pub fn writable_in(self, mode: SpiMode) -> bool {
+        let Some(end) = self.offset.checked_add(self.size) else {
+            return false;
+        };
+        self.size != 0
+            && self.offset.is_multiple_of(ERASE_SIZE)
+            && self.size.is_multiple_of(ERASE_SIZE)
+            && match mode {
+                SpiMode::Addr3Byte => end <= LIMIT_3BYTE,
+                SpiMode::Addr4Byte => true,
+            }
+    }
+
+    /// The absolute address of `len` bytes at region offset `offset`.
+    pub fn address(
+        self,
+        offset: u32,
+        len: usize,
+    ) -> Result<u32, fstart_core::services::ServiceError> {
+        use fstart_core::services::ServiceError::InvalidParam;
+        let len = u32::try_from(len).map_err(|_| InvalidParam)?;
+        if offset.checked_add(len).is_none_or(|end| end > self.size)
+            || self.offset.checked_add(self.size).is_none()
+        {
+            return Err(InvalidParam);
+        }
+        self.offset.checked_add(offset).ok_or(InvalidParam)
+    }
+}
+
 register_bitfields![u32,
     /// SPIx00 FCH::ITF::SPI::SPICntrl0.
     pub Cntrl0 [

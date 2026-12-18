@@ -33,14 +33,8 @@ use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::interfaces::{ReadWriteable, Readable};
 
-/// Highest address a 3-byte command reaches.
-const LIMIT_3BYTE: u32 = 16 << 20;
-/// The 4 KiB sector erase (opcode 0x20).
-pub const ERASE_SIZE: u32 = 0x1000;
-/// Program chunk: the SPI100 FIFO (71 bytes) holds the opcode, a 4-byte
-/// address and 66 bytes; page programs must not cross 256-byte pages.
-const PROGRAM_CHUNK: usize = 64;
-const PAGE: usize = 256;
+pub use super::{ERASE_SIZE, Extent};
+use super::{LIMIT_3BYTE, PAGE_SIZE, PROGRAM_CHUNK, SpiMode};
 /// 4 KiB sector erase timing (flashprog): poll every 10 ms, give up at 1 s.
 const ERASE_POLL_US: u32 = 10_000;
 const ERASE_TIMEOUT_US: u32 = 1_000_000;
@@ -55,24 +49,6 @@ fn now<T>(operation: impl Future<Output = rflasher_core::Result<T>>) -> Result<T
 }
 /// The SPI100 register window rflasher maps.
 const WINDOW: usize = 0x100;
-
-/// A flash region, in absolute flash offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Extent {
-    pub offset: u32,
-    pub size: u32,
-}
-
-impl Extent {
-    /// The absolute address of `len` bytes at region offset `offset`.
-    pub fn address(self, offset: u32, len: usize) -> Result<u32, ServiceError> {
-        let len = u32::try_from(len).map_err(|_| ServiceError::InvalidParam)?;
-        match offset.checked_add(len) {
-            Some(end) if end <= self.size => Ok(self.offset + offset),
-            _ => Err(ServiceError::InvalidParam),
-        }
-    }
-}
 
 /// The SPI100 registers, forwarded to the canonical MMIO accessors.
 #[derive(Clone, Copy)]
@@ -191,7 +167,7 @@ pub struct Flash<D: DelayNs + Copy> {
     controller: Spi100Controller<Host<D>>,
     extent: Extent,
     /// How the part takes addresses; `None`: unknown, read-only.
-    addressing: Option<CommandAddressing>,
+    addressing: Option<SpiMode>,
 }
 
 impl<D: DelayNs + Copy> Flash<D> {
@@ -209,8 +185,48 @@ impl<D: DelayNs + Copy> Flash<D> {
         probe: u32,
         expected: &[u8],
     ) -> Result<Self, ServiceError> {
-        // SAFETY: caller guarantees SPI100 is decoded at `SPI_BASE`.
+        // SAFETY: the caller guarantees SPI100 decode and exclusive BSP use.
         let _lock = unsafe { HostLock::acquire()? };
+        let (controller, mode) = Self::probe(delay, probe, expected)?;
+        let addressing = mode.filter(|&mode| extent.writable_in(mode));
+        fstart_log::info!(
+            "spi: region {:#x}+{:#x} {}",
+            extent.offset,
+            extent.size,
+            if addressing.is_some() {
+                "writable"
+            } else {
+                "read-only"
+            },
+        );
+        Ok(Self {
+            controller,
+            extent,
+            addressing,
+        })
+    }
+
+    /// Probe the part once, before binding either of the PSP's NV regions.
+    ///
+    /// # Safety
+    /// The caller must meet [`Self::new`]'s SPI100 ownership and decode requirements.
+    pub unsafe fn probe_smm(
+        delay: D,
+        probe: u32,
+        expected: &[u8],
+    ) -> Result<(SpiMode, RpmcCaps), ServiceError> {
+        // SAFETY: the caller guarantees SPI100 decode and exclusive BSP use.
+        let _lock = unsafe { HostLock::acquire()? };
+        let (mut controller, mode) = Self::probe(delay, probe, expected)?;
+        let mode = mode.ok_or(ServiceError::NotSupported)?;
+        Ok((mode, Self::probe_rpmc(&mut controller)))
+    }
+
+    fn probe(
+        delay: D,
+        probe: u32,
+        expected: &[u8],
+    ) -> Result<(Spi100Controller<Host<D>>, Option<SpiMode>), ServiceError> {
         let host = Host {
             delay: Cell::new(delay),
         };
@@ -220,12 +236,9 @@ impl<D: DelayNs + Copy> Flash<D> {
         let identified = controller
             .execute(&mut SpiCommand::read_reg(opcodes::RDID, &mut id))
             .is_ok();
-        let aligned = extent.offset.checked_add(extent.size).is_some()
-            && extent.offset.is_multiple_of(ERASE_SIZE)
-            && extent.size.is_multiple_of(ERASE_SIZE);
         // Erased bytes read the same at any address: they prove nothing.
         let expected = &expected[..expected.len().min(64)];
-        let meaningful = identified && aligned && expected.iter().any(|&b| b != 0xff);
+        let meaningful = identified && expected.iter().any(|&b| b != 0xff);
         let mut readback = [0u8; 64];
         let readback = &mut readback[..expected.len()];
         let mut reads_as = |addressing| {
@@ -241,35 +254,30 @@ impl<D: DelayNs + Copy> Flash<D> {
         };
         let addressing = if !meaningful {
             None
-        } else if probe < LIMIT_3BYTE
-            && extent.offset + extent.size <= LIMIT_3BYTE
+        } else if probe
+            .checked_add(expected.len() as u32)
+            .is_some_and(|end| end <= LIMIT_3BYTE)
             && reads_as(CommandAddressing::ThreeByte)
         {
-            Some(CommandAddressing::ThreeByte)
+            Some(SpiMode::Addr3Byte)
         } else if reads_as(CommandAddressing::FourByte) {
-            Some(CommandAddressing::FourByte)
+            Some(SpiMode::Addr4Byte)
         } else {
             None
         };
         fstart_log::info!(
-            "spi: JEDEC {:#x}:{:#x}:{:#x}, region {:#x}+{:#x} {}",
+            "spi: JEDEC {:#x}:{:#x}:{:#x}, {}",
             id[0],
             id[1],
             id[2],
-            extent.offset,
-            extent.size,
             match addressing {
-                Some(CommandAddressing::ThreeByte) => "writable, 3-byte addresses",
-                Some(_) => "writable, 4-byte addresses",
+                Some(SpiMode::Addr3Byte) => "3-byte addresses",
+                Some(SpiMode::Addr4Byte) => "4-byte addresses",
                 None if !meaningful => "read-only (no probe)",
                 None => "read-only (reads do not match the ROM window)",
             }
         );
-        Ok(Self {
-            controller,
-            extent,
-            addressing,
-        })
+        Ok((controller, addressing))
     }
 
     /// Whether [`Self::new`] allowed writes.
@@ -277,32 +285,27 @@ impl<D: DelayNs + Copy> Flash<D> {
         self.addressing.is_some()
     }
 
-    /// Whether [`Self::new`] selected 4-byte SPI addressing.
-    pub fn is_4byte(&self) -> bool {
-        matches!(self.addressing, Some(CommandAddressing::FourByte))
-    }
-
     pub fn extent(&self) -> Extent {
         self.extent
     }
 
     fn addressing(&self) -> Result<CommandAddressing, ServiceError> {
-        self.addressing.ok_or(ServiceError::NotSupported)
+        match self.addressing {
+            Some(SpiMode::Addr3Byte) => Ok(CommandAddressing::ThreeByte),
+            Some(SpiMode::Addr4Byte) => Ok(CommandAddressing::FourByte),
+            None => Err(ServiceError::NotSupported),
+        }
     }
 
     /// Probe the SPI flash SFDP RPMC parameter table (`0xff03`) in normal mode
     /// before SMM installation.
-    pub fn probe_rpmc(&mut self) -> RpmcCaps {
+    fn probe_rpmc(controller: &mut Spi100Controller<Host<D>>) -> RpmcCaps {
         const SFDP_MAGIC: [u8; 4] = *b"SFDP";
         const SFDP_RPMC_ID_LSB: u8 = 0x03;
         const SFDP_RPMC_ID_MSB: u8 = 0xff;
-        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
-        let Ok(_lock) = (unsafe { HostLock::acquire() }) else {
-            return RpmcCaps::NONE;
-        };
         let mut read_sfdp = |addr: u32, buf: &mut [u8]| -> bool {
             let mut cmd = SpiCommand::read_3b(opcodes::RDSFDP, addr, buf).with_dummy_cycles(8);
-            self.controller.execute(&mut cmd).is_ok()
+            controller.execute(&mut cmd).is_ok()
         };
         let mut hdr = [0u8; 8];
         if !read_sfdp(0, &mut hdr) || hdr[..4] != SFDP_MAGIC {
@@ -364,7 +367,7 @@ impl<D: DelayNs + Copy> FlashRegion for Flash<D> {
             let at = address + done as u32;
             let len = (bytes.len() - done)
                 .min(PROGRAM_CHUNK)
-                .min(PAGE - at as usize % PAGE);
+                .min(PAGE_SIZE - at as usize % PAGE_SIZE);
             now(spi25::program_page_with_addressing(
                 &mut self.controller,
                 opcodes::PP,
@@ -414,5 +417,11 @@ mod tests {
         assert!(extent.address(0x4_0000, 1).is_err());
         assert!(extent.address(u32::MAX, 2).is_err());
         assert!(extent.address(0, usize::MAX).is_err());
+        let upper = Extent {
+            offset: LIMIT_3BYTE,
+            size: ERASE_SIZE,
+        };
+        assert!(!upper.writable_in(SpiMode::Addr3Byte));
+        assert!(upper.writable_in(SpiMode::Addr4Byte));
     }
 }
