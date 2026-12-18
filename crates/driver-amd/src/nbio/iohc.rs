@@ -107,12 +107,6 @@ register_bitfields![u32,
         LOCK OFFSET(1) NUMBITS(1) [],
         ADDRESS OFFSET(8) NUMBITS(24) []
     ],
-    /// The IOMMU capability's base address register; the base is 512 KiB
-    /// aligned.
-    pub IommuBar [
-        ENABLE OFFSET(0) NUMBITS(1) [],
-        BASE OFFSET(19) NUMBITS(13) []
-    ],
     /// Bits 47:32 of a BAR.
     pub BarHigh [ADDRESS OFFSET(0) NUMBITS(16) []]
 ];
@@ -192,9 +186,6 @@ pub const SMU_BAR: Bar<SmuBar::Register> =
     Bar::new(IOHC_BASE + 0x2e8, SmuBar::BASE, SmuBar::ENABLE);
 pub const IOAPIC_BAR: Bar<IoapicBar::Register> =
     Bar::new(IOHC_BASE + 0x2f0, IoapicBar::ADDRESS, IoapicBar::ENABLE);
-/// In the IOMMU's (D0F2) config space alias, its capability at 0x40.
-pub const IOMMU_BAR: Bar<IommuBar::Register> =
-    Bar::new(0x13f0_0044, IommuBar::BASE, IommuBar::ENABLE);
 /// The PSP and SMU windows are 1 MiB.
 pub const PSP_BAR_SIZE: u64 = 1 << 20;
 pub const SMU_BAR_SIZE: u64 = 1 << 20;
@@ -525,13 +516,11 @@ mod tests {
     fn bars_map_high_half_address_then_enable() {
         let space = SmnSpace::default();
         let smn = space.smn();
-        space.set(IOMMU_BAR.high, 0xdead);
-        assert_eq!(IOMMU_BAR.base(&smn), None);
-        IOMMU_BAR.map(&smn, 0xfe60_0000);
-        assert_eq!(space.get(IOMMU_BAR.low), 0xfe60_0001);
-        assert_eq!(IOMMU_BAR.base(&smn), Some(0xfe60_0000));
+        space.set(IOAPIC_BAR.high, 0xdead);
+        assert_eq!(IOAPIC_BAR.base(&smn), None);
         IOAPIC_BAR.map(&smn, 0xfec0_1000);
         assert_eq!(space.get(IOAPIC_BAR.low), 0xfec0_1001);
+        assert_eq!(IOAPIC_BAR.base(&smn), Some(0xfec0_1000));
 
         // Locked elsewhere: reported; right already: left alone.
         space.set(PSP_BAR.low, 0xd010_0101);

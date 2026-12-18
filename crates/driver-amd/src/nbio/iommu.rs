@@ -7,7 +7,7 @@
 //! The IOMMU is function 2 of device 0 on the die's root bus. Its
 //! configuration space is aliased in SMN, with the IOMMU capability at 0x40:
 //! NbDxe programs the base at SMN 0x13f00044/48 (D0F2 0x44/0x48),
-//! [`IOMMU_BAR`].
+//! [`Capability`].
 //!
 //! The NBIO IOMMU (D0F2): MMIO BAR, enable, EFR shadow, L1/L2 addresses and
 //! the data IVRS needs (NBIO_SMU §3.7). The L1/L2 init values are in the
@@ -15,13 +15,13 @@
 //!
 //! D0F2 config registers are reached through their SMN alias at
 //! `0x13F0_0000` (+ quadrant), like the AMI root-bridge driver does.
-use super::iohc::IOMMU_BAR;
-use super::iohc::{BarHigh, IommuBar};
+use super::iohc::BarHigh;
 use super::{Nbio, NbioPolicy};
 use crate::cpu::Silicon;
 use crate::smn::SmnAccess;
 use crate::smn::{SmnAddr, SmnReg};
-use tock_registers::register_bitfields;
+use crate::window::{At, ConfigWindow, SmnWindow, Window};
+use tock_registers::{LocalRegisterCopy, register_bitfields};
 use {
     crate::{df::Die, soc::Soc},
     fstart_core::mmio::MmioReadOnly,
@@ -35,10 +35,17 @@ use {
 
 /// Offset of the IOMMU capability in D0F2's configuration space.
 pub const CAPABILITY: u16 = 0x40;
-pub const CAPABILITY_ID: u32 = 0x0f;
+const CAPABILITY_ID: u32 = 0x0f;
 
 register_bitfields![u32,
+    /// The capability header (D0F2x40, 32-bit).
     pub CapHeader [ID OFFSET(0) NUMBITS(8) []],
+    /// The capability's base address low (D0F2x44, 32-bit); the base is
+    /// 512 KiB aligned.
+    pub IommuBar [
+        ENABLE OFFSET(0) NUMBITS(1) [],
+        BASE OFFSET(19) NUMBITS(13) []
+    ],
     /// The writable EFR shadow, D0F2x80 (`0x13f0_0080`, 32-bit) and its L2A
     /// copy (`0x1570_4330`, 32-bit; INF names).
     pub EfrShadow0 [
@@ -227,8 +234,8 @@ pub(super) const IOMMU_L1: [SmnAddr; 3] = [0x1470_0000, 0x14b0_0000, 0x1530_0000
 /// L2 `IOMMU_INTERRUPT` (`0x13f0_007c`, 32-bit).
 pub(super) const L2_INTERRUPT: SmnReg<Interrupt::Register> = SmnReg::new(0x13f0_007c);
 /// D0F2x50 IOMMU misc (`0x13f0_0050`, 32-bit): the capability's
-/// miscellaneous information 0 ([`cap::MISC`]).
-pub(super) const L2_MISC: SmnReg<IommuMisc::Register> = SmnReg::new(0x13f0_0050);
+/// miscellaneous information 0 in D0F2's SMN alias.
+pub(super) const L2_MISC: SmnReg<IommuMisc::Register> = SmnReg::new(L2_CONFIG + MISC.offset);
 /// L2 misc control (`0x13f0_111c`, 32-bit).
 pub(super) const L2_MISC_CONTROL: SmnReg<L2Misc::Register> = SmnReg::new(0x13f0_111c);
 /// L2 control 5 (`0x13f0_1130`, 32-bit).
@@ -279,23 +286,15 @@ pub const fn l1_sb_location(l1: SmnAddr) -> SmnReg {
 }
 /// The IOMMU MMIO window, 512 KiB aligned.
 pub const MMIO_SIZE: u64 = 512 << 10;
-/// The registers of the IOMMU capability, by their offset from
-/// [`CAPABILITY`] in D0F2's configuration space and in its SMN copy:
-/// the header, the MMIO BAR (low and high dwords,
-/// [`super::iohc::IommuBar`] and [`super::iohc::BarHigh`]), the range and
-/// miscellaneous information 0, each 32-bit.
-pub mod cap {
-    pub const HEADER: u16 = 0x00;
-    pub const BAR_LOW: u16 = 0x04;
-    pub const BAR_HIGH: u16 = 0x08;
-    pub const RANGE: u16 = 0x0c;
-    pub const MISC: u16 = 0x10;
-}
-pub const CAP_HEADER: SmnReg<CapHeader::Register> =
-    SmnReg::new(L2_CONFIG + (CAPABILITY + cap::HEADER) as u32);
-const _: () = assert!(IOMMU_BAR.low.address() == CAP_HEADER.address() + cap::BAR_LOW as u32);
-pub const RANGE: SmnReg = SmnReg::new(CAP_HEADER.address() + cap::RANGE as u32);
-const _: () = assert!(L2_MISC.address() == CAP_HEADER.address() + cap::MISC as u32);
+/// The dwords of the IOMMU capability by their offset in D0F2's
+/// configuration space, which is their offset in its SMN alias too: the
+/// header (D0F2x40), the MMIO BAR (D0F2x44 and x48), the range (D0F2x4c)
+/// and miscellaneous information 0 (D0F2x50), each 32-bit.
+const HEADER: At<u32, CapHeader::Register> = At::new(CAPABILITY as u32);
+const BAR_LOW: At<u32, IommuBar::Register> = At::new(CAPABILITY as u32 + 0x04);
+const BAR_HIGH: At<u32, BarHigh::Register> = At::new(CAPABILITY as u32 + 0x08);
+const RANGE: At<u32> = At::new(CAPABILITY as u32 + 0x0c);
+const MISC: At<u32, IommuMisc::Register> = At::new(CAPABILITY as u32 + 0x10);
 
 register_structs! {
     Mmio {
@@ -315,12 +314,12 @@ register_structs! {
 /// outside the PCI windows so nothing moves it) and return it, `None`
 /// without an IOMMU.
 pub fn init_bar<S: Soc, P: ConfigRegionAccess + Copy>(die: &Die<S, P>, base: u32) -> Option<u32> {
-    let smn = die.smn();
-    if smn.reg(CAP_HEADER).read(CapHeader::ID) != CAPABILITY_ID {
+    let capability = Capability::in_smn(die.smn());
+    if !capability.is_present() {
         fstart_log::error!("IOMMU {}: no IOMMU capability", die.index());
         return None;
     }
-    IOMMU_BAR.map(&smn, base);
+    capability.map(base, Enable::AfterAddress);
     fstart_log::info!("IOMMU {}: MMIO at {}", die.index(), Hex(base.into()));
     Some(base)
 }
@@ -340,57 +339,196 @@ pub struct Iommu {
     pub counter_config: u64,
 }
 
-/// The IOMMU of `die` as [`init_bar`] mapped it, `None` if it isn't mapped
-/// or its MMIO doesn't decode.
+impl Iommu {
+    /// The registers, `None` if the MMIO window they were read through
+    /// doesn't decode (its EFR reads all ones).
+    pub fn decoded(self) -> Option<Self> {
+        (self.efr != u64::MAX).then_some(self)
+    }
+}
+
+/// The IOMMU of `die` where its BAR decodes it, `None` if the BAR is
+/// disabled or the window doesn't decode. Reads the high dword only of an
+/// enabled BAR.
 ///
 /// # Safety
-/// The IOMMU MMIO is identity mapped and uncached.
+/// An enabled BAR's MMIO window is identity mapped and uncached.
 pub unsafe fn read<S: Soc, P: ConfigRegionAccess + Copy>(die: &Die<S, P>) -> Option<Iommu> {
-    let smn = die.smn();
-    let base = IOMMU_BAR.base(&smn)?;
-    // SAFETY: the enabled IOMMU register window, per the caller.
-    let mmio = unsafe { &*(base as usize as *const Mmio) };
-    let iommu = Iommu {
-        base,
-        capability: smn.reg(CAP_HEADER).get(),
-        range: smn.reg(RANGE).get(),
-        misc: smn.reg(L2_MISC).get(),
-        control: mmio.control.get(),
-        efr: mmio.efr.get(),
-        efr2: mmio.efr2.get(),
-        counter_config: mmio.counter_config.get(),
-    };
+    let capability = Capability::in_smn(die.smn());
+    let low = capability.function.at(BAR_LOW).extract();
+    if !low.is_set(IommuBar::ENABLE) {
+        return None;
+    }
+    let base = address(low, capability.function.at(BAR_HIGH).extract());
+    // SAFETY: the window an enabled BAR decodes, per the caller.
+    let iommu = unsafe { capability.capture(base, Width::Qword) };
     fstart_log::debug!(
         "IOMMU {}: capability {} EFR {}",
         die.index(),
         Hex(iommu.capability.into()),
         Hex(iommu.efr)
     );
-    if iommu.efr == u64::MAX {
+    let decoded = iommu.decoded();
+    if decoded.is_none() {
         fstart_log::error!("IOMMU {}: MMIO doesn't decode", die.index());
-        return None;
     }
-    Some(iommu)
+    decoded
+}
+
+/// How the 64-bit registers of the IOMMU's MMIO window are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    /// One 64-bit access each.
+    Qword,
+    /// The low dword, then the high one.
+    Dword,
+}
+
+impl Width {
+    fn read(self, register: &MmioReadOnly<u64>) -> u64 {
+        match self {
+            Self::Qword => register.get(),
+            Self::Dword => {
+                // SAFETY: a 64-bit register is its two dwords, the low one
+                // first.
+                let [low, high] =
+                    unsafe { &*core::ptr::from_ref(register).cast::<[MmioReadOnly<u32>; 2]>() };
+                u64::from(low.get()) | u64::from(high.get()) << 32
+            }
+        }
+    }
+}
+
+/// When a sequence that decodes the MMIO window sets the BAR's enable bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enable {
+    /// In a second write of the low dword, after the one with the address.
+    AfterAddress,
+    /// In the one write of the low dword, with the address.
+    WithAddress,
+}
+
+/// The IOMMU capability of a die: D0F2's configuration space as a window,
+/// the function's own ([`Capability::on_bus`]) or its SMN alias
+/// ([`Capability::in_smn`]).
+pub struct Capability<W> {
+    function: W,
+}
+
+impl<P: ConfigRegionAccess> Capability<ConfigWindow<P>> {
+    /// The capability of function 2 of device 0 on root bus `bus` of
+    /// `segment`, in its own configuration space.
+    ///
+    /// # Safety
+    /// `segment:bus` is the root bus of an AMD IOHC and the caller owns
+    /// D0F2's IOMMU capability registers while this value is used.
+    pub const unsafe fn on_bus(pci: P, segment: u16, bus: u8) -> Self {
+        let function = fstart_pci::address(segment, bus, fstart_pci::devfn(0, 2));
+        Self {
+            // SAFETY: D0F2's configuration space, of which only the
+            // capability's dwords are accessed; the caller's.
+            function: unsafe { ConfigWindow::new(pci, function) },
+        }
+    }
+}
+
+impl<S: SmnAccess> Capability<SmnWindow<S>> {
+    /// The capability of the IOMMU of `smn`'s die, NBIO or IOS through the
+    /// SMN alias of D0F2's configuration space.
+    pub fn in_smn(smn: S) -> Self {
+        Self {
+            // SAFETY: whoever made the SMN view owns its index/data pair,
+            // and only the capability's dwords are accessed.
+            function: unsafe { SmnWindow::new(smn, L2_CONFIG) },
+        }
+    }
+}
+
+/// The address the two dwords of the BAR hold.
+fn address(
+    low: LocalRegisterCopy<u32, IommuBar::Register>,
+    high: LocalRegisterCopy<u32, BarHigh::Register>,
+) -> u64 {
+    u64::from(high.read(BarHigh::ADDRESS)) << 32
+        | u64::from(low.read(IommuBar::BASE)) << IommuBar::BASE.shift
+}
+
+impl<W: Window> Capability<W> {
+    /// Whether the function has the IOMMU capability.
+    pub fn is_present(&self) -> bool {
+        self.function.at(HEADER).read(CapHeader::ID) == CAPABILITY_ID
+    }
+
+    /// The address the BAR holds and whether the BAR is enabled: the low
+    /// dword, then the high one.
+    pub fn bar(&self) -> (u64, bool) {
+        let low = self.function.at(BAR_LOW).extract();
+        let high = self.function.at(BAR_HIGH).extract();
+        (address(low, high), low.is_set(IommuBar::ENABLE))
+    }
+
+    /// Give the BAR `base` (512 KiB aligned) without decoding the MMIO
+    /// window there: the high dword, then the low one.
+    pub fn place(&self, base: u64) {
+        debug_assert_eq!(base % MMIO_SIZE, 0);
+        self.function
+            .at(BAR_HIGH)
+            .write(BarHigh::ADDRESS.val((base >> 32) as u32));
+        self.function
+            .at(BAR_LOW)
+            .write(IommuBar::BASE.val((base >> IommuBar::BASE.shift) as u32));
+    }
+
+    /// Decode the MMIO window where the BAR was placed. `false`, and no
+    /// write, if it holds no address.
+    pub fn enable(&self) -> bool {
+        if self.bar().0 == 0 {
+            return false;
+        }
+        self.function.at(BAR_LOW).modify(IommuBar::ENABLE::SET);
+        true
+    }
+
+    /// Decode the MMIO window at `base` (512 KiB aligned): clear the high
+    /// dword, then write the address and the enable bit as `enable` says.
+    pub fn map(&self, base: u32, enable: Enable) {
+        let low = self.function.at(BAR_LOW);
+        let address = IommuBar::BASE.val(base >> IommuBar::BASE.shift);
+        self.function.at(BAR_HIGH).set(0);
+        if enable == Enable::AfterAddress {
+            low.write(address);
+        }
+        low.write(address + IommuBar::ENABLE::SET);
+    }
+
+    /// What the IVRS describes of the IOMMU whose MMIO window is at `base`:
+    /// the header, range and miscellaneous information 0 registers, then
+    /// the MMIO registers in accesses of `width`.
+    ///
+    /// # Safety
+    /// `base` is the IOMMU's enabled register window, identity mapped and
+    /// uncached.
+    pub unsafe fn capture(&self, base: u64, width: Width) -> Iommu {
+        let capability = self.function.at(HEADER).get();
+        let range = self.function.at(RANGE).get();
+        let misc = self.function.at(MISC).get();
+        // SAFETY: the caller's contract.
+        let mmio = unsafe { &*(base as usize as *const Mmio) };
+        Iommu {
+            base,
+            capability,
+            range,
+            misc,
+            control: width.read(&mmio.control),
+            efr: width.read(&mmio.efr),
+            efr2: width.read(&mmio.efr2),
+            counter_config: width.read(&mmio.counter_config),
+        }
+    }
 }
 
 /// L1 offset whose bit 4 Milan's SNP policy clears (unnamed).
 const L1_0DC: SmnAddr = 0xdc;
-
-/// What IVRS needs about one IOMMU (the IVHD header; the feature words
-/// come from the IOMMU's own capability and MMIO registers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IommuInfo {
-    pub socket: u8,
-    pub index: u8,
-    /// IOMMU device ID `bus:00.2`.
-    pub bus: u8,
-    pub devfn: u8,
-    pub cap_offset: u8,
-    pub base: u64,
-    pub segment: u16,
-    /// The NBIO has the FCH: IVHD gets the FCH device entries.
-    pub fch: bool,
-}
 
 impl<P: ConfigRegionAccess + Clone> Nbio<P> {
     /// The L1 instances of this NBIO.
@@ -400,34 +538,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
             Silicon::Ssp | Silicon::Gn => L1_SSP,
         };
         l1.map(|a| self.at(a))
-    }
-
-    /// Place the IOMMU MMIO (512 KiB, 512 KiB aligned, below 4 GiB on Milan's
-    /// AGESA path) without enabling it (`gn.iommu_bar`, AMI PciRootBridge).
-    pub fn set_iommu_bar(&self, base: u64) {
-        debug_assert_eq!(base % MMIO_SIZE, 0);
-        self.reg(IOMMU_BAR.high)
-            .write(BarHigh::ADDRESS.val((base >> 32) as u32));
-        self.reg(IOMMU_BAR.low)
-            .write(IommuBar::BASE.val((base >> 19) as u32 & 0x1fff));
-    }
-
-    /// The IOMMU MMIO base, if placed.
-    pub fn iommu_bar(&self) -> Option<u64> {
-        let lo = self.read32(self.at(IOMMU_BAR.low.address()))? & 0xfff8_0000;
-        let hi = self.read32(self.at(IOMMU_BAR.high.address()))? as u64;
-        let base = hi << 32 | lo as u64;
-        (base != 0).then_some(base)
-    }
-
-    /// Enable the IOMMU when its BAR is placed (IOMMU DXE: cap+4 |= 1,
-    /// S3-saved by AGESA). Returns whether it was enabled.
-    pub fn iommu_enable(&self) -> bool {
-        if self.iommu_bar().is_none() {
-            return false;
-        }
-        self.reg(IOMMU_BAR.low).modify(IommuBar::ENABLE::SET);
-        true
     }
 
     /// The IOMMU-PEI direct steps after the IOMMU table: EFR shadow XT/GA
@@ -473,18 +583,21 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         }
     }
 
-    /// IVRS data for this NBIO's IOMMU, if it is placed.
-    pub fn iommu_info(&self) -> Option<IommuInfo> {
-        Some(IommuInfo {
-            socket: self.socket,
-            index: self.index,
-            bus: self.bus(),
-            devfn: 0x02,
-            cap_offset: CAPABILITY as u8,
-            base: self.iommu_bar()?,
-            segment: 0,
-            fch: self.fch,
-        })
+    /// What the IVRS describes of this NBIO's IOMMU where its BAR is placed:
+    /// the base from the SMN alias, the capability from D0F2 and the MMIO
+    /// registers a dword at a time. `None` if the BAR isn't placed.
+    ///
+    /// # Safety
+    /// A placed IOMMU window is enabled, identity mapped and uncached.
+    pub unsafe fn capture_iommu(&self) -> Option<Iommu> {
+        let (base, _) = Capability::in_smn(self).bar();
+        if base == 0 {
+            return None;
+        }
+        // SAFETY: D0F2 of this NBIO's root bus (constructor contract).
+        let capability = unsafe { Capability::on_bus(&self.pci, self.smn.segment(), self.bus()) };
+        // SAFETY: the caller's contract.
+        Some(unsafe { capability.capture(base, Width::Dword) })
     }
 }
 
@@ -495,16 +608,18 @@ mod tests {
 
     #[test]
     fn maps_each_die_with_an_iommu_in_its_pool() {
+        let [header, low, high] =
+            [HEADER.offset, BAR_LOW.offset, BAR_HIGH.offset].map(|at| L2_CONFIG + at);
         let pci = Pci::new(&[0, 0x40], |_| [0; 6]);
         let dies = pci.dies();
-        pci.set_smn(0, CAP_HEADER, 0x1964_000f);
-        pci.set_smn(0, IOMMU_BAR.high, 0xdead);
+        pci.set_smn(0, header, 0x1964_000f);
+        pci.set_smn(0, high, 0xdead);
         assert_eq!(init_bar(&dies[0], 0xfe60_0000), Some(0xfe60_0000));
-        assert_eq!(pci.smn(0, IOMMU_BAR.low), 0xfe60_0001);
-        assert_eq!(pci.smn(0, IOMMU_BAR.high), 0);
+        assert_eq!(pci.smn(0, low), 0xfe60_0001);
+        assert_eq!(pci.smn(0, high), 0);
         // No IOMMU capability: left alone.
         assert_eq!(init_bar(&dies[1], 0xc000_0000), None);
-        assert_eq!(pci.smn(1, IOMMU_BAR.low), 0);
+        assert_eq!(pci.smn(1, low), 0);
         assert_eq!(unsafe { read(&dies[1]) }, None);
     }
 }
@@ -517,12 +632,22 @@ mod nbio_tests {
     #[test]
     fn bar_and_enable() {
         let (m, n) = nbio(Silicon::Ssp, 3, 0x60);
-        assert!(!n.iommu_enable());
-        n.set_iommu_bar(0xB008_0000);
-        assert!(n.iommu_enable());
+        let capability = Capability::in_smn(&n);
+        assert!(!capability.enable());
+        capability.place(0xB008_0000);
+        assert!(capability.enable());
         assert_eq!(m.0.borrow().smn[&(0x60, 0x1420_0044)], 0xB008_0001);
-        let info = n.iommu_info().unwrap();
-        assert_eq!((info.bus, info.devfn, info.base), (0x60, 2, 0xB008_0000));
+        assert_eq!(capability.bar(), (0xB008_0000, true));
+
+        // A fused-off IOMMU (Milan fuse word 0 bit 4: quadrant 1's) takes
+        // no access and stays unplaced.
+        let (m, mut n) = nbio(Silicon::Gn, 1, 0x20);
+        n.fuses = crate::nbio::Fuses { word: [0x10, 0] };
+        let capability = Capability::in_smn(&n);
+        capability.place(0xB008_0000);
+        assert!(!capability.enable());
+        let state = m.0.borrow();
+        assert!(state.index.is_empty() && state.smn.is_empty());
     }
 
     #[test]
@@ -543,27 +668,4 @@ mod nbio_tests {
         assert_eq!(s.smn[&(0, EFR_SHADOW0.address())], 0x84);
         assert_eq!(s.smn[&(0, EFR_SHADOW1.address())], 0);
     }
-}
-
-/// The IOMMU whose registers are at `base`, with its capability header,
-/// range and misc registers as its configuration space has them; `None`
-/// if its MMIO doesn't decode.
-///
-/// # Safety
-/// `base` is the IOMMU's enabled register window, identity mapped and
-/// uncached.
-pub unsafe fn capture(base: u64, capability: u32, range: u32, misc: u32) -> Option<Iommu> {
-    // SAFETY: the caller's contract.
-    let mmio = unsafe { &*(base as usize as *const Mmio) };
-    let iommu = Iommu {
-        base,
-        capability,
-        range,
-        misc,
-        control: mmio.control.get(),
-        efr: mmio.efr.get(),
-        efr2: mmio.efr2.get(),
-        counter_config: mmio.counter_config.get(),
-    };
-    (iommu.efr != u64::MAX).then_some(iommu)
 }

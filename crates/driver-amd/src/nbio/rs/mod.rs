@@ -15,13 +15,14 @@
 use super::ioapic::Route;
 use super::iohc::{IohcBridgeCntl, NB_BUS_NUM_CNTL, NbBusNumCntl, iohc_bridge_cntl};
 use super::iommu::{
-    ClockA, ClockB, Command, Control5, CreditMode, EFR_SHADOW0, EFR_SHADOW1, EfrShadow0,
-    EfrShadow1, ErrorRule, Filter, IOAGR_CREDIT_MODE, IOAGR_CREDITS, IOAGR_READ_CREDIT,
-    IOAGR_SUPPORT, IOAGR_WRITE_CREDIT, IOMMU_L1, Interrupt, IoagrCredit, IommuMisc, L1Clock,
-    L1Control2, L1Control4, L1Feature, L1Misc, L1SdpClkreq, L1Support, L2_CLOCK, L2_COMMAND,
-    L2_ERROR_RULE, L2_FILTER, L2_INTERRUPT, L2_MISC, L2_MISC_CONTROL, L2_PAGE_SIZE, L2_PARTIAL,
-    L2_WALKER, L2A_CLOCK, L2A_EFR_SHADOW0, L2A_EFR_SHADOW1, L2A_ERROR_RULE, L2A_FILTER,
-    L2A_PAGE_SIZE, L2Misc, PageSize, ReadCredit, Walker, WriteCredit,
+    Capability, ClockA, ClockB, Command, Control5, CreditMode, EFR_SHADOW0, EFR_SHADOW1,
+    EfrShadow0, EfrShadow1, Enable, ErrorRule, Filter, IOAGR_CREDIT_MODE, IOAGR_CREDITS,
+    IOAGR_READ_CREDIT, IOAGR_SUPPORT, IOAGR_WRITE_CREDIT, IOMMU_L1, Interrupt, IoagrCredit,
+    IommuMisc, L1Clock, L1Control2, L1Control4, L1Feature, L1Misc, L1SdpClkreq, L1Support,
+    L2_CLOCK, L2_COMMAND, L2_ERROR_RULE, L2_FILTER, L2_INTERRUPT, L2_MISC, L2_MISC_CONTROL,
+    L2_PAGE_SIZE, L2_PARTIAL, L2_WALKER, L2A_CLOCK, L2A_EFR_SHADOW0, L2A_EFR_SHADOW1,
+    L2A_ERROR_RULE, L2A_FILTER, L2A_PAGE_SIZE, L2Misc, PageSize, ReadCredit, Walker, Width,
+    WriteCredit,
 };
 use crate::smn::{Smn, SmnAccess, SmnReg, SmnRegister};
 use crate::table;
@@ -494,35 +495,17 @@ pub fn iommu_init<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, dense: bool, clo
     nbio.reg(IOAGR_SUPPORT).modify(L1Support::XT::SET);
 }
 
-/// The IOMMU's function (D0F2) on IOS `nbio`'s root bus. Its BAR and
-/// capability are reached there, not through an SMN alias (openSIL Genoa).
-fn iommu_function<P: ConfigRegionAccess + Clone, R: tock_registers::RegisterLongName>(
-    nbio: &Ios<P>,
-    offset: u16,
-) -> fstart_pci::ConfigRegister<P, R> {
-    // SAFETY: the IOMMU's capability registers; the BSP owns them.
-    unsafe {
-        fstart_pci::ConfigRegister::new(
-            nbio.pci().clone(),
-            fstart_pci::PciAddress::new(0, nbio.bus(), 0, 2),
-            super::iommu::CAPABILITY + offset,
-        )
-    }
-}
-
 /// Decode IOS `nbio`'s IOMMU registers at `base` (512 KiB aligned, below
-/// 4 GiB). `false` if the function has no IOMMU capability.
+/// 4 GiB). `false` if the function has no IOMMU capability. An IOS's BAR
+/// and capability are reached in D0F2's configuration space on its root
+/// bus, not through the SMN alias.
 pub fn map_iommu<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, base: u32) -> bool {
-    use super::iohc::{BarHigh, IommuBar};
-    use super::iommu::{CAPABILITY_ID, CapHeader};
-    if iommu_function::<_, CapHeader::Register>(nbio, 0).read(CapHeader::ID) != CAPABILITY_ID {
+    // SAFETY: the IOMMU's capability registers; the BSP owns them.
+    let capability = unsafe { Capability::on_bus(nbio.pci(), nbio.smn().segment(), nbio.bus()) };
+    if !capability.is_present() {
         return false;
     }
-    let low = iommu_function::<_, IommuBar::Register>(nbio, 4);
-    let address = IommuBar::BASE.val(base >> IommuBar::BASE.shift);
-    iommu_function::<_, BarHigh::Register>(nbio, 8).write(BarHigh::ADDRESS.val(0));
-    low.write(address);
-    low.write(address + IommuBar::ENABLE::SET);
+    capability.map(base, Enable::AfterAddress);
     true
 }
 
@@ -534,9 +517,10 @@ pub unsafe fn iommu<P: ConfigRegionAccess + Clone>(
     nbio: &Ios<P>,
     base: u32,
 ) -> Option<super::iommu::Iommu> {
-    let read = |offset| iommu_function::<_, ()>(nbio, offset).get();
+    // SAFETY: the IOMMU's capability registers; the BSP owns them.
+    let capability = unsafe { Capability::on_bus(nbio.pci(), nbio.smn().segment(), nbio.bus()) };
     // SAFETY: the caller's contract.
-    unsafe { super::iommu::capture(base.into(), read(0), read(0x0c), read(0x10)) }
+    unsafe { capability.capture(base.into(), Width::Qword) }.decoded()
 }
 
 /// Decode IOS `nbio`'s IOAPIC at `base` (64 KiB aligned) with ID `id`. The

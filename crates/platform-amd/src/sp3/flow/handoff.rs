@@ -73,10 +73,9 @@ pub(crate) fn acpi(
             }),
             ioapic_features: n.at(IOAPIC_FEATURES_ENABLE.address()),
             routes: None,
-            iommu: n.iommu_info().map(|info| Iommu {
-                base: info.base,
-                registers: iommu_registers(&info),
-            }),
+            // SAFETY: the NBIO's IOMMU window is enabled and identity
+            // mapped uncached.
+            iommu: unsafe { n.capture_iommu() }.map(Iommu::from),
             iommu_host: None,
         })
         .collect();
@@ -192,30 +191,4 @@ pub(crate) fn acpi(
         storage,
     )
     .or_halt("ACPI tables")
-}
-
-/// The IOMMU capability and MMIO registers IVRS copies (ACPI_SMM §3.6).
-fn iommu_registers(
-    info: &fstart_driver_amd::nbio::iommu::IommuInfo,
-) -> fstart_acpi::ivrs::IommuRegisters {
-    use fstart_pci::{ConfigRegionAccess, PciAddress};
-    let pci = crate::sp3::silicon::hw::Pci::default();
-    let function = PciAddress::new(0, info.bus, info.devfn >> 3, info.devfn & 7);
-    let cap = u16::from(info.cap_offset);
-    // SAFETY: the IOMMU function and its enabled MMIO block, read only.
-    let cfg = |off: u16| unsafe { pci.read(function, cap + off) };
-    let mmio = |off: u64| unsafe {
-        let p = (info.base + off) as *const u32;
-        u64::from(fstart_core::mmio::read32(p))
-            | u64::from(fstart_core::mmio::read32(p.add(1))) << 32
-    };
-    fstart_acpi::ivrs::IommuRegisters {
-        capability: cfg(0),
-        range: cfg(0xc),
-        misc: cfg(0x10),
-        control: mmio(0x18),
-        efr: mmio(0x30),
-        efr2: mmio(0x1a0),
-        counter_config: mmio(0x4000),
-    }
 }

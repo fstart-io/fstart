@@ -377,7 +377,7 @@ impl Silicon {
         }
         if generation == cpu::Silicon::Gn {
             for (i, n) in nbios.iter().enumerate() {
-                n.set_iommu_bar(
+                iommu::Capability::in_smn(n).place(
                     ctx.non_pci[i]
                         .alloc(iommu::MMIO_SIZE)
                         .step("IOMMU BAR space")?,
@@ -814,7 +814,7 @@ impl Silicon {
             n.set_ioapic_bar(ctx.non_pci[i].alloc(IOAPIC_BAR).step("IOAPIC BAR space")?);
             n.set_ioapic_id(nbio_ioapic_id(generation, 4 * rb.socket + rb.index));
             if generation == cpu::Silicon::Ssp {
-                n.set_iommu_bar(
+                iommu::Capability::in_smn(n).place(
                     ctx.non_pci[i]
                         .alloc(iommu::MMIO_SIZE)
                         .step("IOMMU BAR space")?,
@@ -828,7 +828,7 @@ impl Silicon {
     pub fn pci_post(_ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
         for n in &si.nbios {
             n.nbif_hw_init_lock();
-            n.iommu_enable();
+            iommu::Capability::in_smn(n).enable();
         }
         Ok(())
     }

@@ -18,7 +18,7 @@ use super::{
     nbif::{self, FUNC_STRAP0},
 };
 use crate::smn::{SmnAccess, SmnReg};
-use fstart_pci::{EcamDevice, PciAddress};
+use fstart_pci::{EcamDevice, PciAddress, ecam::GlobalEcam};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
@@ -477,30 +477,16 @@ pub fn enable_iommu_bar(bus: u8, base: u32) -> Result<bool, &'static str> {
 
 /// Segment-aware [`enable_iommu_bar`].
 pub fn enable_iommu_bar_at(segment: u16, bus: u8, base: u32) -> Result<bool, &'static str> {
-    use super::iohc::{BarHigh, IommuBar};
-    use iommu::{CAPABILITY, cap};
-    use tock_registers::LocalRegisterCopy;
-    let cfg = EcamDevice::new_address(PciAddress::new(segment, bus, 0, 2));
-    let capability = cfg.read32(CAPABILITY + cap::HEADER);
-    if iommu::CapHeader::ID.read(capability) != iommu::CAPABILITY_ID {
+    // SAFETY: D0F2's IOMMU capability on the root bus; the BSP owns it.
+    let capability = unsafe { iommu::Capability::on_bus(&GlobalEcam, segment, bus) };
+    if !capability.is_present() {
         return Ok(false);
     }
     if u64::from(base) & (iommu::MMIO_SIZE - 1) != 0 {
         return Err("Brh IOMMU BAR alignment");
     }
-    let low = IommuBar::BASE.val(base >> IommuBar::BASE.shift) + IommuBar::ENABLE::SET;
-    cfg.try_write32(CAPABILITY + cap::BAR_HIGH, BarHigh::ADDRESS.val(0).value)
-        .ok_or("Brh IOMMU BAR high")?;
-    cfg.try_write32(CAPABILITY + cap::BAR_LOW, low.value)
-        .ok_or("Brh IOMMU BAR low")?;
-    let actual =
-        LocalRegisterCopy::<u32, IommuBar::Register>::new(cfg.read32(CAPABILITY + cap::BAR_LOW));
-    let high =
-        LocalRegisterCopy::<u32, BarHigh::Register>::new(cfg.read32(CAPABILITY + cap::BAR_HIGH));
-    if (actual.read(IommuBar::BASE) << IommuBar::BASE.shift) != base
-        || !actual.is_set(IommuBar::ENABLE)
-        || high.read(BarHigh::ADDRESS) != 0
-    {
+    capability.map(base, iommu::Enable::WithAddress);
+    if capability.bar() != (base.into(), true) {
         return Err("Brh IOMMU BAR readback");
     }
     Ok(true)
@@ -523,20 +509,13 @@ pub unsafe fn capture_iommu_at(
     bus: u8,
     base: u32,
 ) -> Result<iommu::Iommu, &'static str> {
-    use iommu::{CAPABILITY, cap};
-    let cfg = EcamDevice::new_address(PciAddress::new(segment, bus, 0, 2));
-    let capability = cfg.read32(CAPABILITY + cap::HEADER);
+    // SAFETY: D0F2's IOMMU capability on the root bus; the BSP owns it.
+    let capability = unsafe { iommu::Capability::on_bus(&GlobalEcam, segment, bus) };
     // SAFETY: the BAR was enabled and verified at `base` by `enable_iommu_bar`,
     // which is reserved uncached in the identity map.
-    unsafe {
-        iommu::capture(
-            base.into(),
-            capability,
-            cfg.read32(CAPABILITY + cap::RANGE),
-            cfg.read32(CAPABILITY + cap::MISC),
-        )
-    }
-    .ok_or("Brh IOMMU registers")
+    unsafe { capability.capture(base.into(), iommu::Width::Qword) }
+        .decoded()
+        .ok_or("Brh IOMMU registers")
 }
 
 #[cfg(test)]

@@ -8,11 +8,13 @@
 //! 3. per NBIO [`base_init`] (NBIO table, IOAPIC features, bus number, NBIF
 //!    bus numbers; Milan NBIF extras and the SDPMUX table), then
 //!    [`Nbio::set_smu_bar`] with a 1 MiB non-PCI MMIO block of that NBIO;
-//! 4. IOMMU PEI: Milan places the IOMMU BAR ([`Nbio::set_iommu_bar`],
-//!    512 KiB below 4 GiB), then per NBIO [`iommu_init`];
+//! 4. IOMMU PEI: Milan places the IOMMU BAR
+//!    ([`super::iommu::Capability::place`], 512 KiB below 4 GiB), then per
+//!    NBIO [`iommu_init`];
 //! 5. memory-info PPI: [`Nbio::set_tom`] on every NBIO;
 //! 6. PCI enumeration: IOAPIC BAR + ID (and Rome's IOMMU BAR); after it,
-//!    [`Nbio::nbif_hw_init_lock`] and [`Nbio::iommu_enable`].
+//!    [`Nbio::nbif_hw_init_lock`] and
+//!    [`super::iommu::Capability::enable`].
 
 #[rustfmt::skip]
 pub mod tables;
