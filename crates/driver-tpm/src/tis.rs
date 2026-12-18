@@ -6,8 +6,10 @@
 //! effects (status) and where LPC TPMs only decode byte cycles (FIFO, burst
 //! count). The command protocol follows TIS 1.3 §5.5 and PTP 1.07 §6.5.
 
+use crate::POLL_US;
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 
@@ -127,7 +129,6 @@ const TIMEOUT_C: u32 = 750_000;
 const TIMEOUT_D: u32 = 750_000;
 /// The longest command firmware sends (self tests, 1.2 SelfTestFull).
 const TIMEOUT_COMMAND: u32 = 120_000_000;
-const POLL_US: u32 = 10;
 /// Re-reads of one response before giving up.
 const RESPONSE_RETRIES: u32 = 3;
 
@@ -190,23 +191,35 @@ impl<D: DelayNs> Tis<D> {
         self.locality = locality.min(4);
     }
 
+    fn locality_base(&self, locality: u8) -> usize {
+        self.base + usize::from(locality) * LOCALITY_SIZE
+    }
+
     fn regs(&self, locality: u8) -> &Locality {
         // SAFETY: `new` guarantees the window; the page is in range.
-        unsafe { &*((self.base + usize::from(locality) * LOCALITY_SIZE) as *const Locality) }
+        unsafe { &*(self.locality_base(locality) as *const Locality) }
+    }
+
+    fn poll<T>(
+        &mut self,
+        timeout_us: u32,
+        mut check: impl FnMut(&Locality) -> Option<T>,
+    ) -> Option<T> {
+        let addr = self.locality_base(self.locality);
+        poll_tries(
+            &mut self.delay,
+            timeout_us.div_ceil(POLL_US),
+            POLL_US,
+            || {
+                // SAFETY: `new` guarantees the window; the page is in range.
+                check(unsafe { &*(addr as *const Locality) })
+            },
+        )
     }
 
     fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(&Locality) -> bool) -> bool {
-        let mut waited = 0;
-        loop {
-            if done(self.regs(self.locality)) {
-                return true;
-            }
-            if waited >= timeout_us {
-                return false;
-            }
-            self.delay.delay_us(POLL_US);
-            waited += POLL_US;
-        }
+        self.poll(timeout_us, |regs| done(regs).then_some(()))
+            .is_some()
     }
 
     /// Identify the TPM, or `None` when nothing answers at the base.
@@ -279,28 +292,20 @@ impl<D: DelayNs> Tis<D> {
     }
 
     fn burst_count(&mut self) -> Result<usize, Error> {
-        let mut count = 0;
-        if self.wait(TIMEOUT_D, |regs| {
-            count = usize::from(regs.burst_count[0].get())
+        self.poll(TIMEOUT_D, |regs| {
+            let count = usize::from(regs.burst_count[0].get())
                 | usize::from(regs.burst_count[1].get()) << 8;
-            count != 0
-        }) {
-            Ok(count)
-        } else {
-            Err(Error::Timeout)
-        }
+            (count != 0).then_some(count)
+        })
+        .ok_or(Error::Timeout)
     }
 
     fn status(&mut self) -> Result<LocalRegisterCopy<u8, Sts::Register>, Error> {
-        let mut status = LocalRegisterCopy::new(0);
-        if self.wait(TIMEOUT_C, |regs| {
-            status = regs.sts.extract();
-            status.is_set(Sts::VALID)
-        }) {
-            Ok(status)
-        } else {
-            Err(Error::Timeout)
-        }
+        self.poll(TIMEOUT_C, |regs| {
+            let status = regs.sts.extract();
+            status.is_set(Sts::VALID).then_some(status)
+        })
+        .ok_or(Error::Timeout)
     }
 
     fn ready(&mut self) -> Result<(), Error> {

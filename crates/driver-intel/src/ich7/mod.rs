@@ -1194,14 +1194,12 @@ impl IntelIch7 {
             // prints "forcing PORTS_IMPL", then probes disabled ports.
             match sata_dev.memory_bar(ich7::SATA_ABAR) {
                 Some(abar) => {
-                    // SAFETY: ABAR is a PCI BAR just assigned by PciInit and
+                    use crate::southbridge::ahci::AhciHost;
+                    // SAFETY: ABAR is the 1 KiB PCI BAR5 window assigned by
+                    // PciInit (covering the 0x100-byte AHCI host block) and
                     // memory decoding was enabled above.
-                    unsafe {
-                        fstart_core::mmio::write32(
-                            (abar as usize + 0x0c) as *mut u32,
-                            sata.ports as u32,
-                        );
-                    }
+                    let hba = unsafe { &*(abar as usize as *const AhciHost) };
+                    hba.pi.set(u32::from(sata.ports));
                 }
                 None => {
                     fstart_log::error!("intel-ich7: SATA ABAR unassigned, AHCI left unconfigured")
@@ -1267,8 +1265,8 @@ impl IntelIch7 {
         ehci.write32(0xFC, (v & !(3 << 2)) | (2 << 2) | (1 << 29) | (1 << 17));
         // Errata.
         ehci.or8(0x84, 1 << 4);
-        // Clear pending port-change status: USBSTS.PCD is write-1-to-clear, and
-        // the OS should start from a quiet controller (coreboot usb_ehci.c).
+        // Acknowledge USBSTS.PCD and any other pending W1C status bits so the
+        // OS starts from a quiet controller (coreboot usb_ehci.c).
         if let Some(base) = ehci.memory_bar(ich7::EHCI_BAR0) {
             let usbsts = base as usize + ich7::EHCI_USBSTS;
             // SAFETY: the BAR was assigned by enumeration and is mapped; USBSTS

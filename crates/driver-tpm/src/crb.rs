@@ -6,8 +6,10 @@
 //! Note: AMD PSP fTPM uses DRAM-resident command/response buffers with ACPI
 //! Start Method 2 rather than the `FED4_0000h` register CRB window.
 
+use crate::POLL_US;
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, read8, write8};
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 use zerocopy::FromBytes;
@@ -98,7 +100,6 @@ const TIMEOUT_A: u32 = 750_000;
 const TIMEOUT_B: u32 = 2_000_000;
 const TIMEOUT_C: u32 = 200_000;
 const TIMEOUT_COMMAND: u32 = 120_000_000;
-const POLL_US: u32 = 10;
 
 /// A TPM 2.0 CRB transport at a locality.
 pub struct Crb<D> {
@@ -136,17 +137,17 @@ impl<D: DelayNs> Crb<D> {
     }
 
     fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(&Locality) -> bool) -> bool {
-        let mut waited = 0;
-        loop {
-            if done(self.regs(self.locality)) {
-                return true;
-            }
-            if waited >= timeout_us {
-                return false;
-            }
-            self.delay.delay_us(POLL_US);
-            waited += POLL_US;
-        }
+        let addr = self.locality_base(self.locality);
+        poll_tries(
+            &mut self.delay,
+            timeout_us.div_ceil(POLL_US),
+            POLL_US,
+            || {
+                // SAFETY: `new` guarantees the window; the page is in range.
+                done(unsafe { &*(addr as *const Locality) }).then_some(())
+            },
+        )
+        .is_some()
     }
 
     /// Identify a CRB TPM at locality 0, or `None` if absent or non-CRB.

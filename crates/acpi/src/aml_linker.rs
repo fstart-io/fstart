@@ -187,10 +187,7 @@ impl<'a> AmlWriter<'a> {
         writer.status()?;
         let length = u32::try_from(writer.pos).map_err(|_| AmlError::LengthOverflow)?;
         writer.bytes[4..8].copy_from_slice(&length.to_le_bytes());
-        let checksum = writer
-            .as_slice()?
-            .iter()
-            .fold(0u8, |sum, b| sum.wrapping_add(*b));
+        let checksum = fstart_core::checksum::sum8(writer.as_slice()?);
         writer.bytes[9] = 0u8.wrapping_sub(checksum);
         Ok(writer)
     }

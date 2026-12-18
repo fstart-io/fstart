@@ -92,16 +92,16 @@ pub fn poll_until<T>(
 /// exists yet (pre-DRAM, SMM) but a delay does. Where a clock exists,
 /// prefer [`poll_until`] so slow device reads do not stretch the wait.
 pub fn poll_tries<T>(
-    timer: &dyn Timer,
+    delay: &mut (impl embedded_hal::delay::DelayNs + ?Sized),
     tries: u32,
-    interval_us: u64,
+    interval_us: u32,
     mut f: impl FnMut() -> Option<T>,
 ) -> Option<T> {
     for _ in 0..tries {
         if let Some(value) = f() {
             return Some(value);
         }
-        timer.delay_us(interval_us);
+        delay.delay_us(interval_us);
     }
     f()
 }
@@ -223,7 +223,7 @@ mod tests {
         let timer = ManualTimer::new();
         let calls = Cell::new(0);
         assert_eq!(
-            poll_tries(&timer as &dyn Timer, 5, 7, || {
+            poll_tries(&mut TimerDelay(&timer), 5, 7, || {
                 calls.set(calls.get() + 1);
                 (calls.get() == 3).then_some(())
             }),
@@ -237,7 +237,7 @@ mod tests {
         let timer = ManualTimer::new();
         let calls = Cell::new(0);
         assert_eq!(
-            poll_tries(&timer as &dyn Timer, 2, 5, || {
+            poll_tries(&mut TimerDelay(&timer), 2, 5, || {
                 calls.set(calls.get() + 1);
                 (calls.get() == 3).then_some(())
             }),
@@ -251,7 +251,7 @@ mod tests {
         let timer = ManualTimer::new();
         let calls = Cell::new(0);
         assert_eq!(
-            poll_tries(&timer as &dyn Timer, 3, 5, || {
+            poll_tries(&mut TimerDelay(&timer), 3, 5, || {
                 calls.set(calls.get() + 1);
                 None::<()>
             }),

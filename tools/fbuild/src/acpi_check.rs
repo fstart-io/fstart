@@ -29,7 +29,7 @@ enum ToolPhase {
 }
 
 fn checksum_ok(bytes: &[u8]) -> bool {
-    bytes.iter().copied().fold(0u8, u8::wrapping_add) == 0
+    fstart_core::checksum::sum8(bytes) == 0
 }
 
 fn check_no_overlaps(mut spans: Vec<(u64, u64, String)>) -> Result<(), String> {
