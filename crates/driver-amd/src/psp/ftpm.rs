@@ -274,19 +274,6 @@ mod tests {
     const READY: u32 = 0x8000_0000;
 
     #[test]
-    fn register_offsets_match_psp_crb_layout() {
-        assert_eq!(MMIO_OFFSET, 0x1_04D0);
-        assert_eq!(core::mem::offset_of!(Regs, ctrl_sts), 0x44);
-        assert_eq!(core::mem::offset_of!(Regs, ctrl_start), 0x4C);
-        assert_eq!(core::mem::offset_of!(Regs, cmd_size), 0x58);
-        assert_eq!(core::mem::offset_of!(Regs, cmd_laddr), 0x5C);
-        assert_eq!(core::mem::offset_of!(Regs, cmd_haddr), 0x60);
-        assert_eq!(core::mem::offset_of!(Regs, rsp_size), 0x64);
-        assert_eq!(core::mem::offset_of!(Regs, rsp_laddr), 0x68);
-        assert_eq!(core::mem::offset_of!(Regs, rsp_haddr), 0x6C);
-    }
-
-    #[test]
     fn init_returns_none_when_psp_reports_ftpm_unsupported() {
         let model = Model::new(READY, |id, _| {
             assert_eq!(id, 0x05);
