@@ -12,6 +12,8 @@ pub const PCI_COMMAND: u16 = 0x04;
 pub const PCI_STATUS: u16 = 0x06;
 /// Revision ID + Class Code (32-bit, offset 0x08).
 pub const PCI_CLASS_REVISION: u16 = 0x08;
+pub const PCI_CAP_ID_PM: u8 = 0x01;
+pub const PCI_PM_CTRL: u16 = 0x04;
 /// Header Type (8-bit, offset 0x0E). Bit 7 = multi-function.
 pub const PCI_HEADER_TYPE: u16 = 0x0E;
 /// Capabilities pointer in Type 0/1 headers (8-bit, offset 0x34).
@@ -59,6 +61,10 @@ pub const PCI_EXT_CAP_ID_ACS: u16 = 0x000D;
 pub const PCI_EXT_CAP_ID_ARI: u16 = 0x000E;
 /// Extended capability ID: SR-IOV (PCIe Base Spec §9.3.3).
 pub const PCI_EXT_CAP_ID_SRIOV: u16 = 0x0010;
+/// Extended capability ID: Latency Tolerance Reporting (PCIe §7.8.2).
+pub const PCI_EXT_CAP_ID_LTR: u16 = 0x0018;
+/// Extended capability ID: L1 PM Substates (PCIe §7.8.3).
+pub const PCI_EXT_CAP_ID_L1SS: u16 = 0x001E;
 
 /// PCI Express Capabilities (16-bit, PCI Express capability + 0x02).
 pub const PCI_EXP_FLAGS: u16 = 0x02;
@@ -95,6 +101,14 @@ pub const PCI_AER_ROOT_STATUS: u16 = 0x30;
 pub const PCI_ACS_CAPABILITY: u16 = 0x04;
 /// ACS Control (16-bit, ACS capability + 0x06).
 pub const PCI_ACS_CONTROL: u16 = 0x06;
+/// LTR Max Snoop / No-Snoop Latency (32-bit, LTR capability + 0x04).
+pub const PCI_LTR_MAX_SNOOP: u16 = 0x04;
+/// L1 PM Substates Capabilities (32-bit, L1SS capability + 0x04).
+pub const PCI_L1SS_CAP: u16 = 0x04;
+/// L1 PM Substates Control 1 (32-bit, L1SS capability + 0x08).
+pub const PCI_L1SS_CTL1: u16 = 0x08;
+/// L1 PM Substates Control 2 (32-bit, L1SS capability + 0x0C).
+pub const PCI_L1SS_CTL2: u16 = 0x0C;
 
 /// Type 1 (PCI-to-PCI bridge).
 pub const PCI_HEADER_TYPE_BRIDGE: u8 = 0x01;
@@ -157,7 +171,38 @@ register_bitfields! [u32,
     ],
     /// Device Capabilities 2 dword at PCI Express capability+24h.
     pub PCI_EXPRESS_DEVICE_CAPABILITIES_2 [
-        ARI_FORWARDING OFFSET(5) NUMBITS(1) []
+        ARI_FORWARDING OFFSET(5) NUMBITS(1) [],
+        LTR OFFSET(11) NUMBITS(1) []
+    ],
+    /// Maximum snoop and no-snoop latency, LTR capability + 0x04, 32 bits.
+    pub PCI_LTR_LATENCIES [
+        SNOOP_VALUE OFFSET(0) NUMBITS(10) [],
+        SNOOP_SCALE OFFSET(10) NUMBITS(3) [],
+        NO_SNOOP_VALUE OFFSET(16) NUMBITS(10) [],
+        NO_SNOOP_SCALE OFFSET(26) NUMBITS(3) []
+    ],
+    /// L1 PM Substates Capabilities dword at L1SS capability+04h (PCIe §7.8.3.2).
+    pub PCI_L1SS_CAPABILITIES [
+        PCIPM_L1_2 OFFSET(0) NUMBITS(1) [],
+        PCIPM_L1_1 OFFSET(1) NUMBITS(1) [],
+        ASPM_L1_2 OFFSET(2) NUMBITS(1) [],
+        ASPM_L1_1 OFFSET(3) NUMBITS(1) [],
+        SUPPORTED OFFSET(4) NUMBITS(1) [],
+        CM_RESTORE_TIME OFFSET(8) NUMBITS(8) [],
+        T_PWR_ON_SCALE OFFSET(16) NUMBITS(2) [],
+        T_PWR_ON_VALUE OFFSET(19) NUMBITS(5) []
+    ],
+    /// L1 PM Substates Control 1 dword at L1SS capability+08h (PCIe §7.8.3.3).
+    pub PCI_L1SS_CONTROL_1 [
+        ENABLES OFFSET(0) NUMBITS(4) [],
+        CM_RESTORE_TIME OFFSET(8) NUMBITS(8) [],
+        LTR_L1_2_THRESHOLD_VALUE OFFSET(16) NUMBITS(10) [],
+        LTR_L1_2_THRESHOLD_SCALE OFFSET(29) NUMBITS(3) []
+    ],
+    /// L1 PM Substates Control 2 dword at L1SS capability+0Ch (PCIe §7.8.3.4).
+    pub PCI_L1SS_CONTROL_2 [
+        T_PWR_ON_SCALE OFFSET(0) NUMBITS(2) [],
+        T_PWR_ON_VALUE OFFSET(3) NUMBITS(5) []
     ],
     /// Root Error Status dword at AER capability+30h.
     pub PCI_AER_ROOT_ERROR_STATUS [
@@ -216,7 +261,8 @@ register_bitfields! [u16,
     ],
     /// Device Control 2 word at PCI Express capability+28h.
     pub PCI_EXPRESS_DEVICE_CONTROL_2 [
-        ARI_FORWARDING OFFSET(5) NUMBITS(1) []
+        ARI_FORWARDING OFFSET(5) NUMBITS(1) [],
+        LTR OFFSET(10) NUMBITS(1) []
     ],
     /// ACS Capability word at ACS capability+04h and ACS Control word at
     /// +06h: a control bit enables what the same capability bit offers.

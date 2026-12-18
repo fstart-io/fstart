@@ -479,7 +479,9 @@ impl<S: Soc> Stage<S, Cpus<S>> {
         let ctx = machine.ctx();
         let mut pci = enumerate::<S>(&ctx, &silicon, &machine.clock);
         if let Some(policy) = S::PCIE {
-            let pcie = pci.configure_pcie(&policy, &machine.clock);
+            let pcie = pci.configure_pcie(&policy, &machine.clock, |port| {
+                S::link_power(&silicon.state, port)
+            });
             fstart_log::info!(
                 "pci: fabric pass mps={} ari={} acs={} retrain={} aer={}",
                 pcie.mps_updated,

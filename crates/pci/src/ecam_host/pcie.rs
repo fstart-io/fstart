@@ -38,13 +38,71 @@ use crate::{
     PCI_EXPRESS_DEVICE_CAPABILITIES_2 as DevCap2, PCI_EXPRESS_DEVICE_CONTROL as DevCtl,
     PCI_EXPRESS_DEVICE_CONTROL_2 as DevCtl2, PCI_EXPRESS_LINK_CAPABILITIES as LinkCap,
     PCI_EXPRESS_LINK_CONTROL as LinkCtl, PCI_EXPRESS_LINK_STATUS as LinkStatus, PCI_EXT_CAP_ID_ACS,
-    PCI_EXT_CAP_ID_AER, PCI_EXT_CAP_ID_ARI, PCI_HEADER_TYPE_BRIDGE,
+    PCI_EXT_CAP_ID_AER, PCI_EXT_CAP_ID_ARI, PCI_EXT_CAP_ID_L1SS, PCI_EXT_CAP_ID_LTR,
+    PCI_HEADER_TYPE_BRIDGE, PCI_L1SS_CAP, PCI_L1SS_CAPABILITIES as L1ssCap,
+    PCI_L1SS_CONTROL_1 as L1ssCtl1, PCI_L1SS_CONTROL_2 as L1ssCtl2, PCI_L1SS_CTL1, PCI_L1SS_CTL2,
+    PCI_LTR_MAX_SNOOP,
 };
 
 pub use crate::PCI_EXPRESS_DEVICE_CONTROL::MAX_READ_REQUEST_SIZE::Value as MaxReadRequest;
 
 /// How long a link gets to train, in microseconds (Linux allows the same).
 const LINK_TRAINING_US: u64 = 1_000_000;
+
+/// Requested ASPM states, encoded as PCIe Link Control bits 1:0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Aspm {
+    Disabled = 0,
+    L0s = 1,
+    L1 = 2,
+    L0sL1 = 3,
+}
+impl Aspm {
+    pub const fn l1(self) -> bool {
+        matches!(self, Self::L1 | Self::L0sL1)
+    }
+}
+
+/// A PCIe latency expressed as a ten-bit value in units of 32^scale ns.
+#[derive(Debug, Clone, Copy)]
+pub struct Latency {
+    scale: u32,
+    value: u32,
+}
+impl Latency {
+    /// Exact conversion. An unrepresentable tolerance must not silently
+    /// increase a device's latency budget.
+    pub const fn ns(mut ns: u64) -> Option<Self> {
+        let mut scale = 0;
+        while ns != 0 && scale < 5 && ns.is_multiple_of(32) {
+            ns /= 32;
+            scale += 1;
+        }
+        if ns > 1023 {
+            return None;
+        }
+        Some(Self {
+            scale,
+            value: ns as u32,
+        })
+    }
+}
+
+/// Per downstream port. No threshold means leave L1 substates alone.
+#[derive(Debug, Clone, Copy)]
+pub struct LinkPower {
+    pub aspm: Aspm,
+    pub max_latency: Option<Latency>,
+    pub l1ss_threshold: Option<Latency>,
+}
+impl LinkPower {
+    pub const ASPM: Self = Self {
+        aspm: Aspm::L0sL1,
+        max_latency: None,
+        l1ss_threshold: None,
+    };
+}
 
 /// What [`PciEcam::configure_pcie`] programs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +121,6 @@ pub struct FabricPolicy {
     /// Make Common Clock Configuration agree with the clocks of each link,
     /// and retrain the links where it did not.
     pub common_clock: bool,
-    /// Enable the ASPM states both ends of each link support, on top of
-    /// those it has. Nothing checks the exit latencies the endpoints accept.
-    pub aspm: bool,
     /// Clear the AER status the boot left.
     pub clear_aer_status: bool,
 }
@@ -80,7 +135,6 @@ impl FabricPolicy {
         ari: false,
         acs: false,
         common_clock: true,
-        aspm: false,
         clear_aer_status: true,
     };
 }
@@ -146,7 +200,7 @@ impl<'a> Fabric<'a> {
     }
 
     /// The Root Ports and switch Downstream Ports that lead to a bus.
-    fn ports(&self) -> impl Iterator<Item = Function> + '_ {
+    fn ports(&self) -> impl DoubleEndedIterator<Item = Function> + '_ {
         (0..self.pci.devices.len())
             .filter(|&idx| {
                 let device = &self.pci.devices[idx];
@@ -283,13 +337,20 @@ impl<'a> Fabric<'a> {
         false
     }
 
-    /// Enable the ASPM states both ends of the link below `port` support,
-    /// on top of those it has: taking L1 away has another order. Returns
-    /// whether there are any.
-    fn aspm(&self, port: Function) -> bool {
-        let states = self.link(port).fold(0b11, |states, f| {
+    /// Enable LTR, L1 PM Substates (when both ends support them), and the
+    /// ASPM states both ends of the link below `port` support, on top of
+    /// those it has: taking L1 away has another order. Returns whether any
+    /// ASPM states are supported.
+    fn aspm(&self, port: Function, power: LinkPower) -> bool {
+        let states = self.link(port).fold(power.aspm as u32, |states, f| {
             states & LinkCap::ASPM_SUPPORT.read(f.dev.read32(f.cap + PCI_EXP_LNKCAP))
         });
+        let ltr = power
+            .max_latency
+            .is_some_and(|max| self.enable_ltr(port, max));
+        if let Some(threshold) = power.l1ss_threshold {
+            self.enable_l1ss(port, ltr, states & Aspm::L1 as u32 != 0, threshold);
+        }
         if states == 0 {
             return false;
         }
@@ -304,6 +365,112 @@ impl<'a> Fabric<'a> {
             );
         }
         true
+    }
+
+    /// Enable Latency Tolerance Reporting on `port` and its downstream
+    /// functions if every function on the link supports it (PCIe §6.18).
+    fn enable_ltr(&self, port: Function, max: Latency) -> bool {
+        let supported = self.link(port).all(|f| {
+            f.flags.read(Flags::VERSION) >= 2
+                && f.cap + PCI_EXP_DEVCTL2 + 2 <= 0x100
+                && DevCap2::LTR.is_set(f.dev.read32(f.cap + PCI_EXP_DEVCAP2))
+        });
+        if !supported {
+            return false;
+        }
+        // Enable upstream port first, then downstream functions.
+        for f in self.link(port) {
+            modify16(f.dev, f.cap + PCI_EXP_DEVCTL2, DevCtl2::LTR::SET);
+            if f.dev.address() != port.dev.address()
+                && let Some(ltr_cap) = f.dev.find_extended_capability(PCI_EXT_CAP_ID_LTR)
+                && usize::from(ltr_cap + PCI_LTR_MAX_SNOOP) + 4 <= FUNCTION_CONFIG_BYTES
+                && f.dev.read32(ltr_cap + PCI_LTR_MAX_SNOOP) == 0
+            {
+                use crate::PCI_LTR_LATENCIES as Ltr;
+                let latency = Ltr::SNOOP_VALUE.val(max.value)
+                    + Ltr::SNOOP_SCALE.val(max.scale)
+                    + Ltr::NO_SNOOP_VALUE.val(max.value)
+                    + Ltr::NO_SNOOP_SCALE.val(max.scale);
+                f.dev.write32(ltr_cap + PCI_LTR_MAX_SNOOP, latency.value);
+            }
+        }
+        true
+    }
+
+    /// Enable L1 PM Substates (L1.1 / L1.2) on `port` and its downstream
+    /// functions before ASPM L1 is enabled (PCIe §5.5.4).
+    fn enable_l1ss(&self, port: Function, ltr_enabled: bool, aspm_l1: bool, threshold: Latency) {
+        let mut caps: HVec<(EcamDevice, u16, u32), MAX_PCI_DEVICES> = HVec::new();
+        for f in self.link(port) {
+            let Some(off) = f.dev.find_extended_capability(PCI_EXT_CAP_ID_L1SS) else {
+                return;
+            };
+            if usize::from(off + PCI_L1SS_CTL2) + 4 > FUNCTION_CONFIG_BYTES {
+                return;
+            }
+            let cap = f.dev.read32(off + PCI_L1SS_CAP);
+            if !L1ssCap::SUPPORTED.is_set(cap) {
+                return;
+            }
+            let _ = caps.push((f.dev, off, cap));
+        }
+        if caps.len() < 2 {
+            return;
+        }
+        let mut common = caps.iter().fold(0x0fu32, |m, &(_, _, cap)| m & cap);
+        // PCI-PM transitions are independent of ASPM L1 support.
+        if !aspm_l1 {
+            common &= !(L1ssCap::ASPM_L1_1::SET.value | L1ssCap::ASPM_L1_2::SET.value);
+        }
+        // ASPM L1.2 and PCI-PM L1.2 require LTR on the link.
+        if !ltr_enabled {
+            common &= !(L1ssCap::PCIPM_L1_2::SET.value | L1ssCap::ASPM_L1_2::SET.value);
+        }
+        if common == 0 {
+            return;
+        }
+        let cm_restore = caps
+            .iter()
+            .map(|&(_, _, cap)| L1ssCap::CM_RESTORE_TIME.read(cap))
+            .max()
+            .unwrap_or(0);
+        let t_pwr_on_us = |scale: u32, val: u32| -> u32 {
+            val * match scale {
+                0 => 2,
+                1 => 10,
+                2 => 100,
+                _ => 0,
+            }
+        };
+        let (pwr_scale, pwr_val) = caps
+            .iter()
+            .map(|&(_, _, cap)| {
+                (
+                    L1ssCap::T_PWR_ON_SCALE.read(cap),
+                    L1ssCap::T_PWR_ON_VALUE.read(cap),
+                )
+            })
+            .max_by_key(|&(s, v)| t_pwr_on_us(s, v))
+            .unwrap_or((0, 0));
+
+        let l1_2 = common & (L1ssCap::PCIPM_L1_2::SET.value | L1ssCap::ASPM_L1_2::SET.value) != 0;
+        let ctl2 =
+            (L1ssCtl2::T_PWR_ON_SCALE.val(pwr_scale) + L1ssCtl2::T_PWR_ON_VALUE.val(pwr_val)).value;
+        for &(dev, off, _) in &caps {
+            let is_port = dev.address() == port.dev.address();
+            dev.write32(off + PCI_L1SS_CTL2, ctl2);
+            let mut ctl1 = L1ssCtl1::ENABLES.val(common);
+            if is_port {
+                ctl1 += L1ssCtl1::CM_RESTORE_TIME.val(cm_restore);
+            }
+            if l1_2 {
+                ctl1 = ctl1
+                    + L1ssCtl1::LTR_L1_2_THRESHOLD_SCALE.val(threshold.scale)
+                    + L1ssCtl1::LTR_L1_2_THRESHOLD_VALUE.val(threshold.value);
+            }
+            let old = dev.read32(off + PCI_L1SS_CTL1);
+            dev.write32(off + PCI_L1SS_CTL1, ctl1.modify(old));
+        }
     }
 }
 
@@ -403,13 +570,22 @@ fn clear_aer_status(function: Function) -> bool {
 impl PciEcam {
     /// Program what `policy` asks for across the PCI Express hierarchies
     /// enumeration found. `timer` bounds the wait for a retrained link.
-    pub fn configure_pcie(&self, policy: &FabricPolicy, timer: &dyn Timer) -> FabricReport {
+    /// `power` selects the policy by root port, including links behind a
+    /// switch. `None` leaves that hierarchy's power management to the OS.
+    pub fn configure_pcie(
+        &self,
+        policy: &FabricPolicy,
+        timer: &dyn Timer,
+        power: impl Fn(crate::PciAddress) -> Option<LinkPower>,
+    ) -> FabricReport {
         let fabric = Fabric::new(self);
         let mut report = FabricReport {
             mps_updated: fabric.payload_sizes(policy),
             ..FabricReport::default()
         };
-        for port in fabric.ports() {
+        // enumerate_bus appends a bridge after its children. Configure
+        // parents first so LTR forwarding is live before a switch's links.
+        for port in fabric.ports().rev() {
             report.acs_enabled += u32::from(policy.acs && isolate(port.dev));
             if !fabric.whole(port) {
                 continue;
@@ -417,7 +593,27 @@ impl PciEcam {
             report.ari_enabled += u32::from(policy.ari && fabric.ari(port));
             report.links_retrained +=
                 u32::from(policy.common_clock && fabric.common_clock(port, timer));
-            report.aspm_configured += u32::from(policy.aspm && fabric.aspm(port));
+            if let Some(path) = self.device_path(port.dev.address())
+                && let Some(&root) = path.first()
+                && let Some(mut policy) = power(root)
+            {
+                // An LTR message must reach the root through every upstream function.
+                if policy.max_latency.is_some()
+                    && !path[..path.len() - 1].iter().all(|&address| {
+                        let Some(dev) = self.device(address) else {
+                            return false;
+                        };
+                        dev.pcie_capability().is_some_and(|(cap, flags)| {
+                            flags.read(Flags::VERSION) >= 2
+                                && cap + PCI_EXP_DEVCTL2 + 2 <= 0x100
+                                && DevCtl2::LTR.is_set(dev.read16(cap + PCI_EXP_DEVCTL2))
+                        })
+                    })
+                {
+                    policy.max_latency = None;
+                }
+                report.aspm_configured += u32::from(fabric.aspm(port, policy));
+            }
         }
         // Last, for what retraining the links logged.
         if policy.clear_aer_status {
