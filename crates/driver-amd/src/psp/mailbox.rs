@@ -374,8 +374,10 @@ impl<T: C2pTransport> Mailbox<T> {
         Reg::<T>::new(&self.transport, C2pReg::BufHi).set((buffer >> 32) as u32);
         // The buffer must be in memory before the PSP sees the command.
         fence(Ordering::SeqCst);
-        // READY is written 0 ("clear the ready bit", GN `ffcf4e08`).
-        self.cmd().write(C2P_CMD::COMMAND.val(id.into()));
+        // READY is written 0 ("clear the ready bit", GN `ffcf4e08`); preserve
+        // status/flag bits [30:24] as AGESA's C2P sender does.
+        let preserved = self.cmd().get() & 0x7f00_0000;
+        self.cmd().set(preserved | (u32::from(id) << 16));
         // The native RV/ZP flows also wait for READY again.
         let value = match self.generation {
             Variant::Rv | Variant::Zp => self.wait(timer, Wait::Done, ready)?,

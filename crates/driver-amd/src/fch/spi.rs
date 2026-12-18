@@ -6,11 +6,13 @@
 //! [`reset`] is PEI task af43, identical on all three SP3 generations at
 //! the donor defaults (FCH_SP3 §3.1); speed and read mode are policy (§8,
 //! Rome PCD 0xDB/0xDC/0xDD).
-use super::{FchHw, SPI_BASE, lpc};
+use super::{FchHw, HFP_SPI_BASE, SPI_BASE, lpc};
 use crate::cpu::Silicon;
 use crate::window::{At, Window, update};
 #[cfg(feature = "spi-flash")]
 pub mod flash;
+#[cfg(feature = "smm")]
+pub mod smm;
 
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 use tock_registers::register_bitfields;
@@ -21,6 +23,10 @@ register_bitfields![u32,
         BIT16 OFFSET(16) NUMBITS(1) [],
         READ_MODE_LOW OFFSET(18) NUMBITS(1) [],
         BIT19 OFFSET(19) NUMBITS(1) [],
+        /// Write-0-only: software access to the lower 512 KiB ROM window.
+        ACCESS_ROM_EN OFFSET(22) NUMBITS(1) [],
+        /// Write-0-only: host/coprocessor access to the BIOS ROM window.
+        HOST_ACCESS_ROM_EN OFFSET(23) NUMBITS(1) [],
         ARB_WAIT_COUNT OFFSET(24) NUMBITS(3) [],
         READ_MODE_HIGH OFFSET(29) NUMBITS(2) [],
         BUSY OFFSET(31) NUMBITS(1) []
@@ -45,6 +51,8 @@ register_bitfields![u32,
 register_bitfields![u8,
     /// SPIx1D FCH::ITF::SPI::AltSPICS.
     pub AltSpiCs [
+        /// Alternate SPI chip-select (`0` = CS1 / BIOS ROM, `2` = disconnected).
+        ALT_SPI_CS_EN OFFSET(0) NUMBITS(2) [],
         WRITE_BUFFER_EN OFFSET(2) NUMBITS(1) [],
         PROTECT_EN0 OFFSET(3) NUMBITS(1) [],
         PROTECT_EN1 OFFSET(4) NUMBITS(1) [],
@@ -71,18 +79,63 @@ register_bitfields![u16,
     pub Spi100HostPrefetch [
         HOST_BURST_EN OFFSET(14) NUMBITS(1) [],
         RD4DW_EN_HOST OFFSET(15) NUMBITS(1) []
+    ],
+    /// SPIxFC `SPI_MISC_CNTRL` (16 bits): SPI100 ownership semaphores.
+    pub MiscCntrl [
+        /// Ring 0 BIOS lock semaphore.
+        BIOS_LOCKED OFFSET(3) NUMBITS(1) [],
+        /// Host BIOS owns SPI mutex.
+        HBIOS_OWNS OFFSET(5) NUMBITS(1) [],
+        /// Host fingerprint/coprocessor owns SPI mutex.
+        HFP_OWNS OFFSET(9) NUMBITS(1) [],
+        /// PSP owns SPI mutex.
+        PSP_OWNS OFFSET(10) NUMBITS(1) []
     ]
 ];
+
+/// JEDEC SFDP RPMC parameters probed before SMM install (`num_counters == 0` when unsupported).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RpmcCaps {
+    /// RPMC OP1 write opcode (typically `0x9b`).
+    pub op1: u8,
+    /// RPMC OP2 read opcode (typically `0x96`).
+    pub op2: u8,
+    /// Number of 32-bit monotonic counters (`0` means RPMC unavailable).
+    pub num_counters: u8,
+    /// `1` to poll OP2 extended status bit 0, `0` to poll `RDSR` WIP bit 0.
+    pub poll_op2: u8,
+}
+
+impl RpmcCaps {
+    /// Sentinel indicating no RPMC support.
+    pub const NONE: Self = Self {
+        op1: 0,
+        op2: 0,
+        num_counters: 0,
+        poll_op2: 0,
+    };
+
+    /// Whether the SPI flash advertises RPMC support.
+    pub const fn is_supported(self) -> bool {
+        self.num_counters > 0 && self.op1 != 0 && self.op2 != 0
+    }
+}
 
 pub const CNTRL0: At<u32, Cntrl0::Register> = At::new(SPI_BASE);
 pub const CNTRL1: At<u32, Cntrl1::Register> = At::new(SPI_BASE + 0x0c);
 pub const ALT_SPI_CS: At<u8, AltSpiCs::Register> = At::new(SPI_BASE + 0x1d);
+/// HFP SPI controller `SPICntrl0` (`0xFEC1_1000`, `SMN 0x02DC_7000`).
+pub const HFP_CNTRL0: At<u32, Cntrl0::Register> = At::new(HFP_SPI_BASE);
+/// HFP SPI controller `AltSPICS` (`0xFEC1_101D`, `SMN 0x02DC_701D`).
+pub const HFP_ALT_SPI_CS: At<u8, AltSpiCs::Register> = At::new(HFP_SPI_BASE + 0x1d);
 pub const SPI100_ENABLE: At<u16, Spi100Enable::Register> = At::new(SPI_BASE + 0x20);
 /// The byte of [`SPI100_ENABLE`] the Zeppelin vendor code writes.
 pub const SPI100_ENABLE_BYTE: At<u8, Spi100EnableByte::Register> = At::new(SPI_BASE + 0x20);
 pub const SPI100_SPEED: At<u16, Spi100Speed::Register> = At::new(SPI_BASE + 0x22);
 pub const SPI100_HOST_PREFETCH: At<u16, Spi100HostPrefetch::Register> = At::new(SPI_BASE + 0x2c);
 pub const STATUS: At<u32, Status::Register> = At::new(SPI_BASE + 0x4c);
+pub const MISC_CNTRL: At<u16, MiscCntrl::Register> = At::new(SPI_BASE + 0xfc);
 /// D14F3x50 + 4n: ROM protect range n.
 const fn rom_protect(index: u8) -> At<u32, RomProtect::Register> {
     At::new(0x50 + 4 * index as u32)
@@ -226,6 +279,21 @@ pub fn lock<H: FchHw>(hw: &H) {
     hw.mmio().at(ALT_SPI_CS).modify(AltSpiCs::PROTECT_LOCK::SET);
 }
 
+/// Lock the Host Fingerprint (HFP) SPI controller (`0xFEC1_1000`, SMN
+/// `0x02DC_7000`) off the BIOS ROM chip select (openSIL `FchHwAcpiHfpInit`).
+///
+/// Switches `AltSPICS[1:0]` away from CS0 (`2`) and clears the write-0-once
+/// `SPICntrl0[23:22]` ROM access bits. The Phoenix PSP interface driver
+/// enforces both predicates during `BootDone` (C2P `0x06`) and halts with
+/// `PORT80: 8072` if either allows BIOS ROM access.
+pub fn lock_hfp_rom_access<H: FchHw>(hw: &H) {
+    let mmio = hw.mmio();
+    mmio.at(HFP_ALT_SPI_CS)
+        .modify(AltSpiCs::ALT_SPI_CS_EN.val(2));
+    mmio.at(HFP_CNTRL0)
+        .modify(Cntrl0::ACCESS_ROM_EN::CLEAR + Cntrl0::HOST_ACCESS_ROM_EN::CLEAR);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +317,15 @@ mod tests {
         assert_eq!(spi.get(BASE + 0x2c, 2), 0x4000);
         let ba = hw.pci.0.borrow().config[&(0, 0x14, 3, 0xb8)] >> 16;
         assert_eq!(ba & 0x180, 0x180);
+    }
+
+    #[test]
+    fn lock_hfp_clears_rom_access_and_selects_cs2() {
+        let hw = fch();
+        hw.mmio.put(HFP_SPI_BASE, 4, 0x0fc0_0000);
+        hw.mmio.put(HFP_SPI_BASE + 0x1d, 1, 0x98);
+        lock_hfp_rom_access(&hw);
+        assert_eq!(hw.mmio.get(HFP_SPI_BASE, 4), 0x0f00_0000);
+        assert_eq!(hw.mmio.get(HFP_SPI_BASE + 0x1d, 1), 0x9a);
     }
 }

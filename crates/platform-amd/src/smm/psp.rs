@@ -95,8 +95,12 @@ pub(crate) fn register<T: C2pTransport>(
     let cpu = unsafe { NativeMsr::new() };
     let p2c = P2C.0.get();
     let page = c2p();
-    // SAFETY: SMRAM static, owned by the rendezvous owner.
-    unsafe { p2c::ready(p2c.cast()) };
+    // SAFETY: SMRAM static, owned by the rendezvous owner; flush READY to DRAM
+    // before SmmInfo hands the P2C address to the PSP.
+    unsafe {
+        p2c::ready(p2c.cast());
+        fstart_arch::x86::writeback_invalidate_caches();
+    };
     let smm_info = SmmInfo::new(
         cpu.reg(SMM_ADDR).get(),
         cpu.reg(SMM_MASK).get(),
@@ -164,6 +168,27 @@ pub(crate) fn answer<W: Window>(acpi: &W, pending: &smi::Pending) -> u32 {
             P2C.0.get().cast(),
             fstart_arch::x86::writeback_invalidate_caches,
             || smi::acknowledge_psp(acpi),
+        )
+    };
+    ANSWERED.store(true, Ordering::Release);
+    command
+}
+
+/// As [`answer`], with an optional [`p2c::SpiNv`] backend for `0x83..=0x86`.
+#[inline(always)]
+pub(crate) fn answer_with<W: Window, S: p2c::SpiNv>(
+    acpi: &W,
+    pending: &smi::Pending,
+    spi: Option<&mut S>,
+) -> u32 {
+    pending.acknowledged(source::PSP);
+    // SAFETY: the P2C static is SMRAM owned by the rendezvous owner; ring 0.
+    let command = unsafe {
+        p2c::answer_with(
+            P2C.0.get().cast(),
+            fstart_arch::x86::writeback_invalidate_caches,
+            || smi::acknowledge_psp(acpi),
+            spi,
         )
     };
     ANSWERED.store(true, Ordering::Release);

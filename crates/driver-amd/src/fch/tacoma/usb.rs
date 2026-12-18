@@ -56,15 +56,11 @@ register_bitfields![u32,
     pub Guard [
         SKIP_CONTROLLERS OFFSET(9) NUMBITS(1) [],
         SKIP_PHY OFFSET(10) NUMBITS(1) []
-    ],
-    /// An NBIF function's strap: EXIST.
-    pub Strap [EXIST OFFSET(28) NUMBITS(1) []],
-    /// IOHC bridge control of a USB4 router's PCIe tunnel bridge.
-    pub BridgeControl [
-        BRIDGE_DISABLE OFFSET(0) NUMBITS(1) [],
-        CONFIG_DISABLE OFFSET(2) NUMBITS(1) []
     ]
 ];
+
+pub use crate::nbio::iohc::IohcBridgeCntl as BridgeControl;
+pub use crate::nbio::nbif::FUNC_STRAP0 as Strap;
 
 pub const GUARD: SmnReg<Guard::Register> = SmnReg::new(0x0381_0a84);
 /// The NBIF straps of HC0, HC1, HC3, HC4 and the routers 0 and 1.
@@ -433,7 +429,7 @@ fn hide(smn: &impl SmnAccess, strap: SmnReg<Strap::Register>) -> Result<(), Erro
 fn bridge_off(smn: &impl SmnAccess, r: usize) -> Result<(), Error> {
     read(smn, TUNNEL_BRIDGE[r])?;
     smn.reg(TUNNEL_BRIDGE[r])
-        .modify(BridgeControl::BRIDGE_DISABLE::SET + BridgeControl::CONFIG_DISABLE::SET);
+        .modify(BridgeControl::BRIDGE_DIS::SET + BridgeControl::CFG_DIS::SET);
     Ok(())
 }
 

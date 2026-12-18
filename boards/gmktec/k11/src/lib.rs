@@ -21,6 +21,8 @@ use fstart_platform_amd::phoenix::{self, Config, FchConfig};
 
 /// How the K11 wires the Phoenix blocks.
 pub static CONFIG: Config = Config {
+    // Free lower-page space in the 260514 donor.
+    flash: phoenix::Flash::new(0xa4_4000, 0x1_0000, 0x3_0000),
     fch: FchConfig {
         // FCH UART0 (TX GPIO143, RX GPIO141). The vendor firmware leaves
         // these pads GPIOs; whether they reach test points is unknown.
@@ -64,6 +66,7 @@ pub static CONFIG: Config = Config {
             pic: 3,
             apic: 3,
         }],
+        memory_restore_signoff: true,
     },
     // The vendor's DDI list for model row 0 (AmdCpmDisplayFeaturePeim):
     // DP, HDMI, two USB-C DP ports, DDI4 unused.
@@ -103,6 +106,7 @@ impl fstart_platform_amd::board::Board for Board {
         &[fstart_platform_amd::board::SocId::Phoenix];
     /// Eight cores of two threads (Hawk Point's one CCX).
     const MAX_CPUS: u16 = 16;
+    const PHOENIX: Option<&'static Config> = Some(&CONFIG);
 
     /// No board devices in the tables yet: the SoC's.
     fn acpi_board() -> fstart_platform_amd::acpi::Board {

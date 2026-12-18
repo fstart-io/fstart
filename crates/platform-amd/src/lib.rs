@@ -4,8 +4,8 @@
 //! composes the driver's IP blocks into its silicon init ([`soc::Init`]),
 //! which the phases of the flow ([`flow`]) call, and says what the flow's
 //! services need of it ([`flow::Soc`]): [`picasso`], [`zeppelin`],
-//! [`naples`], [`rome`], [`milan`], [`genoa`], [`siena`], [`turin`] and,
-//! up to its checkpoint, [`phoenix`].
+//! [`naples`], [`rome`], [`milan`], [`genoa`], [`siena`], [`turin`], and
+//! [`phoenix`].
 //! The SoCs made of dies share their part of that ([`noncar`]), the SoCs
 //! of the SP3 socket theirs ([`sp3`]), and Genoa and Siena their I/O die's
 //! ([`rs`]); a board's paired SP5 flash carries Genoa and Turin ([`sp5`]).

@@ -2,9 +2,7 @@
 //! What the Tacoma FCH's vendor DXE does at ReadyToBoot (FchTacomaDxe
 //! `FchInitLate`, the same executable on the Framework 16 and 13, and the
 //! K11's; `silicon-dxe-smm/opus` §4), each its own step for the flow's
-//! late hooks: the USB NBIF straps ([`usb_straps`]), PMxA0 ([`pm_a0`]),
-//! and the ABL's memory-context-restore sign-off in CMOS bank 2
-//! ([`memory_restore_signoff`], AmdMemRestoreDxe).
+//! late hooks: the USB NBIF straps ([`usb_straps`]) and PMxA0 ([`pm_a0`]).
 use crate::smn::{SmnAccess, SmnReg};
 use crate::window::{Window, update};
 use tock_registers::interfaces::{Readable, Writeable};
@@ -39,13 +37,4 @@ pub fn pm_a0(acpi: &impl Window, policy: u32) {
         !PM_A0_KEEP,
         policy & !PM_A0_KEEP,
     );
-}
-
-/// CMOS bank 2 (72h/73h).
-const BANK2: u16 = 0x72;
-/// ReadyToBoot (AmdMemRestoreDxe `0x88b`): CMOS bank 2 index 0Dh bit 0
-/// cleared, bit 2 set: the ABL may restore the memory context next boot.
-pub fn memory_restore_signoff(io: &impl Window) {
-    let byte = crate::fch::indexed_io::<_, ()>(io, BANK2, 0x0d);
-    byte.set(byte.get() & !0x01 | 0x04);
 }

@@ -28,7 +28,10 @@ use rflasher_internal::{
 };
 
 use crate::fch::SPI_BASE;
+use crate::fch::spi::{MiscCntrl, RpmcCaps};
 use embedded_hal::delay::DelayNs;
+use fstart_core::mmio::MmioReadWrite;
+use tock_registers::interfaces::{ReadWriteable, Readable};
 
 /// Highest address a 3-byte command reaches.
 const LIMIT_3BYTE: u32 = 16 << 20;
@@ -147,6 +150,42 @@ impl<D: DelayNs + Copy> HostAccess for Host<D> {
     }
 }
 
+/// RAII guard that claims `SPI_MISC_CNTRL.HBIOS_OWNS` (SPI100 offset `0xfc`,
+/// bit 5) around a normal-mode SPI100 transaction so an SMM P2C SMI sees
+/// `controller_busy() == true` and returns `SPI_BUSY` instead of colliding
+/// with an in-flight read, erase, or program.
+struct HostLock;
+
+impl HostLock {
+    /// Claim `HBIOS_OWNS` if no other owner (`BIOS_LOCKED`, `PSP_OWNS`,
+    /// `HFP_OWNS`) holds SPI100.
+    ///
+    /// # Safety
+    /// SPI100 is decoded at [`SPI_BASE`].
+    unsafe fn acquire() -> Result<Self, ServiceError> {
+        // SAFETY: caller guarantees SPI100 is decoded at `SPI_BASE`.
+        let reg =
+            unsafe { &*((SPI_BASE + 0xfc) as *const MmioReadWrite<u16, MiscCntrl::Register>) };
+        if reg.is_set(MiscCntrl::BIOS_LOCKED)
+            || reg.is_set(MiscCntrl::PSP_OWNS)
+            || reg.is_set(MiscCntrl::HFP_OWNS)
+        {
+            return Err(ServiceError::Timeout);
+        }
+        reg.modify(MiscCntrl::HBIOS_OWNS::SET);
+        Ok(Self)
+    }
+}
+
+impl Drop for HostLock {
+    fn drop(&mut self) {
+        // SAFETY: `HostLock` is only constructed when SPI100 is decoded at `SPI_BASE`.
+        let reg =
+            unsafe { &*((SPI_BASE + 0xfc) as *const MmioReadWrite<u16, MiscCntrl::Register>) };
+        reg.modify(MiscCntrl::HBIOS_OWNS::CLEAR);
+    }
+}
+
 /// One flash region through the SPI100 command engine.
 pub struct Flash<D: DelayNs + Copy> {
     controller: Spi100Controller<Host<D>>,
@@ -161,14 +200,17 @@ impl<D: DelayNs + Copy> Flash<D> {
     /// caller read through the ROM window) in the part's address mode.
     ///
     /// # Safety
-    /// The FCH decodes the SPI100 registers at [`SPI_BASE`] and nothing else
-    /// uses the command engine while this exists. The caller runs from RAM.
+    /// The FCH decodes the SPI100 registers at [`SPI_BASE`] and no other
+    /// normal-mode code uses the command engine while this exists (SMM P2C
+    /// arbitrates via `SPI_MISC_CNTRL.HBIOS_OWNS`). The caller runs from RAM.
     pub unsafe fn new(
         delay: D,
         extent: Extent,
         probe: u32,
         expected: &[u8],
     ) -> Result<Self, ServiceError> {
+        // SAFETY: caller guarantees SPI100 is decoded at `SPI_BASE`.
+        let _lock = unsafe { HostLock::acquire()? };
         let host = Host {
             delay: Cell::new(delay),
         };
@@ -235,6 +277,11 @@ impl<D: DelayNs + Copy> Flash<D> {
         self.addressing.is_some()
     }
 
+    /// Whether [`Self::new`] selected 4-byte SPI addressing.
+    pub fn is_4byte(&self) -> bool {
+        matches!(self.addressing, Some(CommandAddressing::FourByte))
+    }
+
     pub fn extent(&self) -> Extent {
         self.extent
     }
@@ -242,12 +289,62 @@ impl<D: DelayNs + Copy> Flash<D> {
     fn addressing(&self) -> Result<CommandAddressing, ServiceError> {
         self.addressing.ok_or(ServiceError::NotSupported)
     }
+
+    /// Probe the SPI flash SFDP RPMC parameter table (`0xff03`) in normal mode
+    /// before SMM installation.
+    pub fn probe_rpmc(&mut self) -> RpmcCaps {
+        const SFDP_MAGIC: [u8; 4] = *b"SFDP";
+        const SFDP_RPMC_ID_LSB: u8 = 0x03;
+        const SFDP_RPMC_ID_MSB: u8 = 0xff;
+        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
+        let Ok(_lock) = (unsafe { HostLock::acquire() }) else {
+            return RpmcCaps::NONE;
+        };
+        let mut read_sfdp = |addr: u32, buf: &mut [u8]| -> bool {
+            let mut cmd = SpiCommand::read_3b(opcodes::RDSFDP, addr, buf).with_dummy_cycles(8);
+            self.controller.execute(&mut cmd).is_ok()
+        };
+        let mut hdr = [0u8; 8];
+        if !read_sfdp(0, &mut hdr) || hdr[..4] != SFDP_MAGIC {
+            return RpmcCaps::NONE;
+        }
+        let nph = usize::from(hdr[6]) + 1;
+        for i in 0..nph.min(16) {
+            let mut ph = [0u8; 8];
+            if !read_sfdp(8 + (i as u32) * 8, &mut ph) {
+                return RpmcCaps::NONE;
+            }
+            if ph[0] == SFDP_RPMC_ID_LSB && ph[7] == SFDP_RPMC_ID_MSB && ph[2] == 1 && ph[3] == 2 {
+                let ptr = u32::from_le_bytes([ph[4], ph[5], ph[6], 0]);
+                let mut table = [0u8; 8];
+                if !read_sfdp(ptr, &mut table) {
+                    return RpmcCaps::NONE;
+                }
+                let config = table[0];
+                // Bit 1: counter size (0 = 32-bit).
+                if config & (1 << 1) != 0 {
+                    return RpmcCaps::NONE;
+                }
+                let poll_op2 = u8::from(config & (1 << 2) == 0);
+                let num_counters = ((config >> 4) & 0x0f) + 1;
+                return RpmcCaps {
+                    op1: table[1],
+                    op2: table[2],
+                    num_counters,
+                    poll_op2,
+                };
+            }
+        }
+        RpmcCaps::NONE
+    }
 }
 
 impl<D: DelayNs + Copy> FlashRegion for Flash<D> {
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
         let address = self.extent.address(offset, bytes.len())?;
         let addressing = self.addressing()?;
+        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
+        let _lock = unsafe { HostLock::acquire()? };
         now(spi25::read_with_addressing(
             &mut self.controller,
             opcodes::READ,
@@ -260,6 +357,8 @@ impl<D: DelayNs + Copy> FlashRegion for Flash<D> {
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
         let address = self.extent.address(offset, bytes.len())?;
         let addressing = self.addressing()?;
+        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
+        let _lock = unsafe { HostLock::acquire()? };
         let mut done = 0;
         while done < bytes.len() {
             let at = address + done as u32;
@@ -284,6 +383,8 @@ impl<D: DelayNs + Copy> FlashRegion for Flash<D> {
         if !address.is_multiple_of(ERASE_SIZE) || !length.is_multiple_of(ERASE_SIZE) {
             return Err(ServiceError::InvalidParam);
         }
+        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
+        let _lock = unsafe { HostLock::acquire()? };
         for sector in (address..address + length).step_by(ERASE_SIZE as usize) {
             now(spi25::erase_block(
                 &mut self.controller,

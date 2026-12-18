@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Phoenix silicon init as the steps of [`Init`], up to its checkpoint:
+//! Phoenix silicon initialization through [`Init`]:
 //! [`Init::init_fch`] checks the SMU, routes the root complex and runs the
 //! NBIO early init ([`super::fabric`]), logs the memory map, sets up the
 //! FCH, the board's early GPIOs and the eSPI link and stages the USB setup
@@ -103,8 +103,7 @@ impl Init for Phoenix {
     }
 
     /// Read as Raven's: the APOB from its header's first entry, without the
-    /// server SoCs' hole types. The flow uses no PSP mailbox before the
-    /// checkpoint.
+    /// server SoCs' hole types. The late PSP session uses its MMIO BAR.
     fn psp(_: &Hw<Self>) -> psp::Variant {
         psp::Variant::Rv
     }
@@ -264,8 +263,13 @@ impl Init for Phoenix {
         super::late::finalize(ctx, &mut state.late)
     }
 
-    /// BootDone (C2P 0x06); a refusal is logged.
+    /// Persist APOB NV + CMOS memory-context-restore sign-off (matching
+    /// `rs/init.rs`: sign-off happens once the boot is ready for the payload),
+    /// then the PSP BootDone hook.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+        if ctx.config.fch.memory_restore_signoff {
+            super::late::keep_memory_context(ctx, &state.late);
+        }
         super::late::boot_done(ctx, &mut state.late);
         Ok(())
     }

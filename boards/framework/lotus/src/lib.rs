@@ -33,6 +33,8 @@ const fn route(source: u8, line: u8) -> Route {
 
 /// How the lotus wires the Phoenix blocks.
 pub static CONFIG: Config = Config {
+    // Free lower-page space in the 4.05 donor: 64 KiB FFS, 192 KiB variables.
+    flash: phoenix::Flash::new(0xa4_4000, 0x1_0000, 0x3_0000),
     fch: FchConfig {
         console_uart: 0,
         early_gpios: &[&gpio::GPIOS, &SCI_PADS],
@@ -51,6 +53,7 @@ pub static CONFIG: Config = Config {
             route(irq::GPIO, 7),
             route(irq::UART0, 3),
         ],
+        memory_restore_signoff: true,
     },
     // The vendor's DDI list ($A26+0x2194, platform ID 0/1): the panel (via
     // the eDP mux), the expansion bay's DP and the three USB-C DP ports.
@@ -92,6 +95,7 @@ impl fstart_platform_amd::board::Board for Board {
         &[fstart_platform_amd::board::SocId::Phoenix];
     /// One complex of eight cores, two threads each.
     const MAX_CPUS: u16 = 16;
+    const PHOENIX: Option<&'static Config> = Some(&CONFIG);
     /// `amd_pstate` as with the vendor's firmware.
     const NATIVE_CPPC: bool = true;
 

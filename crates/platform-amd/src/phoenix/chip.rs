@@ -58,6 +58,8 @@ pub const NBIO: fstart_driver_amd::nbio::phx::Config = fstart_driver_amd::nbio::
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub fch: FchConfig,
+    /// Free space in the donor's lower flash page.
+    pub flash: super::Flash,
     /// What the board wires to each DDI, for the video BIOS amdgpu gets.
     pub ddis: [fstart_driver_amd::gfx::phx::Ddi; fstart_driver_amd::gfx::phx::DDIS],
     /// The version of the SMU's BIOS interface table the image's PMFW
@@ -109,4 +111,8 @@ pub struct FchConfig {
     /// (`fstart_driver_amd::fch::aml::FchAcpi`). Empty leaves the table as
     /// it is.
     pub irq_routes: &'static [fstart_driver_amd::fch::irq::Route],
+    /// Persist APOB NV to flash (when changed) and sign off ABL memory-context
+    /// restore in CMOS bank 1 `0x0D` at `boot_done` (for images that keep the
+    /// vendor APCB).
+    pub memory_restore_signoff: bool,
 }

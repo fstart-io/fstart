@@ -8,8 +8,7 @@
 //! - [`usb_before_training`], before MPIO, and [`usb_after_training`],
 //!   after it (openSIL `InitializeFchUsbTcTp1` and
 //!   `FchUsbAfterPcieTrainingDoneTc`);
-//! - [`ready_to_boot`] and [`memory_restore_signoff`], the vendor's
-//!   ReadyToBoot work;
+//! - [`ready_to_boot`], the vendor's ReadyToBoot work;
 //! - [`smi_config`], the FCH SMI setup for [`crate::soc::DieInit::smi`].
 use super::{Config, Phoenix};
 use crate::soc::{Ctx, Soc as _};
@@ -92,7 +91,9 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
         write(io, index(route.source, Mode::Pic), route.pic);
         write(io, index(route.source, Mode::Apic), route.apic);
     }
-    spi_bar(fch)
+    spi_bar(fch)?;
+    fstart_driver_amd::fch::spi::lock_hfp_rom_access(fch);
+    Ok(())
 }
 
 /// After the board's GPIOs (its eSPI pads): the eSPI link to its EC or
@@ -185,12 +186,6 @@ pub fn ready_to_boot(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     late::usb_straps(&smn(ctx)).map_err(|_| "USB straps")
 }
 
-/// ReadyToBoot, for an image that keeps the vendor's APCB and its
-/// memory-context restore (AmdMemRestoreDxe): sign the restore off.
-pub fn memory_restore_signoff(ctx: &Ctx<'_, Phoenix>) {
-    late::memory_restore_signoff(ctx.hw.fch.io());
-}
-
 /// The FCH's SMI setup: the board's ACPI blocks and SMI command port
 /// (PMx6A, programmed by [`init`]; the FADT's SMI_CMD), fstart's ACPI
 /// enable and disable values, and the sleep path through the SMU's
@@ -203,19 +198,5 @@ pub fn smi_config(config: &Config) -> smi::Config {
         acpi_disable: smi::ACPI_DISABLE,
         gevents: 0,
         version: sx::Version::Tacoma,
-    }
-}
-
-impl crate::soc::DieInit for Phoenix {
-    fn smi(ctx: &Ctx<'_, Self>, _: &Self::State) -> smi::Config {
-        smi_config(ctx.config)
-    }
-
-    fn smm_installed(
-        ctx: &Ctx<'_, Self>,
-        state: &mut Self::State,
-        tseg: &fstart_arch::x86::cpu::amd::smm::InstalledTseg,
-    ) -> Result<(), &'static str> {
-        super::late::smm_installed(ctx, &mut state.late, tseg)
     }
 }

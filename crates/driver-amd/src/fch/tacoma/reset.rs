@@ -79,10 +79,11 @@ pub fn acpi_io(acpi: &impl Window, io: &impl Window, board: &AcpiIo) {
 /// The sleep state the system wakes from, from PM1_CNT's SLP_TYP (vendor
 /// `0x09aa810f`): 3 (S3), 4 or 5, `None` from G3 or S0.
 pub fn waking_from(io: &impl Window, ports: &AcpiPorts) -> Option<u8> {
-    match io.read16(u32::from(ports.control) & !1) & 0x1c00 {
-        0x0c00 => Some(3),
-        0x1000 => Some(4),
-        0x1400 => Some(5),
+    let raw = io.read16(u32::from(ports.control) & !1);
+    match crate::fch::acpimmio::Pm1Control::SLP_TYP.read(raw) {
+        3 => Some(3),
+        4 => Some(4),
+        5 => Some(5),
         _ => None,
     }
 }
@@ -180,9 +181,10 @@ pub const I2C_TIMING: crate::fch::i2c::Timing = crate::fch::i2c::Timing {
 /// SD off (openSIL `FchInitEnvSd` with `SdConfig` disabled, which unit 516
 /// ran): its decode and AOAC power. The Framework 16 has no SD host.
 pub fn sd_off(acpi: &impl Window, delay: &mut impl DelayNs) -> Result<(), Error> {
-    update::<u8, _>(acpi, PM + 0xd3, 0x40, 0);
-    update::<u8, _>(acpi, PM + 0xe8, 0x01, 0);
-    power(acpi, crate::fch::acpimmio::AoacDevice::SD.0, false, delay)
+    use crate::fch::acpimmio::{AoacDevice, PM_SD_CONTROL, PM_SD_ENABLE, SdControl, SdEnable};
+    acpi.at(PM_SD_CONTROL).modify(SdControl::LEGACY_SD::CLEAR);
+    acpi.at(PM_SD_ENABLE).modify(SdEnable::ENABLE::CLEAR);
+    power(acpi, AoacDevice::SD.0, false, delay)
 }
 
 /// The HPET (FED00000) and the FCH IOAPIC decoded, HPET MSI on, 32-bit.

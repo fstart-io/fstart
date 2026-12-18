@@ -30,6 +30,8 @@ pub struct Placement<'a> {
     pub apob_destination: u64,
     /// The FFS, at its flash offset.
     pub ffs: Option<(u32, &'a [u8])>,
+    /// Optional reserved NVRAM store `(offset, size, seed)` in the erased region.
+    pub nvram: Option<(u32, u32, Option<&'a [u8]>)>,
 }
 
 /// A 64-bit directory source in the flash-relative mode (AMD #55758 mode 1).
@@ -122,6 +124,47 @@ fn window(offset: u32, size: usize, flash: usize, name: &str) -> Result<Range<us
         .ok_or_else(|| format!("the {name} is empty or outside the flash"))
 }
 
+/// Choose a flash offset for the reset stage (`size` bytes): `preferred` if it
+/// clears the donor's kept PSP firmware and `reserved` windows (FFS/NVRAM),
+/// otherwise the highest 4 KiB-aligned gap in `donor` that fits `size`.
+pub fn fit_reset_offset(
+    donor: &[u8],
+    profile: Profile,
+    preferred: u32,
+    size: usize,
+    reserved: &[Range<usize>],
+) -> Result<u32, String> {
+    let vendor = firmware(donor, profile)?;
+    let mut occupied: Vec<Range<usize>> =
+        vendor.kept.iter().chain(reserved.iter()).cloned().collect();
+    occupied.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(occupied.len());
+    for range in occupied {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    if let Ok(win) = window(preferred, size, donor.len(), "stage")
+        && clear_of(&merged, &win, "stage").is_ok()
+    {
+        return Ok(preferred);
+    }
+    let mut ceiling = donor.len();
+    for range in merged.iter().rev() {
+        if let Some(start) = ceiling.checked_sub(size).map(|s| s & !0xfff)
+            && start >= range.end
+        {
+            return u32::try_from(start).map_err(|_| "stage offset exceeds 32 bits".into());
+        }
+        ceiling = ceiling.min(range.start);
+    }
+    if let Some(start) = ceiling.checked_sub(size).map(|s| s & !0xfff) {
+        return u32::try_from(start).map_err(|_| "stage offset exceeds 32 bits".into());
+    }
+    Ok(preferred)
+}
+
 /// The image of `donor`'s PSP firmware (as the boot ROM of `profile` reads
 /// it) with `place`'s stage and FFS. Read back before it is returned.
 pub fn compose(donor: &[u8], profile: Profile, place: &Placement<'_>) -> Result<Vec<u8>, String> {
@@ -136,6 +179,26 @@ pub fn compose(donor: &[u8], profile: Profile, place: &Placement<'_>) -> Result<
             clear_of(&vendor.kept, &ffs, "FFS")?;
             clear_of(core::slice::from_ref(&reset), &ffs, "FFS")?;
             Ok::<_, String>((ffs, bytes))
+        })
+        .transpose()?;
+    let nvram = place
+        .nvram
+        .map(|(offset, size, seed)| {
+            if !offset.is_multiple_of(0x1000) || !size.is_multiple_of(0x1000) {
+                return Err("the NVRAM store is not 4 KiB aligned".into());
+            }
+            let range = window(offset, size as usize, donor.len(), "NVRAM")?;
+            clear_of(&vendor.kept, &range, "NVRAM")?;
+            clear_of(core::slice::from_ref(&reset), &range, "NVRAM")?;
+            if let Some((ffs_range, _)) = &ffs {
+                clear_of(core::slice::from_ref(ffs_range), &range, "NVRAM")?;
+            }
+            if let Some(seed) = seed
+                && seed.len() != range.len()
+            {
+                return Err("the NVRAM seed does not match its store size".into());
+            }
+            Ok::<_, String>((range, seed))
         })
         .transpose()?;
 
@@ -159,6 +222,9 @@ pub fn compose(donor: &[u8], profile: Profile, place: &Placement<'_>) -> Result<
     image[reset.clone()].copy_from_slice(place.stage);
     if let Some((range, bytes)) = &ffs {
         image[range.clone()].copy_from_slice(bytes);
+    }
+    if let Some((range, Some(seed))) = &nvram {
+        image[range.clone()].copy_from_slice(seed);
     }
     verify(donor, &image, profile, &vendor, &reset, place)?;
     Ok(image)

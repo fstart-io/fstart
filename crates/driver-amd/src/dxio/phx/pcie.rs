@@ -276,8 +276,13 @@ const ROUTES: [(u8, u32); 20] = [
 const PHYSICAL: [u8; 20] = [
     0, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 16, 6, 7, 8, 9, 10, 17, 18, 19,
 ];
-/// The NBIO IOAPIC's bridge routing registers.
-const IOAPIC_BRIDGE_ROUTE: u32 = 0x1430_0040;
+
+/// The NBIO IOAPIC bridge routing register index programmed by
+/// [`route_interrupts`] for the bridge at `devfn`, or `None` if `devfn` is not
+/// in Phoenix's bridge table.
+pub fn interrupt_route_register(devfn: u8) -> Option<usize> {
+    ROUTES.iter().position(|&(d, _)| d == devfn)
+}
 
 /// The routes for the IOHC's 20 remap registers `devfns`, as `(register,
 /// value)`: openSIL's algorithm, which pairs the n-th devfn found through
@@ -307,8 +312,12 @@ pub fn interrupt_routes(devfns: &[u8; 20]) -> [(u8, u32); 20] {
 /// the remap registers now hold.
 pub fn route_interrupts<P: ConfigRegionAccess>(smn: &Smn<P>) {
     let devfns: [u8; 20] = core::array::from_fn(|i| smn.read32(0x13b1_00b8 + 4 * i as u32) as u8);
+    use tock_registers::interfaces::Writeable;
     for (register, value) in interrupt_routes(&devfns) {
-        smn.write32(IOAPIC_BRIDGE_ROUTE + 4 * u32::from(register), value);
+        smn.reg(crate::nbio::ioapic::br_interrupt_routing(usize::from(
+            register,
+        )))
+        .set(value);
     }
 }
 

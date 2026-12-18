@@ -53,7 +53,9 @@ fn write<F: FchHw>(
         return Err("the entry is smaller than the APOB");
     }
     // SAFETY: the BSP, from DRAM, before the payload gets the controller;
-    // the extent is the directory's entry for this copy.
+    // `Flash` claims `SPI_MISC_CNTRL.HBIOS_OWNS` around each SPI transaction
+    // so SMM P2C returns `SPI_BUSY` instead of colliding. The extent is the
+    // directory's entry for this copy.
     let mut flash = unsafe { Flash::new(clock, extent, probe.0, probe.1) }
         .ok()
         .filter(Flash::writable)
@@ -83,7 +85,6 @@ fn write<F: FchHw>(
 /// failed has the ABL train again, as does anything that goes wrong here:
 /// the sign-off is only for a copy that is in the flash.
 pub(crate) fn keep<F: FchHw>(name: &str, fch: &F, clock: Tsc, apob: &Apob<'_>, media: &Booted) {
-    let context = rtc::extended::<_, rtc::MemoryContext::Register>(fch.io(), rtc::MEMORY_CONTEXT);
     match restore::requested(apob) {
         Ok(true) => {}
         Ok(false) => {
@@ -95,10 +96,21 @@ pub(crate) fn keep<F: FchHw>(name: &str, fch: &F, clock: Tsc, apob: &Apob<'_>, m
             return;
         }
     }
-    if event::all_events(apob)
-        .flatten()
-        .any(|(_, event)| event.fails_memory())
-    {
+    keep_context(name, fch, clock, apob, media);
+}
+
+/// [`keep`] without the `7/3 +0x64` request check, for dies whose ABL leaves
+/// that byte zero even when memory context restore is active (Phoenix:
+/// `AmdPspDxeV2Phx` queries APCB directly rather than `7/3 +0x64`).
+pub(crate) fn keep_context<F: FchHw>(
+    name: &str,
+    fch: &F,
+    clock: Tsc,
+    apob: &Apob<'_>,
+    media: &Booted,
+) {
+    let context = rtc::extended::<_, rtc::MemoryContext::Register>(fch.io(), rtc::MEMORY_CONTEXT);
+    if event::all_events(apob).any(|entry| entry.map_or(true, |(_, event)| event.fails_memory())) {
         context.modify(rtc::MemoryContext::DISCARD::SET);
         fstart_log::warn!("{}: memory errors: the ABL trains the next boot", name);
         return;
@@ -112,20 +124,33 @@ pub(crate) fn keep<F: FchHw>(name: &str, fch: &F, clock: Tsc, apob: &Apob<'_>, m
         .rom
         .get(start..start + extent.size as usize)
         .and_then(|saved| Apob::new(saved, apob.variant()).ok());
-    if saved.is_some_and(|saved| restore::current(apob, &saved)) {
-        fstart_log::info!("{}: the flash holds this boot's memory training", name);
-    } else {
-        fstart_log::info!(
-            "{}: saving the memory training: {:#x} bytes at flash {:#x}",
-            name,
-            apob.bytes().len(),
-            extent.offset
-        );
-        if let Err(why) = write(fch, clock, apob.bytes(), extent, (table, probe)) {
-            fstart_log::error!("{}: memory training not saved: {}", name, why);
-            return;
+    match saved.map(|saved| restore::first_mismatch(apob, &saved)) {
+        Some(None) => {
+            // Matching selected entries does not tell us whether the ABL
+            // restored the cache, or whether the entire APOB is identical.
+            fstart_log::info!("{}: saved APOB training HMACs match", name);
         }
-        fstart_log::info!("{}: memory training saved", name);
+        mismatch => {
+            if let Some(Some((group, kind))) = mismatch {
+                fstart_log::info!(
+                    "{}: flash memory training differs at {:#x}/{:#x}",
+                    name,
+                    group,
+                    kind
+                );
+            }
+            fstart_log::info!(
+                "{}: saving the memory training: {:#x} bytes at flash {:#x}",
+                name,
+                apob.bytes().len(),
+                extent.offset
+            );
+            if let Err(why) = write(fch, clock, apob.bytes(), extent, (table, probe)) {
+                fstart_log::error!("{}: memory training not saved: {}", name, why);
+                return;
+            }
+            fstart_log::info!("{}: memory training saved", name);
+        }
     }
     context.modify(rtc::MemoryContext::BIT0::CLEAR + rtc::MemoryContext::SIGNED_OFF::SET);
 }

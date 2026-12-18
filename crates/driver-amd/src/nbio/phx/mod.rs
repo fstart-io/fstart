@@ -153,25 +153,6 @@ fn apply<P: ConfigRegionAccess>(smn: &Smn<P>, table: &[Record], live: u32) {
     );
 }
 
-/// A PSP window at `base` unless the PSP's own setup decoded it already:
-/// enabled and locked (openSIL `NonPciPspBarInit`). Where it decodes.
-fn map_psp_window<P: ConfigRegionAccess>(
-    smn: &Smn<P>,
-    bar: &iohc::Bar<PspBar::Register>,
-    base: u32,
-) -> Result<u32, Error> {
-    if let Some(decoded) = bar.base_below_4g(smn) {
-        return Ok(decoded);
-    }
-    let low = smn.reg(bar.low).extract();
-    if low.is_set(PspBar::LOCK) {
-        return Err(Error::PspLocked(low.get()));
-    }
-    smn.reg(bar.high).set(0);
-    smn.reg(bar.low).write(iohc::psp_bar(base));
-    Ok(base)
-}
-
 /// The base configuration, IOMMU, IOAPIC and DRAM tops of the NBIO behind
 /// `smn` (bus 0, configuration space `pci`), its blocks at `bars`. Returns
 /// where they decode: a PSP window the PSP decoded already stays.
@@ -199,8 +180,12 @@ pub fn early<P: ConfigRegionAccess + Clone>(
     }
     SMU_BAR.map(smn, bars.smu);
     smn.reg(SMU_BAR.low).modify(SmuBar::LOCK::SET);
-    let ccp = map_psp_window(smn, &CCP_BAR, bars.ccp)?;
-    let psp = map_psp_window(smn, &PSP_BAR, bars.psp)?;
+    let ccp = CCP_BAR
+        .map_or_keep(smn, bars.ccp)
+        .map_err(Error::PspLocked)?;
+    let psp = PSP_BAR
+        .map_or_keep(smn, bars.psp)
+        .map_err(Error::PspLocked)?;
     smn.reg(SYSHUB_USB_SELECT).set(SYSHUB_USB_VC5);
 
     // IOMMU (NbioIommuInit): the BAR in D0F2's capability, then its table.

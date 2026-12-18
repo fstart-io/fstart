@@ -399,11 +399,27 @@ impl AmdAssembly {
             ) => {
                 // Where the vendor's firmware is the composer finds out.
                 let reset_end = end(*reset_offset, self.reset_size)?;
+                if let Some(store) = &self.nvram {
+                    let store_end = end(store.offset, store.size)?;
+                    if store.size == 0
+                        || !store.offset.is_multiple_of(0x1000)
+                        || !store.size.is_multiple_of(0x1000)
+                        || store_end > self.flash_size
+                        || (store.offset < reset_end && store_end > *reset_offset)
+                        || ffs.as_ref().is_some_and(|ffs| {
+                            store.offset < ffs.offset + ffs.size && store_end > ffs.offset
+                        })
+                    {
+                        return Err(
+                            "vendor AMD settings store overlaps flash content or is misaligned"
+                                .into(),
+                        );
+                    }
+                }
                 if image.is_empty()
                     || image.contains('\0')
                     || reset_end > self.flash_size
                     || self.psp.compress_reset
-                    || self.nvram.is_some()
                     || self.shared_memory.is_some()
                     || ffs.as_ref().is_some_and(|ffs| {
                         ffs.offset < reset_end && ffs.offset + ffs.size > *reset_offset
@@ -666,22 +682,39 @@ impl AmdAssembly {
                         self.flash_size
                     ));
                 }
+                let mut reserved = Vec::new();
+                if let Some((w, ffs_bytes)) = self.ffs.as_ref().zip(ffs) {
+                    reserved.push(w.offset as usize..w.offset as usize + ffs_bytes.len());
+                }
+                if let Some(r) = self.nvram {
+                    reserved.push(r.offset as usize..r.offset as usize + r.size as usize);
+                }
+                let resolved_offset = super::vendor::fit_reset_offset(
+                    donor,
+                    self.profile(),
+                    *reset_offset,
+                    stage.len(),
+                    &reserved,
+                )?;
                 let image = super::vendor::compose(
                     donor,
                     self.profile(),
                     &super::vendor::Placement {
                         stage: &stage,
-                        reset_offset: *reset_offset,
+                        reset_offset: resolved_offset,
                         reset_destination: self.reset_destination,
                         apob_destination: self.apob_destination,
                         ffs: self.ffs.as_ref().zip(ffs).map(|(w, ffs)| (w.offset, ffs)),
+                        nvram: self
+                            .nvram
+                            .map(|r| (r.offset, r.size, seed.map(|s| s.bytes.as_slice()))),
                     },
                 )?;
                 let (efs, _) = Flash::new(&image)
                     .with_profile(self.profile())
                     .efs_checked()
                     .map_err(|e| format!("EFS: {e:?}"))?;
-                (0, image, self.flash_size, efs, Some(*reset_offset))
+                (0, image, self.flash_size, efs, Some(resolved_offset))
             }
             Firmware::Packed {
                 files,
