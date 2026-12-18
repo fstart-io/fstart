@@ -100,6 +100,17 @@ pub struct Ddi {
     pub hpd: u8,
 }
 
+impl Ddi {
+    /// A DDI whose AUX and HPD channels match `index`.
+    pub const fn indexed(connector: Connector, index: u8) -> Self {
+        Self {
+            connector,
+            aux: index,
+            hpd: index,
+        }
+    }
+}
+
 /// The DDIs: 0 and 1 the PHYs A and B, 2 and 3 the USB4 PHYs, 4 the USB3
 /// combo PHY.
 pub const DDIS: usize = 5;

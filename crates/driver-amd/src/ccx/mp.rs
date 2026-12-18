@@ -173,7 +173,15 @@ where
             // SAFETY: the staged page is immutable and reserved; serialized.
             Patch::parse(bytes, signature)
                 .and_then(|patch| unsafe {
-                    patch.apply(&msr, bytes.as_ptr() as u64, signature, Load::default())
+                    patch.apply(
+                        &msr,
+                        bytes.as_ptr() as u64,
+                        signature,
+                        Load {
+                            record_for_s3: true,
+                            ..Load::default()
+                        },
+                    )
                 })
                 .is_ok()
         });

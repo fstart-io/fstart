@@ -12,12 +12,28 @@ pub mod pcie;
 pub mod smm;
 use fstart_driver_amd::fch::{
     acpimmio::AcpiPorts,
+    gpio::{Pad, Pull},
     irq::{self, Route},
     tacoma::{reset::AcpiIo, usb},
 };
 use fstart_driver_amd::gfx::phx::{Connector, Ddi};
 use fstart_driver_uart::ns16550::Ns16550Config;
-use fstart_platform_amd::phoenix::{self, Config, FchConfig};
+use fstart_platform_amd::phoenix::{self, Config, FchConfig, mpio::SlotPower};
+
+/// $A10 holds the two slot power outputs low until MPIO's PERST phase.
+const SLOT_PADS: [Pad; 2] = [
+    Pad::output(78, false).pull(Pull::Down),
+    Pad::output(79, false).pull(Pull::Down),
+];
+
+/// MPIO-timed slot power release for the K11.
+pub const SLOT_POWER: SlotPower = SlotPower {
+    pins: &[78, 79],
+    before_power_ms: 10,
+    // Allow the $A80 power-to-reset interval even without an EC.
+    settle_ms: 10,
+    after_reset_ms: 100,
+};
 
 /// How the K11 wires the Phoenix blocks.
 pub static CONFIG: Config = Config {
@@ -27,15 +43,7 @@ pub static CONFIG: Config = Config {
         // FCH UART0 (TX GPIO143, RX GPIO141). The vendor firmware leaves
         // these pads GPIOs; whether they reach test points is unknown.
         console_uart: 0,
-        // $A10 holds the two slot outputs low until the NBIO reset hook.
-        early_gpios: &[],
-        slot_power: Some(phoenix::SlotPower {
-            pins: &[78, 79],
-            before_power_ms: 10,
-            // Allow the $A80 power-to-reset interval even without an EC.
-            settle_ms: 10,
-            after_reset_ms: 100,
-        }),
+        early_gpios: &[&SLOT_PADS],
         // The vendor's PM blocks at 800h (`silicon-pei/opus` §4.1); its
         // SMI command port is a provider token, fstart's is B2h.
         acpi: AcpiIo {
@@ -71,27 +79,18 @@ pub static CONFIG: Config = Config {
     // The vendor's DDI list for model row 0 (AmdCpmDisplayFeaturePeim):
     // DP, HDMI, two USB-C DP ports, DDI4 unused.
     ddis: [
-        ddi(Connector::Dp, 0),
-        ddi(Connector::Hdmi, 1),
-        ddi(Connector::DpTypeC, 2),
-        ddi(Connector::DpTypeC, 3),
-        ddi(Connector::Unused, 4),
+        Ddi::indexed(Connector::Dp, 0),
+        Ddi::indexed(Connector::Hdmi, 1),
+        Ddi::indexed(Connector::DpTypeC, 2),
+        Ddi::indexed(Connector::DpTypeC, 3),
+        Ddi::indexed(Connector::Unused, 4),
     ],
     // The image's PMFW (silicon-pei: the vendor template is version 15).
-    smu_table_version: 15,
+    power: fstart_driver_amd::smu::v13_0_4::power::Config::new(15),
     i2c: &[],
     acp_pin_config: None,
     hda_codecs: &[],
 };
-
-/// DDI `index` with the AUX and HPD of the same index.
-const fn ddi(connector: Connector, index: u8) -> Ddi {
-    Ddi {
-        connector,
-        aux: index,
-        hpd: index,
-    }
-}
 
 /// The console on FCH UART 0. A constant: a UART the FCH doesn't have
 /// fails the build.

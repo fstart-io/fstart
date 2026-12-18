@@ -104,6 +104,11 @@ mod handler {
                 register_psp(&self.config.soc, &self.fch.timer);
             } else if command == fch.acpi_enable || command == fch.acpi_disable {
                 let enable = command == fch.acpi_enable;
+                if enable {
+                    // SAFETY: SMM owns D0F0xB8/BC (`preserving_indices` restores them).
+                    let smn = unsafe { fstart_driver_amd::smn::Smn::new(Ecam) };
+                    fstart_driver_amd::nbio::phx::enable_iohc_power_gating(&smn);
+                }
                 sx::acpi_mode(self.fch, &fch.ports, enable);
                 (self.acpi_mode)(self.fch, enable);
             } else if let Some(bmc) = self.config.bmc {

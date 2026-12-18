@@ -21,6 +21,7 @@ pub mod smm;
 use acpi::{I2C, SCI_PADS};
 use fstart_driver_amd::fch::irq::{self, Route};
 use fstart_driver_amd::gfx::phx::{Connector, Ddi};
+use fstart_driver_amd::smu::v13_0_4::power;
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::phoenix::{self, Config, FchConfig};
 
@@ -39,7 +40,6 @@ pub static CONFIG: Config = Config {
     fch: FchConfig {
         console_uart: 0,
         early_gpios: &[&gpio::GPIOS, &SCI_PADS],
-        slot_power: None,
         acpi: fch::ACPI,
         espi: Some(fch::ESPI),
         i2c: Some(fch::I2C),
@@ -59,27 +59,50 @@ pub static CONFIG: Config = Config {
     // The vendor's DDI list ($A26+0x2194, platform ID 0/1): the panel (via
     // the eDP mux), the expansion bay's DP and the three USB-C DP ports.
     ddis: [
-        ddi(Connector::Edp, 0),
-        ddi(Connector::Dp, 1),
-        ddi(Connector::DpTypeC, 2),
-        ddi(Connector::DpTypeC, 3),
-        ddi(Connector::DpTypeC, 4),
+        Ddi::indexed(Connector::Edp, 0),
+        Ddi::indexed(Connector::Dp, 1),
+        Ddi::indexed(Connector::DpTypeC, 2),
+        Ddi::indexed(Connector::DpTypeC, 3),
+        Ddi::indexed(Connector::DpTypeC, 4),
     ],
-    // The 4.05 image's PMFW (its template, and openSIL's, are version 18).
-    smu_table_version: 18,
+    // BIOS 4.05: PMFW interface 18, $A31 GPIOs and STT calibration.
+    power: power::Config {
+        gpio: power::Gpios::new(&[
+            (7, 0x0004_0301),
+            (0x16, 0x0004_0301),
+            (0x1f, 0x0004_0301),
+            (0x26, 0x0004_0301),
+            (0x27, 0x0004_0301),
+            (0, 0x0000_0700),
+            (0x4e, 0x0002_0200),
+            (0x4f, 0x0002_0200),
+            (0x12, 0x0006_0500),
+            (0x8a, 0x0002_0200),
+        ]),
+        limits: Some(power::Limits {
+            sustained_mw: 40_000,
+            fast_mw: 60_000,
+            slow_mw: 50_000,
+        }),
+        aa_mode: true,
+        sci_gpe: 0x14,
+        tracking: Some(power::Tracking {
+            pcb_sensors: 3,
+            min_power_mw: 40_000,
+            m1: 0x00ce,
+            m2: 0x01f6,
+            c_apu: 0x0acb,
+            alpha_apu: 0x199a,
+            skin_limit_apu: 0x2f00,
+            error_coeff: 0x0021,
+            error_rate_coeff: 0x2666,
+        }),
+        ..power::Config::new(18)
+    },
     i2c: &I2C,
     acp_pin_config: Some(fstart_driver_amd::acp::PinConfig::HdaDmic),
     hda_codecs: &audio::CODECS,
 };
-
-/// DDI `index` with the AUX and HPD of the same index.
-const fn ddi(connector: Connector, index: u8) -> Ddi {
-    Ddi {
-        connector,
-        aux: index,
-        hpd: index,
-    }
-}
 
 /// The console on FCH UART 0.
 pub const CONSOLE: Ns16550Config = phoenix::console(CONFIG.fch.console_uart);

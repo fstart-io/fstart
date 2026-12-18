@@ -53,6 +53,15 @@ pub const L1_EXIT_LATENCY: u16 = 0x10b;
 pub const L0S_EXIT_LATENCY: u16 = 0x10c;
 pub const TEN_BIT_TAG_COMPLETER: u16 = 0x145;
 pub const TEN_BIT_TAG_REQUESTER: u16 = 0x146;
+/// L1 PM Substates per-port straps (openSIL `MpioCfgPointsPhx.c`).
+pub const ASPM_L1_2: u16 = 0x158;
+pub const ASPM_L1_1: u16 = 0x159;
+pub const PM_L1_2: u16 = 0x15a;
+pub const PM_L1_1: u16 = 0x15b;
+pub const L1SS_SUPPORT: u16 = 0x15c;
+pub const L1SS_CM_RESTORE_TIME: u16 = 0x15e;
+pub const L1SS_T_PWR_ON_SCALE: u16 = 0x15f;
+pub const L1SS_T_PWR_ON_VALUE: u16 = 0x161;
 /// Data Link Feature capabilities: local data, exchange enable.
 pub const DLF_LOCAL: u16 = 0x163;
 pub const DLF_EXCHANGE: u16 = 0x164;

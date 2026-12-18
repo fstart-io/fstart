@@ -5,12 +5,12 @@
 // analysis extracted them. Do not edit. Each record ends with its address
 // in the vendor table.
 //! The Phoenix NBIO vendor register tables, in vendor order. The records
-//! the vendor gates on a GNB option PCD are taken at the PCD database
-//! defaults: every option the base table tests (0x41025, 0x41026,
-//! 0x41032-0x41034, 0x4131c, 0x41324, 0x41326, 0x41536, 0x41537) is 0, so
-//! its records are left out; the IOMMU options 0x41021, 0x41022, 0x4102a,
-//! 0x4102b and 0x41039 are 0 and 0x4104d (AVIC) is 0, whose records stay
-//! unconditional. The rest test the NBIO's property ([`super::property`]).
+//! the vendor gates on a GNB option PCD are taken at the FW16 4.05 /
+//! openSIL Phoenix defaults: clock-gating and power-gating PCDs (`0x41021`,
+//! `0x41022`, `0x41025`, `0x41026`, `0x4102a`, `0x4102b`, `0x41032`–`0x41034`,
+//! `0x41039`, `0x4131c`) are 1, while `0x4104d` (AVIC), `0x41324`, `0x41326`,
+//! `0x41536` (NBIF OBFF ctrl) and `0x41537` (NBIF OBFF DMA) are 0. The rest
+//! test the NBIO's property ([`super::property`]).
 use super::Record;
 use super::property::{ALWAYS, IGPU_DISABLED, IOMMU_DISABLED};
 use crate::smn::SmnReg;
@@ -30,7 +30,17 @@ pub const BASE_INIT: &[Record] = &[
     rmw(0x13b1_0230, 0x0000_0003, 0x0000_0001, ALWAYS), // 0x9be3b4e
     rmw(0x13b1_0028, 0x0000_ffff, 0x0000_0006, ALWAYS), // 0x9be3b5c
     rmw(0x13b1_0028, 0x0fff_0000, 0x0006_0000, ALWAYS), // 0x9be3b6a
+    // IOHC/IOAGR/SST clock gating (PCD 0x41025, 0x41026).
+    rmw(0x13b1_0088, 0xffc0_0000, 0x0000_0000, ALWAYS), // 0x9be3b78
+    rmw(0x13b1_008c, 0xffc0_0000, 0x0000_0000, ALWAYS), // 0x9be3b8f
+    rmw(0x15b0_0000, 0xffc0_0000, 0x0000_0000, ALWAYS), // 0x9be3ba6
+    rmw(0x15b0_0004, 0xf000_0000, 0x0000_0000, ALWAYS), // 0x9be3bbd
+    rmw(0x1740_0004, 0x0001_ffc1, 0x0001_3c01, ALWAYS), // 0x9be3bd4
+    rmw(0x1750_0004, 0x0001_ffc1, 0x0001_3c01, ALWAYS), // 0x9be3beb
+    rmw(0x1740_0404, 0x0000_0010, 0x0000_0010, ALWAYS), // 0x9be3c02
+    rmw(0x1750_0404, 0x0000_0010, 0x0000_0010, ALWAYS), // 0x9be3c19
     rmw(0x13b1_4040, 0xffff_ffff, 0x0000_0000, ALWAYS), // 0x9be3c30
+    rmw(0x1430_0100, 0xe000_0000, 0x0000_0000, ALWAYS), // 0x9be3c3e
     rmw(0x1430_0040, 0x001f_0037, 0x0000_0000, ALWAYS), // 0x9be3c55
     rmw(0x1430_0044, 0x001f_0037, 0x0000_0001, ALWAYS), // 0x9be3c63
     rmw(0x1430_0048, 0x001f_0037, 0x0000_0002, ALWAYS), // 0x9be3c71
@@ -91,6 +101,13 @@ pub const BASE_INIT: &[Record] = &[
     rmw(0x1013_100c, 0x0000_0006, 0x0000_0000, IGPU_DISABLED), // 0x9be3f93
     rmw(0x1013_4008, 0x1807_0100, 0x0000_0000, IGPU_DISABLED), // 0x9be3fa5
     rmw(0x1013_4010, 0x0070_0000, 0x0000_0000, IGPU_DISABLED), // 0x9be3fb7
+    // NBIF/SYSHUB clock and power gating (PCD 0x41032-0x41034, 0x4131c) with
+    // donor hysteresis 0x10 in [9:2] (AmdNbioPei FUN_09bd1fa6 / openSIL NbioBaseInitPhx).
+    rmw(0x1013_a21c, 0x0000_03fd, 0x0000_0041, ALWAYS), // 0x9be3fc9
+    rmw(0x0141_1020, 0x0000_0001, 0x0000_0001, ALWAYS), // 0x9be3fe0
+    rmw(0x0141_0020, 0x0000_03fd, 0x0000_0041, ALWAYS), // 0x9be3ff7
+    rmw(0x1013_a0e0, 0x0000_01ff, 0x0000_0110, ALWAYS), // 0x9be400e
+    rmw(0x0140_3c64, 0x0000_01ff, 0x0000_0110, ALWAYS), // 0x9be4025
     rmw(0x1013_4a34, 0x0000_ff00, 0x0000_8000, ALWAYS), // 0x9be403c
     rmw(0x1013_11ac, 0x0000_0001, 0x0000_0001, ALWAYS), // 0x9be404a
     rmw(0x1013_13ac, 0x0000_0001, 0x0000_0001, ALWAYS), // 0x9be4058
@@ -107,6 +124,10 @@ pub const BASE_INIT: &[Record] = &[
     rmw(0x1012_36bc, 0x0000_ffff, 0x0000_0008, ALWAYS), // 0x9be40f2
     rmw(0x1118_047c, 0x0000_0001, 0x0000_0001, ALWAYS), // 0x9be4100
     rmw(0x1128_047c, 0x0000_0001, 0x0000_0001, ALWAYS), // 0x9be410e
+    // NBIF OBFF (0x1013_a1d0 / 0x0141_0040, PCD 0x41536 / 0x41537) and
+    // SYSHUB NGDC/deep sleep (0x0140_3ba8 / 0x0141_2020, PCD 0x41326 / 0x41324)
+    // are 0 on FW16 4.05 and openSIL defaults; setting 0x0141_0040[0] blocks
+    // Phoenix S0i3 entry.
     rmw(0x1013_5210, 0x0040_0000, 0x0040_0000, ALWAYS), // 0x9be4178
     rmw(0x1134_0600, 0x0000_8000, 0x0000_0000, ALWAYS), // 0x9be4186
     rmw(0x1144_0600, 0x0000_8000, 0x0000_0000, ALWAYS), // 0x9be4194
@@ -167,6 +188,22 @@ pub const IOMMU: &[Record] = &[
     rmw(0x1570_00c0, 0x0000_0001, 0x0000_0001, ALWAYS), // 0x9be4bfa
     rmw(0x13f0_130c, 0x0000_07fe, 0x0000_07fe, ALWAYS), // 0x9be4c08
     rmw(0x13f0_1240, 0x0000_0008, 0x0000_0008, ALWAYS), // 0x9be4c16
+    // IOMMU L1/L2 clock and dynamic power gating (PCD 0x41021, 0x41022, 0x4102a, 0x4102b, 0x41039).
+    rmw(0x1480_00cc, 0x807f_bf30, 0x8010_3f30, ALWAYS), // 0x9be4c24
+    rmw(0x1470_00cc, 0x807f_bf30, 0x8010_3f30, ALWAYS), // 0x9be4c3b
+    rmw(0x1490_00cc, 0x807f_bf30, 0x8010_3f30, ALWAYS), // 0x9be4c52
+    rmw(0x14a0_00cc, 0x807f_bf30, 0x8010_3f30, ALWAYS), // 0x9be4c69
+    rmw(0x18e0_00cc, 0x807f_bf30, 0x8010_3f30, ALWAYS), // 0x9be4c80
+    rmw(0x1570_00cc, 0x0000_0007, 0x0000_0000, ALWAYS), // 0x9be4c97
+    rmw(0x13f0_1240, 0x0000_000f, 0x0000_0000, ALWAYS), // 0x9be4cae
+    rmw(0x1570_00f8, 0xffff_ffff, 0x0000_0800, ALWAYS), // 0x9be4cc5
+    rmw(0x1570_0104, 0x0000_0001, 0x0000_0001, ALWAYS), // 0x9be4cdc
+    rmw(0x1570_00d4, 0x0000_0010, 0x0000_0010, ALWAYS), // 0x9be4cf3
+    rmw(0x13f0_1254, 0x0000_0010, 0x0000_0010, ALWAYS), // 0x9be4d0a
+    rmw(0x1570_00d4, 0x0000_0007, 0x0000_0007, ALWAYS), // 0x9be4d21
+    rmw(0x13f0_1254, 0x0000_0007, 0x0000_0007, ALWAYS), // 0x9be4d38
+    rmw(0x1470_00e4, 0x0000_000f, 0x0000_000f, ALWAYS), // 0x9be4d4f
+    rmw(0x1480_00e4, 0x0000_000f, 0x0000_000f, ALWAYS), // 0x9be4d66
     rmw(0x13b1_0034, 0x0000_0001, 0x0000_0000, IOMMU_DISABLED), // 0x9be4d7d
     rmw(0x13f0_1150, 0x0000_0040, 0x0000_0040, ALWAYS), // 0x9be4d8f
     rmw(0x1480_01f4, 0x0006_0000, 0x0000_0000, ALWAYS), // 0x9be4d9d

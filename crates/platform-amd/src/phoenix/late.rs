@@ -15,7 +15,7 @@
 //! The vendor ignores a refused command; here each is fail-closed like the
 //! other SoCs': LockDFReg needs the SMM info (the DF lock breaks device DMA
 //! without it) and a refusal halts before the OS runs unlocked.
-use super::{IOHC, Phoenix};
+use super::{Phoenix, mpio::Trained};
 use crate::acpi::prt;
 use crate::soc::Ctx;
 #[cfg(all(feature = "bundle", target_os = "none"))]
@@ -34,9 +34,6 @@ pub const ACPI_PORTS: AcpiPorts = tacoma::ACPI_PORTS;
 /// The bridges an IOHC routes: NB_PROG_DEVICE_REMAP and
 /// IOAPIC_BR_INTERRUPT_ROUTING each have one register per bridge.
 const BRIDGES: usize = 20;
-/// NB_PROG_DEVICE_REMAP of bridge 0 (openSIL `PHX_IOHC.h`
-/// `IOHCx13b100b8`): the bridge's device and function.
-const DEVICE_REMAP: u32 = IOHC + 0xb8;
 
 /// What the steps after MP keep.
 pub struct Late {
@@ -45,6 +42,7 @@ pub struct Late {
     pub nbio_ioapic: u32,
     /// Die 0's PSP mailbox once it took the SMM info.
     psp: Option<Psp>,
+    pub(super) mpio: Trained,
     /// The INTx routes of the bridges [`ready_to_boot`] found, for `_PRT`.
     pub routes: heapless::Vec<prt::Bridge, BRIDGES>,
     /// Booted lower 16 MiB flash window (ROM2 or ROM3).
@@ -53,10 +51,11 @@ pub struct Late {
 }
 
 impl Late {
-    pub const fn new(nbio_ioapic: u32) -> Self {
+    pub const fn new(nbio_ioapic: u32, mpio: Trained) -> Self {
         Self {
             nbio_ioapic,
             psp: None,
+            mpio,
             routes: heapless::Vec::new(),
             #[cfg(all(feature = "bundle", target_os = "none"))]
             media: None,
@@ -253,10 +252,16 @@ fn psp_session(bar: u32) -> Result<Psp, &'static str> {
     })
 }
 
-/// PCI is enumerated and the fabric routed: LockDFReg (0x1B), where the
-/// vendor sends it. No DF write follows but [`ready_to_boot`]'s, which the
-/// vendor makes after the lock too.
-pub fn after_resources(ctx: &Ctx<'_, Phoenix>, late: &mut Late) -> Result<(), &'static str> {
+/// PCI is enumerated and the fabric routed: MPIO AIM-T NBIF trap (0x21),
+/// S0i3 NVMe endpoint registration (0x25), and LockDFReg (0x1B), where the
+/// vendor sends them at PciEnumerationComplete. No DF write follows but
+/// [`ready_to_boot`]'s, which the vendor makes after the lock too.
+pub fn after_resources(
+    ctx: &Ctx<'_, Phoenix>,
+    late: &mut Late,
+    pci: &PciEcam,
+) -> Result<(), &'static str> {
+    late.mpio.register_nvme(pci, &ctx.clock);
     psp::boot::lock_df(late.psp()?, &ctx.clock).map_err(|(name, error)| {
         let (why, value) = error.parts();
         fstart_log::error!("phoenix: PSP {} failed: {} {:#x}", name, why, value);
@@ -293,7 +298,10 @@ pub fn ready_to_boot(
     let smn = ctx.hw.dies[0].smn();
     late.routes.clear();
     for index in 0..BRIDGES {
-        let devfn = smn.read32(DEVICE_REMAP + 4 * index as u32) as u8;
+        use fstart_driver_amd::{dxio::phx::pcie::remap_register, nbio::iohc::NbProgDeviceRemap};
+        let devfn = smn
+            .reg(remap_register(index))
+            .read(NbProgDeviceRemap::DEVFN) as u8;
         let (device, function) = (devfn >> 3, devfn & 7);
         let bridge = fstart_pci::ecam::EcamDevice::from_devfn(0, devfn);
         if pci.device(bridge.address()).is_none() || bridge.read16(0x0a) != 0x0604 {
@@ -346,6 +354,9 @@ pub fn ready_to_boot(
         unsafe {
             crate::tpm::init_amd_ftpm(bar.into(), late.psp()?, ctx.clock, reset_image, false)?;
         }
+    }
+    if fstart_core::task::block_on(late.mpio.post.enable_clock_gating(&ctx.clock)).is_err() {
+        fstart_log::warn!("phoenix: MPIO ENABLE_CG (0x05) failed");
     }
     Ok(())
 }

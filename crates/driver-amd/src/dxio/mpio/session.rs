@@ -621,11 +621,13 @@ impl<A: SmnAccess> Session<A> {
     /// Send the trained ASKs back unchanged, as openSIL's
     /// `MpioEarlyInitV1` does after training on a SoC without hotplug or
     /// UBM: no UPDATE_LINK.
-    pub(in crate::dxio) async fn return_asks(&mut self, timer: &dyn Timer) -> Result<(), Error> {
+    pub(in crate::dxio) async fn return_asks(
+        mut self,
+        timer: &dyn Timer,
+    ) -> Result<(A, Mailbox), Error> {
         self.require(State::Trained)?;
         self.send_asks(timer).await?;
-        self.state = State::Updated;
-        Ok(())
+        Ok((self.smn, self.mailbox))
     }
 
     /// Release a cold UBM DFC's own PERST# after the board reset. The

@@ -11,29 +11,18 @@
 //! - [`ready_to_boot`], the vendor's ReadyToBoot work;
 //! - [`smi_config`], the FCH SMI setup for [`crate::soc::DieInit::smi`].
 use super::{Config, Phoenix};
-use crate::soc::{Ctx, Soc as _};
+use crate::soc::Ctx;
 use fstart_driver_amd::{
-    ccx::tsc::Tsc,
     fch::{
-        FchHw, SPI_BASE, espi, lpc, smi, sx,
+        FchHw, SPI_BASE, acpimmio, espi, lpc, smi, sx,
         tacoma::{late, reset, usb},
     },
     smn::Smn,
-    smu::{Smu, v13_0_4},
     window::Window,
 };
 use fstart_log::Hex;
 use fstart_pci::ecam::GlobalEcam;
 use tock_registers::interfaces::{ReadWriteable, Readable};
-
-fn smu(ctx: &Ctx<'_, Phoenix>) -> Smu<GlobalEcam, Tsc> {
-    Smu::new(
-        ctx.hw.dies[0].smn(),
-        Phoenix::SMU,
-        ctx.clock,
-        v13_0_4::MESSAGE_COUNT,
-    )
-}
 
 fn smn(ctx: &Ctx<'_, Phoenix>) -> Smn<GlobalEcam> {
     ctx.hw.dies[0].smn()
@@ -63,7 +52,10 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     if reset::sd_off(acpi, &mut delay).is_err() {
         fstart_log::warn!("phoenix: SD didn't power off");
     }
-    reset::hpet(acpi);
+    acpimmio::enable_hpet_ioapic(acpi);
+    reset::clock_gating(acpi);
+    reset::alink_init(fch, &smn(ctx));
+    reset::aoac_shadow_and_zstate_timing(acpi);
     // Route legacy 8254/HPET IRQ0 to FCH IOAPIC pin 2 before programming
     // board overrides; without Misc/Misc0 Linux's IO-APIC timer check panics.
     fstart_driver_amd::fch::irq::legacy_defaults(io);
@@ -145,7 +137,7 @@ fn spi_bar(fch: &impl FchHw) -> Result<(), &'static str> {
 pub fn usb_before_training(ctx: &Ctx<'_, Phoenix>) -> Result<usb::Staged, &'static str> {
     let staged = usb::Usb::new(&ctx.config.fch.usb)
         .map_err(|_| "USB policy")?
-        .before_training(&smn(ctx), &smu(ctx))
+        .before_training(&smn(ctx), &super::smu(ctx))
         .map_err(usb_error)?;
     fstart_log::info!(
         "phoenix: USB staged, {} updates, init {}",
@@ -162,7 +154,10 @@ pub async fn usb_after_training(
     ctx: &Ctx<'_, Phoenix>,
     staged: usb::Staged,
 ) -> Result<(), &'static str> {
-    staged.after_training(&smu(ctx)).await.map_err(usb_error)?;
+    staged
+        .after_training(&super::smu(ctx))
+        .await
+        .map_err(usb_error)?;
     fstart_log::info!("phoenix: USB up");
     Ok(())
 }
@@ -180,6 +175,19 @@ fn usb_error(error: usb::Error) -> &'static str {
 }
 
 /// ReadyToBoot (vendor FchInitLate): the USB functions' NBIF straps.
+/// Program `FCH::MISC::GPPCLKCNTRL` (`0xfed8_0e00`) from the active PCIe
+/// ports' `clk_req` pins (`ClkReq` for each active port, `Off` for unused).
+pub fn gpp_clocks(ctx: &Ctx<'_, Phoenix>, ports: &[fstart_driver_amd::dxio::phx::Port]) {
+    use fstart_driver_amd::fch::acpimmio::{GppClkMode, set_gpp_clocks};
+    let mut modes = [GppClkMode::Off; 7];
+    for port in ports {
+        if let Some(slot) = modes.get_mut(usize::from(port.clk_req)) {
+            *slot = GppClkMode::ClkReq;
+        }
+    }
+    set_gpp_clocks(ctx.hw.fch.acpi(), &modes);
+}
+
 /// PMxA0's board bits are not known for any board yet
 /// ([`late::pm_a0`]).
 pub fn ready_to_boot(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {

@@ -511,7 +511,7 @@ impl<S: Soc> Stage<S, Cpus<S>> {
                 fail::<S>("framebuffer cache policy");
             }
         }
-        if let Err(what) = S::after_resources(&ctx, &mut silicon.state) {
+        if let Err(what) = S::after_resources(&ctx, &mut silicon.state, &pci) {
             fail::<S>(what);
         }
         Stage {

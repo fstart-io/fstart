@@ -31,7 +31,9 @@ register_bitfields![u64,
         /// The TSC counts at the P0 frequency (fixed to 1 from Family 10h).
         TSC_FREQ_SEL OFFSET(24) NUMBITS(1) [],
         /// Core performance boost disable.
-        CPB_DIS OFFSET(25) NUMBITS(1) []
+        CPB_DIS OFFSET(25) NUMBITS(1) [],
+        /// Lock SMM_BASE (MSR C001_0111) once SMM is configured.
+        SMM_BASE_LOCK OFFSET(31) NUMBITS(1) []
     ],
     /// TOP_MEM: DRAM below 4 GiB ends here.
     pub TopMem [

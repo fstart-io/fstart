@@ -575,7 +575,11 @@ impl<V: Variant> Init for Rs<V> {
     /// PSP-trained BMC link) needs it as much as the others: left at its
     /// reset value 0, its MSIs reach the IOMMU as 00:00.0's, which blocks
     /// them (INVALID_DEVICE_REQUEST, posted write to the interrupt range).
-    fn after_resources(_: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
+    fn after_resources(
+        _: &Ctx<'_, Self>,
+        state: &mut State,
+        _: &fstart_pci::PciEcam,
+    ) -> Result<(), &'static str> {
         for socket in 0..state.sockets {
             // Socket 0 ports may have been remapped by MPIO; socket 1 keeps native devfns.
             let ports = if socket == 0 {

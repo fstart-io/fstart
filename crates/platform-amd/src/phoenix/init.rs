@@ -22,7 +22,7 @@ use fstart_driver_amd::{
         tacoma::{EARLY_AOAC, UARTS},
     },
     psp,
-    smu::{Smu, v13_0_4},
+    smu::v13_0_4,
 };
 use fstart_log::Hex;
 use fstart_pci::ecam::GlobalEcam;
@@ -32,6 +32,7 @@ pub struct Chipset {
     /// The root bridge as routed.
     pub(super) routed: Routed,
     pub(super) cpu: super::cpu::Cpus,
+    mpio: super::mpio::Trained,
 }
 
 /// What the late steps keep: the root bridge, the PSP and the bridges'
@@ -119,7 +120,7 @@ impl Init for Phoenix {
         Phoenix::SMU
             .test(&smn, &mut delay)
             .map_err(|_| "SMU test message")?;
-        let smu = Smu::new(smn, Phoenix::SMU, ctx.clock, v13_0_4::MESSAGE_COUNT);
+        let smu = super::smu(ctx);
         let name = brand::read(&smu, v13_0_4::GET_NAME);
         fstart_log::info!("phoenix: {}", brand::as_str(&name).trim_end());
 
@@ -156,13 +157,6 @@ impl Init for Phoenix {
         for table in ctx.config.fch.early_gpios {
             gpio.configure(table, &[]).map_err(|_| "board GPIOs")?;
         }
-        if let Some(power) = ctx.config.fch.slot_power {
-            use fstart_driver_amd::fch::gpio::{Pad, Pull};
-            for &pin in power.pins {
-                let low = Pad::output(pin, false).pull(Pull::Down);
-                gpio.configure(&[low], &[]).map_err(|_| "PCIe slot GPIO")?;
-            }
-        }
         super::fch::espi_link(ctx)?;
         let usb = super::fch::usb_before_training(ctx)?;
         Ok((routed, usb))
@@ -173,10 +167,14 @@ impl Init for Phoenix {
     async fn train_dxio<'a, 'b>(
         ctx: &'a Ctx<'a, Self>,
         (routed, usb): Self::FchUp,
-        ports: Self::Lanes<'b>,
+        lanes: Self::Lanes<'b>,
     ) -> Result<(Routed, super::mpio::Trained), &'static str> {
-        let trained = super::mpio::train(ctx, routed.buses, ports).await?;
+        if lanes.gpp_clocks {
+            super::fch::gpp_clocks(ctx, lanes.ports);
+        }
+        let trained = super::mpio::train(ctx, routed.buses, lanes).await?;
         super::fch::usb_after_training(ctx, usb).await?;
+        super::mpio::usb4_hotplug(&ctx.config.fch.usb);
         Ok((routed, trained))
     }
 
@@ -186,10 +184,10 @@ impl Init for Phoenix {
         trained: (Routed, super::mpio::Trained),
         (): (),
     ) -> Result<Chipset, &'static str> {
-        let (routed, _) = trained;
+        let (routed, mpio) = trained;
         super::gfx::initialize(ctx)?;
-        let cpu = super::cpu::init_smu(ctx, ctx.config.smu_table_version)?;
-        Ok(Chipset { routed, cpu })
+        let cpu = super::cpu::init_smu(ctx)?;
+        Ok(Chipset { routed, cpu, mpio })
     }
 
     fn cpu_driver(
@@ -224,7 +222,7 @@ impl Init for Phoenix {
         let nbio_ioapic = chipset.routed.bars.ioapic;
         Ok(State {
             routed: chipset.routed,
-            late: super::late::Late::new(nbio_ioapic),
+            late: super::late::Late::new(nbio_ioapic, chipset.mpio),
             bsp_apic: u8::try_from(bsp_apic).map_err(|_| "BSP APIC ID")?,
         })
     }
@@ -256,16 +254,22 @@ impl Init for Phoenix {
     }
 
     /// LockDFReg (C2P 0x1B).
-    fn after_resources(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
-        super::late::after_resources(ctx, &mut state.late)
+    fn after_resources(
+        ctx: &Ctx<'_, Self>,
+        state: &mut State,
+        pci: &fstart_pci::PciEcam,
+    ) -> Result<(), &'static str> {
+        super::late::after_resources(ctx, &mut state.late, pci)
     }
 
-    /// The IOAPICs, the vendor's late DF write and the bridges' routes.
     fn ready_to_boot(
         ctx: &Ctx<'_, Self>,
         state: &mut State,
         pci: &fstart_pci::PciEcam,
     ) -> Result<(), &'static str> {
+        if let Err(error) = super::fch::ready_to_boot(ctx) {
+            fstart_log::warn!("phoenix: FCH ready_to_boot: {}", error);
+        }
         super::late::ready_to_boot(ctx, &mut state.late, pci, state.bsp_apic)
     }
 

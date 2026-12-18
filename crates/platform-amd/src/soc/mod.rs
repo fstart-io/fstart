@@ -281,7 +281,11 @@ pub trait Init: Sized + 'static {
         root: &fstart_driver_amd::df::plan::RootBridgePlan,
     );
     /// After the PCI resource allocation.
-    fn after_resources(ctx: &Ctx<'_, Self>, state: &mut Self::State) -> Result<(), &'static str>;
+    fn after_resources(
+        ctx: &Ctx<'_, Self>,
+        state: &mut Self::State,
+        pci: &fstart_pci::PciEcam,
+    ) -> Result<(), &'static str>;
     /// Ready to boot, before the tables: the devices `pci` enumerated are
     /// where they stay.
     fn ready_to_boot(

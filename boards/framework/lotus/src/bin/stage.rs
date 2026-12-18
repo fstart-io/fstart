@@ -28,7 +28,10 @@ fn main() -> ! {
     let stage = stage
         // TODO: the dual-M.2 bay module (EC 0xF50[7:6] = 01 or 10) needs
         // `lotus::pcie::BAY_X4X4`, from the EC's memory map.
-        .train_dxio(&lotus::pcie::BAY_X8)
+        .train_dxio(fstart_platform_amd::phoenix::mpio::Lanes {
+            gpp_clocks: true,
+            ..fstart_platform_amd::phoenix::mpio::Lanes::new(&lotus::pcie::BAY_X8)
+        })
         .init_chipset(())
         .start_cpus()
         .scan_bus()

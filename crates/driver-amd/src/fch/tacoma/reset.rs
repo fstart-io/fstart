@@ -20,10 +20,11 @@
 //! The vendor's AOAC polls and delays are bounded here; its PM timer
 //! delay has no stuck-timer bound.
 use crate::fch::acpimmio::{
-    AOAC_94, AcpiPorts, Aoac94, AoacControl, Decode, IOMUX, IsaControl, PM, PM_ACPI_CPU_CNT,
-    PM_ACPI_GPE0, PM_ACPI_PM_TMR, PM_ACPI_PM1_CNT, PM_ACPI_PM1_EVT, PM_ACPI_PM2_CNT,
-    PM_ACPI_PMA_CNT, PM_ACPI_SMI_CMD, PM_D2, PM_DECODE, PM_ISA_CONTROL, PM_S5_RESET_STATUS,
-    aoac_control, aoac_state,
+    AOAC, AOAC_94, AcpiPorts, Aoac94, AoacControl, CgPllConfig0, ClkGateDCntl, Decode, IOMUX,
+    IsaControl, MISC_CGPLL_CONFIG0, MISC_CLK_GATE_CNTL, PM, PM_ACPI_CPU_CNT, PM_ACPI_GPE0,
+    PM_ACPI_PM_TMR, PM_ACPI_PM1_CNT, PM_ACPI_PM1_EVT, PM_ACPI_PM2_CNT, PM_ACPI_PMA_CNT,
+    PM_ACPI_SMI_CMD, PM_D2, PM_DECODE, PM_ISA_CONTROL, PM_S5_RESET_STATUS, aoac_control,
+    aoac_state,
 };
 use crate::window::{Window, update};
 use embedded_hal::delay::DelayNs;
@@ -187,7 +188,96 @@ pub fn sd_off(acpi: &impl Window, delay: &mut impl DelayNs) -> Result<(), Error>
     power(acpi, AoacDevice::SD.0, false, delay)
 }
 
-/// The HPET (FED00000) and the FCH IOAPIC decoded, HPET MSI on, 32-bit.
-pub fn hpet(acpi: &impl Window) {
-    crate::fch::acpimmio::enable_hpet_ioapic(acpi);
+/// Enable A-Link/B-Link/AB clock gating and S0i3/S3/S5 XTAL, 48 MHz, and USB
+/// PHY clock turn-off for low-power idle (`FCH::MISC::CLKGATEDCNTL`,
+/// `FCH::MISC::CGPLL_CONFIGURATION0`, `FCH::MISC::MISC_CLK_CNTL0`,
+/// `FCH::PM::IsaControl`).
+pub fn clock_gating(acpi: &impl Window) {
+    use crate::fch::acpimmio::{MISC_CLK_CNTL1, MiscClkCntl1};
+    acpi.at(MISC_CLK_GATE_CNTL).modify(
+        ClkGateDCntl::ALINK_GATE_OFF::SET
+            + ClkGateDCntl::BLINK_GATE_OFF::SET
+            + ClkGateDCntl::XTAL_PAD_S0I3_OFF::SET
+            + ClkGateDCntl::XTAL_PAD_S3_OFF::SET
+            + ClkGateDCntl::XTAL_PAD_S5_OFF::SET,
+    );
+    acpi.at(MISC_CGPLL_CONFIG0).modify(
+        CgPllConfig0::CGPLL_S0I3_EN::SET
+            + CgPllConfig0::USB_PHY_CMCLK_S3_DIS::SET
+            + CgPllConfig0::USB_PHY_CMCLK_S0I3_DIS::SET
+            + CgPllConfig0::USB_PHY_CMCLK_S5_DIS::SET,
+    );
+    acpi.at(MISC_CLK_CNTL1)
+        .modify(MiscClkCntl1::BP_X48M0_S0I3_DIS::SET);
+    acpi.at(PM_ISA_CONTROL)
+        .modify(IsaControl::AB_CLK_GATE_EN::SET);
+}
+
+/// Program FCH AOAC shadow SRAM, automatic HPET/PM-timer store/restore, the
+/// 48 MHz S0i3 shadow timer (`SSCx10`, `0xFED8_1110`), and Tacoma Z-state
+/// timings (openSIL `FchHwAcpiAoacInitTc` and `FchHwAcpiZstateTimingTc`).
+pub fn aoac_shadow_and_zstate_timing(acpi: &impl Window) {
+    const SSC_SHADOW_TIMER: u32 = 0x1110;
+    const SHADOW_ADDR: u32 = AOAC + 0x88;
+    const SHADOW_DATA: u32 = AOAC + 0x8c;
+    const SHADOW_HW_INIT_EN: u32 = AOAC + 0x90;
+    const SHADOW_TIMER_CTRL: u32 = AOAC + 0x9c;
+
+    // AOAC shadow SRAM entries: AB (0x01), ACPISMBUS (0x02), LPC (0x04), eSPI (0x1B).
+    for (slot, data) in [
+        (0x0001u16, 0x3926_0080u32),
+        (0x0002, 0x8844_0100),
+        (0x0004, 0x8257_0200),
+        (0x001b, 0x211e_0380),
+    ] {
+        acpi.write16(SHADOW_ADDR, slot);
+        acpi.write32(SHADOW_DATA, data);
+    }
+    let espi_on = acpi.at(aoac_control(super::aoac::ESPI)).get() & (1 << 3) != 0;
+    acpi.write32(SHADOW_HW_INIT_EN, 0x16 | if espi_on { 1 << 27 } else { 0 });
+    acpi.write32(SHADOW_TIMER_CTRL, 0x3);
+    acpi.write32(SSC_SHADOW_TIMER, 0x9);
+
+    // Z-state / S0i3 power-good, PLL, reset and virtual-wire timings.
+    acpi.write32(PM + 0x14, 0x4808_4810);
+    acpi.write32(PM + 0x1c, 0x1804_0801);
+    acpi.write16(PM + 0x20, 0x3820);
+    acpi.write16(PM + 0x24, 0x08a0);
+    acpi.write8(PM + 0x4b, 0x59);
+    acpi.write8(PM + 0x4c, 0x09);
+    acpi.write32(PM + 0xa8, 0x0823_0885);
+    update::<u8, _>(acpi, PM + 0x10, 0x20, 0);
+    update::<u32, _>(acpi, PM + 0xb8, 0, 1 << 21);
+    update::<u32, _>(acpi, PM + 0xbc, 1 << 25, 0);
+    acpi.write8(PM + 0x3f, 0x06);
+    update::<u32, _>(acpi, PM + 0x3c, 0, 1 << 18);
+    update::<u8, _>(acpi, PM + 0x8e, 0xc0, 0);
+    update::<u32, _>(acpi, PM + 0x50, !0xfffe, 0x0100_0001);
+    update::<u32, _>(acpi, AOAC_94.offset, 0x0ff0_0000, 0x03b0_0000);
+}
+
+/// A-Link/B-Link/AB/SDP clock gating and power saving (openSIL `FchAb.c`).
+pub fn alink_init(fch: &impl crate::fch::FchHw, smn: &impl crate::smn::SmnAccess) {
+    use crate::fch::alink;
+    use crate::table;
+    const ABCFG: &[alink::Rmw] = &[
+        table::rmw(0x00090, 1 << 21, 1 << 21),
+        table::rmw(0x00094, 1 << 20, (1 << 20) | 0x00fee),
+        table::rmw(0x10054, 0x00ff_ffff, 0x0000_07ff),
+        table::rmw(0x10060, 1 << 26, 0x0200_0000),
+        table::rmw(0x10090, 1 << 16, 1 << 16),
+        table::rmw(0x00054, 1 << 4, 1 << 4),
+        table::rmw(0x00054, 1 << 24, 1 << 24),
+        table::rmw(0x10054, 3 << 24, 3 << 24),
+        table::rmw(0x00228, (1 << 1) | (1 << 3), (1 << 1) | (1 << 3)),
+        table::rmw(0x00208, 5 << 7, 5 << 7),
+        table::rmw(0x00238, 1 << 10, 1 << 10),
+        table::rmw(0x00208, (1 << 15) | (1 << 22), (1 << 15) | (1 << 22)),
+        table::rmw(0x00180, 1 << 0, 0),
+        table::rmw(0x00184, 1 << 2, 0),
+        table::rmw(0x00180, 0x1f << 8, 0),
+        table::rmw(0x00180, 1 << 5, 0),
+    ];
+    alink::apply(fch.io(), ABCFG);
+    let _ = smn;
 }

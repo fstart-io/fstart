@@ -51,6 +51,7 @@ pub const IOHC: u32 = 0x13b1_0000;
 /// go to the root bridge's non-PCI MMIO ([`fstart_driver_amd::nbio::phx::Bars`]).
 pub const NBIO: fstart_driver_amd::nbio::phx::Config = fstart_driver_amd::nbio::phx::Config {
     iommu: true,
+    mp2: false,
     ioapic_id: 1,
 };
 
@@ -62,9 +63,7 @@ pub struct Config {
     pub flash: super::Flash,
     /// What the board wires to each DDI, for the video BIOS amdgpu gets.
     pub ddis: [fstart_driver_amd::gfx::phx::Ddi; fstart_driver_amd::gfx::phx::DDIS],
-    /// The version of the SMU's BIOS interface table the image's PMFW
-    /// takes: 18 in the Framework 16 4.05 image, 15 in the K11's.
-    pub smu_table_version: u32,
+    pub power: fstart_driver_amd::smu::v13_0_4::power::Config,
     /// The FCH I2C controllers the OS gets, with the devices on them.
     pub i2c: &'static [I2cBus],
     /// Optional ACP 6.3 audio pad mux configuration (`ACP_PIN_CONFIG`).
@@ -81,16 +80,6 @@ pub struct I2cBus {
     pub devices: &'static [crate::board::i2c::Device],
 }
 
-/// Board outputs held low during MPIO configuration and released before
-/// the FCH's PCIe reset lines. Delays are relative to the PERST callout.
-#[derive(Debug, Clone, Copy)]
-pub struct SlotPower {
-    pub pins: &'static [u8],
-    pub before_power_ms: u32,
-    pub settle_ms: u32,
-    pub after_reset_ms: u32,
-}
-
 /// The FCH setup: before and right after the console, and the board's
 /// FCH devices ([`super::fch`]).
 #[derive(Debug, Clone, Copy)]
@@ -99,8 +88,6 @@ pub struct FchConfig {
     pub console_uart: u8,
     /// GPIO tables programmed in [`crate::soc::Init::init_fch`], in order.
     pub early_gpios: &'static [&'static [Pad]],
-    /// Optional slot power sequencing between MPIO configuration and training.
-    pub slot_power: Option<SlotPower>,
     /// The ACPI fixed I/O and SMI command port.
     pub acpi: AcpiIo,
     /// The eSPI link to the board's EC or Super I/O, after the GPIOs.

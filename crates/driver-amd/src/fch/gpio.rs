@@ -66,6 +66,10 @@ impl Pin {
             n => REMOTE_GPIO + 4 * (n - REMOTE_FIRST) as u32,
         }
     }
+    /// SMN address of the pad control dword used by SMU and MPIO.
+    pub const fn smn(self) -> u32 {
+        super::acpimmio::SMN_BASE + self.control()
+    }
     /// Offset of the IOMUX byte in the ACPI-MMIO block.
     pub const fn iomux(self) -> u32 {
         match self.0 {
@@ -525,6 +529,13 @@ impl<W: Window> Gpio<W> {
         }
         self.acpi.at(iomux::at::<u8, ()>(pin.into())).set(function);
         Ok(())
+    }
+    /// The IOMUX function `pin` has selected.
+    pub fn function(&self, pin: u8) -> Result<u8, Error> {
+        if !self.bank.exists(pin) {
+            return Err(Error::InvalidPad);
+        }
+        Ok(self.acpi.at(iomux::at::<u8, ()>(pin.into())).get() & 3)
     }
     /// The control register of `pin`, for vendor sequences that program it
     /// field by field.

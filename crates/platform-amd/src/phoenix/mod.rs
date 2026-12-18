@@ -30,6 +30,18 @@ pub use chip::*;
 use crate::layout::{Layout, Region};
 use fstart_driver_amd::fch::tacoma::UARTS;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
+/// Die 0's SMU mailbox handle for Phoenix.
+pub(super) fn smu(
+    ctx: &crate::soc::Ctx<'_, Phoenix>,
+) -> fstart_driver_amd::smu::Smu<fstart_pci::ecam::GlobalEcam, fstart_driver_amd::ccx::tsc::Tsc> {
+    use crate::soc::Soc as _;
+    fstart_driver_amd::smu::Smu::new(
+        ctx.hw.dies[0].smn(),
+        Phoenix::SMU,
+        ctx.clock,
+        fstart_driver_amd::smu::v13_0_4::MESSAGE_COUNT,
+    )
+}
 
 /// The console on FCH UART `uart`. Evaluated in a constant, as the board's
 /// console is, an index past the FCH's UARTs fails the build.
@@ -185,10 +197,44 @@ const _: () = {
 /// BIOS directory entry 0x61; the PSP may make it up to 256 KiB.
 pub const APOB: Region = Region::new(0x0a20_0000, 0x4_0000);
 
+/// Reserved DRAM buffer size for SMU Smart Trace Buffer (STB) spill-to-DRAM
+/// (16 MiB, matching stock FW16 4.05 `AmdNbioDxe` and Linux `amd_pmc`).
+pub const STB_S2D_SIZE: u64 = 16 * 1024 * 1024;
+
+/// Place the 16 MiB STB spill-to-DRAM buffer directly below TSEG when low
+/// DRAM has room above the APOB.
+pub(super) const fn stb_s2d_base(tseg_base: u64) -> Option<u64> {
+    match tseg_base.checked_sub(STB_S2D_SIZE) {
+        Some(base) if base >= APOB.end() => Some(base),
+        _ => None,
+    }
+}
+
 impl crate::flow::Soc for Phoenix {
     const TSEG_SIZE: u32 = crate::noncar::TSEG_SIZE;
     const PCIE: Option<fstart_pci::pcie::FabricPolicy> =
         Some(fstart_pci::pcie::FabricPolicy::SERVER);
+    fn link_power(
+        state: &State,
+        port: fstart_pci::PciAddress,
+    ) -> Option<fstart_pci::pcie::LinkPower> {
+        use fstart_pci::pcie::{Aspm, Latency, LinkPower};
+        const MAX: Latency = Latency::ns(1_048_576).unwrap();
+        const L1_2: Latency = Latency::ns(1_016_832).unwrap();
+        let mpio = &state.late.mpio;
+        let binding = mpio
+            .ports
+            .iter()
+            .find(|b| port == fstart_pci::address(0, mpio.bus, b.engine.devfn()));
+        // Internal links retain the silicon defaults. A wired port may
+        // restrict both ASPM states and substate support at the root.
+        Some(LinkPower {
+            aspm: binding.map_or(Aspm::L0sL1, |b| b.engine.port.aspm),
+            max_latency: Some(MAX),
+            l1ss_threshold: binding.is_none_or(|b| b.engine.port.l1ss).then_some(L1_2),
+        })
+    }
+
     #[cfg(feature = "media")]
     type Flow = Booted;
     #[cfg(not(feature = "media"))]
@@ -216,7 +262,7 @@ impl crate::flow::Soc for Phoenix {
             top_mem2,
             apob,
             tseg,
-            e820,
+            mut e820,
         } = crate::noncar::dram::<Self>(hw, msr, APOB, LAYOUT.early)?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
         // SAFETY: the probe only reads aligned EFS words in ROM2 and ROM3.
@@ -236,6 +282,9 @@ impl crate::flow::Soc for Phoenix {
         let (ffs, store) = flash.windows(lower);
         let nvram = &media.rom[flash.nvram.base as usize..flash.nvram.end() as usize];
         crate::media::mount(e820.entries(), &LAYOUT, ffs).map_err(|error| error.step())?;
+        if let Some(stb_base) = stb_s2d_base(tseg.base) {
+            crate::media::reserve(&mut e820, stb_base, STB_S2D_SIZE)?;
+        }
         let mut options = fstart_options::Report::new();
         let mut level = fstart_log::max_level();
         crate::options::resolve(
