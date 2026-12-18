@@ -19,7 +19,7 @@ use self::fields::*;
 use fstart_core::mmio::{read32, write32};
 
 use crate::gma::types::{Cpu, PciAddress};
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
@@ -1097,7 +1097,10 @@ impl IntelGm965 {
             return;
         }
         let gtt_base = tolud - 512 * 1024;
-        super::igd::program_gtt_base(bars.gtt_mmio, gtt_base, super::igd::PGETBL_ENABLED);
+        // SAFETY: GTTMMADR was assigned by PCI enumeration and memory decoding
+        // was enabled in `gma_non_display_init`.
+        let gtt_mmio = unsafe { MmioWindow::new(bars.gtt_mmio as usize, IGD_GTTMMADR_SIZE) };
+        super::igd::program_gtt_base(gtt_mmio, gtt_base, super::igd::PGETBL_ENABLED);
     }
 
     /// Hand the IGD to the shared GMA layer for the actual modeset.
@@ -1171,57 +1174,55 @@ impl IntelGm965 {
         (blc_mod << 16) | (blc_mod * duty / 100)
     }
 
-    fn gma_pm_init_post_vbios(&self, gtt_mmio: u64) {
+    fn gma_pm_init_post_vbios(&self, gtt_mmio: MmioWindow) {
         const PP_ON_DELAYS: u32 = 0x61208;
         const PP_OFF_DELAYS: u32 = 0x6120c;
         const PP_DIVISOR: u32 = 0x61210;
         const BLC_PWM_CTL2: u32 = 0x61250;
         const BLC_PWM_CTL: u32 = 0x61254;
         let conf = &self.config.igd;
-        let read = |off| super::igd::mmio_read32(gtt_mmio, off);
-        let write = |off, val| super::igd::mmio_write32(gtt_mmio, off, val);
-        if read(PP_ON_DELAYS) == 0 {
-            write(
+        if gtt_mmio.read32(PP_ON_DELAYS) == 0 {
+            gtt_mmio.write32(
                 PP_ON_DELAYS,
                 ((conf.panel_power_up_delay as u32 & 0x1fff) << 16)
                     | (conf.panel_backlight_on_delay as u32 & 0x1fff),
             );
         }
-        if read(PP_OFF_DELAYS) == 0 {
-            write(
+        if gtt_mmio.read32(PP_OFF_DELAYS) == 0 {
+            gtt_mmio.write32(
                 PP_OFF_DELAYS,
                 ((conf.panel_power_down_delay as u32 & 0x1fff) << 16)
                     | (conf.panel_backlight_off_delay as u32 & 0x1fff),
             );
         }
         if conf.panel_power_cycle_delay != 0 {
-            write(
+            gtt_mmio.write32(
                 PP_DIVISOR,
                 ((self.get_cdclk() / 20_000 - 1) << 8)
                     | (conf.panel_power_cycle_delay as u32 & 0x1f),
             );
         }
-        write(BLC_PWM_CTL2, 1 << 31);
+        gtt_mmio.write32(BLC_PWM_CTL2, 1 << 31);
         if conf.default_pwm_freq == 0 {
-            write(BLC_PWM_CTL, 0x0610_0610);
+            gtt_mmio.write32(BLC_PWM_CTL, 0x0610_0610);
         } else {
-            write(
+            gtt_mmio.write32(
                 BLC_PWM_CTL,
                 self.freq_to_blc_pwm_ctl(conf.default_pwm_freq, conf.duty_cycle),
             );
         }
     }
 
-    fn clear_gtt_table(gtt_mmio: u64) {
+    fn clear_gtt_table(gtt_mmio: MmioWindow) {
         // Match coreboot's non-libgfxinit GM965 path. GTTMMADR BAR0 is
         // 1 MiB total on Crestline: the lower 512 KiB is display MMIO and the
         // upper 512 KiB is the CPU-visible GTT page table. Clear the table so
         // stale firmware entries do not leak into the OS handoff before
         // gtt_setup() enables PGETBL_CTL for native modesetting.
-        super::igd::clear_gtt_table(
-            gtt_mmio + GM965_GTT_PAGE_TABLE_OFFSET as u64,
+        super::igd::clear_gtt_table(gtt_mmio.subwindow(
+            GM965_GTT_PAGE_TABLE_OFFSET as u32,
             GM965_GTT_PAGE_TABLE_SIZE as u32,
-        );
+        ));
     }
 
     fn gm965_igd_init(&self) {
@@ -1286,14 +1287,17 @@ impl IntelGm965 {
             timeout -= 1;
             core::hint::spin_loop();
         }
-        Self::clear_gtt_table(bars.gtt_mmio);
+        // SAFETY: GTTMMADR was assigned by PCI enumeration and memory decoding
+        // is enabled above.
+        let gtt_mmio = unsafe { MmioWindow::new(bars.gtt_mmio as usize, IGD_GTTMMADR_SIZE) };
+        Self::clear_gtt_table(gtt_mmio);
         if self.config.igd.enable_pipe_b {
             let igd_alt = ecam::EcamDevice::new(0, hostbridge::IGD_DEV, hostbridge::IGD_ALT_FUNC);
             if igd_alt.is_present() {
                 igd_alt.or16(hostbridge::PCI_COMMAND, hostbridge::PCI_CMD_MASTER);
             }
         }
-        self.gma_pm_init_post_vbios(bars.gtt_mmio);
+        self.gma_pm_init_post_vbios(gtt_mmio);
         fstart_log::info!("intel-gm965: IGD non-display init complete");
     }
 
@@ -1341,12 +1345,6 @@ impl IntelGm965 {
     /// GM965 romstage completion. Useful for detecting a warm path later.
     pub fn write_coreboot_scratchpad_marker(&self) {
         self.mchbar().write16(mchbar::SSKPD, 0xcafe);
-    }
-}
-
-impl crate::IntelEcamConfig for IntelGm965Config {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
     }
 }
 

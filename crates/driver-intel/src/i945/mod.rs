@@ -25,7 +25,7 @@ use self::fields::*;
 
 use crate::gma::types::{Cpu, PciAddress};
 use crate::ich7::Rcba;
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
@@ -112,6 +112,8 @@ const DEFAULT_BLC_PWM_FREQ: u16 = 180;
 const TPM_ACCESS_0: usize = 0xfed4_0000;
 /// Temporary bus behind the PEG port while probing for a link partner.
 const PEG_PROBE_BUS: u8 = 0x0a;
+/// Gen3 GTTMMADR BAR0 display register window size.
+const I945_GTTMMADR_SIZE: u32 = 512 * 1024;
 /// Gen3 GTT page table size, selected by `PGETBL_CTL` bit 1.
 const I945_GTT_SIZE: u32 = 256 * 1024;
 const I945_GTT_256_KIB_FLAG: u32 = 2;
@@ -1112,7 +1114,7 @@ impl IntelI945 {
     ///
     /// Only mobile parts drive an LVDS panel; desktop parts leave these
     /// registers at their firmware values.
-    fn igd_panel_setup(&self, gtt_mmio: u64) {
+    fn igd_panel_setup(&self, gtt_mmio: MmioWindow) {
         if self.config.variant != I945Variant::Mobile {
             return;
         }
@@ -1120,18 +1122,17 @@ impl IntelI945 {
             return;
         };
         let cdclk = self.cdclk_hz();
-        let write = |off, val| super::igd::mmio_write32(gtt_mmio, off, val);
-        write(
+        gtt_mmio.write32(
             PP_ON_DELAYS,
             ((conf.panel_power_up_delay as u32 & 0x1fff) << 16)
                 | (conf.panel_backlight_on_delay as u32 & 0x1fff),
         );
-        write(
+        gtt_mmio.write32(
             PP_OFF_DELAYS,
             ((conf.panel_power_down_delay as u32 & 0x1fff) << 16)
                 | (conf.panel_backlight_off_delay as u32 & 0x1fff),
         );
-        write(
+        gtt_mmio.write32(
             PP_DIVISOR,
             ((cdclk / 20_000 - 1) << 8) | (conf.panel_power_cycle_delay as u32 & 0x1f),
         );
@@ -1142,7 +1143,7 @@ impl IntelI945 {
         };
         let modulus = cdclk / (32 * u32::from(freq).max(1));
         let half = modulus / 2;
-        write(BLC_PWM_CTL, BLM_LEGACY_MODE | (half << 17) | (half << 1));
+        gtt_mmio.write32(BLC_PWM_CTL, BLM_LEGACY_MODE | (half << 17) | (half << 1));
     }
 
     /// Program the physical GTT base (coreboot i945 `gtt_setup`).
@@ -1151,7 +1152,7 @@ impl IntelI945 {
     /// memory, and the display engine cannot translate framebuffer addresses
     /// until `PGETBL_CTL` enables it. The table sits in stolen memory, which
     /// the CPU cannot address directly; GTTADR (BAR3) is its CPU window.
-    fn gtt_setup(&self, gtt_mmio: u64, gtt_pte: u64) -> bool {
+    fn gtt_setup(&self, gtt_mmio: MmioWindow, gtt_pte: MmioWindow) -> bool {
         let tolud = self.tolud();
         if tolud < I945_GTT_SIZE {
             fstart_log::error!("intel-i945: TOLUD too low for a GTT page table");
@@ -1163,13 +1164,11 @@ impl IntelI945 {
             gtt_base,
             super::igd::PGETBL_ENABLED | I945_GTT_256_KIB_FLAG,
         );
-        if super::igd::mmio_read32(gtt_mmio, super::igd::PGETBL_CTL) & super::igd::PGETBL_ENABLED
-            == 0
-        {
+        if gtt_mmio.read32(super::igd::PGETBL_CTL) & super::igd::PGETBL_ENABLED == 0 {
             fstart_log::error!("intel-i945: GTT page table did not enable");
             return false;
         }
-        super::igd::clear_gtt_table(gtt_pte, I945_GTT_SIZE);
+        super::igd::clear_gtt_table(gtt_pte);
         true
     }
 
@@ -1214,8 +1213,12 @@ impl IntelI945 {
         let Some(gtt_pte) = bars.gtt_pte else {
             return;
         };
-        self.igd_panel_setup(bars.gtt_mmio);
-        if !self.gtt_setup(bars.gtt_mmio, gtt_pte) {
+        // SAFETY: GTTMMADR and GTTADR were assigned by PCI enumeration and
+        // memory decoding is enabled above.
+        let gtt_mmio = unsafe { MmioWindow::new(bars.gtt_mmio as usize, I945_GTTMMADR_SIZE) };
+        let gtt_pte_window = unsafe { MmioWindow::new(gtt_pte as usize, I945_GTT_SIZE) };
+        self.igd_panel_setup(gtt_mmio);
+        if !self.gtt_setup(gtt_mmio, gtt_pte_window) {
             return;
         }
 
@@ -1226,7 +1229,7 @@ impl IntelI945 {
         let addresses = super::igd::IgdAddresses {
             pci_bdf: PciAddress::new(0, 0, hostbridge::IGD_DEV, hostbridge::IGD_FUNC),
             gtt_mmio_base: bars.gtt_mmio,
-            gtt_mmio_size: 512 * 1024,
+            gtt_mmio_size: I945_GTTMMADR_SIZE,
             gtt_pte_base: Some(gtt_pte),
             gmadr_base: Some(bars.gmadr),
             gmadr_size: super::igd::gmadr_size_from_msac(igd.read8(IGD_MSAC)),
@@ -1309,14 +1312,6 @@ impl IntelI945 {
 
     fn write_smram(&self, val: u8) {
         Self::hb().write8(hostbridge::SMRAM, val);
-    }
-}
-
-// Payload handoff must report the same base that enable_ecam programs into
-// PCIEXBAR, not an unrelated platform default or fabricated compatibility value.
-impl crate::IntelEcamConfig for IntelI945Config {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
     }
 }
 

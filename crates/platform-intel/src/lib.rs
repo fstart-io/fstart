@@ -153,9 +153,7 @@ mod store;
 pub mod tpm;
 
 #[cfg(feature = "bundle")]
-pub use fstart_driver_intel::{
-    BootPath, IntelEcamConfig, IntelNorthbridgeDriver, IntelSouthbridgeDriver,
-};
+pub use fstart_driver_intel::{BootPath, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 
 /// Whether the mounted FFS carries a standalone `FSMM` handler image (`smm.bin`).
 #[cfg(feature = "bundle")]

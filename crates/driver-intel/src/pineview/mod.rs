@@ -21,7 +21,7 @@ use self::regs::{DmiBar, MchBar, Rcba, hostbridge, mchbar};
 use crate::gma::types::{Cpu, PciAddress, Port};
 use crate::ich7::ich7;
 use fstart_arch::x86::mtrr;
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::device::DeviceError;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind, MemoryDetector};
@@ -498,12 +498,6 @@ impl IntelPineview {
 
         fstart_log::info!("intel-pineview: early init complete");
         Ok(())
-    }
-}
-
-impl crate::IntelEcamConfig for IntelPineviewConfig {
-    fn ecam_base(&self) -> u64 {
-        self.ecam_base
     }
 }
 
@@ -1056,17 +1050,24 @@ impl IntelPineview {
             fstart_log::error!("pineview: IGD windows unassigned, skipping display");
             return;
         };
-        let gtt_pte_base = bars.gtt_pte.unwrap_or(0);
+        let Some(gtt_pte_base) = bars.gtt_pte else {
+            return;
+        };
 
         igd.or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_MASTER);
         igd.and8_or8(IGD_MSAC, !0x3, 0x2);
 
+        // SAFETY: GTTMMADR and GTTADR were assigned by PCI enumeration and
+        // memory decoding is enabled above.
+        let gtt_mmio = unsafe { MmioWindow::new(bars.gtt_mmio as usize, IGD_GTTMMADR_SIZE) };
+        let gtt_pte = unsafe { MmioWindow::new(gtt_pte_base as usize, IGD_GTT_SIZE) };
+
         // coreboot writes PGETBL_CTL twice around a short delay, then flushes.
         let gtt_base = self.gtt_base();
-        super::igd::program_gtt_base(bars.gtt_mmio, gtt_base, 0);
+        super::igd::program_gtt_base(gtt_mmio, gtt_base, 0);
         fstart_arch::x86::udelay(50);
-        super::igd::program_gtt_base(bars.gtt_mmio, gtt_base, 0);
-        super::igd::clear_gtt_table(gtt_pte_base, IGD_GTT_SIZE);
+        super::igd::program_gtt_base(gtt_mmio, gtt_base, 0);
+        super::igd::clear_gtt_table(gtt_pte);
 
         // Graphics stolen memory runs from the graphics stolen base up to
         // TOLUD. The GTT sits *below* it on this platform (BGSM is 2039 MiB and
@@ -1110,7 +1111,7 @@ impl IntelPineview {
             u32::from(ggc.read(regs::GGC_REG::GGMS)),
             u32::from(programmed)
         );
-        self.dump_display_state(bars.gtt_mmio);
+        self.dump_display_state(gtt_mmio);
     }
 
     /// Log the display engine's live registers after a modeset.
@@ -1118,7 +1119,7 @@ impl IntelPineview {
     /// The register set mirrors coreboot's `dump_display_regs` for the same
     /// generation, plus pipe B, so a fstart run and a libgfxinit run can be
     /// compared register by register.
-    fn dump_display_state(&self, gtt_mmio: u64) {
+    fn dump_display_state(&self, gtt_mmio: MmioWindow) {
         for (name, offset) in [
             ("VGACNTRL", 0x71400u32),
             ("PGETBL_CTL", 0x2020),
@@ -1157,7 +1158,7 @@ impl IntelPineview {
             fstart_log::info!(
                 "pineview: disp {} = {:#010x}",
                 name,
-                super::igd::mmio_read32(gtt_mmio, offset)
+                gtt_mmio.read32(offset)
             );
         }
     }

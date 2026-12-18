@@ -193,12 +193,6 @@ impl HaswellConfig {
     }
 }
 
-impl crate::IntelEcamConfig for HaswellConfig {
-    fn ecam_base(&self) -> u64 {
-        ECAM
-    }
-}
-
 /// Haswell System Agent northbridge driver.
 pub struct Haswell {
     config: &'static HaswellConfig,

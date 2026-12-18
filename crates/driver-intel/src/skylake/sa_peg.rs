@@ -478,7 +478,11 @@ impl Resources<'_> {
         let ep = self.dev(1, 0, 0)?;
         ep.write16(0, 0);
         let result = (|| {
-            let cap = pcie_capability(&ep)?;
+            // Keep every link within the range where the Link Capabilities
+            // dword at +0x0c fits in conventional configuration space.
+            let cap = ep
+                .try_find_capability(fstart_pci::PCI_CAP_ID_PCIE, 0xf0)
+                .map_err(|_| Error::CapabilityChain)?;
             let (speed, width) = if let Some(cap) = cap {
                 let l = ep.read32(cap + 0xc);
                 ((l & 0xf) as u8, ((l >> 4) & 0x3f) as u8)
@@ -917,34 +921,4 @@ impl Resources<'_> {
         outcome.disabled = disabled;
         Ok(outcome)
     }
-}
-
-/// PCI capability walk is bounded and validates every pointer before reading.
-fn pcie_capability(ep: &EcamDevice) -> Result<Option<u16>, Error> {
-    if ep.read32(0) == u32::MAX {
-        return Ok(None);
-    }
-    if ep.read16(6) & 0x10 == 0 {
-        return Ok(None);
-    }
-    let mut next = ep.read8(0x34);
-    let mut seen = 0u64;
-    for _ in 0..48 {
-        if next == 0 {
-            return Ok(None);
-        }
-        if next < 0x40 || next & 3 != 0 || next > 0xf0 {
-            return Err(Error::CapabilityChain);
-        }
-        let bit = 1u64 << (next / 4 - 16);
-        if seen & bit != 0 {
-            return Err(Error::CapabilityChain);
-        }
-        seen |= bit;
-        if ep.read8(u16::from(next)) == 0x10 {
-            return Ok(Some(u16::from(next)));
-        }
-        next = ep.read8(u16::from(next) + 1);
-    }
-    Err(Error::CapabilityChain)
 }

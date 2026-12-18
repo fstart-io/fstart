@@ -223,11 +223,6 @@ pub trait IntelNorthbridgeDriver:
     }
 }
 
-/// ECAM base exposed by northbridge config.
-pub trait IntelEcamConfig {
-    fn ecam_base(&self) -> u64;
-}
-
 /// Intel southbridge contract consumed by Intel platform flows.
 pub trait IntelSouthbridgeDriver: Sized {
     type Config: 'static;

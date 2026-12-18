@@ -60,39 +60,6 @@ impl MchBar {
         self.0
     }
 
-    #[inline]
-    #[must_use]
-    pub fn read8(self, off: u32) -> u8 {
-        self.0.read8(off)
-    }
-
-    #[inline]
-    pub fn write8(self, off: u32, val: u8) {
-        self.0.write8(off, val);
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn read16(self, off: u32) -> u16 {
-        self.0.read16(off)
-    }
-
-    #[inline]
-    pub fn write16(self, off: u32, val: u16) {
-        self.0.write16(off, val);
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn read32(self, off: u32) -> u32 {
-        self.0.read32(off)
-    }
-
-    #[inline]
-    pub fn write32(self, off: u32, val: u32) {
-        self.0.write32(off, val);
-    }
-
     /// Single-transaction 64-bit MMIO read (8-byte aligned).
     ///
     /// On 32-bit x86, uses `movq` via `mm0` (preserving `mm0` and issuing
@@ -169,31 +136,6 @@ impl MchBar {
         }
     }
 
-    #[inline]
-    pub fn setbits8(self, off: u32, bits: u8) {
-        self.0.setbits8(off, bits);
-    }
-
-    #[inline]
-    pub fn clrsetbits8(self, off: u32, clear: u8, set: u8) {
-        self.0.clrsetbits8(off, clear, set);
-    }
-
-    #[inline]
-    pub fn setbits32(self, off: u32, bits: u32) {
-        self.0.setbits32(off, bits);
-    }
-
-    #[inline]
-    pub fn clrbits32(self, off: u32, bits: u32) {
-        self.0.clrbits32(off, bits);
-    }
-
-    #[inline]
-    pub fn clrsetbits32(self, off: u32, clear: u32, set: u32) {
-        self.0.clrsetbits32(off, clear, set);
-    }
-
     /// Run a PCODE mailbox command: `BIOS_MAILBOX_INTERFACE` (`0x5da4`, 32 bits,
     /// bit 31 `RUN_BUSY`) with `BIOS_MAILBOX_DATA` (`0x5da0`, 32 bits). Returns
     /// the data register after completion.
@@ -226,6 +168,13 @@ impl MchBar {
     }
 }
 
+impl core::ops::Deref for MchBar {
+    type Target = MmioWindow;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// An enabled, identity-mapped Haswell DMIBAR window (4 KiB).
 #[derive(Clone, Copy)]
 pub struct DmiBar(MmioWindow);
@@ -247,41 +196,12 @@ impl DmiBar {
         assert!(window.size() as usize == DMIBAR_SIZE);
         Self(window)
     }
+}
 
-    #[inline]
-    #[must_use]
-    pub fn read16(self, off: u32) -> u16 {
-        self.0.read16(off)
-    }
-
-    #[inline]
-    pub fn write32(self, off: u32, val: u32) {
-        self.0.write32(off, val);
-    }
-
-    #[inline]
-    pub fn clrsetbits8(self, off: u32, clear: u8, set: u8) {
-        self.0.clrsetbits8(off, clear, set);
-    }
-
-    #[inline]
-    pub fn setbits16(self, off: u32, bits: u16) {
-        self.0.setbits16(off, bits);
-    }
-
-    #[inline]
-    pub fn setbits32(self, off: u32, bits: u32) {
-        self.0.setbits32(off, bits);
-    }
-
-    #[inline]
-    pub fn clrbits32(self, off: u32, bits: u32) {
-        self.0.clrbits32(off, bits);
-    }
-
-    #[inline]
-    pub fn clrsetbits32(self, off: u32, clear: u32, set: u32) {
-        self.0.clrsetbits32(off, clear, set);
+impl core::ops::Deref for DmiBar {
+    type Target = MmioWindow;
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -306,20 +226,11 @@ impl EpBar {
         assert!(window.size() as usize == EPBAR_SIZE);
         Self(window)
     }
+}
 
-    #[inline]
-    #[must_use]
-    pub fn read16(self, off: u32) -> u16 {
-        self.0.read16(off)
-    }
-
-    #[inline]
-    pub fn write32(self, off: u32, val: u32) {
-        self.0.write32(off, val);
-    }
-
-    #[inline]
-    pub fn clrsetbits32(self, off: u32, clear: u32, set: u32) {
-        self.0.clrsetbits32(off, clear, set);
+impl core::ops::Deref for EpBar {
+    type Target = MmioWindow;
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }

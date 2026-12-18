@@ -481,7 +481,7 @@ pub(crate) fn mmio_from_validated_resources(resources: &GmaResources) -> mmio::M
     // SAFETY: all callers are internal shared-display paths reached after the
     // top-level `init()` validation. The wrapper itself only performs volatile
     // access; typed register block offsets document their own layout invariants.
-    unsafe { mmio::Mmio::new(resources.gtt_mmio_base) }
+    unsafe { mmio::Mmio::new(resources.gtt_mmio_base, resources.gtt_mmio_size) }
 }
 
 /// Reject a CPU from another generation than the executor `G`, or a
@@ -562,16 +562,6 @@ pub(crate) fn selected_enabled_port(outputs: &[OutputConfig]) -> Result<Port, Gm
         .ok_or(GmaError::UnsupportedPort)
 }
 
-/// The ports libgfxinit's `Port_Detect` accepts, read without touching the
-/// hotplug setup; `None` where no detection is implemented.
-pub(crate) fn detected_ports(
-    resources: &GmaResources,
-    cpu: Cpu,
-) -> Option<port_detect::PortDetectState> {
-    let mmio = mmio_from_validated_resources(resources);
-    port_detect::detect(&mmio, cpu)
-}
-
 pub(crate) fn choose_mode(
     resources: &GmaResources,
     config: &GmaInitConfig<'_>,
@@ -626,8 +616,10 @@ fn edid_mode_where(
     accept: impl Fn(&Mode) -> bool,
 ) -> Result<Mode, GmaError> {
     let port = selected_enabled_port(config.outputs)?;
+    resources.validate()?;
+    let mmio = mmio_from_validated_resources(resources);
     let caps = caps_for(config.cpu);
-    if let Some(detect) = detected_ports(resources, config.cpu)
+    if let Some(detect) = port_detect::detect(&mmio, config.cpu)
         && !detect.is_valid(port)
     {
         return Err(GmaError::ModeUnavailable);
@@ -635,7 +627,7 @@ fn edid_mode_where(
     let mut storage = [0u8; edid::EDID_BLOCK_LEN];
     let mut extension_storage = [[0u8; edid::EDID_BLOCK_LEN]; edid::MAX_EXTENSION_BLOCKS];
     let modes = if uses_aux_ddc(port) {
-        let mut bus = aux_ddc_bus(resources, config.cpu, port)?;
+        let mut bus = aux_ddc_bus(mmio, config.cpu, port)?;
         gmbus::read_edid_modes(&mut bus, port, &mut storage, &mut extension_storage)?
     } else {
         let pin = ddc_pin_for_config(port, config).ok_or(GmaError::UnsupportedPort)?;
@@ -652,16 +644,10 @@ fn edid_mode_where(
         } else {
             gmbus::GmbusClockGate::None
         };
-        // SAFETY: `resources.validate()` has accepted the display MMIO BAR before
-        // mode selection, and the shared init path only runs after chipset code has
-        // mapped/decoded that BAR. Split-PCH platforms use the PCH GMBUS register
-        // block; GMCH/SoC display engines use the GMCH-compatible block.
-        let mut bus = unsafe {
-            if caps.has_pch_split {
-                gmbus::HardwareGmbus::pch(resources.gtt_mmio_base, pin)
-            } else {
-                gmbus::HardwareGmbus::gmch(resources.gtt_mmio_base, pin)
-            }
+        let mut bus = if caps.has_pch_split {
+            gmbus::HardwareGmbus::pch_mmio(mmio, pin)
+        } else {
+            gmbus::HardwareGmbus::gmch_mmio(mmio, pin)
         }
         .with_clock_gate(gate);
         gmbus::read_edid_modes(&mut bus, port, &mut storage, &mut extension_storage)?
@@ -681,41 +667,34 @@ fn uses_aux_ddc(port: Port) -> bool {
 }
 
 fn aux_ddc_bus(
-    resources: &GmaResources,
+    mmio: mmio::Mmio,
     cpu: Cpu,
     port: Port,
 ) -> Result<dp_aux::HardwareDpAuxDdc, GmaError> {
-    match caps_for(cpu).generation {
-        // SAFETY: `resources.validate()` has accepted the display MMIO BAR
-        // before mode selection, and GMCH DP AUX registers are part of that BAR.
-        Generation::G45 => unsafe { dp_aux::HardwareDpAuxDdc::gmch(resources.gtt_mmio_base, port) },
-        // SAFETY: split-PCH DP AUX registers are in the decoded display MMIO BAR.
-        Generation::Ironlake => unsafe {
-            dp_aux::HardwareDpAuxDdc::ironlake(resources.gtt_mmio_base, port)
-        },
+    use dp_aux::{AuxCtlTiming, AuxRegs, HardwareDpAuxDdc};
+    let regs = match caps_for(cpu).generation {
+        Generation::I945 => return Err(GmaError::UnsupportedPort),
+        Generation::G45 => AuxRegs::gmch_for_port(port)?,
+        Generation::Ironlake => AuxRegs::ironlake_for_port(port)?,
         Generation::Haswell => {
-            let mmio = mmio_from_validated_resources(resources);
+            let regs = AuxRegs::haswell_for_port(port)?;
             let cdclk_hz = generation::haswell::detect_cdclk_hz(&mmio, cpu);
             let rawclk_hz = generation::haswell::rawclk_hz(cpu);
-            // SAFETY: Haswell DP AUX registers live in the decoded display MMIO BAR.
-            unsafe {
-                dp_aux::HardwareDpAuxDdc::haswell(
-                    resources.gtt_mmio_base,
-                    port,
-                    cdclk_hz,
-                    rawclk_hz,
-                )
-            }
+            let div = dp_aux::haswell_aux_clock_div(port, cdclk_hz, rawclk_hz)?;
+            return Ok(HardwareDpAuxDdc::with_mmio(
+                mmio,
+                regs,
+                AuxCtlTiming::haswell(div),
+            ));
         }
-        // SAFETY: DDI AUX registers are in the decoded display MMIO BAR.
-        Generation::Skylake => unsafe {
-            dp_aux::HardwareDpAuxDdc::gen9(resources.gtt_mmio_base, port)
-        },
-        Generation::Broxton | Generation::Tigerlake => unsafe {
-            dp_aux::HardwareDpAuxDdc::ddi(resources.gtt_mmio_base, port)
-        },
-        Generation::I945 => Err(GmaError::UnsupportedPort),
-    }
+        Generation::Skylake => AuxRegs::gen9_for_port(port)?,
+        Generation::Broxton | Generation::Tigerlake => AuxRegs::ddi_for_port(port)?,
+    };
+    Ok(HardwareDpAuxDdc::with_mmio(
+        mmio,
+        regs,
+        AuxCtlTiming::LEGACY,
+    ))
 }
 
 fn ddc_pin_for_config(port: Port, config: &GmaInitConfig<'_>) -> Option<gmbus::GmbusPin> {

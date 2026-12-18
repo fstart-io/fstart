@@ -685,8 +685,7 @@ fn hdmi_sink(ctx: &GmaContext<'_>, port: Port) -> Result<bool, GmaError> {
         Port::HdmiD => GmbusPin::DigitalD,
         _ => return Err(GmaError::UnsupportedPort),
     };
-    // SAFETY: the checked IGD BAR is live, with the PCH DDC block mapped.
-    let mut bus = unsafe { HardwareGmbus::pch(ctx.resources.gtt_mmio_base, pin) };
+    let mut bus = HardwareGmbus::pch_mmio(ctx.mmio(), pin);
     let mut base = [0; 128];
     let edid = read_base_edid(&mut bus, &mut base)?;
     for i in 1..=edid.extension_count().min(8) {

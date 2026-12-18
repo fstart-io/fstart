@@ -3,6 +3,7 @@
 //! and backlight programming and the software SCI.
 
 use super::{DEVEN, IntelIronlake};
+use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::Readable;
 
@@ -45,6 +46,9 @@ impl IntelIronlake {
 
     /// coreboot `gma_pm_init_post_vbios()`.
     fn igd_pm_init_post_vbios(&self, gtt_mmio: u64) {
+        // SAFETY: GTTMMADR was assigned by enumeration and memory decoding was
+        // enabled in `igd_func0_init`.
+        let gtt_mmio = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
         self.config.igd.init_panel(gtt_mmio);
     }
 

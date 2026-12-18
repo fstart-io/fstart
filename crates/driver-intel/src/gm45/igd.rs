@@ -6,6 +6,7 @@
 
 use super::{Gm45GraphicsPolicy, IntelGm45};
 use crate::igd::{IgdBars, IgdDisplayPolicy, VbtSource};
+use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::Readable;
 
@@ -15,7 +16,7 @@ const IGD_MSAC: u16 = 0x62;
 const IGD_GCFGC: u16 = 0xf0;
 /// GTTMMADR: 512 KiB of display MMIO, the 2 MiB GTT window at +2 MiB.
 const GTTMMADR_SIZE: u32 = 4 << 20;
-const GTT_OFFSET: u64 = 2 << 20;
+const GTT_OFFSET: u32 = 2 << 20;
 const GTT_SIZE: u32 = 2 << 20;
 
 const PP_ON_DELAYS: u32 = 0x61208;
@@ -125,16 +126,10 @@ impl IntelGm45 {
 
     /// LVDS EDID ASCII string through GMBUS, as coreboot reads it before
     /// the modeset to pick the backlight PWM frequency.
-    fn panel_pwm_hz(&self, gtt_mmio: u64) -> Option<u16> {
+    fn panel_pwm_hz(&self, gtt_mmio: MmioWindow) -> Option<u16> {
         use crate::gma::gmbus::{HardwareGmbus, read_base_edid};
         let mut raw = [0; 128];
-        // SAFETY: GTTMMADR was assigned by enumeration and decodes memory.
-        let mut bus = unsafe {
-            HardwareGmbus::gmch(
-                fstart_core::typed::mmio32(gtt_mmio),
-                crate::gma::GmbusPin::Panel,
-            )
-        };
+        let mut bus = HardwareGmbus::gmch_window(gtt_mmio, crate::gma::GmbusPin::Panel);
         let edid = read_base_edid(&mut bus, &mut raw).ok()?;
         let panel = edid.ascii_string()?;
         let hz = lookup_pwm(self.config.igd.backlight_pwm, panel);
@@ -146,37 +141,35 @@ impl IntelGm45 {
     }
 
     /// Coreboot `gma_pm_init_post_vbios()`.
-    fn panel_power_and_backlight(&self, gtt_mmio: u64, pwm_hz: u16) {
+    fn panel_power_and_backlight(&self, gtt_mmio: MmioWindow, pwm_hz: u16) {
         let conf = &self.config.igd;
-        let read = |offset| crate::igd::mmio_read32(gtt_mmio, offset);
-        let write = |offset, value| crate::igd::mmio_write32(gtt_mmio, offset, value);
-        if read(PP_ON_DELAYS) == 0 {
-            write(
+        if gtt_mmio.read32(PP_ON_DELAYS) == 0 {
+            gtt_mmio.write32(
                 PP_ON_DELAYS,
                 (u32::from(conf.panel_power_up_delay & 0x1fff) << 16)
                     | u32::from(conf.panel_backlight_on_delay & 0x1fff),
             );
         }
-        if read(PP_OFF_DELAYS) == 0 {
-            write(
+        if gtt_mmio.read32(PP_OFF_DELAYS) == 0 {
+            gtt_mmio.write32(
                 PP_OFF_DELAYS,
                 (u32::from(conf.panel_power_down_delay & 0x1fff) << 16)
                     | u32::from(conf.panel_backlight_off_delay & 0x1fff),
             );
         }
         if conf.panel_power_cycle_delay != 0 {
-            write(
+            gtt_mmio.write32(
                 PP_DIVISOR,
                 ((self.cdclk() / 20_000 - 1) << 8) | u32::from(conf.panel_power_cycle_delay & 0x1f),
             );
         }
-        write(BLC_PWM_CTL2, 1 << 31);
+        gtt_mmio.write32(BLC_PWM_CTL2, 1 << 31);
         let duty = if conf.duty_cycle == 0 {
             100
         } else {
             conf.duty_cycle
         };
-        write(
+        gtt_mmio.write32(
             BLC_PWM_CTL,
             if pwm_hz == 0 {
                 0x0610_0610
@@ -199,7 +192,10 @@ impl IntelGm45 {
             return;
         };
         igd.or16(0x04, (1 << 1) | (1 << 2));
-        crate::igd::clear_gtt_table(gtt_mmio + GTT_OFFSET, GTT_SIZE);
+        // SAFETY: GTTMMADR was assigned by enumeration and memory decoding is
+        // enabled above.
+        let gtt_mmio = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
+        crate::igd::clear_gtt_table(gtt_mmio.subwindow(GTT_OFFSET, GTT_SIZE));
         // The VBT choice uses only the panel lookup; the PWM falls back further.
         self.panel_pwm_hz = self.panel_pwm_hz(gtt_mmio).unwrap_or(0);
         let pwm_hz = match self.panel_pwm_hz {

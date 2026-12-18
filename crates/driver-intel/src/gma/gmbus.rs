@@ -10,11 +10,10 @@ use heapless::Vec;
 use crate::gma::edid::{self, EDID_BLOCK_LEN, Edid, MAX_EDID_MODES, MAX_EXTENSION_BLOCKS};
 use crate::gma::error::GmaError;
 use crate::gma::mmio::Mmio;
-use fstart_core::typed::{Mmio32, MmioAddr};
 
 use crate::gma::types::Port;
 
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioReadWrite, MmioWindow};
 use tock_registers::register_bitfields;
 use tock_registers::register_structs;
 
@@ -528,30 +527,25 @@ pub struct HardwareGmbus {
 }
 
 impl HardwareGmbus {
-    /// Create a GMBUS reader using the GMCH GMBUS register block.
-    ///
-    /// # Safety
-    ///
-    /// `gtt_mmio_base` must point at a valid, mapped Intel GMA display MMIO BAR.
-    pub const unsafe fn gmch(gtt_mmio_base: MmioAddr<Mmio32>, pin: GmbusPin) -> Self {
+    /// Create a GMCH GMBUS reader over an already-validated [`Mmio`] window.
+    pub(crate) const fn gmch_mmio(mmio: Mmio, pin: GmbusPin) -> Self {
         Self {
-            // SAFETY: forwarded to the caller contract above.
-            mmio: unsafe { Mmio::new(gtt_mmio_base) },
+            mmio,
             base_offset: GMCH_GMBUS_BASE_OFFSET,
             pin,
             gate: GmbusClockGate::None,
         }
     }
 
-    /// Create a GMBUS reader using the split-PCH GMBUS register block.
-    ///
-    /// # Safety
-    ///
-    /// `gtt_mmio_base` must point at a valid, mapped Intel GMA display MMIO BAR.
-    pub const unsafe fn pch(gtt_mmio_base: MmioAddr<Mmio32>, pin: GmbusPin) -> Self {
+    /// Create a GMCH GMBUS reader over an already-validated [`MmioWindow`].
+    pub(crate) const fn gmch_window(window: MmioWindow, pin: GmbusPin) -> Self {
+        Self::gmch_mmio(Mmio::from_window(window), pin)
+    }
+
+    /// Create a split-PCH GMBUS reader over an already-validated [`Mmio`] window.
+    pub(crate) const fn pch_mmio(mmio: Mmio, pin: GmbusPin) -> Self {
         Self {
-            // SAFETY: forwarded to the caller contract above.
-            mmio: unsafe { Mmio::new(gtt_mmio_base) },
+            mmio,
             base_offset: PCH_GMBUS_BASE_OFFSET,
             pin,
             gate: GmbusClockGate::None,

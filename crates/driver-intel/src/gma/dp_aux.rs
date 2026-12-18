@@ -11,7 +11,6 @@ use crate::gma::error::GmaError;
 use crate::gma::gmbus::DdcBus;
 use crate::gma::mmio::{Mmio, delay_us};
 use crate::gma::regs::{DP_AUX_CTL, DpAuxRegs};
-use fstart_core::typed::{Mmio32, MmioAddr};
 
 use crate::gma::types::Port;
 
@@ -847,102 +846,9 @@ pub struct HardwareDpAuxDdc {
 }
 
 impl HardwareDpAuxDdc {
-    /// Create a GMCH DP AUX DDC reader for `port`.
-    ///
-    /// # Safety
-    ///
-    /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
-    /// registers for `port` are accessible.
-    pub unsafe fn gmch(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::gmch_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
-    }
-
-    /// Create a split-PCH DP AUX DDC reader for `port`.
-    ///
-    /// # Safety
-    ///
-    /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
-    /// registers for `port` are accessible.
-    pub unsafe fn pch(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::pch_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
-    }
-
-    /// Create an Ironlake/Sandy Bridge/Ivy Bridge DP AUX DDC reader for `port`.
-    ///
-    /// # Safety
-    ///
-    /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
-    /// registers for `port` are accessible.
-    pub unsafe fn ironlake(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::ironlake_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
-    }
-
-    /// Create a Haswell DP AUX DDC reader for `port`, programming the CPU/PCH
-    /// AUX channel addresses and CDCLK/RAWCLK 2x bit clock divider.
-    ///
-    /// # Safety
-    ///
-    /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
-    /// registers for `port` are accessible.
-    pub unsafe fn haswell(
-        mmio_base: MmioAddr<Mmio32>,
-        port: Port,
-        cdclk_hz: u64,
-        rawclk_hz: u64,
-    ) -> Result<Self, GmaError> {
-        let regs = AuxRegs::haswell_for_port(port)?;
-        let clock_div = haswell_aux_clock_div(port, cdclk_hz, rawclk_hz)?;
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs,
-                timing: AuxCtlTiming::haswell(clock_div),
-            })
-        }
-    }
-
-    /// Create a DDI AUX DDC reader for `port`.
-    ///
-    /// # Safety
-    ///
-    /// `mmio_base` must point at a decoded Intel display MMIO BAR whose AUX
-    /// registers for `port` are accessible.
-    pub unsafe fn ddi(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        unsafe {
-            Ok(Self {
-                mmio: Mmio::new(mmio_base),
-                regs: AuxRegs::ddi_for_port(port)?,
-                timing: AuxCtlTiming::LEGACY,
-            })
-        }
-    }
-
-    /// # Safety
-    /// The Gen9 display BAR and the selected AUX channel must be live.
-    pub(crate) unsafe fn gen9(mmio_base: MmioAddr<Mmio32>, port: Port) -> Result<Self, GmaError> {
-        Ok(Self {
-            mmio: unsafe { Mmio::new(mmio_base) },
-            regs: AuxRegs::gen9_for_port(port)?,
-            timing: AuxCtlTiming::LEGACY,
-        })
+    /// Create a DP AUX DDC reader over an already-validated GMA [`Mmio`] window.
+    pub(crate) const fn with_mmio(mmio: Mmio, regs: AuxRegs, timing: AuxCtlTiming) -> Self {
+        Self { mmio, regs, timing }
     }
 
     fn regs(self) -> AuxRegs {

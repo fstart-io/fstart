@@ -38,7 +38,15 @@ pub struct GmaResources {
 impl GmaResources {
     /// Validate the minimum resources required for framebuffer mapping.
     pub fn validate(&self) -> Result<(), crate::gma::error::GmaError> {
-        if self.gtt_mmio_base.raw() == 0 || self.gtt_mmio_size == 0 {
+        let base = self.gtt_mmio_base.raw();
+        if base == 0
+            || self
+                .gtt_mmio_size
+                .checked_sub(1)
+                .and_then(|last| base.checked_add(u64::from(last)))
+                .and_then(|last| usize::try_from(last).ok())
+                .is_none()
+        {
             return Err(crate::gma::error::GmaError::MmioUnavailable);
         }
         if self.gmadr_size == 0 || self.stolen_size == 0 || self.gtt_size == 0 {

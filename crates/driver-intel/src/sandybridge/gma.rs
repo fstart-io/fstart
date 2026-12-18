@@ -5,6 +5,7 @@
 
 use super::{IntelSandybridge, powermeter};
 use crate::igd::IgdBars;
+use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::Readable;
 
@@ -12,7 +13,7 @@ const IGD_DEV: u8 = 2;
 const IGD_MSAC: u16 = 0x62;
 /// GTTMMADR: 2 MiB MMIO plus the 2 MiB GTT.
 const GTTMMADR_SIZE: u32 = 4 << 20;
-const GTT_OFFSET: u64 = 2 << 20;
+const GTT_OFFSET: u32 = 2 << 20;
 const GTT_SIZE: u32 = 2 << 20;
 const GTT_RETRY: u32 = 1000;
 
@@ -22,34 +23,20 @@ pub use crate::igd::pch::PanelPort;
 /// fields and the mainboard's libgfxinit port list).
 pub type SandybridgeIgdConfig = crate::igd::pch::PchIgdConfig;
 
-/// GTTMMADR register access (coreboot `gtt_read`/`gtt_write`/`gtt_poll`).
-#[derive(Clone, Copy)]
-struct Gtt(u64);
+fn gtt_poll(gtt: MmioWindow, reg: u32, mask: u32, value: u32) -> bool {
+    for _ in 0..GTT_RETRY {
+        if gtt.read32(reg) & mask == value {
+            return true;
+        }
+        fstart_arch::udelay(10);
+    }
+    fstart_log::error!("sandybridge: GT init timeout");
+    false
+}
 
-impl Gtt {
-    fn read(self, reg: u32) -> u32 {
-        crate::igd::mmio_read32(self.0, reg)
-    }
-    fn write(self, reg: u32, value: u32) {
-        crate::igd::mmio_write32(self.0, reg, value);
-    }
-    fn modify(self, reg: u32, clear: u32, set: u32) {
-        self.write(reg, (self.read(reg) & !clear) | set);
-    }
-    fn poll(self, reg: u32, mask: u32, value: u32) -> bool {
-        for _ in 0..GTT_RETRY {
-            if self.read(reg) & mask == value {
-                return true;
-            }
-            fstart_arch::udelay(10);
-        }
-        fstart_log::error!("sandybridge: GT init timeout");
-        false
-    }
-    fn powermeter(self, table: &[(u32, u32)]) {
-        for &(reg, value) in table {
-            self.write(reg, value);
-        }
+fn write_powermeter(gtt: MmioWindow, table: &[(u32, u32)]) {
+    for &(reg, value) in table {
+        gtt.write32(reg, value);
     }
 }
 
@@ -70,75 +57,81 @@ impl IntelSandybridge {
     }
 
     /// coreboot `gma_pm_init_pre_vbios`.
-    fn gma_pm_init_pre_vbios(&self, gtt: Gtt) {
+    fn gma_pm_init_pre_vbios(&self, gtt: MmioWindow) {
         let sandy = self.is_sandy();
         let mch = self.mch();
         // IVB C0: 4
         let old_force_wake = sandy || self.stepping() < 4;
         if old_force_wake {
-            gtt.write(0xa18c, 1);
-            gtt.poll(0x130090, 1, 1);
+            gtt.write32(0xa18c, 1);
+            gtt_poll(gtt, 0x130090, 1, 1);
         } else {
-            gtt.write(0xa180, 1 << 5);
-            gtt.write(0xa188, 0xffff_0001);
-            gtt.poll(0x130040, 1, 1);
+            gtt.write32(0xa180, 1 << 5);
+            gtt.write32(0xa188, 0xffff_0001);
+            gtt_poll(gtt, 0x130040, 1, 1);
         }
         if sandy {
             // GTT+0x42004 [15:14] = 11 (SNB C1+).
-            gtt.modify(0x42004, 0, 1 << 14 | 1 << 15);
+            gtt.setbits32(0x42004, 1 << 14 | 1 << 15);
         } else {
             // Display reset acknowledge settings.
-            gtt.modify(0x45010, 0, 1 << 1 | 1);
+            gtt.setbits32(0x45010, 1 << 1 | 1);
         }
-        let gt1 = gtt.read(0x911c) & (1 << 13) != 0;
+        let gt1 = gtt.read32(0x911c) & (1 << 13) != 0;
         if sandy {
-            gtt.powermeter(if gt1 {
-                &powermeter::SNB_PM_GT1
-            } else {
-                &powermeter::SNB_PM_GT2
-            });
+            write_powermeter(
+                gtt,
+                if gt1 {
+                    &powermeter::SNB_PM_GT1
+                } else {
+                    &powermeter::SNB_PM_GT2
+                },
+            );
         } else if gt1 {
-            gtt.powermeter(&powermeter::IVB_PM_GT1);
+            write_powermeter(gtt, &powermeter::IVB_PM_GT1);
         } else {
             let unit = mch.pkg_power_sku_unit.get() & 0xf;
             let tdp = (mch.pkg_power_sku.get() & 0x7fff) / (1 << unit);
-            gtt.powermeter(if tdp <= 17 {
-                &powermeter::IVB_PM_GT2_17W
-            } else {
-                &powermeter::IVB_PM_GT2_35W
-            });
+            write_powermeter(
+                gtt,
+                if tdp <= 17 {
+                    &powermeter::IVB_PM_GT2_17W
+                } else {
+                    &powermeter::IVB_PM_GT2_35W
+                },
+            );
         }
         // Gear ratio map, GFXPAUSE, dynamic EU trip control.
-        gtt.write(0xa004, 0x0000_0010);
-        gtt.write(0xa000, 0x0007_0020);
-        gtt.write(0xa080, 0x0000_0004);
+        gtt.write32(0xa004, 0x0000_0010);
+        gtt.write32(0xa000, 0x0007_0020);
+        gtt.write32(0xa080, 0x0000_0004);
         // ECO bits; bit 20 for SNB D1+ (stepping 6) / IVB.
-        let mut eco = gtt.read(0xa180) | 1 << 26 | 1 << 31;
+        let mut eco = gtt.read32(0xa180) | 1 << 26 | 1 << 31;
         if !sandy || self.stepping() >= 6 {
             eco |= 1 << 20;
         }
-        gtt.write(0xa180, eco);
+        gtt.write32(0xa180, eco);
         // SNB D2+ (stepping 7).
         if sandy && self.stepping() >= 7 {
-            gtt.modify(0x9400, 0, 1 << 7);
-            let reg = (gtt.read(0x941c) & 0xf) | 1 << 1;
-            gtt.write(0x941c, reg);
-            gtt.poll(0x941c, 1 << 1, 0);
+            gtt.setbits32(0x9400, 1 << 7);
+            let reg = (gtt.read32(0x941c) & 0xf) | 1 << 1;
+            gtt.write32(0x941c, reg);
+            gtt_poll(gtt, 0x941c, 1 << 1, 0);
         }
         if sandy {
-            gtt.write(0x9424, 0);
+            gtt.write32(0x9424, 0);
         } else {
-            gtt.modify(0x907c, 0, 1 << 16);
-            gtt.write(0x9424, 1);
+            gtt.setbits32(0x907c, 1 << 16);
+            gtt.write32(0x9424, 1);
         }
         // RC6 VID through the pcode mailbox.
-        if gtt.poll(0x138124, 1 << 31, 0) {
-            gtt.write(0x138128, 0x0000_0029);
-            gtt.write(0x138124, 0x8000_0004);
-            if gtt.poll(0x138124, 1 << 31, 0) {
-                gtt.write(0x138124, 0x8000_000a);
+        if gtt_poll(gtt, 0x138124, 1 << 31, 0) {
+            gtt.write32(0x138128, 0x0000_0029);
+            gtt.write32(0x138124, 0x8000_0004);
+            if gtt_poll(gtt, 0x138124, 1 << 31, 0) {
+                gtt.write32(0x138124, 0x8000_000a);
             }
-            gtt.poll(0x138124, 1 << 31, 0);
+            gtt_poll(gtt, 0x138124, 1 << 31, 0);
         }
         for (reg, value) in [
             // RC control and wake rate limits.
@@ -169,15 +162,15 @@ impl IntelSandybridge {
             // Render standby (RC6); deep RC6 is left to the OS.
             (0xa090, 0x8804_0000),
         ] {
-            gtt.write(reg, value);
+            gtt.write32(reg, value);
         }
         // Normal frequency request from MCHBAR 0x5998[22:16].
         let rpn = (mch.rp_state_cap.get() >> 16) & 0x7f;
-        gtt.write(0xa008, rpn << 25);
+        gtt.write32(0xa008, rpn << 25);
         // RP control and PM interrupts.
-        gtt.write(0xa024, 0x0000_0592);
-        gtt.write(0x4402c, 0x0300_0076);
-        gtt.modify(0x6c024, 0x0000_01c0, 0);
+        gtt.write32(0xa024, 0x0000_0592);
+        gtt.write32(0x4402c, 0x0300_0076);
+        gtt.clrbits32(0x6c024, 0x0000_01c0);
         // DP buffer translation defaults.
         for (i, value) in [
             0x0100_030c,
@@ -194,25 +187,25 @@ impl IntelSandybridge {
         .into_iter()
         .enumerate()
         {
-            gtt.write(0xe4f00 + 4 * i as u32, value);
+            gtt.write32(0xe4f00 + 4 * i as u32, value);
         }
     }
 
     /// coreboot `gma_pm_init_post_vbios`.
-    fn gma_pm_init_post_vbios(&self, gtt: Gtt) {
+    fn gma_pm_init_post_vbios(&self, gtt: MmioWindow) {
         if self.is_sandy() || self.stepping() < 4 {
-            gtt.modify(0xa18c, 1, 0);
-            gtt.poll(0x130090, 1, 0);
+            gtt.clrbits32(0xa18c, 1);
+            gtt_poll(gtt, 0x130090, 1, 0);
         } else {
-            gtt.write(0xa188, 0x1fffe);
-            if gtt.poll(0x130040, 1, 0) {
-                gtt.modify(0xa188, 0, 1);
+            gtt.write32(0xa188, 0x1fffe);
+            if gtt_poll(gtt, 0x130040, 1, 0) {
+                gtt.setbits32(0xa188, 1);
             }
         }
         // SW RC control.
-        gtt.write(0xa094, 0x0006_0000);
+        gtt.write32(0xa094, 0x0006_0000);
         // Hot-plug, panel power sequencing and the backlight PWMs.
-        self.config.igd.init_panel(gtt.0);
+        self.config.igd.init_panel(gtt);
     }
 
     /// coreboot `gma_func0_init` up to the OpRegion and modeset, which
@@ -229,11 +222,12 @@ impl IntelSandybridge {
             fstart_log::error!("sandybridge: IGD windows unassigned, skipping graphics init");
             return;
         };
-        let gtt = Gtt(gtt_mmio);
+        // SAFETY: GTTMMADR was assigned by enumeration.
+        let gtt = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
         self.gma_pm_init_pre_vbios(gtt);
         // Bus master (and memory decode for the MMIO window).
         igd.or16(0x04, 1 << 1 | 1 << 2);
-        crate::igd::clear_gtt_table(gtt_mmio + GTT_OFFSET, GTT_SIZE);
+        crate::igd::clear_gtt_table(gtt.subwindow(GTT_OFFSET, GTT_SIZE));
         self.gma_pm_init_post_vbios(gtt);
         crate::igd::pch::enable_swsci(self.config.pmbase);
     }
