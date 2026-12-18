@@ -252,6 +252,12 @@ fn alib() -> Result<Vec<u8>, AmlError> {
             SMND = Arg1;
             Release(SMLK);
         }
+        Method("SMRM", 3, NotSerialized) {
+            Acquire(SMLK, 0xffffu16);
+            SMNI = Arg0;
+            SMND = (SMND & ~Arg1) | Arg2;
+            Release(SMLK);
+        }
         OperationRegion("PMET", SystemMemory, #{dword pmet_base}, 0x04u32);
         Field("PMET", DWordAcc, NoLock, Preserve) {
             PMTR, 32,

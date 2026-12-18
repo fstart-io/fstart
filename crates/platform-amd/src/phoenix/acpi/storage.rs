@@ -76,7 +76,6 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
     let clock_control = acpimmio::BASE + u64::from(acpimmio::MISC_GPP_CLK_CNTRL.offset);
     let hold_reg = pcie::core_raw(physical.wrapper.into(), core_reg::SWRST_CTL6);
     let hold = 1u32 << physical.local;
-    let release = !hold;
     let sense = Control::PIN::SET.value;
     let enable = Control::OUTPUT_ENABLE::SET.value;
     let high = enable | Control::OUTPUT::SET.value;
@@ -121,10 +120,7 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
                     GCLK = Local0 & #{dword clock_mask};
                     GCLK = Local0;
                     Sleep(50u8);
-                    Acquire(SMLK, 0xffffu16);
-                    SMNI = #{dword hold_reg};
-                    SMND = SMND & #{dword release};
-                    Release(SMLK);
+                    SMRM(#{dword hold_reg}, #{dword hold}, 0u32);
                     NVGC = NVGC | #{dword high};
                     Local1 = 0u32;
                     While ((Local1 < 500u32) && ((LSTS & 0x28u8) != 0x20u8)) {
@@ -139,10 +135,7 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
                     SLCT = LCTL;
                     SLC2 = LCT2;
                     NVGC = (NVGC & #{dword low}) | #{dword enable};
-                    Acquire(SMLK, 0xffffu16);
-                    SMNI = #{dword hold_reg};
-                    SMND = SMND | #{dword hold};
-                    Release(SMLK);
+                    SMRM(#{dword hold_reg}, 0u32, #{dword hold});
                 }
             }
         }
