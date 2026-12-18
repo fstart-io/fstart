@@ -7,7 +7,7 @@
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, prt::Bridge};
 use fstart_acpi::fadt::{Flags, PmProfile};
 use fstart_acpi::platform::{ResetReg, X86Fadt};
-use fstart_driver_amd::dxio::rs::ports::NATIVE_DEVFNS;
+use fstart_driver_amd::dxio::mpio::ports::NATIVE_DEVFNS;
 use fstart_driver_amd::fch::acpimmio::AcpiPorts;
 use fstart_driver_amd::nbio::ioapic::nbio_ioapic_id;
 use fstart_driver_amd::nbio::rs::ROUTES;

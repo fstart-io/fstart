@@ -6,7 +6,7 @@
 
 use core::num::NonZeroU32;
 use fstart_core::services::Timer;
-use fstart_driver_amd::dxio::rs::mailbox::{Error as MpioError, Mailbox};
+use fstart_driver_amd::dxio::mpio::mailbox::{Error as MpioError, Mailbox};
 use fstart_driver_amd::smn::SmnAccess;
 use fstart_driver_amd::smu::{self, SmuMessages, late};
 

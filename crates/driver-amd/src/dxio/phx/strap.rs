@@ -3,7 +3,7 @@
 //! names (names redacted there; the descriptions are its comments) and
 //! request 0Ch's argument, whose instance is the wrapper (openSIL
 //! `WritePcieStrapPhx`: `RBIndex + Wrapper`, RB 0 on the one die), not
-//! RS's IOS plus four times the wrapper ([`super::super::rs::strap`]).
+//! RS's IOS plus four times the wrapper ([`super::super::mpio::strap`]).
 
 /// AER capability.
 pub const AER_EN: u16 = 0x06;

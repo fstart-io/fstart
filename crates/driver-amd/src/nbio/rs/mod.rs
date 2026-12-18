@@ -564,7 +564,7 @@ register_bitfields![u32,
 /// wrapper << 22 + port << 12`, by the wrapper-local port, not the
 /// logical bridge.
 pub fn set_requester<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, slot: u8, bus: u8, devfn: u8) {
-    let (wrapper, port) = crate::dxio::rs::ports::wrapper_port(slot);
+    let (wrapper, port) = crate::dxio::mpio::ports::wrapper_port(slot);
     let reg = SmnReg::<TxRequester::Register>::new(
         0x1a34_0084 + (u32::from(wrapper) << 22) + (u32::from(port) << 12),
     );

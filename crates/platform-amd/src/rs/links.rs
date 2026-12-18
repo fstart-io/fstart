@@ -4,7 +4,7 @@
 //! lane and by the topology behind its port, not by its PCI IDs: the lane
 //! is the board's wiring, the vendor of the chip on it is not the SoC's
 //! business.
-use fstart_driver_amd::dxio::rs::{ask, ports};
+use fstart_driver_amd::dxio::mpio::{ask, ports};
 use fstart_pci::{PciAddress, PciEcam};
 
 /// A device a board has soldered behind one of its ports: the boot needs it.

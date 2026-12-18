@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! MPIO on the Phoenix die (Phoenix, Phoenix2, Hawk Point): the RS MPIO
-//! protocol ([`super::rs`]: the mailbox at SMN 0x0C9109C8, its doorbell
+//! protocol ([`super::mpio`]: the mailbox at SMN 0x0C9109C8, its doorbell
 //! at 0x0C910554, the ASK, the map/configure/PERST/train phases), with
 //! what Phoenix does differently, after openSIL `Mpio/Phx` (3mdeb
 //! 68ea1160, the code coreboot ran on Framework 16 unit 516):
@@ -25,7 +25,7 @@
 //!
 //! [`Controller`] runs the phases as a typestate; the register work around
 //! them is [`pcie`]'s.
-use super::rs::{
+use super::mpio::{
     ask::{self, Ask, Kind, Lane, LinkSpeed, Mapping, Status},
     mailbox::Poll,
     session::{self, CacheSync, Dma, Prepared, Session},

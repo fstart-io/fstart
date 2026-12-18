@@ -3,7 +3,7 @@
 //! die (`brh`) with Zen 5 CCDs on the shared boot flow ([`crate::flow`]).
 //!
 //! Uses DF4 (`df::brh` + `df::v4`), two-bank NBIO (`nbio::brh`), MPIO
-//! (`dxio::brh` + `dxio::rs`), Brh SMU (`smu::brh`), Songshan/Kunlun FCH
+//! (`dxio::brh` + `dxio::mpio`), Brh SMU (`smu::brh`), Songshan/Kunlun FCH
 //! (`fch::songshan`), and Zen 5 MP (`ccx::brh`).
 //!
 //! Turin has no layout of its own: the board's paired SP5 flash places its

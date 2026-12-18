@@ -30,7 +30,7 @@ use fstart_driver_amd::ccx::brand;
 use fstart_driver_amd::ccx::{self, mp::Fam17hCpu, rs as cpu, tsc::Tsc};
 use fstart_driver_amd::df::plan::RootBridgePlan;
 use fstart_driver_amd::df::{RootBridge, plan, v4};
-use fstart_driver_amd::dxio::rs as mpio;
+use fstart_driver_amd::dxio::mpio;
 use fstart_driver_amd::fch::{FchHw, Native, songshan};
 use fstart_driver_amd::nbio::{self, iohc, rs::Ios};
 use fstart_driver_amd::psp::{self, C2pTransport};

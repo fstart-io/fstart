@@ -120,8 +120,8 @@ pub const CONNECTORS: [Connector; 12] = [
 /// Server-hotplug flags remain recorded above; their service is not enabled.
 /// Device/function zero asks for the native port; MAP results, not domain
 /// labels, select the physical remap slots.
-pub const PCIE: [fstart_driver_amd::dxio::rs::session::Config<'static>; 11] = {
-    use fstart_driver_amd::dxio::rs::{Port, session::Config};
+pub const PCIE: [fstart_driver_amd::dxio::mpio::session::Config<'static>; 11] = {
+    use fstart_driver_amd::dxio::mpio::{Port, session::Config};
     let mut out = [Config {
         port: Port::pcie(0, 0),
         phy: &[],
@@ -192,7 +192,7 @@ mod tests {
     }
     #[test]
     fn cold_policy_uses_physical_lane_translation_not_reference_domains() {
-        use fstart_driver_amd::dxio::rs::{ask as rs, session::Prepared};
+        use fstart_driver_amd::dxio::mpio::{ask as rs, session::Prepared};
         let roots = [0, 1, 2, 3];
         assert!(Prepared::new(0, &roots, &PCIE).is_ok());
         assert_eq!(PCIE.len(), 11);

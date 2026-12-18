@@ -8,10 +8,10 @@ use super::Phoenix;
 use crate::soc::Ctx;
 use core::num::NonZeroU32;
 use fstart_driver_amd::df::BusRange;
+use fstart_driver_amd::dxio::mpio::{mailbox::Poll, session};
 use fstart_driver_amd::dxio::phx::{
     self, Binding, Controller, LaneMap, MAX_PORTS, Plan, Policy, Port, pcie,
 };
-use fstart_driver_amd::dxio::rs::{mailbox::Poll, session};
 use fstart_driver_amd::fch::{songshan, tacoma};
 use fstart_pci::config::PCI_EXPRESS_LINK_STATUS as LinkStatus;
 use fstart_pci::{EcamDevice, PCI_CAP_ID_PCIE, PCI_EXP_LNKSTA, PciAddress};

@@ -3,7 +3,7 @@
 //! all-port, controller and per-port strap lists MPIO applies itself
 //! (openSIL `MpioCfgAddStrapListPhx` and its callbacks, `InitGlobal-
 //! AncillaryData`). RS sends PHY and speed records instead
-//! ([`super::super::rs::ancillary`]); Phoenix boards have none, so this
+//! ([`super::super::mpio::ancillary`]); Phoenix boards have none, so this
 //! stream has the strap lists only.
 //!
 //! Record indices are dwords from the stream's start, its one-dword header
