@@ -37,7 +37,8 @@ register_bitfields![u16,
     IntFlags [
         MODE OFFSET(0) NUMBITS(1) [],
         POLARITY OFFSET(1) NUMBITS(2) [],
-        SHARED OFFSET(3) NUMBITS(1) []
+        SHARED OFFSET(3) NUMBITS(1) [],
+        WAKE OFFSET(4) NUMBITS(1) []
     ],
     /// GPIO I/O Connection Flags (offset 0x07, 16 bits).
     IoFlags [
@@ -147,6 +148,8 @@ pub struct GpioInt<'a> {
     pub polarity: GpioIntPolarity,
     /// Whether the interrupt is shared with other devices.
     pub shared: bool,
+    /// Whether the interrupt can wake the system (`ExclusiveAndWake` / `SharedAndWake`).
+    pub wake: bool,
     /// Pin configuration (pull-up, pull-down, etc.).
     pub pin_config: GpioPinConfig,
     /// Debounce timeout in units of 10 microseconds (0 = none).
@@ -171,7 +174,8 @@ impl Aml for GpioInt<'_> {
         };
         let int_flags = (IntFlags::MODE.val(self.mode as u16)
             + IntFlags::POLARITY.val(self.polarity as u16)
-            + IntFlags::SHARED.val(u16::from(self.shared)))
+            + IntFlags::SHARED.val(u16::from(self.shared))
+            + IntFlags::WAKE.val(u16::from(self.wake)))
         .value;
 
         let header = GpioDescriptorHeader {

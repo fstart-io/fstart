@@ -143,11 +143,22 @@ impl Pld {
 /// (coreboot `usb_acpi_fill_ssdt_generator`).
 #[must_use]
 pub fn port_aml(description: Option<&str>, upc: UpcType, pld: &Pld) -> Vec<u8> {
+    port_aml_with_connection(description, upc, pld, true)
+}
+
+/// The connector may be wired but internal or entirely unconnected. The
+/// `_UPC` connectable byte is independent of the `_PLD` visibility bit.
+pub fn port_aml_with_connection(
+    description: Option<&str>,
+    upc: UpcType,
+    pld: &Pld,
+    wired: bool,
+) -> Vec<u8> {
     let mut out = Vec::new();
     if let Some(description) = description {
         Name::new("_DDN".into(), &String::from(description)).to_aml_bytes(&mut out);
     }
-    let connectable: u8 = 0xff;
+    let connectable: u8 = if wired { 0xff } else { 0 };
     let kind = upc as u8;
     Name::new(
         "_UPC".into(),
