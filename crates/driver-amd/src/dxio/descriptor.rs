@@ -2,6 +2,7 @@
 //! The board engines of Picasso and Zeppelin, in their logical lanes.
 
 use super::wire::{CAPS, FwEngine};
+pub use fstart_pci::pcie::Aspm;
 use zerocopy::FromZeros;
 use zerocopy::little_endian::U32;
 
@@ -28,14 +29,6 @@ pub enum Hotplug {
     Enhanced,
     Inboard,
     ServerSsd,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Aspm {
-    Disabled,
-    L0s,
-    L1,
-    L0sL1,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
