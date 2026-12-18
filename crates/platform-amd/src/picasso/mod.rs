@@ -226,11 +226,13 @@ impl noncar::DieSoc for Picasso {
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 mod uefi {
     extern crate alloc;
-    use super::{GpioInterrupt, I2cBus, Picasso};
+    use super::{I2cBus, Picasso};
+    use crate::board::i2c::GpioInterrupt;
     use crate::noncar::{Ctx, Peripherals};
     use alloc::{boxed::Box, rc::Rc};
     use core::cell::RefCell;
     use embedded_hal_bus::i2c::RcDevice;
+    use fstart_driver_amd::fch::gpio::Trigger;
     use fstart_payload::crabefi::peripheral::{
         self, I2cPeripheral, InputLine, Interrupt, InterruptLatch, Peripheral,
     };
@@ -249,12 +251,18 @@ mod uefi {
 
     fn interrupt(ctx: &Ctx<'_, Picasso>, config: GpioInterrupt) -> Option<Interrupt> {
         let gpio = ctx.hw.gpio();
-        Some(match config {
-            GpioInterrupt::Level { pin, active_low } => Interrupt::Level {
-                line: InputLine::new(gpio.input(pin).ok()?),
-                active_low,
-            },
-            GpioInterrupt::Edge { pin, .. } => Interrupt::Latched(Box::new(Latch(gpio, pin))),
+        // A level is read from the pad, an edge is latched in the pad's
+        // interrupt status.
+        let active_low = match config.trigger {
+            Trigger::LevelHigh => false,
+            Trigger::LevelLow => true,
+            Trigger::EdgeHigh | Trigger::EdgeLow | Trigger::BothEdges => {
+                return Some(Interrupt::Latched(Box::new(Latch(gpio, config.pin))));
+            }
+        };
+        Some(Interrupt::Level {
+            line: InputLine::new(gpio.input(config.pin).ok()?),
+            active_low,
         })
     }
 
@@ -264,7 +272,7 @@ mod uefi {
         let devices = bus
             .devices
             .iter()
-            .filter(|device| peripheral::i2c_supported(device.ids.iter().copied()));
+            .filter(|device| peripheral::i2c_supported(device.ids()));
         if devices.clone().next().is_none() {
             return Peripherals::new();
         }
@@ -286,7 +294,7 @@ mod uefi {
         devices
             .map(|device| {
                 Peripheral::I2c(I2cPeripheral {
-                    ids: device.ids.iter().map(|&id| id.into()).collect(),
+                    ids: device.ids().map(Into::into).collect(),
                     bus: peripheral::I2cBus::new(RcDevice::new(controller.clone())),
                     address: device.address,
                     interrupt: device.interrupt.and_then(|config| interrupt(ctx, config)),
