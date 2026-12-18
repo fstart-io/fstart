@@ -226,7 +226,8 @@ impl noncar::DieSoc for Picasso {
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 mod uefi {
     extern crate alloc;
-    use super::{GpioInterrupt, I2cBus, Picasso};
+    use super::{I2cBus, Picasso};
+    use crate::board::i2c::GpioInterrupt;
     use crate::noncar::{Ctx, Peripherals};
     use alloc::{boxed::Box, rc::Rc};
     use core::cell::RefCell;

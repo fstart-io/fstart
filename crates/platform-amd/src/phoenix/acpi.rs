@@ -19,7 +19,6 @@ use fstart_acpi::{
     Aml, AmlError, acpi_dsl,
     aml::{If, Method, MethodCall, Path},
     aml_linker::device_vec,
-    devices::i2c::{GpioInterrupt, I2cDevice},
     ext::cond_ref_of::CondRefOf,
     fadt::{Flags, PmProfile},
     platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES},
@@ -93,25 +92,8 @@ pub fn sb_aml(fch: &FchAcpi, i2c: &[I2cBus]) -> Result<Vec<u8>, AmlError> {
         let name = format!("I2C{}", char::from(b'A' + bus.controller));
         let path = format!("\\_SB.{name}");
         let mut body = Vec::new();
-        for (uid, device) in bus.devices.iter().enumerate() {
-            body.extend(
-                I2cDevice {
-                    name: device.name,
-                    ids: device.ids,
-                    uid: uid as u32,
-                    bus: &path,
-                    address: device.address,
-                    speed_hz: device.speed_hz,
-                    interrupt: device.interrupt.map(|(pin, active_low)| GpioInterrupt {
-                        controller: fch_aml::GPIO_PATH,
-                        pin,
-                        edge: false,
-                        active_low,
-                    }),
-                    hid_descriptor: device.hid_descriptor,
-                }
-                .dsdt_aml()?,
-            );
+        for device in bus.devices {
+            body.extend(device.acpi(&path, bus.speed_hz).dsdt_aml()?);
         }
         aml.extend(fch_aml::i2c(
             &name,

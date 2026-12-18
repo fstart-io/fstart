@@ -17,6 +17,7 @@ pub mod policy;
 pub mod smm;
 pub mod vilboz;
 use fstart_driver_uart::ns16550::Ns16550Config;
+use fstart_platform_amd::board::i2c::{Device, GpioInterrupt};
 use fstart_platform_amd::picasso::{self, Config, FchConfig};
 
 /// How Vilboz wires the Picasso blocks.
@@ -43,19 +44,23 @@ pub static CONFIG: Config = Config {
             },
             // Vilboz is fitted with one of the two touchpads.
             devices: &[
-                picasso::I2cDevice {
+                Device {
+                    name: "D150",
+                    uid: 0,
                     ids: &["ELAN0000"],
                     address: 0x15,
-                    interrupt: Some(picasso::GpioInterrupt::Level {
+                    interrupt: Some(GpioInterrupt::Level {
                         pin: 9,
                         active_low: true,
                     }),
                     hid_descriptor_register: None,
                 },
-                picasso::I2cDevice {
+                Device {
+                    name: "D2C1",
+                    uid: 1,
                     ids: &["SYNA0000", "PNP0C50"],
                     address: 0x2c,
-                    interrupt: Some(picasso::GpioInterrupt::Level {
+                    interrupt: Some(GpioInterrupt::Level {
                         pin: 9,
                         active_low: true,
                     }),
@@ -74,10 +79,12 @@ pub static CONFIG: Config = Config {
                 sda_hold: Some(45),
             },
             // The Cr50 TPM, its ready interrupt latched on GPIO 3.
-            devices: &[picasso::I2cDevice {
+            devices: &[Device {
+                name: "D500",
+                uid: 0,
                 ids: &["GOOG0005"],
                 address: 0x50,
-                interrupt: Some(picasso::GpioInterrupt::Edge {
+                interrupt: Some(GpioInterrupt::Edge {
                     pin: 3,
                     falling: true,
                 }),

@@ -23,7 +23,8 @@ use fstart_driver_amd::fch::{
     gpio::{Pad, Pull, Trigger},
 };
 use fstart_driver_chromeec::acpi::{Ec, Host};
-use fstart_platform_amd::phoenix::{I2cBus, I2cDevice};
+use fstart_platform_amd::board::i2c::{Device as I2cDevice, GpioInterrupt};
+use fstart_platform_amd::phoenix::I2cBus;
 
 /// The EC as the vendor's DSDT and coreboot's lotus port describe it,
 /// waking on its SCI. Keyboard and touchpad are USB and I2C: no 8042, no
@@ -52,24 +53,32 @@ pub static SCI_PADS: [Pad; 1] = [Pad::sci(7, Pull::Up, Trigger::LevelLow)];
 pub static I2C: [I2cBus; 2] = [
     I2cBus {
         controller: 0,
+        speed_hz: 400_000,
         devices: &[I2cDevice {
             name: "ECSH",
             ids: &["FRMW0003", "PNP0C50"],
+            uid: 5,
             address: 0x51,
-            speed_hz: 400_000,
-            interrupt: Some((84, true)),
-            hid_descriptor: Some(0x55),
+            interrupt: Some(GpioInterrupt::Level {
+                pin: 84,
+                active_low: true,
+            }),
+            hid_descriptor_register: Some(0x55),
         }],
     },
     I2cBus {
         controller: 3,
+        speed_hz: 400_000,
         devices: &[I2cDevice {
             name: "TPAD",
             ids: &["PIXA3854", "PNP0C50"],
+            uid: 6,
             address: 0x2c,
-            speed_hz: 400_000,
-            interrupt: Some((8, true)),
-            hid_descriptor: Some(0x20),
+            interrupt: Some(GpioInterrupt::Level {
+                pin: 8,
+                active_low: true,
+            }),
+            hid_descriptor_register: Some(0x20),
         }],
     },
 ];

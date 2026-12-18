@@ -60,7 +60,7 @@ pub fn devices(
     routes: &Routes,
     emmc_enabled: bool,
 ) -> Result<Vec<u8>, AmlError> {
-    use fstart_acpi::devices::i2c::{self, DesignWareSpeed, GpioInterrupt, I2cDevice};
+    use fstart_acpi::devices::i2c::{self, DesignWareSpeed};
     use fstart_driver_amd::{
         fch::{self, i2c::Speed},
         soc::Soc,
@@ -94,34 +94,8 @@ pub fn devices(
             timing.scl_low,
             timing.sda_hold.unwrap_or(0),
         )?;
-        for (n, device) in bus.devices.iter().enumerate() {
-            let interrupt = device.interrupt.map(|interrupt| match interrupt {
-                super::GpioInterrupt::Level { pin, active_low } => GpioInterrupt {
-                    controller: fch::aml::GPIO_PATH,
-                    pin: pin.into(),
-                    edge: false,
-                    active_low,
-                },
-                super::GpioInterrupt::Edge { pin, falling } => GpioInterrupt {
-                    controller: fch::aml::GPIO_PATH,
-                    pin: pin.into(),
-                    edge: true,
-                    active_low: falling,
-                },
-            });
-            body.extend(
-                I2cDevice {
-                    name: &format!("D{:02X}{n:X}", device.address),
-                    ids: device.ids,
-                    uid: n as u32,
-                    bus: &path,
-                    address: device.address.into(),
-                    speed_hz,
-                    interrupt,
-                    hid_descriptor: device.hid_descriptor_register,
-                }
-                .dsdt_aml()?,
-            );
+        for device in bus.devices {
+            body.extend(device.acpi(&path, speed_hz).dsdt_aml()?);
         }
         aml.extend(fch::aml::i2c(
             &fch_i2c_name(index),

@@ -191,6 +191,8 @@ pub trait Board: 'static {
     }
 }
 
+pub mod i2c;
+
 /// A board's BMC report of a RAS event ([`Board::BMC_EVENT`]).
 pub type BmcEvent =
     fn(&crate::smm::ras::Event<'_>, fstart_driver_amd::ccx::tsc::Tsc) -> crate::smm::ras::Delivery;

@@ -71,22 +71,8 @@ pub struct Config {
 #[derive(Debug, Clone, Copy)]
 pub struct I2cBus {
     pub controller: u8,
-    pub devices: &'static [I2cDevice],
-}
-
-/// A device on an FCH I2C controller.
-#[derive(Debug, Clone, Copy)]
-pub struct I2cDevice {
-    /// ACPI NameSeg.
-    pub name: &'static str,
-    /// Hardware ID, then compatible IDs.
-    pub ids: &'static [&'static str],
-    pub address: u16,
     pub speed_hz: u32,
-    /// The level interrupt on an FCH GPIO pad: `(pin, active_low)`.
-    pub interrupt: Option<(u16, bool)>,
-    /// HID over I2C: the register of the HID descriptor.
-    pub hid_descriptor: Option<u16>,
+    pub devices: &'static [crate::board::i2c::Device],
 }
 
 /// Board outputs held low during MPIO configuration and released before
