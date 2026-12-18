@@ -86,12 +86,12 @@ pub fn read<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
     read_ddr5(apob, false)
 }
 
-/// Brh's 1/11h lookup walks the complete stored array rather than using
-/// the SPD header's product as the array length (V241 ApobBrhDxe;
-/// openSIL ApobGetDimmSpdDataBrh). The DMI list still
-/// determines physical slot inventory. Shadow flags cannot add a DIMM.
+/// Walk the complete stored 1/11h SPD array rather than truncating at the
+/// SPD header's product (openSIL `ApobGetDimmSpdData`; V241 `ApobBrhDxe`).
+/// Used by Brh and Phx. The 8/8 DMI list still determines physical slot
+/// inventory, and shadow flags cannot add a DIMM.
 #[cfg(any(test, feature = "smbios"))]
-pub(in crate::apob) fn read_brh<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
+pub(in crate::apob) fn read_all<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
     read_ddr5(apob, true)
 }
 
@@ -310,12 +310,12 @@ mod tests {
         s[tail + 11] = 1;
         let b = blob(&s, &d);
         let a = Apob::new(&b, crate::psp::Variant::Gn).unwrap();
-        let m = read_brh(&a).unwrap();
+        let m = read_all(&a).unwrap();
         assert!(m.ecc_capable);
         assert_eq!(m.spd(&m.positions[3]).unwrap().channel, 3);
         s[tail + 1] = 0;
         let b = blob(&s, &d);
-        assert!(read_brh(&Apob::new(&b, crate::psp::Variant::Gn).unwrap()).is_err());
+        assert!(read_all(&Apob::new(&b, crate::psp::Variant::Gn).unwrap()).is_err());
     }
 
     #[test]
