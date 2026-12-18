@@ -154,7 +154,7 @@ impl TpmTisAcpi {
                 // LASA; acpi_tables writes 1.
                 bytes[8] = 4;
                 bytes[9] = 0;
-                bytes[9] = 0u8.wrapping_sub(bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)));
+                bytes[9] = 0u8.wrapping_sub(fstart_core::checksum::sum8(&bytes));
                 alloc::vec![bytes]
             }
             (TpmFamily::Tpm12, None) => Vec::new(),
