@@ -104,6 +104,9 @@ pub fn cpu_driver(
     let cac_weights = v13_0_4::read_cac_weights(&smu)
         .inspect_err(|_| fstart_log::warn!("no CAC weights"))
         .ok();
+    let psp_addr = fstart_driver_amd::nbio::phx::CCP_BAR
+        .base_below_4g(&ctx.hw.dies[0].smn())
+        .map(u64::from);
     let threads = Threads {
         logical_id: ctx.identity.logical_id(),
         cac_weights,
@@ -111,6 +114,7 @@ pub fn cpu_driver(
         ecam: (ECAM, ECAM_BUSES),
         cc6: true,
         cstate_io_base: ctx.config.fch.acpi.cpu_control + 3,
+        psp_addr,
     };
     Ok(Fam17hCpu::new("phoenix", microcode, threads, phx::thread_init::<NativeMsr>).with_routing())
 }

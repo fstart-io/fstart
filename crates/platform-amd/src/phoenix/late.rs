@@ -313,6 +313,18 @@ pub fn ready_to_boot(
         route.route.map = 4 * routing.read(BridgeRouting::MAP) as u8 + route.intx();
         late.routes.push(route).map_err(|_| "PCI bridges")?;
     }
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    if !ctx.board.discrete_tpm
+        && let Some(bar) = PSP_BAR.base_below_4g(&smn)
+    {
+        let reset_image = late.media.and_then(super::reset_image);
+        // SAFETY: `bar` is the mapped PSP BAR for die 0; runs after LockDFReg
+        // because QueryCaps (0x05) before LockDFReg causes LockDFReg to time out
+        // on Phoenix A1.
+        unsafe {
+            crate::tpm::init_amd_ftpm(bar.into(), late.psp()?, ctx.clock, reset_image, false)?;
+        }
+    }
     Ok(())
 }
 

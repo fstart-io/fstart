@@ -137,6 +137,26 @@ fn locate_ffs_by_unique_lower_page() {
     );
 }
 
+/// The flash copy of the reset image (BIOS directory entry 0x62) for
+/// measured boot. The reset image can lie in the upper 16 MiB, outside
+/// `media.rom`'s lower-page window, so
+/// read it from the linear 32 MiB ROM3 mapping when ROM3 starts at flash
+/// offset 0.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(super) fn reset_image(media: crate::media::Booted) -> Option<&'static [u8]> {
+    use fstart_driver_amd::fch::rom3;
+    // SAFETY: ROM3 is mapped by `LAYOUT.pdpts = 2`; probe the EFS magic at +0x20000.
+    if unsafe { fstart_core::mmio::read32((rom3::BASE + 0x2_0000) as *const u32) } == 0x55aa_55aa {
+        // SAFETY: ROM3 decodes the full 32 MiB flash linearly from offset 0.
+        let full =
+            unsafe { core::slice::from_raw_parts(rom3::BASE as *const u8, FLASH_SIZE as usize) };
+        if let Some(img) = crate::media::reset_image_for_profile(full, media.profile) {
+            return Some(img);
+        }
+    }
+    media.reset_image()
+}
+
 /// The reset image in DRAM.
 pub const LAYOUT: Layout = Layout {
     early: Region::new(EARLY, IMAGE.end() - EARLY),
@@ -181,10 +201,16 @@ impl crate::flow::Soc for Phoenix {
     fn map(
         hw: &mut crate::soc::Hw<Self>,
         config: &mut Config,
-        _: &crate::board::Facts,
+        board: &crate::board::Facts,
         msr: &fstart_arch::x86::cpu::msr::NativeMsr,
         _: fstart_driver_amd::ccx::tsc::Tsc,
     ) -> Result<crate::flow::Mapped<Self>, &'static str> {
+        if board.discrete_tpm {
+            // SAFETY: BSP only; FCH decodes FED4_0xxx to a discrete TPM if present.
+            if let Err(what) = crate::tpm::start(None, false) {
+                fstart_log::warn!("phoenix: discrete TPM: {}", what);
+            }
+        }
         let crate::noncar::Dram {
             top_mem,
             top_mem2,
