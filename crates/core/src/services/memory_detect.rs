@@ -200,6 +200,48 @@ impl E820State {
         self.retype(base, size, kind, true)
     }
 
+    /// Reserve `[base, base + size)` whatever it covers: the entries in it
+    /// and the gaps between them become one reserved entry, and an entry
+    /// that crosses either end keeps its part outside. For MMIO the OS must
+    /// leave alone, such as the PCI ECAM window, which is in no entry until
+    /// then. A result that doesn't fit leaves the map as it was.
+    pub fn add_reserved(&mut self, base: u64, size: u64) -> Result<(), ServiceError> {
+        if size == 0 {
+            return Ok(());
+        }
+        let end = base.checked_add(size).ok_or(ServiceError::InvalidParam)?;
+        let mut out = [E820Entry::zeroed(); MAX_E820_ENTRIES];
+        let mut out_count = 0usize;
+        // What the entries keep below the range, the reservation, what they
+        // keep above it: the map is replaced only once all of it fits.
+        for &entry in self.entries().iter().filter(|e| e.addr < base) {
+            let size = entry.size.min(base - entry.addr);
+            append_entry(&mut out, &mut out_count, E820Entry { size, ..entry })?;
+        }
+        append_entry(
+            &mut out,
+            &mut out_count,
+            E820Entry::new(base, size, E820Kind::Reserved),
+        )?;
+        for &entry in self.entries() {
+            let skip = end.saturating_sub(entry.addr);
+            if skip < entry.size {
+                append_entry(
+                    &mut out,
+                    &mut out_count,
+                    E820Entry {
+                        addr: entry.addr + skip,
+                        size: entry.size - skip,
+                        ..entry
+                    },
+                )?;
+            }
+        }
+        self.entries = out;
+        self.count = out_count;
+        Ok(())
+    }
+
     /// Give `[base, base + size)` the e820 `kind`, whatever it was before.
     /// Used for firmware-owned memory that changes role, such as returning
     /// an unused firmware window to RAM.
@@ -346,6 +388,49 @@ mod tests {
         let size = last.size;
         assert_eq!(addr, 0x10_0000);
         assert_eq!(size, 0x10_000);
+    }
+
+    #[test]
+    fn add_reserved_spans_entries_and_the_gap_between_them() {
+        let mut map = E820State::new();
+        map.entries_mut()[0] = E820Entry::new(0, 0x8000_0000, E820Kind::Ram);
+        map.entries_mut()[1] = E820Entry::new(0x1_0000_0000, 0x8000_0000, E820Kind::Ram);
+        map.set_detected(2, 0x1_0000_0000).unwrap();
+        // From inside the first entry, over the gap, into the second.
+        map.add_reserved(0x7000_0000, 0xa000_0000).unwrap();
+        let want = [
+            (0, 0x7000_0000, E820Kind::Ram as u32),
+            (0x7000_0000, 0xa000_0000, E820Kind::Reserved as u32),
+            (0x1_1000_0000, 0x7000_0000, E820Kind::Ram as u32),
+        ];
+        assert!(
+            map.entries()
+                .iter()
+                .map(|e| (e.addr, e.size, e.kind))
+                .eq(want)
+        );
+    }
+
+    #[test]
+    fn add_reserved_that_does_not_fit_leaves_the_map_whole() {
+        // One free slot; a reservation inside an entry needs two, for itself
+        // and for the entry's part above it.
+        const USED: usize = MAX_E820_ENTRIES - 1;
+        let mut map = E820State::new();
+        for (i, entry) in map.entries_mut()[..USED].iter_mut().enumerate() {
+            *entry = E820Entry::new(i as u64 * 0x2000, 0x1000, E820Kind::Ram);
+        }
+        map.set_detected(USED, 0).unwrap();
+        assert_eq!(
+            map.add_reserved(0x400, 0x100),
+            Err(ServiceError::HardwareError)
+        );
+        assert!(
+            map.entries()
+                .iter()
+                .map(|e| (e.addr, e.size, e.kind))
+                .eq((0..USED as u64).map(|i| (i * 0x2000, 0x1000, E820Kind::Ram as u32)))
+        );
     }
 
     #[test]
