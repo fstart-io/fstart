@@ -6,6 +6,7 @@
 //! function straps at [`nbif`]. All accesses are on the socket's SMN, so the
 //! same code serves socket 1.
 
+use fstart_core::services::{TimerDelay, poll_tries};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
@@ -256,7 +257,7 @@ fn sgpio<H: FchHw>(hw: &H, smn: &SmnWindow<H::Pci>, c: usize, pads: &[Pad]) -> b
         message.iter().for_each(|op| op.at(abar(c)).apply(smn));
         let em = smn.reg::<u32, ()>(abar(c) + reg::EM_CTL);
         em.set(em.get() | EM_TM);
-        fstart_core::services::poll_tries(hw.timer(), 1000, 10, || {
+        poll_tries(&mut TimerDelay(hw.timer()), 1000, 10, || {
             (em.get() & EM_TM == 0).then_some(())
         })
         .is_some()

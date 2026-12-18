@@ -174,21 +174,8 @@ pub(crate) fn execute<'a, T: Transport + ?Sized>(
     response_body(&response[..len])
 }
 
-/// TIS and CRB have a delay, not a clock. Check again after the last delay.
-fn poll_us<T>(
-    delay: &mut impl embedded_hal::delay::DelayNs,
-    timeout_us: u32,
-    mut check: impl FnMut() -> Option<T>,
-) -> Option<T> {
-    const POLL_US: u32 = 10;
-    for _ in 0..timeout_us.div_ceil(POLL_US) {
-        if let Some(value) = check() {
-            return Some(value);
-        }
-        delay.delay_us(POLL_US);
-    }
-    check()
-}
+/// Interval between TPM locality status reads, in microseconds.
+const POLL_US: u32 = 10;
 
 /// Big-endian reader over a response body.
 pub(crate) struct Reader<'a>(&'a [u8]);

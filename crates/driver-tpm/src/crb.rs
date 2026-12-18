@@ -6,8 +6,10 @@
 //! Note: AMD PSP fTPM uses DRAM-resident command/response buffers with ACPI
 //! Start Method 2 rather than the `FED4_0000h` register CRB window.
 
+use crate::POLL_US;
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, read8, write8};
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 use zerocopy::FromBytes;
@@ -136,10 +138,15 @@ impl<D: DelayNs> Crb<D> {
 
     fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(&Locality) -> bool) -> bool {
         let addr = self.locality_base(self.locality);
-        crate::poll_us(&mut self.delay, timeout_us, || {
-            // SAFETY: `new` guarantees the window; the page is in range.
-            done(unsafe { &*(addr as *const Locality) }).then_some(())
-        })
+        poll_tries(
+            &mut self.delay,
+            timeout_us.div_ceil(POLL_US),
+            POLL_US,
+            || {
+                // SAFETY: `new` guarantees the window; the page is in range.
+                done(unsafe { &*(addr as *const Locality) }).then_some(())
+            },
+        )
         .is_some()
     }
 

@@ -6,8 +6,10 @@
 //! effects (status) and where LPC TPMs only decode byte cycles (FIFO, burst
 //! count). The command protocol follows TIS 1.3 §5.5 and PTP 1.07 §6.5.
 
+use crate::POLL_US;
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 
@@ -204,10 +206,15 @@ impl<D: DelayNs> Tis<D> {
         mut check: impl FnMut(&Locality) -> Option<T>,
     ) -> Option<T> {
         let addr = self.locality_base(self.locality);
-        crate::poll_us(&mut self.delay, timeout_us, || {
-            // SAFETY: `new` guarantees the window; the page is in range.
-            check(unsafe { &*(addr as *const Locality) })
-        })
+        poll_tries(
+            &mut self.delay,
+            timeout_us.div_ceil(POLL_US),
+            POLL_US,
+            || {
+                // SAFETY: `new` guarantees the window; the page is in range.
+                check(unsafe { &*(addr as *const Locality) })
+            },
+        )
     }
 
     fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(&Locality) -> bool) -> bool {
