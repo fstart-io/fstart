@@ -482,7 +482,7 @@ pub fn enable_iommu_bar_at(segment: u16, bus: u8, base: iommu::Base) -> Result<b
     if !capability.map(base, iommu::Enable::WithAddress) {
         return Ok(false);
     }
-    if capability.bar() != (base.get(), true) {
+    if capability.bar() != iommu::Bar::Enabled(base) {
         return Err("Brh IOMMU BAR readback");
     }
     Ok(true)
@@ -509,9 +509,7 @@ pub unsafe fn capture_iommu_at(
     let capability = unsafe { iommu::Capability::on_bus(&GlobalEcam, segment, bus) };
     // SAFETY: the BAR was enabled and verified at `base` by `enable_iommu_bar`,
     // which is reserved uncached in the identity map.
-    unsafe { capability.capture(base.get(), iommu::Width::Qword) }
-        .decoded()
-        .ok_or("Brh IOMMU registers")
+    unsafe { capability.capture(base, iommu::Width::Qword) }.map_err(|_| "Brh IOMMU registers")
 }
 
 #[cfg(test)]

@@ -515,7 +515,7 @@ pub unsafe fn iommu<P: ConfigRegionAccess + Clone>(
     // SAFETY: the IOMMU's capability registers; the BSP owns them.
     let capability = unsafe { Capability::on_bus(nbio.pci(), nbio.smn().segment(), nbio.bus()) };
     // SAFETY: the caller's contract.
-    unsafe { capability.capture(base.get(), Width::Qword) }.decoded()
+    unsafe { capability.capture(base, Width::Qword) }.ok()
 }
 
 /// Decode IOS `nbio`'s IOAPIC at `base` (64 KiB aligned) with ID `id`. The
