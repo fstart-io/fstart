@@ -16,11 +16,11 @@ use crate::{
     },
 };
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::{MmioReadWrite as RW, MmioWindow};
+use fstart_core::mmio::{BarReg, MmioWindow};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields, register_structs,
+    register_bitfields,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,17 +134,21 @@ register_bitfields![u8,
         BIT5 OFFSET(5) NUMBITS(1) []
     ]
 ];
-register_structs! {
-    LinkRegisters { (0 => control: RW<u32,Link::Register>), (4 => _reserved), (0x40 => @END), },
-    Registers {
-        (0 => _reserved0),
-        (4 => outpay: RW<u16>), (6 => inpay: RW<u16>), (8 => _reserved1),
-        (0x804 => processing: RW<u32,Processing::Register>), (0x808 => _reserved2),
-        (0xc44 => links: [LinkRegisters;2]), (0xcc4 => _reserved3),
-        (0x1048 => latency: RW<u8,Latency::Register>), (0x1049 => _reserved4),
-        (0x104b => power: RW<u8,PowerControl::Register>), (0x104c => @END),
-    }
-}
+/// OUTPAY, BAR0 + 0x04, 16 bits.
+const OUTPAY: BarReg<u16> = BarReg::new(0x04);
+/// INPAY, BAR0 + 0x06, 16 bits.
+const INPAY: BarReg<u16> = BarReg::new(0x06);
+/// Processing pipe control, BAR0 + 0x804, 32 bits.
+const PROCESSING: BarReg<u32, Processing::Register> = BarReg::new(0x804);
+/// Link control of the analog and of the display link, BAR0 + 0xc44 and
+/// BAR0 + 0xc84, 32 bits each.
+const LINK_CONTROL: [BarReg<u32, Link::Register>; 2] = [BarReg::new(0xc44), BarReg::new(0xc84)];
+/// Latency, BAR0 + 0x1048, 8 bits.
+const LATENCY: BarReg<u8, Latency::Register> = BarReg::new(0x1048);
+/// Power control, BAR0 + 0x104b, 8 bits.
+const POWER: BarReg<u8, PowerControl::Register> = BarReg::new(0x104b);
+/// How much of BAR0 this driver uses: up to the end of the power control.
+const BAR_USED: u32 = POWER.offset() + 1;
 fn require(device: &EcamDevice) -> Result<(), Error> {
     if device.address().segment() != 0
         || device.bus() != 0
@@ -207,7 +211,7 @@ pub(crate) unsafe fn prepare(pcr: &Pcr, pmc: &PmcRegisters, policy: Policy) -> R
 
 struct NativeHda<'a> {
     device: EcamDevice,
-    regs: &'a Registers,
+    bar: MmioWindow,
     codec: HdaController,
     pcr: &'a Pcr,
     kind: super::dmi::Kind,
@@ -273,13 +277,13 @@ impl NativeHda<'_> {
             return Err(Error::Locked);
         }
         if dsp != Dsp::Disabled {
-            self.regs.processing.modify(Processing::ENABLE::SET);
+            self.bar.reg(PROCESSING).modify(Processing::ENABLE::SET);
         }
         Ok(())
     }
     fn wait_link(&self, link: usize, active: bool, delay: &mut impl DelayNs) -> bool {
         for sample in 0..=1000 {
-            if self.regs.links[link].control.is_set(Link::CPA) == active {
+            if self.bar.reg(LINK_CONTROL[link]).is_set(Link::CPA) == active {
                 return true;
             }
             if sample != 1000 {
@@ -295,14 +299,14 @@ impl NativeHda<'_> {
         graphics: Option<&Graphics<'_>>,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
-        let control = &self.regs.links[link].control;
+        let control = self.bar.reg(LINK_CONTROL[link]);
         control.modify(Link::SPA::CLEAR);
         if !self.wait_link(link, false, delay) {
             return Err(Error::LinkInactive);
         }
         if link == 0 {
-            self.regs.outpay.set(0x3c);
-            self.regs.inpay.set(0x1c);
+            self.bar.reg(OUTPAY).set(0x3c);
+            self.bar.reg(INPAY).set(0x1c);
         } else {
             graphics
                 .ok_or(Error::MissingDisplayAudio)?
@@ -329,7 +333,7 @@ impl NativeHda<'_> {
             }
             let (link, frequency) = if sdi == 2 { (1, 4) } else { (0, 2) };
             if link == 0 {
-                self.regs.inpay.set(0x1c);
+                self.bar.reg(INPAY).set(0x1c);
             }
             let support = self.codec.send_verb(hda_get_param(sdi, 0, 0x16), delay)?;
             if support & (1 << frequency) == 0 {
@@ -378,9 +382,9 @@ pub(crate) unsafe fn initialize(
         || fstart_pci::PCI_MEMORY_BAR::PREFETCHABLE.is_set(device.read32(0x10))
         || base == 0
         || base & 0xfff != 0
-        || window.size < size_of::<Registers>() as u64
+        || window.size < u64::from(BAR_USED)
         || window.base.checked_add(window.size).is_none()
-        || base.checked_add(size_of::<Registers>() - 1).is_none()
+        || base.checked_add(BAR_USED as usize - 1).is_none()
         || device.memory_bar(0x10) != Some(window.base)
     {
         return Err(Error::Resource);
@@ -394,10 +398,10 @@ pub(crate) unsafe fn initialize(
         return Err(Error::MissingDisplayAudio);
     }
     // SAFETY: the BAR checked above, mapped by the caller's contract.
-    let bar = unsafe { MmioWindow::new(base, size_of::<Registers>() as u32) };
+    let bar = unsafe { MmioWindow::new(base, BAR_USED) };
     let native = NativeHda {
         device,
-        regs: unsafe { &*(base as *const Registers) },
+        bar,
         codec: HdaController::new(bar).ok_or(Error::Resource)?,
         pcr,
         kind,
@@ -415,10 +419,8 @@ pub(crate) unsafe fn initialize(
         return Ok(Outcome::NoCodecs);
     }
     native.frequencies(detected, graphics, delay)?;
-    native.regs.latency.modify(Latency::VALUE.val(0x29));
-    native
-        .regs
-        .power
+    bar.reg(LATENCY).modify(Latency::VALUE.val(0x29));
+    bar.reg(POWER)
         .modify(PowerControl::LOW.val(0) + PowerControl::BIT3::SET + PowerControl::BIT5::SET);
     if detected & 1 != 0 && native.codec.send_verb(hda_verb(0, 0, 0xf37, 0), delay)? & 1 != 0 {
         native.codec.enter_reset(delay)?;
