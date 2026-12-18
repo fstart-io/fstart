@@ -19,11 +19,11 @@ use crate::gma::framebuffer::FramebufferConfig;
 use crate::gma::pci::GmaResources;
 use crate::gma::types::{Cpu, PciAddress};
 use crate::gma::{GmaInitConfig, GmaInitResult};
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{BarReg, MmioWindow};
 use fstart_core::services::framebuffer::{Framebuffer, FramebufferInfo};
 use fstart_core::typed::mmio32;
 use tock_registers::interfaces::Writeable;
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::register_bitfields;
 use zerocopy::byteorder::{LE, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -41,15 +41,8 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
-    IgdGttRegisters {
-        (0x0000 => _reserved0: [u8; 0x2020]),
-        (0x2020 => pgetbl_ctl: MmioReadWrite<u32, PgetblCtl::Register>),
-        (0x2024 => _reserved1: [u8; 0x2170 - 0x2024]),
-        (0x2170 => gfx_flush: MmioReadWrite<u32>),
-        (0x2174 => @END),
-    }
-}
+const PGETBL_CTL_REG: BarReg<u32, PgetblCtl::Register> = BarReg::new(PGETBL_CTL);
+const GFX_FLSH_CNTL_REG: BarReg<u32> = BarReg::new(GFX_FLSH_CNTL);
 
 /// PCI vendor ID shared by every Intel IGD policy check in this crate.
 ///
@@ -549,6 +542,11 @@ pub fn assigned_bars(igd: &fstart_pci::ecam::EcamDevice, gtt_pte_bar: bool) -> O
             None
         },
     };
+    // A 32-bit stage cannot map a 64-bit BAR above 4 GiB. Never truncate it.
+    usize::try_from(bars.gtt_mmio).ok()?;
+    if let Some(base) = bars.gtt_pte {
+        usize::try_from(base).ok()?;
+    }
     fstart_log::info!(
         "intel-igd: GTTMMADR={:#x} GMADR={:#x} GTTADR={:?}",
         bars.gtt_mmio,
@@ -558,46 +556,26 @@ pub fn assigned_bars(igd: &fstart_pci::ecam::EcamDevice, gtt_pte_bar: bool) -> O
     Some(bars)
 }
 
-/// Read a display MMIO register relative to GTTMMADR.
-#[must_use]
-pub fn mmio_read32(gtt_mmio: u64, offset: u32) -> u32 {
-    // SAFETY: GTTMMADR was assigned by enumeration and memory decoding is
-    // enabled before any display register access.
-    unsafe { fstart_core::mmio::read32((gtt_mmio + u64::from(offset)) as *const u32) }
-}
-
-/// Write a display MMIO register relative to GTTMMADR.
-pub fn mmio_write32(gtt_mmio: u64, offset: u32, value: u32) {
-    // SAFETY: see `mmio_read32`.
-    unsafe { fstart_core::mmio::write32((gtt_mmio + u64::from(offset)) as *mut u32, value) }
-}
-
 /// Program the physical base of the hardware GTT page table.
 ///
 /// libgfxinit never touches `PGETBL_CTL`; coreboot programs it per chipset
 /// immediately before calling libgfxinit, and the display engine cannot
 /// resolve framebuffer addresses until the enable bit is set. `flags` carries
 /// the per-generation GTT size encoding.
-pub fn program_gtt_base(gtt_mmio_base: u64, gtt_base: u32, flags: u32) {
-    // SAFETY: GTTMMADR was assigned by PCI enumeration and memory decoding is
-    // enabled before display setup. The typed view covers only documented
-    // registers inside that BAR.
-    let registers = unsafe { &*(gtt_mmio_base as *const IgdGttRegisters) };
-    registers.gfx_flush.set(0);
-    registers.pgetbl_ctl.set(gtt_base | flags);
-    registers.gfx_flush.set(0);
+pub fn program_gtt_base(gtt_mmio: MmioWindow, gtt_base: u32, flags: u32) {
+    gtt_mmio.reg(GFX_FLSH_CNTL_REG).set(0);
+    gtt_mmio.reg(PGETBL_CTL_REG).set(gtt_base | flags);
+    gtt_mmio.reg(GFX_FLSH_CNTL_REG).set(0);
 }
 
 /// Clear a GTT page-table aperture through its MMIO-visible window.
 ///
 /// Stale page tables left by a previous firmware would otherwise alias random
 /// physical pages into the graphics address space.
-pub fn clear_gtt_table(pte_base: u64, size: u32) {
-    let entries = (size / core::mem::size_of::<u32>() as u32) as usize;
-    for index in 0..entries {
-        let pte = (pte_base as usize + index * core::mem::size_of::<u32>()) as *mut u32;
-        // SAFETY: the caller has programmed the GTT aperture this range covers.
-        unsafe { fstart_core::mmio::write32(pte, 0) };
+pub fn clear_gtt_table(gtt_pte: MmioWindow) {
+    let width = core::mem::size_of::<u32>() as u32;
+    for index in 0..gtt_pte.size() / width {
+        gtt_pte.write32(index * width, 0);
     }
 }
 

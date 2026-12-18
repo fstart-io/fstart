@@ -5,6 +5,7 @@
 
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smi::ICH8_GPE0;
+use fstart_core::mmio::MmioWindow;
 
 use super::{IgdDisplayPolicy, VbtSource};
 
@@ -93,40 +94,39 @@ impl PchIgdConfig {
     /// hot-plug, panel power sequencing and the PWMs, each left alone when
     /// already programmed or not configured. The native modeset needs them
     /// before it asks the PCH sequencer to power the panel.
-    pub fn init_panel(&self, gtt_mmio: u64) {
-        let read = |offset| super::mmio_read32(gtt_mmio, offset);
-        let write = |offset, value| super::mmio_write32(gtt_mmio, offset, value);
-        if read(PCH_PORT_HOTPLUG) == 0 {
-            write(PCH_PORT_HOTPLUG, self.hotplug());
+    pub fn init_panel(&self, gtt_mmio: MmioWindow) {
+        if gtt_mmio.read32(PCH_PORT_HOTPLUG) == 0 {
+            gtt_mmio.write32(PCH_PORT_HOTPLUG, self.hotplug());
         }
-        if read(PCH_PP_ON_DELAYS) == 0 {
-            write(
+        if gtt_mmio.read32(PCH_PP_ON_DELAYS) == 0 {
+            gtt_mmio.write32(
                 PCH_PP_ON_DELAYS,
                 ((self.panel_port as u32 & 3) << 30)
                     | (u32::from(self.panel_power_up_delay & 0x1fff) << 16)
                     | u32::from(self.panel_backlight_on_delay & 0x1fff),
             );
         }
-        if read(PCH_PP_OFF_DELAYS) == 0 {
-            write(
+        if gtt_mmio.read32(PCH_PP_OFF_DELAYS) == 0 {
+            gtt_mmio.write32(
                 PCH_PP_OFF_DELAYS,
                 (u32::from(self.panel_power_down_delay & 0x1fff) << 16)
                     | u32::from(self.panel_backlight_off_delay & 0x1fff),
             );
         }
         if self.panel_power_cycle_delay != 0 {
-            write(
+            gtt_mmio.clrsetbits32(
                 PCH_PP_DIVISOR,
-                (read(PCH_PP_DIVISOR) & !0xff) | u32::from(self.panel_power_cycle_delay),
+                0xff,
+                u32::from(self.panel_power_cycle_delay),
             );
         }
         if self.cpu_backlight != 0 {
-            write(BLC_PWM_CPU_CTL2, 1 << 31);
-            write(BLC_PWM_CPU_CTL, self.cpu_backlight);
+            gtt_mmio.write32(BLC_PWM_CPU_CTL2, 1 << 31);
+            gtt_mmio.write32(BLC_PWM_CPU_CTL, self.cpu_backlight);
         }
         if self.pch_backlight != 0 {
-            write(BLC_PWM_PCH_CTL1, 1 << 31);
-            write(BLC_PWM_PCH_CTL2, self.pch_backlight);
+            gtt_mmio.write32(BLC_PWM_PCH_CTL1, 1 << 31);
+            gtt_mmio.write32(BLC_PWM_PCH_CTL2, self.pch_backlight);
         }
     }
 }

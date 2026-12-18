@@ -30,6 +30,11 @@ impl Mmio {
         }
     }
 
+    /// Wrap an already-validated GMA [`MmioWindow`].
+    pub(crate) const fn from_window(window: MmioWindow) -> Self {
+        Self { window }
+    }
+
     /// Read a 32-bit register at byte `offset`.
     pub(crate) fn read32(&self, offset: usize) -> u32 {
         self.window.read32(offset_u32(offset))

@@ -562,16 +562,6 @@ pub(crate) fn selected_enabled_port(outputs: &[OutputConfig]) -> Result<Port, Gm
         .ok_or(GmaError::UnsupportedPort)
 }
 
-/// The ports libgfxinit's `Port_Detect` accepts, read without touching the
-/// hotplug setup; `None` where no detection is implemented.
-pub(crate) fn detected_ports(
-    resources: &GmaResources,
-    cpu: Cpu,
-) -> Option<port_detect::PortDetectState> {
-    let mmio = mmio_from_validated_resources(resources);
-    port_detect::detect(&mmio, cpu)
-}
-
 pub(crate) fn choose_mode(
     resources: &GmaResources,
     config: &GmaInitConfig<'_>,
@@ -626,8 +616,10 @@ fn edid_mode_where(
     accept: impl Fn(&Mode) -> bool,
 ) -> Result<Mode, GmaError> {
     let port = selected_enabled_port(config.outputs)?;
+    resources.validate()?;
+    let mmio = mmio_from_validated_resources(resources);
     let caps = caps_for(config.cpu);
-    if let Some(detect) = detected_ports(resources, config.cpu)
+    if let Some(detect) = port_detect::detect(&mmio, config.cpu)
         && !detect.is_valid(port)
     {
         return Err(GmaError::ModeUnavailable);
@@ -635,7 +627,7 @@ fn edid_mode_where(
     let mut storage = [0u8; edid::EDID_BLOCK_LEN];
     let mut extension_storage = [[0u8; edid::EDID_BLOCK_LEN]; edid::MAX_EXTENSION_BLOCKS];
     let modes = if uses_aux_ddc(port) {
-        let mut bus = aux_ddc_bus(resources, config.cpu, port)?;
+        let mut bus = aux_ddc_bus(mmio, config.cpu, port)?;
         gmbus::read_edid_modes(&mut bus, port, &mut storage, &mut extension_storage)?
     } else {
         let pin = ddc_pin_for_config(port, config).ok_or(GmaError::UnsupportedPort)?;
@@ -652,7 +644,6 @@ fn edid_mode_where(
         } else {
             gmbus::GmbusClockGate::None
         };
-        let mmio = mmio_from_validated_resources(resources);
         let mut bus = if caps.has_pch_split {
             gmbus::HardwareGmbus::pch_mmio(mmio, pin)
         } else {
@@ -676,41 +667,34 @@ fn uses_aux_ddc(port: Port) -> bool {
 }
 
 fn aux_ddc_bus(
-    resources: &GmaResources,
+    mmio: mmio::Mmio,
     cpu: Cpu,
     port: Port,
 ) -> Result<dp_aux::HardwareDpAuxDdc, GmaError> {
-    let mmio = mmio_from_validated_resources(resources);
-    match caps_for(cpu).generation {
-        Generation::G45 => Ok(dp_aux::HardwareDpAuxDdc::with_mmio(
-            mmio,
-            dp_aux::AuxRegs::gmch_for_port(port)?,
-            dp_aux::AuxCtlTiming::LEGACY,
-        )),
-        Generation::Ironlake => Ok(dp_aux::HardwareDpAuxDdc::with_mmio(
-            mmio,
-            dp_aux::AuxRegs::ironlake_for_port(port)?,
-            dp_aux::AuxCtlTiming::LEGACY,
-        )),
+    use dp_aux::{AuxCtlTiming, AuxRegs, HardwareDpAuxDdc};
+    let regs = match caps_for(cpu).generation {
+        Generation::I945 => return Err(GmaError::UnsupportedPort),
+        Generation::G45 => AuxRegs::gmch_for_port(port)?,
+        Generation::Ironlake => AuxRegs::ironlake_for_port(port)?,
         Generation::Haswell => {
-            let regs = dp_aux::AuxRegs::haswell_for_port(port)?;
+            let regs = AuxRegs::haswell_for_port(port)?;
             let cdclk_hz = generation::haswell::detect_cdclk_hz(&mmio, cpu);
             let rawclk_hz = generation::haswell::rawclk_hz(cpu);
-            let clock_div = dp_aux::haswell_aux_clock_div(port, cdclk_hz, rawclk_hz)?;
-            Ok(dp_aux::HardwareDpAuxDdc::with_mmio(
+            let div = dp_aux::haswell_aux_clock_div(port, cdclk_hz, rawclk_hz)?;
+            return Ok(HardwareDpAuxDdc::with_mmio(
                 mmio,
                 regs,
-                dp_aux::AuxCtlTiming::haswell(clock_div),
-            ))
+                AuxCtlTiming::haswell(div),
+            ));
         }
-        Generation::Skylake => dp_aux::HardwareDpAuxDdc::gen9(mmio, port),
-        Generation::Broxton | Generation::Tigerlake => Ok(dp_aux::HardwareDpAuxDdc::with_mmio(
-            mmio,
-            dp_aux::AuxRegs::ddi_for_port(port)?,
-            dp_aux::AuxCtlTiming::LEGACY,
-        )),
-        Generation::I945 => Err(GmaError::UnsupportedPort),
-    }
+        Generation::Skylake => AuxRegs::gen9_for_port(port)?,
+        Generation::Broxton | Generation::Tigerlake => AuxRegs::ddi_for_port(port)?,
+    };
+    Ok(HardwareDpAuxDdc::with_mmio(
+        mmio,
+        regs,
+        AuxCtlTiming::LEGACY,
+    ))
 }
 
 fn ddc_pin_for_config(port: Port, config: &GmaInitConfig<'_>) -> Option<gmbus::GmbusPin> {

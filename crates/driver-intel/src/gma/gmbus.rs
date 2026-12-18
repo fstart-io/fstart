@@ -10,11 +10,10 @@ use heapless::Vec;
 use crate::gma::edid::{self, EDID_BLOCK_LEN, Edid, MAX_EDID_MODES, MAX_EXTENSION_BLOCKS};
 use crate::gma::error::GmaError;
 use crate::gma::mmio::Mmio;
-use fstart_core::typed::{Mmio32, MmioAddr};
 
 use crate::gma::types::Port;
 
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioReadWrite, MmioWindow};
 use tock_registers::register_bitfields;
 use tock_registers::register_structs;
 
@@ -527,39 +526,7 @@ pub struct HardwareGmbus {
     gate: GmbusClockGate,
 }
 
-/// Minimum GMCH display BAR span covering `GMCH_GMBUS` and `DSPCLK_GATE_D`.
-const GMCH_GMBUS_WINDOW_SIZE: u32 = (DSPCLK_GATE_D + core::mem::size_of::<u32>()) as u32;
-/// Minimum PCH display BAR span covering `SOUTH_DSPCLK_GATE_D` and `PCH_GMBUS`.
-const PCH_GMBUS_WINDOW_SIZE: u32 =
-    (PCH_GMBUS_BASE_OFFSET + core::mem::size_of::<GmbusRegs>()) as u32;
-
 impl HardwareGmbus {
-    /// Create a GMBUS reader using the GMCH GMBUS register block.
-    ///
-    /// # Safety
-    ///
-    /// `gtt_mmio_base` must point at a valid, mapped Intel GMA display MMIO BAR.
-    pub const unsafe fn gmch(gtt_mmio_base: MmioAddr<Mmio32>, pin: GmbusPin) -> Self {
-        Self::gmch_mmio(
-            // SAFETY: forwarded to the caller contract above.
-            unsafe { Mmio::new(gtt_mmio_base, GMCH_GMBUS_WINDOW_SIZE) },
-            pin,
-        )
-    }
-
-    /// Create a GMBUS reader using the split-PCH GMBUS register block.
-    ///
-    /// # Safety
-    ///
-    /// `gtt_mmio_base` must point at a valid, mapped Intel GMA display MMIO BAR.
-    pub const unsafe fn pch(gtt_mmio_base: MmioAddr<Mmio32>, pin: GmbusPin) -> Self {
-        Self::pch_mmio(
-            // SAFETY: forwarded to the caller contract above.
-            unsafe { Mmio::new(gtt_mmio_base, PCH_GMBUS_WINDOW_SIZE) },
-            pin,
-        )
-    }
-
     /// Create a GMCH GMBUS reader over an already-validated [`Mmio`] window.
     pub(crate) const fn gmch_mmio(mmio: Mmio, pin: GmbusPin) -> Self {
         Self {
@@ -568,6 +535,11 @@ impl HardwareGmbus {
             pin,
             gate: GmbusClockGate::None,
         }
+    }
+
+    /// Create a GMCH GMBUS reader over an already-validated [`MmioWindow`].
+    pub(crate) const fn gmch_window(window: MmioWindow, pin: GmbusPin) -> Self {
+        Self::gmch_mmio(Mmio::from_window(window), pin)
     }
 
     /// Create a split-PCH GMBUS reader over an already-validated [`Mmio`] window.
