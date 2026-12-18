@@ -260,6 +260,18 @@ const fn tom2_above_1t(tom2: u64) -> bool {
     tom2 >> 32 > 0x100
 }
 
+/// The host bridge's top of DRAM register at D0F0x90.
+///
+/// # Safety
+/// `root` is a live AMD host bridge and the caller owns its TOM register.
+pub const unsafe fn top_of_dram_slot1<P: ConfigRegionAccess>(
+    pci: P,
+    root: fstart_pci::PciAddress,
+) -> ConfigRegister<P, TopOfDram::Register> {
+    // SAFETY: the caller owns this dword on the host bridge.
+    unsafe { ConfigRegister::new(pci, root, NB_TOP_OF_DRAM_SLOT1) }
+}
+
 /// Tell an IOHC about the DRAM map and the MMIO above it
 /// (`GnbSetTom{ZP,RV,SSP,GN}`): TOM, TOM2 and TOM3 or the MMIO window.
 /// `slot1` is [`NB_TOP_OF_DRAM_SLOT1`] of the IOHC's host bridge.
@@ -320,10 +332,10 @@ pub fn dram_map<S: Soc, P: ConfigRegionAccess + Copy>(
         tom: top_mem.into(),
         tom2: top_mem2.filter(|&tom2| tom2 != 0),
     };
-    let root = fstart_pci::PciAddress::new(0, die.bus(), 0, 0);
+    let smn = die.smn();
     // SAFETY: D0F0 of the die's root bus; exclusivity is the `Die` contract.
-    let slot1 = unsafe { fstart_pci::ConfigRegister::new(die.pci(), root, NB_TOP_OF_DRAM_SLOT1) };
-    set_tom(&die.smn(), &slot1, tops, TopStyle::MmioWindow);
+    let slot1 = unsafe { top_of_dram_slot1(die.pci(), smn.root()) };
+    set_tom(&smn, &slot1, tops, TopStyle::MmioWindow);
     fstart_log::debug!(
         "IOHC {}: TOM {} TOM2 {}",
         die.index(),
@@ -338,8 +350,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
     /// AGESA does this on every NBIO without an S3 script.
     pub fn set_tom(&self, tops: DramTops) {
         // SAFETY: D0F0x90 of this NBIO's host bridge (constructor contract).
-        let slot1 =
-            unsafe { ConfigRegister::new(self.pci(), self.function(0, 0), NB_TOP_OF_DRAM_SLOT1) };
+        let slot1 = unsafe { top_of_dram_slot1(&self.pci, self.smn.root()) };
         let style = match self.generation {
             Silicon::Zp => TopStyle::MmioWindow,
             Silicon::Ssp | Silicon::Gn => TopStyle::Tom3,

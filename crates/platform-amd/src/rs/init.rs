@@ -339,13 +339,7 @@ impl<V: Variant> Init for Rs<V> {
         for n in state.ios() {
             nbio::rs::base_init(&n, config.nbio);
             // SAFETY: D0F0x90 of the IOS's host bridge.
-            let slot1 = unsafe {
-                fstart_pci::ConfigRegister::new(
-                    GlobalEcam,
-                    fstart_pci::PciAddress::new(0, n.bus(), 0, 0),
-                    iohc::NB_TOP_OF_DRAM_SLOT1,
-                )
-            };
+            let slot1 = unsafe { iohc::top_of_dram_slot1(n.pci(), n.smn().root()) };
             let tops = iohc::DramTops {
                 tom: tops.0,
                 tom2: tops.1,

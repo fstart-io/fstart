@@ -15,9 +15,9 @@
 //! ([`Bars::in_pool`]). The PCIe links (MPIO) come later.
 use super::ioapic::{IOAPIC_FEATURES_ENABLE, IOAPIC_ID, IoapicFeatures, IoapicId};
 use super::iohc::{
-    self, IOAPIC_BAR, LowerTopOfDram2, NB_BUS_NUM_CNTL, NB_LOWER_TOP_OF_DRAM2,
-    NB_TOP_OF_DRAM_SLOT1, NB_TOP_OF_DRAM3, NB_UPPER_TOP_OF_DRAM2, NbBusNumCntl, PSP_BAR, PspBar,
-    SMU_BAR, SmuBar, TopOfDram, TopOfDram3, UpperTopOfDram2,
+    self, IOAPIC_BAR, LowerTopOfDram2, NB_BUS_NUM_CNTL, NB_LOWER_TOP_OF_DRAM2, NB_TOP_OF_DRAM3,
+    NB_UPPER_TOP_OF_DRAM2, NbBusNumCntl, PSP_BAR, PspBar, SMU_BAR, SmuBar, TopOfDram, TopOfDram3,
+    UpperTopOfDram2,
 };
 use super::iommu::{CAPABILITY, CAPABILITY_ID, CapHeader, L1_ZP, L2_SB_LOCATION, l1_sb_location};
 use super::rs::NbifUpstream;
@@ -358,13 +358,7 @@ pub fn early<P: ConfigRegionAccess + Clone>(
         .write(IoapicId::ID.val(config.ioapic_id.into()));
 
     // SAFETY: D0F0x90 of the host bridge, BSP only.
-    let slot1 = unsafe {
-        ConfigRegister::<_, TopOfDram::Register>::new(
-            pci.clone(),
-            PciAddress::new(0, bus, 0, 0),
-            NB_TOP_OF_DRAM_SLOT1,
-        )
-    };
+    let slot1 = unsafe { iohc::top_of_dram_slot1(pci, smn.root()) };
     set_tops(smn, &slot1, tops);
     Ok(Bars { ccp, psp, ..bars })
 }
