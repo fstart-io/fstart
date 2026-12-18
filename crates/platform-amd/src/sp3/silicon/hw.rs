@@ -17,7 +17,7 @@ pub type Pci = fstart_pci::ecam::GlobalEcam;
 /// The primary FCH: host ACPI-MMIO at `0xFED8_0000`, host MMIO and ports.
 pub type PrimaryFch = Native<Tsc>;
 /// A secondary FCH (Naples die 1..7, Rome/Milan socket 1) through its SMN.
-pub type SecondaryFch = Fch<SmnWindow<Pci>, Mmio, Ports, Pci, Tsc>;
+pub type SecondaryFch = Fch<SmnWindow<Smn<Pci>>, Mmio, Ports, Pci, Tsc>;
 
 /// The CPU's own MSRs.
 pub fn msr() -> NativeMsr {
