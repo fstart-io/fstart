@@ -15,7 +15,7 @@
 use super::ioapic::Route;
 use super::iohc::{IohcBridgeCntl, NB_BUS_NUM_CNTL, NbBusNumCntl, iohc_bridge_cntl};
 use super::iommu::{
-    Capability, ClockA, ClockB, Command, Control5, CreditMode, EFR_SHADOW0, EFR_SHADOW1,
+    Base, Capability, ClockA, ClockB, Command, Control5, CreditMode, EFR_SHADOW0, EFR_SHADOW1,
     EfrShadow0, EfrShadow1, Enable, ErrorRule, Filter, IOAGR_CREDIT_MODE, IOAGR_CREDITS,
     IOAGR_READ_CREDIT, IOAGR_SUPPORT, IOAGR_WRITE_CREDIT, IOMMU_L1, Interrupt, IoagrCredit,
     IommuMisc, L1Clock, L1Control2, L1Control4, L1Feature, L1Misc, L1SdpClkreq, L1Support,
@@ -495,18 +495,13 @@ pub fn iommu_init<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, dense: bool, clo
     nbio.reg(IOAGR_SUPPORT).modify(L1Support::XT::SET);
 }
 
-/// Decode IOS `nbio`'s IOMMU registers at `base` (512 KiB aligned, below
-/// 4 GiB). `false` if the function has no IOMMU capability. An IOS's BAR
-/// and capability are reached in D0F2's configuration space on its root
-/// bus, not through the SMN alias.
-pub fn map_iommu<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, base: u32) -> bool {
+/// Decode IOS `nbio`'s IOMMU registers at `base`. `false` if the function
+/// has no IOMMU capability. An IOS's BAR and capability are reached in
+/// D0F2's configuration space on its root bus, not through the SMN alias.
+pub fn map_iommu<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, base: Base) -> bool {
     // SAFETY: the IOMMU's capability registers; the BSP owns them.
     let capability = unsafe { Capability::on_bus(nbio.pci(), nbio.smn().segment(), nbio.bus()) };
-    if !capability.is_present() {
-        return false;
-    }
-    capability.map(base, Enable::AfterAddress);
-    true
+    capability.map(base, Enable::AfterAddress)
 }
 
 /// The IOMMU of IOS `nbio` at `base`, for IVRS.
@@ -515,12 +510,12 @@ pub fn map_iommu<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, base: u32) -> boo
 /// [`map_iommu`] decoded it there; the window is identity mapped uncached.
 pub unsafe fn iommu<P: ConfigRegionAccess + Clone>(
     nbio: &Ios<P>,
-    base: u32,
+    base: Base,
 ) -> Option<super::iommu::Iommu> {
     // SAFETY: the IOMMU's capability registers; the BSP owns them.
     let capability = unsafe { Capability::on_bus(nbio.pci(), nbio.smn().segment(), nbio.bus()) };
     // SAFETY: the caller's contract.
-    unsafe { capability.capture(base.into(), Width::Qword) }.decoded()
+    unsafe { capability.capture(base.get(), Width::Qword) }.decoded()
 }
 
 /// Decode IOS `nbio`'s IOAPIC at `base` (64 KiB aligned) with ID `id`. The

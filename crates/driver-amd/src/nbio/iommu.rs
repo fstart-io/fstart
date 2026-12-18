@@ -21,7 +21,8 @@ use crate::cpu::Silicon;
 use crate::smn::SmnAccess;
 use crate::smn::{SmnAddr, SmnReg};
 use crate::window::{At, ConfigWindow, SmnWindow, Window};
-use tock_registers::{LocalRegisterCopy, register_bitfields};
+use core::num::NonZeroU64;
+use tock_registers::{LocalRegisterCopy, fields::FieldValue, register_bitfields};
 use {
     crate::{df::Die, soc::Soc},
     fstart_core::mmio::MmioReadOnly,
@@ -286,6 +287,39 @@ pub const fn l1_sb_location(l1: SmnAddr) -> SmnReg {
 }
 /// The IOMMU MMIO window, 512 KiB aligned.
 pub const MMIO_SIZE: u64 = 512 << 10;
+const _: () = assert!(MMIO_SIZE == 1 << IommuBar::BASE.shift);
+
+/// An address the BAR can decode the MMIO window at: not zero, where a BAR
+/// decodes no window, 512 KiB aligned and within the 48 bits the BAR holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Base(NonZeroU64);
+
+impl Base {
+    /// `base` if the BAR can decode the window there.
+    pub const fn new(base: u64) -> Option<Self> {
+        match NonZeroU64::new(base) {
+            Some(nonzero) if base.is_multiple_of(MMIO_SIZE) && base >> 48 == 0 => {
+                Some(Self(nonzero))
+            }
+            _ => None,
+        }
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// The base in the BAR's low dword.
+    fn low(self) -> FieldValue<u32, IommuBar::Register> {
+        IommuBar::BASE.val((self.get() >> IommuBar::BASE.shift) as u32)
+    }
+
+    /// The base in the BAR's high dword.
+    fn high(self) -> FieldValue<u32, BarHigh::Register> {
+        BarHigh::ADDRESS.val((self.get() >> 32) as u32)
+    }
+}
+
 /// The dwords of the IOMMU capability by their offset in D0F2's
 /// configuration space, which is their offset in its SMN alias too: the
 /// header (D0F2x40), the MMIO BAR (D0F2x44 and x48), the range (D0F2x4c)
@@ -310,17 +344,14 @@ register_structs! {
     }
 }
 
-/// Map the 512 KiB of IOMMU registers of `die` at `base` (512 KiB aligned,
-/// outside the PCI windows so nothing moves it) and return it, `None`
-/// without an IOMMU.
-pub fn init_bar<S: Soc, P: ConfigRegionAccess + Copy>(die: &Die<S, P>, base: u32) -> Option<u32> {
-    let capability = Capability::in_smn(die.smn());
-    if !capability.is_present() {
+/// Map the 512 KiB of IOMMU registers of `die` at `base` (outside the PCI
+/// windows so nothing moves it) and return it, `None` without an IOMMU.
+pub fn init_bar<S: Soc, P: ConfigRegionAccess + Copy>(die: &Die<S, P>, base: Base) -> Option<Base> {
+    if !Capability::in_smn(die.smn()).map(base, Enable::AfterAddress) {
         fstart_log::error!("IOMMU {}: no IOMMU capability", die.index());
         return None;
     }
-    capability.map(base, Enable::AfterAddress);
-    fstart_log::info!("IOMMU {}: MMIO at {}", die.index(), Hex(base.into()));
+    fstart_log::info!("IOMMU {}: MMIO at {}", die.index(), Hex(base.get()));
     Some(base)
 }
 
@@ -454,11 +485,6 @@ fn address(
 }
 
 impl<W: Window> Capability<W> {
-    /// Whether the function has the IOMMU capability.
-    pub fn is_present(&self) -> bool {
-        self.function.at(HEADER).read(CapHeader::ID) == CAPABILITY_ID
-    }
-
     /// The address the BAR holds and whether the BAR is enabled: the low
     /// dword, then the high one.
     pub fn bar(&self) -> (u64, bool) {
@@ -467,16 +493,11 @@ impl<W: Window> Capability<W> {
         (address(low, high), low.is_set(IommuBar::ENABLE))
     }
 
-    /// Give the BAR `base` (512 KiB aligned) without decoding the MMIO
-    /// window there: the high dword, then the low one.
-    pub fn place(&self, base: u64) {
-        debug_assert_eq!(base % MMIO_SIZE, 0);
-        self.function
-            .at(BAR_HIGH)
-            .write(BarHigh::ADDRESS.val((base >> 32) as u32));
-        self.function
-            .at(BAR_LOW)
-            .write(IommuBar::BASE.val((base >> IommuBar::BASE.shift) as u32));
+    /// Give the BAR `base` without decoding the MMIO window there: the
+    /// high dword, then the low one.
+    pub fn place(&self, base: Base) {
+        self.function.at(BAR_HIGH).write(base.high());
+        self.function.at(BAR_LOW).write(base.low());
     }
 
     /// Decode the MMIO window where the BAR was placed. `false`, and no
@@ -489,16 +510,20 @@ impl<W: Window> Capability<W> {
         true
     }
 
-    /// Decode the MMIO window at `base` (512 KiB aligned): clear the high
-    /// dword, then write the address and the enable bit as `enable` says.
-    pub fn map(&self, base: u32, enable: Enable) {
-        let low = self.function.at(BAR_LOW);
-        let address = IommuBar::BASE.val(base >> IommuBar::BASE.shift);
-        self.function.at(BAR_HIGH).set(0);
-        if enable == Enable::AfterAddress {
-            low.write(address);
+    /// Decode the MMIO window at `base`: the high dword, then the low one
+    /// with the enable bit as `enable` says. `false`, and no write, if the
+    /// function has no IOMMU capability.
+    pub fn map(&self, base: Base, enable: Enable) -> bool {
+        if self.function.at(HEADER).read(CapHeader::ID) != CAPABILITY_ID {
+            return false;
         }
-        low.write(address + IommuBar::ENABLE::SET);
+        let low = self.function.at(BAR_LOW);
+        self.function.at(BAR_HIGH).write(base.high());
+        if enable == Enable::AfterAddress {
+            low.write(base.low());
+        }
+        low.write(base.low() + IommuBar::ENABLE::SET);
+        true
     }
 
     /// What the IVRS describes of the IOMMU whose MMIO window is at `base`:
@@ -614,11 +639,12 @@ mod tests {
         let dies = pci.dies();
         pci.set_smn(0, header, 0x1964_000f);
         pci.set_smn(0, high, 0xdead);
-        assert_eq!(init_bar(&dies[0], 0xfe60_0000), Some(0xfe60_0000));
+        let base = Base::new(0xfe60_0000);
+        assert_eq!(init_bar(&dies[0], base.unwrap()), base);
         assert_eq!(pci.smn(0, low), 0xfe60_0001);
         assert_eq!(pci.smn(0, high), 0);
         // No IOMMU capability: left alone.
-        assert_eq!(init_bar(&dies[1], 0xc000_0000), None);
+        assert_eq!(init_bar(&dies[1], Base::new(0xc000_0000).unwrap()), None);
         assert_eq!(pci.smn(1, low), 0);
         assert_eq!(unsafe { read(&dies[1]) }, None);
     }
@@ -634,7 +660,8 @@ mod nbio_tests {
         let (m, n) = nbio(Silicon::Ssp, 3, 0x60);
         let capability = Capability::in_smn(&n);
         assert!(!capability.enable());
-        capability.place(0xB008_0000);
+        let base = Base::new(0xB008_0000).unwrap();
+        capability.place(base);
         assert!(capability.enable());
         assert_eq!(m.0.borrow().smn[&(0x60, 0x1420_0044)], 0xB008_0001);
         assert_eq!(capability.bar(), (0xB008_0000, true));
@@ -644,7 +671,7 @@ mod nbio_tests {
         let (m, mut n) = nbio(Silicon::Gn, 1, 0x20);
         n.fuses = crate::nbio::Fuses { word: [0x10, 0] };
         let capability = Capability::in_smn(&n);
-        capability.place(0xB008_0000);
+        capability.place(base);
         assert!(!capability.enable());
         let state = m.0.borrow();
         assert!(state.index.is_empty() && state.smn.is_empty());

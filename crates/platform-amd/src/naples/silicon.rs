@@ -340,6 +340,7 @@ impl Silicon {
             iommu::Capability::in_smn(n).place(
                 ctx.non_pci[i]
                     .alloc(iommu::MMIO_SIZE)
+                    .and_then(iommu::Base::new)
                     .step("IOMMU BAR space")?,
             );
         }

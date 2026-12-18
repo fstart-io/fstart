@@ -353,7 +353,8 @@ impl<V: Variant> Init for Rs<V> {
             // SAFETY: as [`State::ios`].
             let n = unsafe { Ios::new(GlobalEcam, rb.index, rb.bus.base) };
             let pool = rb.below_pools.non_pci.base;
-            let (iommu, ioapic) = (pool as u32, pool + IOAPIC_OFFSET);
+            let iommu = nbio::iommu::Base::new(pool).ok_or("IOMMU base")?;
+            let ioapic = pool + IOAPIC_OFFSET;
             if !nbio::rs::map_iommu(&n, iommu) {
                 return Err("IOMMU capability");
             }

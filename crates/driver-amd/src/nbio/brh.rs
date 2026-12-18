@@ -471,22 +471,18 @@ pub fn init_iommu(smn: &impl SmnAccess, rb: u8) {
 
 /// Enable a Brh IOMMU PF's MMIO BAR (`D0F2x44/x48`). Returns `Ok(false)` if no
 /// IOMMU capability is present (expected on small RBs).
-pub fn enable_iommu_bar(bus: u8, base: u32) -> Result<bool, &'static str> {
+pub fn enable_iommu_bar(bus: u8, base: iommu::Base) -> Result<bool, &'static str> {
     enable_iommu_bar_at(0, bus, base)
 }
 
 /// Segment-aware [`enable_iommu_bar`].
-pub fn enable_iommu_bar_at(segment: u16, bus: u8, base: u32) -> Result<bool, &'static str> {
+pub fn enable_iommu_bar_at(segment: u16, bus: u8, base: iommu::Base) -> Result<bool, &'static str> {
     // SAFETY: D0F2's IOMMU capability on the root bus; the BSP owns it.
     let capability = unsafe { iommu::Capability::on_bus(&GlobalEcam, segment, bus) };
-    if !capability.is_present() {
+    if !capability.map(base, iommu::Enable::WithAddress) {
         return Ok(false);
     }
-    if u64::from(base) & (iommu::MMIO_SIZE - 1) != 0 {
-        return Err("Brh IOMMU BAR alignment");
-    }
-    capability.map(base, iommu::Enable::WithAddress);
-    if capability.bar() != (base.into(), true) {
+    if capability.bar() != (base.get(), true) {
         return Err("Brh IOMMU BAR readback");
     }
     Ok(true)
@@ -496,7 +492,7 @@ pub fn enable_iommu_bar_at(segment: u16, bus: u8, base: u32) -> Result<bool, &'s
 /// after [`enable_iommu_bar`] and [`init_iommu`] have run.
 /// # Safety
 /// `base` is an enabled, reserved uncached, routed below-4-GiB IOMMU MMIO window.
-pub unsafe fn capture_iommu(bus: u8, base: u32) -> Result<iommu::Iommu, &'static str> {
+pub unsafe fn capture_iommu(bus: u8, base: iommu::Base) -> Result<iommu::Iommu, &'static str> {
     // SAFETY: caller's contract.
     unsafe { capture_iommu_at(0, bus, base) }
 }
@@ -507,13 +503,13 @@ pub unsafe fn capture_iommu(bus: u8, base: u32) -> Result<iommu::Iommu, &'static
 pub unsafe fn capture_iommu_at(
     segment: u16,
     bus: u8,
-    base: u32,
+    base: iommu::Base,
 ) -> Result<iommu::Iommu, &'static str> {
     // SAFETY: D0F2's IOMMU capability on the root bus; the BSP owns it.
     let capability = unsafe { iommu::Capability::on_bus(&GlobalEcam, segment, bus) };
     // SAFETY: the BAR was enabled and verified at `base` by `enable_iommu_bar`,
     // which is reserved uncached in the identity map.
-    unsafe { capability.capture(base.into(), iommu::Width::Qword) }
+    unsafe { capability.capture(base.get(), iommu::Width::Qword) }
         .decoded()
         .ok_or("Brh IOMMU registers")
 }
