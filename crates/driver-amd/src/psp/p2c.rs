@@ -164,12 +164,8 @@ pub unsafe fn answer(buffer: *mut u32, writeback: unsafe fn(), acknowledge: impl
 /// # Safety
 /// `base..base + offset + 8` must be readable.
 unsafe fn read_u64_at(base: *const u8, offset: usize) -> u64 {
-    let mut b = [0u8; 8];
-    for (i, slot) in b.iter_mut().enumerate() {
-        // SAFETY: caller bounds check.
-        *slot = unsafe { read8(base.add(offset + i)) };
-    }
-    u64::from_le_bytes(b)
+    // SAFETY: the caller checked all eight bytes. The buffer only has dword alignment.
+    u64::from_le_bytes(unsafe { read_bytes_at(base, offset) })
 }
 
 /// Write an unaligned little-endian `u64` to `base + offset` bytes.
@@ -177,23 +173,8 @@ unsafe fn read_u64_at(base: *const u8, offset: usize) -> u64 {
 /// # Safety
 /// `base..base + offset + 8` must be writable.
 unsafe fn write_u64_at(base: *mut u8, offset: usize, value: u64) {
-    for (i, byte) in value.to_le_bytes().into_iter().enumerate() {
-        // SAFETY: caller bounds check.
-        unsafe { fstart_core::mmio::write8(base.add(offset + i), byte) };
-    }
-}
-
-/// Read an unaligned little-endian `u32` from `base + offset` bytes.
-///
-/// # Safety
-/// `base..base + offset + 4` must be readable.
-unsafe fn read_u32_at(base: *const u8, offset: usize) -> u32 {
-    let mut b = [0u8; 4];
-    for (i, slot) in b.iter_mut().enumerate() {
-        // SAFETY: caller bounds check.
-        *slot = unsafe { read8(base.add(offset + i)) };
-    }
-    u32::from_le_bytes(b)
+    // SAFETY: the caller checked all eight bytes.
+    unsafe { write_bytes_at(base, offset, &value.to_le_bytes()) };
 }
 
 /// Read `N` bytes starting at `base + offset`.
@@ -231,7 +212,7 @@ unsafe fn handle_rpmc<S: SpiNv>(command: u32, cmd_buf: *mut u8, size: usize, spi
                 return PROCESS_ERROR;
             }
             // SAFETY: `size >= 48`.
-            let counter_addr = unsafe { read_u32_at(cmd_buf, 8) };
+            let counter_addr = u32::from_le_bytes(unsafe { read_bytes_at(cmd_buf, 8) });
             let counter_data = unsafe { read_bytes_at::<4>(cmd_buf, 12) };
             let signature = unsafe { read_bytes_at::<32>(cmd_buf, 16) };
             spi.rpmc_inc(counter_addr, &counter_data, &signature)
@@ -243,7 +224,7 @@ unsafe fn handle_rpmc<S: SpiNv>(command: u32, cmd_buf: *mut u8, size: usize, spi
                 return PROCESS_ERROR;
             }
             // SAFETY: `size >= 92`.
-            let counter_addr = unsafe { read_u32_at(cmd_buf, 8) };
+            let counter_addr = u32::from_le_bytes(unsafe { read_bytes_at(cmd_buf, 8) });
             let tag = unsafe { read_bytes_at::<12>(cmd_buf, 12) };
             let signature = unsafe { read_bytes_at::<32>(cmd_buf, 24) };
             let mut out_counter = [0u8; 4];
