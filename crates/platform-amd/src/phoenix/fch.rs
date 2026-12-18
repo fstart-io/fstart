@@ -8,7 +8,8 @@
 //! - [`usb_before_training`], before MPIO, and [`usb_after_training`],
 //!   after it (openSIL `InitializeFchUsbTcTp1` and
 //!   `FchUsbAfterPcieTrainingDoneTc`);
-//! - [`ready_to_boot`], the vendor's ReadyToBoot work;
+//! - [`ready_to_boot`], the vendor's ReadyToBoot work (xHCI PME wake routing
+//!   and USB NBIF straps);
 //! - [`smi_config`], the FCH SMI setup for [`crate::soc::DieInit::smi`].
 use super::{Config, Phoenix};
 use crate::soc::Ctx;
@@ -22,7 +23,7 @@ use fstart_driver_amd::{
 };
 use fstart_log::Hex;
 use fstart_pci::ecam::GlobalEcam;
-use tock_registers::interfaces::{ReadWriteable, Readable};
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 fn smn(ctx: &Ctx<'_, Phoenix>) -> Smn<GlobalEcam> {
     ctx.hw.dies[0].smn()
@@ -174,7 +175,6 @@ fn usb_error(error: usb::Error) -> &'static str {
     }
 }
 
-/// ReadyToBoot (vendor FchInitLate): the USB functions' NBIF straps.
 /// Program `FCH::MISC::GPPCLKCNTRL` (`0xfed8_0e00`) from the active PCIe
 /// ports' `clk_req` pins (`ClkReq` for each active port, `Off` for unused).
 pub fn gpp_clocks(ctx: &Ctx<'_, Phoenix>, ports: &[fstart_driver_amd::dxio::phx::Port]) {
@@ -188,9 +188,32 @@ pub fn gpp_clocks(ctx: &Ctx<'_, Phoenix>, ports: &[fstart_driver_amd::dxio::phx:
     set_gpp_clocks(ctx.hw.fch.acpi(), &modes);
 }
 
+/// GPE for USB3 xHCI PME wake (`XHC0`/`XHC1` on `RP81`, SCI sources 56/57).
+pub const XHCI_USB3_WAKE_GPE: u8 = 0x19;
+/// GPE for USB4 xHCI / tunnel root-port PME wake (`XHC3`/`XHC4`/`RP31`/`RP41`,
+/// SCI sources 61/62).
+pub const XHCI_USB4_WAKE_GPE: u8 = 0x1a;
+
+/// ReadyToBoot (vendor FchInitLate): the USB functions' NBIF straps and
+/// xHCI PME wake routing to GPE 0x19 (XHC0/XHC1) and GPE 0x1a (XHC3/XHC4),
+/// level-triggered active-high to match `\_GPE._L19`/`_L1A` and `_PRW`.
 /// PMxA0's board bits are not known for any board yet
 /// ([`late::pm_a0`]).
 pub fn ready_to_boot(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
+    let acpi = ctx.hw.fch.acpi();
+    let bits = (1u32 << XHCI_USB3_WAKE_GPE) | (1u32 << XHCI_USB4_WAKE_GPE);
+    let level = acpi.at(smi::SCI_LEVEL);
+    level.set(level.get() | bits);
+    let trigger = acpi.at(smi::SCI_TRIGGER);
+    trigger.set(trigger.get() | bits);
+    for (source, gpe) in [
+        (56, XHCI_USB3_WAKE_GPE),
+        (57, XHCI_USB3_WAKE_GPE),
+        (61, XHCI_USB4_WAKE_GPE),
+        (62, XHCI_USB4_WAKE_GPE),
+    ] {
+        smi::map_sci(acpi, source, gpe);
+    }
     late::usb_straps(&smn(ctx)).map_err(|_| "USB straps")
 }
 

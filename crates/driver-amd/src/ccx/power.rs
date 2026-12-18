@@ -91,6 +91,15 @@ pub fn c2_latency_us(identity: fstart_arch::x86::mp::CpuIdentity) -> u16 {
     }
 }
 
+/// The C3 (deep CC6/PC6, `io_base + 2`) exit latency on Phoenix/Hawk Point
+/// (family 19h models 70h–7Fh: 350 µs, matching vendor/coreboot `_CST`).
+pub fn c3_latency_us(identity: fstart_arch::x86::mp::CpuIdentity) -> Option<u16> {
+    match (identity.family(), identity.model()) {
+        (0x19, 0x70..=0x7f) => Some(350),
+        _ => None,
+    }
+}
+
 /// The power objects every processor device gets.
 #[derive(Debug, Clone, Copy)]
 pub struct Power<'a> {
@@ -100,6 +109,8 @@ pub struct Power<'a> {
     pub threads_per_core: u8,
     /// C2 (CC6) exit latency, [`c2_latency_us`].
     pub c2_latency_us: u16,
+    /// Optional C3 exit latency (`io_base + 2`), [`c3_latency_us`].
+    pub c3_latency_us: Option<u16>,
 }
 
 #[cfg(feature = "acpi")]
@@ -173,7 +184,23 @@ mod aml {
                         milliwatts: 0,
                     };
                     let mut states = alloc::vec![mwait];
-                    states.extend(c.cc6.then_some(io));
+                    if c.cc6 {
+                        states.push(io);
+                        if let Some(c3_lat) = power.c3_latency_us {
+                            states.push(PowerState {
+                                register: GAS::new(
+                                    AddressSpace::SystemIo,
+                                    8,
+                                    0,
+                                    AccessSize::ByteAccess,
+                                    u64::from(c.io_base) + 2,
+                                ),
+                                kind: 3,
+                                latency_us: c3_lat,
+                                milliwatts: 0,
+                            });
+                        }
+                    }
                     states
                 })
                 .unwrap_or_default();
@@ -250,6 +277,8 @@ mod tests {
         assert_eq!(c2_latency_us(cpu(0x0081_0f81)), 400);
         assert_eq!(c2_latency_us(cpu(0x0083_0f10)), 18);
         assert_eq!(c2_latency_us(cpu(0x00a0_0f11)), 18);
+        assert_eq!(c3_latency_us(cpu(0x00a7_0f41)), Some(350));
+        assert_eq!(c3_latency_us(cpu(0x00a0_0f11)), None);
     }
 
     #[cfg(feature = "acpi")]
@@ -264,6 +293,7 @@ mod tests {
             }),
             threads_per_core: 2,
             c2_latency_us: 400,
+            c3_latency_us: None,
         });
         let cpu3 = aml.for_cpu(3);
         for name in [b"_PCT", b"_PSS", b"_CST", b"_PSD"] {
@@ -281,6 +311,7 @@ mod tests {
             }),
             threads_per_core: 2,
             c2_latency_us: 400,
+            c3_latency_us: None,
         })
         .for_cpu(3);
         assert!(!c1.windows(2).any(|w| w == 0x814u16.to_le_bytes()));

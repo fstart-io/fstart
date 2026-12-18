@@ -307,7 +307,11 @@ pub fn ready_to_boot(
         if pci.device(bridge.address()).is_none() || bridge.read16(0x0a) != 0x0604 {
             continue;
         }
-        let routing = smn.reg(br_interrupt_routing(index)).extract();
+        let Some(route_reg) = fstart_driver_amd::dxio::phx::pcie::interrupt_route_register(devfn)
+        else {
+            continue;
+        };
+        let routing = smn.reg(br_interrupt_routing(route_reg)).extract();
         let mut route = prt::Bridge {
             device,
             function,

@@ -44,6 +44,8 @@ pub const ACPI: SocAcpi = SocAcpi {
     sleep_states: &[(0, 0), (4, 4), (5, S5_SLEEP_TYPE)],
     // One die: no SLIT.
     socket_distance: 10,
+    usb4_osc: false,
+    pci_dep: None,
 };
 
 /// NameSeg of FCH I2C controller `index`.

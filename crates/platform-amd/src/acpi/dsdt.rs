@@ -91,7 +91,7 @@ const WAKE_STATE: u8 = 4;
 
 /// The device object of the bridge at `device.function` of a root bus:
 /// `RPdf`.
-pub(super) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
+pub(crate) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
     [
         b'R',
         b'P',
@@ -104,6 +104,24 @@ pub(super) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
 /// the root complex with the IOMMU (device 0) and the FCH's own functions
 /// (device 0x14).
 const FCH_INTX_DEVICES: [u8; 2] = [0x00, 0x14];
+
+/// NVMe `StorageD3Enable` `_DSD` (`5025030f-842f-4ab4-a561-99a5189762d0`),
+/// telling the OS NVMe driver it may enter D3 during s2idle/S0i3.
+pub fn storage_d3_enable_dsd() -> Vec<u8> {
+    const STORAGE_D3_UUID: [u8; 16] = [
+        0x0f, 0x03, 0x25, 0x50, 0x2f, 0x84, 0xb4, 0x4a, 0xa5, 0x61, 0x99, 0xa5, 0x18, 0x97, 0x62,
+        0xd0,
+    ];
+    let mut prop = PackageBuilder::new();
+    prop.add_element(&"StorageD3Enable");
+    prop.add_element(&1u8);
+    let mut props = PackageBuilder::new();
+    props.add_element(&prop);
+    let mut dsd = PackageBuilder::new();
+    dsd.add_element(&fstart_acpi::aml::BufferData::new(STORAGE_D3_UUID.to_vec()));
+    dsd.add_element(&props);
+    name("_DSD", &dsd)
+}
 
 /// The root bus `_PRT` and one device per bridge with its own.
 fn routing(
@@ -269,6 +287,11 @@ fn root_bridge(
         body.extend(lpc(lpc_aml)?);
         body.extend(system_resources(soc, &inputs.board.peripheral_io)?);
     }
+    if let Some(dep_target) = soc.pci_dep {
+        let mut dep = PackageBuilder::new();
+        dep.add_element(&Path::new(dep_target));
+        body.extend(name("_DEP", &dep));
+    }
     // Next to the bridge: what it decodes itself, which `_CRS` leaves out,
     // but its NBIO IOAPIC and IOMMU, which the MADT and the IVRS describe
     // (`PciRoot::unclaim`).
@@ -358,7 +381,11 @@ pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError
     for (uid, (index, rb)) in bridges.iter().enumerate() {
         out.extend(root_bridge(inputs, gsi_base(*index), uid, rb, &lpc_aml)?);
     }
-    out.extend(fstart_acpi::osc::platform_osc());
+    out.extend(if inputs.soc.usb4_osc {
+        fstart_acpi::osc::platform_osc_usb4()
+    } else {
+        fstart_acpi::osc::platform_osc()
+    });
     if let Some(tpm) = inputs.tpm {
         out.extend(tpm.dsdt_aml());
     }

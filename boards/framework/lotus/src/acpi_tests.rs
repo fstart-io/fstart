@@ -32,7 +32,7 @@ fn lotus_dsdt_loads() {
     let cpus = cpus(&(0..16).collect::<std::vec::Vec<_>>(), false);
     let board = crate::acpi::acpi(0x0981_f000).unwrap();
     let fch = crate::acpi::fch_baseline();
-    let soc_aml = phoenix::acpi::sb_aml(&fch, crate::CONFIG.i2c).unwrap();
+    let soc_aml = phoenix::acpi::sb_aml(&fch, &crate::CONFIG, phoenix::acpi::ACPI.bridges).unwrap();
     let tables = build(&Inputs {
         soc: &phoenix::acpi::ACPI,
         pci,
@@ -89,7 +89,6 @@ fn lotus_dsdt_loads() {
         assert!(dsl.contains(object), "{object} missing:\n{dsl}");
     }
     assert!(!dsl.contains("Name (_S3,"), "s2idle only:\n{dsl}");
-    assert!(!dsl.contains("ALIB"), "nothing calls ALIB:\n{dsl}");
     // The EC's `_REG` and queries, the PEP's Modern Standby entry and
     // exit into the EC, the UCSI read and write, `_PTS` and `_WAK`.
     const AMD_LPS0: &str = "(52 24 f3 e3 bc fe ce 43 90 39 93 21 22 d3 77 21)";

@@ -61,6 +61,8 @@ pub struct Config {
     pub fch: FchConfig,
     /// Free space in the donor's lower flash page.
     pub flash: super::Flash,
+    /// Board ACPI method taking 1 on standby entry and 0 on resume.
+    pub standby_hook: Option<&'static str>,
     /// What the board wires to each DDI, for the video BIOS amdgpu gets.
     pub ddis: [fstart_driver_amd::gfx::phx::Ddi; fstart_driver_amd::gfx::phx::DDIS],
     pub power: fstart_driver_amd::smu::v13_0_4::power::Config,

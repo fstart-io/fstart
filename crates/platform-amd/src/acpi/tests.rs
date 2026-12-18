@@ -109,6 +109,7 @@ fn power() -> power::Power<'static> {
         }),
         threads_per_core: 2,
         c2_latency_us: 400,
+        c3_latency_us: None,
     }
 }
 

@@ -88,6 +88,8 @@ pub const fn soc(pmbase: u16, legacy: bool) -> SocAcpi {
         xhci: None,
         sleep_states: &[(0, 0), (5, S5_SLEEP_TYPE)],
         socket_distance: 12,
+        usb4_osc: false,
+        pci_dep: None,
     }
 }
 

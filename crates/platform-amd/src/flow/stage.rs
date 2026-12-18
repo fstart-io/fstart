@@ -569,13 +569,24 @@ impl<S: Soc> Stage<S, Ready<S>> {
     /// and `IPI0001`) is also its SMBIOS Type 38, unless `smbios` names one
     /// itself.
     pub fn emit_tables(self, smbios: &crate::acpi::SmbiosIdentity<'_>) -> Stage<S, Published<S>> {
+        let board = self.machine.board.acpi_board;
+        self.emit_tables_with(smbios, |_| board())
+    }
+
+    /// Build the board's ACPI contribution from the configuration actually
+    /// applied during this boot, after the SoC's end-of-POST work.
+    pub fn emit_tables_with(
+        self,
+        smbios: &crate::acpi::SmbiosIdentity<'_>,
+        board: impl FnOnce(&S::State) -> crate::acpi::Board,
+    ) -> Stage<S, Published<S>> {
         let Stage {
             machine,
             phase: Ready { mut silicon, pci },
         } = self;
         let ctx = machine.ctx();
         S::end_of_post(&ctx, &mut silicon.state);
-        let acpi = (ctx.board.acpi_board)();
+        let acpi = board(&silicon.state);
         let smbios = crate::acpi::SmbiosIdentity {
             ipmi: smbios.ipmi.or(acpi.ipmi.map(|kcs| kcs.smbios())),
             ..*smbios

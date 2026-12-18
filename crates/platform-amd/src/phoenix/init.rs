@@ -43,6 +43,21 @@ pub struct State {
     pub(super) bsp_apic: u8,
 }
 
+impl State {
+    /// Resolve a board port to the physical control registers assigned by MPIO.
+    pub fn physical_port(
+        &self,
+        port: fstart_driver_amd::dxio::phx::Port,
+    ) -> Option<super::acpi::storage::PhysicalPort> {
+        self.late
+            .mpio
+            .ports
+            .iter()
+            .find(|b| b.engine.port == port)
+            .map(Into::into)
+    }
+}
+
 impl Init for Phoenix {
     const NAME: &'static str = "phoenix";
 
@@ -262,6 +277,8 @@ impl Init for Phoenix {
         super::late::after_resources(ctx, &mut state.late, pci)
     }
 
+    /// The IOAPICs, the vendor's late DF write, USB NBIF straps, and the
+    /// bridges' routes.
     fn ready_to_boot(
         ctx: &Ctx<'_, Self>,
         state: &mut State,

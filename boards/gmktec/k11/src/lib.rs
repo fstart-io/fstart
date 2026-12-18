@@ -6,6 +6,7 @@
 //! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
 //! through link training ([`pcie`]) to the payload.
 #![cfg_attr(not(test), no_std)]
+extern crate alloc;
 pub mod pcie;
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
@@ -39,6 +40,7 @@ pub const SLOT_POWER: SlotPower = SlotPower {
 pub static CONFIG: Config = Config {
     // Free lower-page space in the 260514 donor.
     flash: phoenix::Flash::new(0xa4_4000, 0x1_0000, 0x3_0000),
+    standby_hook: None,
     fch: FchConfig {
         // FCH UART0 (TX GPIO143, RX GPIO141). The vendor firmware leaves
         // these pads GPIOs; whether they reach test points is unknown.
@@ -108,6 +110,24 @@ impl fstart_platform_amd::board::Board for Board {
     /// Eight cores of two threads (Hawk Point's one CCX).
     const MAX_CPUS: u16 = 16;
     const PHOENIX: Option<&'static Config> = Some(&CONFIG);
+
+    /// The host baseline needs the same PEP that PCI0._DEP references on hardware.
+    fn acpi_soc_sb_aml(
+        _soc: fstart_platform_amd::board::SocId,
+    ) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
+        use fstart_driver_amd::fch::aml::{FchAcpi, Uart};
+        let fch = FchAcpi {
+            uarts: [Uart {
+                index: CONFIG.fch.console_uart,
+                irq: 3,
+            }]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        phoenix::acpi::sb_aml(&fch, &CONFIG, phoenix::acpi::ACPI.bridges)
+            .map_err(|e| alloc::format!("K11 SoC AML: {e:?}"))
+    }
 
     /// No board devices in the tables yet: the SoC's.
     fn acpi_board() -> fstart_platform_amd::acpi::Board {

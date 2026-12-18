@@ -84,7 +84,7 @@ fn acpi_tables(
     let fch = &ctx.hw.fch;
     let fch_acpi = FchAcpi::read(fch.mmio(), fch.io());
     let mut sb_aml =
-        super::acpi::sb_aml(&fch_acpi, ctx.config.i2c).map_err(|_| "Phoenix devices")?;
+        super::acpi::sb_aml(&fch_acpi, ctx.config, &late.routes).map_err(|_| "Phoenix devices")?;
     sb_aml.extend_from_slice(&silicon.aml);
     let mut tables = silicon.tables.clone();
     if let Some(uart) =
@@ -102,10 +102,7 @@ fn acpi_tables(
     let storage = unsafe { &mut (*core::ptr::addr_of_mut!(STORAGE)).0 };
     acpi::install(
         &acpi::Soc {
-            soc: &crate::acpi::SocAcpi {
-                ports: ctx.config.fch.acpi.ports,
-                ..super::acpi::ACPI
-            },
+            soc: &super::acpi::soc(ctx.config.fch.acpi.ports, &ctx.config.fch.usb),
             pci: Phoenix::pci_segment(ctx.hw),
             cpus: &cpus,
             fch_ioapic_id: crate::noncar::acpi::FCH_IOAPIC_ID,

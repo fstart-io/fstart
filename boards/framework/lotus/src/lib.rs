@@ -37,6 +37,7 @@ const fn route(source: u8, line: u8) -> Route {
 pub static CONFIG: Config = Config {
     // Free lower-page space in the 4.05 donor: 64 KiB FFS, 192 KiB variables.
     flash: phoenix::Flash::new(0xa4_4000, 0x1_0000, 0x3_0000),
+    standby_hook: Some("\\_SB_.MS0X"),
     fch: FchConfig {
         console_uart: 0,
         early_gpios: &[&gpio::GPIOS, &SCI_PADS],
@@ -136,7 +137,7 @@ impl fstart_platform_amd::board::Board for Board {
     fn acpi_soc_sb_aml(
         _soc: fstart_platform_amd::board::SocId,
     ) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
-        phoenix::acpi::sb_aml(&acpi::fch_baseline(), CONFIG.i2c)
+        phoenix::acpi::sb_aml(&acpi::fch_baseline(), &CONFIG, phoenix::acpi::ACPI.bridges)
             .map_err(|e| alloc::format!("lotus SoC AML: {e:?}"))
     }
 }

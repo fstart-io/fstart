@@ -30,6 +30,7 @@ pub use chip::*;
 use crate::layout::{Layout, Region};
 use fstart_driver_amd::fch::tacoma::UARTS;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
+
 /// Die 0's SMU mailbox handle for Phoenix.
 pub(super) fn smu(
     ctx: &crate::soc::Ctx<'_, Phoenix>,
