@@ -210,6 +210,8 @@ fn lotus_dsdt_gpu_bay_and_dual_nvme() {
             "ThermalZone (TZ04)",
             "ThermalZone (TZ07)",
             "PowerResource (DGPU,",
+            // RP11 spans PHY 7..0. MPIO holds lane 0, not PCI _ADR 0x00010001.
+            r"Return (\_SB.ALIB (Arg0, Zero))",
             "Device (SWUS)",
             "Device (SWDS)",
             "Device (HDAU)",

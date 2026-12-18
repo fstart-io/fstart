@@ -311,9 +311,9 @@ fn expansion_bay(bay: Prepared) -> Result<Vec<u8>, AmlError> {
         return Ok(Vec::new());
     }
     let mut body = Vec::new();
-    // Helper invoking `\_SB_.ALIB(Arg0, 0x0001_0001)` (bridge 00:01.1) and
-    // returning the MPIO mailbox status (1 = OK, 0 = timeout/error).
-    let hold_call = MethodCall::new(Path::new("\\_SB_.ALIB"), vec![&Arg(0), &0x0001_0001u32]);
+    // Phoenix ALIB forwards the lower PHY lane directly to MPIO. The
+    // x8 bay spans PHY 7..0. The PCI _ADR of RP11 is not a lane number.
+    let hold_call = MethodCall::new(Path::new("\\_SB_.ALIB"), vec![&Arg(0), &0u8]);
     let ret = Return::new(&hold_call);
     Method::new("MPHL".into(), 1, false, vec![&ret]).to_aml_bytes(&mut body);
 

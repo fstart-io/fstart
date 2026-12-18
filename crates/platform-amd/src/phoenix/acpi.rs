@@ -178,7 +178,7 @@ pub fn sb_aml(
 /// - `ALIB(0x00, buf)`: capability query
 /// - `ALIB(0x01, buf)`: AC/DC report (`SMU 0x11` AC / `0x12` DC)
 /// - `ALIB(0x0C, buf)`: DPTC/STT parameter table (`SMU` thermal/power limits)
-/// - `ALIB(0x12/0x13, bridge)`: MPIO `0x24` PCIe link hold/release
+/// - `ALIB(0x12/0x13, first_phy_lane)`: MPIO `0x24` PCIe link hold/release
 /// - `ALIB(0x14, idx)`: USB4 D3 notification (`SMU 0x61`)
 /// - `ALIB(0x15, idx)`: USB4 router reset (`SMU 0x65`)
 fn alib() -> Result<Vec<u8>, AmlError> {
