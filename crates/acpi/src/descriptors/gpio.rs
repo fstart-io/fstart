@@ -14,7 +14,7 @@
 //! [`Aml`]: acpi_tables::Aml
 
 use acpi_tables::{Aml, AmlSink};
-use tock_registers::register_bitfields;
+use tock_registers::{fields::FieldValue, register_bitfields};
 use zerocopy::little_endian::U16;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -35,9 +35,22 @@ register_bitfields![u16,
     ],
     /// GPIO Interrupt Connection Flags (offset 0x07, 16 bits).
     IntFlags [
-        MODE OFFSET(0) NUMBITS(1) [],
-        POLARITY OFFSET(1) NUMBITS(2) [],
-        SHARED OFFSET(3) NUMBITS(1) []
+        MODE OFFSET(0) NUMBITS(1) [
+            Level = 0,
+            Edge = 1
+        ],
+        POLARITY OFFSET(1) NUMBITS(2) [
+            ActiveHigh = 0,
+            ActiveLow = 1,
+            ActiveBoth = 2
+        ],
+        /// Bit 3 is the sharing, bit 4 the wake capability.
+        SHARING OFFSET(3) NUMBITS(2) [
+            Exclusive = 0,
+            Shared = 1,
+            ExclusiveAndWake = 2,
+            SharedAndWake = 3
+        ]
     ],
     /// GPIO I/O Connection Flags (offset 0x07, 16 bits).
     IoFlags [
@@ -67,24 +80,50 @@ struct GpioDescriptorHeader {
 
 const _: () = assert!(core::mem::size_of::<GpioDescriptorHeader>() == 23);
 
-/// GPIO interrupt trigger mode.
+/// What triggers a GPIO interrupt: the mode and polarity of the descriptor
+/// in the combinations it has. Both edges trigger only an edge interrupt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GpioIntMode {
-    /// Level-triggered interrupt.
-    Level = 0,
-    /// Edge-triggered interrupt.
-    Edge = 1,
+pub enum GpioIntTrigger {
+    LevelHigh,
+    LevelLow,
+    EdgeRising,
+    EdgeFalling,
+    EdgeBoth,
 }
 
-/// GPIO interrupt polarity.
+impl GpioIntTrigger {
+    fn flags(self) -> FieldValue<u16, IntFlags::Register> {
+        use IntFlags::{MODE, POLARITY};
+        match self {
+            Self::LevelHigh => MODE::Level + POLARITY::ActiveHigh,
+            Self::LevelLow => MODE::Level + POLARITY::ActiveLow,
+            Self::EdgeRising => MODE::Edge + POLARITY::ActiveHigh,
+            Self::EdgeFalling => MODE::Edge + POLARITY::ActiveLow,
+            Self::EdgeBoth => MODE::Edge + POLARITY::ActiveBoth,
+        }
+    }
+}
+
+/// Whether a GPIO interrupt is shared with other devices and whether it can
+/// wake the system from a low-power state, as ASL names the four cases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GpioIntPolarity {
-    /// Active-high (or rising edge).
-    ActiveHigh = 0,
-    /// Active-low (or falling edge).
-    ActiveLow = 1,
-    /// Both edges (for edge-triggered) or both levels.
-    ActiveBoth = 2,
+pub enum GpioIntSharing {
+    Exclusive,
+    Shared,
+    ExclusiveAndWake,
+    SharedAndWake,
+}
+
+impl GpioIntSharing {
+    fn flags(self) -> FieldValue<u16, IntFlags::Register> {
+        use IntFlags::SHARING;
+        match self {
+            Self::Exclusive => SHARING::Exclusive,
+            Self::Shared => SHARING::Shared,
+            Self::ExclusiveAndWake => SHARING::ExclusiveAndWake,
+            Self::SharedAndWake => SHARING::SharedAndWake,
+        }
+    }
 }
 
 /// GPIO pin configuration.
@@ -127,9 +166,8 @@ pub enum GpioIoRestriction {
 ///     resource_source: "\\_SB.GPI0",
 ///     pins: &[42],
 ///     consumer: true,
-///     mode: GpioIntMode::Edge,
-///     polarity: GpioIntPolarity::ActiveLow,
-///     shared: false,
+///     trigger: GpioIntTrigger::EdgeFalling,
+///     sharing: GpioIntSharing::Exclusive,
 ///     pin_config: GpioPinConfig::PullUp,
 ///     debounce: 0,
 /// };
@@ -141,12 +179,9 @@ pub struct GpioInt<'a> {
     pub pins: &'a [u16],
     /// Resource consumer (`true`) or producer (`false`).
     pub consumer: bool,
-    /// Interrupt trigger mode.
-    pub mode: GpioIntMode,
-    /// Interrupt polarity.
-    pub polarity: GpioIntPolarity,
-    /// Whether the interrupt is shared with other devices.
-    pub shared: bool,
+    pub trigger: GpioIntTrigger,
+    /// Sharing with other devices and wake capability.
+    pub sharing: GpioIntSharing,
     /// Pin configuration (pull-up, pull-down, etc.).
     pub pin_config: GpioPinConfig,
     /// Debounce timeout in units of 10 microseconds (0 = none).
@@ -169,10 +204,7 @@ impl Aml for GpioInt<'_> {
         } else {
             0
         };
-        let int_flags = (IntFlags::MODE.val(self.mode as u16)
-            + IntFlags::POLARITY.val(self.polarity as u16)
-            + IntFlags::SHARED.val(u16::from(self.shared)))
-        .value;
+        let int_flags = (self.trigger.flags() + self.sharing.flags()).value;
 
         let header = GpioDescriptorHeader {
             tag: GPIO_DESCRIPTOR_TAG,

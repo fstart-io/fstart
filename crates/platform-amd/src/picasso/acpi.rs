@@ -60,6 +60,7 @@ pub fn devices(
     routes: &Routes,
     emmc_enabled: bool,
 ) -> Result<Vec<u8>, AmlError> {
+    use fstart_acpi::descriptors::gpio::{GpioIntSharing, GpioIntTrigger};
     use fstart_acpi::devices::i2c::{self, DesignWareSpeed, GpioInterrupt, I2cDevice};
     use fstart_driver_amd::{
         fch::{self, i2c::Speed},
@@ -95,19 +96,30 @@ pub fn devices(
             timing.sda_hold.unwrap_or(0),
         )?;
         for (n, device) in bus.devices.iter().enumerate() {
-            let interrupt = device.interrupt.map(|interrupt| match interrupt {
-                super::GpioInterrupt::Level { pin, active_low } => GpioInterrupt {
+            let interrupt = device.interrupt.map(|interrupt| {
+                let (pin, trigger) = match interrupt {
+                    super::GpioInterrupt::Level {
+                        pin,
+                        active_low: false,
+                    } => (pin, GpioIntTrigger::LevelHigh),
+                    super::GpioInterrupt::Level {
+                        pin,
+                        active_low: true,
+                    } => (pin, GpioIntTrigger::LevelLow),
+                    super::GpioInterrupt::Edge {
+                        pin,
+                        falling: false,
+                    } => (pin, GpioIntTrigger::EdgeRising),
+                    super::GpioInterrupt::Edge { pin, falling: true } => {
+                        (pin, GpioIntTrigger::EdgeFalling)
+                    }
+                };
+                GpioInterrupt {
                     controller: fch::aml::GPIO_PATH,
                     pin: pin.into(),
-                    edge: false,
-                    active_low,
-                },
-                super::GpioInterrupt::Edge { pin, falling } => GpioInterrupt {
-                    controller: fch::aml::GPIO_PATH,
-                    pin: pin.into(),
-                    edge: true,
-                    active_low: falling,
-                },
+                    trigger,
+                    sharing: GpioIntSharing::Exclusive,
+                }
             });
             body.extend(
                 I2cDevice {
