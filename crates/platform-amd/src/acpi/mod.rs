@@ -135,6 +135,23 @@ pub struct Iommu {
     pub registers: IommuRegisters,
 }
 
+impl From<fstart_driver_amd::nbio::iommu::Iommu> for Iommu {
+    fn from(iommu: fstart_driver_amd::nbio::iommu::Iommu) -> Self {
+        Self {
+            base: iommu.base,
+            registers: IommuRegisters {
+                capability: iommu.capability,
+                range: iommu.range,
+                misc: iommu.misc,
+                control: iommu.control,
+                efr: iommu.efr,
+                efr2: iommu.efr2,
+                counter_config: iommu.counter_config,
+            },
+        }
+    }
+}
+
 /// A root bridge, a die's root complex (Naples, Zeppelin, Picasso) or an
 /// NBIO (Rome, Milan), with the resources it was enumerated with.
 #[derive(Debug, Clone, Copy)]

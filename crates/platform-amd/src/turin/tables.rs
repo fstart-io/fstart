@@ -154,18 +154,7 @@ pub(super) fn build<V: Variant>(
             ioapic: Some(bars.ioapic),
             ioapic_features: bars.features,
             routes: Some(&bars.routes),
-            iommu: bars.iommu.map(|i| acpi::Iommu {
-                base: i.base,
-                registers: fstart_acpi::ivrs::IommuRegisters {
-                    capability: i.capability,
-                    range: i.range,
-                    misc: i.misc,
-                    control: i.control,
-                    efr: i.efr,
-                    efr2: i.efr2,
-                    counter_config: i.counter_config,
-                },
-            }),
+            iommu: bars.iommu.map(acpi::Iommu::from),
             // A small IOHC's IVHD entries go to its socket's large IOHC IOMMU.
             iommu_host: bars
                 .iommu
