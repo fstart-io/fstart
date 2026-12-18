@@ -34,9 +34,15 @@ fn build_lotus_dsdt(bay: Prepared) -> std::vec::Vec<u8> {
     rb.routes = Some(&bridges);
     let root = [rb];
     let cpus = cpus(&(0..16).collect::<std::vec::Vec<_>>(), false);
-    let board = crate::acpi::acpi(0x0981_f000, bay, Some(crate::acpi::SSD_BASELINE)).unwrap();
-    let fch = crate::acpi::fch_baseline();
-    let soc_aml = phoenix::acpi::sb_aml(&fch, &crate::CONFIG, &bridges).unwrap();
+    let board =
+        crate::acpi::acpi(0x0981_f000, bay, &bridges, Some(crate::acpi::SSD_BASELINE)).unwrap();
+    let soc_aml = phoenix::acpi::baseline_aml(
+        &crate::acpi::fch_baseline(),
+        &crate::CONFIG,
+        &bridges,
+        bay.lanes().ports,
+    )
+    .unwrap();
     let tables = build(&Inputs {
         soc: &phoenix::acpi::ACPI,
         pci,
@@ -139,6 +145,8 @@ fn lotus_dsdt_loads() {
         std::string::String::from(r"\_SB.PCI0.RP81.VGA._DOD"),
         std::string::String::from(r"\_SB.PCI0.RP81.VGA.LCD._BCL"),
         std::string::String::from(r"\_SB.GPIO._EVT 0x3A"),
+        std::string::String::from(r"\_SB.PCI0.RP24.P0NV._ON"),
+        std::string::String::from(r"\_SB.PCI0.RP24.P0NV._OFF"),
         std::format!(r"\_SB.PEP._DSM {AMD_LPS0} 0 0 [0]"),
         std::format!(r"\_SB.PEP._DSM {MS_LPS0} 0 7 [0]"),
         std::format!(r"\_SB.PEP._DSM {MS_LPS0} 0 8 [0]"),
@@ -210,8 +218,8 @@ fn lotus_dsdt_gpu_bay_and_dual_nvme() {
             "ThermalZone (TZ04)",
             "ThermalZone (TZ07)",
             "PowerResource (DGPU,",
-            // RP11 spans PHY 7..0. MPIO holds lane 0, not PCI _ADR 0x00010001.
-            r"Return (\_SB.ALIB (Arg0, Zero))",
+            // ALIB takes devfn 09 for RP11, not its _ADR or PHY lane.
+            r"Return (\_SB.ALIB (Arg0, 0x09))",
             "Device (SWUS)",
             "Device (SWDS)",
             "Device (HDAU)",
@@ -240,10 +248,11 @@ fn lotus_dsdt_gpu_bay_and_dual_nvme() {
 
     let dsdt_x4 = build_lotus_dsdt(Prepared::DualX4);
     if let Some((_, dsl)) = disassemble("dualx4", &dsdt_x4) {
+        assert!(!dsl.contains("RP14"), "unpopulated second bay slot");
         assert_eq!(
             dsl.matches("Device (NVME)").count(),
-            3,
-            "expected RP24 + RP15 + RP14 NVME devices:\n{dsl}"
+            2,
+            "expected RP24 and the populated RP15 bay slot:\n{dsl}"
         );
     }
 }
@@ -254,8 +263,9 @@ fn phoenix_bridges(bay: Prepared) -> std::vec::Vec<Bridge> {
         Prepared::Empty | Prepared::BayOff => {}
         Prepared::Gpu { .. } => bridges.push(bridge(1, 1, 0)),
         Prepared::DualX4 => {
+            // The 2230 slot and only one of the two expansion slots are populated.
             bridges.push(bridge(1, 5, 0));
-            bridges.push(bridge(1, 4, 1));
+            bridges.push(bridge(1, 2, 1));
         }
     }
     bridges

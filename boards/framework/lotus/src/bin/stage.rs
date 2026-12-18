@@ -31,7 +31,11 @@ fn main() -> ! {
         .scan_bus()
         .ready_to_boot()
         .emit_tables_with(&lotus::SMBIOS, |state| {
-            lotus::board_acpi(prepared, state.physical_port(lotus::pcie::SSD_2280))
+            lotus::board_acpi(
+                prepared,
+                state.bridges(),
+                state.physical_port(lotus::pcie::SSD_2280),
+            )
         });
     if let Err(error) = lotus::ec::bios_complete(&stage.clock()) {
         fstart_log::warn!("lotus: EC BIOS complete: {}", error.description());

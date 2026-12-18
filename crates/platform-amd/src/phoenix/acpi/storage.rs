@@ -2,12 +2,12 @@
 //! Phoenix root-port power resources. The board supplies PERST# and the
 //! wired port; MPIO supplies the physical wrapper and training hold bit.
 extern crate alloc;
-use crate::acpi::dsdt::{bridge_name, storage_d3_enable_dsd};
-use alloc::{format, vec::Vec};
+use crate::acpi::dsdt::storage_d3_enable_dsd;
+use alloc::vec::Vec;
 use fstart_acpi::{
     Aml, AmlError, acpi_dsl,
     aml::{Name, PackageBuilder, Path},
-    aml_linker::{device_vec, scope_vec},
+    aml_linker::device_vec,
 };
 use fstart_driver_amd::{
     dxio::{
@@ -37,7 +37,7 @@ impl From<&Binding> for PhysicalPort {
     }
 }
 
-/// An NVMe port can opt into storage D3 without switching PERST#.
+/// Children of the root port. A slot can opt into D3 without switching PERST#.
 pub fn nvme(port: Port, reset: Option<(Pin, PhysicalPort)>) -> Result<Vec<u8>, AmlError> {
     let mut nvme_body = Vec::new();
     Name::new("_ADR".into(), &0u32).to_aml_bytes(&mut nvme_body);
@@ -49,9 +49,7 @@ pub fn nvme(port: Port, reset: Option<(Pin, PhysicalPort)>) -> Result<Vec<u8>, A
         Some((pin, physical)) => power_resource(port, pin, physical)?,
     };
     body.extend(nvme);
-    let name = bridge_name(port.device, port.function);
-    let name = core::str::from_utf8(&name).map_err(|_| AmlError::InvalidPath)?;
-    scope_vec(&format!("\\_SB_.PCI0.{name}"), &body)
+    Ok(body)
 }
 
 fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8>, AmlError> {

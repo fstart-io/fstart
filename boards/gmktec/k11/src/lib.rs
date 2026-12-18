@@ -125,7 +125,7 @@ impl fstart_platform_amd::board::Board for Board {
             .collect(),
             ..Default::default()
         };
-        phoenix::acpi::sb_aml(&fch, &CONFIG, phoenix::acpi::ACPI.bridges)
+        phoenix::acpi::baseline_aml(&fch, &CONFIG, phoenix::acpi::ACPI.bridges, &pcie::PORTS)
             .map_err(|e| alloc::format!("K11 SoC AML: {e:?}"))
     }
 

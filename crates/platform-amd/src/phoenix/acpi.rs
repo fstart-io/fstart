@@ -26,6 +26,7 @@ use fstart_acpi::{
     fadt::{Flags, PmProfile},
     platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES},
 };
+use fstart_driver_amd::dxio::phx::{Engine, Port};
 use fstart_driver_amd::fch::aml::{self as fch_aml, FchAcpi};
 use fstart_driver_amd::fch::tacoma::usb::Policy as UsbPolicy;
 
@@ -113,14 +114,42 @@ pub fn soc(ports: fstart_driver_amd::fch::acpimmio::AcpiPorts, usb: &UsbPolicy) 
 /// off/on, entry/exit and Modern Standby entry/exit (the vendor's 0x1F9).
 const LPS0_MICROSOFT: u16 = 0x1f9;
 
+/// A wired port can only be referenced if the IOHC exposed its bridge.
+pub fn routed(bridges: &[Bridge], port: Port) -> bool {
+    bridges
+        .iter()
+        .any(|b| (b.device, b.function) == (port.device, port.function))
+}
+
+/// The same bridge name the root bus uses in its DSDT.
+pub fn port_path(port: Port) -> Result<alloc::string::String, AmlError> {
+    let name = crate::acpi::dsdt::bridge_name(port.device, port.function);
+    let name = core::str::from_utf8(&name).map_err(|_| AmlError::InvalidPath)?;
+    Ok(format!("\\_SB_.PCI0.{name}"))
+}
+
+/// Host ACPI describes the same package-to-PHY mapping as link training.
+pub fn baseline_aml(
+    fch: &FchAcpi,
+    config: &Config,
+    bridges: &[Bridge],
+    ports: &[Port],
+) -> Result<Vec<u8>, AmlError> {
+    use fstart_driver_amd::dxio::phx::{LaneMap, Plan, Policy};
+    let plan = Plan::new(LaneMap::Phoenix, ports, &Policy::OPENSIL)
+        .map_err(|_| AmlError::InvalidOperand)?;
+    sb_aml(fch, config, bridges, plan.engines().iter().copied())
+}
+
 /// `\_SB` devices of the SoC: the FCH's UARTs and GPIO controller as `fch`
 /// read them back, the I2C controllers of `i2c` it found running with the
 /// devices on them, AOAC `_PS0`/`_PS3` power methods, `\_SB.ALIB`, GPE
 /// `_L19`/`_L1A` wake handlers, and the PEP.
-pub fn sb_aml(
+pub(super) fn sb_aml(
     fch: &FchAcpi,
     config: &Config,
-    bridges: &[crate::acpi::prt::Bridge],
+    bridges: &[Bridge],
+    engines: impl IntoIterator<Item = Engine>,
 ) -> Result<Vec<u8>, AmlError> {
     use fstart_acpi::aml_linker::scope_vec;
 
@@ -167,6 +196,19 @@ pub fn sb_aml(
             &body,
         )?);
     }
+    // ALIB takes a root port devfn, but MPIO 0x24 takes the lowest PHY lane.
+    // Include only ports the IOHC still exposes after training.
+    let mut lanes = vec![u8::MAX];
+    for engine in engines {
+        if routed(bridges, engine.port) {
+            let index = usize::from(engine.devfn());
+            if index >= lanes.len() {
+                lanes.resize(index + 1, u8::MAX);
+            }
+            lanes[index] = engine.first();
+        }
+    }
+    Name::new("LNUM".into(), &fstart_acpi::aml::BufferData::new(lanes)).to_aml_bytes(&mut aml);
     aml.extend(alib()?);
     let mut constraints = Vec::new();
     aml.extend(usb::devices(&config.fch.usb, bridges, &mut constraints)?);
@@ -178,7 +220,7 @@ pub fn sb_aml(
 /// - `ALIB(0x00, buf)`: capability query
 /// - `ALIB(0x01, buf)`: AC/DC report (`SMU 0x11` AC / `0x12` DC)
 /// - `ALIB(0x0C, buf)`: DPTC/STT parameter table (`SMU` thermal/power limits)
-/// - `ALIB(0x12/0x13, first_phy_lane)`: MPIO `0x24` PCIe link hold/release
+/// - `ALIB(0x12/0x13, devfn)`: MPIO `0x24` PCIe link hold/release
 /// - `ALIB(0x14, idx)`: USB4 D3 notification (`SMU 0x61`)
 /// - `ALIB(0x15, idx)`: USB4 router reset (`SMU 0x65`)
 fn alib() -> Result<Vec<u8>, AmlError> {
@@ -327,11 +369,12 @@ fn alib() -> Result<Vec<u8>, AmlError> {
                 }
                 Return(0u32);
             }
-            If (Arg0 == 0x12u32) {
-                Return(MPI0(Arg1, 2u32));
-            }
-            If (Arg0 == 0x13u32) {
-                Return(MPI0(Arg1, 1u32));
+            If ((Arg0 == 0x12u32) || (Arg0 == 0x13u32)) {
+                If (Arg1 >= SizeOf(LNUM)) { Return(0u32); }
+                Local0 = DeRefOf(Index(LNUM, Arg1));
+                If (Local0 == 0xffu8) { Return(0u32); }
+                If (Arg0 == 0x12u32) { Return(MPI0(Local0, 2u32)); }
+                Return(MPI0(Local0, 1u32));
             }
             If (Arg0 == 0x14u32) {
                 Return(SMU0(0x61u32, Arg1));

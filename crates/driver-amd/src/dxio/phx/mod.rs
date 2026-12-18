@@ -196,7 +196,7 @@ impl Engine {
         }
     }
     pub const fn devfn(&self) -> u8 {
-        self.port.device << 3 | self.port.function
+        fstart_pci::devfn(self.port.device, self.port.function)
     }
 }
 

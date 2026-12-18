@@ -26,11 +26,11 @@ use fstart_driver_chromeec::{
     acpi::{Ec, Host},
     framework::acpi::{self as framework, Connector, Trips},
 };
-use fstart_platform_amd::acpi::mobile;
+use fstart_platform_amd::acpi::{mobile, prt::Bridge};
 use fstart_platform_amd::board::i2c::{Device as I2cDevice, GpioInterrupt};
 use fstart_platform_amd::phoenix::{
     I2cBus,
-    acpi::{display, storage},
+    acpi::{display, port_path, routed, storage},
 };
 
 use crate::{bay::Prepared, pcie};
@@ -147,6 +147,7 @@ const SENSORS: [Trips; 8] = [BOARD, BOARD, BOARD, BOARD, GPU, GPU, GPU, GPU];
 pub fn acpi(
     mailbox: u32,
     bay: Prepared,
+    bridges: &[Bridge],
     ssd: Option<storage::PhysicalPort>,
 ) -> Result<fstart_platform_amd::acpi::Board, AmlError> {
     let trips = if matches!(bay, Prepared::Gpu { .. }) {
@@ -169,19 +170,34 @@ pub fn acpi(
     sb_aml.extend(framework::ucsi(mailbox, connectors)?);
     sb_aml.extend(framework::thermal_zones(trips)?);
     sb_aml.extend(usb_ports()?);
-    if let Some(port) = ssd {
-        sb_aml.extend(storage::nvme(
-            pcie::SSD_2280,
-            Some((crate::gpio::SSD_RESET, port)),
+    // A fitted module determines the wiring, not which root ports PCI
+    // exposed. Never extend a missing bridge, e.g. a half-full dual bay.
+    if routed(bridges, pcie::SSD_2280) {
+        let reset = ssd.map(|p| (crate::gpio::SSD_RESET, p));
+        sb_aml.extend(scope_vec(
+            &port_path(pcie::SSD_2280)?,
+            &storage::nvme(pcie::SSD_2280, reset)?,
         )?);
     }
-    if bay == Prepared::DualX4 {
-        sb_aml.extend(storage::nvme(pcie::BAY_SSD1, None)?);
-        sb_aml.extend(storage::nvme(pcie::BAY_SSD2, None)?);
+    let mut bay_wake = Vec::new();
+    let bay_ports: &[_] = match bay {
+        Prepared::DualX4 => &[pcie::BAY_SSD1, pcie::BAY_SSD2],
+        Prepared::Gpu { .. } => &[pcie::GPU],
+        Prepared::Empty | Prepared::BayOff => &[],
+    };
+    for &port in bay_ports.iter().filter(|&&p| routed(bridges, p)) {
+        let path = port_path(port)?;
+        let body = if port == pcie::GPU {
+            expansion_bay()?
+        } else {
+            storage::nvme(port, None)?
+        };
+        sb_aml.extend(scope_vec(&path, &body)?);
+        bay_wake.push(path);
     }
-    sb_aml.extend(expansion_bay(bay)?);
     sb_aml.extend(igpu_display()?);
-    sb_aml.extend(gpio_events(bay)?);
+    let targets: Vec<_> = bay_wake.iter().map(|p| p.as_str()).collect();
+    sb_aml.extend(gpio_events(&targets)?);
     sb_aml.extend(framework::sleep()?);
 
     Ok(fstart_platform_amd::acpi::Board {
@@ -306,14 +322,11 @@ fn usb_ports() -> Result<Vec<u8>, AmlError> {
 /// Expansion bay `Prepared::Gpu` (`RP11`, `00:01.1`): BOCO `PowerResource`
 /// holding/releasing the PCIe link via `ALIB(0x12/0x13)` and the Navi 33
 /// `SWUS.SWDS.{VGA_,HDAU}` switch hierarchy.
-fn expansion_bay(bay: Prepared) -> Result<Vec<u8>, AmlError> {
-    if !matches!(bay, Prepared::Gpu { .. }) {
-        return Ok(Vec::new());
-    }
+fn expansion_bay() -> Result<Vec<u8>, AmlError> {
     let mut body = Vec::new();
-    // Phoenix ALIB forwards the lower PHY lane directly to MPIO. The
-    // x8 bay spans PHY 7..0. The PCI _ADR of RP11 is not a lane number.
-    let hold_call = MethodCall::new(Path::new("\\_SB_.ALIB"), vec![&Arg(0), &0u8]);
+    // ALIB maps the bridge's devfn to the lower lane assigned by MPIO.
+    let devfn = fstart_pci::devfn(pcie::GPU.device, pcie::GPU.function);
+    let hold_call = MethodCall::new(Path::new("\\_SB_.ALIB"), vec![&Arg(0), &devfn]);
     let ret = Return::new(&hold_call);
     Method::new("MPHL".into(), 1, false, vec![&ret]).to_aml_bytes(&mut body);
 
@@ -357,7 +370,7 @@ fn expansion_bay(bay: Prepared) -> Result<Vec<u8>, AmlError> {
     Name::new("_PR0".into(), &pr).to_aml_bytes(&mut body);
     Name::new("_PR3".into(), &pr).to_aml_bytes(&mut body);
 
-    scope_vec("\\_SB_.PCI0.RP11", &body)
+    Ok(body)
 }
 
 fn igpu_display() -> Result<Vec<u8>, AmlError> {
@@ -373,15 +386,10 @@ fn igpu_display() -> Result<Vec<u8>, AmlError> {
     display::panel(&outputs, 0x0110, 90, 60, (2..=100).step_by(2))
 }
 
-fn gpio_events(bay: Prepared) -> Result<Vec<u8>, AmlError> {
+fn gpio_events(pin2_targets: &[&str]) -> Result<Vec<u8>, AmlError> {
     use Trigger::*;
     use fstart_driver_amd::fch::aml::wake::{self, WakePin};
     use fstart_driver_amd::fch::gpio::Pin;
-    let pin2_targets: &[&str] = match bay {
-        Prepared::DualX4 => &["\\_SB_.PCI0.RP15", "\\_SB_.PCI0.RP14"],
-        Prepared::Gpu { .. } => &["\\_SB_.PCI0.RP11"],
-        Prepared::Empty | Prepared::BayOff => &[],
-    };
     wake::gpio_events(&[
         WakePin {
             pin: Pin(0x3a),

@@ -130,15 +130,24 @@ impl fstart_platform_amd::board::Board for Board {
 
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
         // Host baseline. The stage supplies the powered bay at table time.
-        board_acpi(bay::Prepared::Empty, Some(acpi::SSD_BASELINE))
+        board_acpi(
+            bay::Prepared::Empty,
+            phoenix::acpi::ACPI.bridges,
+            Some(acpi::SSD_BASELINE),
+        )
     }
 
     /// The SoC's devices as the unit has them ([`acpi::fch_baseline`]).
     fn acpi_soc_sb_aml(
         _soc: fstart_platform_amd::board::SocId,
     ) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
-        phoenix::acpi::sb_aml(&acpi::fch_baseline(), &CONFIG, phoenix::acpi::ACPI.bridges)
-            .map_err(|e| alloc::format!("lotus SoC AML: {e:?}"))
+        phoenix::acpi::baseline_aml(
+            &acpi::fch_baseline(),
+            &CONFIG,
+            phoenix::acpi::ACPI.bridges,
+            &pcie::BAY_X8,
+        )
+        .map_err(|e| alloc::format!("lotus SoC AML: {e:?}"))
     }
 }
 
@@ -160,9 +169,10 @@ fn ucsi_mailbox() -> u32 {
 
 pub fn board_acpi(
     bay: bay::Prepared,
+    bridges: &[fstart_platform_amd::acpi::prt::Bridge],
     ssd: Option<phoenix::acpi::storage::PhysicalPort>,
 ) -> fstart_platform_amd::acpi::Board {
-    acpi::acpi(ucsi_mailbox(), bay, ssd).unwrap_or_else(|_| {
+    acpi::acpi(ucsi_mailbox(), bay, bridges, ssd).unwrap_or_else(|_| {
         fstart_log::error!("lotus: board ACPI");
         Default::default()
     })

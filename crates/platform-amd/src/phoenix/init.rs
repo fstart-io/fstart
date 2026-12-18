@@ -44,6 +44,11 @@ pub struct State {
 }
 
 impl State {
+    /// The PCI bridges that will have devices in the DSDT.
+    pub fn bridges(&self) -> &[crate::acpi::prt::Bridge] {
+        &self.late.routes
+    }
+
     /// Resolve a board port to the physical control registers assigned by MPIO.
     pub fn physical_port(
         &self,
