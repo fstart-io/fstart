@@ -62,6 +62,11 @@ impl<R: RegisterLongName> From<SmnReg<R>> for u32 {
 pub const SMN_INDEX: u16 = 0xb8;
 /// D0F0 SMN data register.
 pub const SMN_DATA: u16 = 0xbc;
+/// NB_SMN_INDEX_0 and NB_SMN_INDEX_5 of D0F0: two more index registers
+/// onto the same SMN space, each with its data register 4 above it. This
+/// crate reaches SMN through [`SMN_INDEX`] alone.
+pub const SMN_INDEX_0: u16 = 0x60;
+pub const SMN_INDEX_5: u16 = 0xe0;
 
 /// An SMN address (dword aligned for register accesses).
 pub type SmnAddr = u32;
