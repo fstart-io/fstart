@@ -13,7 +13,7 @@ use crate::{
 };
 use fstart_arch::x86;
 use fstart_driver_amd::{
-    apob::{brh as apob_brh, nps, sysmap},
+    apob::{brh as apob_brh, ddr5, nps, sysmap},
     df::v4,
     fch::FchHw,
     psp,
@@ -253,7 +253,7 @@ pub(super) fn build<V: Variant>(
                     };
                     (socket, (id & mask) >> u32::from(threads > 1))
                 },
-                || match apob_brh::dimms(apob) {
+                || match ddr5::dimms(apob) {
                     Ok((dimms, ecc)) => (dimms.into_iter().collect(), ecc),
                     Err(_) => {
                         fstart_log::warn!("turin: DDR5 APOB inventory invalid; omitting DIMMs");

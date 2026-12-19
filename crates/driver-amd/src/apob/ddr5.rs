@@ -86,12 +86,12 @@ pub fn read<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
     read_ddr5(apob, false)
 }
 
-/// Brh's 1/11h lookup walks the complete stored array rather than using
-/// the SPD header's product as the array length (V241 ApobBrhDxe;
-/// openSIL ApobGetDimmSpdDataBrh). The DMI list still
+/// The 1/11h lookup of the dies that walk the complete stored array rather
+/// than using the SPD header's product as the array length: Brh (V241
+/// ApobBrhDxe; openSIL ApobGetDimmSpdDataBrh) and Phx. The DMI list still
 /// determines physical slot inventory. Shadow flags cannot add a DIMM.
 #[cfg(any(test, feature = "smbios"))]
-pub(in crate::apob) fn read_brh<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
+fn read_all<'a>(apob: &Apob<'a>) -> Result<Memory<'a>, ApobError> {
     read_ddr5(apob, true)
 }
 
@@ -200,8 +200,25 @@ pub fn inventory(
     inventory_from(&read(apob)?)
 }
 
+/// Physical DIMM inventory, and whether the memory is ECC capable, from
+/// the cached DDR5 SPD (1/17) and DMI (8/8) records of a die whose lookup
+/// walks the complete stored array ([`read_all`]).
 #[cfg(feature = "smbios")]
-pub(in crate::apob) fn inventory_from(
+pub fn dimms(
+    apob: &Apob<'_>,
+) -> Result<
+    (
+        heapless::Vec<crate::apob::smbios::Dimm, MAX_POSITIONS>,
+        bool,
+    ),
+    ApobError,
+> {
+    let memory = read_all(apob)?;
+    Ok((inventory_from(&memory)?, memory.ecc_capable))
+}
+
+#[cfg(feature = "smbios")]
+fn inventory_from(
     memory: &Memory<'_>,
 ) -> Result<heapless::Vec<crate::apob::smbios::Dimm, MAX_POSITIONS>, ApobError> {
     use fstart_core::memory_info::MemoryDevice;
@@ -310,12 +327,12 @@ mod tests {
         s[tail + 11] = 1;
         let b = blob(&s, &d);
         let a = Apob::new(&b, crate::psp::Variant::Gn).unwrap();
-        let m = read_brh(&a).unwrap();
+        let m = read_all(&a).unwrap();
         assert!(m.ecc_capable);
         assert_eq!(m.spd(&m.positions[3]).unwrap().channel, 3);
         s[tail + 1] = 0;
         let b = blob(&s, &d);
-        assert!(read_brh(&Apob::new(&b, crate::psp::Variant::Gn).unwrap()).is_err());
+        assert!(read_all(&Apob::new(&b, crate::psp::Variant::Gn).unwrap()).is_err());
     }
 
     #[test]
