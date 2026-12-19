@@ -454,15 +454,16 @@ pub const fn hda_get_param(codec: CodecAddr, nid: u8, param: u8) -> u32 {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// HdaVerbTable::new(0x10ec_0662, 0x105b_0d55)
+/// ```
+/// # use fstart_driver_hda::*;
+/// const ALC662: HdaVerbTable = HdaVerbTable::new(0x10ec_0662, 0x105b_0d55)
 ///     .pin(pin_config(
 ///         0x14, PinDevice::LineOut, PinConn::Jack, PinLoc::External,
 ///         PinGeoLoc::Rear, PinConnector::StereoMono18, PinColor::Green,
 ///         0x0c, 1, 0,
 ///     ))
 ///     .pin(pin_not_connected(0x15, 0))
-///     .verb(0x00c3_b027)
+///     .extra_verb(0x00c3_b027);
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct HdaVerbTable {
