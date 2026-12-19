@@ -19,7 +19,9 @@ pub mod p2c;
 pub mod ras;
 
 pub use command::{C2pBuffer, Command};
-pub use mailbox::{C2pTransport, Mailbox, MmioTransport, PspError, Session, SmnTransport, Storage};
+pub use mailbox::{
+    C2pTransport, Flags, Mailbox, MmioTransport, PspError, Session, SmnTransport, Storage,
+};
 
 /// The PSP generation, which the mailbox rules and the commands differ by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

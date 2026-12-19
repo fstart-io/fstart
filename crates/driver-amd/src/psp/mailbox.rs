@@ -40,6 +40,9 @@ register_bitfields![u32,
         STATUS OFFSET(0) NUMBITS(16) [],
         /// Command id; the PSP clears it when done.
         COMMAND OFFSET(16) NUMBITS(8) [],
+        /// The flags the PSP reports, `NORMAL` and `RECOVERY` among them:
+        /// what a command write puts there is [`Flags`].
+        FLAGS OFFSET(24) NUMBITS(7) [],
         /// Naples: AGESA waits for this or `RECOVERY` before the first
         /// command; set in normal mode, meaning not public (PSP_APOB §7).
         /// Brh: `ResetRequired`, set before tOS shows `READY` (S4056 V241
@@ -273,10 +276,21 @@ impl PspError {
 pub const DEFAULT_TIMEOUT_US: u64 = 1_000_000;
 const POLL_US: u64 = 10;
 
+/// What a command write does with the flags the PSP reports in the command
+/// register ([`C2P_CMD::FLAGS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flags {
+    /// Written 0, as READY and the status are.
+    Cleared,
+    /// Written back as they read: they outlast the command.
+    Kept,
+}
+
 /// One PSP's C2P mailbox.
 pub struct Mailbox<T> {
     transport: T,
     generation: Variant,
+    flags: Flags,
     timeout_us: u64,
 }
 
@@ -285,8 +299,16 @@ impl<T: C2pTransport> Mailbox<T> {
         Self {
             transport,
             generation,
+            flags: Flags::Cleared,
             timeout_us: DEFAULT_TIMEOUT_US,
         }
+    }
+
+    /// What a command write does with the register's flags, for a PSP
+    /// whose commands don't clear them.
+    pub const fn with_flags(mut self, flags: Flags) -> Self {
+        self.flags = flags;
+        self
     }
 
     /// Bound each wait to `timeout_us` microseconds.
@@ -374,8 +396,13 @@ impl<T: C2pTransport> Mailbox<T> {
         Reg::<T>::new(&self.transport, C2pReg::BufHi).set((buffer >> 32) as u32);
         // The buffer must be in memory before the PSP sees the command.
         fence(Ordering::SeqCst);
+        let flags = match self.flags {
+            Flags::Cleared => 0,
+            Flags::Kept => self.cmd().read(C2P_CMD::FLAGS),
+        };
         // READY is written 0 ("clear the ready bit", GN `ffcf4e08`).
-        self.cmd().write(C2P_CMD::COMMAND.val(id.into()));
+        self.cmd()
+            .write(C2P_CMD::COMMAND.val(id.into()) + C2P_CMD::FLAGS.val(flags));
         // The native RV/ZP flows also wait for READY again.
         let value = match self.generation {
             Variant::Rv | Variant::Zp => self.wait(timer, Wait::Done, ready)?,
