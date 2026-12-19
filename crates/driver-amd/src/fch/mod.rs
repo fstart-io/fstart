@@ -82,6 +82,8 @@ pub mod watchdog;
 pub const ACPI_MMIO: u32 = 0xfed8_0000;
 /// SPI controller/eSPI aperture of every Family 17h FCH.
 pub const SPI_BASE: u32 = 0xfec1_0000;
+/// Host Fingerprint (HFP) SPI controller aperture (`SMN 0x02DC_7000`).
+const HFP_SPI_BASE: u32 = 0xfec1_1000;
 /// The FCH IOAPIC (GSI 0-23).
 pub const IOAPIC: u32 = 0xfec0_0000;
 /// The fixed ACPI SCI input, shared by interrupt routing and the FADT/MADT.

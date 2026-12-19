@@ -6,7 +6,7 @@
 //! [`reset`] is PEI task af43, identical on all three SP3 generations at
 //! the donor defaults (FCH_SP3 §3.1); speed and read mode are policy (§8,
 //! Rome PCD 0xDB/0xDC/0xDD).
-use super::{FchHw, SPI_BASE, lpc};
+use super::{FchHw, HFP_SPI_BASE, SPI_BASE, lpc};
 use crate::cpu::Silicon;
 use crate::window::{At, Window, update};
 #[cfg(feature = "spi-flash")]
@@ -21,6 +21,10 @@ register_bitfields![u32,
         BIT16 OFFSET(16) NUMBITS(1) [],
         READ_MODE_LOW OFFSET(18) NUMBITS(1) [],
         BIT19 OFFSET(19) NUMBITS(1) [],
+        /// Write-0-only: software access to the lower 512 KiB ROM window.
+        ACCESS_ROM_EN OFFSET(22) NUMBITS(1) [],
+        /// Write-0-only: host/coprocessor access to the BIOS ROM window.
+        HOST_ACCESS_ROM_EN OFFSET(23) NUMBITS(1) [],
         ARB_WAIT_COUNT OFFSET(24) NUMBITS(3) [],
         READ_MODE_HIGH OFFSET(29) NUMBITS(2) [],
         BUSY OFFSET(31) NUMBITS(1) []
@@ -45,6 +49,12 @@ register_bitfields![u32,
 register_bitfields![u8,
     /// SPIx1D FCH::ITF::SPI::AltSPICS.
     pub AltSpiCs [
+        /// Alternate SPI chip-select.
+        ALT_SPI_CS_EN OFFSET(0) NUMBITS(2) [
+            /// CS1, the BIOS ROM.
+            BiosRom = 0,
+            Disconnected = 2
+        ],
         WRITE_BUFFER_EN OFFSET(2) NUMBITS(1) [],
         PROTECT_EN0 OFFSET(3) NUMBITS(1) [],
         PROTECT_EN1 OFFSET(4) NUMBITS(1) [],
@@ -77,6 +87,10 @@ register_bitfields![u16,
 pub const CNTRL0: At<u32, Cntrl0::Register> = At::new(SPI_BASE);
 pub const CNTRL1: At<u32, Cntrl1::Register> = At::new(SPI_BASE + 0x0c);
 pub const ALT_SPI_CS: At<u8, AltSpiCs::Register> = At::new(SPI_BASE + 0x1d);
+/// HFP SPI controller `SPICntrl0` (`0xFEC1_1000`, `SMN 0x02DC_7000`).
+const HFP_CNTRL0: At<u32, Cntrl0::Register> = At::new(HFP_SPI_BASE);
+/// HFP SPI controller `AltSPICS` (`0xFEC1_101D`, `SMN 0x02DC_701D`).
+const HFP_ALT_SPI_CS: At<u8, AltSpiCs::Register> = At::new(HFP_SPI_BASE + 0x1d);
 pub const SPI100_ENABLE: At<u16, Spi100Enable::Register> = At::new(SPI_BASE + 0x20);
 /// The byte of [`SPI100_ENABLE`] the Zeppelin vendor code writes.
 pub const SPI100_ENABLE_BYTE: At<u8, Spi100EnableByte::Register> = At::new(SPI_BASE + 0x20);
@@ -224,6 +238,21 @@ pub fn protect<H: FchHw>(hw: &H, index: u8, range: &ProtectRange) {
 /// Lock the protection enables (AltSPICS\[SpiProtectLock\]).
 pub fn lock<H: FchHw>(hw: &H) {
     hw.mmio().at(ALT_SPI_CS).modify(AltSpiCs::PROTECT_LOCK::SET);
+}
+
+/// Lock the Host Fingerprint (HFP) SPI controller (`0xFEC1_1000`, SMN
+/// `0x02DC_7000`) off the BIOS ROM chip select.
+///
+/// Switches `AltSPICS[1:0]` away from the BIOS ROM and clears the
+/// write-0-once `SPICntrl0[23:22]` ROM access bits. The PSP of the die
+/// that has this controller checks both at BootDone (C2P `0x06`) and
+/// halts with post code `8072` if either still allows BIOS ROM access.
+pub fn lock_hfp_rom_access<H: FchHw>(hw: &H) {
+    let mmio = hw.mmio();
+    mmio.at(HFP_ALT_SPI_CS)
+        .modify(AltSpiCs::ALT_SPI_CS_EN::Disconnected);
+    mmio.at(HFP_CNTRL0)
+        .modify(Cntrl0::ACCESS_ROM_EN::CLEAR + Cntrl0::HOST_ACCESS_ROM_EN::CLEAR);
 }
 
 #[cfg(test)]
