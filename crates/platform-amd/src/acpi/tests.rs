@@ -673,6 +673,7 @@ fn fch_devices() -> Vec<u8> {
                 address: 0x15,
                 interrupt: INTERRUPT,
                 hid_descriptor_register: None,
+                acpi_id: None,
             },
             Device {
                 hid: "SYNA0000",
@@ -680,10 +681,12 @@ fn fch_devices() -> Vec<u8> {
                 address: 0x2c,
                 interrupt: INTERRUPT,
                 hid_descriptor_register: Some(0x20),
+                acpi_id: None,
             },
         ],
     };
     let controller = super::i2c::Controller {
+        name: "I2C2",
         index: 2,
         base: 0xfedc_4000,
         irq: 14,
