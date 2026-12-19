@@ -24,7 +24,7 @@ use tock_registers::interfaces::ReadWriteable;
 
 use crate::ccx::{
     cache,
-    microcode::{Bundle, Family, Load, Patch},
+    microcode::{Bundle, Family, Patch},
 };
 
 /// Which DRAM-routing MSRs the APs replay from the BSP beside its MTRRs.
@@ -173,7 +173,7 @@ where
             // SAFETY: the staged page is immutable and reserved; serialized.
             Patch::parse(bytes, signature)
                 .and_then(|patch| unsafe {
-                    patch.apply(&msr, bytes.as_ptr() as u64, signature, Load::default())
+                    patch.apply(&msr, bytes.as_ptr() as u64, signature, M::load())
                 })
                 .is_ok()
         });
