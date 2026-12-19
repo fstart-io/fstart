@@ -410,7 +410,11 @@ impl Init for Picasso {
         fabric::route_vga(&ctx.hw.dies[0]);
     }
 
-    fn after_resources(ctx: &Ctx<'_, Self>, _: &mut State) -> Result<(), &'static str> {
+    fn after_resources(
+        ctx: &Ctx<'_, Self>,
+        _: &mut State,
+        _: &fstart_pci::PciEcam,
+    ) -> Result<(), &'static str> {
         fstart_driver_amd::fch::acpimmio::acpi_ports(ctx.hw.fch.acpi(), sandstone::ACPI_PORTS);
         Ok(())
     }

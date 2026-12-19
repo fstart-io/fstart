@@ -663,7 +663,11 @@ impl<V: Variant> Init for Brh<V> {
         }
     }
 
-    fn after_resources(_: &Ctx<'_, Self>, _: &mut State) -> Result<(), &'static str> {
+    fn after_resources(
+        _: &Ctx<'_, Self>,
+        _: &mut State,
+        _: &fstart_pci::PciEcam,
+    ) -> Result<(), &'static str> {
         Ok(())
     }
 
