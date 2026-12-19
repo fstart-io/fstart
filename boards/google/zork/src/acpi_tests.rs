@@ -58,6 +58,7 @@ fn vilboz_dsdt_loads() {
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &soc_aml,
+        sb_osc: None,
         tables: &[],
         apei: None,
         board: &board,

@@ -123,6 +123,7 @@ pub fn acpi<V: Variant>(
             devices: &silicon.devices,
             ivrs_devices: &[],
             sb_aml: &sb_aml,
+            sb_osc: None,
             tables: &silicon.tables,
             abl: &abl,
         },

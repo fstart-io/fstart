@@ -272,6 +272,7 @@ pub fn baseline_for_soc<B: Board>(
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &sb_aml,
+        sb_osc: None,
         tables: &[],
         apei: None,
         board,
