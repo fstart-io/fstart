@@ -2,7 +2,7 @@
 //! The ACP (audio coprocessor) 3.x of Raven/Picasso: its native shutdown
 //! before DXIO. Register names from
 //! Linux's ACP 3.x driver.
-use crate::smn::{Smn, SmnReg};
+use crate::smn::{Smn, SmnAccess, SmnReg};
 use embedded_hal::delay::DelayNs;
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::{
@@ -23,7 +23,20 @@ register_bitfields![u32,
     PgmemCtrl [SHUT_DOWN OFFSET(16) NUMBITS(12) []],
     MemPgStatus [SHUT_DOWN OFFSET(0) NUMBITS(12) []],
     /// NBIF strap of the ACP function.
-    NbifStrap [ENABLE OFFSET(28) NUMBITS(1) []]
+    NbifStrap [ENABLE OFFSET(28) NUMBITS(1) []],
+    /// ACP 6.3 `ACP_PIN_CONFIG` (SMN `0x0124_1440`), 32 bits: what the audio
+    /// pads carry.
+    PinConfig [
+        SELECT OFFSET(0) NUMBITS(8) [
+            /// The HD Audio link and the digital microphones.
+            HdaDmic = 0x0a
+        ]
+    ],
+    /// ACP 6.3 `ACP_PAD_DISABLE_OE_CTRL` (SMN `0x0124_1468`), 32 bits: the
+    /// audio pads whose output is off. 0 lets every pad drive.
+    PadDisableOeCtrl [
+        DISABLE OFFSET(0) NUMBITS(32) []
+    ]
 ];
 const SOFT_RESET: SmnReg<SoftReset::Register> = SmnReg::new(0x0124_1000);
 const CONTROL: SmnReg<Control::Register> = SmnReg::new(0x0124_1004);
@@ -43,7 +56,7 @@ pub struct Error {
     pub expected: u32,
 }
 fn wait<R: tock_registers::RegisterLongName>(
-    smn: &Smn<impl ConfigRegionAccess>,
+    smn: &impl SmnAccess,
     reg: SmnReg<R>,
     expected: FieldValue<u32, R>,
     delay: &mut impl DelayNs,
@@ -96,5 +109,32 @@ pub fn power_off(
     smn.reg(DYNAMIC_CG_MASTER_CONTROL).set(0);
     smn.reg(CONTROL).set(0);
     smn.reg(NBIF_STRAP).modify(NbifStrap::ENABLE::CLEAR);
+    Ok(())
+}
+
+/// ACP 6.3 `ACP_PGFSM_CONTROL` (SMN `0x0124_1024`), 32 bits.
+const PGFSM_CONTROL_V6_3: SmnReg<PgfsmControl::Register> = SmnReg::new(0x0124_1024);
+/// ACP 6.3 `ACP_PGFSM_STATUS` (SMN `0x0124_1028`), 32 bits.
+const PGFSM_STATUS_V6_3: SmnReg<PgfsmStatus::Register> = SmnReg::new(0x0124_1028);
+/// ACP 6.3 `ACP_PIN_CONFIG` (SMN `0x0124_1440`), 32 bits.
+const PIN_CONFIG_V6_3: SmnReg<PinConfig::Register> = SmnReg::new(0x0124_1440);
+/// ACP 6.3 `ACP_PAD_DISABLE_OE_CTRL` (SMN `0x0124_1468`), 32 bits.
+const PAD_DISABLE_OE_CTRL_V6_3: SmnReg<PadDisableOeCtrl::Register> = SmnReg::new(0x0124_1468);
+
+/// Power on ACP 6.3 if needed, give its audio pads to the HD Audio link
+/// and the digital microphones (`ACP_PIN_CONFIG`), and let every pad
+/// drive (`ACP_PAD_DISABLE_OE_CTRL` = 0).
+pub fn hda_dmic_pins_v6_3(smn: &impl SmnAccess, delay: &mut impl DelayNs) -> Result<(), Error> {
+    if !smn
+        .reg(PGFSM_STATUS_V6_3)
+        .matches_all(PgfsmStatus::STATE::On)
+    {
+        smn.reg(PGFSM_CONTROL_V6_3)
+            .modify(PgfsmControl::POWER_ON::SET);
+        wait(smn, PGFSM_STATUS_V6_3, PgfsmStatus::STATE::On, delay)?;
+    }
+    smn.reg(PIN_CONFIG_V6_3).write(PinConfig::SELECT::HdaDmic);
+    smn.reg(PAD_DISABLE_OE_CTRL_V6_3)
+        .write(PadDisableOeCtrl::DISABLE.val(0));
     Ok(())
 }
