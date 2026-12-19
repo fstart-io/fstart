@@ -152,7 +152,7 @@ impl Image {
 
 /// The microcode patches the FFS carries for the CPU driver: the microcode
 /// files of the SoC's blob table, if it names any.
-fn microcode(packed: &blobs::Resolved) -> Result<Option<MicrocodeConfig>, String> {
+pub(super) fn microcode(packed: &blobs::Resolved) -> Result<Option<MicrocodeConfig>, String> {
     if packed.microcode.is_empty() {
         return Ok(None);
     }
