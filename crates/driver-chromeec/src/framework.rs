@@ -7,6 +7,9 @@
 //!
 //! A board states its policy only: which host events raise an SCI and
 //! which wake ([`Events`]), and what it makes of the registers it reads.
+#[cfg(feature = "acpi")]
+pub mod acpi;
+
 use crate::{Error, EventMasks, Host, Io, LegacyMask};
 use core::ops::{Deref, DerefMut};
 use fstart_core::services::Timer;
