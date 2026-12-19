@@ -2,7 +2,7 @@
 use super::*;
 use assembly::{AmdAssembly, BiosDirectoryFacts, Firmware, read_bios_directory};
 use fstart_amdfw_format::{
-    directory::{Header, fletcher32, modify_entries, write_table},
+    directory::{BiosFlags, Header, fletcher32, modify_entries, write_table},
     efs::BiosDirectorySlot,
 };
 use zerocopy::FromBytes;
@@ -347,6 +347,37 @@ fn the_psp_boots_from_level_2() {
     // The levels must agree on the reset image.
     set_level2_destination(&mut image, 2, 0x7600_0000);
     assert!(read_bios_directory(&image, 0x29_4000, SLOT).is_err());
+}
+
+/// Both levels name one compressed reset image. Its flash extent is the
+/// file's own, whatever their entries say it inflates to: they must say
+/// the same.
+#[test]
+fn both_levels_agree_on_the_size_of_one_compressed_reset_image() {
+    let mut image = two_level_vendor();
+    let file = assembly::amd_compress(&[0; 0x1000]);
+    image[0xdb_0000..][..file.len()].copy_from_slice(&file);
+    let mut inflate_to = |level1: u32, level2: u32| {
+        for (table, size) in [(0xf_7000, level1), (0x22_9000, level2)] {
+            modify_entries::<BiosEntry>(&mut image, table, |e| {
+                if e.kind == bios::RESET_IMAGE {
+                    e.modify_flags(BiosFlags::COMPRESSED::SET);
+                    e.size.set(size);
+                }
+            })
+            .unwrap();
+        }
+        read_bios_directory(&image, 0x29_4000, SLOT)
+    };
+    assert_eq!(
+        inflate_to(0x25_0000, 0x25_0000).unwrap().reset_size,
+        0x25_0000
+    );
+    assert!(
+        inflate_to(0x25_0000, 0x24_0000)
+            .unwrap_err()
+            .contains("disagree on the reset image")
+    );
 }
 
 /// An MJ11-like vendor image: the EFS, a level-1 BIOS directory that

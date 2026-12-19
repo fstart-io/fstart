@@ -207,7 +207,7 @@ pub struct PspOptions {
 /// when compressed at level 9, and booted immediately when re-compressed at
 /// level 6). Standard zlib default level 6 (`78 9c`) matches coreboot's
 /// `util/cbfstool/amdcompress.c` (`compress()`).
-fn amd_compress(data: &[u8]) -> Vec<u8> {
+pub(super) fn amd_compress(data: &[u8]) -> Vec<u8> {
     let stream = miniz_oxide::deflate::compress_to_vec_zlib(data, 6);
     let mut header = FileHeader::new_zeroed();
     header.body_size.set(stream.len() as u32);
@@ -275,16 +275,17 @@ fn read_bios_directory_as(
         .bios_directories_from(bios)
         .map_err(|e| format!("BIOS directory: {e:?}"))?;
     let boot = levels.boot();
-    let find = |kind| {
-        let mut entries = boot.entries.iter().filter(|e| e.kind == kind);
-        let first = entries.next().ok_or("missing BIOS reset/APOB entry")?;
-        if entries.next().is_some() {
-            return Err("ambiguous BIOS reset/APOB entry");
-        }
-        Ok(first)
-    };
-    let reset = find(bios::RESET_IMAGE)?;
-    let apob = find(bios::APOB)?;
+    let of = |kind| boot.entries.iter().filter(move |e| e.kind == kind);
+    // A vendor image may carry the reset image as several instances; the
+    // check below makes them all name the same one.
+    let reset = of(bios::RESET_IMAGE)
+        .next()
+        .ok_or("missing BIOS reset image entry")?;
+    let mut apobs = of(bios::APOB);
+    let apob = apobs.next().ok_or("missing BIOS APOB entry")?;
+    if apobs.next().is_some() {
+        return Err("ambiguous BIOS APOB entry".into());
+    }
     if !reset.reset() || !reset.copy() {
         return Err("reset image must have reset and copy flags".into());
     }
@@ -300,12 +301,7 @@ fn read_bios_directory_as(
             let range = directory
                 .range(entry)
                 .map_err(|e| format!("reset image: {e:?}"))?;
-            if range != reset_range
-                || entry.flags != reset.flags
-                || entry.destination != reset.destination
-                || entry.subprogram != reset.subprogram
-                || entry.region != reset.region
-            {
+            if range != reset_range || !entry.loads_as(reset) {
                 return Err("the BIOS directory levels disagree on the reset image".into());
             }
         }

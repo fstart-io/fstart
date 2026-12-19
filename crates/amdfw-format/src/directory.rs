@@ -227,6 +227,22 @@ impl BiosEntry {
     pub fn compressed(&self) -> bool {
         self.flags().is_set(BiosFlags::COMPRESSED)
     }
+    /// Whether the PSP loads the file of `other` as it loads this entry's:
+    /// the same size to the same destination, with the same flags, region
+    /// and subprogram. The instance, which tells the entries of a type
+    /// apart, may differ.
+    pub fn loads_as(&self, other: &Self) -> bool {
+        let treatment = |entry: &Self| {
+            let mut flags = entry.flags();
+            flags.modify(BiosFlags::INSTANCE::CLEAR);
+            flags.get()
+        };
+        treatment(self) == treatment(other)
+            && self.size == other.size
+            && self.destination == other.destination
+            && self.subprogram == other.subprogram
+            && self.region == other.region
+    }
     /// The SPI ROM the PSP reads the file from.
     pub fn rom_id(&self) -> u8 {
         self.subprogram >> 3 & 3
