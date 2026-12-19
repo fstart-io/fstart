@@ -89,7 +89,9 @@ fn acpi_tables(
     cpus.sort_unstable_by_key(|cpu| (cpu.apic_id & 1, cpu.apic_id));
     let fch = &ctx.hw.fch;
     let fch_acpi = FchAcpi::read(fch.mmio(), fch.io());
-    let mut sb_aml = super::acpi::sb_aml(&fch_acpi, ctx.config).map_err(|_| "Phoenix devices")?;
+    let engines = late.mpio.ports.iter().map(|b| b.engine);
+    let mut sb_aml = super::acpi::sb_aml(&fch_acpi, ctx.config, &late.routes, engines)
+        .map_err(|_| "Phoenix devices")?;
     sb_aml.extend_from_slice(&silicon.aml);
     let sb_osc = super::acpi::sb_osc(ctx.config);
     let mut tables = silicon.tables.clone();
