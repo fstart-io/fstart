@@ -16,6 +16,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 fstart-amdfw-format = { path = "../crates/amdfw-format" }
 fstart-core = { path = "../crates/core" }
+fstart-driver-amd = { path = "../crates/driver-amd" }
 fstart-fdt = { path = "../crates/fdt" }
 fstart-ffs = { path = "../crates/ffs" }
 fstart-image-build = { path = "../crates/image-build" }
@@ -32,6 +33,13 @@ bench = false
 [[bin]]
 name = "apcb"
 path = "fuzz_targets/apcb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "atom_video_bios"
+path = "fuzz_targets/atom_video_bios.rs"
 test = false
 doc = false
 bench = false
