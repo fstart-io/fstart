@@ -37,6 +37,16 @@ impl Region {
     pub const fn overlaps(&self, other: &Region) -> bool {
         self.base < other.end() && other.base < self.end()
     }
+
+    /// View this region as a read-only static byte slice.
+    ///
+    /// # Safety
+    /// The caller must ensure `self` is identity-mapped, readable for
+    /// `'static`, and not concurrently mutated.
+    pub unsafe fn as_slice(&self) -> &'static [u8] {
+        // SAFETY: caller's contract.
+        unsafe { core::slice::from_raw_parts(self.base as *const u8, self.size as usize) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

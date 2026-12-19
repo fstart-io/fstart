@@ -32,9 +32,7 @@ impl Booted {
     ) -> Self {
         Self {
             // SAFETY: the caller's contract.
-            rom: unsafe {
-                core::slice::from_raw_parts(window.base as *const u8, window.size as usize)
-            },
+            rom: unsafe { window.as_slice() },
             offset,
             profile,
         }

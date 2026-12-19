@@ -135,12 +135,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
 
         if board.discrete_tpm {
             // SAFETY: the boot flash below 4 GiB, read only.
-            let flash = unsafe {
-                core::slice::from_raw_parts(
-                    S::LAYOUT.flash.base as *const u8,
-                    S::LAYOUT.flash.size as usize,
-                )
-            };
+            let flash = unsafe { S::LAYOUT.flash.as_slice() };
             crate::tpm::start(
                 crate::media::reset_image(flash, S::BIOS_DIRECTORY),
                 S::SERVER,
@@ -152,7 +147,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
         crate::media::mount(e820.entries(), &S::LAYOUT, ffs).map_err(|error| error.step())?;
         let nvram = S::NVRAM.map(|region| {
             // SAFETY: the SoC reserves this read-only view of boot flash.
-            unsafe { core::slice::from_raw_parts(region.base as *const u8, region.size as usize) }
+            unsafe { region.as_slice() }
         });
         let mut options = fstart_options::Report::new();
         if nvram.is_some() {
@@ -321,9 +316,7 @@ pub(crate) fn dram<S: crate::soc::Init>(
         fstart_driver_amd::ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM from the PSP")?;
     // SAFETY: the PSP wrote the APOB here before releasing the BSP and
     // the memory map keeps it reserved.
-    let bytes = unsafe {
-        core::slice::from_raw_parts(apob_region.base as *const u8, apob_region.size as usize)
-    };
+    let bytes = unsafe { apob_region.as_slice() };
     let apob = Apob::new(bytes, S::psp(hw)).ok();
     let map = apob
         .as_ref()
