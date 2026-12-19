@@ -5,7 +5,7 @@
 //! ancillary pointer; its three pointed type7 values match byte-for-byte.
 //! No X710 descriptor, no second socket and no legacy M.2 SATA detection.
 
-use fstart_driver_amd::dxio::rs::{Kind, LinkSpeed, Port};
+use fstart_driver_amd::dxio::mpio::{Kind, LinkSpeed, Port};
 use heapless::Vec;
 
 /// Maximum with all four slots x4x4x4x4, MCIO0/1 four x4 and MCIO2/3
@@ -255,7 +255,7 @@ pub fn engines(options: &Options, detected: &Detected) -> Result<Vec<Engine, MAX
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fstart_driver_amd::dxio::rs::ask as rs;
+    use fstart_driver_amd::dxio::rs;
 
     #[test]
     fn default_setup_and_lane_coverage() {

@@ -75,7 +75,7 @@ impl Prepared {
     /// Complete preflight: no mailbox or DMA access, no silently lost port.
     pub fn new(instance: u8, roots: &[u8], ports: &[Config<'_>]) -> Result<Self, Error> {
         Self::prepare(instance, ports, false, |port, ancillary| {
-            ask::build(roots, port, ancillary)
+            crate::dxio::rs::build(roots, port, ancillary)
                 .map(|(_, ask)| ask)
                 .map_err(Error::Lanes)
         })
@@ -489,8 +489,9 @@ impl<A: SmnAccess> Session<A> {
         self.state = next;
         Ok(())
     }
-    /// Write strap `index` of `wrapper` on IOS `ios` ([`super::strap`]):
-    /// after the map phase, before configure latches it.
+    /// Write strap `index` of `wrapper` on IOS `ios`
+    /// ([`crate::dxio::rs::strap`]): after the map phase, before configure
+    /// latches it.
     pub async fn write_strap(
         &mut self,
         ios: u8,
@@ -505,7 +506,7 @@ impl<A: SmnAccess> Session<A> {
         if self.prepared.brh {
             return Err(Error::Unsupported);
         }
-        let strap = super::strap::argument(ios, wrapper, index);
+        let strap = crate::dxio::rs::strap::argument(ios, wrapper, index);
         self.exchange(mailbox::msg::WRITE_STRAP, [strap, value, 0, 0, 0, 0], timer)
             .await?;
         self.state = State::Mapped;
@@ -515,7 +516,7 @@ impl<A: SmnAccess> Session<A> {
     /// wrappers carrying a link already trained by the ABL.
     pub async fn configure_brh_cores(
         &mut self,
-        bindings: &[super::ports::Binding],
+        bindings: &[ask::Binding],
         early_cores: &[u8],
         timer: &dyn Timer,
     ) -> Result<(), Error> {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The straps of a PCIe core, which MPIO writes for the host (request
-//! 0Ch, [`super::session::Session::write_strap`]) between the map and the
-//! configure phases; configure latches them into the core's ports.
+//! 0Ch, [`crate::dxio::mpio::session::Session::write_strap`]) between the
+//! map and the configure phases; configure latches them into the core's
+//! ports.
 //!
 //! A strap is addressed by its index and the core's instance:
 //! `instance << 16 | index`, the instance being the IOS plus four times

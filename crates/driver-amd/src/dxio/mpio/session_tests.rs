@@ -1,5 +1,5 @@
-use super::super::strap;
 use super::*;
+use crate::dxio::rs::strap;
 use crate::smn::testing::SmnSpace;
 use fstart_core::services::timer::ManualTimer;
 use fstart_core::task::block_on;

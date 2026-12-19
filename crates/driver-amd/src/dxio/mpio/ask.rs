@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The ASK, MPIO's 52-byte description of one port, and the translation of
-//! the board's lanes to an IOS's PCIe wrapper: the S8040's V2.00
+//! The ASK, MPIO's 52-byte description of one port: the S8040's V2.00
 //! AmdNbioPei (instruction-checked, trained on the S8040 and the Onyx);
 //! openSIL's Genoa MPIO code names the fields.
 //!
-//! The lanes are translated to the present IOS by their physical index
-//! (`ios`), which a fused-off IOS does not renumber.
+//! A die translates the board's lanes to one of its PCIe wrappers
+//! ([`Mapping`]) and `encode` builds the ASK from that and the board's
+//! [`Port`]; where the trained port then is in PCI is a [`Binding`].
 
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, little_endian::U32};
@@ -168,6 +168,19 @@ pub struct Mapping {
     pub end: u8,
     pub reversed: bool,
 }
+
+/// A trained PCIe port in PCI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding {
+    /// The ASK, and the board port it was sent as, by index.
+    pub ask: usize,
+    pub port: usize,
+    pub ios: u8,
+    pub slot: u8,
+    pub devfn: u8,
+    /// The index of `devfn` in the die's native devfns.
+    pub logical_bridge: u8,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     RootIndex(u8),
@@ -178,63 +191,6 @@ pub enum Error {
     DeviceFunction,
     Hotplug(u8),
     LogicalBridge(u8),
-}
-
-const START: [[u8; 2]; 4] = [[0, 96], [32, 64], [48, 112], [16, 80]];
-const REVERSED: [[bool; 2]; 4] = [[false, true], [false, true], [true, false], [true, false]];
-
-/// Unlike the donor, require BOTH endpoints inside the selected wrapper,
-/// validate indices, and never silently drop an unrouteable port.
-pub fn translate(roots: &[u8], start: u8, end: u8) -> Result<Mapping, Error> {
-    let mut seen = 0u8;
-    for &root in roots {
-        if root >= 4 {
-            return Err(Error::RootIndex(root));
-        }
-        if seen & (1 << root) != 0 {
-            return Err(Error::DuplicateRoot(root));
-        }
-        seen |= 1 << root;
-    }
-    for &root in roots {
-        for wrapper in 0..3u8 {
-            let (base, width, reverse) = if wrapper < 2 {
-                (
-                    START[root as usize][wrapper as usize],
-                    16,
-                    REVERSED[root as usize][wrapper as usize],
-                )
-            } else if root.is_multiple_of(2) {
-                (if root == 0 { 132 } else { 128 }, 4, false)
-            } else {
-                continue;
-            };
-            let last = base + width - 1;
-            if !(base..=last).contains(&start) {
-                continue;
-            }
-            if !(base..=last).contains(&end) {
-                return Err(Error::CrossesWindow);
-            }
-            let mirror = |lane| if reverse { last - lane + base } else { lane };
-            let (a, b) = (mirror(start), mirror(end));
-            return Ok(Mapping {
-                root_index: root,
-                wrapper,
-                start: a.min(b),
-                end: a.max(b),
-                reversed: reverse ^ (start > end),
-            });
-        }
-    }
-    Err(Error::NoLaneWindow)
-}
-
-/// Build one ASK entry. Ancillary indices are explicitly supplied by the
-/// eventual ancillary-buffer owner; no virtual address is cast to firmware.
-pub fn build(roots: &[u8], port: &Port, ancillary_index: u16) -> Result<(Mapping, Ask), Error> {
-    let mapping = translate(roots, port.start, port.end)?;
-    Ok((mapping, encode(mapping, port, ancillary_index)?))
 }
 
 /// Build the common ASK after the silicon-specific lane translation.
@@ -296,33 +252,7 @@ pub(in crate::dxio) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn lane_windows_are_explicit_not_assumed_from_root_count() {
-        assert_eq!(
-            translate(&[3], 16, 31).unwrap(),
-            Mapping {
-                root_index: 3,
-                wrapper: 0,
-                start: 16,
-                end: 31,
-                reversed: true
-            }
-        );
-        assert_eq!(translate(&[0], 16, 31), Err(Error::NoLaneWindow));
-        assert_eq!(translate(&[4], 0, 3), Err(Error::RootIndex(4)));
-        assert_eq!(translate(&[0, 0], 0, 3), Err(Error::DuplicateRoot(0)));
-        assert_eq!(translate(&[3], 80, 96), Err(Error::CrossesWindow));
-        assert_eq!(translate(&[0], 131, 134), Err(Error::NoLaneWindow));
-    }
-    #[test]
-    fn partial_and_descending_reversed_lanes() {
-        let m = translate(&[0], 96, 99).unwrap();
-        assert_eq!((m.start, m.end, m.reversed), (108, 111, true));
-        let m = translate(&[0], 99, 96).unwrap();
-        assert_eq!((m.start, m.end, m.reversed), (108, 111, false));
-        assert!(translate(&[0], 132, 132).is_ok());
-        assert!(translate(&[2], 128, 131).is_ok());
-    }
+    use crate::dxio::rs::build;
     #[test]
     fn returned_local_port_is_not_the_host_assigned_logical_bridge() {
         let (_, mut ask) = build(&[0], &Port::pcie(0, 3), 0).unwrap();

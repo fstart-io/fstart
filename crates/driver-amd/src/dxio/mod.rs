@@ -24,6 +24,10 @@
 //! The integrator builds [`Unit`]s (one per die or socket with engines),
 //! calls [`train`] with a [`ports::PortSetup`] as the hooks, then
 //! [`ports::PortSetup::finish`] and, with hotplug slots, [`hotplug`].
+//!
+//! The RS and Brh dies run DXIO's successor, MPIO: its protocol is
+//! [`mpio`], what each die does its own way [`rs`] and [`brh`], and the
+//! discovery of UBM backplanes through it [`ubm`].
 use crate::cpu::Silicon;
 use crate::smu::{ARGUMENT_COUNT, Error as SmuError};
 use core::ptr::NonNull;
@@ -42,6 +46,7 @@ mod descriptor;
 pub mod encode;
 pub mod hotplug;
 pub mod lanes;
+pub mod mpio;
 pub mod ports;
 pub mod rs;
 pub mod rv;

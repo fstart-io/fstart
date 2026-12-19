@@ -7,7 +7,7 @@
 use fstart_driver_amd::{
     ccx::tsc::Tsc,
     dxio::{
-        rs::{Port, mailbox::Encoding, session},
+        mpio::{Port, mailbox::Encoding, session},
         ubm::Connector,
     },
     fch::{FchHw, gpio::Pin, songshan::Perst},
