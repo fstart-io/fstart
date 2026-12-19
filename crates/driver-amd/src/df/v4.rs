@@ -16,6 +16,10 @@
 //!
 //! The PSP leaves the bus maps; the x86 routes MMIO and I/O itself, with
 //! the planner of the earlier fabrics ([`super::plan`]) and [`program`].
+//! The Phoenix die's one node has the same layout with half the MMIO rules
+//! and no address extension ([`MmioRules`]). Its PSP leaves the bus maps
+//! and an I/O route, but no MMIO route: the x86 routes MMIO there too,
+//! with [`program_rules`].
 
 use core::marker::PhantomData;
 use fstart_pci::{ConfigRegionAccess, ConfigRegister};
@@ -132,6 +136,20 @@ pub const MMIO_CONTROL: DfReg<MmioControl::Register> = DfReg::new(0, 0xd88);
 pub const MMIO_EXTENSION: DfReg<MmioExtension::Register> = DfReg::new(0, 0xd8c);
 pub const MMIO_STRIDE: u16 = 16;
 pub const MMIO_PAIRS: u8 = 16;
+
+/// The MMIO rules of a DF4 node: how many, and whether each has the
+/// address\[55:48\] extension at +0xC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MmioRules {
+    pub pairs: u8,
+    pub extension: bool,
+}
+
+/// The RS and Brh nodes: 16 rules with the extension.
+const RS_MMIO: MmioRules = MmioRules {
+    pairs: MMIO_PAIRS,
+    extension: true,
+};
 pub const IO_PAIRS: u8 = 8;
 pub const DRAM_BASE: DfReg<DramAddress::Register> = DfReg::new(7, 0xe00);
 pub const DRAM_LIMIT: DfReg<DramAddress::Register> = DfReg::new(7, 0xe04);
@@ -234,18 +252,28 @@ impl<P: ConfigRegionAccess, R: RegisterLongName> Writeable for Instance<'_, P, R
 /// layout, base, limit, then control (FabricRsPei's writer `ffa6d46d`),
 /// and clear every other enabled rule: the x86 routes the whole space.
 pub fn program<P: ConfigRegionAccess>(df: &Df<P>, mmio: &[MmioRoute], io: &[IoRoute]) {
-    program_windows(df, mmio, io, false, MMIO_PAIRS, IO_PAIRS);
+    program_windows(df, RS_MMIO, mmio, io, false, IO_PAIRS);
+}
+
+/// [`program`] on a node with the MMIO rules `rules`.
+pub fn program_rules<P: ConfigRegionAccess>(
+    df: &Df<P>,
+    rules: MmioRules,
+    mmio: &[MmioRoute],
+    io: &[IoRoute],
+) {
+    program_windows(df, rules, mmio, io, false, IO_PAIRS);
 }
 
 pub(super) fn program_windows<P: ConfigRegionAccess>(
     df: &Df<P>,
+    rules: MmioRules,
     mmio: &[MmioRoute],
     io: &[IoRoute],
     limit_first: bool,
-    mmio_pairs: u8,
     io_pairs: u8,
 ) {
-    for pair in 0..mmio_pairs {
+    for pair in 0..rules.pairs {
         let control = df.reg(MMIO_CONTROL.at(pair, MMIO_STRIDE));
         match mmio.iter().find(|r| r.pair == pair) {
             Some(r) => {
@@ -255,10 +283,12 @@ pub(super) fn program_windows<P: ConfigRegionAccess>(
                     .set((base >> 16) as u32);
                 df.reg(MMIO_LIMIT.at(pair, MMIO_STRIDE))
                     .set((limit >> 16) as u32);
-                df.reg(MMIO_EXTENSION.at(pair, MMIO_STRIDE)).write(
-                    MmioExtension::BASE.val((base >> 48) as u32 & 0xff)
-                        + MmioExtension::LIMIT.val((limit >> 48) as u32 & 0xff),
-                );
+                if rules.extension {
+                    df.reg(MMIO_EXTENSION.at(pair, MMIO_STRIDE)).write(
+                        MmioExtension::BASE.val((base >> 48) as u32 & 0xff)
+                            + MmioExtension::LIMIT.val((limit >> 48) as u32 & 0xff),
+                    );
+                }
                 control.write(
                     MmioControl::READ::SET
                         + MmioControl::WRITE::SET
