@@ -207,6 +207,24 @@ pub const fn cac_weight_count(generation: Silicon) -> usize {
 /// The weights, read once from the SMU (BSP).
 pub type CacWeights = Vec<u64, 23>;
 
+/// `count` weights from SMU message `id`, which takes a weight's number in
+/// argument 0 and answers its low dword there and its high dword in
+/// argument 1 (V11 on).
+pub fn read_weights<M: SmuMessages + ?Sized>(
+    smu: &M,
+    id: u32,
+    count: usize,
+) -> Result<CacWeights, SmuError> {
+    (0..count as u32)
+        .map(|i| {
+            let mut args = [0; ARGUMENT_COUNT];
+            args[0] = i;
+            smu.send(id, &mut args)?;
+            Ok(u64::from(args[1]) << 32 | u64::from(args[0]))
+        })
+        .collect()
+}
+
 /// Read the weights: V9 message 0x10 with `resp0 << 32 | resp1`
 /// (AmdNbioSmuV9Dxe `0x1066`), V11 0x09 with `resp1 << 32 | resp0`
 /// (SmuV11Dxe `0x37b8`).
@@ -214,22 +232,14 @@ pub fn read_cac_weights<M: SmuMessages + ?Sized>(
     generation: Silicon,
     smu: &M,
 ) -> Result<CacWeights, SmuError> {
-    let id = match generation {
-        Silicon::Zp => 0x10,
-        _ => 0x09,
-    };
-    (0..cac_weight_count(generation) as u32)
-        .map(|i| {
-            let mut args = [0; ARGUMENT_COUNT];
-            args[0] = i;
-            smu.send(id, &mut args)?;
-            let (lo, hi) = (u64::from(args[0]), u64::from(args[1]));
-            Ok(match generation {
-                Silicon::Zp => lo << 32 | hi,
-                _ => hi << 32 | lo,
-            })
-        })
-        .collect()
+    let count = cac_weight_count(generation);
+    match generation {
+        Silicon::Zp => Ok(read_weights(smu, 0x10, count)?
+            .into_iter()
+            .map(|weight| weight.rotate_left(32))
+            .collect()),
+        _ => read_weights(smu, 0x09, count),
+    }
 }
 
 /// Write the weights on a primary thread: DPM_CFG cleared while writing,
