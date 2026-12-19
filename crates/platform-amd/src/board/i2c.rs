@@ -3,7 +3,10 @@
 //! description for the OS, which finds them in ACPI
 //! ([`crate::acpi::i2c`]), and for the payload, which drives the devices
 //! it has a driver for.
-use fstart_driver_amd::fch::{gpio::Trigger, i2c::Timing};
+use fstart_driver_amd::fch::{
+    gpio::Trigger,
+    i2c::{Speed, Timing},
+};
 
 /// The bus of an FCH I2C controller: the controller's timing and the
 /// devices on it. A SoC's configuration has one for each controller a
@@ -14,9 +17,17 @@ pub struct Bus {
     pub devices: &'static [Device],
 }
 
+/// The bus of an FCH I2C controller that keeps the timing it has: the
+/// speed it runs at, which is all the OS is told, and the devices on it.
+#[derive(Debug, Clone, Copy)]
+pub struct SpeedBus {
+    pub speed: Speed,
+    pub devices: &'static [Device],
+}
+
 /// The buses of `controllers`, which has an entry per controller of the
 /// FCH, each with its controller's number.
-pub(crate) fn buses(controllers: &[Option<Bus>]) -> impl Iterator<Item = (u8, &Bus)> {
+pub(crate) fn buses<B>(controllers: &[Option<B>]) -> impl Iterator<Item = (u8, &B)> {
     (0..=u8::MAX)
         .zip(controllers)
         .filter_map(|(controller, bus)| Some((controller, bus.as_ref()?)))

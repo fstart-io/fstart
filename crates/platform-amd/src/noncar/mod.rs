@@ -115,8 +115,8 @@ impl<S: DieSoc> crate::flow::Soc for S {
     type Flow = ();
 
     /// The APOB where the PSP's directory puts it, the e820 with the
-    /// firmware's DRAM and TSEG reserved, WB DRAM and WP flash, then the
-    /// FFS of the layout.
+    /// firmware's DRAM, TSEG and the ECAM window reserved, WB DRAM and WP
+    /// flash, then the FFS of the layout.
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn map(
         hw: &mut Hw<S>,
