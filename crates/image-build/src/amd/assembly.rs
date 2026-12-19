@@ -11,9 +11,13 @@ use super::{
     levels::{self, Level, TwoLevelImage},
 };
 use crate::build_plan::FileBinding;
-use fstart_amdfw_format::{Flash, Profile, directory::bios, efs::BiosDirectorySlot};
+use fstart_amdfw_format::{
+    Flash, Profile,
+    directory::{FileHeader, bios},
+    efs::BiosDirectorySlot,
+};
 use serde::{Deserialize, Serialize};
-use zerocopy::FromBytes;
+use zerocopy::{FromZeros, IntoBytes};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -192,8 +196,8 @@ pub struct PspOptions {
     pub compress_reset: bool,
 }
 
-/// The PSP's compressed image: a 256-byte header with the compressed size at
-/// 0x14, then the zlib stream.
+/// The PSP's compressed image: a [`FileHeader`] with the compressed size,
+/// then the zlib stream.
 ///
 /// HARDWARE REQUIREMENT — DO NOT RAISE THE COMPRESSION LEVEL TO 9:
 /// `miniz_oxide` at level 9 (`78 da`) intermittently emits valid zlib streams
@@ -204,16 +208,15 @@ pub struct PspOptions {
 /// `util/cbfstool/amdcompress.c` (`compress()`).
 fn amd_compress(data: &[u8]) -> Vec<u8> {
     let stream = miniz_oxide::deflate::compress_to_vec_zlib(data, 6);
-    let mut out = vec![0; 256];
-    out[0x14..0x18].copy_from_slice(&(stream.len() as u32).to_le_bytes());
-    out.extend(stream);
-    out
+    let mut header = FileHeader::new_zeroed();
+    header.body_size.set(stream.len() as u32);
+    [header.as_bytes(), &stream].concat()
 }
 
 /// The data of an `amdcompress` file, inflated to at most `limit` bytes.
 pub(super) fn amd_decompress(file: &[u8], limit: usize) -> Option<Vec<u8>> {
-    let size = u32::read_from_bytes(file.get(0x14..0x18)?).ok()? as usize;
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(file.get(256..256 + size)?, limit).ok()
+    let (_, stream) = FileHeader::split(file)?;
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stream, limit).ok()
 }
 
 /// A composed image.

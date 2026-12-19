@@ -256,6 +256,34 @@ pub trait Entry: FromBytes + KnownLayout + Immutable + Unaligned {
     fn apob_nv(&self) -> bool {
         false
     }
+    /// The flash holds the file compressed, behind a [`FileHeader`]; the
+    /// entry's size is the inflated one.
+    fn compressed(&self) -> bool {
+        false
+    }
+}
+
+/// The header of a PSP firmware file that has one: a compressed BIOS file
+/// (zlib after the header) or a signed file (its body, then a signature).
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
+#[repr(C)]
+pub struct FileHeader {
+    pub reserved: [u8; 0x10],
+    /// [`Self::SIGNED`] in a signed file.
+    pub magic: [u8; 4],
+    /// The size of the body after the header.
+    pub body_size: U32,
+    pub reserved2: [u8; 0xe8],
+}
+const _: () = assert!(size_of::<FileHeader>() == 0x100);
+impl FileHeader {
+    pub const SIGNED: [u8; 4] = *b"$PS1";
+    /// The header of `file` and its body, `None` if `file` is shorter than
+    /// the header says.
+    pub fn split(file: &[u8]) -> Option<(&Self, &[u8])> {
+        let (header, rest) = Self::ref_from_prefix(file).ok()?;
+        Some((header, rest.get(..header.body_size.get() as usize)?))
+    }
 }
 impl Entry for PspEntry {
     const COOKIES: [[u8; 4]; 2] = [PSP_COOKIE, PSP_LEVEL2_COOKIE];
@@ -299,6 +327,9 @@ impl Entry for BiosEntry {
     }
     fn apob_nv(&self) -> bool {
         self.kind == bios::APOB_NV
+    }
+    fn compressed(&self) -> bool {
+        BiosEntry::compressed(self)
     }
 }
 
@@ -373,9 +404,19 @@ impl<'a, E: Entry> Directory<'a, E> {
             self.flash
                 .resolve(source, self.header.address_mode() as u8, self.offset)?
         };
+        let bytes = self.flash.bytes();
+        let size = if entry.compressed() {
+            let (_, body) = bytes
+                .get(start..)
+                .and_then(FileHeader::split)
+                .ok_or(Error::Address(source))?;
+            size_of::<FileHeader>() + body.len()
+        } else {
+            entry.size() as usize
+        };
         let end = start
-            .checked_add(entry.size() as usize)
-            .filter(|&e| e <= self.flash.bytes().len())
+            .checked_add(size)
+            .filter(|&e| e <= bytes.len())
             .ok_or(Error::Address(source))?;
         Ok(start..end)
     }
