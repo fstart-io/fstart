@@ -82,7 +82,7 @@ pub static T400_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
 /// AML provides `\CNOT`; `gpio_base` is the ICH GPIOBASE.
 #[must_use]
 pub fn dsdt_aml<N: PcNamespace>(h8: &H8Config, gpio_base: u16) -> Vec<u8> {
-    let mut aml = fstart_driver_lenovo::thinkpad::h8_dsdt_aml::<N>(h8);
+    let mut aml = fstart_driver_lenovo::thinkpad::h8_dsdt_aml::<N>(h8, true);
     aml.extend(dock_aml::<N>(gpio_base));
     let dock_resources = fstart_acpi::devices::GenericAcpi {
         name: "DRES",

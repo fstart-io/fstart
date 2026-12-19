@@ -31,18 +31,79 @@ pub const fn ec<N: PcNamespace>() -> AcpiPath {
     N::LPC.child("EC")
 }
 
-/// `\_GPE._Lgg` on the EC's wake GPE (coreboot `acpi/gpe.asl`): reading
-/// `EC.WAKE` acknowledges the wake events.
+/// `\_GPE._Lgg` on the EC's wake GPE (coreboot `ec/lenovo/h8/acpi/gpe.asl`):
+/// read `EC__.WAKE`, wait 10 ms for the EC to deassert the line, and notify
+/// the matching ACPI devices. Pass `has_dock = true` only when the board
+/// emits `\_SB_.DOCK`.
 #[must_use]
-pub fn wake_gpe_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
+pub fn wake_gpe_aml<N: PcNamespace>(cfg: &H8Config, has_dock: bool) -> Vec<u8> {
     use fstart_acpi::Aml;
-    use fstart_acpi::aml::{If, Method, Path, Scope};
-    let wake = ec::<N>().child("WAKE");
-    let wake = Path::new(wake.as_str());
-    // Evaluating the field is the read; the result is not needed.
-    let read = If::new(&wake, alloc::vec![]);
+    use fstart_acpi::aml::{And, If, Local, Method, Notify, Path, Scope, Store};
+    use fstart_acpi::ext::sleep::Sleep;
+    let ec = ec::<N>();
+    let wake_path = ec.child("WAKE");
+    let bat0_path = ec.child("BAT0");
+    let bat1_path = ec.child("BAT1");
+    let lid_path = ec.child("LID_");
+    let slpb_path = ec.child("SLPB");
+    let wake = Path::new(wake_path.as_str());
+    let bat0 = Path::new(bat0_path.as_str());
+    let bat1 = Path::new(bat1_path.as_str());
+    let lid = Path::new(lid_path.as_str());
+    let slpb = Path::new(slpb_path.as_str());
+    let dock = Path::new("\\_SB_.DOCK");
+
+    let local0 = Local(0);
+    let read_wake = Store::new(&local0, &wake);
+    let debounce_ms: u8 = 10;
+    let debounce = Sleep::new(&debounce_ms);
+    let notify_status: u8 = 0x80;
+    let notify_wake: u8 = 0x02;
+    let notify_dock: u8 = 0x03;
+    let notify_bat0 = Notify::new(&bat0, &notify_status);
+    let notify_bat1 = Notify::new(&bat1, &notify_status);
+
+    let bit_lid: u8 = 0x04;
+    let bit_dock: u8 = 0x08;
+    let bit_slpb: u8 = 0x10;
+    let bit_generic: u8 = 0x80;
+    let lid_cond = And::new(&fstart_acpi::aml::ZERO, &local0, &bit_lid);
+    let lid_notify = Notify::new(&lid, &notify_wake);
+    let on_lid = If::new(&lid_cond, alloc::vec![&lid_notify]);
+
+    let dock_cond = And::new(&fstart_acpi::aml::ZERO, &local0, &bit_dock);
+    let dock_notify = Notify::new(&dock, &notify_dock);
+    let dock_slpb = Notify::new(&slpb, &notify_wake);
+    let on_dock = if has_dock {
+        If::new(&dock_cond, alloc::vec![&dock_notify, &dock_slpb])
+    } else {
+        If::new(&dock_cond, alloc::vec![&dock_slpb])
+    };
+
+    let slpb_cond = And::new(&fstart_acpi::aml::ZERO, &local0, &bit_slpb);
+    let slpb_notify = Notify::new(&slpb, &notify_wake);
+    let on_slpb = If::new(&slpb_cond, alloc::vec![&slpb_notify]);
+
+    let generic_cond = And::new(&fstart_acpi::aml::ZERO, &local0, &bit_generic);
+    let generic_notify = Notify::new(&slpb, &notify_wake);
+    let on_generic = If::new(&generic_cond, alloc::vec![&generic_notify]);
+
     let method = alloc::format!("_L{:02X}", cfg.wake_gpe);
-    let handler = Method::new(Path::new(&method), 0, false, alloc::vec![&read]);
+    let handler = Method::new(
+        Path::new(&method),
+        0,
+        false,
+        alloc::vec![
+            &read_wake,
+            &debounce,
+            &notify_bat0,
+            &notify_bat1,
+            &on_lid,
+            &on_dock,
+            &on_slpb,
+            &on_generic,
+        ],
+    );
     let mut bytes = Vec::new();
     Scope::new(Path::new("\\_GPE"), alloc::vec![&handler]).to_aml_bytes(&mut bytes);
     bytes
@@ -199,6 +260,7 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                 Name("_HID", EisaId("PNP0C09"));
                 Name("_UID", 0u32);
                 Name("_GPE", #{byte ec_gpe});
+                Method("_PRW", 0, NotSerialized) { Return(Package(#{dword wake_gpe}, 0x03u32)); }
                 Mutex("ECLK", 0u8);
 
                 OperationRegion("ERAM", EmbeddedControl, 0x00u32, 0x100u32);
@@ -383,8 +445,15 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     PNOT();
                 }
 
-                Method("_Q2A", 0, NotSerialized) { Notify(LID_, 0x80u32); }
-                Method("_Q2B", 0, NotSerialized) { Notify(LID_, 0x80u32); }
+                // Lid opened / closed.
+                Method("_Q2A", 0, NotSerialized) {
+                    #{const "^HKEY.MHKQ"}(0x5002u32);
+                    Notify(LID_, 0x80u32);
+                }
+                Method("_Q2B", 0, NotSerialized) {
+                    #{const "^HKEY.MHKQ"}(0x5001u32);
+                    Notify(LID_, 0x80u32);
+                }
 
                 Device("BAT0") {
                     Name("_HID", EisaId("PNP0C0A"));
@@ -502,13 +571,20 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     }
                 }
 
-                // Battery critical / attach / state-change events.
+                // Battery critical low, trip point, thermal, attach and state-change events.
+                Method("_Q22", 0, NotSerialized) {
+                    If (B0PR) { Notify(BAT0, 0x80u32); }
+                    If (B1PR) { Notify(BAT1, 0x80u32); }
+                }
                 Method("_Q24", 0, NotSerialized) { Notify(BAT0, 0x80u32); }
                 Method("_Q25", 0, NotSerialized) { Notify(BAT1, 0x80u32); }
+                Method("_Q46", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6012u32); }
                 Method("_Q4A", 0, NotSerialized) { Notify(BAT0, 0x81u32); }
                 Method("_Q4B", 0, NotSerialized) { Notify(BAT0, 0x80u32); }
                 Method("_Q4C", 0, NotSerialized) { Notify(BAT1, 0x81u32); }
                 Method("_Q4D", 0, NotSerialized) { Notify(BAT1, 0x80u32); }
+                Method("_Q4E", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6011u32); }
+                Method("_Q4F", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6012u32); }
 
                 Device("LID_") {
                     Name("_HID", "PNP0C0D");
@@ -590,6 +666,11 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                             BTN_ = Arg0;
                             Notify(HKEY, 0x80u32);
                         }
+                    }
+
+                    // Queue extended HKEY event (compatible with vendor firmware).
+                    Method("MHKQ", 1, NotSerialized) {
+                        RHKX(Arg0);
                     }
 
                     Method("RTAB", 1, NotSerialized) {
@@ -1807,14 +1888,24 @@ mod tests {
             "IBM0068",
         );
         assert!(
-            wake_gpe_aml::<TestNamespace>(&cfg)
+            wake_gpe_aml::<TestNamespace>(&cfg, false)
                 .windows(4)
                 .any(|w| w == b"_L1D")
         );
+        assert!(
+            !wake_gpe_aml::<TestNamespace>(&cfg, false)
+                .windows(4)
+                .any(|w| w == b"DOCK")
+        );
+        assert!(
+            wake_gpe_aml::<TestNamespace>(&cfg, true)
+                .windows(4)
+                .any(|w| w == b"DOCK")
+        );
         // Package(0x1d, 3) in LID_ and SLPB.
         let aml = dsdt_aml::<TestNamespace>(&cfg);
-        // Return(Package(2) { DWord 0x1d, 3 }) in LID_ and SLPB.
+        // Return(Package(2) { DWord 0x1d, 3 }) in EC__, LID_ and SLPB.
         let prw = [0xa4, 0x12, 0x09, 0x02, 0x0c, 0x1d, 0, 0, 0, 0x0a, 0x03];
-        assert_eq!(aml.windows(prw.len()).filter(|w| *w == prw).count(), 2);
+        assert_eq!(aml.windows(prw.len()).filter(|w| *w == prw).count(), 3);
     }
 }

@@ -90,7 +90,7 @@ pub fn dsdt_aml<N: PcNamespace>(
     has_dock: bool,
     digitizer: bool,
 ) -> Vec<u8> {
-    let mut aml = fstart_driver_lenovo::thinkpad::h8_dsdt_aml::<N>(h8);
+    let mut aml = fstart_driver_lenovo::thinkpad::h8_dsdt_aml::<N>(h8, has_dock);
     if has_dock {
         aml.extend(dock_aml::<N>(gpio_base));
     }

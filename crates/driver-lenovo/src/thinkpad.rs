@@ -49,7 +49,10 @@ pub fn digitizer_init(part_number: Option<&str>) -> bool {
 /// and the EC wake GPE handler (`acpi/gpe.asl`).
 #[cfg(feature = "acpi")]
 #[must_use]
-pub fn h8_dsdt_aml<N: fstart_acpi::PcNamespace>(h8: &H8Config) -> alloc::vec::Vec<u8> {
+pub fn h8_dsdt_aml<N: fstart_acpi::PcNamespace>(
+    h8: &H8Config,
+    has_dock: bool,
+) -> alloc::vec::Vec<u8> {
     use crate::h8_acpi::ec;
     use fstart_acpi_macros::acpi_dsl;
     let brightness = acpi_dsl! {
@@ -89,7 +92,7 @@ pub fn h8_dsdt_aml<N: fstart_acpi::PcNamespace>(h8: &H8Config) -> alloc::vec::Ve
             }
         }
     });
-    aml.extend(crate::h8_acpi::wake_gpe_aml::<N>(h8));
+    aml.extend(crate::h8_acpi::wake_gpe_aml::<N>(h8, has_dock));
     aml
 }
 

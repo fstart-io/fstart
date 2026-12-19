@@ -105,6 +105,9 @@ pub fn x220_mainboard_dsdt_aml(wwan: bool) -> Vec<u8> {
             }
         }
     });
+    aml.extend(fstart_driver_lenovo::h8_acpi::wake_gpe_aml::<
+        SandybridgeBd82x6x,
+    >(&h8, false));
     // Kconfig PS2K_EISAID/PS2M_EISAID: the TrackPoint is LEN0020.
     aml.extend(
         fstart_acpi::aml_linker::scope_vec(
@@ -251,7 +254,7 @@ mod tests {
         fs::write(dir.join("dsdt.aml"), &dsdt).unwrap();
         iasl(&dir, &["-d", "dsdt.aml"]);
         let source = fs::read_to_string(dir.join("dsdt.dsl")).unwrap();
-        for method in ["_PTS", "_WAK", "UCMS", "_L01"] {
+        for method in ["_PTS", "_WAK", "UCMS", "_L01", "_L1D"] {
             assert!(
                 source.contains(&std::format!("Method ({method},")),
                 "missing {method}"

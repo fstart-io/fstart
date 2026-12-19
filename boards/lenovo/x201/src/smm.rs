@@ -1,6 +1,6 @@
 //! Lenovo ThinkPad X201 SMM (coreboot `mainboard/lenovo/x201/smihandler.c`):
-//! the EC's dock events before OSPM owns them, the EC channel and SCI
-//! routing across ACPI ownership changes, and the EC wake on S3.
+//! the EC's dock events before OSPM owns them, and the EC channel and SCI
+//! routing across ACPI ownership changes.
 
 use fstart_driver_intel::southbridge::smi::{
     APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE, ICH8_GPE0, IchSmi, IchSmmConfig, PendingSmi,
@@ -12,22 +12,11 @@ use fstart_platform_intel::smm::SmmContext;
 
 use crate::config::X201_H8;
 use crate::ec::{
-    DOCK_CONNECT_GPIO, DockAction, EC_SCI_GPI, EC_WAKE_GPI, dock_disconnect, smm_dock_connected,
-    smm_ec_event,
+    DOCK_CONNECT_GPIO, DockAction, EC_SCI_GPI, dock_disconnect, smm_dock_connected, smm_ec_event,
 };
 
 fn smi() -> IchSmi {
     IchSmi::new(IBEXPEAK_PMBASE, ICH8_GPE0)
-}
-
-/// The EC channel SMM may use: 0x1600/0x1604 once the OS owns ACPI, so it
-/// never races the OS on 0x62/0x66.
-fn ec_channel() -> Ec {
-    Ec::new(if smi().acpi_enabled() {
-        X201_H8.resources.smm()
-    } else {
-        X201_H8.resources.os
-    })
 }
 
 /// coreboot `mainboard_smi_handle_ec_sci()`.
@@ -70,15 +59,6 @@ fn acpi_switch(command: u8) {
     let _ = H8::new(Ec::new(ports)).reset_event_attention();
 }
 
-/// coreboot `mainboard_smi_sleep()`: S3 wakes on the EC when the OS armed
-/// an EC wake source.
-fn sleep(state: u8) {
-    if state == 3 && H8::new(ec_channel()).wake_armed() {
-        // SAFETY: SMM rendezvous owns PCI config and decoded PM registers.
-        unsafe { smi().route_gpi(EC_WAKE_GPI, true) };
-    }
-}
-
 fn smi_handler(_ctx: &mut SmmContext<'_>, config: &IchSmmConfig) {
     // SAFETY: bound as the SMI handler, so it owns the rendezvous.
     let pending = unsafe { PendingSmi::take(config) };
@@ -87,9 +67,6 @@ fn smi_handler(_ctx: &mut SmmContext<'_>, config: &IchSmmConfig) {
     }
     if pending.gpi & (1 << EC_SCI_GPI) != 0 {
         handle_ec_event();
-    }
-    if let Some(state) = pending.sleep {
-        sleep(state);
     }
     pending.finish();
 }
