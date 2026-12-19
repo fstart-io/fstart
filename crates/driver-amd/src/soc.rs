@@ -9,8 +9,6 @@ pub trait Soc: 'static {
     const MAX_DIES: usize;
     /// The SMU mailbox of every die.
     const SMU: Mailbox;
-    /// The SMU message of the DXIO firmware ([`crate::dxio`]).
-    const DXIO_SERVICE: u32;
     /// The FCH GPIO bank.
     const GPIO_BANK: &'static Bank;
     /// MMIO bases of the FCH I2C controllers, numbered like the vendor

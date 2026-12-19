@@ -23,7 +23,6 @@ impl Soc for Zeppelin {
     /// Two dies on SP4, one on SP4r2.
     const MAX_DIES: usize = 2;
     const SMU: fstart_driver_amd::smu::Mailbox = fstart_driver_amd::smu::v9::MAILBOX;
-    const DXIO_SERVICE: u32 = fstart_driver_amd::smu::v9::msg::DXIO;
     /// GPIO bank 0: 145 pins, but the vendor board tables also use 149-152. The
     /// Zeppelin IOMUX assignments aren't known, so pads name their functions
     /// by number.
@@ -32,6 +31,9 @@ impl Soc for Zeppelin {
     fn ioms_fabric_id(die: u8) -> u8 {
         (die << 5) | 4
     }
+}
+impl fstart_driver_amd::dxio::DxioSoc for Zeppelin {
+    const DXIO_SERVICE: u32 = fstart_driver_amd::smu::v9::msg::DXIO;
 }
 impl fstart_driver_amd::ccx::microcode::Family for Zeppelin {
     /// ZP-A0 is model 0, ZP-B0/B1/B2 are model 1. The vendor ROM's BIOS
