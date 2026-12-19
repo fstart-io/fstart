@@ -60,7 +60,7 @@ pub const fn i2c_base(n: u8) -> u64 {
 /// 149/150, 151/152 (function 0). They match the S8030 `$A10` pads 145–152
 /// and 113/114/19/20 (BOARD_S8030 §3.4), but were not re-checked in the SP3
 /// donors' I2C PEIMs.
-const I2C: [(u8, [u16; 2], u8, u32); 6] = [
+pub(super) const I2C: [(u8, [u16; 2], u8, u32); 6] = [
     (5, [145, 146], 0, 0xfedc_2000),
     (6, [147, 148], 0, 0xfedc_3000),
     (7, [113, 114], 1, 0xfedc_4000),
