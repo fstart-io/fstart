@@ -164,28 +164,11 @@ impl noncar::DieSoc for Picasso {
             }
             .map_err(|e| e.name())?;
             silicon.framebuffer = Some(display.framebuffer);
-            // amdgpu's APU path consumes VFCT, not the standard _ROM method.
-            // Match the actual function, even when its ROM uses a PCIR alias.
-            silicon.tables.push(
-                fstart_acpi::vfct::build_vfct(
-                    [0; 16],
-                    &[fstart_acpi::vfct::VbiosImage {
-                        segment: address.segment(),
-                        bus: address.bus(),
-                        device: address.device(),
-                        function: address.function(),
-                        vendor_id: id as u16,
-                        device_id: (id >> 16) as u16,
-                        subsystem_vendor_id: gpu.read16(0x2c),
-                        subsystem_id: gpu.read16(0x2e),
-                        // No VFCT image revision is supplied by this producer;
-                        // follow coreboot's zero, not the PCI revision ID.
-                        revision: 0,
-                        rom: &display.rom,
-                    }],
-                )
-                .map_err(|_| "VGA VFCT")?,
-            );
+            // The OS's driver takes an APU's video BIOS from the VFCT, not
+            // from `_ROM`.
+            silicon
+                .tables
+                .push(crate::acpi::vfct(&gpu, &display.rom).map_err(|_| "VGA VFCT")?);
             let path = pci.device_path(address).ok_or("VGA PCI path")?;
             // Picasso has one PCI root, PCI0. The bridge/function path is
             // discovered, not assumed to be a particular bus or internal port.

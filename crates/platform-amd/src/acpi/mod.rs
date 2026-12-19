@@ -59,7 +59,7 @@ pub mod prt;
 mod video;
 
 pub use numa::{Domain, MemoryAffinity, Numa};
-pub use video::video_rom_aml;
+pub use video::{vfct, video_rom_aml};
 
 /// FCH `_S5` type, shared by AML and the payload's handoff.
 pub const S5_SLEEP_TYPE: u8 = 5;
