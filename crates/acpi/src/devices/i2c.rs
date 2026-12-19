@@ -32,8 +32,10 @@ pub struct GpioInterrupt<'a> {
 pub struct I2cDevice<'a> {
     /// ACPI NameSeg, e.g. `"TPAD"`.
     pub name: &'a str,
-    /// Hardware ID, then compatible IDs.
-    pub ids: &'a [&'a str],
+    /// Hardware ID.
+    pub hid: &'a str,
+    /// Compatible IDs.
+    pub cids: &'a [&'a str],
     pub uid: u32,
     /// Path of the I2C controller, e.g. `"\\_SB.I2C2"`.
     pub bus: &'a str,
@@ -46,10 +48,9 @@ pub struct I2cDevice<'a> {
 
 impl I2cDevice<'_> {
     pub fn dsdt_aml(&self) -> Result<Vec<u8>, AmlError> {
-        let (hid, cids) = self.ids.split_first().ok_or(AmlError::InvalidPath)?;
         let mut body = Vec::new();
-        Name::new("_HID".into(), &String::from(*hid)).to_aml_bytes(&mut body);
-        let cids: Vec<String> = cids.iter().map(|&id| id.into()).collect();
+        Name::new("_HID".into(), &String::from(self.hid)).to_aml_bytes(&mut body);
+        let cids: Vec<String> = self.cids.iter().map(|&id| id.into()).collect();
         match cids.as_slice() {
             [] => {}
             [cid] => Name::new("_CID".into(), cid).to_aml_bytes(&mut body),

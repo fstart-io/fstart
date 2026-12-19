@@ -101,7 +101,7 @@ impl noncar::DieSoc for Picasso {
             .map_err(|_| "eMMC ACPI")?;
         let aml = acpi::devices(
             config.fch.console_uart,
-            config.i2c,
+            &config.i2c,
             &routes,
             state.emmc.is_some(),
         )
@@ -198,10 +198,8 @@ impl noncar::DieSoc for Picasso {
 
     #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
     fn peripherals(ctx: &Ctx<'_, Self>, config: &Config) -> noncar::Peripherals {
-        config
-            .i2c
-            .iter()
-            .flat_map(|bus| uefi::i2c_peripherals(ctx, bus))
+        crate::board::i2c::buses(&config.i2c)
+            .flat_map(|(controller, bus)| uefi::i2c_peripherals(ctx, controller, bus))
             .collect()
     }
 
@@ -226,11 +224,13 @@ impl noncar::DieSoc for Picasso {
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 mod uefi {
     extern crate alloc;
-    use super::{GpioInterrupt, I2cBus, Picasso};
+    use super::Picasso;
+    use crate::board::i2c::{Bus, GpioInterrupt};
     use crate::noncar::{Ctx, Peripherals};
     use alloc::{boxed::Box, rc::Rc};
     use core::cell::RefCell;
     use embedded_hal_bus::i2c::RcDevice;
+    use fstart_driver_amd::fch::gpio::Trigger;
     use fstart_payload::crabefi::peripheral::{
         self, I2cPeripheral, InputLine, Interrupt, InterruptLatch, Peripheral,
     };
@@ -249,45 +249,56 @@ mod uefi {
 
     fn interrupt(ctx: &Ctx<'_, Picasso>, config: GpioInterrupt) -> Option<Interrupt> {
         let gpio = ctx.hw.gpio();
-        Some(match config {
-            GpioInterrupt::Level { pin, active_low } => Interrupt::Level {
-                line: InputLine::new(gpio.input(pin).ok()?),
-                active_low,
-            },
-            GpioInterrupt::Edge { pin, .. } => Interrupt::Latched(Box::new(Latch(gpio, pin))),
+        // A level is read from the pad, an edge is latched in the pad's
+        // interrupt status.
+        let active_low = match config.trigger {
+            Trigger::LevelHigh => false,
+            Trigger::LevelLow => true,
+            Trigger::EdgeHigh | Trigger::EdgeLow | Trigger::BothEdges => {
+                return Some(Interrupt::Latched(Box::new(Latch(gpio, config.pin))));
+            }
+        };
+        Some(Interrupt::Level {
+            line: InputLine::new(gpio.input(config.pin).ok()?),
+            active_low,
         })
     }
 
-    /// The devices on `bus` that the payload can drive, sharing the
-    /// controller. A controller without such devices is left alone.
-    pub(super) fn i2c_peripherals(ctx: &Ctx<'_, Picasso>, bus: &I2cBus) -> Peripherals {
+    /// The devices on the `bus` of `controller` that the payload can drive,
+    /// sharing the controller. A controller without such devices is left
+    /// alone.
+    pub(super) fn i2c_peripherals(
+        ctx: &Ctx<'_, Picasso>,
+        controller: u8,
+        bus: &Bus,
+    ) -> Peripherals {
         let devices = bus
             .devices
             .iter()
-            .filter(|device| peripheral::i2c_supported(device.ids.iter().copied()));
+            .filter(|device| peripheral::i2c_supported(device.ids()));
         if devices.clone().next().is_none() {
             return Peripherals::new();
         }
         // SAFETY: configured pads, decoded UC controller, no other user
         // before payload/OS handoff. CrabEFI owns the bus thereafter.
-        let controller = match unsafe {
+        let driver = match unsafe {
             fstart_driver_amd::fch::i2c::controller::<Picasso, _>(
-                bus.controller,
+                controller.into(),
                 &bus.timing,
                 ctx.clock,
             )
         } {
-            Ok(controller) => Rc::new(RefCell::new(controller)),
+            Ok(driver) => Rc::new(RefCell::new(driver)),
             Err(_) => {
-                fstart_log::warn!("picasso: I2C{} unavailable", bus.controller);
+                fstart_log::warn!("picasso: I2C{} unavailable", controller);
                 return Peripherals::new();
             }
         };
         devices
             .map(|device| {
                 Peripheral::I2c(I2cPeripheral {
-                    ids: device.ids.iter().map(|&id| id.into()).collect(),
-                    bus: peripheral::I2cBus::new(RcDevice::new(controller.clone())),
+                    ids: device.ids().map(Into::into).collect(),
+                    bus: peripheral::I2cBus::new(RcDevice::new(driver.clone())),
                     address: device.address,
                     interrupt: device.interrupt.and_then(|config| interrupt(ctx, config)),
                     hid_descriptor_register: device.hid_descriptor_register,

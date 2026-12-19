@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The FCH I2C buses a board uses and the devices it wires to them: one
+//! description for the OS, which finds them in ACPI
+//! ([`crate::acpi::i2c`]), and for the payload, which drives the devices
+//! it has a driver for.
+use fstart_driver_amd::fch::{gpio::Trigger, i2c::Timing};
+
+/// The bus of an FCH I2C controller: the controller's timing and the
+/// devices on it. A SoC's configuration has one for each controller a
+/// board uses, in an array with an entry per controller of its FCH.
+#[derive(Debug, Clone, Copy)]
+pub struct Bus {
+    pub timing: Timing,
+    pub devices: &'static [Device],
+}
+
+/// The buses of `controllers`, which has an entry per controller of the
+/// FCH, each with its controller's number.
+pub(crate) fn buses(controllers: &[Option<Bus>]) -> impl Iterator<Item = (u8, &Bus)> {
+    (0..=u8::MAX)
+        .zip(controllers)
+        .filter_map(|(controller, bus)| Some((controller, bus.as_ref()?)))
+}
+
+/// An I2C device, possibly one of several fitted alternatives.
+#[derive(Debug, Clone, Copy)]
+pub struct Device {
+    /// ACPI hardware ID.
+    pub hid: &'static str,
+    /// ACPI compatible IDs.
+    pub cids: &'static [&'static str],
+    pub address: u8,
+    pub interrupt: Option<GpioInterrupt>,
+    /// HID descriptor register of a HID-over-I2C device.
+    pub hid_descriptor_register: Option<u16>,
+}
+
+impl Device {
+    /// The hardware ID, then the compatible IDs: they select the payload's
+    /// driver.
+    pub fn ids(&self) -> impl Iterator<Item = &'static str> {
+        core::iter::once(self.hid).chain(self.cids.iter().copied())
+    }
+}
+
+/// The interrupt of a device on a pad of the FCH GPIO controller, with the
+/// trigger the pad is configured for.
+#[derive(Debug, Clone, Copy)]
+pub struct GpioInterrupt {
+    pub pin: u8,
+    pub trigger: Trigger,
+}

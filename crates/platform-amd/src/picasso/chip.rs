@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Family 17h Raven/Picasso/Pollock register geometry, not Intel-compatible IP.
+use crate::board::i2c;
 use crate::soc::Soc;
 use fstart_driver_amd::{
     dxio::Descriptor,
@@ -50,9 +51,9 @@ pub struct Config {
     /// The eMMC controller, if the board can have eMMC fitted.
     pub emmc: Option<emmc::Config>,
     pub graphics: nbio::gfx::Config,
-    /// FCH I2C controllers and their devices, for the UEFI payload to
-    /// drive and the OS to find in ACPI.
-    pub i2c: &'static [I2cBus],
+    /// The FCH I2C buses and their devices, for the UEFI payload to drive
+    /// and the OS to find in ACPI.
+    pub i2c: I2cBuses,
 }
 
 impl Config {
@@ -61,38 +62,14 @@ impl Config {
     pub fn routes(&self) -> Result<legacy::Routes, legacy::TooManyControllers> {
         legacy::Routes::new(
             [self.fch.console_uart],
-            self.i2c.iter().map(|bus| bus.controller as u8),
+            i2c::buses(&self.i2c).map(|(controller, _)| controller),
         )
     }
 }
 
-/// An FCH I2C controller and the devices on it.
-#[derive(Debug, Clone, Copy)]
-pub struct I2cBus {
-    pub controller: usize,
-    pub timing: fstart_driver_amd::fch::i2c::Timing,
-    pub devices: &'static [I2cDevice],
-}
-
-/// An I2C device, possibly one of several fitted alternatives.
-#[derive(Debug, Clone, Copy)]
-pub struct I2cDevice {
-    /// ACPI hardware and compatible IDs, which select the payload's driver.
-    pub ids: &'static [&'static str],
-    pub address: u8,
-    pub interrupt: Option<GpioInterrupt>,
-    /// HID descriptor register of a HID-over-I2C device.
-    pub hid_descriptor_register: Option<u16>,
-}
-
-/// A GPIO interrupt as its pad is configured.
-#[derive(Debug, Clone, Copy)]
-pub enum GpioInterrupt {
-    /// Level-triggered, read from the pad.
-    Level { pin: u8, active_low: bool },
-    /// Edge-triggered, latched in the pad's interrupt status.
-    Edge { pin: u8, falling: bool },
-}
+/// The bus of each FCH I2C controller, by the controller's number: `None`
+/// for one the board doesn't use.
+pub type I2cBuses = [Option<i2c::Bus>; fstart_driver_amd::fch::sandstone::I2C.len()];
 
 /// The Sandstone FCH setup before and right after the console.
 #[derive(Debug, Clone, Copy)]
