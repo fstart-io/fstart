@@ -47,6 +47,7 @@ pub mod encode;
 pub mod hotplug;
 pub mod lanes;
 pub mod mpio;
+pub mod phx;
 pub mod ports;
 pub mod rs;
 pub mod rv;

@@ -221,6 +221,22 @@ impl Prepared {
         }
         Ok(result)
     }
+
+    /// The ASKs and the attribute stream of a die whose module encodes
+    /// both itself. Its mailbox is the one [`Self::new`]'s controller has.
+    pub(in crate::dxio) fn encoded(asks: &[Ask], attributes: Ancillary) -> Result<Self, Error> {
+        if asks.is_empty() {
+            return Err(Error::Empty);
+        }
+        Ok(Self {
+            asks: Vec::from_slice(asks).map_err(|_| Error::Capacity)?,
+            ancillary: attributes,
+            psp_vetting: true,
+            power: 0,
+            encoding: mailbox::Encoding::Retained,
+            brh: false,
+        })
+    }
     /// What MPIO gates and powers off on its own: nothing unless the die's
     /// module says so.
     pub fn with_power(mut self, power: FieldValue<u32, Power::Register>) -> Self {
@@ -568,6 +584,17 @@ impl<A: SmnAccess> Session<A> {
         }
         self.state = State::Mapped;
         Ok(())
+    }
+
+    /// Send the trained ASKs back unchanged and end the session, for a die
+    /// with neither hotplug nor UBM: no UPDATE_LINK.
+    pub(in crate::dxio) async fn return_asks(
+        mut self,
+        timer: &dyn Timer,
+    ) -> Result<(A, Mailbox), Error> {
+        self.require(State::Trained)?;
+        self.send_asks(timer).await?;
+        Ok((self.smn, self.mailbox))
     }
 
     /// Release a cold UBM DFC's own PERST# after the board reset. The

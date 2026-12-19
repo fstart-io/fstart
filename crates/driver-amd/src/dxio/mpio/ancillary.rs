@@ -9,13 +9,13 @@ use tock_registers::{LocalRegisterCopy, register_bitfields};
 use zerocopy::{IntoBytes, little_endian::U32};
 
 register_bitfields![u32,
-    Header [
+    pub(crate) Header [
         TYPE OFFSET(0) NUMBITS(8) [],
         ID OFFSET(8) NUMBITS(8) [],
         DWORDS OFFSET(16) NUMBITS(8) [],
         PARAMETER OFFSET(24) NUMBITS(8) []
     ],
-    Offsets [
+    pub(crate) Offsets [
         FIRST OFFSET(0) NUMBITS(16) [],
         SECOND OFFSET(16) NUMBITS(16) []
     ]
@@ -46,6 +46,18 @@ impl Ancillary {
             links: 0,
             phy_blocks: 0,
         }
+    }
+    /// The stream of a die whose records are not the ones [`Self::add`]
+    /// writes: `words`, as the die's module built them, header included.
+    pub(in crate::dxio) fn of(words: &[u32]) -> Result<Self, Error> {
+        let mut stream = Self::new(0);
+        for &word in words {
+            stream
+                .words
+                .push(word.into())
+                .map_err(|_| Error::Capacity)?;
+        }
+        Ok(stream)
     }
     pub fn bytes(&self) -> &[u8] {
         self.words.as_slice().as_bytes()
@@ -119,7 +131,7 @@ impl Ancillary {
     }
 }
 
-fn header(kind: u8, id: u8, dwords: u8, parameter: u8) -> u32 {
+pub(crate) fn header(kind: u8, id: u8, dwords: u8, parameter: u8) -> u32 {
     let mut header = LocalRegisterCopy::<u32, Header::Register>::new(0);
     header.write(
         Header::TYPE.val(kind.into())
