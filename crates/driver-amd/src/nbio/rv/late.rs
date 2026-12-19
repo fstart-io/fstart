@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native PCIe power/CLKREQ and late SMU notifications.
 use crate::ccx::rv::{Identity, Silicon};
-use crate::dxio::{Aspm, ClockRequest, Hotplug, rv::Topology};
+use crate::dxio::{ClockRequest, Hotplug, rv::Topology};
 use crate::nbio::{
     iohc::{IohcBridgeCntl, iohc_bridge_cntl},
     pcie,
@@ -70,9 +70,7 @@ pub fn port_power_management(smn: &Smn<impl ConfigRegionAccess>, topology: &Topo
             .modify(pcie::LcCntl6::LC_L1_POWERDOWN::SET)
     };
     for (i, p) in topology.ports.iter().enumerate().rev() {
-        if p.descriptor
-            .is_some_and(|d| matches!(d.aspm, Aspm::L1 | Aspm::L0sL1))
-        {
+        if p.descriptor.is_some_and(|d| d.aspm.l1()) {
             pll_off_in_l1(i);
         }
     }
@@ -204,7 +202,7 @@ pub fn after_enumeration(
 mod tests {
     extern crate std;
     use super::*;
-    use crate::dxio::Descriptor;
+    use crate::dxio::{Aspm, Descriptor};
     use crate::smn::testing::SmnSpace;
     #[test]
     fn both_l1_modes_enable_gate_without_requiring_l1_substates() {
