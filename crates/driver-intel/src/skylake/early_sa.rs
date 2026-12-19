@@ -183,7 +183,8 @@ pub(crate) fn validate_host(sa: &EcamDevice) -> Result<(), Error> {
     host_identity(
         sa.try_read32(0).ok_or(Error::UnmappedConfig)?,
         sa.try_read32(8).ok_or(Error::UnmappedConfig)?,
-        sa.try_read8(0x0e).ok_or(Error::UnmappedConfig)?,
+        sa.try_read8(fstart_pci::PCI_HEADER_TYPE)
+            .ok_or(Error::UnmappedConfig)?,
     )
 }
 

@@ -282,8 +282,8 @@ impl IntelIbexPeak {
         };
         let last_bus = functions(0)
             .filter_map(present)
-            .filter(|pci| pci.read8(0x0e) & 0x7f == 1)
-            .map(|bridge| bridge.read8(0x1a))
+            .filter(|pci| pci.header_type() == fstart_pci::PCI_HEADER_TYPE_BRIDGE)
+            .map(|bridge| bridge.read8(fstart_pci::PCI_SUBORDINATE_BUS))
             .max()
             .unwrap_or(0);
         for pci in (0..=last_bus).flat_map(functions).filter_map(present) {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::PCI_HEADER_TYPE;
 use crate::PciRole::{Forwarded, Kept, Own, Window};
 use crate::PciRootInfo;
 use alloc::vec;

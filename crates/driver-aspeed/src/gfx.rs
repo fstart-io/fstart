@@ -309,7 +309,7 @@ pub unsafe fn initialize(
     if device.vendor_id() != ASPEED_VENDOR_ID
         || device.device_id() != AST_VGA_DEVICE_ID
         || device.read8(0x0b) != 3
-        || device.read8(0x0e) & 0x7f != 0
+        || device.header_type() != 0
     {
         return Err(Error::Device);
     }

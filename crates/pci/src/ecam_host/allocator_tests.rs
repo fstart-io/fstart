@@ -7,6 +7,7 @@
 
 use super::tests::{endpoint, test_pci};
 use super::*;
+use crate::{PCI_HEADER_TYPE, PCI_HEADER_TYPE_MULTI_FUNC};
 use alloc::{vec, vec::Vec};
 
 fn ranges(pool: &ResourcePool) -> Vec<(u64, u64)> {

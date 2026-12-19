@@ -32,10 +32,10 @@ use crate::ecam::PcieFlags;
 use crate::{
     ConfigRegionAccess, PCI_BAR0, PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND,
     PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES, PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV,
-    PCI_HEADER_TYPE, PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_MULTI_FUNC,
-    PCI_IO_BASE, PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32,
-    PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS, PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot,
-    PciWindow, PciWindowKind, is_crs_vendor_device,
+    PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_IO_BASE, PCI_MEMORY_BASE,
+    PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32, PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS,
+    PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow, PciWindowKind,
+    is_crs_vendor_device,
 };
 
 // -----------------------------------------------------------------------
@@ -789,7 +789,7 @@ impl PciEcam {
             let device = self.device(*address).ok_or(PciEcamError::ConfigError)?;
             // Excluding bridges would also need bus-number ownership for
             // their unenumerated descendants; that is not this contract.
-            if device.is_present() && device.read8(PCI_HEADER_TYPE) & 0x7f != 0 {
+            if device.is_present() && device.header_type() != 0 {
                 return Err(PciEcamError::ConfigError);
             }
             next.push(*address).map_err(|_| PciEcamError::ConfigError)?;
@@ -975,8 +975,7 @@ impl PciEcam {
                 let Some(device) = self.device(addr) else {
                     continue;
                 };
-                if excluded_zero || device.read8(PCI_HEADER_TYPE) & PCI_HEADER_TYPE_MULTI_FUNC != 0
-                {
+                if excluded_zero || device.is_multifunction() {
                     8
                 } else {
                     1
@@ -997,7 +996,7 @@ impl PciEcam {
                 let Some(device) = self.device(faddr) else {
                     continue;
                 };
-                if device.read8(PCI_HEADER_TYPE) & 0x7f == PCI_HEADER_TYPE_BRIDGE
+                if device.header_type() == PCI_HEADER_TYPE_BRIDGE
                     && Self::is_hotplug_downstream_port(device)
                 {
                     count = count.saturating_add(1);
@@ -1380,7 +1379,7 @@ impl PciEcam {
             return Ok(None);
         }
         let device = self.device(addr).ok_or(PciEcamError::ConfigError)?;
-        let header_type = device.read8(PCI_HEADER_TYPE) & 0x7f;
+        let header_type = device.header_type();
         let class = (self.read32(addr, 0x08) >> 16) as u16;
 
         let max_bars = match header_type {
@@ -1578,8 +1577,7 @@ impl PciEcam {
                     continue;
                 }
                 let device = self.device(addr).ok_or(PciEcamError::ConfigError)?;
-                if excluded_zero || device.read8(PCI_HEADER_TYPE) & PCI_HEADER_TYPE_MULTI_FUNC != 0
-                {
+                if excluded_zero || device.is_multifunction() {
                     8
                 } else {
                     1
@@ -3002,7 +3000,7 @@ impl PciEcam {
                     .iter()
                     .any(|r| p.segment() == r.segment && p.bus() == r.bus_start)
                     || self.device(*p).is_none_or(|d| {
-                        !d.is_present() || d.read8(PCI_HEADER_TYPE) & 0x7f != PCI_HEADER_TYPE_BRIDGE
+                        !d.is_present() || d.header_type() != PCI_HEADER_TYPE_BRIDGE
                     })
             })
         {

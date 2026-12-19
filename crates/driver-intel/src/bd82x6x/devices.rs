@@ -485,7 +485,7 @@ impl IntelBd82x6x {
                 if pci.read8(0x3d) != 0 {
                     pci.write8(0x3c, 11);
                 }
-                if func == 0 && pci.read8(0x0e) & 0x80 == 0 {
+                if func == 0 && !pci.is_multifunction() {
                     break;
                 }
             }

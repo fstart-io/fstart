@@ -536,7 +536,7 @@ pub(crate) unsafe fn prepare(
                 result.outcome.absent |= 1 << i;
                 continue;
             }
-            if device.vendor_id() != 0x8086 || device.read8(0xe) & 0x7f != 0 {
+            if device.vendor_id() != 0x8086 || device.header_type() != 0 {
                 return Err(Error::Device);
             }
             if p.mode == Mode::SkipInit {

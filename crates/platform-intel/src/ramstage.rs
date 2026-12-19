@@ -602,7 +602,7 @@ impl<B: IntelBoard> Ramstage<B, Enumerated> {
                     if !head.is_present() {
                         continue;
                     }
-                    let functions = if head.read8(0x0e) & 0x80 != 0 { 8 } else { 1 };
+                    let functions = if head.is_multifunction() { 8 } else { 1 };
                     for f in 0..functions {
                         let dev = fstart_pci::ecam::EcamDevice::new(0, d, f);
                         if dev.is_present() && !listed(d, f) {
