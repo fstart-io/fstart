@@ -180,6 +180,26 @@ impl<R: RegisterLongName> Bar<R> {
     }
 }
 
+impl Bar<PspBar::Register> {
+    /// Map this 1 MiB PSP window at `base` below 4 GiB, enabled and locked,
+    /// returning where it decodes. If the PSP already enabled it below 4 GiB,
+    /// leaves it alone and returns the existing base. Returns `Err(low)` if
+    /// the BAR is locked while it does not decode below 4 GiB: disabled, or
+    /// enabled with address bits in its high half.
+    pub fn map_or_keep(&self, smn: &impl SmnAccess, base: u32) -> Result<u32, u32> {
+        if let Some(decoded) = self.base(smn).and_then(|base| u32::try_from(base).ok()) {
+            return Ok(decoded);
+        }
+        let low = smn.reg(self.low).extract();
+        if low.is_set(PspBar::LOCK) {
+            return Err(low.get());
+        }
+        smn.reg(self.high).set(0);
+        smn.reg(self.low).write(psp_bar(base));
+        Ok(base)
+    }
+}
+
 pub const PSP_BAR: Bar<PspBar::Register> =
     Bar::new(IOHC_BASE + 0x2e0, PspBar::BASE, PspBar::ENABLE);
 pub const SMU_BAR: Bar<SmuBar::Register> =
@@ -530,6 +550,15 @@ mod tests {
         assert_eq!(map_psp(&smn, 0xfd10_0000), Err(0xd010_0101));
         assert_eq!(space.get(PSP_BAR.low), 0xfd10_0101);
         assert_eq!(PSP_BAR.base_below_4g(&smn), Some(0xfd10_0000));
+
+        // map_or_keep: keeps an already-enabled window, maps an unmapped one,
+        // and rejects a locked-disabled window.
+        let ccp = Bar::new(0x13b1_02d8, PspBar::BASE, PspBar::ENABLE);
+        assert_eq!(ccp.map_or_keep(&smn, 0xfd10_0000), Ok(0xfd10_0000));
+        assert_eq!(space.get(ccp.low), 0xfd10_0101);
+        assert_eq!(ccp.map_or_keep(&smn, 0xfe10_0000), Ok(0xfd10_0000));
+        space.set(ccp.low, 0x0000_0100);
+        assert_eq!(ccp.map_or_keep(&smn, 0xfd10_0000), Err(0x0000_0100));
     }
 }
 
