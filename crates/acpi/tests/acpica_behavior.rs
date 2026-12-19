@@ -295,6 +295,63 @@ fn platform_osc_grants_only_its_usb4_controls_and_reports_bad_requests() {
 }
 
 #[test]
+fn dsd_properties_disassemble_under_their_uuids_and_resolve_a_reference() {
+    use fstart_acpi::AcpiPath;
+    use fstart_acpi::aml_linker::device_vec;
+    use fstart_acpi::dsd::{self, Property, Section, Uuid, Value};
+    const HOTPLUG_IN_D3: Uuid = Uuid::new("6211e2c0-58a3-4af3-90e1-927a4e0c55a4");
+    const NHI: AcpiPath = AcpiPath::SB.child("NHI0");
+    let adr = acpi_dsl! { Name("_ADR",0u8); };
+    let mut sb = device_vec("NHI0", &adr).unwrap();
+    let port = dsd::aml(&[
+        Section {
+            uuid: HOTPLUG_IN_D3,
+            properties: &[Property {
+                key: "HotPlugSupportInD3",
+                value: Value::Integer(1),
+            }],
+        },
+        Section {
+            uuid: Uuid::DEVICE_PROPERTIES,
+            properties: &[
+                Property {
+                    key: "usb4-host-interface",
+                    value: Value::Reference(NHI),
+                },
+                Property {
+                    key: "usb4-port-number",
+                    value: Value::Integer(2),
+                },
+            ],
+        },
+    ])
+    .unwrap();
+    sb.extend(device_vec("RP01", &[&adr[..], &port].concat()).unwrap());
+    let (dir, dsl) = disassemble("dsd", &sb);
+    for expected in [
+        r#"ToUUID ("6211e2c0-58a3-4af3-90e1-927a4e0c55a4")"#,
+        r#"Package (0x02) { "HotPlugSupportInD3", One }"#,
+        r#"ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301") /* Device Properties for _DSD */"#,
+        // The disassembler's releases differ in the comma after a path.
+        r#"Package (0x02) { "usb4-host-interface", \_SB.NHI0"#,
+        r#"Package (0x02) { "usb4-port-number", 0x02 }"#,
+    ] {
+        assert!(dsl.contains(expected), "{expected}: {dsl}");
+    }
+    let output = run(
+        &dir,
+        "acpiexec",
+        &["-dt", "-b", "evaluate \\_SB.RP01._DSD", "dsdt.aml"],
+    );
+    // The interpreter resolves the path in the package to the device.
+    assert!(
+        output.contains("[Object Reference]") && output.contains("Name NHI0 Device"),
+        "{output}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pci_prt_resolves_bridge_scope_and_preserves_wide_gsi_values() {
     let dir = std::env::temp_dir().join(format!("fstart-prt-behavior-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
