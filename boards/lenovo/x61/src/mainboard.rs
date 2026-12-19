@@ -203,17 +203,11 @@ pub fn init_ck505(bus: &mut impl SmBus) -> Result<(), ServiceError> {
 /// and the R5C822 helper verifies the identity before touching vendor registers.
 fn ricoh_sd_write_protect() -> Result<(), ServiceError> {
     use fstart_driver_intel::ich8::ich8::{PCI_BRIDGE_DEV, PCI_BRIDGE_FUNC};
-    use fstart_pci::{EcamDevice, PciType1Config};
-    use tock_registers::interfaces::Readable;
+    use fstart_pci::EcamDevice;
 
-    let bridge = EcamDevice::new(0, PCI_BRIDGE_DEV, PCI_BRIDGE_FUNC);
-    // SAFETY: the enumerated ICH8 PCI bridge has a mapped Type 1 header.
-    let bus = unsafe { bridge.regs::<PciType1Config>() }
-        .secondary_bus
-        .get();
-    if bus == 0 || bus == 0xff {
-        return Err(ServiceError::HardwareError);
-    }
+    let bus = EcamDevice::new(0, PCI_BRIDGE_DEV, PCI_BRIDGE_FUNC)
+        .secondary_bus()
+        .ok_or(ServiceError::HardwareError)?;
     fstart_driver_ricoh::r5c822::configure_sd_write_protect(EcamDevice::new(bus, 0, 2), true)
 }
 

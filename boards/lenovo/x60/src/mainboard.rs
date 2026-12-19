@@ -156,16 +156,10 @@ fn init_ck505(bus: &mut impl SmBus) -> Result<(), ServiceError> {
 
 /// The onboard SD function is device 0, function 2 behind the ICH7 PCI bridge.
 fn ricoh_sd_write_protect() -> Result<(), ServiceError> {
-    use fstart_pci::{EcamDevice, PciType1Config};
-    use tock_registers::interfaces::Readable;
-    let bridge = EcamDevice::new(0, 0x1e, 0);
-    // SAFETY: the enumerated ICH7 PCI bridge has a mapped Type 1 header.
-    let bus = unsafe { bridge.regs::<PciType1Config>() }
-        .secondary_bus
-        .get();
-    if bus == 0 || bus == 0xff {
-        return Err(ServiceError::HardwareError);
-    }
+    use fstart_pci::EcamDevice;
+    let bus = EcamDevice::new(0, 0x1e, 0)
+        .secondary_bus()
+        .ok_or(ServiceError::HardwareError)?;
     fstart_driver_ricoh::r5c822::configure_sd_write_protect(EcamDevice::new(bus, 0, 2), true)
 }
 

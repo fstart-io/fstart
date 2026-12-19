@@ -108,14 +108,9 @@ fn h8_init(wwan: bool, ec: &fstart_driver_lenovo::options::Options, resume: bool
 /// write-protect polarity from the devicetree, plus the subsystem ID.
 fn card_reader_init() {
     for func in 0..8u8 {
-        let port = EcamDevice::new(0, 0x1c, func);
-        if !port.is_present() || port.read8(0x0e) & 0x7f != 1 {
+        let Some(bus) = EcamDevice::new(0, 0x1c, func).secondary_bus() else {
             continue;
-        }
-        let bus = port.read8(0x19);
-        if bus == 0 {
-            continue;
-        }
+        };
         if let Ok(reader) = fstart_driver_ricoh::rce822::Rce822::probe(EcamDevice::new(bus, 0, 0)) {
             reader.disable_functions(0x87);
             reader.set_sd_write_protect_polarity(true);
