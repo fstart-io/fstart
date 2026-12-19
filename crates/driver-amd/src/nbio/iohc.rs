@@ -36,6 +36,10 @@ register_bitfields![u32,
         USB_PME_DISABLE OFFSET(4) NUMBITS(1) [],
         MMIO_ENABLE OFFSET(23) NUMBITS(1) []
     ],
+    /// NB_PCI_ARB (D0F0x84), 32 bits.
+    pub NbPciArb [
+        VGA_HOLE OFFSET(3) NUMBITS(1) []
+    ],
     /// CFG_IOHC_PCI.
     pub CfgIohcPci [
         /// Config accesses to D0F2, the IOMMU.
@@ -114,6 +118,7 @@ register_bitfields![u32,
 pub const NB_PCI_CTRL: SmnReg<NbPciCtrl::Register> = SmnReg::new(0x13b0_004c);
 /// Subsystem IDs (D0F0x50 alias).
 pub const NB_ADAPTER_ID_W: SmnReg = SmnReg::new(0x13b0_0050);
+pub const NB_PCI_ARB: SmnReg<NbPciArb::Register> = SmnReg::new(0x13b0_0084);
 /// NB_TOP_OF_DRAM_SLOT1, in the root bus's D0F0 config space
 /// ([`top_of_dram_slot1`]).
 const NB_TOP_OF_DRAM_SLOT1: u16 = 0x90;
