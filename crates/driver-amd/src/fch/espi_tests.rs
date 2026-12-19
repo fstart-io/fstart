@@ -3,14 +3,14 @@ extern crate std;
 use super::espi::*;
 use fstart_core::services::ManualTimer;
 use std::{collections::BTreeMap, vec::Vec};
-struct Controller {
+struct Model {
     regs: BTreeMap<u16, u32>,
     slave: BTreeMap<u16, u32>,
     writes: Vec<(u16, u32, u8)>,
     frames: Vec<[u32; 4]>,
     fail: Option<usize>,
 }
-impl Controller {
+impl Model {
     fn new() -> Self {
         Self {
             regs: [(0x2c, 4 << 13)].into(),
@@ -21,7 +21,7 @@ impl Controller {
         }
     }
 }
-impl Registers for Controller {
+impl Registers for Model {
     fn read32(&mut self, offset: u16) -> u32 {
         self.regs.get(&offset).copied().unwrap_or(0)
     }
@@ -83,23 +83,24 @@ impl Registers for Controller {
 }
 fn config() -> Config {
     Config {
-        io: [
-            Some(IoRange {
+        first_io_window: 0,
+        io: &[
+            IoRange {
                 base: 0x62,
                 size: 5,
-            }),
-            Some(IoRange {
+            },
+            IoRange {
                 base: 0x800,
                 size: 256,
-            }),
-            Some(IoRange {
+            },
+            IoRange {
                 base: 0x900,
                 size: 255,
-            }),
-            Some(IoRange {
+            },
+            IoRange {
                 base: 0x200,
                 size: 8,
-            }),
+            },
         ],
         port80: true,
         keyboard: true,
@@ -118,9 +119,15 @@ fn config() -> Config {
 }
 #[test]
 fn dalboz_connection_channels_pltrst_and_exact_decode_widths() {
-    let mut controller = Controller::new();
+    let mut controller = Model::new();
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &config()).unwrap(),
+        initialize(
+            &mut controller,
+            &ManualTimer::new(),
+            &config(),
+            Generation::Sandstone
+        )
+        .unwrap(),
         0xe200000c
     );
     assert_eq!(
@@ -183,28 +190,28 @@ fn dalboz_connection_channels_pltrst_and_exact_decode_widths() {
 #[test]
 fn malformed_ranges_preflight_and_command_error_stops_connection() {
     let mut invalid = config();
-    invalid.io[0] = Some(IoRange {
+    invalid.io = &[IoRange {
         base: 0xfffe,
         size: 3,
-    });
-    let mut controller = Controller::new();
+    }];
+    let mut controller = Model::new();
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &invalid),
+        initialize(
+            &mut controller,
+            &ManualTimer::new(),
+            &invalid,
+            Generation::Sandstone
+        ),
         Err(Error::Window)
     );
     assert!(controller.writes.is_empty());
     let mut split = config();
-    split.io = [
-        Some(IoRange {
-            base: 0x800,
-            size: 512,
-        }),
-        None,
-        None,
-        None,
-    ];
+    split.io = &[IoRange {
+        base: 0x800,
+        size: 512,
+    }];
     assert_eq!(
-        windows(&split).unwrap().as_slice(),
+        windows(&split, Generation::Sandstone).unwrap().as_slice(),
         &[
             IoRange {
                 base: 0x800,
@@ -218,7 +225,12 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
     );
     controller.fail = Some(3);
     assert_eq!(
-        initialize(&mut controller, &ManualTimer::new(), &config()),
+        initialize(
+            &mut controller,
+            &ManualTimer::new(),
+            &config(),
+            Generation::Sandstone
+        ),
         Err(Error::Status((1 << 28) | 4))
     );
     assert_eq!(controller.frames.len(), 3);
@@ -228,4 +240,39 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
             .iter()
             .any(|&(offset, _, _)| offset == 0xac)
     );
+}
+
+/// The controller's last window is usable and the one after it is not.
+#[test]
+fn ranges_from_a_later_window_end_with_the_controllers() {
+    // 257 ports: a whole window and the smallest one.
+    let later = Config {
+        first_io_window: 3,
+        keyboard: false,
+        io: &[IoRange {
+            base: 0x1000,
+            size: 257,
+        }],
+        ..config()
+    };
+    // A controller with four windows has none after its fourth.
+    assert_eq!(windows(&later, Generation::Sandstone), Err(Error::Window));
+    // The last two of sixteen take the range; the last alone does not.
+    let last = Config {
+        first_io_window: 14,
+        ..later
+    };
+    let beyond = Config {
+        first_io_window: 15,
+        ..later
+    };
+    assert_eq!(windows(&beyond, Generation::Tacoma), Err(Error::Window));
+    // A first window the controller does not have, also without ranges.
+    let none = Config {
+        first_io_window: 4,
+        io: &[],
+        ..later
+    };
+    assert_eq!(windows(&none, Generation::Sandstone), Err(Error::Window));
+    assert_eq!(windows(&last, Generation::Tacoma).unwrap().len(), 2);
 }

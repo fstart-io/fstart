@@ -1,10 +1,52 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Four-window AMD eSPI controller.
-//! Picasso has none of the newer extended-window/ALERT_ENABLE register bits.
+//! The AMD eSPI controller at SPI BAR + 0x10000. Sandstone's has four
+//! generic I/O windows, Tacoma's sixteen and ALERT_ENABLE ([`Generation`]).
 use fstart_core::mmio::MmioReadWrite;
 use fstart_core::services::Timer;
 use heapless::Vec;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{
+    fields::FieldValue,
+    interfaces::{Readable, Writeable},
+    register_bitfields,
+};
+
+register_bitfields![u32,
+    /// Global control 1, offset 0x34, 32 bits.
+    GlobalControl1 [
+        BUS_MASTER_ENABLE OFFSET(1) NUMBITS(1) [],
+        /// Cycles no other decode claims go to the slave
+        /// [`Self::SUBTRACTIVE_SLAVE`] selects.
+        SUBTRACTIVE_DECODE OFFSET(2) NUMBITS(1) [],
+        SUBTRACTIVE_SLAVE OFFSET(3) NUMBITS(2) [],
+        /// The interrupt a controller error raises.
+        ERROR_INTERRUPT OFFSET(8) NUMBITS(5) [
+            Smi = 31
+        ],
+        /// The interrupt a register command raises.
+        COMMAND_INTERRUPT OFFSET(13) NUMBITS(5) [],
+        /// Only [`Generation::Tacoma`] has it: the controller watches the
+        /// alert pin.
+        ALERT_ENABLE OFFSET(20) NUMBITS(1) []
+    ],
+    /// Decode enables, offset 0x40, 32 bits.
+    DecodeEnable [
+        /// Ports 2Eh and 2Fh.
+        SUPERIO OFFSET(0) NUMBITS(1) [],
+        /// Ports 60h and 64h.
+        KEYBOARD OFFSET(1) NUMBITS(1) [],
+        PORT80 OFFSET(2) NUMBITS(1) [],
+        /// A bit for each of the I/O windows 0-3.
+        IO_WINDOWS OFFSET(8) NUMBITS(4) [],
+        /// A bit for each of the I/O windows 4-15 of
+        /// [`Generation::Tacoma`].
+        IO_WINDOWS_EXT OFFSET(16) NUMBITS(12) []
+    ]
+];
+/// Global control 1, offset 0x34, 32 bits.
+const GLOBAL_CONTROL_1: u16 = 0x34;
+/// Decode enables, offset 0x40: 16 bits on [`Generation::Sandstone`], 32
+/// bits on [`Generation::Tacoma`].
+const DECODE_ENABLE: u16 = 0x40;
 #[derive(Debug, Clone, Copy)]
 #[repr(u8)]
 pub enum Mode {
@@ -30,9 +72,56 @@ pub struct IoRange {
     pub base: u16,
     pub size: u16,
 }
+/// The controller's generation, by the FCH that has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Generation {
+    /// Four generic I/O windows, of 256 ports at most each.
+    Sandstone,
+    /// Twelve more I/O windows in three groups of four, a fifth MMIO
+    /// window (base 0xbc, size 0xc0) and ALERT_ENABLE.
+    Tacoma,
+}
+impl Generation {
+    /// The generic I/O windows the controller has.
+    pub const fn io_windows(self) -> usize {
+        match self {
+            Self::Sandstone => 4,
+            Self::Tacoma => 16,
+        }
+    }
+}
+/// The registers of each group of four I/O windows: the bases, 16 bits a
+/// window, and the sizes, 8 bits a window.
+const GROUPS: [(u16, u16); 4] = [(0x44, 0x4c), (0x80, 0x88), (0x8c, 0x94), (0xb0, 0xb8)];
+/// The registers of one I/O window.
+struct Window {
+    base: u16,
+    size: u16,
+    enable: FieldValue<u32, DecodeEnable::Register>,
+}
+impl Window {
+    /// Window `n` of the sixteen.
+    fn at(n: usize) -> Self {
+        let (base, size) = GROUPS[n / 4];
+        let i = (n % 4) as u16;
+        Self {
+            base: base + 2 * i,
+            size: size + i,
+            enable: match n.checked_sub(4) {
+                None => DecodeEnable::IO_WINDOWS.val(1 << n),
+                Some(extended) => DecodeEnable::IO_WINDOWS_EXT.val(1 << extended),
+            },
+        }
+    }
+}
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    pub io: [Option<IoRange>; 4],
+    /// The window the first of [`Self::io`] takes. The windows before it
+    /// stay disabled, for a board whose firmware gives them to another
+    /// decode later, as on resume.
+    pub first_io_window: u8,
+    /// The board's I/O ranges, split into windows of at most 256 ports.
+    pub io: &'static [IoRange],
     pub port80: bool,
     pub keyboard: bool,
     pub superio: bool,
@@ -141,9 +230,12 @@ fn set(r: &mut impl Registers, timer: &impl Timer, address: u16, value: u32) -> 
 }
 /// Expand board resource ranges into physical 256-byte windows before reset.
 /// Reject wrapping, overlapping ranges or exhaustion before any hardware write.
-pub fn windows(config: &Config) -> Result<Vec<IoRange, 4>, Error> {
+pub fn windows(config: &Config, controller: Generation) -> Result<Vec<IoRange, 16>, Error> {
     let mut windows = Vec::new();
-    for range in config.io.iter().flatten() {
+    if usize::from(config.first_io_window) >= controller.io_windows() {
+        return Err(Error::Window);
+    }
+    for range in config.io {
         if range.size == 0 || u32::from(range.base) + u32::from(range.size) > 65536 {
             return Err(Error::Window);
         }
@@ -155,6 +247,9 @@ pub fn windows(config: &Config) -> Result<Vec<IoRange, 4>, Error> {
                 base < u32::from(other.base) + u32::from(other.size)
                     && u32::from(other.base) < base + u32::from(size)
             }) {
+                return Err(Error::Window);
+            }
+            if usize::from(config.first_io_window) + windows.len() >= controller.io_windows() {
                 return Err(Error::Window);
             }
             windows
@@ -233,13 +328,21 @@ pub fn initialize(
     r: &mut impl Registers,
     timer: &impl Timer,
     config: &Config,
+    controller: Generation,
 ) -> Result<u32, Error> {
-    let ranges = windows(config)?;
+    let ranges = windows(config, controller)?;
     r.write32(0x30, 8);
-    r.write32(0x34, (23 << 13) | (31 << 8));
+    r.write32(
+        GLOBAL_CONTROL_1,
+        (GlobalControl1::COMMAND_INTERRUPT.val(23) + GlobalControl1::ERROR_INTERRUPT::Smi).value,
+    );
     r.write32(0x6c, 0);
     clear_status(r)?;
-    r.write16(0x40, 0);
+    // Every decode off, in one write of the register as wide as it is.
+    match controller {
+        Generation::Sandstone => r.write16(DECODE_ENABLE, 0),
+        Generation::Tacoma => r.write32(DECODE_ENABLE, 0),
+    }
     for i in 0..4 {
         r.write16(0x44 + i * 2, 0);
         r.write8(0x4c + i, 0);
@@ -247,6 +350,16 @@ pub fn initialize(
     for i in 0..4 {
         r.write32(0x50 + i * 4, 0);
         r.write16(0x60 + i * 2, 0);
+    }
+    if controller == Generation::Tacoma {
+        // The I/O windows 4-15 and the fifth MMIO window.
+        for n in 4..16 {
+            let window = Window::at(n);
+            r.write16(window.base, 0);
+            r.write8(window.size, 0);
+        }
+        r.write32(0xbc, 0);
+        r.write16(0xc0, 0);
     }
     let initial = match config.alert {
         Alert::InBand => 0,
@@ -294,21 +407,32 @@ pub fn initialize(
         let old = get(r, timer, address)?;
         channel(r, timer, address, old | 1, bit)?;
     }
-    let standard =
-        u32::from(config.port80) << 2 | u32::from(config.keyboard) << 1 | u32::from(config.superio);
-    update(r, 0x40, 0, standard)?;
+    let standard = DecodeEnable::PORT80.val(config.port80.into())
+        + DecodeEnable::KEYBOARD.val(config.keyboard.into())
+        + DecodeEnable::SUPERIO.val(config.superio.into());
+    update(r, DECODE_ENABLE, 0, standard.value)?;
     for (i, range) in ranges.iter().enumerate() {
-        r.write16(0x44 + i as u16 * 2, range.base);
-        r.write8(0x4c + i as u16, (range.size - 1) as u8);
-        update(r, 0x40, 0, 1 << (8 + i))?;
+        let window = Window::at(usize::from(config.first_io_window) + i);
+        r.write16(window.base, range.base);
+        r.write8(window.size, (range.size - 1) as u8);
+        update(r, DECODE_ENABLE, 0, window.enable.value)?;
     }
-    update(
-        r,
-        0x34,
-        if config.subtractive { 3 << 3 } else { 4 },
-        if config.subtractive { 4 } else { 0 },
-    )?;
-    update(r, 0x34, 0, 2)?;
+    // Subtractive decode goes to slave 0, or is off.
+    let (clear, set) = if config.subtractive {
+        (
+            GlobalControl1::SUBTRACTIVE_SLAVE.val(3).value,
+            GlobalControl1::SUBTRACTIVE_DECODE::SET.value,
+        )
+    } else {
+        (GlobalControl1::SUBTRACTIVE_DECODE::SET.value, 0)
+    };
+    update(r, GLOBAL_CONTROL_1, clear, set)?;
+    // The controller watches the alert pin where it can and the slave
+    // signals on one: an in-band alert comes with the slave's responses.
+    let alert_pin = controller == Generation::Tacoma && !matches!(config.alert, Alert::InBand);
+    let enable =
+        GlobalControl1::BUS_MASTER_ENABLE::SET + GlobalControl1::ALERT_ENABLE.val(alert_pin.into());
+    update(r, GLOBAL_CONTROL_1, 0, enable.value)?;
     available(r.read32(0x68))
 }
 
