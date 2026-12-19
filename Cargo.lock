@@ -95,7 +95,7 @@ dependencies = [
 [[package]]
 name = "aspeed-hal"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=13bdc49917b2e55a1ea3933c38b77ceba0213383#13bdc49917b2e55a1ea3933c38b77ceba0213383"
+source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0#9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0"
 dependencies = [
  "aspeed-mmio",
  "aspeed-pac",
@@ -104,7 +104,7 @@ dependencies = [
 [[package]]
 name = "aspeed-mmio"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=13bdc49917b2e55a1ea3933c38b77ceba0213383#13bdc49917b2e55a1ea3933c38b77ceba0213383"
+source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0#9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0"
 
 [[package]]
 name = "aspeed-pac"
