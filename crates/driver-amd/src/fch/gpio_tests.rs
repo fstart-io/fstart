@@ -126,3 +126,40 @@ fn interrupt_status_is_taken_once_without_clearing_wake_status() {
     assert_eq!(gpio.take_interrupt_status(9), Ok(false));
     assert_eq!(writes(&world, CONTROL_9).len(), 1);
 }
+
+/// The board's pads, as openSIL's reference board writes them: pad 26
+/// and pad 10 of the remote bank at drive strength 2.
+#[test]
+fn perst_is_the_boards_pads_at_the_boards_strength() {
+    use crate::fch::model::fch;
+    let hw = fch();
+    let outputs = [
+        Perst {
+            pin: Pin(26),
+            drive_strength: 2,
+        },
+        Perst {
+            pin: Pin(266),
+            drive_strength: 2,
+        },
+    ];
+    assert!(release_perst(&hw, &outputs));
+    assert_eq!(hw.acpi.get(0x1500 + 0x68, 4), 0xc4_0000);
+    assert_eq!(hw.acpi.get(0x1200 + 0x28, 4), 0xc4_0000);
+    // A pad that isn't the FCH's, or a strength the field can't hold:
+    // nothing is written.
+    for bad in [
+        Perst {
+            pin: Pin(400),
+            drive_strength: 2,
+        },
+        Perst {
+            pin: Pin(27),
+            drive_strength: 4,
+        },
+    ] {
+        let hw = fch();
+        assert!(!release_perst(&hw, &[outputs[0], bad]));
+        assert_eq!(hw.acpi.get(0x1500 + 0x68, 4), 0);
+    }
+}

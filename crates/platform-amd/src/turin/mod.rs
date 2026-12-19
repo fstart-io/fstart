@@ -23,7 +23,7 @@ pub use init::Hw;
 
 use core::marker::PhantomData;
 
-use fstart_driver_amd::{ccx, fch::songshan::Perst};
+use fstart_driver_amd::{ccx, fch::gpio::Perst};
 
 /// The SP5 package type (CPUID Fn8000_0001_EBX\[31:28\]).
 pub const PACKAGE_SP5: u8 = 4;

@@ -48,7 +48,7 @@ use fstart_driver_amd::{
     df::v4::Ios,
     dxio::mpio::mailbox::Encoding,
     fch::gpio::Pad,
-    fch::songshan::{Perst, usb},
+    fch::{gpio::Perst, songshan::usb},
     nbio,
 };
 
