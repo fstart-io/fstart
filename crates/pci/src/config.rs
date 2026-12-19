@@ -51,6 +51,10 @@ pub const PCI_PREF_BASE_UPPER32: u16 = 0x28;
 /// Prefetchable Limit Upper 32 bits (offset 0x2C, type 1 header).
 pub const PCI_PREF_LIMIT_UPPER32: u16 = 0x2C;
 
+/// Capability ID: PCI Power Management.
+pub const PCI_CAP_ID_PM: u8 = 0x01;
+/// Power Management Control/Status (16-bit, Power Management capability + 0x04).
+pub const PCI_PM_CTRL: u16 = 0x04;
 /// Capability ID: Subsystem Vendor ID of a bridge.
 pub const PCI_CAP_ID_SSVID: u8 = 0x0D;
 /// Capability ID: PCI Express.
