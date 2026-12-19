@@ -648,19 +648,15 @@ fn fixed_device_irq_polarity_survives_platform_assembly() {
 }
 
 /// The FCH GPIO controller and I2C controller 2 with a touchpad and
-/// a HID-over-I2C alternative, as a Picasso board describes them.
+/// a HID-over-I2C alternative, as a Picasso board describes them. The
+/// alternative also wakes the system with its interrupt.
 fn fch_devices() -> Vec<u8> {
     use crate::picasso::acpi::fch_i2c_name;
+    use fstart_acpi::descriptors::gpio::{GpioIntSharing, GpioIntTrigger};
     use fstart_acpi::devices::i2c::{
         DesignWareSpeed, GpioInterrupt, I2cDevice, designware_timing_aml,
     };
-    let interrupt = Some(GpioInterrupt {
-        controller: fstart_driver_amd::fch::aml::GPIO_PATH,
-        pin: 9,
-        edge: false,
-        active_low: true,
-    });
-    let device = |name, ids, address, hid_descriptor| {
+    let device = |name, ids, address, hid_descriptor, sharing| {
         I2cDevice {
             name,
             ids,
@@ -668,15 +664,32 @@ fn fch_devices() -> Vec<u8> {
             bus: "\\_SB.I2C2",
             address,
             speed_hz: 400_000,
-            interrupt,
+            interrupt: Some(GpioInterrupt {
+                controller: fstart_driver_amd::fch::aml::GPIO_PATH,
+                pin: 9,
+                trigger: GpioIntTrigger::LevelLow,
+                sharing,
+            }),
             hid_descriptor,
         }
         .dsdt_aml()
         .unwrap()
     };
     let mut body = designware_timing_aml(DesignWareSpeed::Fast, 117, 245, 45).unwrap();
-    body.extend(device("D150", &["ELAN0000"], 0x15, None));
-    body.extend(device("D2C1", &["SYNA0000", "PNP0C50"], 0x2c, Some(0x20)));
+    body.extend(device(
+        "D150",
+        &["ELAN0000"],
+        0x15,
+        None,
+        GpioIntSharing::Exclusive,
+    ));
+    body.extend(device(
+        "D2C1",
+        &["SYNA0000", "PNP0C50"],
+        0x2c,
+        Some(0x20),
+        GpioIntSharing::ExclusiveAndWake,
+    ));
     use fstart_driver_amd::fch::aml;
     let mut aml = aml::gpio(7, 0x400).unwrap();
     aml.extend(aml::i2c(&fch_i2c_name(2), 2, 0xfedc_4000, 14, &body).unwrap());
@@ -745,6 +758,7 @@ fn dsdt_disassembles() {
         "I2cSerialBusV2 (0x0015, ControllerInitiated, 0x00061A80,",
         "\\_SB.I2C2",
         "GpioInt (Level, ActiveLow, Exclusive, PullDefault, 0x0000,",
+        "GpioInt (Level, ActiveLow, ExclusiveAndWake, PullDefault, 0x0000,",
         "\\_SB.GPIO",
         "Name (FMCN, Package",
         "Method (_DSM, 4, Serialized)",

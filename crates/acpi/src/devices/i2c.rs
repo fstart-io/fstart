@@ -11,7 +11,7 @@ use fstart_acpi_macros::acpi_dsl;
 
 use crate::AmlError;
 use crate::aml_linker::device_vec;
-use crate::descriptors::gpio::{GpioInt, GpioIntMode, GpioIntPolarity, GpioPinConfig};
+use crate::descriptors::gpio::{GpioInt, GpioIntSharing, GpioIntTrigger, GpioPinConfig};
 use crate::descriptors::i2c::I2cSerialBus;
 
 /// An interrupt a device signals on a pad of a GPIO controller.
@@ -20,10 +20,10 @@ pub struct GpioInterrupt<'a> {
     /// Path of the GPIO controller, e.g. `"\\_SB.GPIO"`.
     pub controller: &'a str,
     pub pin: u16,
-    /// Edge- rather than level-triggered.
-    pub edge: bool,
-    /// Low level or falling edge.
-    pub active_low: bool,
+    pub trigger: GpioIntTrigger,
+    /// `ExclusiveAndWake` for a device that wakes the system with this
+    /// interrupt, as a touchpad does from suspend-to-idle.
+    pub sharing: GpioIntSharing,
 }
 
 /// An I2C device: `_HID`, `_CID`, `_UID`, its bus connection and interrupt
@@ -74,17 +74,8 @@ impl I2cDevice<'_> {
                 resource_source: interrupt.controller,
                 pins,
                 consumer: true,
-                mode: if interrupt.edge {
-                    GpioIntMode::Edge
-                } else {
-                    GpioIntMode::Level
-                },
-                polarity: if interrupt.active_low {
-                    GpioIntPolarity::ActiveLow
-                } else {
-                    GpioIntPolarity::ActiveHigh
-                },
-                shared: false,
+                trigger: interrupt.trigger,
+                sharing: interrupt.sharing,
                 pin_config: GpioPinConfig::Default,
                 debounce: 0,
             });
