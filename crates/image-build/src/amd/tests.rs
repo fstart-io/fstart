@@ -700,6 +700,96 @@ fn native_settings_seed_changes_only_the_reserved_extent() {
     assert!(plan.validate().is_err());
 }
 
+/// The image slots of Phoenix: its PSP ID.
+const PHOENIX: fstart_amdfw_format::ImageSlots = fstart_amdfw_format::ImageSlots {
+    psp_id: 0xbc0d_0400,
+};
+
+/// Vendor images whose PSP firmware stays as it is: what a blob table
+/// that keeps one takes of them, and the stage, the FFS and a settings
+/// store composed into it. The composer reads its image back; here is
+/// where the stage went.
+#[test]
+#[ignore = "requires the vendor images in FSTART_PHOENIX_DONORS"]
+fn a_vendor_images_psp_firmware_is_kept_around_the_stage_and_the_ffs() {
+    let donors = std::env::var_os("FSTART_PHOENIX_DONORS").expect("set FSTART_PHOENIX_DONORS");
+    const FLASH: u32 = 0x200_0000;
+    const STAGE: u32 = 0x58_0020;
+    let tables = blobs::tables(
+        &serde_json::json!({
+            "board": "donor",
+            "amd": { "soc": "phoenix", "apcb": { "entries": [] } },
+        }),
+        &serde_json::json!({ "amd": { "phoenix": {
+            "bios-directory": { "psp-id": PHOENIX.psp_id },
+            "efs-offset": 0x2_0000,
+            "vendor-image": "vendor.rom",
+            "microcode": [
+                { "equivalence-id": 0xa741, "file": "a741.bin" },
+                { "equivalence-id": 0xa752, "file": "a752.bin" },
+            ],
+        }}}),
+    )
+    .unwrap();
+    let (ffs, stage) = ffs_and_stage(STAGE as usize);
+    let store = FlashRegion {
+        offset: 0xa5_4000,
+        size: 0x3_0000,
+    };
+    let operation = AmdAssembly {
+        firmware: Firmware::Vendor {
+            image: "vendor.rom".into(),
+            reset_offset: FLASH - STAGE,
+        },
+        ffs: Some(ffs_window(0xa4_4000, 0x1_0000)),
+        nvram: Some(store),
+        stage_unit: "stage".into(),
+        flash_size: FLASH,
+        bios_directory: PHOENIX.into(),
+        reset_size: STAGE,
+        reset_destination: 0x09a7_ffe0,
+        apob_destination: 0x0a20_0000,
+        shared_memory: None,
+        psp: Default::default(),
+    };
+    // (image, the stage's flash offset): the top of the flash is free in
+    // the first and holds vendor firmware in the second.
+    let rows = [
+        ("k11-260514.bin", FLASH - STAGE),
+        ("fw16-amd7040-4.05.bin", 0x19e_7000),
+    ];
+    for (name, reset_offset) in rows {
+        let path = std::path::Path::new(&donors).join(name);
+        let donor = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let donated = blobs::extract_donor(&tables, "donor", &donor, true)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (kept, patched): (Vec<_>, Vec<_>) = donated
+            .found
+            .iter()
+            .partition(|file| file.file == "vendor.rom");
+        assert_eq!(kept[0].bytes, donor, "{name}");
+        for patch in &patched {
+            let id = fstart_amdfw_format::microcode::equivalence_id(&patch.bytes).unwrap();
+            assert_eq!(patch.file, format!("{id:04x}.bin"), "{name}");
+            assert_eq!(
+                Some(patch.bytes.len()),
+                fstart_amdfw_format::microcode::patch_size(id),
+                "{name}"
+            );
+        }
+        assert_eq!(patched.len(), 2, "{name}");
+
+        let image = operation
+            .assemble(&[&kept[0].bytes], &stage, Some(&ffs))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(image.is_whole_flash(FLASH), "{name}");
+        assert_eq!(image.facts.reset_offset, reset_offset, "{name}");
+        assert_eq!(image.bytes[0xa4_4000..][..ffs.len()], ffs, "{name}");
+        let store = store.offset as usize..(store.offset + store.size) as usize;
+        assert!(image.bytes[store].iter().all(|&b| b == 0xff), "{name}");
+    }
+}
+
 /// A Siena-like native image: two levels addressed by flash offset, the
 /// SoC's generation word, a 64 MiB part and the reset image after the
 /// partition, without an FFS.

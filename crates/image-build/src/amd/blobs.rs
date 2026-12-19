@@ -12,7 +12,8 @@
 //! [`resolve`] turns both and a blob directory into the files an image is
 //! packed from. [`extract`] fills a blob directory from a vendor flash image:
 //! directory entries by their type, microcode patches and video BIOSes by
-//! what they are, wherever the image keeps them.
+//! what they are, wherever the image keeps them, and the image itself for
+//! a SoC whose PSP firmware is kept as the vendor has it.
 use super::{
     Key,
     assembly::{ApcbFiles, FileBlob, Fixed, FixedEntry, PspFiles},
@@ -51,7 +52,8 @@ pub struct SocBlobs {
     pub generation_word: Option<u32>,
     /// Flash offset of the EFS, the start of the PSP partition.
     pub efs_offset: u32,
-    /// End of the PSP partition.
+    /// End of the PSP partition; none for a [`Self::vendor_image`].
+    #[serde(default)]
     pub partition_end: u32,
     /// The PSP's SPI read mode and speed (EFS), erased if absent.
     #[serde(default)]
@@ -68,8 +70,16 @@ pub struct SocBlobs {
     /// read it from the directory rather than fixing it.
     #[serde(default)]
     pub apob_destination: Option<u64>,
+    #[serde(default)]
     pub psp: Vec<DirectoryFile>,
+    #[serde(default)]
     pub bios: Vec<DirectoryFile>,
+    /// The SoC's PSP firmware is a vendor flash image's, kept byte for
+    /// byte ([`super::vendor`]): the whole donor, as this file of the blob
+    /// directory. Such a table has no PSP partition: no `partition-end`,
+    /// `psp` or `bios` files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_image: Option<String>,
     /// Patches the FFS carries for MP init.
     #[serde(default)]
     pub microcode: Vec<MicrocodeFile>,
@@ -275,6 +285,12 @@ fn names_soc(efs: &Efs, soc: &SocBlobs) -> bool {
 }
 
 fn board_donor<'a>(rom: &'a [u8], soc: &SocBlobs, board: &BoardBlobs) -> Option<&'a [u8]> {
+    if soc.vendor_image.is_some() {
+        // The whole flash, whatever its size: its EFS where the SoC's
+        // table says.
+        let (offset, efs) = Flash::new(rom).with_profile(soc.profile()).efs()?;
+        return (offset == soc.efs_offset as usize && names_soc(efs, soc)).then_some(rom);
+    }
     if let Some(half) = board.donor_half {
         if rom.len() != 2 * fstart_amdfw_format::HALF_SIZE {
             return None;
@@ -320,6 +336,9 @@ pub fn apcb_file(board: &str, instance: u8) -> String {
 pub struct Resolved {
     pub files: PspFiles,
     pub microcode: Vec<String>,
+    /// The vendor image whose PSP firmware the image keeps
+    /// ([`SocBlobs::vendor_image`]).
+    pub vendor_image: Option<String>,
 }
 
 /// The files of `soc` and `board` in the blob directory `blobs`, for a
@@ -454,6 +473,7 @@ pub fn resolve(
             .iter()
             .map(|m| path(&m.file))
             .collect::<Result<_, _>>()?,
+        vendor_image: soc.vendor_image.as_deref().map(path).transpose()?,
     })
 }
 
@@ -467,7 +487,10 @@ pub struct Extracted {
 }
 
 /// The blob directory's files of `soc` and `board`, taken from the vendor
-/// flash image `rom`.
+/// flash image `rom`. For a SoC that keeps a vendor image's PSP firmware
+/// ([`SocBlobs::vendor_image`]) `rom` itself is one of them; the microcode
+/// and the video BIOS are files as for any other SoC, since the FFS
+/// carries them.
 /// Returns what was found, and the files that were not.
 pub fn extract(
     soc: &SocBlobs,
@@ -504,6 +527,9 @@ pub fn extract(
         },
         None => missing.push(file.into()),
     };
+    if let Some(file) = &soc.vendor_image {
+        take(file, Some(("the vendor flash image".into(), rom)));
+    }
     for f in &soc.psp {
         let Content::File(file) = f.content()? else {
             continue;
@@ -676,6 +702,21 @@ pub fn tables(
             serde_json::from_value(platform_table["amd"][&board.soc].clone())
                 .map_err(|e| format!("platform [package.metadata.fstart.amd.{}]: {e}", board.soc))?
         };
+        // A PSP partition packed from files, or a vendor image's, kept.
+        let partition = soc.partition_end != 0 || !soc.psp.is_empty() || !soc.bios.is_empty();
+        match &soc.vendor_image {
+            Some(_) if partition => {
+                return Err(format!(
+                    "the {} table keeps a vendor image, which has no partition-end, psp or \
+                     bios files",
+                    board.soc
+                ));
+            }
+            None if soc.partition_end == 0 => {
+                return Err(format!("the {} table has no partition-end", board.soc));
+            }
+            _ => {}
+        }
         if board.donor_half.is_some() && soc.generation_word.is_none() {
             return Err(format!(
                 "the {} donor half needs an exact EFS word",

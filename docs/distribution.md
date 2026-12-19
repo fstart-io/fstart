@@ -42,6 +42,12 @@ directory every AMD plan names (`files::BLOBS_DIR`; `fbuild assemble` reads
 it from `--blobs`), so the build never reads a vendor image and its plan is the
 one a local build has. Nothing else of the donor ends up in the image.
 
+A SoC whose image no packer writes names a `vendor-image` in its blob table
+instead of PSP partition files. The donor itself is then that blob, and the
+image keeps the donor's PSP firmware where it is: the stage, the FFS and the
+settings store go into the flash it leaves free, the rest is erased
+(`fstart_image_build::amd::vendor`).
+
 A board can name an official vendor download that works as its donor:
 
 ```toml
