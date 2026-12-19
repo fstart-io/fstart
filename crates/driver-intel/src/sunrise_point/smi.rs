@@ -190,12 +190,14 @@ impl Controller {
             status.set(status.get() & ((1u32 << info.count) - 1));
         }
     }
-    fn clear_status(&self) {
+    fn clear_status(&self, clear_wake_status: bool) {
         self.pm.smi_status().set(self.pm.smi_status().get());
-        self.pm.status().set(self.pm.status().get());
         self.tco.reset_tco_status();
-        for status in self.pm.gpe_status() {
-            status.set(status.get());
+        if clear_wake_status {
+            self.pm.status().set(self.pm.status().get());
+            for status in self.pm.gpe_status() {
+                status.set(status.get());
+            }
         }
         self.clear_gpio_status();
     }
@@ -299,7 +301,7 @@ impl SmiControl for Controller {
             .control()
             .modify(PM_CONTROL::SCI_EN.val(u32::from(enabled)));
     }
-    fn quiesce_for_relocation(&self) -> EnableState {
+    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> EnableState {
         self.pm.smi_enable().set(0);
         let previous = EnableState {
             pm1: self.pm.enable().get(),
@@ -315,14 +317,14 @@ impl SmiControl for Controller {
         self.pm
             .usb_power()
             .modify(UsbPower::SMI::CLEAR + UsbPower::STATUS::CLEAR);
-        self.clear_status();
+        self.clear_status(clear_wake_status);
         self.pm
             .smi_enable()
             .write(SmiEnable::GLOBAL::SET + SmiEnable::EOS::SET);
         previous
     }
-    fn enable_permanent_smi(&self, previous: EnableState) {
-        self.clear_status();
+    fn enable_permanent_smi(&self, previous: EnableState, clear_wake_status: bool) {
+        self.clear_status(clear_wake_status);
         if spi::service_write_protection().is_err() {
             fstart_arch::x86::boot::halt();
         }

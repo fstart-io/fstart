@@ -659,12 +659,17 @@ impl IntelIch8 {
         }
 
         self.configure_gpi_routing();
-        self.pm().write32(GPE0_STS_ICH8, 0xffff_ffff);
+        // On S3 resume PM1_STS and GPE0_STS hold the wake source the OS needs.
+        if !self.resume {
+            self.pm().write32(GPE0_STS_ICH8, 0xffff_ffff);
+        }
         self.pm().write32(GPE0_EN_ICH8, self.config.gpe0_en);
         self.pm()
             .write16(pmio::ALT_GP_SMI_EN, self.config.alt_gp_smi_en);
-        let sts = self.pm().read16(pmio::PM1_STS);
-        self.pm().write16(pmio::PM1_STS, sts);
+        if !self.resume {
+            let sts = self.pm().read16(pmio::PM1_STS);
+            self.pm().write16(pmio::PM1_STS, sts);
+        }
         let mut throttle = self.pm().read32(0x10);
         throttle &= !(7 << 5);
         throttle |= (u32::from(self.config.throttle_duty & 7)) << 5;
@@ -1195,11 +1200,18 @@ impl crate::southbridge::smi::SmiControl for IntelIch8 {
     fn set_acpi_mode(&self, enabled: bool) {
         self.smi().set_acpi_mode(enabled);
     }
-    fn quiesce_for_relocation(&self) -> crate::southbridge::smi::SmiEnableState {
-        self.smi().quiesce_for_relocation()
+    fn quiesce_for_relocation(
+        &self,
+        clear_wake_status: bool,
+    ) -> crate::southbridge::smi::SmiEnableState {
+        self.smi().quiesce_for_relocation(clear_wake_status)
     }
-    fn enable_permanent_smi(&self, previous: crate::southbridge::smi::SmiEnableState) {
-        self.smi().enable_permanent_smi(previous);
+    fn enable_permanent_smi(
+        &self,
+        previous: crate::southbridge::smi::SmiEnableState,
+        clear_wake_status: bool,
+    ) {
+        self.smi().enable_permanent_smi(previous, clear_wake_status);
     }
     fn lock_permanent_smi(&self) -> bool {
         self.smi().lock_permanent_smi()
@@ -1295,7 +1307,8 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
             rcba.regs().fdsw.modify(FDSW::LAN_DISABLE::SET);
         }
         self.early_chipset_settings();
-        self.pm().write32(GPE0_STS_ICH8, 0xffff_ffff);
+        // The platform samples S3 after early_init; leave GPE0_STS for
+        // configure_power_options() to clear only on cold boot.
         self.pm().write32(GPE0_EN_ICH8, self.config.gpe0_en);
         ich::enable_hpet(&self.rcba().regs().hptc);
         if let Some(sata) = self.sata().as_ref() {

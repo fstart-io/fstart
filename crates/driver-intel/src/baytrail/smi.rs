@@ -69,8 +69,8 @@ impl SmiControl for BaytrailSmi {
         self.ich.set_acpi_mode(enabled);
     }
 
-    fn quiesce_for_relocation(&self) -> SmiEnableState {
-        let previous = self.ich.quiesce_for_relocation();
+    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> SmiEnableState {
+        let previous = self.ich.quiesce_for_relocation(clear_wake_status);
         self.clear_pmc_status();
         previous
     }
@@ -78,9 +78,9 @@ impl SmiControl for BaytrailSmi {
     /// Power button and global release in PM1 (PCIe wake only when the
     /// board allows it), no PME_B0 GPE, the GPIO routes, then APM and sleep
     /// SMIs (coreboot `smm_southbridge_enable`).
-    fn enable_permanent_smi(&self, previous: SmiEnableState) {
+    fn enable_permanent_smi(&self, previous: SmiEnableState, clear_wake_status: bool) {
         let pm = pmc::pm();
-        self.ich.clear_status();
+        self.ich.clear_status(clear_wake_status);
         let mut pm1 = previous.pm1 | pmio::PWRBTN_EN | pmio::GBL_EN;
         if !self.pcie_wake {
             pm1 |= pmio::PCIEXPWAK_DIS;

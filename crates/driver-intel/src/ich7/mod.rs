@@ -672,11 +672,18 @@ impl crate::southbridge::smi::SmiControl for IntelIch7 {
     fn set_acpi_mode(&self, enabled: bool) {
         self.smi().set_acpi_mode(enabled);
     }
-    fn quiesce_for_relocation(&self) -> crate::southbridge::smi::SmiEnableState {
-        self.smi().quiesce_for_relocation()
+    fn quiesce_for_relocation(
+        &self,
+        clear_wake_status: bool,
+    ) -> crate::southbridge::smi::SmiEnableState {
+        self.smi().quiesce_for_relocation(clear_wake_status)
     }
-    fn enable_permanent_smi(&self, previous: crate::southbridge::smi::SmiEnableState) {
-        self.smi().enable_permanent_smi(previous);
+    fn enable_permanent_smi(
+        &self,
+        previous: crate::southbridge::smi::SmiEnableState,
+        clear_wake_status: bool,
+    ) {
+        self.smi().enable_permanent_smi(previous, clear_wake_status);
     }
     fn lock_permanent_smi(&self) -> bool {
         self.smi().lock_permanent_smi()
@@ -1369,12 +1376,13 @@ impl IntelIch7 {
     fn power_options_late(&self) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
-            // Clear stale ACPI status before enabling SCI/GPE delivery.  The
-            // registers are write-one-to-clear; leaving firmware-era status
-            // pending can assert SCI before Linux has any useful event to
-            // consume, producing an IRQ9 "nobody cared" storm.
-            self.pm().write16(pmio::PM1_STS, 0xffff);
-            self.pm().write32(pmio::ICH7_GPE0_STS, 0xffff_ffff);
+            if !self.resume {
+                // Clear stale ACPI status before enabling SCI/GPE delivery on
+                // cold boot. On S3 resume PM1_STS and GPE0_STS hold the wake
+                // source the OS needs.
+                self.pm().write16(pmio::PM1_STS, 0xffff);
+                self.pm().write32(pmio::ICH7_GPE0_STS, 0xffff_ffff);
+            }
             // GPE0_EN from board config.
             self.pm().write32(pmio::ICH7_GPE0_EN, self.config.gpe0_en);
             // Wake sources that survive S3. RTC and power-button events stay
