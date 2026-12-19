@@ -19,6 +19,7 @@ fstart-core = { path = "../crates/core" }
 fstart-fdt = { path = "../crates/fdt" }
 fstart-ffs = { path = "../crates/ffs" }
 fstart-image-build = { path = "../crates/image-build" }
+fstart-pci = { path = "../crates/pci" }
 zerocopy = "0.8"
 
 [[bin]]
@@ -45,6 +46,13 @@ bench = false
 [[bin]]
 name = "fdt_patch"
 path = "fuzz_targets/fdt_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "option_rom"
+path = "fuzz_targets/option_rom.rs"
 test = false
 doc = false
 bench = false
