@@ -54,10 +54,12 @@ pub trait SmiControl {
     /// Set (`true`) or clear the chipset's ACPI mode (`SCI_EN`).
     fn set_acpi_mode(&self, enabled: bool);
     /// Mask every chipset SMI source while the shared relocation stub is live
-    /// and return the enables to restore.
-    fn quiesce_for_relocation(&self) -> Self::EnableState;
-    /// Enable the permanent SMI sources.
-    fn enable_permanent_smi(&self, previous: Self::EnableState);
+    /// and return the enables to restore. `PM1_STS` and `GPE0_STS` are cleared
+    /// only when `clear_wake_status` is true (cold boot).
+    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> Self::EnableState;
+    /// Enable the permanent SMI sources. `PM1_STS` and `GPE0_STS` are cleared
+    /// only when `clear_wake_status` is true (cold boot).
+    fn enable_permanent_smi(&self, previous: Self::EnableState, clear_wake_status: bool);
     /// Lock the global SMI enable after programming permanent sources.
     /// Confirm both the lock and the global enable by readback.
     fn lock_permanent_smi(&self) -> bool;
@@ -219,6 +221,7 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
             smi: self.smi,
             name: self.name,
             previous: result?,
+            resume: self.resume,
         })
     }
 
@@ -284,7 +287,7 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
         // default-SMBASE callback. Relocation itself uses LAPIC self-SMIs.
         // Any later installation failure is boot-fatal and deliberately
         // leaves the sources quiesced.
-        let previous_smi_enables = self.smi.quiesce_for_relocation();
+        let previous_smi_enables = self.smi.quiesce_for_relocation(!self.resume);
         unsafe {
             fstart_smm::install_default_relocation_callback_stub(
                 image,
@@ -395,12 +398,13 @@ pub struct RelocatedSmm<'a, SB: SmiControl> {
     name: &'static str,
     smi: &'a SB,
     previous: SB::EnableState,
+    resume: bool,
 }
 
 impl<SB: SmiControl> RelocatedSmm<'_, SB> {
     /// Enable and lock permanent SMI sources and smoke-test every CPU's entry.
     pub fn activate(self, mp: &MpHandle) -> Result<(), IntelSmmError> {
-        self.smi.enable_permanent_smi(self.previous);
+        self.smi.enable_permanent_smi(self.previous, !self.resume);
         if !self.smi.lock_permanent_smi() {
             return Err(IntelSmmError::SmiLockFailed);
         }

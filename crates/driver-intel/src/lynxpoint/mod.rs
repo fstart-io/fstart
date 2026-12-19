@@ -955,12 +955,12 @@ impl SmiControl for LynxPoint {
         self.smi().set_acpi_mode(v);
     }
 
-    fn quiesce_for_relocation(&self) -> Self::EnableState {
-        self.smi().quiesce_for_relocation()
+    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> Self::EnableState {
+        self.smi().quiesce_for_relocation(clear_wake_status)
     }
 
-    fn enable_permanent_smi(&self, v: Self::EnableState) {
-        self.smi().enable_permanent_smi(v);
+    fn enable_permanent_smi(&self, v: Self::EnableState, clear_wake_status: bool) {
+        self.smi().enable_permanent_smi(v, clear_wake_status);
     }
 
     fn lock_permanent_smi(&self) -> bool {

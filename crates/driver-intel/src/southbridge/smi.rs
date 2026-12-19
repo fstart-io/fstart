@@ -338,13 +338,17 @@ impl IchSmi {
         self.pm.read16(pmio::PM1_CNT) & pmio::SCI_EN as u16 != 0
     }
 
-    /// coreboot `smm_southbridge_clear_state()`: clear every W1C status
-    /// register so no stale event fires once SMIs are enabled.
-    pub fn clear_status(&self) {
+    /// coreboot `smm_southbridge_clear_state()`: clear W1C status registers so
+    /// no stale event fires once SMIs are enabled. `PM1_STS` and `GPE0_STS`
+    /// hold the wake source on S3 resume and are cleared only when
+    /// `clear_wake_status` is true.
+    pub fn clear_status(&self, clear_wake_status: bool) {
         self.pm.reset_smi_status();
-        self.pm.reset_pm1_status();
+        if clear_wake_status {
+            self.pm.reset_pm1_status();
+            self.gpe0.clear_status(&self.pm);
+        }
         self.pm.tco().reset_tco_status();
-        self.gpe0.clear_status(&self.pm);
         self.gpe0.alt.acknowledge(&self.pm, self.sleep.gpio_base);
     }
 }
@@ -369,7 +373,7 @@ impl SmiControl for IchSmi {
         }
     }
 
-    fn quiesce_for_relocation(&self) -> SmiEnableState {
+    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> SmiEnableState {
         // Block chipset-originated SMIs before changing individual source
         // enables. PM1_CNT is deliberately untouched so SCI_EN is preserved.
         let smi = self.pm.read32(pmio::SMI_EN);
@@ -396,7 +400,7 @@ impl SmiControl for IchSmi {
             .alt
             .access(&self.pm, self.sleep.gpio_base, false, Some(0));
         if self.gpe0.alt == AltGpi::Legacy || smi & pmio::APMC_EN == 0 {
-            self.clear_status();
+            self.clear_status(clear_wake_status);
         }
         // LAPIC self-SMIs do not depend on a chipset source bit. Keep only the
         // global gate and EOS set while the shared relocation stub is live.
@@ -422,10 +426,10 @@ impl SmiControl for IchSmi {
             && self.pm.read32(pmio::SMI_EN) & pmio::GBL_SMI_EN != 0
     }
 
-    fn enable_permanent_smi(&self, previous: SmiEnableState) {
+    fn enable_permanent_smi(&self, previous: SmiEnableState, clear_wake_status: bool) {
         let lpt = self.gpe0.alt != AltGpi::Legacy;
         if !lpt || previous.smi & pmio::APMC_EN == 0 {
-            self.clear_status();
+            self.clear_status(clear_wake_status);
         }
         let previous = self.permanent_policy(previous);
         let gpe0_en = self.gpe0.enable_offset();

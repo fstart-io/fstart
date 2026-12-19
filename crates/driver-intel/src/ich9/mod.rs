@@ -690,8 +690,10 @@ impl IntelIch9 {
         self.pm().write32(GPE0_EN_ICH9, self.config.gpe0_en);
         self.pm()
             .write16(pmio::ALT_GP_SMI_EN, self.config.alt_gp_smi_en);
-        let sts = self.pm().read16(pmio::PM1_STS);
-        self.pm().write16(pmio::PM1_STS, sts);
+        if !self.resume {
+            let sts = self.pm().read16(pmio::PM1_STS);
+            self.pm().write16(pmio::PM1_STS, sts);
+        }
         let mut throttle = self.pm().read32(0x10);
         throttle &= !(7 << 5);
         throttle |= (u32::from(self.config.throttle_duty & 7)) << 5;
@@ -1299,11 +1301,11 @@ impl crate::southbridge::smi::SmiControl for IntelIch9 {
     fn set_acpi_mode(&self, enabled: bool) {
         self.smi().set_acpi_mode(enabled);
     }
-    fn quiesce_for_relocation(&self) -> Self::EnableState {
-        self.smi().quiesce_for_relocation()
+    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> Self::EnableState {
+        self.smi().quiesce_for_relocation(clear_wake_status)
     }
-    fn enable_permanent_smi(&self, previous: Self::EnableState) {
-        self.smi().enable_permanent_smi(previous);
+    fn enable_permanent_smi(&self, previous: Self::EnableState, clear_wake_status: bool) {
+        self.smi().enable_permanent_smi(previous, clear_wake_status);
     }
     fn lock_permanent_smi(&self) -> bool {
         self.smi().lock_permanent_smi()
