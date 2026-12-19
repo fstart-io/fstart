@@ -882,13 +882,13 @@ fn debug_port_offset(cap: LocalRegisterCopy<u32, DebugCapability::Register>) -> 
 }
 
 fn wait(mut ready: impl FnMut() -> bool, milliseconds: usize) -> Result<(), ServiceError> {
-    for _ in 0..milliseconds {
-        if ready() {
-            return Ok(());
-        }
-        fstart_arch::udelay(1000);
-    }
-    Err(ServiceError::Timeout)
+    fstart_core::services::poll_tries(
+        &mut fstart_arch::x86::Udelay,
+        milliseconds as u32,
+        1000,
+        || ready().then_some(()),
+    )
+    .ok_or(ServiceError::Timeout)
 }
 
 impl ConsoleDevice for EhciDebug {

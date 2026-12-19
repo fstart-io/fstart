@@ -83,13 +83,10 @@ impl Ec {
 
     #[inline(always)]
     fn wait(&self, expected: FieldValue<u8, EC_STATUS::Register>) -> bool {
-        for _ in 0..TIMEOUT_US {
-            if self.status_register().matches_all(expected) {
-                return true;
-            }
-            fstart_arch::udelay(1);
-        }
-        false
+        fstart_core::services::poll_tries(&mut fstart_arch::x86::Udelay, TIMEOUT_US, 1, || {
+            self.status_register().matches_all(expected).then_some(())
+        })
+        .is_some()
     }
 
     #[inline(always)]

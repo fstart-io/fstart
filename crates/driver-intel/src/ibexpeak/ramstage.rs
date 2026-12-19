@@ -248,15 +248,7 @@ impl IntelIbexPeak {
 
     /// coreboot `setup_i8259()` and the IRQ9 (SCI) level trigger.
     fn setup_i8259(&self) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        // SAFETY: legacy PIC ports, serialized ramstage init.
-        unsafe {
-            fstart_arch::x86::legacy_pc::initialize_pic(0x20, 0x28);
-            fstart_core::pio::outb(0x21, 0xfb);
-            fstart_core::pio::outb(0xa1, 0xff);
-            let elcr2 = fstart_core::pio::inb(0x4d1);
-            fstart_core::pio::outb(0x4d1, elcr2 | (1 << 1));
-        }
+        crate::southbridge::ich::init_i8259_sci_irq9();
     }
 
     /// coreboot `pch_fixups()`: DMI ASPM in the PCH.

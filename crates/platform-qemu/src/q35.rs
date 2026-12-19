@@ -278,12 +278,9 @@ impl Q35HostBridge {
     }
 
     fn setup_legacy_pc_timers(&self) {
-        // SAFETY: standard PC-compatible PIC/PIT/CMOS ports on Q35.
+        fstart_arch::x86::legacy_pc::setup_i8259();
+        // SAFETY: standard PC-compatible PIT/CMOS ports on Q35.
         unsafe {
-            fstart_arch::x86::legacy_pc::initialize_pic(0x20, 0x28);
-            fstart_core::pio::outb(0xa1, 0xff);
-            fstart_core::pio::outb(0x21, 0xfb);
-
             fstart_core::pio::outb(0x43, 0x36);
             fstart_core::pio::outb(0x40, 0x00);
             fstart_core::pio::outb(0x40, 0x00);
