@@ -473,6 +473,7 @@ impl DieInit for Picasso {
     fn smi(_: &Ctx<'_, Self>, _: &State) -> smi::Config {
         smi::Config {
             ports: sandstone::ACPI_PORTS,
+            command: smi::APM_CNT,
             acpi_enable: smi::ACPI_ENABLE,
             acpi_disable: smi::ACPI_DISABLE,
             gevents: 0,
