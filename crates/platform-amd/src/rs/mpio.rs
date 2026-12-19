@@ -196,7 +196,7 @@ pub async fn train<V: Variant>(
     for &(ios, wrapper) in &wrappers {
         for (index, value) in strap::AER {
             controller
-                .write_strap(ios, wrapper, index, value, timer)
+                .write_strap(strap::instance(ios, wrapper), index, value, timer)
                 .await
                 .map_err(|_| "MPIO straps")?;
         }
