@@ -32,7 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "stage-turin" => [0xb020, 0xb021, 0xb110],
             _ => return Err("unknown SP5 stage".into()),
         };
-        let Firmware::Packed { files, .. } = &half.firmware;
+        let Firmware::Packed { files, .. } = &half.firmware else {
+            return Err("expected packed PSP firmware".into());
+        };
         for file in &files.psp {
             bundle
                 .files

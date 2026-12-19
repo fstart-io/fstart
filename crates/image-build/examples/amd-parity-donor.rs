@@ -63,7 +63,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("expected one SoC".into());
             };
             let window = image.ffs.take().ok_or("missing FFS window")?;
-            let Firmware::Packed { files, .. } = &image.firmware;
+            let Firmware::Packed { files, .. } = &image.firmware else {
+                return Err("expected packed PSP firmware".into());
+            };
             let blobs = image
                 .bindings()?
                 .iter()
