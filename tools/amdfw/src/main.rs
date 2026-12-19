@@ -277,7 +277,7 @@ fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
             "{label}={:#x} header=v{} mode={} entries={}",
             dir.offset,
             dir.header.version(),
-            dir.header.address_mode(),
+            dir.header.address_mode() as u8,
             dir.entries.len()
         );
         for entry in dir.entries {

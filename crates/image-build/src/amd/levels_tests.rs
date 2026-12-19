@@ -2,7 +2,7 @@
 use super::*;
 use fstart_amdfw_format::{
     Flash, Profile,
-    directory::{Directory, Levels},
+    directory::{AddressMode, Directory, Levels},
 };
 
 const SLOTS: [BiosDirectorySlot; 3] = [
@@ -156,11 +156,17 @@ fn the_boot_roms_find_both_levels_of_every_generation() {
 
         // Generation specifics of the EFS and the directory headers.
         let expected = match slot {
-            BiosDirectorySlot::Family17hModel00 => {
-                (u32::MAX, 0xff00_0000 + bios.level1.offset as u32, 0)
-            }
-            BiosDirectorySlot::Family17hModel30 => (0xffff_fffe, bios.level1.offset as u32, 0),
-            _ => (0xffff_fffc, bios.level1.offset as u32, 1),
+            BiosDirectorySlot::Family17hModel00 => (
+                u32::MAX,
+                0xff00_0000 + bios.level1.offset as u32,
+                AddressMode::Physical,
+            ),
+            BiosDirectorySlot::Family17hModel30 => (
+                0xffff_fffe,
+                bios.level1.offset as u32,
+                AddressMode::Physical,
+            ),
+            _ => (0xffff_fffc, bios.level1.offset as u32, AddressMode::Flash),
         };
         assert_eq!(header.generation.get(), expected.0);
         assert_eq!(header.bios_directory(slot), Some(u64::from(expected.1)));

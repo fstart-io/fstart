@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
-use directory::{BiosEntry, PspEntry, bios, fletcher32};
+use directory::{AddressMode, BiosEntry, PspEntry, bios, fletcher32};
 use efs::{BiosDirectorySlot as Slot, Efs};
 use std::{vec, vec::Vec};
 use zerocopy::{FromBytes, IntoBytes};
@@ -124,6 +124,8 @@ fn physical_image_table_slot_and_entry_override_modes() {
         Ok(0x52000)
     );
     assert_eq!(flash.resolve(2 << 62 | 0x2000, 1, 0x40000), Ok(0x42000));
+    // An entry's own mode wins over the table's, also a lower one.
+    assert_eq!(flash.resolve(1 << 62 | 0x2000, 2, 0x40000), Ok(0x12000));
     assert!(flash.resolve(u64::MAX, 0, 0).is_err());
 }
 #[test]
@@ -149,7 +151,7 @@ fn header_v1_uses_its_own_mode_field_and_extent() {
         .unwrap();
     let dir = dirs.boot();
     assert_eq!(dir.header.version(), 1);
-    assert_eq!(dir.header.address_mode(), 2);
+    assert_eq!(dir.header.address_mode(), AddressMode::Table);
     assert_eq!(dir.extent(), Ok(0x32000..0x33000));
     assert_eq!(dir.range(&dir.entries[0]), Ok(0x33000..0x33100));
 }
@@ -321,7 +323,7 @@ fn level2_first_lookup() {
         Err(Error::MissingDirectory)
     ));
     let dirs = flash.bios_directories_checked(Slot::Family19h).unwrap();
-    assert_eq!(dirs.level1.header.address_mode(), 1);
+    assert_eq!(dirs.level1.header.address_mode(), AddressMode::Flash);
     let (dir, apob) = dirs.find(bios::APOB, None, None).unwrap();
     assert_eq!(apob.destination(), 0x3000_0000);
     assert_eq!(dir.offset, 0x31000, "only in L1");

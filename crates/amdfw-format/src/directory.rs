@@ -3,6 +3,7 @@
 //! #55758); packing policy lives in its caller.
 use crate::{Error, Flash};
 use core::ops::Range;
+use tock_registers::fields::FieldValue;
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 use zerocopy::little_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
@@ -50,6 +51,49 @@ register_bitfields![u32,
         MODE OFFSET(24) NUMBITS(2) []
     ]
 ];
+register_bitfields![u64,
+    /// The address of a directory entry (PSP entry +0x08, BIOS entry
+    /// +0x08; 64 bits).
+    pub Address [
+        /// An address or an offset, as the mode says.
+        LOCATION OFFSET(0) NUMBITS(62) [],
+        /// The mode of this entry alone, which an entry of a
+        /// table-relative directory may have.
+        MODE OFFSET(62) NUMBITS(2) [
+            /// Its table's.
+            Inherited = 0,
+            Flash = 1,
+            Table = 2,
+            Slot = 3
+        ]
+    ]
+];
+/// What the addresses of a directory's entries are relative to (AMD
+/// #55758): the mode of the table, in its header. An entry of a
+/// table-relative directory may have another of its own
+/// ([`Address::MODE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressMode {
+    /// An address of the flash's mapping below 4 GiB.
+    Physical = 0,
+    /// An offset into the flash.
+    Flash = 1,
+    /// An offset from the table of the entry's directory.
+    Table = 2,
+    /// An offset into the image slot.
+    Slot = 3,
+}
+impl AddressMode {
+    /// The mode in the two-bit field of a header.
+    const fn from_field(field: u32) -> Self {
+        match field {
+            0 => Self::Physical,
+            1 => Self::Flash,
+            2 => Self::Table,
+            _ => Self::Slot,
+        }
+    }
+}
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 pub struct Header {
@@ -62,14 +106,12 @@ impl Header {
     pub fn version(&self) -> u8 {
         (self.additional.get() >> 31) as u8
     }
-    pub fn address_mode(&self) -> u8 {
-        if self.version() == 0 {
+    pub fn address_mode(&self) -> AddressMode {
+        AddressMode::from_field(if self.version() == 0 {
             LocalRegisterCopy::<u32, Info0::Register>::new(self.additional.get()).read(Info0::MODE)
-                as u8
         } else {
             LocalRegisterCopy::<u32, Info1::Register>::new(self.additional.get()).read(Info1::MODE)
-                as u8
-        }
+        })
     }
     pub fn directory_size(&self) -> usize {
         let blocks = if self.version() == 0 {
@@ -143,6 +185,14 @@ impl BiosEntry {
             source: source.into(),
             destination: destination.into(),
         }
+    }
+    /// The source without the entry's own mode: an address or an offset.
+    pub fn location(&self) -> u64 {
+        LocalRegisterCopy::<u64, Address::Register>::new(self.source.get()).read(Address::LOCATION)
+    }
+    /// Set the fields of the source `source` names; the others stay.
+    pub fn modify_source(&mut self, source: FieldValue<u64, Address::Register>) {
+        self.source.set(source.modify(self.source.get()));
     }
     pub fn reset(&self) -> bool {
         self.flags & Self::RESET != 0
@@ -300,7 +350,7 @@ impl<'a, E: Entry> Directory<'a, E> {
                 .ok_or(Error::Address(source))?
         } else {
             self.flash
-                .resolve(source, self.header.address_mode(), self.offset)?
+                .resolve(source, self.header.address_mode() as u8, self.offset)?
         };
         let end = start
             .checked_add(entry.size() as usize)

@@ -15,8 +15,9 @@ pub mod efs;
 pub mod microcode;
 
 use core::ops::Range;
-use directory::{BiosEntry, Directory, Entry, Levels, PspEntry};
+use directory::{Address, BiosEntry, Directory, Entry, Levels, PspEntry};
 use efs::{BiosDirectorySlot, Efs};
+use tock_registers::LocalRegisterCopy;
 use zerocopy::FromBytes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,11 +167,17 @@ impl<'a> Flash<'a> {
         let start = self.offset(address)?;
         self.bytes.get(start..start.checked_add(size as usize)?)
     }
-    /// Resolve the effective directory/entry mode (AMD #55758): the higher
-    /// of the entry override and directory mode. Value entries are not addresses.
+    /// Resolve an address with the effective mode (AMD #55758): the entry's
+    /// own mode (bits 63:62) when set, else the directory's. Phoenix mode-2
+    /// tables mix table-relative and flash-relative (mode 1) entries. Value
+    /// entries are not addresses.
     pub fn resolve(&self, encoded: u64, directory_mode: u8, table: usize) -> Result<usize, Error> {
-        let mode = directory_mode.max((encoded >> 62) as u8);
-        let address = encoded & !(3u64 << 62);
+        let entry = LocalRegisterCopy::<u64, Address::Register>::new(encoded);
+        let mode = match entry.read(Address::MODE) as u8 {
+            0 => directory_mode,
+            own => own,
+        };
+        let address = entry.read(Address::LOCATION);
         let raw = usize::try_from(address).map_err(|_| Error::Address(encoded))?;
         let offset = match mode {
             0 => {
