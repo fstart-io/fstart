@@ -13,6 +13,7 @@ struct Ports {
     submitted: bool,
     result: u8,
     flags: u8,
+    memmap: u16,
     stale: bool,
     status_reads: usize,
 }
@@ -28,6 +29,7 @@ impl Ports {
             submitted: false,
             result: 0,
             flags: 2,
+            memmap: MEMMAP,
             stale: false,
             status_reads: 0,
         }
@@ -48,11 +50,13 @@ impl Io for Ports {
                 self.stale = false;
                 self.result
             }
-            0x920 => b'E',
-            0x921 => b'C',
-            0x927 => self.flags,
             0x800..=0x8ff => self.packet[usize::from(port - PACKET)],
-            _ => 0xff,
+            _ => match port.wrapping_sub(self.memmap) {
+                0x20 => b'E',
+                0x21 => b'C',
+                0x27 => self.flags,
+                _ => 0xff,
+            },
         }
     }
     fn write8(&mut self, port: u16, value: u8) {
@@ -420,4 +424,71 @@ fn event_masks_are_their_own_commands_with_a_32_bit_mask() {
     assert_eq!(&requests[0][6..], &[4, 0, 1, 0, 0, 0x10]);
     assert_eq!(&requests[1][2..4], &0x8eu16.to_le_bytes());
     assert_eq!(&requests[1][8..], &[0; 4]);
+}
+
+#[test]
+fn framework_ec_is_found_at_its_memory_map_and_told_non_acpi_before_its_masks() {
+    // Nothing for the mode, no unified masks among the features.
+    let mut ports = Ports::new(&[&[], &[0; 8]]);
+    ports.memmap = framework::MEMMAP;
+    let mut ec = framework::Ec::discover(ports).unwrap();
+    let events = framework::Events {
+        sci: HostEvent::LidOpen.mask(),
+        wake: HostEvent::PowerButton.mask(),
+    };
+    ec.boot(events, &ManualTimer::new()).unwrap();
+    let requests = &ec.io.requests;
+    let commands: Vec<u16> = requests
+        .iter()
+        .map(|request| u16::from_le_bytes([request[2], request[3]]))
+        .collect();
+    assert_eq!(commands, [0x3e07, 0x0d, 0x8b, 0x8e]);
+    assert_eq!(&requests[2][8..], &events.sci.to_le_bytes());
+    assert_eq!(&requests[3][8..], &events.wake.to_le_bytes());
+}
+
+#[test]
+fn framework_mode_switch_in_smm_leaves_no_late_response_for_the_next_smi() {
+    /// An EC that answers only after `busy` polls of a sent command.
+    struct Slow<'a> {
+        ports: &'a mut Ports,
+        busy: usize,
+    }
+    impl Io for Slow<'_> {
+        fn read8(&mut self, port: u16) -> u8 {
+            if port == STATUS && self.ports.submitted && self.ports.timeout {
+                match self.busy.checked_sub(1) {
+                    Some(left) => self.busy = left,
+                    None => (self.ports.timeout, self.ports.stale) = (false, true),
+                }
+            }
+            self.ports.read8(port)
+        }
+        fn write8(&mut self, port: u16, value: u8) {
+            self.ports.write8(port, value);
+        }
+    }
+    let mut ports = Ports::new(&[]);
+    ports.memmap = framework::MEMMAP;
+    ports.timeout = true;
+    // Each SMI has an `Ec` of its own. The first one's command is answered
+    // after the 100 polls it gets.
+    let slow = Slow {
+        ports: &mut ports,
+        busy: 150,
+    };
+    let mut ec = framework::Ec::discover(slow).unwrap();
+    assert_eq!(
+        ec.short_set_mode(framework::Mode::Acpi, |_| {}),
+        Err(Error::Timeout)
+    );
+    let next = Slow {
+        ports: &mut ports,
+        busy: 0,
+    };
+    let mut ec = framework::Ec::discover(next).unwrap();
+    assert_eq!(
+        ec.short_set_mode(framework::Mode::NonAcpi, |_| unreachable!()),
+        Ok(())
+    );
 }

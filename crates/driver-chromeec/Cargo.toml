@@ -10,6 +10,7 @@ acpi = ["dep:fstart-acpi", "dep:fstart-acpi-macros"]
 [dependencies]
 zerocopy.workspace = true
 fstart-core.workspace = true
+tock-registers.workspace = true
 fstart-acpi = { workspace = true, optional = true }
 fstart-acpi-macros = { workspace = true, optional = true }
 

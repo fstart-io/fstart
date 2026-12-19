@@ -6,6 +6,7 @@
 #[cfg(feature = "acpi")]
 pub mod acpi;
 mod events;
+pub mod framework;
 pub mod handoff;
 pub use events::EventMasks;
 use fstart_core::services::Timer;
@@ -14,6 +15,28 @@ use zerocopy::{
     byteorder::{LittleEndian, LittleEndian as LE, U16, U32},
 };
 const PACKET: u16 = 0x800;
+/// Where a Chromebook's EC has its memory map in I/O space. Framework's ECs
+/// have it at [`framework::MEMMAP`].
+pub const MEMMAP: u16 = 0x900;
+/// The memory map's identification, "EC".
+const MEMMAP_ID: u16 = 0x20;
+/// The memory map's host command protocols, a bit each.
+const MEMMAP_HOST_CMD_FLAGS: u16 = 0x27;
+/// Whose ChromeEC host interface the EC has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Host {
+    Chromebook,
+    Framework,
+}
+impl Host {
+    /// The I/O port of the EC's memory map.
+    const fn memmap(self) -> u16 {
+        match self {
+            Self::Chromebook => MEMMAP,
+            Self::Framework => framework::MEMMAP,
+        }
+    }
+}
 const STATUS: u16 = 0x204;
 const DATA: u16 = 0x200;
 const TO_HOST: u8 = 1;
@@ -130,13 +153,20 @@ pub struct Ec<I> {
     poisoned: bool,
 }
 impl<I: Io> Ec<I> {
-    /// Discover the host protocol once through the linear EC memory map. `io` must
-    /// own the decoded linear LPC/eSPI windows, NOT a MEC/RTK indirect backend.
-    pub fn discover(mut io: I) -> Result<Self, Error> {
-        if io.read8(0x920) != b'E' || io.read8(0x921) != b'C' {
+    /// Discover the host protocol once through the linear EC memory map at
+    /// [`MEMMAP`]. `io` must own the decoded linear LPC/eSPI windows, NOT a
+    /// MEC/RTK indirect backend.
+    pub fn discover(io: I) -> Result<Self, Error> {
+        Self::discover_at(io, Host::Chromebook)
+    }
+
+    /// [`Self::discover`] through the memory map of `host`.
+    fn discover_at(mut io: I, host: Host) -> Result<Self, Error> {
+        let memmap = host.memmap();
+        if io.read8(memmap + MEMMAP_ID) != b'E' || io.read8(memmap + MEMMAP_ID + 1) != b'C' {
             return Err(Error::Unavailable);
         }
-        let flags = io.read8(0x927);
+        let flags = io.read8(memmap + MEMMAP_HOST_CMD_FLAGS);
         if flags == 0xff {
             return Err(Error::Unavailable);
         }
@@ -550,7 +580,8 @@ pub struct NativeIo {
 }
 impl NativeIo {
     /// # Safety
-    /// Ring0, live linear LPC/eSPI EC mapping for200/204,800..8ff,900..9fe;
+    /// Ring0, live linear LPC/eSPI EC mapping for 200/204, 800..8ff and the
+    /// memory map (900..9fe, or [`framework::IO`] for a Framework EC);
     /// exclusive serialized EC access, including AP/SMM paths. OSPM must finish
     /// all multi-byte ACPI and host transactions, consume the replies and stop
     /// issuing requests before an SMM handoff. Idle status alone cannot prove
