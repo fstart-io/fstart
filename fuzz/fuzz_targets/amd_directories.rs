@@ -91,4 +91,8 @@ fuzz_target!(|input: &[u8]| {
     for patch in microcode::patches(data).flatten() {
         let _ = microcode::equivalence_id(patch);
     }
+    if let Some(patch) = microcode::unwrap_signed(data) {
+        assert!(patch.len() < data.len());
+        let _ = microcode::equivalence_id(patch);
+    }
 });

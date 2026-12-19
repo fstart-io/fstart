@@ -4,6 +4,8 @@
 //! follows from the CPU it is for, which its header names (the equivalence
 //! ID at +0x18), so one blob can carry the patches of several generations.
 
+use crate::directory::FileHeader;
+
 /// Offset of the processor revision (equivalence) ID in a patch header.
 const EQUIVALENCE_ID: usize = 0x18;
 
@@ -17,6 +19,10 @@ pub const fn patch_size(equivalence_id: u16) -> Option<usize> {
         // Family 19h models 00h-0Fh (Milan) and 10h-1Fh (Genoa).
         // Genoa's installed flat A110 patch is also exactly 5568 bytes.
         0xa0..=0xa1 => Some(0x15c0),
+        // Family 19h models 70h-7Fh: Phoenix, Hawk Point. Their vendors'
+        // BIOS directories carry them in a signed wrapper
+        // ([`unwrap_signed`]) around a 5568-byte patch.
+        0xa7 => Some(0x15c0),
         // Family 19h models A0h-AFh: Siena. NFX BIOS directory type 0x66
         // instances 0..2 are each exactly 5568 bytes (A0 and A2 patches).
         0xaa => Some(0x15c0),
@@ -24,6 +30,21 @@ pub const fn patch_size(equivalence_id: u16) -> Option<usize> {
         0xb0..=0xb1 => Some(0x3820),
         _ => None,
     }
+}
+
+/// The signature after the body of a signed file.
+const SIGNATURE: usize = 0x100;
+
+/// The patch inside a signed BIOS directory 0x66 entry (a [`FileHeader`]
+/// with the signed magic, the flat patch, a signature), `None` if `entry`
+/// is not one. The PSP checks the signature when the vendor BIOS asks it to
+/// (C2P 0x38); the core checks the patch's own signature when it is loaded,
+/// wrapped or not.
+pub fn unwrap_signed(entry: &[u8]) -> Option<&[u8]> {
+    let (header, patch) = FileHeader::split(entry)?;
+    (header.magic == FileHeader::SIGNED
+        && entry.len() == size_of::<FileHeader>() + patch.len() + SIGNATURE)
+        .then_some(patch)
 }
 
 /// The equivalence ID a patch is for.
