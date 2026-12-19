@@ -17,18 +17,19 @@ otherwise; product names (Naples, Rome, ...) do not appear.
 
 | Block | Common | Versions |
 |---|---|---|
-| `df` | registers, `Df` (one node), `Fabric` (every node), `topology`, `plan`, `program`, `map`, `dram` | `v2`/`v3` layouts; `rv`, `zp`, `ssp`, `gn` init; `v4` (RS: its own `Df`, IOS, bus maps, rules); `brh` (Family 1Ah SP5 roots, DRAM domains, window programming) |
-| `nbio` | `iohc`, `ioapic`, `iommu`, `nbif`, `pcie`, `fuse`, `table`, `Nbio` (a root bridge's NBIO) | `rv`, `zp`, `ssp`, `rs` (`Ios`: an IOS's NBIO), `brh` (two-bank IOHC init, IOAPIC, INTx routing, IOMMU) |
-| `smu` | mailbox, thread release | `v9`, `v10`, `v11`, `v13`, `brh` |
-| `dxio` | firmware client, `wire`, `lanes`, `encode`, `ports`, `hotplug`; `mpio` (the MPIO firmware's protocol: `ask`, `ancillary`, `mailbox`, `session`); `ubm` (UBM discovery) | `rv`, `zp` (`zp::sequence`), `ssp`; `rs` (MPIO lane windows, `ports`, `strap`); `brh` (wrappers, two-bank port remap/visibility) |
-| `ccx` | MSRs, microcode, MP, cache, power, the table engine (`table`) and the vendor sequence (`init`), MCA setup and the banks' errors at boot (`mca`), MCA work in SMM: thresholds, their polling in a storm, PFEH (`ras`) | `rv`, `zp`, `rs`, `brh` (Zen 5 APIC layout and launch order); `tables::{zp, ssp, gn, rs}` |
-| `fch` | one handle for every FCH (`FchHw`, FCH 0 as `Native`), one register set per block, the SMI dispatcher and its periodic SMI (`smi`) and sleep path (`sx`), the SP3 vendor tasks (`tasks`) | `sandstone`, `taishan`, `huashan`, `songshan` |
-| `psp`, `apob` | C2P mailbox and commands, the P2C mailbox an SMM handler answers (`p2c`), the APOB (with the ABL's event log and the errors in it, `apob::event`, and what says whether the flash copy the ABL restores the memory training from is this boot's, `apob::restore`) | `psp::ras` (Rome's RAS-EINJ commands), `psp::einj` (the RS PSP's own EINJ service), `apob::rs` (the RS records that differ from Milan's), `apob::brh` (Brh core map, IOS order, memory map), `apob::ddr5` (the DDR5 SPD records and the DIMM inventory of the dies that store them) |
+| `df` | registers, `Df` (one node), `Fabric` (every node), `topology`, `plan`, `program`, `map`, `dram` | `v2`/`v3` layouts; `rv`, `zp`, `ssp`, `gn` init; `v4` (RS: its own `Df`, IOS, bus maps, rules; a node with fewer MMIO rules, `MmioRules`, as the Phoenix die's); `brh` (Family 1Ah SP5 roots, DRAM domains, window programming) |
+| `nbio` | `iohc`, `ioapic`, `iommu`, `nbif`, `pcie`, `fuse`, `table`, `Nbio` (a root bridge's NBIO) | `rv`, `zp`, `ssp`, `phx`, `rs` (`Ios`: an IOS's NBIO), `brh` (two-bank IOHC init, IOAPIC, INTx routing, IOMMU) |
+| `smu` | mailbox, thread release | `v9`, `v10`, `v11`, `v13`, `v13_0_4` (the Phoenix die), `brh` |
+| `dxio` | firmware client, `wire`, `lanes`, `encode`, `ports`, `hotplug`; `mpio` (the MPIO firmware's protocol: `ask`, `ancillary`, `mailbox`, `session`); `ubm` (UBM discovery) | `rv`, `zp` (`zp::sequence`), `ssp`; `rs` (MPIO lane windows, `ports`, `strap`); `phx` (the Phoenix die's MPIO: lane mapping, straps and their lists, the PCIe registers around its phases, post-training commands); `brh` (wrappers, two-bank port remap/visibility) |
+| `ccx` | MSRs, microcode, MP, cache, power, the table engine (`table`) and the vendor sequence (`init`), MCA setup and the banks' errors at boot (`mca`), MCA work in SMM: thresholds, their polling in a storm, PFEH (`ras`) | `rv`, `zp`, `rs`, `brh` (Zen 5 APIC layout and launch order); `phx` (the Phoenix die's Zen 4 cores: their silicon revisions, AP release and per-thread init); `tables::{zp, ssp, gn, rs, brh, phx}` |
+| `fch` | one handle for every FCH (`FchHw`, FCH 0 as `Native`), one register set per block, the SMI dispatcher and its periodic SMI (`smi`) and sleep path (`sx`), the SP3 vendor tasks (`tasks`), the guard register and the SMU's configuration update of the FCHs whose xHCIs the SMU sets up (`usb`) | `sandstone`, `taishan`, `huashan`, `songshan`, `tacoma` (the Phoenix die: pads, UARTs, AOAC devices, the reset tasks, the USB setup) |
+| `psp`, `apob` | C2P mailbox and commands, the P2C mailbox an SMM handler answers (`p2c`), the APOB (with the ABL's event log and the errors in it, `apob::event`, and what says whether the flash copy the ABL restores the memory training from is this boot's, `apob::restore`) | `psp::ras` (Rome's RAS-EINJ commands), `psp::einj` (the RS PSP's own EINJ service), `apob::rs` (the RS records that differ from Milan's), `apob::brh` (Brh core map, IOS order, memory map), `apob::phx` (the Phoenix die's core map), `apob::ddr5` (the DDR5 SPD records and the DIMM inventory of the dies that store them) |
 
 `cpu::Silicon` (`Zp`, `Ssp`, `Gn`) is what IP code tells apart when a
 sequence depends on the die; everything a SoC decides is an argument or a
 policy value. What a block needs to know of the chip it is part of is the
-`soc::Soc` trait, which the platform's SoCs implement. `testing` holds the
+`soc::Soc` trait, which the platform's SoCs implement, and `dxio::DxioSoc`
+that of the SoCs whose SMU runs the DXIO firmware. `testing` holds the
 host models of the dies.
 
 driver-amd has no features for SoCs or IP versions: it builds every block,
@@ -43,7 +44,7 @@ separate feature.
 ## platform-amd: SoCs
 
 One module per SoC: `picasso`, `zeppelin`, `naples`, `rome`, `milan`,
-`genoa`, `siena`, `turin`.
+`genoa`, `siena`, `turin`, and `phoenix`.
 A SoC module says which IP versions it runs, in which order
 (`soc::Init`), with which constants (ECAM, layout, APOB, packages), and
 what the flow needs of it beyond the silicon (`flow::Soc`). SoCs that share
@@ -68,16 +69,17 @@ routes the DF's VGA window to its root bridge, `Init::route_legacy_vga`,
 and a video ROM is posted on it), SMM installation (`tseg`) and its
 handler (`smm`: one SMRAM configuration and installer, the handler on the
 driver's SMI dispatcher, which a SoC with SMM work of its own extends, as
-`sp3::smm` and `rs::smm` do, what the PSP needs of SMM for the SoCs
+`sp3::smm`, `rs::smm` and `phoenix::smm` do, what the PSP needs of SMM for the SoCs
 that register with it, `smm::psp`, and the machine-check handler of the
 SoCs that run one, `smm::ras`), options (`options`), measured boot
 (`tpm`), memory context restore (`restore`: the ABL's training kept in the
 flash's APOB NV entry and signed off in CMOS, for the SoCs whose ABL then
-skips training, the RS SoCs and Turin), the ACPI tables (`acpi::install`, from what the SoC gathers; the
+skips training, the RS SoCs, Turin, and Phoenix), the ACPI tables (`acpi::install`, from what the SoC gathers; the
 HEST and the BERT of the last boot's machine checks and of the ABL's
 errors, `acpi::apei`) and the SMBIOS
 builder, and the host build plan (`host`, with the image kinds
-`host::single`, `host::dual` and the paired SP5 flash).
+`host::single`, `host::dual`, the paired SP5 flash and `host::vendor`, the
+image that keeps a vendor image's PSP firmware, for Phoenix).
 
 A board implements `board::Board`: its name, the SoCs it carries, its CPU
 ceiling, its TPM and BMC hooks, its RAS policy (whether its BMC channel
