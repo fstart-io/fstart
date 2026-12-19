@@ -15,6 +15,7 @@ pub mod df;
 pub mod dxio;
 pub mod fch;
 pub mod gfx;
+pub mod hda;
 pub mod nbio;
 pub mod psp;
 pub mod smn;
