@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
-use directory::{AddressMode, BiosEntry, PspEntry, bios, fletcher32};
+use directory::{AddressMode, BiosEntry, Directory, PspEntry, bios, fletcher32};
 use efs::{BiosDirectorySlot as Slot, Efs};
 use std::{vec, vec::Vec};
 use zerocopy::{FromBytes, IntoBytes};
@@ -96,6 +96,26 @@ fn ancillary_blob_is_kept_only_below_the_directories() {
         check(&image),
         Err(Error::AncillaryPointer(0x33800))
     ));
+}
+#[test]
+fn ancillary_blob_of_an_efs_without_directories_ends_with_the_image() {
+    let slot = Slot::Family17hModel00;
+    let mut image = image(slot);
+    let mut efs = Efs::erased();
+    efs.generation.set(0xffff_fffc);
+    efs.xhci.set(0x21000);
+    image[0x20000..0x20060].copy_from_slice(efs.as_bytes());
+    let mut blobs = Vec::new();
+    let visited = Flash::new(&image)
+        .with_profile(Profile::for_slot(slot))
+        .visit(slot, |range, extent| {
+            if let Extent::Ancillary { bounded, .. } = extent {
+                blobs.push((range, bounded));
+            }
+            Ok(())
+        });
+    assert_eq!(blobs, [(0x21000..image.len(), false)]);
+    assert_eq!(visited, Err(Error::MissingDirectory));
 }
 #[test]
 fn present_invalid_l2_is_not_absent() {
@@ -219,7 +239,7 @@ fn other_efs_bios_slots_are_preserved() {
 }
 
 #[test]
-fn psp_bios_table_links_are_traversed_and_recovery_is_not_guessed() {
+fn psp_bios_table_links_are_traversed_and_recovery_needs_an_image_slot_header() {
     let mut image = image(Slot::Family19h);
     put(
         &mut image,
@@ -266,10 +286,80 @@ fn psp_bios_table_links_are_traversed_and_recovery_is_not_guessed() {
             0x34000,
         )],
     );
+    // A recovery entry is followed to its image slot header, never guessed.
     assert_eq!(
         Flash::new(&image).validate_prefix(Slot::Family19h, image.len(), None),
-        Err(Error::UnsupportedTopology(0x48))
+        Err(Error::Checksum(0x34000))
     );
+}
+
+/// The image slots of Phoenix: its PSP ID.
+const PHOENIX: ImageSlots = ImageSlots {
+    psp_id: 0xbc0d_0400,
+};
+
+/// Vendor images that boot through image slot headers, read whole.
+#[test]
+#[ignore = "requires the vendor images in FSTART_PHOENIX_DONORS"]
+fn image_slot_headers_select_the_psp_level2_and_its_bios_table() {
+    let donors = std::env::var_os("FSTART_PHOENIX_DONORS").expect("set FSTART_PHOENIX_DONORS");
+    let count =
+        |dir: Directory<'_, BiosEntry>, kind| dir.entries.iter().filter(|e| e.kind == kind).count();
+    // (image, booted PSP level 2, its BIOS directory, reset image
+    // instances, microcode entries).
+    let rows = [
+        ("k11-260514.bin", 0x85000, 0x48_4000, 2, 6),
+        ("fw16-amd7040-4.05.bin", 0xc5000, 0x4c_4000, 2, 6),
+    ];
+    for (name, level2, bios_table, resets, patches) in rows {
+        let path = std::path::Path::new(&donors).join(name);
+        let image = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let flash = Flash::new(&image).with_profile(Profile::for_source(PHOENIX.into()));
+        assert_eq!(flash.efs_checked().unwrap().0, 0x20000, "{name}");
+        assert_eq!(
+            flash
+                .image_slot_psp_directories(PHOENIX)
+                .unwrap()
+                .boot()
+                .offset,
+            level2,
+            "{name}"
+        );
+        // The EFS of these images has no BIOS directory.
+        assert_eq!(
+            flash.psp_directories().err(),
+            Some(Error::UnsupportedTopology(directory::psp::RECOVERY_A)),
+            "{name}"
+        );
+        let dir = flash.image_slot_bios_directories(PHOENIX).unwrap().boot();
+        assert_eq!(dir.offset, bios_table, "{name}");
+        assert_eq!(count(dir, bios::RESET_IMAGE), resets, "{name}");
+        assert_eq!(count(dir, bios::MICROCODE), patches, "{name}");
+        assert_eq!(
+            flash.validate_prefix(PHOENIX, image.len(), None),
+            Ok(()),
+            "{name}"
+        );
+
+        // With the booted slot's header damaged the recovery copy boots,
+        // and the image is not one to flash.
+        let level1 = flash.image_slot_psp_directories(PHOENIX).unwrap().level1;
+        let booted = level1
+            .image_slots()
+            .flatten()
+            .find(|slot| slot.level2().is_ok_and(|dir| dir.offset == level2))
+            .unwrap();
+        let header = image
+            .windows(size_of::<directory::Ish>())
+            .position(|bytes| bytes == booted.ish.as_bytes())
+            .unwrap();
+        let mut damaged = image.clone();
+        damaged[header + 4] ^= 1;
+        let flash = Flash::new(&damaged).with_profile(Profile::for_source(PHOENIX.into()));
+        let other = flash.image_slot_psp_directories(PHOENIX).unwrap().boot();
+        assert_ne!(other.offset, level2, "{name}");
+        assert!(flash.validate_prefix(PHOENIX, image.len(), None).is_err());
+    }
 }
 
 /// A Milan "Two 16M in 32MB" half: the EFS at 0x20000, `$BHD` with the
@@ -573,7 +663,7 @@ fn genoa_inspection_uses_generation_zero_and_no_implicit_combo_identity() {
     assert_eq!(flash.psp_directories().unwrap().iter().count(), 1);
     assert_eq!(
         flash
-            .bios_directories_checked(Profile::GENOA.bios)
+            .bios_directories_checked(Slot::Family19h)
             .unwrap()
             .iter()
             .count(),

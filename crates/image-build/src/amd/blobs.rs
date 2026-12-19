@@ -18,7 +18,12 @@ use super::{
     assembly::{ApcbFiles, FileBlob, Fixed, FixedEntry, PspFiles},
     levels::Level,
 };
-use fstart_amdfw_format::{Flash, Profile, directory::bios, efs::BiosDirectorySlot, microcode};
+use fstart_amdfw_format::{
+    BiosSource, Flash, Profile,
+    directory::{BiosDirectories, Directory, bios},
+    efs::Efs,
+    microcode,
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -27,8 +32,11 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SocBlobs {
-    /// The EFS field the SoC's PSP takes the BIOS directory from.
-    pub bios_directory: BiosDirectorySlot,
+    /// Where the SoC's PSP finds the BIOS directory: the EFS field it
+    /// takes it from (`"Family19h"`), or, for a SoC that boots through
+    /// image slots, the PSP ID that selects among them
+    /// (`{ psp-id = 0x... }`).
+    pub bios_directory: BiosSource,
     /// `$PSP` + `$PL2` and `$BHD` + `$BL2` instead of a single level.
     #[serde(default = "one")]
     pub levels: u8,
@@ -77,7 +85,7 @@ const fn one() -> u8 {
 impl SocBlobs {
     /// How the SoC's boot ROM reads a flash image.
     pub fn profile(&self) -> Profile {
-        let mut profile = Profile::for_slot(self.bios_directory);
+        let mut profile = Profile::for_source(self.bios_directory);
         if let Some(mask) = self.generation_mask {
             profile.generation_mask = mask;
         } else if self.generation_word.is_some() {
@@ -232,7 +240,8 @@ pub fn board_tables(table: &serde_json::Value) -> Result<Vec<BoardBlobs>, String
 /// The 16 MiB image in `rom` (a flash of several, or the 16 MiB of a
 /// smaller flash's mapping) whose EFS the SoC's boot ROM takes
 /// ([`Flash::efs_checked`]: the generation word's required-clear bits) with
-/// the SoC's BIOS directory. In a flash of several generations a later
+/// the SoC's BIOS directory, if it is the EFS that names it. In a flash of
+/// several generations a later
 /// generation's EFS can satisfy an earlier one's boot ROM too: the half
 /// with exactly the SoC's generation word wins.
 pub fn donor_image<'a>(rom: &'a [u8], soc: &SocBlobs) -> Option<&'a [u8]> {
@@ -241,12 +250,7 @@ pub fn donor_image<'a>(rom: &'a [u8], soc: &SocBlobs) -> Option<&'a [u8]> {
         .chunks(fstart_amdfw_format::HALF_SIZE)
         .filter_map(|image| {
             let (_, efs) = Flash::new(image).with_profile(profile).efs_checked().ok()?;
-            efs.bios_directory(soc.bios_directory)?;
-            let word = efs.generation.get();
-            if soc.generation_word.is_some_and(|expected| word != expected) {
-                return None;
-            }
-            Some((image, word == !profile.generation_mask))
+            names_soc(efs, soc).then_some((image, efs.generation.get() == !profile.generation_mask))
         });
     let mut first = None;
     for (image, exact) in candidates {
@@ -258,6 +262,18 @@ pub fn donor_image<'a>(rom: &'a [u8], soc: &SocBlobs) -> Option<&'a [u8]> {
     first
 }
 
+/// Whether `efs` is the SoC's as far as its table says: with the exact
+/// generation word, if the table has one, and with the BIOS directory, if
+/// the SoC's PSP takes it from the EFS.
+fn names_soc(efs: &Efs, soc: &SocBlobs) -> bool {
+    soc.generation_word
+        .is_none_or(|word| efs.generation.get() == word)
+        && match soc.bios_directory {
+            BiosSource::Efs(slot) => efs.bios_directory(slot).is_some(),
+            BiosSource::ImageSlots(_) => true,
+        }
+}
+
 fn board_donor<'a>(rom: &'a [u8], soc: &SocBlobs, board: &BoardBlobs) -> Option<&'a [u8]> {
     if let Some(half) = board.donor_half {
         if rom.len() != 2 * fstart_amdfw_format::HALF_SIZE {
@@ -266,8 +282,8 @@ fn board_donor<'a>(rom: &'a [u8], soc: &SocBlobs, board: &BoardBlobs) -> Option<
         let image = &rom[half.range()];
         let (offset, efs) = Flash::new(image).with_profile(soc.profile()).efs()?;
         return (offset == soc.efs_offset as usize
-            && Some(efs.generation.get()) == soc.generation_word
-            && efs.bios_directory(soc.bios_directory).is_some()
+            && soc.generation_word.is_some()
+            && names_soc(efs, soc)
             && board.donor_sha256.as_ref().is_none_or(|expected| {
                 let digest = fstart_crypto::digest::hash_sha256(image);
                 let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -459,13 +475,12 @@ pub fn extract(
     board_name: &str,
     rom: &[u8],
 ) -> Result<(Vec<Extracted>, Vec<String>), String> {
-    let slot = soc.bios_directory;
     let flash = Flash::new(rom).with_profile(soc.profile());
     let psp = flash
-        .psp_directories()
+        .psp_directories_from(soc.bios_directory)
         .map_err(|e| format!("vendor PSP directory: {e:?}"))?;
     let bios_dirs = flash
-        .bios_directories_checked(slot)
+        .bios_directories_from(soc.bios_directory)
         .map_err(|e| format!("vendor BIOS directory: {e:?}"))?;
     let mut found = Vec::new();
     let mut missing = Vec::new();
@@ -493,7 +508,7 @@ pub fn extract(
         let Content::File(file) = f.content()? else {
             continue;
         };
-        take(file, level_file(&psp, f, "PSP")?);
+        take(file, level_file(Some(psp.level1), psp.level2, f, "PSP")?);
     }
     let board_entries = match &board.apcb {
         BoardApcb::Entries { entries } => entries.as_slice(),
@@ -503,7 +518,10 @@ pub fn extract(
         let Content::File(file) = f.content()? else {
             continue;
         };
-        take(file, level_file(&bios_dirs, f, "BIOS")?);
+        take(
+            file,
+            level_file(bios_dirs.level1(), bios_dirs.level2(), f, "BIOS")?,
+        );
     }
     if let BoardApcb::Files { instances } = board.apcb {
         for instance in 0..instances {
@@ -514,7 +532,7 @@ pub fn extract(
             };
             take(
                 &apcb_file(board_name, instance),
-                level_file(&bios_dirs, &apcb, "BIOS")?,
+                level_file(bios_dirs.level1(), bios_dirs.level2(), &apcb, "BIOS")?,
             );
         }
     }
@@ -531,17 +549,19 @@ pub fn extract(
     Ok((found, missing))
 }
 
-/// The file of entry `f` in the levels its table puts it in: level 2
-/// first for both, as the PSP looks it up.
+/// The file of entry `f` in the levels its table puts it in, of the
+/// directories `level1` and `level2` an image has: level 2 first for both,
+/// as the PSP looks it up.
 fn level_file<'a, E: fstart_amdfw_format::directory::Entry>(
-    levels: &fstart_amdfw_format::directory::Levels<'a, E>,
+    level1: Option<Directory<'a, E>>,
+    level2: Option<Directory<'a, E>>,
     f: &DirectoryFile,
     name: &str,
 ) -> Result<Option<(String, &'a [u8])>, String> {
     let directories: Vec<_> = match Level::from_table(f.level)? {
-        Level::One => vec![levels.level1],
-        Level::Two => levels.level2.into_iter().collect(),
-        Level::Both => levels.level2.into_iter().chain([levels.level1]).collect(),
+        Level::One => level1.into_iter().collect(),
+        Level::Two => level2.into_iter().collect(),
+        Level::Both => level2.into_iter().chain(level1).collect(),
     };
     Ok(directories.into_iter().find_map(|dir| {
         let entry = dir.entries.iter().find(|e| {
@@ -559,10 +579,7 @@ fn level_file<'a, E: fstart_amdfw_format::directory::Entry>(
 /// file system).
 fn find_microcode<'a>(
     rom: &'a [u8],
-    bios_dirs: &fstart_amdfw_format::directory::Levels<
-        'a,
-        fstart_amdfw_format::directory::BiosEntry,
-    >,
+    bios_dirs: &BiosDirectories<'a>,
     equivalence_id: u16,
 ) -> Result<Option<(String, &'a [u8])>, String> {
     let size = microcode::patch_size(equivalence_id)
@@ -722,8 +739,8 @@ pub fn has_firmware(tables: &[(SocBlobs, BoardBlobs)], rom: &[u8]) -> bool {
     let readable = |(soc, board): &(SocBlobs, BoardBlobs)| {
         board_donor(rom, soc, board).is_some_and(|image| {
             let flash = Flash::new(image).with_profile(soc.profile());
-            flash.psp_directories().is_ok()
-                && flash.bios_directories_checked(soc.bios_directory).is_ok()
+            flash.psp_directories_from(soc.bios_directory).is_ok()
+                && flash.bios_directories_from(soc.bios_directory).is_ok()
         })
     };
     tables

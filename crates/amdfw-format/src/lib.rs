@@ -15,7 +15,7 @@ pub mod efs;
 pub mod microcode;
 
 use core::ops::Range;
-use directory::{Address, BiosEntry, Directory, Entry, Levels, PspEntry};
+use directory::{Address, BiosDirectories, BiosEntry, Directory, Entry, Levels, PspEntry};
 use efs::{BiosDirectorySlot, Efs};
 use tock_registers::LocalRegisterCopy;
 use zerocopy::FromBytes;
@@ -33,16 +33,78 @@ pub enum Error {
     NestedLevel2,
     ComboSelection,
     UnsupportedTopology(u8),
-    OutsidePrefix { start: usize, end: usize },
+    OutsidePrefix {
+        start: usize,
+        end: usize,
+    },
     AncillaryPointer(u32),
     ResetFlags,
+    /// No image slot header of the SoC's PSP ID.
+    NoImageSlot,
+    /// More than one entry of a kind that must be unique.
+    Duplicate(u8),
+    /// The directory tables, counted once for every way the image leads to
+    /// them, are larger than the image.
+    TableBudget,
+}
+
+/// Where the PSP of a SoC finds its BIOS directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(untagged)
+)]
+pub enum BiosSource {
+    /// Where this pointer of the EFS says.
+    Efs(BiosDirectorySlot),
+    /// Where the PSP level 2 of the image slot it boots says.
+    ImageSlots(ImageSlots),
+}
+impl From<BiosDirectorySlot> for BiosSource {
+    fn from(slot: BiosDirectorySlot) -> Self {
+        Self::Efs(slot)
+    }
+}
+impl From<ImageSlots> for BiosSource {
+    fn from(slots: ImageSlots) -> Self {
+        Self::ImageSlots(slots)
+    }
+}
+
+/// The image slots of a SoC that boots through them. Its EFS has no BIOS
+/// directory: the PSP level 1 names image slot headers
+/// ([`directory::Ish`]), the boot ROM boots the PSP level 2 of the header
+/// with the SoC's PSP ID and the highest priority, and that level 2 names
+/// the BIOS directory ([`directory::psp::BIOS_TABLE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "kebab-case", deny_unknown_fields)
+)]
+pub struct ImageSlots {
+    /// The SoC's PSP ID, which selects among the image slots.
+    pub psp_id: u32,
+}
+impl ImageSlots {
+    /// Whether a header with PSP ID `id` is for this SoC.
+    fn selects(self, id: u32) -> bool {
+        same_psp(self.psp_id, id)
+    }
+}
+
+/// Whether `a` and `b` are the PSP ID of one SoC: the same but for the
+/// revision, which selecting a directory ignores.
+const fn same_psp(a: u32, b: u32) -> bool {
+    const REVISION: u32 = 0xff;
+    (a ^ b) & !REVISION == 0
 }
 
 /// Format policy, not board wiring or a bag of CPU-family conditionals.
 /// New platforms can supply their own profile without changing the reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
-    pub bios: BiosDirectorySlot,
     /// Bits the boot ROM requires clear in EFS +0x24; zero for Gen1.
     pub generation_mask: u32,
     /// Explicit ID for `2PSP` combo selection. No guessing the first entry.
@@ -55,12 +117,12 @@ pub struct Profile {
     pub apob_nv_alias: bool,
 }
 impl Profile {
-    /// Siena's (SP6) boot ROM: the Family 19h BIOS directory slot, but only
-    /// bit 0 of the EFS generation word must be clear; its vendor images
-    /// keep bit 1 set (FFFFFFFEh), which Milan's mask rejects. No combo
-    /// identity: combo images must name theirs explicitly.
+    /// Siena's (SP6) boot ROM, which takes the BIOS directory of the
+    /// Family 19h slot: only bit 0 of the EFS generation word must be
+    /// clear; its vendor images keep bit 1 set (FFFFFFFEh), which Milan's
+    /// mask rejects. No combo identity: combo images must name theirs
+    /// explicitly.
     pub const SIENA: Self = Self {
-        bios: BiosDirectorySlot::Family19h,
         generation_mask: 1,
         psp_id: None,
         chip_id: None,
@@ -68,11 +130,10 @@ impl Profile {
         apob_nv_alias: false,
     };
 
-    /// Genoa's (SP5) boot ROM: the Family 19h BIOS directory slot, only
-    /// bit 0 of the EFS generation word clear (AMD's tools write
-    /// FFFFFFFEh), and no Milan combo identity.
+    /// Genoa's (SP5) boot ROM, which takes the BIOS directory of the
+    /// Family 19h slot: only bit 0 of the EFS generation word clear (AMD's
+    /// tools write FFFFFFFEh), and no Milan combo identity.
     pub const GENOA: Self = Self {
-        bios: BiosDirectorySlot::Family19h,
         generation_mask: 1,
         psp_id: None,
         chip_id: None,
@@ -80,11 +141,10 @@ impl Profile {
         apob_nv_alias: false,
     };
 
-    /// Turin's (SP5, Family 1Ah) boot ROM: the Family 19h BIOS directory
-    /// slot with EFS generation bits 2..=4 clear (`0x1c`; V241 writes
-    /// `0xffffffe3`).
+    /// Turin's (SP5, Family 1Ah) boot ROM, which takes the BIOS directory
+    /// of the Family 19h slot, with EFS generation bits 2..=4 clear
+    /// (`0x1c`; V241 writes `0xffffffe3`).
     pub const TURIN: Self = Self {
-        bios: BiosDirectorySlot::Family19h,
         generation_mask: 0x1c,
         psp_id: None,
         chip_id: None,
@@ -92,6 +152,8 @@ impl Profile {
         apob_nv_alias: false,
     };
 
+    /// The boot ROM of the SoC generation whose BIOS directory is in the
+    /// EFS slot `bios`.
     pub const fn for_slot(bios: BiosDirectorySlot) -> Self {
         let (generation_mask, psp_id) = match bios {
             BiosDirectorySlot::Family17hModel00 => (0, Some(0xbc09_0000)),
@@ -100,13 +162,34 @@ impl Profile {
             BiosDirectorySlot::Family19h => (3, Some(0xbc0b_0d00)),
         };
         Self {
-            bios,
             generation_mask,
             psp_id,
             chip_id: None,
             legacy_offsets: true,
             apob_nv_alias: matches!(bios, BiosDirectorySlot::Family17hModel10),
         }
+    }
+
+    /// The boot ROM of a SoC that finds its BIOS directories as `bios`
+    /// says. One that boots through image slots reads a second generation
+    /// EFS (generation bit 0 clear), as every SoC since Family 17h Models
+    /// 30h does, and has the PSP ID of its image slots.
+    pub const fn for_source(bios: BiosSource) -> Self {
+        match bios {
+            BiosSource::Efs(slot) => Self::for_slot(slot),
+            BiosSource::ImageSlots(slots) => Self {
+                generation_mask: 1,
+                psp_id: Some(slots.psp_id),
+                chip_id: None,
+                legacy_offsets: true,
+                apob_nv_alias: false,
+            },
+        }
+    }
+
+    /// Whether `id` is this profile's PSP ID, of whatever revision.
+    fn has_psp_id(&self, id: u32) -> bool {
+        self.psp_id.is_some_and(|mine| same_psp(mine, id))
     }
 }
 
@@ -152,6 +235,11 @@ impl<'a> Flash<'a> {
     }
     pub const fn with_slot(mut self, origin: usize) -> Self {
         self.slot_origin = Some(origin);
+        self
+    }
+    /// The view without a slot origin: slot-relative addresses fail.
+    pub(crate) const fn without_slot(mut self) -> Self {
+        self.slot_origin = None;
         self
     }
     pub const fn bytes(&self) -> &'a [u8] {
@@ -228,17 +316,14 @@ impl<'a> Flash<'a> {
     pub fn efs(&self) -> Option<(usize, &'a Efs)> {
         self.efs_checked().ok()
     }
+    /// The BIOS directories the EFS names in `slot`.
     pub fn bios_directories_checked(
         &self,
         slot: BiosDirectorySlot,
     ) -> Result<Levels<'a, BiosEntry>, Error> {
-        let flash = self.with_profile(Profile {
-            bios: slot,
-            ..self.profile
-        });
-        let (_, efs) = flash.efs_checked()?;
+        let (_, efs) = self.efs_checked()?;
         let pointer = efs.bios_directory(slot).ok_or(Error::MissingDirectory)?;
-        Levels::read_checked(flash, flash.resolve(pointer, 0, 0)?)
+        Levels::read_checked(*self, self.resolve(pointer, 0, 0)?)
     }
     pub fn bios_directories(&self, slot: BiosDirectorySlot) -> Option<Levels<'a, BiosEntry>> {
         self.bios_directories_checked(slot).ok()
@@ -254,7 +339,9 @@ impl<'a> Flash<'a> {
             .filter(|(_, entry)| entry.has_data())
             .filter_map(|(dir, entry)| dir.data(entry).ok())
     }
-    pub fn psp_directories(&self) -> Result<Levels<'a, PspEntry>, Error> {
+    /// The PSP level 1 the EFS names, through the combo directory's entry
+    /// for this profile if it names one, with the level 2 it names itself.
+    fn psp_root(&self) -> Result<Levels<'a, PspEntry>, Error> {
         let (_, efs) = self.efs_checked()?;
         let pointer = efs.new_psp_directory.get();
         if matches!(pointer, 0 | u32::MAX) {
@@ -266,10 +353,7 @@ impl<'a> Flash<'a> {
                 // Offline selection is by explicit identity, including on
                 // root-key lookup-mode images. It is not key authentication.
                 let mut matches = combo.entries().filter(|e| match e.id_select {
-                    0 => self
-                        .profile
-                        .psp_id
-                        .is_some_and(|id| e.id & 0xffff_ff00 == id & 0xffff_ff00),
+                    0 => self.profile.has_psp_id(e.id),
                     1 => self.profile.chip_id == Some(e.id),
                     _ => false,
                 });
@@ -282,6 +366,93 @@ impl<'a> Flash<'a> {
             None => Levels::read_checked(*self, offset),
         }
     }
+    /// The PSP directories the boot ROM of a SoC without image slots
+    /// boots. A level 1 that names image slots is for a SoC that boots
+    /// through them ([`Self::image_slot_psp_directories`]); a level 2 that
+    /// names them is refused, as [`Self::visit`] refuses it.
+    pub fn psp_directories(&self) -> Result<Levels<'a, PspEntry>, Error> {
+        let levels = self.psp_root()?;
+        if let Some(slot) = levels.level1.entries.iter().find(|e| {
+            matches!(
+                e.kind,
+                directory::psp::RECOVERY_A | directory::psp::RECOVERY_B
+            )
+        }) {
+            return Err(Error::UnsupportedTopology(slot.kind));
+        }
+        if let Some(level2) = levels.level2 {
+            level2.leaf()?;
+        }
+        Ok(levels)
+    }
+    /// The PSP directories the boot ROM of a SoC with `slots` boots: the
+    /// level 1, which a combo directory names by the same PSP ID, and the
+    /// level 2 of its image slot whose header has the SoC's PSP ID and the
+    /// highest priority; of headers with the same priority, the one the
+    /// level 1 lists first. A vendor's image gives the slot it boots the
+    /// highest priority there is and the recovery copy a lower one, and
+    /// lists the booted one first, so no image has shown what the boot ROM
+    /// does with a tie. A slot whose header is damaged is passed over, as
+    /// the boot ROM does: the other one is there for that. Only the level 2
+    /// of the chosen slot is read.
+    pub fn image_slot_psp_directories(
+        &self,
+        slots: ImageSlots,
+    ) -> Result<Levels<'a, PspEntry>, Error> {
+        let Levels { level1, level2 } = self
+            .with_profile(Profile {
+                psp_id: Some(slots.psp_id),
+                ..self.profile
+            })
+            .psp_root()?;
+        let mut booted: Option<directory::ImageSlot<'a>> = None;
+        for slot in level1.image_slots().flatten() {
+            if slots.selects(slot.ish.psp_id.get())
+                && booted.is_none_or(|b| slot.ish.priority.get() > b.ish.priority.get())
+            {
+                booted = Some(slot);
+            }
+        }
+        let slot = booted.ok_or(Error::NoImageSlot)?;
+        if level2.is_some() {
+            return Err(Error::UnsupportedTopology(directory::psp::LEVEL2));
+        }
+        Ok(Levels {
+            level1,
+            level2: Some(slot.level2()?),
+        })
+    }
+    /// The BIOS directories the PSP of a SoC with `slots` boots from: the
+    /// ones the PSP level 2 of its image slot names.
+    pub fn image_slot_bios_directories(
+        &self,
+        slots: ImageSlots,
+    ) -> Result<BiosDirectories<'a>, Error> {
+        self.image_slot_psp_directories(slots)?
+            .boot()
+            .bios_directories()?
+            .ok_or(Error::MissingDirectory)
+    }
+    /// The PSP directories the boot ROM of a SoC boots, whichever way it
+    /// finds its BIOS directories (`bios`). For host tools: firmware calls
+    /// the reader of its SoC.
+    pub fn psp_directories_from(&self, bios: BiosSource) -> Result<Levels<'a, PspEntry>, Error> {
+        match bios {
+            BiosSource::Efs(_) => self.psp_directories(),
+            BiosSource::ImageSlots(slots) => self.image_slot_psp_directories(slots),
+        }
+    }
+    /// The BIOS directories the PSP of a SoC boots from, whichever way it
+    /// finds them (`bios`). For host tools: firmware calls the reader of
+    /// its SoC.
+    pub fn bios_directories_from(&self, bios: BiosSource) -> Result<BiosDirectories<'a>, Error> {
+        match bios {
+            BiosSource::Efs(slot) => self
+                .bios_directories_checked(slot)
+                .map(BiosDirectories::Levels),
+            BiosSource::ImageSlots(slots) => self.image_slot_bios_directories(slots),
+        }
+    }
     /// Check every reachable PSP and BIOS table/file before preserving only
     /// `kept` bytes. The replacement reset slot is the sole permitted exception.
     /// EFS ancillary blobs (IMC, GEC, xHCI, Promontory) have no length; one is
@@ -289,15 +460,53 @@ impl<'a> Flash<'a> {
     /// refused otherwise.
     pub fn validate_prefix(
         &self,
-        slot: BiosDirectorySlot,
+        bios: impl Into<BiosSource>,
         kept: usize,
         reset: Option<Range<usize>>,
     ) -> Result<(), Error> {
         if kept > self.bytes.len() {
             return Err(Error::Truncated(kept));
         }
+        let whole = kept == self.bytes.len();
+        self.visit(bios, |range, extent| match extent {
+            Extent::Ancillary {
+                pointer,
+                bounded: false,
+            } if !whole => Err(Error::AncillaryPointer(pointer)),
+            Extent::BiosFile(directory::bios::RESET_IMAGE) if reset.as_ref() == Some(&range) => {
+                Ok(())
+            }
+            _ if range.end > kept => Err(Error::OutsidePrefix {
+                start: range.start,
+                end: range.end,
+            }),
+            _ => Ok(()),
+        })
+    }
+    /// Every extent of the image the PSP and the firmware it loads read,
+    /// each with what it is: the EFS, its ancillary blobs, every PSP and
+    /// BIOS directory reachable from it (all levels, combo branches, both
+    /// image slots and every populated BIOS slot, not only the booted ones)
+    /// and every file they describe, the reset images (whose flags are
+    /// checked) included. The BIOS directories the PSP of a SoC that finds
+    /// them as `bios` says boots from must be there.
+    ///
+    /// An extent may be visited more than once: once for every way the
+    /// image leads to it. Tables that name each other can make those ways
+    /// many more than the image has bytes, so the visit reads no more
+    /// bytes of tables than that ([`Error::TableBudget`]), which is far
+    /// more than a vendor's image asks for.
+    pub fn visit(
+        &self,
+        bios: impl Into<BiosSource>,
+        f: impl FnMut(Range<usize>, Extent) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let walk = &mut Walk {
+            report: f,
+            tables: self.bytes.len(),
+        };
         let (offset, efs) = self.efs_checked()?;
-        self.within(offset..offset + size_of::<Efs>(), kept)?;
+        walk.report(offset..offset + size_of::<Efs>(), Extent::Efs)?;
         let lowest_directory = [
             efs.psp_directory,
             efs.new_psp_directory,
@@ -318,8 +527,9 @@ impl<'a> Flash<'a> {
             .filter_map(|slot| efs.bios_directory(slot)),
         )
         .map(|pointer| self.resolve(pointer, 0, 0))
-        .try_fold(usize::MAX, |lowest, offset| {
-            Ok::<_, Error>(lowest.min(offset?))
+        .try_fold(None, |lowest: Option<usize>, offset| {
+            let offset = offset?;
+            Ok::<_, Error>(Some(lowest.map_or(offset, |lowest| lowest.min(offset))))
         })?;
         for pointer in [
             efs.imc,
@@ -332,15 +542,30 @@ impl<'a> Flash<'a> {
             let pointer = pointer.get();
             if !matches!(pointer, 0 | u32::MAX) {
                 let blob = self.resolve(pointer.into(), 0, 0)?;
-                if kept != self.bytes.len() && blob >= lowest_directory {
-                    return Err(Error::AncillaryPointer(pointer));
-                }
+                // Only a directory that follows the blob bounds it.
+                let directory = lowest_directory.filter(|&directory| blob < directory);
+                walk.report(
+                    blob..directory.unwrap_or(self.bytes.len()),
+                    Extent::Ancillary {
+                        pointer,
+                        bounded: directory.is_some(),
+                    },
+                )?;
             }
         }
-        let bios = self.bios_directories_checked(slot)?;
-        for dir in bios.iter() {
-            self.validate_bios_directory(dir, kept, reset.as_ref())?;
-        }
+        let booted = match bios.into() {
+            BiosSource::Efs(slot) => {
+                for dir in self.bios_directories_checked(slot)?.iter() {
+                    Self::visit_bios_directory(dir, walk)?;
+                }
+                Some(slot)
+            }
+            BiosSource::ImageSlots(slots) => {
+                // Visited below, through the PSP directory that names them.
+                self.image_slot_bios_directories(slots)?;
+                None
+            }
+        };
         // Other populated BIOS slots remain reachable from the retained EFS.
         // Use this EFS, not another generation's first accepted probe.
         for other in [
@@ -349,24 +574,23 @@ impl<'a> Flash<'a> {
             BiosDirectorySlot::Family17hModel30,
             BiosDirectorySlot::Family19h,
         ] {
-            if other == slot {
+            if Some(other) == booted {
                 continue;
             }
             if let Some(pointer) = efs.bios_directory(other) {
                 let flash = self.with_profile(Profile {
-                    bios: other,
                     apob_nv_alias: Profile::for_slot(other).apob_nv_alias,
                     ..self.profile
                 });
                 for dir in
                     Levels::<BiosEntry>::read_checked(flash, flash.resolve(pointer, 0, 0)?)?.iter()
                 {
-                    self.validate_bios_directory(dir, kept, reset.as_ref())?;
+                    Self::visit_bios_directory(dir, walk)?;
                 }
             }
         }
         // Both PSP pointers, plus every combo branch, remain reachable after
-        // overlay. Validate all of them, not just the selected CPU's branch.
+        // overlay. Visit all of them, not just the selected CPU's branch.
         let pointers = [
             efs.psp_directory,
             efs.new_psp_directory,
@@ -383,99 +607,126 @@ impl<'a> Flash<'a> {
             let offset = self.resolve(pointer.into(), 0, 0)?;
             match directory::Combo::read(*self, offset)? {
                 Some(combo) => {
-                    self.within(combo.extent(), kept)?;
+                    walk.table(combo.extent(), Extent::Combo)?;
                     for entry in combo.entries() {
-                        self.validate_psp(
-                            self.resolve(entry.directory, 0, offset)?,
-                            kept,
-                            reset.as_ref(),
-                        )?;
+                        self.visit_psp(self.resolve(entry.directory, 0, offset)?, walk)?;
                     }
                 }
-                None => self.validate_psp(offset, kept, reset.as_ref())?,
+                None => self.visit_psp(offset, walk)?,
             }
         }
         Ok(())
     }
-    fn validate_bios_directory(
-        &self,
+    fn visit_bios_directory(
         dir: Directory<'a, BiosEntry>,
-        kept: usize,
-        reset: Option<&Range<usize>>,
+        walk: &mut Walk<impl FnMut(Range<usize>, Extent) -> Result<(), Error>>,
     ) -> Result<(), Error> {
-        self.within(dir.extent()?, kept)?;
+        walk.spend(dir.table().len())?;
+        walk.report(dir.extent()?, Extent::BiosDirectory)?;
         for entry in dir.entries {
             if !entry.has_data() {
                 continue;
             }
-            let range = dir.range(entry)?;
-            if entry.kind == directory::bios::RESET_IMAGE {
-                if !entry.reset() || !entry.copy() {
-                    return Err(Error::ResetFlags);
-                }
-                if reset == Some(&range) {
-                    continue;
-                }
+            if entry.kind == directory::bios::RESET_IMAGE && (!entry.reset() || !entry.copy()) {
+                return Err(Error::ResetFlags);
             }
-            self.within(range, kept)?;
+            walk.report(dir.range(entry)?, Extent::BiosFile(entry.kind))?;
         }
         Ok(())
     }
-    fn validate_psp(
+    fn visit_psp(
         &self,
         offset: usize,
-        kept: usize,
-        reset: Option<&Range<usize>>,
+        walk: &mut Walk<impl FnMut(Range<usize>, Extent) -> Result<(), Error>>,
     ) -> Result<(), Error> {
-        for dir in Levels::<PspEntry>::read_checked(*self, offset)?.iter() {
-            self.within(dir.extent()?, kept)?;
-            for entry in dir.entries {
-                if matches!(
-                    entry.kind,
-                    directory::psp::RECOVERY_A | directory::psp::RECOVERY_B
-                ) {
-                    return Err(Error::UnsupportedTopology(entry.kind));
-                }
-                if !entry.has_data() {
-                    continue;
-                }
-                let range = dir.range(entry)?;
-                self.within(range.clone(), kept)?;
-                if entry.kind == directory::psp::BIOS_TABLE {
-                    let level = usize::from(
-                        self.bytes[range.start..].starts_with(&directory::BIOS_LEVEL2_COOKIE),
-                    );
-                    let bios = Directory::<BiosEntry>::read_checked(*self, range.start, level)?;
-                    if bios.table().len() > range.len() {
-                        return Err(Error::Truncated(range.start));
-                    }
-                    self.validate_bios_directory(bios, kept, reset)?;
-                    if level == 1
-                        && bios
-                            .entries
-                            .iter()
-                            .any(|e| e.kind == directory::bios::LEVEL2)
-                    {
-                        return Err(Error::NestedLevel2);
-                    }
-                    if let Some(l2) = bios.level2_checked()? {
-                        self.validate_bios_directory(l2, kept, reset)?;
-                    }
-                }
+        let Levels { level1, level2 } = Levels::<PspEntry>::read_checked(*self, offset)?;
+        Self::visit_psp_directory(level1, walk)?;
+        let mut slots = level1.image_slots().peekable();
+        match level2 {
+            // As the boot ROM of a SoC with image slots refuses it.
+            Some(_) if slots.peek().is_some() => {
+                Err(Error::UnsupportedTopology(directory::psp::LEVEL2))
+            }
+            Some(level2) => {
+                level2.leaf()?;
+                Self::visit_psp_directory(level2, walk)
+            }
+            // Every image slot stays bootable: A and its recovery copy B.
+            None => slots.try_for_each(|slot| {
+                let slot = slot?;
+                walk.table(slot.extent(), Extent::ImageSlot)?;
+                Self::visit_psp_directory(slot.level2()?, walk)
+            }),
+        }
+    }
+    fn visit_psp_directory(
+        dir: Directory<'a, PspEntry>,
+        walk: &mut Walk<impl FnMut(Range<usize>, Extent) -> Result<(), Error>>,
+    ) -> Result<(), Error> {
+        walk.spend(dir.table().len())?;
+        walk.report(dir.extent()?, Extent::PspDirectory)?;
+        for entry in dir.entries {
+            if !entry.has_data() {
+                continue;
+            }
+            walk.report(dir.range(entry)?, Extent::PspFile(entry.kind))?;
+        }
+        // Also what an entry without a size names: the PSP that boots from
+        // this directory reads it.
+        if let Some(bios) = dir.bios_directories()? {
+            for bios in bios.iter() {
+                Self::visit_bios_directory(bios, walk)?;
             }
         }
         Ok(())
     }
-    fn within(&self, range: Range<usize>, kept: usize) -> Result<(), Error> {
-        if range.end > kept {
-            Err(Error::OutsidePrefix {
-                start: range.start,
-                end: range.end,
-            })
-        } else {
-            Ok(())
-        }
+}
+
+/// A visit ([`Flash::visit`]): where its extents go, and the bytes of
+/// tables it may still read.
+struct Walk<F> {
+    report: F,
+    tables: usize,
+}
+impl<F: FnMut(Range<usize>, Extent) -> Result<(), Error>> Walk<F> {
+    fn report(&mut self, range: Range<usize>, extent: Extent) -> Result<(), Error> {
+        (self.report)(range, extent)
     }
+    /// Account for `bytes` of a table the visit read.
+    fn spend(&mut self, bytes: usize) -> Result<(), Error> {
+        self.tables = self.tables.checked_sub(bytes).ok_or(Error::TableBudget)?;
+        Ok(())
+    }
+    /// Report a table that is all of its extent.
+    fn table(&mut self, range: Range<usize>, extent: Extent) -> Result<(), Error> {
+        self.spend(range.len())?;
+        self.report(range, extent)
+    }
+}
+
+/// What an extent [`Flash::visit`] reports is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    Efs,
+    /// An EFS ancillary blob (IMC, GEC, xHCI, Promontory) at EFS `pointer`.
+    /// It has no length: one starting below the lowest directory is
+    /// `bounded` by it, any other reaches to the end of the image.
+    Ancillary {
+        pointer: u32,
+        bounded: bool,
+    },
+    /// A PSP combo directory.
+    Combo,
+    /// A PSP directory with its allocation.
+    PspDirectory,
+    /// A BIOS directory with its allocation.
+    BiosDirectory,
+    /// An image slot header.
+    ImageSlot,
+    /// The data of a PSP directory entry of this type.
+    PspFile(u8),
+    /// The data of a BIOS directory entry of this type.
+    BiosFile(u8),
 }
 
 /// Size of one flash half of a "Two 16M in 32MB" image (AMD #55758

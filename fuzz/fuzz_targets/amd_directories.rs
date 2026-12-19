@@ -4,9 +4,11 @@
 //! the entries instead of stopping at the Fletcher sum.
 #![no_main]
 
-use fstart_amdfw_format::directory::{BiosEntry, Combo, Entry, Levels, PspEntry, fletcher32};
+use fstart_amdfw_format::directory::{
+    BiosEntry, Combo, Directory, Entry, Level, Levels, PspEntry, fletcher32,
+};
 use fstart_amdfw_format::efs::BiosDirectorySlot;
-use fstart_amdfw_format::{Flash, Profile, microcode};
+use fstart_amdfw_format::{BiosSource, Flash, ImageSlots, Profile, microcode};
 use libfuzzer_sys::fuzz_target;
 
 fn walk<E: Entry>(flash: Flash<'_>) {
@@ -52,27 +54,38 @@ fuzz_target!(|input: &[u8]| {
         _ => {}
     }
     let data = data.as_slice();
-    for slot in [
-        BiosDirectorySlot::Family17hModel00,
-        BiosDirectorySlot::Family17hModel30,
-        BiosDirectorySlot::Family19h,
+    for bios in [
+        BiosSource::Efs(BiosDirectorySlot::Family17hModel00),
+        BiosSource::Efs(BiosDirectorySlot::Family17hModel30),
+        BiosSource::Efs(BiosDirectorySlot::Family19h),
+        BiosSource::ImageSlots(ImageSlots {
+            psp_id: 0xbc0d_0400,
+        }),
     ] {
-        let profile = Profile::for_slot(slot);
+        let profile = Profile::for_source(bios);
         for flash in [
             Flash::new(data).with_profile(profile),
             Flash::region(data, 0, 0, profile).with_slot(0),
         ] {
             walk::<PspEntry>(flash);
             walk::<BiosEntry>(flash);
+            // What a PSP level 1 leads to: image slots, a BIOS directory.
+            if let Ok(level1) = Directory::<PspEntry>::read_checked(flash, 0, Level::One) {
+                for slot in level1.image_slots().flatten() {
+                    assert!(slot.extent().end <= data.len());
+                    let _ = slot.level2();
+                }
+                let _ = level1.bios_directories();
+            }
             if let Ok(Some(combo)) = Combo::read(flash, 0) {
                 let _ = combo.extent();
                 for entry in combo.entries() {
                     let _ = flash.resolve(entry.directory, 0, 0);
                 }
             }
-            let _ = flash.psp_directories();
-            let _ = flash.bios_directories_checked(slot);
-            let _ = flash.validate_prefix(slot, data.len(), None);
+            let _ = flash.psp_directories_from(bios);
+            let _ = flash.bios_directories_from(bios);
+            let _ = flash.validate_prefix(bios, data.len(), None);
         }
     }
     for patch in microcode::patches(data).flatten() {

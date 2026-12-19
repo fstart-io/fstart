@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use crate::amd::{Blob, SingleLevelImage};
+use fstart_amdfw_format::efs::BiosDirectorySlot;
 
 /// `[package.metadata.fstart]` of a workspace Cargo.toml.
 fn fstart_table(manifest: &str) -> serde_json::Value {
@@ -185,7 +186,7 @@ fn vendor_tables() -> (SocBlobs, BoardBlobs) {
         ..Default::default()
     };
     let soc = SocBlobs {
-        bios_directory: BiosDirectorySlot::Family17hModel10,
+        bios_directory: BiosDirectorySlot::Family17hModel10.into(),
         levels: 1,
         generation_mask: None,
         generation_word: None,
@@ -361,7 +362,7 @@ fn entries_share_a_file_only_with_the_same_bytes() {
         ..Default::default()
     };
     let soc = |psp: Vec<DirectoryFile>, bios: Vec<DirectoryFile>| SocBlobs {
-        bios_directory: BiosDirectorySlot::Family17hModel10,
+        bios_directory: BiosDirectorySlot::Family17hModel10.into(),
         levels: 1,
         generation_mask: None,
         generation_word: None,
@@ -419,8 +420,8 @@ fn efs_half(generation: u32, slot: BiosDirectorySlot, bios: u32) -> Vec<u8> {
 #[test]
 fn donor_halves_by_generation() {
     use BiosDirectorySlot::{Family17hModel30, Family19h};
-    let soc = |slot| SocBlobs {
-        bios_directory: slot,
+    let soc = |slot: BiosDirectorySlot| SocBlobs {
+        bios_directory: slot.into(),
         ..serde_json::from_value(fstart_table("../platform-amd/Cargo.toml")["amd"]["rome"].clone())
             .unwrap()
     };
@@ -467,16 +468,14 @@ fn s4056_donor_never_falls_back_to_the_other_family19h_half() {
     let [(genoa, genoa_board), (turin, turin_board)] = tables.as_slice() else {
         panic!("two inventories")
     };
-    let lower = efs_half(
-        genoa.generation_word.unwrap(),
-        genoa.bios_directory,
-        0x2f1000,
+    // Both take their BIOS directory from the Family 19h slot.
+    let slot = BiosDirectorySlot::Family19h;
+    assert_eq!(
+        (genoa.bios_directory, turin.bios_directory),
+        (slot.into(), slot.into())
     );
-    let upper = efs_half(
-        turin.generation_word.unwrap(),
-        turin.bios_directory,
-        0x2f2000,
-    );
+    let lower = efs_half(genoa.generation_word.unwrap(), slot, 0x2f1000);
+    let upper = efs_half(turin.generation_word.unwrap(), slot, 0x2f2000);
     let rom = [&lower[..], &upper[..]].concat();
     // Synthetic bytes don't match the production pins.
     assert!(board_donor(&rom, genoa, genoa_board).is_none());

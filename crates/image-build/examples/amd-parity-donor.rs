@@ -85,7 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // The donor tables need not be listed in flash order.
                 let (soc, _) = tables
                     .iter()
-                    .find(|(soc, _)| soc.bios_directory == half.generation)
+                    .find(|(soc, _)| soc.bios_directory == half.generation.into())
                     .ok_or("missing generation's blob table")?;
                 let mut bytes = half.pack(plan, &|path| placeholder(&half.files, path))?;
                 patches(

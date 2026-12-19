@@ -83,7 +83,7 @@ impl Image {
             },
             stage_unit: super::STAGE_UNIT.into(),
             flash_size,
-            bios_directory: self.bios_directory,
+            bios_directory: self.bios_directory.into(),
             reset_size: layout.image.size as u32,
             reset_destination: layout.image.base,
             apob_destination: self.apob_destination,
@@ -128,7 +128,7 @@ impl Image {
                 board.soc, self.soc
             ));
         }
-        if soc.bios_directory != self.bios_directory {
+        if soc.bios_directory != self.bios_directory.into() {
             return Err("the SoC's blob table names another BIOS directory".into());
         }
         let name = tables.board["board"]

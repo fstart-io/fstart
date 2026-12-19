@@ -120,7 +120,12 @@ pub(crate) fn media<V: Variant>(board: &crate::board::Facts) -> crate::media::Bo
     let offset = board.sp5_half(V::SOC).map_or(0, |half| half.offset);
     // SAFETY: the boot flash below 4 GiB, read only.
     unsafe {
-        crate::media::Booted::through(layout.flash, offset, fstart_amdfw_format::Profile::GENOA)
+        crate::media::Booted::through(
+            layout.flash,
+            offset,
+            fstart_amdfw_format::Profile::GENOA,
+            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
+        )
     }
 }
 

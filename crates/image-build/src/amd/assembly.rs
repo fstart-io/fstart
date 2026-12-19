@@ -12,7 +12,7 @@ use super::{
 };
 use crate::build_plan::FileBinding;
 use fstart_amdfw_format::{
-    Flash, Profile,
+    BiosSource, Flash, Profile,
     directory::{FileHeader, bios},
     efs::BiosDirectorySlot,
 };
@@ -173,8 +173,9 @@ pub struct AmdAssembly {
     /// Unit whose flat binary is the reset image.
     pub stage_unit: String,
     pub flash_size: u32,
-    /// Where the SoC's PSP finds the BIOS directory.
-    pub bios_directory: BiosDirectorySlot,
+    /// Where the SoC's PSP finds the BIOS directory. A packed partition
+    /// has it in the EFS: no packer writes image slots.
+    pub bios_directory: BiosSource,
     /// The reset image's size and the DRAM it is copied to.
     pub reset_size: u32,
     pub reset_destination: u64,
@@ -247,16 +248,18 @@ pub struct BiosDirectoryFacts {
 }
 
 /// Read the reset image (type 0x62) and APOB (type 0x61) entries of the
-/// BIOS directory the PSP of `slot` boots from in `image`: the EFS's, or the
-/// level 2 it points to. The EFS, all reachable PSP directories/blobs and
-/// non-reset BIOS files must lie within `kept`, the bytes composition keeps.
-/// Every selected BIOS level must agree on the reset image.
+/// BIOS directory the PSP of a SoC that finds it as `bios` says boots from
+/// in `image`: the level 1, or the level 2 it points to. The EFS, all
+/// reachable PSP directories/blobs and non-reset BIOS files must lie within
+/// `kept`, the bytes composition keeps. Every selected BIOS level must
+/// agree on the reset image.
 pub fn read_bios_directory(
     image: &[u8],
     kept: u32,
-    slot: BiosDirectorySlot,
+    bios: impl Into<BiosSource>,
 ) -> Result<BiosDirectoryFacts, String> {
-    read_bios_directory_as(image, kept, Profile::for_slot(slot))
+    let bios = bios.into();
+    read_bios_directory_as(image, kept, Profile::for_source(bios), bios)
 }
 
 /// [`read_bios_directory`] as the boot ROM of `profile` reads the EFS.
@@ -264,12 +267,12 @@ fn read_bios_directory_as(
     image: &[u8],
     kept: u32,
     profile: Profile,
+    bios: BiosSource,
 ) -> Result<BiosDirectoryFacts, String> {
-    let slot = profile.bios;
     let flash = Flash::new(image).with_profile(profile);
     let (efs, _) = flash.efs_checked().map_err(|e| format!("EFS: {e:?}"))?;
     let levels = flash
-        .bios_directories_checked(slot)
+        .bios_directories_from(bios)
         .map_err(|e| format!("BIOS directory: {e:?}"))?;
     let boot = levels.boot();
     let find = |kind| {
@@ -308,7 +311,7 @@ fn read_bios_directory_as(
         }
     }
     flash
-        .validate_prefix(slot, kept as usize, Some(reset_range.clone()))
+        .validate_prefix(bios, kept as usize, Some(reset_range.clone()))
         .map_err(|e| format!("firmware dependency would not survive composition: {e:?}"))?;
     let reset_offset =
         u32::try_from(reset_range.start).map_err(|_| "reset image source out of range")?;
@@ -322,10 +325,11 @@ fn read_bios_directory_as(
 }
 
 impl AmdAssembly {
-    /// How the SoC's boot ROM reads the image: its BIOS directory slot and,
-    /// for a packed image, the SoC's EFS generation bits.
+    /// How the SoC's boot ROM reads the image: as its BIOS directory's
+    /// place has it and, for a packed image, with the SoC's EFS generation
+    /// bits.
     fn profile(&self) -> Profile {
-        let mut profile = Profile::for_slot(self.bios_directory);
+        let mut profile = Profile::for_source(self.bios_directory);
         let Firmware::Packed { files, .. } = &self.firmware;
         if let Some(mask) = files.generation_mask {
             profile.generation_mask = mask;
@@ -343,14 +347,26 @@ impl AmdAssembly {
         match &self.firmware {
             Firmware::Packed { files, .. }
                 if files.two_level
-                    && matches!(
-                        levels::Addressing::of(self.bios_directory),
-                        levels::Addressing::Offsets { .. }
-                    ) =>
+                    && self.packed_slot().is_ok_and(|slot| {
+                        matches!(
+                            levels::Addressing::of(slot),
+                            levels::Addressing::Offsets { .. }
+                        )
+                    }) =>
             {
                 0x400_0000
             }
             _ => 0x100_0000,
+        }
+    }
+
+    /// The EFS field a packed partition's BIOS directory goes to.
+    fn packed_slot(&self) -> Result<BiosDirectorySlot, String> {
+        match self.bios_directory {
+            BiosSource::Efs(slot) => Ok(slot),
+            BiosSource::ImageSlots(_) => {
+                Err("no packer writes image slots: keep a vendor image's".into())
+            }
         }
     }
 
@@ -383,6 +399,7 @@ impl AmdAssembly {
                 },
                 ffs,
             ) => {
+                self.packed_slot()?;
                 // A native image: the reset image and the FFS each in their
                 // own window outside the partition.
                 let partition = files.efs_offset..files.partition_end;
@@ -655,7 +672,7 @@ impl AmdAssembly {
         // an EFS in fstart's bytes.
         let mut flash = vec![0xff; self.flash_size as usize];
         flash[offset as usize..offset as usize + bytes.len()].copy_from_slice(&bytes);
-        let facts = read_bios_directory_as(&flash, kept, self.profile())?;
+        let facts = read_bios_directory_as(&flash, kept, self.profile(), self.bios_directory)?;
         self.check_facts(&facts, reset_offset.unwrap_or(facts.reset_offset))?;
         let start = facts.reset_offset as usize;
         let region = flash.get(start..start + stage.len()).unwrap_or_default();
@@ -734,7 +751,7 @@ impl AmdAssembly {
             super::apcb::apply(&mut apcbs, &files.apcb_overlay)?;
         }
         SingleLevelImage {
-            bios_directory: self.bios_directory,
+            bios_directory: self.packed_slot()?,
             flash_size: files.flash_size,
             efs_offset: files.efs_offset,
             partition_end: files.partition_end,
@@ -773,7 +790,7 @@ impl AmdAssembly {
         let mut sources = sources.iter();
         files
             .two_level(
-                self.bios_directory,
+                self.packed_slot()?,
                 |_| Ok(sources.next().ok_or("missing AMD file")?.to_vec()),
                 reset,
                 self.apob_destination,

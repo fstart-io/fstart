@@ -273,10 +273,14 @@ fn a_socs_generation_word_overrides_its_slots() {
     profile.generation_mask = 1;
     let flash = Flash::new(&bytes).with_profile(profile);
     assert_eq!(flash.efs_checked().unwrap().0, 0x2_0000);
-    assert!(flash.bios_directories_checked(profile.bios).is_ok());
+    assert!(
+        flash
+            .bios_directories_checked(BiosDirectorySlot::Family19h)
+            .is_ok()
+    );
     // A donor image is read as its SoC's boot ROM reads it.
     let soc = |generation_mask| crate::amd::blobs::SocBlobs {
-        bios_directory: BiosDirectorySlot::Family19h,
+        bios_directory: BiosDirectorySlot::Family19h.into(),
         levels: 2,
         generation_mask,
         generation_word: None,
