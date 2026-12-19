@@ -339,13 +339,7 @@ impl<V: Variant> Init for Rs<V> {
         for n in state.ios() {
             nbio::rs::base_init(&n, config.nbio);
             // SAFETY: D0F0x90 of the IOS's host bridge.
-            let slot1 = unsafe {
-                fstart_pci::ConfigRegister::new(
-                    GlobalEcam,
-                    fstart_pci::PciAddress::new(0, n.bus(), 0, 0),
-                    iohc::NB_TOP_OF_DRAM_SLOT1,
-                )
-            };
+            let slot1 = unsafe { iohc::top_of_dram_slot1(n.pci(), n.smn().root()) };
             let tops = iohc::DramTops {
                 tom: tops.0,
                 tom2: tops.1,
@@ -359,7 +353,8 @@ impl<V: Variant> Init for Rs<V> {
             // SAFETY: as [`State::ios`].
             let n = unsafe { Ios::new(GlobalEcam, rb.index, rb.bus.base) };
             let pool = rb.below_pools.non_pci.base;
-            let (iommu, ioapic) = (pool as u32, pool + IOAPIC_OFFSET);
+            let iommu = nbio::iommu::Base::new(pool).ok_or("IOMMU base")?;
+            let ioapic = pool + IOAPIC_OFFSET;
             if !nbio::rs::map_iommu(&n, iommu) {
                 return Err("IOMMU capability");
             }

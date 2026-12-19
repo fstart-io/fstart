@@ -141,6 +141,7 @@ fn init_roots(sockets: u8, plan: &BrhPlan) -> Result<(Vec<Root>, u32), &'static 
         if pool.size < 2 << 20 || base & 0xf_ffff != 0 {
             return Err("Brh NBIO BAR pool");
         }
+        let iommu_base = iommu::Base::new(pool.base).ok_or("Brh NBIO BAR pool")?;
         // SAFETY: BSP owns SMN; PCI/DF discovery established this root bus.
         let smn = unsafe { Smn::on_root(GlobalEcam, PciAddress::new(segment, bus, 0, 0)) };
         if !brh::init_iohc(&smn, index, bus, root.primary) {
@@ -164,10 +165,10 @@ fn init_roots(sockets: u8, plan: &BrhPlan) -> Result<(Vec<Root>, u32), &'static 
         apic.mask_all();
         // Match V241 ordering: enable the IOMMU BAR first, program L1/L2 and
         // EFR shadow registers, then capture the post-init MMIO state for IVRS.
-        let iommu = if brh::enable_iommu_bar_at(segment, bus, base)? {
+        let iommu = if brh::enable_iommu_bar_at(segment, bus, iommu_base)? {
             brh::init_iommu(&smn, index);
             // SAFETY: this RB's reserved, uncached BAR pool.
-            Some(unsafe { brh::capture_iommu_at(segment, bus, base) }?)
+            Some(unsafe { brh::capture_iommu_at(segment, bus, iommu_base) }?)
         } else {
             None
         };

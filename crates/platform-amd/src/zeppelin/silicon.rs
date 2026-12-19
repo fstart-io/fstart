@@ -209,7 +209,8 @@ pub async fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
         let ioapic = nonpci + soc::NONPCI_IOAPIC;
         iohc::IOAPIC_BAR.map(&die.smn(), ioapic);
         ioapics[usize::from(die.index())] = ioapic;
-        iommu::init_bar(die, nonpci + soc::NONPCI_IOMMU);
+        let iommu = iommu::Base::new((nonpci + soc::NONPCI_IOMMU).into());
+        iommu::init_bar(die, iommu.ok_or("non-PCI MMIO pool")?);
     }
     let psp_bars = psp::bars(dies);
 

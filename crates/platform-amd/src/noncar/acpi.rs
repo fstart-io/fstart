@@ -3,7 +3,6 @@
 //! report, built by [`crate::acpi`] into reserved firmware memory.
 
 use crate::acpi::{Cpu, Ioapic, Iommu, RootBridgeAcpi};
-use fstart_acpi::ivrs::IommuRegisters;
 use fstart_driver_amd::{
     ccx::Thread,
     nbio::{ioapic::IOAPIC_FEATURES_ENABLE, iommu},
@@ -35,18 +34,7 @@ pub fn root_bridge(
         // Every die reaches its own NBIO's registers.
         ioapic_features: IOAPIC_FEATURES_ENABLE.address(),
         routes: None,
-        iommu: iommu.map(|iommu| Iommu {
-            base: iommu.base,
-            registers: IommuRegisters {
-                capability: iommu.capability,
-                range: iommu.range,
-                misc: iommu.misc,
-                control: iommu.control,
-                efr: iommu.efr,
-                efr2: iommu.efr2,
-                counter_config: iommu.counter_config,
-            },
-        }),
+        iommu: iommu.map(Iommu::from),
         iommu_host: None,
     }
 }

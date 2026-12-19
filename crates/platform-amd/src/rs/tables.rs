@@ -9,7 +9,6 @@ use super::init::State;
 use super::{Rs, Variant};
 use crate::acpi::{Cpu, Ioapic, Iommu, RootBridgeAcpi, SocAcpi};
 use crate::flow::{Ctx, Silicon};
-use fstart_acpi::ivrs::IommuRegisters;
 use fstart_driver_amd::apob::{self, smbios::dram_ranges, sysmap};
 use fstart_driver_amd::fch::FchHw;
 use fstart_driver_amd::nbio::ioapic::IOAPIC_FEATURES_ENABLE;
@@ -52,18 +51,7 @@ pub fn acpi<V: Variant>(
                 }),
                 ioapic_features: IOAPIC_FEATURES_ENABLE.address() + (u32::from(rb.index) << 20),
                 routes: None,
-                iommu: bars.iommu.map(|iommu| Iommu {
-                    base: iommu.base,
-                    registers: IommuRegisters {
-                        capability: iommu.capability,
-                        range: iommu.range,
-                        misc: iommu.misc,
-                        control: iommu.control,
-                        efr: iommu.efr,
-                        efr2: iommu.efr2,
-                        counter_config: iommu.counter_config,
-                    },
-                }),
+                iommu: bars.iommu.map(Iommu::from),
                 iommu_host: None,
             }
         })

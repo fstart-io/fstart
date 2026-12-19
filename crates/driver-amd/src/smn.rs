@@ -201,6 +201,16 @@ impl<P: ConfigRegionAccess> SmnAccess for Smn<P> {
     }
 }
 
+impl<S: SmnAccess + ?Sized> SmnAccess for &S {
+    type Reg<'a, R: RegisterLongName>
+        = S::Reg<'a, R>
+    where
+        Self: 'a;
+    fn reg<R: RegisterLongName>(&self, reg: SmnReg<R>) -> Self::Reg<'_, R> {
+        (**self).reg(reg)
+    }
+}
+
 // ---- Vendor register tables ([`crate::table`]) ----
 
 /// A vendor SMN table record.

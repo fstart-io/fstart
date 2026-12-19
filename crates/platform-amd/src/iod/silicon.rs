@@ -39,7 +39,7 @@ use fstart_driver_amd::nbio::fuse::Fuses;
 use fstart_driver_amd::nbio::ioapic::nbio_ioapic_id;
 use fstart_driver_amd::nbio::iohc::DramTops;
 use fstart_driver_amd::nbio::iohc::PSP_BAR_SIZE as BAR_SIZE;
-use fstart_driver_amd::nbio::{Nbio, ssp as nbio_ssp};
+use fstart_driver_amd::nbio::{Nbio, iommu, ssp as nbio_ssp};
 use fstart_driver_amd::smn::Smn;
 use fstart_driver_amd::smu::Smu as SmuMailbox;
 use fstart_driver_amd::smu::v11::{self, CcxDonePolicy, FeaturePolicy, Sp3Workarounds};
@@ -66,7 +66,6 @@ pub struct Silicon {
     cac: power::CacWeights,
 }
 const NBIO_SMU_BAR: u64 = 1 << 20;
-const IOMMU_BAR: u64 = 512 << 10;
 const IOAPIC_BAR: u64 = 0x1000;
 
 /// Every socket's first root bus ([`socket_bus`]), indexed by socket.
@@ -378,7 +377,12 @@ impl Silicon {
         }
         if generation == cpu::Silicon::Gn {
             for (i, n) in nbios.iter().enumerate() {
-                n.set_iommu_bar(ctx.non_pci[i].alloc(IOMMU_BAR).step("IOMMU BAR space")?);
+                iommu::Capability::in_smn(n).place(
+                    ctx.non_pci[i]
+                        .alloc(iommu::MMIO_SIZE)
+                        .and_then(iommu::Base::new)
+                        .step("IOMMU BAR space")?,
+                );
             }
         }
         nbios.iter().for_each(|n| nbio_ssp::iommu_init(n, &policy));
@@ -811,7 +815,12 @@ impl Silicon {
             n.set_ioapic_bar(ctx.non_pci[i].alloc(IOAPIC_BAR).step("IOAPIC BAR space")?);
             n.set_ioapic_id(nbio_ioapic_id(generation, 4 * rb.socket + rb.index));
             if generation == cpu::Silicon::Ssp {
-                n.set_iommu_bar(ctx.non_pci[i].alloc(IOMMU_BAR).step("IOMMU BAR space")?);
+                iommu::Capability::in_smn(n).place(
+                    ctx.non_pci[i]
+                        .alloc(iommu::MMIO_SIZE)
+                        .and_then(iommu::Base::new)
+                        .step("IOMMU BAR space")?,
+                );
             }
         }
         Ok(())
@@ -821,7 +830,7 @@ impl Silicon {
     pub fn pci_post(_ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
         for n in &si.nbios {
             n.nbif_hw_init_lock();
-            n.iommu_enable();
+            iommu::Capability::in_smn(n).enable();
         }
         Ok(())
     }

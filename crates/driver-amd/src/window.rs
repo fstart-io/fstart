@@ -17,7 +17,7 @@ use tock_registers::RegisterLongName;
 use tock_registers::UIntLike;
 use tock_registers::interfaces::{Readable, Writeable};
 
-use crate::smn::{Smn, SmnAddr};
+use crate::smn::{SmnAccess, SmnAddr, SmnReg};
 
 /// A byte-addressed register space.
 ///
@@ -392,33 +392,44 @@ impl Window for Ports {
     }
 }
 
-/// A window at `base` in the SMN of one socket or die.
+/// A window at `base` in an SMN view: the SMN of one socket or die
+/// ([`Smn`]), or one that moves and filters the registers it hands out
+/// (an NBIO's).
+///
+/// [`Smn`]: crate::smn::Smn
 ///
 /// SMN data accesses are dwords; narrow writes are dword read-modify-writes,
 /// so a narrow write next to write-1-to-clear bytes clears them. The FCH
 /// byte-only blocks (IOMUX) may not take dword writes (PPR 55570 §9.1.10):
 /// see `fch::gpio` for how IOMUX is reached on remote FCHs.
 #[derive(Clone, Copy)]
-pub struct SmnWindow<P> {
-    smn: Smn<P>,
+pub struct SmnWindow<S> {
+    smn: S,
     base: SmnAddr,
 }
 
-impl<P: ConfigRegionAccess> SmnWindow<P> {
+impl<S: SmnAccess> SmnWindow<S> {
     /// # Safety
     /// The caller owns the SMN index/data pair of `smn` and the registers at
-    /// `base` + offset (as [`Smn::write32`]).
-    pub const unsafe fn new(smn: Smn<P>, base: SmnAddr) -> Self {
+    /// `base` + offset (as [`Smn::write32`](crate::smn::Smn::write32)).
+    pub const unsafe fn new(smn: S, base: SmnAddr) -> Self {
         Self { smn, base }
+    }
+
+    /// The dword that holds `off`. `SmnReg::offset` aligns it and has no
+    /// panic path, which an SMM image may not link.
+    fn dword(&self, off: u32) -> S::Reg<'_, ()> {
+        self.smn
+            .reg(const { SmnReg::new(0) }.offset(self.base + off))
     }
 }
 
-impl<P: ConfigRegionAccess> Window for SmnWindow<P> {
+impl<S: SmnAccess> Window for SmnWindow<S> {
     fn read32(&self, off: u32) -> u32 {
-        self.smn.read32(self.base + off)
+        self.dword(off).get()
     }
     fn write32(&self, off: u32, value: u32) {
-        self.smn.write32(self.base + off, value)
+        self.dword(off).set(value)
     }
 }
 

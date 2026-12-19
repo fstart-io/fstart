@@ -27,11 +27,11 @@ use fstart_driver_amd::fch;
 use fstart_driver_amd::fch::FchHw;
 use fstart_driver_amd::fch::multi::{self, NaplesDie};
 use fstart_driver_amd::fch::taishan::{self, usb::DieUsb};
-use fstart_driver_amd::nbio::Nbio;
 use fstart_driver_amd::nbio::fuse::Fuses;
 use fstart_driver_amd::nbio::ioapic::nbio_ioapic_id;
 use fstart_driver_amd::nbio::iohc::DramTops;
 use fstart_driver_amd::nbio::iohc::PSP_BAR_SIZE as BAR_SIZE;
+use fstart_driver_amd::nbio::{Nbio, iommu};
 use fstart_driver_amd::smn::Smn;
 use fstart_driver_amd::smu::Smu as SmuMailbox;
 use fstart_driver_amd::smu::v9;
@@ -53,7 +53,6 @@ pub struct Silicon {
     order: heapless::Vec<Launch, { release::MAX_THREADS }>,
     cac: power::CacWeights,
 }
-const IOMMU_BAR: u64 = 512 << 10;
 const IOAPIC_BAR: u64 = 0x1000;
 
 impl Silicon {
@@ -338,7 +337,12 @@ impl Silicon {
         for (i, n) in si.nbios.iter().enumerate() {
             n.set_ioapic_bar(ctx.non_pci[i].alloc(IOAPIC_BAR).step("IOAPIC BAR space")?);
             n.set_ioapic_id(nbio_ioapic_id(generation, i as u8));
-            n.set_iommu_bar(ctx.non_pci[i].alloc(IOMMU_BAR).step("IOMMU BAR space")?);
+            iommu::Capability::in_smn(n).place(
+                ctx.non_pci[i]
+                    .alloc(iommu::MMIO_SIZE)
+                    .and_then(iommu::Base::new)
+                    .step("IOMMU BAR space")?,
+            );
         }
         Ok(())
     }
@@ -346,7 +350,7 @@ impl Silicon {
     pub fn pci_post(_ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
         for n in &si.nbios {
             n.nbif_hw_init_lock();
-            n.iommu_enable();
+            iommu::Capability::in_smn(n).enable();
         }
         Ok(())
     }

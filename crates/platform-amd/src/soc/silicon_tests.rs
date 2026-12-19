@@ -125,7 +125,8 @@ mod zeppelin {
             .iter()
             .map(|die| {
                 let nonpci = nonpci[usize::from(die.index())];
-                iommu::init_bar(die, nonpci + NONPCI_IOMMU);
+                let iommu = iommu::Base::new((nonpci + NONPCI_IOMMU).into());
+                iommu::init_bar(die, iommu.unwrap());
                 IOAPIC_BAR.map(&die.smn(), nonpci + NONPCI_IOAPIC);
                 nonpci + NONPCI_IOAPIC
             })

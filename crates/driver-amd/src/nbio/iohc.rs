@@ -107,12 +107,6 @@ register_bitfields![u32,
         LOCK OFFSET(1) NUMBITS(1) [],
         ADDRESS OFFSET(8) NUMBITS(24) []
     ],
-    /// The IOMMU capability's base address register; the base is 512 KiB
-    /// aligned.
-    pub IommuBar [
-        ENABLE OFFSET(0) NUMBITS(1) [],
-        BASE OFFSET(19) NUMBITS(13) []
-    ],
     /// Bits 47:32 of a BAR.
     pub BarHigh [ADDRESS OFFSET(0) NUMBITS(16) []]
 ];
@@ -120,8 +114,9 @@ register_bitfields![u32,
 pub const NB_PCI_CTRL: SmnReg<NbPciCtrl::Register> = SmnReg::new(0x13b0_004c);
 /// Subsystem IDs (D0F0x50 alias).
 pub const NB_ADAPTER_ID_W: SmnReg = SmnReg::new(0x13b0_0050);
-/// NB_TOP_OF_DRAM_SLOT1, in the root bus's D0F0 config space.
-pub const NB_TOP_OF_DRAM_SLOT1: u16 = 0x90;
+/// NB_TOP_OF_DRAM_SLOT1, in the root bus's D0F0 config space
+/// ([`top_of_dram_slot1`]).
+const NB_TOP_OF_DRAM_SLOT1: u16 = 0x90;
 const IOHC_BASE: u32 = 0x13b1_0000;
 pub const CFG_IOHC_PCI: SmnReg<CfgIohcPci::Register> = SmnReg::new(IOHC_BASE + 0x034);
 pub const NB_BUS_NUM_CNTL: SmnReg<NbBusNumCntl::Register> = SmnReg::new(IOHC_BASE + 0x044);
@@ -191,9 +186,6 @@ pub const SMU_BAR: Bar<SmuBar::Register> =
     Bar::new(IOHC_BASE + 0x2e8, SmuBar::BASE, SmuBar::ENABLE);
 pub const IOAPIC_BAR: Bar<IoapicBar::Register> =
     Bar::new(IOHC_BASE + 0x2f0, IoapicBar::ADDRESS, IoapicBar::ENABLE);
-/// In the IOMMU's (D0F2) config space alias, its capability at 0x40.
-pub const IOMMU_BAR: Bar<IommuBar::Register> =
-    Bar::new(0x13f0_0044, IommuBar::BASE, IommuBar::ENABLE);
 /// The PSP and SMU windows are 1 MiB.
 pub const PSP_BAR_SIZE: u64 = 1 << 20;
 pub const SMU_BAR_SIZE: u64 = 1 << 20;
@@ -241,9 +233,22 @@ const fn tom2_above_1t(tom2: u64) -> bool {
     tom2 >> 32 > 0x100
 }
 
+/// The top of DRAM register (D0F0x90, 32-bit) of the host bridge `root`.
+///
+/// # Safety
+/// `root` is the host bridge of an AMD IOHC and the caller owns its top of
+/// DRAM register while the value is used.
+pub const unsafe fn top_of_dram_slot1<P: ConfigRegionAccess>(
+    pci: P,
+    root: fstart_pci::PciAddress,
+) -> ConfigRegister<P, TopOfDram::Register> {
+    // SAFETY: an aligned dword of the host bridge, the caller's.
+    unsafe { ConfigRegister::new(pci, root, NB_TOP_OF_DRAM_SLOT1) }
+}
+
 /// Tell an IOHC about the DRAM map and the MMIO above it
 /// (`GnbSetTom{ZP,RV,SSP,GN}`): TOM, TOM2 and TOM3 or the MMIO window.
-/// `slot1` is [`NB_TOP_OF_DRAM_SLOT1`] of the IOHC's host bridge.
+/// `slot1` is [`top_of_dram_slot1`] of the IOHC's host bridge.
 pub fn set_tom(
     smn: &impl SmnAccess,
     slot1: &impl ReadWriteable<T = u32, R = TopOfDram::Register>,
@@ -301,10 +306,10 @@ pub fn dram_map<S: Soc, P: ConfigRegionAccess + Copy>(
         tom: top_mem.into(),
         tom2: top_mem2.filter(|&tom2| tom2 != 0),
     };
-    let root = fstart_pci::PciAddress::new(0, die.bus(), 0, 0);
+    let smn = die.smn();
     // SAFETY: D0F0 of the die's root bus; exclusivity is the `Die` contract.
-    let slot1 = unsafe { fstart_pci::ConfigRegister::new(die.pci(), root, NB_TOP_OF_DRAM_SLOT1) };
-    set_tom(&die.smn(), &slot1, tops, TopStyle::MmioWindow);
+    let slot1 = unsafe { top_of_dram_slot1(die.pci(), smn.root()) };
+    set_tom(&smn, &slot1, tops, TopStyle::MmioWindow);
     fstart_log::debug!(
         "IOHC {}: TOM {} TOM2 {}",
         die.index(),
@@ -319,8 +324,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
     /// AGESA does this on every NBIO without an S3 script.
     pub fn set_tom(&self, tops: DramTops) {
         // SAFETY: D0F0x90 of this NBIO's host bridge (constructor contract).
-        let slot1 =
-            unsafe { ConfigRegister::new(self.pci(), self.function(0, 0), NB_TOP_OF_DRAM_SLOT1) };
+        let slot1 = unsafe { top_of_dram_slot1(&self.pci, self.smn.root()) };
         let style = match self.generation {
             Silicon::Zp => TopStyle::MmioWindow,
             Silicon::Ssp | Silicon::Gn => TopStyle::Tom3,
@@ -512,13 +516,11 @@ mod tests {
     fn bars_map_high_half_address_then_enable() {
         let space = SmnSpace::default();
         let smn = space.smn();
-        space.set(IOMMU_BAR.high, 0xdead);
-        assert_eq!(IOMMU_BAR.base(&smn), None);
-        IOMMU_BAR.map(&smn, 0xfe60_0000);
-        assert_eq!(space.get(IOMMU_BAR.low), 0xfe60_0001);
-        assert_eq!(IOMMU_BAR.base(&smn), Some(0xfe60_0000));
+        space.set(IOAPIC_BAR.high, 0xdead);
+        assert_eq!(IOAPIC_BAR.base(&smn), None);
         IOAPIC_BAR.map(&smn, 0xfec0_1000);
         assert_eq!(space.get(IOAPIC_BAR.low), 0xfec0_1001);
+        assert_eq!(IOAPIC_BAR.base(&smn), Some(0xfec0_1000));
 
         // Locked elsewhere: reported; right already: left alone.
         space.set(PSP_BAR.low, 0xd010_0101);

@@ -142,7 +142,7 @@ pub trait FchHw {
 
     /// The whole SMN of this FCH's die/socket as a window (offset = SMN
     /// address).
-    fn smn_window(&self) -> SmnWindow<Self::Pci> {
+    fn smn_window(&self) -> SmnWindow<Smn<Self::Pci>> {
         // SAFETY: tasks own the FCH's SMN registers while they run.
         unsafe { SmnWindow::new(self.smn(), 0) }
     }

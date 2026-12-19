@@ -14,7 +14,7 @@ use crate::cpu::Silicon;
 use crate::fch::gpio::{self, Pad, Pin, Pull};
 use crate::fch::{FchHw, irq};
 use crate::nbio::nbif::func_strap0;
-use crate::window::{SmnWindow, Window, update};
+use crate::window::{Window, update};
 
 pub const CONTROLLERS: usize = 4;
 
@@ -249,7 +249,7 @@ fn esp<W: Window>(smn: &W, generation: Silicon, c: usize, ports: u8) {
 /// Send the SGPIO setup through the AHCI enclosure-management buffer. The
 /// donor waits for EM_CTL.TM to clear without a bound; here each message
 /// waits at most 10 ms and a timeout stops the sequence.
-fn sgpio<H: FchHw>(hw: &H, smn: &SmnWindow<H::Pci>, c: usize, pads: &[Pad]) -> bool {
+fn sgpio<H: FchHw>(hw: &H, smn: &impl Window, c: usize, pads: &[Pad]) -> bool {
     gpio::configure_all(hw.acpi(), pads);
     update::<u32, _>(smn, base(c) + reg::CONTROL, 0x0100_0007, 0x8);
     update::<u32, _>(smn, abar(c) + reg::ESP_FC, 0x0008_0000, 0x0C10_0C02);
