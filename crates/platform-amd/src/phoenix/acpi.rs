@@ -14,6 +14,7 @@
 //! a Windows `_OSI`, but the I2C HID interrupts and the wake pins need it.
 extern crate alloc;
 
+pub mod storage;
 mod usb;
 use super::{Config, I2c, Sleep};
 use crate::acpi::prt::Bridge;
@@ -151,6 +152,14 @@ pub fn routed(bridges: &[Bridge], port: Port) -> bool {
     bridges
         .iter()
         .any(|b| (b.device, b.function) == (port.device, port.function))
+}
+
+/// The same bridge name the root bus uses in its DSDT.
+#[inline]
+pub fn port_path(port: Port) -> Result<alloc::string::String, AmlError> {
+    let name = crate::acpi::dsdt::bridge_name(port.device, port.function);
+    let name = core::str::from_utf8(&name).map_err(|_| AmlError::InvalidPath)?;
+    Ok(format!("\\_SB_.PCI0.{name}"))
 }
 
 /// Host ACPI describes the same package-to-PHY mapping as link training.

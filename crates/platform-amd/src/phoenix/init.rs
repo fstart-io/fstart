@@ -48,6 +48,19 @@ impl State {
     pub fn bridges(&self) -> &[crate::acpi::prt::Bridge] {
         &self.late.routes
     }
+
+    /// Resolve a board port to the physical control registers assigned by MPIO.
+    pub fn physical_port(
+        &self,
+        port: fstart_driver_amd::dxio::phx::Port,
+    ) -> Option<super::acpi::storage::PhysicalPort> {
+        self.late
+            .mpio
+            .ports
+            .iter()
+            .find(|b| b.engine.port == port)
+            .map(Into::into)
+    }
 }
 
 impl Init for Phoenix {
