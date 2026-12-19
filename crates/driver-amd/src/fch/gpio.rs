@@ -45,6 +45,12 @@ register_bitfields![u32,
         INTERRUPTS OFFSET(30) NUMBITS(1) []
     ]
 ];
+register_bitfields![u8,
+    /// The IOMUX byte of a pin ([`Pin::iomux`]), 8 bits.
+    Iomux [
+        FUNCTION OFFSET(0) NUMBITS(2) []
+    ]
+];
 /// The W1C status bits of a pad.
 pub const STATUS_MASK: u32 = (1 << 28) | (1 << 29);
 
@@ -65,6 +71,10 @@ impl Pin {
             n if n < REMOTE_FIRST => gpio_bank::BASE + 4 * n as u32,
             n => REMOTE_GPIO + 4 * (n - REMOTE_FIRST) as u32,
         }
+    }
+    /// SMN address of the pad control dword used by SMU and MPIO.
+    pub const fn smn(self) -> u32 {
+        super::acpimmio::SMN_BASE + self.control()
     }
     /// Offset of the IOMUX byte in the ACPI-MMIO block.
     pub const fn iomux(self) -> u32 {
@@ -525,6 +535,16 @@ impl<W: Window> Gpio<W> {
         }
         self.acpi.at(iomux::at::<u8, ()>(pin.into())).set(function);
         Ok(())
+    }
+    /// The IOMUX function `pin` has selected.
+    pub fn function(&self, pin: u8) -> Result<u8, Error> {
+        if !self.bank.exists(pin) {
+            return Err(Error::InvalidPad);
+        }
+        Ok(self
+            .acpi
+            .at(iomux::at::<u8, Iomux::Register>(pin.into()))
+            .read(Iomux::FUNCTION))
     }
     /// The control register of `pin`, for vendor sequences that program it
     /// field by field.
