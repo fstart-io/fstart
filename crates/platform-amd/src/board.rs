@@ -170,6 +170,13 @@ pub trait Board: 'static {
         Ok(alloc::vec::Vec::new())
     }
 
+    /// The root bus's bridges on the unit the host ACPI baseline describes,
+    /// for a SoC whose stage reads them back from the hardware (Phoenix).
+    /// `None` takes the SoC's own list.
+    fn acpi_bridges(_soc: SocId) -> Option<alloc::vec::Vec<crate::acpi::prt::Bridge>> {
+        None
+    }
+
     /// Board-owned APCB v3 token overrides for `soc` (applied at host image
     /// assembly time, before any `Cargo.toml` `apcb-tokens` escape hatch).
     fn apcb_tokens(_soc: SocId) -> &'static [ApcbTokenOverride] {
