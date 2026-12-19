@@ -394,10 +394,10 @@ pub const fn ga945gcm_hda_config() -> hda::HdaConfig {
                 0,
             ))
             // Reserved color 0xc on the codec-specific beep node: retain its verbs.
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[0])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[1])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[2])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[3]),
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[0])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[1])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[2])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[3]),
     )
 }
 

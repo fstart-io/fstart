@@ -294,10 +294,10 @@ pub const fn p5gc_mx_hda_config() -> hda::HdaConfig {
             ))
             .pin(hda::pin_not_connected(0x1f, 0))
             // Reference beep node uses reserved color 0xc and codec-specific misc.
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[0])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[1])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[2])
-            .extra_verb(hda::hda_pin_cfg(0, 0x1d, 0x4005_c603)[3]),
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[0])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[1])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[2])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(0), 0x1d, 0x4005_c603)[3]),
     )
 }
 

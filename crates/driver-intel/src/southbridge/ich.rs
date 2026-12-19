@@ -10,10 +10,11 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, RegisterLongName, register_bitfields, register_structs};
 
 use super::PciePowerLimit;
-use super::hda::{HdaConfig, HdaController};
+use super::hda::{CodecMask, HdaConfig, HdaController};
 use super::lpc::IoTrapConfig;
 use super::pmio_ich as pmio;
 use super::smbus::I801SmBus;
+use fstart_arch::x86::Udelay;
 
 register_bitfields! [u32,
     /// ICH8/9 RCBA 0x3404, 32-bit HPET configuration.
@@ -527,7 +528,7 @@ pub(crate) fn init_hda_ich8_ich9(label: &str, hda_dev: u8, hda_func: u8, config:
         return;
     }
 
-    // Coreboot i82801{hx,ix}/azalia.c: ESD/link/VC setup before codec reset.
+    // ESD, link and virtual channel setup before codec reset.
     super::hda::setup_ich_link(hda);
     hda.and8(0x4d, !(1 << 7));
     hda.write32(0x74, hda.read32(0x74));
@@ -538,20 +539,27 @@ pub(crate) fn init_hda_ich8_ich9(label: &str, hda_dev: u8, hda_func: u8, config:
         fstart_log::error!("{}: HDA BAR0 is unassigned", label);
         return;
     };
-    let bar0 = bar0 as usize;
     // SAFETY: ECAM is established by northbridge init.
     unsafe { hda.regs::<PciType0Config>() }
         .command
         .modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
 
-    let controller = HdaController::new(bar0);
-    let codec_mask = controller.detect_codecs();
-    if codec_mask != 0 {
-        let programmed = controller.program_verb_tables(config, codec_mask);
+    // SAFETY: BAR0 as PCI enumeration assigned it, memory decode enabled
+    // above.
+    let window = unsafe { super::hda::bar0_window(bar0) };
+    let Some(controller) = window.and_then(HdaController::new) else {
+        fstart_log::error!("{}: HDA BAR0 is not addressable", label);
+        return;
+    };
+    let codec_mask = controller
+        .detect_codecs(CodecMask::ALL, &mut Udelay)
+        .unwrap_or_default();
+    if !codec_mask.is_empty() {
+        let programmed = controller.program_verb_tables(config, codec_mask, &mut Udelay);
         fstart_log::info!(
             "{}: HDA codec_mask={:#x}, programmed={} tables",
             label,
-            codec_mask as u32,
+            codec_mask.bits() as u32,
             programmed as u32,
         );
     }

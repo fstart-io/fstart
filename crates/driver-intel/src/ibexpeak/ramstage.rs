@@ -3,8 +3,9 @@
 
 use super::regs::{FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, PRSTS, SERIRQ_CNTL, TCLOCKDN};
 use super::{IntelIbexPeak, SataConfig, SataMode};
-use crate::southbridge::hda::{HdaConfig, HdaController};
+use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController};
 use crate::southbridge::pmio_ich as pmio;
+use fstart_arch::x86::Udelay;
 use fstart_pci::ecam::EcamDevice;
 use fstart_pci::{PCI_COMMAND_BITS, PciType0Config, PciType1Config};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -313,7 +314,8 @@ impl IntelIbexPeak {
         });
     }
 
-    /// coreboot `azalia_init()`.
+    /// HD Audio: the DMI virtual channel, the HDMI codec link, codec
+    /// discovery and the board's verb tables.
     pub(super) fn hda_init(&self, config: &HdaConfig) {
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::HDA);
         let hda = EcamDevice::new(0, dev, func);
@@ -344,20 +346,30 @@ impl IntelIbexPeak {
         let header = unsafe { hda.regs::<PciType0Config>() };
         header.command.modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
         hda.write8(0x3c, 0x0a);
-        let controller = HdaController::new(base as usize);
-        if !controller.exit_reset() {
+        // SAFETY: BAR0 as PCI enumeration assigned it. Enumeration enabled
+        // its memory decode too.
+        let window = unsafe { crate::southbridge::hda::bar0_window(base) };
+        let Some(controller) = window.and_then(HdaController::new) else {
+            fstart_log::error!("ibexpeak: HDA BAR0 is not addressable");
+            return;
+        };
+        if controller.exit_reset(&mut Udelay).is_err() {
             fstart_log::error!("ibexpeak: HDA did not leave reset");
         }
         fstart_arch::x86::udelay(1000);
         // Azalia mode; docking not supported.
         hda.or8(0x40, 1);
         hda.and8(0x4d, !(1 << 7));
-        let codecs = controller.detect_codecs() & 0x0f;
-        if codecs != 0 {
-            let programmed = controller.program_verb_tables(config, codecs);
+        // The PCH has four SDI lines.
+        let codecs = controller
+            .detect_codecs(CodecMask::ALL, &mut Udelay)
+            .unwrap_or_default()
+            & CodecMask::new(0x0f);
+        if !codecs.is_empty() {
+            let programmed = controller.program_verb_tables(config, codecs, &mut Udelay);
             fstart_log::info!(
                 "ibexpeak: HDA codec mask {:#x}, {} verb tables",
-                u32::from(codecs),
+                u32::from(codecs.bits()),
                 u32::from(programmed)
             );
         } else {

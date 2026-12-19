@@ -287,10 +287,10 @@ pub const fn ga_d510ud_hda_config() -> hda::HdaConfig {
                 0,
             ))
             // Beep uses reserved color nibble 0xc, preserved verbatim.
-            .extra_verb(hda::hda_pin_cfg(2, 0x1d, 0x4005_c603)[0])
-            .extra_verb(hda::hda_pin_cfg(2, 0x1d, 0x4005_c603)[1])
-            .extra_verb(hda::hda_pin_cfg(2, 0x1d, 0x4005_c603)[2])
-            .extra_verb(hda::hda_pin_cfg(2, 0x1d, 0x4005_c603)[3])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(2), 0x1d, 0x4005_c603)[0])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(2), 0x1d, 0x4005_c603)[1])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(2), 0x1d, 0x4005_c603)[2])
+            .extra_verb(hda::hda_pin_cfg(hda::CodecAddr::new(2), 0x1d, 0x4005_c603)[3])
             .pin(hda::pin_not_connected(0x1e, 0))
             .pin(hda::pin_not_connected(0x1f, 0)),
     )
@@ -347,7 +347,7 @@ mod tests {
         );
         assert_eq!(
             table.extra_verbs.as_slice(),
-            &hda::hda_pin_cfg(2, 0x1d, 0x4005_c603)
+            &hda::hda_pin_cfg(hda::CodecAddr::new(2), 0x1d, 0x4005_c603)
         );
     }
 }

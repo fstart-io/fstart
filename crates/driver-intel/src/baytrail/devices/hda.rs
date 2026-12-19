@@ -1,13 +1,14 @@
-//! HD Audio (00:1b.0) with the SoC's HDMI codec (coreboot `hda.c`).
+//! HD Audio (00:1b.0) with the SoC's HDMI codec.
 
 use super::Function;
 use crate::baytrail::iosf::{Iosf, PUNIT};
 use crate::baytrail::punit;
-use crate::southbridge::hda::{HdaConfig, HdaController, HdaVerbTable};
+use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController, HdaVerbTable, bar0_window};
+use fstart_arch::x86::Udelay;
 use fstart_pci::ConfigRegionAccess;
 
-/// The HDMI codec's pin widgets 5-7 (ports B-D), sent as the reference
-/// sends them: raw verbs addressed to codec 2.
+/// The HDMI codec's pin widgets, nodes 4 to 6 (ports B to D), as raw verbs
+/// addressed to codec 2.
 pub const HDMI_CODEC: HdaVerbTable = HdaVerbTable::new(0x8086_2882, 0)
     .extra_verb(0x2047_1c10)
     .extra_verb(0x2047_1d00)
@@ -40,13 +41,21 @@ pub fn init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     hda.and32(0xd0, !(1 << 31));
     hda.and8(0x4d, !(1 << 7));
 
-    let Some(base) = hda.memory_bar(0x10).map(|b| b as usize) else {
+    let Some(base) = hda.memory_bar(0x10) else {
         return;
     };
-    let controller = HdaController::new(base);
-    let codecs = controller.detect_codecs();
-    fstart_log::debug!("baytrail: HDA codec mask {:#x}", codecs);
-    if codecs != 0 {
-        controller.program_verb_tables(&HdaConfig::new().verb(HDMI_CODEC), codecs);
+    // SAFETY: BAR0 as PCI enumeration assigned it. Enumeration enabled its
+    // memory decode too.
+    let window = unsafe { bar0_window(base) };
+    let Some(controller) = window.and_then(HdaController::new) else {
+        fstart_log::error!("baytrail: HDA BAR0 is not addressable");
+        return;
+    };
+    let codecs = controller
+        .detect_codecs(CodecMask::ALL, &mut Udelay)
+        .unwrap_or_default();
+    fstart_log::debug!("baytrail: HDA codec mask {:#x}", codecs.bits());
+    if !codecs.is_empty() {
+        controller.program_verb_tables(&HdaConfig::new().verb(HDMI_CODEC), codecs, &mut Udelay);
     }
 }

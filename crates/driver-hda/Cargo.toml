@@ -1,0 +1,17 @@
+[package]
+name = "fstart-driver-hda"
+description = "HD Audio controller reset, codec discovery and verb tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+embedded-hal = { workspace = true }
+fstart-core = { workspace = true }
+fstart-log = { workspace = true }
+tock-registers = { workspace = true }
+ufmt = { workspace = true }
+
+[lints]
+workspace = true

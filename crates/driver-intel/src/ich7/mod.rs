@@ -111,7 +111,9 @@ pub mod ich7 {
     /// GCS register in RCBA (General Control and Status).
     pub const GCS: u32 = 0x3410;
 }
+use crate::southbridge::hda::CodecMask;
 use crate::southbridge::smbus::I801SmBus;
+use fstart_arch::x86::Udelay;
 use fstart_core::services::device::DeviceError;
 use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError, SmBus};
 
@@ -214,7 +216,7 @@ pub struct UsbConfig {
 }
 
 // HDA verb table types are defined in the Intel HDA module.
-// See crate::southbridge::hda::{hda_verb, hda_pin_cfg, hda_pin_nc} for helpers.
+// See crate::southbridge::hda::{hda_verb, hda_pin_cfg} for helpers.
 
 pub use crate::southbridge::gpio_ich::GpiRoute;
 use crate::southbridge::gpio_ich::encode_gpi_routes;
@@ -1447,8 +1449,6 @@ impl IntelIch7 {
     /// Enables the HDA controller at dev 0x1B func 0, performs codec
     /// discovery via the STATESTS register, and programs verb tables
     /// from the board configuration.
-    ///
-    /// Ported from coreboot `azalia.c::azalia_init()`.
     fn hda_init(&self, hda: &HdaConfig) {
         let hda_dev = ecam::EcamDevice::new(0, ich7::HDA_DEV, ich7::HDA_FUNC);
 
@@ -1485,16 +1485,23 @@ impl IntelIch7 {
             fstart_log::error!("intel-ich7: HDA BAR0 not assigned");
             return;
         };
-        let base = base as usize;
 
         // Use the shared HDA controller for codec detection + verb programming.
-        let hda_ctrl = HdaController::new(base);
-        let codec_mask = hda_ctrl.detect_codecs();
-        if codec_mask == 0 {
+        // SAFETY: BAR0 as PCI enumeration assigned it, memory decode enabled
+        // above.
+        let window = unsafe { crate::southbridge::hda::bar0_window(base) };
+        let Some(hda_ctrl) = window.and_then(HdaController::new) else {
+            fstart_log::error!("intel-ich7: HDA BAR0 is not addressable");
+            return;
+        };
+        let codec_mask = hda_ctrl
+            .detect_codecs(CodecMask::ALL, &mut Udelay)
+            .unwrap_or_default();
+        if codec_mask.is_empty() {
             return;
         }
-        fstart_log::info!("intel-ich7: HDA codec mask = {:#x}", codec_mask);
-        hda_ctrl.program_verb_tables(hda, codec_mask);
+        fstart_log::info!("intel-ich7: HDA codec mask = {:#x}", codec_mask.bits());
+        hda_ctrl.program_verb_tables(hda, codec_mask, &mut Udelay);
     }
 
     /// Platform lockdown (from coreboot `lpc_final`).
