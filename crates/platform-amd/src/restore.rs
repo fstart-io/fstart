@@ -86,7 +86,6 @@ pub(crate) fn keep<F: FchHw, B: BiosDirectories>(
     apob: &Apob<'_>,
     media: &Booted<B>,
 ) {
-    let context = rtc::extended::<_, rtc::MemoryContext::Register>(fch.io(), rtc::MEMORY_CONTEXT);
     match restore::requested(apob) {
         Ok(true) => {}
         Ok(false) => {
@@ -98,6 +97,19 @@ pub(crate) fn keep<F: FchHw, B: BiosDirectories>(
             return;
         }
     }
+    keep_context(name, fch, clock, apob, media);
+}
+
+/// [`keep`] for a SoC whose ABL restores the memory context without
+/// saying so in the APOB's 7/3 (Phoenix, where the request is the APCB's).
+pub(crate) fn keep_context<F: FchHw, B: BiosDirectories>(
+    name: &str,
+    fch: &F,
+    clock: Tsc,
+    apob: &Apob<'_>,
+    media: &Booted<B>,
+) {
+    let context = rtc::extended::<_, rtc::MemoryContext::Register>(fch.io(), rtc::MEMORY_CONTEXT);
     if event::all_events(apob)
         .flatten()
         .any(|(_, event)| event.fails_memory())
