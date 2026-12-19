@@ -105,7 +105,7 @@ pub fn dsdt_aml<N: PcNamespace>(h8: &H8Config, gpio_base: u16, digitizer: bool) 
             }
         }
     });
-    aml.extend(h8_acpi::wake_gpe_aml::<N>(h8));
+    aml.extend(h8_acpi::wake_gpe_aml::<N>(h8, true));
     aml.extend(dock_aml::<N>(gpio_base));
     if digitizer {
         aml.extend(

@@ -73,27 +73,7 @@ pub fn dsdt_aml<N: PcNamespace>(h8: &H8Config, tco_base: u16) -> Vec<u8> {
     }
     .into();
     out.extend(dock_aml(tco_base));
-    // The EC wake events (H8_WAKE#, GPIO8: GPE 0x18).
-    out.extend_from_slice(&acpi_dsl! {
-        Scope(#{const "\\_GPE"}) {
-            Method("_L18", 0, NotSerialized) {
-                Local0 = #{const path 5 ec::<N>().child("WAKE")};
-                If (Local0 & 0x04u32) {
-                    Notify(#{const path 5 ec::<N>().child("LID_")}, 0x02u32);
-                }
-                If (Local0 & 0x08u32) {
-                    Notify(#{const "\\_SB_.DOCK"}, 0x03u32);
-                    Notify(#{const path 5 ec::<N>().child("SLPB")}, 0x02u32);
-                }
-                If (Local0 & 0x10u32) {
-                    Notify(#{const path 5 ec::<N>().child("SLPB")}, 0x02u32);
-                }
-                If (Local0 & 0x80u32) {
-                    Notify(#{const path 5 ec::<N>().child("SLPB")}, 0x02u32);
-                }
-            }
-        }
-    });
+    out.extend(h8_acpi::wake_gpe_aml::<N>(h8, true));
     out.extend(h8_acpi::dsdt_aml_with_brightness::<N>(
         h8,
         &h8_acpi::igd_brightness::<N>(),

@@ -107,6 +107,7 @@ pub fn t480_mainboard_dsdt_aml(keyboard_backlight: bool) -> Vec<u8> {
             }
         }
     });
+    aml.extend(h8_acpi::wake_gpe_aml::<SkylakeSunrisePoint>(&h8, false));
     // Kconfig PS2K_EISAID="LEN0071", PS2M_EISAID="LEN0094".
     aml.extend(
         fstart_acpi::aml_linker::scope_vec(
@@ -212,6 +213,7 @@ mod tests {
         assert!(source.contains("GFX0.INCB ()"));
         assert!(source.contains("GFX0.DECB ()"));
         assert!(source.contains("Method (_Q60,"));
+        assert!(source.contains("Method (_L17,"));
         assert!(source.contains("Method (RHKX,"));
         assert!(source.contains("_OSI (\"Windows 2012\")"));
         assert!(source.contains("EisaId (\"PNP0C01\")"));
