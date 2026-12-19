@@ -68,6 +68,11 @@
               pkgs.qemu
               pkgs.swtpm
             ];
+            # nixpkgs exports 1980-01-01 here for want of a real date, and
+            # fbuild would stamp it on an image as its SMBIOS release date.
+            shellHook = ''
+              unset SOURCE_DATE_EPOCH
+            '';
           };
 
           # What CI's lint job runs.
