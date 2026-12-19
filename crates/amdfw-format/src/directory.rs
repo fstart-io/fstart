@@ -51,6 +51,20 @@ register_bitfields![u32,
         MODE OFFSET(24) NUMBITS(2) []
     ]
 ];
+register_bitfields![u8,
+    /// The flags of a BIOS directory entry (+0x02, 8 bits).
+    pub BiosFlags [
+        /// The reset image: x86 starts at its end.
+        RESET OFFSET(0) NUMBITS(1) [],
+        /// The PSP copies the file to its destination.
+        COPY OFFSET(1) NUMBITS(1) [],
+        READ_ONLY OFFSET(2) NUMBITS(1) [],
+        /// The flash holds the file compressed.
+        COMPRESSED OFFSET(3) NUMBITS(1) [],
+        /// The entry among those of its type.
+        INSTANCE OFFSET(4) NUMBITS(4) []
+    ]
+];
 register_bitfields![u64,
     /// The address of a directory entry (PSP entry +0x08, BIOS entry
     /// +0x08; 64 bits).
@@ -163,10 +177,10 @@ pub struct BiosEntry {
     pub destination: U64,
 }
 impl BiosEntry {
-    pub const RESET: u8 = 1;
-    pub const COPY: u8 = 2;
-    pub const READ_ONLY: u8 = 4;
-    pub const COMPRESSED: u8 = 8;
+    pub const RESET: u8 = BiosFlags::RESET::SET.value;
+    pub const COPY: u8 = BiosFlags::COPY::SET.value;
+    pub const READ_ONLY: u8 = BiosFlags::READ_ONLY::SET.value;
+    pub const COMPRESSED: u8 = BiosFlags::COMPRESSED::SET.value;
     pub fn new(
         kind: u8,
         subprogram: u8,
@@ -179,12 +193,19 @@ impl BiosEntry {
         Self {
             kind,
             region: 0,
-            flags: flags | instance << 4,
+            flags: flags | BiosFlags::INSTANCE.val(instance).value,
             subprogram,
             size: size.into(),
             source: source.into(),
             destination: destination.into(),
         }
+    }
+    fn flags(&self) -> LocalRegisterCopy<u8, BiosFlags::Register> {
+        LocalRegisterCopy::new(self.flags)
+    }
+    /// Set and clear the flags `flags` names; the others stay.
+    pub fn modify_flags(&mut self, flags: FieldValue<u8, BiosFlags::Register>) {
+        self.flags = flags.modify(self.flags);
     }
     /// The source without the entry's own mode: an address or an offset.
     pub fn location(&self) -> u64 {
@@ -195,16 +216,16 @@ impl BiosEntry {
         self.source.set(source.modify(self.source.get()));
     }
     pub fn reset(&self) -> bool {
-        self.flags & Self::RESET != 0
+        self.flags().is_set(BiosFlags::RESET)
     }
     pub fn copy(&self) -> bool {
-        self.flags & Self::COPY != 0
+        self.flags().is_set(BiosFlags::COPY)
     }
     pub fn read_only(&self) -> bool {
-        self.flags & Self::READ_ONLY != 0
+        self.flags().is_set(BiosFlags::READ_ONLY)
     }
     pub fn compressed(&self) -> bool {
-        self.flags & Self::COMPRESSED != 0
+        self.flags().is_set(BiosFlags::COMPRESSED)
     }
     /// The SPI ROM the PSP reads the file from.
     pub fn rom_id(&self) -> u8 {
@@ -271,7 +292,7 @@ impl Entry for BiosEntry {
         self.source.get()
     }
     fn instance(&self) -> u8 {
-        self.flags >> 4
+        self.flags().read(BiosFlags::INSTANCE)
     }
     fn subprogram(&self) -> u8 {
         self.subprogram & 7

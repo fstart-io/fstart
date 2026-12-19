@@ -46,7 +46,7 @@ use core::fmt;
 use core::ops::Range;
 use fstart_amdfw_format::anchor::{ANCHOR_SIZE, FlashAnchor};
 use fstart_amdfw_format::directory::{
-    Address, BiosEntry, Combo, Directory, Entry, Levels, PspEntry, bios, modify_entries,
+    Address, BiosEntry, BiosFlags, Combo, Directory, Entry, Levels, PspEntry, bios, modify_entries,
 };
 use fstart_amdfw_format::efs::{self, BiosDirectorySlot, Efs};
 use fstart_amdfw_format::{Error as DirError, Flash, Profile, ROM2_BASE as MMIO_BASE};
@@ -553,9 +553,7 @@ fn rewrite_half(bytes: &mut [u8], tables: &[usize], plan: &FlashPlan) -> Result<
         e.size.set(plan.reset.size);
         e.destination.set(plan.reset.destination);
         // Reset + copy, not compressed; keep read-only/instance.
-        e.flags = e.flags & !(BiosEntry::RESET | BiosEntry::COPY | BiosEntry::COMPRESSED)
-            | BiosEntry::RESET
-            | BiosEntry::COPY;
+        e.modify_flags(BiosFlags::RESET::SET + BiosFlags::COPY::SET + BiosFlags::COMPRESSED::CLEAR);
     };
     tables.iter().try_for_each(|&offset| {
         modify_entries(bytes, offset, rewrite).ok_or(ImageError::Verify("a BIOS directory moved"))
