@@ -274,8 +274,10 @@ impl LynxPoint {
             for off in [6, 0x1e] {
                 d.write16(off, d.read16(off));
             }
-            let secondary = d.read8(0x19);
-            if !(1..=63).contains(&secondary) || secondary > d.read8(0x1a) {
+            let Some(secondary) = d.secondary_bus() else {
+                continue;
+            };
+            if secondary > 63 || secondary > d.read8(fstart_pci::PCI_SUBORDINATE_BUS) {
                 continue;
             }
             let root_cap = d.find_capability(fstart_pci::PCI_CAP_ID_PCIE);

@@ -121,14 +121,7 @@ pub fn init_devices(
         identity.ec_oem_string = H8::new(os_ec()).smbios_oem_string();
     }
     // The R5C822 is function 2 behind the enumerated ICH8 conventional bridge.
-    use tock_registers::interfaces::Readable;
-    let bridge = fstart_pci::EcamDevice::new(0, 0x1e, 0);
-    // SAFETY: ECAM is live and this is the fixed ICH8 Type 1 bridge.
-    let bus = unsafe { bridge.regs::<fstart_pci::PciType1Config>() }
-        .secondary_bus
-        .get();
-    if bus != 0
-        && bus != 0xff
+    if let Some(bus) = fstart_pci::EcamDevice::new(0, 0x1e, 0).secondary_bus()
         && fstart_driver_ricoh::r5c822::configure_sd_write_protect(
             fstart_pci::EcamDevice::new(bus, 0, 2),
             true,

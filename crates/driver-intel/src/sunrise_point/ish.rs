@@ -175,7 +175,7 @@ pub(crate) unsafe fn prepare(
     }
     let device = EcamDevice::new(0, 0x13, 0);
     if device.is_present() {
-        if device.vendor_id() != 0x8086 || device.read8(0x0e) & 0x7f != 0 {
+        if device.vendor_id() != 0x8086 || device.header_type() != 0 {
             return Err(Error::Device);
         }
         if device.read16(4) & 7 != 0

@@ -640,7 +640,7 @@ pub unsafe fn initialize(
         u32::from(device.read16(0)) | (u32::from(rom_device) << 16),
     )?;
     if device.read8(0x0b) != 3
-        || device.read8(0x0e) & 0x7f != 0
+        || device.header_type() != 0
         || windows.iter().any(|w| {
             !matches!(w.kind, fstart_pci::PciWindowKind::Mmio)
                 || w.size == 0

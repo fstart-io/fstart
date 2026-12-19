@@ -36,6 +36,10 @@ pub const PCI_INTERRUPT_PIN: u16 = 0x3D;
 
 /// Primary Bus Number (offset 0x18, type 1 header).
 pub const PCI_PRIMARY_BUS: u16 = 0x18;
+/// Secondary Bus Number (offset 0x19, type 1 header).
+pub const PCI_SECONDARY_BUS: u16 = 0x19;
+/// Subordinate Bus Number (offset 0x1A, type 1 header).
+pub const PCI_SUBORDINATE_BUS: u16 = 0x1A;
 /// I/O Base (offset 0x1C, type 1 header).
 pub const PCI_IO_BASE: u16 = 0x1C;
 /// Memory Base (offset 0x20, type 1 header).

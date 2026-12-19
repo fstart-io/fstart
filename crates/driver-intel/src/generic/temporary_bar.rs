@@ -36,7 +36,7 @@ impl<T> TemporaryBar<T> {
     ) -> Result<Self, Error> {
         if !(0x10..=0x24).contains(&offset)
             || offset & 3 != 0
-            || device.read8(0xe) & 0x7f != 0
+            || device.header_type() != 0
             || base == 0
             || !size.is_power_of_two()
             || base & (size - 1) != 0

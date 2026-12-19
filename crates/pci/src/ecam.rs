@@ -222,6 +222,37 @@ impl EcamDevice {
             .expect("invalid or unmapped ECAM register")
     }
 
+    /// Return the PCI header layout type (bits 6:0 of `PCI_HEADER_TYPE`).
+    #[inline]
+    pub fn header_type(&self) -> u8 {
+        use crate::config::PCI_HEADER_TYPE;
+        self.read8(PCI_HEADER_TYPE) & 0x7f
+    }
+
+    /// Return whether bit 7 (`PCI_HEADER_TYPE_MULTI_FUNC`) is set.
+    #[inline]
+    pub fn is_multifunction(&self) -> bool {
+        use crate::config::{PCI_HEADER_TYPE, PCI_HEADER_TYPE_MULTI_FUNC};
+        self.read8(PCI_HEADER_TYPE) & PCI_HEADER_TYPE_MULTI_FUNC != 0
+    }
+
+    /// Return the secondary bus number (`1..=0xfe`) if `self` is present,
+    /// has a Type 1 bridge header, and its secondary bus is neither unassigned
+    /// (`0`) nor master-abort (`0xff`).
+    #[inline]
+    pub fn secondary_bus(&self) -> Option<u8> {
+        use crate::config::{PCI_HEADER_TYPE_BRIDGE, PCI_SECONDARY_BUS};
+        if !self.is_present() || self.header_type() != PCI_HEADER_TYPE_BRIDGE {
+            return None;
+        }
+        let secondary = self.read8(PCI_SECONDARY_BUS);
+        if secondary == 0 || secondary == 0xff {
+            None
+        } else {
+            Some(secondary)
+        }
+    }
+
     /// Find a conventional capability with bounded, cycle-checked traversal.
     ///
     /// Returns `Ok(None)` when the function is absent, has a header type
@@ -233,9 +264,9 @@ impl EcamDevice {
         id: u8,
         last: u8,
     ) -> Result<Option<u16>, CapabilityListError> {
-        use crate::config::{PCI_CAPABILITIES_PTR, PCI_HEADER_TYPE, PCI_STATUS, PCI_STATUS_BITS};
+        use crate::config::{PCI_CAPABILITIES_PTR, PCI_STATUS, PCI_STATUS_BITS};
         if !self.is_present()
-            || self.read8(PCI_HEADER_TYPE) & 0x7f > 1
+            || self.header_type() > 1
             || !PCI_STATUS_BITS::CAPABILITIES_LIST.is_set(self.read16(PCI_STATUS))
         {
             return Ok(None);
@@ -574,7 +605,7 @@ impl EcamDevice {
     /// bridges through their SSVID capability. Returns whether a register
     /// was found; the registers are often write-once.
     pub fn set_subsystem(&self, id: u32) -> bool {
-        let offset = match self.read8(0x0e) & 0x7f {
+        let offset = match self.header_type() {
             0 => Some(0x2c),
             1 => self.find_capability(PCI_CAP_ID_SSVID).map(|cap| cap + 4),
             _ => None,

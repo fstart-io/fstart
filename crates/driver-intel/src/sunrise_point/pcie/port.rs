@@ -148,11 +148,7 @@ impl HardwarePort {
         let result = (|| {
             let endpoint = EcamDevice::new(2, 0, 0);
             let mut any = false;
-            let count = if endpoint.read8(0xe) & 0x80 != 0 {
-                8
-            } else {
-                1
-            };
+            let count = if endpoint.is_multifunction() { 8 } else { 1 };
             for function in 0..count {
                 let ep = EcamDevice::new(2, 0, function);
                 if !ep.is_present() {
@@ -487,7 +483,7 @@ pub(super) fn post_enumeration(
             rootcap.read(L1Cap::SCALE) as u8,
         );
         let mut micros = tpower(best.0, best.1)?;
-        let secondary = dev.read8(0x19);
+        let secondary = dev.read8(fstart_pci::PCI_SECONDARY_BUS);
         let mut endpoint = None;
         if secondary != 0
             && let Some(address) = pci

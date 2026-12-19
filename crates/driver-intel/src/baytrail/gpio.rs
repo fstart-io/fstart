@@ -367,15 +367,11 @@ impl Bank {
 
     /// Route the 16 direct IRQs of the bank to IOAPIC inputs.
     pub fn set_direct_irqs(self, dirq: &[u8; 16]) {
-        let base = self.pad_base() + DIRQ_OFFSET;
+        // SAFETY: the bank's 16-byte DIRQ register block in IOBASE.
+        let window =
+            unsafe { fstart_core::mmio::MmioWindow::new(self.pad_base() + DIRQ_OFFSET, 16) };
         for (i, chunk) in dirq.as_chunks::<4>().0.iter().enumerate() {
-            // SAFETY: the bank's DIRQ registers in IOBASE.
-            unsafe {
-                fstart_core::mmio::write32(
-                    (base + 4 * i) as *mut u32,
-                    u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
-                )
-            };
+            window.write32((4 * i) as u32, u32::from_le_bytes(*chunk));
         }
     }
 
@@ -462,11 +458,10 @@ impl GpioConfig {
         }
         if !self.xdp_tap {
             // On-die termination with pull-up, drive TDO and TMS high.
+            // SAFETY: suspend community pad registers in IOBASE.
+            let ssus = unsafe { fstart_core::mmio::MmioWindow::new(Bank::Ssus.pad_base(), 0x300) };
             for offset in [0x2fc, 0x2cc] {
-                // SAFETY: suspend community pad registers in IOBASE.
-                unsafe {
-                    fstart_core::mmio::write32((Bank::Ssus.pad_base() + offset) as *mut u32, 0xc)
-                };
+                ssus.write32(offset, 0xc);
             }
         }
     }

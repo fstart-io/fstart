@@ -294,12 +294,15 @@ mod handler {
         // Bounded read-only backend diagnostics in the fixed comm page.
         unsafe {
             fstart_core::mmio::write64(
-                (crate::sp3::einj::BASE + 224) as *mut u64,
+                (crate::sp3::einj::BASE + crate::sp3::einj::REGISTRATION_STATUS) as *mut u64,
                 registration.map_or_else(super::einj::status, |_| 0),
             );
-            fstart_core::mmio::write64((crate::sp3::einj::BASE + 232) as *mut u64, 0);
             fstart_core::mmio::write64(
-                (crate::sp3::einj::BASE + 240) as *mut u64,
+                (crate::sp3::einj::BASE + crate::sp3::einj::TRACE_COUNT) as *mut u64,
+                0,
+            );
+            fstart_core::mmio::write64(
+                (crate::sp3::einj::BASE + crate::sp3::einj::MEMORY_EINJ_ENABLED) as *mut u64,
                 u64::from(memory_einj),
             );
         }
@@ -354,11 +357,11 @@ mod handler {
                     // Fixed output-only trace, never used as input.
                     unsafe {
                         fstart_core::mmio::write64(
-                            (crate::sp3::einj::BASE + 256 + n * 8) as *mut u64,
+                            (crate::sp3::einj::BASE + crate::sp3::einj::TRACE + n * 8) as *mut u64,
                             u64::from(tag) | (u64::from(value) << 32),
                         );
                         fstart_core::mmio::write64(
-                            (crate::sp3::einj::BASE + 232) as *mut u64,
+                            (crate::sp3::einj::BASE + crate::sp3::einj::TRACE_COUNT) as *mut u64,
                             n + 1,
                         );
                     }

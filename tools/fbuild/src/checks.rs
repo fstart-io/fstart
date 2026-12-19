@@ -650,6 +650,46 @@ fn check_mmio_suppressions(root: &Path) -> Result<(), String> {
     }
 }
 
+/// `fstart-driver-*` crates must never depend on `fstart-platform-*` crates
+/// (across normal, dev, and build dependencies).
+fn check_driver_layer_deps_from_metadata(metadata: &serde_json::Value) -> Result<(), String> {
+    let members = metadata["workspace_members"]
+        .as_array()
+        .ok_or("cargo metadata is missing workspace members")?;
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("cargo metadata is missing packages")?;
+    let mut violations = Vec::new();
+    for pkg in packages {
+        if !members.contains(&pkg["id"]) {
+            continue;
+        }
+        let Some(name) = pkg["name"].as_str() else {
+            continue;
+        };
+        if !name.starts_with("fstart-driver-") {
+            continue;
+        }
+        let deps = pkg["dependencies"]
+            .as_array()
+            .ok_or("cargo metadata package is missing dependencies")?;
+        for dep in deps {
+            if let Some(dep_name) = dep["name"].as_str()
+                && dep_name.starts_with("fstart-platform-")
+            {
+                violations.push(format!(
+                    "{name} depends on {dep_name}; drivers must not depend on platform crates"
+                ));
+            }
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations.join("\n"))
+    }
+}
+
 fn is_ab_feature(name: &str) -> bool {
     name.split('-').any(|segment| segment == "ab")
 }
@@ -822,6 +862,7 @@ fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
 pub fn run(list: bool) -> Result<(), String> {
     enum Step {
         DriverAmdFeatures,
+        DriverLayerDeps,
         WorkspaceLints,
         WorkspaceDependencies,
         BoardUpdateSelector,
@@ -861,6 +902,7 @@ pub fn run(list: bool) -> Result<(), String> {
         .map(Step::Cargo);
     let policy_steps = [
         Step::DriverAmdFeatures,
+        Step::DriverLayerDeps,
         Step::WorkspaceLints,
         Step::WorkspaceDependencies,
         Step::BoardUpdateSelector,
@@ -872,6 +914,9 @@ pub fn run(list: bool) -> Result<(), String> {
         total += 1;
         let shown = match &step {
             Step::DriverAmdFeatures => "Check driver-amd capability features".to_owned(),
+            Step::DriverLayerDeps => {
+                "Check driver crates do not depend on platform crates".to_owned()
+            }
             Step::WorkspaceLints => "Check workspace lint inheritance".to_owned(),
             Step::WorkspaceDependencies => "Check workspace dependency entries".to_owned(),
             Step::BoardUpdateSelector => "Check boards carry no update-selector code".to_owned(),
@@ -899,6 +944,10 @@ pub fn run(list: bool) -> Result<(), String> {
                 .as_ref()
                 .map_err(Clone::clone)
                 .and_then(check_driver_amd_features_from_metadata),
+            Step::DriverLayerDeps => metadata
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(check_driver_layer_deps_from_metadata),
             Step::WorkspaceLints => metadata
                 .as_ref()
                 .map_err(Clone::clone)
