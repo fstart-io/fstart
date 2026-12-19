@@ -97,6 +97,11 @@ pub fn baseline_for_soc<B: Board>(
     base: u64,
 ) -> Result<Vec<u8>, String> {
     let rs_legacy = !board.lpc_aml.is_empty() || board.i8042;
+    let phoenix_soc = B::PHOENIX.map(crate::phoenix::acpi::soc);
+    // The SMI command port the board's FCH setup programs, as the stage's
+    // FADT has it.
+    let phoenix_smi = B::PHOENIX.map(crate::phoenix::smm::fch_smi);
+    let phoenix_osc = B::PHOENIX.and_then(crate::phoenix::acpi::sb_osc);
     let genoa_soc = crate::rs::acpi::soc(crate::genoa::Stones::PMBASE, rs_legacy);
     let siena_soc = crate::rs::acpi::soc(crate::siena::Dense::PMBASE, rs_legacy);
 
@@ -108,6 +113,25 @@ pub fn baseline_for_soc<B: Board>(
         Option<AcpiSmiConfig>,
         bool,
     ) = match soc {
+        SocId::Phoenix => (
+            phoenix_soc
+                .as_ref()
+                .ok_or_else(|| format!("{} has no Phoenix configuration", B::NAME))?,
+            PciRootInfo {
+                segment: 0,
+                ecam_base: crate::phoenix::ECAM,
+                bus_start: 0,
+                bus_end: (crate::phoenix::ECAM_BUSES - 1) as u8,
+            },
+            crate::noncar::acpi::FCH_IOAPIC_ID,
+            1,
+            phoenix_smi.map(|smi| AcpiSmiConfig {
+                smi_cmd: smi.command.into(),
+                acpi_enable: smi.acpi_enable,
+                acpi_disable: smi.acpi_disable,
+            }),
+            false,
+        ),
         SocId::Picasso => (
             &crate::picasso::acpi::ACPI,
             PciRootInfo {
@@ -273,7 +297,11 @@ pub fn baseline_for_soc<B: Board>(
         devices: &[],
         ivrs_devices: &[],
         sb_aml: &sb_aml,
-        sb_osc: None,
+        sb_osc: if matches!(soc, SocId::Phoenix) {
+            phoenix_osc.as_deref()
+        } else {
+            None
+        },
         tables: &[],
         apei: None,
         board,

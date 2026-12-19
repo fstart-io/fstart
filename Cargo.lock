@@ -1837,6 +1837,7 @@ dependencies = [
  "fstart-arch",
  "fstart-core",
  "fstart-driver-amd",
+ "fstart-driver-hda",
  "fstart-driver-i2c",
  "fstart-driver-ipmi",
  "fstart-driver-tpm",

@@ -32,6 +32,9 @@ pub const MAX_DIES: usize = 8;
 /// TSEG, at the top of the DRAM below 4 GiB: 8 MiB.
 pub const TSEG_SIZE: u32 = 8 << 20;
 
+/// Below this address the TSEG search ignores low memory holes.
+pub(crate) const LOW_TOP_FLOOR: u64 = 1 << 30;
+
 /// The bridge of the port the board's DXIO descriptors attach its onboard
 /// display to, on the root bus of its die in `pci`
 /// ([`crate::soc::Init::display_port`]).
@@ -344,7 +347,7 @@ pub(crate) fn dram<S: crate::soc::Init>(
     }
     // TSEG goes below the first hole above 1 GiB, and the DRAM between it
     // and TOM (holes and their gaps) is not handed out.
-    let low_top = map.low_top_above(1 << 30).min(top_mem);
+    let low_top = map.low_top_above(LOW_TOP_FLOOR).min(top_mem);
     let tseg = memory::place_tseg(
         &regions,
         low_top,
