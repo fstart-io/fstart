@@ -2,25 +2,6 @@
 //! interface of `fstart-driver-hda`, re-exported here for the boards.
 pub use fstart_driver_hda::*;
 
-use fstart_core::mmio::MmioWindow;
-
-/// The start of an HD Audio function's BAR0, as much of it as
-/// [`HdaController`] uses, from the address PCI enumeration assigned. `None`
-/// for an address that is null or outside the address space.
-///
-/// # Safety
-///
-/// `bar0` is BAR0 of an HD Audio function, mapped and with memory decode
-/// enabled for as long as the returned window is used.
-pub(crate) unsafe fn bar0_window(bar0: u64) -> Option<MmioWindow> {
-    // `MmioWindow::new` panics on a null base and on a window that runs past
-    // the address space. Refuse both.
-    let base = usize::try_from(bar0).ok().filter(|base| *base != 0)?;
-    base.checked_add(HdaController::WINDOW_SIZE as usize - 1)?;
-    // SAFETY: the caller's contract.
-    Some(unsafe { MmioWindow::new(base, HdaController::WINDOW_SIZE) })
-}
-
 /// Common ICH7/ICH8 ESD/link/virtual-channel programming, before codec reset.
 /// Clock detection and generation-specific R/WO writes stay in the chipset.
 pub(crate) fn setup_ich_link(device: fstart_pci::ecam::EcamDevice) {
