@@ -31,17 +31,34 @@ check:
     mov 0x3410(%eax), %ecx
     cmp $-1, %ecx
     je fail
-    test $1, %cl
-    jz fail
-#ifdef X60
+#if defined(X60)
     movw 0x3020(%eax), %ax  /* ICH7 SPIS.LOCK */
-#else
+#elif defined(X61)
+    movw 0x3024(%eax), %ax  /* ICH8 HSFS.FLOCKDN */
+#elif defined(X220)
     movw 0x3804(%eax), %ax  /* PCH6 HSFS.FLOCKDN */
+#else
+#error Unknown SPI controller
 #endif
     cmp $0xffff, %ax
     je fail
-    test $0x8000, %ax
-    jz fail
+    /* Report both bits, even when the first is clear. */
+    mov $'0', %bl
+    and $1, %cl
+    add %cl, %bl
+    mov %bl, bild
+    shr $15, %ax
+    add %al, locked
+#ifdef X61
+    /* The ICH8 cache writer must leave BIOSWE clear. */
+    mov $0xcf8, %dx
+    mov $0x8000f8dc, %eax
+    out %eax, %dx
+    mov $0xcfc, %dx
+    in %dx, %al
+    test $1, %al
+    jnz fail
+#endif
     mov $ok, %esi
     jmp print
 fail:
@@ -55,8 +72,10 @@ print:
     jmp 1b
 2:  hlt
     jmp 2b
-ok: .asciz "FEMU: flash policy OK"
-error: .asciz "FEMU: flash policy failed"
+ok: .ascii "FEMU: BILD="
+bild: .ascii "0 SPI_LOCK="
+locked: .asciz "0 readback complete"
+error: .asciz "FEMU: invalid flash policy readback"
 .balign 8
 gdt:
     .quad 0, 0x00cf9a000000ffff, 0x00cf92000000ffff

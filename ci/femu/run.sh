@@ -11,12 +11,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$logs"
 tar -C "$work" -xzf "$bundles/host-tools-linux-x86_64.tar.gz" fbuild
-for type in ddr2 ddr3; do
-    xxd -r -p "$type.hex" > "$work/$type"
-    truncate -s 256 "$work/$type"
-done
+xxd -r -p ddr2.hex > "$work/ddr2"
+truncate -s 256 "$work/ddr2"
 ddr2=(--spd "50=$work/ddr2")
-ddr3=(--spd "50=$work/ddr3" --spd "51=$work/ddr3")
+spd=../../boards/google/slippy/spd/Hynix_HMT425S6AFR6A.spd
+ddr3=(--spd "50=$spd" --spd "51=$spd")
+locked='FEMU: BILD=1 SPI_LOCK=1 readback complete'
 
 compose() {
     local build=$1; shift
@@ -26,7 +26,7 @@ compose() {
 boot() {
     local board=$1 image=$2 marker=$3; shift 3
     timeout 6m "$bin/femu" "$image" --machine "$board" --no-trace \
-        --max-instructions 1000000000 --expect-serial "$marker" "$@"
+        --max-instructions 1400000000 --expect-serial "$marker" "$@"
 }
 
 # Only the training journal and, on UEFI builds, the variable store may change.
@@ -57,7 +57,7 @@ x60() {
     done
     (( coarse[1] == coarse[0] + 1 ))
     lock_disk x60
-    boot x60 "$rom" 'FEMU: flash policy OK' "${ddr2[@]}" --disk "$work/x60.img" --save-flash "$work/x60.saved"
+    boot x60 "$rom" "$locked" "${ddr2[@]}" --disk "$work/x60.img" --save-flash "$work/x60.saved"
     cmp "$rom" "$work/x60.saved"
 }
 
@@ -75,7 +75,9 @@ x61() {
     grep -Fq 'memory cache: committed and verified' "$work/cold.log"
     grep -Fq 'permanent SMI returned on all 2 CPUs' "$work/cold.log"
     check_flash "$work/x61.rom" "$work/cold" $((0x280000)) $((0x2a0000))
-    boot x61 "$work/cold" SeaBIOS "${ddr2[@]}" --save-flash "$work/replay" 2>&1 | tee "$work/replay.log"
+    lock_disk x61
+    boot x61 "$work/cold" 'readback complete' "${ddr2[@]}" --disk "$work/x61.img" \
+        --save-flash "$work/replay" 2>&1 | tee "$work/replay.log"
     grep -Fq 'training cache hit' "$work/replay.log"
     grep -Fq 'memory cache: already current' "$work/replay.log"
     cmp "$work/cold" "$work/replay"
@@ -85,12 +87,14 @@ x220() {
     compose lenovo-x220-coreboot
     "$bin/examples/with-ifd" "$work/lenovo-x220-coreboot/lenovo-x220-8m.pflash" 500000 > "$work/x220.rom"
     lock_disk x220
-    boot x220 "$work/x220.rom" 'FEMU: flash policy OK' "${ddr3[@]}" --disk "$work/x220.img" --save-flash "$work/x220.saved"
+    boot x220 "$work/x220.rom" "$locked" "${ddr3[@]}" --disk "$work/x220.img" --save-flash "$work/x220.saved"
     check_flash "$work/x220.rom" "$work/x220.saved" $((0x500000)) $((0x520000))
     if cmp -s "$work/x220.rom" "$work/x220.saved"; then
         echo 'X220 did not save its training data' >&2
         return 1
     fi
+    boot x220 "$work/x220.saved" SeaBIOS "${ddr3[@]}" --save-flash "$work/x220.replay"
+    cmp "$work/x220.saved" "$work/x220.replay"
 }
 
 variables() {
@@ -132,6 +136,11 @@ result=0
 for i in "${!cases[@]}"; do
     if wait "${pids[i]}"; then
         echo "${cases[i]} passed"
+        # ICH8 currently restores BIOSWE but does not freeze the configuration.
+        if [[ ${cases[i]} == x61 ]] && ! grep -Fq "$locked" "$logs/x61.log"; then
+            echo '::warning::X61 handed off without both SPI and BIOS interface locks'
+            grep -F 'FEMU: BILD=' "$logs/x61.log"
+        fi
     else
         echo "::warning::femu ${cases[i]} failed; see ${cases[i]}.log"
         tail -40 "$logs/${cases[i]}.log"
