@@ -157,6 +157,48 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
+  # Advisory: run alongside staging. Never run firmware or the bundled host
+  # tools in a job that can publish releases or deploy Pages.
+  femu:
+    needs: [pending, distribution]
+    if: needs.pending.outputs.revision != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.pending.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ArthurHeymans/femu
+          ref: 4db87c7d59b1370d13db417b3e7e7cf9daa195ed
+          path: target/femu
+          persist-credentials: false
+      - name: Build femu and install guest build tools
+        working-directory: target/femu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld dosfstools mtools fdisk xxd
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-uefi
+          cargo +stable build --release --locked -p femu
+          cargo +stable build --release --locked -p femu-spi --example with-ifd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distribution
+          path: target/distribution
+      - name: Boot the nightly bundles
+        run: bash ci/femu/run.sh target/distribution target/femu/target/release target/femu-logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: femu-logs
+          path: target/femu-logs/*.log
+          retention-days: 7
+
   # Verify the bundles and upload them to a draft release before Pages deploys,
   # so a verification or asset-upload failure never exposes an unmatched web UI.
   # The bundles are data: nothing downloaded is run.

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Boot the same bundles we publish. No lab images, private keys or KVM.
+# ShellCheck cannot follow the indirect calls in the parallel case list.
+# shellcheck disable=SC2329
+set -euo pipefail
+bundles=$(realpath "${1:?distribution directory}")
+bin=$(realpath "${2:?femu target/release directory}")
+logs=$(realpath -m "${3:?log directory}")
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$logs"
+tar -C "$work" -xzf "$bundles/host-tools-linux-x86_64.tar.gz" fbuild
+for type in ddr2 ddr3; do
+    xxd -r -p "$type.hex" > "$work/$type"
+    truncate -s 256 "$work/$type"
+done
+ddr2=(--spd "50=$work/ddr2")
+ddr3=(--spd "50=$work/ddr3" --spd "51=$work/ddr3")
+
+compose() {
+    local build=$1; shift
+    "$work/fbuild" compose-bundle --bundle "$bundles/$build.bundle.zip" --out "$work/$build" "$@"
+}
+
+boot() {
+    local board=$1 image=$2 marker=$3; shift 3
+    timeout 6m "$bin/femu" "$image" --machine "$board" --no-trace \
+        --max-instructions 1000000000 --expect-serial "$marker" "$@"
+}
+
+# Only the training journal and, on UEFI builds, the variable store may change.
+check_flash() {
+    local original=$1 saved=$2 start=$3 end=$4
+    cmp -n "$start" "$original" "$saved"
+    cmp -i "$end" "$original" "$saved"
+}
+
+lock_disk() {
+    local board=$1
+    gcc -m32 -c -D"${board^^}" lock.S -o "$work/$board.o"
+    ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o "$work/$board.img" "$work/$board.o"
+    truncate -s 16M "$work/$board.img"
+}
+
+x60() {
+    compose lenovo-x60-coreboot
+    local rom=$work/lenovo-x60-coreboot/lenovo-x60-2m.pflash
+    boot x60 "$rom" 'DRAM init failed'
+    # Moving the receive window one clock must move the trained coarse delay.
+    local delay value coarse=()
+    for delay in 8 12; do
+        boot x60 "$rom" 'DRAM ready' "${ddr2[@]}" --x60-preamble "$delay" --snapshot "$work/$delay.tsv"
+        grep -Fxq $'hpet+00000010/4\t1' "$work/$delay.tsv"
+        value=$(awk '$1=="mchbar+00000114/4" {print $2}' "$work/$delay.tsv")
+        coarse+=("$(( (16#$value >> 24) & 15 ))")
+    done
+    (( coarse[1] == coarse[0] + 1 ))
+    lock_disk x60
+    boot x60 "$rom" 'FEMU: flash policy OK' "${ddr2[@]}" --disk "$work/x60.img" --save-flash "$work/x60.saved"
+    cmp "$rom" "$work/x60.saved"
+}
+
+x61() {
+    compose lenovo-x61-coreboot
+    local padded=$work/lenovo-x61-coreboot/lenovo-x61-4m.pflash
+    # No descriptor means no trusted writable extent. Refuse the write, not the boot.
+    boot x61 "$padded" SeaBIOS "${ddr2[@]}" --save-flash "$work/refused" 2>&1 | tee "$work/refused.log"
+    grep -Fq 'memory cache: commit failed' "$work/refused.log"
+    grep -Fq 'S3 withheld' "$work/refused.log"
+    cmp "$padded" "$work/refused"
+    "$bin/examples/with-ifd" "$padded" 280000 > "$work/x61.rom"
+    boot x61 "$work/x61.rom" SeaBIOS "${ddr2[@]}" --save-flash "$work/cold" 2>&1 | tee "$work/cold.log"
+    grep -Fq 'training cache miss' "$work/cold.log"
+    grep -Fq 'memory cache: committed and verified' "$work/cold.log"
+    grep -Fq 'permanent SMI returned on all 2 CPUs' "$work/cold.log"
+    check_flash "$work/x61.rom" "$work/cold" $((0x280000)) $((0x2a0000))
+    boot x61 "$work/cold" SeaBIOS "${ddr2[@]}" --save-flash "$work/replay" 2>&1 | tee "$work/replay.log"
+    grep -Fq 'training cache hit' "$work/replay.log"
+    grep -Fq 'memory cache: already current' "$work/replay.log"
+    cmp "$work/cold" "$work/replay"
+}
+
+x220() {
+    compose lenovo-x220-coreboot
+    "$bin/examples/with-ifd" "$work/lenovo-x220-coreboot/lenovo-x220-8m.pflash" 500000 > "$work/x220.rom"
+    lock_disk x220
+    boot x220 "$work/x220.rom" 'FEMU: flash policy OK' "${ddr3[@]}" --disk "$work/x220.img" --save-flash "$work/x220.saved"
+    check_flash "$work/x220.rom" "$work/x220.saved" $((0x500000)) $((0x520000))
+    if cmp -s "$work/x220.rom" "$work/x220.saved"; then
+        echo 'X220 did not save its training data' >&2
+        return 1
+    fi
+}
+
+variables() {
+    compose lenovo-x220-uefi-ui
+    "$bin/examples/with-ifd" "$work/lenovo-x220-uefi-ui/lenovo-x220-8m.pflash" 500000 > "$work/uefi.rom"
+    cargo +stable build --locked --release --target x86_64-unknown-uefi --target-dir "$work/probe"
+    truncate -s 64M "$work/esp"
+    mkfs.fat -F32 "$work/esp"
+    mmd -i "$work/esp" ::EFI ::EFI/BOOT
+    mcopy -i "$work/esp" "$work/probe/x86_64-unknown-uefi/release/variable.efi" ::EFI/BOOT/BOOTX64.EFI
+    truncate -s 67M "$work/disk"
+    printf 'label: gpt\nstart=2048,size=131072,type=U\n' | sfdisk --quiet "$work/disk"
+    dd if="$work/esp" of="$work/disk" bs=1M seek=1 conv=notrunc status=none
+    boot x220 "$work/uefi.rom" 'FEMU: variable stored' "${ddr3[@]}" --disk "$work/disk" --save-flash "$work/stored"
+    check_flash "$work/uefi.rom" "$work/stored" $((0x500000)) $((0x560000))
+    # Start a new machine with only flash carried over, not CMOS, RAM or disk writes.
+    boot x220 "$work/stored" 'FEMU: variable restored' "${ddr3[@]}" --disk "$work/disk" --save-flash "$work/restored"
+    cmp "$work/stored" "$work/restored"
+}
+
+mj11() {
+    clang --target=armv5te-none-eabi -c mj11.S -o "$work/mj11.o"
+    ld.lld -m armelf -Ttext=0x81000000 -N "$work/mj11.o" -o "$work/mj11.elf"
+    compose gigabyte-mj11-ec1-bmc-elf --input "kernel=$work/mj11.elf"
+    boot ast2500 "$work/gigabyte-mj11-ec1-bmc-elf/gigabyte-mj11-ec1-bmc-64m.pflash" \
+        'MJ11: ELF entered in DRAM' 2>&1 | tee "$work/mj11.log"
+    grep -Fq 'dram: trained' "$work/mj11.log"
+    grep -Fq 'VGA 32 MiB' "$work/mj11.log"
+}
+
+# Each case keeps errexit in its own shell. A failed board must not hide another.
+cases=(x60 x61 x220 variables mj11)
+pids=()
+for test in "${cases[@]}"; do
+    "$test" > "$logs/$test.log" 2>&1 &
+    pids+=("$!")
+done
+result=0
+for i in "${!cases[@]}"; do
+    if wait "${pids[i]}"; then
+        echo "${cases[i]} passed"
+    else
+        echo "::warning::femu ${cases[i]} failed; see ${cases[i]}.log"
+        tail -40 "$logs/${cases[i]}.log"
+        result=1
+    fi
+done
+exit "$result"

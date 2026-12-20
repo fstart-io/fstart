@@ -165,10 +165,17 @@ run. The release tool:
 4. creates the prerelease `nightly-YYYY-MM-DD-<12-char commit>` as a draft
    with every asset uploaded, and publishes it only after Pages succeeds.
 
+An advisory `femu` job runs alongside `stage`, without release or Pages
+permissions. It uses the distribution's `fbuild` to compose the X60, X61,
+X220 and MJ11-EC1 BMC bundles. It saves console logs as `femu-logs` for
+seven days. A failed boot does not block publication or open a release issue.
+See [the boot checks](../ci/femu/README.md) for what they cover and how to
+run them locally.
+
 GitHub Releases do not expire, so the same job deletes nightlies it created
 (marked in the release notes) 30 days after publication, with their tags. The
 newest nightly is kept even when expired; other releases are never touched.
-A release may hold 1000 assets; publication checks that bound. If any job in
+A release may hold 1000 assets; publication checks that bound. If a release job in
 `nightly.yml` fails, the `report-failure` job runs `fstart-release report-failure`
 to open a `bug` issue (or comment on an already-open nightly failure issue) with
 the failed run URL, failed job names, and target revision.
