@@ -163,14 +163,15 @@ jobs:
     needs: [pending, distribution]
     if: needs.pending.outputs.revision != ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    continue-on-error: true
+    # A failure turns the workflow red, but stage and publish do not depend on it.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.pending.outputs.revision }}
+          # Keep the probes and the pin on the workflow revision. The
+          # distribution artifact supplies the selected firmware and fbuild.
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,7 +194,7 @@ jobs:
       - name: Boot the nightly bundles
         run: bash ci/femu/run.sh target/distribution target/femu/target/release target/femu-logs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         with:
           name: femu-logs
           path: target/femu-logs/*.log

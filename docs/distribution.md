@@ -168,7 +168,8 @@ run. The release tool:
 An advisory `femu` job runs alongside `stage`, without release or Pages
 permissions. It uses the distribution's `fbuild` to compose the X60, X61,
 X220 and MJ11-EC1 BMC bundles. It saves console logs as `femu-logs` for
-seven days. A failed boot does not block publication or open a release issue.
+seven days. A failed boot marks the workflow failed for notifications,
+but does not block publication or open a release failure issue.
 See [the boot checks](../ci/femu/README.md) for what they cover and how to
 run them locally.
 
