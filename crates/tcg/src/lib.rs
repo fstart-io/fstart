@@ -341,7 +341,9 @@ impl State {
         {
             let mut out = [0; fstart_crypto::pcr::MAX_DIGEST_SIZE];
             if let Some(size) = fstart_crypto::pcr::hash(alg, data, &mut out) {
-                digests.push(alg, &out[..size]);
+                digests
+                    .push(alg, &out[..size])
+                    .expect("prepare validates bank count and hash output size");
             }
         }
         digests

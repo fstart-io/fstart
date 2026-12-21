@@ -77,6 +77,15 @@ pub enum Format {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Full;
 
+/// Why a digest bank rejected a push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushError {
+    /// The algorithm is unknown or its digest length does not match.
+    InvalidDigest,
+    /// All [`MAX_BANKS`] slots are occupied.
+    Full,
+}
+
 /// One digest per bank of a measurement.
 #[derive(Clone, Copy)]
 pub struct Digests {
@@ -92,13 +101,17 @@ impl Digests {
         }
     }
 
-    /// Add `digest` for `alg`; ignores banks beyond [`MAX_BANKS`].
-    pub fn push(&mut self, alg: u16, digest: &[u8]) {
-        if let Some((slot_alg, slot)) = self.entries.get_mut(self.count) {
-            *slot_alg = alg;
-            slot[..digest.len()].copy_from_slice(digest);
-            self.count += 1;
+    /// Add `digest` for `alg`, or return why the bank rejected it.
+    pub fn push(&mut self, alg: u16, digest: &[u8]) -> Result<(), PushError> {
+        let expected = digest_size(alg).ok_or(PushError::InvalidDigest)?;
+        if digest.len() != expected {
+            return Err(PushError::InvalidDigest);
         }
+        let (slot_alg, slot) = self.entries.get_mut(self.count).ok_or(PushError::Full)?;
+        *slot_alg = alg;
+        slot[..expected].copy_from_slice(digest);
+        self.count += 1;
+        Ok(())
     }
 
     /// `(algorithm, digest)` pairs.
@@ -363,8 +376,27 @@ mod tests {
     fn full_log_is_refused() {
         let mut log = EventLog::sha1(leak(32 + 25 + 40), PlatformClass::Client, false).unwrap();
         let mut digests = Digests::new();
-        digests.push(ALG_SHA1, &[1; 20]);
+        digests.push(ALG_SHA1, &[1; 20]).unwrap();
         assert_eq!(log.append(0, 1, &digests, &[0; 8]), Ok(()));
         assert_eq!(log.append(0, 1, &digests, &[]), Err(Full));
+    }
+
+    #[test]
+    fn digest_bank_errors_are_explicit() {
+        let mut digests = Digests::new();
+        for (alg, digest) in [
+            (fstart_crypto::pcr::ALG_SHA512, &[0u8; 65][..]),
+            (ALG_SHA1, &[0u8; 19][..]),
+            (0xffff, &[0u8; 20][..]),
+        ] {
+            assert_eq!(digests.push(alg, digest), Err(PushError::InvalidDigest));
+            assert_eq!(digests.iter().count(), 0);
+        }
+
+        for _ in 0..MAX_BANKS {
+            digests.push(ALG_SHA1, &[1; 20]).unwrap();
+        }
+        assert_eq!(digests.push(ALG_SHA1, &[1; 20]), Err(PushError::Full));
+        assert_eq!(digests.iter().count(), MAX_BANKS);
     }
 }
