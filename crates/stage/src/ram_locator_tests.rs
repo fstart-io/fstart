@@ -20,6 +20,16 @@ use fstart_ffs::root::DirectoryRef;
 
 #[test]
 fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
+    let _load_state = directory::lock_load_state();
+    let policy = crate::boot::MemoryPolicy {
+        writable: &[],
+        reserved: &[],
+        entry_alignment: 1,
+    };
+    // SAFETY: the asset is uncompressed and loaded into a test-owned Vec. The
+    // policy supplies its codec and is not used for physical placement.
+    unsafe { directory::set_load_policy(&policy, &crate::boot::Stored) }.unwrap();
+
     let microcode = [0xa5; 16];
     let vbt = [0x39; 24];
     let digest = hash_sha256(&vbt);
