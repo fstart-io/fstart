@@ -1,6 +1,6 @@
 //! CI only: pack inert donors with the board's directory geometry. Never flash
 //! the donor or output. femu runs the real x86 stage after a modeled PSP handoff.
-use fstart_amdfw_format::{apcb::build, microcode};
+mod fixtures;
 use fstart_image_build::{
     amd::{
         apcb::is_apcb,
@@ -25,10 +25,7 @@ fn placeholder(files: &PspFiles, path: &str) -> Result<Vec<u8>, String> {
             .iter()
             .any(|file| file.path == path && is_apcb(file.key))
     {
-        let mut bytes = vec![0xff; 4096];
-        build::write_override_apcb(&mut bytes, layout, 1, None, &[])
-            .map_err(|e| format!("{path}: {e:?}"))?;
-        return Ok(bytes);
+        return fixtures::empty_apcb(layout);
     }
     Ok(path.as_bytes().to_vec())
 }
@@ -38,14 +35,8 @@ fn placeholder(files: &PspFiles, path: &str) -> Result<Vec<u8>, String> {
 fn patches(soc: &SocBlobs, mut free: &mut [u8]) -> Result<(), &'static str> {
     assert!(soc.vbios.is_empty());
     for entry in &soc.microcode {
-        let size = microcode::patch_size(entry.equivalence_id).ok_or("unknown test patch size")?;
-        let (dummy, rest) = free
-            .split_at_mut_checked(size)
-            .ok_or("test patches exceed FFS window")?;
-        dummy.fill(0);
-        dummy[4] = 1; // Nonzero patch ID; the payload is intentionally all zero.
-        dummy[0x18..0x1a].copy_from_slice(&entry.equivalence_id.to_le_bytes());
-        free = rest;
+        free.write_all(&fixtures::inert_patch(entry.equivalence_id)?)
+            .map_err(|_| "test patches exceed FFS window")?;
     }
     Ok(())
 }

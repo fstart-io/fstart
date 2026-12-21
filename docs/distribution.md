@@ -167,7 +167,8 @@ run. The release tool:
 
 An advisory `femu` job runs alongside `stage`, without release or Pages
 permissions. It uses the distribution's `fbuild` to compose the ThinkPad,
-MJ11-EC1 and Tyan bundles. It saves console logs as `femu-logs` for
+MJ11-EC1 and Tyan bundles, and runs both MSI S4056 stages with inert test
+inputs. It saves console logs as `femu-logs` for
 seven days. A failed boot marks the workflow failed for notifications,
 but does not block publication or open a release failure issue.
 See [the boot checks](../ci/femu/README.md) for what they cover and how to
