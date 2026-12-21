@@ -1,0 +1,17 @@
+[package]
+name = "femu-test"
+description = "Boot published fstart bundles in femu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+clap.workspace = true
+fstart-core = { workspace = true, features = ["host"] }
+fstart-image-build.workspace = true
+tempfile = "3.27"
+tock-registers.workspace = true
+
+[lints]
+workspace = true
