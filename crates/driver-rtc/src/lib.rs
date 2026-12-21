@@ -171,6 +171,18 @@ fn decode_time_value(value: u8, binary_mode: bool) -> Option<u8> {
     }
 }
 
+const fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(400) || (year.is_multiple_of(4) && !year.is_multiple_of(100)) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
+    }
+}
+
 /// Decode a raw `seconds, minutes, hours, day, month, year` reading in the mode
 /// selected by RTC register B.
 fn time_registers_ok(raw: [u8; 6], control: u8) -> bool {
@@ -183,12 +195,29 @@ fn time_registers_ok(raw: [u8; 6], control: u8) -> bool {
         // In 12-hour mode bit 7 is the PM flag in both BCD and binary modes.
         matches!(decode_time_value(hours & 0x7f, binary_mode), Some(1..=12))
     };
-    hours_ok
-        && matches!(decode_time_value(minutes, binary_mode), Some(0..=59))
-        && matches!(decode_time_value(seconds, binary_mode), Some(0..=59))
-        && matches!(decode_time_value(month, binary_mode), Some(1..=12))
-        && matches!(decode_time_value(day, binary_mode), Some(1..=31))
-        && matches!(decode_time_value(year, binary_mode), Some(0..=99))
+    let (Some(seconds), Some(minutes), Some(day), Some(month), Some(year)) = (
+        decode_time_value(seconds, binary_mode),
+        decode_time_value(minutes, binary_mode),
+        decode_time_value(day, binary_mode),
+        decode_time_value(month, binary_mode),
+        decode_time_value(year, binary_mode),
+    ) else {
+        return false;
+    };
+    if !matches!(seconds, 0..=59)
+        || !matches!(minutes, 0..=59)
+        || !matches!(month, 1..=12)
+        || !matches!(year, 0..=99)
+    {
+        return false;
+    }
+    // Match coreboot's rtc_get(): 70..99 is 1970..1999, 00..69 is 2000..2069.
+    let year = if year >= 70 {
+        1900 + u16::from(year)
+    } else {
+        2000 + u16::from(year)
+    };
+    hours_ok && day != 0 && day <= days_in_month(year, month)
 }
 
 /// A calendar date written into the RTC when it lost power.
@@ -215,7 +244,7 @@ impl Date {
         }
         let date = Self { year, month, day };
         // Keep a typo from programming an impossible date the OS rejects.
-        if !(1..=12).contains(&date.month) || !(1..=31).contains(&date.day) || date.year < 2000 {
+        if date.year < 2000 || date.day == 0 || date.day > days_in_month(date.year, date.month) {
             return None;
         }
         Some(date)
@@ -460,5 +489,31 @@ mod tests {
             [0x00, 0x00, 0x60, 0x15, 0x04, 0x26],
             bcd_24
         ));
+    }
+
+    #[test]
+    fn calendar_validation_checks_month_lengths_and_leap_years() {
+        assert_eq!(
+            Date::parse_mm_dd_yyyy("02/29/2024"),
+            Some(Date {
+                year: 2024,
+                month: 2,
+                day: 29
+            })
+        );
+        for bad in ["02/29/2023", "02/30/2024", "04/31/2026", "02/31/2024"] {
+            assert_eq!(Date::parse_mm_dd_yyyy(bad), None, "{bad}");
+        }
+
+        let binary_24 = (RtcControl::MODE_24_HOUR::SET + RtcControl::BINARY_MODE::SET).value;
+        assert!(time_registers_ok([0, 0, 0, 29, 2, 24], binary_24));
+        assert!(time_registers_ok([0, 0, 0, 29, 2, 0], binary_24));
+        for raw in [
+            [0, 0, 0, 29, 2, 23],
+            [0, 0, 0, 31, 2, 24],
+            [0, 0, 0, 29, 2, 70],
+        ] {
+            assert!(!time_registers_ok(raw, binary_24), "{raw:?}");
+        }
     }
 }
