@@ -7,7 +7,6 @@ extern crate std;
 
 pub mod acpi;
 pub mod config;
-pub mod dock;
 pub mod mainboard;
 #[cfg(feature = "smm")]
 pub mod smm;

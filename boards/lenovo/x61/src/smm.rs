@@ -1,11 +1,11 @@
 //! Lenovo ThinkPad X61 mainboard SMM policy.
 
-use crate::dock;
 use fstart_driver_intel::southbridge::smi::{
     APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE, ICH8_GPE0, IchSmi, IchSmmConfig, PendingSmi,
 };
 use fstart_driver_lenovo::ec::Ec;
 use fstart_driver_lenovo::h8::H8;
+use fstart_driver_lenovo::x6::dock;
 use fstart_platform_intel::smm::SmmContext;
 
 const EC_GPIO: u8 = 2;

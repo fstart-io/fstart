@@ -7,14 +7,12 @@
 //! presence on `SLICE_ON_3M#`, active low; which GPIO carries it is the
 //! board's.
 //!
-//! The X60 carries the same code for the same dock.
-//!
 //! Ported from coreboot `mainboard/lenovo/x61/dock.c`, which keeps the vendor
 //! reset/power order and preserves unrelated DLPC and dock GPIO bits. The
 //! older X60 port wrote whole bytes and disconnected the LPC segment before
-//! asserting the dock reset; this board retains the vendor sequence.
+//! asserting the dock reset; this driver retains the vendor sequence.
 //!
-//! The OS docks and undocks through the dock's ACPI device (`acpi.rs`),
+//! The OS docks and undocks through the dock's ACPI device (`x6::acpi`),
 //! whose `_DCK` asks the board's SMI handler through the ICH TCO mailbox;
 //! the handler answers with [`smm_dock_command`].
 
@@ -27,8 +25,8 @@ use fstart_driver_superio::{
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
-use fstart_driver_lenovo::ec::Ec;
-use fstart_driver_lenovo::h8::{H8, H8DockEvent, H8Led, H8LedMode};
+use crate::ec::Ec;
+use crate::h8::{H8, H8DockEvent, H8Led, H8LedMode};
 
 /// Dock commands the board SMM handler accepts through the TCO mailbox.
 pub const SMI_DOCK_CONNECT: u8 = 0x01;
@@ -295,7 +293,7 @@ fn set_usb_power(
     on: bool,
 ) -> bool {
     power.modify(DOCK_POWER::USB_ENABLE.val(on.into()));
-    ec.modify_register(fstart_driver_lenovo::h8::CONFIG2::DOCK_USB_POWER.val(on.into()))
+    ec.modify_register(crate::h8::CONFIG2::DOCK_USB_POWER.val(on.into()))
 }
 
 /// The EC's dock latch after its configuration reset: released, then set

@@ -1,11 +1,11 @@
 //! Lenovo ThinkPad X60 mainboard work called by the stage mains.
 
-use crate::dock;
 use embedded_hal::digital::InputPin;
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_intel::southbridge::gpio_ich::{IchGpio, IchPin};
 use fstart_driver_lenovo::h8::H8;
 use fstart_driver_lenovo::pmh7::Pmh7;
+use fstart_driver_lenovo::x6::dock;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 
 /// The dock's COM1.
