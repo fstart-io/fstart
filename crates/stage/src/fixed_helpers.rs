@@ -49,11 +49,8 @@ impl BlockDeviceFfs {
         if self.ffs_size == 0 {
             return Err(ServiceError::NotInitialized);
         }
-        Ok(BlockDeviceMedia::new(
-            block,
-            self.media_offset,
-            self.ffs_size,
-        ))
+        BlockDeviceMedia::new(block, self.media_offset, self.ffs_size)
+            .ok_or(ServiceError::InvalidParam)
     }
 
     /// Mount with predecessor location metadata, bounded by the actual device.
