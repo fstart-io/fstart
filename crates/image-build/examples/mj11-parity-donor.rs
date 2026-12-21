@@ -1,5 +1,6 @@
 //! CI fixture only: an MJ11 donor with real directory geometry and inert data.
-//! No authentic PSP firmware or microcode; neither donor nor output can boot.
+//! No authentic PSP firmware or microcode. Never flash the donor or output.
+//! femu can run the composed x86 stage because it models the PSP handoff.
 use fstart_image_build::{build_plan::ImageOperation, bundle::Bundle};
 use std::{
     env, fs,

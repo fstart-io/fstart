@@ -97,9 +97,7 @@ x220() {
     cmp "$work/x220.saved" "$work/x220.replay"
 }
 
-variables() {
-    compose lenovo-x220-uefi-ui
-    "$bin/examples/with-ifd" "$work/lenovo-x220-uefi-ui/lenovo-x220-8m.pflash" 500000 > "$work/uefi.rom"
+uefi_disk() {
     cargo +stable build --locked --release --target x86_64-unknown-uefi --target-dir "$work/probe"
     truncate -s 64M "$work/esp"
     mkfs.fat -F32 "$work/esp"
@@ -108,11 +106,41 @@ variables() {
     truncate -s 67M "$work/disk"
     printf 'label: gpt\nstart=2048,size=131072,type=U\n' | sfdisk --quiet "$work/disk"
     dd if="$work/esp" of="$work/disk" bs=1M seek=1 conv=notrunc status=none
-    boot x220 "$work/uefi.rom" 'FEMU: variable stored' "${ddr3[@]}" --disk "$work/disk" --save-flash "$work/stored"
-    check_flash "$work/uefi.rom" "$work/stored" $((0x500000)) $((0x560000))
+}
+
+persist_variable() {
+    local machine=$1 rom=$2 start=$3 end=$4; shift 4
+    local saved=$work/$machine.stored
+    boot "$machine" "$rom" 'FEMU: variable stored' "$@" --disk "$work/disk" --save-flash "$saved"
+    check_flash "$rom" "$saved" "$start" "$end"
     # Start a new machine with only flash carried over, not CMOS, RAM or disk writes.
-    boot x220 "$work/stored" 'FEMU: variable restored' "${ddr3[@]}" --disk "$work/disk" --save-flash "$work/restored"
-    cmp "$work/stored" "$work/restored"
+    boot "$machine" "$saved" 'FEMU: variable restored' "$@" --disk "$work/disk" --save-flash "$work/$machine.restored"
+    cmp "$saved" "$work/$machine.restored"
+}
+
+variables() {
+    compose lenovo-x220-uefi-ui
+    "$bin/examples/with-ifd" "$work/lenovo-x220-uefi-ui/lenovo-x220-8m.pflash" 500000 > "$work/uefi.rom"
+    persist_variable x220 "$work/uefi.rom" $((0x500000)) $((0x560000)) "${ddr3[@]}"
+}
+
+mj11_host() {
+    local build=gigabyte-mj11-ec1-uefi-ui
+    local rom=$work/$build/gigabyte-mj11-ec1.rom
+    # femu starts the x86 stage after PSP handoff. Only the directory
+    # geometry is needed from the parity fixture, never a vendor BIOS.
+    cargo +stable run --manifest-path ../../Cargo.toml --release --locked -p fstart-image-build \
+        --example mj11-parity-donor -- "$bundles/$build.bundle.zip" "$work/mj11.donor"
+    compose "$build" --donor "$work/mj11.donor"
+    boot mj11 "$rom" 'Found 1 boot entries' --cores 2 --disk "$work/disk" --spi-lock \
+        --save-flash "$work/mj11.locked" --event-log "$work/locked.events" 2>&1 | tee "$work/locked.log"
+    grep -Fq 'SPI100 BLOCKED (write_protected) addr=0xcc0000' "$work/locked.events"
+    grep -Fq 'variables will be volatile' "$work/locked.log"
+    cmp "$rom" "$work/mj11.locked"
+    persist_variable mj11 "$rom" $((0xcc0000)) $((0xd00000)) --cores 2
+    grep -Fq 'permanent SMI returned on all 2 CPUs' "$work/locked.log"
+    grep -Fq 'BMC power restore policy' "$work/locked.log"
+    grep -Eq '^nvme: [1-9][0-9]* reads, .*\(0 dma violations\)' "$work/locked.log"
 }
 
 mj11() {
@@ -125,14 +153,22 @@ mj11() {
     grep -Fq 'VGA 32 MiB' "$work/mj11.log"
 }
 
+# femu keeps guest disk writes in memory, so the probes can share one ESP.
+cases=(x60 x61 x220 mj11)
+result=0
+uefi_disk > "$logs/uefi-disk.log" 2>&1 &
+if wait "$!"; then
+    cases+=(variables mj11_host)
+else
+    echo '::warning::Cannot build UEFI test disk; see uefi-disk.log'
+    result=1
+fi
 # Each case keeps errexit in its own shell. A failed board must not hide another.
-cases=(x60 x61 x220 variables mj11)
 pids=()
 for test in "${cases[@]}"; do
     "$test" > "$logs/$test.log" 2>&1 &
     pids+=("$!")
 done
-result=0
 for i in "${!cases[@]}"; do
     if wait "${pids[i]}"; then
         echo "${cases[i]} passed"
