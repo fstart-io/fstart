@@ -25,15 +25,16 @@ pub mod sw {
 
 /// How a handler reports a PSP command to normal mode, in a word of the
 /// firmware's reserved DRAM that only the handler writes: 0 when the PSP
-/// took it, its C2P status if it refused it, [`status::TIMEOUT`] or
-/// [`status::FAILED`] otherwise, and [`status::NOT_SENT`], what normal
-/// mode puts there first, until the handler sent it.
+/// took it, its 16-bit C2P status if it refused it, or a transport error
+/// above that range. Normal mode sets [`status::NOT_SENT`] before the SMI.
 pub mod status {
     use fstart_driver_amd::psp::PspError;
 
     pub const NOT_SENT: u32 = u32::MAX;
     pub const TIMEOUT: u32 = 0x1_0000;
     pub const FAILED: u32 = 0x2_0000;
+    const RECOVERY: u32 = 0x3_0000;
+    const UNAVAILABLE: u32 = 0x4_0000;
 
     /// The report status of `result`.
     pub const fn of(result: Result<(), PspError>) -> u32 {
@@ -41,6 +42,8 @@ pub mod status {
             Ok(()) => 0,
             Err(PspError::Status { status, .. }) => status,
             Err(PspError::Timeout(_)) => TIMEOUT,
+            Err(PspError::Recovery) => RECOVERY,
+            Err(PspError::Unavailable) => UNAVAILABLE,
             Err(_) => FAILED,
         }
     }
@@ -94,6 +97,15 @@ pub mod status {
                 fstart_log::error!("{}: PSP SmmInfo not sent: no SMM handler answered", soc);
                 Err("PSP SmmInfo")
             }
+            RECOVERY | UNAVAILABLE => {
+                let why = if status == RECOVERY {
+                    PspError::Recovery
+                } else {
+                    PspError::Unavailable
+                };
+                fstart_log::error!("{}: PSP SmmInfo: {}", soc, why.parts().0);
+                Err("PSP SmmInfo")
+            }
             status => {
                 fstart_log::error!("{}: PSP SmmInfo status {:#x}", soc, status);
                 Err("PSP SmmInfo")
@@ -119,10 +131,11 @@ pub mod status {
             assert_eq!(smm_info("test", refused), Err("PSP SmmInfo"));
             let timeout = of(Err(PspError::Timeout(Wait::Done)));
             assert_eq!(smm_info("test", timeout), Err("PSP SmmInfo"));
-            assert_eq!(
-                smm_info("test", of(Err(PspError::Unavailable))),
-                Err("PSP SmmInfo")
-            );
+            assert_eq!(of(Err(PspError::Recovery)), RECOVERY);
+            assert_eq!(of(Err(PspError::Unavailable)), UNAVAILABLE);
+            for report in [RECOVERY, UNAVAILABLE, FAILED] {
+                assert_eq!(smm_info("test", report), Err("PSP SmmInfo"));
+            }
             assert_eq!(smm_info("test", of(Ok(()))), Ok(()));
         }
 

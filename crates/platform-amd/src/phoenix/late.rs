@@ -197,7 +197,15 @@ pub fn install_smm(
     // SAFETY: reserved firmware DRAM word written only by the SMM handler.
     let status =
         crate::smm::status::wait(&ctx.clock, || unsafe { fstart_core::mmio::read32(report) });
-    crate::smm::status::smm_info(Phoenix::NAME, status)?;
+    if let Err(err) = crate::smm::status::smm_info(Phoenix::NAME, status) {
+        // SAFETY: the BAR was mapped and locked by early init; BSP only.
+        let cmd = psp::C2pTransport::read(
+            &unsafe { psp::MmioTransport::new(bar.into()) },
+            psp::mailbox::C2pReg::Cmd,
+        );
+        fstart_log::error!("phoenix: PSP BAR {:#x}, C2P_CMD {:#x}", bar, cmd);
+        return Err(err);
+    }
     late.psp = Some(psp_session(bar)?);
     Ok(())
 }
