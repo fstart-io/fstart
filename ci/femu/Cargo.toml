@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "femu-variable"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+r-efi = "=7.1.0"
+
+[[bin]]
+name = "variable"
+path = "variable.rs"

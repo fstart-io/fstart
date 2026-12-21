@@ -1,0 +1,33 @@
+# Booting the nightly distribution
+
+The `femu` job in `nightly.yml` runs `run.sh` on Linux x86-64. The three
+arguments are the distribution directory, femu's `target/release` directory
+and a directory for logs. Use a trusted distribution: the script runs its
+`fbuild`. The workflow pins femu and lists the packages, Rust target and
+build commands. No vendor images or physical devices are needed.
+
+| Bundle | What the check requires |
+| --- | --- |
+| X60, SeaBIOS | Fail DRAM init with no DIMM. With one DIMM, enable HPET and move the trained delay by one clock when the receive window moves. Boot a disk and read back ICH7 SPIS.LOCK and GCS.BILD. Leave flash unchanged. |
+| X61, SeaBIOS | Boot without a descriptor but refuse training writes. With a descriptor, commit and verify the journal, run permanent SMI on both CPUs and reuse the journal without changing flash. Require BIOSWE clear at disk handoff. |
+| X220, SeaBIOS | Save training data, boot a disk over AHCI and read back PCH HSFS.FLOCKDN and GCS.BILD. Boot the saved image again and check flash is unchanged. |
+| X220, UEFI UI | Boot an EFI application from a GPT disk. Set a nonvolatile variable. Restart with the saved flash and the original disk. Check the variable's value and attributes with GetVariable. |
+| MJ11-EC1 BMC, ELF | Train AST2500 DRAM, reserve 32 MiB for VGA and execute an ARM ELF in DRAM that writes its own UART marker. |
+
+The X61 and X220 padded `.pflash` files contain erased bytes outside BIOS.
+`with-ifd` supplies only the descriptor and BIOS bounds for the emulator.
+It does not model vendor permissions, ME or GbE contents. **Never flash the
+test images.** The lock bits freeze configuration, not all writes to the
+BIOS region. Persistent variables need writable flash. A training cache hit
+is not an S3 resume test.
+
+The X61 disk probe also reports ICH8 HSFS.FLOCKDN and GCS.BILD. The
+current ICH8 driver sets neither at handoff. This produces a warning,
+not a passing lock assertion. X60 and X220 require both bits set.
+
+`ddr2.hex` contains the first 64 bytes, including the checksum, of the
+1 GiB Kingston 9905293-014.A00LF DIMM read at SMBus address 0x50 on the X60.
+The original 256-byte dump had SHA-256
+`048e587645c9b78346b727c6dcde3913819e1e034fcd73ae1e961429a34d5244`.
+The runner zero-fills the rest instead of publishing the module serial.
+X220 uses the existing Slippy Hynix HMT425S6AFR6A SPD on both channels.
