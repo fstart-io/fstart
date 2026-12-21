@@ -14,8 +14,10 @@ build commands. No vendor images or physical devices are needed.
 | X220, UEFI UI | Boot an EFI application from a GPT disk. Set a nonvolatile variable. Restart with the saved flash and the original disk. Check the variable's value and attributes with GetVariable. |
 | MJ11-EC1 host, UEFI UI | Boot the variable probe twice from NVMe. Require both CPUs to return from SMM, a BMC power policy response and disk reads without DMA violations. With SPI write protection, require a blocked store erase, volatile fallback and unchanged flash. |
 | MJ11-EC1 BMC, ELF | Train AST2500 DRAM, reserve 32 MiB for VGA and execute an ARM ELF in DRAM that writes its own UART marker. |
+| Tyan S8030, UEFI UI | Boot Rome, then Milan on the same saved flash. Require the generation-specific FFS mappings, native AST2500 display, SMM and NVMe discovery. Milan must read the enrolled platform key without changing flash. |
+| Tyan S8040, UEFI UI | Require Siena to complete SMM, send the fabric lock request and persist default keys. Fail link training on M.2 slot 1 and require boot discovery from slot 2 with no I/O on slot 1. |
 
-The MJ11 host uses the same inert donor as the web assembler test. The
+The AMD hosts use inert donors built with the web assembler test tool. The
 bundle supplies the real x86 firmware. femu models the PSP handoff with
 RAM ready and answers IPMI requests with its BMC model. This does not
 execute PSP firmware, train host DRAM or run the BMC ELF alongside the host.
