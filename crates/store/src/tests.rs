@@ -64,6 +64,21 @@ fn reopening_validates_the_list() {
 }
 
 #[test]
+fn reopening_rejects_an_entry_size_that_wraps_the_wire_width() {
+    let mut mem = window();
+    let base = ptr(&mut mem, 0);
+    let mut store = unsafe { Store::create(base, 64) }.unwrap();
+    let entry = store.add(tag::TRAINING, 0, 3).unwrap();
+    let data_size_at = usize::try_from(entry.offset).unwrap() - 4;
+    for (index, byte) in 0xffff_fff9u32.to_le_bytes().into_iter().enumerate() {
+        mem.0[data_size_at + index] = byte;
+    }
+
+    let base = ptr(&mut mem, 0);
+    assert_eq!(unsafe { Store::open(base, 64) }.err(), Some(Error::Invalid));
+}
+
+#[test]
 fn limit_caps_growth_at_the_used_size() {
     let mut mem = window();
     let base = ptr(&mut mem, 0);
