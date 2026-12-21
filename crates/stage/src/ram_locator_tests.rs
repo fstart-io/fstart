@@ -87,6 +87,20 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
         "failed mount must not publish"
     );
 
+    let _load_state = directory::lock_load_state();
+    // SAFETY: the asset reader allocates its own output. No physical RAM
+    // is writable through this policy. Even stored assets need a codec.
+    unsafe {
+        directory::set_load_policy(
+            &crate::boot::MemoryPolicy {
+                writable: &[],
+                reserved: &[],
+                entry_alignment: 1,
+            },
+            &crate::boot::Stored,
+        )
+        .unwrap();
+    }
     // SAFETY: isolated single-threaded predecessor import, known immutable
     // image/directory, exactly as the Intel metadata phases require.
     unsafe {
