@@ -19,7 +19,7 @@ fn main() -> ! {
         bb.fail("SPD mux");
     }
     let mut bb = bb.train_memory().post_dram();
-    if bb.boot_path() != BootPath::S3Resume && mainboard::init_ck505(bb.smbus()).is_err() {
+    if bb.boot_path() != BootPath::S3Resume && mainboard::init_ck505(&mut bb.smbus()).is_err() {
         fstart_log::error!("T61: CK505 initialization failed");
     }
     if mainboard::select_smbus(&mut pins.smbus_mux, SmbusBranch::Eeprom).is_err() {

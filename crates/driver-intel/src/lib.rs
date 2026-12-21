@@ -314,9 +314,9 @@ pub trait IntelSouthbridgeDriver: Sized {
     fn root_port_function(&self, port: u8) -> Option<u8> {
         Some(port)
     }
-    fn smbus_mut(&mut self) -> Option<&mut dyn fstart_core::services::SmBus> {
-        None
-    }
+    /// The SMBus host, when the board enables it and the chipset's init has
+    /// reached it. The SPDs and the board's own devices are on it.
+    fn smbus_mut(&mut self) -> Option<&mut southbridge::smbus::I801SmBus>;
     /// Southbridge side of the pre-DRAM DMI link, before
     /// [`IntelNorthbridgeDriver::dram_link_init`].
     fn prepare_dram_link_init(&mut self) -> Result<(), fstart_core::services::ServiceError> {

@@ -41,9 +41,9 @@ fn main() -> ! {
         rs.southbridge_mut().set_ide_primary_enabled(v);
     }
     let mut rs = rs.init_chipset();
-    let identity = match mainboard::init_clock_and_identity(rs.smbus()) {
-        Ok(identity) => identity,
-        Err(_) => rs.fail("CK505 setup"),
+    let identity = mainboard::init_clock_and_identity(&mut rs.smbus());
+    let Ok(identity) = identity else {
+        rs.fail("CK505 setup")
     };
     let rs = rs.start_cpus().verify_boot_media().init_display();
     let rs = match rs.boot_path() {

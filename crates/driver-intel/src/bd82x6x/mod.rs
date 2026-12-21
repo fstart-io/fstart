@@ -23,7 +23,7 @@ use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
 use crate::southbridge::spibar::{SpiRegs, SwseqConfig};
 use fstart_core::ConstVec;
-use fstart_core::services::{ServiceError, SmBus};
+use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
 use fstart_pci::{PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars};
 use me::{Me, MeBiosPath};
@@ -779,8 +779,8 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         Some(crate::southbridge::lpc::training_identity(header))
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut dyn SmBus> {
-        self.smbus.as_mut().map(|bus| bus as &mut dyn SmBus)
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
     }
 
     fn fixed_pci_bars(&self) -> PciFixedBars {
@@ -861,62 +861,6 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
         self.lockdown();
         Ok(())
-    }
-}
-
-impl SmBus for IntelBd82x6x {
-    fn read_byte(&mut self, addr: u8, cmd: u8) -> Result<u8, ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::HardwareError)?
-            .read_byte(addr, cmd)
-    }
-
-    fn write_byte(&mut self, addr: u8, cmd: u8, value: u8) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::HardwareError)?
-            .write_byte(addr, cmd, value)
-    }
-
-    fn read_word(&mut self, addr: u8, cmd: u8) -> Result<u16, ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::HardwareError)?
-            .read_word(addr, cmd)
-    }
-
-    fn write_word(&mut self, addr: u8, cmd: u8, value: u16) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::HardwareError)?
-            .write_word(addr, cmd, value)
-    }
-
-    fn block_read(&mut self, addr: u8, cmd: u8, buf: &mut [u8]) -> Result<usize, ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::HardwareError)?
-            .block_read(addr, cmd, buf)
-    }
-
-    fn block_write(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::HardwareError)?
-            .block_write(addr, cmd, data)
-    }
-
-    fn i2c_eeprom_read(
-        &mut self,
-        addr: u8,
-        offset: u8,
-        buf: &mut [u8],
-    ) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::HardwareError)?
-            .i2c_eeprom_read(addr, offset, buf)
     }
 }
 

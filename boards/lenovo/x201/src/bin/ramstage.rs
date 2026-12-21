@@ -21,16 +21,16 @@ fn main() -> ! {
     let mut rs = rs.init_chipset();
     let resume = rs.is_resume();
     let ec = rs.resolve_set(&mainboard::EC, |_| Ok(()));
-    let (identity, acpi) = mainboard::init_devices(&mut pins, rs.smbus(), &ec, resume)
-        .unwrap_or_else(|error| {
-            match error {
-                fstart_driver_tpm::Error::Code(code) => {
-                    fstart_log::error!("lenovo-x201: TPM resume failed, code {:#x}", code);
-                }
-                _ => fstart_log::error!("lenovo-x201: TPM resume transport failed"),
+    let devices = mainboard::init_devices(&mut pins, &mut rs.smbus(), &ec, resume);
+    let (identity, acpi) = devices.unwrap_or_else(|error| {
+        match error {
+            fstart_driver_tpm::Error::Code(code) => {
+                fstart_log::error!("lenovo-x201: TPM resume failed, code {:#x}", code);
             }
-            rs.fail("TPM resume")
-        });
+            _ => fstart_log::error!("lenovo-x201: TPM resume transport failed"),
+        }
+        rs.fail("TPM resume")
+    });
     let rs = rs.start_cpus().verify_boot_media().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => {
