@@ -46,6 +46,8 @@
 //! Compatible: `"ns16550a"`, `"ns16550"`, `"snps,dw-apb-uart"`,
 //!             `"allwinner,sun7i-a20-uart"`.
 
+use core::num::NonZeroU16;
+
 use fstart_core::services::device::DeviceError;
 use fstart_core::services::{Console, ServiceError};
 use tock_registers::LocalRegisterCopy;
@@ -188,6 +190,8 @@ pub struct Ns16550 {
     regs: ResolvedRegs,
     clock_freq: u32,
     baud_rate: u32,
+    /// Validated divisor latch value.
+    divisor: NonZeroU16,
 }
 
 /// Internal resolved register access parameters.
@@ -280,24 +284,18 @@ impl Ns16550 {
         LocalRegisterCopy::new(self.read_reg(REG_LCR))
     }
 
-    /// Set baud rate — exact match of U-Boot `ns16550_setbrg()`.
-    ///
-    /// Uses read-modify-write on LCR to set/clear DLAB, matching the
-    /// U-Boot binary.  Divisor uses `DIV_ROUND_CLOSEST`:
-    /// `(clock + baud*8) / (baud*16)`.
+    /// Set the validated baud divisor, using read-modify-write on LCR to
+    /// set and clear DLAB as U-Boot `ns16550_setbrg()` does.
     fn setbrg(&self) {
-        let baud16 = (self.baud_rate as u64) * 16;
-        let divisor = ((self.clock_freq as u64) + (self.baud_rate as u64) * 8) / baud16;
-        let divisor = divisor as u16;
-
         // Read-modify-write LCR to set DLAB
         let mut lcr = self.lcr();
         lcr.modify(LCR::DLAB::SET);
         self.write_reg(REG_LCR, lcr.get());
 
         // Write divisor latch: DLL (low byte), DLH (high byte)
-        self.write_reg(REG_THR, divisor as u8);
-        self.write_reg(REG_IER, (divisor >> 8) as u8);
+        let [low, high] = self.divisor.get().to_le_bytes();
+        self.write_reg(REG_THR, low);
+        self.write_reg(REG_IER, high);
 
         // Clear DLAB
         let mut lcr = self.lcr();
@@ -309,6 +307,13 @@ impl Ns16550 {
 impl Ns16550 {
     /// Construct from typed config. Does NOT touch hardware.
     pub fn new(config: Ns16550Config) -> Result<Self, DeviceError> {
+        // DIV_ROUND_CLOSEST(clock, 16 * baud), as U-Boot ns16550_setbrg().
+        let divisor = (u64::from(config.clock_freq) + u64::from(config.baud_rate) * 8)
+            .checked_div(u64::from(config.baud_rate) * 16)
+            .and_then(|divisor| u16::try_from(divisor).ok())
+            .and_then(NonZeroU16::new)
+            .ok_or(DeviceError::ConfigError)?;
+
         let regs = match config.regs {
             #[cfg(feature = "pio")]
             AccessMode::Pio { base } => ResolvedRegs::Pio { base: base as u16 },
@@ -351,6 +356,7 @@ impl Ns16550 {
             regs,
             clock_freq: config.clock_freq,
             baud_rate: config.baud_rate,
+            divisor,
         })
     }
 
@@ -471,6 +477,26 @@ mod tests {
             })
             .unwrap();
             assert_eq!(uart.read_byte().unwrap(), expected, "LSR={status:#04x}");
+        }
+    }
+
+    #[test]
+    fn invalid_baud_configs_are_rejected() {
+        for (clock_freq, baud_rate) in [(0, 115_200), (1_843_200, 0), (1_843_200, 1)] {
+            let config = Ns16550Config {
+                regs: AccessMode::Mmio {
+                    base: 0,
+                    reg_shift: 0,
+                    reg_width: 1,
+                },
+                clock_freq,
+                baud_rate,
+            };
+            assert_eq!(
+                Ns16550::new(config).err(),
+                Some(DeviceError::ConfigError),
+                "clock={clock_freq}, baud={baud_rate}"
+            );
         }
     }
 }
