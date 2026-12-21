@@ -219,6 +219,8 @@ s4056() {
         # Neither half reserves a variable store.
         cmp "$rom" "$work/$machine.saved"
     done
+    # Turin requires a matching patch to boot. Genoa only warns if absent.
+    grep -Fq 'rs: microcode patch 0x1' "$work/s4056-genoa.log"
     grep -Fq 'window=0x0 ' "$work/s4056-genoa.log"
     grep -Fq 'window=0x1000000 ' "$work/s4056-turin.log"
     grep -Fq 'MPIO NVMe m2-1 00:05.1 lane=128 up' "$work/s4056-genoa.events"

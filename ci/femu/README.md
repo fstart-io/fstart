@@ -18,8 +18,8 @@ build commands. No vendor images or physical devices are needed.
 | Tyan S8040, UEFI UI | Require Siena to complete SMM, send the fabric lock request and persist default keys. Fail link training on M.2 slot 1 and require boot discovery from slot 2 with no I/O on slot 1. |
 | MSI S4056, UEFI UI | Boot the same paired image as Genoa and Turin. Require the correct half, SMM return, PSP lock and BootDone requests, NVMe discovery through each CPU's root port and unchanged flash. |
 
-The MJ11 and Tyan hosts use inert donors built with the web assembler test
-tool. The bundles supply the real x86 firmware. femu models the PSP handoff with
+The `amd-parity-donor` example builds inert donors for MJ11 and Tyan.
+The bundles supply the real x86 firmware. femu models the PSP handoff with
 RAM ready and answers IPMI requests with its BMC model. This does not
 execute PSP firmware, train host DRAM or run the BMC ELF alongside the host.
 The host and BMC tests boot independently.

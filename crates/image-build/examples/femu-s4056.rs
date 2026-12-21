@@ -40,7 +40,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         for file in &files.bios {
             let data = if is_apcb(file.key) {
-                // The host never trains DRAM. The overlay needs a valid v3 token container.
+                // Both paired plans only walk v3 tokens. The Genoa container
+                // suffices for Turin too: no PSP consumes its DRAM settings.
                 fixtures::empty_apcb(V3Layout::GENOA)?
             } else if file.key.kind == bios::MICROCODE {
                 let id = ids
