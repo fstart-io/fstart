@@ -3,6 +3,8 @@
 //! Used by QEMU virt (AArch64).
 //! Register access uses barrier-aware MMIO types from `fstart-mmio`.
 
+use core::num::NonZeroU16;
+
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_bitfields;
@@ -17,6 +19,16 @@ register_bitfields! [u32,
         TXFF OFFSET(5) NUMBITS(1) [],
         /// Receive FIFO empty
         RXFE OFFSET(4) NUMBITS(1) []
+    ],
+    /// Integer Baud Rate Register (offset 0x24, 32-bit).
+    IBRD [
+        /// Integer baud rate divisor.
+        DIVINT OFFSET(0) NUMBITS(16) []
+    ],
+    /// Fractional Baud Rate Register (offset 0x28, 32-bit).
+    FBRD [
+        /// Fractional baud rate divisor.
+        DIVFRAC OFFSET(0) NUMBITS(6) []
     ],
     /// Line Control Register
     LCR_H [
@@ -53,9 +65,9 @@ register_structs! {
         /// Reserved
         (0x01C => _reserved1),
         /// Integer Baud Rate Divisor
-        (0x024 => pub ibrd: MmioReadWrite<u32>),
+        (0x024 => pub ibrd: MmioReadWrite<u32, IBRD::Register>),
         /// Fractional Baud Rate Divisor
-        (0x028 => pub fbrd: MmioReadWrite<u32>),
+        (0x028 => pub fbrd: MmioReadWrite<u32, FBRD::Register>),
         /// Line Control Register
         (0x02C => pub lcr_h: MmioReadWrite<u32, LCR_H::Register>),
         /// Control Register
@@ -86,8 +98,10 @@ pub struct Pl011 {
     /// causing `init()` to program a stale copy's registers.  With
     /// `usize` the pointer is reconstructed fresh on every access.
     base: usize,
-    clock_freq: u32,
-    baud_rate: u32,
+    /// Integer baud divisor, validated during construction.
+    ibrd: NonZeroU16,
+    /// Fractional baud divisor in six bits, validated during construction.
+    fbrd: u8,
 }
 
 // SAFETY: MMIO registers are hardware-fixed addresses; access is safe
@@ -113,10 +127,24 @@ impl Pl011 {
 impl Pl011 {
     /// Construct a PL011 from board-owned MMIO policy without touching hardware.
     pub fn new(config: Pl011Config) -> Result<Self, ServiceError> {
+        let clk = u64::from(config.clock_freq);
+        let baud = u64::from(config.baud_rate);
+        if clk == 0 || baud == 0 {
+            return Err(ServiceError::InvalidParam);
+        }
+        // BRD = UARTCLK / (16 * baud), in 64ths. Round once so a fractional
+        // carry increments IBRD instead of overflowing the six-bit FBRD field.
+        let scaled = (clk * 4 + baud / 2) / baud;
+        let integer = u16::try_from(scaled >> 6).map_err(|_| ServiceError::InvalidParam)?;
+        let ibrd = NonZeroU16::new(integer).ok_or(ServiceError::InvalidParam)?;
+        let fbrd = u8::try_from(scaled & 0x3f).map_err(|_| ServiceError::InvalidParam)?;
+        if ibrd.get() == u16::MAX && fbrd != 0 {
+            return Err(ServiceError::InvalidParam);
+        }
         Ok(Self {
             base: config.base_addr as usize,
-            clock_freq: config.clock_freq,
-            baud_rate: config.baud_rate,
+            ibrd,
+            fbrd,
         })
     }
 
@@ -127,16 +155,10 @@ impl Pl011 {
         // Disable UART
         regs.cr.set(0);
 
-        // Set baud rate using u64 to avoid overflow in intermediate calculations.
-        // BRD = UARTCLK / (16 * Baud Rate)
-        let clk = self.clock_freq as u64;
-        let baud = self.baud_rate as u64;
-        let divisor = 16 * baud;
-        let brd_i = (clk / divisor) as u32;
-        let brd_f = (((clk % divisor) * 64 + baud / 2) / baud) as u32;
-
-        regs.ibrd.set(brd_i);
-        regs.fbrd.set(brd_f);
+        // Set the validated baud divisor computed during construction.
+        regs.ibrd
+            .write(IBRD::DIVINT.val(u32::from(self.ibrd.get())));
+        regs.fbrd.write(FBRD::DIVFRAC.val(u32::from(self.fbrd)));
 
         // 8N1, FIFO enabled
         regs.lcr_h.write(LCR_H::WLEN::Bits8 + LCR_H::FEN::SET);
@@ -180,5 +202,50 @@ impl Console for Pl011 {
         } else {
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(clock_freq: u32, baud_rate: u32) -> Pl011Config {
+        Pl011Config {
+            base_addr: 0,
+            clock_freq,
+            baud_rate,
+        }
+    }
+
+    #[test]
+    fn zero_clock_and_baud_are_rejected() {
+        for (clock_freq, baud_rate) in [(0, 115_200), (1_843_200, 0)] {
+            assert!(Pl011::new(config(clock_freq, baud_rate)).is_err());
+        }
+    }
+
+    #[test]
+    fn fractional_divisor_matches_the_reference() {
+        let uart = Pl011::new(config(1_843_200, 100_000)).unwrap();
+        assert_eq!(uart.ibrd.get(), 1);
+        assert_eq!(uart.fbrd, 10);
+    }
+
+    #[test]
+    fn divisor_limits_are_enforced() {
+        for (clock_freq, baud_rate) in [
+            (1_843_200, 230_400),
+            (100_000_000, 95),
+            (1_048_560_250, 1_000),
+        ] {
+            assert!(
+                Pl011::new(config(clock_freq, baud_rate)).is_err(),
+                "clock={clock_freq}, baud={baud_rate}"
+            );
+        }
+
+        let uart = Pl011::new(config(1_048_560_000, 1_000)).unwrap();
+        assert_eq!(uart.ibrd.get(), u16::MAX);
+        assert_eq!(uart.fbrd, 0);
     }
 }
