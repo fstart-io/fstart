@@ -15,14 +15,6 @@ pub enum VirtMachine {
     SifiveU,
 }
 
-impl VirtMachine {
-    /// Either q35 flavour: same machine, differing only in CPU mode.
-    #[must_use]
-    pub const fn is_q35(self) -> bool {
-        matches!(self, Self::Q35 | Self::Q35ProtectedMode)
-    }
-}
-
 pub trait VirtBoardFacts {
     const MACHINE: VirtMachine;
 }
