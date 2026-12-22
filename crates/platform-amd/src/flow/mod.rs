@@ -83,6 +83,15 @@ pub trait Soc: Init {
     /// enumerated ([`fstart_pci::PciEcam::configure_pcie`]). `None` leaves
     /// the links and hierarchies as they came up.
     const PCIE: Option<fstart_pci::pcie::FabricPolicy> = None;
+    /// The link power policy of Root Port `port`, for its link and those of
+    /// a switch below it, which the fabric pass of [`Self::PCIE`] programs.
+    /// By default their ASPM, LTR and L1 PM Substates stay as they came up.
+    fn link_power(
+        _state: &Self::State,
+        _port: fstart_pci::PciAddress,
+    ) -> fstart_pci::pcie::LinkPower {
+        fstart_pci::pcie::LinkPower::KEEP
+    }
     /// What the SoC's services here keep between the phases.
     type Flow;
 
