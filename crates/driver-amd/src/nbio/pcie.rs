@@ -13,7 +13,8 @@ const PCIE_CORE_STRIDE: u32 = 0x10_0000;
 register_bitfields![u32,
     pub Cntl [
         HWINIT_WR_LOCK OFFSET(0) NUMBITS(1) [],
-        RX_RCB_INVALID_SIZE_DIS OFFSET(17) NUMBITS(1) []
+        RX_RCB_INVALID_SIZE_DIS OFFSET(17) NUMBITS(1) [],
+        BIT21 OFFSET(21) NUMBITS(1) []
     ],
     pub ConfigCntl [DYN_CLK_LATENCY OFFSET(0) NUMBITS(4) []],
     pub PCntl [
@@ -26,7 +27,8 @@ register_bitfields![u32,
         /// Vendor PCD 0xdf.
         PCD_DF OFFSET(13) NUMBITS(2) [],
         /// Vendor PCD 0xd1/0xd2.
-        PCD_D1 OFFSET(18) NUMBITS(1) []
+        PCD_D1 OFFSET(18) NUMBITS(1) [],
+        BIT20 OFFSET(20) NUMBITS(1) []
     ],
     /// Bit per port 1-7 of the core: not trained.
     pub LinkStatus [NOT_TRAINED OFFSET(0) NUMBITS(8) []],
@@ -37,14 +39,23 @@ register_bitfields![u32,
     ],
     pub Port084 [DEVICE OFFSET(3) NUMBITS(13) []],
     pub TxCntl [TX_FLUSH_TLP_DIS OFFSET(15) NUMBITS(1) []],
-    pub LcCntl [LC_L1_IMMEDIATE_ACK OFFSET(23) NUMBITS(1) []],
+    pub LcCntl [
+        BIT16 OFFSET(16) NUMBITS(1) [],
+        LC_L1_IMMEDIATE_ACK OFFSET(23) NUMBITS(1) []
+    ],
     pub LcLinkWidthCntl [
         LC_DUAL_END_RECONFIG_EN OFFSET(19) NUMBITS(1) [],
-        LC_DYN_LANES_PWR_STATE OFFSET(21) NUMBITS(2) []
+        LC_DYN_LANES_PWR_STATE OFFSET(21) NUMBITS(2) [],
+        /// The lanes the link doesn't use are turned off.
+        LC_TURN_OFF_UNUSED_LANES OFFSET(30) NUMBITS(1) []
     ],
     /// Port 0 of a core only.
     pub LcPort2dc [NOT_TRAINED OFFSET(28) NUMBITS(1) []],
-    pub LcCntl2 [LC_ELEC_IDLE_MODE OFFSET(14) NUMBITS(2) []],
+    pub LcCntl2 [
+        LC_ELEC_IDLE_MODE OFFSET(14) NUMBITS(2) [],
+        BIT17 OFFSET(17) NUMBITS(1) [],
+        BIT18 OFFSET(18) NUMBITS(1) []
+    ],
     pub LcCntl6 [
         /// Vendor PCD 0xe0.
         LC_SPC_MODE_2P5GT OFFSET(0) NUMBITS(1) [],
@@ -134,9 +145,13 @@ pub const fn lc_cntl7(p: usize) -> SmnReg<LcCntl7::Register> {
 pub const fn port_304(p: usize) -> SmnReg<Port304::Register> {
     SmnReg::new(port(p, 0x304))
 }
+/// A register of port `p`'s configuration space, through its SMN alias.
+pub const fn config_raw(p: usize, offset: u32) -> u32 {
+    0x1110_0000 + port_offset(p) + offset
+}
 /// Device Control 2 of the root port, through its SMN config alias.
 pub const fn device_control2(p: usize) -> SmnReg<DeviceControl2::Register> {
-    SmnReg::new(0x1110_0000 + port_offset(p) + 0x80)
+    SmnReg::new(config_raw(p, 0x80))
 }
 /// Indirect strap access of a core: index, data.
 pub const fn strap_index(c: usize) -> SmnReg {

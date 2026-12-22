@@ -25,7 +25,7 @@ pub(crate) const FUNCTION_CONFIG_BYTES: usize = 0x1000;
 
 /// ECAM function offset from the segment's bus-zero mapping.
 #[inline]
-pub(crate) fn function_offset(address: PciAddress) -> usize {
+pub fn function_offset(address: PciAddress) -> usize {
     ((address.bus() as usize) << 20)
         | ((address.device() as usize) << 15)
         | ((address.function() as usize) << 12)

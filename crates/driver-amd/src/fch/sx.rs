@@ -84,6 +84,12 @@ fn clear_pm_gpe_status<I: Window>(io: &I, ports: &AcpiPorts) {
     gpe.set(gpe.get());
 }
 
+/// The sleep state the system wakes from, which PM1_CNT's SLP_TYP keeps
+/// until it is written: `None` from G3 or S0.
+pub fn waking_from<I: Window>(io: &I, ports: &AcpiPorts) -> Option<Pm1Control::SLP_TYP::Value> {
+    pm1_control(io, ports).read_as_enum(Pm1Control::SLP_TYP)
+}
+
 /// Whether the OS owns ACPI (PM1_CNT.SCI_EN).
 pub fn sci_enabled<I: Window>(io: &I, ports: &AcpiPorts) -> bool {
     pm1_control(io, ports).is_set(Pm1Control::SCI_EN)

@@ -119,12 +119,12 @@ impl CpuIdentity {
     }
 
     /// CPUID family value with extended family folded in.
-    pub fn family(self) -> u32 {
+    pub const fn family(self) -> u32 {
         ((self.signature >> 8) & 0x0f) + ((self.signature >> 20) & 0xff)
     }
 
     /// CPUID model value with extended model folded in.
-    pub fn model(self) -> u32 {
+    pub const fn model(self) -> u32 {
         ((self.signature >> 4) & 0x0f) + ((self.signature >> 12) & 0xf0)
     }
 }

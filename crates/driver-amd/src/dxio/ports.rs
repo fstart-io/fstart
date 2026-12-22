@@ -56,6 +56,7 @@ register_bitfields![u32,
         BIT23 OFFSET(23) NUMBITS(1) []
     ],
     pub LC_TRAIN_CTL [
+        BIT6 OFFSET(6) NUMBITS(1) [],
         BIT13 OFFSET(13) NUMBITS(1) []
     ],
     pub LC_WIDTH_CTL [
@@ -79,6 +80,8 @@ register_bitfields![u32,
     ],
     /// `PCIE_LC_CNTL4`.
     pub LC_CTL4 [
+        /// The Phoenix die's cores: the PHY powers down in L1.
+        L1_POWERDOWN OFFSET(4) NUMBITS(1) [],
         /// Gen3 EQ search mode (3 = preset).
         EQ_8GT_MODE OFFSET(8) NUMBITS(2) [],
         BIT11 OFFSET(11) NUMBITS(1) [],
@@ -142,6 +145,10 @@ register_bitfields![u32,
         POWER_INDICATOR OFFSET(4) NUMBITS(1) [],
         HOTPLUG_SURPRISE OFFSET(5) NUMBITS(1) [],
         HOTPLUG_CAPABLE OFFSET(6) NUMBITS(1) [],
+        /// What the slot can supply, `POWER_LIMIT_VALUE` W times 10 to
+        /// the minus `POWER_LIMIT_SCALE`.
+        POWER_LIMIT_VALUE OFFSET(7) NUMBITS(8) [],
+        POWER_LIMIT_SCALE OFFSET(15) NUMBITS(2) [],
         ELECTROMECHANICAL_LOCK OFFSET(17) NUMBITS(1) [],
         NO_COMMAND_COMPLETED OFFSET(18) NUMBITS(1) [],
         PHYSICAL_SLOT OFFSET(19) NUMBITS(13) []
@@ -155,9 +162,12 @@ register_bitfields![u32,
         HOTPLUG_INTERRUPT_EN OFFSET(5) NUMBITS(1) [],
         /// Slot power off when set.
         POWER_OFF OFFSET(10) NUMBITS(1) [],
+        DLL_STATE_CHANGE_EN OFFSET(12) NUMBITS(1) [],
         /// Status: the W1C change bits.
         STATUS_CHANGES OFFSET(16) NUMBITS(5) [],
-        PRESENCE_DETECTED OFFSET(22) NUMBITS(1) []
+        PRESENCE_DETECTED OFFSET(22) NUMBITS(1) [],
+        /// Status: Data Link Layer State Changed, W1C.
+        DLL_STATE_CHANGED OFFSET(24) NUMBITS(1) []
     ],
     /// `PCIE_PORT_PCTL`.
     pub PCTL [

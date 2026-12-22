@@ -16,12 +16,14 @@
 //! public (AMD PPR 55570 Table 71).
 extern crate alloc;
 
+pub mod wake;
 use alloc::vec::Vec;
 use fstart_acpi::aml_linker::device_vec;
 use fstart_acpi::ivrs::{AcpiUid, DeviceEntry, Dte};
 use fstart_acpi::{AmlError, BoundAmlFragment, acpi_dsl};
 use heapless::Vec as HVec;
 
+use super::acpimmio::AoacDevice;
 use super::smbus::SMBUS_IO;
 use super::{ACPI_MMIO, HPET, SPI_BASE, irq, uart};
 use crate::window::Window;
@@ -30,6 +32,50 @@ use crate::window::Window;
 pub const GPIO_BASE: u32 = ACPI_MMIO + 0x1500;
 /// Path of the GPIO controller, [`gpio`].
 pub const GPIO_PATH: &str = "\\_SB.GPIO";
+
+/// AOAC D0/D3 power-state methods (`_S0W = 4`, `_PS0`, `_PS3`) for an FCH
+/// peripheral, by its AOAC registers (`0xFED8_1E40 + 2 * device`), with a
+/// bounded poll on the device's state.
+pub fn aoac_power(device: AoacDevice) -> Vec<u8> {
+    let base = u64::from(ACPI_MMIO + 0x1e40 + 2 * u32::from(device.0));
+    acpi_dsl! {
+        Name("_S0W", 4u8);
+        OperationRegion("AOAC", SystemMemory, #{dword base}, 2u32);
+        Field("AOAC", ByteAcc, NoLock, Preserve) {
+            TDST, 2,
+            , 1,
+            POND, 1,
+            , 4,
+            ADDS, 3,
+            , 5,
+        }
+        Method("_PS0", 0, Serialized) {
+            TDST = 0u8;
+            POND = 1u8;
+            Local0 = 0u32;
+            While (Local0 < 1000u32) {
+                If (ADDS == 7u8) {
+                    Break;
+                }
+                Stall(10u8);
+                Local0 = Local0 + 1u32;
+            }
+        }
+        Method("_PS3", 0, Serialized) {
+            POND = 0u8;
+            Local0 = 0u32;
+            While (Local0 < 1000u32) {
+                If (ADDS == 0u8) {
+                    Break;
+                }
+                Stall(10u8);
+                Local0 = Local0 + 1u32;
+            }
+            TDST = 3u8;
+        }
+    }
+    .into()
+}
 
 /// The GPIO controller `\_SB.GPIO` (`AMDI0030`): `length` bytes of GPIO
 /// banks from [`GPIO_BASE`] (0x300 on Zeppelin and SP3, 0x400 on Picasso),

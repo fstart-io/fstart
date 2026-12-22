@@ -35,6 +35,11 @@ register_bitfields![u32,
         FUNCTION OFFSET(11) NUMBITS(3) [],
         INSTANCE OFFSET(16) NUMBITS(8) []
     ],
+    /// F0xC00 CoreMasterAccessCtrl, 32 bits.
+    pub CoreMasterAccess [
+        /// CF8/CFC reach extended configuration space (CF8\[27:24\]).
+        CF8_EXTENDED OFFSET(0) NUMBITS(1) []
+    ],
     /// F4x180 SystemCfg.
     pub SystemConfig [
         OTHER_SOCKET_PRESENT OFFSET(8) NUMBITS(1) []
@@ -112,6 +117,7 @@ register_bitfields![u32,
 pub const FICAA: u16 = 0x8c;
 pub const FICAD_LO: u16 = 0xb8;
 pub const SYSTEM_CONFIG: DfReg<SystemConfig::Register> = DfReg::new(4, 0x180);
+pub const CORE_MASTER_ACCESS: DfReg<CoreMasterAccess::Register> = DfReg::new(0, 0xc00);
 pub const CONFIG_BASE: DfReg<ConfigBase::Register> = DfReg::new(0, 0xc80);
 pub const CONFIG_LIMIT: DfReg<ConfigLimit::Register> = DfReg::new(0, 0xc84);
 pub const CONFIG_STRIDE: u16 = 8;

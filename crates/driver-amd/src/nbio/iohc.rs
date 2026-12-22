@@ -36,6 +36,10 @@ register_bitfields![u32,
         USB_PME_DISABLE OFFSET(4) NUMBITS(1) [],
         MMIO_ENABLE OFFSET(23) NUMBITS(1) []
     ],
+    /// NB_PCI_ARB (D0F0x84), 32 bits.
+    pub NbPciArb [
+        VGA_HOLE OFFSET(3) NUMBITS(1) []
+    ],
     /// CFG_IOHC_PCI.
     pub CfgIohcPci [
         /// Config accesses to D0F2, the IOMMU.
@@ -114,6 +118,7 @@ register_bitfields![u32,
 pub const NB_PCI_CTRL: SmnReg<NbPciCtrl::Register> = SmnReg::new(0x13b0_004c);
 /// Subsystem IDs (D0F0x50 alias).
 pub const NB_ADAPTER_ID_W: SmnReg = SmnReg::new(0x13b0_0050);
+pub const NB_PCI_ARB: SmnReg<NbPciArb::Register> = SmnReg::new(0x13b0_0084);
 /// NB_TOP_OF_DRAM_SLOT1, in the root bus's D0F0 config space
 /// ([`top_of_dram_slot1`]).
 const NB_TOP_OF_DRAM_SLOT1: u16 = 0x90;
@@ -177,6 +182,26 @@ impl<R: RegisterLongName> Bar<R> {
     pub fn base(&self, smn: &impl SmnAccess) -> Option<u64> {
         let low = self.base_below_4g(smn)?;
         Some(u64::from(smn.reg(self.high).read(BarHigh::ADDRESS)) << 32 | u64::from(low))
+    }
+}
+
+impl Bar<PspBar::Register> {
+    /// Map this 1 MiB PSP window at `base` below 4 GiB, enabled and locked,
+    /// returning where it decodes. If the PSP already enabled it below 4 GiB,
+    /// leaves it alone and returns the existing base. Returns `Err(low)` if
+    /// the BAR is locked while it does not decode below 4 GiB: disabled, or
+    /// enabled with address bits in its high half.
+    pub fn map_or_keep(&self, smn: &impl SmnAccess, base: u32) -> Result<u32, u32> {
+        if let Some(decoded) = self.base(smn).and_then(|base| u32::try_from(base).ok()) {
+            return Ok(decoded);
+        }
+        let low = smn.reg(self.low).extract();
+        if low.is_set(PspBar::LOCK) {
+            return Err(low.get());
+        }
+        smn.reg(self.high).set(0);
+        smn.reg(self.low).write(psp_bar(base));
+        Ok(base)
     }
 }
 
@@ -530,6 +555,15 @@ mod tests {
         assert_eq!(map_psp(&smn, 0xfd10_0000), Err(0xd010_0101));
         assert_eq!(space.get(PSP_BAR.low), 0xfd10_0101);
         assert_eq!(PSP_BAR.base_below_4g(&smn), Some(0xfd10_0000));
+
+        // map_or_keep: keeps an already-enabled window, maps an unmapped one,
+        // and rejects a locked-disabled window.
+        let ccp = Bar::new(0x13b1_02d8, PspBar::BASE, PspBar::ENABLE);
+        assert_eq!(ccp.map_or_keep(&smn, 0xfd10_0000), Ok(0xfd10_0000));
+        assert_eq!(space.get(ccp.low), 0xfd10_0101);
+        assert_eq!(ccp.map_or_keep(&smn, 0xfe10_0000), Ok(0xfd10_0000));
+        space.set(ccp.low, 0x0000_0100);
+        assert_eq!(ccp.map_or_keep(&smn, 0xfd10_0000), Err(0x0000_0100));
     }
 }
 

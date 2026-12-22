@@ -359,6 +359,8 @@ register_bitfields![u16,
     pub Pm1Control [
         SCI_EN OFFSET(0) NUMBITS(1) [],
         SLP_TYP OFFSET(10) NUMBITS(3) [
+            S3 = 3,
+            S4 = 4,
             S5 = 5
         ],
         SLP_EN OFFSET(13) NUMBITS(1) []

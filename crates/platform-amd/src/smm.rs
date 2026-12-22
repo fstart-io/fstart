@@ -237,7 +237,9 @@ pub use fstart_smm::SmmContext;
 #[cfg(feature = "bundle-smm")]
 pub use fstart_smm::smm_bin;
 #[cfg(feature = "smm")]
-pub use handler::{Ecam, SmmFch, handle, handle_with, with, with_fch, with_fch_mmio};
+pub use handler::{
+    Ecam, SmmFch, handle, handle_with, preserving_indices, with, with_fch, with_fch_mmio,
+};
 
 #[cfg(feature = "smm")]
 pub(crate) mod psp;
@@ -412,5 +414,65 @@ mod handler {
     /// without SMI sources of its own.
     pub fn handle(ctx: &mut SmmContext<'_>, config: &SmmConfig) {
         handle_with(ctx, config, |_, _| {});
+    }
+
+    /// What [`preserving_indices`] saves of the root complex's configuration
+    /// space (D0F0), in the order it reads and restores them: SMN index
+    /// registers 0 and 5, and the two offsets where the root complexes
+    /// before SMN had the index registers of their link interface and of
+    /// their memory controller. The SMN index this crate uses, D0F0xB8
+    /// ([`fstart_driver_amd::smn::SMN_INDEX`]), is [`with_fch`]'s to save.
+    const HOST_INDICES: [u16; 4] = {
+        use fstart_driver_amd::smn::{SMN_INDEX_0, SMN_INDEX_5};
+        const LINK_INTERFACE_INDEX: u16 = 0x94;
+        const MEMORY_CONTROLLER_INDEX: u16 = 0xe8;
+        [
+            SMN_INDEX_0,
+            LINK_INTERFACE_INDEX,
+            SMN_INDEX_5,
+            MEMORY_CONTROLLER_INDEX,
+        ]
+    };
+
+    /// Run `f`, an SMI handler, with the index registers the interrupted
+    /// code may be using saved around it and restored before RSM: the PCI
+    /// configuration address (CF8), the RTC/CMOS and PCI_INTR indices and
+    /// [`HOST_INDICES`] of the root complex at `ecam_base`. The ACPI enable
+    /// path writes PCI_INTR: without this an SMI in the middle of the OS's
+    /// own access through it corrupts that access. The sleep path writes
+    /// the SMN index, D0F0xB8, which is not saved here: a handler that
+    /// reaches SMN runs in [`with`] or [`with_fch`] inside `f`, which save
+    /// it, as Phoenix's handlers do.
+    pub fn preserving_indices<R>(ecam_base: u64, f: impl FnOnce() -> R) -> R {
+        use fstart_core::pio::{inb, inl, outb, outl};
+        use fstart_driver_amd::fch::{irq, rtc};
+        const CF8: u16 = 0xcf8;
+        fstart_pci::ecam::init(ecam_base as usize);
+        let host = PciAddress::default();
+        // SAFETY: SMM owns the CPU; each register is restored below.
+        let (cf8, rtc_idx, rtc_ext, pci_intr) = unsafe {
+            (
+                inl(CF8),
+                inb(rtc::INDEX),
+                inb(rtc::EXTENDED_INDEX),
+                inb(irq::INDEX as u16),
+            )
+        };
+        // SAFETY: as above, through the installer's ECAM.
+        let d0f0 = HOST_INDICES.map(|offset| unsafe { Ecam.read(host, offset) });
+        let result = f();
+        fstart_pci::ecam::init(ecam_base as usize);
+        for (offset, value) in HOST_INDICES.into_iter().zip(d0f0) {
+            // SAFETY: the value read on entry.
+            unsafe { Ecam.write(host, offset, value) };
+        }
+        // SAFETY: the values read on entry.
+        unsafe {
+            outb(irq::INDEX as u16, pci_intr);
+            outb(rtc::EXTENDED_INDEX, rtc_ext);
+            outb(rtc::INDEX, rtc_idx);
+            outl(CF8, cf8);
+        }
+        result
     }
 }
