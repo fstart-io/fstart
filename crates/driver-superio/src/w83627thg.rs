@@ -165,34 +165,34 @@ impl W83627thg {
     /// Match the physical oscillator, preserving straps and unrelated fields.
     /// CR24 bit 1 is documented must-one, not board policy.
     pub fn set_clock_input(&mut self, clock: ClockInput) {
-        self.enter_config();
-        self.register::<GLOBAL_OPTIONS::Register>(0x24)
+        let session = self.config_mode();
+        session
+            .register::<GLOBAL_OPTIONS::Register>(0x24)
             .modify(clock_fields(clock));
-        self.exit_config();
     }
 
     /// Select the standard 24 MHz / 13 UART clock on both ports. Call before
     /// UART initialization, after matching the physical oscillator with
     /// `set_clock_input`. Preserve UART B's IR delays and unrelated controls.
     pub fn configure_standard_uart_clocks(&mut self) {
-        self.enter_config();
+        let session = self.config_mode();
         for ldn in [2, 3] {
-            self.logical_device(ldn);
-            self.register::<UART_CLOCK::Register>(0xf0)
+            session.logical_device(ldn);
+            session
+                .register::<UART_CLOCK::Register>(0xf0)
                 .modify(UART_CLOCK::CLOCK::Standard);
         }
-        self.exit_config();
     }
 
     /// Select keyboard-controller A20 acceleration without changing the KBC
     /// clock, Port 92 or keyboard-reset acceleration. Call after `init()`,
     /// which establishes the default software-controlled keyboard policy.
     pub fn set_keyboard_a20_acceleration(&mut self, enabled: bool) {
-        self.enter_config();
-        self.logical_device(5);
-        self.register::<KBC_CONFIG::Register>(0xf0)
+        let session = self.config_mode();
+        session.logical_device(5);
+        session
+            .register::<KBC_CONFIG::Register>(0xf0)
             .modify(KBC_CONFIG::A20_SPEEDUP.val(enabled as u8));
-        self.exit_config();
     }
 
     /// Select PWM/DC pin output on verified E-version silicon only. This
@@ -206,26 +206,25 @@ impl W83627thg {
         let Some(fields) = fan_mode_fields(cooling)? else {
             return Ok(());
         };
-        self.enter_config();
+        let session = self.config_mode();
         let id = u16::from_be_bytes([
-            self.register::<()>(0x20).get(),
-            self.register::<()>(0x21).get(),
+            session.register::<()>(0x20).get(),
+            session.register::<()>(0x21).get(),
         ]);
         if !fan_revision_supported(id) {
-            self.exit_config();
             return Err(DeviceError::InitFailed);
         }
-        self.logical_device(11);
-        self.register::<FAN_OUTPUTS::Register>(0xf0).modify(fields);
-        self.exit_config();
+        session.logical_device(11);
+        session
+            .register::<FAN_OUTPUTS::Register>(0xf0)
+            .modify(fields);
         Ok(())
     }
 
     /// Stop the watchdog counter without disabling the unrelated GPIO2 bank.
     pub fn disable_watchdog(&mut self) {
-        self.enter_config();
-        self.logical_device(8).write(0xf6, 0);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(8).write(0xf6, 0);
     }
 
     /// Dedicate a secondary controller to UARTs. Stop its watchdog and
@@ -234,29 +233,29 @@ impl W83627thg {
     /// this does not remux pads or guarantee electrical isolation. Call before
     /// using the primary controller's overlapping legacy resources.
     pub fn disable_non_serial_functions(&mut self) {
-        self.enter_config();
-        self.logical_device(8).write(0xf6, 0);
+        let session = self.config_mode();
+        session.logical_device(8).write(0xf6, 0);
         for ldn in [0, 1, 5, 8, 10, 11] {
-            self.logical_device(ldn).set_enabled(false);
+            session.logical_device(ldn).set_enabled(false);
         }
-        self.logical_device(7);
-        self.register::<LDN7_ENABLE::Register>(0x30)
+        session.logical_device(7);
+        session
+            .register::<LDN7_ENABLE::Register>(0x30)
             .modify(serial_only_ldn7_fields());
-        self.logical_device(9);
-        self.register::<LDN9_ENABLE::Register>(0x30)
+        session.logical_device(9);
+        session
+            .register::<LDN9_ENABLE::Register>(0x30)
             .modify(serial_only_ldn9_fields());
-        self.exit_config();
     }
 
     /// Allocate the HWM register block and leave its interrupt disconnected.
     pub fn enable_hwmon(&mut self, base: u16) {
-        self.enter_config();
-        let mut device = self.logical_device(0x0b);
+        let session = self.config_mode();
+        let mut device = session.logical_device(0x0b);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(base));
         device.set_irq(IrqResource::Primary(0));
         device.set_enabled(true);
-        self.exit_config();
     }
 }
 

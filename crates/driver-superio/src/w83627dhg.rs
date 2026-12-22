@@ -52,77 +52,71 @@ impl W83627dhg {
 
     /// UART B shares all eight GPIO4 pins. Call only on boards wired for UART.
     pub fn select_uart_b_pins(&mut self) {
-        self.enter_config();
-        self.register::<MULTIFUNCTION::Register>(0x2c)
+        let session = self.config_mode();
+        session
+            .register::<MULTIFUNCTION::Register>(0x2c)
             .modify(MULTIFUNCTION::UART_B_PINS::Uart);
-        self.exit_config();
     }
     /// Select the GTL/TTL VID input threshold; this does not drive VID outputs.
     pub fn set_vid_input_gtl(&mut self, gtl: bool) {
-        self.enter_config();
-        self.register::<MULTIFUNCTION::Register>(0x2c)
+        let session = self.config_mode();
+        session
+            .register::<MULTIFUNCTION::Register>(0x2c)
             .modify(MULTIFUNCTION::VID_GTL.val(gtl as u8));
-        self.exit_config();
     }
     /// Enable the standby DRAM power gate without replacing power-loss policy.
     pub fn enable_dram_standby_gate(&mut self) {
-        self.enter_config();
-        self.logical_device(10).set_irq(IrqResource::Primary(0));
-        self.register::<ACPI_POWER::Register>(0xe4)
+        let session = self.config_mode();
+        session.logical_device(10).set_irq(IrqResource::Primary(0));
+        session
+            .register::<ACPI_POWER::Register>(0xe4)
             .modify(ACPI_POWER::DRAM_STANDBY_GATE::SET);
-        self.logical_device(10).set_enabled(true);
-        self.exit_config();
+        session.logical_device(10).set_enabled(true);
     }
     /// Allocate the floppy controller's standard PnP resources.
     pub fn enable_floppy(&mut self, base: u16, irq: u8, dma: u8) {
-        self.enter_config();
-        let mut device = self.logical_device(0);
+        let session = self.config_mode();
+        let mut device = session.logical_device(0);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(base));
         device.set_irq(IrqResource::Primary(irq));
         device.set_dma(DmaResource::Primary(dma));
         device.set_enabled(true);
-        self.exit_config();
     }
     /// Set the parallel controller's ECP DMA channel without changing its mode.
     pub fn set_parallel_dma(&mut self, channel: u8) {
-        self.enter_config();
-        self.logical_device(1)
+        let session = self.config_mode();
+        session
+            .logical_device(1)
             .set_dma(DmaResource::Primary(channel));
-        self.exit_config();
     }
     /// Disable the unconnected SPI logical device, not the GPIO mux registers.
     pub fn disable_spi(&mut self) {
-        self.enter_config();
-        self.logical_device(6).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(6).set_enabled(false);
     }
     /// GPIO6 has a virtual activation bit; retain its strapped pin directions.
     pub fn enable_gpio6(&mut self) {
-        self.enter_config();
-        self.logical_device(7).set_activation_bit(3, true);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(7).set_activation_bit(3, true);
     }
     /// Disable the watchdog counter, not merely its PnP activation.
     pub fn disable_watchdog(&mut self) {
-        self.enter_config();
-        self.logical_device(8).write(0xf6, 0);
-        self.logical_device(8).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(8).write(0xf6, 0);
+        session.logical_device(8).set_enabled(false);
     }
     /// Allocate the single-base hardware-monitor window with no IRQ.
     pub fn enable_hwmon(&mut self, base: u16) {
-        self.enter_config();
-        let mut device = self.logical_device(11);
+        let session = self.config_mode();
+        let mut device = session.logical_device(11);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(base));
         device.set_irq(IrqResource::Primary(0));
         device.set_enabled(true);
-        self.exit_config();
     }
     pub fn disable_floppy(&mut self) {
-        self.enter_config();
-        self.logical_device(0).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(0).set_enabled(false);
     }
 }

@@ -89,35 +89,32 @@ impl Ast2400 {
     /// them itself (SUART4 carries IPMI SOL on the MJ11), so leaving them
     /// decoded garbles its traffic.
     pub fn disable(&self, ldns: &[u8]) {
-        self.enter_config();
+        let session = self.config_mode();
         for &ldn in ldns {
-            self.logical_device(ldn).set_enabled(false);
+            session.logical_device(ldn).set_enabled(false);
         }
-        self.exit_config();
     }
 
     /// Enable a UART at `io_base`/`irq`, with its MSC0 register (0xf0)
     /// explicitly set instead of left to the BMC.
     pub fn enable_uart(&self, ldn: u8, io_base: u16, irq: u8, msc0: u8) {
-        self.enter_config();
-        let mut device = self.logical_device(ldn);
+        let session = self.config_mode();
+        let mut device = session.logical_device(ldn);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(io_base));
         device.set_irq(crate::IrqResource::Primary(irq));
         device.write(0xf0, msc0);
         device.set_enabled(true);
-        self.exit_config();
     }
 
     /// Move a UART to `io_base`, keeping the interrupt and MSC0 the BMC
     /// set (the vendor PEIMs of AST2600 boards program the base alone).
     pub fn relocate_uart(&self, ldn: u8, io_base: u16) {
-        self.enter_config();
-        let mut device = self.logical_device(ldn);
+        let session = self.config_mode();
+        let mut device = session.logical_device(ldn);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(io_base));
         device.set_enabled(true);
-        self.exit_config();
     }
 
     /// Unlock the SCU and give the BMC's UART1 pins to SUART1
@@ -137,24 +134,20 @@ impl Ast2400 {
         address: u32,
         field: FieldValue<u32, R>,
     ) {
-        self.enter_config();
-        let _ = self.logical_device(ILPC2AHB);
-        self.write_reg(0x30, self.read(0x30) | 1);
+        let session = self.config_mode();
+        let _ = session.logical_device(ILPC2AHB);
+        session.write_reg(0x30, session.read_reg(0x30) | 1);
         for (i, byte) in address.to_be_bytes().into_iter().enumerate() {
-            self.write_reg(AHB_ADDRESS + i as u8, byte);
+            session.write_reg(AHB_ADDRESS + i as u8, byte);
         }
-        self.write_reg(AHB_ACCESS, (self.read(AHB_ACCESS) & !3) | 2);
-        let _ = self.read(AHB_TRIGGER);
-        let value = u32::from_be_bytes(core::array::from_fn(|i| self.read(AHB_DATA + i as u8)));
+        session.write_reg(AHB_ACCESS, (session.read_reg(AHB_ACCESS) & !3) | 2);
+        let _ = session.read_reg(AHB_TRIGGER);
+        let value = u32::from_be_bytes(core::array::from_fn(|i| {
+            session.read_reg(AHB_DATA + i as u8)
+        }));
         for (i, byte) in field.modify(value).to_be_bytes().into_iter().enumerate() {
-            self.write_reg(AHB_DATA + i as u8, byte);
+            session.write_reg(AHB_DATA + i as u8, byte);
         }
-        self.write_reg(AHB_TRIGGER, AHB_WRITE_TRIGGER);
-        self.exit_config();
-    }
-
-    fn read(&self, reg: u8) -> u8 {
-        use tock_registers::interfaces::Readable;
-        self.register::<()>(reg).get()
+        session.write_reg(AHB_TRIGGER, AHB_WRITE_TRIGGER);
     }
 }

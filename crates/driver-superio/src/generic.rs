@@ -341,8 +341,9 @@ impl<C: SuperIoChip> SuperIo<C> {
         self.base_port + 1
     }
 
-    /// Enter configuration mode by writing the chip-specific sequence.
-    pub(crate) fn enter_config(&self) {
+    /// Enter configuration mode by writing the chip-specific sequence. The
+    /// chip leaves it when the returned session is dropped.
+    pub(crate) fn config_mode(&self) -> ConfigMode<'_, C> {
         for b in C::ENTER_SEQ {
             // SAFETY: base_port is from the board metadata, `b` is a chip constant.
             unsafe { fstart_core::pio::outb(self.idx_port(), *b) };
@@ -351,97 +352,7 @@ impl<C: SuperIoChip> SuperIo<C> {
         if let Some(last) = C::enter_last_byte(self.base_port) {
             unsafe { fstart_core::pio::outb(self.idx_port(), last) };
         }
-    }
-
-    /// Exit configuration mode.
-    pub(crate) fn exit_config(&self) {
-        if C::EXIT_NOOP {
-            return;
-        }
-        // SAFETY: chip-provided constants; base_port validated in new_at_base.
-        unsafe {
-            if let Some(byte) = C::EXIT_RAW {
-                fstart_core::pio::outb(self.idx_port(), byte);
-            } else {
-                fstart_core::pio::outb(self.idx_port(), C::EXIT_REG);
-                fstart_core::pio::outb(self.data_port(), C::EXIT_VAL);
-            }
-        }
-    }
-
-    /// Typed config register; callers bracket accesses with enter/exit_config.
-    pub(crate) fn register<R: tock_registers::RegisterLongName>(
-        &self,
-        reg: u8,
-    ) -> fstart_core::pio::IndexedPioRegister<R> {
-        fstart_core::pio::IndexedPioRegister::ports(self.idx_port(), self.data_port(), reg)
-    }
-
-    /// Write an 8-bit value inside the caller-owned configuration session.
-    pub(crate) fn write_reg(&self, reg: u8, val: u8) {
-        use tock_registers::interfaces::Writeable;
-        self.register::<()>(reg).set(val);
-    }
-
-    /// Read an 8-bit value inside the caller-owned configuration session.
-    fn read_reg(&self, reg: u8) -> u8 {
-        use tock_registers::interfaces::Readable;
-        self.register::<()>(reg).get()
-    }
-
-    /// Select an LDN inside the caller-owned configuration session.
-    pub(crate) fn logical_device(
-        &self,
-        ldn: u8,
-    ) -> LogicalDevice<impl FnMut(u8) -> u8 + '_, impl FnMut(u8, u8) + '_> {
-        LogicalDevice::select(
-            ldn,
-            |reg| self.read_reg(reg),
-            |reg, value| self.write_reg(reg, value),
-        )
-    }
-
-    /// Read the 16-bit chip ID from config registers.
-    pub(crate) fn read_chip_id(&self) -> u16 {
-        let hi = self.read_reg(SIO_REG_DEVID_HI) as u16;
-        let lo = self.read_reg(SIO_REG_DEVID_LO) as u16;
-        (hi << 8) | lo
-    }
-
-    /// Program a COM-port LDN (io_base, IRQ, enable).
-    pub(crate) fn program_com(&self, ldn: u8, cfg: &ComPortConfig) {
-        let mut device = self.logical_device(ldn);
-        // Match coreboot's ite_enable_serial() relocation order.
-        device.set_enabled(false);
-        device.set_io_base(IoResource::Primary(cfg.io_base));
-        device.set_irq(IrqResource::Primary(cfg.irq));
-        device.set_enabled(true);
-    }
-
-    /// Program an EC/env-controller LDN (two I/O bases).
-    fn program_ec(&self, ldn: u8, cfg: &EcConfig) {
-        let mut device = self.logical_device(ldn);
-        device.set_io_base(IoResource::Primary(cfg.io_base));
-        device.set_io_base(IoResource::Secondary(cfg.io_ext));
-        device.set_enabled(true);
-    }
-
-    /// Program the keyboard controller LDN.
-    fn program_kbc(&self, ldn: u8, cfg: &KbcConfig) {
-        let mut device = self.logical_device(ldn);
-        device.set_io_base(IoResource::Primary(cfg.io_base));
-        device.set_io_base(IoResource::Secondary(cfg.io_ext));
-        device.set_irq(IrqResource::Primary(cfg.irq));
-        device.set_enabled(true);
-        self.init_kbc_coreboot(
-            cfg.io_base,
-            cfg.io_ext,
-            self.config.mouse.is_some(),
-            cfg.enable_keyboard_irq,
-        );
-        if !cfg.enable_keyboard_irq {
-            quiesce_i8042_for_os_at(cfg.io_base, cfg.io_ext);
-        }
+        ConfigMode(self)
     }
 
     fn init_kbc_coreboot(
@@ -606,6 +517,105 @@ impl<C: SuperIoChip> SuperIo<C> {
         // SAFETY: output buffer is full; reading consumes the keyboard response.
         Some(unsafe { fstart_core::pio::inb(data_port) })
     }
+}
+
+/// A chip in configuration mode. Its config registers are only reachable
+/// through this session, and dropping it leaves the mode.
+#[must_use = "dropping the session leaves configuration mode"]
+pub(crate) struct ConfigMode<'a, C: SuperIoChip>(&'a SuperIo<C>);
+
+impl<C: SuperIoChip> Drop for ConfigMode<'_, C> {
+    fn drop(&mut self) {
+        if C::EXIT_NOOP {
+            return;
+        }
+        // SAFETY: chip-provided constants; base_port validated in new_at_base.
+        unsafe {
+            if let Some(byte) = C::EXIT_RAW {
+                fstart_core::pio::outb(self.0.idx_port(), byte);
+            } else {
+                fstart_core::pio::outb(self.0.idx_port(), C::EXIT_REG);
+                fstart_core::pio::outb(self.0.data_port(), C::EXIT_VAL);
+            }
+        }
+    }
+}
+
+impl<C: SuperIoChip> ConfigMode<'_, C> {
+    /// Typed config register.
+    pub(crate) fn register<R: tock_registers::RegisterLongName>(
+        &self,
+        reg: u8,
+    ) -> fstart_core::pio::IndexedPioRegister<R> {
+        fstart_core::pio::IndexedPioRegister::ports(self.0.idx_port(), self.0.data_port(), reg)
+    }
+
+    /// Write an 8-bit value.
+    pub(crate) fn write_reg(&self, reg: u8, val: u8) {
+        use tock_registers::interfaces::Writeable;
+        self.register::<()>(reg).set(val);
+    }
+
+    /// Read an 8-bit value.
+    pub(crate) fn read_reg(&self, reg: u8) -> u8 {
+        use tock_registers::interfaces::Readable;
+        self.register::<()>(reg).get()
+    }
+
+    /// Select an LDN.
+    pub(crate) fn logical_device(
+        &self,
+        ldn: u8,
+    ) -> LogicalDevice<impl FnMut(u8) -> u8 + '_, impl FnMut(u8, u8) + '_> {
+        LogicalDevice::select(
+            ldn,
+            |reg| self.read_reg(reg),
+            |reg, value| self.write_reg(reg, value),
+        )
+    }
+
+    /// Read the 16-bit chip ID from config registers.
+    pub(crate) fn read_chip_id(&self) -> u16 {
+        let hi = self.read_reg(SIO_REG_DEVID_HI) as u16;
+        let lo = self.read_reg(SIO_REG_DEVID_LO) as u16;
+        (hi << 8) | lo
+    }
+
+    /// Program a COM-port LDN (io_base, IRQ, enable).
+    pub(crate) fn program_com(&self, ldn: u8, cfg: &ComPortConfig) {
+        let mut device = self.logical_device(ldn);
+        // Match coreboot's ite_enable_serial() relocation order.
+        device.set_enabled(false);
+        device.set_io_base(IoResource::Primary(cfg.io_base));
+        device.set_irq(IrqResource::Primary(cfg.irq));
+        device.set_enabled(true);
+    }
+
+    /// Program an EC/env-controller LDN (two I/O bases).
+    fn program_ec(&self, ldn: u8, cfg: &EcConfig) {
+        let mut device = self.logical_device(ldn);
+        device.set_io_base(IoResource::Primary(cfg.io_base));
+        device.set_io_base(IoResource::Secondary(cfg.io_ext));
+        device.set_enabled(true);
+    }
+
+    /// Program the keyboard controller LDN.
+    fn program_kbc(&self, ldn: u8, cfg: &KbcConfig) {
+        let mut device = self.logical_device(ldn);
+        device.set_io_base(IoResource::Primary(cfg.io_base));
+        device.set_io_base(IoResource::Secondary(cfg.io_ext));
+        device.set_irq(IrqResource::Primary(cfg.irq));
+        device.set_enabled(true);
+        self.0.init_kbc_coreboot(
+            cfg.io_base,
+            cfg.io_ext,
+            self.0.config.mouse.is_some(),
+            cfg.enable_keyboard_irq,
+        );
+        if !cfg.enable_keyboard_irq {
+            quiesce_i8042_for_os_at(cfg.io_base, cfg.io_ext);
+        }
+    }
 
     /// Program the mouse LDN (IRQ only).
     ///
@@ -634,6 +644,42 @@ impl<C: SuperIoChip> SuperIo<C> {
         let mut device = self.logical_device(ldn);
         device.set_io_base(C::gpio_io_resource(cfg.io_base));
         device.set_enabled(true);
+    }
+
+    /// Program each enabled function.
+    ///
+    /// If the board requests a function that the chip doesn't support (LDN is
+    /// `None`), fail so the misconfiguration is caught at boot, not later.
+    /// Return these errors without formatted logging: fixed-resource SMM
+    /// callers must not pull the formatter's panic paths into their handler.
+    fn program_functions(&self) -> Result<(), DeviceError> {
+        let required = |ldn: Option<u8>| ldn.ok_or(DeviceError::MissingResource("unsupported LDN"));
+        let config = &self.0.config;
+        if let Some(cfg) = &config.com1 {
+            self.program_com(required(C::COM1_LDN)?, cfg);
+        }
+        if let Some(cfg) = &config.com2 {
+            self.program_com(required(C::COM2_LDN)?, cfg);
+        }
+        if let Some(cfg) = &config.keyboard {
+            self.program_kbc(required(C::KBC_LDN)?, cfg);
+        }
+        if let Some(cfg) = &config.mouse {
+            self.program_mouse(required(C::MOUSE_LDN)?, cfg);
+        }
+        if let Some(cfg) = &config.env_controller {
+            self.program_ec(required(C::EC_LDN)?, cfg);
+        }
+        if let Some(cfg) = &config.parallel {
+            self.program_simple(required(C::PARALLEL_LDN)?, cfg.io_base, cfg.irq);
+        }
+        if let Some(cfg) = &config.cir {
+            self.program_simple(required(C::CIR_LDN)?, cfg.io_base, cfg.irq);
+        }
+        if let Some(cfg) = &config.gpio {
+            self.program_gpio(required(C::GPIO_LDN)?, cfg);
+        }
+        Ok(())
     }
 }
 
@@ -676,51 +722,43 @@ impl<C: SuperIoChip> SuperIo<C> {
         {
             return Err(DeviceError::MissingResource("unsupported LDN"));
         }
-        self.enter_config();
-        let result = (|| {
-            if C::CHIP_ID != 0 && !C::matches_chip_id(self.read_chip_id()) {
+        let session = self.config_mode();
+        if C::CHIP_ID != 0 && !C::matches_chip_id(session.read_chip_id()) {
+            return Err(DeviceError::InitFailed);
+        }
+        for ldn in unconfigured_ldns(&requests) {
+            let mut device = session.logical_device(ldn);
+            if session.read_reg(0x07) != ldn {
                 return Err(DeviceError::InitFailed);
             }
-            for ldn in unconfigured_ldns(&requests) {
-                let mut device = self.logical_device(ldn);
-                if self.read_reg(0x07) != ldn {
-                    return Err(DeviceError::InitFailed);
-                }
-                device.set_enabled(false);
-                if device.is_enabled() {
-                    return Err(DeviceError::InitFailed);
-                }
+            device.set_enabled(false);
+            if device.is_enabled() {
+                return Err(DeviceError::InitFailed);
             }
-            Ok(())
-        })();
-        self.exit_config();
-        result
+        }
+        Ok(())
     }
 
     /// Read back only requested UART activation, base and interrupt resources.
     /// This does not establish baud, physical signaling or other LDN state.
     pub fn verify_com_ports(&mut self) -> Result<(), DeviceError> {
-        self.enter_config();
-        let result = (|| {
-            for (ldn, config) in [
-                (C::COM1_LDN, self.config.com1),
-                (C::COM2_LDN, self.config.com2),
-            ] {
-                let Some(config) = config else { continue };
-                let ldn = ldn.ok_or(DeviceError::MissingResource("unsupported LDN"))?;
-                let mut device = self.logical_device(ldn);
-                if self.read_reg(0x07) != ldn
-                    || !device.is_enabled()
-                    || !device.matches_io_base(IoResource::Primary(config.io_base))
-                    || !device.matches_irq(IrqResource::Primary(config.irq))
-                {
-                    return Err(DeviceError::InitFailed);
-                }
+        let session = self.config_mode();
+        for (ldn, config) in [
+            (C::COM1_LDN, self.config.com1),
+            (C::COM2_LDN, self.config.com2),
+        ] {
+            let Some(config) = config else { continue };
+            let ldn = ldn.ok_or(DeviceError::MissingResource("unsupported LDN"))?;
+            let mut device = session.logical_device(ldn);
+            if session.read_reg(0x07) != ldn
+                || !device.is_enabled()
+                || !device.matches_io_base(IoResource::Primary(config.io_base))
+                || !device.matches_irq(IrqResource::Primary(config.irq))
+            {
+                return Err(DeviceError::InitFailed);
             }
-            Ok(())
-        })();
-        self.exit_config();
-        result
+        }
+        Ok(())
     }
 
     /// Construct a SuperIO at a fixed LPC PnP config port.
@@ -746,92 +784,23 @@ impl<C: SuperIoChip> SuperIo<C> {
     /// logical device.
     pub fn init(&mut self) -> Result<(), DeviceError> {
         C::validate_config(&self.config)?;
-        self.enter_config();
+        let session = self.config_mode();
 
         // Chip ID sanity check.  A CHIP_ID of 0 means the board uses a fixed
         // PnP resource where the chip ID registers are not reliable/available.
         if C::CHIP_ID != 0 {
-            let id = self.read_chip_id();
+            let id = session.read_chip_id();
             if !C::matches_chip_id(id) {
-                self.exit_config();
+                // Don't hold the chip in configuration mode while logging.
+                drop(session);
                 fstart_log::error!("superio: chip ID mismatch: read {:#06x}", id);
                 return Err(DeviceError::InitFailed);
             }
         }
 
         C::chip_init(self.base_port);
-
-        // Program each enabled function.  If the board requests a
-        // function that the chip doesn't support (LDN is None), fail
-        // so the misconfiguration is caught at boot, not later. Return these
-        // errors without formatted logging: fixed-resource SMM callers must
-        // not pull the formatter's panic paths into their handler.
-        if let Some(cfg) = self.config.com1 {
-            if let Some(ldn) = C::COM1_LDN {
-                self.program_com(ldn, &cfg);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-        if let Some(cfg) = self.config.com2 {
-            if let Some(ldn) = C::COM2_LDN {
-                self.program_com(ldn, &cfg);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-        if let Some(cfg) = self.config.keyboard {
-            if let Some(ldn) = C::KBC_LDN {
-                self.program_kbc(ldn, &cfg);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-        if let Some(cfg) = self.config.mouse {
-            if let Some(ldn) = C::MOUSE_LDN {
-                self.program_mouse(ldn, &cfg);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-        if let Some(cfg) = self.config.env_controller {
-            if let Some(ldn) = C::EC_LDN {
-                self.program_ec(ldn, &cfg);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-        if let Some(cfg) = self.config.parallel {
-            if let Some(ldn) = C::PARALLEL_LDN {
-                self.program_simple(ldn, cfg.io_base, cfg.irq);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-        if let Some(cfg) = self.config.cir {
-            if let Some(ldn) = C::CIR_LDN {
-                self.program_simple(ldn, cfg.io_base, cfg.irq);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-        if let Some(ref cfg) = self.config.gpio {
-            if let Some(ldn) = C::GPIO_LDN {
-                self.program_gpio(ldn, cfg);
-            } else {
-                self.exit_config();
-                return Err(DeviceError::MissingResource("unsupported LDN"));
-            }
-        }
-
-        self.exit_config();
+        session.program_functions()?;
+        drop(session);
 
         // If a console port is configured, initialize the 16550
         // registers (divisor latch, 8N1, FIFO enable) so the

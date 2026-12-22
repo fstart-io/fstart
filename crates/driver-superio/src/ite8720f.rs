@@ -97,55 +97,53 @@ impl Ite8720f {
     /// Select the internal ATX power-good divider rather than the VIN3 input.
     /// Other extended pin functions remain at their reset configuration.
     pub fn use_internal_power_good(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<EXT_MUX::Register>(0x2c)
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<EXT_MUX::Register>(0x2c)
             .write(EXT_MUX::ATXPG_DIVIDER::SET);
-        self.exit_config();
     }
     /// Preload BSEL without driving the pins; retain pass-through and RSMRST# reset.
     pub fn preset_bus_select(&mut self, levels: BusSelect) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<BUS_SELECT::Register>(0xe9).write(
+        let session = self.config_mode();
+        session.logical_device(7);
+        session.register::<BUS_SELECT::Register>(0xe9).write(
             BUS_SELECT::RESET::Rsmrst
                 + BUS_SELECT::DISABLE::CLEAR
                 + BUS_SELECT::OUTPUT_ENABLE::CLEAR
                 + BUS_SELECT::READ_OUTPUT::CLEAR
                 + levels.fields(),
         );
-        self.exit_config();
     }
     pub fn disable_watchdog(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<WATCHDOG::Register>(0x72).write(
+        let session = self.config_mode();
+        session.logical_device(7);
+        session.register::<WATCHDOG::Register>(0x72).write(
             WATCHDOG::SECONDS::CLEAR
                 + WATCHDOG::KEYBOARD_RESET::CLEAR
                 + WATCHDOG::SHORT_PERIOD::CLEAR
                 + WATCHDOG::POWER_OK_RESET::CLEAR
                 + WATCHDOG::IRQ.val(0),
         );
-        self.write_reg(0x73, 0);
-        self.write_reg(0x74, 0);
-        self.exit_config();
+        session.write_reg(0x73, 0);
+        session.write_reg(0x74, 0);
     }
     /// Select main DualBIOS flash without changing undocumented pin bits.
     pub fn select_main_flash(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<FLASH_SELECT::Register>(0xef)
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<FLASH_SELECT::Register>(0xef)
             .modify(FLASH_SELECT::BANK::Main);
-        self.exit_config();
     }
     pub fn disable_parallel_ecp_decode(&mut self) {
-        self.enter_config();
-        self.logical_device(3).set_io_base(IoResource::Secondary(0));
-        self.exit_config();
+        let session = self.config_mode();
+        session
+            .logical_device(3)
+            .set_io_base(IoResource::Secondary(0));
     }
     pub fn disconnect_hwmon_irq(&mut self) {
-        self.enter_config();
-        self.logical_device(4).set_irq(IrqResource::Primary(0));
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(4).set_irq(IrqResource::Primary(0));
     }
 }

@@ -160,7 +160,8 @@ impl SuperIo<Pc87382Chip> {
     /// or dock reset/power policy is implied.
     pub fn enable_dlpc(&self, base: u16) -> Result<(), DeviceError> {
         self.validate_window(base, 2)?;
-        let mut device = self.logical_device(PC87382_DLPC_LDN);
+        let session = self.config_mode();
+        let mut device = session.logical_device(PC87382_DLPC_LDN);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(base));
         device.set_enabled(true);
@@ -189,8 +190,9 @@ impl SuperIo<Pc87382Chip> {
     ) -> Result<(), DeviceError> {
         self.validate_window(base, 2)?;
         let result = connect_switch(&PioRegister::new(base), polls, interval_us, delay_us);
+        let session = self.config_mode();
         if result.is_err() {
-            self.logical_device(PC87382_DLPC_LDN).set_enabled(false);
+            session.logical_device(PC87382_DLPC_LDN).set_enabled(false);
         }
         result
     }
@@ -200,13 +202,14 @@ impl SuperIo<Pc87382Chip> {
     /// into a false connection. Caller serializes configuration-port access.
     pub fn dlpc_connected(&self, base: u16) -> Result<bool, DeviceError> {
         self.validate_window(base, 2)?;
-        self.logical_device(PC87382_DLPC_LDN);
-        let active = self
+        let session = self.config_mode();
+        session.logical_device(PC87382_DLPC_LDN);
+        let active = session
             .register::<DLPC_ACTIVATION::Register>(0x30)
             .is_set(DLPC_ACTIVATION::ENABLED);
         let mapped_base = u16::from_be_bytes([
-            self.register::<()>(0x60).get(),
-            self.register::<()>(0x61).get(),
+            session.register::<()>(0x60).get(),
+            session.register::<()>(0x61).get(),
         ]);
         Ok(connected_if_decoded(
             active,
@@ -233,7 +236,8 @@ impl SuperIo<Pc87382Chip> {
     pub fn disable_dlpc(&self, base: u16) -> Result<(), DeviceError> {
         self.validate_window(base, 2)?;
         self.disconnect_dlpc(base)?;
-        self.logical_device(PC87382_DLPC_LDN).set_enabled(false);
+        let session = self.config_mode();
+        session.logical_device(PC87382_DLPC_LDN).set_enabled(false);
         Ok(())
     }
 
@@ -245,7 +249,8 @@ impl SuperIo<Pc87382Chip> {
             return Err(DeviceError::ConfigError);
         }
         let gpio = GpioPort0::new(base)?;
-        let mut device = self.logical_device(7);
+        let session = self.config_mode();
+        let mut device = session.logical_device(7);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(base));
         device.set_enabled(true);
@@ -261,9 +266,10 @@ impl SuperIo<Pc87382Chip> {
         if pins.is_empty() {
             return Ok(());
         }
-        self.logical_device(7);
-        let selector = self.register::<()>(0xf0);
-        let mode = self.register::<GPIO_MODE_IMAGE::Register>(0xf1);
+        let session = self.config_mode();
+        session.logical_device(7);
+        let selector = session.register::<()>(0xf0);
+        let mode = session.register::<GPIO_MODE_IMAGE::Register>(0xf1);
         for pin in pins {
             selector.set((pin.pin / 10) * 16 + pin.pin % 10);
             mode.write(GPIO_MODE_IMAGE::VALUE.val(pin.mode as u8));
@@ -282,8 +288,9 @@ impl SuperIo<Pc87382Chip> {
         timeout_ms: u32,
         delay_us: impl FnMut(u32),
     ) -> Result<(), fstart_core::services::device::DeviceError> {
+        let session = self.config_mode();
         crate::nsc::start_external_14mhz_clock(
-            &self.register::<crate::nsc::CLOCK_CONTROL::Register>(0x29),
+            &session.register::<crate::nsc::CLOCK_CONTROL::Register>(0x29),
             0xa0,
             crate::nsc::CLOCK_CONTROL::READY,
             timeout_ms,

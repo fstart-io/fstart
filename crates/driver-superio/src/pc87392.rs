@@ -133,8 +133,9 @@ impl SuperIo<Pc87392Chip> {
         timeout_ms: u32,
         delay_us: impl FnMut(u32),
     ) -> Result<(), DeviceError> {
+        let session = self.config_mode();
         crate::nsc::start_external_14mhz_clock(
-            &self.register::<CLOCK_CONTROL::Register>(0x29),
+            &session.register::<CLOCK_CONTROL::Register>(0x29),
             0x06,
             CLOCK_CONTROL::READY,
             timeout_ms,
@@ -145,13 +146,18 @@ impl SuperIo<Pc87392Chip> {
     /// Apply complete pin-function images supplied by board policy. This
     /// replaces the registers; the driver does not choose wiring or IRQ routes.
     pub fn configure_pin_mux(&self, mux: &PinMux) {
-        self.register::<PIN_FUNCTION24::Register>(0x24)
+        let session = self.config_mode();
+        session
+            .register::<PIN_FUNCTION24::Register>(0x24)
             .write(PIN_FUNCTION24::IMAGE.val(mux.register24));
-        self.register::<PIN_FUNCTION25::Register>(0x25)
+        session
+            .register::<PIN_FUNCTION25::Register>(0x25)
             .write(PIN_FUNCTION25::IMAGE.val(mux.register25));
-        self.register::<PIN_FUNCTION26::Register>(0x26)
+        session
+            .register::<PIN_FUNCTION26::Register>(0x26)
             .write(PIN_FUNCTION26::IMAGE.val(mux.register26));
-        self.register::<INTERRUPT_ROUTING::Register>(0x28)
+        session
+            .register::<INTERRUPT_ROUTING::Register>(0x28)
             .write(INTERRUPT_ROUTING::IMAGE.val(mux.register28));
     }
 
@@ -161,14 +167,18 @@ impl SuperIo<Pc87392Chip> {
     pub fn enable_gpio(&self, base: u16, pins: &[GpioPinConfig]) -> Result<Gpio, DeviceError> {
         validate_gpio_pins(pins)?;
         let runtime = self.gpio(base)?;
-        let mut gpio = self.logical_device(7);
+        let session = self.config_mode();
+        let mut gpio = session.logical_device(7);
         gpio.set_io_base(crate::IoResource::Primary(base));
         for pin in pins {
-            self.register::<()>(0xf0)
+            session
+                .register::<()>(0xf0)
                 .set((pin.pin / 10) * 16 + pin.pin % 10);
-            self.register::<GPIO_MODE::Register>(0xf1)
+            session
+                .register::<GPIO_MODE::Register>(0xf1)
                 .write(GPIO_MODE::IMAGE.val(pin.mode as u8));
-            self.register::<GPIO_INTERRUPT::Register>(0xf2)
+            session
+                .register::<GPIO_INTERRUPT::Register>(0xf2)
                 .write(GPIO_INTERRUPT::SMI.val(u8::from(pin.smi)));
         }
         gpio.set_enabled(true);
@@ -188,7 +198,8 @@ impl SuperIo<Pc87392Chip> {
     }
 
     pub fn disable_watchdog(&self) {
-        self.logical_device(PC87392_WDT_LDN).set_enabled(false);
+        let session = self.config_mode();
+        session.logical_device(PC87392_WDT_LDN).set_enabled(false);
     }
 }
 

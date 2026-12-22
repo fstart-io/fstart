@@ -6,7 +6,7 @@
 //! The EC is NOT the generic two-I/O-base environment controller. Use the
 //! separate single-base EC transport and explicit monitor/fan initialization.
 
-use crate::{IoResource, SuperIo, SuperIoChip, SuperIoConfig};
+use crate::{ConfigMode, IoResource, SuperIo, SuperIoChip, SuperIoConfig};
 use fstart_core::pio::PioRegister;
 use fstart_core::services::device::DeviceError;
 use tock_registers::{
@@ -113,19 +113,19 @@ pub enum AfterPowerFailure {
     PreviousState = 2,
 }
 
+fn require_chip(session: &ConfigMode<'_, Nct6687dChip>) -> Result<(), DeviceError> {
+    let id = session.read_chip_id();
+    if !Nct6687dChip::matches_chip_id(id) {
+        fstart_log::error!("NCT6687D: unexpected chip ID {:#06x}", id);
+        return Err(DeviceError::InitFailed);
+    }
+    fstart_log::debug!("NCT6687D: chip ID {:#06x}", id);
+    Ok(())
+}
+
 impl Nct6687d {
     /// Check the family within the caller's configuration session, before
     /// touching any logical device or board-specific pin mux.
-    fn require_chip(&self) -> Result<(), DeviceError> {
-        let id = self.read_chip_id();
-        if !Nct6687dChip::matches_chip_id(id) {
-            fstart_log::error!("NCT6687D: unexpected chip ID {:#06x}", id);
-            return Err(DeviceError::InitFailed);
-        }
-        fstart_log::debug!("NCT6687D: chip ID {:#06x}", id);
-        Ok(())
-    }
-
     /// Apply a known board's multifunction policy in source order. Caller
     /// owns the NCT config window; pin policy belongs to the board. UART PnP
     /// resources/console setup are still handled by the common SuperIo driver.
@@ -135,50 +135,42 @@ impl Nct6687d {
     /// the UART pins unrouted. The UART resources are checked afterwards
     /// (`verify_com_ports`).
     pub fn configure_pins(&mut self, config: PinConfig) -> Result<(), DeviceError> {
-        self.enter_config();
-        let result = (|| {
-            self.require_chip()?;
-            for (register, value) in [
-                (0x13, config.cr13),
-                (0x1d, config.cr1d),
-                (0x1f, config.cr1f),
-                (0x22, config.cr22),
-                (0x23, config.cr23),
-                (0x24, config.cr24),
-                (0x25, config.cr25),
-                (0x29, config.cr29),
-                (0x2a, config.cr2a),
-            ] {
-                self.register::<()>(register).set(value);
-            }
-            let mut device = self.logical_device(SLEEP_POWER_LDN);
-            device.write(0xf3, config.sleep_power_f3);
-            Ok(())
-        })();
-        self.exit_config();
-        result
+        let session = self.config_mode();
+        require_chip(&session)?;
+        for (register, value) in [
+            (0x13, config.cr13),
+            (0x1d, config.cr1d),
+            (0x1f, config.cr1f),
+            (0x22, config.cr22),
+            (0x23, config.cr23),
+            (0x24, config.cr24),
+            (0x25, config.cr25),
+            (0x29, config.cr29),
+            (0x2a, config.cr2a),
+        ] {
+            session.register::<()>(register).set(value);
+        }
+        let mut device = session.logical_device(SLEEP_POWER_LDN);
+        device.write(0xf3, config.sleep_power_f3);
+        Ok(())
     }
 
     /// Source pin-selection bytes, not fan curves or proof of tach/PWM wiring.
     /// Fan-engine policy must be validated separately before this mutation.
     pub fn configure_tach_pwm(&mut self, tach: u8, pwm: u8) -> Result<(), DeviceError> {
-        self.enter_config();
-        let result = (|| {
-            self.require_chip()?;
-            let mut device = self.logical_device(TACH_PWM_LDN);
-            if self.register::<()>(0x07).get() != TACH_PWM_LDN {
+        let session = self.config_mode();
+        require_chip(&session)?;
+        let mut device = session.logical_device(TACH_PWM_LDN);
+        if session.register::<()>(0x07).get() != TACH_PWM_LDN {
+            return Err(DeviceError::InitFailed);
+        }
+        for (offset, value) in [(0xe4, tach), (0xe5, pwm)] {
+            device.write(offset, value);
+            if session.register::<()>(offset).get() != value {
                 return Err(DeviceError::InitFailed);
             }
-            for (offset, value) in [(0xe4, tach), (0xe5, pwm)] {
-                device.write(offset, value);
-                if self.register::<()>(offset).get() != value {
-                    return Err(DeviceError::InitFailed);
-                }
-            }
-            Ok(())
-        })();
-        self.exit_config();
-        result
+        }
+        Ok(())
     }
 
     /// Single-base EC PnP resource, not a generic two-base env controller.
@@ -186,23 +178,19 @@ impl Nct6687d {
     /// certify safe thermal policy. The caller must perform that real setup.
     pub fn enable_ec_decode(&mut self, base: u16) -> Result<FirmwareEc, DeviceError> {
         let ec = FirmwareEc::ports(base).map_err(|_| DeviceError::ConfigError)?;
-        self.enter_config();
-        let result = (|| {
-            self.require_chip()?;
-            let mut device = self.logical_device(EC_LDN);
-            if self.register::<()>(0x07).get() != EC_LDN {
-                return Err(DeviceError::InitFailed);
-            }
-            device.set_enabled(false);
-            device.set_io_base(IoResource::Primary(base));
-            device.set_enabled(true);
-            if !device.is_enabled() || !device.matches_io_base(IoResource::Primary(base)) {
-                return Err(DeviceError::InitFailed);
-            }
-            Ok(())
-        })();
-        self.exit_config();
-        result.map(|()| ec)
+        let session = self.config_mode();
+        require_chip(&session)?;
+        let mut device = session.logical_device(EC_LDN);
+        if session.register::<()>(0x07).get() != EC_LDN {
+            return Err(DeviceError::InitFailed);
+        }
+        device.set_enabled(false);
+        device.set_io_base(IoResource::Primary(base));
+        device.set_enabled(true);
+        if !device.is_enabled() || !device.matches_io_base(IoResource::Primary(base)) {
+            return Err(DeviceError::InitFailed);
+        }
+        Ok(ec)
     }
 
     /// Allocate the source ACPI LDN's single base and apply power-fail policy
@@ -215,28 +203,24 @@ impl Nct6687d {
         if base == 0 || base & !0x0ff8 != 0 {
             return Err(DeviceError::ConfigError);
         }
-        self.enter_config();
-        let result = (|| {
-            self.require_chip()?;
-            let mut device = self.logical_device(ACPI_LDN);
-            if self.register::<()>(0x07).get() != ACPI_LDN {
-                return Err(DeviceError::InitFailed);
-            }
-            device.set_enabled(false);
-            device.set_io_base(IoResource::Primary(base));
-            let power = self.register::<AcpiPowerLoss::Register>(0xeb);
-            power.modify(AcpiPowerLoss::POLICY.val(policy as u8));
-            device.set_enabled(true);
-            if !device.is_enabled()
-                || !device.matches_io_base(IoResource::Primary(base))
-                || power.read(AcpiPowerLoss::POLICY) != policy as u8
-            {
-                return Err(DeviceError::InitFailed);
-            }
-            Ok(())
-        })();
-        self.exit_config();
-        result
+        let session = self.config_mode();
+        require_chip(&session)?;
+        let mut device = session.logical_device(ACPI_LDN);
+        if session.register::<()>(0x07).get() != ACPI_LDN {
+            return Err(DeviceError::InitFailed);
+        }
+        device.set_enabled(false);
+        device.set_io_base(IoResource::Primary(base));
+        let power = session.register::<AcpiPowerLoss::Register>(0xeb);
+        power.modify(AcpiPowerLoss::POLICY.val(policy as u8));
+        device.set_enabled(true);
+        if !device.is_enabled()
+            || !device.matches_io_base(IoResource::Primary(base))
+            || power.read(AcpiPowerLoss::POLICY) != policy as u8
+        {
+            return Err(DeviceError::InitFailed);
+        }
+        Ok(())
     }
 }
 

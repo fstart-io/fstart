@@ -149,17 +149,18 @@ impl SuperIo<Pc87384Chip> {
     /// Uses the same PnP programmers as generic initialization.
     pub fn configure_resources(&self) -> Result<(), DeviceError> {
         Pc87384Chip::validate_config(&self.config)?;
+        let session = self.config_mode();
         if let Some(com) = self.config.com1 {
-            self.program_com(3, &com);
+            session.program_com(3, &com);
         }
         if let Some(com) = self.config.com2 {
-            self.program_com(2, &com);
+            session.program_com(2, &com);
         }
         if let Some(parallel) = self.config.parallel {
-            self.program_simple(1, parallel.io_base, parallel.irq);
+            session.program_simple(1, parallel.io_base, parallel.irq);
         }
         if let Some(gpio) = &self.config.gpio {
-            self.program_gpio(7, gpio);
+            session.program_gpio(7, gpio);
         }
         Ok(())
     }
@@ -172,8 +173,9 @@ impl SuperIo<Pc87384Chip> {
         timeout_ms: u32,
         delay_us: impl FnMut(u32),
     ) -> Result<(), DeviceError> {
+        let session = self.config_mode();
         crate::nsc::start_external_14mhz_clock(
-            &self.register::<crate::nsc::CLOCK_CONTROL::Register>(0x29),
+            &session.register::<crate::nsc::CLOCK_CONTROL::Register>(0x29),
             0xa0,
             crate::nsc::CLOCK_CONTROL::READY,
             timeout_ms,
@@ -184,8 +186,9 @@ impl SuperIo<Pc87384Chip> {
     /// Quiesce the optional parallel and second-UART LDNs on a console-only
     /// attachment. No unverified floppy/watchdog LDNs are touched.
     pub fn disable_parallel_and_uart2(&self) {
+        let session = self.config_mode();
         for ldn in [1, 2] {
-            self.logical_device(ldn).set_enabled(false);
+            session.logical_device(ldn).set_enabled(false);
         }
     }
 
@@ -193,7 +196,8 @@ impl SuperIo<Pc87384Chip> {
     /// CR22=A9h is reference-backed, not a general or field-preserving mux API.
     /// Caller must establish a PC87384 and the matching external wiring.
     pub fn select_serial_parallel_pads(&self) {
-        self.register::<()>(0x22).set(0xa9);
+        let session = self.config_mode();
+        session.register::<()>(0x22).set(0xa9);
     }
 
     /// Configure verified bank-0 pins without changing locks/trigger fields.
@@ -206,10 +210,11 @@ impl SuperIo<Pc87384Chip> {
             return Ok(());
         }
         self.gpio_base()?;
-        self.logical_device(7);
-        let selector = self.register::<()>(0xf0);
-        let mode = self.register::<PIN_MODE::Register>(0xf1);
-        let irq = self.register::<PIN_IRQ::Register>(0xf2);
+        let session = self.config_mode();
+        session.logical_device(7);
+        let selector = session.register::<()>(0xf0);
+        let mode = session.register::<PIN_MODE::Register>(0xf1);
+        let irq = session.register::<PIN_IRQ::Register>(0xf2);
         for pin in pins {
             selector.set(pin.pin);
             if mode.is_set(PIN_MODE::LOCK)
