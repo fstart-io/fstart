@@ -12,7 +12,14 @@ build commands. No vendor images or physical devices are needed.
 | X61, SeaBIOS | Boot without a descriptor but refuse training writes. With a descriptor, commit and verify the journal, run permanent SMI on both CPUs and reuse the journal without changing flash. Require BIOSWE clear at disk handoff. |
 | X220, SeaBIOS | Save training data, boot a disk over AHCI and read back PCH HSFS.FLOCKDN and GCS.BILD. Boot the saved image again and check flash is unchanged. |
 | X220, UEFI UI | Boot an EFI application from a GPT disk. Set a nonvolatile variable. Restart with the saved flash and the original disk. Check the variable's value and attributes with GetVariable. |
+| MJ11-EC1 host, UEFI UI | Boot the variable probe twice from NVMe. Require both CPUs to return from SMM, a BMC power policy response and disk reads without DMA violations. With SPI write protection, require a blocked store erase, volatile fallback and unchanged flash. |
 | MJ11-EC1 BMC, ELF | Train AST2500 DRAM, reserve 32 MiB for VGA and execute an ARM ELF in DRAM that writes its own UART marker. |
+
+The MJ11 host uses the same inert donor as the web assembler test. The
+bundle supplies the real x86 firmware. femu models the PSP handoff with
+RAM ready and answers IPMI requests with its BMC model. This does not
+execute PSP firmware, train host DRAM or run the BMC ELF alongside the host.
+The host and BMC tests boot independently.
 
 The X61 and X220 padded `.pflash` files contain erased bytes outside BIOS.
 `with-ifd` supplies only the descriptor and BIOS bounds for the emulator.
