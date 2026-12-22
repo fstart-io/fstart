@@ -215,36 +215,6 @@ fn default_stage_compression() -> crate::ffs::Compression {
     crate::ffs::Compression::None
 }
 
-/// Resolve the effective load address for a multi-stage entry.
-///
-/// A `load_addr` of zero is treated as "auto" only for the first x86_64
-/// ROM/XIP stage. In that case the address is chosen inside the topmost ROM
-/// region; x86 linker and FFS assembly then top-align the actual bootblock
-/// bytes within that region.
-#[cfg(feature = "host")]
-pub fn effective_stage_load_addr(
-    config: &crate::board::BoardConfig,
-    stage_index: usize,
-    stage: &StageConfig,
-) -> u64 {
-    if stage.load_addr != 0 {
-        return stage.load_addr;
-    }
-
-    if config.platform.is_x86() && stage_index == 0 && stage.runs_from == RunsFrom::Rom {
-        return config
-            .memory
-            .regions
-            .iter()
-            .filter(|region| region.kind == crate::memory::RegionKind::Rom && region.size > 0)
-            .max_by_key(|region| region.base.saturating_add(region.size))
-            .map(|region| region.base.saturating_add(region.size).saturating_sub(1))
-            .unwrap_or(0);
-    }
-
-    stage.load_addr
-}
-
 /// Temporary RAM scratch buffer for firmware-image/FFS operations.
 ///
 /// This is a bounded arena, not a firmware-image mapping. Runtime code may use

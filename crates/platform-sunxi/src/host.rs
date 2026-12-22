@@ -7,16 +7,16 @@ extern crate std;
 use crate::facts::{BoardFacts, SunxiBoardFacts, SunxiEmulator, SunxiSoc};
 use fstart_core::layout::RegionKind as LayoutKind;
 use fstart_core::{
-    BoardBuildPolicy, BoardConfig, Compression, FdtSource, FirmwareConfig, MemoryMap, MemoryRegion,
-    PayloadConfig, PayloadKind, Platform, RegionKind, RunsFrom, StageBuildConfig, StageConfig,
-    StageLayout, default_security_config, hstr, hvec,
+    BoardBuildPolicy, Compression, FdtSource, FirmwareConfig, MemoryRegion, PayloadConfig,
+    PayloadKind, Platform, RegionKind, RunsFrom, StageBuildConfig, StageConfig, StageLayout,
+    default_security_config, hstr, hvec,
 };
 use fstart_image_build::{
     build_plan::{
         BootImageFormat, BootstrapRole, BuildPlan, CargoTarget, CompilationUnit,
         FfsAssembly as Assembly, ImageStep, InputFile, UnitOutput,
     },
-    linker::resolved_ram_stage,
+    linker::{RamStage, resolved_ram_stage},
     plan::{BuildSelection, HostPlan, NoOptions, PlanError, ResolvedPlan, Span},
     run::{RunArtifact, RunMedia, RunRecipe},
 };
@@ -89,78 +89,38 @@ fn policy(soc: SunxiSoc) -> SocPolicy {
     }
 }
 
-/// Shared board geometry as the retired builders declared it: two memory
-/// regions, an SRAM SPL loading the DRAM mainstage, no compression. The
-/// DRAM mainstage reserves heap (see MAINSTAGE_HEAP_SIZE); the SPL stays
-/// heapless.
-fn board_config(
-    facts: BoardFacts,
-    policy: &SocPolicy,
-    payload: &Option<PayloadConfig>,
-) -> BoardConfig {
-    BoardConfig {
-        name: hstr("sunxi"),
-        platform: policy.platform,
-        memory: MemoryMap {
-            regions: hvec([
-                MemoryRegion {
-                    name: hstr("sram"),
-                    base: facts.sram_base,
-                    size: facts.sram_size,
-                    kind: RegionKind::Ram,
-                },
-                MemoryRegion {
-                    name: hstr("dram"),
-                    base: DRAM_BASE,
-                    size: facts.dram_size,
-                    kind: RegionKind::Ram,
-                },
-            ]),
-            flash_layout: None,
-            car: None,
+/// An SRAM SPL loading the DRAM mainstage. Only the mainstage has a heap.
+fn stages(facts: BoardFacts) -> StageLayout {
+    StageLayout::MultiStage(hvec([
+        StageConfig {
+            name: hstr("bootblock"),
+            build: StageBuildConfig {
+                load_next_stage: Some(hstr("main")),
+                ..StageBuildConfig::default()
+            },
+            load_addr: facts.sram_base,
+            stack_size: BOOTBLOCK_STACK_SIZE,
+            heap_size: None,
+            runs_from: RunsFrom::Ram,
+            compression: Compression::None,
+            data_addr: None,
         },
-        stages: StageLayout::MultiStage(hvec([
-            StageConfig {
-                name: hstr("bootblock"),
-                build: StageBuildConfig {
-                    load_next_stage: Some(hstr("main")),
-                    ..StageBuildConfig::default()
-                },
-                load_addr: facts.sram_base,
-                stack_size: BOOTBLOCK_STACK_SIZE,
-                heap_size: None,
-                runs_from: RunsFrom::Ram,
-                compression: Compression::None,
-                data_addr: None,
+        StageConfig {
+            name: hstr("main"),
+            build: StageBuildConfig {
+                verify_firmware: true,
+                payload: true,
+                fdt: true,
+                ..StageBuildConfig::default()
             },
-            StageConfig {
-                name: hstr("main"),
-                build: StageBuildConfig {
-                    verify_firmware: true,
-                    payload: true,
-                    fdt: true,
-                    ..StageBuildConfig::default()
-                },
-                load_addr: MAINSTAGE_LOAD_ADDR,
-                stack_size: MAINSTAGE_STACK_SIZE,
-                heap_size: Some(MAINSTAGE_HEAP_SIZE),
-                runs_from: RunsFrom::Ram,
-                compression: crate::compression::MAIN_STAGE,
-                data_addr: None,
-            },
-        ])),
-        security: default_security_config(),
-        payload: payload.clone(),
-        microcode: None,
-        data_assets: Default::default(),
-        file_assets: Default::default(),
-        full_flash_image: false,
-        build: BoardBuildPolicy::default(),
-        acpi: None,
-        smbios: None,
-        smm: None,
-        boot_hart_id: 0,
-    }
+            load_addr: MAINSTAGE_LOAD_ADDR,
+            stack_size: MAINSTAGE_STACK_SIZE,
+            heap_size: Some(MAINSTAGE_HEAP_SIZE),
+            runs_from: RunsFrom::Ram,
+            compression: crate::compression::MAIN_STAGE,
+            data_addr: None,
+        },
+    ]))
 }
 
 fn payload_config(facts: BoardFacts, kind: PayloadKind) -> PayloadConfig {
@@ -280,7 +240,6 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         "uefi" => Some(payload_config(facts, PayloadKind::UefiPayload)),
         _ => None,
     };
-    let config = board_config(facts, &policy, &payload_config);
 
     let sram = Span {
         base: facts.sram_base,
@@ -294,12 +253,16 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         ],
     )
     .map_err(|e| e.to_string())?;
-    let bootblock = resolved_ram_stage(
-        &config,
-        "bootblock",
-        &boot_descriptor,
-        BootImageFormat::AllwinnerEgon,
-    )?;
+    let bootblock = resolved_ram_stage(&RamStage {
+        board: "sunxi",
+        platform: policy.platform,
+        boot_hart_id: 0,
+        window: sram,
+        stack_size: BOOTBLOCK_STACK_SIZE.into(),
+        heap_size: 0,
+        egon_head: true,
+        descriptor: &boot_descriptor,
+    })?;
 
     let main_window = Span {
         base: MAINSTAGE_LOAD_ADDR,
@@ -320,16 +283,17 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         ],
     )
     .map_err(|e| e.to_string())?;
-    let main = resolved_ram_stage(
-        &config,
-        "main",
-        &main_descriptor,
-        BootImageFormat::AllwinnerEgon,
-    )?;
+    let main = resolved_ram_stage(&RamStage {
+        board: "sunxi",
+        platform: policy.platform,
+        boot_hart_id: 0,
+        window: main_window,
+        stack_size: MAINSTAGE_STACK_SIZE.into(),
+        heap_size: MAINSTAGE_HEAP_SIZE.into(),
+        egon_head: false,
+        descriptor: &main_descriptor,
+    })?;
 
-    let StageLayout::MultiStage(stages) = config.stages.clone() else {
-        return Err("sunxi plans always carry both stages".into());
-    };
     let assembly = Assembly {
         platform: policy.platform,
         memory: vec![
@@ -350,7 +314,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         // The eGON finalizer patches the SPL bootstrap pin from the named
         // mainstage descriptor; the SPL itself carries no directory role.
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
-        stages: StageLayout::MultiStage(stages),
+        stages: stages(facts),
         security: default_security_config(),
         payload: payload_config,
         microcode: None,

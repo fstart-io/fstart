@@ -18,7 +18,7 @@ use fstart_image_build::{
         FfsAssembly as Assembly, ImageStep, InputFile, UnitOutput,
     },
     layout::EncodedLayout,
-    linker::{Xip, resolved_ram_stage},
+    linker::{RamStage, Xip, resolved_ram_stage},
     plan::{BuildSelection, HostPlan, NoOptions, PlanError, ResolvedPlan, Span},
     run::{RunArtifact, RunMedia, RunRecipe},
 };
@@ -155,7 +155,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             data_addr: None,
         },
     ]));
-    let main = main_stage(bundle, soc, &stages)?;
+    let main = main_stage(bundle, soc)?;
     let assembly = Assembly {
         platform: Platform::Armv5te,
         memory: vec![
@@ -273,29 +273,7 @@ fn main_dram(soc: &Layout) -> MemoryRegion {
 fn main_stage(
     name: &str,
     soc: &Layout,
-    stages: &StageLayout,
 ) -> Result<fstart_image_build::linker::ResolvedRamStage, String> {
-    let config = BoardConfig {
-        name: hstr(name),
-        platform: Platform::Armv5te,
-        memory: MemoryMap {
-            regions: hvec([main_dram(soc)]),
-            flash_layout: None,
-            car: None,
-        },
-        stages: stages.clone(),
-        security: default_security_config(),
-        payload: None,
-        microcode: None,
-        data_assets: Default::default(),
-        file_assets: Default::default(),
-        full_flash_image: true,
-        boot_hart_id: 0,
-        build: BoardBuildPolicy::default(),
-        acpi: None,
-        smbios: None,
-        smm: None,
-    };
     let window = Span {
         base: soc.main_stage_base,
         size: soc.main_stage_size,
@@ -313,7 +291,16 @@ fn main_stage(
         ],
     )
     .map_err(|e| e.to_string())?;
-    resolved_ram_stage(&config, "main", &descriptor, BootImageFormat::AspeedSpi)
+    resolved_ram_stage(&RamStage {
+        board: name,
+        platform: Platform::Armv5te,
+        boot_hart_id: 0,
+        window,
+        stack_size: MAIN_STACK_SIZE.into(),
+        heap_size: MAIN_HEAP_SIZE.into(),
+        egon_head: false,
+        descriptor: &descriptor,
+    })
 }
 
 /// How `emulator` runs the image.
