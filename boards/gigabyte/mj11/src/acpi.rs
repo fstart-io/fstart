@@ -123,6 +123,7 @@ mod tests {
             devices: &[],
             ivrs_devices: &[],
             sb_aml: &[],
+            sb_osc: None,
             tables: &[],
             apei: None,
             board: &board,

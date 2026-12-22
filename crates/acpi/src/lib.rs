@@ -49,6 +49,7 @@ pub mod descriptors;
 pub mod device;
 pub mod devices;
 pub mod dmar;
+pub mod dsd;
 pub mod einj;
 pub mod ext;
 #[cfg(feature = "flog")]

@@ -159,6 +159,16 @@ pub fn port_aml(description: Option<&str>, upc: UpcType, pld: &Pld) -> Vec<u8> {
     out
 }
 
+/// `_UPC` for a port of the controller that the board wires to nothing, for
+/// the caller's port scope: not connectable, which tells an OS to leave the
+/// port alone. Such a port is taken as not visible and needs no `_PLD`, and
+/// its connector type is not read. [`port_aml`] describes the connectable
+/// ports, those the user sees and those with a device soldered to them.
+#[must_use]
+pub fn unused_port_aml() -> Vec<u8> {
+    fstart_acpi_macros::acpi_dsl! { Name("_UPC", Package(0u8, 0xffu8, 0u8, 0u8)); }.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

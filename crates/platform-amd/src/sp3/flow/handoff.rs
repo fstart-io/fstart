@@ -182,6 +182,7 @@ pub(crate) fn acpi(
             devices: &[],
             ivrs_devices: &ivrs_devices,
             sb_aml: &fch_aml,
+            sb_osc: None,
             tables: &tables,
             abl: &abl,
         },

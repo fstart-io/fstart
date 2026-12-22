@@ -206,6 +206,7 @@ pub(super) fn build<V: Variant>(
                     devices: &silicon.devices,
                     ivrs_devices: &[],
                     sb_aml: &sb_aml,
+                    sb_osc: None,
                     tables: &extra,
                     abl: &abl,
                 },

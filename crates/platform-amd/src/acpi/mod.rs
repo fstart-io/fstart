@@ -234,6 +234,9 @@ pub struct Inputs<'a> {
     /// The SoC's own AML for `\_SB`, after its [`Inputs::devices`]: FCH
     /// controllers and the devices behind them, a posted video ROM.
     pub sb_aml: &'a [u8],
+    /// `\_SB._OSC` of a SoC that answers more than the platform-wide UUID;
+    /// `None` is [`fstart_acpi::osc::platform_osc`].
+    pub sb_osc: Option<&'a [u8]>,
     /// The SoC's own tables.
     pub tables: &'a [Vec<u8>],
     /// The machine-check sources and the last boot's errors.
@@ -258,6 +261,8 @@ pub struct Soc<'a> {
     pub devices: &'a [AcpiGenericDevice],
     pub ivrs_devices: &'a [fstart_acpi::ivrs::DeviceEntry],
     pub sb_aml: &'a [u8],
+    /// [`Inputs::sb_osc`].
+    pub sb_osc: Option<&'a [u8]>,
     pub tables: &'a [Vec<u8>],
     /// The errors the ABL found before x86 ran (its APOB event log), for
     /// the BERT and the BMC.
@@ -320,6 +325,7 @@ pub fn install(
         devices: soc.devices,
         ivrs_devices: soc.ivrs_devices,
         sb_aml: soc.sb_aml,
+        sb_osc: soc.sb_osc,
         tables: soc.tables,
         apei,
         board,

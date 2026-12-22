@@ -358,7 +358,7 @@ pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError
     for (uid, (index, rb)) in bridges.iter().enumerate() {
         out.extend(root_bridge(inputs, gsi_base(*index), uid, rb, &lpc_aml)?);
     }
-    out.extend(fstart_acpi::osc::platform_osc());
+    out.extend_from_slice(inputs.sb_osc.unwrap_or(fstart_acpi::osc::platform_osc()));
     if let Some(tpm) = inputs.tpm {
         out.extend(tpm.dsdt_aml());
     }
