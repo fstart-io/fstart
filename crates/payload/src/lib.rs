@@ -46,28 +46,9 @@ pub struct Placement {
 pub struct Handoff<'a> {
     pub description: Description<'a>,
     pub placement: Placement,
-    /// Devices on platform-owned buses for CrabEFI's drivers.
+    /// Devices, storage and policy for CrabEFI.
     #[cfg(feature = "crabefi-basic")]
-    pub peripherals: heap::vec::Vec<crate::crabefi::peripheral::Peripheral>,
-    /// The flash region CrabEFI keeps its variables in; None keeps them
-    /// volatile.
-    #[cfg(feature = "crabefi-basic")]
-    pub variable_storage: Option<&'a mut dyn crate::crabefi::StorageBackend>,
-    /// Optional warm-reset-preserved reserved RAM window for CrabEFI's
-    /// deferred runtime variable journal. Honored only when
-    /// `variable_storage` is also provided.
-    #[cfg(feature = "crabefi-basic")]
-    pub deferred_buffer: Option<Range>,
-    /// Optional reset method for CrabEFI after `ExitBootServices`. Leave it
-    /// unset when the default architecture reset is sufficient.
-    #[cfg(feature = "crabefi-basic")]
-    pub runtime_reset: Option<crate::crabefi::RuntimeResetConfig>,
-    /// The board's options, for CrabEFI's firmware settings menu.
-    #[cfg(feature = "crabefi-basic")]
-    pub settings: Option<crate::crabefi::settings::FirmwareSettings>,
-    /// USB initialization and external-media boot policy for CrabEFI.
-    #[cfg(feature = "crabefi-basic")]
-    pub boot_policy: crate::crabefi::BootPolicy,
+    pub uefi: crate::crabefi::UefiServices<'a>,
 }
 
 impl<'a> Handoff<'a> {
@@ -77,17 +58,7 @@ impl<'a> Handoff<'a> {
             description,
             placement,
             #[cfg(feature = "crabefi-basic")]
-            peripherals: heap::vec::Vec::new(),
-            #[cfg(feature = "crabefi-basic")]
-            variable_storage: None,
-            #[cfg(feature = "crabefi-basic")]
-            deferred_buffer: None,
-            #[cfg(feature = "crabefi-basic")]
-            runtime_reset: None,
-            #[cfg(feature = "crabefi-basic")]
-            settings: None,
-            #[cfg(feature = "crabefi-basic")]
-            boot_policy: crate::crabefi::BootPolicy::default(),
+            uefi: Default::default(),
         }
     }
 }
@@ -229,20 +200,13 @@ impl Aarch64UefiPayload {
                 acpi_devices: &[],
                 console: description.console,
                 block_devices: &mut [],
-                peripherals: handoff.peripherals,
                 framebuffer: None,
                 acpi_rsdp: None,
                 acpi_log: None,
                 smbios: None,
                 fdt,
                 ecam_regions: ecam.as_slice(),
-                variable_storage: handoff
-                    .variable_storage
-                    .map(|s| s as &mut dyn crate::crabefi::StorageBackend),
-                deferred_buffer: handoff.deferred_buffer,
-                runtime_reset: handoff.runtime_reset,
-                settings: handoff.settings,
-                boot_policy: handoff.boot_policy,
+                services: handoff.uefi,
             },
             &static_entries,
             ram.base,
@@ -372,20 +336,13 @@ impl Riscv64UefiPayload {
                 acpi_devices: &[],
                 console: description.console,
                 block_devices: &mut [],
-                peripherals: handoff.peripherals,
                 framebuffer: None,
                 acpi_rsdp: None,
                 acpi_log: None,
                 smbios: None,
                 fdt,
                 ecam_regions: ecam.as_slice(),
-                variable_storage: handoff
-                    .variable_storage
-                    .map(|s| s as &mut dyn crate::crabefi::StorageBackend),
-                deferred_buffer: handoff.deferred_buffer,
-                runtime_reset: handoff.runtime_reset,
-                settings: handoff.settings,
-                boot_policy: handoff.boot_policy,
+                services: handoff.uefi,
             },
             &static_entries,
             ram.base,
@@ -625,7 +582,6 @@ impl X86UefiPayload {
                 console: description.console,
                 block_devices: &mut [],
                 acpi_devices: description.acpi_devices,
-                peripherals: handoff.peripherals,
                 framebuffer: description.framebuffer.map(|info| {
                     crate::crabefi::FramebufferConfig {
                         physical_address: info.base_addr,
@@ -646,13 +602,7 @@ impl X86UefiPayload {
                 smbios: description.smbios,
                 fdt: None,
                 ecam_regions: ecam.as_slice(),
-                variable_storage: handoff
-                    .variable_storage
-                    .map(|s| s as &mut dyn crate::crabefi::StorageBackend),
-                deferred_buffer: handoff.deferred_buffer,
-                runtime_reset: handoff.runtime_reset,
-                settings: handoff.settings,
-                boot_policy: handoff.boot_policy,
+                services: handoff.uefi,
             },
             description.memory,
             &platform_entries,

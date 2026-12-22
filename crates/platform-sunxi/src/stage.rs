@@ -376,15 +376,17 @@ fn boot_uefi<M: BlockDevice, S: BlockDevice>(
     fstart_log::info!("sunxi uefi: BL31 returned at EL2, initializing USB + HDMI");
 
     fstart_driver_sunxi::usb_phy::init_h3_host_ports();
-    let mut peripherals = handoff.peripherals;
+    let mut services = handoff.uefi;
     for &base in &fstart_driver_sunxi::usb_phy::H3_EHCI_BASES {
-        peripherals.push(fstart_payload::crabefi::peripheral::Peripheral::Mmio(
-            fstart_payload::crabefi::peripheral::MmioPeripheral {
-                ids: alloc::vec![alloc::string::String::from("generic-ehci")],
-                base,
-                size: 0x100,
-            },
-        ));
+        services
+            .peripherals
+            .push(fstart_payload::crabefi::peripheral::Peripheral::Mmio(
+                fstart_payload::crabefi::peripheral::MmioPeripheral {
+                    ids: alloc::vec![alloc::string::String::from("generic-ehci")],
+                    base,
+                    size: 0x100,
+                },
+            ));
     }
 
     // SAFETY: `fb_base..fb_base + FB_WINDOW_SIZE` is reserved at the top
@@ -462,20 +464,13 @@ fn boot_uefi<M: BlockDevice, S: BlockDevice>(
             acpi_devices: &[],
             console: description.console,
             block_devices: block_slice,
-            peripherals,
+            services,
             framebuffer,
             acpi_rsdp: None,
             acpi_log: None,
             smbios: None,
             fdt,
             ecam_regions: &[],
-            variable_storage: handoff
-                .variable_storage
-                .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend),
-            deferred_buffer: handoff.deferred_buffer,
-            runtime_reset: handoff.runtime_reset,
-            settings: handoff.settings,
-            boot_policy: handoff.boot_policy,
         },
         static_entries,
         stage.dram.base,

@@ -77,14 +77,15 @@ pub(crate) fn hand_off(
     static STORAGE: SpinMutex<Option<FlashStorage>> = SpinMutex::new(None);
     let slot = SpinMutexGuard::leak(STORAGE.lock());
     *slot = storage;
-    handoff.settings = Some(settings(options));
-    handoff.variable_storage = slot
+    handoff.uefi.settings = Some(settings(options));
+    handoff.uefi.variable_storage = slot
         .as_mut()
         .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-    if handoff.variable_storage.is_some()
+    if handoff.uefi.variable_storage.is_some()
         && let Some(deferred) = deferred
     {
-        handoff.deferred_buffer = Some(fstart_payload::Range::new(deferred.base, deferred.size));
+        handoff.uefi.deferred_buffer =
+            Some(fstart_payload::Range::new(deferred.base, deferred.size));
     }
 }
 

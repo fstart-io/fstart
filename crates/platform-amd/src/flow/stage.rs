@@ -636,7 +636,10 @@ impl<S: Soc> Stage<S, Published<S>> {
         description.pci_root = Some(S::pci_segment(&machine.hw));
         let handoff = Handoff {
             #[cfg(feature = "payload-uefi-basic")]
-            peripherals,
+            uefi: fstart_payload::crabefi::UefiServices {
+                peripherals,
+                ..Default::default()
+            },
             ..Handoff::new(description, Placement::default())
         };
         S::launch(
