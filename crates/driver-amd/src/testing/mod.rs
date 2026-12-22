@@ -434,12 +434,14 @@ pub enum Zp {}
 impl crate::soc::Soc for Zp {
     const MAX_DIES: usize = 2;
     const SMU: crate::smu::Mailbox = crate::smu::v9::MAILBOX;
-    const DXIO_SERVICE: u32 = crate::smu::v9::msg::DXIO;
     const GPIO_BANK: &'static crate::fch::gpio::Bank = crate::fch::taishan::GPIO_BANK;
     const I2C: &'static [usize] = crate::fch::taishan::I2C;
     fn ioms_fabric_id(die: u8) -> u8 {
         (die << 5) | 4
     }
+}
+impl crate::dxio::DxioSoc for Zp {
+    const DXIO_SERVICE: u32 = crate::smu::v9::msg::DXIO;
 }
 
 /// A SoC of one RV die for the host models.
@@ -447,10 +449,12 @@ pub enum Rv {}
 impl crate::soc::Soc for Rv {
     const MAX_DIES: usize = 1;
     const SMU: crate::smu::Mailbox = crate::smu::v10::MAILBOX;
-    const DXIO_SERVICE: u32 = crate::smu::v10::DXIO_SERVICE;
     const GPIO_BANK: &'static crate::fch::gpio::Bank = crate::fch::sandstone::GPIO_BANK;
     const I2C: &'static [usize] = crate::fch::sandstone::I2C;
     fn ioms_fabric_id(_: u8) -> u8 {
         9
     }
+}
+impl crate::dxio::DxioSoc for Rv {
+    const DXIO_SERVICE: u32 = crate::smu::v10::DXIO_SERVICE;
 }

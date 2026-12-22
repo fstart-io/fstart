@@ -7,14 +7,17 @@
 //!
 //! - **Controller operations**: [`HdaController`] resets the link, detects
 //!   the codecs and sends verbs through the Immediate Command interface
-//!   (IC/IR/ICS registers). Every wait takes an embedded-hal delay.
+//!   (IC/IR/ICS registers). There is one sequence for each; what
+//!   controllers do differently is a value ([`Ack`], [`LinkReset`]). Every
+//!   wait takes an embedded-hal delay.
 //! - **Verb table types**: [`HdaVerbTable`] and [`HdaConfig`] for
-//!   describing codec pin configurations in Rust board metadata.
+//!   describing codec pin configurations in Rust board metadata, and
+//!   [`VerbStream`] for a codec whose whole program is an ordered list.
 //! - **Pin descriptor types**: [`PinConfig`] with one named enum per field
 //!   of the Configuration Default register — readable per-pin
 //!   configuration instead of raw 32-bit values.
-//! - **Helper functions**: [`hda_verb`], [`hda_pin_cfg`] for raw verb
-//!   encoding when needed.
+//! - **Helper functions**: [`hda_verb`], [`hda_verb16`], [`hda_pin_cfg`]
+//!   for raw verb encoding when needed.
 
 #![no_std]
 
@@ -54,6 +57,16 @@ register_bitfields![u32,
         NID OFFSET(20) NUMBITS(8) [],
         ID OFFSET(8) NUMBITS(12) [],
         PAYLOAD OFFSET(0) NUMBITS(8) []
+    ],
+    /// Codec command with a 4-bit verb and a 16-bit payload, 32 bits
+    /// (HDA 1.0a, 7.3 "Controls").
+    VERB4 [
+        /// Codec address.
+        CODEC OFFSET(28) NUMBITS(4) [],
+        /// Node ID of the addressed widget.
+        NID OFFSET(20) NUMBITS(8) [],
+        ID OFFSET(16) NUMBITS(4) [],
+        PAYLOAD OFFSET(0) NUMBITS(16) []
     ],
     /// Configuration Default of a pin widget, 32 bits: read with verb 0xf1c,
     /// written one byte at a time with verbs 0x71c to 0x71f
@@ -392,6 +405,17 @@ pub const fn hda_verb(codec: CodecAddr, nid: u8, verb_id: u16, payload: u8) -> u
         | VERB12::PAYLOAD.val(payload as u32).value
 }
 
+/// Encode a single 4-bit HDA verb with its 16-bit payload for widget `nid`
+/// of `codec`: the coefficient index and value of a processing widget, an
+/// amplifier gain, a converter format.
+#[inline]
+pub const fn hda_verb16(codec: CodecAddr, nid: u8, verb_id: u8, payload: u16) -> u32 {
+    VERB4::CODEC.val(codec.0 as u32).value
+        | VERB4::NID.val(nid as u32).value
+        | VERB4::ID.val(verb_id as u32).value
+        | VERB4::PAYLOAD.val(payload as u32).value
+}
+
 /// The four verbs that write `val` to a 32-bit codec register one byte at a
 /// time, lowest byte first. `byte0` is the verb of the lowest byte.
 const fn set_bytes(codec: CodecAddr, nid: u8, byte0: u16, val: u32) -> [u32; 4] {
@@ -432,7 +456,7 @@ const fn hda_pin_nc(seq: u8) -> u32 {
 }
 
 /// Encode a SET_SUBSYSTEM_ID verb sequence (4 verbs writing to NID 1).
-const fn hda_subvendor(codec: CodecAddr, val: u32) -> [u32; 4] {
+pub const fn hda_subvendor(codec: CodecAddr, val: u32) -> [u32; 4] {
     set_bytes(codec, 1, SET_SUBSYSTEM_ID, val)
 }
 
@@ -612,6 +636,28 @@ pub const fn pin_not_connected(nid: u8, seq: u8) -> PinConfig {
     }
 }
 
+/// A codec's whole program as the verbs it is sent, in the order they must
+/// go out, repeated writes included: for a codec whose setup is a sequence
+/// (resets, coefficient writes, transactions to a chip behind it) rather
+/// than a set of pin defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct VerbStream {
+    /// Codec vendor/device ID the stream is for.
+    pub vendor_id: u32,
+    /// The verbs, written for any codec address: each goes out addressed
+    /// to the codec that answered with [`vendor_id`](Self::vendor_id).
+    pub verbs: &'static [u32],
+}
+
+impl VerbStream {
+    /// The verbs as the codec at `addr` is sent them.
+    fn verbs(&self, addr: CodecAddr) -> impl Iterator<Item = u32> + '_ {
+        // Both verb forms have the codec address in the same four bits.
+        let codec = VERB12::CODEC.val(addr.0.into());
+        self.verbs.iter().map(move |&verb| codec.modify(verb))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HdaController — generic HDA MMIO interface
 // ---------------------------------------------------------------------------
@@ -628,16 +674,59 @@ pub enum ControllerError {
     InvalidResponse,
 }
 
+/// How a controller takes the acknowledge of an immediate response
+/// (ICS.VALID, write one to clear).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ack {
+    /// The write that starts a command also clears a stale response.
+    Combined,
+    /// A stale response is cleared before the command is loaded and the new
+    /// one after it is read, each in a write of its own.
+    Separate,
+}
+
+/// The link reset codec discovery runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkReset {
+    /// Leave reset, write GCAP back to itself, clear the codec wake status,
+    /// then cycle the reset. Controllers with a write-once GCAP lock it here.
+    LockCapabilities,
+    /// Leave reset if the link is in it, clear the codec wake status, then
+    /// cycle the reset once, held 100 us after CRST reads 0. GCAP is not
+    /// written.
+    SingleCycle,
+}
+
 /// CRST reads back the requested state once the link has followed. The first
 /// read comes one interval after the write.
 const RESET_POLL_US: u32 = 1000;
 const RESET_POLLS: u32 = 50;
+/// The link's RST# stays asserted at least this long
+/// (HDA 1.0a, 5.5.1 "Link Reset").
+const RESET_HOLD_US: u32 = 100;
 /// Codecs have up to 25 frames at 48 kHz to request an address
 /// (HDA 1.0a, 4.3 "Codec Discovery").
 const CODEC_ADDRESS_US: u32 = 521;
 /// An immediate command has 10 ms, sampled every 5 us.
 const COMMAND_POLL_US: u32 = 5;
 const COMMAND_POLLS: u32 = 2000;
+
+/// The start of an HD Audio function's BAR0, as much of it as
+/// [`HdaController`] uses, from the address PCI enumeration assigned. `None`
+/// for an address that is null or outside the address space.
+///
+/// # Safety
+///
+/// `bar0` is BAR0 of an HD Audio function, mapped and with memory decode
+/// enabled for as long as the returned window is used.
+pub unsafe fn bar0_window(bar0: u64) -> Option<MmioWindow> {
+    // `MmioWindow::new` panics on a null base and on a window that runs past
+    // the address space. Refuse both.
+    let base = usize::try_from(bar0).ok().filter(|base| *base != 0)?;
+    base.checked_add(HdaController::WINDOW_SIZE as usize - 1)?;
+    // SAFETY: the caller's contract.
+    Some(unsafe { MmioWindow::new(base, HdaController::WINDOW_SIZE) })
+}
 
 /// HDA controller register interface.
 ///
@@ -650,6 +739,8 @@ pub struct HdaController {
     command: MmioRegister<u32>,
     response: MmioRegister<u32>,
     command_status: MmioRegister<u16, ICS::Register>,
+    ack: Ack,
+    reset: LinkReset,
 }
 
 impl HdaController {
@@ -663,6 +754,11 @@ impl HdaController {
     ///
     /// The caller owns the controller: while the returned value is in use,
     /// nothing else resets the link or uses the immediate command registers.
+    ///
+    /// The controller acknowledges a response with the next command
+    /// ([`Ack::Combined`]) and locks GCAP in its link reset
+    /// ([`LinkReset::LockCapabilities`]); [`with`](Self::with) is for one
+    /// that does not.
     #[must_use]
     pub fn new(window: MmioWindow) -> Option<Self> {
         // `MmioWindow::reg` panics on a register outside the window or off
@@ -677,7 +773,18 @@ impl HdaController {
             command: window.reg(COMMAND),
             response: window.reg(RESPONSE),
             command_status: window.reg(COMMAND_STATUS),
+            ack: Ack::Combined,
+            reset: LinkReset::LockCapabilities,
         })
+    }
+
+    /// This controller with the acknowledge `ack` and the link reset
+    /// `reset`.
+    #[must_use]
+    pub const fn with(mut self, ack: Ack, reset: LinkReset) -> Self {
+        self.ack = ack;
+        self.reset = reset;
+        self
     }
 
     // ---- Controller reset ----
@@ -711,19 +818,34 @@ impl HdaController {
 
     // ---- Codec detection ----
 
-    /// The link reset of codec discovery: leave reset, write GCAP back to
-    /// itself, clear the codec wake status, cycle the reset, and read which
-    /// codecs woke. A controller whose GCAP is write-once locks it with the
-    /// write-back.
+    /// The link reset of codec discovery ([`LinkReset`]): with the link out
+    /// of reset, clear the codec wake status, cycle the reset, and read
+    /// which codecs woke. A controller whose GCAP is write-once locks it by
+    /// writing it back to itself before the cycle.
     fn discover(
         &self,
         sdins: CodecMask,
         delay: &mut impl DelayNs,
     ) -> Result<CodecMask, ControllerError> {
-        self.exit_reset(delay)?;
-        self.capabilities.set(self.capabilities.get());
+        // A controller in reset takes no write but that of CRST
+        // (HDA 1.0a, 3.3.7): the wake status is cleared with the link
+        // running.
+        match self.reset {
+            LinkReset::LockCapabilities => {
+                self.exit_reset(delay)?;
+                self.capabilities.set(self.capabilities.get());
+            }
+            LinkReset::SingleCycle => {
+                if self.control.read_as_enum(GCTL::CRST) != Some(GCTL::CRST::Value::Run) {
+                    self.exit_reset(delay)?;
+                }
+            }
+        }
         self.codec_status.write(STATESTS::CODECS.val(sdins.0));
         self.enter_reset(delay)?;
+        if self.reset == LinkReset::SingleCycle {
+            delay.delay_us(RESET_HOLD_US);
+        }
         self.exit_reset(delay)?;
         Ok(CodecMask(self.codec_status.read(STATESTS::CODECS)) & sdins)
     }
@@ -761,9 +883,19 @@ impl HdaController {
             status.write(ICS::BUSY::CLEAR);
             return Err(ControllerError::Busy);
         }
-        self.command.set(verb);
-        // Start the command. The one written to VALID clears a stale response.
-        status.write(ICS::BUSY::SET + ICS::VALID::SET);
+        match self.ack {
+            Ack::Combined => {
+                self.command.set(verb);
+                // Start the command. The one written to VALID clears a
+                // stale response.
+                status.write(ICS::BUSY::SET + ICS::VALID::SET);
+            }
+            Ack::Separate => {
+                status.write(ICS::VALID::SET);
+                self.command.set(verb);
+                status.write(ICS::BUSY::SET);
+            }
+        }
         let done = poll_tries(delay, COMMAND_POLLS, COMMAND_POLL_US, || {
             status
                 .matches_all(ICS::BUSY::CLEAR + ICS::VALID::SET)
@@ -780,7 +912,11 @@ impl HdaController {
                 return Err(ControllerError::InvalidResponse);
             }
         }
-        Ok(self.response.get())
+        let response = self.response.get();
+        if self.ack == Ack::Separate {
+            status.write(ICS::VALID::SET);
+        }
+        Ok(response)
     }
 
     /// Send `verbs` as written, in order. The first verb that fails ends the
@@ -825,6 +961,30 @@ impl HdaController {
         Ok(true)
     }
 
+    /// Read the vendor/device ID of the codec at `addr` and send it the
+    /// stream of `streams` that is for it, addressed to `addr`. `Ok(false)`
+    /// is a codec the board has no stream for.
+    fn program_stream(
+        &self,
+        addr: CodecAddr,
+        streams: &[VerbStream],
+        delay: &mut impl DelayNs,
+    ) -> Result<bool, ControllerError> {
+        let id = self.send_verb(hda_get_param(addr, 0, 0), delay)?;
+        let Some(stream) = streams.iter().find(|stream| stream.vendor_id == id) else {
+            fstart_log::info!("hda: codec {} = {:#010x}, no verb stream", addr.0, id);
+            return Ok(false);
+        };
+        fstart_log::info!(
+            "hda: codec {} = {:#010x}, {} verbs",
+            addr.0,
+            id,
+            stream.verbs.len() as u32,
+        );
+        self.send_verbs(stream.verbs(addr), delay)?;
+        Ok(true)
+    }
+
     /// [`program_codec`](Self::program_codec) for every codec in `mask`,
     /// returning how many took their table. A codec that fails is logged and
     /// does not stop the ones after it.
@@ -834,9 +994,36 @@ impl HdaController {
         mask: CodecMask,
         delay: &mut impl DelayNs,
     ) -> u8 {
+        self.program_each(mask, delay, |addr, delay| {
+            self.program_codec(addr, config, delay)
+        })
+    }
+
+    /// [`program_stream`](Self::program_stream) for every codec in `mask`,
+    /// returning how many took their stream. A codec that fails is logged
+    /// and does not stop the ones after it.
+    pub fn program_streams(
+        &self,
+        streams: &[VerbStream],
+        mask: CodecMask,
+        delay: &mut impl DelayNs,
+    ) -> u8 {
+        self.program_each(mask, delay, |addr, delay| {
+            self.program_stream(addr, streams, delay)
+        })
+    }
+
+    /// `program` for every codec in `mask`, lowest address first, returning
+    /// for how many it found a program.
+    fn program_each<D: DelayNs>(
+        &self,
+        mask: CodecMask,
+        delay: &mut D,
+        program: impl Fn(CodecAddr, &mut D) -> Result<bool, ControllerError>,
+    ) -> u8 {
         let mut programmed = 0;
         for addr in mask.addresses() {
-            match self.program_codec(addr, config, delay) {
+            match program(addr, delay) {
                 Ok(found) => programmed += u8::from(found),
                 Err(_) => fstart_log::error!("hda: codec {} not programmed", addr.0),
             }
@@ -885,6 +1072,30 @@ mod tests {
         );
         assert_eq!(headphone.encode(), 0x0221_4c1f);
         assert_eq!(pin_not_connected(0x15, 5).encode(), 0x4111_11f5);
+    }
+
+    #[test]
+    fn a_stream_goes_to_the_codec_that_answered_whichever_verb_form() {
+        // Every bit beside the codec address set, in both forms, and a
+        // verb written for another address than 0.
+        const STREAM: VerbStream = VerbStream {
+            vendor_id: 0x1234_5678,
+            verbs: &[
+                hda_verb16(CodecAddr::new(0), 0xff, 0xf, 0xffff),
+                hda_verb(CodecAddr::new(0), 0xff, 0xfff, 0xff),
+                hda_verb(CodecAddr::new(14), 0x01, 0x705, 0x00),
+            ],
+        };
+        assert!(
+            STREAM
+                .verbs(CodecAddr::new(5))
+                .eq([0x5fff_ffff, 0x5fff_ffff, 0x5017_0500])
+        );
+        assert!(
+            STREAM
+                .verbs(CodecAddr::new(0))
+                .eq([0x0fff_ffff, 0x0fff_ffff, 0x0017_0500])
+        );
     }
 
     #[test]

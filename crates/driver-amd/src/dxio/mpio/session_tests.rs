@@ -216,7 +216,7 @@ fn brh_fixed_port_uses_the_shared_bounded_dma_session() {
     );
     let commands = hw.get(COMMANDS);
     assert_eq!(
-        block_on(session.write_strap(1, 0, strap::AER_EN, 1, &timer)),
+        block_on(session.write_strap(strap::instance(1, 0), strap::AER_EN, 1, &timer)),
         Err(Error::Unsupported)
     );
     assert_eq!(hw.get(COMMANDS), commands);
@@ -386,7 +386,12 @@ fn complete_wire_sequence_and_snapshots_without_claiming_hardware_training() {
     );
     block_on(session.submit(&ManualTimer::ticking())).unwrap();
     assert_eq!(
-        block_on(session.write_strap(0, 0, strap::AER_EN, 1, &ManualTimer::ticking())),
+        block_on(session.write_strap(
+            strap::instance(0, 0),
+            strap::AER_EN,
+            1,
+            &ManualTimer::ticking()
+        )),
         Err(Error::State)
     );
     for (phase, status) in [
@@ -400,7 +405,13 @@ fn complete_wire_sequence_and_snapshots_without_claiming_hardware_training() {
         assert_eq!(session.asks().unwrap()[0].training_state(), status);
         if phase == State::Mapped {
             for (index, value) in strap::AER {
-                block_on(session.write_strap(2, 1, index, value, &ManualTimer::ticking())).unwrap();
+                block_on(session.write_strap(
+                    strap::instance(2, 1),
+                    index,
+                    value,
+                    &ManualTimer::ticking(),
+                ))
+                .unwrap();
             }
             assert_eq!(session.state(), State::Mapped);
             assert_eq!(hw.get(STRAPS), strap::AER.len() as u32);

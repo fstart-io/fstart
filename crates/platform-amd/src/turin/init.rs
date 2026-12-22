@@ -498,7 +498,7 @@ impl<V: Variant> Init for Brh<V> {
             .filter(|root| root.socket == 0)
             .collect();
         let links = pcie::train(&s0_roots, lanes, ctx.config.early_cores, &ctx.clock, || {
-            songshan::release_perst(&ctx.hw.fch, ctx.config.perst)
+            fch::gpio::release_perst(&ctx.hw.fch, ctx.config.perst)
         })
         .await?;
         for link in &links {

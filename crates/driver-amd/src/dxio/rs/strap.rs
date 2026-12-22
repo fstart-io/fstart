@@ -40,16 +40,14 @@ pub const AER: [(u16, u32); 4] = [
 /// The highest core instance; the RS vendors clamp to it.
 const LAST_INSTANCE: u8 = 9;
 
-/// Request 0Ch's first argument for strap `index` of `wrapper` on IOS
-/// `ios`.
-pub const fn argument(ios: u8, wrapper: u8, index: u16) -> u32 {
+/// The instance of `wrapper`'s core on IOS `ios`.
+pub const fn instance(ios: u8, wrapper: u8) -> u8 {
     let instance = ios + 4 * wrapper;
-    let instance = if instance > LAST_INSTANCE {
+    if instance > LAST_INSTANCE {
         LAST_INSTANCE
     } else {
         instance
-    };
-    (instance as u32) << 16 | index as u32
+    }
 }
 
 #[cfg(test)]
@@ -58,10 +56,10 @@ mod tests {
 
     #[test]
     fn instances_follow_the_vendor() {
-        assert_eq!(argument(0, 0, AER_EN), 0x0000_0006);
-        assert_eq!(argument(3, 1, AER_EN), 0x0007_0006);
-        assert_eq!(argument(0, 2, ECRC_GEN_EN), 0x0008_004c);
+        assert_eq!(instance(0, 0), 0);
+        assert_eq!(instance(3, 1), 7);
+        assert_eq!(instance(0, 2), 8);
         // IOS 2's bonus wrapper is the last instance.
-        assert_eq!(argument(2, 2, ECRC_CHECK_EN), 0x0009_004d);
+        assert_eq!(instance(2, 2), 9);
     }
 }

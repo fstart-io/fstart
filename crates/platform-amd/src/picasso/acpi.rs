@@ -46,6 +46,10 @@ pub const ACPI: SocAcpi = SocAcpi {
     socket_distance: 10,
 };
 
+/// The names of the FCH's I2C controllers in `\_SB`, by their number.
+const I2C_NAMES: [&str; fstart_driver_amd::fch::sandstone::I2C.len()] =
+    ["I2C0", "I2C1", "I2C2", "I2C3", "I2C4"];
+
 /// The FCH GPIO controller, the console UART and the board's I2C
 /// controllers with the devices behind them, for `\_SB`, on the FCH IRQs
 /// `routes` gives them.
@@ -69,10 +73,15 @@ pub fn devices(
     }
     for (index, bus) in crate::board::i2c::buses(buses) {
         let slot = usize::from(index);
-        let (Some(&base), Some(&source)) = (Picasso::I2C.get(slot), fch::irq::I2C.get(slot)) else {
+        let (Some(&name), Some(&base), Some(&source)) = (
+            I2C_NAMES.get(slot),
+            Picasso::I2C.get(slot),
+            fch::irq::I2C.get(slot),
+        ) else {
             return Err(AmlError::InvalidPath);
         };
         let controller = Controller {
+            name,
             index,
             base: base as u32,
             irq: irq(source)?,

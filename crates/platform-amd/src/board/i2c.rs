@@ -33,6 +33,17 @@ pub struct Device {
     pub interrupt: Option<GpioInterrupt>,
     /// HID descriptor register of a HID-over-I2C device.
     pub hid_descriptor_register: Option<u16>,
+    /// The ACPI name and `_UID` of a device an OS knows by them, as the
+    /// vendor's tables have them. `None` derives both from the address and
+    /// the position on the bus.
+    pub acpi_id: Option<AcpiId>,
+}
+
+/// The ACPI name and `_UID` a board states for a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AcpiId {
+    pub name: &'static str,
+    pub uid: u32,
 }
 
 impl Device {

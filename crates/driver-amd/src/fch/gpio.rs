@@ -694,3 +694,35 @@ pub fn write<W: Window>(acpi: &W, pin: Pin, high: bool) {
     acpi.reg::<u32, Control::Register>(pin.control())
         .modify(Control::OUTPUT.val(high.into()));
 }
+
+/// A PCIe slot reset (PERST#) output of a board: its pad, and the drive
+/// strength (pad control\[18:17\]) it drives with once released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Perst {
+    pub pin: Pin,
+    pub drive_strength: u8,
+}
+
+/// Release the board's PCIe slot resets `outputs` after MPIO's PERST
+/// phase: each pad driven high, its output enabled at its drive strength,
+/// its other controls clear (as Genoa openSIL's `GpioSlotResetControl` and
+/// the S8040's FchPerstDeassertGpio `ffa46748` write them). `false`, with
+/// nothing written, if a pad is not one of the FCH's, doesn't decode or
+/// has a drive strength the field can't hold; `false` too if one doesn't
+/// read back.
+pub fn release_perst(fch: &impl super::FchHw, outputs: &[Perst]) -> bool {
+    let acpi = fch.acpi();
+    let control = |pin: Pin| acpi.reg::<u32, Control::Register>(pin.control());
+    if outputs.iter().any(|output| {
+        !output.pin.is_valid() || output.drive_strength > 3 || control(output.pin).get() == u32::MAX
+    }) {
+        return false;
+    }
+    outputs.iter().all(|output| {
+        let value = Control::OUTPUT::SET
+            + Control::OUTPUT_ENABLE::SET
+            + Control::DRIVE_STRENGTH.val(output.drive_strength.into());
+        control(output.pin).write(value);
+        control(output.pin).matches_all(value)
+    })
+}

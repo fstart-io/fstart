@@ -59,7 +59,7 @@ pub mod prt;
 mod video;
 
 pub use numa::{Domain, MemoryAffinity, Numa};
-pub use video::video_rom_aml;
+pub use video::{vfct, video_rom_aml};
 
 /// FCH `_S5` type, shared by AML and the payload's handoff.
 pub const S5_SLEEP_TYPE: u8 = 5;
@@ -317,7 +317,7 @@ pub fn install(
         }),
         // The OS enables SCI_EN through the SMM handler.
         acpi_smi: smi.map(|smi| AcpiSmiConfig {
-            smi_cmd: fstart_driver_amd::fch::smi::APM_CNT.into(),
+            smi_cmd: smi.command.into(),
             acpi_enable: smi.acpi_enable,
             acpi_disable: smi.acpi_disable,
         }),

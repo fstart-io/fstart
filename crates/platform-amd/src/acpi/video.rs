@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The `_ROM` of a display function below a root bridge of the DSDT.
+//! A display function's video BIOS for the OS: its `_ROM` below a root
+//! bridge of the DSDT, and the VFCT of an APU's GPU.
 
 extern crate alloc;
 
@@ -39,4 +40,31 @@ pub fn video_rom_aml(
         body = device_vec(&format!("D{devfn:03X}"), &content)?;
     }
     scope_vec(&format!(r"\_SB.PCI{root}"), &body)
+}
+
+/// The VFCT for the display function `gpu` with the video BIOS image
+/// `rom`: where the OS's driver for an APU's GPU takes the image from. The
+/// entry names the function itself, with its own IDs also where the
+/// image's PCI data structure names a compatible device, and gives no
+/// image revision (the function's PCI revision ID is not one).
+pub fn vfct(gpu: &fstart_pci::EcamDevice, rom: &[u8]) -> Result<Vec<u8>, AmlError> {
+    /// The subsystem vendor ID and the subsystem ID of a type 0 header.
+    const SUBSYSTEM_VENDOR_ID: u16 = 0x2c;
+    const SUBSYSTEM_ID: u16 = 0x2e;
+    let address = gpu.address();
+    fstart_acpi::vfct::build_vfct(
+        [0; 16],
+        &[fstart_acpi::vfct::VbiosImage {
+            segment: address.segment(),
+            bus: address.bus(),
+            device: address.device(),
+            function: address.function(),
+            vendor_id: gpu.vendor_id(),
+            device_id: gpu.device_id(),
+            subsystem_vendor_id: gpu.read16(SUBSYSTEM_VENDOR_ID),
+            subsystem_id: gpu.read16(SUBSYSTEM_ID),
+            revision: 0,
+            rom,
+        }],
+    )
 }

@@ -14,6 +14,7 @@ use embedded_hal::delay::DelayNs;
 use fstart_core::indexed::Indexed;
 use tock_registers::{
     LocalRegisterCopy,
+    fields::FieldValue,
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
 };
@@ -119,7 +120,8 @@ register_bitfields![u8,
     /// AOACx40 + 2n FCH::AOAC::DevD3Ctl.
     pub AoacControl [
         TARGET OFFSET(0) NUMBITS(2) [
-            Initialized = 1
+            Initialized = 1,
+            D3 = 3
         ],
         DEVICE_STATE OFFSET(2) NUMBITS(1) [],
         /// PwrOnDev.
@@ -132,7 +134,9 @@ register_bitfields![u8,
     /// AOACx41 + 2n FCH::AOAC::DevD3State.
     pub AoacState [
         POWER_RESET OFFSET(0) NUMBITS(1) [],
-        REFERENCE_CLOCK OFFSET(1) NUMBITS(1) []
+        REFERENCE_CLOCK OFFSET(1) NUMBITS(1) [],
+        /// RstBState: the device is out of reset.
+        RESET OFFSET(2) NUMBITS(1) []
     ],
     /// PMx54 FCH::PM::SerialIrqCfg.
     pub SerialIrq [
@@ -239,6 +243,45 @@ register_bitfields![u32,
     pub AbRegBar [
         PORT OFFSET(0) NUMBITS(16) []
     ],
+    /// MISCx00, 32 bits: FCH::MISC::GPPCLKCNTRL. Note CLK4 sits at bits 5:4
+    /// before CLK2 at bits 7:6 (AMD PPR 55570).
+    pub GppClkCntrl [
+        CLK0 OFFSET(0) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK1 OFFSET(2) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK4 OFFSET(4) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK2 OFFSET(6) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK3 OFFSET(8) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK5 OFFSET(10) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ],
+        CLK6 OFFSET(12) NUMBITS(2) [
+            Off = 0,
+            ClkReq = 1,
+            AlwaysOn = 3
+        ]
+    ],
     /// MISCx08, 32 bits: CGPLLConfig1.
     pub CgPllConfig1 [
         /// cg1_spread_spectrum_enable: the CG1 PLL spreads the PCIe
@@ -257,15 +300,32 @@ register_bitfields![u32,
     pub CgPllConfig5 [
         CG1_FCW_SLEW_FRAC_OVERRIDE OFFSET(16) NUMBITS(16) []
     ],
+    /// MISCx2C, 32 bits: FCH::MISC::CLKGATEDCNTL.
+    pub ClkGateDCntl [
+        ALINK_GATE_OFF OFFSET(16) NUMBITS(1) [],
+        BLINK_GATE_OFF OFFSET(17) NUMBITS(1) [],
+        XTAL_PAD_S0I3_OFF OFFSET(19) NUMBITS(1) [],
+        XTAL_PAD_S3_OFF OFFSET(20) NUMBITS(1) [],
+        XTAL_PAD_S5_OFF OFFSET(21) NUMBITS(1) []
+    ],
+    /// MISCx30, 32 bits: FCH::MISC::CGPLL_CONFIGURATION0.
+    pub CgPllConfig0 [
+        /// Set together with bits 8 to 10.
+        CGPLL_S0I3_EN OFFSET(1) NUMBITS(1) [],
+        USB_PHY_CMCLK_S3_DIS OFFSET(8) NUMBITS(1) [],
+        USB_PHY_CMCLK_S0I3_DIS OFFSET(9) NUMBITS(1) [],
+        USB_PHY_CMCLK_S5_DIS OFFSET(10) NUMBITS(1) []
+    ],
     /// MISCx48, 32 bits. Bit 11 is set with every CG1 update request of
     /// the FCH 8.0 spread sequence (openSIL `Fch80.c`); not publicly
     /// named.
     pub Misc48 [
         BIT11 OFFSET(11) NUMBITS(1) []
     ],
-    /// MISCx40, 32 bits: MiscClkCntl1.
+    /// MISCx40, 32 bits: MiscClkCntl1 (`MISC_CLK_CNTL0` on Tacoma).
     pub MiscClkCntl1 [
         ALINK_GATE OFFSET(1) NUMBITS(1) [],
+        BP_X48M0_S0I3_DIS OFFSET(4) NUMBITS(1) [],
         CG1_FBDIV_LOADEN OFFSET(25) NUMBITS(1) [],
         /// Applies the CG1 PLL settings; self-clearing.
         CG1_CFG_UPDATE_REQ OFFSET(30) NUMBITS(1) []
@@ -274,11 +334,22 @@ register_bitfields![u32,
     /// (FCH_SP3 §3.1 af4f, §5 Sx entry; FchTaishanSmmInit). Not named in
     /// the public PPRs.
     pub Aoac94 [
-        SX OFFSET(14) NUMBITS(2) []
+        SX OFFSET(14) NUMBITS(2) [],
+        /// One of the Tacoma FCH's S0i3 timings.
+        BITS27_20 OFFSET(20) NUMBITS(8) []
+    ]
+];
+register_bitfields![u16,
+    /// PMx00, 16 bits: the low word of [`Decode`], for the vendor code's
+    /// word access to the SMBus and ASF decode.
+    pub DecodeLow [
+        SMBUS_ASF_IO OFFSET(4) NUMBITS(1) [],
+        SMBUS_ASF_IO_BASE OFFSET(8) NUMBITS(8) []
     ]
 ];
 
 pub const PM_DECODE: At<u32, Decode::Register> = pm::at(0x00);
+pub const PM_DECODE_LOW: At<u16, DecodeLow::Register> = pm::at(0x00);
 pub const PM_ISA_CONTROL: At<u32, IsaControl::Register> = pm::at(0x04);
 pub const PM_PCI_CONTROL: At<u32, PciControl::Register> = pm::at(0x08);
 pub const PM_0A: At<u8, Pm0a::Register> = pm::at(0x0a);
@@ -312,10 +383,13 @@ pub const PM_AB_REG_BAR: At<u32, AbRegBar::Register> = pm::at(0xe0);
 pub const PM_SD_ENABLE: At<u8, SdEnable::Register> = pm::at(0xe8);
 pub const PM_LPC_GATING: At<u8, LpcGating::Register> = pm::at(0xec);
 pub const PM_EE: At<u8> = pm::at(0xee);
+pub const MISC_GPP_CLK_CNTRL: At<u32, GppClkCntrl::Register> = misc::at(0x00);
 pub const MISC_CGPLL_CONFIG1: At<u32, CgPllConfig1::Register> = misc::at(0x08);
 pub const MISC_CGPLL_CONFIG3: At<u32, CgPllConfig3::Register> = misc::at(0x10);
 pub const MISC_CGPLL_CONFIG4: At<u32, CgPllConfig4::Register> = misc::at(0x14);
 pub const MISC_CGPLL_CONFIG5: At<u32, CgPllConfig5::Register> = misc::at(0x18);
+pub const MISC_CLK_GATE_CNTL: At<u32, ClkGateDCntl::Register> = misc::at(0x2c);
+pub const MISC_CGPLL_CONFIG0: At<u32, CgPllConfig0::Register> = misc::at(0x30);
 pub const MISC_CLK_CNTL1: At<u32, MiscClkCntl1::Register> = misc::at(0x40);
 pub const MISC_48: At<u32, Misc48::Register> = misc::at(0x48);
 /// MISCx82, 8 bits: byte 2 of the strap status (MISCx80).
@@ -491,7 +565,23 @@ pub fn power_devices(
     if devices.iter().any(|&id| !valid_device(id)) {
         return Err(Error::InvalidDevice);
     }
+    power_valid(acpi, devices, polls, delay)
+}
+
+/// [`power_devices`] for the module of an FCH with other AOAC devices,
+/// which has checked `devices` against its own. A number beyond the
+/// devices an FCH can have is refused here too, before any access.
+#[inline(always)]
+pub(super) fn power_valid(
+    acpi: &impl Window,
+    devices: &[u8],
+    polls: u32,
+    delay: &mut impl DelayNs,
+) -> Result<(), Error> {
     let mut controls = [0; 29];
+    if devices.iter().any(|&id| usize::from(id) >= controls.len()) {
+        return Err(Error::InvalidDevice);
+    }
     for &id in devices {
         let control = acpi.at(aoac_control(id)).get();
         if control == u8::MAX {
@@ -523,6 +613,38 @@ pub fn power_devices(
         }
     }
     Ok(())
+}
+
+/// Take a device's power off and wait for it: `PwrOnDev` and the software
+/// control off until its power, clock and reset state read off, then D3
+/// as the state it is to stay in. All-ones is unavailable. Polling is
+/// bounded, 100 times 10 us.
+pub fn power_off(
+    acpi: &impl Window,
+    device: AoacDevice,
+    delay: &mut impl DelayNs,
+) -> Result<(), Error> {
+    let (control, state) = (
+        acpi.at(aoac_control(device.0)),
+        acpi.at(aoac_state(device.0)),
+    );
+    for _ in 0..100 {
+        let now = state.extract();
+        if now.get() == u8::MAX {
+            return Err(Error::Unavailable(device.0));
+        }
+        if now.matches_all(
+            AoacState::POWER_RESET::CLEAR
+                + AoacState::REFERENCE_CLOCK::CLEAR
+                + AoacState::RESET::CLEAR,
+        ) {
+            control.modify(AoacControl::TARGET::D3);
+            return Ok(());
+        }
+        control.modify(AoacControl::POWER::CLEAR + AoacControl::IS_SW_CONTROL::CLEAR);
+        delay.delay_us(10);
+    }
+    Err(Error::PowerTimeout(device.0))
 }
 pub fn enable_legacy_decode(acpi: &impl Window) {
     acpi.at(PM_DECODE)
@@ -588,10 +710,50 @@ pub fn cg1_spread_spectrum(acpi: &impl Window, enable: bool) -> bool {
     enable
 }
 
-/// The legacy SD controller off: its decode and its AOAC power.
-pub fn legacy_sd_off(acpi: &impl Window) {
+/// Mode of one FCH GPP PCIe reference clock output (`FCH::MISC::GPPCLKCNTRL`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GppClkMode {
+    /// Clock output forced off.
+    Off,
+    /// Clock output gated by its `#CLK_REQx` pin.
+    ClkReq,
+}
+
+/// Program the seven FCH GPP PCIe reference clock outputs (`GPP_CLK0..6`) in
+/// `FCH::MISC::GPPCLKCNTRL` (`0xfed8_0e00`), preserving upper reserved bits.
+pub fn set_gpp_clocks(acpi: &impl Window, modes: &[GppClkMode; 7]) {
+    use GppClkCntrl::{CLK0, CLK1, CLK2, CLK3, CLK4, CLK5, CLK6};
+    type Value = FieldValue<u32, GppClkCntrl::Register>;
+    /// Each output's field values, by output number: off, and on request.
+    const OUTPUTS: [(Value, Value); 7] = [
+        (CLK0::Off, CLK0::ClkReq),
+        (CLK1::Off, CLK1::ClkReq),
+        (CLK2::Off, CLK2::ClkReq),
+        (CLK3::Off, CLK3::ClkReq),
+        (CLK4::Off, CLK4::ClkReq),
+        (CLK5::Off, CLK5::ClkReq),
+        (CLK6::Off, CLK6::ClkReq),
+    ];
+    let value = OUTPUTS
+        .into_iter()
+        .zip(modes)
+        .map(|((off, on_request), mode)| match mode {
+            GppClkMode::Off => off,
+            GppClkMode::ClkReq => on_request,
+        })
+        .fold(Value::new(0, 0, 0), |outputs, output| outputs + output);
+    acpi.at(MISC_GPP_CLK_CNTRL).modify(value);
+}
+
+/// The legacy SD controller's decode off.
+pub fn legacy_sd_decode_off(acpi: &impl Window) {
     acpi.at(PM_SD_CONTROL).modify(SdControl::LEGACY_SD::CLEAR);
     acpi.at(PM_SD_ENABLE).modify(SdEnable::ENABLE::CLEAR);
+}
+
+/// The legacy SD controller off: its decode and its AOAC power.
+pub fn legacy_sd_off(acpi: &impl Window) {
+    legacy_sd_decode_off(acpi);
     acpi.at(aoac_control(AoacDevice::SD.0))
         .modify(AoacControl::POWER::CLEAR);
 }
@@ -633,6 +795,30 @@ mod tests {
                 (0xcd6, 1, 0xd7),
                 (0xcd7, 1, 0xec)
             ]
+        );
+    }
+
+    #[test]
+    fn power_off_waits_for_the_device_and_parks_it_in_d3() {
+        use crate::ccx::tsc::testing::Delay;
+        let acpi = Mem::default();
+        let (control, state) = (aoac_control(7).offset, aoac_state(7).offset);
+        let states = |states: &[u32]| acpi.0.borrow_mut().reads.insert(state, states.to_vec());
+        acpi.put(control, 1, 0xcd);
+        states(&[7, 3, 0]);
+        let mut waited = 0;
+        power_off(&acpi, AoacDevice(7), &mut Delay(|us| waited += us)).unwrap();
+        assert_eq!(acpi.writes_to(control), [0x45, 0x45, 0x47]);
+        assert_eq!(waited, 20);
+        states(&[1]);
+        assert_eq!(
+            power_off(&acpi, AoacDevice(7), &mut Delay(|_| {})),
+            Err(Error::PowerTimeout(7))
+        );
+        states(&[0xff]);
+        assert_eq!(
+            power_off(&acpi, AoacDevice(7), &mut Delay(|_| {})),
+            Err(Error::Unavailable(7))
         );
     }
 

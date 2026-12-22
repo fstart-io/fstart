@@ -196,7 +196,7 @@ pub async fn train<V: Variant>(
     for &(ios, wrapper) in &wrappers {
         for (index, value) in strap::AER {
             controller
-                .write_strap(ios, wrapper, index, value, timer)
+                .write_strap(strap::instance(ios, wrapper), index, value, timer)
                 .await
                 .map_err(|_| "MPIO straps")?;
         }
@@ -206,7 +206,7 @@ pub async fn train<V: Variant>(
         .await
         .map_err(|_| "MPIO configure")?;
     controller.advance(timer).await.map_err(|_| "MPIO PERST")?;
-    if !fstart_driver_amd::fch::songshan::release_perst(&ctx.hw.fch, mpio.perst) {
+    if !fstart_driver_amd::fch::gpio::release_perst(&ctx.hw.fch, mpio.perst) {
         return Err("PERST");
     }
     fstart_core::task::delay_ms(&ctx.clock, 200).await;

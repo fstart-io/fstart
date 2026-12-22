@@ -15,7 +15,11 @@ use fstart_driver_amd::ccx::rs as ccx;
 use fstart_driver_amd::ccx::tsc::Tsc;
 use fstart_driver_amd::dxio::mpio::mailbox::Encoding;
 use fstart_driver_amd::fch::songshan::uart;
-use fstart_driver_amd::fch::{FchHw, gpio::Pin, irq, songshan::Perst};
+use fstart_driver_amd::fch::{
+    FchHw,
+    gpio::{Perst, Pin},
+    irq,
+};
 use fstart_driver_amd::nbio::rs as nbio;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 use fstart_platform_amd::acpi::Board as AcpiBoard;

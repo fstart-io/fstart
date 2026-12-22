@@ -51,6 +51,14 @@ pub mod msg {
     pub const WRITE_STRAP: u16 = 0x0c;
     pub const I2C_ENUMERATE: u16 = 0x10;
     pub const I2C_DEVICE: u16 = 0x11;
+    /// Sent once PCI is enumerated.
+    pub const CONFIG0_NBIF_TRAP: u16 = 0x21;
+    pub const RESET_POLICY: u16 = 0x23;
+    /// Per-link S0i3 policy (`[start_lane, action, ...]`; action 3 excludes a
+    /// PCIe link from MPIO S0i3 resume retraining when ACPI/OS manages D3cold).
+    pub const S0I3_LINK_POLICY: u16 = 0x24;
+    /// Register NVMe/approved PCIe endpoints for S0i3 D3 handling.
+    pub const PCIE_S0I3_EP: u16 = 0x25;
     pub const PCIE_PROXY: u16 = 0x26;
     pub const UBM_PERST: u16 = 0x2a;
     pub const SETUP_LINK: u16 = 0x304;

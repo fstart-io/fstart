@@ -246,16 +246,39 @@ pub struct DramTops {
 }
 
 /// How an IOHC routes DRAM above TOM2's reach (1 TiB): with fixed TOM3
-/// and an MMIO window above TOM2 (ZP, RV), or with TOM3 (SSP, GN).
+/// and an MMIO window above TOM2 (ZP, RV), with TOM3 (SSP, GN), or with
+/// TOM2 ending at the HyperTransport hole and TOM3 from there (PHX).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopStyle {
     MmioWindow,
     Tom3,
+    /// TOM2 above 1 TiB ends where the HyperTransport hole begins,
+    /// FD_0000_0000h, and TOM3 has the DRAM's end; TOM3 is written
+    /// either way, disabled without DRAM above the hole. The upper half
+    /// of TOM2 goes first and the lower half is written whole. The MMIO
+    /// enable of NB_PCI_CTRL is left alone.
+    Tom3FromHole,
 }
 
 /// AGESA's "TOM2 above 1 TiB" test: TOM2[47:32] > 0x100.
 const fn tom2_above_1t(tom2: u64) -> bool {
     tom2 >> 32 > 0x100
+}
+
+impl TopStyle {
+    /// What TOM2 takes of `tom2`, the top of the DRAM above 4 GiB, and
+    /// that top again if DRAM goes on above TOM2's reach.
+    const fn split(self, tom2: u64) -> (u64, Option<u64>) {
+        const TIB: u64 = 1 << 40;
+        match self {
+            // TOM2 is all ones.
+            Self::MmioWindow | Self::Tom3 if tom2_above_1t(tom2) => (0x1ff_ff80_0000, Some(tom2)),
+            // TOM3 counts 4 MiB: a top less than that above 1 TiB is
+            // TOM2's.
+            Self::Tom3FromHole if tom2 >> 22 > TIB >> 22 => (0xfd_0000_0000, Some(tom2)),
+            Self::MmioWindow | Self::Tom3 | Self::Tom3FromHole => (tom2, None),
+        }
+    }
 }
 
 /// The top of DRAM register (D0F0x90, 32-bit) of the host bridge `root`.
@@ -282,40 +305,54 @@ pub fn set_tom(
 ) {
     let tom = TopOfDram::TOM.val((tops.tom >> 23) as u32);
     slot1.modify(match style {
-        TopStyle::MmioWindow => tom,
+        TopStyle::MmioWindow | TopStyle::Tom3FromHole => tom,
         TopStyle::Tom3 => tom + TopOfDram::TOM_4G.val((tops.tom == 1 << 32) as u32),
     });
-    // 1 TiB in 64-KiB units.
-    let mut mmio_base = 0x0100_0000;
-    if let Some(tom2) = tops.tom2 {
-        let lower = smn.reg(NB_LOWER_TOP_OF_DRAM2);
-        let upper = smn.reg(NB_UPPER_TOP_OF_DRAM2);
-        if tom2_above_1t(tom2) {
-            // TOM2 stops at the HyperTransport hole below 1 TiB; DRAM above
-            // it is decoded by TOM3 or the MMIO base.
-            lower.modify(LowerTopOfDram2::TOM2.val(0x1ff) + LowerTopOfDram2::ENABLE::SET);
-            upper.modify(UpperTopOfDram2::TOM2.val(0x1ff));
-            match style {
-                TopStyle::MmioWindow => mmio_base = (((tom2 - 1) >> 16) + 1) as u32,
-                TopStyle::Tom3 => smn.reg(NB_TOP_OF_DRAM3).write(
-                    TopOfDram3::ENABLE::SET + TopOfDram3::LIMIT.val(((tom2 - 1) >> 22) as u32),
-                ),
+    let split = tops
+        .tom2
+        // A TOM2 below its own unit of 8 MiB is none: both halves stay.
+        .filter(|&tom2| style != TopStyle::Tom3FromHole || tom2 >> 23 != 0)
+        .map(|tom2| style.split(tom2));
+    if let Some((tom2, _)) = split {
+        let lower = LowerTopOfDram2::TOM2.val((tom2 >> 23) as u32) + LowerTopOfDram2::ENABLE::SET;
+        let upper = UpperTopOfDram2::TOM2.val((tom2 >> 32) as u32);
+        match style {
+            TopStyle::MmioWindow | TopStyle::Tom3 => {
+                smn.reg(NB_LOWER_TOP_OF_DRAM2).modify(lower);
+                smn.reg(NB_UPPER_TOP_OF_DRAM2).modify(upper);
             }
-        } else {
-            lower.modify(
-                LowerTopOfDram2::TOM2.val((tom2 >> 23) as u32) + LowerTopOfDram2::ENABLE::SET,
-            );
-            upper.modify(UpperTopOfDram2::TOM2.val((tom2 >> 32) as u32));
+            TopStyle::Tom3FromHole => {
+                smn.reg(NB_UPPER_TOP_OF_DRAM2).modify(upper);
+                smn.reg(NB_LOWER_TOP_OF_DRAM2).write(lower);
+            }
         }
     }
-    if style == TopStyle::MmioWindow {
-        // The fixed ZP values; the donor ORs bit 30 from an uninitialised
-        // stack word (hazard), 0x83ffffff is the intended value.
-        smn.reg(NB_TOP_OF_DRAM3).set(0x83ff_ffff);
-        smn.reg(NB_MMIOBASE).set(mmio_base);
-        smn.reg(NB_MMIOLIMIT).set(0x7fff_ffff);
+    // DRAM above TOM2's reach is decoded by TOM3 or the MMIO base.
+    let beyond = split.and_then(|(_, beyond)| beyond);
+    let tom3 = |top: u64| TopOfDram3::ENABLE::SET + TopOfDram3::LIMIT.val(((top - 1) >> 22) as u32);
+    match style {
+        TopStyle::MmioWindow => {
+            // The fixed ZP values; the donor ORs bit 30 from an
+            // uninitialised stack word (hazard), 0x83ffffff is the intended
+            // value.
+            smn.reg(NB_TOP_OF_DRAM3).set(0x83ff_ffff);
+            // The MMIO base in 64-KiB units: 1 TiB, or above the DRAM.
+            smn.reg(NB_MMIOBASE)
+                .set(beyond.map_or(0x0100_0000, |top| (((top - 1) >> 16) + 1) as u32));
+            smn.reg(NB_MMIOLIMIT).set(0x7fff_ffff);
+        }
+        TopStyle::Tom3 => {
+            if let Some(top) = beyond {
+                smn.reg(NB_TOP_OF_DRAM3).write(tom3(top));
+            }
+        }
+        TopStyle::Tom3FromHole => smn
+            .reg(NB_TOP_OF_DRAM3)
+            .write(beyond.map_or(TopOfDram3::LIMIT.val(0), tom3)),
     }
-    smn.reg(NB_PCI_CTRL).modify(NbPciCtrl::MMIO_ENABLE::SET);
+    if style != TopStyle::Tom3FromHole {
+        smn.reg(NB_PCI_CTRL).modify(NbPciCtrl::MMIO_ENABLE::SET);
+    }
 }
 
 /// Tell the IOHC of a die about the DRAM map and the MMIO above 4 GiB.

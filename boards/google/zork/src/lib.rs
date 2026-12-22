@@ -56,6 +56,7 @@ pub static CONFIG: Config = Config {
                         trigger: Trigger::LevelLow,
                     }),
                     hid_descriptor_register: None,
+                    acpi_id: None,
                 },
                 Device {
                     hid: "SYNA0000",
@@ -66,6 +67,7 @@ pub static CONFIG: Config = Config {
                         trigger: Trigger::LevelLow,
                     }),
                     hid_descriptor_register: Some(0x20),
+                    acpi_id: None,
                 },
             ],
         }),
@@ -88,6 +90,7 @@ pub static CONFIG: Config = Config {
                     trigger: Trigger::EdgeLow,
                 }),
                 hid_descriptor_register: None,
+                acpi_id: None,
             }],
         }),
         None,
@@ -186,7 +189,6 @@ pub fn acpi() -> fstart_platform_amd::acpi::Board {
         peripheral_io: policy::ESPI
             .io
             .iter()
-            .flatten()
             .map(|range| (range.base, range.size))
             .collect(),
         ..Default::default()

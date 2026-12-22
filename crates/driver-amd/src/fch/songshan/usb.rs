@@ -16,11 +16,15 @@
 //! them, only the USB init message completes, and fstart's controllers
 //! took the same requests by offset.
 use crate::{
+    fch::usb::{
+        self, GUARD, Guard, Host, OVER_CURRENT, Operation, OverCurrent, PORT_CONTROL, PortControl,
+        RAS_CONTROL, REMOVABLE, RasControl, Removable, SPARSE, Sparse, USB2_CONTROL1, USB3_TUNE,
+        Usb2Control1, Usb3Tune, UsbReg,
+    },
     nbio::iohc::{NB_PCI_CTRL, NbPciCtrl},
     smn::{SmnAccess, SmnReg},
-    smu::{self, SmuMessages},
+    smu::{self, ARGUMENT_COUNT, SmuMessages},
 };
-use core::marker::PhantomData;
 use heapless::Vec;
 use tock_registers::{
     RegisterLongName,
@@ -32,31 +36,7 @@ use tock_registers::{
 const CONFIG_UPDATE: u32 = 0x13;
 const INIT_DONE: u32 = 0x0a;
 register_bitfields![u32,
-    pub Guard [
-        SKIP_CONTROLLERS OFFSET(9) NUMBITS(1) [],
-        SKIP_SUBSEQUENCE OFFSET(10) NUMBITS(1) []
-    ],
     pub Visibility [ENABLE OFFSET(28) NUMBITS(1) []],
-    Selector [
-        SPACE OFFSET(0) NUMBITS(8) [],
-        /// The debug pipe switch, the argument of operation D0h.
-        DEBUG_PIPE OFFSET(0) NUMBITS(1) [],
-        CONTROLLER OFFSET(20) NUMBITS(1) [],
-        OPERATION OFFSET(24) NUMBITS(8) []
-    ],
-    OverCurrent [MAP OFFSET(0) NUMBITS(16) []],
-    Removable [
-        USB2 OFFSET(0) NUMBITS(2) [],
-        USB3 OFFSET(16) NUMBITS(2) []
-    ],
-    RasControl [ENABLE OFFSET(12) NUMBITS(1) []],
-    PortControl [
-        OVER_CURRENT_LOW OFFSET(8) NUMBITS(1) [],
-        /// The SuperSpeed port the USB3 PHY tuning writes go to.
-        PORT_SELECT OFFSET(12) NUMBITS(4) [],
-        FORCE_GEN1 OFFSET(16) NUMBITS(2) []
-    ],
-    Sparse [ENABLE OFFSET(17) NUMBITS(1) []],
     Usb2Tune [
         A OFFSET(0) NUMBITS(3) [],
         B OFFSET(12) NUMBITS(3) [],
@@ -66,58 +46,23 @@ register_bitfields![u32,
         F OFFSET(24) NUMBITS(2) [],
         G OFFSET(28) NUMBITS(4) []
     ],
-    Usb2Tune2 [
-        H OFFSET(0) NUMBITS(2) [],
-        I OFFSET(2) NUMBITS(2) []
-    ],
     /// The USB3 PHY's 7-bit tuning registers (1242D8h, 13004Ch).
     Usb3Word [VALUE OFFSET(0) NUMBITS(7) []],
     Usb3Nibble [
         VALUE OFFSET(0) NUMBITS(4) [],
         BIT OFFSET(4) NUMBITS(1) []
-    ],
-    Usb3Tune [
-        A OFFSET(0) NUMBITS(3) [],
-        B OFFSET(3) NUMBITS(1) [],
-        C OFFSET(4) NUMBITS(3) [],
-        D OFFSET(7) NUMBITS(1) []
     ]
 ];
 
-/// A register the SMU's configuration-update message writes: its space
-/// and its offset in a controller.
-#[derive(Clone, Copy)]
-struct UsbReg<R: RegisterLongName> {
-    space: u32,
-    offset: u32,
-    _register: PhantomData<R>,
-}
-impl<R: RegisterLongName> UsbReg<R> {
-    const fn new(space: u32, offset: u32) -> Self {
-        Self {
-            space,
-            offset,
-            _register: PhantomData,
-        }
-    }
-    /// The `index`th of a register array `stride` bytes apart.
-    const fn at(self, index: usize, stride: u32) -> Self {
-        Self::new(self.space, self.offset + index as u32 * stride)
-    }
-}
-const OVER_CURRENT: UsbReg<OverCurrent::Register> = UsbReg::new(1, 0x18_0120);
-const REMOVABLE: UsbReg<Removable::Register> = UsbReg::new(1, 0x18_0114);
-const RAS_CONTROL: UsbReg<RasControl::Register> = UsbReg::new(1, 0x18_0118);
-const PORT_CONTROL: UsbReg<PortControl::Register> = UsbReg::new(1, 0x18_0130);
-const SPARSE: UsbReg<Sparse::Register> = UsbReg::new(3, 0xc12c);
+/// The hosts of the configuration updates: the two controllers.
+const HOSTS: [Host; 2] = [Host::XHCI0, Host::XHCI1];
+/// The operation that sets the debug pipe switch, the operand's bit 0.
+const DEBUG_PIPE_SWITCH: Operation = Operation::new(0xd0);
 /// Per USB2 port, 400h apart.
 const USB2_TUNE: UsbReg<Usb2Tune::Register> = UsbReg::new(1, 0x11_c000);
-const USB2_TUNE2: UsbReg<Usb2Tune2::Register> = UsbReg::new(1, 0x11_c004);
 const USB3_1242D8: UsbReg<Usb3Word::Register> = UsbReg::new(2, 0x12_42d8);
 const USB3_12C064: UsbReg<Usb3Nibble::Register> = UsbReg::new(2, 0x12_c064);
 const USB3_13004C: UsbReg<Usb3Word::Register> = UsbReg::new(2, 0x13_004c);
-const USB3_TUNE: UsbReg<Usb3Tune::Register> = UsbReg::new(2, 0x12_0088);
-pub const GUARD: SmnReg<Guard::Register> = SmnReg::new(0x0381_0a84);
 pub const VISIBILITY: [SmnReg<Visibility::Register>; 2] =
     [SmnReg::new(0x1033_4800), SmnReg::new(0x1013_4800)];
 /// The IOHCs whose NB_PCI_CTRL takes the USB PME off: those of IOS 0 and
@@ -187,10 +132,14 @@ impl ColdBoot {
             enabled: policy.enabled,
             attempted: false,
         };
-        let selector = (Selector::OPERATION.val(0xd0)
-            + Selector::DEBUG_PIPE.val(policy.debug_pipe_switch.into()))
-        .modify(0);
-        this.push(0, 0, 0, selector, false)?;
+        this.push(
+            usb::operation(
+                Host::XHCI0,
+                DEBUG_PIPE_SWITCH,
+                policy.debug_pipe_switch.into(),
+            ),
+            false,
+        )?;
         for (c, &map) in policy.over_current.iter().enumerate() {
             this.update(c, OVER_CURRENT, OverCurrent::MAP.val(map.into()))?;
         }
@@ -236,8 +185,9 @@ impl ColdBoot {
                     )?;
                     this.update(
                         c,
-                        USB2_TUNE2.at(p, 0x400),
-                        Usb2Tune2::H.val(t[7].into()) + Usb2Tune2::I.val(t[8].into()),
+                        USB2_CONTROL1.at(p, 0x400),
+                        Usb2Control1::TXHSXVTUNE.val(t[7].into())
+                            + Usb2Control1::TXRESTUNE.val(t[8].into()),
                     )?;
                 }
             }
@@ -267,8 +217,8 @@ impl ColdBoot {
                         USB3_TUNE,
                         Usb3Tune::A.val(t.low_120088.into())
                             + Usb3Tune::B.val(t.low_bit_120088.into())
-                            + Usb3Tune::C.val(t.mid_120088.into())
-                            + Usb3Tune::D.val(t.bit_120088.into()),
+                            + Usb3Tune::TX_VBOOST_LVL.val(t.mid_120088.into())
+                            + Usb3Tune::TX_VBOOST_LVL_EN.val(t.bit_120088.into()),
                     )?;
                 }
             }
@@ -282,7 +232,7 @@ impl ColdBoot {
         }
         for (c, &enabled) in policy.enabled.iter().enumerate() {
             if enabled {
-                this.push(0, 0, 0, Self::selector(c, 2, 0xc0), true)?;
+                this.push(Self::phy_firmware(c), true)?;
             }
         }
         let mask = u32::from(policy.enabled[0]) | (u32::from(policy.enabled[1]) << 1);
@@ -317,9 +267,9 @@ impl ColdBoot {
                 continue;
             }
             mask |= 1 << controller;
-            if !guard.is_set(Guard::SKIP_SUBSEQUENCE) {
-                let mut args = [0, 0, 0, Self::selector(controller, 2, 0xc0), 0, 0];
-                smu.send(CONFIG_UPDATE, &mut args).map_err(Error::Smu)?;
+            if !guard.is_set(Guard::SKIP_PHY) {
+                smu.send(CONFIG_UPDATE, &mut Self::phy_firmware(controller))
+                    .map_err(Error::Smu)?;
             }
         }
         if mask != 0 {
@@ -339,11 +289,9 @@ impl ColdBoot {
         Ok(())
     }
 
-    fn selector(controller: usize, space: u32, operation: u32) -> u32 {
-        (Selector::SPACE.val(space)
-            + Selector::CONTROLLER.val(controller as u32)
-            + Selector::OPERATION.val(operation))
-        .modify(0)
+    /// The firmware of controller `c`'s PHY, which the update names 2.
+    fn phy_firmware(c: usize) -> [u32; ARGUMENT_COUNT] {
+        usb::operation(HOSTS[c], Operation::PHY_FIRMWARE, 2)
     }
     /// Write `field` of `reg` of controller `c` through the SMU. The policy
     /// is range-checked before: `val` keeps only the field's bits.
@@ -353,26 +301,13 @@ impl ColdBoot {
         reg: UsbReg<R>,
         field: FieldValue<u32, R>,
     ) -> Result<(), Error> {
-        self.push(
-            reg.offset,
-            field.mask(),
-            field.value,
-            Self::selector(c, reg.space, 1),
-            false,
-        )
+        self.push(usb::write(HOSTS[c], reg, field), false)
     }
-    fn push(
-        &mut self,
-        offset: u32,
-        mask: u32,
-        value: u32,
-        selector: u32,
-        subsequence: bool,
-    ) -> Result<(), Error> {
+    fn push(&mut self, args: [u32; ARGUMENT_COUNT], subsequence: bool) -> Result<(), Error> {
         self.steps
             .push(Step {
                 id: CONFIG_UPDATE,
-                args: [offset, mask, value, selector, 0, 0],
+                args,
                 subsequence,
             })
             .map_err(|_| Error::Policy)
@@ -408,7 +343,7 @@ impl ColdBoot {
                     if value.get() == u32::MAX {
                         return Err(Error::Unavailable);
                     }
-                    skip_subsequence = Some(value.is_set(Guard::SKIP_SUBSEQUENCE));
+                    skip_subsequence = Some(value.is_set(Guard::SKIP_PHY));
                 }
                 if skip_subsequence == Some(true) {
                     continue;

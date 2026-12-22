@@ -11,7 +11,9 @@ use crate::{dxio::DmaBuffer, smn::SmnAccess};
 use core::num::NonZeroU32;
 use fstart_core::services::Timer;
 use heapless::Vec;
-use tock_registers::{LocalRegisterCopy, interfaces::Readable, register_bitfields};
+use tock_registers::{
+    LocalRegisterCopy, fields::FieldValue, interfaces::Readable, register_bitfields,
+};
 use zerocopy::FromBytes;
 
 pub const MAX_PORTS: usize = 32;
@@ -33,6 +35,20 @@ register_bitfields![u32,
     Transfer [
         SELECTED OFFSET(0) NUMBITS(1) [],
         TO_MPIO OFFSET(1) NUMBITS(1) []
+    ],
+    /// GLOBAL_CONFIG's second argument, 32 bits: what MPIO gates and
+    /// powers off on its own.
+    pub Power [
+        CLOCK_GATING OFFSET(0) NUMBITS(1) [],
+        STATIC_POWER_GATING OFFSET(1) NUMBITS(1) [],
+        REFCLK_SHUTDOWN OFFSET(2) NUMBITS(1) [],
+        PMA_CLOCK_GATING OFFSET(5) NUMBITS(1) []
+    ],
+    /// WRITE_STRAP's first argument, 32 bits.
+    pub(in crate::dxio) Strap [
+        INDEX OFFSET(0) NUMBITS(16) [],
+        /// The core, in its die's numbering.
+        INSTANCE OFFSET(16) NUMBITS(8) []
     ]
 ];
 
@@ -47,6 +63,8 @@ pub struct Prepared {
     asks: Vec<Ask, MAX_PORTS>,
     ancillary: Ancillary,
     psp_vetting: bool,
+    /// GLOBAL_CONFIG's second argument ([`Power`]).
+    power: u32,
     encoding: mailbox::Encoding,
     brh: bool,
 }
@@ -176,6 +194,7 @@ impl Prepared {
             asks: Vec::new(),
             ancillary: Ancillary::new(instance),
             psp_vetting: true,
+            power: 0,
             encoding: mailbox::Encoding::Retained,
             brh,
         };
@@ -201,6 +220,12 @@ impl Prepared {
             result.asks.push(ask).map_err(|_| Error::Capacity)?;
         }
         Ok(result)
+    }
+    /// What MPIO gates and powers off on its own: nothing unless the die's
+    /// module says so.
+    pub fn with_power(mut self, power: FieldValue<u32, Power::Register>) -> Self {
+        self.power = power.value;
+        self
     }
     /// Explicit firmware-policy selection. Siena's donor enables vetting;
     /// public Onyx sets CfgSkipPspMessage=1. This is not an error fallback.
@@ -432,7 +457,7 @@ impl<A: SmnAccess> Session<A> {
         );
         self.exchange(
             mailbox::msg::GLOBAL_CONFIG,
-            [global.get(), 0, 0, 0, 0, 0],
+            [global.get(), self.prepared.power, 0, 0, 0, 0],
             timer,
         )
         .await?;
@@ -489,24 +514,23 @@ impl<A: SmnAccess> Session<A> {
         self.state = next;
         Ok(())
     }
-    /// Write strap `index` of `wrapper` on IOS `ios`
-    /// ([`crate::dxio::rs::strap`]): after the map phase, before configure
-    /// latches it.
+    /// Write strap `index` of the PCIe core `instance`, in the die's own
+    /// numbering of its cores ([`crate::dxio::rs::strap::instance`] is the
+    /// RS die's): after the map phase, before configure latches it.
     pub async fn write_strap(
         &mut self,
-        ios: u8,
-        wrapper: u8,
+        instance: u8,
         index: u16,
         value: u32,
         timer: &dyn Timer,
     ) -> Result<(), Error> {
         self.require(State::Mapped)?;
-        // Brh's strap indices/instance namespace are not Rs's. Reject
-        // before issuing a command rather than reusing the wrong map.
+        // Brh's cores take their straps as a set
+        // ([`Self::configure_brh_cores`]): no single strap, and no command.
         if self.prepared.brh {
             return Err(Error::Unsupported);
         }
-        let strap = crate::dxio::rs::strap::argument(ios, wrapper, index);
+        let strap = (Strap::INSTANCE.val(instance.into()) + Strap::INDEX.val(index.into())).value;
         self.exchange(mailbox::msg::WRITE_STRAP, [strap, value, 0, 0, 0, 0], timer)
             .await?;
         self.state = State::Mapped;
@@ -535,7 +559,8 @@ impl<A: SmnAccess> Session<A> {
         for (core, active) in cores.into_iter().enumerate() {
             if active {
                 for &(index, value) in WRAPPER_STRAPS {
-                    let strap = ((core as u32) << 16) | u32::from(index);
+                    let strap =
+                        (Strap::INSTANCE.val(core as u32) + Strap::INDEX.val(index.into())).value;
                     self.exchange(mailbox::msg::WRITE_STRAP, [strap, value, 0, 0, 0, 0], timer)
                         .await?;
                 }

@@ -10,7 +10,10 @@ use fstart_driver_amd::{
         mpio::{Port, mailbox::Encoding, session},
         ubm::Connector,
     },
-    fch::{FchHw, gpio::Pin, songshan::Perst},
+    fch::{
+        FchHw,
+        gpio::{Perst, Pin},
+    },
 };
 use fstart_platform_amd::rs;
 

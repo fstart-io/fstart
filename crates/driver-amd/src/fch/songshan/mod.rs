@@ -13,7 +13,7 @@ use super::acpimmio::{
 };
 use super::{FchHw, irq, sx};
 use crate::window::Window;
-use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::interfaces::ReadWriteable;
 use tock_registers::register_bitfields;
 
 register_bitfields![u8,
@@ -189,40 +189,6 @@ pub fn acpi_mode(fch: &impl FchHw, ports: &AcpiPorts) {
     sx::cold_direct_acpi(fch, ports);
 }
 
-/// A PCIe slot reset (PERST#) output of a board: its pad, and the drive
-/// strength (pad control\[18:17\]) it drives with once released.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Perst {
-    pub pin: super::gpio::Pin,
-    pub drive_strength: u8,
-}
-
-/// Release the board's PCIe slot resets `outputs` after MPIO's PERST
-/// phase: each pad driven high, its output enabled at its drive strength,
-/// its other controls clear (as Genoa openSIL's `GpioSlotResetControl` and
-/// the S8040's FchPerstDeassertGpio `ffa46748` write them). `false`, with
-/// nothing written, if a pad is not one of the FCH's, doesn't decode or
-/// has a drive strength the field can't hold; `false` too if one doesn't
-/// read back.
-pub fn release_perst(fch: &impl FchHw, outputs: &[Perst]) -> bool {
-    use super::gpio::Control;
-    use tock_registers::interfaces::Readable;
-    let acpi = fch.acpi();
-    let control = |pin: super::gpio::Pin| acpi.reg::<u32, Control::Register>(pin.control());
-    if outputs.iter().any(|output| {
-        !output.pin.is_valid() || output.drive_strength > 3 || control(output.pin).get() == u32::MAX
-    }) {
-        return false;
-    }
-    outputs.iter().all(|output| {
-        let value = Control::OUTPUT::SET
-            + Control::OUTPUT_ENABLE::SET
-            + Control::DRIVE_STRENGTH.val(output.drive_strength.into());
-        control(output.pin).write(value);
-        control(output.pin).matches_all(value)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use crate::fch::model::fch;
@@ -346,43 +312,5 @@ mod tests {
         hw.acpi.put(crate::fch::acpimmio::PM + 0xd2, 1, 0x45);
         super::take_over(&hw);
         assert_eq!(hw.acpi.get(crate::fch::acpimmio::PM + 0xd2, 1), 0x05);
-    }
-
-    /// The board's pads, as openSIL's reference board writes them: pad 26
-    /// and pad 10 of the remote bank at drive strength 2.
-    #[test]
-    fn perst_is_the_boards_pads_at_the_boards_strength() {
-        use super::{Perst, release_perst};
-        use crate::fch::gpio::Pin;
-        let hw = fch();
-        let outputs = [
-            Perst {
-                pin: Pin(26),
-                drive_strength: 2,
-            },
-            Perst {
-                pin: Pin(266),
-                drive_strength: 2,
-            },
-        ];
-        assert!(release_perst(&hw, &outputs));
-        assert_eq!(hw.acpi.get(0x1500 + 0x68, 4), 0xc4_0000);
-        assert_eq!(hw.acpi.get(0x1200 + 0x28, 4), 0xc4_0000);
-        // A pad that isn't the FCH's, or a strength the field can't hold:
-        // nothing is written.
-        for bad in [
-            Perst {
-                pin: Pin(400),
-                drive_strength: 2,
-            },
-            Perst {
-                pin: Pin(27),
-                drive_strength: 4,
-            },
-        ] {
-            let hw = fch();
-            assert!(!release_perst(&hw, &[outputs[0], bad]));
-            assert_eq!(hw.acpi.get(0x1500 + 0x68, 4), 0);
-        }
     }
 }
