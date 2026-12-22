@@ -1025,7 +1025,8 @@ impl crabefi::Rng for X86Rng {
 /// - `rom_entries`: platform and firmware reservations
 /// - `buf`: output buffer for EFI memory regions
 ///
-/// Panics if bounded buffers cannot represent the map; never drops a reservation.
+/// Panics if a range overflows or bounded buffers cannot represent the map;
+/// never drops a reservation.
 pub fn build_efi_memory_map_from_e820(
     e820: &[E820Entry],
     rom_entries: &[MemoryRegion],
@@ -1054,6 +1055,11 @@ pub fn build_efi_memory_map_from_e820(
     // 2. Convert e820 entries, splitting RAM that overlaps firmware or
     // platform table allocations (ACPI/SMBIOS) supplied as static entries.
     for e in e820 {
+        let r_start = e.addr;
+        let r_end = e
+            .addr
+            .checked_add(e.size)
+            .expect("E820 region address overflow");
         let region_type = match e.kind {
             1 => MemoryType::Ram,
             2 => MemoryType::Reserved,
@@ -1072,9 +1078,6 @@ pub fn build_efi_memory_map_from_e820(
             idx += 1;
             continue;
         }
-
-        let r_start = e.addr;
-        let r_end = e.addr + e.size;
 
         let mut holes: [(u64, u64, MemoryType); 16] = [(0, 0, MemoryType::Reserved); 16];
         let mut n_holes = 0;
@@ -1130,4 +1133,26 @@ pub fn build_efi_memory_map_from_e820(
     }
 
     idx
+}
+
+#[cfg(test)]
+mod memory_map_tests {
+    use super::*;
+    use fstart_core::services::memory_detect::E820Kind;
+
+    #[test]
+    #[should_panic(expected = "E820 region address overflow")]
+    fn overflowing_e820_range_is_rejected() {
+        let entry = E820Entry::new(u64::MAX - 0xfff, 0x2000, E820Kind::Ram);
+        let mut output = [EMPTY_REGION; 4];
+        build_efi_memory_map_from_e820(&[entry], &[], &mut output);
+    }
+
+    #[test]
+    #[should_panic(expected = "E820 region address overflow")]
+    fn overflowing_non_ram_e820_range_is_rejected() {
+        let entry = E820Entry::new(u64::MAX - 0xfff, 0x2000, E820Kind::Reserved);
+        let mut output = [EMPTY_REGION; 4];
+        build_efi_memory_map_from_e820(&[entry], &[], &mut output);
+    }
 }
