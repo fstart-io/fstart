@@ -49,6 +49,7 @@ pub mod apei;
 pub mod baseline;
 #[cfg(any(test, all(feature = "bundle", target_os = "none")))]
 pub(crate) mod cppc;
+pub mod display;
 pub mod dsdt;
 pub mod fixed;
 pub(crate) mod i2c;

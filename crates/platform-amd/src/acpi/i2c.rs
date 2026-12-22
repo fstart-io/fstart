@@ -11,7 +11,7 @@ use fstart_acpi::descriptors::gpio::{GpioIntSharing, GpioIntTrigger};
 use fstart_acpi::devices::i2c::{self, DesignWareSpeed};
 use fstart_driver_amd::fch::{self, gpio::Trigger, i2c::Speed};
 
-use crate::board::i2c::{AcpiId, Bus, Device, GpioInterrupt};
+use crate::board::i2c::{AcpiId, Bus, Device, GpioInterrupt, SpeedBus};
 
 /// What a SoC's FCH gives one of its I2C controllers.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +37,17 @@ pub fn controller_aml(controller: Controller, bus: &Bus) -> Result<Vec<u8>, AmlE
         timing.sda_hold.unwrap_or(0),
     )?;
     assemble(controller, timing.speed, &settings, bus.devices)
+}
+
+/// `controller` (`AMDI0010`) for `\_SB`, on a SoC whose OS powers the
+/// controller with `power` (the methods of its AOAC device) and works out
+/// the timing itself, with the devices of `bus`.
+pub fn powered_controller_aml(
+    controller: Controller,
+    power: &[u8],
+    bus: &SpeedBus,
+) -> Result<Vec<u8>, AmlError> {
+    assemble(controller, bus.speed, power, bus.devices)
 }
 
 fn designware_speed(speed: Speed) -> DesignWareSpeed {

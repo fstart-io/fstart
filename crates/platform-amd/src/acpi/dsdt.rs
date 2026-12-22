@@ -41,7 +41,8 @@ fn serialize(aml: &dyn Aml) -> Vec<u8> {
     v
 }
 
-fn name(path: &str, value: &dyn Aml) -> Vec<u8> {
+/// `Name(path, value)`.
+pub(crate) fn name(path: &str, value: &dyn Aml) -> Vec<u8> {
     serialize(&Name::new(Path::new(path), value))
 }
 
@@ -91,7 +92,7 @@ const WAKE_STATE: u8 = 4;
 
 /// The device object of the bridge at `device.function` of a root bus:
 /// `RPdf`.
-pub(super) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
+pub(crate) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
     [
         b'R',
         b'P',
