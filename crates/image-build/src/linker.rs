@@ -2,78 +2,49 @@ use std::fmt::Write;
 
 use crate::build_plan::BootImageFormat;
 
-use fstart_core::board::MicrocodeConfig;
-use fstart_core::memory::FlashLayout;
-use fstart_core::stage::POSTCAR_STAGE_NAME;
-use fstart_core::{
-    BoardConfig, FirmwareImagePolicy, Platform, RegionKind, StageBuildConfig, StageLayout,
-    effective_stage_load_addr,
-};
+use fstart_core::Platform;
 
-/// RAM-loaded stage resolved for the common executor: linker text with the
-/// platform-encoded layout descriptor plus the ELF expectations validated
-/// after link. Family-free: any RAM-loaded stage (an SRAM SPL or a DRAM
-/// mainstage) selects it with its own fixed window and descriptor regions.
-/// XIP and x86 stages keep their own resolvers.
+/// A stage loaded into one RAM window: an SRAM SPL or a DRAM mainstage.
+/// XIP and x86 stages have their own resolvers.
+pub struct RamStage<'a> {
+    /// Board name for the script's header comment.
+    pub board: &'a str,
+    pub platform: Platform,
+    pub boot_hart_id: u32,
+    /// Fixed window the stage is linked into, from its load address up. It
+    /// backs the flat-image capacity and the descriptor reservation.
+    pub window: crate::plan::Span,
+    pub stack_size: u64,
+    /// Zero for a stage without an allocator.
+    pub heap_size: u64,
+    /// The Allwinner boot ROM loads this stage: it opens with the eGON head.
+    pub egon_head: bool,
+    pub descriptor: &'a crate::layout::EncodedLayout,
+}
+
+/// Linker text of a [`RamStage`] and the ELF expectations validated after
+/// link.
 #[derive(Debug)]
 pub struct ResolvedRamStage {
     pub linker_script: String,
     pub expectations: crate::elf::Expectations,
-    /// Linked RAM window backing the flat-image capacity and the descriptor
-    /// reservation.
     pub memory: crate::plan::Span,
 }
 
-/// Emit the legacy RAM layout for one stage with an embedded layout
-/// descriptor, plus the expectations the common executor validates.
 /// The descriptor section follows `.text` so its BYTE emission inherits
 /// loaded read-only flags, mirroring the XIP layout contract.
-pub fn resolved_ram_stage(
-    config: &BoardConfig,
-    stage_name: &str,
-    descriptor: &crate::layout::EncodedLayout,
-    boot_format: crate::build_plan::BootImageFormat,
-) -> Result<ResolvedRamStage, String> {
-    if config.platform.is_x86() {
-        return Err("x86 stages keep their family resolver".into());
-    }
-    if config
-        .memory
-        .regions
-        .iter()
-        .any(|r| r.kind == RegionKind::Rom)
-    {
-        return Err("RAM-resolved stages cannot reserve XIP flash storage".into());
-    }
-    if let StageLayout::MultiStage(stages) = &config.stages
-        && !stages.iter().any(|s| s.name.as_str() == stage_name)
-    {
-        return Err("unknown stage".into());
-    }
-    let linker_script =
-        generate_linker_script_with_layout(config, Some(stage_name), Some(descriptor), boot_format);
-    let (load_addr, _, _) = stage_memory_params(config, Some(stage_name));
-    let (region_base, region_size) = ram_region_base_size(config, load_addr);
-    let region_end = region_base
-        .checked_add(region_size)
-        .ok_or("RAM region overflows")?;
-    if load_addr < region_base || load_addr >= region_end {
-        return Err("stage load address is outside its RAM region".into());
-    }
-    let memory = crate::plan::Span {
-        base: load_addr,
-        size: region_end - load_addr,
-    };
-    let architecture = match config.platform {
+pub fn resolved_ram_stage(stage: &RamStage) -> Result<ResolvedRamStage, String> {
+    let platform = stage.platform;
+    let architecture = match platform {
         Platform::Armv7 | Platform::Armv5te => crate::elf::Architecture::Arm,
         Platform::Aarch64 => crate::elf::Architecture::Aarch64,
         Platform::Riscv64 => crate::elf::Architecture::Riscv64,
         _ => return Err("unsupported RAM stage ELF architecture".into()),
     };
-    let elf64 = !config.platform.is_32bit();
+    let memory = stage.window;
     let expectations = crate::elf::Expectations {
         architecture,
-        elf64,
+        elf64: !platform.is_32bit(),
         little_endian: true,
         stored: std::vec![memory],
         runtime: std::vec![memory],
@@ -86,7 +57,7 @@ pub fn resolved_ram_stage(
             section: ".fstart.layout".into(),
             start_symbol: "_fstart_layout_start".into(),
             end_symbol: "_fstart_layout_end".into(),
-            bytes: descriptor.as_bytes().to_vec(),
+            bytes: stage.descriptor.as_bytes().to_vec(),
             reservation: memory,
         }),
         stored_flags: None,
@@ -94,8 +65,41 @@ pub fn resolved_ram_stage(
         stack_audit: None,
     };
     expectations.validate()?;
+
+    let mut out = format!(
+        "/* Auto-generated linker script for board: {} */\n\nOUTPUT_ARCH({})\nENTRY({})\n\n_boot_hart_id = {};\n",
+        stage.board,
+        platform.linker_arch(),
+        if stage.egon_head {
+            "_head_jump"
+        } else {
+            "_start"
+        },
+        stage.boot_hart_id,
+    );
+    writeln!(
+        out,
+        "MEMORY\n{{\n    RAM (rwx) : ORIGIN = {:#x}, LENGTH = {:#x}\n}}\n\nSECTIONS\n{{",
+        memory.base, memory.size
+    )
+    .unwrap();
+    if stage.egon_head {
+        write_allwinner_egon_section(&mut out, "RAM");
+    } else {
+        write_discard_egon_header(&mut out);
+    }
+    write_text_section(&mut out, "RAM", ".text.entry");
+    out.push_str(&layout_section(stage.descriptor, "RAM"));
+    write_anchor_section(&mut out, "RAM", platform, stage.heap_size);
+    write_rodata_section(&mut out, "RAM");
+    write_data_section(&mut out, "RAM");
+    write_bss_section(&mut out, "RAM");
+    write_page_tables_section(&mut out, "RAM", platform);
+    write_heap(&mut out, stage.heap_size, "RAM");
+    write_stack(&mut out, stage.stack_size, "RAM");
+    writeln!(out, "}}").unwrap();
     Ok(ResolvedRamStage {
-        linker_script,
+        linker_script: out,
         expectations,
         memory,
     })
@@ -204,7 +208,7 @@ impl Xip {
 /// With LLD it must immediately follow a loaded read-only section: BYTE-only
 /// sections inherit preceding flags, not the MEMORY region's attributes.
 ///
-/// Not wired into legacy layouts: callers must first resolve fixed capacities.
+/// Callers must first resolve fixed capacities.
 pub fn layout_section(layout: &crate::layout::EncodedLayout, region: &str) -> String {
     let mut out =
         String::from("    .fstart.layout : ALIGN(8) {\n        _fstart_layout_start = .;\n");
@@ -664,7 +668,7 @@ impl X86PrologBody {
         write_heap(&mut out, self.heap.size, "HEAP");
         write_stack(&mut out, self.stack.size, "STACK");
 
-        write_x86_car_symbols(&mut out, Platform::X86_64, false);
+        write_no_car_symbols(&mut out);
         match self.shape {
             X86BodyShape::XipAlias { .. } => {
                 out.push_str("    _setup_page_tables = _setup_xip_alias_entry;\n");
@@ -877,268 +881,11 @@ pub fn resolved_intel(
         writeln!(out, " _binary_end = {end:#x};").unwrap();
         out.push_str(" ASSERT(LOADADDR(.data) + SIZEOF(.data) <= _bootblock_top, \"bootblock overlaps reset page\")\n");
     } else {
-        write_x86_car_symbols(&mut out, platform, false);
+        write_no_car_symbols(&mut out);
     }
     out.push_str(" .stack_sizes 0 : { *(.stack_sizes) }\n");
     out.push_str(" ASSERT(_bss_end <= ORIGIN(HEAP), \"data/BSS exceed fixed capacity\")\n}\n");
     Ok(out)
-}
-
-/// Load/stack/heap selection shared by the legacy script emitter and the
-/// resolved RAM constructor.
-fn stage_memory_params(config: &BoardConfig, stage_name: Option<&str>) -> (u64, u64, u64) {
-    match (&config.stages, stage_name) {
-        (StageLayout::Monolithic(mono), _) => (
-            mono.load_addr,
-            mono.stack_size as u64,
-            u64::from(mono.heap_size.unwrap_or(0)),
-        ),
-        (StageLayout::MultiStage(stages), Some(name)) => {
-            if let Some((index, stage)) = stages
-                .iter()
-                .enumerate()
-                .find(|(_, s)| s.name.as_str() == name)
-            {
-                (
-                    effective_stage_load_addr(config, index, stage),
-                    stage.stack_size as u64,
-                    u64::from(stage.heap_size.unwrap_or(0)),
-                )
-            } else {
-                (0x8000_0000, 0x10000, 0)
-            }
-        }
-        _ => (0x8000_0000, 0x10000, 0),
-    }
-}
-
-/// RAM region lookup shared by the legacy script emitter and the resolved
-/// RAM constructor: the region containing the load address, else the first
-/// RAM region, else any containing region.
-fn ram_region_base_size(config: &BoardConfig, load_addr: u64) -> (u64, u64) {
-    config
-        .memory
-        .regions
-        .iter()
-        .find(|r| r.kind == RegionKind::Ram && load_addr >= r.base && load_addr < r.base + r.size)
-        .or_else(|| {
-            config
-                .memory
-                .regions
-                .iter()
-                .find(|r| r.kind == RegionKind::Ram)
-        })
-        .or_else(|| {
-            config
-                .memory
-                .regions
-                .iter()
-                .find(|r| load_addr >= r.base && load_addr < r.base + r.size)
-        })
-        .map(|r| (r.base, r.size))
-        .unwrap_or((0x8000_0000, 0x0800_0000))
-}
-
-pub fn generate_linker_script(
-    config: &BoardConfig,
-    stage_name: Option<&str>,
-    boot_format: crate::build_plan::BootImageFormat,
-) -> String {
-    generate_linker_script_with_layout(config, stage_name, None, boot_format)
-}
-
-/// Legacy RAM layout plus an optional embedded layout descriptor selected
-/// by migrated RAM-loaded stages. `None` preserves the legacy bytes
-/// exactly; existing callers are unaffected.
-pub fn generate_linker_script_with_layout(
-    config: &BoardConfig,
-    stage_name: Option<&str>,
-    layout: Option<&crate::layout::EncodedLayout>,
-    boot_format: crate::build_plan::BootImageFormat,
-) -> String {
-    let mut out = String::new();
-
-    let arch = config.platform.linker_arch();
-
-    let (load_addr, stack_size, heap_size) = stage_memory_params(config, stage_name);
-    let data_addr = match (&config.stages, stage_name) {
-        (StageLayout::Monolithic(mono), _) => mono.data_addr,
-        (StageLayout::MultiStage(stages), Some(name)) => stages
-            .iter()
-            .find(|s| s.name.as_str() == name)
-            .and_then(|stage| stage.data_addr),
-        _ => None,
-    };
-
-    let rom_region =
-        config.memory.regions.iter().find(|r| {
-            r.kind == RegionKind::Rom && load_addr >= r.base && load_addr < r.base + r.size
-        });
-
-    let car_config = if rom_region.is_some() {
-        config.memory.car.as_ref().map(|c| (c.base, c.size))
-    } else {
-        None
-    };
-
-    let (ram_origin, ram_length) = if let Some((car_base, car_size)) = car_config {
-        (car_base, car_size)
-    } else {
-        ram_region_base_size(config, load_addr)
-    };
-
-    let is_first_stage = match (&config.stages, stage_name) {
-        (StageLayout::Monolithic(_), _) => true,
-        (StageLayout::MultiStage(stages), Some(name)) => {
-            stages.first().is_some_and(|s| s.name.as_str() == name)
-        }
-        (StageLayout::MultiStage(_), None) => true,
-    };
-    let needs_egon_header = is_first_stage
-        && matches!(
-            boot_format,
-            crate::build_plan::BootImageFormat::AllwinnerEgon
-        );
-
-    let has_x86_car = config.platform.is_x86() && config.memory.car.is_some() && is_first_stage;
-
-    writeln!(
-        out,
-        "/* Auto-generated linker script for board: {} */\n",
-        config.name
-    )
-    .unwrap();
-    writeln!(out, "OUTPUT_ARCH({arch})").unwrap();
-
-    let entry = if needs_egon_header {
-        "_head_jump"
-    } else if config.platform.is_x86() && !is_first_stage {
-        // Intel Cut-B postcar runs its CAR-teardown entry; every other
-        // non-first x86_64 stage enters with caching already on.
-        if stage_name == Some(POSTCAR_STAGE_NAME) {
-            "_start_postcar"
-        } else {
-            "_start_ram"
-        }
-    } else {
-        "_start"
-    };
-    writeln!(out, "ENTRY({entry})\n").unwrap();
-
-    writeln!(out, "_boot_hart_id = {};", config.boot_hart_id).unwrap();
-
-    if let Some(rom) = rom_region {
-        let (x86_rom_mtrr_base, x86_rom_mtrr_size) = if config.platform.is_x86() {
-            match &config.memory.flash_layout {
-                Some(FlashLayout::IntelIfd(layout)) => (layout.base(), u64::from(layout.size())),
-                Some(FlashLayout::X86Legacy(layout)) => (layout.base(), u64::from(layout.size())),
-                None => config
-                    .memory
-                    .firmware_window()
-                    .unwrap_or((rom.base, rom.size)),
-            }
-        } else {
-            (rom.base, rom.size)
-        };
-        let (x86_rom_mtrr_base, x86_rom_mtrr_size) =
-            if let Some((base, size)) = car_config.filter(|_| config.platform.is_x86()) {
-                let cache = crate::intel_plan::rom_cache_window(
-                    x86_rom_mtrr_size,
-                    crate::plan::Span { base, size },
-                )
-                .expect("invalid x86 CAR/ROM geometry");
-                (cache.base, cache.size)
-            } else {
-                (x86_rom_mtrr_base, x86_rom_mtrr_size)
-            };
-        generate_xip_layout(
-            &mut out,
-            rom.base,
-            rom.size,
-            ram_origin,
-            ram_length,
-            stack_size,
-            heap_size,
-            data_addr,
-            needs_egon_header,
-            is_first_stage,
-            config.platform,
-            car_config,
-            x86_rom_mtrr_base,
-            x86_rom_mtrr_size,
-            x86_early_microcode_enabled(config),
-        );
-    } else {
-        let region_end = ram_origin + ram_length;
-        let effective_origin = load_addr;
-        let effective_length = region_end - effective_origin;
-
-        let bss_origin =
-            stage_memory_mapped_boot_media(config, stage_name).and_then(|(base, size)| {
-                if base != load_addr || size == 0 {
-                    return None;
-                }
-                let bss_addr = base.checked_add(size)?;
-                if bss_addr < effective_origin || bss_addr >= effective_origin + effective_length {
-                    panic!(
-                        "firmware image window ({base:#x}, {size:#x}) ends at {bss_addr:#x}, \
-                         outside RAM region [{effective_origin:#x}..{:#x}]",
-                        effective_origin + effective_length
-                    );
-                }
-                Some(bss_addr)
-            });
-        generate_ram_layout(
-            &mut out,
-            effective_origin,
-            effective_length,
-            stack_size,
-            heap_size,
-            bss_origin,
-            needs_egon_header,
-            entry_section(entry),
-            config.platform,
-            has_x86_car,
-            layout,
-        );
-    }
-
-    out
-}
-
-fn stage_memory_mapped_boot_media(
-    config: &BoardConfig,
-    stage_name: Option<&str>,
-) -> Option<(u64, u64)> {
-    stage_build(config, stage_name)?.firmware_image.as_ref()?;
-    config
-        .memory
-        .firmware_window()
-        .or(match config.build.firmware_image {
-            FirmwareImagePolicy::MemoryMapped { cpu_base, size } => Some((cpu_base, size)),
-            FirmwareImagePolicy::Auto | FirmwareImagePolicy::None => None,
-        })
-}
-
-fn stage_build<'a>(
-    config: &'a BoardConfig,
-    stage_name: Option<&str>,
-) -> Option<&'a StageBuildConfig> {
-    match (&config.stages, stage_name) {
-        (StageLayout::Monolithic(mono), _) => Some(&mono.build),
-        (StageLayout::MultiStage(stages), Some(name)) => stages
-            .iter()
-            .find(|stage| stage.name.as_str() == name)
-            .map(|stage| &stage.build),
-        (StageLayout::MultiStage(stages), None) => stages.first().map(|stage| &stage.build),
-    }
-}
-
-fn x86_early_microcode_enabled(config: &BoardConfig) -> bool {
-    match &config.microcode {
-        Some(MicrocodeConfig::Intel(intel)) => intel.early,
-        Some(MicrocodeConfig::Amd(_)) | None => false,
-    }
 }
 
 /// The entry page tables of an x86_64 stage starting at the reset vector:
@@ -1153,306 +900,16 @@ pub fn x86_entry_page_tables(car: bool) -> &'static str {
     }
 }
 
-fn write_x86_car_symbols(out: &mut String, platform: Platform, has_x86_car: bool) {
-    if !platform.is_x86() {
-        return;
-    }
+/// The CAR symbols of an x86 stage that does not set up cache-as-RAM.
+fn write_no_car_symbols(out: &mut String) {
     writeln!(out).unwrap();
     writeln!(out, "    /* x86 CAR/postcar symbols */").unwrap();
-    writeln!(out, "    _has_car = {};", if has_x86_car { 1 } else { 0 }).unwrap();
+    writeln!(out, "    _has_car = 0;").unwrap();
     writeln!(out, "    _car_base = 0;").unwrap();
     writeln!(out, "    _car_size = 0;").unwrap();
     writeln!(out, "    _ecar_stack = _stack_top;").unwrap();
     writeln!(out, "    _rom_mtrr_base = 0;").unwrap();
     writeln!(out, "    _rom_mtrr_mask = 0;").unwrap();
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one argument per linker script parameter"
-)]
-fn generate_xip_layout(
-    out: &mut String,
-    rom_origin: u64,
-    rom_length: u64,
-    ram_origin: u64,
-    ram_length: u64,
-    stack_size: u64,
-    heap_size: u64,
-    data_addr: Option<u64>,
-    needs_egon_header: bool,
-    is_first_stage: bool,
-    platform: Platform,
-    car_config: Option<(u64, u64)>,
-    x86_rom_mtrr_base: u64,
-    x86_rom_mtrr_size: u64,
-    x86_early_microcode_enabled: bool,
-) {
-    let rw_origin = data_addr.unwrap_or(ram_origin);
-    let rw_length = ram_length - (rw_origin - ram_origin);
-
-    let xip_stack_region = if car_config.is_some() {
-        if stack_size >= rw_length {
-            panic!(
-                "stack_size ({stack_size:#x}) does not fit in writable XIP region \
-                 [{rw_origin:#x}..{:#x}]",
-                rw_origin + rw_length
-            );
-        }
-        let stack_origin = rw_origin + rw_length - stack_size;
-        Some((stack_origin, stack_size, rw_length - stack_size))
-    } else {
-        None
-    };
-
-    writeln!(out, "MEMORY\n{{").unwrap();
-    writeln!(
-        out,
-        "    ROM (rx)  : ORIGIN = {rom_origin:#x}, LENGTH = {rom_length:#x}"
-    )
-    .unwrap();
-    let ram_decl_length = xip_stack_region
-        .map(|(_, _, data_length)| data_length)
-        .unwrap_or(rw_length);
-    writeln!(
-        out,
-        "    RAM (rwx) : ORIGIN = {rw_origin:#x}, LENGTH = {ram_decl_length:#x}"
-    )
-    .unwrap();
-    if let Some((stack_origin, stack_length, _)) = xip_stack_region {
-        writeln!(
-            out,
-            "    STACK (rw) : ORIGIN = {stack_origin:#x}, LENGTH = {stack_length:#x}"
-        )
-        .unwrap();
-    }
-    writeln!(out, "}}\n").unwrap();
-
-    writeln!(out, "SECTIONS\n{{").unwrap();
-
-    let x86_top_aligned_bootblock = platform.is_x86() && is_first_stage;
-    if x86_top_aligned_bootblock {
-        let bootblock_top = rom_origin + rom_length - 0x1000;
-        writeln!(
-            out,
-            "    /* x86 bootblock: place the C environment at the top of ROM. */"
-        )
-        .unwrap();
-        writeln!(out, "    _bootblock_top = {bootblock_top:#x};").unwrap();
-        writeln!(out, "    _bootblock_program_size = SIZEOF(.text) + SIZEOF(.fstart.anchor) + SIZEOF(.rodata) + SIZEOF(.data);").unwrap();
-        writeln!(out, "    _bootblock_base = ((_bootblock_top - _bootblock_program_size) & ~0xfff) - 0x1000;\n").unwrap();
-    }
-
-    if needs_egon_header {
-        writeln!(out, "    .head : {{").unwrap();
-        writeln!(out, "        KEEP(*(.head.text))").unwrap();
-        writeln!(out, "        KEEP(*(.head.egon))").unwrap();
-        writeln!(out, "    }} > ROM\n").unwrap();
-    }
-
-    if x86_top_aligned_bootblock {
-        writeln!(out, "    .text _bootblock_base : {{").unwrap();
-        writeln!(out, "        _bootblock = .;").unwrap();
-    } else {
-        writeln!(out, "    .text : {{").unwrap();
-    }
-    writeln!(out, "        _text_start = .;").unwrap();
-    writeln!(out, "        KEEP(*(.text.entry))").unwrap();
-    writeln!(out, "        *(.text .text.* .ltext .ltext.*)").unwrap();
-    writeln!(out, "        _text_end = .;").unwrap();
-    writeln!(out, "    }} > ROM\n").unwrap();
-
-    writeln!(out, "    .fstart.anchor : ALIGN(16) {{").unwrap();
-    if platform.is_x86() {
-        writeln!(out, "        _fstart_anchor_early = .;").unwrap();
-    }
-    writeln!(out, "        *(.fstart.anchor)").unwrap();
-    if platform.is_x86() {
-        writeln!(out, "        _fstart_early_microcode_enabled = .;").unwrap();
-        writeln!(
-            out,
-            "        LONG({})",
-            u8::from(x86_early_microcode_enabled)
-        )
-        .unwrap();
-    }
-    write_heap_size_constant(out, platform, heap_size);
-    writeln!(out, "    }} > ROM\n").unwrap();
-
-    writeln!(out, "    .rodata : ALIGN(16) {{").unwrap();
-    writeln!(out, "        _rodata_start = .;").unwrap();
-    writeln!(out, "        *(.eh_frame_hdr .eh_frame)").unwrap();
-    writeln!(out, "        *(.rodata .rodata.* .lrodata .lrodata.*)").unwrap();
-    writeln!(out, "    }} > ROM\n").unwrap();
-
-    writeln!(out, "    .data : ALIGN(16) {{").unwrap();
-    writeln!(out, "        _data_start = .;").unwrap();
-    writeln!(out, "        *(.data .data.* .ldata .ldata.*)").unwrap();
-    writeln!(out, "        _data_end = .;").unwrap();
-    writeln!(out, "    }} > RAM AT > ROM").unwrap();
-    writeln!(out, "    _data_load = LOADADDR(.data);\n").unwrap();
-
-    writeln!(out, "    .bss (NOLOAD) : ALIGN(16) {{").unwrap();
-    writeln!(out, "        _bss_start = .;").unwrap();
-    writeln!(out, "        *(.bss .bss.* .lbss .lbss.*)").unwrap();
-    writeln!(out, "        *(COMMON)").unwrap();
-    writeln!(out, "        _bss_end = .;").unwrap();
-    writeln!(out, "    }} > RAM\n").unwrap();
-
-    write_page_tables_section(out, "RAM", platform);
-
-    write_heap(out, heap_size, "RAM");
-
-    let stack_region = if xip_stack_region.is_some() {
-        "STACK"
-    } else {
-        "RAM"
-    };
-    write_stack(out, stack_size, stack_region);
-
-    if let Some((car_base, car_size)) = car_config {
-        writeln!(out).unwrap();
-        writeln!(out, "    /* Cache-as-RAM symbols for car.rs */").unwrap();
-        writeln!(out, "    _car_base = {car_base:#x};").unwrap();
-        writeln!(out, "    _car_size = {car_size:#x};").unwrap();
-        writeln!(out, "    _ecar_stack = _stack_top;").unwrap();
-        writeln!(out, "    _rom_mtrr_base = {x86_rom_mtrr_base:#x};").unwrap();
-        let rom_mask = !(x86_rom_mtrr_size - 1) & 0xFFFF_FFFF;
-        writeln!(out, "    _rom_mtrr_mask = {rom_mask:#x};").unwrap();
-        writeln!(out, "    _has_car = 1;").unwrap();
-        if is_first_stage && platform == Platform::X86_64 {
-            out.push_str(x86_entry_page_tables(true));
-        }
-    } else {
-        writeln!(out).unwrap();
-        writeln!(out, "    /* x86 CAR/postcar symbols (CAR disabled) */").unwrap();
-        writeln!(out, "    _has_car = 0;").unwrap();
-        writeln!(out, "    _car_base = 0;").unwrap();
-        writeln!(out, "    _car_size = 0;").unwrap();
-        writeln!(out, "    _ecar_stack = _stack_top;").unwrap();
-        writeln!(out, "    _rom_mtrr_base = 0;").unwrap();
-        writeln!(out, "    _rom_mtrr_mask = 0;").unwrap();
-        if is_first_stage && platform == Platform::X86_64 {
-            out.push_str(x86_entry_page_tables(false));
-        }
-    }
-
-    if platform.is_x86() && is_first_stage {
-        let boot_block_addr = rom_origin + rom_length - 0x1000; // last 4K
-        let reset_addr = rom_origin + rom_length - 16;
-        writeln!(out).unwrap();
-        writeln!(
-            out,
-            "    /* x86: 16-bit/32-bit/64-bit entry code + reset vector */"
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "    .x86boot {boot_block_addr:#x} : AT({boot_block_addr:#x}) {{"
-        )
-        .unwrap();
-        writeln!(out, "        KEEP(*(.x86boot))").unwrap();
-        writeln!(out, "    }} > ROM").unwrap();
-        writeln!(out).unwrap();
-        writeln!(out, "    .reset {reset_addr:#x} : AT({reset_addr:#x}) {{").unwrap();
-        writeln!(out, "        KEEP(*(.reset))").unwrap();
-        writeln!(out, "    }} > ROM").unwrap();
-        writeln!(out).unwrap();
-        writeln!(out, "    _binary_end = .;").unwrap();
-        writeln!(
-            out,
-            "    ASSERT(_bootblock >= ORIGIN(ROM), \"x86 bootblock does not fit in ROM\")"
-        )
-        .unwrap();
-        writeln!(out, "    ASSERT(_data_load + SIZEOF(.data) <= _bootblock_top, \"x86 bootblock overlaps reset entry area\")")
-            .unwrap();
-    }
-
-    writeln!(out, "}}").unwrap();
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one argument per linker script parameter"
-)]
-fn generate_ram_layout(
-    out: &mut String,
-    ram_origin: u64,
-    ram_length: u64,
-    stack_size: u64,
-    heap_size: u64,
-    bss_origin: Option<u64>,
-    needs_egon_header: bool,
-    entry_section: &str,
-    platform: Platform,
-    has_x86_car: bool,
-    layout: Option<&crate::layout::EncodedLayout>,
-) {
-    if let Some(bss_addr) = bss_origin {
-        let code_length = bss_addr - ram_origin;
-        let rw_length = ram_length - code_length;
-
-        writeln!(out, "MEMORY\n{{").unwrap();
-        writeln!(
-            out,
-            "    CODE  (rwx) : ORIGIN = {ram_origin:#x}, LENGTH = {code_length:#x}"
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "    RWDATA (rwx) : ORIGIN = {bss_addr:#x}, LENGTH = {rw_length:#x}"
-        )
-        .unwrap();
-        writeln!(out, "}}\n").unwrap();
-
-        writeln!(out, "SECTIONS\n{{").unwrap();
-        if needs_egon_header {
-            write_allwinner_egon_section(out, "CODE");
-        } else {
-            write_discard_egon_header(out);
-        }
-        write_text_section(out, "CODE", entry_section);
-        if let Some(descriptor) = layout {
-            out.push_str(&layout_section(descriptor, "CODE"));
-        }
-        write_anchor_section(out, "CODE", platform, heap_size);
-        write_rodata_section(out, "CODE");
-        write_data_section(out, "CODE");
-        write_bss_section(out, "RWDATA");
-        write_page_tables_section(out, "RWDATA", platform);
-        write_heap(out, heap_size, "RWDATA");
-        write_stack(out, stack_size, "RWDATA");
-        write_x86_car_symbols(out, platform, has_x86_car);
-        writeln!(out, "}}").unwrap();
-    } else {
-        writeln!(out, "MEMORY\n{{").unwrap();
-        writeln!(
-            out,
-            "    RAM (rwx) : ORIGIN = {ram_origin:#x}, LENGTH = {ram_length:#x}"
-        )
-        .unwrap();
-        writeln!(out, "}}\n").unwrap();
-
-        writeln!(out, "SECTIONS\n{{").unwrap();
-        if needs_egon_header {
-            write_allwinner_egon_section(out, "RAM");
-        } else {
-            write_discard_egon_header(out);
-        }
-        write_text_section(out, "RAM", entry_section);
-        if let Some(descriptor) = layout {
-            out.push_str(&layout_section(descriptor, "RAM"));
-        }
-        write_anchor_section(out, "RAM", platform, heap_size);
-        write_rodata_section(out, "RAM");
-        write_data_section(out, "RAM");
-        write_bss_section(out, "RAM");
-        write_page_tables_section(out, "RAM", platform);
-        write_heap(out, heap_size, "RAM");
-        write_stack(out, stack_size, "RAM");
-        write_x86_car_symbols(out, platform, has_x86_car);
-        writeln!(out, "}}").unwrap();
-    }
 }
 
 /// The input section holding the code at `entry`, kept first in `.text`.
@@ -1595,12 +1052,8 @@ fn write_stack(out: &mut String, stack_size: u64, region: &str) {
 
 #[cfg(test)]
 mod tests {
-    use fstart_core::{
-        BoardBuildPolicy, FirmwareImageConfig, MemoryMap, MemoryRegion, MonolithicConfig, Platform,
-        RegionKind, SecurityConfig, SignatureAlgorithm, StageBuildConfig, StageLayout, hstr, hvec,
-    };
-
-    use super::{generate_linker_script, resolved_ram_stage};
+    use super::{RamStage, resolved_ram_stage};
+    use fstart_core::Platform;
 
     fn aspeed_xip(execution: Option<crate::plan::Span>) -> super::Xip {
         let span = |base, size| crate::plan::Span { base, size };
@@ -1645,96 +1098,47 @@ mod tests {
     use crate::plan::Span;
     use fstart_core::layout::RegionKind as LayoutKind;
 
-    fn sunxi_like_config() -> fstart_core::BoardConfig {
-        fstart_core::BoardConfig {
-            name: hstr("sunxi-test"),
-            platform: Platform::Armv7,
-            memory: MemoryMap {
-                regions: hvec([
-                    MemoryRegion {
-                        name: hstr("sram"),
-                        base: 0,
-                        size: 0x8000,
-                        kind: RegionKind::Ram,
-                    },
-                    MemoryRegion {
-                        name: hstr("dram"),
-                        base: 0x4000_0000,
-                        size: 0x4000_0000,
-                        kind: RegionKind::Ram,
-                    },
-                ]),
-                flash_layout: None,
-                car: None,
-            },
-            stages: StageLayout::MultiStage(hvec([
-                fstart_core::StageConfig {
-                    name: hstr("bootblock"),
-                    build: StageBuildConfig {
-                        load_next_stage: Some(hstr("main")),
-                        ..StageBuildConfig::default()
-                    },
-                    load_addr: 0,
-                    stack_size: 0x1000,
-                    heap_size: None,
-                    runs_from: fstart_core::RunsFrom::Ram,
-                    compression: fstart_core::Compression::None,
-                    data_addr: None,
-                },
-                fstart_core::StageConfig {
-                    name: hstr("main"),
-                    build: StageBuildConfig {
-                        verify_firmware: true,
-                        payload: true,
-                        fdt: true,
-                        ..StageBuildConfig::default()
-                    },
-                    load_addr: 0x4100_0000,
-                    stack_size: 0x10000,
-                    heap_size: None,
-                    runs_from: fstart_core::RunsFrom::Ram,
-                    compression: fstart_core::Compression::None,
-                    data_addr: None,
-                },
-            ])),
-            security: SecurityConfig {
-                signing_algorithm: SignatureAlgorithm::EcdsaP384,
-                required_digests: hvec([fstart_core::DigestAlgorithm::Sha256]),
-            },
-            payload: None,
-            microcode: None,
-            data_assets: heapless::Vec::new(),
-            file_assets: heapless::Vec::new(),
-            full_flash_image: false,
-            build: BoardBuildPolicy::default(),
-            acpi: None,
-            smbios: None,
-            smm: None,
+    const SRAM: Span = Span {
+        base: 0,
+        size: 0x8000,
+    };
+
+    fn descriptor(window: Span) -> EncodedLayout {
+        EncodedLayout::encode(
+            0,
+            &[
+                window.region(LayoutKind::Image),
+                window.region(LayoutKind::Writable),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn ram_stage(platform: Platform, window: Span, descriptor: &EncodedLayout) -> RamStage<'_> {
+        RamStage {
+            board: "ram-test",
+            platform,
             boot_hart_id: 0,
+            window,
+            stack_size: 0x1000,
+            heap_size: 0,
+            egon_head: false,
+            descriptor,
         }
     }
 
     #[test]
     fn heapless_scripts_define_no_heap_symbols() {
-        for platform in [
-            Platform::Armv7,
-            Platform::Aarch64,
-            Platform::Riscv64,
-            Platform::X86_64,
-        ] {
-            for heap in [None, Some(0), Some(4096)] {
-                let mut config = sunxi_like_config();
-                config.platform = platform;
-                let StageLayout::MultiStage(stages) = &mut config.stages else {
-                    unreachable!()
-                };
-                stages[0].heap_size = heap;
-                let script = generate_linker_script(
-                    &config,
-                    Some("bootblock"),
-                    crate::build_plan::BootImageFormat::AllwinnerEgon,
-                );
-                let has_heap = heap.unwrap_or(0) != 0;
+        let descriptor = descriptor(SRAM);
+        for platform in [Platform::Armv7, Platform::Aarch64, Platform::Riscv64] {
+            for heap_size in [0, 4096] {
+                let script = resolved_ram_stage(&RamStage {
+                    heap_size,
+                    ..ram_stage(platform, SRAM, &descriptor)
+                })
+                .unwrap()
+                .linker_script;
+                let has_heap = heap_size != 0;
                 assert_eq!(script.contains("_FSTART_HEAP ="), has_heap);
                 assert_eq!(script.contains("_FSTART_HEAP_SIZE ="), has_heap);
                 assert_eq!(script.contains(".fstart.heap (NOLOAD)"), has_heap);
@@ -1743,26 +1147,12 @@ mod tests {
     }
 
     #[test]
-    fn ram_stage_resolution_embeds_descriptor_and_expects_ram_window() {
-        let config = sunxi_like_config();
-        let sram = Span {
-            base: 0,
-            size: 0x8000,
-        };
-        let boot_descriptor = EncodedLayout::encode(
-            0,
-            &[
-                sram.region(LayoutKind::Image),
-                sram.region(LayoutKind::Writable),
-            ],
-        )
-        .unwrap();
-        let bootblock = resolved_ram_stage(
-            &config,
-            "bootblock",
-            &boot_descriptor,
-            crate::build_plan::BootImageFormat::AllwinnerEgon,
-        )
+    fn ram_stage_embeds_descriptor_and_expects_its_window() {
+        let boot_descriptor = descriptor(SRAM);
+        let bootblock = resolved_ram_stage(&RamStage {
+            egon_head: true,
+            ..ram_stage(Platform::Armv7, SRAM, &boot_descriptor)
+        })
         .unwrap();
         assert!(bootblock.linker_script.contains("ENTRY(_head_jump)"));
         assert!(bootblock.linker_script.contains("KEEP(*(.head.egon))"));
@@ -1771,157 +1161,32 @@ mod tests {
                 .linker_script
                 .contains(".fstart.layout : ALIGN(8)")
         );
-        assert_eq!(bootblock.memory, sram);
+        assert_eq!(bootblock.memory, SRAM);
         bootblock.expectations.validate().unwrap();
         assert_eq!(bootblock.expectations.entry, Some(0));
 
-        let main_window = Span {
+        let window = Span {
             base: 0x4100_0000,
-            size: 0x8000_0000 - 0x4100_0000,
+            size: 0x3f00_0000,
         };
-        let main_descriptor = EncodedLayout::encode(
-            1,
-            &[
-                main_window.region(LayoutKind::Image),
-                main_window.region(LayoutKind::Writable),
-            ],
-        )
-        .unwrap();
-        let main = resolved_ram_stage(
-            &config,
-            "main",
-            &main_descriptor,
-            crate::build_plan::BootImageFormat::AllwinnerEgon,
-        )
-        .unwrap();
+        let main_descriptor = descriptor(window);
+        let main =
+            resolved_ram_stage(&ram_stage(Platform::Armv7, window, &main_descriptor)).unwrap();
         assert!(main.linker_script.contains("ENTRY(_start)"));
         assert!(!main.linker_script.contains("KEEP(*(.head.egon))"));
-        assert_eq!(main.memory, main_window);
-        main.expectations.validate().unwrap();
-
-        // The descriptor is opt-in: legacy output has no layout section.
         assert!(
-            !generate_linker_script(
-                &config,
-                Some("bootblock"),
-                crate::build_plan::BootImageFormat::AllwinnerEgon
-            )
-            .contains(".fstart.layout")
+            main.linker_script
+                .contains("ORIGIN = 0x41000000, LENGTH = 0x3f000000")
         );
+        assert_eq!(main.memory, window);
     }
 
     #[test]
-    fn ram_stage_resolution_rejects_xip_flash_and_unknown_stages() {
-        let config = sunxi_like_config();
-        let descriptor = EncodedLayout::encode(
-            0,
-            &[Span {
-                base: 0,
-                size: 0x8000,
-            }
-            .region(LayoutKind::Image)],
-        )
-        .unwrap();
-        assert!(
-            resolved_ram_stage(
-                &config,
-                "postcar",
-                &descriptor,
-                crate::build_plan::BootImageFormat::AllwinnerEgon,
-            )
-            .unwrap_err()
-            .contains("unknown stage")
-        );
-        let mut xip = sunxi_like_config();
-        xip.memory
-            .regions
-            .push(MemoryRegion {
-                name: hstr("flash"),
-                base: 0x2000_0000,
-                size: 0x0200_0000,
-                kind: RegionKind::Rom,
-            })
-            .unwrap();
-        // The bootblock load address stays in SRAM, but any flash storage
-        // reservation keeps the XIP resolver authoritative.
-        assert!(
-            resolved_ram_stage(
-                &xip,
-                "bootblock",
-                &descriptor,
-                crate::build_plan::BootImageFormat::AllwinnerEgon
-            )
-            .unwrap_err()
-            .contains("XIP")
-        );
-        let mut x86 = sunxi_like_config();
-        x86.platform = Platform::X86_64;
-        assert!(
-            resolved_ram_stage(
-                &x86,
-                "bootblock",
-                &descriptor,
-                crate::build_plan::BootImageFormat::AllwinnerEgon
-            )
-            .unwrap_err()
-            .contains("x86")
-        );
-    }
-
-    #[test]
-    fn ram_loaded_ffs_reserves_its_build_policy_window() {
-        let config = fstart_core::BoardConfig {
-            name: hstr("qemu-sifive-u"),
-            platform: Platform::Riscv64,
-            memory: MemoryMap {
-                regions: hvec([MemoryRegion {
-                    name: hstr("dram"),
-                    base: 0x8000_0000,
-                    size: 0x4000_0000,
-                    kind: RegionKind::Ram,
-                }]),
-                flash_layout: None,
-                car: None,
-            },
-            stages: StageLayout::Monolithic(MonolithicConfig {
-                external: false,
-                build: StageBuildConfig {
-                    firmware_image: Some(FirmwareImageConfig {
-                        temp_ram_buffer: None,
-                    }),
-                    ..StageBuildConfig::default()
-                },
-                load_addr: 0x8000_0000,
-                stack_size: 0x4000,
-                heap_size: None,
-                data_addr: None,
-            }),
-            security: SecurityConfig {
-                signing_algorithm: SignatureAlgorithm::EcdsaP384,
-                required_digests: hvec([]),
-            },
-            payload: None,
-            microcode: None,
-            data_assets: heapless::Vec::new(),
-            file_assets: heapless::Vec::new(),
-            full_flash_image: false,
-            build: BoardBuildPolicy {
-                firmware_image: fstart_core::FirmwareImagePolicy::memory_mapped(
-                    0x8000_0000,
-                    0x1000_0000,
-                ),
-                ..BoardBuildPolicy::default()
-            },
-            acpi: None,
-            smbios: None,
-            smm: None,
-            boot_hart_id: 0,
-        };
-
-        let script =
-            generate_linker_script(&config, None, crate::build_plan::BootImageFormat::None);
-        assert!(script.contains("RWDATA (rwx) : ORIGIN = 0x90000000"));
-        assert!(script.contains(".bss (NOLOAD) : ALIGN(8) {"));
+    fn ram_stage_rejects_x86() {
+        let descriptor = descriptor(SRAM);
+        for platform in [Platform::X86, Platform::X86_64] {
+            assert!(resolved_ram_stage(&ram_stage(platform, SRAM, &descriptor)).is_err());
+        }
     }
 
     #[test]

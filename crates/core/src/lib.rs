@@ -74,7 +74,7 @@ pub use smm::{CorebootSmmCompat, SmmConfig};
 #[cfg(feature = "host")]
 pub use stage::{
     FirmwareImageConfig, MonolithicConfig, MpBuildConfig, RunsFrom, StageBuildConfig, StageConfig,
-    StageLayout, effective_stage_load_addr,
+    StageLayout,
 };
 pub use stage::{POSTCAR_STAGE_NAME, TempRamBuffer};
 pub use typed::{Io8, Io16, IoAddr, Irq, Mmio8, Mmio16, Mmio32, Mmio64, MmioAddr, io16, mmio32};
