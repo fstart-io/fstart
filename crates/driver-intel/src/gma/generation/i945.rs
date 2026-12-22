@@ -258,7 +258,9 @@ fn enable_port(mmio: &Mmio, port: Port, pipe: Pipe, mode: Mode) -> Result<(), Gm
             Ok(())
         }
         Port::Vga => {
-            g45::apply_port_op(mmio, LegacyPortPlan::for_port(port, pipe, mode)?.enable);
+            LegacyPortPlan::for_port(port, pipe, mode)?
+                .enable
+                .apply(mmio);
             Ok(())
         }
         _ => Err(GmaError::UnsupportedPort),

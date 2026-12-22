@@ -15,7 +15,7 @@ use crate::gma::error::GmaError;
 use crate::gma::mmio::{Mmio, delay_us};
 use crate::gma::mode::Mode;
 use crate::gma::port::{
-    GmchDpLinkConfig, PortRegisterOp, dp_enable_op, dp_idle_op, dp_off_op, dp_signal_levels_op,
+    GmchDpLinkConfig, dp_enable_op, dp_idle_op, dp_off_op, dp_signal_levels_op,
     dp_training_pattern_op,
 };
 use crate::gma::types::{Pipe, Port};
@@ -357,7 +357,7 @@ fn train_gmch_dp_once(
     mode: Mode,
     config: DpLinkConfig,
 ) -> Result<(), GmaError> {
-    apply_port_op(mmio, dp_enable_op(port, pipe, mode, config.gmch())?);
+    dp_enable_op(port, pipe, mode, config.gmch())?.apply(mmio);
     let writes = sink_link_config_writes(config);
     gmch_native_aux_write(
         mmio,
@@ -379,7 +379,7 @@ fn train_gmch_dp_once(
     set_source_and_sink_training(mmio, port, TrainingPattern::Pattern1, initial, config)?;
     let train_set = clock_recovery_loop(
         &mut |levels| {
-            apply_port_op(mmio, dp_signal_levels_op(port, levels)?);
+            dp_signal_levels_op(port, levels)?.apply(mmio);
             let lane = levels.encode(max_voltage_swing(), max_pre_emphasis(levels));
             let data = [lane; 4];
             gmch_native_aux_write(
@@ -397,7 +397,7 @@ fn train_gmch_dp_once(
     channel_equalization(
         &mut |pattern, levels| set_source_and_sink_training(mmio, port, pattern, levels, config),
         &mut |levels| {
-            apply_port_op(mmio, dp_signal_levels_op(port, levels)?);
+            dp_signal_levels_op(port, levels)?.apply(mmio);
             let lane = levels.encode(max_voltage_swing(), max_pre_emphasis(levels));
             let data = [lane; 4];
             gmch_native_aux_write(
@@ -605,7 +605,7 @@ fn clear_sink_and_source_training(
         train_set,
         config.lane_count,
     )?;
-    apply_port_op(mmio, dp_training_pattern_op(port, TrainingPattern::None)?);
+    dp_training_pattern_op(port, TrainingPattern::None)?.apply(mmio);
     Ok(())
 }
 
@@ -960,8 +960,8 @@ fn set_source_and_sink_training(
     train_set: TrainSet,
     config: DpLinkConfig,
 ) -> Result<(), GmaError> {
-    apply_port_op(mmio, dp_training_pattern_op(port, pattern)?);
-    apply_port_op(mmio, dp_signal_levels_op(port, train_set)?);
+    dp_training_pattern_op(port, pattern)?.apply(mmio);
+    dp_signal_levels_op(port, train_set)?.apply(mmio);
     set_sink_training(mmio, port, pattern, train_set, config.lane_count)
 }
 
@@ -984,20 +984,9 @@ fn read_link_status(mmio: &Mmio, port: Port) -> Result<LinkStatus, GmaError> {
 }
 
 fn dp_failure_off(mmio: &Mmio, port: Port) -> Result<(), GmaError> {
-    apply_port_op(mmio, dp_idle_op(port)?);
-    apply_port_op(mmio, dp_off_op(port)?);
+    dp_idle_op(port)?.apply(mmio);
+    dp_off_op(port)?.apply(mmio);
     Ok(())
-}
-
-fn apply_port_op(mmio: &Mmio, op: PortRegisterOp) {
-    match op {
-        PortRegisterOp::Write { register, value } => mmio.write32(register, value),
-        PortRegisterOp::Update {
-            register,
-            mask_unset,
-            mask_set,
-        } => mmio.update32(register, mask_unset, mask_set),
-    }
 }
 
 const fn max_voltage_swing() -> VoltageSwing {

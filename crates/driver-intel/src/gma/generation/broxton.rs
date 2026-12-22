@@ -10,7 +10,6 @@
 use crate::gma::error::GmaError;
 use crate::gma::generation::{GenerationOps, sealed};
 use crate::gma::gtt;
-use crate::gma::mmio::Mmio;
 use crate::gma::port::PortRegisterOp;
 use crate::gma::regs::{
     BXT_PORT_PCS_DW12, BXT_PORT_PLL_EBB0, BXT_PORT_PLL_EBB4, BXT_PORT_PLL_ENABLE, BXT_PORT_PLL0,
@@ -36,17 +35,6 @@ fn map_gtt(ctx: &crate::gma::GmaContext<'_>) -> Result<(), GmaError> {
     gtt::map_surface_to_stolen(ctx.resources, ctx.config.cpu, &ctx.surface)?;
     gtt::flush_gfx(&ctx.mmio());
     Ok(())
-}
-
-fn apply_port_op(mmio: &mut Mmio, op: PortRegisterOp) {
-    match op {
-        PortRegisterOp::Write { register, value } => mmio.write32(register, value),
-        PortRegisterOp::Update {
-            register,
-            mask_unset,
-            mask_set,
-        } => mmio.update32(register, mask_unset, mask_set),
-    }
 }
 
 /// Broxton DPLL selected from a DDI port.
