@@ -71,20 +71,15 @@ fn install_image(
     if locator.image_offset != 0 || !locator.validate(firmware_size) {
         return Err(ServiceError::InvalidParam);
     }
-    let firmware = fstart_stage::fixed_helpers::MemoryMappedFfs::new(
-        firmware_base,
-        // Legacy QEMU consumers retain their existing full-window contract;
-        // only the fixed-layout virt flows and their consumers switch together.
-        usize::try_from(if packed {
-            locator.image_size
-        } else {
-            firmware_size
-        })
-        .map_err(|_| ServiceError::InvalidParam)?,
-    );
-    firmware.mount()?;
-    // Authenticate the boot root and retain its exact directory bytes in RAM.
-    firmware.verify()
+    // Legacy QEMU consumers retain their existing full-window contract;
+    // only the fixed-layout virt flows and their consumers switch together.
+    let size = if packed {
+        locator.image_size
+    } else {
+        firmware_size
+    };
+    // SAFETY: the machine maps its firmware flash there for the whole stage.
+    unsafe { fstart_stage::ffs::mount_mapped(firmware_base, size) }
 }
 
 /// Static-RAM boot setup for machines whose boot ABI supplies no DTB.

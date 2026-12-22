@@ -5,7 +5,7 @@
 
 #![no_std]
 
-#[cfg(feature = "payload-uefi")]
+#[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
 extern crate alloc;
 #[cfg(feature = "stage")]
 extern crate ufmt;

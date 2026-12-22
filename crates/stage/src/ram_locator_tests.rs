@@ -3,8 +3,7 @@
 //! no other test publishes a locator.
 
 use crate::{
-    anchor, directory,
-    fixed_helpers::MemoryMappedFfs,
+    anchor, directory, ffs,
     heap::{boxed::Box, vec},
 };
 use fstart_core::{
@@ -79,13 +78,15 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
         microcode_size: 16.into(),
         ..LocatorBlock::placeholder()
     };
-    let media = MemoryMappedFfs::new(image.as_ptr() as u64, image.len());
+    // SAFETY: `image` is leaked, so it stays readable; the reference is this
+    // test's own.
+    let mount = || unsafe {
+        let media = MemoryMapped::from_raw_addr(image.as_ptr() as u64, image.len());
+        ffs::mount_trusted(media, reference)
+    };
     assert!(anchor::locator_bytes().is_empty());
-    assert!(matches!(media.mount(), Err(ServiceError::NotInitialized)));
-    assert!(
-        ffs_context::memory_mapped().is_none(),
-        "failed mount must not publish"
-    );
+    assert!(matches!(mount(), Err(ServiceError::NotInitialized)));
+    assert!(ffs::mounted().is_none(), "failed mount must not publish");
 
     let _load_state = directory::lock_load_state();
     // SAFETY: the asset reader allocates its own output. No physical RAM
@@ -101,25 +102,21 @@ fn ram_import_is_required_before_mount_and_asset_consumers_work_after_it() {
         )
         .unwrap();
     }
-    // SAFETY: isolated single-threaded predecessor import, known immutable
-    // image/directory, exactly as the Intel metadata phases require.
-    unsafe {
-        anchor::install_locator(locator, image.len() as u64).unwrap();
-        let source = MemoryMapped::from_raw_addr(image.as_ptr() as u64, image.len());
-        directory::install_directory_context(&source, reference).unwrap();
-    }
+    // SAFETY: isolated single-threaded predecessor import.
+    unsafe { anchor::install_locator(locator, image.len() as u64) }.unwrap();
+    assert!(ffs::mounted().is_none(), "a locator alone does not mount");
+    mount().unwrap();
     assert!(
-        ffs_context::memory_mapped().is_none(),
-        "import does not mount implicitly"
+        matches!(mount(), Err(ServiceError::InvalidParam)),
+        "a stage mounts once"
     );
-    media.mount().unwrap();
-    let context = ffs_context::memory_mapped().expect("mounted inherited context");
-    // SAFETY: recorded image and inherited locator are immutable statics.
-    let inherited = unsafe { context.anchor_bytes() };
-    let reference = unsafe { fstart_core::ffs::LocatorRef::read_volatile(inherited) }.unwrap();
-    let reader = fstart_ffs::FfsReader::new(unsafe { context.image_bytes() });
+    let mounted = ffs::mounted().expect("mounted inherited context").media();
+    // SAFETY: the inherited locator is an immutable static.
+    let inherited =
+        unsafe { fstart_core::ffs::LocatorRef::read_volatile(anchor::locator_bytes()) }.unwrap();
+    let reader = fstart_ffs::FfsReader::new(mounted.map(0, mounted.size()).unwrap());
     assert_eq!(
-        reader.intel_microcode(reference),
+        reader.intel_microcode(inherited),
         Some(microcode.as_slice())
     );
     assert_eq!(

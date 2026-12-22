@@ -130,10 +130,13 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
             .and_then(|windows| windows.iter().find(|w| w.start == config.ram_base))
             .map_or(0, |window| window.size);
         let memory = [E820Entry::new(config.ram_base, ram, E820Kind::Ram)];
-        let image = fstart_core::services::ffs_context::memory_mapped()
+        let image = fstart_stage::ffs::mounted()
+            .and_then(|ffs| ffs.media().map(0, ffs.media().size()))
             .unwrap_or_else(|| fail("boot media"));
-        let mut description =
-            Description::new(&memory, Range::new(image.image_base, image.image_size));
+        let mut description = Description::new(
+            &memory,
+            Range::new(image.as_ptr() as u64, image.len() as u64),
+        );
         description.console = Some(self.console);
         description.device_tree = Some(self.dtb);
         // The AArch64 stage runs from RAM, so its UEFI payload keeps the

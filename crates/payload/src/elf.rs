@@ -31,12 +31,7 @@ impl ElfPayload {
 }
 
 fn load_payload() -> Result<u64, &'static str> {
-    let context = ffs_context::memory_mapped().ok_or("no mounted boot media")?;
-    let size = usize::try_from(context.image_size).map_err(|_| "boot media too large")?;
-    // SAFETY: the mainstage published this mapped, verified firmware window.
-    let media = unsafe {
-        fstart_core::services::boot_media::MemoryMapped::from_raw_addr(context.image_base, size)
-    };
+    let ffs = fstart_stage::ffs::mounted().ok_or("no mounted FFS")?;
     // The payload is platform firmware from the signed image: PCR 0, as it
     // loads.
     let measurement = fstart_stage::boot::Measurement {
@@ -48,7 +43,7 @@ fn load_payload() -> Result<u64, &'static str> {
             base: 0,
         },
     };
-    fstart_stage::load_ffs_file_measured(&media, FileType::Payload, &measurement)
+    ffs.load_file(FileType::Payload, &measurement)
         .ok_or("payload load or verification failed")
 }
 

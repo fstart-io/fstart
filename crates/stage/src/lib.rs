@@ -45,6 +45,8 @@ pub use fdt_workspace::{configure_fdt_workspace, copy_fdt_to_workspace, fdt_work
 #[cfg(feature = "ffs")]
 pub mod directory;
 #[cfg(feature = "ffs")]
+pub mod ffs;
+#[cfg(feature = "ffs")]
 mod loaded;
 #[cfg(feature = "bootstrap")]
 pub mod root;
@@ -71,11 +73,7 @@ mod ram_locator_tests;
 #[cfg(feature = "ffs")]
 mod ffs_helpers;
 #[cfg(feature = "ffs")]
-pub(crate) use ffs_helpers::load_file_segments_from_media;
-#[cfg(feature = "ffs")]
-pub use ffs_helpers::{
-    ffs_asset_descriptor, has_ffs_asset, load_ffs_file_measured, microcode_blob,
-};
+pub use ffs_helpers::{ffs_asset_descriptor, has_ffs_asset, microcode_blob};
 
 pub mod anchor;
 pub use anchor::{fstart_trust_bytes, locator_bytes};

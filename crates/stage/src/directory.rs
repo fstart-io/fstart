@@ -1,6 +1,7 @@
-//! Mainstage-owned, immutable directory cache. Never initialized in CAR/SPL.
-//! Only its small pointer resides in static storage; the bytes are allocated
-//! once in DRAM, authenticated before parsing, and never reread from media.
+//! The authenticated FFS directory and the mainstage's load policy. Never
+//! used in CAR/SPL. The directory's bytes are allocated once in DRAM,
+//! authenticated before parsing, and never reread from media;
+//! [`crate::ffs::MountedFfs`] owns them.
 use crate::boot::{Codec, LoadError, MemoryPolicy, MemoryWindow, read_exact};
 use crate::heap::{boxed::Box, vec::Vec};
 use fstart_core::services::BootMedia;
@@ -17,8 +18,6 @@ mod tests;
 
 pub struct VerifiedDirectory {
     bytes: Vec<u8>,
-    reference: DirectoryRef,
-    image_size: usize,
 }
 
 impl VerifiedDirectory {
@@ -43,134 +42,12 @@ impl VerifiedDirectory {
             .verify_bytes(&bytes)
             .map_err(|_| ReaderError::DigestMismatch)?;
         DirectoryView::parse(&bytes)?;
-        Ok(Self {
-            bytes,
-            reference,
-            image_size: media.size(),
-        })
+        Ok(Self { bytes })
     }
 
     pub fn view(&self) -> Result<DirectoryView<'_>, ReaderError> {
         DirectoryView::parse(&self.bytes)
     }
-}
-
-static DIRECTORY: AtomicPtr<VerifiedDirectory> = AtomicPtr::new(core::ptr::null_mut());
-
-/// Cross-check a linked writable reservation against the authenticated,
-/// predecessor-imported directory. This never supplies a writer's bounds.
-pub fn matches_raw_reservation(name: &str, offset: u32, size: u32, fill: u8) -> bool {
-    let pointer = DIRECTORY.load(Ordering::Acquire);
-    // SAFETY: imported directories are immutable and live through OS handoff.
-    let Some(directory) = (unsafe { pointer.as_ref() }) else {
-        return false;
-    };
-    directory
-        .view()
-        .and_then(|view| view.raw_region(name))
-        .ok()
-        .flatten()
-        == Some((offset, size, fill))
-}
-
-/// Import a trusted predecessor's directory reference into stable mainstage RAM.
-/// No root signature or self-check is performed. Repeat installation is only
-/// accepted for the same image size/reference, and never rereads directory bytes.
-///
-/// # Safety
-/// Called only after DRAM/allocator initialization, with a reference received
-/// through a protected execution/handoff chain. The heap and directory must
-/// remain protected from DMA and all subsequent loader writes. A new slot/image
-/// attempt requires a fresh stage context, not silently replacing this cache.
-pub unsafe fn install_directory_context(
-    media: &(impl BootMedia + ?Sized),
-    reference: DirectoryRef,
-) -> Result<(), ReaderError> {
-    if let Some(existing) = context() {
-        return if existing.reference == reference && existing.image_size == media.size() {
-            Ok(())
-        } else {
-            Err(ReaderError::DigestMismatch)
-        };
-    }
-    let directory = Box::new(VerifiedDirectory::open(media, reference)?);
-    let pointer = Box::into_raw(directory);
-    if DIRECTORY
-        .compare_exchange(
-            core::ptr::null_mut(),
-            pointer,
-            Ordering::Release,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        // SAFETY: publication failed; this allocation remains exclusively ours.
-        unsafe {
-            drop(Box::from_raw(pointer));
-        }
-        return Err(ReaderError::CannotVerifyInPlace);
-    }
-    fstart_core::services::ffs_context::install_verified_asset_reader(read_verified_asset);
-    Ok(())
-}
-
-/// Mainstage service compatibility: reuse predecessor context, or authenticate
-/// one root when this stage owns the initial verification boundary. Must only
-/// be called after DRAM and allocator initialization, never in CAR/SPL.
-pub(crate) fn ensure_context(
-    anchor_data: &[u8],
-    media: &(impl BootMedia + ?Sized),
-) -> Result<(), ReaderError> {
-    if context().is_some() {
-        return view(media).map(|_| ());
-    }
-    let root = crate::root::authenticate_boot_root(anchor_data, media).map_err(|e| {
-        use fstart_ffs::root::RootError as R;
-        let why = match e {
-            R::InvalidFormat => "invalid format",
-            R::UnsupportedVersion => "unsupported version",
-            R::OutOfBounds => "out of bounds",
-            R::PolicyRejected => "policy rejected",
-            R::SignatureInvalid => "signature invalid",
-            R::UnsupportedAlgorithm => "unsupported algorithm",
-            R::DigestMismatch => "digest mismatch",
-        };
-        fstart_log::error!("ffs: boot root rejected: {}", why);
-        ReaderError::SignatureInvalid
-    })?;
-    fstart_log::info!("boot profile: development integrity; rollback not enforced");
-    // SAFETY: fixed-flow mainstage services run after DRAM initialization; the
-    // reference was just authenticated against this stage's embedded anchor.
-    unsafe { install_directory_context(media, *root.directory()) }.inspect_err(|_| {
-        fstart_log::error!("ffs: directory context not installed");
-    })
-}
-
-fn read_verified_asset(name: &str) -> Option<&'static [u8]> {
-    let context = fstart_core::services::ffs_context::memory_mapped()?;
-    let size = usize::try_from(context.image_size).ok()?;
-    // SAFETY: platform mount publishes its lifetime-long mapped firmware window.
-    // The returned asset will own RAM bytes, not borrow that mutable medium.
-    let media = unsafe {
-        fstart_core::services::boot_media::MemoryMapped::from_raw_addr(context.image_base, size)
-    };
-    crate::ffs_helpers::read_asset(&media, name)
-}
-
-fn context() -> Option<&'static VerifiedDirectory> {
-    // SAFETY: pointers are published only after initialization, never freed or
-    // mutated, and installations require permanently reserved DRAM ownership.
-    unsafe { DIRECTORY.load(Ordering::Acquire).as_ref() }
-}
-
-pub(crate) fn view(
-    media: &(impl BootMedia + ?Sized),
-) -> Result<DirectoryView<'static>, ReaderError> {
-    let directory = context().ok_or(ReaderError::CannotVerifyInPlace)?;
-    if directory.image_size != media.size() {
-        return Err(ReaderError::OutOfBounds);
-    }
-    directory.view()
 }
 
 struct OwnedPolicy {

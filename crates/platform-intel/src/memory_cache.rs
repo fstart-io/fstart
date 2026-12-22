@@ -433,7 +433,9 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     store: &fstart_store::Store,
 ) -> Result<(), ServiceError> {
     use fstart_driver_intel::southbridge::spi::FlashExtent;
-    if !fstart_stage::directory::matches_raw_reservation("mrc-cache", 0, EXTENT_SIZE, 0xff) {
+    if !fstart_stage::ffs::mounted()
+        .is_some_and(|ffs| ffs.has_raw_region("mrc-cache", 0, EXTENT_SIZE, 0xff))
+    {
         return Err(ServiceError::InvalidParam);
     }
     // The bootblock publishes a record only after training; a replayed boot
