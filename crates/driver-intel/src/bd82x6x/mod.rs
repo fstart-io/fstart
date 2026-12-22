@@ -39,7 +39,9 @@ pub use me::MeStateGuard;
 
 /// Fixed southbridge resources (coreboot `pch.h` and Kconfig defaults).
 pub const DEFAULT_PMBASE: u16 = 0x0500;
-pub const DEFAULT_GPIOBASE: u16 = 0x0480;
+/// Behind the 128 bytes at [`DEFAULT_PMBASE`]. The 128 bytes at ICH7's 0x480
+/// would cover the ELCR at 0x4d0, which the GPIO block then hides.
+pub const DEFAULT_GPIOBASE: u16 = 0x0580;
 pub const DEFAULT_SMBUS_BASE: u16 = 0x0400;
 pub const DEFAULT_RCBA: u64 = 0xfed1_c000;
 pub const HPET_BASE: u64 = 0xfed0_0000;
@@ -357,7 +359,7 @@ impl IntelBd82x6x {
     /// The GPIO controller, for board code to take the pins it wires.
     #[must_use]
     pub const fn gpio(&self) -> IchGpio {
-        IchGpio::new(self.config.gpiobase)
+        IchGpio::pch(self.config.gpiobase)
     }
 
     fn lpc() -> EcamDevice {

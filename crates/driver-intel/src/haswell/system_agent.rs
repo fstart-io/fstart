@@ -79,8 +79,8 @@ impl PchResources {
     pub const TRADITIONAL: Self = Self {
         rcba_base: 0xfed1_c000,
         pm_base: 0x500,
-        pm_size: 256,
-        gpio_base: 0x480,
+        pm_size: 128,
+        gpio_base: 0x580,
         gpio_size: 128,
         gpio_fixed: false,
     };

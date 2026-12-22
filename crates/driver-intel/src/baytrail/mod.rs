@@ -66,6 +66,11 @@ pub const ACPI_BASE: u16 = 0x0400;
 pub const ACPI_SIZE: u16 = 0x80;
 /// Legacy GPIO I/O (GBASE).
 pub const GPIO_BASE: u16 = 0x0500;
+/// The south core and suspend GPIO banks at [`GPIO_BASE`], 128 bytes each.
+pub(crate) const GPIO_IO: crate::southbridge::IoBlock = crate::southbridge::IoBlock {
+    base: GPIO_BASE,
+    size: 0x100,
+};
 pub const GPIO_SIZE: u16 = 0x100;
 /// SMBus host I/O.
 pub const SMBUS_BASE: u16 = 0xefa0;

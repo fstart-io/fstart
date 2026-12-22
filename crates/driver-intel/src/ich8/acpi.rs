@@ -14,6 +14,7 @@ use fstart_acpi::pci_root::adr;
 use fstart_acpi_macros::acpi_dsl;
 
 use super::*;
+use crate::southbridge::IoBlock;
 use crate::southbridge::acpi as acpi_fragments;
 
 const LAPIC_BASE: u64 = 0xFEE0_0000;
@@ -190,8 +191,8 @@ impl SouthbridgeAcpi for IntelIch8 {
         }
         .into();
         lpcb.extend_from_slice(&acpi_fragments::legacy_isa_children(
-            ich8::DEFAULT_PMBASE,
-            ich8::DEFAULT_GPIOBASE,
+            IoBlock::pm(ich8::DEFAULT_PMBASE),
+            self.gpio().io(),
         ));
         lpcb.extend_from_slice(&acpi_fragments::pci_irq_links(&config.pirq_routing));
         lpcb.extend_from_slice(&acpi_fragments::ps2_controller_nodes());

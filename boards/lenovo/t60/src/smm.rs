@@ -16,7 +16,7 @@ fn ec_channel() -> Ec {
     })
 }
 fn dock_command(command: u8) -> Option<u8> {
-    let legacy = !IchGpio::new(fstart_driver_intel::ich7::DEFAULT_GPIOBASE as u16)
+    let legacy = !IchGpio::ich(fstart_driver_intel::ich7::DEFAULT_GPIOBASE as u16)
         .get(dock::LEGACY_MODULE_GPIO as u8);
     dock::smm_dock_command(ec_channel(), command, legacy)
 }

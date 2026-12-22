@@ -447,7 +447,7 @@ impl IntelIch9 {
     /// Pad configuration is chipset config, applied before the console.
     #[must_use]
     pub const fn gpio(&self) -> IchGpio {
-        IchGpio::new(ich9::DEFAULT_GPIOBASE)
+        IchGpio::ich(ich9::DEFAULT_GPIOBASE)
     }
 
     fn lpc(&self) -> ecam::EcamDevice {
@@ -543,7 +543,7 @@ impl IntelIch9 {
     }
 
     fn setup_gpios(&self) {
-        let gpio = IchGpio::new(ich9::DEFAULT_GPIOBASE);
+        let gpio = IchGpio::ich(ich9::DEFAULT_GPIOBASE);
         gpio.setup(&self.config.gpio);
     }
 

@@ -717,7 +717,7 @@ impl PendingSmi {
         match state {
             3 => {
                 if policy.dram_reset_gate != 0xff {
-                    super::gpio_ich::IchGpio::new(policy.gpio_base)
+                    super::gpio_ich::IchGpio::pch(policy.gpio_base)
                         .output(policy.dram_reset_gate, false);
                 }
                 // SAFETY: SMM owns the CPU; caches are on.
