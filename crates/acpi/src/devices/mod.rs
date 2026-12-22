@@ -197,44 +197,62 @@ pub fn i8042_aml(
     keyboard_irq: u8,
     mouse_irq: Option<u8>,
 ) -> Vec<u8> {
-    fn with_irq(mut bytes: Vec<u8>, irq: u8) -> Vec<u8> {
-        assert!(irq < 16, "invalid ISA IRQ");
-        let descriptor = bytes
-            .windows(4)
-            .position(|w| w[0..3] == [0x23, 1, 0])
-            .expect("i8042 IRQ descriptor");
-        bytes[descriptor + 1..descriptor + 3].copy_from_slice(&(1u16 << irq).to_le_bytes());
-        bytes
-    }
-    let keyboard = fstart_acpi_macros::acpi_dsl! {
-        Device("PS2K") {
-            Name("_HID", EisaId("PNP0303"));
-            Name("_CID", EisaId("PNP030B"));
-            Name("_UID", 0u32);
-            Name("_CRS", ResourceTemplate {
-                IO(#{word data_port}, #{word data_port}, 0x01u8, 0x01u8);
-                IO(#{word command_port}, #{word command_port}, 0x01u8, 0x01u8);
-                IRQ(Edge, ActiveHigh, Exclusive, 0u8);
-            });
-            Method("_STA", 0, NotSerialized) { Return(0x0Fu32); }
-        }
-    };
-    let mut aml = with_irq(keyboard.into(), keyboard_irq);
+    i8042_aml_with_ids(
+        [data_port, command_port],
+        keyboard_irq,
+        mouse_irq,
+        ["PNP0303", "PNP0F13"],
+    )
+}
+
+/// [`i8042_aml`] with the EISA IDs of the keyboard and the mouse (coreboot
+/// `CONFIG_PS2K_EISAID` and `CONFIG_PS2M_EISAID`), such as a ThinkPad's
+/// `LEN0018` TrackPoint. Both stay compatible with the standard devices.
+pub fn i8042_aml_with_ids(
+    [data_port, command_port]: [u16; 2],
+    keyboard_irq: u8,
+    mouse_irq: Option<u8>,
+    [keyboard_hid, mouse_hid]: [&str; 2],
+) -> Vec<u8> {
+    let mut aml = ps2_device(
+        "PS2K",
+        keyboard_hid,
+        "PNP030B",
+        &[data_port, command_port],
+        keyboard_irq,
+    );
     if let Some(irq) = mouse_irq {
-        aml.extend(with_irq(
-            fstart_acpi_macros::acpi_dsl! {
-                Device("PS2M") {
-                    Name("_HID", EisaId("PNP0F13"));
-                    Name("_UID", 0u32);
-                    Name("_CRS", ResourceTemplate { IRQ(Edge, ActiveHigh, Exclusive, 0u8); });
-                    Method("_STA", 0, NotSerialized) { Return(0x0Fu32); }
-                }
-            }
-            .into(),
-            irq,
-        ));
+        aml.extend(ps2_device("PS2M", mouse_hid, "PNP0F13", &[], irq));
     }
     aml
+}
+
+fn ps2_device(name: &str, hid: &str, cid: &str, ports: &[u16], irq: u8) -> Vec<u8> {
+    assert!(irq < 16, "invalid ISA IRQ");
+    let mut resources = Vec::new();
+    for &port in ports {
+        IO::new(port, port, 1, 1).to_aml_bytes(&mut resources);
+    }
+    // IRQ descriptor: a mask of the lines, then edge, active high, exclusive.
+    let [low, high] = (1u16 << irq).to_le_bytes();
+    resources.extend([0x23, low, high, 0x01]);
+
+    let (hid, cid) = (crate::eisa_id(hid), crate::eisa_id(cid));
+    let mut body: Vec<u8> = fstart_acpi_macros::acpi_dsl! {
+        Name("_HID", #{dword hid});
+        Name("_CID", #{dword cid});
+        Name("_UID", 0u32);
+    }
+    .into();
+    Name::new(
+        "_CRS".into(),
+        &ResourceTemplate::new(vec![&crate::RawAml(&resources)]),
+    )
+    .to_aml_bytes(&mut body);
+    body.extend_from_slice(&fstart_acpi_macros::acpi_dsl! {
+        Method("_STA", 0, NotSerialized) { Return(0x0Fu32); }
+    });
+    crate::aml_linker::device_vec(name, &body).expect("PS/2 device emission")
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +453,24 @@ impl PcieRootAcpi<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_that_looks_like_an_irq_descriptor_stays_an_id() {
+        // AAC0100 encodes as 04 23 01 00, with an IRQ descriptor's first bytes.
+        let id = crate::eisa_id("AAC0100").to_le_bytes();
+        let aml = i8042_aml_with_ids([0x60, 0x64], 1, Some(12), ["AAC0100", "AAC0100"]);
+        let count = |bytes: &[u8]| aml.windows(bytes.len()).filter(|w| *w == bytes).count();
+        assert_eq!(id, [0x04, 0x23, 0x01, 0x00]);
+        assert_eq!(count(&id), 2);
+        assert_eq!(count(&[0x23, 0x02, 0x00, 0x01]), 1);
+        assert_eq!(count(&[0x23, 0x00, 0x10, 0x01]), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "three capital letters")]
+    fn a_lower_case_id_is_refused() {
+        let _ = crate::eisa_id("len0071");
+    }
 
     #[test]
     fn generic_device_uses_explicit_irq_attributes() {

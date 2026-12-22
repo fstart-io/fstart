@@ -64,22 +64,11 @@ pub fn x201_mainboard_dsdt_aml(bluetooth: bool, digitizer: bool) -> Vec<u8> {
         has_bluetooth: bluetooth,
         ..crate::config::X201_H8
     };
-    let mut aml = dsdt_aml::<IronlakeIbexPeak>(
+    dsdt_aml::<IronlakeIbexPeak>(
         &h8,
         fstart_platform_intel::ironlake::IBEXPEAK_GPIOBASE,
         digitizer,
-    );
-    // Kconfig PS2K_EISAID/PS2M_EISAID: the TrackPoint is LEN0018.
-    aml.extend(
-        fstart_acpi::aml_linker::scope_vec(
-            IronlakeIbexPeak::LPC.as_str(),
-            &fstart_driver_intel::southbridge::acpi::ps2_controller_nodes_with(
-                "PNP0303", "LEN0018",
-            ),
-        )
-        .expect("X201 PS/2 emission"),
-    );
-    aml
+    )
 }
 
 /// Board DSDT (coreboot x201 `dsdt.asl`, `acpi/*.asl`): the H8 surface with

@@ -76,23 +76,14 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
     out.extend(crate::h8_acpi::dsdt_aml_with_brightness::<N>(
         &h8, brightness,
     ));
-    // These are EC-hosted PS/2 devices, not nonexistent NSC KBC LDNs.
-    // ICH8 already emits these two nodes; ICH7 boards need them here.
-    let mut lpc = if model == super::Model::T61 {
-        Vec::new()
-    } else {
-        fstart_acpi::devices::i8042_aml(0x60, 0x64, 1, Some(12))
-    };
-    lpc.extend(
-        fstart_acpi::devices::GenericAcpi {
-            name: "DRES",
-            hid: "PNP0C02",
-            resources: &super::dock::FIRMWARE_RESOURCES,
-            gsiv: None,
-            interrupt_flags: Default::default(),
-        }
-        .dsdt_aml(),
-    );
+    let lpc = fstart_acpi::devices::GenericAcpi {
+        name: "DRES",
+        hid: "PNP0C02",
+        resources: &super::dock::FIRMWARE_RESOURCES,
+        gsiv: None,
+        interrupt_flags: Default::default(),
+    }
+    .dsdt_aml();
     out.extend(
         fstart_acpi::aml_linker::scope_vec(N::LPC.as_str(), &lpc).expect("T6 LPC resources"),
     );

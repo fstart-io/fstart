@@ -833,6 +833,9 @@ pub struct H8Config {
     pub extended_fn_layout: bool,
     /// Hotkey hub EISAID ("IBM0068" on all models up to *61; "LEN0068" later).
     pub hkey_eisaid: &'static str,
+    /// EISA IDs of the keyboard and the TrackPoint behind the EC's i8042
+    /// (coreboot `PS2K_EISAID` and `PS2M_EISAID`).
+    pub ps2_eisaids: [&'static str; 2],
     /// Critical temperature in degrees Celsius reported by `\TCRT`
     /// (0 lets the ASL fallback to 127 apply).
     pub critical_temp_celsius: u32,
@@ -876,6 +879,7 @@ impl H8Config {
             alt_fn_f2f3_layout: false,
             extended_fn_layout: false,
             hkey_eisaid,
+            ps2_eisaids: ["PNP0303", "PNP0F13"],
             critical_temp_celsius: 0,
             passive_temp_celsius: 0,
         }

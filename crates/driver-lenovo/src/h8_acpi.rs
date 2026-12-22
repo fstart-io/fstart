@@ -132,6 +132,13 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
     brightness_hooks: &[u8],
 ) -> Vec<u8> {
     let mut lpc = ec_device_aml::<N>(cfg);
+    // The EC is the keyboard controller too, whatever the southbridge.
+    lpc.extend(fstart_acpi::devices::i8042_aml_with_ids(
+        [0x60, 0x64],
+        1,
+        Some(12),
+        cfg.ps2_eisaids,
+    ));
     if cfg.has_radio_switch {
         lpc.extend_from_slice(&acpi_dsl! {
             Scope("EC__.HKEY") {

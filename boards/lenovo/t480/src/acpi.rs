@@ -108,16 +108,6 @@ pub fn t480_mainboard_dsdt_aml(keyboard_backlight: bool) -> Vec<u8> {
         }
     });
     aml.extend(h8_acpi::wake_gpe_aml::<SkylakeSunrisePoint>(&h8, false));
-    // Kconfig PS2K_EISAID="LEN0071", PS2M_EISAID="LEN0094".
-    aml.extend(
-        fstart_acpi::aml_linker::scope_vec(
-            SkylakeSunrisePoint::LPC.as_str(),
-            &fstart_driver_intel::southbridge::acpi::ps2_controller_nodes_with(
-                "LEN0071", "LEN0094",
-            ),
-        )
-        .expect("T480 PS/2 emission"),
-    );
     aml
 }
 

@@ -153,11 +153,24 @@ impl AmlFragmentSink for Vec<u8> {
     }
 }
 
-/// Encode a seven-character ACPI EISA identifier.
+/// Encode an ACPI EISA identifier: three capital letters, four hex digits.
 #[must_use]
 pub const fn eisa_id(name: &str) -> u32 {
     let data = name.as_bytes();
     assert!(data.len() == 7, "EISA ID must contain seven characters");
+    let mut index = 0;
+    while index < data.len() {
+        let valid = match data[index] {
+            b'A'..=b'Z' if index < 3 => true,
+            b'0'..=b'9' | b'A'..=b'F' if index >= 3 => true,
+            _ => false,
+        };
+        assert!(
+            valid,
+            "EISA ID must be three capital letters and four hex digits"
+        );
+        index += 1;
+    }
     const fn hex(byte: u8) -> u32 {
         if byte <= b'9' {
             (byte - b'0') as u32

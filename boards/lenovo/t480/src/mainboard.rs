@@ -45,6 +45,7 @@ pub const H8_CONFIG: H8Config = H8Config {
     alt_fn_f2f3_layout: false,
     extended_fn_layout: true,
     hkey_eisaid: "LEN0268",
+    ps2_eisaids: ["LEN0071", "LEN0094"],
     critical_temp_celsius: 100,
     passive_temp_celsius: 90,
 };
