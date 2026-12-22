@@ -14,8 +14,8 @@ use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
-        BootImageFormat, BootstrapRole, BuildPlan, CargoTarget, CompilationUnit,
-        FfsAssembly as Assembly, ImageStep, InputFile, UnitOutput,
+        BootImageFormat, BootstrapRole, BuildPlan, CompilationUnit, FfsAssembly as Assembly,
+        ImageStep, InputFile, StageUnit, UnitOutput,
     },
     layout::EncodedLayout,
     linker::{Xip, resolved_ram_stage},
@@ -23,7 +23,6 @@ use fstart_image_build::{
     run::{RunArtifact, RunMedia, RunRecipe},
 };
 use std::{
-    collections::BTreeMap,
     format,
     string::{String, ToString},
     vec,
@@ -363,30 +362,15 @@ fn unit(
     linker_script: String,
     output: UnitOutput,
 ) -> CompilationUnit {
-    CompilationUnit {
+    StageUnit {
         name: name.into(),
-        cargo_target: CargoTarget::BoardBinary,
-        target: Platform::Armv5te.target_triple().into(),
+        platform: Platform::Armv5te,
         features: features.to_vec(),
-        build_std: Some("core,alloc".into()),
-        rustflags: vec![
-            "-Zub-checks=no".into(),
-            "--cfg=portable_atomic_unsafe_assume_single_core".into(),
-            "--cfg".into(),
-            "sha1_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend_soft=\"compact\"".into(),
-        ],
-        release_only: false,
-        linker_script: Some(linker_script),
-        environment_values: BTreeMap::new(),
-        bindings: vec![],
-        file_bindings: vec![],
-        board_features: vec![],
+        codegen: &["--cfg=portable_atomic_unsafe_assume_single_core"],
+        linker_script,
         output,
     }
+    .into()
 }
 
 #[cfg(test)]

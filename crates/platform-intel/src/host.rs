@@ -142,16 +142,10 @@ pub fn compilation_plan(
     plan: IntelPlan,
 ) -> Result<fstart_image_build::build_plan::BuildPlan, std::string::String> {
     use fstart_image_build::build_plan::{
-        ArtifactBinding, BuildPlan, CargoTarget, CompilationUnit, InputFile, SmmRelocation,
-        SmmUnit, UnitOutput,
+        ArtifactBinding, BuildPlan, CompilationUnit, InputFile, SmmRelocation, SmmUnit, StageUnit,
+        UnitOutput,
     };
     plan.validate()?;
-    let flags = |value: &str| {
-        value
-            .split_whitespace()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-    };
     // Long-mode SMM images are copied without absolute-address fixups;
     // their data references must be RIP-relative. The 32-bit loader rebases
     // its audited absolute references instead.
@@ -183,12 +177,20 @@ pub fn compilation_plan(
         // model's absolute calls; DRAM stages share the same relocation model
         // (linked with -no-pie) so all three stages reuse one Cargo target dir.
         // 32-bit x86 reaches the whole 4 GiB space with static references.
-        // These legacy CPUs lack SHA/AVX2. Select SHA-2 0.11's compact scalar
-        // backend, matching 0.10's force-soft-compact workspace feature.
-        let relocation_model = if plan.platform == fstart_core::Platform::X86_64 {
-            "pic"
+        let codegen: &'static [&'static str] = if plan.platform == fstart_core::Platform::X86_64 {
+            &[
+                "-Crelocation-model=pic",
+                "-Ccode-model=small",
+                "-Clink-arg=-no-pie",
+                "-Zplt=yes",
+            ]
         } else {
-            "static"
+            &[
+                "-Crelocation-model=static",
+                "-Ccode-model=small",
+                "-Clink-arg=-no-pie",
+                "-Zplt=yes",
+            ]
         };
         let mut bindings = vec![];
         if ram && plan.smm.coreboot.emit_header {
@@ -198,20 +200,33 @@ pub fn compilation_plan(
                 environment: "FSTART_SMM_COREBOOT_HEADER".into(),
             });
         }
-        units.push(CompilationUnit {
-            name: row.role.name().into(), cargo_target: CargoTarget::BoardBinary, target: plan.target(),
-            features: row.features.clone(), build_std: Some("core,alloc".into()), release_only: false,
-            rustflags: flags(&format!("-Zub-checks=no -Crelocation-model={relocation_model} -Ccode-model=small -Clink-arg=-no-pie -Zplt=yes --cfg sha1_backend=\"soft\" --cfg sha2_backend=\"soft\" --cfg sha2_backend_soft=\"compact\" -Zemit-stack-sizes")),
-            linker_script: Some(fstart_image_build::linker::resolved_intel(&plan.reservations, row.role, !plan.intel_fit, plan.platform, plan.intel_fit)?),
-            environment_values: std::collections::BTreeMap::new(),
-            bindings,
-            file_bindings: vec![],
-            board_features: vec![],
+        let mut stage = CompilationUnit::from(StageUnit {
+            name: row.role.name().into(),
+            platform: plan.platform,
+            features: row.features.clone(),
+            codegen,
+            linker_script: fstart_image_build::linker::resolved_intel(
+                &plan.reservations,
+                row.role,
+                !plan.intel_fit,
+                plan.platform,
+                plan.intel_fit,
+            )?,
             output: UnitOutput::Executable {
-                expectations: plan.reservations.elf_expectations(row.role, plan.platform)?, load_address: reservation.image.base,
-                flat_capacity: if boot { reservation.image.size } else { reservation.load_window()?.size },
+                expectations: plan
+                    .reservations
+                    .elf_expectations(row.role, plan.platform)?,
+                load_address: reservation.image.base,
+                flat_capacity: if boot {
+                    reservation.image.size
+                } else {
+                    reservation.load_window()?.size
+                },
             },
         });
+        stage.rustflags.push("-Zemit-stack-sizes".into());
+        stage.bindings = bindings;
+        units.push(stage);
     }
     // A kernel payload is the one assembler input a caller may supply instead
     // of a board file. The capacity is the whole flash window: the assembler

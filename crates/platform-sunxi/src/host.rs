@@ -13,15 +13,14 @@ use fstart_core::{
 };
 use fstart_image_build::{
     build_plan::{
-        BootImageFormat, BootstrapRole, BuildPlan, CargoTarget, CompilationUnit,
-        FfsAssembly as Assembly, ImageStep, InputFile, UnitOutput,
+        BootImageFormat, BootstrapRole, BuildPlan, CompilationUnit, FfsAssembly as Assembly,
+        ImageStep, InputFile, StageUnit, UnitOutput,
     },
     linker::resolved_ram_stage,
     plan::{BuildSelection, HostPlan, NoOptions, PlanError, ResolvedPlan, Span},
     run::{RunArtifact, RunMedia, RunRecipe},
 };
 use std::{
-    collections::BTreeMap,
     string::{String, ToString},
     vec,
     vec::Vec,
@@ -65,7 +64,6 @@ impl<B: SunxiBoardFacts> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
 
 struct SocPolicy {
     platform: Platform,
-    target: &'static str,
     bundle: &'static str,
 }
 
@@ -73,17 +71,14 @@ fn policy(soc: SunxiSoc) -> SocPolicy {
     match soc {
         SunxiSoc::A20 | SunxiSoc::H3 => SocPolicy {
             platform: Platform::Armv7,
-            target: "armv7a-none-eabi",
             bundle: "bundle-armv7",
         },
         SunxiSoc::H5 => SocPolicy {
             platform: Platform::Aarch64,
-            target: "aarch64-unknown-none",
             bundle: "bundle-aarch64",
         },
         SunxiSoc::D1 => SocPolicy {
             platform: Platform::Riscv64,
-            target: "riscv64gc-unknown-none-elf",
             bundle: "bundle-riscv64",
         },
     }
@@ -184,29 +179,15 @@ fn unit(
     linker_script: String,
     output: UnitOutput,
 ) -> CompilationUnit {
-    CompilationUnit {
+    StageUnit {
         name: name.into(),
-        cargo_target: CargoTarget::BoardBinary,
-        target: policy.target.into(),
+        platform: policy.platform,
         features: features.iter().map(|&f| f.into()).collect(),
-        build_std: Some("core,alloc".into()),
-        rustflags: vec![
-            "-Zub-checks=no".into(),
-            "--cfg".into(),
-            "sha1_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend_soft=\"compact\"".into(),
-        ],
-        release_only: false,
-        linker_script: Some(linker_script),
-        environment_values: BTreeMap::new(),
-        bindings: vec![],
-        file_bindings: vec![],
-        board_features: vec![],
+        codegen: &[],
+        linker_script,
         output,
     }
+    .into()
 }
 
 /// How `emulator` runs the image.
