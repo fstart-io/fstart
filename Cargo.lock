@@ -1177,19 +1177,16 @@ version = "0.1.0"
 dependencies = [
  "embedded-hal",
  "fstart-acpi",
- "fstart-acpi-macros",
  "fstart-arch",
  "fstart-core",
  "fstart-driver-intel",
  "fstart-driver-lenovo",
  "fstart-driver-ricoh",
- "fstart-driver-superio",
  "fstart-driver-uart",
  "fstart-log",
  "fstart-options",
  "fstart-pci",
  "fstart-platform-intel",
- "tock-registers",
  "ufmt",
 ]
 
@@ -1199,19 +1196,16 @@ version = "0.1.0"
 dependencies = [
  "embedded-hal",
  "fstart-acpi",
- "fstart-acpi-macros",
  "fstart-arch",
  "fstart-core",
  "fstart-driver-intel",
  "fstart-driver-lenovo",
  "fstart-driver-ricoh",
- "fstart-driver-superio",
  "fstart-driver-uart",
  "fstart-log",
  "fstart-options",
  "fstart-pci",
  "fstart-platform-intel",
- "tock-registers",
  "ufmt",
 ]
 

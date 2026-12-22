@@ -9,13 +9,14 @@
 //!   trackpoint and ultrabay power switching, plus its PNP0C02 resource
 //!   device.
 //! - [`wacom`]: tablet digitizer detection and its ACPI device.
+//! - [`t6`], [`x6`]: the docks the T60/T61 and the X60/X61 families share.
 //! - [`ec`], [`eeprom`], [`options`]: the EC channel, the AT24RF08C identity
 //!   EEPROM and the user's EC options.
 //!
 //! These are devices. What a board programs into them is its devicetree:
 //! [`h8::H8Config`] and [`pmh7::Pmh7Config`] carry coreboot's `chip.h`
 //! registers, and the board crate holds the values, its GPIO wiring and its
-//! DSDT glue (sleep hooks, wake GPEs) and its dock.
+//! DSDT glue (sleep hooks, wake GPEs).
 //!
 //! Both EC drivers are chipset-independent: they only need the LPC decode of
 //! their IO ranges, which the board's southbridge config already programs.
@@ -34,6 +35,7 @@ pub mod pmh7;
 pub mod t6;
 pub mod thinkpad;
 pub mod wacom;
+pub mod x6;
 
 #[cfg(feature = "acpi")]
 pub mod h8_acpi;

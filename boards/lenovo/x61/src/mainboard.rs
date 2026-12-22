@@ -7,12 +7,12 @@
 //! connects the dock-side LPC bus when present, and enables the dock PC87392
 //! COM1 before the NS16550 console driver probes port 0x3f8.
 
-use crate::dock;
 use embedded_hal::digital::{InputPin, OutputPin, PinState};
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_intel::southbridge::gpio_ich::{IchGpio, IchPin};
 use fstart_driver_lenovo::h8::H8;
 use fstart_driver_lenovo::pmh7::Pmh7;
+use fstart_driver_lenovo::x6::dock;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 
 /// The dock's COM1.

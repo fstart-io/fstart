@@ -15,16 +15,13 @@ build-profile = { dependency = "fstart-platform-intel" }
 fstart-core = { workspace = true, features = ["pci"] }
 fstart-platform-intel = { workspace = true }
 fstart-acpi = { workspace = true, features = ["x86"] }
-fstart-acpi-macros = { workspace = true }
 fstart-arch = { workspace = true, features = ["x86_64"] }
 fstart-driver-intel = { workspace = true }
 fstart-pci = { workspace = true }
-tock-registers = { workspace = true }
 embedded-hal = { workspace = true }
 fstart-driver-lenovo = { workspace = true, features = ["acpi"] }
 fstart-options = { workspace = true }
 fstart-driver-ricoh = { workspace = true }
-fstart-driver-superio = { workspace = true }
 fstart-driver-uart = { workspace = true, features = ["pio"] }
 fstart-log = { workspace = true }
 # Required at the crate root wherever fstart_log macros expand
