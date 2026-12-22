@@ -9,7 +9,7 @@ use super::{
     regs::{ETR3, FD2, MEI_DID, dev},
 };
 use crate::southbridge::mei::{
-    CSR, GMES, HERES, HFS, MEI_ADDRESS_MKHI, MEI_H_CSR, MEI_ME_CB_RW, Mei, UMA,
+    CSR, GMES, HFS, MEI_ADDRESS_MKHI, MEI_H_CSR, MEI_ME_CB_RW, Mei, UMA, extend_valid,
 };
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
@@ -115,35 +115,6 @@ fn disabled_mode(s: u32) -> bool {
 pub(super) fn is_disabled_mode() -> bool {
     let dev = mei();
     dev.is_present() && disabled_mode(dev.read32(0x40))
-}
-
-/// Check the ME firmware measurement extend registers (coreboot `intel_me_extend_valid`).
-fn extend_valid(me: EcamDevice) -> bool {
-    let status = LocalRegisterCopy::<u32, HERES::Register>::new(me.read32(0xbc));
-    if !status.is_set(HERES::FEATURE_PRESENT) {
-        fstart_log::error!("ME: extend feature not present");
-        return false;
-    }
-    if !status.is_set(HERES::VALID) {
-        fstart_log::error!("ME: extend register not valid");
-        return false;
-    }
-    let count = match status.read_as_enum(HERES::ALGORITHM) {
-        Some(HERES::ALGORITHM::Value::Sha1) => 5,
-        Some(HERES::ALGORITHM::Value::Sha256) => 8,
-        None => {
-            fstart_log::error!("ME: unknown extend algorithm");
-            return false;
-        }
-    };
-    for index in 0..count {
-        fstart_log::info!(
-            "ME: extend[{}] = {:#010x}",
-            index,
-            me.read32(0xc0 + 4 * index)
-        );
-    }
-    true
 }
 
 fn reset_host_csr(transport: Mei) {

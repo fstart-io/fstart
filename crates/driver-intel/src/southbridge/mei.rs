@@ -111,6 +111,36 @@ fn read_fragment(bytes: &mut [u8], mut read: impl FnMut() -> u32) {
     }
 }
 
+/// Log the ME firmware measurement in the extend registers (0xc0 on) of the
+/// MEI function `me`. Returns whether there is a valid one.
+pub(crate) fn extend_valid(me: fstart_pci::ecam::EcamDevice) -> bool {
+    let status = LocalRegisterCopy::<u32, HERES::Register>::new(me.read32(0xbc));
+    if !status.is_set(HERES::FEATURE_PRESENT) {
+        fstart_log::error!("ME: extend feature not present");
+        return false;
+    }
+    if !status.is_set(HERES::VALID) {
+        fstart_log::error!("ME: extend register not valid");
+        return false;
+    }
+    let count = match status.read_as_enum(HERES::ALGORITHM) {
+        Some(HERES::ALGORITHM::Value::Sha1) => 5,
+        Some(HERES::ALGORITHM::Value::Sha256) => 8,
+        None => {
+            fstart_log::error!("ME: unknown extend algorithm");
+            return false;
+        }
+    };
+    for index in 0..count {
+        fstart_log::info!(
+            "ME: extend[{}] = {:#010x}",
+            index,
+            me.read32(0xc0 + 4 * index)
+        );
+    }
+    true
+}
+
 impl Mei {
     /// Wrap a mapped 16-byte HECI BAR0 MMIO window.
     ///
