@@ -30,8 +30,8 @@ use fstart_core::{
     PayloadConfig, Platform, StageBuildConfig, StageLayout, hstr,
 };
 use fstart_image_build::build_plan::{
-    BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly, InputFile,
-    SmmRelocation, SmmUnit, UnitOutput,
+    BootImageFormat, BuildPlan, CompilationUnit, FfsAssembly, InputFile, SmmRelocation, SmmUnit,
+    StageUnit, UnitOutput,
 };
 use fstart_image_build::plan::{
     BuildSelection, HostPlan, PlanError, ResolvedPlan, X86LinuxOptions,
@@ -260,40 +260,26 @@ fn stage_unit(host: &Host, payload: Payload) -> Result<CompilationUnit, String> 
 
 /// Link the shared AMD reset entry and the board's stage in DRAM below 4 GiB.
 fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> {
-    Ok(CompilationUnit {
+    let mut stage = CompilationUnit::from(StageUnit {
         name: name.into(),
-        cargo_target: CargoTarget::BoardBinary,
-        target: "x86_64-unknown-none".into(),
+        platform: Platform::X86_64,
         features: vec![STAGE_FEATURE.into()],
-        build_std: Some("core,alloc".into()),
-        release_only: true,
-        rustflags: [
-            "-Zub-checks=no",
+        codegen: &[
             "-Crelocation-model=static",
             "-Ccode-model=small",
             "-Clink-arg=-no-pie",
             "-Cno-redzone=yes",
             "-Zplt=yes",
-            "--cfg",
-            "sha1_backend=\"soft\"",
-            "--cfg",
-            "sha2_backend=\"soft\"",
-            "--cfg",
-            "sha2_backend_soft=\"compact\"",
-        ]
-        .map(String::from)
-        .to_vec(),
-        linker_script: Some(layout.linker_script()?),
-        environment_values: BTreeMap::new(),
-        bindings: vec![],
-        file_bindings: vec![],
-        board_features: vec![],
+        ],
+        linker_script: layout.linker_script()?,
         output: UnitOutput::Executable {
             expectations: layout.expectations()?,
             load_address: layout.image.base,
             flat_capacity: layout.image.size,
         },
-    })
+    });
+    stage.release_only = true;
+    Ok(stage)
 }
 
 /// The FFS of the payload in the layout's window. An `external` stage is

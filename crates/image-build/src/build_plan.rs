@@ -452,6 +452,53 @@ impl From<SmmUnit> for CompilationUnit {
     }
 }
 
+/// One stage `main` of the board, linked with a platform's script. It gets
+/// the compact software SHA backends: many of these CPUs have no SHA or
+/// AVX2 instructions.
+#[derive(Debug)]
+pub struct StageUnit {
+    pub name: String,
+    pub platform: fstart_core::Platform,
+    /// Features of the platform dependency.
+    pub features: Vec<String>,
+    /// Code generation flags of the platform's link model.
+    pub codegen: &'static [&'static str],
+    pub linker_script: String,
+    pub output: UnitOutput,
+}
+
+impl From<StageUnit> for CompilationUnit {
+    fn from(unit: StageUnit) -> Self {
+        let sha = [
+            "--cfg",
+            "sha1_backend=\"soft\"",
+            "--cfg",
+            "sha2_backend=\"soft\"",
+            "--cfg",
+            "sha2_backend_soft=\"compact\"",
+        ];
+        Self {
+            name: unit.name,
+            cargo_target: CargoTarget::BoardBinary,
+            target: unit.platform.target_triple().into(),
+            features: unit.features,
+            build_std: Some("core,alloc".into()),
+            rustflags: (["-Zub-checks=no"].iter())
+                .chain(unit.codegen)
+                .chain(&sha)
+                .map(|&flag| flag.into())
+                .collect(),
+            release_only: false,
+            linker_script: Some(unit.linker_script),
+            environment_values: BTreeMap::new(),
+            bindings: vec![],
+            file_bindings: vec![],
+            board_features: vec![],
+            output: unit.output,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CargoTarget {
     BoardBinary,

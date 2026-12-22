@@ -5,9 +5,8 @@ use crate::facts::{VirtBoardFacts, VirtMachine};
 use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
-        BootImageFormat, BootstrapRole, BuildPlan, CargoTarget, CompilationUnit,
-        FfsAssembly as Assembly, FileAlignment, ImageOperation, ImageStep, InputFile,
-        SmmRelocation, SmmUnit, UnitOutput,
+        BootImageFormat, BootstrapRole, BuildPlan, FfsAssembly as Assembly, FileAlignment,
+        ImageOperation, ImageStep, InputFile, SmmRelocation, SmmUnit, StageUnit, UnitOutput,
     },
     layout::EncodedLayout,
     linker::{X86BodyShape, X86PrologBody, Xip},
@@ -67,7 +66,6 @@ impl<B: VirtBoardFacts> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
 /// size, not separated by an artificial half-bank reservation.
 struct MachinePolicy {
     platform: Platform,
-    target: &'static str,
     bundle: &'static str,
     flash: Span,
     execution: Option<Span>,
@@ -97,7 +95,6 @@ impl VirtMachine {
             }
             Self::Riscv64 => MachinePolicy {
                 platform: Platform::Riscv64,
-                target: "riscv64gc-unknown-none-elf",
                 bundle: "bundle-riscv64",
                 flash: span(0x2000_0000, 0x0200_0000),
                 execution: None,
@@ -128,7 +125,6 @@ impl VirtMachine {
                 }
                 MachinePolicy {
                     platform: Platform::Armv7,
-                    target: "armv7a-none-eabi",
                     bundle: "bundle-armv7",
                     flash: span(0, 0x0800_0000),
                     execution: None,
@@ -143,7 +139,6 @@ impl VirtMachine {
             }
             Self::Aarch64 => MachinePolicy {
                 platform: Platform::Aarch64,
-                target: "aarch64-unknown-none",
                 bundle: "bundle-aarch64",
                 flash: span(0, 0x0800_0000),
                 execution: Some(span(0x4040_0000, 0x0040_0000)),
@@ -540,33 +535,21 @@ fn resolve_virt(machine: VirtMachine, selection: BuildSelection) -> Result<Build
     let plan = BuildPlan {
         options: Default::default(),
         payload: payload.clone(),
-        units: vec![CompilationUnit {
-            name: "stage".into(),
-            cargo_target: CargoTarget::BoardBinary,
-            target: policy.target.into(),
-            features,
-            build_std: Some("core,alloc".into()),
-            rustflags: vec![
-                "-Zub-checks=no".into(),
-                "--cfg".into(),
-                "sha1_backend=\"soft\"".into(),
-                "--cfg".into(),
-                "sha2_backend=\"soft\"".into(),
-                "--cfg".into(),
-                "sha2_backend_soft=\"compact\"".into(),
-            ],
-            release_only: false,
-            linker_script: Some(fstart_image_build::linker::resolved_xip(&layout)?),
-            environment_values: BTreeMap::new(),
-            bindings: vec![],
-            file_bindings: vec![],
-            board_features: vec![],
-            output: UnitOutput::Executable {
-                expectations: layout.elf_expectations()?,
-                load_address: code.base,
-                flat_capacity: image.size,
-            },
-        }],
+        units: vec![
+            StageUnit {
+                name: "stage".into(),
+                platform: policy.platform,
+                features,
+                codegen: &[],
+                linker_script: fstart_image_build::linker::resolved_xip(&layout)?,
+                output: UnitOutput::Executable {
+                    expectations: layout.elf_expectations()?,
+                    load_address: code.base,
+                    flat_capacity: image.size,
+                },
+            }
+            .into(),
+        ],
         stages: vec!["stage".into()],
         platform: assembly.platform,
         images: vec![assembly.into()],
@@ -615,7 +598,6 @@ struct QemuLinuxPayload {
 /// legacy builders; the linker mechanics follow the shared virt model.
 struct QemuPolicy {
     platform: Platform,
-    target: &'static str,
     bundle: &'static str,
     boot_hart_id: u32,
     default_payload: &'static str,
@@ -652,11 +634,6 @@ impl VirtMachine {
                     Platform::X86_64
                 } else {
                     Platform::X86
-                },
-                target: if matches!(self, Self::Q35) {
-                    "x86_64-unknown-none"
-                } else {
-                    "i686-unknown-none"
                 },
                 bundle: "bundle-q35",
                 boot_hart_id: 0,
@@ -705,7 +682,6 @@ impl VirtMachine {
             },
             Self::Sbsa => QemuPolicy {
                 platform: Platform::Aarch64,
-                target: "aarch64-unknown-none",
                 bundle: "bundle-aarch64",
                 boot_hart_id: 0,
                 default_payload: "halt",
@@ -741,7 +717,6 @@ impl VirtMachine {
             },
             Self::SifiveU => QemuPolicy {
                 platform: Platform::Riscv64,
-                target: "riscv64gc-unknown-none-elf",
                 bundle: "bundle-riscv64",
                 boot_hart_id: 1,
                 default_payload: "linux",
@@ -1290,29 +1265,14 @@ fn resolve_qemu(
     };
     // x86_64 links a static non-PIE image with a large code model, matching
     // the retired BoardConfig builds and the Intel family plan.
-    let rustflags = if policy.target.starts_with("x86_64") {
-        vec![
-            "-Zub-checks=no".into(),
-            "-Crelocation-model=static".into(),
-            "-Ccode-model=large".into(),
-            "-Zplt=yes".into(),
-            "--cfg".into(),
-            "sha1_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend_soft=\"compact\"".into(),
+    let codegen: &'static [&'static str] = if policy.platform == Platform::X86_64 {
+        &[
+            "-Crelocation-model=static",
+            "-Ccode-model=large",
+            "-Zplt=yes",
         ]
     } else {
-        vec![
-            "-Zub-checks=no".into(),
-            "--cfg".into(),
-            "sha1_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend_soft=\"compact\"".into(),
-        ]
+        &[]
     };
     // Q35 carries a standalone SMM image producer like the Intel family plan:
     // the board crate binds its handler via `smm_bin!` and the monolithic
@@ -1338,25 +1298,21 @@ fn resolve_qemu(
             .into(),
         );
     }
-    units.push(CompilationUnit {
-        name: "stage".into(),
-        cargo_target: CargoTarget::BoardBinary,
-        target: policy.target.into(),
-        features,
-        build_std: Some("core,alloc".into()),
-        rustflags,
-        release_only: false,
-        linker_script: Some(linker_script),
-        environment_values: BTreeMap::new(),
-        bindings: vec![],
-        file_bindings: vec![],
-        board_features: vec![],
-        output: UnitOutput::Executable {
-            expectations,
-            load_address,
-            flat_capacity,
-        },
-    });
+    units.push(
+        StageUnit {
+            name: "stage".into(),
+            platform: policy.platform,
+            features,
+            codegen,
+            linker_script,
+            output: UnitOutput::Executable {
+                expectations,
+                load_address,
+                flat_capacity,
+            },
+        }
+        .into(),
+    );
     let plan = BuildPlan {
         options: Default::default(),
         payload: payload.clone(),

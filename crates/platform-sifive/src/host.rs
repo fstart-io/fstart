@@ -8,8 +8,7 @@ extern crate std;
 use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::build_plan::{
-    BootImageFormat, BuildPlan, CargoTarget, CompilationUnit, FfsAssembly as Assembly, InputFile,
-    UnitOutput,
+    BootImageFormat, BuildPlan, FfsAssembly as Assembly, InputFile, StageUnit, UnitOutput,
 };
 use fstart_image_build::elf::{Architecture, Descriptor, Expectations};
 use fstart_image_build::layout::EncodedLayout;
@@ -231,27 +230,12 @@ pub fn resolve(
         "uefi" => features.push("payload-uefi".into()),
         _ => {}
     }
-    let unit = CompilationUnit {
+    let unit = StageUnit {
         name: "stage".into(),
-        cargo_target: CargoTarget::BoardBinary,
-        target: "riscv64gc-unknown-none-elf".into(),
+        platform: Platform::Riscv64,
         features,
-        build_std: Some("core,alloc".into()),
-        rustflags: vec![
-            "-Zub-checks=no".into(),
-            "--cfg".into(),
-            "sha1_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend=\"soft\"".into(),
-            "--cfg".into(),
-            "sha2_backend_soft=\"compact\"".into(),
-        ],
-        release_only: false,
-        linker_script: Some(linker_script),
-        environment_values: BTreeMap::new(),
-        bindings: vec![],
-        file_bindings: vec![],
-        board_features: vec![],
+        codegen: &[],
+        linker_script,
         output: UnitOutput::Executable {
             expectations,
             load_address: LIM.base,
@@ -261,7 +245,7 @@ pub fn resolve(
     let plan = BuildPlan {
         options: Default::default(),
         payload,
-        units: vec![unit],
+        units: vec![unit.into()],
         stages: vec!["stage".into()],
         platform: assembly.platform,
         images: vec![assembly.into()],
