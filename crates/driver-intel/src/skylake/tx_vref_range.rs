@@ -3,18 +3,9 @@
 //! This is a late cold-training operation, not a dispatcher or RAM certificate.
 
 use super::{
-    Error,
-    ber_margin::MarginParameter,
-    command_training::CommandContext,
-    io_test::DqPattern,
-    jedec::vref_code,
-    opt_param::sweep::TestSnapshot,
-    registers::{MrCommand, ReutControl, ReutSequence},
-    reut::Engine,
-    reut_registers::CadbControl,
-    training::cold_ranks,
-    training_state::CalibrationState,
-    vref_training::vref_dq_to_offset,
+    Error, ber_margin::MarginParameter, command_training::CommandContext, jedec::vref_code,
+    opt_param::sweep::TestSnapshot, registers::MrCommand, reut::Engine, training::cold_ranks,
+    training_state::CalibrationState, vref_training::vref_dq_to_offset,
 };
 use embedded_hal::delay::DelayNs;
 use tock_registers::interfaces::{Readable, Writeable};
@@ -102,21 +93,7 @@ impl Engine<'_> {
         {
             return Err(Error::InvalidPolicy);
         }
-        if s.dq_pat == DqPattern::Cadb as u8
-            || self
-                .registers
-                .reut_global_control
-                .is_set(ReutControl::START)
-            || (0..2).any(|ch| {
-                self.registers.reut_control[ch].is_set(ReutControl::START)
-                    || self.registers.channel[ch]
-                        .cadb_control
-                        .is_set(CadbControl::DESELECT)
-                    || self.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
-            })
-        {
-            return Err(Error::InvalidReutConfig);
-        }
+        self.require_stopped(s)?;
         // The independent PDA MR-command engine must also be idle before
         // changing even a host range or issuing the first global MRS.
         if self

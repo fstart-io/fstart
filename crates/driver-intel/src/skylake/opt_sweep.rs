@@ -15,7 +15,6 @@ use crate::skylake::{
         CompSelection, LimitKind, MarginKind, Power, PowerCandidate, PowerModel, get_comp_code,
         margin_limit, normalize_power_to_margins,
     },
-    registers::{ReutControl, ReutSequence},
     reut::{DownloadTarget, RegisterFile},
     reut_registers::CadbControl,
     training::cold_ranks,
@@ -544,21 +543,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<OptResult, Error> {
         let actual = cold_ranks(self, ctx.mode)?;
-        if s.dq_pat == DqPattern::Cadb as u8
-            || self
-                .registers
-                .reut_global_control
-                .is_set(ReutControl::START)
-            || (0..2).any(|ch| {
-                self.registers.reut_control[ch].is_set(ReutControl::START)
-                    || self.registers.channel[ch]
-                        .cadb_control
-                        .is_set(CadbControl::DESELECT)
-                    || self.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
-            })
-        {
-            return Err(Error::InvalidReutConfig);
-        }
+        self.require_stopped(s)?;
         let lanes = ctx.policy.sdram_lanes;
         if !matches!(lanes, 8 | 9)
             || cfg.channels == 0

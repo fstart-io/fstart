@@ -299,7 +299,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<[u8; 3], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
-        super::dq_si::stopped(self, s)?;
+        self.require_stopped(s)?;
         if params.iter().any(|p| {
             !matches!(
                 p,
