@@ -6,6 +6,7 @@
 
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::SurfaceConfig;
+use crate::gma::mmio::Mmio;
 use crate::gma::mode::Mode;
 use crate::gma::pipe::PipeConfig;
 use crate::gma::plane::{PlaneAddressModel, PlaneConfig, primary_for_pipe};
@@ -109,6 +110,27 @@ pub(crate) enum PortRegisterOp {
         /// Bits to set after clearing the mask.
         mask_set: u32,
     },
+}
+
+impl PortRegisterOp {
+    /// The register the operation programs.
+    pub(crate) const fn register(self) -> usize {
+        match self {
+            Self::Write { register, .. } | Self::Update { register, .. } => register,
+        }
+    }
+
+    /// Program the register.
+    pub(crate) fn apply(self, mmio: &Mmio) {
+        match self {
+            Self::Write { register, value } => mmio.write32(register, value),
+            Self::Update {
+                register,
+                mask_unset,
+                mask_set,
+            } => mmio.update32(register, mask_unset, mask_set),
+        }
+    }
 }
 
 /// Link parameters needed to program a legacy GMCH DP control register.

@@ -225,7 +225,7 @@ fn program_pll_for_dp_rate(
 fn pre_pll_enable_port(mmio: &Mmio, port: Port, pipe: Pipe, mode: Mode) -> Result<(), GmaError> {
     let plan = LegacyPortPlan::for_port(port, pipe, mode)?;
     if let Some(op) = plan.pre_pll {
-        apply_port_op(mmio, op);
+        op.apply(mmio);
     }
     Ok(())
 }
@@ -238,32 +238,21 @@ fn enable_port_with_mode_and_panel(
     panel: Option<LfpPanelMetadata>,
 ) -> Result<(), GmaError> {
     if port == Port::Lvds {
-        apply_port_op(
-            mmio,
-            PortRegisterOp::Write {
-                register: crate::gma::port::GMCH_LVDS,
-                value: lvds_port_value_with_config(pipe, mode, lvds_port_config(panel))?,
-            },
-        );
+        PortRegisterOp::Write {
+            register: crate::gma::port::GMCH_LVDS,
+            value: lvds_port_value_with_config(pipe, mode, lvds_port_config(panel))?,
+        }
+        .apply(mmio);
         return Ok(());
     }
-    apply_port_op(mmio, LegacyPortPlan::for_port(port, pipe, mode)?.enable);
+    LegacyPortPlan::for_port(port, pipe, mode)?
+        .enable
+        .apply(mmio);
     Ok(())
 }
 
 const fn is_gmch_dp_port(port: Port) -> bool {
     matches!(port, Port::DpA | Port::DpB | Port::DpC)
-}
-
-pub(crate) fn apply_port_op(mmio: &Mmio, op: PortRegisterOp) {
-    match op {
-        PortRegisterOp::Write { register, value } => mmio.write32(register, value),
-        PortRegisterOp::Update {
-            register,
-            mask_unset,
-            mask_set,
-        } => mmio.update32(register, mask_unset, mask_set),
-    }
 }
 
 /// libgfxinit `Transcoder.Setup_Link` for a GMCH DP pipe: data M/N with a
@@ -503,31 +492,22 @@ fn disable_legacy_path(mmio: &Mmio, cpu: Cpu) {
 /// Disable one legacy GMCH output port without touching its pipe or PLL.
 pub(crate) fn disable_port(mmio: &Mmio, port: Port) {
     match port {
-        Port::Lvds => apply_port_op(mmio, lvds_disable_op()),
-        Port::Vga => apply_port_op(mmio, vga_disable_op()),
+        Port::Lvds => lvds_disable_op().apply(mmio),
+        Port::Vga => vga_disable_op().apply(mmio),
         Port::HdmiA | Port::HdmiB => {
             if let Ok(op) = hdmi_disable_op(port) {
-                apply_port_op(mmio, op);
+                op.apply(mmio);
             }
         }
         Port::DpA | Port::DpB | Port::DpC => {
             // libgfxinit posts after both the idle and the zero write.
             for op in [dp_idle_op(port), dp_off_op(port)].into_iter().flatten() {
-                let register = port_op_register(op);
-                apply_port_op(mmio, op);
+                let register = op.register();
+                op.apply(mmio);
                 mmio.posting_read(register);
             }
         }
         _ => {}
-    }
-}
-
-/// Register address of a port operation.
-const fn port_op_register(op: PortRegisterOp) -> usize {
-    match op {
-        PortRegisterOp::Write { register, .. } | PortRegisterOp::Update { register, .. } => {
-            register
-        }
     }
 }
 
