@@ -131,14 +131,18 @@ check_host() {
     grep -Eq '^nvme: [1-9][0-9]* reads, .*\(0 dma violations\)' "$1"
 }
 
-mj11_host() {
-    local build=gigabyte-mj11-ec1-uefi-ui
-    local rom=$work/$build/gigabyte-mj11-ec1.rom
+compose_amd() {
+    local build=$1-uefi-ui
     # femu starts the x86 stage after PSP handoff. Only the directory
     # geometry is needed from the parity fixture, never a vendor BIOS.
     cargo +stable run --manifest-path ../../Cargo.toml --release --locked -p fstart-image-build \
-        --example mj11-parity-donor -- "$bundles/$build.bundle.zip" "$work/mj11.donor"
-    compose "$build" --donor "$work/mj11.donor"
+        --example amd-parity-donor -- "$bundles/$build.bundle.zip" "$work/$1.donor"
+    compose "$build" --donor "$work/$1.donor"
+}
+
+mj11_host() {
+    local rom=$work/gigabyte-mj11-ec1-uefi-ui/gigabyte-mj11-ec1.rom
+    compose_amd gigabyte-mj11-ec1
     boot mj11 "$rom" 'Found 1 boot entries' --cores 2 --disk "$work/disk" --spi-lock \
         --save-flash "$work/mj11.locked" --event-log "$work/locked.events" 2>&1 | tee "$work/locked.log"
     check_host "$work/locked.log"
@@ -149,6 +153,52 @@ mj11_host() {
     persist_variable mj11 "$rom" $((0xcc0000)) $((0xd00000)) --cores 2
     check_host "$work/mj11.store.log"
     check_host "$work/mj11.restore.log"
+}
+
+# Stop after the firmware reads the ESP, before the boot menu countdown.
+server_boot() {
+    local machine=$1 image=$2; shift 2
+    boot "$machine" "$image" 'Found 1 boot entries' --cores 2 --disk "$work/disk" \
+        --save-flash "$work/$machine.saved" "$@" 2>&1 | tee "$work/$machine.log"
+    check_host "$work/$machine.log"
+}
+
+s8030() {
+    compose_amd tyan-s8030
+    local rom=$work/tyan-s8030-uefi-ui/tyan-s8030.rom
+    # Both generations must mount the lower half's FFS and share one store.
+    server_boot s8030-rome "$rom"
+    grep -Fq 'rome ramstage: entered' "$work/s8030-rome.log"
+    grep -Fq 'mounting memory-mapped FFS at 0xff600000' "$work/s8030-rome.log"
+    grep -Fq 'Default keys enrolled and persisted successfully' "$work/s8030-rome.log"
+    check_flash "$rom" "$work/s8030-rome.saved" $((0xcc0000)) $((0xd00000))
+    server_boot s8030-milan "$work/s8030-rome.saved"
+    grep -Fq 'milan ramstage: entered' "$work/s8030-milan.log"
+    grep -Fq 'mounting memory-mapped FFS at 0xfd00600000' "$work/s8030-milan.log"
+    grep -Fq 'Loaded Secure Boot keys: PK=1' "$work/s8030-milan.log"
+    cmp "$work/s8030-rome.saved" "$work/s8030-milan.saved"
+    for gen in rome milan; do
+        grep -Fq 'AST2500: native 1024x768' "$work/s8030-$gen.log"
+    done
+}
+
+s8040() {
+    compose_amd tyan-s8040
+    local rom=$work/tyan-s8040-uefi-ui/tyan-s8040.rom
+    # Force the first link down. Only the second drive may see disk I/O.
+    server_boot s8040 "$rom" --nvme "m2-2=$work/disk" --nvme-fault m2-1=training \
+        --event-log "$work/siena.events"
+    grep -Eq 'MPIO NVMe m2-1 .* down training$' "$work/siena.events"
+    grep -Fxq 'nvme: 0 reads, 0 writes (0 dma violations) slot=m2-1' "$work/s8040.log"
+    grep -Eq '^nvme: [1-9][0-9]* reads, .*\(0 dma violations\) slot=m2-2$' "$work/s8040.log"
+    grep -Fq 'siena ramstage: entered' "$work/s8040.log"
+    grep -Fq 'PSP locked the DF and SMM' "$work/s8040.log"
+    grep -Fq 'Default keys enrolled and persisted successfully' "$work/s8040.log"
+    check_flash "$rom" "$work/s8040.saved" $((0xcc0000)) $((0xd00000))
+    if cmp -s "$rom" "$work/s8040.saved"; then
+        echo 'Siena did not populate the variable store' >&2
+        return 1
+    fi
 }
 
 mj11_bmc() {
@@ -167,7 +217,7 @@ result=0
 # Run in a separate shell: calling the function in an if disables errexit.
 uefi_disk > "$logs/uefi-disk.log" 2>&1 &
 if wait "$!"; then
-    cases+=(variables mj11_host)
+    cases+=(variables mj11_host s8030 s8040)
 else
     echo '::warning::Cannot build UEFI test disk; see uefi-disk.log'
     result=1

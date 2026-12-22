@@ -176,7 +176,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ArthurHeymans/femu
-          ref: 4db87c7d59b1370d13db417b3e7e7cf9daa195ed
+          ref: 4f095db684ebe43d9406098de33336494905af83
           path: target/femu
           persist-credentials: false
       - name: Build femu and install guest build tools

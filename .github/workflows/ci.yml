@@ -75,7 +75,7 @@ jobs:
           "$fbuild" bundle --board gigabyte-mj11-ec1 --payload uefi \
             --out "$smoke/amd" --revision "$(git rev-parse HEAD)"
           cargo run --locked --release -p fstart-image-build \
-            --example mj11-parity-donor -- "$smoke"/amd/*.bundle.zip \
+            --example amd-parity-donor -- "$smoke"/amd/*.bundle.zip \
             "$smoke/synthetic.rom" "$smoke/synthetic-update.zip"
           FSTART_TEST_DONOR="$smoke/synthetic-update.zip" \
             FSTART_TEST_DONOR_RAW="$smoke/synthetic.rom" \
