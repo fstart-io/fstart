@@ -339,6 +339,354 @@ pub fn audit_x86_stack(
     Err("x86 stack audit is not available on wasm32".into())
 }
 
+/// The stack conventions of the audited ELF's instruction set.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct Machine {
+    is_64: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Machine {
+    const fn bitness(self) -> u32 {
+        if self.is_64 { 64 } else { 32 }
+    }
+
+    /// Bytes a push or a return address takes.
+    const fn word(self) -> u64 {
+        if self.is_64 { 8 } else { 4 }
+    }
+
+    const fn stack_pointer(self) -> Register {
+        if self.is_64 {
+            Register::RSP
+        } else {
+            Register::ESP
+        }
+    }
+
+    fn decoder(self, bytes: &[u8], ip: u64) -> Decoder<'_> {
+        Decoder::with_ip(self.bitness(), bytes, ip, DecoderOptions::NONE)
+    }
+
+    /// Whether the first operand is the full-width stack pointer.
+    fn targets_stack_pointer(self, insn: &iced_x86::Instruction) -> bool {
+        insn.op0_kind() == OpKind::Register && insn.op0_register() == self.stack_pointer()
+    }
+
+    /// An instruction compilers put between the prologue's register saves
+    /// and its frame allocation.
+    fn is_frame_setup(self, insn: &iced_x86::Instruction) -> bool {
+        matches!(
+            insn.mnemonic(),
+            Mnemonic::Nop | Mnemonic::Endbr32 | Mnemonic::Endbr64
+        ) || (insn.mnemonic() == Mnemonic::Mov
+            && insn.op0_kind() == OpKind::Register
+            && insn.op1_kind() == OpKind::Register
+            && matches!(insn.op0_register(), Register::RBP | Register::EBP)
+            && insn.op1_register() == self.stack_pointer())
+    }
+
+    /// Whether `insn` is the i386 PIC pair `call +0; pop reg`, which reads
+    /// the program counter and calls nothing.
+    fn is_pic_pair(self, insn: &iced_x86::Instruction, func: &TextFunction, bytes: &[u8]) -> bool {
+        let target = insn.near_branch_target();
+        if self.is_64
+            || insn.op0_kind() != OpKind::NearBranch32
+            || target != insn.next_ip()
+            || target >= func.end
+        {
+            return false;
+        }
+        let next = self
+            .decoder(&bytes[(target - func.start) as usize..], target)
+            .decode();
+        next.mnemonic() == Mnemonic::Pop
+            && next.op0_kind() == OpKind::Register
+            && matches!(
+                next.op0_register(),
+                Register::EAX
+                    | Register::ECX
+                    | Register::EDX
+                    | Register::EBX
+                    | Register::EBP
+                    | Register::ESI
+                    | Register::EDI
+            )
+    }
+}
+
+/// Whether the first operand is a direct branch target.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_near_branch(insn: &iced_x86::Instruction) -> bool {
+    matches!(
+        insn.op0_kind(),
+        OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn add_bytes(a: u64, b: u64) -> Result<u64, String> {
+    a.checked_add(b)
+        .ok_or_else(|| "stack depth overflow".to_string())
+}
+
+/// Bytes a function has pushed below its recorded frame, tracked per linear
+/// block, and the deepest they get.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct OutgoingArguments {
+    pending: u64,
+    deepest: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OutgoingArguments {
+    fn push(&mut self, bytes: u64) -> Result<(), String> {
+        self.pending = add_bytes(self.pending, bytes)?;
+        self.deepest = self.deepest.max(self.pending);
+        Ok(())
+    }
+
+    fn pop(&mut self, bytes: u64) {
+        self.pending = self.pending.saturating_sub(bytes);
+    }
+
+    /// The linear block ends here.
+    fn reset(&mut self) {
+        self.pending = 0;
+    }
+}
+
+/// What one function puts on the stack.
+///
+/// Everything but the frame reuses the same stack below it, so the function
+/// costs its frame plus the deepest of the rest.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct FunctionSummary {
+    /// The `.stack_sizes` frame with its realignment and panic-sink slack.
+    frame: u64,
+    /// Direct calls and tail calls: the callee and what is pushed before
+    /// it runs.
+    callees: Vec<(u64, u64)>,
+    /// The charge for the deepest indirect call or jump, if there is one.
+    indirect: Option<u64>,
+    indirect_calls: usize,
+    /// The deepest outgoing argument area.
+    arguments: u64,
+}
+
+/// Analyse `func`, whose code is `bytes`. `functions` tells tail calls from
+/// branches within it. For a `panic_sink`, calls and jumps are not followed.
+#[cfg(not(target_arch = "wasm32"))]
+fn analyse_function(
+    machine: Machine,
+    policy: IndirectControlFlow,
+    func: &TextFunction,
+    bytes: &[u8],
+    functions: &BTreeMap<u64, &TextFunction>,
+    panic_sink: bool,
+) -> Result<FunctionSummary, String> {
+    let blocks = branch_targets(machine, func, bytes);
+    let mut summary = FunctionSummary::default();
+    let mut pushed = OutgoingArguments::default();
+    let mut in_prologue = true;
+    for insn in machine.decoder(bytes, func.start) {
+        let refuse = |what: &str| {
+            Err(format!(
+                "function {}+{:#x} {what}",
+                func.name,
+                insn.ip() - func.start
+            ))
+        };
+        if blocks.contains(&insn.ip()) {
+            in_prologue = false;
+            pushed.reset();
+        }
+        if insn.is_invalid() {
+            return refuse("contains an invalid instruction, breaking static stack-depth audit");
+        }
+        match insn.mnemonic() {
+            Mnemonic::And
+                if insn.op0_kind() == OpKind::Register
+                    && matches!(
+                        insn.op0_register(),
+                        Register::RSP | Register::ESP | Register::SP | Register::SPL
+                    ) =>
+            {
+                in_prologue = false;
+                if !machine.targets_stack_pointer(&insn) {
+                    return refuse(
+                        "partially realigns the stack pointer, breaking static stack-depth proof",
+                    );
+                }
+                let Some(slack) = stack_realign_slack(&insn, machine.is_64) else {
+                    return refuse(
+                        "dynamically realigns the stack pointer, breaking static stack-depth proof",
+                    );
+                };
+                summary.frame = add_bytes(summary.frame, slack)?;
+                continue;
+            }
+            // The prologue's register saves are in the recorded frame.
+            Mnemonic::Push if in_prologue && insn.op0_kind() == OpKind::Register => continue,
+            Mnemonic::Push | Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq => {
+                in_prologue = false;
+                pushed.push(machine.word())?;
+                continue;
+            }
+            // So is the initial frame allocation.
+            Mnemonic::Sub if in_prologue && machine.targets_stack_pointer(&insn) => {
+                in_prologue = false;
+                continue;
+            }
+            _ => in_prologue = in_prologue && machine.is_frame_setup(&insn),
+        }
+        match insn.mnemonic() {
+            Mnemonic::Call if is_near_branch(&insn) => {
+                if machine.is_pic_pair(&insn, func, bytes) {
+                    // The `pop reg` takes the return address off again.
+                    pushed.push(machine.word())?;
+                } else if !panic_sink {
+                    let cost = add_bytes(machine.word(), pushed.pending)?;
+                    summary.callees.push((insn.near_branch_target(), cost));
+                }
+            }
+            Mnemonic::Call if !panic_sink => {
+                let IndirectControlFlow::AllowWithSlack { per_indirect_call } = policy else {
+                    return refuse("performs an indirect call, breaking static stack-depth proof");
+                };
+                let call = add_bytes(machine.word(), pushed.pending)?;
+                let cost = add_bytes(call, per_indirect_call)?;
+                summary.indirect_calls += 1;
+                summary.indirect = summary.indirect.max(Some(cost));
+            }
+            Mnemonic::Call => {}
+            Mnemonic::Jmp if !is_near_branch(&insn) => {
+                if !panic_sink {
+                    let IndirectControlFlow::AllowWithSlack { per_indirect_call } = policy else {
+                        return refuse(
+                            "performs an indirect jump, breaking static stack-depth proof",
+                        );
+                    };
+                    let cost = add_bytes(pushed.pending, per_indirect_call)?;
+                    summary.indirect = summary.indirect.max(Some(cost));
+                }
+                pushed.reset();
+            }
+            _ if is_near_branch(&insn) => {
+                let target = insn.near_branch_target();
+                let other_function = target != func.start && functions.contains_key(&target);
+                if other_function || target < func.start || target >= func.end {
+                    // A tail call pushes no return address, but the callee
+                    // runs on this stack.
+                    if !panic_sink {
+                        summary.callees.push((target, pushed.pending));
+                    }
+                    pushed.reset();
+                } else if insn.mnemonic() == Mnemonic::Jmp {
+                    pushed.reset();
+                }
+            }
+            Mnemonic::Pop | Mnemonic::Popf | Mnemonic::Popfd | Mnemonic::Popfq => {
+                pushed.pop(machine.word());
+            }
+            Mnemonic::Sub if machine.targets_stack_pointer(&insn) => {
+                let Some(bytes) = sp_imm_delta(&insn) else {
+                    return refuse(
+                        "dynamically subtracts from the stack pointer, breaking static stack-depth audit",
+                    );
+                };
+                pushed.push(bytes)?;
+            }
+            Mnemonic::Add if machine.targets_stack_pointer(&insn) => match sp_imm_delta(&insn) {
+                Some(bytes) => pushed.pop(bytes),
+                None => pushed.reset(),
+            },
+            Mnemonic::Leave | Mnemonic::Ret => pushed.reset(),
+            _ => {}
+        }
+    }
+    summary.arguments = pushed.deepest;
+    Ok(summary)
+}
+
+/// Where branches within `func` land. Outgoing arguments are tracked per
+/// linear block, so a diverging block's do not count towards the next one.
+#[cfg(not(target_arch = "wasm32"))]
+fn branch_targets(machine: Machine, func: &TextFunction, bytes: &[u8]) -> BTreeSet<u64> {
+    machine
+        .decoder(bytes, func.start)
+        .into_iter()
+        .filter(|insn| insn.mnemonic() != Mnemonic::Call && is_near_branch(insn))
+        .map(|insn| insn.near_branch_target())
+        .filter(|target| (func.start + 1..func.end).contains(target))
+        .collect()
+}
+
+/// The functions reachable from the entry symbol, by address.
+#[cfg(not(target_arch = "wasm32"))]
+type CallGraph<'a> = BTreeMap<u64, (&'a TextFunction, FunctionSummary)>;
+
+/// A depth-first search for the deepest call chain of a [`CallGraph`].
+#[cfg(not(target_arch = "wasm32"))]
+struct DeepestChain<'a> {
+    graph: &'a CallGraph<'a>,
+    /// The functions of the chain being followed.
+    active: Vec<u64>,
+    /// Finished functions: their depth and the chain that reaches it.
+    done: BTreeMap<u64, (u64, Vec<(String, u64)>)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DeepestChain<'_> {
+    fn below(&mut self, addr: u64) -> Result<(u64, Vec<(String, u64)>), String> {
+        if let Some(done) = self.done.get(&addr) {
+            return Ok(done.clone());
+        }
+        if let Some(pos) = self.active.iter().position(|&a| a == addr) {
+            let cycle = self.active[pos..]
+                .iter()
+                .chain(core::iter::once(&addr))
+                .map(|a| self.graph[a].0.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            return Err(format!(
+                "call graph contains recursion ({cycle}), breaking static stack-depth proof"
+            ));
+        }
+        self.active.push(addr);
+        let (func, summary) = &self.graph[&addr];
+        let mut worst = 0;
+        let mut worst_chain = Vec::new();
+        let arguments = (summary.arguments != 0).then_some(summary.arguments);
+        for (what, bytes) in [
+            ("<indirect call>", summary.indirect),
+            ("<outgoing arguments>", arguments),
+        ] {
+            if let Some(bytes) = bytes.filter(|&bytes| worst_chain.is_empty() || bytes > worst) {
+                worst = bytes;
+                worst_chain = vec![(what.to_string(), bytes)];
+            }
+        }
+        for &(callee, pushed) in &summary.callees {
+            let (depth, chain) = self.below(callee)?;
+            let cost = add_bytes(pushed, depth)?;
+            if cost > worst {
+                worst = cost;
+                worst_chain = chain;
+            }
+        }
+        self.active.pop();
+        let mut chain = vec![(func.name.clone(), summary.frame)];
+        chain.extend(worst_chain);
+        let deepest = (add_bytes(summary.frame, worst)?, chain);
+        self.done.insert(addr, deepest.clone());
+        Ok(deepest)
+    }
+}
+
 /// Audit the static worst-case stack usage of an x86/x86-64 ELF starting at
 /// `spec.entry_symbol`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -355,7 +703,10 @@ pub fn audit_x86_stack(
             file.architecture()
         ));
     }
-    let mut stack_sizes = parse_stack_sizes(file)?.ok_or_else(|| {
+    let machine = Machine {
+        is_64: file.is_64(),
+    };
+    let stack_sizes = parse_stack_sizes(file)?.ok_or_else(|| {
         "missing .stack_sizes section (compile with -Zemit-stack-sizes and keep .stack_sizes in linker script)".to_string()
     })?;
     let text = file
@@ -364,10 +715,6 @@ pub fn audit_x86_stack(
     let bytes = text
         .data()
         .map_err(|e| format!("failed to read .text: {e}"))?;
-    let text_vma = text.address();
-    let text_end = text_vma
-        .checked_add(bytes.len() as u64)
-        .ok_or_else(|| "section extent overflow".to_string())?;
     let functions = collect_text_functions(file, text.index(), Some(&spec.entry_symbol));
     let func_by_addr: BTreeMap<u64, &TextFunction> =
         functions.iter().map(|f| (f.start, f)).collect();
@@ -385,7 +732,6 @@ pub fn audit_x86_stack(
         })
         .map(|s| s.address())
         .collect();
-
     let entry = functions
         .iter()
         .find(|f| f.name == spec.entry_symbol)
@@ -396,401 +742,55 @@ pub fn audit_x86_stack(
             )
         })?;
 
-    let is_64 = file.is_64();
-    let bitness = if is_64 { 64 } else { 32 };
-    let ret_addr_bytes = if is_64 { 8u64 } else { 4u64 };
-    let native_sp = if is_64 { Register::RSP } else { Register::ESP };
-
-    // Outgoing direct-call and tail-call edges: (callee_addr, call_push_bytes).
-    let mut edges: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
-    // Per-function deepest indirect call or outgoing argument area, with what
-    // it is (charged once per function as a sibling of its direct callees,
-    // since sequential calls reuse the stack).
-    let mut deepest_leaf: BTreeMap<u64, (u64, &'static str)> = BTreeMap::new();
-    let mut charge_leaf = |function: u64, bytes: u64, what: &'static str| {
-        let leaf = deepest_leaf.entry(function).or_insert((bytes, what));
-        if bytes > leaf.0 {
-            *leaf = (bytes, what);
-        }
-    };
-    let mut indirect_calls = 0usize;
+    let mut graph = CallGraph::new();
     let mut queue = vec![entry.start];
-    let mut visited = BTreeSet::new();
-
     while let Some(addr) = queue.pop() {
-        if !visited.insert(addr) {
+        if graph.contains_key(&addr) {
             continue;
         }
-        let func = func_by_addr
+        let func = *func_by_addr
             .get(&addr)
             .ok_or_else(|| format!("call target {addr:#x} has no STT_FUNC symbol"))?;
-        if func.start < text_vma || func.end > text_end {
-            return Err(format!("function {} lies outside .text", func.name));
-        }
-        let start_off = (func.start - text_vma) as usize;
-        let end_off = (func.end - text_vma) as usize;
-        let func_bytes = &bytes[start_off..end_off];
-        if let std::collections::btree_map::Entry::Vacant(slot) = stack_sizes.entry(addr) {
-            if is_zero_stack_leaf(bitness, func_bytes, func.start, func.end) {
-                slot.insert(0);
-            } else {
+        let code = func
+            .start
+            .checked_sub(text.address())
+            .zip(func.end.checked_sub(text.address()))
+            .and_then(|(start, end)| bytes.get(start as usize..end as usize))
+            .ok_or_else(|| format!("function {} lies outside .text", func.name))?;
+        let frame = match stack_sizes.get(&addr) {
+            Some(&frame) => frame,
+            None if is_zero_stack_leaf(machine.bitness(), code, func.start, func.end) => 0,
+            None => {
                 return Err(format!(
                     "reachable function {} ({addr:#x}) has no .stack_sizes entry",
                     func.name
                 ));
             }
-        }
-        let panic_sink_slack = match spec.panic_paths {
+        };
+        let sink_slack = match spec.panic_paths {
             PanicPaths::TerminalSink { slack } if panic_sink_addrs.contains(&addr) => Some(slack),
             _ => None,
         };
-        // Pre-pass: collect intra-function non-call branch targets so
-        // basic-block-local outgoing argument tracking (`pending_arg_pushes`)
-        // does not leak from a diverging/cold block into the next linear block.
-        let mut branch_targets: BTreeSet<u64> = BTreeSet::new();
-        {
-            let mut pre = Decoder::with_ip(bitness, func_bytes, func.start, DecoderOptions::NONE);
-            while pre.can_decode() {
-                let insn = pre.decode();
-                if insn.mnemonic() != Mnemonic::Call
-                    && matches!(
-                        insn.op0_kind(),
-                        OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-                    )
-                {
-                    let target = insn.near_branch_target();
-                    if target > func.start && target < func.end {
-                        branch_targets.insert(target);
-                    }
-                }
-            }
-        }
-        let mut decoder = Decoder::with_ip(bitness, func_bytes, func.start, DecoderOptions::NONE);
-        let mut out = Vec::new();
-        let mut align_slack = panic_sink_slack.unwrap_or(0);
-        let mut in_prologue = true;
-        let mut pending_arg_pushes = 0u64;
-        let mut max_intra_stack = 0u64;
-        while decoder.can_decode() {
-            let insn = decoder.decode();
-            if branch_targets.contains(&insn.ip()) {
-                in_prologue = false;
-                pending_arg_pushes = 0;
-            }
-            if insn.is_invalid() {
-                return Err(format!(
-                    "function {}+{:#x} contains an invalid instruction, breaking static stack-depth audit",
-                    func.name,
-                    insn.ip() - func.start,
-                ));
-            }
-            if insn.mnemonic() == Mnemonic::And
-                && insn.op0_kind() == OpKind::Register
-                && matches!(
-                    insn.op0_register(),
-                    Register::RSP | Register::ESP | Register::SP | Register::SPL
-                )
-            {
-                in_prologue = false;
-                if insn.op0_register() != native_sp {
-                    return Err(format!(
-                        "function {}+{:#x} partially realigns the stack pointer, breaking static stack-depth proof",
-                        func.name,
-                        insn.ip() - func.start,
-                    ));
-                }
-                if let Some(slack) = stack_realign_slack(&insn, is_64) {
-                    align_slack = align_slack
-                        .checked_add(slack)
-                        .ok_or_else(|| "stack alignment slack overflow".to_string())?;
-                } else {
-                    return Err(format!(
-                        "function {}+{:#x} dynamically realigns the stack pointer, breaking static stack-depth proof",
-                        func.name,
-                        insn.ip() - func.start,
-                    ));
-                }
-                continue;
-            }
-            if insn.mnemonic() == Mnemonic::Push {
-                if in_prologue && insn.op0_kind() == OpKind::Register {
-                    continue;
-                }
-                in_prologue = false;
-                pending_arg_pushes = pending_arg_pushes
-                    .checked_add(ret_addr_bytes)
-                    .ok_or_else(|| "outgoing argument push overflow".to_string())?;
-                max_intra_stack = max_intra_stack.max(pending_arg_pushes);
-                continue;
-            }
-            if matches!(
-                insn.mnemonic(),
-                Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq
-            ) {
-                in_prologue = false;
-                pending_arg_pushes = pending_arg_pushes
-                    .checked_add(ret_addr_bytes)
-                    .ok_or_else(|| "outgoing flags push overflow".to_string())?;
-                max_intra_stack = max_intra_stack.max(pending_arg_pushes);
-                continue;
-            }
-            if in_prologue {
-                if insn.mnemonic() == Mnemonic::Sub
-                    && insn.op0_kind() == OpKind::Register
-                    && insn.op0_register() == native_sp
-                {
-                    // Initial frame allocation is already recorded in `.stack_sizes`.
-                    in_prologue = false;
-                    continue;
-                }
-                let frame_setup = matches!(
-                    insn.mnemonic(),
-                    Mnemonic::Nop | Mnemonic::Endbr32 | Mnemonic::Endbr64
-                ) || (insn.mnemonic() == Mnemonic::Mov
-                    && insn.op0_kind() == OpKind::Register
-                    && insn.op1_kind() == OpKind::Register
-                    && matches!(insn.op0_register(), Register::RBP | Register::EBP)
-                    && insn.op1_register() == native_sp);
-                if !frame_setup {
-                    in_prologue = false;
-                }
-            }
-            if insn.mnemonic() == Mnemonic::Call {
-                if matches!(
-                    insn.op0_kind(),
-                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-                ) {
-                    let target = insn.near_branch_target();
-                    let is_i386_pic_pair = !is_64
-                        && insn.op0_kind() == OpKind::NearBranch32
-                        && target == insn.next_ip()
-                        && target < func.end
-                        && {
-                            let next_off = (target - func.start) as usize;
-                            let mut peek = Decoder::with_ip(
-                                32,
-                                &func_bytes[next_off..],
-                                target,
-                                DecoderOptions::NONE,
-                            );
-                            let next = peek.decode();
-                            next.mnemonic() == Mnemonic::Pop
-                                && next.op0_kind() == OpKind::Register
-                                && matches!(
-                                    next.op0_register(),
-                                    Register::EAX
-                                        | Register::ECX
-                                        | Register::EDX
-                                        | Register::EBX
-                                        | Register::EBP
-                                        | Register::ESI
-                                        | Register::EDI
-                                )
-                        };
-                    if is_i386_pic_pair {
-                        // i386 PIC `call +0; pop reg` PC materialization: pushes
-                        // one return address and the next `pop reg` restores it.
-                        pending_arg_pushes = pending_arg_pushes
-                            .checked_add(ret_addr_bytes)
-                            .ok_or_else(|| "PIC call stack overflow".to_string())?;
-                        max_intra_stack = max_intra_stack.max(pending_arg_pushes);
-                    } else if panic_sink_slack.is_none() {
-                        let call_push = ret_addr_bytes
-                            .checked_add(pending_arg_pushes)
-                            .ok_or_else(|| "call stack push overflow".to_string())?;
-                        out.push((target, call_push));
-                        queue.push(target);
-                    }
-                } else if panic_sink_slack.is_none() {
-                    let call_push = ret_addr_bytes
-                        .checked_add(pending_arg_pushes)
-                        .ok_or_else(|| "call stack push overflow".to_string())?;
-                    match spec.indirect {
-                        IndirectControlFlow::Forbid => {
-                            return Err(format!(
-                                "function {}+{:#x} performs an indirect call, breaking static stack-depth proof",
-                                func.name,
-                                insn.ip() - func.start,
-                            ));
-                        }
-                        IndirectControlFlow::AllowWithSlack { per_indirect_call } => {
-                            indirect_calls += 1;
-                            let slack = call_push
-                                .checked_add(per_indirect_call)
-                                .ok_or_else(|| "indirect call slack overflow".to_string())?;
-                            charge_leaf(addr, slack, "<indirect call>");
-                        }
-                    }
-                }
-            } else if insn.mnemonic() == Mnemonic::Jmp
-                && !matches!(
-                    insn.op0_kind(),
-                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-                )
-            {
-                if panic_sink_slack.is_none() {
-                    match spec.indirect {
-                        IndirectControlFlow::Forbid => {
-                            return Err(format!(
-                                "function {}+{:#x} performs an indirect jump, breaking static stack-depth proof",
-                                func.name,
-                                insn.ip() - func.start,
-                            ));
-                        }
-                        IndirectControlFlow::AllowWithSlack { per_indirect_call } => {
-                            let slack = pending_arg_pushes
-                                .checked_add(per_indirect_call)
-                                .ok_or_else(|| "indirect jump slack overflow".to_string())?;
-                            charge_leaf(addr, slack, "<indirect call>");
-                        }
-                    }
-                }
-                pending_arg_pushes = 0;
-            } else if matches!(
-                insn.op0_kind(),
-                OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-            ) {
-                let target = insn.near_branch_target();
-                let is_distinct_func = target != func.start && func_by_addr.contains_key(&target);
-                if is_distinct_func || target < func.start || target >= func.end {
-                    // Tail call or cross-function branch: does not push a new
-                    // return address, but the callee executes on this stack.
-                    if panic_sink_slack.is_none() {
-                        out.push((target, pending_arg_pushes));
-                        queue.push(target);
-                    }
-                    pending_arg_pushes = 0;
-                } else if insn.mnemonic() == Mnemonic::Jmp {
-                    // Unconditional intra-function jump ends the linear block.
-                    pending_arg_pushes = 0;
-                }
-            } else if matches!(
-                insn.mnemonic(),
-                Mnemonic::Pop | Mnemonic::Popf | Mnemonic::Popfd | Mnemonic::Popfq
-            ) {
-                pending_arg_pushes = pending_arg_pushes.saturating_sub(ret_addr_bytes);
-            } else if insn.mnemonic() == Mnemonic::Sub
-                && insn.op0_kind() == OpKind::Register
-                && insn.op0_register() == native_sp
-            {
-                if let Some(delta) = sp_imm_delta(&insn) {
-                    pending_arg_pushes = pending_arg_pushes
-                        .checked_add(delta)
-                        .ok_or_else(|| "stack sub delta overflow".to_string())?;
-                    max_intra_stack = max_intra_stack.max(pending_arg_pushes);
-                } else {
-                    return Err(format!(
-                        "function {}+{:#x} dynamically subtracts from the stack pointer, breaking static stack-depth audit",
-                        func.name,
-                        insn.ip() - func.start,
-                    ));
-                }
-            } else if insn.mnemonic() == Mnemonic::Add
-                && insn.op0_kind() == OpKind::Register
-                && insn.op0_register() == native_sp
-            {
-                if let Some(delta) = sp_imm_delta(&insn) {
-                    pending_arg_pushes = pending_arg_pushes.saturating_sub(delta);
-                } else {
-                    pending_arg_pushes = 0;
-                }
-            } else if matches!(insn.mnemonic(), Mnemonic::Leave | Mnemonic::Ret) {
-                pending_arg_pushes = 0;
-            }
-        }
-        if align_slack != 0 {
-            let entry = stack_sizes.get_mut(&addr).unwrap();
-            *entry = entry
-                .checked_add(align_slack)
-                .ok_or_else(|| "stack size overflow".to_string())?;
-        }
-        if max_intra_stack != 0 {
-            charge_leaf(addr, max_intra_stack, "<outgoing arguments>");
-        }
-        edges.insert(addr, out);
+        let mut summary = analyse_function(
+            machine,
+            spec.indirect,
+            func,
+            code,
+            &func_by_addr,
+            sink_slack.is_some(),
+        )?;
+        summary.frame = add_bytes(summary.frame, add_bytes(frame, sink_slack.unwrap_or(0))?)?;
+        queue.extend(summary.callees.iter().map(|&(callee, _)| callee));
+        graph.insert(addr, (func, summary));
     }
 
-    // DFS with cycle detection and memoization.
-    let mut memo: BTreeMap<u64, (u64, Vec<(String, u64)>)> = BTreeMap::new();
-    let mut active: Vec<u64> = Vec::new();
-
-    #[expect(
-        clippy::type_complexity,
-        reason = "the call graph maps of one depth-first walk"
-    )]
-    fn dfs(
-        addr: u64,
-        func_by_addr: &BTreeMap<u64, &TextFunction>,
-        stack_sizes: &BTreeMap<u64, u64>,
-        edges: &BTreeMap<u64, Vec<(u64, u64)>>,
-        deepest_leaf: &BTreeMap<u64, (u64, &'static str)>,
-        active: &mut Vec<u64>,
-        memo: &mut BTreeMap<u64, (u64, Vec<(String, u64)>)>,
-    ) -> Result<(u64, Vec<(String, u64)>), String> {
-        if let Some(cached) = memo.get(&addr) {
-            return Ok(cached.clone());
-        }
-        if let Some(pos) = active.iter().position(|&a| a == addr) {
-            let cycle = active[pos..]
-                .iter()
-                .chain(core::iter::once(&addr))
-                .map(|a| func_by_addr[a].name.as_str())
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            return Err(format!(
-                "call graph contains recursion ({cycle}), breaking static stack-depth proof"
-            ));
-        }
-        active.push(addr);
-        let frame = stack_sizes[&addr];
-        let mut worst_child = 0u64;
-        let mut worst_chain = Vec::new();
-        if let Some(&(bytes, what)) = deepest_leaf.get(&addr) {
-            worst_child = bytes;
-            worst_chain = vec![(what.to_string(), bytes)];
-        }
-        if let Some(callees) = edges.get(&addr) {
-            for &(callee, push_bytes) in callees {
-                let (callee_total, callee_chain) = dfs(
-                    callee,
-                    func_by_addr,
-                    stack_sizes,
-                    edges,
-                    deepest_leaf,
-                    active,
-                    memo,
-                )?;
-                let cost = push_bytes
-                    .checked_add(callee_total)
-                    .ok_or_else(|| "stack cost overflow".to_string())?;
-                if cost > worst_child {
-                    worst_child = cost;
-                    worst_chain = callee_chain;
-                }
-            }
-        }
-        active.pop();
-        let total = frame
-            .checked_add(worst_child)
-            .ok_or_else(|| "stack total overflow".to_string())?;
-        let mut chain = vec![(func_by_addr[&addr].name.clone(), frame)];
-        chain.extend(worst_chain);
-        memo.insert(addr, (total, chain.clone()));
-        Ok((total, chain))
+    let (depth, chain) = DeepestChain {
+        graph: &graph,
+        active: Vec::new(),
+        done: BTreeMap::new(),
     }
-
-    let (handler_worst, chain) = dfs(
-        entry.start,
-        &func_by_addr,
-        &stack_sizes,
-        &edges,
-        &deepest_leaf,
-        &mut active,
-        &mut memo,
-    )?;
-    let worst_bytes = handler_worst
-        .checked_add(spec.entry_overhead)
-        .ok_or_else(|| "stack total overflow".to_string())?;
+    .below(entry.start)?;
+    let worst_bytes = add_bytes(depth, spec.entry_overhead)?;
     if worst_bytes > spec.budget {
         let trace = chain
             .iter()
@@ -805,7 +805,7 @@ pub fn audit_x86_stack(
     Ok(StackAuditReport {
         worst_bytes,
         chain,
-        indirect_calls,
+        indirect_calls: graph.values().map(|(_, s)| s.indirect_calls).sum(),
     })
 }
 
