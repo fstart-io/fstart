@@ -2,6 +2,7 @@
 //! What an OS needs to find the EC's devices without probing.
 
 extern crate alloc;
+use crate::Host;
 use alloc::vec::Vec;
 use fstart_acpi_macros::acpi_dsl;
 
@@ -36,6 +37,17 @@ pub fn keyboard_aml_with_irq(irq: &dyn fstart_acpi::Aml) -> Vec<u8> {
     )
     .to_aml_bytes(&mut body);
     device_vec("PS2K", &body).expect("EC keyboard")
+}
+
+impl Host {
+    /// The `_HID` of the command device, by which the OS's ChromeEC driver
+    /// knows where to look for the memory map.
+    const fn command_hid(self) -> &'static str {
+        match self {
+            Self::Chromebook => "GOOG0004",
+            Self::Framework => "FRMWC004",
+        }
+    }
 }
 
 /// What the EC's ACPI devices say of a board, coreboot's
@@ -135,17 +147,27 @@ impl Ec {
     }
 
     pub fn lpc_aml_with_policy(&self, policy: LpcPolicy) -> Result<Vec<u8>, fstart_acpi::AmlError> {
+        self.lpc_aml_for(Host::Chromebook, policy)
+    }
+
+    /// [`Self::lpc_aml_with_policy`] for the EC of `host`.
+    pub(crate) fn lpc_aml_for(
+        &self,
+        host: Host,
+        policy: LpcPolicy,
+    ) -> Result<Vec<u8>, fstart_acpi::AmlError> {
         if policy.external_crec.is_some() && (self.pd || self.tablet_mode) {
             return Err(fstart_acpi::AmlError::InvalidPath);
         }
-        let mut aml = sio();
-        aml.extend(self.ec0(policy)?);
+        let mut aml = sio(host.memmap())?;
+        aml.extend(self.ec0(host, policy)?);
         Ok(aml)
     }
 
-    fn ec0(&self, policy: LpcPolicy) -> Result<Vec<u8>, fstart_acpi::AmlError> {
+    fn ec0(&self, host: Host, policy: LpcPolicy) -> Result<Vec<u8>, fstart_acpi::AmlError> {
         use fstart_acpi::aml_linker::device_vec;
         let sci_gpe = u64::from(self.sci_gpe);
+        let memmap = u64::from(host.memmap());
         let mut body = Vec::new();
         acpi_dsl! {
             Name("_HID", EisaId("PNP0C09"));
@@ -166,7 +188,7 @@ impl Ec {
                 MTNS, 1,
             }
             // The memory map at EC_LPC_ADDR_MEMMAP (emem.asl).
-            OperationRegion("EMEM", SystemIO, 0x900u32, 0xFFu32);
+            OperationRegion("EMEM", SystemIO, #{word memmap}, 0xFFu32);
             Field("EMEM", ByteAcc, NoLock, Preserve) {
                 Offset(0x30),
                 LIDS, 1,
@@ -289,10 +311,10 @@ impl Ec {
                 Aml, RawAml,
                 aml::{Acquire, Else, If, Method, MethodCall, Notify, Path, Return},
             };
-            body.extend_from_slice(&acpi_dsl! {
+            acpi_dsl! {
                 Name("TNCA", 0xfcu8); Name("TNOP", 0xfdu8); Name("TBAD", 0xfeu8); Name("TNPR", 0xffu8); Name("TOFS", 200u8);
                 Method("TINS", 1, Serialized) {
-                    Local0 = 0x900u32;
+                    Local0 = #{word memmap};
                     If (Arg0 < 10u32) { Local0 = Local0 + Arg0; }
                     OperationRegion("TMAP", SystemIO, Local0, 1u32);
                     Field("TMAP", ByteAcc, NoLock, Preserve) { TEMP, 8, }
@@ -304,7 +326,8 @@ impl Ec {
                 Method("PAT0", 2, Serialized) { Return(PATS(Arg0, Arg1, 2u8)); }
                 Method("PAT1", 2, Serialized) { Return(PATS(Arg0, Arg1, 3u8)); }
                 Method("CHGS", 1, Serialized) { CHGL = Arg0; } Method("CHGD", 0, Serialized) { CHGL = 0xffu8; }
-            });
+            }
+            .emit(&mut body)?;
             let acquire = Acquire::new("PATM".into(), 1000);
             let zero = Return::new(&0u8);
             let timeout = If::new(&acquire, alloc::vec![&zero]);
@@ -338,7 +361,7 @@ impl Ec {
         body.extend(lid(self.wake_gpe)?);
         body.extend(battery(policy.full_battery_workaround));
         if policy.external_crec.is_none() {
-            body.extend(self.crec()?);
+            body.extend(self.crec_for(host)?);
         }
         if self.pd {
             body.extend(Vec::<u8>::from(acpi_dsl! {
@@ -364,14 +387,18 @@ impl Ec {
     /// The command device of the OS's ChromeEC driver, with its MKBP
     /// (`GOOG0007`), PD and tablet-mode children.
     pub fn crec(&self) -> Result<Vec<u8>, fstart_acpi::AmlError> {
-        use fstart_acpi::aml_linker::device_vec;
-        let mut body: Vec<u8> = acpi_dsl! {
-            Name("_HID", "GOOG0004");
+        self.crec_for(Host::Chromebook)
+    }
+
+    fn crec_for(&self, host: Host) -> Result<Vec<u8>, fstart_acpi::AmlError> {
+        use fstart_acpi::{Aml, aml::Name, aml_linker::device_vec};
+        let mut body = Vec::new();
+        Name::new("_HID".into(), &host.command_hid()).to_aml_bytes(&mut body);
+        body.extend_from_slice(&acpi_dsl! {
             Name("_UID", 1u8);
             Name("_DDN", "EC Command Device");
             Method("_STA", 0, NotSerialized) { Return(0x0Fu8); }
-        }
-        .into();
+        });
         if self.mkbp {
             body.extend_from_slice(&acpi_dsl! {Device("CKSC") {
                 Name("_HID", "GOOG0007");
@@ -424,7 +451,9 @@ fn prw(gpe: u8) -> Result<Vec<u8>, fstart_acpi::AmlError> {
 
 /// The EC's host interface and memory map as motherboard resources
 /// (superio.asl with `SIO_EC_MEMMAP_ENABLE` and `SIO_EC_HOST_ENABLE`).
-fn sio() -> Vec<u8> {
+fn sio(memmap: u16) -> Result<Vec<u8>, fstart_acpi::AmlError> {
+    let memmap = u64::from(memmap);
+    let mut aml = Vec::new();
     acpi_dsl! {
         Device("SIO") {
             Name("_UID", 0u8);
@@ -434,7 +463,7 @@ fn sio() -> Vec<u8> {
                 Name("_UID", 4u8);
                 Method("_STA", 0, NotSerialized) { Return(0x0Fu8); }
                 Name("_CRS", ResourceTemplate {
-                    IO(0x900u16, 0x900u16, 8u8, 0xFFu8);
+                    IO(#{word memmap}, #{word memmap}, 8u8, 0xFFu8);
                 });
             }
             Device("ECUI") {
@@ -450,7 +479,8 @@ fn sio() -> Vec<u8> {
             }
         }
     }
-    .into()
+    .emit(&mut aml)?;
+    Ok(aml)
 }
 
 /// The lid switch the EC reports in its memory map.
@@ -599,7 +629,7 @@ fn keyboard_backlight() -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
     use super::*;
     use std::{fs, process::Command, string::String};
@@ -618,7 +648,8 @@ mod tests {
         dsdt_with(name, VILBOZ.lpc_aml().unwrap(), &[])
     }
 
-    fn dsdt_with(name: &str, ec: Vec<u8>, extra: &[u8]) -> std::path::PathBuf {
+    /// [`dsdt`] with `ec` below the bridge and `extra` in `\_SB`.
+    pub(crate) fn dsdt_with(name: &str, ec: Vec<u8>, extra: &[u8]) -> std::path::PathBuf {
         let lpc = fstart_acpi::aml_linker::device_vec("LPCB", &ec).unwrap();
         let mut pci = fstart_acpi::aml_linker::device_vec("PCI0", &lpc).unwrap();
         pci.extend_from_slice(extra);
@@ -636,7 +667,8 @@ mod tests {
         dir
     }
 
-    fn run(dir: &std::path::Path, program: &str, args: &[&str]) -> Option<String> {
+    /// The output of an ACPICA tool, or `None` where it is not installed.
+    pub(crate) fn run(dir: &std::path::Path, program: &str, args: &[&str]) -> Option<String> {
         match Command::new(program).current_dir(dir).args(args).output() {
             Ok(output) => {
                 let text = std::format!(
