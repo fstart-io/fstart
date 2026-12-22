@@ -403,9 +403,16 @@ pub fn audit_x86_stack(
 
     // Outgoing direct-call and tail-call edges: (callee_addr, call_push_bytes).
     let mut edges: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
-    // Per-function indirect-call child slack (charged once per function as a
-    // sibling of its direct callees, since sequential calls reuse the stack).
-    let mut indirect_child_slack: BTreeMap<u64, u64> = BTreeMap::new();
+    // Per-function deepest indirect call or outgoing argument area, with what
+    // it is (charged once per function as a sibling of its direct callees,
+    // since sequential calls reuse the stack).
+    let mut deepest_leaf: BTreeMap<u64, (u64, &'static str)> = BTreeMap::new();
+    let mut charge_leaf = |function: u64, bytes: u64, what: &'static str| {
+        let leaf = deepest_leaf.entry(function).or_insert((bytes, what));
+        if bytes > leaf.0 {
+            *leaf = (bytes, what);
+        }
+    };
     let mut indirect_calls = 0usize;
     let mut queue = vec![entry.start];
     let mut visited = BTreeSet::new();
@@ -611,10 +618,7 @@ pub fn audit_x86_stack(
                             let slack = call_push
                                 .checked_add(per_indirect_call)
                                 .ok_or_else(|| "indirect call slack overflow".to_string())?;
-                            indirect_child_slack
-                                .entry(addr)
-                                .and_modify(|existing| *existing = (*existing).max(slack))
-                                .or_insert(slack);
+                            charge_leaf(addr, slack, "<indirect call>");
                         }
                     }
                 }
@@ -637,10 +641,7 @@ pub fn audit_x86_stack(
                             let slack = pending_arg_pushes
                                 .checked_add(per_indirect_call)
                                 .ok_or_else(|| "indirect jump slack overflow".to_string())?;
-                            indirect_child_slack
-                                .entry(addr)
-                                .and_modify(|existing| *existing = (*existing).max(slack))
-                                .or_insert(slack);
+                            charge_leaf(addr, slack, "<indirect call>");
                         }
                     }
                 }
@@ -704,10 +705,7 @@ pub fn audit_x86_stack(
                 .ok_or_else(|| "stack size overflow".to_string())?;
         }
         if max_intra_stack != 0 {
-            indirect_child_slack
-                .entry(addr)
-                .and_modify(|existing| *existing = (*existing).max(max_intra_stack))
-                .or_insert(max_intra_stack);
+            charge_leaf(addr, max_intra_stack, "<outgoing arguments>");
         }
         edges.insert(addr, out);
     }
@@ -725,7 +723,7 @@ pub fn audit_x86_stack(
         func_by_addr: &BTreeMap<u64, &TextFunction>,
         stack_sizes: &BTreeMap<u64, u64>,
         edges: &BTreeMap<u64, Vec<(u64, u64)>>,
-        indirect_child_slack: &BTreeMap<u64, u64>,
+        deepest_leaf: &BTreeMap<u64, (u64, &'static str)>,
         active: &mut Vec<u64>,
         memo: &mut BTreeMap<u64, (u64, Vec<(String, u64)>)>,
     ) -> Result<(u64, Vec<(String, u64)>), String> {
@@ -747,9 +745,9 @@ pub fn audit_x86_stack(
         let frame = stack_sizes[&addr];
         let mut worst_child = 0u64;
         let mut worst_chain = Vec::new();
-        if let Some(&slack) = indirect_child_slack.get(&addr) {
-            worst_child = slack;
-            worst_chain = vec![("<indirect call>".to_string(), slack)];
+        if let Some(&(bytes, what)) = deepest_leaf.get(&addr) {
+            worst_child = bytes;
+            worst_chain = vec![(what.to_string(), bytes)];
         }
         if let Some(callees) = edges.get(&addr) {
             for &(callee, push_bytes) in callees {
@@ -758,7 +756,7 @@ pub fn audit_x86_stack(
                     func_by_addr,
                     stack_sizes,
                     edges,
-                    indirect_child_slack,
+                    deepest_leaf,
                     active,
                     memo,
                 )?;
@@ -786,7 +784,7 @@ pub fn audit_x86_stack(
         &func_by_addr,
         &stack_sizes,
         &edges,
-        &indirect_child_slack,
+        &deepest_leaf,
         &mut active,
         &mut memo,
     )?;
