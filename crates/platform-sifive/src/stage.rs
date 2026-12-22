@@ -214,7 +214,6 @@ fn install_boot_context(
     handoff: usize,
 ) -> Result<(), ServiceError> {
     use fstart_stage::boot::{MemoryPolicy, MemoryWindow};
-    use fstart_stage::fixed_helpers::MemoryMappedFfs;
 
     // Never grant more RAM than the trusted DDR profile initialized,
     // even if the controller filter reports a larger address window.
@@ -301,12 +300,8 @@ fn install_boot_context(
     fstart_log::info!(
         "fu740: development integrity; no hardware secure boot or rollback enforcement"
     );
-    let firmware = MemoryMappedFfs::new(
-        config.firmware_base,
-        usize::try_from(config.firmware_size).map_err(|_| ServiceError::InvalidParam)?,
-    );
-    firmware.mount()?;
-    firmware.verify()
+    // SAFETY: the SPI controller maps the boot flash there for the whole stage.
+    unsafe { fstart_stage::ffs::mount_mapped(config.firmware_base, config.firmware_size) }
 }
 
 #[cfg(feature = "payload-uefi")]

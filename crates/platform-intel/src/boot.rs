@@ -120,10 +120,7 @@ pub(crate) fn load_stage_with_cache(
 }
 
 #[cfg(feature = "bundle")]
-pub(crate) fn import_intel_directory(
-    image_base: u64,
-    image_size: usize,
-) -> Result<(), ServiceError> {
+pub(crate) fn mount_intel_ffs(image_base: u64, image_size: usize) -> Result<(), ServiceError> {
     use fstart_core::services::boot_media::MemoryMapped;
     use fstart_ffs::root::DirectoryRef;
     let stash = handoff(image_base, image_size)?;
@@ -146,7 +143,7 @@ pub(crate) fn import_intel_directory(
     // independently linked firmware window. No keys or policy are transported.
     unsafe { fstart_stage::anchor::install_locator(locator, image_size as u64) }
         .map_err(|_| ServiceError::InvalidParam)?;
-    unsafe { fstart_stage::directory::install_directory_context(&media, directory) }
+    unsafe { fstart_stage::ffs::mount_trusted(media, directory) }
         .map_err(|_| ServiceError::HardwareError)
 }
 

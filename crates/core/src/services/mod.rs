@@ -88,7 +88,7 @@ impl embedded_io::Error for ServiceError {
 
 #[cfg(test)]
 mod tests {
-    use super::{FirmwareImage, FirmwareWindow, ServiceError, ffs_context};
+    use super::{FirmwareImage, FirmwareWindow, ServiceError};
 
     #[test]
     fn firmware_image_validation_rejects_bad_window_count() {
@@ -157,14 +157,5 @@ mod tests {
             win1.as_ptr() as u64,
             1
         ));
-    }
-
-    #[test]
-    fn ffs_context_does_not_publish_null_base_window() {
-        static ANCHOR: [u8; 8] = [0; 8];
-
-        ffs_context::set_memory_mapped(&ANCHOR, 0, 0x1000);
-
-        assert!(ffs_context::memory_mapped().is_none());
     }
 }

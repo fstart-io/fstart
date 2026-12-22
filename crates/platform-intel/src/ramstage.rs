@@ -26,7 +26,7 @@
 
 extern crate alloc;
 
-use crate::boot::{import_intel_directory, install_intel_load_policy};
+use crate::boot::{install_intel_load_policy, mount_intel_ffs};
 use crate::{
     IntelBoard, IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig, layout,
 };
@@ -54,7 +54,7 @@ pub struct Enumerated;
 pub struct Chipset;
 /// All CPUs are up and SMM is installed.
 pub struct Cpus;
-/// The boot media is verified; verified assets (the VBT) can be read.
+/// The boot media is cached and the northbridge's stage-local state is set up.
 pub struct Verified;
 /// Display init is done; everything the tables describe exists.
 pub struct Displayed;
@@ -81,7 +81,6 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     uart: Option<UartPort>,
     ctx: MainstageCtx,
     geometry: layout::IntelBootLayout<'static>,
-    boot_media: fstart_stage::fixed_helpers::MemoryMappedFfs,
     /// Firmware store, reopened at entry.
     store: fstart_store::Store,
     /// Store entry for the coreboot table and the payload's files.
@@ -117,7 +116,6 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
             uart: self.uart,
             ctx: self.ctx,
             geometry: self.geometry,
-            boot_media: self.boot_media,
             store: self.store,
             #[cfg(feature = "payload-coreboot")]
             coreboot_window: self.coreboot_window,
@@ -308,10 +306,6 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             uart: None,
             ctx: MainstageCtx::new(firmware_base, firmware_size),
             geometry,
-            boot_media: fstart_stage::fixed_helpers::MemoryMappedFfs::new(
-                firmware_base,
-                firmware_size,
-            ),
             store,
             #[cfg(feature = "payload-coreboot")]
             coreboot_window: None,
@@ -325,16 +319,11 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             video_aml: Vec::new(),
             _state: PhantomData,
         };
-        // Postcar authenticated our initialized image before entry. Import only
-        // the bounded directory reference, then retain its verified bytes in RAM.
+        // Postcar authenticated our initialized image before entry. Mount the FFS
+        // by the bounded directory reference, its verified bytes kept in RAM.
         // Drivers use the published verified asset service, not a new signature.
         rs.phase(fstart_timestamp::id::IMPORT_BOOT_CONTEXT, |_| {
-            import_intel_directory(firmware_base, firmware_size)
-        });
-        // Import publishes the inherited locator; mounting before it must fail.
-        // Neither metadata phase performs chipset/device initialization.
-        rs.phase(fstart_timestamp::id::PUBLISH_BOOT_MEDIA, |rs| {
-            rs.boot_media.mount()
+            mount_intel_ffs(firmware_base, firmware_size)
         });
         rs.phase(fstart_timestamp::id::PRE_BUS_SCAN, |rs| {
             rs.northbridge.pre_console_init()?;
@@ -722,7 +711,7 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
         bytes.try_reserve_exact(footprint).map_err(|_| ())?;
         bytes.resize(footprint, 0);
         let (loaded, cached) = fstart_resume::load_blob(
-            &media,
+            media,
             fstart_resume::stage_cache::CachedStage::Smm,
             &descriptor,
             &mut bytes,
@@ -741,7 +730,8 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Cpus> {
-    /// Map the boot media and verify everything later phases read from it.
+    /// Cache the boot media and set up what later phases read from it. The
+    /// FFS itself has been mounted and verified since entry.
     pub fn verify_boot_media(mut self) -> Ramstage<B, Verified> {
         self.phase(fstart_timestamp::id::MOUNT_BOOT_MEDIA, |rs| {
             fstart_arch::x86::boot::enable_boot_media_rom_cache();
@@ -755,9 +745,6 @@ impl<B: IntelBoard> Ramstage<B, Cpus> {
                 return rs.northbridge.resume_init(opregion);
             }
             rs.northbridge.stage_local_init()
-        });
-        self.phase(fstart_timestamp::id::VERIFY_BOOT_MEDIA, |rs| {
-            rs.boot_media.verify_installed()
         });
         self.into()
     }
@@ -1164,7 +1151,9 @@ fn open_variable_storage<B: IntelBoard>(
 > {
     use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
     let size = crate::facts::VARSTORE_SIZE;
-    if !fstart_stage::directory::matches_raw_reservation("varstore", relative_offset, size, 0xff) {
+    if !fstart_stage::ffs::mounted()
+        .is_some_and(|ffs| ffs.has_raw_region("varstore", relative_offset, size, 0xff))
+    {
         fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
         return None;
     }

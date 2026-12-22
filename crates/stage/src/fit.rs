@@ -1,7 +1,7 @@
 //! FIT containers are authenticated in stable RAM before parsing. Every output
 //! range is checked against trusted platform policy before any component write.
 use crate::boot::{MemoryPolicy, MemoryWindow};
-use fstart_core::services::BootMedia;
+use crate::ffs::MountedFfs;
 use fstart_crypto::digest::hash_sha256;
 
 pub struct FitBootInfo {
@@ -33,11 +33,10 @@ pub fn error_str(err: &FitBootError) -> &'static str {
 }
 
 pub fn load_fit_components(
-    anchor_data: &[u8],
-    media: &(impl BootMedia + ?Sized),
+    ffs: &MountedFfs,
     fit_config: Option<&str>,
 ) -> Result<FitBootInfo, FitBootError> {
-    load_fit_components_with_scratch(anchor_data, media, fit_config, None)
+    load_fit_components_with_scratch(ffs, fit_config, None)
 }
 
 struct Component<'a> {
@@ -91,14 +90,12 @@ impl<'a> Component<'a> {
 /// Load a supported FIT plan using authenticated stable container bytes. Missing
 /// ramdisk addresses/data, inner compression, and overlap are hard failures.
 pub fn load_fit_components_with_scratch(
-    anchor_data: &[u8],
-    media: &(impl BootMedia + ?Sized),
+    ffs: &MountedFfs,
     fit_config: Option<&str>,
     scratch: Option<&mut fstart_core::services::TempRamArena>,
 ) -> Result<FitBootInfo, FitBootError> {
     let fit_slice = crate::ffs_helpers::find_ffs_file_data_with_scratch(
-        anchor_data,
-        media,
+        ffs,
         fstart_core::ffs::FileType::FitImage,
         scratch,
     )
@@ -142,7 +139,7 @@ pub fn load_fit_components_with_scratch(
     // the container itself has already been copied into independent stable RAM.
     for component in core::iter::once(&kernel).chain(ramdisk.iter()) {
         crate::boot::place(
-            media,
+            ffs.media(),
             &policy,
             component.destination.start,
             component.destination.size,

@@ -83,25 +83,20 @@ pub struct LinuxPayload;
 impl LinuxPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
-        use fstart_stage::fixed_helpers::MemoryMappedPayload;
+        use fstart_stage::fixed_helpers::PayloadBoot;
 
         let (description, placement) = (handoff.description, handoff.placement);
         let Some(ram) = description.ram() else {
             fstart_log::error!("Linux payload: no RAM described");
             halt_linux();
         };
-        let mut boot = MemoryMappedPayload::new(
-            description.firmware.base,
-            description.firmware.size as usize,
-            description.device_tree.unwrap_or(0),
-        );
-        if boot.mount().is_err()
-            || boot.verify().is_err()
-            || if placement.firmware.base == 0 {
-                boot.load_kernel().is_err()
-            } else {
-                boot.load_firmware_and_kernel().is_err()
-            }
+        let mut boot = PayloadBoot::new(description.device_tree.unwrap_or(0));
+        let loaded = if placement.firmware.base == 0 {
+            boot.load_kernel()
+        } else {
+            boot.load_firmware_and_kernel()
+        };
+        if loaded.is_err()
             // Without a device tree from the boot ROM or emulator, the FFS
             // carries the board's.
             || (description.device_tree.is_none() && boot.load_fdt(placement.device_tree).is_err())
@@ -155,7 +150,7 @@ fn launch_linux(params: &fstart_core::services::BootLinuxParams<'_>) -> ! {
     }
 }
 
-/// AArch64 UEFI launcher for a memory-mapped FFS and BL31.
+/// AArch64 UEFI launcher: BL31 from the mounted FFS, then CrabEFI.
 #[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
 pub struct Aarch64UefiPayload;
 
@@ -164,19 +159,15 @@ impl Aarch64UefiPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
         use crate::crabefi::UefiLaunchConfig;
-        use fstart_stage::fixed_helpers::MemoryMappedPayload;
+        use fstart_stage::fixed_helpers::PayloadBoot;
 
         let (description, placement) = (handoff.description, handoff.placement);
         let Some(ram) = description.ram() else {
             fstart_log::error!("AArch64 UEFI payload: no RAM described");
             fstart_arch::aarch64::halt();
         };
-        let mut boot = MemoryMappedPayload::new(
-            description.firmware.base,
-            description.firmware.size as usize,
-            description.device_tree.unwrap_or(0),
-        );
-        if boot.mount().is_err() || boot.verify().is_err() || boot.load_firmware().is_err() {
+        let mut boot = PayloadBoot::new(description.device_tree.unwrap_or(0));
+        if boot.load_firmware().is_err() {
             fstart_log::error!("AArch64 UEFI payload: BL31 load failed");
             fstart_arch::aarch64::halt();
         }
@@ -251,16 +242,12 @@ impl Riscv64UefiPayload {
     /// Load OpenSBI, then ask it to resume the board-selected S-mode entry.
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
-        use fstart_stage::fixed_helpers::MemoryMappedPayload;
+        use fstart_stage::fixed_helpers::PayloadBoot;
 
-        let (description, placement) = (handoff.description, handoff.placement);
+        let placement = handoff.placement;
         let dtb_addr = fstart_arch::riscv64::boot_dtb_addr();
-        let mut boot = MemoryMappedPayload::new(
-            description.firmware.base,
-            description.firmware.size as usize,
-            dtb_addr,
-        );
-        if boot.mount().is_err() || boot.verify().is_err() || boot.load_firmware().is_err() {
+        let mut boot = PayloadBoot::new(dtb_addr);
+        if boot.load_firmware().is_err() {
             fstart_log::error!("RISC-V UEFI payload: OpenSBI load failed");
             fstart_arch::riscv64::halt();
         }
@@ -366,7 +353,7 @@ impl X86LinuxPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
         let description = handoff.description;
-        use fstart_stage::fixed_helpers::MemoryMappedPayload;
+        use fstart_stage::fixed_helpers::PayloadBoot;
 
         let Some(manifest_bytes) = fstart_core::services::ffs_context::read_verified_asset(
             fstart_core::payload_manifest::X86_LINUX_MANIFEST_ASSET,
@@ -377,27 +364,7 @@ impl X86LinuxPayload {
         else {
             halt_x86_linux("invalid x86 Linux payload manifest");
         };
-        // Load through the window the mainstage already mounted and verified:
-        // the FFS container is smaller than the flash it is mapped into, so its
-        // extent comes from that published context, never from the flash size.
-        let Some(context) = fstart_core::services::ffs_context::memory_mapped() else {
-            halt_x86_linux("no mounted boot media");
-        };
-        let Ok(media_size) = usize::try_from(context.image_size) else {
-            halt_x86_linux("boot media window is too large");
-        };
-        fstart_log::info!(
-            "x86 Linux payload: boot media at {:#x} ({} bytes)",
-            context.image_base,
-            context.image_size
-        );
-        let mut boot = MemoryMappedPayload::new(context.image_base, media_size, 0);
-        if boot.mount().is_err() {
-            halt_x86_linux("boot media mount failed");
-        }
-        if boot.verify().is_err() {
-            halt_x86_linux("boot media verification failed");
-        }
+        let mut boot = PayloadBoot::new(0);
         // fstart boots Linux itself: it ends the pre-OS phase (separators,
         // TPM locked) and then measures the kernel into PCR 4 as it loads
         // it, like a boot manager.

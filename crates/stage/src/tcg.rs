@@ -10,8 +10,6 @@
 //! stays valid for the OS (PFP §10.2.5).
 
 use crate::boot::{Event, InPlace, Measurement};
-use fstart_core::services::boot_media::MemoryMapped;
-use fstart_core::services::ffs_context;
 pub use fstart_tcg::Handoff;
 pub use fstart_tcg::event;
 
@@ -53,11 +51,8 @@ pub fn measure_srtm(version: &str, stage: &str) {
 /// The stored bytes of the FFS file `name`, where the mounted boot media
 /// maps them, as `EV_S_CRTM_CONTENTS` in PCR 0.
 fn measure_stage_file(name: &str) -> Option<()> {
-    let context = ffs_context::memory_mapped()?;
-    let size = usize::try_from(context.image_size).ok()?;
-    // SAFETY: the mainstage published this mapped, verified firmware window.
-    let media = unsafe { MemoryMapped::from_raw_addr(context.image_base, size) };
-    let directory = crate::directory::view(&media).ok()?;
+    let ffs = crate::ffs::mounted()?;
+    let directory = ffs.directory().ok()?;
     let file = directory.find_file_by_name(name).ok()?;
     let [segment] = file.segments() else {
         return None;
@@ -65,7 +60,7 @@ fn measure_stage_file(name: &str) -> Option<()> {
     let offset = u64::from(file.region_offset())
         .checked_add(u64::from(file.entry_offset()))?
         .checked_add(u64::from(segment.offset()))?;
-    let bytes = InPlace::new(&media, offset, u64::from(segment.stored_size())).ok()?;
+    let bytes = InPlace::new(ffs.media(), offset, u64::from(segment.stored_size())).ok()?;
     let measurement = Measurement {
         log: &fstart_tcg::Tcg,
         event: Event {

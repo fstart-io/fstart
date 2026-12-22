@@ -289,14 +289,11 @@ pub(crate) fn main_stage(
         fail(soc, "load policy");
     }
     let image_size = fstart_stage::anchor::image_size();
-    let ffs = fstart_stage::fixed_helpers::MemoryMappedFfs::new(FLASH_ALIAS, image_size);
     fstart_timestamp::add(id::MOUNT_BOOT_MEDIA);
-    if ffs.mount().is_err() {
+    // SAFETY: CE0's decode window maps the boot flash, readable for the
+    // whole boot.
+    if unsafe { fstart_stage::ffs::mount_mapped(FLASH_ALIAS, image_size as u64) }.is_err() {
         fail(soc, "FFS mount");
-    }
-    fstart_timestamp::add(id::VERIFY_BOOT_MEDIA);
-    if ffs.verify().is_err() {
-        fail(soc, "FFS verification");
     }
 
     let memory = [E820Entry::new(l.dram_base, dram_size, E820Kind::Ram)];

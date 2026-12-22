@@ -4,295 +4,40 @@
 #[path = "entry_tests.rs"]
 mod entry_tests;
 
-use fstart_core::ffs::{FileType, LOCATOR_SIZE};
+use fstart_core::ffs::FileType;
 use fstart_core::services::boot::BootLinuxParams;
-use fstart_core::services::boot_media::{BlockDeviceMedia, MemoryMapped};
 use fstart_core::services::memory_detect::E820Entry;
-use fstart_core::services::{BlockDevice, ServiceError};
+use fstart_core::services::{Measurement, ServiceError};
 
-#[cfg_attr(
-    not(feature = "ffs"),
-    expect(dead_code, reason = "the FFS loader is its only user")
-)]
-#[repr(align(8))]
-struct AlignedAnchorBytes([u8; LOCATOR_SIZE]);
-
-#[cfg_attr(
-    not(feature = "ffs"),
-    expect(dead_code, reason = "the FFS loader is its only user")
-)]
-pub struct BlockDeviceFfs {
-    media_offset: u64,
-    anchor: Option<AlignedAnchorBytes>,
-    ffs_size: usize,
-}
-
-#[cfg_attr(
-    not(feature = "ffs"),
-    expect(dead_code, reason = "the FFS loader is its only user")
-)]
-impl BlockDeviceFfs {
-    /// Construct a block-backed FFS helper.
-    #[must_use]
-    pub const fn new(media_offset: u64) -> Self {
-        Self {
-            media_offset,
-            anchor: None,
-            ffs_size: 0,
-        }
-    }
-
-    fn media<'a, B>(&self, block: &'a B) -> Result<BlockDeviceMedia<'a, B>, ServiceError>
-    where
-        B: BlockDevice,
-    {
-        if self.ffs_size == 0 {
-            return Err(ServiceError::NotInitialized);
-        }
-        BlockDeviceMedia::new(block, self.media_offset, self.ffs_size)
-            .ok_or(ServiceError::InvalidParam)
-    }
-
-    /// Mount with predecessor location metadata, bounded by the actual device.
-    /// Verification policy remains the current verifier's constant trust block.
-    pub fn mount<B>(
-        &mut self,
-        block: &B,
-        ffs_size: usize,
-        anchor_bytes: &[u8],
-    ) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        #[cfg(feature = "ffs")]
-        {
-            if ffs_size < LOCATOR_SIZE {
-                fstart_log::error!("invalid block FFS size: {:#x}", ffs_size);
-                return Err(ServiceError::InvalidParam);
-            }
-            // SAFETY: stable initial/predecessor locator bytes, copied below.
-            let locator = unsafe { fstart_core::ffs::LocatorRef::read_volatile(anchor_bytes) }
-                .ok_or(ServiceError::InvalidParam)?
-                .media();
-            let capacity = block
-                .size()
-                .checked_sub(self.media_offset)
-                .ok_or(ServiceError::InvalidParam)?;
-            if locator.image_offset != 0
-                || locator.image_size != ffs_size as u64
-                || !locator.validate(capacity)
-            {
-                return Err(ServiceError::InvalidParam);
-            }
-
-            self.ffs_size = ffs_size;
-            let _ = self.media(block)?;
-            let mut anchor = AlignedAnchorBytes([0u8; LOCATOR_SIZE]);
-            anchor.0.copy_from_slice(&anchor_bytes[..LOCATOR_SIZE]);
-            fstart_log::info!(
-                "mounted block FFS: media_offset={:#x}, size={:#x}",
-                self.media_offset,
-                ffs_size,
-            );
-            self.anchor = Some(anchor);
-            Ok(())
-        }
-
-        #[cfg(not(feature = "ffs"))]
-        {
-            let _ = (block, ffs_size, anchor_bytes);
-            Err(ServiceError::NotSupported)
-        }
-    }
-
-    /// Verify the mounted FFS image policy.
-    pub fn verify<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        #[cfg(feature = "ffs")]
-        {
-            let _ = self.manifest_view(block)?;
-            Ok(())
-        }
-
-        #[cfg(not(feature = "ffs"))]
-        {
-            let _ = block;
-            Err(ServiceError::NotSupported)
-        }
-    }
-
-    /// Load one file by FFS type into its packaged load address.
-    pub fn load_file<B>(&mut self, block: &B, file_type: FileType) -> Result<u64, ServiceError>
-    where
-        B: BlockDevice,
-    {
-        #[cfg(feature = "ffs")]
-        {
-            let media = self.media(block)?;
-            let image_size = self.ffs_size;
-            let manifest = self.manifest_view(block)?;
-            let file = manifest
-                .find_file_by_type(file_type)
-                .map_err(|_| ServiceError::NotInitialized)?;
-            let entry = crate::load_file_segments_from_media(
-                &media,
-                &file,
-                image_size,
-                &fstart_core::services::Measurement::NONE,
-            )
-            .ok_or(ServiceError::NotInitialized)?;
-            Ok(entry)
-        }
-
-        #[cfg(not(feature = "ffs"))]
-        {
-            let _ = (block, file_type);
-            Err(ServiceError::NotSupported)
-        }
-    }
-
+/// Load one file of the mounted image by type into its packaged load address.
+fn load_file(file_type: FileType, measurement: &Measurement<'_>) -> Result<u64, ServiceError> {
     #[cfg(feature = "ffs")]
-    fn manifest_view<B>(
-        &self,
-        block: &B,
-    ) -> Result<fstart_ffs::DirectoryView<'static>, ServiceError>
-    where
-        B: BlockDevice,
     {
-        let anchor = &self.anchor.as_ref().ok_or(ServiceError::NotInitialized)?.0;
-        let media = self.media(block)?;
-        crate::directory::ensure_context(anchor, &media)
-            .map_err(|_| ServiceError::NotInitialized)?;
-        crate::directory::view(&media).map_err(|_| ServiceError::NotInitialized)
+        crate::ffs::mounted()
+            .and_then(|ffs| ffs.load_file(file_type, measurement))
+            .ok_or(ServiceError::NotInitialized)
+    }
+
+    #[cfg(not(feature = "ffs"))]
+    {
+        let _ = (file_type, measurement);
+        Err(ServiceError::NotSupported)
     }
 }
 
-/// Memory-mapped firmware image window used as FFS boot media.
-#[derive(Debug, Clone, Copy)]
-pub struct MemoryMappedFfs {
-    base: u64,
-    size: usize,
-}
-
-impl MemoryMappedFfs {
-    /// Construct a memory-mapped FFS descriptor.
-    #[must_use]
-    pub const fn new(base: u64, size: usize) -> Self {
-        Self { base, size }
-    }
-
-    /// Return the CPU-visible base of the firmware image.
-    #[must_use]
-    pub const fn base(self) -> u64 {
-        self.base
-    }
-
-    #[cfg_attr(
-        not(feature = "ffs"),
-        expect(dead_code, reason = "the FFS loader is its only user")
-    )]
-    fn media(self) -> MemoryMapped {
-        // SAFETY: callers construct this descriptor from board-declared ROM/flash
-        // windows that remain readable for the whole boot flow.
-        unsafe { MemoryMapped::from_raw_addr(self.base, self.size) }
-    }
-
-    /// Publish this memory-mapped FFS window to stage-local services.
-    pub fn mount(self) -> Result<(), ServiceError> {
-        let anchor = crate::locator_bytes();
-        if anchor.is_empty() {
-            return Err(ServiceError::NotInitialized);
-        }
-        // SAFETY: initial or publish-once inherited bytes remain immutable.
-        let locator = unsafe { fstart_core::ffs::LocatorRef::read_volatile(anchor) }
-            .ok_or(ServiceError::InvalidParam)?;
-        if self.base == 0
-            || self.base.checked_add(self.size as u64).is_none()
-            || locator.image_offset() != 0
-            || !locator.media().validate(self.size as u64)
-        {
-            return Err(ServiceError::InvalidParam);
-        }
-        fstart_log::info!("mounting memory-mapped FFS at {:#x}", self.base);
-        fstart_core::services::ffs_context::set_memory_mapped(anchor, self.base, self.size as u64);
-        Ok(())
-    }
-
-    /// Open the authenticated directory once, after DRAM/allocator setup.
-    /// A verified predecessor context is reused without any root signature.
-    pub fn verify(self) -> Result<(), ServiceError> {
-        #[cfg(feature = "ffs")]
-        {
-            crate::directory::ensure_context(crate::locator_bytes(), &self.media())
-                .map_err(|_| ServiceError::NotInitialized)
-        }
-        #[cfg(not(feature = "ffs"))]
-        {
-            Err(ServiceError::NotSupported)
-        }
-    }
-
-    /// Check the predecessor-installed directory context without linking the
-    /// boot-root signature verifier into later stages.
-    pub fn verify_installed(self) -> Result<(), ServiceError> {
-        #[cfg(feature = "ffs")]
-        {
-            crate::directory::view(&self.media())
-                .map(|_| ())
-                .map_err(|_| ServiceError::NotInitialized)
-        }
-        #[cfg(not(feature = "ffs"))]
-        {
-            Err(ServiceError::NotSupported)
-        }
-    }
-
-    /// Load one file by FFS type into its packaged load address.
-    pub fn load_file(self, file_type: FileType) -> Result<u64, ServiceError> {
-        self.load_file_measured(file_type, &fstart_core::services::Measurement::NONE)
-    }
-
-    /// [`Self::load_file`], measuring the file as `measurement`.
-    pub fn load_file_measured(
-        self,
-        file_type: FileType,
-        measurement: &fstart_core::services::Measurement<'_>,
-    ) -> Result<u64, ServiceError> {
-        #[cfg(feature = "ffs")]
-        {
-            let media = self.media();
-            crate::load_ffs_file_measured(&media, file_type, measurement)
-                .ok_or(ServiceError::NotInitialized)
-        }
-
-        #[cfg(not(feature = "ffs"))]
-        {
-            let _ = (file_type, measurement);
-            Err(ServiceError::NotSupported)
-        }
-    }
-}
-
-/// A payload being loaded from the FFS on `F`: the entries of the files
+/// A payload being loaded from the mounted FFS: the entries of the files
 /// loaded and verified so far, zero before that, and the current device tree.
-pub struct PayloadBoot<F> {
-    ffs: F,
+pub struct PayloadBoot {
     firmware_addr: u64,
     kernel_addr: u64,
     fdt_addr: u64,
 }
 
-/// A payload in a memory-mapped FFS image.
-pub type MemoryMappedPayload = PayloadBoot<MemoryMappedFfs>;
-/// A payload in an FFS image on a block device.
-pub type BlockDevicePayload = PayloadBoot<BlockDeviceFfs>;
-
-impl<F> PayloadBoot<F> {
-    const fn from_ffs(ffs: F, fdt_addr: u64) -> Self {
+impl PayloadBoot {
+    /// Nothing loaded yet, with an initial device tree or 0.
+    #[must_use]
+    pub const fn new(fdt_addr: u64) -> Self {
         Self {
-            ffs,
             firmware_addr: 0,
             kernel_addr: 0,
             fdt_addr,
@@ -360,51 +105,10 @@ impl<F> PayloadBoot<F> {
         let end = (self.fdt_addr.checked_add(size)?.checked_add(0xfff)?) & !0xfff;
         Some((start, end - start))
     }
-}
-
-impl BlockDevicePayload {
-    /// A payload in the FFS at `media_offset`, with an initial device tree.
-    #[must_use]
-    pub const fn new(media_offset: u64, fdt_addr: u64) -> Self {
-        Self::from_ffs(BlockDeviceFfs::new(media_offset), fdt_addr)
-    }
-
-    /// Mount the FFS image and cache the stage's embedded anchor.
-    pub fn mount<B: BlockDevice>(
-        &mut self,
-        block: &B,
-        ffs_size: usize,
-        anchor_bytes: &[u8],
-    ) -> Result<(), ServiceError> {
-        self.ffs.mount(block, ffs_size, anchor_bytes)
-    }
-
-    /// Verify the mounted FFS image policy.
-    pub fn verify<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
-        self.ffs.verify(block)
-    }
-
-    /// Load firmware, such as OpenSBI or BL31, from FFS.
-    pub fn load_firmware<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
-        self.firmware_addr = self.ffs.load_file(block, FileType::Firmware)?;
-        Ok(())
-    }
-
-    /// Load an override FDT from FFS and make it the current one.
-    pub fn load_fdt<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
-        self.fdt_addr = self.ffs.load_file(block, FileType::Fdt)?;
-        Ok(())
-    }
-
-    /// Load a Linux kernel payload from FFS.
-    pub fn load_kernel<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
-        self.kernel_addr = self.ffs.load_file(block, FileType::Payload)?;
-        Ok(())
-    }
 
     /// Linux boot params from the loaded entries. Unlike
-    /// [`MemoryMappedPayload::checked_boot_params`], this compares them with
-    /// no configured address.
+    /// [`Self::checked_boot_params`], this compares them with no configured
+    /// address.
     #[must_use]
     pub const fn boot_params<'a>(&self, bootargs: &'a str) -> BootLinuxParams<'a> {
         BootLinuxParams {
@@ -419,50 +123,32 @@ impl BlockDevicePayload {
             print_x86_mtrrs: false,
         }
     }
-}
-
-impl MemoryMappedPayload {
-    /// A payload in the board's FFS window, with an initial device tree.
-    #[must_use]
-    pub const fn new(ffs_base: u64, ffs_size: usize, fdt_addr: u64) -> Self {
-        Self::from_ffs(MemoryMappedFfs::new(ffs_base, ffs_size), fdt_addr)
-    }
-
-    /// Mount the memory-mapped FFS window.
-    pub fn mount(&self) -> Result<(), ServiceError> {
-        self.ffs.mount()
-    }
-
-    /// Verify the FFS image policy.
-    pub fn verify(&self) -> Result<(), ServiceError> {
-        self.ffs.verify()
-    }
 
     /// Load firmware, such as OpenSBI or BL31, from FFS.
     pub fn load_firmware(&mut self) -> Result<(), ServiceError> {
-        self.firmware_addr = self.ffs.load_file(FileType::Firmware)?;
+        self.firmware_addr = load_file(FileType::Firmware, &Measurement::NONE)?;
         Ok(())
     }
 
     /// Load a Linux kernel payload from FFS.
     pub fn load_kernel(&mut self) -> Result<(), ServiceError> {
-        self.load_kernel_measured(&fstart_core::services::Measurement::NONE)
+        self.load_kernel_measured(&Measurement::NONE)
     }
 
     /// [`Self::load_kernel`], measuring the kernel as `measurement`.
     pub fn load_kernel_measured(
         &mut self,
-        measurement: &fstart_core::services::Measurement<'_>,
+        measurement: &Measurement<'_>,
     ) -> Result<(), ServiceError> {
-        self.kernel_addr = self
-            .ffs
-            .load_file_measured(FileType::Payload, measurement)?;
+        self.kernel_addr = load_file(FileType::Payload, measurement)?;
         Ok(())
     }
 
-    /// Load an override FDT from FFS and make it the current one.
+    /// Load an override FDT from FFS and make it the current one. The loader
+    /// puts it in the registered FDT workspace, not at its packaged address;
+    /// `fdt_addr` is where the caller expects that workspace.
     pub fn load_fdt(&mut self, fdt_addr: u64) -> Result<(), ServiceError> {
-        let actual = self.ffs.load_file(FileType::Fdt)?;
+        let actual = load_file(FileType::Fdt, &Measurement::NONE)?;
         self.fdt_addr = checked_entry(actual, fdt_addr)?;
         Ok(())
     }

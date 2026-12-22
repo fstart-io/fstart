@@ -1,6 +1,7 @@
 //! Directory-backed loading. Unsupported multi-segment files fail before writes.
 use crate::boot::MemoryPolicy;
 use crate::boot::{Event, Measurement, load_bootstrap, read_exact};
+use crate::ffs::{MountedFfs, mounted};
 use crate::heap::vec::Vec;
 use fstart_core::ffs::{Compression, FileType, SegmentKind};
 use fstart_core::services::BootMedia;
@@ -44,10 +45,9 @@ fn descriptor(file: &FileView<'_>) -> Option<BootstrapDescriptor> {
 /// Load `file` through the loading chain, measured as `measurement` with
 /// the file's flash address as the event base and, unless the measurement
 /// names it, the file's name as its description.
-pub(crate) fn load_file_segments_from_media(
-    media: &(impl BootMedia + ?Sized),
+pub(crate) fn load_file_segments(
+    media: &dyn BootMedia,
     file: &FileView<'_>,
-    image_size: usize,
     measurement: &Measurement<'_>,
 ) -> Option<u64> {
     let mut descriptor = descriptor(file)?;
@@ -99,7 +99,7 @@ pub(crate) fn load_file_segments_from_media(
         .ok()?
         .max(u64::from(segment.loaded_size()));
     crate::boot::place(media, &policy, descriptor.load_addr, footprint).ok()?;
-    if descriptor.offset.checked_add(descriptor.stored_size)? > image_size as u64 {
+    if descriptor.offset.checked_add(descriptor.stored_size)? > media.size() as u64 {
         return None;
     }
     let pending = if let Some(window) = fdt_window {
@@ -139,17 +139,6 @@ pub(crate) fn load_file_segments_from_media(
     Some(verified.entry())
 }
 
-/// Load a directory file and measure its verified stored bytes on the way.
-pub fn load_ffs_file_measured(
-    media: &(impl BootMedia + ?Sized),
-    file_type: FileType,
-    measurement: &Measurement<'_>,
-) -> Option<u64> {
-    let directory = crate::directory::view(media).ok()?;
-    let file = directory.find_file_by_type(file_type).ok()?;
-    load_file_segments_from_media(media, &file, media.size(), measurement)
-}
-
 fn stored_file(directory: DirectoryView<'_>, file_type: FileType) -> Option<BootstrapDescriptor> {
     let file = directory.find_file_by_type(file_type).ok()?;
     let descriptor = descriptor(&file)?;
@@ -164,12 +153,9 @@ fn stored_file(directory: DirectoryView<'_>, file_type: FileType) -> Option<Boot
 /// Return authenticated owned data, never a view into mutable boot media.
 /// The allocation is retained for stage lifetime to preserve the legacy slice
 /// API. Callers with a temporary arena should prefer the scratch variant.
-fn find_ffs_file_data<'a>(
-    _anchor_data: &[u8],
-    media: &'a (impl BootMedia + ?Sized),
-    file_type: FileType,
-) -> Option<&'a [u8]> {
-    let descriptor = stored_file(crate::directory::view(media).ok()?, file_type)?;
+fn find_ffs_file_data(ffs: &MountedFfs, file_type: FileType) -> Option<&[u8]> {
+    let media = ffs.media();
+    let descriptor = stored_file(ffs.directory().ok()?, file_type)?;
     let size = usize::try_from(descriptor.stored_size).ok()?;
     if descriptor.offset.checked_add(descriptor.stored_size)? > media.size() as u64 {
         return None;
@@ -196,16 +182,8 @@ fn find_ffs_file_data<'a>(
 #[must_use]
 pub fn microcode_blob() -> Option<&'static [u8]> {
     use crate::heap::alloc::{Layout, alloc};
-    use fstart_core::services::boot_media::MemoryMapped;
-
-    let ctx = fstart_core::services::ffs_context::memory_mapped()?;
-    let size = usize::try_from(ctx.image_size).ok()?;
-    // SAFETY: the boot-media provider published this window for the stage.
-    let media = unsafe { MemoryMapped::from_raw_addr(ctx.image_base, size) };
-    // SAFETY: documented valid for the whole stage once published.
-    let anchor = unsafe { ctx.anchor_bytes() };
-    let verified = find_ffs_file_data(anchor, &media, FileType::CpuMicrocode)
-        .filter(|blob| !blob.is_empty())?;
+    let verified =
+        find_ffs_file_data(mounted()?, FileType::CpuMicrocode).filter(|blob| !blob.is_empty())?;
     let layout = Layout::from_size_align(verified.len(), 16).ok()?;
     // SAFETY: nonzero size; never freed.
     let copy = unsafe { alloc(layout) };
@@ -220,18 +198,18 @@ pub fn microcode_blob() -> Option<&'static [u8]> {
 }
 
 /// Authenticate the exact stable scratch bytes before returning them to parsers
-/// on both block and mmap media. `as_slice()` never grants media immutability.
+/// on both block and mmap media. `map()` never grants media immutability.
 #[cfg(feature = "fit")]
 pub(crate) fn find_ffs_file_data_with_scratch<'a>(
-    anchor_data: &[u8],
-    media: &'a (impl BootMedia + ?Sized),
+    ffs: &'a MountedFfs,
     file_type: FileType,
     scratch: Option<&'a mut TempRamArena>,
 ) -> Option<&'a [u8]> {
     let Some(scratch) = scratch else {
-        return find_ffs_file_data(anchor_data, media, file_type);
+        return find_ffs_file_data(ffs, file_type);
     };
-    let descriptor = stored_file(crate::directory::view(media).ok()?, file_type)?;
+    let media = ffs.media();
+    let descriptor = stored_file(ffs.directory().ok()?, file_type)?;
     descriptor.validate(media.size() as u64).ok()?;
     let bytes = fstart_core::services::boot_media::read_to_temp(
         media,
@@ -249,17 +227,7 @@ pub(crate) fn find_ffs_file_data_with_scratch<'a>(
 /// Whether the mounted FFS contains a `FileType::Data` asset named `name`.
 #[must_use]
 pub fn has_ffs_asset(name: &str) -> bool {
-    use fstart_core::services::boot_media::MemoryMapped;
-
-    let Some(ctx) = fstart_core::services::ffs_context::memory_mapped() else {
-        return false;
-    };
-    let Ok(size) = usize::try_from(ctx.image_size) else {
-        return false;
-    };
-    // SAFETY: the boot-media provider published this window for the stage.
-    let media = unsafe { MemoryMapped::from_raw_addr(ctx.image_base, size) };
-    let Ok(directory) = crate::directory::view(&media) else {
+    let Some(Ok(directory)) = mounted().map(MountedFfs::directory) else {
         return false;
     };
     directory
@@ -275,17 +243,12 @@ pub fn has_ffs_asset(name: &str) -> bool {
 pub fn ffs_asset_descriptor(
     name: &str,
 ) -> Option<(
-    fstart_core::services::boot_media::MemoryMapped,
+    &'static dyn BootMedia,
     BootstrapDescriptor,
     &'static dyn fstart_load::Codec,
 )> {
-    use fstart_core::services::boot_media::MemoryMapped;
-
-    let ctx = fstart_core::services::ffs_context::memory_mapped()?;
-    let size = usize::try_from(ctx.image_size).ok()?;
-    // SAFETY: the boot-media provider published this window for the stage.
-    let media = unsafe { MemoryMapped::from_raw_addr(ctx.image_base, size) };
-    let directory = crate::directory::view(&media).ok()?;
+    let ffs = mounted()?;
+    let directory = ffs.directory().ok()?;
     let file = directory.find_file_by_name(name).ok()?;
     if file.file_type().ok()? != FileType::Data {
         return None;
@@ -293,32 +256,35 @@ pub fn ffs_asset_descriptor(
     let mut desc = descriptor(&file)?;
     desc.load_addr = 0;
     let codec = crate::directory::codec()?;
-    Some((media, desc, codec))
+    Some((ffs.media(), desc, codec))
 }
 
-/// Named driver assets are allocated once per request and retained immutably.
-/// This path ignores signed load addresses: it owns its heap destination.
-pub(crate) fn read_asset(media: &(impl BootMedia + ?Sized), name: &str) -> Option<&'static [u8]> {
-    let directory = crate::directory::view(media).ok()?;
-    let file = directory.find_file_by_name(name).ok()?;
-    if file.file_type().ok()? != FileType::Data {
-        return None;
+impl MountedFfs {
+    /// Named driver assets are allocated once per request and retained immutably.
+    /// This path ignores signed load addresses: it owns its heap destination.
+    pub(crate) fn read_asset(&self, name: &str) -> Option<&'static [u8]> {
+        let directory = self.directory().ok()?;
+        let file = directory.find_file_by_name(name).ok()?;
+        if file.file_type().ok()? != FileType::Data {
+            return None;
+        }
+        let mut descriptor = descriptor(&file)?;
+        descriptor.load_addr = 0;
+        let footprint =
+            usize::try_from(crate::boot::bootstrap_footprint(&descriptor).ok()?).ok()?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(footprint).ok()?;
+        bytes.resize(footprint, 0);
+        crate::boot::load_bootstrap_into(
+            self.media(),
+            &descriptor,
+            &mut bytes,
+            crate::directory::codec()?,
+            &Measurement::NONE,
+        )
+        .ok()?;
+        bytes.truncate(usize::try_from(descriptor.loaded_size).ok()?);
+        // Retain the authenticated allocation without an unnecessary shrink/copy.
+        Some(bytes.leak())
     }
-    let mut descriptor = descriptor(&file)?;
-    descriptor.load_addr = 0;
-    let footprint = usize::try_from(crate::boot::bootstrap_footprint(&descriptor).ok()?).ok()?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(footprint).ok()?;
-    bytes.resize(footprint, 0);
-    crate::boot::load_bootstrap_into(
-        media,
-        &descriptor,
-        &mut bytes,
-        crate::directory::codec()?,
-        &Measurement::NONE,
-    )
-    .ok()?;
-    bytes.truncate(usize::try_from(descriptor.loaded_size).ok()?);
-    // Retain the authenticated allocation without an unnecessary shrink/copy.
-    Some(bytes.leak())
 }

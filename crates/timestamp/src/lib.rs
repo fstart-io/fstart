@@ -55,7 +55,6 @@ pub mod id {
     pub const STORE_STAGE_CACHE: Id = Id(1010);
 
     pub const IMPORT_BOOT_CONTEXT: Id = Id(1100);
-    pub const PUBLISH_BOOT_MEDIA: Id = Id(1101);
     pub const PRE_BUS_SCAN: Id = Id(1102);
     pub const RESERVE_FIRMWARE_MEMORY: Id = Id(1103);
     pub const LOAD_MEMORY_POLICY: Id = Id(1104);
@@ -64,7 +63,6 @@ pub mod id {
     pub const INSTALL_PAGE_TABLES: Id = Id(1107);
     pub const INIT_DEVICES: Id = Id(1108);
     pub const MOUNT_BOOT_MEDIA: Id = Id(1109);
-    pub const VERIFY_BOOT_MEDIA: Id = Id(1110);
     pub const DISPLAY_INIT: Id = Id(1111);
     pub const EMIT_TABLES: Id = Id(1112);
     pub const SEAL_STORE: Id = Id(1113);
@@ -95,7 +93,6 @@ pub fn name(id: Id) -> &'static str {
         id::VERIFY_BOOT_ROOT => "verify boot root",
         id::STORE_STAGE_CACHE => "store S3 stage cache",
         id::IMPORT_BOOT_CONTEXT => "import boot context",
-        id::PUBLISH_BOOT_MEDIA => "publish boot media",
         id::PRE_BUS_SCAN => "pre bus scan",
         id::RESERVE_FIRMWARE_MEMORY => "reserve firmware memory",
         id::LOAD_MEMORY_POLICY => "load memory policy",
@@ -104,7 +101,6 @@ pub fn name(id: Id) -> &'static str {
         id::INSTALL_PAGE_TABLES => "install page tables",
         id::INIT_DEVICES => "init devices",
         id::MOUNT_BOOT_MEDIA => "mount boot media",
-        id::VERIFY_BOOT_MEDIA => "verify boot media",
         id::DISPLAY_INIT => "display init",
         id::EMIT_TABLES => "emit tables",
         id::SEAL_STORE => "seal store",

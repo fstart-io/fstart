@@ -112,9 +112,7 @@ pub fn reset_image(flash: &'static [u8], slot: BiosDirectorySlot) -> Option<&'st
 pub enum MountError {
     LoadPolicy,
     Locator,
-    Size,
     Mount,
-    Verify,
 }
 
 impl MountError {
@@ -123,9 +121,7 @@ impl MountError {
         match self {
             Self::LoadPolicy => "load policy",
             Self::Locator => "FFS locator",
-            Self::Size => "FFS size",
             Self::Mount => "FFS mount",
-            Self::Verify => "FFS verify",
         }
     }
 }
@@ -188,12 +184,9 @@ pub fn mount(e820: &[E820Entry], layout: &Layout, ffs: Region) -> Result<(), Mou
     if !locator.validate(ffs.size) {
         return Err(MountError::Locator);
     }
-    let ffs = fstart_stage::fixed_helpers::MemoryMappedFfs::new(
-        ffs.base,
-        usize::try_from(locator.image_size).map_err(|_| MountError::Size)?,
-    );
-    ffs.mount().map_err(|_| MountError::Mount)?;
-    ffs.verify().map_err(|_| MountError::Verify)
+    // SAFETY: the FCH decodes the boot flash there for the whole stage.
+    unsafe { fstart_stage::ffs::mount_mapped(ffs.base, locator.image_size) }
+        .map_err(|_| MountError::Mount)
 }
 
 /// Reserve `start..start + size` of RAM after [`mount`] installed the load
@@ -250,12 +243,6 @@ mod tests {
                 (0xff00_0000, 0x100_0000),
             ]
         );
-    }
-
-    #[test]
-    fn errors_name_their_step() {
-        assert_eq!(MountError::LoadPolicy.step(), "load policy");
-        assert_eq!(MountError::Verify.step(), "FFS verify");
     }
 
     #[test]

@@ -4,6 +4,8 @@
 
 use fstart_core::description::Range;
 use fstart_core::handoff::StageHandoff;
+#[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
+use fstart_core::services::BlockDeviceMedia;
 use fstart_core::services::{BlockDevice, ServiceError};
 use fstart_driver_uart::ns16550::{Ns16550, Ns16550Config};
 use fstart_log::StaticConsole;
@@ -125,20 +127,25 @@ impl<M: BlockDevice, S: BlockDevice> BlockDevice for BootMedia<M, S> {
     }
 }
 
-/// The DRAM stage's devices, handed to the payload launcher: the FFS is
-/// read from the boot medium, not from a mapped window.
+/// The DRAM stage's devices, handed to the payload launcher.
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub struct DramStage<M, S = M> {
     console: &'static Ns16550,
     #[cfg_attr(
         not(any(feature = "payload-linux", feature = "payload-uefi")),
-        expect(dead_code, reason = "only the payload launchers read the boot medium")
+        expect(
+            dead_code,
+            reason = "only a stage with a payload mounts the boot medium"
+        )
     )]
     media: M,
     /// Image offset on the boot medium (8 KiB / 128 KiB eGON MMC, 0 SPI).
     #[cfg_attr(
         not(any(feature = "payload-linux", feature = "payload-uefi")),
-        expect(dead_code, reason = "only the payload launchers read the boot medium")
+        expect(
+            dead_code,
+            reason = "only a stage with a payload mounts the boot medium"
+        )
     )]
     media_base: u64,
     /// Optional SD/MMC device to expose to UEFI when the BROM booted from SPI NOR
@@ -155,8 +162,8 @@ pub struct DramStage<M, S = M> {
 }
 
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
-impl<M: BlockDevice, S: BlockDevice> DramStage<M, S> {
-    /// Re-open the boot medium and mount the image the bootblock booted.
+impl<M: BlockDevice + 'static, S: BlockDevice> DramStage<M, S> {
+    /// Re-open the boot medium and locate the image the bootblock booted.
     pub(crate) fn new(
         soc: &str,
         console: &'static Ns16550,
@@ -230,6 +237,16 @@ impl<M: BlockDevice, S: BlockDevice> DramStage<M, S> {
             fstart_log::error!("sunxi: {}", crate::messages::INVALID_MEMORY_POLICY);
             fstart_arch::halt();
         }
+        // The mount keeps the medium for the rest of the stage.
+        #[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
+        let media: &'static M = alloc::boxed::Box::leak(alloc::boxed::Box::new(self.media));
+        #[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
+        fstart_stage::step(crate::messages::LINUX_FIRST_STEP, || {
+            let image_size = fstart_stage::anchor::image_size();
+            BlockDeviceMedia::new(media, self.media_base, image_size)
+                .ok_or(ServiceError::InvalidParam)
+                .and_then(fstart_stage::ffs::mount)
+        });
         #[cfg(not(any(feature = "payload-linux", feature = "payload-uefi")))]
         let _ = (handoff_addr, bootargs, fdt_addr, self.firmware_window);
         let memory = [fstart_core::services::memory_detect::E820Entry::new(
@@ -255,46 +272,48 @@ impl<M: BlockDevice, S: BlockDevice> DramStage<M, S> {
         };
         let handoff = fstart_payload::Handoff::new(description, placement);
         cfg_select! {
-            feature = "payload-linux" => boot_linux(handoff, self),
-            all(feature = "payload-uefi", target_arch = "aarch64") => boot_uefi(handoff, self),
+            all(feature = "payload-linux", target_arch = "aarch64") => {
+                boot_linux(handoff, self.dram, self.mmu)
+            }
+            feature = "payload-linux" => boot_linux(handoff, self.dram),
+            all(feature = "payload-uefi", target_arch = "aarch64") => {
+                let sd: Option<&dyn BlockDevice> = match &self.extra_sd {
+                    Some(sd) => Some(sd),
+                    None if self.media_is_uefi_disk => Some(media),
+                    None => None,
+                };
+                boot_uefi(handoff, self.dram, self.mmu, sd)
+            }
             _ => fstart_payload::HaltPayload::boot(handoff),
         }
     }
 }
 
-/// Linux from the boot medium: verify the FFS, load the kernel (and BL31 on
-/// AArch64) and the device tree, then jump.
+/// Linux from the mounted FFS: load the kernel (and BL31 on AArch64) and the
+/// device tree, then jump.
 #[cfg(all(
     feature = "payload-linux",
     any(target_arch = "arm", target_arch = "aarch64")
 ))]
-fn boot_linux<M: BlockDevice, S: BlockDevice>(
+fn boot_linux(
     handoff: fstart_payload::Handoff<'_>,
-    stage: DramStage<M, S>,
+    dram: Range,
+    #[cfg(target_arch = "aarch64")] mmu: Option<crate::mmu::El3Mmu>,
 ) -> ! {
     use fstart_stage::step;
     let placement = handoff.placement;
-    let media = &stage.media;
-    let mut boot = fstart_stage::fixed_helpers::BlockDevicePayload::new(stage.media_base, 0);
-    step(crate::messages::LINUX_FIRST_STEP, || {
-        boot.mount(
-            media,
-            fstart_stage::anchor::image_size(),
-            fstart_stage::locator_bytes(),
-        )
-    });
-    step("FFS verify", || boot.verify(media));
+    let mut boot = fstart_stage::fixed_helpers::PayloadBoot::new(0);
     #[cfg(target_arch = "aarch64")]
-    step("BL31 load", || boot.load_firmware(media));
-    step("kernel load", || boot.load_kernel(media));
-    step("FDT load", || boot.load_fdt(media));
+    step("BL31 load", || boot.load_firmware());
+    step("kernel load", || boot.load_kernel());
+    step("FDT load", || boot.load_fdt(placement.device_tree));
     if placement.device_tree != 0 {
         step("FDT prepare", || {
             boot.prepare_fdt(
                 placement.device_tree,
                 placement.bootargs,
-                stage.dram.base,
-                stage.dram.size,
+                dram.base,
+                dram.size,
             )
         });
     }
@@ -303,7 +322,7 @@ fn boot_linux<M: BlockDevice, S: BlockDevice>(
     fstart_arch::armv7::boot_linux(&params);
     #[cfg(target_arch = "aarch64")]
     {
-        if let Some(mmu) = stage.mmu {
+        if let Some(mmu) = mmu {
             // SAFETY: only the jump to BL31 follows.
             let _ = unsafe { mmu.disable() };
         }
@@ -311,41 +330,34 @@ fn boot_linux<M: BlockDevice, S: BlockDevice>(
     }
 }
 
-/// AArch64 UEFI (CrabEFI) from the boot medium: load BL31 and the Linux FDT
+/// AArch64 UEFI (CrabEFI) from the mounted FFS: load BL31 and the Linux FDT
 /// from FFS, initialize EL3 via BL31, and enter CrabEFI with the FDT installed
 /// in UEFI configuration tables and the SD card exposed as an EFI block device.
 #[cfg(all(feature = "payload-uefi", target_arch = "aarch64"))]
-fn boot_uefi<M: BlockDevice, S: BlockDevice>(
+fn boot_uefi(
     handoff: fstart_payload::Handoff<'_>,
-    stage: DramStage<M, S>,
+    dram: Range,
+    mmu: Option<crate::mmu::El3Mmu>,
+    sd: Option<&dyn BlockDevice>,
 ) -> ! {
     use fstart_payload::crabefi::{
         BlockDevice as EfiBlockDevice, BlockDeviceAdapter, FramebufferConfig, MemoryRegion,
         MemoryType, UefiLaunchConfig, launch_flat_uefi,
     };
-    use fstart_stage::fixed_helpers::BlockDevicePayload;
+    use fstart_stage::fixed_helpers::PayloadBoot;
     use fstart_stage::step;
 
     let (description, placement) = (handoff.description, handoff.placement);
-    let media = &stage.media;
-    let mut boot = BlockDevicePayload::new(stage.media_base, 0);
-    step(crate::messages::LINUX_FIRST_STEP, || {
-        boot.mount(
-            media,
-            fstart_stage::anchor::image_size(),
-            fstart_stage::locator_bytes(),
-        )
-    });
-    step("FFS verify", || boot.verify(media));
-    step("BL31 load", || boot.load_firmware(media));
-    step("FDT load", || boot.load_fdt(media));
+    let mut boot = PayloadBoot::new(0);
+    step("BL31 load", || boot.load_firmware());
+    step("FDT load", || boot.load_fdt(placement.device_tree));
     if placement.device_tree != 0 {
         step("FDT prepare", || {
             boot.prepare_fdt(
                 placement.device_tree,
                 placement.bootargs,
-                stage.dram.base,
-                stage.dram.size,
+                dram.base,
+                dram.size,
             )
         });
     }
@@ -357,9 +369,9 @@ fn boot_uefi<M: BlockDevice, S: BlockDevice>(
     // Reserve a 2 MiB-aligned 16 MiB window at the top of DRAM for the
     // HDMI linear framebuffer (mapped Normal Non-Cacheable for DE2 DMA).
     const FB_WINDOW_SIZE: u64 = 16 * 1024 * 1024;
-    let fb_base = (stage.dram.base + stage.dram.size).saturating_sub(FB_WINDOW_SIZE) & !0x1f_ffff;
+    let fb_base = (dram.base + dram.size).saturating_sub(FB_WINDOW_SIZE) & !0x1f_ffff;
 
-    let Some(mmu) = stage.mmu else {
+    let Some(mmu) = mmu else {
         fstart_log::error!("sunxi uefi: no EL3 identity map to hand over");
         fstart_arch::aarch64::halt();
     };
@@ -368,8 +380,7 @@ fn boot_uefi<M: BlockDevice, S: BlockDevice>(
     let tables = unsafe { mmu.disable() };
     fstart_arch::aarch64::boot_bl31_and_resume(entry, boot.fdt_addr());
     // Stays alive through `launch_flat_uefi`, which never returns.
-    let Ok(_mmu) = crate::mmu::enable_el2(tables, stage.dram, Range::new(fb_base, FB_WINDOW_SIZE))
-    else {
+    let Ok(_mmu) = crate::mmu::enable_el2(tables, dram, Range::new(fb_base, FB_WINDOW_SIZE)) else {
         // No Normal memory for the log's atomics: halt silently.
         fstart_arch::aarch64::halt();
     };
@@ -441,15 +452,8 @@ fn boot_uefi<M: BlockDevice, S: BlockDevice>(
 
     fstart_log::info!("sunxi uefi: launching CrabEFI");
 
-    let sd_ref: Option<&dyn BlockDevice> = if let Some(ref sd) = stage.extra_sd {
-        Some(sd)
-    } else if stage.media_is_uefi_disk {
-        Some(&stage.media)
-    } else {
-        None
-    };
     let mut sd_adapter =
-        sd_ref.map(|dev| BlockDeviceAdapter::new(dev, "Allwinner MMC0 (SD)", true, true));
+        sd.map(|dev| BlockDeviceAdapter::new(dev, "Allwinner MMC0 (SD)", true, true));
     let mut block_devices: [&mut dyn EfiBlockDevice; 1];
     let block_slice: &mut [&mut dyn EfiBlockDevice] = if let Some(ref mut adapter) = sd_adapter {
         block_devices = [adapter];
@@ -473,8 +477,8 @@ fn boot_uefi<M: BlockDevice, S: BlockDevice>(
             ecam_regions: &[],
         },
         static_entries,
-        stage.dram.base,
-        stage.dram.size,
+        dram.base,
+        dram.size,
         fdt_reservation,
     )
 }
