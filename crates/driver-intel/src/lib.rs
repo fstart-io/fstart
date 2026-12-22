@@ -345,7 +345,7 @@ pub trait IntelSouthbridgeDriver: Sized {
     fn finalize_init(&mut self) -> Result<(), fstart_core::services::ServiceError>;
 
     /// Reset the system through the generic x86 CF9 port. Southbridges with
-    /// sticky CF9 side state (e.g. ICH7's ETR3) override this to clear it.
+    /// sticky CF9 side state (e.g. Lynx Point's ETR3) override this to clear it.
     /// Used on unrecoverable S3-resume paths (no wake vector, invalid stage
     /// cache); never returns.
     fn system_reset(&self, hard: bool) -> ! {
