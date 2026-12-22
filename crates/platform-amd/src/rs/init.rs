@@ -924,7 +924,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             };
             crate::options::hand_off(&mut handoff, storage, V::DEFERRED_BUFFER, _options);
         }
-        fstart_payload::boot(handoff, ())
+        fstart_payload::boot(handoff)
     }
 
     /// The PSP's SMM ([`super::smm`]) in TSEG on every thread, then SW

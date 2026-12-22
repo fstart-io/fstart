@@ -125,7 +125,7 @@ impl Fu740<Ready> {
         fstart_log::info!("fu740 ramstage: ready for payload");
         let console = self.console.unwrap_or_else(|| fail("console"));
         hand_off(self.config, console, |handoff| {
-            fstart_payload::boot(handoff, ())
+            fstart_payload::boot(handoff)
         })
     }
 }

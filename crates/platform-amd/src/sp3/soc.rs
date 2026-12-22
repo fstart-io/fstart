@@ -605,7 +605,7 @@ pub(crate) fn launch<F>(
             });
         }
     }
-    fstart_payload::boot(handoff, ())
+    fstart_payload::boot(handoff)
 }
 
 impl<S: Steps> Init for S {

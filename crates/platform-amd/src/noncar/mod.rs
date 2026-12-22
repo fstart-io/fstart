@@ -279,7 +279,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
             };
             crate::options::hand_off(&mut handoff, storage, S::DEFERRED_BUFFER, _options);
         }
-        fstart_payload::boot(handoff, ())
+        fstart_payload::boot(handoff)
     }
 }
 

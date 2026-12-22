@@ -2,7 +2,7 @@
 //! verified, flattened ELF and enters it at the entry point from its
 //! verified manifest, with no arguments.
 
-use crate::{Handoff, MainstagePayload};
+use crate::Handoff;
 use fstart_core::ffs::FileType;
 use fstart_core::payload_manifest::{ELF_MANIFEST_ASSET, ElfManifest};
 use fstart_core::services::ffs_context;
@@ -10,8 +10,9 @@ use fstart_core::services::ffs_context;
 /// Boots the build-selected bare ELF payload.
 pub struct ElfPayload;
 
-impl<D> MainstagePayload<D> for ElfPayload {
-    fn boot(_: Handoff<'_>, _: D) -> ! {
+impl ElfPayload {
+    #[inline]
+    pub fn boot(_: Handoff<'_>) -> ! {
         let Some(manifest) =
             ffs_context::read_verified_asset(ELF_MANIFEST_ASSET).and_then(ElfManifest::decode)
         else {

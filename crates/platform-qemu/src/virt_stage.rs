@@ -108,7 +108,7 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
             fstart_stage::copy_fdt_to_workspace(self.dtb, self.region(RegionKind::DeviceTree).base)
         });
         fstart_log::info!("{} {}", self.config.name, crate::messages::READY);
-        self.hand_off(|handoff| fstart_payload::boot(handoff, ()))
+        self.hand_off(|handoff| fstart_payload::boot(handoff))
     }
 
     fn region(&self, kind: RegionKind) -> fstart_core::layout::Region {

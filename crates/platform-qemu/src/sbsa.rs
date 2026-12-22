@@ -139,13 +139,10 @@ mod stage {
         fstart_log::info!("qemu-sbsa {}", crate::messages::READY);
         // The SBSA reference machine boots no payload yet.
         let _ = mainstage;
-        fstart_payload::boot(
-            fstart_payload::Handoff::new(
-                fstart_payload::Description::new(&[], Default::default()),
-                Default::default(),
-            ),
-            (),
-        )
+        fstart_payload::boot(fstart_payload::Handoff::new(
+            fstart_payload::Description::new(&[], Default::default()),
+            Default::default(),
+        ))
     }
 }
 

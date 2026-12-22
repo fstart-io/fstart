@@ -25,14 +25,6 @@ pub mod coreboot;
 #[cfg(feature = "elf")]
 pub mod elf;
 
-/// A payload launcher. `devices` carries what a platform's own
-/// launcher needs beyond the handoff (its boot media); the common
-/// launchers take any.
-pub trait MainstagePayload<D = ()> {
-    /// Hand the machine to the payload.
-    fn boot(handoff: Handoff<'_>, devices: D) -> !;
-}
-
 /// Where the launcher places the payload's pieces, from the platform layout.
 #[derive(Clone, Copy, Default)]
 pub struct Placement {
@@ -103,8 +95,9 @@ impl<'a> Handoff<'a> {
 /// Payload launcher used when the build selects no payload.
 pub struct HaltPayload;
 
-impl<D> MainstagePayload<D> for HaltPayload {
-    fn boot(_: Handoff<'_>, _: D) -> ! {
+impl HaltPayload {
+    #[inline]
+    pub fn boot(_: Handoff<'_>) -> ! {
         loop {
             core::hint::spin_loop();
         }
@@ -116,8 +109,9 @@ impl<D> MainstagePayload<D> for HaltPayload {
 pub struct LinuxPayload;
 
 #[cfg(feature = "linux")]
-impl<D> MainstagePayload<D> for LinuxPayload {
-    fn boot(handoff: Handoff<'_>, _: D) -> ! {
+impl LinuxPayload {
+    #[inline]
+    pub fn boot(handoff: Handoff<'_>) -> ! {
         use fstart_stage::fixed_helpers::MemoryMappedLinuxBoot;
 
         let (description, placement) = (handoff.description, handoff.placement);
@@ -195,8 +189,9 @@ fn launch_linux(params: &fstart_core::services::BootLinuxParams<'_>) -> ! {
 pub struct Aarch64UefiPayload;
 
 #[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
-impl<D> MainstagePayload<D> for Aarch64UefiPayload {
-    fn boot(handoff: Handoff<'_>, _: D) -> ! {
+impl Aarch64UefiPayload {
+    #[inline]
+    pub fn boot(handoff: Handoff<'_>) -> ! {
         use crate::crabefi::UefiLaunchConfig;
         use fstart_stage::fixed_helpers::MemoryMappedUefiBoot;
 
@@ -290,6 +285,7 @@ pub struct Riscv64UefiPayload;
 #[cfg(all(feature = "crabefi-basic", target_arch = "riscv64"))]
 impl Riscv64UefiPayload {
     /// Load OpenSBI, then ask it to resume the board-selected S-mode entry.
+    #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
         use fstart_stage::fixed_helpers::MemoryMappedUefiBoot;
 
@@ -399,13 +395,6 @@ impl Riscv64UefiPayload {
     }
 }
 
-#[cfg(all(feature = "crabefi-basic", target_arch = "riscv64"))]
-impl<D> MainstagePayload<D> for Riscv64UefiPayload {
-    fn boot(handoff: Handoff<'_>, _: D) -> ! {
-        Self::boot(handoff)
-    }
-}
-
 /// Direct x86 Linux payload launcher.
 ///
 /// x86 has no device tree: the launcher loads the bzImage payload, hands the
@@ -416,8 +405,9 @@ impl<D> MainstagePayload<D> for Riscv64UefiPayload {
 pub struct X86LinuxPayload;
 
 #[cfg(all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
-impl<D> MainstagePayload<D> for X86LinuxPayload {
-    fn boot(handoff: Handoff<'_>, _: D) -> ! {
+impl X86LinuxPayload {
+    #[inline]
+    pub fn boot(handoff: Handoff<'_>) -> ! {
         let description = handoff.description;
         use fstart_stage::fixed_helpers::MemoryMappedLinuxBoot;
 
@@ -564,28 +554,26 @@ pub const SELECTED: Selected = if cfg!(feature = "crabefi-basic") {
     Selected::Halt
 };
 
-/// Boot the [`SELECTED`] payload.
-pub fn boot<D>(handoff: Handoff<'_>, devices: D) -> ! {
+/// Boot the [`SELECTED`] payload. Inlined like the launchers: each stage
+/// has one, and its handoff need not be built in memory.
+#[inline]
+pub fn boot(handoff: Handoff<'_>) -> ! {
     cfg_select! {
-        all(feature = "crabefi-basic", target_arch = "aarch64") => {
-            <Aarch64UefiPayload as MainstagePayload<D>>::boot(handoff, devices)
-        }
-        all(feature = "crabefi-basic", target_arch = "riscv64") => {
-            <Riscv64UefiPayload as MainstagePayload<D>>::boot(handoff, devices)
-        }
+        all(feature = "crabefi-basic", target_arch = "aarch64") => Aarch64UefiPayload::boot(handoff),
+        all(feature = "crabefi-basic", target_arch = "riscv64") => Riscv64UefiPayload::boot(handoff),
         all(
             feature = "crabefi-basic",
             any(target_arch = "x86", target_arch = "x86_64")
-        ) => <X86UefiPayload as MainstagePayload<D>>::boot(handoff, devices),
+        ) => X86UefiPayload::boot(handoff),
         all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")) => {
-            <X86LinuxPayload as MainstagePayload<D>>::boot(handoff, devices)
+            X86LinuxPayload::boot(handoff)
         }
-        feature = "linux" => <LinuxPayload as MainstagePayload<D>>::boot(handoff, devices),
+        feature = "linux" => LinuxPayload::boot(handoff),
         all(feature = "coreboot", any(target_arch = "x86", target_arch = "x86_64")) => {
-            <crate::coreboot::X86CorebootPayload as MainstagePayload<D>>::boot(handoff, devices)
+            crate::coreboot::X86CorebootPayload::boot(handoff)
         }
-        feature = "elf" => <crate::elf::ElfPayload as MainstagePayload<D>>::boot(handoff, devices),
-        _ => <HaltPayload as MainstagePayload<D>>::boot(handoff, devices),
+        feature = "elf" => crate::elf::ElfPayload::boot(handoff),
+        _ => HaltPayload::boot(handoff),
     }
 }
 
@@ -600,8 +588,9 @@ pub struct X86UefiPayload;
     feature = "crabefi-basic",
     any(target_arch = "x86", target_arch = "x86_64")
 ))]
-impl<D> MainstagePayload<D> for X86UefiPayload {
-    fn boot(handoff: Handoff<'_>, _: D) -> ! {
+impl X86UefiPayload {
+    #[inline]
+    pub fn boot(handoff: Handoff<'_>) -> ! {
         use crate::crabefi::{MemoryRegion, MemoryType, UefiLaunchConfig};
 
         let description = handoff.description;

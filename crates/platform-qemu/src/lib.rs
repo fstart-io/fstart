@@ -758,7 +758,7 @@ mod stage {
                 }),
                 ..Placement::default()
             };
-            fstart_payload::boot(Handoff::new(description, placement), ())
+            fstart_payload::boot(Handoff::new(description, placement))
         }
     }
 

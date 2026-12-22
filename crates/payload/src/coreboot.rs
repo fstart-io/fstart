@@ -6,7 +6,7 @@
 //! CBFS arrive in RAM instead, listed in the table (see `fstart-coreboot`).
 //! Everything handed over comes from verified FFS files.
 
-use crate::{Description, Handoff, MainstagePayload};
+use crate::{Description, Handoff};
 use fstart_core::ffs::FileType;
 use fstart_core::services::ffs_context;
 use fstart_core::services::{FramebufferInfo, UartPort};
@@ -52,8 +52,9 @@ fn verified_manifest() -> Option<Manifest<'static>> {
 /// Boots the build-selected coreboot payload.
 pub struct X86CorebootPayload;
 
-impl<D> MainstagePayload<D> for X86CorebootPayload {
-    fn boot(handoff: Handoff<'_>, _: D) -> ! {
+impl X86CorebootPayload {
+    #[inline]
+    pub fn boot(handoff: Handoff<'_>) -> ! {
         let Some(manifest) = verified_manifest() else {
             halt("no verified coreboot payload manifest");
         };
