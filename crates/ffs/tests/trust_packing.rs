@@ -32,9 +32,9 @@ fn config(key_count: u8) -> (FfsImageConfig, SigningKey) {
     (
         FfsImageConfig {
             keys,
-            regions: vec![InputRegion::Container {
-                name: "ro".into(),
-                files: vec![
+            regions: vec![InputRegion::container(
+                "ro",
+                vec![
                     InputFile {
                         name: "initial".into(),
                         file_type: FileType::StageCode,
@@ -46,7 +46,7 @@ fn config(key_count: u8) -> (FfsImageConfig, SigningKey) {
                         segments: vec![segment(main, Compression::Lz4, 0x80000000)],
                     },
                 ],
-            }],
+            )],
         },
         signer,
     )

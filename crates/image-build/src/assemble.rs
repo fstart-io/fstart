@@ -517,22 +517,16 @@ fn ffs_input_regions(
                 return reserved_raw_regions(files, reserved, flash_size_u32);
             }
             if !external_files.is_empty() {
-                return Ok(vec![InputRegion::ContainerWithExternal {
+                return Ok(vec![InputRegion::Container {
                     name: "ro".to_string(),
                     files,
                     external_files,
                     size: Some(flash_size_u32),
                 }]);
             }
-            return Ok(vec![InputRegion::Container {
-                name: "ro".to_string(),
-                files,
-            }]);
+            return Ok(vec![InputRegion::container("ro", files)]);
         }
-        return Ok(vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: ro_files,
-        }]);
+        return Ok(vec![InputRegion::container("ro", ro_files)]);
     };
 
     let bios = layout
@@ -570,7 +564,7 @@ fn ffs_input_regions(
     }
     let (files, external_files) = externalize_xip_bootblock(config, ro_files, bios.size)?;
 
-    regions.push(InputRegion::ContainerWithExternal {
+    regions.push(InputRegion::Container {
         name: "ro".to_string(),
         files,
         external_files,
@@ -590,10 +584,7 @@ fn reserved_raw_regions(
     if reserved.len() >= fstart_core::ffs::MAX_IMAGE_REGIONS {
         return Err("reserved flash regions leave no FFS region for RO".into());
     }
-    let mut regions = vec![InputRegion::Container {
-        name: "ro".into(),
-        files,
-    }];
+    let mut regions = vec![InputRegion::container("ro", files)];
     for (index, region) in reserved.iter().enumerate() {
         let end = region
             .offset
@@ -661,7 +652,7 @@ fn cached_ro_regions(
             fill: 0xff,
         })
         .collect();
-    regions.push(InputRegion::ContainerWithExternal {
+    regions.push(InputRegion::Container {
         name: "ro".into(),
         files,
         external_files,
@@ -1721,9 +1712,9 @@ mod trust_copy_tests {
         TrustBlock::placeholder().write_to(&mut initial[64..64 + TRUST_SIZE]);
         let config = FfsImageConfig {
             keys: vec![key],
-            regions: vec![InputRegion::Container {
-                name: "ro".into(),
-                files: vec![InputFile {
+            regions: vec![InputRegion::container(
+                "ro",
+                vec![InputFile {
                     name: "initial".into(),
                     file_type: FileType::StageCode,
                     segments: vec![InputSegment {
@@ -1736,7 +1727,7 @@ mod trust_copy_tests {
                         flags: SegmentFlags::CODE,
                     }],
                 }],
-            }],
+            )],
         };
         let root = BootRootConfig {
             image_family: [0x33; 16],

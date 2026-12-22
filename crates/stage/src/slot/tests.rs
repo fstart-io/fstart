@@ -45,9 +45,9 @@ pub(super) fn build_slot_image(
         .collect();
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "rw".into(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "rw",
+            vec![InputFile {
                 name: "mainstage".into(),
                 file_type: FileType::StageCode,
                 segments: vec![InputSegment {
@@ -60,7 +60,7 @@ pub(super) fn build_slot_image(
                     flags: SegmentFlags::CODE,
                 }],
             }],
-        }],
+        )],
     };
     let root_config = BootRootConfig {
         image_family: family,

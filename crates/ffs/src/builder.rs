@@ -101,18 +101,12 @@ pub struct InputSegment {
 pub enum InputRegion {
     /// A container of files.
     Container {
-        /// Region name (e.g., "ro", "rw-a").
-        name: String,
-        /// Files in this container.
-        files: Vec<InputFile>,
-    },
-    /// A container with additional externally placed files.
-    ContainerWithExternal {
         /// Region name (e.g., "ro").
         name: String,
         /// Files physically stored in this image blob.
         files: Vec<InputFile>,
-        /// Files described by the manifest but placed by a full-flash assembler.
+        /// Files described by the manifest but placed by a full-flash
+        /// assembler outside this blob.
         external_files: Vec<ExternalInputFile>,
         /// Optional explicit region size.
         size: Option<u32>,
@@ -142,6 +136,18 @@ pub enum InputRegion {
         /// Erased fill byte convention for the region.
         fill: u8,
     },
+}
+
+impl InputRegion {
+    /// A container holding just `files`.
+    pub fn container(name: impl Into<String>, files: Vec<InputFile>) -> Self {
+        Self::Container {
+            name: name.into(),
+            files,
+            external_files: vec![],
+            size: None,
+        }
+    }
 }
 
 /// Configuration for building an FFS image.
@@ -266,52 +272,7 @@ where
 
     for input_region in &config.regions {
         match input_region {
-            InputRegion::Container { name, files } => {
-                let region_base = image_len(&image)?;
-                let mut children: Vec<RegionEntry> = Vec::new();
-
-                for file in files {
-                    let entry = lay_out_file(
-                        &mut image,
-                        file,
-                        region_base,
-                        fixups::alignment(file, alignments)?,
-                    )?;
-
-                    // Record file data location for the assembler.
-                    if let EntryContent::File { segments, .. } = &entry.content
-                        && let Some(first_seg) = segments.first()
-                    {
-                        let abs_offset = region_base
-                            .checked_add(entry.offset)
-                            .and_then(|n| n.checked_add(first_seg.offset))
-                            .ok_or("file offset exceeds u32")?;
-                        let total_stored = segments
-                            .iter()
-                            .try_fold(0u32, |sum, s| sum.checked_add(s.stored_size))
-                            .ok_or("stored file exceeds u32")?;
-                        file_data.push(FileDataLocation {
-                            name: file.name.clone(),
-                            data_offset: abs_offset,
-                            data_size: total_stored,
-                        });
-                    }
-
-                    children.push(entry);
-                }
-
-                let region_size = image_len(&image)? - region_base;
-                let region_name: HString<64> = HString::try_from(name.as_str())
-                    .map_err(|_| format!("region name too long: {name}"))?;
-
-                manifest_regions.push(Region {
-                    name: region_name,
-                    offset: region_base,
-                    size: region_size,
-                    content: RegionContent::Container { children },
-                });
-            }
-            InputRegion::ContainerWithExternal {
+            InputRegion::Container {
                 name,
                 files,
                 external_files,
@@ -786,7 +747,7 @@ fn validate_external_layout(
         .map_err(|_| format!("FFS image length {image_len:#x} exceeds u64"))?;
 
     for input_region in input_regions {
-        let InputRegion::ContainerWithExternal {
+        let InputRegion::Container {
             name,
             external_files,
             ..
@@ -925,7 +886,7 @@ fn recompute_external_file_digests(
 ) -> Result<Vec<FinalizedExternalFile>, String> {
     let mut finalized = Vec::new();
     for input_region in input_regions {
-        let InputRegion::ContainerWithExternal {
+        let InputRegion::Container {
             name,
             external_files,
             ..

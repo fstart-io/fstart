@@ -40,20 +40,7 @@ pub(super) fn finalize_trust(
     let mut identities = Vec::new();
     for region in &mut config.regions {
         match region {
-            InputRegion::Container { name, files } => {
-                for file in files {
-                    patch_segments(
-                        name,
-                        &file.name,
-                        &mut file.segments,
-                        &placeholder,
-                        &encoded,
-                        trust_sha256,
-                        &mut identities,
-                    )?;
-                }
-            }
-            InputRegion::ContainerWithExternal {
+            InputRegion::Container {
                 name,
                 files,
                 external_files,
