@@ -5,7 +5,7 @@
 //! [`execute`]; it never matches on [`ImageOperation`] itself. Adding a
 //! format means adding its operation and its arm here, next to the
 //! format's own code — not teaching every tool a new special case.
-use crate::build_plan::{BuildPlan, FfsAssembly, FileBinding, ImageOperation};
+use crate::build_plan::{BuildPlan, FileBinding, ImageOperation};
 use crate::files::Files;
 use crate::{StageBinary, amd::halved_flash};
 use std::{
@@ -35,6 +35,20 @@ pub struct ImageContext<'a> {
     /// Secure Boot), checked against the plan's options
     /// ([`crate::options::Options::seed`]).
     pub settings: &'a crate::options::Settings,
+}
+
+impl ImageContext<'_> {
+    /// The external file bound to `name`, if any.
+    pub(crate) fn input(&self, name: &str) -> Result<Option<String>, String> {
+        self.inputs
+            .get(name)
+            .map(|path| {
+                path.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("input {name} path is not UTF-8"))
+            })
+            .transpose()
+    }
 }
 
 /// The artefacts of the executed steps, by step name, with the final
@@ -103,16 +117,6 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
         image: ctx.output_dir.to_path_buf(),
         notes: Vec::new(),
     };
-    let input = |name: &str| -> Result<Option<String>, String> {
-        ctx.inputs
-            .get(name)
-            .map(|path| {
-                path.to_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("input {name} path is not UTF-8"))
-            })
-            .transpose()
-    };
     for step in &plan.images {
         // order() checked that a consumed step comes earlier.
         let consumed = step
@@ -149,26 +153,13 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                         ImageOperation::X86Flash(flash) if flash.prolog_body.is_some()
                     )
                 });
-                let config = image.config(ctx.board_name)?;
-                crate::assemble::assemble(
-                    ctx.files,
-                    ctx.workspace_root,
-                    ctx.board_dir,
-                    &config,
-                    ctx.stages,
-                    Some(ctx.output_dir),
-                    input(FfsAssembly::KERNEL)?.as_deref(),
-                    input(FfsAssembly::FIRMWARE)?.as_deref(),
-                    input(FfsAssembly::FIT)?.as_deref(),
-                    input(FfsAssembly::DTB)?.as_deref(),
-                    ctx.payload_files,
-                    Some(&image.bootstrap),
-                    image.boot_image_format,
-                    ctx.signing_key,
-                    smm_bytes.as_deref(),
-                    &image.file_alignments,
+                crate::assemble::FfsStep {
+                    ctx,
+                    image,
+                    smm_image: smm_bytes.as_deref(),
                     root_at_start,
-                )?
+                }
+                .assemble()?
             }
             ImageOperation::AmdEfs(operation) => amd_efs(
                 ctx,
