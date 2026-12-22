@@ -21,205 +21,154 @@ pub const ICH7_RCBA: u64 = 0xFED1_C000;
 pub const ICH7_PMBASE: u32 = 0x0500;
 pub const ICH7_SMBUS_BASE: u16 = 0x0400;
 
-/// Closed Pineview/ICH7 chipset policy consumed by fixed stage code.
+/// Builder of a board's Pineview/ICH7 policy: the board sets its wiring,
+/// [`Self::build`] checks it.
 ///
 /// Board-attached devices stay in board hooks/code; fixed chipset windows
 /// (MCHBAR/DMIBAR/EPBAR/RCBA/SMBus base) are platform constants.
 #[derive(Debug, Clone, Copy)]
-pub struct PineviewIch7Config {
-    pub igd: pineview::PineviewIgdConfig,
-    pub pcie_ports: [bool; 4],
-    pub pirq_routing: [u8; 8],
-    pub pirq: PirqRouting,
-    pub lan: bool,
-    pub early_serial_irq: bool,
-    pub lpc_decode: LpcDecodeConfig,
-    pub gpe0_en: u32,
-    pub sata: Option<SataConfig>,
-    pub usb: Option<UsbConfig>,
-    pub hda: Option<HdaConfig>,
-    pub gpio: gpio::GpioConfig,
-    /// SPD addresses of DIMM slots A/B; zero means absent.
-    pub spd_addresses: [u8; 4],
-    /// Maximum logical CPU count (BSP + APs) the board populates.
-    pub max_cpus: u16,
-}
+pub struct PineviewIch7Config(PineviewIch7Platform);
 
 impl PineviewIch7Config {
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            igd: pineview::PineviewIgdConfig::new(),
-            pcie_ports: [false; 4],
-            pirq_routing: [0; 8],
-            pirq: ich7::IntelIch7Config::new().pirq,
-            lan: true,
-            early_serial_irq: true,
-            lpc_decode: LpcDecodeConfig::new(),
-            gpe0_en: 0,
-            sata: None,
-            usb: None,
-            hda: None,
-            gpio: gpio::GpioConfig::new(),
-            spd_addresses: [0; 4],
+        let mut northbridge = pineview::IntelPineviewConfig::new();
+        northbridge.mchbar = PINEVIEW_MCHBAR;
+        northbridge.dmibar = PINEVIEW_DMIBAR;
+        northbridge.epbar = PINEVIEW_EPBAR;
+        northbridge.ecam_base = PINEVIEW_ECAM_BASE;
+        let mut southbridge = ich7::IntelIch7Config::new();
+        southbridge.rcba = ICH7_RCBA;
+        southbridge.smbus_base = ICH7_SMBUS_BASE;
+        Self(PineviewIch7Platform {
+            northbridge,
+            southbridge,
             max_cpus: 1,
-        }
-    }
-
-    #[must_use]
-    pub const fn northbridge_config(self) -> pineview::IntelPineviewConfig {
-        let mut config = pineview::IntelPineviewConfig::new();
-        config.mchbar = PINEVIEW_MCHBAR;
-        config.dmibar = PINEVIEW_DMIBAR;
-        config.epbar = PINEVIEW_EPBAR;
-        config.ecam_base = PINEVIEW_ECAM_BASE;
-        config.igd = self.igd;
-        config.spd_addresses = self.spd_addresses;
-        config
-    }
-
-    #[must_use]
-    pub const fn southbridge_config(self) -> ich7::IntelIch7Config {
-        let mut config = ich7::IntelIch7Config::new();
-        config.rcba = ICH7_RCBA;
-        config.pirq_routing = self.pirq_routing;
-        config.pirq = self.pirq;
-        config.lan = self.lan;
-        config.early_serial_irq = self.early_serial_irq;
-        config.pcie_ports = self.pcie_ports;
-        config.gpe0_en = self.gpe0_en;
-        config.lpc_decode = self.lpc_decode;
-        config.hda = self.hda;
-        config.sata = self.sata;
-        config.usb = self.usb;
-        config.smbus_base = ICH7_SMBUS_BASE;
-        config.gpio = self.gpio;
-        config
+        })
     }
 
     /// DIMM slot addresses supplied by the board, as in coreboot's `get_mb_spd_addrmap()`.
     #[must_use]
     pub const fn spd_addresses(mut self, addresses: [u8; 4]) -> Self {
-        self.spd_addresses = addresses;
+        self.0.northbridge.spd_addresses = addresses;
         self
     }
 
     #[must_use]
     pub const fn max_cpus(mut self, max_cpus: u16) -> Self {
-        self.max_cpus = max_cpus;
+        self.0.max_cpus = max_cpus;
         self
     }
     #[must_use]
     pub const fn igd(mut self, igd: pineview::PineviewIgdConfig) -> Self {
-        self.igd = igd;
+        self.0.northbridge.igd = igd;
         self
     }
     #[must_use]
     pub const fn pcie_port(mut self, port_index: usize, enabled: bool) -> Self {
-        if port_index >= self.pcie_ports.len() {
+        if port_index >= self.0.southbridge.pcie_ports.len() {
             panic!("ICH7 PCIe port index out of range");
         }
-        self.pcie_ports[port_index] = enabled;
+        self.0.southbridge.pcie_ports[port_index] = enabled;
         self
     }
     #[must_use]
     pub const fn pirq_routing(mut self, routing: [u8; 8]) -> Self {
-        self.pirq_routing = routing;
+        self.0.southbridge.pirq_routing = routing;
         self
     }
     #[must_use]
     pub const fn pirq(mut self, routing: PirqRouting) -> Self {
-        self.pirq = routing;
+        self.0.southbridge.pirq = routing;
         self
     }
     #[must_use]
     pub const fn lan(mut self, present: bool) -> Self {
-        self.lan = present;
+        self.0.southbridge.lan = present;
         self
     }
     #[must_use]
     pub const fn early_serial_irq(mut self, enabled: bool) -> Self {
-        self.early_serial_irq = enabled;
+        self.0.southbridge.early_serial_irq = enabled;
         self
     }
     #[must_use]
     pub const fn lpc_fixed_io(mut self, fixed_io: LpcFixedIoDecode) -> Self {
-        self.lpc_decode.fixed_io = fixed_io;
+        self.0.southbridge.lpc_decode.fixed_io = fixed_io;
         self
     }
     #[must_use]
     pub const fn lpc_generic_io<const N: usize>(mut self, ranges: [LpcGenericIoDecode; N]) -> Self {
         let mut idx = 0;
         while idx < N {
-            self.lpc_decode.generic_io = self.lpc_decode.generic_io.push(ranges[idx]);
+            self.0.southbridge.lpc_decode.generic_io =
+                self.0.southbridge.lpc_decode.generic_io.push(ranges[idx]);
             idx += 1;
         }
         self
     }
     #[must_use]
     pub const fn gpe0_en(mut self, value: u32) -> Self {
-        self.gpe0_en = value;
+        self.0.southbridge.gpe0_en = value;
         self
     }
     /// Enable named ACPI events; GPIO events use physical pin numbers.
     #[must_use]
     pub const fn gpe_events<const N: usize>(mut self, events: [Ich7Gpe; N]) -> Self {
-        self.gpe0_en = 0;
+        self.0.southbridge.gpe0_en = 0;
         let mut index = 0;
         while index < N {
-            self.gpe0_en |= events[index].encode();
+            self.0.southbridge.gpe0_en |= events[index].encode();
             index += 1;
         }
         self
     }
     #[must_use]
     pub const fn sata(mut self, sata: SataConfig) -> Self {
-        self.sata = Some(sata);
+        self.0.southbridge.sata = Some(sata);
         self
     }
     #[must_use]
     pub const fn usb(mut self, usb: UsbConfig) -> Self {
-        self.usb = Some(usb);
+        self.0.southbridge.usb = Some(usb);
         self
     }
     #[must_use]
     pub const fn hda(mut self, hda: HdaConfig) -> Self {
-        self.hda = Some(hda);
+        self.0.southbridge.hda = Some(hda);
         self
     }
     #[must_use]
     pub const fn gpio_pins<const N: usize>(mut self, pins: [gpio::GpioPin; N]) -> Self {
         let mut idx = 0;
         while idx < N {
-            self.gpio.pins = self.gpio.pins.push(pins[idx]);
+            self.0.southbridge.gpio.pins = self.0.southbridge.gpio.pins.push(pins[idx]);
             idx += 1;
         }
         self
     }
     #[must_use]
     pub const fn build(self) -> PineviewIch7Platform {
-        if self.lpc_decode.fixed_io.com_a as u8 == self.lpc_decode.fixed_io.com_b as u8 {
+        if self.0.southbridge.lpc_decode.fixed_io.com_a as u8
+            == self.0.southbridge.lpc_decode.fixed_io.com_b as u8
+        {
             panic!("ICH7 COMA and COMB decode the same port");
         }
-        if let Some(sata) = self.sata
+        if let Some(sata) = self.0.southbridge.sata
             && !ich7::valid_sata_ports(sata.ports)
         {
             panic!("ICH7 SATA enabled with invalid ports");
         }
-        LpcGenericIoDecode::validate_all(&self.lpc_decode.generic_io);
-        validate_pirq_routing(&self.pirq_routing);
-        if !ich7::valid_gpe0_en(self.gpe0_en) {
+        LpcGenericIoDecode::validate_all(&self.0.southbridge.lpc_decode.generic_io);
+        validate_pirq_routing(&self.0.southbridge.pirq_routing);
+        if !ich7::valid_gpe0_en(self.0.southbridge.gpe0_en) {
             panic!("ICH7 GPE0 enable has reserved bits set");
         }
-        if self.max_cpus == 0 {
+        if self.0.max_cpus == 0 {
             panic!("Pineview max_cpus must be non-zero");
         }
-        crate::require_spd_addresses(self.spd_addresses);
-        PineviewIch7Platform {
-            northbridge: self.northbridge_config(),
-            southbridge: self.southbridge_config(),
-            max_cpus: self.max_cpus,
-        }
+        crate::require_spd_addresses(self.0.northbridge.spd_addresses);
+        self.0
     }
 }
 

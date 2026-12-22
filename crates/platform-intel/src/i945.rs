@@ -22,271 +22,194 @@ pub const ICH7_RCBA: u64 = 0xFED1_C000;
 pub const ICH7_PMBASE: u32 = 0x0500;
 pub const ICH7_SMBUS_BASE: u16 = 0x0400;
 
-/// Closed i945/ICH7 chipset policy consumed by fixed stage code.
+/// Builder of a board's i945/ICH7 policy: the board sets its wiring,
+/// [`Self::build`] checks it.
 ///
 /// Board-attached devices stay in board hooks/code; fixed chipset windows
 /// (MCHBAR/DMIBAR/EPBAR/RCBA/SMBus base) are platform constants.
 #[derive(Debug, Clone, Copy)]
-pub struct I945Ich7Config {
-    pub variant: I945Variant,
-    pub gfx_gms: u8,
-    pub pci_mmio_size: u32,
-    pub pcie_ports: [bool; 4],
-    pub pirq_routing: [u8; 8],
-    /// Board interrupt wiring through the RCBA router and behind 0:1e.0.
-    pub pirq: PirqRouting,
-    pub gpi_routing: [GpiRoute; 16],
-    /// Internal LAN function present (`FD_INTLAN` when false).
-    pub lan: bool,
-    /// AC97 audio/modem functions present (`FD_ACAUD`/`FD_ACMOD` when false).
-    pub ac97_audio: bool,
-    pub ac97_modem: bool,
-    pub lpc_decode: LpcDecodeConfig,
-    pub gpe0_en: u32,
-    pub ide: Option<IdeConfig>,
-    pub sata: Option<SataConfig>,
-    pub usb: Option<UsbConfig>,
-    pub hda: Option<HdaConfig>,
-    pub gpio: gpio::GpioConfig,
-    /// Allow C4 on C3 requests (mobile ICH7-M boards).
-    pub c4_on_c3: bool,
-    /// SPD addresses in i945 slot order; 0 marks an unpopulated slot.
-    pub spd_addresses: [u8; 4],
-    /// Maximum logical CPU count (BSP + APs) the board populates.
-    pub max_cpus: u16,
-    /// Integrated graphics configuration.
-    pub igd: i945::I945IgdConfig,
-}
+pub struct I945Ich7Config(I945Ich7Platform);
 
 impl I945Ich7Config {
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            variant: I945Variant::DesktopGc,
-            gfx_gms: 4,
-            pci_mmio_size: 768,
-            pcie_ports: [false; 4],
-            pirq_routing: [0; 8],
-            pirq: ich7::IntelIch7Config::new().pirq,
-            gpi_routing: [GpiRoute::Disabled; 16],
-            lan: true,
-            ac97_audio: true,
-            ac97_modem: true,
-            lpc_decode: LpcDecodeConfig::new(),
-            gpe0_en: 0,
-            ide: None,
-            sata: None,
-            usb: None,
-            hda: None,
-            gpio: gpio::GpioConfig::new(),
-            c4_on_c3: false,
-            spd_addresses: i945::IntelI945Config::new().spd_addresses,
+        let mut northbridge = IntelI945Config::new();
+        northbridge.mchbar = I945_MCHBAR;
+        northbridge.dmibar = I945_DMIBAR;
+        northbridge.epbar = I945_EPBAR;
+        northbridge.ecam_base = I945_ECAM_BASE;
+        northbridge.ecam_buses = I945_ECAM_BUSES;
+        northbridge.rcba = ICH7_RCBA;
+        let mut southbridge = IntelIch7Config::new();
+        southbridge.rcba = ICH7_RCBA;
+        southbridge.smbus_base = ICH7_SMBUS_BASE;
+        Self(I945Ich7Platform {
+            northbridge,
+            southbridge,
             max_cpus: 1,
-            igd: i945::I945IgdConfig::new(),
-        }
-    }
-
-    #[must_use]
-    pub const fn northbridge_config(self) -> i945::IntelI945Config {
-        let mut config = i945::IntelI945Config::new();
-        config.mchbar = I945_MCHBAR;
-        config.dmibar = I945_DMIBAR;
-        config.epbar = I945_EPBAR;
-        config.ecam_base = I945_ECAM_BASE;
-        config.ecam_buses = I945_ECAM_BUSES;
-        config.rcba = ICH7_RCBA;
-        config.variant = self.variant;
-        config.gfx_gms = self.gfx_gms;
-        config.pci_mmio_size = self.pci_mmio_size;
-        config.spd_addresses = self.spd_addresses;
-        config.igd = self.igd;
-        config
+        })
     }
 
     #[must_use]
     pub const fn igd(mut self, igd: i945::I945IgdConfig) -> Self {
-        self.igd = igd;
+        self.0.northbridge.igd = igd;
         self
-    }
-
-    #[must_use]
-    pub const fn southbridge_config(self) -> ich7::IntelIch7Config {
-        let mut config = ich7::IntelIch7Config::new();
-        config.rcba = ICH7_RCBA;
-        config.pirq_routing = self.pirq_routing;
-        config.pirq = self.pirq;
-        config.gpi_routing = self.gpi_routing;
-        config.pcie_ports = self.pcie_ports;
-        config.lan = self.lan;
-        config.ac97_audio = self.ac97_audio;
-        config.ac97_modem = self.ac97_modem;
-        config.gpe0_en = self.gpe0_en;
-        config.lpc_decode = self.lpc_decode;
-        config.hda = self.hda;
-        config.ide = self.ide;
-        config.c4_on_c3 = self.c4_on_c3;
-        config.sata = self.sata;
-        config.usb = self.usb;
-        config.smbus_base = ICH7_SMBUS_BASE;
-        config.gpio = self.gpio;
-        config
     }
 
     /// Maximum logical CPU count (BSP + APs) the board populates.
     #[must_use]
     pub const fn max_cpus(mut self, max_cpus: u16) -> Self {
-        self.max_cpus = max_cpus;
+        self.0.max_cpus = max_cpus;
         self
     }
     #[must_use]
     pub const fn variant(mut self, variant: I945Variant) -> Self {
-        self.variant = variant;
+        self.0.northbridge.variant = variant;
         self
     }
     #[must_use]
     pub const fn gfx_gms(mut self, gms: u8) -> Self {
-        self.gfx_gms = gms;
+        self.0.northbridge.gfx_gms = gms;
         self
     }
     #[must_use]
     pub const fn pci_mmio_size(mut self, size_mb: u32) -> Self {
-        self.pci_mmio_size = size_mb;
+        self.0.northbridge.pci_mmio_size = size_mb;
         self
     }
     #[must_use]
     pub const fn pcie_port(mut self, port_index: usize, enabled: bool) -> Self {
-        if port_index >= self.pcie_ports.len() {
+        if port_index >= self.0.southbridge.pcie_ports.len() {
             panic!("ICH7 PCIe port index out of range");
         }
-        self.pcie_ports[port_index] = enabled;
+        self.0.southbridge.pcie_ports[port_index] = enabled;
         self
     }
     #[must_use]
     pub const fn pirq_routing(mut self, routing: [u8; 8]) -> Self {
-        self.pirq_routing = routing;
+        self.0.southbridge.pirq_routing = routing;
         self
     }
     #[must_use]
     pub const fn pirq(mut self, routing: PirqRouting) -> Self {
-        self.pirq = routing;
+        self.0.southbridge.pirq = routing;
         self
     }
     #[must_use]
     pub const fn ide(mut self, ide: IdeConfig) -> Self {
-        self.ide = Some(ide);
+        self.0.southbridge.ide = Some(ide);
         self
     }
     #[must_use]
     pub const fn c4_on_c3(mut self, enable: bool) -> Self {
-        self.c4_on_c3 = enable;
+        self.0.southbridge.c4_on_c3 = enable;
         self
     }
     #[must_use]
     pub const fn spd_addresses(mut self, addresses: [u8; 4]) -> Self {
-        self.spd_addresses = addresses;
+        self.0.northbridge.spd_addresses = addresses;
         self
     }
     #[must_use]
     pub const fn gpi_routing(mut self, routing: [GpiRoute; 16]) -> Self {
-        self.gpi_routing = routing;
+        self.0.southbridge.gpi_routing = routing;
         self
     }
     #[must_use]
     pub const fn lan(mut self, present: bool) -> Self {
-        self.lan = present;
+        self.0.southbridge.lan = present;
         self
     }
     #[must_use]
     pub const fn ac97_audio(mut self, present: bool) -> Self {
-        self.ac97_audio = present;
+        self.0.southbridge.ac97_audio = present;
         self
     }
     #[must_use]
     pub const fn ac97_modem(mut self, present: bool) -> Self {
-        self.ac97_modem = present;
+        self.0.southbridge.ac97_modem = present;
         self
     }
     #[must_use]
     pub const fn lpc_fixed_io(mut self, fixed_io: LpcFixedIoDecode) -> Self {
-        self.lpc_decode.fixed_io = fixed_io;
+        self.0.southbridge.lpc_decode.fixed_io = fixed_io;
         self
     }
     #[must_use]
     pub const fn lpc_generic_io<const N: usize>(mut self, ranges: [LpcGenericIoDecode; N]) -> Self {
         let mut idx = 0;
         while idx < N {
-            self.lpc_decode.generic_io = self.lpc_decode.generic_io.push(ranges[idx]);
+            self.0.southbridge.lpc_decode.generic_io =
+                self.0.southbridge.lpc_decode.generic_io.push(ranges[idx]);
             idx += 1;
         }
         self
     }
     #[must_use]
     pub const fn gpe0_en(mut self, value: u32) -> Self {
-        self.gpe0_en = value;
+        self.0.southbridge.gpe0_en = value;
         self
     }
     /// Enable named ACPI events; GPIO events use physical pin numbers.
     #[must_use]
     pub const fn gpe_events<const N: usize>(mut self, events: [Ich7Gpe; N]) -> Self {
-        self.gpe0_en = 0;
+        self.0.southbridge.gpe0_en = 0;
         let mut index = 0;
         while index < N {
-            self.gpe0_en |= events[index].encode();
+            self.0.southbridge.gpe0_en |= events[index].encode();
             index += 1;
         }
         self
     }
     #[must_use]
     pub const fn sata(mut self, sata: SataConfig) -> Self {
-        self.sata = Some(sata);
+        self.0.southbridge.sata = Some(sata);
         self
     }
     #[must_use]
     pub const fn usb(mut self, usb: UsbConfig) -> Self {
-        self.usb = Some(usb);
+        self.0.southbridge.usb = Some(usb);
         self
     }
     #[must_use]
     pub const fn hda(mut self, hda: HdaConfig) -> Self {
-        self.hda = Some(hda);
+        self.0.southbridge.hda = Some(hda);
         self
     }
     #[must_use]
     pub const fn gpio_pins<const N: usize>(mut self, pins: [gpio::GpioPin; N]) -> Self {
         let mut idx = 0;
         while idx < N {
-            self.gpio.pins = self.gpio.pins.push(pins[idx]);
+            self.0.southbridge.gpio.pins = self.0.southbridge.gpio.pins.push(pins[idx]);
             idx += 1;
         }
         self
     }
     #[must_use]
     pub const fn build(self) -> I945Ich7Platform {
-        if self.lpc_decode.fixed_io.com_a as u8 == self.lpc_decode.fixed_io.com_b as u8 {
+        if self.0.southbridge.lpc_decode.fixed_io.com_a as u8
+            == self.0.southbridge.lpc_decode.fixed_io.com_b as u8
+        {
             panic!("ICH7 COMA and COMB decode the same port");
         }
-        if let Some(sata) = self.sata
+        if let Some(sata) = self.0.southbridge.sata
             && !ich7::valid_sata_ports(sata.ports)
         {
             panic!("ICH7 SATA enabled with invalid ports");
         }
-        LpcGenericIoDecode::validate_all(&self.lpc_decode.generic_io);
-        validate_pirq_routing(&self.pirq_routing);
-        if !ich7::valid_gpe0_en(self.gpe0_en) {
+        LpcGenericIoDecode::validate_all(&self.0.southbridge.lpc_decode.generic_io);
+        validate_pirq_routing(&self.0.southbridge.pirq_routing);
+        if !ich7::valid_gpe0_en(self.0.southbridge.gpe0_en) {
             panic!("ICH7 GPE0 enable has reserved bits set");
         }
-        if self.gfx_gms > 7 {
+        if self.0.northbridge.gfx_gms > 7 {
             panic!("i945 GMS must be 0..=7");
         }
-        if self.max_cpus == 0 {
+        if self.0.max_cpus == 0 {
             panic!("i945 max_cpus must be non-zero");
         }
-        crate::require_spd_addresses(self.spd_addresses);
-        I945Ich7Platform {
-            northbridge: self.northbridge_config(),
-            southbridge: self.southbridge_config(),
-            max_cpus: self.max_cpus,
-        }
+        crate::require_spd_addresses(self.0.northbridge.spd_addresses);
+        self.0
     }
 }
 
