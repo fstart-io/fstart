@@ -90,7 +90,7 @@ pub(super) fn layouts(
                 .and_then(|v| v.checked_add(segment.offset))
                 .ok_or("file offset overflow")?;
             let external = config.regions.iter().find_map(|r| match r {
-                InputRegion::ContainerWithExternal {
+                InputRegion::Container {
                     name,
                     external_files,
                     ..
@@ -179,21 +179,14 @@ pub(super) fn apply(
         }
         for region in &mut config.regions {
             let segments = match region {
-                InputRegion::Container { files, .. }
-                | InputRegion::ContainerWithExternal { files, .. }
-                    if !file.external =>
-                {
-                    files
-                        .iter_mut()
-                        .find(|f| f.name == patch.file)
-                        .map(|f| &mut f.segments)
-                }
-                InputRegion::ContainerWithExternal { external_files, .. } if file.external => {
-                    external_files
-                        .iter_mut()
-                        .find(|f| f.name == patch.file)
-                        .map(|f| &mut f.segments)
-                }
+                InputRegion::Container { files, .. } if !file.external => files
+                    .iter_mut()
+                    .find(|f| f.name == patch.file)
+                    .map(|f| &mut f.segments),
+                InputRegion::Container { external_files, .. } if file.external => external_files
+                    .iter_mut()
+                    .find(|f| f.name == patch.file)
+                    .map(|f| &mut f.segments),
                 _ => None,
             };
             if let Some(segments) = segments {

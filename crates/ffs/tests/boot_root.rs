@@ -86,9 +86,9 @@ fn fixture(compression: Compression) -> (FfsImage, VerificationKey) {
     };
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".into(),
-            files: vec![
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
                 InputFile {
                     name: "bootblock".into(),
                     file_type: FileType::StageCode,
@@ -100,7 +100,7 @@ fn fixture(compression: Compression) -> (FfsImage, VerificationKey) {
                     segments: vec![segment(vec![0x37; 4096], compression, 0x80000000)],
                 },
             ],
-        }],
+        )],
     };
     let policy = BootRootConfig {
         image_family: [0x44; 16],

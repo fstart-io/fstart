@@ -42,9 +42,9 @@ fn anchored_microcode_remains_16_byte_aligned_after_arbitrary_stage_sizes() {
     for tail in 0..16 {
         let config = FfsImageConfig {
             keys: vec![vk],
-            regions: vec![InputRegion::Container {
-                name: "ro".into(),
-                files: vec![
+            regions: vec![InputRegion::container(
+                "ro",
+                vec![
                     InputFile {
                         name: "bootblock".into(),
                         file_type: FileType::StageCode,
@@ -72,7 +72,7 @@ fn anchored_microcode_remains_16_byte_aligned_after_arbitrary_stage_sizes() {
                         }],
                     },
                 ],
-            }],
+            )],
         };
         let built = build_image(&config, &make_signer(&signing_key)).unwrap();
         let reader = FfsReader::new(&built.image);
@@ -99,9 +99,9 @@ fn bounded_fixups_reject_resize_mismatch_overflow_and_overlap_before_signing() {
     let (_, key) = dev_keypair();
     let config = FfsImageConfig {
         keys: vec![key],
-        regions: vec![InputRegion::Container {
-            name: "ro".into(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![InputFile {
                 name: "initial".into(),
                 file_type: FileType::StageCode,
                 segments: vec![InputSegment {
@@ -114,7 +114,7 @@ fn bounded_fixups_reject_resize_mismatch_overflow_and_overlap_before_signing() {
                     flags: SegmentFlags::CODE,
                 }],
             }],
-        }],
+        )],
     };
     let patch = |offset, expected: &[u8], bytes: &[u8]| FilePatch {
         file: "initial".into(),
@@ -160,9 +160,9 @@ fn anchored_microcode_keeps_load_alignment_after_other_file_padding() {
         };
         let config = FfsImageConfig {
             keys: vec![vk],
-            regions: vec![InputRegion::Container {
-                name: "ro".into(),
-                files: vec![
+            regions: vec![InputRegion::container(
+                "ro",
+                vec![
                     InputFile {
                         name: "bootblock".into(),
                         file_type: FileType::StageCode,
@@ -179,7 +179,7 @@ fn anchored_microcode_keeps_load_alignment_after_other_file_padding() {
                         segments: vec![segment(".microcode", data.clone())],
                     },
                 ],
-            }],
+            )],
         };
         let built = build_image(&config, &make_signer(&signing_key)).unwrap();
         let reader = FfsReader::new(&built.image);
@@ -222,9 +222,9 @@ fn test_ro_only_round_trip() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![InputFile {
                 name: "bootblock".to_string(),
                 file_type: FileType::StageCode,
                 segments: vec![InputSegment {
@@ -237,7 +237,7 @@ fn test_ro_only_round_trip() {
                     flags: SegmentFlags::CODE,
                 }],
             }],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -309,9 +309,9 @@ fn test_multi_segment_file() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![InputFile {
                 name: "main-stage".to_string(),
                 file_type: FileType::StageCode,
                 segments: vec![
@@ -344,7 +344,7 @@ fn test_multi_segment_file() {
                     },
                 ],
             }],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -397,9 +397,9 @@ fn test_multiple_files_in_ro() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
                 InputFile {
                     name: "bootblock".to_string(),
                     file_type: FileType::StageCode,
@@ -440,7 +440,7 @@ fn test_multiple_files_in_ro() {
                     }],
                 },
             ],
-        }],
+        )],
     };
 
     let image = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -497,9 +497,9 @@ fn test_multiple_container_regions() {
     let config = FfsImageConfig {
         keys: vec![vk],
         regions: vec![
-            InputRegion::Container {
-                name: "ro".to_string(),
-                files: vec![InputFile {
+            InputRegion::container(
+                "ro",
+                vec![InputFile {
                     name: "bootblock".to_string(),
                     file_type: FileType::StageCode,
                     segments: vec![InputSegment {
@@ -512,10 +512,10 @@ fn test_multiple_container_regions() {
                         flags: SegmentFlags::CODE,
                     }],
                 }],
-            },
-            InputRegion::Container {
-                name: "rw-a".to_string(),
-                files: vec![InputFile {
+            ),
+            InputRegion::container(
+                "rw-a",
+                vec![InputFile {
                     name: "main-stage".to_string(),
                     file_type: FileType::StageCode,
                     segments: vec![InputSegment {
@@ -528,10 +528,10 @@ fn test_multiple_container_regions() {
                         flags: SegmentFlags::CODE,
                     }],
                 }],
-            },
-            InputRegion::Container {
-                name: "rw-b".to_string(),
-                files: vec![InputFile {
+            ),
+            InputRegion::container(
+                "rw-b",
+                vec![InputFile {
                     name: "main-stage".to_string(),
                     file_type: FileType::StageCode,
                     segments: vec![InputSegment {
@@ -544,7 +544,7 @@ fn test_multiple_container_regions() {
                         flags: SegmentFlags::CODE,
                     }],
                 }],
-            },
+            ),
         ],
     };
 
@@ -590,9 +590,9 @@ fn test_nvs_region() {
     let config = FfsImageConfig {
         keys: vec![vk],
         regions: vec![
-            InputRegion::Container {
-                name: "ro".to_string(),
-                files: vec![InputFile {
+            InputRegion::container(
+                "ro",
+                vec![InputFile {
                     name: "stage".to_string(),
                     file_type: FileType::StageCode,
                     segments: vec![InputSegment {
@@ -605,7 +605,7 @@ fn test_nvs_region() {
                         flags: SegmentFlags::CODE,
                     }],
                 }],
-            },
+            ),
             InputRegion::Raw {
                 name: "nvs".to_string(),
                 size: 4096,
@@ -643,9 +643,9 @@ fn test_tampered_signature_fails_verification() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![InputFile {
                 name: "stage".to_string(),
                 file_type: FileType::StageCode,
                 segments: vec![InputSegment {
@@ -658,7 +658,7 @@ fn test_tampered_signature_fails_verification() {
                     flags: SegmentFlags::CODE,
                 }],
             }],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -692,9 +692,9 @@ fn test_wrong_key_fails_verification() {
 
     let config = FfsImageConfig {
         keys: vec![wrong_vk], // embed wrong key in anchor
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![InputFile {
                 name: "stage".to_string(),
                 file_type: FileType::StageCode,
                 segments: vec![InputSegment {
@@ -707,7 +707,7 @@ fn test_wrong_key_fails_verification() {
                     flags: SegmentFlags::CODE,
                 }],
             }],
-        }],
+        )],
     };
 
     // The packager refuses a signer inconsistent with the protected key.
@@ -720,9 +720,9 @@ fn test_file_not_found() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![InputFile {
                 name: "stage".to_string(),
                 file_type: FileType::StageCode,
                 segments: vec![InputSegment {
@@ -735,7 +735,7 @@ fn test_file_not_found() {
                     flags: SegmentFlags::CODE,
                 }],
             }],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build");
@@ -757,9 +757,9 @@ fn test_region_not_found() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![InputFile {
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![InputFile {
                 name: "stage".to_string(),
                 file_type: FileType::StageCode,
                 segments: vec![InputSegment {
@@ -772,7 +772,7 @@ fn test_region_not_found() {
                     flags: SegmentFlags::CODE,
                 }],
             }],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build");
@@ -795,7 +795,7 @@ fn test_external_bootblock_digest_valid_after_xip_anchor_patch() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::ContainerWithExternal {
+        regions: vec![InputRegion::Container {
             name: "ro".to_string(),
             files: vec![InputFile {
                 name: "config".to_string(),
@@ -860,7 +860,7 @@ fn test_external_file_rejects_ffs_overlap() {
 
     let mut config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::ContainerWithExternal {
+        regions: vec![InputRegion::Container {
             name: "ro".to_string(),
             files: vec![InputFile {
                 name: "config".to_string(),
@@ -895,7 +895,7 @@ fn test_external_file_rejects_ffs_overlap() {
 
     let signer = make_signer(&signing_key);
     let baseline = build_image(&config, &signer).expect("nonoverlapping layout should fit");
-    let InputRegion::ContainerWithExternal { external_files, .. } = &mut config.regions[0] else {
+    let InputRegion::Container { external_files, .. } = &mut config.regions[0] else {
         unreachable!();
     };
     // The external bootblock appears to contain the fallback anchor, but
@@ -919,9 +919,9 @@ fn test_bootblock_digest_valid_after_anchor_patch() {
     // The builder patches the anchor post-layout, then recomputes the digest.
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
                 InputFile {
                     name: "bootblock".to_string(),
                     file_type: FileType::StageCode,
@@ -949,7 +949,7 @@ fn test_bootblock_digest_valid_after_anchor_patch() {
                     }],
                 },
             ],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -989,9 +989,9 @@ fn test_lz4_compressed_segment_round_trip() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
                 InputFile {
                     name: "bootblock".to_string(),
                     file_type: FileType::StageCode,
@@ -1019,7 +1019,7 @@ fn test_lz4_compressed_segment_round_trip() {
                     }],
                 },
             ],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -1089,9 +1089,9 @@ fn test_lz4_disjoint_workspace_decompression() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
                 InputFile {
                     name: "bootblock".to_string(),
                     file_type: FileType::StageCode,
@@ -1119,7 +1119,7 @@ fn test_lz4_disjoint_workspace_decompression() {
                     }],
                 },
             ],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -1173,9 +1173,9 @@ fn test_lz4_multi_segment_with_mixed_compression() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
                 InputFile {
                     name: "bootblock".to_string(),
                     file_type: FileType::StageCode,
@@ -1214,7 +1214,7 @@ fn test_lz4_multi_segment_with_mixed_compression() {
                     ],
                 },
             ],
-        }],
+        )],
     };
 
     let ffs = build_image(&config, &make_signer(&signing_key)).expect("build should succeed");
@@ -1280,9 +1280,9 @@ fn test_lz4_incompressible_data() {
 
     let config = FfsImageConfig {
         keys: vec![vk],
-        regions: vec![InputRegion::Container {
-            name: "ro".to_string(),
-            files: vec![
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
                 InputFile {
                     name: "bootblock".to_string(),
                     file_type: FileType::StageCode,
@@ -1310,7 +1310,7 @@ fn test_lz4_incompressible_data() {
                     }],
                 },
             ],
-        }],
+        )],
     };
 
     // Should still build — LZ4 handles incompressible data (may expand slightly)

@@ -103,7 +103,7 @@ impl Fixture {
                     size: PREFIX as u32,
                     fill: 0xff,
                 },
-                InputRegion::ContainerWithExternal {
+                InputRegion::Container {
                     name: "ro".into(),
                     files,
                     external_files: vec![ExternalInputFile {
@@ -217,8 +217,7 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
         }
     }
     assert_eq!(count, 1); // No second microcode payload store.
-    let InputRegion::ContainerWithExternal { external_files, .. } = &fixture.config.regions[1]
-    else {
+    let InputRegion::Container { external_files, .. } = &fixture.config.regions[1] else {
         unreachable!()
     };
     assert_eq!(
@@ -342,15 +341,14 @@ fn fit_audit_rejects_valid_records_outside_the_owned_ffs_file() {
 fn invalid_fit_sources_fail_before_any_signature() {
     let mut fixture = Fixture::new();
     let calls = Cell::new(0);
-    let InputRegion::ContainerWithExternal { external_files, .. } = &mut fixture.config.regions[1]
-    else {
+    let InputRegion::Container { external_files, .. } = &mut fixture.config.regions[1] else {
         unreachable!()
     };
     external_files[0].segments[0].data[0xfc0] = 0;
     assert!(fixture.build(&calls).is_err());
     assert_eq!(calls.get(), 0);
     let mut fixture = Fixture::new();
-    let InputRegion::ContainerWithExternal { files, .. } = &mut fixture.config.regions[1] else {
+    let InputRegion::Container { files, .. } = &mut fixture.config.regions[1] else {
         unreachable!()
     };
     files[0].segments[0].data[1024 + 48] ^= 1;
