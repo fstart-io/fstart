@@ -52,6 +52,20 @@ pub trait IntelPlatform: 'static {
     const MICROCODE_SIGNATURES: &'static [&'static str];
 }
 
+/// The options of a northbridge and southbridge pair with the board's values,
+/// for [`IntelPlatformConfig::describe_options`].
+pub(crate) fn describe_chipset<N, S>(
+    northbridge: &N::Config,
+    southbridge: &S::Config,
+    each: &mut dyn FnMut(fstart_options::Entry),
+) where
+    N: fstart_driver_intel::IntelNorthbridgeDriver,
+    S: fstart_driver_intel::IntelSouthbridgeDriver,
+{
+    fstart_options::describe(N::KNOBS, &N::board_options(northbridge), each);
+    fstart_options::describe(S::KNOBS, &S::board_options(southbridge), each);
+}
+
 /// Hardware population needed by both host planning and runtime bring-up.
 pub trait IntelPlatformConfig {
     /// The chipset's options with the board's values: its drivers' knobs

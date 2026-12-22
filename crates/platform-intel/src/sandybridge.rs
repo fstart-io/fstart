@@ -405,17 +405,10 @@ impl crate::IntelPlatform for SandybridgeBd82x6x {
 
 impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
-        use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
-        fstart_options::describe(
-            fstart_driver_intel::sandybridge::IntelSandybridge::KNOBS,
-            &fstart_driver_intel::sandybridge::IntelSandybridge::board_options(&self.northbridge),
-            each,
-        );
-        fstart_options::describe(
-            fstart_driver_intel::bd82x6x::IntelBd82x6x::KNOBS,
-            &fstart_driver_intel::bd82x6x::IntelBd82x6x::board_options(&self.southbridge),
-            each,
-        );
+        crate::facts::describe_chipset::<
+            fstart_driver_intel::sandybridge::IntelSandybridge,
+            fstart_driver_intel::bd82x6x::IntelBd82x6x,
+        >(&self.northbridge, &self.southbridge, each);
     }
     fn max_cpus(&self) -> u16 {
         self.max_cpus
