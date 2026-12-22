@@ -10,6 +10,7 @@ extern crate alloc;
 
 use super::{IntelIbexPeak, PchFunction};
 use crate::ibexpeak::regs::dev;
+use crate::southbridge::IoBlock;
 use crate::{IntelSouthbridgeDriver, namespace::SouthbridgeAcpi};
 use alloc::vec::Vec;
 use fstart_acpi::AcpiPath;
@@ -303,8 +304,8 @@ impl SouthbridgeAcpi for IntelIbexPeak {
         }
         .into();
         lpcb.extend(crate::southbridge::acpi::legacy_isa_children(
-            config.pmbase,
-            config.gpiobase,
+            IoBlock::pm(config.pmbase),
+            self.gpio().io(),
         ));
         lpcb.extend(crate::southbridge::acpi::pci_irq_links(&[11; 8]));
         body.extend(

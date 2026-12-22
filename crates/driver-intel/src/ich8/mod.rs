@@ -433,7 +433,7 @@ impl IntelIch8 {
     /// Pad configuration is chipset config, applied before the console.
     #[must_use]
     pub const fn gpio(&self) -> IchGpio {
-        IchGpio::new(ich8::DEFAULT_GPIOBASE)
+        IchGpio::ich(ich8::DEFAULT_GPIOBASE)
     }
 
     /// Board population policy, sampled before mainstage IDE programming.
@@ -526,7 +526,7 @@ impl IntelIch8 {
     }
 
     fn setup_gpios(&self) {
-        let gpio = IchGpio::new(ich8::DEFAULT_GPIOBASE);
+        let gpio = IchGpio::ich(ich8::DEFAULT_GPIOBASE);
         gpio.setup(&self.config.gpio);
     }
 

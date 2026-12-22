@@ -5,6 +5,7 @@
 //! `_PRT` tables, and full per-controller EHCI RMH port counts.
 
 use super::{IrqRoute, LynxPoint, LynxPointConfig, rcba_window, regs::dev};
+use crate::southbridge::gpio_ich::IchGpio;
 use crate::southbridge::smi;
 use alloc::{vec, vec::Vec};
 use core::sync::atomic::Ordering;
@@ -336,8 +337,8 @@ impl crate::namespace::SouthbridgeAcpi for LynxPoint {
         }
         use crate::southbridge::acpi;
         let ldrc = acpi::LegacyLdrc::LynxPoint {
-            pm_base: c.pm_base(),
-            gpio_base: (!lp).then_some(c.gpio_base()),
+            pm: c.pm_io(),
+            gpio: (!lp).then(|| IchGpio::pch(c.gpio_base()).io()),
         };
         body.extend(scope_vec("LPCB", &acpi::legacy_devices(ldrc)).expect("LPC children"));
         if lp {
@@ -551,15 +552,14 @@ mod tests {
         lp.root_functions[0] = Some(0);
         lp.root_functions[1] = Some(1);
         let lp_aml = lp.dsdt_aml(&LP_CFG, &root);
-        // LDRC present with PMBASE=0x1000 (len 0xff), and LP exposes GPIO via INT33C7.
+        // LDRC present with PMBASE=0x1000 (256 B), and LP exposes GPIO via INT33C7.
         assert!(lp_aml.windows(4).any(|w| w == b"LDRC"));
         assert!(lp_aml.windows(7).any(|w| w == b"INT33C7"));
-        // IO(0x1000, 0x1000, 0x01, 0xff) descriptor bytes: 0x47, 0x01, lo, hi, lo, hi, align, len.
-        assert!(
-            lp_aml
-                .windows(8)
-                .any(|w| w == [0x47, 0x01, 0x00, 0x10, 0x00, 0x10, 0x01, 0xff])
-        );
+        // In halves: 0x47, 0x01, lo, hi, lo, hi, align, len.
+        for half in [0x00, 0x80] {
+            let io = [0x47, 0x01, half, 0x10, half, 0x10, 0x01, 0x80];
+            assert!(lp_aml.windows(8).any(|w| w == io));
+        }
         // LP EHC1 has 6 RMH ports (PRT1..PRT6), no PRT7, no EHC2.
         assert!(lp_aml.windows(4).any(|w| w == b"EHC1"));
         assert!(!lp_aml.windows(4).any(|w| w == b"EHC2"));
@@ -582,18 +582,18 @@ mod tests {
         let mut h = LynxPoint::new_from_config(&H_CFG).unwrap();
         h.root_functions[0] = Some(0);
         let h_aml = h.dsdt_aml(&H_CFG, &root);
-        // H LDRC includes both PMBASE=0x0500 (len 0xff) and GPIOBASE=0x0480 (len 0x40).
+        // H LDRC includes both PMBASE=0x0500 (len 0x80) and GPIOBASE=0x0580 (len 0x80).
         assert!(h_aml.windows(4).any(|w| w == b"LDRC"));
         assert!(!h_aml.windows(7).any(|w| w == b"INT33C7"));
         assert!(
             h_aml
                 .windows(8)
-                .any(|w| w == [0x47, 0x01, 0x00, 0x05, 0x00, 0x05, 0x01, 0xff])
+                .any(|w| w == [0x47, 0x01, 0x00, 0x05, 0x00, 0x05, 0x01, 0x80])
         );
         assert!(
             h_aml
                 .windows(8)
-                .any(|w| w == [0x47, 0x01, 0x80, 0x04, 0x80, 0x04, 0x01, 0x40])
+                .any(|w| w == [0x47, 0x01, 0x80, 0x05, 0x80, 0x05, 0x01, 0x80])
         );
         // H EHC1 has 8 ports (PRT8) and EHC2 has 6 ports.
         assert!(h_aml.windows(4).any(|w| w == b"EHC1"));

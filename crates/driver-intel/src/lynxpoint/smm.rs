@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(
             h.smi().smm_handler_config(),
             smi::IchSmi::new(0x500, smi::LYNXPOINT_GPE0)
-                .with_sleep_smi(0x480)
+                .with_sleep_smi(0x580)
                 .smm_handler_config()
         );
     }

@@ -9,6 +9,21 @@ pub unsafe fn rcba_window(base: usize) -> MmioWindow {
     unsafe { MmioWindow::new(base, 0x4000) }
 }
 
+/// I/O ports the southbridge decodes at a base register: all that the chip
+/// decodes, not only what a driver uses. ACPI claims the whole block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoBlock {
+    pub base: u16,
+    pub size: u16,
+}
+
+impl IoBlock {
+    /// The ACPI and TCO registers at PMBASE of an ICH or PCH.
+    pub const fn pm(base: u16) -> Self {
+        Self { base, size: 0x80 }
+    }
+}
+
 /// Latch the PCH's read/write-once fields at finalize, preserving their values.
 pub fn complete_pch_rwo(rcba: MmioWindow, pci: impl fstart_pci::ConfigRegionAccess) {
     use fstart_pci::{ConfigRegister, PciAddress};

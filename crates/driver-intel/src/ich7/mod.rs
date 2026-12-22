@@ -389,7 +389,7 @@ impl IntelIch7 {
     /// Pad configuration is chipset config, applied before the console.
     #[must_use]
     pub const fn gpio(&self) -> IchGpio {
-        IchGpio::new(DEFAULT_GPIOBASE as u16)
+        IchGpio::ich(DEFAULT_GPIOBASE as u16)
     }
 
     /// Board population policy, sampled before mainstage IDE programming.
@@ -478,7 +478,7 @@ impl IntelIch7 {
     /// all three sets (76 pins) with the correct write ordering to
     /// prevent glitches on ICH7/ICH9M.
     fn setup_gpios(&self) {
-        let gpio = IchGpio::new(DEFAULT_GPIOBASE as u16);
+        let gpio = IchGpio::ich(DEFAULT_GPIOBASE as u16);
         gpio.setup(&self.config.gpio);
     }
 

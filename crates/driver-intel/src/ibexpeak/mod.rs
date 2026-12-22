@@ -34,7 +34,9 @@ use regs::{IbexPeakLpcConfig, RcbaRegs};
 /// Fixed southbridge resources (coreboot `pch.h` and Kconfig defaults).
 pub const DEFAULT_RCBA: u64 = 0xfed1_c000;
 pub const DEFAULT_PMBASE: u16 = 0x0500;
-pub const DEFAULT_GPIOBASE: u16 = 0x0480;
+/// Behind the 128 bytes at [`DEFAULT_PMBASE`]. The 128 bytes at ICH7's 0x480
+/// would cover the ELCR at 0x4d0, which the GPIO block then hides.
+pub const DEFAULT_GPIOBASE: u16 = 0x0580;
 pub const DEFAULT_SMBUS_BASE: u16 = 0x0400;
 pub const DEFAULT_HECIBAR: u32 = 0xfed1_7000;
 /// coreboot `SMBUS_SLAVE_ADDR`.
@@ -322,7 +324,7 @@ impl IntelIbexPeak {
     /// The GPIO controller, for board code to take the pins it wires.
     #[must_use]
     pub const fn gpio(&self) -> IchGpio {
-        IchGpio::new(self.config.gpiobase)
+        IchGpio::pch(self.config.gpiobase)
     }
 
     /// SMI routing view of this PCH for SMM installation.

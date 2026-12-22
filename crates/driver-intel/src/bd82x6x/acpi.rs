@@ -5,6 +5,7 @@
 extern crate alloc;
 
 use super::*;
+use crate::southbridge::IoBlock;
 use crate::southbridge::acpi as fragments;
 use crate::southbridge::pirq::{PciPin, PinRoute, Pirq, PirqRouting};
 use alloc::vec::Vec;
@@ -259,8 +260,8 @@ impl crate::namespace::SouthbridgeAcpi for IntelBd82x6x {
         }
         .into();
         lpcb.extend(fragments::legacy_isa_children(
-            config.pmbase,
-            config.gpiobase,
+            IoBlock::pm(config.pmbase),
+            self.gpio().io(),
         ));
         lpcb.extend(fragments::pci_irq_links(&[11; 8]));
         body.extend(

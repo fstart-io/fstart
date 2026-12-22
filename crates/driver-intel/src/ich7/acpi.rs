@@ -3,6 +3,7 @@
 extern crate alloc;
 use crate::IntelSouthbridgeDriver;
 use crate::namespace::SouthbridgeAcpi;
+use crate::southbridge::IoBlock;
 use crate::southbridge::acpi as acpi_fragments;
 use alloc::vec::Vec;
 use fstart_acpi::AcpiPath;
@@ -192,8 +193,8 @@ impl SouthbridgeAcpi for IntelIch7 {
         }
         .into();
         lpcb.extend_from_slice(&acpi_fragments::legacy_isa_children(
-            DEFAULT_PMBASE as u16,
-            DEFAULT_GPIOBASE as u16,
+            IoBlock::pm(DEFAULT_PMBASE as u16),
+            self.gpio().io(),
         ));
         lpcb.extend_from_slice(&acpi_fragments::pci_irq_links(&config.pirq_routing));
         pci0_aml.extend_from_slice(

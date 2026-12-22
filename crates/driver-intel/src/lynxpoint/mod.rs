@@ -239,9 +239,20 @@ impl LynxPointConfig {
         if self.gpio.lp() { 0x1000 } else { 0x500 }
     }
 
+    /// The ACPI block at PMBASE. LP has its GPE0 registers in a second half.
+    #[must_use]
+    pub const fn pm_io(&self) -> crate::southbridge::IoBlock {
+        let size = if self.gpio.lp() { 0x100 } else { 0x80 };
+        crate::southbridge::IoBlock {
+            base: self.pm_base(),
+            size,
+        }
+    }
+
     #[must_use]
     pub const fn gpio_base(&self) -> u16 {
-        if self.gpio.lp() { 0x1400 } else { 0x480 }
+        // H: behind PMBASE, off the ELCR at 0x4d0.
+        if self.gpio.lp() { 0x1400 } else { 0x580 }
     }
 
     /// The EHCI debug console if the platform selects USB debug.
@@ -632,7 +643,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
         }
         match c.gpio {
             Gpios::Lp(p) => gpio::LpGpio::setup_at(c.gpio_base(), p),
-            Gpios::Traditional(p) => IchGpio::new(c.gpio_base()).setup(p),
+            Gpios::Traditional(p) => IchGpio::pch(c.gpio_base()).setup(p),
         }
         Ok(())
     }

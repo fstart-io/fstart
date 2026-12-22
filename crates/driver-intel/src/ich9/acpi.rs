@@ -5,6 +5,7 @@ extern crate alloc;
 use super::*;
 use crate::IntelSouthbridgeDriver;
 use crate::namespace::SouthbridgeAcpi;
+use crate::southbridge::IoBlock;
 use crate::southbridge::acpi as acpi_fragments;
 use crate::southbridge::smi::{APM_CNT, APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE};
 use alloc::vec::Vec;
@@ -301,8 +302,8 @@ impl SouthbridgeAcpi for IntelIch9 {
         }
         .into();
         lpcb.extend_from_slice(&acpi_fragments::legacy_isa_children(
-            ich9::DEFAULT_PMBASE,
-            ich9::DEFAULT_GPIOBASE,
+            IoBlock::pm(ich9::DEFAULT_PMBASE),
+            self.gpio().io(),
         ));
         lpcb.extend_from_slice(&acpi_fragments::pci_irq_links(&config.pirq_routing));
         lpcb.extend_from_slice(&acpi_fragments::ps2_controller_nodes());

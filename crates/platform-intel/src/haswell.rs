@@ -32,7 +32,7 @@ const fn lynxpoint_pch<const LP: bool>(southbridge: &LynxPointConfig) -> Haswell
         resources: PchResources {
             rcba_base: fstart_driver_intel::lynxpoint::RCBA as u32,
             pm_base: southbridge.pm_base(),
-            pm_size: 256,
+            pm_size: southbridge.pm_io().size,
             gpio_base: southbridge.gpio_base(),
             gpio_size: if LP { 1024 } else { 128 },
             gpio_fixed: LP,
@@ -219,14 +219,14 @@ mod tests {
         let trad = trad.build();
         assert!(!trad.northbridge.memory.ult);
         assert_eq!(trad.southbridge.pm_base(), 0x500);
-        assert_eq!(trad.southbridge.gpio_base(), 0x480);
+        assert_eq!(trad.southbridge.gpio_base(), 0x580);
         assert_eq!(
             trad.northbridge.pch.resources,
             PchResources {
                 rcba_base: fstart_driver_intel::lynxpoint::RCBA as u32,
                 pm_base: 0x500,
-                pm_size: 256,
-                gpio_base: 0x480,
+                pm_size: 128,
+                gpio_base: 0x580,
                 gpio_size: 128,
                 gpio_fixed: false,
             }

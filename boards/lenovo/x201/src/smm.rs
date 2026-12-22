@@ -29,7 +29,7 @@ fn handle_ec_event() {
     let Some(event) = ec.query_event() else {
         return;
     };
-    let mut connect = fstart_driver_intel::southbridge::gpio_ich::IchGpio::new(IBEXPEAK_GPIOBASE)
+    let mut connect = fstart_driver_intel::southbridge::gpio_ich::IchGpio::pch(IBEXPEAK_GPIOBASE)
         .pin(DOCK_CONNECT_GPIO);
     match smm_ec_event(ec, event) {
         Some(DockAction::Disconnect) => {

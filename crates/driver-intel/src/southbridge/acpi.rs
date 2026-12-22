@@ -8,22 +8,60 @@
 
 extern crate alloc;
 
+use super::IoBlock;
 use alloc::vec::Vec;
-use fstart_acpi::AcpiPath;
+use fstart_acpi::aml::{EISAName, IO, Name, ResourceTemplate};
 use fstart_acpi::pci_root::adr;
+use fstart_acpi::{AcpiPath, Aml};
 use fstart_acpi_macros::acpi_dsl;
 
 /// Chipset-specific `LDRC` (PNP0C02) I/O resource windows behind LPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegacyLdrc {
-    /// ICH7..ICH10 and 5 Series PCH: 0x0800 (16 B), PMBASE (128 B), GPIOBASE (64 B).
-    Ich { pm1_base: u16, gpio_base: u16 },
-    /// 8 Series PCH (Lynx Point): PMBASE (255 B, coreboot `lpc.asl`), plus
-    /// GPIOBASE (64 B) on non-LP SKUs (LP exposes GPIO via its SerialIO node).
-    LynxPoint {
-        pm_base: u16,
-        gpio_base: Option<u16>,
-    },
+    /// ICH7..ICH10, 5 to 7 Series PCH and Bay Trail: 0x0800 (16 B), the PM
+    /// and the GPIO block.
+    Ich { pm: IoBlock, gpio: IoBlock },
+    /// 8 Series PCH (Lynx Point): the PM block, plus the GPIO block on non-LP
+    /// SKUs (LP exposes GPIO via its SerialIO node).
+    LynxPoint { pm: IoBlock, gpio: Option<IoBlock> },
+}
+
+impl LegacyLdrc {
+    /// `Device(LDRC)`: the legacy ports no other device describes and the
+    /// chip's own blocks, each as long as it is decoded.
+    fn device(self) -> Vec<u8> {
+        const LEGACY: [(u16, u8); 9] = [
+            (0x2e, 2),
+            (0x4e, 2),
+            (0x61, 1),
+            (0x63, 1),
+            (0x65, 1),
+            (0x67, 1),
+            (0x80, 1),
+            (0x92, 1),
+            (0xb2, 2),
+        ];
+        // The I/O descriptor counts its ports in a byte.
+        const PIECE: u16 = 0x80;
+        let (port_800, pm, gpio) = match self {
+            Self::Ich { pm, gpio } => (Some((0x800, 0x10)), pm, Some(gpio)),
+            Self::LynxPoint { pm, gpio } => (None, pm, gpio),
+        };
+        let blocks = [Some(pm), gpio].into_iter().flatten().flat_map(|block| {
+            (0..block.size)
+                .step_by(PIECE.into())
+                .map(move |offset| (block.base + offset, (block.size - offset).min(PIECE) as u8))
+        });
+        let ports: Vec<IO> = (LEGACY.into_iter().chain(port_800).chain(blocks))
+            .map(|(base, size)| IO::new(base, base, 1, size))
+            .collect();
+        let ports = ResourceTemplate::new(ports.iter().map(|io| io as &dyn Aml).collect());
+        let mut body = Vec::new();
+        Name::new("_HID".into(), &EISAName::new("PNP0C02")).to_aml_bytes(&mut body);
+        Name::new("_UID".into(), &2u8).to_aml_bytes(&mut body);
+        Name::new("_CRS".into(), &ports).to_aml_bytes(&mut body);
+        fstart_acpi::aml_linker::device_vec("LDRC", &body).expect("LDRC emission")
+    }
 }
 
 /// Legacy ISA devices behind the LPC bridge (coreboot `i82801gx/acpi/lpc.asl`).
@@ -31,11 +69,8 @@ pub enum LegacyLdrc {
 /// Only the decoded PM1 and GPIO windows differ between ICH generations, so
 /// the chipset passes its own; the rest is coreboot's descriptor set.
 #[must_use]
-pub fn legacy_isa_children(pm1_base: u16, gpio_base: u16) -> Vec<u8> {
-    legacy_devices(LegacyLdrc::Ich {
-        pm1_base,
-        gpio_base,
-    })
+pub fn legacy_isa_children(pm: IoBlock, gpio: IoBlock) -> Vec<u8> {
+    legacy_devices(LegacyLdrc::Ich { pm, gpio })
 }
 
 /// Standard ISA nodes with chipset-selected `LDRC` legacy I/O windows.
@@ -101,78 +136,7 @@ pub fn legacy_devices(ldrc: LegacyLdrc) -> Vec<u8> {
     }
     .into();
 
-    let ldrc_node: Vec<u8> = match ldrc {
-        LegacyLdrc::Ich {
-            pm1_base,
-            gpio_base,
-        } => acpi_dsl! {
-            Device("LDRC") {
-                Name("_HID", EisaId("PNP0C02"));
-                Name("_UID", 2u32);
-                Name("_CRS", ResourceTemplate {
-                    IO(0x002Eu16, 0x002Eu16, 0x01u8, 0x02u8);
-                    IO(0x004Eu16, 0x004Eu16, 0x01u8, 0x02u8);
-                    IO(0x0061u16, 0x0061u16, 0x01u8, 0x01u8);
-                    IO(0x0063u16, 0x0063u16, 0x01u8, 0x01u8);
-                    IO(0x0065u16, 0x0065u16, 0x01u8, 0x01u8);
-                    IO(0x0067u16, 0x0067u16, 0x01u8, 0x01u8);
-                    IO(0x0080u16, 0x0080u16, 0x01u8, 0x01u8);
-                    IO(0x0092u16, 0x0092u16, 0x01u8, 0x01u8);
-                    IO(0x00B2u16, 0x00B2u16, 0x01u8, 0x02u8);
-                    IO(0x0800u16, 0x0800u16, 0x01u8, 0x10u8);
-                    IO(#{word pm1_base}, #{word pm1_base}, 0x01u8, 0x80u8);
-                    IO(#{word gpio_base}, #{word gpio_base}, 0x01u8, 0x40u8);
-                });
-            }
-        }
-        .into(),
-        LegacyLdrc::LynxPoint {
-            pm_base,
-            gpio_base: Some(gpio_base),
-        } => acpi_dsl! {
-            Device("LDRC") {
-                Name("_HID", EisaId("PNP0C02"));
-                Name("_UID", 2u32);
-                Name("_CRS", ResourceTemplate {
-                    IO(0x002Eu16, 0x002Eu16, 0x01u8, 0x02u8);
-                    IO(0x004Eu16, 0x004Eu16, 0x01u8, 0x02u8);
-                    IO(0x0061u16, 0x0061u16, 0x01u8, 0x01u8);
-                    IO(0x0063u16, 0x0063u16, 0x01u8, 0x01u8);
-                    IO(0x0065u16, 0x0065u16, 0x01u8, 0x01u8);
-                    IO(0x0067u16, 0x0067u16, 0x01u8, 0x01u8);
-                    IO(0x0080u16, 0x0080u16, 0x01u8, 0x01u8);
-                    IO(0x0092u16, 0x0092u16, 0x01u8, 0x01u8);
-                    IO(0x00B2u16, 0x00B2u16, 0x01u8, 0x02u8);
-                    IO(#{word pm_base}, #{word pm_base}, 0x01u8, 0xFFu8);
-                    IO(#{word gpio_base}, #{word gpio_base}, 0x01u8, 0x40u8);
-                });
-            }
-        }
-        .into(),
-        LegacyLdrc::LynxPoint {
-            pm_base,
-            gpio_base: None,
-        } => acpi_dsl! {
-            Device("LDRC") {
-                Name("_HID", EisaId("PNP0C02"));
-                Name("_UID", 2u32);
-                Name("_CRS", ResourceTemplate {
-                    IO(0x002Eu16, 0x002Eu16, 0x01u8, 0x02u8);
-                    IO(0x004Eu16, 0x004Eu16, 0x01u8, 0x02u8);
-                    IO(0x0061u16, 0x0061u16, 0x01u8, 0x01u8);
-                    IO(0x0063u16, 0x0063u16, 0x01u8, 0x01u8);
-                    IO(0x0065u16, 0x0065u16, 0x01u8, 0x01u8);
-                    IO(0x0067u16, 0x0067u16, 0x01u8, 0x01u8);
-                    IO(0x0080u16, 0x0080u16, 0x01u8, 0x01u8);
-                    IO(0x0092u16, 0x0092u16, 0x01u8, 0x01u8);
-                    IO(0x00B2u16, 0x00B2u16, 0x01u8, 0x02u8);
-                    IO(#{word pm_base}, #{word pm_base}, 0x01u8, 0xFFu8);
-                });
-            }
-        }
-        .into(),
-    };
-    aml.extend_from_slice(&ldrc_node);
+    aml.extend_from_slice(&ldrc.device());
 
     aml.extend_from_slice(&acpi_dsl! {
         Device("RTC_") {

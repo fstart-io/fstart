@@ -14,6 +14,9 @@
 //! | 2   | 32–63 | USE_SEL2 0x30, IO_SEL2 0x34, LVL2 0x38   |
 //! | 3   | 64–75 | USE_SEL3 0x40, IO_SEL3 0x44, LVL3 0x48   |
 //!
+//! ICH7 to ICH9 decode 64 bytes: sets 1 and 2 without the reset selects at
+//! 0x60. A PCH decodes 128 bytes ([`IchGpio::pch`]).
+//!
 //! # Board configuration
 //!
 //! GPIO pads are configured from Rust board metadata using [`GpioConfig`],
@@ -370,15 +373,50 @@ impl GpioRegisters {
 pub struct IchGpio {
     /// GPIOBASE I/O port base address.
     base: u16,
+    /// Ports decoded there.
+    size: u16,
 }
 
 impl IchGpio {
-    /// Create a new GPIO controller with the given GPIOBASE.
+    /// The GPIO controller of an ICH7, ICH8 or ICH9 at the given GPIOBASE:
+    /// 64 bytes, pins 0 to 63.
     ///
     /// The caller must ensure GPIOBASE has been programmed in the LPC
     /// PCI config space (register 0x48) and GPIO_CNTL is enabled.
-    pub const fn new(gpiobase: u16) -> Self {
-        Self { base: gpiobase }
+    pub const fn ich(gpiobase: u16) -> Self {
+        Self {
+            base: gpiobase,
+            size: 0x40,
+        }
+    }
+
+    /// The GPIO controller of a 5 to 8 Series PCH at the given GPIOBASE, as
+    /// for [`Self::ich`]: 128 bytes, pins 0 to 75 and their reset selects.
+    pub const fn pch(gpiobase: u16) -> Self {
+        Self {
+            base: gpiobase,
+            size: 0x80,
+        }
+    }
+
+    /// The ports the controller decodes.
+    pub const fn io(self) -> super::IoBlock {
+        super::IoBlock {
+            base: self.base,
+            size: self.size,
+        }
+    }
+
+    /// The last pin with registers in the block.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    const fn last_pin(self) -> u8 {
+        if self.is_pch() { MAX_GPIO } else { 63 }
+    }
+
+    /// Whether the block has the third set and the reset selects.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    const fn is_pch(self) -> bool {
+        self.size > GPIO_USE_SEL3
     }
 
     /// One pin of this controller, as an embedded-hal input and output.
@@ -395,7 +433,7 @@ impl IchGpio {
     /// Program all GPIO pads from a [`GpioConfig`].
     ///
     /// Converts the per-pin configuration into register values, then
-    /// writes all three sets with the correct glitch-free ordering
+    /// writes the sets the chip has with the correct glitch-free ordering
     /// from coreboot `setup_pch_gpios()`:
     ///
     /// 1. Write level first (to set output values before pins switch)
@@ -408,14 +446,16 @@ impl IchGpio {
         let regs = GpioRegisters::from_config(cfg);
 
         // SAFETY: GPIOBASE was programmed by the southbridge driver
-        // and is a valid I/O port range (0x80 bytes).
+        // and decodes `self.size` ports.
         unsafe {
             // Set 1 (pins 0–31): level-first ordering.
             fstart_core::pio::outl(self.base + GP_LVL, regs.lvl[0]);
             fstart_core::pio::outl(self.base + GPIO_USE_SEL, regs.use_sel[0]);
             fstart_core::pio::outl(self.base + GP_IO_SEL, regs.io_sel[0]);
             fstart_core::pio::outl(self.base + GP_LVL, regs.lvl[0]);
-            fstart_core::pio::outl(self.base + GP_RST_SEL1, regs.rst_sel[0]);
+            if self.is_pch() {
+                fstart_core::pio::outl(self.base + GP_RST_SEL1, regs.rst_sel[0]);
+            }
             fstart_core::pio::outl(self.base + GPI_INV, regs.invert);
             fstart_core::pio::outl(self.base + GPO_BLINK, regs.blink);
 
@@ -424,14 +464,16 @@ impl IchGpio {
             fstart_core::pio::outl(self.base + GPIO_USE_SEL2, regs.use_sel[1]);
             fstart_core::pio::outl(self.base + GP_IO_SEL2, regs.io_sel[1]);
             fstart_core::pio::outl(self.base + GP_LVL2, regs.lvl[1]);
-            fstart_core::pio::outl(self.base + GP_RST_SEL2, regs.rst_sel[1]);
 
             // Set 3 (pins 64–75).
-            fstart_core::pio::outl(self.base + GP_LVL3, regs.lvl[2]);
-            fstart_core::pio::outl(self.base + GPIO_USE_SEL3, regs.use_sel[2]);
-            fstart_core::pio::outl(self.base + GP_IO_SEL3, regs.io_sel[2]);
-            fstart_core::pio::outl(self.base + GP_LVL3, regs.lvl[2]);
-            fstart_core::pio::outl(self.base + GP_RST_SEL3, regs.rst_sel[2]);
+            if self.is_pch() {
+                fstart_core::pio::outl(self.base + GP_RST_SEL2, regs.rst_sel[1]);
+                fstart_core::pio::outl(self.base + GP_LVL3, regs.lvl[2]);
+                fstart_core::pio::outl(self.base + GPIO_USE_SEL3, regs.use_sel[2]);
+                fstart_core::pio::outl(self.base + GP_IO_SEL3, regs.io_sel[2]);
+                fstart_core::pio::outl(self.base + GP_LVL3, regs.lvl[2]);
+                fstart_core::pio::outl(self.base + GP_RST_SEL3, regs.rst_sel[2]);
+            }
         }
 
         fstart_log::info!("ich-gpio: {} pins configured", cfg.pins.len());
@@ -449,10 +491,10 @@ impl IchGpio {
     /// Read the current level of a GPIO pin.
     ///
     /// Returns `true` for high, `false` for low. If the pin number
-    /// is out of range (> 75), returns `false`.
+    /// is not one of the chip's, returns `false`.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn get(&self, pin: u8) -> bool {
-        if pin > MAX_GPIO {
+        if pin > self.last_pin() {
             return false;
         }
         let (set, bit) = (pin / 32, pin % 32);
@@ -472,7 +514,7 @@ impl IchGpio {
     /// be configured as GPIO mode + output for this to take effect.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn set(&self, pin: u8, high: bool) {
-        if pin > MAX_GPIO {
+        if pin > self.last_pin() {
             return;
         }
         let (set, bit) = (pin / 32, pin % 32);
@@ -496,7 +538,7 @@ impl IchGpio {
     /// Returns `true` if the USE_SEL bit is 0 (native function).
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn is_native(&self, pin: u8) -> bool {
-        if pin > MAX_GPIO {
+        if pin > self.last_pin() {
             return false;
         }
         let (set, bit) = (pin / 32, pin % 32);
@@ -515,7 +557,7 @@ impl IchGpio {
     /// Sets the USE_SEL bit for the pin. Does not change direction or level.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn set_gpio_mode(&self, pin: u8) {
-        if pin > MAX_GPIO {
+        if pin > self.last_pin() {
             return;
         }
         let (set, bit) = (pin / 32, pin % 32);
@@ -537,7 +579,7 @@ impl IchGpio {
     /// bit to input direction.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn input(&self, pin: u8) {
-        if pin > MAX_GPIO {
+        if pin > self.last_pin() {
             return;
         }
         self.set_gpio_mode(pin);
@@ -562,7 +604,7 @@ impl IchGpio {
     /// output register was gated.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn output(&self, pin: u8, high: bool) {
-        if pin > MAX_GPIO {
+        if pin > self.last_pin() {
             return;
         }
         self.set_gpio_mode(pin);
