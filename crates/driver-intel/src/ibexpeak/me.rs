@@ -7,8 +7,8 @@
 
 use super::regs::{FD2, VCTL};
 use super::{IntelIbexPeak, PchFunction};
-pub use crate::southbridge::mei::{CSR, GMES, HERES, HFS, MEI_HEADER, Mei, UMA, log_status};
-use crate::southbridge::mei::{ME_DELAY_US, ME_RETRY, MEI_ADDRESS_MKHI};
+pub use crate::southbridge::mei::{CSR, GMES, HFS, MEI_HEADER, Mei, UMA, log_status};
+use crate::southbridge::mei::{ME_DELAY_US, ME_RETRY, MEI_ADDRESS_MKHI, extend_valid};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::LocalRegisterCopy;
@@ -242,35 +242,6 @@ impl IntelIbexPeak {
         mei.set_host_ready();
         // The ME stays unlocked; there is no END_OF_POST on this PCH.
     }
-}
-
-/// coreboot `intel_me_extend_valid()`: the firmware measurement exists.
-fn extend_valid(me: EcamDevice) -> bool {
-    let status = LocalRegisterCopy::<u32, HERES::Register>::new(me.read32(0xbc));
-    if !status.is_set(HERES::FEATURE_PRESENT) {
-        fstart_log::error!("ME: extend feature not present");
-        return false;
-    }
-    if !status.is_set(HERES::VALID) {
-        fstart_log::error!("ME: extend register not valid");
-        return false;
-    }
-    let count = match status.read_as_enum(HERES::ALGORITHM) {
-        Some(HERES::ALGORITHM::Value::Sha1) => 5,
-        Some(HERES::ALGORITHM::Value::Sha256) => 8,
-        None => {
-            fstart_log::error!("ME: unknown extend algorithm");
-            return false;
-        }
-    };
-    for index in 0..count {
-        fstart_log::info!(
-            "ME: extend[{}] = {:#010x}",
-            index,
-            me.read32(0xc0 + 4 * index)
-        );
-    }
-    true
 }
 
 #[cfg(test)]
