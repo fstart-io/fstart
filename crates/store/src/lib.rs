@@ -125,13 +125,14 @@ pub mod tag {
     pub const SLOT_HANDOFF: Tag = Tag::vendor(0x00d);
 }
 
-/// Location of one entry's data within its store.
+/// Location of one entry's data within its store. Wire arithmetic stays at
+/// `u32`; conversion to `usize` is lossless on every supported target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     tag: Tag,
     /// Data offset from the list base.
-    offset: usize,
-    size: usize,
+    offset: u32,
+    size: u32,
 }
 
 impl Entry {
@@ -141,7 +142,7 @@ impl Entry {
 
     /// Data size in bytes.
     pub const fn len(&self) -> usize {
-        self.size
+        self.size as usize
     }
 
     pub const fn is_empty(&self) -> bool {
@@ -149,8 +150,10 @@ impl Entry {
     }
 
     /// End of this entry's footprint, which is where the next entry starts.
-    fn end(&self) -> usize {
-        self.offset + self.size.next_multiple_of(GRANULE)
+    fn end(&self) -> Option<u32> {
+        self.size
+            .checked_next_multiple_of(GRANULE as u32)
+            .and_then(|size| self.offset.checked_add(size))
     }
 }
 
@@ -258,7 +261,8 @@ impl Store {
         let mut offset = header_size;
         while offset < used {
             let entry = store.entry_at(offset).ok_or(Error::Invalid)?;
-            offset = entry.end();
+            offset =
+                usize::try_from(entry.end().ok_or(Error::Invalid)?).map_err(|_| Error::Invalid)?;
         }
         if offset != used {
             return Err(Error::Invalid);
@@ -283,7 +287,7 @@ impl Store {
 
     /// Address of an entry's data.
     pub fn address(&self, entry: &Entry) -> usize {
-        self.base() + entry.offset
+        self.base() + entry.offset as usize
     }
 
     /// An entry's data.
@@ -299,7 +303,12 @@ impl Store {
     pub unsafe fn bytes_mut(&self, entry: &Entry) -> &mut [u8] {
         // SAFETY: the entry lies within the used size the caller owns; the
         // caller guarantees exclusive access to its data.
-        unsafe { core::slice::from_raw_parts_mut(self.base.as_ptr().add(entry.offset), entry.size) }
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                self.base.as_ptr().add(entry.offset as usize),
+                entry.size as usize,
+            )
+        }
     }
 
     /// Entries in list order, padding excluded.
@@ -309,7 +318,7 @@ impl Store {
         core::iter::from_fn(move || {
             while offset < used {
                 let entry = self.entry_at(offset)?;
-                offset = entry.end();
+                offset = usize::try_from(entry.end()?).ok()?;
                 if entry.tag != Tag::VOID {
                     return Some(entry);
                 }
@@ -338,57 +347,74 @@ impl Store {
         }
         let used = self.used();
         // Pad with a void entry until the new entry's data is aligned.
-        let padding =
-            (used + ENTRY_HEADER_SIZE).next_multiple_of(align) - (used + ENTRY_HEADER_SIZE);
-        let offset = used + padding + ENTRY_HEADER_SIZE;
-        let data_size = u32::try_from(size).map_err(|_| Error::Full)?;
-        let end = offset
-            .checked_add(size.next_multiple_of(GRANULE))
+        let unaligned_offset = used.checked_add(ENTRY_HEADER_SIZE).ok_or(Error::Full)?;
+        let offset = unaligned_offset
+            .checked_next_multiple_of(align)
             .ok_or(Error::Full)?;
-        if end > self.max_size() {
+        let padding = offset - unaligned_offset;
+        let data_size = u32::try_from(size).map_err(|_| Error::Full)?;
+        let entry = Entry {
+            tag,
+            offset: u32::try_from(offset).map_err(|_| Error::Full)?,
+            size: data_size,
+        };
+        let end = entry.end().ok_or(Error::Full)?;
+        if end > self.header().max_size.get() {
             return Err(Error::Full);
         }
         if padding != 0 {
-            self.write_entry_header(used, Tag::VOID, padding - ENTRY_HEADER_SIZE);
+            let padding = u32::try_from(padding - ENTRY_HEADER_SIZE).map_err(|_| Error::Full)?;
+            self.write_entry_header(used, Tag::VOID, padding);
         }
-        self.write_entry_header(offset - ENTRY_HEADER_SIZE, tag, data_size as usize);
+        self.write_entry_header(offset - ENTRY_HEADER_SIZE, tag, data_size);
         let mut header = self.header();
-        header.used_size = (end as u32).into();
+        header.used_size = end.into();
         header.alignment = header.alignment.max(align.trailing_zeros() as u8);
         self.write_header(&header);
-        Ok(Entry { tag, offset, size })
+        Ok(entry)
     }
 
     /// Grow or shrink the last entry to `size` bytes.
     pub fn resize_last(&mut self, entry: Entry, size: usize) -> Result<Entry, Error> {
-        if self.entry_at(entry.offset - ENTRY_HEADER_SIZE) != Some(entry)
-            || entry.end() != self.used()
-        {
+        let header_offset = entry
+            .offset
+            .checked_sub(ENTRY_HEADER_SIZE as u32)
+            .ok_or(Error::NotLast)?;
+        let header_offset_usize = usize::try_from(header_offset).map_err(|_| Error::NotLast)?;
+        let used = u32::try_from(self.used()).map_err(|_| Error::NotLast)?;
+        if self.entry_at(header_offset_usize) != Some(entry) || entry.end() != Some(used) {
             return Err(Error::NotLast);
         }
-        let resized = Entry { size, ..entry };
-        if size > u32::MAX as usize || resized.end() > self.max_size() {
+        let data_size = u32::try_from(size).map_err(|_| Error::Full)?;
+        let resized = Entry {
+            size: data_size,
+            ..entry
+        };
+        let end = resized.end().ok_or(Error::Full)?;
+        if end > self.header().max_size.get() {
             return Err(Error::Full);
         }
-        self.write_entry_header(entry.offset - ENTRY_HEADER_SIZE, entry.tag, size);
+        self.write_entry_header(header_offset_usize, entry.tag, data_size);
         let mut header = self.header();
-        header.used_size = (resized.end() as u32).into();
+        header.used_size = end.into();
         self.write_header(&header);
         Ok(resized)
     }
 
     /// Stop growth at the used size rounded up to `granule`, which must be
     /// a power of two. Returns the new maximum: the extent the platform
-    /// keeps reserved, starting at [`base`](Self::base).
+    /// keeps reserved, starting at [`base`](Self::base). Overflow keeps the
+    /// existing maximum.
     pub fn limit(&mut self, granule: usize) -> usize {
         let mut header = self.header();
-        let limited = self
-            .used()
-            .next_multiple_of(granule.max(GRANULE))
-            .min(header.max_size.get() as usize);
-        header.max_size = (limited as u32).into();
+        let limited = u32::try_from(granule.max(GRANULE))
+            .ok()
+            .and_then(|granule| header.used_size.get().checked_next_multiple_of(granule))
+            .unwrap_or(u32::MAX)
+            .min(header.max_size.get());
+        header.max_size = limited.into();
         self.write_header(&header);
-        limited
+        limited as usize
     }
 
     /// Copy the list to `dest` with room to grow to `window` bytes.
@@ -400,7 +426,9 @@ impl Store {
     /// As for [`create`](Self::create); `dest` does not overlap this list.
     pub unsafe fn relocate(&self, dest: NonNull<u8>, window: usize) -> Result<Self, Error> {
         let header = self.header();
-        let align = 1usize << header.alignment;
+        let align = 1usize
+            .checked_shl(header.alignment.into())
+            .ok_or(Error::Invalid)?;
         if !(dest.as_ptr() as usize).is_multiple_of(align) {
             return Err(Error::Misaligned);
         }
@@ -464,24 +492,47 @@ impl Store {
         }
         let entry = Entry {
             tag: Tag::from_bytes(header.tag),
-            offset: offset.checked_add(header_size)?,
-            size: header.data_size.get() as usize,
+            offset: u32::try_from(offset.checked_add(header_size)?).ok()?,
+            size: header.data_size.get(),
         };
-        (entry
-            .offset
-            .checked_add(entry.size.next_multiple_of(GRANULE))?
-            <= used)
-            .then_some(entry)
+        let end = entry.end()?;
+        (usize::try_from(end).ok()? <= used).then_some(entry)
     }
 
-    fn write_entry_header(&self, offset: usize, tag: Tag, data_size: usize) {
+    fn write_entry_header(&self, offset: usize, tag: Tag, data_size: u32) {
         self.write(
             offset,
             &EntryHeader {
                 tag: tag.to_bytes(),
                 header_size: ENTRY_HEADER_SIZE as u8,
-                data_size: (data_size as u32).into(),
+                data_size: data_size.into(),
             },
         );
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_entry_end_matches_checked_arithmetic() {
+        let offset: u32 = kani::any();
+        let size: u32 = kani::any();
+        let entry = Entry {
+            tag: Tag::VOID,
+            offset,
+            size,
+        };
+        let expected =
+            u64::from(offset) + u64::from(size).next_multiple_of(u64::from(GRANULE as u32));
+
+        match entry.end() {
+            Some(end) => {
+                assert!(expected <= u64::from(u32::MAX));
+                assert_eq!(u64::from(end), expected);
+            }
+            None => assert!(expected > u64::from(u32::MAX)),
+        }
     }
 }

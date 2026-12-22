@@ -119,6 +119,14 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
         ],
     },
     ProofGroup {
+        name: "fstart-store",
+        package: "fstart-store",
+        features: &[],
+        kani_args: &[],
+        cbmc_args: &[],
+        harnesses: &["proofs::verify_entry_end_matches_checked_arithmetic"],
+    },
+    ProofGroup {
         name: "fstart-core",
         package: "fstart-core",
         features: &[],
@@ -412,7 +420,7 @@ mod tests {
                 total += 1;
             }
         }
-        assert_eq!(total, 46);
+        assert_eq!(total, 47);
     }
 
     #[test]
