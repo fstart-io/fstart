@@ -326,6 +326,7 @@ let
 in
 {
   inherit seabios;
+  femu-assets = import ./femu.nix { inherit pkgs; };
 
   boot-assets = pkgs.runCommand "fstart-boot-assets" { } ''
     mkdir -p $out/{riscv64,aarch64,armv7,x86_64}

@@ -1,10 +1,27 @@
 # Booting the nightly distribution
 
-The `femu` job in `nightly.yml` runs `run.sh` on Linux x86-64. The three
-arguments are the distribution directory, femu's `target/release` directory
-and a directory for logs. Use a trusted distribution: the script runs its
-`fbuild`. The workflow pins femu and lists the packages, Rust target and
-build commands. No vendor images or physical devices are needed.
+The read-only `femu` job runs [`tools/femu-test`](../../tools/femu-test/src)
+on Linux x86-64. It tests published bundles without rebuilding any firmware.
+Use a trusted distribution: the runner executes its bundled `fbuild`.
+No vendor images or physical devices are needed.
+
+From the fstart root, with the distribution in `target/distribution` and
+femu built at the revision in [nightly.yml](../../.github/workflows/nightly.yml):
+
+```sh
+nix build .#femu-assets --out-link target/femu-assets
+cargo +stable build --release --locked -p femu-test -p fstart-image-build \
+  --bins --example amd-parity-donor --example femu-s4056
+target/release/femu-test --distribution target/distribution \
+  --femu-dir ../femu/target/release --assets target/femu-assets
+```
+
+`--femu-dir` must contain `femu` and `examples/with-ifd`. Each case writes
+its own log under `target/femu-logs` or `--logs DIR`. Cases run in parallel;
+a failed case makes the command fail after the others finish. Each boot has
+six minutes and 1.4 billion instructions to reach its serial milestone.
+CI builds the Intel, BMC and UEFI entries of `femu-assets` separately so
+failure to build a probe only affects the cases that need it.
 
 | Bundle | What the check requires |
 | --- | --- |
@@ -45,5 +62,5 @@ not a passing lock assertion. X60 and X220 require both bits set.
 1 GiB Kingston 9905293-014.A00LF DIMM read at SMBus address 0x50 on the X60.
 The original 256-byte dump had SHA-256
 `048e587645c9b78346b727c6dcde3913819e1e034fcd73ae1e961429a34d5244`.
-The runner zero-fills the rest instead of publishing the module serial.
+The Nix build zero-fills the rest instead of publishing the module serial.
 X220 uses the existing Slippy Hynix HMT425S6AFR6A SPD on both channels.

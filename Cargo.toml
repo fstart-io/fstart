@@ -2,11 +2,12 @@
 resolver = "3"
 # Default commands exercise host libraries and tools. Firmware units are
 # selected individually by fbuild with their target, features and artifacts.
-default-members = ["tools/fbuild", "tools/amdfw", "tools/ffmt", "crates/*"]
+default-members = ["tools/fbuild", "tools/amdfw", "tools/ffmt", "tools/femu-test", "crates/*"]
 members = [
   "boards/*/*",
   "crates/*",
   "tools/fbuild",
+  "tools/femu-test",
   "tools/amdfw",
   "tools/image-web",
   "tools/release",
