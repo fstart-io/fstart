@@ -1511,7 +1511,9 @@ impl IntelIch7 {
 
         // The acceptable L0s/L1 latencies are write-once: write them back.
         let hda = ecam::EcamDevice::new(0, ich7::HDA_DEV, ich7::HDA_FUNC);
-        hda.write32(ich7::HDA_DEVCAP, hda.read32(ich7::HDA_DEVCAP));
+        if hda.is_present() {
+            hda.write32(ich7::HDA_DEVCAP, hda.read32(ich7::HDA_DEVCAP));
+        }
 
         fstart_log::info!("intel-ich7: finalize complete");
     }
