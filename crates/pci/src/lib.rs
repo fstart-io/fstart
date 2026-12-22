@@ -17,6 +17,9 @@ pub mod register;
 pub mod rom;
 pub mod window;
 
+#[cfg(kani)]
+mod proofs;
+
 pub use config::*;
 pub use ecam::EcamDevice;
 pub use ecam_host::pcie;
@@ -135,12 +138,26 @@ pub struct PciRoot {
     motherboard: Ranges,
 }
 
+/// Whether `a` and `b` overlap, or one starts where the other ends.
+fn touches(a: &PciWindow, b: &PciWindow) -> bool {
+    a.kind == b.kind && a.base <= b.end() && b.base <= a.end()
+}
+
+/// The range from the lower base of `a` and `b` to the higher end: both and
+/// nothing else, if they touch.
+fn hull(a: &PciWindow, b: &PciWindow) -> PciWindow {
+    let base = a.base.min(b.base);
+    PciWindow {
+        kind: a.kind,
+        base,
+        size: a.end().max(b.end()) - base,
+    }
+}
+
 /// `ranges` with `range` joined in: merged into the first range it touches
 /// or overlaps, with every other range the result then touches, or added at
 /// the end. The order of description stays.
 fn join(ranges: &mut Ranges, range: PciWindow) -> Result<(), PciEcamError> {
-    let touches =
-        |a: &PciWindow, b: &PciWindow| a.kind == b.kind && a.base <= b.end() && b.base <= a.end();
     let Some(mut first) = ranges.iter().position(|other| touches(other, &range)) else {
         return ranges
             .push(range)
@@ -149,9 +166,7 @@ fn join(ranges: &mut Ranges, range: PciWindow) -> Result<(), PciEcamError> {
     let mut joined = range;
     let mut take = Some(first);
     while let Some(index) = take {
-        let end = joined.end().max(ranges[index].end());
-        joined.base = joined.base.min(ranges[index].base);
-        joined.size = end - joined.base;
+        joined = hull(&joined, &ranges[index]);
         if index != first {
             ranges.remove(index);
             first -= usize::from(index < first);
@@ -177,10 +192,7 @@ fn cut(ranges: &Ranges, hole: &PciWindow) -> Result<Ranges, PciEcamError> {
     let mut left = Ranges::new();
     for range in ranges {
         let parts = if range.kind == hole.kind {
-            [
-                (range.base, hole.base.min(range.end())),
-                (hole.end().max(range.base), range.end()),
-            ]
+            window::outside((range.base, range.end()), (hole.base, hole.end()))
         } else {
             [(range.base, range.end()), (0, 0)]
         };
