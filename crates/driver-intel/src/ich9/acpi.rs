@@ -257,19 +257,15 @@ impl SouthbridgeAcpi for IntelIch9 {
         ));
 
         body.extend_from_slice(&acpi_fragments::hda_node(ich9::HDA));
-        // ICH9 USB1-3 are on 0x1D, USB4-6 on 0x1A; 0x1D has no function 3.
-        for (function, name) in [
-            ich9::USB1,
-            ich9::USB2,
-            ich9::USB3,
-            ich9::USB4,
-            ich9::USB5,
-            ich9::USB6,
-        ]
-        .into_iter()
-        .zip(["USB1", "USB2", "USB3", "USB4", "USB5", "USB6"])
+        for ((dev, func), name) in ich9::UHCI
+            .into_iter()
+            .zip(["USB1", "USB2", "USB3", "USB4", "USB5", "USB6"])
         {
-            body.extend_from_slice(&acpi_fragments::uhci_node(name, function, 3));
+            body.extend_from_slice(&acpi_fragments::uhci_node(
+                name,
+                fstart_pci::devfn(dev, func),
+                3,
+            ));
         }
         body.extend_from_slice(&acpi_fragments::ehci_node("EHC1", ich9::EHCI1, 13, 6));
         body.extend_from_slice(&acpi_fragments::ehci_node("EHC2", ich9::EHCI2, 13, 6));

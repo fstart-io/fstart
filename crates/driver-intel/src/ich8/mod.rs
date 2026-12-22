@@ -49,12 +49,6 @@ pub mod ich8 {
     /// PCH and Bay Trail.
     pub const EHCI1: u8 = fstart_pci::devfn(EHCI1_DEV, EHCI1_FUNC);
     pub const EHCI2: u8 = fstart_pci::devfn(EHCI2_DEV, EHCI2_FUNC);
-    pub const USB1: u8 = fstart_pci::devfn(0x1d, 0);
-    pub const USB2: u8 = fstart_pci::devfn(0x1d, 1);
-    pub const USB3: u8 = fstart_pci::devfn(0x1d, 2);
-    pub const USB4: u8 = fstart_pci::devfn(0x1a, 0);
-    pub const USB5: u8 = fstart_pci::devfn(0x1a, 1);
-    pub const USB6: u8 = fstart_pci::devfn(0x1a, 2);
 
     /// Root port `port` (1-based, as the firmware names them).
     pub const fn root_port(port: u8) -> u8 {
@@ -83,7 +77,7 @@ pub mod ich8 {
     pub const EHCI1_DEV: u8 = 0x1d;
     pub const EHCI1_FUNC: u8 = 7;
     pub const UHCI2_DEV: u8 = 0x1a;
-    /// The UHCI controllers, in the order of the `uhci` config flags.
+    /// The five UHCI controllers, in the order of the `uhci` config flags.
     pub const UHCI: [(u8, u8); 5] = [
         (UHCI1_DEV, 0),
         (UHCI1_DEV, 1),
@@ -249,7 +243,7 @@ pub use crate::southbridge::options::SataMode;
 #[derive(Debug, Clone, Copy)]
 pub struct UsbConfig {
     pub ehci: [bool; 2],
-    pub uhci: [bool; 6],
+    pub uhci: [bool; ich8::UHCI.len()],
 }
 
 pub use crate::southbridge::lpc::{
