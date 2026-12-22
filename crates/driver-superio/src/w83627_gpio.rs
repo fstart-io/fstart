@@ -167,20 +167,20 @@ pub(crate) fn configure<C: SuperIoChip>(
     }
     let gpio1 = pins.iter().any(|pin| pin.pin / 10 == 1);
     let gpio4 = pins.iter().any(|pin| pin.pin / 10 == 4);
-    sio.enter_config();
+    let session = sio.config_mode();
     if gpio4 {
-        sio.logical_device(3).set_enabled(false);
+        session.logical_device(3).set_enabled(false);
     }
     // GPIO1 replaces the whole game-port bank. Require all eight pads above,
     // disable the game function, then prepare each control before switching.
     if gpio1 {
-        sio.logical_device(7).set_activation_bit(1, false);
+        session.logical_device(7).set_activation_bit(1, false);
     }
     let mut changed = GpioUpdate::default();
     for pin in pins {
-        sio.logical_device(pin.bank(profile).0);
+        session.logical_device(pin.bank(profile).0);
         for (index, fields) in pin.settings() {
-            let register = sio.register::<PIN_BITS::Register>(index);
+            let register = session.register::<PIN_BITS::Register>(index);
             let old = register.get();
             let new = fields.modify(old);
             changed.record_setting(index, new != old);
@@ -188,13 +188,13 @@ pub(crate) fn configure<C: SuperIoChip>(
         }
     }
     if !matches!(profile, Profile::Thg) && pins.iter().any(|pin| matches!(pin.pin, 32 | 33)) {
-        let register = sio.register::<SMBUS::Register>(0x2a);
+        let register = session.register::<SMBUS::Register>(0x2a);
         changed.output_or_routing_changed |= register.is_set(SMBUS::ENABLE);
         register.modify(SMBUS::ENABLE::CLEAR);
     }
     if matches!(profile, Profile::Thg) {
         if let Some(fields) = thg_mux_fields(pins) {
-            let register = sio.register::<THG_GPIO3_MUX::Register>(0x2b);
+            let register = session.register::<THG_GPIO3_MUX::Register>(0x2b);
             let old = register.get();
             changed.output_or_routing_changed |= fields.modify(old) != old;
             register.modify(fields);
@@ -217,14 +217,14 @@ pub(crate) fn configure<C: SuperIoChip>(
             mux
         };
         if let Some(fields) = mux {
-            let register = sio.register::<MULTIFUNCTION::Register>(0x2c);
+            let register = session.register::<MULTIFUNCTION::Register>(0x2c);
             let old = register.get();
             changed.output_or_routing_changed |= fields.modify(old) != old;
             register.modify(fields);
         }
     }
     if gpio1 {
-        let register = sio.register::<GPIO1_MUX::Register>(0x29);
+        let register = session.register::<GPIO1_MUX::Register>(0x29);
         changed.output_or_routing_changed |= !register.is_set(GPIO1_MUX::GPIO);
         register.modify(GPIO1_MUX::GPIO::SET);
     }
@@ -232,14 +232,13 @@ pub(crate) fn configure<C: SuperIoChip>(
     for group in [1, 3, 4, 5] {
         if let Some(pin) = pins.iter().find(|pin| pin.pin / 10 == group) {
             let (ldn, bit) = pin.bank(profile);
-            sio.logical_device(ldn);
+            session.logical_device(ldn);
             let field = Field::<u8, PIN_BITS::Register>::new(1, bit as usize);
             changed.direction_or_activation_changed |=
-                sio.register::<PIN_BITS::Register>(0x30).read(field) == 0;
-            sio.logical_device(ldn).set_activation_bit(bit, true);
+                session.register::<PIN_BITS::Register>(0x30).read(field) == 0;
+            session.logical_device(ldn).set_activation_bit(bit, true);
         }
     }
-    sio.exit_config();
     changed
 }
 

@@ -209,20 +209,20 @@ impl<C: IteGpioChip> SuperIo<C> {
             .any(|p| matches!(p.pin, 56 | 57 | 60..=62) && p.gpio_selected());
         assert!(!uart_gpio || self.config.com2.is_none());
         assert!(!keyboard_gpio || (self.config.keyboard.is_none() && self.config.mouse.is_none()));
-        self.enter_config();
+        let session = self.config_mode();
         if uart_gpio {
-            self.logical_device(2).set_enabled(false);
+            session.logical_device(2).set_enabled(false);
         }
         if keyboard_gpio {
-            self.logical_device(5).set_enabled(false);
-            self.logical_device(6).set_enabled(false);
+            session.logical_device(5).set_enabled(false);
+            session.logical_device(6).set_enabled(false);
         }
-        self.logical_device(7)
+        session
+            .logical_device(7)
             .set_io_base(IoResource::Secondary(io_base));
         for (index, value) in settings_for_pins(pins) {
-            self.register::<GPIO_PINS::Register>(index).modify(value);
+            session.register::<GPIO_PINS::Register>(index).modify(value);
         }
-        self.exit_config();
     }
 }
 

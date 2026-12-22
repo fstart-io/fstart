@@ -100,11 +100,10 @@ impl Ite8718f {
     /// Verify the documented C-version code before using the V0.3 EC profile.
     /// Other version codes need verification; do not infer their ordering.
     pub fn verify_environment_revision(&mut self) -> Result<(), DeviceError> {
-        self.enter_config();
-        let supported = self
+        let session = self.config_mode();
+        let supported = session
             .register::<CHIP_VERSION::Register>(0x22)
             .matches_all(CHIP_VERSION::VERSION::C);
-        self.exit_config();
         if supported {
             Ok(())
         } else {
@@ -116,89 +115,87 @@ impl Ite8718f {
     /// This also disables the coupled ATXPG/PCIRSTIN pad functions (§8.3.15).
     /// Preserve tachometer selection, strap/reserved bits and VIN6 routing.
     pub fn use_external_voltage_inputs(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<EXT_MUX::Register>(0x2c)
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<EXT_MUX::Register>(0x2c)
             .modify(EXT_MUX::PCIRSTIN_VCCH_DIVIDER::CLEAR + EXT_MUX::ATXPG_VCC_DIVIDER::CLEAR);
-        self.exit_config();
     }
 
     /// Select the monitor's VIN6 pad rather than its GPIO function.
     pub fn use_voltage_input6(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<EXT_MUX::Register>(0x2c)
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<EXT_MUX::Register>(0x2c)
             .modify(EXT_MUX::VIN6_GPIO::CLEAR);
-        self.exit_config();
     }
 
     /// Route the VIDO2/VIDO3 pads to auxiliary tachometer inputs 5/4.
     /// Counter enables remain the environmental controller's policy.
     pub fn use_auxiliary_fan_tachometers(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<EXT_MUX::Register>(0x2c)
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<EXT_MUX::Register>(0x2c)
             .modify(EXT_MUX::FAN_TAC4::SET + EXT_MUX::FAN_TAC5::SET);
-        self.exit_config();
     }
 
     pub fn disable_watchdog(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<WATCHDOG::Register>(0x72).write(
+        let session = self.config_mode();
+        session.logical_device(7);
+        session.register::<WATCHDOG::Register>(0x72).write(
             WATCHDOG::SECONDS::CLEAR
                 + WATCHDOG::KEYBOARD_RESET::CLEAR
                 + WATCHDOG::SHORT_PERIOD::CLEAR
                 + WATCHDOG::POWER_OK_RESET::CLEAR
                 + WATCHDOG::IRQ.val(0),
         );
-        self.write_reg(0x73, 0);
-        self.write_reg(0x74, 0);
-        self.exit_config();
+        session.write_reg(0x73, 0);
+        session.write_reg(0x74, 0);
     }
 
     /// Route monitor alert output to a physical GPxx pin, or disconnect it.
     /// The caller must also select that pin's GPIO alternate function.
     pub fn map_monitor_beep(&mut self, pin: Option<u8>) {
         let value = beep_fields(pin);
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<PIN_MAPPING::Register>(0xf6).modify(value);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<PIN_MAPPING::Register>(0xf6)
+            .modify(value);
     }
 
     /// Reload the read-only initial VID sample; this does not program voltage.
     pub fn capture_initial_vid(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<VID_INPUT::Register>(0xfc)
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<VID_INPUT::Register>(0xfc)
             .write(VID_INPUT::CAPTURE::SET);
-        self.exit_config();
     }
 
     pub fn disable_floppy(&mut self) {
-        self.enter_config();
-        self.logical_device(0).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(0).set_enabled(false);
     }
 
     /// Standard LPT, no ECP window or DMA, and no POST-port interception.
     pub fn configure_parallel_spp(&mut self) {
-        self.enter_config();
-        let mut parallel = self.logical_device(3);
+        let session = self.config_mode();
+        let mut parallel = session.logical_device(3);
         parallel.set_io_base(IoResource::Secondary(0));
         parallel.set_dma(DmaResource::Primary(4));
-        self.register::<PARALLEL::Register>(0xf0).modify(
+        session.register::<PARALLEL::Register>(0xf0).modify(
             PARALLEL::POST_DISABLE::SET + PARALLEL::IRQ_SHARING::CLEAR + PARALLEL::MODE::Spp,
         );
-        self.exit_config();
     }
 
     /// Disable APC wake sources without clearing the W1C power-loss status.
     pub fn disable_apc_wake_events(&mut self) {
-        self.enter_config();
-        self.logical_device(4);
-        self.register::<APC_EVENTS::Register>(0xf0).modify(
+        let session = self.config_mode();
+        session.logical_device(4);
+        session.register::<APC_EVENTS::Register>(0xf0).modify(
             APC_EVENTS::VCCH_OFF_STATUS::CLEAR
                 + APC_EVENTS::MOUSE::CLEAR
                 + APC_EVENTS::KEYBOARD::CLEAR
@@ -206,35 +203,35 @@ impl Ite8718f {
                 + APC_EVENTS::RI1::CLEAR
                 + APC_EVENTS::CIR::CLEAR,
         );
-        self.exit_config();
     }
 
     /// Native PS/2 pads, no auto-swap, 8 MHz keyboard clock and fixed IRQ types.
     pub fn configure_keyboard_native(&mut self) {
-        self.enter_config();
-        self.logical_device(7);
-        self.register::<GPIO5_MUX::Register>(0x29)
+        let session = self.config_mode();
+        session.logical_device(7);
+        session
+            .register::<GPIO5_MUX::Register>(0x29)
             .modify(GPIO5_MUX::KEYBOARD_GPIO::CLEAR);
-        self.logical_device(4);
-        self.register::<APC_CONTROL2::Register>(0xf4)
+        session.logical_device(4);
+        session
+            .register::<APC_CONTROL2::Register>(0xf4)
             .modify(APC_CONTROL2::AUTO_SWAP_DISABLE::SET);
-        self.logical_device(5);
-        self.register::<KEYBOARD::Register>(0xf0).modify(
+        session.logical_device(5);
+        session.register::<KEYBOARD::Register>(0xf0).modify(
             KEYBOARD::IRQ_SHARING::CLEAR
                 + KEYBOARD::CLOCK_8MHZ::SET
                 + KEYBOARD::KEYLOCK::CLEAR
                 + KEYBOARD::DYNAMIC_IRQ::CLEAR,
         );
-        self.logical_device(6);
-        self.register::<MOUSE::Register>(0xf0)
+        session.logical_device(6);
+        session
+            .register::<MOUSE::Register>(0xf0)
             .modify(MOUSE::IRQ_SHARING::CLEAR + MOUSE::DYNAMIC_IRQ::CLEAR);
-        self.exit_config();
     }
 
     pub fn disconnect_hwmon_irq(&mut self) {
-        self.enter_config();
-        self.logical_device(4).set_irq(IrqResource::Primary(0));
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(4).set_irq(IrqResource::Primary(0));
     }
 }
 

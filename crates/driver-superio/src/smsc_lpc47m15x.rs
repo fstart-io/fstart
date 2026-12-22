@@ -53,14 +53,13 @@ impl SmscLpc47m15x {
                 "PME I/O base",
             ));
         }
-        self.enter_config();
         {
-            let mut device = self.logical_device(10);
+            let session = self.config_mode();
+            let mut device = session.logical_device(10);
             device.set_enabled(false);
             device.set_io_base(IoResource::Primary(io_base));
             device.set_enabled(true);
         }
-        self.exit_config();
         // SAFETY: decoded config data port of this exclusively owned device.
         let _ = unsafe { fstart_core::pio::inb(self.data_port()) };
         Ok(())

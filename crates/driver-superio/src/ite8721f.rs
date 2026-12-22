@@ -40,21 +40,20 @@ pub type Ite8721fConfig = SuperIoConfig;
 impl Ite8721f {
     /// Leave monitoring polled rather than routing it onto an ISA IRQ.
     pub fn disconnect_hwmon_irq(&mut self) {
-        self.enter_config();
-        self.logical_device(4).set_irq(IrqResource::Primary(0));
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(4).set_irq(IrqResource::Primary(0));
     }
 
     /// Disable the parallel port's secondary ECP address window.
     pub fn disable_parallel_ecp_decode(&mut self) {
-        self.enter_config();
-        self.logical_device(3).set_io_base(IoResource::Secondary(0));
-        self.exit_config();
+        let session = self.config_mode();
+        session
+            .logical_device(3)
+            .set_io_base(IoResource::Secondary(0));
     }
 
     pub fn disable_floppy(&mut self) {
-        self.enter_config();
-        self.logical_device(0).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(0).set_enabled(false);
     }
 }

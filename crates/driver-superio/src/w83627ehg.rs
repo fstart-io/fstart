@@ -102,94 +102,90 @@ impl W83627ehg {
     }
     /// Match the board's actual oscillator without rewriting straps/reserved bits.
     pub fn set_clock_input(&mut self, clock: ClockInput) {
-        self.enter_config();
-        self.register::<GLOBAL_OPTIONS::Register>(0x24)
+        let session = self.config_mode();
+        session
+            .register::<GLOBAL_OPTIONS::Register>(0x24)
             .modify(clock_fields(clock));
-        self.exit_config();
     }
     /// Electrical output-buffer selection only, not PWM duty or fan control.
     pub fn set_fan_output_driver(&mut self, output: FanOutput, driver: OutputDriver) {
-        self.enter_config();
-        self.register::<GLOBAL_OPTIONS::Register>(0x24)
+        let session = self.config_mode();
+        session
+            .register::<GLOBAL_OPTIONS::Register>(0x24)
             .modify(drive_fields(output, driver));
-        self.exit_config();
     }
     /// Route pins 119/120 to CPUFANIN1/CPUFANOUT1 instead of GPIO2 or MIDI.
     /// Deactivate MIDI without disturbing the other virtual LDN7 functions.
     /// Counter/PWM enable and control remain hardware-monitor policy.
     pub fn select_secondary_cpu_fan_pins(&mut self) {
-        self.enter_config();
-        self.logical_device(7).set_activation_bit(2, false);
-        self.register::<PIN_SELECTION::Register>(0x29)
+        let session = self.config_mode();
+        session.logical_device(7).set_activation_bit(2, false);
+        session
+            .register::<PIN_SELECTION::Register>(0x29)
             .modify(PIN_SELECTION::SECONDARY_CPU_FAN::Native);
-        self.exit_config();
     }
     /// Restore UART A instead of the GPIO6 bank. GPIO6 controls are preserved.
     pub fn select_uart_a_pins(&mut self) {
-        self.enter_config();
-        self.register::<PIN_SELECTION::Register>(0x29)
+        let session = self.config_mode();
+        session
+            .register::<PIN_SELECTION::Register>(0x29)
             .modify(PIN_SELECTION::UART_A_GPIO6::Uart);
-        self.exit_config();
     }
     /// Select UART B instead of the entire GPIO4 bank, including its IR pads.
     pub fn select_uart_b_pins(&mut self) {
-        self.enter_config();
-        self.register::<MULTIFUNCTION::Register>(0x2c)
+        let session = self.config_mode();
+        session
+            .register::<MULTIFUNCTION::Register>(0x2c)
             .modify(MULTIFUNCTION::UART_B_PINS::Uart);
-        self.exit_config();
     }
     /// Normal non-inverted UART B, with infrared disabled and the standard
     /// 1.8462 MHz UART clock (§7.5). IR location/duplex and reserved bits remain.
     /// Call before exposing COM2; this is not glitch-free runtime mode switching.
     pub fn configure_uart_b_normal(&mut self) {
-        self.enter_config();
-        self.logical_device(3);
-        self.register::<UART_CLOCK::Register>(0xf0)
+        let session = self.config_mode();
+        session.logical_device(3);
+        session
+            .register::<UART_CLOCK::Register>(0xf0)
             .modify(UART_CLOCK::SOURCE::Standard);
-        self.register::<UART_B_MODE::Register>(0xf1)
+        session
+            .register::<UART_B_MODE::Register>(0xf1)
             .modify(uart_b_normal_fields());
-        self.exit_config();
     }
     /// VID input threshold only: true selects VRM10, false selects TTL.
     pub fn set_vid_input_vrm10(&mut self, enabled: bool) {
-        self.enter_config();
-        self.register::<MULTIFUNCTION::Register>(0x2c)
+        let session = self.config_mode();
+        session
+            .register::<MULTIFUNCTION::Register>(0x2c)
             .modify(MULTIFUNCTION::VID_VRM10.val(enabled as u8));
-        self.exit_config();
     }
     /// Serial flash uses activation bit 1, unlike the ordinary PnP enable bit.
     pub fn disable_serial_flash(&mut self) {
-        self.enter_config();
-        self.logical_device(6).set_activation_bit(1, false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(6).set_activation_bit(1, false);
     }
     pub fn disable_floppy(&mut self) {
-        self.enter_config();
-        self.logical_device(0).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(0).set_enabled(false);
     }
     pub fn disable_parallel(&mut self) {
-        self.enter_config();
-        self.logical_device(1).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(1).set_enabled(false);
     }
     /// Stop the actual watchdog counter as well as disabling its output function.
     pub fn disable_watchdog(&mut self) {
-        self.enter_config();
-        self.logical_device(8).write(0xf6, 0);
-        self.logical_device(8).set_enabled(false);
-        self.exit_config();
+        let session = self.config_mode();
+        session.logical_device(8).write(0xf6, 0);
+        session.logical_device(8).set_enabled(false);
     }
     /// Allocate the single-base hardware-monitor window with no IRQ.
     /// This does not start monitoring or establish a safe fan policy.
     pub fn enable_hwmon(&mut self, base: u16) {
-        self.enter_config();
-        let mut device = self.logical_device(11);
+        let session = self.config_mode();
+        let mut device = session.logical_device(11);
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(base));
         device.set_irq(IrqResource::Primary(0));
         device.set_enabled(true);
-        self.exit_config();
     }
 }
 
