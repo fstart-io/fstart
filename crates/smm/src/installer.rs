@@ -667,23 +667,23 @@ mod tests {
         let stub_offset = handler_offset + handler_load_size;
         let stub_size = 0x80;
         let image_size = stub_offset + stub_size * u32::from(entry_count);
-        let header = SmmImageHeader::new(
-            FLAG_COREBOOT_MODULE_ARGS,
+        let header = SmmImageHeader {
+            flags: FLAG_COREBOOT_MODULE_ARGS,
             image_size,
             entry_count,
             entries_offset,
             handler_offset,
             handler_load_size,
             handler_mem_size,
-            0,
             runtime_offset,
             runtime_size,
-            config_offset,
-            HANDLER_CONFIG_CAPACITY as u32,
-            module_offset,
+            handler_config_offset: config_offset,
+            handler_config_capacity: HANDLER_CONFIG_CAPACITY as u32,
+            module_args_offset: module_offset,
             module_args_size,
-            0x400,
-        );
+            stack_size: 0x400,
+            ..SmmImageHeader::ABI
+        };
         let mut image = vec![0u8; image_size as usize];
         header.write_to_prefix(&mut image).unwrap();
         for i in 0..entry_count {

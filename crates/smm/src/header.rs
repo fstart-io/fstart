@@ -91,60 +91,30 @@ pub struct SmmImageHeader {
 }
 
 impl SmmImageHeader {
-    /// Construct a header with the ABI constants filled in.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one argument per SMM image header field"
-    )]
-    pub const fn new(
-        flags: u32,
-        image_size: u32,
-        entry_count: u16,
-        entries_offset: u32,
-        handler_offset: u32,
-        handler_load_size: u32,
-        handler_mem_size: u32,
-        handler_entry_offset: u32,
-        runtime_offset: u32,
-        runtime_size: u32,
-        handler_config_offset: u32,
-        handler_config_capacity: u32,
-        module_args_offset: u32,
-        module_args_size: u32,
-        stack_size: u32,
-    ) -> Self {
-        Self {
-            magic: SMM_IMAGE_MAGIC,
-            header_size: core::mem::size_of::<Self>() as u16,
-            entry_desc_size: core::mem::size_of::<EntryDescriptor>() as u16,
-            flags,
-            image_size,
-            entry_count,
-            reserved: 0,
-            entries_offset,
-            handler_offset,
-            handler_load_size,
-            handler_mem_size,
-            handler_entry_offset,
-            runtime_offset,
-            runtime_size,
-            handler_config_offset,
-            handler_config_capacity,
-            module_args_offset,
-            module_args_size,
-            stack_size,
-            fixups_offset: 0,
-            fixup_count: 0,
-        }
-    }
-
-    /// Record the fixup table of a protected-mode handler.
-    #[must_use]
-    pub const fn with_fixups(mut self, offset: u32, count: u32) -> Self {
-        self.fixups_offset = offset;
-        self.fixup_count = count;
-        self
-    }
+    /// The ABI constants, with every other field zero.
+    pub const ABI: Self = Self {
+        magic: SMM_IMAGE_MAGIC,
+        header_size: core::mem::size_of::<Self>() as u16,
+        entry_desc_size: core::mem::size_of::<EntryDescriptor>() as u16,
+        flags: 0,
+        image_size: 0,
+        entry_count: 0,
+        reserved: 0,
+        entries_offset: 0,
+        handler_offset: 0,
+        handler_load_size: 0,
+        handler_mem_size: 0,
+        handler_entry_offset: 0,
+        runtime_offset: 0,
+        runtime_size: 0,
+        handler_config_offset: 0,
+        handler_config_capacity: 0,
+        module_args_offset: 0,
+        module_args_size: 0,
+        stack_size: 0,
+        fixups_offset: 0,
+        fixup_count: 0,
+    };
 
     /// The `index`th fixup: a handler-memory offset of an absolute address.
     pub fn fixup(&self, image: &[u8], index: u32) -> Result<u32, HeaderError> {
@@ -326,23 +296,22 @@ mod tests {
         let hs = core::mem::size_of::<SmmImageHeader>() as u32;
         let ds = core::mem::size_of::<EntryDescriptor>() as u32;
         let handler = hs + ds;
-        let h = SmmImageHeader::new(
-            0,
-            handler + 16,
-            1,
-            hs,
-            handler,
-            16,
-            128,
-            0,
-            16,
-            64,
-            80,
-            16,
-            96,
-            16,
-            0x400,
-        );
+        let h = SmmImageHeader {
+            image_size: handler + 16,
+            entry_count: 1,
+            entries_offset: hs,
+            handler_offset: handler,
+            handler_load_size: 16,
+            handler_mem_size: 128,
+            runtime_offset: 16,
+            runtime_size: 64,
+            handler_config_offset: 80,
+            handler_config_capacity: 16,
+            module_args_offset: 96,
+            module_args_size: 16,
+            stack_size: 0x400,
+            ..SmmImageHeader::ABI
+        };
         let mut image = std::vec![0u8; h.image_size as usize];
         h.write_to_prefix(&mut image).unwrap();
         EntryDescriptor {

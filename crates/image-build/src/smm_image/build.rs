@@ -239,35 +239,34 @@ fn build_image(
     if handler.protected_mode {
         flags |= FLAG_PROTECTED_MODE;
     }
-    let header = SmmImageHeader::new(
+    let header = SmmImageHeader {
         flags,
-        as_u32(image_size)?,
-        options.entry_count,
-        as_u32(entries_offset)?,
-        as_u32(handler_offset)?,
-        as_u32(handler.initialized.len())?,
-        as_u32(handler_mem_size)?,
-        as_u32(handler.entry_offset)?,
-        as_u32(runtime_offset)?,
-        as_u32(runtime_size)?,
-        as_u32(handler_config_offset)?,
-        as_u32(handler_config_capacity)?,
-        as_u32(module_args_offset)?,
-        if options.coreboot_module_args {
+        image_size: as_u32(image_size)?,
+        entry_count: options.entry_count,
+        entries_offset: as_u32(entries_offset)?,
+        handler_offset: as_u32(handler_offset)?,
+        handler_load_size: as_u32(handler.initialized.len())?,
+        handler_mem_size: as_u32(handler_mem_size)?,
+        handler_entry_offset: as_u32(handler.entry_offset)?,
+        runtime_offset: as_u32(runtime_offset)?,
+        runtime_size: as_u32(runtime_size)?,
+        handler_config_offset: as_u32(handler_config_offset)?,
+        handler_config_capacity: as_u32(handler_config_capacity)?,
+        module_args_offset: as_u32(module_args_offset)?,
+        module_args_size: if options.coreboot_module_args {
             as_u32(size_of::<CorebootModuleArgs>() * options.entry_count as usize)?
         } else {
             0
         },
-        options.stack_size,
-    )
-    .with_fixups(
-        if handler.fixups.is_empty() {
+        stack_size: options.stack_size,
+        fixups_offset: if handler.fixups.is_empty() {
             0
         } else {
             as_u32(fixups_offset)?
         },
-        as_u32(handler.fixups.len())?,
-    );
+        fixup_count: as_u32(handler.fixups.len())?,
+        ..SmmImageHeader::ABI
+    };
 
     let mut image = vec![0u8; image_size];
     header
