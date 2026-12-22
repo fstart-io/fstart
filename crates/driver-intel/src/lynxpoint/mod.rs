@@ -506,6 +506,23 @@ const SATA_EARLY: [(u32, u32); 6] = [
 ];
 
 impl IntelSouthbridgeDriver for LynxPoint {
+    fn io_blocks(&self) -> [crate::southbridge::IoBlock; 2] {
+        let c = self.config;
+        let gpio = if c.gpio.lp() {
+            crate::southbridge::IoBlock {
+                base: c.gpio_base(),
+                size: 0x400,
+            }
+        } else {
+            IchGpio::pch(c.gpio_base()).io()
+        };
+        [c.pm_io(), gpio]
+    }
+
+    fn lpc_windows(&self) -> &'static [crate::southbridge::lpc::LpcGenericIoDecode] {
+        self.config.lpc_generic_io
+    }
+
     type Config = LynxPointConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
     type Options = Options;

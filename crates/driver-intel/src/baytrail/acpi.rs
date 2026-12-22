@@ -9,8 +9,8 @@ use super::devices::{AcpiModeDevice, Function};
 use super::north::{BaytrailNorth, NorthConfig};
 use super::south::BaytrailSouth;
 use super::*;
+use crate::IntelSouthbridgeDriver;
 use crate::namespace::SouthbridgeAcpi;
-use crate::southbridge::IoBlock;
 use crate::southbridge::acpi as fragments;
 use crate::southbridge::smi::{APM_CNT, APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE};
 use alloc::vec::Vec;
@@ -301,8 +301,8 @@ impl SouthbridgeAcpi for BaytrailSouth {
         // routes; an unrouted PIRQ reads as disabled (bit 7 on ICH).
         let mut lpcb: Vec<u8> = acpi_dsl! { Name("_ADR", 0x001f0000u32); }.into();
         lpcb.extend(fragments::legacy_isa_children(
-            IoBlock::pm(ACPI_BASE),
-            GPIO_IO,
+            self.io_blocks(),
+            self.lpc_windows(),
         ));
         let links = config
             .pic_routes

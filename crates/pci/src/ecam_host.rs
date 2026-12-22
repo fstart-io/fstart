@@ -3378,6 +3378,29 @@ impl PciEcam {
         &self.described
     }
 
+    /// The ranges BARs and bridge windows are placed in: what the root
+    /// bridges let the allocator use, without the fixed BARs and the
+    /// reservations made so far. Allocation leaves them as they are.
+    pub fn free_windows(&self) -> impl Iterator<Item = PciWindow> + '_ {
+        self.roots.iter().flat_map(|root| {
+            [
+                (PciWindowKind::Io, &root.io_pool),
+                (PciWindowKind::Mmio, &root.mmio32),
+                (PciWindowKind::Mmio, &root.mmio64),
+            ]
+            .into_iter()
+            .flat_map(|(kind, pool)| {
+                pool.ranges[..pool.count]
+                    .iter()
+                    .map(move |range| PciWindow {
+                        kind,
+                        base: range.base,
+                        size: range.end - range.base,
+                    })
+            })
+        })
+    }
+
     fn with_pools(roots: HVec<Root, MAX_PCI_ROOTS>) -> Self {
         Self {
             described: HVec::new(),

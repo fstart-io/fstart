@@ -3,9 +3,7 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
-use fstart_board_lenovo_t60::{Board, T6_H8, mainboard};
+use fstart_board_lenovo_t60::{Board, mainboard};
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::StaticConsole;
 use fstart_platform_intel::ramstage::{Path, Ramstage};
@@ -26,9 +24,7 @@ fn main() -> ! {
         .pin(fstart_driver_lenovo::t6::BDC_PRESENCE_GPIO);
     let console_failed = mainboard::setup_console(&mut legacy_pin);
     let rs = rs.console(&CONSOLE, mainboard::console()).memory_map();
-    let resources: alloc::vec::Vec<_> =
-        fstart_driver_lenovo::t6::firmware_resources(&T6_H8).collect();
-    let mut rs = rs.scan_bus(&resources);
+    let mut rs = rs.scan_bus();
     if rs.is_resume() {
         rs.fail("S3 resume");
     }

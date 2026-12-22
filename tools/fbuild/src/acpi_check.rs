@@ -11,6 +11,8 @@ use std::{
 };
 use zerocopy::FromBytes;
 
+mod resources;
+
 const BASE: u64 = 0x7f00_0000;
 const SDT_HEADER: usize = 36;
 const FADT_HW_REDUCED_ACPI: u32 = 1 << 20;
@@ -477,7 +479,7 @@ fn check_acpica_tools() -> Result<(), String> {
     Ok(())
 }
 
-fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<(), String> {
+fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<resources::Summary, String> {
     fs::write(dir.join("image.bin"), &baseline.bytes).map_err(|e| e.to_string())?;
     let image = AcpiImage {
         bytes: &baseline.bytes,
@@ -616,7 +618,19 @@ fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<(), String> {
         }
     }
 
-    Ok(())
+    // 5. Hold every `_CRS` against the others and the platform's resources.
+    let tables: Vec<&str> = namespace
+        .iter()
+        .copied()
+        .chain(acpiexec_data.iter().map(String::as_str))
+        .collect();
+    resources::check(
+        dir,
+        &tables,
+        &loaded_paths,
+        &exec_log,
+        baseline.resources.as_ref(),
+    )
 }
 
 fn scenario_dir_name(scenario: &str) -> Result<&str, String> {
@@ -686,12 +700,13 @@ fn check_one_board(
                     fs::create_dir_all(&dir)
                         .map_err(|e| format!("create {}: {e}", dir.display()))?;
                     match validate(&dir, baseline) {
-                        Ok(()) => {
+                        Ok(resources) => {
                             if multi {
                                 println!("PASS {name} ({}): {}", baseline.scenario, dir.display());
                             } else {
                                 println!("PASS {name}: {}", dir.display());
                             }
+                            println!("     resources: {resources}");
                         }
                         Err(e) => {
                             scenario_errors.push(format!(
@@ -837,7 +852,7 @@ mod tests {
         rsdp[32] = 0u8.wrapping_sub(rsdp.iter().copied().fold(0u8, u8::wrapping_add));
     }
 
-    fn compile_asl(dir: &Path, name: &str, asl: &str) -> Vec<u8> {
+    pub(super) fn compile_asl(dir: &Path, name: &str, asl: &str) -> Vec<u8> {
         let src = dir.join(format!("{name}.asl"));
         fs::write(&src, asl).unwrap();
         let prefix = dir.join(name);
@@ -856,7 +871,7 @@ mod tests {
         fs::read(dir.join(format!("{name}.aml"))).unwrap()
     }
 
-    fn assemble_with_dsdt_and_extra(dsdt: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
+    pub(super) fn assemble_with_dsdt_and_extra(dsdt: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
         let mut bytes = assemble(BASE, &sample_fadt(), &[], &[], extra);
         // Append the compiled DSDT at the end (16-byte aligned) and repoint FADT.
         let tables = image(&bytes).tables().unwrap();
@@ -1039,6 +1054,7 @@ mod tests {
             physical_base: BASE,
             rsdp: BASE,
             bytes: Vec::new(),
+            resources: None,
         };
         assert!(validate_scenarios(&[]).is_err());
         assert!(validate_scenarios(&[mk("rome"), mk("milan")]).is_ok());
@@ -1109,6 +1125,7 @@ DefinitionBlock ("", "DSDT", 2, "FSTART", "FSTARTFW", 1) {
             physical_base: BASE,
             rsdp: BASE,
             bytes,
+            resources: None,
         };
         let err = validate(dir.path(), &baseline).unwrap_err();
         assert!(err.contains("data table decoder error"), "{err}");
@@ -1152,6 +1169,7 @@ DefinitionBlock ("", "SSDT", 2, "FSTART", "TEST", 1) {
             physical_base: BASE,
             rsdp: BASE,
             bytes: valid_bytes,
+            resources: None,
         };
         validate(valid_dir.path(), &valid).expect("valid DSDT+SSDT must pass");
 
@@ -1175,6 +1193,7 @@ DefinitionBlock ("", "DSDT", 2, "FSTART", "TEST", 1) {
             physical_base: BASE,
             rsdp: BASE,
             bytes: bad_bytes,
+            resources: None,
         };
         let err = validate(bad_dir.path(), &bad).unwrap_err();
         assert!(err.contains("unresolved AML External reference"), "{err}");
@@ -1203,6 +1222,7 @@ DefinitionBlock ("", "DSDT", 2, "FSTART", "TEST", 1) {
             physical_base: BASE,
             rsdp: BASE,
             bytes,
+            resources: None,
         };
         let err = validate(dir.path(), &baseline).unwrap_err();
         assert!(err.contains("Local0") || err.contains("warning"), "{err}");

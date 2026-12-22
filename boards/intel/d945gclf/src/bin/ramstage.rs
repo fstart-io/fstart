@@ -21,7 +21,7 @@ fn main() -> ! {
     let rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&[])
+        .scan_bus()
         .init_chipset()
         .start_cpus()
         .verify_boot_media()

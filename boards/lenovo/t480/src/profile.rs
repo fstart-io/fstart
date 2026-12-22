@@ -23,6 +23,7 @@ use fstart_driver_intel::{
         phy::PhyPolicy,
         sa_dmi, sa_graphics, sa_peg, sa_post_mem, uncore_prmrr,
     },
+    southbridge::lpc::LpcGenericIoDecode,
     sunrise_point::{dmi, driver as sb, hda, irq, lpc, me, pmc, power, spi},
 };
 use fstart_platform_intel::{
@@ -93,7 +94,16 @@ pub const LPC_DECODES: lpc::DecodeConfig = lpc::DecodeConfig {
     io_enable: lpc::IoEnable::EC_4E::SET.value
         | lpc::IoEnable::EC::SET.value
         | lpc::IoEnable::KBC::SET.value,
-    generic_io: [Some((0x1600, 0x80)), Some((0x15e0, 0x10)), None, None],
+    generic_io: &[
+        LpcGenericIoDecode {
+            base: 0x1600,
+            size: 0x80,
+        },
+        LpcGenericIoDecode {
+            base: 0x15e0,
+            size: 0x10,
+        },
+    ],
     generic_memory: None,
 };
 

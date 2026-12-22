@@ -20,7 +20,7 @@ fn main() -> ! {
     let rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&[]);
+        .scan_bus();
     if mainboard::setup_environment().is_err() {
         rs.fail("SuperIO environment");
     }

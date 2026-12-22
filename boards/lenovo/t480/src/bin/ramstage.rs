@@ -18,7 +18,7 @@ fn main() -> ! {
     let mut rs = Ramstage::<Board>::enter()
         .console(&CONSOLE, ())
         .memory_map()
-        .scan_bus(&[])
+        .scan_bus()
         .init_chipset();
     let resume = rs.is_resume();
     let tpm = rs.init_tis_tpm();

@@ -71,7 +71,6 @@ impl<const LP: bool> Config<LP> {
 
     #[must_use]
     pub const fn build(mut self) -> Self {
-        self.northbridge.lpc_generic_io = self.southbridge.lpc_generic_io;
         self.northbridge.pch = lynxpoint_pch::<LP>(&self.southbridge);
         let has_static_dimm = !matches!(self.northbridge.slots[0][0], Slot::Empty)
             || !matches!(self.northbridge.slots[0][1], Slot::Empty)

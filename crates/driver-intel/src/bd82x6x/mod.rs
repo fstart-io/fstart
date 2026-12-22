@@ -675,6 +675,17 @@ fn validate(config: &IntelBd82x6xConfig) -> Result<(), ServiceError> {
 }
 
 impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
+    fn io_blocks(&self) -> [crate::southbridge::IoBlock; 2] {
+        [
+            crate::southbridge::IoBlock::pm(self.config.pmbase),
+            self.gpio().io(),
+        ]
+    }
+
+    fn lpc_windows(&self) -> &'static [crate::southbridge::lpc::LpcGenericIoDecode] {
+        self.config.lpc_generic_io.as_slice()
+    }
+
     const ACPI_LPC_NAME: &'static str = "LPCB";
     type Config = IntelBd82x6xConfig;
     type Options = crate::southbridge::options::Options;

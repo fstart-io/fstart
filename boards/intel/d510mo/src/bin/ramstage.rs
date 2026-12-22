@@ -20,7 +20,7 @@ fn main() -> ! {
     let mut rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&[])
+        .scan_bus()
         .init_chipset();
     let resume = rs.is_resume();
     if mainboard::init_clock(&mut rs.smbus(), resume).is_err() {

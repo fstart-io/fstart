@@ -143,6 +143,8 @@ pub mod bootblock;
 mod memory_info;
 #[cfg(feature = "bundle")]
 pub mod options;
+#[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
+mod pci;
 #[cfg(feature = "bundle")]
 pub mod postcar;
 #[cfg(feature = "bundle")]

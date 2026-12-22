@@ -3,11 +3,129 @@
 //! The generated runner prints a single JSON [`AcpiEnvelope`] line to stdout;
 //! any diagnostics emitted while building baselines must go to stderr.
 
+use fstart_pci::{PciEcam, PciWindow, PciWindowKind};
 use serde::{Deserialize, Serialize};
 
 /// Version of the transport between `fbuild`'s generated host ACPI runner and
 /// a platform's [`HostAcpi`] adapter.
-pub const ACPI_SCHEMA: u32 = 1;
+pub const ACPI_SCHEMA: u32 = 2;
+
+/// An address space. Port 0x60 and memory address 0x60 are not the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AddressSpace {
+    Io,
+    Memory,
+}
+
+/// The addresses `first..=last` of one space. Both ends are in the range, so
+/// it is never empty and one that ends the space needs no 65th bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AddressRange {
+    pub space: AddressSpace,
+    pub first: u64,
+    pub last: u64,
+}
+
+impl AddressRange {
+    /// `size` addresses from `first`; `None` for no address, or past the end
+    /// of the space.
+    pub fn new(space: AddressSpace, first: u64, size: u64) -> Option<Self> {
+        let last = first.checked_add(size.checked_sub(1)?)?;
+        (space == AddressSpace::Memory || last <= 0xffff).then_some(Self { space, first, last })
+    }
+
+    /// Whether an address is in both.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.space == other.space && self.first <= other.last && other.first <= self.last
+    }
+
+    /// Whether every address of `other` is in this one.
+    pub fn contains(&self, other: &Self) -> bool {
+        self.space == other.space && self.first <= other.first && other.last <= self.last
+    }
+}
+
+impl std::fmt::Display for AddressRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let space = match self.space {
+            AddressSpace::Io => "I/O",
+            AddressSpace::Memory => "memory",
+        };
+        write!(f, "{space} {:#x}-{:#x}", self.first, self.last)
+    }
+}
+
+impl TryFrom<&PciWindow> for AddressRange {
+    type Error = String;
+    fn try_from(window: &PciWindow) -> Result<Self, String> {
+        let space = match window.kind {
+            PciWindowKind::Io => AddressSpace::Io,
+            PciWindowKind::Mmio => AddressSpace::Memory,
+            other => return Err(format!("no ACPI address space for {other:?}")),
+        };
+        Self::new(space, window.base, window.size)
+            .ok_or_else(|| format!("{window:?} is empty or leaves its address space"))
+    }
+}
+
+/// Which addresses the firmware says decode where: read back from the PCI
+/// allocator it boots with, for `fbuild check-acpi` to hold the emitted
+/// tables against. It is what the platform claims about its hardware, not
+/// what the hardware was seen to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceModel {
+    /// ACPI path of the host bridge.
+    pub host_bridge: String,
+    /// The first and last bus behind it.
+    pub buses: (u8, u8),
+    /// What it forwards.
+    pub forwarded: Vec<AddressRange>,
+    /// ACPI path of the motherboard device next to it.
+    pub motherboard_device: String,
+    /// What the chipset decodes itself or the firmware keeps.
+    pub motherboard: Vec<AddressRange>,
+    /// Chipset BARs the allocator must leave where they are.
+    pub fixed_bars: Vec<AddressRange>,
+    /// I/O blocks behind the chipset's own base registers.
+    pub chipset_io: Vec<AddressRange>,
+    /// I/O windows the southbridge opens to the devices behind LPC.
+    pub lpc_windows: Vec<AddressRange>,
+    /// Where the allocator may place BARs and bridge windows.
+    pub free: Vec<AddressRange>,
+}
+
+impl ResourceModel {
+    /// The model of `pci`, an allocator of one root bridge that has not
+    /// scanned yet, with the `fixed_bars`, `chipset_io` and `lpc_windows` it
+    /// keeps off.
+    pub fn of(
+        pci: &PciEcam,
+        host_bridge: &str,
+        motherboard_device: &str,
+        fixed_bars: Vec<AddressRange>,
+        chipset_io: Vec<AddressRange>,
+        lpc_windows: Vec<AddressRange>,
+    ) -> Result<Self, String> {
+        let [root] = pci.roots() else {
+            return Err("a resource model describes one root bridge".into());
+        };
+        let ranges = |windows: &[PciWindow]| -> Result<Vec<AddressRange>, String> {
+            windows.iter().map(AddressRange::try_from).collect()
+        };
+        Ok(Self {
+            host_bridge: host_bridge.into(),
+            buses: (*root.buses().start(), *root.buses().end()),
+            forwarded: ranges(root.forwarded())?,
+            motherboard_device: motherboard_device.into(),
+            motherboard: ranges(root.motherboard())?,
+            fixed_bars,
+            chipset_io,
+            lpc_windows,
+            free: ranges(&pci.free_windows().collect::<Vec<_>>())?,
+        })
+    }
+}
 
 /// One assembled ACPI table image produced by a platform's production builders
 /// from deterministic baseline hardware facts.
@@ -23,6 +141,9 @@ pub struct AcpiBaseline {
     /// Raw contiguous table image bytes starting at `physical_base`.
     #[serde(with = "hex_bytes")]
     pub bytes: Vec<u8>,
+    /// What the tables must agree with; `None` where the platform's baseline
+    /// has no allocator to read it from.
+    pub resources: Option<ResourceModel>,
 }
 
 /// Outcome returned by a platform's [`HostAcpi`] adapter for a board.
@@ -149,6 +270,7 @@ mod tests {
                     physical_base: base,
                     rsdp: base,
                     bytes: vec![0x00, 0xab, 0xff],
+                    resources: None,
                 }],
             })
         });
@@ -164,6 +286,7 @@ mod tests {
                     physical_base: 0x7f00_0000,
                     rsdp: 0x7f00_0000,
                     bytes: vec![0x00, 0xab, 0xff],
+                    resources: None,
                 }],
             }
         );

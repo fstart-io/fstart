@@ -84,6 +84,8 @@ pub fn baselines<B: Board>(base: u64) -> Result<Vec<AcpiBaseline>, String> {
                 physical_base: base,
                 rsdp: base,
                 bytes,
+                // The root bridge above is made up for the baseline.
+                resources: None,
             })
         })
         .collect()

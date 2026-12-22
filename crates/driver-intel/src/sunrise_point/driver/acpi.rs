@@ -453,6 +453,14 @@ impl SouthbridgeAcpi for IntelSunrisePoint {
         if config.legacy.pcat && !pit_gated {
             lpc.extend_from_slice(&acpi_dsl! {Device("TIMR") {Name("_HID",EisaId("PNP0100"));Name("_CRS",ResourceTemplate {IO(0x40u16,0x40u16,1u8,4u8);IO(0x50u16,0x50u16,1u8,4u8);IRQ(Edge,ActiveHigh,Exclusive,0u32);});}});
         }
+        let windows = self.lpc_windows();
+        if !windows.is_empty() {
+            lpc.extend(crate::southbridge::acpi::reserved_ports(
+                "LGIO",
+                6,
+                windows.iter().map(|window| (window.base, window.size)),
+            ));
+        }
         // These BARs are root producers, but hidden functions cannot claim
         // them as OS PCI consumers. Keep their live apertures reserved rather
         // than letting OS hotplug allocation reuse firmware-owned decodes.

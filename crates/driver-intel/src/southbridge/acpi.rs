@@ -9,10 +9,11 @@
 extern crate alloc;
 
 use super::IoBlock;
+use super::lpc::LpcGenericIoDecode;
 use alloc::vec::Vec;
-use fstart_acpi::aml::{EISAName, IO, Name, ResourceTemplate};
+use fstart_acpi::aml::{AddressSpace, EISAName, IO, Name, ResourceTemplate};
 use fstart_acpi::pci_root::adr;
-use fstart_acpi::{AcpiPath, Aml};
+use fstart_acpi::{AcpiPath, Aml, RawAml};
 use fstart_acpi_macros::acpi_dsl;
 
 /// Chipset-specific `LDRC` (PNP0C02) I/O resource windows behind LPC.
@@ -27,10 +28,10 @@ pub enum LegacyLdrc {
 }
 
 impl LegacyLdrc {
-    /// `Device(LDRC)`: the legacy ports no other device describes and the
-    /// chip's own blocks, each as long as it is decoded.
-    fn device(self) -> Vec<u8> {
-        const LEGACY: [(u16, u8); 9] = [
+    /// `Device(LDRC)`: the legacy ports no other device describes, the chip's
+    /// own blocks, each as long as it is decoded, and what goes to LPC.
+    fn device(self, lpc_windows: &[LpcGenericIoDecode]) -> Vec<u8> {
+        const LEGACY: [(u16, u16); 9] = [
             (0x2e, 2),
             (0x4e, 2),
             (0x61, 1),
@@ -41,41 +42,61 @@ impl LegacyLdrc {
             (0x92, 1),
             (0xb2, 2),
         ];
-        // The I/O descriptor counts its ports in a byte.
-        const PIECE: u16 = 0x80;
         let (port_800, pm, gpio) = match self {
             Self::Ich { pm, gpio } => (Some((0x800, 0x10)), pm, Some(gpio)),
             Self::LynxPoint { pm, gpio } => (None, pm, gpio),
         };
-        let blocks = [Some(pm), gpio].into_iter().flatten().flat_map(|block| {
-            (0..block.size)
-                .step_by(PIECE.into())
-                .map(move |offset| (block.base + offset, (block.size - offset).min(PIECE) as u8))
-        });
-        let ports: Vec<IO> = (LEGACY.into_iter().chain(port_800).chain(blocks))
-            .map(|(base, size)| IO::new(base, base, 1, size))
-            .collect();
-        let ports = ResourceTemplate::new(ports.iter().map(|io| io as &dyn Aml).collect());
-        let mut body = Vec::new();
-        Name::new("_HID".into(), &EISAName::new("PNP0C02")).to_aml_bytes(&mut body);
-        Name::new("_UID".into(), &2u8).to_aml_bytes(&mut body);
-        Name::new("_CRS".into(), &ports).to_aml_bytes(&mut body);
-        fstart_acpi::aml_linker::device_vec("LDRC", &body).expect("LDRC emission")
+        let blocks = [Some(pm), gpio].into_iter().flatten();
+        let ports = (LEGACY.into_iter().chain(port_800))
+            .chain(blocks.map(|block| (block.base, block.size)))
+            .chain(lpc_windows.iter().map(|window| (window.base, window.size)));
+        reserved_ports("LDRC", 2, ports)
     }
+}
+
+/// A motherboard device `name` (PNP0C02) that reserves `ports`, bases and
+/// sizes. Each stays one descriptor: an OS accepts a reservation around a
+/// device's ports, not one that ends inside them.
+pub(crate) fn reserved_ports(
+    name: &str,
+    uid: u8,
+    ports: impl IntoIterator<Item = (u16, u16)>,
+) -> Vec<u8> {
+    let mut resources = Vec::new();
+    for (base, size) in ports {
+        match u8::try_from(size) {
+            Ok(size) => IO::new(base, base, 1, size).to_aml_bytes(&mut resources),
+            // The I/O descriptor counts its ports in a byte.
+            Err(_) => AddressSpace::<u16>::new_io(base, base + (size - 1), None)
+                .to_aml_bytes(&mut resources),
+        }
+    }
+    let mut body = Vec::new();
+    Name::new("_HID".into(), &EISAName::new("PNP0C02")).to_aml_bytes(&mut body);
+    Name::new("_UID".into(), &uid).to_aml_bytes(&mut body);
+    Name::new(
+        "_CRS".into(),
+        &ResourceTemplate::new(alloc::vec![&RawAml(&resources)]),
+    )
+    .to_aml_bytes(&mut body);
+    fstart_acpi::aml_linker::device_vec(name, &body).expect("motherboard device emission")
 }
 
 /// Legacy ISA devices behind the LPC bridge (coreboot `i82801gx/acpi/lpc.asl`).
 ///
-/// Only the decoded PM1 and GPIO windows differ between ICH generations, so
-/// the chipset passes its own; the rest is coreboot's descriptor set.
+/// Only the decoded PM1 and GPIO blocks and the board's LPC windows differ
+/// between ICH generations, so the chipset passes its own; the rest is coreboot's descriptor set.
 #[must_use]
-pub fn legacy_isa_children(pm: IoBlock, gpio: IoBlock) -> Vec<u8> {
-    legacy_devices(LegacyLdrc::Ich { pm, gpio })
+pub fn legacy_isa_children(
+    [pm, gpio]: [IoBlock; 2],
+    lpc_windows: &[LpcGenericIoDecode],
+) -> Vec<u8> {
+    legacy_devices(LegacyLdrc::Ich { pm, gpio }, lpc_windows)
 }
 
 /// Standard ISA nodes with chipset-selected `LDRC` legacy I/O windows.
 #[must_use]
-pub fn legacy_devices(ldrc: LegacyLdrc) -> Vec<u8> {
+pub fn legacy_devices(ldrc: LegacyLdrc, lpc_windows: &[LpcGenericIoDecode]) -> Vec<u8> {
     let mut aml: Vec<u8> = acpi_dsl! {
         Device("DMAC") {
             Name("_HID", EisaId("PNP0200"));
@@ -136,7 +157,7 @@ pub fn legacy_devices(ldrc: LegacyLdrc) -> Vec<u8> {
     }
     .into();
 
-    aml.extend_from_slice(&ldrc.device());
+    aml.extend_from_slice(&ldrc.device(lpc_windows));
 
     aml.extend_from_slice(&acpi_dsl! {
         Device("RTC_") {

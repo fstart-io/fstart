@@ -597,6 +597,24 @@ impl IntelSunrisePoint {
 }
 
 impl IntelSouthbridgeDriver for IntelSunrisePoint {
+    fn io_blocks(&self) -> [crate::southbridge::IoBlock; 2] {
+        [
+            crate::southbridge::IoBlock {
+                base: pmc::ACPI_BASE,
+                size: 0x100,
+            },
+            // TCO, behind the SMBus function.
+            crate::southbridge::IoBlock {
+                base: 0x400,
+                size: 0x20,
+            },
+        ]
+    }
+
+    fn lpc_windows(&self) -> &'static [crate::southbridge::lpc::LpcGenericIoDecode] {
+        self.config.decodes.generic_io
+    }
+
     type Config = Config;
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
