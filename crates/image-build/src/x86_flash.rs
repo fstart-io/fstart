@@ -810,7 +810,7 @@ fn overlay_elf_segments_range(
     range_end: u64,
 ) -> Result<(), String> {
     let mut overlaid = 0u32;
-    for segment in crate::assemble::elf_load_segments(elf, path)? {
+    for segment in crate::elf::load_segments(elf, path)? {
         if segment.filesz == 0 {
             continue;
         }

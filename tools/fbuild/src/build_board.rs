@@ -1,5 +1,4 @@
-use object::elf;
-use object::read::elf::{ElfFile, FileHeader, ProgramHeader};
+use fstart_image_build::elf::{LoadSegment, load_segments};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -76,7 +75,7 @@ pub(crate) fn write_flat_binary_in_span(
 ) -> Result<(), String> {
     let elf_data = fs::read(elf_path)
         .map_err(|e| format!("failed to read ELF {}: {e}", elf_path.display()))?;
-    let load_segments: Vec<ElfLoadSegment> = elf_load_segments(&elf_data, elf_path)?
+    let load_segments: Vec<LoadSegment> = load_segments(&elf_data, elf_path)?
         .into_iter()
         .filter(|segment| {
             segment.filesz != 0
@@ -127,47 +126,4 @@ pub(crate) fn write_flat_binary_in_span(
 
     fs::write(bin_path, flat)
         .map_err(|e| format!("failed to write flat binary {}: {e}", bin_path.display()))
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ElfLoadSegment {
-    offset: u64,
-    paddr: u64,
-    filesz: u64,
-}
-
-fn elf_load_segments(elf_data: &[u8], elf_path: &Path) -> Result<Vec<ElfLoadSegment>, String> {
-    if elf_data.len() < 16 {
-        return Err(format!("ELF {} is too short", elf_path.display()));
-    }
-
-    match elf_data[4] {
-        elf::ELFCLASS32 => elf_load_segments_for::<elf::FileHeader32<object::Endianness>>(elf_data),
-        elf::ELFCLASS64 => elf_load_segments_for::<elf::FileHeader64<object::Endianness>>(elf_data),
-        class => {
-            return Err(format!(
-                "unsupported ELF class {class} in {}",
-                elf_path.display()
-            ));
-        }
-    }
-    .map_err(|e| format!("failed to parse ELF {}: {e}", elf_path.display()))
-}
-
-fn elf_load_segments_for<Elf>(elf_data: &[u8]) -> Result<Vec<ElfLoadSegment>, object::Error>
-where
-    Elf: FileHeader,
-{
-    let elf = ElfFile::<Elf>::parse(elf_data)?;
-    let endian = elf.elf_header().endian()?;
-    Ok(elf
-        .elf_program_headers()
-        .iter()
-        .filter(|phdr| phdr.p_type(endian) == elf::PT_LOAD)
-        .map(|phdr| ElfLoadSegment {
-            offset: phdr.p_offset(endian).into(),
-            paddr: phdr.p_paddr(endian).into(),
-            filesz: phdr.p_filesz(endian).into(),
-        })
-        .collect())
 }
