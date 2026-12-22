@@ -11,8 +11,6 @@ use fstart_ffs::builder::{
     BootRootConfig, ExternalInputFile, FfsImageConfig, FileAlignment, FinalizedExternalFile,
     InputFile, InputRegion, InputSegment, build_image_with_root_and_fixups, finalize_initial_stage,
 };
-use object::elf;
-use object::read::elf::{ElfFile, FileHeader, ProgramHeader};
 use std::path::{Path, PathBuf};
 
 use crate::StageBinary;
@@ -819,7 +817,7 @@ fn create_xip_flash_image(
             bootblock_elf.display()
         )
     })?;
-    let segments = elf_load_segments(&elf_data, bootblock_elf)?;
+    let segments = crate::elf::load_segments(&elf_data, bootblock_elf)?;
     let mut image = vec![0xff; flash_image.size as usize];
     let mut stage_segment_count = 0;
     for segment in segments.into_iter().filter(|segment| segment.filesz != 0) {
@@ -1015,7 +1013,7 @@ fn create_full_flash_image(input: FullFlashInput<'_>) -> Result<(PathBuf, Placem
             bootblock_elf.display()
         )
     })?;
-    let load_segments = elf_load_segments(&elf_data, bootblock_elf)?;
+    let load_segments = crate::elf::load_segments(&elf_data, bootblock_elf)?;
 
     let mut first_flash_load: Option<usize> = None;
     for segment in load_segments {
@@ -1135,7 +1133,7 @@ fn create_intel_ifd_flash_image(
             bootblock_elf.display()
         )
     })?;
-    let load_segments = elf_load_segments(&elf_data, bootblock_elf)?;
+    let load_segments = crate::elf::load_segments(&elf_data, bootblock_elf)?;
 
     let mut first_flash_load: Option<usize> = None;
     for segment in load_segments {
@@ -1622,55 +1620,6 @@ fn add_firmware_blob(
     }
 
     Ok(())
-}
-
-/// A `PT_LOAD` segment: its file offset, its physical (load) address and
-/// its file-backed size. XIP `.data` has a RAM virtual address but a
-/// flash load address.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ElfLoadSegment {
-    pub(crate) offset: u64,
-    pub(crate) paddr: u64,
-    pub(crate) filesz: u64,
-}
-
-pub(crate) fn elf_load_segments(
-    elf_data: &[u8],
-    elf_path: &Path,
-) -> Result<Vec<ElfLoadSegment>, String> {
-    if elf_data.len() < 16 {
-        return Err(format!("ELF {} is too short", elf_path.display()));
-    }
-
-    match elf_data[4] {
-        elf::ELFCLASS32 => elf_load_segments_for::<elf::FileHeader32<object::Endianness>>(elf_data),
-        elf::ELFCLASS64 => elf_load_segments_for::<elf::FileHeader64<object::Endianness>>(elf_data),
-        class => {
-            return Err(format!(
-                "unsupported ELF class {class} in {}",
-                elf_path.display()
-            ));
-        }
-    }
-    .map_err(|e| format!("failed to parse ELF {}: {e}", elf_path.display()))
-}
-
-fn elf_load_segments_for<Elf>(elf_data: &[u8]) -> Result<Vec<ElfLoadSegment>, object::Error>
-where
-    Elf: FileHeader,
-{
-    let elf = ElfFile::<Elf>::parse(elf_data)?;
-    let endian = elf.elf_header().endian()?;
-    Ok(elf
-        .elf_program_headers()
-        .iter()
-        .filter(|phdr| phdr.p_type(endian) == elf::PT_LOAD)
-        .map(|phdr| ElfLoadSegment {
-            offset: phdr.p_offset(endian).into(),
-            paddr: phdr.p_paddr(endian).into(),
-            filesz: phdr.p_filesz(endian).into(),
-        })
-        .collect())
 }
 
 /// The signing key for this image: the ECDSA P-384 PKCS#8 key at `path` (PEM

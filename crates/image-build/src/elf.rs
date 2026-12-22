@@ -280,3 +280,54 @@ pub fn validate(bytes: &[u8], expected: &Expectations) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A `PT_LOAD` segment: its file offset, its physical (load) address and
+/// its file-backed size. XIP `.data` has a RAM virtual address but a
+/// flash load address.
+#[derive(Debug, Clone, Copy)]
+pub struct LoadSegment {
+    pub offset: u64,
+    pub paddr: u64,
+    pub filesz: u64,
+}
+
+/// The `PT_LOAD` segments of the ELF at `path`, in file order.
+pub fn load_segments(elf_data: &[u8], path: &std::path::Path) -> Result<Vec<LoadSegment>, String> {
+    if elf_data.len() < 16 {
+        return Err(format!("ELF {} is too short", path.display()));
+    }
+
+    match elf_data[4] {
+        object::elf::ELFCLASS32 => {
+            load_segments_for::<object::elf::FileHeader32<object::Endianness>>(elf_data)
+        }
+        object::elf::ELFCLASS64 => {
+            load_segments_for::<object::elf::FileHeader64<object::Endianness>>(elf_data)
+        }
+        class => {
+            return Err(format!(
+                "unsupported ELF class {class} in {}",
+                path.display()
+            ));
+        }
+    }
+    .map_err(|e| format!("failed to parse ELF {}: {e}", path.display()))
+}
+
+fn load_segments_for<Elf>(elf_data: &[u8]) -> Result<Vec<LoadSegment>, object::Error>
+where
+    Elf: FileHeader,
+{
+    let elf = ElfFile::<Elf>::parse(elf_data)?;
+    let endian = elf.elf_header().endian()?;
+    Ok(elf
+        .elf_program_headers()
+        .iter()
+        .filter(|phdr| phdr.p_type(endian) == object::elf::PT_LOAD)
+        .map(|phdr| LoadSegment {
+            offset: phdr.p_offset(endian).into(),
+            paddr: phdr.p_paddr(endian).into(),
+            filesz: phdr.p_filesz(endian).into(),
+        })
+        .collect())
+}
