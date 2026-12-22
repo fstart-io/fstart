@@ -274,7 +274,7 @@ pub struct MouseConfig {
 pub struct EcConfig {
     /// Primary EC I/O base.
     pub io_base: u16,
-    /// Secondary (extended) EC I/O base.
+    /// Secondary (extended) EC I/O base; 0 for none.
     pub io_ext: u16,
 }
 
@@ -1027,6 +1027,18 @@ mod acpi_impl {
     fn ec_device(cfg: &EcConfig) -> Vec<u8> {
         let base1 = u64::from(cfg.io_base);
         let base2 = u64::from(cfg.io_ext);
+        // No second decode, rather than the DMA controller's ports.
+        if cfg.io_ext == 0 {
+            return emit(&fstart_acpi_macros::acpi_dsl! {
+                Device("EC00") {
+                    Name("_HID", EisaId("PNP0C02"));
+                    Name("_UID", 0u32);
+                    Name("_CRS", ResourceTemplate {
+                        IO(#{word base1}, #{word base1}, 0x01u8, 0x08u8);
+                    });
+                }
+            });
+        }
         emit(&fstart_acpi_macros::acpi_dsl! {
             Device("EC00") {
                 Name("_HID", EisaId("PNP0C02"));

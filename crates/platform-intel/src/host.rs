@@ -77,14 +77,8 @@ where
     fn acpi_baselines(
         base: u64,
     ) -> Result<fstart_image_build::acpi::AcpiOutcome, std::string::String> {
-        let bytes = crate::acpi::baseline::<B>(base)?;
         Ok(fstart_image_build::acpi::AcpiOutcome::Images {
-            images: vec![fstart_image_build::acpi::AcpiBaseline {
-                scenario: "baseline".into(),
-                physical_base: base,
-                rsdp: base,
-                bytes,
-            }],
+            images: vec![crate::acpi::baseline::<B>(base)?],
         })
     }
 }

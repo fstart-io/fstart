@@ -91,6 +91,9 @@ pub mod hostbridge {
     }
 }
 
+/// Where the driver maps `X60BAR`, a chipset block nothing here reads.
+const X60BAR_BASE: u32 = 0xfed1_3000;
+
 /// IGD PCI configuration offsets, panel registers and command bits.
 const IGD_MSAC: u16 = 0x62;
 const IGD_GDRST: u16 = 0xc0;
@@ -593,7 +596,7 @@ impl IntelI945 {
         hb.write32(hostbridge::EPBAR, (self.config.epbar as u32) | 1);
         hb.write32(hostbridge::MCHBAR, (self.config.mchbar as u32) | 1);
         hb.write32(hostbridge::DMIBAR, (self.config.dmibar as u32) | 1);
-        hb.write32(hostbridge::X60BAR, 0xfed1_3000 | 1);
+        hb.write32(hostbridge::X60BAR, X60BAR_BASE | 1);
 
         // UMA size from board config (GMS field); TSEG 2M (covered by SMRR
         // MTRRs, which require TSEG_BASE aligned to TSEG_SIZE).
@@ -1355,6 +1358,8 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
             Own.mmio(config.mchbar, 0x4000),
             Own.mmio(config.dmibar, 0x1000),
             Own.mmio(config.epbar, 0x1000),
+            // Undocumented size: up to MCHBAR, which follows.
+            Own.mmio(X60BAR_BASE.into(), 0x1000),
         ];
         fstart_pci::PciRoot::new(
             self.root_info(),

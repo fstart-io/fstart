@@ -1210,6 +1210,17 @@ impl crate::southbridge::smi::SmiControl for IntelIch8 {
 }
 
 impl crate::IntelSouthbridgeDriver for IntelIch8 {
+    fn io_blocks(&self) -> [crate::southbridge::IoBlock; 2] {
+        [
+            crate::southbridge::IoBlock::pm(ich8::DEFAULT_PMBASE),
+            self.gpio().io(),
+        ]
+    }
+
+    fn lpc_windows(&self) -> &'static [crate::southbridge::lpc::LpcGenericIoDecode] {
+        self.config.lpc_decode.generic_io.as_slice()
+    }
+
     type Config = IntelIch8Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
 

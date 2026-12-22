@@ -187,6 +187,13 @@ fn com1_configure_resume() {
 }
 
 impl crate::IntelSouthbridgeDriver for BaytrailSouth {
+    fn io_blocks(&self) -> [crate::southbridge::IoBlock; 2] {
+        [
+            crate::southbridge::IoBlock::pm(super::ACPI_BASE),
+            super::GPIO_IO,
+        ]
+    }
+
     type Config = SouthConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
 

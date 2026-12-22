@@ -20,7 +20,7 @@ fn main() -> ! {
     let mut rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&[]);
+        .scan_bus();
     // ICH8 reads the IDE population when it programs the timings.
     let ultrabay = mainboard::ultrabay_populated(&mut pins.dock_present);
     rs.southbridge_mut().set_ide_primary_enabled(ultrabay);

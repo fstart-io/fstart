@@ -281,6 +281,15 @@ pub trait IntelSouthbridgeDriver: Sized {
     fn fixed_pci_bars(&self) -> fstart_pci::PciFixedBars {
         fstart_pci::PciFixedBars::new()
     }
+    /// The I/O blocks behind the chipset's own base registers, outside PCI
+    /// BARs: `fbuild check-acpi` holds the tables against them.
+    fn io_blocks(&self) -> [southbridge::IoBlock; 2];
+    /// The generic I/O windows the driver opens to LPC. The PCI allocator
+    /// keeps off all of each, and the southbridge's motherboard device claims
+    /// it: a board lists what is behind LPC here and nowhere else.
+    fn lpc_windows(&self) -> &'static [southbridge::lpc::LpcGenericIoDecode] {
+        &[]
+    }
     /// Can the requested population be replayed over this cold ACPI snapshot?
     /// Checked on resume before `chip_init` can disable or renumber ports.
     fn matches_acpi_population(&self, _cold: &[u8]) -> bool {

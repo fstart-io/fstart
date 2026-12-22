@@ -55,3 +55,15 @@ impl PciWindow {
         self.base.saturating_add(self.size) <= 0x1_0000_0000
     }
 }
+
+/// The parts of `[range.0, range.1)` below and above `[hole.0, hole.1)`. An
+/// empty part has its start at or past its end.
+///
+/// Every reservation goes through here: the views of a root bridge and the
+/// allocator's free ranges.
+pub(crate) fn outside(range: (u64, u64), hole: (u64, u64)) -> [(u64, u64); 2] {
+    [
+        (range.0, hole.0.min(range.1)),
+        (hole.1.max(range.0), range.1),
+    ]
+}

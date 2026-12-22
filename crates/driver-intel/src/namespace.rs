@@ -12,9 +12,12 @@ pub const fn pci_root<NB: IntelNorthbridgeDriver>() -> AcpiPath {
     AcpiPath::SB.child(NB::ACPI_PCI_ROOT_NAME)
 }
 
+/// The motherboard device next to the PCI root, `\_SB_.PDRC`.
+pub const MOTHERBOARD_NAME: &str = "PDRC";
+
 /// What the tables say about the northbridge's PCI root, all of it from
 /// `root`: `_CRS` in the root's scope with what it forwards, and next to it
-/// the motherboard device `PDRC` with what the chipset decodes itself. The
+/// the motherboard device ([`MOTHERBOARD_NAME`]) with what the chipset decodes itself. The
 /// platform passes the root bridge its allocator was built from, so the OS
 /// is told about the windows the firmware allocated in.
 pub fn pci_root_resources<NB: IntelNorthbridgeDriver>(
@@ -24,7 +27,7 @@ pub fn pci_root_resources<NB: IntelNorthbridgeDriver>(
         const { pci_root::<NB>() }.as_str(),
         &fstart_acpi::pci_root::crs(root),
     )?;
-    aml.extend(fstart_acpi::pci_root::motherboard("PDRC", root)?);
+    aml.extend(fstart_acpi::pci_root::motherboard(MOTHERBOARD_NAME, root)?);
     Ok(aml)
 }
 

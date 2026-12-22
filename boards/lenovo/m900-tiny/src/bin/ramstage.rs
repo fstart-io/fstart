@@ -15,7 +15,7 @@ fn main() -> ! {
     let mut rs = Ramstage::<Board>::enter()
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&[])
+        .scan_bus()
         .init_chipset();
     let tpm = rs.init_tis_tpm();
     let Ok(acpi) = mainboard::init_superio(tpm.family) else {

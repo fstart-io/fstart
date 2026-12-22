@@ -5,6 +5,7 @@
 //! `_PRT` tables, and full per-controller EHCI RMH port counts.
 
 use super::{IrqRoute, LynxPoint, LynxPointConfig, rcba_window, regs::dev};
+use crate::IntelSouthbridgeDriver;
 use crate::southbridge::gpio_ich::IchGpio;
 use crate::southbridge::smi;
 use alloc::{vec, vec::Vec};
@@ -340,7 +341,10 @@ impl crate::namespace::SouthbridgeAcpi for LynxPoint {
             pm: c.pm_io(),
             gpio: (!lp).then(|| IchGpio::pch(c.gpio_base()).io()),
         };
-        body.extend(scope_vec("LPCB", &acpi::legacy_devices(ldrc)).expect("LPC children"));
+        body.extend(
+            scope_vec("LPCB", &acpi::legacy_devices(ldrc, self.lpc_windows()))
+                .expect("LPC children"),
+        );
         if lp {
             body.extend(
                 scope_vec("LPCB", &lp_gpio(c.gpio_base(), self.pch_gen.is_wpt())).expect("LP GPIO"),
@@ -555,11 +559,9 @@ mod tests {
         // LDRC present with PMBASE=0x1000 (256 B), and LP exposes GPIO via INT33C7.
         assert!(lp_aml.windows(4).any(|w| w == b"LDRC"));
         assert!(lp_aml.windows(7).any(|w| w == b"INT33C7"));
-        // In halves: 0x47, 0x01, lo, hi, lo, hi, align, len.
-        for half in [0x00, 0x80] {
-            let io = [0x47, 0x01, half, 0x10, half, 0x10, 0x01, 0x80];
-            assert!(lp_aml.windows(8).any(|w| w == io));
-        }
+        // A Word I/O range: 0x1000 to 0x10ff, no offset, 256 ports.
+        let pm = [0x00, 0x10, 0xff, 0x10, 0x00, 0x00, 0x00, 0x01];
+        assert!(lp_aml.windows(8).any(|w| w == pm));
         // LP EHC1 has 6 RMH ports (PRT1..PRT6), no PRT7, no EHC2.
         assert!(lp_aml.windows(4).any(|w| w == b"EHC1"));
         assert!(!lp_aml.windows(4).any(|w| w == b"EHC2"));

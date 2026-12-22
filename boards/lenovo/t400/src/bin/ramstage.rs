@@ -19,7 +19,7 @@ fn main() -> ! {
     let rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&fstart_driver_lenovo::t6::dock::FIRMWARE_RESOURCES);
+        .scan_bus();
     let mut rs = rs.init_chipset();
     let resume = rs.is_resume();
     let ec = rs.resolve_set(&mainboard::EC, |_| Ok(()));

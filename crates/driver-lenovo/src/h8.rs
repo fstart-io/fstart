@@ -725,46 +725,6 @@ impl H8Resources {
     pub const fn battery_base(self) -> u16 {
         self.auxiliary_base.raw() + 0x10
     }
-
-    /// Fixed interfaces described by the shared H8 AML. Reserve these against
-    /// PCI allocation too; OS resource declarations alone cannot protect boot.
-    pub const fn io_resources(self) -> [fstart_core::acpi::AcpiResource; 8] {
-        use fstart_core::acpi::AcpiResource::Pio;
-        [
-            Pio {
-                base: self.os.data.raw(),
-                size: 1,
-            },
-            Pio {
-                base: self.os.command.raw(),
-                size: 1,
-            },
-            Pio {
-                base: self.smm().data.raw(),
-                size: 1,
-            },
-            Pio {
-                base: self.smm().command.raw(),
-                size: 1,
-            },
-            Pio {
-                base: self.gravity().data.raw(),
-                size: 1,
-            },
-            Pio {
-                base: self.gravity().command.raw(),
-                size: 1,
-            },
-            Pio {
-                base: self.battery_base(),
-                size: Self::BATTERY_SIZE as u16,
-            },
-            Pio {
-                base: self.pmh7_base.raw(),
-                size: Self::PMH7_SIZE as u16,
-            },
-        ]
-    }
 }
 
 /// EC threshold register layouts used by different ThinkPad generations.

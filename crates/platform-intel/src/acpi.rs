@@ -54,14 +54,30 @@ mod host_baseline {
     use super::*;
     use crate::facts::BoardFacts;
     use alloc::{format, string::String};
+    use fstart_acpi::AcpiPath;
     use fstart_acpi::platform::{PlatformConfig, X86PlatformProvider};
+    use fstart_core::services::memory_detect::{E820Entry, E820Kind, E820State};
     use fstart_driver_intel::{IntelSouthbridgeDriver, igd::IgdBars};
+    use fstart_image_build::acpi::{AcpiBaseline, AddressRange, AddressSpace, ResourceModel};
+    use fstart_pci::{PciFixedBar, PciFixedBarType, PciFixedBars};
 
     const SYNTHETIC_IGD_BARS: IgdBars = IgdBars {
         gtt_mmio: 0xf400_0000,
         gmadr: 0xd000_0000,
         gtt_pte: None,
     };
+
+    /// 2 GiB of RAM: what a northbridge that bounds its PCI memory by the
+    /// detected memory map gets in place of one.
+    fn synthetic_memory() -> E820State {
+        const TOP: u64 = 0x8000_0000;
+        let mut state = E820State::new();
+        state.entries_mut()[0] = E820Entry::new(0, TOP, E820Kind::Ram);
+        state
+            .set_detected(1, TOP)
+            .expect("one entry fits the memory map");
+        state
+    }
 
     /// Chipset-level host ACPI baseline builder, implemented once per Intel
     /// chipset pairing so boards never duplicate platform fixture wiring.
@@ -71,26 +87,27 @@ mod host_baseline {
             facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String>;
+        ) -> Result<AcpiBaseline, String>;
     }
 
+    /// `fixed_bars` are the southbridge's.
     fn assemble_chipset<NB, SB>(
         north: &NB,
         south: &SB,
+        fixed_bars: &PciFixedBars,
         cpus: u32,
         board: &impl AcpiDevice<Config = ()>,
         base: u64,
-    ) -> Result<Vec<u8>, String>
+    ) -> Result<AcpiBaseline, String>
     where
         NB: IntelNorthbridgeDriver + AcpiDevice<Config = <NB as IntelNorthbridgeDriver>::Config>,
         SB: namespace::SouthbridgeAcpi + X86PlatformProvider,
     {
-        let root = north
-            .pci_root()
-            .map_err(|e| format!("Intel PCI root: {e:?}"))?;
+        let pci = crate::pci::allocator(north, south, fixed_bars)
+            .map_err(|e| format!("Intel PCI allocator: {e:?}"))?;
         let platform = PlatformConfig::X86(south.x86_platform_config(cpus));
         // Host baseline has no POSTed VBIOS / video ROM AML.
-        let tables = collect(north, south, &root, board, &[])
+        let tables = collect(north, south, &pci.roots()[0], board, &[])
             .map_err(|e| format!("Intel ACPI collection: {e:?}"))?;
         let mut image = alloc::vec![0; 128 * 1024];
         let layout = fstart_acpi::platform::assemble_into(
@@ -102,7 +119,38 @@ mod host_baseline {
         )
         .map_err(|e| format!("Intel ACPI assembly: {e:?}"))?;
         image.truncate(layout.len);
-        Ok(image)
+        let resources = ResourceModel::of(
+            &pci,
+            const { namespace::pci_root::<NB>() }.as_str(),
+            const { AcpiPath::SB.child(namespace::MOTHERBOARD_NAME) }.as_str(),
+            fixed_bars.iter().map(bar_range).collect::<Result<_, _>>()?,
+            (south.io_blocks().iter())
+                .map(|block| ports(block.base, block.size))
+                .collect::<Result<_, _>>()?,
+            (south.lpc_windows().iter())
+                .map(|window| ports(window.base, window.size))
+                .collect::<Result<_, _>>()?,
+        )?;
+        Ok(AcpiBaseline {
+            scenario: "baseline".into(),
+            physical_base: base,
+            rsdp: base,
+            bytes: image,
+            resources: Some(resources),
+        })
+    }
+
+    fn bar_range(bar: &PciFixedBar) -> Result<AddressRange, String> {
+        let space = match bar.kind {
+            PciFixedBarType::Io => AddressSpace::Io,
+            PciFixedBarType::Memory32 | PciFixedBarType::Memory64 => AddressSpace::Memory,
+        };
+        AddressRange::new(space, bar.base, bar.size).ok_or_else(|| format!("fixed BAR {bar:?}"))
+    }
+
+    fn ports(base: u16, size: u16) -> Result<AddressRange, String> {
+        AddressRange::new(AddressSpace::Io, base.into(), size.into())
+            .ok_or_else(|| format!("{size:#x} I/O ports at {base:#x}"))
     }
 
     impl<C: crate::legacy_cpu::LegacyCpu> HostAcpiChipset for crate::i945::I945Ich7<C> {
@@ -111,13 +159,14 @@ mod host_baseline {
             _facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{i945::IntelI945, ich7::IntelIch7};
-            let north = IntelI945::new_from_config(&config.northbridge)
+            let mut north = IntelI945::new_from_config(&config.northbridge)
                 .map_err(|e| format!("i945 config: {e:?}"))?;
+            north.memory_detected(&synthetic_memory());
             let south = IntelIch7::new_from_config(&config.southbridge)
                 .map_err(|e| format!("ICH7 config: {e:?}"))?;
-            assemble_chipset(&north, &south, 2, board, base)
+            assemble_chipset(&north, &south, &south.fixed_pci_bars(), 2, board, base)
         }
     }
 
@@ -127,15 +176,16 @@ mod host_baseline {
             facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{gm965::IntelGm965, ich8::IntelIch8};
             let mut north = IntelGm965::new_from_config(&config.northbridge)
                 .map_err(|e| format!("GM965 config: {e:?}"))?;
+            north.memory_detected(&synthetic_memory());
             north.set_host_igd_bars(Some(SYNTHETIC_IGD_BARS));
             north.set_s3_enabled(facts.memory_cache);
             let south = IntelIch8::new_from_config(&config.southbridge)
                 .map_err(|e| format!("ICH8 config: {e:?}"))?;
-            assemble_chipset(&north, &south, 2, board, base)
+            assemble_chipset(&north, &south, &south.fixed_pci_bars(), 2, board, base)
         }
     }
 
@@ -145,20 +195,28 @@ mod host_baseline {
             facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{
                 gm45::{Gm45GraphicsPolicy, IntelGm45},
                 ich9::IntelIch9,
             };
             let mut north = IntelGm45::new_from_config(&config.northbridge)
                 .map_err(|e| format!("GM45 config: {e:?}"))?;
+            north.memory_detected(&synthetic_memory());
             let igd = (!matches!(config.northbridge.graphics, Gm45GraphicsPolicy::Discrete))
                 .then_some(SYNTHETIC_IGD_BARS);
             north.set_host_acpi_baseline(igd, true);
             let mut south = IntelIch9::new_from_config(&config.southbridge)
                 .map_err(|e| format!("ICH9 config: {e:?}"))?;
             south.set_s3_enabled(facts.memory_cache);
-            assemble_chipset(&north, &south, IntelGm45::HOST_CPUS as u32, board, base)
+            assemble_chipset(
+                &north,
+                &south,
+                &south.fixed_pci_bars(),
+                IntelGm45::HOST_CPUS as u32,
+                board,
+                base,
+            )
         }
     }
 
@@ -168,7 +226,7 @@ mod host_baseline {
             facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{ibexpeak::IntelIbexPeak, ironlake::IntelIronlake};
             let mut north = IntelIronlake::new_from_config(&config.northbridge)
                 .map_err(|e| format!("Ironlake config: {e:?}"))?;
@@ -176,7 +234,14 @@ mod host_baseline {
             let mut south = IntelIbexPeak::new_from_config(&config.southbridge)
                 .map_err(|e| format!("Ibex Peak config: {e:?}"))?;
             south.set_s3_enabled(facts.memory_cache);
-            assemble_chipset(&north, &south, IntelIronlake::HOST_CPUS as u32, board, base)
+            assemble_chipset(
+                &north,
+                &south,
+                &south.fixed_pci_bars(),
+                IntelIronlake::HOST_CPUS as u32,
+                board,
+                base,
+            )
         }
     }
 
@@ -186,16 +251,18 @@ mod host_baseline {
             facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{bd82x6x::IntelBd82x6x, sandybridge::IntelSandybridge};
-            let north = IntelSandybridge::new_from_config(&config.northbridge)
+            let mut north = IntelSandybridge::new_from_config(&config.northbridge)
                 .map_err(|e| format!("Sandy Bridge config: {e:?}"))?;
+            north.memory_detected(&synthetic_memory());
             let mut south = IntelBd82x6x::new_from_config(&config.southbridge)
                 .map_err(|e| format!("BD82x6x config: {e:?}"))?;
             south.set_s3_enabled(facts.memory_cache);
             assemble_chipset(
                 &north,
                 &south,
+                &south.fixed_pci_bars(),
                 IntelSandybridge::HOST_CPUS as u32,
                 board,
                 base,
@@ -209,13 +276,13 @@ mod host_baseline {
             _facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{ich7::IntelIch7, pineview::IntelPineview};
             let north = IntelPineview::new_from_config(&config.northbridge)
                 .map_err(|e| format!("Pineview config: {e:?}"))?;
             let south = IntelIch7::new_from_config(&config.southbridge)
                 .map_err(|e| format!("ICH7 config: {e:?}"))?;
-            assemble_chipset(&north, &south, 2, board, base)
+            assemble_chipset(&north, &south, &south.fixed_pci_bars(), 2, board, base)
         }
     }
 
@@ -225,14 +292,21 @@ mod host_baseline {
             facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
             let north = BaytrailNorth::new_from_config(&config.north)
                 .map_err(|e| format!("Bay Trail north: {e:?}"))?;
             let mut south = BaytrailSouth::new_from_config(&config.south)
                 .map_err(|e| format!("Bay Trail south: {e:?}"))?;
             south.set_s3_enabled(facts.memory_cache);
-            assemble_chipset(&north, &south, BaytrailNorth::HOST_CPUS as u32, board, base)
+            assemble_chipset(
+                &north,
+                &south,
+                &south.fixed_pci_bars(),
+                BaytrailNorth::HOST_CPUS as u32,
+                board,
+                base,
+            )
         }
     }
 
@@ -242,7 +316,7 @@ mod host_baseline {
             facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{haswell::Haswell, lynxpoint::LynxPoint};
             let north = Haswell::new_from_config(&config.northbridge)
                 .map_err(|e| format!("Haswell config: {e:?}"))?;
@@ -250,7 +324,7 @@ mod host_baseline {
                 .map_err(|e| format!("Lynx Point config: {e:?}"))?;
             south.set_host_acpi_baseline();
             south.set_s3_enabled(facts.memory_cache);
-            assemble_chipset(&north, &south, 1, board, base)
+            assemble_chipset(&north, &south, &south.fixed_pci_bars(), 1, board, base)
         }
     }
 
@@ -260,7 +334,7 @@ mod host_baseline {
             _facts: BoardFacts,
             board: &impl AcpiDevice<Config = ()>,
             base: u64,
-        ) -> Result<Vec<u8>, String> {
+        ) -> Result<AcpiBaseline, String> {
             use fstart_driver_intel::{
                 skylake::driver::IntelSkylake, sunrise_point::driver::IntelSunrisePoint,
             };
@@ -270,11 +344,20 @@ mod host_baseline {
             let mut south = IntelSunrisePoint::new_from_config(config.southbridge)
                 .map_err(|e| format!("Sunrise Point config: {e:?}"))?;
             south.set_host_acpi_baseline();
-            assemble_chipset(&north, &south, IntelSkylake::HOST_CPUS as u32, board, base)
+            // Which fixed BARs this PCH has is read from its functions, so
+            // none of them are in the baseline's model.
+            assemble_chipset(
+                &north,
+                &south,
+                &PciFixedBars::new(),
+                IntelSkylake::HOST_CPUS as u32,
+                board,
+                base,
+            )
         }
     }
     /// Assemble one baseline ACPI table image for any Intel board.
-    pub fn baseline<B: BoardAcpi>(base: u64) -> Result<Vec<u8>, String>
+    pub fn baseline<B: BoardAcpi>(base: u64) -> Result<AcpiBaseline, String>
     where
         B::Platform: HostAcpiChipset,
     {

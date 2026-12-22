@@ -9,7 +9,7 @@
 //! let rs = Ramstage::<Board>::enter();
 //! // board: route the console
 //! let rs = rs.console(&CONSOLE, console_config()).memory_map();
-//! let rs = rs.scan_bus(&[]);
+//! let rs = rs.scan_bus();
 //! // board: population policy the chipset init reads
 //! let rs = rs.init_chipset();
 //! // board: EC, clocks, identity
@@ -477,35 +477,23 @@ impl<B: IntelBoard> Ramstage<B, Console> {
 }
 
 impl<B: IntelBoard> Ramstage<B, MemoryMap> {
-    /// Enumerate and allocate PCI around the chipset's fixed BARs and the
-    /// board's fixed non-PCI `resources`, then switch to the final page
-    /// tables and cache policy.
-    pub fn scan_bus(
-        mut self,
-        resources: &[fstart_core::acpi::AcpiResource],
-    ) -> Ramstage<B, Enumerated> {
-        self.phase(fstart_timestamp::id::BUS_SCAN, |rs| rs.bus_scan(resources));
+    /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
+    /// then switch to the final page tables and cache policy.
+    pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
+        self.phase(fstart_timestamp::id::BUS_SCAN, Self::bus_scan);
         self.phase(fstart_timestamp::id::INSTALL_PAGE_TABLES, |rs| {
             rs.install_page_tables()
         });
         self.into()
     }
 
-    fn bus_scan(
-        &mut self,
-        resources: &[fstart_core::acpi::AcpiResource],
-    ) -> Result<(), ServiceError> {
-        // The root bridge is described once: the allocator is built from
-        // it and keeps it, for the tables and for the payload.
-        let mut pci = (self.northbridge.pci_root())
-            .and_then(|root| fstart_pci::PciEcam::new([root]))
-            .inspect_err(|error| fstart_log::error!("pci: root setup failed: {:?}", error))
-            .map_err(|_| ServiceError::HardwareError)?;
-        pci.add_fixed_bars(self.southbridge.fixed_pci_bars().as_slice())
-            .inspect_err(|error| {
-                fstart_log::error!("pci: fixed BAR reservation failed: {:?}", error);
-            })
-            .map_err(|_| ServiceError::HardwareError)?;
+    fn bus_scan(&mut self) -> Result<(), ServiceError> {
+        let mut pci = crate::pci::allocator(
+            &self.northbridge,
+            &self.southbridge,
+            &self.southbridge.fixed_pci_bars(),
+        )
+        .map_err(|_| ServiceError::HardwareError)?;
         pci.exclude_functions(self.southbridge.excluded_pci_functions().as_slice())
             .inspect_err(|error| {
                 fstart_log::error!("pci: unmanaged-function exclusion failed: {:?}", error)
@@ -516,19 +504,6 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
                 fstart_log::error!("pci: hotplug port configuration failed: {:?}", error)
             })
             .map_err(|_| ServiceError::HardwareError)?;
-        for resource in resources {
-            use fstart_core::acpi::AcpiResource;
-            match *resource {
-                AcpiResource::Pio { base, size } => {
-                    pci.reserve_io_range(u64::from(base), u64::from(size))
-                }
-                AcpiResource::Mmio { base, size } => pci.reserve_mmio_range(base, size),
-            }
-            .inspect_err(|error| {
-                fstart_log::error!("pci: board resource reservation failed: {:?}", error)
-            })
-            .map_err(|_| ServiceError::HardwareError)?;
-        }
         let pci = self.pci.insert(pci);
         // The EHCI debug console's BAR is the allocator's like any other.
         crate::debug_console::around_pci_allocation(|| {

@@ -140,6 +140,19 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
         ],
     },
     ProofGroup {
+        name: "fstart-pci",
+        package: "fstart-pci",
+        features: &[],
+        kani_args: &[],
+        cbmc_args: &[],
+        harnesses: &[
+            "ecam_host::pool::proofs::verify_slot_is_the_lowest_that_fits",
+            "proofs::verify_joining_ranges_is_exact_union",
+            "ecam_host::pool::proofs::verify_fixed_bars_overlap_matches_u128_spec",
+            "proofs::verify_outside_is_exact_interval_difference",
+        ],
+    },
+    ProofGroup {
         name: "fstart-load",
         package: "fstart-load",
         features: &[],
@@ -420,7 +433,7 @@ mod tests {
                 total += 1;
             }
         }
-        assert_eq!(total, 47);
+        assert_eq!(total, 51);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! on this PCH belongs to the separate SPI function.
 
 use super::pcr::{self, Pcr, Port};
-use crate::southbridge::lpc::encode_generic_io_window;
+use crate::southbridge::lpc::{LpcGenericIoDecode, encode_generic_io_window};
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields};
@@ -147,14 +147,14 @@ pub fn open_io_window(device: &EcamDevice, pcr: &Pcr, base: u16, size: u16) -> R
     Ok(())
 }
 
-/// Board-owned ranges. All four generic slots and the optional 64-KiB memory
+/// Board-owned ranges. All four generic slots (at most four windows) and the optional 64-KiB memory
 /// window are authoritative; omitted entries disable stale previous decodes.
 #[derive(Debug, Clone, Copy)]
 pub struct DecodeConfig {
     pub io_decode: u16,
     /// ORed into existing fixed-range enables, matching the native source.
     pub io_enable: u16,
-    pub generic_io: [Option<(u16, u16)>; 4],
+    pub generic_io: &'static [LpcGenericIoDecode],
     pub generic_memory: Option<u32>,
 }
 impl DecodeConfig {
@@ -163,17 +163,13 @@ impl DecodeConfig {
             return Err(Error::InvalidConfig);
         }
         let mut encoded = [0; 4];
+        if self.generic_io.len() > encoded.len() {
+            return Err(Error::InvalidConfig);
+        }
         for (index, window) in self.generic_io.iter().enumerate() {
-            let Some((base, size)) = *window else {
-                continue;
-            };
-            encoded[index] = encode_generic_io_window(base, size).ok_or(Error::InvalidConfig)?;
-            for other in self.generic_io[..index].iter().flatten() {
-                if u32::from(base) < u32::from(other.0) + u32::from(other.1)
-                    && u32::from(other.0) < u32::from(base) + u32::from(size)
-                {
-                    return Err(Error::InvalidConfig);
-                }
+            encoded[index] = window.encode().ok_or(Error::InvalidConfig)?;
+            if (self.generic_io[..index].iter()).any(|other| window.overlaps(*other)) {
+                return Err(Error::InvalidConfig);
             }
         }
         let memory = match self.generic_memory {
@@ -309,10 +305,13 @@ mod tests {
 
     #[test]
     fn lpc_invalid_or_overlapping_ranges_are_rejected() {
+        const fn window(base: u16, size: u16) -> LpcGenericIoDecode {
+            LpcGenericIoDecode { base, size }
+        }
         let valid = DecodeConfig {
             io_decode: 0,
             io_enable: 0,
-            generic_io: [None; 4],
+            generic_io: &[],
             generic_memory: None,
         };
         assert_eq!(valid.encode(), Ok(([0; 4], 0)));
@@ -334,11 +333,11 @@ mod tests {
                 ..valid
             },
             DecodeConfig {
-                generic_io: [Some((0x1600, 12)), None, None, None],
+                generic_io: const { &[window(0x1600, 12)] },
                 ..valid
             },
             DecodeConfig {
-                generic_io: [Some((0x1600, 0x80)), Some((0x1640, 0x40)), None, None],
+                generic_io: const { &[window(0x1600, 0x80), window(0x1640, 0x40)] },
                 ..valid
             },
         ] {

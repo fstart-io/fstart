@@ -48,14 +48,6 @@ pub const fn h8_config(ec_gpe: u8) -> H8Config {
     }
 }
 
-/// Complete non-PCI firmware footprint: EC/PMH7 plus dock interfaces.
-pub fn firmware_resources(h8: &H8Config) -> impl Iterator<Item = fstart_core::acpi::AcpiResource> {
-    h8.resources
-        .io_resources()
-        .into_iter()
-        .chain(dock::FIRMWARE_RESOURCES.iter().cloned())
-}
-
 pub fn bluetooth_present() -> bool {
     BLUETOOTH_PRESENT.load(Ordering::Relaxed)
 }

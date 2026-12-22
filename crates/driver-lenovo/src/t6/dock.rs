@@ -53,8 +53,7 @@ const DOCK_INDEX: u16 = 0x2e;
 const DOCK_GPIO: u16 = 0x1620;
 
 /// Firmware/SMM-owned interfaces, even while the external dock is absent.
-/// Shared by PCI allocation policy and the consumed ACPI resource device.
-/// EC/PMH7 resources are already described by the shared H8 AML.
+/// The motherboard device `DRES` describes them. EC/PMH7 resources are already described by the shared H8 AML.
 pub const FIRMWARE_RESOURCES: [fstart_core::acpi::AcpiResource; 5] = [
     fstart_core::acpi::AcpiResource::Pio {
         base: DOCK_INDEX,

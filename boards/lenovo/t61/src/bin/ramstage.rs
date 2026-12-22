@@ -1,7 +1,6 @@
 //! T61 devices, CPU power policy, tables and payload handoff.
 #![no_std]
 #![no_main]
-extern crate alloc;
 use fstart_board_lenovo_t61::{Board, mainboard};
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::StaticConsole;
@@ -12,12 +11,10 @@ fn main() -> ! {
     let rs = Ramstage::<Board>::enter();
     let mut pins = mainboard::Pins::of(rs.southbridge().gpio());
     mainboard::setup_dock_console();
-    let resources: alloc::vec::Vec<_> =
-        fstart_driver_lenovo::t6::firmware_resources(&fstart_board_lenovo_t61::T61_H8).collect();
     let mut rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&resources);
+        .scan_bus();
     rs.southbridge_mut()
         .set_ide_primary_enabled(mainboard::ultrabay_populated());
     let mut rs = rs.init_chipset();

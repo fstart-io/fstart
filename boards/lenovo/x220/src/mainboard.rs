@@ -12,27 +12,6 @@ use fstart_pci::EcamDevice;
 
 use crate::config::X220_H8;
 
-/// LPC I/O the EC/PMH7 decode windows and the GEN4 window claim, kept out
-/// of PCI I/O allocation (coreboot `pch_lpc_read_resources` reserves the
-/// generic decode ranges above 0x1000 and the H8's own ports).
-pub const IO_RESOURCES: [fstart_core::acpi::AcpiResource; 9] = {
-    let h8 = X220_H8.resources.io_resources();
-    [
-        h8[0],
-        h8[1],
-        h8[2],
-        h8[3],
-        h8[4],
-        h8[5],
-        h8[6],
-        h8[7],
-        fstart_core::acpi::AcpiResource::Pio {
-            base: 0x06a0,
-            size: 0x10,
-        },
-    ]
-};
-
 /// The PCH GPIOs the board's own devices hang off.
 pub struct Pins {
     /// WWAN card fitted (low when present).

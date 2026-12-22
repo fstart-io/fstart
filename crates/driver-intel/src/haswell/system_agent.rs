@@ -150,7 +150,6 @@ pub struct HaswellConfig {
     pub device4: bool,
     pub device7: bool,
     pub peg: [Option<super::Peg>; 3],
-    pub lpc_generic_io: &'static [lpc::LpcGenericIoDecode],
     pub pch: HaswellPch,
     pub vr: fstart_arch::x86::cpu::intel::haswell::VrConfig,
     pub tcc_offset: u8,
@@ -182,7 +181,6 @@ impl HaswellConfig {
             } else {
                 [Some(super::Peg::DEFAULT); 3]
             },
-            lpc_generic_io: &[],
             pch: HaswellPch::default_for_ult(ult),
             vr: fstart_arch::x86::cpu::intel::haswell::VrConfig {
                 min_vid: 0,
@@ -472,13 +470,7 @@ impl Haswell {
             crate::host_bridge::forwarded_below(self.map.map(Map::pci_base), None, ECAM)
                 .into_iter()
                 .chain(chipset)
-                .chain(vtd_window)
-                .chain(
-                    self.config
-                        .lpc_generic_io
-                        .iter()
-                        .map(|w| Fixed.io(u64::from(w.base), u64::from(w.size))),
-                ),
+                .chain(vtd_window),
         )
     }
 }

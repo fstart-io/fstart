@@ -659,6 +659,7 @@ dependencies = [
  "fstart-core",
  "fstart-crypto",
  "fstart-image-build",
+ "fstart-pci",
  "fstart-platform-qemu",
  "fstart-tcg",
  "object 0.37.3",

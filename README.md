@@ -58,6 +58,8 @@ checksums, pointers, and non-overlap, disassembles and recompiles the AML with
 `iasl`, verifies decoded data tables, and loads the namespace and fixed/data
 tables in `acpiexec` to check symbol resolution. Artifacts and logs are written
 under `target/fstart-acpi/<board>/<scenario>/`.
+It also checks that no two devices claim one address and, on Intel boards, that
+the tables agree with the PCI allocator: see [docs/resources.md](docs/resources.md).
 
 `fbuild` runs on the host. If Cargo tries to compile it for `wasm32-wasip1`,
 check for `CARGO_BUILD_TARGET` or a Cargo `build.target` override and remove it

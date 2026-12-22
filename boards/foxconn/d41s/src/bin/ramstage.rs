@@ -20,7 +20,7 @@ fn main() -> ! {
     let mut rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
-        .scan_bus(&[])
+        .scan_bus()
         .init_chipset();
     mainboard::setup_clock(&mut rs.smbus());
     let rs = rs.start_cpus().verify_boot_media().init_display();

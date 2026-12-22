@@ -22,6 +22,7 @@ use fstart_driver_intel::{
         phy::PhyPolicy,
         sa_dmi, sa_graphics, sa_peg, sa_post_mem, uncore_prmrr,
     },
+    southbridge::lpc::LpcGenericIoDecode,
     sunrise_point::{driver as sb, hda, irq, lpc, me, power, spi},
 };
 use fstart_platform_intel::{
@@ -87,11 +88,15 @@ pub const PACKAGE_POWER: fstart_driver_intel::skylake::package_power::Policy =
 pub const LPC_DECODES: lpc::DecodeConfig = lpc::DecodeConfig {
     io_decode: lpc::IoDecode::COM_A.val(0).value, // 3f8
     io_enable: lpc::IoEnable::SUPERIO_2E::SET.value | lpc::IoEnable::COM_A::SET.value,
-    generic_io: [
-        Some((crate::superio::ACPI_BASE, 8)),
-        Some((crate::superio::EC_BASE, 8)),
-        None,
-        None,
+    generic_io: &[
+        LpcGenericIoDecode {
+            base: crate::superio::ACPI_BASE,
+            size: 8,
+        },
+        LpcGenericIoDecode {
+            base: crate::superio::EC_BASE,
+            size: 8,
+        },
     ],
     generic_memory: None,
 };

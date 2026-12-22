@@ -143,10 +143,7 @@ mod tests {
                 &super::super::h8_config(0x1c),
                 native,
             ));
-            // Every declared firmware range is both consumed in AML and
-            // supplied by the board's PCI-allocation hook.
-            let config = super::super::h8_config(0x1c);
-            for resource in super::super::firmware_resources(&config) {
+            for resource in super::super::dock::FIRMWARE_RESOURCES {
                 if let fstart_core::acpi::AcpiResource::Pio { base, size } = resource {
                     let [lo, hi] = base.to_le_bytes();
                     assert!(
