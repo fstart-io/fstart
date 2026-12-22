@@ -183,14 +183,14 @@ fn bios_directories(
 ) -> Option<Levels<'static, BiosEntry>> {
     generation
         .flash(flash)
-        .bios_directories_checked(generation.profile().bios)
+        .bios_directories_checked(generation.bios_directory())
         .ok()
 }
 
 /// The flash copy of the reset image the PSP loaded (BIOS directory entry
 /// 0x62) in `generation`'s booted half `flash`.
 pub(crate) fn reset_image(flash: &'static [u8], generation: Generation) -> Option<&'static [u8]> {
-    crate::media::reset_image(flash, generation.profile().bios)
+    crate::media::reset_image(flash, generation.bios_directory())
 }
 
 /// The APOB from BIOS directory entry 0x61 (PSP_APOB §3.5); logs the ABL

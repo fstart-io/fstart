@@ -52,7 +52,7 @@ pub fn host<B: Board>() -> Host {
             halves: (generations::<B>().into_iter())
                 .map(|generation| dual::Half {
                     name: soc_name(generation),
-                    bios_directory: generation.profile().bios,
+                    bios_directory: generation.bios_directory(),
                 })
                 .collect(),
             plan: flash_plan::<B>(),
@@ -72,7 +72,7 @@ pub fn flash_plan<B: Board>() -> FlashPlan {
     FlashPlan {
         generations: generations::<B>()
             .iter()
-            .map(|g| g.profile().bios)
+            .map(|g| g.bios_directory())
             .collect(),
         reset: ResetSlot {
             flash_offset: RESET.flash_offset,

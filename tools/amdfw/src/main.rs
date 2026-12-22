@@ -37,19 +37,30 @@ enum Platform {
     Milan,
     Siena,
     Genoa,
+    Phoenix,
 }
 impl Platform {
+    /// Where the SoC's PSP finds the BIOS directory.
+    fn bios(self) -> fstart_amdfw_format::BiosSource {
+        use fstart_amdfw_format::{ImageSlots, efs::BiosDirectorySlot as Slot};
+        match self {
+            Self::Picasso => Slot::Family17hModel10.into(),
+            Self::Zeppelin | Self::Naples => Slot::Family17hModel00.into(),
+            Self::Rome => Slot::Family17hModel30.into(),
+            Self::Milan | Self::Siena | Self::Genoa => Slot::Family19h.into(),
+            Self::Phoenix => ImageSlots {
+                psp_id: 0xbc0d_0400,
+            }
+            .into(),
+        }
+    }
     fn profile(self) -> fstart_amdfw_format::Profile {
-        use fstart_amdfw_format::{Profile, efs::BiosDirectorySlot as Slot};
-        let slot = match self {
-            Self::Picasso => Slot::Family17hModel10,
-            Self::Zeppelin | Self::Naples => Slot::Family17hModel00,
-            Self::Rome => Slot::Family17hModel30,
-            Self::Milan => Slot::Family19h,
-            Self::Siena => return Profile::SIENA,
-            Self::Genoa => return Profile::GENOA,
-        };
-        Profile::for_slot(slot)
+        use fstart_amdfw_format::Profile;
+        match self {
+            Self::Siena => Profile::SIENA,
+            Self::Genoa => Profile::GENOA,
+            _ => Profile::for_source(self.bios()),
+        }
     }
 }
 #[derive(clap::Args)]
@@ -65,7 +76,8 @@ struct ImageArgs {
     physical_base: Option<u64>,
     #[arg(long, value_parser = hex32)]
     slot_origin: Option<u32>,
-    /// Override combo selection for a platform not yet named by this CLI.
+    /// Override combo and image slot selection for a platform not yet
+    /// named by this CLI.
     #[arg(long, value_parser = hex32)]
     psp_id: Option<u32>,
     #[arg(long, value_parser = hex32)]
@@ -242,7 +254,7 @@ fn pack(a: PackArgs) -> amd::Result<()> {
 }
 fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
     use fstart_amdfw_format::{
-        Flash,
+        BiosSource, Flash,
         directory::{Directory, Entry, bios},
     };
     let bytes = read(&a.image)?;
@@ -253,8 +265,12 @@ fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
         .filter(|&n| n > 0)
         .ok_or("image origin out of range")?;
     let mut profile = a.profile.profile();
+    let mut source = a.profile.bios();
     if let Some(id) = a.psp_id {
         profile.psp_id = Some(id);
+        if let BiosSource::ImageSlots(slots) = &mut source {
+            slots.psp_id = id;
+        }
     }
     if let Some(id) = a.chip_id {
         profile.chip_id = Some(id);
@@ -277,7 +293,7 @@ fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
             "{label}={:#x} header=v{} mode={} entries={}",
             dir.offset,
             dir.header.version(),
-            dir.header.address_mode(),
+            dir.header.address_mode() as u8,
             dir.entries.len()
         );
         for entry in dir.entries {
@@ -299,14 +315,10 @@ fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
         }
         Ok(())
     }
-    for dir in flash.psp_directories().map_err(error)?.iter() {
+    for dir in flash.psp_directories_from(source).map_err(error)?.iter() {
         table("PSP", dir)?;
     }
-    for dir in flash
-        .bios_directories_checked(profile.bios)
-        .map_err(error)?
-        .iter()
-    {
+    for dir in flash.bios_directories_from(source).map_err(error)?.iter() {
         table("BIOS", dir)?;
         for entry in dir
             .entries
@@ -333,7 +345,7 @@ fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
             .transpose()?;
         flash
             .validate_prefix(
-                profile.bios,
+                source,
                 a.prefix_size.map_or(bytes.len(), |n| n as usize),
                 reset,
             )
@@ -476,8 +488,8 @@ mod tests {
         let profile = args.profile.profile();
         assert_eq!(profile, fstart_amdfw_format::Profile::GENOA);
         assert_eq!(
-            profile.bios,
-            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h
+            args.profile.bios(),
+            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h.into()
         );
         assert_eq!((profile.psp_id, profile.chip_id), (None, None));
     }

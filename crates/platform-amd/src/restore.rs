@@ -12,8 +12,8 @@
 //! training, and nothing is restored that never booted. Writing the copy
 //! takes 3 to 4 s (S8040: 0x436d0 bytes, S4056: 0x57908), on the boots
 //! that trained.
-use crate::media::Booted;
-use fstart_amdfw_format::{Flash as Image, ROM2_BASE, directory::bios};
+use crate::media::{BiosDirectories, Booted};
+use fstart_amdfw_format::directory::bios;
 use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_driver_amd::apob::{Apob, event, restore};
 use fstart_driver_amd::ccx::tsc::Tsc;
@@ -24,11 +24,8 @@ use tock_registers::interfaces::{ReadWriteable, Readable};
 
 /// The APOB NV entry of `media` and bytes of its directory to probe the
 /// command engine with, both with their offset in the part.
-fn entry(media: &Booted) -> Option<(Extent, u32, &'static [u8])> {
-    let (directory, entry) = Image::region(media.rom, 0, ROM2_BASE, media.profile)
-        .bios_directories_checked(media.profile.bios)
-        .ok()?
-        .find(bios::APOB_NV, None, None)?;
+fn entry<B: BiosDirectories>(media: &Booted<B>) -> Option<(Extent, u32, &'static [u8])> {
+    let (directory, entry) = media.find(bios::APOB_NV)?;
     let range = directory.range(entry).ok()?;
     let extent = Extent {
         offset: media.offset + range.start as u32,
@@ -82,7 +79,13 @@ fn write<F: FchHw>(
 /// the flash unless it is there, then signed off. A boot whose memory
 /// failed has the ABL train again, as does anything that goes wrong here:
 /// the sign-off is only for a copy that is in the flash.
-pub(crate) fn keep<F: FchHw>(name: &str, fch: &F, clock: Tsc, apob: &Apob<'_>, media: &Booted) {
+pub(crate) fn keep<F: FchHw, B: BiosDirectories>(
+    name: &str,
+    fch: &F,
+    clock: Tsc,
+    apob: &Apob<'_>,
+    media: &Booted<B>,
+) {
     let context = rtc::extended::<_, rtc::MemoryContext::Register>(fch.io(), rtc::MEMORY_CONTEXT);
     match restore::requested(apob) {
         Ok(true) => {}

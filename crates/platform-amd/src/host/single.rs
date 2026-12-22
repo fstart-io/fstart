@@ -83,7 +83,7 @@ impl Image {
             },
             stage_unit: super::STAGE_UNIT.into(),
             flash_size,
-            bios_directory: self.bios_directory,
+            bios_directory: self.bios_directory.into(),
             reset_size: layout.image.size as u32,
             reset_destination: layout.image.base,
             apob_destination: self.apob_destination,
@@ -128,7 +128,7 @@ impl Image {
                 board.soc, self.soc
             ));
         }
-        if soc.bios_directory != self.bios_directory {
+        if soc.bios_directory != self.bios_directory.into() {
             return Err("the SoC's blob table names another BIOS directory".into());
         }
         let name = tables.board["board"]
@@ -152,7 +152,7 @@ impl Image {
 
 /// The microcode patches the FFS carries for the CPU driver: the microcode
 /// files of the SoC's blob table, if it names any.
-fn microcode(packed: &blobs::Resolved) -> Result<Option<MicrocodeConfig>, String> {
+pub(super) fn microcode(packed: &blobs::Resolved) -> Result<Option<MicrocodeConfig>, String> {
     if packed.microcode.is_empty() {
         return Ok(None);
     }

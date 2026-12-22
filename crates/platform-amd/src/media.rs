@@ -5,68 +5,106 @@
 //! and the FFS are.
 use crate::layout::{Layout, Region};
 use alloc::vec::Vec;
+use fstart_amdfw_format::directory::{BiosEntry, Directory, bios};
+use fstart_amdfw_format::efs::BiosDirectorySlot;
+use fstart_amdfw_format::{Flash, ImageSlots, Profile, ROM2_BASE};
 use fstart_core::services::memory_detect::{E820Entry, E820Kind};
 use fstart_stage::boot::{Codec, MemoryPolicy, MemoryWindow};
 
+/// Where the PSP of a SoC finds its BIOS directories: in a slot of the EFS
+/// ([`BiosDirectorySlot`]), or through its image slots ([`ImageSlots`]). A
+/// type for each, so that a stage links the reader of its SoC alone.
+pub trait BiosDirectories: Copy {
+    /// The first BIOS directory entry of `kind` the PSP boots with in
+    /// `flash`, level 2 first, with its directory.
+    fn find(
+        self,
+        flash: Flash<'static>,
+        kind: u8,
+    ) -> Option<(Directory<'static, BiosEntry>, &'static BiosEntry)>;
+}
+
+impl BiosDirectories for BiosDirectorySlot {
+    fn find(
+        self,
+        flash: Flash<'static>,
+        kind: u8,
+    ) -> Option<(Directory<'static, BiosEntry>, &'static BiosEntry)> {
+        flash
+            .bios_directories_checked(self)
+            .ok()?
+            .find(kind, None, None)
+    }
+}
+
+impl BiosDirectories for ImageSlots {
+    fn find(
+        self,
+        flash: Flash<'static>,
+        kind: u8,
+    ) -> Option<(Directory<'static, BiosEntry>, &'static BiosEntry)> {
+        flash
+            .image_slot_bios_directories(self)
+            .ok()?
+            .find(kind, None, None)
+    }
+}
+
 /// The flash the PSP booted from.
 #[derive(Clone, Copy)]
-pub struct Booted {
+pub struct Booted<B = BiosDirectorySlot> {
     /// The ROM window's view of the booted 16 MiB.
     pub rom: &'static [u8],
     /// Where the view starts in the part.
     pub offset: u32,
     /// The EFS the boot ROM took.
-    pub profile: fstart_amdfw_format::Profile,
+    pub profile: Profile,
+    /// Where the SoC's PSP finds its BIOS directories.
+    pub bios: B,
 }
 
-impl Booted {
+impl<B: BiosDirectories> Booted<B> {
     /// The flash whose booted 16 MiB, from `offset` of the part, the ROM
     /// window `window` shows.
     ///
     /// # Safety
     /// `window` is the FCH's decode of the boot flash, readable for good.
-    pub unsafe fn through(
-        window: Region,
-        offset: u32,
-        profile: fstart_amdfw_format::Profile,
-    ) -> Self {
+    pub unsafe fn through(window: Region, offset: u32, profile: Profile, bios: B) -> Self {
         Self {
             // SAFETY: the caller's contract.
             rom: unsafe { window.as_slice() },
             offset,
             profile,
+            bios,
         }
     }
 
-    /// The flash copy of the reset image the PSP loaded
-    /// ([`reset_image_for_profile`]).
+    /// The first BIOS directory entry of `kind` the PSP booted with, with
+    /// its directory.
+    pub fn find(&self, kind: u8) -> Option<(Directory<'static, BiosEntry>, &'static BiosEntry)> {
+        self.bios
+            .find(Flash::region(self.rom, 0, ROM2_BASE, self.profile), kind)
+    }
+
+    /// The flash copy of the reset image the PSP loaded (BIOS directory
+    /// entry 0x62).
     pub fn reset_image(&self) -> Option<&'static [u8]> {
-        reset_image_for_profile(self.rom, self.profile)
+        let (directory, entry) = self.find(bios::RESET_IMAGE)?;
+        directory.data(entry).ok()
     }
 }
 
 /// The flash copy of the reset image the PSP loaded (BIOS directory entry
 /// 0x62) in `flash`, the boot ROM's view of the booted 16 MiB, found
 /// through the BIOS directory of `slot`.
-pub fn reset_image(
-    flash: &'static [u8],
-    slot: fstart_amdfw_format::efs::BiosDirectorySlot,
-) -> Option<&'static [u8]> {
-    reset_image_for_profile(flash, fstart_amdfw_format::Profile::for_slot(slot))
-}
-
-/// The flash copy of the reset image (BIOS directory entry 0x62) in `flash`,
-/// found through the BIOS directory using an explicit EFS [`Profile`].
-pub fn reset_image_for_profile(
-    flash: &'static [u8],
-    profile: fstart_amdfw_format::Profile,
-) -> Option<&'static [u8]> {
-    use fstart_amdfw_format::{Flash, ROM2_BASE, directory::bios};
-    Flash::region(flash, 0, ROM2_BASE, profile)
-        .bios_directories_checked(profile.bios)
-        .ok()?
-        .find(bios::RESET_IMAGE, None, None)
-        .and_then(|(dir, entry)| dir.data(entry).ok())
+pub fn reset_image(flash: &'static [u8], slot: BiosDirectorySlot) -> Option<&'static [u8]> {
+    Booted {
+        rom: flash,
+        offset: 0,
+        profile: Profile::for_slot(slot),
+        bios: slot,
+    }
+    .reset_image()
 }
 
 /// The step of [`mount`] that failed.
@@ -222,7 +260,6 @@ mod tests {
 
     #[test]
     fn sp5_profiles_match_v241_generation_words() {
-        use fstart_amdfw_format::Profile;
         assert_eq!(0xffff_fffe & Profile::GENOA.generation_mask, 0);
         assert_eq!(0xffff_ffe3 & Profile::TURIN.generation_mask, 0);
         assert_ne!(0xffff_ffe3 & Profile::GENOA.generation_mask, 0);

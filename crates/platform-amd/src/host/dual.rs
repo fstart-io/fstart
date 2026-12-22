@@ -102,7 +102,7 @@ impl Image {
                 serde_json::from_value(tables.platform["amd"][half.name].clone()).map_err(|e| {
                     format!("platform [package.metadata.fstart.amd.{}]: {e}", half.name)
                 })?;
-            if soc.bios_directory != half.bios_directory {
+            if soc.bios_directory != half.bios_directory.into() {
                 return Err(format!(
                     "the {} table names another BIOS directory",
                     half.name

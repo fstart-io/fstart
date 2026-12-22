@@ -4,16 +4,22 @@
 //! (BIOS directory entry 0x62) the PSP copies to DRAM, and the FFS with the
 //! payload, if the image has one. The PSP firmware is packed from blobs
 //! ([`super::SingleLevelImage`], [`super::levels::TwoLevelImage`]) into a
-//! native image fstart lays out completely; a vendor image only donates
-//! the blobs. Paths are explicit build inputs, never discovered.
+//! native image fstart lays out completely, or, for a SoC whose image no
+//! packer writes (Phoenix), kept byte for byte from a vendor image
+//! ([`super::vendor`]). Paths are explicit build inputs, never discovered.
 use super::{
     Blob, FlashRegion, Key, SingleLevelImage,
     levels::{self, Level, TwoLevelImage},
+    vendor,
 };
 use crate::build_plan::FileBinding;
-use fstart_amdfw_format::{Flash, Profile, directory::bios, efs::BiosDirectorySlot};
+use fstart_amdfw_format::{
+    BiosSource, Flash, Profile,
+    directory::{FileHeader, bios},
+    efs::BiosDirectorySlot,
+};
 use serde::{Deserialize, Serialize};
-use zerocopy::FromBytes;
+use zerocopy::{FromZeros, IntoBytes};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,9 +142,10 @@ impl ApcbFiles {
     }
 }
 
-/// Where the PSP firmware comes from. A vendor image is only ever a donor
-/// of blobs (`fbuild blobs`, `--donor`), never composed into.
+/// Where the PSP firmware comes from: blobs (`fbuild blobs`, `--donor`), or
+/// a whole vendor image.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(clippy::large_enum_variant, reason = "one variant per image step")]
 pub enum Firmware {
     /// Blobs packed into a PSP partition, as the SoC and board tables
     /// ([`super::blobs`]) resolve them in a blob directory. With `reset_offset`
@@ -149,6 +156,12 @@ pub enum Firmware {
         files: PspFiles,
         reset_offset: Option<u32>,
     },
+    /// The PSP firmware of the vendor flash image `image` (a path as in
+    /// [`FileBlob`]), kept byte for byte ([`super::vendor`]), the FFS in
+    /// its window. The reset image goes to flash offset `reset_offset` if
+    /// the vendor's firmware leaves that free, else to the highest free
+    /// range that fits it.
+    Vendor { image: String, reset_offset: u32 },
 }
 /// The flash window the artefact of an earlier FFS image step occupies.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,8 +182,9 @@ pub struct AmdAssembly {
     /// Unit whose flat binary is the reset image.
     pub stage_unit: String,
     pub flash_size: u32,
-    /// Where the SoC's PSP finds the BIOS directory.
-    pub bios_directory: BiosDirectorySlot,
+    /// Where the SoC's PSP finds the BIOS directory. A packed partition
+    /// has it in the EFS: no packer writes image slots.
+    pub bios_directory: BiosSource,
     /// The reset image's size and the DRAM it is copied to.
     pub reset_size: u32,
     pub reset_destination: u64,
@@ -192,8 +206,8 @@ pub struct PspOptions {
     pub compress_reset: bool,
 }
 
-/// The PSP's compressed image: a 256-byte header with the compressed size at
-/// 0x14, then the zlib stream.
+/// The PSP's compressed image: a [`FileHeader`] with the compressed size,
+/// then the zlib stream.
 ///
 /// HARDWARE REQUIREMENT — DO NOT RAISE THE COMPRESSION LEVEL TO 9:
 /// `miniz_oxide` at level 9 (`78 da`) intermittently emits valid zlib streams
@@ -202,18 +216,17 @@ pub struct PspOptions {
 /// when compressed at level 9, and booted immediately when re-compressed at
 /// level 6). Standard zlib default level 6 (`78 9c`) matches coreboot's
 /// `util/cbfstool/amdcompress.c` (`compress()`).
-fn amd_compress(data: &[u8]) -> Vec<u8> {
+pub(super) fn amd_compress(data: &[u8]) -> Vec<u8> {
     let stream = miniz_oxide::deflate::compress_to_vec_zlib(data, 6);
-    let mut out = vec![0; 256];
-    out[0x14..0x18].copy_from_slice(&(stream.len() as u32).to_le_bytes());
-    out.extend(stream);
-    out
+    let mut header = FileHeader::new_zeroed();
+    header.body_size.set(stream.len() as u32);
+    [header.as_bytes(), &stream].concat()
 }
 
 /// The data of an `amdcompress` file, inflated to at most `limit` bytes.
 pub(super) fn amd_decompress(file: &[u8], limit: usize) -> Option<Vec<u8>> {
-    let size = u32::read_from_bytes(file.get(0x14..0x18)?).ok()? as usize;
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(file.get(256..256 + size)?, limit).ok()
+    let (_, stream) = FileHeader::split(file)?;
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stream, limit).ok()
 }
 
 /// A composed image.
@@ -244,16 +257,18 @@ pub struct BiosDirectoryFacts {
 }
 
 /// Read the reset image (type 0x62) and APOB (type 0x61) entries of the
-/// BIOS directory the PSP of `slot` boots from in `image`: the EFS's, or the
-/// level 2 it points to. The EFS, all reachable PSP directories/blobs and
-/// non-reset BIOS files must lie within `kept`, the bytes composition keeps.
-/// Every selected BIOS level must agree on the reset image.
+/// BIOS directory the PSP of a SoC that finds it as `bios` says boots from
+/// in `image`: the level 1, or the level 2 it points to. The EFS, all
+/// reachable PSP directories/blobs and non-reset BIOS files must lie within
+/// `kept`, the bytes composition keeps. Every selected BIOS level must
+/// agree on the reset image.
 pub fn read_bios_directory(
     image: &[u8],
     kept: u32,
-    slot: BiosDirectorySlot,
+    bios: impl Into<BiosSource>,
 ) -> Result<BiosDirectoryFacts, String> {
-    read_bios_directory_as(image, kept, Profile::for_slot(slot))
+    let bios = bios.into();
+    read_bios_directory_as(image, kept, Profile::for_source(bios), bios)
 }
 
 /// [`read_bios_directory`] as the boot ROM of `profile` reads the EFS.
@@ -261,24 +276,25 @@ fn read_bios_directory_as(
     image: &[u8],
     kept: u32,
     profile: Profile,
+    bios: BiosSource,
 ) -> Result<BiosDirectoryFacts, String> {
-    let slot = profile.bios;
     let flash = Flash::new(image).with_profile(profile);
     let (efs, _) = flash.efs_checked().map_err(|e| format!("EFS: {e:?}"))?;
     let levels = flash
-        .bios_directories_checked(slot)
+        .bios_directories_from(bios)
         .map_err(|e| format!("BIOS directory: {e:?}"))?;
     let boot = levels.boot();
-    let find = |kind| {
-        let mut entries = boot.entries.iter().filter(|e| e.kind == kind);
-        let first = entries.next().ok_or("missing BIOS reset/APOB entry")?;
-        if entries.next().is_some() {
-            return Err("ambiguous BIOS reset/APOB entry");
-        }
-        Ok(first)
-    };
-    let reset = find(bios::RESET_IMAGE)?;
-    let apob = find(bios::APOB)?;
+    let of = |kind| boot.entries.iter().filter(move |e| e.kind == kind);
+    // A vendor image may carry the reset image as several instances; the
+    // check below makes them all name the same one.
+    let reset = of(bios::RESET_IMAGE)
+        .next()
+        .ok_or("missing BIOS reset image entry")?;
+    let mut apobs = of(bios::APOB);
+    let apob = apobs.next().ok_or("missing BIOS APOB entry")?;
+    if apobs.next().is_some() {
+        return Err("ambiguous BIOS APOB entry".into());
+    }
     if !reset.reset() || !reset.copy() {
         return Err("reset image must have reset and copy flags".into());
     }
@@ -294,18 +310,13 @@ fn read_bios_directory_as(
             let range = directory
                 .range(entry)
                 .map_err(|e| format!("reset image: {e:?}"))?;
-            if range != reset_range
-                || entry.flags != reset.flags
-                || entry.destination != reset.destination
-                || entry.subprogram != reset.subprogram
-                || entry.region != reset.region
-            {
+            if range != reset_range || !entry.loads_as(reset) {
                 return Err("the BIOS directory levels disagree on the reset image".into());
             }
         }
     }
     flash
-        .validate_prefix(slot, kept as usize, Some(reset_range.clone()))
+        .validate_prefix(bios, kept as usize, Some(reset_range.clone()))
         .map_err(|e| format!("firmware dependency would not survive composition: {e:?}"))?;
     let reset_offset =
         u32::try_from(reset_range.start).map_err(|_| "reset image source out of range")?;
@@ -319,11 +330,14 @@ fn read_bios_directory_as(
 }
 
 impl AmdAssembly {
-    /// How the SoC's boot ROM reads the image: its BIOS directory slot and,
-    /// for a packed image, the SoC's EFS generation bits.
+    /// How the SoC's boot ROM reads the image: as its BIOS directory's
+    /// place has it and, for a packed image, with the SoC's EFS generation
+    /// bits.
     fn profile(&self) -> Profile {
-        let mut profile = Profile::for_slot(self.bios_directory);
-        let Firmware::Packed { files, .. } = &self.firmware;
+        let mut profile = Profile::for_source(self.bios_directory);
+        let Firmware::Packed { files, .. } = &self.firmware else {
+            return profile;
+        };
         if let Some(mask) = files.generation_mask {
             profile.generation_mask = mask;
         } else if files.generation_word.is_some() {
@@ -335,19 +349,33 @@ impl AmdAssembly {
 
     /// The largest flash: 16 MiB, the window the boot ROM maps, unless the
     /// image is a packed two-level partition that addresses its files by
-    /// flash offset; those boot ROMs read flash parts up to 64 MiB.
+    /// flash offset, or a vendor image's; those boot ROMs read flash parts
+    /// up to 64 MiB.
     fn max_flash_size(&self) -> u32 {
         match &self.firmware {
+            Firmware::Vendor { .. } => 0x400_0000,
             Firmware::Packed { files, .. }
                 if files.two_level
-                    && matches!(
-                        levels::Addressing::of(self.bios_directory),
-                        levels::Addressing::Offsets { .. }
-                    ) =>
+                    && self.packed_slot().is_ok_and(|slot| {
+                        matches!(
+                            levels::Addressing::of(slot),
+                            levels::Addressing::Offsets { .. }
+                        )
+                    }) =>
             {
                 0x400_0000
             }
             _ => 0x100_0000,
+        }
+    }
+
+    /// The EFS field a packed partition's BIOS directory goes to.
+    fn packed_slot(&self) -> Result<BiosDirectorySlot, String> {
+        match self.bios_directory {
+            BiosSource::Efs(slot) => Ok(slot),
+            BiosSource::ImageSlots(_) => {
+                Err("no packer writes image slots: keep a vendor image's".into())
+            }
         }
     }
 
@@ -374,12 +402,54 @@ impl AmdAssembly {
         }
         match (&self.firmware, &self.ffs) {
             (
+                Firmware::Vendor {
+                    image,
+                    reset_offset,
+                },
+                ffs,
+            ) => {
+                // Where the vendor's firmware is the composer finds out.
+                let reset_end = end(*reset_offset, self.reset_size)?;
+                if let Some(store) = &self.nvram {
+                    let store_end = end(store.offset, store.size)?;
+                    if store.size == 0
+                        || !store.offset.is_multiple_of(0x1000)
+                        || !store.size.is_multiple_of(0x1000)
+                        || store_end > self.flash_size
+                        || (store.offset < reset_end && store_end > *reset_offset)
+                        || ffs.as_ref().is_some_and(|ffs| {
+                            store.offset < ffs.offset + ffs.size && store_end > ffs.offset
+                        })
+                    {
+                        return Err(
+                            "vendor AMD settings store overlaps flash content or is misaligned"
+                                .into(),
+                        );
+                    }
+                }
+                if image.is_empty()
+                    || image.contains('\0')
+                    || reset_end > self.flash_size
+                    || self.psp.compress_reset
+                    || self.shared_memory.is_some()
+                    || ffs.as_ref().is_some_and(|ffs| {
+                        ffs.offset < reset_end && ffs.offset + ffs.size > *reset_offset
+                    })
+                {
+                    return Err("invalid vendor AMD image: its reset image and FFS windows \
+                                overlap or leave the flash, or it has a setting only packed \
+                                images have"
+                        .into());
+                }
+            }
+            (
                 Firmware::Packed {
                     files,
                     reset_offset,
                 },
                 ffs,
             ) => {
+                self.packed_slot()?;
                 // A native image: the reset image and the FFS each in their
                 // own window outside the partition.
                 let partition = files.efs_offset..files.partition_end;
@@ -491,6 +561,11 @@ impl AmdAssembly {
     pub fn bindings(&self) -> Result<Vec<FileBinding>, String> {
         self.validate()?;
         Ok(match &self.firmware {
+            Firmware::Vendor { image, .. } => vec![FileBinding {
+                environment: "VENDOR_IMAGE".into(),
+                path: image.clone(),
+                capacity: u64::from(self.flash_size),
+            }],
             Firmware::Packed { files, .. } => {
                 let capacity = u64::from(files.partition_end - files.efs_offset);
                 let blobs = [("PSP", &files.psp), ("BIOS", &files.bios)]
@@ -610,6 +685,53 @@ impl AmdAssembly {
         // The EFS, the BIOS directory and the reset image's flash offset
         // the PSP must find.
         let (offset, bytes, kept, efs, reset_offset) = match &self.firmware {
+            Firmware::Vendor { reset_offset, .. } => {
+                let donor = sources[0];
+                if donor.len() != self.flash_size as usize {
+                    return Err(format!(
+                        "the vendor image is {:#x} bytes, not the {:#x} of the flash",
+                        donor.len(),
+                        self.flash_size
+                    ));
+                }
+                let composed = vendor::compose(
+                    donor,
+                    self.profile(),
+                    self.bios_directory,
+                    &vendor::Placement {
+                        stage: &stage,
+                        reset_offset: *reset_offset,
+                        reset_destination: self.reset_destination,
+                        apob_destination: self.apob_destination,
+                        ffs: self
+                            .ffs
+                            .as_ref()
+                            .zip(ffs)
+                            .map(|(window, ffs)| vendor::Window {
+                                region: FlashRegion {
+                                    offset: window.offset,
+                                    size: window.size,
+                                },
+                                content: Some(ffs),
+                            }),
+                        nvram: self.nvram.map(|region| vendor::Window {
+                            region,
+                            content: seed.map(|seed| seed.bytes.as_slice()),
+                        }),
+                    },
+                )?;
+                let (efs, _) = Flash::new(&composed.image)
+                    .with_profile(self.profile())
+                    .efs_checked()
+                    .map_err(|e| format!("EFS: {e:?}"))?;
+                (
+                    0,
+                    composed.image,
+                    self.flash_size,
+                    efs,
+                    Some(composed.reset_offset),
+                )
+            }
             Firmware::Packed {
                 files,
                 reset_offset: None,
@@ -652,7 +774,7 @@ impl AmdAssembly {
         // an EFS in fstart's bytes.
         let mut flash = vec![0xff; self.flash_size as usize];
         flash[offset as usize..offset as usize + bytes.len()].copy_from_slice(&bytes);
-        let facts = read_bios_directory_as(&flash, kept, self.profile())?;
+        let facts = read_bios_directory_as(&flash, kept, self.profile(), self.bios_directory)?;
         self.check_facts(&facts, reset_offset.unwrap_or(facts.reset_offset))?;
         let start = facts.reset_offset as usize;
         let region = flash.get(start..start + stage.len()).unwrap_or_default();
@@ -731,7 +853,7 @@ impl AmdAssembly {
             super::apcb::apply(&mut apcbs, &files.apcb_overlay)?;
         }
         SingleLevelImage {
-            bios_directory: self.bios_directory,
+            bios_directory: self.packed_slot()?,
             flash_size: files.flash_size,
             efs_offset: files.efs_offset,
             partition_end: files.partition_end,
@@ -770,7 +892,7 @@ impl AmdAssembly {
         let mut sources = sources.iter();
         files
             .two_level(
-                self.bios_directory,
+                self.packed_slot()?,
                 |_| Ok(sources.next().ok_or("missing AMD file")?.to_vec()),
                 reset,
                 self.apob_destination,

@@ -51,14 +51,19 @@ impl Generation {
         }
     }
 
-    /// The flash format of this generation's boot ROM and BIOS directory
-    /// (EFS generation word, PSP ID, BIOS directory pointer).
-    pub const fn profile(self) -> Profile {
-        Profile::for_slot(match self {
+    /// The EFS slot this generation's PSP takes the BIOS directory from.
+    pub const fn bios_directory(self) -> BiosDirectorySlot {
+        match self {
             Self::Naples => BiosDirectorySlot::Family17hModel00,
             Self::Rome => BiosDirectorySlot::Family17hModel30,
             Self::Milan => BiosDirectorySlot::Family19h,
-        })
+        }
+    }
+
+    /// The flash format of this generation's boot ROM (EFS generation
+    /// word, PSP ID).
+    pub const fn profile(self) -> Profile {
+        Profile::for_slot(self.bios_directory())
     }
 
     /// The flash offsets of the 16 MiB halves the boot ROM searches for its

@@ -754,7 +754,14 @@ impl<V: Variant> Init for Brh<V> {
 fn media(half: &crate::sp5::Half) -> crate::media::Booted {
     let profile = fstart_amdfw_format::Profile::TURIN;
     // SAFETY: the boot flash below 4 GiB, read only.
-    unsafe { crate::media::Booted::through(half.layout.flash, half.offset, profile) }
+    unsafe {
+        crate::media::Booted::through(
+            half.layout.flash,
+            half.offset,
+            profile,
+            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
+        )
+    }
 }
 
 impl<V: Variant> crate::flow::Soc for Brh<V> {

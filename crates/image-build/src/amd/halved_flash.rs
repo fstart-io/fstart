@@ -46,7 +46,7 @@ use core::fmt;
 use core::ops::Range;
 use fstart_amdfw_format::anchor::{ANCHOR_SIZE, FlashAnchor};
 use fstart_amdfw_format::directory::{
-    BiosEntry, Combo, Directory, Entry, Levels, PspEntry, bios, modify_entries,
+    Address, BiosEntry, BiosFlags, Combo, Directory, Entry, Levels, PspEntry, bios, modify_entries,
 };
 use fstart_amdfw_format::efs::{self, BiosDirectorySlot, Efs};
 use fstart_amdfw_format::{Error as DirError, Flash, Profile, ROM2_BASE as MMIO_BASE};
@@ -542,21 +542,18 @@ fn check_reset_image(plan: &FlashPlan, reset_image: &[u8]) -> Result<(), ImageEr
 /// directories at `tables`) at the reset image copy at the half's
 /// `plan.reset.flash_offset` (MMIO form for MMIO entries).
 fn rewrite_half(bytes: &mut [u8], tables: &[usize], plan: &FlashPlan) -> Result<(), ImageError> {
-    const MODE: u64 = 3 << 62;
     let rewrite = |e: &mut BiosEntry| {
         if e.kind != bios::RESET_IMAGE || !e.has_data() {
             return;
         }
-        let source = e.source.get();
-        let mmio = (MMIO_BASE..1 << 32).contains(&(source & !MODE));
+        let mmio = (MMIO_BASE..1 << 32).contains(&e.location());
         let offset = u64::from(plan.reset.flash_offset) + if mmio { MMIO_BASE } else { 0 };
-        e.source.set(source & MODE | offset);
+        // The entry keeps the mode it has of its own.
+        e.modify_source(Address::LOCATION.val(offset));
         e.size.set(plan.reset.size);
         e.destination.set(plan.reset.destination);
         // Reset + copy, not compressed; keep read-only/instance.
-        e.flags = e.flags & !(BiosEntry::RESET | BiosEntry::COPY | BiosEntry::COMPRESSED)
-            | BiosEntry::RESET
-            | BiosEntry::COPY;
+        e.modify_flags(BiosFlags::RESET::SET + BiosFlags::COPY::SET + BiosFlags::COMPRESSED::CLEAR);
     };
     tables.iter().try_for_each(|&offset| {
         modify_entries(bytes, offset, rewrite).ok_or(ImageError::Verify("a BIOS directory moved"))
