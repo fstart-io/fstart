@@ -83,7 +83,7 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     geometry: layout::IntelBootLayout<'static>,
     boot_media: fstart_stage::fixed_helpers::MemoryMappedFfs,
     /// Firmware store, reopened at entry.
-    store: Option<fstart_store::Store>,
+    store: fstart_store::Store,
     /// Store entry for the coreboot table and the payload's files.
     #[cfg(feature = "payload-coreboot")]
     coreboot_window: Option<(u64, usize)>,
@@ -193,6 +193,13 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
             self.northbridge.prepare_resume_reset();
         }
         self.southbridge.system_reset(true)
+    }
+
+    /// Something an S3 resume needs was not retained: the OS must not be
+    /// offered S3 on this boot.
+    fn withhold_s3(&mut self) {
+        self.northbridge.set_s3_enabled(false);
+        self.southbridge.set_s3_enabled(false);
     }
 
     /// This boot is an S3 resume.
@@ -305,7 +312,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
                 firmware_base,
                 firmware_size,
             ),
-            store: Some(store),
+            store,
             #[cfg(feature = "payload-coreboot")]
             coreboot_window: None,
             mainboard: (String::new(), String::new()),
@@ -405,10 +412,9 @@ impl<B: IntelBoard> Ramstage<B, Console> {
             // coreboot chip_operations.init: before PCI enumeration, e.g.
             // hiding functions the board disables.
             if self.resume {
-                let store = self.store.as_mut().ok_or(ServiceError::NotInitialized)?;
                 if !self
                     .southbridge
-                    .matches_acpi_population(crate::acpi_bars::cold_snapshot(store))
+                    .matches_acpi_population(crate::acpi_bars::cold_snapshot(&mut self.store))
                 {
                     return Err(ServiceError::HardwareError);
                 }
@@ -448,7 +454,7 @@ impl<B: IntelBoard> Ramstage<B, Console> {
 
     fn commit_memory_cache(&mut self) {
         fstart_timestamp::add(fstart_timestamp::id::COMMIT_MEMORY_CACHE);
-        let store = self.store.as_ref().unwrap_or_else(|| unreachable!());
+        let store = &self.store;
         let persisted = crate::memory_cache::commit_pending::<B>(
             &self.northbridge,
             &self.southbridge,
@@ -613,7 +619,7 @@ impl<B: IntelBoard> Ramstage<B, Enumerated> {
             }
             // A suspended OS keeps the cold DSDT. Never hide Serial IO at a
             // different address; phase failure takes the cold reset path on S3.
-            let store = rs.store.as_mut().ok_or(ServiceError::NotInitialized)?;
+            let store = &mut rs.store;
             let retained = match rs.southbridge.acpi_bar_snapshot() {
                 Ok(bars) => crate::acpi_bars::retain(store, &bars, rs.resume)?,
                 Err(e) if rs.resume => return Err(e),
@@ -624,8 +630,7 @@ impl<B: IntelBoard> Ramstage<B, Enumerated> {
             };
             if !retained {
                 fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
-                rs.northbridge.set_s3_enabled(false);
-                rs.southbridge.set_s3_enabled(false);
+                rs.withhold_s3();
             }
             if B::Platform::IOAPIC_VIRTUAL_WIRE {
                 fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
@@ -661,17 +666,13 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
             );
         }
         let irq = id.and_then(|_| tis.irq());
-        let same_tpm = self
-            .store
-            .as_mut()
-            .is_some_and(|store| crate::tpm::same_population(store, resume, id, irq));
+        let same_tpm = crate::tpm::same_population(&mut self.store, resume, id, irq);
         if !same_tpm {
             if resume {
                 self.fail("retained TPM identity");
             }
             fstart_log::warn!("TPM: could not retain identity; withholding S3");
-            self.northbridge.set_s3_enabled(false);
-            self.southbridge.set_s3_enabled(false);
+            self.withhold_s3();
         }
         let mut family = id.map(|i| i.family);
         if let Some(kind) = family {
@@ -700,8 +701,7 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
                     }
                     fstart_log::warn!("TPM: cold startup failed; withholding TPM device and S3");
                     family = None;
-                    self.northbridge.set_s3_enabled(false);
-                    self.southbridge.set_s3_enabled(false);
+                    self.withhold_s3();
                 }
             }
         }
@@ -746,13 +746,12 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(footprint).map_err(|_| ())?;
         bytes.resize(footprint, 0);
-        let store = self.store.as_mut().unwrap_or_else(|| unreachable!());
         let (loaded, cached) = fstart_resume::load_blob(
             &media,
             fstart_resume::stage_cache::CachedStage::Smm,
             &descriptor,
             &mut bytes,
-            store,
+            &mut self.store,
             self.resume,
             codec,
             &fstart_core::services::Measurement::NONE,
@@ -760,8 +759,7 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
         .map_err(|_| ())?;
         bytes.truncate(loaded);
         if !self.resume && !cached {
-            self.northbridge.set_s3_enabled(false);
-            self.southbridge.set_s3_enabled(false);
+            self.withhold_s3();
         }
         Ok(Some(bytes))
     }
@@ -775,10 +773,10 @@ impl<B: IntelBoard> Ramstage<B, Cpus> {
             if rs.resume {
                 // Point the chipset back at what the cold boot published,
                 // e.g. the graphics OpRegion kept in the store.
-                let opregion = rs.store.as_ref().and_then(|store| {
-                    let entry = store.find(fstart_store::tag::IGD_OPREGION)?;
-                    u32::try_from(store.address(&entry)).ok()
-                });
+                let opregion = rs
+                    .store
+                    .find(fstart_store::tag::IGD_OPREGION)
+                    .and_then(|entry| u32::try_from(rs.store.address(&entry)).ok());
                 return rs.northbridge.resume_init(opregion);
             }
             rs.northbridge.stage_local_init()
@@ -804,7 +802,6 @@ impl<B: IntelBoard> Ramstage<B, Verified> {
             // keeps it in CBMEM).
             let store = &mut rs.store;
             rs.northbridge.post_verify_init(&mut |size| {
-                let store = store.as_mut()?;
                 let entry = store.add(fstart_store::tag::IGD_OPREGION, size, 12).ok()?;
                 // SAFETY: a fresh store entry of `size` bytes, identity
                 // mapped and owned by the OS once published; never handed
@@ -952,7 +949,7 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
         let root = root.ok_or(ServiceError::NotInitialized)?;
         let tables = crate::acpi::collect(northbridge, southbridge, root, board, &self.video_aml)
             .map_err(|_| ServiceError::HardwareError)?;
-        let store = self.store.as_mut().ok_or(ServiceError::NotInitialized)?;
+        let store = &mut self.store;
         self.ctx.acpi = Some(
             crate::tables::prepare_acpi(
                 store,
@@ -971,7 +968,7 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
         identity: &crate::tables::SmbiosIdentity<'_>,
         extra_onboard: &[crate::tables::ExtraOnboardDevice<'_>],
     ) -> Result<(), ServiceError> {
-        let store = self.store.as_mut().ok_or(ServiceError::NotInitialized)?;
+        let store = &mut self.store;
         let memory = crate::memory_info::read(store);
         // The board attaches its devices to physical root ports.
         let mut ports = [None; 8];
@@ -999,7 +996,7 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
         {
             let size =
                 fstart_payload::coreboot::window_size().ok_or(ServiceError::NotInitialized)?;
-            let store = self.store.as_mut().ok_or(ServiceError::NotInitialized)?;
+            let store = &mut self.store;
             let entry = store
                 .add(fstart_store::tag::COREBOOT, size, 12)
                 .map_err(|_| ServiceError::InvalidParam)?;
@@ -1009,7 +1006,7 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
     }
 
     fn seal_store(&mut self) -> Result<(), ServiceError> {
-        let store = self.store.as_mut().ok_or(ServiceError::NotInitialized)?;
+        let store = &mut self.store;
         crate::store::seal(store, self.ctx.e820_state_mut(), self.geometry)?;
         // ACPI tables, FACS included, must survive S3: keep them as NVS.
         if let Some(acpi) = store.find(fstart_store::tag::ACPI) {
@@ -1028,10 +1025,9 @@ impl<B: IntelBoard> Ramstage<B, Resume> {
     /// owns the live tables; rebuilding them would overwrite its memory.
     pub fn keep_tables(mut self) -> Ramstage<B, Ready> {
         let e820 = self.ctx.e820();
-        let acpi = self.store.as_ref().and_then(|s| {
-            let e = s.find(fstart_store::tag::ACPI)?;
-            Some((s.address(&e) as u64, e.len() as u64))
-        });
+        let store = &self.store;
+        let acpi = (store.find(fstart_store::tag::ACPI))
+            .map(|entry| (store.address(&entry) as u64, entry.len() as u64));
         self.wake_vector = acpi
             .and_then(|(rsdp_addr, _)| {
                 fstart_acpi::platform::x86::wake::find_wakeup_vector_at_rsdp(
@@ -1097,11 +1093,10 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         use fstart_payload::{Description, Handoff, Placement, Range};
         let (firmware_base, firmware_size) = self.ctx.firmware_region();
         // ACPI, SMBIOS and the coreboot window all live in the store.
-        let tables: heapless::Vec<Range, 1> = self
-            .store
-            .iter()
-            .map(|store| Range::new(store.base() as u64, store.used() as u64))
-            .collect();
+        let tables = [Range::new(
+            self.store.base() as u64,
+            self.store.used() as u64,
+        )];
         let mut description =
             Description::new(self.e820(), Range::new(firmware_base, firmware_size as u64));
         description.console = self.console;
