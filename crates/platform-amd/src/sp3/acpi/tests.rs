@@ -220,6 +220,7 @@ fn inputs<'a>(
             } else {
                 18
             },
+            c3_latency_us: None,
         }),
         acpi_smi: Some(AcpiSmiConfig {
             smi_cmd: 0xB2,

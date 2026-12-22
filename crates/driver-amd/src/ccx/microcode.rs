@@ -37,6 +37,11 @@ pub trait Family {
     const SIGNATURES: &'static [u32];
     /// Firmware input budget, not silicon discovery.
     const MAX_PATCHES: usize;
+    /// How the SoC's CPU driver loads the patch on each CPU
+    /// ([`crate::ccx::mp::Fam17hCpu`]).
+    fn load() -> Load {
+        Load::default()
+    }
 }
 
 #[repr(C)]

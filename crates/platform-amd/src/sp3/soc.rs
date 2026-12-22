@@ -748,6 +748,7 @@ impl<S: Steps> Init for S {
     fn after_resources(
         _: &Ctx<'_, Self>,
         state: &mut State<S::Silicon>,
+        _: &fstart_pci::PciEcam,
     ) -> Result<(), &'static str> {
         S::pci_post(&state.soc, &state.si)
     }

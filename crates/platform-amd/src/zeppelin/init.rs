@@ -235,7 +235,11 @@ impl Init for Zeppelin {
         fstart_driver_amd::df::zp::route_vga(&ctx.hw.dies, root.fabric_id);
     }
 
-    fn after_resources(ctx: &Ctx<'_, Self>, _: &mut Up) -> Result<(), &'static str> {
+    fn after_resources(
+        ctx: &Ctx<'_, Self>,
+        _: &mut Up,
+        _: &fstart_pci::PciEcam,
+    ) -> Result<(), &'static str> {
         silicon::after_resources(&ctx.hw.fch);
         Ok(())
     }

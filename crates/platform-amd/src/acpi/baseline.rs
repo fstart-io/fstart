@@ -218,6 +218,7 @@ pub fn baseline_for_soc<B: Board>(
     )
     .map_err(|e| format!("AMD PCI root ({}): {e:?}", soc.name()))?;
 
+    let bridges = B::acpi_bridges(soc);
     let root_bridges = [RootBridgeAcpi {
         root: &root,
         fch: true,
@@ -227,7 +228,7 @@ pub fn baseline_for_soc<B: Board>(
             base: 0xfec0_1000,
         }),
         ioapic_features: 0,
-        routes: None,
+        routes: bridges.as_deref(),
         iommu: Some(SYNTHETIC_IOMMU),
         iommu_host: None,
     }];

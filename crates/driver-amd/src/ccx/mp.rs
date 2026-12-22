@@ -24,8 +24,24 @@ use tock_registers::interfaces::ReadWriteable;
 
 use crate::ccx::{
     cache,
-    microcode::{Bundle, Family, Load, Patch},
+    microcode::{Bundle, Family, Patch},
 };
+
+/// Which DRAM-routing MSRs the APs replay from the BSP beside its MTRRs.
+#[derive(Clone, Copy)]
+enum Routing {
+    /// Only the BSP's MTRRs and PAT; the APs keep the TOP_MEM, TOM2 and SYSCFG
+    /// the PSP/ABL programmed on every core.
+    MtrrsOnly,
+    /// Snapshot the BSP's existing TOP_MEM, TOM2, MMIO_CFG_BASE, MTRRs, PAT and
+    /// SYSCFG (for SoCs that already ran [`cache::install`] on the BSP, where
+    /// the PSP/ABL left the APs' routing to the BIOS).
+    Existing,
+    /// Install the architectural final MTRR plan on the BSP first, then
+    /// snapshot TOP_MEM, TOM2, MMIO_CFG_BASE, MTRRs, PAT and SYSCFG (for
+    /// multi-socket SoCs).
+    InstallAndCopy,
+}
 
 /// The CPU driver of SoC family `M`: the SoC's CCX init `init` with its
 /// `policy` on every CPU.
@@ -38,10 +54,7 @@ pub struct Fam17hCpu<M, P> {
     /// The SMT siblings share MSRs, and so do the CPUs of a complex for some
     /// of the SoC tables: one CPU at a time.
     serial: bool,
-    /// The APs take the BSP's DRAM routing (TOP_MEM, TOM2, MMIO_CFG_BASE,
-    /// SYSCFG) besides its MTRRs: the multi-socket SoCs' PSP/ABL leave the
-    /// APs' copies to the BIOS (CCX §3.7).
-    routing: bool,
+    routing: Routing,
     lock: SpinMutex<()>,
     errors: AtomicU32,
     family: PhantomData<M>,
@@ -77,7 +90,7 @@ impl<M: Family, P> Fam17hCpu<M, P> {
             policy,
             init,
             serial: true,
-            routing: false,
+            routing: Routing::MtrrsOnly,
             lock: SpinMutex::new(()),
             errors: AtomicU32::new(0),
             family: PhantomData,
@@ -94,11 +107,19 @@ impl<M: Family, P> Fam17hCpu<M, P> {
             policy,
             init,
             serial: false,
-            routing: true,
+            routing: Routing::InstallAndCopy,
             lock: SpinMutex::new(()),
             errors: AtomicU32::new(0),
             family: PhantomData,
         }
+    }
+
+    /// Replay the BSP's existing DRAM routing (`TOP_MEM`, `TOP_MEM2`,
+    /// `MMIO_CFG_BASE`, `SYSCFG`) beside its MTRRs on every AP, without
+    /// replacing the BSP's MTRR plan.
+    pub fn with_routing(mut self) -> Self {
+        self.routing = Routing::Existing;
+        self
     }
 
     /// Serialize the hooks of a driver that replays the BSP's routing.
@@ -152,7 +173,7 @@ where
             // SAFETY: the staged page is immutable and reserved; serialized.
             Patch::parse(bytes, signature)
                 .and_then(|patch| unsafe {
-                    patch.apply(&msr, bytes.as_ptr() as u64, signature, Load::default())
+                    patch.apply(&msr, bytes.as_ptr() as u64, signature, M::load())
                 })
                 .is_ok()
         });
@@ -172,10 +193,12 @@ where
     fn sipi_msrs(&self) -> Result<SipiMsrs, MpError> {
         // SAFETY: BSP only, before any AP starts.
         let cpu = unsafe { NativeMsr::new() };
-        if self.routing {
-            return sipi_msrs_with_routing(&cpu);
+        match self.routing {
+            Routing::MtrrsOnly => sipi_msrs(&cpu).map_err(|_| MpError::CacheabilitySetupFailed),
+            routing @ (Routing::Existing | Routing::InstallAndCopy) => {
+                sipi_msrs_with_routing(&cpu, routing)
+            }
         }
-        sipi_msrs(&cpu).map_err(|_| MpError::CacheabilitySetupFailed)
     }
     fn sipi_unlock(&self) -> Option<SipiUnlock> {
         Some(SIPI_UNLOCK)
@@ -207,14 +230,18 @@ pub fn sipi_msrs(cpu: &impl MsrAccess) -> Result<SipiMsrs, Error> {
 
 /// BSP only, before AP release: the BSP's memory routing (TOP_MEM/TOM2,
 /// SYSCFG, MMIO_CFG_BASE: the multi-socket SoCs' PSP/ABL leave the APs'
-/// copies to the BIOS, CCX §3.7) and its final MTRRs, the fixed ones with
+/// copies to the BIOS, CCX §3.7) and its MTRRs, those of the final plan
+/// with [`Routing::InstallAndCopy`], else as they are, the fixed ones with
 /// their RdDram/WrDram bits (read with SYSCFG MtrrFixDramModEn set).
-fn sipi_msrs_with_routing(cpu: &NativeMsr) -> Result<SipiMsrs, MpError> {
+fn sipi_msrs_with_routing(cpu: &NativeMsr, routing: Routing) -> Result<SipiMsrs, MpError> {
     use fstart_arch::x86::cpu::amd::msr::{MMIO_CFG_BASE, TOP_MEM, TOP_MEM2};
     use fstart_arch::x86::mtrr::MsrEntry;
     use tock_registers::interfaces::Readable;
-    // SAFETY: BSP, before any AP starts; caching state is final.
-    unsafe { mtrr::install_final_solution(&[]) }.map_err(|_| MpError::CacheabilitySetupFailed)?;
+    if matches!(routing, Routing::InstallAndCopy) {
+        // SAFETY: BSP, before any AP starts; caching state is final.
+        unsafe { mtrr::install_final_solution(&[]) }
+            .map_err(|_| MpError::CacheabilitySetupFailed)?;
+    }
     let syscfg = cpu.reg(SYSCFG);
     syscfg.modify(Syscfg::MTRR_FIX_DRAM_MOD_EN::SET);
     // Replayed with MtrrFixDramModEn still set: the fixed MTRRs that follow

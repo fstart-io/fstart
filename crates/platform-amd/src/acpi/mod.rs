@@ -314,6 +314,9 @@ pub fn install(
             c2_latency_us: fstart_driver_amd::ccx::power::c2_latency_us(
                 fstart_arch::x86::mp::CpuIdentity::current(),
             ),
+            c3_latency_us: fstart_driver_amd::ccx::power::c3_latency_us(
+                fstart_arch::x86::mp::CpuIdentity::current(),
+            ),
         }),
         // The OS enables SCI_EN through the SMM handler.
         acpi_smi: smi.map(|smi| AcpiSmiConfig {
