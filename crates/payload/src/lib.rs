@@ -83,14 +83,14 @@ pub struct LinuxPayload;
 impl LinuxPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
-        use fstart_stage::fixed_helpers::MemoryMappedLinuxBoot;
+        use fstart_stage::fixed_helpers::MemoryMappedPayload;
 
         let (description, placement) = (handoff.description, handoff.placement);
         let Some(ram) = description.ram() else {
             fstart_log::error!("Linux payload: no RAM described");
             halt_linux();
         };
-        let mut boot = MemoryMappedLinuxBoot::new(
+        let mut boot = MemoryMappedPayload::new(
             description.firmware.base,
             description.firmware.size as usize,
             description.device_tree.unwrap_or(0),
@@ -164,14 +164,14 @@ impl Aarch64UefiPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
         use crate::crabefi::UefiLaunchConfig;
-        use fstart_stage::fixed_helpers::MemoryMappedUefiBoot;
+        use fstart_stage::fixed_helpers::MemoryMappedPayload;
 
         let (description, placement) = (handoff.description, handoff.placement);
         let Some(ram) = description.ram() else {
             fstart_log::error!("AArch64 UEFI payload: no RAM described");
             fstart_arch::aarch64::halt();
         };
-        let mut boot = MemoryMappedUefiBoot::new(
+        let mut boot = MemoryMappedPayload::new(
             description.firmware.base,
             description.firmware.size as usize,
             description.device_tree.unwrap_or(0),
@@ -251,11 +251,11 @@ impl Riscv64UefiPayload {
     /// Load OpenSBI, then ask it to resume the board-selected S-mode entry.
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
-        use fstart_stage::fixed_helpers::MemoryMappedUefiBoot;
+        use fstart_stage::fixed_helpers::MemoryMappedPayload;
 
         let (description, placement) = (handoff.description, handoff.placement);
         let dtb_addr = fstart_arch::riscv64::boot_dtb_addr();
-        let mut boot = MemoryMappedUefiBoot::new(
+        let mut boot = MemoryMappedPayload::new(
             description.firmware.base,
             description.firmware.size as usize,
             dtb_addr,
@@ -366,7 +366,7 @@ impl X86LinuxPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
         let description = handoff.description;
-        use fstart_stage::fixed_helpers::MemoryMappedLinuxBoot;
+        use fstart_stage::fixed_helpers::MemoryMappedPayload;
 
         let Some(manifest_bytes) = fstart_core::services::ffs_context::read_verified_asset(
             fstart_core::payload_manifest::X86_LINUX_MANIFEST_ASSET,
@@ -391,7 +391,7 @@ impl X86LinuxPayload {
             context.image_base,
             context.image_size
         );
-        let mut boot = MemoryMappedLinuxBoot::new(context.image_base, media_size, 0);
+        let mut boot = MemoryMappedPayload::new(context.image_base, media_size, 0);
         if boot.mount().is_err() {
             halt_x86_linux("boot media mount failed");
         }
