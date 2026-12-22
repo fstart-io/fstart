@@ -21,10 +21,6 @@ register_bitfields! [u32,
         PERFORMANCE_COUNTER_DISABLE OFFSET(0) NUMBITS(1) [],
         RAW OFFSET(0) NUMBITS(32) []
     ],
-    /// Function Disable 2 / TC lockdown register.
-    pub FD2_REG [
-        TCLOCKDN OFFSET(31) NUMBITS(1) []
-    ],
     /// Clock-gating control.
     pub CG_REG [
         PCIE_ROOT_PORT_STATIC OFFSET(0) NUMBITS(1) [],
@@ -39,12 +35,6 @@ register_bitfields! [u32,
     ],
     pub CIR_2034_REG [
         FIELD_19_16 OFFSET(16) NUMBITS(4) []
-    ],
-    /// LPC ETR3 reset-control register.
-    pub ETR3_REG [
-        CWORWRE OFFSET(18) NUMBITS(1) [],
-        CF9GR OFFSET(20) NUMBITS(1) [],
-        CF9LOCK OFFSET(31) NUMBITS(1) []
     ],
 ];
 
@@ -107,19 +97,10 @@ register_bitfields! [u8,
         MIN_SLP_S4_ASSERT OFFSET(3) NUMBITS(1) [],
         SLP_S3_STRETCH OFFSET(4) NUMBITS(2) []
     ],
-    /// LPC GEN_PMCON_LOCK register.
-    pub GEN_PMCON_LOCK_REG [
-        ACPI_BASE_LOCK OFFSET(1) NUMBITS(1) [],
-        SLP_STR_POL_LOCK OFFSET(2) NUMBITS(1) []
-    ],
     /// Other Interrupt Control.
     pub OIC_REG [
         AEN OFFSET(0) NUMBITS(1) [],
         OAEN OFFSET(1) NUMBITS(1) []
-    ],
-    /// Function Disable SUS Well byte used during final lockdown.
-    pub FDSW8 [
-        LOCK OFFSET(7) NUMBITS(1) []
     ],
     pub PCIE_TUNING8 [
         BIT7 OFFSET(7) NUMBITS(1) []
@@ -135,8 +116,6 @@ register_structs! {
         (0x001c => pub v1cap: MmioReadWrite<u32>),
         (0x0020 => pub v1ctl: MmioReadWrite<u32>),
         (0x0024 => _reserved_dmi1),
-        (0x0050 => pub fd2: MmioReadWrite<u32, FD2_REG::Register>),
-        (0x0054 => _reserved0),
         (0x0088 => pub cir1: MmioReadWrite<u32>),
         (0x008c => _reserved1),
         (0x0104 => pub esd: MmioReadWrite<u32>),
@@ -181,8 +160,6 @@ register_structs! {
         (0x2028 => _reserved8),
         (0x2034 => pub cir_2034: MmioReadWrite<u32, CIR_2034_REG::Register>),
         (0x2038 => _reserved9),
-        (0x21a4 => pub cir_21a4: MmioReadWrite<u32>),
-        (0x21a8 => _reserved10),
         (0x3020 => pub spi: MmioReadWrite<u16, SPI_REG::Register>),
         (0x3022 => pub spi_ctrl: MmioReadWrite<u16, SPI_CTRL_REG::Register>),
         (0x3024 => pub spi_addr: MmioReadWrite<u32>),
@@ -213,8 +190,7 @@ register_structs! {
         (0x3414 => _reserved15),
         (0x3418 => pub fd: MmioReadWrite<u32, FD_REG::Register>),
         (0x341c => pub cg: MmioReadWrite<u32, CG_REG::Register>),
-        (0x3420 => pub fdsw8: MmioReadWrite<u8, FDSW8::Register>),
-        (0x3421 => _reserved16),
+        (0x3420 => _reserved16),
         (0x3430 => pub cir8: MmioReadWrite<u32, CIR8_REG::Register>),
         (0x3434 => _reserved17),
         (0x3e08 => pub port_3e08: MmioReadWrite<u16, PCIE_TUNING16::Register>),
@@ -250,10 +226,6 @@ pci_type0_config! {
         (0xa2 => _reserved_lpc4),
         (0xa4 => pub gen_pmcon_3: MmioReadWrite<u8, GEN_PMCON_3_REG::Register>),
         (0xa5 => _reserved_lpc5),
-        (0xa6 => pub gen_pmcon_lock: MmioReadWrite<u8, GEN_PMCON_LOCK_REG::Register>),
-        (0xa7 => _reserved_lpc6),
-        (0xac => pub etr3: MmioReadWrite<u32, ETR3_REG::Register>),
-        (0xb0 => _reserved_lpc7),
         (0x1000 => @END),
     }
 }

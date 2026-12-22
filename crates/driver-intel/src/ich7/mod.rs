@@ -81,6 +81,8 @@ pub mod ich7 {
     pub const HDA_FUNC: u8 = 0;
     /// HD Audio memory BAR (16 KiB, 64-bit capable).
     pub const HDA_BAR0: u16 = 0x10;
+    /// HD Audio PCIe Device Capabilities (32-bit).
+    pub const HDA_DEVCAP: u16 = 0x74;
     /// SATA: bus 0, dev 0x1f, func 2.
     pub const SATA_DEV: u8 = 0x1f;
     pub const SATA_FUNC: u8 = 2;
@@ -165,11 +167,6 @@ pub const HPET: fstart_arch::x86::hpet::Hpet =
 // PM register offsets and bit definitions live in the shared
 // fstart-pmio-ich crate.  Import the ones used locally.
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
-
-// ETR3 register (LPC dev 0x1F func 0)
-const ETR3: u16 = 0xAC;
-const ETR3_CF9GR: u32 = 1 << 20;
-const ETR3_CWORWRE: u32 = 1 << 18;
 
 // GPIO register offsets now live in the shared fstart-gpio-ich crate.
 
@@ -935,10 +932,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         IntelIch7::finalize(self);
         Ok(())
     }
-
-    fn system_reset(&self, hard: bool) -> ! {
-        IntelIch7::system_reset(self, hard)
-    }
 }
 
 impl IntelIch7 {
@@ -1509,39 +1502,16 @@ impl IntelIch7 {
         fstart_log::info!("intel-ich7: platform lockdown complete");
     }
 
-    /// Enhanced platform lockdown (from coreboot `finalize.c`).
+    /// Lock the platform before the payload runs.
     ///
-    /// Performs additional lockdown beyond [`lockdown`](Self::lockdown):
-    /// TC Lockdown, Function Disable SUS Well lock, ETR3 CF9 lock,
-    /// GEN_PMCON lock bits, R/WO register lock.
+    /// ICH7 and NM10 have none of the PCH locks: no TCLOCKDN (RCBA 0x50 is part
+    /// of the VC1 port arbitration table), FDSW, GEN_PMCON_LOCK or ETR3.
     pub fn finalize(&self) {
-        let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
-        let lpc = self.lpc_regs();
-
-        // Run basic lockdown first.
         self.lockdown();
 
-        // TCLOCKDN: TC Lockdown.
-        rcba.regs().fd2.modify(FD2_REG::TCLOCKDN::SET);
-
-        // Function Disable SUS Well Lockdown.
-        rcba.regs().fdsw8.modify(FDSW8::LOCK::SET);
-
-        // GEN_PMCON_LOCK: ACPI base lock + SLP_STR policy lock.
-        lpc.gen_pmcon_lock.modify(
-            GEN_PMCON_LOCK_REG::ACPI_BASE_LOCK::SET + GEN_PMCON_LOCK_REG::SLP_STR_POL_LOCK::SET,
-        );
-
-        // ETR3: clear CF9 global reset, set CF9 lock.
-        lpc.etr3
-            .modify(ETR3_REG::CF9GR::CLEAR + ETR3_REG::CF9LOCK::SET);
-
-        // R/WO register lock (read-then-write-back).
-        rcba.regs().cir_21a4.set(rcba.regs().cir_21a4.get());
-        // HDA R/WO register.
-        let hda_dev = ecam::EcamDevice::new(0, 0x1B, 0);
-        let hda_rwo = hda_dev.read32(0x74);
-        hda_dev.write32(0x74, hda_rwo);
+        // The acceptable L0s/L1 latencies are write-once: write them back.
+        let hda = ecam::EcamDevice::new(0, ich7::HDA_DEV, ich7::HDA_FUNC);
+        hda.write32(ich7::HDA_DEVCAP, hda.read32(ich7::HDA_DEVCAP));
 
         fstart_log::info!("intel-ich7: finalize complete");
     }
@@ -1560,35 +1530,6 @@ impl IntelIch7 {
     #[must_use]
     pub const fn smi(&self) -> crate::southbridge::smi::IchSmi {
         crate::southbridge::smi::IchSmi::new(self.pm.base(), crate::southbridge::smi::ICH7_GPE0)
-    }
-
-    // -----------------------------------------------------------------------
-    // System reset (from reset.c + me.c)
-    // -----------------------------------------------------------------------
-
-    /// Clear ICH7's sticky global-reset state, then use the shared CF9 reset.
-    pub fn system_reset(&self, hard: bool) -> ! {
-        // Ensure CF9GR is cleared (no global reset).
-        let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
-        let etr3 = lpc.read32(ETR3);
-        lpc.write32(ETR3, (etr3 & !ETR3_CF9GR) & !ETR3_CWORWRE);
-        fstart_arch::x86::boot::system_reset(hard)
-    }
-
-    /// Configure CF9 for global reset (ME reset).
-    ///
-    /// Sets ETR3.CF9GR so the next CF9 write triggers a full platform
-    /// reset including ME.  Ported from coreboot `set_global_reset()`.
-    pub fn set_global_reset(&self, enable: bool) {
-        let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
-        let mut etr3 = lpc.read32(ETR3);
-        etr3 &= !ETR3_CWORWRE;
-        if enable {
-            etr3 |= ETR3_CF9GR;
-        } else {
-            etr3 &= !ETR3_CF9GR;
-        }
-        lpc.write32(ETR3, etr3);
     }
 
     // -----------------------------------------------------------------------
