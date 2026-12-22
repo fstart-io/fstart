@@ -146,7 +146,7 @@ pub static T61_PLATFORM: Gm965Ich8Platform = Gm965Ich8Config::new()
     })
     .usb(UsbConfig {
         ehci: [true; 2],
-        uhci: [true; 6],
+        uhci: [true; 5],
     })
     // W25X32: opcode 0x20, 4 KiB blocks. SST-equipped boards need 0x2009.
     .spi_vscc(0x2005)

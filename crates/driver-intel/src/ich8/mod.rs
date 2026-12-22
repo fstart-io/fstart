@@ -49,12 +49,6 @@ pub mod ich8 {
     /// PCH and Bay Trail.
     pub const EHCI1: u8 = fstart_pci::devfn(EHCI1_DEV, EHCI1_FUNC);
     pub const EHCI2: u8 = fstart_pci::devfn(EHCI2_DEV, EHCI2_FUNC);
-    pub const USB1: u8 = fstart_pci::devfn(0x1d, 0);
-    pub const USB2: u8 = fstart_pci::devfn(0x1d, 1);
-    pub const USB3: u8 = fstart_pci::devfn(0x1d, 2);
-    pub const USB4: u8 = fstart_pci::devfn(0x1a, 0);
-    pub const USB5: u8 = fstart_pci::devfn(0x1a, 1);
-    pub const USB6: u8 = fstart_pci::devfn(0x1a, 2);
 
     /// Root port `port` (1-based, as the firmware names them).
     pub const fn root_port(port: u8) -> u8 {
@@ -83,6 +77,14 @@ pub mod ich8 {
     pub const EHCI1_DEV: u8 = 0x1d;
     pub const EHCI1_FUNC: u8 = 7;
     pub const UHCI2_DEV: u8 = 0x1a;
+    /// The five UHCI controllers, in the order of the `uhci` config flags.
+    pub const UHCI: [(u8, u8); 5] = [
+        (UHCI1_DEV, 0),
+        (UHCI1_DEV, 1),
+        (UHCI1_DEV, 2),
+        (UHCI2_DEV, 0),
+        (UHCI2_DEV, 1),
+    ];
     pub const EHCI2_DEV: u8 = 0x1a;
     pub const EHCI2_FUNC: u8 = 7;
 
@@ -241,7 +243,7 @@ pub use crate::southbridge::options::SataMode;
 #[derive(Debug, Clone, Copy)]
 pub struct UsbConfig {
     pub ehci: [bool; 2],
-    pub uhci: [bool; 6],
+    pub uhci: [bool; ich8::UHCI.len()],
 }
 
 pub use crate::southbridge::lpc::{
@@ -538,14 +540,6 @@ impl IntelIch8 {
     }
 
     fn setup_dmi(&self) {
-        const VC1_PAT: [u8; 64] = [
-            0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ];
-
         let rcba = self.rcba();
         rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
         rcba.regs().cir1.set(0x0010_9000);
@@ -562,7 +556,7 @@ impl IntelIch8 {
         rcba.regs().v1ctl.modify(VCTL::TC_MAP.val(0x40));
         rcba.regs().v0ctl.modify(VCTL::TC_MAP.val(0));
         rcba.regs().v1ctl.modify(VCTL::VC_ARB_SELECT.val(4));
-        for (i, val) in VC1_PAT.iter().enumerate() {
+        for (i, val) in ich::VC1_PAT.iter().enumerate() {
             rcba.regs().pat[i].set(*val);
         }
         rcba.regs().v1ctl.modify(VCTL::VC_NEGOTIATION_PENDING::SET);
@@ -975,8 +969,7 @@ impl IntelIch8 {
         if usb.ehci[1] {
             self.ehci_init_controller(ich8::EHCI2_DEV, ich8::EHCI2_FUNC);
         }
-        const UHCI: [(u8, u8); 5] = [(0x1d, 0), (0x1d, 1), (0x1d, 2), (0x1a, 0), (0x1a, 1)];
-        ich::enable_uhci_controllers(&UHCI, &usb.uhci);
+        ich::enable_uhci_controllers(&ich8::UHCI, &usb.uhci);
         fstart_log::info!("intel-ich8: USB init complete");
     }
 
@@ -1076,8 +1069,7 @@ impl IntelIch8 {
         fd.set(Fd::TTD, self.config.disable_thermal);
         match self.config.usb {
             Some(usb) => {
-                const UHCI: [(u8, u8); 5] = [(0x1d, 0), (0x1d, 1), (0x1d, 2), (0x1a, 0), (0x1a, 1)];
-                for (idx, (dev, func)) in UHCI.iter().copied().enumerate() {
+                for (idx, (dev, func)) in ich8::UHCI.iter().copied().enumerate() {
                     if !usb.uhci[idx] {
                         fd |= Self::usb_fd_bit(dev, func);
                     }
@@ -1118,8 +1110,7 @@ impl IntelIch8 {
             Self::clear_pci_command(ich8::THERMAL_DEV, ich8::THERMAL_FUNC);
         }
         if let Some(usb) = self.config.usb {
-            const UHCI: [(u8, u8); 5] = [(0x1d, 0), (0x1d, 1), (0x1d, 2), (0x1a, 0), (0x1a, 1)];
-            for (idx, (dev, func)) in UHCI.iter().copied().enumerate() {
+            for (idx, (dev, func)) in ich8::UHCI.iter().copied().enumerate() {
                 if !usb.uhci[idx] {
                     Self::clear_pci_command(dev, func);
                 }

@@ -230,7 +230,7 @@ pub static X61_PLATFORM: Gm965Ich8Platform = Gm965Ich8Config::new()
     })
     .usb(UsbConfig {
         ehci: [true, true],
-        uhci: [true, true, true, true, true, true],
+        uhci: [true; 5],
     })
     .hda_verb(
         0x11d4_1984,

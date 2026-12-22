@@ -142,20 +142,15 @@ impl SouthbridgeAcpi for IntelIch8 {
         ));
 
         body.extend_from_slice(&acpi_fragments::hda_node(ich8::HDA));
-        // UHCI controllers 1-3 live on device 0x1D, 4-6 on device 0x1A
-        // (coreboot i82801ix usb.asl): device 0x1D has no function 3.
-        for (function, name) in [
-            ich8::USB1,
-            ich8::USB2,
-            ich8::USB3,
-            ich8::USB4,
-            ich8::USB5,
-            ich8::USB6,
-        ]
-        .into_iter()
-        .zip(["USB1", "USB2", "USB3", "USB4", "USB5", "USB6"])
+        for ((dev, func), name) in ich8::UHCI
+            .into_iter()
+            .zip(["USB1", "USB2", "USB3", "USB4", "USB5"])
         {
-            body.extend_from_slice(&acpi_fragments::uhci_node(name, function, 3));
+            body.extend_from_slice(&acpi_fragments::uhci_node(
+                name,
+                fstart_pci::devfn(dev, func),
+                3,
+            ));
         }
         body.extend_from_slice(&acpi_fragments::ehci_node("EHC1", ich8::EHCI1, 13, 6));
         body.extend_from_slice(&acpi_fragments::ehci_node("EHC2", ich8::EHCI2, 13, 6));
@@ -234,12 +229,17 @@ mod tests {
         let aml = south.dsdt_aml(&CONFIG, &AcpiPath::SB.child("PCI0"));
 
         let has_adr = |adr: u32| aml.windows(10).any(|window| window == adr_name_aml(adr));
-        // Coreboot i82801ix: USB1-3 on device 0x1D, USB4-6 on 0x1A.
-        for function in 0..3u32 {
-            assert!(has_adr(0x001D_0000 | function), "missing 0:1D.{function}");
-            assert!(has_adr(0x001A_0000 | function), "missing 0:1A.{function}");
+        for adr in [
+            0x001D_0000,
+            0x001D_0001,
+            0x001D_0002,
+            0x001A_0000,
+            0x001A_0001,
+        ] {
+            assert!(has_adr(adr), "missing _ADR {adr:#010x}");
         }
-        // Device 0x1D has no function 3 on ICH8; USB4 is at 0:1A.0.
+        // ICH8 has five UHCI controllers; ICH9 adds the sixth at 0:1A.2.
+        assert!(!has_adr(0x001A_0002), "0:1A.2 does not exist on ICH8");
         assert!(!has_adr(0x001D_0003), "0:1D.3 does not exist on ICH8");
     }
 }
