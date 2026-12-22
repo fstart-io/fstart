@@ -419,12 +419,8 @@ impl Resolved {
             let Some(path) = path else {
                 return Err(format!("{name} input does not match selected plan"));
             };
-            let size = fs::metadata(&path)
-                .map_err(|e| format!("{name} {}: {e}", path.display()))?
-                .len();
-            if size == 0 || size > input.capacity {
-                return Err(format!("{name} input is empty or exceeds its reservation"));
-            }
+            let data = fs::read(&path).map_err(|e| format!("{name} {}: {e}", path.display()))?;
+            self.plan.check_input(input, &data)?;
             bound.insert(name.clone(), path);
         }
         Ok(bound)

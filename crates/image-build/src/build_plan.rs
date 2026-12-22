@@ -1,6 +1,7 @@
 //! Concrete host execution contract. Platforms choose policy before emitting it.
 //! This is transport, not a board-authored workflow or hardware lifecycle DSL.
 use crate::plan::Span;
+use fstart_core::PayloadKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -931,6 +932,34 @@ impl BuildPlan {
         Ok(())
     }
 
+    /// Check that `data` fits the capacity of `input`. Of an ELF payload only
+    /// the loadable segments reach the image, so debug information and
+    /// symbols do not count.
+    pub fn check_input(&self, input: &InputFile, data: &[u8]) -> Result<(), String> {
+        let flattened = input.name == "kernel"
+            && self.images.iter().any(|step| match &step.operation {
+                ImageOperation::Ffs(ffs) => ffs.payload.as_ref().is_some_and(|payload| {
+                    matches!(
+                        payload.kind,
+                        PayloadKind::CustomElf { .. } | PayloadKind::Coreboot { .. }
+                    )
+                }),
+                _ => false,
+            });
+        let size = if flattened && !data.is_empty() {
+            crate::elf_flat::flatten(data)
+                .map_err(|e| format!("{} input: {e}", input.name))?
+                .data
+                .len()
+        } else {
+            data.len()
+        };
+        if size == 0 || size as u64 > input.capacity {
+            return Err(format!("{} input is empty or exceeds capacity", input.name));
+        }
+        Ok(())
+    }
+
     /// External files a caller may bind by name (`--input NAME=PATH`):
     /// each one an input of an image step the plan has.
     pub fn validate_input_bindings(&self) -> Result<(), String> {
@@ -1361,5 +1390,35 @@ mod tests {
                 .unwrap_err()
                 .contains("cycle")
         );
+    }
+
+    #[test]
+    fn elf_payloads_are_measured_by_what_reaches_the_image() {
+        let mut elf = crate::elf_flat::tests::elf32(0x8000_0000, &[1; 64], 128);
+        elf.resize(4096, 0);
+        let input = InputFile {
+            name: "kernel".into(),
+            default: None,
+            capacity: 64,
+        };
+        let mut plan = fixture();
+        assert!(plan.check_input(&input, &elf).is_err());
+        let ffs = (plan.images.iter_mut())
+            .find_map(|step| match &mut step.operation {
+                ImageOperation::Ffs(ffs) => Some(ffs),
+                _ => None,
+            })
+            .unwrap();
+        ffs.payload = Some(fstart_core::elf_payload(
+            fstart_core::ffs::Compression::None,
+        ));
+        plan.check_input(&input, &elf).unwrap();
+        let tight = InputFile {
+            capacity: 63,
+            ..input.clone()
+        };
+        assert!(plan.check_input(&tight, &elf).is_err());
+        assert!(plan.check_input(&input, &[]).is_err());
+        assert!(plan.check_input(&input, b"not an ELF").is_err());
     }
 }

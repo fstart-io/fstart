@@ -100,12 +100,12 @@ fn flatten_for<Elf: FileHeader>(elf_data: &[u8]) -> Result<FlatImage, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::flatten;
 
     /// A little-endian ELF32 executable with one `PT_LOAD` segment of
     /// `data` at `paddr`, `memsz` bytes in memory, entered at `paddr`.
-    fn elf32(paddr: u32, data: &[u8], memsz: u32) -> Vec<u8> {
+    pub(crate) fn elf32(paddr: u32, data: &[u8], memsz: u32) -> Vec<u8> {
         let mut elf = vec![0x7F, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         for half in [2u16, 40] {
             elf.extend(half.to_le_bytes());

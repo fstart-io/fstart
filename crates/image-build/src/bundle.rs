@@ -283,9 +283,7 @@ impl Bundle {
             let input = (manifest.inputs.iter())
                 .find(|i| i.name == *name)
                 .ok_or_else(|| format!("unknown input {name}"))?;
-            if bytes.is_empty() || bytes.len() as u64 > input.capacity {
-                return Err(format!("{name} is empty or exceeds capacity"));
-            }
+            manifest.plan.check_input(input, bytes)?;
             let path = Path::new("/inputs").join(name);
             files.write(&path, bytes)?;
             // A step that reads the input where its default lies (a board
