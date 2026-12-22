@@ -1,8 +1,10 @@
 //! Shared ICH8/ICH9 southbridge helpers: IFD SPIBAR descriptor inspection,
-//! PCIe root-port slot/ASPM setup, PCI-to-PCI bridge init, and legacy DMA.
+//! PCIe root-port slot/ASPM setup, PCI-to-PCI bridge init, SATA tuning, and
+//! legacy DMA.
 
+use fstart_core::indexed::Indexed;
 use fstart_core::memory::{FlashLayout, IntelIfdFlashLayout, IntelIfdRegion};
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, MmioRegister};
 use fstart_core::services::{FirmwareImage, FirmwareWindow, ServiceError};
 use fstart_pci::ecam;
 use fstart_pci::{PCI_COMMAND_BITS, PCI_EXPRESS_CAPABILITIES, PciType0Config, PciType1Config};
@@ -441,6 +443,139 @@ pub(crate) fn init_pci_bridge() {
     bridge_regs
         .secondary_status_raw
         .set(bridge_regs.secondary_status_raw.get());
+}
+
+register_bitfields! [u32,
+    /// SATA index 0x18, 32-bit. `GENx_TX1`/`GENx_TX2` are a port's "Gen x TX
+    /// Initialization Field 1/2" in the ICH9 documentation. The ICH8 datasheet
+    /// only gives register values, which fit the same layout.
+    ///
+    /// ICH8 wants bit 9 set, which it is out of reset.
+    SIR18 [
+        P0_GEN2_TX1 OFFSET(0) NUMBITS(3) [],
+        P1_GEN2_TX1 OFFSET(3) NUMBITS(3) [],
+        INIT OFFSET(6) NUMBITS(3) []
+    ],
+    /// SATA index 0x84, 32-bit.
+    SIR84 [
+        P2_GEN2_TX1 OFFSET(0) NUMBITS(3) [],
+        P3_GEN2_TX1 OFFSET(3) NUMBITS(3) []
+    ],
+    /// SATA index 0x88, 32-bit.
+    SIR88 [
+        P0_GEN1_TX2 OFFSET(0) NUMBITS(3) [],
+        P1_GEN1_TX2 OFFSET(3) NUMBITS(3) [],
+        P2_GEN1_TX2 OFFSET(8) NUMBITS(3) [],
+        P3_GEN1_TX2 OFFSET(11) NUMBITS(3) [],
+        P0_GEN2_TX2 OFFSET(16) NUMBITS(3) [],
+        P1_GEN2_TX2 OFFSET(19) NUMBITS(3) [],
+        P2_GEN2_TX2 OFFSET(24) NUMBITS(3) [],
+        P3_GEN2_TX2 OFFSET(27) NUMBITS(3) []
+    ],
+    /// SATA index 0x8c, 32-bit.
+    SIR8C [
+        INIT OFFSET(0) NUMBITS(16) [],
+        P0_GEN1_TX1 OFFSET(16) NUMBITS(3) [],
+        P1_GEN1_TX1 OFFSET(19) NUMBITS(3) [],
+        P2_GEN1_TX1 OFFSET(24) NUMBITS(3) [],
+        P3_GEN1_TX1 OFFSET(27) NUMBITS(3) []
+    ],
+    /// SATA index 0xa0, 32-bit.
+    SIRA0 [
+        P4_GEN2_TX1 OFFSET(0) NUMBITS(3) [],
+        P5_GEN2_TX1 OFFSET(3) NUMBITS(3) []
+    ],
+    /// SATA index 0xa8, 32-bit.
+    SIRA8 [
+        P4_GEN1_TX2 OFFSET(0) NUMBITS(3) [],
+        P5_GEN1_TX2 OFFSET(3) NUMBITS(3) [],
+        P4_GEN2_TX2 OFFSET(16) NUMBITS(3) [],
+        P5_GEN2_TX2 OFFSET(19) NUMBITS(3) []
+    ],
+    /// SATA index 0xac, 32-bit.
+    SIRAC [
+        INIT OFFSET(0) NUMBITS(16) [],
+        P4_GEN1_TX1 OFFSET(16) NUMBITS(3) [],
+        P5_GEN1_TX1 OFFSET(19) NUMBITS(3) []
+    ]
+];
+
+/// SATA PCI 0xa0, 8-bit: selects the indexed register.
+const SATA_SIDX: u16 = 0xa0;
+/// SATA PCI 0xa4, 32-bit: data of the selected register.
+const SATA_SDAT: u16 = 0xa4;
+
+/// Indexed SATA register `index`, accessed from byte `byte` on.
+///
+/// Not [`super::ahci::sir`], which writes a 32-bit index.
+fn sata_indexed<D: tock_registers::UIntLike, R: RegisterLongName>(
+    sata: ecam::EcamDevice,
+    index: u8,
+    byte: u16,
+) -> Indexed<MmioRegister<u8>, MmioRegister<D>, R> {
+    // SAFETY: southbridge init owns the pair, and every access selects its
+    // register first.
+    unsafe {
+        Indexed::new(
+            sata.register(SATA_SIDX),
+            sata.register(SATA_SDAT + byte),
+            index,
+        )
+    }
+}
+
+/// SATA transmitter settings that differ between chipsets.
+pub(crate) struct SataTx {
+    /// `GEN1_TX1` of every port.
+    pub gen1_tx1: u32,
+    /// `GEN1_TX2` of every port.
+    pub gen1_tx2: u32,
+    /// Whether the settings of ports 2 and 3 exist.
+    pub ports_2_3: bool,
+}
+
+/// Program the SATA transmitters.
+pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, tx: SataTx) {
+    sata_indexed::<u32, SIR18::Register>(sata, 0x18, 0)
+        .modify(SIR18::INIT.val(0) + SIR18::P1_GEN2_TX1.val(3) + SIR18::P0_GEN2_TX1.val(3));
+    // 0x28, 0x40, 0x78 and 0x94 take fixed values, with no per-port fields.
+    sata_indexed::<u32, ()>(sata, 0x28, 0).set(0x00cc_2080);
+    sata_indexed::<u8, ()>(sata, 0x40, 2).set(0x22);
+    sata_indexed::<u8, ()>(sata, 0x78, 2).set(0x22);
+
+    let mut sir88 = SIR88::P1_GEN2_TX2.val(4)
+        + SIR88::P0_GEN2_TX2.val(4)
+        + SIR88::P1_GEN1_TX2.val(tx.gen1_tx2)
+        + SIR88::P0_GEN1_TX2.val(tx.gen1_tx2);
+    let mut sir8c = SIR8C::P1_GEN1_TX1.val(tx.gen1_tx1)
+        + SIR8C::P0_GEN1_TX1.val(tx.gen1_tx1)
+        + SIR8C::INIT.val(0x00aa);
+    if tx.ports_2_3 {
+        sata_indexed::<u32, SIR84::Register>(sata, 0x84, 0)
+            .modify(SIR84::P3_GEN2_TX1.val(3) + SIR84::P2_GEN2_TX1.val(3));
+        sir88 += SIR88::P3_GEN2_TX2.val(4)
+            + SIR88::P2_GEN2_TX2.val(4)
+            + SIR88::P3_GEN1_TX2.val(tx.gen1_tx2)
+            + SIR88::P2_GEN1_TX2.val(tx.gen1_tx2);
+        sir8c += SIR8C::P3_GEN1_TX1.val(tx.gen1_tx1) + SIR8C::P2_GEN1_TX1.val(tx.gen1_tx1);
+    }
+    sata_indexed::<u32, SIR88::Register>(sata, 0x88, 0).modify(sir88);
+    sata_indexed::<u32, SIR8C::Register>(sata, 0x8c, 0).modify(sir8c);
+
+    sata_indexed::<u32, ()>(sata, 0x94, 0).set(0x0000_0022);
+    sata_indexed::<u32, SIRA0::Register>(sata, 0xa0, 0)
+        .modify(SIRA0::P5_GEN2_TX1.val(3) + SIRA0::P4_GEN2_TX1.val(3));
+    sata_indexed::<u32, SIRA8::Register>(sata, 0xa8, 0).modify(
+        SIRA8::P5_GEN2_TX2.val(4)
+            + SIRA8::P4_GEN2_TX2.val(4)
+            + SIRA8::P5_GEN1_TX2.val(tx.gen1_tx2)
+            + SIRA8::P4_GEN1_TX2.val(tx.gen1_tx2),
+    );
+    sata_indexed::<u32, SIRAC::Register>(sata, 0xac, 0).modify(
+        SIRAC::P5_GEN1_TX1.val(tx.gen1_tx1)
+            + SIRAC::P4_GEN1_TX1.val(tx.gen1_tx1)
+            + SIRAC::INIT.val(0x000a),
+    );
 }
 
 /// Clear I/O, memory, and bus-master enables on a bus-0 PCI device before

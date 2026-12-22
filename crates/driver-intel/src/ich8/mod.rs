@@ -187,8 +187,6 @@ pub mod ich8 {
     pub const SATA_MAP: u16 = 0x90;
     pub const SATA_PCS: u16 = 0x92;
     pub const SATA_CLK: u16 = 0x94;
-    pub const SATA_SIDX: u16 = 0xa0;
-    pub const SATA_SDAT: u16 = 0xa4;
 
     pub const EHCI_INTEL_FCREG: u16 = 0xfc;
 
@@ -774,19 +772,6 @@ impl IntelIch8 {
             ));
     }
 
-    fn sata_indexed_write32(&self, idx: u8, val: u32) {
-        let sata = ecam::EcamDevice::new(0, ich8::SATA_DEV, ich8::SATA_FUNC);
-        sata.write8(ich8::SATA_SIDX, idx);
-        sata.write32(ich8::SATA_SDAT, val);
-    }
-
-    fn sata_indexed_rmw32(&self, idx: u8, clear: u32, set: u32) {
-        let sata = ecam::EcamDevice::new(0, ich8::SATA_DEV, ich8::SATA_FUNC);
-        sata.write8(ich8::SATA_SIDX, idx);
-        let val = sata.read32(ich8::SATA_SDAT);
-        sata.write32(ich8::SATA_SDAT, (val & !clear) | set);
-    }
-
     fn sata_enable_ahci_mmap(&self, sata: &SataConfig, is_mobile: bool, abar: usize) {
         use crate::southbridge::ahci::{AhciRegs, CAP, GHC, PXCMD, VSP};
         let port_mask = if is_mobile { 0x07 } else { 0x3f };
@@ -816,54 +801,6 @@ impl IntelIch8 {
             }
             regs.cmd.set(cmd.get());
         }
-    }
-
-    fn sata_program_indexed(&self, is_mobile: bool) {
-        self.sata_indexed_rmw32(0x18, (7 << 6) | (7 << 3) | 7, (3 << 3) | 3);
-        self.sata_indexed_write32(0x28, 0x00cc_2080);
-        let sata = ecam::EcamDevice::new(0, ich8::SATA_DEV, ich8::SATA_FUNC);
-        sata.write8(ich8::SATA_SIDX, 0x40);
-        sata.write8(ich8::SATA_SDAT + 2, 0x22);
-        sata.write8(ich8::SATA_SIDX, 0x78);
-        sata.write8(ich8::SATA_SDAT + 2, 0x22);
-        if !is_mobile {
-            self.sata_indexed_rmw32(0x84, (7 << 3) | 7, (3 << 3) | 3);
-        }
-        let desktop_88_clear_set = if is_mobile {
-            (0, 0)
-        } else {
-            (
-                (7 << 27) | (7 << 24) | (7 << 11) | (7 << 8),
-                (4 << 27) | (4 << 24) | (2 << 11) | (2 << 8),
-            )
-        };
-        self.sata_indexed_rmw32(
-            0x88,
-            desktop_88_clear_set.0 | (7 << 19) | (7 << 16) | (7 << 3) | 7,
-            desktop_88_clear_set.1 | (4 << 19) | (4 << 16) | (2 << 3) | 2,
-        );
-        let desktop_8c_clear_set = if is_mobile {
-            (0, 0)
-        } else {
-            ((7 << 27) | (7 << 24), (2 << 27) | (2 << 24))
-        };
-        self.sata_indexed_rmw32(
-            0x8c,
-            desktop_8c_clear_set.0 | (7 << 19) | (7 << 16) | 0xffff,
-            desktop_8c_clear_set.1 | (2 << 19) | (2 << 16) | 0x00aa,
-        );
-        self.sata_indexed_write32(0x94, 0x0000_0022);
-        self.sata_indexed_rmw32(0xa0, (7 << 3) | 7, (3 << 3) | 3);
-        self.sata_indexed_rmw32(
-            0xa8,
-            (7 << 19) | (7 << 16) | (7 << 3) | 7,
-            (4 << 19) | (4 << 16) | (2 << 3) | 2,
-        );
-        self.sata_indexed_rmw32(
-            0xac,
-            (7 << 19) | (7 << 16) | 0xffff,
-            (2 << 19) | (2 << 16) | 0x000a,
-        );
     }
 
     /// Select the SATA controller mode before the bus scan (coreboot
@@ -940,7 +877,15 @@ impl IntelIch8 {
                 }
             }
         }
-        self.sata_program_indexed(is_mobile);
+        // The same on mobile parts: ICH8M has a port 2.
+        ich::sata_program_indexed(
+            sata,
+            ich::SataTx {
+                gen1_tx1: 1,
+                gen1_tx2: 4,
+                ports_2_3: true,
+            },
+        );
         fstart_log::info!("intel-ich8: SATA init complete ports={:#x}", ports as u32);
     }
 
