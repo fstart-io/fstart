@@ -259,51 +259,6 @@ pub struct A20DramcConfig {
     pub active_windowing: bool,
 }
 
-impl A20DramcConfig {
-    /// Construct static A20 DDR3 policy.
-    #[must_use]
-    // The parameters of a board's DRAM, in the order of the vendor's table.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one argument per DRAM parameter of the board"
-    )]
-    pub const fn new(
-        clock: u32,
-        mbus_clock: u32,
-        zq: u32,
-        odt_en: bool,
-        cas: u32,
-        tpr0: u32,
-        tpr1: u32,
-        tpr2: u32,
-        tpr3: u32,
-        tpr4: u32,
-        emr1: u32,
-        emr2: u32,
-        emr3: u32,
-        dqs_gating_delay: u32,
-        active_windowing: bool,
-    ) -> Self {
-        Self {
-            clock,
-            mbus_clock,
-            zq,
-            odt_en,
-            cas,
-            tpr0,
-            tpr1,
-            tpr2,
-            tpr3,
-            tpr4,
-            emr1,
-            emr2,
-            emr3,
-            dqs_gating_delay,
-            active_windowing,
-        }
-    }
-}
-
 // ===================================================================
 // Driver struct
 // ===================================================================

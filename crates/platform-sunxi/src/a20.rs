@@ -251,23 +251,23 @@ pub use stage::{A20BootMedia, bootblock, main_stage};
 mod tests {
     use super::*;
 
-    const DRAM: A20DramcConfig = A20DramcConfig::new(
-        432,
-        0,
-        123,
-        false,
-        6,
-        0x3092_6692,
-        0x1090,
-        0x0001_a0c8,
-        0,
-        0,
-        4,
-        0,
-        0,
-        0,
-        false,
-    );
+    const DRAM: A20DramcConfig = A20DramcConfig {
+        clock: 432,
+        mbus_clock: 0,
+        zq: 123,
+        odt_en: false,
+        cas: 6,
+        tpr0: 0x3092_6692,
+        tpr1: 0x1090,
+        tpr2: 0x0001_a0c8,
+        tpr3: 0,
+        tpr4: 0,
+        emr1: 4,
+        emr2: 0,
+        emr3: 0,
+        dqs_gating_delay: 0,
+        active_windowing: false,
+    };
     const VALID: A20Config = A20Config::new(DRAM, 0x4100_0000, 0x40ff_f000).build();
 
     #[test]
