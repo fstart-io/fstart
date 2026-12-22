@@ -16,7 +16,7 @@ use super::{SMBUS_BASE, iosf};
 use crate::southbridge::pirq::PirqRouting;
 use crate::southbridge::pmio_ich as pmio;
 use crate::southbridge::smbus::I801SmBus;
-use fstart_core::services::{ServiceError, SmBus};
+use fstart_core::services::ServiceError;
 use fstart_pci::ecam::GlobalEcam;
 use fstart_pci::{PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars};
 use tock_registers::interfaces::{ReadWriteable, Writeable};
@@ -303,8 +303,8 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         self.resume = resume;
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut dyn SmBus> {
-        self.smbus.as_mut().map(|bus| bus as &mut dyn SmBus)
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
     }
 
     /// Chip init and the device enables before enumeration (coreboot
@@ -408,55 +408,5 @@ impl crate::southbridge::smi::SmiControl for BaytrailSouth {
     }
     fn lock_permanent_smi(&self) -> bool {
         self.smi().lock_permanent_smi()
-    }
-}
-
-impl SmBus for BaytrailSouth {
-    fn read_byte(&mut self, addr: u8, cmd: u8) -> Result<u8, ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .read_byte(addr, cmd)
-    }
-    fn write_byte(&mut self, addr: u8, cmd: u8, value: u8) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .write_byte(addr, cmd, value)
-    }
-    fn read_word(&mut self, addr: u8, cmd: u8) -> Result<u16, ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .read_word(addr, cmd)
-    }
-    fn write_word(&mut self, addr: u8, cmd: u8, value: u16) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .write_word(addr, cmd, value)
-    }
-    fn block_read(&mut self, addr: u8, cmd: u8, buf: &mut [u8]) -> Result<usize, ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .block_read(addr, cmd, buf)
-    }
-    fn block_write(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .block_write(addr, cmd, data)
-    }
-    fn i2c_eeprom_read(
-        &mut self,
-        addr: u8,
-        offset: u8,
-        buf: &mut [u8],
-    ) -> Result<(), ServiceError> {
-        self.smbus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .i2c_eeprom_read(addr, offset, buf)
     }
 }

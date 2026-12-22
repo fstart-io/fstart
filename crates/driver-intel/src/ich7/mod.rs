@@ -115,7 +115,7 @@ use crate::southbridge::hda::CodecMask;
 use crate::southbridge::smbus::I801SmBus;
 use fstart_arch::x86::Udelay;
 use fstart_core::services::device::DeviceError;
-use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError, SmBus};
+use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError};
 
 // Re-export HDA types from the shared crate so board configs
 // can reference them via the ICH7 driver path.
@@ -900,8 +900,13 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         self.resume = resume;
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut dyn SmBus> {
-        Some(IntelIch7::smbus_mut(self))
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        // The host is reset on first use.
+        Some(self.smbus.get_or_insert_with(|| {
+            let smbus = I801SmBus::new(self.config.smbus_base);
+            smbus.host_reset();
+            smbus
+        }))
     }
 
     fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
@@ -937,15 +942,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
 }
 
 impl IntelIch7 {
-    /// The SMBus host, reset on first use.
-    fn smbus_mut(&mut self) -> &mut I801SmBus {
-        self.smbus.get_or_insert_with(|| {
-            let smbus = I801SmBus::new(self.config.smbus_base);
-            smbus.host_reset();
-            smbus
-        })
-    }
-
     /// Detect boot path: Normal, Reset (warm), or S3 Resume.
     ///
     /// Call this after `early_init()` but before raminit to determine
@@ -963,43 +959,6 @@ impl IntelIch7 {
         // triggers a CF9 reset when needed, so not returning
         // BOOT_PATH_RESET here is safe for initial bring-up.
         crate::BootPath::Normal
-    }
-}
-
-impl SmBus for IntelIch7 {
-    fn read_byte(&mut self, addr: u8, cmd: u8) -> Result<u8, ServiceError> {
-        self.smbus_mut().read_byte(addr, cmd)
-    }
-
-    fn write_byte(&mut self, addr: u8, cmd: u8, value: u8) -> Result<(), ServiceError> {
-        self.smbus_mut().write_byte(addr, cmd, value)
-    }
-
-    fn read_word(&mut self, addr: u8, cmd: u8) -> Result<u16, ServiceError> {
-        self.smbus_mut().read_word(addr, cmd)
-    }
-
-    fn write_word(&mut self, addr: u8, cmd: u8, value: u16) -> Result<(), ServiceError> {
-        self.smbus_mut().write_word(addr, cmd, value)
-    }
-
-    // The controller implements these protocols; without the forwarding the
-    // trait default would report them unsupported.
-    fn block_read(&mut self, addr: u8, cmd: u8, buf: &mut [u8]) -> Result<usize, ServiceError> {
-        self.smbus_mut().block_read(addr, cmd, buf)
-    }
-
-    fn block_write(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<(), ServiceError> {
-        self.smbus_mut().block_write(addr, cmd, data)
-    }
-
-    fn i2c_eeprom_read(
-        &mut self,
-        addr: u8,
-        offset: u8,
-        buf: &mut [u8],
-    ) -> Result<(), ServiceError> {
-        self.smbus_mut().i2c_eeprom_read(addr, offset, buf)
     }
 }
 

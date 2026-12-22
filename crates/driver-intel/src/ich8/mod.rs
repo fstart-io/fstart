@@ -9,7 +9,7 @@ use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
 use fstart_core::ConstVec;
 use fstart_core::memory::FlashLayout;
-use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError, SmBus};
+use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError};
 use fstart_pci::ecam;
 use fstart_pci::{
     PCI_COMMAND_BITS, PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, PciType0Config,
@@ -1346,8 +1346,8 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         Some(crate::southbridge::lpc::training_identity(header))
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut dyn SmBus> {
-        self.smbus.as_mut().map(|bus| bus as &mut dyn SmBus)
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
     }
 
     fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
@@ -1407,64 +1407,6 @@ impl IntelIch8 {
     pub fn verify_flash_layout(&self, expected: &FlashLayout) -> Result<(), ServiceError> {
         // SAFETY: RCBA (and its SPIBAR window) is mapped during early init.
         unsafe { ich::verify_flash_layout(self.spibar_base(), "intel-ich8", expected) }
-    }
-}
-
-impl SmBus for IntelIch8 {
-    fn read_byte(&mut self, addr: u8, cmd: u8) -> Result<u8, ServiceError> {
-        match self.smbus.as_mut() {
-            Some(bus) => bus.read_byte(addr, cmd),
-            None => Err(ServiceError::HardwareError),
-        }
-    }
-
-    fn write_byte(&mut self, addr: u8, cmd: u8, value: u8) -> Result<(), ServiceError> {
-        match self.smbus.as_mut() {
-            Some(bus) => bus.write_byte(addr, cmd, value),
-            None => Err(ServiceError::HardwareError),
-        }
-    }
-
-    fn read_word(&mut self, addr: u8, cmd: u8) -> Result<u16, ServiceError> {
-        match self.smbus.as_mut() {
-            Some(bus) => bus.read_word(addr, cmd),
-            None => Err(ServiceError::HardwareError),
-        }
-    }
-
-    fn write_word(&mut self, addr: u8, cmd: u8, value: u16) -> Result<(), ServiceError> {
-        match self.smbus.as_mut() {
-            Some(bus) => bus.write_word(addr, cmd, value),
-            None => Err(ServiceError::HardwareError),
-        }
-    }
-
-    // The controller implements these protocols; without the forwarding the
-    // trait default would report them unsupported.
-    fn block_read(&mut self, addr: u8, cmd: u8, buf: &mut [u8]) -> Result<usize, ServiceError> {
-        match self.smbus.as_mut() {
-            Some(bus) => bus.block_read(addr, cmd, buf),
-            None => Err(ServiceError::HardwareError),
-        }
-    }
-
-    fn block_write(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<(), ServiceError> {
-        match self.smbus.as_mut() {
-            Some(bus) => bus.block_write(addr, cmd, data),
-            None => Err(ServiceError::HardwareError),
-        }
-    }
-
-    fn i2c_eeprom_read(
-        &mut self,
-        addr: u8,
-        offset: u8,
-        buf: &mut [u8],
-    ) -> Result<(), ServiceError> {
-        match self.smbus.as_mut() {
-            Some(bus) => bus.i2c_eeprom_read(addr, offset, buf),
-            None => Err(ServiceError::HardwareError),
-        }
     }
 }
 

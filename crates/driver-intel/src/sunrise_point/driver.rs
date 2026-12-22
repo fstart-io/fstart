@@ -18,7 +18,7 @@ use crate::{
     southbridge::{pmio_ich::TcoIo, smbus::I801SmBus},
 };
 use fstart_arch::x86::Udelay;
-use fstart_core::services::{ServiceError, SmBus};
+use fstart_core::services::ServiceError;
 use fstart_driver_rtc as rtc;
 use fstart_pci::{
     EcamDevice, PciAddress, PciEcam, PciFixedBar, PciFixedBarType, PciFixedBars, PciRootInfo,
@@ -750,7 +750,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             Phase::ColdReady,
         )
     }
-    fn smbus_mut(&mut self) -> Option<&mut dyn SmBus> {
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
         if !matches!(
             self.phase,
             Phase::ColdReady
@@ -761,7 +761,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
         ) {
             return None;
         }
-        self.bus.as_mut().map(|bus| bus as &mut dyn SmBus)
+        self.bus.as_mut()
     }
     /// Before PCI enumeration: board GPIO pads, HSIO, ME, root ports and function visibility.
     fn chip_init(&mut self) -> Result<(), ServiceError> {
@@ -1030,56 +1030,5 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             Self::reset_failed_resume()
         }
         fstart_arch::x86::boot::system_reset(false)
-    }
-}
-
-/// The SMBus, once `pre_console_init` set it up.
-impl SmBus for IntelSunrisePoint {
-    fn read_byte(&mut self, addr: u8, cmd: u8) -> Result<u8, ServiceError> {
-        self.bus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .read_byte(addr, cmd)
-    }
-    fn write_byte(&mut self, addr: u8, cmd: u8, value: u8) -> Result<(), ServiceError> {
-        self.bus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .write_byte(addr, cmd, value)
-    }
-    fn read_word(&mut self, addr: u8, cmd: u8) -> Result<u16, ServiceError> {
-        self.bus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .read_word(addr, cmd)
-    }
-    fn write_word(&mut self, addr: u8, cmd: u8, value: u16) -> Result<(), ServiceError> {
-        self.bus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .write_word(addr, cmd, value)
-    }
-    fn block_read(&mut self, addr: u8, cmd: u8, buf: &mut [u8]) -> Result<usize, ServiceError> {
-        self.bus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .block_read(addr, cmd, buf)
-    }
-    fn block_write(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<(), ServiceError> {
-        self.bus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .block_write(addr, cmd, data)
-    }
-    fn i2c_eeprom_read(
-        &mut self,
-        addr: u8,
-        offset: u8,
-        buf: &mut [u8],
-    ) -> Result<(), ServiceError> {
-        self.bus
-            .as_mut()
-            .ok_or(ServiceError::NotInitialized)?
-            .i2c_eeprom_read(addr, offset, buf)
     }
 }

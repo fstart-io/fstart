@@ -216,9 +216,9 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
     }
 
     /// The southbridge's SMBus, for board devices on it (clock generator,
-    /// EEPROM).
-    pub fn smbus(&mut self) -> &mut impl fstart_core::services::SmBus {
-        &mut self.southbridge
+    /// EEPROM). Transfers fail while the chipset has not brought it up.
+    pub fn smbus(&mut self) -> impl fstart_core::services::SmBus + '_ {
+        self.southbridge.smbus_mut()
     }
 
     #[must_use]

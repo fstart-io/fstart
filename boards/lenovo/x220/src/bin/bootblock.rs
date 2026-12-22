@@ -19,6 +19,6 @@ fn main() -> ! {
     mainboard::early_usb_power();
     let mut bb = bb.console(&CONSOLE, ());
     // coreboot mainboard_early_init(): lock the EEPROM's RFID side.
-    mainboard::early_init(bb.smbus());
+    mainboard::early_init(&mut bb.smbus());
     bb.train_memory().post_dram().load_postcar()
 }

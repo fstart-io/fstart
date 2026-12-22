@@ -21,7 +21,7 @@ fn main() -> ! {
     let mut bb = bb.console(&CONSOLE, ());
     // coreboot mainboard_pre_raminit(): the clock generator before the
     // SPDs are read.
-    if mainboard::set_fsb_frequency(bb.smbus()).is_err() {
+    if mainboard::set_fsb_frequency(&mut bb.smbus()).is_err() {
         bb.fail("clock generator FSB programming");
     }
     bb.train_memory().post_dram().load_postcar()

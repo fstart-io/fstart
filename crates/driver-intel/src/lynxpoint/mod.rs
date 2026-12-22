@@ -31,10 +31,7 @@ use crate::{
     },
 };
 use core::sync::atomic::{AtomicBool, Ordering};
-use fstart_core::{
-    mmio::MmioWindow,
-    services::{ServiceError, SmBus},
-};
+use fstart_core::{mmio::MmioWindow, services::ServiceError};
 use fstart_pci::{PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice};
 use regs::{
     ACPI_CNTL, ETR3, FD, FD2, FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, GPIO_CNTL, HSFS,
@@ -834,7 +831,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(())
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut dyn SmBus> {
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
         self.config.smbus_enabled.then_some(&mut self.bus)
     }
 
@@ -916,30 +913,6 @@ impl IntelSouthbridgeDriver for LynxPoint {
         } else {
             fstart_arch::x86::boot::system_reset(false)
         }
-    }
-}
-
-impl SmBus for LynxPoint {
-    fn read_byte(&mut self, a: u8, c: u8) -> Result<u8, ServiceError> {
-        self.bus.read_byte(a, c)
-    }
-    fn write_byte(&mut self, a: u8, c: u8, v: u8) -> Result<(), ServiceError> {
-        self.bus.write_byte(a, c, v)
-    }
-    fn read_word(&mut self, a: u8, c: u8) -> Result<u16, ServiceError> {
-        self.bus.read_word(a, c)
-    }
-    fn write_word(&mut self, a: u8, c: u8, v: u16) -> Result<(), ServiceError> {
-        self.bus.write_word(a, c, v)
-    }
-    fn block_read(&mut self, a: u8, c: u8, b: &mut [u8]) -> Result<usize, ServiceError> {
-        self.bus.block_read(a, c, b)
-    }
-    fn block_write(&mut self, a: u8, c: u8, b: &[u8]) -> Result<(), ServiceError> {
-        self.bus.block_write(a, c, b)
-    }
-    fn i2c_eeprom_read(&mut self, a: u8, c: u8, b: &mut [u8]) -> Result<(), ServiceError> {
-        self.bus.i2c_eeprom_read(a, c, b)
     }
 }
 

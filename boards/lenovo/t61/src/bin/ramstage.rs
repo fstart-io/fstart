@@ -24,7 +24,7 @@ fn main() -> ! {
     let resume = rs.is_resume();
     let ec = rs.resolve_set(&mainboard::EC, |_| Ok(()));
     rs.resolve_set(&mainboard::CPU, |_| Ok(())).apply();
-    let identity = mainboard::init_devices(&mut pins.bluetooth_card, rs.smbus(), &ec, resume);
+    let identity = mainboard::init_devices(&mut pins.bluetooth_card, &mut rs.smbus(), &ec, resume);
     let rs = rs
         .start_cpus()
         .verify_boot_media()

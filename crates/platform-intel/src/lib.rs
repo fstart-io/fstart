@@ -224,7 +224,6 @@ pub trait IntelEarlyPlatform:
         + fstart_arch::x86::cpu::intel::smm::SmramControl
         + NorthbridgeAcpi<Self::Northbridge>;
     type Southbridge: IntelSouthbridgeDriver
-        + fstart_core::services::SmBus
         + fstart_arch::x86::cpu::intel::smm::SmiControl
         + SouthbridgeAcpi<Self::Southbridge>;
     /// Train DRAM, or replay `cached`: the northbridge's

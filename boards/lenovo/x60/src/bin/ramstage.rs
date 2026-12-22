@@ -26,7 +26,7 @@ fn main() -> ! {
     let resume = rs.is_resume();
     let ec = rs.resolve_set(&mainboard::EC, |_| Ok(()));
     let (identity, acpi) =
-        mainboard::init_devices(&mut pins.bluetooth_card, rs.smbus(), &ec, resume);
+        mainboard::init_devices(&mut pins.bluetooth_card, &mut rs.smbus(), &ec, resume);
     let rs = rs.start_cpus().verify_boot_media().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&identity.smbios(), &acpi),
