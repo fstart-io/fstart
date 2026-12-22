@@ -1,4 +1,6 @@
+use crate::build_plan::{BootImageFormat, FfsAssembly};
 use crate::files::Files;
+use crate::image_steps::ImageContext;
 use crate::summary::{FlashArea, Placement};
 use fstart_core::ffs::{
     Compression, FileType, SegmentFlags, SegmentKind, Signature, VerificationKey,
@@ -8,476 +10,482 @@ use fstart_core::{
     BoardConfig, FdtSource, FirmwareImagePolicy, PayloadKind, RunsFrom, StageLayout,
 };
 use fstart_ffs::builder::{
-    BootRootConfig, ExternalInputFile, FfsImageConfig, FileAlignment, FinalizedExternalFile,
-    InputFile, InputRegion, InputSegment, build_image_with_root_and_fixups, finalize_initial_stage,
+    BootRootConfig, ExternalInputFile, FfsImage, FfsImageConfig, FileAlignment,
+    FinalizedExternalFile, InputFile, InputRegion, InputSegment, build_image_with_root_and_fixups,
+    finalize_initial_stage,
 };
 use std::path::{Path, PathBuf};
 
 use crate::StageBinary;
 
-#[expect(clippy::too_many_arguments, reason = "fbuild's flat assemble options")]
-pub fn assemble(
-    files: &dyn Files,
-    workspace_root: &Path,
-    board_dir: &Path,
-    config: &BoardConfig,
-    stage_binaries: &[StageBinary],
-    output_dir: Option<&Path>,
-    kernel_path: Option<&str>,
-    firmware_path: Option<&str>,
-    fit_path: Option<&str>,
-    dtb_path: Option<&str>,
-    payload_files: &[(String, String)],
-    bootstrap: Option<&[(String, crate::build_plan::BootstrapRole)]>,
-    boot_format: crate::build_plan::BootImageFormat,
-    signing_key: Option<&Path>,
-    smm_image: Option<&[u8]>,
-    file_alignments: &[crate::build_plan::FileAlignment],
-    root_at_start: bool,
-) -> Result<PathBuf, String> {
-    let (signing_key, verification_key) = load_signing_key(files, signing_key, config)?;
+/// One FFS image step.
+pub(crate) struct FfsStep<'a> {
+    pub ctx: &'a ImageContext<'a>,
+    pub image: &'a FfsAssembly,
+    /// The SMM image the plan's unit produced.
+    pub smm_image: Option<&'a [u8]>,
+    /// The signed root opens the image, where an x86 prolog looks for it.
+    pub root_at_start: bool,
+}
 
-    let mut ro_files = Vec::new();
+impl FfsStep<'_> {
+    /// Collect the files, lay them out, sign them and write the image.
+    pub(crate) fn assemble(&self) -> Result<PathBuf, String> {
+        let ctx = self.ctx;
+        let config = &self.image.config(ctx.board_name)?;
+        let (signing_key, verification_key) = load_signing_key(ctx.files, ctx.signing_key, config)?;
 
-    match &config.stages {
-        StageLayout::Monolithic(mono) if mono.external => {}
-        StageLayout::Monolithic(mono) => {
-            let stage = &stage_binaries[0];
-
-            let bin_data = files
-                .read(Path::new(&stage.run_path))
-                .map_err(|e| format!("failed to read {}: {e}", stage.run_path.display()))?;
-
-            ro_files.push(InputFile {
-                name: "stage".to_string(),
-                file_type: FileType::StageCode,
-                segments: vec![InputSegment {
-                    name: ".flat".to_string(),
-                    kind: SegmentKind::Code,
-                    data: bin_data,
-                    mem_size: None,
-                    load_addr: mono.load_addr,
-                    compression: Compression::None,
-                    flags: SegmentFlags::CODE,
-                }],
-            });
-        }
-        StageLayout::MultiStage(stages) => {
-            for (i, stage_bin) in stage_binaries.iter().enumerate() {
-                if i == 0 {
-                    let mut bin_data = files.read(Path::new(&stage_bin.run_path)).map_err(|e| {
-                        format!("failed to read {}: {e}", stage_bin.run_path.display())
-                    })?;
-                    if boot_format == crate::build_plan::BootImageFormat::AllwinnerEgon {
-                        crate::image::egon::prepare_image(&mut bin_data)?;
-                    }
-                    ro_files.push(InputFile {
-                        name: stage_bin.name.clone(),
-                        file_type: FileType::StageCode,
-                        segments: vec![InputSegment {
-                            name: ".flat".to_string(),
-                            kind: SegmentKind::Code,
-                            data: bin_data,
-                            mem_size: None,
-                            load_addr: stage_bin.load_addr,
-                            compression: Compression::None,
-                            flags: SegmentFlags::CODE,
-                        }],
-                    });
-                } else {
-                    let stage_cfg = stages
-                        .iter()
-                        .find(|stage| stage.name.as_str() == stage_bin.name)
-                        .ok_or_else(|| {
-                            format!("stage '{}' missing from board config", stage_bin.name)
-                        })?;
-                    let compression = stage_cfg.compression;
-                    if compression != Compression::None
-                        && !stage_loaded_via_stage_load(stages, &stage_bin.name)
-                    {
-                        return Err(format!(
-                            "stage '{}' requests {:?} compression but is not loaded by the stage-load helper",
-                            stage_bin.name, compression
-                        ));
-                    };
-                    let bin_data = files.read(Path::new(&stage_bin.run_path)).map_err(|e| {
-                        format!("failed to read {}: {e}", stage_bin.run_path.display())
-                    })?;
-                    ro_files.push(InputFile {
-                        name: stage_bin.name.clone(),
-                        file_type: FileType::StageCode,
-                        segments: vec![InputSegment {
-                            name: ".flat".to_string(),
-                            kind: SegmentKind::Code,
-                            data: bin_data,
-                            mem_size: None,
-                            load_addr: stage_bin.load_addr,
-                            compression,
-                            flags: SegmentFlags::CODE,
-                        }],
-                    });
-                }
+        let mut ro_files = self.stage_files(config)?;
+        self.add_data_files(config, &mut ro_files)?;
+        self.add_payload(config, &mut ro_files)?;
+        let fit_enabled = matches!(&config.microcode, Some(fstart_core::board::MicrocodeConfig::Intel(mc)) if mc.fit);
+        let fit_plan = if fit_enabled {
+            if !config.full_flash_image
+                || !matches!(
+                    config.platform,
+                    fstart_core::Platform::X86 | fstart_core::Platform::X86_64
+                )
+                || config.build.flash_image.is_some()
+            {
+                return Err("Intel FIT requires a single-bank x86 full-flash image".into());
             }
-        }
-    }
-
-    if let Some(ref microcode) = config.microcode {
-        assemble_microcode(files, microcode, workspace_root, board_dir, &mut ro_files)?;
-    }
-
-    let mut data_file = |name: String, data: Vec<u8>| {
-        ro_files.push(InputFile {
-            name,
-            file_type: FileType::Data,
-            segments: vec![InputSegment {
-                name: ".data".to_string(),
-                kind: SegmentKind::ReadOnlyData,
-                data,
-                mem_size: None,
-                load_addr: 0,
-                compression: Compression::None,
-                flags: SegmentFlags::RODATA,
-            }],
-        });
-    };
-    // Board-shipped files and files from the image configuration use the
-    // same authenticated data-file path.
-    for name in &config.data_assets {
-        let path = board_dir.join(name.as_str());
-        let data = files
-            .read(Path::new(&path))
-            .map_err(|e| format!("failed to read data asset {name}: {e}"))?;
-        data_file(name.as_str().to_string(), data);
-    }
-    for asset in &config.file_assets {
-        let path = Path::new(asset.path.as_str());
-        let data = files
-            .read_named(workspace_root, path)
-            .map_err(|e| format!("failed to read data asset {}: {e}", path.display()))?;
-        data_file(asset.name.as_str().to_string(), data);
-    }
-    if let Some(bytes) = smm_image {
-        data_file(
-            fstart_core::ffs::SMM_IMAGE_ASSET.to_string(),
-            bytes.to_vec(),
-        );
-    }
-
-    if !payload_files.is_empty()
-        && !matches!(
-            config.payload.as_ref().map(|p| &p.kind),
-            Some(PayloadKind::Coreboot { .. })
-        )
-    {
-        return Err("--payload-file is only for coreboot payloads".into());
-    }
-    if let Some(ref payload) = config.payload {
-        let input_path = |file: Option<&str>| {
-            kernel_path
-                .map(PathBuf::from)
-                .or_else(|| file.map(|name| board_dir.join(name)))
+            let elf = ctx
+                .files
+                .read(&ctx.stages[0].path)
+                .map_err(|e| format!("FIT reset ELF: {e}"))?;
+            crate::intel_fit::validate_pointer_section(&elf)?;
+            Some(crate::intel_fit::Plan::prepare(&mut ro_files)?)
+        } else {
+            None
         };
-        match &payload.kind {
-            PayloadKind::FitImage(fit) => assemble_fit_payload(
-                files,
-                payload,
-                fit,
-                board_dir,
-                fit_path.or(kernel_path),
-                &mut ro_files,
-            )?,
-            PayloadKind::Coreboot { file } => {
-                let elf = input_path(file.as_deref())
-                    .ok_or("coreboot payload needs its ELF (--kernel)")?;
-                crate::coreboot_payload::add(
-                    files,
-                    payload.compression,
-                    &elf,
-                    payload_files,
-                    &mut ro_files,
-                )?;
-            }
-            PayloadKind::CustomElf { file } => {
-                let elf =
-                    input_path(file.as_deref()).ok_or("ELF payload needs its ELF (--kernel)")?;
-                crate::elf_payload::add(files, payload.compression, &elf, &mut ro_files)?;
-            }
-            PayloadKind::LinuxBoot(linux) => {
-                add_firmware_blob(files, payload, board_dir, firmware_path, &mut ro_files)?;
-                assemble_linux_payload(
-                    files,
-                    linux,
-                    payload.compression,
-                    input_path(linux.kernel_file.as_deref()),
-                    &mut ro_files,
-                )?;
-            }
-            PayloadKind::UefiPayload | PayloadKind::Shell => {
-                add_firmware_blob(files, payload, board_dir, firmware_path, &mut ro_files)?;
-            }
-        }
+        let image_config = FfsImageConfig {
+            keys: vec![verification_key],
+            regions: ffs_input_regions(config, ro_files)?,
+        };
 
-        if let FdtSource::Override(ref dtb_name) = payload.fdt {
-            let dtb_path =
-                dtb_path.map_or_else(|| board_dir.join(dtb_name.as_str()), PathBuf::from);
-            if files.exists(&dtb_path) {
-                let dtb_data = files
-                    .read(&dtb_path)
-                    .map_err(|e| format!("failed to read DTB {}: {e}", dtb_path.display()))?;
-                let dtb_load_addr = payload.dtb_addr.unwrap_or(0);
-
-                ro_files.push(InputFile {
-                    name: dtb_name.to_string(),
-                    file_type: FileType::Fdt,
-                    segments: vec![InputSegment {
-                        name: ".fdt".to_string(),
-                        kind: SegmentKind::ReadOnlyData,
-                        data: dtb_data,
-                        mem_size: None,
-                        load_addr: dtb_load_addr,
-                        compression: Compression::None,
-                        flags: SegmentFlags::RODATA,
-                    }],
-                });
-            } else {
-                eprintln!("[fstart] warning: DTB not found: {}", dtb_path.display());
-            }
-        }
-    }
-
-    let fit_enabled =
-        matches!(&config.microcode, Some(fstart_core::board::MicrocodeConfig::Intel(mc)) if mc.fit);
-    let fit_plan = if fit_enabled {
-        if !config.full_flash_image
-            || !matches!(
-                config.platform,
-                fstart_core::Platform::X86 | fstart_core::Platform::X86_64
-            )
-            || config.build.flash_image.is_some()
-        {
-            return Err("Intel FIT requires a single-bank x86 full-flash image".into());
-        }
-        let elf = files
-            .read(&stage_binaries[0].path)
-            .map_err(|e| format!("FIT reset ELF: {e}"))?;
-        crate::intel_fit::validate_pointer_section(&elf)?;
-        Some(crate::intel_fit::Plan::prepare(&mut ro_files)?)
-    } else {
-        None
-    };
-    let image_config = FfsImageConfig {
-        keys: vec![verification_key],
-        regions: ffs_input_regions(config, ro_files)?,
-    };
-
-    let family_digest = fstart_crypto::digest::hash_sha256(config.name.as_bytes());
-    let root_config = BootRootConfig {
-        image_family: family_digest[..16].try_into().unwrap(),
-        security_version: 0,
-        fw_version: 0,
-        bootstrap: match bootstrap {
-            Some(bindings) => bindings
-                .iter()
+        let family_digest = fstart_crypto::digest::hash_sha256(config.name.as_bytes());
+        let root_config = BootRootConfig {
+            image_family: family_digest[..16].try_into().unwrap(),
+            security_version: 0,
+            fw_version: 0,
+            bootstrap: (self.image.bootstrap.iter())
                 .map(|(name, role)| (name.clone(), role.wire()))
                 .collect(),
-            // Explicitly legacy callers have not migrated image-role policy.
-            None => stage_binaries
-                .iter()
-                .skip(1)
-                .map(|stage| {
-                    let role = if stage.name == "postcar" {
-                        fstart_ffs::root::BootstrapRole::Postcar
-                    } else {
-                        fstart_ffs::root::BootstrapRole::Mainstage
-                    };
-                    (stage.name.clone(), role)
-                })
-                .collect(),
-        },
-        root_at_start,
-    };
-    eprintln!("[fstart] security version 0; no rollback protection");
-    let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
-    let mut resolved_fit = None;
-    let mut alignments: Vec<FileAlignment> = file_alignments
-        .iter()
-        .map(|req| FileAlignment {
-            file: req.file.clone(),
-            alignment: req.alignment,
-        })
-        .collect();
-    if fit_enabled {
-        alignments.push(FileAlignment {
-            file: crate::intel_fit::NAME.into(),
-            alignment: 16,
-        });
-    }
-    let mut ffs_image = build_image_with_root_and_fixups(
-        &image_config,
-        &root_config,
-        &alignments,
-        |files| {
-            if let Some(plan) = &fit_plan {
-                let image =
-                    firmware_image_from_policy(config)?.ok_or("FIT requires a firmware mapping")?;
-                let (patches, resolved) = plan.resolve(files, image, &stage_binaries[0].name)?;
-                resolved_fit = Some(resolved);
-                Ok(patches)
-            } else {
-                Ok(vec![])
-            }
-        },
-        &sign,
-    )?;
-
-    if boot_format == crate::build_plan::BootImageFormat::AllwinnerEgon {
-        let total_size = u32::try_from(ffs_image.image.len()).map_err(|_| "image exceeds u32")?;
-        let initial_name = stage_binaries
-            .first()
-            .ok_or("missing initial stage")?
-            .name
-            .as_str();
-        let next_location = stage_binaries
-            .get(1)
-            .and_then(|next| ffs_image.file_data.iter().find(|f| f.name == next.name))
-            .cloned();
-        finalize_initial_stage(
-            &mut ffs_image,
-            initial_name,
-            |initial, root| {
-                if initial.len() < 0x38 {
-                    return Err("initial stage too small for eGON header".into());
+            root_at_start: self.root_at_start,
+        };
+        eprintln!("[fstart] security version 0; no rollback protection");
+        let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
+        let mut resolved_fit = None;
+        let mut alignments: Vec<FileAlignment> = (self.image.file_alignments.iter())
+            .map(|req| FileAlignment {
+                file: req.file.clone(),
+                alignment: req.alignment,
+            })
+            .collect();
+        if fit_enabled {
+            alignments.push(FileAlignment {
+                file: crate::intel_fit::NAME.into(),
+                alignment: 16,
+            });
+        }
+        let mut ffs_image = build_image_with_root_and_fixups(
+            &image_config,
+            &root_config,
+            &alignments,
+            |files| {
+                if let Some(plan) = &fit_plan {
+                    let image = firmware_image_from_policy(config)?
+                        .ok_or("FIT requires a firmware mapping")?;
+                    let (patches, resolved) = plan.resolve(files, image, &ctx.stages[0].name)?;
+                    resolved_fit = Some(resolved);
+                    Ok(patches)
+                } else {
+                    Ok(vec![])
                 }
-                let placeholders: Vec<usize> = initial
-                    .windows(160)
-                    .enumerate()
-                    .filter_map(|(i, b)| {
-                        (b[..8] == *b"FSTPIN01" && b[8..] == [0; 152]).then_some(i)
-                    })
-                    .collect();
-                if stage_binaries.len() > 1 {
-                    if placeholders.len() != 1 {
-                        return Err(format!(
-                            "initial stage requires exactly one bootstrap pin (found {})",
-                            placeholders.len()
-                        ));
-                    }
-                    let descriptor = root
-                        .descriptors
-                        .iter()
-                        .flatten()
-                        .find(|d| d.role == fstart_ffs::root::BootstrapRole::Mainstage)
-                        .ok_or("root missing mainstage descriptor")?;
-                    let offset = placeholders[0];
-                    initial[offset..offset + 160].copy_from_slice(&descriptor.encode());
-                    let next = next_location.as_ref().ok_or("next stage data missing")?;
-                    let (hdr, _) = zerocopy::FromBytes::mut_from_prefix(initial)
-                        .map_err(|_| "initial stage too small for eGON header")?;
-                    let hdr: &mut crate::image::egon::EgonBootHeader = hdr;
-                    hdr.next_data_offset = zerocopy::little_endian::U32::new(next.data_offset);
-                    hdr.next_data_size = zerocopy::little_endian::U32::new(next.data_size);
-                }
-                let bootblock_size = {
-                    let (hdr, _) = zerocopy::FromBytes::mut_from_prefix(initial)
-                        .map_err(|_| "initial stage too small for eGON header")?;
-                    let hdr: &mut crate::image::egon::EgonBootHeader = hdr;
-                    hdr.total_image_size = zerocopy::little_endian::U32::new(total_size);
-                    hdr.length.get()
-                };
-                crate::image::egon::patch_ffs(initial, bootblock_size)
             },
             &sign,
         )?;
-    }
-    let finalized_initial = if fit_enabled {
-        if ffs_image.external_files.len() != 1 {
-            return Err("FIT requires exactly one sealed external reset image".into());
+
+        if self.image.boot_image_format == BootImageFormat::AllwinnerEgon {
+            finalize_egon(&mut ffs_image, ctx.stages, &sign)?;
         }
-        Some(&ffs_image.external_files[0])
-    } else {
-        None
-    };
-    let image_bytes = ffs_image.image;
-    if let Some(region) = config
-        .build
-        .reserved_regions
-        .iter()
-        .find(|region| (region.offset as usize) < image_bytes.len())
-    {
-        return Err(format!(
-            "FFS blob ({:#x} bytes) reaches reserved flash region '{}' at {:#x}",
-            image_bytes.len(),
-            region.name,
-            region.offset
-        ));
+        let finalized_initial = if fit_enabled {
+            if ffs_image.external_files.len() != 1 {
+                return Err("FIT requires exactly one sealed external reset image".into());
+            }
+            Some(&ffs_image.external_files[0])
+        } else {
+            None
+        };
+        let image_bytes = &ffs_image.image;
+        if let Some(region) = config
+            .build
+            .reserved_regions
+            .iter()
+            .find(|region| (region.offset as usize) < image_bytes.len())
+        {
+            return Err(format!(
+                "FFS blob ({:#x} bytes) reaches reserved flash region '{}' at {:#x}",
+                image_bytes.len(),
+                region.name,
+                region.offset
+            ));
+        }
+
+        ctx.files
+            .create_dir_all(ctx.output_dir)
+            .map_err(|e| format!("failed to create output dir: {e}"))?;
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let identities = ffs_image.patched_inputs.iter().map(|input| format!(
+            "region={:?} file={:?} segment={} patched_input_sha256={} constant_trust_sha256={}\n",
+            input.region, input.file, input.segment, hex(&input.sha256), hex(&input.trust_sha256),
+        )).collect::<String>();
+        ctx.files
+            .write(
+                &ctx.output_dir.join(format!("{}.inputs.txt", config.name)),
+                identities.as_bytes(),
+            )
+            .map_err(|e| format!("write patched artifact identities: {e}"))?;
+        let image_path = ctx.output_dir.join(format!("{}.ffs", config.name));
+        ctx.files
+            .write(&image_path, image_bytes)
+            .map_err(|e| format!("failed to write FFS image: {e}"))?;
+
+        let (out_path, placement) = if config.full_flash_image {
+            let full_flash = FullFlashInput {
+                files: ctx.files,
+                config,
+                bootblock_elf: &ctx.stages[0].path,
+                bootblock_bin: &ctx.stages[0].run_path,
+                ffs_data: image_bytes,
+                trust_bytes: &ffs_image.trust_bytes,
+                finalized_initial,
+                fit: resolved_fit.as_ref(),
+                ffs_anchor_offset: ffs_image.anchor_offset,
+                ffs_path: &image_path,
+            };
+            create_full_flash_image(full_flash)?
+        } else {
+            (image_path, Placement::bare())
+        };
+
+        let manifest = {
+            let reader = fstart_ffs::FfsReader::new(image_bytes);
+            let anchor = reader
+                .read_anchor(ffs_image.anchor_offset)
+                .map_err(|e| format!("failed to re-read FFS anchor: {e:?}"))?;
+            reader
+                .read_manifest(&anchor)
+                .map_err(|e| format!("failed to re-read FFS manifest: {e:?}"))?
+        };
+        let file_size = ctx
+            .files
+            .len(&out_path)
+            .map_err(|e| format!("failed to stat {}: {e}", out_path.display()))?;
+        let shown_path = out_path
+            .strip_prefix(ctx.workspace_root)
+            .unwrap_or(&out_path);
+        eprint!(
+            "\n{}",
+            crate::summary::render(
+                &shown_path.display().to_string(),
+                file_size,
+                image_bytes.len() as u64,
+                &manifest,
+                &placement,
+            )
+        );
+
+        Ok(out_path)
     }
 
-    let output_dir = output_dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| workspace_root.join("target").join("ffs"));
-    files
-        .create_dir_all(&output_dir)
-        .map_err(|e| format!("failed to create output dir: {e}"))?;
-
-    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let identities = ffs_image.patched_inputs.iter().map(|input| format!(
-        "region={:?} file={:?} segment={} patched_input_sha256={} constant_trust_sha256={}\n",
-        input.region, input.file, input.segment, hex(&input.sha256), hex(&input.trust_sha256),
-    )).collect::<String>();
-    files
-        .write(
-            &output_dir.join(format!("{}.inputs.txt", config.name)),
-            identities.as_bytes(),
-        )
-        .map_err(|e| format!("write patched artifact identities: {e}"))?;
-    let image_path = output_dir.join(format!("{}.ffs", config.name));
-    files
-        .write(&image_path, &image_bytes)
-        .map_err(|e| format!("failed to write FFS image: {e}"))?;
-
-    let (out_path, placement) = if config.full_flash_image {
-        let full_flash = FullFlashInput {
-            files,
-            config,
-            bootblock_elf: &stage_binaries[0].path,
-            bootblock_bin: &stage_binaries[0].run_path,
-            ffs_data: &image_bytes,
-            trust_bytes: &ffs_image.trust_bytes,
-            finalized_initial,
-            fit: resolved_fit.as_ref(),
-            ffs_anchor_offset: ffs_image.anchor_offset,
-            ffs_path: &image_path,
+    /// The linked stages. An external one is only in the image's container.
+    fn stage_files(&self, config: &BoardConfig) -> Result<Vec<InputFile>, String> {
+        let ctx = self.ctx;
+        let read = |stage: &StageBinary| {
+            ctx.files
+                .read(Path::new(&stage.run_path))
+                .map_err(|e| format!("failed to read {}: {e}", stage.run_path.display()))
         };
-        create_full_flash_image(full_flash)?
-    } else {
-        (image_path, Placement::bare())
-    };
+        let file = |name: &str, data, load_addr, compression| InputFile {
+            name: name.to_string(),
+            file_type: FileType::StageCode,
+            segments: vec![InputSegment {
+                name: ".flat".to_string(),
+                kind: SegmentKind::Code,
+                data,
+                mem_size: None,
+                load_addr,
+                compression,
+                flags: SegmentFlags::CODE,
+            }],
+        };
+        let stages = match &config.stages {
+            StageLayout::Monolithic(mono) if mono.external => return Ok(vec![]),
+            StageLayout::Monolithic(mono) => {
+                let data = read(&ctx.stages[0])?;
+                return Ok(vec![file("stage", data, mono.load_addr, Compression::None)]);
+            }
+            StageLayout::MultiStage(stages) => stages,
+        };
+        let mut ro_files = Vec::new();
+        for (i, stage) in ctx.stages.iter().enumerate() {
+            let mut compression = Compression::None;
+            if i != 0 {
+                compression = stages
+                    .iter()
+                    .find(|config| config.name.as_str() == stage.name)
+                    .ok_or_else(|| format!("stage '{}' missing from board config", stage.name))?
+                    .compression;
+                if compression != Compression::None
+                    && !stage_loaded_via_stage_load(stages, &stage.name)
+                {
+                    return Err(format!(
+                        "stage '{}' requests {:?} compression but is not loaded by the stage-load helper",
+                        stage.name, compression
+                    ));
+                }
+            }
+            let mut data = read(stage)?;
+            if i == 0 && self.image.boot_image_format == BootImageFormat::AllwinnerEgon {
+                crate::image::egon::prepare_image(&mut data)?;
+            }
+            ro_files.push(file(&stage.name, data, stage.load_addr, compression));
+        }
+        Ok(ro_files)
+    }
 
-    let manifest = {
-        let reader = fstart_ffs::FfsReader::new(&image_bytes);
-        let anchor = reader
-            .read_anchor(ffs_image.anchor_offset)
-            .map_err(|e| format!("failed to re-read FFS anchor: {e:?}"))?;
-        reader
-            .read_manifest(&anchor)
-            .map_err(|e| format!("failed to re-read FFS manifest: {e:?}"))?
-    };
-    let file_size = files
-        .len(&out_path)
-        .map_err(|e| format!("failed to stat {}: {e}", out_path.display()))?;
-    let shown_path = out_path.strip_prefix(workspace_root).unwrap_or(&out_path);
-    eprint!(
-        "\n{}",
-        crate::summary::render(
-            &shown_path.display().to_string(),
-            file_size,
-            image_bytes.len() as u64,
-            &manifest,
-            &placement,
-        )
-    );
+    /// Microcode, the board's data files and the SMM image.
+    fn add_data_files(
+        &self,
+        config: &BoardConfig,
+        ro_files: &mut Vec<InputFile>,
+    ) -> Result<(), String> {
+        let ctx = self.ctx;
+        if let Some(ref microcode) = config.microcode {
+            assemble_microcode(
+                ctx.files,
+                microcode,
+                ctx.workspace_root,
+                ctx.board_dir,
+                ro_files,
+            )?;
+        }
 
-    Ok(out_path)
+        let mut data_file = |name: String, data: Vec<u8>| {
+            ro_files.push(InputFile {
+                name,
+                file_type: FileType::Data,
+                segments: vec![InputSegment {
+                    name: ".data".to_string(),
+                    kind: SegmentKind::ReadOnlyData,
+                    data,
+                    mem_size: None,
+                    load_addr: 0,
+                    compression: Compression::None,
+                    flags: SegmentFlags::RODATA,
+                }],
+            });
+        };
+        // Board-shipped files and files from the image configuration use the
+        // same authenticated data-file path.
+        for name in &config.data_assets {
+            let path = ctx.board_dir.join(name.as_str());
+            let data = ctx
+                .files
+                .read(Path::new(&path))
+                .map_err(|e| format!("failed to read data asset {name}: {e}"))?;
+            data_file(name.as_str().to_string(), data);
+        }
+        for asset in &config.file_assets {
+            let path = Path::new(asset.path.as_str());
+            let data = ctx
+                .files
+                .read_named(ctx.workspace_root, path)
+                .map_err(|e| format!("failed to read data asset {}: {e}", path.display()))?;
+            data_file(asset.name.as_str().to_string(), data);
+        }
+        if let Some(bytes) = self.smm_image {
+            data_file(
+                fstart_core::ffs::SMM_IMAGE_ASSET.to_string(),
+                bytes.to_vec(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The payload with its firmware and device tree.
+    fn add_payload(
+        &self,
+        config: &BoardConfig,
+        ro_files: &mut Vec<InputFile>,
+    ) -> Result<(), String> {
+        let ctx = self.ctx;
+        let kernel = ctx.input(FfsAssembly::KERNEL)?;
+        let firmware = ctx.input(FfsAssembly::FIRMWARE)?;
+        let fit = ctx.input(FfsAssembly::FIT)?;
+        let dtb = ctx.input(FfsAssembly::DTB)?;
+        if !ctx.payload_files.is_empty()
+            && !matches!(
+                config.payload.as_ref().map(|p| &p.kind),
+                Some(PayloadKind::Coreboot { .. })
+            )
+        {
+            return Err("--payload-file is only for coreboot payloads".into());
+        }
+        if let Some(ref payload) = config.payload {
+            let input_path = |file: Option<&str>| {
+                (kernel.as_ref())
+                    .map(PathBuf::from)
+                    .or_else(|| file.map(|name| ctx.board_dir.join(name)))
+            };
+            match &payload.kind {
+                PayloadKind::FitImage(image) => assemble_fit_payload(
+                    ctx.files,
+                    payload,
+                    image,
+                    ctx.board_dir,
+                    fit.as_deref().or(kernel.as_deref()),
+                    ro_files,
+                )?,
+                PayloadKind::Coreboot { file } => {
+                    let elf = input_path(file.as_deref())
+                        .ok_or("coreboot payload needs its ELF (--kernel)")?;
+                    crate::coreboot_payload::add(
+                        ctx.files,
+                        payload.compression,
+                        &elf,
+                        ctx.payload_files,
+                        ro_files,
+                    )?;
+                }
+                PayloadKind::CustomElf { file } => {
+                    let elf = input_path(file.as_deref())
+                        .ok_or("ELF payload needs its ELF (--kernel)")?;
+                    crate::elf_payload::add(ctx.files, payload.compression, &elf, ro_files)?;
+                }
+                PayloadKind::LinuxBoot(linux) => {
+                    add_firmware_blob(
+                        ctx.files,
+                        payload,
+                        ctx.board_dir,
+                        firmware.as_deref(),
+                        ro_files,
+                    )?;
+                    assemble_linux_payload(
+                        ctx.files,
+                        linux,
+                        payload.compression,
+                        input_path(linux.kernel_file.as_deref()),
+                        ro_files,
+                    )?;
+                }
+                PayloadKind::UefiPayload | PayloadKind::Shell => {
+                    add_firmware_blob(
+                        ctx.files,
+                        payload,
+                        ctx.board_dir,
+                        firmware.as_deref(),
+                        ro_files,
+                    )?;
+                }
+            }
+
+            if let FdtSource::Override(ref dtb_name) = payload.fdt {
+                let dtb_path = dtb
+                    .as_ref()
+                    .map_or_else(|| ctx.board_dir.join(dtb_name.as_str()), PathBuf::from);
+                if ctx.files.exists(&dtb_path) {
+                    let dtb_data = ctx
+                        .files
+                        .read(&dtb_path)
+                        .map_err(|e| format!("failed to read DTB {}: {e}", dtb_path.display()))?;
+                    let dtb_load_addr = payload.dtb_addr.unwrap_or(0);
+
+                    ro_files.push(InputFile {
+                        name: dtb_name.to_string(),
+                        file_type: FileType::Fdt,
+                        segments: vec![InputSegment {
+                            name: ".fdt".to_string(),
+                            kind: SegmentKind::ReadOnlyData,
+                            data: dtb_data,
+                            mem_size: None,
+                            load_addr: dtb_load_addr,
+                            compression: Compression::None,
+                            flags: SegmentFlags::RODATA,
+                        }],
+                    });
+                } else {
+                    eprintln!("[fstart] warning: DTB not found: {}", dtb_path.display());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Bind the eGON initial stage to its successor in the packed image, and
+/// checksum its header.
+fn finalize_egon(
+    ffs_image: &mut FfsImage,
+    stage_binaries: &[StageBinary],
+    sign: &impl Fn(&[u8]) -> Result<Signature, String>,
+) -> Result<(), String> {
+    let total_size = u32::try_from(ffs_image.image.len()).map_err(|_| "image exceeds u32")?;
+    let initial_name = stage_binaries
+        .first()
+        .ok_or("missing initial stage")?
+        .name
+        .as_str();
+    let next_location = stage_binaries
+        .get(1)
+        .and_then(|next| ffs_image.file_data.iter().find(|f| f.name == next.name))
+        .cloned();
+    finalize_initial_stage(
+        ffs_image,
+        initial_name,
+        |initial, root| {
+            if initial.len() < 0x38 {
+                return Err("initial stage too small for eGON header".into());
+            }
+            let placeholders: Vec<usize> = initial
+                .windows(160)
+                .enumerate()
+                .filter_map(|(i, b)| (b[..8] == *b"FSTPIN01" && b[8..] == [0; 152]).then_some(i))
+                .collect();
+            if stage_binaries.len() > 1 {
+                if placeholders.len() != 1 {
+                    return Err(format!(
+                        "initial stage requires exactly one bootstrap pin (found {})",
+                        placeholders.len()
+                    ));
+                }
+                let descriptor = root
+                    .descriptors
+                    .iter()
+                    .flatten()
+                    .find(|d| d.role == fstart_ffs::root::BootstrapRole::Mainstage)
+                    .ok_or("root missing mainstage descriptor")?;
+                let offset = placeholders[0];
+                initial[offset..offset + 160].copy_from_slice(&descriptor.encode());
+                let next = next_location.as_ref().ok_or("next stage data missing")?;
+                let (hdr, _) = zerocopy::FromBytes::mut_from_prefix(initial)
+                    .map_err(|_| "initial stage too small for eGON header")?;
+                let hdr: &mut crate::image::egon::EgonBootHeader = hdr;
+                hdr.next_data_offset = zerocopy::little_endian::U32::new(next.data_offset);
+                hdr.next_data_size = zerocopy::little_endian::U32::new(next.data_size);
+            }
+            let bootblock_size = {
+                let (hdr, _) = zerocopy::FromBytes::mut_from_prefix(initial)
+                    .map_err(|_| "initial stage too small for eGON header")?;
+                let hdr: &mut crate::image::egon::EgonBootHeader = hdr;
+                hdr.total_image_size = zerocopy::little_endian::U32::new(total_size);
+                hdr.length.get()
+            };
+            crate::image::egon::patch_ffs(initial, bootblock_size)
+        },
+        sign,
+    )
 }
 
 fn ffs_input_regions(
