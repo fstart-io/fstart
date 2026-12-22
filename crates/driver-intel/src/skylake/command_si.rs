@@ -10,7 +10,7 @@ use super::{
     ber_margin::{BerSweep, MarginParameter},
     command_training::{CommandContext, CommandIteration, PiSnapshot},
     cpu::Package,
-    io_test::{DqPattern, StopOnError},
+    io_test::StopOnError,
     opt_param::{OptWorkspace, sweep::TestSnapshot},
     opt_tradeoff::{TradeoffConfig, find_optimal_trade_off, running_average_2d},
     phy::{PhyPolicy, force_rcomp},
@@ -19,9 +19,7 @@ use super::{
         LimitKind, MarginKind, Power, PowerModel, TrainingMode, margin_limit,
         normalize_power_to_margins,
     },
-    registers::{ReutControl, ReutSequence},
     reut::{Engine, RankLane},
-    reut_registers::CadbControl,
     timings::{Clock, Timings},
     training::channels,
     training_state::CalibrationState,
@@ -389,21 +387,7 @@ impl Engine<'_> {
         let ranks = self.command_ranks(ctx)?;
         let mask = channels(ranks);
         // No flag substitutes for stopped/exclusive hardware ownership.
-        if s.dq_pat == DqPattern::Cadb as u8
-            || self
-                .registers
-                .reut_global_control
-                .is_set(ReutControl::START)
-            || (0..2).any(|ch| {
-                self.registers.reut_control[ch].is_set(ReutControl::START)
-                    || self.registers.channel[ch]
-                        .cadb_control
-                        .is_set(CadbControl::DESELECT)
-                    || self.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
-            })
-        {
-            return Err(Error::InvalidReutConfig);
-        }
+        self.require_stopped(s)?;
         let upm = [
             margin_limit(s, MarginKind::CommandVoltage, LimitKind::Upm, t.clock, mode)?,
             margin_limit(s, MarginKind::CommandTiming, LimitKind::Upm, t.clock, mode)?,

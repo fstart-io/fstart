@@ -16,7 +16,7 @@ use super::{
     power_model::{LimitKind, MarginKind, TrainingMode, margin_limit},
     registers::{ReutControl, ReutSequence},
     reut::{DownloadTarget, Engine, RankLane, RegisterFile, io_reset, rank_mask},
-    reut_registers::{CadbControl, ErrorControl},
+    reut_registers::ErrorControl,
     timings::Clock,
     training::{channels, cold_ranks},
     training_state::CalibrationState,
@@ -423,21 +423,7 @@ impl Engine<'_> {
         {
             return Err(Error::InvalidPolicy);
         }
-        if s.dq_pat == DqPattern::Cadb as u8
-            || self
-                .registers
-                .reut_global_control
-                .is_set(ReutControl::START)
-            || (0..2).any(|ch| {
-                self.registers.reut_control[ch].is_set(ReutControl::START)
-                    || self.registers.channel[ch]
-                        .cadb_control
-                        .is_set(CadbControl::DESELECT)
-                    || self.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
-            })
-        {
-            return Err(Error::InvalidReutConfig);
-        }
+        self.require_stopped(s)?;
         self.read_snapshot(s, &mut work.saved)?;
         work.saved.selected_channels = mask;
         self.setup_wdb(mask)?;

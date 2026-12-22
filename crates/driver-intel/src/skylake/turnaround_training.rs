@@ -6,7 +6,6 @@ use super::{
     Error, TrainingStep,
     ber_margin::{BerSweep, MarginParameter},
     command_training::{CommandContext, CommandIteration, PiSnapshot, pi},
-    dq_si::stopped,
     io_test::{
         Address, AddressSetup, CommandPattern, DqPattern, StopOnError, TestSetup, WdbPattern,
     },
@@ -183,7 +182,7 @@ impl Engine<'_> {
     ) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
         self.validate_write_centering(s, ctx, channels(ranks))?;
-        stopped(self, s)?;
+        self.require_stopped(s)?;
         // Independent PDA/MR command ownership is not covered by REUT/CADB.
         if self
             .registers

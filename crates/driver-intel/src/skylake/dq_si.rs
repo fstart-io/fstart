@@ -16,9 +16,7 @@ use super::{
     phy_registers::DataComp1,
     power_model::{LimitKind, MarginKind, TrainingMode, margin_limit},
     read_centering::{ReadSnapshot, ReadTiming2d, ReadVoltage2d},
-    registers::{ReutControl, ReutSequence},
     reut::{Engine, RankLane},
-    reut_registers::CadbControl,
     timings::{Clock, FrequencyBin},
     training::{PassingWindow, channels, cold_ranks},
     training_state::CalibrationState,
@@ -63,21 +61,7 @@ impl Default for DqSiWorkspace {
         Self::INITIAL
     }
 }
-pub(crate) fn stopped(e: &Engine<'_>, s: &CalibrationState) -> Result<(), Error> {
-    if s.dq_pat == DqPattern::Cadb as u8
-        || e.registers.reut_global_control.is_set(ReutControl::START)
-        || (0..2).any(|ch| {
-            e.registers.reut_control[ch].is_set(ReutControl::START)
-                || e.registers.channel[ch]
-                    .cadb_control
-                    .is_set(CadbControl::DESELECT)
-                || e.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
-        })
-    {
-        return Err(Error::InvalidReutConfig);
-    }
-    Ok(())
-}
+
 fn no_eye(ch: usize, r: usize, b: usize) -> Error {
     Error::TrainingFailed {
         step: TrainingStep::BerMargin,
@@ -298,7 +282,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
-        stopped(self, s)?;
+        self.require_stopped(s)?;
         if ctx.policy.sdram_lanes != 8 || mask == 0 || mask & !channels(ranks) != 0 {
             return Err(Error::InvalidPolicy);
         }

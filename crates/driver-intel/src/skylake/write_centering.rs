@@ -17,9 +17,8 @@ use super::{
         EH_WEIGHTS, EW_WEIGHTS, PerBitParameter, ReadCenteringWorkspace, ReadTiming2d, VREF_POINTS,
         rounded,
     },
-    registers::{ReutControl, ReutSequence},
+    registers::ReutControl,
     reut::{DownloadTarget, Engine, RankLane, RegisterFile, io_reset},
-    reut_registers::CadbControl,
     timings::{Clock, FrequencyBin},
     training::{channels, cold_ranks},
     training_state::CalibrationState,
@@ -185,21 +184,7 @@ impl Engine<'_> {
         {
             return Err(Error::InvalidPolicy);
         }
-        if s.dq_pat == DqPattern::Cadb as u8
-            || self
-                .registers
-                .reut_global_control
-                .is_set(ReutControl::START)
-            || (0..2).any(|ch| {
-                self.registers.reut_control[ch].is_set(ReutControl::START)
-                    || self.registers.channel[ch]
-                        .cadb_control
-                        .is_set(CadbControl::DESELECT)
-                    || self.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
-            })
-        {
-            return Err(Error::InvalidReutConfig);
-        }
+        self.require_stopped(s)?;
         // Validate saved global/device coordinates and all host per-bit codes
         // before even WDB construction. Unconfigured stopped dq_pat=255 is legal.
         for ch in 0..2 {
