@@ -252,7 +252,7 @@ mod handler {
     use fstart_driver_amd::fch::sx::{self, Version};
     use fstart_driver_amd::fch::{Fch, FchHw, acpimmio};
     use fstart_driver_amd::smn::Smn;
-    use fstart_driver_amd::smu::{Smu, v9, v11};
+    use fstart_driver_amd::smu::{Smu, v9, v11, v13_0_4};
     use fstart_driver_amd::window::{Mmio, Ports};
     use fstart_pci::{ConfigRegionAccess, EcamDevice, PciAddress};
 
@@ -347,6 +347,7 @@ mod handler {
                 v11::MAILBOX,
                 v11::id_limit(fstart_driver_amd::cpu::Silicon::Gn),
             ),
+            Version::Tacoma => (v13_0_4::MAILBOX, v13_0_4::MESSAGE_COUNT),
         };
         // SAFETY: the handler owns this bus's SMN index/data pair while it
         // runs ([`with`] restores the index).

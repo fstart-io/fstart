@@ -3,6 +3,25 @@
 version = 4
 
 [[package]]
+name = "aarch64-cpu"
+version = "11.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44171e22925ec72b63d86747bc3655c7849a5b8d865c980222128839f45ac034"
+dependencies = [
+ "tock-registers",
+]
+
+[[package]]
+name = "aarch64-paging"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33031af061bdc70425bc55be120e6ac1801d5613aeb84906a282febadf72176e"
+dependencies = [
+ "bitflags 2.13.2",
+ "thiserror",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -155,6 +174,15 @@ version = "0.1.0"
 source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "crabefi-hw"
+version = "0.1.0"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+dependencies = [
+ "embedded-hal",
+ "tock-registers",
 ]
 
 [[package]]
@@ -365,6 +393,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-arch"
+version = "0.1.0"
+dependencies = [
+ "aarch64-cpu",
+ "aarch64-paging",
+ "embedded-hal",
+ "fstart-core",
+ "fstart-log",
+ "fstart-smm",
+ "heapless",
+ "object",
+ "tock-registers",
+ "ufmt",
+ "x86",
+ "zerocopy",
+]
+
+[[package]]
 name = "fstart-boot"
 version = "0.1.0"
 dependencies = [
@@ -407,6 +453,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-driver-amd"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal",
+ "fstart-amdfw-format",
+ "fstart-arch",
+ "fstart-core",
+ "fstart-driver-hda",
+ "fstart-driver-i2c",
+ "fstart-log",
+ "fstart-options",
+ "fstart-pci",
+ "heapless",
+ "spin",
+ "tock-registers",
+ "ufmt",
+ "zerocopy",
+]
+
+[[package]]
+name = "fstart-driver-hda"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal",
+ "fstart-core",
+ "fstart-log",
+ "tock-registers",
+ "ufmt",
+]
+
+[[package]]
+name = "fstart-driver-i2c"
+version = "0.1.0"
+dependencies = [
+ "crabefi-hw",
+]
+
+[[package]]
 name = "fstart-fdt"
 version = "0.1.0"
 dependencies = [
@@ -431,6 +515,7 @@ version = "0.0.0"
 dependencies = [
  "fstart-amdfw-format",
  "fstart-core",
+ "fstart-driver-amd",
  "fstart-fdt",
  "fstart-ffs",
  "fstart-image-build",
@@ -1052,6 +1137,15 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "spin"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "spki"

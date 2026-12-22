@@ -3,6 +3,7 @@
 //! This prepares the device for a display driver; it does not set a video mode.
 use crate::{
     apob::Apob,
+    gfx::atom::{ExtDisplays, Header},
     smn::{Smn, SmnReg, apply, copy, rmw, write},
     smu::v10,
 };
@@ -36,35 +37,6 @@ pub struct Config {
 }
 #[repr(C)]
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
-struct Header {
-    size: Le16,
-    format: u8,
-    content: u8,
-}
-#[repr(C)]
-#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
-struct Path {
-    tag: Le16,
-    acpi: Le16,
-    connector: Le16,
-    aux: u8,
-    hpd: u8,
-    encoder: Le16,
-    mapping: u8,
-    invert: u8,
-    caps: Le16,
-    reserved: Le16,
-}
-#[repr(C)]
-#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
-struct External {
-    header: Header,
-    guid: [u8; 16],
-    paths: [Path; 7],
-    tail: [u8; 8],
-}
-#[repr(C)]
-#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 struct DpTuning {
     selector: u8,
     version: u8,
@@ -91,7 +63,7 @@ struct SystemInfo {
     memory_type: u8,
     channels: u8,
     timings: [u8; 12],
-    external: External,
+    external: ExtDisplays,
     hdmi_tuning: [u8; 36],
     dp: [DpTuning; 2],
     camera_retimers: [u8; 0xf8],
@@ -131,7 +103,7 @@ fn system_info(
     info.timings[5] = 5;
     info.timings[6] = 5;
     info.external.header = Header {
-        size: (size_of::<External>() as u16).into(),
+        size: (size_of::<ExtDisplays>() as u16).into(),
         format: 1,
         content: 1,
     };
@@ -192,13 +164,13 @@ fn system_info(
                 0x0c,
             ),
         };
-        path.tag = tag.into();
-        path.acpi = acpi.into();
+        path.device_tag = tag.into();
+        path.acpi_enum = acpi.into();
         path.connector = (0x3000 | connector | (ordinal as u16) << 8).into();
         path.aux = display.aux;
         path.hpd = display.hotplug;
-        path.mapping = 0xe4;
-        path.caps = (if index >= 2 {
+        path.channel_mapping = 0xe4;
+        path.caps = Le32::new(if index >= 2 {
             0x100
         } else if !matches!(display.connector, Connector::Edp)
             && config.hdmi2_disable & (1 << index) != 0
@@ -206,8 +178,7 @@ fn system_info(
             0x200
         } else {
             0
-        })
-        .into();
+        });
     }
     Ok(table)
 }
@@ -317,12 +288,18 @@ mod tests {
         assert_eq!(table.system.memory_type, 0x1a);
         assert_eq!(table.system.channels, 1);
         let paths = &table.system.external.paths;
-        assert_eq!((paths[0].tag.get(), paths[0].connector.get()), (2, 0x3114));
         assert_eq!(
-            (paths[1].tag.get(), paths[1].connector.get()),
+            (paths[0].device_tag.get(), paths[0].connector.get()),
+            (2, 0x3114)
+        );
+        assert_eq!(
+            (paths[1].device_tag.get(), paths[1].connector.get()),
             (0x80, 0x320c)
         );
-        assert_eq!((paths[2].tag.get(), paths[2].connector.get()), (8, 0x3113));
+        assert_eq!(
+            (paths[2].device_tag.get(), paths[2].connector.get()),
+            (8, 0x3113)
+        );
         assert_eq!((paths[1].caps.get(), paths[2].caps.get()), (0x200, 0x100));
         assert!(
             table
