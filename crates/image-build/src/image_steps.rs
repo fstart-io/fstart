@@ -100,7 +100,7 @@ fn stage<'a>(stages: &'a [StageBinary], unit: &str) -> Result<&'a StageBinary, S
 /// Run every image step of `plan` in order. A plan with no steps has no
 /// image contract and is an error here, not an empty success.
 pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs, String> {
-    plan.order()?;
+    plan.validate()?;
     // A halved flash packs the generations whose blobs are there.
     let mut plan = plan.clone();
     halved_flash::keep_present(&mut plan, &|path| {
@@ -118,7 +118,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
         notes: Vec::new(),
     };
     for step in &plan.images {
-        // order() checked that a consumed step comes earlier.
+        // validate() checked that a consumed step comes earlier.
         let consumed = step
             .operation
             .consumes()

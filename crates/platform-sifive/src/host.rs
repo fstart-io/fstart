@@ -268,7 +268,7 @@ pub fn resolve(
         run: None,
         inputs,
     };
-    plan.order()?;
+    plan.validate()?;
     Ok(plan)
 }
 

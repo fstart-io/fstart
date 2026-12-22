@@ -441,7 +441,7 @@ fn resolve_with_apcb(
         options: Default::default(),
         units: vec![smm_unit(host.max_cpus), stage_unit(host, payload)?],
     };
-    plan.order()?;
+    plan.validate()?;
     plan.validate_compiler_selections(selection)?;
     Ok(plan)
 }

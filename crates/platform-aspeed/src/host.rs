@@ -253,7 +253,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             .transpose()?,
         inputs,
     };
-    plan.order()?;
+    plan.validate()?;
     Ok(plan)
 }
 
