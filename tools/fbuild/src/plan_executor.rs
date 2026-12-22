@@ -111,7 +111,7 @@ impl Resolved {
                 &source.metadata,
             )?;
         }
-        plan.order()?;
+        plan.validate()?;
         // The manifest arch is a discovery index; the plan is the
         // authority. Only their disagreement is an error.
         if board

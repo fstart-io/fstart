@@ -574,7 +574,7 @@ impl BuildPlan {
         selection: &crate::plan::BuildSelection,
     ) -> Result<(), String> {
         selection.validate_compiler_files()?;
-        self.order()?;
+        self.validate()?;
         for input in &selection.compiler_files {
             let bindings: Vec<_> = self
                 .units
@@ -599,12 +599,37 @@ impl BuildPlan {
             .ok_or_else(|| format!("unknown unit {name}"))
     }
 
-    /// Validate the complete bounded graph, including unreachable units, before
-    /// any compiler invocation. Order is deterministic and producers precede users.
-    pub fn order(&self) -> Result<Vec<&CompilationUnit>, String> {
+    /// Validate the complete bounded graph, including unreachable units,
+    /// before any compiler invocation.
+    pub fn validate(&self) -> Result<(), String> {
         if !identifier(&self.payload) {
             return Err("invalid selected payload name".into());
         }
+        self.validate_units()?;
+        self.unit_order()?;
+        self.validate_stages()?;
+        self.validate_images()?;
+        self.validate_run()?;
+        self.validate_amd_efs()?;
+        for step in &self.images {
+            if let ImageOperation::AmdHalvedFlash(image) = &step.operation {
+                image.validate(self)?;
+            }
+        }
+        self.validate_bootstrap()?;
+        self.validate_input_bindings()
+    }
+
+    /// The units of a valid plan in a deterministic order, producers before
+    /// their users.
+    pub fn order(&self) -> Result<Vec<&CompilationUnit>, String> {
+        self.validate()?;
+        self.unit_order()
+    }
+
+    /// Unit names, targets and environments are well formed, and every
+    /// artifact binding names an artifact.
+    fn validate_units(&self) -> Result<(), String> {
         if self.units.is_empty() || self.units.len() > 32 {
             return Err("plan needs 1..32 compilation units".into());
         }
@@ -694,6 +719,11 @@ impl BuildPlan {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Producers before their users; an error if bindings form a cycle.
+    fn unit_order(&self) -> Result<Vec<&CompilationUnit>, String> {
         let mut ordered = Vec::new();
         let mut done = BTreeSet::new();
         while ordered.len() < self.units.len() {
@@ -711,6 +741,11 @@ impl BuildPlan {
             done.insert(next.name.as_str());
             ordered.push(next);
         }
+        Ok(ordered)
+    }
+
+    /// The image stages are distinct executables.
+    fn validate_stages(&self) -> Result<(), String> {
         let mut stages = BTreeSet::new();
         if self.stages.is_empty() {
             return Err("plan has no image stages".into());
@@ -722,9 +757,13 @@ impl BuildPlan {
                 return Err(format!("duplicate or non-executable image stage {stage}"));
             }
         }
-        // Image steps: bounded and uniquely named, one FFS at most (the
-        // runtime configuration, bootstrap and flash contract are its),
-        // and a step consumes an FFS step it names that comes before it.
+        Ok(())
+    }
+
+    /// Image steps: bounded and uniquely named, one FFS at most (the runtime
+    /// configuration, bootstrap and flash contract are its), and a step
+    /// consumes an FFS step it names that comes before it.
+    fn validate_images(&self) -> Result<(), String> {
         if self.images.len() > 8 {
             return Err("plan has too many image steps".into());
         }
@@ -770,10 +809,17 @@ impl BuildPlan {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    /// The run recipe attaches known steps and declares its own inputs.
+    fn validate_run(&self) -> Result<(), String> {
         if let Some(run) = &self.run {
             for artifact in run.media.iter().filter_map(|media| media.artifact()) {
                 match artifact {
-                    crate::run::RunArtifact::Step(step) if !image_names.contains(step.as_str()) => {
+                    crate::run::RunArtifact::Step(step)
+                        if !self.images.iter().any(|image| image.name == *step) =>
+                    {
                         return Err(format!("run recipe attaches unknown image step {step}"));
                     }
                     _ => {}
@@ -785,7 +831,11 @@ impl BuildPlan {
                 }
             }
         }
-        let mut bootstrap = BTreeSet::new();
+        Ok(())
+    }
+
+    /// An AMD image's reset stage is linked where the PSP copies it.
+    fn validate_amd_efs(&self) -> Result<(), String> {
         // The stage unit's stored bytes are the image the PSP copies; its
         // `.data` may run from a copy elsewhere, as in every noncar image.
         for step in &self.images {
@@ -856,11 +906,12 @@ impl BuildPlan {
                 }
             }
         }
-        for step in &self.images {
-            if let ImageOperation::AmdHalvedFlash(image) = &step.operation {
-                image.validate(self)?;
-            }
-        }
+        Ok(())
+    }
+
+    /// Bootstrap roles name distinct stages the first one can start.
+    fn validate_bootstrap(&self) -> Result<(), String> {
+        let mut bootstrap = BTreeSet::new();
         let has_prolog_body = self.images.iter().any(|step| {
             matches!(
                 &step.operation,
@@ -877,8 +928,7 @@ impl BuildPlan {
                 return Err(format!("unknown or duplicate bootstrap binding {name}"));
             }
         }
-        self.validate_input_bindings()?;
-        Ok(ordered)
+        Ok(())
     }
 
     /// External files a caller may bind by name (`--input NAME=PATH`):

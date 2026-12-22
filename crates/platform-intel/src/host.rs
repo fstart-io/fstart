@@ -258,7 +258,7 @@ pub fn compilation_plan(
         run: None,
         inputs,
     };
-    resolved.order()?;
+    resolved.validate()?;
     Ok(resolved)
 }
 
