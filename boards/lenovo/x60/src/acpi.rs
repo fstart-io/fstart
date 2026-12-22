@@ -120,6 +120,8 @@ mod tests {
             "Device (GFX0)",
             "Device (LCD0)",
             "Device (DOCK)",
+            "Device (PS2K)",
+            "Device (PS2M)",
         ] {
             assert_eq!(source.matches(name).count(), 1, "{name}");
         }

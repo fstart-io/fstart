@@ -5,7 +5,6 @@ extern crate alloc;
 use crate::config::X220_H8;
 use crate::mainboard::{Acpi, Identity};
 use alloc::vec::Vec;
-use fstart_acpi::PcNamespace;
 use fstart_acpi::devices::tpm::{TpmFamily, TpmTisAcpi};
 use fstart_acpi_macros::acpi_dsl;
 use fstart_driver_tpm::Family;
@@ -108,16 +107,6 @@ pub fn x220_mainboard_dsdt_aml(wwan: bool) -> Vec<u8> {
     aml.extend(fstart_driver_lenovo::h8_acpi::wake_gpe_aml::<
         SandybridgeBd82x6x,
     >(&h8, false));
-    // Kconfig PS2K_EISAID/PS2M_EISAID: the TrackPoint is LEN0020.
-    aml.extend(
-        fstart_acpi::aml_linker::scope_vec(
-            SandybridgeBd82x6x::LPC.as_str(),
-            &fstart_driver_intel::southbridge::acpi::ps2_controller_nodes_with(
-                "PNP0303", "LEN0020",
-            ),
-        )
-        .expect("X220 PS/2 emission"),
-    );
     aml.extend(usb_ports_aml());
     aml
 }

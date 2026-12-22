@@ -195,7 +195,6 @@ impl SouthbridgeAcpi for IntelIch8 {
             self.gpio().io(),
         ));
         lpcb.extend_from_slice(&acpi_fragments::pci_irq_links(&config.pirq_routing));
-        lpcb.extend_from_slice(&acpi_fragments::ps2_controller_nodes());
         body.extend_from_slice(
             &fstart_acpi::aml_linker::device_vec(Self::ACPI_LPC_NAME, &lpcb)
                 .expect("ICH8 LPCB device emission"),
