@@ -1,8 +1,10 @@
 //! Shared ICH8/ICH9 southbridge helpers: IFD SPIBAR descriptor inspection,
-//! PCIe root-port slot/ASPM setup, PCI-to-PCI bridge init, and legacy DMA.
+//! PCIe root-port slot/ASPM setup, PCI-to-PCI bridge init, SATA tuning, and
+//! legacy DMA.
 
+use fstart_core::indexed::Indexed;
 use fstart_core::memory::{FlashLayout, IntelIfdFlashLayout, IntelIfdRegion};
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, MmioRegister};
 use fstart_core::services::{FirmwareImage, FirmwareWindow, ServiceError};
 use fstart_pci::ecam;
 use fstart_pci::{PCI_COMMAND_BITS, PCI_EXPRESS_CAPABILITIES, PciType0Config, PciType1Config};
@@ -441,6 +443,87 @@ pub(crate) fn init_pci_bridge() {
     bridge_regs
         .secondary_status_raw
         .set(bridge_regs.secondary_status_raw.get());
+}
+
+/// SATA PCI 0xa0, 8-bit: selects the indexed register.
+const SATA_SIDX: u16 = 0xa0;
+/// SATA PCI 0xa4, 32-bit: data of the selected register.
+const SATA_SDAT: u16 = 0xa4;
+
+/// Indexed SATA register `index`, accessed from byte `byte` on.
+///
+/// Not [`super::ahci::sir`], which writes the PCHs' 32-bit index.
+fn sata_indexed<D: tock_registers::UIntLike>(
+    sata: ecam::EcamDevice,
+    index: u8,
+    byte: u16,
+) -> Indexed<MmioRegister<u8>, MmioRegister<D>> {
+    // SAFETY: southbridge init owns the pair, and every access selects its
+    // register first.
+    unsafe {
+        Indexed::new(
+            sata.register(SATA_SIDX),
+            sata.register(SATA_SDAT + byte),
+            index,
+        )
+    }
+}
+
+/// Clear and set bits of the indexed SATA register `index`.
+fn sata_update(sata: ecam::EcamDevice, index: u8, clear: u32, set: u32) {
+    let register = sata_indexed::<u32>(sata, index, 0);
+    register.set((register.get() & !clear) | set);
+}
+
+/// Program the SATA PHY and link settings. ICH8 and ICH9 take the same
+/// values; the mobile parts lack the settings of the desktop-only ports.
+pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, is_mobile: bool) {
+    sata_update(sata, 0x18, (7 << 6) | (7 << 3) | 7, (3 << 3) | 3);
+    sata_indexed::<u32>(sata, 0x28, 0).set(0x00cc_2080);
+    sata_indexed::<u8>(sata, 0x40, 2).set(0x22);
+    sata_indexed::<u8>(sata, 0x78, 2).set(0x22);
+    if !is_mobile {
+        sata_update(sata, 0x84, (7 << 3) | 7, (3 << 3) | 3);
+    }
+    let (clear, set) = if is_mobile {
+        (0, 0)
+    } else {
+        (
+            (7 << 27) | (7 << 24) | (7 << 11) | (7 << 8),
+            (4 << 27) | (4 << 24) | (2 << 11) | (2 << 8),
+        )
+    };
+    sata_update(
+        sata,
+        0x88,
+        clear | (7 << 19) | (7 << 16) | (7 << 3) | 7,
+        set | (4 << 19) | (4 << 16) | (2 << 3) | 2,
+    );
+    let (clear, set) = if is_mobile {
+        (0, 0)
+    } else {
+        ((7 << 27) | (7 << 24), (2 << 27) | (2 << 24))
+    };
+    sata_update(
+        sata,
+        0x8c,
+        clear | (7 << 19) | (7 << 16) | 0xffff,
+        set | (2 << 19) | (2 << 16) | 0x00aa,
+    );
+    sata_indexed::<u32>(sata, 0x94, 0).set(0x0000_0022);
+    sata_update(sata, 0xa0, (7 << 3) | 7, (3 << 3) | 3);
+    sata_update(
+        sata,
+        0xa8,
+        (7 << 19) | (7 << 16) | (7 << 3) | 7,
+        (4 << 19) | (4 << 16) | (2 << 3) | 2,
+    );
+    sata_update(
+        sata,
+        0xac,
+        (7 << 19) | (7 << 16) | 0xffff,
+        (2 << 19) | (2 << 16) | 0x000a,
+    );
 }
 
 /// Clear I/O, memory, and bus-master enables on a bus-0 PCI device before

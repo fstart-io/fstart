@@ -9,9 +9,7 @@ pub use crate::southbridge::pirq::valid_pirq_route;
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
 use fstart_core::ConstVec;
-use fstart_core::indexed::Indexed;
 use fstart_core::memory::FlashLayout;
-use fstart_core::mmio::MmioRegister;
 use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError};
 use fstart_pci::ecam;
 use fstart_pci::{
@@ -173,8 +171,6 @@ pub mod ich9 {
     pub const SATA_MAP: u16 = 0x90;
     pub const SATA_PCS: u16 = 0x92;
     pub const SATA_CLK: u16 = 0x94;
-    pub const SATA_SIDX: u16 = 0xa0;
-    pub const SATA_SDAT: u16 = 0xa4;
 
     pub const EHCI_INTEL_FCREG: u16 = 0xfc;
 
@@ -792,27 +788,6 @@ impl IntelIch9 {
             .set(encode_gpi_routes(&self.config.gpi_routing));
     }
 
-    /// SATA indexed register `index` behind SIRI/STRD (D31:F2 0xa0/0xa4).
-    fn sata_indexed<D: tock_registers::UIntLike>(
-        &self,
-        index: u8,
-        data: u16,
-    ) -> Indexed<MmioRegister<u8>, MmioRegister<D>> {
-        let sata = ecam::EcamDevice::new(0, ich9::SATA_DEV, ich9::SATA_FUNC);
-        // SAFETY: the SATA function's index/data pair; southbridge init owns
-        // it and every access selects its register first.
-        unsafe { Indexed::new(sata.register(ich9::SATA_SIDX), sata.register(data), index) }
-    }
-
-    fn sata_indexed_write32(&self, idx: u8, val: u32) {
-        self.sata_indexed::<u32>(idx, ich9::SATA_SDAT).set(val);
-    }
-
-    fn sata_indexed_rmw32(&self, idx: u8, clear: u32, set: u32) {
-        let register = self.sata_indexed::<u32>(idx, ich9::SATA_SDAT);
-        register.set((register.get() & !clear) | set);
-    }
-
     /// Coreboot i82801ix `sata_enable_ahci_mmap()`.
     fn sata_enable_ahci_mmap(&self, sata: &SataConfig, is_mobile: bool, abar: usize) {
         use crate::southbridge::ahci::{AhciRegs, CAP, GHC, PXCMD, VSP};
@@ -850,52 +825,6 @@ impl IntelIch9 {
             }
             regs.cmd.set(cmd.get());
         }
-    }
-
-    fn sata_program_indexed(&self, is_mobile: bool) {
-        self.sata_indexed_rmw32(0x18, (7 << 6) | (7 << 3) | 7, (3 << 3) | 3);
-        self.sata_indexed_write32(0x28, 0x00cc_2080);
-        // Byte 2 of indexed registers 0x40 and 0x78.
-        self.sata_indexed::<u8>(0x40, ich9::SATA_SDAT + 2).set(0x22);
-        self.sata_indexed::<u8>(0x78, ich9::SATA_SDAT + 2).set(0x22);
-        if !is_mobile {
-            self.sata_indexed_rmw32(0x84, (7 << 3) | 7, (3 << 3) | 3);
-        }
-        let desktop_88_clear_set = if is_mobile {
-            (0, 0)
-        } else {
-            (
-                (7 << 27) | (7 << 24) | (7 << 11) | (7 << 8),
-                (4 << 27) | (4 << 24) | (2 << 11) | (2 << 8),
-            )
-        };
-        self.sata_indexed_rmw32(
-            0x88,
-            desktop_88_clear_set.0 | (7 << 19) | (7 << 16) | (7 << 3) | 7,
-            desktop_88_clear_set.1 | (4 << 19) | (4 << 16) | (2 << 3) | 2,
-        );
-        let desktop_8c_clear_set = if is_mobile {
-            (0, 0)
-        } else {
-            ((7 << 27) | (7 << 24), (2 << 27) | (2 << 24))
-        };
-        self.sata_indexed_rmw32(
-            0x8c,
-            desktop_8c_clear_set.0 | (7 << 19) | (7 << 16) | 0xffff,
-            desktop_8c_clear_set.1 | (2 << 19) | (2 << 16) | 0x00aa,
-        );
-        self.sata_indexed_write32(0x94, 0x0000_0022);
-        self.sata_indexed_rmw32(0xa0, (7 << 3) | 7, (3 << 3) | 3);
-        self.sata_indexed_rmw32(
-            0xa8,
-            (7 << 19) | (7 << 16) | (7 << 3) | 7,
-            (4 << 19) | (4 << 16) | (2 << 3) | 2,
-        );
-        self.sata_indexed_rmw32(
-            0xac,
-            (7 << 19) | (7 << 16) | 0xffff,
-            (2 << 19) | (2 << 16) | 0x000a,
-        );
     }
 
     /// Select the SATA controller mode before the bus scan (coreboot
@@ -970,7 +899,7 @@ impl IntelIch9 {
                 }
             }
         }
-        self.sata_program_indexed(is_mobile);
+        ich::sata_program_indexed(sata, is_mobile);
         fstart_log::info!("intel-ich9: SATA init complete ports={:#x}", ports as u32);
     }
 
