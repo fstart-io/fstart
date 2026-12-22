@@ -150,20 +150,6 @@ pub fn load_ffs_file_measured(
     load_file_segments_from_media(media, &file, media.size(), measurement)
 }
 
-pub(crate) fn load_ffs_file_by_name(
-    _anchor_data: &[u8],
-    media: &(impl BootMedia + ?Sized),
-    name: &str,
-) -> bool {
-    let Ok(directory) = crate::directory::view(media) else {
-        return false;
-    };
-    let Ok(file) = directory.find_file_by_name(name) else {
-        return false;
-    };
-    load_file_segments_from_media(media, &file, media.size(), &Measurement::NONE).is_some()
-}
-
 fn stored_file(directory: DirectoryView<'_>, file_type: FileType) -> Option<BootstrapDescriptor> {
     let file = directory.find_file_by_type(file_type).ok()?;
     let descriptor = descriptor(&file)?;

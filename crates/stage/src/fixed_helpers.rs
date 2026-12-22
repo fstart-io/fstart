@@ -172,131 +172,6 @@ impl BlockDeviceFfs {
     }
 }
 
-/// LinuxBoot payload state backed by a block-device FFS image.
-pub struct BlockDeviceLinuxBoot {
-    ffs: BlockDeviceFfs,
-    firmware_loaded: bool,
-    kernel_loaded: bool,
-    firmware_addr: u64,
-    kernel_addr: u64,
-    dtb_addr: u64,
-}
-
-impl BlockDeviceLinuxBoot {
-    /// Construct a LinuxBoot helper with a block-device FFS window.
-    #[must_use]
-    pub const fn new(media_offset: u64, dtb_addr: u64) -> Self {
-        Self {
-            ffs: BlockDeviceFfs::new(media_offset),
-            firmware_loaded: false,
-            kernel_loaded: false,
-            firmware_addr: 0,
-            kernel_addr: 0,
-            dtb_addr,
-        }
-    }
-
-    /// Mount the FFS image and cache the stage's embedded anchor.
-    pub fn mount<B>(
-        &mut self,
-        block: &B,
-        ffs_size: usize,
-        anchor_bytes: &[u8],
-    ) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.ffs.mount(block, ffs_size, anchor_bytes)
-    }
-
-    /// Verify the mounted FFS image policy.
-    pub fn verify<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.ffs.verify(block)
-    }
-
-    /// Load firmware, such as OpenSBI or BL31, from FFS.
-    pub fn load_firmware<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.firmware_addr = self.ffs.load_file(block, FileType::Firmware)?;
-        self.firmware_loaded = true;
-        Ok(())
-    }
-
-    /// Load an override FDT from FFS and make it the current DTB.
-    pub fn load_fdt<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.dtb_addr = self.ffs.load_file(block, FileType::Fdt)?;
-        Ok(())
-    }
-
-    /// Load a Linux kernel payload from FFS.
-    pub fn load_kernel<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.kernel_addr = self.ffs.load_file(block, FileType::Payload)?;
-        self.kernel_loaded = true;
-        Ok(())
-    }
-
-    /// Patch/copy the platform FDT for Linux handoff when the FDT backend is enabled.
-    pub fn prepare_fdt(
-        &mut self,
-        dst_dtb_addr: u64,
-        bootargs: &str,
-        ram_base: u64,
-        ram_size: u64,
-    ) -> Result<(), ServiceError> {
-        #[cfg(feature = "fdt")]
-        {
-            crate::fdt_prepare_platform(self.dtb_addr, dst_dtb_addr, bootargs, ram_base, ram_size)?;
-            self.dtb_addr = dst_dtb_addr;
-            Ok(())
-        }
-
-        #[cfg(not(feature = "fdt"))]
-        {
-            let _ = (dst_dtb_addr, bootargs, ram_base, ram_size);
-            Err(ServiceError::NotSupported)
-        }
-    }
-
-    /// Return whether the kernel payload has been loaded.
-    #[must_use]
-    pub const fn kernel_loaded(&self) -> bool {
-        self.kernel_loaded
-    }
-
-    /// Return whether the firmware payload has been loaded.
-    #[must_use]
-    pub const fn firmware_loaded(&self) -> bool {
-        self.firmware_loaded
-    }
-
-    /// Build common Linux boot params from loaded FFS entries.
-    #[must_use]
-    pub const fn boot_params<'a>(&self, bootargs: &'a str) -> BootLinuxParams<'a> {
-        BootLinuxParams {
-            kernel_addr: self.kernel_addr,
-            dtb_addr: self.dtb_addr,
-            fw_addr: self.firmware_addr,
-            rsdp_addr: 0,
-            bootargs,
-            e820_entries: &[],
-            zero_page_addr: 0,
-            hart_id: 0,
-            print_x86_mtrrs: false,
-        }
-    }
-}
-
 /// Memory-mapped firmware image window used as FFS boot media.
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryMappedFfs {
@@ -401,198 +276,57 @@ impl MemoryMappedFfs {
             Err(ServiceError::NotSupported)
         }
     }
-
-    /// Load one file by FFS manifest name into its packaged load address.
-    pub fn load_file_by_name(self, name: &str) -> Result<(), ServiceError> {
-        #[cfg(feature = "ffs")]
-        {
-            let media = self.media();
-            if crate::load_ffs_file_by_name(crate::locator_bytes(), &media, name) {
-                Ok(())
-            } else {
-                Err(ServiceError::NotInitialized)
-            }
-        }
-
-        #[cfg(not(feature = "ffs"))]
-        {
-            let _ = name;
-            Err(ServiceError::NotSupported)
-        }
-    }
 }
 
-/// LinuxBoot payload state backed by a memory-mapped FFS image.
-#[derive(Debug, Clone, Copy)]
-pub struct MemoryMappedLinuxBoot {
-    ffs: MemoryMappedFfs,
+/// A payload being loaded from the FFS on `F`: the entries of the files
+/// loaded and verified so far, zero before that, and the current device tree.
+pub struct PayloadBoot<F> {
+    ffs: F,
     firmware_addr: u64,
     kernel_addr: u64,
-    dtb_addr: u64,
-}
-
-/// UEFI payload state backed by a memory-mapped FFS image.
-#[derive(Debug, Clone, Copy)]
-pub struct MemoryMappedUefiBoot {
-    ffs: MemoryMappedFfs,
-    firmware_addr: u64,
     fdt_addr: u64,
 }
 
-impl MemoryMappedUefiBoot {
-    /// Construct a UEFI helper with the board's FFS window and platform DTB.
-    #[must_use]
-    pub const fn new(ffs_base: u64, ffs_size: usize, fdt_addr: u64) -> Self {
+/// A payload in a memory-mapped FFS image.
+pub type MemoryMappedPayload = PayloadBoot<MemoryMappedFfs>;
+/// A payload in an FFS image on a block device.
+pub type BlockDevicePayload = PayloadBoot<BlockDeviceFfs>;
+
+impl<F> PayloadBoot<F> {
+    const fn from_ffs(ffs: F, fdt_addr: u64) -> Self {
         Self {
-            ffs: MemoryMappedFfs::new(ffs_base, ffs_size),
+            ffs,
             firmware_addr: 0,
+            kernel_addr: 0,
             fdt_addr,
         }
     }
 
-    /// Current platform DTB address to expose to UEFI.
+    /// Current device tree address to pass to the payload.
     #[must_use]
     pub const fn fdt_addr(&self) -> u64 {
         self.fdt_addr
     }
 
-    /// Mount the memory-mapped FFS window.
-    pub fn mount(&self) -> Result<(), ServiceError> {
-        self.ffs.mount()
-    }
-
-    /// Verify the FFS image policy.
-    pub fn verify(&self) -> Result<(), ServiceError> {
-        self.ffs.verify()
-    }
-
-    /// Load board firmware, such as TF-A BL31, from FFS.
-    pub fn load_firmware(&mut self) -> Result<(), ServiceError> {
-        self.firmware_addr = self.ffs.load_file(FileType::Firmware)?;
-        Ok(())
-    }
-
-    /// Return whether the firmware blob has been loaded.
-    #[must_use]
-    pub const fn firmware_loaded(&self) -> bool {
-        self.firmware_addr != 0
-    }
-
-    /// Return the actual verified firmware entry only when it matches trusted
-    /// platform configuration. Callers must use this value, not a loaded flag.
-    pub fn checked_firmware_entry(&self, expected: u64) -> Result<u64, ServiceError> {
-        checked_entry(self.firmware_addr, expected)
-    }
-
-    /// Borrow the platform FDT as bytes when the bootloader supplied a valid FDT.
-    ///
-    /// # Safety
-    ///
-    /// `self.fdt_addr()` must either be zero or point to a readable flattened
-    /// device tree that remains valid for the rest of the boot flow.
-    #[must_use]
-    pub unsafe fn fdt_bytes(&self) -> Option<&'static [u8]> {
-        let size = unsafe { fdt_total_size(self.fdt_addr)? };
-        // SAFETY: caller guarantees the address is readable for `size` bytes.
-        Some(unsafe { core::slice::from_raw_parts(self.fdt_addr as *const u8, size as usize) })
-    }
-
-    /// Return a page-aligned FDT reservation for UEFI memory-map construction.
-    ///
-    /// # Safety
-    ///
-    /// `self.fdt_addr()` must either be zero or point to a readable flattened
-    /// device tree header.
-    #[must_use]
-    pub unsafe fn fdt_reservation(&self) -> Option<(u64, u64)> {
-        let size = unsafe { fdt_total_size(self.fdt_addr)? };
-        let start = self.fdt_addr & !0xfff;
-        let end = (self.fdt_addr.checked_add(size)?.checked_add(0xfff)?) & !0xfff;
-        Some((start, end - start))
-    }
-}
-
-/// UEFI payload state backed by a block-device FFS image.
-pub struct BlockDeviceUefiBoot {
-    ffs: BlockDeviceFfs,
-    firmware_addr: u64,
-    fdt_addr: u64,
-}
-
-impl BlockDeviceUefiBoot {
-    /// Construct a UEFI helper with a block-device FFS window and initial DTB.
-    #[must_use]
-    pub const fn new(media_offset: u64, fdt_addr: u64) -> Self {
-        Self {
-            ffs: BlockDeviceFfs::new(media_offset),
-            firmware_addr: 0,
-            fdt_addr,
-        }
-    }
-
-    /// Current platform DTB address to expose to UEFI.
-    #[must_use]
-    pub const fn fdt_addr(&self) -> u64 {
-        self.fdt_addr
-    }
-
-    /// Mount the FFS image and cache the stage's embedded anchor.
-    pub fn mount<B>(
-        &mut self,
-        block: &B,
-        ffs_size: usize,
-        anchor_bytes: &[u8],
-    ) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.ffs.mount(block, ffs_size, anchor_bytes)
-    }
-
-    /// Verify the mounted FFS image policy.
-    pub fn verify<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.ffs.verify(block)
-    }
-
-    /// Load board firmware, such as TF-A BL31 or OpenSBI, from FFS.
-    pub fn load_firmware<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.firmware_addr = self.ffs.load_file(block, FileType::Firmware)?;
-        Ok(())
-    }
-
-    /// Load an override FDT from FFS and make it the current DTB.
-    pub fn load_fdt<B>(&mut self, block: &B) -> Result<(), ServiceError>
-    where
-        B: BlockDevice,
-    {
-        self.fdt_addr = self.ffs.load_file(block, FileType::Fdt)?;
-        Ok(())
-    }
-
-    /// Patch/copy the platform FDT into the dedicated workspace.
+    /// Patch/copy the device tree for the payload when the FDT backend is
+    /// enabled.
     pub fn prepare_fdt(
         &mut self,
-        dst_dtb_addr: u64,
+        dst_fdt_addr: u64,
         bootargs: &str,
         ram_base: u64,
         ram_size: u64,
     ) -> Result<(), ServiceError> {
         #[cfg(feature = "fdt")]
         {
-            crate::fdt_prepare_platform(self.fdt_addr, dst_dtb_addr, bootargs, ram_base, ram_size)?;
-            self.fdt_addr = dst_dtb_addr;
+            crate::fdt_prepare_platform(self.fdt_addr, dst_fdt_addr, bootargs, ram_base, ram_size)?;
+            self.fdt_addr = dst_fdt_addr;
             Ok(())
         }
 
         #[cfg(not(feature = "fdt"))]
         {
-            let _ = (dst_dtb_addr, bootargs, ram_base, ram_size);
+            let _ = (dst_fdt_addr, bootargs, ram_base, ram_size);
             Err(ServiceError::NotSupported)
         }
     }
@@ -603,7 +337,7 @@ impl BlockDeviceUefiBoot {
         checked_entry(self.firmware_addr, expected)
     }
 
-    /// Borrow the platform FDT as bytes when a valid FDT is loaded.
+    /// Borrow the device tree as bytes when there is a valid one.
     ///
     /// # Safety
     ///
@@ -631,22 +365,70 @@ impl BlockDeviceUefiBoot {
     }
 }
 
-impl MemoryMappedLinuxBoot {
-    /// Construct a LinuxBoot helper with the board's FFS window and initial DTB.
+impl BlockDevicePayload {
+    /// A payload in the FFS at `media_offset`, with an initial device tree.
     #[must_use]
-    pub const fn new(ffs_base: u64, ffs_size: usize, dtb_addr: u64) -> Self {
-        Self {
-            ffs: MemoryMappedFfs::new(ffs_base, ffs_size),
-            firmware_addr: 0,
-            kernel_addr: 0,
-            dtb_addr,
-        }
+    pub const fn new(media_offset: u64, fdt_addr: u64) -> Self {
+        Self::from_ffs(BlockDeviceFfs::new(media_offset), fdt_addr)
     }
 
-    /// Current DTB address to pass to the payload.
+    /// Mount the FFS image and cache the stage's embedded anchor.
+    pub fn mount<B: BlockDevice>(
+        &mut self,
+        block: &B,
+        ffs_size: usize,
+        anchor_bytes: &[u8],
+    ) -> Result<(), ServiceError> {
+        self.ffs.mount(block, ffs_size, anchor_bytes)
+    }
+
+    /// Verify the mounted FFS image policy.
+    pub fn verify<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
+        self.ffs.verify(block)
+    }
+
+    /// Load firmware, such as OpenSBI or BL31, from FFS.
+    pub fn load_firmware<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
+        self.firmware_addr = self.ffs.load_file(block, FileType::Firmware)?;
+        Ok(())
+    }
+
+    /// Load an override FDT from FFS and make it the current one.
+    pub fn load_fdt<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
+        self.fdt_addr = self.ffs.load_file(block, FileType::Fdt)?;
+        Ok(())
+    }
+
+    /// Load a Linux kernel payload from FFS.
+    pub fn load_kernel<B: BlockDevice>(&mut self, block: &B) -> Result<(), ServiceError> {
+        self.kernel_addr = self.ffs.load_file(block, FileType::Payload)?;
+        Ok(())
+    }
+
+    /// Linux boot params from the loaded entries. Unlike
+    /// [`MemoryMappedPayload::checked_boot_params`], this compares them with
+    /// no configured address.
     #[must_use]
-    pub const fn dtb_addr(&self) -> u64 {
-        self.dtb_addr
+    pub const fn boot_params<'a>(&self, bootargs: &'a str) -> BootLinuxParams<'a> {
+        BootLinuxParams {
+            kernel_addr: self.kernel_addr,
+            dtb_addr: self.fdt_addr,
+            fw_addr: self.firmware_addr,
+            rsdp_addr: 0,
+            bootargs,
+            e820_entries: &[],
+            zero_page_addr: 0,
+            hart_id: 0,
+            print_x86_mtrrs: false,
+        }
+    }
+}
+
+impl MemoryMappedPayload {
+    /// A payload in the board's FFS window, with an initial device tree.
+    #[must_use]
+    pub const fn new(ffs_base: u64, ffs_size: usize, fdt_addr: u64) -> Self {
+        Self::from_ffs(MemoryMappedFfs::new(ffs_base, ffs_size), fdt_addr)
     }
 
     /// Mount the memory-mapped FFS window.
@@ -657,6 +439,12 @@ impl MemoryMappedLinuxBoot {
     /// Verify the FFS image policy.
     pub fn verify(&self) -> Result<(), ServiceError> {
         self.ffs.verify()
+    }
+
+    /// Load firmware, such as OpenSBI or BL31, from FFS.
+    pub fn load_firmware(&mut self) -> Result<(), ServiceError> {
+        self.firmware_addr = self.ffs.load_file(FileType::Firmware)?;
+        Ok(())
     }
 
     /// Load a Linux kernel payload from FFS.
@@ -675,57 +463,23 @@ impl MemoryMappedLinuxBoot {
         Ok(())
     }
 
-    /// Load an override FDT from FFS and make it the current DTB.
-    pub fn load_fdt(&mut self, dtb_addr: u64) -> Result<(), ServiceError> {
+    /// Load an override FDT from FFS and make it the current one.
+    pub fn load_fdt(&mut self, fdt_addr: u64) -> Result<(), ServiceError> {
         let actual = self.ffs.load_file(FileType::Fdt)?;
-        self.dtb_addr = checked_entry(actual, dtb_addr)?;
+        self.fdt_addr = checked_entry(actual, fdt_addr)?;
         Ok(())
     }
 
     /// Load firmware, such as OpenSBI or BL31, and then the Linux kernel.
     pub fn load_firmware_and_kernel(&mut self) -> Result<(), ServiceError> {
-        self.firmware_addr = self.ffs.load_file(FileType::Firmware)?;
+        self.load_firmware()?;
         self.load_kernel()
-    }
-
-    /// Patch/copy the platform FDT for Linux handoff when the FDT backend is enabled.
-    pub fn prepare_fdt(
-        &mut self,
-        dst_dtb_addr: u64,
-        bootargs: &str,
-        ram_base: u64,
-        ram_size: u64,
-    ) -> Result<(), ServiceError> {
-        #[cfg(feature = "fdt")]
-        {
-            crate::fdt_prepare_platform(self.dtb_addr, dst_dtb_addr, bootargs, ram_base, ram_size)?;
-            self.dtb_addr = dst_dtb_addr;
-            Ok(())
-        }
-
-        #[cfg(not(feature = "fdt"))]
-        {
-            let _ = (dst_dtb_addr, bootargs, ram_base, ram_size);
-            Err(ServiceError::NotSupported)
-        }
     }
 
     /// Return the address the kernel payload was loaded and verified at.
     #[must_use]
     pub const fn kernel_addr(&self) -> u64 {
         self.kernel_addr
-    }
-
-    /// Return whether the kernel payload has been loaded.
-    #[must_use]
-    pub const fn kernel_loaded(&self) -> bool {
-        self.kernel_addr != 0
-    }
-
-    /// Return whether the firmware payload has been loaded.
-    #[must_use]
-    pub const fn firmware_loaded(&self) -> bool {
-        self.firmware_addr != 0
     }
 
     /// Validate trusted configured destinations against the entries actually
@@ -745,7 +499,7 @@ impl MemoryMappedLinuxBoot {
         };
         Ok(BootLinuxParams {
             kernel_addr: kernel,
-            dtb_addr: self.dtb_addr,
+            dtb_addr: self.fdt_addr,
             fw_addr: firmware,
             rsdp_addr: 0,
             bootargs,
@@ -754,20 +508,6 @@ impl MemoryMappedLinuxBoot {
             hart_id,
             print_x86_mtrrs: false,
         })
-    }
-
-    /// Fixed-flow convenience wrapper. A mismatched/unloaded entry halts via
-    /// the stage panic handler; it can never become an unchecked jump address.
-    #[must_use]
-    pub fn boot_params<'a>(
-        &self,
-        kernel_addr: u64,
-        firmware_addr: u64,
-        hart_id: u64,
-        bootargs: &'a str,
-    ) -> BootLinuxParams<'a> {
-        self.checked_boot_params(kernel_addr, firmware_addr, hart_id, bootargs)
-            .expect("payload entry was not loaded and verified at its configured address")
     }
 
     /// Build x86 Linux bzImage boot params, including the zero-page address.

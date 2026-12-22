@@ -275,7 +275,7 @@ fn boot_linux<M: BlockDevice, S: BlockDevice>(
     use fstart_stage::step;
     let placement = handoff.placement;
     let media = &stage.media;
-    let mut boot = fstart_stage::fixed_helpers::BlockDeviceLinuxBoot::new(stage.media_base, 0);
+    let mut boot = fstart_stage::fixed_helpers::BlockDevicePayload::new(stage.media_base, 0);
     step(crate::messages::LINUX_FIRST_STEP, || {
         boot.mount(
             media,
@@ -323,12 +323,12 @@ fn boot_uefi<M: BlockDevice, S: BlockDevice>(
         BlockDevice as EfiBlockDevice, BlockDeviceAdapter, FramebufferConfig, MemoryRegion,
         MemoryType, UefiLaunchConfig, launch_flat_uefi,
     };
-    use fstart_stage::fixed_helpers::BlockDeviceUefiBoot;
+    use fstart_stage::fixed_helpers::BlockDevicePayload;
     use fstart_stage::step;
 
     let (description, placement) = (handoff.description, handoff.placement);
     let media = &stage.media;
-    let mut boot = BlockDeviceUefiBoot::new(stage.media_base, 0);
+    let mut boot = BlockDevicePayload::new(stage.media_base, 0);
     step(crate::messages::LINUX_FIRST_STEP, || {
         boot.mount(
             media,

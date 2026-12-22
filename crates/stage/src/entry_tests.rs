@@ -43,7 +43,7 @@ fn valid_digest_does_not_authorize_a_different_configured_entry() {
         )
     }
     .unwrap();
-    let mut linux = MemoryMappedLinuxBoot::new(0, 0, 0);
+    let mut linux = MemoryMappedPayload::new(0, 0, 0);
     linux.kernel_addr = executable.entry();
     assert!(linux.checked_boot_params(address + 1, 0, 0, "").is_err());
     assert_eq!(
@@ -58,7 +58,7 @@ fn valid_digest_does_not_authorize_a_different_configured_entry() {
             .checked_boot_params(address, address + 1, 0, "")
             .is_err()
     );
-    let mut uefi = MemoryMappedUefiBoot::new(0, 0, 0);
+    let mut uefi = MemoryMappedPayload::new(0, 0, 0);
     uefi.firmware_addr = executable.entry();
     assert!(uefi.checked_firmware_entry(address + 1).is_err());
     assert_eq!(uefi.checked_firmware_entry(address).unwrap(), address);
