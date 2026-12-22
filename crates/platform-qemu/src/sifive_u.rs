@@ -125,7 +125,7 @@ mod stage {
         mainstage.hand_off(
             fstart_arch::riscv64::boot_dtb_addr(),
             fstart_arch::riscv64::boot_hart_id(),
-            |handoff| fstart_payload::boot(handoff, ()),
+            |handoff| fstart_payload::boot(handoff),
         )
     }
 

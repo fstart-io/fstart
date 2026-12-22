@@ -1174,7 +1174,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 }
             }
         }
-        fstart_payload::boot(handoff, ())
+        fstart_payload::boot(handoff)
     }
 }
 

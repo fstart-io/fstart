@@ -302,7 +302,7 @@ pub(crate) fn main_stage(
     let memory = [E820Entry::new(l.dram_base, dram_size, E820Kind::Ram)];
     let description = Description::new(&memory, Range::new(FLASH_ALIAS, image_size as u64));
     fstart_timestamp::add(id::LOAD_PAYLOAD);
-    fstart_payload::boot(Handoff::new(description, Placement::default()), ())
+    fstart_payload::boot(Handoff::new(description, Placement::default()))
 }
 
 /// Cache DRAM and CE0's firmware window from here to the payload jump: the

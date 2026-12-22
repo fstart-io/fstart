@@ -171,7 +171,7 @@ pub trait Soc: Init {
         _flow: &Self::Flow,
         _options: &fstart_options::Report,
     ) -> ! {
-        fstart_payload::boot(handoff, ())
+        fstart_payload::boot(handoff)
     }
 }
 

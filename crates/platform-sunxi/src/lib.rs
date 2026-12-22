@@ -49,12 +49,6 @@ pub mod fel;
 mod mmu;
 #[cfg(feature = "stage")]
 mod stage;
-#[cfg(all(
-    feature = "stage",
-    feature = "payload-linux",
-    any(target_arch = "arm", target_arch = "aarch64")
-))]
-pub use stage::LinuxPayload;
 #[cfg(all(feature = "stage", any(target_arch = "arm", target_arch = "aarch64")))]
 pub use stage::{BootMedia, DramStage};
 
