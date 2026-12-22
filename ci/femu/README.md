@@ -16,12 +16,19 @@ build commands. No vendor images or physical devices are needed.
 | MJ11-EC1 BMC, ELF | Train AST2500 DRAM, reserve 32 MiB for VGA and execute an ARM ELF in DRAM that writes its own UART marker. |
 | Tyan S8030, UEFI UI | Boot Rome, then Milan on the same saved flash. Require the generation-specific FFS mappings, native AST2500 display, SMM and NVMe discovery. Milan must read the enrolled platform key without changing flash. |
 | Tyan S8040, UEFI UI | Require Siena to complete SMM, send the fabric lock request and persist default keys. Fail link training on M.2 slot 1 and require boot discovery from slot 2 with no I/O on slot 1. |
+| MSI S4056, UEFI UI | Boot the same paired image as Genoa and Turin. Require the correct half, SMM return, PSP lock and BootDone requests, NVMe discovery through each CPU's root port and unchanged flash. |
 
-The AMD hosts use inert donors built with the web assembler test tool. The
-bundle supplies the real x86 firmware. femu models the PSP handoff with
+The `amd-parity-donor` example builds inert donors for MJ11 and Tyan.
+The bundles supply the real x86 firmware. femu models the PSP handoff with
 RAM ready and answers IPMI requests with its BMC model. This does not
 execute PSP firmware, train host DRAM or run the BMC ELF alongside the host.
 The host and BMC tests boot independently.
+
+S4056 requires specific vendor halves for donor import. The `femu-s4056`
+example takes no donor: it runs the published image plan on the bundle's
+Genoa and Turin stages with inert PSP and microcode inputs. This tests the
+paired image and x86 boot, not vendor import, real microcode or PSP lock
+enforcement. Neither half has persistent variables. Never flash this image.
 
 The X61 and X220 padded `.pflash` files contain erased bytes outside BIOS.
 `with-ifd` supplies only the descriptor and BIOS bounds for the emulator.

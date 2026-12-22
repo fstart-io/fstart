@@ -201,6 +201,32 @@ s8040() {
     fi
 }
 
+s4056() {
+    local rom=$work/s4056.rom
+    # The release assembler requires exact vendor halves. Build a disposable
+    # test image from the two x86 stages without supplying any donor ROM.
+    cargo +stable run --manifest-path ../../Cargo.toml --release --locked -p fstart-image-build \
+        --example femu-s4056 -- "$bundles/msi-s4056-uefi-ui.bundle.zip" "$rom"
+    local gen
+    for gen in genoa turin; do
+        local machine=s4056-$gen
+        local events=$work/$machine.events
+        server_boot "$machine" "$rom" --event-log "$events"
+        grep -Fq "$gen ramstage: entered" "$work/$machine.log"
+        grep -Eq 'PSP cmd=.*\(LOCK_DF_REG\).*status=0x0$' "$events"
+        grep -Eq 'PSP cmd=.*\(SMM_LOCK\).*status=0x0$' "$events"
+        grep -Eq 'PSP cmd=.*\(BOOT_DONE\).*status=0x0$' "$events"
+        # Neither half reserves a variable store.
+        cmp "$rom" "$work/$machine.saved"
+    done
+    # Turin requires a matching patch to boot. Genoa only warns if absent.
+    grep -Fq 'rs: microcode patch 0x1' "$work/s4056-genoa.log"
+    grep -Fq 'window=0x0 ' "$work/s4056-genoa.log"
+    grep -Fq 'window=0x1000000 ' "$work/s4056-turin.log"
+    grep -Fq 'MPIO NVMe m2-1 00:05.1 lane=128 up' "$work/s4056-genoa.events"
+    grep -Fq 'MPIO NVMe m2-1 20:03.1 lane=128 up' "$work/s4056-turin.events"
+}
+
 mj11_bmc() {
     clang --target=armv5te-none-eabi -c mj11.S -o "$work/mj11.o"
     ld.lld -m armelf -Ttext=0x81000000 -N "$work/mj11.o" -o "$work/mj11.elf"
@@ -217,7 +243,7 @@ result=0
 # Run in a separate shell: calling the function in an if disables errexit.
 uefi_disk > "$logs/uefi-disk.log" 2>&1 &
 if wait "$!"; then
-    cases+=(variables mj11_host s8030 s8040)
+    cases+=(variables mj11_host s8030 s8040 s4056)
 else
     echo '::warning::Cannot build UEFI test disk; see uefi-disk.log'
     result=1
