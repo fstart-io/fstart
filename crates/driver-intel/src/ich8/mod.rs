@@ -877,7 +877,15 @@ impl IntelIch8 {
                 }
             }
         }
-        ich::sata_program_indexed(sata, is_mobile);
+        // The same on mobile parts: ICH8M has a port 2.
+        ich::sata_program_indexed(
+            sata,
+            ich::SataTx {
+                gen1_tx1: 1,
+                gen1_tx2: 4,
+                ports_2_3: true,
+            },
+        );
         fstart_log::info!("intel-ich8: SATA init complete ports={:#x}", ports as u32);
     }
 

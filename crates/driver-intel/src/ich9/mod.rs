@@ -899,7 +899,14 @@ impl IntelIch9 {
                 }
             }
         }
-        ich::sata_program_indexed(sata, is_mobile);
+        ich::sata_program_indexed(
+            sata,
+            ich::SataTx {
+                gen1_tx1: 2,
+                gen1_tx2: 2,
+                ports_2_3: !is_mobile,
+            },
+        );
         fstart_log::info!("intel-ich9: SATA init complete ports={:#x}", ports as u32);
     }
 

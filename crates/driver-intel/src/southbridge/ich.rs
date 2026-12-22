@@ -524,9 +524,18 @@ fn sata_indexed<D: tock_registers::UIntLike, R: RegisterLongName>(
     }
 }
 
-/// Program the SATA transmitters. ICH8 and ICH9 take the same values; the
-/// mobile parts lack the settings of the desktop-only ports 2 and 3.
-pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, is_mobile: bool) {
+/// SATA transmitter settings that differ between chipsets.
+pub(crate) struct SataTx {
+    /// `GEN1_TX1` of every port.
+    pub gen1_tx1: u32,
+    /// `GEN1_TX2` of every port.
+    pub gen1_tx2: u32,
+    /// Whether the settings of ports 2 and 3 exist.
+    pub ports_2_3: bool,
+}
+
+/// Program the SATA transmitters.
+pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, tx: SataTx) {
     sata_indexed::<u32, SIR18::Register>(sata, 0x18, 0)
         .modify(SIR18::INIT.val(0) + SIR18::P1_GEN2_TX1.val(3) + SIR18::P0_GEN2_TX1.val(3));
     // 0x28, 0x40, 0x78 and 0x94 take fixed values, with no per-port fields.
@@ -536,17 +545,19 @@ pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, is_mobile: bool) {
 
     let mut sir88 = SIR88::P1_GEN2_TX2.val(4)
         + SIR88::P0_GEN2_TX2.val(4)
-        + SIR88::P1_GEN1_TX2.val(2)
-        + SIR88::P0_GEN1_TX2.val(2);
-    let mut sir8c = SIR8C::P1_GEN1_TX1.val(2) + SIR8C::P0_GEN1_TX1.val(2) + SIR8C::INIT.val(0x00aa);
-    if !is_mobile {
+        + SIR88::P1_GEN1_TX2.val(tx.gen1_tx2)
+        + SIR88::P0_GEN1_TX2.val(tx.gen1_tx2);
+    let mut sir8c = SIR8C::P1_GEN1_TX1.val(tx.gen1_tx1)
+        + SIR8C::P0_GEN1_TX1.val(tx.gen1_tx1)
+        + SIR8C::INIT.val(0x00aa);
+    if tx.ports_2_3 {
         sata_indexed::<u32, SIR84::Register>(sata, 0x84, 0)
             .modify(SIR84::P3_GEN2_TX1.val(3) + SIR84::P2_GEN2_TX1.val(3));
         sir88 += SIR88::P3_GEN2_TX2.val(4)
             + SIR88::P2_GEN2_TX2.val(4)
-            + SIR88::P3_GEN1_TX2.val(2)
-            + SIR88::P2_GEN1_TX2.val(2);
-        sir8c += SIR8C::P3_GEN1_TX1.val(2) + SIR8C::P2_GEN1_TX1.val(2);
+            + SIR88::P3_GEN1_TX2.val(tx.gen1_tx2)
+            + SIR88::P2_GEN1_TX2.val(tx.gen1_tx2);
+        sir8c += SIR8C::P3_GEN1_TX1.val(tx.gen1_tx1) + SIR8C::P2_GEN1_TX1.val(tx.gen1_tx1);
     }
     sata_indexed::<u32, SIR88::Register>(sata, 0x88, 0).modify(sir88);
     sata_indexed::<u32, SIR8C::Register>(sata, 0x8c, 0).modify(sir8c);
@@ -557,11 +568,14 @@ pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, is_mobile: bool) {
     sata_indexed::<u32, SIRA8::Register>(sata, 0xa8, 0).modify(
         SIRA8::P5_GEN2_TX2.val(4)
             + SIRA8::P4_GEN2_TX2.val(4)
-            + SIRA8::P5_GEN1_TX2.val(2)
-            + SIRA8::P4_GEN1_TX2.val(2),
+            + SIRA8::P5_GEN1_TX2.val(tx.gen1_tx2)
+            + SIRA8::P4_GEN1_TX2.val(tx.gen1_tx2),
     );
-    sata_indexed::<u32, SIRAC::Register>(sata, 0xac, 0)
-        .modify(SIRAC::P5_GEN1_TX1.val(2) + SIRAC::P4_GEN1_TX1.val(2) + SIRAC::INIT.val(0x000a));
+    sata_indexed::<u32, SIRAC::Register>(sata, 0xac, 0).modify(
+        SIRAC::P5_GEN1_TX1.val(tx.gen1_tx1)
+            + SIRAC::P4_GEN1_TX1.val(tx.gen1_tx1)
+            + SIRAC::INIT.val(0x000a),
+    );
 }
 
 /// Clear I/O, memory, and bus-master enables on a bus-0 PCI device before
