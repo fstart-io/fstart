@@ -361,7 +361,8 @@ impl BootMedia for MemoryMapped {
 ///
 /// ```ignore
 /// let spi_flash = SpiNorFlash::new(&config)?;
-/// let boot_media = BlockDeviceMedia::new(&spi_flash, 0, 4 * 1024 * 1024);
+/// let boot_media = BlockDeviceMedia::new(&spi_flash, 0, 4 * 1024 * 1024)
+///     .ok_or(ServiceError::InvalidParam)?;
 /// // Now use boot_media with any BootMedia-generic function...
 /// ```
 pub struct BlockDeviceMedia<'a, B: BlockDevice> {
@@ -379,12 +380,15 @@ impl<'a, B: BlockDevice> BlockDeviceMedia<'a, B> {
     /// - `base_offset`: Byte offset on the block device where the firmware
     ///   image starts (0 if the image occupies the entire device).
     /// - `size`: Total firmware image size in bytes.
-    pub fn new(device: &'a B, base_offset: u64, size: usize) -> Self {
-        Self {
+    ///
+    /// Returns `None` if the window overflows the offset space or extends past the device.
+    pub fn new(device: &'a B, base_offset: u64, size: usize) -> Option<Self> {
+        let end = base_offset.checked_add(size as u64)?;
+        (end <= device.size()).then_some(Self {
             device,
             base_offset,
             media_size: size,
-        }
+        })
     }
 }
 

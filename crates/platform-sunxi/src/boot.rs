@@ -33,7 +33,8 @@ pub(crate) fn load_mainstage(
         return Err(ServiceError::InvalidParam);
     }
     let image_size = usize::try_from(locator.image_size).map_err(|_| ServiceError::InvalidParam)?;
-    let media = BlockDeviceMedia::new(block, media_base, image_size);
+    let media =
+        BlockDeviceMedia::new(block, media_base, image_size).ok_or(ServiceError::InvalidParam)?;
     let writable = [MemoryWindow {
         start: dram.base,
         size: dram.size,
