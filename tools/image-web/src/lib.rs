@@ -129,16 +129,11 @@ impl ImageAssembler {
 
     #[wasm_bindgen(js_name = setInput)]
     pub fn set_input(&mut self, name: String, bytes: &[u8]) -> Result<(), JsValue> {
-        let input = self
-            .bundle
-            .manifest
-            .inputs
-            .iter()
+        let manifest = &self.bundle.manifest;
+        let input = (manifest.inputs.iter())
             .find(|input| input.name == name)
             .ok_or_else(|| error(format!("unknown input {name}")))?;
-        if bytes.is_empty() || bytes.len() as u64 > input.capacity {
-            return Err(error("input is empty or exceeds capacity"));
-        }
+        manifest.plan.check_input(input, bytes).map_err(error)?;
         self.inputs.insert(name, bytes.to_vec());
         Ok(())
     }
