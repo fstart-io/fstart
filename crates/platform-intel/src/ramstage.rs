@@ -1142,9 +1142,9 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         #[cfg(feature = "payload-uefi-basic")]
         {
             if B::FACTS.uefi_usb_on_demand {
-                handoff.boot_policy.usb_init = fstart_payload::crabefi::UsbInit::OnDemand;
+                handoff.uefi.boot_policy.usb_init = fstart_payload::crabefi::UsbInit::OnDemand;
             }
-            handoff.settings = Some(fstart_payload::crabefi::settings::FirmwareSettings {
+            handoff.uefi.settings = Some(fstart_payload::crabefi::settings::FirmwareSettings {
                 cfr: fstart_options::cfr::encode(&self.options),
                 cmos: Some(crate::options::store()),
             });
@@ -1162,14 +1162,15 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                     > = SpinMutex::new(None);
                     let slot = SpinMutexGuard::leak(STORAGE.lock());
                     *slot = Some(storage);
-                    handoff.variable_storage = slot
+                    handoff.uefi.variable_storage = slot
                         .as_mut()
                         .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
                     if let Some(deferred) = self.deferred_buffer {
-                        handoff.deferred_buffer = Some(Range::new(deferred.base, deferred.size));
+                        handoff.uefi.deferred_buffer =
+                            Some(Range::new(deferred.base, deferred.size));
                         if B::Platform::RETAINING_WARM_RESET {
                             use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
-                            handoff.runtime_reset = Some(RuntimeResetConfig {
+                            handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
                                 mechanism: reset_mechanism::X86_CF9_INIT,
                                 reserved: 0,
                                 io_or_mmio_base: 0xcf9,

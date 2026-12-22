@@ -159,32 +159,13 @@ pub struct PlatformConfig<'a> {
 /// runtime variable journal (matches CrabEFI's retained staging layout).
 pub const DEFERRED_BUFFER_SIZE: u64 = 128 * 1024;
 
-/// Common fstart-owned UEFI launch inputs.
-pub struct UefiLaunchConfig<'a> {
-    /// Boot-lifetime ACPI shutdown controls supplied by the platform.
-    /// These do not extend the pinned separate runtime image's reset ABI.
-    pub acpi_s5: &'a [fstart_core::description::AcpiSleepControl],
-    /// Enabled fixed-address devices from the platform, without re-parsing AML.
-    pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
-    /// Console selected by board policy for UEFI debug/input adapters.
-    pub console: Option<&'a dyn fstart_core::services::Console>,
-    /// Platform-supplied block devices to expose to EFI (e.g. sunxi SD/MMC).
-    pub block_devices: &'a mut [&'a mut dyn crabefi::BlockDevice],
+/// Devices, storage and policy a platform gives CrabEFI beyond the machine's
+/// description. The default gives it none: volatile variables, the
+/// architecture's reset and no settings menu.
+#[derive(Default)]
+pub struct UefiServices<'a> {
     /// Devices on fstart-owned buses, driven by CrabEFI.
     pub peripherals: alloc::vec::Vec<peripheral::Peripheral>,
-    /// Framebuffer configuration for GOP.
-    pub framebuffer: Option<FramebufferConfig>,
-    /// ACPI RSDP physical address.
-    pub acpi_rsdp: Option<u64>,
-    /// Pre-reserved `FLOG` ACPI table (`base` = SDT address, `size` = reserved
-    /// bytes including the 36-byte header) patched before OS handoff.
-    pub acpi_log: Option<fstart_core::description::Range>,
-    /// SMBIOS entry point physical address.
-    pub smbios: Option<u64>,
-    /// Flattened Device Tree blob.
-    pub fdt: Option<&'a [u8]>,
-    /// Actual PCI ECAM segment/bus bounds (empty enables ACPI/FDT discovery).
-    pub ecam_regions: &'a [PciEcamRegion],
     /// Bounded flash region for CrabEFI's variable store. None keeps the
     /// variables volatile.
     pub variable_storage: Option<&'a mut dyn StorageBackend>,
@@ -200,6 +181,34 @@ pub struct UefiLaunchConfig<'a> {
     pub settings: Option<settings::FirmwareSettings>,
     /// USB initialization and external-media boot policy.
     pub boot_policy: BootPolicy,
+}
+
+/// Common fstart-owned UEFI launch inputs.
+pub struct UefiLaunchConfig<'a, 's> {
+    /// What the platform lends CrabEFI beyond the machine's description.
+    pub services: UefiServices<'s>,
+    /// Boot-lifetime ACPI shutdown controls supplied by the platform.
+    /// These do not extend the pinned separate runtime image's reset ABI.
+    pub acpi_s5: &'a [fstart_core::description::AcpiSleepControl],
+    /// Enabled fixed-address devices from the platform, without re-parsing AML.
+    pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
+    /// Console selected by board policy for UEFI debug/input adapters.
+    pub console: Option<&'a dyn fstart_core::services::Console>,
+    /// Platform-supplied block devices to expose to EFI (e.g. sunxi SD/MMC).
+    pub block_devices: &'a mut [&'a mut dyn crabefi::BlockDevice],
+    /// Framebuffer configuration for GOP.
+    pub framebuffer: Option<FramebufferConfig>,
+    /// ACPI RSDP physical address.
+    pub acpi_rsdp: Option<u64>,
+    /// Pre-reserved `FLOG` ACPI table (`base` = SDT address, `size` = reserved
+    /// bytes including the 36-byte header) patched before OS handoff.
+    pub acpi_log: Option<fstart_core::description::Range>,
+    /// SMBIOS entry point physical address.
+    pub smbios: Option<u64>,
+    /// Flattened Device Tree blob.
+    pub fdt: Option<&'a [u8]>,
+    /// Actual PCI ECAM segment/bus bounds (empty enables ACPI/FDT discovery).
+    pub ecam_regions: &'a [PciEcamRegion],
 }
 
 fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
@@ -278,7 +287,7 @@ pub fn set_riscv_boot_hartid(hart_id: u64) {
 /// Launch CrabEFI on x86 using fstart runtime state.
 #[cfg(target_arch = "x86_64")]
 pub fn launch_x86_uefi(
-    launch: UefiLaunchConfig<'_>,
+    launch: UefiLaunchConfig<'_, '_>,
     e820: &[E820Entry],
     platform_entries: &[MemoryRegion],
 ) -> ! {
@@ -303,7 +312,7 @@ pub fn launch_x86_uefi(
 
 /// Launch CrabEFI from a board-provided flat RAM/static memory description.
 pub fn launch_flat_uefi(
-    launch: UefiLaunchConfig<'_>,
+    launch: UefiLaunchConfig<'_, '_>,
     static_entries: &[MemoryRegion],
     ram_base: u64,
     ram_size: u64,
@@ -346,7 +355,7 @@ pub fn launch_flat_uefi(
 /// from e820 ([`launch_x86_uefi`]); it only reads the BARs fstart assigned.
 /// An empty region set disables PCI discovery, legacy fallback included.
 #[cfg(target_arch = "x86_64")]
-pub fn launch_x86_memory_map(launch: UefiLaunchConfig<'_>, memory_map: &[MemoryRegion]) -> ! {
+pub fn launch_x86_memory_map(launch: UefiLaunchConfig<'_, '_>, memory_map: &[MemoryRegion]) -> ! {
     let timer = TscTimer::new();
     let reset = X86Reset {
         controls: launch.acpi_s5,
@@ -358,7 +367,7 @@ pub fn launch_x86_memory_map(launch: UefiLaunchConfig<'_>, memory_map: &[MemoryR
 }
 
 fn launch_with_adapters(
-    launch: UefiLaunchConfig<'_>,
+    launch: UefiLaunchConfig<'_, '_>,
     memory_map: &[MemoryRegion],
     timer: &dyn crabefi::Timer,
     reset: &dyn crabefi::ResetHandler,
@@ -366,7 +375,7 @@ fn launch_with_adapters(
 ) -> ! {
     let mut debug_output = launch.console.map(ConsoleAdapter::new);
     if let Some(output) = debug_output.as_mut()
-        && launch.variable_storage.is_none()
+        && launch.services.variable_storage.is_none()
     {
         b"fstart: CrabEFI variables have no persistent backend or retained journal\r\n"
             .iter()
@@ -384,10 +393,12 @@ fn launch_with_adapters(
         fstart_log::BUILD_VERBOSITY,
         fstart_log::max_level(),
     ));
-    let mut variable_storage = launch.variable_storage;
-    let deferred_buffer =
-        runtime::deferred_buffer_config(variable_storage.is_some(), launch.deferred_buffer);
-    let mut launch_settings = launch.settings;
+    let mut variable_storage = launch.services.variable_storage;
+    let deferred_buffer = runtime::deferred_buffer_config(
+        variable_storage.is_some(),
+        launch.services.deferred_buffer,
+    );
+    let mut launch_settings = launch.services.settings;
     let has_settings = launch_settings.as_mut().is_some_and(settings::install);
     let platform_hooks = FstartHooks {
         settings: has_settings,
@@ -416,7 +427,7 @@ fn launch_with_adapters(
         // Serial input reaches CrabEFI through DebugOutput, which decodes
         // escape sequences; ConsoleInput is for real key sources.
         console_input: None,
-        peripherals: launch.peripherals,
+        peripherals: launch.services.peripherals,
         framebuffer: launch.framebuffer,
         acpi_rsdp: launch.acpi_rsdp,
         smbios: launch.smbios,
@@ -426,10 +437,10 @@ fn launch_with_adapters(
         // This constant follows the effective dependency features, including
         // full/basic unification. The loader checks ABI and exact capabilities.
         runtime_image: crabefi::BUNDLED_RUNTIME_IMAGE,
-        runtime: runtime_platform_config(deferred_buffer, launch.runtime_reset),
+        runtime: runtime_platform_config(deferred_buffer, launch.services.runtime_reset),
         heap_pre_initialized: false,
         acpi_devices: launch.acpi_devices,
-        boot_policy: launch.boot_policy,
+        boot_policy: launch.services.boot_policy,
     })
 }
 

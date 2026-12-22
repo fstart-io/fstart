@@ -594,11 +594,11 @@ pub(crate) fn launch<F>(
             Some(layout::DEFERRED_BUFFER),
             options,
         );
-        if handoff.variable_storage.is_some()
+        if handoff.uefi.variable_storage.is_some()
             && Generation::of(state.soc.generation) == Generation::Rome
         {
             use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
-            handoff.runtime_reset = Some(RuntimeResetConfig {
+            handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
                 mechanism: reset_mechanism::X86_CF9_INIT,
                 reserved: 0,
                 io_or_mmio_base: 0xcf9,
