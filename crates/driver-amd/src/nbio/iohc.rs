@@ -389,7 +389,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         let slot1 = unsafe { top_of_dram_slot1(&self.pci, self.smn.root()) };
         let style = match self.generation {
             Silicon::Zp => TopStyle::MmioWindow,
-            Silicon::Ssp | Silicon::Gn => TopStyle::Tom3,
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => TopStyle::Tom3,
         };
         crate::nbio::iohc::set_tom(self, &slot1, tops, style);
     }

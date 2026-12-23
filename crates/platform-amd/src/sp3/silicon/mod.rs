@@ -48,6 +48,10 @@ impl Generation {
             fstart_driver_amd::cpu::Silicon::Zp => Self::Naples,
             fstart_driver_amd::cpu::Silicon::Ssp => Self::Rome,
             fstart_driver_amd::cpu::Silicon::Gn => Self::Milan,
+            // `identify` rejects the AM4 dies.
+            fstart_driver_amd::cpu::Silicon::Mts | fstart_driver_amd::cpu::Silicon::Vmr => {
+                unreachable!()
+            }
         }
     }
 
@@ -120,7 +124,7 @@ impl Generation {
 }
 
 pub use fstart_driver_amd::cpu::Identity;
-use fstart_driver_amd::cpu::{Revision, Unsupported};
+use fstart_driver_amd::cpu::{Revision, Silicon, Unsupported};
 
 /// Identify the CPU from CPUID Fn0000_0001_EAX and Fn8000_0001_EBX.
 pub const fn identify(signature: u32, ext_ebx: u32) -> Result<Identity, Unsupported> {
@@ -128,6 +132,12 @@ pub const fn identify(signature: u32, ext_ebx: u32) -> Result<Identity, Unsuppor
         Ok(revision) => revision,
         Err(error) => return Err(error),
     };
+    if matches!(revision.silicon(), Silicon::Mts | Silicon::Vmr) {
+        return Err(Unsupported::Model {
+            family: ((signature >> 8) & 0xf) + ((signature >> 20) & 0xff),
+            model: ((signature >> 12) & 0xf0) | ((signature >> 4) & 0xf),
+        });
+    }
     let package = (ext_ebx >> 28) as u8;
     if package != PACKAGE_SP3 {
         return Err(Unsupported::Package(package));

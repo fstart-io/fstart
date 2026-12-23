@@ -98,7 +98,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
     pub fn offset(&self) -> u32 {
         match self.generation {
             Silicon::Zp => 0,
-            Silicon::Ssp | Silicon::Gn => (self.index as u32) << 20,
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => (self.index as u32) << 20,
         }
     }
 

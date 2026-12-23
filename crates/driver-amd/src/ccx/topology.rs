@@ -81,14 +81,14 @@ impl ApicLayout {
                 ccx: 1,
                 die: 2,
             },
-            Silicon::Ssp => Widths {
+            Silicon::Ssp | Silicon::Mts => Widths {
                 thread,
                 core: 2,
                 pad: 0,
                 ccx: 1,
                 die: 3,
             },
-            Silicon::Gn => Widths {
+            Silicon::Gn | Silicon::Vmr => Widths {
                 thread,
                 core: 3,
                 pad: 0,
@@ -151,10 +151,10 @@ impl ApicLayout {
             (Silicon::Zp, Scope::Complex) => (0x7, 0x7),
             (Silicon::Zp, Scope::Die) => (0xf, 0xf),
             (Silicon::Zp, Scope::Socket) => (0x3f, 0x3f),
-            (Silicon::Ssp, Scope::Complex) => (0x7, 0x3),
-            (Silicon::Ssp, Scope::Die) => (0xf, 0x7),
-            (Silicon::Gn, Scope::Complex) => (0xf, 0x7),
-            (Silicon::Ssp | Silicon::Gn, _) => (0x7f, 0x3f),
+            (Silicon::Ssp | Silicon::Mts, Scope::Complex) => (0x7, 0x3),
+            (Silicon::Ssp | Silicon::Mts, Scope::Die) => (0xf, 0x7),
+            (Silicon::Gn | Silicon::Vmr, Scope::Complex) => (0xf, 0x7),
+            (Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr, _) => (0x7f, 0x3f),
         };
         Some(if self.smt { smt } else { single })
     }

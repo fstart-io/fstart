@@ -27,7 +27,7 @@ pub(crate) fn not_built(generation: Silicon) -> ! {
 pub(crate) fn acpi_mmio_table(generation: Silicon) -> &'static [Op] {
     match generation {
         Silicon::Zp => super::tables::ACPI_MMIO_NAPLES,
-        Silicon::Ssp => super::tables::ACPI_MMIO_ROME,
+        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => super::tables::ACPI_MMIO_ROME,
         Silicon::Gn => super::tables::ACPI_MMIO_MILAN,
     }
 }
@@ -35,7 +35,7 @@ pub(crate) fn acpi_mmio_table(generation: Silicon) -> &'static [Op] {
 pub(crate) fn sci_map(generation: Silicon) -> &'static [Op] {
     match generation {
         Silicon::Zp => super::tables::SCI_MAP_NAPLES,
-        Silicon::Ssp => super::tables::SCI_MAP_ROME,
+        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => super::tables::SCI_MAP_ROME,
         Silicon::Gn => super::tables::SCI_MAP_MILAN,
     }
 }

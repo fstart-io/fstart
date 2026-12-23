@@ -86,7 +86,7 @@ impl Topology {
     pub fn node_of(&self, rb: &RootBridge) -> u8 {
         match self.generation {
             Silicon::Zp => rb.socket * 4 + rb.index,
-            Silicon::Ssp | Silicon::Gn => rb.socket,
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => rb.socket,
         }
     }
 
@@ -104,7 +104,7 @@ pub fn discover<P: ConfigRegionAccess + Clone>(
 ) -> Result<Topology, TopologyError> {
     match generation {
         Silicon::Zp => discover_df2(df),
-        Silicon::Ssp | Silicon::Gn => discover_df3(df, generation),
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => discover_df3(df, generation),
     }
 }
 

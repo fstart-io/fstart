@@ -27,7 +27,7 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon, extra_routes: &[(u8, u8)])
     // SCI level for GEVENTs 11 (ZP, SSP) and 19.
     let level = match generation {
         Silicon::Gn => 0x0008_0000,
-        Silicon::Zp | Silicon::Ssp => 0x0008_0800,
+        Silicon::Zp | Silicon::Ssp | Silicon::Mts | Silicon::Vmr => 0x0008_0800,
     };
     update::<u32, _>(acpi, smi::SCI_LEVEL.offset, 0, level);
     if generation != Silicon::Zp {

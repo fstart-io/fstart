@@ -16,7 +16,7 @@ pub mod zp;
 pub const fn records(silicon: Silicon) -> &'static [Record] {
     match silicon {
         Silicon::Zp => zp::RECORDS,
-        Silicon::Ssp => ssp::RECORDS,
-        Silicon::Gn => gn::RECORDS,
+        Silicon::Ssp | Silicon::Mts => ssp::RECORDS,
+        Silicon::Gn | Silicon::Vmr => gn::RECORDS,
     }
 }

@@ -69,7 +69,9 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         let k = k as u32;
         match self.generation {
             Silicon::Zp => 0x1010_0000 + (k << 20),
-            Silicon::Ssp | Silicon::Gn => self.at(0x1010_0000 + (k << 22)),
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+                self.at(0x1010_0000 + (k << 22))
+            }
         }
     }
 
@@ -90,7 +92,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
                 self.reg_at::<ZP_BUS::Register>(self.nbif(k) + ZP_BUS_STRAP)
                     .modify(ZP_BUS::BUS.val(bus))
             }),
-            Silicon::Ssp | Silicon::Gn => {
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
                 let nbifs: &[u8] = if self.generation == Silicon::Ssp {
                     &[1]
                 } else {

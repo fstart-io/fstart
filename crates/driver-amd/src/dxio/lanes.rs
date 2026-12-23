@@ -718,7 +718,7 @@ pub fn place(generation: Silicon, engine: &Engine<'_>) -> Result<Placement, Lane
     let last = first.checked_add(count - 1).ok_or(LaneError::Range)?;
     let board = |lo: u8, hi: u8| if reversed { (hi, lo) } else { (lo, hi) };
     match (generation, engine.lanes) {
-        (Silicon::Ssp | Silicon::Gn, Lanes::Sp3 { group, .. }) => {
+        (Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr, Lanes::Sp3 { group, .. }) => {
             let core = CoreLanes::of(group);
             if last >= core.width() {
                 return Err(LaneError::Range);
@@ -776,7 +776,7 @@ pub fn unit_of(generation: Silicon, engine: &Engine<'_>) -> (u8, u8) {
 pub fn default_devfns(generation: Silicon) -> &'static [u8] {
     match generation {
         Silicon::Zp => &NAPLES_DEFAULT_DEVFN,
-        Silicon::Ssp | Silicon::Gn => &SP3_DEFAULT_DEVFN,
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => &SP3_DEFAULT_DEVFN,
     }
 }
 

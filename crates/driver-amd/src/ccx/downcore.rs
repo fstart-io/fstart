@@ -91,16 +91,18 @@ impl CoreMode {
                 (1, 0) | (1, 1) | (2, 0) | (3, 0) | (2, 2) | (4, 0) | (3, 3)
             ),
             // SSP PCD 0xb: 2+0, 3+0, 4+0 are rejected for SP3 (PkgType 4).
-            Silicon::Ssp => matches!((self.ccx0, self.ccx1), (1, 1) | (2, 2) | (3, 3)),
+            Silicon::Ssp | Silicon::Mts => {
+                matches!((self.ccx0, self.ccx1), (1, 1) | (2, 2) | (3, 3))
+            }
             // GN PCD 0x167: 1..7 of 8 cores (modes 1, 3, 4, 6, 8, 9, 10).
-            Silicon::Gn => self.ccx1 == 0 && (1..=7).contains(&self.ccx0),
+            Silicon::Gn | Silicon::Vmr => self.ccx1 == 0 && (1..=7).contains(&self.ccx0),
         };
         if !ok {
             return Err(DowncoreError::CoreMode(self));
         }
         let enabled = |n: u8| (1u16 << n) - 1;
         let on = match generation {
-            Silicon::Gn => enabled(self.ccx0),
+            Silicon::Gn | Silicon::Vmr => enabled(self.ccx0),
             _ => enabled(self.ccx0) | enabled(self.ccx1) << 4,
         };
         Ok(!(on as u8))

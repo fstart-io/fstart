@@ -111,13 +111,13 @@ impl PlatformFlags {
         let xapic = matches!(apic, ApicMode::XApic);
         Self(match generation {
             Silicon::Zp => 0,
-            Silicon::Ssp => {
+            Silicon::Ssp | Silicon::Mts => {
                 // A boolean PCD: anything but x2APIC counts as xAPIC.
                 bit(x2, plat::ssp::X2APIC)
                     | bit(!x2, plat::ssp::XAPIC)
                     | bit(policy.ibs_31, plat::ssp::IBS_31)
             }
-            Silicon::Gn => {
+            Silicon::Gn | Silicon::Vmr => {
                 plat::gn::SP3
                     | plat::gn::PCD_48_FALSE
                     | bit(x2, plat::gn::X2APIC)

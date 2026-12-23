@@ -45,7 +45,7 @@ pub fn early<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread, ids: &LogicalId) {
                 set(cpu, MCA_CTL_MASK_DE, 1 << 3, true);
             }
         }
-        Silicon::Ssp | Silicon::Gn => {
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
             if !thread.smt() || !primary {
                 cpu.reg(TW_CFG).modify(TwCfg::COMBINE_CR0_CD::SET);
             }

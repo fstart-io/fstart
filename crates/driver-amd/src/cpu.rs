@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The Family 17h/19h CPUs the server and embedded flows run on, by their
 //! CPUID: the silicon revision (ZP: Zeppelin and Naples, SSP: Rome, GN:
-//! Milan) and the package. An unknown family, model or stepping is an
+//! Milan, MTS and VMR: the AM4 parts with an I/O die) and the package. An unknown family, model or stepping is an
 //! error: each generation's code only runs on silicon it was recovered
 //! from (AGESA treats an unknown stepping as the newest known one).
 
@@ -69,15 +69,28 @@ pub enum Revision {
     GnB1,
     /// GN-B2 (0x00A00F12).
     GnB2,
+    /// MTS-A0 (0x00870F00).
+    MtsA0,
+    /// MTS-B0 (0x00870F10).
+    MtsB0,
+    /// VMR-A0 (0x00A20F00).
+    VmrA0,
+    /// VMR-B0 (0x00A20F10).
+    VmrB0,
+    /// VMR-B2 (0x00A20F12).
+    VmrB2,
 }
 
 /// The silicon the IP blocks are versions of, by the die's code name:
-/// ZP (Zeppelin, Naples), SSP (the Rome IOD) and GN (the Milan IOD).
+/// ZP (Zeppelin, Naples), SSP (the Rome IOD), GN (the Milan IOD), and MTS
+/// (Zen 2) and VMR (Zen 3) on the one-quadrant AM4 IOD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Silicon {
     Zp,
     Ssp,
     Gn,
+    Mts,
+    Vmr,
 }
 
 impl Silicon {
@@ -87,6 +100,8 @@ impl Silicon {
             Self::Zp => "ZP",
             Self::Ssp => "SSP",
             Self::Gn => "GN",
+            Self::Mts => "MTS",
+            Self::Vmr => "VMR",
         }
     }
 }
@@ -95,7 +110,7 @@ impl From<Silicon> for crate::psp::Variant {
     fn from(silicon: Silicon) -> Self {
         match silicon {
             Silicon::Zp => Self::Zp,
-            Silicon::Ssp => Self::Ssp,
+            Silicon::Ssp | Silicon::Mts | Silicon::Vmr => Self::Ssp,
             Silicon::Gn => Self::Gn,
         }
     }
@@ -108,6 +123,8 @@ impl Revision {
             Self::ZpA0 | Self::ZpB0 | Self::ZpB1 | Self::ZpB2 => Silicon::Zp,
             Self::SspA0 | Self::SspB0 => Silicon::Ssp,
             Self::GnA0 | Self::GnB0 | Self::GnB1 | Self::GnB2 => Silicon::Gn,
+            Self::MtsA0 | Self::MtsB0 => Silicon::Mts,
+            Self::VmrA0 | Self::VmrB0 | Self::VmrB2 => Silicon::Vmr,
         }
     }
     /// A ZP die: Zeppelin or Naples.
@@ -137,6 +154,11 @@ impl Revision {
             Self::GnB0 => "GN-B0",
             Self::GnB1 => "GN-B1",
             Self::GnB2 => "GN-B2",
+            Self::MtsA0 => "MTS-A0",
+            Self::MtsB0 => "MTS-B0",
+            Self::VmrA0 => "VMR-A0",
+            Self::VmrB0 => "VMR-B0",
+            Self::VmrB2 => "VMR-B2",
         }
     }
 }
@@ -203,7 +225,13 @@ impl Revision {
             (0x19, 0x01, 0) => Self::GnB0,
             (0x19, 0x01, 1) => Self::GnB1,
             (0x19, 0x01, 2) => Self::GnB2,
-            (0x17, 0x00..=0x0f | 0x30..=0x3f, _) | (0x19, 0x00..=0x0f, _) => {
+            (0x17, 0x70, 0) => Self::MtsA0,
+            (0x17, 0x71, 0) => Self::MtsB0,
+            (0x19, 0x20, 0) => Self::VmrA0,
+            (0x19, 0x21, 0) => Self::VmrB0,
+            (0x19, 0x21, 2) => Self::VmrB2,
+            (0x17, 0x00..=0x0f | 0x30..=0x3f | 0x70..=0x7f, _)
+            | (0x19, 0x00..=0x0f | 0x20..=0x2f, _) => {
                 return Err(Unsupported::Stepping {
                     family,
                     model,

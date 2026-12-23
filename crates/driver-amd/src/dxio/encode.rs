@@ -77,7 +77,7 @@ pub fn encode(
     let gpio_group = engine.gpio_group;
     let reset_group = match generation {
         // Rome never writes +5.
-        Silicon::Ssp => 0,
+        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => 0,
         Silicon::Gn if policy.milan_reset_group_one => 1,
         Silicon::Gn | Silicon::Zp => gpio_group,
     };
@@ -114,7 +114,7 @@ pub fn encode(
                     + CAPS::PRIMARY_PLL.val(x.primary_pll as u32),
             );
             e.bdf_num.set(match generation {
-                Silicon::Ssp => (phy.0 as u32) << 8 | phy.1 as u32,
+                Silicon::Ssp | Silicon::Mts | Silicon::Vmr => (phy.0 as u32) << 8 | phy.1 as u32,
                 Silicon::Zp | Silicon::Gn => p.devfn.unwrap_or(0) as u32,
             });
             if generation != Silicon::Zp {

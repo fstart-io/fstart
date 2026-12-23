@@ -39,7 +39,7 @@ fn df_f0() -> PciAddress {
 pub const fn route_target(generation: Silicon, die: u8) -> u32 {
     match generation {
         Silicon::Zp => 0x24 + 0x20 * (die as u32 - 1),
-        Silicon::Ssp | Silicon::Gn => 0x3B,
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => 0x3B,
     }
 }
 

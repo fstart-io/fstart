@@ -159,7 +159,7 @@ pub fn env(hw: &impl FchHw, policy: &UsbPolicy) {
 
 fn requests(generation: Silicon) -> &'static [(u32, u32, u32, u32)] {
     match generation {
-        Silicon::Ssp => crate::fch::tables::USB_CONFIG_ROME,
+        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => crate::fch::tables::USB_CONFIG_ROME,
         Silicon::Gn => crate::fch::tables::USB_CONFIG_MILAN,
         g => crate::fch::tasks::not_built(g),
     }

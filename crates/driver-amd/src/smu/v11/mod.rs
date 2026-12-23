@@ -510,7 +510,7 @@ pub fn reset_cpu_on_sync_flood<M: SmuMessages + ?Sized>(
     enable: bool,
 ) -> Result<(), SmuError> {
     let id = match generation {
-        Silicon::Ssp => rome::RESET_CPU_ON_SYNC_FLOOD,
+        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => rome::RESET_CPU_ON_SYNC_FLOOD,
         Silicon::Gn => milan::RESET_CPU_ON_SYNC_FLOOD,
         _ => return Err(SmuError::Rejected(crate::smu::response::UNKNOWN_CMD)),
     };

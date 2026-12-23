@@ -199,8 +199,8 @@ pub fn init_wdt<M: MsrAccess + ?Sized>(cpu: &M, setting: Option<Wdt>, severity: 
 /// Weight chains: 21 on Zen/Zen 2, 23 on Zen 3.
 pub const fn cac_weight_count(generation: Silicon) -> usize {
     match generation {
-        Silicon::Zp | Silicon::Ssp => 21,
-        Silicon::Gn => 23,
+        Silicon::Zp | Silicon::Ssp | Silicon::Mts => 21,
+        Silicon::Gn | Silicon::Vmr => 23,
     }
 }
 

@@ -894,7 +894,9 @@ where
 {
     match generation {
         Silicon::Zp => zp::sequence::train(units, hooks, timer, policy).await,
-        Silicon::Ssp | Silicon::Gn => ssp::train(generation, units, hooks, timer, policy).await,
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+            ssp::train(generation, units, hooks, timer, policy).await
+        }
     }
 }
 

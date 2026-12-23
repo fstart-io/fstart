@@ -36,7 +36,7 @@ struct Tables {
 /// socket table (AM4's `SOCKET_AM4` is never taken).
 fn tables(generation: Silicon) -> Tables {
     match generation {
-        Silicon::Ssp => Tables {
+        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => Tables {
             socket: tables::rome::SOCKET,
             nbio: tables::rome::NBIO,
             sdpmux: &[],

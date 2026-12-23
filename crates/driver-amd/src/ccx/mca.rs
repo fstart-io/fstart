@@ -136,13 +136,13 @@ pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
                 L3_BANKS.for_each(|b| modify(cpu, mca_ctl_mask(b), |v| v | 0x80));
             }
         }
-        Silicon::Ssp => {
+        Silicon::Ssp | Silicon::Mts => {
             if l3_owner {
                 L3_BANKS.for_each(|b| modify(cpu, mca_ctl_mask(b), |v| v | 0x80));
                 modify(cpu, mca_ctl_mask(0x19), |v| v | 0x3c0);
             }
         }
-        Silicon::Gn => mask_by_ip(cpu, &GN_MASKS),
+        Silicon::Gn | Silicon::Vmr => mask_by_ip(cpu, &GN_MASKS),
     }
 }
 

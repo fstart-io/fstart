@@ -63,6 +63,7 @@ const fn soc(signature: u32, package: u8) -> Option<SocId> {
             Silicon::Zp => SocId::Zeppelin,
             Silicon::Ssp => SocId::Rome,
             Silicon::Gn => SocId::Milan,
+            Silicon::Mts | Silicon::Vmr => return None,
         });
     }
     // Raven, Picasso, Raven2 and Dali: Family 17h models 10h–2Fh.
