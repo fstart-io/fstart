@@ -18,8 +18,7 @@ use tock_registers::interfaces::{ReadWriteable, Readable};
 
 use super::topology::Topology;
 use super::v3::{
-    self, ChannelCtl, Df3, PIE, RasFields, SCRUB_ADDR_HI, SCRUB_ADDR_LO, SCRUB_BASE, SCRUB_LIMIT,
-    SocketMemory,
+    self, ChannelCtl, Df3, PIE, RasFields, SCRUB_ADDR_HI, SCRUB_BASE, SCRUB_LIMIT, SocketMemory,
 };
 use super::{DfReg, DramRule, Fabric, Target, dram, or_bits};
 
@@ -273,28 +272,20 @@ fn scrub<P: ConfigRegionAccess + Clone>(
     // SAFETY (block): scrubber region registers 0..4 of an existing node.
     unsafe {
         for (k, r) in regions.iter().take(SCRUBBERS).enumerate() {
-            df.node(socket, at(k, v3::SCRUB_BASE)).modify(
-                SCRUB_BASE::BASE.val((r.base >> 20) as u32)
-                    + SCRUB_BASE::EN::CLEAR
-                    + SCRUB_BASE::REGION_EN::CLEAR,
+            v3::set_scrub_region(
+                df,
+                socket,
+                k as u8,
+                r,
+                SCRUB_BASE::EN::CLEAR + SCRUB_BASE::REGION_EN::CLEAR,
             );
-            df.node(socket, at(k, v3::SCRUB_LIMIT))
-                .modify(SCRUB_LIMIT::LIMIT.val(((r.end >> 20) - 1) as u32));
-            df.node(socket, at(k, SCRUB_ADDR_HI))
-                .modify(v3::SCRUB_ADDR_HI::ADDR.val((r.base >> 32) as u32));
-            df.node(socket, at(k, SCRUB_ADDR_LO))
-                .modify(v3::SCRUB_ADDR_LO::ADDR.val((r.base as u32) >> 6));
         }
         df.node(socket, SCRUB_ADDR_HI).modify(
             v3::SCRUB_ADDR_HI::SEQ_SCRUB_MODE.val(u32::from(seq))
                 + v3::SCRUB_ADDR_HI::NUM_SEQ_SCRUBS_CSTATE_EXIT
                     .val(u32::from(policy.num_seq_scrubs_cstate_exit.min(0xF))),
         );
-        let rate = if policy.scrub_rate_cap {
-            if matches!(seq, 1 | 2) { seq } else { 0 }
-        } else {
-            v3::scrub_rate(policy.scrub_hours, size, 6 + u32::from(seq))
-        };
+        let rate = v3::sequence_scrub_rate(policy.scrub_hours, size, seq, policy.scrub_rate_cap);
         df.node(socket, SCRUB_LIMIT)
             .modify(v3::SCRUB_LIMIT::RATE.val(u32::from(rate)));
         for k in (0..used).rev() {

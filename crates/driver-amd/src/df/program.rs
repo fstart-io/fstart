@@ -68,11 +68,10 @@ fn node_ids(nodes: &[Node]) -> impl Iterator<Item = u8> + '_ {
 /// DF2.
 pub fn bus_map_targets(topology: &Topology) -> heapless::Vec<Target, 16> {
     match topology.generation {
-        crate::cpu::Silicon::Zp => heapless::Vec::from_slice(&[Target::Node]).unwrap_or_default(),
-        crate::cpu::Silicon::Ssp
-        | crate::cpu::Silicon::Gn
-        | crate::cpu::Silicon::Mts
-        | crate::cpu::Silicon::Vmr => {
+        crate::cpu::Silicon::Zp | crate::cpu::Silicon::Mts | crate::cpu::Silicon::Vmr => {
+            heapless::Vec::from_slice(&[Target::Node]).unwrap_or_default()
+        }
+        crate::cpu::Silicon::Ssp | crate::cpu::Silicon::Gn => {
             let ioms = topology
                 .root_bridges
                 .iter()
@@ -122,6 +121,9 @@ pub fn bus_maps<V: Version, P: ConfigRegionAccess + Clone>(
         }
         let own = match topology.generation {
             crate::cpu::Silicon::Zp => Target::Node,
+            crate::cpu::Silicon::Mts | crate::cpu::Silicon::Vmr => {
+                Target::Instance(super::ssp::AM4_IOMS)
+            }
             _ => Target::Instance(0x18 + rb.index),
         };
         // SAFETY: the root bridge's own CfgAddressCntl.

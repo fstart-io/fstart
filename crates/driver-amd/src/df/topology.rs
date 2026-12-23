@@ -104,7 +104,8 @@ pub fn discover<P: ConfigRegionAccess + Clone>(
 ) -> Result<Topology, TopologyError> {
     match generation {
         Silicon::Zp => discover_df2(df),
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => discover_df3(df, generation),
+        Silicon::Ssp | Silicon::Gn => discover_df3(df, generation),
+        Silicon::Mts | Silicon::Vmr => discover_am4(df, generation),
     }
 }
 
@@ -253,6 +254,52 @@ fn discover_df3<P: ConfigRegionAccess + Clone>(
         sockets,
         nodes,
         root_bridges: rbs,
+    })
+}
+
+fn discover_am4<P: ConfigRegionAccess + Clone>(
+    df: &Fabric<P>,
+    generation: Silicon,
+) -> Result<Topology, TopologyError> {
+    use super::{Target, ssp, v3::Df3};
+
+    // SAFETY: socket 0's DF is present; its AM4 component table defines IOMS 4.
+    let counts = unsafe { df.node(0, regs::COMPONENT_CNT) }.extract();
+    for found in [
+        counts.read(regs::COMPONENT_CNT::PIE),
+        counts.read(regs::COMPONENT_CNT::IOMS),
+    ] {
+        if found != 1 {
+            return Err(TopologyError::Count {
+                expected: 1,
+                found: found as u8,
+            });
+        }
+    }
+    let maps = read_maps::<P, Df3>(df, Target::Node);
+    let fabric_id = u16::from(ssp::AM4_IOMS);
+    // SAFETY: F0x84 of the validated single IOMS.
+    let bus_base = unsafe { df.inst(0, ssp::AM4_IOMS, regs::CFG_ADDR_CTL) }
+        .read(regs::CFG_ADDR_CTL::BUS_NUM) as u8;
+    Ok(Topology {
+        generation,
+        sockets: 1,
+        nodes: core::iter::once(Node {
+            socket: 0,
+            die: 0,
+            device: crate::df::NODE0_DEVICE,
+        })
+        .collect(),
+        root_bridges: core::iter::once(RootBridge {
+            socket: 0,
+            segment: 0,
+            index: ssp::AM4_NBIO_INDEX,
+            fabric_id,
+            bus_base,
+            bus_limit: bus_limit::<Df3>(&maps, fabric_id)?,
+            primary: true,
+        })
+        .collect(),
     })
 }
 
