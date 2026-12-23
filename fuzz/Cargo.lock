@@ -404,6 +404,7 @@ dependencies = [
  "fstart-smm",
  "heapless",
  "object",
+ "spin",
  "tock-registers",
  "ufmt",
  "x86",

@@ -1324,6 +1324,25 @@ pub(crate) fn amd_microcode(
     Ok(blob)
 }
 
+/// The update records of `config`, its files in order, as the CPU driver
+/// reads them.
+fn intel_microcode(
+    files: &dyn Files,
+    config: &fstart_core::board::IntelMicrocodeConfig,
+    board_dir: &Path,
+) -> Result<Vec<u8>, String> {
+    let blob = concat_files(
+        files,
+        config.files.iter().map(|f| f.as_str()),
+        board_dir,
+        "Intel microcode",
+    )?;
+    if let Some(error) = fstart_core::intel_microcode::records(&blob).find_map(Result::err) {
+        return Err(format!("invalid Intel microcode: {error:?}"));
+    }
+    Ok(blob)
+}
+
 fn assemble_microcode(
     files: &dyn Files,
     microcode: &fstart_core::board::MicrocodeConfig,
@@ -1338,12 +1357,7 @@ fn assemble_microcode(
     let (name, blob) = match microcode {
         fstart_core::board::MicrocodeConfig::Intel(config) => (
             "cpu_microcode_blob.bin",
-            concat_files(
-                files,
-                config.files.iter().map(|f| f.as_str()),
-                board_dir,
-                "Intel microcode",
-            )?,
+            intel_microcode(files, config, board_dir)?,
         ),
         fstart_core::board::MicrocodeConfig::Amd(config) => (
             "cpu_microcode.bin",

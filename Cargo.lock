@@ -780,6 +780,7 @@ dependencies = [
  "fstart-smm",
  "heapless",
  "object 0.37.3",
+ "spin",
  "tock-registers",
  "ufmt",
  "x86",
