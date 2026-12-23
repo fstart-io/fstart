@@ -751,6 +751,7 @@ impl<'a> ImageSlot<'a> {
 }
 
 pub const PSP_COMBO_COOKIE: [u8; 4] = *b"2PSP";
+pub const BIOS_COMBO_COOKIE: [u8; 4] = *b"2BHD";
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 struct ComboHeader {
@@ -777,12 +778,24 @@ pub struct ComboEntry {
     pub directory: u64,
 }
 impl<'a> Combo<'a> {
+    /// The combo PSP directory at `offset`, `None` if there is none.
     pub fn read(flash: Flash<'a>, offset: usize) -> Result<Option<Self>, Error> {
+        Self::read_cookie(flash, offset, PSP_COMBO_COOKIE)
+    }
+    /// The combo BIOS directory at `offset`, `None` if there is none.
+    pub fn read_bios(flash: Flash<'a>, offset: usize) -> Result<Option<Self>, Error> {
+        Self::read_cookie(flash, offset, BIOS_COMBO_COOKIE)
+    }
+    fn read_cookie(
+        flash: Flash<'a>,
+        offset: usize,
+        cookie: [u8; 4],
+    ) -> Result<Option<Self>, Error> {
         let bytes = flash
             .bytes()
             .get(offset..)
             .ok_or(Error::Truncated(offset))?;
-        if bytes.get(..4) != Some(&PSP_COMBO_COOKIE) {
+        if bytes.get(..4) != Some(&cookie) {
             return Ok(None);
         }
         let (header, rest) =

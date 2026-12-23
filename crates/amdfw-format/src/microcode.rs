@@ -16,9 +16,10 @@ pub const fn patch_size(equivalence_id: u16) -> Option<usize> {
     match equivalence_id >> 8 {
         // Family 17h: Zeppelin, Raven/Picasso, Rome, ...
         0x80..=0x8f => Some(0xc80),
-        // Family 19h models 00h-0Fh (Milan) and 10h-1Fh (Genoa).
+        // Family 19h models 00h-0Fh (Milan), 10h-1Fh (Genoa) and 20h-2Fh
+        // (Vermeer).
         // Genoa's installed flat A110 patch is also exactly 5568 bytes.
-        0xa0..=0xa1 => Some(0x15c0),
+        0xa0..=0xa2 => Some(0x15c0),
         // Family 19h models 70h-7Fh: Phoenix, Hawk Point. Their vendors'
         // BIOS directories carry them in a signed wrapper
         // ([`unwrap_signed`]) around a 5568-byte patch.

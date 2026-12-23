@@ -582,10 +582,16 @@ impl<'a> Flash<'a> {
                     apob_nv_alias: Profile::for_slot(other).apob_nv_alias,
                     ..self.profile
                 });
-                for dir in
-                    Levels::<BiosEntry>::read_checked(flash, flash.resolve(pointer, 0, 0)?)?.iter()
-                {
-                    Self::visit_bios_directory(dir, walk)?;
+                let offset = flash.resolve(pointer, 0, 0)?;
+                match directory::Combo::read_bios(flash, offset)? {
+                    Some(combo) => {
+                        walk.table(combo.extent(), Extent::Combo)?;
+                        for entry in combo.entries() {
+                            let offset = flash.resolve(entry.directory, 0, offset)?;
+                            Self::visit_bios_levels(flash, offset, walk)?;
+                        }
+                    }
+                    None => Self::visit_bios_levels(flash, offset, walk)?,
                 }
             }
         }
@@ -616,6 +622,15 @@ impl<'a> Flash<'a> {
             }
         }
         Ok(())
+    }
+    fn visit_bios_levels(
+        flash: Flash<'a>,
+        offset: usize,
+        walk: &mut Walk<impl FnMut(Range<usize>, Extent) -> Result<(), Error>>,
+    ) -> Result<(), Error> {
+        Levels::<BiosEntry>::read_checked(flash, offset)?
+            .iter()
+            .try_for_each(|dir| Self::visit_bios_directory(dir, walk))
     }
     fn visit_bios_directory(
         dir: Directory<'a, BiosEntry>,
@@ -715,7 +730,7 @@ pub enum Extent {
         pointer: u32,
         bounded: bool,
     },
-    /// A PSP combo directory.
+    /// A PSP or BIOS combo directory.
     Combo,
     /// A PSP directory with its allocation.
     PspDirectory,
