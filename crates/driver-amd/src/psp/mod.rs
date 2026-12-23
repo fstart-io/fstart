@@ -12,6 +12,7 @@
 //! Every die has a PSP; the native flows only use die 0's mailbox.
 
 pub mod boot;
+pub mod client;
 pub mod command;
 pub mod einj;
 pub mod ftpm;
@@ -35,6 +36,8 @@ pub enum Variant {
     Ssp,
     /// Milan.
     Gn,
+    /// Client I/O die PSP, shared by Matisse and Vermeer.
+    Client,
 }
 
 /// The PSP MMIO bases of all dies, 0 where the BAR isn't enabled, for the

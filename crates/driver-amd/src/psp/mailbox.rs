@@ -14,6 +14,10 @@
 //! | done | `READY` and no command | as ZP | no command | as SSP |
 //! | status | `cmd[15:0]`, the header status or a changed header size is an error (AGESA Naples ignores them) | as ZP | copied into the buffer header, `!= 0` is an error | `cmd[15:0] != 0` is an error |
 //!
+//! Matisse and Vermeer use the SSP command/status rules, preserving bits
+//! 30:24 in the command write (MSI AmdPspPeiV2Ssp 0x09e7058b and
+//! AmdPspDxeV2Ssp RVA 0x4913), but have their own command support.
+//!
 //! Every poll checks for an all-ones register and the recovery firmware.
 //! [`Session`] owns a mailbox and its buffer for a boot flow.
 //!
@@ -299,7 +303,10 @@ impl<T: C2pTransport> Mailbox<T> {
         Self {
             transport,
             generation,
-            flags: Flags::Cleared,
+            flags: match generation {
+                Variant::Client => Flags::Kept,
+                _ => Flags::Cleared,
+            },
             timeout_us: DEFAULT_TIMEOUT_US,
         }
     }
@@ -360,7 +367,7 @@ impl<T: C2pTransport> Mailbox<T> {
         let recovery = C2P_CMD::RECOVERY.is_set(value);
         match self.generation {
             Variant::Zp => recovery && !C2P_CMD::NORMAL.is_set(value),
-            Variant::Rv | Variant::Ssp | Variant::Gn => recovery,
+            Variant::Rv | Variant::Ssp | Variant::Gn | Variant::Client => recovery,
         }
     }
 
@@ -373,7 +380,9 @@ impl<T: C2pTransport> Mailbox<T> {
         };
         match self.generation {
             Variant::Zp => self.wait(timer, Wait::Boot, any),
-            Variant::Rv | Variant::Ssp | Variant::Gn => self.wait(timer, Wait::Boot, |_| true),
+            Variant::Rv | Variant::Ssp | Variant::Gn | Variant::Client => {
+                self.wait(timer, Wait::Boot, |_| true)
+            }
         }
         .map(drop)
     }
@@ -406,7 +415,7 @@ impl<T: C2pTransport> Mailbox<T> {
         // The native RV/ZP flows also wait for READY again.
         let value = match self.generation {
             Variant::Rv | Variant::Zp => self.wait(timer, Wait::Done, ready)?,
-            Variant::Ssp | Variant::Gn => {
+            Variant::Ssp | Variant::Gn | Variant::Client => {
                 self.wait(timer, Wait::Done, |v| C2P_CMD::COMMAND.read(v) == 0)?
             }
         };
@@ -446,7 +455,7 @@ impl<T: C2pTransport> Mailbox<T> {
             status,
         };
         match self.generation {
-            Variant::Ssp => {
+            Variant::Ssp | Variant::Client => {
                 buffer.header.status = status.into();
                 match status {
                     0 => Ok(()),
@@ -816,6 +825,30 @@ mod tests {
                 .err(),
             Some(PspError::Poisoned)
         );
+    }
+
+    #[test]
+    fn a_refused_optional_command_leaves_the_session_usable() {
+        use crate::psp::command::{Default32, LockDfReg};
+        let send = |status, hang| {
+            let model = Model::new(READY, move |_, _| status);
+            model.0.borrow_mut().hang = hang;
+            let storage = std::boxed::Box::leak(std::boxed::Box::new(Storage::new()));
+            let mailbox = Mailbox::new(&model, Variant::Client).with_timeout(100);
+            let mut session = Session::new(mailbox, storage).unwrap();
+            let request = Default32::<LockDfReg>::new();
+            let first = session.send_optional(&ManualTimer::new(), request).err();
+            let second = session.send_optional(&ManualTimer::new(), request).err();
+            (first, second)
+        };
+        let refused = Some(PspError::Status {
+            command: 0x1b,
+            status: 5,
+        });
+        assert_eq!(send(5, false), (refused, refused));
+        let (first, second) = send(0, true);
+        assert_eq!(first, Some(PspError::Timeout(Wait::Done)));
+        assert_eq!(second, Some(PspError::Poisoned));
     }
 
     #[test]

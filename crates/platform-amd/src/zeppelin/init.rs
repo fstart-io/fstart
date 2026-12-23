@@ -293,7 +293,12 @@ impl DieInit for Zeppelin {
         up: &mut Up,
         tseg: &InstalledTseg,
     ) -> Result<(), &'static str> {
-        up.psp = psp::boot::notify_smm(up.silicon.psp_bars[0], psp::Variant::Zp, tseg, &ctx.clock);
+        up.psp = psp::boot::notify_smm(
+            up.silicon.psp_bars[0],
+            psp::boot::RamStageSmm::Zp,
+            tseg,
+            &ctx.clock,
+        );
         Ok(())
     }
 }

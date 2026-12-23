@@ -110,7 +110,8 @@ impl From<Silicon> for crate::psp::Variant {
     fn from(silicon: Silicon) -> Self {
         match silicon {
             Silicon::Zp => Self::Zp,
-            Silicon::Ssp | Silicon::Mts | Silicon::Vmr => Self::Ssp,
+            Silicon::Ssp => Self::Ssp,
+            Silicon::Mts | Silicon::Vmr => Self::Client,
             Silicon::Gn => Self::Gn,
         }
     }

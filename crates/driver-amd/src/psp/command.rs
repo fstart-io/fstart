@@ -297,8 +297,8 @@ impl Command for QueryCaps {
     }
 }
 
-/// PspCapsQuery (0x27): Milan's capability query, same layout as
-/// [`QueryCaps`] (PeiV2Ssp `ffcf5164`).
+/// PspCapsQuery (0x27), same layout as [`QueryCaps`]. MSI
+/// AmdPspPeiV2Ssp 0x09e70922 uses it before querying fTPM capabilities.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
@@ -312,7 +312,7 @@ impl Command for PspCapsQuery {
     const NAME: &'static str = "PspCapsQuery";
 
     fn supported(generation: Variant) -> bool {
-        generation == Variant::Gn
+        matches!(generation, Variant::Gn | Variant::Client)
     }
 }
 

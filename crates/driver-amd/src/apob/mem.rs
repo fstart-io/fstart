@@ -173,9 +173,10 @@ pub fn spd<'a>(apob: &Apob<'a>, socket: u8, die: u8) -> Result<SpdTable<'a>, Apo
     let dimms_per_channel = entry.byte(0x30)?;
     let channels = entry.byte(0x31)?;
     use crate::psp::Variant;
-    // These topology limits are established for SP3, not Raven/Picasso.
+    // Client Huashan has one two-channel IO die; ApobSspPei
+    // 0x09e74cf7 uses the same 0x214-byte records.
     let invalid = match apob.variant() {
-        Variant::Zp => channels > 2,
+        Variant::Zp | Variant::Client => channels > 2,
         Variant::Ssp | Variant::Gn => channels > 8,
         Variant::Rv => false,
     } || (apob.variant() != Variant::Rv
@@ -269,13 +270,14 @@ pub struct DimmPosition {
 }
 
 impl Type17Seed {
-    /// The position for an APOB of `variant`: ZP (Zeppelin, Naples) lists
-    /// every position in [`Location`], SSP/GN in [`SspLocation`]. `None`
-    /// for a position AGESA skips, and on RV, whose seeds no APOB has shown.
+    /// The position for an APOB of `variant`: ZP and the client I/O die
+    /// use [`Location`], SSP/GN use [`SspLocation`]. The client layout is
+    /// verified by AmdMemSmbiosV2SspPei 0x09df36a5 and 0x09df3da1.
+    /// Returns `None` for a position AGESA skips, and on RV.
     pub fn position(&self, variant: crate::psp::Variant) -> Option<DimmPosition> {
         use crate::psp::Variant;
         match variant {
-            Variant::Zp => {
+            Variant::Zp | Variant::Client => {
                 let l = LocalRegisterCopy::<u8, Location::Register>::new(self.location);
                 Some(DimmPosition {
                     socket: l.read(Location::SOCKET),
