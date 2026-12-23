@@ -94,7 +94,6 @@ pub fn install_smm(
     use fstart_arch::x86::cpu::msr::{MsrAccess, NativeMsr};
     use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, smi, spi::flash};
     use fstart_driver_amd::window::Window;
-    static mut SMM_INFO_STATUS: u32 = crate::smm::status::NOT_SENT;
     let bar = PSP_BAR
         .base_below_4g(&ctx.hw.dies[0].smn())
         .ok_or("PSP BAR")?;
@@ -153,9 +152,7 @@ pub fn install_smm(
         fstart_log::warn!("phoenix: SMM P2C SPI NV disabled (no PSP NVRAM extents)");
         (None, None)
     };
-    let report = &raw mut SMM_INFO_STATUS;
-    // SAFETY: BSP only, before the SMM handler can be invoked.
-    unsafe { fstart_core::mmio::write32(report, crate::smm::status::NOT_SENT) };
+    let psp = crate::smm::PspLink::new(bar.into())?;
     fstart_driver_amd::fch::acpimmio::acpi_ports(ctx.hw.fch.acpi(), ctx.config.fch.acpi.ports);
     let smi = crate::smm::Smi {
         fch: &ctx.hw.fch,
@@ -164,8 +161,7 @@ pub fn install_smm(
             ecam_base: Phoenix::pci_segment(ctx.hw).ecam_base,
             bmc: ctx.board.bmc_sx_notify,
             soc: super::smm::PhoenixSmm {
-                psp_bar: bar,
-                smm_info: report as u64,
+                psp,
                 nvram,
                 rpmc_nvram,
                 rpmc,
@@ -190,14 +186,13 @@ pub fn install_smm(
             cpu.reg(HWCR).modify(Hwcr::SMM_BASE_LOCK::SET);
         })
     });
-    ctx.hw.fch.io().write8(
-        ctx.config.fch.acpi.smi_command.into(),
-        crate::smm::sw::PSP_SMM_INFO,
-    );
-    // SAFETY: reserved firmware DRAM word written only by the SMM handler.
-    let status =
-        crate::smm::status::wait(&ctx.clock, || unsafe { fstart_core::mmio::read32(report) });
-    if let Err(err) = crate::smm::status::smm_info(Phoenix::NAME, status) {
+    let registered = psp.register(Phoenix::NAME, &ctx.clock, || {
+        ctx.hw.fch.io().write8(
+            ctx.config.fch.acpi.smi_command.into(),
+            crate::smm::sw::PSP_SMM_INFO,
+        );
+    });
+    if let Err(err) = registered {
         // SAFETY: the BAR was mapped and locked by early init; BSP only.
         let cmd = psp::C2pTransport::read(
             &unsafe { psp::MmioTransport::new(bar.into()) },
