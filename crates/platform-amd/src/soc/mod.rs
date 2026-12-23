@@ -311,6 +311,8 @@ pub trait DieInit: Init<Hw = Hw<Self>> + Soc {
     /// The SoC's own part of the handler's configuration
     /// ([`crate::smm::SmmConfig::soc`]).
     type Smm: Copy;
+    /// The cores can lock SMM_BASE ([`crate::tseg::lock_bases`]).
+    const SMM_BASE_LOCK: bool = false;
     /// The FCH's SMI setup.
     fn smi(ctx: &Ctx<'_, Self>, state: &Self::State) -> fstart_driver_amd::fch::smi::Config;
     /// [`Self::Smm`], before the installation.

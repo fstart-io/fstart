@@ -199,6 +199,9 @@ impl<S: DieSoc> crate::flow::Soc for S {
             sources: |_, _| {},
         };
         let tseg = crate::tseg::install(S::NAME, mp, &smi, ctx.memory.tseg, TSEG_SIZE)?;
+        if S::SMM_BASE_LOCK {
+            crate::tseg::lock_bases(mp);
+        }
         S::smm_installed(ctx, state, &tseg, &smm)
     }
 

@@ -90,8 +90,6 @@ pub fn install_smm(
     booted: &Booted,
 ) -> Result<(), &'static str> {
     use crate::soc::Init as _;
-    use fstart_arch::x86::cpu::amd::msr::{HWCR, Hwcr};
-    use fstart_arch::x86::cpu::msr::{MsrAccess, NativeMsr};
     use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, smi, spi::flash};
     use fstart_driver_amd::window::Window;
     let bar = PSP_BAR
@@ -177,15 +175,7 @@ pub fn install_smm(
         ctx.memory.tseg,
         ctx.memory.tseg_size,
     )?;
-    // The cores of this die have HWCR.SmmBaseLock: every CPU's SMM_BASE
-    // stays where the installation put it.
-    mp.scope(|scope| {
-        scope.scatter(&|_| {
-            // SAFETY: ring 0 on a CPU of this die; HWCR is one of its MSRs.
-            let cpu = unsafe { NativeMsr::new() };
-            cpu.reg(HWCR).modify(Hwcr::SMM_BASE_LOCK::SET);
-        })
-    });
+    crate::tseg::lock_bases(mp);
     let registered = psp.register(Phoenix::NAME, &ctx.clock, || {
         ctx.hw.fch.io().write8(
             ctx.config.fch.acpi.smi_command.into(),
