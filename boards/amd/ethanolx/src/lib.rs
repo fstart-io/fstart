@@ -31,7 +31,7 @@ use fstart_driver_amd::fch::{FchHw, uart};
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 use fstart_platform_amd::acpi::Board as AcpiBoard;
 use fstart_platform_amd::board::SocId;
-use fstart_platform_amd::sp3::board::{self, BoardError, Gpio, Policy};
+use fstart_platform_amd::sp3::board::{self, BoardError, Gpio, Policy, SocketPolicy};
 use fstart_platform_amd::sp3::silicon::Generation;
 
 pub struct Board;
@@ -150,23 +150,27 @@ pub fn policy(generation: Generation) -> Policy {
         data_link_exchange: true,
     });
     Policy {
-        df: df(),
-        nbio: Default::default(),
-        power: Default::default(),
-        ccx: ccx::Policy::default(),
-        // No spread, on either generation: what the FCH env always did on
-        // Milan before it took a policy. On Rome it used to keep what the
-        // strap and PSP left. Ethanol-X's own setup default is not traced.
-        fch_env: fstart_driver_amd::fch::tasks::env::EnvPolicy {
-            spread_spectrum: false,
-            ..Default::default()
+        silicon: fstart_platform_amd::silicon::Policy {
+            df: df(),
+            nbio: Default::default(),
+            ccx: ccx::Policy::default(),
+            dxio,
         },
-        sata: [sata0, sata1],
-        usb: [
-            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(fch_version, 0),
-            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(fch_version, 1),
-        ],
-        dxio,
+        socket: SocketPolicy {
+            power: Default::default(),
+            // No spread, on either generation: what the FCH env always did on
+            // Milan before it took a policy. On Rome it used to keep what the
+            // strap and PSP left. Ethanol-X's own setup default is not traced.
+            fch_env: fstart_driver_amd::fch::tasks::env::EnvPolicy {
+                spread_spectrum: false,
+                ..Default::default()
+            },
+            sata: [sata0, sata1],
+            usb: [
+                fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(fch_version, 0),
+                fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(fch_version, 1),
+            ],
+        },
     }
 }
 
@@ -264,7 +268,7 @@ mod tests {
     fn own_vendor_capability_and_cpm_policy() {
         let policy = policy(Generation::Milan);
         assert_eq!(
-            policy.dxio.pcie_features,
+            policy.silicon.dxio.pcie_features,
             Some(PcieFeatures {
                 ten_bit_tags: true,
                 data_link_feature: true,
@@ -304,7 +308,7 @@ mod tests {
             root_bridges: &rbs,
             mmio_pairs: Df3::MMIO_PAIRS,
         };
-        let policy = policy(Generation::Milan).df;
+        let policy = policy(Generation::Milan).silicon.df;
         assert_eq!(plan_buses(&rbs, &policy), Ok(None), "ABL map kept");
         let got = plan(&input, &policy).unwrap();
 
@@ -361,14 +365,14 @@ mod tests {
     #[test]
     fn socket1_fixed_sata_is_not_disabled_by_the_donor_policy() {
         let policy = policy(Generation::Milan);
-        for (index, controller) in policy.sata[1].controllers.iter().enumerate() {
+        for (index, controller) in policy.socket.sata[1].controllers.iter().enumerate() {
             assert_eq!(controller.enabled, index == 1);
             assert_eq!(controller.esp_ports, 0);
             assert_eq!(controller.keep_ports, if index == 1 { 0xff } else { 0 });
             assert!(controller.sgpio.is_none());
         }
         assert!(
-            policy.sata[0]
+            policy.socket.sata[0]
                 .controllers
                 .iter()
                 .all(|c| c.sgpio.is_none() && c.esp_ports == 0)

@@ -83,7 +83,7 @@ pub const fn fch_smi(generation: Generation) -> fstart_driver_amd::fch::smi::Con
 /// into system resets (`0x06`).
 #[cfg(feature = "bundle")]
 #[inline]
-pub fn sources(fch: &crate::sp3::silicon::hw::PrimaryFch, config: &crate::smm::SmmConfig<Sp3>) {
+pub fn sources(fch: &crate::silicon::hw::PrimaryFch, config: &crate::smm::SmmConfig<Sp3>) {
     use fstart_driver_amd::fch::{
         FchHw,
         acpimmio::{PM_D2, PmioDebug},
@@ -143,7 +143,7 @@ mod handler {
     use tock_registers::interfaces::Readable;
 
     use super::{Policy, Sp3};
-    use crate::sp3::silicon::hw::Tsc;
+    use crate::silicon::hw::Tsc;
 
     /// CPU-local work on every CPU that enters SMM, before the rendezvous:
     /// the MCA work of `policy`, which the owner reports ([`handle`]). Bind

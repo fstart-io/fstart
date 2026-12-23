@@ -13,7 +13,7 @@ use super::{Ctx, OrHalt};
 pub(crate) fn acpi(
     ctx: &Ctx<'_>,
     numa_plan: Option<crate::sp3::silicon::steps::NumaPlan>,
-    nbios: &[fstart_driver_amd::nbio::Nbio<crate::sp3::silicon::hw::Pci>],
+    nbios: &[fstart_driver_amd::nbio::Nbio<crate::silicon::hw::Pci>],
     pci: &fstart_pci::PciEcam,
     board: &crate::acpi::Board,
     facts: &crate::board::Facts,
@@ -79,8 +79,7 @@ pub(crate) fn acpi(
             iommu_host: None,
         })
         .collect();
-    let threads_per_core =
-        1 + crate::sp3::silicon::cpu::this_thread(ctx.soc.generation).smt() as u8;
+    let threads_per_core = 1 + crate::silicon::cpu::this_thread(ctx.soc.generation).smt() as u8;
     let (domains, memory): (Vec<acpi::Domain>, Vec<acpi::MemoryAffinity>) = numa_plan
         .as_ref()
         .map(|p| {

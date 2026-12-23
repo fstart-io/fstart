@@ -3,10 +3,11 @@
 //! (INTEGRATION_NOTES §3–§9, the Naples paragraphs).
 extern crate alloc;
 use crate::memory::dma_alloc;
-use crate::sp3::silicon::cpu::{release_all, this_thread};
-use crate::sp3::silicon::hw::SMU_TIMEOUT_US;
-use crate::sp3::silicon::hw::{Pci, Tsc, msr, secondary_fch};
-use crate::sp3::silicon::steps::*;
+use crate::silicon::cpu::{release_all, this_thread};
+use crate::silicon::hw::SMU_TIMEOUT_US;
+use crate::silicon::hw::{Pci, Tsc, msr, secondary_fch};
+use crate::silicon::{Step, microcode_candidates, trained};
+use crate::sp3::silicon::steps::{Ctx, NumaPlan, set_fch_ioapic_id};
 use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_arch::x86::mp::MpHandle;
 use fstart_driver_amd::ccx::init::Ccx;
@@ -146,7 +147,7 @@ impl Silicon {
         taishan::usb::reset(&ctx.fch.smn(), 0, DieUsb::default_for(0), package, delay);
         for (node, n) in si.nbios.iter().enumerate().skip(1) {
             let hw = secondary_fch(n.bus(), ctx.timer);
-            multi::naples_die(&hw, &NaplesDie::default_for(node as u8), ctx.resume);
+            multi::naples_die(&hw, &NaplesDie::default_for(node as u8), ctx.socket.resume);
         }
         Ok(())
     }

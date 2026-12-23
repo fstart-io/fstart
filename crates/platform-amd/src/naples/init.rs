@@ -4,7 +4,7 @@
 //! Taishan sequences of [`super::silicon`].
 use super::Naples;
 use super::silicon::Silicon;
-use crate::sp3::silicon::hw;
+use crate::silicon::hw;
 use crate::sp3::soc::{Engines, Steps, flow_soc};
 use fstart_driver_amd::ccx::init::Threads;
 use fstart_driver_amd::df::v2::Df2;

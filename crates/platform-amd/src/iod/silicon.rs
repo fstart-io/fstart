@@ -7,10 +7,11 @@
 //! only one side of.
 extern crate alloc;
 use crate::memory::dma_alloc;
-use crate::sp3::silicon::cpu::{release_all, this_thread};
-use crate::sp3::silicon::hw::{Pci, Tsc, msr, secondary_fch};
-use crate::sp3::silicon::hw::{SMU_TIMEOUT_US, primary_fch};
-use crate::sp3::silicon::steps::*;
+use crate::silicon::cpu::{release_all, this_thread};
+use crate::silicon::hw::{Pci, Tsc, msr, secondary_fch};
+use crate::silicon::hw::{SMU_TIMEOUT_US, primary_fch};
+use crate::silicon::{Cppc, Step, microcode_candidates, trained};
+use crate::sp3::silicon::steps::{Ctx, NumaPlan, set_fch_ioapic_id};
 use alloc::vec::Vec;
 use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_arch::x86::mp::MpHandle;
@@ -418,14 +419,14 @@ impl Silicon {
             let map = core_map(&ctx.apob, s).step("APOB core map")?;
             let _ = si.maps.push(map);
         }
-        if ctx.retained_locks {
+        if ctx.socket.retained_locks {
             fstart_log::info!(
                 "iod: SMU already initialized across CPU-only reset; skipping PPTable/workarounds"
             );
             si.nbios.iter().for_each(nbio_ssp::smu_syshub_bit11);
             return Ok(());
         }
-        let power = ctx.policy.power;
+        let power = ctx.socket.policy.power;
         for (s, smu) in si.smus.iter().enumerate() {
             let ids: Vec<u16> = apic_ids(generation, s as u8, &si.maps[s]).collect();
             let table: &[u8] = match generation {
@@ -457,7 +458,7 @@ impl Silicon {
         ctx: &mut Ctx,
         si: &Silicon,
     ) -> Result<(), &'static str> {
-        if ctx.retained_locks {
+        if ctx.socket.retained_locks {
             fstart_log::info!(
                 "iod: FCH secondaries/USB already initialized across CPU-only reset; skipping"
             );
@@ -469,8 +470,8 @@ impl Silicon {
             version,
             0,
             &si.smus[0],
-            &ctx.policy.usb[0],
-            ctx.resume,
+            &ctx.socket.policy.usb[0],
+            ctx.socket.resume,
         )
         .step("USB socket 0")?;
         if ctx.topology.sockets > 1 {
@@ -479,9 +480,9 @@ impl Silicon {
                 &fch1,
                 version,
                 &si.smus[1],
-                &ctx.policy.usb[1],
-                &ctx.policy.sata[1],
-                ctx.resume,
+                &ctx.socket.policy.usb[1],
+                &ctx.socket.policy.sata[1],
+                ctx.socket.resume,
             )
             .step("FCH socket 1")?;
         }
@@ -495,7 +496,7 @@ impl Silicon {
         si: &Silicon,
         engines: &heapless::Vec<Engine<'static>, MAX_ENGINES>,
     ) -> Result<(), &'static str> {
-        if ctx.retained_locks {
+        if ctx.socket.retained_locks {
             fstart_log::info!(
                 "iod: DXIO links already trained across CPU-only reset; skipping retraining"
             );
@@ -647,25 +648,26 @@ impl Silicon {
 
     /// SATA env per socket and socket-0 SMU `ResetCpuOnSyncFlood` (FCH_SP3 §3.1).
     pub fn fch_env<V: super::Variant>(ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
-        if !ctx.retained_locks
+        if !ctx.socket.retained_locks
             && v11::reset_cpu_on_sync_flood(&si.smus[0], V::SILICON, true).is_err()
         {
             fstart_log::warn!("sp3: SMU ResetCpuOnSyncFlood failed");
         }
-        if !ctx.retained_locks {
-            fch::huashan::usb::env(&ctx.fch, &ctx.policy.usb[0]);
+        if !ctx.socket.retained_locks {
+            fch::huashan::usb::env(&ctx.fch, &ctx.socket.policy.usb[0]);
         }
         let version = fch::Huashan::try_from(V::SILICON).step("FCH version")?;
-        if !fstart_driver_amd::fch::huashan::sata::env(&ctx.fch, version, &ctx.policy.sata[0]) {
+        let sata = &ctx.socket.policy.sata;
+        if !fstart_driver_amd::fch::huashan::sata::env(&ctx.fch, version, &sata[0]) {
             // Enclosure messages only drive LEDs; the controller stays usable.
             fstart_log::warn!("sp3: SATA socket 0 SGPIO messages timed out");
         }
         if ctx.topology.sockets > 1 {
             let fch1 = secondary_fch(socket_bus(ctx, 1)?, ctx.timer);
-            if !ctx.retained_locks {
-                fch::huashan::usb::env(&fch1, &ctx.policy.usb[1]);
+            if !ctx.socket.retained_locks {
+                fch::huashan::usb::env(&fch1, &ctx.socket.policy.usb[1]);
             }
-            if !fch::multi::huashan_socket1_env(&fch1, version, &ctx.policy.sata[1]) {
+            if !fch::multi::huashan_socket1_env(&fch1, version, &sata[1]) {
                 fstart_log::warn!("sp3: SATA socket 1 SGPIO messages timed out");
             }
         }
@@ -779,7 +781,7 @@ impl Silicon {
         power::write_cac_weights(&cpu, &cac);
 
         ctx.apic_ids = apic_ids.to_vec();
-        if !ctx.retained_locks {
+        if !ctx.socket.retained_locks {
             let rev = ctx.identity.revision;
             // Keep CC6 disabled until boot-time calibration finishes. Milan's early
             // CC6 PPI belongs to the topology-change reset path, not normal boot.
@@ -839,12 +841,12 @@ impl Silicon {
     /// SATA late tasks of both sockets (FCH_SP3 §2.3); Milan asks SMM for the PSP
     /// FCH lock (SW SMI D2) when the handler is installed.
     pub fn fch_late<V: super::Variant>(ctx: &Ctx, _si: &Silicon) -> Result<(), &'static str> {
-        fstart_driver_amd::fch::huashan::sata::late(&ctx.fch, &ctx.policy.sata[0]);
+        fstart_driver_amd::fch::huashan::sata::late(&ctx.fch, &ctx.socket.policy.sata[0]);
         if ctx.topology.sockets > 1 {
             let fch1 = secondary_fch(socket_bus(ctx, 1)?, ctx.timer);
-            fstart_driver_amd::fch::huashan::sata::late(&fch1, &ctx.policy.sata[1]);
+            fstart_driver_amd::fch::huashan::sata::late(&fch1, &ctx.socket.policy.sata[1]);
         }
-        if V::SILICON == cpu::Silicon::Gn && ctx.smm_installed {
+        if V::SILICON == cpu::Silicon::Gn && ctx.socket.smm_installed {
             fstart_driver_amd::fch::huashan::smm::request_fch_lock(&ctx.fch);
         }
         Ok(())

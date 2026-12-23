@@ -4,7 +4,7 @@
 //! of [`super::silicon`] with the die's `V`.
 use super::silicon::Silicon;
 use super::{Iod, Variant};
-use crate::sp3::silicon::hw;
+use crate::silicon::hw;
 use crate::sp3::soc::{Engines, Steps, flow_soc};
 use fstart_driver_amd::ccx::init::Threads;
 use fstart_driver_amd::df::v3::Df3;
@@ -65,7 +65,7 @@ impl<V: Variant> Steps for Iod<V> {
     }
 
     fn use_sipi(soc: &crate::sp3::silicon::Ctx) -> bool {
-        soc.retained_locks
+        soc.socket.retained_locks
     }
 
     fn cpus_up(

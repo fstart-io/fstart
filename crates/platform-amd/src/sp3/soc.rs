@@ -38,8 +38,8 @@
 //! | 90 | payload |
 extern crate alloc;
 
+use crate::silicon::hw::{self, PrimaryFch};
 use crate::soc::{Entered, Init};
-use crate::sp3::silicon::hw::{self, PrimaryFch};
 use crate::sp3::silicon::steps;
 use crate::sp3::silicon::{self, Generation, Identity, NumaPlan};
 use fstart_arch::x86::cpu::msr::NativeMsr;
@@ -242,12 +242,12 @@ pub(crate) fn enter<S: Init<Hw = Hw>>(config: &Config) -> Entered<S> {
     let identity = identify();
     let generation = Generation::of(identity.silicon());
     step(0x10, "ECAM");
-    let pci_root = hw::enable_ecam(generation);
+    let pci_root = silicon::hw::enable_ecam(generation);
     let timer = hw::tsc();
     let fch = hw::primary_fch(timer);
     step(0x11, "FCH reset tasks");
     // There is no console yet; the POST code shows where.
-    let resume = steps::fch_reset(&fch, generation.silicon(), &config.policy)
+    let resume = steps::fch_reset(&fch, generation.silicon(), &config.policy.socket)
         .unwrap_or_else(|what| parts::fail(what));
     Entered {
         hw: Hw {
@@ -282,7 +282,7 @@ pub(crate) fn check_identity(hw: &Hw) -> Result<Identity, &'static str> {
 
 /// The socket's silicon context with the fabric discovered, its buses,
 /// MMIO and I/O planned and routed by the rules of DF version `V`
-/// ([`steps::data_fabric`]): the first part of every SoC's
+/// ([`crate::silicon::data_fabric`]): the first part of every SoC's
 /// [`Init::init_fch`].
 pub(crate) fn fabric<V: Version, S: Init<Hw = Hw, Config = Config>>(
     ctx: &Ctx<'_, S>,
@@ -292,8 +292,8 @@ pub(crate) fn fabric<V: Version, S: Init<Hw = Hw, Config = Config>>(
         ctx.hw.identity,
         ctx.hw.timer,
         ctx.hw.pci_root,
-        hw::primary_fch(ctx.hw.timer),
-        ctx.config.policy,
+        ctx.config.policy.silicon,
+        silicon::Socket::new(ctx.config.policy.socket),
         apob,
         DramTops {
             tom: ctx.memory.top_mem,
@@ -301,7 +301,7 @@ pub(crate) fn fabric<V: Version, S: Init<Hw = Hw, Config = Config>>(
         },
     );
     step(0x20, "DF topology and maps");
-    steps::data_fabric::<V>(&mut soc)?;
+    crate::silicon::data_fabric::<V, _>(&mut soc)?;
     Ok(soc)
 }
 
@@ -524,8 +524,8 @@ pub(crate) fn install_smm<F>(
             );
             super::smm::sources(&soc.fch, &config);
             state.smm = Some(config);
-            state.soc.smm_installed = true;
-            state.soc.retained_locks = true;
+            state.soc.socket.smm_installed = true;
+            state.soc.socket.retained_locks = true;
             return Ok(());
         }
     }
@@ -540,7 +540,7 @@ pub(crate) fn install_smm<F>(
     });
     crate::smm::status::smm_info("sp3", status)?;
     state.smm = Some(config);
-    state.soc.smm_installed = true;
+    state.soc.socket.smm_installed = true;
     Ok(())
 }
 
