@@ -6,7 +6,7 @@
 //! ([`Fam17hCpu::new`]); the multi-socket SoCs run the vendor sequence
 //! ([`super::init::thread_init`]) on every thread at once, with the
 //! microcode in it and the BSP's DRAM routing replayed
-//! ([`Fam17hCpu::multi_socket`]).
+//! ([`Fam17hCpu::ccx_sequence`]).
 use core::{
     marker::PhantomData,
     sync::atomic::{AtomicU32, Ordering},
@@ -97,10 +97,12 @@ impl<M: Family, P> Fam17hCpu<M, P> {
         }
     }
 
-    /// The driver of a multi-socket SoC: `init` (its vendor CCX sequence,
-    /// which loads the microcode itself) with `policy` on every thread at
-    /// once, the BSP's DRAM routing replayed.
-    pub fn multi_socket(name: &'static str, policy: P, init: fn(&P, &NativeMsr) -> bool) -> Self {
+    /// The driver of a SoC whose `init` is the vendor's whole CCX sequence,
+    /// microcode included: it runs with `policy` on every thread at once,
+    /// after the final MTRR plan is installed and the BSP's DRAM routing
+    /// replayed. A SoC whose flow has already installed its MTRRs adds
+    /// [`Self::with_routing`].
+    pub fn ccx_sequence(name: &'static str, policy: P, init: fn(&P, &NativeMsr) -> bool) -> Self {
         Self {
             name,
             patch: None,

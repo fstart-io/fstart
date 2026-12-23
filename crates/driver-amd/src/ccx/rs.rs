@@ -3,7 +3,7 @@
 //! Their revisions and logical IDs, the topology of their APIC IDs, their
 //! release through the SMN thread-enable registers and the per-thread init
 //! the CPU driver runs ([`thread_init`], the hook of
-//! [`super::mp::Fam17hCpu::multi_socket`]): the vendor reset table
+//! [`super::mp::Fam17hCpu::ccx_sequence`]): the vendor reset table
 //! ([`super::tables::rs`], AGESA `CcxProgramTablesAtReset`), the microcode,
 //! TW_CFG.CombineCr0Cd, the C-states, the CPU watchdog and the
 //! write-combining speculation.

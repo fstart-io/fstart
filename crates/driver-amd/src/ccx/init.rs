@@ -229,7 +229,7 @@ impl Ccx {
 }
 
 /// What every thread of a SoC with the vendor CCX sequence runs (the CPU
-/// driver's hook, [`super::mp::Fam17hCpu::multi_socket`]), from what the
+/// driver's hook, [`super::mp::Fam17hCpu::ccx_sequence`]), from what the
 /// BSP's CCX init found.
 pub struct Threads {
     pub ccx: Ccx,

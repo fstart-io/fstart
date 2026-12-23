@@ -690,7 +690,7 @@ impl<S: Steps> Init for S {
     ) -> Result<Self::Cpu, &'static str> {
         step(0x50, "MP and CCX");
         let threads = S::cpu_driver(&mut state.soc, &mut state.si, microcode)?;
-        Ok(fstart_driver_amd::ccx::mp::Fam17hCpu::multi_socket(
+        Ok(fstart_driver_amd::ccx::mp::Fam17hCpu::ccx_sequence(
             Self::NAME,
             threads,
             fstart_driver_amd::ccx::init::thread_init,
