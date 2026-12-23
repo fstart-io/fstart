@@ -142,7 +142,7 @@ pub async fn train(
     // SAFETY: BSP owns this controller and all aliases for the duration.
     // Any failure propagates to a halt and both allocations stay pinned.
     let smn = unsafe { Smn::on_bus(GlobalEcam, command_bus) };
-    let mut session = unsafe {
+    let session = unsafe {
         Session::new(
             smn,
             crate::rs::mpio::dma()?,
@@ -153,12 +153,12 @@ pub async fn train(
         )
     }
     .map_err(|_| "Brh MPIO session")?;
-    session.submit(timer).await.map_err(|_| "Brh ASK upload")?;
-    session.advance(timer).await.map_err(|_| "Brh MPIO MAP")?;
+    let session = session.submit(timer).await.map_err(|_| "Brh ASK upload")?;
+    let session = session.map(timer).await.map_err(|_| "Brh MPIO MAP")?;
     let bind = |asks: &[fstart_driver_amd::dxio::mpio::ask::Ask]| {
         ports::bind(&wrappers, &board, asks, &inherited).map_err(|_| "Brh ASK/bridge binding")
     };
-    let mapped = bind(session.asks().map_err(|_| "Brh MAP snapshot")?)?;
+    let mapped = bind(session.asks())?;
     // Preflight all plans before the first hardware change. Keep roots
     // with no submitted ports (e.g. a PSP-only bridge) untouched.
     let mut programmed = Vec::<_, 8>::new();
@@ -176,16 +176,16 @@ pub async fn train(
         let smn = unsafe { Smn::on_bus(GlobalEcam, n.bus) };
         ports::program(&smn, n.rb, table).map_err(|_| "Brh devfn remap write/readback")?;
     }
-    session
+    let session = session
         .configure_brh_cores(&mapped, early_cores, timer)
         .await
         .map_err(|_| "Brh MPIO wrapper straps")?;
-    session
-        .advance(timer)
+    let session = session
+        .configure(timer)
         .await
         .map_err(|_| "Brh MPIO CONFIGURE")?;
-    session
-        .advance(timer)
+    let mut session = session
+        .perst(timer)
         .await
         .map_err(|_| "Brh MPIO PERST callout")?;
     if !release_perst() {
@@ -210,14 +210,14 @@ pub async fn train(
                     binding.slot - 9
                 },
             );
-            session
+            session = session
                 .release_ubm_perst(binding.ios, wrapper, local, timer)
                 .await
                 .map_err(|_| "Brh UBM PERST#")?;
         }
     }
-    session.advance(timer).await.map_err(|_| "Brh MPIO TRAIN")?;
-    let asks = session.asks().map_err(|_| "Brh TRAIN snapshot")?;
+    let session = session.train(timer).await.map_err(|_| "Brh MPIO TRAIN")?;
+    let asks = session.asks();
     let trained = bind(asks)?;
     let mut ids = [None; PORTS];
     let mut links = Vec::<Link, PORTS>::new();

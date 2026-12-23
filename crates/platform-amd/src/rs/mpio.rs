@@ -162,7 +162,7 @@ pub async fn train<V: Variant>(
         .collect();
     let dma = dma()?;
     // SAFETY: the BSP owns the controller; its DMA stays reserved.
-    let mut controller = unsafe {
+    let controller = unsafe {
         session::Session::new(
             *primary.smn(),
             dma,
@@ -177,10 +177,9 @@ pub async fn train<V: Variant>(
     }
     .map_err(|_| "MPIO")?;
     let timer = &ctx.clock;
-    controller.submit(timer).await.map_err(|_| "MPIO submit")?;
-    controller.advance(timer).await.map_err(|_| "MPIO map")?;
-    let mapped = ports::bind(&ios, &board, controller.asks().map_err(|_| "MPIO")?)
-        .map_err(|_| "MPIO map results")?;
+    let controller = controller.submit(timer).await.map_err(|_| "MPIO submit")?;
+    let mut controller = controller.map(timer).await.map_err(|_| "MPIO map")?;
+    let mapped = ports::bind(&ios, &board, controller.asks()).map_err(|_| "MPIO map results")?;
     for n in state.ios_of(0) {
         ports::program(&n, n.index, &mapped);
     }
@@ -195,23 +194,23 @@ pub async fn train<V: Variant>(
     }
     for &(ios, wrapper) in &wrappers {
         for (index, value) in strap::AER {
-            controller
+            controller = controller
                 .write_strap(strap::instance(ios, wrapper), index, value, timer)
                 .await
                 .map_err(|_| "MPIO straps")?;
         }
     }
-    controller
-        .advance(timer)
+    let controller = controller
+        .configure(timer)
         .await
         .map_err(|_| "MPIO configure")?;
-    controller.advance(timer).await.map_err(|_| "MPIO PERST")?;
+    let controller = controller.perst(timer).await.map_err(|_| "MPIO PERST")?;
     if !fstart_driver_amd::fch::gpio::release_perst(&ctx.hw.fch, mpio.perst) {
         return Err("PERST");
     }
     fstart_core::task::delay_ms(&ctx.clock, 200).await;
-    controller.advance(timer).await.map_err(|_| "MPIO train")?;
-    let asks = controller.asks().map_err(|_| "MPIO")?;
+    let controller = controller.train(timer).await.map_err(|_| "MPIO train")?;
+    let asks = controller.asks();
     let trained = ports::bind(&ios, &board, asks).map_err(|_| "MPIO train results")?;
     let mut logical: Vec<Option<u8>, 32> = asks.iter().map(|_| None).collect();
     let mut lanes: Vec<(u8, PciAddress, bool), 32> = Vec::new();

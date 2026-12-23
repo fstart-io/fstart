@@ -37,6 +37,12 @@ fn firmware(hw: &SmnSpace, address: u32, _: u32) {
     if hw.get(MODE) == 4 && command == msg::TRANSFER_ASK {
         return;
     } // unresolved pointer-bearing op
+    // Mode 8 takes the low byte of a request ID only.
+    match command {
+        msg::SETUP_LINK | msg::UPDATE_LINK => assert_ne!(hw.get(MODE), 8),
+        4 | 0x22 => assert_eq!(hw.get(MODE), 8),
+        _ => {}
+    }
     let ram = (u64::from(hw.get(RAM_LO)) | (u64::from(hw.get(RAM_HI)) << 32)) as usize as *mut u8;
     match command {
         msg::GLOBAL_CONFIG => assert_eq!(
@@ -139,11 +145,36 @@ fn setup(ram: *mut u8) -> SmnSpace {
     hw.set(CONTROL, 0x80000000);
     hw
 }
+/// # Safety
+/// `ram` is the [`Ram`] of `hw`. It outlives the session, and only the model
+/// and the session access it.
+unsafe fn session<F: Family>(
+    hw: &SmnSpace,
+    ram: *mut u8,
+    prepared: Prepared<F>,
+) -> Session<impl SmnAccess + '_, F, Fresh> {
+    // SAFETY: the caller's; the model is synchronous and coherent.
+    unsafe {
+        let dma = Dma::new(ram, DMA_SIZE, 0x1000).unwrap();
+        let idle_reads = NonZeroU32::new(3).unwrap();
+        Session::new(hw.smn(), dma, prepared, coherent_model, poll(), idle_reads).unwrap()
+    }
+}
 fn pcie() -> Config<'static> {
     Config {
         port: Port::pcie(0, 3),
         phy: &[],
         speed: &[],
+    }
+}
+fn sata() -> Config<'static> {
+    Config {
+        port: Port {
+            kind: ask::Kind::Sata,
+            ..Port::pcie(92, 95)
+        },
+        phy: &[],
+        speed: &[0x1c07, 0x2107, 0x08002807],
     }
 }
 
@@ -152,29 +183,20 @@ fn genoa_low_byte_encoding_retains_the_same_phase_and_dma_contract() {
     let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
     let ptr = ram.0.as_mut_ptr();
     let hw = setup(ptr);
+    hw.set(MODE, 8);
     let prepared = Prepared::new(0, &[0], &[pcie()])
         .unwrap()
         .with_encoding(mailbox::Encoding::LowByte);
-    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
-    let mut session = unsafe {
-        Session::new(
-            hw.smn(),
-            dma,
-            prepared,
-            coherent_model,
-            poll(),
-            NonZeroU32::new(3).unwrap(),
-        )
-    }
-    .unwrap();
+    // SAFETY: `ram` lives to the end of the test.
+    let session = unsafe { session(&hw, ptr, prepared) };
     let timer = ManualTimer::ticking();
-    block_on(session.submit(&timer)).unwrap();
-    for _ in 0..4 {
-        block_on(session.advance(&timer)).unwrap();
-    }
-    assert_eq!(session.state(), State::Trained);
-    block_on(session.update(&[Some(0)], &timer)).unwrap();
-    assert_eq!(session.state(), State::Updated);
+    let trained = block_on(async {
+        let mapped = session.submit(&timer).await?.map(&timer).await?;
+        let reset = mapped.configure(&timer).await?.perst(&timer).await?;
+        reset.train(&timer).await
+    })
+    .unwrap();
+    block_on(trained.update(&[Some(0)], &timer)).unwrap();
 }
 
 #[test]
@@ -194,37 +216,20 @@ fn brh_fixed_port_uses_the_shared_bounded_dma_session() {
         ..pcie()
     };
     let prepared = Prepared::new_brh(0, &wrappers, &[row]).unwrap();
-    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
     let timer = ManualTimer::new();
-    // SAFETY: synchronous owned DMA model; no accesses outlive this test.
-    let mut session = unsafe {
-        Session::new(
-            hw.smn(),
-            dma,
-            prepared,
-            coherent_model,
-            poll(),
-            NonZeroU32::new(3).unwrap(),
-        )
-    }
-    .unwrap();
-    block_on(session.submit(&timer)).unwrap();
-    block_on(session.advance(&timer)).unwrap();
+    // SAFETY: `ram` lives to the end of the test.
+    let session = unsafe { session(&hw, ptr, prepared) };
+    let mapped = block_on(async { session.submit(&timer).await?.map(&timer).await }).unwrap();
     assert_eq!(
-        &session.asks().unwrap()[0].bytes()[..4],
+        &mapped.asks()[0].bytes()[..4],
         &0x0041_006fu32.to_le_bytes()
     );
-    let commands = hw.get(COMMANDS);
-    assert_eq!(
-        block_on(session.write_strap(strap::instance(1, 0), strap::AER_EN, 1, &timer)),
-        Err(Error::Unsupported)
-    );
-    assert_eq!(hw.get(COMMANDS), commands);
-    for _ in 0..3 {
-        block_on(session.advance(&timer)).unwrap();
-    }
-    block_on(session.update(&[Some(2)], &timer)).unwrap();
-    assert_eq!(session.state(), State::Updated);
+    let trained = block_on(async {
+        let reset = mapped.configure(&timer).await?.perst(&timer).await?;
+        reset.train(&timer).await
+    })
+    .unwrap();
+    block_on(trained.update(&[Some(2)], &timer)).unwrap();
 }
 
 #[test]
@@ -273,52 +278,28 @@ fn cold_ubm_composes_replied_lanes_with_ask_perst_and_lbid() {
     let ptr = ram.0.as_mut_ptr();
     let hw = setup(ptr);
     hw.set(MODE, 7);
-    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
     let timer = ManualTimer::new();
-    // SAFETY: the synchronous host model owns the DMA window.
-    let mut owner = unsafe {
-        Session::new(
-            hw.smn(),
-            dma,
-            prepared,
-            coherent_model,
-            poll(),
-            NonZeroU32::new(3).unwrap(),
-        )
-    }
-    .unwrap();
-    block_on(owner.submit(&timer)).unwrap();
-    block_on(owner.advance(&timer)).unwrap();
-    let map = ports::bind(
-        &wrappers,
-        &[endpoints[0].port],
-        owner.asks().unwrap(),
-        &[[0; 17]; 8],
-    )
-    .unwrap();
+    // SAFETY: `ram` lives to the end of the test.
+    let owner = unsafe { session(&hw, ptr, prepared) };
+    let owner = block_on(async { owner.submit(&timer).await?.map(&timer).await }).unwrap();
+    let map = ports::bind(&wrappers, &[endpoints[0].port], owner.asks(), &[[0; 17]; 8]).unwrap();
     assert_eq!((map[0].ios, map[0].slot, map[0].devfn), (1, 0, 9));
     let mut bonus = map[0];
     bonus.slot = 9;
-    block_on(owner.configure_brh_cores(&[map[0], bonus, map[0]], &[8], &timer)).unwrap();
+    let owner =
+        block_on(owner.configure_brh_cores(&[map[0], bonus, map[0]], &[8], &timer)).unwrap();
     assert_eq!(
         hw.get(STRAPS) as usize,
         crate::dxio::brh::ports::WRAPPER_STRAPS.len()
     );
-    assert_eq!(
-        block_on(owner.release_ubm_perst(1, 0, 0, &timer)),
-        Err(Error::State)
-    );
-    block_on(owner.advance(&timer)).unwrap();
-    assert_eq!(
-        block_on(owner.configure_brh_cores(&map, &[], &timer)),
-        Err(Error::State)
-    );
-    block_on(owner.advance(&timer)).unwrap();
-    block_on(owner.release_ubm_perst(1, 0, 0, &timer)).unwrap();
-    block_on(owner.advance(&timer)).unwrap();
-    assert_eq!(owner.asks().unwrap()[0].training_state(), ports::TRAINED);
+    let owner = block_on(async {
+        let owner = owner.configure(&timer).await?.perst(&timer).await?;
+        let owner = owner.release_ubm_perst(1, 0, 0, &timer).await?;
+        owner.train(&timer).await
+    })
+    .unwrap();
+    assert_eq!(owner.asks()[0].training_state(), ports::TRAINED);
     block_on(owner.update(&[Some(map[0].logical_bridge)], &timer)).unwrap();
-    assert_eq!(owner.state(), State::Updated);
 }
 
 #[test]
@@ -330,20 +311,9 @@ fn explicit_onyx_vetting_policy_changes_only_global_bit_zero() {
     let prepared = Prepared::new(0, &[0], &[pcie()])
         .unwrap()
         .with_psp_vetting(false);
-    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
-    let mut session = unsafe {
-        Session::new(
-            hw.smn(),
-            dma,
-            prepared,
-            coherent_model,
-            poll(),
-            NonZeroU32::new(3).unwrap(),
-        )
-    }
-    .unwrap();
+    // SAFETY: `ram` lives to the end of the test.
+    let session = unsafe { session(&hw, ptr, prepared) };
     block_on(session.submit(&ManualTimer::ticking())).unwrap();
-    assert_eq!(session.state(), State::Submitted);
 }
 
 #[test]
@@ -351,110 +321,67 @@ fn complete_wire_sequence_and_snapshots_without_claiming_hardware_training() {
     let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
     let ptr = ram.0.as_mut_ptr();
     let hw = setup(ptr);
-    let mut sata = Port::pcie(92, 95);
-    sata.kind = ask::Kind::Sata;
-    let prepared = Prepared::new(
-        0,
-        &[0, 2, 3],
-        &[
-            pcie(),
-            Config {
-                port: sata,
-                phy: &[],
-                speed: &[0x1c07, 0x2107, 0x08002807],
-            },
-        ],
-    )
-    .unwrap();
-    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
-    // SAFETY: synchronous, coherent host model; the backing RAM outlives
-    // this controller and it has no asynchronous access after teardown.
-    let mut session = unsafe {
-        Session::new(
-            hw.smn(),
-            dma,
-            prepared,
-            coherent_model,
-            poll(),
-            NonZeroU32::new(3).unwrap(),
-        )
+    let prepared = Prepared::new(0, &[0, 2, 3], &[pcie(), sata()]).unwrap();
+    // SAFETY: `ram` lives to the end of the test.
+    let session = unsafe { session(&hw, ptr, prepared) };
+    let timer = ManualTimer::ticking();
+    let mut session = block_on(async { session.submit(&timer).await?.map(&timer).await }).unwrap();
+    assert_eq!(session.asks()[0].training_state(), 1);
+    for (index, value) in strap::AER {
+        session =
+            block_on(session.write_strap(strap::instance(2, 1), index, value, &timer)).unwrap();
     }
-    .unwrap();
-    assert_eq!(
-        block_on(session.advance(&ManualTimer::ticking())),
-        Err(Error::State)
-    );
-    block_on(session.submit(&ManualTimer::ticking())).unwrap();
-    assert_eq!(
-        block_on(session.write_strap(
-            strap::instance(0, 0),
-            strap::AER_EN,
-            1,
-            &ManualTimer::ticking()
-        )),
-        Err(Error::State)
-    );
-    for (phase, status) in [
-        (State::Mapped, 1),
-        (State::Configured, 2),
-        (State::Perst, 4),
-        (State::Trained, 6),
-    ] {
-        block_on(session.advance(&ManualTimer::ticking())).unwrap();
-        assert_eq!(session.state(), phase);
-        assert_eq!(session.asks().unwrap()[0].training_state(), status);
-        if phase == State::Mapped {
-            for (index, value) in strap::AER {
-                block_on(session.write_strap(
-                    strap::instance(2, 1),
-                    index,
-                    value,
-                    &ManualTimer::ticking(),
-                ))
-                .unwrap();
-            }
-            assert_eq!(session.state(), State::Mapped);
-            assert_eq!(hw.get(STRAPS), strap::AER.len() as u32);
-        }
-    }
-    assert_eq!(
-        block_on(session.update(&[Some(2), Some(1)], &ManualTimer::ticking())),
-        Err(Error::Buffer)
-    );
-    block_on(session.update(&[Some(2), None], &ManualTimer::ticking())).unwrap();
-    assert_eq!(session.state(), State::Updated);
-    assert_eq!(session.asks().unwrap()[0].bytes()[0x16] & 31, 2);
+    assert_eq!(hw.get(STRAPS), strap::AER.len() as u32);
+    let session = block_on(session.configure(&timer)).unwrap();
+    assert_eq!(session.asks()[0].training_state(), 2);
+    let session = block_on(session.perst(&timer)).unwrap();
+    assert_eq!(session.asks()[0].training_state(), 4);
+    let session = block_on(session.train(&timer)).unwrap();
+    assert_eq!(session.asks()[0].training_state(), 6);
+    block_on(session.update(&[Some(2), None], &timer)).unwrap();
+    // The logical bridge in the ASK sent back.
+    // SAFETY: the session is gone and the model is synchronous.
+    assert_eq!(unsafe { ptr.add(0x16).read() } & 31, 2);
 }
 
 #[test]
-fn bad_guard_or_unresolved_dma_poison_and_cannot_be_bypassed() {
+fn refuses_a_sata_logical_bridge_after_a_valid_one_without_a_command() {
+    let timer = ManualTimer::ticking();
+    let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
+    let ptr = ram.0.as_mut_ptr();
+    let hw = setup(ptr);
+    let prepared = Prepared::new(0, &[0, 2, 3], &[pcie(), sata()]).unwrap();
+    // SAFETY: `ram` lives to the end of the test.
+    let session = unsafe { session(&hw, ptr, prepared) };
+    let trained = block_on(async {
+        let mapped = session.submit(&timer).await?.map(&timer).await?;
+        let reset = mapped.configure(&timer).await?.perst(&timer).await?;
+        reset.train(&timer).await
+    })
+    .unwrap();
+    let commands = hw.get(COMMANDS);
+    assert_eq!(
+        block_on(trained.update(&[Some(2), Some(1)], &timer)),
+        Err(Error::Buffer)
+    );
+    assert_eq!(hw.get(COMMANDS), commands);
+}
+
+#[test]
+fn bad_guard_or_unresolved_dma_ends_the_session() {
     for mode in [1, 3, 4, 5] {
         let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
         let ptr = ram.0.as_mut_ptr();
         let hw = setup(ptr);
         hw.set(MODE, mode);
         let prepared = Prepared::new(0, &[0, 2, 3], &[pcie()]).unwrap();
-        let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
-        let mut session = unsafe {
-            Session::new(
-                hw.smn(),
-                dma,
-                prepared,
-                coherent_model,
-                poll(),
-                NonZeroU32::new(3).unwrap(),
-            )
-        }
-        .unwrap();
-        let error = if mode == 1 {
-            block_on(session.submit(&ManualTimer::ticking())).unwrap();
-            block_on(session.advance(&ManualTimer::ticking()))
-        } else {
-            block_on(session.submit(&ManualTimer::ticking()))
-        };
+        // SAFETY: `ram` lives to the end of the iteration.
+        let session = unsafe { session(&hw, ptr, prepared) };
+        let timer = ManualTimer::ticking();
+        let result = block_on(async { session.submit(&timer).await?.map(&timer).await });
         assert_eq!(
-            error,
-            Err(match mode {
+            result.err(),
+            Some(match mode {
                 1 => Error::Guard,
                 3 => Error::Receipt(msg::TRANSFER_ASK, 0),
                 4 => Error::Mailbox(mailbox::Error::CompletionTimeout),
@@ -462,20 +389,6 @@ fn bad_guard_or_unresolved_dma_poison_and_cannot_be_bypassed() {
                 _ => unreachable!(),
             })
         );
-        assert_eq!(session.state(), State::Poisoned);
-        let commands = hw.get(COMMANDS);
-        assert!(session.asks().is_err());
-        assert_eq!(
-            block_on(session.advance(&ManualTimer::ticking())),
-            Err(Error::State)
-        );
-        assert_eq!(
-            block_on(session.submit(&ManualTimer::ticking())),
-            Err(Error::State)
-        );
-        assert_eq!(hw.get(COMMANDS), commands);
-        // The synchronous model has now stopped; no pointer can be reused
-        // before real firmware ownership is re-established/reset on hardware.
     }
 }
 
