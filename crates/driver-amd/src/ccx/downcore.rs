@@ -33,18 +33,22 @@ pub struct CoreMode {
     pub ccx1: u8,
 }
 
-/// Enabled CCDs per socket (Rome/Milan).
+/// Enabled CCDs per socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CcdMode {
+    /// Desktop one-CCD mode (MTS PEI 0x09d9dbab, VMR PEI 0x09dac155).
+    One,
     Two,
     Four,
     Six,
 }
 
 impl CcdMode {
-    /// Physical CCDs to turn off (Rome PCD 0xa / Milan PCD 0x15d masks).
+    /// Physical CCDs to turn off. `One` keeps physical CCD 0 when both
+    /// desktop CCDs are present; an already single-CCD part is unchanged.
     pub const fn disabled(self) -> u8 {
         match self {
+            Self::One => 0xfe,
             Self::Two => 0xeb,
             Self::Four => 0xaa,
             Self::Six => 0x28,
@@ -74,7 +78,7 @@ impl Default for DowncorePolicy {
 pub enum DowncoreError {
     /// The core mode does not exist for this generation or package.
     CoreMode(CoreMode),
-    /// CCD modes exist on Rome/Milan only.
+    /// The requested number of CCDs is unsupported on this package.
     CcdMode,
     /// More than [`MAX_UNITS`] units.
     TooManyUnits,
@@ -91,9 +95,14 @@ impl CoreMode {
                 (1, 0) | (1, 1) | (2, 0) | (3, 0) | (2, 2) | (4, 0) | (3, 3)
             ),
             // SSP PCD 0xb: 2+0, 3+0, 4+0 are rejected for SP3 (PkgType 4).
-            Silicon::Ssp | Silicon::Mts => {
+            Silicon::Ssp => {
                 matches!((self.ccx0, self.ccx1), (1, 1) | (2, 2) | (3, 3))
             }
+            // The desktop CBS modes also allow a single populated CCX.
+            Silicon::Mts => matches!(
+                (self.ccx0, self.ccx1),
+                (2, 0) | (3, 0) | (4, 0) | (1, 1) | (2, 2) | (3, 3)
+            ),
             // GN PCD 0x167: 1..7 of 8 cores (modes 1, 3, 4, 6, 8, 9, 10).
             Silicon::Gn | Silicon::Vmr => self.ccx1 == 0 && (1..=7).contains(&self.ccx0),
         };
@@ -152,14 +161,25 @@ pub fn plan(
     policy: &DowncorePolicy,
     units: &[Unit],
 ) -> Result<Vec<Write, { 2 * MAX_UNITS }>, DowncoreError> {
-    if policy.ccds.is_some() && generation == Silicon::Zp {
+    let am4 = matches!(generation, Silicon::Mts | Silicon::Vmr);
+    match (generation, policy.ccds) {
+        (_, None)
+        | (Silicon::Mts | Silicon::Vmr, Some(CcdMode::One))
+        | (Silicon::Ssp | Silicon::Gn, Some(CcdMode::Two | CcdMode::Four | CcdMode::Six)) => {}
+        _ => return Err(DowncoreError::CcdMode),
+    }
+    if am4 && policy.ccds.is_some() && units.len() > 1 && !units.iter().any(|u| u.ccd == 0) {
         return Err(DowncoreError::CcdMode);
     }
     if units.len() > MAX_UNITS {
         return Err(DowncoreError::TooManyUnits);
     }
     let discore = policy.cores.map(|m| m.discore(generation)).transpose()?;
-    let off = policy.ccds.map_or(0, CcdMode::disabled);
+    let off = if am4 && units.len() <= 1 {
+        0
+    } else {
+        policy.ccds.map_or(0, CcdMode::disabled)
+    };
     let writes = units.iter().flat_map(|u| {
         let cfg = LocalRegisterCopy::<u32, ThreadCfg::Register>::new(u.thread_cfg);
         let regs = u.regs(generation);
@@ -177,7 +197,7 @@ pub fn plan(
             ccx1: if complexes > 1 { cores } else { 0 },
         };
         let full = complexes * cores >= 8;
-        let ccd_off = off & (1 << u.ccd) != 0 && generation != Silicon::Zp;
+        let ccd_off = off & 1u8.checked_shl(u.ccd.into()).unwrap_or(0) != 0;
         let downcore = if ccd_off {
             Some(write(regs.soft_downcore, 0xff, 0xff))
         } else {

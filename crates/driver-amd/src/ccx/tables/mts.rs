@@ -1,0 +1,48 @@
+//! Matisse phase-1 MSR records, ordered by scope.
+//!
+//! AmdCcxVhPei (993e9acb-288c-4788-87ea-09f7a15fd765),
+//! scopes 0–2 at 0x9da03a4, 0x9da04d4, 0x9da0480; identical DXE streams
+//! (fc8cfd34-4d25-478c-83f0-0309c93ffba4) at 0x9dc0, 0x9f00, 0x9ea0 (image VAs).
+
+use crate::ccx::table::{Platform, Record};
+use crate::ccx::topology::Scope::{Complex, Core, Thread};
+
+pub const RECORDS: &[Record] = &[
+    Record::new(Thread, 0x1b, 0x800, 0x800),
+    Record::new(Thread, 0x1b, 0x400, 0x400).platform(Platform::Any(0x10)),
+    Record::new(Thread, 0xc0010015, 0x108000000, 0x108000000),
+    Record::new(Thread, 0xc00110dc, 0x28000, 0x8000),
+    Record::new(Thread, 0xc00110dc, 0x100, 0x0).cpu(0x4, 0x11),
+    Record::new(Thread, 0xc00110dc, 0x4000, 0x0)
+        .cpu(0x4, 0x11)
+        .platform(Platform::All(0x41)),
+    Record::new(Thread, 0xc00110dc, 0x4000, 0x0)
+        .cpu(0x10, 0x11)
+        .platform(Platform::All(0x42)),
+    Record::new(Thread, 0xc00110dc, 0x4000, 0x0)
+        .cpu(0x10, 0x11)
+        .platform(Platform::All(0x44)),
+    Record::new(Core, 0xc0010400, 0x600, 0x600),
+    Record::new(Core, 0xc0010401, 0x2c00, 0x2c00),
+    Record::new(Core, 0xc0010402, 0x8, 0x8),
+    Record::new(Core, 0xc0010406, 0x40, 0x40),
+    Record::new(Core, 0xc0011020, 0x1c0c000000000, 0x404000000000),
+    Record::new(Core, 0xc0011022, 0x2000000, 0x2000000).core(0x1, 0x10),
+    Record::new(Core, 0xc0011023, 0x20, 0x20).core(0x1, 0x10),
+    Record::new(Core, 0xc0011028, 0x14, 0x14),
+    Record::new(Core, 0xc0011029, 0x4037e0310000000, 0x3000310000000),
+    Record::new(Core, 0xc0011029, 0x1000000000, 0x0).core(0x1, 0x10),
+    Record::new(Core, 0xc001102a, 0x18080, 0x18080),
+    Record::new(Core, 0xc001102c, 0x308000000000000, 0x308000000000000),
+    Record::new(Core, 0xc001102d, 0x400000000, 0x400000000),
+    Record::new(Core, 0xc001102d, 0x10, 0x10).core(0x1, 0x10),
+    Record::new(Core, 0xc001102e, 0x2024000000000, 0x2024000000000),
+    Record::new(Core, 0xc001102e, 0x200020020, 0x200020020).core(0x1, 0x1),
+    Record::new(Core, 0xc001102e, 0x10000000000000, 0x10000000000000).core(0x1, 0x10),
+    Record::new(Core, 0xc00110e2, 0xfefa00082018, 0x2afa00082018),
+    Record::new(Core, 0xc00110e2, 0x100000000, 0x100000000).cpu(0x4, 0x11),
+    Record::new(Core, 0xc00110e3, 0x1, 0x1).core(0x1, 0x10),
+    Record::new(Core, 0xc0011074, 0x1000000000000000, 0x0),
+    Record::new(Complex, 0xc0011093, 0xff5c71, 0x715870),
+    Record::new(Complex, 0xc0011097, 0x5ffe, 0x5dbe),
+];

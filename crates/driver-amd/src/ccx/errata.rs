@@ -18,9 +18,12 @@ use fstart_arch::x86::cpu::msr::{Msr, MsrAccess, SPEC_CTRL, SpecCtrl};
 use tock_registers::RegisterLongName;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
-use super::logical::{LogicalId, gn, ssp, zp};
+use super::logical::{LogicalId, gn, mts, ssp, vmr, zp};
 use super::topology::Thread;
-use crate::ccx::msr::{C001_10DD, IC_CFG, LS_CFG, LS_CFG3, MCODE_CTL, TW_CFG, TwCfg, mca_ctl_mask};
+use crate::ccx::msr::{
+    C001_10DD, FEATURE_EXT_CTRL, FEATURE_EXT_OVERRIDE, FeatureExtCtrl, FeatureExtOverride, IC_CFG,
+    LS_CFG, LS_CFG3, MCODE_CTL, TW_CFG, TwCfg, mca_ctl_mask,
+};
 use crate::cpu::Silicon;
 
 /// MCA_CTL_MASK of the DE bank.
@@ -45,7 +48,10 @@ pub fn early<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread, ids: &LogicalId) {
                 set(cpu, MCA_CTL_MASK_DE, 1 << 3, true);
             }
         }
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+        Silicon::Mts | Silicon::Vmr => {
+            am4_early(cpu, thread, ids, fstart_arch::x86::cpuid(0x8000_001d).0);
+        }
+        Silicon::Ssp | Silicon::Gn => {
             if !thread.smt() || !primary {
                 cpu.reg(TW_CFG).modify(TwCfg::COMBINE_CR0_CD::SET);
             }
@@ -95,6 +101,10 @@ pub fn all_threads<M: MsrAccess + ?Sized>(
     ids: &LogicalId,
     zen3: &Zen3Controls,
 ) {
+    if matches!(thread.silicon(), Silicon::Mts | Silicon::Vmr) {
+        am4_all_threads(cpu, thread, ids, &Am4Controls::default());
+        return;
+    }
     if thread.primary() {
         cpu.reg(TW_CFG).modify(TwCfg::COMBINE_CR0_CD::SET);
     }
@@ -113,6 +123,120 @@ pub fn all_threads<M: MsrAccess + ?Sized>(
         set(cpu, MCODE_CTL, 1 << 15, zen3.mcode_ctl_15);
         if zen3.spec_lock_map_dis {
             set(cpu, LS_CFG, 1 << 54, true);
+        }
+    }
+}
+
+/// AM4 DXE before the AP tables (also on the BSP after PEI). The vendor
+/// checks cache-sharing capacity (Fn8000_001D subleaf 0), not the active
+/// SMT count, before deciding whether a primary also needs TW_CFG[49].
+pub fn am4_early<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread, ids: &LogicalId, l1d_eax: u32) {
+    if l1d_eax & 0x03ff_c000 == 0 || !thread.primary() {
+        cpu.reg(TW_CFG).modify(TwCfg::COMBINE_CR0_CD::SET);
+    }
+    match thread.silicon() {
+        Silicon::Mts if thread.primary() && ids.cpu_is(mts::CPU, mts::A0) => {
+            set(cpu, MCA_CTL_MASK_DE, 1 << 3, true);
+        }
+        Silicon::Vmr if !thread.primary() => {
+            cpu.reg(SPEC_CTRL).modify(SpecCtrl::SSBD::SET);
+        }
+        _ => {}
+    }
+}
+
+/// Desktop CCX DXE controls (AmdCcxVhDxe 0x1bc0, AmdCcxZen3Dxe
+/// 0x1cb0). `None` is the PEIM/CBS auto value (0xff): keep the bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Am4Controls {
+    /// PCD 0x33d, C001_1029[14].
+    pub de_cfg_14: Option<bool>,
+    /// PCD 0x2e2, C001_1021[5].
+    pub ic_cfg_5: Option<bool>,
+    /// PCD 0x36b, C001_1020[28].
+    pub ls_cfg_28: Option<bool>,
+    /// Vermeer Zen 3 B0/B2: PCDs 0x2f, 0xad, 0x25e and 0x0c.
+    pub fsrm: bool,
+    pub erms: bool,
+    pub mcode_ctl_15: bool,
+    pub spec_lock_map_dis: bool,
+}
+
+pub fn am4_all_threads<M: MsrAccess + ?Sized>(
+    cpu: &M,
+    thread: &Thread,
+    ids: &LogicalId,
+    controls: &Am4Controls,
+) {
+    let vmr = thread.silicon() == Silicon::Vmr;
+    if vmr && thread.primary() {
+        cpu.reg(TW_CFG).modify(TwCfg::COMBINE_CR0_CD::SET);
+    }
+    for (msr, bit, value) in [
+        (Msr::new(0xc001_1029), 14, controls.de_cfg_14),
+        (IC_CFG, 5, controls.ic_cfg_5),
+        (LS_CFG, 28, controls.ls_cfg_28),
+    ] {
+        if let Some(value) = value {
+            set(cpu, msr, 1 << bit, value);
+        }
+    }
+    if vmr && ids.core_is(vmr::CORE, vmr::B0 | vmr::CORE_B2) {
+        cpu.reg(FEATURE_EXT_CTRL)
+            .modify(FeatureExtCtrl::FSRM.val(controls.fsrm.into()));
+        cpu.reg(FEATURE_EXT_OVERRIDE)
+            .modify(FeatureExtOverride::ERMS.val(controls.erms.into()));
+        set(cpu, MCODE_CTL, 1 << 15, controls.mcode_ctl_15);
+        if controls.spec_lock_map_dis {
+            set(cpu, LS_CFG, 1 << 54, true);
+        }
+    }
+}
+
+/// AMD's AM4 BSP-to-AP MSR sync after P0 and (on Vermeer) WDT. SYSCFG is
+/// omitted here because the MP engine already copies DRAM routing and owns
+/// its cacheability bits. AmdCcxVhDxe 0x8990; AmdCcxZen3Dxe 0x9010 adds
+/// the CPUID x2APIC mirror (included only on Vermeer).
+pub struct Am4MsrSync {
+    values: [u64; 14],
+    vmr: bool,
+}
+
+impl Am4MsrSync {
+    const MASKS: [(u32, u64); 14] = [
+        (0xc001_0030, u64::MAX),
+        (0xc001_0031, u64::MAX),
+        (0xc001_0032, u64::MAX),
+        (0xc001_0033, u64::MAX),
+        (0xc001_0034, u64::MAX),
+        (0xc001_0035, u64::MAX),
+        (0xc001_1020, u64::MAX),
+        (0xc001_1021, u64::MAX),
+        (0xc001_1022, u64::MAX),
+        (0xc001_102b, u64::MAX),
+        (0xc001_1004, 1 << 53),
+        (0xc001_1029, 1 << 14),
+        (0xc001_1021, 1 << 5),
+        (0xc001_1020, 1 << 28),
+    ];
+
+    fn masks(vmr: bool) -> impl Iterator<Item = (usize, (u32, u64))> {
+        Self::MASKS
+            .into_iter()
+            .enumerate()
+            .filter(move |&(_, (msr, _))| vmr || msr != 0xc001_1004)
+    }
+
+    pub fn capture<M: MsrAccess + ?Sized>(cpu: &M, silicon: Silicon) -> Self {
+        let vmr = silicon == Silicon::Vmr;
+        let mut values = [0; Self::MASKS.len()];
+        Self::masks(vmr).for_each(|(i, (msr, mask))| values[i] = cpu.read(msr) & mask);
+        Self { values, vmr }
+    }
+
+    pub fn apply<M: MsrAccess + ?Sized>(&self, cpu: &M) {
+        for (i, (msr, mask)) in Self::masks(self.vmr) {
+            cpu.write(msr, cpu.read(msr) & !mask | self.values[i]);
         }
     }
 }

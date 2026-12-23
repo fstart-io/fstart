@@ -152,8 +152,8 @@ pub fn df_wdt_ns(df_global_ctrl: u32) -> Option<u64> {
 }
 
 /// The CPU watchdog setting to use given the DF watchdog: Naples wants the
-/// CPU WDT *longer* than the DF's (raised step by step), Rome and Milan
-/// *shorter* (lowered). `None` = leave the CPU WDT off, as the donors do
+/// CPU WDT *longer* than the DF's (raised step by step); Rome, Milan,
+/// Matisse and Vermeer want *shorter* (lowered). `None` = leave the CPU WDT off, as the donors do
 /// when no setting satisfies the rule (DXE ZP `0x1884`, SSP `0x1c0c`, GN
 /// `0x211c`).
 pub fn wdt_setting(generation: Silicon, requested: Wdt, df_global_ctrl: u32) -> Option<Wdt> {
@@ -171,7 +171,7 @@ pub fn wdt_setting(generation: Silicon, requested: Wdt, df_global_ctrl: u32) -> 
         .find(|&w| ok(w))
 }
 
-/// Program CpuWdtCfg (primary threads). `severity` is Rome/Milan's \[9:7\]
+/// Program CpuWdtCfg (the caller chooses the thread scope). `severity` is V11's \[9:7\]
 /// (PCD 0xff = keep the reset value).
 pub fn init_wdt<M: MsrAccess + ?Sized>(cpu: &M, setting: Option<Wdt>, severity: Option<u8>) {
     let reg = cpu.reg(CPU_WDT_CFG);
@@ -260,7 +260,7 @@ pub fn write_cac_weights<M: MsrAccess + ?Sized>(cpu: &M, weights: &[u64]) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cppc {
     None,
-    /// Rome: SMU shared-memory CPPC (PCCT), if the SMU feature is enabled.
+    /// Rome and AM4 V11: shared-memory CPPC (PCCT), if enabled by the SMU.
     SharedMemory,
     /// Milan: CPPC MSRs (CPUID Fn8000_0008_EBX\[27\]).
     Msr,

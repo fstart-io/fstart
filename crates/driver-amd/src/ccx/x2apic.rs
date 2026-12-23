@@ -56,21 +56,25 @@ pub const fn decide(generation: Silicon, policy: ApicModePolicy, threads: usize)
         // At most 2 × 32 cores × 2 threads.
         (Silicon::Zp, _) => mode(ApicMode::XApic),
         // SSP PEI: x2APIC PCD forced TRUE above 254 threads.
-        (Silicon::Ssp | Silicon::Mts, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
-        (Silicon::Ssp | Silicon::Mts, _) if many => mode(ApicMode::X2Apic),
-        (Silicon::Ssp | Silicon::Mts, _) => mode(ApicMode::XApic),
+        (Silicon::Ssp, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
+        (Silicon::Ssp, _) if many => mode(ApicMode::X2Apic),
+        (Silicon::Ssp, _) => mode(ApicMode::XApic),
+        // Both AM4 PEIMs resolve the same PCD. AM4 cannot reach 255 threads.
+        (Silicon::Mts | Silicon::Vmr, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
+        (Silicon::Mts | Silicon::Vmr, ApicModePolicy::Compatibility) => {
+            mode(ApicMode::Compatibility)
+        }
+        (Silicon::Mts | Silicon::Vmr, _) => mode(ApicMode::XApic),
         // GN PEI `ffcfbacd` (instruction-checked).
-        (Silicon::Gn | Silicon::Vmr, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
-        (Silicon::Gn | Silicon::Vmr, ApicModePolicy::XApic) => ApicDecision {
+        (Silicon::Gn, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
+        (Silicon::Gn, ApicModePolicy::XApic) => ApicDecision {
             mode: ApicMode::XApic,
             downcore_to_7: many,
         },
-        (Silicon::Gn | Silicon::Vmr, ApicModePolicy::Compatibility) if many => {
-            mode(ApicMode::Compatibility)
-        }
-        (Silicon::Gn | Silicon::Vmr, ApicModePolicy::Compatibility) => mode(ApicMode::XApic),
-        (Silicon::Gn | Silicon::Vmr, ApicModePolicy::Auto) if many => mode(ApicMode::X2Apic),
-        (Silicon::Gn | Silicon::Vmr, ApicModePolicy::Auto) => mode(ApicMode::XApic),
+        (Silicon::Gn, ApicModePolicy::Compatibility) if many => mode(ApicMode::Compatibility),
+        (Silicon::Gn, ApicModePolicy::Compatibility) => mode(ApicMode::XApic),
+        (Silicon::Gn, ApicModePolicy::Auto) if many => mode(ApicMode::X2Apic),
+        (Silicon::Gn, ApicModePolicy::Auto) => mode(ApicMode::XApic),
     }
 }
 

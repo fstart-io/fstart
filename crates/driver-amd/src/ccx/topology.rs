@@ -12,6 +12,10 @@
 //! | Rome | `socket<<7 \| ccd<<4 \| ccx<<3 \| core<<1 \| thread` | `socket<<6 \| ccd<<3 \| ccx<<2 \| core` |
 //! | Milan | `socket<<7 \| ccd<<4 \| core<<1 \| thread` | `socket<<6 \| ccd<<3 \| core` |
 //!
+//! Matisse and Vermeer match Rome and Milan in the low APIC-ID fields;
+//! AM4 has one socket and up to two CCDs. Vermeer's second CCD starts at
+//! APIC ID 0x10 with SMT, though the PEI scope-3 mask is socket-wide.
+//!
 //! IDs are 32-bit (x2APIC wide, CPUID Fn8000_001E_EAX) even though SP3 never
 //! exceeds 0xff: a 2P 64-core part uses 0xff, the xAPIC broadcast ID, which
 //! is why it needs x2APIC.
@@ -81,14 +85,28 @@ impl ApicLayout {
                 ccx: 1,
                 die: 2,
             },
-            Silicon::Ssp | Silicon::Mts => Widths {
+            Silicon::Ssp => Widths {
                 thread,
                 core: 2,
                 pad: 0,
                 ccx: 1,
                 die: 3,
             },
-            Silicon::Gn | Silicon::Vmr => Widths {
+            Silicon::Mts => Widths {
+                thread,
+                core: 2,
+                pad: 0,
+                ccx: 1,
+                die: 1,
+            },
+            Silicon::Vmr => Widths {
+                thread,
+                core: 3,
+                pad: 0,
+                ccx: 0,
+                die: 1,
+            },
+            Silicon::Gn => Widths {
                 thread,
                 core: 3,
                 pad: 0,
@@ -119,7 +137,10 @@ impl ApicLayout {
         let ccx = core + w.core + w.pad;
         let die = ccx + w.ccx;
         Location {
-            socket: field(apic_id, die + w.die, 1),
+            socket: match self.generation {
+                Silicon::Mts | Silicon::Vmr => 0,
+                _ => field(apic_id, die + w.die, 1),
+            },
             die: field(apic_id, die, w.die),
             ccx: field(apic_id, ccx, w.ccx),
             core: field(apic_id, core, w.core),

@@ -49,6 +49,14 @@ register_bitfields![u64,
     pub McaIntrCfg [
         THRESHOLD_LVT_VALID OFFSET(3) NUMBITS(1) []
     ],
+    /// C001_10DF (64-bit): extended feature enable.
+    pub FeatureExtCtrl [
+        FSRM OFFSET(36) NUMBITS(1) []
+    ],
+    /// C001_1002 (64-bit): extended feature override.
+    pub FeatureExtOverride [
+        ERMS OFFSET(9) NUMBITS(1) []
+    ],
     /// Core::X86::Msr::TW_CFG.
     pub TwCfg [
         COMBINE_CR0_CD OFFSET(49) NUMBITS(1) []
@@ -94,6 +102,8 @@ pub const RMP_BASE: Msr = Msr::new(0xc001_0132);
 pub const RMP_END: Msr = Msr::new(0xc001_0133);
 pub const CSTATE_CONFIG: Msr<CstateConfig::Register> = Msr::new(0xc001_0296);
 pub const MCODE_CTL: Msr = Msr::new(0xc001_1000);
+pub const FEATURE_EXT_CTRL: Msr<FeatureExtCtrl::Register> = Msr::new(0xc001_10df);
+pub const FEATURE_EXT_OVERRIDE: Msr<FeatureExtOverride::Register> = Msr::new(0xc001_1002);
 pub const LS_CFG: Msr = Msr::new(0xc001_1020);
 pub const IC_CFG: Msr = Msr::new(0xc001_1021);
 pub const DC_CFG: Msr = Msr::new(0xc001_1022);
