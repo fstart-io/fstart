@@ -279,12 +279,7 @@ fn matches_trace(trace: &Trace, interface: Interface) {
             )
         }
         .unwrap();
-        ccx.all_threads(
-            &cpu,
-            &thread,
-            &policy,
-            if vmr { Some(pm::Wdt::DEFAULT) } else { wdt },
-        );
+        ccx.all_threads(&cpu, &thread, &policy, wdt);
         sync.apply(&cpu);
         assert_eq!(
             cpu.into_inner()

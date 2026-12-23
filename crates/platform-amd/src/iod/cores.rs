@@ -5,15 +5,17 @@
 use crate::silicon::cpu::{release_all, this_thread};
 use crate::silicon::hw::{Pci, Smu, msr};
 use crate::silicon::{Ctx, Step, microcode_candidates};
+use fstart_arch::x86::mp::MpHandle;
 use fstart_driver_amd::apob::ccx::CoreMap;
-use fstart_driver_amd::ccx::init::{Ccx, Threads};
+use fstart_driver_amd::ccx::init::{Ccx, ThreadSettings, Threads};
 use fstart_driver_amd::ccx::release::{self, Launch};
 use fstart_driver_amd::ccx::topology::{ApicLayout, Location};
 use fstart_driver_amd::ccx::x2apic::{self, ApicMode};
 use fstart_driver_amd::ccx::{brand, mca, microcode, pm as power, security};
-use fstart_driver_amd::cpu;
+use fstart_driver_amd::cpu::{self, Silicon};
 use fstart_driver_amd::df::{regs, v3::SocketMemory};
 use fstart_driver_amd::smn::Smn;
+use fstart_driver_amd::smu::Error as SmuError;
 use tock_registers::interfaces::Readable;
 
 /// The most sockets a SoC has.
@@ -31,6 +33,7 @@ struct Release {
     order: heapless::Vec<Launch, { release::MAX_THREADS }>,
     smns: heapless::Vec<Smn<Pci>, MAX_SOCKETS>,
     cac: power::CacWeights,
+    settings: ThreadSettings,
 }
 
 /// Every socket's first root bus ([`socket_bus`]), indexed by socket.
@@ -150,15 +153,25 @@ impl Cores {
         let wdt = policy
             .wdt
             .and_then(|w| power::wdt_setting(generation, w, df_global));
-        let cac = power::read_cac_weights(generation, &smus[0]).step("CAC weights")?;
+        let cac = match power::read_cac_weights(generation, &smus[0]) {
+            // Vermeer locks the monitor without weights then (AmdCcxZen3Dxe
+            // 0x24a4).
+            Err(SmuError::Rejected(status)) if generation == Silicon::Vmr => {
+                fstart_log::warn!("{}: no CAC weights ({:#x})", V::NAME, status);
+                power::CacWeights::new()
+            }
+            weights => weights.step("CAC weights")?,
+        };
         let order = V::release_order(&self.maps).step("thread release order")?;
 
+        if generation == Silicon::Mts {
+            // The BSP's own; Matisse's APs take it as they start.
+            power::init_wdt(&cpu, wdt, policy.wdt_severity);
+        }
+        let settings = ThreadSettings { ccx, policy, wdt };
         let driver = Threads {
-            ccx,
-            policy,
+            settings,
             microcode: patch,
-            wdt,
-            wdt_severity: policy.wdt_severity,
             cac: cac.clone(),
             psp_addr,
         };
@@ -170,7 +183,12 @@ impl Cores {
         // SMEE on the BSP before the APs copy its SYSCFG (the donor's order):
         // set afterwards, the APs disagree and the OS clears SME/SEV per CPU.
         security::set_smee(&cpu, policy.smee);
-        self.release = Some(Release { order, smns, cac });
+        self.release = Some(Release {
+            order,
+            smns,
+            cac,
+            settings,
+        });
         Ok(driver)
     }
 
@@ -180,10 +198,24 @@ impl Cores {
         if usize::from(aps) != release.order.len() {
             return Err(0);
         }
-        release_all(&release.order, |l: &Launch| {
+        let launch = |l: &Launch| {
             let s = usize::from(l.socket);
             release::launch(&release.smns[s], &smus[s], l, V::SILICON)
-        })
+        };
+        if V::SERIAL_RELEASE {
+            crate::mp::release_serial(&release.order, aps, |l| launch(&l).is_ok())
+        } else {
+            release_all(&release.order, launch)
+        }
+    }
+
+    /// The [`ThreadSettings`] on the APs, then the BSP, for a SoC whose
+    /// threads start without them.
+    pub fn apply_settings(&self, mp: &MpHandle) {
+        if let Some(Release { settings, .. }) = &self.release {
+            mp.scope(|scope| scope.broadcast(&|| settings.apply(&msr())));
+            settings.apply(&msr());
+        }
     }
 
     /// The BSP's last CCX steps, once every thread ran its own.

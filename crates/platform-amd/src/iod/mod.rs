@@ -15,13 +15,16 @@ use core::marker::PhantomData;
 use fstart_driver_amd::apob::ccx::CoreMap;
 use fstart_driver_amd::ccx::release::{self, Launch, ReleaseError};
 
-/// The die of an IOD SoC: what Rome and Milan differ in.
+/// The die of an IOD SoC: what Rome, Milan, Matisse and Vermeer differ in.
 pub trait Variant: Send + Sync + 'static {
     /// The log prefix.
     const NAME: &'static str;
     const SILICON: fstart_driver_amd::cpu::Silicon;
     /// CPUID(1).EAX of the die's models, stepping masked off.
     const SIGNATURES: &'static [u32];
+
+    /// Each AP checks in before the SMU releases the next one.
+    const SERIAL_RELEASE: bool = false;
 
     /// The order the SMU releases the threads of `maps`, one per socket, in.
     fn release_order(maps: &[CoreMap]) -> Result<ReleaseOrder, ReleaseError> {
