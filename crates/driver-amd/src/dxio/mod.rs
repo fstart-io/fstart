@@ -187,6 +187,8 @@ pub enum DxioError {
     Buffer,
     /// A requested devfn is not in the default devfn table.
     BadDevfn(u8),
+    /// A switch was found where the AM4 flow expected a direct chipset link.
+    EarlyLinkSwitch,
 }
 
 impl From<SmuError> for DxioError {
@@ -294,6 +296,7 @@ impl DxioError {
             Self::Tuning(id) => ("unsupported tuning", id as u32, 0),
             Self::Buffer => ("DMA buffer", 0, 0),
             Self::BadDevfn(d) => ("devfn not a root port", d as u32, 0),
+            Self::EarlyLinkSwitch => ("unsupported early-link switch", 0, 0),
         }
     }
 }
@@ -414,6 +417,17 @@ impl<'s, M: crate::smu::SmuMessages + ?Sized> Dxio<'s, M> {
         self.rpc(op::RELOAD_SM, [arg, 0, 0, 0, 0]).await.map(|_| ())
     }
 
+    /// Change one engine's link speed without rebuilding the heap. This is
+    /// the PEI chipset firmware-upload handshake (DXIO 810h).
+    pub async fn set_link_speed(&self, speed: lanes::Speed, engine: u8) -> Result<(), DxioError> {
+        self.rpc(
+            op::SET_LINK_SPEED | op::SET_LINK_SPEED_SINGLE,
+            [1, speed as u32, engine.into(), 0, 0],
+        )
+        .await
+        .map(|_| ())
+    }
+
     pub async fn sm_start(&self) -> Result<(), DxioError> {
         self.rpc(op::SM_START, [0; 5]).await.map(|_| ())
     }
@@ -458,6 +472,18 @@ pub trait Hooks {
     }
     /// State 7 EARLY_TRAINED.
     fn early_trained(&mut self, _unit: &UnitView<'_>) {}
+    /// AM4 state 7: prepare temporary routing and return the heap engine
+    /// requiring its downstream BDF before the next resume.
+    fn prepare_early_link(&mut self, _unit: &UnitView<'_>) -> Option<usize> {
+        None
+    }
+    fn early_link_bdf(&self) -> Result<Option<u16>, Self::Error> {
+        Ok(None)
+    }
+    /// AM4 dispatcher exit: clear the temporary routing, also on errors.
+    fn clear_early_link(&mut self) {}
+    /// Final GetEngineCfg result, after DONE.
+    fn training_result(&mut self, _unit: &UnitView<'_>) {}
     /// Type 4: a PERST assert/deassert request; `reply` is the raw reply.
     fn perst(&mut self, _unit: &UnitView<'_>, _reply: &[u32; ARGUMENT_COUNT]) {}
     /// Deferred PERST policy: release every socket's resets between the
@@ -546,6 +572,18 @@ impl<'s, M: crate::smu::SmuMessages + ?Sized> Unit<'s, M> {
             .await
     }
 
+    async fn rebind_early_link(&mut self, engine: usize, bdf: u16) -> Result<(), DxioError> {
+        let entry = self.engines.get_mut(engine).ok_or(DxioError::Buffer)?;
+        entry.bdf_num.set(u32::from(bdf));
+        let offset = size_of::<wire::EngineHeader>()
+            + engine * size_of::<FwEngine>()
+            + core::mem::offset_of!(FwEngine, bdf_num);
+        self.dma.write(offset, &u32::from(bdf).to_le_bytes());
+        self.dxio
+            .load_heap(heap::ENGINE_CONFIG, self.dma.phys(0), self.engine_dwords)
+            .await
+    }
+
     /// GetEngineCfg into the DMA window and copy the engines back.
     pub async fn read_back(&mut self) -> Result<(), DxioError> {
         self.dma
@@ -602,6 +640,23 @@ where
     H: Hooks + ?Sized,
     T: Timer + ?Sized,
 {
+    let result = run_events(unit, hooks, timer, rules, timeout_us).await;
+    hooks.clear_early_link();
+    result
+}
+
+async fn run_events<M, H, T>(
+    unit: &mut Unit<'_, M>,
+    hooks: &mut H,
+    timer: &T,
+    rules: &LoopRules,
+    timeout_us: u64,
+) -> Result<Stop, H::Error>
+where
+    M: crate::smu::SmuMessages + ?Sized,
+    H: Hooks + ?Sized,
+    T: Timer + ?Sized,
+{
     let start = timer.timestamp_us();
     let mut delayed = false;
     let mut last = None;
@@ -640,7 +695,15 @@ where
                         hooks.mapped(&unit.view())?;
                     }
                     state::CONFIGURED => hooks.configured(&unit.view())?,
-                    state::EARLY_TRAINED => hooks.early_trained(&unit.view()),
+                    state::EARLY_TRAINED => {
+                        hooks.early_trained(&unit.view());
+                        if let Some(engine) = hooks.prepare_early_link(&unit.view()) {
+                            unit.read_back().await?;
+                            if let Some(bdf) = hooks.early_link_bdf()? {
+                                unit.rebind_early_link(engine, bdf).await?;
+                            }
+                        }
+                    }
                     state::DONE => return Ok(Stop::Done),
                     _ => {}
                 }
@@ -694,7 +757,9 @@ where
         };
         run(unit, hooks, timer, &rules, timeout_us).await?;
     }
-    Ok(unit.read_back().await?)
+    unit.read_back().await?;
+    hooks.training_result(&unit.view());
+    Ok(())
 }
 
 /// When PERST# is released (§3.4).
@@ -749,7 +814,7 @@ impl Sp3Policy {
         let mut set_conf = [None; 12];
         set_conf[9] = Some(1);
         Self {
-            skip_psp: true,
+            skip_psp: !matches!(generation, Silicon::Mts | Silicon::Vmr),
             phy_prog: 1,
             map_exact_match: milan,
             ntb_hotplug: false,
@@ -784,6 +849,7 @@ pub struct DxioPolicy {
     pub naples_concurrent: bool,
     pub encode: EncodePolicy,
     pub sp3: Sp3Policy,
+    pub am4: ssp::am4::Policy,
     /// Optional board-selected Milan pre-training PCIe capabilities.
     pub pcie_features: Option<ports::PcieFeatures>,
     /// SMU hotplug settings, for boards with I2C-signaled hotplug slots.
@@ -805,6 +871,7 @@ impl DxioPolicy {
                 milan_tuning_absolute: false,
             },
             sp3: Sp3Policy::new(generation),
+            am4: ssp::am4::Policy::DEFAULT,
             pcie_features: None,
             hotplug: hotplug::HotplugPolicy {
                 i2c_switch_base: 0,
@@ -827,6 +894,20 @@ impl DxioPolicy {
 /// PCIE_RST0_L function (Naples). See [`ports::FchPerst`].
 pub trait PcieReset {
     fn release(&mut self, socket: u8, die: u8);
+
+    /// AM4 firmware names the board reset line as well as the new state.
+    /// A board with a separate slot output can dispatch on `id`.
+    fn request(&mut self, socket: u8, die: u8, _id: u32, state: ResetState) {
+        if state == ResetState::Deassert {
+            self.release(socket, die);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetState {
+    Assert,
+    Deassert,
 }
 
 impl<'s, M: ?Sized> Unit<'s, M> {
@@ -909,6 +990,34 @@ pub(crate) mod sp3_tests {
 
     use super::*;
     use crate::smu::{Error as SmuError, SmuMessages};
+
+    /// Board descriptors inferred from the three trace heaps, independent of
+    /// the fixtures used for checking the encoder and the programmed ports.
+    pub fn am4_board() -> [Engine<'static>; 3] {
+        use lanes::{Am4Group, Lanes, PcieEngine};
+        let engine = |lanes, pcie, reset| {
+            let mut engine = Engine::pcie(0, lanes, pcie);
+            engine.gpio_group = reset;
+            engine
+        };
+        [
+            engine(
+                Lanes::am4(Am4Group::Gfx, 0, 16),
+                PcieEngine::new().devfn(3, 1),
+                2,
+            ),
+            engine(
+                Lanes::am4(Am4Group::Gpp, 0, 2),
+                PcieEngine::new().devfn(1, 1),
+                7,
+            ),
+            engine(
+                Lanes::am4(Am4Group::Gpp, 8, 4),
+                PcieEngine::new().devfn(1, 3).early_train(),
+                3,
+            ),
+        ]
+    }
 
     #[derive(Default)]
     pub struct FakeSmu {

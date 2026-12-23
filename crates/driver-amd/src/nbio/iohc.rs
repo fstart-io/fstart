@@ -80,10 +80,14 @@ register_bitfields![u32,
         ENABLE OFFSET(31) NUMBITS(1) []
     ],
     pub NbProgDeviceRemap [DEVFN OFFSET(0) NUMBITS(8) []],
+    /// IOHC bridge control, 0x13b31004 + 0x400 × bridge, 32 bits.
     pub IohcBridgeCntl [
         BRIDGE_DIS OFFSET(0) NUMBITS(1) [],
         CFG_DIS OFFSET(2) NUMBITS(1) [],
-        CRS_ENABLE OFFSET(18) NUMBITS(1) []
+        CRS_ENABLE OFFSET(18) NUMBITS(1) [],
+        /// FchPromontoryGpioPei sets this field for the GPIO aperture;
+        /// the individual field semantics are not established.
+        PROMONTORY_GPIO_ROUTE OFFSET(23) NUMBITS(9) []
     ],
     pub IohcRbBusRoute [
         BASE OFFSET(0) NUMBITS(8) [],
@@ -252,6 +256,9 @@ pub struct DramTops {
 pub enum TopStyle {
     MmioWindow,
     Tom3,
+    /// AM4 SSP saturates TOM2 for DRAM above 1 TiB. It writes all three
+    /// TOM2/TOM3 registers even with no high memory (MSI 0x09e1a22f).
+    Am4Tom3,
     /// TOM2 above 1 TiB ends where the HyperTransport hole begins,
     /// FD_0000_0000h, and TOM3 has the DRAM's end; TOM3 is written
     /// either way, disabled without DRAM above the hole. The upper half
@@ -275,8 +282,9 @@ impl TopStyle {
             Self::MmioWindow | Self::Tom3 if tom2_above_1t(tom2) => (0x1ff_ff80_0000, Some(tom2)),
             // TOM3 counts 4 MiB: a top less than that above 1 TiB is
             // TOM2's.
+            Self::Am4Tom3 if tom2 >> 22 > TIB >> 22 => (0x1ff_ff80_0000, Some(tom2)),
             Self::Tom3FromHole if tom2 >> 22 > TIB >> 22 => (0xfd_0000_0000, Some(tom2)),
-            Self::MmioWindow | Self::Tom3 | Self::Tom3FromHole => (tom2, None),
+            _ => (tom2, None),
         }
     }
 }
@@ -305,7 +313,7 @@ pub fn set_tom(
 ) {
     let tom = TopOfDram::TOM.val((tops.tom >> 23) as u32);
     slot1.modify(match style {
-        TopStyle::MmioWindow | TopStyle::Tom3FromHole => tom,
+        TopStyle::MmioWindow | TopStyle::Tom3FromHole | TopStyle::Am4Tom3 => tom,
         TopStyle::Tom3 => tom + TopOfDram::TOM_4G.val((tops.tom == 1 << 32) as u32),
     });
     let split = tops
@@ -313,11 +321,17 @@ pub fn set_tom(
         // A TOM2 below its own unit of 8 MiB is none: both halves stay.
         .filter(|&tom2| style != TopStyle::Tom3FromHole || tom2 >> 23 != 0)
         .map(|tom2| style.split(tom2));
+    if style == TopStyle::Am4Tom3 && split.is_none() {
+        smn.reg(NB_LOWER_TOP_OF_DRAM2)
+            .modify(LowerTopOfDram2::TOM2.val(0) + LowerTopOfDram2::ENABLE::CLEAR);
+        smn.reg(NB_UPPER_TOP_OF_DRAM2)
+            .modify(UpperTopOfDram2::TOM2.val(0));
+    }
     if let Some((tom2, _)) = split {
         let lower = LowerTopOfDram2::TOM2.val((tom2 >> 23) as u32) + LowerTopOfDram2::ENABLE::SET;
         let upper = UpperTopOfDram2::TOM2.val((tom2 >> 32) as u32);
         match style {
-            TopStyle::MmioWindow | TopStyle::Tom3 => {
+            TopStyle::MmioWindow | TopStyle::Tom3 | TopStyle::Am4Tom3 => {
                 smn.reg(NB_LOWER_TOP_OF_DRAM2).modify(lower);
                 smn.reg(NB_UPPER_TOP_OF_DRAM2).modify(upper);
             }
@@ -346,7 +360,7 @@ pub fn set_tom(
                 smn.reg(NB_TOP_OF_DRAM3).write(tom3(top));
             }
         }
-        TopStyle::Tom3FromHole => smn
+        TopStyle::Tom3FromHole | TopStyle::Am4Tom3 => smn
             .reg(NB_TOP_OF_DRAM3)
             .write(beyond.map_or(TopOfDram3::LIMIT.val(0), tom3)),
     }
@@ -389,7 +403,8 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         let slot1 = unsafe { top_of_dram_slot1(&self.pci, self.smn.root()) };
         let style = match self.generation {
             Silicon::Zp => TopStyle::MmioWindow,
-            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => TopStyle::Tom3,
+            Silicon::Ssp | Silicon::Gn => TopStyle::Tom3,
+            Silicon::Mts | Silicon::Vmr => TopStyle::Am4Tom3,
         };
         crate::nbio::iohc::set_tom(self, &slot1, tops, style);
     }
@@ -438,10 +453,25 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         if lo.get() != 0 || hi.get() != 0 {
             return false;
         }
-        hi.write(BarHigh::ADDRESS.val((base >> 32) as u32));
-        lo.write(SmuBar::BASE.val((base >> 20) as u32 & 0xfff));
-        lo.modify(SmuBar::ENABLE::SET);
-        lo.modify(SmuBar::LOCK::SET);
+        let low = SmuBar::BASE.val((base >> 20) as u32 & 0xfff);
+        let high = BarHigh::ADDRESS.val((base >> 32) as u32);
+        if matches!(self.generation, Silicon::Mts | Silicon::Vmr) {
+            // AmdNbioBaseSspPei 0x09e1ca50: each low-dword step pairs
+            // with a high-dword write, including the final lock.
+            for low in [
+                low,
+                low + SmuBar::ENABLE::SET,
+                low + SmuBar::ENABLE::SET + SmuBar::LOCK::SET,
+            ] {
+                lo.write(low);
+                hi.write(high);
+            }
+        } else {
+            hi.write(high);
+            lo.write(low);
+            lo.modify(SmuBar::ENABLE::SET);
+            lo.modify(SmuBar::LOCK::SET);
+        }
         true
     }
 
@@ -461,11 +491,25 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         if lo.is_set(PspBar::ENABLE) {
             return false;
         }
-        self.reg(PSP_BAR.high)
-            .write(BarHigh::ADDRESS.val((base >> 32) as u32));
-        lo.write(
-            PspBar::BASE.val((base >> 20) as u32 & 0xfff) + PspBar::LOCK::SET + PspBar::ENABLE::SET,
-        );
+        let low =
+            PspBar::BASE.val((base >> 20) as u32 & 0xfff) + PspBar::LOCK::SET + PspBar::ENABLE::SET;
+        let high = self.reg(PSP_BAR.high);
+        let high_bits = BarHigh::ADDRESS.val((base >> 32) as u32);
+        if matches!(self.generation, Silicon::Mts | Silicon::Vmr) {
+            // The AM4 PSP initializer programs the low dword first for
+            // its below-4GiB window. For a high allocation, program the
+            // high dword first to avoid decoding at the wrong address.
+            if base >> 32 == 0 && high.read(BarHigh::ADDRESS) == 0 {
+                lo.write(low);
+                high.write(high_bits);
+            } else {
+                high.write(high_bits);
+                lo.write(low);
+            }
+        } else {
+            high.write(high_bits);
+            lo.write(low);
+        }
         true
     }
 

@@ -593,6 +593,25 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
     /// per-NBIO enable (NBIO_SMU §3.7, `gn.iommu_snp_bits`,
     /// `gn.iommu_enable_pcds`).
     pub fn iommu_post_table(&self, policy: &NbioPolicy) {
+        if matches!(self.generation, Silicon::Mts | Silicon::Vmr) {
+            // AmdNbioIOMMUSSPPei fd022ae6-cf36-42f8-e360-2309237257b9,
+            // MSI 0x09e02a4c. AM4 updates both bits through D0F2's PCI
+            // config space, clearing them when PCD 0x3b7 is 1 (default).
+            // SAFETY: this is D0F2 of the root bus, owned by NBIO init.
+            let efr = unsafe {
+                fstart_pci::ConfigRegister::<_, EfrShadow0::Register>::new(
+                    self.pci_ref(),
+                    self.function(0, 2),
+                    0x80,
+                )
+            };
+            let live = efr.get();
+            if live != u32::MAX {
+                let enabled = u32::from(policy.iommu_xt_ga(self.generation));
+                efr.set((EfrShadow0::XT.val(enabled) + EfrShadow0::GA.val(enabled)).modify(live));
+            }
+            return;
+        }
         let shadow0 = self.reg(EFR_SHADOW0);
         if self.generation != Silicon::Zp && policy.iommu_xt_ga(self.generation) {
             shadow0.modify(EfrShadow0::XT::SET + EfrShadow0::GA::SET);

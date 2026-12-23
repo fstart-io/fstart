@@ -13,9 +13,11 @@
 use fstart_core::services::Timer;
 
 use super::lanes::{Engine, EngineKind, Speed};
+
+pub mod am4;
 use super::{DxioPolicy, PerstPolicy};
 use crate::cpu::Silicon;
-use crate::dxio::{DxioError, Hooks, LoopRules, Unit, finish_unit, prop, run, state, var};
+use crate::dxio::{Dxio, DxioError, Hooks, LoopRules, Unit, finish_unit, prop, run, state, var};
 use crate::smu::SmuMessages;
 
 /// The DXIO SMU message on Rome and Milan (`smu::v11::msg::DXIO`).
@@ -56,6 +58,11 @@ pub async fn setup<M: SmuMessages + ?Sized>(
     unit: &mut Unit<'_, M>,
     policy: &DxioPolicy,
 ) -> Result<(), DxioError> {
+    match generation {
+        Silicon::Mts => return am4::setup(am4::Die::Mts, unit, policy).await,
+        Silicon::Vmr => return am4::setup(am4::Die::Vmr, unit, policy).await,
+        _ => {}
+    }
     let p = &policy.sp3;
     let milan = generation == Silicon::Gn;
     if policy.early_train_unit == Some((unit.socket, 0)) {
@@ -99,12 +106,7 @@ pub async fn setup<M: SmuMessages + ?Sized>(
             .await?;
         unit.dxio.set_var(var::SKIP_PSP, 1, 0).await?;
     }
-    for v in [var::RET_AFTER_MAP, var::RET_AFTER_CONF, var::ANCILLARY_V1] {
-        unit.dxio.set_var(v, 1, 0).await?;
-    }
-    if p.map_exact_match {
-        unit.dxio.set_var(var::MAP_EXACT_MATCH, 1, 0).await?;
-    }
+    set_return_variables(&unit.dxio, p.map_exact_match).await?;
     unit.dxio
         .set_var(var::PHY_PROG, p.phy_prog as u32, 0)
         .await?;
@@ -139,6 +141,21 @@ pub async fn setup<M: SmuMessages + ?Sized>(
         unit.dxio.set_prop(prop::SET_CONF, code, v, 0).await?;
     }
     unit.dxio.sm_start().await
+}
+
+/// The common firmware handoff: yield on mapping and configuration and use
+/// the first ancillary format. The optional exact-match flag follows them.
+async fn set_return_variables<M: SmuMessages + ?Sized>(
+    dxio: &Dxio<'_, M>,
+    map_exact_match: bool,
+) -> Result<(), DxioError> {
+    for v in [var::RET_AFTER_MAP, var::RET_AFTER_CONF, var::ANCILLARY_V1] {
+        dxio.set_var(v, 1, 0).await?;
+    }
+    if map_exact_match {
+        dxio.set_var(var::MAP_EXACT_MATCH, 1, 0).await?;
+    }
+    Ok(())
 }
 
 /// Pass-1 rules: pause at CONFIGURED (PERST on request) or VETTING
@@ -204,6 +221,89 @@ mod tests {
             ),
             Engine::pcie(1, Lanes::sp3(Group::G3, 0, 16), PcieEngine::new()),
         ]
+    }
+
+    #[test]
+    fn am4_heap_and_requests_match_cold_boot() {
+        use crate::dxio::lanes::Speed;
+        use crate::dxio::{encode::Ancillary, heap, ports, state};
+
+        let board = crate::dxio::sp3_tests::am4_board();
+        for (silicon, ccds, trace) in [
+            (
+                Silicon::Mts,
+                1,
+                include_str!("fixtures/vmts-dxio-requests.txt"),
+            ),
+            (
+                Silicon::Vmr,
+                3,
+                include_str!("fixtures/v5950-dxio-requests.txt"),
+            ),
+            (
+                Silicon::Vmr,
+                1,
+                include_str!("fixtures/vvmr-dxio-requests.txt"),
+            ),
+        ] {
+            let mut window = Window::new();
+            let dma = window.dma();
+            let smu = FakeSmu {
+                dma: Some(window.0.as_mut_ptr()),
+                ..FakeSmu::default()
+            }
+            .script(&[
+                [3, 2, state::MAPPED],
+                [3, 2, state::CONFIGURED],
+                [3, 2, state::DONE],
+            ]);
+            let policy = DxioPolicy::new(silicon);
+            let mut unit = [Unit::new(
+                silicon,
+                (0, 0),
+                Dxio::new(&smu, DXIO_MSG),
+                dma,
+                &board,
+                &policy,
+                &Ancillary::default(),
+            )
+            .unwrap()
+            .unwrap()];
+            fstart_core::task::block_on(async {
+                train(silicon, &mut unit, &mut (), &ManualTimer::new(), &policy).await?;
+                ports::xgmi_init(silicon, &unit[0].dxio, 0, ccds, false).await?;
+                unit[0].dxio.set_link_speed(Speed::Gen1, 2).await?;
+                unit[0].dxio.set_link_speed(Speed::Gen3, 2).await
+            })
+            .unwrap();
+            let actual: std::string::String = smu
+                .held
+                .borrow()
+                .iter()
+                .map(|b| std::format!("{b:02x}"))
+                .collect();
+            assert_eq!(actual, include_str!("fixtures/am4-engine-heap.hex").trim());
+            let expected: std::vec::Vec<[u32; 6]> = trace
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .map(|l| {
+                    l.split_whitespace()
+                        .map(|w| u32::from_str_radix(w, 16).unwrap())
+                        .collect::<std::vec::Vec<_>>()
+                        .try_into()
+                        .unwrap()
+                })
+                .collect();
+            let mut requests = smu.args();
+            for args in &mut requests {
+                if args[0] == op::GET_ENGINE_CFG
+                    || (args[0] == op::LOAD_DATA && args[5] == heap::ENGINE_CONFIG)
+                {
+                    args[2] = 0;
+                }
+            }
+            assert_eq!(requests, expected, "{silicon:?}");
+        }
     }
 
     #[test]

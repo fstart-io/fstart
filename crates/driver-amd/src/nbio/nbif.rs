@@ -27,6 +27,8 @@ pub const INTR_LINE_EN: u32 = 0x3_A008;
 pub const BIFC_MISC_CTL0: u32 = 0x3_A010;
 /// `NBIF_MGCG_CTL_LCLK`.
 pub const MGCG_CTL_LCLK: u32 = 0x3_A21C;
+/// NBIF self-soft-reset control, one register per NBIF.
+const BIFC_SELF_RESET: u32 = 0x3_8008;
 /// HW-init lock (`BIFC_HW_INIT_LOCK`-style; bit 0 locks the straps).
 pub const HW_INIT_LOCK: u32 = 0x2_358C;
 /// Rome/Milan port strap carrying the internal bridge's devfn and bus,
@@ -40,6 +42,12 @@ pub const ZP_BUS_STRAP: u32 = 0x3_1404;
 pub const ZP_PARITY: u32 = 0x3_9004;
 
 register_bitfields![u32,
+    /// NBIF self-soft-reset control at 0x38008, 32 bits.
+    BIFC_RESET [
+        RESET_0 OFFSET(5) NUMBITS(1) [],
+        RESET_1 OFFSET(13) NUMBITS(1) [],
+        RESET_2 OFFSET(21) NUMBITS(1) []
+    ],
     pub FUNC_STRAP0 [
         /// The function exists (is exposed on the NBIF's internal bus).
         EXIST OFFSET(28) NUMBITS(1) []
@@ -92,7 +100,25 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
                 self.reg_at::<ZP_BUS::Register>(self.nbif(k) + ZP_BUS_STRAP)
                     .modify(ZP_BUS::BUS.val(bus))
             }),
-            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+            Silicon::Mts | Silicon::Vmr => {
+                // AmdNbioBaseSspPei 0x09e195c2. Only NBIF1 has three
+                // internal bridges on AM4. The scope-4 SDPMUX uses the
+                // same PCIe clock-gating gate as the base stream.
+                if policy.iohc_clock_gating {
+                    for entry in [
+                        super::table::Entry::rmw(0x0440_0000, 0xffc0_0000, 0).sdpmux(),
+                        super::table::Entry::rmw(0x0440_0004, 0xffc0_0000, 0).sdpmux(),
+                    ] {
+                        self.run_table(core::slice::from_ref(&entry), self.index, policy);
+                    }
+                }
+                for (k, p) in [(0, 0), (1, 0), (1, 1), (1, 2), (2, 0)] {
+                    let devfn = 0x27 + u32::from(k) + 0x20 * u32::from(p);
+                    self.reg_at::<BUS_STRAP::Register>(self.nbif(k) + port_bus_strap(p))
+                        .modify(BUS_STRAP::DEVFN.val(devfn) + BUS_STRAP::BUS.val(bus));
+                }
+            }
+            Silicon::Ssp | Silicon::Gn => {
                 let nbifs: &[u8] = if self.generation == Silicon::Ssp {
                     &[1]
                 } else {
@@ -111,6 +137,23 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         }
     }
 
+    /// Assert all three NBIF self-resets before releasing any of them
+    /// (AM4 AmdNbioPcieDxe e1db609a, RVA 0x08d4 in the donor).
+    pub(crate) fn pulse_self_reset(&self) {
+        let reset = BIFC_RESET::RESET_0::SET + BIFC_RESET::RESET_1::SET + BIFC_RESET::RESET_2::SET;
+        let registers = || (0..NBIFS).map(|k| self.reg_at(self.nbif(k) + BIFC_SELF_RESET));
+        for reg in registers() {
+            reg.modify(reset);
+        }
+        for reg in registers() {
+            reg.modify(
+                BIFC_RESET::RESET_0::CLEAR
+                    + BIFC_RESET::RESET_1::CLEAR
+                    + BIFC_RESET::RESET_2::CLEAR,
+            );
+        }
+    }
+
     /// Set the NBIF HW-init lock (DXE, first PciIo install, after PCI
     /// enumeration; NBIO_SMU §3.5). AGESA records these writes in the S3
     /// boot script. Milan also locks `0x105313AC/0x105315AC` bit 0 (NBIF1
@@ -121,7 +164,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
             self.reg_at::<LOCK::Register>(self.nbif(k) + HW_INIT_LOCK)
                 .modify(LOCK::LOCK::SET)
         });
-        if self.generation == Silicon::Gn {
+        if matches!(self.generation, Silicon::Gn | Silicon::Mts | Silicon::Vmr) {
             [0x3_13AC, 0x3_15AC].iter().for_each(|&r| {
                 self.reg_at::<LOCK::Register>(self.nbif(1) + r)
                     .modify(LOCK::LOCK::SET)
