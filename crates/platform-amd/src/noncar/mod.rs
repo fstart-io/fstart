@@ -106,6 +106,8 @@ pub trait DieSoc: crate::soc::DieInit {
     ) -> Result<(), &'static str> {
         Ok(())
     }
+    /// The ACPI tables are in place at `rsdp`, before the payload gets them.
+    fn tables_installed(_ctx: &Ctx<'_, Self>, _state: &mut Self::State, _rsdp: u64) {}
     /// The board's devices for CrabEFI to drive, after the buses are set up.
     #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
     fn peripherals(_ctx: &Ctx<'_, Self>, _config: &Self::Config) -> Peripherals {
@@ -234,6 +236,9 @@ impl<S: DieSoc> crate::flow::Soc for S {
         let ioapics: [u32; MAX_DIES] =
             core::array::from_fn(|die| S::ioapic(&silicon.state, die as u8));
         let rsdp = acpi::install::<S>(ctx, pci.roots(), &ioapics, silicon, &board);
+        if let Some(rsdp) = rsdp {
+            S::tables_installed(ctx, &mut silicon.state, rsdp);
+        }
         let smbios = smbios::install::<S>(identity, ctx, &silicon.cpus, pci);
         Tables {
             rsdp,

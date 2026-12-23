@@ -121,7 +121,13 @@ pub fn rsdp_is_valid_with(read: &impl Fn(u64, &mut [u8]) -> bool, rsdp_addr: u64
     read(rsdp_addr, &mut bytes) && parse_rsdp(&bytes).is_some()
 }
 
-fn find_fadt_in_xsdt(read: &impl Fn(u64, &mut [u8]) -> bool, xsdt_addr: u64) -> Option<u64> {
+/// The physical address of the table `signature` the XSDT at `xsdt_addr`
+/// lists.
+fn find_in_xsdt(
+    read: &impl Fn(u64, &mut [u8]) -> bool,
+    xsdt_addr: u64,
+    signature: [u8; 4],
+) -> Option<u64> {
     let mut bytes = [0u8; MAX_SDT_LEN];
     let length = read_sdt(read, xsdt_addr, *b"XSDT", &mut bytes)?;
     let (entries, remainder) = bytes[core::mem::size_of::<SdtHeader>()..length].as_chunks::<8>();
@@ -137,9 +143,27 @@ fn find_fadt_in_xsdt(read: &impl Fn(u64, &mut [u8]) -> bool, xsdt_addr: u64) -> 
         })
         .filter(|address| *address != 0)
         .find(|address| {
-            let mut signature = [0u8; 4];
-            read(*address, &mut signature) && signature == *b"FACP"
+            let mut found = [0u8; 4];
+            read(*address, &mut found) && found == signature
         })
+}
+
+/// The physical address and length of the table `signature` that the RSDP at
+/// `rsdp_addr` leads to, with its checksum verified.
+#[must_use]
+pub fn find_table_with(
+    read: &impl Fn(u64, &mut [u8]) -> bool,
+    rsdp_addr: u64,
+    signature: [u8; 4],
+) -> Option<(u64, u32)> {
+    let mut bytes = [0u8; core::mem::size_of::<Rsdp>()];
+    if !read(rsdp_addr, &mut bytes) {
+        return None;
+    }
+    let address = find_in_xsdt(read, parse_rsdp(&bytes)?.xsdt_addr.get(), signature)?;
+    let mut table = [0u8; MAX_SDT_LEN];
+    let length = read_sdt(read, address, signature, &mut table)?;
+    Some((address, length as u32))
 }
 
 fn fadt_facs_addr(read: &impl Fn(u64, &mut [u8]) -> bool, address: u64) -> Option<u64> {
@@ -177,7 +201,7 @@ pub fn wakeup_vector_from_rsdp_with(
         return None;
     }
     let rsdp = parse_rsdp(&bytes)?;
-    let fadt_addr = find_fadt_in_xsdt(read, rsdp.xsdt_addr.get())?;
+    let fadt_addr = find_in_xsdt(read, rsdp.xsdt_addr.get(), *b"FACP")?;
     let facs_addr = fadt_facs_addr(read, fadt_addr)?;
     facs_wake_vector(read, facs_addr)
 }

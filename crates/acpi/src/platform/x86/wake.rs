@@ -223,6 +223,25 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_table_by_its_signature() {
+        let mut mem = valid_mem();
+        let mut ivrs = vec![0u8; 0x40];
+        ivrs[..4].copy_from_slice(b"IVRS");
+        ivrs[4..8].copy_from_slice(&0x40u32.to_le_bytes());
+        fix_sdt_checksum(&mut ivrs);
+        mem.write(0x1_0000, &xsdt(&[0x2_0000, 0x4_0000]));
+        mem.write(0x4_0000, &ivrs);
+        let find = |mem: &FakeMem, signature| {
+            crate::wake::find_table_with(&mem.reader(), 0x9F000, signature)
+        };
+        assert_eq!(find(&mem, *b"IVRS"), Some((0x4_0000, 0x40)));
+        assert_eq!(find(&mem, *b"HPET"), None);
+        // A table that doesn't add up isn't handed out.
+        mem.write(0x4_0030, &[1]);
+        assert_eq!(find(&mem, *b"IVRS"), None);
+    }
+
+    #[test]
     fn accepts_a_legacy_32bit_facs_pointer() {
         let mut mem = valid_mem();
         mem.write(0x2_0000, &fadt_legacy(0x3_0000));
