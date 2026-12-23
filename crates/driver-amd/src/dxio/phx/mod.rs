@@ -28,7 +28,7 @@ use super::mpio::{
     ancillary::Ancillary,
     ask::{self, Ask, Kind, Lane, LinkSpeed, Mapping, Status},
     mailbox::Poll,
-    session::{self, CacheSync, Dma, Power, Prepared, Session},
+    session::{self, CacheSync, Dma, Fresh, Mapped, Perst, Power, Prepared, Rs, Session, Trained},
 };
 use crate::ccx::phx::Silicon;
 use crate::smn::Smn;
@@ -206,7 +206,7 @@ pub enum Error {
 /// stream: what goes to MPIO. No hardware access.
 pub struct Plan {
     engines: Vec<Engine, MAX_PORTS>,
-    prepared: Prepared,
+    prepared: Prepared<Rs>,
 }
 impl Plan {
     /// The plan for a board's `ports`. `usb4_pcie` says which of the two
@@ -413,33 +413,19 @@ fn remap(bindings: &[Binding]) -> [u8; MAX_PORTS] {
     table
 }
 
-/// Phases of [`Controller`].
-pub struct Fresh;
-/// The ports as MPIO placed them.
-pub struct Mapped(Vec<Binding, MAX_PORTS>);
-pub struct Reset;
-pub struct Trained;
-
 /// The die's MPIO controller through its phases, in the order MPIO takes
 /// them, each with the die's register work around it ([`pcie`]). A failed
-/// request poisons it: the DMA window stays the firmware's and the boot
-/// stops.
+/// request ends it: the DMA window stays the firmware's and the boot stops.
 pub struct Controller<P, S> {
-    session: Session<Smn<P>>,
+    session: Session<Smn<P>, Rs, S>,
     smn: Smn<P>,
     engines: Vec<Engine, MAX_PORTS>,
-    phase: S,
 }
 
-impl<P, S> Controller<P, S> {
-    fn next<T>(self, phase: T) -> Controller<P, T> {
-        Controller {
-            session: self.session,
-            smn: self.smn,
-            engines: self.engines,
-            phase,
-        }
-    }
+/// The controller with the ports as MPIO placed them.
+pub struct MappedController<P> {
+    controller: Controller<P, Mapped>,
+    ports: Vec<Binding, MAX_PORTS>,
 }
 
 impl<P: ConfigRegionAccess + Clone> Controller<P, Fresh> {
@@ -471,26 +457,29 @@ impl<P: ConfigRegionAccess + Clone> Controller<P, Fresh> {
             session,
             smn,
             engines,
-            phase: Fresh,
         })
     }
 
     /// GLOBAL_CONFIG, EXT_ATTRIBUTES and TRANSFER_ASK, then SETUP_LINK
-    /// map: the ports as MPIO placed them ([`Self::ports`]), and each
+    /// map: the ports as MPIO placed them ([`MappedController::ports`]), and each
     /// physical bridge's devfn in the IOHC's remap registers.
-    pub async fn map(mut self, timer: &dyn Timer) -> Result<Controller<P, Mapped>, Error> {
-        self.session.submit(timer).await.map_err(Error::Session)?;
-        self.session.advance(timer).await.map_err(Error::Session)?;
-        let asks = self.session.asks().map_err(Error::Session)?;
-        let bindings = bind(&self.engines, asks)?;
-        pcie::remap(&self.smn, &remap(&bindings));
-        Ok(self.next(Mapped(bindings)))
+    pub async fn map(self, timer: &dyn Timer) -> Result<MappedController<P>, Error> {
+        let session = self.session.submit(timer).await.map_err(Error::Session)?;
+        let session = session.map(timer).await.map_err(Error::Session)?;
+        let ports = bind(&self.engines, session.asks())?;
+        pcie::remap(&self.smn, &remap(&ports));
+        let controller = Controller {
+            session,
+            smn: self.smn,
+            engines: self.engines,
+        };
+        Ok(MappedController { controller, ports })
     }
 }
 
-impl<P: ConfigRegionAccess> Controller<P, Mapped> {
+impl<P: ConfigRegionAccess> MappedController<P> {
     pub fn ports(&self) -> &[Binding] {
-        &self.phase.0
+        &self.ports
     }
 
     /// Each mapped port's registers and Data Link Feature straps (GPP0
@@ -500,37 +489,51 @@ impl<P: ConfigRegionAccess> Controller<P, Mapped> {
     /// board's, next. Also returns the ports whose DPC had triggered, as
     /// `(wrapper, port)`.
     pub async fn configure(
-        mut self,
+        self,
         timer: &dyn Timer,
-    ) -> Result<(Controller<P, Reset>, Vec<(u8, u8), MAX_PORTS>), Error> {
-        let mut order: Vec<&Binding, MAX_PORTS> = self.phase.0.iter().collect();
+    ) -> Result<(Controller<P, Perst>, Vec<(u8, u8), MAX_PORTS>), Error> {
+        let Controller {
+            mut session,
+            smn,
+            engines,
+        } = self.controller;
+        let mut order: Vec<&Binding, MAX_PORTS> = self.ports.iter().collect();
         order.sort_unstable_by_key(|b| (b.engine.wrapper, core::cmp::Reverse(b.local)));
         for b in order {
-            pcie::before_configure(&self.smn, b);
+            pcie::before_configure(&smn, b);
             for (wrapper, index, value) in pcie::dlf_straps(b) {
-                self.session
+                session = session
                     .write_strap(wrapper, index, value, timer)
                     .await
                     .map_err(Error::Session)?;
             }
         }
-        self.session.advance(timer).await.map_err(Error::Session)?;
-        let triggered = pcie::after_configure(&self.smn, &self.phase.0);
-        self.session.advance(timer).await.map_err(Error::Session)?;
-        Ok((self.next(Reset), triggered))
+        let session = session.configure(timer).await.map_err(Error::Session)?;
+        let triggered = pcie::after_configure(&smn, &self.ports);
+        let session = session.perst(timer).await.map_err(Error::Session)?;
+        let controller = Controller {
+            session,
+            smn,
+            engines,
+        };
+        Ok((controller, triggered))
     }
 }
 
-impl<P: ConfigRegionAccess> Controller<P, Reset> {
+impl<P: ConfigRegionAccess> Controller<P, Perst> {
     /// SETUP_LINK train and enumerate, then the trained ports.
     pub async fn train(
-        mut self,
+        self,
         timer: &dyn Timer,
     ) -> Result<(Controller<P, Trained>, Vec<Binding, MAX_PORTS>), Error> {
-        self.session.advance(timer).await.map_err(Error::Session)?;
-        let asks = self.session.asks().map_err(Error::Session)?;
-        let bindings = bind(&self.engines, asks)?;
-        Ok((self.next(Trained), bindings))
+        let session = self.session.train(timer).await.map_err(Error::Session)?;
+        let trained = bind(&self.engines, session.asks())?;
+        let controller = Controller {
+            session,
+            smn: self.smn,
+            engines: self.engines,
+        };
+        Ok((controller, trained))
     }
 }
 
