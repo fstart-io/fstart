@@ -329,6 +329,8 @@ register_bitfields![u32,
         IGNORE_FCH_COPY OFFSET(0) NUMBITS(1) [],
         ALINK_GATE OFFSET(1) NUMBITS(1) [],
         BP_X48M0_S0I3_DIS OFFSET(4) NUMBITS(1) [],
+        /// FchHuashanPei 0x09dc7b18 sets this for the first Matisse stepping.
+        USB_WORKAROUND OFFSET(19) NUMBITS(1) [],
         CG1_FBDIV_LOADEN OFFSET(25) NUMBITS(1) [],
         /// Applies the CG1 PLL settings; self-clearing.
         CG1_CFG_UPDATE_REQ OFFSET(30) NUMBITS(1) []
@@ -348,6 +350,10 @@ register_bitfields![u16,
     pub DecodeLow [
         SMBUS_ASF_IO OFFSET(4) NUMBITS(1) [],
         SMBUS_ASF_IO_BASE OFFSET(8) NUMBITS(8) []
+    ],
+    /// PMxBA, 16 bits: FCH::PM::SStateCtl.
+    pub SStateControl [
+        LONG_SLP_S3 OFFSET(0) NUMBITS(1) []
     ]
 ];
 
@@ -358,6 +364,8 @@ pub const PM_PCI_CONTROL: At<u32, PciControl::Register> = pm::at(0x08);
 pub const PM_0A: At<u8, Pm0a::Register> = pm::at(0x0a);
 pub const PM_0B: At<u8> = pm::at(0x0b);
 pub const PM_SERIAL_IRQ: At<u8, SerialIrq::Register> = pm::at(0x54);
+/// PMx59, 8 bits: RTC battery monitor off time in 4 ms increments.
+pub const PM_VRT_T2: At<u8> = pm::at(0x59);
 pub const PM_RTC_SHADOW: At<u8, RtcShadow::Register> = pm::at(0x5b);
 pub const PM_RTC_EXT_INDEX: At<u8> = pm::at(0x5e);
 pub const PM_RTC_EXT_DATA: At<u8> = pm::at(0x5f);
@@ -372,6 +380,7 @@ pub const PM_ACPI_PMA_CNT: At<u16> = pm::at(0x6c);
 pub const PM_ACPI_PM2_CNT: At<u16> = pm::at(0x6e);
 pub const PM_ACPI_CONFIG: At<u8, AcpiConfig::Register> = pm::at(0x74);
 pub const PM_ACPI_CONFIG_HIGH: At<u8, AcpiConfigHigh::Register> = pm::at(0x75);
+pub const PM_S_STATE_CONTROL: At<u16, SStateControl::Register> = pm::at(0xba);
 pub const PM_RESET_CONTROL1: At<u8, ResetControl1::Register> = pm::at(0xbe);
 pub const PM_S5_RESET_STATUS: At<u8, S5ResetStatus::Register> = pm::at(0xc0);
 /// PMxC8 FCH::PM::Misc.

@@ -3,12 +3,12 @@
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 
 use super::sci_map;
-use crate::cpu::Silicon;
 use crate::fch::acpimmio::{
-    self, AoacDevice, GPIO, IOMUX, MISC, PM, PM_ACPI_CONFIG, PM_DECODE, PM_RTC_SHADOW,
-    PM_S5_RESET_STATUS, PM_SD_CONTROL, PM_SD_ENABLE, RtcShadow,
+    self, GPIO, IOMUX, MISC, PM, PM_ACPI_CONFIG, PM_DECODE, PM_RTC_SHADOW, PM_S5_RESET_STATUS,
+    RtcShadow,
 };
 use crate::fch::{FchHw, alink, uart};
+use crate::fch::{Huashan, Sp3};
 use crate::window::{Window, apply, update};
 
 /// What the platform does when AC power returns (PMx5B, FCH_SP3 §8).
@@ -80,30 +80,22 @@ pub struct EnvPolicy {
 ///
 /// Returns whether the reference clock now spreads; `None` on Naples,
 /// whose clock generator table always spreads it.
-pub fn hw_acpi_pre<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) -> Option<bool> {
+pub fn hw_acpi_pre<H: FchHw>(hw: &H, version: Sp3, policy: &EnvPolicy) -> Option<bool> {
+    let table = sci_map(version);
     let acpi = hw.acpi();
-    if generation == Silicon::Zp {
+    if version == Sp3::Zp {
         update::<u8, _>(acpi, PM + 0xCC, 0x04, 0x03);
     }
-    // AcpiCfg: DecEnAcpi, GblEnEn, RtcEnEn, TmrEnEn.
-    acpi.write8(PM_ACPI_CONFIG.offset, 0x17);
-    if generation != Silicon::Zp {
-        acpi.write8(PM_ACPI_CONFIG.offset + 2, 0x06);
-    }
-    // AcpiCfg[29] RtcWakeAlarm off.
-    update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x20, 0);
-    update::<u8, _>(acpi, PM + 0xBA, 0, 0x08);
-    update::<u8, _>(acpi, PM + 0xBC, 0, 0x02);
-    apply(acpi, sci_map(generation));
-    match generation {
-        Silicon::Zp => {
+    program_pre_acpi(acpi, table, version != Sp3::Zp, 0, 0);
+    match version {
+        Sp3::Zp => {
             apply(acpi, super::super::tables::CLOCK_GEN_NAPLES);
             None
         }
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+        Sp3::Huashan(_) => {
             // PMxC0 byte: write-1-to-clear ThermalTrip.
             acpi.write8(PM_S5_RESET_STATUS.offset, 0x01);
-            if generation == Silicon::Ssp {
+            if version == Sp3::Huashan(Huashan::Ssp) {
                 acpi.reg::<u16, ()>(PM + 0x3C).set(0x0E80);
             }
             acpi.write8(PM + 0x70, 0x01);
@@ -112,39 +104,54 @@ pub fn hw_acpi_pre<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) ->
     }
 }
 
+pub(crate) fn program_pre_acpi(
+    acpi: &impl Window,
+    table: &[crate::window::Op],
+    program_ext_control: bool,
+    pm_ba_clear: u8,
+    pm_bc_clear: u8,
+) {
+    // AcpiCfg: DecEnAcpi, GblEnEn, RtcEnEn, TmrEnEn.
+    acpi.write8(PM_ACPI_CONFIG.offset, 0x17);
+    if program_ext_control {
+        acpi.write8(PM_ACPI_CONFIG.offset + 2, 0x06);
+    }
+    // AcpiCfg[29] RtcWakeAlarm off.
+    update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x20, 0);
+    update::<u8, _>(acpi, PM + 0xBA, pm_ba_clear, 0x08);
+    update::<u8, _>(acpi, PM + 0xBC, pm_bc_clear, 0x02);
+    apply(acpi, table);
+}
+
 /// af50: HW ACPI env: SMBus function IDs, PM and decode bits, AC-loss
 /// policy, HPET.
-pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) {
+pub fn hw_acpi<H: FchHw>(hw: &H, version: Sp3, policy: &EnvPolicy) {
     let acpi = hw.acpi();
     // D14F0x10/x11 (SMBus function; ZP leaves them 0). Unnamed.
-    let smbus = hw.smbus();
-    let (b10, b11) = match generation {
-        Silicon::Zp => (0, 0),
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => (1, 6),
+    let (b10, b11) = match version {
+        Sp3::Zp => (0, 0),
+        Sp3::Huashan(_) => (1, 6),
     };
-    smbus.write8(0x10, b10);
-    smbus.write8(0x11, b11);
+    smbus_function(hw, b10, b11);
     update::<u8, _>(acpi, PM + 0xED, 0, 0x02);
     update::<u8, _>(acpi, PM + 0xBB, 0x40, 0);
     // AcpiCfg[31:24]: PcieNative, WakePinAsGevent on; PcieWakMask (ZP also
     // RstUSBS5) off.
-    match generation {
-        Silicon::Zp => update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x23, 0x08),
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
-            update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x22, 0x09)
-        }
+    match version {
+        Sp3::Zp => update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x23, 0x08),
+        Sp3::Huashan(_) => update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x22, 0x09),
     }
     // PMx02 [4:3]/[2] (Milan does this in ResetHwAcpi).
-    if generation != Silicon::Gn {
+    if version != Sp3::Huashan(Huashan::Gn) {
         update::<u8, _>(acpi, PM + 0x02, 0x18, 0x04);
     }
-    if generation == Silicon::Zp {
+    if version == Sp3::Zp {
         update::<u8, _>(acpi, PM + 0x81, 0, 0x18);
         acpi.write8(PM + 0x94, 0x01);
         update::<u8, _>(acpi, PM + 0x83, 0x01, 0x20);
     }
     update::<u8, _>(acpi, MISC + 0x6E, 0, 0xA0);
-    if generation != Silicon::Zp {
+    if version != Sp3::Zp {
         // GPIO 120 pull-up on, pull-down off.
         update::<u32, _>(acpi, GPIO + 4 * 120, 1 << 21, 1 << 20);
     }
@@ -156,31 +163,42 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) {
     // after the same task on Huashan, so the low byte's other bits are kept
     // here (FCH_SP3 §3.2 af50, open item).
     update::<u8, _>(acpi, PM_DECODE.offset, 0, 0x40);
-    let (clear, set) = match generation {
-        Silicon::Gn => (0x2018_F400, 0x0004_0B40),
-        Silicon::Ssp | Silicon::Zp | Silicon::Mts | Silicon::Vmr => (0x0018_F400, 0x2004_0B40),
+    let (clear, set) = match version {
+        Sp3::Huashan(Huashan::Gn) => (0x2018_F400, 0x0004_0B40),
+        Sp3::Huashan(Huashan::Ssp) | Sp3::Zp => (0x0018_F400, 0x2004_0B40),
     };
     update::<u32, _>(acpi, PM_DECODE.offset, clear, set);
-    uart::env(hw);
-    // IOMUX 59h = 1 (pin 89 function 1).
-    acpi.write8(IOMUX + 0x59, 1);
-    if generation != Silicon::Zp {
+    uart_and_mux(hw);
+    if version != Sp3::Zp {
         alink::modify(hw.io(), alink::MISC_CTL, 1 << 3, 0);
     }
 }
 
+pub(crate) fn smbus_function(hw: &impl FchHw, b10: u8, b11: u8) {
+    let smbus = hw.smbus();
+    smbus.write8(0x10, b10);
+    smbus.write8(0x11, b11);
+}
+
+pub(crate) fn uart_and_mux(hw: &impl FchHw) {
+    uart::env(hw);
+    // IOMUX 59h = 1 (pin 89 function 1).
+    hw.acpi().write8(IOMUX + 0x59, 1);
+}
+
 /// af55: legacy SD off; Huashan also sets SMN 13D0004C/13E0004C bit 4
 /// (the xHCI strap/SSID lock of both USB controllers, am4-re).
-pub fn sd<H: FchHw>(hw: &H, generation: Silicon) {
-    let acpi = hw.acpi();
-    update::<u8, _>(acpi, PM_SD_CONTROL.offset, 0x40, 0);
-    update::<u8, _>(acpi, PM_SD_ENABLE.offset, 0x01, 0);
-    acpimmio::aoac_power(acpi, AoacDevice::SD, false);
-    if generation != Silicon::Zp {
+pub fn sd<H: FchHw>(hw: &H, version: Sp3) {
+    acpimmio::legacy_sd_off(hw.acpi());
+    let locks: &[u32] = match version {
+        Sp3::Zp => &[],
+        Sp3::Huashan(_) => &[0x13d0_004c, 0x13e0_004c],
+    };
+    if !locks.is_empty() {
         let smn = hw.smn_window();
-        [0x13D0_004C, 0x13E0_004C]
-            .into_iter()
-            .for_each(|r| update::<u32, _>(&smn, r, 0, 0x10));
+        for &reg in locks {
+            update::<u32, _>(&smn, reg, 0, 0x10);
+        }
     }
 }
 
@@ -195,10 +213,10 @@ mod tests {
         hw.acpi.put(PM, 4, 0x2004_0bf7);
         hw.acpi.put(MISC + 0x08, 4, 1);
         assert_eq!(
-            hw_acpi_pre(&hw, Silicon::Gn, &EnvPolicy::default()),
+            hw_acpi_pre(&hw, Sp3::Huashan(Huashan::Gn), &EnvPolicy::default()),
             Some(false)
         );
-        hw_acpi(&hw, Silicon::Gn, &EnvPolicy::default());
+        hw_acpi(&hw, Sp3::Huashan(Huashan::Gn), &EnvPolicy::default());
         assert_eq!(hw.acpi.get(MISC + 0x08, 4), 0, "spread off by default");
         assert_eq!(hw.acpi.get(MISC + 0x10, 4), 1 << 29);
         assert_eq!(hw.acpi.get(PM, 4), 0x0004_0bf7);
@@ -215,7 +233,7 @@ mod tests {
         let hw = fch();
         hw_acpi(
             &hw,
-            Silicon::Ssp,
+            Sp3::Huashan(Huashan::Ssp),
             &EnvPolicy {
                 power_fail: PowerFailState::Previous,
                 ..EnvPolicy::default()
@@ -235,7 +253,10 @@ mod tests {
         let hw = fch();
         hw.acpi.put(MISC + 0x82, 1, 0x02);
         hw.acpi.put(MISC + 0x10, 4, 1);
-        assert_eq!(hw_acpi_pre(&hw, Silicon::Ssp, &on), Some(true));
+        assert_eq!(
+            hw_acpi_pre(&hw, Sp3::Huashan(Huashan::Ssp), &on),
+            Some(true)
+        );
         let misc: Vec<(u32, u32)> = hw
             .acpi
             .writes()
@@ -247,14 +268,17 @@ mod tests {
 
         let external = fch();
         external.acpi.put(MISC + 0x08, 4, 1);
-        assert_eq!(hw_acpi_pre(&external, Silicon::Ssp, &on), Some(false));
+        assert_eq!(
+            hw_acpi_pre(&external, Sp3::Huashan(Huashan::Ssp), &on),
+            Some(false)
+        );
         assert_eq!(external.acpi.get(MISC + 0x08, 4), 0);
     }
 
     #[test]
     fn sd_off_and_xhci_lock() {
         let hw = fch();
-        sd(&hw, Silicon::Ssp);
+        sd(&hw, Sp3::Huashan(Huashan::Ssp));
         assert_eq!(crate::fch::model::smn(&hw.pci, 0, 0x13e0_004c), 0x10);
         assert_eq!(hw.acpi.writes_to(0x1e72), vec![0]);
     }

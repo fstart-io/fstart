@@ -1,23 +1,22 @@
-//! The four IOD SATA (AHCI) controllers of Rome and Milan (FCH_SP3 §3.1
-//! af47, §3.2 af57, §3.3 af77).
+//! Huashan SATA (AHCI): PEI af47, DXE af57 and ReadyToBoot af77.
+//! SSP/GN have four controllers; the client I/O dies have two.
 //!
 //! Controller `c` is at SMN `0310_0000h + 0x10_0000·c` (control registers;
 //! AHCI ABAR at `+0x1000`), its PHY group gate at [`PHY_GATE`]\[c\], its NBIF
-//! function straps at [`nbif`]. All accesses are on the socket's SMN, so the
-//! same code serves socket 1.
+//! function straps at [`nbif`] on SSP/GN, or IOHC window 3 on the client.
+//! All accesses are on the socket's SMN.
 
 use fstart_core::services::{TimerDelay, poll_tries};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
-use crate::cpu::Silicon;
+use crate::fch::Huashan;
 use crate::fch::gpio::{self, Pad, Pin, Pull};
 use crate::fch::{FchHw, irq};
 use crate::nbio::nbif::func_strap0;
 use crate::window::{Window, update};
 
 pub const CONTROLLERS: usize = 4;
-
 /// Control block of controller `c`.
 pub const fn base(c: usize) -> u32 {
     0x0310_0000 + 0x10_0000 * c as u32
@@ -45,7 +44,7 @@ pub const fn nbif(c: usize) -> u32 {
 
 /// Registers of the control block (offsets from [`base`]) and of the AHCI
 /// block (from [`abar`]).
-mod reg {
+pub(super) mod reg {
     pub const CONTROL: u32 = 0x0000;
     pub const PORT_CONTROL: u32 = 0x0004;
     pub const CTL_0008: u32 = 0x0008;
@@ -66,6 +65,7 @@ mod reg {
         0x100 + 0x80 * n
     }
     pub const PX_IS: u32 = 0x10;
+    pub const PX_CMD: u32 = 0x18;
     pub const PX_SSTS: u32 = 0x28;
     pub const PX_SCTL: u32 = 0x2C;
     pub const PX_SERR: u32 = 0x30;
@@ -80,7 +80,7 @@ register_bitfields![u32,
 const EM_TM: u32 = 1 << 8;
 /// SATA control unlock / lock bits (`ABAR+0x800`: bit 0 write enable,
 /// bits 23:16 port disable).
-const UNLOCK: u32 = 1;
+pub(super) const UNLOCK: u32 = 1;
 
 /// One controller's policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +93,27 @@ pub struct Controller {
     pub keep_ports: u8,
     /// SGPIO enclosure management with these pads (board policy).
     pub sgpio: Option<&'static [Pad]>,
+}
+
+/// The attached-port policy of an enabled controller, shared by Huashan layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ports {
+    /// External/hot-plug ports (ESP), retained at handoff.
+    pub esp_ports: u8,
+    /// Internal wired ports retained even when their link is down.
+    pub keep_ports: u8,
+    /// Board pads for SGPIO enclosure management, if fitted.
+    pub sgpio: Option<&'static [Pad]>,
+}
+
+impl Controller {
+    const fn ports(&self) -> Ports {
+        Ports {
+            esp_ports: self.esp_ports,
+            keep_ports: self.keep_ports,
+            sgpio: self.sgpio,
+        }
+    }
 }
 
 /// The donor sets all IOMUX functions first, then the pulls.
@@ -185,18 +206,18 @@ impl SataPolicy {
 /// on the disabled branch, and `ffd3f17a` ungates controller 3 when enabled.
 /// Rome retains the donor's enabled-only reset and three-gate sequence.
 /// This startup step does not enable NBIF functions; env applies policy.
-pub fn reset<H: FchHw>(hw: &H, generation: Silicon, policy: &SataPolicy) {
+pub fn reset<H: FchHw>(hw: &H, version: Huashan, policy: &SataPolicy) {
     let smn = hw.smn_window();
     UNUSED_PHY.iter().for_each(|&r| {
         smn.reg::<u32, PHY_POWER::Register>(r)
             .modify(PHY_POWER::POWER_DOWN.val(7));
     });
     for (c, controller) in policy.controllers.iter().enumerate() {
-        if controller.enabled || generation == Silicon::Gn {
+        if controller.enabled || version == Huashan::Gn {
             smn.reg::<u32, RESET_CONTROL::Register>(base(c) + reg::CONTROL)
                 .modify(RESET_CONTROL::RESET::CLEAR);
         }
-        if controller.enabled && (c < 3 || generation == Silicon::Gn) {
+        if controller.enabled && (c < 3 || version == Huashan::Gn) {
             smn.reg::<u32, PHY_POWER::Register>(PHY_GATE[c])
                 .modify(PHY_POWER::POWER_DOWN.val(0));
         }
@@ -204,9 +225,9 @@ pub fn reset<H: FchHw>(hw: &H, generation: Silicon, policy: &SataPolicy) {
 }
 
 /// Put controller `c` in reset and power its PHY down.
-pub fn disable<H: FchHw>(hw: &H, generation: Silicon, c: usize) {
+pub fn disable<H: FchHw>(hw: &H, version: Huashan, c: usize) {
     let smn = hw.smn_window();
-    let clear = if generation == Silicon::Gn {
+    let clear = if version == Huashan::Gn {
         0x0100_000E
     } else {
         0
@@ -216,19 +237,38 @@ pub fn disable<H: FchHw>(hw: &H, generation: Silicon, c: usize) {
     update::<u32, _>(&smn, PHY_GATE[c], 0, 7);
 }
 
-/// Clear the port control bits 0..7 one by one, as the donor does.
-fn clear_port_control<W: Window>(smn: &W, c: usize) {
-    (0..8).for_each(|i| update::<u32, _>(smn, base(c) + reg::PORT_CONTROL, (2 << i) - 1, 0));
+/// Register differences in the common AHCI environment program.
+pub(super) struct EnvProgram {
+    pub port_clear_masks: [u32; 8],
+    pub control_clear_masks: [u32; 4],
+    pub misc_810: (u32, u32),
+    pub empty_esp_fc: (u32, u32),
+    pub empty_esp_810: (u32, u32),
+    pub lock: (u32, u32),
+}
+
+impl EnvProgram {
+    fn server(version: Huashan) -> Self {
+        let misc_810 = match version {
+            Huashan::Ssp => (0, 0x0200_c304),
+            Huashan::Gn => (0x4300, 0x0200_8004),
+        };
+        Self {
+            port_clear_masks: core::array::from_fn(|i| (2 << i) - 1),
+            control_clear_masks: [0x5, 0xd, 0xf, 0x0100_000f],
+            misc_810,
+            empty_esp_fc: (0x0818_0000, 0x0400_0c02),
+            empty_esp_810: (misc_810.0 | 1 << 29, misc_810.1),
+            lock: (0xff_0001, 0x2000),
+        }
+    }
 }
 
 /// Program the ESP (external port) masks.
-fn esp<W: Window>(smn: &W, generation: Silicon, c: usize, ports: u8) {
+fn esp<W: Window>(smn: &W, program: &EnvProgram, c: usize, ports: u8) {
     let a = abar(c);
     let esp = u32::from(ports);
-    let r810 = match generation {
-        Silicon::Gn => (0x4300, 0x0200_8004),
-        _ => (0, 0x0200_C304),
-    };
+    let r810 = program.misc_810;
     if esp != 0 {
         update::<u32, _>(smn, a + reg::ESP_F8, esp, 0xFF00_0000);
         update::<u32, _>(
@@ -241,8 +281,10 @@ fn esp<W: Window>(smn: &W, generation: Silicon, c: usize, ports: u8) {
         update::<u32, _>(smn, a + reg::MISC_810, r810.0, r810.1 | 1 << 29);
     } else {
         update::<u32, _>(smn, a + reg::ESP_F8, 0x00FF_00FF, 0xFF00_0000);
-        update::<u32, _>(smn, a + reg::ESP_FC, 0x0818_0000, 0x0400_0C02);
-        update::<u32, _>(smn, a + reg::MISC_810, r810.0 | 1 << 29, r810.1);
+        let (clear, set) = program.empty_esp_fc;
+        update::<u32, _>(smn, a + reg::ESP_FC, clear, set);
+        let (clear, set) = program.empty_esp_810;
+        update::<u32, _>(smn, a + reg::MISC_810, clear, set);
     }
 }
 
@@ -266,61 +308,74 @@ fn sgpio<H: FchHw>(hw: &H, smn: &impl Window, c: usize, pads: &[Pad]) -> bool {
 
 /// DXE af57 on one socket. Returns `false` if an SGPIO message timed out
 /// (the controller is still usable).
-pub fn env<H: FchHw>(hw: &H, generation: Silicon, policy: &SataPolicy) -> bool {
-    let smn = hw.smn_window();
+pub fn env<H: FchHw>(hw: &H, version: Huashan, policy: &SataPolicy) -> bool {
+    let program = EnvProgram::server(version);
     let mut sgpio_ok = true;
     for (c, ctl) in policy.controllers.iter().enumerate() {
         if !ctl.enabled {
-            disable(hw, generation, c);
+            disable(hw, version, c);
             continue;
         }
-        let a = abar(c);
-        clear_port_control(&smn, c);
-        update::<u32, _>(&smn, a + reg::LOCK, 0, UNLOCK);
-        [0x5, 0xD, 0xF, 0x0100_000F]
-            .into_iter()
-            .for_each(|clear| update::<u32, _>(&smn, base(c) + reg::CONTROL, clear, 0));
-        update::<u32, _>(&smn, a + reg::ESP_FC, 0x0808_0000, 0x0400_0C02);
-        update::<u32, _>(&smn, a + reg::ESP_F8, 0, 0xFF00_0000);
-        update::<u32, _>(&smn, a + reg::GHC_24, 1, 0);
-        match generation {
-            Silicon::Gn => update::<u32, _>(&smn, a + reg::MISC_810, 0x4300, 0x0200_8004),
-            _ => update::<u32, _>(&smn, a + reg::MISC_810, 0, 0x0200_C304),
-        }
-        update::<u32, _>(&smn, a + reg::MISC_814, 0, 0x4000_01E0);
-        update::<u32, _>(&smn, a + reg::LOCK, 0, 0x2001);
-        update::<u32, _>(&smn, nbif(c) + 0x0C, 0, 0x4_0000);
-        update::<u32, _>(&smn, a + reg::LOCK, 0xFF_0000, 0x2001);
-        update::<u32, _>(&smn, a + reg::MISC_804, 0, 0x40_0000);
-        esp(&smn, generation, c, ctl.esp_ports);
-        // Clear SError and pending interrupts of all eight ports.
-        (0..8).for_each(|n| {
-            let p = a + reg::port(n);
-            smn.write32(p + reg::PX_SERR, 0xFFFF_FFFF);
-            let is = smn.reg::<u32, ()>(p + reg::PX_IS);
-            is.set(is.get());
-        });
-        if let Some(pads) = ctl.sgpio {
-            sgpio_ok &= sgpio(hw, &smn, c, pads);
-        }
-        if c == 0 {
-            // Controller 0 only: DevSleep pads 5/6 back to GPIO, DevSlp off,
-            // and the identity port map (ABAR+0x88C + 0x20n [10:8] = n).
-            hw.acpi().write8(crate::fch::acpimmio::IOMUX + 5, 0);
-            update::<u32, _>(&smn, a + reg::DEVSLP, 0x100, 0);
-            update::<u32, _>(&smn, a + reg::DEVSLP, 0x110, 0);
-            hw.acpi().write8(crate::fch::acpimmio::IOMUX + 6, 0);
-            update::<u32, _>(&smn, a + reg::DEVSLP, 0x310, 0);
-            update::<u32, _>(&smn, a + reg::DEVSLP, 0x310, 0);
-            (0..8)
-                .for_each(|n| update::<u32, _>(&smn, a + reg::PORT_MAP + 0x20 * n, 0x700, n << 8));
-        }
-        // AHCI class code and device ID straps, then lock.
-        smn.write32(nbif(c) + 0x34, 0x0001_0601);
-        update::<u32, _>(&smn, nbif(c), 0x86FE, 0x7901);
-        update::<u32, _>(&smn, a + reg::LOCK, 0xFF_0001, 0x2000);
+        sgpio_ok &= env_controller(hw, &program, c, nbif(c), ctl.ports(), None);
     }
     irq::update(hw.io(), irq::MISC, 0, 0xF0);
+    sgpio_ok
+}
+
+pub(super) fn env_controller(
+    hw: &impl FchHw,
+    program: &EnvProgram,
+    c: usize,
+    strap: u32,
+    ports: Ports,
+    ssid: Option<(u32, u32)>,
+) -> bool {
+    let smn = hw.smn_window();
+    let a = abar(c);
+    for clear in program.port_clear_masks {
+        update::<u32, _>(&smn, base(c) + reg::PORT_CONTROL, clear, 0);
+    }
+    update::<u32, _>(&smn, a + reg::LOCK, 0, UNLOCK);
+    for clear in program.control_clear_masks {
+        update::<u32, _>(&smn, base(c) + reg::CONTROL, clear, 0);
+    }
+    update::<u32, _>(&smn, a + reg::ESP_FC, 0x0808_0000, 0x0400_0C02);
+    update::<u32, _>(&smn, a + reg::ESP_F8, 0, 0xFF00_0000);
+    update::<u32, _>(&smn, a + reg::GHC_24, 1, 0);
+    let r810 = program.misc_810;
+    update::<u32, _>(&smn, a + reg::MISC_810, r810.0, r810.1);
+    update::<u32, _>(&smn, a + reg::MISC_814, 0, 0x4000_01E0);
+    update::<u32, _>(&smn, a + reg::LOCK, 0, 0x2001);
+    update::<u32, _>(&smn, strap + 0x0C, 0, 0x4_0000);
+    update::<u32, _>(&smn, a + reg::LOCK, 0xFF_0000, 0x2001);
+    update::<u32, _>(&smn, a + reg::MISC_804, 0, 0x40_0000);
+    esp(&smn, program, c, ports.esp_ports);
+    // Clear SError and pending interrupts of all eight ports.
+    (0..8).for_each(|n| {
+        let p = a + reg::port(n);
+        smn.write32(p + reg::PX_SERR, 0xFFFF_FFFF);
+        let is = smn.reg::<u32, ()>(p + reg::PX_IS);
+        is.set(is.get());
+    });
+    let sgpio_ok = ports.sgpio.is_none_or(|pads| sgpio(hw, &smn, c, pads));
+    if c == 0 {
+        // Controller 0 only: DevSleep pads 5/6 back to GPIO, DevSlp off,
+        // and the identity port map (ABAR+0x88C + 0x20n [10:8] = n).
+        hw.acpi().write8(crate::fch::acpimmio::IOMUX + 5, 0);
+        update::<u32, _>(&smn, a + reg::DEVSLP, 0x100, 0);
+        update::<u32, _>(&smn, a + reg::DEVSLP, 0x110, 0);
+        hw.acpi().write8(crate::fch::acpimmio::IOMUX + 6, 0);
+        update::<u32, _>(&smn, a + reg::DEVSLP, 0x310, 0);
+        update::<u32, _>(&smn, a + reg::DEVSLP, 0x310, 0);
+        (0..8).for_each(|n| update::<u32, _>(&smn, a + reg::PORT_MAP + 0x20 * n, 0x700, n << 8));
+    }
+    // AHCI class code and device ID straps, then lock.
+    smn.write32(strap + 0x34, 0x0001_0601);
+    update::<u32, _>(&smn, strap, 0x86FE, 0x7901);
+    if let Some((address, value)) = ssid {
+        smn.write32(address, value);
+    }
+    update::<u32, _>(&smn, a + reg::LOCK, program.lock.0, program.lock.1);
     sgpio_ok
 }
 
@@ -341,7 +396,7 @@ pub fn late<H: FchHw>(hw: &H, policy: &SataPolicy) {
         update::<u32, _>(&smn, a + reg::PI, 0, u32::from(ctl.keep_ports));
         for n in (0..8).filter(|n| retained & (1 << n) == 0) {
             let p = a + reg::port(n);
-            if smn.read32(p + reg::PX_SSTS) & 0xF == 3 {
+            if port_present(&smn, a, n) {
                 continue;
             }
             update::<u32, _>(&smn, p + reg::PX_SCTL, 0xB, 0x4);
@@ -349,17 +404,35 @@ pub fn late<H: FchHw>(hw: &H, policy: &SataPolicy) {
             update::<u32, _>(&smn, a + reg::LOCK, 0xFF_0000, disabled << 16 | 0x2001);
             update::<u32, _>(&smn, a + reg::PI, disabled, 0);
         }
-        let pi = smn.reg::<u32, ()>(a + reg::PI);
-        if pi.get() & 0xFF == 0 {
-            update::<u32, _>(&smn, a + reg::PI, 0xFE, 1);
-        }
-        let ports = (pi.get() & 0xFF).count_ones().max(1);
-        update::<u32, _>(&smn, a + reg::CAP, 0x1F, ports - 1);
+        finish_port_count(&smn, a, |smn, _| smn.read32(a + reg::PI) & 0xff);
         // Control 0x0008: the donor writes back what it reads.
         let r = smn.reg::<u32, ()>(base(c) + reg::CTL_0008);
         r.set(r.get());
         update::<u32, _>(&smn, a + reg::LOCK, UNLOCK, 0x2000);
     }
+}
+
+pub(super) fn port_present(smn: &impl Window, ahci: u32, port: u32) -> bool {
+    smn.read32(ahci + reg::port(port) + reg::PX_SSTS) & 0xf == 3
+}
+
+/// The server reads PI back after seeding port zero; the client counts
+/// the first read and treats zero as a one-port controller.
+pub(super) fn finish_port_count<W: Window>(
+    smn: &W,
+    ahci: u32,
+    read_pi: impl FnOnce(&W, u32) -> u32,
+) {
+    let pi = smn.read32(ahci + reg::PI) & 0xff;
+    if pi == 0 {
+        update::<u32, _>(smn, ahci + reg::PI, 0xfe, 1);
+    }
+    update::<u32, _>(
+        smn,
+        ahci + reg::CAP,
+        0x1f,
+        read_pi(smn, pi).count_ones().max(1) - 1,
+    );
 }
 
 #[cfg(test)]
@@ -370,7 +443,7 @@ mod tests {
     #[test]
     fn reset_rome_default() {
         let hw = fch();
-        reset(&hw, Silicon::Ssp, &SataPolicy::socket0());
+        reset(&hw, Huashan::Ssp, &SataPolicy::socket0());
         let w = smn_writes(&hw.pci, 0);
         let addrs: Vec<u32> = w.iter().map(|w| w.0).collect();
         // FCH_SP3 §3.1 af47 SSP order (gate writes may repeat).
@@ -389,7 +462,7 @@ mod tests {
             hw.pci.0.borrow_mut().smn.insert((0, base(c)), 0xa5a5_0001);
             hw.pci.0.borrow_mut().smn.insert((0, gate), 0x5a5a_0007);
         }
-        reset(&hw, Silicon::Gn, &policy);
+        reset(&hw, Huashan::Gn, &policy);
         for (c, &gate) in PHY_GATE.iter().enumerate() {
             assert_eq!(smn(&hw.pci, 0, base(c)), 0xa5a5_0000);
             assert_eq!(
@@ -397,7 +470,7 @@ mod tests {
                 if c == 3 { 0x5a5a_0000 } else { 0x5a5a_0007 }
             );
         }
-        assert!(env(&hw, Silicon::Gn, &policy));
+        assert!(env(&hw, Huashan::Gn, &policy));
         for (c, &gate) in PHY_GATE.iter().enumerate().take(3) {
             assert_eq!(smn(&hw.pci, 0, base(c)) & 0x801, 0x801);
             assert_eq!(smn(&hw.pci, 0, gate) & 7, 7);
@@ -428,7 +501,7 @@ mod tests {
         let mut policy = SataPolicy::socket0();
         policy.controllers[0].enabled = false;
         policy.controllers[1].enabled = false;
-        assert!(env(&hw, Silicon::Ssp, &policy));
+        assert!(env(&hw, Huashan::Ssp, &policy));
         assert_eq!(smn(&hw.pci, 0, nbif(2) + 0x34), 0x10601);
         assert_eq!(smn(&hw.pci, 0, abar(2) + reg::ESP_F8), 0xff00_0000);
         assert_eq!(smn(&hw.pci, 0, base(3)), 0x801);
@@ -449,7 +522,7 @@ mod tests {
             keep_ports: 0xff,
             sgpio: None,
         };
-        assert!(env(&hw, Silicon::Gn, &policy));
+        assert!(env(&hw, Huashan::Gn, &policy));
         late(&hw, &policy);
         assert_eq!(smn(&hw.pci, 0, abar(1) + reg::PI), 0xff);
         assert_eq!(smn(&hw.pci, 0, abar(1) + reg::CAP) & 0x1f, 7);
@@ -466,7 +539,7 @@ mod tests {
         policy.controllers[1].enabled = false;
         policy.controllers[2].enabled = false;
         // EM_CTL never clears TM in the model: the first message times out.
-        assert!(!env(&hw, Silicon::Gn, &policy));
+        assert!(!env(&hw, Huashan::Gn, &policy));
         assert_eq!(hw.acpi.get(0xd0a, 1), 2);
         assert_eq!(smn(&hw.pci, 0, abar(0) + 0x50c), 0x20);
         assert_eq!(smn(&hw.pci, 0, abar(0) + reg::MISC_810), 0x2200_8004);

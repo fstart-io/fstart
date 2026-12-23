@@ -137,7 +137,13 @@ pub const fn dxio(generation: Generation) -> DxioPolicy {
 /// to Gen1). The Milan half has no OEM USB platform table in its PEI PCD DB
 /// and keeps `USB_CONFIG_MILAN`'s `force_gen1 = 0`.
 pub const fn usb(generation: Generation, socket: u8) -> UsbPolicy {
-    let base = UsbPolicy::default_for(generation.silicon(), socket);
+    use fstart_driver_amd::fch::Huashan;
+    let version = match generation {
+        // The board takes no Naples.
+        Generation::Rome | Generation::Naples => Huashan::Ssp,
+        Generation::Milan => Huashan::Gn,
+    };
+    let base = UsbPolicy::default_for(version, socket);
     match (generation, socket) {
         (Generation::Rome, 0) => UsbPolicy {
             usb2_phy: Some([Phy2::DEFAULT; 4]),

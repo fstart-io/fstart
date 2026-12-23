@@ -8,10 +8,19 @@
 use fstart_driver_i2c::designware::{Speed, Timing};
 
 use fstart_pci::PciAddress;
+use tock_registers::interfaces::Writeable;
 
 use super::FchHw;
 use super::acpimmio::{self, AoacDevice};
 use crate::fch::gpio::{self, Pad, Pin};
+use crate::window::{At, Window};
+
+/// SMBusx0E, 8 bits: divisor of the host SMBus serial clock.
+const CLOCK_DIVIDER: At<u8> = acpimmio::smbus::at(0x0e);
+
+pub(crate) fn set_clock_divider(acpi: &impl Window, divider: u8) {
+    acpi.at(CLOCK_DIVIDER).set(divider);
+}
 
 /// The SMBus function.
 pub fn function() -> PciAddress {

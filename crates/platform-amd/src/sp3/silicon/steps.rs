@@ -254,21 +254,22 @@ pub fn fch_reset(
     generation: Silicon,
     policy: &Policy,
 ) -> Result<bool, &'static str> {
-    use fch::tasks::reset;
-    reset::prelim(fch, generation);
+    use fch::{Sp3, tasks::reset};
+    let version = Sp3::try_from(generation).step("FCH version")?;
+    reset::prelim(fch, version);
     reset::ab_bar(fch);
-    fch::spi::reset(fch, generation, &fch::spi::SpiPolicy::default());
-    reset::hw_acpi(fch, generation);
-    match generation {
-        Silicon::Zp => fstart_driver_amd::fch::taishan::sata::reset(
+    fch::spi::reset(fch, version, &fch::spi::SpiPolicy::default());
+    reset::hw_acpi(fch, version);
+    match version {
+        Sp3::Zp => fstart_driver_amd::fch::taishan::sata::reset(
             &fch.smn(),
             &mut fstart_core::services::TimerDelay(fch.timer()),
         ),
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
-            fstart_driver_amd::fch::huashan::sata::reset(fch, generation, &policy.sata[0])
+        Sp3::Huashan(version) => {
+            fstart_driver_amd::fch::huashan::sata::reset(fch, version, &policy.sata[0])
         }
     }
-    fch::lpc::reset(fch, generation);
+    fch::lpc::reset(fch, version);
     reset::espi(fch, false);
     Ok(reset::resume_sleep_type(fch) == 3)
 }
@@ -341,23 +342,21 @@ fn phys_addr_bits(generation: Silicon, smee: bool) -> u8 {
 }
 
 /// FCH env (DXE) tasks on socket 0 (FCH_SP3 §2.2).
-pub fn fch_env(ctx: &Ctx) {
+pub fn fch_env(ctx: &Ctx) -> Result<(), &'static str> {
     use fch::tasks::env;
-    let (fch, generation) = (&ctx.fch, ctx.generation);
-    if let Some(on) = env::hw_acpi_pre(fch, generation, &ctx.policy.fch_env) {
+    let fch = &ctx.fch;
+    let version = fch::Sp3::try_from(ctx.generation).step("FCH version")?;
+    if let Some(on) = env::hw_acpi_pre(fch, version, &ctx.policy.fch_env) {
         fstart_log::info!(
             "fch: PCIe reference clock spread {}",
             if on { "on" } else { "off" }
         );
     }
-    env::hw_acpi(fch, generation, &ctx.policy.fch_env);
-    fch::lpc::env(fch, generation);
-    env::sd(fch, generation);
-    fch::alink::clock_gating(
-        fch,
-        generation,
-        &fch::alink::AbPolicy::default_for(generation),
-    );
+    env::hw_acpi(fch, version, &ctx.policy.fch_env);
+    fch::lpc::env(fch, version);
+    env::sd(fch, version);
+    fch::alink::clock_gating(fch, version, &fch::alink::AbPolicy::default_for(version));
+    Ok(())
 }
 
 /// ReadyToBoot (SOC_DF §3.7, PSP_APOB §3.4, FCH_SP3 §2.3): FCH late
@@ -371,7 +370,8 @@ pub fn ready_to_boot(
     fch_late: impl FnOnce() -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     use fstart_driver_amd::psp::boot;
-    fch::tasks::late::hw_acpi(&ctx.fch, ctx.generation, &[]);
+    let version = fch::Sp3::try_from(ctx.generation).step("FCH version")?;
+    fch::tasks::late::hw_acpi(&ctx.fch, version, &[]);
     fch_late()?;
     sp3_df::program::ready_to_boot(&ctx.df, &ctx.topology.nodes);
     if ctx.retained_locks {

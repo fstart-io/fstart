@@ -22,6 +22,8 @@ pub struct State {
     /// reads and writes `indexed[(data, index)]`.
     pub pairs: BTreeMap<u32, u32>,
     pub indexed: BTreeMap<(u32, u32), u32>,
+    /// A native FCH's PMIO and ACPI-MMIO ports address the same bytes.
+    pmio_alias: Option<Mem>,
 }
 
 /// A memory-like register space; unwritten bytes read 0.
@@ -36,8 +38,17 @@ impl Mem {
             [(0xcd7, 0xcd6), (0xcdc, 0xcd8), (0xc01, 0xc00), (0x71, 0x70)].into();
         m
     }
+    pub fn alias_pmio(&self, acpi: &Mem) {
+        self.0.borrow_mut().pmio_alias = Some(acpi.clone());
+    }
+
     /// The value behind `index` of the pair with data port `data`.
     pub fn at(&self, data: u32, index: u32) -> u32 {
+        if data == 0xcd7
+            && let Some(acpi) = &self.0.borrow().pmio_alias
+        {
+            return acpi.get(super::acpimmio::PM + index, 1);
+        }
         self.0
             .borrow()
             .indexed
@@ -46,6 +57,12 @@ impl Mem {
             .unwrap_or(0)
     }
     pub fn set_at(&self, data: u32, index: u32, value: u32) {
+        if data == 0xcd7
+            && let Some(acpi) = &self.0.borrow().pmio_alias
+        {
+            acpi.put(super::acpimmio::PM + index, 1, value);
+            return;
+        }
         self.0.borrow_mut().indexed.insert((data, index), value);
     }
     fn pair(&self, off: u32) -> Option<u32> {

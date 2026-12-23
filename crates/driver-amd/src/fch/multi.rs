@@ -18,14 +18,13 @@
 //! discovery is the DF's (`crate::df`): D(18+n)F0x84 on Naples, the IOMS3
 //! FICAA read (`D19F4x5C = 001B0085h`) on Rome/Milan (§4.2).
 
-use crate::fch::acpimmio::{PM_AB_REG_BAR, PM_SD_CONTROL, PM_SD_ENABLE};
+use crate::fch::acpimmio::PM_AB_REG_BAR;
 use fstart_pci::{ConfigRegionAccess, PciAddress};
 
 use super::acpimmio::{self, PmIo};
-use super::{FchHw, acpimmio::AoacDevice, alink};
-use crate::cpu::Silicon;
+use super::{FchHw, alink};
+use crate::fch::{Huashan, Sp3};
 use crate::window::Window;
-use crate::window::update;
 
 /// DF IO base/limit pair 0 (D18F0xC0/xC4) used for the temporary route.
 const DF_IO_BASE: u16 = 0xC0;
@@ -36,10 +35,10 @@ fn df_f0() -> PciAddress {
 
 /// The D18F0xC4 value routing legacy I/O to Naples die `die` (1..7) or to
 /// the Rome/Milan socket-1 IOMS3 (FCH_SP3 §4, §9).
-pub const fn route_target(generation: Silicon, die: u8) -> u32 {
-    match generation {
-        Silicon::Zp => 0x24 + 0x20 * (die as u32 - 1),
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => 0x3B,
+pub const fn route_target(version: Sp3, die: u8) -> u32 {
+    match version {
+        Sp3::Zp => 0x24 + 0x20 * (die as u32 - 1),
+        Sp3::Huashan(_) => 0x3B,
     }
 }
 
@@ -73,14 +72,6 @@ pub fn relocate<I: Window>(io: &I, base: u32) {
     acpimmio::relocate(&PmIo(io), base);
 }
 
-/// Legacy SD off on a secondary (the env af55 subset the multi-FCH PEIMs
-/// run).
-fn sd_off<W: Window>(acpi: &W) {
-    update::<u8, _>(acpi, PM_SD_CONTROL.offset, 0x40, 0);
-    update::<u8, _>(acpi, PM_SD_ENABLE.offset, 0x01, 0);
-    acpimmio::aoac_power(acpi, AoacDevice::SD, false);
-}
-
 /// Naples secondary die policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NaplesDie {
@@ -109,7 +100,7 @@ impl NaplesDie {
 /// FCH (`acpi` = SMN view or relocated window, `bus` = the die's bus).
 pub fn naples_die<H: FchHw>(hw: &H, policy: &NaplesDie, resume: bool) {
     debug_assert!((1..8).contains(&policy.die));
-    with_legacy_io(hw.pci(), route_target(Silicon::Zp, policy.die), || {
+    with_legacy_io(hw.pci(), route_target(Sp3::Zp, policy.die), || {
         if let Some(base) = policy.alt_mmio {
             relocate(hw.io(), base);
         }
@@ -122,7 +113,7 @@ pub fn naples_die<H: FchHw>(hw: &H, policy: &NaplesDie, resume: bool) {
     // IOMUX 02h = 1 (byte-only: see the SMN caveat in `gpio`).
     acpi.write8(acpimmio::IOMUX + 2, 1);
     crate::window::apply(acpi, super::tables::CLOCK_GEN_NAPLES_SECONDARY);
-    sd_off(acpi);
+    acpimmio::legacy_sd_off(acpi);
     let smn = hw.smn();
     let delay = &mut fstart_core::services::TimerDelay(hw.timer());
     // S3 resume is not supported: the cold path.
@@ -149,21 +140,21 @@ pub fn naples_die_env<H: FchHw>(hw: &H, sata: bool) {
 /// FCH (`acpi` = SMN view, `bus` = socket 1's bus), `smu` socket 1's SMU.
 pub fn huashan_socket1<H: FchHw, S: crate::smu::SmuMessages + ?Sized>(
     hw: &H,
-    generation: Silicon,
+    version: Huashan,
     smu: &S,
     usb: &crate::fch::huashan::usb::UsbPolicy,
     sata: &crate::fch::huashan::sata::SataPolicy,
     resume: bool,
 ) -> Result<(), crate::fch::huashan::usb::Error> {
-    with_legacy_io(hw.pci(), route_target(generation, 1), || {
+    with_legacy_io(hw.pci(), route_target(Sp3::Huashan(version), 1), || {
         let pmio = PmIo(hw.io());
         pmio.write16(PM_AB_REG_BAR.offset, alink::INDEX);
-        alink::clock_gating_secondary(hw, generation);
+        alink::clock_gating_secondary(hw, version);
         pmio.write16(PM_AB_REG_BAR.offset, 0);
-        sd_off(hw.acpi());
+        acpimmio::legacy_sd_off(hw.acpi());
     });
-    crate::fch::huashan::usb::reset(hw, generation, 1, smu, usb, resume)?;
-    crate::fch::huashan::sata::reset(hw, generation, sata);
+    crate::fch::huashan::usb::reset(hw, version, 1, smu, usb, resume)?;
+    crate::fch::huashan::sata::reset(hw, version, sata);
     Ok(())
 }
 
@@ -172,11 +163,11 @@ pub fn huashan_socket1<H: FchHw, S: crate::smu::SmuMessages + ?Sized>(
 /// the legacy I/O is routed there meanwhile.
 pub fn huashan_socket1_env<H: FchHw>(
     hw: &H,
-    generation: Silicon,
+    version: Huashan,
     sata: &crate::fch::huashan::sata::SataPolicy,
 ) -> bool {
-    with_legacy_io(hw.pci(), route_target(generation, 1), || {
-        crate::fch::huashan::sata::env(hw, generation, sata)
+    with_legacy_io(hw.pci(), route_target(Sp3::Huashan(version), 1), || {
+        crate::fch::huashan::sata::env(hw, version, sata)
     })
 }
 
@@ -188,9 +179,9 @@ mod tests {
 
     #[test]
     fn route_targets() {
-        assert_eq!(route_target(Silicon::Zp, 1), 0x24);
-        assert_eq!(route_target(Silicon::Zp, 7), 0xE4);
-        assert_eq!(route_target(Silicon::Gn, 1), 0x3B);
+        assert_eq!(route_target(Sp3::Zp, 1), 0x24);
+        assert_eq!(route_target(Sp3::Zp, 7), 0xE4);
+        assert_eq!(route_target(Sp3::Huashan(Huashan::Gn), 1), 0x3B);
     }
 
     #[test]
@@ -220,9 +211,9 @@ mod tests {
         let smu = crate::fch::model::Smu::default();
         huashan_socket1(
             &hw,
-            Silicon::Ssp,
+            Huashan::Ssp,
             &smu,
-            &crate::fch::huashan::usb::UsbPolicy::default_for(Silicon::Ssp, 1),
+            &crate::fch::huashan::usb::UsbPolicy::default_for(Huashan::Ssp, 1),
             &crate::fch::huashan::sata::SataPolicy::socket1(),
             false,
         )

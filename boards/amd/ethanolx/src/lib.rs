@@ -114,6 +114,11 @@ pub const fn df() -> df::plan::Policy {
 
 /// The silicon policy for `generation`.
 pub fn policy(generation: Generation) -> Policy {
+    let fch_version = match generation {
+        // The board takes no Naples.
+        Generation::Rome | Generation::Naples => fstart_driver_amd::fch::Huashan::Ssp,
+        Generation::Milan => fstart_driver_amd::fch::Huashan::Gn,
+    };
     let mut sata0 = SataPolicy::socket0();
     // Do not inherit the Tyan donor's SGPIO pads or external-port masks.
     // Ethanol-X's corresponding enclosure wiring is not established.
@@ -158,8 +163,8 @@ pub fn policy(generation: Generation) -> Policy {
         },
         sata: [sata0, sata1],
         usb: [
-            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(generation.silicon(), 0),
-            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(generation.silicon(), 1),
+            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(fch_version, 0),
+            fstart_driver_amd::fch::huashan::usb::UsbPolicy::default_for(fch_version, 1),
         ],
         dxio,
     }
