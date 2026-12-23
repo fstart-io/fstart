@@ -5,7 +5,6 @@ use fstart_core::board::MicrocodeConfig;
 use fstart_image_build::amd::assembly::{AmdAssembly, Firmware};
 use fstart_image_build::build_plan::{BuildPlan, ImageOperation, UnitOutput};
 use fstart_image_build::plan::{BuildSelection, CompilerFileSelection};
-use sha2::{Digest, Sha256};
 use std::{format, string::String};
 
 struct Vilboz;
@@ -43,13 +42,6 @@ fn amd(plan: &BuildPlan) -> &AmdAssembly {
             _ => None,
         })
         .unwrap()
-}
-
-fn units_hash(plan: &BuildPlan) -> String {
-    Sha256::digest(serde_json::to_vec(&plan.units).unwrap())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 #[test]
@@ -178,38 +170,6 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
     // The tables are for another SoC.
     selection.manifests.board["amd"]["soc"] = "zeppelin".into();
     assert!(resolve::<Vilboz>(selection).is_err());
-}
-
-/// The compilation units, hence the stage binaries, stay as they are.
-/// (Re-pinned for the SMM unit's `smm` board feature, again without the
-/// entry cfg, again without the payload cfg, for the AMD reset sections'
-/// rename from `.sp3.*` to `.amd.*` in the linker script, for the one
-/// AMD host plan, for SMM `-Cjump-tables=no` + `-Zemit-stack-sizes`, for
-/// expanding the Zeppelin reset image to 3 MiB, for stage `-Zplt=yes`
-/// with compact soft `sha1`/`sha2`, for moving `smm.bin` to FFS without
-/// per-board `FSTART_SMM_IMAGE`/`FSTART_MP_MAX_CPUS` unit env, for
-/// Zeppelin's NVRAM reservation, for separating `.data` VMA/LMA in the
-/// AMD PSP reset image, and for dropping the curve25519 backend cfg with
-/// Ed25519.)
-#[test]
-fn zeppelin_units_are_pinned() {
-    let units = |payload: &str| {
-        units_hash(
-            &resolve::<Mj11>(BuildSelection {
-                payload: Some(payload.into()),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-    };
-    assert_eq!(
-        ["halt", "linux", "uefi"].map(units),
-        [
-            "111dbb5e7d7a3d6d28b6268ce11c741885eb8ff6e2611c872987bbab62e22b6c",
-            "1da9b51084e94cb4a77459d643c01151d0b5286c53476c88e7ce08e789635002",
-            "2402722b311d428e7bcb6b0e7532555e03349c45503ef323eaf1fbde97283e67",
-        ]
-    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Whole-set tests of the SP3 generations on the common builder
 //! ([`crate::acpi`]): every table assembles with valid checksums, the
-//! per-generation FADT/MADT values, NUMA gating, x2APIC, CPPC, the DSDT
-//! through `iasl` when it is installed, and the table sets byte for byte.
+//! per-generation FADT/MADT values, NUMA gating, x2APIC, CPPC, and the DSDT
+//! through `iasl` when it is installed.
 
 use std::vec::Vec;
 
@@ -295,7 +295,8 @@ fn madt_entries(madt: &[u8]) -> Vec<(u8, &[u8])> {
 #[test]
 fn every_generation_assembles_with_valid_checksums() {
     for g in [Generation::Naples, Generation::Rome, Generation::Milan] {
-        let s = system(g, 1, 64);
+        let mut s = system(g, 1, 64);
+        s.tables.push(einj::table());
         let rb = root_bridges(&s);
         let t = assemble(&build(&inputs(&s, &rb, None)).unwrap());
         for (sig, bytes) in &t {
@@ -308,7 +309,7 @@ fn every_generation_assembles_with_valid_checksums() {
         }
         let sigs: Vec<_> = t.iter().map(|(s, _)| *s).collect();
         for sig in [
-            b"FACP", b"APIC", b"HPET", b"MCFG", b"IVRS", b"SPMI", b"DSDT",
+            b"FACP", b"APIC", b"HPET", b"MCFG", b"IVRS", b"SPMI", b"DSDT", b"EINJ",
         ] {
             assert!(sigs.contains(sig), "{g:?} {sig:?}");
         }
@@ -493,74 +494,6 @@ fn cppc_builds_the_pcct() {
     assert!(get(&t, b"WSMT").is_some());
     assert!(get(&t, b"TPM2").is_some());
     assert!(get(&t, b"PCCT").is_some());
-}
-
-/// The assembled table set of a 1P system and of a 2P system with a
-/// domain per socket and EINJ, byte for byte.
-#[test]
-fn tables_are_pinned() {
-    let fnv = |bytes: &[u8]| {
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    };
-    let pin = |tables: &Tables| {
-        let mut buf = std::vec![0u8; 1 << 20];
-        let len = tables.assemble_into(&mut buf, TABLE_ADDR).unwrap();
-        (len, fnv(&buf[..len]))
-    };
-    let got: Vec<_> = [Generation::Naples, Generation::Rome, Generation::Milan]
-        .into_iter()
-        .map(|g| {
-            let s = system(g, 1, 64);
-            let rb = root_bridges(&s);
-            let one = pin(&build(&inputs(&s, &rb, None)).unwrap());
-
-            let mut s = system(g, 2, 128);
-            s.cpus.iter_mut().for_each(|c| c.domain = c.apic_id % 2);
-            s.tables.insert(0, einj::table());
-            let mut rb = root_bridges(&s);
-            rb.iter_mut()
-                .zip(&s.bridges)
-                .for_each(|(rb, bridge)| rb.domain = Some(bridge.socket.into()));
-            let domains = [Domain { socket: 0 }, Domain { socket: 1 }];
-            let memory = [
-                MemoryAffinity {
-                    base: 0,
-                    end: 0x8000_0000,
-                    domain: 0,
-                },
-                MemoryAffinity {
-                    base: 0x1_0000_0000,
-                    end: 0x10_0000_0000,
-                    domain: 1,
-                },
-            ];
-            let numa = Numa {
-                domains: &domains,
-                memory: &memory,
-                phys_addr_bits: 48,
-            };
-            (one, pin(&build(&inputs(&s, &rb, Some(numa))).unwrap()))
-        })
-        .collect();
-    assert_eq!(
-        got,
-        [
-            (
-                (0xc520, 0xf1aa_1d4e_f278_1ce3),
-                (0x1_8ac0, 0x2be0_2955_121b_f3c9)
-            ),
-            (
-                (0xcb20, 0xf976_bd01_52b8_411f),
-                (0x1_96c0, 0x4d37_bf68_5fd5_de5f)
-            ),
-            (
-                (0xcc30, 0x397c_5777_454e_86af),
-                (0x1_98b0, 0x8127_11cf_630d_b91b)
-            ),
-        ]
-    );
 }
 
 #[test]

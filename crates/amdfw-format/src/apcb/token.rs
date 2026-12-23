@@ -351,78 +351,20 @@ pub fn set_token(apcb: &mut [u8], token: Token) -> Result<Set, Error> {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::super::{checksum_ok, commit, fix_checksum};
+    use super::super::build::{V3Layout, write_override_apcb};
+    use super::super::{checksum_ok, commit};
     use super::*;
-    use std::vec::Vec;
-
-    type RawEntry<'a> = (u16, u16, u8, u16, &'a [u8]);
-
-    fn tokens(pairs: &[(u32, u32)]) -> Vec<u8> {
-        pairs
-            .iter()
-            .flat_map(|(id, value)| id.to_le_bytes().into_iter().chain(value.to_le_bytes()))
-            .collect()
-    }
-
-    fn apcb(groups: &[(&[u8; 4], u16, &[RawEntry])], len: usize) -> Vec<u8> {
-        let mut out = b"APCB".to_vec();
-        out.extend_from_slice(&0x80u16.to_le_bytes());
-        out.extend_from_slice(&0x30u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0x1000u32.to_le_bytes());
-        out.resize(0x20, 0);
-        out.extend_from_slice(b"ECB2");
-        out.resize(0x80, 0);
-        for (signature, id, entries) in groups {
-            let at = out.len();
-            out.extend_from_slice(*signature);
-            out.extend_from_slice(&id.to_le_bytes());
-            out.extend_from_slice(&16u16.to_le_bytes());
-            out.extend_from_slice(&1u16.to_le_bytes());
-            out.extend_from_slice(&[0; 6]);
-            for &(kind, instance, priority, board_mask, data) in *entries {
-                out.extend_from_slice(&id.to_le_bytes());
-                out.extend_from_slice(&kind.to_le_bytes());
-                out.extend_from_slice(&(16 + data.len() as u16).to_le_bytes());
-                out.extend_from_slice(&instance.to_le_bytes());
-                let token = *id == group::TOKEN;
-                out.extend_from_slice(&[
-                    if token { 2 } else { 0 },
-                    u8::from(token),
-                    if token { 8 } else { 0 },
-                    priority,
-                    if token { 4 } else { 0 },
-                    0,
-                ]);
-                out.extend_from_slice(&board_mask.to_le_bytes());
-                out.extend_from_slice(data);
-                out.resize(out.len().next_multiple_of(4), 0);
-            }
-            let size = (out.len() - at) as u32;
-            out[at + 12..at + 16].copy_from_slice(&size.to_le_bytes());
-        }
-        let size = out.len() as u32;
-        out[8..12].copy_from_slice(&size.to_le_bytes());
-        out.resize(len.max(out.len()), 0xff);
-        fix_checksum(&mut out).unwrap();
-        out
-    }
 
     #[test]
     fn updates_and_adds_tokens_across_kinds() {
-        let normal_b = tokens(&[(5, 1), (9, 0)]);
-        let medium_d = tokens(&[(1, 10), (9, 90)]);
-        let mut blob = apcb(
-            &[(
-                b"TOKN",
-                group::TOKEN,
-                &[
-                    (0, 0, 0x20, 0xffff, &normal_b),
-                    (4, 1, 0x04, 0xffff, &medium_d),
-                ],
-            )],
-            0x400,
-        );
+        let tokens = [
+            Token::new(TokenKind::Bool, 5, 1).unwrap(),
+            Token::new(TokenKind::Bool, 9, 0).unwrap(),
+            Token::new(TokenKind::Dword, 1, 10).unwrap(),
+            Token::new(TokenKind::Dword, 9, 90).unwrap(),
+        ];
+        let mut blob = std::vec![0; 0x400];
+        write_override_apcb(&mut blob, V3Layout::SP3, 1, None, &tokens).unwrap();
         assert_eq!(token(&blob, TokenKind::Bool, 5), Ok(Some(1)));
         assert_eq!(
             set_token(&mut blob, Token::new(TokenKind::Bool, 5, 0).unwrap()),

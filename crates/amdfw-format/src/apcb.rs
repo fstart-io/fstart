@@ -517,51 +517,13 @@ pub fn set_cxl_regions(apcb: &mut [u8], regions: &[CxlRegion]) -> Result<bool, E
 #[cfg(test)]
 mod tests {
     extern crate std;
+    use super::build::{V3Layout, write_override_apcb};
     use super::*;
-    use std::vec::Vec;
-
-    fn md25_like() -> Vec<u8> {
-        let mut apcb = Vec::new();
-        let mut h = Vec::new();
-        h.extend_from_slice(b"APCB");
-        h.extend_from_slice(&0x80u16.to_le_bytes());
-        h.extend_from_slice(&0x30u16.to_le_bytes());
-        h.extend_from_slice(&0u32.to_le_bytes());
-        h.extend_from_slice(&0x082d_3c5eu32.to_le_bytes());
-        h.resize(0x20, 0);
-        h.extend_from_slice(b"ECB2");
-        h.resize(0x80, 0);
-        let df_size = 16 + 16 + 0x540;
-        apcb.extend(h);
-        apcb.extend_from_slice(b"DFG ");
-        apcb.extend_from_slice(&0x1703u16.to_le_bytes());
-        apcb.extend_from_slice(&16u16.to_le_bytes());
-        apcb.extend_from_slice(&1u16.to_le_bytes());
-        apcb.extend_from_slice(&0u16.to_le_bytes());
-        apcb.extend_from_slice(&(df_size as u32).to_le_bytes());
-        apcb.extend_from_slice(&[
-            0x03, 0x17, 0xcc, 0x00, 0x50, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
-            0xff, 0xff,
-        ]);
-        apcb.resize(0x80 + df_size, 0);
-        apcb.extend_from_slice(b"TOKN");
-        apcb.extend_from_slice(&0x3000u16.to_le_bytes());
-        apcb.extend_from_slice(&16u16.to_le_bytes());
-        apcb.extend_from_slice(&1u16.to_le_bytes());
-        apcb.extend_from_slice(&0u16.to_le_bytes());
-        apcb.extend_from_slice(&16u32.to_le_bytes());
-        let size = apcb.len() as u32;
-        apcb[8..12].copy_from_slice(&size.to_le_bytes());
-        apcb.resize(0x1000, 0xff);
-        fix_checksum(&mut apcb).unwrap();
-        apcb
-    }
 
     #[test]
-    fn walks_v2_and_v3_and_seals_edits() {
-        let mut apcb = md25_like();
-        assert_eq!(version(&apcb), Ok(Version::V3));
-        assert!(checksum_ok(&apcb).unwrap());
+    fn writes_cxl_regions_and_seals() {
+        let mut apcb = std::vec![0; 0x1000];
+        write_override_apcb(&mut apcb, V3Layout::VENICE, 1, None, &[]).unwrap();
         let region = CxlRegion {
             size: 0x10_0000_0000,
             alignment: 0,
@@ -583,7 +545,7 @@ mod tests {
         };
         assert!(set_cxl_regions(&mut apcb, &[region]).unwrap());
         assert!(checksum_ok(&apcb).unwrap());
-        assert_eq!(unique_instance(&apcb), Ok(0x082d_3c5f));
+        assert_eq!(unique_instance(&apcb), Ok(2));
         let array = cxl_array(&apcb).unwrap().unwrap();
         assert_eq!(CxlRegion::parse(array[..0x1c].try_into().unwrap()), region);
         assert_eq!(find(b"APCB", 0, 0, 0), Err(Error::Header));
