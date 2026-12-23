@@ -26,6 +26,9 @@ pub fn msr() -> NativeMsr {
 /// Microsecond timer on the TSC.
 pub type Tsc = fstart_driver_amd::ccx::tsc::Tsc;
 
+/// An SMU's mailbox.
+pub type Smu = fstart_driver_amd::smu::Smu<Pci, Tsc>;
+
 /// SMU message timing: 10-us polls, each wait bounded by 1 s
 /// unless a step needs longer.
 pub const SMU_POLL_US: u32 = 10;
