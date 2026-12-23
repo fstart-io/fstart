@@ -8,6 +8,8 @@
 
 #[cfg(feature = "acpi")]
 pub mod cppc;
+pub mod desktop;
+pub mod desktop_pptable;
 pub mod pptable;
 
 use fstart_core::services::Timer;
@@ -28,6 +30,7 @@ pub const MAILBOX: Mailbox = Mailbox {
 /// AGESA's V11 service rejects IDs at or above this.
 pub const fn id_limit(generation: Silicon) -> u32 {
     match generation {
+        Silicon::Mts | Silicon::Vmr => 0x54,
         Silicon::Gn => 0x4A,
         _ => 0x3E,
     }
@@ -183,8 +186,8 @@ const fn put(mask: u32, bit: u32, on: bool) -> u32 {
     if on { mask | bit } else { mask & !bit }
 }
 
-/// The SP3 feature mask for `revision` (`ssp.smu_fixup_sp3`,
-/// `gn.smu_fixup_sp3`).
+/// The package feature mask for `revision`. `p` applies to the SP3
+/// fixups; for AM4 this returns the package default before CBS overrides.
 pub const fn feature_mask(revision: Revision, p: &FeaturePolicy) -> u32 {
     use features::*;
     match revision {
@@ -203,6 +206,10 @@ pub const fn feature_mask(revision: Revision, p: &FeaturePolicy) -> u32 {
             let m = put(m, CPPC, p.cppc);
             let m = put(m, DF_CSTATES, p.df_cstates);
             put(m, BIT27, p.diagnostic)
+        }
+        Revision::MtsA0 | Revision::MtsB0 => desktop::Interface::Mts.feature_mask(),
+        Revision::VmrA0 | Revision::VmrB0 | Revision::VmrB2 => {
+            desktop::Interface::Vmr.feature_mask()
         }
         _ => 0,
     }
@@ -286,6 +293,9 @@ pub fn nbif2_power_gate<M: SmuMessages + ?Sized>(
     nbio: u8,
 ) -> Result<(), SmuError> {
     let mut args: [u32; ARGUMENT_COUNT] = match generation {
+        Silicon::Mts | Silicon::Vmr => {
+            return Err(SmuError::Rejected(crate::smu::response::UNKNOWN_CMD));
+        }
         Silicon::Gn => [nbio as u32 | 0x120, 0, 0, 0, 0, 0],
         _ => [nbio as u32, 2, 1, 0, 0, 0],
     };
@@ -330,13 +340,23 @@ pub fn cppc_set_table<M: SmuMessages + ?Sized>(smu: &M, base: u64) -> Result<(),
     send_addr(smu, msg::CPPC_SET_TABLE, base)
 }
 
-/// `(lowest, nominal)` frequency in MHz for `_CPC` entries 19/20 (Rome
-/// `0x2130`: 0x3B, 0x3A; Milan: 0x3A, 0x39).
+/// `(lowest, nominal)` frequency in MHz for `_CPC` entries 19/20.
+/// Desktop DXE queries nominal first (MTS 0x3082; VMR 0x29a6).
 pub fn cppc_frequencies<M: SmuMessages + ?Sized>(
     smu: &M,
     generation: Silicon,
 ) -> Result<(u32, u32), SmuError> {
     let (lowest, nominal) = match generation {
+        Silicon::Mts | Silicon::Vmr => {
+            let nominal_id = if generation == Silicon::Mts {
+                0x3f
+            } else {
+                0x39
+            };
+            let nominal = send1(smu, nominal_id, 0)?;
+            let lowest = send1(smu, nominal_id + 1, 0)?;
+            return Ok((lowest, nominal));
+        }
         Silicon::Gn => (0x3A, 0x39),
         _ => (0x3B, 0x3A),
     };
@@ -390,7 +410,7 @@ impl CcxDonePolicy {
     }
 }
 
-/// The CCX-done sequence for one socket (Rome `SmuV11Dxe 0x2ae8`, Milan
+/// The SP3 CCX-done sequence for one socket (AM4: [`desktop::ccx_done`]) (Rome `SmuV11Dxe 0x2ae8`, Milan
 /// `SmuV11DxeGN 0xc40`, instruction-checked for Milan): the boot-time
 /// calibrations require CC6 to be off on entry (feature enables are additive),
 /// then CC6 alone is enabled; then the per-socket settings. LCLK DPM
@@ -403,6 +423,9 @@ pub fn ccx_done<M: SmuMessages + ?Sized, T: Timer + ?Sized>(
     p: &CcxDonePolicy,
     timer: &T,
 ) -> Result<(), SmuError> {
+    if matches!(generation, Silicon::Mts | Silicon::Vmr) {
+        return Err(SmuError::Rejected(crate::smu::response::UNKNOWN_CMD));
+    }
     let milan = generation == Silicon::Gn;
     let calibrate = p.dc_btc.is_some() || (milan && p.fll_btc);
     if calibrate {
@@ -469,6 +492,9 @@ pub fn sp3_workarounds<M: SmuMessages + ?Sized>(
     generation: Silicon,
     w: &Sp3Workarounds,
 ) -> Result<(), SmuError> {
+    if matches!(generation, Silicon::Mts | Silicon::Vmr) {
+        return Err(SmuError::Rejected(crate::smu::response::UNKNOWN_CMD));
+    }
     let milan = generation == Silicon::Gn;
     [
         (msg::SET_L3_CREDIT_MODE, w.l3_credit_mode),
@@ -510,7 +536,9 @@ pub fn reset_cpu_on_sync_flood<M: SmuMessages + ?Sized>(
     enable: bool,
 ) -> Result<(), SmuError> {
     let id = match generation {
-        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => rome::RESET_CPU_ON_SYNC_FLOOD,
+        // FchHuashanDxe 0x8e4 only sends this on server models;
+        // 0x37 means FLL BTC on VMR and can select LCLK DPM on MTS.
+        Silicon::Ssp => rome::RESET_CPU_ON_SYNC_FLOOD,
         Silicon::Gn => milan::RESET_CPU_ON_SYNC_FLOOD,
         _ => return Err(SmuError::Rejected(crate::smu::response::UNKNOWN_CMD)),
     };

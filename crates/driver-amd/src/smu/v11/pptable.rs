@@ -261,7 +261,7 @@ fn width(w: Option<u8>) -> (u8, u8) {
 }
 
 /// The CPPC map: `ids` in thread order, the rest 0xFFFF.
-fn cppc_map(ids: &[u16]) -> (U16, [U16; 256]) {
+pub(super) fn cppc_map(ids: &[u16]) -> (U16, [U16; 256]) {
     let n = ids.len().min(256);
     let map = core::array::from_fn(|i| ids.get(i).copied().unwrap_or(0xFFFF).into());
     (U16::new(n as u16), map)
