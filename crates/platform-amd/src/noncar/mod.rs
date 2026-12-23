@@ -106,6 +106,10 @@ pub trait DieSoc: crate::soc::DieInit {
     ) -> Result<(), &'static str> {
         Ok(())
     }
+    /// The PCC channels of CPPC through the SMU, for `_CPC` and the PCCT.
+    fn cppc(_state: &Self::State) -> &[crate::silicon::Cppc] {
+        &[]
+    }
     /// The ACPI tables are in place at `rsdp`, before the payload gets them.
     fn tables_installed(_ctx: &Ctx<'_, Self>, _state: &mut Self::State, _rsdp: u64) {}
     /// The board's devices for CrabEFI to drive, after the buses are set up.

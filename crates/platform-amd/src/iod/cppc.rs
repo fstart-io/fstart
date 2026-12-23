@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! CPPC through the shared memory of SMU V11, for the SoCs of an I/O die.
+//! CPPC through the shared memory of SMU V11, for the SoCs of an I/O die:
+//! the PCC regions ([`publish`]), `_CPC` for the processor devices ([`cpc`])
+//! and the PCCT with a subspace per region ([`pcct`]).
 extern crate alloc;
 use super::cores::apic_ids;
 use crate::memory::dma_alloc;
 use crate::silicon::hw::{Pci, Smu};
 use crate::silicon::{Cppc, Ctx};
 use alloc::vec::Vec;
+use fstart_acpi::{AmlError, processor::cpc_aml};
 use fstart_arch::x86::mp::MpHandle;
 use fstart_driver_amd::apob::ccx::CoreMap;
 use fstart_driver_amd::nbio::Nbio;
-use fstart_driver_amd::smu::v11::{self, FeaturePolicy};
+use fstart_driver_amd::smu::v11::{self, FeaturePolicy, cppc};
 
 /// CPPC as AmdAcpiDxe and the CCX PCCT service set it up after CCX done:
 /// query each socket's SMU (`CppcGetInfo`); initialize one 64 KiB PCC
@@ -106,4 +109,37 @@ pub(crate) fn publish<V: super::Variant, S>(
         });
     }
     Ok(channels)
+}
+
+/// `_CPC` of the thread `apic_id`: the registers of its slot in the
+/// channel that serves it, the channel's index being its PCC subspace.
+/// Nothing for a thread no channel serves; one in several is an error.
+pub fn cpc(channels: &[Cppc], apic_id: u32) -> Result<Vec<u8>, AmlError> {
+    if channels.len() > 256 || channels.iter().any(|c| c.slots.len() > 256) {
+        return Err(AmlError::InvalidOperand);
+    }
+    let mut serving = channels.iter().zip(0u8..).filter_map(|(channel, id)| {
+        let slot = channel.slots.iter().position(|&a| a == apic_id)?;
+        Some((channel, id, slot as u32))
+    });
+    let Some((c, id, slot)) = serving.next() else {
+        return Ok(Vec::new());
+    };
+    if serving.next().is_some() {
+        return Err(AmlError::InvalidOperand);
+    }
+    let entries = cppc::cpc_entries(&c.info, id, slot, c.lowest_mhz, c.nominal_mhz);
+    let n = cppc::cpc_entry_count(c.info.revision);
+    Ok(cpc_aml(c.info.revision, &entries[..n]))
+}
+
+/// The PCCT, `None` without a channel.
+pub fn pcct(channels: &[Cppc]) -> Option<Vec<u8>> {
+    (!channels.is_empty()).then(|| {
+        let subspaces: Vec<_> = channels
+            .iter()
+            .map(|c| cppc::pcct_subspace(c.base, c.smu_bar))
+            .collect();
+        fstart_acpi::pcct::build_pcct(&subspaces)
+    })
 }

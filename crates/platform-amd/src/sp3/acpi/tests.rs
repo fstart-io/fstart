@@ -15,12 +15,13 @@ use fstart_driver_amd::df::topology::RootBridge;
 use fstart_driver_amd::nbio::ioapic::{fch_ioapic_id, nbio_ioapic_id};
 use fstart_driver_amd::smu::v11::CppcInfo;
 
-use super::cppc::{self, Channel};
 use super::{FchAcpi, einj, fadt_flags, of};
 use crate::acpi::{
     Board, Cpu, Domain, Inputs, Ioapic, Iommu, MemoryAffinity, Numa, Power, RootBridgeAcpi, Tables,
     build, numa,
 };
+use crate::iod::cppc;
+use crate::silicon::Cppc;
 
 const TABLE_ADDR: u64 = 0x7F00_0000;
 
@@ -72,18 +73,18 @@ fn pci_root(bridge: &RootBridge) -> &'static fstart_pci::PciRoot {
 }
 
 /// One PCC channel serving every thread in `apic_ids`.
-fn channel(apic_ids: &[u32]) -> Channel<'static> {
-    Channel {
+fn channel(apic_ids: &[u32]) -> Cppc {
+    Cppc {
         info: CppcInfo::from_answer(0x007F_FFFF),
         base: 0x7FF0_0000,
         smu_bar: 0xF110_0000,
         lowest_mhz: 1500,
         nominal_mhz: 2500,
-        slots: Box::leak(apic_ids.to_vec().into_boxed_slice()),
+        slots: apic_ids.to_vec(),
     }
 }
 
-fn cpus(apic_ids: &[u32], channels: &[Channel]) -> Vec<Cpu> {
+fn cpus(apic_ids: &[u32], channels: &[Cppc]) -> Vec<Cpu> {
     apic_ids
         .iter()
         .map(|&apic_id| Cpu {
@@ -443,21 +444,21 @@ fn dsdt_passes_iasl() {
 fn cppc_slots_are_local_to_each_sockets_subspace() {
     let mut s = system(Generation::Milan, 2, 4);
     let channels = [
-        Channel {
+        Cppc {
             info: CppcInfo::from_answer(0x007f_ffff),
             base: 0x7000_0000,
             smu_bar: 0xf100_0000,
             lowest_mhz: 400,
             nominal_mhz: 2300,
-            slots: &[0, 1],
+            slots: std::vec![0, 1],
         },
-        Channel {
+        Cppc {
             info: CppcInfo::from_answer(0x007f_ffff),
             base: 0x7001_0000,
             smu_bar: 0xf200_0000,
             lowest_mhz: 400,
             nominal_mhz: 2300,
-            slots: &[128, 129],
+            slots: std::vec![128, 129],
         },
     ];
     s.cpus = cpus(&[0, 1, 128, 129], &channels);
@@ -479,7 +480,7 @@ fn cppc_slots_are_local_to_each_sockets_subspace() {
     // A thread no channel serves has no `_CPC`.
     assert_eq!(cppc::cpc(&channels, 2), Ok(Vec::new()));
     let mut bad = channels;
-    bad[1].slots = &[0, 129];
+    bad[1].slots = std::vec![0, 129];
     assert!(
         cppc::cpc(&bad, 0).is_err(),
         "one APIC ID cannot belong to two PCC controllers"

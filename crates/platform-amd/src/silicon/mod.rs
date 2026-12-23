@@ -38,8 +38,10 @@ pub struct Policy {
     pub dxio: DxioPolicy,
 }
 
-/// The SMU-served CPPC PCC region (`smu::v11::cppc`).
+/// The PCC channel of a socket's SMU (`smu::v11::cppc`).
+#[derive(Debug, Clone)]
 pub struct Cppc {
+    /// PCC region.
     pub base: u64,
     pub smu_bar: u64,
     pub info: fstart_driver_amd::smu::v11::CppcInfo,
@@ -70,6 +72,20 @@ impl NonPci {
     /// The non-PCI pool below 4 GiB of `rb`.
     pub const fn of(rb: &RootBridgePlan) -> Self {
         Self::new(rb.below_pools.non_pci)
+    }
+
+    /// Allocate nothing in the window of `size` bytes at `base`: the larger
+    /// part of the pool beside it remains.
+    pub fn keep_clear(&mut self, base: u64, size: u64) {
+        let end = base.saturating_add(size);
+        if end <= self.base || base >= self.top {
+            return;
+        }
+        if base.saturating_sub(self.base) >= self.top.saturating_sub(end) {
+            self.top = base.max(self.base);
+        } else {
+            self.base = end.min(self.top);
+        }
     }
 
     /// `size` bytes aligned to `size` (rounded up to a power of two).
@@ -289,6 +305,21 @@ pub fn psp<S>(ctx: &Ctx<S>) -> Result<fstart_driver_amd::psp::boot::Psp, &'stati
 #[cfg(test)]
 mod tests {
     use fstart_driver_amd::df::plan::Window;
+
+    #[test]
+    fn a_window_kept_clear_is_never_allocated() {
+        let pool = super::NonPci::new(Window::new(0xfd00_0000, 0x0100_0000));
+        for kept in [0xfd00_0000, 0xfd40_0000, 0xfdf0_0000] {
+            let mut pool = pool;
+            pool.keep_clear(kept, 0x10_0000);
+            let windows: std::vec::Vec<_> = core::iter::from_fn(|| pool.alloc(0x10_0000)).collect();
+            assert!(windows.len() >= 8);
+            assert!(!windows.contains(&kept));
+        }
+        let mut other = pool;
+        other.keep_clear(0xe000_0000, 0x10_0000);
+        assert_eq!(other, pool);
+    }
 
     #[test]
     fn non_pci_bars_are_aligned_and_fit() {

@@ -25,19 +25,7 @@ pub(crate) fn acpi(
     use fstart_driver_amd::nbio::ioapic::fch_ioapic_id;
 
     // Naples has no CPPC through the SMU.
-    let cppc: Vec<_> = ctx
-        .soc
-        .cppc
-        .iter()
-        .map(|c| crate::sp3::acpi::cppc::Channel {
-            info: c.info,
-            base: c.base,
-            smu_bar: c.smu_bar,
-            lowest_mhz: c.lowest_mhz,
-            nominal_mhz: c.nominal_mhz,
-            slots: &c.slots,
-        })
-        .collect();
+    let cppc = &ctx.soc.cppc;
     let cpus: Vec<Cpu> = ctx
         .soc
         .apic_ids
@@ -49,7 +37,7 @@ pub(crate) fn acpi(
                 .as_ref()
                 .and_then(|n| n.cpus.get(i).copied())
                 .unwrap_or(0),
-            aml: crate::sp3::acpi::cppc::cpc(&cppc, apic_id).or_halt("ACPI tables"),
+            aml: crate::iod::cppc::cpc(cppc, apic_id).or_halt("ACPI tables"),
         })
         .collect();
     let root_bridges: Vec<RootBridgeAcpi<'_>> = ctx
@@ -125,7 +113,7 @@ pub(crate) fn acpi(
         }
     };
     // EINJ, then the PCCT of the SMU-served CPPC.
-    let pcct = crate::sp3::acpi::cppc::pcct(&cppc);
+    let pcct = crate::iod::cppc::pcct(cppc);
     let tables: Vec<Vec<u8>> = einj_supported
         .then(einj::table)
         .into_iter()
