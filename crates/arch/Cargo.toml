@@ -44,6 +44,7 @@ tock-registers = { workspace = true }
 zerocopy = { workspace = true }
 
 [target.'cfg(any(target_arch = "x86", target_arch = "x86_64"))'.dependencies]
+spin = { workspace = true }
 x86 = { workspace = true }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]

@@ -7,7 +7,7 @@ use zerocopy::{
     byteorder::{LE, U32},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum Error {
     Truncated,
     Header,
@@ -79,6 +79,11 @@ pub struct Record<'a> {
 impl<'a> Record<'a> {
     pub fn bytes(self) -> &'a [u8] {
         self.bytes
+    }
+    /// The encrypted update data, after the header and before any extended
+    /// signature table.
+    pub fn data(self) -> &'a [u8] {
+        &self.bytes[core::mem::size_of::<Header>()..self.base_size]
     }
     pub fn revision(self) -> u32 {
         self.revision
