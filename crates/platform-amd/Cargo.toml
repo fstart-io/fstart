@@ -1427,6 +1427,36 @@ file = "phoenix/UcodePatch_HPT_A2.bin"
 device = 0x15bf
 file = "phoenix/pci1002,15bf.rom"
 
+# AM4 (Matisse, Vermeer): the image keeps the PSP firmware of the board's
+# vendor image byte for byte, with the directories of every CPU family of the
+# socket (`--donor`; see fstart_image_build::amd::vendor).
+[package.metadata.fstart.amd.am4]
+bios-directory = "Family17hModel30"
+psp-id = 0xbc0b0500
+efs-offset = 0x20000
+vendor-image = "am4/flash.rom"
+
+# BIOS directory type 0x66: Matisse A0 and B0, Vermeer A0, B0 and B2.
+[[package.metadata.fstart.amd.am4.microcode]]
+equivalence-id = 0x8700
+file = "am4/UcodePatch_MTS_A0.bin"
+
+[[package.metadata.fstart.amd.am4.microcode]]
+equivalence-id = 0x8710
+file = "am4/UcodePatch_MTS_B0.bin"
+
+[[package.metadata.fstart.amd.am4.microcode]]
+equivalence-id = 0xa200
+file = "am4/UcodePatch_VMR_A0.bin"
+
+[[package.metadata.fstart.amd.am4.microcode]]
+equivalence-id = 0xa210
+file = "am4/UcodePatch_VMR_B0.bin"
+
+[[package.metadata.fstart.amd.am4.microcode]]
+equivalence-id = 0xa212
+file = "am4/UcodePatch_VMR_B2.bin"
+
 [dependencies]
 fstart-image-build = { workspace = true, optional = true }
 serde = { workspace = true, optional = true, features = ["std"] }

@@ -90,7 +90,13 @@ pub(super) const fn v3_layout(
         SocId::Rome | SocId::Milan => Some(V3Layout::SP3),
         SocId::Genoa => Some(V3Layout::GENOA),
         SocId::Siena => Some(V3Layout::SIENA),
-        SocId::Picasso | SocId::Zeppelin | SocId::Naples | SocId::Turin | SocId::Phoenix => None,
+        SocId::Picasso
+        | SocId::Zeppelin
+        | SocId::Naples
+        | SocId::Turin
+        | SocId::Phoenix
+        | SocId::Matisse
+        | SocId::Vermeer => None,
     }
 }
 
@@ -448,6 +454,9 @@ pub fn host<B: Board>() -> Result<Host, String> {
         socs if !socs.is_empty() && socs.iter().all(|soc| soc.sp3()) => {
             crate::sp3::host::host::<B>()
         }
+        socs if !socs.is_empty() && socs.iter().all(|soc| soc.am4()) => {
+            crate::am4::host(B::MAX_CPUS)
+        }
         [SocId::Genoa] => crate::rs::host::host::<crate::genoa::Stones>(B::MAX_CPUS),
         [SocId::Siena] => crate::rs::host::host::<crate::siena::Dense>(B::MAX_CPUS),
         [SocId::Phoenix] => crate::phoenix::host(
@@ -456,7 +465,7 @@ pub fn host<B: Board>() -> Result<Host, String> {
         ),
         _ => {
             return Err(format!(
-                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena and Phoenix, or the SP3 SoCs",
+                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena and Phoenix, the SP3 SoCs, or the AM4 SoCs",
                 B::NAME
             ));
         }

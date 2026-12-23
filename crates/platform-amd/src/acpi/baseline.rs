@@ -168,6 +168,23 @@ pub fn baseline_for_soc<B: Board>(
             }),
             false,
         ),
+        SocId::Matisse | SocId::Vermeer => (
+            &crate::am4::acpi::ACPI,
+            PciRootInfo {
+                segment: 0,
+                ecam_base: crate::am4::ECAM,
+                bus_start: 0,
+                bus_end: (crate::am4::ECAM_BUSES - 1) as u8,
+            },
+            crate::noncar::acpi::FCH_IOAPIC_ID,
+            1,
+            Some(AcpiSmiConfig {
+                smi_cmd: smi::APM_CNT.into(),
+                acpi_enable: smi::ACPI_ENABLE,
+                acpi_disable: smi::ACPI_DISABLE,
+            }),
+            false,
+        ),
         SocId::Naples | SocId::Rome | SocId::Milan => {
             let generation = match soc {
                 SocId::Naples => Generation::Naples,
@@ -277,7 +294,7 @@ pub fn baseline_for_soc<B: Board>(
 
     let tpm = B::DISCRETE_TPM.then_some(TpmTisAcpi {
         family: TpmFamily::Tpm20,
-        server: !matches!(soc, SocId::Picasso),
+        server: !matches!(soc, SocId::Picasso | SocId::Matisse | SocId::Vermeer),
         log: Some(LogArea {
             base: 0x0010_0000,
             size: 0x1_0000,

@@ -90,14 +90,18 @@ pub fn install<S: super::DieSoc>(
         .map(|(die, root)| {
             let index = die.index();
             // SAFETY: the IOMMU MMIO is in the identity-mapped pool.
-            let iommu = unsafe { iommu::read(die) };
-            root_bridge(
+            let iommu = unsafe { S::iommu(&silicon.state, die) };
+            let bridge = root_bridge(
                 index,
                 root,
                 ioapics[usize::from(index)],
                 iommu,
                 memory.is_some(),
-            )
+            );
+            RootBridgeAcpi {
+                ioapic_features: bridge.ioapic_features + S::NBIO_OFFSET,
+                ..bridge
+            }
         })
         .collect();
     let mut cpus = cpus(&silicon.cpus.apic_ids, memory.is_some());

@@ -71,9 +71,22 @@ pub trait DieSoc: crate::soc::DieInit {
     const SMBIOS: SocSmbios;
     /// What the SoC's ACPI tables differ in.
     const ACPI: &'static SocAcpi;
+    /// What a die's NBIO registers are moved by in its SMN.
+    const NBIO_OFFSET: u32 = 0;
 
     /// The NBIO IOAPIC of `die`.
     fn ioapic(state: &Self::State, die: u8) -> u32;
+    /// The IOMMU of `die`, if it decodes.
+    ///
+    /// # Safety
+    /// As [`fstart_driver_amd::nbio::iommu::read`].
+    unsafe fn iommu(
+        _state: &Self::State,
+        die: &Die<Self, GlobalEcam>,
+    ) -> Option<fstart_driver_amd::nbio::iommu::Iommu> {
+        // SAFETY: the caller's contract.
+        unsafe { fstart_driver_amd::nbio::iommu::read(die) }
+    }
     /// The DXIO engines of each die, in die order: what the board
     /// attaches to the PCIe ports.
     fn descriptors(_config: &Self::Config) -> &[&'static [fstart_driver_amd::dxio::Descriptor]] {

@@ -246,9 +246,13 @@ impl<H: fstart_driver_amd::fch::FchHw, S: Copy> fstart_arch::x86::cpu::amd::smm:
 }
 
 #[cfg(feature = "smm")]
+pub use fstart_driver_amd::fch::smi::Pending;
+#[cfg(feature = "smm")]
 pub use fstart_smm::SmmContext;
 #[cfg(feature = "bundle-smm")]
 pub use fstart_smm::smm_bin;
+#[cfg(feature = "smm")]
+pub(crate) use handler::handle_with_psp;
 #[cfg(feature = "smm")]
 pub use handler::{
     Ecam, HOLD_US, Hold, SmmFch, handle, handle_with, hold_cpus, preserving_indices, with,
@@ -264,15 +268,16 @@ pub mod ras;
 #[cfg(feature = "smm")]
 mod handler {
     use fstart_driver_amd::ccx::tsc::Tsc;
-    use fstart_driver_amd::fch::smi::{self, Pending};
+    use fstart_driver_amd::fch::smi::{self, Pending, source};
     use fstart_driver_amd::fch::sx::{self, Version};
     use fstart_driver_amd::fch::{Fch, FchHw, acpimmio};
+    use fstart_driver_amd::psp::{Variant, command::SmmInfo};
     use fstart_driver_amd::smn::Smn;
     use fstart_driver_amd::smu::{Smu, v9, v11, v13_0_4};
     use fstart_driver_amd::window::{Mmio, Ports};
     use fstart_pci::{ConfigRegionAccess, EcamDevice, PciAddress};
 
-    use super::{SmmConfig, SmmContext};
+    use super::{PspLink, SmmConfig, SmmContext, psp, sw};
 
     /// How long the rendezvous owner waits for every CPU to be in SMM, its
     /// local work done (EDK2 waits up to its PcdCpuSmmApSyncTimeout). A CPU
@@ -420,14 +425,14 @@ mod handler {
 
     /// The FCH's own SMI work: ACPI mode, the BMC's sleep notification,
     /// power button and sleep; the board's `sources` besides.
-    struct Fch0<'a, F> {
+    struct Fch0<'a, S, F> {
         fch: &'a SmmFch,
         smu: Option<&'a Smu<Ecam, Tsc>>,
-        config: &'a SmmConfig,
+        config: &'a SmmConfig<S>,
         sources: F,
     }
 
-    impl<F: Fn(&SmmFch, &Pending)> smi::Handler for Fch0<'_, F> {
+    impl<S, F: Fn(&SmmFch, &Pending)> smi::Handler for Fch0<'_, S, F> {
         fn command(&self, command: u8) {
             let fch = &self.config.fch;
             if command == fch.acpi_enable || command == fch.acpi_disable {
@@ -484,6 +489,75 @@ mod handler {
     /// without SMI sources of its own.
     pub fn handle(ctx: &mut SmmContext<'_>, config: &SmmConfig) {
         handle_with(ctx, config, |_, _| {});
+    }
+
+    /// [`Fch0`], and the PSP's requests of SMM.
+    struct WithPsp<'a, F, I> {
+        fch0: Fch0<'a, PspLink, F>,
+        variant: Variant,
+        info: I,
+    }
+
+    impl<F: Fn(&SmmFch, &Pending), I: Fn(SmmInfo) -> SmmInfo> smi::Handler for WithPsp<'_, F, I> {
+        fn command(&self, command: u8) {
+            if command == sw::PSP_SMM_INFO {
+                let link = &self.fch0.config.soc;
+                link.answer_registration(
+                    &link.mailbox(self.variant),
+                    &self.fch0.fch.timer,
+                    &self.info,
+                );
+            } else {
+                self.fch0.command(command);
+            }
+        }
+
+        fn sources(&self, pending: &Pending) {
+            if pending.has(source::PSP) {
+                psp::answer(self.fch0.fch.acpi(), pending);
+            }
+            self.fch0.sources(pending);
+        }
+
+        fn power_button(&self) {
+            self.fch0.power_button();
+        }
+
+        fn sleep(&self, slp_typ: u8) {
+            self.fch0.sleep(slp_typ);
+        }
+    }
+
+    /// [`handle_with`] for a SoC whose handler registers with its PSP, of
+    /// `variant`: `info` makes the SoC's SmmInfo of the shared one.
+    #[inline(always)]
+    pub(crate) fn handle_with_psp(
+        config: &SmmConfig<PspLink>,
+        variant: Variant,
+        info: impl Fn(SmmInfo) -> SmmInfo,
+        sources: impl Fn(&SmmFch, &Pending),
+    ) {
+        with(config, |fch, smu| {
+            let handler = WithPsp {
+                fch0: Fch0 {
+                    fch,
+                    smu,
+                    config,
+                    sources,
+                },
+                variant,
+                info,
+            };
+            smi::dispatch(
+                fch.acpi(),
+                fch.io(),
+                &config.fch.ports,
+                config.fch.command,
+                &handler,
+            );
+            // After the SMI's end: the PSP may send its next request.
+            psp::release();
+        });
     }
 
     /// What [`preserving_indices`] saves of the root complex's configuration

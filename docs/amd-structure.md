@@ -44,12 +44,15 @@ separate feature.
 ## platform-amd: SoCs
 
 One module per SoC: `picasso`, `zeppelin`, `naples`, `rome`, `milan`,
-`genoa`, `siena`, `turin`, and `phoenix`.
+`genoa`, `siena`, `turin`, `phoenix`, and Matisse and Vermeer in `am4`.
 A SoC module says which IP versions it runs, in which order
 (`soc::Init`), with which constants (ECAM, layout, APOB, packages), and
 what the flow needs of it beyond the silicon (`flow::Soc`). SoCs that share
-their steps share a module: `iod` holds the steps of Rome and Milan, which
-take their die as a type (`iod::Variant`), and `rs` those of Genoa and
+their steps share a module: `silicon` holds the context of the steps of the
+SoCs on the DF planner and what does not depend on the socket; `iod` the
+steps of the SoCs of an I/O die and CCDs, which take their die as a type
+(`iod::Variant`): the cores and CPPC of all of them, and the rest of Rome and
+Milan; `am4` those of the client I/O die, with the chipset; and `rs` those of Genoa and
 Siena, the SoCs of the RS I/O die (`rs::Variant`: the IOS a part has, its
 DRAM layout, its SMU and PM base); `turin` is Turin, the SoC of the
 Breithorn I/O die (`turin::Brh`); `noncar` what the SoCs made of dies
@@ -69,8 +72,8 @@ routes the DF's VGA window to its root bridge, `Init::route_legacy_vga`,
 and a video ROM is posted on it), SMM installation (`tseg`) and its
 handler (`smm`: one SMRAM configuration and installer, the handler on the
 driver's SMI dispatcher, which a SoC with SMM work of its own extends, as
-`sp3::smm`, `rs::smm` and `phoenix::smm` do, what the PSP needs of SMM for the SoCs
-that register with it, `smm::psp`, and the machine-check handler of the
+`sp3::smm`, `rs::smm`, `phoenix::smm` and `am4::smm` do, what the PSP needs of SMM
+for the SoCs that register with it, `smm::psp` and `smm::PspLink`, and the machine-check handler of the
 SoCs that run one, `smm::ras`), options (`options`), measured boot
 (`tpm`), memory context restore (`restore`: the ABL's training kept in the
 flash's APOB NV entry and signed off in CMOS, for the SoCs whose ABL then
