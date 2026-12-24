@@ -578,6 +578,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-fsp"
+version = "0.1.0"
+dependencies = [
+ "fstart-arch",
+ "zerocopy",
+]
+
+[[package]]
 name = "fstart-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -586,6 +594,7 @@ dependencies = [
  "fstart-driver-amd",
  "fstart-fdt",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-image-build",
  "fstart-pci",
  "libfuzzer-sys",
@@ -604,6 +613,7 @@ dependencies = [
  "fstart-coreboot",
  "fstart-crypto",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-options",
  "fstart-pci",
  "fstart-smm",
