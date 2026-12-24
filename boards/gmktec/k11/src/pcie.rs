@@ -62,6 +62,11 @@ pub const LANES: Lanes<'static> = Lanes {
         power: Some(SLOT_POWER),
         pads: &[],
         perst: &fstart_driver_amd::fch::tacoma::PCIE_RESETS,
+        s0i3_resets: [
+            Some(fstart_driver_amd::fch::tacoma::PCIE_RESETS[0]),
+            Some(fstart_driver_amd::fch::tacoma::PCIE_RESETS[1]),
+            None,
+        ],
     },
 };
 

@@ -99,6 +99,11 @@ impl Prepared {
                     power: None,
                     pads: &BAY_1X8,
                     perst: &tacoma::PCIE_RESETS,
+                    s0i3_resets: [
+                        Some(tacoma::PCIE_RESETS[0]),
+                        Some(tacoma::PCIE_RESETS[1]),
+                        None,
+                    ],
                 },
             },
             Self::DualX4 => Lanes {
@@ -108,6 +113,7 @@ impl Prepared {
                     power: None,
                     pads: &BAY_2X4,
                     perst: &PCIE_RST1,
+                    s0i3_resets: [Some(tacoma::PCIE_RESETS[1]), None, None],
                 },
             },
             Self::BayOff => Lanes {
@@ -116,6 +122,7 @@ impl Prepared {
                     power: None,
                     pads: &BAY_OFF,
                     perst: &PCIE_RST1,
+                    s0i3_resets: [Some(tacoma::PCIE_RESETS[1]), None, None],
                 },
             },
         }
