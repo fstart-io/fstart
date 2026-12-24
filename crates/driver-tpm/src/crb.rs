@@ -68,6 +68,30 @@ register_bitfields![u32,
 ];
 
 register_structs! {
+    /// The CRB control area (PTP 1.07 Table 23 from `TPM_CRB_CTRL_REQ_x`
+    /// on), which the ACPI `TPM2` table's control area address names. A
+    /// discrete TPM has one in each locality page ([`Locality`]) and says
+    /// there where its buffers are. A firmware TPM that ACPI starts has
+    /// the control area alone, and the platform firmware writes the buffers
+    /// it gives the TPM into it.
+    pub ControlArea {
+        (0x00 => pub req: MmioReadWrite<u32, CtrlReq::Register>),
+        (0x04 => pub sts: MmioReadOnly<u32, CtrlSts::Register>),
+        (0x08 => pub cancel: MmioReadWrite<u32, CtrlCancel::Register>),
+        (0x0C => pub start: MmioReadWrite<u32, CtrlStart::Register>),
+        (0x10 => pub int_enable: MmioReadWrite<u32>),
+        (0x14 => pub int_status: MmioReadWrite<u32>),
+        (0x18 => pub cmd_size: MmioReadWrite<u32>),
+        (0x1C => pub cmd_laddr: MmioReadWrite<u32>),
+        (0x20 => pub cmd_haddr: MmioReadWrite<u32>),
+        (0x24 => pub rsp_size: MmioReadWrite<u32>),
+        (0x28 => pub rsp_laddr: MmioReadWrite<u32>),
+        (0x2C => pub rsp_haddr: MmioReadWrite<u32>),
+        (0x30 => @END),
+    }
+}
+
+register_structs! {
     /// One CRB locality register page (PTP 1.07 Table 23).
     pub Locality {
         (0x000 => pub loc_state: MmioReadOnly<u32, LocState::Register>),
@@ -78,18 +102,7 @@ register_structs! {
         (0x030 => pub interface_id: MmioReadOnly<u32, InterfaceId::Register>),
         (0x034 => pub did_vid: MmioReadOnly<u32, DidVid::Register>),
         (0x038 => _reserved2),
-        (0x040 => pub ctrl_req: MmioReadWrite<u32, CtrlReq::Register>),
-        (0x044 => pub ctrl_sts: MmioReadOnly<u32, CtrlSts::Register>),
-        (0x048 => pub ctrl_cancel: MmioReadWrite<u32, CtrlCancel::Register>),
-        (0x04C => pub ctrl_start: MmioReadWrite<u32, CtrlStart::Register>),
-        (0x050 => pub int_enable: MmioReadWrite<u32>),
-        (0x054 => pub int_status: MmioReadWrite<u32>),
-        (0x058 => pub cmd_size: MmioReadOnly<u32>),
-        (0x05C => pub cmd_laddr: MmioReadOnly<u32>),
-        (0x060 => pub cmd_haddr: MmioReadOnly<u32>),
-        (0x064 => pub rsp_size: MmioReadOnly<u32>),
-        (0x068 => pub rsp_laddr: MmioReadOnly<u32>),
-        (0x06C => pub rsp_haddr: MmioReadOnly<u32>),
+        (0x040 => pub control: ControlArea),
         (0x070 => _reserved3),
         (0x1000 => @END),
     }
@@ -197,12 +210,12 @@ impl<D: DelayNs> Crb<D> {
     /// Transition the CRB interface from Idle to Ready (PTP §6.5.3.6).
     fn cmd_ready(&mut self) -> Result<(), Error> {
         let regs = self.regs(self.locality);
-        if regs.ctrl_sts.is_set(CtrlSts::TPM_STS) {
+        if regs.control.sts.is_set(CtrlSts::TPM_STS) {
             return Err(Error::Protocol);
         }
-        regs.ctrl_req.write(CtrlReq::CMD_READY::SET);
+        regs.control.req.write(CtrlReq::CMD_READY::SET);
         if !self.wait(TIMEOUT_C, |r| {
-            !r.ctrl_req.is_set(CtrlReq::CMD_READY) && !r.ctrl_sts.is_set(CtrlSts::TPM_IDLE)
+            !r.control.req.is_set(CtrlReq::CMD_READY) && !r.control.sts.is_set(CtrlSts::TPM_IDLE)
         }) {
             return Err(Error::Timeout);
         }
@@ -213,9 +226,10 @@ impl<D: DelayNs> Crb<D> {
     /// TPMs without `CapCRBIdleBypass` accept the next `cmdReady` transition.
     fn go_idle(&mut self) -> Result<(), Error> {
         self.regs(self.locality)
-            .ctrl_req
+            .control
+            .req
             .write(CtrlReq::GO_IDLE::SET);
-        if !self.wait(TIMEOUT_C, |r| !r.ctrl_req.is_set(CtrlReq::GO_IDLE)) {
+        if !self.wait(TIMEOUT_C, |r| !r.control.req.is_set(CtrlReq::GO_IDLE)) {
             return Err(Error::Timeout);
         }
         Ok(())
@@ -250,18 +264,18 @@ impl<D: DelayNs> Crb<D> {
     fn cmd_buffer(&self) -> Result<(usize, usize), Error> {
         let regs = self.regs(self.locality);
         self.validate_buffer(
-            regs.cmd_laddr.get(),
-            regs.cmd_haddr.get(),
-            regs.cmd_size.get(),
+            regs.control.cmd_laddr.get(),
+            regs.control.cmd_haddr.get(),
+            regs.control.cmd_size.get(),
         )
     }
 
     fn rsp_buffer(&self) -> Result<(usize, usize), Error> {
         let regs = self.regs(self.locality);
         self.validate_buffer(
-            regs.rsp_laddr.get(),
-            regs.rsp_haddr.get(),
-            regs.rsp_size.get(),
+            regs.control.rsp_laddr.get(),
+            regs.control.rsp_haddr.get(),
+            regs.control.rsp_size.get(),
         )
     }
 
@@ -278,15 +292,19 @@ impl<D: DelayNs> Crb<D> {
 
         // PTP §6.5.3.2: clear any stale cancel before asserting START.
         let regs = self.regs(self.locality);
-        regs.ctrl_cancel.write(CtrlCancel::CANCEL::CLEAR);
-        regs.ctrl_start.write(CtrlStart::START::SET);
-        if !self.wait(TIMEOUT_COMMAND, |r| !r.ctrl_start.is_set(CtrlStart::START)) {
+        regs.control.cancel.write(CtrlCancel::CANCEL::CLEAR);
+        regs.control.start.write(CtrlStart::START::SET);
+        if !self.wait(TIMEOUT_COMMAND, |r| {
+            !r.control.start.is_set(CtrlStart::START)
+        }) {
             self.regs(self.locality)
-                .ctrl_cancel
+                .control
+                .cancel
                 .write(CtrlCancel::CANCEL::SET);
-            let cleared = self.wait(TIMEOUT_B, |r| !r.ctrl_start.is_set(CtrlStart::START));
+            let cleared = self.wait(TIMEOUT_B, |r| !r.control.start.is_set(CtrlStart::START));
             self.regs(self.locality)
-                .ctrl_cancel
+                .control
+                .cancel
                 .write(CtrlCancel::CANCEL::CLEAR);
             return Err(if cleared {
                 Error::Timeout
@@ -294,7 +312,12 @@ impl<D: DelayNs> Crb<D> {
                 Error::Protocol
             });
         }
-        if self.regs(self.locality).ctrl_sts.is_set(CtrlSts::TPM_STS) {
+        if self
+            .regs(self.locality)
+            .control
+            .sts
+            .is_set(CtrlSts::TPM_STS)
+        {
             return Err(Error::Protocol);
         }
 

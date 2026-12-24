@@ -28,6 +28,8 @@ fstart-log.workspace = true
 ufmt.workspace = true
 fstart-driver-i2c.workspace = true
 fstart-driver-hda.workspace = true
+zeroize = { workspace = true }
+fstart-driver-tpm.workspace = true
 embedded-hal.workspace = true
 fstart-arch = { workspace = true, features = ["x86_64"] }
 fstart-smm = { workspace = true, optional = true }

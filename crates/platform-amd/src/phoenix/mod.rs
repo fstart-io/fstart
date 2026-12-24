@@ -223,6 +223,28 @@ fn locate_ffs_by_unique_lower_page() {
     );
 }
 
+/// The flash copy of the reset image (BIOS directory entry 0x62) for
+/// measured boot. The reset image can lie in the upper 16 MiB, outside
+/// `media.rom`'s lower-page window, so
+/// read it from the linear ROM3 mapping of the whole part (`flash_size`
+/// bytes) when ROM3 starts at flash offset 0.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(super) fn reset_image(media: Media, flash_size: u32) -> Option<&'static [u8]> {
+    use fstart_driver_amd::fch::rom3;
+    // SAFETY: ROM3 is mapped by the layout's two PDPTs; probe the EFS magic at +0x20000.
+    if unsafe { fstart_core::mmio::read32((rom3::BASE + 0x2_0000) as *const u32) }
+        == fstart_amdfw_format::efs::SIGNATURE
+    {
+        // SAFETY: ROM3 decodes the full flash linearly from offset 0.
+        let full =
+            unsafe { core::slice::from_raw_parts(rom3::BASE as *const u8, flash_size as usize) };
+        if let Some(img) = (Media { rom: full, ..media }).reset_image() {
+            return Some(img);
+        }
+    }
+    media.reset_image()
+}
+
 /// Reserved DRAM buffer size for SMU Smart Trace Buffer (STB) spill-to-DRAM
 /// (16 MiB, the size the vendor firmware reserves and the OS's PMC driver
 /// expects).
@@ -435,8 +457,9 @@ impl crate::flow::Soc for Phoenix {
             let flash_base = _booted.media.rom.as_ptr() as u64;
             let (ffs, nvram) = (_booted.ffs, _booted.nvram);
             // SAFETY: BSP only, running from DRAM; `nvram` and `ffs` lie
-            // within the mapped lower-16 MiB flash window at `flash_base`,
-            // and launch hands exclusive SPI100 ownership to CrabEFI.
+            // within the mapped lower-16 MiB flash window at `flash_base`.
+            // `Flash` claims `SPI_MISC_CNTRL.HBIOS_OWNS` around each SPI
+            // transaction so SMM P2C arbitrates cleanly with CrabEFI.
             let storage = unsafe {
                 crate::options::spi_store(
                     &_ctx.hw.fch,

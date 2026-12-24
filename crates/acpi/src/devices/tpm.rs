@@ -23,6 +23,14 @@ pub enum TpmFamily {
     Tpm20,
     /// TPM 2.0 on the Command Response Buffer (CRB) interface (Start Method 7).
     Tpm20Crb,
+    /// AMD PSP fTPM over DRAM command/response buffers (Start Method 2).
+    Tpm20AmdFtpm {
+        control_area: u64,
+        cmd_addr: u32,
+        cmd_size: u32,
+        rsp_addr: u32,
+        rsp_size: u32,
+    },
 }
 
 /// The pre-boot TCG event log area (LASA and LAML).
@@ -80,11 +88,13 @@ impl TpmTisAcpi {
         use acpi_tables::aml::{IO, Interrupt, Memory32Fixed, Name, ResourceTemplate};
 
         let mut body: Vec<u8> = match self.family {
-            TpmFamily::Tpm20 | TpmFamily::Tpm20Crb => fstart_acpi_macros::acpi_dsl! {
-                Name("_HID", "MSFT0101");
-                Name("_CID", "MSFT0101");
+            TpmFamily::Tpm20 | TpmFamily::Tpm20Crb | TpmFamily::Tpm20AmdFtpm { .. } => {
+                fstart_acpi_macros::acpi_dsl! {
+                    Name("_HID", "MSFT0101");
+                    Name("_CID", "MSFT0101");
+                }
+                .into()
             }
-            .into(),
             TpmFamily::Tpm12 if options.emit_cid => fstart_acpi_macros::acpi_dsl! {
                 Name("_HID", EisaId("PNP0C31"));
                 Name("_CID", EisaId("PNP0C31"));
@@ -100,8 +110,36 @@ impl TpmTisAcpi {
         } else {
             body.extend_from_slice(&fstart_acpi_macros::acpi_dsl! { Name("_UID", 1u8); });
         }
-        if options.emit_sta {
+        if options.emit_sta || matches!(self.family, TpmFamily::Tpm20AmdFtpm { .. }) {
             body.extend_from_slice(&fstart_acpi_macros::acpi_dsl! { Name("_STA", 0x0Fu8); });
+        }
+        if let TpmFamily::Tpm20AmdFtpm {
+            cmd_addr,
+            cmd_size,
+            rsp_addr,
+            rsp_size,
+            ..
+        } = self.family
+        {
+            let cmd = Memory32Fixed::new(true, cmd_addr, cmd_size);
+            let rsp = Memory32Fixed::new(true, rsp_addr, rsp_size);
+            Name::new(
+                "_CRS".into(),
+                &ResourceTemplate::new(alloc::vec![&cmd, &rsp]),
+            )
+            .to_aml_bytes(&mut body);
+            // TCG ACPI Start Method `_DSM` (UUID 6bbf6cab-5463-4714-b7cd-f0203c0368d4):
+            // function 0 advertises function 1; function 1 returns 0 (operational).
+            body.extend_from_slice(&fstart_acpi_macros::acpi_dsl! {
+                Method("_DSM", 4, Serialized) {
+                    If (Arg0 == ToUUID("6bbf6cab-5463-4714-b7cd-f0203c0368d4")) {
+                        If (Arg2 == 0u8) { Return(Buffer(0x03u8)); }
+                        If (Arg2 == 1u8) { Return(0u8); }
+                    }
+                    Return(Buffer(0x00u8));
+                }
+            });
+            return device_vec("TPM", &body).expect("TPM device");
         }
         let mem = Memory32Fixed::new(true, TIS_BASE, TIS_SIZE);
         let io = options
@@ -130,12 +168,15 @@ impl TpmTisAcpi {
             PlatformClass::Client
         };
         match (self.family, self.log) {
-            (TpmFamily::Tpm20 | TpmFamily::Tpm20Crb, log) => {
+            (TpmFamily::Tpm20 | TpmFamily::Tpm20Crb | TpmFamily::Tpm20AmdFtpm { .. }, log) => {
                 let (control_area, method) = match self.family {
                     TpmFamily::Tpm20Crb => (
                         u64::from(TIS_BASE) + CRB_CONTROL_AREA_OFFSET,
                         StartMethod::Crb,
                     ),
+                    TpmFamily::Tpm20AmdFtpm { control_area, .. } => {
+                        (control_area, StartMethod::AcpiStart)
+                    }
                     _ => (0, StartMethod::Mmio),
                 };
                 let mut table = Tpm2::new(

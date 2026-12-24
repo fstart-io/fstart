@@ -14,6 +14,7 @@
 pub mod boot;
 pub mod command;
 pub mod einj;
+pub mod ftpm;
 pub mod mailbox;
 pub mod p2c;
 pub mod ras;
