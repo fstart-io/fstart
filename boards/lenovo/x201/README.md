@@ -1,8 +1,7 @@
 # Lenovo ThinkPad X201 bring-up
 
 Arrandale (Ironlake uncore) / QM57 (Ibex Peak) binding ported from
-coreboot's `mainboard/lenovo/x201`. Validated on one X201 with an i7 M620
-and 8 GiB of RAM, including Linux boot and RTC-timed S3 resume.
+coreboot's `mainboard/lenovo/x201`. Boots Linux, with S3.
 
 ## Build
 
@@ -72,53 +71,3 @@ Vendor descriptor, ME and GbE data are **not bundled**. Read and verify a
 complete backup from the actual machine and keep an external programmer
 around. As coreboot notes (`ME_CLEANER_ARGS`), a cleaned ME needs its EFFS
 partition (`me_cleaner -S -w EFFS`) or USB and SATA misbehave.
-
-## Hardware status
-
-On the tested i7 M620 / 8 GiB machine, CrabEFI boots Linux 6.12 from SATA
-with the LVDS panel, keyboard, TrackPoint and networking available. All four
-logical CPUs are online using their discovered, non-contiguous LAPIC IDs.
-PCI ASPM control is granted to Linux.
-
-A 10-second `rtcwake -m mem -s 10` test resumed the same Linux session with
-all four CPUs online, MEI enabled and all 24 TPM 1.2 PCRs readable. The kernel
-reported one successful suspend and no failures, without MEI or TPM resume
-errors. This validates one RTC wake cycle, not every wake source or DIMM
-configuration. The GPIO OpRegion overlap warning is still present.
-
-Flash logging and the training cache require firmware SPI writes. This is
-a development configuration, not a production flash-lockdown policy; an
-ephemeral image-signing key does not establish a production root of trust.
-
-For further hardware validation:
-
-1. Capture a cold boot through `chipset_init`, the QuickPath CPU reset, the
-   second raminit pass, the ME UMA handshake, DMI, PCI allocation, SMM, the
-   tables and the selected payload. The cold boot reaches the payload after
-   exactly one CPU-only reset.
-2. Check `memory cache: committed and verified`, then `already current`, and
-   suspend/resume from Linux: no retraining, DIMMs held through GPIO10.
-3. Validate the native modeset on LVDS, VGA and HDMI, backlight PWM, EC
-   fan/thermal, PMH7 input power, radios, docking/undocking (button,
-   power-loss and dock-event paths in SMM before ACPI), Fn keys, battery
-   thresholds and the X201T digitizer.
-4. Check turbo ratios, P-states/C-states and sustained thermal behavior;
-   repeat RTC, lid and power-button wake tests, including TPM use after
-   repeated resumes.
-
-Host validation:
-
-```sh
-cargo test -p fstart-arch --features x86_64
-cargo test -p fstart-driver-intel --lib
-cargo test -p fstart-platform-intel
-cargo test -p fstart-driver-lenovo --features fstart-arch/x86_64,acpi
-```
-
-The board crate's own tests (GPIO, HDA and flash facts against coreboot, the
-clock generator, the EC/dock policy in `src/ec.rs` and an `iasl` DSDT round
-trip) run per board, the way CI runs them:
-
-```sh
-cargo fbuild test-library --board lenovo-x201
-```
