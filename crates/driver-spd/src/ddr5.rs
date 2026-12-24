@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! DDR5 inventory (JESD400-5, encoding 1.x), independent of transport/CPU.
-//! The CRC covers bytes 0..509, not the manufacturing data at 512..551.
+//! DDR5 inventory (JESD400-5, encoding 1.x, and the 0.9 of modules made
+//! before it), independent of transport/CPU.
+//! The CRC covers bytes 0..509, not the manufacturing data at 512..551; the
+//! draft has two, over bytes 0..125 and 128..445.
 //! Only symmetric, monolithic RDIMM/UDIMM/SODIMM organizations are decoded;
 //! unsupported stacks/hybrids must not become guessed volatile capacities.
 use crate::crc16;
@@ -35,6 +37,8 @@ register_bitfields![u8,
         SUBCHANNELS OFFSET(5) NUMBITS(3) []
     ]
 ];
+/// The revision, in bytes 1 and 192, of a module made before encoding 1.0.
+const DRAFT: u8 = 0x09;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     TooShort,
@@ -65,13 +69,27 @@ pub fn inventory(
     {
         return Err(Error::Header);
     }
-    for offset in [1, 192] {
-        if LocalRegisterCopy::<u8, Revision::Register>::new(base[offset]).read(Revision::MAJOR) != 1
-        {
-            return Err(Error::Revision);
-        }
+    // The base's revision and the module annex's: both released or both draft.
+    let revisions = [base[1], base[192]];
+    let draft = revisions == [DRAFT; 2];
+    let released = revisions.iter().all(|&revision| {
+        LocalRegisterCopy::<u8, Revision::Register>::new(revision).read(Revision::MAJOR) == 1
+    });
+    if !draft && !released {
+        return Err(Error::Revision);
     }
-    if crc16(&base[..510]) != u16::from_le_bytes([base[510], base[511]]) {
+    let block = |bytes: core::ops::Range<usize>| {
+        let crc = u16::from_le_bytes([base[bytes.end], base[bytes.end + 1]]);
+        (crc, crc == crc16(&base[bytes]))
+    };
+    let valid = if draft {
+        // An AMD ABL's copy of the SPD has 0 for the second CRC, where the
+        // module (Micron's MTC4C10163S1SC48BAX) has the right one.
+        block(0..126).1 && matches!(block(128..446), (0, _) | (_, true))
+    } else {
+        block(0..510).1
+    };
+    if !valid {
         return Err(Error::Crc);
     }
     let module = LocalRegisterCopy::<u8, Module::Register>::new(base[3]);
@@ -247,5 +265,34 @@ mod tests {
         let mut identity = s;
         identity[521] = b'X';
         assert!(inventory(&identity, 0, 0, 0).is_ok()); // outside CRC
+    }
+
+    /// The first 512 bytes of the SPD of the module in a Framework Laptop
+    /// 16, read from the module: 8 GiB, revision 0.9.
+    #[test]
+    fn a_draft_module_is_checked_with_the_crcs_of_the_draft() {
+        let real = include_bytes!("../testdata/mtc4c10163s1sc48bax.spd");
+        let device = inventory(real, 4800, 0, 0).unwrap();
+        assert_eq!(device.size_mib.get(), 8192);
+        assert_eq!(device.configured_mts.get(), 4800);
+        // As the APOB has it.
+        let mut copy = *real;
+        copy[446..448].fill(0);
+        assert!(inventory(&copy, 4800, 0, 0).is_ok());
+        // A byte of each block.
+        for damaged in [4, 235] {
+            let mut bad = *real;
+            bad[damaged] ^= 1;
+            assert_eq!(inventory(&bad, 4800, 0, 0).unwrap_err(), Error::Crc);
+        }
+        // The CRCs of the draft are not those of a released module.
+        let mut released = *real;
+        released[1] = 0x10;
+        assert_eq!(
+            inventory(&released, 4800, 0, 0).unwrap_err(),
+            Error::Revision
+        );
+        released[192] = 0x10;
+        assert_eq!(inventory(&released, 4800, 0, 0).unwrap_err(), Error::Crc);
     }
 }
