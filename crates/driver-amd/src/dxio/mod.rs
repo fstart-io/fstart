@@ -34,7 +34,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{Ordering, compiler_fence};
 pub use descriptor::*;
 use encode::EncodePolicy;
-use fstart_core::mmio::{read8, write8};
+use fstart_core::mmio::{read8, read64, write8};
 use fstart_core::services::Timer;
 use heapless::Vec;
 use lanes::Engine;
@@ -245,6 +245,23 @@ impl DmaBuffer {
             // SAFETY: in bounds; constructor contract.
             *b = unsafe { read8(self.ptr.as_ptr().add(offset + i)) }
         });
+    }
+
+    /// Whether every byte of `range` is `byte`. Reads eight at a time where
+    /// it can.
+    pub(crate) fn is_filled(&self, range: core::ops::Range<usize>, byte: u8) -> bool {
+        assert!(range.start <= range.end && range.end <= self.len);
+        compiler_fence(Ordering::SeqCst);
+        // SAFETY: in bounds; constructor contract.
+        let bytes = unsafe { self.ptr.as_ptr().add(range.start) };
+        let head = bytes.align_offset(8).min(range.len());
+        let words = (range.len() - head) / 8;
+        let tail = head + 8 * words;
+        // SAFETY: as above; `head` aligns the words.
+        let at = |i| unsafe { read8(bytes.add(i)) } == byte;
+        let word =
+            |i| unsafe { read64(bytes.add(head + 8 * i).cast()) } == u64::from_ne_bytes([byte; 8]);
+        (0..head).all(at) && (0..words).all(word) && (tail..range.len()).all(at)
     }
 }
 

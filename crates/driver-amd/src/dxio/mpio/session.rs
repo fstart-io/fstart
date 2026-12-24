@@ -25,6 +25,10 @@ pub const MAX_PORTS: usize = 32;
 pub const DMA_SIZE: usize = 0x10000;
 const ANCILLARY_OFFSET: usize = 0x8000;
 const ASK_BYTES: usize = size_of::<Ask>();
+/// Fills the DMA window around what is in it.
+const GUARD: u8 = 0xa5;
+const _: () = assert!(MAX_PORTS * ASK_BYTES <= ANCILLARY_OFFSET);
+const _: () = assert!(ANCILLARY_OFFSET + 4 * super::ancillary::MAX_DWORDS <= DMA_SIZE);
 /// The DMA window: [`DmaBuffer`] of [`DMA_SIZE`] bytes.
 pub type Dma = DmaBuffer;
 pub type CacheSync = unsafe fn(*const u8, usize);
@@ -403,7 +407,7 @@ impl<A: SmnAccess, F: Family> Session<A, F, Fresh> {
             .await
             .map_err(|error| link.failure(1, "initial idle", error))?;
         for offset in (0..DMA_SIZE).step_by(64) {
-            link.dma.write(offset, &[0xa5; 64]);
+            link.dma.write(offset, &[GUARD; 64]);
         }
         // Populate BOTH buffers before any operation can expose a pointer.
         for (i, ask) in link.prepared.asks.iter().enumerate() {
@@ -457,17 +461,9 @@ impl<A: SmnAccess, F> Link<A, F> {
     fn guards(&self) -> Result<(), Error> {
         let ask_end = self.prepared.asks.len() * ASK_BYTES;
         let anc_end = ANCILLARY_OFFSET + self.prepared.ancillary.bytes().len();
-        let mut bytes = [0u8; 64];
-        for offset in (0..DMA_SIZE).step_by(bytes.len()) {
-            self.dma.read(offset, &mut bytes);
-            for (i, &byte) in bytes.iter().enumerate() {
-                let at = offset + i;
-                if at >= ask_end && !(ANCILLARY_OFFSET..anc_end).contains(&at) && byte != 0xa5 {
-                    return Err(Error::Guard);
-                }
-            }
-        }
-        Ok(())
+        let intact = self.dma.is_filled(ask_end..ANCILLARY_OFFSET, GUARD)
+            && self.dma.is_filled(anc_end..DMA_SIZE, GUARD);
+        if intact { Ok(()) } else { Err(Error::Guard) }
     }
     async fn exchange(
         &mut self,
