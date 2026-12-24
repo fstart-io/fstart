@@ -265,8 +265,8 @@ GET https://<worker>/donor/<tag>/<board>
 
 It serves only the configured repository's release assets and the vendor
 downloads its release catalogs name, follows only redirects to GitHub's asset
-host (or, for a vendor download, within the vendor's host), forwards no
-credentials, supports GET, HEAD, range requests and preflight, and stores
+host (or, for a vendor download, to the vendor's host and its siblings, such
+as `download-2.msi.com` for `download.msi.com`), forwards no credentials, supports GET, HEAD, range requests and preflight, and stores
 nothing. Origin filtering is not
 authentication; the repository restriction is what keeps it from being an
 open proxy. Configure `REPOSITORY` and comma-separated `ALLOWED_ORIGINS`

@@ -18,6 +18,13 @@ class Refusal extends Error {
   }
 }
 
+// Accepts `host` and its siblings: MSI sends download.msi.com to
+// download-2.msi.com. A host without a subdomain has no siblings.
+function sameVendor(host) {
+  const parent = host.slice(host.indexOf(".") + 1);
+  return other => other === host || (parent.includes(".") && other.endsWith(`.${parent}`));
+}
+
 export function createHandler(upstreamFetch = fetch) {
   return async function handle(request, env = {}) {
     const origin = request.headers.get("Origin");
@@ -48,11 +55,10 @@ export function createHandler(upstreamFetch = fetch) {
       let hosts;
       if (donor) {
         target = await donorURL(releaseAsset("catalog.json"), names[1], request.signal);
-        // Vendor CDNs redirect within their own host at most.
-        hosts = [target.hostname];
+        hosts = sameVendor(target.hostname);
       } else {
         target = releaseAsset(names[1]);
-        hosts = [RELEASE_HOST];
+        hosts = host => host === RELEASE_HOST;
       }
       const upstream = await follow(target, hosts, { method: request.method, range, signal: request.signal });
       for (const name of PASS_HEADERS) {
@@ -68,8 +74,8 @@ export function createHandler(upstreamFetch = fetch) {
     }
   };
 
-  // GET `target`, following up to four redirects to `hosts` (the first hop
-  // may be github.com itself). Returns a 200/206/304 response.
+  // GET `target`, following up to four redirects to hosts that `hosts`
+  // accepts (the first hop may be github.com itself). Returns a 200/206/304 response.
   async function follow(target, hosts, { method = "GET", range, signal } = {}) {
     const requestHeaders = new Headers({ "User-Agent": "fstart-release-proxy", Accept: "application/octet-stream" });
     if (range) requestHeaders.set("Range", range);
@@ -80,7 +86,7 @@ export function createHandler(upstreamFetch = fetch) {
         await upstream.body?.cancel();
         if (!location) throw new Refusal("Missing upstream redirect", 502);
         target = new URL(location, target);
-        if (target.protocol !== "https:" || target.username || target.password || !hosts.includes(target.hostname)) {
+        if (target.protocol !== "https:" || target.username || target.password || !hosts(target.hostname)) {
           throw new Refusal("Unexpected upstream redirect", 502);
         }
         continue;
@@ -96,7 +102,7 @@ export function createHandler(upstreamFetch = fetch) {
 
   // The donor URL a release's catalog lists for `board`.
   async function donorURL(catalogURL, board, signal) {
-    const response = await follow(catalogURL, [RELEASE_HOST], { signal });
+    const response = await follow(catalogURL, host => host === RELEASE_HOST, { signal });
     let catalog;
     try {
       catalog = JSON.parse(await response.text());

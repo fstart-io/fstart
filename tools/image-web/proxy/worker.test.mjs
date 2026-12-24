@@ -48,6 +48,7 @@ const vendor = 'https://download.vendor.example/BIOS/board.zip';
 const catalog = { builds: [
   { board: 'board-a', donor_source: { url: vendor } },
   { board: 'board-b' },
+  { board: 'board-c', donor_source: { url: 'https://vendor.example/board.zip' } },
 ] };
 function releaseThen(onVendor) {
   const calls = [];
@@ -76,12 +77,21 @@ test('streams the donor a release catalog lists, and nothing else', async () => 
   assert.equal((await handler(request('/donor/nightly-x/board-a/extra'))).status, 400);
 });
 
-test('donor redirects stay on the vendor host', async () => {
+test('donor redirects stay with the vendor', async () => {
   const same = releaseThen(url => url === vendor
     ? new Response(null, { status: 302, headers: { Location: '/BIOS/mirror.zip' } })
     : new Response('ok'));
   assert.equal((await same.handler(request('/donor/t/board-a'))).status, 200);
   assert.equal(same.calls.at(-1), 'https://download.vendor.example/BIOS/mirror.zip');
-  const away = releaseThen(() => new Response(null, { status: 302, headers: { Location: 'https://evil.example/x' } }));
-  assert.equal((await away.handler(request('/donor/t/board-a'))).status, 502);
+  const sibling = releaseThen(url => url === vendor
+    ? new Response(null, { status: 302, headers: { Location: 'https://download-2.vendor.example/BIOS/x.zip' } })
+    : new Response('ok'));
+  assert.equal((await sibling.handler(request('/donor/t/board-a'))).status, 200);
+  for (const location of ['https://evil.example/x', 'https://evilvendor.example/x', 'http://download-2.vendor.example/x']) {
+    const away = releaseThen(() => new Response(null, { status: 302, headers: { Location: location } }));
+    assert.equal((await away.handler(request('/donor/t/board-a'))).status, 502, location);
+  }
+  // A host without a subdomain has no siblings.
+  const bare = releaseThen(() => new Response(null, { status: 302, headers: { Location: 'https://other.example/x' } }));
+  assert.equal((await bare.handler(request('/donor/t/board-c'))).status, 502);
 });
