@@ -460,6 +460,21 @@ pub const fn hda_subvendor(codec: CodecAddr, val: u32) -> [u32; 4] {
     set_bytes(codec, 1, SET_SUBSYSTEM_ID, val)
 }
 
+/// The verbs of `groups` in order, put together at compile time: a board's
+/// program for a [`VerbStream`]. Does not compile unless they are `N`.
+pub const fn concat_verbs<const N: usize>(mut groups: &[&[u32]]) -> [u32; N] {
+    let mut verbs = [0; N];
+    let mut remaining = verbs.as_mut_slice();
+    while let Some((group, rest)) = groups.split_first() {
+        let (dst, tail) = remaining.split_at_mut(group.len());
+        dst.copy_from_slice(group);
+        remaining = tail;
+        groups = rest;
+    }
+    assert!(remaining.is_empty());
+    verbs
+}
+
 /// GET_PARAMETER verb for reading a parameter from a widget. Parameter
 /// `0x00` of the root node is the codec's vendor and device ID.
 #[inline]

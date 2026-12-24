@@ -147,6 +147,15 @@ pub fn memory(smn: &Smn<impl ConfigRegionAccess>) -> Result<Memory, &'static str
         .ok_or("GFX DRAM type")
 }
 
+/// The PCI device ID in the video BIOS image of the GPU `device`: AMD ships
+/// one image, Phoenix's (15BFh), for Hawk Point's GPU too.
+pub const fn video_bios_device(device: u16) -> u16 {
+    match device {
+        0x1900 => 0x15bf,
+        device => device,
+    }
+}
+
 /// What a board wires to a DDI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Connector {

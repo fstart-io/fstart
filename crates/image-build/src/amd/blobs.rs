@@ -26,6 +26,7 @@ use fstart_amdfw_format::{
     microcode,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::path::Path;
 
 /// A SoC's AMD firmware: `[package.metadata.fstart.amd.<soc>]`. File paths
@@ -166,6 +167,10 @@ pub struct VbiosFile {
     #[serde(default = "amd_vendor")]
     pub vendor: u16,
     pub device: u16,
+    /// The device ID the image itself has, where it is not the GPU's: AMD
+    /// ships one image for the GPUs of several dies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_device: Option<u16>,
     pub file: String,
 }
 const fn amd_vendor() -> u16 {
@@ -567,7 +572,13 @@ pub fn extract(
         take(&m.file, patch);
     }
     for v in &soc.vbios {
-        take(&v.file, find_vbios(rom, v.vendor, v.device)?);
+        let vbios = find_vbios(rom, v.vendor, v.image_device.unwrap_or(v.device))?;
+        take(
+            &v.file,
+            vbios
+                .as_ref()
+                .map(|(origin, bytes)| (origin.clone(), &**bytes)),
+        );
     }
     if let Some(conflict) = conflict {
         return Err(conflict);
@@ -653,9 +664,38 @@ fn find_microcode<'a>(
     }
 }
 
+/// A video BIOS with where in the vendor image it is.
+type Vbios<'a> = (String, Cow<'a, [u8]>);
+
+/// The legacy x86 option ROM for PCI `vendor:device` in the vendor image:
+/// as it is, or, only without such a copy, inside an LZMA section of its
+/// UEFI firmware volumes.
+fn find_vbios(rom: &[u8], vendor: u16, device: u16) -> Result<Option<Vbios<'_>>, String> {
+    if let Some((origin, bytes)) = plain_vbios(rom, vendor, device)? {
+        return Ok(Some((origin, bytes.into())));
+    }
+    let mut found: Option<(String, Vec<u8>)> = None;
+    for (at, volume) in super::uefi::lzma_sections(rom) {
+        let Some((origin, bytes)) = plain_vbios(&volume, vendor, device)? else {
+            continue;
+        };
+        let origin = format!("LZMA section {at:#x}, {origin}");
+        match &found {
+            Some((_, prior)) if prior == bytes => {}
+            Some((prior, _)) => {
+                return Err(format!(
+                    "different video BIOSes for {vendor:04x}:{device:04x} at {prior} and {origin}"
+                ));
+            }
+            None => found = Some((origin, bytes.to_vec())),
+        }
+    }
+    Ok(found.map(|(origin, bytes)| (origin, bytes.into())))
+}
+
 /// The legacy x86 option ROM for PCI `vendor:device` anywhere in the image
 /// (header, PCI data structure and checksum checked).
-fn find_vbios(rom: &[u8], vendor: u16, device: u16) -> Result<Option<(String, &[u8])>, String> {
+fn plain_vbios(rom: &[u8], vendor: u16, device: u16) -> Result<Option<(String, &[u8])>, String> {
     use fstart_pci::rom::{SIGNATURE, X86Image};
     let mut found: Vec<_> = rom
         .windows(SIGNATURE.len())

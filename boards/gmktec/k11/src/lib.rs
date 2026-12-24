@@ -6,6 +6,7 @@
 //! through link training ([`pcie`]) to the payload.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
+mod audio;
 pub mod pcie;
 /// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
@@ -103,10 +104,9 @@ pub static CONFIG: Config = Config {
         sci_gpe: 0x1b,
         gpio: power::Gpios::new(&[]),
     },
-    // The audio codec and its pins aren't recovered.
     audio: Audio {
-        pads: phoenix::AudioPads::Unconfigured,
-        codecs: &[],
+        pads: phoenix::AudioPads::HdaDmic,
+        codecs: &audio::CODECS,
     },
 };
 
@@ -125,6 +125,8 @@ impl fstart_platform_amd::board::Board for Board {
     /// Eight cores of two threads (Hawk Point's one CCX).
     const MAX_CPUS: u16 = 16;
     const PHOENIX: Option<&'static Config> = Some(&CONFIG);
+    /// `amd_pstate` as with the vendor's firmware.
+    const NATIVE_CPPC: bool = true;
 
     /// The SoC's devices as the stage describes them, with the console
     /// UART running.

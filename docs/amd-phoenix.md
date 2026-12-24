@@ -106,12 +106,12 @@ windows. The composer rejects overlaps with retained firmware.
 cargo fbuild build-boards framework-lotus gmktec-k11
 cargo fbuild check-acpi framework-lotus gmktec-k11 google-vilboz
 cargo test --lib -p fstart-board-framework-lotus -p fstart-board-gmktec-k11
-cargo fbuild assemble -r -b framework-lotus --payload halt --blobs <lotus-blobs>
+cargo fbuild assemble -r -b framework-lotus --payload halt --donor <lotus-image>
 cargo fbuild assemble -r -b gmktec-k11 --payload halt --donor <k11-dump>
 ```
 
-The Lotus blob set must include the GPU video ROM as well as the donor
-and microcode. Install `iasl` and `acpiexec` to run the AML checks. In
+Both boards take the GPU's video BIOS from the donor's compressed UEFI
+volume. Install `iasl` and `acpiexec` to run the AML checks. In
 femu use `--machine fw16` or `--machine k11`, `--cores 8`, `--no-trace`,
 `--event-log <file>` and `--expect-serial 'starting the payload'` with the
 assembled image. This checks boot through payload handoff, not sleep.

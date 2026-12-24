@@ -19,9 +19,8 @@ build-profile = { dependency = "fstart-platform-amd" }
 soc = "phoenix"
 apcb = { entries = [] }
 
-# Phoenix's inventory without its video BIOS: the K11's GPU is Hawk Point's
-# 1002:1900, whose VBIOS the vendor's image keeps compressed. Hawk Point A2
-# microcode only.
+# Phoenix's inventory for Hawk Point: the A2 microcode, and the video BIOS
+# for its GPU, 1002:1900, which is Phoenix's image.
 [package.metadata.fstart.amd.firmware]
 bios-directory = { psp-id = 0xbc0d0400 }
 levels = 2
@@ -32,6 +31,11 @@ vendor-image = "phoenix/flash.rom"
 equivalence-id = 0xa752
 file = "phoenix/UcodePatch_HPT_A2.bin"
 
+[[package.metadata.fstart.amd.firmware.vbios]]
+device = 0x1900
+image-device = 0x15bf
+file = "phoenix/pci1002,1900.rom"
+
 [features]
 default = []
 # The SMM handler module, enabled only for the SMM image.
@@ -40,6 +44,7 @@ smm = ["fstart-platform-amd/smm"]
 [dependencies]
 fstart-platform-amd = { workspace = true }
 fstart-driver-amd = { workspace = true }
+fstart-driver-hda = { workspace = true }
 fstart-driver-uart = { workspace = true }
 fstart-log = { workspace = true }
 
