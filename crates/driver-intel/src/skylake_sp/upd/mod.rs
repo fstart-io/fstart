@@ -2,4 +2,5 @@
 //! `fsp2rust`. Do not edit.
 
 pub mod fspm;
+pub mod fsps;
 pub mod fspt;

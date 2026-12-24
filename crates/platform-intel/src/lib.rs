@@ -253,10 +253,25 @@ pub trait IntelEarlyPlatform:
         // SAFETY: the caller's contract.
         unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(extent) }
     }
+
+    /// Initialize the silicon in the ramstage before PCI is enumerated, for a
+    /// platform whose vendor firmware does it.
+    fn init_silicon(
+        _northbridge: &mut Self::Northbridge,
+        _southbridge: &mut Self::Southbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
+    /// PCI is enumerated and its resources are assigned.
+    fn pci_enumerated(
+        _northbridge: &mut Self::Northbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
 }
 
-/// What the ramstage needs of a platform on top of the stages before it: its
-/// devices, CPUs, SMM and ACPI tables.
+/// What the ramstage needs of a platform once PCI is enumerated: its devices,
+/// CPUs, SMM and ACPI tables.
 #[cfg(feature = "bundle")]
 pub trait IntelRamstagePlatform:
     IntelEarlyPlatform<
@@ -365,13 +380,14 @@ pub trait IntelChipsetConfig: IntelPlatformConfig {
 }
 
 /// A board on an Intel CAR platform: its hardware binding and facts. The
-/// board's stage `main`s drive [`bootblock`] and [`postcar`].
+/// board's stage `main`s drive [`bootblock`], [`postcar`] and the [`ramstage`] up
+/// to the PCI scan.
 #[cfg(feature = "bundle")]
 pub trait IntelBoard: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 #[cfg(feature = "bundle")]
 impl<B> IntelBoard for B where B: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 
-/// An [`IntelBoard`] whose platform also drives the [`ramstage`].
+/// An [`IntelBoard`] whose platform drives the whole [`ramstage`].
 #[cfg(feature = "bundle")]
 pub trait IntelRamstageBoard: IntelBoardFacts<Platform: IntelRamstagePlatform> + 'static {}
 #[cfg(feature = "bundle")]

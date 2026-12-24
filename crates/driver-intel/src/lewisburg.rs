@@ -18,7 +18,7 @@ use crate::{
 };
 use fstart_core::services::ServiceError;
 use fstart_fsp::Reset;
-use fstart_pci::{PCI_COMMAND_BITS, ecam::EcamDevice};
+use fstart_pci::{PCI_COMMAND_BITS, PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice};
 use tock_registers::interfaces::ReadWriteable;
 
 /// Where the FSP expects the ACPI registers.
@@ -95,7 +95,13 @@ impl IntelSouthbridgeDriver for Lewisburg {
         self.config
     }
 
+    /// The decodes and pads last from the bootblock, and the FSP may have
+    /// hidden or locked what sets them.
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+        Ok(())
+    }
+
+    fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
         pcr::enable_p2sb(&Self::function(1), pcr::DEFAULT_BASE)
             .map_err(|_| ServiceError::HardwareError)?;
         let gpio = Gpio {
@@ -109,9 +115,13 @@ impl IntelSouthbridgeDriver for Lewisburg {
             .map_err(|_| ServiceError::HardwareError)
     }
 
+    fn early_init(&mut self) -> Result<(), ServiceError> {
+        Ok(())
+    }
+
     /// The register windows the FSP uses, and the watchdog stopped before
     /// memory training outlasts it.
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
         let spi = Self::function(5);
         // SAFETY: the BSP owns the SPI controller's configuration space.
         let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
@@ -139,6 +149,31 @@ impl IntelSouthbridgeDriver for Lewisburg {
 
     fn lpc_windows(&self) -> &'static [LpcGenericIoDecode] {
         self.config.decodes.generic_io
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        [
+            (
+                1,
+                PciFixedBarType::Memory64,
+                u64::from(pcr::DEFAULT_BASE),
+                pcr::WINDOW_SIZE as u64,
+            ),
+            (5, PciFixedBarType::Memory32, early::SPI_BASE as u64, 0x1000),
+        ]
+        .into_iter()
+        .map(|(function, kind, base, size)| (Self::function(function), kind, base, size))
+        // The FSP hides the sideband bridge.
+        .filter(|(device, ..)| device.is_present())
+        .map(|(device, kind, base, size)| PciFixedBar {
+            address: device.address(),
+            register: 0x10,
+            kind,
+            base,
+            size,
+            prefetchable: false,
+        })
+        .collect()
     }
 
     /// The FSP reads the SPDs itself.

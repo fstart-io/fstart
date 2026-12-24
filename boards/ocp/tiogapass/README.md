@@ -2,9 +2,9 @@
 
 Experimental: two Skylake-SP sockets with a C621 PCH and an AST2500 BMC, on
 Intel's FSP. The bootblock runs FSP-T and FSP-M, which train both sockets'
-memory, and loads postcar and a ramstage from DRAM. The ramstage stops there:
-FSP-S, PCI, the other processors, SMM and ACPI are not implemented, so it
-boots no payload.
+memory. The ramstage runs FSP-S and gives the PCI devices behind all eight root
+bridges their resources. It stops there: the other processors, SMM and ACPI are
+not implemented, so it boots no payload.
 
 ```sh
 cargo fbuild assemble --board ocp-tiogapass --blobs DIR
@@ -16,7 +16,8 @@ not ship it. The FIT needs the CPU microcode (`intel-microcode/`).
 
 FSP-T and FSP-M run before the bootblock can verify anything, so they are part
 of the boot root like the bootblock itself: the manifest lists their digests,
-but no boot checks them.
+but no boot checks them. FSP-S runs in place too, after the ramstage has
+checked it.
 
 The output is the whole 32 MiB flash; write only its upper half, the BIOS
 region, over the board's own descriptor and ME.

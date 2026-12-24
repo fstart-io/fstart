@@ -37,12 +37,3 @@ pub struct SystemMemory {
     pub speed: u16,
     pub ranges: Ranges,
 }
-
-impl SystemMemory {
-    #[must_use]
-    pub fn above_4g(&self) -> Ranges {
-        let mut high = self.ranges.clone();
-        high.retain(|range| range.base >= 1 << 32);
-        high
-    }
-}

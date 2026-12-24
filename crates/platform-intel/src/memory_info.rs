@@ -1,15 +1,13 @@
-//! Raminit's DRAM inventory, handed from the CAR stage to the SMBIOS writer
-//! through the firmware store.
+//! What raminit found out, handed on through the firmware store: the DRAM
+//! inventory for the SMBIOS writer and the driver's own hand-off.
 
-use fstart_core::memory_info::MemoryInfo;
+use fstart_core::{memory_info::MemoryInfo, services::ServiceError};
+use fstart_driver_intel::IntelNorthbridgeDriver;
 use fstart_store::{Store, tag};
 
 /// Publish the inventory raminit reports, if any. A resume reuses the entry
 /// of the cold boot.
-pub(crate) fn publish(
-    store: &mut Store,
-    info: Option<&MemoryInfo>,
-) -> Result<(), fstart_core::services::ServiceError> {
+pub(crate) fn publish(store: &mut Store, info: Option<&MemoryInfo>) -> Result<(), ServiceError> {
     use zerocopy::IntoBytes;
     let Some(info) = info else {
         return Ok(());
@@ -19,7 +17,7 @@ pub(crate) fn publish(
         .find(tag::MEMORY_INFO)
         .filter(|entry| entry.len() == bytes.len())
         .map_or_else(|| store.add(tag::MEMORY_INFO, bytes.len(), 3), Ok)
-        .map_err(|_| fstart_core::services::ServiceError::InvalidParam)?;
+        .map_err(|_| ServiceError::InvalidParam)?;
     // SAFETY: a store entry owned by the inventory.
     unsafe { store.bytes_mut(&entry) }.copy_from_slice(bytes);
     Ok(())
@@ -31,4 +29,36 @@ pub(crate) fn read(store: &Store) -> Option<MemoryInfo> {
     let entry = store.find(tag::MEMORY_INFO)?;
     // SAFETY: the entry holds the record the CAR stage wrote.
     MemoryInfo::from_bytes(unsafe { store.bytes_mut(&entry) }).copied()
+}
+
+/// Keep what the northbridge driver leaves for the ramstage's, if anything. A
+/// resume overwrites the cold boot's.
+pub(crate) fn hand_off(
+    store: &mut Store,
+    northbridge: &impl IntelNorthbridgeDriver,
+) -> Result<(), ServiceError> {
+    let Some(handoff) = northbridge.memory_handoff() else {
+        return Ok(());
+    };
+    let entry = store
+        .find(tag::MEMORY_HANDOFF)
+        .map_or_else(|| store.add(tag::MEMORY_HANDOFF, 8, 3), Ok)
+        .map_err(|_| ServiceError::InvalidParam)?;
+    // SAFETY: a store entry owned by the hand-off.
+    unsafe { store.bytes_mut(&entry) }.copy_from_slice(&handoff.to_le_bytes());
+    Ok(())
+}
+
+/// Give the ramstage's northbridge driver what the bootblock's left.
+pub(crate) fn adopt(
+    store: &Store,
+    northbridge: &mut impl IntelNorthbridgeDriver,
+) -> Result<(), ServiceError> {
+    let Some(entry) = store.find(tag::MEMORY_HANDOFF) else {
+        return Ok(());
+    };
+    // SAFETY: the entry holds what the bootblock wrote.
+    let handoff = <[u8; 8]>::try_from(&*unsafe { store.bytes_mut(&entry) })
+        .map_err(|_| ServiceError::InvalidParam)?;
+    northbridge.adopt_memory(u64::from_le_bytes(handoff))
 }

@@ -259,6 +259,23 @@ pub fn ffs_asset_descriptor(
     Some((ffs.media(), desc, codec))
 }
 
+/// The bytes of the uncompressed `FileType::Data` asset `name` where they are
+/// in memory-mapped boot media, checked against their authenticated digest:
+/// code that must run in place. Nothing keeps the media from changing after
+/// the check.
+#[must_use]
+pub fn ffs_asset_in_place(name: &str) -> Option<&'static [u8]> {
+    let (media, descriptor, _) = ffs_asset_descriptor(name)?;
+    if descriptor.compression != Compression::None {
+        return None;
+    }
+    let bytes = media.map(
+        usize::try_from(descriptor.offset).ok()?,
+        usize::try_from(descriptor.stored_size).ok()?,
+    )?;
+    (hash_sha256(bytes) == descriptor.stored_digest).then_some(bytes)
+}
+
 impl MountedFfs {
     /// Named driver assets are allocated once per request and retained immutably.
     /// This path ignores signed load addresses: it owns its heap destination.
