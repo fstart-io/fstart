@@ -631,5 +631,6 @@ fn uefi_ecam(root: Option<PciRootInfo>) -> Option<crate::crabefi::PciEcamRegion>
         segment: root.segment,
         bus_start: root.bus_start,
         bus_end: root.bus_end,
+        read_width: crate::crabefi::EcamReadWidth::Native,
     })
 }
