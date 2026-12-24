@@ -129,6 +129,8 @@ const fn require_spd_addresses(addresses: [u8; 4]) {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+pub mod alderlake_p;
 pub mod baytrail;
 pub mod gm45;
 pub mod gm965;
