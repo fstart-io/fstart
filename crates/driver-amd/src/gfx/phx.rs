@@ -48,7 +48,7 @@ register_bitfields![u32,
         /// Not publicly named.
         BIT4 OFFSET(4) NUMBITS(1) []
     ],
-    /// A UMC's DramConfiguration (SMN 0x50100 + channel * 0x100000), 32
+    /// A UMC's DramConfiguration (SMN 0x50100 + UMC * 0x100000), 32
     /// bits.
     DramConfiguration [
         DDR_TYPE OFFSET(0) NUMBITS(3) [
@@ -73,7 +73,8 @@ const AUDIO_ENDPOINTS: SmnReg<AudioEndpoints::Register> = SmnReg::new(0xe370);
 const ADDRESS_MASKS: [SmnReg; 2] = [SmnReg::new(0x5_0020), SmnReg::new(0x5_0024)];
 const DRAM_CONFIGURATION: SmnReg<DramConfiguration::Register> = SmnReg::new(0x5_0100);
 const UMC_STRIDE: u32 = 0x10_0000;
-const UMCS: u32 = 2;
+/// A UMC is one 32-bit subchannel: a DDR5 channel is a pair of them.
+const UMC_PAIRS: [[u32; 2]; 2] = [[0, 1], [2, 3]];
 
 /// The HD audio endpoints the GPU offers.
 const ENDPOINTS: u32 = 4;
@@ -124,18 +125,22 @@ pub fn initialize(smn: &Smn<impl ConfigRegionAccess>, top_mem: u64, top_mem2: Op
         .write(AudioEndpoints::WITHHELD.val(7 - ENDPOINTS) + AudioEndpoints::BIT4::SET);
 }
 
-/// The DRAM as the UMCs with a DIMM have it: a UMC with a DIMM address
-/// mask is a channel, and its configuration says the type. DDR5 only.
+/// The DRAM as the UMCs with a DIMM have it: a pair of UMCs of which one
+/// has a DIMM address mask is a channel, and its configuration says the
+/// type. DDR5 only.
 pub fn memory(smn: &Smn<impl ConfigRegionAccess>) -> Result<Memory, &'static str> {
-    (0..UMCS)
-        .map(|umc| umc * UMC_STRIDE)
-        .filter(|&umc| {
-            ADDRESS_MASKS
-                .iter()
-                .any(|mask| smn.reg(mask.offset(umc)).get() != 0)
+    let fitted = |umc: &u32| {
+        ADDRESS_MASKS.iter().any(|mask| {
+            let mask = smn.reg(mask.offset(umc * UMC_STRIDE)).get();
+            // A UMC that does not answer has none.
+            mask != 0 && mask != u32::MAX
         })
+    };
+    UMC_PAIRS
+        .iter()
+        .filter_map(|pair| pair.iter().copied().find(fitted))
         .try_fold(0u8, |channels, umc| {
-            smn.reg(DRAM_CONFIGURATION.offset(umc))
+            smn.reg(DRAM_CONFIGURATION.offset(umc * UMC_STRIDE))
                 .matches_all(DramConfiguration::DDR_TYPE::Ddr5)
                 .then_some(channels + 1)
         })
