@@ -9,7 +9,7 @@ use fstart_ffs::capsule::{P384_CERT_TYPE, RW_SLOT, firmware_class};
 use fstart_ffs::root::{
     ROOT_SIZE, Root, RootPolicy, StageContract, authenticate_root, verify_digest,
 };
-use fstart_ffs::slot_state::{self, Slot, TrialConfirm};
+use fstart_ffs::slot_state::{self, ERASED_BYTE, SECTOR_SIZE, Slot, TrialConfirm};
 
 struct Verified {
     version: u32,
@@ -304,10 +304,16 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
         self.flash
             .erase(region.offset, region.size)
             .map_err(|_| StorageError::IoError)?;
-        // Leave the Root erased until the body is complete.
-        self.flash
-            .program(region.offset + ROOT_SIZE as u32, &data[ROOT_SIZE..])
-            .map_err(|_| StorageError::IoError)?;
+        // Leave the Root erased until the body is complete, and the padding.
+        for (offset, chunk) in (region.offset + ROOT_SIZE as u32..)
+            .step_by(SECTOR_SIZE)
+            .zip(data[ROOT_SIZE..].chunks(SECTOR_SIZE))
+            .filter(|(_, chunk)| chunk.iter().any(|&byte| byte != ERASED_BYTE))
+        {
+            self.flash
+                .program(offset, chunk)
+                .map_err(|_| StorageError::IoError)?;
+        }
         self.flash
             .program(region.offset, &data[..ROOT_SIZE])
             .map_err(|_| StorageError::IoError)?;
@@ -367,9 +373,7 @@ mod tests {
         BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image_with_root,
     };
     use fstart_ffs::root::{BootstrapRole, StageStart};
-    use fstart_ffs::slot_state::{
-        ERASED_BYTE, Phase, SECTOR_SIZE, SlotExtent, SlotLayout, SlotStateRecord, scan_journal,
-    };
+    use fstart_ffs::slot_state::{Phase, SlotExtent, SlotLayout, SlotStateRecord, scan_journal};
     use p384::ecdsa::{SigningKey, signature::Signer};
     use std::{string::String, vec, vec::Vec};
 
