@@ -270,7 +270,7 @@ pub fn bios_if_version(smu: &impl SmuMessages) -> Option<u32> {
     (args[0] != 0).then_some(args[0])
 }
 
-/// Register the 4-page zeroed DRAM buffer below 4 GiB for SMU tools /
+/// Register the 256 KiB-aligned zeroed DRAM buffer below 4 GiB for SMU tools /
 /// the OS PMC driver's S0i3 metrics (`SET_TOOLS_DRAM_ADDR`, message `0x0E`).
 pub fn set_tools_dram_addr(smu: &impl SmuMessages, address: u64) -> Result<(), Error> {
     crate::smu::send_addr(smu, SET_TOOLS_DRAM_ADDR, address)
