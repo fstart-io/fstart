@@ -1778,6 +1778,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-fsp"
+version = "0.1.0"
+dependencies = [
+ "fstart-arch",
+ "zerocopy",
+]
+
+[[package]]
 name = "fstart-image-build"
 version = "0.1.0"
 dependencies = [

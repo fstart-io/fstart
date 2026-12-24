@@ -179,7 +179,7 @@ dependencies = [
 [[package]]
 name = "crabefi-hw"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 dependencies = [
  "embedded-hal",
  "tock-registers",
@@ -511,6 +511,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-fsp"
+version = "0.1.0"
+dependencies = [
+ "fstart-arch",
+ "zerocopy",
+]
+
+[[package]]
 name = "fstart-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -519,6 +527,7 @@ dependencies = [
  "fstart-driver-amd",
  "fstart-fdt",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-image-build",
  "fstart-pci",
  "libfuzzer-sys",
@@ -537,6 +546,7 @@ dependencies = [
  "fstart-coreboot",
  "fstart-crypto",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-options",
  "fstart-pci",
  "fstart-smm",
