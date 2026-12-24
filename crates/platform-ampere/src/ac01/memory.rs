@@ -19,12 +19,16 @@ pub const SOC: Range = Range::new(0x1000_0000_0000, 0x1_0200_0000);
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
 pub(super) mod map {
     use super::{MM_BUFFER, SOC};
-    use crate::ac01::{BL33, HOB, hob::Handoff};
+    use crate::ac01::{
+        BL33, HOB,
+        hob::Handoff,
+        pcie::{ROOT_COUNT, RootComplex},
+    };
     use fstart_arch::aarch64::mmu::{
         ActiveMmu, Caches, El2, IdentityMap, MmuError, PageTable, ROOT_48BIT, Region, TablePool,
     };
 
-    /// Fixed windows, DRAM banks, and three windows per PCIe root complex.
+    /// Fixed windows, DRAM banks, and two windows per PCIe root complex.
     const REGIONS: usize = 48;
     /// Each root complex's 4 TiB window takes 8 level 1 tables, DRAM one per
     /// 512 GiB, and every unaligned edge up to two more.
@@ -64,6 +68,15 @@ pub(super) mod map {
                 // SAFETY: nothing uses RAM outside the BL33 window yet.
                 unsafe { mmu.map(Region::normal(part.base, part.size)) }?;
             }
+        }
+        Ok(())
+    }
+
+    /// Map what the root complexes decode.
+    pub fn add_pcie(mmu: &mut Mmu, roots: [RootComplex; ROOT_COUNT]) -> Result<(), MmuError> {
+        for window in roots.into_iter().flat_map(RootComplex::decoded) {
+            // SAFETY: nothing has touched PCIe yet.
+            unsafe { mmu.map(Region::device(window.base, window.size)) }?;
         }
         Ok(())
     }

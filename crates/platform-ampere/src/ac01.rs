@@ -7,6 +7,11 @@
 pub mod hob;
 pub mod memory;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
+mod nvparam;
+pub mod pcie;
+#[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
+mod smpro;
+#[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
 mod stage;
 pub mod topology;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
@@ -30,6 +35,10 @@ pub const UART0_BASE: u64 = 0x1000_0260_0000;
 pub trait Ac01Board {
     const NAME: &'static str;
     const CONSOLE: Pl011Config;
+    /// PCI segment of each root complex, RCA0-3 then RCB0-3.
+    const PCI_SEGMENTS: [u16; pcie::ROOT_COUNT];
+    /// The fastest PCIe generation the board's links run at.
+    const PCI_MAX_GENERATION: u8;
 }
 
 /// Lines of the stage a boot test or a person at the console looks for.
