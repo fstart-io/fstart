@@ -73,8 +73,9 @@ and a video ROM is posted on it), SMM installation (`tseg`) and its
 handler (`smm`: one SMRAM configuration and installer, the handler on the
 driver's SMI dispatcher, which a SoC with SMM work of its own extends, as
 `sp3::smm`, `rs::smm`, `phoenix::smm` and `am4::smm` do, what the PSP needs of SMM
-for the SoCs that register with it, `smm::psp` and `smm::PspLink`, and the machine-check handler of the
-SoCs that run one, `smm::ras`), options (`options`), measured boot
+for the SoCs that register with it, `smm::psp` and `smm::PspLink`, the machine-check handler of the
+SoCs that run one, `smm::ras`, and the writer of the settings store for a
+SoC that locks its flash, `smm::store`), options (`options`), measured boot
 (`tpm`), memory context restore (`restore`: the ABL's training kept in the
 flash's APOB NV entry and signed off in CMOS, for the SoCs whose ABL then
 skips training, the RS SoCs, Turin, and Phoenix), the ACPI tables (`acpi::install`, from what the SoC gathers; the

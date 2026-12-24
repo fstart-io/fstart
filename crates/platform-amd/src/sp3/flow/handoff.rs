@@ -150,11 +150,20 @@ pub(crate) fn acpi(
         crate::sp3::silicon::Generation::Naples => Vec::new(),
         _ => acpi::apei::abl_errors(&ctx.soc.apob, fstart_driver_amd::apob::event::DimmBits::SSP),
     };
+    let soc = crate::sp3::acpi::of(crate::sp3::silicon::Generation::of(ctx.soc.generation));
+    #[cfg(feature = "payload-uefi")]
+    let soc = &acpi::SocAcpi {
+        fadt: fstart_acpi::platform::X86Fadt {
+            reset_reg: (ctx.update).map_or(soc.fadt.reset_reg, |_| Some(super::slots::OS_RESET)),
+            ..soc.fadt
+        },
+        ..*soc
+    };
     const ACPI_SIZE: usize = 0x4_0000;
     let storage = crate::memory::dma_alloc(ACPI_SIZE, 0x1000).or_halt("DMA allocation");
     acpi::install(
         &acpi::Soc {
-            soc: crate::sp3::acpi::of(crate::sp3::silicon::Generation::of(ctx.soc.generation)),
+            soc,
             pci: ctx.soc.pci_root,
             cpus: &cpus,
             fch_ioapic_id: fch_ioapic_id(ctx.soc.generation),
