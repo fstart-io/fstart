@@ -58,7 +58,9 @@ mod host_baseline {
     use fstart_acpi::platform::{PlatformConfig, X86PlatformProvider};
     use fstart_core::services::memory_detect::{E820Entry, E820Kind, E820State};
     use fstart_driver_intel::{IntelSouthbridgeDriver, igd::IgdBars};
-    use fstart_image_build::acpi::{AcpiBaseline, AddressRange, AddressSpace, ResourceModel};
+    use fstart_image_build::acpi::{
+        AcpiBaseline, AcpiOutcome, AddressRange, AddressSpace, ResourceModel,
+    };
     use fstart_pci::{PciFixedBar, PciFixedBarType, PciFixedBars};
 
     const SYNTHETIC_IGD_BARS: IgdBars = IgdBars {
@@ -356,15 +358,32 @@ mod host_baseline {
             )
         }
     }
-    /// Assemble one baseline ACPI table image for any Intel board.
-    pub fn baseline<B: BoardAcpi>(base: u64) -> Result<AcpiBaseline, String>
-    where
-        B::Platform: HostAcpiChipset,
-    {
-        let board = B::acpi_baseline();
-        <B::Platform as HostAcpiChipset>::assemble_baseline(B::CONFIG, B::FACTS, &board, base)
+
+    /// What `fbuild check-acpi` gets for a board `B` of a platform.
+    pub trait HostAcpiCheck<B>: crate::IntelPlatform {
+        fn outcome(base: u64) -> Result<AcpiOutcome, String>;
+    }
+
+    impl<P: HostAcpiChipset, B: BoardAcpi<Platform = P>> HostAcpiCheck<B> for P {
+        fn outcome(base: u64) -> Result<AcpiOutcome, String> {
+            let board = B::acpi_baseline();
+            let image = P::assemble_baseline(B::CONFIG, B::FACTS, &board, base)?;
+            Ok(AcpiOutcome::Images {
+                images: alloc::vec![image],
+            })
+        }
+    }
+
+    /// Its ramstage does not write tables yet.
+    #[cfg(target_arch = "x86_64")]
+    impl<B> HostAcpiCheck<B> for crate::skylake_sp::SkylakeSpLewisburg {
+        fn outcome(_base: u64) -> Result<AcpiOutcome, String> {
+            Ok(AcpiOutcome::NotApplicable {
+                reason: "no ACPI tables yet".into(),
+            })
+        }
     }
 }
 
 #[cfg(all(feature = "host", not(target_os = "none")))]
-pub use host_baseline::{HostAcpiChipset, baseline};
+pub use host_baseline::{HostAcpiCheck, HostAcpiChipset};
