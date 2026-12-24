@@ -1285,6 +1285,16 @@ impl MpHandle {
     }
 }
 
+/// How parked APs wait for the OS's INIT-SIPI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Park {
+    /// In wait-for-SIPI, where they take no SMI.
+    WaitForSipi,
+    /// Halted in the firmware's code, which the OS must leave alone. They
+    /// still take SMIs, so an SMI handler can hold every CPU.
+    Halted,
+}
+
 /// Park any APs brought up by [`mp_init`] before handing control to a payload or OS.
 ///
 /// `mp_init` leaves APs in the mailbox loop so firmware can run scoped work on
@@ -1292,17 +1302,20 @@ impl MpHandle {
 /// until it sends its own INIT/SIPI sequence.  Call this immediately before a
 /// final payload jump.
 #[must_use]
-pub fn park_aps_for_payload() -> bool {
+pub fn park_aps_for_payload(park: Park) -> bool {
     let mbs = mailboxes();
     let num_aps = AP_COUNT.load(Ordering::Acquire).min(mbs.len());
     if num_aps == 0 {
         return true;
     }
 
+    let park = match park {
+        Park::WaitForSipi => park_cpu,
+        Park::Halted => halt_cpu,
+    };
     for mb in &mbs[..num_aps] {
         mb.data.store(0, Ordering::Relaxed);
-        mb.func
-            .store(park_cpu as *const () as usize, Ordering::Release);
+        mb.func.store(park as *const () as usize, Ordering::Release);
     }
 
     if wait_for_aps_parked(num_aps) {
@@ -1320,6 +1333,22 @@ pub fn park_aps_for_payload() -> bool {
 /// Flush caches and place an AP into hardware Wait-for-SIPI (matching coreboot
 /// `stop_this_cpu()`), falling back to a halted loop if INIT does not take hold.
 fn park_cpu(_data: *const (), cpu: u32) {
+    quiesce(cpu);
+    let lapic = Lapic::from_msr();
+    lapic.assert_init_self();
+    delay_us(10_000);
+    lapic.deassert_init_self();
+    crate::x86::boot::halt()
+}
+
+/// [`Park::Halted`]. Uses no RAM but its code and the page tables.
+fn halt_cpu(_data: *const (), cpu: u32) {
+    quiesce(cpu);
+    crate::x86::boot::halt()
+}
+
+/// Leave no dirty cache line behind and tell the BSP.
+fn quiesce(cpu: u32) {
     // Disable maskable interrupts and flush dirty cache lines before signalling
     // completion to the BSP so the AP leaves no dirty state behind.
     // SAFETY: terminal AP handoff path.
@@ -1328,23 +1357,12 @@ fn park_cpu(_data: *const (), cpu: u32) {
         crate::x86::writeback_invalidate_caches();
     }
 
-    // Acknowledge completion before asserting INIT-to-self: the CPU will enter
-    // Wait-for-SIPI and never return to the mailbox loop.
+    // The CPU never returns to the mailbox loop.
     if let Some(mb) = cpu
         .checked_sub(1)
         .and_then(|index| mailboxes().get(index as usize))
     {
         mb.func.store(MB_IDLE, Ordering::Release);
-    }
-
-    let lapic = Lapic::from_msr();
-    lapic.assert_init_self();
-    delay_us(10_000);
-    lapic.deassert_init_self();
-
-    loop {
-        // SAFETY: HLT is always safe as a fallback if INIT-to-self did not stop execution.
-        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
     }
 }
 

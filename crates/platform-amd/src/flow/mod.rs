@@ -166,6 +166,12 @@ pub trait Soc: Init {
         Ok(())
     }
 
+    /// How the APs wait for the OS.
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    fn park(_flow: &Self::Flow) -> fstart_arch::x86::mp::Park {
+        fstart_arch::x86::mp::Park::WaitForSipi
+    }
+
     /// The board's devices for CrabEFI to drive, after the buses are set up.
     #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
     fn peripherals(_ctx: &Ctx<'_, Self>, _config: &Self::Config) -> Peripherals {
