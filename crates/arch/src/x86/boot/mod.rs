@@ -760,7 +760,17 @@ unsafe extern "Rust" {
 // ---------------------------------------------------------------------------
 
 fn x86_raw_serial_byte(byte: u8) {
-    unsafe { fstart_core::pio::outb(0x3F8, byte) };
+    // Bound polling to match ns16550.rs so a stalled UART cannot block
+    // exception reporting; drop the byte if THRE never asserts.
+    for _ in 0..50_000u32 {
+        // SAFETY: legacy COM1 LSR port.
+        if unsafe { fstart_core::pio::inb(0x3FD) } & 0x20 != 0 {
+            // SAFETY: legacy COM1 THR port, ready per LSR.THRE.
+            unsafe { fstart_core::pio::outb(0x3F8, byte) };
+            return;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 fn x86_raw_serial_str(s: &str) {
