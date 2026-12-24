@@ -1,0 +1,16 @@
+[package]
+name = "fstart-driver-vrm"
+description = "Voltage regulator controllers and voltage adjustment DACs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fstart-core = { workspace = true }
+fstart-log = { workspace = true }
+ufmt = { workspace = true }
+tock-registers = { workspace = true }
+
+[lints]
+workspace = true
