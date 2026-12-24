@@ -40,7 +40,7 @@ register_bitfields![u32,
     pub Port084 [DEVICE OFFSET(3) NUMBITS(13) []],
     pub TxCntl [TX_FLUSH_TLP_DIS OFFSET(15) NUMBITS(1) []],
     pub LcCntl [
-        BIT16 OFFSET(16) NUMBITS(1) [],
+        LC_PMI_TO_L1_DIS OFFSET(16) NUMBITS(1) [],
         LC_L1_IMMEDIATE_ACK OFFSET(23) NUMBITS(1) []
     ],
     pub LcLinkWidthCntl [

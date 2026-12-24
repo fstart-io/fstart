@@ -181,15 +181,33 @@ fn psp_session(bar: u32) -> Result<Psp, &'static str> {
 }
 
 /// PCI is enumerated and the fabric routed: MPIO AIM-T NBIF trap (0x21),
-/// S0i3 NVMe endpoint registration (0x25), and LockDFReg (0x1B), where the
-/// vendor sends them at PciEnumerationComplete. No DF write follows but
-/// [`ready_to_boot`]'s, which the vendor makes after the lock too.
+/// S0i3 NVMe endpoint registration (0x25), PCIe/USB4 late PM and `HwInit`
+/// locks, and LockDFReg (0x1B), where the vendor sends them at
+/// PciEnumerationComplete. No DF write follows but [`ready_to_boot`]'s,
+/// which the vendor makes after the lock too.
 #[inline]
 pub fn after_resources(
     ctx: &Ctx<'_, Phoenix>,
     late: &mut Late,
     pci: &PciEcam,
 ) -> Result<(), &'static str> {
+    use fstart_driver_amd::fch::FchHw;
+    let smn = ctx.hw.dies[0].smn();
+    if fstart_driver_amd::dxio::phx::pcie::after_resources(
+        &smn,
+        pci,
+        late.mpio.bus,
+        &late.mpio.ports,
+    ) {
+        use fstart_driver_amd::fch::acpimmio::{MISC_CLK_CNTL1, MiscClkCntl1};
+        use fstart_driver_amd::window::Window;
+        ctx.hw
+            .fch
+            .acpi()
+            .at(MISC_CLK_CNTL1)
+            .modify(MiscClkCntl1::IGNORE_FCH_COPY::CLEAR);
+    }
+    fstart_driver_amd::nbio::phx::usb4_pcie_late(&smn);
     late.mpio.register_nvme(pci, &ctx.clock);
     psp::boot::lock_df(late.psp()?, &ctx.clock).map_err(|(name, error)| {
         let (why, value) = error.parts();

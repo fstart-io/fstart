@@ -83,6 +83,14 @@ register_bitfields![u32,
         BUS_RANGE_LIMIT OFFSET(8) NUMBITS(8) [],
         SYSTEM_FABRIC_ID OFFSET(16) NUMBITS(12) [],
         NODE_PRESENT OFFSET(31) NUMBITS(1) []
+    ],
+    /// `PCIE::CORR_ERR_MASK` (`0x1130_0164` / `0x1140_0164`), 32 bits.
+    CorrErrMask [
+        BAD_DLLP OFFSET(7) NUMBITS(1) []
+    ],
+    /// `PCIEPORT::PCIEP_HPGI` (`0x1134_0368` / `0x1144_0368`), 32 bits.
+    PciepHpgi [
+        HPGI_HOOK OFFSET(7) NUMBITS(1) []
     ]
 ];
 
@@ -265,6 +273,29 @@ const USB4_GATING: [Record; 8] = [
     table::rmw(SmnReg::new(0x1138_04c0), 0x0000_0100, 0).when(property::ALWAYS),
     table::rmw(SmnReg::new(0x1148_04c0), 0x0000_0100, 0).when(property::ALWAYS),
 ];
+
+/// Late configuration for the two USB4 PCIe tunneling cores (PCIE2/PCIE3),
+/// run after PCI enumeration so `HwInit` registers stay writable during
+/// enumeration and lock last.
+pub fn usb4_pcie_late<P: ConfigRegionAccess>(smn: &Smn<P>) {
+    use super::pcie::{self, Cntl, LcCntl, PCIE_PORTS_PER_CORE};
+    for core in [2usize, 3usize] {
+        let port = core * PCIE_PORTS_PER_CORE;
+        // The extracted PEI table duplicated 0x1134_0280; fw16/k11
+        // AmdNbioDxe and openSIL set LC_L1_IMMEDIATE_ACK on both cores.
+        smn.reg(pcie::lc_cntl(port))
+            .modify(LcCntl::LC_L1_IMMEDIATE_ACK::SET + LcCntl::LC_PMI_TO_L1_DIS::CLEAR);
+        smn.reg(SmnReg::<CorrErrMask::Register>::new(pcie::config_raw(
+            port, 0x164,
+        )))
+        .modify(CorrErrMask::BAD_DLLP::SET);
+        smn.reg(SmnReg::<PciepHpgi::Register>::new(pcie::port_raw(
+            port, 0x368,
+        )))
+        .modify(PciepHpgi::HPGI_HOOK::SET);
+        smn.reg(pcie::cntl(core)).modify(Cntl::HWINIT_WR_LOCK::SET);
+    }
+}
 
 /// The base configuration, IOMMU, IOAPIC and DRAM tops of the NBIO behind
 /// `smn` (bus 0, configuration space `pci`), its blocks at `bars`. Returns

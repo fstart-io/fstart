@@ -124,8 +124,10 @@ fn usb4_nhi_device(
             .to_aml_bytes(&mut body);
         acpi_dsl! {
             OperationRegion("TRPC", SystemMemory, #{dword trpc_base}, 0x20u32);
-            Field("TRPC", AnyAcc, NoLock, Preserve) {
+            Field("TRPC", WordAcc, NoLock, Preserve) {
                 PMCS, 16,
+            }
+            Field("TRPC", ByteAcc, NoLock, Preserve) {
                 Offset(0x1e),
                 SLTS, 8,
             }
