@@ -8,7 +8,7 @@
 //! Which clock request line each slot has isn't recovered from the
 //! descriptors, and MPIO doesn't take it: the ports say so
 //! ([`ClockRequest::Unknown`]), and the clocks stay as the PSP left them.
-use fstart_driver_amd::dxio::phx::{ClockRequest, Port};
+use fstart_driver_amd::dxio::phx::{ClockRequest, Port, S0i3Resets};
 use fstart_platform_amd::phoenix::mpio::{Lanes, SlotPower, SlotReset};
 
 const fn port(start: u8, end: u8, device: u8, function: u8) -> Port {
@@ -62,11 +62,7 @@ pub const LANES: Lanes<'static> = Lanes {
         power: Some(SLOT_POWER),
         pads: &[],
         perst: &fstart_driver_amd::fch::tacoma::PCIE_RESETS,
-        s0i3_resets: [
-            Some(fstart_driver_amd::fch::tacoma::PCIE_RESETS[0]),
-            Some(fstart_driver_amd::fch::tacoma::PCIE_RESETS[1]),
-            None,
-        ],
+        s0i3_resets: S0i3Resets::new(&fstart_driver_amd::fch::tacoma::PCIE_RESETS),
     },
 };
 

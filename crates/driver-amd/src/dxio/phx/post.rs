@@ -20,7 +20,30 @@ register_bitfields![u32,
 ];
 
 /// Maximum number of GPIO reset records MPIO accepts (`EP1..EP3`).
-pub const MAX_RESET_RECORDS: usize = 3;
+const MAX_RESET_RECORDS: usize = 3;
+
+/// Up to three valid FCH reset pads handed to MPIO for S0i3 exit (`EP1..EP3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S0i3Resets(&'static [crate::fch::gpio::Perst]);
+
+impl S0i3Resets {
+    /// Validate that at most [`MAX_RESET_RECORDS`] valid reset pads are
+    /// provided; panics if violated (checked at compile time when assigned
+    /// to a `const` item).
+    pub const fn new(pads: &'static [crate::fch::gpio::Perst]) -> Self {
+        assert!(pads.len() <= MAX_RESET_RECORDS);
+        let mut i = 0;
+        while i < pads.len() {
+            assert!(pads[i].is_valid());
+            i += 1;
+        }
+        Self(pads)
+    }
+
+    pub const fn as_slice(self) -> &'static [crate::fch::gpio::Perst] {
+        self.0
+    }
+}
 
 pub struct NvmeEndpoint<'a> {
     pub port: &'a Binding,
@@ -50,15 +73,11 @@ impl<A: SmnAccess> Post<A> {
         Ok(())
     }
 
-    pub(super) async fn reset_policy(
-        &mut self,
-        resets: [Option<crate::fch::gpio::Perst>; MAX_RESET_RECORDS],
-        timer: &dyn Timer,
-    ) {
+    pub(super) async fn reset_policy(&mut self, resets: S0i3Resets, timer: &dyn Timer) {
         use crate::fch::gpio::Control;
         // Up to MAX_RESET_RECORDS (EP1..EP3): record, enable, pad control,
         // deasserted and asserted values.
-        for (index, pad) in resets.iter().flatten().enumerate() {
+        for (index, pad) in resets.as_slice().iter().enumerate() {
             let common = Control::PIN::SET
                 + Control::DELIVERY_ENABLE::SET
                 + Control::DRIVE_STRENGTH.val(pad.drive_strength.into());

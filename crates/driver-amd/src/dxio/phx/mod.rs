@@ -29,7 +29,7 @@ use super::mpio::{
     ancillary::Ancillary,
     ask::{self, Ask, Kind, Lane, LinkSpeed, Mapping, Status},
     mailbox::Poll,
-    session::{self, CacheSync, Dma, Fresh, Mapped, Perst, Power, Prepared, Rs, Session, Trained},
+    session::{self, CacheSync, Dma, Fresh, Mapped, Perst, Power, Prepared, Rs, Session},
 };
 use crate::ccx::phx::Silicon;
 use crate::smn::Smn;
@@ -41,7 +41,7 @@ use heapless::Vec;
 mod ancillary;
 pub mod pcie;
 mod post;
-pub use post::{MAX_RESET_RECORDS, NvmeEndpoint, Post};
+pub use post::{NvmeEndpoint, Post, S0i3Resets};
 mod strap;
 
 /// Root-port bridges of the die: six per wrapper.
@@ -198,9 +198,6 @@ pub enum Error {
     Ask(ask::Error),
     Ancillary,
     Session(session::Error),
-    /// An S0i3 reset pad is invalid for the FCH or has a drive strength
-    /// above the 2-bit control field.
-    Reset,
     /// An ASK MPIO returned that matches no board port, or one port
     /// placed twice.
     Unmatched,
@@ -524,50 +521,31 @@ impl<P: ConfigRegionAccess> MappedController<P> {
     }
 }
 
-/// The controller with the ports as MPIO trained them (in ASK order).
-pub struct TrainedController<P> {
-    controller: Controller<P, Trained>,
-    ports: Vec<Binding, MAX_PORTS>,
-}
-
 impl<P: ConfigRegionAccess> Controller<P, Perst> {
-    /// SETUP_LINK train and enumerate.
-    pub async fn train(self, timer: &dyn Timer) -> Result<TrainedController<P>, Error> {
-        let session = self.session.train(timer).await.map_err(Error::Session)?;
-        let ports = bind(&self.engines, session.asks())?;
-        let controller = Controller {
-            session,
-            smn: self.smn,
-            engines: self.engines,
-        };
-        Ok(TrainedController { controller, ports })
-    }
-}
-
-impl<P: ConfigRegionAccess> TrainedController<P> {
-    /// The trained ASKs back to MPIO with each board port's logical bridge
-    /// ID (trailing USB4-over-PCIe ASKs stay untouched), then the reset
-    /// policy. Returns the post-training mailbox and the bound ports.
-    pub async fn finish(
+    /// SETUP_LINK train and enumerate, return the trained ASKs with each board
+    /// port's logical bridge ID (trailing USB4-over-PCIe ASKs stay untouched),
+    /// and program MPIO's S0i3 reset policy. Returns the post-training mailbox
+    /// and the bound ports.
+    pub async fn train(
         self,
-        resets: [Option<crate::fch::gpio::Perst>; MAX_RESET_RECORDS],
+        resets: S0i3Resets,
         timer: &dyn Timer,
     ) -> Result<(Post<Smn<P>>, Vec<Binding, MAX_PORTS>), Error> {
-        if !resets.iter().flatten().all(|pad| pad.is_valid()) {
-            return Err(Error::Reset);
-        }
+        let session = self.session.train(timer).await.map_err(|err| {
+            fstart_log::error!("MPIO: train failed");
+            Error::Session(err)
+        })?;
+        let ports = bind(&self.engines, session.asks())?;
         let mut ids: Vec<Option<u8>, { MAX_PORTS + 2 }> =
-            self.ports.iter().map(|b| Some(b.logical)).collect();
-        ids.resize(self.controller.session.asks().len(), None)
+            ports.iter().map(|b| Some(b.logical)).collect();
+        ids.resize(session.asks().len(), None)
             .map_err(|_| Error::Unmatched)?;
-        let (smn, mailbox) = self
-            .controller
-            .session
-            .return_asks(&ids, timer)
-            .await
-            .map_err(Error::Session)?;
+        let (smn, mailbox) = session.return_asks(&ids, timer).await.map_err(|err| {
+            fstart_log::error!("MPIO: ASK return failed");
+            Error::Session(err)
+        })?;
         let mut post = Post { smn, mailbox };
         post.reset_policy(resets, timer).await;
-        Ok((post, self.ports))
+        Ok((post, ports))
     }
 }
