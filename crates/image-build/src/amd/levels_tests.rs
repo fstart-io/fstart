@@ -283,6 +283,7 @@ fn a_socs_generation_word_overrides_its_slots() {
         bios_directory: BiosDirectorySlot::Family19h.into(),
         levels: 2,
         generation_mask,
+        psp_id: None,
         generation_word: None,
         efs_offset: 0x2_0000,
         partition_end: 0x60_0000,

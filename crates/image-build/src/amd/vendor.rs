@@ -7,9 +7,10 @@
 //! FFS. Only the BIOS directories change: every `0x62` names the stage at
 //! its flash offset (flash-relative, uncompressed), every `0x61` the
 //! APOB's DRAM destination, their checksums recomputed. ISH, PSP
-//! directories and the signed blobs are untouched. The BIOS directories
-//! have to be table-relative, as the vendors' are: the entries of no other
-//! directory have an address mode of their own.
+//! directories and the signed blobs are untouched. The entries of a BIOS
+//! directory that isn't table-relative have no address mode of their own:
+//! those of AM4 images stay the vendor's, and the stage takes the slot of
+//! the vendor's reset image.
 //!
 //! Phoenix images are made this way: no packer writes its image slot
 //! headers, and the PSP firmware a machine came with is the one to keep.
@@ -246,13 +247,28 @@ pub fn compose(
     let theirs = Flash::new(donor).with_profile(profile);
     for &offset in &vendor.bios {
         // Only the entries of a table-relative directory have a mode of
-        // their own, which naming the stage by its flash offset takes.
-        let mode = bios_directory(theirs, offset)?.header.address_mode();
+        // their own, which naming the stage by its flash offset takes. The
+        // entries of any other directory stay as they are, so the stage has
+        // to take the vendor's slot.
+        let directory = bios_directory(theirs, offset)?;
+        let mode = directory.header.address_mode();
         if mode != AddressMode::Table {
-            return Err(format!(
-                "BIOS directory {offset:#x} is not table-relative ({mode:?}): its entries can't \
-                 name the stage by its flash offset"
-            ));
+            let unchanged = directory.entries.iter().all(|e| match e.kind {
+                bios::RESET_IMAGE => {
+                    e.destination() == place.reset_destination
+                        && !e.compressed()
+                        && vendor.resets == [reset.clone()]
+                }
+                bios::APOB => e.destination() == place.apob_destination,
+                _ => true,
+            });
+            if !unchanged {
+                return Err(format!(
+                    "BIOS directory {offset:#x} is not table-relative ({mode:?}): the stage has \
+                     to be where the vendor's reset image is, in flash and in DRAM"
+                ));
+            }
+            continue;
         }
         modify_entries(&mut image, offset, |e: &mut BiosEntry| match e.kind {
             bios::RESET_IMAGE => {

@@ -47,6 +47,10 @@ pub struct SocBlobs {
     /// bit 1 of the Family 19h slot's set.
     #[serde(default)]
     pub generation_mask: Option<u32>,
+    /// The SoC's ID in a combo PSP directory, if not the one of its BIOS
+    /// directory slot: the client SoCs share theirs with Rome.
+    #[serde(default)]
+    pub psp_id: Option<u32>,
     /// Exact EFS word from a vendor layout. Unlike `generation_mask`,
     /// this encodes image metadata, not a claim about boot ROM matching.
     #[serde(default)]
@@ -97,6 +101,7 @@ impl SocBlobs {
     /// How the SoC's boot ROM reads a flash image.
     pub fn profile(&self) -> Profile {
         let mut profile = Profile::for_source(self.bios_directory);
+        profile.psp_id = self.psp_id.or(profile.psp_id);
         if let Some(mask) = self.generation_mask {
             profile.generation_mask = mask;
         } else if self.generation_word.is_some() {
