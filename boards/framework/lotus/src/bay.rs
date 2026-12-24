@@ -3,6 +3,7 @@
 //! lane and reset plan. ACPI sees only the prepared state.
 use crate::pcie::{BAY_X4X4, BAY_X8, ONBOARD_ONLY};
 use fstart_core::services::{Timer, timer::poll_until};
+use fstart_driver_amd::dxio::phx::S0i3Resets;
 use fstart_driver_amd::fch::gpio::{Gpio, Pad, Pull};
 use fstart_driver_amd::fch::tacoma;
 use fstart_driver_amd::window::Window;
@@ -12,6 +13,8 @@ use tock_registers::LocalRegisterCopy;
 
 /// Only AGPIO27 (`PCIE_RST1_L`): AGPIO26 (`PCIE_RST0_L`) stays low.
 const PCIE_RST1: [fstart_driver_amd::fch::gpio::Perst; 1] = [tacoma::PCIE_RESETS[1]];
+const S0I3_RESETS_BOTH: S0i3Resets = S0i3Resets::new(&tacoma::PCIE_RESETS);
+const S0I3_RESETS_RST1: S0i3Resets = S0i3Resets::new(&PCIE_RST1);
 
 /// Expansion bay PCIe bifurcation and dGPU presence reported by the EC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,11 +102,7 @@ impl Prepared {
                     power: None,
                     pads: &BAY_1X8,
                     perst: &tacoma::PCIE_RESETS,
-                    s0i3_resets: [
-                        Some(tacoma::PCIE_RESETS[0]),
-                        Some(tacoma::PCIE_RESETS[1]),
-                        None,
-                    ],
+                    s0i3_resets: S0I3_RESETS_BOTH,
                 },
             },
             Self::DualX4 => Lanes {
@@ -113,7 +112,7 @@ impl Prepared {
                     power: None,
                     pads: &BAY_2X4,
                     perst: &PCIE_RST1,
-                    s0i3_resets: [Some(tacoma::PCIE_RESETS[1]), None, None],
+                    s0i3_resets: S0I3_RESETS_RST1,
                 },
             },
             Self::BayOff => Lanes {
@@ -122,7 +121,7 @@ impl Prepared {
                     power: None,
                     pads: &BAY_OFF,
                     perst: &PCIE_RST1,
-                    s0i3_resets: [Some(tacoma::PCIE_RESETS[1]), None, None],
+                    s0i3_resets: S0I3_RESETS_RST1,
                 },
             },
         }

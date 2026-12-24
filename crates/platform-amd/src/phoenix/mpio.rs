@@ -43,7 +43,7 @@ pub struct SlotReset<'a> {
     pub perst: &'a [gpio::Perst],
     /// Reset GPIOs handed to MPIO for S0i3 exit (independent of `perst`,
     /// e.g. native `PCIE_RST0/1_L` plus an optional board reset pad).
-    pub s0i3_resets: [Option<gpio::Perst>; phx::MAX_RESET_RECORDS],
+    pub s0i3_resets: phx::S0i3Resets,
 }
 
 /// What the board hands to Phoenix MPIO link training: the PCIe ports and
@@ -181,9 +181,6 @@ pub async fn train(
         perst,
         s0i3_resets,
     } = lanes.reset;
-    if s0i3_resets.iter().flatten().any(|pad| !pad.is_valid()) {
-        return Err("PCIe S0i3 reset");
-    }
     if let Some(power) = power {
         delay_ms(timer, power.before_power_ms.into()).await;
         for &pin in power.pins {
@@ -199,11 +196,10 @@ pub async fn train(
     if let Some(power) = power {
         delay_ms(timer, power.after_reset_ms.into()).await;
     }
-    let controller = controller.train(timer).await.map_err(|_| "MPIO train")?;
     let (mut post, mut trained) = controller
-        .finish(s0i3_resets, timer)
+        .train(s0i3_resets, timer)
         .await
-        .map_err(|_| "MPIO ASK return")?;
+        .map_err(|_| "MPIO train")?;
     let os_links = trained.iter().filter(|b| b.engine.port.skip_s0i3_retrain);
     post.s0i3_skip_retrain(os_links.map(|b| b.engine.first()), timer)
         .await;
