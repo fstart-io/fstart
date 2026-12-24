@@ -88,6 +88,16 @@ impl CoreLanes {
     }
 }
 
+/// The two lane groups of the AM4 I/O die. Each group has 16 lanes,
+/// in the same order in the package and in the DXIO heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Am4Group {
+    /// General-purpose lanes 0–15 (wrapper 0).
+    Gpp,
+    /// Graphics lanes 16–31 (wrapper 1).
+    Gfx,
+}
+
 /// Where an engine's lanes are, as the board describes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lanes {
@@ -97,6 +107,13 @@ pub enum Lanes {
         first: u8,
         count: u8,
         /// Board start lane above the end lane (a reversed link).
+        reversed: bool,
+    },
+    /// AM4 I/O die: `count` lanes from `first` within the wrapper.
+    Am4 {
+        group: Am4Group,
+        first: u8,
+        count: u8,
         reversed: bool,
     },
     /// Naples: `count` lanes from die lane `first` (0..31; core 0 = 0..15,
@@ -119,6 +136,15 @@ impl Lanes {
         }
     }
 
+    pub const fn am4(group: Am4Group, first: u8, count: u8) -> Self {
+        Self::Am4 {
+            group,
+            first,
+            count,
+            reversed: false,
+        }
+    }
+
     pub const fn naples(die: u8, first: u8, count: u8) -> Self {
         Self::Naples {
             die,
@@ -129,65 +155,45 @@ impl Lanes {
     }
 
     /// The same lanes as a reversed link.
-    pub const fn reversed(self) -> Self {
-        match self {
-            Self::Sp3 {
-                group,
-                first,
-                count,
-                ..
-            } => Self::Sp3 {
-                group,
-                first,
-                count,
-                reversed: true,
-            },
-            Self::Naples {
-                die, first, count, ..
-            } => Self::Naples {
-                die,
-                first,
-                count,
-                reversed: true,
-            },
+    pub const fn reversed(mut self) -> Self {
+        match &mut self {
+            Self::Sp3 { reversed, .. }
+            | Self::Am4 { reversed, .. }
+            | Self::Naples { reversed, .. } => *reversed = true,
         }
+        self
     }
 
     pub const fn first(&self) -> u8 {
         match *self {
-            Self::Sp3 { first, .. } | Self::Naples { first, .. } => first,
+            Self::Sp3 { first, .. } | Self::Am4 { first, .. } | Self::Naples { first, .. } => first,
         }
     }
 
     pub const fn count(&self) -> u8 {
         match *self {
-            Self::Sp3 { count, .. } | Self::Naples { count, .. } => count,
+            Self::Sp3 { count, .. } | Self::Am4 { count, .. } | Self::Naples { count, .. } => count,
         }
     }
 
     pub const fn is_reversed(&self) -> bool {
         match *self {
-            Self::Sp3 { reversed, .. } | Self::Naples { reversed, .. } => reversed,
+            Self::Sp3 { reversed, .. }
+            | Self::Am4 { reversed, .. }
+            | Self::Naples { reversed, .. } => reversed,
         }
     }
 
-    const fn with(self, first: u8, count: u8) -> Self {
-        match self {
-            Self::Sp3 {
-                group, reversed, ..
-            } => Self::Sp3 {
-                group,
-                first,
-                count,
-                reversed,
-            },
-            Self::Naples { die, reversed, .. } => Self::Naples {
-                die,
-                first,
-                count,
-                reversed,
-            },
+    const fn with(mut self, new_first: u8, new_count: u8) -> Self {
+        match &mut self {
+            Self::Sp3 { first, count, .. }
+            | Self::Am4 { first, count, .. }
+            | Self::Naples { first, count, .. } => {
+                *first = new_first;
+                *count = new_count;
+            }
         }
+        self
     }
 
     /// Split into `width`-lane links, in board order (a reversed link's
@@ -528,8 +534,8 @@ pub struct Engine<'a> {
     /// Board descriptor +5 bit 0 (wire +1): firmware-managed hotplug.
     /// Independent of PCIe LinkHotplug and external I2C signal routing.
     pub firmware_hotplug: bool,
-    /// Board GpioGroupId (1 on every S8030 engine): Naples and Milan wire
-    /// reset group.
+    /// Board reset identifier: the Naples/Milan GPIO group or the AM4
+    /// reset ID delivered in the DXIO reset event.
     pub gpio_group: u8,
     pub kind: EngineKind,
     /// PHY parameter `{id, value}` list (ancillary type 3; S8030 SATA).
@@ -718,7 +724,7 @@ pub fn place(generation: Silicon, engine: &Engine<'_>) -> Result<Placement, Lane
     let last = first.checked_add(count - 1).ok_or(LaneError::Range)?;
     let board = |lo: u8, hi: u8| if reversed { (hi, lo) } else { (lo, hi) };
     match (generation, engine.lanes) {
-        (Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr, Lanes::Sp3 { group, .. }) => {
+        (Silicon::Ssp | Silicon::Gn, Lanes::Sp3 { group, .. }) => {
             let core = CoreLanes::of(group);
             if last >= core.width() {
                 return Err(LaneError::Range);
@@ -733,6 +739,29 @@ pub fn place(generation: Silicon, engine: &Engine<'_>) -> Result<Placement, Lane
                     start: a.min(b),
                     end: a.max(b),
                     reverse: core.reversed ^ reversed,
+                },
+            })
+        }
+        (Silicon::Mts | Silicon::Vmr, Lanes::Am4 { group, .. }) => {
+            if engine.socket != 0 {
+                return Err(LaneError::Location);
+            }
+            if last >= 16 {
+                return Err(LaneError::Range);
+            }
+            let core = match group {
+                Am4Group::Gpp => 0,
+                Am4Group::Gfx => 1,
+            };
+            let (lo, hi) = (16 * core + first, 16 * core + last);
+            Ok(Placement {
+                nbio: crate::df::ssp::AM4_NBIO_INDEX,
+                core,
+                phy: board(lo, hi),
+                wire: WireLanes {
+                    start: lo,
+                    end: hi,
+                    reverse: reversed,
                 },
             })
         }
@@ -798,10 +827,16 @@ fn check_engine(generation: Silicon, e: &Engine<'_>) -> Result<(), LaneError> {
             if !e.lanes.first().is_multiple_of(count) {
                 return Err(LaneError::Alignment);
             }
-            if pcie
-                .devfn
-                .is_some_and(|d| !default_devfns(generation).contains(&d))
-            {
+            if pcie.devfn.is_some_and(|d| {
+                let defaults = default_devfns(generation);
+                let ports = if matches!(generation, Silicon::Mts | Silicon::Vmr) {
+                    // The remap bank has two extra entries but no WAFL wrapper.
+                    &defaults[..16]
+                } else {
+                    defaults
+                };
+                !ports.contains(&d)
+            }) {
                 return Err(LaneError::Devfn);
             }
             let x = &pcie.extra;

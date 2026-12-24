@@ -88,6 +88,10 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         self.pci.clone()
     }
 
+    pub(crate) fn pci_ref(&self) -> &P {
+        &self.pci
+    }
+
     /// A function on this NBIO's root bus.
     pub fn function(&self, device: u8, function: u8) -> PciAddress {
         PciAddress::new(0, self.bus(), device, function)
@@ -223,6 +227,7 @@ pub struct NbioPolicy {
     pub hd_audio: bool,
     pub naples: NaplesPolicy,
     pub milan: MilanPolicy,
+    pub am4: ssp::am4::Policy,
 }
 
 impl Default for NbioPolicy {
@@ -241,6 +246,7 @@ impl Default for NbioPolicy {
             hd_audio: false,
             naples: NaplesPolicy::default(),
             milan: MilanPolicy::default(),
+            am4: ssp::am4::Policy::default(),
         }
     }
 }
@@ -321,6 +327,14 @@ impl Default for MilanPolicy {
 }
 
 impl NbioPolicy {
+    /// AM4 table defaults. HD audio is exposed on its multimedia NBIF.
+    pub fn am4() -> Self {
+        Self {
+            hd_audio: true,
+            ..Self::default()
+        }
+    }
+
     /// The ZP PEIM's policy ([`crate::nbio::zp::base_init`]) on an SP3
     /// die: the property word (SP3 defaults: 0x200008C0) and the Naples
     /// options.
@@ -361,6 +375,15 @@ impl NbioPolicy {
             Knob::IommuL1ClockGating => b(self.iommu_l1_clock_gating),
             Knob::IommuL2ClockGating => b(self.iommu_l2_clock_gating),
             Knob::IommuL2TwBit16 => b(self.iommu_l2_tw_bit16),
+            Knob::PcieCoreFeatureA if matches!(generation, Silicon::Mts | Silicon::Vmr) => {
+                b(self.am4.pcie_core_feature_a)
+            }
+            Knob::PcieCoreFeatureB if matches!(generation, Silicon::Mts | Silicon::Vmr) => {
+                b(self.am4.pcie_core_feature_b)
+            }
+            Knob::NbifTph if matches!(generation, Silicon::Mts | Silicon::Vmr) => {
+                b(self.am4.nbif_tph)
+            }
             Knob::PcieCoreFeatureA => b(self.milan.pcie_core_feature_a),
             Knob::PcieCoreFeatureB => b(self.milan.pcie_core_feature_b),
             Knob::NbifTph => b(self.milan.nbif_tph),
@@ -370,6 +393,8 @@ impl NbioPolicy {
             Knob::IommuXtGa => match (generation, self.iommu_xt_ga) {
                 (Silicon::Gn, Some(false)) => 1,
                 (Silicon::Gn, _) => 0xFF,
+                (Silicon::Mts | Silicon::Vmr, Some(true)) => 0xff,
+                (Silicon::Mts | Silicon::Vmr, _) => 1,
                 (_, Some(true)) => 1,
                 _ => 0,
             },
@@ -397,7 +422,9 @@ pub(crate) mod nbio_tests {
             fabric_id: 0,
             bus_base: bus,
             bus_limit: bus,
-            primary: index == 0,
+            primary: index == 0
+                || (matches!(generation, Silicon::Mts | Silicon::Vmr)
+                    && index == crate::df::ssp::AM4_NBIO_INDEX),
         };
         // SAFETY: model.
         let n = unsafe { Nbio::new(model.clone(), generation, &rb, Fuses::NONE) };

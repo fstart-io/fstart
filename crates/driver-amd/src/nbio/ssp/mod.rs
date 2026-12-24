@@ -18,6 +18,7 @@
 
 #[rustfmt::skip]
 pub mod tables;
+pub mod am4;
 
 use fstart_pci::ConfigRegionAccess;
 
@@ -32,11 +33,10 @@ struct Tables {
     iommu: &'static [Entry],
 }
 
-/// The table set of `generation`; the SP3 package always selects the
-/// socket table (AM4's `SOCKET_AM4` is never taken).
+/// The table set of an SP3 I/O die; [`am4`] runs its own.
 fn tables(generation: Silicon) -> Tables {
     match generation {
-        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => Tables {
+        Silicon::Ssp => Tables {
             socket: tables::rome::SOCKET,
             nbio: tables::rome::NBIO,
             sdpmux: &[],
@@ -80,22 +80,35 @@ pub fn sb_location<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
 
 /// The socket table (NBIF function exposure, PCIe core 0 bridge hiding on
 /// NBIO1–3, SDPMUX/SST/NBIF clock gating, Milan PME_TURNOFF), run through
-/// any NBIO of the socket with quadrant 0.
+/// any NBIO of the socket with quadrant 0. AM4's is [`am4::socket_table`].
 pub fn socket_table<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, policy: &NbioPolicy) {
     nbio.run_table(tables(nbio.generation).socket, 0, policy);
 }
 
-/// Per-NBIO PEI init after the socket table, without the SMU BAR.
+/// SP3 per-NBIO PEI init after the socket table, without the SMU BAR.
+/// The AM4 sequence includes the IOAPIC BAR and lives at [`am4::base_init`].
 pub fn base_init<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, policy: &NbioPolicy) {
     let t = tables(nbio.generation);
-    nbio.run_table(t.nbio, nbio.index, policy);
-    nbio.ioapic_features();
-    nbio.set_bus_number();
+    base_init_inner(nbio, policy, t.nbio, None);
     nbio.set_nbif_bus_numbers(policy);
     if nbio.generation == Silicon::Gn {
         milan_nbif_extras(nbio, policy);
-        nbio.run_table(t.sdpmux, nbio.index, policy);
     }
+    nbio.run_table(t.sdpmux, nbio.index, policy);
+}
+
+fn base_init_inner<P: ConfigRegionAccess + Clone>(
+    nbio: &Nbio<P>,
+    policy: &NbioPolicy,
+    table: &[Entry],
+    ioapic_base: Option<u64>,
+) {
+    nbio.run_table(table, nbio.index, policy);
+    if let Some(base) = ioapic_base {
+        nbio.set_ioapic_bar(base);
+    }
+    nbio.ioapic_features();
+    nbio.set_bus_number();
 }
 
 /// Milan `ffd1e0b0` after the bus numbers. The package-class-0x80 branch
@@ -123,6 +136,7 @@ fn milan_nbif_extras<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, policy: &Nbi
 }
 
 /// IOMMU PEI per NBIO: the IOMMU table, then the EFR/SNP/enable steps.
+/// AM4's is [`am4::iommu_init`].
 pub fn iommu_init<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, policy: &NbioPolicy) {
     nbio.run_table(tables(nbio.generation).iommu, nbio.index, policy);
     nbio.iommu_post_table(policy);
@@ -138,6 +152,72 @@ pub fn smu_syshub_bit11<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
 mod tests {
     use super::*;
     use crate::nbio::nbio_tests::nbio;
+
+    #[test]
+    fn am4_nbio_matches_the_vendor_init_phases() {
+        use crate::df::ssp::AM4_NBIO_INDEX;
+        use crate::nbio::iohc::DramTops;
+        use crate::nbio::iommu::{Base, Capability};
+
+        let (m, n) = nbio(Silicon::Vmr, AM4_NBIO_INDEX, 0);
+        let policy = NbioPolicy::am4();
+        let trace = include_str!("fixtures/v5950-nbio-init.txt");
+        let mut final_values = std::collections::BTreeMap::new();
+        let mut phase = |name: &str| {
+            let expected: std::vec::Vec<_> = trace
+                .lines()
+                .skip_while(|line| *line != name)
+                .skip(1)
+                .take_while(|line| !line.starts_with('['))
+                .map(|line| {
+                    let (a, v) = line.split_once(' ').unwrap();
+                    (
+                        0,
+                        u32::from_str_radix(a, 16).unwrap(),
+                        u32::from_str_radix(v, 16).unwrap(),
+                    )
+                })
+                .collect();
+            assert!(!expected.is_empty(), "missing fixture phase {name}");
+            let writes = core::mem::take(&mut m.0.borrow_mut().log);
+            for (i, (actual, expected)) in writes.iter().zip(&expected).enumerate() {
+                assert_eq!(actual, expected, "{name} write {i}");
+            }
+            assert_eq!(writes.len(), expected.len(), "write count for {name}");
+            final_values.extend(expected.into_iter().map(|(bus, a, v)| ((bus, a), v)));
+        };
+        sb_location(&n);
+        am4::socket_table(&n, &policy);
+        am4::base_init(&n, &policy, 0xfec0_1000);
+        assert!(n.set_smu_bar(0xfd00_0000));
+        phase("[base]");
+        assert!(n.set_psp_bar(0xfd20_0000));
+        phase("[psp-bar]");
+        n.set_tom(DramTops {
+            tom: 0x8000_0000,
+            tom2: None,
+        });
+        phase("[tom]");
+        am4::nbif_init(&n, &policy);
+        phase("[nbif-refresh]");
+        am4::subsystem_ids(&n, 0x7b90_1462, 0xeb90_1462);
+        phase("[pcie-ids]");
+        // PEI places the BAR without enabling it. Check the DXE enable
+        // separately, and start with XT/GA set so we exercise their clear.
+        let efr = (0, 0, 2, 0x80);
+        m.0.borrow_mut().config.insert(efr, 0x0000_4084);
+        // SAFETY: this is D0F2 backed by the NBIO test model.
+        let capability = unsafe { Capability::on_bus(n.pci_ref(), 0, 0) };
+        capability.place(Base::new(0xfd50_0000).unwrap());
+        am4::iommu_init(&n, &policy);
+        phase("[iommu]");
+        assert_eq!(m.0.borrow().config[&efr], 0x0000_4000);
+        assert!(capability.enable());
+        assert_eq!(m.0.borrow().config[&(0, 0, 2, 0x44)], 0xfd50_0001);
+        n.nbif_hw_init_lock();
+        phase("[locks]");
+        assert_eq!(m.0.borrow().smn, final_values);
+    }
 
     #[test]
     fn sb_location_fch_and_others() {

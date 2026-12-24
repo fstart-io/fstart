@@ -262,6 +262,14 @@ pub fn clock_gating<P: ConfigRegionAccess + Clone>(df: &Fabric<P>, sockets: u8, 
 /// CS init (§3.6, IC; Rome `ffdca302`, Milan `ffd03497`). The F2x48 value
 /// for CS 0x0A is the broadcast value with bit 17 added, as AGESA writes it.
 pub fn cs_init<P: ConfigRegionAccess + Clone>(df: &Fabric<P>, sockets: u8) {
+    cs_init_instances(df, sockets, true);
+}
+
+pub(super) fn cs_init_instances<P: ConfigRegionAccess + Clone>(
+    df: &Fabric<P>,
+    sockets: u8,
+    extra_instance: bool,
+) {
     for s in 0..sockets {
         // SAFETY: node registers of an existing node.
         unsafe {
@@ -270,7 +278,9 @@ pub fn cs_init<P: ConfigRegionAccess + Clone>(df: &Fabric<P>, sockets: u8) {
             let f2x48 = df.node(s, CS_F2X48);
             let v = f2x48.get() | 0x8680_00F0;
             f2x48.set(v);
-            df.inst(s, CS_F2X48_INSTANCE, CS_F2X48).set(v | 0x2_0000);
+            if extra_instance {
+                df.inst(s, CS_F2X48_INSTANCE, CS_F2X48).set(v | 0x2_0000);
+            }
         }
     }
 }
@@ -285,46 +295,93 @@ pub fn pie_ras<P: ConfigRegionAccess + Clone>(
     clear_status: bool,
 ) {
     for s in 0..sockets {
-        if clear_status {
-            // SAFETY: node registers of an existing node.
-            let count = unsafe { df.node(s, regs::FBICNT) }.read(regs::FBICNT::COUNT) as usize;
-            // AGESA walks whole table entries until it has visited `count`
-            // instances (`ffdc9c96`).
-            let mut seen = 0;
-            for (_, insts) in COMPONENTS.iter() {
-                if seen >= count {
-                    break;
-                }
-                for &i in insts.iter() {
-                    for reg in [regs::PIE_RAS_STATUS_LO, regs::PIE_RAS_STATUS_HI] {
-                        // SAFETY: a listed instance of an existing node.
-                        let r = unsafe { df.inst(s, i, reg) };
-                        if r.get() != 0 {
-                            r.set(0);
-                        }
+        pie_ras_node(
+            df,
+            s,
+            ras,
+            clear_status.then_some(COMPONENTS.as_slice()),
+            &GLOBAL_CTRL_INSTANCES,
+        );
+    }
+}
+
+pub(super) fn pie_ras_node<P: ConfigRegionAccess + Clone>(
+    df: &Fabric<P>,
+    node: u8,
+    ras: RasFields,
+    components: Option<&[(u8, &[u8])]>,
+    globals: &[u8],
+) {
+    if let Some(components) = components {
+        // SAFETY: node registers of an existing node.
+        let count = unsafe { df.node(node, regs::FBICNT) }.read(regs::FBICNT::COUNT) as usize;
+        // AGESA walks whole table entries until it has visited `count`
+        // instances (`ffdc9c96`).
+        let mut seen = 0;
+        for (_, insts) in components {
+            if seen >= count {
+                break;
+            }
+            for &i in insts.iter() {
+                for reg in [regs::PIE_RAS_STATUS_LO, regs::PIE_RAS_STATUS_HI] {
+                    // SAFETY: a listed instance of an existing node.
+                    let r = unsafe { df.inst(node, i, reg) };
+                    if r.get() != 0 {
+                        r.set(0);
                     }
                 }
-                seen += insts.len();
             }
+            seen += insts.len();
         }
-        for &i in GLOBAL_CTRL_INSTANCES.iter() {
-            // SAFETY: a data-PPI instance of an existing node.
-            let r = unsafe { df.inst(s, i, regs::GLOBAL_CTRL) };
-            let mut v = r.extract();
-            if let Some(a) = ras.a.filter(|&a| a < 4) {
-                v.modify(GLOBAL_CTRL::RAS_A.val(u32::from(a)));
-            }
-            if let Some(b) = ras.b.filter(|&b| b < 8) {
-                let b = u32::from(b);
-                v.modify(
-                    GLOBAL_CTRL::RAS_B0.val(b)
-                        + GLOBAL_CTRL::RAS_B1.val(b)
-                        + GLOBAL_CTRL::RAS_B2.val(b),
-                );
-            }
-            v.modify(GLOBAL_CTRL::BIT3.val(u32::from(ras.bit3)));
-            r.set(v.get());
+    }
+    for &i in globals {
+        // SAFETY: a data-PPI instance of an existing node.
+        let r = unsafe { df.inst(node, i, regs::GLOBAL_CTRL) };
+        let mut v = r.extract();
+        if let Some(a) = ras.a.filter(|&a| a < 4) {
+            v.modify(GLOBAL_CTRL::RAS_A.val(u32::from(a)));
         }
+        if let Some(b) = ras.b.filter(|&b| b < 8) {
+            let b = u32::from(b);
+            v.modify(
+                GLOBAL_CTRL::RAS_B0.val(b)
+                    + GLOBAL_CTRL::RAS_B1.val(b)
+                    + GLOBAL_CTRL::RAS_B2.val(b),
+            );
+        }
+        v.modify(GLOBAL_CTRL::BIT3.val(u32::from(ras.bit3)));
+        r.set(v.get());
+    }
+}
+
+/// Set one DF3 scrubber region. `controls` can modify the enable bits
+/// with the same base-register write, or preserve them while moving it.
+pub(super) fn set_scrub_region<P: ConfigRegionAccess + Clone>(
+    df: &Fabric<P>,
+    node: u8,
+    region: u8,
+    rule: &DramRule,
+    controls: FieldValue<u32, SCRUB_BASE::Register>,
+) {
+    // SAFETY: the caller selects a scrubber region present on this node.
+    unsafe {
+        df.node(node, SCRUB_BASE.at(region, SCRUB_REGION_STRIDE))
+            .modify(SCRUB_BASE::BASE.val((rule.base >> 20) as u32) + controls);
+        df.node(node, SCRUB_LIMIT.at(region, SCRUB_REGION_STRIDE))
+            .modify(SCRUB_LIMIT::LIMIT.val(((rule.end >> 20) - 1) as u32));
+        df.node(node, SCRUB_ADDR_HI.at(region, SCRUB_REGION_STRIDE))
+            .modify(SCRUB_ADDR_HI::ADDR.val((rule.base >> 32) as u32));
+        df.node(node, SCRUB_ADDR_LO.at(region, SCRUB_REGION_STRIDE))
+            .modify(SCRUB_ADDR_LO::ADDR.val((rule.base as u32) >> 6));
+    }
+}
+
+/// Rate encoding for the sequential scrubber used by GN and AM4.
+pub(super) fn sequence_scrub_rate(hours: u8, bytes: u64, seq: u8, use_seq: bool) -> u8 {
+    if use_seq {
+        if matches!(seq, 1 | 2) { seq } else { 0 }
+    } else {
+        scrub_rate(hours, bytes, 6 + u32::from(seq))
     }
 }
 

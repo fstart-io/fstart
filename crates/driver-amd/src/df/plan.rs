@@ -135,6 +135,16 @@ impl Policy {
         }
     }
 
+    /// The one-root AM4 I/O die does not apply the SP3 8 TiB cap.
+    /// AmdSocAm4MtsPei / AmdSocAm4VmrPei resource bootstrap: keep the
+    /// same 12 GiB reservation at the top of physical address space.
+    pub const fn am4() -> Self {
+        Self {
+            above_cap: None,
+            ..Self::df3()
+        }
+    }
+
     /// AGESA ZP split over every Zeppelin/Naples die (see the module docs).
     pub const fn df2() -> Self {
         Self {

@@ -91,7 +91,10 @@ pub struct FwEngine {
     pub mac_id: u8,
     /// Hardware port within the PCIe core (returned).
     pub mac_port_id: u8,
-    pub _returned: [u8; 10],
+    pub _returned1a: [u8; 3],
+    /// AM4 result visitor, MSI 0x09e4c9d9: `0x0e` is trained.
+    pub pcie_result: u8,
+    pub _returned1e: [u8; 6],
     /// LTSSM summary (returned).
     pub train_state: u8,
     pub _rsvd25: [u8; 3],
@@ -106,6 +109,12 @@ impl FwEngine {
 
     pub fn caps_hi(&self) -> LocalRegisterCopy<u32, CAPS_HI::Register> {
         LocalRegisterCopy::new(self.caps_hi.get())
+    }
+
+    /// The completed readback's PCIe result, not live link status. On AM4,
+    /// AmdNbioPciePei 0x09e4c9d9 accepts exactly training result 0x0e.
+    pub(crate) fn pcie_training_succeeded(&self) -> bool {
+        self.pcie_result == 0x0e
     }
 
     pub fn is_pcie(&self) -> bool {

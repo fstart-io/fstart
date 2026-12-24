@@ -74,12 +74,13 @@ pub fn encode(
         end_lane: wire.end,
         ..FwEngine::default()
     };
+    let am4 = matches!(generation, Silicon::Mts | Silicon::Vmr);
     let gpio_group = engine.gpio_group;
     let reset_group = match generation {
         // Rome never writes +5.
-        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => 0,
+        Silicon::Ssp => 0,
         Silicon::Gn if policy.milan_reset_group_one => 1,
-        Silicon::Gn | Silicon::Zp => gpio_group,
+        Silicon::Gn | Silicon::Zp | Silicon::Mts | Silicon::Vmr => gpio_group,
     };
     let mut groups = LocalRegisterCopy::<u32, GROUPS::Register>::new(0);
     // +4 is always 1, whatever the board's group (all builders).
@@ -109,17 +110,25 @@ pub fn encode(
                     + CAPS::MAX_SPEED.val(speed as u32)
                     + CAPS::HOTPLUG.val(hotplug as u32)
                     + CAPS::EN_OFF_CONFIG::SET
-                    + CAPS::OFF_UNUSED.val(p.turn_off_unused as u32)
+                    // AM4's topology fixup turns off unused lanes on every PCIe engine.
+                    + CAPS::OFF_UNUSED.val(u32::from(am4 || p.turn_off_unused))
                     + CAPS::NTB_HOTPLUG.val(x.ntb_hotplug as u32)
                     + CAPS::PRIMARY_PLL.val(x.primary_pll as u32),
             );
             e.bdf_num.set(match generation {
-                Silicon::Ssp | Silicon::Mts | Silicon::Vmr => (phy.0 as u32) << 8 | phy.1 as u32,
-                Silicon::Zp | Silicon::Gn => p.devfn.unwrap_or(0) as u32,
+                Silicon::Ssp => (phy.0 as u32) << 8 | phy.1 as u32,
+                Silicon::Zp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+                    p.devfn.unwrap_or(0) as u32
+                }
             });
             if generation != Silicon::Zp {
                 // The SP3 Naples build has no EQ/vetting fields (§3.3).
-                if let Some(mode) = x.eq_search_mode {
+                let mode = if am4 {
+                    super::ssp::am4::eq_mode(p)
+                } else {
+                    x.eq_search_mode
+                };
+                if let Some(mode) = mode {
                     hi.modify(CAPS_HI::EQ_OVERRIDE::SET + CAPS_HI::EQ_MODE.val(mode as u32));
                 }
                 if let Some(d) = x.deemphasis {

@@ -1205,3 +1205,459 @@ pub mod milan {
         (0, 0x00001000, 0x04e00000),
     ];
 }
+
+pub mod am4 {
+    use crate::nbio::table::{Cmp, Entry, Knob};
+
+    /// AmdNbioBaseSspPei (a67a75d2-ccce-49c1-1bcd-61c310527e89), MSI table VA 0x09e1d820.
+    pub static SOCKET: &[Entry] = &[
+        Entry::rmw(0x10134200, 0x10000000, 0x00000000), // 09e1d820
+        Entry::rmw(0x1013a008, 0x00000002, 0x00000000), // 09e1d82e
+        Entry::rmw(0x10134400, 0x10000000, 0x00000000), // 09e1d83c
+        Entry::rmw(0x1013a008, 0x00000004, 0x00000000), // 09e1d84a
+        Entry::rmw(0x10534800, 0x10000000, 0x10000000).when(Knob::HdAudio, Cmp::Eq, 1), // 09e1d858
+        Entry::rmw(0x1053a008, 0x00000010, 0x00000010).when(Knob::HdAudio, Cmp::Eq, 1), // 09e1d86f
+        Entry::rmw(0x10534800, 0x10000000, 0x00000000).when(Knob::HdAudio, Cmp::Eq, 0), // 09e1d886
+        Entry::rmw(0x1053a008, 0x00000010, 0x00000000).when(Knob::HdAudio, Cmp::Eq, 0), // 09e1d89d
+        Entry::rmw(0x10534400, 0x10000000, 0x00000000), // 09e1d8b4
+        Entry::rmw(0x1053a008, 0x00000004, 0x00000000), // 09e1d8c2
+        Entry::rmw(0x10534200, 0x10000000, 0x10000000), // 09e1d8d0
+        Entry::rmw(0x1053a008, 0x00000002, 0x00000002), // 09e1d8de
+        Entry::rmw(0x1053a008, 0x00000008, 0x00000008), // 09e1d8ec
+        Entry::rmw(0x10535000, 0x10000000, 0x10000000), // 09e1d8fa
+        Entry::rmw(0x1053a008, 0x00000100, 0x00000100), // 09e1d908
+        Entry::rmw(0x10536000, 0x10000000, 0x10000000), // 09e1d916
+        Entry::rmw(0x1053a008, 0x00010000, 0x00010000), // 09e1d924
+        Entry::rmw(0x17100004, 0x00010001, 0x00010001).when(Knob::SstClockGating, Cmp::Eq, 1), // 09e1d932
+        Entry::rmw(0x17100004, 0x00010001, 0x00000000).when(Knob::SstClockGating, Cmp::Eq, 0), // 09e1d949
+        Entry::rmw(0x17100004, 0x0000ff00, 0x0000f000).when(Knob::SstClockGating, Cmp::Eq, 1), // 09e1d960
+        Entry::rmw(0x17100404, 0x00000010, 0x00000010).when(Knob::SstClockGating, Cmp::Eq, 1), // 09e1d977
+        Entry::rmw(0x17100404, 0x00000010, 0x00000000).when(Knob::SstClockGating, Cmp::Eq, 0), // 09e1d98e
+        Entry::rmw(0x1013a21c, 0x00000001, 0x00000001).when(Knob::NbifClockGating, Cmp::Eq, 1), // 09e1d9a5
+        Entry::rmw(0x1053a21c, 0x00000001, 0x00000001).when(Knob::NbifClockGating, Cmp::Eq, 1), // 09e1d9bc
+        Entry::rmw(0x1093a21c, 0x00000001, 0x00000001).when(Knob::NbifClockGating, Cmp::Eq, 1), // 09e1d9d3
+        Entry::rmw(0x01803ba8, 0x00000001, 0x00000001).when(Knob::SyshubClockGating, Cmp::Eq, 1), // 09e1d9ea
+        Entry::rmw(0x101235cc, 0x00000400, 0x00000400), // 09e1da01
+        Entry::rmw(0x105235cc, 0x00000400, 0x00000400), // 09e1da0f
+        Entry::rmw(0x109235cc, 0x00000400, 0x00000400), // 09e1da1d
+        Entry::rmw(0x105313e4, 0x00000400, 0x00000400), // 09e1da2b
+        Entry::rmw(0x105315e4, 0x00000400, 0x00000400), // 09e1da39
+        Entry::rmw(0x10131800, 0x80000000, 0x80000000), // 09e1da47
+        Entry::rmw(0x10531800, 0x80000000, 0x80000000), // 09e1da55
+        Entry::rmw(0x10931800, 0x80000000, 0x80000000), // 09e1da63
+        Entry::rmw(0x1013a010, 0x10000000, 0x10000000), // 09e1da71
+        Entry::rmw(0x1053a010, 0x10000000, 0x10000000), // 09e1da7f
+        Entry::rmw(0x1093a010, 0x10000000, 0x10000000), // 09e1da8d
+    ];
+
+    /// AmdNbioBaseSspPei (a67a75d2-ccce-49c1-1bcd-61c310527e89), MSI table VA 0x09e1dcd0.
+    pub static NBIO: &[Entry] = &[
+        Entry::rmw(0x13b10118, 0x00000001, 0x00000002), // 09e1dcd0
+        Entry::rmw(0x13b10230, 0x00000003, 0x00000001), // 09e1dcde
+        Entry::rmw(0x13b10028, 0x0fffffff, 0x02620006), // 09e1dcec
+        Entry::write(0x13b14400, 0x08080808), // 09e1dcfa
+        Entry::write(0x13b14804, 0x08080808), // 09e1dd04
+        Entry::write(0x13b14c08, 0x08080808), // 09e1dd0e
+        Entry::write(0x13b1500c, 0x08080808), // 09e1dd18
+        Entry::write(0x13b15410, 0x08080808), // 09e1dd22
+        Entry::write(0x13b15814, 0x08080808), // 09e1dd2c
+        Entry::write(0x13b15c18, 0x08080808), // 09e1dd36
+        Entry::write(0x13b14404, 0x08080808), // 09e1dd40
+        Entry::write(0x13b14808, 0x08080808), // 09e1dd4a
+        Entry::write(0x13b14c0c, 0x08080808), // 09e1dd54
+        Entry::write(0x13b15010, 0x08080808), // 09e1dd5e
+        Entry::write(0x13b15414, 0x08080808), // 09e1dd68
+        Entry::write(0x13b15818, 0x08080808), // 09e1dd72
+        Entry::write(0x13b15c1c, 0x08080808), // 09e1dd7c
+        Entry::write(0x13b14408, 0x21212121), // 09e1dd86
+        Entry::write(0x13b1480c, 0x21212121), // 09e1dd90
+        Entry::write(0x13b14c10, 0x21212121), // 09e1dd9a
+        Entry::write(0x13b1440c, 0x21212121), // 09e1dda4
+        Entry::write(0x13b14810, 0x21212121), // 09e1ddae
+        Entry::write(0x13b14c14, 0x21212121), // 09e1ddb8
+        Entry::write(0x13b15014, 0x84218421), // 09e1ddc2
+        Entry::write(0x13b15418, 0x84218421), // 09e1ddcc
+        Entry::write(0x13b15018, 0x84218421), // 09e1ddd6
+        Entry::write(0x13b1541c, 0x84218421), // 09e1dde0
+        Entry::write(0x13b1581c, 0x85218521), // 09e1ddea
+        Entry::write(0x13b15820, 0x85218521), // 09e1ddf4
+        Entry::write(0x13b14430, 0x08080808), // 09e1ddfe
+        Entry::write(0x13b14834, 0x08080808), // 09e1de08
+        Entry::write(0x13b14c38, 0x08080808), // 09e1de12
+        Entry::write(0x13b1503c, 0x08080808), // 09e1de1c
+        Entry::write(0x13b15440, 0x08080808), // 09e1de26
+        Entry::write(0x13b15844, 0x08080808), // 09e1de30
+        Entry::write(0x13b15c48, 0x08080808), // 09e1de3a
+        Entry::write(0x13b14434, 0x08080808), // 09e1de44
+        Entry::write(0x13b14838, 0x08080808), // 09e1de4e
+        Entry::write(0x13b14c3c, 0x08080808), // 09e1de58
+        Entry::write(0x13b15040, 0x08080808), // 09e1de62
+        Entry::write(0x13b15444, 0x08080808), // 09e1de6c
+        Entry::write(0x13b15848, 0x08080808), // 09e1de76
+        Entry::write(0x13b15c4c, 0x08080808), // 09e1de80
+        Entry::write(0x13b14410, 0x02020202), // 09e1de8a
+        Entry::write(0x13b14814, 0x02020202), // 09e1de94
+        Entry::write(0x13b14c18, 0x02020202), // 09e1de9e
+        Entry::write(0x13b1501c, 0x02020202), // 09e1dea8
+        Entry::write(0x13b15420, 0x02020202), // 09e1deb2
+        Entry::write(0x13b15824, 0x02020202), // 09e1debc
+        Entry::write(0x13b15c28, 0x02020202), // 09e1dec6
+        Entry::write(0x13b14414, 0x02020202), // 09e1ded0
+        Entry::write(0x13b14818, 0x02020202), // 09e1deda
+        Entry::write(0x13b14c1c, 0x02020202), // 09e1dee4
+        Entry::write(0x13b15020, 0x02020202), // 09e1deee
+        Entry::write(0x13b15424, 0x02020202), // 09e1def8
+        Entry::write(0x13b15828, 0x02020202), // 09e1df02
+        Entry::write(0x13b15c2c, 0x02020202), // 09e1df0c
+        Entry::write(0x13b14440, 0x02020202), // 09e1df16
+        Entry::write(0x13b14844, 0x02020202), // 09e1df20
+        Entry::write(0x13b14c48, 0x02020202), // 09e1df2a
+        Entry::write(0x13b1504c, 0x02020202), // 09e1df34
+        Entry::write(0x13b15450, 0x02020202), // 09e1df3e
+        Entry::write(0x13b15854, 0x02020202), // 09e1df48
+        Entry::write(0x13b15c58, 0x02020202), // 09e1df52
+        Entry::write(0x13b14444, 0x02020202), // 09e1df5c
+        Entry::write(0x13b14848, 0x02020202), // 09e1df66
+        Entry::write(0x13b14c4c, 0x02020202), // 09e1df70
+        Entry::write(0x13b15050, 0x02020202), // 09e1df7a
+        Entry::write(0x13b15454, 0x02020202), // 09e1df84
+        Entry::write(0x13b15858, 0x02020202), // 09e1df8e
+        Entry::write(0x13b15c5c, 0x02020202), // 09e1df98
+        Entry::write(0x15b00400, 0x08080808), // 09e1dfa2
+        Entry::write(0x15b00800, 0x08080808), // 09e1dfac
+        Entry::write(0x15b00c00, 0x08080808), // 09e1dfb6
+        Entry::write(0x15b01000, 0x08080808), // 09e1dfc0
+        Entry::write(0x15b00404, 0x08080808), // 09e1dfca
+        Entry::write(0x15b00804, 0x08080808), // 09e1dfd4
+        Entry::write(0x15b00c04, 0x08080808), // 09e1dfde
+        Entry::write(0x15b01004, 0x08080808), // 09e1dfe8
+        Entry::write(0x15b00408, 0x21212121), // 09e1dff2
+        Entry::write(0x15b00808, 0x21212121), // 09e1dffc
+        Entry::write(0x15b00c08, 0x21212121), // 09e1e006
+        Entry::write(0x15b0040c, 0x21212121), // 09e1e010
+        Entry::write(0x15b0080c, 0x21212121), // 09e1e01a
+        Entry::write(0x15b00c0c, 0x21212121), // 09e1e024
+        Entry::write(0x15b01008, 0x84218421), // 09e1e02e
+        Entry::write(0x15b0100c, 0x84218421), // 09e1e038
+        Entry::write(0x15b00430, 0x08080808), // 09e1e042
+        Entry::write(0x15b00830, 0x08080808), // 09e1e04c
+        Entry::write(0x15b00c30, 0x08080808), // 09e1e056
+        Entry::write(0x15b01030, 0x08080808), // 09e1e060
+        Entry::write(0x15b00434, 0x08080808), // 09e1e06a
+        Entry::write(0x15b00834, 0x08080808), // 09e1e074
+        Entry::write(0x15b00c34, 0x08080808), // 09e1e07e
+        Entry::write(0x15b01034, 0x08080808), // 09e1e088
+        Entry::write(0x15b00410, 0x02020202), // 09e1e092
+        Entry::write(0x15b00810, 0x02020202), // 09e1e09c
+        Entry::write(0x15b00c10, 0x02020202), // 09e1e0a6
+        Entry::write(0x15b01010, 0x02020202), // 09e1e0b0
+        Entry::write(0x15b00414, 0x02020202), // 09e1e0ba
+        Entry::write(0x15b00814, 0x02020202), // 09e1e0c4
+        Entry::write(0x15b00c14, 0x02020202), // 09e1e0ce
+        Entry::write(0x15b01014, 0x02020202), // 09e1e0d8
+        Entry::write(0x15b00440, 0x02020202), // 09e1e0e2
+        Entry::write(0x15b00840, 0x02020202), // 09e1e0ec
+        Entry::write(0x15b00c40, 0x02020202), // 09e1e0f6
+        Entry::write(0x15b01040, 0x02020202), // 09e1e100
+        Entry::write(0x15b00444, 0x02020202), // 09e1e10a
+        Entry::write(0x15b00844, 0x02020202), // 09e1e114
+        Entry::write(0x15b00c44, 0x02020202), // 09e1e11e
+        Entry::write(0x15b01044, 0x02020202), // 09e1e128
+        Entry::rmw(0x13b14044, 0x1f7f1f7f, 0x1030102f), // 09e1e132
+        Entry::rmw(0x14300040, 0x001f0037, 0x00100000), // 09e1e140
+        Entry::rmw(0x14300044, 0x001f0037, 0x00110001), // 09e1e14e
+        Entry::rmw(0x14300048, 0x001f0037, 0x00120002), // 09e1e15c
+        Entry::rmw(0x1430004c, 0x001f0037, 0x00130003), // 09e1e16a
+        Entry::rmw(0x14300050, 0x001f0037, 0x00100004), // 09e1e178
+        Entry::rmw(0x14300054, 0x001f0037, 0x00110005), // 09e1e186
+        Entry::rmw(0x14300058, 0x001f0037, 0x00120006), // 09e1e194
+        Entry::rmw(0x1430005c, 0x001f0037, 0x00130007), // 09e1e1a2
+        Entry::rmw(0x14300060, 0x001f0037, 0x000c0027), // 09e1e1b0
+        Entry::rmw(0x14300064, 0x001f0037, 0x000d0026), // 09e1e1be
+        Entry::rmw(0x14300068, 0x001f0037, 0x000e0025), // 09e1e1cc
+        Entry::rmw(0x1430006c, 0x001f0037, 0x000f0024), // 09e1e1da
+        Entry::rmw(0x14300070, 0x001f0037, 0x000c0023), // 09e1e1e8
+        Entry::rmw(0x14300074, 0x001f0037, 0x000d0022), // 09e1e1f6
+        Entry::rmw(0x14300078, 0x001f0037, 0x000e0021), // 09e1e204
+        Entry::rmw(0x1430007c, 0x001f0037, 0x000f0020), // 09e1e212
+        Entry::rmw(0x14300090, 0x001f0037, 0x00080030), // 09e1e220
+        Entry::rmw(0x14300094, 0x001f0037, 0x00090031), // 09e1e22e
+        Entry::rmw(0x14300080, 0x001f0037, 0x000a0032), // 09e1e23c
+        Entry::rmw(0x14300084, 0x001f0037, 0x000b0033), // 09e1e24a
+        Entry::rmw(0x14300088, 0x001f0037, 0x00080034), // 09e1e258
+        Entry::rmw(0x1430008c, 0x001f0037, 0x00090035), // 09e1e266
+        Entry::rmw(0x13b10020, 0x00000003, 0x00000001), // 09e1e274
+        Entry::rmw(0x13b10348, 0x00000001, 0x00000001), // 09e1e282
+        Entry::rmw(0x15b00090, 0x00000001, 0x00000001), // 09e1e290
+        Entry::rmw(0x13b00050, 0xffff0000, 0x14800000), // 09e1e29e
+        Entry::rmw(0x13b10088, 0xffc00000, 0x00000000).when(Knob::IohcClockGating, Cmp::Eq, 1), // 09e1e2ac
+        Entry::rmw(0x13b10088, 0xffc00000, 0xffc00000).when(Knob::IohcClockGating, Cmp::Eq, 0), // 09e1e2c3
+        Entry::rmw(0x13b1008c, 0xffc00000, 0x00000000).when(Knob::IohcClockGating, Cmp::Eq, 1), // 09e1e2da
+        Entry::rmw(0x13b1008c, 0xffc00000, 0xffc00000).when(Knob::IohcClockGating, Cmp::Eq, 0), // 09e1e2f1
+        Entry::rmw(0x13b10090, 0xffc00000, 0x00000000).when(Knob::IohcClockGating, Cmp::Eq, 1), // 09e1e308
+        Entry::rmw(0x13b10090, 0xffc00000, 0xffc00000).when(Knob::IohcClockGating, Cmp::Eq, 0), // 09e1e31f
+        Entry::rmw(0x15b00000, 0xffc00000, 0x00000000).when(Knob::IohcClockGating, Cmp::Eq, 1), // 09e1e336
+        Entry::rmw(0x15b00000, 0xffc00000, 0xffc00000).when(Knob::IohcClockGating, Cmp::Eq, 0), // 09e1e34d
+        Entry::rmw(0x15b00004, 0xf0000000, 0x00000000).when(Knob::IohcClockGating, Cmp::Eq, 1), // 09e1e364
+        Entry::rmw(0x15b00004, 0xf0000000, 0xf0000000).when(Knob::IohcClockGating, Cmp::Eq, 0), // 09e1e37b
+        Entry::rmw(0x17500004, 0x00010001, 0x00010001).when(Knob::SstClockGating, Cmp::Eq, 1), // 09e1e392
+        Entry::rmw(0x17500004, 0x00010001, 0x00000000).when(Knob::SstClockGating, Cmp::Eq, 0), // 09e1e3a9
+        Entry::rmw(0x17500004, 0x0000ff00, 0x0000f000).when(Knob::SstClockGating, Cmp::Eq, 1), // 09e1e3c0
+        Entry::rmw(0x17500404, 0x00000010, 0x00000010).when(Knob::SstClockGating, Cmp::Eq, 1), // 09e1e3d7
+        Entry::rmw(0x17500404, 0x00000010, 0x00000000).when(Knob::SstClockGating, Cmp::Eq, 0), // 09e1e3ee
+        Entry::rmw(0x0141e140, 0x000fffff, 0x00000000), // 09e1e405
+        Entry::rmw(0x01403ba8, 0x00000001, 0x00000001).when(Knob::SyshubClockGating, Cmp::Eq, 1), // 09e1e413
+        Entry::rmw(0x01811020, 0x00000001, 0x00000001).when(Knob::SyshubClockGating, Cmp::Eq, 1), // 09e1e42a
+        Entry::rmw(0x01410020, 0x00000001, 0x00000001).when(Knob::SyshubClockGating, Cmp::Eq, 1), // 09e1e441
+        Entry::rmw(0x01810020, 0x00000001, 0x00000001).when(Knob::SyshubClockGating, Cmp::Eq, 1), // 09e1e458
+        Entry::rmw(0x1013a21c, 0x000003fe, 0x00000082), // 09e1e46f
+        Entry::rmw(0x1053a21c, 0x000003fe, 0x00000082), // 09e1e47d
+        Entry::rmw(0x1093a21c, 0x000003fe, 0x00000082), // 09e1e48b
+        Entry::rmw(0x14300100, 0xe0000000, 0x00000000).when(Knob::IohcClockGating, Cmp::Eq, 1), // 09e1e499
+        Entry::rmw(0x10135000, 0x000f0000, 0x00070000), // 09e1e4b0
+        Entry::rmw(0x10135000, 0x00f00000, 0x00100000), // 09e1e4be
+        Entry::rmw(0x10136000, 0x000f0000, 0x00070000), // 09e1e4cc
+        Entry::rmw(0x10136000, 0x00f00000, 0x00100000), // 09e1e4da
+        Entry::rmw(0x1013a124, 0xffffffff, 0x04040404), // 09e1e4e8
+        Entry::rmw(0x1013a128, 0xffffffff, 0x04040404), // 09e1e4f6
+        Entry::rmw(0x1053a124, 0xffffffff, 0x04040404), // 09e1e504
+        Entry::rmw(0x1053a128, 0xffffffff, 0x04040404), // 09e1e512
+        Entry::rmw(0x1093a124, 0xffffffff, 0x04040404), // 09e1e520
+        Entry::rmw(0x1093a128, 0xffffffff, 0x04040404), // 09e1e52e
+        Entry::rmw(0x01410008, 0x00010000, 0x00010000), // 09e1e53c
+        Entry::rmw(0x01403b40, 0x00000200, 0x00000000), // 09e1e54a
+        Entry::rmw(0x01803b40, 0x00000200, 0x00000000), // 09e1e558
+        Entry::rmw(0x01403b44, 0x00000200, 0x00000200), // 09e1e566
+        Entry::rmw(0x01803b44, 0x00000200, 0x00000200), // 09e1e574
+        Entry::rmw(0x01403b48, 0x00000200, 0x00000000), // 09e1e582
+        Entry::rmw(0x01803b48, 0x00000200, 0x00000000), // 09e1e590
+        Entry::rmw(0x01803b4c, 0x00000200, 0x00000200), // 09e1e59e
+        Entry::rmw(0x10134010, 0x00400000, 0x00400000), // 09e1e5ac
+        Entry::rmw(0x10134210, 0x00400000, 0x00400000), // 09e1e5ba
+        Entry::rmw(0x10134410, 0x00400000, 0x00400000), // 09e1e5c8
+        Entry::rmw(0x10134610, 0x00400000, 0x00400000), // 09e1e5d6
+        Entry::rmw(0x10134810, 0x00400000, 0x00400000), // 09e1e5e4
+        Entry::rmw(0x10134a10, 0x00400000, 0x00400000), // 09e1e5f2
+        Entry::rmw(0x10134c10, 0x00400000, 0x00400000), // 09e1e600
+        Entry::rmw(0x10135010, 0x00400000, 0x00400000), // 09e1e60e
+        Entry::rmw(0x10136010, 0x00400000, 0x00400000), // 09e1e61c
+        Entry::rmw(0x1013400c, 0x00000001, 0x00000000), // 09e1e62a
+        Entry::rmw(0x1013420c, 0x00000001, 0x00000000), // 09e1e638
+        Entry::rmw(0x1013440c, 0x00000001, 0x00000000), // 09e1e646
+        Entry::rmw(0x10131008, 0x00002000, 0x00000000), // 09e1e654
+        Entry::rmw(0x10534010, 0x00400000, 0x00400000), // 09e1e662
+        Entry::rmw(0x10534210, 0x00400000, 0x00400000), // 09e1e670
+        Entry::rmw(0x10534410, 0x00400000, 0x00400000), // 09e1e67e
+        Entry::rmw(0x10534610, 0x00400000, 0x00400000), // 09e1e68c
+        Entry::rmw(0x10534810, 0x00400000, 0x00400000), // 09e1e69a
+        Entry::rmw(0x10534a10, 0x00400000, 0x00400000), // 09e1e6a8
+        Entry::rmw(0x10534c10, 0x00400000, 0x00400000), // 09e1e6b6
+        Entry::rmw(0x10535010, 0x00400000, 0x00400000), // 09e1e6c4
+        Entry::rmw(0x10536010, 0x00400000, 0x00400000), // 09e1e6d2
+        Entry::rmw(0x1053400c, 0x00000001, 0x00000000), // 09e1e6e0
+        Entry::rmw(0x1053420c, 0x00000001, 0x00000000), // 09e1e6ee
+        Entry::rmw(0x1053440c, 0x00000001, 0x00000000), // 09e1e6fc
+        Entry::rmw(0x1053460c, 0x00000001, 0x00000000), // 09e1e70a
+        Entry::rmw(0x1053480c, 0x00000001, 0x00000000), // 09e1e718
+        Entry::rmw(0x10531008, 0x00002000, 0x00000000), // 09e1e726
+        Entry::rmw(0x1053500c, 0x00000001, 0x00000000), // 09e1e734
+        Entry::rmw(0x10531208, 0x00002000, 0x00000000), // 09e1e742
+        Entry::rmw(0x1053600c, 0x00000001, 0x00000000), // 09e1e750
+        Entry::rmw(0x10531408, 0x00002000, 0x00000000), // 09e1e75e
+        Entry::rmw(0x10934010, 0x00400000, 0x00400000), // 09e1e76c
+        Entry::rmw(0x10934210, 0x00400000, 0x00400000), // 09e1e77a
+        Entry::rmw(0x10934410, 0x00400000, 0x00400000), // 09e1e788
+        Entry::rmw(0x10934610, 0x00400000, 0x00400000), // 09e1e796
+        Entry::rmw(0x10934810, 0x00400000, 0x00400000), // 09e1e7a4
+        Entry::rmw(0x10934a10, 0x00400000, 0x00400000), // 09e1e7b2
+        Entry::rmw(0x10934c10, 0x00400000, 0x00400000), // 09e1e7c0
+        Entry::rmw(0x10935010, 0x00400000, 0x00400000), // 09e1e7ce
+        Entry::rmw(0x10936010, 0x00400000, 0x00400000), // 09e1e7dc
+        Entry::rmw(0x13b3c004, 0x00040000, 0x00040000), // 09e1e7ea
+        Entry::rmw(0x13b38004, 0x00040000, 0x00040000), // 09e1e7f8
+        Entry::rmw(0x13b39004, 0x00040000, 0x00040000), // 09e1e806
+        Entry::rmw(0x13b39404, 0x00040000, 0x00040000), // 09e1e814
+        Entry::rmw(0x13b39804, 0x00040000, 0x00040000), // 09e1e822
+        Entry::rmw(0x1093400c, 0x00000001, 0x00000000), // 09e1e830
+        Entry::rmw(0x1093420c, 0x00000001, 0x00000000), // 09e1e83e
+        Entry::rmw(0x1093440c, 0x00000001, 0x00000000), // 09e1e84c
+        Entry::rmw(0x1013a220, 0x00000001, 0x00000001), // 09e1e85a
+        Entry::rmw(0x1053a220, 0x00000001, 0x00000001), // 09e1e868
+        Entry::rmw(0x1093a220, 0x00000001, 0x00000001), // 09e1e876
+        Entry::rmw(0x10131804, 0x00000010, 0x00000010), // 09e1e884
+        Entry::rmw(0x10531804, 0x00000010, 0x00000010), // 09e1e892
+        Entry::rmw(0x10931804, 0x00000010, 0x00000010), // 09e1e8a0
+        Entry::rmw(0x01410000, 0x80000000, 0x80000000), // 09e1e8ae
+        Entry::rmw(0x01810000, 0x80000000, 0x80000000), // 09e1e8bc
+        Entry::rmw(0x01811000, 0x80000000, 0x80000000), // 09e1e8ca
+        Entry::rmw(0x11180070, 0xe0000000, 0xe0000000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 1), // 09e1e8d8
+        Entry::rmw(0x11180074, 0x80000000, 0x00004000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 1), // 09e1e8ef
+        Entry::rmw(0x11580070, 0xe0000000, 0xe0000000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 1), // 09e1e906
+        Entry::rmw(0x11580074, 0x80000000, 0x00004000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 1), // 09e1e91d
+        Entry::rmw(0x11180070, 0xe0000000, 0x00000000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 0), // 09e1e934
+        Entry::rmw(0x11180074, 0x80000000, 0x00000000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 0), // 09e1e94b
+        Entry::rmw(0x11580070, 0xe0000000, 0x00000000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 0), // 09e1e962
+        Entry::rmw(0x11580074, 0x80000000, 0x00000000).when(Knob::PcieCoreFeatureA, Cmp::Eq, 0), // 09e1e979
+        Entry::rmw(0x11180070, 0x00d00000, 0x00d00000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 1), // 09e1e990
+        Entry::rmw(0x11180074, 0x00800000, 0x00002000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 1), // 09e1e9a7
+        Entry::rmw(0x11580070, 0x00d00000, 0x00d00000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 1), // 09e1e9be
+        Entry::rmw(0x11580074, 0x00800000, 0x00002000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 1), // 09e1e9d5
+        Entry::rmw(0x11180070, 0x00d00000, 0x00000000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 0), // 09e1e9ec
+        Entry::rmw(0x11180074, 0x00800000, 0x00000000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 0), // 09e1ea03
+        Entry::rmw(0x11580070, 0x00d00000, 0x00000000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 0), // 09e1ea1a
+        Entry::rmw(0x11580074, 0x00800000, 0x00000000).when(Knob::PcieCoreFeatureB, Cmp::Eq, 0), // 09e1ea31
+        Entry::rmw(0x1013100c, 0x00000080, 0x00000080), // 09e1ea48
+        Entry::rmw(0x1053100c, 0x00000080, 0x00000080), // 09e1ea56
+        Entry::rmw(0x1093100c, 0x00000080, 0x00000080), // 09e1ea64
+        Entry::rmw(0x1013120c, 0x00000080, 0x00000080), // 09e1ea72
+        Entry::rmw(0x1053120c, 0x00000080, 0x00000080), // 09e1ea80
+        Entry::rmw(0x1093120c, 0x00000080, 0x00000080), // 09e1ea8e
+        Entry::rmw(0x1013140c, 0x00000080, 0x00000080), // 09e1ea9c
+        Entry::rmw(0x1053140c, 0x00000080, 0x00000080), // 09e1eaaa
+        Entry::rmw(0x1093140c, 0x00000080, 0x00000080), // 09e1eab8
+        Entry::rmw(0x13b20814, 0x00000019, 0x00000019), // 09e1eac6
+        Entry::rmw(0x17500018, 0x00000020, 0x00000020), // 09e1ead4
+        Entry::rmw(0x17400018, 0x00000020, 0x00000020), // 09e1eae2
+        Entry::rmw(0x1013421c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eaf0
+        Entry::rmw(0x1053421c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eb07
+        Entry::rmw(0x1093421c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eb1e
+        Entry::rmw(0x1013441c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eb35
+        Entry::rmw(0x1053441c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eb4c
+        Entry::rmw(0x1093441c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eb63
+        Entry::rmw(0x1013461c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eb7a
+        Entry::rmw(0x1053461c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eb91
+        Entry::rmw(0x1093461c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eba8
+        Entry::rmw(0x1013481c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ebbf
+        Entry::rmw(0x1053481c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ebd6
+        Entry::rmw(0x1093481c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ebed
+        Entry::rmw(0x10131018, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ec04
+        Entry::rmw(0x10531018, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ec1b
+        Entry::rmw(0x10931018, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ec32
+        Entry::rmw(0x1013501c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ec49
+        Entry::rmw(0x1053501c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ec60
+        Entry::rmw(0x1093501c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ec77
+        Entry::rmw(0x10131218, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ec8e
+        Entry::rmw(0x10531218, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1eca5
+        Entry::rmw(0x10931218, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ecbc
+        Entry::rmw(0x1013601c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ecd3
+        Entry::rmw(0x1053601c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ecea
+        Entry::rmw(0x1093601c, 0x00700000, 0x00500000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ed01
+        Entry::rmw(0x10131418, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ed18
+        Entry::rmw(0x10531418, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ed2f
+        Entry::rmw(0x10931418, 0x00030000, 0x00010000).when(Knob::NbifTph, Cmp::Eq, 1), // 09e1ed46
+    ];
+
+    /// AmdNbioBaseSspPei (a67a75d2-ccce-49c1-1bcd-61c310527e89), MSI table VA 0x09e1daa0.
+    pub static SDPMUX: &[Entry] = &[
+        Entry::write(0x04400400, 0x08080808).sdpmux(), // 09e1daa0
+        Entry::write(0x04400800, 0x08080808).sdpmux(), // 09e1daaa
+        Entry::write(0x04400c00, 0x08080808).sdpmux(), // 09e1dab4
+        Entry::write(0x04401000, 0x08080808).sdpmux(), // 09e1dabe
+        Entry::write(0x04401400, 0x08080808).sdpmux(), // 09e1dac8
+        Entry::write(0x04400404, 0x08080808).sdpmux(), // 09e1dad2
+        Entry::write(0x04400804, 0x08080808).sdpmux(), // 09e1dadc
+        Entry::write(0x04400c04, 0x08080808).sdpmux(), // 09e1dae6
+        Entry::write(0x04401004, 0x08080808).sdpmux(), // 09e1daf0
+        Entry::write(0x04401404, 0x08080808).sdpmux(), // 09e1dafa
+        Entry::write(0x04400408, 0x21212121).sdpmux(), // 09e1db04
+        Entry::write(0x04400808, 0x21212121).sdpmux(), // 09e1db0e
+        Entry::write(0x04400c08, 0x21212121).sdpmux(), // 09e1db18
+        Entry::write(0x04401008, 0x21212121).sdpmux(), // 09e1db22
+        Entry::write(0x04401408, 0x21212121).sdpmux(), // 09e1db2c
+        Entry::write(0x0440040c, 0x21212121).sdpmux(), // 09e1db36
+        Entry::write(0x0440080c, 0x21212121).sdpmux(), // 09e1db40
+        Entry::write(0x04400c0c, 0x21212121).sdpmux(), // 09e1db4a
+        Entry::write(0x0440100c, 0x21212121).sdpmux(), // 09e1db54
+        Entry::write(0x0440140c, 0x21212121).sdpmux(), // 09e1db5e
+        Entry::write(0x04400430, 0x08080808).sdpmux(), // 09e1db68
+        Entry::write(0x04400830, 0x08080808).sdpmux(), // 09e1db72
+        Entry::write(0x04400c30, 0x08080808).sdpmux(), // 09e1db7c
+        Entry::write(0x04401030, 0x08080808).sdpmux(), // 09e1db86
+        Entry::write(0x04401430, 0x08080808).sdpmux(), // 09e1db90
+        Entry::write(0x04400434, 0x08080808).sdpmux(), // 09e1db9a
+        Entry::write(0x04400834, 0x08080808).sdpmux(), // 09e1dba4
+        Entry::write(0x04400c34, 0x08080808).sdpmux(), // 09e1dbae
+        Entry::write(0x04401034, 0x08080808).sdpmux(), // 09e1dbb8
+        Entry::write(0x04401434, 0x08080808).sdpmux(), // 09e1dbc2
+        Entry::write(0x04400410, 0x02020202).sdpmux(), // 09e1dbcc
+        Entry::write(0x04400810, 0x02020202).sdpmux(), // 09e1dbd6
+        Entry::write(0x04400c10, 0x02020202).sdpmux(), // 09e1dbe0
+        Entry::write(0x04401010, 0x02020202).sdpmux(), // 09e1dbea
+        Entry::write(0x04401410, 0x02020202).sdpmux(), // 09e1dbf4
+        Entry::write(0x04400414, 0x02020202).sdpmux(), // 09e1dbfe
+        Entry::write(0x04400814, 0x02020202).sdpmux(), // 09e1dc08
+        Entry::write(0x04400c14, 0x02020202).sdpmux(), // 09e1dc12
+        Entry::write(0x04401014, 0x02020202).sdpmux(), // 09e1dc1c
+        Entry::write(0x04401414, 0x02020202).sdpmux(), // 09e1dc26
+        Entry::write(0x04400440, 0x02020202).sdpmux(), // 09e1dc30
+        Entry::write(0x04400840, 0x02020202).sdpmux(), // 09e1dc3a
+        Entry::write(0x04400c40, 0x02020202).sdpmux(), // 09e1dc44
+        Entry::write(0x04401040, 0x02020202).sdpmux(), // 09e1dc4e
+        Entry::write(0x04401440, 0x02020202).sdpmux(), // 09e1dc58
+        Entry::write(0x04400444, 0x02020202).sdpmux(), // 09e1dc62
+        Entry::write(0x04400844, 0x02020202).sdpmux(), // 09e1dc6c
+        Entry::write(0x04400c44, 0x02020202).sdpmux(), // 09e1dc76
+        Entry::write(0x04401044, 0x02020202).sdpmux(), // 09e1dc80
+        Entry::write(0x04401444, 0x02020202).sdpmux(), // 09e1dc8a
+        Entry::write(0x13b14884, 0x00000040).sdpmux(), // 09e1dc94
+        Entry::write(0x13b14c88, 0x00000040).sdpmux(), // 09e1dc9e
+        Entry::write(0x13b1508c, 0x00000040).sdpmux(), // 09e1dca8
+        Entry::write(0x13b15490, 0x00000040).sdpmux(), // 09e1dcb2
+        Entry::write(0x13b14480, 0x00000040).sdpmux(), // 09e1dcbc
+    ];
+
+    /// AmdNbioIOMMUSSPPei (fd022ae6-cf36-42f8-e360-2309237257b9), MSI table VA 0x09e06774.
+    pub static IOMMU: &[Entry] = &[
+        Entry::rmw(0x13f0007c, 0x00000007, 0x00000000), // 09e06774
+        Entry::rmw(0x13f00050, 0x00400000, 0x00000000), // 09e06782
+        Entry::rmw(0x147000c8, 0x00000005, 0x00000005), // 09e06790
+        Entry::rmw(0x14b000c8, 0x00000005, 0x00000005), // 09e0679e
+        Entry::rmw(0x14f000c8, 0x00000005, 0x00000005), // 09e067ac
+        Entry::rmw(0x153000c8, 0x00000005, 0x00000005), // 09e067ba
+        Entry::rmw(0x1470001c, 0x00021040, 0x00021040), // 09e067c8
+        Entry::rmw(0x14b0001c, 0x00021040, 0x00021040), // 09e067d6
+        Entry::rmw(0x14f0001c, 0x00021040, 0x00021040), // 09e067e4
+        Entry::rmw(0x1530001c, 0x00021040, 0x00021040), // 09e067f2
+        Entry::rmw(0x1470009c, 0x00000006, 0x00000006), // 09e06800
+        Entry::rmw(0x14b0009c, 0x00000006, 0x00000006), // 09e0680e
+        Entry::rmw(0x14f0009c, 0x00000006, 0x00000006), // 09e0681c
+        Entry::rmw(0x1530009c, 0x00000006, 0x00000006), // 09e0682a
+        Entry::rmw(0x14700038, 0x1f000000, 0x19000000), // 09e06838
+        Entry::rmw(0x14b00038, 0x1f000000, 0x19000000), // 09e06846
+        Entry::rmw(0x14f00038, 0x1f000000, 0x19000000), // 09e06854
+        Entry::rmw(0x15300038, 0x1f000000, 0x19000000), // 09e06862
+        Entry::rmw(0x147000d4, 0x00000001, 0x00000001), // 09e06870
+        Entry::rmw(0x14b000d4, 0x00000001, 0x00000001), // 09e0687e
+        Entry::rmw(0x14f000d4, 0x00000001, 0x00000001), // 09e0688c
+        Entry::rmw(0x153000d4, 0x00000001, 0x00000001), // 09e0689a
+        Entry::rmw(0x13f01200, 0x00000001, 0x00000001), // 09e068a8
+        Entry::rmw(0x157000c0, 0x00000001, 0x00000001), // 09e068b6
+        Entry::rmw(0x157000d0, 0x00007f7f, 0x00004949), // 09e068c4
+        Entry::rmw(0x13f01250, 0x00007f7f, 0x00004949), // 09e068d2
+        Entry::rmw(0x13f01130, 0x0007f000, 0x00049000), // 09e068e0
+        Entry::rmw(0x13f0111c, 0x00000007, 0x00000007), // 09e068ee
+        Entry::rmw(0x13f01158, 0x00000006, 0x00000002), // 09e068fc
+        Entry::rmw(0x13f0114c, 0x00000001, 0x00000000), // 09e0690a
+        Entry::rmw(0x15700088, 0x00000001, 0x00000000), // 09e06918
+        Entry::rmw(0x13f01150, 0x02007140, 0x02007140), // 09e06926
+        Entry::rmw(0x1470001c, 0x70000000, 0x70000000), // 09e06934
+        Entry::rmw(0x14b0001c, 0x70000000, 0x70000000), // 09e06942
+        Entry::rmw(0x1530001c, 0x70000000, 0x70000000), // 09e06950
+        Entry::rmw(0x14f0001c, 0x70000000, 0x70000000), // 09e0695e
+        Entry::rmw(0x157000cc, 0x00000007, 0x00000000).when(Knob::IommuL2ClockGating, Cmp::Eq, 1), // 09e0696c
+        Entry::rmw(0x157000cc, 0x00000007, 0x00000007).when(Knob::IommuL2ClockGating, Cmp::Eq, 0), // 09e06983
+        Entry::rmw(0x13f01240, 0x0000000f, 0x00000000).when(Knob::IommuL2ClockGating, Cmp::Eq, 1), // 09e0699a
+        Entry::rmw(0x13f01240, 0x0000000f, 0x0000000f).when(Knob::IommuL2ClockGating, Cmp::Eq, 0), // 09e069b1
+        Entry::rmw(0x153000cc, 0x807fff70, 0x80107f70).when(Knob::IommuL1ClockGating, Cmp::Eq, 1), // 09e069c8
+        Entry::rmw(0x153000cc, 0x80007f70, 0x00000000).when(Knob::IommuL1ClockGating, Cmp::Eq, 0), // 09e069df
+        Entry::rmw(0x14f000cc, 0x807fff70, 0x80107f70).when(Knob::IommuL1ClockGating, Cmp::Eq, 1), // 09e069f6
+        Entry::rmw(0x14f000cc, 0x80007f70, 0x00000000).when(Knob::IommuL1ClockGating, Cmp::Eq, 0), // 09e06a0d
+        Entry::rmw(0x147000cc, 0x807fff70, 0x80107f70).when(Knob::IommuL1ClockGating, Cmp::Eq, 1), // 09e06a24
+        Entry::rmw(0x147000cc, 0x80007f70, 0x00000000).when(Knob::IommuL1ClockGating, Cmp::Eq, 0), // 09e06a3b
+        Entry::rmw(0x14b000cc, 0x807fff70, 0x80107f70).when(Knob::IommuL1ClockGating, Cmp::Eq, 1), // 09e06a52
+        Entry::rmw(0x14b000cc, 0x80007f70, 0x00000000).when(Knob::IommuL1ClockGating, Cmp::Eq, 0), // 09e06a69
+        Entry::rmw(0x13b10034, 0x00000001, 0x00000000).when(Knob::IommuEnable, Cmp::Eq, 0), // 09e06a80
+        Entry::rmw(0x153000dc, 0x00000020, 0x00000020).when(Knob::IommuXtGa, Cmp::Ne, 1), // 09e06a97
+    ];
+
+}

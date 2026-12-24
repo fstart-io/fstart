@@ -15,6 +15,7 @@ use heapless::Vec;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{RegisterLongName, register_bitfields};
 
+pub mod am4;
 use super::PcieReset;
 use super::hotplug::HotplugKind;
 use super::lanes::{self, Engine, EngineKind, EqPresets, PcieEngine, Speed};
@@ -22,18 +23,16 @@ use crate::cpu::Silicon;
 use crate::dxio::wire::FwEngine;
 use crate::dxio::{Dxio, DxioError, Hooks, UnitView, op, prop};
 use crate::fch::gpio::{self, Pin};
-use crate::nbio::{Nbio, NbioReg, nbif};
+use crate::nbio::{
+    Nbio, NbioReg,
+    iohc::{IohcBridgeCntl, iohc_bridge_cntl},
+    nbif,
+};
 use crate::smn::SmnAddr;
 use crate::smu::SmuMessages;
 use crate::window::Window;
 
 register_bitfields![u32,
-    /// IOHC `IOHC_BRIDGE_CNTL` (`0x13B31004 + bridge * 0x400`).
-    pub BRIDGE_CNTL [
-        BRIDGE_DIS OFFSET(0) NUMBITS(1) [],
-        CFG_DIS OFFSET(2) NUMBITS(1) [],
-        CRS_ENABLE OFFSET(18) NUMBITS(1) []
-    ],
     /// IOHC `NB_PROG_DEVICE_REMAP`.
     pub DEVICE_REMAP [
         DEVFN OFFSET(0) NUMBITS(8) []
@@ -52,15 +51,29 @@ register_bitfields![u32,
         DEVFN OFFSET(0) NUMBITS(8) [],
         BUS OFFSET(8) NUMBITS(8) []
     ],
+    /// PCIe port LC_CNTL at 0x280, 32 bits.
     pub LC_CTL [
-        BIT23 OFFSET(23) NUMBITS(1) []
+        BIT23 OFFSET(23) NUMBITS(1) [],
+        /// Required on the AM4 wrapper's ports when CLKREQ# is mapped.
+        BIT28 OFFSET(28) NUMBITS(1) []
     ],
     pub LC_TRAIN_CTL [
         BIT6 OFFSET(6) NUMBITS(1) [],
         BIT13 OFFSET(13) NUMBITS(1) []
     ],
     pub LC_WIDTH_CTL [
+        /// AM4 post-training enables bit 10 along with bit 19.
+        BIT10 OFFSET(10) NUMBITS(1) [],
         BIT19 OFFSET(19) NUMBITS(1) []
+    ],
+    /// Port LC_CNTL3, 0x2d4, 32 bits.
+    pub LC_CTL3 [
+        /// Set by the AM4 firmware after training; meaning not established.
+        BIT12 OFFSET(12) NUMBITS(1) []
+    ],
+    /// Root port Link Control 2 at config offset 0x88, 16 bits in a dword.
+    pub CFG_LINK_CTL2 [
+        TRANSMIT_MARGIN OFFSET(7) NUMBITS(3) []
     ],
     pub LC_CTL2 [
         F15_14 OFFSET(14) NUMBITS(2) [],
@@ -70,9 +83,19 @@ register_bitfields![u32,
     pub LC_STATE0 [
         CURRENT OFFSET(0) NUMBITS(6) []
     ],
+    /// PCIe port LC_CNTL6 at 0x2ec, 32 bits.
     pub LC_CTL6 [
         BIT0 OFFSET(0) NUMBITS(1) [],
-        BIT2 OFFSET(2) NUMBITS(1) []
+        BIT2 OFFSET(2) NUMBITS(1) [],
+        L1_POWERDOWN OFFSET(21) NUMBITS(1) []
+    ],
+    /// PCIe port link training/width policy at 0x290, 32 bits.
+    pub AM4_LC_CTL_290 [
+        /// The link's speed for the SMU, read by SmuV11Dxe 0x1ea2.
+        GEN2 OFFSET(20) NUMBITS(1) [],
+        GEN3 OFFSET(22) NUMBITS(1) [],
+        GEN4 OFFSET(24) NUMBITS(1) [],
+        BIT29 OFFSET(29) NUMBITS(1) []
     ],
     pub LC_CTL11 [
         /// Rome PCD 0x129 / Milan 0x182 (1).
@@ -288,7 +311,6 @@ pub mod strap {
 }
 
 /// IOHC bridge controls and the devfn remap.
-pub const IOHC_BRIDGE_CNTL: SmnAddr = 0x13B3_1004;
 pub const SP3_DEVICE_REMAP: SmnAddr = 0x13B1_00B8;
 pub const NAPLES_DEVICE_REMAP: SmnAddr = 0x13B1_00C0;
 /// Rome/Milan RSMU strap index/data (`+ nbio << 12 + core << 14`, not
@@ -498,7 +520,9 @@ pub fn remap_devfns<const N: usize>(requested: &[u8; N], defaults: &[u8]) -> [u8
 pub fn hide_bridges<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
     (0..ports_per_nbio(nbio.generation)).for_each(|b| {
         bridge(nbio, b).modify(
-            BRIDGE_CNTL::BRIDGE_DIS::SET + BRIDGE_CNTL::CFG_DIS::SET + BRIDGE_CNTL::CRS_ENABLE::SET,
+            IohcBridgeCntl::BRIDGE_DIS::SET
+                + IohcBridgeCntl::CFG_DIS::SET
+                + IohcBridgeCntl::CRS_ENABLE::SET,
         )
     });
 }
@@ -506,15 +530,17 @@ pub fn hide_bridges<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
 /// Show one bridge (`ffdfd299`: value `0x40000`).
 pub fn show_bridge<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, index: usize) {
     bridge(nbio, index).modify(
-        BRIDGE_CNTL::BRIDGE_DIS::CLEAR + BRIDGE_CNTL::CFG_DIS::CLEAR + BRIDGE_CNTL::CRS_ENABLE::SET,
+        IohcBridgeCntl::BRIDGE_DIS::CLEAR
+            + IohcBridgeCntl::CFG_DIS::CLEAR
+            + IohcBridgeCntl::CRS_ENABLE::SET,
     );
 }
 
 fn bridge<P: ConfigRegionAccess + Clone>(
     nbio: &Nbio<P>,
     index: usize,
-) -> NbioReg<'_, P, BRIDGE_CNTL::Register> {
-    nbio.reg_at(nbio.at(IOHC_BRIDGE_CNTL + 0x400 * index as u32))
+) -> NbioReg<'_, P, IohcBridgeCntl::Register> {
+    nbio.reg_at(nbio.at(iohc_bridge_cntl(index).address()))
 }
 
 /// Write NB_PROG_DEVICE_REMAP byte 0 of every port.
@@ -527,6 +553,37 @@ pub fn write_remap<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, list: &[u8]) {
         nbio.reg_at::<DEVICE_REMAP::Register>(nbio.at(base + 4 * i as u32))
             .modify(DEVICE_REMAP::DEVFN.val(d as u32))
     });
+}
+
+/// The remap is written before the caller programs the mapped ports. AM4
+/// uses the same remap format but visits the wrapper before the next port group.
+fn assign_ports<'p, P: ConfigRegionAccess + Clone>(
+    nbio: &Nbio<P>,
+    board: &[Engine<'_>],
+    fresh: &'p [MappedPort],
+) -> impl Iterator<Item = Result<MappedPort, DxioError>> + use<'p, P> {
+    let index = nbio.index;
+    let generation = nbio.generation;
+    let candidates = || fresh.iter().filter(move |p| p.nbio == index);
+    let mut requested = [0; 18];
+    for p in candidates() {
+        requested[p.remap_index()] = board
+            .get(p.engine)
+            .and_then(Engine::pcie_config)
+            .and_then(|e| e.devfn)
+            .unwrap_or(0);
+    }
+    let list = remap_devfns(&requested, lanes::default_devfns(generation));
+    write_remap(nbio, &list[..ports_per_nbio(generation)]);
+    candidates().map(move |p| {
+        let devfn = list[p.remap_index()];
+        let bridge = logical_bridge(generation, devfn).ok_or(DxioError::BadDevfn(devfn))?;
+        Ok(MappedPort {
+            devfn,
+            bridge,
+            ..*p
+        })
+    })
 }
 
 /// State 0xF, per mapped port (Rome `ffdfd4e4`, Milan `ffd0f76b`;
@@ -542,26 +599,14 @@ pub fn before_reconfig<P: ConfigRegionAccess + Clone>(
         tx.modify(TX_CTL::BIT15::CLEAR);
         return;
     }
-    // EQ straps from the port template, which defaults to
-    // `EqPresets::DONOR` (Rome `ffdfb789`, `ffdfd53c..d5c3`).
-    let q = pcie.eq.unwrap_or(EqPresets::DONOR);
-    [
-        (strap::EQ_DS_RX_PRESET_HINT, q.ds_rx_hint),
-        (strap::EQ_US_RX_PRESET_HINT, q.us_rx_hint),
-        (strap::EQ_DS_TX_PRESET, q.ds_tx),
-        (strap::EQ_US_TX_PRESET, q.us_tx),
-        (strap::EQ_16GT_DS_TX_PRESET, q.ds_tx_16gt),
-        (strap::EQ_16GT_US_TX_PRESET, q.us_tx_16gt),
-    ]
-    .iter()
-    .for_each(|&(s, v)| c.write_strap(s, v as u32));
+    eq_presets(c, pcie.eq.unwrap_or(EqPresets::DONOR));
     // EQ search modes and the template fields that are zero on board rows
     // without vetting/override bits (Rome `ffdfd803..d9ff`, Milan
     // `ffd0f8af..fb91`). The 8 GT mode is preset after `speed_fixup`.
     c.port_reg::<LC_CTL4::Register>(port, port::LC_CTL4).modify(
         LC_CTL4::BIT16::CLEAR
             + LC_CTL4::BIT11::CLEAR
-            + LC_CTL4::EQ_8GT_MODE.val(pcie.extra.eq_search_mode.unwrap_or(0) as u32),
+            + LC_CTL4::EQ_8GT_MODE.val(u32::from(pcie.extra.eq_search_mode.unwrap_or(0))),
     );
     c.port_reg::<LC_CTL8::Register>(port, port::LC_CTL8)
         .modify(LC_CTL8::BIT11::CLEAR + LC_CTL8::BIT8::CLEAR + LC_CTL8::EQ_16GT_MODE.val(0));
@@ -573,6 +618,20 @@ pub fn before_reconfig<P: ConfigRegionAccess + Clone>(
     c.port_reg::<LC_CTL11::Register>(port, port::LC_CTL11)
         .modify(LC_CTL11::BIT13::SET);
     tx.modify(TX_CTL::BIT20::SET);
+}
+
+/// The fixed PCIe core EQ strap selectors, not per-port selectors.
+fn eq_presets<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>, q: EqPresets) {
+    for (selector, value) in [
+        (strap::EQ_DS_RX_PRESET_HINT, q.ds_rx_hint),
+        (strap::EQ_US_RX_PRESET_HINT, q.us_rx_hint),
+        (strap::EQ_DS_TX_PRESET, q.ds_tx),
+        (strap::EQ_US_TX_PRESET, q.us_tx),
+        (strap::EQ_16GT_DS_TX_PRESET, q.ds_tx_16gt),
+        (strap::EQ_16GT_US_TX_PRESET, q.us_tx_16gt),
+    ] {
+        c.write_strap(selector, u32::from(value));
+    }
 }
 
 /// State 0xF, per used core on Rome and Milan: core-level AER, ECRC,
@@ -680,6 +739,10 @@ pub fn after_reconfig<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>, port: 
     }
     let dpc = c.cfg_reg::<()>(port, cfg::DPC_STATUS);
     dpc.set(dpc.get());
+    clear_tx_flush_disable(c, port);
+}
+
+fn clear_tx_flush_disable<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>, port: u8) {
     c.port_reg::<TX_CTL::Register>(port, port::TX_CTL)
         .modify(TX_CTL::BIT15::CLEAR);
 }
@@ -692,16 +755,10 @@ pub fn after_reconfig_core<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>) {
     if generation == Silicon::Zp {
         return;
     }
-    c.core_reg::<RX_MARGIN_CTL_CAP::Register>(core_reg::RX_MARGIN_CTL_CAP)
-        .modify(RX_MARGIN_CTL_CAP::BIT2::SET);
-    c.core_reg::<RX_MARGIN1::Register>(core_reg::RX_MARGIN1)
-        .modify(RX_MARGIN1::F19_7.val(0xC97));
-    c.core_reg::<RX_MARGIN2::Register>(core_reg::RX_MARGIN2)
-        .modify(RX_MARGIN2::F23_19.val(0xF));
-    let ci = c.core_reg::<CORE_CI_CTL::Register>(core_reg::CI_CTL);
-    ci.modify(CORE_CI_CTL::BIT31::SET);
+    set_rx_margin_and_ci(c);
     if generation == Silicon::Ssp {
-        ci.modify(CORE_CI_CTL::BIT29::SET);
+        c.core_reg::<CORE_CI_CTL::Register>(core_reg::CI_CTL)
+            .modify(CORE_CI_CTL::BIT29::SET);
     }
     // SDP_CTL[3:0] = core + 2; the WAFL core gets the raw pattern
     // `& 0xF7FFFFF4 | 0x14000004` (Rome `ffdfe69c..e715`, Milan too).
@@ -711,6 +768,17 @@ pub fn after_reconfig_core<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>) {
     } else {
         sdp.modify(CORE_SDP_CTL::PORT_ID.val(c.core as u32 + 2));
     }
+}
+
+fn set_rx_margin_and_ci<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>) {
+    c.core_reg::<RX_MARGIN_CTL_CAP::Register>(core_reg::RX_MARGIN_CTL_CAP)
+        .modify(RX_MARGIN_CTL_CAP::BIT2::SET);
+    c.core_reg::<RX_MARGIN1::Register>(core_reg::RX_MARGIN1)
+        .modify(RX_MARGIN1::F19_7.val(0xC97));
+    c.core_reg::<RX_MARGIN2::Register>(core_reg::RX_MARGIN2)
+        .modify(RX_MARGIN2::F23_19.val(0xF));
+    let ci = c.core_reg::<CORE_CI_CTL::Register>(core_reg::CI_CTL);
+    ci.modify(CORE_CI_CTL::BIT31::SET);
 }
 
 /// After training, per trained or hotplug port (Rome `ffdff1e6`, Milan
@@ -723,8 +791,7 @@ pub fn post_training<P: ConfigRegionAccess + Clone>(
     let port = p.port;
     let sp3 = c.nbio.generation != Silicon::Zp;
     if sp3 {
-        c.port_reg::<TX_ID::Register>(port, port::TX_ID)
-            .modify(TX_ID::BUS.val(c.nbio.bus() as u32) + TX_ID::DEVFN.val(p.devfn as u32));
+        set_tx_requester(c, p);
         if pcie.slot.is_some() || pcie.hotplug.is_some() {
             c.cfg_reg::<CFG_PCIE_CAP::Register>(port, cfg::PCIE_CAP)
                 .modify(CFG_PCIE_CAP::SLOT_IMPLEMENTED::SET);
@@ -762,10 +829,7 @@ pub fn post_training<P: ConfigRegionAccess + Clone>(
         c.port_reg::<STRAP_MISC::Register>(port, port::STRAP_MISC)
             .modify(STRAP_MISC::F2_1.val(3));
     }
-    c.cfg_reg::<CFG_DEV_CTL2::Register>(port, cfg::DEV_CTL2)
-        .modify(CFG_DEV_CTL2::COMPLETION_TIMEOUT.val(6));
-    c.port_reg::<LC_CTL::Register>(port, port::LC_CTL)
-        .modify(LC_CTL::BIT23::SET);
+    set_trained_link_timing(c, port);
     c.port_reg::<LC_WIDTH_CTL::Register>(port, port::LC_WIDTH_CTL)
         .modify(LC_WIDTH_CTL::BIT19::SET);
     let lc2 = c.port_reg::<LC_CTL2::Register>(port, port::LC_CTL2);
@@ -775,6 +839,18 @@ pub fn post_training<P: ConfigRegionAccess + Clone>(
     }
     c.port_reg::<PORT_HW_DBG::Register>(port, port::HW_DBG)
         .modify(PORT_HW_DBG::BIT15::SET);
+}
+
+fn set_tx_requester<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>, p: &MappedPort) {
+    c.port_reg::<TX_ID::Register>(p.port, port::TX_ID)
+        .modify(TX_ID::BUS.val(c.nbio.bus().into()) + TX_ID::DEVFN.val(p.devfn.into()));
+}
+
+fn set_trained_link_timing<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>, port: u8) {
+    c.cfg_reg::<CFG_DEV_CTL2::Register>(port, cfg::DEV_CTL2)
+        .modify(CFG_DEV_CTL2::COMPLETION_TIMEOUT.val(6));
+    c.port_reg::<LC_CTL::Register>(port, port::LC_CTL)
+        .modify(LC_CTL::BIT23::SET);
 }
 
 /// After training, per used core (Milan `ffd11664`; Naples sp4r2
@@ -790,11 +866,21 @@ pub fn post_training_core<P: ConfigRegionAccess + Clone>(c: &PcieCore<'_, P>) {
         pctl.modify(CORE_P_CTL::BIT6::SET + CORE_P_CTL::F15_14.val(1));
         return;
     }
+    post_training_core_ssp(c, CORE_P_CTL::BIT14::SET + CORE_P_CTL::BIT6::SET);
+}
+
+fn post_training_core_ssp<P: ConfigRegionAccess + Clone>(
+    c: &PcieCore<'_, P>,
+    p_ctl: tock_registers::fields::FieldValue<u32, CORE_P_CTL::Register>,
+) {
+    let f0 = c.core_reg::<CORE_STRAP_F0::Register>(core_reg::STRAP_F0);
+    let ctl = c.core_reg::<CORE_PCIE_CTL::Register>(core_reg::PCIE_CTL);
     f0.modify(CORE_STRAP_F0::BIT18::SET + CORE_STRAP_F0::BIT20::SET);
     ctl.modify(CORE_PCIE_CTL::BIT21::SET + CORE_PCIE_CTL::BIT17::CLEAR);
     c.core_reg::<CORE_PCIE_CTL2::Register>(core_reg::PCIE_CTL2)
         .modify(CORE_PCIE_CTL2::F14_13.val(2));
-    pctl.modify(CORE_P_CTL::BIT14::SET + CORE_P_CTL::BIT6::SET);
+    c.core_reg::<CORE_P_CTL::Register>(core_reg::P_CTL)
+        .modify(p_ctl);
 }
 
 /// PEI hotplug port setup (Rome `ffdffa58`), the parts without RAS
@@ -897,14 +983,19 @@ pub fn hotplug_settle<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
 /// lines (`ffe04d75`: `0x1053A008` bits 8/16, `0x10535000/0x10536000`
 /// bit 28; Milan assumed the same). Naples: the die's NBIF1 function 0.2
 /// strap (`0x10234400` bit 28, sp4r2 `ffde6712`).
-pub fn enable_sata<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
+enum SataExposure {
+    NbifFunction,
+    TwoNbifDevices,
+}
+
+fn enable_sata<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, exposure: SataExposure) {
     let strap = |dev, func| {
         nbio.reg_at::<nbif::FUNC_STRAP0::Register>(nbio.nbif(1) + nbif::func_strap0(dev, func))
             .modify(nbif::FUNC_STRAP0::EXIST::SET)
     };
-    match nbio.generation {
-        Silicon::Zp => strap(0, 2),
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+    match exposure {
+        SataExposure::NbifFunction => strap(0, 2),
+        SataExposure::TwoNbifDevices => {
             nbio.modify32(nbio.nbif(1) + nbif::INTR_LINE_EN, 0, 1 << 8 | 1 << 16);
             strap(1, 0);
             strap(2, 0);
@@ -924,7 +1015,7 @@ pub async fn xgmi_init<M: SmuMessages + ?Sized>(
     ccd_mask: u8,
     two_socket: bool,
 ) -> Result<(), DxioError> {
-    if generation == Silicon::Zp {
+    if matches!(generation, Silicon::Zp | Silicon::Mts) {
         return Ok(());
     }
     if generation == Silicon::Gn && two_socket {
@@ -990,15 +1081,13 @@ impl<'w> FchPerst<'w> {
                 );
                 Window::reg::<u8, ()>(&acpi, PERST_PINS[0].iomux()).set(0);
             }
-            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
-                PERST_PINS.iter().for_each(|&pin| {
-                    control(pin).write(
-                        gpio::Control::OUTPUT_ENABLE::SET
-                            + gpio::Control::OUTPUT::SET
-                            + gpio::Control::DRIVE_STRENGTH.val(2),
-                    )
-                })
-            }
+            _ => PERST_PINS.iter().for_each(|&pin| {
+                control(pin).write(
+                    gpio::Control::OUTPUT_ENABLE::SET
+                        + gpio::Control::OUTPUT::SET
+                        + gpio::Control::DRIVE_STRENGTH.val(2),
+                )
+            }),
         }
     }
 }
@@ -1010,10 +1099,14 @@ impl PcieReset for FchPerst<'_> {
             return;
         }
         self.released |= bit;
-        let key = match self.generation {
-            Silicon::Zp => (socket, die),
-            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => (socket, 0),
-        };
+        let key = (
+            socket,
+            if self.generation == Silicon::Zp {
+                die
+            } else {
+                0
+            },
+        );
         if let Some(&(_, acpi)) = self.fchs.iter().find(|(k, _)| *k == key) {
             self.drive(acpi);
             fstart_log::info!(
@@ -1193,7 +1286,12 @@ impl<'a, 'e, P: ConfigRegionAccess + Clone, R: PcieReset> PortSetup<'a, 'e, P, R
                 first.min_by_key(|x| x.index)
             };
             if let Some(nbio) = target {
-                enable_sata(nbio);
+                let exposure = if generation == Silicon::Zp {
+                    SataExposure::NbifFunction
+                } else {
+                    SataExposure::TwoNbifDevices
+                };
+                enable_sata(nbio, exposure);
             }
         });
     }
@@ -1278,27 +1376,14 @@ impl<P: ConfigRegionAccess + Clone, R: PcieReset> Hooks for PortSetup<'_, '_, P,
 
     fn mapped(&mut self, unit: &UnitView<'_>) -> Result<(), DxioError> {
         let (socket, die) = (unit.socket, unit.die);
-        let generation = self.generation;
-        let naples = generation == Silicon::Zp;
-        let fresh: Vec<MappedPort, MAX_PORTS> = map_ports(generation, self.board, unit).collect();
+        let fresh: Vec<MappedPort, MAX_PORTS> =
+            map_ports(self.generation, self.board, unit).collect();
+        let naples = self.generation == Silicon::Zp;
         self.ports
             .retain(|p| !(p.socket == socket && (!naples || p.nbio == die)));
         for nbio in self.unit_nbios(socket, die) {
-            let mut requested = [0u8; 18];
-            fresh.iter().filter(|p| p.nbio == nbio.index).for_each(|p| {
-                requested[p.remap_index()] = self.pcie(p).and_then(|e| e.devfn).unwrap_or(0);
-            });
-            let defaults = lanes::default_devfns(generation);
-            let n = ports_per_nbio(generation);
-            let list = remap_devfns(&requested, defaults);
-            write_remap(nbio, &list[..n]);
-            for p in fresh.iter().filter(|p| p.nbio == nbio.index) {
-                let devfn = list[p.remap_index()];
-                let p = MappedPort {
-                    devfn,
-                    bridge: logical_bridge(generation, devfn).ok_or(DxioError::BadDevfn(devfn))?,
-                    ..*p
-                };
+            for p in assign_ports(nbio, self.board, &fresh) {
+                let p = p?;
                 if let Some(pcie) = self.pcie(&p) {
                     let width = self.board[p.engine].lanes.count();
                     let core = PcieCore::new(nbio, p.core);
@@ -1337,7 +1422,7 @@ impl<P: ConfigRegionAccess + Clone, R: PcieReset> Hooks for PortSetup<'_, '_, P,
         Ok(())
     }
 
-    fn perst(&mut self, unit: &UnitView<'_>, _reply: &[u32; crate::smu::ARGUMENT_COUNT]) {
+    fn perst(&mut self, unit: &UnitView<'_>, _: &[u32; crate::smu::ARGUMENT_COUNT]) {
         self.reset.release(unit.socket, unit.die);
     }
 
@@ -1473,6 +1558,180 @@ mod tests {
     impl PcieReset for NoReset {
         fn release(&mut self, _: u8, _: u8) {
             self.0 += 1;
+        }
+    }
+
+    fn phase(trace: &str, name: &str, m: &Model) {
+        let expected: std::vec::Vec<_> = trace
+            .lines()
+            .skip_while(|line| *line != name)
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .map(|line| {
+                let (a, v) = line.split_once(' ').unwrap();
+                (
+                    0,
+                    u32::from_str_radix(a, 16).unwrap(),
+                    u32::from_str_radix(v, 16).unwrap(),
+                )
+            })
+            .collect();
+        assert!(!expected.is_empty(), "missing fixture phase {name}");
+        let writes = core::mem::take(&mut m.0.borrow_mut().log);
+        for (i, ((_, a, v), (_, ea, ev))) in writes.iter().zip(&expected).enumerate() {
+            assert_eq!(
+                (*a, *v),
+                (*ea, *ev),
+                "{name} write {i} (actual {a:08x}={v:08x}, expected {ea:08x}={ev:08x})"
+            );
+        }
+        assert_eq!(writes.len(), expected.len(), "write count for {name}");
+    }
+
+    #[test]
+    fn am4_port_setup_matches_vendor_pei_and_pcie_dxe() {
+        use crate::df::ssp::AM4_NBIO_INDEX;
+        use crate::df::topology::RootBridge;
+        use crate::nbio::{NbioPolicy, ssp};
+
+        let generation = Silicon::Vmr;
+        let (m, n) = nbio(generation, AM4_NBIO_INDEX, 0);
+        let policy = NbioPolicy::am4();
+        ssp::sb_location(&n);
+        ssp::am4::socket_table(&n, &policy);
+        ssp::am4::base_init(&n, &policy, 0xfec0_1000);
+        n.set_smu_bar(0xfd00_0000);
+        n.set_psp_bar(0xfd20_0000);
+        n.set_tom(crate::nbio::iohc::DramTops {
+            tom: 0x8000_0000,
+            tom2: None,
+        });
+        m.0.borrow_mut().log.clear();
+        let board = crate::dxio::sp3_tests::am4_board();
+        let mut setup = am4::PortSetup::new(&n, &board, NoReset(0));
+        // In the vendor femu readback both GPP engines report port 0;
+        // the later engine replaces that slot in the wrapper template.
+        let hex = include_str!("fixtures/am4-engine-heap.hex").trim();
+        let bytes: std::vec::Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let unit = view(crate::dxio::wire::engines_of(&bytes), &[0, 1, 2]);
+        let trace = include_str!("ports/fixtures/v5950-pcie-init.txt");
+        setup.mapped(&unit).unwrap();
+        phase(trace, "[mapped]", &m);
+        setup.configured(&unit).unwrap();
+        phase(trace, "[configured]", &m);
+        setup.training_result(&unit);
+        let ports = setup.finish(&policy);
+        phase(trace, "[finish]", &m);
+        n.set_bus_routes(&[RootBridge {
+            socket: 0,
+            segment: 0,
+            index: AM4_NBIO_INDEX,
+            fabric_id: 4,
+            bus_base: 0,
+            bus_limit: 14,
+            primary: true,
+        }]);
+        ports.set_subsystem_ids(&n, 0x7b90_1462, 0xeb90_1462);
+        phase(trace, "[bus-ids]", &m);
+        ssp::am4::iommu_init(&n, &policy);
+        n.nbif_hw_init_lock();
+        m.0.borrow_mut().log.clear();
+        let (_, pcie) = ports.pcie_init(&n, |_| am4::PortPolicy::default());
+        phase(trace, "[dxe-pre]", &m);
+        pcie.lock(&n);
+        phase(trace, "[dxe-lock]", &m);
+
+        // Compare the end of the combined init, not only each phase in
+        // isolation. The fixture retains all writes in the requested SMN
+        // prefixes; unimplemented address sets are listed after [model].
+        let snapshot = include_str!("ports/fixtures/v5950-nbio-final.txt");
+        let live = m.0.borrow();
+        for line in snapshot
+            .lines()
+            .skip_while(|line| *line != "[model]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+        {
+            let mut fields = line.split_whitespace();
+            let address = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+            let value = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+            assert_eq!(
+                live.smn.get(&(0, address)),
+                Some(&value),
+                "final SMN {address:08x}"
+            );
+        }
+    }
+
+    /// The table MSI hands a Matisse's SMU for these links, whose speed
+    /// registers read 0 in femu: M.2 x2 and chipset x4 on the first wrapper
+    /// of NBIO 3, x16 on the second. Then with a Gen4 slot.
+    fn lane_map(model: &Model, n: &Nbio<Model>, ports: &am4::TrainedPorts) {
+        use zerocopy::IntoBytes;
+        let mut msi = [0u8; 0x80];
+        msi[0x30..0x32].copy_from_slice(&[1, 1]);
+        msi[0x38] = 1;
+        msi[0x70..0x72].copy_from_slice(&[2, 4]);
+        msi[0x78] = 0x10;
+        assert_eq!(ports.mts_lane_map(n).as_bytes(), msi);
+        let slot = PcieCore::new(n, 1).port_addr(0, 0x290);
+        let slot = n.reg_at::<AM4_LC_CTL_290::Register>(slot);
+        slot.modify(AM4_LC_CTL_290::GEN2::SET + AM4_LC_CTL_290::GEN4::SET);
+        msi[0x38] = 4;
+        assert_eq!(ports.mts_lane_map(n).as_bytes(), msi);
+        slot.set(0);
+        model.0.borrow_mut().log.clear();
+    }
+
+    #[test]
+    fn am4_programs_vendor_trained_ports() {
+        let (m, n) = nbio(Silicon::Vmr, crate::df::ssp::AM4_NBIO_INDEX, 0);
+        let policy = crate::nbio::NbioPolicy::am4();
+        crate::nbio::ssp::am4::base_init(&n, &policy, 0xfec0_1000);
+        m.0.borrow_mut().log.clear();
+        let board = crate::dxio::sp3_tests::am4_board();
+        let mut setup = am4::PortSetup::new(&n, &board, NoReset(0));
+        // The only fields consumed by mapped() are the same in these two
+        // firmware readbacks; the DONE readback also supplies success.
+        let hex = include_str!("ports/fixtures/v5950-trained-heap.hex").trim();
+        let data: std::vec::Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let unit = view(crate::dxio::wire::engines_of(&data), &[0, 1, 2]);
+        let trace = include_str!("ports/fixtures/v5950-trained-pcie-pei.txt");
+        setup.mapped(&unit).unwrap();
+        phase(trace, "[mapped]", &m);
+        setup.configured(&unit).unwrap();
+        phase(trace, "[configured]", &m);
+        setup.training_result(&unit);
+        let ports = setup.finish(&policy);
+        phase(trace, "[finish]", &m);
+        n.set_bus_routes(&[crate::df::RootBridge {
+            socket: 0,
+            segment: 0,
+            index: n.index,
+            fabric_id: 4,
+            bus_base: 0,
+            bus_limit: 14,
+            primary: true,
+        }]);
+        ports.set_subsystem_ids(&n, 0x7b90_1462, 0xeb90_1462);
+        phase(trace, "[bus-ids]", &m);
+        lane_map(&m, &n, &ports);
+        // Boot 1 seq 1579103: route the probed chipset, not the other trained ports.
+        ports.early_link().unwrap().enable_promontory_gpio(&n);
+        assert_eq!(m.0.borrow().log.as_slice(), &[(0, 0x13e31804, 0x30840000)]);
+        let (_, pcie) = ports.pcie_init(&n, |_| am4::PortPolicy::default());
+        pcie.lock(&n);
+        for (device, function) in [(1, 1), (1, 3), (3, 1)] {
+            let records = &m.0.borrow().config;
+            // Boot 1 seq 5350117..5350136, the callback after the PCIe locks.
+            assert_eq!(records[&(0, device, function, 0x398)], 0x0007_0707);
+            assert_ne!(records[&(0, device, function, 0x2a4)] & 0x1_0000, 0);
         }
     }
 
@@ -1870,6 +2129,37 @@ mod tests {
         assert!(model.0.borrow().log.is_empty(), "not socket 1's");
         m.release(1, 0);
         assert_eq!(model.0.borrow().smn[&(0x80, 0x02D0_2228)], 0xC4_0000);
+
+        use crate::dxio::ResetState;
+        // The OEM $A15 table at MSI 0x09f11ec4 binds reset 2 to GPIO116;
+        // reset 3 has no board GPIO. GPIO26 is common to both.
+        let mmio = crate::fch::model::Mem::default();
+        let resets = [
+            am4::ResetAction {
+                id: 2,
+                state: ResetState::Assert,
+                pin: Pin(116),
+                high: false,
+            },
+            am4::ResetAction {
+                id: 2,
+                state: ResetState::Deassert,
+                pin: Pin(116),
+                high: true,
+            },
+        ];
+        // SAFETY: all GPIO registers here are backed by the model.
+        let mut a = unsafe { am4::FchPerst::new(&mmio, &resets) };
+        let board_pin = Pin(116).control();
+        a.request(0, 0, 2, ResetState::Deassert);
+        assert_eq!(mmio.get(board_pin, 4), 0x40_0000);
+        assert_eq!(mmio.get(Pin(26).control(), 4), 0xc0_0000);
+        a.request(0, 0, 3, ResetState::Assert);
+        assert_eq!(mmio.get(board_pin, 4), 0x40_0000);
+        assert_eq!(mmio.get(Pin(26).control(), 4), 0x80_0000);
+        a.request(0, 0, 2, ResetState::Assert);
+        assert_eq!(mmio.get(board_pin, 4), 0);
+        assert_eq!(mmio.get(Pin(26).iomux(), 1), 0);
     }
 
     #[test]
