@@ -59,6 +59,12 @@ pub const fn decide(generation: Silicon, policy: ApicModePolicy, threads: usize)
         (Silicon::Ssp, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
         (Silicon::Ssp, _) if many => mode(ApicMode::X2Apic),
         (Silicon::Ssp, _) => mode(ApicMode::XApic),
+        // Both AM4 PEIMs resolve the same PCD. AM4 cannot reach 255 threads.
+        (Silicon::Mts | Silicon::Vmr, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
+        (Silicon::Mts | Silicon::Vmr, ApicModePolicy::Compatibility) => {
+            mode(ApicMode::Compatibility)
+        }
+        (Silicon::Mts | Silicon::Vmr, _) => mode(ApicMode::XApic),
         // GN PEI `ffcfbacd` (instruction-checked).
         (Silicon::Gn, ApicModePolicy::X2Apic) => mode(ApicMode::X2Apic),
         (Silicon::Gn, ApicModePolicy::XApic) => ApicDecision {

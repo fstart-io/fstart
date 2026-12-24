@@ -264,7 +264,7 @@ pub fn fch_reset(
             &fch.smn(),
             &mut fstart_core::services::TimerDelay(fch.timer()),
         ),
-        Silicon::Ssp | Silicon::Gn => {
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
             fstart_driver_amd::fch::huashan::sata::reset(fch, generation, &policy.sata[0])
         }
     }
@@ -334,8 +334,8 @@ fn phys_addr_bits(generation: Silicon, smee: bool) -> u8 {
     let reduced = (fstart_arch::x86::cpuid(0x8000_001f).1 >> 6) & 0x3f;
     let reduce = match generation {
         Silicon::Zp => false,
-        Silicon::Ssp => true,
-        Silicon::Gn => smee,
+        Silicon::Ssp | Silicon::Mts => true,
+        Silicon::Gn | Silicon::Vmr => smee,
     };
     (bits - if reduce { reduced } else { 0 }) as u8
 }

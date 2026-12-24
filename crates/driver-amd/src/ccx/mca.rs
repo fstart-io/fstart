@@ -95,14 +95,16 @@ pub const NBIO_PCIE_SIDEBAND: IpMask = IpMask {
 /// Set each of `masks` in the executing thread's banks of its IP.
 pub fn mask_by_ip<M: MsrAccess + ?Sized>(cpu: &M, masks: &[IpMask]) {
     let banks = cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32;
-    (0..banks).for_each(|b| {
-        let id = cpu.reg(mca_ipid(b)).extract();
-        let ip = (id.read(McaIpid::HARDWARE_ID), id.read(McaIpid::MCA_TYPE));
-        masks
-            .iter()
-            .filter(|m| (m.hardware_id, m.mca_type) == ip)
-            .for_each(|m| modify(cpu, mca_ctl_mask(b), |v| v | m.bits));
-    });
+    (0..banks).for_each(|b| mask_bank_by_ip(cpu, b, masks));
+}
+
+fn mask_bank_by_ip<M: MsrAccess + ?Sized>(cpu: &M, bank: u32, masks: &[IpMask]) {
+    let id = cpu.reg(mca_ipid(bank)).extract();
+    let ip = (id.read(McaIpid::HARDWARE_ID), id.read(McaIpid::MCA_TYPE));
+    masks
+        .iter()
+        .filter(|m| (m.hardware_id, m.mca_type) == ip)
+        .for_each(|m| modify(cpu, mca_ctl_mask(bank), |v| v | m.bits));
 }
 
 /// Acknowledge MCAX and configure deferred/transparent logging on every
@@ -114,7 +116,9 @@ pub fn configure_banks<M: MsrAccess + ?Sized>(cpu: &M) {
 
 /// Set up the MCA banks of the executing thread.
 pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
-    configure_banks(cpu);
+    if thread.silicon() != Silicon::Vmr {
+        configure_banks(cpu);
+    }
     let banks = cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32;
     let clear_blk_ptr = |v| McaMisc::BLK_PTR.val(0).modify(v);
     // The first thread of a Naples die / Rome CCD owns the L3 masks.
@@ -136,6 +140,14 @@ pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
                 L3_BANKS.for_each(|b| modify(cpu, mca_ctl_mask(b), |v| v | 0x80));
             }
         }
+        Silicon::Mts if l3_owner => {
+            // AmdCcxVhDxe 0x70d2: each L3 mask update is paired with 0419h.
+            L3_BANKS.for_each(|b| {
+                modify(cpu, mca_ctl_mask(b), |v| v | 0x80);
+                modify(cpu, mca_ctl_mask(0x19), |v| v | 0x3c0);
+            });
+        }
+        Silicon::Mts => {}
         Silicon::Ssp => {
             if l3_owner {
                 L3_BANKS.for_each(|b| modify(cpu, mca_ctl_mask(b), |v| v | 0x80));
@@ -143,6 +155,14 @@ pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
             }
         }
         Silicon::Gn => mask_by_ip(cpu, &GN_MASKS),
+        Silicon::Vmr => {
+            // AmdCcxZen3Dxe 0x749c: apply the live IPID predicate after
+            // configuring each bank, not after configuring all banks.
+            for bank in 0..banks {
+                modify(cpu, mca_config(bank), |v| configure(v, banks));
+                mask_bank_by_ip(cpu, bank, &GN_MASKS);
+            }
+        }
     }
 }
 

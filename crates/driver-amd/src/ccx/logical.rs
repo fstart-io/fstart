@@ -55,6 +55,26 @@ pub mod gn {
     pub const B2: u32 = 0x40;
 }
 
+/// Matisse (MTS) CPU family with the Zen 2 cores of [`ssp`]
+/// (AmdSocAm4MtsPei map).
+pub mod mts {
+    pub const CPU: u32 = 0x4;
+    pub const CORE: u32 = 0x1;
+    pub const A0: u32 = 0x1;
+    pub const B0: u32 = 0x10;
+}
+
+/// Vermeer (VMR) CPU family with the Zen 3 cores of [`gn`]
+/// (AmdSocAm4VmrPei map). B2's core revision isn't its CPU revision.
+pub mod vmr {
+    pub const CPU: u32 = 0x100;
+    pub const CORE: u32 = 0x2;
+    pub const A0: u32 = 0x1;
+    pub const B0: u32 = 0x10;
+    pub const B2: u32 = 0x20;
+    pub const CORE_B2: u32 = 0x40;
+}
+
 impl LogicalId {
     /// The logical IDs of `revision`.
     pub const fn of(revision: Revision) -> Self {
@@ -90,6 +110,20 @@ impl LogicalId {
             Revision::GnB0 => ids(gn::CPU, gn::CORE, gn::B0),
             Revision::GnB1 => ids(gn::CPU, gn::CORE, gn::B1),
             Revision::GnB2 => ids(gn::CPU, gn::CORE, gn::B2),
+            Revision::MtsA0 => ids(mts::CPU, mts::CORE, mts::A0),
+            Revision::MtsB0 => ids(mts::CPU, mts::CORE, mts::B0),
+            Revision::VmrA0 => ids(vmr::CPU, vmr::CORE, vmr::A0),
+            Revision::VmrB0 => ids(vmr::CPU, vmr::CORE, vmr::B0),
+            Revision::VmrB2 => LogicalId {
+                cpu: Id {
+                    family: vmr::CPU,
+                    revision: vmr::B2,
+                },
+                core: Some(Id {
+                    family: vmr::CORE,
+                    revision: vmr::CORE_B2,
+                }),
+            },
         }
     }
 

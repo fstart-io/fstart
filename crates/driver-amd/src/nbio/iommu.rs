@@ -583,7 +583,7 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
     pub fn iommu_l1s(&self) -> [SmnAddr; 4] {
         let l1 = match self.generation {
             Silicon::Zp => L1_ZP,
-            Silicon::Ssp | Silicon::Gn => L1_SSP,
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => L1_SSP,
         };
         l1.map(|a| self.at(a))
     }

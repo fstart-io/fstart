@@ -91,15 +91,36 @@ pub mod plat {
 /// The table policy: what the PCD-driven platform flags select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TablePolicy {
-    /// Milan: clear CPUID RDRAND (C001_1004\[62\]) and RDSEED
+    /// Milan/Vermeer: clear CPUID RDRAND (C001_1004\[62\]) and RDSEED
     /// (C001_1002\[18\]). Donor default off.
     pub hide_rng: bool,
-    /// Rome/Milan: set FEATURE_EXT_ID (C001_10DC) bit 31 (an IBS CPUID bit,
+    /// Rome/Milan and AM4: set FEATURE_EXT_ID (C001_10DC) bit 31 (an IBS CPUID bit,
     /// purpose not public). Donor default off.
     pub ibs_31: bool,
 }
 
 impl PlatformFlags {
+    /// AmdCcxVh/AmdCcxZen3 AM4 package, resolved APIC mode, and PEI policy.
+    pub const fn am4(apic: ApicMode, policy: TablePolicy) -> Self {
+        let apic_flag = match apic {
+            ApicMode::XApic => plat::gn::XAPIC,
+            ApicMode::X2Apic => plat::gn::X2APIC,
+            ApicMode::Compatibility => 0,
+        };
+        // Desktop uses the same APIC and optional bits as GN; bit 6
+        // means the desktop PCD 0x1cd is false (AM4 defaults).
+        Self(
+            1 | apic_flag
+                | (1 << 6)
+                | if policy.hide_rng {
+                    plat::gn::HIDE_RNG
+                } else {
+                    0
+                }
+                | if policy.ibs_31 { plat::gn::IBS_31 } else { 0 },
+        )
+    }
+
     /// The flags an SP3 platform passes to the engine of `generation` with
     /// the resolved APIC mode (CCX_SP3 §3.1: ZP 0; SSP 0x4/0x2; GN
     /// 0x68/0x58 with the donor defaults).
@@ -111,6 +132,7 @@ impl PlatformFlags {
         let xapic = matches!(apic, ApicMode::XApic);
         Self(match generation {
             Silicon::Zp => 0,
+            Silicon::Mts | Silicon::Vmr => Self::am4(apic, policy).0,
             Silicon::Ssp => {
                 // A boolean PCD: anything but x2APIC counts as xAPIC.
                 bit(x2, plat::ssp::X2APIC)

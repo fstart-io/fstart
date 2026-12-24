@@ -7,9 +7,11 @@ use crate::cpu::Silicon;
 
 pub mod brh;
 pub mod gn;
+mod mts;
 pub mod phx;
 pub mod rs;
 pub mod ssp;
+mod vmr;
 pub mod zp;
 
 /// The table of `silicon`'s cores.
@@ -18,5 +20,7 @@ pub const fn records(silicon: Silicon) -> &'static [Record] {
         Silicon::Zp => zp::RECORDS,
         Silicon::Ssp => ssp::RECORDS,
         Silicon::Gn => gn::RECORDS,
+        Silicon::Mts => mts::RECORDS,
+        Silicon::Vmr => vmr::RECORDS,
     }
 }

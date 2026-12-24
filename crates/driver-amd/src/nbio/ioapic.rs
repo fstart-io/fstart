@@ -212,7 +212,7 @@ pub mod acpi {
 pub const fn routes_for(generation: Silicon) -> &'static [Route] {
     match generation {
         Silicon::Zp => &ROUTES_ZP,
-        Silicon::Ssp | Silicon::Gn => &ROUTES_SP3,
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => &ROUTES_SP3,
     }
 }
 
@@ -220,7 +220,7 @@ pub const fn routes_for(generation: Silicon) -> &'static [Route] {
 pub const fn fch_ioapic_id(generation: Silicon) -> u8 {
     match generation {
         Silicon::Zp => 0x80,
-        Silicon::Ssp | Silicon::Gn => 0xF0,
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => 0xF0,
     }
 }
 

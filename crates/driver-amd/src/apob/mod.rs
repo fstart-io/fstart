@@ -12,7 +12,7 @@
 //!
 //! Generation rules (decompiler-only, AmdPspPeiV2[Ssp] `ffe1813a`):
 //! ZP (Naples, Zeppelin): `version < 5` → first entry at `0x220`, else
-//! `+0xc`; Rome/Milan: `version <= 4` is rejected; Raven/Picasso: `+0xc`.
+//! `+0xc`; SSP/GN/client: `version <= 4` is rejected; Raven/Picasso: `+0xc`.
 //!
 //! - [`sysmap`]: 9/9 system memory map and its conversion to a memory map
 //! - [`ccx`]: 3/3 CCD/CCX/core map (Rome, Milan)
@@ -146,10 +146,10 @@ impl<'a> Apob<'a> {
         let (size, first) = (header.size.get(), header.first_entry.get());
         let first_entry = match variant {
             Variant::Zp if version < 5 => NAPLES_LEGACY_FIRST_ENTRY as u32,
-            Variant::Ssp | Variant::Gn if version <= 4 => {
+            Variant::Ssp | Variant::Gn | Variant::Client if version <= 4 => {
                 return Err(ApobError::Version(version));
             }
-            Variant::Zp | Variant::Rv | Variant::Ssp | Variant::Gn => first,
+            _ => first,
         };
         let size_error = ApobError::Size { size, first };
         let data = data.get(..size as usize).ok_or(size_error)?;

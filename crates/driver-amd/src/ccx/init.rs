@@ -62,6 +62,7 @@ pub struct Policy {
     /// Milan SEV-SNP RMP; off.
     pub snp: Option<SnpPolicy>,
     pub zen3: errata::Zen3Controls,
+    pub am4: errata::Am4Controls,
 }
 
 impl Default for Policy {
@@ -77,6 +78,7 @@ impl Default for Policy {
             smee: false,
             snp: None,
             zen3: errata::Zen3Controls::default(),
+            am4: errata::Am4Controls::default(),
         }
     }
 }
@@ -123,7 +125,10 @@ impl Ccx {
             signature: identity.signature,
             ids: LogicalId::of(identity.revision),
             apic,
-            flags: PlatformFlags::sp3(generation, apic, policy),
+            flags: match generation {
+                Silicon::Mts | Silicon::Vmr => PlatformFlags::am4(apic, policy),
+                _ => PlatformFlags::sp3(generation, apic, policy),
+            },
             table,
         })
     }
@@ -157,7 +162,9 @@ impl Ccx {
             return Ok(());
         }
         let load = Load {
-            record_for_s3: true,
+            // The desktop DXEs publish the PSP reload address on the BSP;
+            // APs write only PATCH_LOADER (0080 0x15e0, 0084 0x15dd).
+            record_for_s3: thread.bsp || !matches!(self.silicon(), Silicon::Mts | Silicon::Vmr),
             ..Load::default()
         };
         // SAFETY: the caller's contract.
@@ -176,7 +183,7 @@ impl Ccx {
         inputs: &ApInputs<'_>,
     ) -> Result<(), microcode::Error> {
         let primary = thread.primary();
-        if primary && self.silicon() != Silicon::Gn {
+        if primary && !matches!(self.silicon(), Silicon::Gn | Silicon::Vmr) {
             power::init_wdt(cpu, inputs.wdt, inputs.wdt_severity);
         }
         self.run_tables(cpu, thread);
@@ -188,7 +195,7 @@ impl Ccx {
             security::program_rmp(cpu, *base, plan);
         }
         mca::init(cpu, thread);
-        if primary && !inputs.cac_weights.is_empty() {
+        if primary && (!inputs.cac_weights.is_empty() || self.silicon() == Silicon::Vmr) {
             power::write_cac_weights(cpu, inputs.cac_weights);
         }
         Ok(())
@@ -205,9 +212,18 @@ impl Ccx {
     ) {
         power::init_cstates(cpu, thread, &policy.cstates);
         power::init_pstate(cpu, policy.boost);
-        errata::all_threads(cpu, thread, &self.ids, &policy.zen3);
-        if thread.primary() {
-            power::init_wdt(cpu, wdt, policy.wdt_severity);
+        match self.silicon() {
+            Silicon::Mts => errata::am4_all_threads(cpu, thread, &self.ids, &policy.am4),
+            Silicon::Vmr => {
+                errata::am4_all_threads(cpu, thread, &self.ids, &policy.am4);
+                power::init_wdt(cpu, wdt, policy.wdt_severity);
+            }
+            _ => {
+                errata::all_threads(cpu, thread, &self.ids, &policy.zen3);
+                if thread.primary() {
+                    power::init_wdt(cpu, wdt, policy.wdt_severity);
+                }
+            }
         }
     }
 }

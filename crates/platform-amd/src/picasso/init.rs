@@ -490,7 +490,12 @@ impl DieInit for Picasso {
         state: &mut State,
         tseg: &InstalledTseg,
     ) -> Result<(), &'static str> {
-        state.psp = psp::boot::notify_smm(nbio::PSP_MMIO_BASE, psp::Variant::Rv, tseg, &ctx.clock);
+        state.psp = psp::boot::notify_smm(
+            nbio::PSP_MMIO_BASE,
+            psp::boot::RamStageSmm::Rv,
+            tseg,
+            &ctx.clock,
+        );
         Ok(())
     }
 }

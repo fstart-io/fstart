@@ -299,7 +299,7 @@ pub const RSMU_STRAP_INDEX: SmnAddr = 0x0904_67AC;
 pub const fn ports_per_nbio(generation: Silicon) -> usize {
     match generation {
         Silicon::Zp => 16,
-        Silicon::Ssp | Silicon::Gn => 18,
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => 18,
     }
 }
 
@@ -320,7 +320,9 @@ impl<'n, P: ConfigRegionAccess + Clone> PcieCore<'n, P> {
     fn at(&self, base: SmnAddr) -> SmnAddr {
         match self.nbio.generation {
             Silicon::Zp => base + ((self.core as u32) << 20),
-            Silicon::Ssp | Silicon::Gn => self.nbio.at(base + ((self.core as u32) << 22)),
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+                self.nbio.at(base + ((self.core as u32) << 22))
+            }
         }
     }
 
@@ -354,7 +356,7 @@ impl<'n, P: ConfigRegionAccess + Clone> PcieCore<'n, P> {
     pub fn write_strap(&self, strap: u16, value: u32) {
         let index = match self.nbio.generation {
             Silicon::Zp => crate::nbio::pcie::strap_index(self.core as usize & 1).address(),
-            Silicon::Ssp | Silicon::Gn => {
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
                 RSMU_STRAP_INDEX + ((self.nbio.index as u32) << 12) + ((self.core as u32) << 14)
             }
         };
@@ -519,7 +521,7 @@ fn bridge<P: ConfigRegionAccess + Clone>(
 pub fn write_remap<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, list: &[u8]) {
     let base = match nbio.generation {
         Silicon::Zp => NAPLES_DEVICE_REMAP,
-        Silicon::Ssp | Silicon::Gn => SP3_DEVICE_REMAP,
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => SP3_DEVICE_REMAP,
     };
     list.iter().enumerate().for_each(|(i, &d)| {
         nbio.reg_at::<DEVICE_REMAP::Register>(nbio.at(base + 4 * i as u32))
@@ -902,7 +904,7 @@ pub fn enable_sata<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
     };
     match nbio.generation {
         Silicon::Zp => strap(0, 2),
-        Silicon::Ssp | Silicon::Gn => {
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
             nbio.modify32(nbio.nbif(1) + nbif::INTR_LINE_EN, 0, 1 << 8 | 1 << 16);
             strap(1, 0);
             strap(2, 0);
@@ -988,13 +990,15 @@ impl<'w> FchPerst<'w> {
                 );
                 Window::reg::<u8, ()>(&acpi, PERST_PINS[0].iomux()).set(0);
             }
-            Silicon::Ssp | Silicon::Gn => PERST_PINS.iter().for_each(|&pin| {
-                control(pin).write(
-                    gpio::Control::OUTPUT_ENABLE::SET
-                        + gpio::Control::OUTPUT::SET
-                        + gpio::Control::DRIVE_STRENGTH.val(2),
-                )
-            }),
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+                PERST_PINS.iter().for_each(|&pin| {
+                    control(pin).write(
+                        gpio::Control::OUTPUT_ENABLE::SET
+                            + gpio::Control::OUTPUT::SET
+                            + gpio::Control::DRIVE_STRENGTH.val(2),
+                    )
+                })
+            }
         }
     }
 }
@@ -1008,7 +1012,7 @@ impl PcieReset for FchPerst<'_> {
         self.released |= bit;
         let key = match self.generation {
             Silicon::Zp => (socket, die),
-            Silicon::Ssp | Silicon::Gn => (socket, 0),
+            Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => (socket, 0),
         };
         if let Some(&(_, acpi)) = self.fchs.iter().find(|(k, _)| *k == key) {
             self.drive(acpi);

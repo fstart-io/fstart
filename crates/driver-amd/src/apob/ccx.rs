@@ -121,6 +121,15 @@ impl CoreMap {
     }
 }
 
+/// The AM4 3/3 map, instance 0. Both V11 PEIMs (841c04a6 and
+/// bd2b77a3, launch routines at 0x9e610a6 / 0x9e6470e) use the 0x33 CCD
+/// stride, including the 4-core-per-CCX die. The rest of AM4 APOB uses SSP.
+pub fn am4_core_map(apob: &Apob<'_>) -> Result<CoreMap, ApobError> {
+    apob.require(group::CCX, KIND, &[Variant::Client])?;
+    let entry = apob.find(group::CCX, KIND, instance(0, 0))?;
+    Ok(CoreMap::parse::<8>(entry.at(0x30)?))
+}
+
 /// The 3/3 map of `socket`.
 pub fn core_map(apob: &Apob<'_>, socket: u8) -> Result<CoreMap, ApobError> {
     apob.require(group::CCX, KIND, &[Variant::Ssp, Variant::Gn])?;

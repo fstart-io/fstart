@@ -69,7 +69,10 @@ fn node_ids(nodes: &[Node]) -> impl Iterator<Item = u8> + '_ {
 pub fn bus_map_targets(topology: &Topology) -> heapless::Vec<Target, 16> {
     match topology.generation {
         crate::cpu::Silicon::Zp => heapless::Vec::from_slice(&[Target::Node]).unwrap_or_default(),
-        crate::cpu::Silicon::Ssp | crate::cpu::Silicon::Gn => {
+        crate::cpu::Silicon::Ssp
+        | crate::cpu::Silicon::Gn
+        | crate::cpu::Silicon::Mts
+        | crate::cpu::Silicon::Vmr => {
             let ioms = topology
                 .root_bridges
                 .iter()

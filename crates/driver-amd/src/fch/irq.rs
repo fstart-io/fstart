@@ -166,7 +166,7 @@ pub fn legacy_defaults<I: Window>(io: &I) {
 pub const fn routes(generation: Silicon) -> &'static [(u8, u8)] {
     match generation {
         Silicon::Zp => crate::fch::tables::PCI_INTR_NAPLES,
-        Silicon::Ssp => crate::fch::tables::PCI_INTR_ROME,
+        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => crate::fch::tables::PCI_INTR_ROME,
         Silicon::Gn => crate::fch::tables::PCI_INTR_MILAN,
     }
 }

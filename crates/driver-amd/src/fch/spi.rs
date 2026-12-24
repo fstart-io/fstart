@@ -307,7 +307,7 @@ pub fn reset<H: FchHw>(hw: &H, generation: Silicon, policy: &SpiPolicy) {
     // D14F3xBA: ZP sets bit 7, Huashan bits 8 then 7 (unnamed).
     match generation {
         Silicon::Zp => update::<u16, _>(&lpc, lpc::ROM_DMA_CONTROL.offset, 0, 0x0080),
-        Silicon::Ssp | Silicon::Gn => {
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
             update::<u16, _>(&lpc, lpc::ROM_DMA_CONTROL.offset, 0, 0x0100);
             update::<u16, _>(&lpc, lpc::ROM_DMA_CONTROL.offset, 0, 0x0180);
         }

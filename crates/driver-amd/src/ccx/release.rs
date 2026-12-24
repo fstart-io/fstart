@@ -206,6 +206,27 @@ pub fn sp3_order(maps: &[CoreMap]) -> Result<Vec<Launch, MAX_THREADS>, ReleaseEr
         })
 }
 
+/// Launch order for a desktop socket. Both desktop PEIMs and DXEs use
+/// logical CCX/core positions within a physical CCD, as the SP3 ones do.
+pub fn am4_order(map: &CoreMap) -> Result<Vec<Launch, MAX_THREADS>, ReleaseError> {
+    if map.ccds.len() > 2
+        || map.ccds.iter().any(|ccd| ccd.id >= 8)
+        || !map
+            .cores()
+            .next()
+            .is_some_and(|(_, _, core)| core.threads[0])
+    {
+        return Err(ReleaseError::BadTopology { socket: 0, die: 0 });
+    }
+    sp3_order(core::slice::from_ref(map)).and_then(|order| {
+        if order.iter().any(|launch| launch.bit >= 16) {
+            Err(ReleaseError::BadTopology { socket: 0, die: 0 })
+        } else {
+            Ok(order)
+        }
+    })
+}
+
 /// Why a launch failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseError {
@@ -238,8 +259,14 @@ where
     P: ConfigRegionAccess + Clone,
     M: SmuMessages + ?Sized,
 {
+    if matches!(generation, Silicon::Mts | Silicon::Vmr) && l.bit >= 16 {
+        return Err(ReleaseError::BadTopology {
+            socket: l.socket,
+            die: l.die,
+        });
+    }
     let reg = smn.reg(crate::smn::SmnReg::<()>::new(l.thread_enable));
-    // Rome/Milan use the low 16 bits only (SmuV11 `0x32fc`).
+    // V11 uses the low 16 bits only (SmuV11 `0x32fc`).
     let width: u32 = match generation {
         Silicon::Zp => u32::MAX,
         _ => 0xffff,

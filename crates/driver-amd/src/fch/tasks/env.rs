@@ -100,7 +100,7 @@ pub fn hw_acpi_pre<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) ->
             apply(acpi, super::super::tables::CLOCK_GEN_NAPLES);
             None
         }
-        Silicon::Ssp | Silicon::Gn => {
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
             // PMxC0 byte: write-1-to-clear ThermalTrip.
             acpi.write8(PM_S5_RESET_STATUS.offset, 0x01);
             if generation == Silicon::Ssp {
@@ -120,7 +120,7 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) {
     let smbus = hw.smbus();
     let (b10, b11) = match generation {
         Silicon::Zp => (0, 0),
-        Silicon::Ssp | Silicon::Gn => (1, 6),
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => (1, 6),
     };
     smbus.write8(0x10, b10);
     smbus.write8(0x11, b11);
@@ -130,7 +130,9 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) {
     // RstUSBS5) off.
     match generation {
         Silicon::Zp => update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x23, 0x08),
-        Silicon::Ssp | Silicon::Gn => update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x22, 0x09),
+        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
+            update::<u8, _>(acpi, PM_ACPI_CONFIG.offset + 3, 0x22, 0x09)
+        }
     }
     // PMx02 [4:3]/[2] (Milan does this in ResetHwAcpi).
     if generation != Silicon::Gn {
@@ -156,7 +158,7 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon, policy: &EnvPolicy) {
     update::<u8, _>(acpi, PM_DECODE.offset, 0, 0x40);
     let (clear, set) = match generation {
         Silicon::Gn => (0x2018_F400, 0x0004_0B40),
-        Silicon::Ssp | Silicon::Zp => (0x0018_F400, 0x2004_0B40),
+        Silicon::Ssp | Silicon::Zp | Silicon::Mts | Silicon::Vmr => (0x0018_F400, 0x2004_0B40),
     };
     update::<u32, _>(acpi, PM_DECODE.offset, clear, set);
     uart::env(hw);

@@ -32,15 +32,27 @@ fn smm_info(tseg: &InstalledTseg) -> Option<SmmInfo> {
     })
 }
 
+/// PSP variants whose native flow registers the SMM buffers from normal mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RamStageSmm {
+    Zp,
+    Rv,
+}
+
 /// Die 0's PSP mailbox at `bar`, after it got the SMM info. `None` if that
 /// failed: the mailbox is unusable then, and LockDFReg without the SMM info
-/// would break device DMA anyway.
+/// would break device DMA anyway. Client Huashan registers from SMM with
+/// [`super::client::smm_info`], not through this RAM-stage wrapper.
 pub fn notify_smm(
     bar: u32,
-    variant: Variant,
+    variant: RamStageSmm,
     tseg: &InstalledTseg,
     timer: &impl Timer,
 ) -> Option<Psp> {
+    let variant = match variant {
+        RamStageSmm::Zp => Variant::Zp,
+        RamStageSmm::Rv => Variant::Rv,
+    };
     let Some(info) = smm_info(tseg) else {
         fstart_log::error!("PSP: no room for the SMM buffers in TSEG");
         return None;
@@ -103,7 +115,7 @@ pub fn lock_df_registers(psp: Option<&mut Psp>, timer: &impl Timer) -> Result<()
 }
 
 /// A command's name with the error it ended in.
-fn sent<C: Command>(
+pub(super) fn sent<C: Command>(
     result: Result<C2pBuffer<C>, PspError>,
 ) -> Result<(), (&'static str, PspError)> {
     result.map(drop).map_err(|error| (C::NAME, error))
@@ -139,7 +151,7 @@ pub fn lock<T: C2pTransport>(
 /// ReadyToBoot `22BC`/`22E0`, sp5 `closure-runtime/lifecycle/REPORT.md`):
 /// the DRTM capability off (the vendors' default policy), the TPM's
 /// establishment flag reset if there is a `tpm`, then BootDone; on the
-/// older generations BootDone alone. The vendors send the TPM's when one
+/// older generations and client Huashan BootDone alone. The vendors send the TPM's when one
 /// answers at `0xFED4_0000`, after their TPM driver started it; the
 /// caller decides. Afterwards the PSP takes C2P commands only from SMM
 /// with the SMM flag set; the RAS mailbox of EINJ ([`super::einj`]) and
