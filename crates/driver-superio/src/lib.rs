@@ -11,6 +11,7 @@ pub mod ite8721f;
 pub mod ite_env;
 pub mod ite_gpio;
 pub mod nct6687d;
+pub mod nct6797d;
 mod nsc;
 pub mod pc87382;
 pub mod pc87384;
