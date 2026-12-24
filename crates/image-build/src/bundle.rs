@@ -117,6 +117,7 @@ pub struct Supplied<'a> {
     /// Named kernel, firmware or FIT bytes, as the plan's inputs declare.
     pub inputs: BTreeMap<String, Vec<u8>>,
     pub signing_key: Option<&'a [u8]>,
+    pub version: Option<crate::image_steps::Release>,
     /// What the image's settings store starts with, checked against the
     /// plan's options.
     pub settings: crate::options::Settings,
@@ -337,6 +338,7 @@ impl Bundle {
                 inputs: &bound,
                 payload_files: &payload_files,
                 signing_key: supplied.signing_key.map(|_| key_path),
+                version: supplied.version,
                 settings: &supplied.settings,
             },
         )?;

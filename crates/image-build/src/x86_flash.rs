@@ -146,12 +146,13 @@ pub struct ComputedFlashLayout {
 /// Compute equal 4 KiB-aligned regions for `kind` inside a `flash_size`-byte
 /// flash whose top `prolog_size` bytes hold the RO reset prolog.
 ///
-/// Places `SLOT_STATE_0/1` at flash offset `0`/`0x1000`, `RW_A` (and `RW_B`)
+/// Places `SLOT_STATE_0/1` after the platform's reserved prefix, `RW_A` (and `RW_B`)
 /// immediately after the journal, and RO's FFS contiguously below the prolog so
 /// `layout.validate(ro_offset)` excludes RO from all writable extents.
 pub fn compute_slot_layout(
     flash_size: u64,
     prolog_size: u64,
+    reserved_prefix: u32,
     kind: SlotLayoutKind,
 ) -> Result<ComputedFlashLayout, String> {
     let sector = SECTOR_SIZE as u64;
@@ -174,32 +175,32 @@ pub fn compute_slot_layout(
             region_size: usable,
         });
     }
-    let journal = 2 * sector;
+    if !u64::from(reserved_prefix).is_multiple_of(sector) {
+        return Err("reserved flash prefix is not sector aligned".into());
+    }
+    let slot_start = u64::from(reserved_prefix) + 2 * sector;
     let copies: u64 = match kind {
         SlotLayoutKind::RoA => 2,
         SlotLayoutKind::RoAB => 3,
         SlotLayoutKind::Plain => unreachable!(),
     };
     let region_size = usable
-        .checked_sub(journal)
+        .checked_sub(slot_start)
         .map(|space| (space / copies) & !(sector - 1))
         .unwrap_or(0);
     if region_size == 0 {
-        return Err(format_unfitting_layout_error(
-            sector,
-            flash_size,
-            prolog_size,
-            kind,
-            0,
+        return Err(format!(
+            "no room for {} slots after the reserved prefix and journal",
+            kind.name()
         ));
     }
     let slot_size = u32::try_from(region_size).map_err(|_| "slot size exceeds u32")?;
     let ro_offset = usable - region_size;
     let ro_offset_u32 = u32::try_from(ro_offset).map_err(|_| "RO offset exceeds u32")?;
-    let state_sector_0 = 0u32;
-    let state_sector_1 = SECTOR_SIZE as u32;
+    let state_sector_0 = reserved_prefix;
+    let state_sector_1 = reserved_prefix + SECTOR_SIZE as u32;
     let slot_a = SlotExtent {
-        offset: (2 * SECTOR_SIZE) as u32,
+        offset: slot_start as u32,
         size: slot_size,
     };
     let layout = match kind {
@@ -233,6 +234,7 @@ fn format_unfitting_layout_error(
     ffs_len: u64,
     flash_size: u64,
     prolog_size: u64,
+    reserved_prefix: u32,
     requested: SlotLayoutKind,
     requested_region_size: u64,
 ) -> String {
@@ -244,7 +246,8 @@ fn format_unfitting_layout_error(
     .into_iter()
     .filter(|&candidate| candidate != requested)
     .filter_map(|candidate| {
-        let computed = compute_slot_layout(flash_size, prolog_size, candidate).ok()?;
+        let computed =
+            compute_slot_layout(flash_size, prolog_size, reserved_prefix, candidate).ok()?;
         (computed.region_size >= ffs_len).then(|| {
             format!(
                 "{} (region size {:#x})",
@@ -483,6 +486,8 @@ impl X86FlashAssembly {
                 ffs.len() as u64,
                 self.size,
                 cfg.prolog.size,
+                cfg.slot_layout
+                    .map_or(0, |layout| layout.to_slot_layout().state_sectors().0),
                 requested,
                 cfg.region_size,
             ));
@@ -515,6 +520,7 @@ impl X86FlashAssembly {
                         ffs.len() as u64,
                         self.size,
                         cfg.prolog.size,
+                        layout.state_sectors().0,
                         slot_layout.kind(),
                         u64::from(extent.size),
                     ));
@@ -946,7 +952,8 @@ mod tests {
     fn compute_slot_layout_places_journal_slots_and_ro_below_prolog() {
         let flash = 8 * 1024 * 1024;
         let prolog = 32 * 1024;
-        let ab = compute_slot_layout(flash, prolog, SlotLayoutKind::RoAB).unwrap();
+        let prefix = 0x40000;
+        let ab = compute_slot_layout(flash, prolog, prefix, SlotLayoutKind::RoAB).unwrap();
         assert_eq!(ab.ro_offset + ab.region_size, flash - prolog);
         let SlotLayout::RoAB {
             state_sector_0,
@@ -957,13 +964,13 @@ mod tests {
         else {
             panic!("expected RoAB");
         };
-        assert_eq!((state_sector_0, state_sector_1), (0, 0x1000));
-        assert_eq!(slot_a.offset, 0x2000);
+        assert_eq!((state_sector_0, state_sector_1), (prefix, prefix + 0x1000));
+        assert_eq!(slot_a.offset, prefix + 0x2000);
         assert_eq!(slot_a.size, slot_b.size);
         assert_eq!(u64::from(slot_a.size), ab.region_size);
         assert!(u64::from(slot_b.offset + slot_b.size) <= ab.ro_offset);
 
-        let a = compute_slot_layout(flash, prolog, SlotLayoutKind::RoA).unwrap();
+        let a = compute_slot_layout(flash, prolog, prefix, SlotLayoutKind::RoA).unwrap();
         assert_eq!(a.ro_offset + a.region_size, flash - prolog);
         assert!(a.region_size > ab.region_size);
 
@@ -972,6 +979,7 @@ mod tests {
             ab.region_size + 4096,
             flash,
             prolog,
+            prefix,
             SlotLayoutKind::RoAB,
             ab.region_size,
         );
@@ -983,6 +991,7 @@ mod tests {
             a.region_size + 4096,
             flash,
             prolog,
+            prefix,
             SlotLayoutKind::RoA,
             a.region_size,
         );

@@ -375,7 +375,11 @@ impl Board {
                     halt_on_removal: true,
                 },
                 rollback_nv_index: NV_INDEX,
-                stage_window: WINDOW,
+                stage: StageContract {
+                    load_addr: WINDOW.start,
+                    capacity: WINDOW.size,
+                    start: StageStart::Loaded,
+                },
                 ro_below_floor: RoBelowFloorPolicy::default(),
             },
         }
@@ -436,7 +440,7 @@ impl Board {
         digest: &[u8; 32],
         meta: Image,
     ) -> Result<bool, ServiceError> {
-        let target = ctx.running_slot.other_rw().unwrap();
+        let target = ctx.running_slot.other_rw().unwrap_or(Slot::A);
         let fallback = ctx.running_slot;
         match begin_install(
             &mut self.flash,
@@ -452,7 +456,9 @@ impl Board {
         };
         let extent = self.layout.extent(target).unwrap();
         self.flash.erase(extent.offset, extent.size)?;
-        self.flash.program(extent.offset, image)?;
+        let (root, body) = image.split_at(ROOT_SIZE);
+        self.flash.program(extent.offset + ROOT_SIZE as u32, body)?;
+        self.flash.program(extent.offset, root)?;
         let mut readback = vec![0; image.len()];
         self.flash.read(extent.offset, &mut readback)?;
         assert_eq!(readback, image);
@@ -1083,4 +1089,94 @@ fn blank_journal_stage_corruption_falls_back_to_slot_b_and_then_ro() {
             .expect("RO/A recovers when Slot A stage is corrupt"),
     );
     assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
+}
+
+/// RO/A without a TPM: A is damaged, so RO repairs it, and a repair whose
+/// trial is damaged in turn can be repaired again. Power fails at every
+/// flash operation of the first repair.
+#[test]
+fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
+    let key = ro_key();
+    let (candidate, digest) = slot_image(&key, GOALS[0]);
+    let recover = |board: &mut Board| {
+        let ro = expect_ro(board.ro_with_tpm(false).unwrap());
+        assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
+        ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap()
+    };
+    let run = |cut| {
+        let mut board = Board::factory(&key, &candidate, &digest, 0);
+        board.layout = RO_A_LAYOUT;
+        board.policy.provisioned = false;
+        board.policy.tpm = TpmFloorPolicy::Disabled;
+        board.flash.data.fill(ERASED_BYTE);
+        let ctx = recover(&mut board);
+        board.flash.cut = cut;
+        let installed = board.install(&ctx, &candidate, &digest, GOALS[0]);
+        let ops = board.flash.ops;
+        assert_eq!(installed.is_ok(), cut.is_none());
+        board.reboot();
+        if matches!(board.ro_with_tpm(false).unwrap(), RoBoot::Ro(_)) {
+            board.reboot();
+            let ctx = recover(&mut board);
+            assert!(board.install(&ctx, &candidate, &digest, GOALS[0]).unwrap());
+        }
+        let a = RO_A_LAYOUT.extent(Slot::A).unwrap().offset as usize;
+        for damage in [a, a + ROOT_SIZE] {
+            board.flash.data[damage] ^= 1;
+            board.reboot();
+            let ro = expect_ro(board.ro_with_tpm(false).unwrap());
+            let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap();
+            assert!(board.install(&ctx, &candidate, &digest, GOALS[0]).unwrap());
+            board.reboot();
+            assert!(expect_rw(board.ro_with_tpm(false).unwrap()).trial_active);
+        }
+        ops
+    };
+    for at in 0..run(None) {
+        for kind in [Cut::Torn, Cut::After] {
+            run(Some((at, kind)));
+        }
+    }
+}
+
+/// RO could not retire a failed trial: every cell of the journal is used or
+/// torn. The repair must still get past the stranded `Trial` record.
+#[test]
+fn repair_gets_past_a_trial_ro_could_not_retire() {
+    let key = ro_key();
+    let (v1, digest) = slot_image(&key, V1);
+    let (candidate, candidate_digest) = slot_image(&key, GOALS[0]);
+    for layout in [RO_A_LAYOUT, LAYOUT] {
+        let mut board = Board::factory(&key, &v1, &digest, 0);
+        board.layout = layout;
+        board.policy.tpm = TpmFloorPolicy::Disabled;
+        let fallback = if layout.is_ab() {
+            Slot::B
+        } else {
+            Slot::Recovery
+        };
+        let trial = SlotStateRecord::initial(Slot::A, fallback, 1, 1, &digest)
+            .next_installing(Slot::A, fallback, 1, 1, &digest)
+            .and_then(|r| r.next_trial(Slot::A, fallback, 1, 1, 1, &digest))
+            .unwrap();
+        board.flash.data[..2 * SECTOR_SIZE].fill(ERASED_BYTE);
+        let last = SECTOR_SIZE - trial.encode().len();
+        board.flash.data[last..SECTOR_SIZE].copy_from_slice(&trial.encode());
+        for slot in [Slot::A, Slot::B] {
+            if let Some(extent) = layout.extent(slot) {
+                board.flash.data[extent.offset as usize] ^= 1;
+            }
+        }
+        let ro = expect_ro(board.ro_with_tpm(false).unwrap());
+        assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
+        assert_eq!(board.record().unwrap().phase, Phase::Trial);
+        let ctx = ro.handoff(layout).trial_confirm(false, 0).unwrap();
+        assert!(
+            board
+                .install(&ctx, &candidate, &candidate_digest, GOALS[0])
+                .unwrap()
+        );
+        board.reboot();
+        assert!(expect_rw(board.ro_with_tpm(false).unwrap()).trial_active);
+    }
 }

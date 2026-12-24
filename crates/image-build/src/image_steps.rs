@@ -13,6 +13,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Signed release metadata. A firmware version orders updates within a
+/// product, while a security version participates in the TPM rollback floor.
+#[derive(Clone, Copy, Debug)]
+pub struct Release {
+    pub firmware: core::num::NonZeroU32,
+    pub security: u64,
+}
+
 /// Everything an image step may consume besides the plan itself.
 pub struct ImageContext<'a> {
     /// Where the steps read their inputs and write their artefacts: the
@@ -31,6 +39,7 @@ pub struct ImageContext<'a> {
     /// Named files for a coreboot payload (`--payload-file NAME=PATH`).
     pub payload_files: &'a [(String, String)],
     pub signing_key: Option<&'a Path>,
+    pub version: Option<Release>,
     /// What the image's settings store starts with (`--setting KEY=VALUE`,
     /// Secure Boot), checked against the plan's options
     /// ([`crate::options::Options::seed`]).
@@ -110,6 +119,27 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
     if plan.images.is_empty() {
         return Err("plan has no image steps".into());
     }
+    let capsule = if let Some(version) = ctx.version {
+        if ctx.signing_key.is_none() {
+            return Err("a versioned update requires a persistent signing key".into());
+        }
+        // Only full CrabEFI confirms a trial. Any other release would run
+        // out of tries and fall back.
+        if !matches!(plan.payload.as_str(), "uefi" | "uefi-ui") {
+            return Err(format!(
+                "a versioned update requires the uefi or uefi-ui payload, not {}",
+                plan.payload
+            ));
+        }
+        let slot_size = plan
+            .slot_layout()
+            .and_then(|l| l.extent(fstart_ffs::slot_state::Slot::A))
+            .ok_or("a versioned update requires an RO/A or RO/A/B layout")?
+            .size;
+        Some((version, slot_size))
+    } else {
+        None
+    };
     let mut seed = plan.options.seed(ctx.settings)?;
     ctx.files.create_dir_all(ctx.output_dir)?;
     let mut outputs = ImageOutputs {
@@ -158,6 +188,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     image,
                     smm_image: smm_bytes.as_deref(),
                     root_at_start,
+                    capsule,
                 }
                 .assemble()?
             }

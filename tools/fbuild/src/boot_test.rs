@@ -15,7 +15,7 @@ use crate::payload::{AssembleArgs, PayloadChoice, PlanArgs};
 use crate::plan_executor::Resolved;
 use clap::ValueEnum;
 use fstart_crypto::pcr;
-use fstart_image_build::boot_test::{Bank, Binding, BootTest};
+use fstart_image_build::boot_test::{Asset, Bank, Binding, BootTest};
 use fstart_image_build::run::RunRecipe;
 use std::collections::BTreeMap;
 use std::fs;
@@ -185,9 +185,19 @@ impl Runner {
             Ok(resolved) => resolved,
             Err(e) => return Verdict::Fail(format!("build: {e}")),
         };
-        let built = match crate::board_tool::qemu_image(board, &resolved, true, supplied, &assemble)
-        {
-            Ok(built) => built,
+        let update = test.bindings.iter().find_map(|b| match b {
+            Binding::Disk(Asset::CapsuleDisk(update)) => Some(*update),
+            _ => None,
+        });
+        let build = if update.is_some() {
+            build_update(board, &resolved, assemble, supplied)
+                .map(|(built, path)| (built, Some(path)))
+        } else {
+            crate::board_tool::qemu_image(board, &resolved, true, supplied, &assemble)
+                .map(|built| (built, None))
+        };
+        let (built, capsule) = match build {
+            Ok(pair) => pair,
             Err(e) => return Verdict::Fail(format!("build: {e}")),
         };
         let mut image = built.image;
@@ -212,6 +222,20 @@ impl Runner {
                     .and_then(|_| fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)));
                 if let Err(e) = copied {
                     return Verdict::Fail(format!("copy {}: {e}", source.display()));
+                }
+                if let Some(cap) = capsule {
+                    // The disposable GPT asset has one ESP, starting at LBA 2048.
+                    let result = Command::new("mcopy")
+                        .arg("-i")
+                        .arg(format!("{}@@1048576", copy.display()))
+                        .arg(cap)
+                        .arg("::/EFI/UpdateCapsule/UPDATE.CAP")
+                        .status();
+                    if !matches!(result, Ok(status) if status.success()) {
+                        cleanup_temp_flash(temp_flash.as_deref());
+                        let _ = fs::remove_file(copy);
+                        return Verdict::Fail(format!("stage capsule: {result:?}"));
+                    }
                 }
                 Some(copy.display().to_string())
             }
@@ -250,6 +274,23 @@ impl Runner {
         if disk.is_some() {
             let _ = fs::remove_file(log.with_extension("disk"));
         }
+        let confirmed = if let Some(update) = update {
+            let flash = log.with_extension("pflash");
+            fs::read(&flash)
+                .map_err(|e| format!("read {}: {e}", flash.display()))
+                .and_then(|bytes| {
+                    let before =
+                        fs::read(log.with_extension("flash")).map_err(|e| e.to_string())?;
+                    fstart_image_build::boot_test::check_update(
+                        update,
+                        &resolved.plan,
+                        &before,
+                        &bytes,
+                    )
+                })
+        } else {
+            Ok(())
+        };
         cleanup_temp_flash(temp_flash.as_deref());
         let outcome = match outcome {
             Ok(outcome) => outcome,
@@ -257,14 +298,39 @@ impl Runner {
         };
         let output = fs::read(log).unwrap_or_default();
         match judge(test, &outcome, &String::from_utf8_lossy(&output)) {
-            Ok(Some(report)) => {
-                let _ = fs::write(log.with_extension("tpm"), report);
+            Ok(report) => {
+                if let Err(why) = confirmed {
+                    return fail_with_log(&why, log);
+                }
+                if let Some(report) = report {
+                    let _ = fs::write(log.with_extension("tpm"), report);
+                }
                 Verdict::Pass
             }
-            Ok(None) => Verdict::Pass,
             Err(why) => fail_with_log(&why, log),
         }
     }
+}
+
+/// Sign both releases with the same fresh, disposable key. Only the guest
+/// writes OsIndications. Pre-seeding it in pflash bypasses the reset path.
+fn build_update(
+    board: &BoardManifest,
+    resolved: &Resolved,
+    mut args: AssembleArgs,
+    supplied: BTreeMap<String, PathBuf>,
+) -> Result<(crate::board_tool::QemuImage, PathBuf), String> {
+    let mut key = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    fstart_image_build::boot_test::write_update_key(&mut key)?;
+    args.signing_key = Some(key.path().to_owned());
+    let mut build = |version| {
+        args.fw_version = std::num::NonZeroU32::new(version);
+        crate::board_tool::qemu_image(board, resolved, true, supplied.clone(), &args)
+    };
+    let mut installed = build(1)?;
+    installed.recipe.args.retain(|arg| arg != "-no-reboot");
+    let candidate = build(2)?;
+    Ok((installed, candidate.image.image.with_extension("cap")))
 }
 
 /// Copy the flash image for a pflash or slot-damage test so neither QEMU writes

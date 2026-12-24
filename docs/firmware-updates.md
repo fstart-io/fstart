@@ -4,6 +4,60 @@ Design for authenticated, power-fail-safe firmware updates in fstart using
 RO/RW slot selection, UEFI Capsule-on-Disk via CrabEFI, and optional TPM 2.0
 anti-rollback protection.
 
+## What runs today
+
+The reference target is `qemu-q35` with `--payload uefi`. Capsule updates
+require `ro-a` or `ro-a-b` at assembly. `plain` builds a single image
+without capsule updates. A slot layout that does not fit is an error.
+`load-and-jump` and `xip-alias` are different execution contracts.
+Keep the deployed entry mode, layout, image family and P-384 key across
+releases. Never use an ephemeral key for a machine you intend to update.
+
+For a disposable q35 guest, assemble each release with the same PKCS#8 key:
+
+```text
+cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b --signing-key key.pem --fw-version 1
+cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b --signing-key key.pem --fw-version 2
+```
+
+Start with the first `.rom`. Stage the second `.cap` on the EFI System
+Partition. Do not copy the second `.rom` over pflash. `--fw-version` orders
+releases. A versioned build needs the `uefi` or `uefi-ui` payload: no other
+payload confirms a trial.
+
+`--security-version` defaults to zero. Raise it only when the older release
+must not run again. Once the new release is confirmed, RO no longer falls back
+to a slot with a lower security version. If the new slot is damaged later, RO
+boots itself for recovery instead, until a capsule installs a working release.
+
+q35 does not enable the TPM rollback floor. Anyone who can write the flash or
+boot the older slot can run an older release signed with the same key.
+
+Build the boot assets and point the runner at the Nix output link:
+
+```text
+nix build .#boot-assets
+cargo fbuild boot-test --assets result qemu-q35
+```
+
+The runner stages the capsule in a fresh ESP copy with mtools. Linux requests
+delivery through efivarfs, and restarts once more after the trial boot. The
+runner reads the journal and compares the flash against its original contents
+before discarding it.
+
+- `ro-ab-update` and `ro-ab-update-xip-alias`: install to B, leave A and RO untouched.
+- `ro-a-repair`: boot RO with a damaged A, repair A, then confirm it.
+- `ro-a-running`: refuse to replace a running A without touching the journal.
+
+On RO/A, only recovery can replace A. The writable slot can
+confirm a trial but cannot overwrite itself. Old q35 images with the journal
+at offset zero lack the EFI store prefix and cannot use this delivery path.
+
+QEMU's CFI device has no chipset write protection. Closing the firmware
+writer does not stop a guest from writing the device. Physical platform
+integration, verified flash protection, S3 pinning and browser update
+assembly are requirements below, not properties of the q35 tests.
+
 ## Goals and Constraints
 
 - **RO/A/B and RO/A** from one codebase: RO/A/B gives automatic fallback to the
@@ -72,25 +126,25 @@ fstart already has the core primitives in `crates/core/src/ffs` and
   `security_version`, `image_family`, `key_id`, `BootstrapDescriptor`s, and
   `DirectoryRef` (SHA-256 of the `FSMZ` directory).
 
-Small extensions needed for RW slots:
+The slot flow is shared. A platform supplies:
 
-1. **Slot-relative media view**: `crates/stage/src/root.rs` currently rejects
-   `anchor.image_offset() != 0`. Wrap the selected slot in a bounded
-   slot-relative `BootMedia` slice (offset 0 = start of chosen slot) and carry
-   the selected slot ID, slot bounds, and authenticated `Root` SHA-256 through
-   stage handoff (`install_locator` + store/handoff record).
-2. **Pre-RAM RW bootstrap role**: add a `Romstage` (pre-RAM) role to
-   `BootstrapRole` in `crates/ffs/src/root.rs` (currently only `Postcar` and
-   `Mainstage`).
-3. **Fixed execution address for identical A/B images**: an absolute-linked XIP
-   pre-RAM stage cannot run from two different flash offsets. RO copies (and
-   optionally decompresses) the verified RW pre-RAM stage into CAR/SRAM at a
-   fixed `load_addr` (validated against RO's allowed CAR/SRAM window) and jumps
-   to it. On platforms where DRAM is already trained before x86 runs (e.g. AMD
-   Zen PSP), the stage loads directly to fixed DRAM.
-4. **ESRT release version**: store `fw_version: u32` at offset `0x2c` inside
-   `RootWire`'s signed area (leaving 16 reserved bytes), keeping it distinct
-   from `security_version: u64`.
+- its flash as a `FlashRegion`, and a mapped view of it for RO;
+- a `StageContract`: where the mainstage goes, and whether the platform maps
+  or copies the stored bytes or the verified loader decodes them. RO selects
+  with it and the updater admits with it;
+- a lock that ends firmware writes before external code runs. It runs on every
+  boot of a slot layout, also when RO allows no update;
+- the jump into the stage RO selected.
+
+Selection, authentication, the journal, trials and fallback are in
+`fstart_stage::slot`, and the update writer is `fstart_payload::SlotFlash`.
+A platform must not have its own copy of either.
+
+The current q35 implementation selects a bounded slot-relative view and
+passes `ActiveSlotHandoff` to the verified stage. The prolog either loads the
+stage at its linked address or maps a fixed virtual execution window onto the
+chosen slot. The two slots have the same size and take the same signed bytes.
+The signed `fw_version` used by ESRT is distinct from `security_version`.
 
 ## Contract between RO and a slot
 
@@ -280,10 +334,8 @@ S3 is a continuation, not a new boot:
 
 ## UEFI Capsule-on-Disk in CrabEFI (No SMM Initially)
 
-The pinned CrabEFI (`crabefi-core`) already implements CoD scanning, FMP
-parsing, PKCS#7 verification, ESRT, and `platform::CapsuleBackend` under
-`efi/capsule/{disk,auth,fmp,apply,trial,result}.rs`. fstart integrates with it
-rather than reimplementing FMP/FAT parsing:
+CrabEFI handles CoD scanning, FMP parsing, ESRT and result variables.
+`crates/boot/src/crabefi/capsule.rs` implements the platform backend.
 
 1. **OS staging (`fwupd` / LVFS):**
    - fstart/CrabEFI publishes one stable board/product **ESRT system-firmware
@@ -293,25 +345,22 @@ rather than reimplementing FMP/FAT parsing:
    - `fwupd` matches the ESRT GUID, writes the `.cap` file to
      `\EFI\UpdateCapsule\` on the ESP, sets the file-capsule bit in
      `OsIndications`, and triggers a warm reboot.
-   - **Deferred variable buffer:** enable CrabEFI's warm-reset-retained
-     deferred buffer in `crates/boot/src/crabefi/runtime.rs` (currently
-     `DeferredBufferConfig::disabled()`) so runtime `SetVariable(OsIndications)`
-     survives warm reboot without SMM.
+    - **Deferred variable buffer:** q35 reserves RAM for the variable journal
+      independently of capsule delivery. `CapsuleDelivery::DiskOnly` keeps
+      `SetVariable` available but does not require RAM capsule staging.
 2. **Pre-driver capsule application in CrabEFI:**
    - CrabEFI starts with **built-in drivers only** (no option ROMs, no external
      EFI drivers, no shell, no bootloader).
    - It replays the deferred variable buffer, sees `OsIndications`, and scans
      the boot ESP for `\EFI\UpdateCapsule\`.
-   - **Dual verification (kept for compatibility with stock CrabEFI):**
-     1. CrabEFI validates the FMP header + **PKCS#7 signature** against the
-        trusted update certificate embedded in the RO-authenticated RW image
-        (rejecting embedded drivers). Keeping the capsule trust certificate in
-        RW rather than RO allows rotating the capsule-signing CA by shipping an
-        RW update with a higher `security_version`.
-     2. fstart's `CapsuleBackend` validates the inner RW FFS **`Root` (ECDSA P-384)**
-        against RO's `TrustBlock`, `image_family`, `effective_floor`, and slot
-        size *before* erasing anything; RO's `TrustBlock` remains the execution
-        root of trust.
+    - **One trust policy, two signed objects.** CrabEFI parses the FMP envelope
+      and calls `verify_vendor_capsule_auth`. The fstart backend verifies the
+      P-384 signature over the FMP payload and little-endian `MonotonicCount`
+      with the key that authenticates the slot Root. The count, payload version
+      and Root release version must agree. The slot must match the target size
+      and family and meet the effective security floor. CrabEFI refuses a release
+      older than the running one.
+      No per-board capsule certificate or key in the capsule is trusted.
    - **Install target:** `CapsuleBackend` exposes one logical `"RW_SLOT"`
      target resolved from RO's handoff (never a capsule-chosen flash address)
      and returns `platform_owns_trial() == true` so CrabEFI skips its own

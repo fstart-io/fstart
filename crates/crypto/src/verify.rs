@@ -36,6 +36,16 @@ pub fn verify_signature(
     signature: &Signature,
     key: &VerificationKey,
 ) -> Result<(), VerifyError> {
+    verify_signature_parts(&[message], signature, key)
+}
+
+/// Verify a message stored in disjoint byte ranges without allocating a copy.
+/// FMP appends a separately stored monotonic count to the signed payload.
+pub fn verify_signature_parts(
+    parts: &[&[u8]],
+    signature: &Signature,
+    key: &VerificationKey,
+) -> Result<(), VerifyError> {
     let key_kind = key
         .signature_kind()
         .ok_or(VerifyError::UnsupportedAlgorithm)?;
@@ -43,13 +53,13 @@ pub fn verify_signature(
         return Err(VerifyError::AlgorithmMismatch);
     }
     match signature.kind {
-        SignatureKind::EcdsaP384 => verify_ecdsa_p384(message, &signature.bytes, &key.key),
+        SignatureKind::EcdsaP384 => verify_ecdsa_p384(parts, &signature.bytes, &key.key),
     }
 }
 
 #[cfg(feature = "ecdsa-p384")]
 fn verify_ecdsa_p384(
-    message: &[u8],
+    parts: &[&[u8]],
     signature: &[u8; 96],
     key: &[u8; 96],
 ) -> Result<(), VerifyError> {
@@ -74,7 +84,11 @@ fn verify_ecdsa_p384(
         return Err(VerifyError::InvalidSignature);
     };
     // SHA-384 is exactly as wide as n: no truncation, one conditional reduction.
-    let e = <Scalar as Reduce<FieldBytes>>::reduce(&Sha384::digest(message));
+    let mut digest = Sha384::new();
+    for part in parts {
+        digest.update(part);
+    }
+    let e = <Scalar as Reduce<FieldBytes>>::reduce(&digest.finalize());
     let w = Option::<Scalar>::from(s.invert_vartime()).ok_or(VerifyError::InvalidSignature)?;
     let (u1, u2) = ((e * w).to_repr(), (r * w).to_repr());
 
@@ -105,7 +119,7 @@ fn verify_ecdsa_p384(
 }
 
 #[cfg(not(feature = "ecdsa-p384"))]
-fn verify_ecdsa_p384(_: &[u8], _: &[u8; 96], _: &[u8; 96]) -> Result<(), VerifyError> {
+fn verify_ecdsa_p384(_: &[&[u8]], _: &[u8; 96], _: &[u8; 96]) -> Result<(), VerifyError> {
     Err(VerifyError::UnsupportedAlgorithm)
 }
 

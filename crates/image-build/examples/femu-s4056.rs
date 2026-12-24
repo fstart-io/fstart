@@ -69,6 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             inputs: &Default::default(),
             payload_files: &[],
             signing_key: None,
+            version: None,
             settings: &Default::default(),
         },
     )?;

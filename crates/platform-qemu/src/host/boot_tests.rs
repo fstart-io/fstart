@@ -15,7 +15,7 @@ use fstart_core::services::measure::kind::*;
 use fstart_image_build::{
     boot_test::{
         Asset, Bank, BootTest, CRABEFI_FINISHED, GUEST_BOOTED, MeasuredBoot, SlotDamage,
-        TPM_REPORT_END, TargetSlot, Tpm, TpmFamily,
+        TPM_REPORT_END, TargetSlot, Tpm, TpmFamily, Update,
     },
     build_plan::FfsAssembly,
 };
@@ -162,6 +162,47 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .expect(READY)
                 .reject(REGION_SLOT_A),
         ));
+
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-update{suffix}"), "uefi")
+                .option("layout", "ro-a-b")
+                .disk(Asset::CapsuleDisk(Update::Release))
+                .timeout(240)
+                .expect("selected slot A fw=1")
+                .expect("LINUX requested file capsule")
+                .expect("Capsule applied successfully")
+                .expect("selected slot B fw=2")
+                .expect("LINUX returned after reboot")
+                .reject(REGION_RO_RECOVERY),
+        ));
+
+        if !is_xip {
+            tests.push(
+                BootTest::new("ro-a-repair", "uefi")
+                    .option("layout", "ro-a")
+                    .damage(TargetSlot::A, SlotDamage::CorruptRoot)
+                    .disk(Asset::CapsuleDisk(Update::Repair))
+                    .timeout(240)
+                    .expect(REGION_RO_RECOVERY)
+                    .expect("LINUX requested file capsule")
+                    .expect("Capsule applied successfully")
+                    .expect("selected slot A fw=2 sec=0 floor=0 trial=1")
+                    .expect("selected slot A fw=2 sec=0 floor=0 trial=0")
+                    .expect("LINUX returned after reboot"),
+            );
+            tests.push(
+                BootTest::new("ro-a-running", "uefi")
+                    .option("layout", "ro-a")
+                    .disk(Asset::CapsuleDisk(Update::RefuseRunningSlot))
+                    .timeout(120)
+                    .expect("selected slot A fw=1")
+                    .expect("LINUX requested file capsule")
+                    .expect("Processing ESP capsule")
+                    .expect("LINUX returned after reboot")
+                    .reject("Capsule applied successfully")
+                    .reject(REGION_RO_RECOVERY),
+            );
+        }
 
         // RO/A/B UEFI payload intact: reaches CrabEFI from slot A.
         tests.push(with_mode(

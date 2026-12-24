@@ -420,6 +420,11 @@ fn export_one(
         },
         files,
     };
+    // Boot-test assets are CI inputs, not part of the assembly contract.
+    // Older readers of the same bundle format need not know new scenarios.
+    if let Some(run) = &mut bundle.manifest.plan.run {
+        run.tests.clear();
+    }
     // A build that needs nothing from the user must carry its image too.
     if !donor_required && required.is_empty() && !plan.images.is_empty() {
         let outputs = bundle.assemble(&Supplied::default()).map_err(|error| {

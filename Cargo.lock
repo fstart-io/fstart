@@ -112,12 +112,6 @@ version = "0.1.0"
 source = "git+https://github.com/kyanitecomputer/aspeed-data?rev=13a60a454813fb0817957f367b3ef965294faf93#13a60a454813fb0817957f367b3ef965294faf93"
 
 [[package]]
-name = "atomic_refcell"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41e67cd8309bbd06cd603a9e693a784ac2e5d1e955f11286e355089fcab3047c"
-
-[[package]]
 name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -293,18 +287,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabefi-boot"
+version = "0.1.0"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
+dependencies = [
+ "crabefi-bounds",
+ "crabefi-drivers",
+ "crabefi-memmap",
+ "crabefi-ui",
+ "heapless",
+ "log",
+ "zerocopy",
+]
+
+[[package]]
 name = "crabefi-bounds"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 
 [[package]]
 name = "crabefi-core"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 dependencies = [
- "atomic_refcell",
  "bitflags 2.13.2",
+ "crabefi-boot",
  "crabefi-bounds",
+ "crabefi-drivers",
  "crabefi-efi-types",
  "crabefi-memmap",
  "crabefi-pkcs7",
@@ -329,6 +338,25 @@ dependencies = [
  "spin",
  "tock-registers",
  "x86_64",
+ "zerocopy",
+]
+
+[[package]]
+name = "crabefi-drivers"
+version = "0.1.0"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
+dependencies = [
+ "bitflags 2.13.2",
+ "crabefi-bounds",
+ "embassy-futures",
+ "embedded-hal",
+ "heapless",
+ "hidreport",
+ "log",
+ "mem-barrier",
+ "pci_types",
+ "spin",
+ "tock-registers",
  "xhci",
  "zerocopy",
 ]
@@ -336,7 +364,7 @@ dependencies = [
 [[package]]
 name = "crabefi-efi-types"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 dependencies = [
  "zerocopy",
 ]
@@ -344,7 +372,7 @@ dependencies = [
 [[package]]
 name = "crabefi-hw"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 dependencies = [
  "embedded-hal",
  "tock-registers",
@@ -353,7 +381,7 @@ dependencies = [
 [[package]]
 name = "crabefi-memmap"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 dependencies = [
  "crabefi-runtime-abi",
  "heapless",
@@ -364,7 +392,7 @@ dependencies = [
 [[package]]
 name = "crabefi-pkcs7"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 dependencies = [
  "sha2",
 ]
@@ -372,17 +400,17 @@ dependencies = [
 [[package]]
 name = "crabefi-runtime-abi"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 
 [[package]]
 name = "crabefi-runtime-bundle"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 
 [[package]]
 name = "crabefi-ui"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bc898cfffb625a028860304d8f1e2b380bbf94eb#bc898cfffb625a028860304d8f1e2b380bbf94eb"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
 dependencies = [
  "heapless",
  "log",
@@ -1426,10 +1454,13 @@ dependencies = [
  "fstart-core",
  "fstart-crypto",
  "fstart-driver-tpm",
+ "fstart-ffs",
+ "fstart-image-build",
  "fstart-log",
  "fstart-options",
  "fstart-tcg",
  "heapless",
+ "p384",
  "spin",
 ]
 
@@ -2395,9 +2426,9 @@ dependencies = [
 
 [[package]]
 name = "noto-sans-mono-bitmap"
-version = "0.3.2"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f102c477fd4ec864c149803bf606ecc23bc9329602ec0f99073a728abf454abc"
+checksum = "09b7b72dee69e4110d1b91fb8d497c1b74a54082da5738dff84136142c4f767b"
 
 [[package]]
 name = "num-conv"

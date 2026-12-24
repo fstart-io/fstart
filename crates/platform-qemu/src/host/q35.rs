@@ -211,7 +211,12 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
         SlotLayoutKind::Plain => (FLASH.size, FFS_BASE - FLASH.base, firmware.size, None),
         SlotLayoutKind::RoA | SlotLayoutKind::RoAB => {
             let size = crate::QEMU_Q35_PFLASH_SIZE;
-            let layout = compute_slot_layout(size, crate::QEMU_Q35_PROLOG_SIZE, slots)?;
+            let layout = compute_slot_layout(
+                size,
+                crate::QEMU_Q35_PROLOG_SIZE,
+                crate::QEMU_Q35_VARSTORE_SIZE,
+                slots,
+            )?;
             (
                 size,
                 layout.ro_offset,

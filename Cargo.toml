@@ -81,8 +81,8 @@ aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "9969
 
 # CrabEFI's EFI types and X.509 parsing, for host tools; the same revision
 # as crabefi-core in crates/boot.
-crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bc898cfffb625a028860304d8f1e2b380bbf94eb" }
-crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bc898cfffb625a028860304d8f1e2b380bbf94eb" }
+crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
+crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
 
 # Device tree
 dtoolkit = { version = "0.1", default-features = false }
@@ -211,6 +211,11 @@ opt-level = 2
 opt-level = 2
 [profile.release.package.sha1]
 opt-level = 2
+
+# Keep the graphical payload below the bootblock on 1 MiB flash (D510MO).
+# Leave the storage drivers and hash implementations at their own settings.
+[profile.release.package.crabefi-core]
+opt-level = "z"
 
 # lz4_flex hashes differently on 32-bit targets, so the web assembler
 # (wasm32) compressed stages differently from fbuild. Until

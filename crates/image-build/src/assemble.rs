@@ -26,6 +26,8 @@ pub(crate) struct FfsStep<'a> {
     pub smm_image: Option<&'a [u8]>,
     /// The signed root opens the image, where an x86 prolog looks for it.
     pub root_at_start: bool,
+    /// Release and deployed slot capacity for a signed update.
+    pub capsule: Option<(crate::image_steps::Release, u32)>,
 }
 
 impl FfsStep<'_> {
@@ -66,14 +68,17 @@ impl FfsStep<'_> {
         let family_digest = fstart_crypto::digest::hash_sha256(config.name.as_bytes());
         let root_config = BootRootConfig {
             image_family: family_digest[..16].try_into().unwrap(),
-            security_version: 0,
-            fw_version: 0,
+            security_version: self.capsule.map_or(0, |(v, _)| v.security),
+            fw_version: self.capsule.map_or(0, |(v, _)| v.firmware.get()),
             bootstrap: (self.image.bootstrap.iter())
                 .map(|(name, role)| (name.clone(), role.wire()))
                 .collect(),
             root_at_start: self.root_at_start,
         };
-        eprintln!("[fstart] security version 0; no rollback protection");
+        eprintln!(
+            "[fstart] firmware version {}, security version {}",
+            root_config.fw_version, root_config.security_version
+        );
         let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
         let mut resolved_fit = None;
         let mut alignments: Vec<FileAlignment> = (self.image.file_alignments.iter())
@@ -151,6 +156,17 @@ impl FfsStep<'_> {
             .write(&image_path, image_bytes)
             .map_err(|e| format!("failed to write FFS image: {e}"))?;
 
+        if let Some((_, size)) = self.capsule {
+            if image_bytes.len() > size as usize {
+                return Err(format!("FFS image exceeds the {size}-byte update slot"));
+            }
+            let mut slot = image_bytes.to_vec();
+            slot.resize(size as usize, fstart_ffs::slot_state::ERASED_BYTE);
+            let path = image_path.with_extension("cap");
+            ctx.files
+                .write(&path, &crate::capsule::sign(&slot, &signing_key)?)?;
+            eprintln!("[fstart] signed update: {}", path.display());
+        }
         let (out_path, placement) = if config.full_flash_image {
             let full_flash = FullFlashInput {
                 files: ctx.files,
@@ -1635,6 +1651,19 @@ fn add_firmware_blob(
     Ok(())
 }
 
+pub(crate) fn fresh_signing_key() -> p384::ecdsa::SigningKey {
+    use rand_core::RngCore;
+    // Rejection sampling: 48 random bytes are a valid secret unless
+    // zero or >= n, which a uniform draw almost never hits.
+    loop {
+        let mut secret = [0; 48];
+        rand_core::OsRng.fill_bytes(&mut secret);
+        if let Ok(key) = p384::ecdsa::SigningKey::from_slice(&secret) {
+            return key;
+        }
+    }
+}
+
 /// The signing key for this image: the ECDSA P-384 PKCS#8 key at `path` (PEM
 /// or DER, e.g. from `openssl genpkey -algorithm EC -pkeyopt
 /// ec_paramgen_curve:P-384`), or with no path a fresh in-memory key that is
@@ -1672,16 +1701,7 @@ fn load_signing_key(
             })?
         }
         None => {
-            use rand_core::RngCore;
-            // Rejection sampling: 48 random bytes are a valid secret unless
-            // zero or >= n, which a uniform draw almost never hits.
-            let key = loop {
-                let mut secret = [0; 48];
-                rand_core::OsRng.fill_bytes(&mut secret);
-                if let Ok(key) = SigningKey::from_slice(&secret) {
-                    break key;
-                }
-            };
+            let key = fresh_signing_key();
             eprintln!(
                 "[fstart] warning: no --signing-key; signed with an ephemeral P-384 key \
                  that is discarded after this build"

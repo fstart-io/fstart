@@ -8,6 +8,8 @@ use fstart_core::ffs::{Compression, SIGNATURE_SIZE, Signature, VerificationKey};
 use zerocopy::byteorder::{LE, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
+/// Largest FFS directory accepted by the early loader and capsule installer.
+pub const MAX_DIRECTORY_SIZE: u64 = 64 * 1024;
 pub const SIGNED_SIZE: usize = 448;
 pub const ROOT_MAGIC: [u8; 8] = *b"FSTARTBR";
 /// Revision 1 carried a 64-byte Ed25519 signature and is no longer read.
@@ -170,6 +172,45 @@ impl BootstrapDescriptor {
         };
         d.validate(u64::MAX)?;
         Ok(d)
+    }
+}
+
+/// How a platform starts a slot's mainstage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageStart {
+    /// The platform maps or copies the stored bytes itself: uncompressed,
+    /// page aligned in flash, entered at the first byte.
+    Stored,
+    /// The verified loader decodes the stage into the window.
+    Loaded,
+}
+
+/// The mainstage a platform can run from a slot. RO selects with it and the
+/// updater admits with it, so an update cannot install a stage RO refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageContract {
+    pub load_addr: u64,
+    pub capacity: u64,
+    pub start: StageStart,
+}
+
+impl StageContract {
+    /// The mainstage of `root`, if this platform can run it.
+    pub fn mainstage(&self, root: &Root) -> Option<BootstrapDescriptor> {
+        root.descriptors
+            .iter()
+            .flatten()
+            .find(|d| d.role == BootstrapRole::Mainstage)
+            .copied()
+            .filter(|d| d.load_addr == self.load_addr && d.loaded_size <= self.capacity)
+            .filter(|d| match self.start {
+                StageStart::Loaded => true,
+                StageStart::Stored => {
+                    d.compression == Compression::None
+                        && d.offset.is_multiple_of(4096)
+                        && d.entry_offset == 0
+                }
+            })
     }
 }
 

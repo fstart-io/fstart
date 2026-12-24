@@ -21,6 +21,7 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+pub mod capsule;
 #[cfg(feature = "directory")]
 pub mod directory;
 pub mod lz4;

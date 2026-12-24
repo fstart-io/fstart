@@ -2,7 +2,7 @@
 use core::cell::UnsafeCell;
 use fstart_core::ffs::{
     locator::{LOCATOR_SIZE, LocatorBlock},
-    trust::{TRUST_SIZE, TrustBlock},
+    trust::{TRUST_SIZE, TrustBlock, TrustRef},
 };
 use portable_atomic::{AtomicPtr, Ordering};
 
@@ -21,6 +21,15 @@ static FSTART_TRUST: Patchable<TrustBlock> = Patchable(UnsafeCell::new(TrustBloc
 pub fn fstart_trust_bytes() -> &'static [u8] {
     // SAFETY: fixed-size initialized storage, patched before execution.
     unsafe { core::slice::from_raw_parts(FSTART_TRUST.0.get().cast(), TRUST_SIZE) }
+}
+
+/// This stage's build-patched policy, or `None` if it is malformed or holds
+/// no key.
+pub fn trust() -> Option<TrustBlock> {
+    // SAFETY: the immutable build-patched static owns this policy's provenance.
+    unsafe { TrustRef::read_volatile(fstart_trust_bytes()) }
+        .map(TrustRef::block)
+        .filter(|trust| !trust.valid_keys().is_empty())
 }
 
 /// The locator patched into the image's initial stage. Kept only by
