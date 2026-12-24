@@ -41,7 +41,7 @@ use heapless::Vec;
 mod ancillary;
 pub mod pcie;
 mod post;
-pub use post::{NvmeEndpoint, Post};
+pub use post::{MAX_RESET_RECORDS, NvmeEndpoint, Post};
 mod strap;
 
 /// Root-port bridges of the die: six per wrapper.
@@ -198,6 +198,9 @@ pub enum Error {
     Ask(ask::Error),
     Ancillary,
     Session(session::Error),
+    /// An S0i3 reset pad is invalid for the FCH or has a drive strength
+    /// above the 2-bit control field.
+    Reset,
     /// An ASK MPIO returned that matches no board port, or one port
     /// placed twice.
     Unmatched,
@@ -547,9 +550,12 @@ impl<P: ConfigRegionAccess> TrainedController<P> {
     /// policy. Returns the post-training mailbox and the bound ports.
     pub async fn finish(
         self,
-        resets: &[crate::fch::gpio::Perst],
+        resets: [Option<crate::fch::gpio::Perst>; MAX_RESET_RECORDS],
         timer: &dyn Timer,
     ) -> Result<(Post<Smn<P>>, Vec<Binding, MAX_PORTS>), Error> {
+        if !resets.iter().flatten().all(|pad| pad.is_valid()) {
+            return Err(Error::Reset);
+        }
         let mut ids: Vec<Option<u8>, { MAX_PORTS + 2 }> =
             self.ports.iter().map(|b| Some(b.logical)).collect();
         ids.resize(self.controller.session.asks().len(), None)

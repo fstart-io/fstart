@@ -19,6 +19,9 @@ register_bitfields![u32,
     ]
 ];
 
+/// Maximum number of GPIO reset records MPIO accepts (`EP1..EP3`).
+pub const MAX_RESET_RECORDS: usize = 3;
+
 pub struct NvmeEndpoint<'a> {
     pub port: &'a Binding,
     pub function: u8,
@@ -49,17 +52,18 @@ impl<A: SmnAccess> Post<A> {
 
     pub(super) async fn reset_policy(
         &mut self,
-        resets: &[crate::fch::gpio::Perst],
+        resets: [Option<crate::fch::gpio::Perst>; MAX_RESET_RECORDS],
         timer: &dyn Timer,
     ) {
         use crate::fch::gpio::Control;
-        let common = Control::PIN::SET + Control::DELIVERY_ENABLE::SET;
-        let released = (common + Control::OUTPUT::SET + Control::OUTPUT_ENABLE::SET).value;
-        let asserted = (common + Control::PULL_DOWN::SET).value;
-        // PCIE_RST0_L and PCIE_RST1_L: record, enable, pad control,
-        // deasserted and asserted values. These describe both native pins,
-        // independently of which ones the board released at PERST.
-        for (index, pad) in resets.iter().enumerate() {
+        // Up to MAX_RESET_RECORDS (EP1..EP3): record, enable, pad control,
+        // deasserted and asserted values.
+        for (index, pad) in resets.iter().flatten().enumerate() {
+            let common = Control::PIN::SET
+                + Control::DELIVERY_ENABLE::SET
+                + Control::DRIVE_STRENGTH.val(pad.drive_strength.into());
+            let released = (common + Control::OUTPUT::SET + Control::OUTPUT_ENABLE::SET).value;
+            let asserted = (common + Control::PULL_DOWN::SET).value;
             let record = index as u32 + 1;
             let words = [record, 1, pad.pin.smn(), released, asserted, 0];
             if let Err(error) = self.send(msg::RESET_POLICY, words, timer).await {

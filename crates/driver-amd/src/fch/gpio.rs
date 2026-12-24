@@ -703,6 +703,14 @@ pub struct Perst {
     pub drive_strength: u8,
 }
 
+impl Perst {
+    /// Whether the pad number is valid for the FCH and `drive_strength` fits
+    /// in the 2-bit control field (`0..=3`).
+    pub const fn is_valid(self) -> bool {
+        self.pin.is_valid() && self.drive_strength <= 3
+    }
+}
+
 /// Release the board's PCIe slot resets `outputs` after MPIO's PERST
 /// phase: each pad driven high, its output enabled at its drive strength,
 /// its other controls clear (as Genoa openSIL's `GpioSlotResetControl` and
@@ -713,9 +721,10 @@ pub struct Perst {
 pub fn release_perst(fch: &impl super::FchHw, outputs: &[Perst]) -> bool {
     let acpi = fch.acpi();
     let control = |pin: Pin| acpi.reg::<u32, Control::Register>(pin.control());
-    if outputs.iter().any(|output| {
-        !output.pin.is_valid() || output.drive_strength > 3 || control(output.pin).get() == u32::MAX
-    }) {
+    if outputs
+        .iter()
+        .any(|output| !output.is_valid() || control(output.pin).get() == u32::MAX)
+    {
         return false;
     }
     outputs.iter().all(|output| {
