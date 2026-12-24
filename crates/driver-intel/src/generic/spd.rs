@@ -164,6 +164,59 @@ pub(crate) fn read_eeprom<B: SmBus + ?Sized>(
     Ok(true)
 }
 
+/// Read 512 bytes from a DDR5 SPD5118 hub at 7-bit SMBus address `addr`.
+///
+/// Returns `Ok(None)` only when `MR0` gets [`ServiceError::NoDevice`] (empty
+/// slot). Returns `Err(ServiceError::HardwareError)` if a device answers with
+/// a non-SPD5118 hub ID (not `0x5118`), and propagates any transport error after
+/// the probe instead of silently dropping a populated DIMM.
+pub fn read_spd5118<B: SmBus + ?Sized>(
+    smbus: &mut B,
+    addr: u8,
+) -> Result<Option<[u8; 512]>, ServiceError> {
+    const MR0: u8 = 0x00;
+    const MR1: u8 = 0x01;
+    const MR11: u8 = 0x0b;
+    const SPD5_HUB_MSB: u8 = 0x51;
+    const SPD5_HUB_LSB: u8 = 0x18;
+    const PAGE_SIZE: usize = 128;
+
+    let mr0 = match smbus.read_byte(addr, MR0) {
+        Ok(value) => value,
+        Err(ServiceError::NoDevice) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mr1 = smbus.read_byte(addr, MR1)?;
+    if mr0 != SPD5_HUB_MSB || mr1 != SPD5_HUB_LSB {
+        fstart_log::error!(
+            "spd5118 @{:#x}: unexpected hub ID {:02x}{:02x} (expected 5118)",
+            addr,
+            mr0,
+            mr1
+        );
+        return Err(ServiceError::HardwareError);
+    }
+
+    let mut out = [0u8; 512];
+    let mut page = u8::MAX;
+    let result: Result<(), ServiceError> = (|| {
+        for (index, byte) in out.iter_mut().enumerate() {
+            let next_page = (index / PAGE_SIZE) as u8;
+            if next_page != page {
+                smbus.write_byte(addr, MR11, next_page)?;
+                page = next_page;
+            }
+            let reg = 0x80 | (index % PAGE_SIZE) as u8;
+            *byte = smbus.read_byte(addr, reg)?;
+        }
+        Ok(())
+    })();
+    let restore = smbus.write_byte(addr, MR11, 0);
+    result?;
+    restore?;
+    Ok(Some(out))
+}
+
 /// Check if a DIMM slot is populated.
 pub fn dimm_is_populated(info: &DimmInfo) -> bool {
     info.card_type != 0

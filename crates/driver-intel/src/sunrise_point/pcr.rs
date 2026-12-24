@@ -13,13 +13,15 @@ use tock_registers::{RegisterLongName, UIntLike, register_bitfields};
 pub const DEFAULT_BASE: u32 = 0xfd00_0000;
 pub const WINDOW_SIZE: usize = 0x100_0000;
 
-/// Source `soc/pcr_ids.h` ports used by Sunrise Point-H/LP and Lewisburg
-/// bring-up.
+/// Source `soc/pcr_ids.h` ports used by Sunrise Point-H/LP, Lewisburg, and
+/// Alder Lake / Raptor Lake bring-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Port {
     /// Lewisburg only.
     Gpio5 = 0x11,
+    /// Alder Lake / Raptor Lake DMI/GPMR port ID.
+    DmiAdl = 0x88,
     Psth = 0x89,
     CsmePsf = 0x8f,
     CamChc = 0xa1,

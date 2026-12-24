@@ -57,11 +57,18 @@ fn require(device: &EcamDevice) -> Result<(), Error> {
 /// Non-writing decode check, also usable by the permanent SMM image without
 /// a stage-global ECAM binding. Family ownership belongs to the PCH owner.
 pub fn validate_existing(device: &EcamDevice, pcr: &Pcr) -> Result<(), Error> {
+    validate_existing_on(device, pcr, Port::Dmi)
+}
+
+/// Non-writing TCO decode check against the given DMI/GPMR port.
+pub(crate) fn validate_existing_on(device: &EcamDevice, pcr: &Pcr, dmi: Port) -> Result<(), Error> {
     require(device)?;
+    // SAFETY: caller owns the validated 00:1f.4 SMBus function.
     let control =
         unsafe { device.try_register::<u32, Control::Register>(0x54) }.ok_or(Error::Device)?;
-    let dmi = pcr.register::<DmiDecode::Register>(Port::Dmi, 0x2778)?;
-    if device.try_read32(0x50).ok_or(Error::Device)? & 0xffff_ffe0 != u32::from(BASE)
+    let dmi = pcr.register::<DmiDecode::Register>(dmi, 0x2778)?;
+    if control.get() == u32::MAX
+        || device.try_read32(0x50).ok_or(Error::Device)? & 0xffff_ffe0 != u32::from(BASE)
         || !control.is_set(Control::ENABLE)
         || !dmi.matches_all(DmiDecode::BASE.val(u32::from(BASE) >> 5) + DmiDecode::ENABLE::SET)
     {
@@ -103,8 +110,64 @@ pub(crate) unsafe fn configure(
     intrusion_smi: bool,
     lock: BaseLock,
 ) -> Result<(), Error> {
+    // SAFETY: the caller's contract.
+    unsafe { configure_on(device, pcr, Port::Dmi, intrusion_smi, lock) }
+}
+
+/// Reuse an already-locked [`BASE`] decode (as seen out of reset on RPL-S) or
+/// configure it fresh on the given DMI/GPMR port.
+///
+/// # Safety
+/// Own the PCH's SMBus PCI function, DMI PCR and the TCO I/O window.
+#[cfg(target_arch = "x86_64")]
+pub(crate) unsafe fn adopt_locked_or_configure_on(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    dmi: Port,
+    intrusion_smi: bool,
+    lock: BaseLock,
+) -> Result<(), Error> {
     require(device)?;
-    let dmi = pcr.register::<DmiDecode::Register>(Port::Dmi, 0x2778)?;
+    // SAFETY: caller owns the validated 00:1f.4 SMBus function.
+    let control = unsafe { device.register::<u32, Control::Register>(0x54) };
+    let value = control.get();
+    if value == u32::MAX {
+        return Err(Error::Readback);
+    }
+    if value & Control::LOCK::SET.value == 0 {
+        // SAFETY: the caller's contract.
+        return unsafe { configure_on(device, pcr, dmi, intrusion_smi, lock) };
+    }
+    validate_existing_on(device, pcr, dmi)?;
+    finish_tco_setup(intrusion_smi)
+}
+
+fn finish_tco_setup(intrusion_smi: bool) -> Result<(), Error> {
+    let tco = TcoIo::new(BASE);
+    tco.halt_and_clear_timeouts();
+    let intrusion = PioRegister::<u16, Intrusion::Register>::new(BASE + 0x0a);
+    let route = if intrusion_smi { 2 } else { 0 };
+    intrusion.modify(Intrusion::ROUTE.val(route));
+    let cnt = tco.read16(TCO1_CNT);
+    if cnt == u16::MAX || !tco.is_halted() || intrusion.read(Intrusion::ROUTE) != route {
+        return Err(Error::Readback);
+    }
+    Ok(())
+}
+
+/// Open the TCO registers on the given DMI/GPMR port and stop the watchdog.
+///
+/// # Safety
+/// Own the PCH's SMBus PCI function, DMI PCR and the TCO I/O window.
+pub(crate) unsafe fn configure_on(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    dmi_port: Port,
+    intrusion_smi: bool,
+    lock: BaseLock,
+) -> Result<(), Error> {
+    require(device)?;
+    let dmi = pcr.register::<DmiDecode::Register>(dmi_port, 0x2778)?;
     let control = unsafe { device.register::<u32, Control::Register>(0x54) };
     // 332691 6.1.18: TCO_BASE_LOCK is RW/O. On the M900 the first TCOCTL
     // write consumes it even when it writes 0 to bit 0, so the native
@@ -112,25 +175,27 @@ pub(crate) unsafe fn configure(
     // TCOCTL at 0 (decode off), so program TCOBASE first and make the one
     // TCOCTL write enable and lock together. TCO1_CNT stays unlocked for SMM.
     let reset = control.get();
+    if reset == u32::MAX {
+        return Err(Error::Readback);
+    }
     if reset & Control::LOCK::SET.value != 0 {
         return Err(Error::Locked);
     }
     let base = unsafe { device.register::<u32, ()>(0x50) };
+    if lock == BaseLock::LeaveOpen
+        && reset & Control::ENABLE::SET.value != 0
+        && base.get() & 0xffff_ffe0 != u32::from(BASE)
+    {
+        control.modify(Control::ENABLE::CLEAR);
+    }
     base.set(u32::from(BASE));
     match lock {
         BaseLock::Lock => control.write(Control::ENABLE::SET + Control::LOCK::SET),
-        BaseLock::LeaveOpen => control.write(Control::ENABLE::SET),
+        BaseLock::LeaveOpen => control.modify(Control::ENABLE::SET),
     }
     dmi.write(DmiDecode::BASE.val(u32::from(BASE) >> 5) + DmiDecode::ENABLE::SET);
-    validate_existing(device, pcr)?;
-    let tco = TcoIo::new(BASE);
-    tco.halt_and_clear_timeouts();
-    let intrusion = PioRegister::<u16, Intrusion::Register>::new(BASE + 0x0a);
-    let route = if intrusion_smi { 2 } else { 0 };
-    intrusion.modify(Intrusion::ROUTE.val(route));
-    if !tco.is_halted() || intrusion.read(Intrusion::ROUTE) != route {
-        return Err(Error::Readback);
-    }
+    validate_existing_on(device, pcr, dmi_port)?;
+    finish_tco_setup(intrusion_smi)?;
     if lock == BaseLock::LeaveOpen {
         return Ok(());
     }
@@ -153,7 +218,7 @@ pub(crate) unsafe fn configure(
             probe,
             moved
         );
-        validate_existing(device, pcr)?;
+        validate_existing_on(device, pcr, dmi_port)?;
     } else {
         fstart_log::debug!("TCO: fixed base locked during cold decode setup");
     }

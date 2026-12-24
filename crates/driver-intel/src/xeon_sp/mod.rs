@@ -17,7 +17,6 @@ use alloc::vec::Vec;
 use fstart_acpi::platform::x86::IoApicConfig;
 use fstart_core::{
     memory_info::{ECC_SINGLE_BIT, MemoryDevice},
-    mmio::MmioRegister,
     services::{
         ServiceError,
         memory_detect::{E820Entry, E820Kind, MemoryDetector},
@@ -35,10 +34,7 @@ pub(crate) use memory::{MEMORY_UNIT, RESERVED, SYSTEM_MEMORY_MAP, VOLATILE, byte
 pub use memory::{MemoryRange, Ranges, SystemMemory};
 pub use shadow::Access;
 pub use stack::{IioStack, IioStacks};
-use tock_registers::{
-    interfaces::{Readable, Writeable},
-    register_bitfields,
-};
+use tock_registers::{interfaces::Readable, register_bitfields};
 
 /// Cache-as-RAM that FSP-T sets up.
 pub const CAR_BASE: u32 = 0xfe80_0000;
@@ -386,22 +382,8 @@ impl<G: Generation> XeonSp<G> {
             .as_ref()
             .ok_or(ServiceError::NotInitialized)?
             .low_end;
-        let cells = || {
-            core::iter::successors(Some(FIRST_MIB), |at| at.checked_mul(2))
-                .take_while(move |at| *at < end)
-                .chain([end - 64])
-        };
-        // SAFETY: DRAM the FSP reported as free, and nothing is in it yet.
-        let cell = |at: u32| unsafe { MmioRegister::<u32>::new(at as usize) };
-        for seed in [0x5555_5555, 0xaaaa_aaaa] {
-            cells().for_each(|at| cell(at).set(at ^ seed));
-            if let Some(bad) = cells().find(|at| cell(*at).get() != at ^ seed) {
-                fstart_log::error!("DRAM test failed at {:#x}", bad);
-                return Err(ServiceError::HardwareError);
-            }
-        }
-        fstart_log::info!("DRAM test passed up to {:#x}", end);
-        Ok(())
+        // SAFETY: `publish` verified `[1 MiB, end)` is free mapped DRAM and `> 2 MiB`.
+        unsafe { crate::check_low_memory(end) }
     }
 }
 

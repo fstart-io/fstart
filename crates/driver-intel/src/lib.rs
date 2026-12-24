@@ -34,6 +34,11 @@ pub mod p2sb;
 pub mod pineview;
 pub mod sandybridge;
 pub use fstart_arch::x86::cpu::intel::microcode;
+/// Calls its 32-bit FSP from long mode.
+#[cfg(target_arch = "x86_64")]
+pub mod alderlake;
+#[cfg(target_arch = "x86_64")]
+pub mod alderlake_pch;
 pub mod skylake;
 /// Calls its 32-bit FSP from long mode.
 #[cfg(target_arch = "x86_64")]
@@ -67,6 +72,39 @@ pub struct SpdTraining<'a> {
     /// Where to capture this boot's training after the memory tests pass;
     /// empty when the board keeps no cache.
     pub capture: &'a mut [u8],
+}
+
+/// Write distinct values across low DRAM `[1 MiB, low_end)` and read them back
+/// to catch dead or aliased memory before loading later stages.
+///
+/// # Safety
+/// `[1 MiB, low_end)` must be free, mapped DRAM with no live code or data, and
+/// `low_end` must exceed `2 MiB` so `low_end - 64` stays inside that window.
+#[cfg(target_arch = "x86_64")]
+pub(crate) unsafe fn check_low_memory(
+    low_end: u32,
+) -> Result<(), fstart_core::services::ServiceError> {
+    use tock_registers::interfaces::{Readable, Writeable};
+    const FIRST_MIB: u32 = 1 << 20;
+    if low_end <= 2 * FIRST_MIB {
+        return Err(fstart_core::services::ServiceError::InvalidParam);
+    }
+    let cells = || {
+        core::iter::successors(Some(FIRST_MIB), |at| at.checked_mul(2))
+            .take_while(move |at| *at < low_end)
+            .chain([low_end - 64])
+    };
+    // SAFETY: caller guarantees `[1 MiB, low_end)` is free mapped DRAM.
+    let cell = |at: u32| unsafe { fstart_core::mmio::MmioRegister::<u32>::new(at as usize) };
+    for seed in [0x5555_5555, 0xaaaa_aaaa] {
+        cells().for_each(|at| cell(at).set(at ^ seed));
+        if let Some(bad) = cells().find(|at| cell(*at).get() != at ^ seed) {
+            fstart_log::error!("DRAM test failed at {:#x}", bad);
+            return Err(fstart_core::services::ServiceError::HardwareError);
+        }
+    }
+    fstart_log::info!("DRAM test passed up to {:#x}", low_end);
+    Ok(())
 }
 
 /// The memory slots of a system, as [`fstart_core::memory_info::MemoryArray`].
