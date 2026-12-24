@@ -89,6 +89,22 @@ pub trait IntelNorthbridgeDriver:
     /// allocator's copy.
     fn pci_root(&self) -> Result<fstart_pci::PciRoot, fstart_pci::PciEcamError>;
 
+    /// All root bridges, [`Self::pci_root`] with the southbridge first.
+    fn pci_roots(&self) -> Result<alloc::vec::Vec<fstart_pci::PciRoot>, fstart_pci::PciEcamError> {
+        Ok(alloc::vec![self.pci_root()?])
+    }
+
+    /// After memory init: what the driver of the ramstage needs to know of
+    /// it and cannot read from the hardware.
+    fn memory_handoff(&self) -> Option<u64> {
+        None
+    }
+    /// In the ramstage, before memory is detected: the [`Self::memory_handoff`]
+    /// of the bootblock's driver.
+    fn adopt_memory(&mut self, _handoff: u64) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
+
     /// The user options the driver consumes (`fstart_options`): the
     /// configuration its knobs change, set before `pre_console_init` in
     /// every stage that runs the driver.

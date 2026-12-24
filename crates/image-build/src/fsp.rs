@@ -6,15 +6,6 @@ use fstart_core::ffs::{Compression, FileType, SegmentFlags, SegmentKind};
 use fstart_ffs::builder::{ExternalInputFile, InputRegion, InputSegment};
 use fstart_fsp::{Kind, components};
 
-/// The FFS name of a component, by which stages find it.
-fn file_name(kind: Kind) -> &'static str {
-    match kind {
-        Kind::TempRam => "fsp-t",
-        Kind::Memory => "fsp-m",
-        Kind::Silicon => "fsp-s",
-    }
-}
-
 /// Describe the components of the combined image `fd` as external files of
 /// the read-only container, which ends at 4 GiB. The FFS builder rejects one
 /// that overlaps another file or the FFS itself.
@@ -59,7 +50,7 @@ pub(crate) fn place(regions: &mut [InputRegion], plan: &FspImage, fd: &[u8]) -> 
             .and_then(|offset| u32::try_from(offset).ok())
             .ok_or_else(|| format!("{}: {kind:?} at {base:#x} lies below the flash", plan.path))?;
         external_files.push(ExternalInputFile {
-            name: file_name(kind).into(),
+            name: kind.file_name().into(),
             file_type: FileType::Data,
             offset,
             segments: vec![InputSegment {

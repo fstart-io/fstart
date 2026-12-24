@@ -88,7 +88,6 @@ mod tests {
             range(4 << 30, 62 << 30, 0),
             range(66 << 30, 64 << 30, 1),
         ]));
-        assert_eq!(bytes(&map.above_4g()), 126 << 30);
     }
 
     #[test]

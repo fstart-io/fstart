@@ -73,7 +73,7 @@ mod ram_locator_tests;
 #[cfg(feature = "ffs")]
 mod ffs_helpers;
 #[cfg(feature = "ffs")]
-pub use ffs_helpers::{ffs_asset_descriptor, has_ffs_asset, microcode_blob};
+pub use ffs_helpers::{ffs_asset_descriptor, ffs_asset_in_place, has_ffs_asset, microcode_blob};
 
 pub mod anchor;
 pub use anchor::{fstart_trust_bytes, locator_bytes};

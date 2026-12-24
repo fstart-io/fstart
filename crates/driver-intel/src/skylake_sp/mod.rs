@@ -18,7 +18,7 @@ use crate::xeon_sp::{
 };
 use fstart_fsp::{Component, api, hob::HobList};
 use iio::{IioPort, IouLanes, PchPort};
-use upd::{fspm::FspmUpd, fspt::FsptUpd};
+use upd::{fspm::FspmUpd, fsps::FspsUpd, fspt::FsptUpd};
 
 /// What FSP-M uses of cache-as-RAM, from its start: its own stack and heap.
 /// The bootblock's data and stack go above.
@@ -72,7 +72,7 @@ impl Generation for Skylake {
         config: &'static Config,
         fsp_m: &Component<'static>,
     ) -> Result<HobList<'static>, Error> {
-        let mut bytes = xeon_sp::fsp_m_defaults::<{ FspmUpd::SIZE }>(fsp_m)?;
+        let mut bytes = xeon_sp::fsp_defaults::<{ FspmUpd::SIZE }>(fsp_m)?;
         let identity = fsp_m.identity();
         let upd = FspmUpd::from_fsp_header(
             &mut bytes,
@@ -106,6 +106,24 @@ impl Generation for Skylake {
 
     fn memory_map(data: &'static [u8]) -> Option<SystemMemory> {
         hob::parse(data)
+    }
+
+    /// The defaults fit: the options are for another PCH.
+    unsafe fn init_silicon(
+        _config: &'static Config,
+        fsp_s: &Component<'static>,
+    ) -> Result<api::Silicon, Error> {
+        let mut bytes = xeon_sp::fsp_defaults::<{ FspsUpd::SIZE }>(fsp_s)?;
+        let identity = fsp_s.identity();
+        FspsUpd::from_fsp_header(
+            &mut bytes,
+            identity.image_id,
+            identity.image_revision,
+            identity.extended_image_revision,
+        )
+        .map_err(|_| Error::WrongFsp)?;
+        // SAFETY: the caller's contract; the build is the one checked above.
+        Ok(unsafe { api::Silicon::init(fsp_s, &mut bytes) }?)
     }
 
     fn iio_stacks(hobs: &HobList<'static>) -> Option<xeon_sp::IioStacks> {

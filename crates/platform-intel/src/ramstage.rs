@@ -28,8 +28,8 @@ extern crate alloc;
 
 use crate::boot::{install_intel_load_policy, mount_intel_ffs};
 use crate::{
-    IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig, IntelRamstageBoard,
-    IntelRamstagePlatform, layout,
+    IntelBoard, IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig,
+    IntelRamstageBoard, IntelRamstagePlatform, layout,
 };
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -73,7 +73,7 @@ pub enum Path<B: IntelRamstageBoard> {
 }
 
 /// The ramstage of an Intel board, in phase `S`.
-pub struct Ramstage<B: IntelRamstageBoard, S = Entered> {
+pub struct Ramstage<B: IntelBoard, S = Entered> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
     /// Constructed when the ramstage reaches bus scanning.
@@ -107,7 +107,7 @@ pub struct Ramstage<B: IntelRamstageBoard, S = Entered> {
     _state: PhantomData<(B, S)>,
 }
 
-impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
+impl<B: IntelBoard, S> Ramstage<B, S> {
     fn into<T>(self) -> Ramstage<B, T> {
         Ramstage {
             northbridge: self.northbridge,
@@ -247,7 +247,7 @@ impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, Entered> {
+impl<B: IntelBoard> Ramstage<B, Entered> {
     /// Reopen the store, recover the boot path from the postcar stash,
     /// publish the verified boot context and open the chipset decode the
     /// console needs.
@@ -381,12 +381,13 @@ impl<B: IntelRamstageBoard> Ramstage<B, Entered> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, Console> {
+impl<B: IntelBoard> Ramstage<B, Console> {
     /// Rebuild the memory map from the chipset (DRAM was trained by the
     /// bootblock), cache it, reserve the firmware's own windows and commit a
     /// pending memory-training record.
     pub fn memory_map(mut self) -> Ramstage<B, MemoryMap> {
         let detected = (|| {
+            crate::memory_info::adopt(&self.store, &mut self.northbridge)?;
             let count = self
                 .northbridge
                 .detect_memory(self.ctx.e820_state_mut().entries_mut())?;
@@ -466,11 +467,15 @@ impl<B: IntelRamstageBoard> Ramstage<B, Console> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, MemoryMap> {
+impl<B: IntelBoard> Ramstage<B, MemoryMap> {
     /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
     /// then switch to the final page tables and cache policy.
     pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
-        self.phase(fstart_timestamp::id::BUS_SCAN, Self::bus_scan);
+        self.phase(fstart_timestamp::id::BUS_SCAN, |rs| {
+            B::Platform::init_silicon(&mut rs.northbridge, &mut rs.southbridge)?;
+            rs.bus_scan()?;
+            B::Platform::pci_enumerated(&mut rs.northbridge)
+        });
         self.phase(fstart_timestamp::id::INSTALL_PAGE_TABLES, |rs| {
             rs.install_page_tables()
         });

@@ -63,6 +63,18 @@ pub enum Kind {
     Silicon,
 }
 
+impl Kind {
+    /// The name of the component's file in the firmware image.
+    #[must_use]
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::TempRam => "fsp-t",
+            Self::Memory => "fsp-m",
+            Self::Silicon => "fsp-s",
+        }
+    }
+}
+
 /// Which FSP build a component belongs to. UPD layouts are only valid for
 /// the build they were generated from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,12 +201,23 @@ impl Component<'_> {
     /// The address of the component's main function: `TempRamInit`,
     /// `FspMemoryInit` or `FspSiliconInit`.
     pub fn entry_point(&self) -> Result<u32, ImageError> {
-        let offset = match self.kind {
+        self.address(match self.kind {
             Kind::TempRam => self.header.temp_ram_init,
             Kind::Memory => self.header.memory_init,
             Kind::Silicon => self.header.silicon_init,
+        })
+    }
+
+    /// The address of FSP-S's `NotifyPhase`.
+    pub fn notify_phase(&self) -> Result<u32, ImageError> {
+        if self.kind != Kind::Silicon {
+            return Err(ImageError::NoEntry);
         }
-        .get();
+        self.address(self.header.notify_phase)
+    }
+
+    fn address(&self, offset: U32) -> Result<u32, ImageError> {
+        let offset = offset.get();
         if offset == 0 {
             return Err(ImageError::NoEntry);
         }

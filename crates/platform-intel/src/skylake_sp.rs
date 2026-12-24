@@ -72,6 +72,20 @@ mod stage {
                 Some(reset) => southbridge.fsp_reset(reset),
             }
         }
+
+        fn init_silicon(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+        ) -> Result<(), ServiceError> {
+            match crate::xeon_sp::init_silicon(northbridge)? {
+                None => Ok(()),
+                Some(reset) => southbridge.fsp_reset(reset),
+            }
+        }
+
+        fn pci_enumerated(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
+            crate::xeon_sp::pci_enumerated(northbridge)
+        }
     }
 
     impl IntelChipsetConfig for Config {
