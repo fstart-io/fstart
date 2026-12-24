@@ -8,7 +8,7 @@
 //! TW_CFG.CombineCr0Cd, the C-states, the CPU watchdog and the
 //! write-combining speculation.
 //!
-//! The S8040's NFX V0.02 AmdCcxZen4Pei and AmdSocSp5RsPei are the source;
+//! The S8040's V0.02 AmdCcxZen4Pei and AmdSocSp5RsPei are the source;
 //! openSIL's Turin CCX code agrees where it overlaps.
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
 use fstart_arch::x86::mp::CpuIdentity;

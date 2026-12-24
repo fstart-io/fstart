@@ -113,10 +113,10 @@ pub const FIRMWARE_KCS: (u16, u16) = (0xca8, 4);
 
 /// The report of a machine check (`fstart_platform_amd::smm::ras`) to the
 /// BMC's SEL, on the firmware's KCS channel, from SMM and at boot for the
-/// last boot's errors: a Platform Event Message. The bench's BMC (Netflix
-/// OpenBMC v59.99-0-gfe352f13a4) answers it on KCS2 in under 0.2 s and
-/// lists it in its SEL; it takes up to 1.2 s for an Add SEL Entry, whose
-/// records `ipmitool sel list` does not show.
+/// last boot's errors: a Platform Event Message. The bench's BMC runs
+/// OpenBMC. It answers this on KCS2 in under 0.2 s and lists it in its
+/// SEL; it takes up to 1.2 s for an Add SEL Entry, whose records `ipmitool
+/// sel list` does not show.
 pub fn sel(
     event: &fstart_platform_amd::smm::ras::Event<'_>,
     timer: fstart_driver_amd::ccx::tsc::Tsc,

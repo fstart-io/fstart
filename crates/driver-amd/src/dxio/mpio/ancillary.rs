@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Retained Siena/NFX type1/2/3/7 ancillary records. These are protocol
-//! facts, not Genoa host structures: sp5 `mpio.extattr.layout`; NFX
+//! Retained Siena type1/2/3/7 ancillary records. These are protocol
+//! facts, not Genoa host structures: sp5 `mpio.extattr.layout`; S8040
 //! AmdNbioPei ffa45b1d, called by ffa45311. No vendor virtual pointers.
 
 use super::ask::{Kind, Port};
@@ -146,7 +146,7 @@ pub(crate) fn header(kind: u8, id: u8, dwords: u8, parameter: u8) -> u32 {
 mod tests {
     use super::*;
     #[test]
-    fn exact_nfx_sata_stream_and_ask_dword_index() {
+    fn exact_sata_stream_and_ask_dword_index() {
         let mut stream = Ancillary::new(0);
         assert_eq!(stream.add(&Port::pcie(0, 3), &[], &[]), Ok(0));
         assert!(stream.bytes().is_empty());

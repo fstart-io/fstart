@@ -5,7 +5,7 @@
 //! not started; nothing here passes a pointer to the SMU.
 //!
 //! A message names its register by space and offset in the controller,
-//! the controller in its selector: the vendor firmware of Siena (NFX:
+//! the controller in its selector: the vendor firmware of Siena (S8040:
 //! reset `ffa5363a`, configuration `ffa5446c`, parameters `ffa54ac7`, cold
 //! flow `ffa54cb7`, completion `ffa54416`), Genoa (MSI S4056 v2.41
 //! FchSongshanPei: `FUN_ffcf8101(.., 0x180120, 0xffff, .., 0x1000001)`)

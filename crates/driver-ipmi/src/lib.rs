@@ -445,7 +445,7 @@ where
     /// BMC's event receiver logs it in its SEL with its own record ID and
     /// timestamp. From the system interface the request carries the
     /// generator's ID (its low byte) before the event message. BMCs whose
-    /// SEL takes no Add SEL Entry (Netflix OpenBMC on the S8040: completion
+    /// SEL takes no Add SEL Entry (an OpenBMC on the S8040: completion
     /// C1h) take events this way. Blocking: for SMM.
     pub fn platform_event(&mut self, record: &SelRecord) -> Result<(), Error> {
         #[repr(C)]

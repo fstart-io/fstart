@@ -4,7 +4,7 @@
 //! ([`Ios`]). The IOHC, IOAPIC and IOMMU registers are the shared ones
 //! ([`super::iohc`], [`super::ioapic`], [`super::iommu`]); what RS programs
 //! differently is its vendor base configuration (AmdNbioPei
-//! `AmdNbioBaseConfiguration`; Siena NFX `ffa31e96..ffa322f2`, openSIL
+//! `AmdNbioBaseConfiguration`; S8040 `ffa31e96..ffa322f2`, openSIL
 //! `NbioBaseInitGenoa.c`), its IOMMU policy, the wrapper addressing of its
 //! PCIe cores and its IOHC bridge controls.
 //!
@@ -160,7 +160,7 @@ pub struct Policy {
     pub tph_completer: bool,
 }
 
-/// The property word of IOS `ios` (NFX `ffa32021..ffa32179`): odd IOS have
+/// The property word of IOS `ios` (S8040 `ffa32021..ffa32179`): odd IOS have
 /// NBIF1 only, even ones NBIF0/2; only IOS0 of a socket has the SDPMUX and
 /// only IOS0/1 the SST.
 pub const fn properties(ios: u8, policy: Policy) -> u32 {
@@ -357,7 +357,7 @@ pub fn enable_aer<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, wrapper: u8) {
     }
 }
 
-/// After link training (NFX wrapper callback `ffa375c0`, PCD B4 TRUE):
+/// After link training (the S8040's wrapper callback `ffa375c0`, PCD B4 TRUE):
 /// a completion timeout stays a timeout but is no longer escalated to a
 /// fatal error. PCD B5 (timeout to success, FALSE) is left alone. The
 /// wrappers' SMN addresses are not quadrant relative: they go through the
@@ -379,7 +379,7 @@ pub const fn pcie_bridges(ios: u8) -> u8 {
 }
 
 /// Hide (`BRIDGE_DIS` and `CFG_DIS`) or show the PCIe root-port bridge with
-/// logical bridge ID `lbid`, CRS retry on either way (NFX
+/// logical bridge ID `lbid`, CRS retry on either way (S8040
 /// `PcieControlPorts`/`PcieEnablePorts`). A hidden bridge does not decode
 /// configuration requests, so software never reaches a port whose link
 /// and core are down.
