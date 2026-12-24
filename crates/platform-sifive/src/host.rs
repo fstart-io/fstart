@@ -197,6 +197,7 @@ pub fn resolve(
         file_assets: vec![],
         file_alignments: vec![],
         smm: None,
+        fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,
         boot_hart_id,

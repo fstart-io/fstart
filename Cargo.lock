@@ -1797,6 +1797,7 @@ dependencies = [
  "fstart-coreboot",
  "fstart-crypto",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-options",
  "fstart-pci",
  "fstart-smm",

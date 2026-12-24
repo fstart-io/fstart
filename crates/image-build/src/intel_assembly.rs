@@ -91,6 +91,7 @@ impl IntelPlan {
                 unit: "smm".into(),
                 amd_tseg_check: None,
             }),
+            fsp: self.fsp.clone(),
             full_flash_image: true,
             boot_image_format: BootImageFormat::None,
             boot_hart_id: 0,

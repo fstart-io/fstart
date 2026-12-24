@@ -303,6 +303,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         file_assets: vec![],
         file_alignments: vec![],
         smm: None,
+        fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::AllwinnerEgon,
         boot_hart_id: 0,

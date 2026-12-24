@@ -492,6 +492,8 @@ pub struct IntelPlan {
     pub payload_config: Option<PayloadConfig>,
     pub security: SecurityConfig,
     pub smm: SmmConfig,
+    #[serde(default)]
+    pub fsp: Option<crate::build_plan::FspImage>,
 }
 
 /// Bounded active-region transport; authoring uses core's const-validated type.

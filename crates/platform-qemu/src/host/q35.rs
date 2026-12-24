@@ -430,6 +430,7 @@ fn build_plan(
             unit: "smm".into(),
             amd_tseg_check: None,
         }),
+        fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,
         boot_hart_id: 0,
