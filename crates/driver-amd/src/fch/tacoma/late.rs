@@ -82,3 +82,11 @@ pub fn usb_straps(smn: &impl SmnAccess) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Clear `MISCx40.IGNORE_FCH_COPY` so the FCH latches `T_POWER_ON` values
+/// copied from PCIe root ports after enumeration.
+pub fn enable_clkreq_fch_copy(acpi: &impl Window) {
+    use crate::fch::acpimmio::{MISC_CLK_CNTL1, MiscClkCntl1};
+    acpi.at(MISC_CLK_CNTL1)
+        .modify(MiscClkCntl1::IGNORE_FCH_COPY::CLEAR);
+}
