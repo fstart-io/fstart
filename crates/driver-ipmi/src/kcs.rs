@@ -119,14 +119,25 @@ where
         self
     }
 
+    /// Check that no transaction is in progress (idle state, both buffers
+    /// empty), returning the sampled status byte otherwise.
+    pub fn idle_or_status(&self) -> Result<(), u8> {
+        let status = self.status.extract();
+        if status.matches_all(Status::STATE::Idle)
+            && !status.is_set(Status::IBF)
+            && !status.is_set(Status::OBF)
+        {
+            Ok(())
+        } else {
+            Err(status.get())
+        }
+    }
+
     /// No transaction is in progress: idle state, both buffers empty. A
     /// caller that interrupts the interface's owner (SMM) must not start
     /// one otherwise.
     pub fn idle(&self) -> bool {
-        let status = self.status.extract();
-        status.matches_all(Status::STATE::Idle)
-            && !status.is_set(Status::IBF)
-            && !status.is_set(Status::OBF)
+        self.idle_or_status().is_ok()
     }
 
     /// Drop a stale output byte.
