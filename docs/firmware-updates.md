@@ -20,8 +20,10 @@ cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b --sig
 cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b --signing-key key.pem --fw-version 2
 ```
 
-Start with the first `.rom`. Stage the second `.cap` on the EFI System
-Partition. Do not copy the second `.rom` over pflash. `--fw-version` orders
+Start with the first `.rom`. Copy the second `.cap` to `\EFI\UpdateCapsule\` on
+the EFI System Partition, set the file-capsule bit (4) in the `OsIndications`
+variable and reboot. The file alone does not start an update. Do not copy the
+second `.rom` over pflash. `--fw-version` orders
 releases. A versioned build needs the `uefi` or `uefi-ui` payload: no other
 payload confirms a trial.
 
