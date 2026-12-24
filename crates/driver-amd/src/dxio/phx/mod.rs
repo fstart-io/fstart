@@ -16,7 +16,8 @@
 //!   `wrapper * 6 + port`, its devfn is written to that bridge's remap
 //!   register at IOHC 0xB8 (`remap`), and its logical bridge (the IOHC
 //!   bridge control index) is the devfn's place in `NATIVE_DEVFNS`;
-//! - after training the ASKs go back unchanged, without UPDATE_LINK.
+//! - after training each board port's ASK carries its logical bridge ID
+//!   back to MPIO, without UPDATE_LINK.
 //!
 //! The request ID goes in bits 19:8 (`0x304` for a posted SETUP_LINK),
 //! which MPIO accepts with status 1; the vendor firmware writes
@@ -520,37 +521,47 @@ impl<P: ConfigRegionAccess> MappedController<P> {
     }
 }
 
+/// The controller with the ports as MPIO trained them (in ASK order).
+pub struct TrainedController<P> {
+    controller: Controller<P, Trained>,
+    ports: Vec<Binding, MAX_PORTS>,
+}
+
 impl<P: ConfigRegionAccess> Controller<P, Perst> {
-    /// SETUP_LINK train and enumerate, then the trained ports.
-    pub async fn train(
-        self,
-        timer: &dyn Timer,
-    ) -> Result<(Controller<P, Trained>, Vec<Binding, MAX_PORTS>), Error> {
+    /// SETUP_LINK train and enumerate.
+    pub async fn train(self, timer: &dyn Timer) -> Result<TrainedController<P>, Error> {
         let session = self.session.train(timer).await.map_err(Error::Session)?;
-        let trained = bind(&self.engines, session.asks())?;
+        let ports = bind(&self.engines, session.asks())?;
         let controller = Controller {
             session,
             smn: self.smn,
             engines: self.engines,
         };
-        Ok((controller, trained))
+        Ok(TrainedController { controller, ports })
     }
 }
 
-impl<P: ConfigRegionAccess> Controller<P, Trained> {
-    /// The trained ASKs back to MPIO.
+impl<P: ConfigRegionAccess> TrainedController<P> {
+    /// The trained ASKs back to MPIO with each board port's logical bridge
+    /// ID (trailing USB4-over-PCIe ASKs stay untouched), then the reset
+    /// policy. Returns the post-training mailbox and the bound ports.
     pub async fn finish(
         self,
         resets: &[crate::fch::gpio::Perst],
         timer: &dyn Timer,
-    ) -> Result<Post<Smn<P>>, Error> {
+    ) -> Result<(Post<Smn<P>>, Vec<Binding, MAX_PORTS>), Error> {
+        let mut ids: Vec<Option<u8>, { MAX_PORTS + 2 }> =
+            self.ports.iter().map(|b| Some(b.logical)).collect();
+        ids.resize(self.controller.session.asks().len(), None)
+            .map_err(|_| Error::Unmatched)?;
         let (smn, mailbox) = self
+            .controller
             .session
-            .return_asks(timer)
+            .return_asks(&ids, timer)
             .await
             .map_err(Error::Session)?;
         let mut post = Post { smn, mailbox };
         post.reset_policy(resets, timer).await;
-        Ok(post)
+        Ok((post, self.ports))
     }
 }
