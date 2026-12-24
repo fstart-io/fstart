@@ -141,16 +141,27 @@ pub fn release_aps(ctx: &Ctx<'_, Phoenix>, cpus: &Cpus, aps: u16) -> Result<(), 
     crate::mp::release_serial(&cpus.launch, aps, |ap| phx::release(&smn, ap))
 }
 
-#[repr(C, align(4096))]
-struct ToolsDram(core::cell::UnsafeCell<[u8; 4 * 4096]>);
-
-// SAFETY: firmware never dereferences this buffer; only SMU DMA and the OS
-// (its PMC driver) access it after `SET_TOOLS_DRAM_ADDR` (message 0x0E).
-unsafe impl Sync for ToolsDram {}
-
-/// Four contiguous, page-aligned, zeroed DRAM pages in firmware BSS
-/// (the layout's early region, below 4 GiB, reserved in E820 for OS lifetime).
-static SMU_TOOLS_DRAM: ToolsDram = ToolsDram(core::cell::UnsafeCell::new([0; 4 * 4096]));
+fn register_smu_dram(
+    base: Option<u64>,
+    size: u64,
+    label: &str,
+    msg: &str,
+    send: impl FnOnce(u64) -> Result<(), fstart_driver_amd::smu::Error>,
+) {
+    let Some(addr) = base else {
+        return;
+    };
+    // SAFETY: `addr..addr + size` is reserved in E820 and identity-mapped in
+    // low WB RAM; only SMU DMA and the OS's PMC driver touch it after
+    // registration.
+    unsafe {
+        core::ptr::write_bytes(addr as *mut u8, 0, size as usize);
+    }
+    match send(addr) {
+        Ok(()) => fstart_log::info!("phoenix: {} {} ({} KiB)", label, Hex(addr), size >> 10),
+        Err(_) => fstart_log::warn!("phoenix: SMU {} failed", msg),
+    }
+}
 
 /// Every thread ran its init: the PMFW features and calibrations.
 #[inline]
@@ -174,27 +185,21 @@ pub fn cpus_up(ctx: &Ctx<'_, Phoenix>, cpus: &Cpus, apic_ids: &[u32]) -> Result<
         }
     }
     v13_0_4::after_ccx(&smu, cpus.features).map_err(|_| "SMU features")?;
-    let tools_addr = SMU_TOOLS_DRAM.0.get() as usize as u64;
-    match v13_0_4::set_tools_dram_addr(&smu, tools_addr) {
-        Ok(()) => fstart_log::info!("phoenix: SMU tools DRAM {}", Hex(tools_addr)),
-        Err(_) => fstart_log::warn!("phoenix: SMU SetToolsDramAddr (0x0E) failed"),
-    }
-    if let Some(stb_base) = super::stb_s2d_base(ctx.memory.tseg) {
-        // SAFETY: `stb_base..stb_base + STB_S2D_SIZE` is reserved in E820 and
-        // identity-mapped in low WB RAM; only SMU DMA and the OS's PMC driver touch it
-        // after `SET_S2D_ADDR` (message 0x53).
-        unsafe {
-            core::ptr::write_bytes(stb_base as *mut u8, 0, super::STB_S2D_SIZE as usize);
-        }
-        match v13_0_4::set_s2d_addr(&smu, stb_base, super::STB_S2D_SIZE as u32) {
-            Ok(()) => fstart_log::info!(
-                "phoenix: SMU STB S2D DRAM {} ({} MiB)",
-                Hex(stb_base),
-                super::STB_S2D_SIZE >> 20
-            ),
-            Err(_) => fstart_log::warn!("phoenix: SMU SetS2dAddr (0x53) failed"),
-        }
-    }
+    let smu_dram = super::smu_dram(ctx.memory.tseg);
+    register_smu_dram(
+        smu_dram.tools,
+        super::SMU_TOOLS_SIZE,
+        "SMU tools DRAM",
+        "SetToolsDramAddr (0x0E)",
+        |addr| v13_0_4::set_tools_dram_addr(&smu, addr),
+    );
+    register_smu_dram(
+        smu_dram.stb,
+        super::STB_S2D_SIZE,
+        "SMU STB S2D DRAM",
+        "SetS2dAddr (0x53)",
+        |addr| v13_0_4::set_s2d_addr(&smu, addr, super::STB_S2D_SIZE as u32),
+    );
     if let Some(limits) = power.limits
         && limits.program(&smu).is_err()
     {

@@ -226,16 +226,48 @@ fn locate_ffs_by_unique_lower_page() {
 /// Reserved DRAM buffer size for SMU Smart Trace Buffer (STB) spill-to-DRAM
 /// (16 MiB, the size the vendor firmware reserves and the OS's PMC driver
 /// expects).
+/// Reserved DRAM buffer size and alignment for SMU Smart Trace Buffer (STB)
+/// spill-to-DRAM (`SMC_MSG_SetS2dAddr`, message `0x53`).
 const STB_S2D_SIZE: u64 = 16 * 1024 * 1024;
+const STB_S2D_ALIGN: u64 = 4096;
 
-/// Keep the entire optional trace buffer in the hole-free interval that
-/// `noncar::dram` found above 1 GiB and below TSEG. Reserving an e820
+/// Reserved DRAM buffer size and alignment for SMU tools / `amd_pmc` S0i3
+/// telemetry (`SMC_MSG_SET_TOOLS_DRAM_ADDR`, message `0x0e`).
+const SMU_TOOLS_SIZE: u64 = 256 * 1024;
+const SMU_TOOLS_ALIGN: u64 = 256 * 1024;
+
+/// Reserved DRAM buffers placed below TSEG for SMU DMA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SmuDram {
+    pub stb: Option<u64>,
+    pub tools: Option<u64>,
+}
+
+/// Keep a reserved firmware DMA buffer in the hole-free interval that
+/// `noncar::dram` found above 1 GiB and below `top`. Reserving an e820
 /// range alone does not guarantee that every byte in it was RAM.
-pub(super) const fn stb_s2d_base(tseg_base: u64) -> Option<u64> {
-    match tseg_base.checked_sub(STB_S2D_SIZE) {
-        Some(base) if base >= crate::noncar::LOW_TOP_FLOOR => Some(base),
-        _ => None,
+const fn aligned_below(top: u64, size: u64, align: u64) -> Option<u64> {
+    match top.checked_sub(size) {
+        Some(base) => {
+            let aligned = base & !(align - 1);
+            if aligned >= crate::noncar::LOW_TOP_FLOOR {
+                Some(aligned)
+            } else {
+                None
+            }
+        }
+        None => None,
     }
+}
+
+pub(super) const fn smu_dram(tseg_base: u64) -> SmuDram {
+    let stb = aligned_below(tseg_base, STB_S2D_SIZE, STB_S2D_ALIGN);
+    let top = match stb {
+        Some(base) => base,
+        None => tseg_base,
+    };
+    let tools = aligned_below(top, SMU_TOOLS_SIZE, SMU_TOOLS_ALIGN);
+    SmuDram { stb, tools }
 }
 
 impl crate::flow::Soc for Phoenix {
@@ -308,8 +340,12 @@ impl crate::flow::Soc for Phoenix {
         let nvram = &media.rom[flash.nvram.base as usize..flash.nvram.end() as usize];
         crate::media::mount(e820.entries(), &config.placement.layout, ffs)
             .map_err(|error| error.step())?;
-        if let Some(stb_base) = stb_s2d_base(tseg.base) {
+        let smu_dram = smu_dram(tseg.base);
+        if let Some(stb_base) = smu_dram.stb {
             crate::media::reserve(&mut e820, stb_base, STB_S2D_SIZE)?;
+        }
+        if let Some(tools_base) = smu_dram.tools {
+            crate::media::reserve(&mut e820, tools_base, SMU_TOOLS_SIZE)?;
         }
         let mut options = fstart_options::Report::new();
         let mut level = fstart_log::max_level();
