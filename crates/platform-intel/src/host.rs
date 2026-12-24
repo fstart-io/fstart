@@ -2,7 +2,7 @@
 extern crate std;
 use crate::facts::{BoardFacts, IntelBoardFacts, IntelPlatform, IntelPlatformConfig};
 use fstart_image_build::{
-    intel_plan::{IntelReservations, IntelStage, StageReservation},
+    intel_plan::{CacheAsRam, IntelReservations, IntelStage, StageReservation},
     plan::{
         BuildSelection, HostPlan, IntelPlan, IntelStagePlan, PlanError, ResolvedPlan, Span,
         X86LinuxOptions,
@@ -335,6 +335,7 @@ pub fn reservations<P: IntelPlatform>(
         }
     };
     let reservations = IntelReservations {
+        cache_as_ram: CacheAsRam::Native,
         flash,
         firmware,
         bootstrap_ram: span(0x100000, 0x3ff00000),
