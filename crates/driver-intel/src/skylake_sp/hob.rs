@@ -2,18 +2,11 @@
 //! The FSP's system memory map hand-off block
 //! (coreboot `vendorcode/intel/fsp/fsp2_0/skylake_sp/hob_memmap.h`).
 
-use fstart_fsp::hob::Guid;
+use crate::xeon_sp::{MEMORY_UNIT, MemoryRange, RESERVED, Ranges, SystemMemory, VOLATILE};
 use zerocopy::{
     FromBytes, Immutable, KnownLayout, Unaligned,
     little_endian::{U16, U32},
 };
-
-pub const SYSTEM_MEMORY_MAP: Guid = Guid([
-    0x15, 0x00, 0x87, 0xf8, 0x94, 0x69, 0x98, 0x4b, 0x95, 0xa2, 0xbd, 0x56, 0xda, 0x91, 0xc0, 0x7f,
-]);
-
-/// Addresses and sizes count 64 MiB.
-const UNIT: u32 = 26;
 
 #[repr(C)]
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
@@ -44,99 +37,36 @@ struct Element {
     kind: U16,
 }
 
-/// Element types: DRAM (with or without a memory-side cache), reserved.
-const VOLATILE: u16 = 0b11;
-const RESERVED: u16 = 1 << 8;
-
-/// DRAM behind one socket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemoryRange {
-    pub base: u64,
-    pub size: u64,
-    pub socket: u8,
-}
-
-/// Two sockets have at most two ranges each here: one that starts below
-/// 4 GiB and those above. More means interleaving this has not seen.
-const MAX_RANGES: usize = 16;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ranges {
-    ranges: [MemoryRange; MAX_RANGES],
-    count: usize,
-}
-
-impl Ranges {
-    const EMPTY: Self = Self {
-        ranges: [MemoryRange {
-            base: 0,
-            size: 0,
-            socket: 0,
-        }; MAX_RANGES],
-        count: 0,
-    };
-
-    fn push(&mut self, range: MemoryRange) -> Option<()> {
-        *self.ranges.get_mut(self.count)? = range;
-        self.count += 1;
-        Some(())
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &MemoryRange> {
-        self.ranges[..self.count].iter()
-    }
-
-    #[must_use]
-    pub fn bytes(&self) -> u64 {
-        self.iter().map(|range| range.size).sum()
-    }
-
-    #[must_use]
-    pub fn above_4g(&self) -> Self {
-        let mut high = Self::EMPTY;
-        for range in self.iter().filter(|range| range.base >= 1 << 32) {
-            // As many as came in fit.
-            let _ = high.push(*range);
+/// `None` when the block is truncated, or lists no DRAM or more than
+/// fits.
+pub fn parse(data: &[u8]) -> Option<SystemMemory> {
+    let (header, rest) = Header::ref_from_prefix(data).ok()?;
+    let (elements, _) =
+        <[Element]>::ref_from_prefix_with_elems(rest, header.entries.into()).ok()?;
+    let mut ranges = Ranges::new();
+    for element in elements {
+        let kind = element.kind.get();
+        if kind & VOLATILE == 0 || kind & RESERVED != 0 {
+            continue;
         }
-        high
-    }
-}
-
-pub struct SystemMemory {
-    /// Transfer rate in MT/s.
-    pub speed: u16,
-    pub ranges: Ranges,
-}
-
-impl SystemMemory {
-    /// `None` when the block is truncated, or lists no DRAM or more than
-    /// fits.
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        let (header, rest) = Header::ref_from_prefix(data).ok()?;
-        let (elements, _) =
-            <[Element]>::ref_from_prefix_with_elems(rest, header.entries.into()).ok()?;
-        let mut ranges = Ranges::EMPTY;
-        for element in elements {
-            let kind = element.kind.get();
-            if kind & VOLATILE == 0 || kind & RESERVED != 0 {
-                continue;
-            }
-            ranges.push(MemoryRange {
-                base: u64::from(element.base.get()) << UNIT,
-                size: u64::from(element.size.get()) << UNIT,
+        ranges
+            .push(MemoryRange {
+                base: u64::from(element.base.get()) << MEMORY_UNIT,
+                size: u64::from(element.size.get()) << MEMORY_UNIT,
                 socket: element.socket,
-            })?;
-        }
-        (ranges.count != 0).then_some(Self {
-            speed: header.speed.get(),
-            ranges,
-        })
+            })
+            .ok()?;
     }
+    (!ranges.is_empty()).then_some(SystemMemory {
+        speed: header.speed.get(),
+        ranges,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xeon_sp::bytes;
 
     /// The used start of the block on a Tioga Pass with 64 GiB per socket.
     const TIOGA_PASS: [u8; 98] = [
@@ -150,15 +80,15 @@ mod tests {
 
     #[test]
     fn both_sockets_memory_is_found() {
-        let map = SystemMemory::parse(&TIOGA_PASS).unwrap();
-        assert_eq!((map.speed, map.ranges.bytes()), (2666, 128 << 30));
+        let map = parse(&TIOGA_PASS).unwrap();
+        assert_eq!((map.speed, bytes(&map.ranges)), (2666, 128 << 30));
         let range = |base, size, socket| MemoryRange { base, size, socket };
         assert!(map.ranges.iter().copied().eq([
             range(0, 2 << 30, 0),
             range(4 << 30, 62 << 30, 0),
             range(66 << 30, 64 << 30, 1),
         ]));
-        assert_eq!(map.ranges.above_4g().bytes(), 126 << 30);
+        assert_eq!(bytes(&map.above_4g()), 126 << 30);
     }
 
     #[test]
@@ -166,18 +96,18 @@ mod tests {
         for kind in [VOLATILE | RESERVED, 1 << 2] {
             let mut block = TIOGA_PASS;
             block[SECOND_KIND..][..2].copy_from_slice(&kind.to_le_bytes());
-            let map = SystemMemory::parse(&block).unwrap();
-            assert_eq!(map.ranges.bytes(), 66 << 30);
+            let map = parse(&block).unwrap();
+            assert_eq!(bytes(&map.ranges), 66 << 30);
         }
     }
 
     #[test]
     fn truncated_or_empty_blocks_are_rejected() {
         for length in [97, size_of::<Header>() - 1, 0] {
-            assert!(SystemMemory::parse(&TIOGA_PASS[..length]).is_none());
+            assert!(parse(&TIOGA_PASS[..length]).is_none());
         }
         let mut block = TIOGA_PASS;
         block[core::mem::offset_of!(Header, entries)] = 0;
-        assert!(SystemMemory::parse(&block).is_none());
+        assert!(parse(&block).is_none());
     }
 }

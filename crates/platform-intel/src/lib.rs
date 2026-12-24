@@ -59,7 +59,9 @@ pub use host::Plan;
 
 /// Declare a board-owned stage `main`: `fstart_platform_intel::entry!(main);`.
 /// The bootblock, which the CPU enters at the reset vector, adds it:
-/// `entry!(main, reset_vector);`. Dependency names stay inside the platform.
+/// `entry!(main, reset_vector);`, and on a platform with an FSP the processor
+/// driver: `entry!(main, reset_vector, fsp: skylake_sp);`. Dependency names stay
+/// inside the platform.
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
@@ -68,6 +70,15 @@ macro_rules! entry {
     ($main:path, reset_vector) => {
         $crate::stage_runtime::stage_bin!(main: $main);
         $crate::arch_runtime::x86_reset_entry!();
+    };
+    ($main:path, reset_vector, fsp: $cpu:path) => {
+        $crate::entry!($main, reset_vector);
+        const _: () = {
+            use $cpu as cpu;
+            /// The reset path finds the configuration of FSP-T by this name.
+            #[unsafe(export_name = "_fsp_t_upd")]
+            static FSP_T_UPD: cpu::TempRamConfig = cpu::TEMP_RAM_CONFIG;
+        };
     };
 }
 
@@ -155,6 +166,8 @@ pub mod ramstage;
 mod store;
 #[cfg(any(test, feature = "bundle"))]
 pub mod tpm;
+#[cfg(all(feature = "bundle", target_arch = "x86_64"))]
+mod xeon_sp;
 
 #[cfg(feature = "bundle")]
 pub use fstart_driver_intel::{BootPath, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
