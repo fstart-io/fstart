@@ -46,7 +46,7 @@ fn qemu_packages(arch: &str, boards: &[Board<'_>]) -> &'static str {
         "armv7" => "qemu-system-arm ipxe-qemu",
         "riscv64" => "qemu-system-riscv ipxe-qemu",
         "x86" => "qemu-system-x86",
-        "x86_64" => "qemu-system-x86 swtpm swtpm-tools",
+        "x86_64" => "qemu-system-x86 swtpm swtpm-tools mtools",
         _ => "",
     }
 }
@@ -219,7 +219,11 @@ mod tests {
                     "qemu-riscv64 unmatched",
                     "qemu-system-riscv ipxe-qemu",
                 ),
-                shard("x86_64", "qemu-q35", "qemu-system-x86 swtpm swtpm-tools"),
+                shard(
+                    "x86_64",
+                    "qemu-q35",
+                    "qemu-system-x86 swtpm swtpm-tools mtools"
+                ),
             ]
         );
     }
@@ -252,7 +256,7 @@ mod tests {
             [
                 ("x86_64-amd", ""),
                 ("x86_64-intel", ""),
-                ("x86_64-qemu", "qemu-system-x86 swtpm swtpm-tools"),
+                ("x86_64-qemu", "qemu-system-x86 swtpm swtpm-tools mtools"),
             ]
         );
         assert_eq!(include[0].boards, "amd amd-b amd-c");

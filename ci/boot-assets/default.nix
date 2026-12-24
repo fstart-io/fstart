@@ -238,6 +238,28 @@ let
         mv disk.img $out
       '';
 
+  # Same ESP and EFI stub kernel, but PID 1 requests a capsule update once.
+  capsuleDisk =
+    let
+      cc = pkgs.pkgsStatic.stdenv.cc;
+      init = pkgs.runCommand "fstart-capsule-init" { nativeBuildInputs = [ cc ]; } ''
+        ${cc.targetPrefix}cc -Os -static -s ${./capsule-init.c} -o $out
+      '';
+      list = pkgs.writeText "capsule-initramfs.list" ''
+        dir /dev 0755 0 0
+        nod /dev/console 0600 0 0 c 5 1
+        dir /sys 0755 0 0
+        file /init ${init} 0755 0 0
+      '';
+    in
+    pkgs.runCommand "fstart-ci-capsule.img" { nativeBuildInputs = [ pkgs.mtools ]; } ''
+      ${genInitCpio}/bin/gen_init_cpio ${list} > capsule.cpio
+      cp ${uefiDisk} $out
+      chmod u+w $out
+      mmd -i $out@@1048576 ::/EFI/UpdateCapsule
+      mcopy -o -i $out@@1048576 capsule.cpio ::/initramfs.cpio
+    '';
+
   # GRUB (i386-pc) on an El Torito CD for SeaBIOS.
   biosIso =
     pkgs.runCommand "fstart-ci-bios.iso"
@@ -342,6 +364,7 @@ in
       conv=notrunc status=none
     ln -s ${armv7}/* $out/armv7/
     ln -s ${uefiDisk} $out/x86_64/uefi.img
+    ln -s ${capsuleDisk} $out/x86_64/capsule.img
     ln -s ${biosIso} $out/x86_64/bios.iso
     ln -s ${seabios} $out/seabios
   '';

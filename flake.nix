@@ -67,6 +67,7 @@
               # measured-boot tests.
               pkgs.qemu
               pkgs.swtpm
+              pkgs.mtools
             ];
             # nixpkgs exports 1980-01-01 here for want of a real date, and
             # fbuild would stamp it on an image as its SMBIOS release date.

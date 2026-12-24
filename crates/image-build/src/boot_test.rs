@@ -15,6 +15,87 @@ pub const TPM_REPORT_END: &str = "TPMTEST_END";
 /// What CrabEFI logs when its boot manager returns.
 pub const CRABEFI_FINISHED: &str = "Boot manager finished";
 
+/// A disposable Linux ESP and the expected outcome of one signed update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Update {
+    Release,
+    Repair,
+    RefuseRunningSlot,
+}
+
+/// The two builds must trust the same key. The caller owns its temporary file.
+pub fn write_update_key(out: &mut impl std::io::Write) -> Result<(), String> {
+    use p384::pkcs8::EncodePrivateKey;
+    let der = crate::assemble::fresh_signing_key()
+        .to_pkcs8_der()
+        .map_err(|e| e.to_string())?;
+    out.write_all(der.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// A missing confirmation would silently roll back a successful Linux boot.
+/// Check the durable record and that only the target slot changed beyond
+/// the variable store and journal.
+pub fn check_update(
+    update: Update,
+    plan: &crate::build_plan::BuildPlan,
+    before: &[u8],
+    flash: &[u8],
+) -> Result<(), String> {
+    use fstart_ffs::slot_state::{Phase, SECTOR_SIZE, Slot, SlotLayout, scan_journal};
+    let layout = plan.slot_layout().ok_or("missing update layout")?;
+    let (a, b) = layout.state_sectors();
+    let mutable_end = a.max(b) as usize + SECTOR_SIZE;
+    if before.len() != flash.len() || mutable_end > flash.len() {
+        return Err("invalid pflash size".into());
+    }
+    let (active, fallback, start, end) = match (update, layout) {
+        (Update::RefuseRunningSlot, SlotLayout::RoA { .. }) => {
+            // No trial journal writes or firmware changes. The EFI store
+            // below the journal is expected to change on this path.
+            return if before[a as usize..] == flash[a as usize..] {
+                Ok(())
+            } else {
+                Err("running RO/A slot or journal was modified".into())
+            };
+        }
+        (Update::Release, SlotLayout::RoAB { slot_b, .. }) => {
+            (Slot::B, Slot::A, slot_b.offset, slot_b)
+        }
+        (Update::Repair, SlotLayout::RoA { slot_a, .. }) => {
+            (Slot::A, Slot::Recovery, slot_a.offset, slot_a)
+        }
+        _ => return Err("wrong layout for update test".into()),
+    };
+    let start = start as usize;
+    let end = end.offset as usize + end.size as usize;
+    if end > flash.len()
+        || mutable_end > start
+        || before[mutable_end..start] != flash[mutable_end..start]
+        || before[end..] != flash[end..]
+    {
+        return Err("update changed flash outside its reserved regions".into());
+    }
+    let sector = |offset: u32| {
+        flash
+            .get(offset as usize..)
+            .and_then(|s| s.get(..SECTOR_SIZE))
+            .ok_or("truncated journal")
+    };
+    let scan = scan_journal(sector(a)?, sector(b)?);
+    if let Some(record) = scan.record()
+        && record.phase == Phase::Stable
+        && record.is_confirmed()
+        && record.active_slot == active
+        && record.fallback_slot == fallback
+        && record.fw_version == 2
+        && record.last_attempt_status == 0
+        && record.last_attempt_ver == 2
+    {
+        return Ok(());
+    }
+    Err(format!("update not confirmed: {:?}", scan.status))
+}
+
 /// A file of the boot assets (`nix build .#boot-assets`, ci/boot-assets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Asset {
@@ -29,6 +110,8 @@ pub enum Asset {
     OrangePiR1Dtb,
     /// GPT disk with GRUB on an ESP, booting the x86_64 guest.
     UefiDisk,
+    /// Linux requests the staged update through efivarfs and warm-reboots.
+    CapsuleDisk(Update),
     /// GRUB on an El Torito CD, booting the x86_64 guest.
     BiosIso,
     /// SeaBIOS as a coreboot payload, and the files it reads.
@@ -58,6 +141,7 @@ impl Asset {
             Self::Armv7Linux => "armv7/zImage",
             Self::OrangePiR1Dtb => "armv7/sun8i-h2-plus-orangepi-r1.dtb",
             Self::UefiDisk => "x86_64/uefi.img",
+            Self::CapsuleDisk(_) => "x86_64/capsule.img",
             Self::BiosIso => "x86_64/bios.iso",
             Self::SeaBios => "seabios/bios.bin.elf",
             Self::SeaVgaBios => "seabios/vgabios.bin",
