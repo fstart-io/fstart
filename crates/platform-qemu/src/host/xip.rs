@@ -4,6 +4,7 @@
 
 use super::{boot_tests, region, span, stack_heap, strings};
 use crate::facts::VirtMachine;
+use crate::sbsa::QEMU_SBSA_FFS_OFFSET;
 use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::{
@@ -256,13 +257,16 @@ pub(super) fn sbsa() -> Machine {
         boot_hart_id: 0,
         default_payload: "halt",
         flash,
-        image: flash,
-        firmware: span(0x1010_0000, 0x0ff0_0000),
+        image: span(flash.base, QEMU_SBSA_FFS_OFFSET),
+        firmware: span(
+            flash.base + QEMU_SBSA_FFS_OFFSET,
+            flash.size - QEMU_SBSA_FFS_OFFSET,
+        ),
         full_flash: true,
         execution: Some(span(0x100_0010_0000, 0x0040_0000)),
         writable: span(0x100_0050_0000, 0x0080_0000),
-        stack_size: 0x4_0000,
-        heap_size: 0x4_0000,
+        stack_size: 0x10_0000,
+        heap_size: 0x10_0000,
         memory: vec![
             region("flash", flash, RegionKind::Rom),
             region("ram", span(0x100_0000_0000, 0x4000_0000), RegionKind::Ram),
@@ -271,7 +275,7 @@ pub(super) fn sbsa() -> Machine {
         fdt: false,
         runtime: None,
         linux: None,
-        uefi: None,
+        uefi: Some(Uefi { dtb: None }),
         run: RunRecipe {
             cpu: Some("max".into()),
             args: vec![],
