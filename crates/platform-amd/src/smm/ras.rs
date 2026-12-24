@@ -382,11 +382,7 @@ mod handler {
     /// Thresholding blocks SMM can own: every thread's core banks, every
     /// L3 slice and socket bank of two 96-core sockets.
     const BLOCKS: usize = 4096;
-    /// How long the rendezvous owner waits for every CPU to be in SMM, its
-    /// local work done (EDK2 waits up to its PcdCpuSmmApSyncTimeout). A CPU
-    /// that never comes (wait-for-SIPI) makes it give up each time: the
-    /// storm clock then waits, and so does a report on the OS's channel.
-    pub const HOLD_US: u64 = 2000;
+    pub use crate::smm::HOLD_US;
     /// The I/O cycle data of the local SMI trigger; never sufficient to
     /// establish an MCA cause.
     pub const MCE_SMI_COMMAND: u8 = 0x80;
@@ -999,18 +995,8 @@ mod handler {
         }
         // SAFETY: SMM, ring 0; the P-state MSRs.
         let timer = Tsc::native(&unsafe { NativeMsr::new() });
-        let start = timer.timestamp_us();
-        let (held, seen) = loop {
-            let waited = timer.timestamp_us().wrapping_sub(start);
-            match cpus() {
-                Some((inside, total)) if inside >= total => break (true, (inside, total, waited)),
-                Some((inside, total)) if waited >= HOLD_US => {
-                    break (false, (inside, total, waited));
-                }
-                Some(_) => core::hint::spin_loop(),
-                None => break (false, (0, 0, waited)),
-            }
-        };
+        let hold = crate::smm::hold_cpus(&timer, cpus);
+        let (held, seen) = (hold.all(), (hold.inside, hold.total, hold.waited_us));
         let tick = [source::SHORT_TIMER, source::LONG_TIMER]
             .into_iter()
             .any(|s| fch_smi::is_pending(acpi, s));

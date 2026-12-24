@@ -8,6 +8,8 @@
 //! answers any P2C SMI the PSP raises (including during or after `BootDone`).
 use fstart_driver_amd::fch::{smi, sx};
 
+use fstart_driver_amd::fch::spi::{Extent, Rpmc, SpiMode};
+
 /// The Phoenix part of [`crate::smm::SmmConfig`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +19,18 @@ pub struct PhoenixSmm {
     /// Where the handler reports `SmmInfo` ([`crate::smm::status`]): a word in
     /// the firmware's reserved DRAM below 4 GiB.
     pub smm_info: u64,
+    /// `PSP_NVRAM` from the PSP directory, empty if absent.
+    pub nvram: Extent,
+    /// `PSP_RPMC_NVRAM` from the PSP directory, empty if absent. The PSP
+    /// writes it right after `SmmInfo` and completes no later command
+    /// (LockDFReg first) if that write is refused.
+    pub rpmc_nvram: Extent,
+    /// The flash part's replay-protected counters, probed before SMM
+    /// install. A PSP that has a key for them increments one right after
+    /// `SmmInfo`, and stops like on a refused write if it can't.
+    pub rpmc: Option<Rpmc>,
+    /// SPI100 addressing mode probed before SMM install.
+    pub spi_mode: Option<SpiMode>,
 }
 
 /// The FCH's SMI setup: the board's ACPI blocks and SMI command port
@@ -39,16 +53,21 @@ pub use handler::{handle, handle_with_acpi};
 
 #[cfg(feature = "smm")]
 mod handler {
-    use super::PhoenixSmm;
+    use super::{Extent, PhoenixSmm, Rpmc, SpiMode};
     use crate::smm::{Ecam, SmmConfig, SmmContext, SmmFch, psp as smm_psp, sw};
     use fstart_core::mmio::write32;
     use fstart_driver_amd::ccx::tsc::Tsc;
     use fstart_driver_amd::fch::FchHw;
     use fstart_driver_amd::fch::smi::{self, Pending, source};
+    use fstart_driver_amd::fch::spi::{
+        ERASE_SIZE,
+        smm::{Error as SpiError, SmmFlash, SmmSpi},
+    };
     use fstart_driver_amd::fch::sx;
     use fstart_driver_amd::psp::Variant;
     use fstart_driver_amd::psp::command::SmmInfo;
     use fstart_driver_amd::psp::mailbox::{Mailbox, MmioTransport};
+    use fstart_driver_amd::psp::p2c::{self, SpiNv, SpiTarget};
     use fstart_driver_amd::smu::Smu;
 
     /// The Phoenix SMI handler for a board without board-specific SMI hooks.
@@ -59,7 +78,7 @@ mod handler {
     /// The Phoenix SMI handler with the board's `acpi_mode` callback (run
     /// after the FCH's ACPI-mode switch).
     pub fn handle_with_acpi(
-        _ctx: &mut SmmContext<'_>,
+        ctx: &mut SmmContext<'_>,
         config: &SmmConfig<PhoenixSmm>,
         acpi_mode: impl Fn(&SmmFch, bool),
     ) {
@@ -70,6 +89,7 @@ mod handler {
                     smu,
                     config,
                     acpi_mode,
+                    cpus: || ctx.cpus_held(),
                 };
                 smi::dispatch(
                     fch.acpi(),
@@ -84,14 +104,16 @@ mod handler {
         });
     }
 
-    struct Handler<'a, A> {
+    struct Handler<'a, A, C> {
         fch: &'a SmmFch,
         smu: Option<&'a Smu<Ecam, Tsc>>,
         config: &'a SmmConfig<PhoenixSmm>,
         acpi_mode: A,
+        /// [`SmmContext::cpus_held`].
+        cpus: C,
     }
 
-    impl<A: Fn(&SmmFch, bool)> smi::Handler for Handler<'_, A> {
+    impl<A: Fn(&SmmFch, bool), C: Fn() -> Option<(u32, u32)>> smi::Handler for Handler<'_, A, C> {
         fn command(&self, command: u8) {
             let fch = &self.config.fch;
             if command == sw::PSP_SMM_INFO {
@@ -113,7 +135,16 @@ mod handler {
 
         fn sources(&self, pending: &Pending) {
             if pending.has(source::PSP) {
-                smm_psp::answer(self.fch.acpi(), pending);
+                // A CPU still outside SMM could be about to claim the flash
+                // engine. One that never comes waits for a SIPI, as the APs
+                // do before the payload, and runs nothing.
+                crate::smm::hold_cpus(&self.fch.timer, &self.cpus);
+                let mut backend = self.config.soc.spi_mode.map(|mode| SmmSpiNv {
+                    soc: &self.config.soc,
+                    mode,
+                    timer: self.fch.timer,
+                });
+                let _ = smm_psp::answer_with(self.fch.acpi(), pending, backend.as_mut());
             }
         }
 
@@ -127,6 +158,118 @@ mod handler {
         fn sleep(&self, slp_typ: u8) {
             let fch = &self.config.fch;
             sx::enter(self.fch, &fch.ports, fch.version, slp_typ, self.smu, &[]);
+        }
+    }
+
+    struct SmmSpiNv<'a> {
+        soc: &'a PhoenixSmm,
+        mode: SpiMode,
+        timer: Tsc,
+    }
+
+    impl SmmSpiNv<'_> {
+        fn extent(&self, target: SpiTarget) -> Result<Extent, u32> {
+            let extent = match target {
+                SpiTarget::Nvram => self.soc.nvram,
+                SpiTarget::RpmcNvram => self.soc.rpmc_nvram,
+                SpiTarget::VmGuard => return Err(p2c::PROCESS_ERROR),
+            };
+            extent
+                .writable_in(self.mode)
+                .then_some(extent)
+                .ok_or(p2c::PROCESS_ERROR)
+        }
+
+        fn spi_status(err: SpiError) -> u32 {
+            match err {
+                SpiError::Busy => p2c::SPI_BUSY,
+                SpiError::InvalidRange
+                | SpiError::Timeout
+                | SpiError::Verify
+                | SpiError::RpmcFailed => p2c::PROCESS_ERROR,
+            }
+        }
+
+        fn engine(&self) -> Result<SmmSpi<Tsc>, u32> {
+            // SAFETY: the stage found SPI100 decoded at `SPI_BASE` before it
+            // published the address mode, and claims the engine as this does.
+            unsafe { SmmSpi::new(self.timer) }.map_err(Self::spi_status)
+        }
+
+        fn open(&self, target: SpiTarget) -> Result<SmmFlash<Tsc>, u32> {
+            let extent = self.extent(target)?;
+            // SAFETY: the stage only publishes writable directory extents in this mode.
+            unsafe { SmmFlash::new(self.engine()?, extent, self.mode) }.map_err(Self::spi_status)
+        }
+
+        fn open_rpmc(&self) -> Result<(SmmSpi<Tsc>, Rpmc), u32> {
+            let part = self.soc.rpmc.ok_or(p2c::SPI_UNSUPPORTED)?;
+            Ok((self.engine()?, part))
+        }
+    }
+
+    impl SpiNv for SmmSpiNv<'_> {
+        fn info(&mut self, target: SpiTarget) -> Result<(u64, u64), u32> {
+            let size = self.extent(target)?.size;
+            Ok((u64::from(ERASE_SIZE), u64::from(size / ERASE_SIZE)))
+        }
+
+        fn read(&mut self, target: SpiTarget, offset: u64, buf: &mut [u8]) -> Result<(), u32> {
+            let offset = u32::try_from(offset).map_err(|_| p2c::PROCESS_ERROR)?;
+            let flash = self.open(target)?;
+            flash.read(offset, buf).map_err(Self::spi_status)
+        }
+
+        fn write(&mut self, target: SpiTarget, offset: u64, data: &[u8]) -> Result<(), u32> {
+            let offset = u32::try_from(offset).map_err(|_| p2c::PROCESS_ERROR)?;
+            let flash = self.open(target)?;
+            flash.program(offset, data).map_err(Self::spi_status)
+        }
+
+        fn erase(&mut self, target: SpiTarget, lba: u64, num_blocks: u64) -> Result<(), u32> {
+            let offset = lba
+                .checked_mul(u64::from(ERASE_SIZE))
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(p2c::PROCESS_ERROR)?;
+            let length = num_blocks
+                .checked_mul(u64::from(ERASE_SIZE))
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(p2c::PROCESS_ERROR)?;
+            let flash = self.open(target)?;
+            flash.erase(offset, length).map_err(Self::spi_status)
+        }
+
+        fn rpmc_inc(
+            &mut self,
+            counter_addr: u32,
+            counter_data: &[u8; 4],
+            signature: &[u8; 32],
+        ) -> Result<(), u32> {
+            let counter_addr = u8::try_from(counter_addr).map_err(|_| p2c::PROCESS_ERROR)?;
+            let (spi, part) = self.open_rpmc()?;
+            spi.rpmc_increment(part, counter_addr, counter_data, signature)
+                .map_err(Self::spi_status)
+        }
+
+        fn rpmc_req(
+            &mut self,
+            counter_addr: u32,
+            tag: &[u8; 12],
+            signature: &[u8; 32],
+            out_counter: &mut [u8; 4],
+            out_signature: &mut [u8; 32],
+        ) -> Result<(), u32> {
+            let counter_addr = u8::try_from(counter_addr).map_err(|_| p2c::PROCESS_ERROR)?;
+            let (spi, part) = self.open_rpmc()?;
+            spi.rpmc_request(
+                part,
+                counter_addr,
+                tag,
+                signature,
+                out_counter,
+                out_signature,
+            )
+            .map_err(Self::spi_status)
         }
     }
 

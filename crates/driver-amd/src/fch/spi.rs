@@ -9,11 +9,71 @@
 use super::{FchHw, HFP_SPI_BASE, SPI_BASE, lpc};
 use crate::cpu::Silicon;
 use crate::window::{At, Window, update};
+#[cfg(any(feature = "spi-flash", feature = "smm"))]
+mod bus;
 #[cfg(feature = "spi-flash")]
 pub mod flash;
+#[cfg(feature = "smm")]
+pub mod smm;
 
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 use tock_registers::register_bitfields;
+
+/// The 4 KiB sector erase (opcode 0x20).
+pub const ERASE_SIZE: u32 = 0x1000;
+/// SPI100's 71-byte FIFO holds the opcode, four address bytes and a 64-byte chunk.
+pub const PROGRAM_CHUNK: usize = 64;
+pub const PAGE_SIZE: usize = 256;
+const LIMIT_3BYTE: u32 = 16 << 20;
+
+/// Legacy opcode addressing established by comparing SPI reads with the ROM window.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpiMode {
+    Addr3Byte = 1,
+    Addr4Byte = 2,
+}
+
+/// Absolute flash offsets shared by the stage and the SMM handler.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Extent {
+    pub offset: u32,
+    pub size: u32,
+}
+
+impl Extent {
+    /// A complete, addressable set of erase sectors. Never truncate an
+    /// upper-page address when a second region uses the same probed mode.
+    pub fn writable_in(self, mode: SpiMode) -> bool {
+        let Some(end) = self.offset.checked_add(self.size) else {
+            return false;
+        };
+        self.size != 0
+            && self.offset.is_multiple_of(ERASE_SIZE)
+            && self.size.is_multiple_of(ERASE_SIZE)
+            && match mode {
+                SpiMode::Addr3Byte => end <= LIMIT_3BYTE,
+                SpiMode::Addr4Byte => true,
+            }
+    }
+
+    /// The absolute address of `len` bytes at region offset `offset`.
+    pub fn address(
+        self,
+        offset: u32,
+        len: usize,
+    ) -> Result<u32, fstart_core::services::ServiceError> {
+        use fstart_core::services::ServiceError::InvalidParam;
+        let len = u32::try_from(len).map_err(|_| InvalidParam)?;
+        if offset.checked_add(len).is_none_or(|end| end > self.size)
+            || self.offset.checked_add(self.size).is_none()
+        {
+            return Err(InvalidParam);
+        }
+        self.offset.checked_add(offset).ok_or(InvalidParam)
+    }
+}
 
 register_bitfields![u32,
     /// SPIx00 FCH::ITF::SPI::SPICntrl0.
@@ -81,8 +141,53 @@ register_bitfields![u16,
     pub Spi100HostPrefetch [
         HOST_BURST_EN OFFSET(14) NUMBITS(1) [],
         RD4DW_EN_HOST OFFSET(15) NUMBITS(1) []
+    ],
+    /// SPIxFC `SPI_MISC_CNTRL` (16 bits): SPI100 ownership semaphores.
+    pub MiscCntrl [
+        /// Ring 0 BIOS lock semaphore.
+        BIOS_LOCKED OFFSET(3) NUMBITS(1) [],
+        /// Host BIOS owns SPI mutex.
+        HBIOS_OWNS OFFSET(5) NUMBITS(1) [],
+        /// Host fingerprint/coprocessor owns SPI mutex.
+        HFP_OWNS OFFSET(9) NUMBITS(1) [],
+        /// PSP owns SPI mutex.
+        PSP_OWNS OFFSET(10) NUMBITS(1) []
     ]
 ];
+
+/// Who else uses the SPI100 command engine while the stage does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sharing {
+    /// Nobody: the SMM handler answers no flash request of the PSP's.
+    Exclusive,
+    /// The SMM handler and other controllers: every user claims the engine
+    /// in `SPI_MISC_CNTRL`. For an FCH known to have these semaphores.
+    Claimed,
+}
+
+/// Where a flash part shows that a counter command is still running.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpmcBusy {
+    /// Bit 0 of the extended status OP2 reads.
+    ExtendedStatus,
+    /// The write-in-progress bit of the status register.
+    StatusRegister,
+}
+
+/// The replay-protected monotonic counters (RPMC) of a flash part, from the
+/// RPMC table of its SFDP (JEDEC JESD260).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rpmc {
+    /// The opcode that sends a counter command.
+    pub op1: u8,
+    /// The opcode that reads the extended status and a command's result.
+    pub op2: u8,
+    /// How many 32-bit counters it has.
+    pub counters: u8,
+    pub busy: RpmcBusy,
+}
 
 pub const CNTRL0: At<u32, Cntrl0::Register> = At::new(SPI_BASE);
 pub const CNTRL1: At<u32, Cntrl1::Register> = At::new(SPI_BASE + 0x0c);
