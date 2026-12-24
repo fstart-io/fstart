@@ -49,10 +49,3 @@ This configuration describes the stock 8 MiB layout:
 Vendor descriptor, ME and GbE data are **not bundled**. Read and verify a
 complete backup from the actual machine, flash only the BIOS region and
 keep an external programmer around.
-
-Host validation of the board crate (GPIO, HDA and flash facts against
-coreboot, and an `iasl` DSDT round trip):
-
-```sh
-cargo test -p fstart-board-lenovo-x220 --lib
-```

@@ -78,14 +78,8 @@ The original firmware can protect the final 64 KiB. This board does **not**
 currently generate a redundant Top Swap bootblock: do not attempt a Top Swap
 installation with this image. Use an external programmer for initial testing.
 
-## Validation and limitations
+## Limitations
 
-Host tests cover the T61 interrupt/GPIO/audio policy, complete ACPI
-assembly/disassembly, all panel brightness levels and live PWM readback. Driver tests cover
-RCOMP population, cached-training I/O state, DIMM sensor gating, PEG policy and
-VID clamping. These are not evidence of a successful hardware boot.
-
-Cold boot, both GPU variants, accelerated graphics, thermal behavior, S3,
-internal flashing and dock hotplug still need hardware validation. TPM,
-digitizer, dock parallel/IR and T60-style legacy Ultrabay I/O modules are not
-supported. The dock and EC resource windows remain reserved even when undocked.
+TPM, digitizer, dock parallel/IR and T60-style legacy Ultrabay I/O modules are
+not supported. The dock and EC resource windows remain reserved even when
+undocked.

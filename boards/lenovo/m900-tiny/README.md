@@ -35,9 +35,3 @@ and PWM backlight data. M900 does not select eDP because it has no internal
 panel. There is no native LVDS or analog VGA DAC on this generation. An
 optional VGA module would need to work through its digital converter; that
 module, DP MST, and physical video output have not been qualified.
-
-## Source
-
-The silicon code is ported from a native (FSP-less) Kaby Lake coreboot tree,
-`src/soc/intel/skylake/romstage/native/`, and the board from
-`src/mainboard/lenovo/m900_tiny/`.
