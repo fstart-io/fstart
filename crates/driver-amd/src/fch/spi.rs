@@ -7,7 +7,7 @@
 //! the donor defaults (FCH_SP3 §3.1); speed and read mode are policy (§8,
 //! Rome PCD 0xDB/0xDC/0xDD).
 use super::{FchHw, HFP_SPI_BASE, SPI_BASE, lpc};
-use crate::cpu::Silicon;
+use crate::fch::Sp3;
 use crate::window::{At, Window, update};
 #[cfg(any(feature = "spi-flash", feature = "smm"))]
 mod bus;
@@ -16,6 +16,7 @@ pub mod flash;
 #[cfg(feature = "smm")]
 pub mod smm;
 
+use tock_registers::fields::FieldValue;
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 use tock_registers::register_bitfields;
 
@@ -271,21 +272,14 @@ impl Default for SpiPolicy {
 }
 
 /// PEI reset task af43: SPI BAR, SPI100, speeds, prefetch, read mode.
-pub fn reset<H: FchHw>(hw: &H, generation: Silicon, policy: &SpiPolicy) {
-    let lpc = hw.lpc();
-    // SPI BAR at its reset value, keeping the enables (FCH_SP3 §3.1 af43).
-    update::<u32, _>(&lpc, lpc::SPI_BASE_ADDRESS.offset, 0x013e_ffe0, SPI_BASE);
+pub fn reset<H: FchHw>(hw: &H, version: Sp3, policy: &SpiPolicy) {
+    // SP3 clears bit 16 when setting arbitration; the client preserves it.
+    let arbitration = Cntrl0::BUSY::CLEAR
+        + Cntrl0::BIT16::CLEAR
+        + Cntrl0::ARB_WAIT_COUNT.val(7)
+        + Cntrl0::BIT19::SET;
+    prepare_reset(hw, 0x013e_ffe0, arbitration);
     let spi = hw.mmio();
-    let cntrl0 = spi.at(CNTRL0);
-    // BUSY is read-only; never write back a sampled 1 (nor reserved bit 16,
-    // as the donor).
-    cntrl0.modify(
-        Cntrl0::BUSY::CLEAR
-            + Cntrl0::BIT16::CLEAR
-            + Cntrl0::ARB_WAIT_COUNT.val(7)
-            + Cntrl0::BIT19::SET,
-    );
-    spi.at(CNTRL1).modify(Cntrl1::WAIT_COUNT.val(0));
     spi.at(SPI100_ENABLE_BYTE)
         .modify(Spi100EnableByte::ENABLE::SET);
     spi.at(SPI100_SPEED).modify(
@@ -296,21 +290,40 @@ pub fn reset<H: FchHw>(hw: &H, generation: Silicon, policy: &SpiPolicy) {
     spi.at(SPI100_HOST_PREFETCH)
         .modify(Spi100HostPrefetch::HOST_BURST_EN::SET + Spi100HostPrefetch::RD4DW_EN_HOST::CLEAR);
     let mode = policy.read_mode as u32;
-    cntrl0.modify(
-        Cntrl0::BUSY::CLEAR
-            + Cntrl0::BIT16::CLEAR
-            + Cntrl0::ARB_WAIT_COUNT.val(7)
-            + Cntrl0::BIT19::SET
-            + Cntrl0::READ_MODE_HIGH.val(mode >> 1)
-            + Cntrl0::READ_MODE_LOW.val(mode & 1),
+    spi.at(CNTRL0).modify(
+        arbitration + Cntrl0::READ_MODE_HIGH.val(mode >> 1) + Cntrl0::READ_MODE_LOW.val(mode & 1),
     );
-    // D14F3xBA: ZP sets bit 7, Huashan bits 8 then 7 (unnamed).
-    match generation {
-        Silicon::Zp => update::<u16, _>(&lpc, lpc::ROM_DMA_CONTROL.offset, 0, 0x0080),
-        Silicon::Ssp | Silicon::Gn | Silicon::Mts | Silicon::Vmr => {
-            update::<u16, _>(&lpc, lpc::ROM_DMA_CONTROL.offset, 0, 0x0100);
-            update::<u16, _>(&lpc, lpc::ROM_DMA_CONTROL.offset, 0, 0x0180);
-        }
+    // D14F3xBA: ZP sets bit 7 only; the SP3 Huashan second write also
+    // ORs bit 8, whereas client Huashan touches only bit 7 on that write.
+    match version {
+        Sp3::Zp => rom_dma_prefetch(hw, &[lpc::RomDmaControl::BIT7::SET]),
+        Sp3::Huashan(_) => rom_dma_prefetch(
+            hw,
+            &[
+                lpc::RomDmaControl::BIT8::SET,
+                lpc::RomDmaControl::BIT8::SET + lpc::RomDmaControl::BIT7::SET,
+            ],
+        ),
+    }
+}
+
+pub(crate) fn prepare_reset(
+    hw: &impl FchHw,
+    bar_clear: u32,
+    arbitration: FieldValue<u32, Cntrl0::Register>,
+) {
+    update::<u32, _>(&hw.lpc(), lpc::SPI_BASE_ADDRESS.offset, bar_clear, SPI_BASE);
+    hw.mmio().at(CNTRL0).modify(arbitration);
+    hw.mmio().at(CNTRL1).modify(Cntrl1::WAIT_COUNT.val(0));
+}
+
+pub(crate) fn rom_dma_prefetch(
+    hw: &impl FchHw,
+    writes: &[FieldValue<u16, lpc::RomDmaControl::Register>],
+) {
+    let lpc = hw.lpc();
+    for &field in writes {
+        lpc.at(lpc::ROM_DMA_CONTROL).modify(field);
     }
 }
 
@@ -374,7 +387,11 @@ mod tests {
         spi.put(BASE + 0x0c, 4, 0x0022_0000);
         spi.put(BASE + 0x22, 2, 0xd1d3);
         spi.put(BASE + 0x2c, 2, 0x8000);
-        reset(&hw, Silicon::Ssp, &SpiPolicy::default());
+        reset(
+            &hw,
+            Sp3::Huashan(crate::fch::Huashan::Ssp),
+            &SpiPolicy::default(),
+        );
         // FCH_SP3 §3.1 af43: SPIx00 |= 670C0000 (BUSY not written back).
         assert_eq!(spi.get(BASE, 4), 0x670c_0000);
         assert_eq!(spi.get(BASE + 0x0c, 4), 0);

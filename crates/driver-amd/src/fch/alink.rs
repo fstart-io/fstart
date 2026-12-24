@@ -8,8 +8,8 @@
 //! ([`super::multi`]).
 use super::FchHw;
 use super::acpimmio::MISC;
-use crate::cpu::Silicon;
 use crate::fch::acpimmio::PM_ISA_CONTROL;
+use crate::fch::{Huashan, Sp3};
 use crate::table::{self, Record};
 use crate::window::{At, Reg, Window, update};
 use tock_registers::{
@@ -99,31 +99,63 @@ pub struct AbPolicy {
 }
 
 impl AbPolicy {
-    pub const fn default_for(generation: Silicon) -> Self {
+    pub const fn default_for(version: Sp3) -> Self {
         Self {
-            reset_cpu_on_sync_flood: !matches!(generation, Silicon::Gn),
+            reset_cpu_on_sync_flood: !matches!(version, Sp3::Huashan(Huashan::Gn)),
         }
     }
 }
 
 /// Program the A-Link table and the clock gating of the primary FCH
 /// (af51). `hw.io()` must reach this FCH's AB ports.
-pub fn clock_gating<H: FchHw>(hw: &H, generation: Silicon, policy: &AbPolicy) {
-    program(hw, generation, Some(policy));
+pub fn clock_gating<H: FchHw>(hw: &H, version: Sp3, policy: &AbPolicy) {
+    Program::for_sp3(version).primary(hw, policy);
 }
 
 /// The same program on a Rome/Milan socket-1 FCH (FchHuashanMultiFchPei,
 /// FCH_SP3 §4.2): no MISCx40 write, no ABCFG 0x94 row, and sync-flood
 /// reset left off (10050\[2\] cleared at the end). `hw.io()` must be routed
 /// to socket 1 ([`super::multi::with_legacy_io`]).
-pub fn clock_gating_secondary<H: FchHw>(hw: &H, generation: Silicon) {
-    program(hw, generation, None);
+pub fn clock_gating_secondary<H: FchHw>(hw: &H, _version: Huashan) {
+    program(hw, Program::HUASHAN, None);
     modify(hw.io(), MISC_CTL, RESET_CPU_ON_SYNC_FLOOD, 0);
 }
 
-fn program<H: FchHw>(hw: &H, generation: Silicon, primary: Option<&AbPolicy>) {
+pub(crate) struct Program {
+    clear_misc_ctl: u32,
+    dma_size_override: Option<u32>,
+    smn_clock_gate: Option<u32>,
+    sbg: &'static [(u32, u32)],
+}
+
+impl Program {
+    pub(crate) const HUASHAN: Self = Self {
+        clear_misc_ctl: 1 << 3,
+        dma_size_override: None,
+        // Next to the relocatable FCH block (FCH_SP3 §10); unnamed clock gate.
+        smn_clock_gate: Some(0x02d0_001c),
+        sbg: &[(0x238, 0x400), (0x208, 0x43_8000), (0x228, 0x0a)],
+    };
+
+    const fn for_sp3(version: Sp3) -> Self {
+        match version {
+            Sp3::Zp => Self {
+                clear_misc_ctl: 0,
+                dma_size_override: Some(0x10 << 16),
+                smn_clock_gate: None,
+                sbg: &[(0x208, 0x40_8010)],
+            },
+            Sp3::Huashan(_) => Self::HUASHAN,
+        }
+    }
+
+    pub(crate) fn primary(self, hw: &impl FchHw, policy: &AbPolicy) {
+        program(hw, self, Some(policy));
+    }
+}
+
+fn program<H: FchHw>(hw: &H, program: Program, primary: Option<&AbPolicy>) {
     let (io, acpi) = (hw.io(), hw.acpi());
-    let huashan = generation != Silicon::Zp;
     if primary.is_some() {
         update::<u8, _>(acpi, MISC + 0x40, 0x02, 0);
     }
@@ -142,16 +174,16 @@ fn program<H: FchHw>(hw: &H, generation: Silicon, primary: Option<&AbPolicy>) {
         modify(
             io,
             MISC_CTL,
-            RESET_CPU_ON_SYNC_FLOOD | if huashan { 1 << 3 } else { 0 },
+            RESET_CPU_ON_SYNC_FLOOD | program.clear_misc_ctl,
             flood,
         );
     }
     // ABCFG 0x54/0x10054: DMA write sizes (`AbDmaMemoryWrtie3264B`); ZP
     // also sets [23:16] = 0x10 (sp4r2 PCD 0x121 path, taken by the SP3 ZP
     // donor).
-    if !huashan {
-        modify(io, 0x00054, 0xff << 16, 0x10 << 16);
-        modify(io, 0x10054, 0xff << 16, 0x10 << 16);
+    if let Some(size) = program.dma_size_override {
+        modify(io, 0x00054, 0xff << 16, size);
+        modify(io, 0x10054, 0xff << 16, size);
     }
     modify(io, 0x00054, 0, 0x10);
     modify(io, 0x00054, 0, 1 << 24);
@@ -165,22 +197,16 @@ fn program<H: FchHw>(hw: &H, generation: Silicon, primary: Option<&AbPolicy>) {
     modify(io, 0x00058, 0, 1 << 31);
     update::<u8, _>(acpi, MISC + 0x2e, 0, 0x01);
     update::<u8, _>(acpi, MISC + 0x2e, 0, 0x02);
-    if huashan {
-        // SMN 02D0001C[31] next to the FCH relocatable block (FCH_SP3 §10:
-        // unnamed, inferred clock gate).
-        update::<u32, _>(&hw.smn_window(), 0x02D0_001C, 0, 1 << 31);
+    if let Some(reg) = program.smn_clock_gate {
+        update::<u32, _>(&hw.smn_window(), reg, 0, 1 << 31);
     }
     // PMx04[ABClkGateEn].
     update::<u8, _>(acpi, PM_ISA_CONTROL.offset + 2, 0, 0x01);
     update::<u8, _>(acpi, MISC + 0x68, 0x02, 0);
     // SBG memory power saving and clock gating (ABCFG 0x208/0x238/0x228).
     modify(io, 0x00208, 0, 0x280);
-    if huashan {
-        modify(io, 0x00238, 0, 0x400);
-        modify(io, 0x00208, 0, 0x43_8000);
-        modify(io, 0x00228, 0, 0x0a);
-    } else {
-        modify(io, 0x00208, 0, 0x40_8010);
+    for &(reg, set) in program.sbg {
+        modify(io, reg, 0, set);
     }
     // Policy bits left 0 at the donor defaults (sp4r2 FCH_TAISHAN §3.2).
     modify(io, 0x00180, 1, 0);
@@ -203,7 +229,11 @@ mod tests {
     #[test]
     fn rome_results_match_the_contract() {
         let hw = fch();
-        clock_gating(&hw, Silicon::Ssp, &AbPolicy::default_for(Silicon::Ssp));
+        clock_gating(
+            &hw,
+            Sp3::Huashan(Huashan::Ssp),
+            &AbPolicy::default_for(Sp3::Huashan(Huashan::Ssp)),
+        );
         // FCH_SP3 §3.2 af51 results at the Rome default.
         assert_eq!(ab(&hw.io, 0x208), 0x43_8280);
         assert_eq!(ab(&hw.io, 0x238), 0x400);
@@ -220,7 +250,7 @@ mod tests {
     #[test]
     fn naples_results_match_the_contract() {
         let naples = fch();
-        clock_gating(&naples, Silicon::Zp, &AbPolicy::default_for(Silicon::Zp));
+        clock_gating(&naples, Sp3::Zp, &AbPolicy::default_for(Sp3::Zp));
         // ZP: 208 = 408290, 10054 = 31007FF, 54 = 1100014 (FCH_SP3 §3.2).
         assert_eq!(ab(&naples.io, 0x208), 0x40_8290);
         assert_eq!(ab(&naples.io, 0x10054), 0x0310_07ff);

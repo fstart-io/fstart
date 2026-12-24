@@ -678,7 +678,7 @@ impl<S: Steps> Init for S {
         (): (),
     ) -> Result<State<S::Silicon>, &'static str> {
         step(0x40, "FCH env");
-        steps::fch_env(&state.soc);
+        steps::fch_env(&state.soc)?;
         S::fch_env(&state.soc, &state.si)?;
         Ok(state)
     }

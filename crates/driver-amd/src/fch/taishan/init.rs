@@ -272,7 +272,9 @@ pub fn reset_init(fch: &impl FchHw, revision: Revision) {
 
     // LPC
     fch.lpc().at(lpc::R6C).set(0);
-    fch.lpc().at(lpc::R7C).modify(Bits::B0::SET + Bits::B2::SET);
+    fch.lpc()
+        .at(lpc::TPM_DECODE)
+        .modify(lpc::TpmDecode::TPM12::SET + lpc::TpmDecode::LEGACY::SET);
     fch.lpc()
         .at(lpc::ROM_DMA_CONTROL_BYTE)
         .modify(Bits::B5::SET + Bits::B6::SET);

@@ -4,7 +4,6 @@ use fstart_core::indexed::Indexed;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 use super::acpi_mmio_table;
-use crate::cpu::Silicon;
 use crate::fch::acpimmio::{
     self, AOAC_94, ASF, Aoac94, AoacDevice, IOMUX, IsaControl, MISC, PM_0A, PM_AB_REG_BAR,
     PM_ACPI_CPU_CNT, PM_ACPI_GPE0, PM_ACPI_PM_TMR, PM_ACPI_PM1_CNT, PM_ACPI_PM1_EVT,
@@ -16,21 +15,31 @@ use crate::fch::irq;
 use crate::fch::lpc::{IO_MEM_DECODE, WIDEIO_GENERIC_PORT};
 use crate::fch::smbus::{ASF_IO, SMBUS_IO};
 use crate::fch::{FchHw, rtc};
+use crate::fch::{Huashan, Sp3};
 use crate::window::{At, Window, apply, update};
 
-/// Milan IOMUX pins set to function 0 in the prelim task (FCH_SP3 §3.1
-/// af4f), in donor order.
-const MILAN_IOMUX_FN0: [u8; 12] = [
+/// Huashan eMMC-off IOMUX sequence, FchHuashanPei
+/// 21073ef1-ff66-41ff-9bf4-a3e936db1901 VA 0x09dc6913 (also used on Milan).
+const EMMC_IOMUX_FN0: [u8; 12] = [
     0x15, 0x20, 0x68, 0x69, 0x6A, 0x6B, 0x4A, 0x58, 0x4B, 0x57, 0x6D, 0x1F,
 ];
 /// Milan eMMC block byte set in prelim (`fedd58bb` = 0x88; unnamed).
-const MILAN_EMMC_BB: u32 = 0xFEDD_58BB;
+const EMMC_DRIVE: u32 = 0xFEDD_58BB;
 
 /// af4f: ACPI-MMIO decode on, clear the Sx AOAC bits and the S5 status.
 /// Runs through PMIO because ACPI-MMIO decode may still be off.
-pub fn prelim<H: FchHw>(hw: &H, generation: Silicon) {
+pub fn prelim<H: FchHw>(hw: &H, version: Sp3) {
+    prelim_common(hw, version == Sp3::Zp);
+    if version == Sp3::Huashan(Huashan::Gn) {
+        emmc_off(hw, 0x88);
+    }
+    prelim_finish(hw, version == Sp3::Huashan(Huashan::Gn));
+}
+
+pub(crate) fn prelim_common(hw: &impl FchHw, set_pm0a_bit3: bool) {
     let pmio = PmIo(hw.io());
-    if generation == Silicon::Zp {
+    // PMx0A[3] is not named in the public register description.
+    if set_pm0a_bit3 {
         update::<u8, _>(&pmio, PM_0A.offset, 0, 0x08);
     }
     pmio.at(PM_ISA_CONTROL).modify(IsaControl::MMIO_EN::SET);
@@ -38,15 +47,19 @@ pub fn prelim<H: FchHw>(hw: &H, generation: Silicon) {
     update::<u8, _>(&pmio, PM_0A.offset, 0, 0x10);
     update::<u8, _>(&pmio, PM_MISC.offset, 0x10, 0);
     update::<u8, _>(&pmio, PM_D2.offset, 0x40, 0);
-    if generation == Silicon::Gn {
-        MILAN_IOMUX_FN0
-            .iter()
-            .for_each(|&pin| hw.acpi().write8(IOMUX + u32::from(pin), 0));
-        hw.mmio().write8(MILAN_EMMC_BB, 0x88);
-    }
+}
+
+pub(crate) fn emmc_off(hw: &impl FchHw, drive: u8) {
+    EMMC_IOMUX_FN0
+        .iter()
+        .for_each(|&pin| hw.acpi().write8(IOMUX + u32::from(pin), 0));
+    hw.mmio().write8(EMMC_DRIVE, drive);
+}
+
+pub(crate) fn prelim_finish(hw: &impl FchHw, pulse_misc50_bit20: bool) {
     // PMxC0 byte: write-1-to-clear FourSecondPwrBtn.
-    pmio.write8(PM_S5_RESET_STATUS.offset, 0x02);
-    if generation == Silicon::Gn {
+    PmIo(hw.io()).write8(PM_S5_RESET_STATUS.offset, 0x02);
+    if pulse_misc50_bit20 {
         // MISCx50 bit 20 pulse (unnamed).
         update::<u32, _>(hw.acpi(), MISC + 0x50, 0, 1 << 20);
         update::<u32, _>(hw.acpi(), MISC + 0x50, 1 << 20, 0);
@@ -76,28 +89,19 @@ pub const PM_IO_MAP: [(At<u16>, u16); 8] = [
 
 /// af40: SMBus/ASF and ACPI I/O decode, the ACPI-MMIO table, RTC, PCI_INTR
 /// 8/9, ASF, wake status and serial IRQ.
-pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon) {
+pub fn hw_acpi<H: FchHw>(hw: &H, version: Sp3) {
+    let table = acpi_mmio_table(version);
     let (acpi, io, lpc) = (hw.acpi(), hw.io(), hw.lpc());
     // Wide I/O 0 at E00h (enabled on Huashan here, on ZP by the LPC task).
     lpc.reg::<u16, ()>(WIDEIO_GENERIC_PORT.offset).set(0x0E00);
-    if generation != Silicon::Zp {
+    if version != Sp3::Zp {
         lpc.write8(IO_MEM_DECODE.offset, 0x04);
     }
-    // PmDecodeEn: SMBus/ASF I/O at B00h, enabled.
-    let decode = SMBUS_IO >> 8 << 8 | 0x10;
-    update::<u16, _>(acpi, PM_DECODE.offset, 0xF400, decode);
-    PM_IO_MAP
-        .iter()
-        .for_each(|&(reg, port)| acpi.at(reg).set(port));
-    update::<u32, _>(acpi, PM_DECODE.offset, 0x0018_F400, decode.into());
-    io.write8(u32::from(SMBUS_IO) + 0x14, 0);
-    apply(acpi, acpi_mmio_table(generation));
+    program_acpi_decode(hw, 0xf400, 0x0018_f400, SMBUS_DECODE.into());
+    apply(acpi, table);
     rtc_extension(acpi, io);
-    // RTC register 0Ah: clear DV0 (bit 4).
-    rtc::register::<_, rtc::FreqSelect::Register>(io, rtc::FREQ_SELECT)
-        .modify(rtc::FreqSelect::BIT4::CLEAR);
-    irq::legacy_defaults(io);
-    if generation == Silicon::Zp {
+    legacy_rtc_irq(io);
+    if version == Sp3::Zp {
         io.write8(u32::from(ASF_IO) + 0x0E, 0x70);
     }
     io.write8(u32::from(ASF_IO) + 0x0A, 0x2F);
@@ -108,11 +112,51 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon) {
     let serirq = acpi.at(PM_SERIAL_IRQ);
     serirq.write(SerialIrq::NUM_SER_IRQ_BITS.val(4));
     serirq.write(SerialIrq::NUM_SER_IRQ_BITS.val(4) + SerialIrq::ENABLE::SET);
-    if generation != Silicon::Zp {
+    if version != Sp3::Zp {
         // ASF+15h bit 4 (Huashan only; unnamed).
         update::<u8, _>(acpi, ASF + 0x15, 0, 0x10);
     }
 }
+
+const SMBUS_DECODE: u16 = (SMBUS_IO & 0xff00) | 0x10;
+
+/// Establish the fixed ACPI I/O map and the SMBus decode before af40's
+/// version table. The two PMx00 writes have different masks by version.
+pub(crate) fn program_acpi_decode(hw: &impl FchHw, low_clear: u16, clear: u32, set: u32) {
+    let (acpi, io) = (hw.acpi(), hw.io());
+    update::<u16, _>(acpi, PM_DECODE.offset, low_clear, SMBUS_DECODE);
+    for (reg, port) in PM_IO_MAP {
+        acpi.at(reg).set(port);
+    }
+    update::<u32, _>(acpi, PM_DECODE.offset, clear, set);
+    io.write8(u32::from(SMBUS_IO) + 0x14, 0);
+}
+
+pub(crate) fn legacy_rtc_irq(io: &impl Window) {
+    rtc::register::<_, rtc::FreqSelect::Register>(io, rtc::FREQ_SELECT)
+        .modify(rtc::FreqSelect::BIT4::CLEAR);
+    irq::legacy_defaults(io);
+}
+
+pub(crate) fn rtc_ext(
+    acpi: &impl Window,
+    index: u8,
+) -> impl Readable<T = u8, R = ()> + Writeable<T = u8, R = ()> + '_ {
+    Indexed::<_, _, ()>::new(acpi.at(PM_RTC_EXT_INDEX), acpi.at(PM_RTC_EXT_DATA), index)
+}
+
+pub(crate) fn clear_lost_rtc_entries(acpi: &impl Window) {
+    for index in RTC_LOST_ENTRIES {
+        rtc_ext(acpi, index).set(0);
+    }
+}
+
+pub(crate) fn clear_rtc_daylight_saving(io: &impl Window) {
+    rtc::register::<_, rtc::Control::Register>(io, rtc::CONTROL)
+        .modify(rtc::Control::DST_EN::CLEAR);
+}
+
+const RTC_LOST_ENTRIES: [u8; 9] = [1, 2, 3, 4, 0x10, 0x11, 0x12, 0x13, 0x14];
 
 /// The RTC extension sequence of af40 (PMx5E/5F index/data), decoded from
 /// the 00/ff emulation traces: index 1 is sampled, index 0 is set to 1; if
@@ -120,25 +164,14 @@ pub fn hw_acpi<H: FchHw>(hw: &H, generation: Silicon) {
 /// zeroed. Index 0 is set again around the RTC register B write and
 /// cleared after it. The extension indices are not publicly named.
 fn rtc_extension<A: Window, I: Window>(acpi: &A, io: &I) {
-    let ext = |index: u8| {
-        Indexed::<_, _, ()>::new(
-            acpi.reg::<u8, ()>(PM_RTC_EXT_INDEX.offset),
-            acpi.reg::<u8, ()>(PM_RTC_EXT_DATA.offset),
-            index,
-        )
-    };
-    let lost = ext(1).get() == 0xFF;
-    ext(0).set(1);
+    let lost = rtc_ext(acpi, 1).get() == 0xff;
+    rtc_ext(acpi, 0).set(1);
     if lost {
-        [1, 2, 3, 4, 0x10, 0x11, 0x12, 0x13, 0x14]
-            .into_iter()
-            .for_each(|i| ext(i).set(0));
-        ext(0).set(1);
+        clear_lost_rtc_entries(acpi);
+        rtc_ext(acpi, 0).set(1);
     }
-    // RTC register 0Bh: clear DSE (bit 0) with the extension enabled.
-    rtc::register::<_, rtc::Control::Register>(io, rtc::CONTROL)
-        .modify(rtc::Control::DST_EN::CLEAR);
-    ext(0).set(0);
+    clear_rtc_daylight_saving(io);
+    rtc_ext(acpi, 0).set(0);
 }
 
 /// af44: eSPI. At the donor defaults eSPI is off on all generations: AOAC
@@ -166,7 +199,7 @@ mod tests {
     #[test]
     fn prelim_rome_through_pmio() {
         let hw = fch();
-        prelim(&hw, Silicon::Ssp);
+        prelim(&hw, Sp3::Huashan(Huashan::Ssp));
         let pm = |r: u32| hw.io.at(0xcd7, r);
         assert_eq!(pm(0x04) & 2, 2);
         assert_eq!(pm(0x0a), 0x10);
@@ -177,9 +210,9 @@ mod tests {
     #[test]
     fn prelim_milan_iomux_and_pulse() {
         let hw = fch();
-        prelim(&hw, Silicon::Gn);
+        prelim(&hw, Sp3::Huashan(Huashan::Gn));
         assert_eq!(hw.acpi.writes_to(0xd6d), vec![0]);
-        assert_eq!(hw.mmio.writes(), vec![(MILAN_EMMC_BB, 1, 0x88)]);
+        assert_eq!(hw.mmio.writes(), vec![(EMMC_DRIVE, 1, 0x88)]);
         assert_eq!(hw.acpi.writes_to(0xe50), vec![1 << 20, 0]);
     }
 
@@ -192,7 +225,7 @@ mod tests {
             .borrow_mut()
             .reads
             .insert(PM + 0x5f, vec![0xff, 0]);
-        hw_acpi(&hw, Silicon::Ssp);
+        hw_acpi(&hw, Sp3::Huashan(Huashan::Ssp));
         assert_eq!(hw.acpi.get(PM + 0x6a, 2), 0xb2);
         assert_eq!(hw.acpi.get(PM + 0x60, 2), 0x800);
         assert_eq!(hw.acpi.get(PM, 4) & 0xff00, 0x0b00);

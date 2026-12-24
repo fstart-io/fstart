@@ -1,8 +1,7 @@
-//! Rome/Milan USB: the x86 side only asks the SMU to program the two xHCI
-//! controllers (FCH_SP3 §3.1 af48). Each socket's list goes to that
-//! socket's SMU.
+//! Huashan USB: the x86 side asks the SMU to program its xHCI controllers.
+//! Each socket's list goes to that socket's SMU.
 
-use crate::cpu::Silicon;
+use crate::fch::Huashan;
 pub use crate::fch::sandstone::usb::Phy2;
 use crate::fch::{FchHw, hide_nbif_function};
 use crate::nbio::nbif::func_strap0;
@@ -18,6 +17,58 @@ const USB_CONFIG_UPDATE: u32 = 0x13;
 const USB_INIT_DONE: u32 = 0x0A;
 const USB_S3_RESUME_DONE: u32 = 0x15;
 
+pub(super) fn config_update(
+    smu: &(impl SmuMessages + ?Sized),
+    reg: u32,
+    mask: u32,
+    data: u32,
+    group: u32,
+) -> Result<(), SmuError> {
+    smu.send(USB_CONFIG_UPDATE, &mut [reg, mask, data, group, 0, 0])
+}
+
+/// Force Gen1 in the container and then in each port's speed register.
+/// SP3 uses two ports per container; the client uses four.
+pub(super) fn program_gen1(
+    smu: &(impl SmuMessages + ?Sized),
+    control: u32,
+    port_base: u32,
+    port_count: u32,
+    force: u8,
+) -> Result<(), SmuError> {
+    config_update(
+        smu,
+        control,
+        ((1 << port_count) - 1) << 16,
+        u32::from(force) << 16,
+        GROUP_CONTAINER,
+    )?;
+    for port in 0..port_count {
+        let data = if force & (1 << port) != 0 {
+            PORT_GEN1_BIT
+        } else {
+            0
+        };
+        config_update(
+            smu,
+            port_base + port * PORT_GEN1_STRIDE,
+            PORT_GEN1_BIT,
+            data,
+            GROUP_CONTROLLER,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn finish(smu: &(impl SmuMessages + ?Sized), resume: bool) -> Result<(), SmuError> {
+    let done = if resume {
+        USB_S3_RESUME_DONE
+    } else {
+        USB_INIT_DONE
+    };
+    smu.send(done, &mut [0; 6])
+}
+
 /// The two xHCI functions: NBIF1 device 0 function 3 of quadrants 0 and 1
 /// (`1053_4600h`, `1063_4600h`; FCH_SP3 §3.1), hidden before the SMU
 /// programs the controllers.
@@ -26,12 +77,12 @@ const XHCI_STRAPS: [u32; 2] = [
     0x1060_0000 + func_strap0(0, 3),
 ];
 /// USB0/USB1 over-current pin maps (DeviceRemovable/OC map registers).
-const OC_MAP: [u32; 2] = [0x16D8_0120, 0x16F8_0120];
+pub(super) const OC_MAP: [u32; 2] = [0x16D8_0120, 0x16F8_0120];
 /// USB0/USB1 container port-control registers (`bits [17:16]` = force-Gen1).
-const PORT_CONTROL: [u32; 2] = [0x16D8_0130, 0x16F8_0130];
+pub(super) const PORT_CONTROL: [u32; 2] = [0x16D8_0130, 0x16F8_0130];
 const PORT_CONTROL_FORCE_GEN1_MASK: u32 = 0x3_0000;
 /// USB0/USB1 controller port-speed registers (`+0x80` per port, `bit 10` = force-Gen1).
-const PORT_GEN1_BASE: [u32; 2] = [0x16C0_D024, 0x16E0_D024];
+pub(super) const PORT_GEN1_BASE: [u32; 2] = [0x16C0_D024, 0x16E0_D024];
 const PORT_GEN1_STRIDE: u32 = 0x80;
 const PORT_GEN1_BIT: u32 = 1 << 10;
 /// USB 2.0 PHY parameter register bases for the four ports (controller 0
@@ -40,16 +91,16 @@ const PORT_GEN1_BIT: u32 = 1 << 10;
 /// Verified from `FchHuashanPei` (`01.te`): Rome (`0x3195`/`0x3276`) uses
 /// `0x16F1_C800`/`CC00` for controller 1, while Milan (`0x3266`/`0x334b`)
 /// uses `0x16F1_C000`/`C400`.
-const fn usb2_phy_bases(generation: Silicon) -> [u32; 4] {
-    match generation {
-        Silicon::Gn => [0x16D1_C000, 0x16D1_C400, 0x16F1_C000, 0x16F1_C400],
+const fn usb2_phy_bases(version: Huashan) -> [u32; 4] {
+    match version {
+        Huashan::Gn => [0x16D1_C000, 0x16D1_C400, 0x16F1_C000, 0x16F1_C400],
         _ => [0x16D1_C000, 0x16D1_C400, 0x16F1_C800, 0x16F1_CC00],
     }
 }
 const USB2_PHY_PARAM0_MASK: u32 = 0xF3BF_7007;
 const USB2_PHY_PARAM1_MASK: u32 = 0x0000_000F;
-const GROUP_CONTAINER: u32 = 0x0100_0001;
-const GROUP_CONTROLLER: u32 = 0x0100_0003;
+pub(super) const GROUP_CONTAINER: u32 = 0x0100_0001;
+pub(super) const GROUP_CONTROLLER: u32 = 0x0100_0003;
 
 /// Error returned by [`reset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +117,8 @@ impl From<SmuError> for Error {
     }
 }
 
-/// 4-port USB 3.1 mask (bits 0–1 controller 0, bits 2–3 controller 1).
+/// Four logical USB 3.1 ports. SP3 splits the bitmap into two ports per
+/// controller; the client puts all four on xHCI0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usb3Ports(u8);
 
@@ -77,6 +129,10 @@ impl Usb3Ports {
     /// Construct from a 4-bit mask; returns `None` if any bit above bit 3 is set.
     pub const fn from_mask(mask: u8) -> Option<Self> {
         if mask <= 0x0f { Some(Self(mask)) } else { None }
+    }
+
+    pub(super) const fn mask(self) -> u8 {
+        self.0
     }
 
     pub(crate) const fn controller_bits(self, controller: usize) -> u8 {
@@ -96,8 +152,8 @@ pub struct UsbPolicy {
     /// Optional per-port USB 2.0 PHY tuning (`FchHSUsbOemUsb20PhyConfigure`).
     pub usb2_phy: Option<[Phy2; 4]>,
     /// Optional USB 3.1 port force-Gen1 override (`FchHSUsbPortForceGen1`).
-    /// On Milan (`Silicon::Gn`), overrides the existing force-Gen1 rows in
-    /// `USB_CONFIG_MILAN`; on Rome (`Silicon::Ssp`), appends them before
+    /// On Milan (`Huashan::Gn`), overrides the existing force-Gen1 rows in
+    /// `USB_CONFIG_MILAN`; on Rome (`Huashan::Ssp`), appends them before
     /// `UsbInitDone`/`S3ResumeDone`.
     pub force_gen1: Option<Usb3Ports>,
     /// Optional disable masks for the high and low port count fields.
@@ -106,10 +162,10 @@ pub struct UsbPolicy {
 
 impl UsbPolicy {
     /// Donor defaults per generation and socket (FCH_SP3 §3.1, §4.2, §8).
-    pub const fn default_for(generation: Silicon, socket: u8) -> Self {
-        let oc_map = match (generation, socket) {
-            (Silicon::Ssp, 0) => [0xFFFF, 0x3232],
-            (Silicon::Ssp, _) => [0x1010, 0x3F3F],
+    pub const fn default_for(version: Huashan, socket: u8) -> Self {
+        let oc_map = match (version, socket) {
+            (Huashan::Ssp, 0) => [0xFFFF, 0x3232],
+            (Huashan::Ssp, _) => [0x1010, 0x3F3F],
             _ => [0xFFFF, 0xFFFF],
         };
         Self {
@@ -157,11 +213,10 @@ pub fn env(hw: &impl FchHw, policy: &UsbPolicy) {
     }
 }
 
-fn requests(generation: Silicon) -> &'static [(u32, u32, u32, u32)] {
-    match generation {
-        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => crate::fch::tables::USB_CONFIG_ROME,
-        Silicon::Gn => crate::fch::tables::USB_CONFIG_MILAN,
-        g => crate::fch::tasks::not_built(g),
+fn requests(version: Huashan) -> &'static [(u32, u32, u32, u32)] {
+    match version {
+        Huashan::Ssp => crate::fch::tables::USB_CONFIG_ROME,
+        Huashan::Gn => crate::fch::tables::USB_CONFIG_MILAN,
     }
 }
 
@@ -192,12 +247,13 @@ fn override_force_gen1(reg: u32, mask: u32, ports: Usb3Ports) -> Option<u32> {
 /// `16D8014C[31]` first (FCH_SP3 §4.2).
 pub fn reset<H: FchHw, S: SmuMessages + ?Sized>(
     hw: &H,
-    generation: Silicon,
+    version: Huashan,
     socket: u8,
     smu: &S,
     policy: &UsbPolicy,
     resume: bool,
 ) -> Result<(), Error> {
+    let requests = requests(version);
     if let Some(phys) = policy.usb2_phy
         && !phys.iter().all(|p| p.valid())
     {
@@ -211,24 +267,22 @@ pub fn reset<H: FchHw, S: SmuMessages + ?Sized>(
         .iter()
         .for_each(|&r| hide_nbif_function(&smn, r));
     let mut table_had_force_gen1 = false;
-    requests(generation)
-        .iter()
-        .try_for_each(|&(reg, mask, data, group)| {
-            let data = if let Some(i) = OC_MAP.iter().position(|&r| r == reg) {
-                policy.oc_map[i]
-            } else if let Some(override_data) = policy
-                .force_gen1
-                .and_then(|ports| override_force_gen1(reg, mask, ports))
-            {
-                table_had_force_gen1 = true;
-                override_data
-            } else {
-                data
-            };
-            smu.send(USB_CONFIG_UPDATE, &mut [reg, mask, data, group, 0, 0])
-        })?;
+    requests.iter().try_for_each(|&(reg, mask, data, group)| {
+        let data = if let Some(i) = OC_MAP.iter().position(|&r| r == reg) {
+            policy.oc_map[i]
+        } else if let Some(override_data) = policy
+            .force_gen1
+            .and_then(|ports| override_force_gen1(reg, mask, ports))
+        {
+            table_had_force_gen1 = true;
+            override_data
+        } else {
+            data
+        };
+        config_update(smu, reg, mask, data, group)
+    })?;
     if let Some(phys) = policy.usb2_phy {
-        usb2_phy_bases(generation)
+        usb2_phy_bases(version)
             .into_iter()
             .zip(phys)
             .try_for_each(|(base, tune)| {
@@ -260,43 +314,16 @@ pub fn reset<H: FchHw, S: SmuMessages + ?Sized>(
         && !table_had_force_gen1
     {
         for c in 0..2 {
-            smu.send(
-                USB_CONFIG_UPDATE,
-                &mut [
-                    PORT_CONTROL[c],
-                    PORT_CONTROL_FORCE_GEN1_MASK,
-                    u32::from(ports.controller_bits(c)) << 16,
-                    GROUP_CONTAINER,
-                    0,
-                    0,
-                ],
+            program_gen1(
+                smu,
+                PORT_CONTROL[c],
+                PORT_GEN1_BASE[c],
+                2,
+                ports.controller_bits(c),
             )?;
-            for port in 0..2 {
-                let data = if ports.port_enabled(c, port) {
-                    PORT_GEN1_BIT
-                } else {
-                    0
-                };
-                smu.send(
-                    USB_CONFIG_UPDATE,
-                    &mut [
-                        PORT_GEN1_BASE[c] + (port as u32) * PORT_GEN1_STRIDE,
-                        PORT_GEN1_BIT,
-                        data,
-                        GROUP_CONTROLLER,
-                        0,
-                        0,
-                    ],
-                )?;
-            }
         }
     }
-    let done = if resume {
-        USB_S3_RESUME_DONE
-    } else {
-        USB_INIT_DONE
-    };
-    smu.send(done, &mut [0; 6])?;
+    finish(smu, resume)?;
     Ok(())
 }
 
@@ -308,7 +335,7 @@ mod tests {
     #[test]
     fn container_counts_split_masks_by_controller() {
         let hw = fch();
-        let mut policy = UsbPolicy::default_for(Silicon::Ssp, 0);
+        let mut policy = UsbPolicy::default_for(Huashan::Ssp, 0);
         policy.container_counts = Some(ContainerCounts {
             disabled_usb3: Usb3Ports(0b1100),
             disabled_usb2: Usb3Ports(0b0001),
@@ -325,10 +352,10 @@ mod tests {
         let smu = Smu::default();
         reset(
             &hw,
-            Silicon::Ssp,
+            Huashan::Ssp,
             1,
             &smu,
-            &UsbPolicy::default_for(Silicon::Ssp, 1),
+            &UsbPolicy::default_for(Huashan::Ssp, 1),
             false,
         )
         .unwrap();
@@ -347,10 +374,10 @@ mod tests {
         let smu = Smu::default();
         reset(
             &hw,
-            Silicon::Gn,
+            Huashan::Gn,
             0,
             &smu,
-            &UsbPolicy::default_for(Silicon::Gn, 0),
+            &UsbPolicy::default_for(Huashan::Gn, 0),
             true,
         )
         .unwrap();
@@ -370,10 +397,10 @@ mod tests {
         };
         let policy = UsbPolicy {
             usb2_phy: Some([bad; 4]),
-            ..UsbPolicy::default_for(Silicon::Ssp, 0)
+            ..UsbPolicy::default_for(Huashan::Ssp, 0)
         };
         assert_eq!(
-            reset(&hw, Silicon::Ssp, 0, &smu, &policy, false),
+            reset(&hw, Huashan::Ssp, 0, &smu, &policy, false),
             Err(Error::InvalidPhy)
         );
         assert!(smu.0.borrow().is_empty());
@@ -385,9 +412,9 @@ mod tests {
         let smu = Smu::default();
         let policy = UsbPolicy {
             force_gen1: Usb3Ports::from_mask(0b0101),
-            ..UsbPolicy::default_for(Silicon::Gn, 0)
+            ..UsbPolicy::default_for(Huashan::Gn, 0)
         };
-        reset(&hw, Silicon::Gn, 0, &smu, &policy, false).unwrap();
+        reset(&hw, Huashan::Gn, 0, &smu, &policy, false).unwrap();
         let sent = smu.0.borrow();
         // Same 19 messages, no duplicates.
         assert_eq!(sent.len(), 19);
@@ -411,9 +438,9 @@ mod tests {
         let rome_smu = Smu::default();
         let rome_policy = UsbPolicy {
             usb2_phy: Some([Phy2::DEFAULT; 4]),
-            ..UsbPolicy::default_for(Silicon::Ssp, 0)
+            ..UsbPolicy::default_for(Huashan::Ssp, 0)
         };
-        reset(&hw, Silicon::Ssp, 0, &rome_smu, &rome_policy, false).unwrap();
+        reset(&hw, Huashan::Ssp, 0, &rome_smu, &rome_policy, false).unwrap();
         let rome_sent = rome_smu.0.borrow();
         assert_eq!(rome_sent[14].1[0], 0x16f1_c800);
         assert_eq!(rome_sent[16].1[0], 0x16f1_cc00);
@@ -421,9 +448,9 @@ mod tests {
         let milan_smu = Smu::default();
         let milan_policy = UsbPolicy {
             usb2_phy: Some([Phy2::DEFAULT; 4]),
-            ..UsbPolicy::default_for(Silicon::Gn, 0)
+            ..UsbPolicy::default_for(Huashan::Gn, 0)
         };
-        reset(&hw, Silicon::Gn, 0, &milan_smu, &milan_policy, false).unwrap();
+        reset(&hw, Huashan::Gn, 0, &milan_smu, &milan_policy, false).unwrap();
         let milan_sent = milan_smu.0.borrow();
         assert_eq!(milan_sent[22].1[0], 0x16f1_c000);
         assert_eq!(milan_sent[24].1[0], 0x16f1_c400);

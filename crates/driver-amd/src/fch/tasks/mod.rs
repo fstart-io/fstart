@@ -1,6 +1,6 @@
-//! Tasks both FCHs run, with their generation deltas (FCH_SP3 §2–3, §5).
+//! Reset, Env and Late tasks for Taishan/Huashan, with their die deltas.
 //!
-//! Order on the primary FCH (FCH_SP3 §2.1; the same on all generations):
+//! Order on the primary SP3 FCH (FCH_SP3 §2.1):
 //!
 //! 1. PEI reset: [`reset::prelim`], [`reset::ab_bar`], [`crate::fch::spi::reset`],
 //!    [`reset::hw_acpi`], SATA reset (`taishan::die_sata` / `huashan::sata`),
@@ -15,27 +15,21 @@ pub mod env;
 pub mod late;
 pub mod reset;
 
-use crate::cpu::Silicon;
+use super::{Huashan, Sp3};
 use crate::window::Op;
 
-/// A generation whose support is not built in: fail closed.
-#[cold]
-pub(crate) fn not_built(generation: Silicon) -> ! {
-    panic!("FCH: {} support not built", generation.name())
-}
-
-pub(crate) fn acpi_mmio_table(generation: Silicon) -> &'static [Op] {
-    match generation {
-        Silicon::Zp => super::tables::ACPI_MMIO_NAPLES,
-        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => super::tables::ACPI_MMIO_ROME,
-        Silicon::Gn => super::tables::ACPI_MMIO_MILAN,
+pub(crate) fn acpi_mmio_table(version: Sp3) -> &'static [Op] {
+    match version {
+        Sp3::Zp => super::tables::ACPI_MMIO_NAPLES,
+        Sp3::Huashan(Huashan::Ssp) => super::tables::ACPI_MMIO_ROME,
+        Sp3::Huashan(Huashan::Gn) => super::tables::ACPI_MMIO_MILAN,
     }
 }
 
-pub(crate) fn sci_map(generation: Silicon) -> &'static [Op] {
-    match generation {
-        Silicon::Zp => super::tables::SCI_MAP_NAPLES,
-        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => super::tables::SCI_MAP_ROME,
-        Silicon::Gn => super::tables::SCI_MAP_MILAN,
+pub(crate) fn sci_map(version: Sp3) -> &'static [Op] {
+    match version {
+        Sp3::Zp => super::tables::SCI_MAP_NAPLES,
+        Sp3::Huashan(Huashan::Ssp) => super::tables::SCI_MAP_ROME,
+        Sp3::Huashan(Huashan::Gn) => super::tables::SCI_MAP_MILAN,
     }
 }

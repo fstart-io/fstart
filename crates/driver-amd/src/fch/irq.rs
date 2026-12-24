@@ -12,7 +12,7 @@
 use fstart_core::indexed::Indexed;
 use tock_registers::interfaces::{Readable, Writeable};
 
-use crate::cpu::Silicon;
+use crate::fch::{Huashan, Sp3};
 use crate::window::{Reg, Window, indexed};
 
 pub const INDEX: u32 = 0xC00;
@@ -163,11 +163,11 @@ pub fn legacy_defaults<I: Window>(io: &I) {
 }
 
 /// The late-task routes of `generation`, `(index, irq)` in donor order.
-pub const fn routes(generation: Silicon) -> &'static [(u8, u8)] {
-    match generation {
-        Silicon::Zp => crate::fch::tables::PCI_INTR_NAPLES,
-        Silicon::Ssp | Silicon::Mts | Silicon::Vmr => crate::fch::tables::PCI_INTR_ROME,
-        Silicon::Gn => crate::fch::tables::PCI_INTR_MILAN,
+pub const fn routes(version: Sp3) -> &'static [(u8, u8)] {
+    match version {
+        Sp3::Zp => crate::fch::tables::PCI_INTR_NAPLES,
+        Sp3::Huashan(Huashan::Ssp) => crate::fch::tables::PCI_INTR_ROME,
+        Sp3::Huashan(Huashan::Gn) => crate::fch::tables::PCI_INTR_MILAN,
     }
 }
 
@@ -258,9 +258,15 @@ mod tests {
         let get = |g, i| routes(g).iter().find(|r| r.0 == i).unwrap().1;
         // FCH_SP3 §3.3 table.
         let f = [0xf2, 0xf3, 0xf4, 0xf5, 0xf8, 0xf9];
-        let naples: Vec<_> = f.iter().map(|&i| get(Silicon::Zp, i)).collect();
-        let rome: Vec<_> = f.iter().map(|&i| get(Silicon::Ssp, i)).collect();
-        let milan: Vec<_> = f.iter().map(|&i| get(Silicon::Gn, i)).collect();
+        let naples: Vec<_> = f.iter().map(|&i| get(Sp3::Zp, i)).collect();
+        let rome: Vec<_> = f
+            .iter()
+            .map(|&i| get(Sp3::Huashan(Huashan::Ssp), i))
+            .collect();
+        let milan: Vec<_> = f
+            .iter()
+            .map(|&i| get(Sp3::Huashan(Huashan::Gn), i))
+            .collect();
         assert_eq!(naples, [0x0c, 0x0d, 0x04, 0x03, 0x04, 0x03]);
         assert_eq!(rome, [0x04, 0x06, 0x03, 0x04, 0x05, 0x0c]);
         assert_eq!(milan, [0x04, 0x06, 0x03, 0x04, 0x03, 0x04]);

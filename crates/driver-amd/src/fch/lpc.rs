@@ -3,7 +3,7 @@
 //! decode, wide I/O windows, SPI BAR, and its reset/env tasks (FCH_SP3
 //! §3.1 af42, §3.2 af52).
 use super::FchHw;
-use crate::cpu::Silicon;
+use crate::fch::Sp3;
 use crate::window::{At, Window, update};
 use fstart_pci::PciAddress;
 use tock_registers::{
@@ -89,7 +89,12 @@ register_bitfields![u8,
         VW_ROM_SHARING_EN OFFSET(3) NUMBITS(1) [],
         EXT_ROM_SHARING_EN OFFSET(4) NUMBITS(1) []
     ],
-    /// The vendor's bits of single bytes: D14F3x78, 0x7C, 0xBA, 0xBB, 0xD1.
+    /// D14F3x7C, 8 bits: low byte of FCH::ITF::LPC::TPM.
+    pub TpmDecode [
+        TPM12 OFFSET(0) NUMBITS(1) [],
+        LEGACY OFFSET(2) NUMBITS(1) []
+    ],
+    /// The vendor's bits of single bytes: D14F3x78, 0xBA, 0xBB, 0xD1.
     pub Bits [
         B0 OFFSET(0) NUMBITS(1) [],
         B1 OFFSET(1) NUMBITS(1) [],
@@ -110,7 +115,7 @@ pub const WIDEIO_GENERIC_PORT: At<u32, WideIoBase::Register> = At::new(0x64);
 pub const R6C: At<u8> = At::new(0x6c);
 pub const ALT_WIDEIO: At<u32, AltWideIo::Register> = At::new(0x74);
 pub const MISC_CONTROL: At<u8, Bits::Register> = At::new(0x78);
-pub const R7C: At<u8, Bits::Register> = At::new(0x7c);
+pub const TPM_DECODE: At<u8, TpmDecode::Register> = At::new(0x7c);
 pub const WIDEIO2_GENERIC_PORT: At<u32, WideIoBase::Register> = At::new(0x90);
 pub const SPI_BASE_ADDRESS: At<u32, SpiBase::Register> = At::new(0xa0);
 pub const RA4: At<u32, LpcA4::Register> = At::new(0xa4);
@@ -203,30 +208,44 @@ pub fn enable_io_decode(
 }
 
 /// PEI reset task af42.
-pub fn reset<H: FchHw>(fch: &H, generation: Silicon) {
+pub fn reset<H: FchHw>(fch: &H, version: Sp3) {
     let lpc = fch.lpc();
-    update::<u32, _>(&lpc, R6C.offset, 0xff, 0);
+    prepare_reset(&lpc);
     lpc.write8(IO_MEM_DECODE.offset, 0x07);
-    if generation == Silicon::Zp {
-        lpc.write8(R7C.offset, 0x05);
+    if version == Sp3::Zp {
+        lpc.at(TPM_DECODE)
+            .write(TpmDecode::TPM12::SET + TpmDecode::LEGACY::SET);
         update::<u8, _>(&lpc, ROM_DMA_CONTROL_BYTE.offset, 0, 0xe0);
     }
-    update::<u8, _>(&lpc, RA4.offset, 0, 0x01);
-    // D14F3xD1: bit 5 then bit 6 (FCH::ITF::LPC::ClkCntrl[14:13] =
-    // LPCCLK0/1 enable), two writes as in the donor.
-    update::<u8, _>(&lpc, CLOCK_CONTROL_BYTE1.offset, 0, 0x20);
-    update::<u8, _>(&lpc, CLOCK_CONTROL_BYTE1.offset, 0, 0x40);
-    lpc.at(IO_PORT_DECODE).set(RESET_PORT_DECODE);
+    finish_reset(&lpc, true, true, RESET_PORT_DECODE);
+}
+
+pub(crate) fn prepare_reset(lpc: &impl Window) {
+    update::<u32, _>(lpc, R6C.offset, 0xff, 0);
+}
+
+pub(crate) fn finish_reset(lpc: &impl Window, clock0: bool, clock1: bool, ranges: u32) {
+    lpc.at(RA4_BYTE).modify(Bits::B0::SET);
+    // LPCCLK0/1 enable, two writes as in the donor.
+    lpc.at(CLOCK_CONTROL_BYTE1)
+        .modify(Bits::B5.val(clock0.into()));
+    lpc.at(CLOCK_CONTROL_BYTE1)
+        .modify(Bits::B6.val(clock1.into()));
+    lpc.at(IO_PORT_DECODE).set(ranges);
 }
 
 /// DXE env task af52 (LPC part). The ZP JEDEC-ID read and EFS rewrite of
 /// af53 (FCH_SP3 §3.2) are not ported: they serve AGESA's flash-part
 /// override, not the FCH.
-pub fn env<H: FchHw>(fch: &H, generation: Silicon) {
+pub fn env<H: FchHw>(fch: &H, version: Sp3) {
+    program_env(fch, version == Sp3::Zp);
+}
+
+pub(crate) fn program_env(fch: &impl FchHw, reset_io_mem_decode: bool) {
     let lpc = fch.lpc();
     // D14F3x40[LegacyDmaEnable].
     update::<u8, _>(&lpc, PCI_CONTROL.offset, 0, 0x04);
-    if generation == Silicon::Zp {
+    if reset_io_mem_decode {
         lpc.write8(IO_MEM_DECODE.offset, 0x07);
     }
     // D14F3x78[1:0]: NoHog off.
@@ -281,7 +300,7 @@ mod model_tests {
             .borrow_mut()
             .config
             .insert((0, 0x14, 3, 0x48), 0x0000_ff04);
-        reset(&hw, Silicon::Ssp);
+        reset(&hw, Sp3::Huashan(crate::fch::Huashan::Ssp));
         assert_eq!(cfg(&hw.pci, 0x6c), 0xffff_ff00);
         assert_eq!(cfg(&hw.pci, 0x48), 0x0000_ff07);
         assert_eq!(cfg(&hw.pci, 0x44), RESET_PORT_DECODE);

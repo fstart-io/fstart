@@ -63,7 +63,6 @@ pub fn prepare_lpc(fch: &impl FchHw) -> Result<(), Error> {
 /// SMBus registers of the SMBus and ASF controllers.
 const SMB_HOST_STATUS: u32 = 0x00;
 const SMB_SLAVE_STATUS: u32 = 0x01;
-const SMB_TIMING: u32 = 0x0e;
 /// Native nominal 400-kHz divider 41 (66MHz/(400kHz*4), integer truncation).
 const SMB_SPEED_400KHZ: u8 = 41;
 
@@ -80,9 +79,7 @@ pub fn initialize_smbus(fch: &impl FchHw) -> Result<(), Error> {
             + Decode::SMBUS_ASF_IO::SET,
     );
     fch.acpi().at(PM_DECODE).set(decode.get());
-    fch.acpi()
-        .at(smbus::at::<u8, ()>(SMB_TIMING))
-        .set(SMB_SPEED_400KHZ);
+    super::smbus::set_clock_divider(fch.acpi(), SMB_SPEED_400KHZ);
     for (offset, clear) in [(SMB_HOST_STATUS, 0xff), (SMB_SLAVE_STATUS, 0x1f)] {
         fch.acpi().at(smbus::at::<u8, ()>(offset)).set(clear);
     }
