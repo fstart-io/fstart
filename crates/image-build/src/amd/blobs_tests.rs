@@ -206,6 +206,7 @@ fn vendor_tables() -> (SocBlobs, BoardBlobs) {
         vendor_image: None,
         vbios: vec![VbiosFile {
             vendor: 0x1002,
+            image_device: None,
             device: 0x15dd,
             file: "vbios/rv2.bin".into(),
         }],

@@ -18,6 +18,7 @@ pub mod halved_flash;
 pub mod levels;
 pub mod psp_app;
 pub mod reset;
+pub mod uefi;
 pub mod vendor;
 
 use fstart_amdfw_format::{

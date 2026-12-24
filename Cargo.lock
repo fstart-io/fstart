@@ -976,6 +976,7 @@ name = "fstart-board-gmktec-k11"
 version = "0.1.0"
 dependencies = [
  "fstart-driver-amd",
+ "fstart-driver-hda",
  "fstart-driver-uart",
  "fstart-log",
  "fstart-platform-amd",
@@ -1795,6 +1796,7 @@ dependencies = [
  "getrandom 0.2.17",
  "heapless",
  "iced-x86",
+ "lzma-rust2",
  "miniz_oxide",
  "object 0.37.3",
  "p384",
