@@ -151,6 +151,7 @@ pub trait Registers {
     fn write32(&mut self, offset: u16, value: u32);
     fn read16(&mut self, offset: u16) -> u16;
     fn write16(&mut self, offset: u16, value: u16);
+    fn read8(&mut self, offset: u16) -> u8;
     fn write8(&mut self, offset: u16, value: u8);
 }
 const COMPLETE: u32 = 1 << 28;
@@ -321,6 +322,70 @@ fn channel(
     }
     Err(Error::ChannelTimeout)
 }
+/// Open an I/O range on an already-trained eSPI link without resetting the
+/// controller or disturbing existing decodes, for boards whose APCB brings up
+/// the eSPI slave.
+pub fn open_io_window(
+    r: &mut impl Registers,
+    controller: Generation,
+    range: IoRange,
+) -> Result<(), Error> {
+    if range.size == 0 || u32::from(range.base) + u32::from(range.size) > 65536 {
+        return Err(Error::Window);
+    }
+    let std = match (range.base, range.size) {
+        (0x80, 1) => Some(DecodeEnable::PORT80::SET),
+        (0x60 | 0x64, 1) => Some(DecodeEnable::KEYBOARD::SET),
+        (0x2e, 2) | (0x2e | 0x2f, 1) => Some(DecodeEnable::SUPERIO::SET),
+        _ => None,
+    };
+    if let Some(enable) = std {
+        return update(r, DECODE_ENABLE, 0, enable.value);
+    }
+    let decode = match controller {
+        Generation::Sandstone => u32::from(r.read16(DECODE_ENABLE)),
+        Generation::Tacoma => r.read32(DECODE_ENABLE),
+    };
+    if decode == u32::MAX {
+        return Err(Error::Unavailable);
+    }
+    let mut base = u32::from(range.base);
+    let mut remaining = range.size;
+    let mut current_decode = decode;
+    while remaining != 0 {
+        let chunk = remaining.min(256);
+        let mut matched = None;
+        let mut free = None;
+        for n in 0..controller.io_windows() {
+            let win = Window::at(n);
+            let enabled = current_decode & win.enable.value != 0;
+            if enabled {
+                if u32::from(r.read16(win.base)) == base {
+                    matched = Some((n, win));
+                    break;
+                }
+            } else if free.is_none() {
+                free = Some(win);
+            }
+        }
+        if let Some((_, win)) = matched {
+            let existing = u16::from(r.read8(win.size)).saturating_add(1);
+            if existing < chunk {
+                r.write8(win.size, (chunk - 1) as u8);
+            }
+        } else {
+            let win = free.ok_or(Error::Window)?;
+            r.write16(win.base, base as u16);
+            r.write8(win.size, (chunk - 1) as u8);
+            update(r, DECODE_ENABLE, 0, win.enable.value)?;
+            current_decode |= win.enable.value;
+        }
+        remaining -= chunk;
+        base += u32::from(chunk);
+    }
+    Ok(())
+}
+
 /// Cold connection setup. Board eSPI GPIOs and SPI BAR must be ready first.
 /// Any submission error requires stop/reset, never partial setup/retry. Do not
 /// reset an already-active PSP/EC connection merely to rediscover CBI facts.
@@ -474,6 +539,9 @@ impl Registers for Native {
     }
     fn write16(&mut self, offset: u16, value: u16) {
         self.register16(offset).set(value);
+    }
+    fn read8(&mut self, offset: u16) -> u8 {
+        self.register8(offset).get()
     }
     fn write8(&mut self, offset: u16, value: u8) {
         self.register8(offset).set(value);

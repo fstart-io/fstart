@@ -76,6 +76,9 @@ impl Registers for Model {
         self.writes.push((offset, u32::from(value), 16));
         self.regs.insert(offset, u32::from(value));
     }
+    fn read8(&mut self, offset: u16) -> u8 {
+        self.read32(offset) as u8
+    }
     fn write8(&mut self, offset: u16, value: u8) {
         self.writes.push((offset, u32::from(value), 8));
         self.regs.insert(offset, u32::from(value));
