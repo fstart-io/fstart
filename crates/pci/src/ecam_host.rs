@@ -606,8 +606,14 @@ fn faces_downstream(flags: PcieFlags) -> bool {
 // -----------------------------------------------------------------------
 
 /// Functions of all the root bridges of one allocator: two SP3 sockets have
-/// about 160.
-const MAX_PCI_DEVICES: usize = 256;
+/// about 160, two Skylake-SP sockets 430, most of them the processors' own.
+/// The allocator lives on the stack and takes 350 bytes for each, so only
+/// platforms with the stack for it ask for the larger table.
+const MAX_PCI_DEVICES: usize = if cfg!(feature = "many-functions") {
+    512
+} else {
+    256
+};
 
 /// One root bridge: its buses in the ECAM and its allocation pools.
 #[derive(Clone, Copy)]
@@ -1731,7 +1737,8 @@ impl PciEcam {
                     }
 
                     if self.devices.push(pci_dev).is_err() {
-                        return Err(PciEcamError::ConfigError);
+                        fstart_log::error!("pci: more than {} functions", MAX_PCI_DEVICES);
+                        return Err(PciEcamError::ResourceRangeLimit);
                     }
                     if matches!(mode, Scan::ConfigOnly(_)) {
                         fstart_log::info!("pci: config-only metadata stored");
