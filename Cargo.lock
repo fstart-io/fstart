@@ -1051,6 +1051,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-intel-adlrvp-p"
+version = "0.1.0"
+dependencies = [
+ "fstart-arch",
+ "fstart-core",
+ "fstart-driver-intel",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-intel",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-board-intel-d510mo"
 version = "0.1.0"
 dependencies = [
@@ -1086,6 +1099,19 @@ name = "fstart-board-intel-minnowmax"
 version = "0.1.0"
 dependencies = [
  "fstart-acpi",
+ "fstart-core",
+ "fstart-driver-intel",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-intel",
+ "ufmt",
+]
+
+[[package]]
+name = "fstart-board-intel-rpls-rvp"
+version = "0.1.0"
+dependencies = [
+ "fstart-arch",
  "fstart-core",
  "fstart-driver-intel",
  "fstart-driver-uart",
