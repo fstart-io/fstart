@@ -2,7 +2,7 @@
 //! that CrabEFI and crabios share.
 
 use crabefi_drivers::platform::MAX_ECAM_REGIONS;
-pub use crabefi_drivers::platform::PciEcamRegion;
+pub use crabefi_drivers::platform::{EcamReadWidth, PciEcamRegion};
 pub use crabefi_memmap::{MemoryRegion, RegionType as MemoryType};
 pub use crabefi_ui::FramebufferConfig;
 
@@ -34,14 +34,15 @@ pub const fn e820_type(kind: u32) -> MemoryType {
 }
 
 /// The memory a linked-in payload shares with the stage it runs in: the
-/// stage's initialized image/rodata, copied data, BSS, heap and stack,
-/// page aligned; unused entries are empty.
+/// stage's initialized image/rodata, copied data, BSS, the translation tables
+/// of an AArch64 stage, heap and stack, page aligned; unused entries are
+/// empty.
 ///
 /// Each live area is reported individually: merging them into one span (e.g.
 /// BSS start through stack top) would swallow the idle RAM between heap and
 /// stack and starve loaders (GRUB aborts when it cannot satisfy its
 /// allocations below 4 GiB).
-pub(crate) fn live_ranges() -> [Range; 5] {
+pub(crate) fn live_ranges() -> [Range; 6] {
     unsafe extern "C" {
         static _text_start: u8;
         static _binary_end: u8;
@@ -54,6 +55,19 @@ pub(crate) fn live_ranges() -> [Range; 5] {
         static _stack_bottom: u8;
         static _stack_top: u8;
     }
+    #[cfg(target_arch = "aarch64")]
+    let page_tables = {
+        unsafe extern "C" {
+            static _page_tables_start: u8;
+            static _page_tables_end: u8;
+        }
+        (
+            core::ptr::addr_of!(_page_tables_start) as u64,
+            core::ptr::addr_of!(_page_tables_end) as u64,
+        )
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let page_tables = (0, 0);
     let heap_base = core::ptr::addr_of!(_FSTART_HEAP) as u64;
     // SAFETY: linker-emitted pointer-sized constant holding the heap size.
     let heap_size = unsafe { core::ptr::read(core::ptr::addr_of!(_FSTART_HEAP_SIZE)) } as u64;
@@ -70,6 +84,7 @@ pub(crate) fn live_ranges() -> [Range; 5] {
             core::ptr::addr_of!(_bss_start) as u64,
             core::ptr::addr_of!(_bss_end) as u64,
         ),
+        page_tables,
         (heap_base, heap_base.saturating_add(heap_size)),
         (
             core::ptr::addr_of!(_stack_bottom) as u64,
@@ -118,6 +133,7 @@ const fn ecam(root: PciRootInfo) -> PciEcamRegion {
         segment: root.segment,
         bus_start: root.bus_start,
         bus_end: root.bus_end,
+        read_width: EcamReadWidth::Native,
     }
 }
 

@@ -186,7 +186,7 @@ dependencies = [
 [[package]]
 name = "crabefi-efi-types"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
 dependencies = [
  "zerocopy",
 ]
@@ -194,7 +194,7 @@ dependencies = [
 [[package]]
 name = "crabefi-hw"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
 dependencies = [
  "embedded-hal",
  "tock-registers",
@@ -203,7 +203,7 @@ dependencies = [
 [[package]]
 name = "crabefi-pkcs7"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=223a655fd0a9721cd657ef299c4b4f73dfde8ca8#223a655fd0a9721cd657ef299c4b4f73dfde8ca8"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
 dependencies = [
  "sha2",
 ]
