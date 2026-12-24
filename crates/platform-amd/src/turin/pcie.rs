@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Single-socket Brh cold PCIe: discover the actual NBIO/wrappers through
+//! Per-socket Brh cold PCIe: discover the actual NBIO/wrappers through
 //! DF's routed PCI buses, then drive the retained MPIO controller. Board
 //! wiring and FCH PERST policy are supplied by the caller.
 use core::num::NonZeroU32;
@@ -37,12 +37,13 @@ pub struct Link {
     pub end: u8,
     pub bridge: PciAddress,
     pub trained: bool,
+    pub status: u32,
 }
 
 #[inline]
-fn discover(roots: &[Root]) -> Result<(Vec<Nbio, 8>, Vec<Wrapper, 24>), &'static str> {
-    // SAFETY: BSP owns DF node 0 during cold PCIe discovery.
-    let df = unsafe { fstart_driver_amd::df::v4::Df::new(GlobalEcam, 0) };
+fn discover(socket: u8, roots: &[Root]) -> Result<(Vec<Nbio, 8>, Vec<Wrapper, 24>), &'static str> {
+    // SAFETY: BSP owns DF node `socket` during cold PCIe discovery.
+    let df = unsafe { fstart_driver_amd::df::v4::Df::new(GlobalEcam, socket) };
     let large =
         fstart_driver_amd::df::brh::is_large_package(&df).ok_or("Brh PCIe package selector")?;
     let mut nbios: Vec<Nbio, 8> = Vec::new();
@@ -75,7 +76,8 @@ fn discover(roots: &[Root]) -> Result<(Vec<Nbio, 8>, Vec<Wrapper, 24>), &'static
             .map_err(|_| "Brh wrapper count")?;
         nbios.push(Nbio { rb, bus }).map_err(|_| "Brh NBIO count")?;
         fstart_log::info!(
-            "turin: DF IOS {} → MPIO RB {} bus {:#x}, {} wrappers",
+            "turin: S{} DF IOS {} → MPIO RB {} bus {:#x}, {} wrappers",
+            socket,
             root.ordinal,
             rb,
             bus,
@@ -85,10 +87,7 @@ fn discover(roots: &[Root]) -> Result<(Vec<Nbio, 8>, Vec<Wrapper, 24>), &'static
     Ok((nbios, wrappers))
 }
 
-/// One cold-boot attempt. A failed request is fatal to this boot: DMA
-/// memory belongs to firmware until reset and no command is retried. For
-/// 1P the donor uses one ASK group, issued to the first silicon handle;
-/// connector discovery uses the bus-zero SMN path separately.
+/// One cold-boot attempt on socket 0.
 #[inline]
 pub async fn train(
     roots: &[Root],
@@ -97,7 +96,21 @@ pub async fn train(
     timer: &dyn Timer,
     release_perst: impl FnOnce() -> bool,
 ) -> Result<Vec<Link, PORTS>, &'static str> {
-    let (nbios, wrappers) = discover(roots)?;
+    train_socket(0, roots, lanes, early_cores, timer, release_perst).await
+}
+
+/// One cold-boot attempt on `socket`. A failed request is fatal to this boot:
+/// DMA memory belongs to firmware until reset and no command is retried.
+#[inline]
+pub async fn train_socket(
+    socket: u8,
+    roots: &[Root],
+    lanes: crate::rs::Lanes<'_>,
+    early_cores: &[u8],
+    timer: &dyn Timer,
+    release_perst: impl FnOnce() -> bool,
+) -> Result<Vec<Link, PORTS>, &'static str> {
+    let (nbios, wrappers) = discover(socket, roots)?;
     let command_bus = nbios.first().ok_or("Brh PCIe no roots")?.bus;
     let mut inherited = [[0; 17]; 8];
     for root in &nbios {
@@ -240,6 +253,7 @@ pub async fn train(
                 end: port.end,
                 bridge: EcamDevice::from_devfn(node.bus, b.devfn).address(),
                 trained: asks[b.ask].status().read(Status::STATE) == ports::TRAINED,
+                status: asks[b.ask].status().get(),
             })
             .map_err(|_| "Brh PCIe link count")?;
     }
@@ -253,42 +267,11 @@ pub async fn train(
     // lets PCI enumeration issue Type-0 config reads down dead links, which
     // triggers a PCIe completion-timeout sync flood on Brh.
     for n in &nbios {
-        // SAFETY: bus from a validated root, BSP still owns its SMN pair.
-        let smn = unsafe { Smn::on_bus(GlobalEcam, n.bus) };
-        let count = ports::slots(n.rb).ok_or("Brh bridge count")?;
-        for (logical, &devfn) in ports::NATIVE_DEVFNS[..count].iter().enumerate() {
-            let logical = logical as u8;
-            if trained
+        hide_inactive_on(0, n.bus, n.rb, |logical| {
+            trained
                 .iter()
                 .any(|b| b.ios == n.rb && b.logical_bridge == logical)
-            {
-                continue;
-            }
-            let pci = EcamDevice::from_devfn(n.bus, devfn);
-            let active = pci.vendor_id() == 0x1022
-                && pci.read16(0x0a) == 0x0604
-                && pci.find_capability(PCI_CAP_ID_PCIE).is_some_and(|cap| {
-                    use fstart_pci::config::PCI_EXPRESS_LINK_STATUS as LinkStatus;
-                    tock_registers::LocalRegisterCopy::<u16, LinkStatus::Register>::new(
-                        pci.read16(cap + PCI_EXP_LNKSTA),
-                    )
-                    .is_set(LinkStatus::DLL_ACTIVE)
-                });
-            if active {
-                fstart_log::info!(
-                    "turin: keeping active ABL bridge {:02x}:{:02x}.{} (RB {} logical {})",
-                    n.bus,
-                    devfn >> 3,
-                    devfn & 7,
-                    n.rb,
-                    logical
-                );
-            }
-            ports::set_visible(&smn, n.rb, logical, active).map_err(|_| "Brh bridge visibility")?;
-        }
-        if n.rb < 4 {
-            ports::hide_pcie6(&smn, n.rb).map_err(|_| "Brh PCIe6 bridges")?;
-        }
+        })?;
     }
     // Apply visibility and requester IDs to submitted links.
     for (binding, link) in trained.iter().zip(&links) {
@@ -317,4 +300,60 @@ pub async fn train(
         }
     }
     Ok(links)
+}
+
+/// Hide inactive native and PCIe6 root ports on untrained peer-socket roots so
+/// dead bridges do not exhaust each root's bus range or trigger completion
+/// timeouts during PCI enumeration. Any active ABL-trained bridge stays visible.
+pub fn hide_inactive(roots: &[Root]) -> Result<(), &'static str> {
+    for root in roots {
+        let segment = u16::from(root.route.segment);
+        let bus = root.route.buses.base;
+        let rb = fstart_driver_amd::nbio::brh::root_bridge_index_at(segment, bus)
+            .ok_or("Brh PCIe root index")?;
+        hide_inactive_on(segment, bus, rb, |_| false)?;
+    }
+    Ok(())
+}
+
+fn hide_inactive_on(
+    segment: u16,
+    bus: u8,
+    rb: u8,
+    skip: impl Fn(u8) -> bool,
+) -> Result<(), &'static str> {
+    // SAFETY: bus from a validated DF root, BSP exclusively owns its SMN pair.
+    let smn = unsafe { Smn::on_root(GlobalEcam, PciAddress::new(segment, bus, 0, 0)) };
+    let count = ports::slots(rb).ok_or("Brh bridge count")?;
+    for (logical, &devfn) in ports::NATIVE_DEVFNS[..count].iter().enumerate() {
+        let logical = logical as u8;
+        if skip(logical) {
+            continue;
+        }
+        let pci = EcamDevice::new_address(PciAddress::new(segment, bus, devfn >> 3, devfn & 7));
+        let active = pci.vendor_id() == 0x1022
+            && pci.read16(0x0a) == 0x0604
+            && pci.find_capability(PCI_CAP_ID_PCIE).is_some_and(|cap| {
+                use fstart_pci::config::PCI_EXPRESS_LINK_STATUS as LinkStatus;
+                tock_registers::LocalRegisterCopy::<u16, LinkStatus::Register>::new(
+                    pci.read16(cap + PCI_EXP_LNKSTA),
+                )
+                .is_set(LinkStatus::DLL_ACTIVE)
+            });
+        if active {
+            fstart_log::info!(
+                "turin: keeping active ABL bridge {:02x}:{:02x}.{} (RB {} logical {})",
+                bus,
+                devfn >> 3,
+                devfn & 7,
+                rb,
+                logical
+            );
+        }
+        ports::set_visible(&smn, rb, logical, active).map_err(|_| "Brh bridge visibility")?;
+    }
+    if rb < 4 {
+        ports::hide_pcie6(&smn, rb).map_err(|_| "Brh PCIe6 bridges")?;
+    }
+    Ok(())
 }
