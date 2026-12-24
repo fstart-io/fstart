@@ -3,7 +3,7 @@
 //!
 //! The linker script of a bootblock that gets its cache-as-RAM from FSP-T
 //! points the reset entry's `_car_entry` here and gives the component's
-//! address as `_fsp_t_base`. The platform provides the component's
+//! address as `_fsp_t_base`. The bootblock provides the component's
 //! configuration, in flash, as the symbol `_fsp_t_upd`. Other bootblocks
 //! reference none of this and drop it.
 

@@ -41,6 +41,8 @@ pub mod skylake_sp;
 pub mod southbridge;
 pub mod sunrise_point;
 pub mod txt;
+#[cfg(target_arch = "x86_64")]
+pub mod xeon_sp;
 
 /// Boot condition selected before DRAM initialization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
