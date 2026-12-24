@@ -431,7 +431,7 @@ impl crate::IntelPlatformConfig for Gm45Ich9Platform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
     #[cfg(feature = "bundle")]
     use crate::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
     use fstart_driver_intel::gm45::IntelGm45;
@@ -443,9 +443,20 @@ mod stage {
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
-        const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelGm45;
         type Southbridge = IntelIch9;
+        fn train_memory(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        }
+    }
+
+    impl<C: crate::legacy_cpu::LegacyCpu> IntelRamstagePlatform for Gm45Ich9<C> {
+        const RESUME_DISPLAY_INIT: bool = false;
         #[cfg(feature = "bundle")]
         type Cpu = C::Driver;
         #[cfg(feature = "bundle")]

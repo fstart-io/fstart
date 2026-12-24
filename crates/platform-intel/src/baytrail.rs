@@ -243,26 +243,16 @@ impl crate::IntelPlatformConfig for BaytrailPlatform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
     use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
 
     impl IntelEarlyPlatform for Baytrail {
-        const RESUME_DISPLAY_INIT: bool = false;
-
         fn reset_failed_postcar_resume() -> ! {
             BaytrailSouth::reset_failed_resume()
         }
 
         type Northbridge = BaytrailNorth;
         type Southbridge = BaytrailSouth;
-        type Cpu = fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            _northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            Self::Cpu::new(microcode)
-        }
 
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORK: crate::memory_cache::TrainingWorkspace<
@@ -276,6 +266,26 @@ mod stage {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();
             LOG.take()
+        }
+        fn train_memory(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        }
+    }
+
+    impl IntelRamstagePlatform for Baytrail {
+        const RESUME_DISPLAY_INIT: bool = false;
+        type Cpu = fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
+        fn cpu_driver(
+            microcode: Option<&'static [u8]>,
+            _northbridge: &Self::Northbridge,
+            _southbridge: &Self::Southbridge,
+        ) -> Self::Cpu {
+            Self::Cpu::new(microcode)
         }
     }
 

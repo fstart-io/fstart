@@ -28,7 +28,8 @@ extern crate alloc;
 
 use crate::boot::{install_intel_load_policy, mount_intel_ffs};
 use crate::{
-    IntelBoard, IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig, layout,
+    IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig, IntelRamstageBoard,
+    IntelRamstagePlatform, layout,
 };
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -66,13 +67,13 @@ pub struct Resume;
 pub struct Ready;
 
 /// Which way the boot ends, decided once the hardware is up.
-pub enum Path<B: IntelBoard> {
+pub enum Path<B: IntelRamstageBoard> {
     Cold(Ramstage<B, Cold>),
     Resume(Ramstage<B, Resume>),
 }
 
 /// The ramstage of an Intel board, in phase `S`.
-pub struct Ramstage<B: IntelBoard, S = Entered> {
+pub struct Ramstage<B: IntelRamstageBoard, S = Entered> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
     /// Constructed when the ramstage reaches bus scanning.
@@ -106,7 +107,7 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     _state: PhantomData<(B, S)>,
 }
 
-impl<B: IntelBoard, S> Ramstage<B, S> {
+impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
     fn into<T>(self) -> Ramstage<B, T> {
         Ramstage {
             northbridge: self.northbridge,
@@ -246,7 +247,7 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Entered> {
+impl<B: IntelRamstageBoard> Ramstage<B, Entered> {
     /// Reopen the store, recover the boot path from the postcar stash,
     /// publish the verified boot context and open the chipset decode the
     /// console needs.
@@ -380,7 +381,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Console> {
+impl<B: IntelRamstageBoard> Ramstage<B, Console> {
     /// Rebuild the memory map from the chipset (DRAM was trained by the
     /// bootblock), cache it, reserve the firmware's own windows and commit a
     /// pending memory-training record.
@@ -465,7 +466,7 @@ impl<B: IntelBoard> Ramstage<B, Console> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, MemoryMap> {
+impl<B: IntelRamstageBoard> Ramstage<B, MemoryMap> {
     /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
     /// then switch to the final page tables and cache policy.
     pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
@@ -542,7 +543,7 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Enumerated> {
+impl<B: IntelRamstageBoard> Ramstage<B, Enumerated> {
     /// Program the chipset's devices.
     pub fn init_chipset(mut self) -> Ramstage<B, Chipset> {
         self.phase(fstart_timestamp::id::INIT_DEVICES, |rs| {
@@ -606,7 +607,7 @@ impl<B: IntelBoard> Ramstage<B, Enumerated> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Chipset> {
+impl<B: IntelRamstageBoard> Ramstage<B, Chipset> {
     /// Probe a discrete LPC/MMIO TIS TPM at [`fstart_driver_tpm::tis::BASE`],
     /// enforce S3 population retention in `TPM_STATE`, and run `Startup(Clear)`
     /// or `Startup(State)`.
@@ -729,7 +730,7 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Cpus> {
+impl<B: IntelRamstageBoard> Ramstage<B, Cpus> {
     /// Cache the boot media and set up what later phases read from it. The
     /// FFS itself has been mounted and verified since entry.
     pub fn verify_boot_media(mut self) -> Ramstage<B, Verified> {
@@ -750,7 +751,7 @@ impl<B: IntelBoard> Ramstage<B, Cpus> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Verified> {
+impl<B: IntelRamstageBoard> Ramstage<B, Verified> {
     /// The graphics OpRegion and modeset read the VBT out of the verified
     /// boot media. On S3 resume the platform decides: chipsets whose OS
     /// driver restores the screen skip the modeset.
@@ -777,7 +778,7 @@ impl<B: IntelBoard> Ramstage<B, Verified> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Displayed> {
+impl<B: IntelRamstageBoard> Ramstage<B, Displayed> {
     /// POST an optional discrete display through the shared VBIOS executor.
     /// The board supplies its vendor and existing ACPI companion scope. Assets
     /// are authenticated FFS files named `pciVVVV,DDDD.rom`. An absent GPU or
@@ -844,7 +845,7 @@ impl<B: IntelBoard> Ramstage<B, Displayed> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Cold> {
+impl<B: IntelRamstageBoard> Ramstage<B, Cold> {
     /// Build ACPI and SMBIOS from the chipset, the board's `identity` and the
     /// board's ACPI device, then seal the store. The board finds the chipset
     /// devices it attaches to through its platform's
@@ -982,7 +983,7 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Resume> {
+impl<B: IntelRamstageBoard> Ramstage<B, Resume> {
     /// Recover the OS wake vector from the surviving FACS. The suspended OS
     /// owns the live tables; rebuilding them would overwrite its memory.
     pub fn keep_tables(mut self) -> Ramstage<B, Ready> {
@@ -1010,7 +1011,7 @@ impl<B: IntelBoard> Ramstage<B, Resume> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, Ready> {
+impl<B: IntelRamstageBoard> Ramstage<B, Ready> {
     /// Lock down the chipset, quiesce the CPUs and leave: to the OS wake
     /// vector on S3 resume, to the payload otherwise.
     pub fn boot(mut self) -> ! {
@@ -1142,7 +1143,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
 }
 
 #[cfg(feature = "payload-uefi-basic")]
-fn open_variable_storage<B: IntelBoard>(
+fn open_variable_storage<B: IntelRamstageBoard>(
     relative_offset: u32,
 ) -> Option<
     fstart_payload::crabefi::settings::FlashStorage<
@@ -1187,7 +1188,7 @@ fn open_variable_storage<B: IntelBoard>(
     ))
 }
 
-fn init_mp<P: IntelEarlyPlatform>(
+fn init_mp<P: IntelRamstagePlatform>(
     northbridge: &P::Northbridge,
     southbridge: &P::Southbridge,
     max_cpus: u16,
