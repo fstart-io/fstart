@@ -96,7 +96,17 @@ impl Efs {
                 self.spi_read_mode = mode;
                 self.spi_speed = speed;
             }
-            BiosDirectorySlot::Family17hModel30 | BiosDirectorySlot::Family19h => {
+            BiosDirectorySlot::Family17hModel30 => {
+                self.spi_read_mode_f17_30 = mode;
+                self.spi_speed_f17_30 = speed;
+            }
+            BiosDirectorySlot::Family19h => {
+                // Family 19h/1Ah SP5 platforms (Milan, Siena, Genoa, Turin)
+                // read the Family 15h 60h-6Fh mode/speed bytes as well as the
+                // Family 17h 00h-2Fh read-mode and 30h-3Fh mode/speed bytes.
+                self.spi_read_mode_f15_60 = mode;
+                self.spi_speed_f15_60 = speed;
+                self.spi_read_mode = mode;
                 self.spi_read_mode_f17_30 = mode;
                 self.spi_speed_f17_30 = speed;
             }
