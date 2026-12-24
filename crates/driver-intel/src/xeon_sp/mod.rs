@@ -6,6 +6,7 @@
 //! Reference: coreboot `soc/intel/xeon_sp`.
 
 mod memory;
+mod stack;
 
 use crate::{BootPath, IntelNorthbridgeDriver};
 use fstart_core::{
@@ -22,6 +23,7 @@ use fstart_fsp::{
 use fstart_pci::ecam::{self, EcamDevice};
 pub(crate) use memory::{MEMORY_UNIT, RESERVED, SYSTEM_MEMORY_MAP, VOLATILE, bytes};
 pub use memory::{MemoryRange, Ranges, SystemMemory};
+pub use stack::{IioStack, IioStacks};
 use tock_registers::{
     interfaces::{Readable, Writeable},
     register_bitfields,
@@ -59,6 +61,11 @@ pub trait Generation: 'static {
 
     /// Read the data of the system memory map hand-off block.
     fn memory_map(data: &'static [u8]) -> Option<SystemMemory>;
+
+    /// The I/O stacks FSP-M gave buses and address space.
+    fn iio_stacks(_hobs: &HobList<'static>) -> Option<IioStacks> {
+        None
+    }
 }
 
 /// The configuration of FSP-T, which the reset path passes to it from flash.
@@ -219,6 +226,23 @@ impl<G: Generation> XeonSp<G> {
                 range.size,
                 range.socket
             );
+        }
+        for stack in G::iio_stacks(hobs).iter().flatten() {
+            fstart_log::info!(
+                "PCI root: socket {} stack {}, buses {:#x} to {:#x}",
+                stack.socket,
+                stack.index,
+                stack.first_bus,
+                stack.last_bus
+            );
+            for window in [stack.io, stack.mem32, stack.mem64] {
+                fstart_log::info!(
+                    "  {:#x} to {:#x}",
+                    window.base,
+                    window.end().wrapping_sub(1)
+                );
+            }
+            fstart_log::info!("  VT-d at {:#x}", stack.vtd.unwrap_or(0));
         }
         self.memory = Some(Memory {
             low_end,
