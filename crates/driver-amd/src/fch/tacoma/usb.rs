@@ -18,13 +18,12 @@
 //! the PHY firmware load, are this FCH's and named here.
 //!
 //! What a board chooses is which controllers and ports it has, the tuning
-//! of their PHYs, the polarity of the over-current inputs, where a PD
-//! controller interrupts and a router's P4 power gating ([`Policy`]).
+//! of their PHYs, each port's over-current input and their polarity, where
+//! a PD controller interrupts and a router's P4 power gating ([`Policy`]).
 //! The rest is the same on every board and written as such: no port has
-//! an over-current input, a DeviceRemovable bit or a speed limit, every
-//! xHCI spreads a control transfer over (micro)frames, and a router has
-//! every tunnel and adapter, Thunderbolt 3 compatibility, the PHY
-//! firmware's TxFFE and Gen 3 links.
+//! a DeviceRemovable bit or a speed limit, every xHCI spreads a control
+//! transfer over (micro)frames, and a router has every tunnel and adapter,
+//! Thunderbolt 3 compatibility, the PHY firmware's TxFFE and Gen 3 links.
 //!
 //! What is deliberately not done:
 //! - BIOS-SMU message 0 after the xHCI setup, which the SMU answers as
@@ -317,15 +316,31 @@ fn values<R: RegisterLongName>(fields: &[(Field<u32, R>, u8)]) -> FieldValue<u32
         .map(|(field, value)| field.val((*value).into())))
 }
 
+/// An over-current input pin of a Tacoma xHCI controller (`OVER_CURRENT`
+/// nibble value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OcPin {
+    Oc0 = 0,
+    Oc1 = 1,
+    Oc2 = 2,
+    Oc3 = 3,
+}
+
 /// A USB 2.0 port of HC0 or HC1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usb2Port {
     /// The tuning of its PHY; `None` leaves the PHY as it is.
     pub tuning: Option<Usb2Phy>,
+    /// Over-current input pin for this port; `None` leaves it unconnected.
+    pub oc: Option<OcPin>,
 }
 impl Usb2Port {
-    /// No tuning.
-    pub const DEFAULT: Self = Self { tuning: None };
+    /// No tuning and no over-current input.
+    pub const DEFAULT: Self = Self {
+        tuning: None,
+        oc: None,
+    };
 }
 
 /// A SuperSpeed port of HC0 or HC1.
@@ -333,10 +348,15 @@ impl Usb2Port {
 pub struct Usb3Port {
     /// The tuning of its PHY; `None` leaves the PHY as it is.
     pub tuning: Option<Usb3Phy>,
+    /// Over-current input pin for this port; `None` leaves it unconnected.
+    pub oc: Option<OcPin>,
 }
 impl Usb3Port {
-    /// No tuning.
-    pub const DEFAULT: Self = Self { tuning: None };
+    /// No tuning and no over-current input.
+    pub const DEFAULT: Self = Self {
+        tuning: None,
+        oc: None,
+    };
 }
 
 /// HC0: five USB 2.0 ports and two SuperSpeed ports, one of them on the
@@ -394,15 +414,23 @@ pub struct Usb4 {
     pub usb2_tuning: Option<Usb2Phy>,
     /// The PD controller of the port interrupts the SMU.
     pub pd_interrupt: bool,
+    /// Over-current input pin for the controller's USB 2.0 port; `None`
+    /// leaves it unconnected.
+    pub usb2_oc: Option<OcPin>,
+    /// Over-current input pin for the controller's SuperSpeed port; `None`
+    /// leaves it unconnected.
+    pub usb3_oc: Option<OcPin>,
     /// Its router; `None` hides the router's function and its PCIe
     /// tunnel bridge, which leaves a USB 3 port.
     pub router: Option<Router>,
 }
 impl Usb4 {
-    /// With the router, no tuning.
+    /// With the router, no tuning and no over-current inputs.
     pub const DEFAULT: Self = Self {
         usb2_tuning: None,
         pd_interrupt: false,
+        usb2_oc: None,
+        usb3_oc: None,
         router: Some(Router::DEFAULT),
     };
 }
@@ -656,14 +684,15 @@ impl<M: SmuMessages> Stream<'_, M> {
 #[derive(Clone, Copy)]
 struct Ports {
     off: FieldValue<u32, PortDisable::Register>,
-    /// No over-current input on any port.
+    /// Over-current input nibble per port (`0xf` when unconnected).
     over_current: FieldValue<u32, OverCurrent::Register>,
     /// No SuperSpeed port held at Gen 1.
     gen1: FieldValue<u32, PortControl::Register>,
 }
 impl Ports {
-    /// Of an xHCI's USB 2.0 and SuperSpeed ports, by whether each is on.
-    fn new(usb2: &[bool], usb3: &[bool]) -> Self {
+    /// Of an xHCI's USB 2.0 and SuperSpeed ports, by whether each is on and
+    /// its optional over-current input.
+    fn new(usb2: &[bool], usb3: &[bool], oc: impl IntoIterator<Item = Option<OcPin>>) -> Self {
         /// An over-current nibble that names no input.
         const NO_INPUT: u32 = 0xf;
         Self {
@@ -676,22 +705,32 @@ impl Ports {
                         .enumerate()
                         .map(|(n, on)| usb3_off(n).val((!on).into())),
                 )),
-            over_current: all((0..usb2.len() + usb3.len()).map(|n| over_current(n).val(NO_INPUT))),
+            over_current: all(oc
+                .into_iter()
+                .enumerate()
+                .map(|(n, pin)| over_current(n).val(pin.map_or(NO_INPUT, |pin| pin as u32)))),
             gen1: all((0..usb3.len()).map(|n| force_gen1(n).val(0))),
         }
     }
     fn of_hc0(hc0: &Xhci0) -> Self {
+        let oc = hc0
+            .usb2
+            .into_iter()
+            .map(|port| port.and_then(|p| p.oc))
+            .chain(hc0.usb3.into_iter().map(|port| port.and_then(|p| p.oc)));
         Self::new(
             &hc0.usb2.map(|port| port.is_some()),
             &hc0.usb3.map(|port| port.is_some()),
+            oc,
         )
     }
     fn of_hc1(hc1: &Xhci1) -> Self {
-        Self::new(&[hc1.usb2.is_some()], &[hc1.usb3.is_some()])
+        let oc = [hc1.usb2.and_then(|p| p.oc), hc1.usb3.and_then(|p| p.oc)];
+        Self::new(&[hc1.usb2.is_some()], &[hc1.usb3.is_some()], oc)
     }
     /// Of a USB4 port's xHCI, which has both its ports.
-    fn of_usb4() -> Self {
-        Self::new(&[true], &[true])
+    fn of_usb4(usb2_oc: Option<OcPin>, usb3_oc: Option<OcPin>) -> Self {
+        Self::new(&[true], &[true], [usb2_oc, usb3_oc])
     }
 }
 
@@ -847,14 +886,16 @@ fn usb3_vboost(
 /// The ports of HC3 and HC4, the routers and the USB4 ports' PHYs, of
 /// the USB4 ports that are on.
 fn usb4(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Result<(), Error> {
-    let ports = Ports::of_usb4();
-    for (port, _) in p.usb4_ports() {
+    for (port, usb4) in p.usb4_ports() {
+        let ports = Ports::of_usb4(usb4.usb2_oc, usb4.usb3_oc);
         s.write(USB4_XHCIS[port], PORT_DISABLE, ports.off)?;
     }
-    for (port, _) in p.usb4_ports() {
+    for (port, usb4) in p.usb4_ports() {
+        let ports = Ports::of_usb4(usb4.usb2_oc, usb4.usb3_oc);
         s.write(USB4_XHCIS[port], OVER_CURRENT, ports.over_current)?;
     }
-    for (port, _) in p.usb4_ports() {
+    for (port, usb4) in p.usb4_ports() {
+        let ports = Ports::of_usb4(usb4.usb2_oc, usb4.usb3_oc);
         s.write(USB4_XHCIS[port], PORT_CONTROL, ports.gen1)?;
     }
     // Every tunnel on and every adapter shown.
