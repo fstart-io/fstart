@@ -6,6 +6,7 @@ pub mod build_plan;
 pub mod bundle;
 pub mod capsule;
 pub mod files;
+pub mod fsp;
 
 mod coreboot_payload;
 pub mod donor;

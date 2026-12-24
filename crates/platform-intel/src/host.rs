@@ -497,6 +497,7 @@ fn resolve_for<P: IntelPlatform>(
             stack_size: 0x1000,
             ..Default::default()
         },
+        fsp: None,
     };
     plan.validate()?;
     Ok(plan)
