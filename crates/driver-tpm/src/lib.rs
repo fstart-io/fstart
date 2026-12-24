@@ -130,8 +130,9 @@ pub mod alg {
 /// Largest command or response this crate builds or accepts.
 pub const BUFFER_SIZE: usize = 1024;
 
-/// Response header: tag, size and response code (both families).
-pub(crate) const HEADER_SIZE: usize = core::mem::size_of::<TpmResponseHeader>();
+/// Response header: tag, size and response code (both families). A
+/// transport reads this much of a response to learn its length.
+pub const HEADER_SIZE: usize = core::mem::size_of::<TpmResponseHeader>();
 
 /// Check the header of `response` and return the parameter area.
 pub(crate) fn response_body(response: &[u8]) -> Result<&[u8], Error> {
