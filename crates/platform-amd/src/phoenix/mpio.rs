@@ -188,8 +188,8 @@ pub async fn train(
     if let Some(power) = power {
         delay_ms(timer, power.after_reset_ms.into()).await;
     }
-    let (controller, mut trained) = controller.train(timer).await.map_err(|_| "MPIO train")?;
-    let mut post = controller
+    let controller = controller.train(timer).await.map_err(|_| "MPIO train")?;
+    let (mut post, mut trained) = controller
         .finish(&tacoma::PCIE_RESETS, timer)
         .await
         .map_err(|_| "MPIO ASK return")?;

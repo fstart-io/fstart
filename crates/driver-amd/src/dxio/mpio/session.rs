@@ -696,20 +696,7 @@ impl<A: SmnAccess> Session<A, Brh, Perst> {
 }
 
 impl<A: SmnAccess, F> Session<A, F, Trained> {
-    /// Send the trained ASKs back unchanged and end the session, for a die
-    /// with neither hotplug nor UBM: no UPDATE_LINK.
-    pub(in crate::dxio) async fn return_asks(
-        mut self,
-        timer: &dyn Timer,
-    ) -> Result<(A, Mailbox), Error> {
-        self.link.send_asks(timer).await?;
-        Ok((self.link.smn, self.link.mailbox))
-    }
-
-    /// Send the trained ASKs back with their logical bridges and end the
-    /// session. IDs must come from actual trained-result/device-map binding, NOT
-    /// from requested devfn or fuse-filtered root ordinals. SATA has no LBID.
-    pub async fn update(mut self, ids: &[Option<u8>], timer: &dyn Timer) -> Result<(), Error> {
+    fn set_logical_bridges(&mut self, ids: &[Option<u8>]) -> Result<(), Error> {
         if ids.len() != self.link.prepared.asks.len() {
             return Err(Error::Buffer);
         }
@@ -721,6 +708,26 @@ impl<A: SmnAccess, F> Session<A, F, Trained> {
                 ask.set_logical_bridge(*id).map_err(Error::Lanes)?;
             }
         }
+        Ok(())
+    }
+
+    /// Send the trained ASKs back with their logical bridges and end the
+    /// session, for a die with neither hotplug nor UBM: no UPDATE_LINK.
+    pub(in crate::dxio) async fn return_asks(
+        mut self,
+        ids: &[Option<u8>],
+        timer: &dyn Timer,
+    ) -> Result<(A, Mailbox), Error> {
+        self.set_logical_bridges(ids)?;
+        self.link.send_asks(timer).await?;
+        Ok((self.link.smn, self.link.mailbox))
+    }
+
+    /// Send the trained ASKs back with their logical bridges and end the
+    /// session. IDs must come from actual trained-result/device-map binding, NOT
+    /// from requested devfn or fuse-filtered root ordinals. SATA has no LBID.
+    pub async fn update(mut self, ids: &[Option<u8>], timer: &dyn Timer) -> Result<(), Error> {
+        self.set_logical_bridges(ids)?;
         self.link.send_asks(timer).await?;
         self.link
             .exchange(mailbox::msg::UPDATE_LINK, [0; 6], timer)
