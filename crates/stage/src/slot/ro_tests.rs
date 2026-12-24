@@ -378,7 +378,10 @@ impl Board {
                 stage: StageContract {
                     load_addr: WINDOW.start,
                     capacity: WINDOW.size,
-                    start: StageStart::Loaded,
+                    start: StageStart::Loaded {
+                        compression: fstart_core::Compression::None,
+                        workspace: WINDOW.size,
+                    },
                 },
                 ro_below_floor: RoBelowFloorPolicy::default(),
             },

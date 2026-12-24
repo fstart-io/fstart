@@ -69,6 +69,7 @@ mod runtime {
     unsafe extern "C" {
         static mut _sp3_ap_route: u32;
         static _sp3_bsp_bist: u32;
+        static _amd_slot_handoff: u64;
     }
 
     /// Arm (or disarm with [`ApRoute::PARK`]) the AP path of the reset
@@ -89,10 +90,19 @@ mod runtime {
         // SAFETY: written once by the reset entry before any Rust code runs.
         unsafe { fstart_core::mmio::read32(&raw const _sp3_bsp_bist) }
     }
+
+    /// Where RO left the handoff of the slot this image runs from, or `None`
+    /// if the PSP released it.
+    pub fn slot_handoff() -> Option<core::num::NonZeroU64> {
+        // SAFETY: written once by the slot entry before any Rust code runs.
+        core::num::NonZeroU64::new(unsafe {
+            fstart_core::mmio::read64(&raw const _amd_slot_handoff)
+        })
+    }
 }
 
 #[cfg(all(target_os = "none", feature = "amd-psp-reset"))]
-pub use runtime::{bsp_bist, set_ap_route};
+pub use runtime::{bsp_bist, set_ap_route, slot_handoff};
 
 #[cfg(test)]
 mod tests {

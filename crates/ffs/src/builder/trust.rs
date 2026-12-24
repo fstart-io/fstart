@@ -47,10 +47,14 @@ pub(super) fn finalize_trust(
                 ..
             } => {
                 for file in files {
+                    // RO starts this stage from a slot and says where it is.
+                    let located_by_ro = root.root_at_start
+                        && root.bootstrap.iter().any(|(stage, _)| *stage == file.name);
                     patch_segments(
                         name,
                         &file.name,
                         &mut file.segments,
+                        located_by_ro,
                         &placeholder,
                         &encoded,
                         trust_sha256,
@@ -62,6 +66,7 @@ pub(super) fn finalize_trust(
                         name,
                         &file.name,
                         &mut file.segments,
+                        false,
                         &placeholder,
                         &encoded,
                         trust_sha256,
@@ -75,10 +80,15 @@ pub(super) fn finalize_trust(
     Ok((identities, encoded))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call per file with the policy of the image"
+)]
 fn patch_segments(
     region: &str,
     file: &str,
     segments: &mut [InputSegment],
+    located_by_ro: bool,
     placeholder: &[u8; TRUST_SIZE],
     encoded: &[u8; TRUST_SIZE],
     trust_sha256: [u8; 32],
@@ -86,8 +96,11 @@ fn patch_segments(
 ) -> Result<(), String> {
     for segment in segments {
         if segment.compression != Compression::None {
+            let mut unpatched = [0; LOCATOR_SIZE];
+            LocatorBlock::placeholder().write_to(&mut unpatched);
             for offset in (0..segment.data.len().saturating_sub(LOCATOR_SIZE - 1)).step_by(8) {
-                if LocatorBlock::parse(&segment.data[offset..offset + LOCATOR_SIZE]).is_some() {
+                let bytes = &segment.data[offset..offset + LOCATOR_SIZE];
+                if LocatorBlock::parse(bytes).is_some() && !(located_by_ro && *bytes == unpatched) {
                     return Err(std::format!(
                         "compressed file '{file}' contains a mutable locator"
                     ));

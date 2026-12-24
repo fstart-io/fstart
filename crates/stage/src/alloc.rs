@@ -66,6 +66,12 @@ unsafe impl GlobalAlloc for StageHeap {
 #[global_allocator]
 static ALLOCATOR: StageHeap = StageHeap::empty();
 
+/// Whether anything was allocated yet. Until then the arena is unused RAM.
+#[cfg(target_os = "none")]
+pub fn started() -> bool {
+    !ALLOCATOR.0.lock().bottom().is_null()
+}
+
 #[cfg(test)]
 mod tests {
     use super::StageHeap;

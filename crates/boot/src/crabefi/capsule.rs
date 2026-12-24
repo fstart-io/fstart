@@ -377,7 +377,10 @@ mod tests {
     const STAGE: StageContract = StageContract {
         load_addr: 0x100_0000,
         capacity: 0x1000,
-        start: StageStart::Loaded,
+        start: StageStart::Loaded {
+            compression: Compression::None,
+            workspace: 0x1000,
+        },
     };
     const SLOT_SIZE: u32 = 0x4000;
     const SLOT_A: SlotExtent = SlotExtent {

@@ -155,6 +155,19 @@ _sp3_ap_route:
 	.word	0
 	.word	0
 
+/* The handoff a slot's image was entered with; 0 = released by the PSP. */
+.balign 8
+.global _amd_slot_handoff
+_amd_slot_handoff:
+	.quad	0
+_amd_null_idt64:
+	.word	0
+	.quad	0
+_amd_gdt_desc64:
+	.word	_sp3_gdt_end - _sp3_gdt - 1
+	.quad	_sp3_gdt
+.balign 4
+
 /* BSP EAX at release (BIST); 0 = passed. */
 .global _sp3_bsp_bist
 _sp3_bsp_bist:
@@ -228,3 +241,34 @@ _sp3_entry32:
 	movl	%eax, %cr0
 	/* arch: stack, BSS, IDT, fstart_main(0). */
 	ljmpl	$CODE64_SEL, $_start_ram
+
+/* ------------------------------------------------------------------------
+ * A slot's image, copied over the RO image that selected it. First in the
+ * image, so its load address is its entry. Long mode, the cache window and
+ * the page tables are RO's, at the same addresses. The GDT is this image's:
+ * RO's is overwritten. In: RDI = handoff.
+ * ------------------------------------------------------------------------ */
+.section .text.entry, "ax"
+.code64
+.global _amd_slot_entry
+_amd_slot_entry:
+	cli
+	cld
+	movabsq	$_stack_top, %rsp
+	movabsq	$_amd_gdt_desc64, %rax
+	lgdt	(%rax)
+	/* RO's IDT is about to go with its BSS. */
+	movabsq	$_amd_null_idt64, %rax
+	lidt	(%rax)
+	movw	$DATA_SEL, %ax
+	movw	%ax, %ds
+	movw	%ax, %es
+	movw	%ax, %ss
+	movw	%ax, %fs
+	movw	%ax, %gs
+	movabsq	$_amd_slot_handoff, %rax
+	movq	%rdi, (%rax)
+	pushq	$CODE64_SEL
+	movabsq	$_start_ram, %rax
+	pushq	%rax
+	lretq

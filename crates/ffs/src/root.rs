@@ -181,8 +181,12 @@ pub enum StageStart {
     /// The platform maps or copies the stored bytes itself: uncompressed,
     /// page aligned in flash, entered at the first byte.
     Stored,
-    /// The verified loader decodes the stage into the window.
-    Loaded,
+    /// The verified loader decodes the stage in a workspace of this size
+    /// with the one codec the platform links. Entered at the first byte.
+    Loaded {
+        compression: Compression,
+        workspace: u64,
+    },
 }
 
 /// The mainstage a platform can run from a slot. RO selects with it and the
@@ -204,7 +208,18 @@ impl StageContract {
             .copied()
             .filter(|d| d.load_addr == self.load_addr && d.loaded_size <= self.capacity)
             .filter(|d| match self.start {
-                StageStart::Loaded => true,
+                StageStart::Loaded {
+                    compression,
+                    workspace,
+                } => {
+                    let needed = match d.compression {
+                        Compression::None => d.loaded_size,
+                        _ => d.scratch_size,
+                    };
+                    (d.compression == Compression::None || d.compression == compression)
+                        && needed <= workspace
+                        && d.entry_offset == 0
+                }
                 StageStart::Stored => {
                     d.compression == Compression::None
                         && d.offset.is_multiple_of(4096)

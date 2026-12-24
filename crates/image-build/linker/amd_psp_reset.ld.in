@@ -34,6 +34,7 @@ SECTIONS {
         _text_start = .;
         KEEP(*(.text.entry))
         *(.text .text.* .ltext .ltext.*)
+        *(.prolog.text.load_jump_trampoline)
         _text_end = .;
     } > IMAGE
 
@@ -113,6 +114,7 @@ SECTIONS {
 
     ASSERT(_sp3_page_tables == @PT_BASE@, "page tables moved")
     ASSERT(_data_load + SIZEOF(.data) - ORIGIN(IMAGE) <= @IMAGE_SIZE@ - 0x1000, "reset image code/data exceed the common @IMAGE_SIZE@ image (below its 16-bit entry)")
+    ASSERT(_amd_slot_entry == ORIGIN(IMAGE), "the slot entry is not the first byte of the image")
     ASSERT(SIZEOF(.amd.entry16) <= 0x1000 - 0x10, "16-bit entry overlaps the reset vector")
     ASSERT(SIZEOF(.amd.reset_vector) == 0x10, "reset vector is not 16 bytes")
     ASSERT(_stack_top <= ORIGIN(STACK) + LENGTH(STACK), "insufficient stack space")

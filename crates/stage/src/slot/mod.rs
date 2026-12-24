@@ -17,7 +17,7 @@ use fstart_ffs::slot_state::{
     AppendPlan, JournalScan, Phase, ScanStatus, SlotStateRecord, plan_ro_append,
     program_record_verified, scan_journal_flash,
 };
-pub use fstart_ffs::slot_state::{Slot, SlotExtent, SlotLayout, TrialConfirm};
+pub use fstart_ffs::slot_state::{SECTOR_SIZE, Slot, SlotExtent, SlotLayout, TrialConfirm};
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 

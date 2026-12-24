@@ -280,6 +280,8 @@ core::arch::global_asm!(
     "rep movsb",
     "movq %r9, %rdi",
     "jmp *%r8",
+    ".global _load_and_jump_trampoline_end",
+    "_load_and_jump_trampoline_end:",
     options(att_syntax),
 );
 
@@ -306,6 +308,7 @@ core::arch::global_asm!(
 unsafe extern "C" {
     fn _load_and_jump_trampoline(dst_entry: u64, src_phys: u64, len: u64, handoff_ptr: u64) -> !;
     fn _xip_alias_switch_and_jump(entry: u64, handoff_ptr: u64, new_cr3: u64) -> !;
+    static _load_and_jump_trampoline_end: u8;
 }
 
 /// Copy `len` bytes from `src_phys` to `dst_entry` via the identity-mapped
@@ -321,6 +324,34 @@ unsafe extern "C" {
 pub unsafe fn load_and_jump(dst_entry: u64, src_phys: u64, len: u64, handoff_ptr: u64) -> ! {
     // SAFETY: caller upholds trampoline and target body invariants.
     unsafe { _load_and_jump_trampoline(dst_entry, src_phys, len, handoff_ptr) }
+}
+
+/// [`load_and_jump`] for an image without a prolog, whose own code is in the
+/// destination: the trampoline, position independent, runs from `page`.
+///
+/// # Safety
+/// As [`load_and_jump`], and `page` must be 4 KiB of identity-mapped,
+/// writable and executable RAM outside the source, the destination, the
+/// target's writable RAM and the handoff.
+#[cfg(target_os = "none")]
+pub unsafe fn load_and_jump_from(
+    page: u64,
+    dst_entry: u64,
+    src_phys: u64,
+    len: u64,
+    handoff_ptr: u64,
+) -> ! {
+    let code = _load_and_jump_trampoline as *const () as *const u8;
+    let size = (&raw const _load_and_jump_trampoline_end) as usize - code as usize;
+    assert!(size <= 4096);
+    // SAFETY: the caller's page; the trampoline is `size` bytes of code with
+    // no relative reference out of it.
+    unsafe {
+        core::ptr::copy_nonoverlapping(code, page as *mut u8, size);
+        let run: unsafe extern "C" fn(u64, u64, u64, u64) -> ! =
+            core::mem::transmute(page as *const ());
+        run(dst_entry, src_phys, len, handoff_ptr)
+    }
 }
 
 /// Switch `CR3` to `new_cr3` with `CR0.WP` latched via the identity-mapped
