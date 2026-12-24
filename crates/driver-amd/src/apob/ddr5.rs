@@ -68,13 +68,13 @@ pub struct Memory<'a> {
     /// Capability only; this does not prove active Chipkill/SECDED policy.
     pub ecc_capable: bool,
 }
-fn find_spd<'a>(
-    sets: [&'a [SpdRecord]; 2],
+fn find_spd(
+    sets: [&[SpdRecord]; 2],
     socket: u8,
     channel: u8,
     dimm: u8,
     present_match: Option<bool>,
-) -> Option<&'a SpdRecord> {
+) -> Option<&SpdRecord> {
     let records = if socket == 1 && !sets[1].is_empty() {
         sets[1]
     } else {
