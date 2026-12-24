@@ -14,6 +14,8 @@ const PHASE: u32 = RAM_LO + 16;
 const COMMANDS: u32 = RAM_LO + 20;
 const STRAPS: u32 = RAM_LO + 24;
 const ATTRIBUTES_SENT: u32 = RAM_LO + 28;
+/// Where mode 1 writes outside the buffers.
+const STRAY: u32 = RAM_LO + 32;
 #[repr(align(64))]
 struct Ram([u8; DMA_SIZE]);
 
@@ -87,9 +89,8 @@ fn firmware(hw: &SmnSpace, address: u32, _: u32) {
                 }
             }
             if hw.get(MODE) == 1 {
-                unsafe {
-                    ram.add(DMA_SIZE - 1).write(0);
-                }
+                // SAFETY: as above; `STRAY` is in the window.
+                unsafe { ram.add(hw.get(STRAY) as usize).write(0) };
             }
         }
         msg::WRITE_STRAP => {
@@ -368,8 +369,52 @@ fn refuses_a_sata_logical_bridge_after_a_valid_one_without_a_command() {
 }
 
 #[test]
-fn bad_guard_or_unresolved_dma_ends_the_session() {
-    for mode in [1, 3, 4, 5] {
+fn a_changed_byte_anywhere_shows() {
+    let mut ram = std::boxed::Box::new(Ram([GUARD; DMA_SIZE]));
+    let ptr = ram.0.as_mut_ptr();
+    // SAFETY: `ram` lives to the end of the test and nothing else uses it.
+    let dma = unsafe { Dma::new(ptr, DMA_SIZE, 0x1000) }.unwrap();
+    for (start, end) in [(0, 64), (0, 11), (3, 5), (5, 47), (8, 24), (9, 9)] {
+        assert!(dma.is_filled(start..end, GUARD));
+        for at in 0..64 {
+            dma.write(at, &[0]);
+            assert_eq!(
+                dma.is_filled(start..end, GUARD),
+                !(start..end).contains(&at)
+            );
+            dma.write(at, &[GUARD]);
+        }
+    }
+}
+
+#[test]
+fn a_write_next_to_the_buffers_ends_the_session() {
+    let prepare = || Prepared::new(0, &[0, 2, 3], &[pcie(), sata()]).unwrap();
+    let asks = 2 * ASK_BYTES;
+    let ancillary = prepare().ancillary.bytes().len();
+    assert_ne!(ancillary, 0);
+    for stray in [
+        asks,
+        ANCILLARY_OFFSET - 1,
+        ANCILLARY_OFFSET + ancillary,
+        DMA_SIZE - 1,
+    ] {
+        let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
+        let ptr = ram.0.as_mut_ptr();
+        let hw = setup(ptr);
+        hw.set(MODE, 1);
+        hw.set(STRAY, stray as u32);
+        // SAFETY: `ram` lives to the end of the iteration.
+        let session = unsafe { session(&hw, ptr, prepare()) };
+        let timer = ManualTimer::ticking();
+        let result = block_on(async { session.submit(&timer).await?.map(&timer).await });
+        assert_eq!(result.err(), Some(Error::Guard), "{stray:#x}");
+    }
+}
+
+#[test]
+fn unresolved_dma_ends_the_session() {
+    for mode in [3, 4, 5] {
         let mut ram = std::boxed::Box::new(Ram([0; DMA_SIZE]));
         let ptr = ram.0.as_mut_ptr();
         let hw = setup(ptr);
@@ -382,7 +427,6 @@ fn bad_guard_or_unresolved_dma_ends_the_session() {
         assert_eq!(
             result.err(),
             Some(match mode {
-                1 => Error::Guard,
                 3 => Error::Receipt(msg::TRANSFER_ASK, 0),
                 4 => Error::Mailbox(mailbox::Error::CompletionTimeout),
                 5 => Error::Mailbox(mailbox::Error::Rejected(0xfe)),
