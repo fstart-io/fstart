@@ -74,6 +74,7 @@ const ID_MAPPING_SIZE: usize = core::mem::size_of::<IdMapping>();
 mod node_type {
     pub const ITS_GROUP: u8 = 0x00;
     pub const ROOT_COMPLEX: u8 = 0x02;
+    pub const SMMU_V3: u8 = 0x04;
 }
 
 // ---------------------------------------------------------------------------
@@ -108,68 +109,13 @@ pub fn build_iort(config: &IortConfig) -> Sdt {
     // Root Complex node: header + rc_data + 1 ID mapping.
     let rc_node_size = NODE_HEADER_SIZE + RC_DATA_SIZE + ID_MAPPING_SIZE;
 
-    let total_size = IORT_HEADER_SIZE + its_node_size + rc_node_size;
-
-    let mut sdt = Sdt::new(
-        *b"IORT",
-        total_size as u32,
-        6, // IORT revision 6
-        crate::OEM_ID,
-        crate::OEM_TABLE_ID,
-        crate::OEM_REVISION,
-    );
-
-    // IORT header (after 36-byte ACPI header).
-    sdt.write_bytes(
-        ACPI_HDR,
-        IortTableHeader {
-            node_count: U32::new(2),
-            node_offset: U32::new(IORT_HEADER_SIZE as u32),
-            reserved: U32::ZERO,
-        }
-        .as_bytes(),
-    );
-
-    // ITS Group node.
+    let mut sdt = table(IORT_HEADER_SIZE + its_node_size + rc_node_size, 2);
     let its_off = IORT_HEADER_SIZE;
-    sdt.write_bytes(
-        its_off,
-        IortNodeHeader {
-            node_type: node_type::ITS_GROUP,
-            length: U16::new(its_node_size as u16),
-            revision: 1,
-            identifier: U32::ZERO,
-            mapping_count: U32::ZERO,
-            mapping_offset: U32::ZERO,
-        }
-        .as_bytes(),
-    );
-
-    // ITS Group node data: its_count + identifiers[].
-    let its_data_off = its_off + NODE_HEADER_SIZE;
-    sdt.write_bytes(its_data_off, U32::new(its_count as u32).as_bytes());
-    for (i, &id) in config.its_ids.iter().enumerate() {
-        sdt.write_bytes(its_data_off + 4 + i * 4, U32::new(id).as_bytes());
-    }
-
-    // Root Complex node.
-    let rc_off = its_off + its_node_size;
-    sdt.write_bytes(
-        rc_off,
-        IortNodeHeader {
-            node_type: node_type::ROOT_COMPLEX,
-            length: U16::new(rc_node_size as u16),
-            revision: 4,
-            identifier: U32::new(1),
-            mapping_count: U32::new(1),
-            mapping_offset: U32::new((NODE_HEADER_SIZE + RC_DATA_SIZE) as u32),
-        }
-        .as_bytes(),
-    );
-
-    // Root Complex node data.
-    sdt.write_bytes(
-        rc_off + NODE_HEADER_SIZE,
+    write_its(&mut sdt, its_off, its_node_size, 0, config.its_ids);
+    write_root(
+        &mut sdt,
+        its_off + its_node_size,
+        1,
         RcNodeData {
             memory_properties: U64::ZERO,
             ats_attribute: U32::ZERO,
@@ -178,23 +124,208 @@ pub fn build_iort(config: &IortConfig) -> Sdt {
             pasid_capabilities: U16::ZERO,
             _reserved: 0,
             flags: U32::ZERO,
-        }
-        .as_bytes(),
+        },
+        id_mapping(config.id_count.saturating_sub(1), 0, its_off, 0),
     );
+    sdt.update_checksum();
+    sdt
+}
 
-    // ID Mapping: maps all PCI RIDs 1:1 to the ITS Group node.
+fn table(total_size: usize, node_count: u32) -> Sdt {
+    let mut sdt = Sdt::new(
+        *b"IORT",
+        total_size as u32,
+        6,
+        crate::OEM_ID,
+        crate::OEM_TABLE_ID,
+        crate::OEM_REVISION,
+    );
     sdt.write_bytes(
-        rc_off + NODE_HEADER_SIZE + RC_DATA_SIZE,
-        IdMapping {
-            input_base: U32::ZERO,
-            id_count: U32::new(config.id_count.saturating_sub(1)),
-            output_base: U32::ZERO,
-            output_reference: U32::new(its_off as u32),
-            flags: U32::ZERO,
+        ACPI_HDR,
+        IortTableHeader {
+            node_count: U32::new(node_count),
+            node_offset: U32::new(IORT_HEADER_SIZE as u32),
+            reserved: U32::ZERO,
+        }
+        .as_bytes(),
+    );
+    sdt
+}
+
+fn write_its(
+    sdt: &mut Sdt,
+    its_off: usize,
+    its_node_size: usize,
+    identifier: u32,
+    its_ids: &[u32],
+) {
+    sdt.write_bytes(
+        its_off,
+        IortNodeHeader {
+            node_type: node_type::ITS_GROUP,
+            length: U16::new(its_node_size as u16),
+            revision: 1,
+            identifier: U32::new(identifier),
+            mapping_count: U32::ZERO,
+            mapping_offset: U32::ZERO,
         }
         .as_bytes(),
     );
 
+    // ITS Group node data: its_count + identifiers[].
+    let its_data_off = its_off + NODE_HEADER_SIZE;
+    sdt.write_bytes(its_data_off, U32::new(its_ids.len() as u32).as_bytes());
+    for (i, &id) in its_ids.iter().enumerate() {
+        sdt.write_bytes(its_data_off + 4 + i * 4, U32::new(id).as_bytes());
+    }
+}
+
+fn id_mapping(
+    count_minus_one: u32,
+    output_base: u32,
+    target_offset: usize,
+    flags: u32,
+) -> IdMapping {
+    IdMapping {
+        input_base: U32::ZERO,
+        id_count: U32::new(count_minus_one),
+        output_base: U32::new(output_base),
+        output_reference: U32::new(target_offset as u32),
+        flags: U32::new(flags),
+    }
+}
+
+fn write_root(sdt: &mut Sdt, offset: usize, identifier: u32, data: RcNodeData, mapping: IdMapping) {
+    const MAPPING_OFFSET: usize = NODE_HEADER_SIZE + RC_DATA_SIZE;
+    sdt.write_bytes(
+        offset,
+        IortNodeHeader {
+            node_type: node_type::ROOT_COMPLEX,
+            length: U16::new((MAPPING_OFFSET + ID_MAPPING_SIZE) as u16),
+            revision: 4,
+            identifier: U32::new(identifier),
+            mapping_count: U32::new(1),
+            mapping_offset: U32::new(MAPPING_OFFSET as u32),
+        }
+        .as_bytes(),
+    );
+    sdt.write_bytes(offset + NODE_HEADER_SIZE, data.as_bytes());
+    sdt.write_bytes(offset + MAPPING_OFFSET, mapping.as_bytes());
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
+struct SmmuV3Data {
+    base: U64,
+    flags: U32,
+    reserved: U32,
+    vatos: U64,
+    model: U32,
+    event_gsiv: U32,
+    pri_gsiv: U32,
+    error_gsiv: U32,
+    sync_gsiv: U32,
+    proximity_domain: U32,
+    device_id_mapping_index: U32,
+}
+
+/// A PCI root whose memory path goes through one coherent SMMUv3 and
+/// whose endpoints and SMMU itself send MSIs to a dedicated ITS group.
+/// This describes the topology to the OS; it never enables DMA in firmware.
+#[derive(Clone, Copy)]
+pub struct MsiSmmuV3Root {
+    pub pci_segment: u16,
+    pub smmu_base: u64,
+    pub proximity_domain: u32,
+    pub its_id: u32,
+    /// Device ID of requester ID 0; all 64K requester IDs are contiguous.
+    pub device_id_base: u32,
+    /// Device ID for MSIs generated by the SMMU itself.
+    pub smmu_msi_id: u32,
+    pub memory_address_limit: u8,
+    pub ats: bool,
+}
+
+pub fn build_iort_msi_smmuv3(roots: &[MsiSmmuV3Root]) -> Sdt {
+    const ITS_SIZE: usize = NODE_HEADER_SIZE + 8;
+    const SMMU_MAPPING_OFFSET: usize = NODE_HEADER_SIZE + core::mem::size_of::<SmmuV3Data>();
+    const SMMU_SIZE: usize = SMMU_MAPPING_OFFSET + 2 * ID_MAPPING_SIZE;
+    const ROOT_SIZE: usize = NODE_HEADER_SIZE + RC_DATA_SIZE + ID_MAPPING_SIZE;
+    const ROUTE_SIZE: usize = ITS_SIZE + SMMU_SIZE + ROOT_SIZE;
+    const SINGLE_MAPPING: u32 = 1;
+    /// Memory access properties of a root complex: devices are coherent...
+    const COHERENT: u64 = 1;
+    /// ...on a coherent path to memory (CPM)...
+    const COHERENT_PATH: u64 = 1 << 56;
+    /// ...with cacheable, shareable attributes (DACS).
+    const CACHEABLE_ATTRIBUTES: u64 = 1 << 57;
+    const COHACC_OVERRIDE: u32 = 1;
+    const PROXIMITY_VALID: u32 = 1 << 3;
+    const DEVICE_ID_VALID: u32 = 1 << 4;
+
+    let mut sdt = table(
+        IORT_HEADER_SIZE + roots.len() * ROUTE_SIZE,
+        (roots.len() * 3) as u32,
+    );
+    for (index, root) in roots.iter().enumerate() {
+        let identifier = (3 * index) as u32;
+        let its = IORT_HEADER_SIZE + index * ROUTE_SIZE;
+        let smmu = its + ITS_SIZE;
+        write_its(&mut sdt, its, ITS_SIZE, identifier, &[root.its_id]);
+        sdt.write_bytes(
+            smmu,
+            IortNodeHeader {
+                node_type: node_type::SMMU_V3,
+                length: U16::new(SMMU_SIZE as u16),
+                revision: 5,
+                identifier: U32::new(identifier + 1),
+                mapping_count: U32::new(2),
+                mapping_offset: U32::new(SMMU_MAPPING_OFFSET as u32),
+            }
+            .as_bytes(),
+        );
+        sdt.write_bytes(
+            smmu + NODE_HEADER_SIZE,
+            SmmuV3Data {
+                base: U64::new(root.smmu_base),
+                flags: U32::new(COHACC_OVERRIDE | PROXIMITY_VALID | DEVICE_ID_VALID),
+                reserved: U32::ZERO,
+                vatos: U64::ZERO,
+                model: U32::ZERO,
+                event_gsiv: U32::ZERO,
+                pri_gsiv: U32::ZERO,
+                error_gsiv: U32::ZERO,
+                sync_gsiv: U32::ZERO,
+                proximity_domain: U32::new(root.proximity_domain),
+                device_id_mapping_index: U32::new(1),
+            }
+            .as_bytes(),
+        );
+        let mapping = smmu + SMMU_MAPPING_OFFSET;
+        sdt.write_bytes(
+            mapping,
+            id_mapping(0xffff, root.device_id_base, its, 0).as_bytes(),
+        );
+        sdt.write_bytes(
+            mapping + ID_MAPPING_SIZE,
+            id_mapping(0, root.smmu_msi_id, its, SINGLE_MAPPING).as_bytes(),
+        );
+        write_root(
+            &mut sdt,
+            smmu + SMMU_SIZE,
+            identifier + 2,
+            RcNodeData {
+                memory_properties: U64::new(COHERENT | COHERENT_PATH | CACHEABLE_ATTRIBUTES),
+                ats_attribute: U32::new(u32::from(root.ats)),
+                pci_segment_number: U32::new(root.pci_segment.into()),
+                memory_address_limit: root.memory_address_limit,
+                pasid_capabilities: U16::ZERO,
+                _reserved: 0,
+                flags: U32::ZERO,
+            },
+            id_mapping(0xffff, 0, smmu, 0),
+        );
+    }
     sdt.update_checksum();
     sdt
 }

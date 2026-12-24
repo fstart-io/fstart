@@ -129,6 +129,18 @@ pub fn build_spcr_16550_mmio32(base: u64, clock: u32) -> Sdt {
     build_body(body, ".")
 }
 
+/// An Arm PL011 with 32-bit registers at `base`, on GIC interrupt `gsiv`.
+pub fn build_spcr_pl011(base: u64, gsiv: u32, clock: u32, baud: u32) -> Sdt {
+    let mut body = SpcrBody::new(
+        subtype::ARM_PL011,
+        WireGas::new(0, 32, 0, 3, base),
+        (0x08, 0, gsiv),
+        Baud::from_hz(baud),
+    );
+    body.clock_frequency = U32::new(clock);
+    build_body(body, ".")
+}
+
 impl SpcrBody {
     const fn new(
         interface_type: u8,
