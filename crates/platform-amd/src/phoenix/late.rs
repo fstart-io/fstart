@@ -19,7 +19,7 @@ use super::{Phoenix, mpio::Trained};
 use crate::acpi::prt;
 use crate::soc::Ctx;
 #[cfg(all(feature = "bundle", target_os = "none"))]
-use fstart_driver_amd::nbio::iohc::PSP_BAR;
+use fstart_driver_amd::{fch::spi::Extent, nbio::iohc::PSP_BAR};
 use fstart_driver_amd::{
     nbio::ioapic::{BridgeRouting, Route, br_interrupt_routing},
     psp::{self, boot::Psp, command::SmmLock},
@@ -92,13 +92,67 @@ pub fn install_smm(
     use crate::soc::Init as _;
     use fstart_arch::x86::cpu::amd::msr::{HWCR, Hwcr};
     use fstart_arch::x86::cpu::msr::{MsrAccess, NativeMsr};
-    use fstart_driver_amd::fch::{FchHw, smi};
+    use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, smi, spi::flash};
     use fstart_driver_amd::window::Window;
     static mut SMM_INFO_STATUS: u32 = crate::smm::status::NOT_SENT;
     let bar = PSP_BAR
         .base_below_4g(&ctx.hw.dies[0].smn())
         .ok_or("PSP BAR")?;
-    late.media = Some(booted.media);
+    let media = booted.media;
+    let [mut nvram, mut rpmc_nvram] = flash_nv_extents(&media);
+    late.media = Some(media);
+    let (spi_mode, rpmc) = if nvram.size != 0 || rpmc_nvram.size != 0 {
+        let spi_base = ctx
+            .hw
+            .fch
+            .lpc()
+            .at(lpc::SPI_BASE_ADDRESS)
+            .read(lpc::SpiBase::BASE);
+        if spi_base == SPI_BASE >> 8 {
+            let probe_offset = (booted.ffs.base - media.rom.as_ptr() as u64) as u32;
+            let probe = &media.rom[probe_offset as usize..probe_offset as usize + 64];
+            // SAFETY: BSP only, before SMM install; probes SPI100 addressing
+            // against the mapped FFS header and reads the part's SFDP.
+            match unsafe {
+                flash::Flash::probe_smm(ctx.clock, &[nvram, rpmc_nvram], probe_offset, probe)
+            } {
+                Ok((mode, rpmc)) => {
+                    // A bad directory entry leaves the other region usable.
+                    for extent in [&mut nvram, &mut rpmc_nvram] {
+                        if extent.size != 0 && !extent.writable_in(mode) {
+                            fstart_log::warn!(
+                                "phoenix: skipping invalid SPI extent {:#x}+{:#x}",
+                                extent.offset,
+                                extent.size
+                            );
+                            *extent = Extent::default();
+                        }
+                    }
+                    fstart_log::info!(
+                        "phoenix: SMM P2C SPI NV ready (NVRAM {:#x}+{:#x}, RPMC NVRAM {:#x}+{:#x}, {} counters)",
+                        nvram.offset,
+                        nvram.size,
+                        rpmc_nvram.offset,
+                        rpmc_nvram.size,
+                        rpmc.map_or(0, |part| part.counters),
+                    );
+                    (Some(mode), rpmc)
+                }
+                Err(_) => {
+                    fstart_log::warn!("phoenix: SMM P2C SPI NV disabled (SPI100 probe failed)");
+                    (None, None)
+                }
+            }
+        } else {
+            fstart_log::warn!(
+                "phoenix: SMM P2C SPI NV disabled (SPI100 not decoded at fixed base)"
+            );
+            (None, None)
+        }
+    } else {
+        fstart_log::warn!("phoenix: SMM P2C SPI NV disabled (no PSP NVRAM extents)");
+        (None, None)
+    };
     let report = &raw mut SMM_INFO_STATUS;
     // SAFETY: BSP only, before the SMM handler can be invoked.
     unsafe { fstart_core::mmio::write32(report, crate::smm::status::NOT_SENT) };
@@ -112,6 +166,10 @@ pub fn install_smm(
             soc: super::smm::PhoenixSmm {
                 psp_bar: bar,
                 smm_info: report as u64,
+                nvram,
+                rpmc_nvram,
+                rpmc,
+                spi_mode,
             },
         },
         sources: |fch, _| smi::route_psp(fch.acpi()),
@@ -142,6 +200,30 @@ pub fn install_smm(
     crate::smm::status::smm_info(Phoenix::NAME, status)?;
     late.psp = Some(psp_session(bar)?);
     Ok(())
+}
+
+/// Locate the `PSP_NVRAM` (0x04) and `PSP_RPMC_NVRAM` (0x54) extents in the
+/// booted lower 16 MiB flash page so SMM can service P2C SPI NV requests.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+#[inline]
+fn flash_nv_extents(media: &super::Media) -> [Extent; 2] {
+    use fstart_amdfw_format::{Flash, ROM2_BASE, directory::psp};
+    let flash = Flash::region(media.rom, 0, ROM2_BASE, media.profile);
+    match flash.image_slot_psp_directories(media.bios) {
+        Ok(dirs) => [psp::NVRAM, psp::RPMC_NVRAM].map(|kind| {
+            dirs.find(kind, None, None)
+                .and_then(|(dir, entry)| dir.range(entry).ok())
+                .map(|range| Extent {
+                    offset: media.offset + range.start as u32,
+                    size: range.len() as u32,
+                })
+                .unwrap_or_default()
+        }),
+        Err(_) => {
+            fstart_log::warn!("phoenix: PSP directories not found for SMM P2C SPI NV");
+            Default::default()
+        }
+    }
 }
 
 /// Persist the DRAM APOB into the BIOS directory's `APOB_NV` (0x63) flash slot

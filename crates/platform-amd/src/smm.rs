@@ -238,7 +238,8 @@ pub use fstart_smm::SmmContext;
 pub use fstart_smm::smm_bin;
 #[cfg(feature = "smm")]
 pub use handler::{
-    Ecam, SmmFch, handle, handle_with, preserving_indices, with, with_fch, with_fch_mmio,
+    Ecam, HOLD_US, Hold, SmmFch, handle, handle_with, hold_cpus, preserving_indices, with,
+    with_fch, with_fch_mmio,
 };
 
 #[cfg(feature = "smm")]
@@ -257,6 +258,53 @@ mod handler {
     use fstart_pci::{ConfigRegionAccess, EcamDevice, PciAddress};
 
     use super::{SmmConfig, SmmContext};
+
+    /// How long the rendezvous owner waits for every CPU to be in SMM, its
+    /// local work done (EDK2 waits up to its PcdCpuSmmApSyncTimeout). A CPU
+    /// that never comes (wait-for-SIPI) makes it give up each time.
+    pub const HOLD_US: u64 = 2000;
+
+    /// What [`hold_cpus`] saw last.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Hold {
+        /// The CPUs parked for the owner, itself included.
+        pub inside: u32,
+        /// The CPUs whose SMBASE points at this image; 0 for a CPU that
+        /// does not own the rendezvous.
+        pub total: u32,
+        pub waited_us: u64,
+    }
+
+    impl Hold {
+        /// Every CPU is parked for the owner.
+        #[inline(always)]
+        pub fn all(&self) -> bool {
+            self.total != 0 && self.inside >= self.total
+        }
+    }
+
+    /// For the rendezvous owner: wait, at most [`HOLD_US`], until every CPU
+    /// has done its local work and is parked for it. `cpus` is the
+    /// handler's `SmmContext::cpus_held`.
+    #[inline(always)]
+    pub fn hold_cpus(
+        timer: &impl fstart_core::services::Timer,
+        cpus: impl Fn() -> Option<(u32, u32)>,
+    ) -> Hold {
+        let start = timer.timestamp_us();
+        loop {
+            let (inside, total) = cpus().unwrap_or((0, 0));
+            let hold = Hold {
+                inside,
+                total,
+                waited_us: timer.timestamp_us().wrapping_sub(start),
+            };
+            if total == 0 || hold.all() || hold.waited_us >= HOLD_US {
+                return hold;
+            }
+            core::hint::spin_loop();
+        }
+    }
 
     /// SMU message timing in SMM: each wait bounded by 1 s.
     const SMU_TIMEOUT_US: u32 = 1_000_000;

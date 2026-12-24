@@ -170,6 +170,28 @@ pub(crate) fn answer<W: Window>(acpi: &W, pending: &smi::Pending) -> u32 {
     command
 }
 
+/// As [`answer`], with an optional [`p2c::SpiNv`] backend for the flash requests
+/// (`0x83..=0x86`, `0x88..=0x89`).
+#[inline(always)]
+pub(crate) fn answer_with<W: Window, S: p2c::SpiNv>(
+    acpi: &W,
+    pending: &smi::Pending,
+    spi: Option<&mut S>,
+) -> u32 {
+    pending.acknowledged(source::PSP);
+    // SAFETY: the P2C static is SMRAM owned by the rendezvous owner; ring 0.
+    let command = unsafe {
+        p2c::answer_with(
+            P2C.0.get().cast(),
+            fstart_arch::x86::writeback_invalidate_caches,
+            || smi::acknowledge_psp(acpi),
+            spi,
+        )
+    };
+    ANSWERED.store(true, Ordering::Release);
+    command
+}
+
 /// An [`answer`] waits for [`release`].
 static ANSWERED: AtomicBool = AtomicBool::new(false);
 
