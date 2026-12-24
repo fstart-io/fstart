@@ -1,4 +1,4 @@
-//! SPCR (Serial Port Console Redirection) for 16550 UARTs.
+//! SPCR (Serial Port Console Redirection).
 //!
 //! ACPI 6.5 / Microsoft SPCR spec. The upstream `acpi_tables` crate
 //! only provides an SBI (RISC-V) constructor.
@@ -55,6 +55,17 @@ mod subtype {
     pub const GENERIC_16550: u8 = 0x12;
 }
 
+/// Address spaces and access sizes of a generic address.
+const SYSTEM_MEMORY: u8 = 0;
+const SYSTEM_IO: u8 = 1;
+const ACCESS_BYTE: u8 = 1;
+const ACCESS_DWORD: u8 = 3;
+
+/// Interrupt types, a bit each.
+const INTERRUPT_8259: u8 = 1 << 0;
+const INTERRUPT_IO_APIC: u8 = 1 << 1;
+const INTERRUPT_GIC: u8 = 1 << 3;
+
 /// SPCR permits a configured baud code or a precise rate, never both.
 #[derive(Clone, Copy)]
 enum Baud {
@@ -108,8 +119,8 @@ fn build_16550_io(port: u16, irq: u8, baud: Baud, namespace: &str) -> Sdt {
     build_body(
         SpcrBody::new(
             subtype::FULLY_16550,
-            WireGas::new(1, 8, 0, 1, port.into()),
-            (0x01 | 0x02, irq, irq.into()),
+            WireGas::new(SYSTEM_IO, 8, 0, ACCESS_BYTE, port.into()),
+            (INTERRUPT_8259 | INTERRUPT_IO_APIC, irq, irq.into()),
             baud,
         ),
         namespace,
@@ -121,9 +132,21 @@ fn build_16550_io(port: u16, irq: u8, baud: Baud, namespace: &str) -> Sdt {
 pub fn build_spcr_16550_mmio32(base: u64, clock: u32) -> Sdt {
     let mut body = SpcrBody::new(
         subtype::GENERIC_16550,
-        WireGas::new(0, 32, 0, 3, base),
+        WireGas::new(SYSTEM_MEMORY, 32, 0, ACCESS_DWORD, base),
         (0, 0, 0),
         Baud::B115200,
+    );
+    body.clock_frequency = U32::new(clock);
+    build_body(body, ".")
+}
+
+/// An Arm PL011 with 32-bit registers at `base`, on GIC interrupt `gsiv`.
+pub fn build_spcr_pl011(base: u64, gsiv: u32, clock: u32, baud: u32) -> Sdt {
+    let mut body = SpcrBody::new(
+        subtype::ARM_PL011,
+        WireGas::new(SYSTEM_MEMORY, 32, 0, ACCESS_DWORD, base),
+        (INTERRUPT_GIC, 0, gsiv),
+        Baud::from_hz(baud),
     );
     body.clock_frequency = U32::new(clock);
     build_body(body, ".")
