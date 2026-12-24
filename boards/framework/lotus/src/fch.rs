@@ -113,16 +113,22 @@ const USB3: Usb3Phy = Usb3Phy {
 const fn usb2(tuning: Usb2Phy) -> Option<Usb2Port> {
     Some(Usb2Port {
         tuning: Some(tuning),
+        oc: None,
     })
 }
 /// A SuperSpeed port of HC0 or HC1, tuned.
-const SUPERSPEED: Option<Usb3Port> = Some(Usb3Port { tuning: Some(USB3) });
+const SUPERSPEED: Option<Usb3Port> = Some(Usb3Port {
+    tuning: Some(USB3),
+    oc: None,
+});
 /// A USB4 port whose PD controller interrupts, with P4 power gating and
 /// its USB 2.0 port tuned.
 const fn usb4(tuning: Usb2Phy) -> Option<Usb4> {
     Some(Usb4 {
         usb2_tuning: Some(tuning),
         pd_interrupt: true,
+        usb2_oc: None,
+        usb3_oc: None,
         router: Some(Router {
             p4_power_gating: true,
         }),
