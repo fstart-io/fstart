@@ -142,15 +142,12 @@ pub fn release_aps(ctx: &Ctx<'_, Phoenix>, cpus: &Cpus, aps: u16) -> Result<(), 
 }
 
 fn register_smu_dram(
-    base: Option<u64>,
+    addr: u64,
     size: u64,
     label: &str,
     msg: &str,
     send: impl FnOnce(u64) -> Result<(), fstart_driver_amd::smu::Error>,
 ) {
-    let Some(addr) = base else {
-        return;
-    };
     // SAFETY: `addr..addr + size` is reserved in E820 and identity-mapped in
     // low WB RAM; only SMU DMA and the OS's PMC driver touch it after
     // registration.
@@ -185,21 +182,22 @@ pub fn cpus_up(ctx: &Ctx<'_, Phoenix>, cpus: &Cpus, apic_ids: &[u32]) -> Result<
         }
     }
     v13_0_4::after_ccx(&smu, cpus.features).map_err(|_| "SMU features")?;
-    let smu_dram = super::smu_dram(ctx.memory.tseg);
-    register_smu_dram(
-        smu_dram.tools,
-        super::SMU_TOOLS_SIZE,
-        "SMU tools DRAM",
-        "SetToolsDramAddr (0x0E)",
-        |addr| v13_0_4::set_tools_dram_addr(&smu, addr),
-    );
-    register_smu_dram(
-        smu_dram.stb,
-        super::STB_S2D_SIZE,
-        "SMU STB S2D DRAM",
-        "SetS2dAddr (0x53)",
-        |addr| v13_0_4::set_s2d_addr(&smu, addr, super::STB_S2D_SIZE as u32),
-    );
+    if let Some(base) = super::smu_dram_base(ctx.memory.tseg) {
+        register_smu_dram(
+            base,
+            super::SMU_TOOLS_SIZE,
+            "SMU tools DRAM",
+            "SetToolsDramAddr (0x0E)",
+            |addr| v13_0_4::set_tools_dram_addr(&smu, addr),
+        );
+        register_smu_dram(
+            base + super::SMU_TOOLS_SIZE,
+            super::STB_S2D_SIZE,
+            "SMU STB S2D DRAM",
+            "SetS2dAddr (0x53)",
+            |addr| v13_0_4::set_s2d_addr(&smu, addr, super::STB_S2D_SIZE as u32),
+        );
+    }
     if let Some(limits) = power.limits
         && limits.program(&smu).is_err()
     {
