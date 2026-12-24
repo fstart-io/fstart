@@ -9,7 +9,7 @@ use fstart_platform_intel::bootblock::Bootblock;
 
 static CONSOLE: StaticConsole<Ns16550> = StaticConsole::new();
 
-fstart_platform_intel::entry!(main, reset_vector);
+fstart_platform_intel::entry!(main, reset_vector, fsp: fstart_driver_intel::skylake_sp);
 
 fn main() -> ! {
     Bootblock::<Board>::enter()
