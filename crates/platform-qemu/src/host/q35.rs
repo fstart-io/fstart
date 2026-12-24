@@ -362,7 +362,7 @@ fn top_aligned_script(
         stack.size
     )
     .map_err(|e| e.to_string())?;
-    out.push_str("\n    /* x86 CAR/postcar symbols (CAR disabled) */\n    _has_car = 0;\n    _car_base = 0;\n    _car_size = 0;\n    _ecar_stack = _stack_top;\n    _rom_mtrr_base = 0;\n    _rom_mtrr_mask = 0;\n");
+    out.push_str("\n    /* x86 CAR/postcar symbols (CAR disabled) */\n    _car_entry = 0;\n    _car_base = 0;\n    _car_size = 0;\n    _ecar_stack = _stack_top;\n    _rom_mtrr_base = 0;\n    _rom_mtrr_mask = 0;\n");
     let boot_block_addr = FLASH.base + FLASH.size - 0x1000;
     let reset_addr = FLASH.base + FLASH.size - 16;
     writeln!(

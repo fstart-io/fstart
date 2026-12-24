@@ -91,9 +91,21 @@ impl IntelStage {
     }
 }
 
+/// How the reset path gets cache-as-RAM.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CacheAsRam {
+    /// fstart's own setup, for the bootblock's writable reservation.
+    Native,
+    /// The FSP-T component at `fsp_t` sets up `window`. The bootblock owns
+    /// its writable reservation in it; the FSP works in the rest.
+    Fsp { fsp_t: u64, window: Span },
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct IntelReservations {
+    pub cache_as_ram: CacheAsRam,
     pub flash: Span,
     /// Full BIOS mapping used by media identity and postcar ROM caching.
     /// Actual bootblock storage is measured after link; no slot is deducted here.
@@ -184,6 +196,14 @@ impl IntelReservations {
         })
     }
 
+    /// All of cache-as-RAM, of which the bootblock may own a part.
+    pub fn car(&self) -> Span {
+        match self.cache_as_ram {
+            CacheAsRam::Native => self.bootblock.writable,
+            CacheAsRam::Fsp { window, .. } => window,
+        }
+    }
+
     pub fn stage(&self, role: IntelStage) -> StageReservation {
         match role {
             IntelStage::Bootblock => self.bootblock,
@@ -194,7 +214,7 @@ impl IntelReservations {
 
     pub fn validate(&self) -> Result<(), String> {
         let ram_regions = [
-            ("CAR", self.bootblock.writable),
+            ("CAR", self.car()),
             ("postcar image", self.postcar.image),
             ("postcar writable", self.postcar.writable),
             ("ramstage image", self.ramstage.image),
@@ -240,7 +260,7 @@ impl IntelReservations {
                 }
             }
         }
-        let cache = rom_cache_window(self.flash.size, self.bootblock.writable)?;
+        let cache = rom_cache_window(self.flash.size, self.car())?;
         for (name, span) in ram_regions {
             if span.overlaps(self.firmware) || span.overlaps(cache) {
                 return Err(format!(
@@ -260,12 +280,20 @@ impl IntelReservations {
                 return Err("complete stage/store reservation exceeds bootstrap RAM".into());
             }
         }
-        for span in [self.low_memory, self.bootblock.writable, self.flash] {
+        for span in [self.low_memory, self.car(), self.flash] {
             if self.bootstrap_ram.overlaps(span) {
                 return Err("bootstrap RAM overlaps low-memory/CAR/flash exclusion".into());
             }
         }
-        let car = self.bootblock.writable;
+        let car = self.car();
+        if !car.contains(self.bootblock.writable.base, self.bootblock.writable.size) {
+            return Err("bootblock data lies outside CAR".into());
+        }
+        if let CacheAsRam::Fsp { fsp_t, .. } = self.cache_as_ram
+            && !self.firmware.contains(fsp_t, 1)
+        {
+            return Err("FSP-T lies outside the BIOS mapping".into());
+        }
         if !car.size.is_power_of_two() || !car.base.is_multiple_of(car.size) {
             return Err("CAR must be an aligned power-of-two reservation".into());
         }
