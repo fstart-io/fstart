@@ -307,6 +307,13 @@ impl L1Substates {
     }
 }
 
+/// Whether `dev` advertises L1 PM Substates with L1.2 support (PCI-PM or ASPM).
+pub fn supports_l1_2(dev: EcamDevice) -> bool {
+    L1Substates::of(dev).is_some_and(|l1| {
+        L1ssCap::PCIPM_L1_2.is_set(l1.supported) || L1ssCap::ASPM_L1_2.is_set(l1.supported)
+    })
+}
+
 /// The enumerated functions and their PCI Express capabilities, each found
 /// once.
 struct Fabric<'a> {

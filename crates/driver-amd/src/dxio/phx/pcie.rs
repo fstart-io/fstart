@@ -27,10 +27,7 @@ use crate::nbio::{
     iohc, pcie,
 };
 use crate::smn::{Smn, SmnReg};
-use fstart_pci::{
-    ConfigRegionAccess, ConfigRegister, PCI_EXT_CAP_ID_L1SS, PCI_L1SS_CAP, PCI_L1SS_CAPABILITIES,
-    PciAddress, PciEcam,
-};
+use fstart_pci::{ConfigRegionAccess, ConfigRegister, PciAddress, PciEcam};
 use tock_registers::{
     fields::{Field, FieldValue},
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -375,26 +372,6 @@ pub fn after_training<P: ConfigRegionAccess>(smn: &Smn<P>, bindings: &[Binding],
     }
 }
 
-/// Whether root port `addr` advertises L1 PM Substates with L1.2 support.
-fn port_supports_l12(pci: &PciEcam, addr: PciAddress) -> bool {
-    let Some(dev) = pci.device(addr) else {
-        return false;
-    };
-    let Some(cap) = dev
-        .find_extended_capability(PCI_EXT_CAP_ID_L1SS)
-        .filter(|&cap| {
-            cap.checked_add(PCI_L1SS_CAP)
-                .is_some_and(|off| off <= 0xffc)
-        })
-    else {
-        return false;
-    };
-    let value = dev.read32(cap + PCI_L1SS_CAP);
-    PCI_L1SS_CAPABILITIES::SUPPORTED.is_set(value)
-        && (PCI_L1SS_CAPABILITIES::PCIPM_L1_2.is_set(value)
-            || PCI_L1SS_CAPABILITIES::ASPM_L1_2.is_set(value))
-}
-
 /// After PCI enumeration and link power configuration: enable dynamic
 /// clock and power gating on active PCIe cores, trigger the FCH
 /// `T_POWER_ON` copy on trained L1.2 ports, and lock each active core's
@@ -465,15 +442,14 @@ pub fn after_resources<P: ConfigRegionAccess>(
                 line,
                 l1_substates: true,
             } = b.engine.port.clock
-                && port_supports_l12(
-                    pci,
-                    PciAddress::new(
+                && pci
+                    .device(PciAddress::new(
                         smn.segment(),
                         bus,
                         b.engine.port.device,
                         b.engine.port.function,
-                    ),
-                )
+                    ))
+                    .is_some_and(fstart_pci::pcie::supports_l1_2)
             {
                 let p = port(b.engine.wrapper, b.local);
                 // The port's L1.1/L1.2 handshake is on its line's register in

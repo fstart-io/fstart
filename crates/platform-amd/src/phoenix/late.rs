@@ -199,13 +199,7 @@ pub fn after_resources(
         late.mpio.bus,
         &late.mpio.ports,
     ) {
-        use fstart_driver_amd::fch::acpimmio::{MISC_CLK_CNTL1, MiscClkCntl1};
-        use fstart_driver_amd::window::Window;
-        ctx.hw
-            .fch
-            .acpi()
-            .at(MISC_CLK_CNTL1)
-            .modify(MiscClkCntl1::IGNORE_FCH_COPY::CLEAR);
+        fstart_driver_amd::fch::tacoma::late::enable_clkreq_fch_copy(ctx.hw.fch.acpi());
     }
     fstart_driver_amd::nbio::phx::usb4_pcie_late(&smn);
     late.mpio.register_nvme(pci, &ctx.clock);
