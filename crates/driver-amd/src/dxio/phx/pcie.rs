@@ -27,7 +27,10 @@ use crate::nbio::{
     iohc, pcie,
 };
 use crate::smn::{Smn, SmnReg};
-use fstart_pci::{ConfigRegionAccess, ConfigRegister, PciAddress};
+use fstart_pci::{
+    ConfigRegionAccess, ConfigRegister, PCI_EXT_CAP_ID_L1SS, PCI_L1SS_CAP, PCI_L1SS_CAPABILITIES,
+    PciAddress, PciEcam,
+};
 use tock_registers::{
     fields::{Field, FieldValue},
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -76,12 +79,13 @@ register_bitfields![u32,
         BIT15 OFFSET(15) NUMBITS(1) [],
         ALLOW_COMPLIANCE_PASS OFFSET(20) NUMBITS(1) []
     ],
-    /// Core 0x4c0, 32 bits: with 0x4c4, 0x460 and 0x468 the dynamic power
-    /// gating of the PHY.
+    /// Core 0x4c0, 32 bits: PCIE_PGMST_CNTL, with 0x4c4, 0x460 and 0x468 the
+    /// dynamic power gating of the PHY.
     Core4c0 [
-        F8_0 OFFSET(0) NUMBITS(9) [],
-        F13_10 OFFSET(10) NUMBITS(4) [],
-        F23_16 OFFSET(16) NUMBITS(8) []
+        CFG_PG_HYSTERESIS OFFSET(0) NUMBITS(8) [],
+        CFG_PG_EN OFFSET(8) NUMBITS(1) [],
+        IDLENESS_COUNT_EN OFFSET(10) NUMBITS(4) [],
+        PG_EXIT_TIMER OFFSET(16) NUMBITS(8) []
     ],
     /// Core 0x4c4, 32 bits.
     Core4c4 [
@@ -89,14 +93,32 @@ register_bitfields![u32,
     ],
     /// Core 0x460, 32 bits: the clock power management control.
     CpmControl [
-        F4_2 OFFSET(2) NUMBITS(3) [],
-        BIT26 OFFSET(26) NUMBITS(1) [],
-        F31_30 OFFSET(30) NUMBITS(2) []
+        LCLK_DYN_GATE_EN OFFSET(0) NUMBITS(1) [],
+        TXCLK_DYN_GATE_EN OFFSET(1) NUMBITS(1) [],
+        L1_PWR_GATE_EN OFFSET(2) NUMBITS(1) [],
+        L1_1_PWR_GATE_EN OFFSET(3) NUMBITS(1) [],
+        L1_2_PWR_GATE_EN OFFSET(4) NUMBITS(1) [],
+        TXCLK_LCNT_GATE_EN OFFSET(5) NUMBITS(1) [],
+        TXCLK_REGS_GATE_EN OFFSET(6) NUMBITS(1) [],
+        TXCLK_PRBS_GATE_EN OFFSET(7) NUMBITS(1) [],
+        REFCLK_REGS_GATE_EN OFFSET(8) NUMBITS(1) [],
+        LCLK_DYN_GATE_LATENCY OFFSET(9) NUMBITS(2) [],
+        TXCLK_REGS_GATE_LATENCY OFFSET(14) NUMBITS(1) [],
+        REFCLK_REGS_GATE_LATENCY OFFSET(15) NUMBITS(1) [],
+        LCLK_GATE_TXCLK_FREE OFFSET(16) NUMBITS(1) [],
+        IGNORE_REGS_IDLE_IN_PG OFFSET(21) NUMBITS(1) [],
+        REFCLK_XSTCLK_EN OFFSET(22) NUMBITS(1) [],
+        CLKREQB_UNGATE_TXCLK_EN OFFSET(24) NUMBITS(1) [],
+        LCLK_GATE_ALLOW_IN_L1 OFFSET(25) NUMBITS(1) [],
+        PG_EARLY_WAKE_EN OFFSET(26) NUMBITS(1) [],
+        REGS_IDLE_TO_PG_LATENCY OFFSET(30) NUMBITS(2) []
     ],
-    /// Core 0x468, 32 bits.
-    Core468 [
-        F4_1 OFFSET(1) NUMBITS(4) [],
-        BIT8 OFFSET(8) NUMBITS(1) []
+    /// Core 0x468, 32 bits: CPM_CONTROL_EXT.
+    CpmControlExt [
+        DELAY_HOLD_TRAINING_EN OFFSET(1) NUMBITS(1) [],
+        LCLK_DS_MODE OFFSET(2) NUMBITS(2) [],
+        LCLK_DS_EN OFFSET(4) NUMBITS(1) [],
+        HOTPLUG_LCLK_GATING_EN OFFSET(8) NUMBITS(1) []
     ],
     /// Root port config 0x88, 32 bits: Link Control 2 (15:0) and Link
     /// Status 2.
@@ -211,7 +233,7 @@ const fn core_4c4(c: usize) -> SmnReg<Core4c4::Register> {
 const fn cpm_control(c: usize) -> SmnReg<CpmControl::Register> {
     SmnReg::new(pcie::cpm_control(c))
 }
-const fn core_468(c: usize) -> SmnReg<Core468::Register> {
+const fn cpm_control_ext(c: usize) -> SmnReg<CpmControlExt::Register> {
     SmnReg::new(pcie::core_raw(c, 0x468))
 }
 const fn pcie_cap(p: usize) -> SmnReg<CFG_PCIE_CAP::Register> {
@@ -333,22 +355,6 @@ pub fn after_training<P: ConfigRegionAccess>(smn: &Smn<P>, bindings: &[Binding],
         // The atomic operations, as the controller's straps have them.
         smn.reg(pcie::strap_f0(c))
             .modify(pcie::StrapF0::PCD_D1::SET + pcie::StrapF0::BIT20::SET);
-        // The PHY is power gated dynamically, with the vendor firmware's
-        // values.
-        smn.reg(core_4c0(c))
-            .modify(Core4c0::F8_0.val(0) + Core4c0::F13_10.val(0) + Core4c0::F23_16.val(0x0f));
-        smn.reg(core_4c4(c)).modify(Core4c4::F4_0.val(4));
-        smn.reg(cpm_control(c))
-            .modify(CpmControl::F4_2.val(7) + CpmControl::BIT26::SET + CpmControl::F31_30.val(2));
-        smn.reg(core_468(c))
-            .modify(Core468::F4_1.val(0xd) + Core468::BIT8::SET);
-        for local in 0..GATED_PORTS[c] {
-            let p = port(wrapper, local);
-            smn.reg(port_378(p)).modify(Port378::BIT18::SET);
-            smn.reg(lc_l1_pm_substate(p))
-                .modify(LcL1PmSubstate::LC_DYN_PHY_PG::SET);
-            smn.reg(port_388(p)).set(0);
-        }
     }
     for b in bindings.iter().filter(|b| b.trained()) {
         port_after_training(smn, b, buses.0);
@@ -367,6 +373,125 @@ pub fn after_training<P: ConfigRegionAccess>(smn: &Smn<P>, bindings: &[Binding],
     for b in bindings.iter().filter(|b| b.trained()) {
         set_visible(smn, b.logical, true);
     }
+}
+
+/// Whether root port `addr` advertises L1 PM Substates with L1.2 support.
+fn port_supports_l12(pci: &PciEcam, addr: PciAddress) -> bool {
+    let Some(dev) = pci.device(addr) else {
+        return false;
+    };
+    let Some(cap) = dev
+        .find_extended_capability(PCI_EXT_CAP_ID_L1SS)
+        .filter(|&cap| {
+            cap.checked_add(PCI_L1SS_CAP)
+                .is_some_and(|off| off <= 0xffc)
+        })
+    else {
+        return false;
+    };
+    let value = dev.read32(cap + PCI_L1SS_CAP);
+    PCI_L1SS_CAPABILITIES::SUPPORTED.is_set(value)
+        && (PCI_L1SS_CAPABILITIES::PCIPM_L1_2.is_set(value)
+            || PCI_L1SS_CAPABILITIES::ASPM_L1_2.is_set(value))
+}
+
+/// After PCI enumeration and link power configuration: enable dynamic
+/// clock and power gating on active PCIe cores, trigger the FCH
+/// `T_POWER_ON` copy on trained L1.2 ports, and lock each active core's
+/// `HwInit` registers last. Returns whether any port requested FCH
+/// `T_POWER_ON` copy (so the caller clears `MISCx40.IGNORE_FCH_COPY`).
+pub fn after_resources<P: ConfigRegionAccess>(
+    smn: &Smn<P>,
+    pci: &PciEcam,
+    bus: u8,
+    bindings: &[Binding],
+) -> bool {
+    let mut fch_copy = false;
+    for wrapper in 0..WRAPPERS.len() as u8 {
+        if !bindings.iter().any(|b| b.engine.wrapper == wrapper) {
+            continue;
+        }
+        let c = usize::from(wrapper);
+        // The PHY and clocks are power/clock gated dynamically once PCI
+        // enumeration has configured the cores.
+        smn.reg(pcie::config_cntl(c))
+            .modify(pcie::ConfigCntl::DYN_CLK_LATENCY.val(0xf));
+        smn.reg(core_4c0(c)).modify(
+            Core4c0::CFG_PG_HYSTERESIS.val(0)
+                + Core4c0::CFG_PG_EN::SET
+                + Core4c0::IDLENESS_COUNT_EN.val(0)
+                + Core4c0::PG_EXIT_TIMER.val(0x0f),
+        );
+        smn.reg(core_4c4(c)).modify(Core4c4::F4_0.val(4));
+        smn.reg(cpm_control(c)).modify(
+            CpmControl::LCLK_DYN_GATE_EN::SET
+                + CpmControl::TXCLK_DYN_GATE_EN::SET
+                + CpmControl::L1_PWR_GATE_EN::SET
+                + CpmControl::L1_1_PWR_GATE_EN::SET
+                + CpmControl::L1_2_PWR_GATE_EN::SET
+                + CpmControl::TXCLK_LCNT_GATE_EN::SET
+                + CpmControl::TXCLK_REGS_GATE_EN::SET
+                + CpmControl::TXCLK_PRBS_GATE_EN::SET
+                + CpmControl::REFCLK_REGS_GATE_EN::SET
+                + CpmControl::LCLK_DYN_GATE_LATENCY.val(1)
+                + CpmControl::TXCLK_REGS_GATE_LATENCY::SET
+                + CpmControl::REFCLK_REGS_GATE_LATENCY::SET
+                + CpmControl::LCLK_GATE_TXCLK_FREE::CLEAR
+                + CpmControl::IGNORE_REGS_IDLE_IN_PG::SET
+                + CpmControl::REFCLK_XSTCLK_EN::SET
+                + CpmControl::CLKREQB_UNGATE_TXCLK_EN::SET
+                + CpmControl::LCLK_GATE_ALLOW_IN_L1::SET
+                + CpmControl::PG_EARLY_WAKE_EN::SET
+                + CpmControl::REGS_IDLE_TO_PG_LATENCY.val(2),
+        );
+        smn.reg(cpm_control_ext(c)).modify(
+            CpmControlExt::DELAY_HOLD_TRAINING_EN::SET
+                + CpmControlExt::LCLK_DS_MODE.val(3)
+                + CpmControlExt::LCLK_DS_EN::SET
+                + CpmControlExt::HOTPLUG_LCLK_GATING_EN::SET,
+        );
+        for local in 0..GATED_PORTS[c] {
+            let p = port(wrapper, local);
+            smn.reg(port_378(p)).modify(Port378::BIT18::SET);
+            smn.reg(lc_l1_pm_substate(p))
+                .modify(LcL1PmSubstate::LC_DYN_PHY_PG::SET);
+            smn.reg(port_388(p)).set(0);
+        }
+        for b in bindings
+            .iter()
+            .filter(|b| b.engine.wrapper == wrapper && b.trained())
+        {
+            if let ClockRequest::Line {
+                line,
+                l1_substates: true,
+            } = b.engine.port.clock
+                && port_supports_l12(
+                    pci,
+                    PciAddress::new(
+                        smn.segment(),
+                        bus,
+                        b.engine.port.device,
+                        b.engine.port.function,
+                    ),
+                )
+            {
+                let p = port(b.engine.wrapper, b.local);
+                // The port's L1.1/L1.2 handshake is on its line's register in
+                // the FCH, with the CLKREQ# filter on and T_POWER_ON copied
+                // after link_power has programmed L1SS_CTL2.
+                smn.reg(lc_l1_pm_substate2(p))
+                    .write(LcL1PmSubstate2::FCH_CLKREQ.val(FCH_CLKREQ + line as u32));
+                smn.reg(lc_l1_pm_substate(p)).modify(
+                    LcL1PmSubstate::LC_CLKREQ_FILTER_EN::SET
+                        + LcL1PmSubstate::LC_TPWRON_FCH_COPY.val(3),
+                );
+                fch_copy = true;
+            }
+        }
+        smn.reg(pcie::cntl(c))
+            .modify(pcie::Cntl::HWINIT_WR_LOCK::SET);
+    }
+    fch_copy
 }
 
 fn port_after_training<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding, bus: u8) {
@@ -391,7 +516,8 @@ fn port_after_training<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding, bus: u8
         .modify(pcie::Port304::BITS.val(3));
     smn.reg(pcie::lc_cntl(p))
         .modify(pcie::LcCntl::LC_L1_IMMEDIATE_ACK::SET);
-    smn.reg(pcie::lc_cntl(p)).modify(pcie::LcCntl::BIT16::CLEAR);
+    smn.reg(pcie::lc_cntl(p))
+        .modify(pcie::LcCntl::LC_PMI_TO_L1_DIS::CLEAR);
     smn.reg(pcie::lc_link_width_cntl(p))
         .modify(pcie::LcLinkWidthCntl::LC_DUAL_END_RECONFIG_EN::SET);
     smn.reg(pcie::lc_cntl2(p))
@@ -408,19 +534,6 @@ fn port_after_training<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding, bus: u8
     smn.reg(lc_cntl3(p)).modify(LcCntl3::BIT14::SET);
     smn.reg(lc_speed_cntl(p))
         .modify(LcSpeedCntl::AUTO_SPEED_CHANGE_EN::CLEAR);
-    if let ClockRequest::Line {
-        line,
-        l1_substates: true,
-    } = b.engine.port.clock
-    {
-        // The port's L1.1/L1.2 handshake is on its line's register in the
-        // FCH, with the CLKREQ# filter on.
-        smn.reg(lc_l1_pm_substate2(p))
-            .write(LcL1PmSubstate2::FCH_CLKREQ.val(FCH_CLKREQ + line as u32));
-        smn.reg(lc_l1_pm_substate(p)).modify(
-            LcL1PmSubstate::LC_CLKREQ_FILTER_EN::SET + LcL1PmSubstate::LC_TPWRON_FCH_COPY.val(3),
-        );
-    }
 }
 
 /// Route each trained port's clock request line to its physical bridge

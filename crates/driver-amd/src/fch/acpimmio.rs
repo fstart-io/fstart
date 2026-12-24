@@ -324,6 +324,9 @@ register_bitfields![u32,
     ],
     /// MISCx40, 32 bits: MiscClkCntl1 (`MISC_CLK_CNTL0` on Tacoma).
     pub MiscClkCntl1 [
+        /// Ignore the T_POWER_ON value copied from PCIe ports to FCH CLKREQ#
+        /// registers (`0xfed8_0ef0`). Clear when any L1.2 port enables copy.
+        IGNORE_FCH_COPY OFFSET(0) NUMBITS(1) [],
         ALINK_GATE OFFSET(1) NUMBITS(1) [],
         BP_X48M0_S0I3_DIS OFFSET(4) NUMBITS(1) [],
         CG1_FBDIV_LOADEN OFFSET(25) NUMBITS(1) [],
