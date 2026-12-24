@@ -1022,7 +1022,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         });
         // mp_init leaves APs polling firmware mailboxes. Stop that activity before
         // either payload or S3-resume ownership is transferred to the OS.
-        if !fstart_arch::x86::mp::park_aps_for_payload() {
+        if !fstart_arch::x86::mp::park_aps_for_payload(fstart_arch::x86::mp::Park::WaitForSipi) {
             fstart_log::error!(
                 "{}: failed to quiesce APs for OS handoff; resetting",
                 B::Platform::NAME
