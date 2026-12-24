@@ -146,7 +146,10 @@ impl Plan {
             || microcode.file_type != FileType::CpuMicrocode
             || !initial.external
             || initial.file_type != FileType::StageCode
-            || files.iter().filter(|f| f.external).count() != 1
+            || (files.iter())
+                .filter(|f| f.external && f.file_type == FileType::StageCode)
+                .count()
+                != 1
         {
             return Err(
                 "FIT requires inline RO table/microcode and one external reset image".into(),

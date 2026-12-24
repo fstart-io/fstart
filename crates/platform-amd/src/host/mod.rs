@@ -372,6 +372,7 @@ pub(super) fn ffs_for_layout(
                 max_cpus,
             }),
         }),
+        fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,
         boot_hart_id: 0,
