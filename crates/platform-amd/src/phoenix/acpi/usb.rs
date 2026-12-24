@@ -241,10 +241,10 @@ pub(super) fn usb4(
         body.extend(usb4_xhci_device(
             ["XHC3", "XHC4"][i],
             3 + i as u32,
-            usb4.router.is_some().then_some(nhi),
+            usb4.router().is_some().then_some(nhi),
             id + 1,
         )?);
-        if usb4.router.is_none() {
+        if usb4.router().is_none() {
             continue;
         }
         targets.push(NHI_PATHS[i]);

@@ -46,7 +46,7 @@ pub fn baseline_bridges(config: &Config, plan: &[Port], fitted: &[Port]) -> Vec<
         .iter()
         .map(|port| ((port.device, port.function), fitted.contains(port)));
     let tunnels = (USB4_BRIDGES.into_iter().zip(config.fch.usb.usb4)).map(|(devfn, usb4)| {
-        let router = usb4.is_some_and(|usb4| usb4.router.is_some());
+        let router = usb4.is_some_and(|usb4| usb4.router().is_some());
         (fstart_pci::devfn_parts(devfn), router)
     });
     let internal = INTERNAL_BRIDGES.into_iter().map(|at| (at, true));
@@ -132,7 +132,7 @@ pub fn sb_osc(config: &Config) -> Option<Vec<u8>> {
     use fstart_acpi::osc::Usb4Control;
     let routers = &config.fch.usb.usb4;
     (routers.iter().flatten())
-        .any(|usb4| usb4.router.is_some())
+        .any(|usb4| usb4.router().is_some())
         .then(|| {
             fstart_acpi::osc::platform_osc_with_usb4(
                 Usb4Control::USB_TUNNELING::SET

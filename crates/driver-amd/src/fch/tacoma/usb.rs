@@ -30,8 +30,9 @@
 //!   unknown.
 //! - The USB4 PHY overrides of the AM5 package: no board here has that
 //!   package.
-//! - The combo PHYs stay in their USB-C mode and HC0's in DDI mode 0
-//!   (USB): no board asks for another.
+//! - The combo PHYs default to USB-C mode and HC0's DDI mode to 0 (USB);
+//!   boards can override each controller's static combo PHY mode via
+//!   [`ComboPhyMode`].
 //!
 //! Every SMU response is checked.
 use crate::{
@@ -159,7 +160,7 @@ register_bitfields![u32,
         BIT31 OFFSET(31) NUMBITS(1) []
     ],
     /// Argument 3 of [`USB_INIT`], 32 bits: the SuperSpeed ports that are
-    /// off. The one of a USB4 port's xHCI is never.
+    /// off.
     InitPortsOff [
         /// HC0's two ports.
         XHCI0_PORT0 OFFSET(0) NUMBITS(1) [],
@@ -316,6 +317,120 @@ fn values<R: RegisterLongName>(fields: &[(Field<u32, R>, u8)]) -> FieldValue<u32
         .map(|(field, value)| field.val((*value).into())))
 }
 
+/// Static wiring mode of a Tacoma combo PHY (`USB_INIT` `arg1`/`arg2` bytes,
+/// matching `openSIL-68ea1160` `FchUsb-api.h`/`FchUsbOemTc.h` and coreboot
+/// `chip_opensil.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ComboPhyMode {
+    UsbC = 0,
+    UsbOnly = 1,
+    DpOnly = 2,
+    UsbDp = 3,
+}
+
+/// USB-capable static combo PHY modes (excludes [`ComboPhyMode::DpOnly`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum UsbComboMode {
+    UsbC = ComboPhyMode::UsbC as u8,
+    UsbOnly = ComboPhyMode::UsbOnly as u8,
+    UsbDp = ComboPhyMode::UsbDp as u8,
+}
+
+impl UsbComboMode {
+    /// The encoded `USB_INIT` combo PHY byte for this mode.
+    pub const fn combo_phy(self) -> ComboPhyMode {
+        match self {
+            Self::UsbC => ComboPhyMode::UsbC,
+            Self::UsbOnly => ComboPhyMode::UsbOnly,
+            Self::UsbDp => ComboPhyMode::UsbDp,
+        }
+    }
+}
+
+/// Static wiring mode of HC0's combo PHY (`USB_INIT` `arg1[7:0]`) and its
+/// SuperSpeed port (SS1, hardware port 0). Separating `DpOnly` from `Usb`
+/// makes enabling SS port 0 in DP-only wiring unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Xhci0ComboMode {
+    /// DisplayPort-only wiring: SuperSpeed port 0 is disabled.
+    DpOnly,
+    /// USB-capable wiring with an optional SuperSpeed port 0.
+    Usb {
+        mode: UsbComboMode,
+        port: Option<Usb3Port>,
+    },
+}
+
+impl Xhci0ComboMode {
+    /// The encoded `USB_INIT` combo PHY byte for this mode.
+    pub const fn combo_phy(self) -> ComboPhyMode {
+        match self {
+            Self::DpOnly => ComboPhyMode::DpOnly,
+            Self::Usb { mode, .. } => mode.combo_phy(),
+        }
+    }
+
+    /// SuperSpeed port 0, if enabled.
+    pub const fn port(self) -> Option<Usb3Port> {
+        match self {
+            Self::DpOnly => None,
+            Self::Usb { port, .. } => port,
+        }
+    }
+}
+
+/// Static wiring mode of a USB4 port's combo PHY (`USB_INIT` `arg2` byte).
+/// Separating `DpOnly` from `Usb` makes enabling a USB4 router or SuperSpeed
+/// over-current pin in DP-only wiring unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Usb4Mode {
+    /// DisplayPort-only wiring: SuperSpeed port and USB4 router are disabled.
+    DpOnly,
+    /// USB-capable wiring with optional SuperSpeed OC pin and USB4 router.
+    Usb {
+        mode: UsbComboMode,
+        /// Over-current input pin for the controller's SuperSpeed port; `None`
+        /// leaves it unconnected.
+        usb3_oc: Option<OcPin>,
+        /// Its router; `None` hides the router's function and its PCIe
+        /// tunnel bridge, which leaves a USB 3 port.
+        router: Option<Router>,
+    },
+}
+
+impl Usb4Mode {
+    /// The encoded `USB_INIT` combo PHY byte for this mode.
+    pub const fn combo_phy(self) -> ComboPhyMode {
+        match self {
+            Self::DpOnly => ComboPhyMode::DpOnly,
+            Self::Usb { mode, .. } => mode.combo_phy(),
+        }
+    }
+
+    /// Whether the controller's SuperSpeed port is enabled.
+    pub const fn has_usb3(self) -> bool {
+        !matches!(self, Self::DpOnly)
+    }
+
+    /// The SuperSpeed port's over-current input pin, if present.
+    pub const fn usb3_oc(self) -> Option<OcPin> {
+        match self {
+            Self::DpOnly => None,
+            Self::Usb { usb3_oc, .. } => usb3_oc,
+        }
+    }
+
+    /// The USB4 router, if enabled.
+    pub const fn router(self) -> Option<Router> {
+        match self {
+            Self::DpOnly => None,
+            Self::Usb { router, .. } => router,
+        }
+    }
+}
+
 /// An over-current input pin of a Tacoma xHCI controller (`OVER_CURRENT`
 /// nibble value).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,13 +474,17 @@ impl Usb3Port {
     };
 }
 
-/// HC0: five USB 2.0 ports and two SuperSpeed ports, one of them on the
-/// combo PHY it shares with a display output. A port that is `None` is
-/// off.
+/// HC0: five USB 2.0 ports and two SuperSpeed ports, port 0 on the combo
+/// PHY it shares with a display output and port 1 standalone. A port that is
+/// `None` is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Xhci0 {
     pub usb2: [Option<Usb2Port>; 5],
-    pub usb3: [Option<Usb3Port>; 2],
+    /// Static wiring mode of HC0's combo PHY (`USB_INIT` `arg1[7:0]`) and
+    /// its SuperSpeed port (SS1, port 0).
+    pub combo_phy: Xhci0ComboMode,
+    /// Standalone SuperSpeed port (SS2, port 1).
+    pub usb3: Option<Usb3Port>,
     /// The PD controller of its USB-C port interrupts the SMU.
     pub pd_interrupt: bool,
 }
@@ -373,9 +492,19 @@ impl Xhci0 {
     /// Every port on, as [`Usb2Port::DEFAULT`] and [`Usb3Port::DEFAULT`].
     pub const DEFAULT: Self = Self {
         usb2: [Some(Usb2Port::DEFAULT); 5],
-        usb3: [Some(Usb3Port::DEFAULT); 2],
+        combo_phy: Xhci0ComboMode::Usb {
+            mode: UsbComboMode::UsbC,
+            port: Some(Usb3Port::DEFAULT),
+        },
+        usb3: Some(Usb3Port::DEFAULT),
         pd_interrupt: false,
     };
+
+    /// Both SuperSpeed ports in hardware index order (port 0 on the combo
+    /// PHY, port 1 standalone).
+    pub const fn usb3_ports(&self) -> [Option<Usb3Port>; 2] {
+        [self.combo_phy.port(), self.usb3]
+    }
 }
 
 /// HC1: one USB 2.0 port and one SuperSpeed port. A port that is `None`
@@ -404,9 +533,8 @@ impl Router {
 }
 
 /// A USB4 port that a board has: its PHY and its xHCI (HC3, HC4), which
-/// has one USB 2.0 port and one SuperSpeed port for what is not
-/// tunnelled, and its router if the port is to do USB4. The SMU starts a
-/// router only beside a SuperSpeed port, which the xHCI always has.
+/// has one USB 2.0 port and, unless wired `DpOnly`, one SuperSpeed port for
+/// what is not tunnelled and an optional USB4 router.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usb4 {
     /// The tuning of the PHY of the xHCI's USB 2.0 port; `None` leaves
@@ -417,12 +545,8 @@ pub struct Usb4 {
     /// Over-current input pin for the controller's USB 2.0 port; `None`
     /// leaves it unconnected.
     pub usb2_oc: Option<OcPin>,
-    /// Over-current input pin for the controller's SuperSpeed port; `None`
-    /// leaves it unconnected.
-    pub usb3_oc: Option<OcPin>,
-    /// Its router; `None` hides the router's function and its PCIe
-    /// tunnel bridge, which leaves a USB 3 port.
-    pub router: Option<Router>,
+    /// Static wiring mode of the port's combo PHY, SuperSpeed OC pin and router.
+    pub mode: Usb4Mode,
 }
 impl Usb4 {
     /// With the router, no tuning and no over-current inputs.
@@ -430,9 +554,17 @@ impl Usb4 {
         usb2_tuning: None,
         pd_interrupt: false,
         usb2_oc: None,
-        usb3_oc: None,
-        router: Some(Router::DEFAULT),
+        mode: Usb4Mode::Usb {
+            mode: UsbComboMode::UsbC,
+            usb3_oc: None,
+            router: Some(Router::DEFAULT),
+        },
     };
+
+    /// The port's USB4 router, if enabled.
+    pub const fn router(&self) -> Option<Router> {
+        self.mode.router()
+    }
 }
 
 /// A board's USB: what is wired to each port of each controller. A
@@ -478,7 +610,7 @@ impl Policy {
     /// The routers that are on, each with its port's number.
     fn routers(&self) -> impl Iterator<Item = (usize, Router)> {
         self.usb4_ports()
-            .filter_map(|(port, usb4)| Some((port, usb4.router?)))
+            .filter_map(|(port, usb4)| Some((port, usb4.router()?)))
     }
 }
 
@@ -514,7 +646,7 @@ impl Usb {
             .flatten()
             .filter_map(|port| port.tuning)
             .chain(policy.usb4_ports().filter_map(|(_, usb4)| usb4.usb2_tuning));
-        let mut usb3 = (hc0.flat_map(|hc0| hc0.usb3))
+        let mut usb3 = (hc0.flat_map(|hc0| hc0.usb3_ports()))
             .chain(hc1.map(|hc1| hc1.usb3))
             .flatten()
             .filter_map(|port| port.tuning);
@@ -569,29 +701,43 @@ impl Usb {
         pme.modify(NbPciCtrl::USB_PME_DISABLE::SET);
         usb4(p, &mut stream, skip_phy)?;
 
-        let mut hosts = InitHosts::BIT31::SET;
-        let mut ports_off = none();
-        if let Some(hc0) = &p.xhci0 {
-            hosts += InitHosts::XHCI0::SET;
-            ports_off += InitPortsOff::XHCI0_PORT0.val(hc0.usb3[0].is_none().into())
-                + InitPortsOff::XHCI0_PORT1.val(hc0.usb3[1].is_none().into());
-        }
-        if let Some(hc1) = &p.xhci1 {
-            hosts += InitHosts::XHCI1::SET;
-            ports_off += InitPortsOff::XHCI1.val(hc1.usb3.is_none().into());
-        }
-        for (port, usb4) in p.usb4_ports() {
-            hosts += [InitHosts::PHY0, InitHosts::PHY1][port].val(1)
-                + [InitHosts::XHCI3, InitHosts::XHCI4][port].val(1)
-                + [InitHosts::ROUTER0, InitHosts::ROUTER1][port].val(usb4.router.is_some().into());
-        }
+        let init = init_args(p);
         // Arguments 1 and 2 are the static modes of the combo PHYs of HC0
-        // and of the USB4 ports: 0, USB-C.
+        // (arg1[7:0]) and of the USB4 ports (arg2[7:0], arg2[15:8]).
         Ok(Staged {
-            init: [hosts.value, 0, 0, ports_off.value],
+            init,
             updates: stream.sent,
         })
     }
+}
+
+/// Encode the four `USB_INIT` arguments (`hosts`, `combo_lo`, `combo_hi`,
+/// `ports_off`) for `policy`.
+fn init_args(p: &Policy) -> [u32; 4] {
+    let mut hosts = InitHosts::BIT31::SET;
+    let mut ports_off = none();
+    let mut combo_lo = 0u32;
+    let mut combo_hi = 0u32;
+    if let Some(hc0) = &p.xhci0 {
+        let [ss0, ss1] = hc0.usb3_ports();
+        hosts += InitHosts::XHCI0::SET;
+        combo_lo |= u32::from(hc0.combo_phy.combo_phy() as u8);
+        ports_off += InitPortsOff::XHCI0_PORT0.val(ss0.is_none().into())
+            + InitPortsOff::XHCI0_PORT1.val(ss1.is_none().into());
+    }
+    if let Some(hc1) = &p.xhci1 {
+        hosts += InitHosts::XHCI1::SET;
+        ports_off += InitPortsOff::XHCI1.val(hc1.usb3.is_none().into());
+    }
+    for (port, usb4) in p.usb4_ports() {
+        hosts += [InitHosts::PHY0, InitHosts::PHY1][port].val(1)
+            + [InitHosts::XHCI3, InitHosts::XHCI4][port].val(1)
+            + [InitHosts::ROUTER0, InitHosts::ROUTER1][port].val(usb4.router().is_some().into());
+        combo_hi |= u32::from(usb4.mode.combo_phy() as u8) << (port * 8);
+        ports_off +=
+            [InitPortsOff::XHCI3, InitPortsOff::XHCI4][port].val((!usb4.mode.has_usb3()).into());
+    }
+    [hosts.value, combo_lo, combo_hi, ports_off.value]
 }
 
 impl Staged {
@@ -713,14 +859,15 @@ impl Ports {
         }
     }
     fn of_hc0(hc0: &Xhci0) -> Self {
+        let usb3 = hc0.usb3_ports();
         let oc = hc0
             .usb2
             .into_iter()
             .map(|port| port.and_then(|p| p.oc))
-            .chain(hc0.usb3.into_iter().map(|port| port.and_then(|p| p.oc)));
+            .chain(usb3.into_iter().map(|port| port.and_then(|p| p.oc)));
         Self::new(
             &hc0.usb2.map(|port| port.is_some()),
-            &hc0.usb3.map(|port| port.is_some()),
+            &usb3.map(|port| port.is_some()),
             oc,
         )
     }
@@ -728,9 +875,10 @@ impl Ports {
         let oc = [hc1.usb2.and_then(|p| p.oc), hc1.usb3.and_then(|p| p.oc)];
         Self::new(&[hc1.usb2.is_some()], &[hc1.usb3.is_some()], oc)
     }
-    /// Of a USB4 port's xHCI, which has both its ports.
-    fn of_usb4(usb2_oc: Option<OcPin>, usb3_oc: Option<OcPin>) -> Self {
-        Self::new(&[true], &[true], [usb2_oc, usb3_oc])
+    /// Of a USB4 port's xHCI: USB 2.0 is on; SuperSpeed is off in `DpOnly`.
+    fn of_usb4(usb4: &Usb4) -> Self {
+        let has_usb3 = usb4.mode.has_usb3();
+        Self::new(&[true], &[has_usb3], [usb4.usb2_oc, usb4.mode.usb3_oc()])
     }
 }
 
@@ -799,10 +947,11 @@ fn xhci(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Res
     }
     let tuned = |port: Option<Usb3Port>| port.and_then(|port| port.tuning);
     if let Some(hc0) = &p.xhci0 {
-        for (port, tuning) in hc0.usb3.into_iter().map(tuned).enumerate() {
+        let usb3 = hc0.usb3_ports();
+        for (port, tuning) in usb3.into_iter().map(tuned).enumerate() {
             usb3_termination(s, Host::XHCI0, port, tuning)?;
         }
-        for (port, tuning) in hc0.usb3.into_iter().map(tuned).enumerate() {
+        for (port, tuning) in usb3.into_iter().map(tuned).enumerate() {
             usb3_vboost(s, Host::XHCI0, port, tuning)?;
         }
     }
@@ -887,15 +1036,15 @@ fn usb3_vboost(
 /// the USB4 ports that are on.
 fn usb4(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Result<(), Error> {
     for (port, usb4) in p.usb4_ports() {
-        let ports = Ports::of_usb4(usb4.usb2_oc, usb4.usb3_oc);
+        let ports = Ports::of_usb4(&usb4);
         s.write(USB4_XHCIS[port], PORT_DISABLE, ports.off)?;
     }
     for (port, usb4) in p.usb4_ports() {
-        let ports = Ports::of_usb4(usb4.usb2_oc, usb4.usb3_oc);
+        let ports = Ports::of_usb4(&usb4);
         s.write(USB4_XHCIS[port], OVER_CURRENT, ports.over_current)?;
     }
     for (port, usb4) in p.usb4_ports() {
-        let ports = Ports::of_usb4(usb4.usb2_oc, usb4.usb3_oc);
+        let ports = Ports::of_usb4(&usb4);
         s.write(USB4_XHCIS[port], PORT_CONTROL, ports.gen1)?;
     }
     // Every tunnel on and every adapter shown.
@@ -946,4 +1095,37 @@ fn usb4(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Res
         s.run(ROUTERS[0], DEBUG_STREAMING, 0)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dp_only_disables_combo_superspeed_ports() {
+        let hc0 = Xhci0 {
+            combo_phy: Xhci0ComboMode::DpOnly,
+            ..Xhci0::DEFAULT
+        };
+        let usb4 = Usb4 {
+            mode: Usb4Mode::DpOnly,
+            ..Usb4::DEFAULT
+        };
+        let policy = Policy {
+            xhci0: Some(hc0),
+            xhci1: None,
+            usb4: [Some(usb4), None],
+            over_current_low: false,
+        };
+        let [hosts, combo_lo, combo_hi, ports_off] = init_args(&policy);
+        assert_eq!(hosts & InitHosts::ROUTER0::SET.value, 0);
+        assert_eq!(combo_lo, ComboPhyMode::DpOnly as u32);
+        assert_eq!(combo_hi, ComboPhyMode::DpOnly as u32);
+        assert_eq!(
+            ports_off,
+            (InitPortsOff::XHCI0_PORT0::SET + InitPortsOff::XHCI3::SET).value
+        );
+        assert_eq!(Ports::of_hc0(&hc0).off.value, usb3_off(0).val(1).value);
+        assert_eq!(Ports::of_usb4(&usb4).off.value, usb3_off(0).val(1).value);
+    }
 }

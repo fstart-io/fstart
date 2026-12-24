@@ -6,7 +6,10 @@ use fstart_driver_amd::fch::{
     espi::{Alert, Config, Frequency, IoRange, Mode},
     tacoma::{
         reset::AcpiIo,
-        usb::{Policy, Router, Usb2Phy, Usb2Port, Usb3Phy, Usb3Port, Usb4, Xhci0, Xhci1},
+        usb::{
+            Policy, Router, Usb2Phy, Usb2Port, Usb3Phy, Usb3Port, Usb4, Usb4Mode, UsbComboMode,
+            Xhci0, Xhci0ComboMode, Xhci1,
+        },
     },
 };
 
@@ -128,10 +131,13 @@ const fn usb4(tuning: Usb2Phy) -> Option<Usb4> {
         usb2_tuning: Some(tuning),
         pd_interrupt: true,
         usb2_oc: None,
-        usb3_oc: None,
-        router: Some(Router {
-            p4_power_gating: true,
-        }),
+        mode: Usb4Mode::Usb {
+            mode: UsbComboMode::UsbC,
+            usb3_oc: None,
+            router: Some(Router {
+                p4_power_gating: true,
+            }),
+        },
     })
 }
 
@@ -150,7 +156,11 @@ pub const USB: Policy = Policy {
                 ..USB2
             }),
         ],
-        usb3: [SUPERSPEED; 2],
+        combo_phy: Xhci0ComboMode::Usb {
+            mode: UsbComboMode::UsbC,
+            port: SUPERSPEED,
+        },
+        usb3: SUPERSPEED,
         pd_interrupt: true,
     }),
     xhci1: Some(Xhci1 {
