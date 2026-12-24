@@ -104,8 +104,8 @@ impl Handoff {
 }
 
 /// A 32-core machine with 32 GiB in two banks and every root complex on, for
-/// tests.
-#[cfg(test)]
+/// the ACPICA check of the tables and for tests.
+#[cfg(any(test, feature = "host"))]
 pub(crate) fn example() -> Handoff {
     let bank = |base, size| DramRegion {
         base,

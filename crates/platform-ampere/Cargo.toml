@@ -8,7 +8,9 @@ publish = false
 
 [features]
 default = []
-host = ["dep:fstart-image-build", "fstart-core/host"]
+host = ["acpi", "dep:fstart-image-build", "fstart-core/host"]
+acpi = ["dep:fstart-acpi", "fstart-acpi/pci"]
+payload-uefi = ["acpi", "dep:fstart-boot", "fstart-boot/crabefi-basic"]
 # BL33, started by Ampere's TF-A.
 bundle-bl33 = [
   "dep:fstart-arch", "fstart-arch/aarch64", "fstart-arch/platform-entry",
@@ -19,6 +21,8 @@ bundle-bl33 = [
 
 [dependencies]
 fstart-core = { workspace = true }
+fstart-acpi = { workspace = true, optional = true }
+fstart-boot = { workspace = true, optional = true }
 fstart-pci = { workspace = true }
 fstart-image-build = { workspace = true, optional = true }
 fstart-arch = { workspace = true, optional = true }
