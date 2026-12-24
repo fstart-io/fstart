@@ -62,13 +62,11 @@ pub struct SpdTraining<'a> {
     pub capture: &'a mut [u8],
 }
 
-/// Intel northbridge contract consumed by Intel platform flows. Memory
-/// bring-up is its [`MemoryInit`](fstart_core::services::MemoryInit): from
-/// the SPDs and training cache, reporting the bytes captured, if any.
+/// Intel northbridge contract consumed by Intel platform flows. The platform
+/// starts memory bring-up, since what that takes differs: the SPDs and a
+/// training cache ([`SpdTraining`]) or an FSP.
 pub trait IntelNorthbridgeDriver:
-    fstart_core::services::memory_detect::MemoryDetector
-    + for<'a> fstart_core::services::MemoryInit<Input<'a> = SpdTraining<'a>, Output = Option<usize>>
-    + Sized
+    fstart_core::services::memory_detect::MemoryDetector + Sized
 {
     type Config: 'static;
     /// ACPI name of the PCI root below `\_SB`, coreboot's northbridge

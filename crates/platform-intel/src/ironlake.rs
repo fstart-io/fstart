@@ -383,7 +383,7 @@ impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
     use fstart_driver_intel::ibexpeak::IntelIbexPeak;
     use fstart_driver_intel::ironlake::IntelIronlake;
 
@@ -400,11 +400,22 @@ mod stage {
                 crate::store::CarLogWorkspace::new();
             LOG.take()
         }
+        type Northbridge = IntelIronlake;
+        type Southbridge = IntelIbexPeak;
+        fn train_memory(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        }
+    }
+
+    impl IntelRamstagePlatform for IronlakeIbexPeak {
         /// The OS display driver restores the screen; resume skips the
         /// modeset like coreboot (`gma_func0_init()` on S3).
         const RESUME_DISPLAY_INIT: bool = false;
-        type Northbridge = IntelIronlake;
-        type Southbridge = IntelIbexPeak;
         #[cfg(feature = "bundle")]
         type Cpu = fstart_arch::x86::cpu::intel::model_2065x::Model2065xCpuDriver;
         #[cfg(feature = "bundle")]
