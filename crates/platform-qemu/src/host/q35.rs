@@ -82,14 +82,7 @@ pub(super) fn long_mode(
             .into());
         }
     };
-    let slots = match options.layout.as_deref() {
-        None | Some("plain") => SlotLayoutKind::Plain,
-        Some("ro-a") => SlotLayoutKind::RoA,
-        Some("ro-a-b") => SlotLayoutKind::RoAB,
-        Some(other) => {
-            return Err(format!("unknown layout '{other}'; expected plain, ro-a or ro-a-b").into());
-        }
-    };
+    let slots = SlotLayoutKind::from_option(options.layout.as_deref())?;
     let payload = selection.payload.unwrap_or_else(|| "halt".into());
     let payload_config = match payload.as_str() {
         "halt" => None,
@@ -425,6 +418,7 @@ fn build_plan(
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
+        stage_compression: None,
         file_alignments,
         smm: Some(SmmFfsImage {
             unit: "smm".into(),

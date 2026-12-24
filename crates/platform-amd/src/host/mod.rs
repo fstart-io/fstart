@@ -357,6 +357,7 @@ pub(super) fn ffs_for_layout(
         microcode,
         data_assets: vec![],
         file_assets: vec![],
+        stage_compression: None,
         file_alignments: vec![],
         smm: Some(fstart_image_build::build_plan::SmmFfsImage {
             unit: SMM_UNIT.into(),
@@ -467,6 +468,12 @@ pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
+    if options.layout.is_some() && !B::SOCS.iter().all(|soc| soc.sp3()) {
+        return Err(PlanError::unsupported_option(format!(
+            "layout is only supported on SP3 boards, not {}",
+            B::NAME
+        )));
+    }
     if let Some(halves) = B::SP5_HALVES {
         return paired::resolve::<B>(halves, selection, options);
     }

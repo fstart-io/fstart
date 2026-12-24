@@ -60,6 +60,21 @@ writer does not stop a guest from writing the device. Physical platform
 integration, verified flash protection, S3 pinning and browser update
 assembly are requirements below, not properties of the q35 tests.
 
+### AMD SP3 boards
+
+`--option layout=ro-a` or `ro-a-b` works for the SP3 boards too. It is tested
+on the Tyan S8030. The PSP starts RO's copy of the reset image. RO checks a
+slot, decodes the slot's stage in RAM, copies it over itself and enters it.
+Without a bootable slot RO goes on as the recovery firmware. All copies are the
+same image, linked at the same address.
+
+- The flash may carry one CPU generation. A second one boots from the upper
+  half, which has no slots.
+- The TPM measures the reset image, which is RO's, and then the signed Root of
+  the slot that runs, both into PCR 0.
+- There is no updater yet: a slot layout only chooses between the slots, and
+  nothing locks the flash.
+
 ## Goals and Constraints
 
 - **RO/A/B and RO/A** from one codebase: RO/A/B gives automatic fallback to the

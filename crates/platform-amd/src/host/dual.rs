@@ -14,12 +14,14 @@ extern crate std;
 use super::{Host, bounded};
 use crate::HostOptions;
 use fstart_amdfw_format::efs::BiosDirectorySlot;
+use fstart_core::FirmwareImagePolicy;
 use fstart_core::board::{AmdMicrocodeConfig, MicrocodeConfig};
 use fstart_image_build::amd::blobs;
 use fstart_image_build::amd::halved_flash::{AmdHalvedFlashAssembly, FlashPlan, PackedHalf};
-use fstart_image_build::build_plan::{FfsAssembly, ImageOperation, ImageStep};
+use fstart_image_build::build_plan::{BootstrapRole, FfsAssembly, ImageOperation, ImageStep};
 use fstart_image_build::files::BLOBS_DIR;
 use fstart_image_build::plan::BuildSelection;
+use fstart_image_build::x86_flash::SlotLayoutKind;
 use std::{boxed::Box, format, path::Path, vec, vec::Vec};
 
 /// A generation the flash carries: its blob table
@@ -53,6 +55,10 @@ impl Image {
         if self.halves.is_empty() {
             return Err(format!("{} lists no SP3 generation", host.name));
         }
+        let compose = self
+            .plan
+            .clone()
+            .with_slots(SlotLayoutKind::from_option(options.layout.as_deref())?)?;
         // The PSP firmware is packed from the blob directory: `--blobs`,
         // or the blobs fbuild extracts from a `--donor` image.
         if options.blobs.is_none() {
@@ -60,7 +66,15 @@ impl Image {
             return Ok(vec![ffs.into()]);
         }
         let (packed, microcode) = self.packed(selection, board_apcb)?;
-        let ffs = ffs(Some(microcode), false).ok_or("the SP3 layout has an FFS")?;
+        let mut ffs = ffs(Some(microcode), false).ok_or("the SP3 layout has an FFS")?;
+        if let Some(slots) = compose.slots {
+            // The same FFS goes into RO's region and every slot.
+            let base = crate::sp3::layout::ROM3.base + u64::from(slots.ro_offset);
+            let size = compose.ffs_limit() - slots.ro_offset;
+            ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(base, size.into());
+            ffs.stage_compression = Some(crate::compression::STAGE);
+            ffs.bootstrap = vec![(super::STAGE_UNIT.into(), BootstrapRole::Mainstage)];
+        }
         Ok(vec![
             ffs.into(),
             ImageStep::new(
@@ -69,7 +83,7 @@ impl Image {
                     ffs: ImageStep::FFS.into(),
                     packed,
                     stage_unit: super::STAGE_UNIT.into(),
-                    compose: self.plan.clone(),
+                    compose,
                 })),
             ),
         ])

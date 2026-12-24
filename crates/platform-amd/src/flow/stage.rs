@@ -69,7 +69,10 @@ pub struct Early<S: Soc> {
 
 impl<S: Soc> Early<S> {
     fn enter(board: crate::board::Facts, config: S::Config) -> Self {
-        fstart_stage::anchor::initial_stage();
+        // The stage of a slot has no patched locator: RO says where it is.
+        if fstart_arch::x86::psp_reset::slot_handoff().is_none() {
+            fstart_stage::anchor::initial_stage();
+        }
         // SAFETY: BSP only, single-threaded cold boot.
         let msr = unsafe { NativeMsr::new() };
         // A failure is reported once there is a console.

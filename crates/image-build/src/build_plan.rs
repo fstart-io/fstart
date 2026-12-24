@@ -113,6 +113,7 @@ impl BuildPlan {
             ImageOperation::X86Flash(op) => {
                 Some(op.prolog_body.as_ref()?.slot_layout?.to_slot_layout())
             }
+            ImageOperation::AmdHalvedFlash(op) => Some(op.compose.slots?.layout.to_slot_layout()),
             _ => None,
         })
     }
@@ -194,6 +195,9 @@ pub struct FfsAssembly {
     /// Explicit authenticated-bootstrap ABI bindings, independent of unit names.
     pub bootstrap: Vec<(String, BootstrapRole)>,
     pub stages: fstart_core::StageLayout,
+    /// How the FFS stores a monolithic stage that a slot loader decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_compression: Option<fstart_core::Compression>,
     pub security: fstart_core::SecurityConfig,
     pub payload: Option<fstart_core::PayloadConfig>,
     pub microcode: Option<fstart_core::board::MicrocodeConfig>,
@@ -926,13 +930,14 @@ impl BuildPlan {
     /// Bootstrap roles name distinct stages the first one can start.
     fn validate_bootstrap(&self) -> Result<(), String> {
         let mut bootstrap = BTreeSet::new();
-        let has_prolog_body = self.images.iter().any(|step| {
+        // In a slot layout RO starts its own stage again, from a slot.
+        let prolog_body = self.images.iter().any(|step| {
             matches!(
                 &step.operation,
                 ImageOperation::X86Flash(image) if image.prolog_body.is_some()
             )
         });
-        let bootstrap_stages = if has_prolog_body {
+        let bootstrap_stages = if prolog_body || self.slot_layout().is_some() {
             self.stages.as_slice()
         } else {
             self.stages.get(1..).unwrap_or(&[])
@@ -1111,6 +1116,7 @@ mod tests {
                     microcode: None,
                     data_assets: vec![],
                     file_assets: vec![],
+                    stage_compression: None,
                     file_alignments: vec![],
                     smm: None,
                     full_flash_image: false,
@@ -1368,6 +1374,7 @@ mod tests {
             microcode: None,
             data_assets: vec![],
             file_assets: vec![],
+            stage_compression: None,
             file_alignments: vec![],
             smm: None,
             full_flash_image: false,

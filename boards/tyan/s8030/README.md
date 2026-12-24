@@ -74,6 +74,10 @@ image is the Rome half).
 | Settings store | `[0xcc0000, 0xd00000)`, lower half only | same |
 | FFS | `[0x600000, 0xcc0000)`, lower half only | same |
 
+`--option layout=ro-a-b` splits the FFS window of a one-generation image into
+the slots' state (`0x600000`), slots A and B, and RO's FFS, `0x23f000` bytes
+each. See [the update guide](../../../docs/firmware-updates.md#amd-sp3-boards).
+
 A Rome boot reads the FFS through ROM2; a Milan boot, from the upper half,
 through the FCH ROM3 window above 4 GiB.
 
