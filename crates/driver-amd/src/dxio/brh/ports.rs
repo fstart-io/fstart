@@ -182,6 +182,54 @@ pub async unsafe fn set_requester(
     Ok(())
 }
 
+tock_registers::register_bitfields![u32,
+    /// Brh PCIe core `PCIE_SDP_CTRL` (`0x1a38_018c` + bank, 32-bit, openSIL
+    /// `MpioCfgPointsBrh.c`). Sets the core's SDP unit ID so DMA completions
+    /// route back to the originating PCIe wrapper.
+    pub PcieSdpCtrl [
+        /// SDP unit ID (`2` for wrapper 0, `0xf` for bonus wrapper 1).
+        UNIT_ID OFFSET(0) NUMBITS(4) []
+    ]
+];
+
+/// Program `PCIE_SDP_CTRL.UNIT_ID` on a populated Brh PCIe wrapper so upstream
+/// DMA read completions route back to the wrapper (`openSIL`
+/// `MpioCfgPointsBrh.c`: `2` for wrapper 0, `0xf` for bonus wrapper 1).
+/// # Safety
+/// `mailbox` and `smn` refer to the same exclusive Brh controller and RB.
+pub async unsafe fn set_sdp_unit_id(
+    mailbox: &mut crate::dxio::mpio::mailbox::Mailbox,
+    smn: &impl SmnAccess,
+    ios: u8,
+    wrapper: u8,
+    timer: &dyn fstart_core::services::Timer,
+) -> Result<(), crate::dxio::mpio::mailbox::Error> {
+    use crate::dxio::mpio::mailbox::{Error, msg};
+    let (bank, unit_id) = match (ios, wrapper) {
+        (rb @ 0..=7, 0) => (u32::from(rb) << 20, 2u32),
+        (0..=3, 1) => (1 << 23, 0xfu32),
+        _ => return Err(Error::InvalidView),
+    };
+    let address = 0x1a38_018c + bank;
+    let read = [address, 0, 0, 0, 0, 0];
+    let old = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
+    if old == u32::MAX {
+        return Err(Error::Unavailable);
+    }
+    let fields = PcieSdpCtrl::UNIT_ID.val(unit_id);
+    if !fields.matches_all(old) {
+        let write = [address, u32::MAX, fields.modify(old), 0, 0, 0];
+        unsafe {
+            mailbox.request(smn, msg::PCIE_PROXY, write, timer).await?;
+        }
+    }
+    let actual = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
+    if actual == u32::MAX || !fields.matches_all(actual) {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
 pub fn set_visible(smn: &impl SmnAccess, rb: u8, logical: u8, visible: bool) -> Result<(), Error> {
     let reg = smn.reg(bridge_control(rb, logical).ok_or(Error::Slot)?);
     let old = reg.get();
