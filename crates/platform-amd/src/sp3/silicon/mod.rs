@@ -55,6 +55,12 @@ impl Generation {
         }
     }
 
+    /// Whether a flash with slots gets updates from the OS and a lock. Only
+    /// Rome's reset keeps the RAM, and only its lock is tested.
+    pub const fn updates_slots(self) -> bool {
+        matches!(self, Self::Rome)
+    }
+
     /// The EFS slot this generation's PSP takes the BIOS directory from.
     pub const fn bios_directory(self) -> BiosDirectorySlot {
         match self {

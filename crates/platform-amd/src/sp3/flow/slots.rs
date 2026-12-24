@@ -24,6 +24,22 @@ use zerocopy::IntoBytes;
 
 use super::{OrHalt, fail};
 
+/// The slots of the flash and the region this boot runs from.
+#[cfg(feature = "payload-uefi")]
+pub(crate) struct Booted {
+    pub slots: Slots,
+    pub region: BootRegion,
+}
+
+/// How the OS resets a board with an updater: CPU-only (CF9h = 4), which
+/// keeps the variables it left in RAM. A full reset clears the RAM. The
+/// updater follows up with one once they are stored.
+#[cfg(feature = "payload-uefi")]
+pub(crate) const OS_RESET: fstart_acpi::platform::ResetReg = fstart_acpi::platform::ResetReg::Io {
+    port: 0xcf9,
+    value: 0x04,
+};
+
 /// The stage of a slot: this reset image, at the same address.
 const STAGE: StageContract = StageContract {
     load_addr: RESET.destination,
@@ -241,4 +257,44 @@ pub(crate) fn root(region: &BootRegion) -> Option<[u8; ROOT_SIZE]> {
         fail("slot root is not the one RO checked");
     }
     Some(root)
+}
+
+/// The update writer of this boot, kept for good: the payload does not
+/// return. The lock covers the whole part; [`crate::smm::store`] still
+/// writes the settings.
+#[cfg(feature = "payload-uefi")]
+pub(crate) fn updater(
+    booted: &Booted,
+    ctx: &super::Ctx<'_>,
+) -> &'static mut dyn fstart_payload::crabefi::CapsuleBackend {
+    extern crate alloc;
+
+    let Booted { slots, region } = booted;
+    let fch = crate::silicon::hw::primary_fch(ctx.soc.timer);
+    let locked = fstart_driver_amd::fch::spi::writes_locked(&fch);
+    let probe = super::flash_slice(ctx.ffs.base, 64);
+    // SAFETY: as for the settings store. CrabEFI uses the two one at a time.
+    let flash = unsafe {
+        Flash::new(
+            ctx.soc.timer,
+            Sharing::Exclusive,
+            slots.extent,
+            ctx.ffs_offset,
+            probe,
+        )
+    }
+    .or_halt("SPI100 for updates");
+    let updater = fstart_payload::SlotFlash {
+        flash,
+        capacity: slots.extent.size,
+        stage: STAGE,
+        lock: move |flash: &mut Flash<Tsc>| {
+            flash.lock(&fch)?;
+            fstart_log::info!("sp3: flash locked");
+            Ok(())
+        },
+        locked: locked.then_some(|| fstart_arch::x86::boot::system_reset(true)),
+    }
+    .updater(region.update_context(None));
+    alloc::boxed::Box::leak(alloc::boxed::Box::new(updater))
 }

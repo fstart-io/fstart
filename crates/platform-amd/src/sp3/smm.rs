@@ -11,7 +11,8 @@
 //! (`crate::smm::psp`: SmmInfo on [`crate::smm::sw::PSP_SMM_INFO`], the P2C
 //! answers), Rome's EINJ and the machine-check handler every SoC with
 //! PFEH shares ([`crate::smm::ras`], per the board's [`Policy`], with
-//! [`enter_cpu`] and the board's BMC hook). There is no DXE or UEFI
+//! [`enter_cpu`] and the board's BMC hook), and writes the settings store of
+//! a locked flash (`crate::smm::store`). There is no DXE or UEFI
 //! dependency.
 //!
 //! The image is built by the host plan's `smm` unit from the board crate
@@ -169,6 +170,7 @@ mod handler {
                 smu,
                 config,
                 policy,
+                ctx: &*ctx,
             };
             smi::dispatch(
                 fch.acpi(),
@@ -187,6 +189,7 @@ mod handler {
         smu: Option<&'a Smu<Ecam, Tsc>>,
         config: &'a SmmConfig<Sp3>,
         policy: &'a Policy,
+        ctx: &'a SmmContext<'a>,
     }
 
     impl smi::Handler for Handler<'_> {
@@ -198,6 +201,19 @@ mod handler {
                     sx::acpi_mode(self.fch, &fch.ports, command == fch.acpi_enable)
                 }
                 sw::PSP_SMM_INFO => smm_info(config, timer, self.policy.memory_einj),
+                sw::STORE => {
+                    use crate::smm::store::{Request, request, serve};
+                    use crate::sp3::layout::{NVRAM, STORE_REQUEST};
+                    const _: () = assert!(size_of::<Request>() as u64 <= STORE_REQUEST.size);
+                    let hold = crate::smm::hold_cpus(timer, || self.ctx.cpus_held());
+                    let extent = fstart_driver_amd::fch::spi::Extent {
+                        offset: NVRAM.offset,
+                        size: NVRAM.size,
+                    };
+                    // SAFETY: the layout reserves it for this.
+                    let request = unsafe { request(STORE_REQUEST.base) };
+                    serve(request, extent, *timer, hold.all());
+                }
                 crate::sp3::einj::SW_BEGIN
                 | crate::sp3::einj::SW_END
                 | crate::sp3::einj::SW_EXECUTE => {
