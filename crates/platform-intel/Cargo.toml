@@ -70,6 +70,7 @@ fstart-store = { workspace = true }
 fstart-driver-intel = { workspace = true }
 fstart-acpi = { workspace = true, features = ["x86", "pci"] }
 fstart-arch = { workspace = true, features = ["x86_64", "x86-identity-paging"] }
+fstart-fsp = { workspace = true }
 fstart-log = { workspace = true }
 fstart-options = { workspace = true }
 fstart-driver-rtc = { workspace = true }

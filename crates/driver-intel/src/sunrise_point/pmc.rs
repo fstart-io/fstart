@@ -353,6 +353,16 @@ pub(crate) fn require_decodes(device: &EcamDevice) -> Result<(), DecodeError> {
 /// Native bootblock/pch.c ACPI/PWRM decode setup, PCH-H and PCH-LP. The caller
 /// reserves these fixed resources and enables P2SB first. No wake W1C ack.
 pub fn enable_decodes(device: &EcamDevice, pcr: &Pcr, kind: dmi::Kind) -> Result<(), DecodeError> {
+    enable_decodes_at(device, pcr, kind, ACPI_BASE)
+}
+
+/// [`enable_decodes`] with the ACPI registers at `acpi_base`.
+pub fn enable_decodes_at(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    kind: dmi::Kind,
+    acpi_base: u16,
+) -> Result<(), DecodeError> {
     require_device(device)?;
     let status_b = unsafe { device.register::<u32, GenPmconB::Register>(0xa4) };
     if status_b.is_set(GenPmconB::ACPI_BASE_LOCK) {
@@ -365,10 +375,10 @@ pub fn enable_decodes(device: &EcamDevice, pcr: &Pcr, kind: dmi::Kind) -> Result
     let control = unsafe { device.register::<u32, AcpiControl::Register>(0x44) };
     let original = control.get();
     control.set(original & !AcpiControl::ACPI_ENABLE::SET.value);
-    unsafe { device.register::<u32, ()>(0x40).set(u32::from(ACPI_BASE)) };
+    unsafe { device.register::<u32, ()>(0x40).set(u32::from(acpi_base)) };
     control.set(original | AcpiControl::ACPI_ENABLE::SET.value);
     pcr.register::<()>(Port::Dmi, 0x27b4)?
-        .set((0x3f << 18) | u32::from(ACPI_BASE) | 1);
+        .set((0x3f << 18) | u32::from(acpi_base) | 1);
     pcr.register::<()>(Port::Dmi, 0x27b8)?.set(pmc_dest);
 
     let original = control.get();

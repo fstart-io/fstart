@@ -20,6 +20,7 @@ embedded-hal = { workspace = true }
 fstart-acpi = { workspace = true, features = ["x86", "pci"] }
 fstart-acpi-macros = { workspace = true }
 fstart-arch = { workspace = true, features = ["x86_64"] }
+fstart-fsp = { workspace = true }
 fstart-log = { workspace = true }
 fstart-options = { workspace = true }
 fstart-driver-hda = { workspace = true }

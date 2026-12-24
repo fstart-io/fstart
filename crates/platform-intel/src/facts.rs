@@ -27,6 +27,19 @@ impl StageWindows {
     };
 }
 
+/// The Intel FSP a platform runs on, and the addresses its build was linked
+/// to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FspFacts {
+    /// Name of the combined image in the build's blob directory.
+    pub image: &'static str,
+    pub temp_ram_base: u32,
+    pub memory_base: u32,
+    /// The cache-as-RAM FSP-T sets up, base and size. The bootblock's
+    /// [`IntelPlatform::CAR_BASE`] and size are its part of it.
+    pub car: (u32, u32),
+}
+
 /// A supported hardware binding, selected once in board Rust. Legacy chipset
 /// markers carry an independent CPU-package parameter; integrated platforms
 /// can own CPU policy directly. Both supply host and runtime associations.
@@ -50,6 +63,12 @@ pub trait IntelPlatform: 'static {
     /// small-BIOS size rule applies.
     const RAMSTAGE_COMPRESSION: Compression = Compression::Lz4;
     const MICROCODE_SIGNATURES: &'static [&'static str];
+    /// The ramstage gets as far as a payload.
+    const PAYLOADS: bool = true;
+    /// The platform installs an SMM handler, which the board provides.
+    const SMM: bool = true;
+    /// The FSP that sets up cache-as-RAM and memory, if the platform uses one.
+    const FSP: Option<FspFacts> = None;
 }
 
 /// The options of a northbridge and southbridge pair with the board's values,

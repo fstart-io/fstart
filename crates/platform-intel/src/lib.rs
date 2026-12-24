@@ -129,6 +129,8 @@ pub mod legacy_cpu;
 pub mod pineview;
 pub mod sandybridge;
 pub mod skylake;
+#[cfg(target_arch = "x86_64")]
+pub mod skylake_sp;
 
 /// Shared IGD display bring-up types used by board display policy.
 pub use fstart_driver_intel::igd;

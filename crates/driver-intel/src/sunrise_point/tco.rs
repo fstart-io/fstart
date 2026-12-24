@@ -81,6 +81,28 @@ pub(crate) unsafe fn configure_cold(
     if !matches!(power.mode(), MemoryBootMode::Cold | MemoryBootMode::S3) {
         return Err(Error::Retained);
     }
+    // SAFETY: the caller's contract.
+    unsafe { configure(device, pcr, intrusion_smi, BaseLock::Lock) }
+}
+
+/// Whether [`configure`] also locks the TCO base until the next reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BaseLock {
+    Lock,
+    /// Later firmware, such as an FSP, still programs the base itself.
+    LeaveOpen,
+}
+
+/// Open the TCO registers and stop the watchdog.
+///
+/// # Safety
+/// Own the PCH's SMBus PCI function, DMI PCR and the TCO I/O window.
+pub(crate) unsafe fn configure(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    intrusion_smi: bool,
+    lock: BaseLock,
+) -> Result<(), Error> {
     require(device)?;
     let dmi = pcr.register::<DmiDecode::Register>(Port::Dmi, 0x2778)?;
     let control = unsafe { device.register::<u32, Control::Register>(0x54) };
@@ -93,12 +115,15 @@ pub(crate) unsafe fn configure_cold(
     if reset & Control::LOCK::SET.value != 0 {
         return Err(Error::Locked);
     }
-    if reset != 0 {
+    if reset != 0 && lock == BaseLock::Lock {
         fstart_log::warn!("TCO: TCOCTL={:#010x} before first write", reset);
     }
     let base = unsafe { device.register::<u32, ()>(0x50) };
     base.set(u32::from(BASE));
-    control.write(Control::ENABLE::SET + Control::LOCK::SET);
+    match lock {
+        BaseLock::Lock => control.write(Control::ENABLE::SET + Control::LOCK::SET),
+        BaseLock::LeaveOpen => control.write(Control::ENABLE::SET),
+    }
     dmi.write(DmiDecode::BASE.val(u32::from(BASE) >> 5) + DmiDecode::ENABLE::SET);
     validate_existing(device, pcr)?;
     let tco = TcoIo::new(BASE);
@@ -108,6 +133,9 @@ pub(crate) unsafe fn configure_cold(
     intrusion.modify(Intrusion::ROUTE.val(route));
     if !tco.is_halted() || intrusion.read(Intrusion::ROUTE) != route {
         return Err(Error::Readback);
+    }
+    if lock == BaseLock::LeaveOpen {
+        return Ok(());
     }
     let readback = control.extract();
     if readback.get() == u32::MAX || !readback.is_set(Control::LOCK) {
