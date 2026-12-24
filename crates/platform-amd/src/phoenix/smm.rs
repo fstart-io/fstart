@@ -178,7 +178,8 @@ mod handler {
         fn spi_status(err: SpiError) -> u32 {
             match err {
                 SpiError::Busy => p2c::SPI_BUSY,
-                SpiError::InvalidRange
+                SpiError::Refused
+                | SpiError::InvalidRange
                 | SpiError::Timeout
                 | SpiError::Verify
                 | SpiError::RpmcFailed => p2c::PROCESS_ERROR,
