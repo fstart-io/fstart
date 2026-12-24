@@ -391,6 +391,21 @@ pub fn ready_to_boot(
             }
         }
     }
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    if !ctx.board.discrete_tpm
+        && let Some(bar) = PSP_BAR.base_below_4g(&smn)
+    {
+        let flash_size = ctx.config.flash.size();
+        let reset_image = late
+            .media
+            .and_then(|media| super::reset_image(media, flash_size));
+        // SAFETY: `bar` is the mapped PSP BAR for die 0; runs after LockDFReg
+        // because QueryCaps (0x05) before LockDFReg causes LockDFReg to time out
+        // on Phoenix A1.
+        unsafe {
+            crate::tpm::init_amd_ftpm(bar.into(), late.psp()?, ctx.clock, reset_image, false)?;
+        }
+    }
     if fstart_core::task::block_on(late.mpio.post.enable_clock_gating(&ctx.clock)).is_err() {
         fstart_log::warn!("phoenix: MPIO ENABLE_CG (0x05) failed");
     }

@@ -1513,6 +1513,7 @@ dependencies = [
  "fstart-driver-hda",
  "fstart-driver-i2c",
  "fstart-driver-spd",
+ "fstart-driver-tpm",
  "fstart-log",
  "fstart-options",
  "fstart-pci",
@@ -1525,6 +1526,7 @@ dependencies = [
  "tock-registers",
  "ufmt",
  "zerocopy",
+ "zeroize",
 ]
 
 [[package]]

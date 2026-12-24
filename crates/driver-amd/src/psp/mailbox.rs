@@ -576,6 +576,27 @@ impl<T: C2pTransport> Session<T> {
         Ok(*buffer)
     }
 
+    /// As [`Self::send`], for a request the boot can do without: one the
+    /// PSP completed with a refusal leaves the session usable. After an
+    /// uncertain end ([`PspError::uncertain`]) the PSP may still own the
+    /// buffer, and the session takes no further command, as with `send`.
+    pub fn send_optional<C: Command>(
+        &mut self,
+        timer: &impl Timer,
+        request: C,
+    ) -> Result<C2pBuffer<C>, PspError> {
+        if self.state != State::Ready {
+            return self.send(timer, request);
+        }
+        let result = self.send(timer, request);
+        let refused = matches!(result, Err(error) if !error.uncertain());
+        // Never out of `Finished`: BootDone ends the session.
+        if refused && self.state == State::Poisoned {
+            self.state = State::Ready;
+        }
+        result
+    }
+
     /// The generation of its PSP.
     pub const fn silicon(&self) -> Variant {
         self.mailbox.silicon()
