@@ -12,8 +12,7 @@ pub const MMIO_PAIRS: u8 = 32;
 pub const IO_PAIRS: u8 = 16;
 
 /// Brh uses the DF4 transport, writing the I/O limit before its base
-/// (V241 75d39985h). Destinations are 12-bit DF fabric IDs (socket in
-/// `[11:8]`, local instance in `[7:0]`).
+/// (V241 75d39985h). Destinations are 12-bit DF fabric IDs.
 pub fn program<P: ConfigRegionAccess, const RB: usize, const MMIO: usize, const IO: usize>(
     df: &Df<P>,
     plan: &super::plan::Plan<RB, MMIO, IO>,
@@ -292,12 +291,15 @@ pub fn roots_multi<P: ConfigRegionAccess>(
             return Err(Error::Order);
         }
         for &ordinal in order {
-            let local_id = ids
+            let fabric_id = ids
                 .get(usize::from(ordinal))
                 .copied()
                 .flatten()
                 .ok_or(Error::Order)?;
-            let full_id = (u16::from(socket) << 8) | u16::from(local_id);
+            // On 2P Brh (DF4.5), node 1's F0x50 already carries the full
+            // fabric ID (0xa0..0xa7, matching F0xC84), not a node-local ID
+            // waiting for `socket << 8`.
+            let full_id = u16::from(fabric_id);
             if all.iter().any(|root: &Root| {
                 (root.socket, root.ordinal) == (socket, ordinal)
                     || root.route.destination == full_id
