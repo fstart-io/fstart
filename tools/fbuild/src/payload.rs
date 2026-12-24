@@ -145,6 +145,12 @@ pub struct AssembleArgs {
     /// discarded after the build.
     #[arg(long)]
     pub signing_key: Option<PathBuf>,
+    /// Sign a capsule for this firmware release alongside the slot image.
+    #[arg(long, requires = "signing_key")]
+    pub fw_version: Option<core::num::NonZeroU32>,
+    /// Anti-rollback version of the signed slot, independent of the release.
+    #[arg(long, requires = "fw_version")]
+    pub security_version: Option<u64>,
     /// A firmware option the image's settings store starts with, as
     /// KEY=VALUE; repeatable. KEY is one of the options the build offers
     /// (`fbuild options`), VALUE one of its values: a number, `true` or
@@ -154,6 +160,16 @@ pub struct AssembleArgs {
     pub settings: Vec<(String, String)>,
     #[command(flatten)]
     pub secure_boot: SecureBootArgs,
+}
+
+impl AssembleArgs {
+    pub fn version(&self) -> Option<fstart_image_build::image_steps::Release> {
+        self.fw_version
+            .map(|firmware| fstart_image_build::image_steps::Release {
+                firmware,
+                security: self.security_version.unwrap_or_default(),
+            })
+    }
 }
 
 /// Combined plan and image-assembly options for commands that build and pack

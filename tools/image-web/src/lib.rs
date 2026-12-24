@@ -155,6 +155,7 @@ impl ImageAssembler {
             intel_flash: self.intel_flash.as_deref(),
             inputs: self.inputs.clone(),
             signing_key: signing_key.as_deref(),
+            version: None,
             settings: Settings {
                 options: self.settings.clone().into_iter().collect(),
                 secure_boot: self.secure_boot.clone(),

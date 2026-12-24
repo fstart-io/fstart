@@ -107,6 +107,16 @@ impl From<FfsAssembly> for ImageStep {
 }
 
 impl BuildPlan {
+    /// Slot geometry used for both capsule assembly and boot verification.
+    pub fn slot_layout(&self) -> Option<fstart_ffs::slot_state::SlotLayout> {
+        self.images.iter().find_map(|step| match &step.operation {
+            ImageOperation::X86Flash(op) => {
+                Some(op.prolog_body.as_ref()?.slot_layout?.to_slot_layout())
+            }
+            _ => None,
+        })
+    }
+
     /// The plan's FFS step (a plan has at most one), if it has one.
     pub fn ffs_step(&self) -> Option<(&str, &FfsAssembly)> {
         self.images.iter().find_map(|step| match &step.operation {

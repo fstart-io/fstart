@@ -357,3 +357,252 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
         result.map(|_| ()).map_err(|_| StorageError::IoError)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crabefi::efi::capsule::{CapsuleResultStatus, apply::apply_capsule};
+    use fstart_core::ffs::{Compression, FileType, SegmentFlags, SegmentKind, VerificationKey};
+    use fstart_ffs::builder::{
+        BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image_with_root,
+    };
+    use fstart_ffs::root::{BootstrapRole, StageStart};
+    use fstart_ffs::slot_state::{
+        ERASED_BYTE, Phase, SECTOR_SIZE, SlotExtent, SlotLayout, SlotStateRecord, scan_journal,
+    };
+    use p384::ecdsa::{SigningKey, signature::Signer};
+    use std::{string::String, vec, vec::Vec};
+
+    const FAMILY: [u8; 16] = *b"CAPSULE-TEST-FAM";
+    const STAGE: StageContract = StageContract {
+        load_addr: 0x100_0000,
+        capacity: 0x1000,
+        start: StageStart::Loaded,
+    };
+    const SLOT_SIZE: u32 = 0x4000;
+    const SLOT_A: SlotExtent = SlotExtent {
+        offset: 0x2000,
+        size: SLOT_SIZE,
+    };
+    const SLOT_B: SlotExtent = SlotExtent {
+        offset: 0x6000,
+        size: SLOT_SIZE,
+    };
+    const CAPACITY: u32 = 0xa000;
+
+    struct Nor {
+        data: Vec<u8>,
+        /// Bytes that no longer program, as a worn cell.
+        stuck: Option<usize>,
+        locked: bool,
+    }
+
+    impl FlashRegion for Nor {
+        fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
+            bytes.copy_from_slice(&self.data[offset as usize..][..bytes.len()]);
+            Ok(())
+        }
+        fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
+            for (at, &byte) in (offset as usize..).zip(bytes) {
+                if self.stuck != Some(at) {
+                    self.data[at] &= byte;
+                }
+            }
+            Ok(())
+        }
+        fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
+            self.data[offset as usize..][..length as usize].fill(ERASED_BYTE);
+            Ok(())
+        }
+    }
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_slice(&[seed; 48]).unwrap()
+    }
+
+    fn slot(key: &SigningKey, fw_version: u32, load_addr: u64) -> Vec<u8> {
+        let point = key.verifying_key().to_sec1_point(false);
+        let config = FfsImageConfig {
+            keys: vec![VerificationKey::ecdsa_p384(
+                0,
+                point.as_bytes()[1..].try_into().unwrap(),
+            )],
+            regions: vec![InputRegion::container(
+                "rw",
+                vec![InputFile {
+                    name: "mainstage".into(),
+                    file_type: FileType::StageCode,
+                    segments: vec![InputSegment {
+                        name: ".flat".into(),
+                        kind: SegmentKind::Code,
+                        data: vec![fw_version as u8; 256],
+                        mem_size: None,
+                        load_addr,
+                        compression: Compression::None,
+                        flags: SegmentFlags::CODE,
+                    }],
+                }],
+            )],
+        };
+        let root = BootRootConfig {
+            image_family: FAMILY,
+            security_version: 0,
+            fw_version,
+            bootstrap: vec![("mainstage".into(), BootstrapRole::Mainstage)],
+            root_at_start: true,
+        };
+        let sign = |bytes: &[u8]| -> Result<Signature, String> {
+            let signature: p384::ecdsa::Signature = key.sign(bytes);
+            Ok(Signature::ecdsa_p384(0, signature.to_bytes().into()))
+        };
+        let mut image = build_image_with_root(&config, &root, &sign).unwrap().image;
+        image.resize(SLOT_SIZE as usize, ERASED_BYTE);
+        image
+    }
+
+    fn capsule(image: &[u8], key: &SigningKey) -> Vec<u8> {
+        fstart_image_build::capsule::sign(image, key).unwrap()
+    }
+
+    fn trust() -> TrustBlock {
+        let mut trust = TrustBlock::placeholder();
+        trust.image_family = FAMILY;
+        let point = key(1).verifying_key().to_sec1_point(false);
+        trust.keys[0] = VerificationKey::ecdsa_p384(0, point.as_bytes()[1..].try_into().unwrap());
+        trust.set_key_count(1);
+        trust
+    }
+
+    /// Release 5 runs from slot A. CrabEFI applies `capsule` and locks.
+    fn apply(capsule: &[u8], stuck: Option<usize>) -> (CapsuleResultStatus, Nor) {
+        let running = slot(&key(1), 5, STAGE.load_addr);
+        let digest = fstart_crypto::hash_sha256(&running[..ROOT_SIZE]);
+        let mut data = vec![ERASED_BYTE; CAPACITY as usize];
+        for extent in [SLOT_A, SLOT_B] {
+            data[extent.offset as usize..][..SLOT_SIZE as usize].copy_from_slice(&running);
+        }
+        let record = SlotStateRecord::initial(Slot::A, Slot::B, 5, 0, &digest).encode();
+        data[..record.len()].copy_from_slice(&record);
+        let boot = TrialConfirm {
+            layout: SlotLayout::RoAB {
+                state_sector_0: 0,
+                state_sector_1: SECTOR_SIZE as u32,
+                slot_a: SLOT_A,
+                slot_b: SLOT_B,
+            },
+            running_slot: Slot::A,
+            running_fw_version: 5,
+            running_sec_version: 0,
+            running_root_digest: digest,
+            effective_floor: 0,
+            has_tpm_floor: false,
+            tpm_floor: 0,
+            trial_active: false,
+            sync_pending: false,
+            journal_rebuild: None,
+        };
+        let trust = trust();
+        let flash = Nor {
+            data,
+            stuck,
+            locked: false,
+        };
+        let lock = |flash: &mut Nor| {
+            flash.locked = true;
+            Ok(())
+        };
+        let mut update = SlotUpdate::new(flash, CAPACITY, Some(boot), trust, STAGE, lock).unwrap();
+        let status = apply_capsule(capsule, &mut update).status;
+        update.lock_firmware().unwrap();
+        assert!(update.flash.locked);
+        (status, update.flash)
+    }
+
+    fn phase(flash: &Nor) -> Phase {
+        let (first, second) = flash.data[..2 * SECTOR_SIZE].split_at(SECTOR_SIZE);
+        scan_journal(first, second).record().unwrap().phase
+    }
+
+    #[test]
+    fn a_signed_release_starts_a_trial_in_the_other_slot() {
+        let image = slot(&key(1), 6, STAGE.load_addr);
+        let (status, flash) = apply(&capsule(&image, &key(1)), None);
+        assert_eq!(status, CapsuleResultStatus::Success);
+        assert_eq!(phase(&flash), Phase::Trial);
+        assert_eq!(&flash.data[SLOT_B.offset as usize..], image);
+    }
+
+    #[test]
+    fn a_refused_capsule_leaves_the_slots_and_the_journal_alone() {
+        use CapsuleResultStatus::{ErrorAuthFailed, ErrorInvalidImage, ErrorVersionTooLow};
+        let good = slot(&key(1), 6, STAGE.load_addr);
+        let mut damaged = good.clone();
+        // The stage, whose digest is in the signed Root. The envelope is valid.
+        let at = damaged.windows(256).position(|w| w == [6; 256]).unwrap();
+        damaged[at] ^= 1;
+        // The same signed item twice. The item list itself is not signed.
+        let mut twice = capsule(&good, &key(1));
+        let size = twice.len() as u32 + 8;
+        twice[24..28].copy_from_slice(&size.to_le_bytes());
+        twice[34..36].copy_from_slice(&2u16.to_le_bytes());
+        twice.splice(36..44, [24u64.to_le_bytes(); 2].concat());
+        for (what, capsule, expected) in [
+            ("other key", capsule(&good, &key(2)), ErrorAuthFailed),
+            (
+                "slot of another key",
+                capsule(&slot(&key(2), 6, STAGE.load_addr), &key(1)),
+                ErrorAuthFailed,
+            ),
+            (
+                "stage RO refuses",
+                capsule(&slot(&key(1), 6, 0x200_0000), &key(1)),
+                ErrorAuthFailed,
+            ),
+            ("damaged stage", capsule(&damaged, &key(1)), ErrorAuthFailed),
+            (
+                "older release",
+                capsule(&slot(&key(1), 4, STAGE.load_addr), &key(1)),
+                ErrorVersionTooLow,
+            ),
+            ("two items", twice, ErrorInvalidImage),
+        ] {
+            let (status, flash) = apply(&capsule, None);
+            assert_eq!(status, expected, "{what}");
+            assert_eq!(phase(&flash), Phase::Stable, "{what}");
+            let slots = &flash.data[SLOT_A.offset as usize..];
+            assert_eq!(slots[..SLOT_SIZE as usize], slots[SLOT_SIZE as usize..]);
+        }
+    }
+
+    #[test]
+    fn a_slot_that_reads_back_wrong_gets_no_trial() {
+        let image = slot(&key(1), 6, STAGE.load_addr);
+        let stuck = image.iter().rposition(|&b| b != ERASED_BYTE).unwrap();
+        let (status, flash) = apply(
+            &capsule(&image, &key(1)),
+            Some(SLOT_B.offset as usize + stuck),
+        );
+        assert_eq!(status, CapsuleResultStatus::ErrorFlashWriteFailed);
+        assert_eq!(phase(&flash), Phase::Installing);
+    }
+
+    #[test]
+    fn a_boot_without_updates_still_locks_the_flash() {
+        let flash = Nor {
+            data: vec![0; CAPACITY as usize],
+            stuck: None,
+            locked: false,
+        };
+        let lock = |flash: &mut Nor| {
+            flash.locked = true;
+            Ok(())
+        };
+        let mut update = SlotUpdate::new(flash, CAPACITY, None, trust(), STAGE, lock).unwrap();
+        let image = slot(&key(1), 6, STAGE.load_addr);
+        let status = apply_capsule(&capsule(&image, &key(1)), &mut update).status;
+        assert_eq!(status, CapsuleResultStatus::ErrorUnsupported);
+        update.lock_firmware().unwrap();
+        assert!(update.flash.locked);
+        assert!(update.flash.data.iter().all(|&b| b == 0));
+    }
+}

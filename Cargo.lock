@@ -1455,10 +1455,12 @@ dependencies = [
  "fstart-crypto",
  "fstart-driver-tpm",
  "fstart-ffs",
+ "fstart-image-build",
  "fstart-log",
  "fstart-options",
  "fstart-tcg",
  "heapless",
+ "p384",
  "spin",
 ]
 

@@ -26,6 +26,7 @@ pub struct AssembleRequest<'a> {
     pub supplied: &'a BTreeMap<String, PathBuf>,
     pub payload_files: &'a [(String, String)],
     pub signing_key: Option<&'a Path>,
+    pub version: Option<fstart_image_build::image_steps::Release>,
     pub settings: &'a fstart_image_build::options::Settings,
 }
 
@@ -458,6 +459,7 @@ impl Resolved {
                 &inputs,
                 request.payload_files,
                 request.signing_key,
+                request.version,
                 request.settings,
             )?);
         let outputs = fstart_image_build::image_steps::execute(
@@ -473,6 +475,7 @@ impl Resolved {
                 inputs: &inputs,
                 payload_files: request.payload_files,
                 signing_key: request.signing_key,
+                version: request.version,
                 settings: request.settings,
             },
         )?;
@@ -503,6 +506,7 @@ impl Resolved {
         inputs: &BTreeMap<String, PathBuf>,
         payload_files: &[(String, String)],
         signing_key: Option<&Path>,
+        version: Option<fstart_image_build::image_steps::Release>,
         settings: &fstart_image_build::options::Settings,
     ) -> Result<String, String> {
         // Length-prefixed fields, each list counted: no two inputs hash alike.
@@ -553,6 +557,11 @@ impl Resolved {
             field(&mut hash, &read(Path::new(path))?);
         }
         file(&mut hash, signing_key.map(read).transpose()?.as_deref());
+        count(&mut hash, usize::from(version.is_some()));
+        if let Some(version) = version {
+            field(&mut hash, &version.firmware.get().to_le_bytes());
+            field(&mut hash, &version.security.to_le_bytes());
+        }
         count(&mut hash, settings.options.len());
         for (key, value) in &settings.options {
             field(&mut hash, key.as_bytes());

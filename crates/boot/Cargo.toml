@@ -46,6 +46,10 @@ fstart-arch = { workspace = true, features = ["riscv64"], optional = true }
 
 [dev-dependencies]
 dtoolkit = { workspace = true, features = ["write"] }
+# The updater is tested with capsules the image builder signs.
+fstart-ffs = { workspace = true, features = ["std"] }
+fstart-image-build = { workspace = true }
+p384 = { workspace = true, features = ["ecdsa"] }
 
 [lints]
 workspace = true

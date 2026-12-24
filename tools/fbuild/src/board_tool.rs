@@ -90,6 +90,7 @@ pub fn assemble(
                 supplied: &supplied,
                 payload_files: &options.assemble.payload_files,
                 signing_key: options.assemble.signing_key.as_deref(),
+                version: options.assemble.version(),
                 settings: &settings,
             },
         )?
@@ -161,6 +162,7 @@ pub fn flash(
                 supplied: &supplied,
                 payload_files: &options.assemble.payload_files,
                 signing_key: options.assemble.signing_key.as_deref(),
+                version: options.assemble.version(),
                 settings: &settings,
             },
         )?;
@@ -282,6 +284,7 @@ pub fn qemu_image(
                 supplied: &supplied,
                 payload_files: &options.payload_files,
                 signing_key: options.signing_key.as_deref(),
+                version: options.version(),
                 settings: &settings,
             },
         )?
