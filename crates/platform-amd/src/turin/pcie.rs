@@ -273,7 +273,8 @@ pub async fn train_socket(
                 .any(|b| b.ios == n.rb && b.logical_bridge == logical)
         })?;
     }
-    // Apply visibility and requester IDs to submitted links.
+    // Apply visibility, requester IDs, and core SDP unit IDs to submitted links.
+    let mut sdp_done = [0u8; 8];
     for (binding, link) in trained.iter().zip(&links) {
         // SAFETY: bus from a validated root, BSP still owns its SMN pair.
         let smn = unsafe { Smn::on_bus(GlobalEcam, link.bridge.bus()) };
@@ -291,6 +292,14 @@ pub async fn train_socket(
             .map_err(|_| "Brh PCIe requester mailbox")?;
         unsafe { ports::set_requester(&mut proxy, &smn, *binding, link.bridge.bus(), timer).await }
             .map_err(|_| "Brh PCIe requester ID")?;
+        let wrapper = u8::from(binding.slot >= 9);
+        let bit = 1u8 << wrapper;
+        if sdp_done[usize::from(binding.ios)] & bit == 0 {
+            // SAFETY: same exclusive controller/RB proxy view.
+            unsafe { ports::set_sdp_unit_id(&mut proxy, &smn, binding.ios, wrapper, timer).await }
+                .map_err(|_| "Brh PCIe SDP unit ID")?;
+            sdp_done[usize::from(binding.ios)] |= bit;
+        }
         let pci = EcamDevice::new_address(link.bridge);
         if pci.vendor_id() != 0x1022
             || pci.read16(0x0a) != 0x0604

@@ -561,6 +561,13 @@ impl<V: Variant> Init for Brh<V> {
             .collect();
         if !s1_roots.is_empty() {
             if !ctx.config.peer_ports.is_empty() {
+                let (seg1, bus1) = state.primary_roots[1];
+                // SAFETY: validated primary root for socket 1; BSP owns its
+                // SMN pair and peer ACPI-MMIO bank.
+                let smn1 = unsafe { Smn::on_root(GlobalEcam, PciAddress::new(seg1, bus1, 0, 0)) };
+                let acpi1 = unsafe {
+                    fstart_driver_amd::window::SmnWindow::new(smn1, fch::acpimmio::SMN_BASE)
+                };
                 let s1_links = pcie::train_socket(
                     1,
                     &s1_roots,
@@ -570,7 +577,7 @@ impl<V: Variant> Init for Brh<V> {
                     },
                     &[],
                     &ctx.clock,
-                    || true,
+                    || fch::gpio::release_perst_in(&acpi1, ctx.config.perst),
                 )
                 .await?;
                 for link in &s1_links {
