@@ -32,13 +32,23 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 /// One 4 KiB translation table of the EL2/EL3 regimes.
 pub type PageTable = aarch64_paging::paging::PageTable<El23Attributes>;
 
-/// Most regions one map takes; bounds the table count check.
+/// Regions a map takes unless its type says otherwise.
 pub const MAX_REGIONS: usize = 8;
 
 const PAGE_SIZE: u64 = 4096;
-/// The root is a level 1 table: 512 GiB of VA in 1 GiB entries.
-const ROOT_LEVEL: usize = 1;
-const VA_BITS: u64 = 39;
+
+/// Root table level of a 39-bit map: 512 GiB in 1 GiB entries.
+pub const ROOT_39BIT: usize = 1;
+/// Root table level of a 48-bit map: 256 TiB. A level 0 table has no block
+/// entries, so every 512 GiB slot a region touches takes a level 1 table.
+pub const ROOT_48BIT: usize = 0;
+
+/// Address bits a map with its root at `root_level` spans: 9 per level above
+/// the 4 KiB page.
+const fn va_bits(root_level: usize) -> u64 {
+    12 + 9 * (4 - root_level as u64)
+}
+
 /// TCR_EL3 and the non-VHE TCR_EL2 have bits 31 and 23 RES1.
 const TCR_RES1: u64 = (1 << 31) | (1 << 23);
 
@@ -145,11 +155,11 @@ impl Region {
 }
 
 /// Why a map was not built or enabled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum MmuError {
     /// A region is empty, not 4 KiB aligned, or beyond the VA or PA range.
     InvalidRegion,
-    /// More than [`MAX_REGIONS`] regions.
+    /// More regions than the map's type takes.
     TooManyRegions,
     /// The pool has fewer pages than the map needs.
     PoolTooSmall,
@@ -356,18 +366,24 @@ pub enum Caches {
     Inherited,
 }
 
-/// An identity map, built and ready to enable in regime `R`.
-pub struct IdentityMap<'a, R: Regime> {
+/// An identity map of up to `N` regions with its root table at level `ROOT`,
+/// built and ready to enable in regime `R`.
+pub struct IdentityMap<'a, R: Regime, const N: usize = MAX_REGIONS, const ROOT: usize = ROOT_39BIT>
+{
     root: RootTable<R, TablePool<'a>>,
-    regions: Vec<Region, MAX_REGIONS>,
+    regions: Vec<Region, N>,
 }
 
-impl<'a, R: Regime> IdentityMap<'a, R> {
+impl<'a, R: Regime, const N: usize, const ROOT: usize> IdentityMap<'a, R, N, ROOT> {
     /// Map `regions`, in order, with tables from `pool`.
     pub fn new(mut pool: TablePool<'a>, regions: &[Region]) -> Result<Self, MmuError> {
+        const { assert!(ROOT <= ROOT_39BIT, "a root is a level 0 or level 1 table") };
+        if pool.capacity == 0 {
+            return Err(MmuError::PoolTooSmall);
+        }
         pool.used = 0;
         let mut map = Self {
-            root: RootTable::new(pool, ROOT_LEVEL, R::REGIME),
+            root: RootTable::new(pool, ROOT, R::REGIME),
             regions: Vec::new(),
         };
         for region in regions {
@@ -378,14 +394,14 @@ impl<'a, R: Regime> IdentityMap<'a, R> {
 
     /// Check `region` and the pool's room for it, then write its entries.
     fn map(&mut self, region: Region) -> Result<(), MmuError> {
-        let limit = 1u64 << pa_bits().min(VA_BITS);
+        let limit = 1u64 << pa_bits().min(va_bits(ROOT));
         let aligned = (region.base | region.size).is_multiple_of(PAGE_SIZE);
         if region.size == 0 || !aligned || !region.end().is_some_and(|end| end <= limit) {
             return Err(MmuError::InvalidRegion);
         }
         let mut regions = self.regions.clone();
         regions.push(region).map_err(|_| MmuError::TooManyRegions)?;
-        if tables_needed(&regions) > self.root.translation().capacity {
+        if tables_needed::<N, ROOT>(&regions) > self.root.translation().capacity {
             return Err(MmuError::PoolTooSmall);
         }
         let start = region.base as usize;
@@ -408,7 +424,7 @@ impl<'a, R: Regime> IdentityMap<'a, R> {
     /// The map must cover, with the attributes the code expects, everything
     /// touched from here on: code, data, stack and MMIO. The pool's pages
     /// must not be written while the map is active. Single core only.
-    pub unsafe fn enable(self, caches: Caches) -> Result<ActiveMmu<'a, R>, MmuError> {
+    pub unsafe fn enable(self, caches: Caches) -> Result<ActiveMmu<'a, R, N, ROOT>, MmuError> {
         if !R::current() {
             return Err(MmuError::WrongExceptionLevel);
         }
@@ -424,7 +440,7 @@ impl<'a, R: Regime> IdentityMap<'a, R> {
                 Caches::Inherited => fstart_aarch64_dcache_clean_invalidate_all(),
             }
         }
-        let tcr = TCR_EL2::T0SZ.val(64 - VA_BITS)
+        let tcr = TCR_EL2::T0SZ.val(64 - va_bits(ROOT))
             + TCR_EL2::IRGN0::WriteBack_ReadAlloc_WriteAlloc_Cacheable
             + TCR_EL2::ORGN0::WriteBack_ReadAlloc_WriteAlloc_Cacheable
             + TCR_EL2::SH0::Inner
@@ -453,11 +469,11 @@ impl<'a, R: Regime> IdentityMap<'a, R> {
 
 /// An enabled [`IdentityMap`]. Translation stays on until [`Self::disable`].
 #[must_use = "translation stays on; keep the map alive or disable it"]
-pub struct ActiveMmu<'a, R: Regime> {
-    map: IdentityMap<'a, R>,
+pub struct ActiveMmu<'a, R: Regime, const N: usize = MAX_REGIONS, const ROOT: usize = ROOT_39BIT> {
+    map: IdentityMap<'a, R, N, ROOT>,
 }
 
-impl<'a, R: Regime> ActiveMmu<'a, R> {
+impl<'a, R: Regime, const N: usize, const ROOT: usize> ActiveMmu<'a, R, N, ROOT> {
     /// Map `region` too, with translation on. It must not overlap a region
     /// already mapped: only invalid entries are then written, so no entry
     /// in use changes and no TLB entry goes stale.
@@ -525,25 +541,43 @@ fn pa_bits() -> u64 {
     }
 }
 
-/// Tables `regions` need: the root, plus one table per distinct 1 GiB
-/// (level 2) or 2 MiB (level 3) slot a region boundary falls inside. Fully
-/// covered slots are blocks of the level above.
-fn tables_needed(regions: &[Region]) -> usize {
+/// Tables `regions` need: the root, one level 1 table per 512 GiB slot a
+/// region touches when the root is a level 0 table, and one table per
+/// distinct 1 GiB (level 2) or 2 MiB (level 3) slot a region boundary falls
+/// inside. Fully covered slots of those sizes are blocks of the level above.
+fn tables_needed<const N: usize, const ROOT: usize>(regions: &Vec<Region, N>) -> usize {
+    const LEVEL1_SHIFT: u32 = 39;
     const GIB_SHIFT: u32 = 30;
     const MIB2_SHIFT: u32 = 21;
-    let mut slots = [(0u32, 0u64); 4 * MAX_REGIONS];
+    let slots = |r: &Region| r.base >> LEVEL1_SHIFT..=(r.base + r.size - 1) >> LEVEL1_SHIFT;
+    let level1 = if ROOT == ROOT_48BIT {
+        regions
+            .iter()
+            .enumerate()
+            .map(|(i, region)| {
+                slots(region)
+                    .filter(|slot| !regions[..i].iter().any(|r| slots(r).contains(slot)))
+                    .count()
+            })
+            .sum()
+    } else {
+        0
+    };
+    // Two boundaries per region, each inside at most one slot per level.
+    let mut split = [[(0u32, 0u64); 4]; N];
+    let split = split.as_flattened_mut();
     let mut count = 0;
     let boundaries = regions.iter().flat_map(|r| [r.base, r.base + r.size]);
     for boundary in boundaries {
         for shift in [GIB_SHIFT, MIB2_SHIFT] {
             let slot = (shift, boundary >> shift);
-            if boundary & ((1 << shift) - 1) != 0 && !slots[..count].contains(&slot) {
-                slots[count] = slot;
+            if boundary & ((1 << shift) - 1) != 0 && !split[..count].contains(&slot) {
+                split[count] = slot;
                 count += 1;
             }
         }
     }
-    1 + count
+    1 + level1 + count
 }
 
 /// MAIR_EL3, TCR_EL3 and TTBR0_EL3, which aarch64-cpu lacks. Their layouts
