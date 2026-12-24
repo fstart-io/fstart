@@ -722,7 +722,12 @@ fn enumerate<S: Soc>(ctx: &Ctx<'_, S>, silicon: &Silicon<S>, clock: &Tsc) -> Pci
         Ok(ecam) => ecam,
         Err(_) => fail::<S>("PCI root"),
     };
-    if ecam.enumerate_and_allocate(Some(clock)).is_err() {
+    if let Err(err) = ecam.enumerate_and_allocate(Some(clock)) {
+        fstart_log::error!(
+            "pci: enumerate_and_allocate failed ({:?}), devices={}",
+            err,
+            ecam.devices().count()
+        );
         fail::<S>("PCI enumeration");
     }
     for address in ecam.devices() {
