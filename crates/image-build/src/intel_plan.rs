@@ -294,8 +294,13 @@ impl IntelReservations {
         {
             return Err("FSP-T lies outside the BIOS mapping".into());
         }
-        if !car.size.is_power_of_two() || !car.base.is_multiple_of(car.size) {
+        if matches!(self.cache_as_ram, CacheAsRam::Native)
+            && (!car.size.is_power_of_two() || !car.base.is_multiple_of(car.size))
+        {
             return Err("CAR must be an aligned power-of-two reservation".into());
+        }
+        if !car.base.is_multiple_of(4096) || !car.size.is_multiple_of(4096) {
+            return Err("CAR must be page-aligned".into());
         }
         if self.low_memory.base != 0 || self.low_memory.size < 0x100000 {
             return Err("low-memory exclusion must cover the handoff/trampoline ABI".into());
