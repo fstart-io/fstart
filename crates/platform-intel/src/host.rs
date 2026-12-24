@@ -1128,12 +1128,12 @@ mod tests {
     #[cfg(feature = "bundle")]
     #[test]
     fn i945_runtime_cpu_driver_follows_the_package() {
-        use crate::IntelEarlyPlatform;
+        use crate::IntelRamstagePlatform;
         use fstart_arch::x86::cpu::intel::{
             core2_cpu::Core2CpuDriver, pineview::PineviewCpuDriver,
         };
         // Type-check both runtime CPU drivers without executing MSR/I/O operations.
-        fn cpu<P: IntelEarlyPlatform<Cpu = C>, C>() {}
+        fn cpu<P: IntelRamstagePlatform<Cpu = C>, C>() {}
         cpu::<crate::i945::I945Ich7<SocketM>, Core2CpuDriver>();
         cpu::<I945, PineviewCpuDriver>();
     }

@@ -139,25 +139,12 @@ impl<const LP: bool> crate::IntelPlatform for HaswellLynxPoint<LP> {
 
 #[cfg(feature = "bundle")]
 impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
-    const RESUME_DISPLAY_INIT: bool = false;
-    const RELOCATE_BEFORE_CPU_INIT: bool = true;
-    const IOAPIC_VIRTUAL_WIRE: bool = true;
-
     fn reset_failed_postcar_resume() -> ! {
         LynxPoint::reset_failed_resume()
     }
 
     type Northbridge = Haswell;
     type Southbridge = LynxPoint;
-    type Cpu = fstart_arch::x86::cpu::intel::haswell::HaswellCpu;
-
-    fn cpu_driver(microcode: Option<&'static [u8]>, n: &Haswell, _: &LynxPoint) -> Self::Cpu {
-        use crate::IntelNorthbridgeDriver;
-        Self::Cpu {
-            microcode,
-            tcc_offset: n.config().tcc_offset,
-        }
-    }
 
     fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
         static WORK: crate::memory_cache::TrainingWorkspace<
@@ -170,6 +157,30 @@ impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
     fn bootblock_car_log() -> Option<&'static mut [u8]> {
         static LOG: crate::store::CarLogWorkspace<0x4000> = crate::store::CarLogWorkspace::new();
         LOG.take()
+    }
+    fn train_memory(
+        northbridge: &mut Self::Northbridge,
+        southbridge: &mut Self::Southbridge,
+        cached: Option<&[u8]>,
+        capture: &mut [u8],
+    ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+        crate::train_from_spds(northbridge, southbridge, cached, capture)
+    }
+}
+
+#[cfg(feature = "bundle")]
+impl<const LP: bool> crate::IntelRamstagePlatform for HaswellLynxPoint<LP> {
+    const RESUME_DISPLAY_INIT: bool = false;
+    const RELOCATE_BEFORE_CPU_INIT: bool = true;
+    const IOAPIC_VIRTUAL_WIRE: bool = true;
+    type Cpu = fstart_arch::x86::cpu::intel::haswell::HaswellCpu;
+
+    fn cpu_driver(microcode: Option<&'static [u8]>, n: &Haswell, _: &LynxPoint) -> Self::Cpu {
+        use crate::IntelNorthbridgeDriver;
+        Self::Cpu {
+            microcode,
+            tcc_offset: n.config().tcc_offset,
+        }
     }
 }
 
