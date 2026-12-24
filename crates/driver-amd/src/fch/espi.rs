@@ -343,12 +343,21 @@ pub fn open_io_window(
         return update(r, DECODE_ENABLE, 0, enable.value);
     }
     let decode = match controller {
-        Generation::Sandstone => u32::from(r.read16(DECODE_ENABLE)),
-        Generation::Tacoma => r.read32(DECODE_ENABLE),
+        Generation::Sandstone => {
+            let value = r.read16(DECODE_ENABLE);
+            if value == u16::MAX {
+                return Err(Error::Unavailable);
+            }
+            u32::from(value)
+        }
+        Generation::Tacoma => {
+            let value = r.read32(DECODE_ENABLE);
+            if value == u32::MAX {
+                return Err(Error::Unavailable);
+            }
+            value
+        }
     };
-    if decode == u32::MAX {
-        return Err(Error::Unavailable);
-    }
     let mut base = u32::from(range.base);
     let mut remaining = range.size;
     let mut current_decode = decode;
