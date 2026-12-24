@@ -861,7 +861,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
     type Flow = ();
 
     fn map(
-        _: &mut Hw,
+        hw: &mut Hw,
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
@@ -885,6 +885,18 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         .map_err(|_| "Brh APOB")?;
         let map = apob_brh::system_memory_map(&apob).map_err(|_| "Brh APOB memory map")?;
         let regions = apob_brh::memory_regions(&map).map_err(|_| "Brh DRAM intervals")?;
+        // Reject a relocated ECAM aperture that overlaps any APOB DRAM span
+        // before caching RAM or publishing conflicting E820/MMCONFIG maps.
+        let ecam_buses = 1u64
+            .checked_shl(msr.reg(MMIO_CFG_BASE).read(MmioCfgBase::BUS_RANGE) as u32)
+            .ok_or("Brh ECAM bus range")?;
+        let ecam = Region::new(hw.ecam_base, ecam_buses << 20);
+        if regions.iter().any(|r| {
+            r.kind == fstart_driver_amd::apob::sysmap::RegionKind::Ram
+                && Region::new(r.base, r.size).overlaps(&ecam)
+        }) {
+            return Err("Brh ECAM overlaps RAM");
+        }
         let tseg = memory::place_tseg(
             &regions,
             tom,
