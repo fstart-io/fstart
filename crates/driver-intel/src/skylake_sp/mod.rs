@@ -5,6 +5,7 @@
 
 mod hob;
 pub mod iio;
+mod uds;
 #[rustfmt::skip]
 #[expect(
     dead_code,
@@ -105,6 +106,10 @@ impl Generation for Skylake {
 
     fn memory_map(data: &'static [u8]) -> Option<SystemMemory> {
         hob::parse(data)
+    }
+
+    fn iio_stacks(hobs: &HobList<'static>) -> Option<xeon_sp::IioStacks> {
+        hobs.extension(uds::UNIVERSAL_DATA).and_then(uds::stacks)
     }
 }
 
