@@ -26,6 +26,8 @@ pub enum SocId {
     Siena,
     Turin,
     Phoenix,
+    Matisse,
+    Vermeer,
 }
 
 impl SocId {
@@ -42,12 +44,19 @@ impl SocId {
             Self::Siena => "siena",
             Self::Turin => "turin",
             Self::Phoenix => "phoenix",
+            Self::Matisse => "matisse",
+            Self::Vermeer => "vermeer",
         }
     }
 
     /// The SoC is in the SP3 socket (one flash half per SoC).
     pub const fn sp3(self) -> bool {
         matches!(self, Self::Naples | Self::Rome | Self::Milan)
+    }
+
+    /// The SoC is in the AM4 socket (one image serves them all).
+    pub const fn am4(self) -> bool {
+        matches!(self, Self::Matisse | Self::Vermeer)
     }
 
     /// The SoC is made of the RS I/O die.
@@ -67,6 +76,8 @@ impl SocId {
             "siena" => Some(Self::Siena),
             "turin" => Some(Self::Turin),
             "phoenix" => Some(Self::Phoenix),
+            "matisse" => Some(Self::Matisse),
+            "vermeer" => Some(Self::Vermeer),
             _ => None,
         }
     }

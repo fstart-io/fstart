@@ -1279,6 +1279,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-msi-ms7b90"
+version = "0.1.0"
+dependencies = [
+ "fstart-core",
+ "fstart-driver-amd",
+ "fstart-driver-superio",
+ "fstart-driver-uart",
+ "fstart-driver-vrm",
+ "fstart-log",
+ "fstart-platform-amd",
+ "ufmt",
+ "zerocopy",
+]
+
+[[package]]
 name = "fstart-board-msi-s4056"
 version = "0.1.0"
 dependencies = [
@@ -1758,6 +1773,16 @@ dependencies = [
  "tock-registers",
  "ufmt",
  "zerocopy",
+]
+
+[[package]]
+name = "fstart-driver-vrm"
+version = "0.1.0"
+dependencies = [
+ "fstart-core",
+ "fstart-log",
+ "tock-registers",
+ "ufmt",
 ]
 
 [[package]]

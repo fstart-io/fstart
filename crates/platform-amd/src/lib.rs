@@ -15,6 +15,8 @@
 extern crate alloc;
 /// The ACPI tables, for every SoC.
 pub mod acpi;
+/// The AM4 socket: Matisse and Vermeer.
+pub mod am4;
 /// What a board is to the platform.
 pub mod board;
 

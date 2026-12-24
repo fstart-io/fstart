@@ -1,0 +1,50 @@
+[package]
+name = "fstart-board-msi-ms7b90"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# MSI MS-7B90 (B450M-S01, B450M BAZOOKA PLUS): AM4, B450.
+[package.metadata.fstart]
+board = "msi-ms7b90"
+name = "MS-7B90"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-amd" }
+
+# The image keeps the PSP firmware, the APCBs and the Promontory firmware of
+# the board's vendor image (`--donor`, the whole 16 MiB part); the stage
+# takes the place of the vendor's reset image, the FFS that of its DXE
+# volumes.
+[package.metadata.fstart.amd]
+soc = "am4"
+apcb = { entries = [] }
+
+[features]
+default = []
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-amd/smm"]
+
+[dependencies]
+fstart-core = { workspace = true }
+fstart-platform-amd = { workspace = true }
+fstart-driver-amd = { workspace = true }
+fstart-driver-superio = { workspace = true, features = ["acpi"] }
+fstart-driver-uart = { workspace = true }
+fstart-driver-vrm = { workspace = true }
+fstart-log = { workspace = true }
+ufmt = { workspace = true }
+
+[dev-dependencies]
+zerocopy = { workspace = true }
+
+# The only stage, which the PSP copies to DRAM; board unit tests (`cargo
+# test`) only build the library.
+[[bin]]
+name = "stage"
+path = "src/bin/stage.rs"
+test = false
+bench = false
+
+[lints]
+workspace = true

@@ -129,6 +129,7 @@ fstart-driver-superio = { path = "crates/driver-superio" }
 fstart-driver-tpm = { path = "crates/driver-tpm" }
 fstart-driver-uart = { path = "crates/driver-uart" }
 fstart-driver-usbdebug = { path = "crates/driver-usbdebug" }
+fstart-driver-vrm = { path = "crates/driver-vrm" }
 fstart-driver-vbios = { path = "crates/driver-vbios" }
 fstart-fdt = { path = "crates/fdt" }
 fstart-ffs = { path = "crates/ffs" }

@@ -20,6 +20,8 @@ pub enum Cpu<B> {
     Siena(Identified<B, crate::siena::Siena>),
     Turin(Identified<B, crate::turin::Turin>),
     Phoenix(Identified<B, crate::phoenix::Phoenix>),
+    Matisse(Identified<B, crate::am4::Matisse>),
+    Vermeer(Identified<B, crate::am4::Vermeer>),
 }
 
 impl<B> Cpu<B> {
@@ -58,11 +60,14 @@ fn unsupported() -> ! {
 const fn soc(signature: u32, package: u8) -> Option<SocId> {
     use fstart_driver_amd::cpu::{Revision, Silicon};
     if let Ok(revision) = Revision::from_signature(signature) {
+        let am4 = package == crate::am4::PACKAGE_AM4;
         return Some(match revision.silicon() {
             Silicon::Zp if package == crate::sp3::silicon::PACKAGE_SP3 => SocId::Naples,
             Silicon::Zp => SocId::Zeppelin,
             Silicon::Ssp => SocId::Rome,
             Silicon::Gn => SocId::Milan,
+            Silicon::Mts if am4 => SocId::Matisse,
+            Silicon::Vmr if am4 => SocId::Vermeer,
             Silicon::Mts | Silicon::Vmr => return None,
         });
     }
@@ -101,6 +106,8 @@ pub fn start<B: Board>() -> Cpu<B> {
         SocId::Siena => Cpu::Siena(Identified(PhantomData)),
         SocId::Turin => Cpu::Turin(Identified(PhantomData)),
         SocId::Phoenix => Cpu::Phoenix(Identified(PhantomData)),
+        SocId::Matisse => Cpu::Matisse(Identified(PhantomData)),
+        SocId::Vermeer => Cpu::Vermeer(Identified(PhantomData)),
     }
 }
 

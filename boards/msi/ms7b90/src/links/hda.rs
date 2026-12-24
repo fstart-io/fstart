@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! MSI OEM ALC899/ALC898 codec streams.
+use fstart_driver_amd::nbio::ssp::am4::VerbStream;
+
+/// PCD 0x1be points to this table in AmdCpmOemInitPeim
+/// 2e3c89f7-a519-4570-ab2b-91ac503cb312, MSI VA 0x09f0f894.
+/// The firmware retransmits the template addressed to the codec that answers.
+pub(super) const VERBS: &[VerbStream] = &[
+    VerbStream {
+        vendor_id: 0x10ec_0899,
+        verbs: STREAM,
+    },
+    VerbStream {
+        vendor_id: 0x10ec_0898,
+        verbs: STREAM,
+    },
+];
+
+/// Both codecs have the same pins.
+const STREAM: &[u32] = &[
+    0x00172050, 0x001721c9, 0x00172222, 0x00172310, 0x0017ff00, 0x0017ff00, 0x0017ff00, 0x0017ff00,
+    0x01171c00, 0x01171d00, 0x01171e33, 0x01171f40, 0x01271cf0, 0x01271d11, 0x01271e11, 0x01271f41,
+    0x01471c10, 0x01471d40, 0x01471e01, 0x01471f01, 0x01571c14, 0x01571d10, 0x01571e01, 0x01571f01,
+    0x01671c11, 0x01671d60, 0x01671e01, 0x01671f01, 0x01771cf0, 0x01771d11, 0x01771e11, 0x01771f41,
+    0x01871c40, 0x01871d90, 0x01871ea1, 0x01871f01, 0x01971c50, 0x01971d10, 0x01971ea1, 0x01971f02,
+    0x01a71c60, 0x01a71d30, 0x01a71e81, 0x01a71f01, 0x01b71c20, 0x01b71d10, 0x01b71e21, 0x01b71f02,
+    0x01c71cf0, 0x01c71d11, 0x01c71e11, 0x01c71f41, 0x01d71c01, 0x01d71df6, 0x01d71e26, 0x01d71f40,
+    0x01e71c30, 0x01e71d11, 0x01e71e45, 0x01e71f01, 0x01f71cf0, 0x01f71d11, 0x01f71e11, 0x01f71f41,
+    0x02050007, 0x02040180, 0x02050001, 0x0204c7aa, 0x02050015, 0x0204026a, 0x02050008, 0x02040071,
+];
