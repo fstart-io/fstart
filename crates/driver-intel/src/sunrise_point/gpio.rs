@@ -84,7 +84,32 @@ pub enum Group {
     G,
     H,
     I,
+    J,
+    K,
+    L,
     Gpd,
+}
+
+/// The PCHs whose pads work this way; they differ in where the groups are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    SunrisePointH,
+    SunrisePointLp,
+    Lewisburg,
+}
+
+impl Family {
+    const fn of(kind: dmi::Kind) -> Self {
+        match kind {
+            dmi::Kind::H => Self::SunrisePointH,
+            dmi::Kind::Lp => Self::SunrisePointLp,
+        }
+    }
+}
+impl From<dmi::Kind> for Family {
+    fn from(kind: dmi::Kind) -> Self {
+        Self::of(kind)
+    }
 }
 
 /// Exact group metadata, not a division of the pad number by 24. Group E is
@@ -101,35 +126,61 @@ pub struct GroupInfo {
 }
 impl Group {
     /// SMI/NMI banks exist only for B/C/D/E/I on PCH-H and B/C/D/E on PCH-LP.
-    /// Other groups' offsets in those windows are reserved.
-    pub const fn has_smi_nmi_registers_for(self, kind: dmi::Kind) -> bool {
-        match kind {
-            dmi::Kind::H => matches!(self, Self::B | Self::C | Self::D | Self::E | Self::I),
-            dmi::Kind::Lp => matches!(self, Self::B | Self::C | Self::D | Self::E),
+    /// Other groups' offsets in those windows are reserved. No Lewisburg
+    /// board routes these yet.
+    pub const fn has_smi_nmi_registers(self, family: Family) -> bool {
+        match family {
+            Family::SunrisePointH => {
+                matches!(self, Self::B | Self::C | Self::D | Self::E | Self::I)
+            }
+            Family::SunrisePointLp => matches!(self, Self::B | Self::C | Self::D | Self::E),
+            Family::Lewisburg => false,
         }
     }
 
     pub const fn info_for(self, kind: dmi::Kind) -> Option<GroupInfo> {
-        let (port, first, count, community_first, index, pmc_selector) = match (kind, self) {
-            (dmi::Kind::H, Self::A) => (Port::Gpio0, 0, 24, 0, 0, 0),
-            (dmi::Kind::H, Self::B) => (Port::Gpio0, 24, 24, 0, 1, 1),
-            (dmi::Kind::H, Self::C) => (Port::Gpio1, 48, 24, 48, 0, 2),
-            (dmi::Kind::H, Self::D) => (Port::Gpio1, 72, 24, 48, 1, 3),
-            (dmi::Kind::H, Self::E) => (Port::Gpio1, 96, 13, 48, 2, 4),
-            (dmi::Kind::H, Self::F) => (Port::Gpio1, 109, 24, 48, 3, 5),
-            (dmi::Kind::H, Self::G) => (Port::Gpio1, 133, 24, 48, 4, 6),
-            (dmi::Kind::H, Self::H) => (Port::Gpio1, 157, 24, 48, 5, 7),
-            (dmi::Kind::H, Self::I) => (Port::Gpio3, 181, 11, 181, 0, 8),
-            (dmi::Kind::H, Self::Gpd) => (Port::Gpio2, 192, 12, 192, 0, 9),
-            (dmi::Kind::Lp, Self::A) => (Port::Gpio0, 0, 24, 0, 0, 0),
-            (dmi::Kind::Lp, Self::B) => (Port::Gpio0, 24, 24, 0, 1, 1),
-            (dmi::Kind::Lp, Self::C) => (Port::Gpio1, 48, 24, 48, 0, 2),
-            (dmi::Kind::Lp, Self::D) => (Port::Gpio1, 72, 24, 48, 1, 3),
-            (dmi::Kind::Lp, Self::E) => (Port::Gpio1, 96, 24, 48, 2, 4),
-            (dmi::Kind::Lp, Self::F) => (Port::Gpio3, 120, 24, 120, 0, 5),
-            (dmi::Kind::Lp, Self::G) => (Port::Gpio3, 144, 8, 120, 1, 6),
-            (dmi::Kind::Lp, Self::Gpd) => (Port::Gpio2, 152, 12, 152, 0, 7),
-            (dmi::Kind::Lp, Self::H | Self::I) => return None,
+        self.info(Family::of(kind))
+    }
+
+    pub const fn info(self, family: Family) -> Option<GroupInfo> {
+        let (port, first, count, community_first, index, pmc_selector) = match (family, self) {
+            (Family::SunrisePointH, Self::A) => (Port::Gpio0, 0, 24, 0, 0, 0),
+            (Family::SunrisePointH, Self::B) => (Port::Gpio0, 24, 24, 0, 1, 1),
+            (Family::SunrisePointH, Self::C) => (Port::Gpio1, 48, 24, 48, 0, 2),
+            (Family::SunrisePointH, Self::D) => (Port::Gpio1, 72, 24, 48, 1, 3),
+            (Family::SunrisePointH, Self::E) => (Port::Gpio1, 96, 13, 48, 2, 4),
+            (Family::SunrisePointH, Self::F) => (Port::Gpio1, 109, 24, 48, 3, 5),
+            (Family::SunrisePointH, Self::G) => (Port::Gpio1, 133, 24, 48, 4, 6),
+            (Family::SunrisePointH, Self::H) => (Port::Gpio1, 157, 24, 48, 5, 7),
+            (Family::SunrisePointH, Self::I) => (Port::Gpio3, 181, 11, 181, 0, 8),
+            (Family::SunrisePointH, Self::Gpd) => (Port::Gpio2, 192, 12, 192, 0, 9),
+            (Family::SunrisePointLp, Self::A) => (Port::Gpio0, 0, 24, 0, 0, 0),
+            (Family::SunrisePointLp, Self::B) => (Port::Gpio0, 24, 24, 0, 1, 1),
+            (Family::SunrisePointLp, Self::C) => (Port::Gpio1, 48, 24, 48, 0, 2),
+            (Family::SunrisePointLp, Self::D) => (Port::Gpio1, 72, 24, 48, 1, 3),
+            (Family::SunrisePointLp, Self::E) => (Port::Gpio1, 96, 24, 48, 2, 4),
+            (Family::SunrisePointLp, Self::F) => (Port::Gpio3, 120, 24, 120, 0, 5),
+            (Family::SunrisePointLp, Self::G) => (Port::Gpio3, 144, 8, 120, 1, 6),
+            (Family::SunrisePointLp, Self::Gpd) => (Port::Gpio2, 152, 12, 152, 0, 7),
+            // coreboot soc/intel/xeon_sp/lbg/soc_gpio.c. G, H and L cannot
+            // raise a GPE of their own group; their selector is unused.
+            (Family::Lewisburg, Self::A) => (Port::Gpio0, 0, 24, 0, 0, 0),
+            (Family::Lewisburg, Self::B) => (Port::Gpio0, 24, 24, 0, 1, 1),
+            (Family::Lewisburg, Self::F) => (Port::Gpio0, 48, 24, 0, 2, 2),
+            (Family::Lewisburg, Self::C) => (Port::Gpio1, 72, 24, 72, 0, 3),
+            (Family::Lewisburg, Self::D) => (Port::Gpio1, 96, 24, 72, 1, 4),
+            (Family::Lewisburg, Self::E) => (Port::Gpio1, 120, 13, 72, 2, 5),
+            (Family::Lewisburg, Self::I) => (Port::Gpio3, 133, 11, 133, 0, 6),
+            (Family::Lewisburg, Self::J) => (Port::Gpio4, 144, 24, 144, 0, 7),
+            (Family::Lewisburg, Self::K) => (Port::Gpio4, 168, 11, 144, 1, 8),
+            (Family::Lewisburg, Self::G) => (Port::Gpio5, 179, 24, 179, 0, 9),
+            (Family::Lewisburg, Self::H) => (Port::Gpio5, 203, 24, 179, 1, 10),
+            (Family::Lewisburg, Self::L) => (Port::Gpio5, 227, 20, 179, 2, 11),
+            (Family::Lewisburg, Self::Gpd) => (Port::Gpio2, 247, 12, 247, 0, 12),
+            (Family::SunrisePointH, Self::J | Self::K | Self::L)
+            | (Family::SunrisePointLp, Self::H | Self::I | Self::J | Self::K | Self::L) => {
+                return None;
+            }
         };
         Some(GroupInfo {
             port,
@@ -144,7 +195,9 @@ impl Group {
     const fn max_count(self) -> u8 {
         match self {
             Self::A | Self::B | Self::C | Self::D | Self::E | Self::F | Self::G | Self::H => 24,
-            Self::I => 11,
+            Self::J => 24,
+            Self::I | Self::K => 11,
+            Self::L => 20,
             Self::Gpd => 12,
         }
     }
@@ -217,14 +270,22 @@ impl Pad {
     }
 
     pub const fn info_for(self, kind: dmi::Kind) -> Result<GroupInfo, Error> {
-        match self.group.info_for(kind) {
+        self.info(Family::of(kind))
+    }
+
+    const fn info(self, family: Family) -> Result<GroupInfo, Error> {
+        match self.group.info(family) {
             Some(info) if self.pin < info.count => Ok(info),
             _ => Err(Error::InvalidPad),
         }
     }
 
     pub const fn config_offset_for(self, kind: dmi::Kind) -> Result<u16, Error> {
-        match self.info_for(kind) {
+        self.config_offset(Family::of(kind))
+    }
+
+    const fn config_offset(self, family: Family) -> Result<u16, Error> {
+        match self.info(family) {
             Ok(info) => Ok(0x400 + 8 * (info.first + self.pin as u16 - info.community_first)),
             Err(error) => Err(error),
         }
@@ -255,23 +316,25 @@ struct Prepared {
 
 pub struct Gpio<'a> {
     pub pcr: &'a Pcr,
-    pub kind: dmi::Kind,
+    pub family: Family,
     /// Matches source SOC_INTEL_COMMON_BLOCK_GPIO_ITSS_POL_CFG policy.
     pub program_itss_polarity: bool,
 }
 impl Gpio<'_> {
     fn prepare(&self, config: &PadConfig) -> Result<Prepared, Error> {
-        let info = config.pad.info_for(self.kind)?;
-        let offset = config.pad.config_offset_for(self.kind)?;
+        let info = config.pad.info(self.family)?;
+        let offset = config.pad.config_offset(self.family)?;
         let dw0 = LocalRegisterCopy::<u32, PadDw0::Register>::new(config.dw0);
         // Do not write a group's reserved SMI/NMI window merely because
         // another bank in this community implements these interrupt types.
         if (dw0.is_set(PadDw0::ROUTE_SMI) || dw0.is_set(PadDw0::ROUTE_NMI))
-            && !config.pad.group().has_smi_nmi_registers_for(self.kind)
+            && !config.pad.group().has_smi_nmi_registers(self.family)
         {
             return Err(Error::UnsupportedInterruptRoute);
         }
-        let reset = match (info.port == Port::Gpio2, dw0.read(PadDw0::RESET)) {
+        // Sunrise Point's GPD pads take the source encoding as it is.
+        let deep_sleep_well = info.port == Port::Gpio2 && self.family != Family::Lewisburg;
+        let reset = match (deep_sleep_well, dw0.read(PadDw0::RESET)) {
             (true, value) => value,
             (false, 3) => 0,
             (false, 1) => 1,
@@ -306,7 +369,7 @@ impl Gpio<'_> {
         let mut dw1 = (old1 & !DW1_WRITABLE) | (config.dw1 & DW1_WRITABLE);
         // Sunrise Point-LP erratum/datasheet: GPP_F4..GPP_F11 have no 1.8V
         // tolerance control bit; keep PADTOL clear (coreboot skylake/gpio.c).
-        if self.kind == dmi::Kind::Lp
+        if self.family == Family::SunrisePointLp
             && config.pad.group() == Group::F
             && (4..=11).contains(&config.pad.pin())
         {
@@ -323,8 +386,8 @@ impl Gpio<'_> {
 
     /// Read the current input level (`RX_STATE`) of a GPIO pad.
     pub fn read_rx_state(&self, pad: Pad) -> Result<bool, Error> {
-        let info = pad.info_for(self.kind)?;
-        let offset = pad.config_offset_for(self.kind)?;
+        let info = pad.info(self.family)?;
+        let offset = pad.config_offset(self.family)?;
         Ok(self
             .pcr
             .register::<PadDw0::Register>(info.port, offset)?
@@ -333,8 +396,8 @@ impl Gpio<'_> {
 
     /// Update the driven output level (`TX_STATE`) of an unlocked GPIO pad.
     pub fn write_tx_state(&self, pad: Pad, high: bool) -> Result<(), Error> {
-        let info = pad.info_for(self.kind)?;
-        let offset = pad.config_offset_for(self.kind)?;
+        let info = pad.info(self.family)?;
+        let offset = pad.config_offset(self.family)?;
         let lock_offset = 0x90 + 8 * u16::from(info.index);
         let locked = self.pcr.register::<()>(info.port, lock_offset)?.get()
             | self.pcr.register::<()>(info.port, lock_offset + 4)?.get();
@@ -365,11 +428,11 @@ impl Gpio<'_> {
         if function == 0 || function > 7 {
             return Err(Error::InvalidFunction);
         }
-        let info = pad.info_for(self.kind)?;
+        let info = pad.info(self.family)?;
         if info.port == Port::Gpio2 {
             return Err(Error::InvalidPad);
         }
-        let offset = pad.config_offset_for(self.kind)?;
+        let offset = pad.config_offset(self.family)?;
         let register = self.pcr.register::<PadDw0::Register>(info.port, offset)?;
         let mut value = register.extract();
         value.modify(PadDw0::MODE.val(u32::from(function)));
@@ -540,5 +603,19 @@ mod tests {
             let info = pad.info_for(dmi::Kind::Lp).unwrap();
             assert!(n >= info.first && n < info.first + u16::from(info.count));
         }
+    }
+
+    #[test]
+    fn lewisburg_groups_follow_its_communities() {
+        let offset = |group: Group, pin| group.pad(pin).unwrap().config_offset(Family::Lewisburg);
+        assert_eq!(offset(Group::A, 17), Ok(0x488));
+        // F is in the first community here, after A and B.
+        assert_eq!(offset(Group::F, 4), Ok(0x400 + 8 * 52));
+        assert_eq!(offset(Group::E, 12), Ok(0x400 + 8 * 60));
+        assert_eq!(offset(Group::K, 10), Ok(0x400 + 8 * 34));
+        assert_eq!(offset(Group::L, 19), Ok(0x400 + 8 * 67));
+        assert_eq!(offset(Group::Gpd, 11), Ok(0x458));
+        assert_eq!(offset(Group::E, 13), Err(Error::InvalidPad));
+        assert!(Group::J.info(Family::SunrisePointH).is_none());
     }
 }

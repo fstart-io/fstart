@@ -18,6 +18,8 @@ use std::{format, string::ToString, vec, vec::Vec};
 pub struct Options {
     #[serde(rename = "file-assets")]
     pub file_assets: Option<std::string::String>,
+    /// The directory with the FSP of a platform that runs on one.
+    pub blobs: Option<std::string::String>,
     #[serde(flatten)]
     pub linux: X86LinuxOptions,
 }
@@ -28,6 +30,9 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
     type Options = Options;
 
     fn resolve(selection: BuildSelection, options: Options) -> Result<ResolvedPlan, PlanError> {
+        if options.blobs.is_some() && B::Platform::FSP.is_none() {
+            return Err("this platform packs no vendor firmware".into());
+        }
         // Explicit image configuration carries private authenticated data (such
         // as a discrete GPU ROM), never silently discovered board-local files.
         let assets = options
@@ -144,8 +149,9 @@ pub fn compilation_plan(
     // Long-mode SMM images are copied without absolute-address fixups;
     // their data references must be RIP-relative. The 32-bit loader rebases
     // its audited absolute references instead.
-    let mut units = vec![
-        SmmUnit {
+    let mut units = vec![];
+    if plan.has_smm() {
+        let smm = SmmUnit {
             name: "smm".into(),
             platform: plan.platform,
             features: plan.smm_features.clone(),
@@ -161,9 +167,9 @@ pub fn compilation_plan(
                 coreboot_module_args: plan.smm.coreboot.module_args,
                 coreboot_header: plan.smm.coreboot.emit_header,
             },
-        }
-        .into(),
-    ];
+        };
+        units.push(smm.into());
+    }
     for row in &plan.stages {
         let ram = row.role == IntelStage::Ramstage;
         let boot = row.role == IntelStage::Bootblock;
@@ -336,7 +342,13 @@ pub fn reservations<P: IntelPlatform>(
         }
     };
     let reservations = IntelReservations {
-        cache_as_ram: CacheAsRam::Native,
+        cache_as_ram: match P::FSP {
+            None => CacheAsRam::Native,
+            Some(fsp) => CacheAsRam::Fsp {
+                fsp_t: fsp.temp_ram_base.into(),
+                window: span(fsp.car.0.into(), fsp.car.1.into()),
+            },
+        },
         flash,
         firmware,
         bootstrap_ram: span(0x100000, 0x3ff00000),
@@ -391,6 +403,11 @@ fn resolve_for<P: IntelPlatform>(
         [Halt, Linux, Uefi, UefiUi, UefiBasic, Crabios, Coreboot]
     };
     let payload = X86Payload::select(&selection, &x86_linux, "Intel", &supported)?;
+    if !P::PAYLOADS && payload != X86Payload::Halt {
+        return Err(PlanError::unsupported_payload(
+            "this platform's ramstage does not reach a payload yet",
+        ));
+    }
     let reservations = reservations::<P>(facts, debug.flash_console)?;
     let bios_size = reservations.firmware.size;
     if payload.is_uefi() && facts.protected_mode {
@@ -477,7 +494,11 @@ fn resolve_for<P: IntelPlatform>(
         },
         payload: payload.name().into(),
         stages,
-        smm_features: vec!["bundle-smm".into()],
+        smm_features: if P::SMM {
+            vec!["bundle-smm".into()]
+        } else {
+            vec![]
+        },
         flash: facts.flash.into(),
         max_cpus,
         microcode: P::MICROCODE_SIGNATURES
@@ -497,7 +518,11 @@ fn resolve_for<P: IntelPlatform>(
             stack_size: 0x1000,
             ..Default::default()
         },
-        fsp: None,
+        fsp: P::FSP.map(|fsp| fstart_image_build::build_plan::FspImage {
+            path: format!("{}/{}", fstart_image_build::files::BLOBS_DIR, fsp.image),
+            temp_ram_base: fsp.temp_ram_base.into(),
+            memory_base: fsp.memory_base.into(),
+        }),
     };
     plan.validate()?;
     Ok(plan)

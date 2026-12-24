@@ -1,0 +1,24 @@
+[package]
+name = "fstart-board-ocp-tiogapass"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.fstart]
+board = "ocp-tiogapass"
+name = "Tioga Pass"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-intel" }
+
+[dependencies]
+fstart-arch = { workspace = true, features = ["x86_64"] }
+fstart-core = { workspace = true }
+fstart-platform-intel = { workspace = true }
+fstart-driver-intel = { workspace = true }
+fstart-driver-uart = { workspace = true, features = ["pio"] }
+fstart-log = { workspace = true }
+ufmt = { workspace = true }
+
+[lints]
+workspace = true

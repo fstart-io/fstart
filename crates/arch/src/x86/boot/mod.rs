@@ -154,6 +154,12 @@ macro_rules! __x86_atom_nem_model_branch {
 macro_rules! __x86_imc_nem_model_branch {
     ($register:literal, $target:literal) => {
         concat!(
+            // Skylake-SP, set up by FSP-T.
+            "cmpl $0x55, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
             "cmpl $0x1a, ",
             $register,
             "\nje ",

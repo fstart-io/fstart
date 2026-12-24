@@ -362,7 +362,7 @@ impl IntelSunrisePoint {
         let kind = self.family()?;
         Ok(gpio::Gpio {
             pcr: &self.pcr,
-            kind,
+            family: kind.into(),
             program_itss_polarity: false,
         }
         .read_rx_state(pad)?)
@@ -372,7 +372,7 @@ impl IntelSunrisePoint {
         let kind = self.family()?;
         Ok(gpio::Gpio {
             pcr: &self.pcr,
-            kind,
+            family: kind.into(),
             program_itss_polarity: false,
         }
         .write_tx_state(pad, high)?)
@@ -792,7 +792,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             if !self.config.pads.is_empty() {
                 gpio::Gpio {
                     pcr: &self.pcr,
-                    kind,
+                    family: kind.into(),
                     program_itss_polarity: true,
                 }
                 .configure_pads(self.config.pads)?;
