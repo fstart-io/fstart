@@ -13,7 +13,7 @@
 //! die places the mapped ports in PCI (device remap, logical bridges) and
 //! writes the cores' straps before configure.
 //!
-//! The S8040's V2.00 and NFX V0.02 AmdNbioPei are the source,
+//! The S8040's V2.00 and V0.02 AmdNbioPei are the source,
 //! instruction-checked; the S8040 and the Onyx trained with them. Genoa's
 //! public `MpioInitLib.h` agrees on the ASK, the six arguments, the
 //! message IDs and the phases.

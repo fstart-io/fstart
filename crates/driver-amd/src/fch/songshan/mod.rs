@@ -42,7 +42,7 @@ register_bitfields![u8,
 /// console: CF9h resets on, no SMI until a handler is installed, the
 /// legacy decodes, the IOAPIC and the HPET decoded (not HPET MSI, as the
 /// vendor's FCH init leaves it), and the legacy SD controller off (no
-/// driver, no BAR, no INTx route; NFX FchSongshanDxe, openSIL's
+/// driver, no BAR, no INTx route; S8040 FchSongshanDxe, openSIL's
 /// `SdConfig`).
 ///
 /// CF9h resets need PMxD2\[6\] (Cf9RstDisable) clear, which nothing else
@@ -146,7 +146,7 @@ impl SyncFlood {
 }
 
 /// PCI_INTR 08h/09h as AMD's FCH init leaves them (Picasso AGESA, openSIL,
-/// the S8040's NFX FchSongshanPei; both RS vendor firmwares read back
+/// the S8040's FchSongshanPei; both RS vendor firmwares read back
 /// FAh/91h): the keyboard, mouse and IRQ14/15 inputs of the IOAPIC come
 /// from their internal sources, and 09h is `(old & 99h) | 10h`.
 pub fn route_legacy(fch: &impl FchHw) {

@@ -2,7 +2,7 @@
 //! Where MPIO's trained ports appear in PCI: the IOHC's device remap and
 //! logical bridges. Each IOS has 24 root-port slots: wrappers 0 and 1 with
 //! nine ports each, and on an even IOS the four ports of wrapper 2 (the
-//! S8040's NFX port templates at `FFA4A63C`/`FFA4B37C`). A slot's root port
+//! S8040's port templates at `FFA4A63C`/`FFA4B37C`). A slot's root port
 //! appears at the devfn its remap register names; by default the slot's own
 //! of [`NATIVE_DEVFNS`], whose index is the logical bridge ID MPIO's UPDATE
 //! takes and the IOHC's bridge controls are indexed by.
@@ -124,7 +124,7 @@ pub fn bind(ios: &[u8], ports: &[Port], asks: &[Ask]) -> Result<Vec<Binding, 32>
 }
 
 /// The devfn of every slot of IOS `ios`: the bound ports' requests, then
-/// the other slots take the devfns left, in order (the NFX allocation:
+/// the other slots take the devfns left, in order (the S8040's allocation:
 /// every map is a permutation of [`NATIVE_DEVFNS`]).
 pub fn remap(ios: u8, bindings: &[Binding]) -> [u8; SLOTS] {
     let bound = || bindings.iter().filter(|b| b.ios == ios);

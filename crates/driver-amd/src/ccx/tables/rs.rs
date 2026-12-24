@@ -3,7 +3,7 @@
 //!
 //! The reset table of AGESA's CcxProgramTablesAtReset, by
 //! `tools.gen_rs_tables` of the sp5 analysis workspace from the TYAN
-//! S8040GM2NE-NFX V0.02 AmdCcxZen4Pei (TE sha256 76c54116680e0d92…):
+//! S8040GM2NE V0.02 AmdCcxZen4Pei (TE sha256 76c54116680e0d92…):
 //! tables `ffa2c1a8`, `ffa2c1a0`, `ffa2c27c`, one per scope, in the order
 //! the vendor engine (`ffa27b03`) runs them. Each record gives its address
 //! in the vendor table. The CPU guards are the logical families of

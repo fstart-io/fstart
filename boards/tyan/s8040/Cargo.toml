@@ -28,7 +28,7 @@ terms = "https://www.mitaccomputing.com/terms"
 page = "https://www.mitaccomputing.com/products/detail/S8040GM2NE?tab=downloads"
 note = "MiTAC's download page also asks you to accept AMI's end-user licence for this BIOS. fstart keeps the PSP firmware, APCB and microcode from it and replaces the rest."
 
-# The board's APCBs, as its vendor image (NFX V2.00) has them; Siena's
+# The board's APCBs, as its vendor image (V2.00) has them; Siena's
 # files are in fstart-platform-amd's table.
 [package.metadata.fstart.amd]
 soc = "siena"

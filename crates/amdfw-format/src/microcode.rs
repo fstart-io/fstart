@@ -23,7 +23,7 @@ pub const fn patch_size(equivalence_id: u16) -> Option<usize> {
         // BIOS directories carry them in a signed wrapper
         // ([`unwrap_signed`]) around a 5568-byte patch.
         0xa7 => Some(0x15c0),
-        // Family 19h models A0h-AFh: Siena. NFX BIOS directory type 0x66
+        // Family 19h models A0h-AFh: Siena. The S8040's BIOS directory type 0x66
         // instances 0..2 are each exactly 5568 bytes (A0 and A2 patches).
         0xaa => Some(0x15c0),
         // Family 1Ah models 00h–1Fh, V241 BIOS directory type 66h.

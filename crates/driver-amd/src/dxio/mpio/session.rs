@@ -574,7 +574,7 @@ impl<A: SmnAccess, F, S> Session<A, F, S> {
         let link = &mut *self.link;
         link.exchange(mailbox::msg::SETUP_LINK, [T::PHASE, 0, 0, 0, 0, 0], timer)
             .await?;
-        // NFX's msg3 consumer ignores reply argument0; completion is the
+        // The S8040's msg3 consumer ignores reply argument0; completion is the
         // transport status plus idle. Never reinterpret it as a byte count.
         link.exchange(
             mailbox::msg::GET_ASK,

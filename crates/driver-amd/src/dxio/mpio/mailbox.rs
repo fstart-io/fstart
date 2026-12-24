@@ -153,7 +153,7 @@ pub unsafe fn alias_mask<A: SmnAccess>(views: &[A], reference: usize) -> Result<
 /// How the request goes into [`Control::REQUEST`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
-    /// S8040/NFX's retained interface, including the posted-request bits.
+    /// The S8040's retained interface, including the posted-request bits.
     Retained,
     /// The Onyx's installed `MpioServiceRequestCommon` (at 0x20042E10)
     /// masks the shifted request with 0xFFFF; openSIL MpioLib.c also keeps

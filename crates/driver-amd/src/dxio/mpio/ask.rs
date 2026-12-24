@@ -40,7 +40,7 @@ register_bitfields![u32,
         DFC OFFSET(8) NUMBITS(8) [],
         LOGICAL_BRIDGE OFFSET(16) NUMBITS(5) []
     ],
-    // NFX's engine lookup compares ASK+0x22 with the native engine's
+    // The S8040's engine lookup compares ASK+0x22 with the native engine's
     // wrapper-local PortId. This is NOT the global devfn-remap slot/LBID.
     pub Status [
         STATE OFFSET(0) NUMBITS(4) [],

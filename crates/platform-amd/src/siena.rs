@@ -67,7 +67,7 @@ impl crate::rs::Variant for Dense {
     /// Siena's SMU firmware rejects, rather than silently completing, IDs
     /// from 0x51 on.
     const SMU_ID_LIMIT: u32 = 0x51;
-    /// The NFX FchSongshanPei's (`ffa512d8`).
+    /// The S8040's FchSongshanPei's (`ffa512d8`).
     const PMBASE: u16 = 0x800;
     const SOCKET: &'static str = "SP6 Socket0";
 

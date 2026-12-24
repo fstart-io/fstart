@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Active S8040GM2NE lane map and normal IFR connector choices.
 //! OemPei ffda926c / board-tables-v200.json, callbacks at ffda8c8c.
-//! NFX V0.02's complete lane descriptors match after relocating the SATA
+//! V0.02's complete lane descriptors match after relocating the SATA
 //! ancillary pointer; its three pointed type7 values match byte-for-byte.
 //! No X710 descriptor, no second socket and no legacy M.2 SATA detection.
 
@@ -135,7 +135,7 @@ pub struct Engine {
 }
 
 /// SATA92..95's three type7 entries. Verified identical in public V2.00
-/// and the live NFX V0.02 OemPei; only the descriptor's pointer relocates.
+/// and the live V0.02 OemPei; only the descriptor's pointer relocates.
 const SATA_SPEED_OVERRIDES: [u32; 3] = [0x0000_1c07, 0x0000_2107, 0x0800_2807];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn nfx_sata_ancillary_values_are_retained_not_confused_with_speed_caps() {
+    fn sata_ancillary_values_are_retained_not_confused_with_speed_caps() {
         let ports = engines(
             &Options::DEFAULT,
             &Detected {

@@ -1179,7 +1179,7 @@ equivalence-id = 0xa110
 file = "genoa/PSP/Typex66_0_3_0_UCodePatch.bin"
 
 # Siena's (SP6) AMD firmware, laid out as Genoa's: the levels of the S8040
-# vendor image (NFX V2.00), its NV areas erased (the PSP's SEV state,
+# vendor image (V2.00), its NV areas erased (the PSP's SEV state,
 # token unlock data and the APOB NV copy), and its EFS generation word.
 [package.metadata.fstart.amd.siena]
 bios-directory = "Family19h"
