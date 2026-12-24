@@ -1,0 +1,35 @@
+[package]
+name = "fstart-platform-ampere"
+description = "Ampere platform flows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+host = ["dep:fstart-image-build", "fstart-core/host"]
+# BL33, started by Ampere's TF-A.
+bundle-bl33 = [
+  "dep:fstart-arch", "fstart-arch/aarch64", "fstart-arch/platform-entry",
+  "dep:fstart-log", "dep:fstart-stage",
+  "fstart-stage/aarch64", "fstart-stage/alloc",
+  "dep:aarch64-cpu",
+]
+
+[dependencies]
+fstart-core = { workspace = true }
+fstart-image-build = { workspace = true, optional = true }
+fstart-arch = { workspace = true, optional = true }
+fstart-driver-uart = { workspace = true }
+fstart-log = { workspace = true, optional = true }
+fstart-stage = { workspace = true, optional = true }
+heapless = { workspace = true }
+tock-registers = { workspace = true }
+ufmt = { workspace = true }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+aarch64-cpu = { workspace = true, optional = true }
+
+[lints]
+workspace = true
