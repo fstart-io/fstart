@@ -3,6 +3,7 @@
 //! Call [`init`] once after programming PCIEXBAR, then create [`EcamDevice`]
 //! handles to access individual devices.
 
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::{
@@ -75,6 +76,65 @@ pub fn base() -> usize {
     BASE.load(Ordering::Acquire)
 }
 
+/// How the byte and word registers of an ECAM window are read: as
+/// [`ExactReads`] or [`DwordReads`]. Writes always use their exact width:
+/// widening one would write back a neighbour's write-1-to-clear bits.
+pub trait EcamReads: sealed::NarrowReads + Copy + Eq + core::fmt::Debug {}
+
+mod sealed {
+    use super::{EcamDevice, EcamReads};
+
+    /// Seals [`EcamReads`]; drivers use [`EcamDevice::try_read8`] and
+    /// [`EcamDevice::try_read16`].
+    pub trait NarrowReads: Sized {
+        fn read8(device: &EcamDevice<Self>, reg: u16) -> Option<u8>
+        where
+            Self: EcamReads;
+        fn read16(device: &EcamDevice<Self>, reg: u16) -> Option<u16>
+        where
+            Self: EcamReads;
+    }
+}
+
+/// Each read has the width of its register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExactReads;
+
+/// The window only supports aligned dword reads; narrower registers are
+/// extracted from a dword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DwordReads;
+
+impl EcamReads for ExactReads {}
+impl EcamReads for DwordReads {}
+
+impl sealed::NarrowReads for ExactReads {
+    fn read8(device: &EcamDevice<Self>, reg: u16) -> Option<u8> {
+        let addr = device.register_address(reg, 1)?;
+        // SAFETY: the owning region validated this mapped function.
+        Some(unsafe { access::read8(addr) })
+    }
+
+    fn read16(device: &EcamDevice<Self>, reg: u16) -> Option<u16> {
+        let addr = device.register_address(reg, 2)?;
+        // SAFETY: mapped and aligned register within this function.
+        Some(unsafe { access::read16(addr) })
+    }
+}
+
+impl sealed::NarrowReads for DwordReads {
+    fn read8(device: &EcamDevice<Self>, reg: u16) -> Option<u8> {
+        Some((device.try_read32(reg & !3)? >> ((reg & 3) * 8)) as u8)
+    }
+
+    fn read16(device: &EcamDevice<Self>, reg: u16) -> Option<u16> {
+        if !reg.is_multiple_of(2) {
+            return None;
+        }
+        Some((device.try_read32(reg & !3)? >> ((reg & 3) * 8)) as u16)
+    }
+}
+
 /// A PCI device handle bound to a mapped function or the global ECAM region.
 ///
 /// Regular word/dword accessors require alignment. The explicit unaligned
@@ -88,13 +148,171 @@ pub fn base() -> usize {
 /// device.try_read32_unaligned(0x42);
 /// device.try_write32_unaligned(0x42, 0);
 /// ```
+///
+/// Those and the raw register views (`regs`, `register`, `try_register`)
+/// load their exact width, so a window with [`DwordReads`] has none:
+///
+/// ```compile_fail,E0599
+/// fn status(device: fstart_pci::EcamDevice<fstart_pci::DwordReads>) -> &'static u16 {
+///     unsafe { device.regs() }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EcamDevice {
+pub struct EcamDevice<R: EcamReads = ExactReads> {
     address: PciAddress,
     config_base: Option<usize>,
+    reads: PhantomData<R>,
 }
 
+// Handles of the global window (`init`), which has exact reads, and what
+// always loads its own width.
 impl EcamDevice {
+    /// Create a new ECAM device handle for a PCI function address.
+    #[inline]
+    pub fn new_address(address: PciAddress) -> Self {
+        Self {
+            address,
+            config_base: None,
+            reads: PhantomData,
+        }
+    }
+
+    /// Create a new segment-zero ECAM device handle.
+    #[inline]
+    pub fn new(bus: u8, device: u8, function: u8) -> Self {
+        Self::new_address(PciAddress::new(0, bus, device, function))
+    }
+
+    /// Create a segment-zero handle for the 8-bit `devfn` a chipset table
+    /// holds ([`crate::devfn`]).
+    #[inline]
+    pub fn from_devfn(bus: u8, devfn: u8) -> Self {
+        let (device, function) = crate::devfn_parts(devfn);
+        Self::new(bus, device, function)
+    }
+
+    /// Return a typed config-space overlay for this device.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the bound mapping (or global ECAM) is stable, this BDF is
+    /// present, `T` is a valid `register_structs!` overlay for PCI config
+    /// space, and each accessed register is safe to manipulate through typed
+    /// volatile register methods. Do not use typed overlays for BAR sizing,
+    /// write-1-to-clear status handling, capability traversal, or exact-write
+    /// errata sequences unless the replacement has been proven equivalent.
+    #[inline]
+    pub unsafe fn regs<T>(&self) -> &'static T {
+        // SAFETY: guaranteed by the caller of this unsafe function.
+        unsafe { &*(self.addr(0, 1) as *const T) }
+    }
+
+    /// One config register of this function as a `Copy` tock register, for
+    /// composite registers such as `fstart_core::indexed::Indexed` (an
+    /// index/data pair in config space).
+    ///
+    /// # Safety
+    ///
+    /// The caller owns the register as with the typed accessors; `reg` is
+    /// naturally aligned for `T`. Accesses are plain volatile MMIO, so not
+    /// for AMD config space, which requires the access paths of `access`.
+    #[inline]
+    pub unsafe fn register<T, R>(&self, reg: u16) -> fstart_core::mmio::MmioRegister<T, R>
+    where
+        T: tock_registers::UIntLike,
+        R: tock_registers::RegisterLongName,
+    {
+        let address = self
+            .register_address(reg, core::mem::size_of::<T>())
+            .expect("invalid or unmapped ECAM register");
+        // SAFETY: a mapped, aligned register of this function; the caller's
+        // contract covers ownership.
+        unsafe { fstart_core::mmio::MmioRegister::new(address) }
+    }
+
+    /// Fallible typed register binding for fail-stop/permanent owners which
+    /// must not pull panic formatting or load-address-dependent metadata into
+    /// a relocatable image. Same width, alignment and mapping checks as
+    /// `register`; `None` is NOT an all-ones hardware read or success.
+    ///
+    /// # Safety
+    /// Same register ownership and plain-MMIO requirements as `register`.
+    #[inline]
+    pub unsafe fn try_register<T, R>(
+        &self,
+        reg: u16,
+    ) -> Option<fstart_core::mmio::MmioRegister<T, R>>
+    where
+        T: tock_registers::UIntLike,
+        R: tock_registers::RegisterLongName,
+    {
+        let address = self.register_address(reg, core::mem::size_of::<T>())?;
+        // SAFETY: checked mapped span, caller owns its hardware semantics.
+        Some(unsafe { fstart_core::mmio::MmioRegister::new(address) })
+    }
+
+    /// Load a word at its exact byte offset using one x86 instruction.
+    /// Returns `None` for an unmapped or out-of-function span; does not round
+    /// the offset down. CPU/chipset splitting means this need not be atomic.
+    ///
+    /// # Safety
+    /// The mapping must remain live and the device must support the complete
+    /// possibly unaligned access, including any split bus transactions.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub unsafe fn try_read16_unaligned(&self, reg: u16) -> Option<u16> {
+        let addr = self.span_address(reg, 2)?;
+        // SAFETY: caller permits this exact access; the entire span is checked.
+        Some(unsafe { access::read16(addr) })
+    }
+
+    /// Store a word at its exact byte offset using one x86 instruction.
+    /// Returns `None` for an unmapped or out-of-function span; does not round
+    /// the offset down. CPU/chipset splitting means this need not be atomic.
+    ///
+    /// # Safety
+    /// The mapping must remain live and the device must support the complete
+    /// possibly unaligned write, including effects on neighboring registers
+    /// and any split bus transactions.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub unsafe fn try_write16_unaligned(&self, reg: u16, val: u16) -> Option<()> {
+        let addr = self.span_address(reg, 2)?;
+        // SAFETY: caller permits this exact access; the entire span is checked.
+        unsafe { access::write16(addr, val) };
+        Some(())
+    }
+
+    /// Load a dword at its exact byte offset using one x86 instruction.
+    /// Returns `None` for an unmapped or out-of-function span; does not round
+    /// the offset down. CPU/chipset splitting means this need not be atomic.
+    ///
+    /// # Safety
+    /// The mapping must remain live and the device must support the complete
+    /// possibly unaligned access, including any split bus transactions.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub unsafe fn try_read32_unaligned(&self, reg: u16) -> Option<u32> {
+        let addr = self.span_address(reg, 4)?;
+        // SAFETY: caller permits this exact access; the entire span is checked.
+        Some(unsafe { access::read32(addr) })
+    }
+
+    /// Store a dword at its exact byte offset using one x86 instruction.
+    /// Returns `None` for an unmapped or out-of-function span; does not round
+    /// the offset down. CPU/chipset splitting means this need not be atomic.
+    ///
+    /// # Safety
+    /// The mapping must remain live and the device must support the complete
+    /// possibly unaligned write, including effects on neighboring registers
+    /// and any split bus transactions.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub unsafe fn try_write32_unaligned(&self, reg: u16, val: u32) -> Option<()> {
+        let addr = self.span_address(reg, 4)?;
+        // SAFETY: caller permits this exact access; the entire span is checked.
+        unsafe { access::write32(addr, val) };
+        Some(())
+    }
+}
+
+impl<R: EcamReads> EcamDevice<R> {
     /// Bind a function within a bounded root mapping without constructing the
     /// PCI resource allocator. The segment's bus-zero base is retained even
     /// when only a nonzero-bus prefix is mapped, as in PciEcam.
@@ -117,29 +335,6 @@ impl EcamDevice {
         let config_base = usize::try_from(root.ecam_base).ok()?.checked_add(offset)?;
         config_base.checked_add(FUNCTION_CONFIG_BYTES - 1)?;
         Some(Self::at_config_base(address, config_base))
-    }
-
-    /// Create a new ECAM device handle for a PCI function address.
-    #[inline]
-    pub fn new_address(address: PciAddress) -> Self {
-        Self {
-            address,
-            config_base: None,
-        }
-    }
-
-    /// Create a new segment-zero ECAM device handle.
-    #[inline]
-    pub fn new(bus: u8, device: u8, function: u8) -> Self {
-        Self::new_address(PciAddress::new(0, bus, device, function))
-    }
-
-    /// Create a segment-zero handle for the 8-bit `devfn` a chipset table
-    /// holds ([`crate::devfn`]).
-    #[inline]
-    pub fn from_devfn(bus: u8, devfn: u8) -> Self {
-        let (device, function) = crate::devfn_parts(devfn);
-        Self::new(bus, device, function)
     }
 
     /// Return the PCI function address.
@@ -189,6 +384,7 @@ impl EcamDevice {
         Self {
             address,
             config_base: Some(config_base),
+            reads: PhantomData,
         }
     }
 
@@ -307,7 +503,7 @@ impl EcamDevice {
     /// The PCIe extended capabilities of this function, in list order, as
     /// `(offset, header)`: a bounded walk from 0x100 that stops at an empty
     /// or all-ones header, a misaligned or out-of-range pointer, or a cycle.
-    pub fn ext_capabilities(&self) -> ExtCapabilities<'_> {
+    pub fn ext_capabilities(&self) -> ExtCapabilities<'_, R> {
         ExtCapabilities {
             device: self,
             offset: if self.is_present() { 0x100 } else { 0 },
@@ -344,66 +540,6 @@ impl EcamDevice {
                 .then_some(offset)
         })
     }
-    /// Return a typed config-space overlay for this device.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that the bound mapping (or global ECAM) is stable, this BDF is
-    /// present, `T` is a valid `register_structs!` overlay for PCI config
-    /// space, and each accessed register is safe to manipulate through typed
-    /// volatile register methods. Do not use typed overlays for BAR sizing,
-    /// write-1-to-clear status handling, capability traversal, or exact-write
-    /// errata sequences unless the replacement has been proven equivalent.
-    #[inline]
-    pub unsafe fn regs<T>(&self) -> &'static T {
-        // SAFETY: guaranteed by the caller of this unsafe function.
-        unsafe { &*(self.addr(0, 1) as *const T) }
-    }
-
-    /// One config register of this function as a `Copy` tock register, for
-    /// composite registers such as `fstart_core::indexed::Indexed` (an
-    /// index/data pair in config space).
-    ///
-    /// # Safety
-    ///
-    /// The caller owns the register as with the typed accessors; `reg` is
-    /// naturally aligned for `T`. Accesses are plain volatile MMIO, so not
-    /// for AMD config space, which requires the access paths of `access`.
-    #[inline]
-    pub unsafe fn register<T, R>(&self, reg: u16) -> fstart_core::mmio::MmioRegister<T, R>
-    where
-        T: tock_registers::UIntLike,
-        R: tock_registers::RegisterLongName,
-    {
-        let address = self
-            .register_address(reg, core::mem::size_of::<T>())
-            .expect("invalid or unmapped ECAM register");
-        // SAFETY: a mapped, aligned register of this function; the caller's
-        // contract covers ownership.
-        unsafe { fstart_core::mmio::MmioRegister::new(address) }
-    }
-
-    /// Fallible typed register binding for fail-stop/permanent owners which
-    /// must not pull panic formatting or load-address-dependent metadata into
-    /// a relocatable image. Same width, alignment and mapping checks as
-    /// `register`; `None` is NOT an all-ones hardware read or success.
-    ///
-    /// # Safety
-    /// Same register ownership and plain-MMIO requirements as `register`.
-    #[inline]
-    pub unsafe fn try_register<T, R>(
-        &self,
-        reg: u16,
-    ) -> Option<fstart_core::mmio::MmioRegister<T, R>>
-    where
-        T: tock_registers::UIntLike,
-        R: tock_registers::RegisterLongName,
-    {
-        let address = self.register_address(reg, core::mem::size_of::<T>())?;
-        // SAFETY: checked mapped span, caller owns its hardware semantics.
-        Some(unsafe { fstart_core::mmio::MmioRegister::new(address) })
-    }
-
     /// Read a 32-bit PCI config register.
     #[inline]
     pub fn read32(&self, reg: u16) -> u32 {
@@ -445,17 +581,14 @@ impl EcamDevice {
     }
 
     /// Fallible accesses distinguish invalid/unmapped registers from hardware
-    /// returning all ones for an absent function. Each uses its exact width.
+    /// returning all ones for an absent function. Each uses its exact width,
+    /// except for the reads of a window with [`DwordReads`].
     pub fn try_read8(&self, reg: u16) -> Option<u8> {
-        let addr = self.register_address(reg, 1)?;
-        // SAFETY: the owning region validated this mapped function.
-        Some(unsafe { access::read8(addr) })
+        R::read8(self, reg)
     }
 
     pub fn try_read16(&self, reg: u16) -> Option<u16> {
-        let addr = self.register_address(reg, 2)?;
-        // SAFETY: mapped and aligned register within this function.
-        Some(unsafe { access::read16(addr) })
+        R::read16(self, reg)
     }
 
     pub fn try_read32(&self, reg: u16) -> Option<u32> {
@@ -481,66 +614,6 @@ impl EcamDevice {
     pub fn try_write32(&self, reg: u16, val: u32) -> Option<()> {
         let addr = self.register_address(reg, 4)?;
         // SAFETY: mapped and aligned register within this function.
-        unsafe { access::write32(addr, val) };
-        Some(())
-    }
-
-    /// Load a word at its exact byte offset using one x86 instruction.
-    /// Returns `None` for an unmapped or out-of-function span; does not round
-    /// the offset down. CPU/chipset splitting means this need not be atomic.
-    ///
-    /// # Safety
-    /// The mapping must remain live and the device must support the complete
-    /// possibly unaligned access, including any split bus transactions.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    pub unsafe fn try_read16_unaligned(&self, reg: u16) -> Option<u16> {
-        let addr = self.span_address(reg, 2)?;
-        // SAFETY: caller permits this exact access; the entire span is checked.
-        Some(unsafe { access::read16(addr) })
-    }
-
-    /// Store a word at its exact byte offset using one x86 instruction.
-    /// Returns `None` for an unmapped or out-of-function span; does not round
-    /// the offset down. CPU/chipset splitting means this need not be atomic.
-    ///
-    /// # Safety
-    /// The mapping must remain live and the device must support the complete
-    /// possibly unaligned write, including effects on neighboring registers
-    /// and any split bus transactions.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    pub unsafe fn try_write16_unaligned(&self, reg: u16, val: u16) -> Option<()> {
-        let addr = self.span_address(reg, 2)?;
-        // SAFETY: caller permits this exact access; the entire span is checked.
-        unsafe { access::write16(addr, val) };
-        Some(())
-    }
-
-    /// Load a dword at its exact byte offset using one x86 instruction.
-    /// Returns `None` for an unmapped or out-of-function span; does not round
-    /// the offset down. CPU/chipset splitting means this need not be atomic.
-    ///
-    /// # Safety
-    /// The mapping must remain live and the device must support the complete
-    /// possibly unaligned access, including any split bus transactions.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    pub unsafe fn try_read32_unaligned(&self, reg: u16) -> Option<u32> {
-        let addr = self.span_address(reg, 4)?;
-        // SAFETY: caller permits this exact access; the entire span is checked.
-        Some(unsafe { access::read32(addr) })
-    }
-
-    /// Store a dword at its exact byte offset using one x86 instruction.
-    /// Returns `None` for an unmapped or out-of-function span; does not round
-    /// the offset down. CPU/chipset splitting means this need not be atomic.
-    ///
-    /// # Safety
-    /// The mapping must remain live and the device must support the complete
-    /// possibly unaligned write, including effects on neighboring registers
-    /// and any split bus transactions.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    pub unsafe fn try_write32_unaligned(&self, reg: u16, val: u32) -> Option<()> {
-        let addr = self.span_address(reg, 4)?;
-        // SAFETY: caller permits this exact access; the entire span is checked.
         unsafe { access::write32(addr, val) };
         Some(())
     }
@@ -652,14 +725,14 @@ pub enum CapabilityListError {
 pub const EXT_CAP_DVSEC: u16 = 0x23;
 
 /// The walk of [`EcamDevice::ext_capabilities`].
-pub struct ExtCapabilities<'a> {
-    device: &'a EcamDevice,
+pub struct ExtCapabilities<'a, R: EcamReads = ExactReads> {
+    device: &'a EcamDevice<R>,
     offset: u16,
     /// One bit per dword of extended configuration space already visited.
     seen: [u64; 16],
 }
 
-impl Iterator for ExtCapabilities<'_> {
+impl<R: EcamReads> Iterator for ExtCapabilities<'_, R> {
     type Item = (u16, u32);
 
     fn next(&mut self) -> Option<(u16, u32)> {
@@ -811,7 +884,7 @@ mod access {
     }
 }
 
-impl ConfigRegionAccess for EcamDevice {
+impl<R: EcamReads> ConfigRegionAccess for EcamDevice<R> {
     unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
         assert_eq!(
             address, self.address,

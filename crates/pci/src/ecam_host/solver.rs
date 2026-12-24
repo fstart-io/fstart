@@ -71,8 +71,8 @@ use heapless::Vec as HVec;
 
 use super::plan::{FOUR_GIB, window_fits, window_limit};
 use super::{
-    BarType, Layout, MAX_PCI_DEVICES, MAX_RESOURCE_RANGES, PCI_HEADER_TYPE_BRIDGE, PciEcam,
-    PciEcamError, Pools, PrefetchWindow, ResourcePool, Window, WindowKind,
+    BarType, EcamReads, Layout, MAX_PCI_DEVICES, MAX_RESOURCE_RANGES, PCI_HEADER_TYPE_BRIDGE,
+    PciEcam, PciEcamError, Pools, PrefetchWindow, ResourcePool, Window, WindowKind,
 };
 
 /// What the search may spend on one root.
@@ -325,7 +325,7 @@ fn halves((start, end): (u64, u64)) -> impl Iterator<Item = (u64, u64)> {
         .filter(|(start, end)| start < end)
 }
 
-impl PciEcam {
+impl<R: EcamReads> PciEcam<R> {
     /// Lay out root `root` in `pools`, its free ranges, when the subtree
     /// allocator found no layout: I/O, then memory, each the one bus, the
     /// leaf bridge or the search, within `budget`.
