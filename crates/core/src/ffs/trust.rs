@@ -130,6 +130,12 @@ impl<'a> TrustRef<'a> {
         })
     }
 
+    /// A copy of the whole policy.
+    pub fn block(self) -> TrustBlock {
+        // SAFETY: validated, initialized and immutable for the borrow.
+        unsafe { core::ptr::read_volatile(self.block) }
+    }
+
     pub fn minimum_security_version(self) -> u64 {
         // SAFETY: aligned scalar in the live, immutable policy block.
         unsafe {

@@ -10,7 +10,7 @@ acpi-log = ["dep:fstart-acpi", "fstart-acpi/flog"]
 fit = ["dep:dtoolkit", "dep:heapless"]
 # Capabilities are additive: UI includes the full core, and combining full and
 # basic still selects the full runtime bundle.
-crabefi = ["crabefi-basic", "crabefi/full"]
+crabefi = ["crabefi-basic", "crabefi/full", "fstart-ffs/ecdsa-p384", "fstart-ffs/sha2-digest", "fstart-crypto/ecdsa-p384"]
 crabefi-ui = ["crabefi", "crabefi/ui"]
 crabefi-elan-i2c = ["crabefi-basic", "crabefi/elan-i2c"]
 crabefi-hid-i2c = ["crabefi-basic", "crabefi/hid-i2c"]
@@ -27,6 +27,7 @@ sha3-digest = ["fit", "fstart-crypto?/sha3-digest"]
 fstart-acpi = { workspace = true, optional = true }
 fstart-core = { workspace = true, optional = true }
 fstart-crypto = { workspace = true, optional = true }
+fstart-ffs = { workspace = true, optional = true }
 fstart-log = { workspace = true, optional = true }
 fstart-options = { workspace = true, optional = true, features = ["alloc"] }
 fstart-tcg = { workspace = true, optional = true }
@@ -35,7 +36,7 @@ spin = { workspace = true, optional = true }
 dtoolkit = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 # Upstream split into a workspace; package `crabefi-core` keeps lib name `crabefi`.
-crabefi = { package = "crabefi-core", git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bc898cfffb625a028860304d8f1e2b380bbf94eb", default-features = false, features = ["bundled-runtime-image", "variable-store"], optional = true }
+crabefi = { package = "crabefi-core", git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8", default-features = false, features = ["bundled-runtime-image", "variable-store"], optional = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 fstart-arch = { workspace = true, features = ["x86_64"], optional = true }

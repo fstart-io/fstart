@@ -3,8 +3,7 @@
 use fstart_core::services::{BootMedia, ServiceError};
 use fstart_ffs::root::{AuthenticatedRoot, ROOT_SIZE, RootError, RootPolicy};
 
-/// Largest FFS directory a `Root` may reference.
-pub const MAX_DIRECTORY_SIZE: u64 = 64 * 1024;
+pub use fstart_ffs::root::MAX_DIRECTORY_SIZE;
 
 /// Bounded, slot-relative view over an underlying [`BootMedia`].
 ///

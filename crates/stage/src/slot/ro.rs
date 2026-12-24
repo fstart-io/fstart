@@ -35,7 +35,8 @@ use fstart_crypto::digest::Sha256Hasher;
 use fstart_driver_tpm::Transport;
 use fstart_driver_tpm::tpm20::{self, FloorAdvance, StartupType};
 pub use fstart_ffs::root::BootstrapDescriptor;
-use fstart_ffs::root::{AuthenticatedRoot, BootstrapRole, RootPolicy};
+use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
+pub use fstart_ffs::root::{StageContract, StageStart};
 use fstart_ffs::slot_state::{
     JournalScan, Phase, ScanStatus, Slot, SlotExtent, SlotLayout, SlotStateRecord,
     scan_journal_flash,
@@ -127,8 +128,8 @@ pub struct RoPolicy {
     pub tpm: TpmFloorPolicy,
     /// TPM 2.0 NV index of the rollback floor.
     pub rollback_nv_index: u32,
-    /// Where RW's mainstage loads; a `Root` placing it elsewhere is refused.
-    pub stage_window: MemoryWindow,
+    /// The mainstage this platform runs; a `Root` with another is refused.
+    pub stage: StageContract,
     /// Whether RO boots or halts when falling back to itself below the floor.
     pub ro_below_floor: RoBelowFloorPolicy,
 }
@@ -263,7 +264,7 @@ impl Halt {
 
 /// The stage loader a platform passes to [`run`]: it gets the slot as
 /// slot-relative media, the authenticated mainstage descriptor and the
-/// memory policy covering [`RoPolicy::stage_window`].
+/// memory policy covering [`RoPolicy::stage`].
 pub type LoadStage<'l, M, E> = dyn FnMut(&SliceBootMedia<'_, M>, &BootstrapDescriptor, &MemoryPolicy<'_>) -> Result<E, LoadError>
     + 'l;
 
@@ -338,17 +339,6 @@ fn boot_ro(
     })
 }
 
-/// The slot's mainstage descriptor, if it loads into `window`.
-fn mainstage(root: &AuthenticatedRoot, window: MemoryWindow) -> Option<BootstrapDescriptor> {
-    root.root()
-        .descriptors
-        .iter()
-        .flatten()
-        .find(|d| d.role == BootstrapRole::Mainstage)
-        .copied()
-        .filter(|d| d.load_addr == window.start && d.loaded_size <= window.size)
-}
-
 /// Stream-hash a slot stage entry in place against `descriptor.stored_digest`
 /// without copying or decompressing it into its target memory window.
 pub fn verify_stage_digest<M: BootMedia + ?Sized>(
@@ -385,16 +375,27 @@ pub fn verify_stage_digest<M: BootMedia + ?Sized>(
     Ok(())
 }
 
+/// [`LoadStage`] for [`StageStart::Stored`]: check the stage where it is and
+/// leave it to the platform to map or copy it.
+pub fn verify_stored_stage<M: BootMedia + ?Sized>(
+    media: &SliceBootMedia<'_, M>,
+    descriptor: &BootstrapDescriptor,
+    _: &MemoryPolicy<'_>,
+) -> Result<BootstrapDescriptor, LoadError> {
+    verify_stage_digest(media, descriptor)?;
+    Ok(*descriptor)
+}
+
 /// Authenticate a slot's `Root` (at least `min_sec_version`, and
 /// `expected_digest` when given), check its mainstage descriptor against
-/// `window`, and stream-hash the stored stage against its digest.
+/// `stage`, and stream-hash the stored stage against its digest.
 fn verify_slot_bootable<M: BootMedia + ?Sized>(
     media: &M,
     extent: SlotExtent,
     base_policy: &RootPolicy<'_>,
     min_sec_version: u64,
     expected_digest: Option<&[u8; 32]>,
-    window: MemoryWindow,
+    stage: &StageContract,
 ) -> Option<(AuthenticatedRoot, [u8; 32], BootstrapDescriptor)> {
     let slice = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)?;
     let policy = RootPolicy {
@@ -410,7 +411,7 @@ fn verify_slot_bootable<M: BootMedia + ?Sized>(
     {
         return None;
     }
-    let descriptor = mainstage(&root, window)?;
+    let descriptor = stage.mainstage(root.root())?;
     verify_stage_digest(&slice, &descriptor).ok()?;
     Some((root, digest, descriptor))
 }
@@ -419,12 +420,15 @@ fn load_slot<M: BootMedia + ?Sized, E>(
     media: &M,
     extent: SlotExtent,
     descriptor: &BootstrapDescriptor,
-    window: MemoryWindow,
+    stage: &StageContract,
     load: &mut LoadStage<'_, M, E>,
 ) -> Result<E, LoadError> {
     let slice = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)
         .ok_or(LoadError::Bounds)?;
-    let writable = [window];
+    let writable = [MemoryWindow {
+        start: stage.load_addr,
+        size: stage.capacity,
+    }];
     let policy = MemoryPolicy {
         writable: &writable,
         reserved: &[],
@@ -508,7 +512,7 @@ fn read_or_provision_floor<M: BootMedia + ?Sized, T: Transport + ?Sized>(
             continue;
         };
         if let Some((root, _, _)) =
-            verify_slot_bootable(media, extent, &base, min, None, policy.stage_window)
+            verify_slot_bootable(media, extent, &base, min, None, &policy.stage)
         {
             let sec = root.root().security_version.max(min);
             initial = Some(match initial {
@@ -570,7 +574,7 @@ where
                     &base,
                     record.sec_version,
                     Some(&record.root_digest),
-                    policy.stage_window,
+                    &policy.stage,
                 )
                 .is_some()
             })
@@ -884,10 +888,11 @@ where
         );
     }
 
-    let window = policy.stage_window;
-    let primary = mainstage(&root, window)
+    let contract = &policy.stage;
+    let primary = contract
+        .mainstage(root.root())
         .ok_or(LoadError::Bounds)
-        .and_then(|descriptor| load_slot(media, extent, &descriptor, window, load));
+        .and_then(|descriptor| load_slot(media, extent, &descriptor, contract, load));
     let primary_err = match primary {
         Ok(stage) => {
             return Ok(RoBoot::Rw(RwBoot {
@@ -928,14 +933,18 @@ where
         } else {
             effective_floor.max(current.sec_version)
         };
-        if let Some((fb_root, fb_digest, fb_descriptor)) =
-            verify_slot_bootable(media, fb_extent, &root_policy, fallback_floor, None, window)
-            && let Some(fb_record) = current.next_load_fallback(
-                fb_root.root().fw_version,
-                fb_root.root().security_version,
-                &fb_digest,
-            )
-            && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, window, load)
+        if let Some((fb_root, fb_digest, fb_descriptor)) = verify_slot_bootable(
+            media,
+            fb_extent,
+            &root_policy,
+            fallback_floor,
+            None,
+            contract,
+        ) && let Some(fb_record) = current.next_load_fallback(
+            fb_root.root().fw_version,
+            fb_root.root().security_version,
+            &fb_digest,
+        ) && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, contract, load)
         {
             if !append_ro(flash, layout, &mut scan, &fb_record) {
                 fstart_log::error!("{}: failed to persist fallback SLOT_STATE record", label);
@@ -993,8 +1002,8 @@ where
             &root_policy,
             effective_floor,
             expected_digest,
-            window,
-        ) && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, window, load)
+            contract,
+        ) && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, contract, load)
         {
             fstart_log::warn!(
                 "{}: fell back to slot {} fw={} sec={}",

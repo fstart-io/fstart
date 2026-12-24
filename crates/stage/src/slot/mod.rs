@@ -14,10 +14,10 @@
 use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
 use fstart_ffs::slot_state::{
-    AppendPlan, JournalScan, Phase, ScanStatus, SlotStateRecord, TrialConfirm, plan_ro_append,
+    AppendPlan, JournalScan, Phase, ScanStatus, SlotStateRecord, plan_ro_append,
     program_record_verified, scan_journal_flash,
 };
-pub use fstart_ffs::slot_state::{Slot, SlotExtent, SlotLayout};
+pub use fstart_ffs::slot_state::{Slot, SlotExtent, SlotLayout, TrialConfirm};
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -305,7 +305,7 @@ impl ActiveSlotHandoff {
 
     /// The RW journal context ([`TrialConfirm`]) for the running slot, with
     /// the platform's TPM state from RO (`tpm_present`, the floor RO read).
-    pub fn trial_confirm(&self, tpm_present: bool, tpm_floor: u64) -> Option<TrialConfirm> {
+    fn trial_confirm(&self, tpm_present: bool, tpm_floor: u64) -> Option<TrialConfirm> {
         Some(TrialConfirm {
             layout: self.layout()?,
             running_slot: self.slot()?,
@@ -441,6 +441,23 @@ impl BootRegion {
             BootMode::RwSlot { handoff, .. } | BootMode::RoRecovery { handoff, .. } => {
                 Some(handoff)
             }
+        }
+    }
+
+    /// The journal context for confirming this boot and installing an update.
+    /// `tpm_floor` is the rollback floor RO locked, if the platform has one.
+    ///
+    /// RO may replace a slot only when none is bootable. After a failed
+    /// journal write the recorded fallback can be the one good slot left, so
+    /// that recovery gets no updater.
+    pub fn update_context(&self, tpm_floor: Option<u64>) -> Option<TrialConfirm> {
+        match &self.mode {
+            BootMode::RwSlot { handoff, .. }
+            | BootMode::RoRecovery {
+                handoff,
+                reason: RecoveryReason::NoValidRwSlot | RecoveryReason::RequestedRecovery,
+            } => handoff.trial_confirm(tpm_floor.is_some(), tpm_floor.unwrap_or_default()),
+            BootMode::Plain | BootMode::RoRecovery { .. } => None,
         }
     }
 

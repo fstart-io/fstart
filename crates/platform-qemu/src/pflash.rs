@@ -46,7 +46,7 @@ impl RamOpStatus {
 }
 
 /// Erase sector granularity of QEMU Q35 `pflash_cfi01` (4 KiB).
-const PFLASH_SECTOR_SIZE: u32 = 4096;
+pub(crate) const PFLASH_SECTOR_SIZE: u32 = 4096;
 
 #[inline(always)]
 unsafe fn raw_write_cmd(base: usize, offset: u32, cmd: u8) {
@@ -204,6 +204,11 @@ impl Pflash {
             size,
             write_buf_size,
         }
+    }
+
+    #[cfg(feature = "payload-uefi")]
+    pub(crate) fn close(&mut self) {
+        self.size = 0;
     }
 
     #[inline]

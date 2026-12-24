@@ -19,7 +19,7 @@ armv5te = ["fstart-arch/armv5te"]
 tcg = ["fstart-stage/tcg", "dep:fstart-tcg", "fstart-boot?/tcg"]
 # CrabEFI UEFI payload, linked as a library. The UI profile adds CrabEFI's
 # graphical boot manager.
-crabefi = ["crabefi-basic", "fstart-boot/crabefi"]
+crabefi = ["crabefi-basic", "fstart-boot/crabefi", "fstart-stage/ffs-signature"]
 crabefi-ui = ["crabefi", "fstart-boot/crabefi-ui"]
 crabefi-elan-i2c = ["crabefi-basic", "fstart-boot/crabefi-elan-i2c"]
 crabefi-hid-i2c = ["crabefi-basic", "fstart-boot/crabefi-hid-i2c"]

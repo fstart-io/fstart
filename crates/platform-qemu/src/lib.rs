@@ -199,6 +199,24 @@ pub const QEMU_Q35_PROLOG_RAM_SIZE: u64 = 0x0001_0000;
 /// `-drive if=pflash` (8 MiB, mapped at `0xff80_0000..4 GiB`).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
 pub const QEMU_Q35_PFLASH_SIZE: u64 = 0x0080_0000;
+/// On slot images the low end of pflash holds EFI variables, before both state sectors.
+#[cfg(any(
+    feature = "host",
+    all(
+        feature = "bundle-q35",
+        target_arch = "x86_64",
+        feature = "payload-uefi"
+    )
+))]
+pub const QEMU_Q35_VARSTORE_SIZE: u32 = 0x4_0000;
+/// Warm-reset journal immediately below the prolog's scratch RAM.
+#[cfg(all(
+    feature = "bundle-q35",
+    target_arch = "x86_64",
+    feature = "payload-uefi"
+))]
+const DEFERRED: fstart_core::description::Range =
+    fstart_core::description::Range::new(QEMU_Q35_PROLOG_RAM_BASE - 0x2_0000, 0x2_0000);
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_STACK_SIZE: u32 = 0x0040_0000;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -415,6 +433,11 @@ mod stage {
                     crate::QEMU_Q35_PROLOG_RAM_BASE,
                     crate::QEMU_Q35_PROLOG_RAM_SIZE,
                 )?;
+            }
+            #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
+            if self.region.handoff().is_some() {
+                self.e820
+                    .reserve_range(crate::DEFERRED.base, crate::DEFERRED.size)?;
             }
             self.reserve_tseg()?;
             fstart_log::info!(
@@ -758,21 +781,35 @@ mod stage {
                 }),
                 ..Placement::default()
             };
-            fstart_payload::boot(Handoff::new(description, placement))
+            let handoff = Handoff::new(description, placement);
+            #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
+            if let Some(layout) = self.region.handoff().and_then(|handoff| handoff.layout())
+                // Older RO images put the journal at zero, where this image
+                // keeps the variables. Leave their flash alone.
+                && layout.state_sectors().0 == crate::QEMU_Q35_VARSTORE_SIZE
+            {
+                let (mut store, slots) = slot_flash();
+                let mut updater = slots.updater(self.region.update_context(None));
+                let mut handoff = handoff;
+                handoff.uefi.variable_storage = Some(&mut store);
+                handoff.uefi.deferred_buffer = Some(crate::DEFERRED);
+                handoff.uefi.capsule_backend = Some(&mut updater);
+                fstart_payload::boot(handoff)
+            }
+            fstart_payload::boot(handoff)
         }
     }
 
-    /// Maximum stage size accepted in `RoPolicy::stage_window` for the active
-    /// link shape.
+    /// The stage this link shape runs: the body RO itself was linked as.
     #[cfg(target_arch = "x86_64")]
-    fn stage_window(
+    fn stage_contract(
         prolog: &fstart_arch::x86::boot::prolog::PrologConfig,
-    ) -> Option<fstart_stage::boot::MemoryWindow> {
-        if running_at_alias() {
-            Some(fstart_stage::boot::MemoryWindow {
-                start: crate::QEMU_Q35_XIP_ALIAS_VADDR,
-                size: crate::QEMU_Q35_XIP_ALIAS_SIZE,
-            })
+    ) -> Option<fstart_stage::slot::ro::StageContract> {
+        let (load_addr, capacity) = if running_at_alias() {
+            (
+                crate::QEMU_Q35_XIP_ALIAS_VADDR,
+                crate::QEMU_Q35_XIP_ALIAS_SIZE,
+            )
         } else {
             unsafe extern "C" {
                 static _FSTART_HEAP: u8;
@@ -781,32 +818,68 @@ mod stage {
             // only its address is taken.
             let heap_base = (&raw const _FSTART_HEAP) as u64;
             let body_entry = prolog.body_entry.get();
-            let size = heap_base.checked_sub(body_entry)?;
-            Some(fstart_stage::boot::MemoryWindow {
-                start: body_entry,
-                size,
-            })
-        }
+            (body_entry, heap_base.checked_sub(body_entry)?)
+        };
+        Some(fstart_stage::slot::ro::StageContract {
+            load_addr,
+            capacity,
+            start: fstart_stage::slot::ro::StageStart::Stored,
+        })
     }
 
-    /// Verify a slot's stage entry in place by digest without loading it: in
-    /// load-and-jump the destination is the RAM RO itself executes from, and in
-    /// XIP-alias it executes directly from flash via page tables.
-    #[cfg(target_arch = "x86_64")]
-    fn verify_slot_stage_in_place<M: fstart_core::services::BootMedia + ?Sized>(
-        slice: &fstart_stage::root::SliceBootMedia<'_, M>,
-        desc: &fstart_stage::slot::ro::BootstrapDescriptor,
-    ) -> Result<fstart_stage::slot::ro::BootstrapDescriptor, fstart_stage::boot::LoadError> {
-        use fstart_stage::boot::LoadError;
-        if desc.compression != fstart_core::Compression::None
-            || desc.loaded_size != desc.stored_size
-            || !desc.offset.is_multiple_of(4096)
-            || desc.entry_offset != 0
-        {
-            return Err(LoadError::Bounds);
-        }
-        fstart_stage::slot::ro::verify_stage_digest(slice, desc)?;
-        Ok(*desc)
+    #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
+    type PflashLock =
+        fn(&mut crate::pflash::Pflash) -> Result<(), fstart_core::services::ServiceError>;
+
+    /// The variable store and the slots on pflash, for the UEFI payload.
+    #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
+    fn slot_flash() -> (
+        fstart_payload::crabefi::settings::FlashStorage<crate::pflash::Pflash>,
+        fstart_payload::SlotFlash<crate::pflash::Pflash, PflashLock>,
+    ) {
+        use crate::QEMU_Q35_VARSTORE_SIZE as VARSTORE_SIZE;
+        use crate::pflash::{PFLASH_SECTOR_SIZE, Pflash};
+
+        let Some((base, capacity, stage)) =
+            fstart_arch::x86::boot::prolog::read().and_then(|prolog| {
+                Some((
+                    prolog.flash_base.get() as usize,
+                    prolog.ro_flash_offset()?,
+                    stage_contract(&prolog)?,
+                ))
+            })
+        else {
+            fstart_arch::x86::boot::halt();
+        };
+        fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
+        // SAFETY: slot boots use the identity-mapped CFI chip, uncached now,
+        // and RO is done with it. CrabEFI uses the store and the writer one
+        // at a time, and the store ends where the journal starts.
+        let (store, flash) = unsafe {
+            (
+                Pflash::new(base, VARSTORE_SIZE),
+                Pflash::new(base, capacity),
+            )
+        };
+        (
+            fstart_payload::crabefi::settings::FlashStorage::new(
+                store,
+                VARSTORE_SIZE,
+                PFLASH_SECTOR_SIZE,
+                true,
+            ),
+            fstart_payload::SlotFlash {
+                flash,
+                capacity,
+                stage,
+                // The emulated chip has no write protection to set. This only
+                // takes the writer away from the firmware.
+                lock: |flash| {
+                    flash.close();
+                    Ok(())
+                },
+            },
+        )
     }
 
     /// Resolve which region this x86_64 q35 boot runs from:
@@ -822,7 +895,6 @@ mod stage {
         early_console: &mut Ns16550,
     ) -> fstart_stage::slot::BootRegion {
         use fstart_arch::x86::boot::prolog::{load_and_jump, xip_alias_switch_and_jump};
-        use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
         use fstart_stage::slot::ro::{RoBelowFloorPolicy, RoBoot, RoPolicy, TpmFloorPolicy};
         use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, SlotLayout};
 
@@ -877,21 +949,12 @@ mod stage {
             fstart_log::error!("qemu-q35 ro: invalid RO flash offset");
             fstart_arch::x86::boot::halt();
         };
-        let Some(window) = stage_window(&prolog) else {
+        let Some(stage) = stage_contract(&prolog) else {
             fstart_log::error!("qemu-q35 ro: invalid stage window");
             fstart_arch::x86::boot::halt();
         };
 
-        let mut trust_bytes = [0u8; TRUST_SIZE];
-        for (dst, src) in trust_bytes
-            .iter_mut()
-            .zip(fstart_stage::fstart_trust_bytes().iter())
-        {
-            // SAFETY: immutable build-patched static in the stage body;
-            // volatile read stops the compiler from folding the placeholder.
-            *dst = unsafe { fstart_core::mmio::read8(src as *const u8) };
-        }
-        let Some(trust) = TrustBlock::parse(&trust_bytes).filter(|t| t.key_count.get() > 0) else {
+        let Some(trust) = fstart_stage::anchor::trust() else {
             fstart_log::error!("qemu-q35 ro: missing or invalid TrustBlock");
             fstart_arch::x86::boot::halt();
         };
@@ -906,15 +969,9 @@ mod stage {
             provisioned: false,
             tpm: TpmFloorPolicy::Disabled,
             rollback_nv_index: 0,
-            stage_window: window,
+            stage,
             ro_below_floor: RoBelowFloorPolicy::default(),
         };
-        let mut load =
-            |slice: &fstart_stage::root::SliceBootMedia<'_, crate::pflash::PflashReader>,
-             desc: &fstart_stage::slot::ro::BootstrapDescriptor,
-             _memory: &fstart_stage::boot::MemoryPolicy<'_>| {
-                verify_slot_stage_in_place(slice, desc)
-            };
         let tpm: Option<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>> = None;
         let outcome = match fstart_stage::slot::ro::run(
             "qemu-q35 ro",
@@ -925,7 +982,7 @@ mod stage {
             &mut pflash,
             &media,
             tpm,
-            &mut load,
+            &mut fstart_stage::slot::ro::verify_stored_stage,
         ) {
             Ok(outcome) => outcome,
             Err(halt) => {

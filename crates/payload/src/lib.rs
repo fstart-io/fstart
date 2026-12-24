@@ -501,6 +501,53 @@ pub fn boot(handoff: Handoff<'_>) -> ! {
     }
 }
 
+/// What a platform supplies to update its slots. Selection, authentication,
+/// the journal and trials are the same everywhere.
+#[cfg(feature = "crabefi")]
+pub struct SlotFlash<F, L> {
+    /// The flash from offset 0, as RO's slot layout counts.
+    pub flash: F,
+    /// Where the protected RO image starts.
+    pub capacity: u32,
+    /// The contract RO selected this boot with.
+    pub stage: fstart_stage::slot::ro::StageContract,
+    /// End firmware writes before external code runs. An error stops the boot.
+    pub lock: L,
+}
+
+#[cfg(feature = "crabefi")]
+impl<F, L> SlotFlash<F, L>
+where
+    F: fstart_core::services::FlashRegion,
+    L: FnMut(&mut F) -> Result<(), fstart_core::services::ServiceError>,
+{
+    /// The running slot's update writer, for
+    /// [`UefiServices::capsule_backend`](crabefi::UefiServices::capsule_backend).
+    /// Set it on every boot of a slot layout, also without a `context`
+    /// ([`update_context`](fstart_stage::slot::BootRegion::update_context)):
+    /// nothing else locks the flash. Halts without a valid policy or layout.
+    pub fn updater(
+        self,
+        context: Option<fstart_stage::slot::TrialConfirm>,
+    ) -> crabefi::capsule::SlotUpdate<F, L> {
+        let update = fstart_stage::anchor::trust().and_then(|trust| {
+            crabefi::capsule::SlotUpdate::new(
+                self.flash,
+                self.capacity,
+                context,
+                trust,
+                self.stage,
+                self.lock,
+            )
+            .ok()
+        });
+        update.unwrap_or_else(|| {
+            fstart_log::error!("slot update: invalid policy or layout");
+            fstart_arch::halt()
+        })
+    }
+}
+
 /// Common x86 CrabEFI payload launcher.
 #[cfg(all(
     feature = "crabefi-basic",

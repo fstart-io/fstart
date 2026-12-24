@@ -8,6 +8,8 @@
 
 use core::{cell::Cell, fmt};
 
+#[cfg(feature = "crabefi")]
+pub mod capsule;
 mod runtime;
 pub mod settings;
 #[cfg(all(feature = "tcg", feature = "crabefi"))]
@@ -19,8 +21,9 @@ pub type MemoryRegion = crabefi::MemoryRegion;
 pub type MemoryType = crabefi::MemoryType;
 pub type FramebufferConfig = crabefi::FramebufferConfig;
 pub use crabefi::{
-    BlockDevice, BlockDeviceInfo, BlockError, BootPolicy, ExternalBoot, PciEcamRegion,
-    RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig, StorageBackend, UsbInit,
+    BlockDevice, BlockDeviceInfo, BlockError, BootPolicy, CapsuleBackend, ExternalBoot,
+    PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig, StorageBackend,
+    UsbInit,
 };
 pub use crabefi::{peripheral, reset_mechanism};
 
@@ -124,6 +127,8 @@ pub struct PlatformConfig<'a> {
     /// Optional bounded, boot-lifetime variable region. None is explicitly
     /// volatile; this adapter never discovers or unlocks whole-chip flash.
     pub variable_storage: Option<&'a mut dyn StorageBackend>,
+    /// The firmware update writer, consumed before external execution.
+    pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
     /// Debug/log output.
     pub debug_output: Option<&'a mut dyn crabefi::DebugOutput>,
     /// Console input.
@@ -145,8 +150,6 @@ pub struct PlatformConfig<'a> {
     /// Normalized separate runtime image and value-only platform mechanisms.
     pub runtime_image: RuntimeImageSource<'a>,
     pub runtime: RuntimePlatformConfig<'a>,
-    /// Whether CrabEFI heap/environment initialization already ran.
-    pub heap_pre_initialized: bool,
     /// Enabled fixed-address devices from the same facts used for ACPI.
     pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
     /// The firmware settings entry of CrabEFI's boot menu.
@@ -169,6 +172,8 @@ pub struct UefiServices<'a> {
     /// Bounded flash region for CrabEFI's variable store. None keeps the
     /// variables volatile.
     pub variable_storage: Option<&'a mut dyn StorageBackend>,
+    /// A slot boot may offer an authenticated firmware update target.
+    pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
     /// Optional warm-reset-preserved reserved RAM window for CrabEFI's
     /// deferred runtime variable journal. Honored only when
     /// `variable_storage` is also provided; `None` keeps deferred writes
@@ -223,7 +228,7 @@ fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
         config.runtime_image,
         config.runtime,
     )
-    .heap_pre_initialized(config.heap_pre_initialized);
+    .capsule_delivery(crabefi::CapsuleDelivery::DiskOnly);
     let defaults = match config.hooks {
         Some(hooks) => defaults.hooks(hooks),
         None => defaults,
@@ -255,6 +260,12 @@ fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
         })
     }));
     crabefi::init_platform(crabefi::PlatformConfig {
+        firmware_info: config
+            .capsule_backend
+            .as_deref()
+            .and_then(|b| b.firmware_info())
+            .copied(),
+        capsule_backend: config.capsule_backend,
         variable_storage: config.variable_storage.map_or(
             crabefi::VariableStorage::None,
             crabefi::VariableStorage::Platform,
@@ -393,6 +404,7 @@ fn launch_with_adapters(
         fstart_log::BUILD_VERBOSITY,
         fstart_log::max_level(),
     ));
+    let mut capsule_backend = launch.services.capsule_backend;
     let mut variable_storage = launch.services.variable_storage;
     let deferred_buffer = runtime::deferred_buffer_config(
         variable_storage.is_some(),
@@ -417,6 +429,9 @@ fn launch_with_adapters(
         timer,
         reset,
         block_devices: block_devices.as_mut_slice(),
+        capsule_backend: capsule_backend
+            .as_mut()
+            .map(|b| &mut **b as &mut dyn CapsuleBackend),
         variable_storage: variable_storage
             .as_mut()
             .map(|storage| &mut **storage as &mut dyn StorageBackend),
@@ -438,7 +453,6 @@ fn launch_with_adapters(
         // full/basic unification. The loader checks ABI and exact capabilities.
         runtime_image: crabefi::BUNDLED_RUNTIME_IMAGE,
         runtime: runtime_platform_config(deferred_buffer, launch.services.runtime_reset),
-        heap_pre_initialized: false,
         acpi_devices: launch.acpi_devices,
         boot_policy: launch.services.boot_policy,
     })

@@ -1369,7 +1369,8 @@ pub fn heal_stranded_journal(
 /// ([`heal_stranded_journal`]).
 ///
 /// Fails (`InvalidParam`) while the journal is in a phase that forbids an
-/// install, in particular a live trial.
+/// install, in particular a live trial. RO recovery ends a trial instead:
+/// call it from there only when RO found no slot to boot.
 pub fn begin_install(
     flash: &mut (impl FlashRegion + ?Sized),
     ctx: &TrialConfirm,
@@ -1395,6 +1396,12 @@ pub fn begin_install(
                     &ctx.running_root_digest,
                 )
             });
+            // RO found nothing to boot, but its record of the failed trial may
+            // not have fit the journal. The trial is over all the same.
+            let base = (ctx.running_slot == Slot::Recovery)
+                .then(|| base.next_trial_exhausted_to_recovery())
+                .flatten()
+                .unwrap_or(base);
             base.next_installing(target, fallback, fw_version, sec_version, root_digest)
                 .map(|next| next.with_tpm_enrolled(ctx.has_tpm_floor))
         },
