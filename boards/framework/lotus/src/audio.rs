@@ -3,7 +3,8 @@
 //! jack is a USB expansion card. Keep the order and repeated writes of the
 //! vendor firmware's two-output program.
 use fstart_driver_hda::{
-    CodecAddr, VerbStream, hda_pin_cfg, hda_subvendor, hda_verb, hda_verb16, pin_not_connected,
+    CodecAddr, VerbStream, concat_verbs, hda_pin_cfg, hda_subvendor, hda_verb, hda_verb16,
+    pin_not_connected,
 };
 
 pub static CODECS: [VerbStream; 1] = [VerbStream {
@@ -192,36 +193,23 @@ const AMP: &[[[u32; 2]; 5]] = &[
     amp(0xf10b, 0x5c),
 ];
 
-// Expand at compile time. No amp interpreter or large temporary on the stack.
-const ALC295: [u32; 1096] = {
-    let mut groups: &[&[u32]] = &[
-        &coef(0x20, 0x1a, 0x8003),
-        &coef(0x20, 0x1a, 0xc003),
-        &hda_subvendor(CODEC, 0xf111_0005),
-        &[hda_verb(CODEC, 1, 0x7ff, 0); 4], // function reset
-        PINS.as_flattened(),
-        SETUP.as_flattened(),
-        &[
-            hda_verb(CODEC, 1, 0x705, 0),
-            hda_verb(CODEC, 0x17, 0x705, 0),
-        ], // D0
-        &[hda_verb(CODEC, 0x17, 0x707, 0x40); 2], // enable speaker output
-        [coef(0x53, 0, 0x23da); 2].as_flattened(),
-        filter(0x53).as_flattened(),
-        &coef(0x54, 0, 0x2000),
-        filter(0x54).as_flattened(),
-        &coef(0x53, 0, 0xe3da),
-        &coef(0x20, 0x38, 0x7909),
-        AMP.as_flattened().as_flattened(),
-    ];
-    let mut verbs = [0; 1096];
-    let mut remaining = verbs.as_mut_slice();
-    while let Some((group, rest)) = groups.split_first() {
-        let (dst, tail) = remaining.split_at_mut(group.len());
-        dst.copy_from_slice(group);
-        remaining = tail;
-        groups = rest;
-    }
-    assert!(remaining.is_empty());
-    verbs
-};
+const ALC295: [u32; 1096] = concat_verbs(&[
+    &coef(0x20, 0x1a, 0x8003),
+    &coef(0x20, 0x1a, 0xc003),
+    &hda_subvendor(CODEC, 0xf111_0005),
+    &[hda_verb(CODEC, 1, 0x7ff, 0); 4], // function reset
+    PINS.as_flattened(),
+    SETUP.as_flattened(),
+    &[
+        hda_verb(CODEC, 1, 0x705, 0),
+        hda_verb(CODEC, 0x17, 0x705, 0),
+    ], // D0
+    &[hda_verb(CODEC, 0x17, 0x707, 0x40); 2], // enable speaker output
+    [coef(0x53, 0, 0x23da); 2].as_flattened(),
+    filter(0x53).as_flattened(),
+    &coef(0x54, 0, 0x2000),
+    filter(0x54).as_flattened(),
+    &coef(0x53, 0, 0xe3da),
+    &coef(0x20, 0x38, 0x7909),
+    AMP.as_flattened().as_flattened(),
+]);

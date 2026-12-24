@@ -55,7 +55,8 @@ pub(super) fn vfct(
         fstart_log::error!("phoenix: no {} in the FFS: no VFCT", name.as_str());
         return Ok(None);
     };
-    let bios = gfx::atom::VideoBios::parse(rom, vendor, device).map_err(|_| "VGA ROM")?;
+    let bios = gfx::atom::VideoBios::parse(rom, vendor, gfx::phx::video_bios_device(device))
+        .map_err(|_| "VGA ROM")?;
     let memory = gfx::phx::memory(&ctx.hw.dies[0].smn())?;
     let paths = gfx::phx::display_paths(&ctx.config.ddis);
     let rom = bios
