@@ -719,7 +719,13 @@ impl Perst {
 /// has a drive strength the field can't hold; `false` too if one doesn't
 /// read back.
 pub fn release_perst(fch: &impl super::FchHw, outputs: &[Perst]) -> bool {
-    let acpi = fch.acpi();
+    release_perst_in(fch.acpi(), outputs)
+}
+
+/// Same as [`release_perst`] over any ACPI-MMIO [`Window`], such as a peer
+/// socket's [`SmnWindow`](crate::window::SmnWindow) at
+/// [`super::acpimmio::SMN_BASE`].
+pub fn release_perst_in(acpi: &impl Window, outputs: &[Perst]) -> bool {
     let control = |pin: Pin| acpi.reg::<u32, Control::Register>(pin.control());
     if outputs
         .iter()
@@ -732,6 +738,7 @@ pub fn release_perst(fch: &impl super::FchHw, outputs: &[Perst]) -> bool {
             + Control::OUTPUT_ENABLE::SET
             + Control::DRIVE_STRENGTH.val(output.drive_strength.into());
         control(output.pin).write(value);
-        control(output.pin).matches_all(value)
+        let actual = control(output.pin).get();
+        actual != u32::MAX && value.matches_all(actual)
     })
 }
