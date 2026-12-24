@@ -34,8 +34,15 @@ pub fn early(fch: &impl FchHw<Timer = Tsc>) {
     }
     // SAFETY: eSPI opened `0xca2/4`; BSP-only while firmware owns the link.
     let mut kcs = unsafe { Kcs::new(KCS_PORT, KCS_SPACING, *fch.timer()) }.with_poll_budget(5_000);
-    if !kcs.idle() {
-        fstart_log::warn!("turin2d: KCS busy; preserving BMC policy");
+    if let Err(status) = kcs.idle_or_status() {
+        if status == u8::MAX {
+            fstart_log::warn!("turin2d: KCS status unavailable (0xff); preserving BMC policy");
+        } else {
+            fstart_log::warn!(
+                "turin2d: KCS busy (status={:#x}); preserving BMC policy",
+                status
+            );
+        }
         return;
     }
     match task::block_on(kcs.self_test()) {
