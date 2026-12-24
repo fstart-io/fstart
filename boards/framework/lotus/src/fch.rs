@@ -7,8 +7,8 @@ use fstart_driver_amd::fch::{
     tacoma::{
         reset::AcpiIo,
         usb::{
-            Policy, Router, Usb2Phy, Usb2Port, Usb3Phy, Usb3Port, Usb4, Usb4Mode, UsbComboMode,
-            Xhci0, Xhci0ComboMode, Xhci1,
+            Policy, Router, Usb2Phy, Usb2Port, Usb3Phy, Usb3Port, Usb4, Usb4Mode, Usb4Port,
+            UsbComboMode, Xhci0, Xhci0ComboMode, Xhci1,
         },
     },
 };
@@ -128,15 +128,19 @@ const SUPERSPEED: Option<Usb3Port> = Some(Usb3Port {
 /// its USB 2.0 port tuned.
 const fn usb4(tuning: Usb2Phy) -> Option<Usb4> {
     Some(Usb4 {
-        usb2_tuning: Some(tuning),
+        usb2: Usb2Port {
+            tuning: Some(tuning),
+            oc: None,
+        },
         pd_interrupt: true,
-        usb2_oc: None,
         mode: Usb4Mode::Usb {
             mode: UsbComboMode::UsbC,
-            usb3_oc: None,
-            router: Some(Router {
-                p4_power_gating: true,
-            }),
+            port: Usb4Port {
+                oc: None,
+                router: Some(Router {
+                    p4_power_gating: true,
+                }),
+            },
         },
     })
 }
