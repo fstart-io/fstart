@@ -5,7 +5,7 @@
 //! fields this code sets are named.
 use zerocopy::{
     FromZeros,
-    little_endian::{I16, U16, U32},
+    little_endian::{I16, I32, U16, U32},
 };
 
 /// The fan policy the PMFW runs without an EC (`FanTable_Override` and
@@ -38,13 +38,29 @@ pub struct PpTable {
     pub(super) fast_ppt_limit: U32,
     /// 0x00c
     pub(super) slow_ppt_limit: U32,
-    _rsvd_010: [u8; 4],
+    /// 0x010
+    pub(super) slow_ppt_time_constant: U32,
     /// 0x014
     pub(super) system_temperature_tracking: u8,
     _rsvd_015: [u8; 2],
     /// 0x017
     pub(super) aa_mode_en: u8,
-    _rsvd_018: [u8; 0x2d],
+    _rsvd_018: [u8; 4],
+    /// 0x01c: °C (`CfgThermCtlValue`).
+    pub(super) thermal_limit: U32,
+    /// 0x020: mA, as the five VRM current limits after it.
+    pub(super) vrm_vdd_current_limit: U32,
+    /// 0x024
+    pub(super) vrm_vdd_maximum_current_limit: U32,
+    /// 0x028
+    pub(super) vrm_soc_current_limit: U32,
+    /// 0x02c
+    pub(super) vrm_soc_maximum_current_limit: U32,
+    /// 0x030
+    pub(super) vrm_sr_current_limit: U32,
+    /// 0x034
+    pub(super) vrm_sr_maximum_current_limit: U32,
+    _rsvd_038: [u8; 0x0d],
     /// 0x045
     pub(super) sw_sci_gpe_id: u8,
     /// 0x046: `FCH_IOMUX_19` and `FCH_IOMUX_20`, the pad mux functions
@@ -55,20 +71,30 @@ pub struct PpTable {
     _rsvd_049: u8,
     /// 0x04a
     pub(super) stt_min_power_limit: U16,
-    /// 0x04c
-    pub(super) stt_m1: U16,
+    /// 0x04c: signed (`int16_t` in `openSIL-68ea1160` `SmuPhx.h`).
+    pub(super) stt_m1: I16,
     /// 0x04e
-    pub(super) stt_m2: U16,
-    _rsvd_050: [u8; 8],
+    pub(super) stt_m2: I16,
+    /// 0x050
+    pub(super) stt_m3: I16,
+    /// 0x052
+    pub(super) stt_m4: I16,
+    /// 0x054
+    pub(super) stt_m5: I16,
+    /// 0x056
+    pub(super) stt_m6: I16,
     /// 0x058
-    pub(super) stt_c_apu: U16,
-    _rsvd_05a: [u8; 2],
+    pub(super) stt_c_apu: I16,
+    /// 0x05a
+    pub(super) stt_c_hs2: I16,
     /// 0x05c
     pub(super) stt_alpha_apu: U16,
-    _rsvd_05e: [u8; 2],
+    /// 0x05e
+    pub(super) stt_alpha_hs2: U16,
     /// 0x060
     pub(super) stt_skin_temperature_limit_apu: U16,
-    _rsvd_062: [u8; 2],
+    /// 0x062
+    pub(super) stt_skin_temperature_limit_hs2: U16,
     /// 0x064
     pub(super) stt_error_coeff: U16,
     /// 0x066
@@ -84,7 +110,20 @@ pub struct PpTable {
     _rsvd_09b: [u8; 0xe],
     /// 0x0a9
     pub(super) stb_verbosity_level: u8,
-    _rsvd_0aa: [u8; 0x32],
+    _rsvd_0aa: [u8; 0x16],
+    /// 0x0c0: telemetry slopes and signed offsets for VDD, SoC and SR rails.
+    pub(super) telemetry_vddcr_vdd_slope: U32,
+    /// 0x0c4
+    pub(super) telemetry_vddcr_vdd_offset: I32,
+    /// 0x0c8
+    pub(super) telemetry_vddcr_soc_slope: U32,
+    /// 0x0cc
+    pub(super) telemetry_vddcr_soc_offset: I32,
+    /// 0x0d0
+    pub(super) telemetry_vddcr_sr_slope: U32,
+    /// 0x0d4
+    pub(super) telemetry_vddcr_sr_offset: I32,
+    _rsvd_0d8: [u8; 4],
     /// 0x0dc: `DfCstateConfigOverride` and the six DF C-state fields
     /// after it (`MmStutterOptEn`, `DceElptModeEn`, `PwrGateEn`,
     /// `FclkPwrDnEn`, `SelfRefrEn`, `UclkPwrDnEn`).
@@ -129,9 +168,20 @@ pub struct PpTable {
 const _: () = {
     use core::mem::offset_of;
     assert!(size_of::<FanTable>() == 11);
+    assert!(offset_of!(PpTable, slow_ppt_time_constant) == 0x010);
+    assert!(offset_of!(PpTable, thermal_limit) == 0x01c);
+    assert!(offset_of!(PpTable, vrm_vdd_current_limit) == 0x020);
+    assert!(offset_of!(PpTable, vrm_soc_current_limit) == 0x028);
+    assert!(offset_of!(PpTable, vrm_sr_current_limit) == 0x030);
     assert!(offset_of!(PpTable, sw_sci_gpe_id) == 0x045);
+    assert!(offset_of!(PpTable, stt_m3) == 0x050);
+    assert!(offset_of!(PpTable, stt_c_hs2) == 0x05a);
+    assert!(offset_of!(PpTable, stt_alpha_hs2) == 0x05e);
+    assert!(offset_of!(PpTable, stt_skin_temperature_limit_hs2) == 0x062);
     assert!(offset_of!(PpTable, fan) == 0x068);
     assert!(offset_of!(PpTable, core_dldo_psm_margin) == 0x084);
+    assert!(offset_of!(PpTable, telemetry_vddcr_vdd_slope) == 0x0c0);
+    assert!(offset_of!(PpTable, telemetry_vddcr_sr_offset) == 0x0d4);
     assert!(offset_of!(PpTable, df_cstate) == 0x0dc);
     assert!(offset_of!(PpTable, gfx_clk_source) == 0x109);
     assert!(offset_of!(PpTable, psi_decay_condition) == 0x12b);
