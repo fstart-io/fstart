@@ -99,10 +99,6 @@ pub static CONFIG: Config = Config {
             fast_mw: 60_000,
             slow_mw: 50_000,
         }),
-        slow_time_constant_s: None,
-        thermal_limit_c: None,
-        vrm: None,
-        telemetry: None,
         aa_mode: true,
         sci_gpe: 0x14,
         tracking: Some(power::Tracking {
@@ -110,19 +106,14 @@ pub static CONFIG: Config = Config {
             min_power_mw: 40_000,
             m1: 0x00ce,
             m2: 0x01f6,
-            m3: 0,
-            m4: 0,
-            m5: 0,
-            m6: 0,
             c_apu: 0x0acb,
-            c_hs2: 0,
             alpha_apu: 0x199a,
-            alpha_hs2: 0,
             skin_limit_apu: 0x2f00,
-            skin_limit_hs2: 0,
             error_coeff: 0x0021,
             error_rate_coeff: 0x2666,
+            ..power::Tracking::DEFAULT
         }),
+        ..power::Config::DEFAULT
     },
     audio: Audio {
         pads: phoenix::AudioPads::HdaDmic,

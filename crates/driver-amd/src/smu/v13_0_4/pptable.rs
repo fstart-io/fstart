@@ -26,6 +26,22 @@ pub struct FanTable {
     pub polarity: u8,
 }
 
+/// Per-rail VRM current limits (`VRM_*_CURRENT_LIMIT`, `VRM_*_MAXIMUM_CURRENT_LIMIT`), 8 bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromZeros)]
+pub(super) struct RailLimitRow {
+    pub(super) sustained_ma: U32,
+    pub(super) maximum_ma: U32,
+}
+
+/// Per-rail telemetry calibration (`TelemetryVddcr*{Slope,Offset}`), 8 bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromZeros)]
+pub(super) struct RailTelemetryRow {
+    pub(super) slope: U32,
+    pub(super) offset: I32,
+}
+
 /// The table, 16-byte aligned for the SMU's DMA.
 #[repr(C, align(16))]
 #[derive(FromZeros)]
@@ -48,18 +64,8 @@ pub struct PpTable {
     _rsvd_018: [u8; 4],
     /// 0x01c: °C (`CfgThermCtlValue`).
     pub(super) thermal_limit: U32,
-    /// 0x020: mA, as the five VRM current limits after it.
-    pub(super) vrm_vdd_current_limit: U32,
-    /// 0x024
-    pub(super) vrm_vdd_maximum_current_limit: U32,
-    /// 0x028
-    pub(super) vrm_soc_current_limit: U32,
-    /// 0x02c
-    pub(super) vrm_soc_maximum_current_limit: U32,
-    /// 0x030
-    pub(super) vrm_sr_current_limit: U32,
-    /// 0x034
-    pub(super) vrm_sr_maximum_current_limit: U32,
+    /// 0x020: mA, VDD, SoC and SR rails (`sustained`, `maximum` pairs).
+    pub(super) vrm_limits: [RailLimitRow; 3],
     _rsvd_038: [u8; 0x0d],
     /// 0x045
     pub(super) sw_sci_gpe_id: u8,
@@ -112,17 +118,7 @@ pub struct PpTable {
     pub(super) stb_verbosity_level: u8,
     _rsvd_0aa: [u8; 0x16],
     /// 0x0c0: telemetry slopes and signed offsets for VDD, SoC and SR rails.
-    pub(super) telemetry_vddcr_vdd_slope: U32,
-    /// 0x0c4
-    pub(super) telemetry_vddcr_vdd_offset: I32,
-    /// 0x0c8
-    pub(super) telemetry_vddcr_soc_slope: U32,
-    /// 0x0cc
-    pub(super) telemetry_vddcr_soc_offset: I32,
-    /// 0x0d0
-    pub(super) telemetry_vddcr_sr_slope: U32,
-    /// 0x0d4
-    pub(super) telemetry_vddcr_sr_offset: I32,
+    pub(super) telemetry: [RailTelemetryRow; 3],
     _rsvd_0d8: [u8; 4],
     /// 0x0dc: `DfCstateConfigOverride` and the six DF C-state fields
     /// after it (`MmStutterOptEn`, `DceElptModeEn`, `PwrGateEn`,
@@ -170,9 +166,8 @@ const _: () = {
     assert!(size_of::<FanTable>() == 11);
     assert!(offset_of!(PpTable, slow_ppt_time_constant) == 0x010);
     assert!(offset_of!(PpTable, thermal_limit) == 0x01c);
-    assert!(offset_of!(PpTable, vrm_vdd_current_limit) == 0x020);
-    assert!(offset_of!(PpTable, vrm_soc_current_limit) == 0x028);
-    assert!(offset_of!(PpTable, vrm_sr_current_limit) == 0x030);
+    assert!(offset_of!(PpTable, vrm_limits) == 0x020);
+    assert!(size_of::<[RailLimitRow; 3]>() == 24);
     assert!(offset_of!(PpTable, sw_sci_gpe_id) == 0x045);
     assert!(offset_of!(PpTable, stt_m3) == 0x050);
     assert!(offset_of!(PpTable, stt_c_hs2) == 0x05a);
@@ -180,8 +175,8 @@ const _: () = {
     assert!(offset_of!(PpTable, stt_skin_temperature_limit_hs2) == 0x062);
     assert!(offset_of!(PpTable, fan) == 0x068);
     assert!(offset_of!(PpTable, core_dldo_psm_margin) == 0x084);
-    assert!(offset_of!(PpTable, telemetry_vddcr_vdd_slope) == 0x0c0);
-    assert!(offset_of!(PpTable, telemetry_vddcr_sr_offset) == 0x0d4);
+    assert!(offset_of!(PpTable, telemetry) == 0x0c0);
+    assert!(size_of::<[RailTelemetryRow; 3]>() == 24);
     assert!(offset_of!(PpTable, df_cstate) == 0x0dc);
     assert!(offset_of!(PpTable, gfx_clk_source) == 0x109);
     assert!(offset_of!(PpTable, psi_decay_condition) == 0x12b);

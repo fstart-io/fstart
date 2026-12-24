@@ -93,15 +93,8 @@ pub static CONFIG: Config = Config {
     // template has it.
     power: power::Config {
         fallback_version: 15,
-        limits: None,
-        slow_time_constant_s: None,
-        thermal_limit_c: None,
-        vrm: None,
-        telemetry: None,
-        tracking: None,
-        aa_mode: false,
         sci_gpe: 0x1b,
-        gpio: power::Gpios::new(&[]),
+        ..power::Config::DEFAULT
     },
     // The audio codec and its pins aren't recovered.
     audio: Audio {

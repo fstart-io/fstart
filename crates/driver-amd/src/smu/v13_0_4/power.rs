@@ -14,8 +14,8 @@ pub struct Limits {
 /// VRM current limits (mA) for a single rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RailLimit {
-    pub sustained_ma: u32,
-    pub maximum_ma: u32,
+    pub sustained_ma: NonZeroU32,
+    pub maximum_ma: NonZeroU32,
 }
 
 /// Optional per-rail VRM current limits across VDD, SoC and SR rails.
@@ -24,6 +24,18 @@ pub struct Vrm {
     pub vdd: Option<RailLimit>,
     pub soc: Option<RailLimit>,
     pub sr: Option<RailLimit>,
+}
+
+impl Vrm {
+    pub const DEFAULT: Self = Self {
+        vdd: None,
+        soc: None,
+        sr: None,
+    };
+
+    const fn rails(self) -> [Option<RailLimit>; 3] {
+        [self.vdd, self.soc, self.sr]
+    }
 }
 
 /// Telemetry slope and signed offset for a single rail (`SmuPhx.h`
@@ -40,6 +52,18 @@ pub struct Telemetry {
     pub vdd: Option<RailTelemetry>,
     pub soc: Option<RailTelemetry>,
     pub sr: Option<RailTelemetry>,
+}
+
+impl Telemetry {
+    pub const DEFAULT: Self = Self {
+        vdd: None,
+        soc: None,
+        sr: None,
+    };
+
+    const fn rails(self) -> [Option<RailTelemetry>; 3] {
+        [self.vdd, self.soc, self.sr]
+    }
 }
 
 /// Skin temperature tracking coefficients in PMFW's fixed-point units.
@@ -61,6 +85,28 @@ pub struct Tracking {
     pub skin_limit_hs2: u16,
     pub error_coeff: u16,
     pub error_rate_coeff: u16,
+}
+
+impl Tracking {
+    /// All fields zeroed, for boards to override the ones they set.
+    pub const DEFAULT: Self = Self {
+        pcb_sensors: 0,
+        min_power_mw: 0,
+        m1: 0,
+        m2: 0,
+        m3: 0,
+        m4: 0,
+        m5: 0,
+        m6: 0,
+        c_apu: 0,
+        c_hs2: 0,
+        alpha_apu: 0,
+        alpha_hs2: 0,
+        skin_limit_apu: 0,
+        skin_limit_hs2: 0,
+        error_coeff: 0,
+        error_rate_coeff: 0,
+    };
 }
 
 /// PMFW Table 3: up to 32 SMN address/value pairs, zero padded.
@@ -94,8 +140,10 @@ pub struct Config {
     pub slow_time_constant_s: Option<NonZeroU32>,
     /// Optional thermal control limit in °C; `None` leaves the PMFW default.
     pub thermal_limit_c: Option<NonZeroU32>,
-    pub vrm: Option<Vrm>,
-    pub telemetry: Option<Telemetry>,
+    /// Optional per-rail VRM current limits; `None` entries keep PMFW defaults.
+    pub vrm: Vrm,
+    /// Optional per-rail telemetry calibration; `None` entries keep PMFW defaults.
+    pub telemetry: Telemetry,
     pub tracking: Option<Tracking>,
     pub aa_mode: bool,
     /// The GPE of the PMFW's software SCI.
@@ -104,6 +152,20 @@ pub struct Config {
 }
 
 impl Config {
+    /// PMFW defaults for every optional knob, no GPIO table entries.
+    pub const DEFAULT: Self = Self {
+        fallback_version: 0,
+        limits: None,
+        slow_time_constant_s: None,
+        thermal_limit_c: None,
+        vrm: Vrm::DEFAULT,
+        telemetry: Telemetry::DEFAULT,
+        tracking: None,
+        aa_mode: false,
+        sci_gpe: 0,
+        gpio: Gpios::new(&[]),
+    };
+
     pub(super) fn apply(&self, table: &mut PpTable) {
         table.sw_sci_gpe_id = self.sci_gpe;
         table.aa_mode_en = u8::from(self.aa_mode);
@@ -118,32 +180,16 @@ impl Config {
         if let Some(limit) = self.thermal_limit_c {
             table.thermal_limit = limit.get().into();
         }
-        if let Some(vrm) = self.vrm {
-            if let Some(rail) = vrm.vdd {
-                table.vrm_vdd_current_limit = rail.sustained_ma.into();
-                table.vrm_vdd_maximum_current_limit = rail.maximum_ma.into();
-            }
-            if let Some(rail) = vrm.soc {
-                table.vrm_soc_current_limit = rail.sustained_ma.into();
-                table.vrm_soc_maximum_current_limit = rail.maximum_ma.into();
-            }
-            if let Some(rail) = vrm.sr {
-                table.vrm_sr_current_limit = rail.sustained_ma.into();
-                table.vrm_sr_maximum_current_limit = rail.maximum_ma.into();
+        for (row, rail) in table.vrm_limits.iter_mut().zip(self.vrm.rails()) {
+            if let Some(rail) = rail {
+                row.sustained_ma = rail.sustained_ma.get().into();
+                row.maximum_ma = rail.maximum_ma.get().into();
             }
         }
-        if let Some(tel) = self.telemetry {
-            if let Some(rail) = tel.vdd {
-                table.telemetry_vddcr_vdd_slope = rail.slope.into();
-                table.telemetry_vddcr_vdd_offset = rail.offset.into();
-            }
-            if let Some(rail) = tel.soc {
-                table.telemetry_vddcr_soc_slope = rail.slope.into();
-                table.telemetry_vddcr_soc_offset = rail.offset.into();
-            }
-            if let Some(rail) = tel.sr {
-                table.telemetry_vddcr_sr_slope = rail.slope.into();
-                table.telemetry_vddcr_sr_offset = rail.offset.into();
+        for (row, rail) in table.telemetry.iter_mut().zip(self.telemetry.rails()) {
+            if let Some(rail) = rail {
+                row.slope = rail.slope.into();
+                row.offset = rail.offset.into();
             }
         }
         if let Some(stt) = self.tracking {
