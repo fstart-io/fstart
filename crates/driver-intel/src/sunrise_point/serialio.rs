@@ -698,7 +698,7 @@ pub(crate) unsafe fn prepare(
                 let pads = pad_configs(kind, i, *p)?;
                 Gpio {
                     pcr,
-                    kind,
+                    family: kind.into(),
                     program_itss_polarity: false,
                 }
                 .configure_pads(pads.as_slice())?;

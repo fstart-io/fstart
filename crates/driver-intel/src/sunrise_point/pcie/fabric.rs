@@ -587,7 +587,7 @@ pub(super) fn clocks(config: &Config, pcr: &Pcr, silicon: hsio::Silicon) -> Resu
     let mut maps = [0u32; 4];
     let gpio = Gpio {
         pcr,
-        kind,
+        family: kind.into(),
         program_itss_polarity: false,
     };
     for rp in 0..count {

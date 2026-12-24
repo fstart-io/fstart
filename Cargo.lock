@@ -1308,6 +1308,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-ocp-tiogapass"
+version = "0.1.0"
+dependencies = [
+ "fstart-arch",
+ "fstart-core",
+ "fstart-driver-intel",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-intel",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-board-orangepi-pc2"
 version = "0.1.0"
 dependencies = [
@@ -1592,6 +1605,7 @@ dependencies = [
  "fstart-driver-spd",
  "fstart-driver-tpm",
  "fstart-driver-usbdebug",
+ "fstart-fsp",
  "fstart-log",
  "fstart-options",
  "fstart-pci",
@@ -1967,6 +1981,7 @@ dependencies = [
  "fstart-driver-usbdebug",
  "fstart-driver-vbios",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-image-build",
  "fstart-log",
  "fstart-options",
