@@ -459,13 +459,36 @@ pub fn host<B: Board>() -> Result<Host, String> {
         }
         [SocId::Genoa] => crate::rs::host::host::<crate::genoa::Stones>(B::MAX_CPUS),
         [SocId::Siena] => crate::rs::host::host::<crate::siena::Dense>(B::MAX_CPUS),
+        [SocId::Turin] => {
+            let half = crate::turin::SINGLE_HALF;
+            Host {
+                name: "turin",
+                layout: half.layout,
+                max_cpus: B::MAX_CPUS,
+                tseg_size: crate::turin::TSEG_SIZE.into(),
+                release_only: true,
+                i2c_input: false,
+                image: Image::Single(single::Image {
+                    soc: "turin",
+                    bios_directory: fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
+                    apob_destination: half.apob.base,
+                    source: single::Source {
+                        reset_offset: Some(
+                            (half.layout.flash.size - half.layout.image.size) as u32,
+                        ),
+                        psp: Default::default(),
+                    },
+                }),
+                option_store: None,
+            }
+        }
         [SocId::Phoenix] => crate::phoenix::host(
             B::MAX_CPUS,
             B::PHOENIX.ok_or("missing Phoenix board configuration")?,
         ),
         _ => {
             return Err(format!(
-                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena and Phoenix, the SP3 SoCs, or the AM4 SoCs",
+                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena, Turin and Phoenix, the SP3 SoCs, or the AM4 SoCs",
                 B::NAME
             ));
         }

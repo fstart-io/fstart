@@ -151,16 +151,30 @@ impl Image {
 }
 
 /// The microcode patches the FFS carries for the CPU driver: the microcode
-/// files of the SoC's blob table, if it names any.
+/// files of the SoC's blob table, or else the BIOS directory's `0x66`
+/// entries declared by the board's inline firmware inventory.
 pub(super) fn microcode(packed: &blobs::Resolved) -> Result<Option<MicrocodeConfig>, String> {
-    if packed.microcode.is_empty() {
-        return Ok(None);
-    }
     let mut files = heapless::Vec::new();
-    for file in &packed.microcode {
-        files
-            .push(bounded(file)?)
-            .map_err(|_| "too many microcode files")?;
+    if !packed.microcode.is_empty() {
+        for file in &packed.microcode {
+            files
+                .push(bounded(file)?)
+                .map_err(|_| "too many microcode files")?;
+        }
+    } else {
+        for patch in packed
+            .files
+            .bios
+            .iter()
+            .filter(|f| f.key.kind == fstart_amdfw_format::directory::bios::MICROCODE)
+        {
+            files
+                .push(bounded(&patch.path)?)
+                .map_err(|_| "too many microcode files")?;
+        }
+    }
+    if files.is_empty() {
+        return Ok(None);
     }
     Ok(Some(MicrocodeConfig::Amd(AmdMicrocodeConfig { files })))
 }
