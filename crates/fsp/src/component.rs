@@ -45,6 +45,14 @@ struct HeaderTail {
     extended_image_revision: U16,
 }
 
+/// Where the reset path, which cannot parse, finds the header's fields.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) const TEMP_RAM_INIT_OFFSET: usize =
+    HEADER_OFFSET + core::mem::offset_of!(Header, temp_ram_init);
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) const IMAGE_BASE_OFFSET: usize =
+    HEADER_OFFSET + core::mem::offset_of!(Header, image_base);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// FSP-T, cache-as-RAM.
