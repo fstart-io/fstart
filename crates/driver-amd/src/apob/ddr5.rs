@@ -64,17 +64,37 @@ impl Position {
 }
 pub struct Memory<'a> {
     pub positions: &'a [Position],
-    records: &'a [SpdRecord],
+    records: [&'a [SpdRecord]; 2],
     /// Capability only; this does not prove active Chipkill/SECDED policy.
     pub ecc_capable: bool,
 }
+fn find_spd<'a>(
+    sets: [&'a [SpdRecord]; 2],
+    socket: u8,
+    channel: u8,
+    dimm: u8,
+    present_match: Option<bool>,
+) -> Option<&'a SpdRecord> {
+    let records = if socket == 1 && !sets[1].is_empty() {
+        sets[1]
+    } else {
+        sets[0]
+    };
+    records.iter().find(|r| {
+        present_match.is_none_or(|p| (r.present == 1) == p)
+            && (r.socket, r.channel, r.dimm) == (socket, channel, dimm)
+    })
+}
+
 impl Memory<'_> {
     pub fn spd(&self, position: &Position) -> Option<&SpdRecord> {
-        self.records.iter().find(|r| {
-            (r.present == 1) == position.present()
-                && (r.socket, r.channel, r.dimm)
-                    == (position.socket(), position.channel(), position.dimm())
-        })
+        find_spd(
+            self.records,
+            position.socket(),
+            position.channel(),
+            position.dimm(),
+            Some(position.present()),
+        )
     }
 }
 /// Strict one-socket Genoa 18h profile. Do not silently accept Siena/other
@@ -126,11 +146,47 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
     }
     let sockets = sockets as u8;
     let capacity = (spd.bytes().len() - 0x34) / size_of::<SpdRecord>();
-    if capacity < count || capacity > MAX_POSITIONS {
+    if capacity > MAX_POSITIONS {
         return Err(bad());
     }
     let all = spd.slice::<SpdRecord>(0x34, capacity)?;
-    let records = if brh { all } else { &all[..count] };
+    let records0 = if brh {
+        all
+    } else {
+        &all[..count.min(capacity)]
+    };
+    // On 2P Brh, socket 1's SPD array may live in record 1/17 instance 0x100
+    // while 8/8 covers both sockets (measured on 2P Turin2D24TM3).
+    let (records1, cap1): (&[SpdRecord], usize) = if brh && sockets == 2 {
+        match apob.find(group::MEMORY, 17, 0x100) {
+            Ok(spd1) => {
+                if spd1.byte(0x30)? != dimms
+                    || spd1.byte(0x31)? != channels
+                    || spd1.bytes().len() < 0x34
+                    || !(spd1.bytes().len() - 0x34).is_multiple_of(size_of::<SpdRecord>())
+                {
+                    return Err(bad());
+                }
+                let cap1 = (spd1.bytes().len() - 0x34) / size_of::<SpdRecord>();
+                if cap1 > MAX_POSITIONS {
+                    return Err(bad());
+                }
+                (spd1.slice::<SpdRecord>(0x34, cap1)?, cap1)
+            }
+            Err(ApobError::NotFound { .. }) => (&[], 0),
+            Err(err) => return Err(err),
+        }
+    } else {
+        (&[], 0)
+    };
+    if if records1.is_empty() {
+        capacity < count
+    } else {
+        capacity.saturating_add(cap1) < count
+    } {
+        return Err(bad());
+    }
+    let record_sets = [records0, records1];
     // Extra storage is not another socket or more installed DIMMs.
     if !brh
         && all[count..]
@@ -139,22 +195,33 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
     {
         return Err(bad());
     }
-    for (i, r) in records.iter().enumerate() {
-        if brh && r.present == 0 {
-            continue;
-        }
-        if r.socket >= sockets
-            || r.channel >= channels
-            || r.dimm >= dimms
-            || r.present > 1
-            || r.dram_down != 0
-            || (!brh && r.shadow != 0)
-            || records[..i].iter().any(|p| {
-                (!brh || p.present == 1)
-                    && (p.socket, p.channel, p.dimm) == (r.socket, r.channel, r.dimm)
-            })
-        {
-            return Err(bad());
+    let mut present_records = 0usize;
+    for (set_idx, &records) in record_sets.iter().enumerate() {
+        for (i, r) in records.iter().enumerate() {
+            if brh && r.present == 0 {
+                continue;
+            }
+            if r.socket >= sockets
+                || r.channel >= channels
+                || r.dimm >= dimms
+                || r.present > 1
+                || r.dram_down != 0
+                || (!brh && r.shadow != 0)
+                || records[..i].iter().any(|p| {
+                    (!brh || p.present == 1)
+                        && (p.socket, p.channel, p.dimm) == (r.socket, r.channel, r.dimm)
+                })
+                || (set_idx == 1
+                    && records0.iter().any(|p| {
+                        p.present == 1
+                            && (p.socket, p.channel, p.dimm) == (r.socket, r.channel, r.dimm)
+                    }))
+            {
+                return Err(bad());
+            }
+            if r.present == 1 {
+                present_records += 1;
+            }
         }
     }
     let positions = dmi.slice::<Position>(0x34, count)?;
@@ -169,10 +236,13 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
         {
             return Err(bad());
         }
-        let r = records.iter().find(|r| {
-            (!brh || r.present == 1)
-                && (r.socket, r.channel, r.dimm) == (p.socket(), p.channel(), p.dimm())
-        });
+        let r = find_spd(
+            record_sets,
+            p.socket(),
+            p.channel(),
+            p.dimm(),
+            brh.then_some(true),
+        );
         if brh {
             if p.present() != r.is_some() {
                 return Err(bad());
@@ -181,15 +251,12 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
             return Err(bad());
         }
     }
-    if brh
-        && records.iter().filter(|r| r.present == 1).count()
-            != positions.iter().filter(|p| p.present()).count()
-    {
+    if brh && present_records != positions.iter().filter(|p| p.present()).count() {
         return Err(bad());
     }
     Ok(Memory {
         positions,
-        records,
+        records: record_sets,
         ecc_capable: kind & 0x80 != 0,
     })
 }
