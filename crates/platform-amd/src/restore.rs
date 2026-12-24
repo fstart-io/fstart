@@ -17,7 +17,10 @@ use fstart_amdfw_format::directory::bios;
 use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_driver_amd::apob::{Apob, event, restore};
 use fstart_driver_amd::ccx::tsc::Tsc;
-use fstart_driver_amd::fch::spi::flash::{ERASE_SIZE, Extent, Flash};
+use fstart_driver_amd::fch::spi::{
+    Sharing,
+    flash::{ERASE_SIZE, Extent, Flash},
+};
 use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, rtc};
 use fstart_driver_amd::window::Window;
 use tock_registers::interfaces::{ReadWriteable, Readable};
@@ -39,6 +42,7 @@ fn entry<B: BiosDirectories>(media: &Booted<B>) -> Option<(Extent, u32, &'static
 fn write<F: FchHw>(
     fch: &F,
     clock: Tsc,
+    sharing: Sharing,
     apob: &[u8],
     extent: Extent,
     probe: (u32, &[u8]),
@@ -50,8 +54,9 @@ fn write<F: FchHw>(
         return Err("the entry is smaller than the APOB");
     }
     // SAFETY: the BSP, from DRAM, before the payload gets the controller;
-    // the extent is the directory's entry for this copy.
-    let mut flash = unsafe { Flash::new(clock, extent, probe.0, probe.1) }
+    // the SoC says whether its SMM handler shares it. The extent is the
+    // directory's entry for this copy.
+    let mut flash = unsafe { Flash::new(clock, sharing, extent, probe.0, probe.1) }
         .ok()
         .filter(Flash::writable)
         .ok_or("the SPI100 command engine does not reach the entry")?;
@@ -97,7 +102,7 @@ pub(crate) fn keep<F: FchHw, B: BiosDirectories>(
             return;
         }
     }
-    keep_context(name, fch, clock, apob, media);
+    keep_context(name, fch, clock, Sharing::Exclusive, apob, media);
 }
 
 /// [`keep`] for a SoC whose ABL restores the memory context without
@@ -106,6 +111,7 @@ pub(crate) fn keep_context<F: FchHw, B: BiosDirectories>(
     name: &str,
     fch: &F,
     clock: Tsc,
+    sharing: Sharing,
     apob: &Apob<'_>,
     media: &Booted<B>,
 ) {
@@ -136,7 +142,7 @@ pub(crate) fn keep_context<F: FchHw, B: BiosDirectories>(
             apob.bytes().len(),
             extent.offset
         );
-        if let Err(why) = write(fch, clock, apob.bytes(), extent, (table, probe)) {
+        if let Err(why) = write(fch, clock, sharing, apob.bytes(), extent, (table, probe)) {
             fstart_log::error!("{}: memory training not saved: {}", name, why);
             return;
         }

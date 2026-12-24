@@ -275,6 +275,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
                 crate::options::spi_store(
                     &_ctx.hw.fch,
                     _ctx.clock,
+                    fstart_driver_amd::fch::spi::Sharing::Exclusive,
                     nvram,
                     ffs,
                     S::LAYOUT.flash.base,

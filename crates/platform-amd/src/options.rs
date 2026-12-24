@@ -38,6 +38,7 @@ pub(crate) type FlashStorage = fstart_payload::crabefi::settings::FlashStorage<
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) unsafe fn storage(
     clock: fstart_driver_amd::ccx::tsc::Tsc,
+    sharing: fstart_driver_amd::fch::spi::Sharing,
     extent: fstart_driver_amd::fch::spi::flash::Extent,
     probe_offset: u32,
     probe: &[u8],
@@ -45,7 +46,7 @@ pub(crate) unsafe fn storage(
     use fstart_driver_amd::fch::spi::flash::{ERASE_SIZE, Flash};
 
     // SAFETY: the caller owns the controller and its extent.
-    let Ok(flash) = (unsafe { Flash::new(clock, extent, probe_offset, probe) }) else {
+    let Ok(flash) = (unsafe { Flash::new(clock, sharing, extent, probe_offset, probe) }) else {
         fstart_log::error!("options: SPI100 command engine unusable, settings are volatile");
         return None;
     };
@@ -104,6 +105,7 @@ pub(crate) fn hand_off(
 pub(crate) unsafe fn spi_store(
     fch: &impl fstart_driver_amd::fch::FchHw,
     clock: fstart_driver_amd::ccx::tsc::Tsc,
+    sharing: fstart_driver_amd::fch::spi::Sharing,
     nvram: crate::layout::Region,
     ffs: crate::layout::Region,
     flash_base: u64,
@@ -129,6 +131,6 @@ pub(crate) unsafe fn spi_store(
     // hands exclusive SPI100 ownership to CrabEFI from DRAM for `extent`.
     unsafe {
         let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
-        storage(clock, extent, ffs_offset, probe)
+        storage(clock, sharing, extent, ffs_offset, probe)
     }
 }

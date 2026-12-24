@@ -924,7 +924,14 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             // board's mapped flash regions within `layout.flash.base`, and
             // launch hands exclusive SPI100 ownership to CrabEFI.
             let storage = unsafe {
-                crate::options::spi_store(&_ctx.hw.fch, _ctx.clock, nvram, ffs, layout.flash.base)
+                crate::options::spi_store(
+                    &_ctx.hw.fch,
+                    _ctx.clock,
+                    fstart_driver_amd::fch::spi::Sharing::Exclusive,
+                    nvram,
+                    ffs,
+                    layout.flash.base,
+                )
             };
             crate::options::hand_off(&mut handoff, storage, V::DEFERRED_BUFFER, _options);
         }

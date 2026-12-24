@@ -153,7 +153,14 @@ pub fn keep_memory_context(ctx: &Ctx<'_, Phoenix>, late: &Late) {
     let (Some(apob), Some(media)) = (ctx.memory.apob.as_ref(), late.media.as_ref()) else {
         return;
     };
-    crate::restore::keep_context(Phoenix::NAME, &ctx.hw.fch, ctx.clock, apob, media);
+    crate::restore::keep_context(
+        Phoenix::NAME,
+        &ctx.hw.fch,
+        ctx.clock,
+        fstart_driver_amd::fch::spi::Sharing::Claimed,
+        apob,
+        media,
+    );
 }
 
 #[cfg(not(all(feature = "bundle", target_os = "none")))]

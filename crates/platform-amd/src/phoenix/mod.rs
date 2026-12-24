@@ -438,7 +438,14 @@ impl crate::flow::Soc for Phoenix {
             // within the mapped lower-16 MiB flash window at `flash_base`,
             // and launch hands exclusive SPI100 ownership to CrabEFI.
             let storage = unsafe {
-                crate::options::spi_store(&_ctx.hw.fch, _ctx.clock, nvram, ffs, flash_base)
+                crate::options::spi_store(
+                    &_ctx.hw.fch,
+                    _ctx.clock,
+                    fstart_driver_amd::fch::spi::Sharing::Claimed,
+                    nvram,
+                    ffs,
+                    flash_base,
+                )
             };
             let deferred = _ctx.config.placement.deferred_buffer();
             crate::options::hand_off(&mut handoff, storage, Some(deferred), _options);
