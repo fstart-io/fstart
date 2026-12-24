@@ -186,6 +186,13 @@ impl<'a> HobList<'a> {
         Err(ListError::Malformed)
     }
 
+    /// Where the list is, for a later stage to find it again with
+    /// [`HobList::at`].
+    #[must_use]
+    pub fn address(&self) -> usize {
+        self.0.as_ptr().expose_provenance()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = Hob<'a>> + use<'a> {
         let mut rest = self.0;
         core::iter::from_fn(move || {
