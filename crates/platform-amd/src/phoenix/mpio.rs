@@ -119,7 +119,7 @@ pub async fn train(
     let die = &ctx.hw.dies[0];
     let smn = die.smn();
     let usb4_pcie =
-        (ctx.config.fch.usb.usb4).map(|usb4| usb4.is_some_and(|usb4| usb4.router.is_some()));
+        (ctx.config.fch.usb.usb4).map(|usb4| usb4.is_some_and(|usb4| usb4.router().is_some()));
     let plan = Plan::new(lanes.ports, usb4_pcie).map_err(|_| "MPIO ports")?;
     for e in plan.engines() {
         fstart_log::info!(
@@ -273,7 +273,7 @@ fn link(bridge: &EcamDevice) -> Option<(u8, u8)> {
 /// them after training and USB4 init.
 pub fn usb4_hotplug(usb: &tacoma::usb::Policy) {
     for (devfn, usb4) in pcie::USB4_BRIDGES.into_iter().zip(&usb.usb4) {
-        if !usb4.is_some_and(|usb4| usb4.router.is_some()) {
+        if !usb4.is_some_and(|usb4| usb4.router().is_some()) {
             continue;
         }
         let bridge = EcamDevice::from_devfn(0, devfn);
