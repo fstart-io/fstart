@@ -305,6 +305,7 @@ pub async fn train_socket(
 /// Hide inactive native and PCIe6 root ports on untrained peer-socket roots so
 /// dead bridges do not exhaust each root's bus range or trigger completion
 /// timeouts during PCI enumeration. Any active ABL-trained bridge stays visible.
+#[inline]
 pub fn hide_inactive(roots: &[Root]) -> Result<(), &'static str> {
     for root in roots {
         let segment = u16::from(root.route.segment);
@@ -316,6 +317,7 @@ pub fn hide_inactive(roots: &[Root]) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[inline]
 fn hide_inactive_on(
     segment: u16,
     bus: u8,
