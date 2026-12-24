@@ -17,7 +17,7 @@ pub mod flash;
 pub mod smm;
 
 use tock_registers::fields::FieldValue;
-use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
 /// The 4 KiB sector erase (opcode 0x20).
@@ -82,13 +82,27 @@ register_bitfields![u32,
         BIT16 OFFSET(16) NUMBITS(1) [],
         READ_MODE_LOW OFFSET(18) NUMBITS(1) [],
         BIT19 OFFSET(19) NUMBITS(1) [],
-        /// Write-0-only: software access to the lower 512 KiB ROM window.
+        /// The engine refuses the staged command.
+        ILLEGAL_ACCESS OFFSET(21) NUMBITS(1) [],
+        /// Clear: the engine refuses the restricted opcodes, and reads from
+        /// 512 KiB up. For that it takes the first three address bytes of a
+        /// legacy read as its address, also in 4-byte mode. Only SMM or a
+        /// full reset sets it again (measured on Rome, as below).
         ACCESS_ROM_EN OFFSET(22) NUMBITS(1) [],
-        /// Write-0-only: host/coprocessor access to the BIOS ROM window.
+        /// Clear: the engine refuses every read, program and erase; the ROM
+        /// windows still read. Only SMM or a full reset sets it again.
         HOST_ACCESS_ROM_EN OFFSET(23) NUMBITS(1) [],
         ARB_WAIT_COUNT OFFSET(24) NUMBITS(3) [],
         READ_MODE_HIGH OFFSET(29) NUMBITS(2) [],
         BUSY OFFSET(31) NUMBITS(1) []
+    ],
+    /// SPIx08 FCH::ITF::SPI::SPIRestrictedCmd2.
+    pub RestrictedCmd2 [
+        CMD4 OFFSET(0) NUMBITS(8) [],
+        /// The opcodes refused whatever follows them.
+        NO_ADDR0 OFFSET(8) NUMBITS(8) [],
+        NO_ADDR1 OFFSET(16) NUMBITS(8) [],
+        NO_ADDR2 OFFSET(24) NUMBITS(8) []
     ],
     /// SPIx0C FCH::ITF::SPI::SPICntrl1.
     pub Cntrl1 [
@@ -191,6 +205,7 @@ pub struct Rpmc {
 }
 
 pub const CNTRL0: At<u32, Cntrl0::Register> = At::new(SPI_BASE);
+pub const RESTRICTED_CMD2: At<u32, RestrictedCmd2::Register> = At::new(SPI_BASE + 0x08);
 pub const CNTRL1: At<u32, Cntrl1::Register> = At::new(SPI_BASE + 0x0c);
 pub const ALT_SPI_CS: At<u8, AltSpiCs::Register> = At::new(SPI_BASE + 0x1d);
 /// HFP SPI controller `SPICntrl0` (`0xFEC1_1000`, `SMN 0x02DC_7000`).
@@ -339,6 +354,8 @@ pub struct ProtectRange {
 }
 
 /// Program ROM protect register `index` (0..4) and enable the ranges.
+/// They cover the ROM windows only: the command engine still writes a
+/// protected range (measured on Rome). `flash::Flash::lock` stops both.
 /// Not on the donor default path (AmdSpiLockSmm runs at SmmReadyToLock and
 /// was not modelled, FCH_SP3 §10); the integrator decides.
 pub fn protect<H: FchHw>(hw: &H, index: u8, range: &ProtectRange) {
@@ -356,6 +373,37 @@ pub fn protect<H: FchHw>(hw: &H, index: u8, range: &ProtectRange) {
 /// Lock the protection enables (AltSPICS\[SpiProtectLock\]).
 pub fn lock<H: FchHw>(hw: &H) {
     hw.mmio().at(ALT_SPI_CS).modify(AltSpiCs::PROTECT_LOCK::SET);
+}
+
+/// Refuse what enables a write of the flash part (WREN, EWSR) and WRSR,
+/// until a full reset or SMM lifts it. A CPU-only reset does not.
+///
+/// The engine cannot refuse by address, so this covers the whole part. A
+/// write through a ROM window needs the write enable too, so
+/// [`flash::Flash::lock`] first clears one from before. Normal mode can
+/// still read a part in 4-byte mode: see [`Cntrl0::ACCESS_ROM_EN`].
+#[cfg(feature = "spi-flash")]
+fn lock_writes<H: FchHw>(hw: &H) {
+    use rflasher_core::spi::opcodes;
+    let spi = hw.mmio();
+    spi.at(RESTRICTED_CMD2).write(
+        RestrictedCmd2::NO_ADDR0.val(opcodes::WREN.into())
+            + RestrictedCmd2::NO_ADDR1.val(opcodes::EWSR.into())
+            + RestrictedCmd2::NO_ADDR2.val(opcodes::WRSR.into()),
+    );
+    spi.at(CNTRL0)
+        .modify(Cntrl0::BUSY::CLEAR + Cntrl0::BIT16::CLEAR + Cntrl0::ACCESS_ROM_EN::CLEAR);
+}
+
+/// Whether `flash::Flash::lock` is in effect.
+pub fn writes_locked<H: FchHw>(hw: &H) -> bool {
+    !hw.mmio().at(CNTRL0).is_set(Cntrl0::ACCESS_ROM_EN)
+}
+
+/// Whether the engine refuses to read the part. Normal mode can bring that
+/// about, but not end it: `smm::SmmFlash::in_any_mode` does.
+pub fn reads_locked<H: FchHw>(hw: &H) -> bool {
+    !hw.mmio().at(CNTRL0).is_set(Cntrl0::HOST_ACCESS_ROM_EN)
 }
 
 /// Lock the Host Fingerprint (HFP) SPI controller (`0xFEC1_1000`, SMN
@@ -400,5 +448,19 @@ mod tests {
         assert_eq!(spi.get(BASE + 0x2c, 2), 0x4000);
         let ba = hw.pci.0.borrow().config[&(0, 0x14, 3, 0xb8)] >> 16;
         assert_eq!(ba & 0x180, 0x180);
+    }
+
+    /// The payload still reads its settings through the engine.
+    #[test]
+    fn the_lock_refuses_the_write_enables_and_no_reads() {
+        let hw = fch();
+        // SPIx00 on Rome before the lock.
+        hw.mmio.put(SPI_BASE, 4, 0x6fcc_0000);
+        assert!(!writes_locked(&hw));
+        lock_writes(&hw);
+        assert!(writes_locked(&hw) && !reads_locked(&hw));
+        assert_eq!(hw.mmio.get(SPI_BASE, 4), 0x6f8c_0000);
+        // WRSR, EWSR, WREN.
+        assert_eq!(hw.mmio.get(SPI_BASE + 0x08, 4), 0x0150_0600);
     }
 }

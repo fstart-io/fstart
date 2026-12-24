@@ -27,7 +27,7 @@ use rflasher_internal::{
     HostAccess, InternalError, MmioAccess, PciAddress, PciConfigAccess, Spi100Controller,
 };
 
-use crate::fch::SPI_BASE;
+use crate::fch::{FchHw, SPI_BASE};
 use embedded_hal::delay::DelayNs;
 
 pub use super::{ERASE_SIZE, Extent};
@@ -288,6 +288,26 @@ impl<D: DelayNs + Copy> Flash<D> {
 
     pub fn extent(&self) -> Extent {
         self.extent
+    }
+
+    /// Block every write of the part, not only of this region, until a full
+    /// reset. An error if the engine still takes a write enable.
+    pub fn lock(&mut self, fch: &impl FchHw) -> Result<(), ServiceError> {
+        const WRITE_ENABLED: u8 = 1 << 1;
+        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
+        let _lock = unsafe { claim(self.sharing, self.delay)? };
+        let mut run = |command: &mut SpiCommand<'_>| self.controller.execute(command);
+        // An enable from before the lock would let one more write through.
+        run(&mut SpiCommand::simple(opcodes::WRDI)).map_err(|_| ServiceError::HardwareError)?;
+        super::lock_writes(fch);
+        let refused = run(&mut SpiCommand::simple(opcodes::WREN)).is_err();
+        let mut status = [0; 1];
+        run(&mut SpiCommand::read_reg(opcodes::RDSR, &mut status))
+            .map_err(|_| ServiceError::HardwareError)?;
+        if !refused || status[0] & WRITE_ENABLED != 0 || !super::writes_locked(fch) {
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(())
     }
 
     fn addressing(&self) -> Result<CommandAddressing, ServiceError> {
