@@ -1,6 +1,6 @@
 //! What the ACPI tables of the SP3 generations differ in from the other
 //! AMD SoCs' ([`crate::acpi`]), and the tables only SP3 has: the PCCT with
-//! `_CPC` for the SMU-served CPPC of Rome and Milan ([`cppc`]) and EINJ,
+//! `_CPC` for the SMU-served CPPC of Rome and Milan ([`crate::iod::cppc`]) and EINJ,
 //! restricted correctable-memory injection through the native SMM backend
 //! ([`einj`]). Not built (OS-first): HEST/BERT/ERST, CRAT/CDIT.
 
@@ -12,7 +12,6 @@ use fstart_driver_amd::fch::acpimmio::AcpiPorts;
 
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, Wake, prt};
 
-pub mod cppc;
 pub mod einj;
 
 /// The FCH's UARTs, I2C controllers and GPIO as the FCH tasks left them.

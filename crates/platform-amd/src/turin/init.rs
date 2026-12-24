@@ -613,7 +613,7 @@ impl<V: Variant> Init for Brh<V> {
             cstate_io_base: state.pm_base + 0x13,
             cc6: true,
         };
-        Ok(Fam17hCpu::multi_socket(V::NAME, threads_cfg, cpu::thread_init).serialized())
+        Ok(Fam17hCpu::ccx_sequence(V::NAME, threads_cfg, cpu::thread_init).serialized())
     }
 
     fn threads(_: &Ctx<'_, Self>, state: &State) -> Result<u16, &'static str> {

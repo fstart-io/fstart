@@ -28,18 +28,14 @@ pub const TSEG_SIZE: u64 = 8 << 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct Sp3 {
-    /// Socket 0's PSP BAR (Naples: die 0), for SmmInfo and the FCH lock.
-    pub psp_bar: u32,
+    /// Socket 0's PSP (Naples: die 0), for SmmInfo and the FCH lock.
+    pub psp: crate::smm::PspLink,
     pub einj: EinjConfig,
     /// Root buses whose IOHC acknowledges the USB SMI (every die on Naples,
     /// socket 0 on Rome/Milan) and, on Naples, takes the S3 handshake.
     pub usb_buses: [u8; 8],
     pub usb_bus_count: u8,
     pub generation: Generation,
-    /// Where the handler reports SmmInfo ([`crate::smm::status`]): a word
-    /// of the firmware's reserved DRAM below 4 GiB, which normal mode reads
-    /// before the PSP's DF lock.
-    pub smm_info: u64,
 }
 
 /// Endpoints and owned cache-line targets, frozen by the normal installer.
@@ -83,7 +79,7 @@ pub const fn fch_smi(generation: Generation) -> fstart_driver_amd::fch::smi::Con
 /// into system resets (`0x06`).
 #[cfg(feature = "bundle")]
 #[inline]
-pub fn sources(fch: &crate::sp3::silicon::hw::PrimaryFch, config: &crate::smm::SmmConfig<Sp3>) {
+pub fn sources(fch: &crate::silicon::hw::PrimaryFch, config: &crate::smm::SmmConfig<Sp3>) {
     use fstart_driver_amd::fch::{
         FchHw,
         acpimmio::{PM_D2, PmioDebug},
@@ -143,7 +139,7 @@ mod handler {
     use tock_registers::interfaces::Readable;
 
     use super::{Policy, Sp3};
-    use crate::sp3::silicon::hw::Tsc;
+    use crate::silicon::hw::Tsc;
 
     /// CPU-local work on every CPU that enters SMM, before the rendezvous:
     /// the MCA work of `policy`, which the owner reports ([`handle`]). Bind
@@ -275,11 +271,8 @@ mod handler {
     }
 
     fn psp(config: &SmmConfig<Sp3>) -> Mailbox<MmioTransport> {
-        // SAFETY: the PSP BAR the boot flow programmed and left mapped.
-        Mailbox::new(
-            unsafe { MmioTransport::new(u64::from(config.soc.psp_bar)) },
-            config.soc.generation.silicon().into(),
-        )
+        let soc = &config.soc;
+        soc.psp.mailbox(soc.generation.silicon().into())
     }
 
     /// SmmInfo with this handler's buffers (`crate::smm::psp`), then
@@ -287,17 +280,11 @@ mod handler {
     /// can raise SW SMI D0 too.
     #[inline(never)]
     fn smm_info(config: &SmmConfig<Sp3>, timer: &Tsc, memory_einj: bool) {
-        let Some(registration) = smm_psp::register(&psp(config), timer, |info| info) else {
+        let Some(registration) =
+            (config.soc.psp).answer_registration(&psp(config), timer, |info| info)
+        else {
             return;
         };
-        // SAFETY: the word the installer reserved for it; only this
-        // handler writes it.
-        unsafe {
-            fstart_core::mmio::write32(
-                config.soc.smm_info as *mut u32,
-                crate::smm::status::of(registration),
-            );
-        }
         // Bounded read-only backend diagnostics in the fixed comm page.
         unsafe {
             fstart_core::mmio::write64(

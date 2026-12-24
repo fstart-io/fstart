@@ -275,6 +275,8 @@ impl Init for Zeppelin {
 }
 
 impl DieInit for Zeppelin {
+    type Smm = ();
+
     fn smi(ctx: &Ctx<'_, Self>, _: &Up) -> smi::Config {
         smi::Config {
             ports: taishan::ACPI_PORTS,
@@ -286,12 +288,17 @@ impl DieInit for Zeppelin {
         }
     }
 
+    fn smm(_: &Up) -> Result<(), &'static str> {
+        Ok(())
+    }
+
     /// The PSP gets the SMM info now, LockDFReg after the last DF write and
     /// BootDone right before the payload.
     fn smm_installed(
         ctx: &Ctx<'_, Self>,
         up: &mut Up,
         tseg: &InstalledTseg,
+        (): &(),
     ) -> Result<(), &'static str> {
         up.psp = psp::boot::notify_smm(
             up.silicon.psp_bars[0],

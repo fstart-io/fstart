@@ -3,14 +3,14 @@
 //! (INTEGRATION_NOTES §3–§9, the Naples paragraphs).
 extern crate alloc;
 use crate::memory::dma_alloc;
-use crate::sp3::silicon::cpu::{release_all, this_thread};
-use crate::sp3::silicon::hw::SMU_TIMEOUT_US;
-use crate::sp3::silicon::hw::{Pci, Tsc, msr, secondary_fch};
-use crate::sp3::silicon::steps::*;
+use crate::silicon::cpu::{release_all, this_thread};
+use crate::silicon::hw::SMU_TIMEOUT_US;
+use crate::silicon::hw::{Pci, Tsc, msr, secondary_fch};
+use crate::silicon::{Step, microcode_candidates, trained};
+use crate::sp3::silicon::steps::{Ctx, NumaPlan, set_fch_ioapic_id};
 use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_arch::x86::mp::MpHandle;
-use fstart_driver_amd::ccx::init::Ccx;
-use fstart_driver_amd::ccx::init::Threads;
+use fstart_driver_amd::ccx::init::{Ccx, ThreadSettings, Threads};
 use fstart_driver_amd::ccx::microcode;
 use fstart_driver_amd::ccx::release::{self, Launch, SmuPwr};
 use fstart_driver_amd::ccx::x2apic::{self, ApicMode};
@@ -146,7 +146,7 @@ impl Silicon {
         taishan::usb::reset(&ctx.fch.smn(), 0, DieUsb::default_for(0), package, delay);
         for (node, n) in si.nbios.iter().enumerate().skip(1) {
             let hw = secondary_fch(n.bus(), ctx.timer);
-            multi::naples_die(&hw, &NaplesDie::default_for(node as u8), ctx.resume);
+            multi::naples_die(&hw, &NaplesDie::default_for(node as u8), ctx.socket.resume);
         }
         Ok(())
     }
@@ -260,11 +260,8 @@ impl Silicon {
             .and_then(|w| power::wdt_setting(generation, w, df_global));
         let cac = power::read_cac_weights(generation, &si.smus[0]).step("CAC weights")?;
         let driver = Threads {
-            ccx,
-            policy,
+            settings: ThreadSettings { ccx, policy, wdt },
             microcode: patch,
-            wdt,
-            wdt_severity: policy.wdt_severity,
             cac: cac.clone(),
             psp_addr: [
                 Some(ctx.psp_bar),

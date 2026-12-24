@@ -102,6 +102,15 @@ pub fn start(
                 MpError::HardwareCpuCountExceedsCapacity { reported, .. } => {
                     fstart_log::error!("mp: {} CPUs responded", reported)
                 }
+                MpError::CacheabilitySetupFailed => {
+                    fstart_log::error!("mp: no MTRR plan for the APs")
+                }
+                MpError::TrampolinePlacementFailed => {
+                    fstart_log::error!("mp: the AP trampoline could not be installed")
+                }
+                MpError::UnsupportedCpu => {
+                    fstart_log::error!("mp: a CPU without a driver, or its init failed")
+                }
                 _ => fstart_log::error!("mp: setup failed"),
             }
             return Err("MP init");

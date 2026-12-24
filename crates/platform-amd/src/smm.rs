@@ -255,6 +255,8 @@ pub use handler::{
     with_fch, with_fch_mmio,
 };
 
+mod link;
+pub use link::PspLink;
 #[cfg(feature = "smm")]
 pub(crate) mod psp;
 pub mod ras;

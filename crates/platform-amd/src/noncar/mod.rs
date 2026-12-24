@@ -106,6 +106,12 @@ pub trait DieSoc: crate::soc::DieInit {
     ) -> Result<(), &'static str> {
         Ok(())
     }
+    /// The PCC channels of CPPC through the SMU, for `_CPC` and the PCCT.
+    fn cppc(_state: &Self::State) -> &[crate::silicon::Cppc] {
+        &[]
+    }
+    /// The ACPI tables are in place at `rsdp`, before the payload gets them.
+    fn tables_installed(_ctx: &Ctx<'_, Self>, _state: &mut Self::State, _rsdp: u64) {}
     /// The board's devices for CrabEFI to drive, after the buses are set up.
     #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
     fn peripherals(_ctx: &Ctx<'_, Self>, _config: &Self::Config) -> Peripherals {
@@ -187,18 +193,22 @@ impl<S: DieSoc> crate::flow::Soc for S {
         mp: &fstart_arch::x86::mp::MpHandle,
         (): &(),
     ) -> Result<(), &'static str> {
+        let smm = S::smm(state)?;
         let smi = crate::smm::Smi {
             fch: &ctx.hw.fch,
             config: crate::smm::SmmConfig {
                 fch: S::smi(ctx, state),
                 ecam_base: S::pci_segment(ctx.hw).ecam_base,
                 bmc: ctx.board.bmc_sx_notify,
-                soc: (),
+                soc: smm,
             },
             sources: |_, _| {},
         };
         let tseg = crate::tseg::install(S::NAME, mp, &smi, ctx.memory.tseg, TSEG_SIZE)?;
-        S::smm_installed(ctx, state, &tseg)
+        if S::SMM_BASE_LOCK {
+            crate::tseg::lock_bases(mp);
+        }
+        S::smm_installed(ctx, state, &tseg, &smm)
     }
 
     fn acpi_devices(
@@ -230,6 +240,9 @@ impl<S: DieSoc> crate::flow::Soc for S {
         let ioapics: [u32; MAX_DIES] =
             core::array::from_fn(|die| S::ioapic(&silicon.state, die as u8));
         let rsdp = acpi::install::<S>(ctx, pci.roots(), &ioapics, silicon, &board);
+        if let Some(rsdp) = rsdp {
+            S::tables_installed(ctx, &mut silicon.state, rsdp);
+        }
         let smbios = smbios::install::<S>(identity, ctx, &silicon.cpus, pci);
         Tables {
             rsdp,

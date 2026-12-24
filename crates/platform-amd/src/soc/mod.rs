@@ -308,13 +308,22 @@ pub trait Init: Sized + 'static {
 /// FCH's SMI setup, and the PSP's SMM info through die 0's mailbox
 /// afterwards.
 pub trait DieInit: Init<Hw = Hw<Self>> + Soc {
+    /// The SoC's own part of the handler's configuration
+    /// ([`crate::smm::SmmConfig::soc`]).
+    type Smm: Copy;
+    /// The cores can lock SMM_BASE ([`crate::tseg::lock_bases`]).
+    const SMM_BASE_LOCK: bool = false;
     /// The FCH's SMI setup.
     fn smi(ctx: &Ctx<'_, Self>, state: &Self::State) -> fstart_driver_amd::fch::smi::Config;
-    /// SMM is installed and locked in `tseg`: the PSP gets its SMM info.
+    /// [`Self::Smm`], before the installation.
+    fn smm(state: &Self::State) -> Result<Self::Smm, &'static str>;
+    /// SMM is installed and locked in `tseg`, the handler with `smm`: the
+    /// PSP gets its SMM info.
     fn smm_installed(
         ctx: &Ctx<'_, Self>,
         state: &mut Self::State,
         tseg: &InstalledTseg,
+        smm: &Self::Smm,
     ) -> Result<(), &'static str>;
 }
 

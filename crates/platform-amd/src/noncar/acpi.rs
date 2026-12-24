@@ -100,7 +100,26 @@ pub fn install<S: super::DieSoc>(
             )
         })
         .collect();
-    let cpus = cpus(&silicon.cpus.apic_ids, memory.is_some());
+    let mut cpus = cpus(&silicon.cpus.apic_ids, memory.is_some());
+    // `_CPC` for every CPU with the PCCT, or neither.
+    let channels = S::cppc(&silicon.state);
+    let performance: Result<alloc::vec::Vec<_>, _> = cpus
+        .iter()
+        .map(|cpu| crate::iod::cppc::cpc(channels, cpu.apic_id))
+        .collect();
+    let pcct = match performance {
+        Ok(aml) => {
+            for (cpu, aml) in cpus.iter_mut().zip(aml) {
+                cpu.aml = aml;
+            }
+            crate::iod::cppc::pcct(channels)
+        }
+        Err(_) => {
+            fstart_log::error!("ACPI: the PCC channels don't fit the CPUs, no CPPC");
+            None
+        }
+    };
+    let tables: alloc::vec::Vec<_> = silicon.tables.iter().cloned().chain(pcct).collect();
     // One socket.
     let domains: Vec<Domain, MAX_DIES> = dies.iter().map(|_| Domain { socket: 0 }).collect();
     // SAFETY: the BSP, reading the architectural C-state MSRs; every core
@@ -126,7 +145,7 @@ pub fn install<S: super::DieSoc>(
             ivrs_devices: &S::ivrs_devices(&silicon.state),
             sb_aml: &silicon.aml,
             sb_osc: None,
-            tables: &silicon.tables,
+            tables: &tables,
             // Zeppelin's and Picasso's firmware report none of the ABL's.
             abl: &[],
         },

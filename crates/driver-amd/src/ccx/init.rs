@@ -203,6 +203,8 @@ impl Ccx {
 
     /// The DXE all-thread step (every thread, after MP init): C-states, P0
     /// rewrite and boost, TW_CFG/Milan controls, CPU WDT (primary threads).
+    /// `wdt` is `policy`'s adjusted to the DF's watchdog; Vermeer's APs take
+    /// the policy's as it is (AmdCcxZen3Dxe 0x1f51).
     pub fn all_threads<M: MsrAccess + ?Sized>(
         &self,
         cpu: &M,
@@ -216,6 +218,7 @@ impl Ccx {
             Silicon::Mts => errata::am4_all_threads(cpu, thread, &self.ids, &policy.am4),
             Silicon::Vmr => {
                 errata::am4_all_threads(cpu, thread, &self.ids, &policy.am4);
+                let wdt = if thread.bsp { wdt } else { policy.wdt };
                 power::init_wdt(cpu, wdt, policy.wdt_severity);
             }
             _ => {
@@ -229,29 +232,52 @@ impl Ccx {
 }
 
 /// What every thread of a SoC with the vendor CCX sequence runs (the CPU
-/// driver's hook, [`super::mp::Fam17hCpu::multi_socket`]), from what the
+/// driver's hook, [`super::mp::Fam17hCpu::ccx_sequence`]), from what the
 /// BSP's CCX init found.
 pub struct Threads {
-    pub ccx: Ccx,
-    pub policy: Policy,
+    pub settings: ThreadSettings,
     /// The patch the BSP loaded, for every other thread.
     pub microcode: Option<Patch<'static>>,
-    /// From [`power::wdt_setting`].
-    pub wdt: Option<Wdt>,
-    pub wdt_severity: Option<u8>,
     pub cac: power::CacWeights,
     /// `PSP_ADDR` per socket: every thread loads its socket's PSP BAR
     /// (PSP_APOB §3.2; Naples: die 0's, the BAR AGESA uses).
     pub psp_addr: [Option<u64>; 2],
 }
 
-/// Steps 5 to 7 on the executing thread: an AP takes its socket's PSP BAR,
-/// its errata, microcode and the BSP's settings ([`Ccx::early`],
-/// [`Ccx::ap_init`]); every thread its per-thread state
-/// ([`Ccx::all_threads`]). False if the AP's microcode load failed.
+/// The state every thread takes last ([`Ccx::all_threads`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ThreadSettings {
+    pub ccx: Ccx,
+    pub policy: Policy,
+    /// From [`power::wdt_setting`].
+    pub wdt: Option<Wdt>,
+}
+
+impl ThreadSettings {
+    /// On the executing thread.
+    pub fn apply<M: MsrAccess + ?Sized>(&self, cpu: &M) {
+        let thread = Thread::current(self.ccx.silicon(), cpu);
+        self.ccx.all_threads(cpu, &thread, &self.policy, self.wdt);
+    }
+}
+
+/// Steps 5 to 7 on the executing thread: [`start_thread`], then the
+/// [`ThreadSettings`]. False if the AP's microcode load failed.
 pub fn thread_init<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
+    let ok = start_thread(threads, cpu);
+    threads.settings.apply(cpu);
+    ok
+}
+
+/// Steps 5 and 6 on the executing thread: an AP takes its socket's PSP BAR,
+/// its errata, microcode and the BSP's settings ([`Ccx::early`],
+/// [`Ccx::ap_init`]). A SoC whose SMU calibrates the cores before their
+/// C-states and P-states exist runs [`ThreadSettings::apply`] after that.
+/// False if the AP's microcode load failed.
+pub fn start_thread<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
     use tock_registers::interfaces::Writeable;
-    let thread = Thread::current(threads.ccx.silicon(), cpu);
+    let settings = &threads.settings;
+    let thread = Thread::current(settings.ccx.silicon(), cpu);
     let mut ok = true;
     if !thread.bsp {
         // APs only (PSP_APOB §3.2, threads ≠ 0): the BSP wrote its PSP_ADDR
@@ -263,21 +289,18 @@ pub fn thread_init<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
                 reg.set(bar);
             }
         }
-        threads.ccx.early(cpu, &thread);
+        settings.ccx.early(cpu, &thread);
         let inputs = ApInputs {
             microcode: threads.microcode,
-            wdt: threads.wdt,
-            wdt_severity: threads.wdt_severity,
+            wdt: settings.wdt,
+            wdt_severity: settings.policy.wdt_severity,
             cac_weights: &threads.cac,
             rmp: None,
         };
         // SAFETY: ring 0 with caching enabled; the BSP's patch is identity
         // mapped and stays reserved.
-        ok = unsafe { threads.ccx.ap_init(cpu, &thread, &inputs) }.is_ok();
+        ok = unsafe { settings.ccx.ap_init(cpu, &thread, &inputs) }.is_ok();
     }
-    threads
-        .ccx
-        .all_threads(cpu, &thread, &threads.policy, threads.wdt);
     ok
 }
 
@@ -285,6 +308,27 @@ pub fn thread_init<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
 mod tests {
     use super::*;
     use fstart_arch::x86::cpu::msr::testing::MsrSpace;
+
+    /// AmdCcxZen3Dxe 0x1f51: only the BSP looks at the DF's watchdog; the
+    /// settings 09h and 4Bh are MSI's on a 5950X.
+    #[test]
+    fn a_vermeer_ap_keeps_the_requested_watchdog() {
+        let id = Identity::from_signature(0x00A2_0F10).unwrap();
+        let ccx = Ccx::new(id, ApicMode::XApic, TablePolicy::default()).unwrap();
+        let policy = Policy::default();
+        let adjusted = Some(Wdt {
+            time_base: 1,
+            count_sel: 9,
+        });
+        let written = |bsp| {
+            let cpu = MsrSpace::new([]);
+            let thread = Thread::new(Silicon::Vmr, 2, true, bsp);
+            ccx.all_threads(&cpu, &thread, &policy, adjusted);
+            cpu.into_inner().get(super::super::msr::CPU_WDT_CFG.index()) & 0x7f
+        };
+        assert_eq!(written(false), 0x09);
+        assert_eq!(written(true), 0x4b);
+    }
 
     #[test]
     fn rome_ap_start() {

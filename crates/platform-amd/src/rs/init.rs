@@ -503,7 +503,7 @@ impl<V: Variant> Init for Rs<V> {
             Some(patch) => fstart_log::info!("rs: microcode patch {:#x}", patch.revision()),
             None => fstart_log::warn!("rs: no microcode patch for this CPU"),
         }
-        Ok(Fam17hCpu::multi_socket(
+        Ok(Fam17hCpu::ccx_sequence(
             V::NAME,
             cpu::Threads {
                 name: brand::read(&smu_of::<V>(state, 0, ctx.clock), brand::GET_NAME_STRING),

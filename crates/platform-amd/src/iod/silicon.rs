@@ -6,25 +6,22 @@
 //! `V::SILICON`, which a board that carries one of the two SoCs links
 //! only one side of.
 extern crate alloc;
+use super::cores::{Cores, apic_ids, socket_bus, socket_buses, socket_memory};
+use super::cppc;
 use crate::memory::dma_alloc;
-use crate::sp3::silicon::cpu::{release_all, this_thread};
-use crate::sp3::silicon::hw::{Pci, Tsc, msr, secondary_fch};
-use crate::sp3::silicon::hw::{SMU_TIMEOUT_US, primary_fch};
-use crate::sp3::silicon::steps::*;
+use crate::silicon::cpu::this_thread;
+use crate::silicon::hw::{Pci, Smu, msr, secondary_fch};
+use crate::silicon::hw::{SMU_TIMEOUT_US, primary_fch};
+use crate::silicon::{Step, trained};
+use crate::sp3::silicon::steps::{Ctx, NumaPlan, set_fch_ioapic_id};
 use alloc::vec::Vec;
 use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_arch::x86::mp::MpHandle;
 use fstart_driver_amd::apob::ccx::{CoreMap, core_map};
 use fstart_driver_amd::apob::phy::phy_override;
-use fstart_driver_amd::ccx::init::Ccx;
 use fstart_driver_amd::ccx::init::Threads;
-use fstart_driver_amd::ccx::microcode;
-use fstart_driver_amd::ccx::release::{self, Launch};
-use fstart_driver_amd::ccx::topology::{ApicLayout, Location};
-use fstart_driver_amd::ccx::x2apic::{self, ApicMode};
-use fstart_driver_amd::ccx::{brand, mca, pm as power, security};
+use fstart_driver_amd::ccx::topology::ApicLayout;
 use fstart_driver_amd::cpu;
-use fstart_driver_amd::df::regs;
 use fstart_driver_amd::df::topology::MAX_ROOT_BRIDGES;
 use fstart_driver_amd::df::v3::{Df3, SocketMemory};
 use fstart_driver_amd::dxio;
@@ -41,92 +38,25 @@ use fstart_driver_amd::nbio::iohc::DramTops;
 use fstart_driver_amd::nbio::iohc::PSP_BAR_SIZE as BAR_SIZE;
 use fstart_driver_amd::nbio::{Nbio, iommu, ssp as nbio_ssp};
 use fstart_driver_amd::smn::Smn;
-use fstart_driver_amd::smu::Smu as SmuMailbox;
 use fstart_driver_amd::smu::v11::{self, CcxDonePolicy, FeaturePolicy, Sp3Workarounds};
 use fstart_driver_amd::window::Window;
 use tock_registers::interfaces::Readable;
 use tock_registers::interfaces::Writeable;
 use zerocopy::IntoBytes;
 pub type DfVersion = Df3;
-/// SMU V11 mailbox of one socket.
-pub type Smu = SmuMailbox<Pci, Tsc>;
+/// UMC channels of a socket.
+const CHANNELS: u8 = 8;
+
 /// The per-socket silicon handles the later steps use (Rome and Milan).
 /// Opaque outside this crate.
 pub struct Silicon {
     /// Every present NBIO, physical order (= `Topology::root_bridges`).
     pub nbios: heapless::Vec<Nbio<Pci>, MAX_ROOT_BRIDGES>,
     pub smus: heapless::Vec<Smu, 2>,
-    /// APOB 3/3 core map per socket.
-    pub maps: heapless::Vec<CoreMap, 2>,
-    /// The threads MP brings up, the order the SMU releases them in and
-    /// each socket's SMN, once the CPU driver is made.
-    threads: u16,
-    order: heapless::Vec<Launch, { release::MAX_THREADS }>,
-    smns: heapless::Vec<Smn<Pci>, 2>,
-    cac: power::CacWeights,
+    pub cores: Cores,
 }
 const NBIO_SMU_BAR: u64 = 1 << 20;
 const IOAPIC_BAR: u64 = 0x1000;
-
-/// Every socket's first root bus ([`socket_bus`]), indexed by socket.
-fn socket_buses(ctx: &Ctx) -> Result<[u8; 2], &'static str> {
-    let mut buses = [0; 2];
-    for socket in 0..ctx.topology.sockets.min(2) {
-        buses[usize::from(socket)] = socket_bus(ctx, socket)?;
-    }
-    Ok(buses)
-}
-
-/// Socket `socket`'s first root bus: its IOD's SMN and SMU.
-fn socket_bus(ctx: &Ctx, socket: u8) -> Result<u8, &'static str> {
-    ctx.topology
-        .root_bridges
-        .iter()
-        .filter(|rb| rb.socket == socket)
-        .map(|rb| rb.bus_base)
-        .min()
-        .step("socket root bus")
-}
-
-/// The UMC channels with DIMMs, from the APOB SPD copy (the AGESA memory
-/// info PPI the scrubber setup reads, SOC_DF §3.6).
-fn socket_memory(ctx: &Ctx, socket: u8) -> SocketMemory {
-    let present = fstart_driver_amd::apob::mem::spd(&ctx.apob, socket, 0)
-        .map(|t| {
-            t.dimms()
-                .filter(|(_, _, r)| r.present())
-                .fold(0u16, |m, (c, _, _)| m | 1 << c)
-        })
-        .unwrap_or(0);
-    SocketMemory {
-        channels: 8,
-        present,
-    }
-}
-
-/// The APIC IDs of a socket's threads from its core map (logical CCD /
-/// complex / core positions, CCX §3.7), for the PPTable CPPC map.
-fn apic_ids(generation: cpu::Silicon, socket: u8, map: &CoreMap) -> impl Iterator<Item = u16> + '_ {
-    let smt = map.cores().next().is_some_and(|(_, _, c)| c.threads[1]);
-    let layout = ApicLayout::new(generation, smt);
-    map.ccds.iter().enumerate().flat_map(move |(d, ccd)| {
-        ccd.ccxs.iter().enumerate().flat_map(move |(x, ccx)| {
-            ccx.cores.iter().enumerate().flat_map(move |(c, core)| {
-                (0..2u8)
-                    .filter(move |&t| core.threads[usize::from(t)])
-                    .map(move |t| {
-                        layout.encode(Location {
-                            socket,
-                            die: d as u8,
-                            ccx: x as u8,
-                            core: c as u8,
-                            thread: t,
-                        }) as u16
-                    })
-            })
-        })
-    })
-}
 
 /// Start the SMU hotplug firmware for the board's I2C-signaled slots and
 /// release every hotplug port to train (Oxide `zen_fabric_pcie_hotplug_init`,
@@ -186,107 +116,10 @@ async fn hotplug<V: super::Variant>(
     Ok(())
 }
 
-/// CPPC as AmdAcpiDxe and the CCX PCCT service set it up after CCX done:
-/// query each socket's SMU (`CppcGetInfo`); initialize one 64 KiB PCC
-/// region per enabled controller with its own signature, doorbell and local
-/// PPTable slot map. One aligned MTRR extent makes every region uncached
-/// on all threads. A failed controller is not advertised.
-fn cppc<V: super::Variant>(
-    ctx: &Ctx,
-    si: &Silicon,
-    mp: &MpHandle,
-) -> Result<Vec<Cppc>, &'static str> {
-    use fstart_arch::x86::mtrr;
-    use fstart_driver_amd::smu::v11::cppc::{REGION_SIZE, signature};
-
-    let generation = V::SILICON;
-    if !FeaturePolicy::default().cppc {
-        return Ok(Vec::new());
-    }
-    // A socket's SMU serves only that socket's PPTable CPPC map. Never
-    // append another socket's CPUs to a region initialized only by SMU0.
-    let controllers: Vec<_> = si
-        .smus
-        .iter()
-        .enumerate()
-        .filter_map(|(socket, smu)| {
-            let info = v11::cppc_info(smu).ok()?;
-            if !info.enabled() {
-                return None;
-            }
-            let map = si.maps.get(socket)?;
-            let bar = si
-                .nbios
-                .iter()
-                .zip(&ctx.topology.root_bridges)
-                .filter(|(_, rb)| usize::from(rb.socket) == socket)
-                .find_map(|(nbio, _)| nbio.smu_bar())?;
-            Some((socket as u8, smu, map, bar, info))
-        })
-        .collect();
-    if controllers.is_empty() {
-        return Ok(Vec::new());
-    }
-    // Cover adjacent per-controller regions with one power-of-two MTRR,
-    // rather than consuming a variable MTRR for every socket.
-    let size = REGION_SIZE * controllers.len().next_power_of_two() as u64;
-    let index = (0..unsafe { mtrr::variable_count() })
-        .find(|&i| !mtrr::is_valid_mask(unsafe { mtrr::read_variable(i) }.1));
-    let Some(index) = index else {
-        fstart_log::warn!("cppc: no free variable MTRR");
-        return Ok(Vec::new());
-    };
-    let region = dma_alloc(size as usize, size as usize)?;
-    let base = region.as_ptr() as u64;
-    // SAFETY: all CPUs are firmware-owned and parked; this fresh allocation
-    // is reserved through handoff and aligned for the single MTRR extent.
-    let uncached = || unsafe {
-        fstart_arch::x86::writeback_invalidate_caches();
-        mtrr::disable_cache();
-        mtrr::set_variable(index, base, size, 0);
-        mtrr::enable_cache();
-    };
-    mp.scope(|s| s.broadcast(&uncached));
-    uncached();
-    let mut channels = Vec::new();
-    for (physical, (socket, smu, map, smu_bar, info)) in controllers.into_iter().enumerate() {
-        let base = base + physical as u64 * REGION_SIZE;
-        let subspace = channels.len() as u8;
-        // SAFETY: the header belongs to this fresh, uncached PCC region.
-        unsafe { fstart_core::mmio::write32(base as *mut u32, signature(subspace)) };
-        if v11::cppc_set_table(smu, base).is_err() {
-            fstart_log::warn!("cppc: socket {} table initialization failed", socket);
-            continue;
-        }
-        let (lowest_mhz, nominal_mhz) = v11::cppc_frequencies(smu, generation).unwrap_or((0, 0));
-        let slots = apic_ids(generation, socket, map).map(u32::from).collect();
-        fstart_log::info!(
-            "cppc: socket {} subspace {} PCC {:#x} MTRR {} revision {} mask {:#x} {}-{} MHz",
-            socket,
-            subspace,
-            base,
-            index,
-            info.revision,
-            info.supported,
-            lowest_mhz,
-            nominal_mhz
-        );
-        channels.push(Cppc {
-            base,
-            smu_bar,
-            info,
-            lowest_mhz,
-            nominal_mhz,
-            slots,
-        });
-    }
-    Ok(channels)
-}
-
 impl Silicon {
     pub fn df_init<V: super::Variant>(ctx: &mut Ctx) -> Result<(), &'static str> {
         let memory: heapless::Vec<SocketMemory, 2> = (0..ctx.topology.sockets)
-            .map(|s| socket_memory(ctx, s))
+            .map(|s| socket_memory(ctx, s, CHANNELS))
             .collect();
         match V::SILICON {
             cpu::Silicon::Ssp => fstart_driver_amd::df::ssp::init(
@@ -394,11 +227,7 @@ impl Silicon {
         Ok(Silicon {
             nbios,
             smus: heapless::Vec::new(),
-            maps: heapless::Vec::new(),
-            threads: 0,
-            order: heapless::Vec::new(),
-            smns: heapless::Vec::new(),
-            cac: power::CacWeights::new(),
+            cores: Cores::new(heapless::Vec::new()),
         })
     }
 
@@ -416,18 +245,18 @@ impl Silicon {
                 .with_timeout_us(SMU_TIMEOUT_US);
             let _ = si.smus.push(smu);
             let map = core_map(&ctx.apob, s).step("APOB core map")?;
-            let _ = si.maps.push(map);
+            let _ = si.cores.maps.push(map);
         }
-        if ctx.retained_locks {
+        if ctx.socket.retained_locks {
             fstart_log::info!(
                 "iod: SMU already initialized across CPU-only reset; skipping PPTable/workarounds"
             );
             si.nbios.iter().for_each(nbio_ssp::smu_syshub_bit11);
             return Ok(());
         }
-        let power = ctx.policy.power;
+        let power = ctx.socket.policy.power;
         for (s, smu) in si.smus.iter().enumerate() {
-            let ids: Vec<u16> = apic_ids(generation, s as u8, &si.maps[s]).collect();
+            let ids: Vec<u16> = apic_ids(generation, s as u8, &si.cores.maps[s]).collect();
             let table: &[u8] = match generation {
                 cpu::Silicon::Ssp => {
                     let t = v11::pptable::RomePpTable::new(&power, &ids);
@@ -457,7 +286,7 @@ impl Silicon {
         ctx: &mut Ctx,
         si: &Silicon,
     ) -> Result<(), &'static str> {
-        if ctx.retained_locks {
+        if ctx.socket.retained_locks {
             fstart_log::info!(
                 "iod: FCH secondaries/USB already initialized across CPU-only reset; skipping"
             );
@@ -469,8 +298,8 @@ impl Silicon {
             version,
             0,
             &si.smus[0],
-            &ctx.policy.usb[0],
-            ctx.resume,
+            &ctx.socket.policy.usb[0],
+            ctx.socket.resume,
         )
         .step("USB socket 0")?;
         if ctx.topology.sockets > 1 {
@@ -479,9 +308,9 @@ impl Silicon {
                 &fch1,
                 version,
                 &si.smus[1],
-                &ctx.policy.usb[1],
-                &ctx.policy.sata[1],
-                ctx.resume,
+                &ctx.socket.policy.usb[1],
+                &ctx.socket.policy.sata[1],
+                ctx.socket.resume,
             )
             .step("FCH socket 1")?;
         }
@@ -495,7 +324,7 @@ impl Silicon {
         si: &Silicon,
         engines: &heapless::Vec<Engine<'static>, MAX_ENGINES>,
     ) -> Result<(), &'static str> {
-        if ctx.retained_locks {
+        if ctx.socket.retained_locks {
             fstart_log::info!(
                 "iod: DXIO links already trained across CPU-only reset; skipping retraining"
             );
@@ -629,7 +458,7 @@ impl Silicon {
             }
             .get();
             for (s, smu) in dxio_smus.iter().enumerate() {
-                let ccd_mask = si.maps.get(s).map_or(0, CoreMap::ccd_mask);
+                let ccd_mask = si.cores.maps.get(s).map_or(0, CoreMap::ccd_mask);
                 let dxio = Dxio::new(smu, v11::msg::DXIO);
                 dxio::ports::xgmi_init(generation, &dxio, f1x330, ccd_mask, true)
                     .await
@@ -647,120 +476,54 @@ impl Silicon {
 
     /// SATA env per socket and socket-0 SMU `ResetCpuOnSyncFlood` (FCH_SP3 §3.1).
     pub fn fch_env<V: super::Variant>(ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
-        if !ctx.retained_locks
+        if !ctx.socket.retained_locks
             && v11::reset_cpu_on_sync_flood(&si.smus[0], V::SILICON, true).is_err()
         {
             fstart_log::warn!("sp3: SMU ResetCpuOnSyncFlood failed");
         }
-        if !ctx.retained_locks {
-            fch::huashan::usb::env(&ctx.fch, &ctx.policy.usb[0]);
+        if !ctx.socket.retained_locks {
+            fch::huashan::usb::env(&ctx.fch, &ctx.socket.policy.usb[0]);
         }
         let version = fch::Huashan::try_from(V::SILICON).step("FCH version")?;
-        if !fstart_driver_amd::fch::huashan::sata::env(&ctx.fch, version, &ctx.policy.sata[0]) {
+        let sata = &ctx.socket.policy.sata;
+        if !fstart_driver_amd::fch::huashan::sata::env(&ctx.fch, version, &sata[0]) {
             // Enclosure messages only drive LEDs; the controller stays usable.
             fstart_log::warn!("sp3: SATA socket 0 SGPIO messages timed out");
         }
         if ctx.topology.sockets > 1 {
             let fch1 = secondary_fch(socket_bus(ctx, 1)?, ctx.timer);
-            if !ctx.retained_locks {
-                fch::huashan::usb::env(&fch1, &ctx.policy.usb[1]);
+            if !ctx.socket.retained_locks {
+                fch::huashan::usb::env(&fch1, &ctx.socket.policy.usb[1]);
             }
-            if !fch::multi::huashan_socket1_env(&fch1, version, &ctx.policy.sata[1]) {
+            if !fch::multi::huashan_socket1_env(&fch1, version, &sata[1]) {
                 fstart_log::warn!("sp3: SATA socket 1 SGPIO messages timed out");
             }
         }
         Ok(())
     }
 
-    /// CCX on the BSP, SMU release of every thread through the reset vector,
-    /// CCX on every thread, then the BSP tail and CCX-done per socket
-    /// (CCX_SP3 §2, NBIO_SMU §3.8).
-    /// CCX on the BSP and the driver every thread runs, with the patches
-    /// of `microcode`; the order the threads are released in.
+    /// CCX on the BSP and the driver every thread runs ([`Cores::driver`]);
+    /// each socket's PSP BAR is IOHC0's.
     pub fn cpu_driver<V: super::Variant>(
         ctx: &mut Ctx,
         si: &mut Silicon,
         microcode: Option<&'static [u8]>,
     ) -> Result<Threads, &'static str> {
-        let generation = V::SILICON;
-        let policy = ctx.policy.ccx;
-        let threads: usize = si.maps.iter().map(CoreMap::threads).sum();
-        let decision = x2apic::decide(generation, policy.apic, threads);
-        if decision.downcore_to_7 {
-            fstart_log::error!("sp3: {} threads require downcoring", threads as u32);
-            return Err("APIC mode");
-        }
-        if decision.mode == ApicMode::X2Apic && !fstart_arch::x86::lapic::Lapic::enable_x2apic() {
-            return Err("x2APIC");
-        }
-        let ccx = Ccx::new(ctx.identity, decision.mode, policy.table).step("CCX")?;
-        let cpu = msr();
-        let bsp = this_thread(generation);
-        ccx.run_tables(&cpu, &bsp);
-        brand::write(&cpu, &brand::read(&si.smus[0], brand::message(generation)));
-        let candidates = microcode_candidates(microcode);
-        let patch = microcode::select(ctx.identity.signature, candidates.iter().copied());
-        match &patch {
-            Some(p) => {
-                // SAFETY: ring 0 with caching enabled; the FFS copy of the
-                // patch is identity mapped and stays reserved.
-                unsafe { ccx.load_microcode(&cpu, &bsp, p) }.step("microcode")?;
-                fstart_log::info!("sp3: microcode patch {:#x}", p.revision());
-            }
-            None => fstart_log::warn!("sp3: no microcode patch for this CPU"),
-        }
-        ccx.early(&cpu, &bsp);
-        // SAFETY: DfGlobalCtrl of node 0, read only.
-        let df_global = unsafe { ctx.df.node(0, regs::GLOBAL_CTRL) }.get();
-        let wdt = policy
-            .wdt
-            .and_then(|w| power::wdt_setting(generation, w, df_global));
-        let cac = power::read_cac_weights(generation, &si.smus[0]).step("CAC weights")?;
-        let order = release::sp3_order(&si.maps).step("thread release order")?;
-
         let mut psp_addr = [None; 2];
         for (i, rb) in ctx.topology.root_bridges.iter().enumerate() {
             if rb.index == 0 {
                 psp_addr[usize::from(rb.socket & 1)] = si.nbios[i].psp_bar();
             }
         }
-        let driver = Threads {
-            ccx,
-            policy,
-            microcode: patch,
-            wdt,
-            wdt_severity: policy.wdt_severity,
-            cac: cac.clone(),
-            psp_addr,
-        };
-        let buses = socket_buses(ctx)?;
-        let smns: heapless::Vec<Smn<Pci>, 2> = (0..ctx.topology.sockets)
-            // SAFETY: the BSP owns this bus's SMN index/data pair during init.
-            .map(|s| unsafe { Smn::on_bus(ctx.pci, buses[usize::from(s)]) })
-            .collect();
-        // SMEE on the BSP before the APs copy its SYSCFG (the donor's order):
-        // set afterwards, the APs disagree and the OS clears SME/SEV per CPU.
-        security::set_smee(&cpu, policy.smee);
-        si.threads = threads as u16;
-        si.order = order;
-        si.smns = smns;
-        si.cac = cac;
-        Ok(driver)
+        si.cores.driver::<V, _>(ctx, &si.smus, psp_addr, microcode)
     }
 
     pub fn threads(si: &Silicon) -> u16 {
-        si.threads
+        si.cores.threads()
     }
 
     pub fn release_aps<V: super::Variant>(_ctx: &Ctx, si: &Silicon, aps: u16) -> Result<(), u32> {
-        let generation = V::SILICON;
-        if usize::from(aps) != si.order.len() {
-            return Err(0);
-        }
-        release_all(&si.order, |l: &Launch| {
-            let s = usize::from(l.socket);
-            release::launch(&si.smns[s], &si.smus[s], l, generation)
-        })
+        si.cores.release::<V>(&si.smus, aps)
     }
 
     /// Every thread ran its CCX steps: the BSP's last ones, then the SMU's
@@ -772,14 +535,9 @@ impl Silicon {
         apic_ids: &[u32],
     ) -> Result<(), &'static str> {
         let generation = V::SILICON;
-        let cpu = msr();
-        let bsp = this_thread(generation);
-        let cac = si.cac.clone();
-        mca::init(&cpu, &bsp);
-        power::write_cac_weights(&cpu, &cac);
-
+        si.cores.finish_bsp::<V>();
         ctx.apic_ids = apic_ids.to_vec();
-        if !ctx.retained_locks {
+        if !ctx.socket.retained_locks {
             let rev = ctx.identity.revision;
             // Keep CC6 disabled until boot-time calibration finishes. Milan's early
             // CC6 PPI belongs to the topology-change reset path, not normal boot.
@@ -802,9 +560,7 @@ impl Silicon {
                 "iod: SMU CCX completion already done across CPU-only reset; skipping"
             );
         }
-        {
-            ctx.cppc = cppc::<V>(ctx, si, mp)?;
-        }
+        ctx.cppc = cppc::publish::<V, _>(ctx, &si.smus, &si.nbios, &si.cores.maps, mp)?;
         Ok(())
     }
 
@@ -839,12 +595,12 @@ impl Silicon {
     /// SATA late tasks of both sockets (FCH_SP3 §2.3); Milan asks SMM for the PSP
     /// FCH lock (SW SMI D2) when the handler is installed.
     pub fn fch_late<V: super::Variant>(ctx: &Ctx, _si: &Silicon) -> Result<(), &'static str> {
-        fstart_driver_amd::fch::huashan::sata::late(&ctx.fch, &ctx.policy.sata[0]);
+        fstart_driver_amd::fch::huashan::sata::late(&ctx.fch, &ctx.socket.policy.sata[0]);
         if ctx.topology.sockets > 1 {
             let fch1 = secondary_fch(socket_bus(ctx, 1)?, ctx.timer);
-            fstart_driver_amd::fch::huashan::sata::late(&fch1, &ctx.policy.sata[1]);
+            fstart_driver_amd::fch::huashan::sata::late(&fch1, &ctx.socket.policy.sata[1]);
         }
-        if V::SILICON == cpu::Silicon::Gn && ctx.smm_installed {
+        if V::SILICON == cpu::Silicon::Gn && ctx.socket.smm_installed {
             fstart_driver_amd::fch::huashan::smm::request_fch_lock(&ctx.fch);
         }
         Ok(())
@@ -907,6 +663,7 @@ impl Silicon {
             .map(|&id| {
                 let at = layout.decode(id);
                 let ccd = si
+                    .cores
                     .maps
                     .get(usize::from(at.socket))
                     .and_then(|m| m.ccds.get(usize::from(at.die)))

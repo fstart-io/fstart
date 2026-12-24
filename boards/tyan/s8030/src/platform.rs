@@ -11,7 +11,7 @@ use fstart_driver_amd::fch::gpio::Pad;
 use fstart_driver_uart::ns16550::Ns16550Config;
 use fstart_platform_amd::board::SocId;
 use fstart_platform_amd::smm::{SleepNotify, ras};
-use fstart_platform_amd::sp3::board::{self, BoardError, Gpio, Policy};
+use fstart_platform_amd::sp3::board::{self, BoardError, Gpio, Policy, SocketPolicy};
 
 use crate::dxio::{Detected, M2Mode, Options};
 use fstart_platform_amd::sp3::silicon::Generation;
@@ -83,17 +83,21 @@ pub const CONSOLE: Ns16550Config = bmc::CONSOLE;
 /// The silicon policy for `generation`.
 pub fn policy(generation: Generation) -> Policy {
     Policy {
-        df: policy::df(),
-        nbio: policy::nbio(),
-        power: policy::power(),
-        ccx: policy::ccx(),
-        fch_env: policy::fch_env(generation),
-        sata: [
-            fstart_driver_amd::fch::huashan::sata::SataPolicy::socket0(),
-            fstart_driver_amd::fch::huashan::sata::SataPolicy::socket1(),
-        ],
-        usb: [policy::usb(generation, 0), policy::usb(generation, 1)],
-        dxio: policy::dxio(generation),
+        silicon: fstart_platform_amd::silicon::Policy {
+            df: policy::df(),
+            nbio: policy::nbio(),
+            ccx: policy::ccx(),
+            dxio: policy::dxio(generation),
+        },
+        socket: SocketPolicy {
+            power: policy::power(),
+            fch_env: policy::fch_env(generation),
+            sata: [
+                fstart_driver_amd::fch::huashan::sata::SataPolicy::socket0(),
+                fstart_driver_amd::fch::huashan::sata::SataPolicy::socket1(),
+            ],
+            usb: [policy::usb(generation, 0), policy::usb(generation, 1)],
+        },
     }
 }
 

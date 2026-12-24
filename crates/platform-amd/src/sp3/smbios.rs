@@ -34,7 +34,7 @@ pub(crate) fn install(
     use fstart_driver_amd::ccx::topology::ApicLayout;
 
     let soc = ctx.soc;
-    let smt = crate::sp3::silicon::cpu::this_thread(soc.generation).smt();
+    let smt = crate::silicon::cpu::this_thread(soc.generation).smt();
     let layout = ApicLayout::new(soc.generation, smt);
     let map = sysmap::system_memory_map(&soc.apob).or_halt("SMBIOS memory map");
     let regions = dram_ranges(

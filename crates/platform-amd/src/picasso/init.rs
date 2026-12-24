@@ -474,6 +474,8 @@ fn fch_init(
 }
 
 impl DieInit for Picasso {
+    type Smm = ();
+
     fn smi(_: &Ctx<'_, Self>, _: &State) -> smi::Config {
         smi::Config {
             ports: sandstone::ACPI_PORTS,
@@ -485,10 +487,15 @@ impl DieInit for Picasso {
         }
     }
 
+    fn smm(_: &State) -> Result<(), &'static str> {
+        Ok(())
+    }
+
     fn smm_installed(
         ctx: &Ctx<'_, Self>,
         state: &mut State,
         tseg: &InstalledTseg,
+        (): &(),
     ) -> Result<(), &'static str> {
         state.psp = psp::boot::notify_smm(
             nbio::PSP_MMIO_BASE,

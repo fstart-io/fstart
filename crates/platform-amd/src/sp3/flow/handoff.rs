@@ -13,7 +13,7 @@ use super::{Ctx, OrHalt};
 pub(crate) fn acpi(
     ctx: &Ctx<'_>,
     numa_plan: Option<crate::sp3::silicon::steps::NumaPlan>,
-    nbios: &[fstart_driver_amd::nbio::Nbio<crate::sp3::silicon::hw::Pci>],
+    nbios: &[fstart_driver_amd::nbio::Nbio<crate::silicon::hw::Pci>],
     pci: &fstart_pci::PciEcam,
     board: &crate::acpi::Board,
     facts: &crate::board::Facts,
@@ -25,19 +25,7 @@ pub(crate) fn acpi(
     use fstart_driver_amd::nbio::ioapic::fch_ioapic_id;
 
     // Naples has no CPPC through the SMU.
-    let cppc: Vec<_> = ctx
-        .soc
-        .cppc
-        .iter()
-        .map(|c| crate::sp3::acpi::cppc::Channel {
-            info: c.info,
-            base: c.base,
-            smu_bar: c.smu_bar,
-            lowest_mhz: c.lowest_mhz,
-            nominal_mhz: c.nominal_mhz,
-            slots: &c.slots,
-        })
-        .collect();
+    let cppc = &ctx.soc.cppc;
     let cpus: Vec<Cpu> = ctx
         .soc
         .apic_ids
@@ -49,7 +37,7 @@ pub(crate) fn acpi(
                 .as_ref()
                 .and_then(|n| n.cpus.get(i).copied())
                 .unwrap_or(0),
-            aml: crate::sp3::acpi::cppc::cpc(&cppc, apic_id).or_halt("ACPI tables"),
+            aml: crate::iod::cppc::cpc(cppc, apic_id).or_halt("ACPI tables"),
         })
         .collect();
     let root_bridges: Vec<RootBridgeAcpi<'_>> = ctx
@@ -79,8 +67,7 @@ pub(crate) fn acpi(
             iommu_host: None,
         })
         .collect();
-    let threads_per_core =
-        1 + crate::sp3::silicon::cpu::this_thread(ctx.soc.generation).smt() as u8;
+    let threads_per_core = 1 + crate::silicon::cpu::this_thread(ctx.soc.generation).smt() as u8;
     let (domains, memory): (Vec<acpi::Domain>, Vec<acpi::MemoryAffinity>) = numa_plan
         .as_ref()
         .map(|p| {
@@ -126,7 +113,7 @@ pub(crate) fn acpi(
         }
     };
     // EINJ, then the PCCT of the SMU-served CPPC.
-    let pcct = crate::sp3::acpi::cppc::pcct(&cppc);
+    let pcct = crate::iod::cppc::pcct(cppc);
     let tables: Vec<Vec<u8>> = einj_supported
         .then(einj::table)
         .into_iter()

@@ -3,9 +3,12 @@
 //! it and SMM locked, then the SoC's SMI sources enabled
 //! ([`fstart_arch::x86::cpu::amd::smm::SmiControl`]).
 use fstart_arch::x86::{
+    cpu::amd::msr::{HWCR, Hwcr},
     cpu::amd::smm::{AmdSmm, InstalledTseg},
+    cpu::msr::{MsrAccess, NativeMsr},
     mp::MpHandle,
 };
+use tock_registers::interfaces::ReadWriteable;
 
 /// Install the board's SMM handler in the TSEG at `base`, with `smi` as
 /// the owner of the SMI sources; `name` is the log prefix.
@@ -28,4 +31,16 @@ pub fn install(
             fstart_log::error!("{}: SMM: {}", name, error);
             "SMM installation"
         })
+}
+
+/// Lock every CPU's SMM_BASE where [`install`] put it. For the SoCs whose
+/// cores have HWCR.SmmBaseLock: Matisse, Vermeer and Phoenix.
+pub fn lock_bases(mp: &MpHandle) {
+    mp.scope(|scope| {
+        scope.scatter(&|_| {
+            // SAFETY: ring 0; HWCR is one of every AMD64 CPU's MSRs.
+            let cpu = unsafe { NativeMsr::new() };
+            cpu.reg(HWCR).modify(Hwcr::SMM_BASE_LOCK::SET);
+        })
+    });
 }

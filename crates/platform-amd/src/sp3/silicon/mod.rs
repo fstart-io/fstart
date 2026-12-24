@@ -196,8 +196,6 @@ mod tests {
     }
 }
 
-pub mod cpu;
 pub mod hw;
 pub mod steps;
-pub use steps::Cppc;
-pub use steps::{Ctx, NonPci, NumaPlan, Policy};
+pub use steps::{Ctx, NumaPlan, Policy, Socket, SocketPolicy};

@@ -12,7 +12,7 @@ extern crate alloc;
 
 use fstart_driver_amd::fch::gpio::Pad;
 
-pub use crate::sp3::silicon::Policy;
+pub use crate::sp3::silicon::{Policy, SocketPolicy};
 
 /// Knobs of the silicon [`Policy`] a board can offer in
 /// [`Config::options`].
@@ -31,8 +31,8 @@ pub mod knob {
             help: "What the system does when AC power returns.",
             kind: Kind::Enum(PowerFailState::CHOICES),
         },
-        |p| p.fch_env.power_fail.option(),
-        |p, v| p.fch_env.power_fail = PowerFailState::from_option(v),
+        |p| p.socket.fch_env.power_fail.option(),
+        |p, v| p.socket.fch_env.power_fail = PowerFailState::from_option(v),
     );
 }
 
@@ -59,7 +59,7 @@ pub enum BoardError {
 /// A board's configuration of the socket's SoCs: its silicon policy, and
 /// the knobs of it the user may override (`fstart_options`). The flow
 /// applies them when it has the console, after the FCH reset tasks: a knob
-/// may change any policy but [`Policy::sata`], which the reset tasks
+/// may change any policy but its SATA, which the reset tasks
 /// already used. Board knobs outside the policy go through
 /// `Stage::resolve_options`.
 pub struct Config {

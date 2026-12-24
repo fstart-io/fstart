@@ -14,11 +14,8 @@ use fstart_driver_amd::fch::spi::{Extent, Rpmc, SpiMode};
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhoenixSmm {
-    /// Die 0's PSP BAR, below 4 GiB.
-    pub psp_bar: u32,
-    /// Where the handler reports `SmmInfo` ([`crate::smm::status`]): a word in
-    /// the firmware's reserved DRAM below 4 GiB.
-    pub smm_info: u64,
+    /// Die 0's PSP.
+    pub psp: crate::smm::PspLink,
     /// `PSP_NVRAM` from the PSP directory, empty if absent.
     pub nvram: Extent,
     /// `PSP_RPMC_NVRAM` from the PSP directory, empty if absent. The PSP
@@ -54,8 +51,7 @@ pub use handler::{handle, handle_with_acpi};
 #[cfg(feature = "smm")]
 mod handler {
     use super::{Extent, PhoenixSmm, Rpmc, SpiMode};
-    use crate::smm::{Ecam, SmmConfig, SmmContext, SmmFch, psp as smm_psp, sw};
-    use fstart_core::mmio::write32;
+    use crate::smm::{Ecam, PspLink, SmmConfig, SmmContext, SmmFch, psp as smm_psp, sw};
     use fstart_driver_amd::ccx::tsc::Tsc;
     use fstart_driver_amd::fch::FchHw;
     use fstart_driver_amd::fch::smi::{self, Pending, source};
@@ -66,7 +62,6 @@ mod handler {
     use fstart_driver_amd::fch::sx;
     use fstart_driver_amd::psp::Variant;
     use fstart_driver_amd::psp::command::SmmInfo;
-    use fstart_driver_amd::psp::mailbox::{Mailbox, MmioTransport};
     use fstart_driver_amd::psp::p2c::{self, SpiNv, SpiTarget};
     use fstart_driver_amd::smu::Smu;
 
@@ -117,7 +112,7 @@ mod handler {
         fn command(&self, command: u8) {
             let fch = &self.config.fch;
             if command == sw::PSP_SMM_INFO {
-                register_psp(&self.config.soc, &self.fch.timer);
+                register_psp(&self.config.soc.psp, &self.fch.timer);
             } else if command == fch.acpi_enable || command == fch.acpi_disable {
                 let enable = command == fch.acpi_enable;
                 if enable {
@@ -274,14 +269,9 @@ mod handler {
     }
 
     #[inline(never)]
-    fn register_psp(config: &PhoenixSmm, timer: &Tsc) {
-        // SAFETY: die 0's PSP BAR mapped below 4 GiB during early init.
-        let mailbox = Mailbox::new(
-            unsafe { MmioTransport::new(config.psp_bar.into()) },
-            Variant::Gn,
-        )
-        .with_flags(crate::phoenix::PSP_FLAGS);
-        let Some(registered) = smm_psp::register(&mailbox, timer, |info| {
+    fn register_psp(link: &PspLink, timer: &Tsc) {
+        let mailbox = (link.mailbox(Variant::Gn)).with_flags(crate::phoenix::PSP_FLAGS);
+        link.answer_registration(&mailbox, timer, |info| {
             // The P2C mailbox reads ready in DRAM before the PSP learns
             // where it is.
             // SAFETY: SMM, ring 0, caching on.
@@ -290,15 +280,6 @@ mod handler {
                 reserved: Default::default(),
                 ..info
             }
-        }) else {
-            return;
-        };
-        // SAFETY: reserved firmware DRAM word written only by this handler.
-        unsafe {
-            write32(
-                config.smm_info as *mut u32,
-                crate::smm::status::of(registered),
-            );
-        }
+        });
     }
 }

@@ -2,7 +2,7 @@
 //! which the reset image routes to the arch crate's SIPI trampoline
 //! (`entry::ApRoute`); every thread then runs the CCX per-thread steps
 //! (CCX §3.7, CCX_SP3 §2 steps 5–7) through the driver's CPU driver
-//! (`ccx::mp::Fam17hCpu::multi_socket`). This module supplies the release
+//! (`ccx::mp::Fam17hCpu::ccx_sequence`). This module supplies the release
 //! ([`release_all`]).
 
 use fstart_driver_amd::ccx::release::{Launch, ReleaseError};

@@ -4,7 +4,7 @@
 
 extern crate alloc;
 
-use crate::sp3::silicon::hw::{PrimaryFch, msr, post};
+use crate::silicon::hw::{PrimaryFch, msr, post};
 use crate::sp3::silicon::{self, Generation};
 use fstart_amdfw_format::anchor::FlashAnchor;
 use fstart_amdfw_format::directory::{BiosEntry, Levels, bios};
