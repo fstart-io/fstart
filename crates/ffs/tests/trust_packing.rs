@@ -194,6 +194,55 @@ fn compressed_locator_is_a_packaging_error_not_an_iteration_fallback() {
     assert!(error.contains("compressed file 'main' contains a mutable locator"));
 }
 
+/// RO starts a compressed stage from a slot and says where its files are, so
+/// that stage keeps an unpatched locator. A patched one is stale. RO refuses
+/// a stage that another codec or a larger workspace would have to decode.
+#[test]
+fn a_slot_stage_may_be_compressed_and_must_fit_ros_loader() {
+    use fstart_ffs::root::{Root, StageContract, StageStart};
+    let (mut config, signer) = config(1);
+    let root_config = BootRootConfig {
+        bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
+        root_at_start: true,
+        ..Default::default()
+    };
+    let mut put = |locator: LocatorBlock, root: &BootRootConfig| {
+        let InputRegion::Container { files, .. } = &mut config.regions[0] else {
+            unreachable!()
+        };
+        locator.write_to(&mut files[1].segments[0].data[512..512 + LOCATOR_SIZE]);
+        let sign = |b: &[u8]| Ok(sign(&signer, b));
+        build_image_with_root(&config, root, &sign)
+    };
+    let mut stale = LocatorBlock::placeholder();
+    stale.total_image_size.set(1);
+    assert!(put(stale, &root_config).is_err());
+    let elsewhere = BootRootConfig::default();
+    assert!(put(LocatorBlock::placeholder(), &elsewhere).is_err());
+
+    let built = put(LocatorBlock::placeholder(), &root_config).unwrap();
+    let root = Root::parse(&built.image[..ROOT_SIZE]).unwrap();
+    let stage = root.descriptors[0].unwrap();
+    assert_eq!(stage.compression, Compression::Lz4);
+    let admits = |load_addr, compression, workspace| {
+        let start = StageStart::Loaded {
+            compression,
+            workspace,
+        };
+        let contract = StageContract {
+            load_addr,
+            capacity: stage.loaded_size,
+            start,
+        };
+        contract.mainstage(&root).is_some()
+    };
+    let (at, needed) = (stage.load_addr, stage.scratch_size);
+    assert!(admits(at, Compression::Lz4, needed));
+    assert!(!admits(at, Compression::Lz4, needed - 1));
+    assert!(!admits(at, Compression::Lzma, needed));
+    assert!(!admits(at + 0x1000, Compression::Lz4, needed));
+}
+
 fn verification_key(id: u8, key: &SigningKey) -> VerificationKey {
     let point = key.verifying_key().to_sec1_point(false);
     VerificationKey::ecdsa_p384(id, point.as_bytes()[1..].try_into().unwrap())

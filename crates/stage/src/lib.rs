@@ -10,6 +10,8 @@
 // the host's allocator; host tests exercise the heap.
 #[cfg(all(feature = "runtime", feature = "alloc", any(target_os = "none", test)))]
 mod alloc;
+#[cfg(all(feature = "runtime", feature = "alloc", target_os = "none"))]
+pub use alloc::started as heap_started;
 // Cargo cannot select the allocator's crates on that condition, only on the
 // `alloc` feature.
 #[cfg(all(

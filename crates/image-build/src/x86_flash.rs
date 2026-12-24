@@ -135,6 +135,20 @@ impl X86SlotLayout {
     }
 }
 
+impl SlotLayoutKind {
+    /// The `--option layout=` value; a build without one is plain.
+    pub fn from_option(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("plain") => Ok(Self::Plain),
+            Some("ro-a") => Ok(Self::RoA),
+            Some("ro-a-b") => Ok(Self::RoAB),
+            Some(other) => Err(format!(
+                "unknown layout '{other}'; expected plain, ro-a or ro-a-b"
+            )),
+        }
+    }
+}
+
 /// Computed slot and RO FFS geometry for one flash size and layout kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComputedFlashLayout {
@@ -144,7 +158,8 @@ pub struct ComputedFlashLayout {
 }
 
 /// Compute equal 4 KiB-aligned regions for `kind` inside a `flash_size`-byte
-/// flash whose top `prolog_size` bytes hold the RO reset prolog.
+/// flash whose top `prolog_size` bytes hold RO's reset code (and what else the
+/// platform keeps up there).
 ///
 /// Places `SLOT_STATE_0/1` after the platform's reserved prefix, `RW_A` (and `RW_B`)
 /// immediately after the journal, and RO's FFS contiguously below the prolog so

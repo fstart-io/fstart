@@ -142,6 +142,20 @@ fn start_tcg(
     Ok(true)
 }
 
+/// The slot RO chose, after [`start`] measured the reset image, which is
+/// RO's: its signed `root` at `base` in flash, with the digests of the slot's
+/// stage and files. The same release measures the same from either slot.
+pub fn measure_slot(base: u64, root: &[u8]) {
+    use fstart_tcg::event::EV_EFI_PLATFORM_FIRMWARE_BLOB2;
+    fstart_tcg::measure_blob(
+        0,
+        EV_EFI_PLATFORM_FIRMWARE_BLOB2,
+        "fstart slot root",
+        base,
+        root,
+    );
+}
+
 /// The SMM handler: before it is installed on a discrete TPM, once the
 /// PSP's has started on that one.
 pub fn measure_smm(image: &'static [u8]) {

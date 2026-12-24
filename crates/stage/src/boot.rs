@@ -4,9 +4,9 @@
 
 use fstart_core::services::BootMedia;
 pub use fstart_load::{
-    Codec, Event, InPlace, LoadError, Lz4, Lzma, Measure, Measurement, MemoryPolicy, MemoryWindow,
-    Stored, Unmeasured, VerifiedExecutable, bootstrap_footprint, codec, load_bootstrap,
-    load_bootstrap_into, place, stored_input,
+    Codec, Digest, Event, InPlace, LoadError, Lz4, Lzma, Measure, Measurement, MemoryPolicy,
+    MemoryWindow, Sha256, Stored, Unmeasured, VerifiedExecutable, bootstrap_footprint, codec,
+    load_bootstrap, load_bootstrap_into, place, stored_input,
 };
 
 /// What this build measures into: measured boot (`tcg`), which records

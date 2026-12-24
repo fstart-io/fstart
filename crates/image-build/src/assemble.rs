@@ -240,7 +240,8 @@ impl FfsStep<'_> {
             StageLayout::Monolithic(mono) if mono.external => return Ok(vec![]),
             StageLayout::Monolithic(mono) => {
                 let data = read(&ctx.stages[0])?;
-                return Ok(vec![file("stage", data, mono.load_addr, Compression::None)]);
+                let compression = self.image.stage_compression.unwrap_or(Compression::None);
+                return Ok(vec![file("stage", data, mono.load_addr, compression)]);
             }
             StageLayout::MultiStage(stages) => stages,
         };

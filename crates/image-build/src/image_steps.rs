@@ -177,12 +177,13 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     }
                     None => None,
                 };
-                let root_at_start = plan.images.iter().any(|later| {
-                    matches!(
-                        &later.operation,
-                        ImageOperation::X86Flash(flash) if flash.prolog_body.is_some()
-                    )
-                });
+                let root_at_start = plan.slot_layout().is_some()
+                    || plan.images.iter().any(|later| {
+                        matches!(
+                            &later.operation,
+                            ImageOperation::X86Flash(flash) if flash.prolog_body.is_some()
+                        )
+                    });
                 crate::assemble::FfsStep {
                     ctx,
                     image,

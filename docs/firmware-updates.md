@@ -20,8 +20,10 @@ cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b --sig
 cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b --signing-key key.pem --fw-version 2
 ```
 
-Start with the first `.rom`. Stage the second `.cap` on the EFI System
-Partition. Do not copy the second `.rom` over pflash. `--fw-version` orders
+Start with the first `.rom`. Copy the second `.cap` to `\EFI\UpdateCapsule\` on
+the EFI System Partition, set the file-capsule bit (4) in the `OsIndications`
+variable and reboot. The file alone does not start an update. Do not copy the
+second `.rom` over pflash. `--fw-version` orders
 releases. A versioned build needs the `uefi` or `uefi-ui` payload: no other
 payload confirms a trial.
 
@@ -57,6 +59,21 @@ QEMU's CFI device has no chipset write protection. Closing the firmware
 writer does not stop a guest from writing the device. Physical platform
 integration, verified flash protection, S3 pinning and browser update
 assembly are requirements below, not properties of the q35 tests.
+
+### AMD SP3 boards
+
+`--option layout=ro-a` or `ro-a-b` works for the SP3 boards too. It is tested
+on the Tyan S8030. The PSP starts RO's copy of the reset image. RO checks a
+slot, decodes the slot's stage in RAM, copies it over itself and enters it.
+Without a bootable slot RO goes on as the recovery firmware. All copies are the
+same image, linked at the same address.
+
+- The flash may carry one CPU generation. A second one boots from the upper
+  half, which has no slots.
+- The TPM measures the reset image, which is RO's, and then the signed Root of
+  the slot that runs, both into PCR 0.
+- There is no updater yet: a slot layout only chooses between the slots, and
+  nothing locks the flash.
 
 ## Goals and Constraints
 

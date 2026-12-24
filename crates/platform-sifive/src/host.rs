@@ -195,6 +195,7 @@ pub fn resolve(
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
+        stage_compression: None,
         file_alignments: vec![],
         smm: None,
         full_flash_image: false,

@@ -367,7 +367,8 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
         ffs_offset,
         size: rom_size,
         nvram,
-    } = parts::flash(&hw.fch, generation);
+        slot_root,
+    } = parts::flash(&hw.fch, generation, hw.timer);
     let (apob, apob_span) = parts::read_apob(flash, generation);
     // The console level first, then the policy overrides, before the
     // first step that reads the policy after the FCH reset tasks (the
@@ -409,6 +410,9 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     if board.discrete_tpm {
         step(0x16, "TPM");
         crate::tpm::start(parts::reset_image(flash, generation), true)?;
+        if let Some(root) = slot_root {
+            crate::tpm::measure_slot(ffs.base, &root);
+        }
     }
 
     step(0x48, "boot media");
@@ -598,6 +602,8 @@ pub(crate) fn launch<F>(
             && Generation::of(state.soc.generation) == Generation::Rome
         {
             use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
+            // Keeps RAM: the running image starts again. In a slot layout it
+            // is the slot's, and RO does not choose again.
             handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
                 mechanism: reset_mechanism::X86_CF9_INIT,
                 reserved: 0,

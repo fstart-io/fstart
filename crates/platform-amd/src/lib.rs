@@ -25,6 +25,8 @@ pub mod compression {
     use fstart_core::Compression;
     /// The payload's files, loaded by the stage.
     pub const PAYLOAD: Compression = Compression::Lz4;
+    /// The stage in a slot, loaded by RO.
+    pub const STAGE: Compression = Compression::Lz4;
 }
 
 /// The boot flow, for every SoC.
@@ -105,6 +107,8 @@ pub struct HostOptions {
     /// (`0x60/1`, `0x68/9`) slots from scratch (`--option vendor-apcb=true`).
     #[serde(deserialize_with = "deserialize_bool_or_str")]
     pub vendor_apcb: bool,
+    /// Flash layout of an SP3 board: `plain` (default), `ro-a` or `ro-a-b`.
+    pub layout: Option<String>,
     #[serde(flatten)]
     pub x86_linux: fstart_image_build::plan::X86LinuxOptions,
 }

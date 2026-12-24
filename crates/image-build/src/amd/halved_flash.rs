@@ -52,6 +52,7 @@ use fstart_amdfw_format::efs::{self, BiosDirectorySlot, Efs};
 use fstart_amdfw_format::{Error as DirError, Flash, Profile, ROM2_BASE as MMIO_BASE};
 use fstart_core::ffs::locator::{LOCATOR_SIZE, LocatorBlock};
 use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
+use fstart_ffs::slot_state::Slot;
 use serde::{Deserialize, Serialize};
 use zerocopy::IntoBytes;
 
@@ -379,6 +380,18 @@ pub struct FlashPlan {
     /// image has it erased; the FFS ends below it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvram: Option<NvramSlot>,
+    /// An RO/A or RO/A/B flash: the FFS window split into the slots' state,
+    /// the slots and RO's FFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<FlashSlots>,
+}
+
+/// Slots in the FFS window of the lower half.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlashSlots {
+    pub layout: crate::x86_flash::X86SlotLayout,
+    /// RO's FFS; the slots end below it.
+    pub ro_offset: u32,
 }
 
 /// A flash range the firmware writes at runtime, in the lower half.
@@ -458,6 +471,18 @@ impl FlashPlan {
         Ok(())
     }
 
+    /// Split the window of the lower half into slots of `kind`.
+    pub fn with_slots(mut self, kind: crate::x86_flash::SlotLayoutKind) -> Result<Self, String> {
+        let above = HALF_SIZE as u64 - u64::from(self.ffs_limit());
+        let computed =
+            crate::x86_flash::compute_slot_layout(HALF_SIZE as u64, above, self.ffs_offset, kind)?;
+        self.slots = computed.slot_layout.map(|layout| FlashSlots {
+            layout,
+            ro_offset: computed.ro_offset as u32,
+        });
+        Ok(self)
+    }
+
     /// End of the FFS window: the settings store, or the reset image.
     pub fn ffs_limit(&self) -> u32 {
         self.nvram
@@ -517,9 +542,26 @@ impl FlashPlan {
                 limit,
             });
         }
+        let Some(slots) = self.slots else {
+            return Ok(Survey {
+                halves,
+                ffs: start as u32..limit as u32,
+            });
+        };
+        if composed.len() != 1 || halves.len() != 1 {
+            return Err(ImageError::Layout(
+                "slots need a flash with one generation: only the lower half is protected",
+            ));
+        }
+        if start != self.ffs_offset as usize {
+            return Err(ImageError::PrefixOverlap {
+                prefix_end: lower.prefix_end,
+                limit: self.ffs_offset as usize,
+            });
+        }
         Ok(Survey {
             halves,
-            ffs: start as u32..limit as u32,
+            ffs: slots.ro_offset..limit as u32,
         })
     }
 }
@@ -581,6 +623,14 @@ fn build(
     }
     let start = survey.ffs.start as usize;
     out[start..start + ffs.len()].copy_from_slice(ffs);
+    // A new image has the same release everywhere and no slot state.
+    let layout = plan.slots.map(|slots| slots.layout.to_slot_layout());
+    for slot in [Slot::A, Slot::B] {
+        if let Some(extent) = layout.and_then(|layout| layout.extent(slot)) {
+            let start = extent.offset as usize;
+            out[start..start + ffs.len()].copy_from_slice(ffs);
+        }
+    }
     // A new image starts with an empty settings store, or the seeded one.
     match (plan.nvram, settings) {
         (Some(nvram), settings) => {
@@ -827,7 +877,13 @@ pub fn compose_seeded(
     }
     check_reset_image(plan, reset_image)?;
     let mut reset = reset_image.to_vec();
-    let anchor = FlashAnchor::new(rom.len() as u32, survey.ffs.start, ffs.len() as u32);
+    let mut anchor = FlashAnchor::new(rom.len() as u32, survey.ffs.start, ffs.len() as u32);
+    if let Some(layout) = plan.slots.map(|slots| slots.layout.to_slot_layout())
+        && let Some(slot) = layout.extent(Slot::A)
+    {
+        let count = if layout.is_ab() { 2 } else { 1 };
+        anchor = anchor.with_slots(count, layout.state_sectors().0, slot.size);
+    }
     let patched = patch_reset_image(&mut reset, ffs, anchor)?;
     let image = build(rom, plan, &survey, &reset, ffs, settings)?;
     verify(&image, plan, &survey)?;

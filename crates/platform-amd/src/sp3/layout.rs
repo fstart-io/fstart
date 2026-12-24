@@ -175,7 +175,7 @@ pub const DEFERRED_BUFFER: Region = Region::new(EARLY_REGION.end(), 0x2_0000);
 /// `PDPE1GB`) cover the whole lower canonical half (128 TiB), so DRAM of a
 /// full 2P system and the DF's 64-bit MMIO windows are mapped without
 /// later table growth. `.data` stays in the image (it is already in
-/// DRAM); `data` is BSS and the arch crate's per-AP stacks (4 KiB × CPUs).
+/// DRAM); `data` is BSS; the per-AP stacks come from the heap.
 /// The store holds the ACPI/SMBIOS tables and records; only its used part
 /// needs to stay reserved, but the early region is reserved as a whole.
 /// The FFS is read through ROM3, the whole flash above 4 GiB.
@@ -183,7 +183,7 @@ pub const LAYOUT: Layout = Layout {
     early: Region::new(EARLY_REGION.base, IMAGE_END - EARLY_REGION.base),
     page_tables: EARLY_REGION.base,
     pdpts: 256,
-    data: Region::new(0x7520_0000, 0x40_0000),
+    data: Region::new(0x7520_0000, 0x10_0000),
     heap: Region::new(0x7560_0000, 0x40_0000),
     stack: Region::new(0x75a0_0000, 0x4_0000),
     store: Some(Region::new(0x75b0_0000, 0x10_0000)),
@@ -196,6 +196,22 @@ pub const LAYOUT: Layout = Layout {
 const _: () = assert!(EARLY_REGION.contains(&LAYOUT.store.unwrap()));
 const _: () =
     assert!(LAYOUT.early.contains(&DEFERRED_BUFFER) && DEFERRED_BUFFER.end() <= RESET.destination);
+
+/// Where RO decodes the stage of a slot: the RAM between BSS and the heap,
+/// and the heap, which RO checks nothing has used yet.
+pub const SLOT_WORKSPACE: Region = Region::new(0x7530_0000, 0x70_0000);
+/// The handoff RO leaves the stage of a slot.
+pub const SLOT_HANDOFF: Region = Region::new(0x75a4_0000, 0x1000);
+/// The code that copies that stage over RO's own.
+pub const SLOT_TRAMPOLINE: Region = Region::new(0x75a4_1000, 0x1000);
+
+const _: () = {
+    assert!(SLOT_WORKSPACE.base >= LAYOUT.data.end());
+    assert!(SLOT_WORKSPACE.end() <= LAYOUT.heap.end());
+    assert!(SLOT_HANDOFF.base >= LAYOUT.stack.end());
+    assert!(SLOT_TRAMPOLINE.base >= SLOT_HANDOFF.end());
+    assert!(SLOT_TRAMPOLINE.end() <= LAYOUT.store.unwrap().base);
+};
 
 #[cfg(test)]
 mod tests {
