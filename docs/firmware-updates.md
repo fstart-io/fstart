@@ -150,7 +150,8 @@ The slot flow is shared. A platform supplies:
   or copies the stored bytes or the verified loader decodes them. RO selects
   with it and the updater admits with it;
 - a lock that ends firmware writes before external code runs. It runs on every
-  boot of a slot layout, also when RO allows no update;
+  boot of a slot layout, also when RO allows no update. If the OS's reset keeps
+  the lock, the platform says so and gives the full reset that ends it;
 - the jump into the stage RO selected.
 
 Selection, authentication, the journal, trials and fallback are in
