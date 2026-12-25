@@ -74,7 +74,7 @@ fn x200_sleep_and_passive_cooling_namespace_resolves() {
     // PCI0's `_CRS` and `PDRC`, as the platform adds them from the root
     // bridge.
     let root = crate::IntelNorthbridgeDriver::pci_root(&nb).unwrap();
-    aml.extend(crate::namespace::pci_root_resources::<IntelGm45>(&root).unwrap());
+    aml.extend(crate::namespace::pci_root_resources::<IntelGm45>(&[root]).unwrap());
     aml.extend(crate::namespace::SouthbridgeAcpi::dsdt_aml(
         &sb,
         &SB,

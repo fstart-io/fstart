@@ -3,14 +3,20 @@
 //! links the sockets. [`XeonSp`] turns what the FSP reports into fstart's
 //! types; a [`Generation`] gives the FSP the board's configuration.
 //!
-//! Reference: coreboot `soc/intel/xeon_sp`.
 
+mod acpi;
+pub(crate) mod ioapic;
 mod memory;
+mod shadow;
+mod smram;
 mod stack;
 
-use crate::{BootPath, IntelNorthbridgeDriver};
+use crate::{BootPath, IntelNorthbridgeDriver, MemoryInventory};
+pub use acpi::CStates;
 use alloc::vec::Vec;
+use fstart_acpi::platform::x86::IoApicConfig;
 use fstart_core::{
+    memory_info::{ECC_SINGLE_BIT, MemoryDevice},
     mmio::MmioRegister,
     services::{
         ServiceError,
@@ -27,6 +33,7 @@ use fstart_pci::{
 };
 pub(crate) use memory::{MEMORY_UNIT, RESERVED, SYSTEM_MEMORY_MAP, VOLATILE, bytes};
 pub use memory::{MemoryRange, Ranges, SystemMemory};
+pub use shadow::Access;
 pub use stack::{IioStack, IioStacks};
 use tock_registers::{
     interfaces::{Readable, Writeable},
@@ -36,15 +43,16 @@ use tock_registers::{
 /// Cache-as-RAM that FSP-T sets up.
 pub const CAR_BASE: u32 = 0xfe80_0000;
 pub const CAR_SIZE: u32 = 0x20_0000;
-/// The end of cache-as-RAM belongs to FSP-T (coreboot reserves 256
-/// bytes).
+/// The end of cache-as-RAM belongs to FSP-T.
 pub const FSP_T_CAR_SIZE: u32 = 0x1000;
 
-/// What differs between processor generations before the ramstage.
+/// What differs between processor generations.
 pub trait Generation: 'static {
     type Config: 'static;
     /// The device on bus 0 whose function 0 has the memory map registers.
     const MEMORY_MAP_DEVICE: u8;
+    /// The C-states the processors have, from the shallowest.
+    const C_STATES: CStates;
 
     /// Reject a configuration the FSP would not take.
     fn check(_config: &Self::Config) -> Result<(), ServiceError> {
@@ -66,6 +74,11 @@ pub trait Generation: 'static {
     /// Read the data of the system memory map hand-off block.
     fn memory_map(data: &'static [u8]) -> Option<SystemMemory>;
 
+    /// The memory slots in the same block, by socket, channel and slot.
+    fn memory_devices(_config: &Self::Config, _data: &[u8]) -> Option<Vec<MemoryDevice>> {
+        None
+    }
+
     /// Call FSP-S with the board's configuration.
     ///
     /// # Safety
@@ -77,9 +90,10 @@ pub trait Generation: 'static {
         Err(Error::WrongFsp)
     }
 
-    /// The I/O stacks FSP-M gave buses and address space.
+    /// The I/O stacks FSP-M gave buses and address space, if the list has all
+    /// a populated socket needs.
     fn iio_stacks(_hobs: &HobList<'static>) -> Option<IioStacks> {
-        None
+        Some(IioStacks::new())
     }
 }
 
@@ -153,6 +167,10 @@ pub enum Error {
     NoMemoryMap,
     /// FSP-S is not at the step before the one asked for.
     Phase,
+    /// The memory below 1 MiB is not where it should be.
+    Shadow,
+    /// A socket lacks the stacks its uncore is on.
+    Topology,
 }
 
 impl From<api::CallError> for Error {
@@ -183,13 +201,7 @@ impl Memory {
 enum Silicon {
     Off,
     Initialized(api::Silicon),
-    PciEnumerated(
-        #[expect(
-            dead_code,
-            reason = "for the calls before the payload, which has no caller yet"
-        )]
-        api::Silicon<api::PciEnumerated>,
-    ),
+    PciEnumerated(api::Silicon<api::PciEnumerated>),
 }
 
 /// The processors of generation `G`.
@@ -235,6 +247,36 @@ impl<G: Generation> XeonSp<G> {
             }
             Silicon::Off | Silicon::PciEnumerated(_) => Err(Error::Phase),
         }
+    }
+
+    /// Let FSP-S finish and lock what it owns, right before the payload, which
+    /// gets `access` to 0xc0000-0xfffff.
+    pub fn leave_firmware(&mut self, access: Access) -> Result<(), Error> {
+        let Silicon::PciEnumerated(silicon) = core::mem::replace(&mut self.silicon, Silicon::Off)
+        else {
+            return Err(Error::Phase);
+        };
+        shadow::lock(self.stacks(), access)?;
+        Ok(silicon.ready_to_boot()?.end_of_firmware()?)
+    }
+
+    /// The hand-off blocks at `address`.
+    ///
+    /// # Safety
+    /// The FSP must have left them there, in memory it reserved.
+    unsafe fn hobs(address: usize) -> Result<HobList<'static>, fstart_fsp::hob::ListError> {
+        // SAFETY: the caller's contract; the memory map leaves the memory out.
+        unsafe { HobList::at(address) }
+    }
+
+    fn stacks(&self) -> &[IioStack] {
+        self.memory.as_ref().map_or(&[], |memory| &memory.stacks)
+    }
+
+    /// Populated sockets.
+    #[must_use]
+    pub fn sockets(&self) -> u16 {
+        (self.stacks().iter()).fold(0, |sockets, stack| sockets.max(u16::from(stack.socket) + 1))
     }
 
     fn vtd() -> EcamDevice {
@@ -295,7 +337,7 @@ impl<G: Generation> XeonSp<G> {
         self.memory = Some(Memory {
             low_end,
             installed: map.ranges,
-            stacks: G::iio_stacks(hobs).unwrap_or_default(),
+            stacks: G::iio_stacks(hobs).ok_or(Error::Topology)?,
             hobs: hobs.address(),
         });
         Ok(())
@@ -336,9 +378,25 @@ impl<G: Generation> MemoryDetector for XeonSp<G> {
             ram(0, 0xa_0000),
             ram(1 << 20, u64::from(memory.low_end) - (1 << 20)),
         ];
+        // What the FSP and TSEG keep, up to the end of the DRAM below 4 GiB.
+        let low_dram = (memory.installed.iter())
+            .filter(|range| range.base < 1 << 32)
+            .map(|range| range.base + range.size)
+            .max()
+            .unwrap_or(memory.low_end.into());
+        let kept = E820Entry::new(
+            memory.low_end.into(),
+            low_dram - u64::from(memory.low_end),
+            E820Kind::Reserved,
+        );
         let high = (memory.high()).map(|range| ram(range.base, range.size));
         let mut count = 0;
-        for entry in low.into_iter().chain(high) {
+        let ecam = E820Entry::new(
+            G::ecam_base(self.config).into(),
+            stack::ECAM_SIZE,
+            E820Kind::Reserved,
+        );
+        for entry in low.into_iter().chain([kept, ecam]).chain(high) {
             *entries.get_mut(count).ok_or(ServiceError::InvalidParam)? = entry;
             count += 1;
         }
@@ -358,9 +416,17 @@ impl<G: Generation> MemoryDetector for XeonSp<G> {
 impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
     type Config = G::Config;
     type Options = ();
-    const ACPI_PCI_ROOT_NAME: &'static str = "PCI0";
+    const ACPI_PCI_ROOT_NAME: &'static str = acpi::ROOT_NAMES[0];
     const ACPI_IGD_NAME: &'static str = "GFX0";
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
+
+    fn acpi_pci_root_name(index: usize) -> &'static str {
+        acpi::ROOT_NAMES[index]
+    }
+
+    fn io_apics(&self) -> Vec<IoApicConfig> {
+        ioapic::describe(self.stacks()).collect()
+    }
 
     fn board_options(_config: &G::Config) {}
     fn options(&self) {}
@@ -388,11 +454,23 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
         self.memory.as_ref().map(|memory| memory.hobs as u64)
     }
 
-    fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
+    fn memory_inventory(&self) -> Option<MemoryInventory> {
+        /// The largest LRDIMM these processors take, in MiB.
+        const MODULE: u32 = 128 << 10;
+        // SAFETY: where `publish` read them before.
+        let hobs = unsafe { Self::hobs(self.memory.as_ref()?.hobs) }.ok()?;
+        let devices = G::memory_devices(self.config, hobs.extension(SYSTEM_MEMORY_MAP)?)?;
+        Some(MemoryInventory {
+            max_capacity_mib: MODULE * devices.len() as u32,
+            ecc: ECC_SINGLE_BIT,
+            devices,
+        })
+    }
+
+    unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
         let address = usize::try_from(handoff).map_err(|_| ServiceError::InvalidParam)?;
-        // SAFETY: the bootblock's driver found the list there, in memory the
-        // FSP reserved and the memory map leaves out.
-        unsafe { HobList::at(address) }
+        // SAFETY: the caller passes what the bootblock's driver got from the FSP.
+        unsafe { Self::hobs(address) }
             .map_err(|_| Error::NoMemoryMap)
             .and_then(|hobs| self.publish(&hobs))
             .map_err(|_| ServiceError::HardwareError)
@@ -441,6 +519,11 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
             .as_ref()
             .map(|memory| u64::from(memory.low_end))
             .ok_or(ServiceError::NotInitialized)
+    }
+
+    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+        ioapic::initialize(self.stacks());
+        shadow::open(self.stacks()).map_err(|_| ServiceError::HardwareError)
     }
 
     fn stage_local_init(&mut self) -> Result<(), ServiceError> {

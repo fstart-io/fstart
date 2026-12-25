@@ -255,7 +255,7 @@ pub unsafe fn initialize_legacy(
     policy: LegacyPolicy,
     delay: &mut impl embedded_hal::delay::DelayNs,
 ) -> Result<super::espi::Interface, InitError> {
-    use fstart_arch::x86::{ioapic::IoApic, lapic::Lapic, legacy_pc};
+    use fstart_arch::x86::legacy_pc;
     use fstart_core::pio::PioRegister;
     use tock_registers::interfaces::ReadWriteable;
     let silicon = super::hsio::Silicon::read(lpc).map_err(|_| InitError::Device)?;
@@ -279,24 +279,45 @@ pub unsafe fn initialize_legacy(
         }
     }
     let p2sb = EcamDevice::new(0, 0x1f, 1);
-    unsafe { super::irq::initialize_ioapic(pcr, &p2sb) }.map_err(InitError::Irq)?;
+    unsafe {
+        super::irq::initialize_ioapic(
+            pcr,
+            &p2sb,
+            super::irq::IOAPIC_ID,
+            super::irq::IOAPIC_ENTRIES,
+        )
+    }
+    .map_err(InitError::Irq)?;
     super::irq::assign_pic_lines(pcr, pci, policy.interrupts).map_err(InitError::Irq)?;
     if policy.pcat {
-        let lapic = Lapic::from_msr();
-        let previous = lapic.set_extint_masked(true);
-        legacy_pc::initialize_pic(0x20, 0x28);
-        PioRegister::<u8>::new(legacy_pc::PIC_SLAVE_MASK).set(0xff);
-        PioRegister::<u8>::new(legacy_pc::PIC_MASTER_MASK).set(0xfb);
-        if !legacy_pc::configure_pic_trigger(9, true) {
-            return Err(InitError::Readback);
-        }
-        let bsp_id = u8::try_from(lapic.id()).map_err(|_| InitError::Device)?;
-        unsafe { IoApic::new(super::irq::IOAPIC_BASE) }.route_i8259(bsp_id);
-        if let Some(masked) = previous {
-            lapic.set_extint_masked(masked);
-        }
+        // SAFETY: the caller's contract, after `initialize_ioapic`.
+        unsafe { initialize_pic() }?;
     }
     Ok(interface)
+}
+
+/// Set up the 8259 pair behind pin 0 of the I/O APIC.
+///
+/// # Safety
+/// Own the PC/AT ports, the I/O APIC, which must be set up, and the BSP's
+/// local APIC, with interrupts disabled.
+pub(crate) unsafe fn initialize_pic() -> Result<(), InitError> {
+    use fstart_arch::x86::{ioapic::IoApic, lapic::Lapic, legacy_pc};
+    use fstart_core::pio::PioRegister;
+    let lapic = Lapic::from_msr();
+    let previous = lapic.set_extint_masked(true);
+    legacy_pc::initialize_pic(0x20, 0x28);
+    PioRegister::<u8>::new(legacy_pc::PIC_SLAVE_MASK).set(0xff);
+    PioRegister::<u8>::new(legacy_pc::PIC_MASTER_MASK).set(0xfb);
+    if !legacy_pc::configure_pic_trigger(9, true) {
+        return Err(InitError::Readback);
+    }
+    let bsp_id = u8::try_from(lapic.id()).map_err(|_| InitError::Device)?;
+    unsafe { IoApic::new(super::irq::IOAPIC_BASE) }.route_i8259(bsp_id);
+    if let Some(masked) = previous {
+        lapic.set_extint_masked(masked);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Skylake-SP with a Lewisburg PCH, on Intel's FSP. The bootblock brings up
-//! memory; the ramstage's part (FSP-S, PCI roots, processors, tables) is not
-//! there yet, so this is an [`IntelEarlyPlatform`](crate::IntelEarlyPlatform)
-//! only.
+//! Skylake-SP with a Lewisburg PCH, on Intel's FSP: FSP-T and FSP-M bring up
+//! memory in the bootblock, FSP-S the silicon in the ramstage.
 
 use crate::{IntelPlatform, IntelPlatformConfig, facts::FspFacts};
 use fstart_driver_intel::{
@@ -16,6 +14,8 @@ pub struct Config {
     pub southbridge: &'static lewisburg::Config,
     /// Hardware threads in all sockets.
     pub max_cpus: u16,
+    /// The board's names of the memory slots, by socket, channel and slot.
+    pub memory_slots: &'static [&'static str],
 }
 
 pub struct SkylakeSpLewisburg;
@@ -31,7 +31,6 @@ impl IntelPlatform for SkylakeSpLewisburg {
     const FIT: bool = true;
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-55-04"];
-    const PAYLOADS: bool = false;
     const SMM: bool = false;
     /// The layout the FSP build is rebased to.
     const FSP: Option<FspFacts> = Some(FspFacts {
@@ -48,13 +47,25 @@ impl IntelPlatformConfig for Config {
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
+
+    fn memory_slots(&self) -> &'static [&'static str] {
+        self.memory_slots
+    }
+}
+
+impl fstart_acpi::PcNamespace for SkylakeSpLewisburg {
+    const LPC: fstart_acpi::AcpiPath =
+        fstart_driver_intel::namespace::lpc::<cpu::SkylakeSp, lewisburg::Lewisburg>();
+    const IGD: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::igd::<cpu::SkylakeSp>();
 }
 
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
+    use fstart_arch::x86::cpu::intel::skylake_sp::SkylakeSpCpuDriver;
     use fstart_core::services::ServiceError;
+    use fstart_driver_intel::IntelNorthbridgeDriver;
 
     impl IntelEarlyPlatform for SkylakeSpLewisburg {
         type Northbridge = cpu::SkylakeSp;
@@ -85,6 +96,39 @@ mod stage {
 
         fn pci_enumerated(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
             crate::xeon_sp::pci_enumerated(northbridge)
+        }
+
+        fn leave_firmware(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
+            crate::xeon_sp::leave_firmware(northbridge)
+        }
+    }
+
+    impl IntelRamstagePlatform for SkylakeSpLewisburg {
+        const RESUME_DISPLAY_INIT: bool = false;
+        const IOAPIC_VIRTUAL_WIRE: bool = true;
+        type Cpu = SkylakeSpCpuDriver;
+
+        fn init_devices(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            pci: &fstart_pci::PciEcam,
+        ) -> Result<(), ServiceError> {
+            use fstart_arch::x86::cpu::intel::smm::SmiControl;
+            northbridge.post_dram_init()?;
+            southbridge.initialize(pci)?;
+            // Without an SMM handler nothing can switch the mode for the OS.
+            if !Self::SMM {
+                southbridge.set_acpi_mode(true);
+            }
+            Ok(())
+        }
+
+        fn cpu_driver(
+            microcode: Option<&'static [u8]>,
+            northbridge: &Self::Northbridge,
+            _southbridge: &Self::Southbridge,
+        ) -> Self::Cpu {
+            Self::Cpu::new(microcode, northbridge.sockets())
         }
     }
 

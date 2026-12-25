@@ -16,6 +16,8 @@ use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 
 pub const PWRM_BASE: usize = 0xfe00_0000;
 pub const ACPI_BASE: u16 = 0x1800;
+/// Where the Lewisburg platforms put them.
+pub const LEWISBURG_ACPI_BASE: u16 = 0x500;
 // D31:F2 ABASE (0x40, 32-bit) reads STYPE=1 for the I/O BAR.
 const ABASE_READBACK: u32 = ACPI_BASE as u32 | 1;
 

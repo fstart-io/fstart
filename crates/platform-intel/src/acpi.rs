@@ -30,7 +30,7 @@ pub(crate) struct Tables {
 pub(crate) fn collect<NB, SB>(
     north: &NB,
     south: &SB,
-    root: &fstart_pci::PciRoot,
+    roots: &[fstart_pci::PciRoot],
     board: &impl AcpiDevice<Config = ()>,
     video: &[u8],
 ) -> Result<Tables, AmlError>
@@ -39,7 +39,7 @@ where
     SB: namespace::SouthbridgeAcpi,
 {
     let mut dsdt = north.dsdt_aml(north.config());
-    dsdt.extend(namespace::pci_root_resources::<NB>(root)?);
+    dsdt.extend(namespace::pci_root_resources::<NB>(roots)?);
     dsdt.extend(south.dsdt_aml(south.config(), &const { namespace::pci_root::<NB>() }));
     dsdt.extend(board.dsdt_aml(&()));
     dsdt.extend_from_slice(video);
@@ -109,7 +109,7 @@ mod host_baseline {
             .map_err(|e| format!("Intel PCI allocator: {e:?}"))?;
         let platform = PlatformConfig::X86(south.x86_platform_config(cpus));
         // Host baseline has no POSTed VBIOS / video ROM AML.
-        let tables = collect(north, south, &pci.roots()[0], board, &[])
+        let tables = collect(north, south, pci.roots(), board, &[])
             .map_err(|e| format!("Intel ACPI collection: {e:?}"))?;
         let mut image = alloc::vec![0; 128 * 1024];
         let layout = fstart_acpi::platform::assemble_into(
