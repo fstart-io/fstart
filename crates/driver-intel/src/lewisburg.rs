@@ -18,7 +18,7 @@ use crate::{
         irq,
         lpc::{self, DecodeConfig},
         pcr::{self, Pcr},
-        pmc::{self, AfterPowerLoss},
+        pmc::{self, AfterPowerLoss, PmcRegisters},
         smi, tco,
     },
 };
@@ -27,7 +27,10 @@ use fstart_fsp::Reset;
 use fstart_pci::{
     PCI_COMMAND_BITS, PciEcam, PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice,
 };
-use tock_registers::interfaces::{ReadWriteable, Readable};
+use tock_registers::{
+    interfaces::{ReadWriteable, Readable, Writeable},
+    register_bitfields,
+};
 
 /// Where the FSP expects the ACPI registers.
 pub const ACPI_BASE: u16 = pmc::LEWISBURG_ACPI_BASE;
@@ -54,7 +57,33 @@ pub struct Config {
     /// initializes only the first socket (seen on a Tioga Pass).
     pub pads: &'static [PadConfig],
     pub after_power_loss: AfterPowerLoss,
+    /// The PCH's Ethernet controller is wired up.
+    pub lan: bool,
+    /// The audio controller.
+    pub hda: bool,
 }
+
+register_bitfields![u8,
+    /// `FNCFG`, offset 0x530 (8-bit) of the audio function.
+    AudioFunction [
+        CONTROLLER_OFF OFFSET(0) NUMBITS(1) [],
+        DSP_OFF OFFSET(2) NUMBITS(1) [],
+        LOCK OFFSET(4) NUMBITS(1) []
+    ]
+];
+register_bitfields![u32,
+    /// `PCS`, offset 0x54 (32-bit) of the audio function.
+    AudioPower [
+        STATE OFFSET(0) NUMBITS(2) [
+            D3Hot = 3
+        ]
+    ],
+    /// The shadowed PCI enables of a function in a primary sideband fabric.
+    Shadow [ HIDE OFFSET(8) NUMBITS(1) [] ]
+];
+/// Those of the audio and Ethernet functions in PSF3 (32-bit).
+const AUDIO_SHADOW: u16 = 0x181c;
+const LAN_SHADOW: u16 = 0x161c;
 
 pub struct Lewisburg {
     config: &'static Config,
@@ -140,6 +169,63 @@ impl Lewisburg {
             )
         }?;
         self.smi = Some(smi);
+        Ok(())
+    }
+
+    /// Turn off and hide the devices the board does not use and the FSP has
+    /// no option for: after the FSP initialized the silicon, before PCI is
+    /// enumerated.
+    pub fn hide_unused(&self) -> Result<(), ServiceError> {
+        if !self.config.lan {
+            step("Ethernet controller", self.disable_lan())?;
+        }
+        Ok(())
+    }
+
+    fn disable_lan(&self) -> Result<(), pcr::Error> {
+        let device = Self::function(6);
+        if !device.is_present() {
+            return Ok(());
+        }
+        self.pcr
+            .register::<Shadow::Register>(pcr::Port::Psf3, LAN_SHADOW)?
+            .modify(Shadow::HIDE::SET);
+        if device.is_present() {
+            return Err(pcr::Error::Readback);
+        }
+        Ok(())
+    }
+
+    /// Turn the audio controller off and hide it, before PCI is enumerated.
+    fn disable_audio(&self) -> Result<(), pcr::Error> {
+        let device = Self::function(3);
+        if !device.is_present() {
+            return Ok(());
+        }
+        // SAFETY: the BSP owns the function and the PMC.
+        let (command, power, function, pmc) = unsafe {
+            (
+                device.register::<u16, PCI_COMMAND_BITS::Register>(4),
+                device.register::<u32, AudioPower::Register>(0x54),
+                device.register::<u8, AudioFunction::Register>(0x530),
+                PmcRegisters::at(pmc::PWRM_BASE),
+            )
+        };
+        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
+        power.modify(AudioPower::STATE::D3Hot);
+        function.write(
+            AudioFunction::CONTROLLER_OFF::SET
+                + AudioFunction::DSP_OFF::SET
+                + AudioFunction::LOCK::SET,
+        );
+        pmc.non_static_disable
+            .modify(pmc::NonStaticDisable::ADSP::SET);
+        self.pcr
+            .register::<Shadow::Register>(pcr::Port::Psf3, AUDIO_SHADOW)?
+            .modify(Shadow::HIDE::SET);
+        if device.is_present() {
+            return Err(pcr::Error::Readback);
+        }
         Ok(())
     }
 
@@ -234,6 +320,13 @@ impl IntelSouthbridgeDriver for Lewisburg {
         step("TCO timer", unsafe {
             tco::configure(&Self::function(4), &self.pcr, false, tco::BaseLock::Lock)
         })
+    }
+
+    fn chip_init(&mut self) -> Result<(), ServiceError> {
+        if self.config.hda {
+            return Ok(());
+        }
+        step("audio controller", self.disable_audio())
     }
 
     fn io_blocks(&self) -> [IoBlock; 2] {
