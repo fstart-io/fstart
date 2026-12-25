@@ -88,7 +88,7 @@ mod stage {
             southbridge: &mut Self::Southbridge,
         ) -> Result<(), ServiceError> {
             match crate::xeon_sp::init_silicon(northbridge)? {
-                None => Ok(()),
+                None => southbridge.hide_unused(),
                 Some(reset) => southbridge.fsp_reset(reset),
             }
         }

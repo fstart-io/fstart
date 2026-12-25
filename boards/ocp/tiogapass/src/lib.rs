@@ -100,6 +100,8 @@ static SOUTHBRIDGE: lewisburg::Config = lewisburg::Config {
     },
     pads: gpio::PADS,
     after_power_loss: AfterPowerLoss::On,
+    lan: false,
+    hda: false,
 };
 
 static PLATFORM: Config = Config {
