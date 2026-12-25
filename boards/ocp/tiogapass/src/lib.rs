@@ -5,6 +5,8 @@
 
 pub mod acpi;
 mod gpio;
+#[cfg(feature = "smm")]
+mod smm;
 
 use fstart_core::{
     ConstVec, FlashLayout, IntelIfdFlashLayout, IntelIfdRegion as Kind,

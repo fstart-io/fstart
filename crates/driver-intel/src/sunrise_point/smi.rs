@@ -32,8 +32,10 @@ const SMI_GROUPS_LP: &[Group] = &[Group::B, Group::C, Group::D, Group::E];
 /// The groups of `family` with SMI banks.
 const fn smi_groups(family: Family) -> &'static [Group] {
     match family {
-        Family::SunrisePointH | Family::Lewisburg => SMI_GROUPS_H,
+        Family::SunrisePointH => SMI_GROUPS_H,
         Family::SunrisePointLp => SMI_GROUPS_LP,
+        // Its banks are elsewhere, and no board routes a pad to them.
+        Family::Lewisburg => &[],
     }
 }
 const CONFIG_VERSION: u32 = 1;
@@ -114,7 +116,7 @@ impl Controller {
         }
         Ok(controller)
     }
-    unsafe fn from_config(config: Config) -> Result<Self, ServiceError> {
+    pub(crate) unsafe fn from_config(config: Config) -> Result<Self, ServiceError> {
         let (family, pm_base) = match config.pch_kind {
             0 => (Family::SunrisePointH, pmc::ACPI_BASE),
             1 => (Family::SunrisePointLp, pmc::ACPI_BASE),
@@ -246,7 +248,7 @@ impl Controller {
             .modify(PM_CONTROL::SLEEP_TYPE.val(sleep_type) + PM_CONTROL::SLEEP_ENABLE::SET);
         fstart_arch::x86::boot::halt()
     }
-    fn handle(&self) {
+    pub(crate) fn handle(&self) {
         // Native pmc_reset_smi_status acknowledges the captured snapshot BEFORE
         // dispatch. In particular do not clear TCO again after SPI SYNC_STATUS:
         // a TCO pending during that clear must cause a subsequent SMI.

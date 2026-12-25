@@ -6,6 +6,7 @@
 //! Reference: coreboot `soc/intel/xeon_sp/lbg` and its bootblock.
 
 mod acpi;
+pub mod smm;
 
 use crate::{
     IntelSouthbridgeDriver,
@@ -21,7 +22,6 @@ use crate::{
         smi, tco,
     },
 };
-use fstart_arch::x86::cpu::intel::smm::SmiControl;
 use fstart_core::services::ServiceError;
 use fstart_fsp::Reset;
 use fstart_pci::{
@@ -31,6 +31,10 @@ use tock_registers::interfaces::{ReadWriteable, Readable};
 
 /// Where the FSP expects the ACPI registers.
 pub const ACPI_BASE: u16 = pmc::LEWISBURG_ACPI_BASE;
+const PM_BLOCK: IoBlock = IoBlock {
+    base: ACPI_BASE,
+    size: 0x100,
+};
 
 /// The I/O APIC's ID and pins. It can have more, but the I/O stacks' GSIs
 /// start after these.
@@ -57,13 +61,14 @@ pub struct Lewisburg {
     pcr: Pcr,
     /// Bound after PCI is enumerated.
     smi: Option<smi::Controller>,
+    ubox: smm::Uboxes,
     interrupts: acpi::Interrupts,
 }
 
-/// Log which step failed; the flow only learns that one did.
+/// Log which step failed and why; the flow only learns that one did.
 fn step<E: core::fmt::Debug>(what: &str, result: Result<(), E>) -> Result<(), ServiceError> {
-    result.map_err(|_error| {
-        fstart_log::error!("Lewisburg: {} failed", what);
+    result.map_err(|error| {
+        fstart_log::error!("Lewisburg: {}: {:?}", what, fstart_log::DebugValue(&error));
         ServiceError::HardwareError
     })
 }
@@ -98,8 +103,12 @@ impl Lewisburg {
 
 impl Lewisburg {
     /// Set up the interrupt controllers and legacy blocks an OS expects, after
-    /// `pci` got its resources.
-    pub fn initialize(&mut self, pci: &PciEcam) -> Result<(), ServiceError> {
+    /// `pci` got its resources. `uboxes` are the buses of the sockets' Uboxes.
+    pub fn initialize(
+        &mut self,
+        pci: &PciEcam,
+        uboxes: impl Iterator<Item = u8>,
+    ) -> Result<(), ServiceError> {
         let p2sb = Self::function(1);
         // The FSP hid the bridge; its registers stay writable.
         p2sb.write8(P2SB_HIDE, 0);
@@ -107,6 +116,10 @@ impl Lewisburg {
         p2sb.write8(P2SB_HIDE, 1);
         result?;
         self.interrupts = acpi::Interrupts::capture(pci);
+        self.ubox = smm::uboxes(uboxes).ok_or_else(|| {
+            fstart_log::error!("Lewisburg: not every socket has a Ubox");
+            ServiceError::HardwareError
+        })?;
 
         // SAFETY: the BSP owns the PMC's configuration space.
         let lost = unsafe { Self::function(2).register::<u32, pmc::GenPmconB::Register>(0xa4) }
@@ -152,29 +165,6 @@ impl Lewisburg {
     }
 }
 
-impl SmiControl for Lewisburg {
-    type EnableState = smi::EnableState;
-    type HandlerConfig = smi::Config;
-
-    fn smm_handler_config(&self) -> smi::Config {
-        self.smi_controller().smm_handler_config()
-    }
-    fn set_acpi_mode(&self, enabled: bool) {
-        self.smi_controller().set_acpi_mode(enabled);
-    }
-    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> smi::EnableState {
-        self.smi_controller()
-            .quiesce_for_relocation(clear_wake_status)
-    }
-    fn enable_permanent_smi(&self, previous: smi::EnableState, clear_wake_status: bool) {
-        self.smi_controller()
-            .enable_permanent_smi(previous, clear_wake_status);
-    }
-    fn lock_permanent_smi(&self) -> bool {
-        self.smi_controller().lock_permanent_smi()
-    }
-}
-
 impl IntelSouthbridgeDriver for Lewisburg {
     type Config = Config;
     type Options = ();
@@ -194,6 +184,7 @@ impl IntelSouthbridgeDriver for Lewisburg {
             config,
             pcr,
             smi: None,
+            ubox: smm::Uboxes::default(),
             interrupts: acpi::Interrupts::new(),
         })
     }
@@ -246,7 +237,13 @@ impl IntelSouthbridgeDriver for Lewisburg {
     }
 
     fn io_blocks(&self) -> [IoBlock; 2] {
-        [IoBlock::pm(ACPI_BASE), IoBlock::pm(tco::BASE)]
+        [
+            PM_BLOCK,
+            IoBlock {
+                base: tco::BASE,
+                size: 0x20,
+            },
+        ]
     }
 
     fn lpc_windows(&self) -> &'static [LpcGenericIoDecode] {
