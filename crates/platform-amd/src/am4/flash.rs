@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The boot flash the vendor's PSP firmware is in: what the PSP keeps
-//! there.
+//! What the PSP has in the boot flash.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 use super::layout::LAYOUT;
 use crate::smm::PspNv;
