@@ -927,6 +927,7 @@ mod acpi_impl {
                     segment: 0,
                     base: 0xfed9_0000,
                     endpoints: &[(0, 0x1b, 0)],
+                    bridges: &[],
                 }),
                 // B2 leaves the graphics unit disabled (post_dram_iommu).
                 (revision != 6 && igd_enabled).then_some(Drhd {
@@ -934,18 +935,21 @@ mod acpi_impl {
                     segment: 0,
                     base: 0xfed9_1000,
                     endpoints: &[(0, 2, 0), (0, 2, 1)],
+                    bridges: &[],
                 }),
                 me_active.then_some(Drhd {
                     include_pci_all: false,
                     segment: 0,
                     base: 0xfed9_2000,
                     endpoints: &[(0, 3, 0), (0, 3, 1), (0, 3, 2), (0, 3, 3)],
+                    bridges: &[],
                 }),
                 Some(Drhd {
                     include_pci_all: true,
                     segment: 0,
                     base: 0xfed9_3000,
                     endpoints: &[],
+                    bridges: &[],
                 }),
             ];
             let units: Vec<Drhd<'_>> = units.into_iter().flatten().collect();

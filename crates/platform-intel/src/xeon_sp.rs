@@ -2,7 +2,7 @@
 //! What the Xeon Scalable platforms do alike.
 
 use fstart_core::services::ServiceError;
-use fstart_driver_intel::xeon_sp::{Error, Generation, XeonSp};
+use fstart_driver_intel::xeon_sp::{Access, Error, Generation, XeonSp};
 use fstart_fsp::{Component, Error as FspError, Kind, Reset, api::CallError};
 
 /// Train memory with the FSP-M at `base`, or return the reset it asks for.
@@ -50,9 +50,33 @@ pub(crate) fn init_silicon<G: Generation>(
 pub(crate) fn pci_enumerated<G: Generation>(
     northbridge: &mut XeonSp<G>,
 ) -> Result<(), ServiceError> {
-    match outcome("FSP-S after PCI enumeration", northbridge.pci_enumerated())? {
+    late("FSP-S after PCI enumeration", northbridge.pci_enumerated())
+}
+
+/// Let FSP-S finish before the payload.
+pub(crate) fn leave_firmware<G: Generation>(
+    northbridge: &mut XeonSp<G>,
+) -> Result<(), ServiceError> {
+    // The tables there need no more writes, but a PC BIOS and its option ROMs
+    // go there: crabios, or SeaBIOS from the coreboot payload.
+    let access = if cfg!(any(
+        feature = "payload-coreboot",
+        feature = "payload-crabios"
+    )) {
+        Access::ReadWrite
+    } else {
+        Access::ReadOnly
+    };
+    late(
+        "FSP-S before the payload",
+        northbridge.leave_firmware(access),
+    )
+}
+
+/// Nothing resets this late on the platforms so far.
+fn late(what: &str, result: Result<(), Error>) -> Result<(), ServiceError> {
+    match outcome(what, result)? {
         None => Ok(()),
-        // Nothing resets this late on the platforms so far.
         Some(_) => Err(ServiceError::NotSupported),
     }
 }

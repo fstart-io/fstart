@@ -63,7 +63,7 @@ where
 {
     let root = north.pci_root().unwrap();
     let mut aml = north.dsdt_aml(IntelNorthbridgeDriver::config(north));
-    aml.extend(crate::namespace::pci_root_resources::<N>(&root).unwrap());
+    aml.extend(crate::namespace::pci_root_resources::<N>(&[root]).unwrap());
     aml
 }
 
