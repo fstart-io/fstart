@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{AcpiPath, PcNamespace};
 use fstart_acpi_macros::acpi_dsl;
 
-use super::h8::{H8Config, H8IdleFan};
+use super::h8::{H8Config, H8IdleFan, H8Queries};
 
 /// The EC device, `EC__` on the platform's LPC bridge (coreboot's
 /// `h8_acpi_name()`), where the OS and board glue find the ThinkPad
@@ -270,8 +270,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     let hkbl: u8 = cfg.has_keyboard_backlight as u8;
     let huwb: u8 = cfg.has_uwb as u8;
     let extended: u8 = cfg.bat_info_extended as u8;
-    let fn_f2: u8 = if cfg.alt_fn_f2f3_layout { 0 } else { 2 };
-    let fn_f3: u8 = if cfg.alt_fn_f2f3_layout { 2 } else { 3 };
     let mut aml: Vec<u8> = acpi_dsl! {
             Device("EC__") {
                 Name("_HID", EisaId("PNP0C09"));
@@ -456,11 +454,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     Notify(AC__, 0x80u32);
                     PNOT();
                 }
-                Method("_Q27", 0, NotSerialized) {
-                    Notify(AC__, 0x80u32);
-                    EVNT = 0x50u32;
-                    PNOT();
-                }
 
                 // Lid opened / closed.
                 Method("_Q2A", 0, NotSerialized) {
@@ -604,8 +597,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                 Method("_Q4B", 0, NotSerialized) { Notify(BAT0, 0x80u32); }
                 Method("_Q4C", 0, NotSerialized) { Notify(BAT1, 0x81u32); }
                 Method("_Q4D", 0, NotSerialized) { Notify(BAT1, 0x80u32); }
-                Method("_Q4E", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6011u32); }
-                Method("_Q4F", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6012u32); }
 
                 Device("LID_") {
                     Name("_HID", "PNP0C0D");
@@ -824,25 +815,14 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     }
                 }
 
-                Method("_Q10", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x01u32); }
-                Method("_Q11", 0, NotSerialized) {
-                    If (#{byte fn_f2}) { #{const "^HKEY.RHK_"}(#{byte fn_f2}); }
-                }
-                Method("_Q12", 0, NotSerialized) { #{const "^HKEY.RHK_"}(#{byte fn_f3}); }
                 Method("_Q64", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x05u32); }
                 Method("_Q65", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x06u32); }
-                Method("_Q17", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x08u32); }
                 Method("_Q6A", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x1Bu32); }
                 Method("_Q1F", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x12u32); }
-                Method("_Q67", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x13u32); }
                 Method("_Q63", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x14u32); }
                 Method("_Q19", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x18u32); }
                 Method("_Q1C", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x19u32); }
                 Method("_Q1D", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x1Au32); }
-                Method("_Q5C", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Bu32); }
-                Method("_Q5D", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Cu32); }
-                Method("_Q5E", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x09u32); }
-                Method("_Q5F", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Au32); }
 
                 // Battery information helpers shared by BAT0/BAT1.
                 Method("BPAG", 1, NotSerialized) { PAGE = Arg0; }
@@ -1007,29 +987,11 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
             }
     }
     .into();
-    if cfg.extended_fn_layout {
-        aml.extend_from_slice(&acpi_dsl! {
-            Scope("EC__") {
-                Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
-                Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1314u32); }
-                Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1315u32); }
-                Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1311u32); }
-            }
-        });
-    } else {
-        aml.extend_from_slice(&acpi_dsl! {
-            Scope("EC__") {
-                // Fn-F9, not the dock's eject button (0x50).
-                Method("_Q18", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
-                Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Au32); }
-                Method("_Q1A", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Bu32); }
-                Method("_Q1B", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Cu32); }
-                Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Du32); }
-                Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Eu32); }
-                Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Fu32); }
-            }
-        });
-    }
+    aml.extend(match cfg.queries {
+        H8Queries::Classic => classic_queries_aml(2, 3),
+        H8Queries::AltFnF2F3 => classic_queries_aml(0, 2),
+        H8Queries::UsbC => usbc_queries_aml(),
+    });
     if cfg.bat_info_extended {
         aml.extend_from_slice(&acpi_dsl! {
             Scope("EC__.BAT0") {
@@ -1041,6 +1003,73 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
         });
     }
     aml
+}
+
+/// The queries that only [`H8Queries::Classic`] and [`H8Queries::AltFnF2F3`]
+/// have, or that mean something else there. `fn_f2` and `fn_f3` are the
+/// hotkeys that 0x11 and 0x12 report, 0 for none.
+fn classic_queries_aml(fn_f2: u8, fn_f3: u8) -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            // AC removed. The T60's dock wants an eject request then.
+            Method("_Q27", 0, NotSerialized) {
+                Notify(AC__, 0x80u32);
+                EVNT = 0x50u32;
+                PNOT();
+            }
+            // Battery hot, battery critically hot.
+            Method("_Q4E", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6011u32); }
+            Method("_Q4F", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6012u32); }
+
+            Method("_Q10", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x01u32); }
+            Method("_Q11", 0, NotSerialized) {
+                If (#{byte fn_f2}) { #{const "^HKEY.RHK_"}(#{byte fn_f2}); }
+            }
+            Method("_Q12", 0, NotSerialized) { #{const "^HKEY.RHK_"}(#{byte fn_f3}); }
+            Method("_Q17", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x08u32); }
+            // Fn-F9, not the dock's eject button (0x50).
+            Method("_Q18", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
+            Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Au32); }
+            Method("_Q1A", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Bu32); }
+            Method("_Q1B", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Cu32); }
+            Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Du32); }
+            Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Eu32); }
+            Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Fu32); }
+            Method("_Q67", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x13u32); }
+            Method("_Q5C", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Bu32); }
+            Method("_Q5D", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Cu32); }
+            Method("_Q5E", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x09u32); }
+            Method("_Q5F", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Au32); }
+        }
+    }
+    .into()
+}
+
+/// The queries of [`H8Queries::UsbC`].
+fn usbc_queries_aml() -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            Method("_Q27", 0, NotSerialized) {
+                Notify(AC__, 0x80u32);
+                PNOT();
+            }
+            // A battery's full charge capacity changed: `_BIF` is stale.
+            Method("_Q2F", 0, NotSerialized) {
+                If (B0PR) { Notify(BAT0, 0x81u32); }
+                If (B1PR) { Notify(BAT1, 0x81u32); }
+            }
+            // UCSI: a platform that describes the USB-C ports to the OS must
+            // notify its UCSI device here. None does.
+            Method("_Q4F", 0, NotSerialized) { }
+
+            Method("_Q11", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x02u32); }
+            Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
+            Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1314u32); }
+            Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1315u32); }
+            Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1311u32); }
+        }
+    }
+    .into()
 }
 
 /// The `\_TZ` thermal zones (coreboot `thermal.asl`). `X61` selects both
@@ -1822,7 +1851,11 @@ mod tests {
         {
             let cfg = H8Config {
                 bat_info_extended: extended,
-                alt_fn_f2f3_layout: alternative,
+                queries: if alternative {
+                    H8Queries::AltFnF2F3
+                } else {
+                    H8Queries::Classic
+                },
                 ..H8Config::new(
                     H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
                     0x11,
@@ -2128,10 +2161,10 @@ mod tests {
     }
 
     #[test]
-    fn extended_fn_layout_reports_rhkx_codes() {
+    fn usb_c_queries_follow_their_own_map() {
         use crate::{ec::EcPorts, h8::H8Resources};
         let cfg = H8Config {
-            extended_fn_layout: true,
+            queries: H8Queries::UsbC,
             has_led_logo: true,
             ..H8Config::new(
                 H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
@@ -2156,12 +2189,42 @@ mod tests {
                     If (^HKEY.MHKP() != 0x1315u32) { Return(4u32); }
                     _Q62();
                     If (^HKEY.MHKP() != 0x1311u32) { Return(5u32); }
+                    _Q11();
+                    If (^HKEY.MHKP() != 0x1002u32) { Return(6u32); }
+                    // A USB-C event is not a battery emergency (0x6012).
+                    _Q4F();
+                    If (^HKEY.MHKP() != 0u32) { Return(7u32); }
+                    // AC removal does not raise the dock's eject query.
+                    EVNT = 0u32;
+                    _Q27();
+                    If (EVNT != 0u32) { Return(8u32); }
+                    // Only a fitted battery has a new capacity: battery 1
+                    // here, then both.
+                    B0PR = 0u32;
+                    B1PR = 1u32;
+                    _Q2F();
+                    B0PR = 1u32;
+                    _Q2F();
                     Return(0u32);
                 }
             }
+            Scope("\\") { Method("CNOT", 1, NotSerialized) { } }
         }
         .into();
-        run_check("extended-fn", &cfg, &check);
+        let text = run_check("usb-c", &cfg, &check);
+        if !text.is_empty() {
+            assert_eq!(notifies(&text, "BAT0", 0x81), 1, "{text}");
+            assert_eq!(notifies(&text, "BAT1", 0x81), 2, "{text}");
+            // `_Q27`.
+            assert_eq!(notifies(&text, "AC__", 0x80), 1, "{text}");
+        }
+
+        let aml = dsdt_aml::<TestNamespace>(&cfg);
+        for gone in [
+            b"_Q10", b"_Q12", b"_Q17", b"_Q18", b"_Q1A", b"_Q1B", b"_Q4E", b"_Q5C", b"_Q67",
+        ] {
+            assert!(!aml.windows(4).any(|name| name == gone), "{gone:?}");
+        }
     }
 
     #[test]

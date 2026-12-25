@@ -738,6 +738,21 @@ pub enum H8BatteryThresholdBackend {
     Registers24 { bit7: bool },
 }
 
+/// The meaning of the EC queries that changed between ThinkPad generations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum H8Queries {
+    /// The T60 to the Sandy Bridge generation.
+    Classic,
+    /// [`Self::Classic`], but 0x11 is ignored and 0x12 reports Fn-F2 instead
+    /// of Fn-F3: the X230, T430s, T530, Haswell generation and T560.
+    AltFnF2F3,
+    /// ThinkPads with USB-C, from the T470s and T480 on: 0x4f is a USB-C
+    /// (UCSI) event and not a hot battery, 0x2f reports a new full charge
+    /// capacity, Fn-F9 to Fn-F12 send the extended events, and the other
+    /// legacy hotkey, tablet and dock queries are gone.
+    UsbC,
+}
+
 /// When the OS resets the EC's fan state on an idle machine, in degrees
 /// Celsius of thermal zone 0. Both values depend on the thermal table in the
 /// board's EC firmware: `stop_below` is under the temperature at which that
@@ -819,11 +834,8 @@ pub struct H8Config {
     /// Let the OS stop the fan of an idle machine. `None` leaves it running
     /// at the EC's lowest level once it was on.
     pub idle_fan: Option<H8IdleFan>,
-    /// EC query 0x11 is ignored and 0x12 reports Fn-F2 instead of Fn-F3
-    /// (the X230, T530 and Haswell generations).
-    pub alt_fn_f2f3_layout: bool,
-    /// Extended Fn-F9..F12 hotkey layout (`EC_LENOVO_H8_EXTENDED_FN_LAYOUT`).
-    pub extended_fn_layout: bool,
+    /// What the EC's queries mean on this ThinkPad generation.
+    pub queries: H8Queries,
     /// Hotkey hub EISAID ("IBM0068" on all models up to *61; "LEN0068" later).
     pub hkey_eisaid: &'static str,
     /// EISA IDs of the keyboard and the TrackPoint behind the EC's i8042
@@ -872,8 +884,7 @@ impl H8Config {
             bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
             has_power_meter: false,
             idle_fan: None,
-            alt_fn_f2f3_layout: false,
-            extended_fn_layout: false,
+            queries: H8Queries::Classic,
             hkey_eisaid,
             ps2_eisaids: ["PNP0303", "PNP0F13"],
             critical_temp_celsius: 0,

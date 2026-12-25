@@ -202,7 +202,13 @@ mod tests {
         assert!(source.contains("Name (_GPE, 0x16)"));
         assert!(source.contains("GFX0.INCB ()"));
         assert!(source.contains("GFX0.DECB ()"));
-        assert!(source.contains("Method (_Q60,"));
+        // The EC raises a query only when its event mask lets it through.
+        for query in [0x2f, 0x40, 0x41, 0x4f, 0x60] {
+            assert!(H8_CONFIG.event_masks[query >> 3] & (1 << (query & 7)) != 0);
+            assert!(source.contains(&std::format!("Method (_Q{query:02X},")));
+        }
+        // On this generation 0x4f is a USB-C event, not a hot battery.
+        assert_eq!(source.matches("HKEY.MHKQ (0x6012)").count(), 1);
         assert!(source.contains("Method (_L17,"));
         assert!(source.contains("Method (RHKX,"));
         assert!(source.contains("_OSI (\"Windows 2012\")"));
