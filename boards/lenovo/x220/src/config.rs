@@ -88,6 +88,7 @@ pub const X220_H8: fstart_driver_lenovo::h8::H8Config = {
         has_thinklight: true,
         critical_temp_celsius: 100,
         passive_temp_celsius: 90,
+        thermal_status_levels: true,
         bat_info_extended: true,
         bat_thresholds: true,
         bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,

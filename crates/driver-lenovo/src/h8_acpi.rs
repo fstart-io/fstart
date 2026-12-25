@@ -159,6 +159,7 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
     if cfg.has_power_meter {
         lpc.extend(power_meter_aml());
     }
+    lpc.extend(thermal_alarm_aml(cfg));
     if let Some(fan) = cfg.idle_fan {
         lpc.extend(fan_reset_aml(fan));
     }
@@ -1182,6 +1183,36 @@ fn power_meter_aml() -> Vec<u8> {
     .into()
 }
 
+/// `_Q40`: a sensor crossed a threshold of the EC's thermal table. The OS
+/// reads the temperature right away instead of at its next 10 s poll.
+fn thermal_alarm_aml(cfg: &H8Config) -> Vec<u8> {
+    if cfg.thermal_status_levels {
+        acpi_dsl! {
+            Scope("EC__") {
+                Field("ERAM", ByteAcc, NoLock, Preserve) {
+                    Offset(0x8A),
+                    // One bit per sensor above thermal status level 2.
+                    TSL2, 7,
+                }
+                Method("_Q40", 0, NotSerialized) {
+                    Notify(#{const "\\_TZ_.THM0"}, 0x80u32);
+                    If (TSL2 != 0u32) { #{const "^HKEY.MHKQ"}(0x6022u32); }
+                }
+            }
+        }
+        .into()
+    } else {
+        acpi_dsl! {
+            Scope("EC__") {
+                Method("_Q40", 0, NotSerialized) {
+                    Notify(#{const "\\_TZ_.THM0"}, 0x80u32);
+                }
+            }
+        }
+        .into()
+    }
+}
+
 /// `EC__.FRST`: make the EC forget that the fan was on. In automatic mode it
 /// otherwise never leaves the lowest level. The EC keeps control of the fan
 /// and starts it again from its own thermal table.
@@ -1910,6 +1941,14 @@ mod tests {
         text
     }
 
+    /// How often ACPICA delivered `value` to `device`, a four-character name.
+    fn notifies(text: &str, device: &str, value: u8) -> usize {
+        text.lines()
+            .filter(|line| line.contains(&std::format!("Notify on [{device}]")))
+            .filter(|line| line.contains(&std::format!("Value {value:#04x} ")))
+            .count()
+    }
+
     fn plain_config() -> H8Config {
         use crate::{ec::EcPorts, h8::H8Resources};
         H8Config::new(
@@ -1936,6 +1975,46 @@ mod tests {
         }
         .into();
         run_check("radio-switch", &plain_config(), &check);
+    }
+
+    #[test]
+    fn thermal_alarm_notifies_and_reports_only_critical_sensors() {
+        let without = dsdt_aml::<TestNamespace>(&plain_config());
+        assert!(!without.windows(4).any(|w| w == b"TSL2"));
+        // The byte at 0x8a is other data on the boards without the levels.
+        let check = |event: u32| -> Vec<u8> {
+            acpi_dsl! {
+                Scope("\\_SB_.PCI0.LPCB.EC__") {
+                    Field("ERAM", ByteAcc, NoLock, Preserve) { Offset(0x8A), T8A_, 8, }
+                    Method("TEST", 0, Serialized) {
+                        #{const "^HKEY.MHKC"}(1u32);
+                        // Bit 7 is no sensor.
+                        T8A_ = 0x80u32;
+                        _Q40();
+                        If (^HKEY.MHKP() != 0u32) { Return(1u32); }
+                        T8A_ = 0x04u32;
+                        _Q40();
+                        If (^HKEY.MHKP() != #{dword event}) { Return(2u32); }
+                        Return(0u32);
+                    }
+                }
+            }
+            .into()
+        };
+        let with = H8Config {
+            thermal_status_levels: true,
+            ..plain_config()
+        };
+        for (name, cfg, event) in [
+            ("alarm", plain_config(), 0u32),
+            ("alarm-levels", with, 0x6022),
+        ] {
+            let text = run_check(name, &cfg, &check(event));
+            assert!(
+                text.is_empty() || notifies(&text, "THM0", 0x80) == 2,
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -257,6 +257,7 @@ mod tests {
         assert!(source.contains("EisaId (\"PNP0C31\")"));
         assert!(source.contains("GFX0.INCB ()"));
         assert!(source.contains("Device (PWRM)"));
+        assert!(source.contains("HKEY.MHKQ (0x6022)"));
         // The idle-fan thresholds are only known for the X220's EC.
         assert!(!source.contains("_AC1"));
         assert!(source.contains("Name (_GPE, 0x11)"));

@@ -38,6 +38,8 @@ pub const H8_CONFIG: H8Config = H8Config {
     has_fnlock_led: true,
     has_primary_fn_keys: true,
     second_thermal_zone: false,
+    // `_Q40` only notifies the thermal zone, without HKEY event 0x6022.
+    thermal_status_levels: false,
     bat_info_extended: true,
     bat_charge_behaviour: false,
     bat_thresholds: true,

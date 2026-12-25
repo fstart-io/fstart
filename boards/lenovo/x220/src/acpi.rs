@@ -253,6 +253,7 @@ mod tests {
         assert!(source.contains("EisaId (\"PNP0C31\")"));
         assert!(source.contains("GFX0.INCB ()"));
         assert!(source.contains("Device (PWRM)"));
+        assert!(source.contains("HKEY.MHKQ (0x6022)"));
         assert!(source.contains("PowerResource (FPW1,"));
         assert!(source.contains("Name (_PLD,"));
         fs::rename(dir.join("dsdt.aml"), dir.join("original.aml")).unwrap();

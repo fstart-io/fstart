@@ -802,6 +802,10 @@ pub struct H8Config {
     /// Second thermal zone (TMP1), e.g. X61 with discrete dGPU-less models
     /// still select it via `H8_HAS_2ND_THERMAL_ZONE`.
     pub second_thermal_zone: bool,
+    /// Report a critically hot sensor (HKEY 0x6022) from the EC's thermal
+    /// status levels at 0x88..0x8b. ThinkPads before the X201 keep other data
+    /// there.
+    pub thermal_status_levels: bool,
     /// `_BIX`/cycle-count support (`H8_HAS_BAT_INFO_EXTENDED`).
     pub bat_info_extended: bool,
     /// Charge-behaviour methods (`H8_HAS_BAT_CHARGE_BEHAVIOUR`).
@@ -861,6 +865,7 @@ impl H8Config {
             has_fnlock_led: false,
             has_primary_fn_keys: false,
             second_thermal_zone: false,
+            thermal_status_levels: false,
             bat_info_extended: false,
             bat_charge_behaviour: false,
             bat_thresholds: false,
