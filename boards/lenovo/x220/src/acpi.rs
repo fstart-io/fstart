@@ -253,6 +253,7 @@ mod tests {
         assert!(source.contains("EisaId (\"PNP0C31\")"));
         assert!(source.contains("GFX0.INCB ()"));
         assert!(source.contains("Name (_PLD,"));
+        assert!(source.contains("\"ACPI000D\""));
         fs::rename(dir.join("dsdt.aml"), dir.join("original.aml")).unwrap();
         iasl(&dir, &["-oa", "-tc", "dsdt.dsl"]);
         fs::remove_dir_all(dir).unwrap();

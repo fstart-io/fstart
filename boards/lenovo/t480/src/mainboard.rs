@@ -38,10 +38,13 @@ pub const H8_CONFIG: H8Config = H8Config {
     has_fnlock_led: true,
     has_primary_fn_keys: true,
     second_thermal_zone: false,
+    idle_fan: None,
     bat_info_extended: true,
     bat_charge_behaviour: false,
     bat_thresholds: true,
     bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
+    // The vendor BIOS's `HKEY.PWMC` returns 0.
+    has_power_meter: false,
     alt_fn_f2f3_layout: false,
     extended_fn_layout: true,
     hkey_eisaid: "LEN0268",

@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{AcpiPath, PcNamespace};
 use fstart_acpi_macros::acpi_dsl;
 
-use super::h8::H8Config;
+use super::h8::{H8Config, IdleFan};
 
 /// The EC device, `EC__` on the platform's LPC bridge (coreboot's
 /// `h8_acpi_name()`), where the OS and board glue find the ThinkPad
@@ -156,6 +156,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
         });
         lpc.extend(threshold_interface_aml());
     }
+    if cfg.has_power_meter {
+        lpc.extend(power_meter_aml());
+    }
 
     let mut out = root_helpers_aml(cfg);
     out.extend_from_slice(brightness_hooks);
@@ -164,6 +167,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
             .expect("H8 required LPC scope emission failed"),
     );
     out.extend(thermal_zone_aml::<N>(cfg));
+    if let Some(idle_fan) = cfg.idle_fan {
+        out.extend(idle_fan_aml::<N>(idle_fan));
+    }
     out.extend(si_status_aml::<N>(cfg));
     out
 }
@@ -1113,6 +1119,72 @@ fn thermal_zone_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     aml
 }
 
+/// A second active trip point in `THM0` that stops an idling fan.
+///
+/// Once it has run, the EC keeps the fan at its lowest speed however cool the
+/// machine gets. Resetting the EC's thermal state stops it. This never leaves
+/// automatic mode: starting the fan again is up to the EC, and turning `FPW1`
+/// on only moves the trip point back.
+fn idle_fan_aml<N: PcNamespace>(idle_fan: IdleFan) -> Vec<u8> {
+    let IdleFan {
+        stop_below,
+        rearm_at,
+    } = idle_fan;
+    acpi_dsl! {
+        Scope(#{const path 4 ec::<N>()}) {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0x23),
+                MISC, 8,
+                Offset(0x2F),
+                FANC, 8,
+            }
+            Method("FRST", 0, Serialized) {
+                // The OS also turns fans off for other reasons than the
+                // temperature, and _TMP hides an invalid reading (128)
+                // behind 40 degrees. Check the sensor itself, and do not
+                // trust a 0 either.
+                Local0 = TMP0;
+                If ((Local0 != 0u32) && (Local0 < #{byte stop_below})) {
+                    // Automatic (bit 7) and not disengaged (bit 6), in one
+                    // read.
+                    If ((FANC & 0xC0u32) == 0x80u32) {
+                        MISC = 0x0Au32;
+                    }
+                }
+            }
+        }
+        // Two PNP0C0B devices need a _UID each.
+        Scope("\\_TZ_.THM0.FAN_") { Name("_UID", 0u32); }
+        Scope("\\_TZ_.THM0") {
+            Name("FST1", 1u32);
+            Method("_AC1", 0, NotSerialized) {
+                If (FST1) { Return(CTOK(#{byte stop_below})); }
+                Return(CTOK(#{byte rearm_at}));
+            }
+            Name("_AL1", Package(FAN1));
+            PowerResource("FPW1", 0u8, 0u16) {
+                Method("_STA", 0, NotSerialized) { Return(FST1); }
+                // 0x81: the trip points changed.
+                Method("_ON", 0, NotSerialized) {
+                    FST1 = 1u32;
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+                Method("_OFF", 0, NotSerialized) {
+                    #{const path 5 ec::<N>().child("FRST")}();
+                    FST1 = 0u32;
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+            }
+            Device("FAN1") {
+                Name("_HID", EisaId("PNP0C0B"));
+                Name("_UID", 1u32);
+                Name("_PR0", Package(FPW1));
+            }
+        }
+    }
+    .into()
+}
+
 /// `\_SI._SST` system status indicator (coreboot `systemstatus.asl`).
 fn si_status_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     if cfg.has_led_logo {
@@ -1497,6 +1569,68 @@ fn hkey_thresholds_aml() -> Vec<u8> {
     .into()
 }
 
+/// ACPI power meter (ACPI 6.5, 10.4) for the AC adapter's input power, and
+/// `HKEY.PWMC`, by which Lenovo's Windows driver learns that the EC has one.
+/// That driver reads the power itself from `PWMG`, which is not provided.
+///
+/// EC RAM 0xcc/0xcd hold the power, big-endian, averaged over the last two
+/// seconds. The unit of 100 mW was measured on an X220 and is assumed for
+/// other boards.
+fn power_meter_aml() -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0xCC),
+                ACPH, 8,
+                ACPL, 8,
+            }
+            Device("PWRM") {
+                Name("_HID", "ACPI000D");
+                Name("_UID", 0u32);
+                Name("_PMC", Package(
+                    1u32,           // Measures only: no trip points or limit.
+                    0u32,           // In milliwatts.
+                    0u32,           // Input power.
+                    80000u32,       // Accuracy, 1/1000 %: as in coreboot, not measured.
+                    0xFFFFFFFFu32,        // Sampling time: unknown.
+                    2000u32,        // Shortest averaging interval, ms.
+                    2000u32,        // Longest averaging interval, ms.
+                    0u32,           // Hysteresis margin.
+                    0u32,           // The hardware limit is not configurable.
+                    0u32,           // Lowest hardware limit.
+                    0u32,           // Highest hardware limit.
+                    "AC adapter",   // Model.
+                    "",             // Serial number.
+                    "H8 EC",        // OEM information.
+                ));
+                Name("_PMD", Package(#{const "\\_SB_"}));
+                Method("_PMM", 0, Serialized) {
+                    // On battery the adapter delivers nothing.
+                    If (!HPAC) { Return(0u32); }
+                    Local0 = ACPH;
+                    Local1 = ACPL;
+                    // The EC updated the value between the two reads.
+                    If (Local0 != ACPH) {
+                        Local0 = ACPH;
+                        Local1 = ACPL;
+                    }
+                    Return(((Local0 << 8u32) | Local1) * 100u32);
+                }
+                Method("_GAI", 0, NotSerialized) { Return(2000u32); }
+                // 1: the averaging interval is out of range.
+                Method("_PAI", 1, NotSerialized) {
+                    If (Arg0 == 2000u32) { Return(0u32); }
+                    Return(1u32);
+                }
+            }
+        }
+        Scope("EC__.HKEY") {
+            Method("PWMC", 0, NotSerialized) { Return(1u32); }
+        }
+    }
+    .into()
+}
+
 /// The Intel chipset namespace of the supported ThinkPads, for tests.
 #[cfg(test)]
 pub(crate) struct TestNamespace;
@@ -1726,6 +1860,145 @@ mod tests {
             assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    fn x220_like() -> H8Config {
+        use crate::{ec::EcPorts, h8::H8Resources};
+        H8Config::new(
+            H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
+            0x11,
+            0x1d,
+            "IBM0068",
+        )
+    }
+
+    /// Run `check`, which defines `EC__.TEST`, against the H8 surface of
+    /// `cfg`. `TEST` returns 0, or the number of the step that failed.
+    fn execute_test_method(name: &str, cfg: &H8Config, check: &[u8]) {
+        let mut aml: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
+        }
+        .into();
+        aml.extend(dsdt_aml::<TestNamespace>(cfg));
+        aml.extend_from_slice(check);
+        let dir = env::temp_dir().join(std::format!("fstart-h8-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("dsdt.aml"),
+            fstart_acpi::platform::build_dsdt(&aml),
+        )
+        .unwrap();
+        let result = acpiexec(&dir, "execute \\_SB.PCI0.LPCB.EC.TEST");
+        fs::remove_dir_all(dir).unwrap();
+        let Some(result) = result else { return };
+        let text = std::format!(
+            "{}{}",
+            std::string::String::from_utf8_lossy(&result.stdout),
+            std::string::String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            result.status.success() && !text.contains("AE_") && !text.contains("ACPI Error"),
+            "{text}"
+        );
+        assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
+    }
+
+    #[test]
+    fn power_meter_reports_the_adapter_in_milliwatts() {
+        let cfg = H8Config {
+            has_power_meter: true,
+            ..x220_like()
+        };
+        let check = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                // The EC's registers by address, not by the names under test.
+                Field("ERAM", ByteAcc, NoLock, Preserve) {
+                    Offset(0xCC),
+                    RAWH, 8,
+                    RAWL, 8,
+                }
+                Method("TEST", 0, Serialized) {
+                    // 0x0168 * 100 mW: the X220's 36 W under load.
+                    RAWH = 0x01u32;
+                    RAWL = 0x68u32;
+                    HPAC = 1u32;
+                    If (^PWRM._PMM() != 36000u32) { Return(1u32); }
+                    // A stale reading must not show while on battery.
+                    HPAC = 0u32;
+                    If (^PWRM._PMM() != 0u32) { Return(2u32); }
+                    If (^PWRM._PAI(2000u32) != 0u32) { Return(3u32); }
+                    If (^PWRM._PAI(1000u32) != 1u32) { Return(4u32); }
+                    If (^HKEY.PWMC() != 1u32) { Return(5u32); }
+                    If (^PWRM._GAI() != 2000u32) { Return(6u32); }
+                    // Milliwatts of input power.
+                    Local0 = ^PWRM._PMC;
+                    Local1 = DeRefOf(Index(Local0, 1u32));
+                    If (Local1 != 0u32) { Return(7u32); }
+                    Local1 = DeRefOf(Index(Local0, 2u32));
+                    If (Local1 != 0u32) { Return(8u32); }
+                    Return(0u32);
+                }
+            }
+        };
+        execute_test_method("power-meter", &cfg, &check);
+    }
+
+    #[test]
+    fn idle_fan_resets_the_ec_only_when_cool_and_automatic() {
+        let cfg = H8Config {
+            idle_fan: Some(IdleFan::new(45, 50)),
+            ..x220_like()
+        };
+        let check = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                // The EC's registers by address, not by the names under test.
+                Field("ERAM", ByteAcc, NoLock, Preserve) {
+                    Offset(0x23),
+                    RAWM, 8,
+                    Offset(0x2F),
+                    RAWF, 8,
+                    Offset(0x78),
+                    RAWT, 8,
+                }
+                // One _OFF at a raw sensor value: the command the EC got.
+                // The fan control register must come out as it went in.
+                Method("STOP", 2, Serialized) {
+                    RAWT = Arg0;
+                    RAWF = Arg1;
+                    RAWM = 0u32;
+                    #{const "\\_TZ_.THM0.FPW1._OFF"}();
+                    If (RAWF != Arg1) { Return(0xFFu32); }
+                    Return(RAWM);
+                }
+                Method("TEST", 0, Serialized) {
+                    // Cool, automatic: reset, and the trip moves to 50 C.
+                    If (STOP(44u32, 0x80u32) != 0x0Au32) { Return(1u32); }
+                    Local0 = #{const "\\_TZ_.THM0._AC1"};
+                    If (Local0 != 3232u32) { Return(2u32); }
+                    Local0 = #{const "\\_TZ_.THM0.FPW1._STA"};
+                    If (Local0 != 0u32) { Return(3u32); }
+                    // Turning it on sends nothing and moves the trip back.
+                    RAWM = 0u32;
+                    #{const "\\_TZ_.THM0.FPW1._ON"}();
+                    If (RAWM != 0u32) { Return(4u32); }
+                    Local0 = #{const "\\_TZ_.THM0._AC1"};
+                    If (Local0 != 3182u32) { Return(5u32); }
+                    Local0 = #{const "\\_TZ_.THM0.FPW1._STA"};
+                    If (Local0 != 1u32) { Return(6u32); }
+                    // Warm, hot, or no reading: the EC is left alone.
+                    If (STOP(45u32, 0x80u32) != 0u32) { Return(7u32); }
+                    If (STOP(90u32, 0x80u32) != 0u32) { Return(8u32); }
+                    If (STOP(128u32, 0x80u32) != 0u32) { Return(9u32); }
+                    If (STOP(0u32, 0x80u32) != 0u32) { Return(10u32); }
+                    // Disengaged, disengaged and automatic, or a manual level.
+                    If (STOP(44u32, 0x40u32) != 0u32) { Return(11u32); }
+                    If (STOP(44u32, 0xC0u32) != 0u32) { Return(12u32); }
+                    If (STOP(44u32, 0x03u32) != 0u32) { Return(13u32); }
+                    Return(0u32);
+                }
+            }
+        };
+        execute_test_method("idle-fan", &cfg, &check);
     }
 
     #[test]

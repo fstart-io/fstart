@@ -91,6 +91,7 @@ pub const X220_H8: fstart_driver_lenovo::h8::H8Config = {
         bat_info_extended: true,
         bat_thresholds: true,
         bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
+        has_power_meter: true,
         ps2_eisaids: ["PNP0303", "LEN0020"],
         ..H8Config::new(
             H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
