@@ -7,6 +7,16 @@ use fstart_arch::x86::cpu::intel::smm::SmramControl;
 use fstart_core::mmio::MmioRegister;
 use tock_registers::interfaces::Readable;
 
+impl<G: Generation> XeonSp<G> {
+    /// The bus of each socket's Ubox, which holds the locks on SMM: the first
+    /// of its first stack.
+    pub fn ubox_buses(&self) -> impl Iterator<Item = u8> {
+        (self.stacks().iter())
+            .filter(|stack| stack.index == 0)
+            .map(|stack| stack.first_bus)
+    }
+}
+
 impl<G: Generation> SmramControl for XeonSp<G> {
     fn tseg(&self) -> Option<(u64, u32)> {
         XeonSp::tseg(self).map(|(base, size)| (base.into(), size))

@@ -2,14 +2,14 @@
 //! The PCH in ACPI: its interrupts, power management registers and legacy
 //! devices.
 
-use super::{ACPI_BASE, Config, INTERRUPTS, IOAPIC_ID, Lewisburg};
+use super::{ACPI_BASE, Config, INTERRUPTS, IOAPIC_ID, Lewisburg, PM_BLOCK};
 use crate::{
     IntelSouthbridgeDriver,
     namespace::SouthbridgeAcpi,
     southbridge::{
-        IoBlock,
         acpi::{LegacyLdrc, legacy_devices, pci_irq_links},
         pirq::{GSI_BASE, PciPin},
+        smi::{APM_CNT, APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE},
     },
     sunrise_point::irq,
     xeon_sp::ioapic,
@@ -26,7 +26,7 @@ use fstart_acpi::{
     },
 };
 use fstart_acpi_macros::acpi_dsl;
-use fstart_core::mmio::MmioRegister;
+use fstart_core::{acpi::AcpiSmiConfig, mmio::MmioRegister};
 use fstart_pci::{PCI_INTERRUPT_PIN, PciEcam};
 use tock_registers::interfaces::Readable;
 
@@ -102,7 +102,11 @@ impl X86PlatformProvider for Lewisburg {
             pmbase: ACPI_BASE,
             gpe0_offset: 0x80,
             gpe0_length: 32,
-            acpi_smi: None,
+            acpi_smi: Some(AcpiSmiConfig {
+                smi_cmd: APM_CNT as u32,
+                acpi_enable: APM_CNT_ACPI_ENABLE,
+                acpi_disable: APM_CNT_ACPI_DISABLE,
+            }),
             fadt: X86Fadt {
                 pm_profile: PmProfile::EnterpriseServer,
                 iapc_boot_arch: IAPC_LEGACY_DEVICES,
@@ -144,7 +148,7 @@ impl SouthbridgeAcpi for Lewisburg {
         let mut lpc: Vec<u8> = acpi_dsl! { Name("_ADR", 0x001f_0000u32); }.into();
         lpc.extend(legacy_devices(
             LegacyLdrc::LynxPoint {
-                pm: IoBlock::pm(ACPI_BASE),
+                pm: PM_BLOCK,
                 gpio: None,
             },
             // The boards' devices behind LPC claim their ports, and Linux
