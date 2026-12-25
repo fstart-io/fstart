@@ -738,6 +738,32 @@ pub enum H8BatteryThresholdBackend {
     Registers24 { bit7: bool },
 }
 
+/// When the OS may have the EC stop a fan that idles at its lowest speed, in
+/// degrees Celsius of the EC's first sensor.
+///
+/// coreboot uses 45 and 50 on the X220, whose EC it reports to start the fan
+/// at 52.
+#[derive(Debug, Clone, Copy)]
+pub struct IdleFan {
+    pub(crate) stop_below: u8,
+    pub(crate) rearm_at: u8,
+}
+
+impl IdleFan {
+    /// `stop_below` is where the thermal table of the board's EC has the fan
+    /// off. `rearm_at` is hysteresis for the OS: pick it between that and the
+    /// temperature at which the EC starts the fan.
+    #[must_use]
+    pub const fn new(stop_below: u8, rearm_at: u8) -> Self {
+        // 128 is the EC's "no reading".
+        assert!(0 < stop_below && stop_below < rearm_at && rearm_at < 128);
+        Self {
+            stop_below,
+            rearm_at,
+        }
+    }
+}
+
 /// Board-declared H8 registers, capabilities and ACPI knobs (coreboot
 /// `chip.h` + Kconfig selections).
 #[derive(Debug, Clone, Copy)]
@@ -780,6 +806,11 @@ pub struct H8Config {
     /// Second thermal zone (TMP1), e.g. X61 with discrete dGPU-less models
     /// still select it via `H8_HAS_2ND_THERMAL_ZONE`.
     pub second_thermal_zone: bool,
+    /// Stop the idling fan of a cool machine. `None` leaves the fan to the EC.
+    ///
+    /// Set it only after checking on the board that the EC, once reset, still
+    /// starts the fan by itself for every sensor it watches.
+    pub idle_fan: Option<IdleFan>,
     /// `_BIX`/cycle-count support (`H8_HAS_BAT_INFO_EXTENDED`).
     pub bat_info_extended: bool,
     /// Charge-behaviour methods (`H8_HAS_BAT_CHARGE_BEHAVIOUR`).
@@ -835,6 +866,7 @@ impl H8Config {
             has_fnlock_led: false,
             has_primary_fn_keys: false,
             second_thermal_zone: false,
+            idle_fan: None,
             bat_info_extended: false,
             bat_charge_behaviour: false,
             bat_thresholds: false,

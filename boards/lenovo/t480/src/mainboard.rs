@@ -38,6 +38,7 @@ pub const H8_CONFIG: H8Config = H8Config {
     has_fnlock_led: true,
     has_primary_fn_keys: true,
     second_thermal_zone: false,
+    idle_fan: None,
     bat_info_extended: true,
     bat_charge_behaviour: false,
     bat_thresholds: true,

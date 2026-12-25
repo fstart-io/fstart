@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{AcpiPath, PcNamespace};
 use fstart_acpi_macros::acpi_dsl;
 
-use super::h8::H8Config;
+use super::h8::{H8Config, IdleFan};
 
 /// The EC device, `EC__` on the platform's LPC bridge (coreboot's
 /// `h8_acpi_name()`), where the OS and board glue find the ThinkPad
@@ -167,6 +167,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
             .expect("H8 required LPC scope emission failed"),
     );
     out.extend(thermal_zone_aml::<N>(cfg));
+    if let Some(idle_fan) = cfg.idle_fan {
+        out.extend(idle_fan_aml::<N>(idle_fan));
+    }
     out.extend(si_status_aml::<N>(cfg));
     out
 }
@@ -1116,6 +1119,72 @@ fn thermal_zone_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     aml
 }
 
+/// A second active trip point in `THM0` that stops an idling fan.
+///
+/// Once it has run, the EC keeps the fan at its lowest speed however cool the
+/// machine gets. Resetting the EC's thermal state stops it. This never leaves
+/// automatic mode: starting the fan again is up to the EC, and turning `FPW1`
+/// on only moves the trip point back.
+fn idle_fan_aml<N: PcNamespace>(idle_fan: IdleFan) -> Vec<u8> {
+    let IdleFan {
+        stop_below,
+        rearm_at,
+    } = idle_fan;
+    acpi_dsl! {
+        Scope(#{const path 4 ec::<N>()}) {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0x23),
+                MISC, 8,
+                Offset(0x2F),
+                FANC, 8,
+            }
+            Method("FRST", 0, Serialized) {
+                // The OS also turns fans off for other reasons than the
+                // temperature, and _TMP hides an invalid reading (128)
+                // behind 40 degrees. Check the sensor itself, and do not
+                // trust a 0 either.
+                Local0 = TMP0;
+                If ((Local0 != 0u32) && (Local0 < #{byte stop_below})) {
+                    // Automatic (bit 7) and not disengaged (bit 6), in one
+                    // read.
+                    If ((FANC & 0xC0u32) == 0x80u32) {
+                        MISC = 0x0Au32;
+                    }
+                }
+            }
+        }
+        // Two PNP0C0B devices need a _UID each.
+        Scope("\\_TZ_.THM0.FAN_") { Name("_UID", 0u32); }
+        Scope("\\_TZ_.THM0") {
+            Name("FST1", 1u32);
+            Method("_AC1", 0, NotSerialized) {
+                If (FST1) { Return(CTOK(#{byte stop_below})); }
+                Return(CTOK(#{byte rearm_at}));
+            }
+            Name("_AL1", Package(FAN1));
+            PowerResource("FPW1", 0u8, 0u16) {
+                Method("_STA", 0, NotSerialized) { Return(FST1); }
+                // 0x81: the trip points changed.
+                Method("_ON", 0, NotSerialized) {
+                    FST1 = 1u32;
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+                Method("_OFF", 0, NotSerialized) {
+                    #{const path 5 ec::<N>().child("FRST")}();
+                    FST1 = 0u32;
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+            }
+            Device("FAN1") {
+                Name("_HID", EisaId("PNP0C0B"));
+                Name("_UID", 1u32);
+                Name("_PR0", Package(FPW1));
+            }
+        }
+    }
+    .into()
+}
+
 /// `\_SI._SST` system status indicator (coreboot `systemstatus.asl`).
 fn si_status_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     if cfg.has_led_logo {
@@ -1872,6 +1941,64 @@ mod tests {
             }
         };
         execute_test_method("power-meter", &cfg, &check);
+    }
+
+    #[test]
+    fn idle_fan_resets_the_ec_only_when_cool_and_automatic() {
+        let cfg = H8Config {
+            idle_fan: Some(IdleFan::new(45, 50)),
+            ..x220_like()
+        };
+        let check = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                // The EC's registers by address, not by the names under test.
+                Field("ERAM", ByteAcc, NoLock, Preserve) {
+                    Offset(0x23),
+                    RAWM, 8,
+                    Offset(0x2F),
+                    RAWF, 8,
+                    Offset(0x78),
+                    RAWT, 8,
+                }
+                // One _OFF at a raw sensor value: the command the EC got.
+                // The fan control register must come out as it went in.
+                Method("STOP", 2, Serialized) {
+                    RAWT = Arg0;
+                    RAWF = Arg1;
+                    RAWM = 0u32;
+                    #{const "\\_TZ_.THM0.FPW1._OFF"}();
+                    If (RAWF != Arg1) { Return(0xFFu32); }
+                    Return(RAWM);
+                }
+                Method("TEST", 0, Serialized) {
+                    // Cool, automatic: reset, and the trip moves to 50 C.
+                    If (STOP(44u32, 0x80u32) != 0x0Au32) { Return(1u32); }
+                    Local0 = #{const "\\_TZ_.THM0._AC1"};
+                    If (Local0 != 3232u32) { Return(2u32); }
+                    Local0 = #{const "\\_TZ_.THM0.FPW1._STA"};
+                    If (Local0 != 0u32) { Return(3u32); }
+                    // Turning it on sends nothing and moves the trip back.
+                    RAWM = 0u32;
+                    #{const "\\_TZ_.THM0.FPW1._ON"}();
+                    If (RAWM != 0u32) { Return(4u32); }
+                    Local0 = #{const "\\_TZ_.THM0._AC1"};
+                    If (Local0 != 3182u32) { Return(5u32); }
+                    Local0 = #{const "\\_TZ_.THM0.FPW1._STA"};
+                    If (Local0 != 1u32) { Return(6u32); }
+                    // Warm, hot, or no reading: the EC is left alone.
+                    If (STOP(45u32, 0x80u32) != 0u32) { Return(7u32); }
+                    If (STOP(90u32, 0x80u32) != 0u32) { Return(8u32); }
+                    If (STOP(128u32, 0x80u32) != 0u32) { Return(9u32); }
+                    If (STOP(0u32, 0x80u32) != 0u32) { Return(10u32); }
+                    // Disengaged, disengaged and automatic, or a manual level.
+                    If (STOP(44u32, 0x40u32) != 0u32) { Return(11u32); }
+                    If (STOP(44u32, 0xC0u32) != 0u32) { Return(12u32); }
+                    If (STOP(44u32, 0x03u32) != 0u32) { Return(13u32); }
+                    Return(0u32);
+                }
+            }
+        };
+        execute_test_method("idle-fan", &cfg, &check);
     }
 
     #[test]
