@@ -92,6 +92,8 @@ pub struct Lewisburg {
     smi: Option<smi::Controller>,
     ubox: smm::Uboxes,
     interrupts: acpi::Interrupts,
+    #[cfg(not(target_os = "none"))]
+    host_baseline: bool,
 }
 
 /// Log which step failed and why; the flow only learns that one did.
@@ -100,6 +102,15 @@ fn step<E: core::fmt::Debug>(what: &str, result: Result<(), E>) -> Result<(), Se
         fstart_log::error!("Lewisburg: {}: {:?}", what, fstart_log::DebugValue(&error));
         ServiceError::HardwareError
     })
+}
+
+#[cfg(not(target_os = "none"))]
+impl Lewisburg {
+    /// Describe a PCH without reading one, for `check-acpi`.
+    pub fn set_host_acpi_baseline(&mut self) {
+        self.host_baseline = true;
+        self.interrupts = acpi::Interrupts::baseline();
+    }
 }
 
 impl Lewisburg {
@@ -272,6 +283,8 @@ impl IntelSouthbridgeDriver for Lewisburg {
             smi: None,
             ubox: smm::Uboxes::default(),
             interrupts: acpi::Interrupts::new(),
+            #[cfg(not(target_os = "none"))]
+            host_baseline: false,
         })
     }
 

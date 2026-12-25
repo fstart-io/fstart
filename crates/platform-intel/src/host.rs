@@ -76,13 +76,15 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
 
 impl<B> fstart_image_build::acpi::HostAcpi<B> for Plan<B>
 where
-    B: IntelBoardFacts,
-    B::Platform: crate::acpi::HostAcpiCheck<B>,
+    B: crate::acpi::BoardAcpi,
+    B::Platform: crate::acpi::HostAcpiChipset,
 {
     fn acpi_baselines(
         base: u64,
     ) -> Result<fstart_image_build::acpi::AcpiOutcome, std::string::String> {
-        <B::Platform as crate::acpi::HostAcpiCheck<B>>::outcome(base)
+        Ok(fstart_image_build::acpi::AcpiOutcome::Images {
+            images: vec![crate::acpi::baseline::<B>(base)?],
+        })
     }
 }
 

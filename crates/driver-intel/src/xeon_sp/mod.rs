@@ -227,6 +227,23 @@ pub struct XeonSp<G: Generation> {
     config: &'static G::Config,
     memory: Option<Memory>,
     silicon: Silicon,
+    #[cfg(not(target_os = "none"))]
+    host_baseline: bool,
+}
+
+#[cfg(not(target_os = "none"))]
+impl<G: Generation> XeonSp<G> {
+    /// Describe a system with `stacks` and `installed` memory without reading
+    /// one, for `check-acpi`.
+    pub(crate) fn describe_host(&mut self, stacks: IioStacks, installed: Ranges) {
+        self.host_baseline = true;
+        self.memory = Some(Memory {
+            low_end: 1 << 30,
+            installed,
+            stacks,
+            hobs: 0,
+        });
+    }
 }
 
 impl<G: Generation> XeonSp<G> {
@@ -443,7 +460,11 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
     }
 
     fn io_apics(&self) -> Vec<IoApicConfig> {
-        ioapic::describe(self.stacks()).collect()
+        #[cfg(not(target_os = "none"))]
+        if self.host_baseline {
+            return ioapic::baseline(self.stacks());
+        }
+        ioapic::describe(self.stacks())
     }
 
     fn board_options(_config: &G::Config) {}
@@ -500,6 +521,8 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
             config,
             memory: None,
             silicon: Silicon::Off,
+            #[cfg(not(target_os = "none"))]
+            host_baseline: false,
         })
     }
 

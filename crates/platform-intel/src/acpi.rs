@@ -58,9 +58,7 @@ mod host_baseline {
     use fstart_acpi::platform::{PlatformConfig, X86PlatformProvider};
     use fstart_core::services::memory_detect::{E820Entry, E820Kind, E820State};
     use fstart_driver_intel::{IntelSouthbridgeDriver, igd::IgdBars};
-    use fstart_image_build::acpi::{
-        AcpiBaseline, AcpiOutcome, AddressRange, AddressSpace, ResourceModel,
-    };
+    use fstart_image_build::acpi::{AcpiBaseline, AddressRange, AddressSpace, ResourceModel};
     use fstart_pci::{PciFixedBar, PciFixedBarType, PciFixedBars};
 
     const SYNTHETIC_IGD_BARS: IgdBars = IgdBars {
@@ -107,7 +105,9 @@ mod host_baseline {
     {
         let pci = crate::pci::allocator(north, south, fixed_bars)
             .map_err(|e| format!("Intel PCI allocator: {e:?}"))?;
-        let platform = PlatformConfig::X86(south.x86_platform_config(cpus));
+        let mut platform = south.x86_platform_config(cpus);
+        platform.ioapics.extend(north.io_apics());
+        let platform = PlatformConfig::X86(platform);
         // Host baseline has no POSTed VBIOS / video ROM AML.
         let tables = collect(north, south, pci.roots(), board, &[])
             .map_err(|e| format!("Intel ACPI collection: {e:?}"))?;
@@ -121,24 +121,28 @@ mod host_baseline {
         )
         .map_err(|e| format!("Intel ACPI assembly: {e:?}"))?;
         image.truncate(layout.len);
-        let resources = ResourceModel::of(
-            &pci,
-            const { namespace::pci_root::<NB>() }.as_str(),
-            const { AcpiPath::SB.child(namespace::MOTHERBOARD_NAME) }.as_str(),
-            fixed_bars.iter().map(bar_range).collect::<Result<_, _>>()?,
-            (south.io_blocks().iter())
-                .map(|block| ports(block.base, block.size))
-                .collect::<Result<_, _>>()?,
-            (south.lpc_windows().iter())
-                .map(|window| ports(window.base, window.size))
-                .collect::<Result<_, _>>()?,
-        )?;
+        let model = || {
+            ResourceModel::of(
+                &pci,
+                const { namespace::pci_root::<NB>() }.as_str(),
+                const { AcpiPath::SB.child(namespace::MOTHERBOARD_NAME) }.as_str(),
+                fixed_bars.iter().map(bar_range).collect::<Result<_, _>>()?,
+                (south.io_blocks().iter())
+                    .map(|block| ports(block.base, block.size))
+                    .collect::<Result<_, _>>()?,
+                (south.lpc_windows().iter())
+                    .map(|window| ports(window.base, window.size))
+                    .collect::<Result<_, _>>()?,
+            )
+        };
+        // The model describes one root bridge.
+        let resources = (pci.roots().len() == 1).then(model).transpose()?;
         Ok(AcpiBaseline {
             scenario: "baseline".into(),
             physical_base: base,
             rsdp: base,
             bytes: image,
-            resources: Some(resources),
+            resources,
         })
     }
 
@@ -359,31 +363,36 @@ mod host_baseline {
         }
     }
 
-    /// What `fbuild check-acpi` gets for a board `B` of a platform.
-    pub trait HostAcpiCheck<B>: crate::IntelPlatform {
-        fn outcome(base: u64) -> Result<AcpiOutcome, String>;
-    }
-
-    impl<P: HostAcpiChipset, B: BoardAcpi<Platform = P>> HostAcpiCheck<B> for P {
-        fn outcome(base: u64) -> Result<AcpiOutcome, String> {
-            let board = B::acpi_baseline();
-            let image = P::assemble_baseline(B::CONFIG, B::FACTS, &board, base)?;
-            Ok(AcpiOutcome::Images {
-                images: alloc::vec![image],
-            })
-        }
-    }
-
-    /// Its ramstage does not write tables yet.
     #[cfg(target_arch = "x86_64")]
-    impl<B> HostAcpiCheck<B> for crate::skylake_sp::SkylakeSpLewisburg {
-        fn outcome(_base: u64) -> Result<AcpiOutcome, String> {
-            Ok(AcpiOutcome::NotApplicable {
-                reason: "no ACPI tables yet".into(),
-            })
+    impl HostAcpiChipset for crate::skylake_sp::SkylakeSpLewisburg {
+        fn assemble_baseline(
+            config: &'static Self::Config,
+            _facts: BoardFacts,
+            board: &impl AcpiDevice<Config = ()>,
+            base: u64,
+        ) -> Result<AcpiBaseline, String> {
+            use fstart_driver_intel::{lewisburg::Lewisburg, skylake_sp::SkylakeSp};
+            let mut north = SkylakeSp::new_from_config(config.northbridge)
+                .map_err(|e| format!("Skylake-SP config: {e:?}"))?;
+            north.set_host_acpi_baseline();
+            let mut south = Lewisburg::new_from_config(config.southbridge)
+                .map_err(|e| format!("Lewisburg config: {e:?}"))?;
+            south.set_host_acpi_baseline();
+            // One thread in each socket. Which fixed BARs the PCH has is read
+            // from its functions, so none of them are in the model.
+            assemble_chipset(&north, &south, &PciFixedBars::new(), 2, board, base)
         }
+    }
+
+    /// Assemble one baseline ACPI table image for any Intel board.
+    pub fn baseline<B: BoardAcpi>(base: u64) -> Result<AcpiBaseline, String>
+    where
+        B::Platform: HostAcpiChipset,
+    {
+        let board = B::acpi_baseline();
+        <B::Platform as HostAcpiChipset>::assemble_baseline(B::CONFIG, B::FACTS, &board, base)
     }
 }
 
 #[cfg(all(feature = "host", not(target_os = "none")))]
-pub use host_baseline::{HostAcpiCheck, HostAcpiChipset};
+pub use host_baseline::{HostAcpiChipset, baseline};
