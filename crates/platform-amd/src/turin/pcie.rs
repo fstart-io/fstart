@@ -87,22 +87,10 @@ fn discover(socket: u8, roots: &[Root]) -> Result<(Vec<Nbio, 8>, Vec<Wrapper, 24
     Ok((nbios, wrappers))
 }
 
-/// One cold-boot attempt on socket 0.
-#[inline]
-pub async fn train(
-    roots: &[Root],
-    lanes: crate::rs::Lanes<'_>,
-    early_cores: &[u8],
-    timer: &dyn Timer,
-    release_perst: impl FnOnce() -> bool,
-) -> Result<Vec<Link, PORTS>, &'static str> {
-    train_socket(0, roots, lanes, early_cores, timer, release_perst).await
-}
-
 /// One cold-boot attempt on `socket`. A failed request is fatal to this boot:
 /// DMA memory belongs to firmware until reset and no command is retried.
 #[inline]
-pub async fn train_socket(
+pub async fn train(
     socket: u8,
     roots: &[Root],
     lanes: crate::rs::Lanes<'_>,
@@ -274,7 +262,7 @@ pub async fn train_socket(
         })?;
     }
     // Apply visibility, requester IDs, and core SDP unit IDs to submitted links.
-    let mut sdp_done = [0u8; 8];
+    let mut sdp_done = 0u16;
     for (binding, link) in trained.iter().zip(&links) {
         // SAFETY: bus from a validated root, BSP still owns its SMN pair.
         let smn = unsafe { Smn::on_bus(GlobalEcam, link.bridge.bus()) };
@@ -292,13 +280,13 @@ pub async fn train_socket(
             .map_err(|_| "Brh PCIe requester mailbox")?;
         unsafe { ports::set_requester(&mut proxy, &smn, *binding, link.bridge.bus(), timer).await }
             .map_err(|_| "Brh PCIe requester ID")?;
-        let wrapper = u8::from(binding.slot >= 9);
-        let bit = 1u8 << wrapper;
-        if sdp_done[usize::from(binding.ios)] & bit == 0 {
+        let core = ports::strap_instance(binding).ok_or("Brh PCIe core index")?;
+        let bit = 1u16 << core;
+        if sdp_done & bit == 0 {
             // SAFETY: same exclusive controller/RB proxy view.
-            unsafe { ports::set_sdp_unit_id(&mut proxy, &smn, binding.ios, wrapper, timer).await }
+            unsafe { ports::set_sdp_unit_id(&mut proxy, &smn, core as u8, timer).await }
                 .map_err(|_| "Brh PCIe SDP unit ID")?;
-            sdp_done[usize::from(binding.ios)] |= bit;
+            sdp_done |= bit;
         }
         let pci = EcamDevice::new_address(link.bridge);
         if pci.vendor_id() != 0x1022

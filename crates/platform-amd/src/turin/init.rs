@@ -305,11 +305,15 @@ impl<V: Variant> Init for Brh<V> {
         let phys_limit = 1u64 << phys_bits;
         let ecam_limit = mapped_limit.min(phys_limit);
         let ecam_ok = ecam.is_set(MmioCfgBase::ENABLE)
-            && live_buses.is_some_and(|buses| buses >= ECAM_BUSES)
+            && live_buses.is_some_and(|buses| {
+                (ECAM_BUSES..=ECAM_BUSES * crate::soc::MAX_PCI_SEGMENTS as u16).contains(&buses)
+            })
             && window_size.is_some_and(|size| {
                 base != 0
                     && base.is_multiple_of(size)
-                    && base.checked_add(size).is_some_and(|end| end <= ecam_limit)
+                    && base.checked_add(size).is_some_and(|end| {
+                        end <= ecam_limit && (base >= (1u64 << 32) || end < (1u64 << 32))
+                    })
             })
             && (base < (1u64 << 32) || one_gib_pages);
         if !ecam_ok {
@@ -318,8 +322,7 @@ impl<V: Variant> Init for Brh<V> {
             fstart_driver_amd::fch::post_native(0x16);
             fstart_arch::x86::boot::halt();
         }
-        let ecam_segments = (live_buses.unwrap_or(ECAM_BUSES) / ECAM_BUSES)
-            .clamp(1, crate::soc::MAX_PCI_SEGMENTS as u16) as u8;
+        let ecam_segments = (live_buses.unwrap_or(ECAM_BUSES) / ECAM_BUSES) as u8;
         fstart_pci::ecam::init_segments(base as usize, ecam_segments.into());
         // SAFETY: BSP owns ACPI MMIO/ECAM programming before console.
         unsafe { acpimmio::enable_acpimmio() };
@@ -537,9 +540,14 @@ impl<V: Variant> Init for Brh<V> {
             .copied()
             .filter(|root| root.socket == 0)
             .collect();
-        let links = pcie::train(&s0_roots, lanes, ctx.config.early_cores, &ctx.clock, || {
-            fch::gpio::release_perst(&ctx.hw.fch, ctx.config.perst)
-        })
+        let links = pcie::train(
+            0,
+            &s0_roots,
+            lanes,
+            ctx.config.early_cores,
+            &ctx.clock,
+            || fch::gpio::release_perst(&ctx.hw.fch, ctx.config.perst),
+        )
         .await?;
         for link in &links {
             fstart_log::info!(
@@ -568,7 +576,7 @@ impl<V: Variant> Init for Brh<V> {
                 let acpi1 = unsafe {
                     fstart_driver_amd::window::SmnWindow::new(smn1, fch::acpimmio::SMN_BASE)
                 };
-                let s1_links = pcie::train_socket(
+                let s1_links = pcie::train(
                     1,
                     &s1_roots,
                     rs::Lanes {
@@ -887,10 +895,8 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         let regions = apob_brh::memory_regions(&map).map_err(|_| "Brh DRAM intervals")?;
         // Reject a relocated ECAM aperture that overlaps any APOB DRAM span
         // before caching RAM or publishing conflicting E820/MMCONFIG maps.
-        let ecam_buses = 1u64
-            .checked_shl(msr.reg(MMIO_CFG_BASE).read(MmioCfgBase::BUS_RANGE) as u32)
-            .ok_or("Brh ECAM bus range")?;
-        let ecam = Region::new(hw.ecam_base, ecam_buses << 20);
+        let ecam_size = (u64::from(ECAM_BUSES) * u64::from(hw.ecam_segments)) << 20;
+        let ecam = Region::new(hw.ecam_base, ecam_size);
         if regions.iter().any(|r| {
             r.kind == fstart_driver_amd::apob::sysmap::RegionKind::Ram
                 && Region::new(r.base, r.size).overlaps(&ecam)
