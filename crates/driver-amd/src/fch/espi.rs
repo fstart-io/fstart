@@ -339,16 +339,10 @@ pub fn open_io_window(
     if range.size == 0 || range.size > 256 || end > 65536 {
         return Err(Error::Window);
     }
-    if (range.base, range.size) == (0x80, 1) {
-        let bit = DecodeEnable::PORT80::SET.value;
-        update(r, DECODE_ENABLE, 0, bit)?;
-        return if available(r.read32(DECODE_ENABLE))? & bit != 0 {
-            Ok(())
-        } else {
-            Err(Error::Unavailable)
-        };
-    }
     let decode = available(r.read32(DECODE_ENABLE))?;
+    if (range.base, range.size) == (0x80, 1) && decode & DecodeEnable::PORT80::SET.value != 0 {
+        return Ok(());
+    }
     let mut free = None;
     for n in 0..controller.io_windows() {
         let win = Window::at(n);
@@ -366,15 +360,24 @@ pub fn open_io_window(
             free = Some(win);
         }
     }
+    if (range.base, range.size) == (0x80, 1) {
+        let bit = DecodeEnable::PORT80::SET.value;
+        update(r, DECODE_ENABLE, 0, bit)?;
+        return if available(r.read32(DECODE_ENABLE))? & bit != 0 {
+            Ok(())
+        } else {
+            Err(Error::Unavailable)
+        };
+    }
     let win = free.ok_or(Error::Window)?;
     let size_reg = (range.size - 1) as u8;
     r.write16(win.base, range.base);
     r.write8(win.size, size_reg);
+    if r.read16(win.base) != range.base || r.read8(win.size) != size_reg {
+        return Err(Error::Unavailable);
+    }
     update(r, DECODE_ENABLE, 0, win.enable.value)?;
-    if r.read16(win.base) != range.base
-        || r.read8(win.size) != size_reg
-        || available(r.read32(DECODE_ENABLE))? & win.enable.value == 0
-    {
+    if available(r.read32(DECODE_ENABLE))? & win.enable.value == 0 {
         return Err(Error::Unavailable);
     }
     Ok(())
