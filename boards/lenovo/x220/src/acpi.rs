@@ -252,6 +252,14 @@ mod tests {
         assert!(source.contains("EisaId (\"LEN0020\")"));
         assert!(source.contains("EisaId (\"PNP0C31\")"));
         assert!(source.contains("GFX0.INCB ()"));
+        assert!(source.contains("Device (PWRM)"));
+        assert!(source.contains("HKEY.MHKQ (0x6022)"));
+        // The EC raises a query only when its event mask lets it through.
+        for query in [0x18, 0x40, 0x41] {
+            assert!(X220_H8.event_masks[query >> 3] & (1 << (query & 7)) != 0);
+            assert!(source.contains(&std::format!("Method (_Q{query:02X},")));
+        }
+        assert!(source.contains("PowerResource (FPW1,"));
         assert!(source.contains("Name (_PLD,"));
         fs::rename(dir.join("dsdt.aml"), dir.join("original.aml")).unwrap();
         iasl(&dir, &["-oa", "-tc", "dsdt.dsl"]);

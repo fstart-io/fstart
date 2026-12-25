@@ -6,7 +6,7 @@ use crate::gpio;
 use fstart_driver_intel::sunrise_point::driver::IntelSunrisePoint;
 use fstart_driver_lenovo::{
     ec::{Ec, EcPorts},
-    h8::{EcOemString, H8, H8BatteryThresholdBackend, H8Config, H8Resources},
+    h8::{EcOemString, H8, H8BatteryThresholdBackend, H8Config, H8Queries, H8Resources},
     mec1653,
     options::Options,
     pmh7::Pmh7,
@@ -21,7 +21,7 @@ pub const H8_CONFIG: H8Config = H8Config {
     config: [0xa6, 0x0d, 0xa8, 0xc4],
     beep_masks: [0x00, 0x86],
     event_masks: [
-        0x00, 0x00, 0xff, 0xff, 0xd0, 0x3c, 0x00, 0x01, 0x7b, 0xff, 0x00, 0x00, 0xff, 0xff, 0x9d,
+        0x00, 0x00, 0xff, 0xff, 0xd0, 0xbc, 0x00, 0x01, 0x7b, 0xff, 0x00, 0x00, 0xff, 0xff, 0x9d,
         0x00,
     ],
     has_power_management_beeps: false,
@@ -38,12 +38,15 @@ pub const H8_CONFIG: H8Config = H8Config {
     has_fnlock_led: true,
     has_primary_fn_keys: true,
     second_thermal_zone: false,
+    // `_Q40` only notifies the thermal zone, without HKEY event 0x6022.
+    thermal_status_levels: false,
     bat_info_extended: true,
     bat_charge_behaviour: false,
     bat_thresholds: true,
     bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
-    alt_fn_f2f3_layout: false,
-    extended_fn_layout: true,
+    has_power_meter: false,
+    idle_fan: None,
+    queries: H8Queries::UsbC,
     hkey_eisaid: "LEN0268",
     ps2_eisaids: ["LEN0071", "LEN0094"],
     critical_temp_celsius: 100,

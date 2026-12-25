@@ -102,10 +102,12 @@ pub const X201_H8: fstart_driver_lenovo::h8::H8Config = {
         // coreboot x201 `mainboard_fill_gnvs()`.
         critical_temp_celsius: 100,
         passive_temp_celsius: 90,
+        thermal_status_levels: true,
         bat_info_extended: true,
         bat_thresholds: true,
         // x201 acpi/ec.asl: `H8_BAT_THRESHOLDS_BIT7`.
         bat_threshold_backend: H8BatteryThresholdBackend::Registers24 { bit7: true },
+        has_power_meter: true,
         ps2_eisaids: ["PNP0303", "LEN0018"],
         ..H8Config::new(
             H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),

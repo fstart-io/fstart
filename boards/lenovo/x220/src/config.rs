@@ -76,7 +76,7 @@ pub const DRAM_RESET_GATE_GPIO: u8 = 10;
 pub const X220_H8: fstart_driver_lenovo::h8::H8Config = {
     use fstart_driver_lenovo::{
         ec::EcPorts,
-        h8::{H8BatteryThresholdBackend, H8Config, H8Resources},
+        h8::{H8BatteryThresholdBackend, H8Config, H8IdleFan, H8Resources},
     };
     H8Config {
         config: X220_H8_CONFIG,
@@ -88,9 +88,13 @@ pub const X220_H8: fstart_driver_lenovo::h8::H8Config = {
         has_thinklight: true,
         critical_temp_celsius: 100,
         passive_temp_celsius: 90,
+        thermal_status_levels: true,
         bat_info_extended: true,
         bat_thresholds: true,
         bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
+        has_power_meter: true,
+        // The X220's EC was seen to start the fan at 52 degrees.
+        idle_fan: Some(H8IdleFan::new(45, 50)),
         ps2_eisaids: ["PNP0303", "LEN0020"],
         ..H8Config::new(
             H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),

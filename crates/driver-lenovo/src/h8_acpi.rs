@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{AcpiPath, PcNamespace};
 use fstart_acpi_macros::acpi_dsl;
 
-use super::h8::H8Config;
+use super::h8::{H8Config, H8IdleFan, H8Queries};
 
 /// The EC device, `EC__` on the platform's LPC bridge (coreboot's
 /// `h8_acpi_name()`), where the OS and board glue find the ThinkPad
@@ -156,6 +156,13 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
         });
         lpc.extend(threshold_interface_aml());
     }
+    if cfg.has_power_meter {
+        lpc.extend(power_meter_aml());
+    }
+    lpc.extend(thermal_alarm_aml(cfg));
+    if let Some(fan) = cfg.idle_fan {
+        lpc.extend(fan_reset_aml(fan));
+    }
 
     let mut out = root_helpers_aml(cfg);
     out.extend_from_slice(brightness_hooks);
@@ -164,6 +171,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
             .expect("H8 required LPC scope emission failed"),
     );
     out.extend(thermal_zone_aml::<N>(cfg));
+    if let Some(fan) = cfg.idle_fan {
+        out.extend(idle_fan_aml::<N>(fan));
+    }
     out.extend(si_status_aml::<N>(cfg));
     out
 }
@@ -260,8 +270,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     let hkbl: u8 = cfg.has_keyboard_backlight as u8;
     let huwb: u8 = cfg.has_uwb as u8;
     let extended: u8 = cfg.bat_info_extended as u8;
-    let fn_f2: u8 = if cfg.alt_fn_f2f3_layout { 0 } else { 2 };
-    let fn_f3: u8 = if cfg.alt_fn_f2f3_layout { 2 } else { 3 };
     let mut aml: Vec<u8> = acpi_dsl! {
             Device("EC__") {
                 Name("_HID", EisaId("PNP0C09"));
@@ -446,11 +454,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     Notify(AC__, 0x80u32);
                     PNOT();
                 }
-                Method("_Q27", 0, NotSerialized) {
-                    Notify(AC__, 0x80u32);
-                    EVNT = 0x50u32;
-                    PNOT();
-                }
 
                 // Lid opened / closed.
                 Method("_Q2A", 0, NotSerialized) {
@@ -461,6 +464,10 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     #{const "^HKEY.MHKQ"}(0x5001u32);
                     Notify(LID_, 0x80u32);
                 }
+
+                // Hardware radio switch: on this event Linux updates its rfkill
+                // state from HKEY.WLSW.
+                Method("_Q41", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x7000u32); }
 
                 Device("BAT0") {
                     Name("_HID", EisaId("PNP0C0A"));
@@ -590,8 +597,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                 Method("_Q4B", 0, NotSerialized) { Notify(BAT0, 0x80u32); }
                 Method("_Q4C", 0, NotSerialized) { Notify(BAT1, 0x81u32); }
                 Method("_Q4D", 0, NotSerialized) { Notify(BAT1, 0x80u32); }
-                Method("_Q4E", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6011u32); }
-                Method("_Q4F", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6012u32); }
 
                 Device("LID_") {
                     Name("_HID", "PNP0C0D");
@@ -810,25 +815,14 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     }
                 }
 
-                Method("_Q10", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x01u32); }
-                Method("_Q11", 0, NotSerialized) {
-                    If (#{byte fn_f2}) { #{const "^HKEY.RHK_"}(#{byte fn_f2}); }
-                }
-                Method("_Q12", 0, NotSerialized) { #{const "^HKEY.RHK_"}(#{byte fn_f3}); }
                 Method("_Q64", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x05u32); }
                 Method("_Q65", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x06u32); }
-                Method("_Q17", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x08u32); }
                 Method("_Q6A", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x1Bu32); }
                 Method("_Q1F", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x12u32); }
-                Method("_Q67", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x13u32); }
                 Method("_Q63", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x14u32); }
                 Method("_Q19", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x18u32); }
                 Method("_Q1C", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x19u32); }
                 Method("_Q1D", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x1Au32); }
-                Method("_Q5C", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Bu32); }
-                Method("_Q5D", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Cu32); }
-                Method("_Q5E", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x09u32); }
-                Method("_Q5F", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Au32); }
 
                 // Battery information helpers shared by BAT0/BAT1.
                 Method("BPAG", 1, NotSerialized) { PAGE = Arg0; }
@@ -993,27 +987,11 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
             }
     }
     .into();
-    if cfg.extended_fn_layout {
-        aml.extend_from_slice(&acpi_dsl! {
-            Scope("EC__") {
-                Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
-                Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1314u32); }
-                Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1315u32); }
-                Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1311u32); }
-            }
-        });
-    } else {
-        aml.extend_from_slice(&acpi_dsl! {
-            Scope("EC__") {
-                Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Au32); }
-                Method("_Q1A", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Bu32); }
-                Method("_Q1B", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Cu32); }
-                Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Du32); }
-                Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Eu32); }
-                Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Fu32); }
-            }
-        });
-    }
+    aml.extend(match cfg.queries {
+        H8Queries::Classic => classic_queries_aml(2, 3),
+        H8Queries::AltFnF2F3 => classic_queries_aml(0, 2),
+        H8Queries::UsbC => usbc_queries_aml(),
+    });
     if cfg.bat_info_extended {
         aml.extend_from_slice(&acpi_dsl! {
             Scope("EC__.BAT0") {
@@ -1025,6 +1003,73 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
         });
     }
     aml
+}
+
+/// The queries that only [`H8Queries::Classic`] and [`H8Queries::AltFnF2F3`]
+/// have, or that mean something else there. `fn_f2` and `fn_f3` are the
+/// hotkeys that 0x11 and 0x12 report, 0 for none.
+fn classic_queries_aml(fn_f2: u8, fn_f3: u8) -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            // AC removed. The T60's dock wants an eject request then.
+            Method("_Q27", 0, NotSerialized) {
+                Notify(AC__, 0x80u32);
+                EVNT = 0x50u32;
+                PNOT();
+            }
+            // Battery hot, battery critically hot.
+            Method("_Q4E", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6011u32); }
+            Method("_Q4F", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x6012u32); }
+
+            Method("_Q10", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x01u32); }
+            Method("_Q11", 0, NotSerialized) {
+                If (#{byte fn_f2}) { #{const "^HKEY.RHK_"}(#{byte fn_f2}); }
+            }
+            Method("_Q12", 0, NotSerialized) { #{const "^HKEY.RHK_"}(#{byte fn_f3}); }
+            Method("_Q17", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x08u32); }
+            // Fn-F9, not the dock's eject button (0x50).
+            Method("_Q18", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
+            Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Au32); }
+            Method("_Q1A", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Bu32); }
+            Method("_Q1B", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Cu32); }
+            Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Du32); }
+            Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Eu32); }
+            Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Fu32); }
+            Method("_Q67", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x13u32); }
+            Method("_Q5C", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Bu32); }
+            Method("_Q5D", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Cu32); }
+            Method("_Q5E", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x09u32); }
+            Method("_Q5F", 0, NotSerialized) { #{const "^HKEY.RTAB"}(0x0Au32); }
+        }
+    }
+    .into()
+}
+
+/// The queries of [`H8Queries::UsbC`].
+fn usbc_queries_aml() -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            Method("_Q27", 0, NotSerialized) {
+                Notify(AC__, 0x80u32);
+                PNOT();
+            }
+            // A battery's full charge capacity changed: `_BIF` is stale.
+            Method("_Q2F", 0, NotSerialized) {
+                If (B0PR) { Notify(BAT0, 0x81u32); }
+                If (B1PR) { Notify(BAT1, 0x81u32); }
+            }
+            // UCSI: a platform that describes the USB-C ports to the OS must
+            // notify its UCSI device here. None does.
+            Method("_Q4F", 0, NotSerialized) { }
+
+            Method("_Q11", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x02u32); }
+            Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
+            Method("_Q60", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1314u32); }
+            Method("_Q61", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1315u32); }
+            Method("_Q62", 0, NotSerialized) { #{const "^HKEY.RHKX"}(0x1311u32); }
+        }
+    }
+    .into()
 }
 
 /// The `\_TZ` thermal zones (coreboot `thermal.asl`). `X61` selects both
@@ -1111,6 +1156,169 @@ fn thermal_zone_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
         });
     }
     aml
+}
+
+/// ACPI power meter for the AC adapter's input power, and `HKEY.PWMC`, by
+/// which Lenovo's Windows driver learns that the EC measures it.
+///
+/// The EC averages over a fixed 2 s and reports units of 100 mW, high byte
+/// first.
+fn power_meter_aml() -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0xCC),
+                ACPH, 8,
+                ACPL, 8,
+            }
+            Device("PWRM") {
+                Name("_HID", "ACPI000D");
+                Name("_UID", 0u32);
+                Name("_PMC", Package(
+                    1u32,       // Measures, without limits or trip points.
+                    0u32,       // Unit: mW.
+                    0u32,       // Input power.
+                    80000u32,   // Accuracy: 80 %, in 0.001 %.
+                    1000u32,    // Sampling time, ms.
+                    2000u32,    // Minimum averaging interval, ms.
+                    2000u32,    // Maximum averaging interval, ms.
+                    0u32,       // Hysteresis margin.
+                    0u32,       // The hardware limit is fixed.
+                    0u32,       // Minimum hardware limit.
+                    0u32,       // Maximum hardware limit.
+                    "AC adapter",
+                    "",
+                    "H8 EC",
+                ));
+                Name("_PMD", Package(#{const "\\_SB_"}));
+                Method("_PMM", 0, Serialized) {
+                    If (HPAC == 0u32) { Return(0u32); }
+                    Local0 = ACPH;
+                    Local1 = ACPL;
+                    // The EC updated the word between the two reads.
+                    Local2 = ACPH;
+                    If (Local0 != Local2) { Local1 = ACPL; }
+                    Return(((Local2 << 8u32) | Local1) * 100u32);
+                }
+                Method("_GAI", 0, NotSerialized) { Return(2000u32); }
+                Method("_PAI", 1, NotSerialized) {
+                    If (Arg0 == 2000u32) { Return(0u32); }
+                    Return(1u32);
+                }
+            }
+        }
+        Scope("EC__.HKEY") {
+            Method("PWMC", 0, NotSerialized) { Return(1u32); }
+        }
+    }
+    .into()
+}
+
+/// `_Q40`: a sensor crossed a threshold of the EC's thermal table. The OS
+/// reads the temperature right away instead of at its next 10 s poll.
+fn thermal_alarm_aml(cfg: &H8Config) -> Vec<u8> {
+    if cfg.thermal_status_levels {
+        acpi_dsl! {
+            Scope("EC__") {
+                Field("ERAM", ByteAcc, NoLock, Preserve) {
+                    Offset(0x8A),
+                    // One bit per sensor above thermal status level 2.
+                    TSL2, 7,
+                }
+                Method("_Q40", 0, NotSerialized) {
+                    Notify(#{const "\\_TZ_.THM0"}, 0x80u32);
+                    If (TSL2 != 0u32) { #{const "^HKEY.MHKQ"}(0x6022u32); }
+                }
+            }
+        }
+        .into()
+    } else {
+        acpi_dsl! {
+            Scope("EC__") {
+                Method("_Q40", 0, NotSerialized) {
+                    Notify(#{const "\\_TZ_.THM0"}, 0x80u32);
+                }
+            }
+        }
+        .into()
+    }
+}
+
+/// `EC__.FRST`: make the EC forget that the fan was on. In automatic mode it
+/// otherwise never leaves the lowest level. The EC keeps control of the fan
+/// and starts it again from its own thermal table.
+///
+/// The OS may call this at any temperature, for example while it sets up the
+/// fan device, so the EC's reading decides: 0 and 128, for which `_TMP` makes
+/// up a temperature, and a warm CPU leave the fan alone, as does a fan the OS
+/// or the user drives. `FRSD` records that the reset went out.
+fn fan_reset_aml(fan: H8IdleFan) -> Vec<u8> {
+    let stop_below = fan.stop_below;
+    acpi_dsl! {
+        Scope("EC__") {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0x23),
+                MISC, 8,
+            }
+            Method("FRST", 0, Serialized) {
+                Local0 = TMP0;
+                If ((Local0 != 0u32) && (Local0 < #{byte stop_below})) {
+                    If ((FANA != 0u32) && (FAND == 0u32)) {
+                        MISC = 0x0Au32;
+                        Store(1u32, #{const "\\_TZ_.THM0.FRSD"});
+                    }
+                }
+            }
+        }
+    }
+    .into()
+}
+
+/// The second active trip point of `THM0`, whose "fan" is the EC's fan state:
+/// switching it off resets that state, switching it on does nothing.
+///
+/// The trip point rises only after a reset. After a refused one it stays, so
+/// the OS tries again the next time the CPU cools down past it.
+fn idle_fan_aml<N: PcNamespace>(fan: H8IdleFan) -> Vec<u8> {
+    let H8IdleFan {
+        stop_below,
+        rearm_at,
+    } = fan;
+    acpi_dsl! {
+        Scope("\\_TZ_.THM0") {
+            // The state the OS asked for, not whether the fan turns: `_STA`
+            // must not read the EC.
+            Name("FST1", 1u32);
+            Name("FRSD", 0u32);
+            Method("_AC1", 0, NotSerialized) {
+                If (FRSD) { Return(CTOK(#{byte rearm_at})); }
+                Return(CTOK(#{byte stop_below}));
+            }
+            PowerResource("FPW1", 0u8, 0u16) {
+                Method("_STA", 0, NotSerialized) { Return(FST1); }
+                Method("_ON", 0, NotSerialized) {
+                    FST1 = 1u32;
+                    FRSD = 0u32;
+                    // 0x81: the trip points changed.
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+                Method("_OFF", 0, NotSerialized) {
+                    #{const path 5 ec::<N>().child("FRST")}();
+                    FST1 = 0u32;
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+            }
+            Device("FAN1") {
+                Name("_HID", EisaId("PNP0C0B"));
+                Name("_UID", 1u32);
+                Name("_PR0", Package(FPW1));
+            }
+            Name("_AL1", Package(FAN1));
+        }
+        // Two fans need distinct `_UID`s.
+        Scope("\\_TZ_.THM0.FAN_") { Name("_UID", 0u32); }
+    }
+    .into()
 }
 
 /// `\_SI._SST` system status indicator (coreboot `systemstatus.asl`).
@@ -1643,7 +1851,11 @@ mod tests {
         {
             let cfg = H8Config {
                 bat_info_extended: extended,
-                alt_fn_f2f3_layout: alternative,
+                queries: if alternative {
+                    H8Queries::AltFnF2F3
+                } else {
+                    H8Queries::Classic
+                },
                 ..H8Config::new(
                     H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
                     0x11,
@@ -1676,6 +1888,9 @@ mod tests {
                         _Q12();
                         Local0 = ^HKEY.MHKP();
                         If (Local0 != #{dword f3}) { Return(2u32); }
+                        _Q18();
+                        Local0 = ^HKEY.MHKP();
+                        If (Local0 != 0x1009u32) { Return(11u32); }
                         Local0 = ^BAT0._BIF();
                         If (SizeOf(Local0) != 13u32) { Return(3u32); }
                         Local0 = ^BAT1._BIF();
@@ -1728,11 +1943,228 @@ mod tests {
         }
     }
 
+    /// Run `\_SB_.PCI0.LPCB.EC__.TEST` from `check` in the H8 DSDT of `cfg`;
+    /// it returns 0 or the number of the step that failed. ACPICA backs the EC
+    /// address space with memory. Returns ACPICA's output, which is empty when
+    /// it is not installed.
+    fn run_check(name: &str, cfg: &H8Config, check: &[u8]) -> std::string::String {
+        let mut aml: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
+        }
+        .into();
+        aml.extend(dsdt_aml::<TestNamespace>(cfg));
+        aml.extend_from_slice(check);
+        let dir = env::temp_dir().join(std::format!("fstart-h8-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("dsdt.aml"),
+            fstart_acpi::platform::build_dsdt(&aml),
+        )
+        .unwrap();
+        let result = acpiexec(&dir, "execute \\_SB.PCI0.LPCB.EC.TEST");
+        fs::remove_dir_all(dir).unwrap();
+        let Some(result) = result else {
+            return std::string::String::new();
+        };
+        let text = std::format!(
+            "{}{}",
+            std::string::String::from_utf8_lossy(&result.stdout),
+            std::string::String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            result.status.success() && !text.contains("AE_") && !text.contains("ACPI Error"),
+            "{text}"
+        );
+        assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
+        text
+    }
+
+    /// How often ACPICA delivered `value` to `device`, a four-character name.
+    fn notifies(text: &str, device: &str, value: u8) -> usize {
+        text.lines()
+            .filter(|line| line.contains(&std::format!("Notify on [{device}]")))
+            .filter(|line| line.contains(&std::format!("Value {value:#04x} ")))
+            .count()
+    }
+
+    fn plain_config() -> H8Config {
+        use crate::{ec::EcPorts, h8::H8Resources};
+        H8Config::new(
+            H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
+            0x11,
+            0x1d,
+            "IBM0068",
+        )
+    }
+
     #[test]
-    fn extended_fn_layout_reports_rhkx_codes() {
+    fn radio_switch_query_reaches_the_hotkey_driver() {
+        let check: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                Method("TEST", 0, Serialized) {
+                    _Q41();
+                    If (^HKEY.MHKP() != 0u32) { Return(1u32); }
+                    #{const "^HKEY.MHKC"}(1u32);
+                    _Q41();
+                    If (^HKEY.MHKP() != 0x7000u32) { Return(2u32); }
+                    Return(0u32);
+                }
+            }
+        }
+        .into();
+        run_check("radio-switch", &plain_config(), &check);
+    }
+
+    #[test]
+    fn thermal_alarm_notifies_and_reports_only_critical_sensors() {
+        let without = dsdt_aml::<TestNamespace>(&plain_config());
+        assert!(!without.windows(4).any(|w| w == b"TSL2"));
+        // The byte at 0x8a is other data on the boards without the levels.
+        let check = |event: u32| -> Vec<u8> {
+            acpi_dsl! {
+                Scope("\\_SB_.PCI0.LPCB.EC__") {
+                    Field("ERAM", ByteAcc, NoLock, Preserve) { Offset(0x8A), T8A_, 8, }
+                    Method("TEST", 0, Serialized) {
+                        #{const "^HKEY.MHKC"}(1u32);
+                        // Bit 7 is no sensor.
+                        T8A_ = 0x80u32;
+                        _Q40();
+                        If (^HKEY.MHKP() != 0u32) { Return(1u32); }
+                        T8A_ = 0x04u32;
+                        _Q40();
+                        If (^HKEY.MHKP() != #{dword event}) { Return(2u32); }
+                        Return(0u32);
+                    }
+                }
+            }
+            .into()
+        };
+        let with = H8Config {
+            thermal_status_levels: true,
+            ..plain_config()
+        };
+        for (name, cfg, event) in [
+            ("alarm", plain_config(), 0u32),
+            ("alarm-levels", with, 0x6022),
+        ] {
+            let text = run_check(name, &cfg, &check(event));
+            assert!(
+                text.is_empty() || notifies(&text, "THM0", 0x80) == 2,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn power_meter_reports_the_adapter_power() {
+        let has = |aml: &[u8], name: &[u8]| aml.windows(name.len()).any(|w| w == name);
+        let without = dsdt_aml::<TestNamespace>(&plain_config());
+        assert!(!has(&without, b"ACPI000D") && !has(&without, b"PWMC"));
+
+        let cfg = H8Config {
+            has_power_meter: true,
+            ..plain_config()
+        };
+        let check: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                Method("TEST", 0, Serialized) {
+                    ACPH = 0x01u32;
+                    ACPL = 0x68u32;
+                    HPAC = 0u32;
+                    Local0 = ^PWRM._PMM();
+                    If (Local0 != 0u32) { Return(1u32); }
+                    HPAC = 1u32;
+                    Local0 = ^PWRM._PMM();
+                    If (Local0 != 36000u32) { Return(2u32); }
+                    Local0 = ^PWRM._GAI();
+                    If (Local0 != 2000u32) { Return(7u32); }
+                    Local0 = ^PWRM._PAI(2000u32);
+                    If (Local0 != 0u32) { Return(3u32); }
+                    Local0 = ^PWRM._PAI(1000u32);
+                    If (Local0 == 0u32) { Return(4u32); }
+                    // Linux rejects any other length.
+                    If (SizeOf(^PWRM._PMC) != 14u32) { Return(5u32); }
+                    Local0 = ^HKEY.PWMC();
+                    If (Local0 != 1u32) { Return(6u32); }
+                    Return(0u32);
+                }
+            }
+        }
+        .into();
+        run_check("power-meter", &cfg, &check);
+    }
+
+    /// The reset goes out only for a valid temperature below the threshold
+    /// with the EC in control of the fan, and never changes who controls it.
+    #[test]
+    fn idle_fan_reset_leaves_the_ec_in_control() {
+        let without = dsdt_aml::<TestNamespace>(&plain_config());
+        assert!(!without.windows(4).any(|w| w == b"_AC1" || w == b"FRST"));
+
+        let cfg = H8Config {
+            idle_fan: Some(H8IdleFan::new(45, 50)),
+            ..plain_config()
+        };
+        let check: Vec<u8> = acpi_dsl! {
+            Scope("\\") { Name("TRIP", 0u32); }
+            Scope("\\_TZ_.THM0") {
+                Method("READ", 0, Serialized) { TRIP = _AC1(); }
+            }
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                // Switch the idle fan off at Arg0 degrees with the fan
+                // control bits Arg1 (automatic) and Arg2 (disengaged).
+                // Returns the command the EC got, or 0xFF if the control
+                // bits changed.
+                Method("IDLE", 3, Serialized) {
+                    TMP0 = Arg0;
+                    FANA = Arg1;
+                    FAND = Arg2;
+                    MISC = 0u32;
+                    #{const "\\_TZ_.THM0.FPW1._ON_"}();
+                    If (MISC != 0u32) { Return(0xFFu32); }
+                    #{const "\\_TZ_.THM0.FPW1._OFF"}();
+                    If ((FANA != Arg1) || (FAND != Arg2)) { Return(0xFFu32); }
+                    Return(MISC);
+                }
+                Method("TEST", 0, Serialized) {
+                    Local0 = IDLE(44u32, 1u32, 0u32);
+                    If (Local0 != 0x0Au32) { Return(1u32); }
+                    // Reset: the trip point rises to 50 degrees, on: 45.
+                    #{const "\\_TZ_.THM0.READ"}();
+                    If (TRIP != 3232u32) { Return(2u32); }
+                    #{const "\\_TZ_.THM0.FPW1._ON_"}();
+                    #{const "\\_TZ_.THM0.READ"}();
+                    If (TRIP != 3182u32) { Return(3u32); }
+                    Local0 = IDLE(45u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(4u32); }
+                    // Refused: the trip point stays, for another try.
+                    #{const "\\_TZ_.THM0.READ"}();
+                    If (TRIP != 3182u32) { Return(10u32); }
+                    Local0 = IDLE(90u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(5u32); }
+                    // Readings that `_TMP` replaces.
+                    Local0 = IDLE(128u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(6u32); }
+                    Local0 = IDLE(0u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(7u32); }
+                    // Full speed, and a level set by the user.
+                    Local0 = IDLE(44u32, 0u32, 1u32);
+                    If (Local0 != 0u32) { Return(8u32); }
+                    Local0 = IDLE(44u32, 0u32, 0u32);
+                    If (Local0 != 0u32) { Return(9u32); }
+                    Return(0u32);
+                }
+            }
+        }
+        .into();
+        run_check("idle-fan", &cfg, &check);
+    }
+
+    #[test]
+    fn usb_c_queries_follow_their_own_map() {
         use crate::{ec::EcPorts, h8::H8Resources};
         let cfg = H8Config {
-            extended_fn_layout: true,
+            queries: H8Queries::UsbC,
             has_led_logo: true,
             ..H8Config::new(
                 H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
@@ -1741,11 +2173,6 @@ mod tests {
                 "LEN0268",
             )
         };
-        let mut aml: Vec<u8> = acpi_dsl! {
-            Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
-        }
-        .into();
-        aml.extend(dsdt_aml::<TestNamespace>(&cfg));
         let check: Vec<u8> = acpi_dsl! {
             Scope("\\_SB_.PCI0.LPCB.EC__") {
                 Method("TEST", 0, Serialized) {
@@ -1762,35 +2189,42 @@ mod tests {
                     If (^HKEY.MHKP() != 0x1315u32) { Return(4u32); }
                     _Q62();
                     If (^HKEY.MHKP() != 0x1311u32) { Return(5u32); }
+                    _Q11();
+                    If (^HKEY.MHKP() != 0x1002u32) { Return(6u32); }
+                    // A USB-C event is not a battery emergency (0x6012).
+                    _Q4F();
+                    If (^HKEY.MHKP() != 0u32) { Return(7u32); }
+                    // AC removal does not raise the dock's eject query.
+                    EVNT = 0u32;
+                    _Q27();
+                    If (EVNT != 0u32) { Return(8u32); }
+                    // Only a fitted battery has a new capacity: battery 1
+                    // here, then both.
+                    B0PR = 0u32;
+                    B1PR = 1u32;
+                    _Q2F();
+                    B0PR = 1u32;
+                    _Q2F();
                     Return(0u32);
                 }
             }
+            Scope("\\") { Method("CNOT", 1, NotSerialized) { } }
         }
         .into();
-        aml.extend(check);
-        let dir =
-            env::temp_dir().join(std::format!("fstart-h8-extended-fn-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("dsdt.aml"),
-            fstart_acpi::platform::build_dsdt(&aml),
-        )
-        .unwrap();
-        let Some(result) = acpiexec(&dir, "execute \\_SB.PCI0.LPCB.EC.TEST") else {
-            fs::remove_dir_all(dir).unwrap();
-            return;
-        };
-        let text = std::format!(
-            "{}{}",
-            std::string::String::from_utf8_lossy(&result.stdout),
-            std::string::String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(
-            result.status.success() && !text.contains("AE_") && !text.contains("ACPI Error"),
-            "{text}"
-        );
-        assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
-        fs::remove_dir_all(dir).unwrap();
+        let text = run_check("usb-c", &cfg, &check);
+        if !text.is_empty() {
+            assert_eq!(notifies(&text, "BAT0", 0x81), 1, "{text}");
+            assert_eq!(notifies(&text, "BAT1", 0x81), 2, "{text}");
+            // `_Q27`.
+            assert_eq!(notifies(&text, "AC__", 0x80), 1, "{text}");
+        }
+
+        let aml = dsdt_aml::<TestNamespace>(&cfg);
+        for gone in [
+            b"_Q10", b"_Q12", b"_Q17", b"_Q18", b"_Q1A", b"_Q1B", b"_Q4E", b"_Q5C", b"_Q67",
+        ] {
+            assert!(!aml.windows(4).any(|name| name == gone), "{gone:?}");
+        }
     }
 
     #[test]
