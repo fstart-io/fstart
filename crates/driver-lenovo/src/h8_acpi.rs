@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{AcpiPath, PcNamespace};
 use fstart_acpi_macros::acpi_dsl;
 
-use super::h8::H8Config;
+use super::h8::{H8Config, H8IdleFan};
 
 /// The EC device, `EC__` on the platform's LPC bridge (coreboot's
 /// `h8_acpi_name()`), where the OS and board glue find the ThinkPad
@@ -159,6 +159,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
     if cfg.has_power_meter {
         lpc.extend(power_meter_aml());
     }
+    if let Some(fan) = cfg.idle_fan {
+        lpc.extend(fan_reset_aml(fan));
+    }
 
     let mut out = root_helpers_aml(cfg);
     out.extend_from_slice(brightness_hooks);
@@ -167,6 +170,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
             .expect("H8 required LPC scope emission failed"),
     );
     out.extend(thermal_zone_aml::<N>(cfg));
+    if let Some(fan) = cfg.idle_fan {
+        out.extend(idle_fan_aml::<N>(fan));
+    }
     out.extend(si_status_aml::<N>(cfg));
     out
 }
@@ -1172,6 +1178,83 @@ fn power_meter_aml() -> Vec<u8> {
     .into()
 }
 
+/// `EC__.FRST`: make the EC forget that the fan was on. In automatic mode it
+/// otherwise never leaves the lowest level. The EC keeps control of the fan
+/// and starts it again from its own thermal table.
+///
+/// The OS may call this at any temperature, for example while it sets up the
+/// fan device, so the EC's reading decides: 0 and 128, for which `_TMP` makes
+/// up a temperature, and a warm CPU leave the fan alone, as does a fan the OS
+/// or the user drives. `FRSD` records that the reset went out.
+fn fan_reset_aml(fan: H8IdleFan) -> Vec<u8> {
+    let stop_below = fan.stop_below;
+    acpi_dsl! {
+        Scope("EC__") {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0x23),
+                MISC, 8,
+            }
+            Method("FRST", 0, Serialized) {
+                Local0 = TMP0;
+                If ((Local0 != 0u32) && (Local0 < #{byte stop_below})) {
+                    If ((FANA != 0u32) && (FAND == 0u32)) {
+                        MISC = 0x0Au32;
+                        Store(1u32, #{const "\\_TZ_.THM0.FRSD"});
+                    }
+                }
+            }
+        }
+    }
+    .into()
+}
+
+/// The second active trip point of `THM0`, whose "fan" is the EC's fan state:
+/// switching it off resets that state, switching it on does nothing.
+///
+/// The trip point rises only after a reset. After a refused one it stays, so
+/// the OS tries again the next time the CPU cools down past it.
+fn idle_fan_aml<N: PcNamespace>(fan: H8IdleFan) -> Vec<u8> {
+    let H8IdleFan {
+        stop_below,
+        rearm_at,
+    } = fan;
+    acpi_dsl! {
+        Scope("\\_TZ_.THM0") {
+            // The state the OS asked for, not whether the fan turns: `_STA`
+            // must not read the EC.
+            Name("FST1", 1u32);
+            Name("FRSD", 0u32);
+            Method("_AC1", 0, NotSerialized) {
+                If (FRSD) { Return(CTOK(#{byte rearm_at})); }
+                Return(CTOK(#{byte stop_below}));
+            }
+            PowerResource("FPW1", 0u8, 0u16) {
+                Method("_STA", 0, NotSerialized) { Return(FST1); }
+                Method("_ON", 0, NotSerialized) {
+                    FST1 = 1u32;
+                    FRSD = 0u32;
+                    // 0x81: the trip points changed.
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+                Method("_OFF", 0, NotSerialized) {
+                    #{const path 5 ec::<N>().child("FRST")}();
+                    FST1 = 0u32;
+                    Notify(#{const "\\_TZ_.THM0"}, 0x81u32);
+                }
+            }
+            Device("FAN1") {
+                Name("_HID", EisaId("PNP0C0B"));
+                Name("_UID", 1u32);
+                Name("_PR0", Package(FPW1));
+            }
+            Name("_AL1", Package(FAN1));
+        }
+        // Two fans need distinct `_UID`s.
+        Scope("\\_TZ_.THM0.FAN_") { Name("_UID", 0u32); }
+    }
+    .into()
+}
+
 /// `\_SI._SST` system status indicator (coreboot `systemstatus.asl`).
 fn si_status_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     if cfg.has_led_logo {
@@ -1866,6 +1949,72 @@ mod tests {
         }
         .into();
         run_check("power-meter", &cfg, &check);
+    }
+
+    /// The reset goes out only for a valid temperature below the threshold
+    /// with the EC in control of the fan, and never changes who controls it.
+    #[test]
+    fn idle_fan_reset_leaves_the_ec_in_control() {
+        let without = dsdt_aml::<TestNamespace>(&plain_config());
+        assert!(!without.windows(4).any(|w| w == b"_AC1" || w == b"FRST"));
+
+        let cfg = H8Config {
+            idle_fan: Some(H8IdleFan::new(45, 50)),
+            ..plain_config()
+        };
+        let check: Vec<u8> = acpi_dsl! {
+            Scope("\\") { Name("TRIP", 0u32); }
+            Scope("\\_TZ_.THM0") {
+                Method("READ", 0, Serialized) { TRIP = _AC1(); }
+            }
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                // Switch the idle fan off at Arg0 degrees with the fan
+                // control bits Arg1 (automatic) and Arg2 (disengaged).
+                // Returns the command the EC got, or 0xFF if the control
+                // bits changed.
+                Method("IDLE", 3, Serialized) {
+                    TMP0 = Arg0;
+                    FANA = Arg1;
+                    FAND = Arg2;
+                    MISC = 0u32;
+                    #{const "\\_TZ_.THM0.FPW1._ON_"}();
+                    If (MISC != 0u32) { Return(0xFFu32); }
+                    #{const "\\_TZ_.THM0.FPW1._OFF"}();
+                    If ((FANA != Arg1) || (FAND != Arg2)) { Return(0xFFu32); }
+                    Return(MISC);
+                }
+                Method("TEST", 0, Serialized) {
+                    Local0 = IDLE(44u32, 1u32, 0u32);
+                    If (Local0 != 0x0Au32) { Return(1u32); }
+                    // Reset: the trip point rises to 50 degrees, on: 45.
+                    #{const "\\_TZ_.THM0.READ"}();
+                    If (TRIP != 3232u32) { Return(2u32); }
+                    #{const "\\_TZ_.THM0.FPW1._ON_"}();
+                    #{const "\\_TZ_.THM0.READ"}();
+                    If (TRIP != 3182u32) { Return(3u32); }
+                    Local0 = IDLE(45u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(4u32); }
+                    // Refused: the trip point stays, for another try.
+                    #{const "\\_TZ_.THM0.READ"}();
+                    If (TRIP != 3182u32) { Return(10u32); }
+                    Local0 = IDLE(90u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(5u32); }
+                    // Readings that `_TMP` replaces.
+                    Local0 = IDLE(128u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(6u32); }
+                    Local0 = IDLE(0u32, 1u32, 0u32);
+                    If (Local0 != 0u32) { Return(7u32); }
+                    // Full speed, and a level set by the user.
+                    Local0 = IDLE(44u32, 0u32, 1u32);
+                    If (Local0 != 0u32) { Return(8u32); }
+                    Local0 = IDLE(44u32, 0u32, 0u32);
+                    If (Local0 != 0u32) { Return(9u32); }
+                    Return(0u32);
+                }
+            }
+        }
+        .into();
+        run_check("idle-fan", &cfg, &check);
     }
 
     #[test]

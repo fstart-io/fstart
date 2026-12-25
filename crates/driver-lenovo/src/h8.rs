@@ -738,6 +738,28 @@ pub enum H8BatteryThresholdBackend {
     Registers24 { bit7: bool },
 }
 
+/// When the OS resets the EC's fan state on an idle machine, in degrees
+/// Celsius of thermal zone 0. Both values depend on the thermal table in the
+/// board's EC firmware: `stop_below` is under the temperature at which that
+/// table switches its lowest fan level off, `rearm_at` under the one at which
+/// it switches that level on.
+#[derive(Debug, Clone, Copy)]
+pub struct H8IdleFan {
+    pub(crate) stop_below: u8,
+    pub(crate) rearm_at: u8,
+}
+
+impl H8IdleFan {
+    #[must_use]
+    pub const fn new(stop_below: u8, rearm_at: u8) -> Self {
+        assert!(0 < stop_below && stop_below < rearm_at);
+        Self {
+            stop_below,
+            rearm_at,
+        }
+    }
+}
+
 /// Board-declared H8 registers, capabilities and ACPI knobs (coreboot
 /// `chip.h` + Kconfig selections).
 #[derive(Debug, Clone, Copy)]
@@ -790,6 +812,9 @@ pub struct H8Config {
     /// The EC measures the AC adapter's input power (EC RAM 0xcc/0xcd):
     /// emit the ACPI power meter and `HKEY.PWMC`.
     pub has_power_meter: bool,
+    /// Let the OS stop the fan of an idle machine. `None` leaves it running
+    /// at the EC's lowest level once it was on.
+    pub idle_fan: Option<H8IdleFan>,
     /// Alternative Fn-F2/Fn-F3 hotkey layout.
     pub alt_fn_f2f3_layout: bool,
     /// Extended Fn-F9..F12 hotkey layout (`EC_LENOVO_H8_EXTENDED_FN_LAYOUT`).
@@ -840,6 +865,7 @@ impl H8Config {
             bat_thresholds: false,
             bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
             has_power_meter: false,
+            idle_fan: None,
             alt_fn_f2f3_layout: false,
             extended_fn_layout: false,
             hkey_eisaid,

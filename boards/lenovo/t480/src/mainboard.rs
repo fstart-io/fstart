@@ -43,6 +43,7 @@ pub const H8_CONFIG: H8Config = H8Config {
     bat_thresholds: true,
     bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
     has_power_meter: false,
+    idle_fan: None,
     alt_fn_f2f3_layout: false,
     extended_fn_layout: true,
     hkey_eisaid: "LEN0268",

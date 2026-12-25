@@ -257,6 +257,8 @@ mod tests {
         assert!(source.contains("EisaId (\"PNP0C31\")"));
         assert!(source.contains("GFX0.INCB ()"));
         assert!(source.contains("Device (PWRM)"));
+        // The idle-fan thresholds are only known for the X220's EC.
+        assert!(!source.contains("_AC1"));
         assert!(source.contains("Name (_GPE, 0x11)"));
         fs::rename(dir.join("dsdt.aml"), dir.join("original.aml")).unwrap();
         iasl(&dir, &["-oa", "-tc", "dsdt.dsl"]);
