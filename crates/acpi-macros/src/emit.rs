@@ -739,7 +739,7 @@ fn encode_expr(expr: &DslExpr) -> Result<Encoded> {
             [encode_expr(inner)?, Encoded::byte(0xff), Encoded::byte(0)],
         ),
         DslExpr::Call(name, args) => {
-            let mut out = encode_name_string(name)?;
+            let mut out = encode_name_operand(name)?;
             for arg in args {
                 out.append(encode_expr(arg)?);
             }

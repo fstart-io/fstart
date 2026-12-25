@@ -48,6 +48,27 @@ fn const_paths_match_literals_at_every_depth() {
     );
 }
 
+/// An operator after the call used to vanish, with the call's arguments.
+#[test]
+fn const_paths_can_be_called_in_expressions() {
+    assert_eq!(
+        bytes(acpi_dsl! {
+            Method("TEST", 0, NotSerialized) {
+                If (#{const "HKEY.STAT"}() != 2u32) { Return(0u32); }
+                If (#{const "HKEY.GETX"}(1u32) != 2u32) { Return(#{const "HKEY.GETX"}(3u32)); }
+                Local0 = #{const "HKEY.GETX"}(4u32) + 1u32;
+            }
+        }),
+        bytes(acpi_dsl! {
+            Method("TEST", 0, NotSerialized) {
+                If (HKEY.STAT() != 2u32) { Return(0u32); }
+                If (HKEY.GETX(1u32) != 2u32) { Return(HKEY.GETX(3u32)); }
+                Local0 = HKEY.GETX(4u32) + 1u32;
+            }
+        }),
+    );
+}
+
 #[test]
 fn const_names_match_literals() {
     const LPC_NAME: &str = "LPCB";
