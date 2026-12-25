@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Board wiring for ASRock Rack TURIN2D24TM3-2L+ (`fmad-coreboot`
-//! `devicetree.cb`, `bootblock.c`, `mainboard.c`).
+//! Board wiring for ASRock Rack TURIN2D24TM3-2L+ (dual SP5 Turin).
 
 use fstart_driver_amd::{
     ccx::tsc::Tsc,
@@ -132,7 +131,7 @@ pub const PORTS: [session::Config<'static>; 14] = [
     },
 ];
 
-/// Socket 1 fixed PCIe ports from `fmad-coreboot` `devicetree.cb` (domains 8..f).
+/// Socket 1 fixed PCIe ports, as wired on the board (domains 8..f).
 pub const S1_PORTS: [session::Config<'static>; 12] = [
     // Domain d: Patriot M.2 P320 NVMe (Gen3 x4 -> 0000:d1:00.0)
     session::Config {
@@ -229,7 +228,7 @@ pub const IO_SIZES: [(u8, u8, u32); 14] = [
     (1, 0, 0x1000), // 0xf0 (S1 xHCI/AHCI, x16 slot)
 ];
 
-/// Kunlun xHCI controllers enabled in `devicetree.cb`.
+/// Enabled Kunlun xHCI controllers.
 pub const USB: [bool; 2] = [true, true];
 
 /// Architectural SP5 PCIe slot resets (`GPIO_26` = `PCIE_RST1_L`,
@@ -297,21 +296,17 @@ pub fn framebuffer(
     timer: &dyn fstart_core::services::Timer,
 ) -> Option<fstart_core::services::FramebufferInfo> {
     use fstart_driver_aspeed::gfx;
-    let mut candidates = pci.devices().filter(|&address| {
-        pci.device(address).is_some_and(|device| {
-            device.vendor_id() == gfx::ASPEED_VENDOR_ID
-                && device.device_id() == gfx::AST_VGA_DEVICE_ID
-                && device.read8(8) & 0xf0 == 0x50
-        })
-    });
-    let Some(display) = candidates.next() else {
-        fstart_log::warn!("turin2d: onboard AST2600 VGA not found; keeping serial");
-        return None;
+    let display = match gfx::find_ast2600(pci) {
+        Ok(address) => address,
+        Err(gfx::FindError::NotFound) => {
+            fstart_log::warn!("turin2d: onboard AST2600 VGA not found; keeping serial");
+            return None;
+        }
+        Err(gfx::FindError::Ambiguous) => {
+            fstart_log::warn!("turin2d: ambiguous AST2600 VGA devices; keeping serial");
+            return None;
+        }
     };
-    if candidates.next().is_some() {
-        fstart_log::warn!("turin2d: ambiguous AST2600 VGA devices; keeping serial");
-        return None;
-    }
     // SAFETY: after PCI allocation, BSP-only before passing BARs to an OS.
     unsafe { gfx::initialize(pci, display, timer) }
         .map_err(|error| {

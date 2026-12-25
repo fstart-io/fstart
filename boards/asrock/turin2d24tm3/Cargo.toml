@@ -39,8 +39,7 @@ path = "src/bin/stage.rs"
 test = false
 bench = false
 
-# Firmware inventory transcribed from 9elements/fmad-genoa2d24tm3-project
-# site-local/blobs/genoa2d24tm3/fw.cfg and manifest.json (Turin PspDataBrh.xml).
+# Turin SP5 firmware inventory (PspDataBrh).
 [package.metadata.fstart.amd]
 soc = "turin"
 efs-espi = [0x0e, 0xff, 0xff, 0xff]
@@ -58,7 +57,7 @@ levels = 2
 generation-word = 0xffffffe3
 efs-offset = 0x20000
 partition-end = 0x800000
-# Conservative EM100Pro timings from fmad-coreboot Kconfig (normal read, 16.66 MHz).
+# Conservative SPI read timings (normal read, 16.66 MHz).
 spi-read-mode = 0
 spi-speed = 3
 psp = [

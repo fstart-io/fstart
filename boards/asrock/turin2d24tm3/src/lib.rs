@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! ASRock Rack TURIN2D24TM3-2L+ (1U12E-TURIN2): dual SP5 Turin with an
 //! AST2600 BMC over eSPI. Standalone lower-16 MiB image mapped by ROM2 at
-//! `0xff00_0000` (matching `9elements/fmad-coreboot` `board.fmd`).
+//! `0xff00_0000`.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
@@ -43,7 +43,7 @@ impl board::Board for Board {
     /// Two SP5 sockets, up to twelve 16-core CCDs each with SMT.
     const MAX_CPUS: u16 = fstart_platform_amd::turin::MAX_THREADS as u16;
     const NATIVE_CPPC: bool = true;
-    /// `fmad-coreboot` builds with `CONFIG_NO_TPM=y` and `/sys/class/tpm` is empty.
+    /// No discrete TPM fitted on this board.
     const DISCRETE_TPM: bool = false;
     const BMC_SX_NOTIFY: Option<fstart_platform_amd::smm::SleepNotify> =
         Some(fstart_platform_amd::smm::SleepNotify {
@@ -57,8 +57,24 @@ impl board::Board for Board {
     };
     const BMC_EVENT: Option<fstart_platform_amd::board::BmcEvent> = Some(sel);
 
+    /// The board part of the ACPI tables: COM1, SPCR, and the OS's KCS channel.
     fn acpi_board() -> acpi::Board {
-        acpi_board()
+        use fstart_acpi::Aml;
+        let mut spcr = alloc::vec::Vec::new();
+        fstart_acpi::spcr::build_spcr_16550_io(COM1_PORT, COM1_IRQ).to_aml_bytes(&mut spcr);
+        acpi::Board {
+            lpc_aml: superio_dsdt_aml(&SuperIoConfig {
+                com1: Some(ComPortConfig {
+                    io_base: COM1_PORT,
+                    irq: COM1_IRQ,
+                    baud_rate: CONSOLE.baud_rate,
+                }),
+                ..Default::default()
+            }),
+            ipmi: Some(fstart_driver_ipmi::kcs::DEFAULT_ACPI),
+            tables: alloc::vec![spcr],
+            ..Default::default()
+        }
     }
 
     fn apcb_tokens(_soc: SocId) -> &'static [fstart_platform_amd::board::ApcbTokenOverride] {
@@ -84,25 +100,5 @@ pub fn sel(
     match kcs.log_event(&ras::sel(event)) {
         Ok(()) => Delivery::Sent,
         Err(_) => Delivery::Failed,
-    }
-}
-
-/// The board part of the ACPI tables: COM1, SPCR, and the OS's KCS channel.
-pub fn acpi_board() -> acpi::Board {
-    use fstart_acpi::Aml;
-    let mut spcr = alloc::vec::Vec::new();
-    fstart_acpi::spcr::build_spcr_16550_io(COM1_PORT, COM1_IRQ).to_aml_bytes(&mut spcr);
-    acpi::Board {
-        lpc_aml: superio_dsdt_aml(&SuperIoConfig {
-            com1: Some(ComPortConfig {
-                io_base: COM1_PORT,
-                irq: COM1_IRQ,
-                baud_rate: CONSOLE.baud_rate,
-            }),
-            ..Default::default()
-        }),
-        ipmi: Some(fstart_driver_ipmi::kcs::DEFAULT_ACPI),
-        tables: alloc::vec![spcr],
-        ..Default::default()
     }
 }
