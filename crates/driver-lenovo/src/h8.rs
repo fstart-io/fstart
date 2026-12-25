@@ -815,7 +815,8 @@ pub struct H8Config {
     /// Let the OS stop the fan of an idle machine. `None` leaves it running
     /// at the EC's lowest level once it was on.
     pub idle_fan: Option<H8IdleFan>,
-    /// Alternative Fn-F2/Fn-F3 hotkey layout.
+    /// EC query 0x11 is ignored and 0x12 reports Fn-F2 instead of Fn-F3
+    /// (the X230, T530 and Haswell generations).
     pub alt_fn_f2f3_layout: bool,
     /// Extended Fn-F9..F12 hotkey layout (`EC_LENOVO_H8_EXTENDED_FN_LAYOUT`).
     pub extended_fn_layout: bool,
