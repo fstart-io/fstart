@@ -3,6 +3,7 @@
 
 mod hob;
 pub mod iio;
+mod pcu;
 mod uds;
 #[rustfmt::skip]
 #[expect(
@@ -12,8 +13,8 @@ mod uds;
 mod upd;
 
 use crate::xeon_sp::{
-    self, CAR_BASE, CODE_REGION_BASE, CODE_REGION_LENGTH, CStates, Error, Generation, SystemMemory,
-    XeonSp,
+    self, CAR_BASE, CODE_REGION_BASE, CODE_REGION_LENGTH, CStates, Error, Generation, IioStack,
+    SystemMemory, ThermalDesignPower, XeonSp,
 };
 use alloc::vec::Vec;
 use fstart_core::memory_info::MemoryDevice;
@@ -137,6 +138,14 @@ impl Generation for Skylake {
 
     fn iio_stacks(hobs: &HobList<'static>) -> Option<xeon_sp::IioStacks> {
         hobs.extension(uds::UNIVERSAL_DATA).and_then(uds::stacks)
+    }
+
+    fn prepare_processors(stacks: &[IioStack]) -> Result<(), Error> {
+        pcu::initialize(stacks)
+    }
+
+    fn complete(stacks: &[IioStack], power: ThermalDesignPower) -> Result<(), Error> {
+        pcu::complete(stacks, power)
     }
 }
 

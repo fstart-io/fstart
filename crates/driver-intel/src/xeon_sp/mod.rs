@@ -46,6 +46,10 @@ pub const CAR_SIZE: u32 = 0x20_0000;
 /// The end of cache-as-RAM belongs to FSP-T.
 pub const FSP_T_CAR_SIZE: u32 = 0x1000;
 
+/// The package power the processor is specified for, in 1/8 W.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThermalDesignPower(pub u32);
+
 /// What differs between processor generations.
 pub trait Generation: 'static {
     type Config: 'static;
@@ -94,6 +98,18 @@ pub trait Generation: 'static {
     /// a populated socket needs.
     fn iio_stacks(_hobs: &HobList<'static>) -> Option<IioStacks> {
         Some(IioStacks::new())
+    }
+
+    /// Set up the power control unit of each socket, before the application
+    /// processors start.
+    fn prepare_processors(_stacks: &[IioStack]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Limit the packages to `power` and tell their power control units that
+    /// initialization is complete, once the processors are set up.
+    fn complete(_stacks: &[IioStack], _power: ThermalDesignPower) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -171,6 +187,8 @@ pub enum Error {
     Shadow,
     /// A socket lacks the stacks its uncore is on.
     Topology,
+    /// A power control unit does not answer.
+    PowerControl,
 }
 
 impl From<api::CallError> for Error {
@@ -523,7 +541,19 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
 
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         ioapic::initialize(self.stacks());
-        shadow::open(self.stacks()).map_err(|_| ServiceError::HardwareError)
+        let memory = self.memory.as_ref().ok_or(ServiceError::NotInitialized)?;
+        shadow::open(&memory.stacks)
+            .and_then(|()| G::prepare_processors(&memory.stacks))
+            .map_err(|_| ServiceError::HardwareError)
+    }
+
+    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+        use crate::skylake::package_power::{SKU, Sku};
+        use fstart_arch::x86::cpu::msr::{MsrAccess, NativeMsr};
+        // SAFETY: every Xeon Scalable processor has this MSR.
+        let power = unsafe { NativeMsr::new() }.reg(SKU).read(Sku::TDP);
+        G::complete(self.stacks(), ThermalDesignPower(power as u32))
+            .map_err(|_| ServiceError::HardwareError)
     }
 
     fn stage_local_init(&mut self) -> Result<(), ServiceError> {
