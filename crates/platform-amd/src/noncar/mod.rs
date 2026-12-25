@@ -123,6 +123,20 @@ pub trait DieSoc: crate::soc::DieInit {
     fn cppc(_state: &Self::State) -> &[crate::silicon::Cppc] {
         &[]
     }
+    /// How the stage and the payload share the flash's command engine with
+    /// the SMM handler.
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    const FLASH_SHARING: fstart_driver_amd::fch::spi::Sharing =
+        fstart_driver_amd::fch::spi::Sharing::Exclusive;
+    /// Lock the boot flash before the payload, but for `open`, which the
+    /// payload writes. Returns what locks that before the OS.
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    fn lock_flash(
+        _ctx: &Ctx<'_, Self>,
+        _open: Option<crate::layout::Region>,
+    ) -> Result<Option<fn()>, &'static str> {
+        Ok(None)
+    }
     /// The ACPI tables are in place at `rsdp`, before the payload gets them.
     fn tables_installed(_ctx: &Ctx<'_, Self>, _state: &mut Self::State, _rsdp: u64) {}
     /// The board's devices for CrabEFI to drive, after the buses are set up.
@@ -287,27 +301,40 @@ impl<S: DieSoc> crate::flow::Soc for S {
     )]
     fn launch(
         mut handoff: fstart_payload::Handoff<'_>,
-        _ctx: &Ctx<'_, S>,
+        ctx: &Ctx<'_, S>,
         _state: &S::State,
         (): &(),
         _options: &fstart_options::Report,
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
+        let open = if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
             // SAFETY: BSP only, running from DRAM; `S::NVRAM` and `S::LAYOUT.ffs`
             // are the board's mapped flash regions within `S::LAYOUT.flash.base`,
             // and launch hands exclusive SPI100 ownership to CrabEFI.
             let storage = unsafe {
                 crate::options::spi_store(
-                    &_ctx.hw.fch,
-                    _ctx.clock,
-                    fstart_driver_amd::fch::spi::Sharing::Exclusive,
+                    &ctx.hw.fch,
+                    ctx.clock,
+                    S::FLASH_SHARING,
                     nvram,
                     ffs,
                     S::LAYOUT.flash.base,
                 )
             };
+            let open = storage.is_some().then_some(nvram);
             crate::options::hand_off(&mut handoff, storage, S::DEFERRED_BUFFER, _options);
+            open
+        } else {
+            None
+        };
+        #[cfg(not(feature = "payload-uefi"))]
+        let open = None;
+        match S::lock_flash(ctx, open) {
+            #[cfg(feature = "payload-uefi")]
+            Ok(before_os) => handoff.uefi.before_os = before_os,
+            #[cfg(not(feature = "payload-uefi"))]
+            Ok(_) => {}
+            Err(what) => crate::flow::fail::<S>(what),
         }
         fstart_payload::boot(handoff)
     }

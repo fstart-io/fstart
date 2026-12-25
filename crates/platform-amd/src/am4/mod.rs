@@ -23,6 +23,7 @@ pub mod smm;
 
 pub use chip::*;
 pub use chipset::{Chipset, Straps};
+pub use flash::{OPTIONS, Options};
 pub use init::{Config, Engines, Up};
 pub use links::Links;
 pub use power::Power;
@@ -58,6 +59,22 @@ impl<V: Variant> DieSoc for Am4<V> {
     /// The PSP gets the IVRS, as from the vendor firmware.
     fn tables_installed(ctx: &crate::noncar::Ctx<'_, Self>, up: &mut Up, rsdp: u64) {
         psp::send_ivrs(&mut up.die.psp, &ctx.clock, rsdp);
+    }
+
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    const FLASH_SHARING: fstart_driver_amd::fch::spi::Sharing = flash::SHARING;
+
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    fn lock_flash(
+        ctx: &crate::noncar::Ctx<'_, Self>,
+        open: Option<crate::layout::Region>,
+    ) -> Result<Option<fn()>, &'static str> {
+        if ctx.config.options.lock_flash {
+            flash::lock(&ctx.hw.fch, open)
+        } else {
+            fstart_log::warn!("{}: the OS can write the boot flash", V::NAME);
+            Ok(None)
+        }
     }
 
     unsafe fn iommu(

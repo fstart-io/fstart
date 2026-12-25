@@ -22,7 +22,7 @@ use fstart_driver_amd::{
 };
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 use fstart_platform_amd::{
-    am4::{Config, Power},
+    am4::{self, Config, Power},
     board::SocId,
     silicon::Policy,
 };
@@ -60,6 +60,7 @@ fn config(silicon: Silicon, power: Power) -> Config {
         power,
         links: links::LINKS,
         chipset: chipset::CHIPSET,
+        options: am4::OPTIONS.board,
     }
 }
 
@@ -79,6 +80,7 @@ impl fstart_platform_amd::board::Board for Board {
     const SOCS: &'static [SocId] = &[SocId::Matisse, SocId::Vermeer];
     /// Sixteen cores of two threads.
     const MAX_CPUS: u16 = 32;
+    const OPTION_SETS: &'static [&'static dyn fstart_options::Describe] = &[&am4::OPTIONS];
 
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
         superio::acpi()
