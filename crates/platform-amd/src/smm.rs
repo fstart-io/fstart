@@ -260,7 +260,9 @@ pub use handler::{
 };
 
 mod link;
+pub mod nv;
 pub use link::PspLink;
+pub use nv::{PspNv, PspService};
 #[cfg(feature = "smm")]
 pub(crate) mod psp;
 pub mod ras;
