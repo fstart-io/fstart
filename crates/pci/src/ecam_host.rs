@@ -32,10 +32,10 @@ use crate::ecam::PcieFlags;
 use crate::{
     ConfigRegionAccess, PCI_BAR0, PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND,
     PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES, PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV,
-    PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_IO_BASE, PCI_MEMORY_BASE,
-    PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32, PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS,
-    PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow, PciWindowKind,
-    is_crs_vendor_device,
+    PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_ENDPOINT, PCI_IO_BASE,
+    PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32, PCI_PREF_MEMORY_BASE,
+    PCI_PRIMARY_BUS, PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow,
+    PciWindowKind, is_crs_vendor_device,
 };
 
 // -----------------------------------------------------------------------
@@ -604,6 +604,10 @@ fn faces_downstream(flags: PcieFlags) -> bool {
 // -----------------------------------------------------------------------
 // Driver struct
 // -----------------------------------------------------------------------
+
+/// The option ROM's base address registers of an endpoint and of a bridge.
+const PCI_ENDPOINT_ROM: u16 = 0x30;
+const PCI_BRIDGE_ROM: u16 = 0x38;
 
 /// Functions of all the root bridges of one allocator: two SP3 sockets have
 /// about 160, two Skylake-SP sockets 430, most of them the processors' own.
@@ -1413,6 +1417,13 @@ impl PciEcam {
         let command = self.read16(addr, PCI_COMMAND);
         if probe_bars && max_bars > 0 {
             self.write16(addr, PCI_COMMAND, command & !(PCI_CMD_IO | PCI_CMD_MEMORY));
+            // Option ROMs get no address here. What earlier firmware left
+            // would be outside the windows of the bridges above.
+            match header_type {
+                PCI_HEADER_TYPE_BRIDGE => self.write32(addr, PCI_BRIDGE_ROM, 0),
+                PCI_HEADER_TYPE_ENDPOINT => self.write32(addr, PCI_ENDPOINT_ROM, 0),
+                _ => {}
+            }
 
             let sizing_result = (|| {
                 let mut i = 0;
