@@ -157,6 +157,7 @@ register_bitfields![u16,
 ];
 
 /// Who else uses the SPI100 command engine while the stage does.
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sharing {
     /// Nobody: the SMM handler answers no flash request of the PSP's.
@@ -164,6 +165,10 @@ pub enum Sharing {
     /// The SMM handler and other controllers: every user claims the engine
     /// in `SPI_MISC_CNTRL`. For an FCH known to have these semaphores.
     Claimed,
+    /// The SMM handler, on an FCH without them: the stage keeps the PSP's
+    /// SMI off around its commands, and a request waits until it is on
+    /// again.
+    Deferred,
 }
 
 /// Where a flash part shows that a counter command is still running.

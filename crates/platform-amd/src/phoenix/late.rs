@@ -90,7 +90,10 @@ pub fn install_smm(
     booted: &Booted,
 ) -> Result<(), &'static str> {
     use crate::soc::Init as _;
-    use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, smi, spi::flash};
+    use fstart_driver_amd::fch::{
+        FchHw, SPI_BASE, lpc, smi,
+        spi::{self, flash},
+    };
     use fstart_driver_amd::window::Window;
     let bar = PSP_BAR
         .base_below_4g(&ctx.hw.dies[0].smn())
@@ -111,7 +114,13 @@ pub fn install_smm(
             // SAFETY: BSP only, before SMM install; probes SPI100 addressing
             // against the mapped FFS header and reads the part's SFDP.
             match unsafe {
-                flash::Flash::probe_smm(ctx.clock, &[nvram, rpmc_nvram], probe_offset, probe)
+                flash::Flash::probe_smm(
+                    ctx.clock,
+                    spi::Sharing::Claimed,
+                    &[nvram, rpmc_nvram],
+                    probe_offset,
+                    probe,
+                )
             } {
                 Ok((mode, rpmc)) => {
                     // A bad directory entry leaves the other region usable.

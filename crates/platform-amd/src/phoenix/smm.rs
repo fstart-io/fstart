@@ -56,7 +56,7 @@ mod handler {
     use fstart_driver_amd::fch::FchHw;
     use fstart_driver_amd::fch::smi::{self, Pending, source};
     use fstart_driver_amd::fch::spi::{
-        ERASE_SIZE,
+        ERASE_SIZE, Sharing,
         smm::{Error as SpiError, SmmFlash, SmmSpi},
     };
     use fstart_driver_amd::fch::sx;
@@ -188,7 +188,7 @@ mod handler {
         fn engine(&self) -> Result<SmmSpi<Tsc>, u32> {
             // SAFETY: the stage found SPI100 decoded at `SPI_BASE` before it
             // published the address mode, and claims the engine as this does.
-            unsafe { SmmSpi::new(self.timer) }.map_err(Self::spi_status)
+            unsafe { SmmSpi::new(self.timer, Sharing::Claimed) }.map_err(Self::spi_status)
         }
 
         fn open(&self, target: SpiTarget) -> Result<SmmFlash<Tsc>, u32> {

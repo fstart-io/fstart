@@ -16,8 +16,9 @@ use tock_registers::{
 };
 
 use super::{
-    ERASE_SIZE, Extent, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, SPI_BASE, SpiMode, Status,
-    bus::Claim,
+    ERASE_SIZE, Extent, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, SPI_BASE, Sharing, SpiMode,
+    Status,
+    bus::{self, Semaphore},
 };
 
 const FIFO_DEPTH: usize = 71;
@@ -91,7 +92,7 @@ struct Interrupted {
 pub struct SmmSpi<T: Timer> {
     timer: T,
     interrupted: Interrupted,
-    _claim: Claim,
+    _semaphore: Option<Semaphore>,
 }
 
 /// The same engine bound to one reserved PSP flash region.
@@ -125,10 +126,17 @@ impl<T: Timer> SmmSpi<T> {
     /// or programs (`RDSR` bit 0).
     ///
     /// # Safety
-    /// As [`Claim::try_new`].
-    pub unsafe fn new(timer: T) -> Result<Self, Error> {
-        // SAFETY: the caller's contract.
-        let claim = unsafe { Claim::try_new() }.ok_or(Error::Busy)?;
+    /// The FCH decodes SPI100 at [`SPI_BASE`]; the stage and the payload
+    /// share the engine as `sharing` says.
+    pub unsafe fn new(timer: T, sharing: Sharing) -> Result<Self, Error> {
+        let semaphore = match sharing {
+            Sharing::Exclusive => return Err(Error::Busy),
+            // SAFETY: the caller's contract.
+            Sharing::Claimed => Some(unsafe { Semaphore::try_new() }.ok_or(Error::Busy)?),
+            // The PSP's SMI is on: the stage is not in a command.
+            Sharing::Deferred if bus::running() => return Err(Error::Busy),
+            Sharing::Deferred => None,
+        };
         // SAFETY: as above.
         let regs = unsafe { &*(SPI_BASE as *const Regs) };
         let mut fifo = [0; FIFO_DEPTH];
@@ -143,7 +151,7 @@ impl<T: Timer> SmmSpi<T> {
                 rx_count: regs.rx_count.get(),
                 fifo,
             },
-            _claim: claim,
+            _semaphore: semaphore,
         };
         let mut sr = [0u8; 1];
         spi.xfer(CMD_RDSR, &[], &mut sr)?;
