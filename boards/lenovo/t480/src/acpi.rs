@@ -208,6 +208,7 @@ mod tests {
         assert!(source.contains("_OSI (\"Windows 2012\")"));
         assert!(source.contains("EisaId (\"PNP0C01\")"));
         assert!(!source.contains("Method (WLSW"));
+        assert!(!source.contains("ACPI000D"));
         fs::rename(dir.join("dsdt.aml"), dir.join("original.aml")).unwrap();
         iasl(&dir, &["-we", "-oa", "-tc", "dsdt.dsl"]);
         fs::remove_dir_all(dir).unwrap();

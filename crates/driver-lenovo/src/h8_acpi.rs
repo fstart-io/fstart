@@ -156,6 +156,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
         });
         lpc.extend(threshold_interface_aml());
     }
+    if cfg.has_power_meter {
+        lpc.extend(power_meter_aml());
+    }
 
     let mut out = root_helpers_aml(cfg);
     out.extend_from_slice(brightness_hooks);
@@ -1497,6 +1500,68 @@ fn hkey_thresholds_aml() -> Vec<u8> {
     .into()
 }
 
+/// ACPI power meter (ACPI 6.5, 10.4) for the AC adapter's input power, and
+/// `HKEY.PWMC`, by which Lenovo's Windows driver learns that the EC has one.
+/// That driver reads the power itself from `PWMG`, which is not provided.
+///
+/// EC RAM 0xcc/0xcd hold the power, big-endian, averaged over the last two
+/// seconds. The unit of 100 mW was measured on an X220 and is assumed for
+/// other boards.
+fn power_meter_aml() -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0xCC),
+                ACPH, 8,
+                ACPL, 8,
+            }
+            Device("PWRM") {
+                Name("_HID", "ACPI000D");
+                Name("_UID", 0u32);
+                Name("_PMC", Package(
+                    1u32,           // Measures only: no trip points or limit.
+                    0u32,           // In milliwatts.
+                    0u32,           // Input power.
+                    80000u32,       // Accuracy, 1/1000 %: as in coreboot, not measured.
+                    0xFFFFFFFFu32,        // Sampling time: unknown.
+                    2000u32,        // Shortest averaging interval, ms.
+                    2000u32,        // Longest averaging interval, ms.
+                    0u32,           // Hysteresis margin.
+                    0u32,           // The hardware limit is not configurable.
+                    0u32,           // Lowest hardware limit.
+                    0u32,           // Highest hardware limit.
+                    "AC adapter",   // Model.
+                    "",             // Serial number.
+                    "H8 EC",        // OEM information.
+                ));
+                Name("_PMD", Package(#{const "\\_SB_"}));
+                Method("_PMM", 0, Serialized) {
+                    // On battery the adapter delivers nothing.
+                    If (!HPAC) { Return(0u32); }
+                    Local0 = ACPH;
+                    Local1 = ACPL;
+                    // The EC updated the value between the two reads.
+                    If (Local0 != ACPH) {
+                        Local0 = ACPH;
+                        Local1 = ACPL;
+                    }
+                    Return(((Local0 << 8u32) | Local1) * 100u32);
+                }
+                Method("_GAI", 0, NotSerialized) { Return(2000u32); }
+                // 1: the averaging interval is out of range.
+                Method("_PAI", 1, NotSerialized) {
+                    If (Arg0 == 2000u32) { Return(0u32); }
+                    Return(1u32);
+                }
+            }
+        }
+        Scope("EC__.HKEY") {
+            Method("PWMC", 0, NotSerialized) { Return(1u32); }
+        }
+    }
+    .into()
+}
+
 /// The Intel chipset namespace of the supported ThinkPads, for tests.
 #[cfg(test)]
 pub(crate) struct TestNamespace;
@@ -1726,6 +1791,87 @@ mod tests {
             assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    fn x220_like() -> H8Config {
+        use crate::{ec::EcPorts, h8::H8Resources};
+        H8Config::new(
+            H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
+            0x11,
+            0x1d,
+            "IBM0068",
+        )
+    }
+
+    /// Run `check`, which defines `EC__.TEST`, against the H8 surface of
+    /// `cfg`. `TEST` returns 0, or the number of the step that failed.
+    fn execute_test_method(name: &str, cfg: &H8Config, check: &[u8]) {
+        let mut aml: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
+        }
+        .into();
+        aml.extend(dsdt_aml::<TestNamespace>(cfg));
+        aml.extend_from_slice(check);
+        let dir = env::temp_dir().join(std::format!("fstart-h8-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("dsdt.aml"),
+            fstart_acpi::platform::build_dsdt(&aml),
+        )
+        .unwrap();
+        let result = acpiexec(&dir, "execute \\_SB.PCI0.LPCB.EC.TEST");
+        fs::remove_dir_all(dir).unwrap();
+        let Some(result) = result else { return };
+        let text = std::format!(
+            "{}{}",
+            std::string::String::from_utf8_lossy(&result.stdout),
+            std::string::String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            result.status.success() && !text.contains("AE_") && !text.contains("ACPI Error"),
+            "{text}"
+        );
+        assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
+    }
+
+    #[test]
+    fn power_meter_reports_the_adapter_in_milliwatts() {
+        let cfg = H8Config {
+            has_power_meter: true,
+            ..x220_like()
+        };
+        let check = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                // The EC's registers by address, not by the names under test.
+                Field("ERAM", ByteAcc, NoLock, Preserve) {
+                    Offset(0xCC),
+                    RAWH, 8,
+                    RAWL, 8,
+                }
+                Method("TEST", 0, Serialized) {
+                    // 0x0168 * 100 mW: the X220's 36 W under load.
+                    RAWH = 0x01u32;
+                    RAWL = 0x68u32;
+                    HPAC = 1u32;
+                    If (^PWRM._PMM() != 36000u32) { Return(1u32); }
+                    // A stale reading must not show while on battery.
+                    HPAC = 0u32;
+                    If (^PWRM._PMM() != 0u32) { Return(2u32); }
+                    If (^PWRM._PAI(2000u32) != 0u32) { Return(3u32); }
+                    If (^PWRM._PAI(1000u32) != 1u32) { Return(4u32); }
+                    If (^HKEY.PWMC() != 1u32) { Return(5u32); }
+                    If (^PWRM._GAI() != 2000u32) { Return(6u32); }
+                    // Milliwatts of input power.
+                    Local0 = ^PWRM._PMC;
+                    Local1 = DeRefOf(Index(Local0, 1u32));
+                    If (Local1 != 0u32) { Return(7u32); }
+                    Local1 = DeRefOf(Index(Local0, 2u32));
+                    If (Local1 != 0u32) { Return(8u32); }
+                    Return(0u32);
+                }
+            }
+        };
+        execute_test_method("power-meter", &cfg, &check);
     }
 
     #[test]

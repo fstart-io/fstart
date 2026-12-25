@@ -42,6 +42,8 @@ pub const H8_CONFIG: H8Config = H8Config {
     bat_charge_behaviour: false,
     bat_thresholds: true,
     bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
+    // The vendor BIOS's `HKEY.PWMC` returns 0.
+    has_power_meter: false,
     alt_fn_f2f3_layout: false,
     extended_fn_layout: true,
     hkey_eisaid: "LEN0268",
