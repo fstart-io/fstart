@@ -38,6 +38,8 @@ pub struct Config {
     pub power: super::Power,
     pub links: super::Links,
     pub chipset: super::Chipset,
+    /// The board's values of [`super::OPTIONS`], or the user's.
+    pub options: super::Options,
 }
 
 /// The steps' context: the socket adds nothing to it.

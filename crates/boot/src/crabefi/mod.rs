@@ -182,6 +182,9 @@ pub struct UefiServices<'a> {
     /// Optional reset method callable after `ExitBootServices`; `None` uses
     /// the architecture default. Distinct from the boot-time ACPI controls.
     pub runtime_reset: Option<RuntimeResetConfig>,
+    /// Called once before the OS gets control, after the last write to the
+    /// variable storage.
+    pub before_os: Option<fn()>,
     /// The options the firmware settings menu shows.
     pub settings: Option<settings::FirmwareSettings>,
     /// USB initialization and external-media boot policy.
@@ -413,12 +416,12 @@ fn launch_with_adapters(
     let mut launch_settings = launch.services.settings;
     let has_settings = launch_settings.as_mut().is_some_and(settings::install);
     let platform_hooks = FstartHooks {
+        before_os: launch.services.before_os,
         settings: has_settings,
         #[cfg(feature = "acpi-log")]
         acpi_log: launch.acpi_log,
     };
-    let hooks = (has_settings || (cfg!(feature = "acpi-log") && launch.acpi_log.is_some()))
-        .then_some(&platform_hooks as &dyn crabefi::PlatformHooks);
+    let hooks = Some(&platform_hooks as &dyn crabefi::PlatformHooks);
     let mut block_devices: alloc::vec::Vec<&mut dyn crabefi::BlockDevice> = launch
         .block_devices
         .iter_mut()
@@ -463,6 +466,7 @@ fn launch_with_adapters(
 /// right before OS handoff.
 struct FstartHooks {
     settings: bool,
+    before_os: Option<fn()>,
     #[cfg(feature = "acpi-log")]
     acpi_log: Option<fstart_core::description::Range>,
 }
@@ -481,10 +485,14 @@ impl FstartHooks {
 }
 
 impl crabefi::PlatformHooks for FstartHooks {
-    #[cfg(feature = "acpi-log")]
+    // Covers CrabEFI's direct Linux boot as well as pre-ExitBootServices,
+    // where nothing can fail or write a variable any more.
     fn quiesce_dma(&self) {
-        // Covers CrabEFI's direct Linux boot as well as pre-ExitBootServices.
+        #[cfg(feature = "acpi-log")]
         self.patch_acpi_log(fstart_acpi::flog::Snapshot::Continue);
+        if let Some(before_os) = self.before_os {
+            before_os();
+        }
     }
 
     #[cfg(feature = "acpi-log")]

@@ -9,7 +9,10 @@ use fstart_board_msi_ms7b90::{self as ms7b90, Board, gpio, links, superio, volta
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::StaticConsole;
 use fstart_platform_amd::flow::{Cpu, Early};
-use fstart_platform_amd::{am4::Am4, iod::Variant};
+use fstart_platform_amd::{
+    am4::{self, Am4},
+    iod::Variant,
+};
 
 static CONSOLE: StaticConsole<Ns16550> = StaticConsole::new();
 
@@ -27,7 +30,8 @@ fn flow<V: Variant>(stage: Early<Am4<V>>) -> ! {
     if superio::early(&stage.hw().fch).is_err() {
         stage.fail("Super I/O");
     }
-    let stage = stage.console(&CONSOLE, ms7b90::CONSOLE);
+    let mut stage = stage.console(&CONSOLE, ms7b90::CONSOLE);
+    stage.config_mut().options = stage.resolve_set(&am4::OPTIONS, |_| Ok(()));
     // Without the sensors the fans stay at a fixed duty: a curve on a wrong
     // temperature could run them too slowly.
     let sensors = superio::monitor(&stage.clock())
