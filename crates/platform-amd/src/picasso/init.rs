@@ -487,7 +487,7 @@ impl DieInit for Picasso {
         }
     }
 
-    fn smm(_: &State) -> Result<(), &'static str> {
+    fn smm(_: &Ctx<'_, Self>, _: &State) -> Result<(), &'static str> {
         Ok(())
     }
 

@@ -4,10 +4,10 @@
 //! own. At the OS's ACPI-mode switch the EC learns of it
 //! (`EC_CMD_ACPI_NOTIFY` / `EC_CMD_NON_ACPI_NOTIFY`).
 use fstart_core::services::Timer;
-use fstart_platform_amd::phoenix::smm::{PhoenixSmm, handle_with_acpi};
-use fstart_platform_amd::smm::{SmmConfig, SmmContext};
+use fstart_platform_amd::phoenix::smm::handle_with_acpi;
+use fstart_platform_amd::smm::{PspService, SmmConfig, SmmContext};
 
-fn smi_handler(ctx: &mut SmmContext<'_>, config: &SmmConfig<PhoenixSmm>) {
+fn smi_handler(ctx: &mut SmmContext<'_>, config: &SmmConfig<PspService>) {
     handle_with_acpi(ctx, config, |fch, acpi| {
         // An EC that doesn't answer leaves the OS's switch as it is.
         let _ = crate::ec::acpi_mode(acpi, |us| fch.timer.delay_us(us.into()));

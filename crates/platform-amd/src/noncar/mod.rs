@@ -206,7 +206,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
         mp: &fstart_arch::x86::mp::MpHandle,
         (): &(),
     ) -> Result<(), &'static str> {
-        let smm = S::smm(state)?;
+        let smm = S::smm(ctx, state)?;
         let smi = crate::smm::Smi {
             fch: &ctx.hw.fch,
             config: crate::smm::SmmConfig {

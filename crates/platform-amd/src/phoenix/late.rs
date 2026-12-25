@@ -90,75 +90,22 @@ pub fn install_smm(
     booted: &Booted,
 ) -> Result<(), &'static str> {
     use crate::soc::Init as _;
-    use fstart_driver_amd::fch::{
-        FchHw, SPI_BASE, lpc, smi,
-        spi::{self, flash},
-    };
+    use fstart_driver_amd::fch::{FchHw, smi, spi};
     use fstart_driver_amd::window::Window;
     let bar = PSP_BAR
         .base_below_4g(&ctx.hw.dies[0].smn())
         .ok_or("PSP BAR")?;
     let media = booted.media;
-    let [mut nvram, mut rpmc_nvram] = flash_nv_extents(&media);
     late.media = Some(media);
-    let (spi_mode, rpmc) = if nvram.size != 0 || rpmc_nvram.size != 0 {
-        let spi_base = ctx
-            .hw
-            .fch
-            .lpc()
-            .at(lpc::SPI_BASE_ADDRESS)
-            .read(lpc::SpiBase::BASE);
-        if spi_base == SPI_BASE >> 8 {
-            let probe_offset = (booted.ffs.base - media.rom.as_ptr() as u64) as u32;
-            let probe = &media.rom[probe_offset as usize..probe_offset as usize + 64];
-            // SAFETY: BSP only, before SMM install; probes SPI100 addressing
-            // against the mapped FFS header and reads the part's SFDP.
-            match unsafe {
-                flash::Flash::probe_smm(
-                    ctx.clock,
-                    spi::Sharing::Claimed,
-                    &[nvram, rpmc_nvram],
-                    probe_offset,
-                    probe,
-                )
-            } {
-                Ok((mode, rpmc)) => {
-                    // A bad directory entry leaves the other region usable.
-                    for extent in [&mut nvram, &mut rpmc_nvram] {
-                        if extent.size != 0 && !extent.writable_in(mode) {
-                            fstart_log::warn!(
-                                "phoenix: skipping invalid SPI extent {:#x}+{:#x}",
-                                extent.offset,
-                                extent.size
-                            );
-                            *extent = Extent::default();
-                        }
-                    }
-                    fstart_log::info!(
-                        "phoenix: SMM P2C SPI NV ready (NVRAM {:#x}+{:#x}, RPMC NVRAM {:#x}+{:#x}, {} counters)",
-                        nvram.offset,
-                        nvram.size,
-                        rpmc_nvram.offset,
-                        rpmc_nvram.size,
-                        rpmc.map_or(0, |part| part.counters),
-                    );
-                    (Some(mode), rpmc)
-                }
-                Err(_) => {
-                    fstart_log::warn!("phoenix: SMM P2C SPI NV disabled (SPI100 probe failed)");
-                    (None, None)
-                }
-            }
-        } else {
-            fstart_log::warn!(
-                "phoenix: SMM P2C SPI NV disabled (SPI100 not decoded at fixed base)"
-            );
-            (None, None)
-        }
-    } else {
-        fstart_log::warn!("phoenix: SMM P2C SPI NV disabled (no PSP NVRAM extents)");
-        (None, None)
-    };
+    let probe = (booted.ffs.base - media.rom.as_ptr() as u64) as u32;
+    let nv = crate::smm::PspNv::probe(
+        Phoenix::NAME,
+        &ctx.hw.fch,
+        ctx.clock,
+        spi::Sharing::Claimed,
+        flash_nv_extents(&media),
+        (probe, &media.rom[probe as usize..probe as usize + 64]),
+    );
     let psp = crate::smm::PspLink::new(bar.into())?;
     fstart_driver_amd::fch::acpimmio::acpi_ports(ctx.hw.fch.acpi(), ctx.config.fch.acpi.ports);
     let smi = crate::smm::Smi {
@@ -167,13 +114,7 @@ pub fn install_smm(
             fch: super::smm::fch_smi(ctx.config),
             ecam_base: Phoenix::pci_segment(ctx.hw).ecam_base,
             bmc: ctx.board.bmc_sx_notify,
-            soc: super::smm::PhoenixSmm {
-                psp,
-                nvram,
-                rpmc_nvram,
-                rpmc,
-                spi_mode,
-            },
+            soc: crate::smm::PspService { psp, nv },
         },
         sources: |fch, _| smi::route_psp(fch.acpi()),
     };
@@ -209,18 +150,10 @@ pub fn install_smm(
 #[cfg(all(feature = "bundle", target_os = "none"))]
 #[inline]
 fn flash_nv_extents(media: &super::Media) -> [Extent; 2] {
-    use fstart_amdfw_format::{Flash, ROM2_BASE, directory::psp};
+    use fstart_amdfw_format::{Flash, ROM2_BASE};
     let flash = Flash::region(media.rom, 0, ROM2_BASE, media.profile);
     match flash.image_slot_psp_directories(media.bios) {
-        Ok(dirs) => [psp::NVRAM, psp::RPMC_NVRAM].map(|kind| {
-            dirs.find(kind, None, None)
-                .and_then(|(dir, entry)| dir.range(entry).ok())
-                .map(|range| Extent {
-                    offset: media.offset + range.start as u32,
-                    size: range.len() as u32,
-                })
-                .unwrap_or_default()
-        }),
+        Ok(directories) => crate::smm::nv::regions(media.offset, &directories),
         Err(_) => {
             fstart_log::warn!("phoenix: PSP directories not found for SMM P2C SPI NV");
             Default::default()
@@ -398,8 +331,11 @@ pub fn ready_to_boot(
         // SAFETY: `bar` is the mapped PSP BAR for die 0; runs after LockDFReg
         // because QueryCaps (0x05) before LockDFReg causes LockDFReg to time out
         // on Phoenix A1.
-        unsafe {
-            crate::tpm::init_amd_ftpm(bar.into(), late.psp()?, ctx.clock, reset_image, false)?;
+        match psp::ftpm::query(late.psp()?, &ctx.clock) {
+            Ok(caps) => unsafe {
+                crate::tpm::init_amd_ftpm(bar.into(), caps, ctx.clock, reset_image, false)?;
+            },
+            Err(_) => fstart_log::warn!("tpm: PSP fTPM init failed (mailbox)"),
         }
     }
     if fstart_core::task::block_on(late.mpio.post.enable_clock_gating(&ctx.clock)).is_err() {
