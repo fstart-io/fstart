@@ -85,5 +85,14 @@ pub fn early(fch: &impl FchHw<Timer = Tsc>) {
             return;
         }
     }
-    let _ = kcs.set_acpi_power_state(0, 0);
+    match kcs.set_acpi_power_state(0, 0) {
+        Ok(()) => {}
+        Err(fstart_driver_ipmi::Error::Completion(0xff)) => {
+            fstart_log::debug!("turin2d: BMC keeps no ACPI power state");
+        }
+        Err(fstart_driver_ipmi::Error::Completion(cc)) => {
+            fstart_log::warn!("turin2d: BMC refused S0/D0: completion {:#x}", cc);
+        }
+        Err(_) => fstart_log::warn!("turin2d: BMC did not acknowledge S0/D0"),
+    }
 }
