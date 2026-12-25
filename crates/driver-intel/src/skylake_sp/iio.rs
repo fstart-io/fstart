@@ -6,6 +6,32 @@ pub use super::upd::fspm::{
     UpdIioBifurcationDataEntry as IouLanes, UpdPchPciePort as PchPort, UpdPciPortConfig as IioPort,
 };
 
+/// How the 16 lanes of a PCIe block are divided, from port A.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Split {
+    X4X4X4X4 = 0,
+    X8X4X4 = 1,
+    X4X4X8 = 2,
+    X8X8 = 3,
+    X16 = 4,
+}
+
+impl IouLanes {
+    /// Block `number` (1 to 3) of the first socket. The FSP applies an entry
+    /// for the second socket to the first as well (seen on a Tioga Pass), so
+    /// there is no way to ask for one.
+    #[must_use]
+    pub const fn new(number: u8, split: Split) -> Self {
+        assert!(number >= 1 && number <= 3);
+        Self {
+            socket: 0,
+            iou_number: number - 1,
+            bifurcation: split as u8,
+        }
+    }
+}
+
 impl IioPort {
     /// Port `letter` (`b'A'` to `b'D'`) of the PCIe block `number` (1 to 5)
     /// of the first socket, at the speed the link trains to.
