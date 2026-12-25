@@ -154,7 +154,6 @@ fn dock_aml<N: PcNamespace>(gpio_base: u16) -> Vec<u8> {
     });
     aml.extend_from_slice(&acpi_dsl! {
         Scope(#{const path 4 ec::<N>()}) {
-            Method("_Q18", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             Method("_Q45", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             Method("_Q50", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             Method("_Q58", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 0u32); }
@@ -252,6 +251,20 @@ mod tests {
                 source.contains(&std::format!("Method ({method},")),
                 "missing {method}"
             );
+        }
+        // Fn-F9 is a hotkey, the dock's eject button an eject request.
+        for (method, action) in [
+            ("_Q18", "HKEY.RHK (0x09)"),
+            ("_Q50", "Notify (\\_SB.DOCK, 0x03)"),
+        ] {
+            let body = source
+                .split(&std::format!("Method ({method},"))
+                .nth(1)
+                .unwrap()
+                .split('}')
+                .next()
+                .unwrap();
+            assert!(body.contains(action), "{method}: {body}");
         }
         assert!(source.contains("EisaId (\"LEN0018\")"));
         assert!(source.contains("EisaId (\"PNP0C31\")"));

@@ -75,7 +75,6 @@ pub fn dsdt_aml() -> Vec<u8> {
     let mut aml = fstart_driver_lenovo::t6::acpi::dsdt_aml_with_brightness::<crate::Hardware>(
         &crate::T61_H8,
         &brightness,
-        fstart_driver_lenovo::t6::Model::T61,
     );
     aml.extend(video_aml());
     aml

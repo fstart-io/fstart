@@ -21,15 +21,11 @@ pub fn dsdt_aml<N: PcNamespace>(h8: &H8Config, native_brightness: bool) -> Vec<u
         }}
         .to_vec()
     };
-    dsdt_aml_with_brightness::<N>(h8, &brightness, super::Model::T60)
+    dsdt_aml_with_brightness::<N>(h8, &brightness)
 }
 
-/// Shared dock/EC namespace with model-specific hotkey routing.
-pub fn dsdt_aml_with_brightness<N: PcNamespace>(
-    h8: &H8Config,
-    brightness: &[u8],
-    model: super::Model,
-) -> Vec<u8> {
+/// Shared dock/EC namespace.
+pub fn dsdt_aml_with_brightness<N: PcNamespace>(h8: &H8Config, brightness: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let status_command = super::dock::SMI_DOCK_STATUS;
     // Keep PnP index/data transactions firmware-owned. Both AML operations
@@ -104,15 +100,6 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
             }
         }
     }));
-    out.extend(if model == super::Model::T61 {
-        acpi_dsl! { Scope(#{const path 4 ec::<N>()}) {
-            Method("_Q18", 0, NotSerialized) { #{const path 6 ec::<N>().child("HKEY").child("RHK")}(9u32); }
-        }}.to_vec()
-    } else {
-        acpi_dsl! { Scope(#{const path 4 ec::<N>()}) {
-            Method("_Q18", 0, Serialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
-        }}.to_vec()
-    });
     out
 }
 
@@ -191,6 +178,14 @@ mod tests {
             ] {
                 assert_eq!(source.matches(name).count(), 1, "{name}");
             }
+            // `_Q18` is the Fn-F9 hotkey, `_Q50` the eject button.
+            let body = |method: &str| {
+                let start = source.find(&std::format!("Method ({method},")).unwrap();
+                source[start..].split("Method (").nth(1).unwrap()
+            };
+            assert!(body("_Q18").contains("HKEY.RHK (0x09)"));
+            assert!(!body("_Q18").contains("DOCK"));
+            assert!(body("_Q50").contains("Notify (\\_SB.DOCK, One)"));
             assert_eq!(source.contains("GFX0.INCB ()"), native);
             assert!(source.contains("Method (SMIC, 1, Serialized)"));
             assert!(source.contains("Return (SMIC (0x10))"));

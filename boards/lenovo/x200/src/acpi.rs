@@ -166,7 +166,6 @@ fn dock_aml<N: PcNamespace>(gpio_base: u16) -> Vec<u8> {
     });
     aml.extend_from_slice(&acpi_dsl! {
         Scope(#{const path 4 ec::<N>()}) {
-            Method("_Q18", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             Method("_Q37", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 0u32); }
             Method("_Q45", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             // Undock button on the dock.
@@ -246,7 +245,8 @@ mod tests {
                 "-b",
                 concat!(
                     "execute \\_SB.GGID;execute \\_SB.DOCK._DCK 1;execute \\_SB.DOCK._STA;",
-                    "execute \\_SB.DOCK._DCK 0;execute \\_SB.PCI0.LPCB.EC._Q50;",
+                    "execute \\_SB.DOCK._DCK 0;execute \\_SB.PCI0.LPCB.EC._Q18;",
+                    "execute \\_SB.PCI0.LPCB.EC._Q50;",
                     "execute \\_SB.PCI0.LPCB.EC._Q5A;execute \\UCMS 12;execute \\UCMS 13;",
                     "execute \\_SB.PCI0.LPCB.DTR._CRS"
                 ),
@@ -282,8 +282,13 @@ mod tests {
             3,
             "_DCK(1), _STA while docked, and _DCK(0): {text}"
         );
-        // Undocked (GGID 3, not 7): the dock button requests an eject.
-        assert!(text.contains("Notify on [DOCK]"), "dock queries: {text}");
+        // With a dock type other than 7, the eject button (`_Q50`) requests an
+        // eject. Fn-F9 (`_Q18`) does not.
+        assert_eq!(
+            text.matches("Notify on [DOCK]").count(),
+            1,
+            "dock queries: {text}"
+        );
         // Digitizer: I/O 0x200-0x207 and IRQ 5.
         assert!(text.contains("47 01 00 02 00 02 01 08 22 20 00"), "{text}");
     }

@@ -83,13 +83,12 @@ fn dock_aml(tco_base: u16) -> Vec<u8> {
     .into()
 }
 
-/// The EC queries of the vendor DSDT around the dock: `_Q18` is the Fn-F9
-/// undock hotkey, `_Q37`/`_Q58` dock attach, `_Q50` undock. They open the
+/// The EC queries of the vendor DSDT around the dock: `_Q37`/`_Q58` dock
+/// attach, `_Q50` undock. They open the
 /// EC's scope, so they follow the H8's own AML.
 fn ec_queries_aml<N: PcNamespace>() -> Vec<u8> {
     acpi_dsl! {
         Scope(#{const path 4 ec::<N>()}) {
-            Method("_Q18", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
             Method("_Q37", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 0u32); }
             Method("_Q50", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             Method("_Q58", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 0u32); }

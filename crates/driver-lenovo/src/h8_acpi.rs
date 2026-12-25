@@ -1019,6 +1019,8 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     } else {
         aml.extend_from_slice(&acpi_dsl! {
             Scope("EC__") {
+                // Fn-F9, not the dock's eject button (0x50).
+                Method("_Q18", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x09u32); }
                 Method("_Q66", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Au32); }
                 Method("_Q1A", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Bu32); }
                 Method("_Q1B", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x0Cu32); }
@@ -1853,6 +1855,9 @@ mod tests {
                         _Q12();
                         Local0 = ^HKEY.MHKP();
                         If (Local0 != #{dword f3}) { Return(2u32); }
+                        _Q18();
+                        Local0 = ^HKEY.MHKP();
+                        If (Local0 != 0x1009u32) { Return(11u32); }
                         Local0 = ^BAT0._BIF();
                         If (SizeOf(Local0) != 13u32) { Return(3u32); }
                         Local0 = ^BAT1._BIF();

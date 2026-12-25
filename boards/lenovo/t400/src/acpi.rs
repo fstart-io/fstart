@@ -100,7 +100,7 @@ pub fn dsdt_aml<N: PcNamespace>(h8: &H8Config, gpio_base: u16) -> Vec<u8> {
 }
 
 /// Coreboot `t400/acpi/dock.asl`: dock device keyed on GPIO28 and EC DKR1,
-/// plus the EC dock queries `_Q18`, `_Q37`, `_Q45`, `_Q50`, `_Q58`.
+/// plus the EC dock queries `_Q37`, `_Q45`, `_Q50`, `_Q58`.
 fn dock_aml<N: PcNamespace>(gpio_base: u16) -> Vec<u8> {
     let gpio_level = u32::from(gpio_base) + 0x0c;
     let mut aml: Vec<u8> = acpi_dsl! {
@@ -140,7 +140,6 @@ fn dock_aml<N: PcNamespace>(gpio_base: u16) -> Vec<u8> {
     });
     aml.extend_from_slice(&acpi_dsl! {
         Scope(#{const path 4 ec::<N>()}) {
-            Method("_Q18", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             Method("_Q37", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 0u32); }
             Method("_Q45", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
             Method("_Q50", 0, NotSerialized) { Notify(#{const "\\_SB_.DOCK"}, 3u32); }
@@ -185,7 +184,8 @@ mod tests {
                 "-b",
                 concat!(
                     "execute \\_SB.DOCK._DCK 1;execute \\_SB.DOCK._STA;",
-                    "execute \\_SB.DOCK._DCK 0;execute \\_SB.PCI0.LPCB.EC._Q50;",
+                    "execute \\_SB.DOCK._DCK 0;execute \\_SB.PCI0.LPCB.EC._Q18;",
+                    "execute \\_SB.PCI0.LPCB.EC._Q50;",
                     "execute \\UCMS 12;execute \\UCMS 13;execute \\BRTU;execute \\BRTD"
                 ),
                 "dsdt.aml",
@@ -215,6 +215,11 @@ mod tests {
             3,
             "_DCK(1), _STA while docked, and _DCK(0): {text}"
         );
-        assert!(text.contains("Notify on [DOCK]"), "dock queries: {text}");
+        // From the eject button (`_Q50`), not from Fn-F9 (`_Q18`).
+        assert_eq!(
+            text.matches("Notify on [DOCK]").count(),
+            1,
+            "dock queries: {text}"
+        );
     }
 }
