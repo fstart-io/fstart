@@ -8,6 +8,10 @@
 //! while another is set, so a claim counts only once it reads back. x86's
 //! bit also keeps the stage and the SMM handler apart: whoever finds it set
 //! waits (the stage) or answers "busy" (SMM).
+//!
+//! An FCH without these bits (the client Huashan: MSI's P2C handler reads
+//! them on Raven and Picasso only, AmdPspP2CmboxV2Ssp 0x29cc) leaves the
+//! PSP's SMI to keep the two apart ([`super::Sharing::Deferred`]).
 
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use tock_registers::{
@@ -23,7 +27,7 @@ fn misc_cntrl() -> &'static MmioReadWrite<u16, MiscCntrl::Register> {
 }
 
 /// The engine still runs a command: one whose user gave up on it.
-fn running() -> bool {
+pub(super) fn running() -> bool {
     // SAFETY: as in `misc_cntrl`.
     let status = unsafe { &*((SPI_BASE + 0x4c) as *const MmioReadOnly<u32, Status::Register>) };
     status.is_set(Status::BUSY)
@@ -36,9 +40,9 @@ fn others_own(owners: LocalRegisterCopy<u16, MiscCntrl::Register>) -> bool {
 }
 
 /// x86 owns the SPI100 command engine until this drops.
-pub(super) struct Claim(());
+pub(super) struct Semaphore(());
 
-impl Claim {
+impl Semaphore {
     /// Try to claim the engine: `None` while another controller or other
     /// x86 code has it, or it still runs a command.
     ///
@@ -61,7 +65,7 @@ impl Claim {
     }
 }
 
-impl Drop for Claim {
+impl Drop for Semaphore {
     fn drop(&mut self) {
         misc_cntrl().modify(MiscCntrl::HBIOS_OWNS::CLEAR);
     }

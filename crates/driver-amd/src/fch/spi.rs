@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The SPI ROM controller (FCH::ITF::SPI at [`super::SPI_BASE`]) of every
-//! FCH, the LPC ROM protect ranges, and a reserved flash region through its
+//! FCH, its write protection ([`protect`]), and a reserved flash region through its
 //! command engine ([`flash`]).
 //!
 //! [`reset`] is PEI task af43, identical on all three SP3 generations at
@@ -13,11 +13,12 @@ use crate::window::{At, Window, update};
 mod bus;
 #[cfg(feature = "spi-flash")]
 pub mod flash;
+pub mod protect;
 #[cfg(feature = "smm")]
 pub mod smm;
 
 use tock_registers::fields::FieldValue;
-use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::interfaces::ReadWriteable;
 use tock_registers::register_bitfields;
 
 /// The 4 KiB sector erase (opcode 0x20).
@@ -157,6 +158,7 @@ register_bitfields![u16,
 ];
 
 /// Who else uses the SPI100 command engine while the stage does.
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sharing {
     /// Nobody: the SMM handler answers no flash request of the PSP's.
@@ -164,6 +166,10 @@ pub enum Sharing {
     /// The SMM handler and other controllers: every user claims the engine
     /// in `SPI_MISC_CNTRL`. For an FCH known to have these semaphores.
     Claimed,
+    /// The SMM handler, on an FCH without them: the stage keeps the PSP's
+    /// SMI off around its commands, and a request waits until it is on
+    /// again.
+    Deferred,
 }
 
 /// Where a flash part shows that a counter command is still running.
@@ -203,11 +209,6 @@ pub const SPI100_ENABLE_BYTE: At<u8, Spi100EnableByte::Register> = At::new(SPI_B
 pub const SPI100_SPEED: At<u16, Spi100Speed::Register> = At::new(SPI_BASE + 0x22);
 pub const SPI100_HOST_PREFETCH: At<u16, Spi100HostPrefetch::Register> = At::new(SPI_BASE + 0x2c);
 pub const STATUS: At<u32, Status::Register> = At::new(SPI_BASE + 0x4c);
-/// D14F3x50 + 4n: ROM protect range n.
-const fn rom_protect(index: u8) -> At<u32, RomProtect::Register> {
-    At::new(0x50 + 4 * index as u32)
-}
-
 /// SPI read modes (SPIx00 ReadMode\[2:0\]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -325,37 +326,6 @@ pub(crate) fn rom_dma_prefetch(
     for &field in writes {
         lpc.at(lpc::ROM_DMA_CONTROL).modify(field);
     }
-}
-
-/// One LPC ROM protect range (write-once).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProtectRange {
-    /// Base, 4 KiB aligned.
-    pub base: u32,
-    /// Size in 64 KiB units (1..=256).
-    pub size_64k: u16,
-    pub read: bool,
-    pub write: bool,
-}
-
-/// Program ROM protect register `index` (0..4) and enable the ranges.
-/// Not on the donor default path (AmdSpiLockSmm runs at SmmReadyToLock and
-/// was not modelled, FCH_SP3 §10); the integrator decides.
-pub fn protect<H: FchHw>(hw: &H, index: u8, range: &ProtectRange) {
-    assert!(index < 4 && (1..=256).contains(&range.size_64k));
-    hw.lpc().at(rom_protect(index)).write(
-        RomProtect::BASE.val(range.base >> 12)
-            + RomProtect::UNIT_64K::SET
-            + RomProtect::RANGE.val(u32::from(range.size_64k - 1))
-            + RomProtect::READ_PROTECT.val(range.read.into())
-            + RomProtect::WRITE_PROTECT.val(range.write.into()),
-    );
-    hw.mmio().at(ALT_SPI_CS).modify(AltSpiCs::PROTECT_EN0::SET);
-}
-
-/// Lock the protection enables (AltSPICS\[SpiProtectLock\]).
-pub fn lock<H: FchHw>(hw: &H) {
-    hw.mmio().at(ALT_SPI_CS).modify(AltSpiCs::PROTECT_LOCK::SET);
 }
 
 /// Lock the Host Fingerprint (HFP) SPI controller (`0xFEC1_1000`, SMN
