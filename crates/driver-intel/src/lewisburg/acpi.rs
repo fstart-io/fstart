@@ -68,12 +68,53 @@ impl Interrupts {
         }
         found
     }
+
+    /// Of the USB controller and the first root port.
+    #[cfg(not(target_os = "none"))]
+    pub(super) fn baseline() -> Self {
+        let mut found = Self::new();
+        for slot in [0x14, 0x1c] {
+            let _ = found.0.push((slot, 0, GSI_BASE));
+        }
+        found
+    }
+}
+
+/// The processors, the local APIC's address and the HPET's ID register.
+struct Hardware {
+    /// The ramstage adds those that started.
+    apic_ids: Vec<u32>,
+    lapic_base: u64,
+    timer_block_id: u32,
+}
+
+impl Lewisburg {
+    #[cfg_attr(target_os = "none", expect(unused_variables))]
+    fn hardware(&self, online_cpus: u32) -> Hardware {
+        #[cfg(not(target_os = "none"))]
+        if self.host_baseline {
+            return Hardware {
+                apic_ids: (0..online_cpus).collect(),
+                lapic_base: 0xfee0_0000,
+                timer_block_id: 0x8086_a701,
+            };
+        }
+        Hardware {
+            apic_ids: Vec::new(),
+            lapic_base: fstart_arch::x86::lapic::Lapic::from_msr().base() as u64,
+            // SAFETY: the HPET's ID register; the sideband bridge decodes it.
+            timer_block_id: unsafe { MmioRegister::<u32>::new(HPET_BASE) }.get(),
+        }
+    }
 }
 
 impl X86PlatformProvider for Lewisburg {
-    fn x86_platform_config(&self, _online_cpus: u32) -> X86Config {
-        // SAFETY: the HPET's ID register; the sideband bridge decodes it.
-        let timer_block_id = unsafe { MmioRegister::<u32>::new(HPET_BASE) }.get();
+    fn x86_platform_config(&self, online_cpus: u32) -> X86Config {
+        let Hardware {
+            apic_ids,
+            lapic_base,
+            timer_block_id,
+        } = self.hardware(online_cpus);
         let sci = INTERRUPTS.sci_irq;
         let iso = |source, gsi, flags| IsoConfig {
             bus: 0,
@@ -82,8 +123,8 @@ impl X86PlatformProvider for Lewisburg {
             flags,
         };
         X86Config {
-            apic_ids: Vec::new(),
-            lapic_base: fstart_arch::x86::lapic::Lapic::from_msr().base() as u64,
+            apic_ids,
+            lapic_base,
             lapic_nmi_lint: Some(1),
             ioapics: alloc::vec![IoApicConfig {
                 id: IOAPIC_ID,

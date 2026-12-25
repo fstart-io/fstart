@@ -45,6 +45,16 @@ impl Devices {
     }
 }
 
+impl fstart_platform_intel::acpi::BoardAcpi for crate::Board {
+    type Acpi = Devices;
+
+    fn acpi_baseline() -> Devices {
+        Devices {
+            tpm: Some(fstart_driver_tpm::Family::Tpm20),
+        }
+    }
+}
+
 impl AcpiDevice for Devices {
     type Config = ();
 

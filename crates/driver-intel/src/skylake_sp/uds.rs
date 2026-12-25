@@ -106,12 +106,13 @@ pub fn stacks(data: &[u8]) -> Option<IioStacks> {
     (complete && !found.is_empty()).then_some(found)
 }
 
+/// The block's start on a Tioga Pass, up to the end of the sockets' I/O.
+#[cfg(not(target_os = "none"))]
+pub const TIOGA_PASS: &[u8; 848] = include_bytes!("testdata/tiogapass-uds.bin");
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The block's start on a Tioga Pass, up to the end of the sockets' I/O.
-    const TIOGA_PASS: &[u8; 848] = include_bytes!("testdata/tiogapass-uds.bin");
 
     #[test]
     fn a_socket_without_its_uncore_is_refused() {
