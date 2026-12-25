@@ -164,6 +164,8 @@ pub struct Flow {
     /// The FFS's flash offset, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
     ffs_offset: u32,
+    #[cfg(feature = "payload-uefi")]
+    pub(crate) update: Option<parts::slots::Booted>,
     tseg: Region,
     /// The size of the flash part.
     rom_size: u32,
@@ -344,6 +346,8 @@ impl<F> State<F> {
             ffs: flow.ffs,
             #[cfg(feature = "payload-uefi")]
             ffs_offset: flow.ffs_offset,
+            #[cfg(feature = "payload-uefi")]
+            update: flow.update.as_ref(),
             smm: self.smm,
         }
     }
@@ -368,6 +372,8 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
         size: rom_size,
         nvram,
         slot_root,
+        #[cfg(feature = "payload-uefi")]
+        update,
     } = parts::flash(&hw.fch, generation, hw.timer);
     let (apob, apob_span) = parts::read_apob(flash, generation);
     // The console level first, then the policy overrides, before the
@@ -432,6 +438,8 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
             ffs,
             #[cfg(feature = "payload-uefi")]
             ffs_offset,
+            #[cfg(feature = "payload-uefi")]
+            update,
             tseg,
             rom_size,
         },
@@ -582,17 +590,21 @@ pub(crate) fn launch<F>(
             Some(layout::DEFERRED_BUFFER),
             options,
         );
-        if handoff.uefi.variable_storage.is_some()
-            && Generation::of(state.soc.generation) == Generation::Rome
-        {
+        // On a plain flash only the runtime service keeps the RAM.
+        let plain = handoff.uefi.variable_storage.is_some()
+            && Generation::of(state.soc.generation) == Generation::Rome;
+        if view.update.is_some() || plain {
             use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
             // Keeps RAM: the running image starts again. In a slot layout it
-            // is the slot's, and RO does not choose again.
+            // is the slot's, and the updater ends that boot with a full reset.
             handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
                 mechanism: reset_mechanism::X86_CF9_INIT,
                 reserved: 0,
                 io_or_mmio_base: 0xcf9,
             });
+        }
+        if let Some(booted) = view.update {
+            handoff.uefi.capsule_backend = Some(parts::slots::updater(booted, &view));
         }
     }
     fstart_payload::boot(handoff)
@@ -828,6 +840,13 @@ macro_rules! flow_soc {
                     smbios,
                     acpi,
                 )
+            }
+
+            /// Writing the settings store takes every CPU in SMM.
+            #[cfg(feature = "payload-uefi")]
+            fn park(flow: &crate::sp3::soc::Flow) -> fstart_arch::x86::mp::Park {
+                use fstart_arch::x86::mp::Park;
+                flow.update.as_ref().map_or(Park::WaitForSipi, |_| Park::Halted)
             }
 
             fn launch(

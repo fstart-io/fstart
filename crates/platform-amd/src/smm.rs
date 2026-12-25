@@ -21,6 +21,8 @@ pub use fstart_driver_ipmi::SleepNotify;
 pub mod sw {
     /// Register the handler's PSP buffers with the PSP (SmmInfo, C2P 0x02).
     pub const PSP_SMM_INFO: u8 = 0xD0;
+    /// Write the settings store of a locked flash (`super::store`).
+    pub const STORE: u8 = 0xD6;
 }
 
 /// How a handler reports a PSP command to normal mode, in a word of the
@@ -264,6 +266,11 @@ pub use link::PspLink;
 #[cfg(feature = "smm")]
 pub(crate) mod psp;
 pub mod ras;
+#[cfg(any(
+    feature = "smm",
+    all(feature = "bundle", target_os = "none", feature = "payload-uefi")
+))]
+pub(crate) mod store;
 
 #[cfg(feature = "smm")]
 mod handler {

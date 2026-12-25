@@ -72,8 +72,37 @@ same image, linked at the same address.
   half, which has no slots.
 - The TPM measures the reset image, which is RO's, and then the signed Root of
   the slot that runs, both into PCR 0.
-- There is no updater yet: a slot layout only chooses between the slots, and
-  nothing locks the flash.
+- Only Rome has an updater and a lock. On Naples and Milan a slot layout only
+  chooses between the slots.
+- **A plain layout leaves the flash unlocked.** It has no update path from the
+  OS, and a lock would stop reflashing from it.
+- **A slot layout leaves the flash unlocked too, unless the payload is `uefi` or
+  `uefi-ui`.** The OS can then write all of it, RO included.
+
+The rest is about Rome with a slot layout and one of these two payloads.
+
+- **Lock.** The SPI100 controller refuses the write enable opcodes. It ignores
+  the address, so this covers the whole part, the settings store too. The
+  FCH's ROM protect ranges are not used: the command engine writes through
+  them. A CPU-only reset (CF9h = 4) keeps the lock. A full reset (CF9h = 6)
+  ends it, and so can SMM.
+- **Settings store.** After the lock the SMM handler writes the store, and only
+  the store. It does that for the OS too, so the OS can write the variables
+  without the UEFI runtime, Secure Boot's keys among them. Every CPU has to be
+  in SMM for a write, so the APs wait for the OS halted, not in wait-for-SIPI.
+  The OS can also make the SPI100 controller refuse reads. The handler ends
+  that before each write, and the firmware asks it to after a CPU-only reset.
+- **Resets.** A full reset clears the RAM, where the variables that the OS set
+  wait. The OS therefore gets the CPU-only reset, through the runtime service
+  and the FADT. The boot after it stores the variables and does a full reset.
+  Then RO chooses a slot, and the updater can write. Every reboot of the OS
+  takes this extra pass, about 7 s on the S8030. The variables are lost if the
+  OS is powered off, or resets the board in another way.
+- **Flash part.** Capsule updates need a part in 4-byte address mode, so one
+  larger than 16 MiB. With 3-byte addresses, as on a 16 MiB part, the lock also
+  refuses the firmware's own reads of the settings store: the board still boots,
+  but a reboot loses the settings and capsule requests made from the OS (read
+  from the code, not tested).
 
 ## Goals and Constraints
 
@@ -150,7 +179,8 @@ The slot flow is shared. A platform supplies:
   or copies the stored bytes or the verified loader decodes them. RO selects
   with it and the updater admits with it;
 - a lock that ends firmware writes before external code runs. It runs on every
-  boot of a slot layout, also when RO allows no update;
+  boot of a slot layout, also when RO allows no update. If the OS's reset keeps
+  the lock, the platform says so and gives the full reset that ends it;
 - the jump into the stage RO selected.
 
 Selection, authentication, the journal, trials and fallback are in
@@ -392,8 +422,8 @@ CrabEFI handles CoD scanning, FMP parsing, ESRT and result variables.
 3. **Hardware SPI lockdown (normal boots and post-failure):**
    - Before CrabEFI dispatches **any** third-party EFI image, option ROM, or
      boot manager (not at `ExitBootServices`), fstart locks SPI flash in
-     hardware (`PR0..PR4` + `FLOCKDN` on Intel, `RomProtect` on AMD) covering
-     RO, `SLOT_STATE_{0,1}`, `RW_A`, and `RW_B`, and reads back the lock bits.
+     hardware (`PR0..PR4` + `FLOCKDN` on Intel, the SPI100 opcode block on
+     AMD) covering RO, `SLOT_STATE_{0,1}`, `RW_A`, and `RW_B`, and checks it.
    - **No-SMM variable store trade-off:** without SMM, if the EFI variable
      store remains unlocked at runtime, the OS can write directly to it over
      SPI (including Secure Boot keys). Locking the variable store too and
