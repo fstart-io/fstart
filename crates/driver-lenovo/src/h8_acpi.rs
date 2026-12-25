@@ -471,6 +471,10 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     Notify(LID_, 0x80u32);
                 }
 
+                // Hardware radio switch: on this event Linux updates its rfkill
+                // state from HKEY.WLSW.
+                Method("_Q41", 0, NotSerialized) { #{const "^HKEY.MHKQ"}(0x7000u32); }
+
                 Device("BAT0") {
                     Name("_HID", EisaId("PNP0C0A"));
                     Name("_UID", 0u32);
@@ -1872,8 +1876,9 @@ mod tests {
 
     /// Run `\_SB_.PCI0.LPCB.EC__.TEST` from `check` in the H8 DSDT of `cfg`;
     /// it returns 0 or the number of the step that failed. ACPICA backs the EC
-    /// address space with memory.
-    fn run_check(name: &str, cfg: &H8Config, check: &[u8]) {
+    /// address space with memory. Returns ACPICA's output, which is empty when
+    /// it is not installed.
+    fn run_check(name: &str, cfg: &H8Config, check: &[u8]) -> std::string::String {
         let mut aml: Vec<u8> = acpi_dsl! {
             Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
         }
@@ -1889,7 +1894,9 @@ mod tests {
         .unwrap();
         let result = acpiexec(&dir, "execute \\_SB.PCI0.LPCB.EC.TEST");
         fs::remove_dir_all(dir).unwrap();
-        let Some(result) = result else { return };
+        let Some(result) = result else {
+            return std::string::String::new();
+        };
         let text = std::format!(
             "{}{}",
             std::string::String::from_utf8_lossy(&result.stdout),
@@ -1900,6 +1907,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
+        text
     }
 
     fn plain_config() -> H8Config {
@@ -1910,6 +1918,24 @@ mod tests {
             0x1d,
             "IBM0068",
         )
+    }
+
+    #[test]
+    fn radio_switch_query_reaches_the_hotkey_driver() {
+        let check: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                Method("TEST", 0, Serialized) {
+                    _Q41();
+                    If (^HKEY.MHKP() != 0u32) { Return(1u32); }
+                    #{const "^HKEY.MHKC"}(1u32);
+                    _Q41();
+                    If (^HKEY.MHKP() != 0x7000u32) { Return(2u32); }
+                    Return(0u32);
+                }
+            }
+        }
+        .into();
+        run_check("radio-switch", &plain_config(), &check);
     }
 
     #[test]
