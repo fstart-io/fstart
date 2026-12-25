@@ -24,7 +24,7 @@ use syn::{Error, Result};
 // -----------------------------------------------------------------------
 
 /// A literal name or a const string literal.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum NameOrInterp {
     /// Literal ACPI name string (e.g., `"COM0"`).
     Literal(String),
@@ -119,8 +119,9 @@ pub enum DslExpr {
     Concatenate(Box<DslExpr>, Box<DslExpr>),
     /// `ToString(source)`: up to the first NUL.
     ToString(Box<DslExpr>),
-    /// Method invocation used as an expression: `NAME(arg0, ...)`.
-    Call(String, Vec<DslExpr>),
+    /// Method invocation used as an expression: `NAME(arg0, ...)` or
+    /// `#{const PATH}(arg0, ...)`.
+    Call(NameOrInterp, Vec<DslExpr>),
     /// Binary operation: `a + b`, `a == b`, etc.
     Binary(BinaryOp, Box<DslExpr>, Box<DslExpr>),
     /// Logical NOT: `!expr`
@@ -506,12 +507,42 @@ fn is_statement_keyword(name: &str) -> bool {
 struct Parser {
     tokens: Vec<TokenTree>,
     pos: usize,
+    /// Where to report that input ended too early.
+    end: Span,
 }
 
 impl Parser {
     fn new(input: TokenStream) -> Self {
         let tokens: Vec<TokenTree> = input.into_iter().collect();
-        Self { tokens, pos: 0 }
+        Self {
+            tokens,
+            pos: 0,
+            end: Span::call_site(),
+        }
+    }
+
+    /// Parse a parenthesized argument list, see [`Self::parse_group`].
+    fn parse_args<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.parse_group(Delimiter::Parenthesis, parse)
+    }
+
+    /// Parse the inside of a group with `parse`, which has to consume all of
+    /// it: a token that is left over would be missing from the AML.
+    fn parse_group<T>(
+        &mut self,
+        delimiter: Delimiter,
+        parse: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let (tokens, end) = self.expect_group(delimiter)?;
+        let mut group = Self {
+            end,
+            ..Self::new(tokens)
+        };
+        let parsed = parse(&mut group)?;
+        match group.peek() {
+            None => Ok(parsed),
+            Some(token) => Err(Error::new(token.span(), "unexpected token")),
+        }
     }
 
     fn peek(&self) -> Option<&TokenTree> {
@@ -536,7 +567,7 @@ impl Parser {
         self.tokens
             .get(self.pos)
             .map(|t| t.span())
-            .unwrap_or_else(Span::call_site)
+            .unwrap_or(self.end)
     }
 
     fn expect_ident(&mut self, expected: &str) -> Result<Span> {
@@ -585,19 +616,22 @@ impl Parser {
         }
     }
 
-    /// Parse `(arg0, arg1, ...)` following a method name and build a
-    /// [`DslExpr::Call`].
-    fn parse_call_tail(&mut self, name: &str) -> Result<DslExpr> {
-        let (args_tts, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args_tts);
-        let mut args = Vec::new();
-        while !p.at_end() {
-            args.push(p.parse_expr(0)?);
-            if !p.at_end() {
-                p.expect_punct(',')?;
+    /// Parse the `(arg0, arg1, ...)` of a method invocation.
+    fn parse_call_args(&mut self) -> Result<Vec<DslExpr>> {
+        self.parse_args(|p| {
+            let mut args = Vec::new();
+            while !p.at_end() {
+                args.push(p.parse_expr(0)?);
+                if !p.at_end() {
+                    p.expect_punct(',')?;
+                }
             }
-        }
-        Ok(DslExpr::Call(name.to_string(), args))
+            Ok(args)
+        })
+    }
+
+    fn at_call_args(&self) -> bool {
+        matches!(self.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
     }
 
     /// Expect a bare identifier used as an ACPI object reference (e.g. the
@@ -779,9 +813,7 @@ impl Parser {
         if let Some(TokenTree::Group(g)) = self.peek()
             && g.delimiter() == Delimiter::Bracket
         {
-            let (inner, _) = self.expect_group(Delimiter::Bracket)?;
-            let mut sub = Parser::new(inner);
-            let index = sub.parse_expr(0)?;
+            let index = self.parse_group(Delimiter::Bracket, |p| p.parse_expr(0))?;
             target = DslExpr::Index(Box::new(target), Box::new(index));
         }
 
@@ -892,23 +924,9 @@ impl Parser {
             None => return Err(Error::new(span, "expected method name")),
         };
 
-        let (arg_tokens, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let args = Self::parse_expr_list(arg_tokens)?;
+        let args = self.parse_call_args()?;
         self.expect_punct(';')?;
         Ok(DslItem::MethodCall { name, args, span })
-    }
-
-    fn parse_expr_list(tokens: TokenStream) -> Result<Vec<DslExpr>> {
-        let mut parser = Parser::new(tokens);
-        let mut args = Vec::new();
-        while !parser.at_end() {
-            args.push(parser.parse_expr(0)?);
-            if parser.at_end() {
-                break;
-            }
-            parser.expect_punct(',')?;
-        }
-        Ok(args)
     }
 
     // -------------------------------------------------------------------
@@ -917,9 +935,7 @@ impl Parser {
 
     fn parse_scope(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Scope")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let path = args_parser.parse_name_or_interp()?;
+        let path = self.parse_args(|p| p.parse_name_or_interp())?;
 
         let (body, _) = self.expect_group(Delimiter::Brace)?;
         let mut body_parser = Parser::new(body);
@@ -945,9 +961,7 @@ impl Parser {
 
     fn parse_device(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Device")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let name = args_parser.parse_name_or_interp()?;
+        let name = self.parse_args(|p| p.parse_name_or_interp())?;
 
         let (body, _) = self.expect_group(Delimiter::Brace)?;
         let mut body_parser = Parser::new(body);
@@ -962,11 +976,12 @@ impl Parser {
 
     fn parse_name(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Name")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let name = args_parser.expect_string_lit()?;
-        args_parser.expect_punct(',')?;
-        let value = args_parser.parse_value();
+        let (name, value) = self.parse_args(|p| {
+            let name = p.expect_string_lit()?;
+            p.expect_punct(',')?;
+            let value = p.parse_value()?;
+            Ok((name, value))
+        })?;
         self.expect_punct(';')?;
 
         Ok(DslItem::Name { name, value, span })
@@ -974,37 +989,38 @@ impl Parser {
 
     fn parse_method(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Method")?;
-        let (args, args_span) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let name = args_parser.expect_string_lit()?;
-        args_parser.expect_punct(',')?;
+        let (name, argc, serialized) = self.parse_args(|p| {
+            let name = p.expect_string_lit()?;
+            p.expect_punct(',')?;
 
-        let argc_tt = args_parser
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected argument count"))?;
-        let argc: u8 = match &argc_tt {
-            TokenTree::Literal(lit) => {
-                let s = lit.to_string();
-                s.parse()
-                    .map_err(|_| Error::new(lit.span(), "expected integer 0-7"))?
-            }
-            _ => return Err(Error::new(argc_tt.span(), "expected integer")),
-        };
-        args_parser.expect_punct(',')?;
+            let argc_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected argument count"))?;
+            let argc: u8 = match &argc_tt {
+                TokenTree::Literal(lit) => {
+                    let s = lit.to_string();
+                    s.parse()
+                        .map_err(|_| Error::new(lit.span(), "expected integer 0-7"))?
+                }
+                _ => return Err(Error::new(argc_tt.span(), "expected integer")),
+            };
+            p.expect_punct(',')?;
 
-        let ser_tt = args_parser
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected Serialized or NotSerialized"))?;
-        let serialized = match &ser_tt {
-            TokenTree::Ident(i) if *i == "Serialized" => true,
-            TokenTree::Ident(i) if *i == "NotSerialized" => false,
-            _ => {
-                return Err(Error::new(
-                    ser_tt.span(),
-                    "expected `Serialized` or `NotSerialized`",
-                ));
-            }
-        };
+            let ser_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected Serialized or NotSerialized"))?;
+            let serialized = match &ser_tt {
+                TokenTree::Ident(i) if *i == "Serialized" => true,
+                TokenTree::Ident(i) if *i == "NotSerialized" => false,
+                _ => {
+                    return Err(Error::new(
+                        ser_tt.span(),
+                        "expected `Serialized` or `NotSerialized`",
+                    ));
+                }
+            };
+            Ok((name, argc, serialized))
+        })?;
 
         let (body, _) = self.expect_group(Delimiter::Brace)?;
         let mut body_parser = Parser::new(body);
@@ -1021,22 +1037,15 @@ impl Parser {
 
     fn parse_return(&mut self) -> Result<DslItem> {
         self.expect_ident("Return")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-
-        // Try to determine if the value inside is an expression (has operators,
-        // Local/Arg refs) or a legacy DslValue.
-        let value = if args_parser.looks_like_expr() {
-            DslReturnValue::Expr(args_parser.parse_expr(0)?)
-        } else {
-            DslReturnValue::Legacy(args_parser.parse_value())
-        };
-        if let Some(token) = args_parser.peek() {
-            return Err(Error::new(
-                token.span(),
-                "unexpected token after Return value",
-            ));
-        }
+        let value = self.parse_args(|p| {
+            // Try to determine if the value inside is an expression (has operators,
+            // Local/Arg refs) or a legacy DslValue.
+            if p.looks_like_expr() {
+                p.parse_expr(0).map(DslReturnValue::Expr)
+            } else {
+                p.parse_value().map(DslReturnValue::Legacy)
+            }
+        })?;
         self.expect_punct(';')?;
 
         Ok(DslItem::Return { value })
@@ -1091,9 +1100,7 @@ impl Parser {
     /// Parse `(condition) { body } [Else ...]` -- the `If` keyword must
     /// already be consumed.
     fn parse_if_chain(&mut self) -> Result<DslItem> {
-        let (cond_tokens, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut cond_parser = Parser::new(cond_tokens);
-        let condition = cond_parser.parse_expr(0)?;
+        let condition = self.parse_args(|p| p.parse_expr(0))?;
 
         let (body_tokens, _) = self.expect_group(Delimiter::Brace)?;
         let mut body_parser = Parser::new(body_tokens);
@@ -1130,9 +1137,7 @@ impl Parser {
 
     fn parse_while(&mut self) -> Result<DslItem> {
         self.expect_ident("While")?;
-        let (cond_tokens, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut cond_parser = Parser::new(cond_tokens);
-        let condition = cond_parser.parse_expr(0)?;
+        let condition = self.parse_args(|p| p.parse_expr(0))?;
 
         let (body_tokens, _) = self.expect_group(Delimiter::Brace)?;
         let mut body_parser = Parser::new(body_tokens);
@@ -1149,58 +1154,52 @@ impl Parser {
 
     fn parse_notify(&mut self) -> Result<DslItem> {
         self.expect_ident("Notify")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let object = p.parse_expr(0)?;
-        p.expect_punct(',')?;
-        let value = p.parse_expr(0)?;
+        let (object, value) = self.parse_args(|p| {
+            let object = p.parse_expr(0)?;
+            p.expect_punct(',')?;
+            let value = p.parse_expr(0)?;
+            Ok((object, value))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::Notify { object, value })
     }
 
     fn parse_sleep_stmt(&mut self) -> Result<DslItem> {
         self.expect_ident("Sleep")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let msec = p.parse_expr(0)?;
+        let msec = self.parse_args(|p| p.parse_expr(0))?;
         self.expect_punct(';')?;
         Ok(DslItem::Sleep { msec })
     }
 
     fn parse_stall_stmt(&mut self) -> Result<DslItem> {
         self.expect_ident("Stall")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let usec = p.parse_expr(0)?;
+        let usec = self.parse_args(|p| p.parse_expr(0))?;
         self.expect_punct(';')?;
         Ok(DslItem::Stall { usec })
     }
 
     fn parse_increment_call(&mut self) -> Result<DslItem> {
         self.expect_ident("Increment")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let target = p.parse_expr(0)?;
+        let target = self.parse_args(|p| p.parse_expr(0))?;
         self.expect_punct(';')?;
         Ok(DslItem::Increment { target })
     }
 
     fn parse_decrement_call(&mut self) -> Result<DslItem> {
         self.expect_ident("Decrement")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let target = p.parse_expr(0)?;
+        let target = self.parse_args(|p| p.parse_expr(0))?;
         self.expect_punct(';')?;
         Ok(DslItem::Decrement { target })
     }
 
     fn parse_mutex(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Mutex")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let name = p.expect_string_lit()?;
-        p.expect_punct(',')?;
-        let sync_level = p.parse_int_literal_tokens()?;
+        let (name, sync_level) = self.parse_args(|p| {
+            let name = p.expect_string_lit()?;
+            p.expect_punct(',')?;
+            let sync_level = p.parse_int_literal_tokens()?;
+            Ok((name, sync_level))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::Mutex {
             name,
@@ -1211,11 +1210,12 @@ impl Parser {
 
     fn parse_acquire(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Acquire")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let mutex = p.expect_bare_name()?;
-        p.expect_punct(',')?;
-        let timeout = p.parse_int_literal_tokens()?;
+        let (mutex, timeout) = self.parse_args(|p| {
+            let mutex = p.expect_bare_name()?;
+            p.expect_punct(',')?;
+            let timeout = p.parse_int_literal_tokens()?;
+            Ok((mutex, timeout))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::Acquire {
             mutex,
@@ -1226,18 +1226,14 @@ impl Parser {
 
     fn parse_release(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Release")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let mutex = p.expect_bare_name()?;
+        let mutex = self.parse_args(|p| p.expect_bare_name())?;
         self.expect_punct(';')?;
         Ok(DslItem::Release { mutex, span })
     }
 
     fn parse_thermal_zone(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("ThermalZone")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let name = match args_parser.parse_name_or_interp()? {
+        let name = match self.parse_args(|p| p.parse_name_or_interp())? {
             NameOrInterp::Literal(s) => s,
             NameOrInterp::Const(_) => {
                 return Err(Error::new(
@@ -1260,21 +1256,22 @@ impl Parser {
 
     fn parse_power_resource(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("PowerResource")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let name = match args_parser.parse_name_or_interp()? {
-            NameOrInterp::Literal(s) => s,
-            NameOrInterp::Const(_) => {
-                return Err(Error::new(
-                    span,
-                    "const PowerResource names are not supported; use a string literal",
-                ));
-            }
-        };
-        args_parser.expect_punct(',')?;
-        let level = args_parser.parse_int_literal_tokens()?;
-        args_parser.expect_punct(',')?;
-        let order = args_parser.parse_int_literal_tokens()?;
+        let (name, level, order) = self.parse_args(|p| {
+            let name = match p.parse_name_or_interp()? {
+                NameOrInterp::Literal(s) => s,
+                NameOrInterp::Const(_) => {
+                    return Err(Error::new(
+                        span,
+                        "const PowerResource names are not supported; use a string literal",
+                    ));
+                }
+            };
+            p.expect_punct(',')?;
+            let level = p.parse_int_literal_tokens()?;
+            p.expect_punct(',')?;
+            let order = p.parse_int_literal_tokens()?;
+            Ok((name, level, order))
+        })?;
 
         let (body, _) = self.expect_group(Delimiter::Brace)?;
         let mut body_parser = Parser::new(body);
@@ -1295,15 +1292,16 @@ impl Parser {
 
     fn parse_op_region(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("OperationRegion")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let name = p.expect_string_lit()?;
-        p.expect_punct(',')?;
-        let space = p.parse_region_space()?;
-        p.expect_punct(',')?;
-        let offset = p.parse_value();
-        p.expect_punct(',')?;
-        let length = p.parse_value();
+        let (name, space, offset, length) = self.parse_args(|p| {
+            let name = p.expect_string_lit()?;
+            p.expect_punct(',')?;
+            let space = p.parse_region_space()?;
+            p.expect_punct(',')?;
+            let offset = p.parse_value()?;
+            p.expect_punct(',')?;
+            let length = p.parse_value()?;
+            Ok((name, space, offset, length))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::OpRegion {
             name,
@@ -1332,15 +1330,16 @@ impl Parser {
 
     fn parse_field(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Field")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let region = p.expect_string_lit()?;
-        p.expect_punct(',')?;
-        let access = p.parse_field_access()?;
-        p.expect_punct(',')?;
-        let lock = p.parse_field_lock()?;
-        p.expect_punct(',')?;
-        let update = p.parse_field_update()?;
+        let (region, access, lock, update) = self.parse_args(|p| {
+            let region = p.expect_string_lit()?;
+            p.expect_punct(',')?;
+            let access = p.parse_field_access()?;
+            p.expect_punct(',')?;
+            let lock = p.parse_field_lock()?;
+            p.expect_punct(',')?;
+            let update = p.parse_field_update()?;
+            Ok((region, access, lock, update))
+        })?;
 
         let (body, _) = self.expect_group(Delimiter::Brace)?;
         let entries = Self::parse_field_entries(body)?;
@@ -1460,13 +1459,14 @@ impl Parser {
 
     fn parse_create_dword_field(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("CreateDwordField")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let buffer = p.parse_value();
-        p.expect_punct(',')?;
-        let index = p.parse_value();
-        p.expect_punct(',')?;
-        let name = p.expect_string_lit()?;
+        let (buffer, index, name) = self.parse_args(|p| {
+            let buffer = p.parse_value()?;
+            p.expect_punct(',')?;
+            let index = p.parse_value()?;
+            p.expect_punct(',')?;
+            let name = p.expect_string_lit()?;
+            Ok((buffer, index, name))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::CreateDwordField {
             buffer,
@@ -1478,24 +1478,26 @@ impl Parser {
 
     fn parse_store(&mut self) -> Result<DslItem> {
         self.expect_ident("Store")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let value = p.parse_value();
-        p.expect_punct(',')?;
-        let target = p.parse_value();
+        let (value, target) = self.parse_args(|p| {
+            let value = p.parse_value()?;
+            p.expect_punct(',')?;
+            let target = p.parse_value()?;
+            Ok((value, target))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::Store { value, target })
     }
 
     fn parse_shift_left(&mut self) -> Result<DslItem> {
         self.expect_ident("ShiftLeft")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let target = p.parse_value();
-        p.expect_punct(',')?;
-        let value = p.parse_value();
-        p.expect_punct(',')?;
-        let count = p.parse_value();
+        let (target, value, count) = self.parse_args(|p| {
+            let target = p.parse_value()?;
+            p.expect_punct(',')?;
+            let value = p.parse_value()?;
+            p.expect_punct(',')?;
+            let count = p.parse_value()?;
+            Ok((target, value, count))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::ShiftLeft {
             target,
@@ -1506,26 +1508,28 @@ impl Parser {
 
     fn parse_subtract(&mut self) -> Result<DslItem> {
         self.expect_ident("Subtract")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let target = p.parse_value();
-        p.expect_punct(',')?;
-        let a = p.parse_value();
-        p.expect_punct(',')?;
-        let b = p.parse_value();
+        let (target, a, b) = self.parse_args(|p| {
+            let target = p.parse_value()?;
+            p.expect_punct(',')?;
+            let a = p.parse_value()?;
+            p.expect_punct(',')?;
+            let b = p.parse_value()?;
+            Ok((target, a, b))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::Subtract { target, a, b })
     }
 
     fn parse_add(&mut self) -> Result<DslItem> {
         self.expect_ident("Add")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let target = p.parse_value();
-        p.expect_punct(',')?;
-        let a = p.parse_value();
-        p.expect_punct(',')?;
-        let b = p.parse_value();
+        let (target, a, b) = self.parse_args(|p| {
+            let target = p.parse_value()?;
+            p.expect_punct(',')?;
+            let a = p.parse_value()?;
+            p.expect_punct(',')?;
+            let b = p.parse_value()?;
+            Ok((target, a, b))
+        })?;
         self.expect_punct(';')?;
         Ok(DslItem::Add { target, a, b })
     }
@@ -1540,105 +1544,69 @@ impl Parser {
     // Value parsing (for Name values, legacy function args, etc.)
     // -------------------------------------------------------------------
 
-    fn parse_value(&mut self) -> DslValue {
-        if self.peek_ident_eq("EisaId") {
-            return self.parse_eisa_id().unwrap_or_else(|e| {
-                DslValue::Operand(Operand::Const {
-                    kind: None,
-                    expr: e.to_compile_error(),
-                })
-            });
-        }
-        if self.peek_ident_eq("Package") {
-            return self.parse_package().unwrap_or_else(|e| {
-                DslValue::Operand(Operand::Const {
-                    kind: None,
-                    expr: e.to_compile_error(),
-                })
-            });
-        }
-        if self.peek_ident_eq("ResourceTemplate") {
-            return self.parse_resource_template().unwrap_or_else(|e| {
-                DslValue::Operand(Operand::Const {
-                    kind: None,
-                    expr: e.to_compile_error(),
-                })
-            });
-        }
-        if self.peek_ident_eq("Buffer") {
-            return self.parse_buffer_value().unwrap_or_else(|e| {
-                DslValue::Operand(Operand::Const {
-                    kind: None,
-                    expr: e.to_compile_error(),
-                })
-            });
-        }
-        if matches!(self.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '#') {
-            return self.parse_interpolation().unwrap_or_else(|e| {
-                DslValue::Operand(Operand::Const {
-                    kind: None,
-                    expr: e.to_compile_error(),
-                })
-            });
-        }
-
+    fn parse_value(&mut self) -> Result<DslValue> {
         match self.peek() {
-            Some(TokenTree::Literal(lit)) => {
-                let s = lit.to_string();
-                let lit_clone = lit.clone();
-                self.advance();
-                if s.starts_with('"') {
-                    let lit_str: syn::LitStr = syn::parse2(TokenTree::Literal(lit_clone).into())
-                        .expect("already checked starts with '\"'");
-                    DslValue::StringLit(lit_str.value())
-                } else {
-                    DslValue::IntLit(TokenTree::Literal(lit_clone).into())
-                }
-            }
-            _ => match self.parse_expr(0) {
-                Ok(expr) => DslValue::Expr(expr),
-                Err(error) => DslValue::Operand(Operand::Const {
-                    kind: None,
-                    expr: error.to_compile_error(),
-                }),
+            Some(TokenTree::Ident(ident)) => match ident.to_string().as_str() {
+                "EisaId" => return self.parse_eisa_id(),
+                "Package" => return self.parse_package(),
+                "ResourceTemplate" => return self.parse_resource_template(),
+                "Buffer" => return self.parse_buffer_value(),
+                _ => {}
             },
+            Some(TokenTree::Punct(p)) if p.as_char() == '#' => {
+                return self.parse_interpolation();
+            }
+            Some(TokenTree::Literal(lit)) => {
+                let lit = lit.clone();
+                self.advance();
+                let is_string = lit.to_string().starts_with('"');
+                let tokens = TokenTree::Literal(lit).into();
+                return if is_string {
+                    let string: syn::LitStr = syn::parse2(tokens)?;
+                    Ok(DslValue::StringLit(string.value()))
+                } else {
+                    Ok(DslValue::IntLit(tokens))
+                };
+            }
+            _ => {}
         }
+        self.parse_expr(0).map(DslValue::Expr)
     }
 
     fn parse_package(&mut self) -> Result<DslValue> {
         self.expect_ident("Package")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let mut elements = Vec::new();
-        while !args_parser.at_end() {
-            elements.push(args_parser.parse_value());
-            if !args_parser.at_end() {
-                let _ = args_parser.expect_punct(',');
+        let elements = self.parse_args(|p| {
+            let mut elements = Vec::new();
+            while !p.at_end() {
+                elements.push(p.parse_value()?);
+                if !p.at_end() {
+                    p.expect_punct(',')?;
+                }
             }
-        }
+            Ok(elements)
+        })?;
         Ok(DslValue::Package(elements))
     }
 
     fn parse_eisa_id(&mut self) -> Result<DslValue> {
         self.expect_ident("EisaId")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut args_parser = Parser::new(args);
-        let id = args_parser.expect_string_lit()?;
+        let id = self.parse_args(|p| p.expect_string_lit())?;
         Ok(DslValue::EisaId(id))
     }
 
     /// `Buffer(v0, v1, ...)` -- literal bytes and explicitly-sized operands.
     fn parse_buffer_value(&mut self) -> Result<DslValue> {
         self.expect_ident("Buffer")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let mut values = Vec::new();
-        while !p.at_end() {
-            values.push(p.parse_value());
-            if !p.at_end() {
-                p.expect_punct(',')?;
+        let values = self.parse_args(|p| {
+            let mut values = Vec::new();
+            while !p.at_end() {
+                values.push(p.parse_value()?);
+                if !p.at_end() {
+                    p.expect_punct(',')?;
+                }
             }
-        }
+            Ok(values)
+        })?;
         Ok(DslValue::Buffer(values))
     }
 
@@ -1677,26 +1645,26 @@ impl Parser {
 
     fn parse_memory_32_fixed(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("Memory32Fixed")?;
-        let (args, args_span) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-
-        let rw_tt = p
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected ReadWrite or ReadOnly"))?;
-        let read_write = match &rw_tt {
-            TokenTree::Ident(i) if *i == "ReadWrite" => true,
-            TokenTree::Ident(i) if *i == "ReadOnly" => false,
-            _ => {
-                return Err(Error::new(
-                    rw_tt.span(),
-                    "expected `ReadWrite` or `ReadOnly`",
-                ));
-            }
-        };
-        p.expect_punct(',')?;
-        let base = p.parse_value();
-        p.expect_punct(',')?;
-        let size = p.parse_value();
+        let (read_write, base, size) = self.parse_args(|p| {
+            let rw_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected ReadWrite or ReadOnly"))?;
+            let read_write = match &rw_tt {
+                TokenTree::Ident(i) if *i == "ReadWrite" => true,
+                TokenTree::Ident(i) if *i == "ReadOnly" => false,
+                _ => {
+                    return Err(Error::new(
+                        rw_tt.span(),
+                        "expected `ReadWrite` or `ReadOnly`",
+                    ));
+                }
+            };
+            p.expect_punct(',')?;
+            let base = p.parse_value()?;
+            p.expect_punct(',')?;
+            let size = p.parse_value()?;
+            Ok((read_write, base, size))
+        })?;
 
         self.expect_punct(';')?;
 
@@ -1709,65 +1677,65 @@ impl Parser {
 
     fn parse_interrupt(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("Interrupt")?;
-        let (args, args_span) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
+        let (consumer, level, active_high, exclusive, irq) = self.parse_args(|p| {
+            let cons_tt = p.advance().ok_or_else(|| {
+                Error::new(p.span(), "expected ResourceConsumer or ResourceProducer")
+            })?;
+            let consumer = match &cons_tt {
+                TokenTree::Ident(i) if *i == "ResourceConsumer" => true,
+                TokenTree::Ident(i) if *i == "ResourceProducer" => false,
+                _ => {
+                    return Err(Error::new(
+                        cons_tt.span(),
+                        "expected `ResourceConsumer` or `ResourceProducer`",
+                    ));
+                }
+            };
+            p.expect_punct(',')?;
 
-        let cons_tt = p.advance().ok_or_else(|| {
-            Error::new(args_span, "expected ResourceConsumer or ResourceProducer")
+            let lvl_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected Level or Edge"))?;
+            let level = match &lvl_tt {
+                TokenTree::Ident(i) if *i == "Level" => true,
+                TokenTree::Ident(i) if *i == "Edge" => false,
+                _ => return Err(Error::new(lvl_tt.span(), "expected `Level` or `Edge`")),
+            };
+            p.expect_punct(',')?;
+
+            let pol_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected ActiveHigh or ActiveLow"))?;
+            let active_high = match &pol_tt {
+                TokenTree::Ident(i) if *i == "ActiveHigh" => true,
+                TokenTree::Ident(i) if *i == "ActiveLow" => false,
+                _ => {
+                    return Err(Error::new(
+                        pol_tt.span(),
+                        "expected `ActiveHigh` or `ActiveLow`",
+                    ));
+                }
+            };
+            p.expect_punct(',')?;
+
+            let share_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected Exclusive or Shared"))?;
+            let exclusive = match &share_tt {
+                TokenTree::Ident(i) if *i == "Exclusive" => true,
+                TokenTree::Ident(i) if *i == "Shared" => false,
+                _ => {
+                    return Err(Error::new(
+                        share_tt.span(),
+                        "expected `Exclusive` or `Shared`",
+                    ));
+                }
+            };
+            p.expect_punct(',')?;
+
+            let irq = p.parse_value()?;
+            Ok((consumer, level, active_high, exclusive, irq))
         })?;
-        let consumer = match &cons_tt {
-            TokenTree::Ident(i) if *i == "ResourceConsumer" => true,
-            TokenTree::Ident(i) if *i == "ResourceProducer" => false,
-            _ => {
-                return Err(Error::new(
-                    cons_tt.span(),
-                    "expected `ResourceConsumer` or `ResourceProducer`",
-                ));
-            }
-        };
-        p.expect_punct(',')?;
-
-        let lvl_tt = p
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected Level or Edge"))?;
-        let level = match &lvl_tt {
-            TokenTree::Ident(i) if *i == "Level" => true,
-            TokenTree::Ident(i) if *i == "Edge" => false,
-            _ => return Err(Error::new(lvl_tt.span(), "expected `Level` or `Edge`")),
-        };
-        p.expect_punct(',')?;
-
-        let pol_tt = p
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected ActiveHigh or ActiveLow"))?;
-        let active_high = match &pol_tt {
-            TokenTree::Ident(i) if *i == "ActiveHigh" => true,
-            TokenTree::Ident(i) if *i == "ActiveLow" => false,
-            _ => {
-                return Err(Error::new(
-                    pol_tt.span(),
-                    "expected `ActiveHigh` or `ActiveLow`",
-                ));
-            }
-        };
-        p.expect_punct(',')?;
-
-        let share_tt = p
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected Exclusive or Shared"))?;
-        let exclusive = match &share_tt {
-            TokenTree::Ident(i) if *i == "Exclusive" => true,
-            TokenTree::Ident(i) if *i == "Shared" => false,
-            _ => {
-                return Err(Error::new(
-                    share_tt.span(),
-                    "expected `Exclusive` or `Shared`",
-                ));
-            }
-        };
-        p.expect_punct(',')?;
-
-        let irq = p.parse_value();
 
         self.expect_punct(';')?;
 
@@ -1782,50 +1750,50 @@ impl Parser {
 
     fn parse_irq(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("IRQ")?;
-        let (args, args_span) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
+        let (edge, active_high, exclusive, irq) = self.parse_args(|p| {
+            let lvl_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected Level or Edge"))?;
+            let edge = match &lvl_tt {
+                TokenTree::Ident(i) if *i == "Edge" => true,
+                TokenTree::Ident(i) if *i == "Level" => false,
+                _ => return Err(Error::new(lvl_tt.span(), "expected `Level` or `Edge`")),
+            };
+            p.expect_punct(',')?;
 
-        let lvl_tt = p
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected Level or Edge"))?;
-        let edge = match &lvl_tt {
-            TokenTree::Ident(i) if *i == "Edge" => true,
-            TokenTree::Ident(i) if *i == "Level" => false,
-            _ => return Err(Error::new(lvl_tt.span(), "expected `Level` or `Edge`")),
-        };
-        p.expect_punct(',')?;
+            let pol_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected ActiveHigh or ActiveLow"))?;
+            let active_high = match &pol_tt {
+                TokenTree::Ident(i) if *i == "ActiveHigh" => true,
+                TokenTree::Ident(i) if *i == "ActiveLow" => false,
+                _ => {
+                    return Err(Error::new(
+                        pol_tt.span(),
+                        "expected `ActiveHigh` or `ActiveLow`",
+                    ));
+                }
+            };
+            p.expect_punct(',')?;
 
-        let pol_tt = p
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected ActiveHigh or ActiveLow"))?;
-        let active_high = match &pol_tt {
-            TokenTree::Ident(i) if *i == "ActiveHigh" => true,
-            TokenTree::Ident(i) if *i == "ActiveLow" => false,
-            _ => {
-                return Err(Error::new(
-                    pol_tt.span(),
-                    "expected `ActiveHigh` or `ActiveLow`",
-                ));
-            }
-        };
-        p.expect_punct(',')?;
+            let share_tt = p
+                .advance()
+                .ok_or_else(|| Error::new(p.span(), "expected Exclusive or Shared"))?;
+            let exclusive = match &share_tt {
+                TokenTree::Ident(i) if *i == "Exclusive" => true,
+                TokenTree::Ident(i) if *i == "Shared" => false,
+                _ => {
+                    return Err(Error::new(
+                        share_tt.span(),
+                        "expected `Exclusive` or `Shared`",
+                    ));
+                }
+            };
+            p.expect_punct(',')?;
 
-        let share_tt = p
-            .advance()
-            .ok_or_else(|| Error::new(args_span, "expected Exclusive or Shared"))?;
-        let exclusive = match &share_tt {
-            TokenTree::Ident(i) if *i == "Exclusive" => true,
-            TokenTree::Ident(i) if *i == "Shared" => false,
-            _ => {
-                return Err(Error::new(
-                    share_tt.span(),
-                    "expected `Exclusive` or `Shared`",
-                ));
-            }
-        };
-        p.expect_punct(',')?;
-
-        let irq = p.parse_value();
+            let irq = p.parse_value()?;
+            Ok((edge, active_high, exclusive, irq))
+        })?;
         self.expect_punct(';')?;
 
         Ok(ResourceDesc::Irq {
@@ -1838,24 +1806,23 @@ impl Parser {
 
     fn parse_irq_no_flags(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("IRQNoFlags")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let irq = p.parse_value();
+        let irq = self.parse_args(|p| p.parse_value())?;
         self.expect_punct(';')?;
         Ok(ResourceDesc::IrqNoFlags { irq })
     }
 
     fn parse_io_port(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("IO")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let base = p.parse_value();
-        p.expect_punct(',')?;
-        let end = p.parse_value();
-        p.expect_punct(',')?;
-        let align = p.parse_value();
-        p.expect_punct(',')?;
-        let len = p.parse_value();
+        let (base, end, align, len) = self.parse_args(|p| {
+            let base = p.parse_value()?;
+            p.expect_punct(',')?;
+            let end = p.parse_value()?;
+            p.expect_punct(',')?;
+            let align = p.parse_value()?;
+            p.expect_punct(',')?;
+            let len = p.parse_value()?;
+            Ok((base, end, align, len))
+        })?;
         self.expect_punct(';')?;
         Ok(ResourceDesc::IoPort {
             base,
@@ -1867,37 +1834,40 @@ impl Parser {
 
     fn parse_dword_io(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("DWordIO")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let base = p.parse_value();
-        p.expect_punct(',')?;
-        let end = p.parse_value();
+        let (base, end) = self.parse_args(|p| {
+            let base = p.parse_value()?;
+            p.expect_punct(',')?;
+            let end = p.parse_value()?;
+            Ok((base, end))
+        })?;
         self.expect_punct(';')?;
         Ok(ResourceDesc::DWordIO { base, end })
     }
 
     fn parse_word_bus_number(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("WordBusNumber")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let start = p.parse_value();
-        p.expect_punct(',')?;
-        let end = p.parse_value();
+        let (start, end) = self.parse_args(|p| {
+            let start = p.parse_value()?;
+            p.expect_punct(',')?;
+            let end = p.parse_value()?;
+            Ok((start, end))
+        })?;
         self.expect_punct(';')?;
         Ok(ResourceDesc::WordBusNumber { start, end })
     }
 
     fn parse_dword_memory(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("DWordMemory")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let cacheable = p.parse_cacheable()?;
-        p.expect_punct(',')?;
-        let read_write = p.parse_read_write()?;
-        p.expect_punct(',')?;
-        let base = p.parse_value();
-        p.expect_punct(',')?;
-        let end = p.parse_value();
+        let (cacheable, read_write, base, end) = self.parse_args(|p| {
+            let cacheable = p.parse_cacheable()?;
+            p.expect_punct(',')?;
+            let read_write = p.parse_read_write()?;
+            p.expect_punct(',')?;
+            let base = p.parse_value()?;
+            p.expect_punct(',')?;
+            let end = p.parse_value()?;
+            Ok((cacheable, read_write, base, end))
+        })?;
         self.expect_punct(';')?;
         Ok(ResourceDesc::DWordMemory {
             cacheable,
@@ -1909,15 +1879,16 @@ impl Parser {
 
     fn parse_qword_memory(&mut self) -> Result<ResourceDesc> {
         self.expect_ident("QWordMemory")?;
-        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-        let mut p = Parser::new(args);
-        let cacheable = p.parse_cacheable()?;
-        p.expect_punct(',')?;
-        let read_write = p.parse_read_write()?;
-        p.expect_punct(',')?;
-        let base = p.parse_value();
-        p.expect_punct(',')?;
-        let end = p.parse_value();
+        let (cacheable, read_write, base, end) = self.parse_args(|p| {
+            let cacheable = p.parse_cacheable()?;
+            p.expect_punct(',')?;
+            let read_write = p.parse_read_write()?;
+            p.expect_punct(',')?;
+            let base = p.parse_value()?;
+            p.expect_punct(',')?;
+            let end = p.parse_value()?;
+            Ok((cacheable, read_write, base, end))
+        })?;
         self.expect_punct(';')?;
         Ok(ResourceDesc::QWordMemory {
             cacheable,
@@ -1982,9 +1953,7 @@ impl Parser {
         match tt {
             // Parenthesized sub-expression
             TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
-                let (inner, _) = self.expect_group(Delimiter::Parenthesis)?;
-                let mut sub = Parser::new(inner);
-                sub.parse_expr(0)
+                self.parse_args(|p| p.parse_expr(0))
             }
 
             // Unary `!` (logical NOT)
@@ -2008,10 +1977,14 @@ impl Parser {
                 Ok(DslExpr::BitNot(Box::new(inner)))
             }
 
-            // Interpolation `#{expr}`
+            // Interpolation `#{expr}`, or a call of an interpolated path.
             TokenTree::Punct(p) if p.as_char() == '#' => {
                 self.advance();
                 let (expr, _) = self.expect_group(Delimiter::Brace)?;
+                if self.at_call_args() {
+                    let args = self.parse_call_args()?;
+                    return Ok(DslExpr::Call(NameOrInterp::Const(expr), args));
+                }
                 Ok(DslExpr::Operand(parse_operand_tokens(expr)?))
             }
 
@@ -2046,9 +2019,9 @@ impl Parser {
                     };
                     path.push_str(&segment.to_string());
                 }
-                if matches!(self.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
-                {
-                    return self.parse_call_tail(&path);
+                if self.at_call_args() {
+                    let args = self.parse_call_args()?;
+                    return Ok(DslExpr::Call(NameOrInterp::Literal(path), args));
                 }
                 Ok(DslExpr::Path(path))
             }
@@ -2084,74 +2057,64 @@ impl Parser {
                     }
                     "ToUUID" => {
                         self.advance();
-                        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-                        let mut p = Parser::new(args);
-                        let s = p.expect_string_lit()?;
+                        let s = self.parse_args(|p| p.expect_string_lit())?;
                         Ok(DslExpr::ToUUID(s))
                     }
                     "SizeOf" => {
                         self.advance();
-                        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-                        let mut p = Parser::new(args);
-                        let inner = p.parse_expr(0)?;
+                        let inner = self.parse_args(|p| p.parse_expr(0))?;
                         Ok(DslExpr::SizeOf(Box::new(inner)))
                     }
                     "DeRefOf" => {
                         self.advance();
-                        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-                        let mut p = Parser::new(args);
-                        let inner = p.parse_expr(0)?;
+                        let inner = self.parse_args(|p| p.parse_expr(0))?;
                         Ok(DslExpr::DeRefOf(Box::new(inner)))
                     }
                     "CondRefOf" => {
                         self.advance();
-                        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-                        let mut p = Parser::new(args);
-                        let a = p.parse_expr(0)?;
-                        let b = if p.at_end() {
-                            None
-                        } else {
-                            p.expect_punct(',')?;
-                            Some(Box::new(p.parse_expr(0)?))
-                        };
-                        if let Some(tt) = p.peek() {
-                            return Err(Error::new(
-                                tt.span(),
-                                "unexpected trailing tokens in CondRefOf",
-                            ));
-                        }
+                        let (a, b) = self.parse_args(|p| {
+                            let a = p.parse_expr(0)?;
+                            let b = if p.at_end() {
+                                None
+                            } else {
+                                p.expect_punct(',')?;
+                                Some(Box::new(p.parse_expr(0)?))
+                            };
+                            Ok((a, b))
+                        })?;
                         Ok(DslExpr::CondRefOf(Box::new(a), b))
                     }
                     "Index" => {
                         self.advance();
-                        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-                        let mut p = Parser::new(args);
-                        let a = p.parse_expr(0)?;
-                        p.expect_punct(',')?;
-                        let b = p.parse_expr(0)?;
+                        let (a, b) = self.parse_args(|p| {
+                            let a = p.parse_expr(0)?;
+                            p.expect_punct(',')?;
+                            let b = p.parse_expr(0)?;
+                            Ok((a, b))
+                        })?;
                         Ok(DslExpr::Index(Box::new(a), Box::new(b)))
                     }
                     "Concatenate" => {
                         self.advance();
-                        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-                        let mut p = Parser::new(args);
-                        let a = p.parse_expr(0)?;
-                        p.expect_punct(',')?;
-                        let b = p.parse_expr(0)?;
+                        let (a, b) = self.parse_args(|p| {
+                            let a = p.parse_expr(0)?;
+                            p.expect_punct(',')?;
+                            let b = p.parse_expr(0)?;
+                            Ok((a, b))
+                        })?;
                         Ok(DslExpr::Concatenate(Box::new(a), Box::new(b)))
                     }
                     "ToString" => {
                         self.advance();
-                        let (args, _) = self.expect_group(Delimiter::Parenthesis)?;
-                        let mut p = Parser::new(args);
-                        let inner = p.parse_expr(0)?;
+                        let inner = self.parse_args(|p| p.parse_expr(0))?;
                         Ok(DslExpr::ToString(Box::new(inner)))
                     }
                     "PPKG" | "C2K" | "GCRT" | "GPSV" | "TLED" | "BEEP" | "FANE" | "BPAG"
                     | "BSTA" | "BINF" | "BINX" => {
                         // Known helper methods invoked as expressions.
                         self.advance();
-                        Ok(self.parse_call_tail(&name)?)
+                        let args = self.parse_call_args()?;
+                        Ok(DslExpr::Call(NameOrInterp::Literal(name), args))
                     }
                     _ => {
                         // A method invocation or ACPI path, including relative
@@ -2167,9 +2130,9 @@ impl Parser {
                             };
                             path.push_str(&segment.to_string());
                         }
-                        if matches!(self.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
-                        {
-                            return self.parse_call_tail(&path);
+                        if self.at_call_args() {
+                            let args = self.parse_call_args()?;
+                            return Ok(DslExpr::Call(NameOrInterp::Literal(path), args));
                         }
                         Ok(DslExpr::Path(path))
                     }
@@ -2391,12 +2354,30 @@ mod tests {
     }
 
     #[test]
+    fn tokens_left_over_in_an_argument_list_are_rejected() {
+        for input in [
+            "If (Local0 Local1) { }",
+            "While (Local0 Local1) { }",
+            "Local0[1u32 2u32] = 3u32;",
+            "Local0 = (Local1 Local2) + 1u32;",
+            "Local0 = SizeOf(Local1 Local2);",
+            "Notify(DEV0, 1u32 2u32);",
+            "Name(\"X\", 1u32 + 2u32);",
+            "Name(\"X\", Package(1u32 2u32));",
+            "Name(\"X\", Package(#{const \"\\\\X\"}(), 2u32));",
+            "Name(\"X\", ResourceTemplate { IRQNoFlags(1u8 2u8); });",
+        ] {
+            assert!(parse_dsl(input.parse().unwrap()).is_err(), "{input}");
+        }
+    }
+
+    #[test]
     fn parent_prefixed_paths_can_be_method_call_expressions() {
         let mut parser = Parser::new("^^BAT0.GETT(1u32)".parse().unwrap());
         let DslExpr::Call(name, args) = parser.parse_expr(0).unwrap() else {
             panic!("expected parent-prefixed method invocation");
         };
-        assert_eq!(name, "^^BAT0.GETT");
+        assert!(matches!(name, NameOrInterp::Literal(name) if name == "^^BAT0.GETT"));
         assert_eq!(args.len(), 1);
         assert!(parser.peek().is_none());
     }
