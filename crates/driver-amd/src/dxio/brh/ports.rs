@@ -58,7 +58,7 @@ pub fn register(rb: u8, slot: usize) -> Option<SmnReg<NbProgDeviceRemap::Registe
 
 /// Brh WritePcieStrapBrh numbers cores by RB, with all bonus lanes
 /// sharing instance 8. Only mapped PCIe slots have a strap instance.
-pub(crate) fn strap_instance(binding: &Binding) -> Option<usize> {
+pub fn strap_instance(binding: &Binding) -> Option<usize> {
     let slot = usize::from(binding.slot);
     (slot < slots(binding.ios)?).then_some(if slot < 9 {
         usize::from(binding.ios)
@@ -192,25 +192,23 @@ tock_registers::register_bitfields![u32,
     ]
 ];
 
-/// Program `PCIE_SDP_CTRL.UNIT_ID` on a populated Brh PCIe wrapper so upstream
-/// DMA read completions route back to the wrapper (`openSIL`
-/// `MpioCfgPointsBrh.c`: `2` for wrapper 0, `0xf` for bonus wrapper 1).
+/// Program `PCIE_SDP_CTRL.UNIT_ID` on a populated Brh PCIe core (`0..=BONUS_CORE`)
+/// so upstream DMA read completions route back to the wrapper (`openSIL`
+/// `MpioCfgPointsBrh.c`: `2` for wrapper-0 cores, `0xf` for [`BONUS_CORE`]).
 /// # Safety
 /// `mailbox` and `smn` refer to the same exclusive Brh controller and RB.
 pub async unsafe fn set_sdp_unit_id(
     mailbox: &mut crate::dxio::mpio::mailbox::Mailbox,
     smn: &impl SmnAccess,
-    ios: u8,
-    wrapper: u8,
+    core: u8,
     timer: &dyn fstart_core::services::Timer,
 ) -> Result<(), crate::dxio::mpio::mailbox::Error> {
     use crate::dxio::mpio::mailbox::{Error, msg};
-    let (bank, unit_id) = match (ios, wrapper) {
-        (rb @ 0..=7, 0) => (u32::from(rb) << 20, 2u32),
-        (0..=3, 1) => (1 << 23, 0xfu32),
-        _ => return Err(Error::InvalidView),
-    };
-    let address = 0x1a38_018c + bank;
+    if core > BONUS_CORE {
+        return Err(Error::InvalidView);
+    }
+    let unit_id = if core == BONUS_CORE { 0xfu32 } else { 2u32 };
+    let address = 0x1a38_018c + (u32::from(core) << 20);
     let read = [address, 0, 0, 0, 0, 0];
     let old = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
     if old == u32::MAX {
