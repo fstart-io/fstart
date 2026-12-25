@@ -8,9 +8,9 @@
 //! LDNs: SUART1=2, SUART2=3, SWC=4, KBC=5, GPIO=7, SUART3=0xb, SUART4=0xc,
 //! iLPC2AHB=0xd, mailbox=0xe.
 
-use tock_registers::fields::FieldValue;
 use tock_registers::register_bitfields;
 
+use crate::generic::ConfigMode;
 use crate::{IoResource, SuperIo, SuperIoChip};
 
 pub use crate::{ComPortConfig, SuperIoConfig};
@@ -38,9 +38,6 @@ pub const SCU84: u32 = SCU_BASE + 0x84;
 pub const SCU90: u32 = SCU_BASE + 0x90;
 
 register_bitfields![u32,
-    pub Scu00 [
-        KEY OFFSET(0) NUMBITS(32) []
-    ],
     pub Scu84 [
         /// UART1 pin functions: TXD1, RXD1 and the modem lines.
         UART1 OFFSET(16) NUMBITS(8) []
@@ -53,6 +50,10 @@ register_bitfields![u32,
 
 /// Writing this to SCU00 unlocks the other SCU registers.
 pub const SCU_PROTECTION_KEY: u32 = 0x1688_a8a8;
+/// Any other value locks them.
+const SCU_LOCK: u32 = 1;
+/// What SCU00 reads while they are unlocked, else 0.
+const SCU_UNLOCKED: u32 = 1;
 
 /// iLPC2AHB registers of LDN 0xd.
 const AHB_ADDRESS: u8 = 0xf0; // 0xf0..0xf3, big endian
@@ -117,23 +118,24 @@ impl Ast2400 {
         device.set_enabled(true);
     }
 
-    /// Unlock the SCU and give the BMC's UART1 pins to SUART1
-    /// (SCU84[23:16]), clearing SCU90[5:4], as the vendor AST2500 PEIMs of
-    /// the Gigabyte MJ11 and the Tyan S8030 do. The host then reaches the
-    /// board's COM header through SUART1.
+    /// Give the BMC's UART1 pins to SUART1 (SCU84[23:16]), clearing
+    /// SCU90[5:4], as the vendor AST2500 PEIMs of the Gigabyte MJ11 and the
+    /// Tyan S8030 do. The host then reaches the board's COM header through
+    /// SUART1.
+    ///
+    /// Nothing is written if the BMC routed the pins itself. A BMC that did
+    /// may also have closed the bridge.
     pub fn route_uart1_pins(&self) {
-        self.ahb_modify32(SCU00, Scu00::KEY.val(SCU_PROTECTION_KEY));
-        self.ahb_modify32(SCU84, Scu84::UART1.val(0xff));
-        self.ahb_modify32(SCU90, Scu90::BITS_5_4.val(0));
+        route_uart1_pins(self);
     }
 
-    /// Read-modify-write a 32-bit BMC (AHB) register through iLPC2AHB, the
+    /// Select 32-bit accesses to a BMC (AHB) address through iLPC2AHB, the
     /// way the vendor AST2500 PEIM does. Enables the bridge LDN.
-    pub fn ahb_modify32<R: tock_registers::RegisterLongName>(
+    fn ahb_access<T>(
         &self,
         address: u32,
-        field: FieldValue<u32, R>,
-    ) {
+        access: impl FnOnce(&ConfigMode<'_, Ast2400Chip>) -> T,
+    ) -> T {
         let session = self.config_mode();
         let _ = session.logical_device(ILPC2AHB);
         session.write_reg(0x30, session.read_reg(0x30) | 1);
@@ -141,13 +143,146 @@ impl Ast2400 {
             session.write_reg(AHB_ADDRESS + i as u8, byte);
         }
         session.write_reg(AHB_ACCESS, (session.read_reg(AHB_ACCESS) & !3) | 2);
-        let _ = session.read_reg(AHB_TRIGGER);
-        let value = u32::from_be_bytes(core::array::from_fn(|i| {
-            session.read_reg(AHB_DATA + i as u8)
-        }));
-        for (i, byte) in field.modify(value).to_be_bytes().into_iter().enumerate() {
-            session.write_reg(AHB_DATA + i as u8, byte);
+        access(&session)
+    }
+}
+
+/// The BMC's registers, as the host reaches them.
+trait Ahb {
+    fn read(&self, address: u32) -> u32;
+    fn write(&self, address: u32, value: u32);
+}
+
+impl Ahb for Ast2400 {
+    fn read(&self, address: u32) -> u32 {
+        self.ahb_access(address, |session| {
+            let _ = session.read_reg(AHB_TRIGGER);
+            u32::from_be_bytes(core::array::from_fn(|i| {
+                session.read_reg(AHB_DATA + i as u8)
+            }))
+        })
+    }
+
+    fn write(&self, address: u32, value: u32) {
+        self.ahb_access(address, |session| {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                session.write_reg(AHB_DATA + i as u8, byte);
+            }
+            session.write_reg(AHB_TRIGGER, AHB_WRITE_TRIGGER);
+        });
+    }
+}
+
+fn route_uart1_pins(bmc: &impl Ahb) {
+    let scu84 = Scu84::UART1.val(0xff);
+    let scu90 = Scu90::BITS_5_4.val(0);
+    let routed = |address, mask, value| bmc.read(address) & mask == value;
+    if routed(SCU84, scu84.mask(), scu84.value) && routed(SCU90, scu90.mask(), scu90.value) {
+        return;
+    }
+    let locked = bmc.read(SCU00) != SCU_UNLOCKED;
+    if locked {
+        bmc.write(SCU00, SCU_PROTECTION_KEY);
+    }
+    bmc.write(SCU84, scu84.modify(bmc.read(SCU84)));
+    bmc.write(SCU90, scu90.modify(bmc.read(SCU90)));
+    // The protection belongs to the BMC's firmware, so it goes back only if
+    // it was on. The datasheet says that a host cannot lock the SCU: where
+    // that holds, it stays open as before.
+    if locked {
+        bmc.write(SCU00, SCU_LOCK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::{cell::RefCell, vec, vec::Vec};
+
+    /// An SCU that ignores writes while it is locked. `closed` is a BMC that
+    /// disabled the bridge.
+    struct Bmc {
+        unlocked: bool,
+        closed: bool,
+        scu84: u32,
+        scu90: u32,
+        writes: Vec<(u32, u32)>,
+    }
+
+    impl Ahb for RefCell<Bmc> {
+        fn read(&self, address: u32) -> u32 {
+            let bmc = self.borrow();
+            match address {
+                _ if bmc.closed => 0,
+                SCU00 => u32::from(bmc.unlocked),
+                SCU84 => bmc.scu84,
+                SCU90 => bmc.scu90,
+                _ => panic!("read of {address:#x}"),
+            }
         }
-        session.write_reg(AHB_TRIGGER, AHB_WRITE_TRIGGER);
+
+        fn write(&self, address: u32, value: u32) {
+            let mut bmc = self.borrow_mut();
+            bmc.writes.push((address, value));
+            match address {
+                _ if bmc.closed => (),
+                SCU00 => bmc.unlocked = value == SCU_PROTECTION_KEY,
+                SCU84 if bmc.unlocked => bmc.scu84 = value,
+                SCU90 if bmc.unlocked => bmc.scu90 = value,
+                _ => panic!("write of {address:#x} while locked"),
+            }
+        }
+    }
+
+    fn route(unlocked: bool, closed: bool, scu84: u32, scu90: u32) -> Bmc {
+        let bmc = RefCell::new(Bmc {
+            unlocked,
+            closed,
+            scu84,
+            scu90,
+            writes: Vec::new(),
+        });
+        route_uart1_pins(&bmc);
+        bmc.into_inner()
+    }
+
+    #[test]
+    fn routes_the_pins_and_restores_the_protection() {
+        let bmc = route(false, false, 0x0000_f000, 0x0fff_0030);
+        assert_eq!(
+            bmc.writes,
+            [
+                (SCU00, SCU_PROTECTION_KEY),
+                (SCU84, 0x00ff_f000),
+                (SCU90, 0x0fff_0000),
+                (SCU00, SCU_LOCK),
+            ]
+        );
+        assert!(!bmc.unlocked);
+    }
+
+    #[test]
+    fn leaves_an_open_scu_open() {
+        let bmc = route(true, false, 0, 0);
+        assert_eq!(bmc.writes, [(SCU84, 0x00ff_0000), (SCU90, 0)]);
+    }
+
+    #[test]
+    fn writes_nothing_if_the_bmc_routed_the_pins() {
+        for unlocked in [false, true] {
+            let bmc = route(unlocked, false, 0xffff_ff00, 0x0fff_0000);
+            assert_eq!(bmc.writes, vec![]);
+            assert_eq!(bmc.unlocked, unlocked);
+        }
+    }
+
+    #[test]
+    fn survives_a_closed_bridge() {
+        let bmc = route(false, true, 0x00ff_0000, 0);
+        assert_eq!(
+            (bmc.scu84, bmc.scu90, bmc.unlocked),
+            (0x00ff_0000, 0, false)
+        );
     }
 }
