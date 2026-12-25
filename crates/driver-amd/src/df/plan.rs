@@ -397,12 +397,25 @@ pub fn plan_for<const RB: usize, const MMIO: usize, const IO: usize>(
     input: &Input,
     policy: &Policy,
 ) -> Result<Plan<RB, MMIO, IO>, PlanError> {
+    plan_for_io(input, policy, None)
+}
+
+/// [`plan_for`] with per-root-bridge I/O sizes in logical order for fabrics
+/// with more than [`MAX_ROOT_BRIDGES`] roots (such as 2P DFv4.5).
+pub fn plan_for_io<const RB: usize, const MMIO: usize, const IO: usize>(
+    input: &Input,
+    policy: &Policy,
+    io_sizes: Option<&[u32]>,
+) -> Result<Plan<RB, MMIO, IO>, PlanError> {
     let rbs = input.root_bridges;
     let n = rbs.len() as u64;
     if n == 0 {
         return Err(PlanError::NoRootBridges);
     }
-    if rbs.len() > RB || (policy.io_sizes.is_some() && rbs.len() > MAX_ROOT_BRIDGES) {
+    if rbs.len() > RB
+        || (io_sizes.is_none() && policy.io_sizes.is_some() && rbs.len() > MAX_ROOT_BRIDGES)
+        || io_sizes.is_some_and(|s| s.len() != rbs.len())
+    {
         return Err(PlanError::TooManyRootBridges);
     }
     let p = rbs
@@ -603,7 +616,7 @@ pub fn plan_for<const RB: usize, const MMIO: usize, const IO: usize>(
     // I/O, logical order.
     let order: Vec<usize, RB> = logical(rbs);
     let mut io_w: [Option<Window>; RB] = [None; RB];
-    match policy.io_sizes {
+    match io_sizes.or(policy.io_sizes.as_ref().map(|s| s.as_slice())) {
         None if n == 1 => io_w[p] = Some(Window::new(0, IO_SPACE)),
         None => {
             let q = (0xF000 / n) & !0xFFF;

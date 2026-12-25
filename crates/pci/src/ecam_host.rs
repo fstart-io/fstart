@@ -1538,7 +1538,17 @@ impl PciEcam {
             u8::try_from(pci.roots[root].next_bus)
                 .ok()
                 .filter(|&next| next <= bus_end)
-                .ok_or(PciEcamError::ResourceExhausted)
+                .ok_or_else(|| {
+                    fstart_log::error!(
+                        "pci: root {} segment={:#x} bus={:#x} exhausted bus range (next={:#x} end={:#x})",
+                        root,
+                        segment,
+                        bus,
+                        pci.roots[root].next_bus,
+                        bus_end
+                    );
+                    PciEcamError::ResourceExhausted
+                })
         };
         let selected = match mode {
             Scan::ConfigOnly(config) if config.exact || bus == self.roots[root].bus_start => {
@@ -1731,7 +1741,15 @@ impl PciEcam {
                     }
 
                     if self.devices.push(pci_dev).is_err() {
-                        return Err(PciEcamError::ConfigError);
+                        fstart_log::error!(
+                            "pci: device table full ({}) at segment={:#x} bus={:#x} dev={:#x} fn={}",
+                            MAX_PCI_DEVICES,
+                            segment,
+                            bus,
+                            dev,
+                            func
+                        );
+                        return Err(PciEcamError::ResourceExhausted);
                     }
                     if matches!(mode, Scan::ConfigOnly(_)) {
                         fstart_log::info!("pci: config-only metadata stored");

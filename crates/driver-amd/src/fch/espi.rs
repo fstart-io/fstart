@@ -151,6 +151,7 @@ pub trait Registers {
     fn write32(&mut self, offset: u16, value: u32);
     fn read16(&mut self, offset: u16) -> u16;
     fn write16(&mut self, offset: u16, value: u16);
+    fn read8(&mut self, offset: u16) -> u8;
     fn write8(&mut self, offset: u16, value: u8);
 }
 const COMPLETE: u32 = 1 << 28;
@@ -321,6 +322,67 @@ fn channel(
     }
     Err(Error::ChannelTimeout)
 }
+/// Open a single I/O range (up to 256 bytes) on an already-trained Tacoma
+/// eSPI link without resetting the controller or disturbing existing decodes.
+/// Returns `Ok(())` when an enabled window already covers the range, and
+/// `Err(Error::Window)` on partial overlap with an existing window.
+pub fn open_io_window(
+    r: &mut impl Registers,
+    controller: Generation,
+    range: IoRange,
+) -> Result<(), Error> {
+    if !matches!(controller, Generation::Tacoma) {
+        return Err(Error::Capability);
+    }
+    let base = u32::from(range.base);
+    let end = base + u32::from(range.size);
+    if range.size == 0 || range.size > 256 || end > 65536 {
+        return Err(Error::Window);
+    }
+    let decode = available(r.read32(DECODE_ENABLE))?;
+    if (range.base, range.size) == (0x80, 1) && decode & DecodeEnable::PORT80::SET.value != 0 {
+        return Ok(());
+    }
+    let mut free = None;
+    for n in 0..controller.io_windows() {
+        let win = Window::at(n);
+        if decode & win.enable.value != 0 {
+            let win_base = u32::from(r.read16(win.base));
+            let win_size = u32::from(r.read8(win.size)) + 1;
+            let win_end = win_base + win_size;
+            if win_base <= base && end <= win_end {
+                return Ok(());
+            }
+            if base < win_end && win_base < end {
+                return Err(Error::Window);
+            }
+        } else if free.is_none() {
+            free = Some(win);
+        }
+    }
+    if (range.base, range.size) == (0x80, 1) {
+        let bit = DecodeEnable::PORT80::SET.value;
+        update(r, DECODE_ENABLE, 0, bit)?;
+        return if available(r.read32(DECODE_ENABLE))? & bit != 0 {
+            Ok(())
+        } else {
+            Err(Error::Unavailable)
+        };
+    }
+    let win = free.ok_or(Error::Window)?;
+    let size_reg = (range.size - 1) as u8;
+    r.write16(win.base, range.base);
+    r.write8(win.size, size_reg);
+    if r.read16(win.base) != range.base || r.read8(win.size) != size_reg {
+        return Err(Error::Unavailable);
+    }
+    update(r, DECODE_ENABLE, 0, win.enable.value)?;
+    if available(r.read32(DECODE_ENABLE))? & win.enable.value == 0 {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
 /// Cold connection setup. Board eSPI GPIOs and SPI BAR must be ready first.
 /// Any submission error requires stop/reset, never partial setup/retry. Do not
 /// reset an already-active PSP/EC connection merely to rediscover CBI facts.
@@ -474,6 +536,9 @@ impl Registers for Native {
     }
     fn write16(&mut self, offset: u16, value: u16) {
         self.register16(offset).set(value);
+    }
+    fn read8(&mut self, offset: u16) -> u8 {
+        self.register8(offset).get()
     }
     fn write8(&mut self, offset: u16, value: u8) {
         self.register8(offset).set(value);

@@ -23,6 +23,8 @@ fn main() -> ! {
         perst: &wiring::PERST,
         // The ABL trains the BMC on bonus lanes 134/135 before x86 runs.
         early_cores: &[fstart_driver_amd::dxio::brh::ports::BONUS_CORE],
+        peer_ports: &[],
+        io_sizes: &[],
         usb: wiring::USB,
         reset_on_sync_flood: true,
         sync_flood_to_apml: true,

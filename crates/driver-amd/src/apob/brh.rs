@@ -13,10 +13,16 @@ pub fn ios_order<'a>(apob: &Apob<'a>) -> Result<&'a [u8], ApobError> {
 }
 
 /// Physical IOS ordinals (DF instance minus 0x28) in the PSP's assigned
-/// order for `socket`, record 9/2ch, instance `socket << 8`.
+/// order for `socket`, record 9/2ch. Uses instance `socket << 8` when
+/// present; falls back to instance 0 when peer sockets share a single
+/// system-wide record (measured on 2P Turin2D24TM3).
 pub fn ios_order_socket<'a>(apob: &Apob<'a>, socket: u8) -> Result<&'a [u8], ApobError> {
     const KIND: u32 = 0x2c;
-    let entry = apob.find(group::FABRIC, KIND, u32::from(socket) << 8)?;
+    let entry = match apob.find(group::FABRIC, KIND, u32::from(socket) << 8) {
+        Ok(entry) => entry,
+        Err(ApobError::NotFound { .. }) if socket != 0 => apob.find(group::FABRIC, KIND, 0)?,
+        Err(err) => return Err(err),
+    };
     let count = entry.at::<U32>(0x30)?.get();
     let bad = |value| ApobError::Value {
         group: group::FABRIC,

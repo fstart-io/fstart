@@ -300,21 +300,17 @@ pub fn framebuffer(
     timer: &dyn fstart_core::services::Timer,
 ) -> Option<fstart_core::services::FramebufferInfo> {
     use fstart_driver_aspeed::gfx;
-    let mut candidates = pci.devices().filter(|&address| {
-        pci.device(address).is_some_and(|device| {
-            device.vendor_id() == gfx::ASPEED_VENDOR_ID
-                && device.device_id() == gfx::AST_VGA_DEVICE_ID
-                && device.read8(8) & 0xf0 == 0x50
-        })
-    });
-    let Some(display) = candidates.next() else {
-        fstart_log::warn!("S4056: onboard AST2600 VGA not found; keeping serial");
-        return None;
+    let display = match gfx::find_ast2600(pci) {
+        Ok(address) => address,
+        Err(gfx::FindError::NotFound) => {
+            fstart_log::warn!("S4056: onboard AST2600 VGA not found; keeping serial");
+            return None;
+        }
+        Err(gfx::FindError::Ambiguous) => {
+            fstart_log::warn!("S4056: ambiguous AST2600 VGA devices; keeping serial");
+            return None;
+        }
     };
-    if candidates.next().is_some() {
-        fstart_log::warn!("S4056: ambiguous AST2600 VGA devices; keeping serial");
-        return None;
-    }
     // SAFETY: after PCI allocation, BSP-only before passing the BARs to an OS.
     unsafe { gfx::initialize(pci, display, timer) }
         .map_err(|error| {

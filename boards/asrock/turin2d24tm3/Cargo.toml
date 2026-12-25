@@ -1,0 +1,148 @@
+[package]
+name = "fstart-board-asrock-turin2d24tm3"
+description = "ASRock Rack TURIN2D24TM3-2L+ (1U12E-TURIN2): dual SP5 Turin bring-up"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.fstart]
+board = "asrock-turin2d24tm3"
+name = "TURIN2D24TM3-2L+"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-amd" }
+
+[features]
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-amd/smm"]
+
+[dependencies]
+fstart-core = { workspace = true }
+fstart-driver-aspeed = { workspace = true }
+fstart-acpi = { workspace = true, features = ["x86"] }
+fstart-driver-ipmi = { workspace = true, features = ["acpi"] }
+fstart-driver-superio = { workspace = true, features = ["acpi"] }
+fstart-platform-amd = { workspace = true }
+fstart-driver-amd = { workspace = true }
+fstart-driver-uart = { workspace = true, features = ["pio"] }
+fstart-arch = { workspace = true }
+fstart-log = { workspace = true }
+fstart-pci = { workspace = true }
+tock-registers = { workspace = true }
+ufmt = { workspace = true }
+
+# One stage in the lower 16 MiB, which the PSP copies to DRAM; fbuild builds
+# it with fstart-platform-amd/bundle.
+[[bin]]
+name = "stage"
+path = "src/bin/stage.rs"
+test = false
+bench = false
+
+# Turin SP5 firmware inventory (PspDataBrh).
+[package.metadata.fstart.amd]
+soc = "turin"
+efs-espi = [0x0e, 0xff, 0xff, 0xff]
+apcb = { entries = [
+  { type = 0x60, level = 2, file = "turin2d24tm3/apcb-60-0-0.bin" },
+  { type = 0x60, instance = 1, level = 2, file = "turin2d24tm3/apcb-60-0-1.bin" },
+  { type = 0x68, file = "turin2d24tm3/apcb-68-0-0.bin" },
+  { type = 0x68, instance = 8, file = "turin2d24tm3/apcb-68-0-8.bin" },
+  { type = 0x68, instance = 9, file = "turin2d24tm3/apcb-68-0-9.bin" },
+] }
+
+[package.metadata.fstart.amd.firmware]
+bios-directory = "Family19h"
+levels = 2
+generation-word = 0xffffffe3
+efs-offset = 0x20000
+partition-end = 0x800000
+# Conservative SPI read timings (normal read, 16.66 MHz).
+spi-read-mode = 0
+spi-speed = 3
+psp = [
+  { type = 0x00, level = 1, file = "turin2d24tm3/PspDirL10_Typex0_AmdPubKey.bin" },
+  { type = 0x01, file = "turin2d24tm3/PspDirL20_Typex1_PspBootLoader.bin" },
+  { type = 0x02, file = "turin2d24tm3/PspDirL10_Typex2_PspOs.bin" },
+  { type = 0x03, level = 1, file = "turin2d24tm3/PspDirL10_Typex3_PspRecBL.bin" },
+  { type = 0x08, file = "turin2d24tm3/PspDirL10_Typex8_Smu.bin" },
+  { type = 0x08, subprogram = 2, file = "turin2d24tm3/PspDirL10_Typex208_Smu.bin" },
+  { type = 0x09, level = 2, file = "turin2d24tm3/PspDirL20_Typex9_DbgKey.bin" },
+  { type = 0x0a, file = "turin2d24tm3/PspDirL10_Typexa_OemAblKey.bin" },
+  { type = 0x0b, value = 1 },
+  { type = 0x13, file = "turin2d24tm3/PspDirL10_Typex13_PspEarlyUnlock.bin" },
+  { type = 0x15, file = "turin2d24tm3/PspDirL10_Typex15_unknown.bin" },
+  { type = 0x1a, file = "turin2d24tm3/PspDirL10_Typex1a_unknown.bin" },
+  { type = 0x1b, file = "turin2d24tm3/PspDirL10_Typex1b_unknown.bin" },
+  { type = 0x1c, file = "turin2d24tm3/PspDirL10_Typex1c_unknown.bin" },
+  { type = 0x1d, file = "turin2d24tm3/PspDirL10_Typex1d_unknown.bin" },
+  { type = 0x1f, file = "turin2d24tm3/PspDirL10_Typex1f_unknown.bin" },
+  { type = 0x21, level = 1, file = "turin2d24tm3/PspDirL10_Typex21_ikek.bin" },
+  { type = 0x22, file = "turin2d24tm3/PspDirL10_Typex22_PspTokenUnlockData.bin" },
+  { type = 0x24, file = "turin2d24tm3/PspDirL10_Typex24_SecureGasket.bin" },
+  { type = 0x24, subprogram = 2, file = "turin2d24tm3/PspDirL10_Typex224_SecureGasket.bin" },
+  { type = 0x28, file = "turin2d24tm3/PspDirL10_Typex28_PspSystemDriver.bin" },
+  { type = 0x2a, file = "turin2d24tm3/PspDirL10_Typex2a_Mp5Fw.bin" },
+  { type = 0x2a, subprogram = 2, file = "turin2d24tm3/PspDirL10_Typex22a_Mp5Fw.bin" },
+  { type = 0x2d, file = "turin2d24tm3/PspDirL10_Typex2d_RtAbl.bin" },
+  { type = 0x30, file = "turin2d24tm3/PspDirL10_Typex30_PspAgesaBL0.bin" },
+  { type = 0x38, file = "turin2d24tm3/PspDirL20_Typex38_SevData.bin" },
+  { type = 0x42, file = "turin2d24tm3/PspDirL10_Typex42_DxioFw.bin" },
+  { type = 0x44, file = "turin2d24tm3/PspDirL10_Typex44_UsbPhyFw.bin" },
+  { type = 0x45, file = "turin2d24tm3/PspDirL10_Typex45_tOS.bin" },
+  { type = 0x45, subprogram = 2, file = "turin2d24tm3/PspDirL10_Typex245_tOS.bin" },
+  { type = 0x47, file = "turin2d24tm3/PspDirL10_Typex47_DrtmTa.bin" },
+  { type = 0x50, file = "turin2d24tm3/PspDirL10_Typex50_PspBlPubKey.bin" },
+  { type = 0x51, file = "turin2d24tm3/PspDirL10_Typex51_PspTosPubKey.bin" },
+  { type = 0x55, level = 1, file = "turin2d24tm3/PspDirL10_Typex55_BLAntiRB.bin" },
+  { type = 0x5d, file = "turin2d24tm3/PspDirL10_Typex5d_MPIOOffchipFW.bin" },
+  { type = 0x64, file = "turin2d24tm3/PspDirL10_Typex64_unknown.bin" },
+  { type = 0x65, file = "turin2d24tm3/PspDirL10_Typex65_unknown.bin" },
+  { type = 0x67, file = "turin2d24tm3/PspDirL10_Typex67_unknown.bin" },
+  { type = 0x68, file = "turin2d24tm3/PspDirL10_Typex68_unknown.bin" },
+  { type = 0x69, file = "turin2d24tm3/PspDirL10_Typex69_unknown.bin" },
+  { type = 0x73, file = "turin2d24tm3/PspDirL10_Typex73_PspBl2.bin" },
+  { type = 0x76, file = "turin2d24tm3/PspDirL10_Typex76_RIB.bin" },
+  { type = 0x8c, file = "turin2d24tm3/PspDirL10_Typex8c_MpdmaTfFw.bin" },
+  { type = 0x91, file = "turin2d24tm3/PspDirL10_Typex91_unknown.bin" },
+  { type = 0x92, file = "turin2d24tm3/PspDirL10_Typex92_unknown.bin" },
+  { type = 0x9d, level = 1, file = "turin2d24tm3/PspDirL10_Typex9d_unknown.bin" },
+  { type = 0x9f, file = "turin2d24tm3/PspDirL10_Typex9f_unknown.bin" },
+  { type = 0xa0, instance = 0, file = "turin2d24tm3/TypeId0xA0_S3Image_BRH_A0.sbin" },
+  { type = 0xa0, instance = 1, file = "turin2d24tm3/TypeId0xA0_S3Image_BRHD_A0.sbin" },
+  { type = 0xa0, instance = 2, file = "turin2d24tm3/TypeId0xA0_S3Image_BRH_B0.sbin" },
+  { type = 0xa0, instance = 3, file = "turin2d24tm3/TypeId0xA0_S3Image_BRH_C0.sbin" },
+  { type = 0xa0, instance = 4, file = "turin2d24tm3/TypeId0xA0_S3Image_BRHD_B0.sbin" },
+  { type = 0xa0, instance = 6, file = "turin2d24tm3/TypeId0xA0_S3Image_BRH_C1.sbin" },
+]
+bios = [
+  { type = 0x63, level = 2, erased = 0xd0000 },
+  { type = 0x64, subprogram = 0, instance = 3, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode.bin" },
+  { type = 0x64, subprogram = 0, instance = 4, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_2.bin" },
+  { type = 0x64, subprogram = 0, instance = 9, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_4.bin" },
+  { type = 0x64, subprogram = 0, instance = 10, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_6.bin" },
+  { type = 0x64, subprogram = 4, instance = 3, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_1.bin" },
+  { type = 0x64, subprogram = 4, instance = 4, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_3.bin" },
+  { type = 0x64, subprogram = 4, instance = 9, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_5.bin" },
+  { type = 0x64, subprogram = 4, instance = 10, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_7.bin" },
+  { type = 0x64, subprogram = 4, instance = 11, file = "turin2d24tm3/BiosDirL10_Typex64_PmuCode_8.bin" },
+  { type = 0x65, subprogram = 0, instance = 3, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData.bin" },
+  { type = 0x65, subprogram = 0, instance = 4, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_2.bin" },
+  { type = 0x65, subprogram = 0, instance = 9, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_4.bin" },
+  { type = 0x65, subprogram = 0, instance = 10, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_6.bin" },
+  { type = 0x65, subprogram = 4, instance = 3, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_1.bin" },
+  { type = 0x65, subprogram = 4, instance = 4, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_3.bin" },
+  { type = 0x65, subprogram = 4, instance = 9, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_5.bin" },
+  { type = 0x65, subprogram = 4, instance = 10, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_7.bin" },
+  { type = 0x65, subprogram = 4, instance = 11, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_8.bin" },
+  { type = 0x65, subprogram = 4, instance = 12, file = "turin2d24tm3/BiosDirL10_Typex65_PmuData_9.bin" },
+  { type = 0x66, level = 2, instance = 0, file = "turin2d24tm3/Type0x66_UcodePatch_BRH_00.bin" },
+  { type = 0x66, level = 2, instance = 1, file = "turin2d24tm3/Type0x66_UcodePatch_BRH_01.bin" },
+  { type = 0x66, level = 2, instance = 2, file = "turin2d24tm3/Type0x66_UcodePatch_BRH_02.bin" },
+  { type = 0x66, level = 2, instance = 3, file = "turin2d24tm3/Type0x66_UcodePatch_BRH_03.bin" },
+  { type = 0x66, level = 2, instance = 4, file = "turin2d24tm3/Type0x66_UcodePatch_BRH_04.bin" },
+  { type = 0x66, level = 2, instance = 5, file = "turin2d24tm3/Type0x66_UcodePatch_BRH_05.bin" },
+]
+
+[lints]
+workspace = true

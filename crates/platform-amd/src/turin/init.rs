@@ -14,7 +14,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use super::{Brh, Config, ECAM_BASE, ECAM_BUSES, MAX_THREADS, TSEG_SIZE, Variant, pcie};
+use super::{Brh, Config, ECAM_BUSES, MAX_THREADS, TSEG_SIZE, Variant, pcie};
 use crate::{
     acpi,
     board::SocId,
@@ -61,6 +61,7 @@ fn step<V: Variant>(code: u8, name: &str) {
 pub struct Hw {
     pub fch: Native<Tsc>,
     pub clock: Tsc,
+    pub ecam_base: u64,
     pub ecam_segments: u8,
 }
 
@@ -289,25 +290,39 @@ impl<V: Variant> Init for Brh<V> {
     type Cpu = Fam17hCpu<Self, cpu::Threads>;
     type State = State;
 
-    /// Retain the ABL's above-4 GiB ECAM and eSPI setup.
+    /// Retain the ABL's live aligned ECAM (below or above 4 GiB) and eSPI setup.
     fn enter(_: &Config, msr: &NativeMsr) -> Entered<Self> {
         let ecam = msr.reg(MMIO_CFG_BASE);
         let base = ecam.read(MmioCfgBase::ADDRESS) << MmioCfgBase::ADDRESS.shift;
         let live_buses = 1u16.checked_shl(ecam.read(MmioCfgBase::BUS_RANGE) as u32);
-        // The identity map reaches the ECAM above 4 GiB with 1 GiB pages.
+        let window_size = live_buses.map(|buses| u64::from(buses) << 20);
+        // The identity map reaches an ECAM above 4 GiB with 1 GiB pages up to
+        // the Turin reset layout's mapped ceiling (128 PDPTs = 64 TiB) and the
+        // CPU's physical address width.
         let one_gib_pages = x86::cpuid(0x8000_0001).3 & (1 << 26) != 0;
+        let mapped_limit = (super::SINGLE_HALF.layout.pdpts * 512) << 30;
+        let phys_bits = x86::physical_address_bits().min(63);
+        let phys_limit = 1u64 << phys_bits;
+        let ecam_limit = mapped_limit.min(phys_limit);
         let ecam_ok = ecam.is_set(MmioCfgBase::ENABLE)
-            && base == ECAM_BASE
-            && live_buses.is_some_and(|buses| buses >= ECAM_BUSES)
-            && one_gib_pages;
+            && live_buses.is_some_and(|buses| {
+                (ECAM_BUSES..=ECAM_BUSES * crate::soc::MAX_PCI_SEGMENTS as u16).contains(&buses)
+            })
+            && window_size.is_some_and(|size| {
+                base != 0
+                    && base.is_multiple_of(size)
+                    && base.checked_add(size).is_some_and(|end| {
+                        end <= ecam_limit && (base >= (1u64 << 32) || end < (1u64 << 32))
+                    })
+            })
+            && (base < (1u64 << 32) || one_gib_pages);
         if !ecam_ok {
             // Nothing is reachable without it, not even the board's console
             // decode: halt with the POST code of an unusable ECAM.
             fstart_driver_amd::fch::post_native(0x16);
             fstart_arch::x86::boot::halt();
         }
-        let ecam_segments = (live_buses.unwrap_or(ECAM_BUSES) / ECAM_BUSES)
-            .clamp(1, crate::soc::MAX_PCI_SEGMENTS as u16) as u8;
+        let ecam_segments = (live_buses.unwrap_or(ECAM_BUSES) / ECAM_BUSES) as u8;
         fstart_pci::ecam::init_segments(base as usize, ecam_segments.into());
         // SAFETY: BSP owns ACPI MMIO/ECAM programming before console.
         unsafe { acpimmio::enable_acpimmio() };
@@ -323,6 +338,7 @@ impl<V: Variant> Init for Brh<V> {
             hw: Hw {
                 fch,
                 clock,
+                ecam_base: base,
                 ecam_segments,
             },
             clock: Some(clock),
@@ -343,10 +359,10 @@ impl<V: Variant> Init for Brh<V> {
         psp::Variant::Gn
     }
 
-    fn pci_segment(_: &Hw) -> PciRootInfo {
+    fn pci_segment(hw: &Hw) -> PciRootInfo {
         PciRootInfo {
             segment: 0,
-            ecam_base: ECAM_BASE,
+            ecam_base: hw.ecam_base,
             bus_start: 0,
             bus_end: (ECAM_BUSES - 1) as u8,
         }
@@ -428,17 +444,36 @@ impl<V: Variant> Init for Brh<V> {
                 .ok_or("Brh primary root")?;
             *slot = (root.segment, root.bus_base);
         }
-        let plan: BrhPlan = plan::plan_for(
+        let resolved_io: Option<heapless::Vec<u32, 16>> =
+            (!ctx.config.io_sizes.is_empty()).then(|| {
+                // Match DF planner's logical order (segment, bus_base) so 1P and
+                // 2P topologies both resolve cleanly without a fixed array length.
+                let mut order: heapless::Vec<usize, 16> = (0..bridges.len()).collect();
+                order.sort_unstable_by_key(|&i| (bridges[i].segment, bridges[i].bus_base));
+                order
+                    .into_iter()
+                    .map(|i| {
+                        let rb = &bridges[i];
+                        ctx.config
+                            .io_sizes
+                            .iter()
+                            .find(|&&(s, idx, _)| s == rb.socket && idx == rb.index)
+                            .map_or(0, |&(_, _, size)| size)
+                    })
+                    .collect()
+            });
+        let plan: BrhPlan = plan::plan_for_io(
             &plan::Input {
                 tom: ctx.memory.top_mem,
                 tom2: ctx.memory.top_mem2.unwrap_or(0),
-                ecam_base: ECAM_BASE,
+                ecam_base: ctx.hw.ecam_base,
                 ecam_size: (u64::from(ECAM_BUSES) * u64::from(ctx.hw.ecam_segments)) << 20,
                 phys_addr_bits: x86::physical_address_bits() as u8,
                 root_bridges: &bridges,
                 mmio_pairs: df::brh::MMIO_PAIRS,
             },
             &plan::Policy::df3(),
+            resolved_io.as_deref(),
         )
         .map_err(|_| "Brh resource plan")?;
         fstart_log::info!(
@@ -453,10 +488,18 @@ impl<V: Variant> Init for Brh<V> {
         }
 
         let fch = &ctx.hw.fch;
-        let pm_base = fch.acpi().at(acpimmio::PM_ACPI_PM1_EVT).get();
-        if !matches!(pm_base, 0x400 | 0x800) {
-            return Err("Brh ACPI PM base");
-        }
+        let raw_pm_base = fch.acpi().at(acpimmio::PM_ACPI_PM1_EVT).get();
+        let pm_base = match raw_pm_base {
+            0x400 | 0x800 => raw_pm_base,
+            u16::MAX => {
+                fstart_log::error!("turin: PM_ACPI_PM1_EVT unreadable ({:#x})", raw_pm_base);
+                return Err("Brh ACPI PM base");
+            }
+            other => {
+                fstart_log::info!("turin: PM_ACPI_PM1_EVT was {:#x}; programming 0x400", other);
+                0x400
+            }
+        };
         let ports = rs::acpi::soc(pm_base, true).ports;
         acpimmio::acpi_ports(fch.acpi(), ports);
         acpimmio::enable_hpet_ioapic(fch.acpi());
@@ -497,20 +540,69 @@ impl<V: Variant> Init for Brh<V> {
             .copied()
             .filter(|root| root.socket == 0)
             .collect();
-        let links = pcie::train(&s0_roots, lanes, ctx.config.early_cores, &ctx.clock, || {
-            fch::gpio::release_perst(&ctx.hw.fch, ctx.config.perst)
-        })
+        let links = pcie::train(
+            0,
+            &s0_roots,
+            lanes,
+            ctx.config.early_cores,
+            &ctx.clock,
+            || fch::gpio::release_perst(&ctx.hw.fch, ctx.config.perst),
+        )
         .await?;
         for link in &links {
             fstart_log::info!(
-                "turin: PCIe lanes {}-{} at {:02x}:{:02x}.{} {}",
+                "turin: PCIe lanes {}-{} at {:02x}:{:02x}.{} {} (status {:#x})",
                 link.start,
                 link.end,
                 link.bridge.bus(),
                 link.bridge.device(),
                 link.bridge.function(),
-                if link.trained { "up" } else { "down" }
+                if link.trained { "up" } else { "down" },
+                link.status
             );
+        }
+        let s1_roots: heapless::Vec<_, 8> = state
+            .roots
+            .iter()
+            .copied()
+            .filter(|root| root.socket != 0)
+            .collect();
+        if !s1_roots.is_empty() {
+            if !ctx.config.peer_ports.is_empty() {
+                let (seg1, bus1) = state.primary_roots[1];
+                // SAFETY: validated primary root for socket 1; BSP owns its
+                // SMN pair and peer ACPI-MMIO bank.
+                let smn1 = unsafe { Smn::on_root(GlobalEcam, PciAddress::new(seg1, bus1, 0, 0)) };
+                let acpi1 = unsafe {
+                    fstart_driver_amd::window::SmnWindow::new(smn1, fch::acpimmio::SMN_BASE)
+                };
+                let s1_links = pcie::train(
+                    1,
+                    &s1_roots,
+                    rs::Lanes {
+                        fixed: ctx.config.peer_ports,
+                        ubm: &[],
+                    },
+                    &[],
+                    &ctx.clock,
+                    || fch::gpio::release_perst_in(&acpi1, ctx.config.perst),
+                )
+                .await?;
+                for link in &s1_links {
+                    fstart_log::info!(
+                        "turin: S1 PCIe lanes {}-{} at {:02x}:{:02x}.{} {} (status {:#x})",
+                        link.start,
+                        link.end,
+                        link.bridge.bus(),
+                        link.bridge.device(),
+                        link.bridge.function(),
+                        if link.trained { "up" } else { "down" },
+                        link.status
+                    );
+                }
+            } else {
+                pcie::hide_inactive(&s1_roots)?;
+            }
         }
         Ok(state)
     }
@@ -743,7 +835,11 @@ impl<V: Variant> Init for Brh<V> {
     /// ([`crate::restore`]): this boot got here on it. Then the PSP's
     /// ReadyToBoot.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
-        if let (Some(apob), Some(half)) = (ctx.memory.apob, ctx.board.sp5_half(SocId::Turin)) {
+        let half = ctx
+            .board
+            .sp5_half(SocId::Turin)
+            .unwrap_or(super::SINGLE_HALF);
+        if let Some(apob) = ctx.memory.apob {
             crate::restore::keep(V::NAME, &ctx.hw.fch, ctx.clock, apob, &media(&half));
         }
         let psp = state.psp.as_mut().ok_or("Brh PSP")?;
@@ -773,16 +869,16 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
     type Flow = ();
 
     fn map(
-        _: &mut Hw,
+        hw: &mut Hw,
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
         _: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
         use crate::memory::{self, Reservation, TopOfMemory};
-        // Turin's reset image and APOB are where the board's paired flash
-        // puts them.
-        let half = board.sp5_half(SocId::Turin).ok_or("Brh SP5 half")?;
+        // Turin's reset image and APOB come from a paired SP5 flash when the
+        // board has one, otherwise from the standalone lower-16 MiB layout.
+        let half = board.sp5_half(SocId::Turin).unwrap_or(super::SINGLE_HALF);
         let (layout, apob_region) = (half.layout, half.apob);
         let (tom, tom2) = ccx::msr::memory_limits(msr).map_err(|_| "Brh TOP_MEM")?;
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
@@ -797,6 +893,16 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         .map_err(|_| "Brh APOB")?;
         let map = apob_brh::system_memory_map(&apob).map_err(|_| "Brh APOB memory map")?;
         let regions = apob_brh::memory_regions(&map).map_err(|_| "Brh DRAM intervals")?;
+        // Reject a relocated ECAM aperture that overlaps any APOB DRAM span
+        // before caching RAM or publishing conflicting E820/MMCONFIG maps.
+        let ecam_size = (u64::from(ECAM_BUSES) * u64::from(hw.ecam_segments)) << 20;
+        let ecam = Region::new(hw.ecam_base, ecam_size);
+        if regions.iter().any(|r| {
+            r.kind == fstart_driver_amd::apob::sysmap::RegionKind::Ram
+                && Region::new(r.base, r.size).overlaps(&ecam)
+        }) {
+            return Err("Brh ECAM overlaps RAM");
+        }
         let tseg = memory::place_tseg(
             &regions,
             tom,

@@ -58,7 +58,7 @@ pub fn register(rb: u8, slot: usize) -> Option<SmnReg<NbProgDeviceRemap::Registe
 
 /// Brh WritePcieStrapBrh numbers cores by RB, with all bonus lanes
 /// sharing instance 8. Only mapped PCIe slots have a strap instance.
-pub(crate) fn strap_instance(binding: &Binding) -> Option<usize> {
+pub fn strap_instance(binding: &Binding) -> Option<usize> {
     let slot = usize::from(binding.slot);
     (slot < slots(binding.ios)?).then_some(if slot < 9 {
         usize::from(binding.ios)
@@ -174,6 +174,52 @@ pub async unsafe fn set_requester(
     let write = [address, u32::MAX, fields.modify(old), 0, 0, 0];
     unsafe {
         mailbox.request(smn, msg::PCIE_PROXY, write, timer).await?;
+    }
+    let actual = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
+    if actual == u32::MAX || !fields.matches_all(actual) {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+tock_registers::register_bitfields![u32,
+    /// Brh PCIe core `PCIE_SDP_CTRL` (`0x1a38_018c` + bank, 32-bit, openSIL
+    /// `MpioCfgPointsBrh.c`). Sets the core's SDP unit ID so DMA completions
+    /// route back to the originating PCIe wrapper.
+    pub PcieSdpCtrl [
+        /// SDP unit ID (`2` for wrapper 0, `0xf` for bonus wrapper 1).
+        UNIT_ID OFFSET(0) NUMBITS(4) []
+    ]
+];
+
+/// Program `PCIE_SDP_CTRL.UNIT_ID` on a populated Brh PCIe core (`0..=BONUS_CORE`)
+/// so upstream DMA read completions route back to the wrapper (`openSIL`
+/// `MpioCfgPointsBrh.c`: `2` for wrapper-0 cores, `0xf` for [`BONUS_CORE`]).
+/// # Safety
+/// `mailbox` and `smn` refer to the same exclusive Brh controller and RB.
+pub async unsafe fn set_sdp_unit_id(
+    mailbox: &mut crate::dxio::mpio::mailbox::Mailbox,
+    smn: &impl SmnAccess,
+    core: u8,
+    timer: &dyn fstart_core::services::Timer,
+) -> Result<(), crate::dxio::mpio::mailbox::Error> {
+    use crate::dxio::mpio::mailbox::{Error, msg};
+    if core > BONUS_CORE {
+        return Err(Error::InvalidView);
+    }
+    let unit_id = if core == BONUS_CORE { 0xfu32 } else { 2u32 };
+    let address = 0x1a38_018c + (u32::from(core) << 20);
+    let read = [address, 0, 0, 0, 0, 0];
+    let old = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
+    if old == u32::MAX {
+        return Err(Error::Unavailable);
+    }
+    let fields = PcieSdpCtrl::UNIT_ID.val(unit_id);
+    if !fields.matches_all(old) {
+        let write = [address, u32::MAX, fields.modify(old), 0, 0, 0];
+        unsafe {
+            mailbox.request(smn, msg::PCIE_PROXY, write, timer).await?;
+        }
     }
     let actual = unsafe { mailbox.request(smn, msg::PCIE_PROXY, read, timer).await? }[0];
     if actual == u32::MAX || !fields.matches_all(actual) {
