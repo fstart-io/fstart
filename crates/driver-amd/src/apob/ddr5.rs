@@ -179,11 +179,7 @@ fn read_ddr5<'a>(apob: &Apob<'a>, brh: bool) -> Result<Memory<'a>, ApobError> {
     } else {
         (&[], 0)
     };
-    if if records1.is_empty() {
-        capacity < count
-    } else {
-        capacity.saturating_add(cap1) < count
-    } {
+    if capacity.saturating_add(cap1) < count {
         return Err(bad());
     }
     let record_sets = [records0, records1];
