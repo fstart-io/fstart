@@ -19,6 +19,7 @@
 #[rustfmt::skip]
 pub mod tables;
 pub mod am4;
+pub mod ras;
 
 use fstart_pci::ConfigRegionAccess;
 

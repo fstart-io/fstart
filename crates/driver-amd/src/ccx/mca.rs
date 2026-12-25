@@ -92,6 +92,14 @@ pub const NBIO_PCIE_SIDEBAND: IpMask = IpMask {
     bits: 1 << 1,
 };
 
+/// The client I/O die's NBIO bank: the PCIe sideband, whose errors the OS
+/// gets from AER, and external error events masked, all else reported
+/// (MSI AmdNbioPcieDxe 0x4004, a full write).
+const CLIENT_NBIO: IpMask = IpMask {
+    bits: 0b110,
+    ..NBIO_PCIE_SIDEBAND
+};
+
 /// Set each of `masks` in the executing thread's banks of its IP.
 pub fn mask_by_ip<M: MsrAccess + ?Sized>(cpu: &M, masks: &[IpMask]) {
     let banks = cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32;
@@ -99,12 +107,20 @@ pub fn mask_by_ip<M: MsrAccess + ?Sized>(cpu: &M, masks: &[IpMask]) {
 }
 
 fn mask_bank_by_ip<M: MsrAccess + ?Sized>(cpu: &M, bank: u32, masks: &[IpMask]) {
+    of_bank(cpu, bank, masks).for_each(|m| modify(cpu, mca_ctl_mask(bank), |v| v | m.bits));
+}
+
+/// The `masks` of the IP that has the executing thread's `bank`.
+fn of_bank<'a, M: MsrAccess + ?Sized>(
+    cpu: &M,
+    bank: u32,
+    masks: &'a [IpMask],
+) -> impl Iterator<Item = &'a IpMask> + use<'a, M> {
     let id = cpu.reg(mca_ipid(bank)).extract();
     let ip = (id.read(McaIpid::HARDWARE_ID), id.read(McaIpid::MCA_TYPE));
     masks
         .iter()
-        .filter(|m| (m.hardware_id, m.mca_type) == ip)
-        .for_each(|m| modify(cpu, mca_ctl_mask(bank), |v| v | m.bits));
+        .filter(move |m| (m.hardware_id, m.mca_type) == ip)
 }
 
 /// Acknowledge MCAX and configure deferred/transparent logging on every
@@ -162,6 +178,12 @@ pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
                 modify(cpu, mca_config(bank), |v| configure(v, banks));
                 mask_bank_by_ip(cpu, bank, &GN_MASKS);
             }
+        }
+    }
+    if matches!(thread.silicon(), Silicon::Mts | Silicon::Vmr) {
+        for bank in 0..banks {
+            of_bank(cpu, bank, &[CLIENT_NBIO])
+                .for_each(|mask| cpu.reg(mca_ctl_mask(bank)).set(mask.bits));
         }
     }
 }
