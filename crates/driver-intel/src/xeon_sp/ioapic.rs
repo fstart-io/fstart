@@ -3,6 +3,7 @@
 //! root ports and integrated devices.
 
 use super::IioStack;
+use alloc::vec::Vec;
 use fstart_acpi::platform::x86::IoApicConfig;
 use fstart_arch::x86::ioapic::IoApic;
 use fstart_pci::ecam::EcamDevice;
@@ -76,12 +77,34 @@ pub(super) fn initialize(stacks: &[IioStack]) {
     }
 }
 
-pub(super) fn describe(stacks: &[IioStack]) -> impl Iterator<Item = IoApicConfig> {
-    all(stacks).map(|(stack, base, id)| IoApicConfig {
+pub(super) fn describe(stacks: &[IioStack]) -> Vec<IoApicConfig> {
+    all(stacks)
+        .map(|(stack, base, id)| config(stack, base, id))
+        .collect()
+}
+
+/// One in every stack, in the 32 KiB the FSP gives each; the PCH's is at the
+/// start of the first.
+#[cfg(not(target_os = "none"))]
+pub(super) fn baseline(stacks: &[IioStack]) -> Vec<IoApicConfig> {
+    (1u8..)
+        .zip(stacks)
+        .map(|(id, stack)| {
+            let base = match id {
+                1 => 0xfec0_1000,
+                _ => 0xfec0_0000 + 0x8000 * (usize::from(id) - 1),
+            };
+            config(stack, base, id)
+        })
+        .collect()
+}
+
+fn config(stack: &IioStack, base: usize, id: u8) -> IoApicConfig {
+    IoApicConfig {
         id,
         base: base as u64,
         gsi_base: first_gsi(stack).into(),
-    })
+    }
 }
 
 /// The I/O APIC of one of `stacks`, by its ID.

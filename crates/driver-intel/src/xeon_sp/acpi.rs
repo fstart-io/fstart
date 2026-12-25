@@ -43,23 +43,114 @@ fn requester(id: u16) -> Bdf {
     (bus, low >> 3, low & 7)
 }
 
-/// The functions on a stack's first bus: its bridges, then all others.
-fn functions(stack: &IioStack) -> (Vec<Bdf>, Vec<Bdf>) {
-    let bus = stack.first_bus;
-    (0..32)
-        .flat_map(|device| (0..8).map(move |function| (bus, device, function)))
-        .filter(|&(bus, device, function)| EcamDevice::new(bus, device, function).is_present())
-        .partition(|&(bus, device, function)| {
-            EcamDevice::new(bus, device, function).header_type() & 0x7f == 1
-        })
+/// What is on a stack's first bus.
+struct Functions {
+    bridges: Vec<Bdf>,
+    endpoints: Vec<Bdf>,
+    /// The slots, pins and GSIs of those that raise INTx, each once.
+    interrupts: Vec<(u8, u8, u8)>,
+    /// The ID of the stack's I/O APIC.
+    io_apic: Option<u8>,
+    /// Its VT-d unit serves device TLBs.
+    device_tlb: bool,
+}
+
+impl Functions {
+    fn probe(stack: &IioStack, io_apic: Option<u8>) -> Self {
+        let bus = stack.first_bus;
+        let (bridges, endpoints): (Vec<Bdf>, Vec<Bdf>) = (0..32)
+            .flat_map(|device| (0..8).map(move |function| (bus, device, function)))
+            .filter(|&(bus, device, function)| EcamDevice::new(bus, device, function).is_present())
+            .partition(|&(bus, device, function)| {
+                EcamDevice::new(bus, device, function).header_type() & 0x7f == 1
+            });
+        let mut interrupts: Vec<(u8, u8, u8)> = (bridges.iter().chain(&endpoints))
+            .filter_map(|&(bus, device, function)| {
+                let pin = EcamDevice::new(bus, device, function).read8(PCI_INTERRUPT_PIN);
+                let pin = PciPin::from_config(pin)?.index();
+                let gsi = ioapic::gsi(ioapic::first_gsi(stack), device, pin)?;
+                Some((device, pin, gsi))
+            })
+            .collect();
+        interrupts.sort_unstable();
+        interrupts.dedup();
+        let device_tlb = stack.vtd.is_some_and(|base| {
+            // SAFETY: the registers of an enabled VT-d unit.
+            unsafe { MmioRegister::<u64, ExtendedCapability::Register>::new(base as usize + 0x10) }
+                .is_set(ExtendedCapability::DEVICE_TLB)
+        });
+        Self {
+            bridges,
+            endpoints,
+            interrupts,
+            io_apic,
+            device_tlb,
+        }
+    }
+}
+
+/// What the tables say that only the hardware knows.
+pub(super) struct Hardware {
+    /// The threads' APIC IDs with their sockets.
+    processors: Vec<(u32, u32)>,
+    limits: skylake_aml::Limits,
+    address_bits: u32,
+    /// In the order of the stacks.
+    functions: Vec<Functions>,
+}
+
+impl Hardware {
+    fn probe(stacks: &[IioStack]) -> Self {
+        Self {
+            processors: online_apic_ids().map(|id| (id, package_of(id))).collect(),
+            limits: skylake_aml::Limits::current(),
+            address_bits: fstart_arch::x86::physical_address_bits(),
+            functions: (stacks.iter())
+                .map(|stack| {
+                    let io_apic = ioapic::ids(stacks)
+                        .find(|(owner, _)| *owner == stack)
+                        .map(|(_, id)| id);
+                    Functions::probe(stack, io_apic)
+                })
+                .collect(),
+        }
+    }
+
+    /// One thread in each socket and a root port in each stack.
+    #[cfg(not(target_os = "none"))]
+    fn baseline(stacks: &[IioStack]) -> Self {
+        Self {
+            processors: alloc::vec![(0, 0), (1, 1)],
+            limits: skylake_aml::Limits {
+                min: 10,
+                max: 20,
+                turbo: Some(37),
+                tdp_mw: 125_000,
+                hwp: true,
+                eist: true,
+            },
+            address_bits: 46,
+            functions: (1..)
+                .zip(stacks)
+                .map(|(id, stack)| Functions {
+                    bridges: alloc::vec![(stack.first_bus, 0, 0)],
+                    endpoints: alloc::vec![(stack.first_bus, 5, 0)],
+                    interrupts: (ioapic::gsi(ioapic::first_gsi(stack), 0, 0).into_iter())
+                        .map(|gsi| (0, 0, gsi))
+                        .collect(),
+                    io_apic: Some(id),
+                    device_tlb: true,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A remapping unit with what is behind it.
 struct Unit<'a> {
     stack: &'a IioStack,
     base: u64,
-    bridges: Vec<Bdf>,
-    endpoints: Vec<Bdf>,
+    functions: &'a Functions,
 }
 
 impl Unit<'_> {
@@ -67,23 +158,15 @@ impl Unit<'_> {
     fn includes_all(&self) -> bool {
         self.stack.first_bus == 0
     }
-
-    fn device_tlb(&self) -> bool {
-        // SAFETY: the registers of an enabled VT-d unit.
-        unsafe { MmioRegister::<u64, ExtendedCapability::Register>::new(self.base as usize + 0x10) }
-            .is_set(ExtendedCapability::DEVICE_TLB)
-    }
 }
 
-fn remapping(stacks: &[IioStack]) -> Option<Vec<u8>> {
-    let mut units: Vec<Unit> = (stacks.iter())
-        .filter_map(|stack| {
-            let (bridges, endpoints) = functions(stack);
+fn remapping(stacks: &[IioStack], hardware: &Hardware) -> Option<Vec<u8>> {
+    let mut units: Vec<Unit> = (stacks.iter().zip(&hardware.functions))
+        .filter_map(|(stack, functions)| {
             Some(Unit {
                 stack,
                 base: stack.vtd?.into(),
-                bridges,
-                endpoints,
+                functions,
             })
         })
         .collect();
@@ -103,14 +186,16 @@ fn remapping(stacks: &[IioStack]) -> Option<Vec<u8>> {
             bdf: requester(pcr::HPET_REQUESTER_ID),
         },
     ];
-    interrupts.extend(ioapic::ids(stacks).filter_map(|(stack, id)| {
-        let (device, function) = ioapic::FUNCTION;
-        Some(InterruptScope {
-            unit_base: stack.vtd?.into(),
-            source: InterruptSource::IoApic(id),
-            bdf: (stack.first_bus, device, function),
-        })
-    }));
+    interrupts.extend(
+        (stacks.iter().zip(&hardware.functions)).filter_map(|(stack, functions)| {
+            let (device, function) = ioapic::FUNCTION;
+            Some(InterruptScope {
+                unit_base: stack.vtd?.into(),
+                source: InterruptSource::IoApic(functions.io_apic?),
+                bdf: (stack.first_bus, device, function),
+            })
+        }),
+    );
     let scopes: Vec<Drhd> = (units.iter())
         .map(|unit| {
             let all = unit.includes_all();
@@ -118,14 +203,15 @@ fn remapping(stacks: &[IioStack]) -> Option<Vec<u8>> {
                 include_pci_all: all,
                 segment: 0,
                 base: unit.base,
-                endpoints: if all { &[] } else { &unit.endpoints },
-                bridges: if all { &[] } else { &unit.bridges },
+                endpoints: if all { &[] } else { &unit.functions.endpoints },
+                bridges: if all { &[] } else { &unit.functions.bridges },
             }
         })
         .collect();
     let ports: Vec<Bdf> = (units.iter())
-        .filter(|unit| unit.device_tlb())
-        .flat_map(|unit| unit.bridges.iter().copied())
+        // The PCH's ports do not take part.
+        .filter(|unit| unit.functions.device_tlb && !unit.includes_all())
+        .flat_map(|unit| unit.functions.bridges.iter().copied())
         .collect();
     let ats = (!ports.is_empty()).then_some(Ats {
         segment: 0,
@@ -138,7 +224,7 @@ fn remapping(stacks: &[IioStack]) -> Option<Vec<u8>> {
         })
         .collect();
     Some(dmar::build(&Dmar {
-        host_address_width: (fstart_arch::x86::physical_address_bits() - 1) as u8,
+        host_address_width: (hardware.address_bits - 1) as u8,
         units: &scopes,
         interrupts: &interrupts,
         reserved: &[],
@@ -147,29 +233,9 @@ fn remapping(stacks: &[IioStack]) -> Option<Vec<u8>> {
     }))
 }
 
-/// The slots, pins and GSIs of the stack's functions that raise INTx, each
-/// once.
-fn interrupts(stack: &IioStack) -> Vec<(u8, u8, u8)> {
-    let (bridges, others) = functions(stack);
-    let mut routes: Vec<(u8, u8, u8)> = (bridges.into_iter().chain(others))
-        .filter_map(|(bus, device, function)| {
-            let pin = EcamDevice::new(bus, device, function).read8(PCI_INTERRUPT_PIN);
-            let pin = PciPin::from_config(pin)?.index();
-            Some((
-                device,
-                pin,
-                ioapic::gsi(ioapic::first_gsi(stack), device, pin)?,
-            ))
-        })
-        .collect();
-    routes.sort_unstable();
-    routes.dedup();
-    routes
-}
-
 /// The root bridge device of a stack, without the resources, which the
 /// platform adds from its allocator.
-fn root_bridge(name: &str, uid: usize, stack: &IioStack) -> Vec<u8> {
+fn root_bridge(name: &str, uid: usize, stack: &IioStack, functions: &Functions) -> Vec<u8> {
     let (uid, bus, domain) = (
         uid as u32,
         u32::from(stack.first_bus),
@@ -193,22 +259,34 @@ fn root_bridge(name: &str, uid: usize, stack: &IioStack) -> Vec<u8> {
     ));
     // The PCH's driver describes the interrupts on its own bus.
     if stack.first_bus != 0 {
-        body.extend(prt_name_aml(interrupts(stack).into_iter()));
+        body.extend(prt_name_aml(functions.interrupts.iter().copied()));
     }
     device_vec(name, &body).expect("root bridge AML")
+}
+
+impl<G: Generation> XeonSp<G> {
+    fn hardware(&self) -> Hardware {
+        #[cfg(not(target_os = "none"))]
+        if self.host_baseline {
+            return Hardware::baseline(self.stacks());
+        }
+        Hardware::probe(self.stacks())
+    }
 }
 
 impl<G: Generation> AcpiDevice for XeonSp<G> {
     type Config = G::Config;
 
     fn dsdt_aml(&self, _config: &G::Config) -> Vec<u8> {
+        let hardware = self.hardware();
         let mut aml = osc::platform_osc().to_vec();
-        for (uid, (name, stack)) in ROOT_NAMES.iter().zip(self.stacks()).enumerate() {
-            aml.extend(root_bridge(name, uid, stack));
+        let stacks = self.stacks().iter().zip(&hardware.functions);
+        for (uid, (name, (stack, functions))) in ROOT_NAMES.iter().zip(stacks).enumerate() {
+            aml.extend(root_bridge(name, uid, stack, functions));
         }
         let cpus = skylake_aml::cpu_devices_aml(
-            online_apic_ids().count(),
-            &skylake_aml::Limits::current(),
+            hardware.processors.len(),
+            &hardware.limits,
             &power_states(G::C_STATES),
         );
         aml.extend(scope_vec("\\", &cpus).expect("processor AML"));
@@ -216,6 +294,7 @@ impl<G: Generation> AcpiDevice for XeonSp<G> {
     }
 
     fn extra_tables(&self, config: &G::Config) -> Vec<Vec<u8>> {
+        let hardware = self.hardware();
         let mut tables = alloc::vec![fstart_acpi::build_mcfg(&[PciRootInfo {
             segment: 0,
             ecam_base: G::ecam_base(config).into(),
@@ -233,14 +312,11 @@ impl<G: Generation> AcpiDevice for XeonSp<G> {
         tables.extend(numa::tables(
             self.sockets().into(),
             &memory,
-            online_apic_ids().map(|apic_id| CpuAffinity {
-                apic_id,
-                domain: package_of(apic_id),
-            }),
-            fstart_arch::x86::physical_address_bits() as u8,
+            (hardware.processors.iter()).map(|&(apic_id, domain)| CpuAffinity { apic_id, domain }),
+            hardware.address_bits as u8,
             |_, _| REMOTE,
         ));
-        tables.extend(remapping(self.stacks()));
+        tables.extend(remapping(self.stacks(), &hardware));
         tables
     }
 }

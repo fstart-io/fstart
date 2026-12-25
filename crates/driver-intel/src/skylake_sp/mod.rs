@@ -64,6 +64,26 @@ fn table<T>(entries: &'static [T]) -> Result<u32, Error> {
 pub struct Skylake;
 pub type SkylakeSp = XeonSp<Skylake>;
 
+#[cfg(not(target_os = "none"))]
+impl SkylakeSp {
+    /// Describe two sockets with 64 GiB each without reading any, for
+    /// `check-acpi`.
+    pub fn set_host_acpi_baseline(&mut self) {
+        const GIB: u64 = 1 << 30;
+        let ranges = [(0, 2, 0), (4, 62, 0), (66, 64, 1)];
+        self.describe_host(
+            uds::stacks(uds::TIOGA_PASS).expect("the block of a Tioga Pass"),
+            (ranges.into_iter())
+                .map(|(base, size, socket)| xeon_sp::MemoryRange {
+                    base: base * GIB,
+                    size: size * GIB,
+                    socket,
+                })
+                .collect(),
+        );
+    }
+}
+
 impl Generation for Skylake {
     type Config = Config;
     const MEMORY_MAP_DEVICE: u8 = 5;
