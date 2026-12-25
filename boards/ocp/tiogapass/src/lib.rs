@@ -16,7 +16,7 @@ use fstart_driver_intel::{
     lewisburg,
     skylake_sp::{
         self,
-        iio::{IioPort, PchPort},
+        iio::{IioPort, IouLanes, PchPort, Split},
     },
     southbridge::lpc::LpcGenericIoDecode,
     sunrise_point::{lpc, pmc::AfterPowerLoss},
@@ -62,9 +62,11 @@ static NORTHBRIDGE: skylake_sp::Config = skylake_sp::Config {
     ecam_base: 0x8000_0000,
     vtd: true,
     hyper_threading: true,
-    // coreboot's ten-entry table is no reference: the FSP's debug build logs
-    // it as invalid and uses its defaults.
-    lanes: &[],
+    lanes: &[
+        IouLanes::new(1, Split::X8X8),
+        IouLanes::new(2, Split::X16),
+        IouLanes::new(3, Split::X16),
+    ],
     iio_ports: &[
         IioPort::new(1, b'A', false),
         IioPort::new(1, b'B', true),
