@@ -26,14 +26,39 @@ pub(super) fn failed((what, error): (&'static str, PspError)) -> &'static str {
     what
 }
 
-/// What the PSP and its firmware TPM can do.
-pub(super) fn query(psp: &mut Psp, timer: &Tsc) {
+/// What the PSP can do; the capabilities of its firmware TPM.
+pub(super) fn query(psp: &mut Psp, timer: &Tsc) -> Option<u32> {
     match psp.query(timer) {
-        Ok(caps) => fstart_log::info!("PSP: capabilities {:#x}, fTPM {:#x}", caps.psp, caps.ftpm),
+        Ok(caps) => {
+            fstart_log::info!("PSP: capabilities {:#x}, fTPM {:#x}", caps.psp, caps.ftpm);
+            Some(caps.ftpm)
+        }
         Err(error) => {
             failed(error);
+            None
         }
     }
+}
+
+/// Measured boot on the firmware TPM with the capabilities `caps`.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(super) fn start_ftpm(ctx: &Context, caps: u32) -> Result<(), &'static str> {
+    // SAFETY: the BAR the NBIO decodes; nothing else uses the fTPM's block.
+    unsafe {
+        crate::tpm::init_amd_ftpm(
+            ctx.psp_bar,
+            caps,
+            ctx.timer,
+            super::flash::reset_image(),
+            false,
+        )
+    }
+}
+
+/// The host has no PSP.
+#[cfg(not(all(feature = "bundle", target_os = "none")))]
+pub(super) fn start_ftpm(_: &Context, _: u32) -> Result<(), &'static str> {
+    Ok(())
 }
 
 /// The vendor's configuration command at the end of PEI.

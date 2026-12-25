@@ -288,7 +288,7 @@ impl DieInit for Zeppelin {
         }
     }
 
-    fn smm(_: &Up) -> Result<(), &'static str> {
+    fn smm(_: &Ctx<'_, Self>, _: &Up) -> Result<(), &'static str> {
         Ok(())
     }
 

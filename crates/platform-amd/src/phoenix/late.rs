@@ -331,8 +331,11 @@ pub fn ready_to_boot(
         // SAFETY: `bar` is the mapped PSP BAR for die 0; runs after LockDFReg
         // because QueryCaps (0x05) before LockDFReg causes LockDFReg to time out
         // on Phoenix A1.
-        unsafe {
-            crate::tpm::init_amd_ftpm(bar.into(), late.psp()?, ctx.clock, reset_image, false)?;
+        match psp::ftpm::query(late.psp()?, &ctx.clock) {
+            Ok(caps) => unsafe {
+                crate::tpm::init_amd_ftpm(bar.into(), caps, ctx.clock, reset_image, false)?;
+            },
+            Err(_) => fstart_log::warn!("tpm: PSP fTPM init failed (mailbox)"),
         }
     }
     if fstart_core::task::block_on(late.mpio.post.enable_clock_gating(&ctx.clock)).is_err() {

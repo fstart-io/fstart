@@ -270,7 +270,7 @@ pub mod ras;
 #[cfg(feature = "smm")]
 mod handler {
     use fstart_driver_amd::ccx::tsc::Tsc;
-    use fstart_driver_amd::fch::smi::{self, Pending, source};
+    use fstart_driver_amd::fch::smi::{self, Pending};
     use fstart_driver_amd::fch::sx::{self, Version};
     use fstart_driver_amd::fch::{Fch, FchHw, acpimmio};
     use fstart_driver_amd::psp::{Variant, command::SmmInfo};
@@ -279,7 +279,7 @@ mod handler {
     use fstart_driver_amd::window::{Mmio, Ports};
     use fstart_pci::{ConfigRegionAccess, EcamDevice, PciAddress};
 
-    use super::{PspLink, SmmConfig, SmmContext, psp, sw};
+    use super::{PspService, SmmConfig, SmmContext, nv, psp, sw};
 
     /// How long the rendezvous owner waits for every CPU to be in SMM, its
     /// local work done (EDK2 waits up to its PcdCpuSmmApSyncTimeout). A CPU
@@ -494,16 +494,23 @@ mod handler {
     }
 
     /// [`Fch0`], and the PSP's requests of SMM.
-    struct WithPsp<'a, F, I> {
-        fch0: Fch0<'a, PspLink, F>,
+    struct WithPsp<'a, F, I, C> {
+        fch0: Fch0<'a, PspService, F>,
         variant: Variant,
         info: I,
+        /// [`SmmContext::cpus_held`].
+        cpus: C,
     }
 
-    impl<F: Fn(&SmmFch, &Pending), I: Fn(SmmInfo) -> SmmInfo> smi::Handler for WithPsp<'_, F, I> {
+    impl<F, I, C> smi::Handler for WithPsp<'_, F, I, C>
+    where
+        F: Fn(&SmmFch, &Pending),
+        I: Fn(SmmInfo) -> SmmInfo,
+        C: Fn() -> Option<(u32, u32)>,
+    {
         fn command(&self, command: u8) {
             if command == sw::PSP_SMM_INFO {
-                let link = &self.fch0.config.soc;
+                let link = &self.fch0.config.soc.psp;
                 link.answer_registration(
                     &link.mailbox(self.variant),
                     &self.fch0.fch.timer,
@@ -515,9 +522,8 @@ mod handler {
         }
 
         fn sources(&self, pending: &Pending) {
-            if pending.has(source::PSP) {
-                psp::answer(self.fch0.fch.acpi(), pending);
-            }
+            let nv = self.fch0.config.soc.nv.as_ref();
+            nv::answer(nv, self.fch0.fch, &self.cpus, pending);
             self.fch0.sources(pending);
         }
 
@@ -534,7 +540,8 @@ mod handler {
     /// `variant`: `info` makes the SoC's SmmInfo of the shared one.
     #[inline(always)]
     pub(crate) fn handle_with_psp(
-        config: &SmmConfig<PspLink>,
+        ctx: &mut SmmContext<'_>,
+        config: &SmmConfig<PspService>,
         variant: Variant,
         info: impl Fn(SmmInfo) -> SmmInfo,
         sources: impl Fn(&SmmFch, &Pending),
@@ -549,6 +556,7 @@ mod handler {
                 },
                 variant,
                 info,
+                cpus: || ctx.cpus_held(),
             };
             smi::dispatch(
                 fch.acpi(),
