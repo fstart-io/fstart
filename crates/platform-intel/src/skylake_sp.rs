@@ -31,7 +31,6 @@ impl IntelPlatform for SkylakeSpLewisburg {
     const FIT: bool = true;
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-55-04"];
-    const SMM: bool = false;
     /// The layout the FSP build is rebased to.
     const FSP: Option<FspFacts> = Some(FspFacts {
         image: "skylake-sp-fsp.fd",
@@ -113,14 +112,8 @@ mod stage {
             southbridge: &mut Self::Southbridge,
             pci: &fstart_pci::PciEcam,
         ) -> Result<(), ServiceError> {
-            use fstart_arch::x86::cpu::intel::smm::SmiControl;
             northbridge.post_dram_init()?;
-            southbridge.initialize(pci)?;
-            // Without an SMM handler nothing can switch the mode for the OS.
-            if !Self::SMM {
-                southbridge.set_acpi_mode(true);
-            }
-            Ok(())
+            southbridge.initialize(pci, northbridge.ubox_buses())
         }
 
         fn cpu_driver(
