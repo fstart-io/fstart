@@ -4,7 +4,7 @@
 //! enable VMX outside SMX when the CPU has it, then lock the register. A
 //! register that is already locked is left as found.
 
-use crate::x86::cpu::msr::{Msr, MsrAccess, NativeMsr};
+use crate::x86::cpu::msr::{MCG_CAP, McgCap, Msr, MsrAccess, NativeMsr};
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 
@@ -20,7 +20,8 @@ register_bitfields![u64,
         LOCK OFFSET(0) NUMBITS(1) [],
         VMX_INSIDE_SMX OFFSET(1) NUMBITS(1) [],
         VMX_OUTSIDE_SMX OFFSET(2) NUMBITS(1) [],
-        SMRR_ENABLE OFFSET(3) NUMBITS(1) []
+        SMRR_ENABLE OFFSET(3) NUMBITS(1) [],
+        LOCAL_MACHINE_CHECK OFFSET(20) NUMBITS(1) []
     ]
 ];
 fn feature_control_available(features: u32, extra: u64) -> bool {
@@ -47,6 +48,16 @@ pub unsafe fn enable_and_lock(extra: u64) {
     // bit before accessing IA32_FEATURE_CONTROL.
     let cpu = unsafe { NativeMsr::new() };
     configure(&cpu, ecx, extra);
+}
+
+/// The bit that lets an OS turn on local machine checks, for
+/// [`enable_and_lock`], if the current CPU has them.
+pub(super) fn local_machine_check(cpu: &impl MsrAccess) -> u64 {
+    if cpu.reg(MCG_CAP).is_set(McgCap::LOCAL) {
+        FEATURE_CONTROL::LOCAL_MACHINE_CHECK::SET.value
+    } else {
+        0
+    }
 }
 
 pub(super) fn configure(cpu: &impl MsrAccess, ecx: u32, extra: u64) {

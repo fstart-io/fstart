@@ -171,10 +171,7 @@ impl SkylakeCpuDriver {
             cpu.reg(Msr::<DcaCapability::Register>::new(0x1f8))
                 .modify(DcaCapability::TYPE0_ENABLE::SET);
         }
-        if cpuid(6).2 & (1 << 3) != 0 {
-            cpu.reg(Msr::<EnergyBias::Register>::new(0x1b0))
-                .modify(EnergyBias::POLICY.val(6));
-        }
+        set_balanced_energy_bias(&cpu);
         if cpuid(6).0 & (1 << 1) != 0 || cpu.reg(MISC_ENABLE).is_set(MISC_ENABLE::TURBO_DISABLE) {
             cpu.reg(MISC_ENABLE)
                 .modify(MISC_ENABLE::TURBO_DISABLE::CLEAR);
@@ -293,6 +290,21 @@ pub(super) fn package_threads() -> Option<u16> {
 #[must_use]
 pub fn package_of(apic_id: u32) -> u32 {
     core_level().map_or(0, |(_, shift)| apic_id >> shift)
+}
+
+/// The middle of `IA32_ENERGY_PERF_BIAS`, if the processor has it.
+pub(super) fn set_balanced_energy_bias(cpu: &impl MsrAccess) {
+    if cpuid(6).2 & (1 << 3) != 0 {
+        cpu.reg(Msr::<EnergyBias::Register>::new(0x1b0))
+            .modify(EnergyBias::POLICY.val(6));
+    }
+}
+
+/// Whether this is the thread with the package's first APIC ID, which every
+/// package has.
+pub(super) fn first_in_package() -> bool {
+    let apic_id = cpuid_count(0xb, 0).3;
+    core_level().is_some_and(|(_, shift)| apic_id & ((1 << shift) - 1) == 0)
 }
 
 pub(super) fn primary_thread() -> bool {
