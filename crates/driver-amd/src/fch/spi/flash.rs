@@ -31,12 +31,13 @@ use crate::fch::{
     SPI_BASE, acpimmio,
     smi::{self, Route, source},
 };
-use crate::window::Mmio;
+use crate::window::{Mmio, Ports};
 use embedded_hal::delay::DelayNs;
 
 pub use super::{ERASE_SIZE, Extent};
 use super::{
-    LIMIT_3BYTE, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, Sharing, SpiMode, bus::Semaphore,
+    LIMIT_3BYTE, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, Sharing, SpiMode,
+    bus::{self, Semaphore},
 };
 /// 4 KiB sector erase timing (flashprog): poll every 10 ms, give up at 1 s.
 const ERASE_POLL_US: u32 = 10_000;
@@ -147,7 +148,7 @@ enum Claim {
 }
 
 /// The PSP's SMI is off until this drops. A request that came meanwhile
-/// raises it then: its status and its trigger keep.
+/// keeps its status and its trigger, and the handler gets it then.
 struct Deferral {
     routed: bool,
 }
@@ -172,8 +173,15 @@ impl Deferral {
 
 impl Drop for Deferral {
     fn drop(&mut self) {
+        let acpi = Self::acpi();
         if self.routed {
-            smi::set_route(&Self::acpi(), source::PSP, Route::Smi);
+            smi::set_route(&acpi, source::PSP, Route::Smi);
+            // Whether the FCH raises an SMI for a status it latched before
+            // isn't documented, so ask for one.
+            if smi::is_pending(&acpi, source::PSP) {
+                // SAFETY: the SMI command port, which the handler serves.
+                smi::software_smi(&unsafe { Ports::new() }, smi::sw::LOOK);
+            }
         }
     }
 }
@@ -186,9 +194,20 @@ impl Drop for Deferral {
 unsafe fn claim(sharing: Sharing, mut delay: impl DelayNs) -> Result<Claim, ServiceError> {
     match sharing {
         Sharing::Exclusive => Ok(Claim::Sole),
-        Sharing::Deferred => Ok(Claim::Deferral {
-            _held: Deferral::new(),
-        }),
+        Sharing::Deferred => {
+            let _held = Deferral::new();
+            // A command the handler gave up on may still run.
+            (0..CLAIM_TRIES)
+                .any(|_| {
+                    let running = bus::running();
+                    if running {
+                        delay.delay_us(CLAIM_POLL_US);
+                    }
+                    !running
+                })
+                .then_some(Claim::Deferral { _held })
+                .ok_or(ServiceError::Timeout)
+        }
         Sharing::Claimed => (0..CLAIM_TRIES)
             .find_map(|_| {
                 // SAFETY: the caller's contract.
@@ -423,10 +442,11 @@ impl<D: DelayNs + Copy> FlashRegion for Flash<D> {
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
         let address = self.extent.address(offset, bytes.len())?;
         let addressing = self.addressing()?;
-        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
-        let _lock = unsafe { claim(self.sharing, self.delay)? };
         let mut done = 0;
         while done < bytes.len() {
+            // SAFETY: `self` was constructed with SPI100 decoded at
+            // `SPI_BASE`. For each command, as SMM may be waiting.
+            let _lock = unsafe { claim(self.sharing, self.delay)? };
             let at = address + done as u32;
             let len = (bytes.len() - done)
                 .min(PROGRAM_CHUNK)
@@ -449,9 +469,10 @@ impl<D: DelayNs + Copy> FlashRegion for Flash<D> {
         if !address.is_multiple_of(ERASE_SIZE) || !length.is_multiple_of(ERASE_SIZE) {
             return Err(ServiceError::InvalidParam);
         }
-        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
-        let _lock = unsafe { claim(self.sharing, self.delay)? };
         for sector in (address..address + length).step_by(ERASE_SIZE as usize) {
+            // SAFETY: `self` was constructed with SPI100 decoded at
+            // `SPI_BASE`. For each sector, as SMM may be waiting.
+            let _lock = unsafe { claim(self.sharing, self.delay)? };
             now(spi25::erase_block(
                 &mut self.controller,
                 opcodes::SE_20,
