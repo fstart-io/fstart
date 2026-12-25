@@ -322,75 +322,60 @@ fn channel(
     }
     Err(Error::ChannelTimeout)
 }
-/// Open an I/O range on an already-trained eSPI link without resetting the
-/// controller or disturbing existing decodes, for boards whose APCB brings up
-/// the eSPI slave.
+/// Open a single I/O range (up to 256 bytes) on an already-trained Tacoma
+/// eSPI link without resetting the controller or disturbing existing decodes.
+/// Returns `Ok(())` when an enabled window already covers the range, and
+/// `Err(Error::Window)` on partial overlap with an existing window.
 pub fn open_io_window(
     r: &mut impl Registers,
     controller: Generation,
     range: IoRange,
 ) -> Result<(), Error> {
-    if range.size == 0 || u32::from(range.base) + u32::from(range.size) > 65536 {
+    if !matches!(controller, Generation::Tacoma) {
+        return Err(Error::Capability);
+    }
+    let base = u32::from(range.base);
+    let end = base + u32::from(range.size);
+    if range.size == 0 || range.size > 256 || end > 65536 {
         return Err(Error::Window);
     }
-    let std = match (range.base, range.size) {
-        (0x80, 1) => Some(DecodeEnable::PORT80::SET),
-        (0x60 | 0x64, 1) => Some(DecodeEnable::KEYBOARD::SET),
-        (0x2e, 2) | (0x2e | 0x2f, 1) => Some(DecodeEnable::SUPERIO::SET),
-        _ => None,
-    };
-    if let Some(enable) = std {
-        return update(r, DECODE_ENABLE, 0, enable.value);
-    }
-    let decode = match controller {
-        Generation::Sandstone => {
-            let value = r.read16(DECODE_ENABLE);
-            if value == u16::MAX {
-                return Err(Error::Unavailable);
-            }
-            u32::from(value)
-        }
-        Generation::Tacoma => {
-            let value = r.read32(DECODE_ENABLE);
-            if value == u32::MAX {
-                return Err(Error::Unavailable);
-            }
-            value
-        }
-    };
-    let mut base = u32::from(range.base);
-    let mut remaining = range.size;
-    let mut current_decode = decode;
-    while remaining != 0 {
-        let chunk = remaining.min(256);
-        let mut matched = None;
-        let mut free = None;
-        for n in 0..controller.io_windows() {
-            let win = Window::at(n);
-            let enabled = current_decode & win.enable.value != 0;
-            if enabled {
-                if u32::from(r.read16(win.base)) == base {
-                    matched = Some((n, win));
-                    break;
-                }
-            } else if free.is_none() {
-                free = Some(win);
-            }
-        }
-        if let Some((_, win)) = matched {
-            let existing = u16::from(r.read8(win.size)).saturating_add(1);
-            if existing < chunk {
-                r.write8(win.size, (chunk - 1) as u8);
-            }
+    if (range.base, range.size) == (0x80, 1) {
+        let bit = DecodeEnable::PORT80::SET.value;
+        update(r, DECODE_ENABLE, 0, bit)?;
+        return if available(r.read32(DECODE_ENABLE))? & bit != 0 {
+            Ok(())
         } else {
-            let win = free.ok_or(Error::Window)?;
-            r.write16(win.base, base as u16);
-            r.write8(win.size, (chunk - 1) as u8);
-            update(r, DECODE_ENABLE, 0, win.enable.value)?;
-            current_decode |= win.enable.value;
+            Err(Error::Unavailable)
+        };
+    }
+    let decode = available(r.read32(DECODE_ENABLE))?;
+    let mut free = None;
+    for n in 0..controller.io_windows() {
+        let win = Window::at(n);
+        if decode & win.enable.value != 0 {
+            let win_base = u32::from(r.read16(win.base));
+            let win_size = u32::from(r.read8(win.size)) + 1;
+            let win_end = win_base + win_size;
+            if win_base <= base && end <= win_end {
+                return Ok(());
+            }
+            if base < win_end && win_base < end {
+                return Err(Error::Window);
+            }
+        } else if free.is_none() {
+            free = Some(win);
         }
-        remaining -= chunk;
-        base += u32::from(chunk);
+    }
+    let win = free.ok_or(Error::Window)?;
+    let size_reg = (range.size - 1) as u8;
+    r.write16(win.base, range.base);
+    r.write8(win.size, size_reg);
+    update(r, DECODE_ENABLE, 0, win.enable.value)?;
+    if r.read16(win.base) != range.base
+        || r.read8(win.size) != size_reg
+        || available(r.read32(DECODE_ENABLE))? & win.enable.value == 0
+    {
+        return Err(Error::Unavailable);
     }
     Ok(())
 }
