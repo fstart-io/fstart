@@ -309,7 +309,7 @@ impl crate::IntelPlatformConfig for Gm965Ich8Platform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
     use fstart_driver_intel::gm965::IntelGm965;
     use fstart_driver_intel::ich8::IntelIch8;
 
@@ -319,9 +319,20 @@ mod stage {
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
-        const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelGm965;
         type Southbridge = IntelIch8;
+        fn train_memory(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        }
+    }
+
+    impl<C: crate::legacy_cpu::LegacyCpu> IntelRamstagePlatform for Gm965Ich8<C> {
+        const RESUME_DISPLAY_INIT: bool = false;
         #[cfg(feature = "bundle")]
         type Cpu = C::Driver;
         #[cfg(feature = "bundle")]

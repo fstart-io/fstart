@@ -30,7 +30,7 @@ impl IntelPlan {
                         smbios: ram,
                         mp: ram.then_some(MpBuildConfig {
                             max_cpus: self.max_cpus,
-                            smm: true,
+                            smm: self.has_smm(),
                         }),
                         ..Default::default()
                     },
@@ -88,10 +88,11 @@ impl IntelPlan {
             file_assets: vec![],
             stage_compression: None,
             file_alignments: vec![],
-            smm: Some(crate::build_plan::SmmFfsImage {
+            smm: self.has_smm().then(|| crate::build_plan::SmmFfsImage {
                 unit: "smm".into(),
                 amd_tseg_check: None,
             }),
+            fsp: self.fsp.clone(),
             full_flash_image: true,
             boot_image_format: BootImageFormat::None,
             boot_hart_id: 0,

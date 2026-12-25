@@ -154,6 +154,12 @@ macro_rules! __x86_atom_nem_model_branch {
 macro_rules! __x86_imc_nem_model_branch {
     ($register:literal, $target:literal) => {
         concat!(
+            // Skylake-SP, set up by FSP-T.
+            "cmpl $0x55, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
             "cmpl $0x1a, ",
             $register,
             "\nje ",
@@ -506,7 +512,7 @@ macro_rules! x86_reset_entry {
             // The NEM CAR models load it from `_car_nem_common` instead, once the
             // CAR and ROM MTRRs cache the update, as coreboot's
             // `cpu/intel/car/non-evict/cache_as_ram.S` does.
-            "movl $_has_car, %eax",
+            "movl $_car_entry, %eax",
             "testl %eax, %eax",
             "je _early_microcode_now",
             "movl $1, %eax",
@@ -526,18 +532,20 @@ macro_rules! x86_reset_entry {
             // ---- CAR setup (real hardware only) ----
             // On boards with Cache-as-RAM, we must enable it BEFORE any memory
             // writes (BSS clear, page tables, stack pushes) because all writable
-            // memory lives in cache.  On QEMU / non-CAR boards, _has_car == 0
+            // memory lives in cache.  On QEMU / non-CAR boards, _car_entry == 0
             // and we skip straight to BSS clear.
             //
-            // _car_setup returns via jmp *%ebp.
-            "movl $_has_car, %eax",
+            // _car_entry is _car_setup or, on platforms whose vendor firmware sets
+            // up CAR, its call. It returns via jmp *%ebp.
+            "movl $_car_entry, %eax",
             "testl %eax, %eax",
             "je _post_car",
             // POST 0x21: entering Cache-as-RAM setup.
             "movb $0x21, %al",
             "outb %al, $0x80",
             "movl $_post_car, %ebp",
-            "jmp _car_setup",
+            "movl $_car_entry, %eax",
+            "jmp *%eax",
             "_post_car:",
             // POST 0x22: CAR is available (or not required).
             "movb $0x22, %al",
@@ -721,6 +729,8 @@ macro_rules! postcar_stash_reset {
 
 #[cfg(target_arch = "x86_64")]
 mod long_mode;
+#[cfg(target_arch = "x86_64")]
+pub use long_mode::call_32bit;
 #[cfg(target_arch = "x86_64")]
 pub mod prolog;
 #[cfg(target_arch = "x86")]

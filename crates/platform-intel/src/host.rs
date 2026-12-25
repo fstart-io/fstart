@@ -2,7 +2,7 @@
 extern crate std;
 use crate::facts::{BoardFacts, IntelBoardFacts, IntelPlatform, IntelPlatformConfig};
 use fstart_image_build::{
-    intel_plan::{IntelReservations, IntelStage, StageReservation},
+    intel_plan::{CacheAsRam, IntelReservations, IntelStage, StageReservation},
     plan::{
         BuildSelection, HostPlan, IntelPlan, IntelStagePlan, PlanError, ResolvedPlan, Span,
         X86LinuxOptions,
@@ -17,6 +17,8 @@ use std::{format, string::ToString, vec, vec::Vec};
 pub struct Options {
     #[serde(rename = "file-assets")]
     pub file_assets: Option<std::string::String>,
+    /// The directory with the FSP of a platform that runs on one.
+    pub blobs: Option<std::string::String>,
     #[serde(flatten)]
     pub linux: X86LinuxOptions,
 }
@@ -27,6 +29,9 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
     type Options = Options;
 
     fn resolve(selection: BuildSelection, options: Options) -> Result<ResolvedPlan, PlanError> {
+        if options.blobs.is_some() && B::Platform::FSP.is_none() {
+            return Err("this platform packs no vendor firmware".into());
+        }
         // Explicit image configuration carries private authenticated data (such
         // as a discrete GPU ROM), never silently discovered board-local files.
         let assets = options
@@ -71,15 +76,13 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
 
 impl<B> fstart_image_build::acpi::HostAcpi<B> for Plan<B>
 where
-    B: crate::acpi::BoardAcpi,
-    B::Platform: crate::acpi::HostAcpiChipset,
+    B: IntelBoardFacts,
+    B::Platform: crate::acpi::HostAcpiCheck<B>,
 {
     fn acpi_baselines(
         base: u64,
     ) -> Result<fstart_image_build::acpi::AcpiOutcome, std::string::String> {
-        Ok(fstart_image_build::acpi::AcpiOutcome::Images {
-            images: vec![crate::acpi::baseline::<B>(base)?],
-        })
+        <B::Platform as crate::acpi::HostAcpiCheck<B>>::outcome(base)
     }
 }
 
@@ -143,8 +146,9 @@ pub fn compilation_plan(
     // Long-mode SMM images are copied without absolute-address fixups;
     // their data references must be RIP-relative. The 32-bit loader rebases
     // its audited absolute references instead.
-    let mut units = vec![
-        SmmUnit {
+    let mut units = vec![];
+    if plan.has_smm() {
+        let smm = SmmUnit {
             name: "smm".into(),
             platform: plan.platform,
             features: plan.smm_features.clone(),
@@ -160,9 +164,9 @@ pub fn compilation_plan(
                 coreboot_module_args: plan.smm.coreboot.module_args,
                 coreboot_header: plan.smm.coreboot.emit_header,
             },
-        }
-        .into(),
-    ];
+        };
+        units.push(smm.into());
+    }
     for row in &plan.stages {
         let ram = row.role == IntelStage::Ramstage;
         let boot = row.role == IntelStage::Bootblock;
@@ -335,6 +339,13 @@ pub fn reservations<P: IntelPlatform>(
         }
     };
     let reservations = IntelReservations {
+        cache_as_ram: match P::FSP {
+            None => CacheAsRam::Native,
+            Some(fsp) => CacheAsRam::Fsp {
+                fsp_t: fsp.temp_ram_base.into(),
+                window: span(fsp.car.0.into(), fsp.car.1.into()),
+            },
+        },
         flash,
         firmware,
         bootstrap_ram: span(0x100000, 0x3ff00000),
@@ -395,6 +406,11 @@ fn resolve_for<P: IntelPlatform>(
     ) {
         return Err(PlanError::unsupported_payload(
             "Intel supports halt, direct Linux, UEFI and coreboot payloads",
+        ));
+    }
+    if !P::PAYLOADS && requested_payload != "halt" {
+        return Err(PlanError::unsupported_payload(
+            "this platform's ramstage does not reach a payload yet",
         ));
     }
     let payload = if requested_payload.starts_with("uefi") {
@@ -516,7 +532,11 @@ fn resolve_for<P: IntelPlatform>(
         },
         payload,
         stages,
-        smm_features: vec!["bundle-smm".into()],
+        smm_features: if P::SMM {
+            vec!["bundle-smm".into()]
+        } else {
+            vec![]
+        },
         flash: facts.flash.into(),
         max_cpus,
         microcode: P::MICROCODE_SIGNATURES
@@ -536,6 +556,11 @@ fn resolve_for<P: IntelPlatform>(
             stack_size: 0x1000,
             ..Default::default()
         },
+        fsp: P::FSP.map(|fsp| fstart_image_build::build_plan::FspImage {
+            path: format!("{}/{}", fstart_image_build::files::BLOBS_DIR, fsp.image),
+            temp_ram_base: fsp.temp_ram_base.into(),
+            memory_base: fsp.memory_base.into(),
+        }),
     };
     plan.validate()?;
     Ok(plan)
@@ -1126,12 +1151,12 @@ mod tests {
     #[cfg(feature = "bundle")]
     #[test]
     fn i945_runtime_cpu_driver_follows_the_package() {
-        use crate::IntelEarlyPlatform;
+        use crate::IntelRamstagePlatform;
         use fstart_arch::x86::cpu::intel::{
             core2_cpu::Core2CpuDriver, pineview::PineviewCpuDriver,
         };
         // Type-check both runtime CPU drivers without executing MSR/I/O operations.
-        fn cpu<P: IntelEarlyPlatform<Cpu = C>, C>() {}
+        fn cpu<P: IntelRamstagePlatform<Cpu = C>, C>() {}
         cpu::<crate::i945::I945Ich7<SocketM>, Core2CpuDriver>();
         cpu::<I945, PineviewCpuDriver>();
     }

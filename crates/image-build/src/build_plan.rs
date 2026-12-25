@@ -216,11 +216,25 @@ pub struct FfsAssembly {
     /// Standalone `FSMM` handler image packaged into FFS as `smm.bin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smm: Option<SmmFfsImage>,
+    /// Vendor silicon initialization placed at its linked addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fsp: Option<FspImage>,
     pub full_flash_image: bool,
     pub boot_image_format: BootImageFormat,
     pub boot_hart_id: u32,
     pub build: fstart_core::BoardBuildPolicy,
 }
+/// A combined Intel FSP image (FSP-T, FSP-M and FSP-S).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FspImage {
+    /// Its path, in the blob directory ([`crate::files::BLOBS_DIR`]).
+    pub path: String,
+    /// Where the bootblock was linked to find FSP-T.
+    pub temp_ram_base: u64,
+    /// Where the bootblock looks for FSP-M.
+    pub memory_base: u64,
+}
+
 /// A standalone `FSMM` image produced by an SMM compilation unit and packed
 /// into the FFS as `smm.bin`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1119,6 +1133,7 @@ mod tests {
                     stage_compression: None,
                     file_alignments: vec![],
                     smm: None,
+                    fsp: None,
                     full_flash_image: false,
                     boot_image_format: BootImageFormat::None,
                     boot_hart_id: 0,
@@ -1377,6 +1392,7 @@ mod tests {
             stage_compression: None,
             file_alignments: vec![],
             smm: None,
+            fsp: None,
             full_flash_image: false,
             boot_image_format: BootImageFormat::None,
             boot_hart_id: 0,

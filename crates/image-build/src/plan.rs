@@ -474,6 +474,7 @@ pub struct IntelPlan {
     pub platform: fstart_core::Platform,
     pub payload: String,
     pub stages: [IntelStagePlan; 3],
+    /// Features of the SMM handler image; none when the platform has no SMM.
     pub smm_features: Vec<String>,
     pub flash: FlashTransport,
     pub max_cpus: u16,
@@ -492,6 +493,8 @@ pub struct IntelPlan {
     pub payload_config: Option<PayloadConfig>,
     pub security: SecurityConfig,
     pub smm: SmmConfig,
+    #[serde(default)]
+    pub fsp: Option<crate::build_plan::FspImage>,
 }
 
 /// Bounded active-region transport; authoring uses core's const-validated type.
@@ -615,6 +618,12 @@ impl FlashTransport {
 }
 
 impl IntelPlan {
+    /// Whether the image carries an SMM handler.
+    #[must_use]
+    pub fn has_smm(&self) -> bool {
+        !self.smm_features.is_empty()
+    }
+
     /// Rust target the stages and the SMM handler are compiled for.
     pub fn target(&self) -> String {
         self.platform.target_triple().into()

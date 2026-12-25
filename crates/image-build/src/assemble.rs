@@ -60,10 +60,16 @@ impl FfsStep<'_> {
         } else {
             None
         };
-        let image_config = FfsImageConfig {
+        let mut image_config = FfsImageConfig {
             keys: vec![verification_key],
             regions: ffs_input_regions(config, ro_files)?,
         };
+        if let Some(fsp) = &self.image.fsp {
+            let fd = ctx
+                .files
+                .read_named(ctx.workspace_root, Path::new(&fsp.path))?;
+            crate::fsp::place(&mut image_config.regions, fsp, &fd)?;
+        }
 
         let family_digest = fstart_crypto::digest::hash_sha256(config.name.as_bytes());
         let root_config = BootRootConfig {
@@ -114,13 +120,15 @@ impl FfsStep<'_> {
         if self.image.boot_image_format == BootImageFormat::AllwinnerEgon {
             finalize_egon(&mut ffs_image, ctx.stages, &sign)?;
         }
-        let finalized_initial = if fit_enabled {
-            if ffs_image.external_files.len() != 1 {
+        // The sealed reset image, then the files placed around it.
+        let (initial, placed): (Vec<_>, Vec<_>) =
+            (ffs_image.external_files.iter()).partition(|file| file.file == ctx.stages[0].name);
+        let finalized_initial = match (fit_enabled, initial.as_slice()) {
+            (true, [initial]) => Some(*initial),
+            (true, _) => {
                 return Err("FIT requires exactly one sealed external reset image".into());
             }
-            Some(&ffs_image.external_files[0])
-        } else {
-            None
+            (false, _) => None,
         };
         let image_bytes = &ffs_image.image;
         if let Some(region) = config
@@ -176,6 +184,7 @@ impl FfsStep<'_> {
                 ffs_data: image_bytes,
                 trust_bytes: &ffs_image.trust_bytes,
                 finalized_initial,
+                placed: &placed,
                 fit: resolved_fit.as_ref(),
                 ffs_anchor_offset: ffs_image.anchor_offset,
                 ffs_path: &image_path,
@@ -784,6 +793,8 @@ struct FullFlashInput<'a> {
     ffs_path: &'a Path,
     finalized_initial: Option<&'a FinalizedExternalFile>,
     fit: Option<&'a crate::intel_fit::Resolved>,
+    /// Files placed at fixed offsets of the BIOS mapping, beside the FFS.
+    placed: &'a [&'a FinalizedExternalFile],
 }
 
 /// Compose a non-x86 XIP image from the linked stage and its separate FFS
@@ -977,11 +988,15 @@ fn create_full_flash_image(input: FullFlashInput<'_>) -> Result<(PathBuf, Placem
         ffs_anchor_offset,
         ffs_path,
         finalized_initial,
+        placed,
         fit,
     } = input;
 
     if let Some(FlashLayout::IntelIfd(layout)) = &config.memory.flash_layout {
         return create_intel_ifd_flash_image(input, layout);
+    }
+    if !placed.is_empty() {
+        return Err("files at fixed addresses need an Intel descriptor flash layout".into());
     }
 
     if config.build.flash_image.is_some() {
@@ -1113,6 +1128,7 @@ fn create_intel_ifd_flash_image(
         ffs_anchor_offset,
         ffs_path,
         finalized_initial,
+        placed,
         fit,
     } = input;
     let bios = layout
@@ -1142,6 +1158,15 @@ fn create_intel_ifd_flash_image(
 
     let bios_start = bios.offset as usize;
     image[bios_start..bios_start + ffs_data.len()].copy_from_slice(ffs_data);
+    // The FFS builder checked these against the FFS and each other.
+    for file in placed {
+        let start = bios_start + file.offset as usize;
+        image
+            .get_mut(start..start + file.data.len())
+            .filter(|_| start + file.data.len() <= bios_end as usize)
+            .ok_or_else(|| format!("'{}' lies outside the BIOS region", file.file))?
+            .copy_from_slice(&file.data);
+    }
 
     let elf_data = files.read(Path::new(bootblock_elf)).map_err(|e| {
         format!(

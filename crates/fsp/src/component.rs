@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `FSP_INFO_HEADER`: what an FSP component is and where its entries are.
+
+use zerocopy::{
+    FromBytes, Immutable, KnownLayout, Unaligned,
+    little_endian::{U16, U32},
+};
+
+/// Every component's header follows its firmware volume, FFS file and raw
+/// section headers.
+const HEADER_OFFSET: usize = 0x94;
+/// Components are whole flash pages of an FSP image.
+const PAGE: usize = 0x1000;
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct Header {
+    signature: [u8; 4],
+    length: U32,
+    _reserved0: [u8; 2],
+    spec_version: u8,
+    revision: u8,
+    image_revision: U32,
+    image_id: [u8; 8],
+    image_size: U32,
+    image_base: U32,
+    image_attribute: U16,
+    component_attribute: U16,
+    config_offset: U32,
+    config_size: U32,
+    _reserved1: U32,
+    temp_ram_init: U32,
+    _reserved2: U32,
+    notify_phase: U32,
+    memory_init: U32,
+    temp_ram_exit: U32,
+    silicon_init: U32,
+}
+
+/// Fields from header revision 6 on.
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct HeaderTail {
+    _multi_phase_silicon_init: U32,
+    extended_image_revision: U16,
+}
+
+/// Where the reset path, which cannot parse, finds the header's fields.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) const TEMP_RAM_INIT_OFFSET: usize =
+    HEADER_OFFSET + core::mem::offset_of!(Header, temp_ram_init);
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) const IMAGE_BASE_OFFSET: usize =
+    HEADER_OFFSET + core::mem::offset_of!(Header, image_base);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// FSP-T, cache-as-RAM.
+    TempRam,
+    /// FSP-M, memory.
+    Memory,
+    /// FSP-S, silicon.
+    Silicon,
+}
+
+/// Which FSP build a component belongs to. UPD layouts are only valid for
+/// the build they were generated from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    pub image_id: [u8; 8],
+    pub image_revision: u32,
+    pub extended_image_revision: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageError {
+    /// No `FSPH` header where a component has it.
+    NoHeader,
+    UnknownKind(u8),
+    /// A 64-bit FSP; its calls and pointers differ.
+    SixtyFourBit,
+    /// The header describes ranges outside the component.
+    OutOfBounds,
+    /// The component does not have the entry point.
+    NoEntry,
+    /// The image is not at the address it was linked or relocated to.
+    WrongAddress {
+        expected: u32,
+    },
+}
+
+/// One FSP component whose header has been checked against its bytes.
+#[derive(Clone, Copy)]
+pub struct Component<'a> {
+    bytes: &'a [u8],
+    header: &'a Header,
+    kind: Kind,
+}
+
+impl<'a> Component<'a> {
+    /// The component at the start of `bytes`, which may be longer.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, ImageError> {
+        let (header, _) = bytes
+            .get(HEADER_OFFSET..)
+            .and_then(|rest| Header::ref_from_prefix(rest).ok())
+            .filter(|(header, _)| header.signature == *b"FSPH")
+            .ok_or(ImageError::NoHeader)?;
+        let kind = match header.component_attribute.get() >> 12 {
+            1 => Kind::TempRam,
+            2 => Kind::Memory,
+            3 => Kind::Silicon,
+            other => return Err(ImageError::UnknownKind(other as u8)),
+        };
+        // Image attribute bit 2, from header revision 7 on.
+        if header.revision >= 7 && header.image_attribute.get() & (1 << 2) != 0 {
+            return Err(ImageError::SixtyFourBit);
+        }
+        let bytes = usize::try_from(header.image_size.get())
+            .ok()
+            .filter(|size| *size >= HEADER_OFFSET + size_of::<Header>())
+            .and_then(|size| bytes.get(..size))
+            .ok_or(ImageError::OutOfBounds)?;
+        let this = Self {
+            bytes,
+            header,
+            kind,
+        };
+        let length = usize::try_from(header.length.get()).unwrap_or(usize::MAX);
+        if length < size_of::<Header>() || length > this.bytes.len() - HEADER_OFFSET {
+            return Err(ImageError::OutOfBounds);
+        }
+        this.range(header.config_offset, header.config_size)
+            .ok_or(ImageError::OutOfBounds)?;
+        Ok(this)
+    }
+
+    fn range(&self, offset: U32, size: U32) -> Option<&'a [u8]> {
+        let start = usize::try_from(offset.get()).ok()?;
+        let end = start.checked_add(usize::try_from(size.get()).ok()?)?;
+        self.bytes.get(start..end)
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The address the component must be at to run.
+    #[must_use]
+    pub fn base(&self) -> u32 {
+        self.header.image_base.get()
+    }
+
+    /// The FSP specification the component follows, as BCD `major.minor`.
+    #[must_use]
+    pub fn spec_version(&self) -> u8 {
+        self.header.spec_version
+    }
+
+    #[must_use]
+    pub fn identity(&self) -> Identity {
+        let tail = HEADER_OFFSET + size_of::<Header>();
+        let extended = (self.header.length.get() as usize
+            >= size_of::<Header>() + size_of::<HeaderTail>())
+        .then(|| HeaderTail::ref_from_prefix(self.bytes.get(tail..)?).ok())
+        .flatten();
+        Identity {
+            image_id: self.header.image_id,
+            image_revision: self.header.image_revision.get(),
+            extended_image_revision: extended
+                .map_or(0, |(tail, _)| tail.extended_image_revision.get()),
+        }
+    }
+
+    /// The component's default configuration (UPD) region.
+    #[must_use]
+    pub fn config(&self) -> &'a [u8] {
+        self.range(self.header.config_offset, self.header.config_size)
+            .unwrap_or(&[])
+    }
+}
+
+impl Component<'_> {
+    /// The address of the component's main function: `TempRamInit`,
+    /// `FspMemoryInit` or `FspSiliconInit`.
+    pub fn entry_point(&self) -> Result<u32, ImageError> {
+        let offset = match self.kind {
+            Kind::TempRam => self.header.temp_ram_init,
+            Kind::Memory => self.header.memory_init,
+            Kind::Silicon => self.header.silicon_init,
+        }
+        .get();
+        if offset == 0 {
+            return Err(ImageError::NoEntry);
+        }
+        if offset >= self.header.image_size.get() {
+            return Err(ImageError::OutOfBounds);
+        }
+        self.base()
+            .checked_add(offset)
+            .ok_or(ImageError::OutOfBounds)
+    }
+}
+
+/// The components of a combined FSP image, with their offsets in it.
+pub fn components(image: &[u8]) -> impl Iterator<Item = (usize, Component<'_>)> {
+    let mut offset = 0;
+    core::iter::from_fn(move || {
+        while let Some(rest) = image.get(offset..) {
+            let start = offset;
+            match Component::parse(rest) {
+                Ok(component) => {
+                    offset += component.bytes.len().next_multiple_of(PAGE).max(PAGE);
+                    return Some((start, component));
+                }
+                Err(_) => offset += PAGE,
+            }
+        }
+        None
+    })
+}

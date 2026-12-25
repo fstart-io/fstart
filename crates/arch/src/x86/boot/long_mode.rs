@@ -753,6 +753,7 @@ core::arch::global_asm!(
     ".quad 0x0000000000000000", // 0x00 null
     ".quad 0x00cf9b000000ffff", // 0x08 code32: base 0, 4 GiB
     ".quad 0x00cf93000000ffff", // 0x10 data32: base 0, 4 GiB
+    ".quad 0x00af9b000000ffff", // 0x18 code64
     "_pm32_gdt_end:",
     ".code64",
     options(att_syntax),
@@ -778,4 +779,179 @@ pub unsafe fn protected_mode_call(entry: u32, argument: u32) -> ! {
     );
     // SAFETY: caller contract above.
     unsafe { _fstart_pm32_call(entry.into(), argument.into()) }
+}
+
+// Call a 32-bit cdecl function from long mode and come back. The callee gets
+// what 32-bit firmware expects at its API: flat segments, paging and
+// interrupts off, and an IDT register with base 0, which firmware that
+// installs its own handlers takes as "none yet"; a 64-bit IDT is unusable to
+// it. The callee may load its own GDT and IDT, so the way back uses only the
+// frame below. It runs in place, like the one-way call above, whose section
+// the linker scripts keep identity-mapped.
+//
+// Frame at %rbp, which cdecl callees preserve:
+//   0: caller GDTR, 16: caller IDTR, 32: _pm32_gdt descriptor,
+//   48: empty IDTR, 56: 64-bit return address, 64: CR3, 72: CR0, 80: CR4,
+//   88: EFER
+core::arch::global_asm!(
+    ".section .text.pm32call, \"ax\"",
+    ".code64",
+    ".global _fstart_call32",
+    ".type _fstart_call32, @function",
+    // edi = entry, esi and edx = arguments. Returns the callee's EAX.
+    "_fstart_call32:",
+    "pushq %rbx",
+    "pushq %rbp",
+    "pushq %r12",
+    "pushq %r13",
+    "pushq %r14",
+    "pushq %r15",
+    "pushfq",
+    "cli",
+    "cld",
+    "movl %ss, %eax",
+    "pushq %rax",
+    "movl %cs, %eax",
+    "pushq %rax",
+    "subq $96, %rsp",
+    "movq %rsp, %rbp",
+    "sgdt (%rbp)",
+    "sidt 16(%rbp)",
+    "movw $(_pm32_gdt_end - _pm32_gdt - 1), 32(%rbp)",
+    "leaq _pm32_gdt(%rip), %rax",
+    "movq %rax, 34(%rbp)",
+    "movq $0, 48(%rbp)",
+    "leaq 2f(%rip), %rax",
+    "movq %rax, 56(%rbp)",
+    "movq %cr3, %rax",
+    "movq %rax, 64(%rbp)",
+    "movq %cr0, %rax",
+    "movq %rax, 72(%rbp)",
+    "movq %cr4, %rax",
+    "movq %rax, 80(%rbp)",
+    // i386 psABI: 16-byte aligned at the call, arguments on top.
+    "andq $-16, %rsp",
+    "subq $16, %rsp",
+    "movl %esi, (%rsp)",
+    "movl %edx, 4(%rsp)",
+    "movl $0xc0000080, %ecx",
+    "rdmsr",
+    // LMA is the CPU's to set.
+    "andl $0xfffffbff, %eax",
+    "movq %rax, 88(%rbp)",
+    "lgdt 32(%rbp)",
+    "pushq $0x08",
+    "leaq 1f(%rip), %rax",
+    "pushq %rax",
+    "lretq",
+    ".code32",
+    "1:",
+    "movl $0x10, %eax",
+    "movl %eax, %ds",
+    "movl %eax, %es",
+    "movl %eax, %ss",
+    "movl %eax, %fs",
+    "movl %eax, %gs",
+    // Paging off, then long mode off, then PAE off.
+    "movl %cr0, %eax",
+    "andl $0x7fffffff, %eax",
+    "movl %eax, %cr0",
+    "movl $0xc0000080, %ecx",
+    "rdmsr",
+    "andl $0xfffffeff, %eax",
+    "wrmsr",
+    "movl %cr4, %eax",
+    "andl $0xffffffdf, %eax",
+    "movl %eax, %cr4",
+    "lidt 48(%ebp)",
+    "calll *%edi",
+    "cli",
+    "cld",
+    "movl %eax, %ebx",
+    // Back: PAE, page tables, long mode, paging, all as the caller had them.
+    "lgdt 32(%ebp)",
+    "movl 80(%ebp), %eax",
+    "movl %eax, %cr4",
+    "movl 64(%ebp), %eax",
+    "movl %eax, %cr3",
+    "movl $0xc0000080, %ecx",
+    "movl 88(%ebp), %eax",
+    "xorl %edx, %edx",
+    "wrmsr",
+    "movl 72(%ebp), %eax",
+    "movl %eax, %cr0",
+    "pushl $0x18",
+    "pushl 56(%ebp)",
+    "lretl",
+    ".code64",
+    "2:",
+    // The upper halves are undefined after 32-bit mode.
+    "movl %ebp, %ebp",
+    "movq %rbp, %rsp",
+    "lgdt (%rbp)",
+    "lidt 16(%rbp)",
+    "addq $96, %rsp",
+    // Reload CS and the data segments from the caller's GDT.
+    "popq %rax",
+    "popq %rcx",
+    "pushq %rax",
+    "leaq 3f(%rip), %rax",
+    "pushq %rax",
+    "lretq",
+    "3:",
+    "movl %ecx, %ss",
+    "movl %ecx, %ds",
+    "movl %ecx, %es",
+    "xorl %eax, %eax",
+    "movl %eax, %fs",
+    "movl %eax, %gs",
+    "movl %ebx, %eax",
+    "popfq",
+    "popq %r15",
+    "popq %r14",
+    "popq %r13",
+    "popq %r12",
+    "popq %rbp",
+    "popq %rbx",
+    "retq",
+    ".size _fstart_call32, . - _fstart_call32",
+    // Its frame, for the bootblock's stack audit; the callee is charged as
+    // any indirect call.
+    ".section .stack_sizes, \"o\", @progbits, .text.pm32call",
+    ".quad _fstart_call32",
+    ".uleb128 256",
+    ".text",
+    options(att_syntax),
+);
+
+unsafe extern "C" {
+    fn _fstart_call32(entry: u32, first: u32, second: u32) -> u32;
+}
+
+/// Call the 32-bit cdecl function `entry(first, second)` in flat protected
+/// mode with paging and interrupts off, and return its EAX in long mode. A
+/// function of fewer arguments ignores the rest. CR0, CR3, CR4, EFER, GDTR and
+/// IDTR are restored; DS and ES end as SS, FS and GS as null.
+///
+/// # Safety
+/// `entry` must be a 32-bit function that returns, preserves EBX, ESI, EDI,
+/// EBP and ESP, and leaves this code, the stack and the page tables intact. It
+/// must return as it was called: in flat protected mode with paging off.
+/// All of them, and whatever the arguments point to, must lie below 4 GiB.
+pub unsafe fn call_32bit(entry: u32, first: u32, second: u32) -> u32 {
+    const PCIDE: u64 = 1 << 17;
+    let (stack, tables, control): (u64, u64, u64);
+    // SAFETY: reads the stack pointer, CR3 and CR4 only.
+    unsafe {
+        core::arch::asm!("mov {}, rsp", "mov {}, cr3", "mov {}, cr4",
+            out(reg) stack, out(reg) tables, out(reg) control,
+            options(nomem, nostack, preserves_flags));
+    }
+    assert!(control & PCIDE == 0, "paging cannot be left with PCIDs on");
+    assert!(
+        stack < 1 << 32 && tables < 1 << 32 && (_fstart_call32 as *const ()).addr() < 1 << 32,
+        "a 32-bit call needs its code, stack and page tables below 4 GiB"
+    );
+    // SAFETY: caller contract above.
+    unsafe { _fstart_call32(entry, first, second) }
 }

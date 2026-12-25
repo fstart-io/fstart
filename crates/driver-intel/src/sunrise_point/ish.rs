@@ -219,7 +219,7 @@ pub(crate) unsafe fn prepare(
     // Validate each mux before changing the device's visibility.
     let gpio = Gpio {
         pcr,
-        kind,
+        family: kind.into(),
         program_itss_polarity: false,
     };
     for (pad, function) in pads {

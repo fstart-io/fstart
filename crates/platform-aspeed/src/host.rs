@@ -183,6 +183,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         stage_compression: None,
         file_alignments: vec![],
         smm: None,
+        fsp: None,
         full_flash_image: true,
         boot_image_format: BootImageFormat::AspeedSpi,
         boot_hart_id: 0,

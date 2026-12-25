@@ -97,15 +97,13 @@ impl fstart_acpi::PcNamespace for SkylakeSunrisePoint {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
     use fstart_core::services::ServiceError;
 
     impl IntelEarlyPlatform for SkylakeSunrisePoint {
-        const RESUME_DISPLAY_INIT: bool = false;
         const CACHE_BIOS_WINDOW: bool = true;
         type Northbridge = nb::IntelSkylake;
         type Southbridge = sb::IntelSunrisePoint;
-        type Cpu = fstart_arch::x86::cpu::intel::skylake::SkylakeCpuDriver;
 
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             use fstart_driver_intel::skylake::training_cache::RECORD_SIZE;
@@ -173,6 +171,11 @@ mod stage {
         fn reset_failed_postcar_resume() -> ! {
             sb::IntelSunrisePoint::reset_failed_resume()
         }
+    }
+
+    impl IntelRamstagePlatform for SkylakeSunrisePoint {
+        const RESUME_DISPLAY_INIT: bool = false;
+        type Cpu = fstart_arch::x86::cpu::intel::skylake::SkylakeCpuDriver;
 
         /// The PCH's devices need their assigned BARs, and its HDA the
         /// system agent's display engine for the display codec.

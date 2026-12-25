@@ -430,7 +430,7 @@ impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
     use fstart_driver_intel::bd82x6x::IntelBd82x6x;
     use fstart_driver_intel::sandybridge::IntelSandybridge;
 
@@ -441,11 +441,22 @@ mod stage {
             > = crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
+        type Northbridge = IntelSandybridge;
+        type Southbridge = IntelBd82x6x;
+        fn train_memory(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        }
+    }
+
+    impl IntelRamstagePlatform for SandybridgeBd82x6x {
         /// The OS graphics driver restores the panel on resume (coreboot
         /// skips the modeset on the S3 path).
         const RESUME_DISPLAY_INIT: bool = false;
-        type Northbridge = IntelSandybridge;
-        type Southbridge = IntelBd82x6x;
         type Cpu = fstart_arch::x86::cpu::intel::model_206ax::Model206axCpuDriver;
         fn cpu_driver(
             microcode: Option<&'static [u8]>,

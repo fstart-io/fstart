@@ -129,6 +129,8 @@ pub mod legacy_cpu;
 pub mod pineview;
 pub mod sandybridge;
 pub mod skylake;
+#[cfg(target_arch = "x86_64")]
+pub mod skylake_sp;
 
 /// Shared IGD display bring-up types used by board display policy.
 pub use fstart_driver_intel::igd;
@@ -181,15 +183,6 @@ pub trait IntelEarlyPlatform:
         >,
     >
 {
-    /// Re-run native display init (modeset + OpRegion) on the S3 resume path.
-    /// Chipsets whose OS display driver restores the screen leave this false
-    /// so resume skips the modeset flicker.
-    const RESUME_DISPLAY_INIT: bool;
-    /// Haswell loads microcode a second time after SMBASE relocation, before
-    /// general model setup. Older CPUs enable alternative SMRR during setup.
-    const RELOCATE_BEFORE_CPU_INIT: bool = false;
-    /// GSI0, rather than LAPIC LINT0, delivers the 8259 output.
-    const IOAPIC_VIRTUAL_WIRE: bool = false;
     /// Reset from postcar, where chipset objects have not been constructed.
     fn reset_failed_postcar_resume() -> ! {
         fstart_arch::x86::boot::system_reset(true)
@@ -222,32 +215,17 @@ pub trait IntelEarlyPlatform:
     -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
         None
     }
-    type Northbridge: IntelNorthbridgeDriver
-        + fstart_arch::x86::cpu::intel::smm::SmramControl
-        + NorthbridgeAcpi<Self::Northbridge>;
-    type Southbridge: IntelSouthbridgeDriver
-        + fstart_arch::x86::cpu::intel::smm::SmiControl
-        + SouthbridgeAcpi<Self::Southbridge>;
-    /// Train DRAM, or replay `cached`: the northbridge's
-    /// [`MemoryInit`](fstart_core::services::MemoryInit) from the SPDs on the
-    /// southbridge's SMBus. A platform whose memory controller needs more of
-    /// its southbridge than the SMBus overrides this.
+    type Northbridge: IntelNorthbridgeDriver;
+    type Southbridge: IntelSouthbridgeDriver;
+    /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
+    /// A chipset that trains from the SPDs on the southbridge's SMBus calls
+    /// [`train_from_spds`].
     fn train_memory(
         northbridge: &mut Self::Northbridge,
         southbridge: &mut Self::Southbridge,
         cached: Option<&[u8]>,
         capture: &mut [u8],
-    ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-        use fstart_core::services::{MemoryInit, ServiceError};
-        let smbus = southbridge
-            .smbus_mut()
-            .ok_or(ServiceError::NotInitialized)?;
-        northbridge.bring_up(fstart_driver_intel::SpdTraining {
-            smbus,
-            cached,
-            capture,
-        })
-    }
+    ) -> Result<Option<usize>, fstart_core::services::ServiceError>;
     /// The SPI controller the memory cache and the flash console write
     /// through. A PCH whose SPI controller is its own PCI function
     /// overrides this.
@@ -262,6 +240,28 @@ pub trait IntelEarlyPlatform:
         // SAFETY: the caller's contract.
         unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(extent) }
     }
+}
+
+/// What the ramstage needs of a platform on top of the stages before it: its
+/// devices, CPUs, SMM and ACPI tables.
+#[cfg(feature = "bundle")]
+pub trait IntelRamstagePlatform:
+    IntelEarlyPlatform<
+        Northbridge: fstart_arch::x86::cpu::intel::smm::SmramControl
+                         + NorthbridgeAcpi<<Self as IntelEarlyPlatform>::Northbridge>,
+        Southbridge: fstart_arch::x86::cpu::intel::smm::SmiControl
+                         + SouthbridgeAcpi<<Self as IntelEarlyPlatform>::Southbridge>,
+    >
+{
+    /// Re-run native display init (modeset + OpRegion) on the S3 resume path.
+    /// Chipsets whose OS display driver restores the screen leave this false
+    /// so resume skips the modeset flicker.
+    const RESUME_DISPLAY_INIT: bool;
+    /// Haswell loads microcode a second time after SMBASE relocation, before
+    /// general model setup. Older CPUs enable alternative SMRR during setup.
+    const RELOCATE_BEFORE_CPU_INIT: bool = false;
+    /// GSI0, rather than LAPIC LINT0, delivers the 8259 output.
+    const IOAPIC_VIRTUAL_WIRE: bool = false;
     /// Initialize the chipset's devices once PCI allocation placed their
     /// BARs. A platform whose southbridge devices need the northbridge's
     /// (HDA's display codec) overrides this.
@@ -283,6 +283,33 @@ pub trait IntelEarlyPlatform:
         northbridge: &Self::Northbridge,
         southbridge: &Self::Southbridge,
     ) -> Self::Cpu;
+}
+
+/// [`IntelEarlyPlatform::train_memory`] of a northbridge that trains from the
+/// SPDs on the southbridge's SMBus
+/// ([`MemoryInit`](fstart_core::services::MemoryInit)).
+#[cfg(feature = "bundle")]
+pub(crate) fn train_from_spds<N, S>(
+    northbridge: &mut N,
+    southbridge: &mut S,
+    cached: Option<&[u8]>,
+    capture: &mut [u8],
+) -> Result<Option<usize>, fstart_core::services::ServiceError>
+where
+    N: for<'a> fstart_core::services::MemoryInit<
+            Input<'a> = fstart_driver_intel::SpdTraining<'a>,
+            Output = Option<usize>,
+        >,
+    S: IntelSouthbridgeDriver,
+{
+    let smbus = southbridge
+        .smbus_mut()
+        .ok_or(fstart_core::services::ServiceError::NotInitialized)?;
+    northbridge.bring_up(fstart_driver_intel::SpdTraining {
+        smbus,
+        cached,
+        capture,
+    })
 }
 
 /// ACPI contribution required of a northbridge driver.
@@ -325,11 +352,17 @@ pub trait IntelChipsetConfig: IntelPlatformConfig {
 }
 
 /// A board on an Intel CAR platform: its hardware binding and facts. The
-/// board's stage `main`s drive [`bootblock`], [`postcar`] and [`ramstage`].
+/// board's stage `main`s drive [`bootblock`] and [`postcar`].
 #[cfg(feature = "bundle")]
 pub trait IntelBoard: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 #[cfg(feature = "bundle")]
 impl<B> IntelBoard for B where B: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
+
+/// An [`IntelBoard`] whose platform also drives the [`ramstage`].
+#[cfg(feature = "bundle")]
+pub trait IntelRamstageBoard: IntelBoardFacts<Platform: IntelRamstagePlatform> + 'static {}
+#[cfg(feature = "bundle")]
+impl<B> IntelRamstageBoard for B where B: IntelBoardFacts<Platform: IntelRamstagePlatform> + 'static {}
 
 /// FFS name of the DRAM mainstage.
 pub const RAMSTAGE_NAME: &str = "ramstage";

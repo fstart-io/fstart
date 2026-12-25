@@ -276,6 +276,7 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
         ffs_anchor_offset: built.anchor_offset,
         ffs_path: &path,
         finalized_initial: Some(&built.external_files[0]),
+        placed: &[],
         fit: Some(&resolved),
     };
     let (out, _) = create_full_flash_image(input).unwrap();
