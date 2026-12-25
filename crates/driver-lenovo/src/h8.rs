@@ -787,6 +787,9 @@ pub struct H8Config {
     /// Charge-threshold methods (`H8_HAS_BAT_THRESHOLDS_IMPL`).
     pub bat_thresholds: bool,
     pub bat_threshold_backend: H8BatteryThresholdBackend,
+    /// The EC measures the AC adapter's input power (EC RAM 0xcc/0xcd):
+    /// emit the ACPI power meter and `HKEY.PWMC`.
+    pub has_power_meter: bool,
     /// Alternative Fn-F2/Fn-F3 hotkey layout.
     pub alt_fn_f2f3_layout: bool,
     /// Extended Fn-F9..F12 hotkey layout (`EC_LENOVO_H8_EXTENDED_FN_LAYOUT`).
@@ -836,6 +839,7 @@ impl H8Config {
             bat_charge_behaviour: false,
             bat_thresholds: false,
             bat_threshold_backend: H8BatteryThresholdBackend::RegistersB0,
+            has_power_meter: false,
             alt_fn_f2f3_layout: false,
             extended_fn_layout: false,
             hkey_eisaid,

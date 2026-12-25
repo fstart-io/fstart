@@ -156,6 +156,9 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(
         });
         lpc.extend(threshold_interface_aml());
     }
+    if cfg.has_power_meter {
+        lpc.extend(power_meter_aml());
+    }
 
     let mut out = root_helpers_aml(cfg);
     out.extend_from_slice(brightness_hooks);
@@ -1113,6 +1116,62 @@ fn thermal_zone_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     aml
 }
 
+/// ACPI power meter for the AC adapter's input power, and `HKEY.PWMC`, by
+/// which Lenovo's Windows driver learns that the EC measures it.
+///
+/// The EC averages over a fixed 2 s and reports units of 100 mW, high byte
+/// first.
+fn power_meter_aml() -> Vec<u8> {
+    acpi_dsl! {
+        Scope("EC__") {
+            Field("ERAM", ByteAcc, NoLock, Preserve) {
+                Offset(0xCC),
+                ACPH, 8,
+                ACPL, 8,
+            }
+            Device("PWRM") {
+                Name("_HID", "ACPI000D");
+                Name("_UID", 0u32);
+                Name("_PMC", Package(
+                    1u32,       // Measures, without limits or trip points.
+                    0u32,       // Unit: mW.
+                    0u32,       // Input power.
+                    80000u32,   // Accuracy: 80 %, in 0.001 %.
+                    1000u32,    // Sampling time, ms.
+                    2000u32,    // Minimum averaging interval, ms.
+                    2000u32,    // Maximum averaging interval, ms.
+                    0u32,       // Hysteresis margin.
+                    0u32,       // The hardware limit is fixed.
+                    0u32,       // Minimum hardware limit.
+                    0u32,       // Maximum hardware limit.
+                    "AC adapter",
+                    "",
+                    "H8 EC",
+                ));
+                Name("_PMD", Package(#{const "\\_SB_"}));
+                Method("_PMM", 0, Serialized) {
+                    If (HPAC == 0u32) { Return(0u32); }
+                    Local0 = ACPH;
+                    Local1 = ACPL;
+                    // The EC updated the word between the two reads.
+                    Local2 = ACPH;
+                    If (Local0 != Local2) { Local1 = ACPL; }
+                    Return(((Local2 << 8u32) | Local1) * 100u32);
+                }
+                Method("_GAI", 0, NotSerialized) { Return(2000u32); }
+                Method("_PAI", 1, NotSerialized) {
+                    If (Arg0 == 2000u32) { Return(0u32); }
+                    Return(1u32);
+                }
+            }
+        }
+        Scope("EC__.HKEY") {
+            Method("PWMC", 0, NotSerialized) { Return(1u32); }
+        }
+    }
+    .into()
+}
+
 /// `\_SI._SST` system status indicator (coreboot `systemstatus.asl`).
 fn si_status_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     if cfg.has_led_logo {
@@ -1728,6 +1787,87 @@ mod tests {
         }
     }
 
+    /// Run `\_SB_.PCI0.LPCB.EC__.TEST` from `check` in the H8 DSDT of `cfg`;
+    /// it returns 0 or the number of the step that failed. ACPICA backs the EC
+    /// address space with memory.
+    fn run_check(name: &str, cfg: &H8Config, check: &[u8]) {
+        let mut aml: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
+        }
+        .into();
+        aml.extend(dsdt_aml::<TestNamespace>(cfg));
+        aml.extend_from_slice(check);
+        let dir = env::temp_dir().join(std::format!("fstart-h8-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("dsdt.aml"),
+            fstart_acpi::platform::build_dsdt(&aml),
+        )
+        .unwrap();
+        let result = acpiexec(&dir, "execute \\_SB.PCI0.LPCB.EC.TEST");
+        fs::remove_dir_all(dir).unwrap();
+        let Some(result) = result else { return };
+        let text = std::format!(
+            "{}{}",
+            std::string::String::from_utf8_lossy(&result.stdout),
+            std::string::String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            result.status.success() && !text.contains("AE_") && !text.contains("ACPI Error"),
+            "{text}"
+        );
+        assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
+    }
+
+    fn plain_config() -> H8Config {
+        use crate::{ec::EcPorts, h8::H8Resources};
+        H8Config::new(
+            H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
+            0x11,
+            0x1d,
+            "IBM0068",
+        )
+    }
+
+    #[test]
+    fn power_meter_reports_the_adapter_power() {
+        let has = |aml: &[u8], name: &[u8]| aml.windows(name.len()).any(|w| w == name);
+        let without = dsdt_aml::<TestNamespace>(&plain_config());
+        assert!(!has(&without, b"ACPI000D") && !has(&without, b"PWMC"));
+
+        let cfg = H8Config {
+            has_power_meter: true,
+            ..plain_config()
+        };
+        let check: Vec<u8> = acpi_dsl! {
+            Scope("\\_SB_.PCI0.LPCB.EC__") {
+                Method("TEST", 0, Serialized) {
+                    ACPH = 0x01u32;
+                    ACPL = 0x68u32;
+                    HPAC = 0u32;
+                    Local0 = ^PWRM._PMM();
+                    If (Local0 != 0u32) { Return(1u32); }
+                    HPAC = 1u32;
+                    Local0 = ^PWRM._PMM();
+                    If (Local0 != 36000u32) { Return(2u32); }
+                    Local0 = ^PWRM._GAI();
+                    If (Local0 != 2000u32) { Return(7u32); }
+                    Local0 = ^PWRM._PAI(2000u32);
+                    If (Local0 != 0u32) { Return(3u32); }
+                    Local0 = ^PWRM._PAI(1000u32);
+                    If (Local0 == 0u32) { Return(4u32); }
+                    // Linux rejects any other length.
+                    If (SizeOf(^PWRM._PMC) != 14u32) { Return(5u32); }
+                    Local0 = ^HKEY.PWMC();
+                    If (Local0 != 1u32) { Return(6u32); }
+                    Return(0u32);
+                }
+            }
+        }
+        .into();
+        run_check("power-meter", &cfg, &check);
+    }
+
     #[test]
     fn extended_fn_layout_reports_rhkx_codes() {
         use crate::{ec::EcPorts, h8::H8Resources};
@@ -1741,11 +1881,6 @@ mod tests {
                 "LEN0268",
             )
         };
-        let mut aml: Vec<u8> = acpi_dsl! {
-            Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
-        }
-        .into();
-        aml.extend(dsdt_aml::<TestNamespace>(&cfg));
         let check: Vec<u8> = acpi_dsl! {
             Scope("\\_SB_.PCI0.LPCB.EC__") {
                 Method("TEST", 0, Serialized) {
@@ -1767,30 +1902,7 @@ mod tests {
             }
         }
         .into();
-        aml.extend(check);
-        let dir =
-            env::temp_dir().join(std::format!("fstart-h8-extended-fn-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("dsdt.aml"),
-            fstart_acpi::platform::build_dsdt(&aml),
-        )
-        .unwrap();
-        let Some(result) = acpiexec(&dir, "execute \\_SB.PCI0.LPCB.EC.TEST") else {
-            fs::remove_dir_all(dir).unwrap();
-            return;
-        };
-        let text = std::format!(
-            "{}{}",
-            std::string::String::from_utf8_lossy(&result.stdout),
-            std::string::String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(
-            result.status.success() && !text.contains("AE_") && !text.contains("ACPI Error"),
-            "{text}"
-        );
-        assert!(text.contains("[Integer] = 0000000000000000"), "{text}");
-        fs::remove_dir_all(dir).unwrap();
+        run_check("extended-fn", &cfg, &check);
     }
 
     #[test]
