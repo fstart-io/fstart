@@ -3,6 +3,7 @@
 //! Wiring from coreboot's `mainboard/ocp/tiogapass`.
 #![no_std]
 
+pub mod acpi;
 mod gpio;
 
 use fstart_core::{
@@ -16,7 +17,7 @@ use fstart_driver_intel::{
         iio::{IioPort, PchPort},
     },
     southbridge::lpc::LpcGenericIoDecode,
-    sunrise_point::lpc,
+    sunrise_point::{lpc, pmc::AfterPowerLoss},
 };
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 use fstart_platform_intel::{
@@ -77,6 +78,8 @@ static NORTHBRIDGE: skylake_sp::Config = skylake_sp::Config {
         IioPort::new(3, b'D', true),
     ],
     pch_ports: &[PchPort::new(0), PchPort::new(4), PchPort::new(5)],
+    // The single-sided board; the double-sided one has two.
+    dimms_per_channel: 1,
 };
 
 static SOUTHBRIDGE: lewisburg::Config = lewisburg::Config {
@@ -94,12 +97,17 @@ static SOUTHBRIDGE: lewisburg::Config = lewisburg::Config {
         generic_memory: None,
     },
     pads: gpio::PADS,
+    after_power_loss: AfterPowerLoss::On,
 };
 
 static PLATFORM: Config = Config {
     northbridge: &NORTHBRIDGE,
     southbridge: &SOUTHBRIDGE,
     max_cpus: 80,
+    memory_slots: &[
+        "DIMM A0", "DIMM A1", "DIMM A2", "DIMM A3", "DIMM A4", "DIMM A5", //
+        "DIMM B0", "DIMM B1", "DIMM B2", "DIMM B3", "DIMM B4", "DIMM B5",
+    ],
 };
 
 impl IntelBoardFacts for Board {

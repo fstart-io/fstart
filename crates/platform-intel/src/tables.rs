@@ -312,7 +312,9 @@ pub struct SmbiosRuntime<'a> {
     /// Flash chip capacity in bytes.
     pub rom_size: u32,
     /// Raminit's DRAM inventory, when the chipset publishes one.
-    pub memory: Option<&'a fstart_core::memory_info::MemoryInfo>,
+    pub memory: Option<fstart_core::memory_info::MemoryArray<'a>>,
+    /// The board's names of the memory slots; without them they are numbered.
+    pub memory_slots: &'a [&'a str],
     /// Enumerated PCI hierarchy; root-bus functions are onboard devices.
     pub pci: Option<&'a fstart_pci::PciEcam>,
     /// What the board attaches to the root ports, by function: entry `n`
@@ -351,17 +353,18 @@ fn processor_family(brand: &str) -> u16 {
         .map_or(0x02, |(_, family)| *family)
 }
 
-/// The executing CPU package: Type 4 with its Type 7 caches.
-fn package(
-    cpu: &fstart_arch::x86::boot::cpuid::ProcessorSnapshot,
-) -> fstart_acpi::smbios::Package<'_> {
+/// A CPU package like the executing one: Type 4 with its Type 7 caches, of
+/// all its threads or, without `apic_ids`, of one core.
+fn package<'a>(
+    cpu: &'a fstart_arch::x86::boot::cpuid::ProcessorSnapshot,
+    apic_ids: &'a [u32],
+) -> fstart_acpi::smbios::Package<'a> {
     let (cores, enabled_cores, threads) = runtime_processor_counts();
     let clock = fstart_arch::x86::bus_clock();
     let max_speed_mhz = clock.map_or(0, |clock| clock.max_core_mhz() as u16);
     fstart_acpi::smbios::Package {
         cpu,
-        // The cache sizes of one core.
-        apic_ids: &[],
+        apic_ids,
         cores,
         enabled_cores,
         threads,
@@ -386,14 +389,18 @@ fn dram_ranges(total: u64, high_end: u64) -> impl Iterator<Item = (u64, u64)> {
 /// Types 16, 17 and 19 from raminit's slot inventory.
 fn add_memory(
     tables: &mut fstart_acpi::smbios::Builder,
-    memory: &fstart_core::memory_info::MemoryInfo,
+    memory: fstart_core::memory_info::MemoryArray<'_>,
+    slots: &[&str],
     e820: &[fstart_core::services::memory_detect::E820Entry],
 ) {
     use alloc::format;
-    let devices = memory.devices();
-    tables.memory_array(u64::from(memory.max_capacity_mib.get()) * 1024, memory.ecc);
-    for device in devices {
-        let locator = format!("Channel-{}-DIMM-{}", device.channel, device.slot);
+    let devices = memory.devices;
+    tables.memory_array(u64::from(memory.max_capacity_mib) * 1024, memory.ecc);
+    for (index, device) in devices.iter().enumerate() {
+        let locator = match slots.get(index) {
+            Some(name) => (*name).into(),
+            None => format!("Channel-{}-DIMM-{}", device.channel, device.slot),
+        };
         let bank_locator = format!("BANK {}", device.channel);
         tables.dimm(device, &locator, &bank_locator);
     }
@@ -463,11 +470,24 @@ pub fn prepare_smbios(
         runtime.rom_size,
         cfg!(feature = "payload-uefi-basic"),
     );
-    for socket in 0..desc.processor_sockets.len() {
-        tables.package(socket as u8, package(&cpu));
+    let sockets: Vec<Vec<u32>> = match desc.processor_sockets.len() {
+        one @ 0..=1 => alloc::vec![Vec::new(); one],
+        many => (0..many as u32)
+            .map(|socket| {
+                fstart_arch::x86::mp::online_apic_ids()
+                    .filter(|id| fstart_arch::x86::cpu::intel::skylake::package_of(*id) == socket)
+                    .collect()
+            })
+            .collect(),
+    };
+    for (socket, apic_ids) in (0u8..).zip(&sockets) {
+        // An empty socket of several has no processor to describe.
+        if sockets.len() == 1 || !apic_ids.is_empty() {
+            tables.package(socket, package(&cpu, apic_ids));
+        }
     }
     match runtime.memory {
-        Some(memory) => add_memory(&mut tables, memory, entries),
+        Some(memory) => add_memory(&mut tables, memory, runtime.memory_slots, entries),
         // Without an inventory only the capacity is known; e820 holes make
         // `0..total_ram` no address map, so Types 17/19 are omitted.
         None if total_ram != 0 => {

@@ -7,7 +7,8 @@ license.workspace = true
 
 [features]
 # Room for the functions of two Xeon Scalable sockets. The allocator then takes
-# 216 KiB of stack.
+# 216 KiB of stack, and more while it places them. Every Intel platform asks for
+# it: their ramstages have 4 MiB.
 many-functions = []
 
 [dependencies]

@@ -62,8 +62,12 @@ fn length(first: u64, last: u64) -> u64 {
     if first < last { last - first + 1 } else { 0 }
 }
 
+/// The stacks with the uncore: the Ubox, the mesh with the power control
+/// unit, and the memory controllers.
+const UNCORE_STACKS: core::ops::Range<u8> = 0..3;
+
 /// The stacks with buses behind them, by socket. `None` when the block is
-/// truncated or has none.
+/// truncated, has none, or lacks one of a socket's [`UNCORE_STACKS`].
 pub fn stacks(data: &[u8]) -> Option<IioStacks> {
     let (platform, _) = Platform::ref_from_prefix(data).ok()?;
     let mut found = IioStacks::new();
@@ -90,7 +94,16 @@ pub fn stacks(data: &[u8]) -> Option<IioStacks> {
                 .ok()?;
         }
     }
-    (!found.is_empty()).then_some(found)
+    // Socket `n` is the `n`th, so no two records can pass for one.
+    let complete = (0..)
+        .zip(platform.sockets.iter().filter(|socket| socket.valid != 0))
+        .all(|(id, socket)| {
+            socket.id == id
+                && UNCORE_STACKS.into_iter().all(|index| {
+                    (found.iter()).any(|stack| (stack.socket, stack.index) == (id, index))
+                })
+        });
+    (complete && !found.is_empty()).then_some(found)
 }
 
 #[cfg(test)]
@@ -99,6 +112,19 @@ mod tests {
 
     /// The block's start on a Tioga Pass, up to the end of the sockets' I/O.
     const TIOGA_PASS: &[u8; 848] = include_bytes!("testdata/tiogapass-uds.bin");
+
+    #[test]
+    fn a_socket_without_its_uncore_is_refused() {
+        /// Where the second socket's record and its first stack's buses are.
+        const SECOND: usize = 158 + size_of::<Socket>();
+        const BUSES: usize = SECOND + 40 + 1;
+        let mut block = *TIOGA_PASS;
+        block[BUSES..BUSES + 2].fill(0);
+        assert!(stacks(&block).is_none());
+        // Nor does the first socket's stand in for it.
+        block[SECOND + 1] = 0;
+        assert!(stacks(&block).is_none());
+    }
 
     #[test]
     fn every_stack_is_a_root_bridge_with_its_own_space() {
@@ -113,7 +139,7 @@ mod tests {
             (1, 2),
             (1, 3)
         ]));
-        // What Linux lists under coreboot for the second root bridge.
+        // What Linux lists for the second root bridge.
         assert_eq!(
             stacks[1],
             IioStack {

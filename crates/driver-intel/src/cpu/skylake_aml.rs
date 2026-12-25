@@ -125,31 +125,38 @@ const fn irtl_latency(limit: u32) -> u16 {
     ((1024 * limit) / 1000) as u16
 }
 
+/// A C-state of ACPI type `kind` that `MWAIT` with `hint` enters, coordinated
+/// by the hardware.
+pub(crate) fn mwait_state(kind: u8, hint: u8, latency_us: u16, milliwatts: u32) -> PowerState {
+    PowerState {
+        // FFixedHW: width = vendor 1 (Intel), offset = class 2 (MWAIT), access
+        // size = hardware coordination.
+        register: GAS::new(
+            AddressSpace::FunctionalFixedHardware,
+            1,
+            2,
+            AccessSize::ByteAccess,
+            hint.into(),
+        ),
+        kind,
+        latency_us,
+        milliwatts,
+    }
+}
+
 /// Skylake `cstate_set_non_s0ix`: C1E, C3, C8 as ACPI C1-C3 (`cstate_map`
 /// latencies and `C*_POWER`), MWAIT hints with hardware coordination.
 #[must_use]
 pub fn cstates() -> Vec<PowerState> {
-    const HW_COORD: AccessSize = AccessSize::ByteAccess; // ACPI_FFIXEDHW_FLAG_HW_COORD
     let states: [(u16, u32, u8); 3] = [
         (0, 1000, 0x01),                 // C1E
         (irtl_latency(0x4e), 500, 0x10), // C3, latency control 0
         (irtl_latency(0xfa), 200, 0x40), // C8, latency control 3
     ];
-    states
-        .into_iter()
-        .enumerate()
-        .map(|(index, (latency_us, milliwatts, hint))| PowerState {
-            // FFixedHW: width = vendor 1 (Intel), offset = class 2 (MWAIT).
-            register: GAS::new(
-                AddressSpace::FunctionalFixedHardware,
-                1,
-                2,
-                HW_COORD,
-                u64::from(hint),
-            ),
-            kind: index as u8 + 1,
-            latency_us,
-            milliwatts,
+    (1..)
+        .zip(states)
+        .map(|(kind, (latency_us, milliwatts, hint))| {
+            mwait_state(kind, hint, latency_us, milliwatts)
         })
         .collect()
 }
@@ -197,10 +204,10 @@ pub fn cppc_entries() -> Vec<CpcEntry> {
     ]
 }
 
-/// The processor devices, `PPKG` and `CNOT` for `logical_cpus` threads of
-/// one package.
+/// The processor devices, `PPKG` and `CNOT` for `logical_cpus` threads, which
+/// have the same `cstates`.
 #[must_use]
-pub fn cpu_devices_aml(logical_cpus: usize, limits: &Limits) -> Vec<u8> {
+pub fn cpu_devices_aml(logical_cpus: usize, limits: &Limits, cstates: &[PowerState]) -> Vec<u8> {
     let ffh = GAS::new(
         AddressSpace::FunctionalFixedHardware,
         0,
@@ -208,7 +215,6 @@ pub fn cpu_devices_aml(logical_cpus: usize, limits: &Limits) -> Vec<u8> {
         AccessSize::Undefined,
         0,
     );
-    let cstates = cstates();
     let pstates = if limits.eist {
         pstates(limits)
     } else {
@@ -231,7 +237,7 @@ pub fn cpu_devices_aml(logical_cpus: usize, limits: &Limits) -> Vec<u8> {
                 coordination: Coordination::HwAll,
                 processors: 1,
             }),
-            cstates: &cstates,
+            cstates,
         }
         .aml();
         if let Some(cppc) = &cppc {
@@ -304,7 +310,7 @@ mod tests {
 
     #[test]
     fn processor_devices_carry_every_object() {
-        let aml = cpu_devices_aml(4, &I5_6500T);
+        let aml = cpu_devices_aml(4, &I5_6500T, &cstates());
         let count = |name: &[u8]| aml.windows(name.len()).filter(|w| *w == name).count();
         for name in [&b"_PSS"[..], b"_PSD", b"_PCT", b"_PPC", b"_CST", b"_CPC"] {
             assert_eq!(count(name), 4, "{name:?}");
@@ -318,6 +324,7 @@ mod tests {
                 hwp: false,
                 ..I5_6500T
             },
+            &cstates(),
         );
         let count = |name: &[u8]| no_eist.windows(name.len()).filter(|w| *w == name).count();
         assert_eq!((count(b"_PSS"), count(b"_CPC"), count(b"_CST")), (0, 0, 2));

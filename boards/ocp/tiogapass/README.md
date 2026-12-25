@@ -1,10 +1,11 @@
 # OCP Tioga Pass
 
 Experimental: two Skylake-SP sockets with a C621 PCH and an AST2500 BMC, on
-Intel's FSP. The bootblock runs FSP-T and FSP-M, which train both sockets'
-memory. The ramstage runs FSP-S and gives the PCI devices behind all eight root
-bridges their resources. It stops there: the other processors, SMM and ACPI are
-not implemented, so it boots no payload.
+Intel's FSP. It boots Linux from flash, and that Linux boots others with kexec.
+
+Memory is not patrol-scrubbed. The slot behind the second socket is untested,
+and its root port stays hidden while it is empty: the FSP takes no lane layout
+for that socket. Of the payloads, only Linux has been booted.
 
 ```sh
 cargo fbuild assemble --board ocp-tiogapass --blobs DIR

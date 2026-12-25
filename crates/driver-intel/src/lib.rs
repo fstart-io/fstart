@@ -69,6 +69,24 @@ pub struct SpdTraining<'a> {
     pub capture: &'a mut [u8],
 }
 
+/// The memory slots of a system, as [`fstart_core::memory_info::MemoryArray`].
+pub struct MemoryInventory {
+    pub max_capacity_mib: u32,
+    pub ecc: u8,
+    pub devices: alloc::vec::Vec<fstart_core::memory_info::MemoryDevice>,
+}
+
+impl MemoryInventory {
+    #[must_use]
+    pub fn array(&self) -> fstart_core::memory_info::MemoryArray<'_> {
+        fstart_core::memory_info::MemoryArray {
+            max_capacity_mib: self.max_capacity_mib,
+            ecc: self.ecc,
+            devices: &self.devices,
+        }
+    }
+}
+
 /// Intel northbridge contract consumed by Intel platform flows. The platform
 /// starts memory bring-up, since what that takes differs: the SPDs and a
 /// training cache ([`SpdTraining`]) or an FSP.
@@ -79,6 +97,11 @@ pub trait IntelNorthbridgeDriver:
     /// ACPI name of the PCI root below `\_SB`, coreboot's northbridge
     /// `acpi_name()` for its domain.
     const ACPI_PCI_ROOT_NAME: &'static str;
+    /// The name of root bridge `index` of [`Self::pci_roots`].
+    fn acpi_pci_root_name(index: usize) -> &'static str {
+        assert!(index == 0, "one root bridge");
+        Self::ACPI_PCI_ROOT_NAME
+    }
     /// ACPI name of the integrated graphics device on that root.
     const ACPI_IGD_NAME: &'static str;
 
@@ -94,6 +117,11 @@ pub trait IntelNorthbridgeDriver:
         Ok(alloc::vec![self.pci_root()?])
     }
 
+    /// The I/O APICs besides the southbridge's.
+    fn io_apics(&self) -> alloc::vec::Vec<fstart_acpi::platform::x86::IoApicConfig> {
+        alloc::vec::Vec::new()
+    }
+
     /// After memory init: what the driver of the ramstage needs to know of
     /// it and cannot read from the hardware.
     fn memory_handoff(&self) -> Option<u64> {
@@ -101,7 +129,14 @@ pub trait IntelNorthbridgeDriver:
     }
     /// In the ramstage, before memory is detected: the [`Self::memory_handoff`]
     /// of the bootblock's driver.
-    fn adopt_memory(&mut self, _handoff: u64) -> Result<(), fstart_core::services::ServiceError> {
+    ///
+    /// # Safety
+    /// `_handoff` must be what the same platform's driver returned earlier in
+    /// this boot, and what it refers to must still be in place.
+    unsafe fn adopt_memory(
+        &mut self,
+        _handoff: u64,
+    ) -> Result<(), fstart_core::services::ServiceError> {
         Ok(())
     }
 
@@ -146,6 +181,11 @@ pub trait IntelNorthbridgeDriver:
     }
     /// Installed-DRAM inventory from the last successful DRAM init, for SMBIOS.
     fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+        None
+    }
+    /// The DRAM inventory in the ramstage, of a chipset that does not hand
+    /// [`Self::memory_info`] on from its DRAM init.
+    fn memory_inventory(&self) -> Option<MemoryInventory> {
         None
     }
     /// Advertise S3 only after both training persistence and retained stage

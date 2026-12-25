@@ -43,7 +43,9 @@ pub(crate) fn hand_off(
     let entry = store
         .find(tag::MEMORY_HANDOFF)
         .map_or_else(|| store.add(tag::MEMORY_HANDOFF, 8, 3), Ok)
-        .map_err(|_| ServiceError::InvalidParam)?;
+        .ok()
+        .filter(|entry| entry.len() == size_of::<u64>())
+        .ok_or(ServiceError::InvalidParam)?;
     // SAFETY: a store entry owned by the hand-off.
     unsafe { store.bytes_mut(&entry) }.copy_from_slice(&handoff.to_le_bytes());
     Ok(())
@@ -60,5 +62,7 @@ pub(crate) fn adopt(
     // SAFETY: the entry holds what the bootblock wrote.
     let handoff = <[u8; 8]>::try_from(&*unsafe { store.bytes_mut(&entry) })
         .map_err(|_| ServiceError::InvalidParam)?;
-    northbridge.adopt_memory(u64::from_le_bytes(handoff))
+    // SAFETY: the bootblock of this image wrote the entry from its driver's
+    // `memory_handoff`, and memory kept its content since.
+    unsafe { northbridge.adopt_memory(u64::from_le_bytes(handoff)) }
 }

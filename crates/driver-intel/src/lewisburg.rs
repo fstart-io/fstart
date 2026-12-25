@@ -1,28 +1,47 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Lewisburg (C620) PCH before memory init. It is a Sunrise Point-H
-//! derivative and shares that PCH's sideband, LPC, PMC and TCO blocks; the
-//! FSP does the rest of its silicon setup.
+//! The Lewisburg (C620) PCH. It is a Sunrise Point-H derivative and shares
+//! that PCH's sideband, LPC, interrupt, PMC, SMI and TCO blocks; the FSP does
+//! the rest of its silicon setup.
 //!
 //! Reference: coreboot `soc/intel/xeon_sp/lbg` and its bootblock.
 
+mod acpi;
+
 use crate::{
     IntelSouthbridgeDriver,
+    skylake::early_sa::EcamConfig,
     southbridge::{IoBlock, lpc::LpcGenericIoDecode, smbus::I801SmBus},
     sunrise_point::{
         dmi, early,
         gpio::{Family, Gpio, PadConfig},
+        irq,
         lpc::{self, DecodeConfig},
         pcr::{self, Pcr},
-        pmc, tco,
+        pmc::{self, AfterPowerLoss},
+        smi, tco,
     },
 };
+use fstart_arch::x86::cpu::intel::smm::SmiControl;
 use fstart_core::services::ServiceError;
 use fstart_fsp::Reset;
-use fstart_pci::{PCI_COMMAND_BITS, PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice};
-use tock_registers::interfaces::ReadWriteable;
+use fstart_pci::{
+    PCI_COMMAND_BITS, PciEcam, PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice,
+};
+use tock_registers::interfaces::{ReadWriteable, Readable};
 
 /// Where the FSP expects the ACPI registers.
-pub const ACPI_BASE: u16 = 0x500;
+pub const ACPI_BASE: u16 = pmc::LEWISBURG_ACPI_BASE;
+
+/// The I/O APIC's ID and pins. It can have more, but the I/O stacks' GSIs
+/// start after these.
+pub const IOAPIC_ID: u8 = 0;
+const IOAPIC_PINS: u16 = 24;
+
+/// The interrupts of the legacy blocks; the FSP routes the devices'.
+const INTERRUPTS: irq::Policy = irq::Policy::NATIVE;
+
+/// Offset 0xe1 (8-bit) of the sideband bridge: hides its configuration space.
+const P2SB_HIDE: u16 = 0xe1;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -30,11 +49,15 @@ pub struct Config {
     /// The board's pads, set before the FSP runs. Without them FSP-M
     /// initializes only the first socket (seen on a Tioga Pass).
     pub pads: &'static [PadConfig],
+    pub after_power_loss: AfterPowerLoss,
 }
 
 pub struct Lewisburg {
     config: &'static Config,
     pcr: Pcr,
+    /// Bound after PCI is enumerated.
+    smi: Option<smi::Controller>,
+    interrupts: acpi::Interrupts,
 }
 
 /// Log which step failed; the flow only learns that one did.
@@ -73,6 +96,85 @@ impl Lewisburg {
     }
 }
 
+impl Lewisburg {
+    /// Set up the interrupt controllers and legacy blocks an OS expects, after
+    /// `pci` got its resources.
+    pub fn initialize(&mut self, pci: &PciEcam) -> Result<(), ServiceError> {
+        let p2sb = Self::function(1);
+        // The FSP hid the bridge; its registers stay writable.
+        p2sb.write8(P2SB_HIDE, 0);
+        let result = self.interrupt_controllers(&p2sb, pci);
+        p2sb.write8(P2SB_HIDE, 1);
+        result?;
+        self.interrupts = acpi::Interrupts::capture(pci);
+
+        // SAFETY: the BSP owns the PMC's configuration space.
+        let lost = unsafe { Self::function(2).register::<u32, pmc::GenPmconB::Register>(0xa4) }
+            .is_set(pmc::GenPmconB::RTC_BATTERY_DEAD);
+        fstart_driver_rtc::init_clock("Lewisburg", lost);
+        // SAFETY: the BSP owns the PCH, and SMIs are not in use yet.
+        let smi = unsafe {
+            smi::Controller::bind(
+                Family::Lewisburg,
+                EcamConfig {
+                    base: fstart_pci::ecam::base() as u64,
+                    buses: 256,
+                },
+                ACPI_BASE,
+                tco::BASE,
+                self.config.after_power_loss,
+                0,
+            )
+        }?;
+        self.smi = Some(smi);
+        Ok(())
+    }
+
+    fn interrupt_controllers(&self, p2sb: &EcamDevice, pci: &PciEcam) -> Result<(), ServiceError> {
+        step("requester IDs", pcr::configure_vtd_originators(p2sb))?;
+        // SAFETY: the BSP owns the interrupt controllers, with interrupts off
+        // and the other processors not started.
+        step("I/O APIC", unsafe {
+            irq::initialize_ioapic(&self.pcr, p2sb, IOAPIC_ID, IOAPIC_PINS)
+        })?;
+        step(
+            "PIC routing",
+            irq::assign_pic_lines(&self.pcr, pci, INTERRUPTS),
+        )?;
+        // SAFETY: as above, after the I/O APIC.
+        step("PIC", unsafe { lpc::initialize_pic() })
+    }
+
+    fn smi_controller(&self) -> &smi::Controller {
+        self.smi
+            .as_ref()
+            .expect("SMM is installed after the PCH is initialized")
+    }
+}
+
+impl SmiControl for Lewisburg {
+    type EnableState = smi::EnableState;
+    type HandlerConfig = smi::Config;
+
+    fn smm_handler_config(&self) -> smi::Config {
+        self.smi_controller().smm_handler_config()
+    }
+    fn set_acpi_mode(&self, enabled: bool) {
+        self.smi_controller().set_acpi_mode(enabled);
+    }
+    fn quiesce_for_relocation(&self, clear_wake_status: bool) -> smi::EnableState {
+        self.smi_controller()
+            .quiesce_for_relocation(clear_wake_status)
+    }
+    fn enable_permanent_smi(&self, previous: smi::EnableState, clear_wake_status: bool) {
+        self.smi_controller()
+            .enable_permanent_smi(previous, clear_wake_status);
+    }
+    fn lock_permanent_smi(&self) -> bool {
+        self.smi_controller().lock_permanent_smi()
+    }
+}
+
 impl IntelSouthbridgeDriver for Lewisburg {
     type Config = Config;
     type Options = ();
@@ -88,7 +190,12 @@ impl IntelSouthbridgeDriver for Lewisburg {
         // opens before anything uses it.
         let pcr = unsafe { Pcr::at(pcr::DEFAULT_BASE as usize) }
             .map_err(|_| ServiceError::InvalidParam)?;
-        Ok(Self { config, pcr })
+        Ok(Self {
+            config,
+            pcr,
+            smi: None,
+            interrupts: acpi::Interrupts::new(),
+        })
     }
 
     fn config(&self) -> &'static Config {
@@ -134,12 +241,7 @@ impl IntelSouthbridgeDriver for Lewisburg {
         )?;
         // SAFETY: the BSP owns the SMBus function and the TCO ports.
         step("TCO timer", unsafe {
-            tco::configure(
-                &Self::function(4),
-                &self.pcr,
-                false,
-                tco::BaseLock::LeaveOpen,
-            )
+            tco::configure(&Self::function(4), &self.pcr, false, tco::BaseLock::Lock)
         })
     }
 
@@ -186,6 +288,6 @@ impl IntelSouthbridgeDriver for Lewisburg {
     }
 
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
+        step("TCO lock", tco::lockdown(&Self::function(4), &self.pcr))
     }
 }

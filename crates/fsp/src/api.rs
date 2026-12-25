@@ -70,12 +70,16 @@ pub unsafe fn memory_init(
 #[repr(u32)]
 enum Phase {
     AfterPciEnumeration = 0x20,
+    ReadyToBoot = 0x40,
+    EndOfFirmware = 0xf0,
 }
 
 /// FSP-S has initialized the silicon; PCI is not enumerated yet.
 pub struct Initialized;
 /// PCI is enumerated and the FSP has been told.
 pub struct PciEnumerated;
+/// The FSP did its last work before the payload.
+pub struct ReadyToBoot;
 
 /// FSP-S after `FspSiliconInit`, in phase `S`.
 #[must_use = "the FSP must be told about every later boot phase"]
@@ -107,6 +111,20 @@ impl Silicon {
     /// Tell the FSP that PCI is enumerated, before any option ROM runs.
     pub fn pci_enumerated(self) -> Result<Silicon<PciEnumerated>, CallError> {
         self.notify(Phase::AfterPciEnumeration)
+    }
+}
+
+impl Silicon<PciEnumerated> {
+    /// The devices are set up and the payload is next.
+    pub fn ready_to_boot(self) -> Result<Silicon<ReadyToBoot>, CallError> {
+        self.notify(Phase::ReadyToBoot)
+    }
+}
+
+impl Silicon<ReadyToBoot> {
+    /// The firmware is done with the hardware: the FSP locks what is left.
+    pub fn end_of_firmware(self) -> Result<(), CallError> {
+        self.notify::<()>(Phase::EndOfFirmware).map(|_| ())
     }
 }
 

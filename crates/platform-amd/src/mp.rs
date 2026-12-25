@@ -66,7 +66,7 @@ pub fn start(
         max_cpus,
     };
     let mp = if use_sipi {
-        mp::mp_init(&config)
+        mp::mp_init(&config, true)
     } else {
         let route = ApRoute::to(mp::AP_BOOTSTRAP_ADDRESS).map_err(|_| "AP route")?;
         let mut launch = |aps: u16| {

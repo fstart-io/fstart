@@ -729,6 +729,21 @@ pub fn online_apic_ids() -> impl Iterator<Item = u32> + Clone {
     )
 }
 
+/// The number of the thread with `apic_id` in its core, from the topology
+/// leaf; 0 on a processor without one.
+#[must_use]
+pub fn thread_of(apic_id: u32) -> u32 {
+    let (shift, threads, level, _) = if super::cpuid(0).0 >= 0xb {
+        super::cpuid_count(0xb, 0)
+    } else {
+        (0, 0, 0, 0)
+    };
+    if threads & 0xffff == 0 || (level >> 8) & 0xff != 1 {
+        return 0;
+    }
+    apic_id & ((1 << (shift & 0x1f)) - 1)
+}
+
 /// Copy the SIPI trampoline, send INIT + SIPI and wait for every expected AP
 /// to check in. Zero or partial check-in is boot-fatal before barriers open.
 /// The trampoline resets the machine on a responder beyond `max_aps` before it
@@ -830,9 +845,10 @@ fn complete_ap_bringup(final_count: u16, max_aps: u16) -> Result<u16, MpError> {
 
 /// Initialize all CPUs, run CPU-model initialization, and leave APs in the
 /// scoped-work mailbox loop. Chipset SMM setup is deliberately post-MP code.
+/// Select `bsp_lint0` only on systems not routing ExtINT via GSI0.
 #[cfg(any(feature = "alloc", test))]
-pub fn mp_init(config: &MpConfig<'_>) -> Result<MpHandle, MpError> {
-    mp_init_inner(config, None, true, None)
+pub fn mp_init(config: &MpConfig<'_>, bsp_lint0: bool) -> Result<MpHandle, MpError> {
+    mp_init_inner(config, None, bsp_lint0, None)
 }
 
 /// Run a platform step with every CPU checked in and patched, before model

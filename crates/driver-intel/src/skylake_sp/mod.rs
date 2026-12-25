@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Skylake-SP: the first generation of [Xeon Scalable](crate::xeon_sp).
-//!
-//! Reference: coreboot `soc/intel/xeon_sp/skx`.
 
 mod hob;
 pub mod iio;
@@ -14,8 +12,11 @@ mod uds;
 mod upd;
 
 use crate::xeon_sp::{
-    self, CAR_BASE, CODE_REGION_BASE, CODE_REGION_LENGTH, Error, Generation, SystemMemory, XeonSp,
+    self, CAR_BASE, CODE_REGION_BASE, CODE_REGION_LENGTH, CStates, Error, Generation, SystemMemory,
+    XeonSp,
 };
+use alloc::vec::Vec;
+use fstart_core::memory_info::MemoryDevice;
 use fstart_fsp::{Component, api, hob::HobList};
 use iio::{IioPort, IouLanes, PchPort};
 use upd::{fspm::FspmUpd, fsps::FspsUpd, fspt::FsptUpd};
@@ -46,6 +47,8 @@ pub struct Config {
     pub lanes: &'static [IouLanes],
     pub iio_ports: &'static [IioPort],
     pub pch_ports: &'static [PchPort],
+    /// Slots wired to each memory channel.
+    pub dimms_per_channel: u8,
 }
 
 /// The address of a table the FSP reads, or 0 for one without entries.
@@ -63,6 +66,8 @@ pub type SkylakeSp = XeonSp<Skylake>;
 impl Generation for Skylake {
     type Config = Config;
     const MEMORY_MAP_DEVICE: u8 = 5;
+    /// C1, C1E and C6.
+    const C_STATES: CStates = &[(0x00, 2, 1000), (0x01, 10, 500), (0x20, 133, 200)];
 
     fn ecam_base(config: &Config) -> u32 {
         config.ecam_base
@@ -106,6 +111,10 @@ impl Generation for Skylake {
 
     fn memory_map(data: &'static [u8]) -> Option<SystemMemory> {
         hob::parse(data)
+    }
+
+    fn memory_devices(config: &Config, data: &[u8]) -> Option<Vec<MemoryDevice>> {
+        hob::devices(data, config.dimms_per_channel.into())
     }
 
     /// The defaults fit: the options are for another PCH.

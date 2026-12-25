@@ -3,6 +3,11 @@
 //! (coreboot `vendorcode/intel/fsp/fsp2_0/skylake_sp/hob_memmap.h`).
 
 use crate::xeon_sp::{MEMORY_UNIT, MemoryRange, RESERVED, Ranges, SystemMemory, VOLATILE};
+use alloc::vec::Vec;
+use fstart_core::memory_info::{
+    FORM_FACTOR_DIMM, MEMORY_TYPE_DDR4, MemoryDevice, TYPE_DETAIL_LRDIMM, TYPE_DETAIL_REGISTERED,
+    TYPE_DETAIL_SYNCHRONOUS,
+};
 use zerocopy::{
     FromBytes, Immutable, KnownLayout, Unaligned,
     little_endian::{U16, U32},
@@ -35,6 +40,114 @@ struct Element {
     base: U32,
     size: U32,
     kind: U16,
+}
+
+const SOCKETS: usize = 2;
+const CHANNELS: usize = 6;
+const SLOTS: usize = 2;
+
+/// A module as its SPD describes it. The part number is longer than the
+/// header says (seen on a Tioga Pass).
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct Dimm {
+    present: u8,
+    _reserved1: [u8; 3],
+    ranks: u8,
+    _reserved2: u8,
+    /// SPD byte 3: 1 is an RDIMM, 4 an LRDIMM.
+    module: u8,
+    _reserved3: [u8; 9],
+    /// In units of 64 MiB.
+    size: U16,
+    _reserved4: [u8; 8],
+    /// JEP106 bank with parity, and ID.
+    vendor: [u8; 2],
+    _reserved5: [u8; 26],
+    serial: [u8; 4],
+    part: [u8; 20],
+    _reserved6: [u8; 34],
+    /// The shortest clock cycle in femtoseconds.
+    cycle: U32,
+    _reserved7: [u8; 24],
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct Channel {
+    _reserved: [u8; 191],
+    dimms: [Dimm; SLOTS],
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct Socket {
+    _reserved: [u8; 2075],
+    channels: [Channel; CHANNELS],
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct Map {
+    header: Header,
+    _elements: [Element; SOCKETS * 24],
+    _reserved: [u8; 982],
+    sockets: [Socket; SOCKETS],
+}
+const _: () = assert!(size_of::<Dimm>() == 140);
+
+impl Dimm {
+    fn describe(&self, speed: u16, channel: u8, slot: u8) -> MemoryDevice {
+        let mut part_number = [b' '; 30];
+        part_number[..self.part.len()].copy_from_slice(&self.part);
+        let kind = match self.module & 0xf {
+            1 => TYPE_DETAIL_REGISTERED,
+            4 => TYPE_DETAIL_LRDIMM,
+            _ => 0,
+        };
+        let [bank, id] = self.vendor;
+        MemoryDevice {
+            size_mib: (u32::from(self.size.get()) * 64).into(),
+            configured_mts: speed.into(),
+            // Two transfers in a cycle.
+            max_mts: u32::checked_div(2_000_000_000, self.cycle.get())
+                .and_then(|speed| u16::try_from(speed).ok())
+                .unwrap_or(0)
+                .into(),
+            voltage_mv: 1200.into(),
+            data_width: 64.into(),
+            total_width: 72.into(),
+            type_detail: (TYPE_DETAIL_SYNCHRONOUS | kind).into(),
+            jedec_bank: bank & 0x7f,
+            jedec_id: id,
+            memory_type: MEMORY_TYPE_DDR4,
+            form_factor: FORM_FACTOR_DIMM,
+            ranks: self.ranks,
+            serial: self.serial,
+            part_number,
+            ..MemoryDevice::empty(channel, slot)
+        }
+    }
+}
+
+/// The first `slots` slots of every channel, with the channels numbered
+/// through all sockets. `None` when the block is truncated.
+pub fn devices(data: &[u8], slots: usize) -> Option<Vec<MemoryDevice>> {
+    let (map, _) = Map::ref_from_prefix(data).ok()?;
+    let speed = map.header.speed.get();
+    let channels = map.sockets.iter().flat_map(|socket| &socket.channels);
+    let devices = (0u8..).zip(channels).flat_map(|(channel, wired)| {
+        (0u8..)
+            .zip(wired.dimms.iter().take(slots))
+            .map(move |(slot, dimm)| {
+                if dimm.present == 0 {
+                    MemoryDevice::empty(channel, slot)
+                } else {
+                    dimm.describe(speed, channel, slot)
+                }
+            })
+    });
+    Some(devices.collect())
 }
 
 /// `None` when the block is truncated, or lists no DRAM or more than

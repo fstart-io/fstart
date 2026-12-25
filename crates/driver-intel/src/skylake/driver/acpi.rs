@@ -112,7 +112,11 @@ impl AcpiDevice for IntelSkylake {
             fstart_arch::x86::mp::online_apic_ids().count(),
             crate::cpu::skylake_aml::Limits::current(),
         );
-        let cpus_aml = crate::cpu::skylake_aml::cpu_devices_aml(cpus, &limits);
+        let cpus_aml = crate::cpu::skylake_aml::cpu_devices_aml(
+            cpus,
+            &limits,
+            &crate::cpu::skylake_aml::cstates(),
+        );
         bytes.extend(fstart_acpi::aml_linker::scope_vec("\\", &cpus_aml).expect("CPU scope"));
         bytes
     }
@@ -138,6 +142,7 @@ impl AcpiDevice for IntelSkylake {
                     segment: 0,
                     base: u64::from(early_sa::GFX_VTD_BASE),
                     endpoints: &[(0, 2, 0)],
+                    bridges: &[],
                 });
                 reserved.push(Rmrr {
                     segment: 0,
@@ -151,6 +156,7 @@ impl AcpiDevice for IntelSkylake {
                 segment: 0,
                 base: u64::from(early_sa::VTVC0_BASE),
                 endpoints: &[],
+                bridges: &[],
             });
             tables.push(dmar_with_reserved(38, &units, &reserved));
             return tables;
@@ -174,6 +180,7 @@ impl AcpiDevice for IntelSkylake {
                 segment: 0,
                 base: u64::from(early_sa::GFX_VTD_BASE),
                 endpoints: &[(0, 2, 0)],
+                bridges: &[],
             });
             let map = self
                 .programmed_map()
@@ -194,6 +201,7 @@ impl AcpiDevice for IntelSkylake {
             segment: 0,
             base: u64::from(early_sa::VTVC0_BASE),
             endpoints: &[],
+            bridges: &[],
         });
         // flags=0: engine routing/configuration is NOT interrupt-remapping
         // protection. Do not advertise IR without IOAPIC/HPET source scopes.

@@ -107,6 +107,11 @@ pub trait IntelPlatformConfig {
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &[]
     }
+    /// The board's names of the memory slots, in the order of the chipset's
+    /// inventory.
+    fn memory_slots(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// PCIe bridges declared hotplug-capable with their bus, MMIO, prefetchable
     /// MMIO, and I/O reservations.
     fn pci_hotplug_ports(&self) -> &'static [PciHotplugPort] {

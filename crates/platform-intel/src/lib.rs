@@ -268,6 +268,12 @@ pub trait IntelEarlyPlatform:
     ) -> Result<(), fstart_core::services::ServiceError> {
         Ok(())
     }
+    /// The chipset is locked and only the payload is left.
+    fn leave_firmware(
+        _northbridge: &mut Self::Northbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
 }
 
 /// What the ramstage needs of a platform once PCI is enumerated: its devices,

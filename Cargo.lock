@@ -1311,9 +1311,12 @@ dependencies = [
 name = "fstart-board-ocp-tiogapass"
 version = "0.1.0"
 dependencies = [
+ "fstart-acpi",
+ "fstart-acpi-macros",
  "fstart-arch",
  "fstart-core",
  "fstart-driver-intel",
+ "fstart-driver-tpm",
  "fstart-driver-uart",
  "fstart-log",
  "fstart-platform-intel",

@@ -16,6 +16,7 @@ pub mod pineview;
 pub mod ratio;
 pub mod silvermont;
 pub mod skylake;
+pub mod skylake_sp;
 pub mod smm;
 pub mod smrr;
 pub mod speedstep;

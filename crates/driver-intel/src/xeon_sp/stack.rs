@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The PCI root bridges of a system: every I/O stack of every socket is one.
 
+use crate::sunrise_point::early;
 use fstart_pci::{PciEcamError, PciResource, PciRole, PciRoot, PciRootInfo, PciWindow};
 
 /// An I/O stack that the FSP gave buses and address space.
@@ -21,9 +22,12 @@ pub struct IioStack {
 /// Two sockets of six stacks each.
 pub type IioStacks = heapless::Vec<IioStack, 12>;
 
-/// A VT-d unit's registers, which the PCI allocator must keep off: what
-/// coreboot sizes on Skylake-SP, the end of the stack's `mem32`.
+/// What the PCI allocator must keep off for a VT-d unit's registers, at the end
+/// of the stack's `mem32`.
 const VTD_SIZE: u64 = 0x4000;
+
+/// Configuration space of 256 buses.
+pub(super) const ECAM_SIZE: u64 = 256 << 20;
 
 impl IioStack {
     /// The stack as a PCI root bridge of segment 0.
@@ -39,15 +43,26 @@ impl IioStack {
             range,
         };
         let vtd = self.vtd.map(|base| PciResource {
-            role: PciRole::Own,
+            // Described by the DMAR.
+            role: PciRole::Fixed,
             range: PciWindow::mmio(base.into(), VTD_SIZE),
         });
+        // The first bridge speaks for configuration space of the whole segment
+        // and for what the PCH stack forwards outside its windows: the legacy
+        // VGA range and the flash controller, which stays where the FSP
+        // expects it.
+        let first = (self.first_bus == 0).then_some([
+            PciRole::Own.mmio(ecam_base.into(), ECAM_SIZE),
+            PciRole::Forwarded.mmio(0xa_0000, 0x2_0000),
+            PciRole::Forwarded.mmio(early::SPI_BASE as u64, 0x1000),
+        ]);
         PciRoot::new(
             info,
             [self.io, self.mem32, self.mem64]
                 .map(window)
                 .into_iter()
-                .chain(vtd),
+                .chain(vtd)
+                .chain(first.into_iter().flatten()),
         )
     }
 }
