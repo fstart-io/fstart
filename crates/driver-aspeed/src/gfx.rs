@@ -102,6 +102,13 @@ impl Error {
     }
 }
 
+/// Why [`find_ast2600`] did not return a unique onboard endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindError {
+    NotFound,
+    Ambiguous,
+}
+
 /// Locate the first enumerated ASPEED VGA endpoint on `pci`.
 pub fn find_device(pci: &PciEcam) -> Option<PciAddress> {
     pci.devices().find(|&address| {
@@ -109,6 +116,22 @@ pub fn find_device(pci: &PciEcam) -> Option<PciAddress> {
             device.vendor_id() == ASPEED_VENDOR_ID && device.device_id() == AST_VGA_DEVICE_ID
         })
     })
+}
+
+/// Locate the unique AST2600 VGA endpoint on `pci`.
+pub fn find_ast2600(pci: &PciEcam) -> Result<PciAddress, FindError> {
+    let mut candidates = pci.devices().filter(|&address| {
+        pci.device(address).is_some_and(|device| {
+            device.vendor_id() == ASPEED_VENDOR_ID
+                && device.device_id() == AST_VGA_DEVICE_ID
+                && matches!(Chip::from_revision(device.read8(8)), Some(Chip::Ast2600))
+        })
+    });
+    let display = candidates.next().ok_or(FindError::NotFound)?;
+    if candidates.next().is_some() {
+        return Err(FindError::Ambiguous);
+    }
+    Ok(display)
 }
 
 #[derive(Clone, Copy)]
