@@ -281,6 +281,7 @@ pub(super) fn boot_tests(machine: VirtMachine) -> Vec<BootTest> {
             halt()
                 .expect(PCI_ROOT_READY)
                 .input(SECURE_FIRMWARE, Asset::SbsaSecureFlash),
+            uefi().input(SECURE_FIRMWARE, Asset::SbsaSecureFlash),
         ],
     }
 }

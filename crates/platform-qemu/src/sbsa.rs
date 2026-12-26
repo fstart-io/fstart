@@ -8,8 +8,8 @@ pub const QEMU_SBSA_RAM_BASE: u64 = 0x100_0000_0000;
 pub const QEMU_SBSA_RAM_SIZE: u64 = 0x4000_0000;
 pub const QEMU_SBSA_STAGE_LOAD_ADDR: u64 = 0x100_0010_0000;
 pub const QEMU_SBSA_UART_BASE: u64 = 0x6000_0000;
-#[cfg(all(feature = "stage", feature = "aarch64", target_arch = "aarch64"))]
-const QEMU_SBSA_FFS_OFFSET: u64 = 0x10_0000;
+/// The FFS follows the stage, which is linked at the start of the flash.
+pub const QEMU_SBSA_FFS_OFFSET: u64 = 0x40_0000;
 
 /// Closed SBSA-ref facts consumed by the fixed flow.
 #[derive(Debug, Clone, Copy)]
@@ -94,6 +94,64 @@ mod stage {
         }
     }
 
+    #[cfg(feature = "payload-uefi")]
+    impl QemuSbsaMainstage {
+        /// Launch CrabEFI. TF-A already runs at EL3 and passes no device
+        /// tree, so RAM, PCI and its coherent DMA come from here.
+        fn boot_uefi(&self) -> ! {
+            use fstart_core::services::memory_detect::{E820Entry, E820Kind};
+            use fstart_payload::crabefi::{
+                COHERENT_IDENTITY_DMA, EcamReadWidth, MemoryRegion, MemoryType, PciDmaDomain,
+                PciEcamRegion, UefiLaunchConfig, UefiServices, launch_aarch64_uefi,
+            };
+            let root = self.config.pci.root_info();
+            let ecam = [PciEcamRegion {
+                base: root.ecam_base,
+                segment: root.segment,
+                bus_start: root.bus_start,
+                bus_end: root.bus_end,
+                read_width: EcamReadWidth::Native,
+            }];
+            let services = UefiServices {
+                pci_dma_domains: alloc::vec![PciDmaDomain {
+                    segment: root.segment,
+                    domain: COHERENT_IDENTITY_DMA,
+                }],
+                ..Default::default()
+            };
+            let mmio = |base, size| MemoryRegion {
+                base,
+                size,
+                region_type: MemoryType::Mmio,
+            };
+            launch_aarch64_uefi(
+                UefiLaunchConfig {
+                    services,
+                    acpi_s5: &[],
+                    acpi_devices: &[],
+                    console: Some(&self.console),
+                    block_devices: &mut [],
+                    framebuffer: None,
+                    acpi_rsdp: None,
+                    acpi_log: None,
+                    smbios: None,
+                    fdt: None,
+                    ecam_regions: &ecam,
+                },
+                &[E820Entry::new(
+                    self.config.ram_base,
+                    self.config.ram_size,
+                    E820Kind::Ram,
+                )],
+                &[
+                    mmio(self.config.uart_base, 0x1000),
+                    mmio(self.config.pci.mmio32_base, self.config.pci.mmio32_size),
+                    mmio(root.ecam_base, root.ecam_size()),
+                ],
+            )
+        }
+    }
+
     /// The QEMU SBSA stage: console, boot media, PCI, then the payload.
     /// QEMU boards have no board work; their `main` calls this.
     pub fn run(config: &'static QemuSbsaConfig) -> ! {
@@ -137,8 +195,9 @@ mod stage {
             fstart_arch::aarch64::halt()
         }
         fstart_log::info!("qemu-sbsa {}", crate::messages::READY);
-        // The SBSA reference machine boots no payload yet.
-        let _ = mainstage;
+        #[cfg(feature = "payload-uefi")]
+        mainstage.boot_uefi();
+        #[cfg(not(feature = "payload-uefi"))]
         fstart_payload::boot(fstart_payload::Handoff::new(
             fstart_payload::Description::new(&[], Default::default()),
             Default::default(),
