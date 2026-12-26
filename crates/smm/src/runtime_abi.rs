@@ -30,8 +30,8 @@ pub struct SmmRuntime {
     /// bits 63:32, its logical CPU index + 1 in bits 31:0 (0: free). Each
     /// owner takes the next generation.
     pub rendezvous: AtomicU64,
-    /// The CPUs parked for a generation's owner: the generation in bits
-    /// 63:32, how many acknowledged it in bits 31:0.
+    /// The CPUs held for a generation: the generation in bits 63:32, how many
+    /// acknowledged it, its owner included, in bits 31:0.
     pub parked: AtomicU64,
 }
 
