@@ -1984,7 +1984,9 @@ name = "fstart-platform-ampere"
 version = "0.1.0"
 dependencies = [
  "aarch64-cpu",
+ "fstart-acpi",
  "fstart-arch",
+ "fstart-boot",
  "fstart-core",
  "fstart-driver-uart",
  "fstart-image-build",

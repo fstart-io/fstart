@@ -3,11 +3,14 @@
 
 extern crate std;
 
-use crate::ac01::{Ac01Board, BL33, HOB, memory::SECURE_DRAM_BASE};
+use crate::ac01::{
+    Ac01Board, BL33, HOB, acpi, hob, memory::SECURE_DRAM_BASE, pcie::RootComplex,
+    topology::Topology,
+};
 use fstart_core::Platform;
 use fstart_core::layout::RegionKind;
 use fstart_image_build::{
-    acpi::{AcpiOutcome, HostAcpi},
+    acpi::{AcpiBaseline, AcpiOutcome, HostAcpi},
     build_plan::{StageUnit, UnitOutput},
     layout::EncodedLayout,
     linker::{RamStage, resolved_ram_stage},
@@ -16,6 +19,7 @@ use fstart_image_build::{
 use std::{
     string::{String, ToString},
     vec,
+    vec::Vec,
 };
 
 const UNIT: &str = "stage";
@@ -30,11 +34,16 @@ impl<B: Ac01Board> HostPlan<B> for Plan<B> {
 
     fn resolve(selection: BuildSelection, _: NoOptions) -> Result<ResolvedPlan, PlanError> {
         selection.reject_debug()?;
-        let payload = selection.payload.unwrap_or_else(|| "halt".into());
-        if payload != "halt" {
-            return Err(PlanError::unsupported_payload(
-                "the Altra BL33 boots no payload yet",
-            ));
+        let payload = selection.payload.unwrap_or_else(|| "uefi".into());
+        let mut features = vec!["bundle-bl33".into()];
+        match payload.as_str() {
+            "halt" => {}
+            "uefi" => features.push("payload-uefi".into()),
+            _ => {
+                return Err(PlanError::unsupported_payload(
+                    "the Altra BL33 supports the halt and UEFI payloads",
+                ));
+            }
         }
         let window = Span {
             base: BL33.base,
@@ -70,7 +79,7 @@ impl<B: Ac01Board> HostPlan<B> for Plan<B> {
                 StageUnit {
                     name: UNIT.into(),
                     platform: Platform::Aarch64,
-                    features: vec!["bundle-bl33".into()],
+                    features,
                     codegen: &[],
                     linker_script: link.linker_script,
                     output: UnitOutput::Executable {
@@ -93,9 +102,28 @@ impl<B: Ac01Board> HostPlan<B> for Plan<B> {
 }
 
 impl<B: Ac01Board> HostAcpi<B> for Plan<B> {
-    fn acpi_baselines(_base: u64) -> Result<AcpiOutcome, String> {
-        Ok(AcpiOutcome::NotApplicable {
-            reason: "the tables describe the machine TF-A reports at boot".into(),
+    fn acpi_baselines(base: u64) -> Result<AcpiOutcome, String> {
+        let handoff = hob::example();
+        let topology =
+            Topology::from_handoff(&handoff, 0).map_err(|e| std::format!("topology: {e:?}"))?;
+        let complexes = RootComplex::all(B::PCI_SEGMENTS);
+        let roots = complexes
+            .into_iter()
+            .map(RootComplex::root)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| std::format!("root bridges: {e:?}"))?;
+        let roots: Vec<_> = complexes.into_iter().zip(&roots).collect();
+        let bytes = acpi::tables::<B>(base, &topology, &handoff, &roots)
+            .map_err(|e| std::format!("tables: {e:?}"))?;
+        Ok(AcpiOutcome::Images {
+            images: vec![AcpiBaseline {
+                scenario: "baseline".into(),
+                physical_base: base,
+                rsdp: base,
+                bytes,
+                // The model describes a single root bridge.
+                resources: None,
+            }],
         })
     }
 }
