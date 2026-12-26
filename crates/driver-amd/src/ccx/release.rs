@@ -33,6 +33,8 @@ pub const APPLY_KEY: u32 = 0xAA55_AA55;
 
 /// Physical CCD stride of the CCD-local SMN registers.
 pub const CCD_STRIDE: u32 = 0x0200_0000;
+/// Physical CCDs of a socket.
+const CCDS_PER_SOCKET: u8 = 8;
 
 register_bitfields![u32,
     /// SMU::PWR::THREAD_CONFIGURATION.
@@ -173,6 +175,15 @@ pub fn naples_order(dies: &[[Option<u32>; 4]]) -> Result<Vec<Launch, MAX_THREADS
 /// the APOB maps (`maps[socket]`), skipping the BSP (first thread of the
 /// first CCD of socket 0).
 pub fn sp3_order(maps: &[CoreMap]) -> Result<Vec<Launch, MAX_THREADS>, ReleaseError> {
+    // The CCD's registers come from its number.
+    if let Some(socket) =
+        (maps.iter()).position(|map| map.ccds.iter().any(|ccd| ccd.id >= CCDS_PER_SOCKET))
+    {
+        return Err(ReleaseError::BadTopology {
+            socket: socket as u8,
+            die: 0,
+        });
+    }
     maps.iter()
         .enumerate()
         .flat_map(|(s, map)| {
@@ -210,7 +221,6 @@ pub fn sp3_order(maps: &[CoreMap]) -> Result<Vec<Launch, MAX_THREADS>, ReleaseEr
 /// logical CCX/core positions within a physical CCD, as the SP3 ones do.
 pub fn am4_order(map: &CoreMap) -> Result<Vec<Launch, MAX_THREADS>, ReleaseError> {
     if map.ccds.len() > 2
-        || map.ccds.iter().any(|ccd| ccd.id >= 8)
         || !map
             .cores()
             .next()
