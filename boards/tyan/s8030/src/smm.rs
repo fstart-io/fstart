@@ -17,7 +17,7 @@ fn enter_cpu(ctx: &mut SmmContext<'_>, config: &SmmConfig<Sp3>) {
 }
 
 fn smi_handler(ctx: &mut SmmContext<'_>, config: &SmmConfig<Sp3>) {
-    smm::handle(ctx, config, &POLICY, crate::bmc::sel);
+    smm::handle::<crate::Board>(ctx, config, &POLICY, crate::bmc::sel);
 }
 
 fstart_platform_amd::smm::smm_bin!(handler: smi_handler, enter_cpu: enter_cpu);

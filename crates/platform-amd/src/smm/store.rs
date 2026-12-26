@@ -80,23 +80,46 @@ impl Request {
     }
 }
 
-/// The SMM side: run the request on the store at `extent`.
+/// The SMM side, for [`super::sw::STORE`] on the rendezvous owner. Does nothing
+/// unless [`fstart_smm::SmmContext::outside_smram`] accepts the request.
+///
+/// # Safety
+/// `store` is what the installer made of the layout: the request is a page of
+/// identity-mapped RAM reserved for it.
 #[cfg(feature = "smm")]
-pub(crate) fn serve(
+pub(crate) unsafe fn serve(
+    ctx: &fstart_smm::SmmContext<'_>,
+    store: &super::SettingsStore,
+    timer: impl fstart_core::services::Timer,
+) {
+    let (size, align) = (size_of::<Request>() as u64, align_of::<Request>() as u64);
+    if ctx.outside_smram(store.request, size, align) {
+        // SAFETY: the caller's contract.
+        let request = unsafe { request(store.request) };
+        run(ctx, request, store.extent, timer);
+    }
+}
+
+/// Wait for every CPU, then do what `request` says to the store at `extent`.
+#[cfg(feature = "smm")]
+fn run(
+    ctx: &fstart_smm::SmmContext<'_>,
     request: &Request,
     extent: Extent,
-    timer: fstart_driver_amd::ccx::tsc::Tsc,
-    held: Option<fstart_smm::AllHeld<'_>>,
+    timer: impl fstart_core::services::Timer,
 ) {
     use fstart_driver_amd::fch::spi::smm::{SmmFlash, SmmSpi};
     use fstart_driver_amd::fch::spi::{ERASE_SIZE, PROGRAM_CHUNK};
 
-    let run = || {
+    super::hold_cpus(&timer, || ctx.cpus_held());
+    let held = ctx.all_held();
+    let write = || {
         let held = held.ok_or(Error::Timeout)?;
         let (operation, offset, cells) = request.accept(extent)?;
-        // SAFETY: SPI100 is decoded at its fixed base; the store is reserved
-        // for the variables.
-        let flash = unsafe { SmmFlash::in_any_mode(SmmSpi::new(timer)?, extent, held) }?;
+        // SAFETY: SPI100 is decoded at its fixed base in SMM's map.
+        let spi = unsafe { SmmSpi::new(&timer) }?;
+        // SAFETY: the extent is reserved for the variables.
+        let flash = unsafe { SmmFlash::in_any_mode(spi, extent, held) }?;
         match operation {
             Operation::Open => Ok(()),
             Operation::Erase => flash.erase(offset, ERASE_SIZE),
@@ -116,7 +139,7 @@ pub(crate) fn serve(
             }
         }
     };
-    request.status.set(match run() {
+    request.status.set(match write() {
         Ok(()) => 0,
         Err(error) => super::status::FAILED | error as u32,
     });
@@ -236,10 +259,8 @@ mod tests {
             offset: NVRAM.offset,
             size: NVRAM.size,
         };
-        let ram = std::boxed::Box::leak(std::boxed::Box::new(
-            [0u32; size_of::<Request>().div_ceil(4)],
-        ));
-        // SAFETY: nothing else uses the box.
+        let mut ram = std::boxed::Box::new([0u32; size_of::<Request>().div_ceil(4)]);
+        // SAFETY: nothing else uses the box, which outlives the test's use of it.
         let request = unsafe { request(ram.as_mut_ptr() as u64) };
         let accept = || {
             (request.accept(extent)).map(|(operation, at, bytes)| {
@@ -273,5 +294,50 @@ mod tests {
         request.offset.set(0);
         request.operation.set(0);
         assert_eq!(accept(), Err(Error::InvalidRange), "no operation");
+    }
+
+    /// CPU 0 owns the rendezvous of two CPUs and CPU 1 does not come. Neither
+    /// call may reach the flash controller, which is not mapped here.
+    #[test]
+    fn a_request_is_not_served_with_a_cpu_outside_or_in_smram() {
+        use core::sync::atomic::Ordering;
+        use fstart_core::services::ManualTimer;
+        use fstart_smm::{SmmContext, SmmEntryParams, SmmRuntime};
+
+        let mut ram = std::boxed::Box::new([0u32; size_of::<Request>().div_ceil(4)]);
+        let address = ram.as_mut_ptr() as u64;
+        // SAFETY: nothing else uses the box, which outlives the test's use of it.
+        let request = unsafe { request(address) };
+        let store = super::super::SettingsStore {
+            request: address,
+            extent: NVRAM.extent(),
+        };
+        let statuses = {
+            // SMRAM covers the request.
+            let mut runtime = SmmRuntime::new(address & !0xfff, 0x2000, 2, 0x400, 0, 0);
+            runtime.rendezvous.store(1 << 32 | 1, Ordering::Release);
+            runtime.parked.store(1 << 32 | 1, Ordering::Release);
+            let mut params = SmmEntryParams {
+                cpu: 0,
+                stack_size: 0,
+                stack_top: 0,
+                common_entry: 0,
+                runtime: core::ptr::addr_of_mut!(runtime) as u64,
+                coreboot_module_args: 0,
+                cr3: 0,
+                entry_base: 0,
+            };
+            // SAFETY: this CPU's live parameters and runtime block.
+            let ctx = unsafe { SmmContext::from_raw(&mut params) }.unwrap();
+            request.fill(Operation::Erase, 0, &[]);
+            // SAFETY: the box is the request's.
+            unsafe { serve(&ctx, &store, ManualTimer::ticking()) };
+            let served = request.status.get();
+            run(&ctx, request, store.extent, ManualTimer::ticking());
+            (served, request.status.get())
+        };
+        let refused = super::super::status::FAILED | Error::Timeout as u32;
+        let untouched = super::super::status::NOT_SENT;
+        assert_eq!(statuses, (untouched, refused));
     }
 }
