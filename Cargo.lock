@@ -817,6 +817,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-adlink-alva"
+version = "0.1.0"
+dependencies = [
+ "fstart-platform-ampere",
+]
+
+[[package]]
 name = "fstart-board-amd-ethanolx"
 version = "0.1.0"
 dependencies = [
@@ -1967,6 +1974,22 @@ dependencies = [
  "tock-registers",
  "ufmt",
  "zerocopy",
+]
+
+[[package]]
+name = "fstart-platform-ampere"
+version = "0.1.0"
+dependencies = [
+ "aarch64-cpu",
+ "fstart-arch",
+ "fstart-core",
+ "fstart-driver-uart",
+ "fstart-image-build",
+ "fstart-log",
+ "fstart-stage",
+ "heapless",
+ "tock-registers",
+ "ufmt",
 ]
 
 [[package]]
