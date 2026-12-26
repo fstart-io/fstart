@@ -205,14 +205,14 @@ mod handler {
                     use crate::smm::store::{Request, request, serve};
                     use crate::sp3::layout::{NVRAM, STORE_REQUEST};
                     const _: () = assert!(size_of::<Request>() as u64 <= STORE_REQUEST.size);
-                    let hold = crate::smm::hold_cpus(timer, || self.ctx.cpus_held());
+                    crate::smm::hold_cpus(timer, || self.ctx.cpus_held());
                     let extent = fstart_driver_amd::fch::spi::Extent {
                         offset: NVRAM.offset,
                         size: NVRAM.size,
                     };
                     // SAFETY: the layout reserves it for this.
                     let request = unsafe { request(STORE_REQUEST.base) };
-                    serve(request, extent, *timer, hold.all());
+                    serve(request, extent, *timer, self.ctx.all_held());
                 }
                 crate::sp3::einj::SW_BEGIN
                 | crate::sp3::einj::SW_END

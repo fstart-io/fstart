@@ -192,7 +192,7 @@ mod handler {
             unsafe { SmmSpi::new(self.timer) }.map_err(Self::spi_status)
         }
 
-        fn open(&self, target: SpiTarget) -> Result<SmmFlash<Tsc>, u32> {
+        fn open(&self, target: SpiTarget) -> Result<SmmFlash<'static, Tsc>, u32> {
             let extent = self.extent(target)?;
             // SAFETY: the stage only publishes writable directory extents in this mode.
             unsafe { SmmFlash::new(self.engine()?, extent, self.mode) }.map_err(Self::spi_status)

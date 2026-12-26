@@ -10,6 +10,7 @@ use fstart_core::{
     mmio::{MmioReadOnly, MmioReadWrite},
     services::timer::Timer,
 };
+use fstart_smm::AllHeld;
 use tock_registers::{
     fields::FieldValue,
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -133,10 +134,13 @@ pub struct SmmSpi<T: Timer> {
 }
 
 /// The same engine bound to one reserved PSP flash region.
-pub struct SmmFlash<T: Timer> {
+pub struct SmmFlash<'a, T: Timer> {
     spi: SmmSpi<T>,
     extent: Extent,
     addressing: Addressing,
+    /// Lifts `flash::Flash::lock` for a command. Without it the engine
+    /// refuses the writes of a locked part here too.
+    held: Option<AllHeld<'a>>,
 }
 
 impl<T: Timer> Drop for SmmSpi<T> {
@@ -246,7 +250,14 @@ impl<T: Timer> SmmSpi<T> {
     }
 
     /// [`Self::xfer`], for this one command without `flash::Flash::lock`.
-    fn xfer_unlocked(&self, opcode: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), Error> {
+    /// No other CPU can use the open engine.
+    fn xfer_unlocked(
+        &self,
+        _: AllHeld<'_>,
+        opcode: u8,
+        tx: &[u8],
+        rx: &mut [u8],
+    ) -> Result<(), Error> {
         let locked = !self.regs().control.is_set(Cntrl0::ACCESS_ROM_EN);
         if locked {
             self.allow(Cntrl0::ACCESS_ROM_EN::SET);
@@ -274,13 +285,12 @@ impl<T: Timer> SmmSpi<T> {
     }
 }
 
-impl<T: Timer> SmmFlash<T> {
+impl<'a, T: Timer> SmmFlash<'a, T> {
     /// Bind the command engine to one complete, addressable set of sectors.
+    /// If `flash::Flash::lock` is in effect, writes are [`Error::Refused`].
     ///
     /// # Safety
     /// The extent is reserved for the PSP and the mode matches the flash part.
-    /// If `flash::Flash::lock` is in effect, every CPU is in SMM until this
-    /// drops.
     pub unsafe fn new(spi: SmmSpi<T>, extent: Extent, mode: SpiMode) -> Result<Self, Error> {
         if !extent.writable_in(mode) {
             return Err(Error::InvalidRange);
@@ -289,17 +299,22 @@ impl<T: Timer> SmmFlash<T> {
             spi,
             extent,
             addressing: Addressing::Legacy(mode),
+            held: None,
         })
     }
 
     /// [`Self::new`] for a part the OS can switch between 3- and 4-byte
-    /// addresses, which would move a legacy write elsewhere. Gives the engine
-    /// back the reads the OS can end ([`super::reads_locked`]).
+    /// addresses, which would move a legacy write elsewhere. Writes in spite
+    /// of `flash::Flash::lock`, and gives the engine back the reads the OS can
+    /// end ([`super::reads_locked`]).
     ///
     /// # Safety
-    /// The extent is reserved for the caller. If `flash::Flash::lock` is in
-    /// effect, every CPU is in SMM until this drops.
-    pub unsafe fn in_any_mode(spi: SmmSpi<T>, extent: Extent) -> Result<Self, Error> {
+    /// The extent is reserved for the caller.
+    pub unsafe fn in_any_mode(
+        spi: SmmSpi<T>,
+        extent: Extent,
+        held: AllHeld<'a>,
+    ) -> Result<Self, Error> {
         spi.allow(Cntrl0::HOST_ACCESS_ROM_EN::SET);
         let mut id = [0u8; 3];
         spi.xfer(CMD_RDID, &[], &mut id)?;
@@ -313,13 +328,22 @@ impl<T: Timer> SmmFlash<T> {
         let flash = unsafe { Self::new(spi, extent, mode) }?;
         Ok(Self {
             addressing,
+            held: Some(held),
             ..flash
         })
     }
 
+    /// A command the lock refuses.
+    fn xfer(&self, opcode: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), Error> {
+        match self.held {
+            Some(held) => self.spi.xfer_unlocked(held, opcode, tx, rx),
+            None => self.spi.xfer(opcode, tx, rx),
+        }
+    }
+
     /// Enable and run one write.
     fn write(&self, opcode: u8, tx: &[u8], timeout_us: u64) -> Result<(), Error> {
-        self.spi.xfer_unlocked(CMD_WREN, &[], &mut [])?;
+        self.xfer(CMD_WREN, &[], &mut [])?;
         let done = self
             .spi
             .xfer(opcode, tx, &mut [])
@@ -360,7 +384,7 @@ impl<T: Timer> SmmFlash<T> {
             let tx = addr_buf.get(..addr_len).ok_or(Error::InvalidRange)?;
             let rx = buf.get_mut(done..done + chunk).ok_or(Error::InvalidRange)?;
             // The lock refuses these reads too.
-            self.spi.xfer_unlocked(self.addressing.read(), tx, rx)?;
+            self.xfer(self.addressing.read(), tx, rx)?;
             done += chunk;
         }
         Ok(())

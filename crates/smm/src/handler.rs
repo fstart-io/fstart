@@ -1,3 +1,4 @@
+use core::marker::PhantomData;
 #[cfg(any(feature = "stage-bin", test))]
 use core::mem::{align_of, size_of};
 use core::sync::atomic::Ordering;
@@ -11,6 +12,11 @@ pub use crate::runtime::{SmmEntryParams, SmmRuntime};
 /// 0x400), so the SMM stage only calls it with the `debugcon` feature.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const DEBUGCON: u16 = 0x0402;
+
+/// Every CPU is in SMM and stays there while this handler runs
+/// ([`SmmContext::all_held`]).
+#[derive(Debug, Clone, Copy)]
+pub struct AllHeld<'a>(PhantomData<&'a ()>);
 
 /// Per-entry view handed to the concrete SMM handler.
 pub struct SmmContext<'a> {
@@ -86,6 +92,14 @@ impl<'a> SmmContext<'a> {
         }
         let held = parked_for(&runtime.parked, generation_of(rendezvous));
         Some((held, runtime.num_cpus.into()))
+    }
+
+    /// The proof that [`Self::cpus_held`] counts every CPU now. The owner
+    /// releases them only after its handler.
+    #[inline(always)]
+    pub fn all_held(&self) -> Option<AllHeld<'_>> {
+        let (held, total) = self.cpus_held()?;
+        (total != 0 && held >= total).then_some(AllHeld(PhantomData))
     }
 
     #[cfg(any(feature = "stage-bin", test))]
@@ -394,6 +408,7 @@ mod tests {
         assert!(unsafe { enter_rendezvous(&a) });
         assert_eq!(generation_of(runtime.rendezvous.load(Ordering::Acquire)), 2);
         assert_eq!(a.cpus_held(), Some((1, 2)), "B is not held for this owner");
+        assert!(a.all_held().is_none());
         // A late acknowledgement of generation 1 does not count for 2.
         acknowledge(&runtime.parked, 1);
         assert_eq!(a.cpus_held(), Some((1, 2)));
@@ -402,6 +417,7 @@ mod tests {
         assert_eq!(claim(&runtime.rendezvous, 2), Err(second));
         acknowledge(&runtime.parked, generation_of(second));
         assert_eq!(a.cpus_held(), Some((2, 2)));
+        assert!(a.all_held().is_some());
         // B's own context is no owner's.
         let mut b = params(1, base);
         assert_eq!(SmmContext::at(&mut b).cpus_held(), None);
