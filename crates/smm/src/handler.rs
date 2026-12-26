@@ -3,6 +3,7 @@ use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
 use core::sync::atomic::Ordering;
 
+use crate::comm::{MemoryRange, SMM_IDENTITY_MAP_END, SmmBufferPolicy};
 #[cfg(any(feature = "stage-bin", test))]
 use crate::runtime::{HANDLER_CONFIG_ALIGNMENT, HANDLER_CONFIG_CAPACITY};
 pub use crate::runtime::{SmmEntryParams, SmmRuntime};
@@ -100,6 +101,25 @@ impl<'a> SmmContext<'a> {
     pub fn all_held(&self) -> Option<AllHeld<'_>> {
         let (held, total) = self.cpus_held()?;
         (total != 0 && held >= total).then_some(AllHeld(PhantomData))
+    }
+
+    /// Whether `[base, base + size)` is a buffer the handler can use, aligned
+    /// to `align`, in the SMM identity map and apart from this image's SMRAM.
+    #[inline(always)]
+    pub fn outside_smram(&self, base: u64, size: u64, align: u64) -> bool {
+        if self.params.runtime == 0 {
+            return false;
+        }
+        // SAFETY: `from_raw`'s contract: the installer's runtime block,
+        // in locked SMRAM for the whole SMI.
+        let runtime = unsafe { &*(self.params.runtime as *const SmmRuntime) };
+        MemoryRange::new(runtime.smram_base, runtime.smram_size)
+            .filter(|smram| !smram.is_empty())
+            .is_some_and(|smram| {
+                SmmBufferPolicy::new(&[smram], SMM_IDENTITY_MAP_END)
+                    .validate_non_empty(base, size, align)
+                    .is_ok()
+            })
     }
 
     #[cfg(any(feature = "stage-bin", test))]
@@ -358,6 +378,30 @@ mod tests {
         assert!(next.first_owner());
         unsafe { leave_rendezvous(&next) };
         assert!(!next.first_owner(), "released");
+    }
+
+    #[test]
+    fn a_buffer_is_mapped_and_apart_from_a_known_smram() {
+        let outside = |(smram, smram_size), (base, size, align)| {
+            let mut runtime = SmmRuntime::new(smram, smram_size, 1, 0x400, 0, 0);
+            let mut entry = params(0, core::ptr::addr_of_mut!(runtime) as u64);
+            SmmContext::at(&mut entry).outside_smram(base, size, align)
+        };
+        let tseg = (0xaf80_0000, 0x80_0000);
+        assert!(outside(tseg, (0x75a4_2000, 0x810, 4)));
+        assert!(outside(tseg, (0xaf7f_f000, 0x1000, 4)));
+        for (what, smram, buffer) in [
+            ("null", tseg, (0, 0x810, 4)),
+            ("misaligned", tseg, (0x75a4_2002, 0x810, 4)),
+            ("empty", tseg, (0x75a4_2000, 0, 4)),
+            ("runs into SMRAM", tseg, (0xaf7f_f004, 0x1000, 4)),
+            ("in SMRAM", tseg, (0xaf90_0000, 0x810, 4)),
+            ("not mapped", tseg, (0xffff_f800, 0x810, 4)),
+            ("above 4 GiB", tseg, (1 << 32, 0x810, 4)),
+            ("SMRAM unknown", (0, 0), (0x75a4_2000, 0x810, 4)),
+        ] {
+            assert!(!outside(smram, buffer), "{what}");
+        }
     }
 
     fn params(cpu: u32, runtime: u64) -> SmmEntryParams {

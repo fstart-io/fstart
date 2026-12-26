@@ -64,9 +64,6 @@ pub(crate) struct Ctx<'a> {
     /// The FFS's flash offset, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
     pub ffs_offset: u32,
-    /// As [`Flash::update`].
-    #[cfg(feature = "payload-uefi")]
-    pub update: Option<&'a Update>,
     pub smm: Option<crate::smm::SmmConfig<crate::sp3::smm::Sp3>>,
 }
 

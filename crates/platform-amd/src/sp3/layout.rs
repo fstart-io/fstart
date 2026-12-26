@@ -135,6 +135,13 @@ impl FlashRange {
     pub const fn end(&self) -> u32 {
         self.offset + self.size
     }
+
+    pub const fn extent(&self) -> fstart_driver_amd::fch::spi::Extent {
+        fstart_driver_amd::fch::spi::Extent {
+            offset: self.offset,
+            size: self.size,
+        }
+    }
 }
 
 /// The settings store: the EFI variable store CrabEFI writes, which also
@@ -200,8 +207,6 @@ pub const LAYOUT: Layout = Layout {
 const _: () = assert!(EARLY_REGION.contains(&LAYOUT.store.unwrap()));
 const _: () =
     assert!(LAYOUT.early.contains(&DEFERRED_BUFFER) && DEFERRED_BUFFER.end() <= RESET.destination);
-
-pub const STORE_REQUEST: u64 = LAYOUT.slots.unwrap().store_request().base;
 
 #[cfg(test)]
 mod tests {

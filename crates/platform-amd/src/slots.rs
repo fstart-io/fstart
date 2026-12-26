@@ -280,7 +280,6 @@ impl Booted {
 impl Update {
     /// The page of the request to the SMM handler to write the settings
     /// (`crate::smm::store`): reserved, identity-mapped RAM.
-    #[cfg(feature = "payload-uefi")]
     pub(crate) fn store_request(&self) -> u64 {
         self.ram.store_request().base
     }
@@ -296,6 +295,9 @@ impl Update {
         timer: Tsc,
         handoff: &mut fstart_payload::Handoff<'_>,
     ) -> Result<(), &'static str> {
+        // SAFETY: the page the layout reserves for this.
+        let request = unsafe { crate::smm::store::request(self.store_request()) };
+        crate::smm::store::open(request, timer);
         let fch = crate::silicon::hw::primary_fch(timer);
         let locked = fstart_driver_amd::fch::spi::writes_locked(&fch);
         let ffs = self.region.ffs;

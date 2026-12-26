@@ -21,7 +21,7 @@ pub use fstart_driver_ipmi::SleepNotify;
 pub mod sw {
     /// Register the handler's PSP buffers with the PSP (SmmInfo, C2P 0x02).
     pub const PSP_SMM_INFO: u8 = 0xD0;
-    /// Write the settings store of a locked flash (`super::store`).
+    /// Write the settings store of a locked flash ([`super::SettingsStore`]).
     pub const STORE: u8 = 0xD6;
 }
 
@@ -199,6 +199,17 @@ pub mod status {
             assert_eq!(answers(&timer, true, || 5, || 0), (5, None));
         }
     }
+}
+
+/// Where the handler of a SoC that locks its flash writes the settings for
+/// normal mode (`store::serve`). It goes into the SoC's part of [`SmmConfig`],
+/// and only on a boot with the lock: without it [`sw::STORE`] does nothing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsStore {
+    /// The page of the request, in reserved RAM.
+    pub request: u64,
+    pub extent: fstart_driver_amd::fch::spi::Extent,
 }
 
 /// What the normal-mode installer writes into SMRAM for the handler: the

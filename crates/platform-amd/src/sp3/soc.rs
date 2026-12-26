@@ -347,8 +347,6 @@ impl<F> State<F> {
             ffs: flow.ffs,
             #[cfg(feature = "payload-uefi")]
             ffs_offset: flow.ffs_offset,
-            #[cfg(feature = "payload-uefi")]
-            update: flow.update.as_ref(),
             smm: self.smm,
         }
     }
@@ -489,6 +487,10 @@ pub(crate) fn install_smm<F>(
             usb_buses,
             usb_bus_count,
             generation,
+            store: (flow.update.as_ref()).map(|update| crate::smm::SettingsStore {
+                request: update.store_request(),
+                extent: layout::NVRAM.extent(),
+            }),
         },
     };
     let smi = crate::smm::Smi {
@@ -555,6 +557,7 @@ pub(crate) fn launch<F>(
     mut handoff: fstart_payload::Handoff<'_>,
     state: &State<F>,
     flow: &Flow,
+    update: Option<&crate::slots::Update>,
     options: &fstart_options::Report,
 ) -> ! {
     step(0x90, "payload");
@@ -565,7 +568,7 @@ pub(crate) fn launch<F>(
     {
         crate::options::hand_off(
             &mut handoff,
-            parts::options::storage(&view),
+            parts::options::storage(&view, update),
             Some(layout::DEFERRED_BUFFER),
             options,
         );
@@ -826,7 +829,7 @@ macro_rules! flow_soc {
                 flow: &crate::sp3::soc::Flow,
                 options: &fstart_options::Report,
             ) -> ! {
-                crate::sp3::soc::launch(handoff, state, flow, options)
+                crate::sp3::soc::launch(handoff, state, flow, Self::update(flow), options)
             }
         }
 

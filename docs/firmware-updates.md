@@ -90,6 +90,7 @@ The rest is about Rome with a slot layout and one of these two payloads.
   the store. It does that for the OS too, so the OS can write the variables
   without the UEFI runtime, Secure Boot's keys among them. Every CPU has to be
   in SMM for a write, so the APs wait for the OS halted, not in wait-for-SIPI.
+  The handler of a boot without the lock refuses all of this.
   The OS can also make the SPI100 controller refuse reads. The handler ends
   that before each write, and the firmware asks it to after a CPU-only reset.
 - **Resets.** A full reset clears the RAM, where the variables that the OS set
@@ -185,7 +186,10 @@ The slot flow is shared. A platform supplies:
 
 Selection, authentication, the journal, trials and fallback are in
 `fstart_stage::slot`, and the update writer is `fstart_payload::SlotFlash`.
-A platform must not have its own copy of either.
+A platform must not have its own copy of either. `slot::ro::resolve` is the
+whole choice between RO and a slot. The arch crate enters the slot with
+`load_and_jump` (copy to RAM) or `map_and_jump` (in place). AMD SoCs use
+`fstart_platform_amd::slots` for all of it.
 
 The current q35 implementation selects a bounded slot-relative view and
 passes `ActiveSlotHandoff` to the verified stage. The prolog either loads the
