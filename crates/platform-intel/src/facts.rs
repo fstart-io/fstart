@@ -11,11 +11,13 @@ pub struct StageWindows {
 }
 
 impl StageWindows {
-    /// Default layout below 96 MiB for legacy platforms with small RAM ceilings.
+    /// Default layout in 64..96 MiB for legacy platforms with small RAM
+    /// ceilings. `[16 MiB, 64 MiB)` stays RAM: `INT 15h AX=E801h` only
+    /// reports what is contiguous from 16 MiB.
     pub const LEGACY: Self = Self {
-        postcar: 0x100_0000,
-        ramstage: 0x400_0000,
-        store: 0x500_0000,
+        postcar: 0x400_0000,
+        ramstage: 0x420_0000,
+        store: 0x520_0000,
     };
 
     /// High layout at 128 MiB so `[16 MiB, 128 MiB)` stays contiguous
@@ -124,6 +126,11 @@ pub const FLASH_CONSOLE_SIZE: u32 = 0x40000;
 /// optional memory cache at the beginning of the BIOS mapping: 256 KiB of
 /// 64-KiB-aligned flash.
 pub const VARSTORE_SIZE: u32 = 0x40000;
+
+/// Size of the warm-reset-preserved CrabEFI deferred variable buffer (128 KiB),
+/// placed immediately after the firmware store window so it is disjoint from
+/// postcar, ramstage, the recreated store, and early memtest.
+pub const DEFERRED_BUFFER_SIZE: u64 = 0x2_0000;
 
 /// Board-owned physical flash and attached-device assets, not build policy.
 #[derive(Debug, Clone, Copy)]
