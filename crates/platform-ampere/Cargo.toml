@@ -19,6 +19,7 @@ bundle-bl33 = [
 
 [dependencies]
 fstart-core = { workspace = true }
+fstart-pci = { workspace = true }
 fstart-image-build = { workspace = true, optional = true }
 fstart-arch = { workspace = true, optional = true }
 fstart-driver-uart = { workspace = true }

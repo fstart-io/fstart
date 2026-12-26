@@ -1114,6 +1114,22 @@ pub fn udelay(us: u32) {
     }
 }
 
+/// The Generic Timer's physical count as a [`fstart_core::services::Timer`].
+/// Firmware at a higher exception level has programmed CNTFRQ_EL0.
+pub struct GenericTimer;
+
+impl fstart_core::services::Timer for GenericTimer {
+    fn delay_us(&self, us: u64) {
+        udelay(us.try_into().unwrap_or(u32::MAX));
+    }
+
+    fn timestamp_us(&self) -> u64 {
+        barrier::isb(barrier::SY);
+        let us = u128::from(CNTPCT_EL0.get()) * 1_000_000 / u128::from(CNTFRQ_EL0.get().max(1));
+        us as u64
+    }
+}
+
 /// Program CNTFRQ_EL0, the Generic Timer frequency later stages and the OS
 /// read. Only the highest implemented exception level may write it, so this
 /// writes at EL3 and does nothing below.

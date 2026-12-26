@@ -1,9 +1,16 @@
 //! The BL33 stage.
 
-use super::{Ac01Board, BL33, HOB, hob, memory::map, messages, topology::Topology, watchdog};
+use super::{
+    Ac01Board, BL33, HOB, hob,
+    memory::map,
+    messages,
+    pcie::{self, RootComplex},
+    topology::Topology,
+    watchdog,
+};
 use aarch64_cpu::registers::{MPIDR_EL1, Readable};
 use core::sync::atomic::{AtomicBool, Ordering};
-use fstart_arch::aarch64::{halt, mmu::PageTable};
+use fstart_arch::aarch64::{GenericTimer, halt, mmu::PageTable};
 use fstart_driver_uart::pl011::Pl011;
 use fstart_log::Hex;
 use fstart_stage::{fail, step};
@@ -66,6 +73,14 @@ pub fn run<B: Ac01Board>() -> ! {
         messages::HANDOFF_VALID,
         topology.cpus().count(),
         Hex(u64::from(handoff.rc_disable_mask))
+    );
+    step("PCIe map", || {
+        map::add_pcie(&mut mmu, RootComplex::all(B::PCI_SEGMENTS))
+    });
+    let pcie = step("PCIe", || pcie::init::<B>(&handoff, &GenericTimer));
+    fstart_log::info!(
+        "ac01: {} PCIe devices",
+        pcie.as_ref().map_or(0, |pcie| pcie.ecam.device_count())
     );
     watchdog::stop();
     fail("no payload")
