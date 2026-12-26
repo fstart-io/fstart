@@ -49,6 +49,13 @@ impl SocId {
         }
     }
 
+    /// Whether a flash with slots gets updates from the OS and a lock. Only
+    /// Rome's reset keeps the RAM, and only its lock is tested. A constant, so
+    /// that the stage and the SMM handler of other boards have no code for it.
+    pub const fn updates_slots(self) -> bool {
+        matches!(self, Self::Rome)
+    }
+
     /// The SoC is in the SP3 socket (one flash half per SoC).
     pub const fn sp3(self) -> bool {
         matches!(self, Self::Naples | Self::Rome | Self::Milan)

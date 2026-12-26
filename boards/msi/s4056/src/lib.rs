@@ -139,6 +139,7 @@ const fn half(soc: SocId, offset: u32, apob: u64, reset: u64) -> Half {
         heap: Region::new(0x7540_0000, 0x60_0000),
         stack: Region::new(0x75a0_0000, 0x10_0000),
         store: None,
+        slots: None,
         image: Region::new(reset, END - reset),
         flash: Region::new(0xff00_0000, 0x100_0000),
         // The same in both halves; the lower half's reset image bounds it.

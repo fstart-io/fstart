@@ -49,6 +49,43 @@ impl Region {
     }
 }
 
+/// The RAM a flash with slots needs ([`crate::layout::Layout::slots`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotRam {
+    /// Where RO decodes the stage of a slot. It may take the heap, which RO
+    /// checks nothing has used yet.
+    pub workspace: Region,
+    /// The [`SlotRam::handoff`], [`SlotRam::trampoline`] and
+    /// [`SlotRam::store_request`] pages, in this order. Firmware in the field
+    /// shares them with a newer slot, so they must not move.
+    pub pages: u64,
+}
+
+impl SlotRam {
+    pub const PAGE: u64 = 0x1000;
+
+    const fn page(&self, index: u64) -> Region {
+        Region::new(self.pages + index * Self::PAGE, Self::PAGE)
+    }
+
+    /// The handoff RO leaves the stage of a slot, and the flash anchor.
+    pub const fn handoff(&self) -> Region {
+        self.page(0)
+    }
+
+    /// The code that copies that stage over RO's own.
+    pub const fn trampoline(&self) -> Region {
+        self.page(1)
+    }
+
+    /// The request to the SMM handler to write the settings store: at a fixed
+    /// address, because the handler outlives a CPU-only reset into another
+    /// image.
+    pub const fn store_request(&self) -> Region {
+        self.page(2)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     /// The firmware's DRAM, the image included: reserved through the OS
@@ -69,6 +106,8 @@ pub struct Layout {
     /// Where the firmware keeps what it hands the OS (tables, records), if
     /// the SoC has a fixed window for it.
     pub store: Option<Region>,
+    /// For a flash with slots, if the SoC supports one.
+    pub slots: Option<SlotRam>,
     /// The PSP-loaded image; its last 4 KiB hold the 16-bit entry.
     pub image: Region,
     /// The boot flash in the view the stage reads its FFS through.
@@ -121,6 +160,17 @@ impl Layout {
         if let Some(store) = self.store {
             assert!(self.below_image().contains(&store) && !store.overlaps(&self.stack));
             assert!(!store.overlaps(&self.heap) && !store.overlaps(&self.data));
+        }
+        if let Some(slots) = self.slots {
+            let pages = Region::new(slots.pages, 3 * SlotRam::PAGE);
+            assert!(slots.pages.is_multiple_of(SlotRam::PAGE));
+            assert!(slots.workspace.base >= self.data.end());
+            assert!(slots.workspace.end() <= self.heap.end());
+            assert!(pages.base >= self.heap.end() && !pages.overlaps(&self.stack));
+            assert!(self.below_image().contains(&pages));
+            if let Some(store) = self.store {
+                assert!(!store.overlaps(&pages) && !store.overlaps(&slots.workspace));
+            }
         }
         if let Some(ffs) = self.ffs {
             assert!(self.flash.contains(&ffs));

@@ -13,6 +13,7 @@ use fstart_pci::pcie::FabricPolicy;
 
 impl<V: Variant> Steps for Iod<V> {
     const NAME: &'static str = V::NAME;
+    const UPDATES_SLOTS: bool = V::UPDATES_SLOTS;
     type Fabric = Df3;
     type Silicon = Silicon;
     const PCIE: Option<FabricPolicy> = Some(FabricPolicy::SERVER);

@@ -111,6 +111,7 @@ pub fn x86_config(inputs: &Inputs, windows: &[GsiWindow]) -> X86Config {
         acpi_smi: inputs.acpi_smi,
         fadt: X86Fadt {
             iapc_boot_arch: soc.fadt.iapc_boot_arch | i8042,
+            reset_reg: inputs.board.reset_reg.or(soc.fadt.reset_reg),
             ..soc.fadt
         },
     }

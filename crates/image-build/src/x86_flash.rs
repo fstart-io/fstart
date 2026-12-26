@@ -194,14 +194,14 @@ pub fn compute_slot_layout(
         return Err("reserved flash prefix is not sector aligned".into());
     }
     let slot_start = u64::from(reserved_prefix) + 2 * sector;
-    let copies: u64 = match kind {
-        SlotLayoutKind::RoA => 2,
-        SlotLayoutKind::RoAB => 3,
+    let count: u32 = match kind {
+        SlotLayoutKind::RoA => 1,
+        SlotLayoutKind::RoAB => 2,
         SlotLayoutKind::Plain => unreachable!(),
     };
     let region_size = usable
         .checked_sub(slot_start)
-        .map(|space| (space / copies) & !(sector - 1))
+        .map(|space| (space / u64::from(count + 1)) & !(sector - 1))
         .unwrap_or(0);
     if region_size == 0 {
         return Err(format!(
@@ -212,29 +212,8 @@ pub fn compute_slot_layout(
     let slot_size = u32::try_from(region_size).map_err(|_| "slot size exceeds u32")?;
     let ro_offset = usable - region_size;
     let ro_offset_u32 = u32::try_from(ro_offset).map_err(|_| "RO offset exceeds u32")?;
-    let state_sector_0 = reserved_prefix;
-    let state_sector_1 = reserved_prefix + SECTOR_SIZE as u32;
-    let slot_a = SlotExtent {
-        offset: slot_start as u32,
-        size: slot_size,
-    };
-    let layout = match kind {
-        SlotLayoutKind::RoA => SlotLayout::RoA {
-            state_sector_0,
-            state_sector_1,
-            slot_a,
-        },
-        SlotLayoutKind::RoAB => SlotLayout::RoAB {
-            state_sector_0,
-            state_sector_1,
-            slot_a,
-            slot_b: SlotExtent {
-                offset: slot_a.offset + slot_size,
-                size: slot_size,
-            },
-        },
-        SlotLayoutKind::Plain => unreachable!(),
-    };
+    let layout = SlotLayout::contiguous(reserved_prefix, count, slot_size)
+        .ok_or("slot offset exceeds u32")?;
     layout
         .validate(ro_offset_u32)
         .map_err(|e| format!("computed {} slot layout invalid: {e:?}", kind.name()))?;

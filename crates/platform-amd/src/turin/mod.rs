@@ -64,6 +64,7 @@ pub const SINGLE_HALF: crate::sp5::Half = {
         heap: Region::new(0x7540_0000, 0x60_0000),
         stack: Region::new(0x75a0_0000, 0x10_0000),
         store: None,
+        slots: None,
         image: Region::new(RESET, END - RESET),
         flash: Region::new(0xff00_0000, 0x100_0000),
         ffs: Some(Region::new(0xff80_0000, 0x4a_0000)),

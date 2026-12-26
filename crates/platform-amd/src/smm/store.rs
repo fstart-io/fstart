@@ -39,6 +39,8 @@ register_structs! {
     }
 }
 
+const _: () = assert!(size_of::<Request>() as u64 <= crate::layout::SlotRam::PAGE);
+
 // SAFETY: the BSP fills it in and waits for the handler, which runs alone.
 unsafe impl Sync for Request {}
 

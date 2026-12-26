@@ -48,6 +48,7 @@ pub const LAYOUT: Layout = Layout {
     heap: Region::new(0x0220_0000, 0x80_0000),
     stack: Region::new(0x02f0_0000, 0x10_0000),
     store: None,
+    slots: None,
     // Leave room for the Rust interpreter and graphical UEFI, plus the
     // reserved 16-bit entry at the image's end.
     image: Region::new(0x0300_0000, 0x40_0000),

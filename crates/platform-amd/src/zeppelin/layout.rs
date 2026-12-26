@@ -33,6 +33,7 @@ pub const LAYOUT: Layout = Layout {
     heap: Region::new(0x7620_0000, 0x80_0000),
     stack: Region::new(0x76c0_0000, IMAGE.base - 0x76c0_0000),
     store: None,
+    slots: None,
     image: IMAGE,
     flash: FLASH,
     ffs: Some(Region::new(

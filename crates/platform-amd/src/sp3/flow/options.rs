@@ -21,8 +21,9 @@ pub(crate) fn storage(
         size: nvram.size,
     };
     let probe = super::flash_slice(ctx.ffs.base, 64);
+    let address = (ctx.update).map_or(crate::sp3::layout::STORE_REQUEST, |b| b.store_request());
     // SAFETY: the layout reserves it for this.
-    let request = unsafe { store::request(crate::sp3::layout::STORE_REQUEST.base) };
+    let request = unsafe { store::request(address) };
     if ctx.update.is_some() {
         store::open(request, ctx.soc.timer);
     }
