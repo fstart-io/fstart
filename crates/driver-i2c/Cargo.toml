@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-crabefi-hw = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
+crabefi-hw = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "e9d387f38c0bfef20262a99cb3db18638850c6c9" }
 
 [lints]
 workspace = true

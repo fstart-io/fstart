@@ -20,10 +20,20 @@ use runtime::{EMPTY_REGION, firmware_reservations, runtime_platform_config};
 pub type MemoryRegion = crabefi::MemoryRegion;
 pub type MemoryType = crabefi::MemoryType;
 pub type FramebufferConfig = crabefi::FramebufferConfig;
+pub use crabefi::efi::dma::{DmaCoherency, DmaDomain};
+pub use crabefi::fdt::PciDmaDomain;
+
+/// Devices see memory at its CPU addresses and snoop the caches.
+pub const COHERENT_IDENTITY_DMA: DmaDomain = DmaDomain {
+    cpu_base: 0,
+    device_base: 0,
+    size: 1 << 48,
+    coherency: DmaCoherency::Coherent,
+};
 pub use crabefi::{
-    BlockDevice, BlockDeviceInfo, BlockError, BootPolicy, CapsuleBackend, ExternalBoot,
-    PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig, StorageBackend,
-    UsbInit,
+    BlockDevice, BlockDeviceInfo, BlockError, BootPolicy, CapsuleBackend, EcamReadWidth,
+    ExternalBoot, PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig,
+    StorageBackend, UsbInit,
 };
 pub use crabefi::{peripheral, reset_mechanism};
 
@@ -156,6 +166,9 @@ pub struct PlatformConfig<'a> {
     pub hooks: Option<&'a dyn crabefi::PlatformHooks>,
     /// USB initialization and external-media boot policy.
     pub boot_policy: BootPolicy,
+    /// How the devices of each PCI segment reach memory, where no device
+    /// tree says so. CrabEFI drives no device of a segment without one.
+    pub pci_dma_domains: alloc::vec::Vec<PciDmaDomain>,
 }
 
 /// Recommended warm-reset-preserved RAM window size for CrabEFI's deferred
@@ -186,6 +199,9 @@ pub struct UefiServices<'a> {
     pub settings: Option<settings::FirmwareSettings>,
     /// USB initialization and external-media boot policy.
     pub boot_policy: BootPolicy,
+    /// How the devices of each PCI segment reach memory, on platforms
+    /// without a device tree other than x86.
+    pub pci_dma_domains: alloc::vec::Vec<PciDmaDomain>,
 }
 
 /// Common fstart-owned UEFI launch inputs.
@@ -218,27 +234,6 @@ pub struct UefiLaunchConfig<'a, 's> {
 
 fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
     enable_payload_cpu_features();
-    // The builder owns conditional fields (including TPM) under CrabEFI's
-    // effective Cargo features, not the profile originally requested by a host.
-    let defaults = crabefi::PlatformConfigBuilder::new(
-        config.memory_map,
-        config.timer,
-        config.reset,
-        config.block_devices,
-        config.runtime_image,
-        config.runtime,
-    )
-    .capsule_delivery(crabefi::CapsuleDelivery::DiskOnly);
-    let defaults = match config.hooks {
-        Some(hooks) => defaults.hooks(hooks),
-        None => defaults,
-    };
-    #[cfg(all(feature = "tcg", feature = "crabefi"))]
-    let defaults = match tpm::event_log_config() {
-        Some(tpm) => defaults.tpm_event_log(tpm),
-        None => defaults,
-    };
-    let defaults = defaults.build();
     // Fixed-address devices with a CrabEFI driver, such as AMD eMMC, are
     // bound by CrabEFI alongside the platform's other peripherals.
     let mut peripherals = config.peripherals;
@@ -259,29 +254,46 @@ fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
             })
         })
     }));
-    crabefi::init_platform(crabefi::PlatformConfig {
-        firmware_info: config
-            .capsule_backend
-            .as_deref()
-            .and_then(|b| b.firmware_info())
-            .copied(),
-        capsule_backend: config.capsule_backend,
-        variable_storage: config.variable_storage.map_or(
-            crabefi::VariableStorage::None,
-            crabefi::VariableStorage::Platform,
-        ),
-        debug_output: config.debug_output,
-        console_input: config.console_input,
-        peripherals,
-        framebuffer: config.framebuffer,
-        acpi_rsdp: config.acpi_rsdp,
-        smbios: config.smbios,
-        fdt: config.fdt,
-        rng: config.rng,
-        ecam_regions: config.ecam_regions,
-        boot_policy: config.boot_policy,
-        ..defaults
-    })
+    let mut platform = crabefi::PlatformConfig::new(
+        config.memory_map,
+        config.timer,
+        config.reset,
+        config.block_devices,
+        config.runtime_image,
+        config.runtime,
+    );
+    if let Some(storage) = config.variable_storage {
+        platform.variable_storage = crabefi::VariableStorage::Platform(storage);
+    }
+    platform.firmware_info = config
+        .capsule_backend
+        .as_deref()
+        .and_then(|b| b.firmware_info())
+        .copied();
+    platform.capsule_backend = config.capsule_backend;
+    platform.debug_output = config.debug_output;
+    platform.console_input = config.console_input;
+    platform.peripherals = peripherals;
+    platform.framebuffer = config.framebuffer;
+    platform.acpi_rsdp = config.acpi_rsdp;
+    platform.smbios = config.smbios;
+    platform.fdt = config.fdt;
+    if !config.pci_dma_domains.is_empty() {
+        let mut info = crabefi::fdt::PlatformInfo::new();
+        // More domains than CrabEFI holds panic here: a segment without its
+        // domain would lose its devices silently.
+        info.pci_dma_domains = config.pci_dma_domains.into_iter().collect();
+        platform.acpi_info = Some(info);
+    }
+    platform.hooks = config.hooks;
+    platform.rng = config.rng;
+    platform.ecam_regions = config.ecam_regions;
+    platform.boot_policy = config.boot_policy;
+    #[cfg(all(feature = "tcg", feature = "crabefi"))]
+    {
+        platform.tpm_event_log = tpm::event_log_config();
+    }
+    crabefi::init_platform(platform)
 }
 
 /// Call `crabefi::init_platform()`. This is the entry point that never returns.
@@ -359,6 +371,23 @@ pub fn launch_flat_uefi(
 
     #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
     launch_with_adapters(launch, memory_map, &timer, &reset, None)
+}
+
+/// Launch CrabEFI at the current exception level from the RAM banks `ram`.
+/// `platform_entries` are kept out of them, and MMIO is added to the map.
+/// The stage's own image, heap and stack are reserved here.
+#[cfg(target_arch = "aarch64")]
+pub fn launch_aarch64_uefi(
+    launch: UefiLaunchConfig<'_, '_>,
+    ram: &[E820Entry],
+    platform_entries: &[MemoryRegion],
+) -> ! {
+    let timer = ArmGenericTimer::new();
+    let mut memory_map = [EMPTY_REGION; 64];
+    let mut reserved = [EMPTY_REGION; 32];
+    let count = collect_firmware_reservations(platform_entries, &mut reserved);
+    let len = build_efi_memory_map_from_e820(ram, &reserved[..count], &mut memory_map);
+    launch_with_adapters(launch, &memory_map[..len], &timer, &PsciReset, None)
 }
 
 /// Launch on x86 with an already reserved EFI memory map. CrabEFI finds its
@@ -455,6 +484,7 @@ fn launch_with_adapters(
         runtime: runtime_platform_config(deferred_buffer, launch.services.runtime_reset),
         acpi_devices: launch.acpi_devices,
         boot_policy: launch.services.boot_policy,
+        pci_dma_domains: launch.services.pci_dma_domains,
     })
 }
 
@@ -794,8 +824,8 @@ impl crabefi::Timer for ArmGenericTimer {
 
 /// CrabEFI [`ResetHandler`](crabefi::ResetHandler) using ARM PSCI calls.
 ///
-/// Uses HVC #0 to call PSCI SYSTEM_RESET (warm/cold) or SYSTEM_OFF
-/// (shutdown). Works on QEMU virt and any PSCI-capable platform.
+/// Calls PSCI SYSTEM_RESET (warm/cold) or SYSTEM_OFF (shutdown) with an SMC:
+/// TF-A runs at EL3 before CrabEFI starts, and no hypervisor takes an HVC.
 pub struct PsciReset;
 
 impl crabefi::ResetHandler for PsciReset {
@@ -808,9 +838,12 @@ impl crabefi::ResetHandler for PsciReset {
                 // ResetType is #[non_exhaustive]; default unknown variants to cold reset.
                 _ => 0x8400_0009,
             };
+            // SAFETY: PSCI does not return from these calls.
             unsafe {
                 core::arch::asm!(
-                    "hvc #0",
+                    "smc #0",
+                    "2: wfe",
+                    "b 2b",
                     in("x0") function_id as u64,
                     options(noreturn)
                 );
