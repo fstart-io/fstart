@@ -197,6 +197,31 @@ pub enum SlotLayout {
 }
 
 impl SlotLayout {
+    /// `count` slots of `size` bytes after the state sectors, which start at
+    /// `state`. `None` if there is no such layout.
+    pub fn contiguous(state: u32, count: u32, size: u32) -> Option<Self> {
+        let state_sector_1 = state.checked_add(SECTOR_SIZE as u32)?;
+        let offset = state_sector_1.checked_add(SECTOR_SIZE as u32)?;
+        let slot_a = SlotExtent { offset, size };
+        match count {
+            1 => Some(Self::RoA {
+                state_sector_0: state,
+                state_sector_1,
+                slot_a,
+            }),
+            2 => Some(Self::RoAB {
+                state_sector_0: state,
+                state_sector_1,
+                slot_a,
+                slot_b: SlotExtent {
+                    offset: slot_a.end()?,
+                    size,
+                },
+            }),
+            _ => None,
+        }
+    }
+
     pub const fn state_sectors(&self) -> (u32, u32) {
         match *self {
             Self::RoA {
@@ -1637,6 +1662,25 @@ mod tests {
     #[test]
     fn crc32c_standard_check_value() {
         assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+    }
+
+    #[test]
+    fn contiguous_slots_follow_the_state_or_do_not_exist() {
+        let slots = SlotLayout::contiguous(0x4_0000, 2, 0x3000).unwrap();
+        assert_eq!(slots.state_sectors(), (0x4_0000, 0x4_1000));
+        assert_eq!(slots.extent(Slot::A).unwrap().offset, 0x4_2000);
+        assert_eq!(slots.extent(Slot::B).unwrap().offset, 0x4_5000);
+        assert_eq!(slots.validate(0x4_8000), Ok(()));
+        let one = SlotLayout::contiguous(0x4_0000, 1, 0x3000).unwrap();
+        assert!(!one.is_ab() && one.extent(Slot::A) == slots.extent(Slot::A));
+        for (state, count, size) in [
+            (0, 0, 0x3000),
+            (0, 3, 0x3000),
+            (0xffff_f000, 1, 0x3000),
+            (0, 2, 0xffff_f000),
+        ] {
+            assert_eq!(SlotLayout::contiguous(state, count, size), None);
+        }
     }
 
     #[test]

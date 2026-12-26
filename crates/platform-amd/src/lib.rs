@@ -62,6 +62,9 @@ pub mod rs;
 pub mod siena;
 /// The silicon steps' context, for the SoCs on the DF planner.
 pub mod silicon;
+/// A flash with slots: which one boots, and their updates.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) mod slots;
 /// The SMBIOS tables, for every SoC.
 pub mod smbios;
 /// SMM for every SoC: the SMRAM configuration, the FCH as the SMI owner

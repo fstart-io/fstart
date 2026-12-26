@@ -78,6 +78,8 @@ pub trait Socket:
 pub trait Steps: Sized + 'static + Send + Sync + fstart_driver_amd::ccx::microcode::Family {
     /// The log prefix.
     const NAME: &'static str;
+    /// [`crate::board::SocId::updates_slots`].
+    const UPDATES_SLOTS: bool = false;
     /// The Data Fabric layout.
     type Fabric: Version;
     /// The per-die silicon handles the steps hand on.
@@ -164,8 +166,7 @@ pub struct Flow {
     /// The FFS's flash offset, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
     ffs_offset: u32,
-    #[cfg(feature = "payload-uefi")]
-    pub(crate) update: Option<parts::slots::Booted>,
+    pub(crate) update: Option<crate::slots::Update>,
     tseg: Region,
     /// The size of the flash part.
     rom_size: u32,
@@ -356,7 +357,7 @@ impl<F> State<F> {
 /// The flash as this boot sees it, the APOB its BIOS directory names,
 /// the stored options over the board's policy, the memory map with
 /// TSEG, the TPM, then the FFS the flash anchor names.
-pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
+pub(crate) fn map<S: crate::flow::Soc<Flow = Flow> + Steps>(
     hw: &mut Hw,
     config: &mut Config,
     board: &crate::board::Facts,
@@ -372,9 +373,8 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
         size: rom_size,
         nvram,
         slot_root,
-        #[cfg(feature = "payload-uefi")]
         update,
-    } = parts::flash(&hw.fch, generation, hw.timer);
+    } = parts::flash(&hw.fch, generation, hw.timer, S::UPDATES_SLOTS);
     let (apob, apob_span) = parts::read_apob(flash, generation);
     // The console level first, then the policy overrides, before the
     // first step that reads the policy after the FCH reset tasks (the
@@ -438,7 +438,6 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
             ffs,
             #[cfg(feature = "payload-uefi")]
             ffs_offset,
-            #[cfg(feature = "payload-uefi")]
             update,
             tseg,
             rom_size,
@@ -497,32 +496,12 @@ pub(crate) fn install_smm<F>(
         config,
         sources: super::smm::sources,
     };
-    {
-        use fstart_arch::x86::cpu::amd::msr::{HWCR, Hwcr, SMM_ADDR};
-        use fstart_arch::x86::cpu::msr::MsrAccess;
-        use tock_registers::interfaces::Readable;
-        // SAFETY: HWCR and SMM_ADDR exist on every AMD64 CPU.
-        let cpu = unsafe { NativeMsr::new() };
-        if cpu.reg(HWCR).is_set(Hwcr::SMM_LOCK) {
-            let locked_base = cpu.reg(SMM_ADDR).get();
-            if locked_base != flow.tseg.base {
-                fstart_log::error!(
-                    "sp3: SMM already locked at {:#x}, expected {:#x}",
-                    locked_base,
-                    flow.tseg.base
-                );
-                return Err("SMM base mismatch");
-            }
-            fstart_log::info!(
-                "sp3: SMM already locked at {:#x} across CPU-only reset; keeping retained handler",
-                locked_base
-            );
-            super::smm::sources(&soc.fch, &config);
-            state.smm = Some(config);
-            state.soc.socket.smm_installed = true;
-            state.soc.socket.retained_locks = true;
-            return Ok(());
-        }
+    if crate::tseg::kept("sp3", flow.tseg.base)? {
+        super::smm::sources(&soc.fch, &config);
+        state.smm = Some(config);
+        state.soc.socket.smm_installed = true;
+        state.soc.socket.retained_locks = true;
+        return Ok(());
     }
     crate::tseg::install("sp3", mp, &smi, flow.tseg.base, flow.tseg.size as u32)?;
     fstart_driver_amd::fch::smi::route_psp(soc.fch.acpi());
@@ -591,20 +570,10 @@ pub(crate) fn launch<F>(
             options,
         );
         // On a plain flash only the runtime service keeps the RAM.
-        let plain = handoff.uefi.variable_storage.is_some()
-            && Generation::of(state.soc.generation) == Generation::Rome;
-        if view.update.is_some() || plain {
-            use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
-            // Keeps RAM: the running image starts again. In a slot layout it
-            // is the slot's, and the updater ends that boot with a full reset.
-            handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
-                mechanism: reset_mechanism::X86_CF9_INIT,
-                reserved: 0,
-                io_or_mmio_base: 0xcf9,
-            });
-        }
-        if let Some(booted) = view.update {
-            handoff.uefi.capsule_backend = Some(parts::slots::updater(booted, &view));
+        if handoff.uefi.variable_storage.is_some()
+            && Generation::of(state.soc.generation) == Generation::Rome
+        {
+            handoff.uefi.runtime_reset = Some(crate::flow::RUNTIME_RESET);
         }
     }
     fstart_payload::boot(handoff)
@@ -842,11 +811,12 @@ macro_rules! flow_soc {
                 )
             }
 
-            /// Writing the settings store takes every CPU in SMM.
-            #[cfg(feature = "payload-uefi")]
-            fn park(flow: &crate::sp3::soc::Flow) -> fstart_arch::x86::mp::Park {
-                use fstart_arch::x86::mp::Park;
-                flow.update.as_ref().map_or(Park::WaitForSipi, |_| Park::Halted)
+            fn update(flow: &crate::sp3::soc::Flow) -> Option<&crate::slots::Update> {
+                if <Self as crate::sp3::soc::Steps>::UPDATES_SLOTS {
+                    flow.update.as_ref()
+                } else {
+                    None
+                }
             }
 
             fn launch(

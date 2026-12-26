@@ -35,6 +35,7 @@ pub const LAYOUT: Layout = Layout {
     heap: Region::new(0x0980_0000, 0x40_0000),
     stack: Region::new(DEFERRED_BUFFER.end(), IMAGE.base - DEFERRED_BUFFER.end()),
     store: None,
+    slots: None,
     image: IMAGE,
     flash: FLASH,
     ffs: Some(Region::new(

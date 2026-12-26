@@ -31,7 +31,7 @@
 //! from its first instructions, and the only PSP-written x86-visible range is
 //! the APOB at `0x3000_0000` (PSP_APOB §3.5).
 
-use crate::layout::{Layout, Region};
+use crate::layout::{Layout, Region, SlotRam};
 use fstart_driver_amd::fch::rom3;
 
 /// One flash half (16 MiB), the unit an EFS describes in the dual layout.
@@ -187,6 +187,10 @@ pub const LAYOUT: Layout = Layout {
     heap: Region::new(0x7560_0000, 0x40_0000),
     stack: Region::new(0x75a0_0000, 0x4_0000),
     store: Some(Region::new(0x75b0_0000, 0x10_0000)),
+    slots: Some(SlotRam {
+        workspace: Region::new(0x7530_0000, 0x70_0000),
+        pages: 0x75a4_0000,
+    }),
     image: RESET.dram(),
     flash: ROM3,
     ffs: Some(FFS_WINDOW),
@@ -197,25 +201,7 @@ const _: () = assert!(EARLY_REGION.contains(&LAYOUT.store.unwrap()));
 const _: () =
     assert!(LAYOUT.early.contains(&DEFERRED_BUFFER) && DEFERRED_BUFFER.end() <= RESET.destination);
 
-/// Where RO decodes the stage of a slot: the RAM between BSS and the heap,
-/// and the heap, which RO checks nothing has used yet.
-pub const SLOT_WORKSPACE: Region = Region::new(0x7530_0000, 0x70_0000);
-/// The handoff RO leaves the stage of a slot.
-pub const SLOT_HANDOFF: Region = Region::new(0x75a4_0000, 0x1000);
-/// The code that copies that stage over RO's own.
-pub const SLOT_TRAMPOLINE: Region = Region::new(0x75a4_1000, 0x1000);
-/// The request to the SMM handler to write the settings store: at a fixed
-/// address, because the handler outlives a CPU-only reset into another image.
-pub const STORE_REQUEST: Region = Region::new(0x75a4_2000, 0x1000);
-
-const _: () = {
-    assert!(SLOT_WORKSPACE.base >= LAYOUT.data.end());
-    assert!(SLOT_WORKSPACE.end() <= LAYOUT.heap.end());
-    assert!(SLOT_HANDOFF.base >= LAYOUT.stack.end());
-    assert!(SLOT_TRAMPOLINE.base >= SLOT_HANDOFF.end());
-    assert!(STORE_REQUEST.base >= SLOT_TRAMPOLINE.end());
-    assert!(STORE_REQUEST.end() <= LAYOUT.store.unwrap().base);
-};
+pub const STORE_REQUEST: u64 = LAYOUT.slots.unwrap().store_request().base;
 
 #[cfg(test)]
 mod tests {

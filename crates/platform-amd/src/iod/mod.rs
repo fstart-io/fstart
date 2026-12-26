@@ -23,6 +23,9 @@ pub trait Variant: Send + Sync + 'static {
     /// CPUID(1).EAX of the die's models, stepping masked off.
     const SIGNATURES: &'static [u32];
 
+    /// [`crate::board::SocId::updates_slots`].
+    const UPDATES_SLOTS: bool = false;
+
     /// Each AP checks in before the SMU releases the next one.
     const SERIAL_RELEASE: bool = false;
 

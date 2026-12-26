@@ -49,6 +49,23 @@ use fstart_driver_amd::apob::Apob;
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 pub type Peripherals = alloc::vec::Vec<fstart_payload::crabefi::peripheral::Peripheral>;
 
+/// The CPU-only reset (CF9h = 4). It keeps the variables the OS left in RAM,
+/// which a full reset clears. Here for the FADT.
+#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
+const OS_RESET: fstart_acpi::platform::ResetReg = fstart_acpi::platform::ResetReg::Io {
+    port: 0xcf9,
+    value: 0x04,
+};
+
+/// [`OS_RESET`] for the runtime service.
+#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
+pub(crate) const RUNTIME_RESET: fstart_payload::crabefi::RuntimeResetConfig =
+    fstart_payload::crabefi::RuntimeResetConfig {
+        mechanism: fstart_payload::crabefi::reset_mechanism::X86_CF9_INIT,
+        reserved: 0,
+        io_or_mmio_base: 0xcf9,
+    };
+
 /// The fixed-address devices a SoC reports, shared by ACPI and payload
 /// discovery.
 pub type Devices = heapless::Vec<fstart_core::acpi::AcpiGenericDevice, 16>;
@@ -166,10 +183,12 @@ pub trait Soc: Init {
         Ok(())
     }
 
-    /// How the APs wait for the OS.
+    /// The slots to update, if [`crate::slots::resolve`] found that this boot
+    /// locks the flash. This alone decides on the update writer with its lock,
+    /// halted APs, and the OS's reset.
     #[cfg(all(feature = "bundle", target_os = "none"))]
-    fn park(_flow: &Self::Flow) -> fstart_arch::x86::mp::Park {
-        fstart_arch::x86::mp::Park::WaitForSipi
+    fn update(_flow: &Self::Flow) -> Option<&crate::slots::Update> {
+        None
     }
 
     /// The board's devices for CrabEFI to drive, after the buses are set up.
