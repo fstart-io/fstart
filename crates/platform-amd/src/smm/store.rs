@@ -54,17 +54,9 @@ pub(crate) unsafe fn request(address: u64) -> &'static Request {
 #[cfg(feature = "smm")]
 impl Request {
     /// The operation, its offset and its bytes, if it stays in `extent`.
-    /// Reads each field once: what is checked is what is used. `held`: every
-    /// CPU is in the handler, so none can use the flash while it is open.
-    fn accept(
-        &self,
-        extent: Extent,
-        held: bool,
-    ) -> Result<(Operation, u32, &[MmioReadWrite<u8>]), Error> {
+    /// Reads each field once: what is checked is what is used.
+    fn accept(&self, extent: Extent) -> Result<(Operation, u32, &[MmioReadWrite<u8>]), Error> {
         use fstart_driver_amd::fch::spi::ERASE_SIZE;
-        if !held {
-            return Err(Error::Timeout);
-        }
         let operation = self.operation.get();
         let operation = [Operation::Program, Operation::Erase, Operation::Open]
             .into_iter()
@@ -92,16 +84,17 @@ pub(crate) fn serve(
     request: &Request,
     extent: Extent,
     timer: fstart_driver_amd::ccx::tsc::Tsc,
-    held: bool,
+    held: Option<fstart_smm::AllHeld<'_>>,
 ) {
     use fstart_driver_amd::fch::spi::smm::{SmmFlash, SmmSpi};
     use fstart_driver_amd::fch::spi::{ERASE_SIZE, PROGRAM_CHUNK};
 
     let run = || {
-        let (operation, offset, cells) = request.accept(extent, held)?;
-        // SAFETY: SPI100 is decoded at its fixed base; all CPUs are here; the
-        // store is reserved for the variables.
-        let flash = unsafe { SmmFlash::in_any_mode(SmmSpi::new(timer)?, extent) }?;
+        let held = held.ok_or(Error::Timeout)?;
+        let (operation, offset, cells) = request.accept(extent)?;
+        // SAFETY: SPI100 is decoded at its fixed base; the store is reserved
+        // for the variables.
+        let flash = unsafe { SmmFlash::in_any_mode(SmmSpi::new(timer)?, extent, held) }?;
         match operation {
             Operation::Open => Ok(()),
             Operation::Erase => flash.erase(offset, ERASE_SIZE),
@@ -246,8 +239,8 @@ mod tests {
         ));
         // SAFETY: nothing else uses the box.
         let request = unsafe { request(ram.as_mut_ptr() as u64) };
-        let accept = |held| {
-            (request.accept(extent, held)).map(|(operation, at, bytes)| {
+        let accept = || {
+            (request.accept(extent)).map(|(operation, at, bytes)| {
                 (
                     operation,
                     at,
@@ -257,11 +250,7 @@ mod tests {
         };
         let last = extent.size - 4;
         request.fill(Operation::Program, last, b"abcd");
-        assert_eq!(
-            accept(true),
-            Ok((Operation::Program, last, b"abcd".to_vec()))
-        );
-        assert_eq!(accept(false), Err(Error::Timeout), "another CPU runs");
+        assert_eq!(accept(), Ok((Operation::Program, last, b"abcd".to_vec())));
 
         for (what, offset, length) in [
             ("past the store", last + 1, 4),
@@ -270,17 +259,17 @@ mod tests {
         ] {
             request.offset.set(offset);
             request.length.set(length);
-            assert_eq!(accept(true), Err(Error::InvalidRange), "{what}");
+            assert_eq!(accept(), Err(Error::InvalidRange), "{what}");
         }
 
         request.fill(Operation::Erase, 0x1000, &[]);
-        assert_eq!(accept(true), Ok((Operation::Erase, 0x1000, Vec::new())));
+        assert_eq!(accept(), Ok((Operation::Erase, 0x1000, Vec::new())));
         request.offset.set(0x1004);
-        assert_eq!(accept(true), Err(Error::InvalidRange), "inside a sector");
+        assert_eq!(accept(), Err(Error::InvalidRange), "inside a sector");
         request.offset.set(extent.size);
-        assert_eq!(accept(true), Err(Error::InvalidRange), "the next sector");
+        assert_eq!(accept(), Err(Error::InvalidRange), "the next sector");
         request.offset.set(0);
         request.operation.set(0);
-        assert_eq!(accept(true), Err(Error::InvalidRange), "no operation");
+        assert_eq!(accept(), Err(Error::InvalidRange), "no operation");
     }
 }
