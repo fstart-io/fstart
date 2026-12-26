@@ -166,6 +166,9 @@ pub(super) fn finish(ctx: &Context, chipset: &Chipset, pci: &PciEcam, state: Boo
         promontory::set_gpio_outputs(&gpio_function, gpio(), pins, high)?;
         let xhci = function(ctx, pci, 0).ok_or(Error::MissingFunction)?;
         let bar = xhci.read32(0x10) & !0xf;
+        if bar == 0 {
+            return Err(Error::Resources);
+        }
         // SAFETY: the BAR the PCI allocator assigned.
         let mmio = unsafe { MmioWindow::new(bar as usize, 0x8000) };
         promontory::finish_boot(&xhci, mmio, &ctx.timer, state)

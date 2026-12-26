@@ -44,6 +44,9 @@ pub const LAYOUT: Layout = Layout {
 }
 .check();
 
+/// What the reset entry maps, 512 GiB per PDPT.
+pub const MAPPED: core::ops::Range<u64> = 0..LAYOUT.pdpts << 39;
+
 const _: () = {
     assert!(NVRAM.end() <= FLASH.base + RESET_FLASH_OFFSET as u64);
     assert!(DEFERRED_BUFFER.base >= LAYOUT.heap.end());
