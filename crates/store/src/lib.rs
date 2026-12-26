@@ -123,6 +123,8 @@ pub mod tag {
     pub const STAGE_CACHE_SMM: Tag = Tag::vendor(0x00c);
     /// Authenticated active RW slot and layout metadata from RO selector.
     pub const SLOT_HANDOFF: Tag = Tag::vendor(0x00d);
+    /// What the bootblock's memory controller driver leaves for the ramstage's.
+    pub const MEMORY_HANDOFF: Tag = Tag::vendor(0x00e);
 }
 
 /// Location of one entry's data within its store. Wire arithmetic stays at

@@ -239,7 +239,12 @@ pub unsafe fn configure_native(pcr: &Pcr, enabled: &[u8], policy: Policy) -> Res
 }
 /// # Safety
 /// Own P2SB, ITSS and the mapped UC IOAPIC window before MP/interrupt delivery.
-pub unsafe fn initialize_ioapic(pcr: &Pcr, p2sb: &EcamDevice) -> Result<(), Error> {
+pub unsafe fn initialize_ioapic(
+    pcr: &Pcr,
+    p2sb: &EcamDevice,
+    id: u8,
+    entries: u16,
+) -> Result<(), Error> {
     if p2sb.bus() != 0 || p2sb.dev() != 0x1f || p2sb.func() != 1 || p2sb.vendor_id() != 0x8086 {
         return Err(Error::Device);
     }
@@ -254,13 +259,13 @@ pub unsafe fn initialize_ioapic(pcr: &Pcr, p2sb: &EcamDevice) -> Result<(), Erro
         return Err(Error::Readback);
     }
     pcr.register16::<GeneralInterrupt::Register>(Port::Itss, 0x31fc)?
-        .modify(GeneralInterrupt::LIMIT_24::CLEAR);
+        .modify(GeneralInterrupt::LIMIT_24.val(u16::from(entries <= 24)));
     let ioapic = unsafe { IoApic::new(IOAPIC_BASE) };
-    if !ioapic.set_redirection_entries(IOAPIC_ENTRIES) {
+    if !ioapic.set_redirection_entries(entries) {
         return Err(Error::Readback);
     }
-    ioapic.set_id(IOAPIC_ID);
-    if ioapic.id() != IOAPIC_ID {
+    ioapic.set_id(id);
+    if ioapic.id() != id {
         return Err(Error::Readback);
     }
     ioapic.mask_all(); // Legacy ExtINT is armed only after the 8259 is initialized.

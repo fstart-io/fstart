@@ -3,7 +3,10 @@
 //! Wiring from coreboot's `mainboard/ocp/tiogapass`.
 #![no_std]
 
+pub mod acpi;
 mod gpio;
+#[cfg(feature = "smm")]
+mod smm;
 
 use fstart_core::{
     ConstVec, FlashLayout, IntelIfdFlashLayout, IntelIfdRegion as Kind,
@@ -13,10 +16,10 @@ use fstart_driver_intel::{
     lewisburg,
     skylake_sp::{
         self,
-        iio::{IioPort, PchPort},
+        iio::{IioPort, IouLanes, PchPort, Split},
     },
     southbridge::lpc::LpcGenericIoDecode,
-    sunrise_point::lpc,
+    sunrise_point::{lpc, pmc::AfterPowerLoss},
 };
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 use fstart_platform_intel::{
@@ -59,9 +62,11 @@ static NORTHBRIDGE: skylake_sp::Config = skylake_sp::Config {
     ecam_base: 0x8000_0000,
     vtd: true,
     hyper_threading: true,
-    // coreboot's ten-entry table is no reference: the FSP's debug build logs
-    // it as invalid and uses its defaults.
-    lanes: &[],
+    lanes: &[
+        IouLanes::new(1, Split::X8X8),
+        IouLanes::new(2, Split::X16),
+        IouLanes::new(3, Split::X16),
+    ],
     iio_ports: &[
         IioPort::new(1, b'A', false),
         IioPort::new(1, b'B', true),
@@ -77,6 +82,8 @@ static NORTHBRIDGE: skylake_sp::Config = skylake_sp::Config {
         IioPort::new(3, b'D', true),
     ],
     pch_ports: &[PchPort::new(0), PchPort::new(4), PchPort::new(5)],
+    // The single-sided board; the double-sided one has two.
+    dimms_per_channel: 1,
 };
 
 static SOUTHBRIDGE: lewisburg::Config = lewisburg::Config {
@@ -94,12 +101,19 @@ static SOUTHBRIDGE: lewisburg::Config = lewisburg::Config {
         generic_memory: None,
     },
     pads: gpio::PADS,
+    after_power_loss: AfterPowerLoss::On,
+    lan: false,
+    hda: false,
 };
 
 static PLATFORM: Config = Config {
     northbridge: &NORTHBRIDGE,
     southbridge: &SOUTHBRIDGE,
     max_cpus: 80,
+    memory_slots: &[
+        "DIMM A0", "DIMM A1", "DIMM A2", "DIMM A3", "DIMM A4", "DIMM A5", //
+        "DIMM B0", "DIMM B1", "DIMM B2", "DIMM B3", "DIMM B4", "DIMM B5",
+    ],
 };
 
 impl IntelBoardFacts for Board {

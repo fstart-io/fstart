@@ -6,7 +6,7 @@
 
 use acpi_tables::sdt::Sdt;
 use alloc::vec::Vec;
-use zerocopy::byteorder::{LE, U16, U64};
+use zerocopy::byteorder::{LE, U16, U32, U64};
 use zerocopy::{Immutable, IntoBytes};
 
 /// DMAR fields after the 36-byte SDT header.
@@ -43,6 +43,28 @@ struct RmrrHeader {
     limit: U64<LE>,
 }
 
+/// Root Port ATS Capability structure header.
+#[repr(C)]
+#[derive(IntoBytes, Immutable)]
+struct AtsrHeader {
+    kind: U16<LE>,
+    length: U16<LE>,
+    flags: u8,
+    _reserved: u8,
+    segment: U16<LE>,
+}
+
+/// Remapping Hardware Static Affinity structure.
+#[repr(C)]
+#[derive(IntoBytes, Immutable)]
+struct RhsaEntry {
+    kind: U16<LE>,
+    length: U16<LE>,
+    _reserved: U32<LE>,
+    base: U64<LE>,
+    domain: U32<LE>,
+}
+
 /// Device scope with a single-level PCI path.
 #[repr(C)]
 #[derive(IntoBytes, Immutable)]
@@ -58,8 +80,11 @@ struct EndpointScope {
 
 const DRHD: u16 = 0;
 const RMRR: u16 = 1;
+const ATSR: u16 = 2;
+const RHSA: u16 = 3;
 const DRHD_INCLUDE_PCI_ALL: u8 = 1;
 const SCOPE_PCI_ENDPOINT: u8 = 1;
+const SCOPE_PCI_BRIDGE: u8 = 2;
 const SCOPE_IOAPIC: u8 = 3;
 const SCOPE_MSI_CAPABLE_HPET: u8 = 4;
 
@@ -72,6 +97,37 @@ pub struct Drhd<'a> {
     pub base: u64,
     /// PCI endpoints as `(bus, device, function)`.
     pub endpoints: &'a [(u8, u8, u8)],
+    /// PCI bridges, each with everything behind it.
+    pub bridges: &'a [(u8, u8, u8)],
+}
+
+/// The root ports of a segment below which devices may use Address
+/// Translation Services.
+#[derive(Debug, Clone, Copy)]
+pub struct Ats<'a> {
+    pub segment: u16,
+    pub bridges: &'a [(u8, u8, u8)],
+}
+
+/// The proximity domain of the remapping unit at `base`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Affinity {
+    pub base: u64,
+    pub domain: u32,
+}
+
+/// What a DMAR table describes.
+#[derive(Debug, Clone, Copy)]
+pub struct Dmar<'a> {
+    /// The DMA physical address width minus one, as the specification
+    /// encodes it.
+    pub host_address_width: u8,
+    pub units: &'a [Drhd<'a>],
+    /// With any, the table says that interrupts can be remapped.
+    pub interrupts: &'a [InterruptScope],
+    pub reserved: &'a [Rmrr<'a>],
+    pub ats: &'a [Ats<'a>],
+    pub affinity: &'a [Affinity],
 }
 
 /// A fixed interrupt source remapped by one DRHD in its PCI segment.
@@ -135,7 +191,6 @@ pub fn dmar_with_reserved(
 }
 
 /// Build a DMAR table including interrupt-remapping scopes and RMRRs.
-/// All DRHD hardware units precede RMRR entries, as required by the VT-d spec.
 #[must_use]
 pub fn dmar_with_interrupts(
     host_address_width: u8,
@@ -143,6 +198,28 @@ pub fn dmar_with_interrupts(
     interrupts: &[InterruptScope],
     reserved: &[Rmrr<'_>],
 ) -> Vec<u8> {
+    build(&Dmar {
+        host_address_width,
+        units,
+        interrupts,
+        reserved,
+        ats: &[],
+        affinity: &[],
+    })
+}
+
+/// Build a DMAR table, its structures in the order of their types, as the
+/// VT-d specification requires.
+#[must_use]
+pub fn build(table: &Dmar<'_>) -> Vec<u8> {
+    let Dmar {
+        host_address_width,
+        units,
+        interrupts,
+        reserved,
+        ats,
+        affinity,
+    } = *table;
     assert!((31..=63).contains(&host_address_width));
     let mut table = Sdt::new(
         *b"DMAR",
@@ -166,8 +243,8 @@ pub fn dmar_with_interrupts(
             .iter()
             .filter(|s| s.unit_base == unit.base)
             .count();
-        let length =
-            core::mem::size_of::<DrhdHeader>() + (unit.endpoints.len() + intr_count) * scope_len;
+        let length = core::mem::size_of::<DrhdHeader>()
+            + (unit.endpoints.len() + unit.bridges.len() + intr_count) * scope_len;
         table.append_slice(
             DrhdHeader {
                 kind: DRHD.into(),
@@ -183,6 +260,9 @@ pub fn dmar_with_interrupts(
             }
             .as_bytes(),
         );
+        for &bdf in unit.bridges {
+            append_scope(&mut table, SCOPE_PCI_BRIDGE, 0, bdf);
+        }
         for &bdf in unit.endpoints {
             append_scope(&mut table, SCOPE_PCI_ENDPOINT, 0, bdf);
         }
@@ -217,6 +297,34 @@ pub fn dmar_with_interrupts(
         for &bdf in region.endpoints {
             append_scope(&mut table, SCOPE_PCI_ENDPOINT, 0, bdf);
         }
+    }
+    for ports in ats {
+        let length = core::mem::size_of::<AtsrHeader>() + ports.bridges.len() * scope_len;
+        table.append_slice(
+            AtsrHeader {
+                kind: ATSR.into(),
+                length: u16::try_from(length).expect("ATSR length").into(),
+                flags: 0,
+                _reserved: 0,
+                segment: ports.segment.into(),
+            }
+            .as_bytes(),
+        );
+        for &bdf in ports.bridges {
+            append_scope(&mut table, SCOPE_PCI_BRIDGE, 0, bdf);
+        }
+    }
+    for unit in affinity {
+        table.append_slice(
+            RhsaEntry {
+                kind: RHSA.into(),
+                length: (core::mem::size_of::<RhsaEntry>() as u16).into(),
+                _reserved: 0.into(),
+                base: unit.base.into(),
+                domain: unit.domain.into(),
+            }
+            .as_bytes(),
+        );
     }
     table.as_slice().to_vec()
 }

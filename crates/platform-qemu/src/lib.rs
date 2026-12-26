@@ -601,11 +601,14 @@ mod stage {
                 num_cpus
             };
             fstart_log::info!("qemu-q35: MP init with {} CPUs", num_cpus);
-            let mp = fstart_arch::x86::mp::mp_init(&fstart_arch::x86::mp::MpConfig {
-                cpu_drivers: &drivers,
-                num_cpus,
-                max_cpus,
-            })
+            let mp = fstart_arch::x86::mp::mp_init(
+                &fstart_arch::x86::mp::MpConfig {
+                    cpu_drivers: &drivers,
+                    num_cpus,
+                    max_cpus,
+                },
+                true,
+            )
             .map_err(|_| ServiceError::HardwareError)?;
             if let Some(image) = smm_image {
                 #[cfg(feature = "tpm")]

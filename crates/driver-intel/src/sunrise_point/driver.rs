@@ -576,8 +576,9 @@ impl IntelSunrisePoint {
                 )?;
                 self.smi = Some(
                     smi::Controller::bind(
-                        kind,
+                        kind.into(),
                         self.config.ecam,
+                        pmc::ACPI_BASE,
                         tco::BASE,
                         self.config.power.after_power_loss,
                         self.config.s5_delay_ms,

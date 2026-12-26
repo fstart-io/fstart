@@ -119,6 +119,8 @@ pub const PCI_L1SS_CTL1: u16 = 0x08;
 /// L1 PM Substates Control 2 (32-bit, L1 PM Substates capability + 0x0C).
 pub const PCI_L1SS_CTL2: u16 = 0x0C;
 
+/// Header type 0: an endpoint.
+pub const PCI_HEADER_TYPE_ENDPOINT: u8 = 0x00;
 /// Type 1 (PCI-to-PCI bridge).
 pub const PCI_HEADER_TYPE_BRIDGE: u8 = 0x01;
 /// Type 2 (PCI-to-CardBus bridge).

@@ -33,6 +33,8 @@ pub const TYPE_DETAIL_UNBUFFERED: u16 = 1 << 14;
 pub const TYPE_DETAIL_LRDIMM: u16 = 1 << 15;
 /// SMBIOS Type 16 error correction: none.
 pub const ECC_NONE: u8 = 0x03;
+/// SMBIOS Type 16 error correction: single-bit.
+pub const ECC_SINGLE_BIT: u8 = 0x05;
 
 /// One wired memory slot. `size_mib == 0` marks an empty slot;
 /// [`SIZE_UNKNOWN`] marks a present device with unknown capacity. This
@@ -139,6 +141,27 @@ impl MemoryDevice {
             (6, 0x34) => "Super Talent",
             _ => return None,
         })
+    }
+}
+
+/// A system's memory slots, for a chipset whose DRAM-stage driver knows them.
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryArray<'a> {
+    /// The most the slots take together, in MiB.
+    pub max_capacity_mib: u32,
+    /// SMBIOS Type 16 error-correction encoding.
+    pub ecc: u8,
+    /// All wired slots, populated or not.
+    pub devices: &'a [MemoryDevice],
+}
+
+impl<'a> From<&'a MemoryInfo> for MemoryArray<'a> {
+    fn from(info: &'a MemoryInfo) -> Self {
+        Self {
+            max_capacity_mib: info.max_capacity_mib.get(),
+            ecc: info.ecc,
+            devices: info.devices(),
+        }
     }
 }
 

@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Room for the functions of two Xeon Scalable sockets. The allocator then takes
+# 216 KiB of stack, and more while it places them. Every Intel platform asks for
+# it: their ramstages have 4 MiB.
+many-functions = []
+
 [dependencies]
 fstart-core = { workspace = true }
 fstart-log = { workspace = true }

@@ -3,7 +3,7 @@
 //! No retained/S3 transition is advertised or silently accepted.
 
 use super::{
-    gpio::{self, Group},
+    gpio::{self, Family, Group},
     pcr::{self, Pcr},
     pmc::{self, AfterPowerLoss, GenPmconA, GenPmconB},
     pmio::{AcpiIo, SmiEnable, SmiStatus, UsbPower},
@@ -28,6 +28,16 @@ use tock_registers::{
 // touch the reserved A/F/G/H/GPD offsets as though they were generic windows.
 const SMI_GROUPS_H: &[Group] = &[Group::B, Group::C, Group::D, Group::E, Group::I];
 const SMI_GROUPS_LP: &[Group] = &[Group::B, Group::C, Group::D, Group::E];
+
+/// The groups of `family` with SMI banks.
+const fn smi_groups(family: Family) -> &'static [Group] {
+    match family {
+        Family::SunrisePointH => SMI_GROUPS_H,
+        Family::SunrisePointLp => SMI_GROUPS_LP,
+        // Its banks are elsewhere, and no board routes a pad to them.
+        Family::Lewisburg => &[],
+    }
+}
 const CONFIG_VERSION: u32 = 1;
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -54,7 +64,7 @@ pub struct EnableState {
 
 pub struct Controller {
     config: Config,
-    kind: super::dmi::Kind,
+    family: Family,
     pm: AcpiIo,
     tco: TcoIo,
     pcr: Pcr,
@@ -76,8 +86,9 @@ impl Controller {
     /// owns SMM installation and all GPIO/PM/PCI accesses, with AP/SMI/OS
     /// competitors excluded. TCOBASE must be the live SMBus function's decode.
     pub unsafe fn bind(
-        kind: super::dmi::Kind,
+        family: Family,
         ecam: EcamConfig,
+        pm_base: u16,
         tco_base: u16,
         after: AfterPowerLoss,
         s5_delay_ms: u16,
@@ -88,13 +99,14 @@ impl Controller {
             version: CONFIG_VERSION,
             ecam_base: ecam.base,
             buses: ecam.buses,
-            pm_base: pmc::ACPI_BASE,
+            pm_base,
             tco_base,
             s5_delay_ms,
             after_power_loss: after as u8,
-            pch_kind: match kind {
-                super::dmi::Kind::H => 0,
-                super::dmi::Kind::Lp => 1,
+            pch_kind: match family {
+                Family::SunrisePointH => 0,
+                Family::SunrisePointLp => 1,
+                Family::Lewisburg => 2,
             },
             reserved: [0; 10],
         };
@@ -104,21 +116,16 @@ impl Controller {
         }
         Ok(controller)
     }
-    fn smi_groups(&self) -> &'static [Group] {
-        match self.kind {
-            super::dmi::Kind::H => SMI_GROUPS_H,
-            super::dmi::Kind::Lp => SMI_GROUPS_LP,
-        }
-    }
-    unsafe fn from_config(config: Config) -> Result<Self, ServiceError> {
-        let kind = match config.pch_kind {
-            0 => super::dmi::Kind::H,
-            1 => super::dmi::Kind::Lp,
+    pub(crate) unsafe fn from_config(config: Config) -> Result<Self, ServiceError> {
+        let (family, pm_base) = match config.pch_kind {
+            0 => (Family::SunrisePointH, pmc::ACPI_BASE),
+            1 => (Family::SunrisePointLp, pmc::ACPI_BASE),
+            2 => (Family::Lewisburg, pmc::LEWISBURG_ACPI_BASE),
             _ => return Err(ServiceError::InvalidParam),
         };
         if config.version != CONFIG_VERSION
             || config.reserved != [0; 10]
-            || config.pm_base != pmc::ACPI_BASE
+            || config.pm_base != pm_base
             || config.tco_base == 0
             || config.tco_base & 0x1f != 0
             || config.tco_base.checked_add(0x1f).is_none()
@@ -133,12 +140,8 @@ impl Controller {
         if config.tco_base != super::tco::BASE {
             return Err(ServiceError::HardwareError);
         }
-        let groups = match kind {
-            super::dmi::Kind::H => SMI_GROUPS_H,
-            super::dmi::Kind::Lp => SMI_GROUPS_LP,
-        };
-        for &group in groups {
-            let info = group.info_for(kind).ok_or(ServiceError::HardwareError)?;
+        for &group in smi_groups(family) {
+            let info = group.info(family).ok_or(ServiceError::HardwareError)?;
             pcr.register::<()>(info.port, gpio::SMI_STATUS + 4 * u16::from(info.index))
                 .map_err(|_| ServiceError::HardwareError)?;
             pcr.register::<()>(info.port, gpio::SMI_ENABLE + 4 * u16::from(info.index))
@@ -146,7 +149,7 @@ impl Controller {
         }
         Ok(Self {
             config,
-            kind,
+            family,
             pm: AcpiIo::new(config.pm_base),
             tco: TcoIo::new(config.tco_base),
             pcr,
@@ -154,9 +157,9 @@ impl Controller {
     }
     fn gpio_enables(&self) -> [u32; 5] {
         let mut out = [0u32; 5];
-        for (slot, &group) in out.iter_mut().zip(self.smi_groups().iter()) {
+        for (slot, &group) in out.iter_mut().zip(smi_groups(self.family).iter()) {
             let info = group
-                .info_for(self.kind)
+                .info(self.family)
                 .unwrap_or_else(|| fstart_arch::x86::boot::halt());
             *slot = self
                 .pcr
@@ -168,9 +171,9 @@ impl Controller {
         out
     }
     fn set_gpio_enables(&self, values: [u32; 5]) {
-        for (&group, value) in self.smi_groups().iter().zip(values) {
+        for (&group, value) in smi_groups(self.family).iter().zip(values) {
             let info = group
-                .info_for(self.kind)
+                .info(self.family)
                 .unwrap_or_else(|| fstart_arch::x86::boot::halt());
             self.pcr
                 .register::<()>(info.port, gpio::SMI_ENABLE + 4 * u16::from(info.index))
@@ -179,9 +182,9 @@ impl Controller {
         }
     }
     fn clear_gpio_status(&self) {
-        for &group in self.smi_groups() {
+        for &group in smi_groups(self.family) {
             let info = group
-                .info_for(self.kind)
+                .info(self.family)
                 .unwrap_or_else(|| fstart_arch::x86::boot::halt());
             let status = self
                 .pcr
@@ -245,7 +248,7 @@ impl Controller {
             .modify(PM_CONTROL::SLEEP_TYPE.val(sleep_type) + PM_CONTROL::SLEEP_ENABLE::SET);
         fstart_arch::x86::boot::halt()
     }
-    fn handle(&self) {
+    pub(crate) fn handle(&self) {
         // Native pmc_reset_smi_status acknowledges the captured snapshot BEFORE
         // dispatch. In particular do not clear TCO again after SPI SYNC_STATUS:
         // a TCO pending during that clear must cause a subsequent SMI.

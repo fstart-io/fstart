@@ -2,6 +2,7 @@
 //! The FSP calls after FSP-T. Every one may ask for a reset ([`Error`]).
 
 use crate::{Component, Error, ImageError, Kind, hob::HobList};
+use core::marker::PhantomData;
 use fstart_arch::x86::boot::call_32bit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,4 +63,81 @@ pub unsafe fn memory_init(
     // SAFETY: the FSP wrote the list's address and keeps the list in memory
     // it reserved for good.
     unsafe { HobList::at(hobs as usize) }.map_err(|_| Error::MissingHobs.into())
+}
+
+/// `FSP_INIT_PHASE` values.
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum Phase {
+    AfterPciEnumeration = 0x20,
+    ReadyToBoot = 0x40,
+    EndOfFirmware = 0xf0,
+}
+
+/// FSP-S has initialized the silicon; PCI is not enumerated yet.
+pub struct Initialized;
+/// PCI is enumerated and the FSP has been told.
+pub struct PciEnumerated;
+/// The FSP did its last work before the payload.
+pub struct ReadyToBoot;
+
+/// FSP-S after `FspSiliconInit`, in phase `S`.
+#[must_use = "the FSP must be told about every later boot phase"]
+pub struct Silicon<S = Initialized> {
+    notify: u32,
+    _state: PhantomData<S>,
+}
+
+impl Silicon {
+    /// `FspSiliconInit` with the configuration `upd`.
+    ///
+    /// # Safety
+    /// As [`memory_init`], for FSP-S, on a DRAM stack. The component must
+    /// stay in place and unchanged for as long as the result is used.
+    pub unsafe fn init(fsp_s: &Component<'_>, upd: &mut [u8]) -> Result<Self, CallError> {
+        // Only FSP-S has a notify entry.
+        let (notify, entry) = (fsp_s.notify_phase()?, fsp_s.entry_point()?);
+        in_place(fsp_s)?;
+        let upd = address(upd.as_mut_ptr())?;
+        // SAFETY: a 32-bit entry of a component at its base; the rest is the
+        // caller's contract.
+        Error::check(unsafe { call_32bit(entry, upd, 0) })?;
+        Ok(Self {
+            notify,
+            _state: PhantomData,
+        })
+    }
+
+    /// Tell the FSP that PCI is enumerated, before any option ROM runs.
+    pub fn pci_enumerated(self) -> Result<Silicon<PciEnumerated>, CallError> {
+        self.notify(Phase::AfterPciEnumeration)
+    }
+}
+
+impl Silicon<PciEnumerated> {
+    /// The devices are set up and the payload is next.
+    pub fn ready_to_boot(self) -> Result<Silicon<ReadyToBoot>, CallError> {
+        self.notify(Phase::ReadyToBoot)
+    }
+}
+
+impl Silicon<ReadyToBoot> {
+    /// The firmware is done with the hardware: the FSP locks what is left.
+    pub fn end_of_firmware(self) -> Result<(), CallError> {
+        self.notify::<()>(Phase::EndOfFirmware).map(|_| ())
+    }
+}
+
+impl<S> Silicon<S> {
+    fn notify<T>(self, phase: Phase) -> Result<Silicon<T>, CallError> {
+        let parameters = phase as u32;
+        let parameters = address(&raw const parameters)?;
+        // SAFETY: `init` established the component and its entry, and its
+        // caller keeps it in place.
+        Error::check(unsafe { call_32bit(self.notify, parameters, 0) })?;
+        Ok(Silicon {
+            notify: self.notify,
+            _state: PhantomData,
+        })
+    }
 }

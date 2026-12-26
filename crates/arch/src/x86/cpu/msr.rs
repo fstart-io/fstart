@@ -151,7 +151,9 @@ register_bitfields![u64,
         SSBD OFFSET(2) NUMBITS(1) []
     ],
     pub McgCap [
-        COUNT OFFSET(0) NUMBITS(8) []
+        COUNT OFFSET(0) NUMBITS(8) [],
+        /// Local machine checks (`MCG_LMCE_P`).
+        LOCAL OFFSET(27) NUMBITS(1) []
     ]
 ];
 

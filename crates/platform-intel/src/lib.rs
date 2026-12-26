@@ -59,7 +59,9 @@ pub use host::Plan;
 
 /// Declare a board-owned stage `main`: `fstart_platform_intel::entry!(main);`.
 /// The bootblock, which the CPU enters at the reset vector, adds it:
-/// `entry!(main, reset_vector);`. Dependency names stay inside the platform.
+/// `entry!(main, reset_vector);`, and on a platform with an FSP the processor
+/// driver: `entry!(main, reset_vector, fsp: skylake_sp);`. Dependency names stay
+/// inside the platform.
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
@@ -68,6 +70,15 @@ macro_rules! entry {
     ($main:path, reset_vector) => {
         $crate::stage_runtime::stage_bin!(main: $main);
         $crate::arch_runtime::x86_reset_entry!();
+    };
+    ($main:path, reset_vector, fsp: $cpu:path) => {
+        $crate::entry!($main, reset_vector);
+        const _: () = {
+            use $cpu as cpu;
+            /// The reset path finds the configuration of FSP-T by this name.
+            #[unsafe(export_name = "_fsp_t_upd")]
+            static FSP_T_UPD: cpu::TempRamConfig = cpu::TEMP_RAM_CONFIG;
+        };
     };
 }
 
@@ -155,6 +166,8 @@ pub mod ramstage;
 mod store;
 #[cfg(any(test, feature = "bundle"))]
 pub mod tpm;
+#[cfg(all(feature = "bundle", target_arch = "x86_64"))]
+mod xeon_sp;
 
 #[cfg(feature = "bundle")]
 pub use fstart_driver_intel::{BootPath, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
@@ -240,10 +253,31 @@ pub trait IntelEarlyPlatform:
         // SAFETY: the caller's contract.
         unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(extent) }
     }
+
+    /// Initialize the silicon in the ramstage before PCI is enumerated, for a
+    /// platform whose vendor firmware does it.
+    fn init_silicon(
+        _northbridge: &mut Self::Northbridge,
+        _southbridge: &mut Self::Southbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
+    /// PCI is enumerated and its resources are assigned.
+    fn pci_enumerated(
+        _northbridge: &mut Self::Northbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
+    /// The chipset is locked and only the payload is left.
+    fn leave_firmware(
+        _northbridge: &mut Self::Northbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
 }
 
-/// What the ramstage needs of a platform on top of the stages before it: its
-/// devices, CPUs, SMM and ACPI tables.
+/// What the ramstage needs of a platform once PCI is enumerated: its devices,
+/// CPUs, SMM and ACPI tables.
 #[cfg(feature = "bundle")]
 pub trait IntelRamstagePlatform:
     IntelEarlyPlatform<
@@ -352,13 +386,14 @@ pub trait IntelChipsetConfig: IntelPlatformConfig {
 }
 
 /// A board on an Intel CAR platform: its hardware binding and facts. The
-/// board's stage `main`s drive [`bootblock`] and [`postcar`].
+/// board's stage `main`s drive [`bootblock`], [`postcar`] and the [`ramstage`] up
+/// to the PCI scan.
 #[cfg(feature = "bundle")]
 pub trait IntelBoard: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 #[cfg(feature = "bundle")]
 impl<B> IntelBoard for B where B: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 
-/// An [`IntelBoard`] whose platform also drives the [`ramstage`].
+/// An [`IntelBoard`] whose platform drives the whole [`ramstage`].
 #[cfg(feature = "bundle")]
 pub trait IntelRamstageBoard: IntelBoardFacts<Platform: IntelRamstagePlatform> + 'static {}
 #[cfg(feature = "bundle")]

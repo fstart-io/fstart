@@ -1,22 +1,29 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Tioga Pass ramstage. The platform has no silicon init yet, so this only
-//! shows that a verified stage runs from the memory the FSP trained.
+//! Tioga Pass devices, processors, tables and the payload.
 #![no_std]
 #![no_main]
-use fstart_board_ocp_tiogapass::console;
+use fstart_board_ocp_tiogapass::{Board, acpi, console};
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::StaticConsole;
+use fstart_platform_intel::ramstage::{Path, Ramstage};
 
 static CONSOLE: StaticConsole<Ns16550> = StaticConsole::new();
 
 fstart_platform_intel::entry!(main);
 
 fn main() -> ! {
-    if let Ok(mut uart) = Ns16550::new(console())
-        && uart.init().is_ok()
-    {
-        CONSOLE.install(uart);
-    }
-    fstart_log::info!("ocp-tiogapass ramstage: running from DRAM; silicon init is not implemented");
-    fstart_arch::x86::boot::halt()
+    let mut rs = Ramstage::<Board>::enter()
+        .console(&CONSOLE, console())
+        .memory_map()
+        .scan_bus()
+        .init_chipset();
+    let devices = acpi::Devices {
+        tpm: rs.init_tis_tpm().family,
+    };
+    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = match rs.boot_path() {
+        Path::Cold(rs) => rs.emit_tables(&acpi::SMBIOS, &devices),
+        Path::Resume(rs) => rs.keep_tables(),
+    };
+    rs.boot()
 }

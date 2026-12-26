@@ -22,6 +22,7 @@ bundle = [
   "fstart-acpi/flog",
   "fstart-arch/alloc",
   "fstart-core/pci",
+  "fstart-pci/many-functions",
   "dep:fstart-stage",
   "fstart-stage/x86_64",
   "fstart-stage/handoff",

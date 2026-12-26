@@ -6,8 +6,8 @@
 use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 use fstart_pci::{PciEcam, PciEcamError, PciFixedBar};
 
-/// The allocator of `north`'s root bridge, off the I/O that `south` decodes
-/// itself or sends to LPC and off its `fixed` BARs. The root bridge is
+/// The allocator of `north`'s root bridges, off the I/O that `south` decodes
+/// itself or sends to LPC and off its `fixed` BARs. A root bridge is
 /// described once: the allocator keeps the description, for the tables and
 /// for the payload.
 pub(crate) fn allocator(
@@ -15,8 +15,8 @@ pub(crate) fn allocator(
     south: &impl IntelSouthbridgeDriver,
     fixed: &[PciFixedBar],
 ) -> Result<PciEcam, PciEcamError> {
-    let mut pci = (north.pci_root())
-        .and_then(|root| PciEcam::new([root]))
+    let mut pci = (north.pci_roots())
+        .and_then(PciEcam::new)
         .inspect_err(|error| fstart_log::error!("pci: root setup failed: {:?}", error))?;
     pci.add_fixed_bars(fixed).inspect_err(|error| {
         fstart_log::error!("pci: fixed BAR reservation failed: {:?}", error);

@@ -28,8 +28,8 @@ extern crate alloc;
 
 use crate::boot::{install_intel_load_policy, mount_intel_ffs};
 use crate::{
-    IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig, IntelRamstageBoard,
-    IntelRamstagePlatform, layout,
+    IntelBoard, IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig,
+    IntelRamstageBoard, IntelRamstagePlatform, layout,
 };
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -73,7 +73,7 @@ pub enum Path<B: IntelRamstageBoard> {
 }
 
 /// The ramstage of an Intel board, in phase `S`.
-pub struct Ramstage<B: IntelRamstageBoard, S = Entered> {
+pub struct Ramstage<B: IntelBoard, S = Entered> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
     /// Constructed when the ramstage reaches bus scanning.
@@ -107,7 +107,7 @@ pub struct Ramstage<B: IntelRamstageBoard, S = Entered> {
     _state: PhantomData<(B, S)>,
 }
 
-impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
+impl<B: IntelBoard, S> Ramstage<B, S> {
     fn into<T>(self) -> Ramstage<B, T> {
         Ramstage {
             northbridge: self.northbridge,
@@ -247,7 +247,7 @@ impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, Entered> {
+impl<B: IntelBoard> Ramstage<B, Entered> {
     /// Reopen the store, recover the boot path from the postcar stash,
     /// publish the verified boot context and open the chipset decode the
     /// console needs.
@@ -381,12 +381,13 @@ impl<B: IntelRamstageBoard> Ramstage<B, Entered> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, Console> {
+impl<B: IntelBoard> Ramstage<B, Console> {
     /// Rebuild the memory map from the chipset (DRAM was trained by the
     /// bootblock), cache it, reserve the firmware's own windows and commit a
     /// pending memory-training record.
     pub fn memory_map(mut self) -> Ramstage<B, MemoryMap> {
         let detected = (|| {
+            crate::memory_info::adopt(&self.store, &mut self.northbridge)?;
             let count = self
                 .northbridge
                 .detect_memory(self.ctx.e820_state_mut().entries_mut())?;
@@ -466,11 +467,15 @@ impl<B: IntelRamstageBoard> Ramstage<B, Console> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, MemoryMap> {
+impl<B: IntelBoard> Ramstage<B, MemoryMap> {
     /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
     /// then switch to the final page tables and cache policy.
     pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
-        self.phase(fstart_timestamp::id::BUS_SCAN, Self::bus_scan);
+        self.phase(fstart_timestamp::id::BUS_SCAN, |rs| {
+            B::Platform::init_silicon(&mut rs.northbridge, &mut rs.southbridge)?;
+            rs.bus_scan()?;
+            B::Platform::pci_enumerated(&mut rs.northbridge)
+        });
         self.phase(fstart_timestamp::id::INSTALL_PAGE_TABLES, |rs| {
             rs.install_page_tables()
         });
@@ -895,6 +900,11 @@ impl<B: IntelRamstageBoard> Ramstage<B, Cold> {
         // CPU ordinals are not LAPIC IDs. MP recorded each responding CPU's
         // hardware ID, including holes in Arrandale's APIC numbering.
         x86.apic_ids = fstart_arch::x86::mp::online_apic_ids().collect();
+        // Cores before their second threads, so that an OS numbers them that
+        // way; the APs checked in at random.
+        x86.apic_ids
+            .sort_unstable_by_key(|id| (fstart_arch::x86::mp::thread_of(*id), *id));
+        x86.ioapics.extend(self.northbridge.io_apics());
         for (uid, apic_id) in x86.apic_ids.iter().enumerate() {
             fstart_log::info!("ACPI: CPU {} LAPIC ID {}", uid, apic_id);
         }
@@ -906,11 +916,11 @@ impl<B: IntelRamstageBoard> Ramstage<B, Cold> {
         ));
         let platform = fstart_acpi::platform::PlatformConfig::X86(x86);
         let (northbridge, southbridge) = (&self.northbridge, &self.southbridge);
-        // What the OS is told about the root bridge is what the allocator
+        // What the OS is told about the root bridges is what the allocator
         // was given.
-        let root = self.pci.as_ref().and_then(|pci| pci.roots().first());
-        let root = root.ok_or(ServiceError::NotInitialized)?;
-        let tables = crate::acpi::collect(northbridge, southbridge, root, board, &self.video_aml)
+        let roots = self.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
+        let roots = roots.roots();
+        let tables = crate::acpi::collect(northbridge, southbridge, roots, board, &self.video_aml)
             .map_err(|_| ServiceError::HardwareError)?;
         let store = &mut self.store;
         self.ctx.acpi = Some(
@@ -932,7 +942,10 @@ impl<B: IntelRamstageBoard> Ramstage<B, Cold> {
         extra_onboard: &[crate::tables::ExtraOnboardDevice<'_>],
     ) -> Result<(), ServiceError> {
         let store = &mut self.store;
-        let memory = crate::memory_info::read(store);
+        let handed_on = crate::memory_info::read(store);
+        let inventory = self.northbridge.memory_inventory();
+        let memory = (inventory.as_ref().map(|inventory| inventory.array()))
+            .or_else(|| handed_on.as_ref().map(Into::into));
         // The board attaches its devices to physical root ports.
         let mut ports = [None; 8];
         for (port, attached) in (0u8..).zip(B::CONFIG.pcie_attached()) {
@@ -942,7 +955,8 @@ impl<B: IntelRamstageBoard> Ramstage<B, Cold> {
         }
         let runtime = crate::tables::SmbiosRuntime {
             rom_size: B::FACTS.flash_size,
-            memory: memory.as_ref(),
+            memory,
+            memory_slots: B::CONFIG.memory_slots(),
             pci: self.pci.as_ref(),
             ports: &ports,
             extra_onboard,
@@ -1046,6 +1060,10 @@ impl<B: IntelRamstageBoard> Ramstage<B, Ready> {
                     self.reset_system();
                 }
             }
+        }
+        if let Err(error) = B::Platform::leave_firmware(&mut self.northbridge) {
+            fstart_log::error!("{} ramstage: {:?}", B::Platform::NAME, error);
+            self.fail("the last silicon init");
         }
         fstart_timestamp::add(fstart_timestamp::id::LOAD_PAYLOAD);
         self.hand_off()
@@ -1199,7 +1217,7 @@ fn init_mp<P: IntelRamstagePlatform>(
     // happens in pre-CAR assembly; the blob sits in boot flash.
     let cpu = P::cpu_driver(fstart_stage::microcode_blob(), northbridge, southbridge);
     let drivers: [&dyn fstart_arch::x86::mp::CpuDriver; 1] = [&cpu];
-    // The supported Intel platforms are single-socket. The CPU model reports
+    // The CPU model reports the threads of every socket, or on one-socket ones
     // its enabled threads when CPUID cannot (coreboot model_2065x
     // get_cpu_count()); otherwise CPUID's package-local count is used, as
     // in model_1067x. Multi-socket platforms need system-wide discovery.
@@ -1243,7 +1261,8 @@ fn init_mp<P: IntelRamstagePlatform>(
         })
         .map_err(|_| ServiceError::HardwareError)?
     } else {
-        let mp = fstart_arch::x86::mp::mp_init(&config).map_err(|_| ServiceError::HardwareError)?;
+        let mp = fstart_arch::x86::mp::mp_init(&config, !P::IOAPIC_VIRTUAL_WIRE)
+            .map_err(|_| ServiceError::HardwareError)?;
         relocate(&mp)?;
         mp
     };

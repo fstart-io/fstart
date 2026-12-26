@@ -115,9 +115,6 @@ pub(crate) unsafe fn configure(
     if reset & Control::LOCK::SET.value != 0 {
         return Err(Error::Locked);
     }
-    if reset != 0 && lock == BaseLock::Lock {
-        fstart_log::warn!("TCO: TCOCTL={:#010x} before first write", reset);
-    }
     let base = unsafe { device.register::<u32, ()>(0x50) };
     base.set(u32::from(BASE));
     match lock {
