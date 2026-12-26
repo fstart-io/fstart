@@ -88,6 +88,11 @@ impl Layout {
         Region::new(self.page_tables, (self.pdpts + 1) * 0x1000)
     }
 
+    /// What the reset entry's identity map reaches, 512 GiB per PDPT.
+    pub const fn mapped(&self) -> Region {
+        Region::new(0, self.pdpts << 39)
+    }
+
     /// The firmware's DRAM below the image: page tables, BSS, heap, stack
     /// and the store.
     pub const fn below_image(&self) -> Region {

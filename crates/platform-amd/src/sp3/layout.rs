@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(unaligned.check(), Err(GeometryError::Alignment));
         // ROM3 lies in the hole below 1 TiB, inside the identity map.
         assert!(ROM3.base >= 0xfd_0000_0000 && ROM3.end() <= 1 << 40);
-        assert!(ROM3.end() <= (LAYOUT.pdpts * 512) << 30);
+        assert!(LAYOUT.mapped().contains(&ROM3));
     }
 
     #[test]
@@ -248,6 +248,6 @@ mod tests {
         assert!(DEFERRED_BUFFER.end() <= RESET.destination);
         assert!(LAYOUT.early.contains(&DEFERRED_BUFFER));
         // The page tables cover the canonical lower half with 1 GiB pages.
-        assert_eq!((LAYOUT.pdpts * 512) << 30, 1 << 47);
+        assert_eq!(LAYOUT.mapped().end(), 1 << 47);
     }
 }

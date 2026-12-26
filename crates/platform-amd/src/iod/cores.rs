@@ -155,10 +155,17 @@ impl Cores {
             .and_then(|w| power::wdt_setting(generation, w, df_global));
         let cac = match power::read_cac_weights(generation, &smus[0]) {
             // Vermeer locks the monitor without weights then (AmdCcxZen3Dxe
-            // 0x24a4).
-            Err(SmuError::Rejected(status)) if generation == Silicon::Vmr => {
+            // 0x24a4). Matisse doesn't look (AmdCcxVhDxe 0x84e) and writes its
+            // table, zeros from the start, on every core (0x1cc4).
+            Err(SmuError::Rejected(status))
+                if matches!(generation, Silicon::Mts | Silicon::Vmr) =>
+            {
                 fstart_log::warn!("{}: no CAC weights ({:#x})", V::NAME, status);
-                power::CacWeights::new()
+                let zeros = match generation {
+                    Silicon::Mts => power::cac_weight_count(generation),
+                    _ => 0,
+                };
+                core::iter::repeat_n(0, zeros).collect()
             }
             weights => weights.step("CAC weights")?,
         };
