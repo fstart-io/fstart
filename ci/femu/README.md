@@ -26,6 +26,7 @@ failure to build a probe only affects the cases that need it.
 | Bundle | What the check requires |
 | --- | --- |
 | X60, SeaBIOS | Fail DRAM init with no DIMM. With one DIMM, enable HPET and move the trained delay by one clock when the receive window moves. Boot a disk and read back ICH7 SPIS.LOCK and GCS.BILD. Leave flash unchanged. |
+| X60, crabios | Boot the same disk on the SATA port, in AHCI mode, and over USB, through the BIOS linked into the 32-bit ramstage. Read back both locks and leave flash unchanged. |
 | X61, SeaBIOS | Boot without a descriptor but refuse training writes. With a descriptor, commit and verify the journal, run permanent SMI on both CPUs and reuse the journal without changing flash. Require BIOSWE clear at disk handoff. |
 | X220, SeaBIOS | Save training data, boot a disk over AHCI and read back PCH HSFS.FLOCKDN and GCS.BILD. Boot the saved image again and check flash is unchanged. |
 | X220, UEFI UI | Boot an EFI application from a GPT disk. Set a nonvolatile variable. Restart with the saved flash and the original disk. Check the variable's value and attributes with GetVariable. |

@@ -11,7 +11,8 @@
 #   aarch64/Image, aarch64/bl31.bin, aarch64/sbsa-secure.pflash,
 #     aarch64/bl31-sun50i-a64.bin, aarch64/sun50i-h5-orangepi-pc2.dtb
 #   armv7/zImage, armv7/sun8i-h2-plus-orangepi-r1.dtb
-#   x86_64/uefi.img (GRUB on an ESP), x86_64/bios.iso (GRUB El Torito)
+#   x86_64/uefi.img (GRUB on an ESP), x86_64/bios.iso (GRUB El Torito),
+#   x86_64/bios.img (the same hybrid image, booted from its MBR)
 #   seabios/bios.bin.elf, seabios/vgabios.bin, seabios/sercon-port
 { pkgs }:
 let
@@ -366,6 +367,7 @@ in
     ln -s ${uefiDisk} $out/x86_64/uefi.img
     ln -s ${capsuleDisk} $out/x86_64/capsule.img
     ln -s ${biosIso} $out/x86_64/bios.iso
+    ln -s ${biosIso} $out/x86_64/bios.img
     ln -s ${seabios} $out/seabios
   '';
 }

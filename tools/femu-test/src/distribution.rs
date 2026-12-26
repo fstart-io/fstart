@@ -33,6 +33,7 @@ impl<'a> Distribution<'a> {
 
 pub enum Input<'a> {
     SeaBios,
+    Crabios,
     Uefi,
     Elf(&'a Path),
     AmdDonor,
@@ -56,6 +57,7 @@ impl Case<'_> {
     pub fn compose(&self, board: &str, input: Input) -> Result<Image> {
         let payload = match input {
             Input::SeaBios => "coreboot",
+            Input::Crabios => "crabios",
             Input::Elf(_) => "elf",
             Input::Uefi | Input::AmdDonor | Input::PairedStages => "uefi-ui",
         };
@@ -77,7 +79,7 @@ impl Case<'_> {
             .arg("--out")
             .arg(&out);
         match input {
-            Input::SeaBios | Input::Uefi => (),
+            Input::SeaBios | Input::Crabios | Input::Uefi => (),
             Input::Elf(elf) => {
                 let mut kernel = std::ffi::OsString::from("kernel=");
                 kernel.push(elf);

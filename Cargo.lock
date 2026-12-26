@@ -418,6 +418,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabios-core"
+version = "0.1.0"
+source = "git+https://github.com/ArthurHeymans/crabios?rev=5356d60e9cc8ffbe9f8fc133abaca1a76550ebc2#5356d60e9cc8ffbe9f8fc133abaca1a76550ebc2"
+dependencies = [
+ "crabefi-drivers",
+ "crabefi-memmap",
+ "crabefi-ui",
+ "heapless",
+ "log",
+ "spin",
+ "x86_64",
+ "zerocopy",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1483,6 +1498,7 @@ name = "fstart-boot"
 version = "0.1.0"
 dependencies = [
  "crabefi-core",
+ "crabios-core",
  "dtoolkit",
  "fstart-acpi",
  "fstart-arch",
@@ -1495,8 +1511,10 @@ dependencies = [
  "fstart-options",
  "fstart-tcg",
  "heapless",
+ "log",
  "p384",
  "spin",
+ "ufmt",
 ]
 
 [[package]]

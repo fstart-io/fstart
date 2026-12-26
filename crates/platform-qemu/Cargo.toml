@@ -42,6 +42,7 @@ smm = ["dep:fstart-smm", "dep:fstart-driver-intel", "fstart-arch/x86_64"]
 bundle-smm = ["smm", "fstart-smm/stage-bin", "fstart-arch/smm-handler"]
 payload-linux = ["fstart-payload?/linux"]
 payload-uefi = ["fstart-payload?/crabefi"]
+payload-crabios = ["fstart-payload?/crabios"]
 payload-coreboot = ["fstart-payload?/coreboot", "dep:fstart-coreboot"]
 smbios = ["fstart-stage?/smbios"]
 

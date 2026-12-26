@@ -259,6 +259,14 @@ fn post_platform_checks() -> Vec<Check> {
                 .features(&["fstart-stage/x86_64"]),
         );
     }
+    // crabios is x86 only, whatever the host. No board links it with a TPM
+    // and the ACPI log together.
+    checks.push(
+        Check::clippy("fstart-payload")
+            .lib()
+            .features(&["crabios", "tcg", "acpi-log", "fstart-stage/x86_64"])
+            .targets(&["x86_64-unknown-none"]),
+    );
     // The AMD drivers and the AMD stage as firmware links them: every IP
     // block and every SoC; a board links what its SoCs reach.
     checks.push(Check::clippy("fstart-driver-amd").targets(&["x86_64-unknown-none"]));

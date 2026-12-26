@@ -30,6 +30,7 @@ struct Options {
 type Scenario = (&'static str, fn(&Case) -> Result);
 const CASES: &[Scenario] = &[
     ("x60", intel::x60),
+    ("x60_crabios", intel::x60_crabios),
     ("x61", intel::x61),
     ("x220", intel::x220),
     ("mj11_bmc", aspeed::mj11),

@@ -15,10 +15,11 @@ const PAYLOADS = {
   "uefi-ui": "CrabEFI with a setup menu.",
   "uefi-basic": "Minimal CrabEFI, without optional drivers.",
   linux: "Boots a Linux kernel you supply, straight from flash.",
+  crabios: "crabios, a legacy PC BIOS that boots AHCI, NVMe, SDHCI and USB disks.",
   coreboot: "Hands off to a coreboot payload such as SeaBIOS.",
   halt: "Initializes the hardware, then stops. For bring-up and testing.",
 };
-const PAYLOAD_ORDER = ["uefi", "uefi-ui", "uefi-basic", "linux", "coreboot", "halt"];
+const PAYLOAD_ORDER = ["uefi", "uefi-ui", "uefi-basic", "linux", "coreboot", "crabios", "halt"];
 const INPUTS = {
   kernel: { title: "Linux kernel", noun: "the Linux kernel", help: "bzImage on x86, Image on Arm and RISC-V." },
   firmware: { title: "Runtime firmware", noun: "the runtime firmware", help: "For example OpenSBI or TF-A, as the board's payload expects." },
