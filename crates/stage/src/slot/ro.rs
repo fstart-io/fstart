@@ -5,7 +5,8 @@
 //! slots, probes its TPM, and calls [`run`]. It gets back a [`RoBoot`] saying
 //! whether to enter an authenticated RW slot ([`RoBoot::Rw`], with its stage
 //! loaded) or continue in RO itself as recovery ([`RoBoot::Ro`]); or a
-//! [`Halt`] it must honour. Flash transport, console, caching and hardware
+//! [`Halt`] it must honour. [`resolve`] does that for a stage that is the same
+//! image in RO and in a slot. Flash transport, console, caching and hardware
 //! locks stay in the platform.
 //!
 //! Every step fails closed:
@@ -29,6 +30,9 @@
 //!    [`RoBelowFloorPolicy::Halt`]. Only TPM policy and
 //!    [`RoBelowFloorPolicy::Halt`] produce a [`Halt`].
 
+use core::convert::Infallible;
+
+use fstart_core::description::Range;
 use fstart_core::ffs::trust::TrustBlock;
 use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_crypto::digest::Sha256Hasher;
@@ -43,7 +47,7 @@ use fstart_ffs::slot_state::{
 };
 
 use super::{
-    ActiveSlotHandoff, RecoveryReason, RwSlot, SelectorPolicy, SlotDecision, append_ro,
+    ActiveSlotHandoff, BootRegion, RecoveryReason, RwSlot, SelectorPolicy, SlotDecision, append_ro,
     select_slot_scanned,
 };
 use crate::boot::{LoadError, MemoryPolicy, MemoryWindow};
@@ -119,8 +123,6 @@ pub enum RoBelowFloorPolicy {
 /// Board policy for the RO stage, as plain values.
 #[derive(Debug, Clone, Copy)]
 pub struct RoPolicy {
-    /// Flash bytes the slot layout must fit in (RO excluded).
-    pub flash_capacity: u32,
     /// A blank journal is lost state, not factory bring-up
     /// ([`SelectorPolicy::provisioned`]).
     pub provisioned: bool,
@@ -132,6 +134,19 @@ pub struct RoPolicy {
     pub stage: StageContract,
     /// Whether RO boots or halts when falling back to itself below the floor.
     pub ro_below_floor: RoBelowFloorPolicy,
+}
+
+impl RoPolicy {
+    /// No rollback floor beyond RO's own, and a blank journal is a new board.
+    pub const fn without_tpm(stage: StageContract) -> Self {
+        Self {
+            provisioned: false,
+            tpm: TpmFloorPolicy::Disabled,
+            rollback_nv_index: 0,
+            stage,
+            ro_below_floor: RoBelowFloorPolicy::Boot,
+        }
+    }
 }
 
 /// RO's decision: either boot an authenticated RW slot (A or B) or continue in
@@ -739,8 +754,8 @@ where
 /// `ro_security_version` is RO's own security version, checked against the
 /// effective rollback floor if RO must boot itself ([`RoBelowFloorPolicy`]).
 /// `flash` addresses the `SLOT_STATE` sectors by absolute flash offset and
-/// `media` maps the slots. `tpm` is the probed TPM 2.0 FIFO transport, if
-/// one answered. `load` places the stage ([`LoadStage`]).
+/// `media` maps the slots and ends where RO starts. `tpm` is the probed TPM 2.0
+/// FIFO transport, if one answered. `load` places the stage ([`LoadStage`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "the RO stage's devices and policy"
@@ -762,7 +777,7 @@ where
     T: Transport + ?Sized,
 {
     let mut scan: Result<JournalScan, RecoveryReason> =
-        if layout.validate(policy.flash_capacity).is_err() {
+        if u32::try_from(media.size()).map_or(true, |size| layout.validate(size).is_err()) {
             fstart_log::error!("{}: invalid A/B slot layout", label);
             Err(RecoveryReason::InvalidLayout)
         } else {
@@ -1048,6 +1063,70 @@ where
         policy,
     )
     .map(RoBoot::Ro)
+}
+
+/// The flash with the slots, as the CPU sees it.
+pub struct SlotView<'a, M> {
+    pub layout: SlotLayout,
+    /// The flash from the offset the layout counts from up to RO.
+    pub media: &'a M,
+    /// The CPU address of that offset.
+    pub base: u64,
+    /// RO's own FFS.
+    pub ro_ffs: Range,
+}
+
+/// The region this boot runs from. With `handoff`, which RO left for this
+/// image, that is the slot in it. Otherwise this is RO: [`run`], then `enter`,
+/// which leaves to the slot, or on in RO. `open` gives RO the flash of the
+/// slots' state. Halt on an error.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the RO stage's devices and policy"
+)]
+pub fn resolve<F, M, T, E>(
+    label: &str,
+    view: &SlotView<'_, M>,
+    handoff: Option<ActiveSlotHandoff>,
+    trust: Option<&TrustBlock>,
+    policy: &RoPolicy,
+    open: impl FnOnce() -> Result<F, &'static str>,
+    tpm: Option<&mut T>,
+    load: &mut LoadStage<'_, M, E>,
+    enter: impl FnOnce(&RwBoot<E>) -> Result<Infallible, &'static str>,
+) -> Result<BootRegion, &'static str>
+where
+    F: FlashRegion,
+    M: BootMedia,
+    T: Transport + ?Sized,
+{
+    let &SlotView {
+        layout,
+        media,
+        base,
+        ro_ffs,
+    } = view;
+    if let Some(handoff) = handoff {
+        return u32::try_from(media.size())
+            .ok()
+            .and_then(|size| BootRegion::from_rw_handoff(handoff, layout, base, size))
+            .ok_or("slot handoff");
+    }
+    let trust = trust.ok_or("trust policy")?;
+    let version = trust.minimum_security_version.get();
+    let mut flash = open()?;
+    match run(
+        label, layout, trust, version, policy, &mut flash, media, tpm, load,
+    )
+    .map_err(Halt::reason)?
+    {
+        RoBoot::Ro(ro) => Ok(BootRegion::recovery(ro_ffs, ro.handoff(layout), ro.reason)),
+        RoBoot::Rw(rw) => {
+            fstart_log::info!("{}: entering slot {}", label, rw.slot.name());
+            fstart_log::flush();
+            match enter(&rw)? {}
+        }
+    }
 }
 
 #[cfg(test)]
