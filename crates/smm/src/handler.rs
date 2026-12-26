@@ -85,7 +85,7 @@ impl<'a> SmmContext<'a> {
             return None;
         }
         let held = parked_for(&runtime.parked, generation_of(rendezvous));
-        Some((held.saturating_add(1), runtime.num_cpus.into()))
+        Some((held, runtime.num_cpus.into()))
     }
 
     #[cfg(any(feature = "stage-bin", test))]
@@ -167,7 +167,7 @@ const fn generation_of(value: u64) -> u32 {
     (value >> 32) as u32
 }
 
-/// The CPUs parked for `generation`.
+/// The CPUs held for `generation`, its owner included.
 #[inline(always)]
 fn parked_for(parked: &core::sync::atomic::AtomicU64, generation: u32) -> u32 {
     let value = parked.load(Ordering::Acquire);
@@ -197,7 +197,9 @@ fn claim(rendezvous: &core::sync::atomic::AtomicU64, token: u32) -> Result<u32, 
     }
 }
 
-/// This CPU is parked for `generation`'s owner. An acknowledgement of an
+/// This CPU is held for `generation`: its owner, or parked for it. The owner
+/// counts itself first thing, so that the count of an earlier generation is
+/// gone long before the generations wrap around to it. An acknowledgement of an
 /// older generation (a CPU that saw that owner, which released meanwhile)
 /// leaves a newer generation's count alone.
 #[cfg(any(feature = "stage-bin", test, kani))]
@@ -242,7 +244,10 @@ pub(crate) unsafe fn enter_rendezvous(ctx: &SmmContext<'_>) -> bool {
     };
     let (rendezvous, parked) = unsafe { (&(*runtime).rendezvous, &(*runtime).parked) };
     match claim(rendezvous, ctx.cpu().wrapping_add(1)) {
-        Ok(_) => true,
+        Ok(generation) => {
+            acknowledge(parked, generation);
+            true
+        }
         Err(owned) => {
             acknowledge(parked, generation_of(owned));
             // Released (or, if this CPU was late, already another owner's):
@@ -401,6 +406,30 @@ mod tests {
         let mut b = params(1, base);
         assert_eq!(SmmContext::at(&mut b).cpus_held(), None);
         unsafe { leave_rendezvous(&a) };
+    }
+
+    /// The OS can make one CPU take SMIs alone until the generations wrap
+    /// around to one that other CPUs were parked for.
+    #[test]
+    fn a_count_does_not_outlive_its_generation() {
+        let mut runtime = SmmRuntime::new(0, 0, 2, 0x400, 0, 0);
+        let base = core::ptr::addr_of_mut!(runtime) as u64;
+        let mut a = params(0, base);
+        let a = SmmContext::at(&mut a);
+        // B is parked for A in generation 1.
+        assert!(unsafe { enter_rendezvous(&a) });
+        acknowledge(&runtime.parked, 1);
+        assert_eq!(a.cpus_held(), Some((2, 2)));
+        unsafe { leave_rendezvous(&a) };
+        // A alone in all generations up to 1 again, 2^30 at a time.
+        for last in [1 << 30, 2 << 30, 3 << 30, 0] {
+            runtime.rendezvous.store(last << 32, Ordering::Release);
+            assert!(unsafe { enter_rendezvous(&a) });
+            let generation = generation_of(runtime.rendezvous.load(Ordering::Acquire));
+            assert_eq!(u64::from(generation), last + 1);
+            assert_eq!(a.cpus_held(), Some((1, 2)), "B runs in {generation:#x}");
+            unsafe { leave_rendezvous(&a) };
+        }
     }
 
     /// Generations wrap: an acknowledgement of the generation before the
