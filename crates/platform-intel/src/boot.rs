@@ -168,18 +168,13 @@ pub(crate) fn running_reservations(
     Ok(windows)
 }
 
-/// Size of the warm-reset-preserved CrabEFI deferred variable buffer (128 KiB),
-/// placed immediately after the [`RegionKind::FirmwareStore`] window so it is
-/// disjoint from postcar, ramstage, the recreated store, and early memtest.
-#[cfg(feature = "bundle")]
-pub(crate) const DEFERRED_BUFFER_SIZE: u64 = 0x2_0000;
-
 /// Compute the physical DRAM window for CrabEFI's deferred variable journal
 /// right after the firmware store window.
 #[cfg(feature = "bundle")]
 pub(crate) fn deferred_buffer_region(
     geometry: IntelBootLayout<'static>,
 ) -> Result<fstart_core::layout::Region, ServiceError> {
+    use crate::facts::DEFERRED_BUFFER_SIZE;
     let store = geometry.region(RegionKind::FirmwareStore)?;
     let base = store.end().ok_or(ServiceError::InvalidParam)?;
     let end = base
