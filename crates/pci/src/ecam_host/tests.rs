@@ -350,11 +350,15 @@ fn config_only_unwinding_restores_the_hierarchy() {
 #[test]
 fn route_journal_restores_children_before_parents() {
     let mut ram = [0u32; 16];
-    let parent =
-        crate::EcamDevice::at_config_base(PciAddress::new(0, 0, 1, 0), ram.as_mut_ptr() as usize);
+    let parent = crate::EcamDevice::<ExactReads>::at_config_base(
+        PciAddress::new(0, 0, 1, 0),
+        ram.as_mut_ptr() as usize,
+    );
     // Aliased test registers make restoration order directly observable.
-    let child =
-        crate::EcamDevice::at_config_base(PciAddress::new(0, 1, 0, 0), ram.as_mut_ptr() as usize);
+    let child = crate::EcamDevice::<ExactReads>::at_config_base(
+        PciAddress::new(0, 1, 0, 0),
+        ram.as_mut_ptr() as usize,
+    );
     let mut routes = RouteJournal(HVec::from_iter([(parent, 0xaabbccdd), (child, 0x11223344)]));
     routes.restore().unwrap();
     assert_eq!(parent.read32(PCI_PRIMARY_BUS), 0xaabbccdd);

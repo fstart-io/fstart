@@ -24,18 +24,20 @@
 #[cfg(test)]
 extern crate alloc;
 
+use core::marker::PhantomData;
+
 use fstart_core::services::{Timer, poll_until};
 use heapless::Vec as HVec;
 use tock_registers::interfaces::ReadWriteable;
 
 use crate::ecam::PcieFlags;
 use crate::{
-    ConfigRegionAccess, PCI_BAR0, PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND,
-    PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES, PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV,
-    PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_IO_BASE, PCI_MEMORY_BASE,
-    PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32, PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS,
-    PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow, PciWindowKind,
-    is_crs_vendor_device,
+    ConfigRegionAccess, EcamDevice, EcamReads, ExactReads, PCI_BAR0, PCI_CMD_BUS_MASTER,
+    PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND, PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES,
+    PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV, PCI_HEADER_TYPE_BRIDGE,
+    PCI_HEADER_TYPE_CARDBUS, PCI_IO_BASE, PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32,
+    PCI_PREF_LIMIT_UPPER32, PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS, PCI_VENDOR_ID,
+    PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow, PciWindowKind, is_crs_vendor_device,
 };
 
 // -----------------------------------------------------------------------
@@ -521,7 +523,7 @@ impl Placement {
 
 /// The diagnostic path shares the allocator's bounded bus walk, but journals
 /// routing changes and never probes BARs or changes command/decode policy.
-enum Scan<'a> {
+enum Scan<'a, R: EcamReads> {
     Resources {
         targets: Option<&'a [PciAddress]>,
         exact: bool,
@@ -529,10 +531,10 @@ enum Scan<'a> {
         /// one it does not wait, and skips the function.
         clock: Option<&'a dyn Timer>,
     },
-    ConfigOnly(ConfigScan<'a>),
+    ConfigOnly(ConfigScan<'a, R>),
 }
-struct ConfigScan<'a> {
-    routes: &'a mut RouteJournal,
+struct ConfigScan<'a, R: EcamReads> {
+    routes: &'a mut RouteJournal<R>,
     targets: &'a [PciAddress],
     exact: bool,
     clock: Option<&'a dyn Timer>,
@@ -544,14 +546,14 @@ const CRS_WAIT_US: u64 = 1_000_000;
 /// Functions a scan remembers as not ready.
 const MAX_UNREADY: usize = 16;
 
-impl<'a> Scan<'a> {
+impl<'a, R: EcamReads> Scan<'a, R> {
     fn clock(&self) -> Option<&'a dyn Timer> {
         match self {
             Self::Resources { clock, .. } | Self::ConfigOnly(ConfigScan { clock, .. }) => *clock,
         }
     }
 
-    fn save_route(&mut self, device: crate::EcamDevice, original: u32) -> Result<(), PciEcamError> {
+    fn save_route(&mut self, device: EcamDevice<R>, original: u32) -> Result<(), PciEcamError> {
         if let Self::ConfigOnly(config) = self {
             config
                 .routes
@@ -563,8 +565,8 @@ impl<'a> Scan<'a> {
     }
 }
 
-struct RouteJournal(HVec<(crate::EcamDevice, u32), MAX_PCI_DEVICES>);
-impl RouteJournal {
+struct RouteJournal<R: EcamReads>(HVec<(EcamDevice<R>, u32), MAX_PCI_DEVICES>);
+impl<R: EcamReads> RouteJournal<R> {
     fn restore(&mut self) -> Result<(), PciEcamError> {
         let mut exact = true;
         // Children first: their config space disappears when the parent
@@ -580,7 +582,7 @@ impl RouteJournal {
         }
     }
 }
-impl Drop for RouteJournal {
+impl<R: EcamReads> Drop for RouteJournal<R> {
     fn drop(&mut self) {
         let _ = self.restore();
     }
@@ -640,8 +642,8 @@ impl Root {
 /// The most root bridges one allocator owns.
 pub const MAX_PCI_ROOTS: usize = 16;
 
-/// PCI ECAM host bridge driver.
-pub struct PciEcam {
+/// PCI ECAM host bridge driver. `R` is how the ECAM of its roots is read.
+pub struct PciEcam<R: EcamReads = ExactReads> {
     /// The root bridges as they were described, for the tables.
     described: HVec<PciRoot, MAX_PCI_ROOTS>,
     /// Their pools. At least one; the bus ranges of a segment don't overlap.
@@ -654,6 +656,7 @@ pub struct PciEcam {
     auto_bus_master: bool,
     excluded_functions: PciExcludedFunctions,
     enumeration_started: bool,
+    reads: PhantomData<R>,
     /// Functions that still answered CRS when their wait was over: absent
     /// for the rest of the scan, at every read, without another wait. One
     /// that the list has no room for is waited for again.
@@ -681,12 +684,21 @@ pub(crate) enum Allocators {
     Both(solver::Budget),
 }
 
+impl PciEcam {
+    /// The allocator of `roots`, which it keeps: each root bridge with its
+    /// own buses and the ranges it says the allocator may use. The bus
+    /// ranges of a segment must not overlap.
+    pub fn new(roots: impl IntoIterator<Item = PciRoot>) -> Result<Self, PciEcamError> {
+        Self::with_reads(ExactReads, roots)
+    }
+}
+
 // SAFETY: MMIO registers are hardware-fixed addresses from the board metadata.
 // The driver is used single-threaded during firmware init.
-unsafe impl Send for PciEcam {}
-unsafe impl Sync for PciEcam {}
+unsafe impl<R: EcamReads> Send for PciEcam<R> {}
+unsafe impl<R: EcamReads> Sync for PciEcam<R> {}
 
-impl PciEcam {
+impl<R: EcamReads> PciEcam<R> {
     /// Leave bus mastering disabled after allocation until a device driver
     /// owns its DMA. Must be selected before discovery/resource writes.
     pub fn disable_auto_bus_master(&mut self) -> Result<(), PciEcamError> {
@@ -931,7 +943,7 @@ impl PciEcam {
 
     /// Whether the slot of a port advertises `Hot-Plug Capable`; `cap` and
     /// `flags` are the port's [`crate::EcamDevice::pcie_capability`].
-    fn hotplug_slot(device: crate::EcamDevice, cap: u16, flags: PcieFlags) -> bool {
+    fn hotplug_slot(device: EcamDevice<R>, cap: u16, flags: PcieFlags) -> bool {
         flags.is_set(PCI_EXPRESS_CAPABILITIES::SLOT_IMPLEMENTED)
             && cap + PCI_EXP_SLTCAP + 4 <= 0x100
             && PCI_EXPRESS_SLOT_CAPABILITIES::HOT_PLUG_CAPABLE
@@ -940,7 +952,7 @@ impl PciEcam {
 
     /// Whether `device` is a PCIe Downstream Switch Port whose Slot Capabilities
     /// advertise `Hot-Plug Capable`.
-    fn is_hotplug_downstream_port(device: crate::EcamDevice) -> bool {
+    fn is_hotplug_downstream_port(device: EcamDevice<R>) -> bool {
         device.pcie_capability().is_some_and(|(cap, flags)| {
             flags.matches_all(PCI_EXPRESS_CAPABILITIES::DEVICE_PORT_TYPE::DownstreamPort)
                 && Self::hotplug_slot(device, cap, flags)
@@ -1015,14 +1027,14 @@ impl PciEcam {
 
     /// Bind the existing device accessor to its root's validated mapping.
     /// Invalid topology or an incomplete function mapping is not an absent device.
-    pub fn device(&self, addr: PciAddress) -> Option<crate::EcamDevice> {
+    pub fn device(&self, addr: PciAddress) -> Option<EcamDevice<R>> {
         let root = &self.roots[self.root_of(addr)?];
         let offset = crate::ecam::function_offset(addr);
         let mapped = offset - (usize::from(root.bus_start) << 20);
         if mapped.checked_add(crate::ecam::FUNCTION_CONFIG_BYTES)? > root.ecam_size {
             return None;
         }
-        Some(crate::EcamDevice::at_config_base(
+        Some(EcamDevice::at_config_base(
             addr,
             root.ecam_base.checked_add(offset)?,
         ))
@@ -1520,7 +1532,7 @@ impl PciEcam {
         &mut self,
         root: usize,
         bus: u8,
-        mode: &mut Scan,
+        mode: &mut Scan<'_, R>,
         single_device: bool,
         inherited_hotplug: Option<PciHotplugResources>,
     ) -> Result<bool, PciEcamError> {
@@ -2874,7 +2886,7 @@ impl PciEcam {
 // Device trait
 // -----------------------------------------------------------------------
 
-impl PciEcam {
+impl<R: EcamReads> PciEcam<R> {
     /// Inspect config identities below explicit root-port functions using
     /// temporary bus routing. Does not probe silicon-owned root functions.
     /// Uses the same bounded traversal as resource enumeration, but
@@ -2886,12 +2898,12 @@ impl PciEcam {
     /// The caller exclusively owns an uninitialized hierarchy, with no active
     /// device transactions, and the ECAM mappings are valid. `inspect` must only
     /// read config space and must not treat temporary BDFs as stable addresses.
-    pub unsafe fn with_config_topology<R>(
+    pub unsafe fn with_config_topology<T>(
         &mut self,
         root_ports: &[PciAddress],
         clock: Option<&dyn Timer>,
-        inspect: impl FnOnce(&Self) -> R,
-    ) -> Result<R, PciEcamError> {
+        inspect: impl FnOnce(&Self) -> T,
+    ) -> Result<T, PciEcamError> {
         self.inspect_config_targets(root_ports, false, clock, inspect)
     }
 
@@ -2903,22 +2915,22 @@ impl PciEcam {
     /// # Safety
     /// Same exclusive ownership and read-only callback contract as
     /// `with_config_topology`; every target is a valid platform-owned function.
-    pub unsafe fn with_config_functions<R>(
+    pub unsafe fn with_config_functions<T>(
         &mut self,
         targets: &[PciAddress],
         clock: Option<&dyn Timer>,
-        inspect: impl FnOnce(&Self) -> R,
-    ) -> Result<R, PciEcamError> {
+        inspect: impl FnOnce(&Self) -> T,
+    ) -> Result<T, PciEcamError> {
         self.inspect_config_targets(targets, true, clock, inspect)
     }
 
-    fn inspect_config_targets<R>(
+    fn inspect_config_targets<T>(
         &mut self,
         targets: &[PciAddress],
         exact: bool,
         clock: Option<&dyn Timer>,
-        inspect: impl FnOnce(&Self) -> R,
-    ) -> Result<R, PciEcamError> {
+        inspect: impl FnOnce(&Self) -> T,
+    ) -> Result<T, PciEcamError> {
         if targets.is_empty()
             || targets.iter().any(|p| {
                 !self.roots.iter().any(|r| {
@@ -3160,7 +3172,7 @@ impl PciEcam {
 
     /// The first VGA-compatible display function (class code 03_00_00h)
     /// in scan order, behind (or at) `below` if given: the function the
-    /// legacy VGA ranges go to ([`Self::forward_legacy_vga`]).
+    /// legacy VGA ranges go to ([`PciEcam::forward_legacy_vga`]).
     pub fn legacy_vga_display(&self, below: Option<PciAddress>) -> Option<PciAddress> {
         self.devices().find(|&address| {
             self.read32(address, crate::PCI_CLASS_REVISION) >> 8 == 0x03_0000
@@ -3170,7 +3182,10 @@ impl PciEcam {
                 })
         })
     }
+}
 
+// Legacy VGA routing, over the register views of the headers.
+impl PciEcam {
     /// Forward the legacy VGA ranges (memory 0xA0000–0xBFFFF, the VGA
     /// ports) from the root bus to `display`, and only there: VGA Enable
     /// off on every other bridge enumeration found, then memory and I/O
@@ -3281,7 +3296,9 @@ impl PciEcam {
                 }))
             })
     }
+}
 
+impl<R: EcamReads> PciEcam<R> {
     /// Root bridge `root` (by its index in [`Self::roots`]) forwards the
     /// legacy VGA memory, which its description then reports: the platform
     /// routes the legacy VGA ranges there.
@@ -3368,10 +3385,12 @@ impl PciEcam {
         })
     }
 
-    /// The allocator of `roots`, which it keeps: each root bridge with its
-    /// own buses and the ranges it says the allocator may use. The bus
-    /// ranges of a segment must not overlap.
-    pub fn new(roots: impl IntoIterator<Item = PciRoot>) -> Result<Self, PciEcamError> {
+    /// Like [`PciEcam::new`], for roots whose ECAM windows are read as `reads`
+    /// says.
+    pub fn with_reads(
+        _reads: R,
+        roots: impl IntoIterator<Item = PciRoot>,
+    ) -> Result<Self, PciEcamError> {
         let mut pci = Self::with_pools(HVec::new());
         for described in roots {
             let root = Root::of(&described)?;
@@ -3430,6 +3449,7 @@ impl PciEcam {
             auto_bus_master: true,
             excluded_functions: PciExcludedFunctions::new(),
             enumeration_started: false,
+            reads: PhantomData,
             unready: HVec::new(),
             #[cfg(test)]
             allocators: Allocators::Both(solver::Budget::FIRMWARE),
@@ -3478,7 +3498,7 @@ impl Root {
 
 /// The ECAM accessors describe the first root bridge: all of it on a
 /// single-root platform.
-impl PciEcam {
+impl<R: EcamReads> PciEcam<R> {
     pub fn ecam_base(&self) -> u64 {
         self.roots[0].ecam_base as u64
     }
@@ -3500,7 +3520,7 @@ impl PciEcam {
     }
 }
 
-impl ConfigRegionAccess for PciEcam {
+impl<R: EcamReads> ConfigRegionAccess for PciEcam<R> {
     unsafe fn read(&self, address: PciAddress, offset: u16) -> u32 {
         self.read32(address, offset)
     }

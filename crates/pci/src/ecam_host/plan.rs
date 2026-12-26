@@ -7,7 +7,8 @@
 //! allocation leaves as they were.
 
 use super::{
-    BarType, PCI_HEADER_TYPE_BRIDGE, PciEcam, Pools, PrefetchWindow, WINDOW_KINDS, WindowKind,
+    BarType, EcamReads, PCI_HEADER_TYPE_BRIDGE, PciEcam, Pools, PrefetchWindow, WINDOW_KINDS,
+    WindowKind,
 };
 
 /// The first address a 32-bit BAR or window cannot reach. A root's pools
@@ -43,7 +44,7 @@ pub(super) fn window_fits(kind: WindowKind, prefetch: PrefetchWindow, base: u64,
 /// Where something on a bus is: I/O or memory, `[base, end)`.
 type Span = (bool, u64, u64);
 
-impl PciEcam {
+impl<R: EcamReads> PciEcam<R> {
     /// Whether the plan of root `root` decodes as meant, within `pools`,
     /// the root's free ranges:
     ///
