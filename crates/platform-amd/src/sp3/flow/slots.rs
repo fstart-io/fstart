@@ -18,7 +18,7 @@ use fstart_driver_amd::fch::spi::{
     Sharing,
     flash::{Extent, Flash},
 };
-use fstart_stage::slot::ro::{self, RoBoot, RoPolicy, StageContract, StageStart, TpmFloorPolicy};
+use fstart_stage::slot::ro::{self, RoBoot, RoPolicy, StageContract, StageStart};
 use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, SECTOR_SIZE, SlotExtent, SlotLayout};
 use zerocopy::IntoBytes;
 
@@ -174,14 +174,7 @@ pub(crate) fn resolve(
     .or_halt("SPI100");
     // SAFETY: ROM2 shows these bytes for the whole boot.
     let media = unsafe { MemoryMapped::from_raw_addr(window.base, window.size as usize) };
-    let policy = RoPolicy {
-        flash_capacity: slots.extent.size,
-        provisioned: false,
-        tpm: TpmFloorPolicy::Disabled,
-        rollback_nv_index: 0,
-        stage: STAGE,
-        ro_below_floor: Default::default(),
-    };
+    let policy = RoPolicy::without_tpm(STAGE);
     if fstart_stage::heap_started() {
         fail("slot workspace in use");
     }

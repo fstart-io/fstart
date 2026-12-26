@@ -354,16 +354,32 @@ pub unsafe fn load_and_jump_from(
     }
 }
 
-/// Switch `CR3` to `new_cr3` with `CR0.WP` latched via the identity-mapped
-/// prolog trampoline and jump to `entry` with `handoff_ptr` in `%rdi`.
+/// Map `len` bytes of flash at `phys` read-only at `alias` in `tables`, switch
+/// to them with `CR0.WP` latched via the identity-mapped prolog trampoline, and
+/// jump to `entry` with `handoff_ptr` in `%rdi`. Returns only the error if
+/// they cannot be mapped.
 ///
 /// # Safety
-/// The trampoline must be linked in identity-mapped memory that remains mapped
-/// in both the current and `new_cr3` page tables. `entry` must be mapped by
-/// `new_cr3`, and `handoff_ptr` must be 0 or point to memory outside the
-/// target body's BSS and stack.
-#[cfg(target_os = "none")]
-pub unsafe fn xip_alias_switch_and_jump(entry: u64, handoff_ptr: u64, new_cr3: u64) -> ! {
-    // SAFETY: caller upholds trampoline, page-table, and target body invariants.
-    unsafe { _xip_alias_switch_and_jump(entry, handoff_ptr, new_cr3) }
+/// `tables` must point to 16 KiB of reserved, identity-mapped RAM that is
+/// 4 KiB aligned and apart from the live page tables, which must map the low
+/// 4 GiB and the trampoline in them. `phys` must point to a valid 64-bit body
+/// of `len` bytes linked at `alias`, with `entry` in it. `handoff_ptr` must be
+/// 0 or point to memory outside the body's BSS and stack.
+#[cfg(all(target_os = "none", feature = "x86-identity-paging"))]
+pub unsafe fn map_and_jump(
+    tables: *mut super::paging::XipAliasTables,
+    alias: u64,
+    phys: u64,
+    len: u64,
+    entry: u64,
+    handoff_ptr: u64,
+) -> Result<core::convert::Infallible, fstart_core::services::ServiceError> {
+    // SAFETY: the caller's RAM, which nothing else refers to.
+    let tables = unsafe { &mut *tables };
+    let live = super::paging::read_cr3();
+    // SAFETY: the caller keeps `tables` apart from the live ones and reserved.
+    let cr3 = unsafe { tables.build_from_cr3(live, alias, phys, len) }?;
+    // SAFETY: both maps have the trampoline in the low 4 GiB, and the new one
+    // has the caller's body at `alias`.
+    unsafe { _xip_alias_switch_and_jump(entry, handoff_ptr, cr3) }
 }
