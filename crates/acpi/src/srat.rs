@@ -17,6 +17,8 @@ use zerocopy::{
 pub enum SratEntry {
     /// A processor by APIC ID; type 0 when the ID is below 0xFF, else type 2.
     Processor { domain: u32, apic_id: u32 },
+    /// An ARM GIC CPU interface, by its MADT ACPI UID.
+    Gicc { domain: u32, acpi_uid: u32 },
     /// A memory range `[base, base + length)`.
     Memory {
         domain: u32,
@@ -78,6 +80,17 @@ struct X2ApicAffinity {
     reserved2: U32,
 }
 
+#[derive(IntoBytes, Immutable)]
+#[repr(C)]
+struct GiccAffinity {
+    kind: u8,
+    length: u8,
+    domain: U32,
+    acpi_uid: U32,
+    flags: U32,
+    clock_domain: U32,
+}
+
 fn entry(e: &SratEntry) -> Vec<u8> {
     match *e {
         SratEntry::Processor { domain, apic_id } if apic_id < 0xff => {
@@ -104,6 +117,16 @@ fn entry(e: &SratEntry) -> Vec<u8> {
             flags: ENABLED.into(),
             clock_domain: U32::ZERO,
             reserved2: U32::ZERO,
+        }
+        .as_bytes()
+        .to_vec(),
+        SratEntry::Gicc { domain, acpi_uid } => GiccAffinity {
+            kind: 3,
+            length: 18,
+            domain: domain.into(),
+            acpi_uid: acpi_uid.into(),
+            flags: ENABLED.into(),
+            clock_domain: U32::ZERO,
         }
         .as_bytes()
         .to_vec(),
