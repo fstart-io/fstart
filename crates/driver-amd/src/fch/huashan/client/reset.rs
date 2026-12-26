@@ -111,8 +111,9 @@ pub enum EspiPower {
 }
 
 /// PEI af44 AOAC for client Huashan (FchHuashanPei 0x09dc8412).
-/// If enabled, follow with eSPI link and decode configuration. Do not
-/// install a software override after a timeout as the vendor does.
+/// If enabled, follow with eSPI link and decode configuration, and don't
+/// install a software override after a timeout as the vendor does. One that
+/// stays on although nothing uses it gets the vendor's override instead.
 pub(super) fn espi(hw: &impl FchHw, power: EspiPower) -> Result<(), acpimmio::Error> {
     use acpimmio::{AoacControl, AoacState, aoac_control, aoac_state};
     let enabled = power == EspiPower::On;
@@ -123,7 +124,7 @@ pub(super) fn espi(hw: &impl FchHw, power: EspiPower) -> Result<(), acpimmio::Er
         AoacState::POWER_RESET::SET + AoacState::REFERENCE_CLOCK::SET + AoacState::RESET::SET;
     for attempt in 0..=100 {
         let state = status.extract();
-        if state.get() == u8::MAX {
+        if enabled && state.get() == u8::MAX {
             return Err(acpimmio::Error::Unavailable(dev));
         }
         if (enabled && state.matches_all(state_bits))
@@ -141,6 +142,11 @@ pub(super) fn espi(hw: &impl FchHw, power: EspiPower) -> Result<(), acpimmio::Er
             control.modify(AoacControl::IS_SW_CONTROL::CLEAR + AoacControl::POWER::CLEAR);
         }
         hw.timer().delay_us(10);
+    }
+    if !enabled {
+        fstart_log::warn!("fch: eSPI didn't turn off");
+        control.write(AoacControl::IS_SW_CONTROL::SET);
+        return Ok(());
     }
     Err(acpimmio::Error::PowerTimeout(dev))
 }
