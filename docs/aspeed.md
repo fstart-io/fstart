@@ -136,6 +136,9 @@ cargo fbuild assemble --board gigabyte-mj11-ec1-bmc --release --payload elf --ke
 ```
 
 The payload is a bare ELF linked into DRAM (`--payload elf`), or `halt`.
+The image stores it with misa77. The main stage puts the stored bytes behind the
+unpacked ones, and both together have to fit below the handoff page, in the first
+32 MiB of DRAM. A larger payload builds, but the main stage refuses it.
 QEMU runs the image in place from CE0 (`ast2500-evb` or `palmetto-bmc`,
 `execute-in-place=on`, with a flash model of the board's CE0 size). Both
 machines start with DRAM already initialised, so the bootblock skips

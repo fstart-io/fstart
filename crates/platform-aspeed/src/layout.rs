@@ -3,6 +3,9 @@
 //! The flash windows are the same on every SoC; DRAM and SRAM move between
 //! generations, so each SoC has a [`Layout`].
 
+#[cfg(any(feature = "host", feature = "stage"))]
+use fstart_core::ffs::Compression;
+
 /// CE0 is mapped at the reset vector; the bootblock executes it there.
 pub const FLASH_BASE: u64 = 0;
 /// CE0's decode window, through which the stages read the FFS: address 0
@@ -21,6 +24,11 @@ pub const FLASH_CONSOLE: u64 = FIRMWARE_WINDOW_SIZE - FLASH_CONSOLE_SIZE;
 pub const FLASH_CONSOLE_SIZE: u64 = 0x4_0000;
 /// The boot timestamp table at the end of SRAM.
 pub const TIMESTAMPS_SIZE: u64 = 0x400;
+
+/// How the ELF payload is stored. A BMC payload with everything in it does not
+/// fit into [`FIRMWARE_WINDOW_SIZE`] otherwise.
+#[cfg(any(feature = "host", feature = "stage"))]
+pub const PAYLOAD_COMPRESSION: Compression = Compression::Misa77;
 
 /// Where one SoC keeps DRAM, SRAM and the stages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
