@@ -1160,6 +1160,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-lenovo-t420"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal",
+ "fstart-acpi",
+ "fstart-arch",
+ "fstart-core",
+ "fstart-driver-intel",
+ "fstart-driver-lenovo",
+ "fstart-driver-ricoh",
+ "fstart-driver-tpm",
+ "fstart-log",
+ "fstart-options",
+ "fstart-pci",
+ "fstart-platform-intel",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-board-lenovo-t420s"
 version = "0.1.0"
 dependencies = [
