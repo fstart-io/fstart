@@ -153,6 +153,7 @@ fn stored_file(directory: DirectoryView<'_>, file_type: FileType) -> Option<Boot
 /// Return authenticated owned data, never a view into mutable boot media.
 /// The allocation is retained for stage lifetime to preserve the legacy slice
 /// API. Callers with a temporary arena should prefer the scratch variant.
+#[cfg(feature = "fit")]
 fn find_ffs_file_data(ffs: &MountedFfs, file_type: FileType) -> Option<&[u8]> {
     let media = ffs.media();
     let descriptor = stored_file(ffs.directory().ok()?, file_type)?;
@@ -181,20 +182,34 @@ fn find_ffs_file_data(ffs: &MountedFfs, file_type: FileType) -> Option<&[u8]> {
 /// it has no blob.
 #[must_use]
 pub fn microcode_blob() -> Option<&'static [u8]> {
-    use crate::heap::alloc::{Layout, alloc};
-    let verified =
-        find_ffs_file_data(mounted()?, FileType::CpuMicrocode).filter(|blob| !blob.is_empty())?;
-    let layout = Layout::from_size_align(verified.len(), 16).ok()?;
-    // SAFETY: nonzero size; never freed.
-    let copy = unsafe { alloc(layout) };
-    if copy.is_null() {
+    use crate::heap::alloc::{Layout, alloc_zeroed, dealloc};
+
+    let ffs = mounted()?;
+    let media = ffs.media();
+    let descriptor = stored_file(ffs.directory().ok()?, FileType::CpuMicrocode)?;
+    let size = usize::try_from(descriptor.stored_size)
+        .ok()
+        .filter(|&n| n != 0)?;
+    if descriptor.offset.checked_add(descriptor.stored_size)? > media.size() as u64 {
         return None;
     }
-    // SAFETY: fresh allocation of exactly this size.
-    unsafe {
-        core::ptr::copy_nonoverlapping(verified.as_ptr(), copy, verified.len());
-        Some(core::slice::from_raw_parts(copy, verified.len()))
+    let layout = Layout::from_size_align(size, 16).ok()?;
+    // SAFETY: nonzero size; zeroed before creating `&mut [u8]`; freed below on
+    // any read or digest failure.
+    let ptr = unsafe { alloc_zeroed(layout) };
+    if ptr.is_null() {
+        return None;
     }
+    // SAFETY: fresh exclusive zero-initialized allocation of `size` bytes.
+    let buf = unsafe { core::slice::from_raw_parts_mut(ptr, size) };
+    if read_exact(media, descriptor.offset, buf).is_err()
+        || hash_sha256(buf) != descriptor.stored_digest
+    {
+        // SAFETY: `ptr` came from `alloc(layout)` above and is not aliased.
+        unsafe { dealloc(ptr, layout) };
+        return None;
+    }
+    Some(buf)
 }
 
 /// Authenticate the exact stable scratch bytes before returning them to parsers
