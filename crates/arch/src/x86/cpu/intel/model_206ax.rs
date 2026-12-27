@@ -406,7 +406,7 @@ pub fn set_power_limits(config: &Model206axConfig, power_limit_1_time: u8) {
     if !msr.reg(MSR_PLATFORM_INFO).is_set(PLATFORM_INFO::SET_TDP) {
         return;
     }
-    let unit = 2u32 << ((msr.reg(MSR_PKG_POWER_SKU_UNIT).get() & 0xf) as u32).saturating_sub(1);
+    let unit = 1u32 << (msr.reg(MSR_PKG_POWER_SKU_UNIT).get() & 0xf) as u32;
     let sku = msr.reg(MSR_PKG_POWER_SKU).get();
     let Some(value) = power_limit_value(config, unit, sku, power_limit_1_time) else {
         return;
@@ -599,6 +599,26 @@ impl SmmCpu for Model206axCpuDriver {
     unsafe fn relocate_ied(state: fstart_smm::X86SaveState, ied: u32) -> bool {
         state.write_iedbase(ied).is_ok()
     }
+    fn after_relocation(&self) {
+        // coreboot model_206ax_init.c:516-523: force a 2nd microcode reload
+        // after SMM relocation even when the revision already matches.
+        if let Some(blob) = self.microcode {
+            let old = super::microcode::current_revision();
+            // SAFETY: the board supplies a firmware-backed microcode blob.
+            match unsafe { super::microcode::reload_current_cpu(blob) } {
+                Ok(()) => fstart_log::info!(
+                    "model_206ax: relocation microcode reload {:#x} -> {:#x}",
+                    old,
+                    super::microcode::current_revision()
+                ),
+                Err(e) => fstart_log::warn!(
+                    "model_206ax: relocation microcode reload skipped at {:#x}: {:?}",
+                    old,
+                    e
+                ),
+            }
+        }
+    }
 }
 
 impl CpuDriver for Model206axCpuDriver {
@@ -718,7 +738,7 @@ impl PstateLimits {
         } else {
             info.read(PLATFORM_INFO::MAX_NON_TURBO_RATIO) as u32
         };
-        let unit = 2u32 << ((msr.reg(MSR_PKG_POWER_SKU_UNIT).get() & 0xf) as u32).saturating_sub(1);
+        let unit = 1u32 << (msr.reg(MSR_PKG_POWER_SKU_UNIT).get() & 0xf) as u32;
         let tdp = msr.reg(MSR_PKG_POWER_SKU).read(POWER_SKU::TDP) as u32;
         Self {
             ratio_min: info.read(PLATFORM_INFO::MAX_EFFICIENCY_RATIO) as u32,
