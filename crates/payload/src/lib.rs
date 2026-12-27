@@ -1,4 +1,5 @@
-//! Payload launchers: Linux, UEFI (CrabEFI), coreboot and bare ELF payloads.
+//! Payload launchers: Linux, UEFI (CrabEFI), PC BIOS (crabios), coreboot and
+//! bare ELF payloads.
 //!
 //! The platform describes the machine once ([`Description`]) and adds where
 //! the launcher places the payload's pieces ([`Placement`]); [`boot`] hands
@@ -455,21 +456,29 @@ pub enum Selected {
     Halt,
     Linux,
     Uefi,
+    Bios,
     Coreboot,
     Elf,
 }
 
 const LAUNCHERS: u8 = cfg!(feature = "linux") as u8
     + cfg!(feature = "crabefi-basic") as u8
+    + cfg!(feature = "crabios") as u8
     + cfg!(feature = "coreboot") as u8
     + cfg!(feature = "elf") as u8;
 const _: () = assert!(LAUNCHERS < 2, "enable one payload launcher per stage");
+const _: () = assert!(
+    !cfg!(feature = "crabios") || cfg!(any(target_arch = "x86", target_arch = "x86_64")),
+    "crabios is an x86 BIOS"
+);
 
 /// The launcher this stage was built with.
 pub const SELECTED: Selected = if cfg!(feature = "crabefi-basic") {
     Selected::Uefi
 } else if cfg!(feature = "linux") {
     Selected::Linux
+} else if cfg!(feature = "crabios") {
+    Selected::Bios
 } else if cfg!(feature = "coreboot") {
     Selected::Coreboot
 } else if cfg!(feature = "elf") {
@@ -493,6 +502,9 @@ pub fn boot(handoff: Handoff<'_>) -> ! {
             X86LinuxPayload::boot(handoff)
         }
         feature = "linux" => LinuxPayload::boot(handoff),
+        all(feature = "crabios", any(target_arch = "x86", target_arch = "x86_64")) => {
+            X86BiosPayload::boot(handoff)
+        }
         all(feature = "coreboot", any(target_arch = "x86", target_arch = "x86_64")) => {
             crate::coreboot::X86CorebootPayload::boot(handoff)
         }
@@ -621,6 +633,36 @@ impl X86UefiPayload {
             description.memory,
             &platform_entries,
         )
+    }
+}
+
+/// PC BIOS launcher: crabios, for legacy boot loaders. Unlike CrabEFI it also
+/// runs in 32-bit stages, on CPUs without long mode.
+#[cfg(all(feature = "crabios", any(target_arch = "x86", target_arch = "x86_64")))]
+pub struct X86BiosPayload;
+
+#[cfg(all(feature = "crabios", any(target_arch = "x86", target_arch = "x86_64")))]
+impl X86BiosPayload {
+    #[inline]
+    pub fn boot(handoff: Handoff<'_>) -> ! {
+        // crabios does not measure what it boots: end the pre-OS phase here,
+        // so nothing after it can pass for firmware.
+        #[cfg(feature = "tcg")]
+        fstart_stage::tcg::handoff(fstart_stage::tcg::Handoff::Final);
+        fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
+        fstart_stage::timestamps::handoff();
+        // The log in the ACPI table ends here: crabios only logs to the
+        // console, also while the OS runs.
+        #[cfg(feature = "acpi-log")]
+        if let Some(log) = handoff.description.acpi.and_then(|acpi| acpi.log) {
+            // SAFETY: the platform reserved this identity-mapped FLOG table
+            // inside the sealed ACPI store entry.
+            unsafe { fstart_acpi::flog::refresh(log, fstart_acpi::flog::Snapshot::Final) };
+        }
+        // SAFETY: x86 mainstages identity map the low 4 GiB and are done with
+        // the first MiB; the platforms with this launcher have opened the
+        // PAM shadow, or are a Q35.
+        unsafe { fstart_boot::crabios::launch(&handoff.description) }
     }
 }
 

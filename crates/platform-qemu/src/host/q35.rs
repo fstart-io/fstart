@@ -84,8 +84,16 @@ pub(super) fn long_mode(
     };
     let slots = SlotLayoutKind::from_option(options.layout.as_deref())?;
     let payload = selection.payload.unwrap_or_else(|| "halt".into());
+    if payload == "crabios" && matches!(entry_mode, EntryMode::XipAlias) {
+        // Its stage runs at a virtual alias, not at the address crabios
+        // would have to reserve.
+        return Err(PlanError::unsupported_payload(
+            "crabios needs the load-and-jump entry mode",
+        ));
+    }
     let payload_config = match payload.as_str() {
-        "halt" => None,
+        // crabios is part of the stage: no payload file.
+        "halt" | "crabios" => None,
         "uefi" => Some(PayloadConfig {
             kind: PayloadKind::UefiPayload,
             fdt: FdtSource::Platform,
@@ -96,7 +104,7 @@ pub(super) fn long_mode(
         "coreboot" => Some(x86_coreboot_payload(crate::compression::PAYLOAD)),
         _ => {
             return Err(PlanError::unsupported_payload(
-                "q35 supports halt, UEFI and coreboot payloads",
+                "q35 supports halt, UEFI, crabios and coreboot payloads",
             ));
         }
     };
@@ -440,6 +448,7 @@ fn build_plan(
     let mut inputs = vec![];
     match payload.as_str() {
         "uefi" => features.push("payload-uefi".into()),
+        "crabios" => features.push("payload-crabios".into()),
         "coreboot" => {
             features.push("payload-coreboot".into());
             // The payload ELF; the assembler enforces what actually fits.

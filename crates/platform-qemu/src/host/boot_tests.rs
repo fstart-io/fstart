@@ -232,6 +232,10 @@ pub(super) fn boot_tests(machine: VirtMachine) -> Vec<BootTest> {
                 BootTest::new("uefi-disk", "uefi")
                     .disk(Asset::UefiDisk)
                     .expect(GUEST_BOOTED),
+                // fstart, crabios, GRUB from the MBR over INT 13h, Linux.
+                BootTest::new("crabios-disk", "crabios")
+                    .disk(Asset::BiosDisk)
+                    .expect(GUEST_BOOTED),
                 measured("tpm12-seabios", "coreboot", Tpm12, &[Sha1]),
                 measured("tpm20-seabios", "coreboot", Tpm20, &[Sha1, Sha256]),
                 measured("tpm12-crabefi", "uefi", Tpm12, &[Sha1]),

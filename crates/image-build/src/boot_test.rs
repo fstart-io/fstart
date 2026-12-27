@@ -114,6 +114,8 @@ pub enum Asset {
     CapsuleDisk(Update),
     /// GRUB on an El Torito CD, booting the x86_64 guest.
     BiosIso,
+    /// The same hybrid image as a hard disk: GRUB from its MBR.
+    BiosDisk,
     /// SeaBIOS as a coreboot payload, and the files it reads.
     SeaBios,
     SeaVgaBios,
@@ -143,6 +145,7 @@ impl Asset {
             Self::UefiDisk => "x86_64/uefi.img",
             Self::CapsuleDisk(_) => "x86_64/capsule.img",
             Self::BiosIso => "x86_64/bios.iso",
+            Self::BiosDisk => "x86_64/bios.img",
             Self::SeaBios => "seabios/bios.bin.elf",
             Self::SeaVgaBios => "seabios/vgabios.bin",
             Self::SeaBiosSerconPort => "seabios/sercon-port",

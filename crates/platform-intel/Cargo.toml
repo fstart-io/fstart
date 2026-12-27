@@ -42,6 +42,7 @@ payload-uefi = ["payload-uefi-basic", "fstart-payload/crabefi"]
 payload-uefi-ui = ["payload-uefi", "fstart-payload/crabefi-ui"]
 payload-uefi-basic = ["fstart-payload/crabefi-basic"]
 payload-linux = ["fstart-payload/linux"]
+payload-crabios = ["fstart-payload/crabios"]
 payload-coreboot = ["fstart-payload/coreboot", "dep:fstart-coreboot"]
 
 [dev-dependencies]

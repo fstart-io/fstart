@@ -19,6 +19,8 @@ crabefi-xhci = ["crabefi-basic", "crabefi/xhci"]
 # Continue fstart's measured boot (fstart-tcg) in CrabEFI's full profile.
 tcg = ["dep:fstart-tcg", "dep:fstart-driver-tpm", "dep:spin"]
 crabefi-basic = ["dep:crabefi", "crabefi/cfr", "dep:fstart-arch", "dep:fstart-core", "dep:fstart-log", "dep:fstart-options"]
+# crabios, a legacy PC BIOS for x86, 32-bit stages included.
+crabios = ["dep:crabios-core", "dep:log", "dep:fstart-arch", "fstart-arch/x86-identity-paging", "dep:fstart-core", "dep:fstart-log", "dep:heapless", "dep:ufmt"]
 std = ["fit", "fstart-crypto?/all"]
 sha2-digest = ["fit", "fstart-crypto/sha2-digest"]
 sha3-digest = ["fit", "fstart-crypto?/sha3-digest"]
@@ -38,8 +40,12 @@ heapless = { workspace = true, optional = true }
 # Upstream split into a workspace; package `crabefi-core` keeps lib name `crabefi`.
 crabefi = { package = "crabefi-core", git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8", default-features = false, features = ["bundled-runtime-image", "variable-store"], optional = true }
 
-[target.'cfg(target_arch = "x86_64")'.dependencies]
+log = { version = "0.4", optional = true }
+ufmt = { workspace = true, optional = true }
+
+[target.'cfg(any(target_arch = "x86", target_arch = "x86_64"))'.dependencies]
 fstart-arch = { workspace = true, features = ["x86_64"], optional = true }
+crabios-core = { git = "https://github.com/ArthurHeymans/crabios", rev = "5356d60e9cc8ffbe9f8fc133abaca1a76550ebc2", default-features = false, features = ["xhci"], optional = true }
 
 [target.'cfg(target_arch = "riscv64")'.dependencies]
 fstart-arch = { workspace = true, features = ["riscv64"], optional = true }

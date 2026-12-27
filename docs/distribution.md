@@ -92,7 +92,7 @@ cargo fbuild bundle --board gigabyte-mj11-ec1 --payload uefi \
 
 The output directory must be empty. Without `--payload`, a board publishes
 those of `uefi-ui` (or `uefi` where its plan has no UI build), `linux`,
-`coreboot` and `elf` that its platform's plan takes. `halt` and `uefi-basic`
+`crabios`, `coreboot` and `elf` that its platform's plan takes. `halt` and `uefi-basic`
 are for development and are not published, nor is a `linux` build whose
 kernel slot is under 1.5 MiB. A board that publishes none of them is skipped.
 If a build needs no local inputs, image assembly must succeed (including fit

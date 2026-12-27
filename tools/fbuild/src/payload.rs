@@ -8,6 +8,8 @@ pub enum PayloadChoice {
     UefiUi,
     UefiBasic,
     Linux,
+    /// crabios, a legacy PC BIOS linked into the x86 stage.
+    Crabios,
     /// coreboot payload ELF from `--kernel`, e.g. SeaBIOS.
     Coreboot,
     /// Bare ELF from `--kernel`, entered at its entry point with no
@@ -69,6 +71,7 @@ impl PayloadChoice {
             Self::UefiUi => "uefi-ui",
             Self::UefiBasic => "uefi-basic",
             Self::Linux => "linux",
+            Self::Crabios => "crabios",
             Self::Coreboot => "coreboot",
             Self::Elf => "elf",
             Self::Halt => "halt",

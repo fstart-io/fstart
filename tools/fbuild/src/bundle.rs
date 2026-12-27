@@ -175,6 +175,7 @@ fn donor_tables(
 const PUBLISHED: &[&[PayloadChoice]] = &[
     &[PayloadChoice::UefiUi, PayloadChoice::Uefi],
     &[PayloadChoice::Linux],
+    &[PayloadChoice::Crabios],
     &[PayloadChoice::Coreboot],
     &[PayloadChoice::Elf],
 ];

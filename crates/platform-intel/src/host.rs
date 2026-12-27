@@ -391,10 +391,10 @@ fn resolve_for<P: IntelPlatform>(
     let x86_linux_bootargs = x86_linux.bootargs.clone().unwrap_or_default();
     if !matches!(
         requested_payload.as_str(),
-        "halt" | "linux" | "uefi" | "uefi-ui" | "uefi-basic" | "coreboot"
+        "halt" | "linux" | "uefi" | "uefi-ui" | "uefi-basic" | "crabios" | "coreboot"
     ) {
         return Err(PlanError::unsupported_payload(
-            "Intel supports halt, direct Linux, UEFI and coreboot payloads",
+            "Intel supports halt, direct Linux, UEFI, crabios and coreboot payloads",
         ));
     }
     let payload = if requested_payload.starts_with("uefi") {
@@ -413,6 +413,16 @@ fn resolve_for<P: IntelPlatform>(
         return Err(PlanError::unsupported_payload(format!(
             "UEFI payloads do not fit in the {bios_size:#x}-byte BIOS window"
         )));
+    }
+    if payload == "crabios" && bios_size <= 0x8_0000 {
+        return Err(PlanError::unsupported_payload(format!(
+            "crabios does not fit in the {bios_size:#x}-byte BIOS window"
+        )));
+    }
+    if payload == "crabios" && (debug.ehci || debug.flash_console) {
+        return Err(
+            "crabios stays resident and resets the EHCI controller: no --debug consoles".into(),
+        );
     }
     let ramstage_compression = facts.ramstage_compression::<P>();
     let stages = [
@@ -440,6 +450,8 @@ fn resolve_for<P: IntelPlatform>(
             );
         } else if selected_payload == "linux" {
             features.push("payload-linux".into());
+        } else if selected_payload == "crabios" {
+            features.push("payload-crabios".into());
         } else if selected_payload == "coreboot" {
             features.push("payload-coreboot".into());
         }
@@ -876,7 +888,7 @@ mod tests {
                 },
             )
         };
-        for payload in ["uefi", "uefi-basic", "uefi-ui"] {
+        for payload in ["uefi", "uefi-basic", "uefi-ui", "crabios"] {
             let error = select(0x8_0000, payload).unwrap_err();
             assert!(error.contains("0x80000-byte BIOS window"), "{error}");
         }
@@ -961,19 +973,22 @@ mod tests {
                 "{payload}: {err:?}"
             );
         }
-        assert!(
-            resolve_for::<I945>(
-                protected,
-                2,
-                false,
-                BuildSelection {
-                    payload: Some("halt".into()),
-                    ..Default::default()
-                },
-                Default::default(),
-            )
-            .is_ok()
-        );
+        for payload in ["halt", "crabios"] {
+            assert!(
+                resolve_for::<I945>(
+                    protected,
+                    2,
+                    false,
+                    BuildSelection {
+                        payload: Some(payload.into()),
+                        ..Default::default()
+                    },
+                    Default::default(),
+                )
+                .is_ok(),
+                "{payload}"
+            );
+        }
     }
 
     #[test]

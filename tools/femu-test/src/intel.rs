@@ -140,6 +140,21 @@ pub fn x60(case: &Case) -> Result {
     Ok(())
 }
 
+/// crabios instead of SeaBIOS. It has no IDE driver: the disk is on the SATA
+/// port, which fstart runs in AHCI mode.
+pub fn x60_crabios(case: &Case) -> Result {
+    let image = X60.compose(case, Input::Crabios)?;
+    let mut sata = X60.handoff(case, &image.path)?;
+    sata.command.arg("--x60-ahci");
+    sata.save("sata", Unchanged)?;
+    let mut usb = X60.boot(case, &image.path, LOCKED)?;
+    usb.command
+        .arg("--usb-disk")
+        .arg(case.asset("intel/x60.img")?);
+    usb.save("usb", Unchanged)?;
+    Ok(())
+}
+
 pub fn x61(case: &Case) -> Result {
     let image = X61.compose(case, Input::SeaBios)?;
     let refused = X61

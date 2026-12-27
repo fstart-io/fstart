@@ -23,6 +23,8 @@ crabefi = ["crabefi-basic", "fstart-boot/crabefi", "fstart-stage/ffs-signature"]
 crabefi-ui = ["crabefi", "fstart-boot/crabefi-ui"]
 crabefi-elan-i2c = ["crabefi-basic", "fstart-boot/crabefi-elan-i2c"]
 crabefi-hid-i2c = ["crabefi-basic", "fstart-boot/crabefi-hid-i2c"]
+# crabios legacy PC BIOS (x86), linked as a library.
+crabios = ["fstart-stage/alloc", "dep:fstart-boot", "fstart-boot/crabios"]
 crabefi-basic = ["fstart-stage/alloc", "fstart-stage/bootstrap", "dep:fstart-boot", "fstart-arch/riscv64-sbi-resume", "fstart-boot/crabefi-basic"]
 
 [dependencies]
