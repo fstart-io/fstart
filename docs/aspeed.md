@@ -62,7 +62,7 @@ addressing reaches after reset, hold the bootblock followed by the FFS.
      (SCU40\[6\]);
    - optionally tests DRAM, authenticates the FFS root, loads the main stage
      into DRAM and writes the handoff page below it.
-2. **Main stage**, 32 MiB into DRAM: caches DRAM and the flash window
+2. **Main stage**, 64 MiB into DRAM: caches DRAM and the flash window
    (write-through), mounts and verifies the FFS, loads the payload ELF and
    jumps to its entry with the MMU and caches off.
 
@@ -75,8 +75,8 @@ not usable as a buffer address.
 | --- | --- | --- | --- |
 | SRAM | `0x1E72_0000`, 32 KiB | `0x1E72_0000`, 36 KiB | `0x1000_0000`, 89 KiB |
 | DRAM | `0x4000_0000` | `0x8000_0000` | `0x8000_0000` |
-| Handoff page | `0x41FF_F000` | `0x81FF_F000` | `0x81FF_F000` |
-| Main stage (2 MiB) | `0x4200_0000` | `0x8200_0000` | `0x8200_0000` |
+| Handoff page | `0x43FF_F000` | `0x83FF_F000` | `0x83FF_F000` |
+| Main stage (2 MiB) | `0x4400_0000` | `0x8400_0000` | `0x8400_0000` |
 | Timestamp table | last 1 KiB of SRAM | last 1 KiB of SRAM | last 1 KiB of SRAM |
 
 ## Board choices
@@ -137,8 +137,8 @@ cargo fbuild assemble --board gigabyte-mj11-ec1-bmc --release --payload elf --ke
 
 The payload is a bare ELF linked into DRAM (`--payload elf`), or `halt`.
 The image stores it with misa77. The main stage puts the stored bytes behind the
-unpacked ones, and both together have to fit below the handoff page, in the first
-32 MiB of DRAM. A larger payload builds, but the main stage refuses it.
+unpacked ones, below the handoff page. A payload linked at the start of DRAM
+always fits there: the build takes up to 32 MiB unpacked and 16 MiB stored.
 QEMU runs the image in place from CE0 (`ast2500-evb` or `palmetto-bmc`,
 `execute-in-place=on`, with a flash model of the board's CE0 size). Both
 machines start with DRAM already initialised, so the bootblock skips

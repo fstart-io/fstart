@@ -479,7 +479,7 @@ mod tests {
             let UnitOutput::Executable { load_address, .. } = main.output else {
                 panic!("main is an executable")
             };
-            assert_eq!(load_address, 0x4200_0000);
+            assert_eq!(load_address, 0x4400_0000);
             let run = plan.run.unwrap();
             assert_eq!(
                 run.machine,

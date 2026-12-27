@@ -54,14 +54,15 @@ impl Layout {
     }
 }
 
-/// The main stage 32 MiB into DRAM and the handoff page below it, out of
-/// the way of what DRAM training tests at its start.
+/// The main stage 64 MiB into DRAM and the handoff page below it, out of
+/// the way of what DRAM training tests at its start. The largest payload that
+/// builds fits below them, with its stored bytes behind it.
 const fn dram_stages(dram_base: u64, sram_base: u64, sram_size: u64) -> Layout {
     Layout {
         dram_base,
-        main_stage_base: dram_base + 0x0200_0000,
+        main_stage_base: dram_base + 0x0400_0000,
         main_stage_size: 0x0020_0000,
-        handoff_addr: dram_base + 0x01FF_F000,
+        handoff_addr: dram_base + 0x03FF_F000,
         sram_base,
         sram_size,
     }
@@ -81,8 +82,8 @@ mod tests {
 
     #[test]
     fn the_ast2500_keeps_its_addresses() {
-        assert_eq!(AST2500.main_stage_base, 0x8200_0000);
-        assert_eq!(AST2500.handoff_addr, 0x81FF_F000);
+        assert_eq!(AST2500.main_stage_base, 0x8400_0000);
+        assert_eq!(AST2500.handoff_addr, 0x83FF_F000);
         assert_eq!(AST2500.timestamps(), 0x1E72_8C00);
     }
 
