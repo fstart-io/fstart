@@ -5,7 +5,7 @@
 //! `image.size` bytes of the flash) to `image.base`. The vendor firmware
 //! uses 0x76000000-0x76ffffff the same way, which needs at least 2 GiB of
 //! DRAM. The fstart FFS sits between the PSP partition and the reset image.
-use crate::layout::{Layout, Region};
+use crate::layout::{Layout, Region, SlotRam};
 
 const EARLY: u64 = 0x7600_0000;
 const IMAGE: Region = Region::new(0x76d0_0000, 0x30_0000);
@@ -33,7 +33,11 @@ pub const LAYOUT: Layout = Layout {
     heap: Region::new(0x7620_0000, 0x80_0000),
     stack: Region::new(0x76c0_0000, IMAGE.base - 0x76c0_0000),
     store: None,
-    slots: None,
+    slots: Some(SlotRam {
+        workspace: SlotRam::WORKSPACE,
+        variables: DEFERRED_BUFFER,
+        pages: DEFERRED_BUFFER.end(),
+    }),
     image: IMAGE,
     flash: FLASH,
     ffs: Some(Region::new(

@@ -515,6 +515,10 @@ pub struct SlotFlash<F, L> {
     pub lock: L,
     /// What the reset the OS gets keeps.
     pub reset: OsReset,
+    /// The chipset's reset that ends the lock and starts RO: after an install,
+    /// and instead of an OS in a boot that is still locked. Not the same
+    /// everywhere: CF9h = 6 hangs an SP3 board with two sockets.
+    pub full_reset: fn() -> !,
 }
 
 /// What the reset the OS gets keeps. A capsule request of the OS waits in RAM,
@@ -576,12 +580,7 @@ where
         variables: Range,
         uefi: &mut crabefi::UefiServices<'_>,
     ) {
-        let locked: Option<fn() -> !> = match self.reset {
-            OsReset::KeepsLock { locked: true } => {
-                Some(|| fstart_arch::x86::boot::system_reset(true))
-            }
-            OsReset::KeepsLock { locked: false } | OsReset::EndsLock => None,
-        };
+        let locked = (self.reset == OsReset::KeepsLock { locked: true }).then_some(self.full_reset);
         let update = fstart_stage::anchor::trust().and_then(|trust| {
             crabefi::capsule::SlotUpdate::new(
                 self.flash,
@@ -598,6 +597,7 @@ where
             fstart_log::error!("slot update: invalid policy or layout");
             fstart_arch::halt()
         };
+        uefi.full_reset = Some(self.full_reset);
         uefi.runtime_reset = Some(self.reset.runtime());
         uefi.deferred_buffer = Some(variables);
         // Kept for good: the payload does not return.

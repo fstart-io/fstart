@@ -14,7 +14,7 @@
 //! reach them, gives the OS the reset that keeps the RAM, and the payload the
 //! update writer, which locks the flash.
 
-use crate::board::OsReset;
+use crate::board::{OsReset, Updates};
 use crate::layout::{Layout, Region, SlotRam};
 use fstart_amdfw_format::anchor::{ANCHOR_SIZE, FlashAnchor};
 use fstart_arch::x86::{boot::prolog, psp_reset};
@@ -66,6 +66,7 @@ pub struct Update {
     stage: StageContract,
     ram: SlotRam,
     reset: OsReset,
+    full_reset: fn() -> !,
 }
 
 /// The anchor of this boot: this image's own, or the one RO passed on.
@@ -89,9 +90,9 @@ pub(crate) fn anchor(layout: &Layout) -> Result<FlashAnchor, &'static str> {
 }
 
 /// What this boot runs from, or `None` on a flash without slots. RO does not
-/// return if a slot boots. `rom` shows the flash from offset 0, if a window
-/// does. `ro_ffs` is RO's FFS in the CPU view. `reset`: the board has updates,
-/// with this reset for the OS ([`crate::board::Facts::updates`]).
+/// return if a slot boots. `rom` shows the 16 MiB with the slots, if a window
+/// does. `ro_ffs` is RO's FFS in the CPU view. `updates`: the board has them,
+/// with these resets ([`crate::board::Facts::updates`]).
 pub(crate) fn resolve(
     label: &str,
     anchor: &FlashAnchor,
@@ -99,7 +100,7 @@ pub(crate) fn resolve(
     rom: Option<Region>,
     timer: Tsc,
     ro_ffs: Region,
-    reset: Option<OsReset>,
+    updates: Option<Updates>,
 ) -> Result<Option<Booted>, &'static str> {
     let (count, state) = (anchor.slot_count.get(), anchor.slot_state.get());
     if count == 0 {
@@ -115,7 +116,11 @@ pub(crate) fn resolve(
     let ram = layout.slots.ok_or("slot RAM")?;
     const OUTSIDE: &str = "slots outside the ROM window";
     let rom = rom.ok_or(OUTSIDE)?;
-    let shown = Region::new(rom.base + u64::from(state), extent.size.into());
+    // The window shows the 16 MiB of the part that all of it lies in.
+    let shown = Region::new(
+        rom.base + u64::from(state) % fstart_amdfw_format::HALF_SIZE as u64,
+        extent.size.into(),
+    );
     if !rom.contains(&shown) {
         return Err(OUTSIDE);
     }
@@ -234,17 +239,118 @@ pub(crate) fn resolve(
     Ok(Some(Booted {
         region,
         ffs_offset,
-        update: reset
-            .filter(|_| cfg!(feature = "payload-uefi"))
-            .map(|reset| Update {
+        update: updates.filter(|_| cfg!(feature = "payload-uefi")).map(
+            |Updates { reset, full_reset }| Update {
                 region,
                 ffs_offset,
                 extent,
                 stage,
                 ram,
                 reset,
-            }),
+                full_reset,
+            },
+        ),
     }))
+}
+
+/// What [`mount`] needs of a SoC whose layout names the FFS's ROM window.
+pub(crate) struct Source<'a> {
+    /// The SoC's name, also in the log.
+    pub soc: &'static str,
+    pub layout: &'a Layout,
+    /// The flash copy of the image the PSP started, for the TPM.
+    pub reset_image: Option<&'static [u8]>,
+    pub server: bool,
+}
+
+/// Choose the slot, measure RO's image and the slot, and mount the FFS this
+/// boot runs from. RO does not return if a slot boots.
+pub(crate) fn mount(
+    source: &Source<'_>,
+    board: &crate::board::Facts,
+    e820: &fstart_core::services::memory_detect::E820State,
+    timer: Tsc,
+) -> Result<(Region, Option<Update>), &'static str> {
+    use fstart_core::services::memory_detect::E820Kind;
+    let &Source {
+        soc,
+        layout,
+        reset_image,
+        server,
+    } = source;
+    let window = layout.ffs.ok_or("boot media")?;
+    let anchor = anchor(layout)?;
+    let offset = u64::from(anchor.ffs_offset.get()) % fstart_amdfw_format::HALF_SIZE as u64;
+    let start = layout.flash.base + offset;
+    if !(window.base..window.end()).contains(&start) {
+        return Err("FFS outside its window");
+    }
+    let ro_ffs = Region::new(start, window.end() - start);
+    if anchor.slot_count.get() != 0 {
+        let work = layout.slots.ok_or("slot RAM")?.workspace;
+        let ram = e820.entries().iter().any(|entry| {
+            entry.kind == E820Kind::Ram as u32
+                && Region::new(entry.addr, entry.size).contains(&work)
+        });
+        if !ram && !layout.early.contains(&work) {
+            return Err("slot workspace is not RAM");
+        }
+    }
+    let updates = crate::board::SocId::from_name(soc).and_then(|soc| board.updates(soc));
+    let booted = resolve(
+        soc,
+        &anchor,
+        layout,
+        Some(layout.flash),
+        timer,
+        ro_ffs,
+        updates,
+    )?;
+    if let Some(booted) = &booted {
+        fstart_log::info!("{}: running from {}", soc, booted.region.label());
+        if booted.update.is_none() {
+            fstart_log::warn!(
+                "{}: no updates on this board, the flash stays unlocked",
+                soc
+            );
+        }
+    }
+    let ffs = booted.as_ref().map_or(ro_ffs, Booted::ffs);
+    if board.discrete_tpm {
+        crate::tpm::start(reset_image, server)?;
+        if let Some(root) = booted.as_ref().map(Booted::root).transpose()?.flatten() {
+            crate::tpm::measure_slot(ffs.base, &root);
+        }
+    }
+    fstart_arch::x86::boot::enable_boot_media_rom_cache();
+    crate::media::mount(e820.entries(), layout, ffs).map_err(|error| error.step())?;
+    let update = booted.and_then(|booted| booted.update);
+    if let Some(update) = &update
+        && update.reset == OsReset::EndsLock
+    {
+        uncache(update.ram.variables)?;
+    }
+    Ok((ffs, update))
+}
+
+/// Keep `region` out of the caches, also under the OS: a reset that ends the
+/// lock drops dirty lines. The APs copy the BSP's MTRRs later.
+fn uncache(region: Region) -> Result<(), &'static str> {
+    use fstart_arch::x86::mtrr;
+    const UNCACHED: u64 = 0;
+    // SAFETY: ring 0 on a CPU with MTRRs.
+    let index = (0..unsafe { mtrr::variable_count() })
+        .find(|&index| !mtrr::is_valid_mask(unsafe { mtrr::read_variable(index) }.1))
+        .ok_or("no MTRR for the OS's variables")?;
+    // SAFETY: the BSP alone, before MP. The layout aligns the region to its
+    // power-of-two size and reserves it.
+    unsafe {
+        fstart_arch::x86::writeback_invalidate_caches();
+        mtrr::disable_cache();
+        mtrr::set_variable(index, region.base, region.size, UNCACHED);
+        mtrr::enable_cache();
+    }
+    Ok(())
 }
 
 /// What the command engine has to read as the ROM window shows it.
@@ -350,6 +456,7 @@ impl Update {
                 Ok(())
             },
             reset: self.payload_reset(locked),
+            full_reset: self.full_reset,
         }
         .hand_off(
             &self.region,

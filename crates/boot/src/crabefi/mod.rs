@@ -179,6 +179,10 @@ pub struct UefiServices<'a> {
     /// `variable_storage` is also provided; `None` keeps deferred writes
     /// disabled.
     pub deferred_buffer: Option<fstart_core::description::Range>,
+    /// The reset CrabEFI itself does, as after it installed a capsule. `None`
+    /// is CF9h = 6.
+    #[cfg(target_arch = "x86_64")]
+    pub full_reset: Option<fn() -> !>,
     /// Optional reset method callable after `ExitBootServices`; `None` uses
     /// the architecture default. Distinct from the boot-time ACPI controls.
     pub runtime_reset: Option<RuntimeResetConfig>,
@@ -306,6 +310,7 @@ pub fn launch_x86_uefi(
     let timer = TscTimer::new();
     let reset = X86Reset {
         controls: launch.acpi_s5,
+        full: launch.services.full_reset,
     };
     let rng = X86Rng::new();
     let mut memory_map_buf: [MemoryRegion; 64] = [MemoryRegion {
@@ -370,6 +375,7 @@ pub fn launch_x86_memory_map(launch: UefiLaunchConfig<'_, '_>, memory_map: &[Mem
     let timer = TscTimer::new();
     let reset = X86Reset {
         controls: launch.acpi_s5,
+        full: launch.services.full_reset,
     };
     let rng = X86Rng::new();
     crabefi::drivers::pci::set_ecam_regions(launch.ecam_regions).expect("PCI ECAM regions");
@@ -938,6 +944,7 @@ impl crabefi::Timer for TscTimer {
 #[cfg(target_arch = "x86_64")]
 pub struct X86Reset<'a> {
     controls: &'a [fstart_core::description::AcpiSleepControl],
+    full: Option<fn() -> !>,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -947,7 +954,10 @@ impl crabefi::ResetHandler for X86Reset<'_> {
             crabefi::ResetType::Shutdown => {
                 fstart_arch::x86::legacy_pc::enter_acpi_s5(self.controls);
             }
-            _ => fstart_arch::x86::boot::system_reset(true),
+            _ => match self.full {
+                Some(reset) => reset(),
+                None => fstart_arch::x86::boot::system_reset(true),
+            },
         }
     }
 }

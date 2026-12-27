@@ -66,6 +66,10 @@ pub struct SlotRam {
 impl SlotRam {
     pub const PAGE: u64 = 0x1000;
 
+    /// The workspace of a SoC that chooses its slot after it built the memory
+    /// map: RAM at 256 MiB, which nothing uses before the payload.
+    pub const WORKSPACE: Region = Region::new(0x1000_0000, 0x80_0000);
+
     const fn page(&self, index: u64) -> Region {
         Region::new(self.pages + index * Self::PAGE, Self::PAGE)
     }
@@ -166,8 +170,16 @@ impl Layout {
         if let Some(slots) = self.slots {
             let pages = Region::new(slots.pages, 3 * SlotRam::PAGE);
             assert!(slots.pages.is_multiple_of(SlotRam::PAGE));
-            assert!(slots.workspace.base >= self.data.end());
-            assert!(slots.workspace.end() <= self.heap.end());
+            assert!(
+                !slots.workspace.overlaps(&self.early)
+                    || (slots.workspace.base >= self.data.end()
+                        && slots.workspace.end() <= self.heap.end())
+            );
+            assert!(slots.variables.base >= self.heap.end());
+            assert!(!slots.variables.overlaps(&self.stack) && !slots.variables.overlaps(&pages));
+            // One uncached MTRR covers it.
+            assert!(slots.variables.size.is_power_of_two());
+            assert!(slots.variables.base.is_multiple_of(slots.variables.size));
             assert!(pages.base >= self.heap.end() && !pages.overlaps(&self.stack));
             assert!(self.below_image().contains(&pages));
             if let Some(store) = self.store {

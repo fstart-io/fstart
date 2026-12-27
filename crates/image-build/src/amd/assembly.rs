@@ -425,22 +425,12 @@ impl AmdAssembly {
             ) => {
                 // Where the vendor's firmware is the composer finds out.
                 let reset_end = end(*reset_offset, self.reset_size)?;
-                if let Some(store) = &self.nvram {
-                    let store_end = end(store.offset, store.size)?;
-                    if store.size == 0
-                        || !store.offset.is_multiple_of(0x1000)
-                        || !store.size.is_multiple_of(0x1000)
-                        || store_end > self.flash_size
-                        || (store.offset < reset_end && store_end > *reset_offset)
-                        || ffs.as_ref().is_some_and(|ffs| {
-                            store.offset < ffs.offset + ffs.size && store_end > ffs.offset
-                        })
-                    {
-                        return Err(
-                            "vendor AMD settings store overlaps flash content or is misaligned"
-                                .into(),
-                        );
-                    }
+                if let Some(store) = &self.nvram
+                    && !self.store_is_apart(store, *reset_offset..reset_end)?
+                {
+                    return Err(
+                        "vendor AMD settings store overlaps flash content or is misaligned".into(),
+                    );
                 }
                 if image.is_empty()
                     || image.contains('\0')
@@ -474,16 +464,9 @@ impl AmdAssembly {
                     })
                 };
                 if let Some(store) = &self.nvram {
-                    let store_end = end(store.offset, store.size)?;
-                    if store.offset < partition.end
-                        || store.size == 0
-                        || !store.offset.is_multiple_of(0x1000)
-                        || !store.size.is_multiple_of(0x1000)
-                        || reset_offset.is_none_or(|reset| store_end > reset)
-                        || ffs
-                            .as_ref()
-                            .is_some_and(|ffs| ffs.offset + ffs.size > store.offset)
-                    {
+                    let reset = reset_offset.ok_or("a settings store needs a native image")?;
+                    let reset = reset..end(reset, self.reset_size)?;
+                    if !outside(store.offset, store.size)? || !self.store_is_apart(store, reset)? {
                         return Err(
                             "AMD settings store overlaps flash content or is misaligned".into()
                         );
@@ -643,6 +626,29 @@ impl AmdAssembly {
             ));
         }
         Ok(())
+    }
+
+    /// Whether `store` is whole sectors of the flash, apart from the FFS window
+    /// and the reset image at `reset`.
+    fn store_is_apart(
+        &self,
+        store: &FlashRegion,
+        reset: core::ops::Range<u32>,
+    ) -> Result<bool, String> {
+        let end = |offset: u32, size: u32| offset.checked_add(size).ok_or("layout overflows");
+        let store_end = end(store.offset, store.size)?;
+        let apart =
+            |other: core::ops::Range<u32>| store_end <= other.start || store.offset >= other.end;
+        let ffs = match &self.ffs {
+            Some(ffs) => apart(ffs.offset..end(ffs.offset, ffs.size)?),
+            None => true,
+        };
+        Ok(store.size != 0
+            && store.offset.is_multiple_of(0x1000)
+            && store.size.is_multiple_of(0x1000)
+            && store_end <= self.flash_size
+            && apart(reset)
+            && ffs)
     }
 
     /// Compose the image. `sources` follows [`Self::bindings`]; `reset` is

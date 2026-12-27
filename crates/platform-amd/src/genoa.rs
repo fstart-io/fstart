@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AMD Genoa (EPYC 9004) in the SP5 socket: the RS I/O die with Zen 4
 //! CCDs ([`crate::rs`]).
-use crate::layout::{Layout, Region};
+use crate::layout::{Layout, Region, SlotRam};
 use fstart_driver_amd::df::v4::{IOS, Ios};
 use fstart_driver_amd::smn::{SmnAccess, SmnReg};
 use tock_registers::interfaces::Readable;
@@ -28,10 +28,14 @@ pub const LAYOUT: Layout = Layout {
     page_tables: EARLY,
     pdpts: 8,
     data: Region::new(0x0801_0000, 0x3f_0000),
-    heap: Region::new(0x0840_0000, 0x1b0_0000),
+    heap: Region::new(0x0840_0000, 0x1a0_0000),
     stack: Region::new(0x09f0_0000, 0x10_0000),
     store: None,
-    slots: None,
+    slots: Some(SlotRam {
+        workspace: SlotRam::WORKSPACE,
+        variables: Region::new(0x09e0_0000, 0x2_0000),
+        pages: 0x09e2_0000,
+    }),
     image: IMAGE,
     flash: FLASH,
     ffs: Some(Region::new(

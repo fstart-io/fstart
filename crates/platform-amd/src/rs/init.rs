@@ -818,7 +818,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
-        _: Tsc,
+        timer: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
         use crate::memory::{self, Reservation, TopOfMemory};
         let (layout, apob_region) = super::placement::<V>(board);
@@ -856,12 +856,15 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             .map_err(|_| "memory map")?;
         // RAM below 4 GiB WB in the MTRRs, above through TOM2, as SP3.
         crate::sp3::flow::cache_ram(&regions);
-        if board.discrete_tpm {
-            crate::tpm::start(super::media::<V>(board).reset_image(), true)?;
-        }
-        let ffs = layout.ffs.ok_or("boot media")?;
-        fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &layout, ffs).map_err(|error| error.step())?;
+        let source = crate::slots::Source {
+            soc: V::NAME,
+            layout: &layout,
+            reset_image: (board.discrete_tpm)
+                .then(|| super::media::<V>(board).reset_image())
+                .flatten(),
+            server: true,
+        };
+        let (ffs, update) = crate::slots::mount(&source, board, &e820, timer)?;
         let nvram = V::NVRAM.map(|region| {
             // SAFETY: the variant reserves this read-only view of boot flash.
             unsafe { core::slice::from_raw_parts(region.base as *const u8, region.size as usize) }
@@ -894,7 +897,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             ffs: ffs.base..ffs.end(),
             nvram,
             options,
-            update: None,
+            update,
             flow: (),
         })
     }

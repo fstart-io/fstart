@@ -149,7 +149,10 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
     let window = image.ffs.as_ref().unwrap();
     assert_eq!(window.offset, 0xb8_0000);
     assert_eq!(reset_offset.unwrap() + image.reset_size, window.offset);
-    assert_eq!(window.size, 0x29_f000);
+    // The settings store is between the FFS and the PSP partition.
+    let store = image.nvram.unwrap();
+    assert_eq!(window.offset + window.size, store.offset);
+    assert_eq!(store.offset + store.size, 0xe1_f000);
     assert_eq!(files.bios[0].path, "/inputs/blobs/test-board/apcb/0.bin");
     let ffs = plan.ffs_assembly().unwrap();
     assert_eq!(ffs.file_assets[0].name.as_str(), "pci1002,15dd.rom");

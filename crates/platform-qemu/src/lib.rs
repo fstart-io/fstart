@@ -878,6 +878,7 @@ mod stage {
                 },
                 // QEMU's reset leaves the RAM alone, and there is no lock.
                 reset: fstart_payload::OsReset::EndsLock,
+                full_reset: || fstart_arch::x86::boot::system_reset(true),
             },
         )
     }

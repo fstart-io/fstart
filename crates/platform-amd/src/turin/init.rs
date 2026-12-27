@@ -373,8 +373,7 @@ impl<V: Variant> Init for Brh<V> {
     }
 
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<State, &'static str> {
-        step::<V>(0x20, "PSP tOS, DF4, FCH");
-        wait_for_tos(&ctx.clock)?;
+        step::<V>(0x20, "DF4, FCH");
         let apob = ctx.memory.apob.ok_or("Brh APOB")?;
         if EcamDevice::new(0, 0x18, 0).vendor_id() != 0x1022 {
             return Err("Brh DF PCI function");
@@ -873,7 +872,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
-        _: Tsc,
+        timer: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
         use crate::memory::{self, Reservation, TopOfMemory};
         // Turin's reset image and APOB come from a paired SP5 flash when the
@@ -922,12 +921,18 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         let e820 = memory::build(V::NAME, &regions, TopOfMemory { tom, tom2 }, &reservations)
             .map_err(|_| "Brh e820")?;
         crate::sp3::flow::cache_ram(&regions);
-        if board.discrete_tpm {
-            crate::tpm::start(media(&half).reset_image(), true)?;
-        }
-        let ffs = layout.ffs.ok_or("Brh FFS window")?;
-        x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &layout, ffs).map_err(|e| e.step())?;
+        // The PSP reads the flash until its OS is up, and choosing a slot may
+        // write it: without the wait the S4056's PSP went into recovery.
+        wait_for_tos(&timer)?;
+        let source = crate::slots::Source {
+            soc: V::NAME,
+            layout: &layout,
+            reset_image: (board.discrete_tpm)
+                .then(|| media(&half).reset_image())
+                .flatten(),
+            server: true,
+        };
+        let (ffs, update) = crate::slots::mount(&source, board, &e820, timer)?;
         if apob::mem::apcb_boot_info(&apob)
             .and_then(|i| i.recovery())
             .unwrap_or(false)
@@ -943,7 +948,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
             ffs: ffs.base..ffs.end(),
             nvram: None,
             options: fstart_options::Report::new(),
-            update: None,
+            update,
             flow: (),
         })
     }

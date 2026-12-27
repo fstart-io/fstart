@@ -11,7 +11,7 @@ mod chip;
 mod chip_tests;
 mod init;
 
-use crate::layout::{Layout, Region};
+use crate::layout::{Layout, Region, SlotRam};
 use crate::noncar::{self, Ctx, Devices, Silicon};
 pub use chip::*;
 use fstart_driver_amd::ccx::rv as cpu;
@@ -37,6 +37,9 @@ pub const fn console(uart: u8) -> Ns16550Config {
     }
 }
 
+/// The settings store, between the FFS and the EFS.
+pub const NVRAM: Region = Region::new(0xffdd_f000, 0x4_0000);
+
 /// The reset image in DRAM. The APOB (`0x02001000`), the PSP shared memory
 /// of a PSP verstage (`0x02011000..0x02019000`) and the image are fixed by
 /// the PSP directories.
@@ -48,12 +51,16 @@ pub const LAYOUT: Layout = Layout {
     heap: Region::new(0x0220_0000, 0x80_0000),
     stack: Region::new(0x02f0_0000, 0x10_0000),
     store: None,
-    slots: None,
+    slots: Some(SlotRam {
+        workspace: SlotRam::WORKSPACE,
+        variables: Region::new(0x02a0_0000, 0x2_0000),
+        pages: 0x02a2_0000,
+    }),
     // Leave room for the Rust interpreter and graphical UEFI, plus the
     // reserved 16-bit entry at the image's end.
     image: Region::new(0x0300_0000, 0x40_0000),
     flash: Region::new(0xff00_0000, 0x100_0000),
-    ffs: Some(Region::new(0xffb8_0000, 0x29_f000)),
+    ffs: Some(Region::new(0xffb8_0000, NVRAM.base - 0xffb8_0000)),
 }
 .check();
 
@@ -83,6 +90,7 @@ impl noncar::Stage<Picasso, noncar::FchUp<Picasso>> {
 impl noncar::DieSoc for Picasso {
     const LAYOUT: Layout = LAYOUT;
     const APOB: Region = Region::new(0x0200_1000, 0x1_0000);
+    const NVRAM: Option<Region> = Some(NVRAM);
     const BIOS_DIRECTORY: fstart_amdfw_format::efs::BiosDirectorySlot =
         fstart_amdfw_format::efs::BiosDirectorySlot::Family17hModel10;
     const SERVER: bool = false;

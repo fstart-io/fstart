@@ -37,6 +37,15 @@ pub enum OsReset {
     KeepsLock,
 }
 
+/// The resets of a board with updates.
+#[derive(Clone, Copy)]
+pub struct Updates {
+    /// The OS's.
+    pub reset: OsReset,
+    /// The firmware's, which ends the lock and starts RO.
+    pub full_reset: fn() -> !,
+}
+
 impl SocId {
     /// The name of the SoC's firmware tables
     /// (`[package.metadata.fstart.amd.<name>]`) and of its log prefix.
@@ -61,7 +70,8 @@ impl SocId {
     pub const fn os_reset(self) -> Option<OsReset> {
         match self {
             Self::Picasso | Self::Turin => Some(OsReset::EndsLock),
-            Self::Rome => Some(OsReset::KeepsLock),
+            // Their ABLs do not know the token that keeps the RAM of Turin.
+            Self::Rome | Self::Milan => Some(OsReset::KeepsLock),
             _ => None,
         }
     }
@@ -270,10 +280,20 @@ impl Facts {
         }
     }
 
-    /// The reset a flash with slots gives the OS on `soc`, if this board has
-    /// updates on it ([`Board::UPDATES`]).
-    pub fn updates(&self, soc: SocId) -> Option<OsReset> {
-        self.updates.contains(&soc).then(|| soc.os_reset())?
+    /// The resets of a flash with slots on `soc`, if this board has updates on
+    /// it ([`Board::UPDATES`]).
+    #[cfg(target_arch = "x86_64")]
+    pub fn updates(&self, soc: SocId) -> Option<Updates> {
+        use fstart_arch::x86::boot;
+        let reset = self.updates.contains(&soc).then(|| soc.os_reset())??;
+        // CF9h = 6 hangs Milan on the Ethanol-X, with two sockets. 0Eh works
+        // there and on Rome.
+        let full_reset: fn() -> ! = if soc.sp3() {
+            || boot::full_reset()
+        } else {
+            || boot::system_reset(true)
+        };
+        Some(Updates { reset, full_reset })
     }
 
     /// Where the board's paired SP5 flash puts `soc`'s reset image and
