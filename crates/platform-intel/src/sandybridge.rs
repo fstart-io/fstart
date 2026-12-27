@@ -447,6 +447,20 @@ mod stage {
         type Northbridge = IntelSandybridge;
         type Southbridge = IntelBd82x6x;
 
+        /// The system agent trains DMI before DRAM, and each side of the link
+        /// waits for the other (coreboot `early_init_dmi`).
+        fn prepare_memory(
+            system_agent: &mut Self::Northbridge,
+            pch: &mut Self::Southbridge,
+        ) -> Result<(), fstart_core::services::ServiceError> {
+            use fstart_driver_intel::steps::SouthbridgeSteps;
+            pch.pre_raminit_init()?;
+            pch.prepare_dram_link_init()?;
+            system_agent.dram_link_init()?;
+            pch.finish_dram_link_init()?;
+            system_agent.finish_dram_link_init()
+        }
+
         unsafe fn train_memory(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,

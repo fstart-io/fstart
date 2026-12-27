@@ -882,6 +882,24 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
     }
 }
 
+impl IntelBd82x6x {
+    /// coreboot `early_pch_init_native` and the PCH half of
+    /// `early_init_dmi` before the system agent trains the link.
+    pub fn prepare_dram_link_init(&mut self) -> Result<(), ServiceError> {
+        self.early_pch_init_native();
+        self.dmi_pre();
+        Ok(())
+    }
+
+    /// The PCH virtual channels after the system agent's, then
+    /// `early_thermal_init`.
+    pub fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
+        self.dmi_post()?;
+        self.early_thermal_init();
+        Ok(())
+    }
+}
+
 impl crate::steps::SouthbridgeSteps for IntelBd82x6x {
     /// coreboot bootblock and `early_pch_init()` up to the GPIOs: SPI
     /// caching, LPC decode, BARs, port 80, SPI speed, upper CMOS and early
@@ -941,22 +959,6 @@ impl crate::steps::SouthbridgeSteps for IntelBd82x6x {
         // SAFETY: the LPC bridge is the fixed 00:1f.0.
         let header = unsafe { Self::lpc().regs::<fstart_pci::PciType0Config>() };
         Some(crate::southbridge::lpc::training_identity(header))
-    }
-
-    /// coreboot `early_pch_init_native` and the PCH half of
-    /// `early_init_dmi` before the system agent trains the link.
-    fn prepare_dram_link_init(&mut self) -> Result<(), ServiceError> {
-        self.early_pch_init_native();
-        self.dmi_pre();
-        Ok(())
-    }
-
-    /// The PCH virtual channels after the system agent's, then
-    /// `early_thermal_init`.
-    fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
-        self.dmi_post()?;
-        self.early_thermal_init();
-        Ok(())
     }
 
     /// coreboot romstage after raminit: `early_pch_reset_pmcon`, the default

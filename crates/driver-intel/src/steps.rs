@@ -72,19 +72,6 @@ pub trait NorthbridgeSteps: IntelNorthbridgeDriver {
     /// actual reset-controller sequence, including any sticky CF9 state.
     fn prepare_resume_reset(&self) {}
 
-    /// Bring up the DMI link before DRAM training, after the southbridge's
-    /// [`SouthbridgeSteps::prepare_dram_link_init`] (Sandy Bridge
-    /// trains DMI from inside coreboot's raminit, before the controller).
-    fn dram_link_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    /// Wait for the DMI virtual channels after the southbridge's
-    /// [`SouthbridgeSteps::finish_dram_link_init`].
-    fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
     fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         Ok(())
     }
@@ -223,18 +210,6 @@ pub trait SouthbridgeSteps: IntelSouthbridgeDriver {
     /// on bus-0 `devfn` at fixed MMIO `bar`, so USB initialization preserves
     /// that controller's BAR, active state, and debug port routing.
     fn set_ehci_debug(&mut self, _devfn: u8, _bar: u32) {}
-
-    /// Southbridge side of the pre-DRAM DMI link, before
-    /// [`NorthbridgeSteps::dram_link_init`].
-    fn prepare_dram_link_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    /// Southbridge side of the pre-DRAM DMI link after the northbridge
-    /// configured its virtual channels.
-    fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
 
     /// Enable the southbridge DMI peer before northbridge negotiation.
     fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {

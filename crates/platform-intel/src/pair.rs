@@ -47,6 +47,14 @@ pub trait PairPlatform:
         northbridge: &Self::Northbridge,
         southbridge: &Self::Southbridge,
     ) -> Self::Cpu;
+    /// What the chips do right before memory training. A platform that trains
+    /// the link between them first (Sandy Bridge) overrides this.
+    fn prepare_memory(
+        _northbridge: &mut Self::Northbridge,
+        southbridge: &mut Self::Southbridge,
+    ) -> Result<(), ServiceError> {
+        southbridge.pre_raminit_init()
+    }
     /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
     /// A chipset that trains from the SPDs on the southbridge's SMBus calls
     /// [`crate::train_from_spds`].
@@ -185,13 +193,7 @@ impl<P: PairPlatform> BootblockChipset for Pair<P> {
         self.northbridge
             .set_bootstrap_windows(windows.postcar, windows.ramstage)?;
         self.northbridge.prepare_training()?;
-        self.southbridge.pre_raminit_init()?;
-        // Chipsets that train DMI before DRAM (Sandy Bridge): SB -> NB -> SB
-        // -> NB, like the post-DRAM sequence. A no-op elsewhere.
-        self.southbridge.prepare_dram_link_init()?;
-        self.northbridge.dram_link_init()?;
-        self.southbridge.finish_dram_link_init()?;
-        self.northbridge.finish_dram_link_init()
+        P::prepare_memory(&mut self.northbridge, &mut self.southbridge)
     }
 
     unsafe fn train_memory(

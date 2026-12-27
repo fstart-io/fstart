@@ -898,47 +898,10 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
     }
 }
 
-impl crate::steps::NorthbridgeSteps for IntelSandybridge {
-    const S3_REPLAY: bool = true;
-
-    /// Bootblock: check the pre-MCHBAR raminit marker (matching coreboot
-    /// `romstage.c`) and run system-agent early init.
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        // MCHBAR still decoding with the raminit marker set means a CPU-only
-        // reset after raminit. Keep the live DRAM controller and memory map
-        // when they are intact so deferred UEFI variables survive warm reset.
-        if self.raminit_done() {
-            if self.memory_map().is_ok() {
-                fstart_log::info!(
-                    "sandybridge: raminit marker set with live memory map, keeping DRAM after CPU reset"
-                );
-                self.dram_ready = true;
-                return Ok(());
-            }
-            fstart_log::info!("sandybridge: raminit marker set, resetting");
-            self.reset();
-        }
-        self.systemagent_early_init();
-        Ok(())
-    }
-
-    fn detect_warm_reset(&self) -> bool {
-        self.dram_ready
-    }
-
-    /// Ramstage: recover the DRAM decode without re-running early init.
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        self.dram_ready = self.raminit_done() && self.memory_map().is_ok();
-        Ok(())
-    }
-
-    fn set_boot_path(&mut self, boot_path: BootPath) {
-        self.boot_path = boot_path;
-    }
-
-    fn dram_link_init(&mut self) -> Result<(), ServiceError> {
+impl IntelSandybridge {
+    /// Bring up the DMI link before DRAM training, after the PCH prepared its
+    /// side (coreboot trains DMI from inside raminit, before the controller).
+    pub fn dram_link_init(&mut self) -> Result<(), ServiceError> {
         if self.dram_ready {
             fstart_log::info!("sandybridge: keeping initialized DMI/ME links after CPU reset");
             return Ok(());
@@ -997,7 +960,8 @@ impl crate::steps::NorthbridgeSteps for IntelSandybridge {
         Ok(())
     }
 
-    fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
+    /// Wait for the DMI virtual channels once the PCH set up its own.
+    pub fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
         let d = self.dmi();
         for vc in &d.vc {
             let done = fstart_arch::x86::wait_us(100_000, || {
@@ -1009,6 +973,47 @@ impl crate::steps::NorthbridgeSteps for IntelSandybridge {
             }
         }
         Ok(())
+    }
+}
+
+impl crate::steps::NorthbridgeSteps for IntelSandybridge {
+    const S3_REPLAY: bool = true;
+
+    /// Bootblock: check the pre-MCHBAR raminit marker (matching coreboot
+    /// `romstage.c`) and run system-agent early init.
+    fn early_init(&mut self) -> Result<(), ServiceError> {
+        self.enable_ecam();
+        // MCHBAR still decoding with the raminit marker set means a CPU-only
+        // reset after raminit. Keep the live DRAM controller and memory map
+        // when they are intact so deferred UEFI variables survive warm reset.
+        if self.raminit_done() {
+            if self.memory_map().is_ok() {
+                fstart_log::info!(
+                    "sandybridge: raminit marker set with live memory map, keeping DRAM after CPU reset"
+                );
+                self.dram_ready = true;
+                return Ok(());
+            }
+            fstart_log::info!("sandybridge: raminit marker set, resetting");
+            self.reset();
+        }
+        self.systemagent_early_init();
+        Ok(())
+    }
+
+    fn detect_warm_reset(&self) -> bool {
+        self.dram_ready
+    }
+
+    /// Ramstage: recover the DRAM decode without re-running early init.
+    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+        self.enable_ecam();
+        self.dram_ready = self.raminit_done() && self.memory_map().is_ok();
+        Ok(())
+    }
+
+    fn set_boot_path(&mut self, boot_path: BootPath) {
+        self.boot_path = boot_path;
     }
 
     fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
