@@ -15,6 +15,14 @@ use super::ro::{BootstrapDescriptor, BootstrapRole, SlotContract, verify_stored_
 use super::ro::{RoPolicy, RwBoot, SlotView, StageContract, StageStart, resolve};
 use super::{ActiveSlotHandoff, BootRegion, SlotLayout};
 
+static ENTRY: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Keep what the body got in `%rdi` for [`select`]. A platform's `entry!` calls
+/// it before the board's `main`.
+pub fn set_entry(handoff: usize) {
+    ENTRY.store(handoff, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether a body linked at `load_addr` runs in place, through page tables.
 const fn at_alias(load_addr: u64) -> bool {
     load_addr >= 1 << 32
@@ -38,19 +46,18 @@ pub fn body(prolog: &PrologConfig, role: BootstrapRole, capacity: u64) -> StageC
 }
 
 /// The region this boot runs from. RO does not return if a slot boots.
-/// `entry` is what the body got in `%rdi`. `stages`: what a slot has to have. `open`
+/// `stages`: what a slot has to have. `open`
 /// gives RO the flash at [`extent`]; it is not called in a plain image or a
 /// slot. Halt on an error.
 pub fn select<F: FlashRegion>(
     label: &str,
-    entry: usize,
     stages: impl FnOnce(&PrologConfig) -> SlotContract,
     open: impl FnOnce(&PrologConfig, core::ops::Range<u32>) -> Result<F, &'static str>,
 ) -> Result<BootRegion, &'static str> {
     let config = prolog::read().ok_or("prolog configuration")?;
     let ro_ffs = Range::new(config.region_base.get(), config.region_size.get());
     let layout = SlotLayout::of(&config.slots);
-    let handoff = match entry as u64 {
+    let handoff = match ENTRY.load(core::sync::atomic::Ordering::Relaxed) as u64 {
         0 => None,
         address => {
             let size = size_of::<ActiveSlotHandoff>() as u64;
