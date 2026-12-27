@@ -39,8 +39,9 @@ use fstart_image_build::plan::{
     BuildSelection, HostPlan, PlanError, ResolvedPlan, X86LinuxOptions,
 };
 use fstart_image_build::smm_image::ImageOptions;
+use fstart_image_build::x86_payload::X86Payload;
 use std::collections::BTreeMap;
-use std::string::{String, ToString};
+use std::string::String;
 use std::{format, vec};
 
 /// The firmware unit (and FFS file) name of the stage, which the PSP
@@ -143,90 +144,22 @@ pub enum Image {
     Vendor(vendor::Image),
 }
 
-/// The payload a build selects (`--payload`, default halt).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Payload {
-    Halt,
-    /// Direct x86 Linux (bzImage from `--kernel`, stored in the FFS).
-    Linux,
-    /// CrabEFI linked into the stage unit.
-    Uefi,
-    /// CrabEFI's graphical boot manager.
-    UefiUi,
-    /// CrabEFI without the graphical boot manager.
-    UefiBasic,
+/// The payload a build selects, of those the AMD boards take.
+pub(super) fn select_payload(
+    selection: &BuildSelection,
+    linux: &X86LinuxOptions,
+) -> Result<X86Payload, PlanError> {
+    use X86Payload::{Crabios, Halt, Linux, Uefi, UefiBasic, UefiUi};
+    let supported = [Halt, Linux, Uefi, UefiUi, UefiBasic, Crabios];
+    X86Payload::select(selection, linux, "AMD", &supported)
 }
 
-impl Payload {
-    pub fn select(selection: &BuildSelection, linux: &X86LinuxOptions) -> Result<Self, PlanError> {
-        let payload = match selection.payload.as_deref() {
-            None | Some("halt") => Self::Halt,
-            Some("linux") => Self::Linux,
-            Some("uefi") => Self::Uefi,
-            Some("uefi-ui") => Self::UefiUi,
-            Some("uefi-basic") => Self::UefiBasic,
-            Some(other) => {
-                return Err(PlanError::unsupported_payload(format!(
-                    "AMD payloads are halt, linux, uefi, uefi-ui and uefi-basic, not {other}"
-                )));
-            }
-        };
-        if linux.any() && payload != Self::Linux {
-            return Err("x86 Linux options require '--payload linux'".into());
-        }
-        Ok(payload)
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Halt => "halt",
-            Self::Linux => "linux",
-            Self::Uefi => "uefi",
-            Self::UefiUi => "uefi-ui",
-            Self::UefiBasic => "uefi-basic",
-        }
-    }
-
-    /// Whether the payload keeps Secure Boot in the settings store: CrabEFI's
-    /// full profile (`payload-uefi`), not the basic one.
-    pub const fn secure_boot(self) -> bool {
-        matches!(self, Self::Uefi | Self::UefiUi)
-    }
-
-    /// The platform feature the stage unit needs for this payload.
-    pub const fn feature(self, i2c_input: bool) -> Option<&'static str> {
-        match self {
-            Self::Halt => None,
-            Self::Linux => Some("payload-linux"),
-            Self::Uefi => Some("payload-uefi"),
-            Self::UefiUi if i2c_input => Some("payload-uefi-ui"),
-            Self::UefiUi => Some("payload-uefi-ui-core"),
-            Self::UefiBasic => Some("payload-uefi-basic"),
-        }
-    }
-
-    fn config(self, linux: &X86LinuxOptions) -> Result<Option<PayloadConfig>, String> {
-        use fstart_core::payload_manifest::{
-            X86_LINUX_DEFAULT_KERNEL_LOAD_ADDR, X86_LINUX_DEFAULT_ZERO_PAGE_ADDR,
-        };
-        Ok(match self {
-            Self::Halt => None,
-            Self::Uefi | Self::UefiUi | Self::UefiBasic => {
-                Some(fstart_core::x86_uefi_payload(crate::compression::PAYLOAD))
-            }
-            Self::Linux => Some(
-                fstart_core::x86_linux_payload(
-                    linux
-                        .kernel_load_addr
-                        .unwrap_or(X86_LINUX_DEFAULT_KERNEL_LOAD_ADDR),
-                    X86_LINUX_DEFAULT_ZERO_PAGE_ADDR,
-                    linux.bootargs.as_deref().unwrap_or_default(),
-                    linux.print_mtrrs,
-                    crate::compression::PAYLOAD,
-                )
-                .map_err(ToString::to_string)?,
-            ),
-        })
+/// The platform feature the stage unit needs for `payload`: the graphical
+/// boot manager links the I2C input devices only where a board has them.
+pub(super) fn payload_feature(payload: X86Payload, i2c_input: bool) -> Option<&'static str> {
+    match payload {
+        X86Payload::UefiUi if !i2c_input => Some("payload-uefi-ui-core"),
+        payload => payload.feature(),
     }
 }
 
@@ -259,12 +192,12 @@ fn smm_unit(max_cpus: u16) -> CompilationUnit {
 }
 
 /// The reset image with the board's SMM unit and optional payload.
-fn stage_unit(host: &Host, payload: Payload) -> Result<CompilationUnit, String> {
+fn stage_unit(host: &Host, payload: X86Payload) -> Result<CompilationUnit, String> {
     let mut stage = linked_stage(STAGE_UNIT, &host.layout)?;
     stage.release_only = host.release_only;
     stage
         .features
-        .extend(payload.feature(host.i2c_input).map(String::from));
+        .extend(payload_feature(payload, host.i2c_input).map(String::from));
     Ok(stage)
 }
 
@@ -298,7 +231,7 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
 fn ffs(
     host: &Host,
     window: Region,
-    payload: Payload,
+    payload: X86Payload,
     config: Option<PayloadConfig>,
     microcode: Option<MicrocodeConfig>,
     external: bool,
@@ -324,7 +257,7 @@ pub(super) fn ffs_for_layout(
     max_cpus: u16,
     tseg_size: u64,
     window: Region,
-    payload: Payload,
+    payload: X86Payload,
     config: Option<PayloadConfig>,
     microcode: Option<MicrocodeConfig>,
     external: bool,
@@ -347,7 +280,7 @@ pub(super) fn ffs_for_layout(
             build: StageBuildConfig {
                 firmware_image: Some(FirmwareImageConfig::default()),
                 verify_firmware: true,
-                payload: payload != Payload::Halt,
+                payload: payload != X86Payload::Halt,
                 pci: true,
                 acpi: true,
                 ..Default::default()
@@ -406,13 +339,13 @@ fn resolve_with_apcb(
     if host.max_cpus == 0 {
         return Err("CPU population must be nonzero".into());
     }
-    let payload = Payload::select(selection, &options.x86_linux)?;
-    let config = payload.config(&options.x86_linux)?;
+    let payload = select_payload(selection, &options.x86_linux)?;
+    let config = payload.config(&options.x86_linux, crate::compression::PAYLOAD)?;
     let window = host.layout.ffs;
     // The kernel is the one file a caller supplies (`--kernel`); the
     // assembler enforces what actually fits next to the other files.
     let inputs = match window {
-        Some(window) if payload == Payload::Linux => vec![InputFile {
+        Some(window) if payload == X86Payload::Linux => vec![InputFile {
             name: "kernel".into(),
             default: None,
             capacity: window.size,
@@ -515,8 +448,12 @@ pub fn resolve_board<B: Board>(
     })?;
     plan.options = self::options::<B>(&host, selection.log_level.as_deref())?;
     use fstart_image_build::options::OptionStore;
+    // CrabEFI's basic profile keeps no Secure Boot in the settings store.
     plan.options.secure_boot = matches!(plan.options.store, Some(OptionStore::Varstore { .. }))
-        && Payload::select(selection, &options.x86_linux)?.secure_boot();
+        && matches!(
+            select_payload(selection, &options.x86_linux)?,
+            X86Payload::Uefi | X86Payload::UefiUi
+        );
     Ok(plan)
 }
 

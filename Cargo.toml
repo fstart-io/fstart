@@ -79,10 +79,13 @@ aspeed-pac = { git = "https://github.com/kyanitecomputer/aspeed-data", rev = "13
 # Blocking ASPEED driver cores; pins the same aspeed-data revision.
 aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0", default-features = false }
 
-# CrabEFI's EFI types and X.509 parsing, for host tools; the same revision
-# as crabefi-core in crates/boot.
+# CrabEFI's EFI types and X.509 parsing, for host tools, and what it shares
+# with crabios; the same revision as crabefi-core in crates/boot.
+crabefi-drivers = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
 crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
+crabefi-memmap = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
 crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
+crabefi-ui = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "223a655fd0a9721cd657ef299c4b4f73dfde8ca8" }
 
 # Device tree
 dtoolkit = { version = "0.1", default-features = false }

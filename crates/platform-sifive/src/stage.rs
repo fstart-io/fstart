@@ -189,12 +189,12 @@ fn hand_off(
     );
     description.console = Some(console);
     description.mmio = &FU740_MMIO;
-    description.pci_root = Some(PciRootInfo {
+    description.pci_roots = &[PciRootInfo {
         segment: 0,
         ecam_base: FU740_ECAM_BASE,
         bus_start: 0,
         bus_end: 0xff,
-    });
+    }];
     let placement = Placement {
         kernel: config.kernel_addr,
         device_tree: config.dtb_addr,

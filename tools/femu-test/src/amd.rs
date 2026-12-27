@@ -22,6 +22,8 @@ fn nvram(image: &Image) -> Result<Range<usize>> {
 }
 
 enum Probe {
+    /// A legacy boot sector, through crabios.
+    Bios,
     Discover,
     Enroll(Range<usize>),
     WriteProtected,
@@ -31,13 +33,21 @@ enum Probe {
 }
 
 fn server(case: &Case, machine: &str, image: &Path, probe: Probe) -> Result<(Evidence, String)> {
-    let disk = case.asset("uefi")?;
+    let disk = case.asset(match probe {
+        Probe::Bios => "bios",
+        _ => "uefi",
+    })?;
     let discover = || case.boot(machine, image, "Found 1 boot entries");
     let read_slot = match probe {
         Probe::FirstLinkDown(_) => " slot=m2-2",
         _ => "",
     };
     let (mut boot, name, policy) = match probe {
+        Probe::Bios => (
+            case.boot(machine, image, "FEMU: read over INT 13h")?,
+            machine,
+            Unchanged,
+        ),
         Probe::Discover => (discover()?, machine, Unchanged),
         Probe::Enroll(store) => (discover()?, machine, MayChange(store)),
         Probe::WriteProtected => {
@@ -89,7 +99,7 @@ fn server(case: &Case, machine: &str, image: &Path, probe: Probe) -> Result<(Evi
 }
 
 pub fn mj11(case: &Case) -> Result {
-    let image = case.compose("gigabyte-mj11-ec1", Input::AmdDonor)?;
+    let image = case.compose("gigabyte-mj11-ec1", Input::Uefi)?;
     let store = nvram(&image)?;
     let (locked, events) = server(case, "mj11", &image.path, Probe::WriteProtected)?;
     require(
@@ -106,8 +116,14 @@ pub fn mj11(case: &Case) -> Result {
     Ok(())
 }
 
+pub fn mj11_crabios(case: &Case) -> Result {
+    let image = case.compose("gigabyte-mj11-ec1", Input::Crabios)?;
+    server(case, "mj11", &image.path, Probe::Bios)?;
+    Ok(())
+}
+
 pub fn s8030(case: &Case) -> Result {
-    let image = case.compose("tyan-s8030", Input::AmdDonor)?;
+    let image = case.compose("tyan-s8030", Input::Uefi)?;
     // Milan starts from the upper half but must read the same FFS and store
     // Rome used in the lower half, through the high ROM3 mapping.
     let (rome, _) = server(
@@ -138,7 +154,7 @@ pub fn s8030(case: &Case) -> Result {
 }
 
 pub fn s8040(case: &Case) -> Result {
-    let image = case.compose("tyan-s8040", Input::AmdDonor)?;
+    let image = case.compose("tyan-s8040", Input::Uefi)?;
     let (boot, events) = server(
         case,
         "s8040",

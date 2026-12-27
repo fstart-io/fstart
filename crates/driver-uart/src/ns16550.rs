@@ -398,7 +398,9 @@ impl fstart_core::services::ConsoleDevice for Ns16550 {
     fn init(&mut self) -> Result<(), ServiceError> {
         Self::init(self).map_err(Into::into)
     }
+}
 
+impl Console for Ns16550 {
     fn uart_port(&self) -> Option<fstart_core::services::UartPort> {
         let (base, io_port, reg_stride) = match self.regs {
             #[cfg(feature = "pio")]
@@ -413,9 +415,7 @@ impl fstart_core::services::ConsoleDevice for Ns16550 {
             clock_hz: self.clock_freq,
         })
     }
-}
 
-impl Console for Ns16550 {
     fn write_byte(&self, byte: u8) -> Result<(), ServiceError> {
         // Wait for THR empty, but keep this bounded like coreboot's 8250
         // driver so a missing dock/SuperIO cannot wedge the firmware.

@@ -341,8 +341,8 @@ fn boot_uefi(
     sd: Option<&dyn BlockDevice>,
 ) -> ! {
     use fstart_payload::crabefi::{
-        BlockDevice as EfiBlockDevice, BlockDeviceAdapter, FramebufferConfig, MemoryRegion,
-        MemoryType, UefiLaunchConfig, launch_flat_uefi,
+        BlockDevice as EfiBlockDevice, BlockDeviceAdapter, MemoryRegion, MemoryType,
+        UefiLaunchConfig, launch_flat_uefi,
     };
     use fstart_stage::fixed_helpers::PayloadBoot;
     use fstart_stage::step;
@@ -426,24 +426,11 @@ fn boot_uefi(
     // and any simple-framebuffer patch is now complete before UEFI handoff.
     let fdt = unsafe { boot.fdt_bytes() };
     let fdt_reservation = unsafe { boot.fdt_reservation() };
-    let framebuffer = fb_info.map(|info| FramebufferConfig {
-        physical_address: info.base_addr,
-        width: info.width,
-        height: info.height,
-        stride: info.stride,
-        bits_per_pixel: info.bits_per_pixel,
-        red_mask_pos: info.red_pos,
-        red_mask_size: info.red_size,
-        green_mask_pos: info.green_pos,
-        green_mask_size: info.green_size,
-        blue_mask_pos: info.blue_pos,
-        blue_mask_size: info.blue_size,
-    });
-    let fb_reservation = [MemoryRegion {
-        base: fb_base,
-        size: FB_WINDOW_SIZE,
-        region_type: MemoryType::Reserved,
-    }];
+    let framebuffer = fb_info.map(fstart_payload::machine::framebuffer);
+    let fb_reservation = [fstart_payload::machine::region(
+        fstart_payload::Range::new(fb_base, FB_WINDOW_SIZE),
+        MemoryType::Reserved,
+    )];
     let static_entries: &[MemoryRegion] = if framebuffer.is_some() {
         &fb_reservation
     } else {

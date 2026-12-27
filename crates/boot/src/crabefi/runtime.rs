@@ -50,17 +50,6 @@ pub(super) fn runtime_platform_config(
     }
 }
 
-/// The stage's live memory as boot-firmware reservations, not runtime
-/// code/data. CrabEFI allocates and describes the separate runtime image
-/// itself.
-pub(super) fn firmware_reservations() -> [MemoryRegion; 5] {
-    crate::live_ranges::current().map(|range| MemoryRegion {
-        base: range.base,
-        size: range.size,
-        region_type: MemoryType::Reserved,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -87,16 +76,12 @@ mod tests {
 
     #[test]
     fn firmware_reservations_are_not_returned_as_allocatable_ram() {
-        let reserved = crate::live_ranges::from_bounds([
+        let reserved = crate::machine::from_bounds([
             (0x4000000, 0x4008123),
             (0x4008100, 0x4008123),
             (0x4400000, 0x5000000),
         ])
-        .map(|range| MemoryRegion {
-            base: range.base,
-            size: range.size,
-            region_type: MemoryType::Reserved,
-        });
+        .map(|range| crate::machine::region(range, MemoryType::Reserved));
         let mut output = [EMPTY_REGION; 16];
         let ram = super::super::E820Entry {
             addr: 0x100000,

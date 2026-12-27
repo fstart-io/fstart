@@ -29,6 +29,7 @@ pub mod smm_image;
 pub mod stack_audit;
 mod summary;
 pub mod x86_flash;
+pub mod x86_payload;
 
 use std::path::PathBuf;
 

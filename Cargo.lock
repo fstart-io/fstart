@@ -1511,6 +1511,9 @@ name = "fstart-boot"
 version = "0.1.0"
 dependencies = [
  "crabefi-core",
+ "crabefi-drivers",
+ "crabefi-memmap",
+ "crabefi-ui",
  "crabios-core",
  "dtoolkit",
  "fstart-acpi",

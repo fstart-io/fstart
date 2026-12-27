@@ -7,6 +7,7 @@ use fstart_image_build::{
         BuildSelection, HostPlan, IntelPlan, IntelStagePlan, PlanError, ResolvedPlan, Span,
         X86LinuxOptions,
     },
+    x86_payload::X86Payload,
 };
 
 use std::{format, string::ToString, vec, vec::Vec};
@@ -384,42 +385,29 @@ fn resolve_for<P: IntelPlatform>(
     x86_linux: X86LinuxOptions,
 ) -> Result<IntelPlan, PlanError> {
     let debug = Debug::select(ehci_debug, &selection.debug)?;
-    let requested_payload = selection.payload.clone().unwrap_or_else(|| "halt".into());
-    if x86_linux.any() && requested_payload != "linux" {
-        return Err("x86 Linux options require '--payload linux'".into());
-    }
-    let x86_linux_bootargs = x86_linux.bootargs.clone().unwrap_or_default();
-    if !matches!(
-        requested_payload.as_str(),
-        "halt" | "linux" | "uefi" | "uefi-ui" | "uefi-basic" | "crabios" | "coreboot"
-    ) {
-        return Err(PlanError::unsupported_payload(
-            "Intel supports halt, direct Linux, UEFI, crabios and coreboot payloads",
-        ));
-    }
-    let payload = if requested_payload.starts_with("uefi") {
-        "uefi".to_string()
-    } else {
-        requested_payload.clone()
+    let supported = {
+        use X86Payload::{Coreboot, Crabios, Halt, Linux, Uefi, UefiBasic, UefiUi};
+        [Halt, Linux, Uefi, UefiUi, UefiBasic, Crabios, Coreboot]
     };
+    let payload = X86Payload::select(&selection, &x86_linux, "Intel", &supported)?;
     let reservations = reservations::<P>(facts, debug.flash_console)?;
     let bios_size = reservations.firmware.size;
-    if payload == "uefi" && facts.protected_mode {
+    if payload.is_uefi() && facts.protected_mode {
         return Err(PlanError::unsupported_payload(
             "the UEFI payload requires long mode",
         ));
     }
-    if payload == "uefi" && !facts.protected_mode && bios_size <= 0x8_0000 {
+    if payload.is_uefi() && bios_size <= 0x8_0000 {
         return Err(PlanError::unsupported_payload(format!(
             "UEFI payloads do not fit in the {bios_size:#x}-byte BIOS window"
         )));
     }
-    if payload == "crabios" && bios_size <= 0x8_0000 {
+    if payload == X86Payload::Crabios && bios_size <= 0x8_0000 {
         return Err(PlanError::unsupported_payload(format!(
             "crabios does not fit in the {bios_size:#x}-byte BIOS window"
         )));
     }
-    if payload == "crabios" && (debug.ehci || debug.flash_console) {
+    if payload == X86Payload::Crabios && (debug.ehci || debug.flash_console) {
         return Err(
             "crabios stays resident and resets the EHCI controller: no --debug consoles".into(),
         );
@@ -431,29 +419,10 @@ fn resolve_for<P: IntelPlatform>(
         (IntelStage::Ramstage, "bundle"),
     ]
     .map(|(role, bundle)| {
-        let selected_payload = if role == IntelStage::Ramstage {
-            payload.as_str()
-        } else {
-            "halt"
-        };
         let mut features = vec![bundle.into()];
         features.extend(debug.features());
-        if selected_payload == "uefi" {
-            features.push(
-                match requested_payload.as_str() {
-                    "uefi" => "payload-uefi",
-                    "uefi-ui" => "payload-uefi-ui",
-                    "uefi-basic" => "payload-uefi-basic",
-                    _ => unreachable!(),
-                }
-                .into(),
-            );
-        } else if selected_payload == "linux" {
-            features.push("payload-linux".into());
-        } else if selected_payload == "crabios" {
-            features.push("payload-crabios".into());
-        } else if selected_payload == "coreboot" {
-            features.push("payload-coreboot".into());
+        if role == IntelStage::Ramstage {
+            features.extend(payload.feature().map(ToString::to_string));
         }
         IntelStagePlan {
             role,
@@ -468,28 +437,7 @@ fn resolve_for<P: IntelPlatform>(
     if max_cpus == 0 {
         return Err("CPU population must be nonzero".into());
     }
-    let payload_config = match payload.as_str() {
-        "uefi" => Some(fstart_core::x86_uefi_payload(crate::compression::PAYLOAD)),
-        "coreboot" => Some(fstart_core::x86_coreboot_payload(
-            crate::compression::PAYLOAD,
-        )),
-        // Empty bootargs default to no command line: there is deliberately no
-        // implicit serial-console policy, so direct Linux stays silent unless
-        // the caller passes `--linux-bootargs` explicitly.
-        "linux" => Some(
-            fstart_core::x86_linux_payload(
-                x86_linux
-                    .kernel_load_addr
-                    .unwrap_or(fstart_core::payload_manifest::X86_LINUX_DEFAULT_KERNEL_LOAD_ADDR),
-                fstart_core::payload_manifest::X86_LINUX_DEFAULT_ZERO_PAGE_ADDR,
-                &x86_linux_bootargs,
-                x86_linux.print_mtrrs,
-                crate::compression::PAYLOAD,
-            )
-            .map_err(ToString::to_string)?,
-        ),
-        _ => None,
-    };
+    let payload_config = payload.config(&x86_linux, crate::compression::PAYLOAD)?;
     let mut mutable_regions = fstart_core::board::MutableFlashRegions::new();
     if facts.memory_cache {
         mutable_regions
@@ -526,7 +474,7 @@ fn resolve_for<P: IntelPlatform>(
         } else {
             fstart_core::Platform::X86_64
         },
-        payload,
+        payload: payload.name().into(),
         stages,
         smm_features: vec!["bundle-smm".into()],
         flash: facts.flash.into(),

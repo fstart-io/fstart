@@ -110,9 +110,8 @@ pub struct Description<'a> {
     pub mmio: &'a [Range],
     /// The firmware console, for payloads that keep using it.
     pub console: Option<&'a dyn Console>,
-    /// The console UART, for tables (coreboot, device tree, SPCR).
-    pub uart: Option<UartPort>,
-    pub pci_root: Option<PciRootInfo>,
+    /// Every PCI segment ECAM decodes, as in the MCFG.
+    pub pci_roots: &'a [PciRootInfo],
     pub framebuffer: Option<FramebufferInfo>,
     pub acpi: Option<AcpiTables>,
     /// Legacy ACPI shutdown controls, matching this platform's FADT and `_S5`.
@@ -141,8 +140,7 @@ impl<'a> Description<'a> {
             reserved: &[],
             mmio: &[],
             console: None,
-            uart: None,
-            pci_root: None,
+            pci_roots: &[],
             framebuffer: None,
             acpi: None,
             acpi_s5: &[],
@@ -152,6 +150,13 @@ impl<'a> Description<'a> {
             mainboard: ("", ""),
             tables: &[],
         }
+    }
+
+    /// The console UART, for payloads that drive it themselves and for the
+    /// tables that describe it.
+    #[must_use]
+    pub fn uart(&self) -> Option<UartPort> {
+        self.console?.uart_port()
     }
 
     /// The first RAM range: the RAM of single-bank Arm and RISC-V machines.

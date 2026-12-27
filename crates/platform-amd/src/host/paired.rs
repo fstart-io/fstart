@@ -6,7 +6,7 @@
 //! mapped. Unlike the SP3 flash ([`super::dual`]), whose halves repeat one
 //! stage, the halves differ in their stage, so the image is a pair of EFS
 //! images ([`ImageOperation::AmdEfsPair`]).
-use super::{Payload, bounded, ffs_for_layout, linked_stage, smm_unit};
+use super::{bounded, ffs_for_layout, linked_stage, payload_feature, select_payload, smm_unit};
 use crate::{HostOptions, board::Board, sp5::Half};
 use fstart_core::{
     Platform,
@@ -21,6 +21,7 @@ use fstart_image_build::{
     build_plan::{BuildPlan, ImageOperation, ImageStep, InputFile},
     files::BLOBS_DIR,
     plan::{BuildSelection, PlanError},
+    x86_payload::X86Payload,
 };
 use std::{boxed::Box, format, path::Path, vec, vec::Vec};
 
@@ -37,7 +38,7 @@ pub(super) fn resolve<B: Board>(
     if B::MAX_CPUS == 0 || B::SOCS != halves.map(|half| half.soc) {
         return Err("invalid SP5 board SoC order or CPU limit".into());
     }
-    let payload = Payload::select(selection, &options.x86_linux)?;
+    let payload = select_payload(selection, &options.x86_linux)?;
     let manifest = &selection.manifests;
     let tables = options
         .blobs
@@ -65,7 +66,7 @@ pub(super) fn resolve<B: Board>(
         let unit_name = format!("stage-{soc_name}");
         let mut unit = linked_stage(&unit_name, &half.layout)?;
         unit.features
-            .extend(payload.feature(false).map(String::from));
+            .extend(payload_feature(payload, false).map(String::from));
         units.push(unit);
         stages.push(unit_name.clone());
         if let Some(tables) = &tables {
@@ -122,8 +123,8 @@ pub(super) fn resolve<B: Board>(
         }
     }
     let mut inputs = vec![];
-    let config = payload.config(&options.x86_linux)?;
-    if payload == Payload::Linux {
+    let config = payload.config(&options.x86_linux, crate::compression::PAYLOAD)?;
+    if payload == X86Payload::Linux {
         inputs.push(InputFile {
             name: "kernel".into(),
             default: None,

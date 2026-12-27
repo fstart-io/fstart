@@ -308,6 +308,10 @@ impl Console for ConsoleMux {
     fn flush(&self) -> Result<(), ServiceError> {
         mux_output(None, |console| console.flush())
     }
+
+    fn uart_port(&self) -> Option<fstart_core::services::UartPort> {
+        consoles().find_map(Console::uart_port)
+    }
 }
 
 /// Current maximum log level; the build-time level when one was set.

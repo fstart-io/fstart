@@ -1,6 +1,6 @@
 #![cfg(feature = "debug-consoles")]
 
-use fstart_core::services::{Console, NoConsole, ServiceError};
+use fstart_core::services::{Console, NoConsole, ServiceError, UartPort};
 use fstart_log::{ConsoleMux, StaticConsole};
 use std::sync::Mutex;
 
@@ -18,7 +18,19 @@ impl Console for DebugConsole {
     fn read_byte(&self) -> Result<Option<u8>, ServiceError> {
         Ok(self.input.lock().unwrap().take())
     }
+
+    fn uart_port(&self) -> Option<UartPort> {
+        Some(UART)
+    }
 }
+
+const UART: UartPort = UartPort {
+    base: 0x3f8,
+    io_port: true,
+    reg_stride: 1,
+    baud: 115_200,
+    clock_hz: 1_843_200,
+};
 
 #[test]
 fn payload_console_retains_debug_output_and_input_without_a_board_console() {
@@ -30,6 +42,8 @@ fn payload_console_retains_debug_output_and_input_without_a_board_console() {
         input: Mutex::new(Some(b'x')),
     });
 
+    // The UART of whichever console has one.
+    assert_eq!(ConsoleMux.uart_port(), Some(UART));
     ConsoleMux.write_bytes(b"CrabEFI\n").unwrap();
     ConsoleMux.flush().unwrap();
     assert_eq!(&*debug.output.lock().unwrap(), b"CrabEFI\n");

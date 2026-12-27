@@ -676,7 +676,8 @@ impl<S: Soc> Stage<S, Published<S>> {
         description.smbios = tables.smbios;
         description.acpi_devices = &silicon.devices;
         description.framebuffer = silicon.framebuffer;
-        description.pci_root = Some(S::pci_segment(&machine.hw));
+        let segments = S::pci_segments(&machine.hw);
+        description.pci_roots = &segments;
         let handoff = Handoff {
             #[cfg(feature = "payload-uefi-basic")]
             uefi: fstart_payload::crabefi::UefiServices {

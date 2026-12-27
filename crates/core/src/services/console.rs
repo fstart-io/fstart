@@ -18,11 +18,6 @@ pub trait ConsoleDevice: Console + Sized {
 
     /// Initialize the console hardware.
     fn init(&mut self) -> Result<(), ServiceError>;
-
-    /// Where the console UART sits, for payloads that keep using it.
-    fn uart_port(&self) -> Option<UartPort> {
-        None
-    }
 }
 
 /// A console UART as payloads and OSes need to find it.
@@ -57,6 +52,11 @@ pub trait Console: Send + Sync {
     /// Write a string.
     fn write_str(&self, s: &str) -> Result<(), ServiceError> {
         self.write_bytes(s.as_bytes())
+    }
+
+    /// Where the console UART sits, for payloads that keep using it.
+    fn uart_port(&self) -> Option<UartPort> {
+        None
     }
 
     /// Wait until all queued/transmitting console bytes have drained.

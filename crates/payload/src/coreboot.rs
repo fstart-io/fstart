@@ -130,7 +130,7 @@ fn write_tables(
         .map_err(full)?;
     let (vendor, part) = description.mainboard;
     writer.mainboard(vendor, part).map_err(full)?;
-    if let Some(port) = description.uart {
+    if let Some(port) = description.uart() {
         writer.serial(&serial(&port)).map_err(full)?;
     }
     if let Some(fb) = description.framebuffer {
