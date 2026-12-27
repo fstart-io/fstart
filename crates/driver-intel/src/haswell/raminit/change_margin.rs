@@ -30,6 +30,39 @@ pub enum Param {
     RdTBit,
     WrTBit,
     RdVBit,
+    CmdV,
+}
+
+impl Param {
+    pub const fn max_step(self) -> u8 {
+        match self {
+            Self::RdV | Self::WrV | Self::CmdV => 54,
+            Self::RdTBit | Self::WrTBit | Self::RdVBit => 15,
+            Self::RcvEna | Self::RdT | Self::WrT | Self::WrDqsT | Self::WrLevel => 31,
+        }
+    }
+
+    pub const fn is_voltage(self) -> bool {
+        matches!(self, Self::RdV | Self::WrV | Self::CmdV | Self::RdVBit)
+    }
+
+    pub const fn is_read(self) -> bool {
+        matches!(
+            self,
+            Self::RdT | Self::RdV | Self::RcvEna | Self::RdTBit | Self::RdVBit
+        )
+    }
+}
+
+/// Eye score penalizing edge imbalance: `l + r - |r - l| / 2` for voltage
+/// margins (matching Haswell/Broadwell MRC), `l + r` for timing margins.
+pub const fn score_margin(left: u16, right: u16, param: Param) -> u16 {
+    if param.is_voltage() {
+        let diff = left.abs_diff(right);
+        (left + right).saturating_sub(diff / 2)
+    } else {
+        left + right
+    }
 }
 
 pub(super) fn download(
@@ -147,11 +180,12 @@ impl Margin {
             }
             return Ok(());
         }
+        if p == Param::CmdV {
+            update_vref(m, s, 2, value.clamp(-54, 54), commit, true)?;
+            return Ok(());
+        }
         let bdw = s.bdw;
-        let read = matches!(
-            p,
-            Param::RdT | Param::RdV | Param::RcvEna | Param::RdTBit | Param::RdVBit
-        );
+        let read = p.is_read();
         let (reg, word) = match p {
             Param::RdTBit => (
                 if all {
@@ -313,6 +347,17 @@ impl Lane {
                     reut::mrs(m, t, ch, 1 << r, 2, w)?;
                     if commit {
                         mrs.0[2][ch][r / 2] = w;
+                        // Match ddr3::ModeRegisters::program_channel: shadow comes
+                        // from the first populated slot on the channel.
+                        if r / 2 == usize::from(t.dimms[ch][0].is_none()) {
+                            let off = mc(0x429c, ch);
+                            m.write32(
+                                off,
+                                TC_MR2_SHADOW::RTT_WR
+                                    .val(u32::from(wr))
+                                    .modify(m.read32(off)),
+                            );
+                        }
                     }
                     if both {
                         let ohms = [0, 120, 60, 40, 30, 20][(x & 15).min(5) as usize];

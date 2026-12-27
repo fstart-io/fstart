@@ -699,6 +699,7 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
     frame.magic = *b"HSW2";
     frame.key = [0x42; 32];
     frame.tck = 320;
+    frame.mrs[2][0][0] = 0x0408;
 
     let mut aperture = [0u64; crate::haswell::MCHBAR_SIZE / 8];
     let m = host_mch(&mut aperture);
@@ -707,8 +708,9 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
 
     let mut blob = [0u8; CACHE_BYTES];
     blob.copy_from_slice(frame.as_bytes());
-    let (clock, regs_bytes) = frame.accept(&blob, &t, 0).unwrap();
+    let (clock, mrs, regs_bytes) = frame.accept(&blob, &t, 0).unwrap();
     assert_eq!(clock.mhz, 800);
+    assert_eq!(mrs.0[2][0][0], 0x0408);
     assert_eq!(regs_bytes.len(), save_restore::WORDS * 4);
 
     // Restoring serialized register payload recovers captured MMIO state.

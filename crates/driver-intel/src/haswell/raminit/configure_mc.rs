@@ -611,6 +611,9 @@ pub fn configure(
         (MCSCHEDS_CBIT::DIS_WRITE_GAP::SET + MCSCHEDS_CBIT::DIS_ODT.val(ult.into())).value,
     );
     m.write32(0x4f8c, 0x553c3038);
+    if bdw {
+        super::reut::write_qword(m, 0x5028, (0x8000_0118u64 << 32) | 800);
+    }
     address_decode(m, t, ult, bdw);
     Ok(())
 }
