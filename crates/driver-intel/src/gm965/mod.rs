@@ -1337,8 +1337,10 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         self.enable_ecam();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+impl IntelGm965 {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         self.setup_bars_and_pam();
         self.enable_bootblock_devices();
         self.early_mch_dmi_tweaks();
@@ -1353,7 +1355,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
         self.setup_bars_and_pam();
         self.early_mch_dmi_tweaks();
         // DEVEN/GGC already describe the selection used by the memory map.
@@ -1363,23 +1365,23 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn set_boot_path(&mut self, boot: crate::BootPath) {
+    pub fn set_boot_path(&mut self, boot: crate::BootPath) {
         self.boot_path = boot;
     }
-    fn set_s3_enabled(&mut self, enabled: bool) {
+
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-    fn prepare_resume_reset(&self) {
+
+    pub fn prepare_resume_reset(&self) {
         raminit::prepare_resume_reset(&self.mchbar());
     }
 
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let hb = self.hostbridge_regs();
@@ -1406,11 +1408,11 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         }
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.gm965_dmi_init()
     }
 
-    fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.gm965_pm_init();
         self.gm965_igd_init();
         // Only now hide the unused IGD: raminit and PM setup use its clocks.
@@ -1419,7 +1421,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         // PCI-facing DMA-remap setup stays in ramstage, not DMI/DRAM PM.
         self.init_dma_remap_bars();
         if self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0 {
@@ -1428,7 +1430,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.enable_ecam();
         if let Some(address) = opregion.filter(|_| self.igd_enabled()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsci, address);
@@ -1436,7 +1438,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         if self.config.igd.display.is_some() && self.igd_enabled() {
             self.igd_bars = super::igd::assigned_bars(&self.igd(), false);
@@ -1451,7 +1453,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn post_verify_init(
+    pub fn post_verify_init(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -1470,11 +1472,11 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 
-    fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
+    pub fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(e820);
     }
 }

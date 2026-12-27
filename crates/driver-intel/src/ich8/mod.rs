@@ -1047,7 +1047,7 @@ impl IntelIch8 {
         }
     }
 
-    fn detect_s3_resume(&self) -> bool {
+    pub fn detect_s3_resume(&self) -> bool {
         if self
             .lpc_regs()
             .gen_pmcon_3
@@ -1141,7 +1141,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
 
     type Config = IntelIch8Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::Lint0;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
@@ -1199,7 +1199,27 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich8::SMBUS_DEV, ich8::SMBUS_FUNC),
+            register: ich8::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH8 fixed PCI resource list capacity");
+        bars
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+}
+
+impl IntelIch8 {
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
         self.reset_watchdog_and_cmos();
@@ -1213,7 +1233,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
 
     /// Raminit-era southbridge init: SMBus, PIRQ routes, function disable,
     /// early chipset settings and HPET. DMI follows DRAM initialization.
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_smbus();
         self.write_pirq_routes();
         self.clear_disabled_device_commands();
@@ -1235,48 +1255,26 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         Ok(())
     }
 
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich8::SMBUS_DEV, ich8::SMBUS_FUNC),
-            register: ich8::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH8 fixed PCI resource list capacity");
-        bars
-    }
-
-    fn detect_s3_resume(&self) -> bool {
-        IntelIch8::detect_s3_resume(self)
-    }
-
-    fn set_resume(&mut self, resume: bool) {
+    pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
     }
 
-    fn training_identity(&self) -> Option<[u8; 5]> {
+    pub fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: platform calls after ECAM/early chipset initialization.
         let header = unsafe { self.lpc().regs() };
         Some(crate::southbridge::lpc::training_identity(header))
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
-    }
-
-    fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.setup_dmi();
         Ok(())
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.poll_vc1()
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.early_chipset_settings();
         self.pcie_init();
         ich::init_pci_bridge();
@@ -1300,7 +1298,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         let rcba = self.rcba();
         rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
         rcba.regs().map.set(rcba.regs().map.get());

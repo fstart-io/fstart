@@ -24,6 +24,16 @@ impl IoBlock {
     }
 }
 
+/// How the output of the 8259 reaches the boot processor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PicRoute {
+    /// Through its local APIC, at LINT0.
+    Lint0,
+    /// Through pin 0 of the I/O APIC, which the driver sets up. LINT0 is
+    /// masked, or each interrupt has two ways in.
+    IoApic,
+}
+
 /// Latch the PCH's read/write-once fields at finalize, preserving their values.
 pub fn complete_pch_rwo(rcba: MmioWindow, pci: impl fstart_pci::ConfigRegionAccess) {
     use fstart_pci::{ConfigRegister, PciAddress};

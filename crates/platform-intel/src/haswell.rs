@@ -132,59 +132,283 @@ impl<const LP: bool> crate::IntelPlatform for HaswellLynxPoint<LP> {
 }
 
 #[cfg(feature = "bundle")]
-impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
-    const RELOCATE_BEFORE_CPU_INIT: bool = true;
-    const IOAPIC_VIRTUAL_WIRE: bool = true;
+mod stage {
+    extern crate alloc;
 
-    fn reset_failed_postcar_resume() -> ! {
-        LynxPoint::reset_failed_resume()
-    }
+    use super::*;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelPlatformConfig as _, IntelSouthbridgeDriver, IntelStages,
+        RamstageChipset,
+        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use fstart_arch::x86::cpu::intel::haswell::HaswellCpu;
+    use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
+    use fstart_driver_intel::igd::OpRegionMemory;
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
 
-    type Northbridge = Haswell;
-    type Southbridge = LynxPoint;
-    unsafe fn train_memory(
-        northbridge: &mut Self::Northbridge,
-        southbridge: &mut Self::Southbridge,
-        cached: Option<&[u8]>,
-        capture: &mut [u8],
-    ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-        crate::train_from_spds(northbridge, southbridge, cached, capture)
-    }
-    type Cpu = fstart_arch::x86::cpu::intel::haswell::HaswellCpu;
+    impl<const LP: bool> IntelStages for HaswellLynxPoint<LP> {
+        type Chipset = HaswellChipset<LP>;
+        const CACHE_BIOS_WINDOW: bool = false;
 
-    fn cpu_driver(microcode: Option<&'static [u8]>, n: &Haswell, _: &LynxPoint) -> Self::Cpu {
-        use crate::IntelNorthbridgeDriver;
-        Self::Cpu {
-            microcode,
-            tcc_offset: n.config().tcc_offset,
+        fn reset_failed_postcar_resume() -> ! {
+            LynxPoint::reset_failed_resume()
+        }
+
+        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+            static WORK: crate::memory_cache::TrainingWorkspace<
+                { fstart_driver_intel::haswell::raminit::CACHE_BYTES },
+            > = crate::memory_cache::TrainingWorkspace::new();
+            WORK.take()
+        }
+
+        fn bootblock_car_log() -> Option<&'static mut [u8]> {
+            static LOG: crate::store::CarLogWorkspace<0x4000> =
+                crate::store::CarLogWorkspace::new();
+            LOG.take()
         }
     }
 
-    fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
-        static WORK: crate::memory_cache::TrainingWorkspace<
-            { fstart_driver_intel::haswell::raminit::CACHE_BYTES },
-        > = crate::memory_cache::TrainingWorkspace::new();
-        WORK.take()
+    /// The system agent and its PCH, on one package if `LP`.
+    pub struct HaswellChipset<const LP: bool> {
+        config: &'static Config<LP>,
+        system_agent: Haswell,
+        pch: LynxPoint,
+        resume: bool,
     }
 
-    #[cfg(feature = "bundle")]
-    fn bootblock_car_log() -> Option<&'static mut [u8]> {
-        static LOG: crate::store::CarLogWorkspace<0x4000> = crate::store::CarLogWorkspace::new();
-        LOG.take()
+    impl<const LP: bool> HaswellChipset<LP> {
+        fn bind(config: &'static Config<LP>) -> Result<Self, ServiceError> {
+            let system_agent = Haswell::new_from_config(&config.northbridge)?;
+            let mut pch = LynxPoint::new_from_config(&config.southbridge)?;
+            if let Some(debug) = crate::debug_console::port(config) {
+                pch.set_ehci_debug(fstart_pci::devfn(debug.device, debug.function), debug.bar);
+            }
+            Ok(Self {
+                config,
+                system_agent,
+                pch,
+                resume: false,
+            })
+        }
     }
-}
 
-#[cfg(feature = "bundle")]
-impl<const LP: bool> crate::IntelChipsetConfig for Config<LP> {
-    type Northbridge = Haswell;
-    type Southbridge = LynxPoint;
+    impl<const LP: bool> Chipset for HaswellChipset<LP> {
+        type Config = Config<LP>;
+        type Northbridge = Haswell;
+        type Southbridge = LynxPoint;
+        const S3_RESUME: bool = true;
 
-    fn northbridge(&'static self) -> &'static HaswellConfig {
-        &self.northbridge
+        fn chips(&self) -> (&Haswell, &LynxPoint) {
+            (&self.system_agent, &self.pch)
+        }
+
+        fn chips_mut(&mut self) -> (&mut Haswell, &mut LynxPoint) {
+            (&mut self.system_agent, &mut self.pch)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            Some(TrainingIdentity {
+                memory: self.system_agent.training_identity()?,
+                southbridge: self.pch.training_identity()?,
+            })
+        }
+
+        fn reset(&self, resume: bool) -> ! {
+            if resume {
+                self.system_agent.prepare_resume_reset();
+            }
+            self.pch.system_reset(true)
+        }
     }
 
-    fn southbridge(&'static self) -> &'static LynxPointConfig {
-        &self.southbridge
+    impl<const LP: bool> BootblockChipset for HaswellChipset<LP> {
+        fn open(config: &'static Config<LP>) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.system_agent.pre_console_init()?;
+            this.pch.bootblock_pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.early_init()?;
+            self.pch.early_init()
+        }
+
+        fn boot_path(&mut self) -> BootPath {
+            let path = boot_path(self.pch.detect_s3_resume(), || {
+                self.system_agent.detect_warm_reset()
+            });
+            self.system_agent.set_boot_path(path);
+            self.pch.set_resume(path == BootPath::S3Resume);
+            path
+        }
+
+        /// The system agent samples whether the CPU was replaced and DRAM kept
+        /// its power, before the PCH starts its own setup.
+        fn prepare_memory(&mut self, windows: BootstrapWindows) -> Result<(), ServiceError> {
+            self.system_agent
+                .set_bootstrap_windows(windows.postcar, windows.ramstage);
+            self.system_agent.prepare_training()?;
+            self.pch.pre_raminit_init()
+        }
+
+        unsafe fn train_memory(
+            &mut self,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, ServiceError> {
+            crate::train_from_spds(&mut self.system_agent, &mut self.pch, cached, capture)
+        }
+
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.system_agent.bootstrap_ram_end()
+        }
+
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.system_agent.memory_info().as_ref())
+        }
+    }
+
+    impl<const LP: bool> RamstageChipset for HaswellChipset<LP> {
+        fn open(config: &'static Config<LP>, resume: bool) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.resume = resume;
+            this.pch.set_resume(resume);
+            this.system_agent.pre_console_init()?;
+            this.pch.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.ramstage_early_init()?;
+            self.pch.early_init()
+        }
+
+        /// On a resume the board must have the root ports it had when the OS
+        /// got its tables, checked before any port is hidden.
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            store: &mut Store,
+        ) -> Result<(), ServiceError> {
+            detect_dram(HaswellLynxPoint::<LP>::NAME, &self.system_agent, e820)?;
+            let cold = crate::acpi_bars::cold_snapshot(store);
+            if self.resume && !self.pch.matches_acpi_population(cold) {
+                return Err(ServiceError::HardwareError);
+            }
+            self.system_agent.chip_init()?;
+            self.pch.chip_init()
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.pch.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(
+                &self.system_agent,
+                &self.pch,
+                self.config.pci_hotplug_ports(),
+            )
+        }
+
+        fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError> {
+            let set = |device, id| self.pch.program_subsystem_id(device, id);
+            crate::pci::set_subsystem_ids(self.config.subsystem_ids, set);
+            // coreboot pci_dev_set_subsystem(): the other onboard functions
+            // default to their own vendor and device ID.
+            let onboard = pci.devices().filter(|address| address.bus() == 0);
+            for device in onboard.filter_map(|address| pci.device(address)) {
+                let listed = |e: &crate::facts::PciSubsystemId| {
+                    (e.device, e.function) == (device.dev(), device.func())
+                };
+                if !self.config.subsystem_ids.iter().any(listed) {
+                    set(device, 0);
+                }
+            }
+            // A suspended OS keeps the cold DSDT. Never hide Serial IO at a
+            // different address; failure takes the cold reset path on S3.
+            let retained = match self.pch.acpi_bar_snapshot() {
+                Ok(bars) => crate::acpi_bars::retain(store, &bars, self.resume)?,
+                Err(e) if self.resume => return Err(e),
+                Err(e) => {
+                    fstart_log::warn!("ACPI BAR snapshot failed: {:?}", e);
+                    false
+                }
+            };
+            if !retained {
+                fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
+                self.set_s3(false);
+            }
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+            self.system_agent.post_dram_init()?;
+            self.pch.post_dram_init()
+        }
+
+        /// The system agent releases the package power limits once every core
+        /// has its C-states, and the PCH follows it into power management.
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu = HaswellCpu {
+                microcode: fstart_stage::microcode_blob(),
+                tcc_offset: self.config.northbridge.tcc_offset,
+            };
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.resume,
+                smm_image,
+                // Microcode loads a second time after the relocation, before
+                // the model setup.
+                relocation: Relocation::BeforeSetup,
+            }
+            .run::<HaswellLynxPoint<LP>, _>(&self.system_agent, &self.pch, &cpu)?;
+            self.system_agent.post_mp_init()?;
+            self.pch.post_mp_init()
+        }
+
+        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+            if self.resume {
+                self.system_agent.resume_init(opregion)
+            } else {
+                self.system_agent.stage_local_init()
+            }
+        }
+
+        fn init_display(
+            &mut self,
+            memory: OpRegionMemory<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            self.system_agent.post_verify_init(memory)?;
+            Ok(self.system_agent.framebuffer_info())
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.finalize_init()
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.pch.finalize_init()
+        }
+    }
+
+    impl<const LP: bool> IntelChipsetConfig for Config<LP> {
+        type Northbridge = Haswell;
+        type Southbridge = LynxPoint;
+
+        fn northbridge(&'static self) -> &'static HaswellConfig {
+            &self.northbridge
+        }
+
+        fn southbridge(&'static self) -> &'static LynxPointConfig {
+            &self.southbridge
+        }
     }
 }
 

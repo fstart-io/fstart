@@ -228,32 +228,31 @@ impl crate::IntelPlatformConfig for BaytrailPlatform {
 
 #[cfg(feature = "bundle")]
 mod stage {
-    use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
-    use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
+    extern crate alloc;
 
-    impl IntelEarlyPlatform for Baytrail {
+    use super::*;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
+    use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
+    use fstart_driver_intel::{
+        baytrail::{BaytrailNorth, BaytrailSouth},
+        igd::OpRegionMemory,
+    };
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
+
+    impl IntelStages for Baytrail {
+        type Chipset = BaytrailChipset;
+        const CACHE_BIOS_WINDOW: bool = false;
+
         fn reset_failed_postcar_resume() -> ! {
             BaytrailSouth::reset_failed_resume()
-        }
-
-        type Northbridge = BaytrailNorth;
-        type Southbridge = BaytrailSouth;
-        unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
-            cached: Option<&[u8]>,
-            capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
-        }
-        type Cpu = fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            _northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            Self::Cpu::new(microcode)
         }
 
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
@@ -263,11 +262,172 @@ mod stage {
             WORK.take()
         }
 
-        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();
             LOG.take()
+        }
+    }
+
+    pub struct BaytrailChipset {
+        config: &'static BaytrailPlatform,
+        north: BaytrailNorth,
+        south: BaytrailSouth,
+        resume: bool,
+    }
+
+    impl BaytrailChipset {
+        fn bind(config: &'static BaytrailPlatform) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                north: BaytrailNorth::new_from_config(&config.north)?,
+                south: BaytrailSouth::new_from_config(&config.south)?,
+                resume: false,
+            })
+        }
+    }
+
+    impl Chipset for BaytrailChipset {
+        type Config = BaytrailPlatform;
+        type Northbridge = BaytrailNorth;
+        type Southbridge = BaytrailSouth;
+        const S3_RESUME: bool = true;
+
+        fn chips(&self) -> (&BaytrailNorth, &BaytrailSouth) {
+            (&self.north, &self.south)
+        }
+
+        fn chips_mut(&mut self) -> (&mut BaytrailNorth, &mut BaytrailSouth) {
+            (&mut self.north, &mut self.south)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            Some(TrainingIdentity {
+                memory: self.north.training_identity()?,
+                southbridge: self.south.training_identity()?,
+            })
+        }
+
+        fn reset(&self, _resume: bool) -> ! {
+            self.south.system_reset(true)
+        }
+    }
+
+    impl BootblockChipset for BaytrailChipset {
+        fn open(config: &'static BaytrailPlatform) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.north.pre_console_init()?;
+            this.south.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.south.early_init()
+        }
+
+        fn boot_path(&mut self) -> BootPath {
+            let path = boot_path(self.south.detect_s3_resume(), || {
+                self.north.detect_warm_reset()
+            });
+            self.north.set_boot_path(path);
+            self.south.set_resume(path == BootPath::S3Resume);
+            path
+        }
+
+        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        unsafe fn train_memory(
+            &mut self,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, ServiceError> {
+            crate::train_from_spds(&mut self.north, &mut self.south, cached, capture)
+        }
+
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.north.bootstrap_ram_end()
+        }
+
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.north.memory_info().as_ref())
+        }
+    }
+
+    impl RamstageChipset for BaytrailChipset {
+        fn open(config: &'static BaytrailPlatform, resume: bool) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.resume = resume;
+            this.south.set_resume(resume);
+            this.north.pre_console_init()?;
+            this.south.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.south.early_init()
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            _store: &mut Store,
+        ) -> Result<(), ServiceError> {
+            detect_dram(Baytrail::NAME, &self.north, e820)?;
+            self.north.chip_init()?;
+            self.south.chip_init()
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.south.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(&self.north, &self.south, &[])
+        }
+
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            self.north.post_dram_init()?;
+            self.south.post_dram_init()
+        }
+
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu = SilvermontCpuDriver::new(fstart_stage::microcode_blob());
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.resume,
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<Baytrail, _>(&self.north, &self.south, &cpu)
+        }
+
+        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+            if self.resume {
+                self.north.resume_init(opregion)?;
+            }
+            Ok(())
+        }
+
+        fn init_display(
+            &mut self,
+            memory: OpRegionMemory<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            self.north.post_verify_init(memory)?;
+            Ok(None)
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.south.finalize_init()
         }
     }
 
@@ -277,6 +437,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static NorthConfig {
             &self.north
         }
+
         fn southbridge(&'static self) -> &'static SouthConfig {
             &self.south
         }

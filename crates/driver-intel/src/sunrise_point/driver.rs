@@ -628,33 +628,122 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
     fn board_options(_: &Config) {}
     fn options(&self) {}
     fn set_options(&mut self, _: ()) {}
-    fn detect_s3_resume(&self) -> bool {
-        self.pre_memory
-            .map(early::PreMemory::power)
-            .or(self.saved_power)
-            .is_some_and(|power| power.mode() == pmc::MemoryBootMode::S3)
-    }
-    fn set_s3_enabled(&mut self, enabled: bool) {
-        self.s3_enabled = enabled;
-    }
-    fn set_resume(&mut self, resume: bool) {
-        self.resume = resume;
-    }
-    fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: fixed LPC/eSPI function; the overlay is its type-0 header.
-        let header = unsafe { self.lpc.regs::<fstart_pci::overlay::PciType0Config>() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
     const ACPI_LPC_NAME: &'static str = "LPCB";
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+
     fn new_from_config(config: &'static Config) -> Result<Self, ServiceError> {
         // SAFETY: the Intel flow constructs one southbridge per stage, on
         // the BSP.
         unsafe { Self::new(config) }.map_err(|_| ServiceError::InvalidParam)
     }
+
     fn config(&self) -> &'static Config {
         self.config
     }
-    fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        if !matches!(
+            self.phase,
+            Phase::ColdReady
+                | Phase::LateImported
+                | Phase::Devices
+                | Phase::Enumerated
+                | Phase::Initialized
+        ) {
+            return None;
+        }
+        self.bus.as_mut()
+    }
+
+    fn excluded_pci_functions(&self) -> fstart_pci::PciExcludedFunctions {
+        self.auxiliary
+            .as_ref()
+            .map(|auxiliary| auxiliary.excluded())
+            .unwrap_or_default()
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        for (device, register, kind, base, size) in [
+            (
+                self.p2sb,
+                0x10,
+                PciFixedBarType::Memory64,
+                u64::from(pcr::DEFAULT_BASE),
+                pcr::WINDOW_SIZE as u64,
+            ),
+            (
+                self.spi,
+                0x10,
+                PciFixedBarType::Memory32,
+                spi::SPI_BASE as u64,
+                0x1000,
+            ),
+            (
+                self.smbus,
+                0x20,
+                PciFixedBarType::Io,
+                u64::from(self.config.smbus_base),
+                0x20,
+            ),
+            (
+                self.heci,
+                0x10,
+                if self.heci.read32(0x10) & 6 == 4 {
+                    PciFixedBarType::Memory64
+                } else {
+                    PciFixedBarType::Memory32
+                },
+                u64::from(self.config.heci1_base),
+                0x1000,
+            ),
+        ] {
+            // HECI1 can already be hidden by the explicit native BIOS-path policy.
+            if device.is_present() {
+                bars.push(PciFixedBar {
+                    address: device.address(),
+                    register,
+                    kind,
+                    base,
+                    size,
+                    prefetchable: false,
+                })
+                .expect("four fixed PCH BARs");
+            }
+        }
+        if let Some(aux) = &self.auxiliary {
+            for bar in aux.fixed() {
+                bars.push(*bar)
+                    .expect("validated native fixed BAR capacity");
+            }
+        }
+        bars
+    }
+}
+
+impl IntelSunrisePoint {
+    pub fn detect_s3_resume(&self) -> bool {
+        self.pre_memory
+            .map(early::PreMemory::power)
+            .or(self.saved_power)
+            .is_some_and(|power| power.mode() == pmc::MemoryBootMode::S3)
+    }
+
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
+        self.s3_enabled = enabled;
+    }
+
+    pub fn set_resume(&mut self, resume: bool) {
+        self.resume = resume;
+    }
+
+    pub fn training_identity(&self) -> Option<[u8; 5]> {
+        // SAFETY: fixed LPC/eSPI function; the overlay is its type-0 header.
+        let header = unsafe { self.lpc.regs::<fstart_pci::overlay::PciType0Config>() };
+        Some(crate::southbridge::lpc::training_identity(header))
+    }
+
+    pub fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
         if self.phase != Phase::ColdNew {
             return self.reject();
         }
@@ -709,7 +798,8 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
         })();
         self.finish(result, Phase::ColdDecoded)
     }
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         if self.phase == Phase::ColdNew && self.existing().is_ok() {
             // A stage after the bootblock, which programmed these decodes and
             // trained DRAM in this boot.
@@ -726,7 +816,8 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
         }
         self.bootblock_pre_console_init()
     }
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         if self.phase == Phase::LateImported {
             return Ok(());
         }
@@ -775,21 +866,9 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             Phase::ColdReady,
         )
     }
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        if !matches!(
-            self.phase,
-            Phase::ColdReady
-                | Phase::LateImported
-                | Phase::Devices
-                | Phase::Enumerated
-                | Phase::Initialized
-        ) {
-            return None;
-        }
-        self.bus.as_mut()
-    }
+
     /// Before PCI enumeration: board GPIO pads, HSIO, ME, root ports and function visibility.
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         if self.phase != Phase::LateImported {
             return self.reject();
         }
@@ -909,12 +988,8 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             Phase::Devices,
         )
     }
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        // Native shared-engine init must consume the NB borrow, not rediscover
-        // or remap IGD independently through the old no-context entry point.
-        self.reject()
-    }
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         if self.phase != Phase::Initialized {
             return self.reject();
         }
@@ -987,70 +1062,8 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             Phase::Finalized,
         )
     }
-    fn excluded_pci_functions(&self) -> fstart_pci::PciExcludedFunctions {
-        self.auxiliary
-            .as_ref()
-            .map(|auxiliary| auxiliary.excluded())
-            .unwrap_or_default()
-    }
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        for (device, register, kind, base, size) in [
-            (
-                self.p2sb,
-                0x10,
-                PciFixedBarType::Memory64,
-                u64::from(pcr::DEFAULT_BASE),
-                pcr::WINDOW_SIZE as u64,
-            ),
-            (
-                self.spi,
-                0x10,
-                PciFixedBarType::Memory32,
-                spi::SPI_BASE as u64,
-                0x1000,
-            ),
-            (
-                self.smbus,
-                0x20,
-                PciFixedBarType::Io,
-                u64::from(self.config.smbus_base),
-                0x20,
-            ),
-            (
-                self.heci,
-                0x10,
-                if self.heci.read32(0x10) & 6 == 4 {
-                    PciFixedBarType::Memory64
-                } else {
-                    PciFixedBarType::Memory32
-                },
-                u64::from(self.config.heci1_base),
-                0x1000,
-            ),
-        ] {
-            // HECI1 can already be hidden by the explicit native BIOS-path policy.
-            if device.is_present() {
-                bars.push(PciFixedBar {
-                    address: device.address(),
-                    register,
-                    kind,
-                    base,
-                    size,
-                    prefetchable: false,
-                })
-                .expect("four fixed PCH BARs");
-            }
-        }
-        if let Some(aux) = &self.auxiliary {
-            for bar in aux.fixed() {
-                bars.push(*bar)
-                    .expect("validated native fixed BAR capacity");
-            }
-        }
-        bars
-    }
-    fn system_reset(&self, hard: bool) -> ! {
+
+    pub fn system_reset(&self, hard: bool) -> ! {
         if hard {
             Self::reset_failed_resume()
         }

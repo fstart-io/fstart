@@ -219,11 +219,8 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
 
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
-
     fn board_options(_config: &Self::Config) -> Self::Options {}
-
     fn options(&self) -> Self::Options {}
-
     fn set_options(&mut self, _options: Self::Options) {}
 
     fn new_from_config(config: &'static Self::Config) -> Result<Self, ServiceError> {
@@ -245,12 +242,10 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         self.setup_mmconfig();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    fn detect_warm_reset(&self) -> bool {
+impl BaytrailNorth {
+    pub fn detect_warm_reset(&self) -> bool {
         use tock_registers::interfaces::Readable;
         let iosf = self.iosf();
         let pmsts = iosf.reg(raminit::dunit::PMSTS_REG).extract();
@@ -270,15 +265,11 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         warm
     }
 
-    fn set_boot_path(&mut self, boot_path: BootPath) {
+    pub fn set_boot_path(&mut self, boot_path: BootPath) {
         self.boot_path = boot_path;
     }
 
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
         let host = fstart_pci::ecam::EcamDevice::new(0, super::dev::SOC, 0);
         let fused = raminit::mc::fused_max_freq(&self.iosf()) as u8;
@@ -303,7 +294,7 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         Some(hasher.finalize().into())
     }
 
-    fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
+    pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
         let (smm_low, _) = self.smm_range();
         if smm_low <= 0x10_0000 {
             return Err(ServiceError::HardwareError);
@@ -311,11 +302,11 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         Ok(smm_low)
     }
 
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         let rid = super::lpc::device().read8(0x08);
         fstart_log::info!(
             "baytrail: cpuid {:#x} rid {:#04x} stepping {} bclk {} kHz",
@@ -331,7 +322,7 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         // Dirty lines written in SMM may be evicted outside it; without the
         // untrusted agent in SMRWAC those writes are silently dropped.
         let iosf = self.iosf();
@@ -340,18 +331,14 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         gfx::init(&self.config.gfx, &iosf)
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         if let Some(address) = opregion {
             gfx::restore_opregion(address);
         }
         Ok(())
     }
 
-    fn post_verify_init(
+    pub fn post_verify_init(
         &mut self,
         opregion: crate::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {

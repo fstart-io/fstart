@@ -451,7 +451,7 @@ impl IntelBd82x6x {
         thermal.write32(0x40, 0);
     }
 
-    pub(super) fn detect_s3_resume(&self) -> bool {
+    pub fn detect_s3_resume(&self) -> bool {
         if self
             .lpc_regs()
             .gen_pmcon_3

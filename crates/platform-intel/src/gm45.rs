@@ -405,15 +405,19 @@ impl crate::IntelPlatformConfig for Gm45Ich9Platform {
             fstart_driver_intel::ich9::IntelIch9,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
+
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
     }
+
     fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
         self.pci_subsystem_ids
     }
+
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
         self.southbridge
             .ehci_debug(self.northbridge.ecam_base as usize)
@@ -422,48 +426,220 @@ impl crate::IntelPlatformConfig for Gm45Ich9Platform {
 
 #[cfg(feature = "bundle")]
 mod stage {
-    use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
-    #[cfg(feature = "bundle")]
-    use crate::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
-    use fstart_driver_intel::gm45::IntelGm45;
-    use fstart_driver_intel::ich9::IntelIch9;
+    extern crate alloc;
 
-    impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for Gm45Ich9<C> {
+    use super::*;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        legacy_cpu::{CpuPowerPolicy, LegacyCpu},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use core::marker::PhantomData;
+    use fstart_core::services::{
+        FramebufferInfo, ServiceError,
+        memory_detect::{E820State, MemoryDetector as _},
+    };
+    use fstart_driver_intel::{gm45::IntelGm45, ich9::IntelIch9, igd::OpRegionMemory};
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
+
+    impl<C: LegacyCpu> IntelStages for Gm45Ich9<C> {
+        type Chipset = Gm45Chipset<C>;
+        const CACHE_BIOS_WINDOW: bool = false;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<768> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
+    }
+
+    pub struct Gm45Chipset<C> {
+        config: &'static Gm45Ich9Platform,
+        gmch: IntelGm45,
+        ich: IntelIch9,
+        resume: bool,
+        _cpu: PhantomData<C>,
+    }
+
+    impl<C> Gm45Chipset<C> {
+        fn bind(config: &'static Gm45Ich9Platform) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                gmch: IntelGm45::new_from_config(&config.northbridge)?,
+                ich: IntelIch9::new_from_config(&config.southbridge)?,
+                resume: false,
+                _cpu: PhantomData,
+            })
+        }
+    }
+
+    impl<C: LegacyCpu> Chipset for Gm45Chipset<C> {
+        type Config = Gm45Ich9Platform;
         type Northbridge = IntelGm45;
         type Southbridge = IntelIch9;
+        /// Implemented after coreboot's resume raminit; not hardware-validated.
+        const S3_RESUME: bool = true;
+
+        fn chips(&self) -> (&IntelGm45, &IntelIch9) {
+            (&self.gmch, &self.ich)
+        }
+
+        fn chips_mut(&mut self) -> (&mut IntelGm45, &mut IntelIch9) {
+            (&mut self.gmch, &mut self.ich)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            Some(TrainingIdentity {
+                memory: self.gmch.training_identity()?,
+                southbridge: self.ich.training_identity()?,
+            })
+        }
+
+        fn reset(&self, resume: bool) -> ! {
+            if resume {
+                self.gmch.prepare_resume_reset();
+            }
+            fstart_arch::x86::boot::system_reset(true)
+        }
+    }
+
+    impl<C: LegacyCpu> BootblockChipset for Gm45Chipset<C> {
+        fn open(config: &'static Gm45Ich9Platform) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.gmch.pre_console_init()?;
+            this.ich.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.gmch.early_init()?;
+            self.ich.early_init()
+        }
+
+        /// Nothing tells whether DRAM kept its content over a warm reset.
+        fn boot_path(&mut self) -> BootPath {
+            let path = boot_path(self.ich.detect_s3_resume(), || false);
+            self.gmch.set_boot_path(path);
+            self.ich.set_resume(path == BootPath::S3Resume);
+            path
+        }
+
+        fn prepare_memory(&mut self, windows: BootstrapWindows) -> Result<(), ServiceError> {
+            self.gmch
+                .set_bootstrap_windows(windows.postcar, windows.ramstage)
+        }
+
         unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+            &mut self,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        ) -> Result<Option<usize>, ServiceError> {
+            crate::train_from_spds(&mut self.gmch, &mut self.ich, cached, capture)
         }
-        #[cfg(feature = "bundle")]
-        type Cpu = C::Driver;
-        #[cfg(feature = "bundle")]
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            northbridge: &Self::Northbridge,
-            southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            let nb = northbridge.config();
-            let sb = southbridge.config();
-            C::cpu_driver(
+
+        /// The two ends of DMI wait for each other.
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            self.ich.prepare_early_post_dram_init()?;
+            self.gmch.early_post_dram_init()?;
+            self.ich.early_post_dram_init()?;
+            self.gmch.finish_early_post_dram_init()
+        }
+
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.gmch.total_ram_bytes()
+        }
+
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.gmch.memory_info().as_ref())
+        }
+    }
+
+    impl<C: LegacyCpu> RamstageChipset for Gm45Chipset<C> {
+        fn open(config: &'static Gm45Ich9Platform, resume: bool) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.resume = resume;
+            this.ich.set_resume(resume);
+            this.gmch.pre_console_init()?;
+            this.ich.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.gmch.ramstage_early_init()?;
+            self.ich.early_init()
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            _store: &mut Store,
+        ) -> Result<(), ServiceError> {
+            detect_dram(Gm45Ich9::<C>::NAME, &self.gmch, e820)?;
+            self.gmch.memory_detected(e820);
+            self.gmch.chip_init()
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.ich.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(&self.gmch, &self.ich, &[])
+        }
+
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            crate::pci::set_subsystem_ids(
+                self.config.pci_subsystem_ids,
+                fstart_driver_intel::southbridge::set_subsystem,
+            );
+            self.ich.post_dram_init()
+        }
+
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu = C::cpu_driver(
                 ICH9_PMBASE as u32,
-                microcode,
-                crate::legacy_cpu::CpuPowerPolicy {
-                    c5: sb.c5_enable,
-                    c6: sb.c6_enable,
-                    slfm: nb.slfm,
+                fstart_stage::microcode_blob(),
+                CpuPowerPolicy {
+                    c5: self.config.southbridge.c5_enable,
+                    c6: self.config.southbridge.c6_enable,
+                    slfm: self.config.northbridge.slfm,
                 },
-            )
+            );
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.resume,
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<Gm45Ich9<C>, _>(&self.gmch, &self.ich, &cpu)
+        }
+
+        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+            if self.resume {
+                self.gmch.resume_init(opregion)
+            } else {
+                self.gmch.stage_local_init()
+            }
+        }
+
+        fn init_display(
+            &mut self,
+            memory: OpRegionMemory<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            self.gmch.post_verify_init(memory)?;
+            Ok(self.gmch.framebuffer_info())
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.ich.finalize_init()
         }
     }
 
@@ -473,6 +649,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelGm45Config {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIch9Config {
             &self.southbridge
         }

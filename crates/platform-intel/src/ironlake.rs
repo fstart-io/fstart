@@ -354,15 +354,19 @@ impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {
             fstart_driver_intel::ibexpeak::IntelIbexPeak,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
+
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
     }
+
     fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
         self.pci_subsystem_ids
     }
+
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
         self.southbridge
             .ehci_debug(self.northbridge.ecam_base as usize)
@@ -371,50 +375,221 @@ impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {
 
 #[cfg(feature = "bundle")]
 mod stage {
-    use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
-    use fstart_driver_intel::ibexpeak::IntelIbexPeak;
-    use fstart_driver_intel::ironlake::IntelIronlake;
+    extern crate alloc;
 
-    impl IntelEarlyPlatform for IronlakeIbexPeak {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    use super::*;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use fstart_arch::x86::cpu::intel::model_2065x::{Model2065xCpuDriver, Model2065xPolicy};
+    use fstart_core::services::{
+        FramebufferInfo, ServiceError,
+        memory_detect::{E820State, MemoryDetector as _},
+    };
+    use fstart_driver_intel::{
+        ibexpeak::IntelIbexPeak, igd::OpRegionMemory, ironlake::IntelIronlake,
+    };
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
+
+    impl IntelStages for IronlakeIbexPeak {
+        type Chipset = IronlakeChipset;
+        const CACHE_BIOS_WINDOW: bool = false;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<2048> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
 
-        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();
             LOG.take()
         }
+    }
+
+    pub struct IronlakeChipset {
+        config: &'static IronlakeIbexPeakPlatform,
+        north: IntelIronlake,
+        pch: IntelIbexPeak,
+        resume: bool,
+    }
+
+    impl IronlakeChipset {
+        fn bind(config: &'static IronlakeIbexPeakPlatform) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                north: IntelIronlake::new_from_config(&config.northbridge)?,
+                pch: IntelIbexPeak::new_from_config(&config.southbridge)?,
+                resume: false,
+            })
+        }
+    }
+
+    impl Chipset for IronlakeChipset {
+        type Config = IronlakeIbexPeakPlatform;
         type Northbridge = IntelIronlake;
         type Southbridge = IntelIbexPeak;
+        /// Replays coreboot's saved training on resume; not hardware-validated.
+        const S3_RESUME: bool = true;
+
+        fn chips(&self) -> (&IntelIronlake, &IntelIbexPeak) {
+            (&self.north, &self.pch)
+        }
+
+        fn chips_mut(&mut self) -> (&mut IntelIronlake, &mut IntelIbexPeak) {
+            (&mut self.north, &mut self.pch)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            Some(TrainingIdentity {
+                memory: self.north.training_identity()?,
+                southbridge: self.pch.training_identity()?,
+            })
+        }
+
+        fn reset(&self, _resume: bool) -> ! {
+            fstart_arch::x86::boot::system_reset(true)
+        }
+    }
+
+    impl BootblockChipset for IronlakeChipset {
+        fn open(config: &'static IronlakeIbexPeakPlatform) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.north.pre_console_init()?;
+            this.pch.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.north.early_init()?;
+            self.pch.early_init()
+        }
+
+        /// Nothing tells whether DRAM kept its content over a warm reset.
+        fn boot_path(&mut self) -> BootPath {
+            let path = boot_path(self.pch.detect_s3_resume(), || false);
+            self.north.set_boot_path(path);
+            self.pch.set_resume(path == BootPath::S3Resume);
+            path
+        }
+
+        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+            self.pch.pre_raminit_init()
+        }
+
         unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+            &mut self,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        ) -> Result<Option<usize>, ServiceError> {
+            crate::train_from_spds(&mut self.north, &mut self.pch, cached, capture)
         }
-        #[cfg(feature = "bundle")]
-        type Cpu = fstart_arch::x86::cpu::intel::model_2065x::Model2065xCpuDriver;
-        #[cfg(feature = "bundle")]
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            use fstart_driver_intel::IntelNorthbridgeDriver;
-            Self::Cpu::new(
-                microcode,
-                fstart_arch::x86::cpu::intel::model_2065x::Model2065xPolicy {
-                    tcc_offset: northbridge.config().tcc_offset,
+
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.north.total_ram_bytes()
+        }
+
+        /// The memory init keeps no inventory.
+        fn publish_memory(&self, _store: &mut Store) -> Result<(), ServiceError> {
+            Ok(())
+        }
+    }
+
+    impl RamstageChipset for IronlakeChipset {
+        fn open(
+            config: &'static IronlakeIbexPeakPlatform,
+            resume: bool,
+        ) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.resume = resume;
+            this.pch.set_resume(resume);
+            this.north.pre_console_init()?;
+            this.pch.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.north.ramstage_early_init()?;
+            self.pch.early_init()
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            _store: &mut Store,
+        ) -> Result<(), ServiceError> {
+            detect_dram(IronlakeIbexPeak::NAME, &self.north, e820)?;
+            self.north.memory_detected(e820);
+            self.north.chip_init()?;
+            self.pch.chip_init()
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.pch.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(&self.north, &self.pch, &[])
+        }
+
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            crate::pci::set_subsystem_ids(
+                self.config.pci_subsystem_ids,
+                fstart_driver_intel::southbridge::set_subsystem,
+            );
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+            self.north.post_dram_init()?;
+            self.pch.post_dram_init()
+        }
+
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu = Model2065xCpuDriver::new(
+                fstart_stage::microcode_blob(),
+                Model2065xPolicy {
+                    tcc_offset: self.config.northbridge.tcc_offset,
                 },
-            )
+            );
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.resume,
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<IronlakeIbexPeak, _>(&self.north, &self.pch, &cpu)
+        }
+
+        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+            if self.resume {
+                self.north.resume_init(opregion)
+            } else {
+                self.north.stage_local_init()
+            }
+        }
+
+        fn init_display(
+            &mut self,
+            memory: OpRegionMemory<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            self.north.post_verify_init(memory)?;
+            Ok(self.north.framebuffer_info())
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.pch.finalize_init()
         }
     }
 
@@ -424,6 +599,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelIronlakeConfig {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIbexPeakConfig {
             &self.southbridge
         }

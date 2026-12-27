@@ -410,6 +410,7 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
 
     type Config = IntelIbexPeakConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL_KEEP,
@@ -444,50 +445,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        self.bootblock_init();
-        self.setup_bars();
-        self.default_disable();
-        self.early_usb_init();
-        Ok(())
-    }
-
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        self.smbus = Some(I801SmBus::enable_on_i801(
-            regs::dev::SMBUS,
-            self.config.smbus_base,
-        ));
-        Ok(())
-    }
-
-    /// coreboot `early_pch_init()` remainder and `early_thermal_init()`:
-    /// raminit-time setup that the mainstage must not repeat.
-    fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
-        self.gpio().setup(&self.config.gpio);
-        self.setup_cir();
-        self.configure_default_intmap();
-        self.early_thermal_init();
-        Ok(())
-    }
-
-    fn detect_s3_resume(&self) -> bool {
-        self.detect_s3()
-    }
-
-    fn set_s3_enabled(&mut self, enabled: bool) {
-        self.s3_enabled = enabled;
-    }
-
-    fn set_resume(&mut self, resume: bool) {
-        self.resume = resume;
-    }
-
-    fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: fixed LPC function; the overlay is its type-0 header.
-        let header = unsafe { self.lpc().regs::<fstart_pci::PciType0Config>() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
-
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
         self.smbus.as_mut()
     }
@@ -508,8 +465,54 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         .expect("Ibex Peak fixed PCI resource capacity");
         bars
     }
+}
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+impl IntelIbexPeak {
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+        self.bootblock_init();
+        self.setup_bars();
+        self.default_disable();
+        self.early_usb_init();
+        Ok(())
+    }
+
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+        self.smbus = Some(I801SmBus::enable_on_i801(
+            regs::dev::SMBUS,
+            self.config.smbus_base,
+        ));
+        Ok(())
+    }
+
+    /// coreboot `early_pch_init()` remainder and `early_thermal_init()`:
+    /// raminit-time setup that the mainstage must not repeat.
+    pub fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+        self.gpio().setup(&self.config.gpio);
+        self.setup_cir();
+        self.configure_default_intmap();
+        self.early_thermal_init();
+        Ok(())
+    }
+
+    pub fn detect_s3_resume(&self) -> bool {
+        self.detect_s3()
+    }
+
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
+        self.s3_enabled = enabled;
+    }
+
+    pub fn set_resume(&mut self, resume: bool) {
+        self.resume = resume;
+    }
+
+    pub fn training_identity(&self) -> Option<[u8; 5]> {
+        // SAFETY: fixed LPC function; the overlay is its type-0 header.
+        let header = unsafe { self.lpc().regs::<fstart_pci::PciType0Config>() };
+        Some(crate::southbridge::lpc::training_identity(header))
+    }
+
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         self.enable_functions();
         if let Some(sata) = self.sata() {
             self.sata_enable(&sata);
@@ -517,7 +520,7 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.me_init();
         if self.config.enabled(PchFunction::Ehci2) {
             self.ehci_init(regs::dev::EHCI2);
@@ -542,7 +545,7 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         self.spi_finalize();
         self.finalize();
         Ok(())

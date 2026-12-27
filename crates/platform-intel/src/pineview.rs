@@ -104,6 +104,7 @@ impl PineviewIch7Config {
         self.0.southbridge.gpe0_en = value;
         self
     }
+
     /// Enable named ACPI events; GPIO events use physical pin numbers.
     #[must_use]
     pub const fn gpe_events<const N: usize>(mut self, events: [Ich7Gpe; N]) -> Self {
@@ -212,6 +213,7 @@ impl crate::IntelPlatformConfig for PineviewIch7Platform {
             fstart_driver_intel::ich7::IntelIch7,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
@@ -219,41 +221,207 @@ impl crate::IntelPlatformConfig for PineviewIch7Platform {
 
 #[cfg(feature = "bundle")]
 mod stage {
-    use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
-    use fstart_driver_intel::ich7::IntelIch7;
-    use fstart_driver_intel::pineview::IntelPineview;
+    extern crate alloc;
 
-    impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for PineviewIch7<C> {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    use super::*;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        legacy_cpu::{CpuPowerPolicy, LegacyCpu},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use core::marker::PhantomData;
+    use fstart_core::services::{
+        FramebufferInfo, ServiceError,
+        memory_detect::{E820State, MemoryDetector as _},
+    };
+    use fstart_driver_intel::{ich7::IntelIch7, igd::OpRegionMemory, pineview::IntelPineview};
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
+
+    impl<C: LegacyCpu> IntelStages for PineviewIch7<C> {
+        type Chipset = PineviewChipset<C>;
+        const CACHE_BIOS_WINDOW: bool = false;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<768> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
+    }
+
+    pub struct PineviewChipset<C> {
+        config: &'static PineviewIch7Platform,
+        north: IntelPineview,
+        ich: IntelIch7,
+        resume: bool,
+        _cpu: PhantomData<C>,
+    }
+
+    impl<C> PineviewChipset<C> {
+        fn bind(config: &'static PineviewIch7Platform) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                north: IntelPineview::new_from_config(&config.northbridge)?,
+                ich: IntelIch7::new_from_config(&config.southbridge)?,
+                resume: false,
+                _cpu: PhantomData,
+            })
+        }
+    }
+
+    impl<C: LegacyCpu> Chipset for PineviewChipset<C> {
+        type Config = PineviewIch7Platform;
         type Northbridge = IntelPineview;
         type Southbridge = IntelIch7;
+        /// Raminit keeps DRAM in self-refresh on resume and replays the trained
+        /// values from the training cache, like coreboot's Pineview resume path.
+        const S3_RESUME: bool = true;
+
+        fn chips(&self) -> (&IntelPineview, &IntelIch7) {
+            (&self.north, &self.ich)
+        }
+
+        fn chips_mut(&mut self) -> (&mut IntelPineview, &mut IntelIch7) {
+            (&mut self.north, &mut self.ich)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            Some(TrainingIdentity {
+                memory: self.north.training_identity()?,
+                southbridge: self.ich.training_identity()?,
+            })
+        }
+
+        fn reset(&self, _resume: bool) -> ! {
+            fstart_arch::x86::boot::system_reset(true)
+        }
+    }
+
+    impl<C: LegacyCpu> BootblockChipset for PineviewChipset<C> {
+        fn open(config: &'static PineviewIch7Platform) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.north.pre_console_init()?;
+            this.ich.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.north.early_init()?;
+            self.ich.early_init()
+        }
+
+        fn boot_path(&mut self) -> BootPath {
+            let path = boot_path(self.ich.detect_s3_resume(), || {
+                self.north.detect_warm_reset()
+            });
+            self.north.set_boot_path(path);
+            self.ich.set_resume(path == BootPath::S3Resume);
+            path
+        }
+
+        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
         unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+            &mut self,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        ) -> Result<Option<usize>, ServiceError> {
+            crate::train_from_spds(&mut self.north, &mut self.ich, cached, capture)
         }
-        #[cfg(feature = "bundle")]
-        type Cpu = C::Driver;
-        #[cfg(feature = "bundle")]
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            _northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            C::cpu_driver(
+
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            self.north.early_post_dram_init()?;
+            self.ich.early_post_dram_init()
+        }
+
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.north.total_ram_bytes()
+        }
+
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.north.memory_info().as_ref())
+        }
+    }
+
+    impl<C: LegacyCpu> RamstageChipset for PineviewChipset<C> {
+        fn open(config: &'static PineviewIch7Platform, resume: bool) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.resume = resume;
+            this.ich.set_resume(resume);
+            this.north.pre_console_init()?;
+            this.ich.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.north.early_init()?;
+            self.ich.early_init()
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            _store: &mut Store,
+        ) -> Result<(), ServiceError> {
+            detect_dram(PineviewIch7::<C>::NAME, &self.north, e820)?;
+            Ok(())
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.ich.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(&self.north, &self.ich, &[])
+        }
+
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+            self.ich.post_dram_init()
+        }
+
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu = C::cpu_driver(
                 ICH7_PMBASE,
-                microcode,
-                crate::legacy_cpu::CpuPowerPolicy::default(),
-            )
+                fstart_stage::microcode_blob(),
+                CpuPowerPolicy::default(),
+            );
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.resume,
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<PineviewIch7<C>, _>(&self.north, &self.ich, &cpu)
+        }
+
+        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+            if self.resume {
+                self.north.resume_init(opregion)
+            } else {
+                self.north.stage_local_init()
+            }
+        }
+
+        fn init_display(
+            &mut self,
+            memory: OpRegionMemory<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            self.north.post_verify_init(memory)?;
+            Ok(self.north.framebuffer_info())
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.ich.finalize_init()
         }
     }
 
@@ -263,6 +431,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelPineviewConfig {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIch7Config {
             &self.southbridge
         }

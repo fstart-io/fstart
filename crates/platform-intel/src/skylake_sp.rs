@@ -66,11 +66,22 @@ impl fstart_acpi::PcNamespace for SkylakeSpLewisburg {
 
 #[cfg(feature = "bundle")]
 mod stage {
+    extern crate alloc;
+
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform, fsp};
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, TrainingIdentity, detect_dram},
+        fsp,
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
     use fstart_arch::x86::cpu::intel::skylake_sp::SkylakeSpCpuDriver;
-    use fstart_core::services::ServiceError;
-    use fstart_driver_intel::{IntelNorthbridgeDriver, xeon_sp::Access};
+    use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
+    use fstart_driver_intel::{igd::OpRegionMemory, xeon_sp::Access};
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
 
     /// What the payload may do below 1 MiB. The tables there need no more
     /// writes, but a PC BIOS and its option ROMs go there: crabios, or SeaBIOS
@@ -84,78 +95,195 @@ mod stage {
         Access::ReadOnly
     };
 
-    impl IntelEarlyPlatform for SkylakeSpLewisburg {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    impl IntelStages for SkylakeSpLewisburg {
+        type Chipset = SkylakeSpChipset;
+        const CACHE_BIOS_WINDOW: bool = false;
+    }
+
+    /// The processors of every socket and the PCH of the first.
+    pub struct SkylakeSpChipset {
+        config: &'static Config,
+        processors: cpu::SkylakeSp,
+        pch: lewisburg::Lewisburg,
+        resume: bool,
+    }
+
+    impl SkylakeSpChipset {
+        fn bind(config: &'static Config) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                processors: cpu::SkylakeSp::new_from_config(config.northbridge)?,
+                pch: lewisburg::Lewisburg::new_from_config(config.southbridge)?,
+                resume: false,
+            })
+        }
+    }
+
+    impl Chipset for SkylakeSpChipset {
+        type Config = Config;
         type Northbridge = cpu::SkylakeSp;
         type Southbridge = lewisburg::Lewisburg;
-        type Cpu = SkylakeSpCpuDriver;
+        const S3_RESUME: bool = false;
+
+        fn chips(&self) -> (&cpu::SkylakeSp, &lewisburg::Lewisburg) {
+            (&self.processors, &self.pch)
+        }
+
+        fn chips_mut(&mut self) -> (&mut cpu::SkylakeSp, &mut lewisburg::Lewisburg) {
+            (&mut self.processors, &mut self.pch)
+        }
+
+        /// The FSP keeps its own training data.
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            None
+        }
+
+        fn reset(&self, _resume: bool) -> ! {
+            fstart_arch::x86::boot::system_reset(true)
+        }
+    }
+
+    impl BootblockChipset for SkylakeSpChipset {
+        fn open(config: &'static Config) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.processors.pre_console_init()?;
+            this.pch.bootblock_pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn boot_path(&mut self) -> BootPath {
+            BootPath::Normal
+        }
+
+        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+            self.pch.pre_raminit_init()
+        }
 
         unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+            &mut self,
             _cached: Option<&[u8]>,
             _capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
             const BASE: u32 = SkylakeSpLewisburg::FSP.unwrap().memory_base;
             // SAFETY: the PCH decodes the last 16 MiB below 4 GiB to the flash.
             let fsp_m = unsafe { fsp::memory_component(BASE) }?;
-            // SAFETY: the caller's contract. The bootblock's data and stack are
-            // linked above FSP-M's part of cache-as-RAM.
-            let trained = unsafe { northbridge.init_memory(fsp_m) };
-            fsp::finish("FSP-M", trained, |reset| southbridge.fsp_reset(reset))?;
+            // SAFETY: the caller runs once on the BSP, with the bootblock's
+            // data and stack linked above FSP-M's part of cache-as-RAM.
+            let trained = unsafe { self.processors.init_memory(fsp_m) };
+            fsp::finish("FSP-M", trained, |reset| self.pch.fsp_reset(reset))?;
             Ok(None)
         }
 
-        unsafe fn init_silicon(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
-        ) -> Result<(), ServiceError> {
-            let fsp_s = fsp::silicon_component()?;
-            // SAFETY: the caller's contract. The flash stays mapped.
-            let initialized = unsafe { northbridge.init_silicon(fsp_s) };
-            fsp::finish("FSP-S", initialized, |reset| southbridge.fsp_reset(reset))?;
-            southbridge.hide_unused()
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            self.processors.early_post_dram_init()
         }
 
-        fn pci_enumerated(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.processors.bootstrap_ram_end()
+        }
+
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::hand_off(store, self.processors.memory_handoff())
+        }
+    }
+
+    impl RamstageChipset for SkylakeSpChipset {
+        /// The decodes and pads of the PCH last from the bootblock.
+        fn open(config: &'static Config, resume: bool) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.resume = resume;
+            this.processors.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            store: &mut Store,
         ) -> Result<(), ServiceError> {
+            let handoff =
+                crate::memory_info::handed_off(store)?.ok_or(ServiceError::NotInitialized)?;
+            // SAFETY: the caller's store has the entry from the bootblock's
+            // driver, and memory kept its content since.
+            unsafe { self.processors.adopt_memory(handoff)? };
+            detect_dram(SkylakeSpLewisburg::NAME, &self.processors, e820)?;
+            self.pch.chip_init()
+        }
+
+        fn set_s3(&mut self, _enabled: bool) {}
+
+        /// FSP-S runs before the scan and hears about its end.
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            let fsp_s = fsp::silicon_component()?;
+            // SAFETY: the one call on the BSP before PCI enumeration; flash
+            // stays mapped.
+            let initialized = unsafe { self.processors.init_silicon(fsp_s) };
+            fsp::finish("FSP-S", initialized, |reset| self.pch.fsp_reset(reset))?;
+            self.pch.hide_unused()?;
+            let pci = crate::pci::scan(&self.processors, &self.pch, &[])?;
             fsp::finish(
                 "FSP-S after PCI enumeration",
-                northbridge.pci_enumerated(),
-                |reset| southbridge.fsp_reset(reset),
-            )
+                self.processors.pci_enumerated(),
+                |reset| self.pch.fsp_reset(reset),
+            )?;
+            Ok(pci)
         }
 
-        unsafe fn leave_firmware(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
-        ) -> Result<(), ServiceError> {
-            // SAFETY: the caller's contract; `init_devices` has `post_dram_init`.
-            let left = unsafe { northbridge.leave_firmware(PAYLOAD_ACCESS) };
+        fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+            self.processors.post_dram_init()?;
+            self.pch
+                .initialize(pci, self.processors.uboxes()?, |slot, pin| {
+                    self.processors.bus0_gsi(slot, pin)
+                })
+        }
+
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu =
+                SkylakeSpCpuDriver::new(fstart_stage::microcode_blob(), self.processors.sockets());
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.resume,
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<SkylakeSpLewisburg, _>(&self.processors, &self.pch, &cpu)?;
+            self.processors.post_mp_init()
+        }
+
+        fn init_graphics(&mut self, _opregion: Option<u32>) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn init_display(
+            &mut self,
+            _memory: OpRegionMemory<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            Ok(None)
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.pch.finalize_init()
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
+            // SAFETY: the caller's contract; `init_devices` ran `post_dram_init`.
+            let left = unsafe { self.processors.leave_firmware(PAYLOAD_ACCESS) };
             fsp::finish("FSP-S before the payload", left, |reset| {
-                southbridge.fsp_reset(reset)
+                self.pch.fsp_reset(reset)
             })
-        }
-
-        fn init_devices(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
-            pci: &fstart_pci::PciEcam,
-        ) -> Result<(), ServiceError> {
-            northbridge.post_dram_init()?;
-            southbridge.initialize(pci, northbridge.uboxes()?, |slot, pin| {
-                northbridge.bus0_gsi(slot, pin)
-            })
-        }
-
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            Self::Cpu::new(microcode, northbridge.sockets())
         }
     }
 
@@ -165,6 +293,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static cpu::Config {
             self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static lewisburg::Config {
             self.southbridge
         }

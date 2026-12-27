@@ -1,0 +1,168 @@
+//! What a chipset does in the stages of the shared Intel flow.
+//!
+//! [`crate::bootblock`] and [`crate::ramstage`] own what every Intel board
+//! does alike: the training cache, the firmware store, the rules of an S3
+//! resume, page tables, ACPI and SMBIOS, the payload. A chipset owns its
+//! chips and the order in which it calls them. It is one type, so what one
+//! chip needs of the other is a call in the chipset and not a hook here.
+//!
+//! The traits are private to this crate: a board drives the stages, not the
+//! chipset.
+//!
+//! The pieces several chipsets share are functions: [`crate::pci::scan`],
+//! [`crate::mp::Start`], [`detect_dram`], [`crate::train_from_spds`].
+
+extern crate alloc;
+
+use crate::{IntelChipsetConfig, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
+use alloc::boxed::Box;
+use core::ops::Range;
+use fstart_core::services::{
+    FramebufferInfo, ServiceError,
+    memory_detect::{E820State, MemoryDetector},
+};
+use fstart_driver_intel::{BootPath, igd::OpRegionMemory};
+use fstart_pci::PciEcam;
+use fstart_store::Store;
+
+/// The chips of a platform. The shared flow and the boards read their facts;
+/// only the chipset runs their steps.
+pub trait Chipset: Sized + 'static {
+    type Config: IntelChipsetConfig<Northbridge = Self::Northbridge, Southbridge = Self::Southbridge>
+        + 'static;
+    type Northbridge: IntelNorthbridgeDriver + crate::NorthbridgeAcpi<Self::Northbridge>;
+    type Southbridge: IntelSouthbridgeDriver + crate::SouthbridgeAcpi<Self::Southbridge>;
+    /// Whether the chipset can bring retained memory back. This enables
+    /// testing on hardware; it does not claim that it was tested.
+    const S3_RESUME: bool;
+
+    fn chips(&self) -> (&Self::Northbridge, &Self::Southbridge);
+    fn chips_mut(&mut self) -> (&mut Self::Northbridge, &mut Self::Southbridge);
+    /// What a cached training depends on: the memory controller with its
+    /// policy, and the southbridge. `None` without a training cache.
+    fn training_identity(&self) -> Option<TrainingIdentity>;
+    /// Reset the system. An S3 resume gives up its retained memory.
+    fn reset(&self, resume: bool) -> !;
+}
+
+/// The hardware a cached training was made on, as [`crate::memory_cache`]
+/// compares it.
+pub struct TrainingIdentity {
+    pub memory: [u8; 32],
+    pub southbridge: [u8; 5],
+}
+
+/// The linked DRAM windows of the next stages.
+pub struct BootstrapWindows {
+    pub postcar: Range<u64>,
+    pub ramstage: Range<u64>,
+}
+
+/// A chipset in the bootblock, in the order of the calls.
+pub trait BootblockChipset: Chipset {
+    /// Open the decodes the console needs.
+    fn open(config: &'static Self::Config) -> Result<Self, ServiceError>;
+    /// The setup up to the SMBus, with the console and the user's options.
+    fn early_init(&mut self) -> Result<(), ServiceError>;
+    /// Which boot this is. Asked once, since reading it can clear it.
+    fn boot_path(&mut self) -> BootPath;
+    /// What comes before the training cache is read.
+    fn prepare_memory(&mut self, windows: BootstrapWindows) -> Result<(), ServiceError>;
+    /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
+    ///
+    /// # Safety
+    /// Only for the bootblock's one memory init, on the BSP, on the platform's
+    /// cache-as-RAM and linked stack.
+    unsafe fn train_memory(
+        &mut self,
+        cached: Option<&[u8]>,
+        capture: &mut [u8],
+    ) -> Result<Option<usize>, ServiceError>;
+    /// Finish the chipset now that DRAM works.
+    fn post_dram(&mut self) -> Result<(), ServiceError>;
+    /// Where the DRAM ends that stages and the store may use.
+    fn ram_end(&self) -> Result<u64, ServiceError>;
+    /// Leave in the store what only the memory init knows.
+    fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError>;
+}
+
+/// A chipset in the ramstage, in the order of the calls. An S3 resume makes
+/// the same calls but for [`Self::init_display`] and [`Self::before_payload`].
+pub trait RamstageChipset: Chipset {
+    /// Bind the chips again and open the decodes the console needs.
+    fn open(config: &'static Self::Config, resume: bool) -> Result<Self, ServiceError>;
+    fn early_init(&mut self) -> Result<(), ServiceError>;
+    /// Fill in the memory map ([`detect_dram`]) and hide the functions the
+    /// board does not use.
+    ///
+    /// # Safety
+    /// `store` must be the one this boot's bootblock filled, and memory must
+    /// still hold what its addresses point at: a chipset can follow an address
+    /// it finds there ([`BootblockChipset::publish_memory`]). The store of a
+    /// resume is older, so a chipset with [`Chipset::S3_RESUME`] must not.
+    unsafe fn detect_memory(
+        &mut self,
+        e820: &mut E820State,
+        store: &mut Store,
+    ) -> Result<(), ServiceError>;
+    /// Whether the OS may be offered S3.
+    fn set_s3(&mut self, enabled: bool);
+    /// Enumerate PCI and assign its resources ([`crate::pci::scan`]).
+    ///
+    /// # Safety
+    /// Only once in the ramstage, on the BSP, with no other processor started.
+    unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError>;
+    /// Program the devices, now that their BARs are assigned.
+    fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError>;
+    /// Start the processors and install the SMM handler
+    /// ([`crate::mp::Start`]), then what waits for that.
+    fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError>;
+    /// Set up the graphics device. `opregion` is the retained one of a resume.
+    fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError>;
+    /// Publish the OpRegion in `memory` and set a mode.
+    fn init_display(
+        &mut self,
+        memory: OpRegionMemory<'_>,
+    ) -> Result<Option<FramebufferInfo>, ServiceError>;
+    /// Lock the memory configuration: before the tables on a cold boot.
+    fn lock_memory(&mut self) -> Result<(), ServiceError>;
+    /// Lock the rest, with everything set up.
+    fn lock(&mut self) -> Result<(), ServiceError>;
+    /// The last word before the payload.
+    ///
+    /// # Safety
+    /// [`Self::init_devices`] succeeded on this boot, and the other processors
+    /// are parked.
+    unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
+        Ok(())
+    }
+}
+
+/// Which boot this is, of a chipset that resumes. A wake from S3 comes first:
+/// DRAM is retained then as well.
+pub(crate) fn boot_path(s3_wake: bool, kept_memory: impl FnOnce() -> bool) -> BootPath {
+    if s3_wake {
+        BootPath::S3Resume
+    } else if kept_memory() {
+        BootPath::WarmReset
+    } else {
+        BootPath::Normal
+    }
+}
+
+/// The memory map as `northbridge` decodes it.
+pub(crate) fn detect_dram(
+    name: &str,
+    northbridge: &impl MemoryDetector,
+    e820: &mut E820State,
+) -> Result<(), ServiceError> {
+    let count = northbridge.detect_memory(e820.entries_mut())?;
+    let total = northbridge.total_ram_bytes()?;
+    fstart_log::info!(
+        "Detected {} MiB RAM, {} e820 entries from {}",
+        total >> 20,
+        count,
+        name,
+    );
+    e820.set_detected(count, total)
+}

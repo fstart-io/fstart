@@ -476,7 +476,7 @@ impl IntelIch7 {
     /// power cut during S3 with dead RAM. Clears SLP_TYP so a later reset
     /// cold-boots instead of re-detecting resume.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    fn detect_s3_resume(&self) -> bool {
+    pub fn detect_s3_resume(&self) -> bool {
         let resuming = crate::southbridge::ich::detect_s3_resume(self.pm());
         if resuming {
             fstart_log::info!("intel-ich7: S3 resume detected");
@@ -485,7 +485,7 @@ impl IntelIch7 {
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    fn detect_s3_resume(&self) -> bool {
+    pub fn detect_s3_resume(&self) -> bool {
         false
     }
 }
@@ -606,7 +606,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
 
     type Config = IntelIch7Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
@@ -656,7 +656,32 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich7::SMBUS_DEV, ich7::SMBUS_FUNC),
+            register: ich7::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH7 fixed PCI resource list capacity");
+        bars
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        // The host is reset on first use.
+        Some(self.smbus.get_or_insert_with(|| {
+            let smbus = I801SmBus::new(self.config.smbus_base);
+            smbus.host_reset();
+            smbus
+        }))
+    }
+}
+
+impl IntelIch7 {
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         let lpc = self.lpc_regs();
 
         // Coreboot's bootblock_early_southbridge_init() order:
@@ -706,7 +731,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         let smbus = I801SmBus::enable_on_i801(ich7::SMBUS, self.config.smbus_base);
         self.smbus = Some(smbus);
 
@@ -759,52 +784,25 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         Ok(())
     }
 
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich7::SMBUS_DEV, ich7::SMBUS_FUNC),
-            register: ich7::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH7 fixed PCI resource list capacity");
-        bars
-    }
-
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         IntelIch7::ramstage_init(self)
     }
 
-    fn training_identity(&self) -> Option<[u8; 5]> {
+    pub fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: platform calls after ECAM/early chipset initialization.
         let header = unsafe { crate::southbridge::lpc::device().regs() };
         Some(crate::southbridge::lpc::training_identity(header))
     }
 
-    fn detect_s3_resume(&self) -> bool {
-        IntelIch7::detect_s3_resume(self)
-    }
-
-    fn set_s3_enabled(&mut self, enabled: bool) {
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
 
-    fn set_resume(&mut self, resume: bool) {
+    pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        // The host is reset on first use.
-        Some(self.smbus.get_or_insert_with(|| {
-            let smbus = I801SmBus::new(self.config.smbus_base);
-            smbus.host_reset();
-            smbus
-        }))
-    }
-
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         let lpc = self.lpc_regs();
         let pirq_low = u32::from_le_bytes([
             self.config.pirq_routing[0],
@@ -826,7 +824,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         IntelIch7::finalize(self);
         Ok(())
     }

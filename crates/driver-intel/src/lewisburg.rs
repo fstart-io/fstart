@@ -269,8 +269,8 @@ impl IntelSouthbridgeDriver for Lewisburg {
     type Config = Config;
     type Options = ();
     const ACPI_LPC_NAME: &'static str = "LPCB";
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
-
     fn board_options(_config: &Config) {}
     fn options(&self) {}
     fn set_options(&mut self, _options: ()) {}
@@ -292,56 +292,6 @@ impl IntelSouthbridgeDriver for Lewisburg {
 
     fn config(&self) -> &'static Config {
         self.config
-    }
-
-    /// The decodes and pads last from the bootblock, and the FSP may have
-    /// hidden or locked what sets them.
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
-        pcr::enable_p2sb(&Self::function(1), pcr::DEFAULT_BASE)
-            .map_err(|_| ServiceError::HardwareError)?;
-        let gpio = Gpio {
-            pcr: &self.pcr,
-            family: Family::Lewisburg,
-            program_itss_polarity: false,
-        };
-        gpio.configure_pads(self.config.pads)
-            .map_err(|_| ServiceError::HardwareError)?;
-        lpc::configure_decodes(&Self::function(0), &self.pcr, &self.config.decodes)
-            .map_err(|_| ServiceError::HardwareError)
-    }
-
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    /// The register windows the FSP uses, and the watchdog stopped before
-    /// memory training outlasts it.
-    fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
-        let spi = Self::function(5);
-        // SAFETY: the BSP owns the SPI controller's configuration space.
-        let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
-        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
-        spi.write32(0x10, spi::SPI_BASE as u32);
-        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
-        step(
-            "PMC decode",
-            pmc::enable_decodes_at(&Self::function(2), &self.pcr, Kind::H, ACPI_BASE),
-        )?;
-        // SAFETY: the BSP owns the SMBus function and the TCO ports.
-        step("TCO timer", unsafe {
-            tco::configure(&Self::function(4), &self.pcr, false)
-        })
-    }
-
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
-        if self.config.hda {
-            return Ok(());
-        }
-        step("audio controller", self.disable_audio())
     }
 
     fn io_blocks(&self) -> [IoBlock; 2] {
@@ -387,12 +337,50 @@ impl IntelSouthbridgeDriver for Lewisburg {
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
         None
     }
+}
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
+impl Lewisburg {
+    pub fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
+        pcr::enable_p2sb(&Self::function(1), pcr::DEFAULT_BASE)
+            .map_err(|_| ServiceError::HardwareError)?;
+        let gpio = Gpio {
+            pcr: &self.pcr,
+            family: Family::Lewisburg,
+            program_itss_polarity: false,
+        };
+        gpio.configure_pads(self.config.pads)
+            .map_err(|_| ServiceError::HardwareError)?;
+        lpc::configure_decodes(&Self::function(0), &self.pcr, &self.config.decodes)
+            .map_err(|_| ServiceError::HardwareError)
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    /// The register windows the FSP uses, and the watchdog stopped before
+    /// memory training outlasts it.
+    pub fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+        let spi = Self::function(5);
+        // SAFETY: the BSP owns the SPI controller's configuration space.
+        let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
+        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
+        spi.write32(0x10, spi::SPI_BASE as u32);
+        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
+        step(
+            "PMC decode",
+            pmc::enable_decodes_at(&Self::function(2), &self.pcr, Kind::H, ACPI_BASE),
+        )?;
+        // SAFETY: the BSP owns the SMBus function and the TCO ports.
+        step("TCO timer", unsafe {
+            tco::configure(&Self::function(4), &self.pcr, false)
+        })
+    }
+
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+        if self.config.hda {
+            return Ok(());
+        }
+        step("audio controller", self.disable_audio())
+    }
+
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         step("TCO lock", tco::lockdown(&Self::function(4), &self.pcr))
     }
 }

@@ -387,15 +387,19 @@ impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
             fstart_driver_intel::bd82x6x::IntelBd82x6x,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
+
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
     }
+
     fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
         self.pci_subsystem_ids
     }
+
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
         self.southbridge.ehci_debug(
             self.northbridge.ecam_base as usize,
@@ -406,37 +410,219 @@ impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
 
 #[cfg(feature = "bundle")]
 mod stage {
-    use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
-    use fstart_driver_intel::bd82x6x::IntelBd82x6x;
-    use fstart_driver_intel::sandybridge::IntelSandybridge;
+    extern crate alloc;
 
-    impl IntelEarlyPlatform for SandybridgeBd82x6x {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    use super::*;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use fstart_arch::x86::cpu::intel::model_206ax::Model206axCpuDriver;
+    use fstart_core::services::{
+        FramebufferInfo, ServiceError,
+        memory_detect::{E820State, MemoryDetector as _},
+    };
+    use fstart_driver_intel::{
+        bd82x6x::IntelBd82x6x, igd::OpRegionMemory, sandybridge::IntelSandybridge,
+    };
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
+
+    impl IntelStages for SandybridgeBd82x6x {
+        type Chipset = SandybridgeChipset;
+        const CACHE_BIOS_WINDOW: bool = false;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<
                 { fstart_driver_intel::sandybridge::raminit::TRAINING_RECORD_SIZE },
             > = crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
+    }
+
+    pub struct SandybridgeChipset {
+        config: &'static SandybridgeBd82x6xPlatform,
+        system_agent: IntelSandybridge,
+        pch: IntelBd82x6x,
+        resume: bool,
+    }
+
+    impl SandybridgeChipset {
+        fn bind(config: &'static SandybridgeBd82x6xPlatform) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                system_agent: IntelSandybridge::new_from_config(&config.northbridge)?,
+                pch: IntelBd82x6x::new_from_config(&config.southbridge)?,
+                resume: false,
+            })
+        }
+    }
+
+    impl Chipset for SandybridgeChipset {
+        type Config = SandybridgeBd82x6xPlatform;
         type Northbridge = IntelSandybridge;
         type Southbridge = IntelBd82x6x;
+        const S3_RESUME: bool = true;
+
+        fn chips(&self) -> (&IntelSandybridge, &IntelBd82x6x) {
+            (&self.system_agent, &self.pch)
+        }
+
+        fn chips_mut(&mut self) -> (&mut IntelSandybridge, &mut IntelBd82x6x) {
+            (&mut self.system_agent, &mut self.pch)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            Some(TrainingIdentity {
+                memory: self.system_agent.training_identity()?,
+                southbridge: self.pch.training_identity()?,
+            })
+        }
+
+        fn reset(&self, _resume: bool) -> ! {
+            fstart_arch::x86::boot::system_reset(true)
+        }
+    }
+
+    impl BootblockChipset for SandybridgeChipset {
+        fn open(config: &'static SandybridgeBd82x6xPlatform) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.system_agent.pre_console_init()?;
+            this.pch.bootblock_pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.early_init()?;
+            self.pch.early_init()
+        }
+
+        fn boot_path(&mut self) -> BootPath {
+            let path = boot_path(self.pch.detect_s3_resume(), || {
+                self.system_agent.detect_warm_reset()
+            });
+            self.system_agent.set_boot_path(path);
+            self.pch.set_resume(path == BootPath::S3Resume);
+            path
+        }
+
+        /// DMI trains before DRAM, and each side of the link waits for the other
+        /// (coreboot `early_init_dmi`).
+        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+            self.pch.pre_raminit_init()?;
+            self.pch.prepare_dram_link_init()?;
+            self.system_agent.dram_link_init()?;
+            self.pch.finish_dram_link_init()?;
+            self.system_agent.finish_dram_link_init()
+        }
+
         unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+            &mut self,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        ) -> Result<Option<usize>, ServiceError> {
+            crate::train_from_spds(&mut self.system_agent, &mut self.pch, cached, capture)
         }
-        type Cpu = fstart_arch::x86::cpu::intel::model_206ax::Model206axCpuDriver;
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            use fstart_driver_intel::IntelNorthbridgeDriver;
-            Self::Cpu::new(northbridge.config().cpu, microcode)
+
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            self.pch.prepare_early_post_dram_init()?;
+            self.system_agent.early_post_dram_init()
+        }
+
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.system_agent.total_ram_bytes()
+        }
+
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.system_agent.memory_info().as_ref())
+        }
+    }
+
+    impl RamstageChipset for SandybridgeChipset {
+        fn open(
+            config: &'static SandybridgeBd82x6xPlatform,
+            resume: bool,
+        ) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.resume = resume;
+            this.pch.set_resume(resume);
+            this.system_agent.pre_console_init()?;
+            this.pch.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.ramstage_early_init()?;
+            self.pch.early_init()
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            _store: &mut Store,
+        ) -> Result<(), ServiceError> {
+            detect_dram(SandybridgeBd82x6x::NAME, &self.system_agent, e820)?;
+            self.system_agent.memory_detected(e820);
+            self.pch.chip_init()
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.pch.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(&self.system_agent, &self.pch, &[])
+        }
+
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            crate::pci::set_subsystem_ids(
+                self.config.pci_subsystem_ids,
+                fstart_driver_intel::southbridge::set_subsystem,
+            );
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+            self.system_agent.post_dram_init()?;
+            self.pch.post_dram_init()
+        }
+
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu = Model206axCpuDriver::new(
+                self.config.northbridge.cpu,
+                fstart_stage::microcode_blob(),
+            );
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.resume,
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<SandybridgeBd82x6x, _>(&self.system_agent, &self.pch, &cpu)
+        }
+
+        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+            if self.resume {
+                self.system_agent.resume_init(opregion)
+            } else {
+                self.system_agent.stage_local_init()
+            }
+        }
+
+        fn init_display(
+            &mut self,
+            memory: OpRegionMemory<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            self.system_agent.post_verify_init(memory)?;
+            Ok(self.system_agent.framebuffer_info())
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.finalize_init()
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.pch.finalize_init()
         }
     }
 
@@ -446,6 +632,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelSandybridgeConfig {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelBd82x6xConfig {
             &self.southbridge
         }

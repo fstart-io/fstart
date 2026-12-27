@@ -1094,7 +1094,7 @@ impl IntelIch9 {
         }
     }
 
-    fn detect_s3_resume(&self) -> bool {
+    pub fn detect_s3_resume(&self) -> bool {
         if self
             .lpc_regs()
             .gen_pmcon_3
@@ -1211,7 +1211,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
 
     type Config = IntelIch9Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::Lint0;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL_KEEP,
@@ -1330,7 +1330,27 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich9::SMBUS_DEV, ich9::SMBUS_FUNC),
+            register: ich9::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH9 fixed PCI resource list capacity");
+        bars
+    }
+}
+
+impl IntelIch9 {
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
         self.reset_watchdog_and_cmos();
@@ -1342,7 +1362,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         if self.is_mobile() && self.config.sata.is_some_and(|sata| sata.ports & !0x33 != 0) {
             return Err(ServiceError::InvalidParam);
         }
@@ -1368,54 +1388,32 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         Ok(())
     }
 
-    fn detect_s3_resume(&self) -> bool {
-        IntelIch9::detect_s3_resume(self)
-    }
-
-    fn set_s3_enabled(&mut self, enabled: bool) {
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
 
-    fn set_resume(&mut self, resume: bool) {
+    pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
     }
 
-    fn training_identity(&self) -> Option<[u8; 5]> {
+    pub fn training_identity(&self) -> Option<[u8; 5]> {
         Some(crate::southbridge::lpc::training_identity(
             Self::type0_regs(self.lpc()),
         ))
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
-    }
-
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich9::SMBUS_DEV, ich9::SMBUS_FUNC),
-            register: ich9::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH9 fixed PCI resource list capacity");
-        bars
-    }
-
-    fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         // Coreboot romstage: after init_pm, before gm45_late_init.
         self.setup_dmi();
         Ok(())
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         // The MCH has now enabled VC1; poll after both peers are configured.
         self.poll_vc1()
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.early_chipset_settings();
         self.pcie_init();
         ich::init_pci_bridge();
@@ -1437,7 +1435,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         let rcba = self.rcba();
         rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
         rcba.regs().map.set(rcba.regs().map.get());

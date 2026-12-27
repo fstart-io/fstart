@@ -1,5 +1,4 @@
 use fstart_core::{memory_info::MemoryInfo, services::ServiceError};
-use fstart_driver_intel::IntelNorthbridgeDriver;
 use fstart_store::{Store, tag};
 
 /// Publish the inventory raminit reports, if any. A resume reuses the entry
@@ -29,11 +28,9 @@ pub(crate) fn read(store: &Store) -> Option<MemoryInfo> {
 
 /// Keep what the northbridge driver leaves for the ramstage's, if anything. A
 /// resume overwrites the cold boot's.
-pub(crate) fn hand_off(
-    store: &mut Store,
-    northbridge: &impl IntelNorthbridgeDriver,
-) -> Result<(), ServiceError> {
-    let Some(handoff) = northbridge.memory_handoff() else {
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn hand_off(store: &mut Store, handoff: Option<u64>) -> Result<(), ServiceError> {
+    let Some(handoff) = handoff else {
         return Ok(());
     };
     let entry = store
@@ -47,17 +44,14 @@ pub(crate) fn hand_off(
     Ok(())
 }
 
-pub(crate) fn adopt(
-    store: &Store,
-    northbridge: &mut impl IntelNorthbridgeDriver,
-) -> Result<(), ServiceError> {
+/// What the bootblock's northbridge driver left ([`hand_off`]).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn handed_off(store: &Store) -> Result<Option<u64>, ServiceError> {
     let Some(entry) = store.find(tag::MEMORY_HANDOFF) else {
-        return Ok(());
+        return Ok(None);
     };
     // SAFETY: the entry holds what the bootblock wrote.
-    let handoff = <[u8; 8]>::try_from(&*unsafe { store.bytes_mut(&entry) })
-        .map_err(|_| ServiceError::InvalidParam)?;
-    // SAFETY: the bootblock of this image wrote the entry from its driver's
-    // `memory_handoff`, and memory kept its content since.
-    unsafe { northbridge.adopt_memory(u64::from_le_bytes(handoff)) }
+    <[u8; 8]>::try_from(&*unsafe { store.bytes_mut(&entry) })
+        .map(|handoff| Some(u64::from_le_bytes(handoff)))
+        .map_err(|_| ServiceError::InvalidParam)
 }

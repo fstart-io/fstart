@@ -387,6 +387,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             (crate::host_bridge::forwarded(self.low_dram_end, above_4g).into_iter()).chain(chipset),
         )
     }
+
     type Options = crate::igd::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] =
         &[crate::igd::options::uma(UMA_SIZES)];
@@ -437,14 +438,19 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             memory_info: None,
         })
     }
+
     fn config(&self) -> &'static Self::Config {
         self.config
     }
+
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         Ok(())
     }
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+}
+
+impl IntelGm45 {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.setup_early_decode();
         let hb = self.hostbridge();
@@ -455,7 +461,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         );
         Ok(())
     }
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.setup_early_decode();
         // Preserve the selection that sized GGC/stolen memory and trained
@@ -469,7 +476,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         };
         Ok(())
     }
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         // Mainstage is authenticated and reached only after bootblock's RAM
         // probes. Recover decode from hardware, never retrain or test live RAM.
@@ -478,7 +486,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.igd_func0_init();
         Ok(())
     }
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         // Coreboot gm45_init(): hide the ME functions disabled in devicetree
         // (DEVEN bit 6 + n), then D4F0 once no ME function remains. Only the
         // mainstage runs this, after raminit sized the ME memory from 03.0.
@@ -492,32 +501,35 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         hb.deven.set(deven.get());
         Ok(())
     }
-    fn post_verify_init(
+
+    pub fn post_verify_init(
         &mut self,
         opregion: crate::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
         self.igd_publish_and_modeset(opregion);
         Ok(())
     }
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+
+    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.igd_func0_init();
         self.igd_restore_opregion(opregion);
         Ok(())
     }
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
-    fn prepare_resume_reset(&self) {
+
+    pub fn prepare_resume_reset(&self) {
         self.prepare_reset_geometry();
     }
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
-    fn training_identity(&self) -> Option<[u8; 32]> {
+
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         // Straps, fuses and board policy only: the bootblock computes this
         // before raminit and the mainstage again after it.
         let hb = self.hostbridge();
@@ -535,14 +547,16 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             },
         ))
     }
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         let stepping = self
             .dram
             .trained_stepping()
             .ok_or(ServiceError::NotInitialized)?;
         self.post_dram_pcie(stepping)
     }
-    fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         let stepping = self
             .dram
             .trained_stepping()
@@ -551,19 +565,21 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.post_dram_iommu(stepping);
         Ok(())
     }
-    fn set_boot_path(&mut self, boot_path: crate::BootPath) {
+
+    pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
         self.boot_path = boot_path;
     }
-    fn set_bootstrap_windows(
+
+    pub fn set_bootstrap_windows(
         &mut self,
-        postcar: (u64, u64),
-        mainstage: (u64, u64),
+        postcar: core::ops::Range<u64>,
+        mainstage: core::ops::Range<u64>,
     ) -> Result<(), ServiceError> {
         self.bootstrap_windows = None;
-        let windows = [postcar, mainstage].map(|(base, end)| -> Result<_, ServiceError> {
+        let windows = [postcar, mainstage].map(|window| -> Result<_, ServiceError> {
             Ok((
-                u32::try_from(base).map_err(|_| ServiceError::HardwareError)?,
-                u32::try_from(end).map_err(|_| ServiceError::HardwareError)?,
+                u32::try_from(window.start).map_err(|_| ServiceError::HardwareError)?,
+                u32::try_from(window.end).map_err(|_| ServiceError::HardwareError)?,
             ))
         });
         let windows = [windows[0]?, windows[1]?];
@@ -571,7 +587,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.bootstrap_windows = Some(windows);
         Ok(())
     }
-    fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+
+    pub fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(state);
     }
 }
@@ -1020,19 +1037,19 @@ mod tests {
         assert!(driver.bootstrap_windows.is_none());
         assert!(
             driver
-                .set_bootstrap_windows((16 << 20, 16 << 20), (64 << 20, 80 << 20))
+                .set_bootstrap_windows(16 << 20..16 << 20, 64 << 20..80 << 20)
                 .is_err()
         );
         assert!(driver.bootstrap_windows.is_none());
         assert!(
             driver
-                .set_bootstrap_windows((1u64 << 32, (1u64 << 32) + 4096), (64 << 20, 80 << 20))
+                .set_bootstrap_windows(1u64 << 32..(1u64 << 32) + 4096, 64 << 20..80 << 20)
                 .is_err()
         );
         assert!(driver.bootstrap_windows.is_none());
         assert!(
             driver
-                .set_bootstrap_windows((16 << 20, 17 << 20), (64 << 20, 80 << 20))
+                .set_bootstrap_windows(16 << 20..17 << 20, 64 << 20..80 << 20)
                 .is_ok()
         );
         driver.set_boot_path(crate::BootPath::S3Resume);

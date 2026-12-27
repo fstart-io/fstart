@@ -438,6 +438,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
             (crate::host_bridge::forwarded(self.low_dram_end, None).into_iter()).chain(chipset),
         )
     }
+
     type Options = crate::igd::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] =
         &[crate::igd::options::uma(UMA_SIZES)];
@@ -491,8 +492,10 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         self.enable_ecam();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+impl IntelIronlake {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.early_initialization();
         // The mainstage repeats early init after the bootblock trained.
@@ -500,7 +503,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         Ok(())
     }
 
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.setup_bars();
         // Preserve bootblock's DEVEN selection (e.g. Lenovo hybrid graphics).
@@ -508,16 +511,11 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         Ok(())
     }
 
-    fn set_boot_path(&mut self, boot_path: crate::BootPath) {
+    pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
         self.boot_path = boot_path;
     }
 
-    fn supports_s3_replay(&self) -> bool {
-        // Replays coreboot's saved training on resume; not hardware-validated.
-        true
-    }
-
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         let hb = self.hostbridge();
         Some(crate::generic::training::identity(
             b"ironlake-raminit-v1",
@@ -534,7 +532,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         ))
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.read_memory_map()?;
         self.dram_ready = true;
@@ -543,7 +541,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
     }
 
     /// coreboot `ironlake_init()`: hide PEG10 and the IGD per devicetree.
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         let hb = self.hostbridge();
         let mut deven = hb.deven.extract();
         if !self.config.peg {
@@ -559,7 +557,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
     }
 
     /// coreboot `northbridge_init()`: clear DMI errors, DMI link tuning.
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         const DMIUESTS: u32 = 0x1c4;
         const DMICESTS: u32 = 0x1d0;
         const DMILLTC: u32 = 0x238;
@@ -573,7 +571,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         Ok(())
     }
 
-    fn post_verify_init(
+    pub fn post_verify_init(
         &mut self,
         opregion: crate::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -581,7 +579,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         Ok(())
     }
 
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.read_memory_map()?;
         self.dram_ready = true;
@@ -589,11 +587,11 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 
-    fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+    pub fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         let _ = state;
         self.low_dram_end = self.read_memory_map().ok().map(|map| u64::from(map.tolud));
     }

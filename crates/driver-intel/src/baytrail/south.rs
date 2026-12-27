@@ -175,14 +175,12 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
 
     type Config = SouthConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::Lint0;
 
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
-
     fn board_options(_config: &Self::Config) -> Self::Options {}
-
     fn options(&self) -> Self::Options {}
-
     fn set_options(&mut self, _options: Self::Options) {}
 
     fn new_from_config(config: &'static Self::Config) -> Result<Self, ServiceError> {
@@ -200,29 +198,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        lpc::program_bases(&GlobalEcam);
-        lpc::tco_disable();
-        if self.config.com1 {
-            lpc::enable_com1(&GlobalEcam);
-        }
-        lpc::spi_init();
-        Ok(())
-    }
-
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        if self.smbus.is_none() {
-            let (dev, func) = Function::Smbus.devfn();
-            self.smbus = Some(I801SmBus::enable_on_i801(
-                fstart_pci::devfn(dev, func),
-                SMBUS_BASE,
-            ));
-            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_CLK, 1);
-            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_DATA, 1);
-        }
-        Ok(())
-    }
-
     fn fixed_pci_bars(&self) -> PciFixedBars {
         let mut bars = PciFixedBars::new();
         let (dev, func) = Function::Smbus.devfn();
@@ -238,14 +213,43 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         bars
     }
 
-    fn training_identity(&self) -> Option<[u8; 5]> {
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+}
+
+impl BaytrailSouth {
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+        lpc::program_bases(&GlobalEcam);
+        lpc::tco_disable();
+        if self.config.com1 {
+            lpc::enable_com1(&GlobalEcam);
+        }
+        lpc::spi_init();
+        Ok(())
+    }
+
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+        if self.smbus.is_none() {
+            let (dev, func) = Function::Smbus.devfn();
+            self.smbus = Some(I801SmBus::enable_on_i801(
+                fstart_pci::devfn(dev, func),
+                SMBUS_BASE,
+            ));
+            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_CLK, 1);
+            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_DATA, 1);
+        }
+        Ok(())
+    }
+
+    pub fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: ECAM is live once pre_console_init has run.
         Some(crate::southbridge::lpc::training_identity(unsafe {
             lpc::device().regs()
         }))
     }
 
-    fn detect_s3_resume(&self) -> bool {
+    pub fn detect_s3_resume(&self) -> bool {
         let ps = PowerState::read();
         fstart_log::debug!(
             "baytrail: pm1_sts {:#06x} pm1_en {:#06x} pm1_cnt {:#010x}",
@@ -274,19 +278,15 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         false
     }
 
-    fn set_s3_enabled(&mut self, enabled: bool) {
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
 
-    fn set_resume(&mut self, resume: bool) {
+    pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
-    }
-
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         devices::modphy::init(&iosf);
@@ -310,7 +310,7 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         self.sc_init();
@@ -333,7 +333,7 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         fstart_log::debug!("baytrail: perf/power settings");
@@ -348,7 +348,7 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    fn system_reset(&self, hard: bool) -> ! {
+    pub fn system_reset(&self, hard: bool) -> ! {
         pmc::regs()
             .etr
             .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);

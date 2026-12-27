@@ -1276,36 +1276,38 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
         self.enable_ecam();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+impl IntelI945 {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         self.early_initialization();
         fstart_log::info!("intel-i945: early init complete");
         Ok(())
     }
 
-    fn detect_warm_reset(&self) -> bool {
+    pub fn detect_warm_reset(&self) -> bool {
         self.mchbar().read16(mchbar::SSKPD) == 0xcafe
     }
 
-    fn set_boot_path(&mut self, boot_path: crate::BootPath) {
+    pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
         self.boot_path = boot_path;
     }
 
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.late_initialization();
         Ok(())
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         Ok(())
     }
 
-    fn post_verify_init(
+    pub fn post_verify_init(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -1325,11 +1327,11 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 
-    fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
+    pub fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(e820);
     }
 }

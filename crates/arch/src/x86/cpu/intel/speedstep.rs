@@ -79,7 +79,8 @@ pub type PStates = Vec<PState, 8>;
 // Set by the BSP before AP initialization; AML and EMTTM consume one policy.
 static UNDERVOLT_STEPS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
-/// Select a voltage reduction in 12.5 mV VID steps (0..=12), before starting APs.
+/// Select a voltage reduction in 12.5 mV VID steps (0..=12), before the setup of the
+/// CPUs.
 /// Defaults to stock voltage. Excessive undervolting can cause instability.
 pub fn set_undervolt_steps(steps: u8) {
     UNDERVOLT_STEPS.store(steps.min(12), core::sync::atomic::Ordering::Relaxed);
