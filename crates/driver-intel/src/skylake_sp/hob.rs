@@ -150,6 +150,49 @@ pub fn devices(data: &[u8], slots: usize) -> Option<Vec<MemoryDevice>> {
     Some(devices.collect())
 }
 
+/// The DRAM behind one of a socket's memory controllers, in units of 64 MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControllerMemory {
+    pub socket: u8,
+    pub controller: u8,
+    pub size: u32,
+    /// By channel and slot.
+    modules: [[bool; SLOTS]; CHANNELS / 2],
+}
+
+impl ControllerMemory {
+    /// The channels with modules, and which slots have one.
+    pub fn populated(&self) -> impl Iterator<Item = (u8, [bool; SLOTS])> {
+        (0..)
+            .zip(self.modules)
+            .filter(|(_, slots)| slots.contains(&true))
+    }
+}
+
+/// The first three channels of a socket are on its first controller. `None`
+/// when the block is truncated.
+pub fn controllers(data: &[u8]) -> Option<[ControllerMemory; SOCKETS * 2]> {
+    let (map, _) = Map::ref_from_prefix(data).ok()?;
+    Some(core::array::from_fn(|index| {
+        let (socket, controller) = (index / 2, index % 2);
+        let channels = &map.sockets[socket]
+            .channels
+            .as_chunks::<{ CHANNELS / 2 }>()
+            .0[controller];
+        ControllerMemory {
+            socket: socket as u8,
+            controller: controller as u8,
+            modules: channels
+                .each_ref()
+                .map(|channel| channel.dimms.each_ref().map(|dimm| dimm.present != 0)),
+            size: (channels.iter().flat_map(|channel| &channel.dimms))
+                .filter(|dimm| dimm.present != 0)
+                .map(|dimm| u32::from(dimm.size.get()))
+                .sum(),
+        }
+    }))
+}
+
 /// `None` when the block is truncated, or lists no DRAM or more than
 /// fits.
 pub fn parse(data: &[u8]) -> Option<SystemMemory> {
