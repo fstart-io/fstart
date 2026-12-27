@@ -139,7 +139,7 @@ fn program_subsystem_ids() {
     for (device, function, subsystem) in [
         (0x00, 0, 0x20b1),
         (0x01, 0, 0x20b2),
-        (0x19, 0, 0x20b9),
+        (0x19, 0, if crate::IS_R61 { 0x20ba } else { 0x20b9 }),
         (0x1a, 0, 0x20aa),
         (0x1a, 1, 0x20aa),
         (0x1a, 7, 0x20ab),
@@ -161,6 +161,12 @@ fn program_subsystem_ids() {
         let pci = fstart_pci::EcamDevice::new(0, device, function);
         if pci.is_present() {
             let _ = pci.set_subsystem((subsystem << 16) | 0x17aa);
+        }
+    }
+    if crate::IS_R61 {
+        let lpc = fstart_pci::EcamDevice::new(0, 0x1f, 0);
+        if lpc.is_present() {
+            let _ = lpc.set_subsystem((0x20a5 << 16) | 0x17aa);
         }
     }
 }

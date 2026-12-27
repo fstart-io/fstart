@@ -1,14 +1,17 @@
-# Lenovo ThinkPad T61 / T61p
+# Lenovo ThinkPad T61 / T61p / R61
 
-Experimental GM965/ICH8M-E board support. **Not hardware validated.**
+Experimental GM965/ICH8M-E (T61/T61p) and GM965/ICH8M (R61) board support. **Not hardware validated.**
 Socket P selects the existing Merom or Penryn CPU driver at runtime. PEG display
 probing selects a discrete GPU when present; otherwise the integrated GMA is
-used. The laptop Ultrabay, Mini Dock serial port, H8/PMH7, audio, SATA ports 0/2,
-PCIe ports 1–5, identity EEPROM and Ricoh SD policy are wired in board code.
+used. The laptop Ultrabay, Mini Dock serial port, H8/PMH7, audio, SATA ports 0/2
+(port 0 on R61), PCIe ports 1–5, identity EEPROM and Ricoh SD policy are wired
+in board code.
 
 ```sh
 cargo fbuild assemble --board lenovo-t61 --release --payload halt
+cargo fbuild assemble --board lenovo-r61 --release --payload halt
 cargo fbuild test-library --board lenovo-t61
+cargo fbuild test-library --board lenovo-r61
 ```
 
 ## NVIDIA display
@@ -56,7 +59,7 @@ not a guaranteed operating point. Restore the option to zero to disable it.
 
 ## Flash precautions
 
-The factory 4 MiB layout differs from the X61:
+The factory T61 4 MiB layout differs from the X61:
 
 ```
 00000000:00000fff descriptor
@@ -65,8 +68,17 @@ The factory 4 MiB layout differs from the X61:
 00280000:003fffff BIOS
 ```
 
-Preserve the original descriptor, ME and GbE regions, and keep verified backups.
-Only write the BIOS region (`0x280000..0x400000`) of an assembled full image.
+The factory R61 2 MiB layout disables ME via descriptor strap and has no ME region:
+
+```
+00000000:00000fff descriptor
+0007e000:0007ffff GbE
+00080000:001fffff BIOS
+```
+
+Preserve the original descriptor, ME (T61) and GbE regions, and keep verified
+backups. Only write the BIOS region (`0x280000..0x400000` on T61,
+`0x080000..0x200000` on R61) of an assembled full image.
 The configured SPI VSCC is `0x2005` for a W25X32: 4 KiB erase opcode `0x20`.
 **Check the fitted flash first.** SST parts require `0x2009` instead; change the
 board's `.spi_vscc(...)` value before building for them.
