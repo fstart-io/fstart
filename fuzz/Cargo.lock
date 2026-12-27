@@ -22,6 +22,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "acpi_tables"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce821f856a3eb1d033287f2dcfcdf94276d7895dd5bdd8ca45ae17e7d33d4dd9"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -384,6 +393,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-acpi"
+version = "0.1.0"
+dependencies = [
+ "acpi_tables",
+ "fstart-acpi-macros",
+ "fstart-arch",
+ "fstart-core",
+ "tock-registers",
+ "zerocopy",
+]
+
+[[package]]
+name = "fstart-acpi-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "fstart-amdfw-format"
 version = "0.1.0"
 dependencies = [
@@ -458,11 +488,14 @@ name = "fstart-driver-amd"
 version = "0.1.0"
 dependencies = [
  "embedded-hal",
+ "fstart-acpi",
  "fstart-amdfw-format",
  "fstart-arch",
  "fstart-core",
  "fstart-driver-hda",
  "fstart-driver-i2c",
+ "fstart-driver-spd",
+ "fstart-driver-tpm",
  "fstart-log",
  "fstart-options",
  "fstart-pci",
@@ -471,6 +504,7 @@ dependencies = [
  "tock-registers",
  "ufmt",
  "zerocopy",
+ "zeroize",
 ]
 
 [[package]]
@@ -489,6 +523,26 @@ name = "fstart-driver-i2c"
 version = "0.1.0"
 dependencies = [
  "crabefi-hw",
+]
+
+[[package]]
+name = "fstart-driver-spd"
+version = "0.1.0"
+dependencies = [
+ "fstart-core",
+ "tock-registers",
+ "ufmt",
+]
+
+[[package]]
+name = "fstart-driver-tpm"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal",
+ "fstart-core",
+ "tock-registers",
+ "zerocopy",
+ "zeroize",
 ]
 
 [[package]]

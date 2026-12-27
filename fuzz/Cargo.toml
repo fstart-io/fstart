@@ -16,7 +16,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 fstart-amdfw-format = { path = "../crates/amdfw-format" }
 fstart-core = { path = "../crates/core" }
-fstart-driver-amd = { path = "../crates/driver-amd" }
+fstart-driver-amd = { path = "../crates/driver-amd", features = ["smbios"] }
 fstart-fdt = { path = "../crates/fdt" }
 fstart-ffs = { path = "../crates/ffs" }
 fstart-image-build = { path = "../crates/image-build" }
@@ -33,6 +33,13 @@ bench = false
 [[bin]]
 name = "apcb"
 path = "fuzz_targets/apcb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apob"
+path = "fuzz_targets/apob.rs"
 test = false
 doc = false
 bench = false
@@ -68,6 +75,13 @@ bench = false
 [[bin]]
 name = "prolog_config"
 path = "fuzz_targets/prolog_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "psp_p2c"
+path = "fuzz_targets/psp_p2c.rs"
 test = false
 doc = false
 bench = false
