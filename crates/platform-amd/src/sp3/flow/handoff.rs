@@ -150,12 +150,11 @@ pub(crate) fn acpi(
         crate::sp3::silicon::Generation::Naples => Vec::new(),
         _ => acpi::apei::abl_errors(&ctx.soc.apob, fstart_driver_amd::apob::event::DimmBits::SSP),
     };
-    let soc = crate::sp3::acpi::of(crate::sp3::silicon::Generation::of(ctx.soc.generation));
     const ACPI_SIZE: usize = 0x4_0000;
     let storage = crate::memory::dma_alloc(ACPI_SIZE, 0x1000).or_halt("DMA allocation");
     acpi::install(
         &acpi::Soc {
-            soc,
+            soc: crate::sp3::acpi::of(crate::sp3::silicon::Generation::of(ctx.soc.generation)),
             pci: ctx.soc.pci_root,
             cpus: &cpus,
             fch_ioapic_id: fch_ioapic_id(ctx.soc.generation),

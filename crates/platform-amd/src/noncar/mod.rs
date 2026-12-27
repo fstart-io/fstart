@@ -165,7 +165,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
                 .flatten(),
             server: S::SERVER,
         };
-        let (ffs, update) = crate::slots::mount(&source, board, &e820, timer)?;
+        let ffs = crate::slots::mount(&source, board, &e820, timer)?;
         let nvram = S::NVRAM.map(|region| {
             // SAFETY: the SoC reserves this read-only view of boot flash.
             unsafe { region.as_slice() }
@@ -192,7 +192,6 @@ impl<S: DieSoc> crate::flow::Soc for S {
             ffs: ffs.base..ffs.end(),
             nvram,
             options,
-            update,
             flow: (),
         })
     }
@@ -293,7 +292,9 @@ impl<S: DieSoc> crate::flow::Soc for S {
         _options: &fstart_options::Report,
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
+        if let Some(nvram) = S::NVRAM {
+            let ffs = handoff.description.firmware;
+            let ffs = Region::new(ffs.base, ffs.size);
             // SAFETY: BSP only, running from DRAM; `S::NVRAM` and `S::LAYOUT.ffs`
             // are the board's mapped flash regions within `S::LAYOUT.flash.base`,
             // and launch hands exclusive SPI100 ownership to CrabEFI.

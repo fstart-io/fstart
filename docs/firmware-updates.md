@@ -6,63 +6,52 @@ anti-rollback protection.
 
 ## One mechanism for every x86-64 board
 
-Every x86-64 board, Intel, AMD or QEMU, boots and updates RO/A/B the same way.
-The user picks `--option layout=plain`, `ro-a` or `ro-a-b`. The build refuses a
-layout that does not fit.
+Every x86-64 board, Intel, AMD or QEMU, boots RO/A/B the same way. The user
+picks `--option layout=plain`, `ro-a` or `ro-a-b`. The build refuses a layout
+that does not fit.
 
 ```text
 RO starts -> slot::ro::resolve: scan the journal, authenticate, debit a trial
           -> enter the slot's copy of the same first stage, or go on in RO
           -> DRAM init (Intel), later stages and payload from that slot's FFS
-          -> store what the OS left in RAM -> apply a capsule -> lock -> OS
 ```
 
 ### Shared, one copy each
 
 | What | Where |
 |---|---|
-| Where state, A, B and RO are | `image_build::x86_flash::compute_slot_layout` |
-| Journal, trials, authentication, fallback, repair | `fstart_stage::slot`, entered through `slot::ro::resolve` |
-| Entry: copy to RAM and jump, or map in place | `fstart_arch::x86::boot::prolog` |
-| Capsule check, slot writer, confirmation, lock point | `fstart_payload::SlotFlash` |
+| Where the state, A, B and RO are | `image_build::x86_flash::compute_slot_layout` |
+| The record of it RO reads | `fstart_core::ffs::slots::SlotGeometry` |
+| Journal, trials, authentication, fallback | `fstart_stage::slot`, entered through `slot::ro::resolve` |
+| The choice for a stage at the reset vector | `fstart_stage::slot::prolog::select` |
+| Entry: map in place, or copy to RAM and jump | `fstart_arch::x86::boot::prolog` |
 
-**A chipset supplies** its flash driver, the lock and its read-back, what its
-resets keep (`OsReset`), and which entry it uses.
-
-**A board supplies** facts: flash size, regions, addresses, and whether the
-updater was measured on it. No board has slot code, a slot binary or a feature.
+A chipset supplies its flash driver and which entry it uses. A board supplies
+facts: flash size, regions and addresses. No board has slot code, a slot binary
+or a feature.
 
 ### Differences the hardware forces
 
 | Difference | Fact |
 |---|---|
 | Intel maps the slot, AMD copies it | Intel selects before DRAM exists, and cache-as-RAM is too small for the stage. The PSP starts x86 with DRAM up. |
-| The Intel body is linked between 4 and 6 GiB | Nothing is mapped there before DRAM init, and cache-as-RAM is within the 2 GiB a relative reference reaches. |
+| The Intel body is linked at 5 GiB | Nothing is mapped there before DRAM init, and cache-as-RAM is within the 2 GiB a relative reference reaches. |
 | Intel keeps the slot's page tables in cache-as-RAM | A page walk must not read the flash while the journal is being programmed. |
-| Intel leaves the settings store out of the lock, AMD cannot | PR0 to PR4 lock ranges. The SPI100 block refuses opcodes for the whole part. |
 
-### What the resets keep
+### Updates come second
 
-A capsule request waits in RAM across the OS's reboot, and the lock must be off
-before anything can be installed. The shared flow asks the chipset one question
-(`OsReset`): is there a reset that keeps the RAM and ends the lock?
+Only q35 has updates today. On every other board a slot layout boots its slots
+and nothing more: no updater, and the flash is not locked.
 
-| Answer | Chipsets | The boot after it |
-|---|---|---|
-| Yes | Picasso; Turin with `DramSurvivesWarmReset` and the self-refresh request | applies the capsule |
-| No, the reset that keeps the RAM keeps the lock too | Bay Trail, Rome, Milan | stores the variables, does a full reset, then applies the capsule |
-| Not measured | every other one | no request from the OS, no updater, no lock |
+Decided on 2026-12-27: a signed capsule file on the ESP starts an update, without
+`OsIndications`. A plain full reset is then enough on every board. Resets that
+keep the RAM and the replay of variables are not part of the update path. An SMM
+writer is only an option for saving the OS's settings, on chips whose flash lock
+covers the settings store.
 
-In the second row the settings store has to be written while the lock holds. On
-Intel it is outside the locked ranges. On SP3 only SMM can write it, and only
-there is the SMM writer linked.
-
-SP3 has no better reset (measured on 2026-12-27, S8030 and Ethanol-X): CF9 = 6
-and 0Eh lose the RAM. `DramSurvivesWarmReset` is not in the APCB or ABL of any
-SP3 image we have, and setting it changes nothing while ECC is on.
-
-The full reset is the chipset's too (`SlotFlash::full_reset`): CF9 = 6 hangs the
-Ethanol-X, 0Eh works on both SP3 boards.
+S3 pinning and the trial watchdog, described below, are not implemented. The
+board's name sets the image family and the ESRT GUID: renaming a board breaks
+its updates.
 
 ## What runs today
 
@@ -228,7 +217,7 @@ fstart already has the core primitives in `crates/core/src/ffs` and
 - `TrustBlock` (`crates/core/src/ffs/trust.rs`) in RO replaces coreboot's GBB:
   it holds `image_family`, `minimum_security_version`, and up to 4 ECDSA P-384
   `VerificationKey`s.
-- `Root` (`crates/ffs/src/root.rs`, 544 bytes, `FSTARTBR`) replaces coreboot's
+- `Root` (`crates/ffs/src/root.rs`, 704 bytes, `FSTARTBR`) replaces coreboot's
   `VBLOCK` + CBFS metadata hash: it is ECDSA P-384-signed and pins
   `security_version`, `image_family`, `key_id`, `BootstrapDescriptor`s, and
   `DirectoryRef` (SHA-256 of the `FSMZ` directory).
@@ -265,8 +254,8 @@ the RO-produced blocks that a fielded RO image can carry.
 
 | Block | Location | Magic / version | Written by | Read by |
 |---|---|---|---|---|
-| `PrologConfig` | `crates/core/src/prolog.rs` | `b"FSTPROLG"`, `PROLOG_CONFIG_VERSION` (`1`) | Image assembly into RO `.prolog.config` | RO prolog assembly, RO body, and every RW slot body |
-| `ActiveSlotHandoff` | `crates/stage/src/slot/mod.rs` | `b"FSSH"`, `HANDOFF_VERSION` (`1`) | RO selector into reserved handoff RAM | Selected RW slot body and downstream stages |
+| `PrologConfig` | `crates/core/src/prolog.rs` | `b"FSTPROLG"`, `PROLOG_CONFIG_VERSION` (`2`) | Image assembly into RO `.prolog.config` | RO prolog assembly, RO body, and every RW slot body |
+| `ActiveSlotHandoff` | `crates/stage/src/slot/mod.rs` | `b"FSSH"`, `HANDOFF_VERSION` (`2`) | RO selector into reserved handoff RAM | Selected RW slot body and downstream stages |
 
 Breaking either layout in place bricks field updates from older RO builds. To
 evolve either block, consume zeroed reserved bytes in a backward-compatible way
@@ -414,7 +403,7 @@ Reserve **two 4 KiB erase-aligned NOR flash sectors** (`SLOT_STATE_0` and
        boot the fallback.
    - **`Installing` / `Recovery`**: boot RO recovery (RO/A) or `fallback_slot`
      (RO/A/B, since the previous slot is untouched).
-6. Authenticate the selected slot's 544-byte `Root` against `TrustBlock` and
+6. Authenticate the selected slot's 704-byte `Root` against `TrustBlock` and
    `effective_floor`, stream-verify the pre-RAM `BootstrapDescriptor` into the
    fixed CAR/SRAM load address (never loading the full directory or whole slot
    into CAR), and hand off slot bounds + authenticated `Root` digest to RW.

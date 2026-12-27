@@ -21,7 +21,6 @@ pub const PART_SIZE: u32 = 32 << 20;
 /// APOB.
 pub const SLOT_RAM: SlotRam = SlotRam {
     workspace: SlotRam::WORKSPACE,
-    variables: Region::new(0x75b0_0000, 0x2_0000),
     pages: 0x75b2_0000,
 };
 

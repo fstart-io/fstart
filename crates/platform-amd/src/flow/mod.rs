@@ -49,15 +49,6 @@ use fstart_driver_amd::apob::Apob;
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 pub type Peripherals = alloc::vec::Vec<fstart_payload::crabefi::peripheral::Peripheral>;
 
-/// Rome's CPU-only reset (CF9h = 4) for the runtime service of a plain flash.
-#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
-pub(crate) const RUNTIME_RESET: fstart_payload::crabefi::RuntimeResetConfig =
-    fstart_payload::crabefi::RuntimeResetConfig {
-        mechanism: fstart_payload::crabefi::reset_mechanism::X86_CF9_INIT,
-        reserved: 0,
-        io_or_mmio_base: 0xcf9,
-    };
-
 /// The fixed-address devices a SoC reports, shared by ACPI and payload
 /// discovery.
 pub type Devices = heapless::Vec<fstart_core::acpi::AcpiGenericDevice, 16>;
@@ -80,10 +71,6 @@ pub struct Mapped<S: Soc> {
     pub nvram: Option<&'static [u8]>,
     /// The outcome of every option knob the SoC resolved.
     pub options: fstart_options::Report,
-    /// The slots to update, if this boot locks the flash. This alone decides
-    /// on the update writer with its lock, the APs' park and the OS's reset.
-    #[cfg(all(feature = "bundle", target_os = "none"))]
-    pub update: Option<crate::slots::Update>,
     pub flow: S::Flow,
 }
 

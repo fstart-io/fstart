@@ -358,7 +358,6 @@ impl crate::flow::Soc for Phoenix {
             ffs: ffs.base..ffs.end(),
             nvram: Some(nvram),
             options,
-            update: None,
             flow: Booted {
                 media,
                 ffs,

@@ -33,7 +33,6 @@ pub const LAYOUT: Layout = Layout {
     store: None,
     slots: Some(SlotRam {
         workspace: SlotRam::WORKSPACE,
-        variables: Region::new(0x09e0_0000, 0x2_0000),
         pages: 0x09e2_0000,
     }),
     image: IMAGE,

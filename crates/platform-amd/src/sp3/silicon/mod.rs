@@ -23,14 +23,6 @@ pub enum Generation {
 }
 
 impl Generation {
-    pub const fn soc(self) -> crate::board::SocId {
-        match self {
-            Self::Naples => crate::board::SocId::Naples,
-            Self::Rome => crate::board::SocId::Rome,
-            Self::Milan => crate::board::SocId::Milan,
-        }
-    }
-
     /// The FCH generation of the sleep path.
     pub const fn fch(self) -> fstart_driver_amd::fch::sx::Version {
         use fstart_driver_amd::fch::sx::Version;

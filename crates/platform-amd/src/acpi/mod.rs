@@ -202,9 +202,6 @@ pub struct Board {
     pub sb_aml: Vec<u8>,
     /// Standalone tables (SPCR, ...).
     pub tables: Vec<Vec<u8>>,
-    /// The OS's reset, if not the SoC's. The flow sets it on a boot that
-    /// locks the flash.
-    pub reset_reg: Option<fstart_acpi::platform::ResetReg>,
 }
 
 /// Everything the tables are built from.

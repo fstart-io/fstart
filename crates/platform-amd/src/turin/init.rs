@@ -932,7 +932,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
                 .flatten(),
             server: true,
         };
-        let (ffs, update) = crate::slots::mount(&source, board, &e820, timer)?;
+        let ffs = crate::slots::mount(&source, board, &e820, timer)?;
         if apob::mem::apcb_boot_info(&apob)
             .and_then(|i| i.recovery())
             .unwrap_or(false)
@@ -948,7 +948,6 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
             ffs: ffs.base..ffs.end(),
             nvram: None,
             options: fstart_options::Report::new(),
-            update,
             flow: (),
         })
     }

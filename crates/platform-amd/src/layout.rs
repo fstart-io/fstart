@@ -55,10 +55,7 @@ pub struct SlotRam {
     /// Where RO decodes the stage of a slot. It may take the heap, which RO
     /// checks nothing has used yet.
     pub workspace: Region,
-    /// Where the variables the OS writes wait for the boot after its reset.
-    pub variables: Region,
-    /// The [`SlotRam::handoff`], [`SlotRam::trampoline`] and
-    /// [`SlotRam::store_request`] pages, in this order. Firmware in the field
+    /// The [`SlotRam::handoff`] and [`SlotRam::trampoline`] pages, in this order. Firmware in the field
     /// shares them with a newer slot, so they must not move.
     pub pages: u64,
 }
@@ -82,13 +79,6 @@ impl SlotRam {
     /// The code that copies that stage over RO's own.
     pub const fn trampoline(&self) -> Region {
         self.page(1)
-    }
-
-    /// The request to the SMM handler to write the settings store: at a fixed
-    /// address, because the handler outlives a CPU-only reset into another
-    /// image.
-    pub const fn store_request(&self) -> Region {
-        self.page(2)
     }
 }
 
@@ -168,18 +158,13 @@ impl Layout {
             assert!(!store.overlaps(&self.heap) && !store.overlaps(&self.data));
         }
         if let Some(slots) = self.slots {
-            let pages = Region::new(slots.pages, 3 * SlotRam::PAGE);
+            let pages = Region::new(slots.pages, 2 * SlotRam::PAGE);
             assert!(slots.pages.is_multiple_of(SlotRam::PAGE));
             assert!(
                 !slots.workspace.overlaps(&self.early)
                     || (slots.workspace.base >= self.data.end()
                         && slots.workspace.end() <= self.heap.end())
             );
-            assert!(slots.variables.base >= self.heap.end());
-            assert!(!slots.variables.overlaps(&self.stack) && !slots.variables.overlaps(&pages));
-            // One uncached MTRR covers it.
-            assert!(slots.variables.size.is_power_of_two());
-            assert!(slots.variables.base.is_multiple_of(slots.variables.size));
             assert!(pages.base >= self.heap.end() && !pages.overlaps(&self.stack));
             assert!(self.below_image().contains(&pages));
             if let Some(store) = self.store {

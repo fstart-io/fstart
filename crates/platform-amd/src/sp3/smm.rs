@@ -11,8 +11,7 @@
 //! (`crate::smm::psp`: SmmInfo on [`crate::smm::sw::PSP_SMM_INFO`], the P2C
 //! answers), Rome's EINJ and the machine-check handler every SoC with
 //! PFEH shares ([`crate::smm::ras`], per the board's [`Policy`], with
-//! [`enter_cpu`] and the board's BMC hook), and writes the settings store of
-//! a locked flash (`crate::smm::store`, if [`Sp3::store`] says so). There is no DXE or UEFI
+//! [`enter_cpu`] and the board's BMC hook). There is no DXE or UEFI
 //! dependency.
 //!
 //! The image is built by the host plan's `smm` unit from the board crate
@@ -37,8 +36,6 @@ pub struct Sp3 {
     pub usb_buses: [u8; 8],
     pub usb_bus_count: u8,
     pub generation: Generation,
-    /// Rome's, on a boot that locks the flash.
-    pub store: Option<crate::smm::SettingsStore>,
 }
 
 /// Endpoints and owned cache-line targets, frozen by the normal installer.
@@ -129,9 +126,6 @@ mod einj;
 
 #[cfg(feature = "smm")]
 mod handler {
-    use core::marker::PhantomData;
-
-    use crate::board::Board;
     use crate::smm::ras::{self, Delivery, Event};
     use crate::smm::{Ecam, SmmConfig, SmmFch, psp as smm_psp, sw};
     use crate::sp3::silicon::Generation;
@@ -160,11 +154,8 @@ mod handler {
     /// board's BMC through `bmc`), the FCH's sources ([`crate::smm`]), the
     /// SMI commands of the PSP's SMM info and EINJ, and the USB and PSP
     /// SMIs.
-    ///
-    /// Only the handler of a board with a SoC that updates its slots can write
-    /// the settings.
     #[inline(always)]
-    pub fn handle<B: Board>(
+    pub fn handle(
         ctx: &mut SmmContext<'_>,
         config: &SmmConfig<Sp3>,
         policy: &Policy,
@@ -173,13 +164,11 @@ mod handler {
         crate::smm::with(config, |fch, smu| {
             let first = ctx.first_owner();
             ras::own(&policy.ras, fch.acpi(), first, || ctx.cpus_held(), bmc);
-            let handler = Handler::<B> {
+            let handler = Handler {
                 fch,
                 smu,
                 config,
                 policy,
-                ctx: &*ctx,
-                board: PhantomData,
             };
             smi::dispatch(
                 fch.acpi(),
@@ -193,31 +182,14 @@ mod handler {
         });
     }
 
-    struct Handler<'a, B> {
+    struct Handler<'a> {
         fch: &'a SmmFch,
         smu: Option<&'a Smu<Ecam, Tsc>>,
         config: &'a SmmConfig<Sp3>,
         policy: &'a Policy,
-        ctx: &'a SmmContext<'a>,
-        board: PhantomData<B>,
     }
 
-    impl<B: Board> Handler<'_, B> {
-        /// A constant, so that other boards' handlers have no writer.
-        const WRITES_STORE: bool = {
-            let (mut any, mut i) = (false, 0);
-            while i < B::UPDATES.len() {
-                any |= matches!(
-                    B::UPDATES[i].os_reset(),
-                    Some(crate::board::OsReset::KeepsLock)
-                );
-                i += 1;
-            }
-            any
-        };
-    }
-
-    impl<B: Board> smi::Handler for Handler<'_, B> {
+    impl smi::Handler for Handler<'_> {
         fn command(&self, command: u8) {
             let (config, timer) = (self.config, &self.fch.timer);
             let fch = &config.fch;
@@ -226,14 +198,6 @@ mod handler {
                     sx::acpi_mode(self.fch, &fch.ports, command == fch.acpi_enable)
                 }
                 sw::PSP_SMM_INFO => smm_info(config, timer, self.policy.memory_einj),
-                sw::STORE => {
-                    if Self::WRITES_STORE
-                        && let Some(store) = &config.soc.store
-                    {
-                        // SAFETY: the installer's, in locked SMRAM.
-                        unsafe { crate::smm::store::serve(self.ctx, store, *timer) }
-                    }
-                }
                 crate::sp3::einj::SW_BEGIN
                 | crate::sp3::einj::SW_END
                 | crate::sp3::einj::SW_EXECUTE => {

@@ -17,7 +17,7 @@ use tock_registers::interfaces::Readable;
 
 use crate::layout::Region;
 use crate::memory;
-use crate::slots::{self, Update};
+use crate::slots;
 use crate::sp3::layout::{self, LAYOUT};
 
 pub(crate) mod handoff;
@@ -97,8 +97,6 @@ pub(crate) struct Flash {
     pub nvram: Option<&'static [u8]>,
     /// The signed root of the slot this boot runs from, if it runs from one.
     pub slot_root: Option<[u8; fstart_core::ffs::ROOT_SIZE]>,
-    /// As [`crate::flow::Soc::update`].
-    pub update: Option<Update>,
 }
 
 /// The SPI flash as this boot sees it (`fch::rom3`): the EFS view (the
@@ -110,7 +108,6 @@ pub(crate) fn flash(
     fch: &PrimaryFch,
     generation: Generation,
     timer: fstart_driver_amd::ccx::tsc::Tsc,
-    updates: Option<crate::board::Updates>,
 ) -> Flash {
     let anchor = slots::anchor(&LAYOUT).unwrap_or_else(|what| fail(what));
     let page = rom3::rom_page(fch);
@@ -160,7 +157,7 @@ pub(crate) fn flash(
     let mut slot_root = None;
     // ROM2 shows the slots if it shows the lower half.
     let rom = (page == 0).then_some(layout::ROM2);
-    let booted = slots::resolve("sp3 ro", &anchor, &LAYOUT, rom, timer, ffs, updates)
+    let booted = slots::resolve("sp3 ro", &anchor, &LAYOUT, rom, timer, ffs)
         .unwrap_or_else(|what| fail(what));
     if let Some(booted) = &booted {
         fstart_log::info!("sp3: running from {}", booted.region.label());
@@ -179,7 +176,6 @@ pub(crate) fn flash(
         size: anchor.flash_size.get(),
         nvram,
         slot_root,
-        update: booted.and_then(|booted| booted.update),
     }
 }
 

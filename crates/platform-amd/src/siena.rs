@@ -39,7 +39,6 @@ pub const LAYOUT: Layout = Layout {
     store: None,
     slots: Some(SlotRam {
         workspace: SlotRam::WORKSPACE,
-        variables: DEFERRED_BUFFER,
         pages: DEFERRED_BUFFER.end(),
     }),
     image: IMAGE,

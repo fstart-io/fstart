@@ -195,7 +195,6 @@ pub const LAYOUT: Layout = Layout {
     stack: Region::new(0x75a0_0000, 0x4_0000),
     store: Some(Region::new(0x75b0_0000, 0x10_0000)),
     slots: Some(SlotRam {
-        variables: DEFERRED_BUFFER,
         workspace: Region::new(0x7530_0000, 0x70_0000),
         pages: 0x75a4_0000,
     }),

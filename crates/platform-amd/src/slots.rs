@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! An RO/A or RO/A/B flash, for every SoC: which copy of the firmware this
-//! boot runs, and what it gives the payload to update the others.
+//! boot runs.
 //!
 //! Every copy is the same reset image. The PSP starts RO's, which picks a
 //! slot ([`fstart_stage::slot::ro`]), decodes the slot's stage, copies it
 //! over itself and enters it. Without a bootable slot RO goes on as the
-//! recovery firmware. Offsets count from the slots' state, so neither the
-//! flash driver nor the slot code reaches the PSP's part of the flash.
-//!
-//! A SoC calls [`resolve`] where it finds its FFS. If the build and the SoC
-//! can lock the flash, the result has an [`Update`], which the SoC returns
-//! from [`crate::flow::Soc::update`]. The flow then parks the APs where SMIs
-//! reach them, gives the OS the reset that keeps the RAM, and the payload the
-//! update writer, which locks the flash.
+//! recovery firmware. There are no updates yet, and nothing locks the flash.
 
-use crate::board::{OsReset, Updates};
 use crate::layout::{Layout, Region, SlotRam};
 use fstart_amdfw_format::anchor::{ANCHOR_SIZE, FlashAnchor};
 use fstart_arch::x86::{boot::prolog, psp_reset};
@@ -50,25 +42,6 @@ pub(crate) struct Booted {
     pub region: BootRegion,
     /// The flash offset of the FFS in `region`.
     pub ffs_offset: u32,
-    /// If this boot locks the flash.
-    pub update: Option<Update>,
-}
-
-/// The slots to update, on a boot that locks the flash. Only [`resolve`]
-/// makes one, and none in a build whose payload does not lock.
-#[cfg_attr(
-    not(feature = "payload-uefi"),
-    expect(dead_code, reason = "only the UEFI payload updates the slots")
-)]
-pub struct Update {
-    region: BootRegion,
-    ffs_offset: u32,
-    /// The flash from the slots' state up to RO's FFS.
-    extent: Extent,
-    stage: StageContract,
-    ram: SlotRam,
-    reset: OsReset,
-    full_reset: fn() -> !,
 }
 
 /// The anchor of this boot: this image's own, or the one RO passed on.
@@ -93,8 +66,8 @@ pub(crate) fn anchor(layout: &Layout) -> Result<FlashAnchor, &'static str> {
 
 /// What this boot runs from, or `None` on a flash without slots. RO does not
 /// return if a slot boots. `rom` shows the 16 MiB with the slots, if a window
-/// does. `ro_ffs` is RO's FFS in the CPU view. `updates`: the board has them,
-/// with these resets ([`crate::board::Facts::updates`]).
+/// does. `ro_ffs` is RO's FFS in the CPU view.
+
 pub(crate) fn resolve(
     label: &str,
     anchor: &FlashAnchor,
@@ -102,7 +75,6 @@ pub(crate) fn resolve(
     rom: Option<Region>,
     timer: Tsc,
     ro_ffs: Region,
-    updates: Option<Updates>,
 ) -> Result<Option<Booted>, &'static str> {
     let Some(slots) = SlotLayout::of(&anchor.slots) else {
         return Ok(None);
@@ -238,21 +210,7 @@ pub(crate) fn resolve(
         unsafe { fstart_stage::anchor::install_locator(locator, region.ffs.size) }
             .map_err(|_| "slot locator")?;
     }
-    Ok(Some(Booted {
-        region,
-        ffs_offset,
-        update: updates.filter(|_| cfg!(feature = "payload-uefi")).map(
-            |Updates { reset, full_reset }| Update {
-                region,
-                ffs_offset,
-                extent,
-                stage,
-                ram,
-                reset,
-                full_reset,
-            },
-        ),
-    }))
+    Ok(Some(Booted { region, ffs_offset }))
 }
 
 /// What [`mount`] needs of a SoC whose layout names the FFS's ROM window.
@@ -272,7 +230,7 @@ pub(crate) fn mount(
     board: &crate::board::Facts,
     e820: &fstart_core::services::memory_detect::E820State,
     timer: Tsc,
-) -> Result<(Region, Option<Update>), &'static str> {
+) -> Result<Region, &'static str> {
     use fstart_core::services::memory_detect::E820Kind;
     let &Source {
         soc,
@@ -298,24 +256,9 @@ pub(crate) fn mount(
             return Err("slot workspace is not RAM");
         }
     }
-    let updates = crate::board::SocId::from_name(soc).and_then(|soc| board.updates(soc));
-    let booted = resolve(
-        soc,
-        &anchor,
-        layout,
-        Some(layout.flash),
-        timer,
-        ro_ffs,
-        updates,
-    )?;
+    let booted = resolve(soc, &anchor, layout, Some(layout.flash), timer, ro_ffs)?;
     if let Some(booted) = &booted {
         fstart_log::info!("{}: running from {}", soc, booted.region.label());
-        if booted.update.is_none() {
-            fstart_log::warn!(
-                "{}: no updates on this board, the flash stays unlocked",
-                soc
-            );
-        }
     }
     let ffs = booted.as_ref().map_or(ro_ffs, Booted::ffs);
     if board.discrete_tpm {
@@ -326,33 +269,7 @@ pub(crate) fn mount(
     }
     fstart_arch::x86::boot::enable_boot_media_rom_cache();
     crate::media::mount(e820.entries(), layout, ffs).map_err(|error| error.step())?;
-    let update = booted.and_then(|booted| booted.update);
-    if let Some(update) = &update
-        && update.reset == OsReset::EndsLock
-    {
-        uncache(update.ram.variables)?;
-    }
-    Ok((ffs, update))
-}
-
-/// Keep `region` out of the caches, also under the OS: a reset that ends the
-/// lock drops dirty lines. The APs copy the BSP's MTRRs later.
-fn uncache(region: Region) -> Result<(), &'static str> {
-    use fstart_arch::x86::mtrr;
-    const UNCACHED: u64 = 0;
-    // SAFETY: ring 0 on a CPU with MTRRs.
-    let index = (0..unsafe { mtrr::variable_count() })
-        .find(|&index| !mtrr::is_valid_mask(unsafe { mtrr::read_variable(index) }.1))
-        .ok_or("no MTRR for the OS's variables")?;
-    // SAFETY: the BSP alone, before MP. The layout aligns the region to its
-    // power-of-two size and reserves it.
-    unsafe {
-        fstart_arch::x86::writeback_invalidate_caches();
-        mtrr::disable_cache();
-        mtrr::set_variable(index, region.base, region.size, UNCACHED);
-        mtrr::enable_cache();
-    }
-    Ok(())
+    Ok(ffs)
 }
 
 /// What the command engine has to read as the ROM window shows it.
@@ -387,84 +304,5 @@ impl Booted {
             return Err("slot root is not the one RO checked");
         }
         Ok(Some(root))
-    }
-}
-
-impl Update {
-    /// The page of the request to the SMM handler to write the settings
-    /// (`crate::smm::store`): reserved, identity-mapped RAM. `None` if the
-    /// OS's reset ends the lock: the boot after it writes them itself.
-    pub(crate) fn store_request(&self) -> Option<u64> {
-        matches!(self.reset, OsReset::KeepsLock).then(|| self.ram.store_request().base)
-    }
-
-    /// The OS's reset, for the FADT.
-    #[cfg(feature = "payload-uefi")]
-    pub(crate) fn reset_reg(&self) -> fstart_acpi::platform::ResetReg {
-        fstart_acpi::platform::ResetReg::Io {
-            port: fstart_payload::OsReset::PORT,
-            value: self.payload_reset(false).value(),
-        }
-    }
-
-    #[cfg(feature = "payload-uefi")]
-    const fn payload_reset(&self, locked: bool) -> fstart_payload::OsReset {
-        match self.reset {
-            OsReset::EndsLock => fstart_payload::OsReset::EndsLock,
-            OsReset::KeepsLock => fstart_payload::OsReset::KeepsLock { locked },
-        }
-    }
-
-    /// Give the payload the update writer. It locks the whole part before
-    /// external code runs. If the OS's reset keeps the lock, that reset starts
-    /// the running slot again, `crate::smm::store` writes the settings, and
-    /// the writer ends that boot with a full reset.
-    #[cfg(feature = "payload-uefi")]
-    pub(crate) fn hand_off(
-        &self,
-        soc: &'static str,
-        timer: Tsc,
-        handoff: &mut fstart_payload::Handoff<'_>,
-    ) -> Result<(), &'static str> {
-        if let Some(request) = self.store_request() {
-            // SAFETY: the page the layout reserves for this.
-            let request = unsafe { crate::smm::store::request(request) };
-            crate::smm::store::open(request, timer);
-        }
-        let fch = crate::silicon::hw::primary_fch(timer);
-        let locked = fstart_driver_amd::fch::spi::writes_locked(&fch);
-        let ffs = self.region.ffs;
-        let probe = probe(Region::new(ffs.base, ffs.size))?;
-        // SAFETY: the FCH decodes SPI100 at its fixed base and this stage
-        // runs from DRAM. CrabEFI uses this and the settings store one at
-        // a time.
-        let flash = unsafe {
-            Flash::new(
-                timer,
-                Sharing::Exclusive,
-                self.extent,
-                self.ffs_offset,
-                probe,
-            )
-        }
-        .map_err(|_| "SPI100 for updates")?;
-        fstart_payload::SlotFlash {
-            flash,
-            capacity: self.extent.size,
-            stages: SlotContract::single(self.stage),
-            lock: move |flash: &mut Flash<Tsc>| {
-                flash.lock(&fch)?;
-                fstart_log::info!("{}: flash locked", soc);
-                Ok(())
-            },
-            reset: self.payload_reset(locked),
-            full_reset: self.full_reset,
-        }
-        .hand_off(
-            &self.region,
-            fstart_payload::Range::new(self.ram.variables.base, self.ram.variables.size),
-            &mut handoff.uefi,
-        );
-        Ok(())
     }
 }

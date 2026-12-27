@@ -109,9 +109,6 @@ const SUITES: &[Suite] = &[
     // The transport is `&'static mut`: the tests leak one TPM mock per
     // scenario.
     Suite::lib("fstart-tcg").flags(&["-Zmiri-ignore-leaks"]),
-    Suite::lib("fstart-platform-amd")
-        .features(Features::Only(&["smm"]))
-        .tests(&["smm::store::"]),
     Suite::lib("fstart-arch")
         .features(Features::Only(&["x86_64"]))
         .tests(&["x86::cpu::amd::smm", "x86::cpu::intel::smrr"])

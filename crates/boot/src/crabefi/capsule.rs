@@ -9,7 +9,7 @@ use fstart_ffs::capsule::{P384_CERT_TYPE, RW_SLOT, firmware_class};
 use fstart_ffs::root::{
     ROOT_SIZE, Root, RootPolicy, SlotContract, authenticate_root, verify_digest,
 };
-use fstart_ffs::slot_state::{self, ERASED_BYTE, SECTOR_SIZE, Slot, TrialConfirm};
+use fstart_ffs::slot_state::{self, Slot, TrialConfirm};
 
 struct Verified {
     version: u32,
@@ -37,9 +37,6 @@ enum Window {
     },
     /// Leave the journal alone: an install was attempted, or RO allows none.
     Closed,
-    /// The flash is still locked from before a reset that kept the RAM. This
-    /// boot ends in this full reset, before any update and before the OS.
-    Locked(fn() -> !),
 }
 
 fn region(name: &str, offset: u32, size: u32) -> FmapRegion {
@@ -65,8 +62,7 @@ pub struct SlotUpdate<F, L> {
 impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F, L> {
     /// `capacity` ends before the protected RO image. The lock must protect
     /// the journal and both slots. It runs on every boot, so a platform makes
-    /// a writer even when RO allows no update (`boot` is `None`). `locked` is
-    /// the full reset to do if the lock is already in effect.
+    /// a writer even when RO allows no update (`boot` is `None`).
     pub fn new(
         flash: F,
         capacity: u32,
@@ -74,7 +70,6 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
         trust: TrustBlock,
         stages: SlotContract,
         lock: L,
-        locked: Option<fn() -> !>,
     ) -> Result<Self, StorageError> {
         let (info, window) = match &boot {
             Some(boot) => {
@@ -83,7 +78,6 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
             }
             None => (None, Window::Closed),
         };
-        let window = locked.map_or(window, Window::Locked);
         Ok(Self {
             flash,
             lock,
@@ -127,16 +121,6 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
         Ok((info, window))
     }
 
-    fn end_locked_boot(&self) {
-        if let Window::Locked(full_reset) = self.window {
-            fstart_log::log_str(
-                fstart_log::Level::Info,
-                "slot update: flash still locked, full reset",
-            );
-            full_reset()
-        }
-    }
-
     fn authenticate(&self, image: &[u8]) -> Option<Root> {
         let boot = self.boot.as_ref()?;
         if image.len() != self.info?.fw_size as usize {
@@ -177,16 +161,11 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
         self.info.as_ref()
     }
 
-    /// CrabEFI asks this first after it stored the variables the OS left in
-    /// RAM, a capsule request among them, and before it takes that request.
     fn platform_owns_trial(&self) -> bool {
-        self.end_locked_boot();
         true
     }
 
     fn lock_firmware(&mut self) -> Result<(), StorageError> {
-        // The variables could not be stored.
-        self.end_locked_boot();
         // A rejected update must not prevent protection. Do not repair a
         // fresh Installing record until RO has seen it on reset.
         if matches!(self.window, Window::Maintenance | Window::Ready { .. })
@@ -323,16 +302,10 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
         self.flash
             .erase(region.offset, region.size)
             .map_err(|_| StorageError::IoError)?;
-        // Leave the Root erased until the body is complete, and the padding.
-        for (offset, chunk) in (region.offset + ROOT_SIZE as u32..)
-            .step_by(SECTOR_SIZE)
-            .zip(data[ROOT_SIZE..].chunks(SECTOR_SIZE))
-            .filter(|(_, chunk)| chunk.iter().any(|&byte| byte != ERASED_BYTE))
-        {
-            self.flash
-                .program(offset, chunk)
-                .map_err(|_| StorageError::IoError)?;
-        }
+        // Leave the Root erased until the body is complete.
+        self.flash
+            .program(region.offset + ROOT_SIZE as u32, &data[ROOT_SIZE..])
+            .map_err(|_| StorageError::IoError)?;
         self.flash
             .program(region.offset, &data[..ROOT_SIZE])
             .map_err(|_| StorageError::IoError)?;
@@ -386,16 +359,15 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabefi::efi::capsule::{
-        CapsuleResultStatus, apply::apply_capsule, process_pending_capsules, trial,
-    };
-    use crabefi::{CapsuleDelivery, CapsuleRegion};
+    use crabefi::efi::capsule::{CapsuleResultStatus, apply::apply_capsule};
     use fstart_core::ffs::{Compression, FileType, SegmentFlags, SegmentKind, VerificationKey};
     use fstart_ffs::builder::{
         BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image_with_root,
     };
     use fstart_ffs::root::{BootstrapRole, StageContract, StageStart};
-    use fstart_ffs::slot_state::{Phase, SlotExtent, SlotLayout, SlotStateRecord, scan_journal};
+    use fstart_ffs::slot_state::{
+        ERASED_BYTE, Phase, SECTOR_SIZE, SlotExtent, SlotLayout, SlotStateRecord, scan_journal,
+    };
     use p384::ecdsa::{SigningKey, signature::Signer};
     use std::{string::String, vec, vec::Vec};
 
@@ -503,10 +475,8 @@ mod tests {
         trust
     }
 
-    type Update = SlotUpdate<Nor, fn(&mut Nor) -> Result<(), ServiceError>>;
-
-    /// Release 5 runs from slot A.
-    fn release_5(stuck: Option<usize>, locked: Option<fn() -> !>) -> Update {
+    /// Release 5 runs from slot A. CrabEFI applies `capsule` and locks.
+    fn apply(capsule: &[u8], stuck: Option<usize>) -> (CapsuleResultStatus, Nor) {
         let running = slot(&key(1), 5, STAGE.load_addr);
         let digest = fstart_crypto::hash_sha256(&running[..ROOT_SIZE]);
         let mut data = vec![ERASED_BYTE; CAPACITY as usize];
@@ -533,30 +503,25 @@ mod tests {
             sync_pending: false,
             journal_rebuild: None,
         };
+        let trust = trust();
         let flash = Nor {
             data,
             stuck,
             locked: false,
         };
-        let lock: fn(&mut Nor) -> _ = |flash| {
+        let lock = |flash: &mut Nor| {
             flash.locked = true;
             Ok(())
         };
-        SlotUpdate::new(
+        let mut update = SlotUpdate::new(
             flash,
             CAPACITY,
             Some(boot),
-            trust(),
+            trust,
             SlotContract::single(STAGE),
             lock,
-            locked,
         )
-        .unwrap()
-    }
-
-    /// CrabEFI applies `capsule` to [`release_5`] and locks.
-    fn apply(capsule: &[u8], stuck: Option<usize>) -> (CapsuleResultStatus, Nor) {
-        let mut update = release_5(stuck, None);
+        .unwrap();
         let status = apply_capsule(capsule, &mut update).status;
         update.lock_firmware().unwrap();
         assert!(update.flash.locked);
@@ -649,7 +614,6 @@ mod tests {
             trust(),
             SlotContract::single(STAGE),
             lock,
-            None,
         )
         .unwrap();
         let image = slot(&key(1), 6, STAGE.load_addr);
@@ -658,43 +622,5 @@ mod tests {
         update.lock_firmware().unwrap();
         assert!(update.flash.locked);
         assert!(update.flash.data.iter().all(|&b| b == 0));
-    }
-
-    /// The panic stands for the reset. Nothing may change the flash first.
-    fn resets(update: &mut Update, boot: impl FnOnce(&mut Update)) -> bool {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-        let before = update.flash.data.clone();
-        let end = catch_unwind(AssertUnwindSafe(|| boot(update)));
-        assert_eq!(update.flash.data, before);
-        end.is_err_and(|panic| panic.downcast_ref() == Some(&"full reset"))
-    }
-
-    /// The OS left its request in RAM and did a reset that keeps the RAM,
-    /// and with it the lock. These are CrabEFI's steps after it stored the
-    /// variables.
-    #[test]
-    fn a_boot_with_the_flash_still_locked_resets_before_it_takes_a_capsule() {
-        let capsule = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
-        let region = CapsuleRegion {
-            base: capsule.as_ptr() as u64,
-            size: capsule.len() as u32,
-        };
-        let mut update = release_5(None, Some(|| panic!("full reset")));
-        assert!(resets(&mut update, |update| {
-            trial::check(update);
-            process_pending_capsules(update, CapsuleDelivery::RuntimeAndDisk(&[region]));
-        }));
-    }
-
-    /// CrabEFI skips the trial check when it could not store the variables.
-    #[test]
-    fn a_still_locked_boot_refuses_a_capsule_and_resets_at_the_lock() {
-        let capsule = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
-        let mut update = release_5(None, Some(|| panic!("full reset")));
-        assert!(resets(&mut update, |update| {
-            let status = apply_capsule(&capsule, update).status;
-            assert_eq!(status, CapsuleResultStatus::ErrorAuthFailed);
-            let _ = update.lock_firmware();
-        }));
     }
 }

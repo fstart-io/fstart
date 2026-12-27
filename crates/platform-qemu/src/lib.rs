@@ -785,9 +785,11 @@ mod stage {
             #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
             if self.region.handoff().is_some() {
                 let (mut store, slots) = slot_flash();
+                let mut updater = slots.updater(self.region.update_context());
                 let mut handoff = handoff;
                 handoff.uefi.variable_storage = Some(&mut store);
-                slots.hand_off(&self.region, crate::DEFERRED, &mut handoff.uefi);
+                handoff.uefi.deferred_buffer = Some(crate::DEFERRED);
+                handoff.uefi.capsule_backend = Some(&mut updater);
                 fstart_payload::boot(handoff)
             }
             fstart_payload::boot(handoff)
@@ -873,9 +875,6 @@ mod stage {
                     flash.close();
                     Ok(())
                 },
-                // QEMU's reset leaves the RAM alone, and there is no lock.
-                reset: fstart_payload::OsReset::EndsLock,
-                full_reset: || fstart_arch::x86::boot::system_reset(true),
             },
         )
     }

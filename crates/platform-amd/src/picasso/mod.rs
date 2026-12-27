@@ -53,7 +53,6 @@ pub const LAYOUT: Layout = Layout {
     store: None,
     slots: Some(SlotRam {
         workspace: SlotRam::WORKSPACE,
-        variables: Region::new(0x02a0_0000, 0x2_0000),
         pages: 0x02a2_0000,
     }),
     // Leave room for the Rust interpreter and graphical UEFI, plus the

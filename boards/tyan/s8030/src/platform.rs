@@ -27,7 +27,6 @@ static DETECT_MILAN: [Pad; 2] = gpio::m2_detect_pads(Generation::Milan);
 impl fstart_platform_amd::board::Board for Board {
     const NAME: &'static str = "Tyan S8030";
     const SOCS: &'static [SocId] = &[SocId::Rome, SocId::Milan];
-    const UPDATES: &'static [SocId] = &[SocId::Rome];
     /// 1P, 64 cores with SMT (Rome and Milan alike).
     const MAX_CPUS: u16 = 128;
     /// J40 takes an LPC TPM module (Tyan lists TM-TPM2-I-3353, SLB9665).

@@ -9,7 +9,14 @@ use super::Ctx;
 /// form for its menu. The store is writable only if the SPI100 command
 /// engine reads the FFS as the ROM window shows it.
 #[cfg(feature = "payload-uefi")]
-pub(crate) fn storage(ctx: &Ctx<'_>, request: Option<u64>) -> Option<crate::options::Storage> {
+pub(crate) fn storage(ctx: &Ctx<'_>) -> Option<crate::options::FlashStorage> {
+    use fstart_driver_amd::fch::spi::flash::Extent;
+
+    let nvram = crate::sp3::layout::NVRAM;
+    let extent = Extent {
+        offset: nvram.offset,
+        size: nvram.size,
+    };
     let probe = super::flash_slice(ctx.ffs.base, 64);
     // SAFETY: the FCH decodes SPI100 at its fixed base (FCH reset tasks);
     // the payload launcher is the only user of the command engine, and the
@@ -18,10 +25,9 @@ pub(crate) fn storage(ctx: &Ctx<'_>, request: Option<u64>) -> Option<crate::opti
         crate::options::storage(
             ctx.soc.timer,
             fstart_driver_amd::fch::spi::Sharing::Exclusive,
-            crate::sp3::layout::NVRAM.extent(),
+            extent,
             ctx.ffs_offset,
             probe,
-            request,
         )
     }
 }

@@ -178,8 +178,7 @@ mod handler {
         fn spi_status(err: SpiError) -> u32 {
             match err {
                 SpiError::Busy => p2c::SPI_BUSY,
-                SpiError::Refused
-                | SpiError::InvalidRange
+                SpiError::InvalidRange
                 | SpiError::Timeout
                 | SpiError::Verify
                 | SpiError::RpmcFailed => p2c::PROCESS_ERROR,
@@ -192,7 +191,7 @@ mod handler {
             unsafe { SmmSpi::new(self.timer) }.map_err(Self::spi_status)
         }
 
-        fn open(&self, target: SpiTarget) -> Result<SmmFlash<'static, Tsc>, u32> {
+        fn open(&self, target: SpiTarget) -> Result<SmmFlash<Tsc>, u32> {
             let extent = self.extent(target)?;
             // SAFETY: the stage only publishes writable directory extents in this mode.
             unsafe { SmmFlash::new(self.engine()?, extent, self.mode) }.map_err(Self::spi_status)

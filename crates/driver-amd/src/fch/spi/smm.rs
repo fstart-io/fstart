@@ -10,16 +10,14 @@ use fstart_core::{
     mmio::{MmioReadOnly, MmioReadWrite},
     services::timer::Timer,
 };
-use fstart_smm::AllHeld;
 use tock_registers::{
-    fields::FieldValue,
-    interfaces::{ReadWriteable, Readable, Writeable},
+    interfaces::{Readable, Writeable},
     register_bitfields, register_structs,
 };
 
 use super::{
-    Cntrl0, ERASE_SIZE, Extent, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, SPI_BASE, SpiMode,
-    Status, bus::Claim,
+    ERASE_SIZE, Extent, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, SPI_BASE, SpiMode, Status,
+    bus::Claim,
 };
 
 const FIFO_DEPTH: usize = 71;
@@ -30,40 +28,6 @@ const CMD_RDSR: u8 = 0x05;
 const CMD_READ: u8 = 0x03;
 const CMD_PP: u8 = 0x02;
 const CMD_SE_20: u8 = 0x20;
-const CMD_WRDI: u8 = 0x04;
-const CMD_RDID: u8 = 0x9f;
-
-/// How the commands of a flash region address the part.
-#[derive(Clone, Copy)]
-enum Addressing {
-    /// The opcodes that take as many address bytes as the part's mode says.
-    Legacy(SpiMode),
-    /// The opcodes that take four in either mode.
-    FourByte,
-}
-
-impl Addressing {
-    const fn read(self) -> u8 {
-        match self {
-            Self::Legacy(_) => CMD_READ,
-            Self::FourByte => 0x13,
-        }
-    }
-
-    const fn program(self) -> u8 {
-        match self {
-            Self::Legacy(_) => CMD_PP,
-            Self::FourByte => 0x12,
-        }
-    }
-
-    const fn erase(self) -> u8 {
-        match self {
-            Self::Legacy(_) => CMD_SE_20,
-            Self::FourByte => 0x21,
-        }
-    }
-}
 
 const RPMC_OP1_INC_MC: u8 = 0x02;
 const RPMC_OP1_REQ_MC: u8 = 0x03;
@@ -86,8 +50,7 @@ register_bitfields![u8,
 register_structs! {
     /// AMD SPI100 command engine MMIO registers at `SPI_BASE`.
     Regs {
-        (0x00 => control: MmioReadWrite<u32, Cntrl0::Register>),
-        (0x04 => _reserved0),
+        (0x00 => _reserved0),
         (0x45 => cmd_code: MmioReadWrite<u8>),
         (0x46 => _reserved1),
         (0x47 => cmd_trigger: MmioReadWrite<u8, CmdTrigger::Register>),
@@ -105,8 +68,6 @@ register_structs! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Busy,
-    /// The engine does not allow the command.
-    Refused,
     InvalidRange,
     Timeout,
     /// The part does not hold what was programmed, or is not erased.
@@ -134,13 +95,10 @@ pub struct SmmSpi<T: Timer> {
 }
 
 /// The same engine bound to one reserved PSP flash region.
-pub struct SmmFlash<'a, T: Timer> {
+pub struct SmmFlash<T: Timer> {
     spi: SmmSpi<T>,
     extent: Extent,
-    addressing: Addressing,
-    /// Lifts `flash::Flash::lock` for a command. Without it the engine
-    /// refuses the writes of a locked part here too.
-    held: Option<AllHeld<'a>>,
+    mode: SpiMode,
 }
 
 impl<T: Timer> Drop for SmmSpi<T> {
@@ -227,10 +185,6 @@ impl<T: Timer> SmmSpi<T> {
         for (i, &b) in tx.iter().enumerate() {
             regs.fifo.get(i).ok_or(Error::InvalidRange)?.set(b);
         }
-        // It would not run, and leave the last command's bytes as its result.
-        if regs.control.is_set(Cntrl0::ILLEGAL_ACCESS) {
-            return Err(Error::Refused);
-        }
         regs.cmd_trigger.write(CmdTrigger::EXECUTE::SET);
         self.wait_idle()?;
         for (i, slot) in rx.iter_mut().enumerate() {
@@ -241,32 +195,6 @@ impl<T: Timer> SmmSpi<T> {
                 .get();
         }
         Ok(())
-    }
-
-    fn allow(&self, access: FieldValue<u32, Cntrl0::Register>) {
-        self.regs()
-            .control
-            .modify(Cntrl0::BUSY::CLEAR + Cntrl0::BIT16::CLEAR + access);
-    }
-
-    /// [`Self::xfer`], for this one command without `flash::Flash::lock`.
-    /// No other CPU can use the open engine.
-    fn xfer_unlocked(
-        &self,
-        _: AllHeld<'_>,
-        opcode: u8,
-        tx: &[u8],
-        rx: &mut [u8],
-    ) -> Result<(), Error> {
-        let locked = !self.regs().control.is_set(Cntrl0::ACCESS_ROM_EN);
-        if locked {
-            self.allow(Cntrl0::ACCESS_ROM_EN::SET);
-        }
-        let done = self.xfer(opcode, tx, rx);
-        if locked {
-            self.allow(Cntrl0::ACCESS_ROM_EN::CLEAR);
-        }
-        done
     }
 
     fn wait_wip_clear(&self, timeout_us: u64) -> Result<(), Error> {
@@ -285,9 +213,8 @@ impl<T: Timer> SmmSpi<T> {
     }
 }
 
-impl<'a, T: Timer> SmmFlash<'a, T> {
+impl<T: Timer> SmmFlash<T> {
     /// Bind the command engine to one complete, addressable set of sectors.
-    /// If `flash::Flash::lock` is in effect, writes are [`Error::Refused`].
     ///
     /// # Safety
     /// The extent is reserved for the PSP and the mode matches the flash part.
@@ -295,75 +222,17 @@ impl<'a, T: Timer> SmmFlash<'a, T> {
         if !extent.writable_in(mode) {
             return Err(Error::InvalidRange);
         }
-        Ok(Self {
-            spi,
-            extent,
-            addressing: Addressing::Legacy(mode),
-            held: None,
-        })
-    }
-
-    /// [`Self::new`] for a part the OS can switch between 3- and 4-byte
-    /// addresses, which would move a legacy write elsewhere. Writes in spite
-    /// of `flash::Flash::lock`, and gives the engine back the reads the OS can
-    /// end ([`super::reads_locked`]).
-    ///
-    /// # Safety
-    /// The extent is reserved for the caller.
-    pub unsafe fn in_any_mode(
-        spi: SmmSpi<T>,
-        extent: Extent,
-        held: AllHeld<'a>,
-    ) -> Result<Self, Error> {
-        spi.allow(Cntrl0::HOST_ACCESS_ROM_EN::SET);
-        let mut id = [0u8; 3];
-        spi.xfer(CMD_RDID, &[], &mut id)?;
-        // The JEDEC capacity. Up to 16 MiB there is no 4-byte mode.
-        let (mode, addressing) = match id[2] {
-            0x10..=0x18 => (SpiMode::Addr3Byte, Addressing::Legacy(SpiMode::Addr3Byte)),
-            0x19..=0x21 => (SpiMode::Addr4Byte, Addressing::FourByte),
-            _ => return Err(Error::InvalidRange),
-        };
-        // SAFETY: the caller's contract; the opcodes fit the mode.
-        let flash = unsafe { Self::new(spi, extent, mode) }?;
-        Ok(Self {
-            addressing,
-            held: Some(held),
-            ..flash
-        })
-    }
-
-    /// A command the lock refuses.
-    fn xfer(&self, opcode: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), Error> {
-        match self.held {
-            Some(held) => self.spi.xfer_unlocked(held, opcode, tx, rx),
-            None => self.spi.xfer(opcode, tx, rx),
-        }
-    }
-
-    /// Enable and run one write.
-    fn write(&self, opcode: u8, tx: &[u8], timeout_us: u64) -> Result<(), Error> {
-        self.xfer(CMD_WREN, &[], &mut [])?;
-        let done = self
-            .spi
-            .xfer(opcode, tx, &mut [])
-            .and_then(|()| self.spi.wait_wip_clear(timeout_us));
-        // The enable must not outlive a write the part ignored. After a
-        // timeout the engine or the part takes no further command.
-        if done != Err(Error::Timeout) {
-            self.spi.xfer(CMD_WRDI, &[], &mut [])?;
-        }
-        done
+        Ok(Self { spi, extent, mode })
     }
 
     fn encode_addr(&self, addr: u32, buf: &mut [u8; 4]) -> usize {
         let [a, b, c, d] = addr.to_be_bytes();
-        match self.addressing {
-            Addressing::Legacy(SpiMode::Addr3Byte) => {
+        match self.mode {
+            SpiMode::Addr3Byte => {
                 *buf = [b, c, d, 0];
                 3
             }
-            Addressing::Legacy(SpiMode::Addr4Byte) | Addressing::FourByte => {
+            SpiMode::Addr4Byte => {
                 *buf = [a, b, c, d];
                 4
             }
@@ -383,8 +252,7 @@ impl<'a, T: Timer> SmmFlash<'a, T> {
             let addr_len = self.encode_addr(base + done as u32, &mut addr_buf);
             let tx = addr_buf.get(..addr_len).ok_or(Error::InvalidRange)?;
             let rx = buf.get_mut(done..done + chunk).ok_or(Error::InvalidRange)?;
-            // The lock refuses these reads too.
-            self.xfer(self.addressing.read(), tx, rx)?;
+            self.spi.xfer(CMD_READ, tx, rx)?;
             done += chunk;
         }
         Ok(())
@@ -433,8 +301,10 @@ impl<'a, T: Timer> SmmFlash<'a, T> {
             for (dst, &src) in tx.iter_mut().skip(addr_len).zip(src_slice.iter()) {
                 *dst = src;
             }
+            self.spi.xfer(CMD_WREN, &[], &mut [])?;
             let tx_slice = tx.get(..addr_len + chunk).ok_or(Error::InvalidRange)?;
-            self.write(self.addressing.program(), tx_slice, PROG_TIMEOUT_US)?;
+            self.spi.xfer(CMD_PP, tx_slice, &mut [])?;
+            self.spi.wait_wip_clear(PROG_TIMEOUT_US)?;
             done += chunk;
         }
         self.verify(rel, data.len(), |at, byte| {
@@ -457,7 +327,9 @@ impl<'a, T: Timer> SmmFlash<'a, T> {
             let mut addr_buf = [0u8; 4];
             let addr_len = self.encode_addr(base + off, &mut addr_buf);
             let tx = addr_buf.get(..addr_len).ok_or(Error::InvalidRange)?;
-            self.write(self.addressing.erase(), tx, ERASE_TIMEOUT_US)?;
+            self.spi.xfer(CMD_WREN, &[], &mut [])?;
+            self.spi.xfer(CMD_SE_20, tx, &mut [])?;
+            self.spi.wait_wip_clear(ERASE_TIMEOUT_US)?;
             off += ERASE_SIZE;
         }
         self.verify(rel, length as usize, |_, byte| byte == 0xff)
