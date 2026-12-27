@@ -2,7 +2,10 @@
 //! Skylake-SP with a Lewisburg PCH, on Intel's FSP: FSP-T and FSP-M bring up
 //! memory in the bootblock, FSP-S the silicon in the ramstage.
 
-use crate::{IntelPlatform, IntelPlatformConfig, facts::FspFacts};
+use crate::{
+    IntelPlatform, IntelPlatformConfig,
+    facts::{FspFacts, TempRamFacts},
+};
 use fstart_driver_intel::{
     lewisburg, skylake_sp as cpu,
     xeon_sp::{CAR_BASE, CAR_SIZE, FSP_T_CAR_SIZE},
@@ -34,9 +37,11 @@ impl IntelPlatform for SkylakeSpLewisburg {
     /// The layout the FSP build is rebased to.
     const FSP: Option<FspFacts> = Some(FspFacts {
         image: "skylake-sp-fsp.fd",
-        temp_ram_base: 0xffef_0000,
+        temp_ram: Some(TempRamFacts {
+            base: 0xffef_0000,
+            car: (CAR_BASE, CAR_SIZE),
+        }),
         memory_base: 0xffc0_0000,
-        car: (CAR_BASE, CAR_SIZE),
     });
 }
 

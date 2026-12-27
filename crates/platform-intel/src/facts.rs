@@ -27,17 +27,25 @@ impl StageWindows {
     };
 }
 
+/// FSP-T placement when a platform lets FSP-T set up cache-as-RAM instead of
+/// native CPU entry code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TempRamFacts {
+    pub base: u32,
+    /// The cache-as-RAM FSP-T sets up, base and size. The bootblock's
+    /// [`IntelPlatform::CAR_BASE`] and size are its part of it.
+    pub car: (u32, u32),
+}
+
 /// The Intel FSP a platform runs on, and the addresses its build was linked
 /// to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FspFacts {
     /// Name of the combined image in the build's blob directory.
     pub image: &'static str,
-    pub temp_ram_base: u32,
+    /// `None` when native CAR replaces FSP-T.
+    pub temp_ram: Option<TempRamFacts>,
     pub memory_base: u32,
-    /// The cache-as-RAM FSP-T sets up, base and size. The bootblock's
-    /// [`IntelPlatform::CAR_BASE`] and size are its part of it.
-    pub car: (u32, u32),
 }
 
 /// A supported hardware binding, selected once in board Rust. Legacy chipset
@@ -67,7 +75,7 @@ pub trait IntelPlatform: 'static {
     const PAYLOADS: bool = true;
     /// The platform installs an SMM handler, which the board provides.
     const SMM: bool = true;
-    /// The FSP that sets up cache-as-RAM and memory, if the platform uses one.
+    /// The FSP that sets up memory (and cache-as-RAM when `temp_ram` is `Some`).
     const FSP: Option<FspFacts> = None;
 }
 

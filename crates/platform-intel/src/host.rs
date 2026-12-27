@@ -339,11 +339,11 @@ pub fn reservations<P: IntelPlatform>(
         }
     };
     let reservations = IntelReservations {
-        cache_as_ram: match P::FSP {
+        cache_as_ram: match P::FSP.and_then(|fsp| fsp.temp_ram) {
             None => CacheAsRam::Native,
-            Some(fsp) => CacheAsRam::Fsp {
-                fsp_t: fsp.temp_ram_base.into(),
-                window: span(fsp.car.0.into(), fsp.car.1.into()),
+            Some(temp_ram) => CacheAsRam::Fsp {
+                fsp_t: temp_ram.base.into(),
+                window: span(temp_ram.car.0.into(), temp_ram.car.1.into()),
             },
         },
         flash,
@@ -558,7 +558,7 @@ fn resolve_for<P: IntelPlatform>(
         },
         fsp: P::FSP.map(|fsp| fstart_image_build::build_plan::FspImage {
             path: format!("{}/{}", fstart_image_build::files::BLOBS_DIR, fsp.image),
-            temp_ram_base: fsp.temp_ram_base.into(),
+            temp_ram_base: fsp.temp_ram.map(|t| u64::from(t.base)),
             memory_base: fsp.memory_base.into(),
         }),
     };

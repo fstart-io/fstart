@@ -21,7 +21,15 @@ pub(crate) fn place(regions: &mut [InputRegion], plan: &FspImage, fd: &[u8]) -> 
         return Err("an FSP needs a sized read-only container at the top of 4 GiB".into());
     };
     let start = (1u64 << 32) - size;
-    for kind in [Kind::TempRam, Kind::Memory, Kind::Silicon] {
+    let components_to_place = plan
+        .temp_ram_base
+        .into_iter()
+        .map(|base| (Kind::TempRam, Some(base)))
+        .chain([
+            (Kind::Memory, Some(plan.memory_base)),
+            (Kind::Silicon, None),
+        ]);
+    for (kind, expected_base) in components_to_place {
         let mut matching = components(fd).filter(|(_, component)| component.kind() == kind);
         let (Some((_, component)), None) = (matching.next(), matching.next()) else {
             return Err(format!(
@@ -33,13 +41,10 @@ pub(crate) fn place(regions: &mut [InputRegion], plan: &FspImage, fd: &[u8]) -> 
             .entry_point()
             .map_err(|error| format!("{}: {kind:?}: {error:?}", plan.path))?;
         let base = u64::from(component.base());
-        // The bootblock has these addresses linked in.
-        let expected = match kind {
-            Kind::TempRam => plan.temp_ram_base,
-            Kind::Memory => plan.memory_base,
-            Kind::Silicon => base,
-        };
-        if base != expected {
+        // The bootblock has fixed addresses linked in for FSP-T/FSP-M.
+        if let Some(expected) = expected_base
+            && base != expected
+        {
             return Err(format!(
                 "{}: {kind:?} is linked to {base:#x}, the platform expects {expected:#x}",
                 plan.path
@@ -105,7 +110,7 @@ mod tests {
     fn plan() -> FspImage {
         FspImage {
             path: "Server.fd".into(),
-            temp_ram_base: TEMP_RAM.into(),
+            temp_ram_base: Some(TEMP_RAM.into()),
             memory_base: 0xffc0_0000,
         }
     }

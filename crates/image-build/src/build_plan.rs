@@ -229,8 +229,9 @@ pub struct FfsAssembly {
 pub struct FspImage {
     /// Its path, in the blob directory ([`crate::files::BLOBS_DIR`]).
     pub path: String,
-    /// Where the bootblock was linked to find FSP-T.
-    pub temp_ram_base: u64,
+    /// Where the bootblock was linked to find FSP-T, if FSP-T sets up CAR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_ram_base: Option<u64>,
     /// Where the bootblock looks for FSP-M.
     pub memory_base: u64,
 }
