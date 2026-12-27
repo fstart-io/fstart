@@ -34,7 +34,7 @@ pub use crate::southbridge::ehci_debug::EhciController;
 pub use crate::southbridge::gpio_ich::{GpiRoute, GpioConfig, GpioPin};
 pub use crate::southbridge::hda::{HdaConfig, HdaVerbTable};
 pub use crate::southbridge::lpc::LpcGenericIoDecode;
-pub use crate::southbridge::options::{MeState, SataMode};
+pub use crate::southbridge::options::MeState;
 pub use me::MeStateGuard;
 
 /// Fixed southbridge resources (coreboot `pch.h` and Kconfig defaults).
@@ -72,7 +72,6 @@ const SATA_IOBP_SP1G3IR: u32 = 0xea00_0051;
 /// SATA 1 policy (coreboot `sata_*` chip registers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SataConfig {
-    pub mode: SataMode,
     /// Implemented ports, bits 0..5.
     pub ports: u8,
     /// Hot-plug capable ports, a subset of `ports`.
@@ -90,7 +89,6 @@ impl SataConfig {
     #[must_use]
     pub const fn ahci(ports: u8) -> Self {
         Self {
-            mode: SataMode::Ahci,
             ports,
             hotplug_ports: 0,
             port0_gen3_tx: 0,
@@ -312,13 +310,8 @@ impl IntelBd82x6xConfig {
 
     /// The board's values of the user options.
     pub const fn options(&self) -> crate::southbridge::options::Options {
-        let mut options = crate::southbridge::options::Options::from_config(
-            self.power_on_after_fail,
-            match self.sata {
-                Some(sata) => Some(sata.mode),
-                None => None,
-            },
-        );
+        let mut options =
+            crate::southbridge::options::Options::from_config(self.power_on_after_fail, None);
         options.nmi = self.nmi;
         options.me_state = self.me_state;
         options
@@ -403,14 +396,6 @@ impl IntelBd82x6x {
     #[must_use]
     pub const fn config_ref(&self) -> &'static IntelBd82x6xConfig {
         self.config
-    }
-
-    /// The board's SATA config in the user's mode.
-    fn sata(&self) -> Option<SataConfig> {
-        self.config.sata.map(|sata| SataConfig {
-            mode: self.options.sata_mode.unwrap_or(sata.mode),
-            ..sata
-        })
     }
 
     fn device_id(&self) -> u16 {
@@ -691,7 +676,6 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL_KEEP,
-        crate::southbridge::options::SATA_MODE,
         crate::southbridge::options::NMI,
         crate::southbridge::options::ME_STATE,
     ];
@@ -850,7 +834,7 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         self.lpc_init();
         self.pcie_init();
         self.usb_init();
-        if let Some(sata) = self.sata() {
+        if let Some(sata) = self.config.sata {
             self.sata_init(&sata);
         }
         if self.config.enabled(PchFunction::Hda) {

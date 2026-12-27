@@ -8,7 +8,7 @@
 
 pub use fstart_driver_intel::bd82x6x::{
     EhciController, GpiRoute, GpioPin, HdaConfig, HdaVerbTable, IntelBd82x6xConfig,
-    LpcGenericIoDecode, MeState, PchFunction, SataConfig, SataMode, UsbPort,
+    LpcGenericIoDecode, MeState, PchFunction, SataConfig, UsbPort,
 };
 pub use fstart_driver_intel::sandybridge::{
     CpuCstate, IntelSandybridgeConfig, Model206axConfig, PanelPort, PsiState, SandybridgeDevices,

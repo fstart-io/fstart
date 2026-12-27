@@ -256,12 +256,9 @@ impl IntelBd82x6x {
         ] {
             enable(function);
         }
-        if let Some(sata) = self.sata() {
+        if let Some(sata) = self.config.sata {
             // sata_enable: port map and AHCI select.
-            let mut map = u16::from(sata.ports ^ 0x3f) << 8;
-            if sata.mode == SataMode::Ahci {
-                map |= 0x60;
-            }
+            let map = 0x0060 | u16::from(sata.ports ^ 0x3f) << 8;
             EcamDevice::from_devfn(0, dev::SATA1).write16(0x90, map);
         }
         // The EHCI subsystem IDs are written by the generic PCI pass with
@@ -323,23 +320,13 @@ impl IntelBd82x6x {
         const IDE_DECODE_ENABLE: u16 = 1 << 15;
         let map = u16::from(sata.ports);
         pci.write16(PCI_COMMAND, CMD_MASTER | CMD_MEMORY | CMD_IO);
-        if sata.mode == SataMode::Ahci {
-            pci.write16(0x40, IDE_DECODE_ENABLE);
-            pci.write16(0x42, IDE_DECODE_ENABLE);
-            pci.write16(0x92, (pci.read16(0x92) & !0x3f) | 0x8000 | map);
-            pci.write32(0x94, u32::from(sata.ports ^ 0x3f) << 24 | 0x183);
-            match pci.memory_bar(0x24) {
-                Some(abar) if abar != 0 => ahci_init(abar as usize, sata),
-                _ => fstart_log::error!("bd82x6x: SATA ABAR is unassigned"),
-            }
-        } else {
-            // coreboot's "Compatible" mode: native IDE on both channels.
-            pci.and16(PCI_COMMAND, !CMD_MEMORY);
-            pci.or8(0x09, 0x05);
-            pci.write16(0x40, IDE_DECODE_ENABLE);
-            pci.write16(0x42, IDE_DECODE_ENABLE);
-            pci.write16(0x92, (pci.read16(0x92) & !0x3f) | 0x8000 | map);
-            pci.write32(0x94, u32::from(sata.ports ^ 0x3f) << 24 | 0x183);
+        pci.write16(0x40, IDE_DECODE_ENABLE);
+        pci.write16(0x42, IDE_DECODE_ENABLE);
+        pci.write16(0x92, (pci.read16(0x92) & !0x3f) | 0x8000 | map);
+        pci.write32(0x94, u32::from(sata.ports ^ 0x3f) << 24 | 0x183);
+        match pci.memory_bar(0x24) {
+            Some(abar) if abar != 0 => ahci_init(abar as usize, sata),
+            _ => fstart_log::error!("bd82x6x: SATA ABAR is unassigned"),
         }
         if sata.port0_gen3_tx != 0 {
             self.iobp_update(SATA_IOBP_SP0G3IR, 0, sata.port0_gen3_tx);
