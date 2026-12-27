@@ -356,7 +356,7 @@ impl IntelBd82x6x {
             pci.write32(0xa4, value);
         };
         sir_write(0x04, 0x0000_1600);
-        sir_write(0x28, 0xa000_0033);
+        sir_write(0x28, 0x0a00_0033);
         sir_write(0x54, (sir_read(0x54) & 0xff00_0000) | 0x0055_55aa);
         sir_write(0x64, 0xcccc_8484);
         sir_write(0x68, (sir_read(0x68) & 0xffff_0000) | 0xcccc);
