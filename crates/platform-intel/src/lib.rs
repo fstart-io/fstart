@@ -196,10 +196,6 @@ pub trait IntelEarlyPlatform:
         >,
     >
 {
-    /// Re-run native display init (modeset + OpRegion) on the S3 resume path.
-    /// Chipsets whose OS display driver restores the screen leave this false
-    /// so resume skips the modeset flicker.
-    const RESUME_DISPLAY_INIT: bool;
     /// Haswell loads microcode a second time after SMBASE relocation, before
     /// general model setup. Older CPUs enable alternative SMRR during setup.
     const RELOCATE_BEFORE_CPU_INIT: bool = false;

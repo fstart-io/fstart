@@ -432,9 +432,6 @@ mod stage {
             > = crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
-        /// The OS graphics driver restores the panel on resume (coreboot
-        /// skips the modeset on the S3 path).
-        const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelSandybridge;
         type Southbridge = IntelBd82x6x;
         unsafe fn train_memory(

@@ -30,10 +30,10 @@ use crate::boot::{install_intel_load_policy, mount_intel_ffs};
 use crate::{
     IntelBoard, IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig, layout,
 };
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::marker::PhantomData;
-use fstart_core::services::memory_detect::{E820Entry, MemoryDetector};
+use fstart_core::services::memory_detect::{E820State, MemoryDetector};
 use fstart_core::services::{ConsoleDevice, ServiceError};
 use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 use fstart_log::StaticConsole;
@@ -45,25 +45,74 @@ type Sb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::So
 /// windows are open, nothing else.
 pub struct Entered;
 /// The console is up and the chipset's early init is done.
-pub struct Console;
+pub struct Console(Output);
 /// The memory map is published, cached and reserved for the firmware.
-pub struct MemoryMap;
+pub struct MemoryMap(Mapped);
 /// PCI is enumerated and allocated, the final page tables are in.
-pub struct Enumerated;
+pub struct Enumerated(Hardware);
 /// The chipset devices are initialized.
-pub struct Chipset;
+pub struct Chipset(Hardware);
 /// All CPUs are up and SMM is installed.
-pub struct Cpus;
+pub struct Cpus(Hardware);
 /// The boot media is cached and the northbridge's stage-local state is set up.
-pub struct Verified;
+pub struct Verified(Hardware);
 /// Display init is done; everything the tables describe exists.
-pub struct Displayed;
+pub struct Displayed {
+    hardware: Hardware,
+    pci_display: Option<PciDisplay>,
+}
 /// A cold or warm boot: the tables can be built.
-pub struct Cold;
+pub struct Cold(Displayed);
 /// An S3 resume: the OS owns the tables; they must not be rebuilt.
 pub struct Resume;
 /// The tables are in place; the next step is the OS.
-pub struct Ready;
+pub struct Ready(Os);
+
+/// The console the payload inherits.
+type Output = &'static dyn fstart_core::services::Console;
+
+struct Mapped {
+    console: Output,
+    /// The deferred UEFI variable buffer, if the board keeps variables.
+    #[cfg_attr(
+        not(feature = "payload-uefi-basic"),
+        expect(dead_code, reason = "only the UEFI payload writes variables")
+    )]
+    deferred_buffer: Option<fstart_core::layout::Region>,
+}
+
+struct Hardware {
+    mapped: Mapped,
+    /// Boxed, as [`Ramstage::machine`] is.
+    pci: Box<fstart_pci::PciEcam>,
+}
+
+/// A PCI display its authenticated option ROM initialized.
+struct PciDisplay {
+    framebuffer: fstart_core::services::FramebufferInfo,
+    /// The ROM for the OS driver, in the display's ACPI scope.
+    aml: Vec<u8>,
+}
+
+/// How the boot ends.
+enum Os {
+    Payload(Displayed, Tables),
+    /// At the wake vector of the suspended OS, if its tables still have one.
+    Wake(Option<u32>),
+}
+
+/// What the payload learns from the tables and their store entries.
+struct Tables {
+    acpi: fstart_core::description::AcpiTables,
+    /// How the payload enters S5, from the PM base the ACPI tables describe.
+    acpi_s5: fstart_core::description::AcpiSleepControl,
+    smbios: u64,
+    /// Board manufacturer and product for payloads that name the board.
+    mainboard: (String, String),
+    /// Store entry for the coreboot table and the payload's files.
+    #[cfg(feature = "payload-coreboot")]
+    coreboot_window: (u64, usize),
+}
 
 /// Which way the boot ends, decided once the hardware is up.
 pub enum Path<B: IntelBoard> {
@@ -71,111 +120,49 @@ pub enum Path<B: IntelBoard> {
     Resume(Ramstage<B, Resume>),
 }
 
-/// The ramstage of an Intel board, in phase `S`.
+/// The ramstage of an Intel board, in phase `S`, which holds what the phases
+/// so far created.
 pub struct Ramstage<B: IntelBoard, S = Entered> {
+    /// Boxed: a phase change then moves a pointer, not the memory map.
+    machine: Box<Machine<B>>,
+    phase: S,
+}
+
+/// What every phase works on.
+struct Machine<B: IntelBoard> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
-    /// Constructed when the ramstage reaches bus scanning.
-    pci: Option<fstart_pci::PciEcam>,
-    console: Option<&'static dyn fstart_core::services::Console>,
-    ctx: MainstageCtx,
+    e820: E820State,
+    /// The mapped firmware image: base and size.
+    firmware: (u64, usize),
     geometry: layout::IntelBootLayout<'static>,
     /// Firmware store, reopened at entry.
     store: fstart_store::Store,
-    /// Store entry for the coreboot table and the payload's files.
-    #[cfg(feature = "payload-coreboot")]
-    coreboot_window: Option<(u64, usize)>,
-    /// Board manufacturer and product for payloads that name the board.
-    mainboard: (String, String),
     /// S3 resume: the OS wake vector is where this boot ends, and hardware
     /// that survived in RAM must not be reinitialized blindly.
     resume: bool,
-    wake_vector: Option<u32>,
-    /// How the payload enters S5, from the PM base the ACPI tables describe.
-    acpi_s5: Option<fstart_core::description::AcpiSleepControl>,
     /// The outcome of every option knob resolved so far, for the payload's
     /// settings menu.
     options: fstart_options::Report,
-    /// Optional PCI display initialized by its authenticated option ROM.
-    pci_framebuffer: Option<fstart_core::services::FramebufferInfo>,
-    /// Deferred UEFI variable buffer, `Some` only when `reserve_firmware_memory`
-    /// actually reserved it out of detected RAM.
-    deferred_buffer: Option<fstart_core::layout::Region>,
-    video_aml: Vec<u8>,
-    _state: PhantomData<(B, S)>,
 }
 
-impl<B: IntelBoard, S> Ramstage<B, S> {
-    fn into<T>(self) -> Ramstage<B, T> {
-        Ramstage {
-            northbridge: self.northbridge,
-            southbridge: self.southbridge,
-            pci: self.pci,
-            console: self.console,
-            ctx: self.ctx,
-            geometry: self.geometry,
-            store: self.store,
-            #[cfg(feature = "payload-coreboot")]
-            coreboot_window: self.coreboot_window,
-            mainboard: self.mainboard,
-            resume: self.resume,
-            wake_vector: self.wake_vector,
-            acpi_s5: self.acpi_s5,
-            options: self.options,
-            pci_framebuffer: self.pci_framebuffer,
-            deferred_buffer: self.deferred_buffer,
-            video_aml: self.video_aml,
-            _state: PhantomData,
-        }
-    }
-
-    /// Apply the stored overrides of the board's `knobs` to `config`
-    /// (`fstart_options`), before the board uses it. `check` is the whole-set
-    /// validation of the consumer: if the overridden configuration fails
-    /// it, `config` keeps the board's values. The knobs are shown in the
-    /// payload's settings menu.
-    pub fn resolve_options<C: Clone + 'static>(
-        &mut self,
-        knobs: &'static [fstart_options::Knob<C>],
-        config: &mut C,
-        check: impl FnOnce(&C) -> Result<(), &'static str>,
-    ) {
-        let source = crate::options::store();
-        fstart_log::option::resolve_into(knobs, &source, config, &mut self.options, check);
-    }
-
-    /// The board's values of `set` with the stored overrides
-    /// ([`Self::resolve_options`]). The set is one of the board's
-    /// [`IntelBoardFacts::OPTIONS`](crate::IntelBoardFacts::OPTIONS), so
-    /// the build lists its options.
-    pub fn resolve_set<C: Clone + 'static>(
-        &mut self,
-        set: &'static fstart_options::OptionSet<C>,
-        check: impl FnOnce(&C) -> Result<(), &'static str>,
-    ) -> C {
-        let mut config = set.board.clone();
-        self.resolve_options(set.knobs, &mut config, check);
-        config
-    }
-
-    /// Run one named phase: timestamp, log, and stop the boot on failure.
-    fn phase(
+impl<B: IntelBoard> Machine<B> {
+    /// Run one named step: timestamp, log, and stop the boot on failure.
+    fn step<T>(
         &mut self,
         id: fstart_timestamp::Id,
-        f: impl FnOnce(&mut Self) -> Result<(), ServiceError>,
-    ) {
+        f: impl FnOnce(&mut Self) -> Result<T, ServiceError>,
+    ) -> T {
         fstart_timestamp::add(id);
         let name = fstart_timestamp::name(id);
         fstart_log::info!("{} ramstage: {}", B::Platform::NAME, name);
-        if let Err(error) = f(self) {
+        f(self).unwrap_or_else(|error| {
             fstart_log::error!("{} ramstage: {}: {:?}", B::Platform::NAME, name, error);
-            self.fail(name);
-        }
+            self.fail(name)
+        })
     }
 
-    /// Stop the boot: an S3 resume resets cleanly instead of booting over the
-    /// suspended OS, anything else halts.
-    pub fn fail(&self, what: &str) -> ! {
+    fn fail(&self, what: &str) -> ! {
         fstart_log::error!("{} ramstage: {} failed", B::Platform::NAME, what);
         if self.resume {
             fstart_log::flush();
@@ -198,49 +185,71 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
         self.southbridge.set_s3_enabled(false);
     }
 
+    fn refresh_load_policy(&mut self) -> Result<(), ServiceError> {
+        install_intel_load_policy(self.e820.entries(), self.geometry)
+    }
+}
+
+impl<B: IntelBoard, S> Ramstage<B, S> {
+    /// Apply the stored overrides of the board's `knobs` to `config`
+    /// (`fstart_options`), before the board uses it. `check` is the whole-set
+    /// validation of the consumer: if the overridden configuration fails
+    /// it, `config` keeps the board's values. The knobs are shown in the
+    /// payload's settings menu.
+    pub fn resolve_options<C: Clone + 'static>(
+        &mut self,
+        knobs: &'static [fstart_options::Knob<C>],
+        config: &mut C,
+        check: impl FnOnce(&C) -> Result<(), &'static str>,
+    ) {
+        let source = crate::options::store();
+        fstart_log::option::resolve_into(knobs, &source, config, &mut self.machine.options, check);
+    }
+
+    /// The board's values of `set` with the stored overrides
+    /// ([`Self::resolve_options`]). The set is one of the board's
+    /// [`IntelBoardFacts::OPTIONS`](crate::IntelBoardFacts::OPTIONS), so
+    /// the build lists its options.
+    pub fn resolve_set<C: Clone + 'static>(
+        &mut self,
+        set: &'static fstart_options::OptionSet<C>,
+        check: impl FnOnce(&C) -> Result<(), &'static str>,
+    ) -> C {
+        let mut config = set.board.clone();
+        self.resolve_options(set.knobs, &mut config, check);
+        config
+    }
+
+    /// Stop the boot: an S3 resume resets cleanly instead of booting over the
+    /// suspended OS, anything else halts.
+    pub fn fail(&self, what: &str) -> ! {
+        self.machine.fail(what)
+    }
+
     /// This boot is an S3 resume.
     #[must_use]
     pub const fn is_resume(&self) -> bool {
-        self.resume
+        self.machine.resume
     }
 
     #[must_use]
     pub const fn northbridge(&self) -> &Nb<B> {
-        &self.northbridge
+        &self.machine.northbridge
     }
 
     #[must_use]
     pub const fn southbridge(&self) -> &Sb<B> {
-        &self.southbridge
+        &self.machine.southbridge
     }
 
     pub fn southbridge_mut(&mut self) -> &mut Sb<B> {
-        &mut self.southbridge
+        &mut self.machine.southbridge
     }
 
     /// The southbridge's SMBus, for board devices on it (clock generator,
     /// EEPROM). Transfers fail while the chipset has not brought it up.
     pub fn smbus(&mut self) -> impl fstart_core::services::SmBus + '_ {
-        self.southbridge.smbus_mut()
-    }
-
-    #[must_use]
-    pub const fn ctx(&self) -> &MainstageCtx {
-        &self.ctx
-    }
-
-    #[must_use]
-    pub fn e820(&self) -> &[E820Entry] {
-        self.ctx.e820()
-    }
-
-    #[must_use]
-    pub const fn acpi_rsdp(&self) -> Option<u64> {
-        self.ctx.acpi_rsdp()
-    }
-
-    fn refresh_load_policy(&mut self) -> Result<(), ServiceError> {
-        install_intel_load_policy(self.ctx.e820(), self.geometry)
+        self.machine.southbridge.smbus_mut()
     }
 }
 
@@ -296,50 +305,44 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         {
             southbridge.set_ehci_debug(fstart_pci::devfn(debug.device, debug.function), debug.bar);
         }
-        let mut rs = Self {
+        let mut machine = Box::new(Machine::<B> {
             northbridge,
             southbridge,
-            pci: None,
-            console: None,
-            ctx: MainstageCtx::new(firmware_base, firmware_size),
+            e820: E820State::new(),
+            firmware: (firmware_base, firmware_size),
             geometry,
             store,
-            #[cfg(feature = "payload-coreboot")]
-            coreboot_window: None,
-            mainboard: (String::new(), String::new()),
             resume,
-            wake_vector: None,
-            acpi_s5: None,
             options: fstart_options::Report::new(),
-            pci_framebuffer: None,
-            deferred_buffer: None,
-            video_aml: Vec::new(),
-            _state: PhantomData,
-        };
+        });
         // Postcar authenticated our initialized image before entry. Mount the FFS
         // by the bounded directory reference, its verified bytes kept in RAM.
         // Drivers use the published verified asset service, not a new signature.
-        rs.phase(fstart_timestamp::id::IMPORT_BOOT_CONTEXT, |_| {
+        machine.step(fstart_timestamp::id::IMPORT_BOOT_CONTEXT, |_| {
             mount_intel_ffs(firmware_base, firmware_size)
         });
-        rs.phase(fstart_timestamp::id::PRE_BUS_SCAN, |rs| {
-            rs.northbridge.pre_console_init()?;
-            rs.southbridge.pre_console_init()
+        machine.step(fstart_timestamp::id::PRE_BUS_SCAN, |machine| {
+            machine.northbridge.pre_console_init()?;
+            machine.southbridge.pre_console_init()
         });
-        rs
+        Self {
+            machine,
+            phase: Entered,
+        }
     }
 
     /// Bring up the console and the chipset's early init.
     pub fn console<C: ConsoleDevice + 'static>(
-        mut self,
+        self,
         slot: &'static StaticConsole<C>,
         config: C::Config,
     ) -> Ramstage<B, Console> {
+        let Self { mut machine, .. } = self;
         let Ok(mut console) = C::new(config) else {
-            self.fail("console")
+            machine.fail("console")
         };
         if console.init().is_err() {
-            self.fail("console");
+            machine.fail("console");
         }
         let console = slot.install(console);
         crate::debug_console::install::<B>(true);
@@ -347,12 +350,12 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         // the in-memory firmware log is active. In debug or memlog builds,
         // ConsoleMux routes payload output to both the board console and the
         // attached log sinks without hiding optional EHCI input/output.
-        self.console = if fstart_log::mem::is_attached()
+        let console: &'static dyn fstart_core::services::Console = if fstart_log::mem::is_attached()
             || cfg!(any(feature = "ehci-console", feature = "flash-console"))
         {
-            Some(&fstart_log::ConsoleMux)
+            &fstart_log::ConsoleMux
         } else {
-            Some(console)
+            console
         };
         fstart_log::info!(
             "{} ramstage: entered ({} console ready)",
@@ -360,19 +363,22 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             C::NAME
         );
         crate::options::chipset_into(
-            &mut self.northbridge,
-            &mut self.southbridge,
-            &mut self.options,
+            &mut machine.northbridge,
+            &mut machine.southbridge,
+            &mut machine.options,
         );
-        let early = self
+        let early = machine
             .northbridge
             .ramstage_early_init()
-            .and_then(|()| self.southbridge.early_init());
+            .and_then(|()| machine.southbridge.early_init());
         if let Err(error) = early {
             fstart_log::error!("early init: {:?}", error);
-            self.fail("early init");
+            machine.fail("early init");
         }
-        self.into()
+        Ramstage {
+            machine,
+            phase: Console(console),
+        }
     }
 }
 
@@ -380,33 +386,37 @@ impl<B: IntelBoard> Ramstage<B, Console> {
     /// Rebuild the memory map from the chipset (DRAM was trained by the
     /// bootblock), cache it, reserve the firmware's own windows and commit a
     /// pending memory-training record.
-    pub fn memory_map(mut self) -> Ramstage<B, MemoryMap> {
+    pub fn memory_map(self) -> Ramstage<B, MemoryMap> {
+        let Self {
+            mut machine,
+            phase: Console(console),
+        } = self;
         let detected = (|| {
-            crate::memory_info::adopt(&self.store, &mut self.northbridge)?;
-            let count = self
+            crate::memory_info::adopt(&machine.store, &mut machine.northbridge)?;
+            let count = machine
                 .northbridge
-                .detect_memory(self.ctx.e820_state_mut().entries_mut())?;
-            let total = self.northbridge.total_ram_bytes()?;
+                .detect_memory(machine.e820.entries_mut())?;
+            let total = machine.northbridge.total_ram_bytes()?;
             fstart_log::info!(
                 "Detected {} MiB RAM, {} e820 entries from {}",
                 total >> 20,
                 count,
                 B::Platform::NAME,
             );
-            self.ctx.e820_state_mut().set_detected(count, total)?;
-            self.northbridge.memory_detected(self.ctx.e820_state());
+            machine.e820.set_detected(count, total)?;
+            machine.northbridge.memory_detected(&machine.e820);
             // coreboot chip_operations.init: before PCI enumeration, e.g.
             // hiding functions the board disables.
-            if self.resume {
-                if !self
+            if machine.resume {
+                if !machine
                     .southbridge
-                    .matches_acpi_population(crate::acpi_bars::cold_snapshot(&mut self.store))
+                    .matches_acpi_population(crate::acpi_bars::cold_snapshot(&mut machine.store))
                 {
                     return Err(ServiceError::HardwareError);
                 }
             }
-            self.northbridge.chip_init()?;
-            self.southbridge.chip_init()?;
+            machine.northbridge.chip_init()?;
+            machine.southbridge.chip_init()?;
             // Cache is still off: the RAM-stage entry tore down CAR. The ranges
             // the northbridge just published are enough to restore caching now.
             // The complete solution is selected after PCI allocation.
@@ -415,29 +425,37 @@ impl<B: IntelBoard> Ramstage<B, Console> {
         })();
         if let Err(error) = detected {
             fstart_log::error!("memory detection: {:?}", error);
-            self.fail("memory detection");
+            machine.fail("memory detection");
         }
         // Reserve the firmware's own windows before any loader policy or table
         // allocation reads the map: on resume the OS may not own the bytes the
         // next boot reloads postcar and the ramstage into.
-        self.phase(fstart_timestamp::id::RESERVE_FIRMWARE_MEMORY, |rs| {
-            rs.deferred_buffer = crate::boot::reserve_firmware_memory(
-                rs.ctx.e820_state_mut(),
-                rs.geometry,
-                B::FACTS.variable_storage,
-            )?;
-            Ok(())
-        });
-        self.phase(
+        let deferred_buffer =
+            machine.step(fstart_timestamp::id::RESERVE_FIRMWARE_MEMORY, |machine| {
+                crate::boot::reserve_firmware_memory(
+                    &mut machine.e820,
+                    machine.geometry,
+                    B::FACTS.variable_storage,
+                )
+            });
+        machine.step(
             fstart_timestamp::id::LOAD_MEMORY_POLICY,
-            Self::refresh_load_policy,
+            Machine::refresh_load_policy,
         );
-        if B::FACTS.memory_cache && !self.resume {
-            self.commit_memory_cache();
+        if B::FACTS.memory_cache && !machine.resume {
+            machine.commit_memory_cache();
         }
-        self.into()
+        Ramstage {
+            machine,
+            phase: MemoryMap(Mapped {
+                console,
+                deferred_buffer,
+            }),
+        }
     }
+}
 
+impl<B: IntelBoard> Machine<B> {
     fn commit_memory_cache(&mut self) {
         fstart_timestamp::add(fstart_timestamp::id::COMMIT_MEMORY_CACHE);
         let store = &self.store;
@@ -465,27 +483,43 @@ impl<B: IntelBoard> Ramstage<B, Console> {
 impl<B: IntelBoard> Ramstage<B, MemoryMap> {
     /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
     /// then switch to the final page tables and cache policy.
-    pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
-        self.phase(fstart_timestamp::id::BUS_SCAN, |rs| {
+    pub fn scan_bus(self) -> Ramstage<B, Enumerated> {
+        let Self {
+            mut machine,
+            phase: MemoryMap(mapped),
+        } = self;
+        let pci = machine.step(fstart_timestamp::id::BUS_SCAN, |machine| {
+            let Machine {
+                northbridge,
+                southbridge,
+                ..
+            } = machine;
             // SAFETY: the one call, on the BSP, before the scan; no other
             // processor has started.
-            unsafe { B::Platform::init_silicon(&mut rs.northbridge, &mut rs.southbridge) }?;
-            rs.bus_scan()?;
-            B::Platform::pci_enumerated(&mut rs.northbridge, &mut rs.southbridge)
+            unsafe { B::Platform::init_silicon(northbridge, southbridge) }?;
+            let pci = machine.bus_scan()?;
+            B::Platform::pci_enumerated(&mut machine.northbridge, &mut machine.southbridge)?;
+            Ok(pci)
         });
-        self.phase(fstart_timestamp::id::INSTALL_PAGE_TABLES, |rs| {
-            rs.install_page_tables()
+        machine.step(fstart_timestamp::id::INSTALL_PAGE_TABLES, |machine| {
+            machine.install_page_tables(&pci)
         });
-        self.into()
+        Ramstage {
+            machine,
+            phase: Enumerated(Hardware { mapped, pci }),
+        }
     }
+}
 
-    fn bus_scan(&mut self) -> Result<(), ServiceError> {
-        let mut pci = crate::pci::allocator(
+impl<B: IntelBoard> Machine<B> {
+    fn bus_scan(&self) -> Result<Box<fstart_pci::PciEcam>, ServiceError> {
+        let pci = crate::pci::allocator(
             &self.northbridge,
             &self.southbridge,
             &self.southbridge.fixed_pci_bars(),
         )
         .map_err(|_| ServiceError::HardwareError)?;
+        let mut pci = Box::new(pci);
         pci.exclude_functions(self.southbridge.excluded_pci_functions().as_slice())
             .inspect_err(|error| {
                 fstart_log::error!("pci: unmanaged-function exclusion failed: {:?}", error)
@@ -496,7 +530,6 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
                 fstart_log::error!("pci: hotplug port configuration failed: {:?}", error)
             })
             .map_err(|_| ServiceError::HardwareError)?;
-        let pci = self.pci.insert(pci);
         // The EHCI debug console's BAR is the allocator's like any other.
         crate::debug_console::around_pci_allocation(|| {
             pci.enumerate_and_allocate(Some(&fstart_arch::x86::Udelay))
@@ -505,14 +538,14 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
         .inspect_err(|error| {
             fstart_log::error!("pci: enumeration/allocation failed: {:?}", error);
         })
-        .map_err(|_| ServiceError::HardwareError)
+        .map_err(|_| ServiceError::HardwareError)?;
+        Ok(pci)
     }
 
-    fn install_page_tables(&mut self) -> Result<(), ServiceError> {
-        let pci = self.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
+    fn install_page_tables(&self, pci: &fstart_pci::PciEcam) -> Result<(), ServiceError> {
         let ram = self
-            .ctx
-            .e820()
+            .e820
+            .entries()
             .iter()
             .filter(|entry| {
                 entry.kind == fstart_core::services::memory_detect::E820Kind::Ram as u32
@@ -547,13 +580,17 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
 
 impl<B: IntelBoard> Ramstage<B, Enumerated> {
     /// Program the chipset's devices.
-    pub fn init_chipset(mut self) -> Ramstage<B, Chipset> {
-        self.phase(fstart_timestamp::id::INIT_DEVICES, |rs| {
+    pub fn init_chipset(self) -> Ramstage<B, Chipset> {
+        let Self {
+            mut machine,
+            phase: Enumerated(hardware),
+        } = self;
+        machine.step(fstart_timestamp::id::INIT_DEVICES, |machine| {
             // coreboot sets subsystem IDs while enabling resources, before
             // init; the registers are commonly write-once.
             for entry in B::CONFIG.pci_subsystem_ids() {
                 let dev = fstart_pci::ecam::EcamDevice::new(0, entry.device, entry.function);
-                if dev.is_present() && !rs.southbridge.program_subsystem_id(dev, entry.id) {
+                if dev.is_present() && !machine.southbridge.program_subsystem_id(dev, entry.id) {
                     fstart_log::error!(
                         "pci: 00:{:02x}.{} has no subsystem ID register",
                         entry.device,
@@ -563,7 +600,7 @@ impl<B: IntelBoard> Ramstage<B, Enumerated> {
             }
             // coreboot pci_dev_set_subsystem(): every enabled onboard function
             // gets a subsystem ID, defaulting to its own VID/DID.
-            if rs.southbridge.onboard_subsystem_fallback() {
+            if machine.southbridge.onboard_subsystem_fallback() {
                 let listed = |d: u8, f: u8| {
                     B::CONFIG
                         .pci_subsystem_ids()
@@ -579,17 +616,17 @@ impl<B: IntelBoard> Ramstage<B, Enumerated> {
                     for f in 0..functions {
                         let dev = fstart_pci::ecam::EcamDevice::new(0, d, f);
                         if dev.is_present() && !listed(d, f) {
-                            rs.southbridge.program_subsystem_id(dev, 0);
+                            machine.southbridge.program_subsystem_id(dev, 0);
                         }
                     }
                 }
             }
             // A suspended OS keeps the cold DSDT. Never hide Serial IO at a
             // different address; phase failure takes the cold reset path on S3.
-            let store = &mut rs.store;
-            let retained = match rs.southbridge.acpi_bar_snapshot() {
-                Ok(bars) => crate::acpi_bars::retain(store, &bars, rs.resume)?,
-                Err(e) if rs.resume => return Err(e),
+            let store = &mut machine.store;
+            let retained = match machine.southbridge.acpi_bar_snapshot() {
+                Ok(bars) => crate::acpi_bars::retain(store, &bars, machine.resume)?,
+                Err(e) if machine.resume => return Err(e),
                 Err(e) => {
                     fstart_log::warn!("ACPI BAR snapshot failed: {:?}", e);
                     false
@@ -597,15 +634,21 @@ impl<B: IntelBoard> Ramstage<B, Enumerated> {
             };
             if !retained {
                 fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
-                rs.withhold_s3();
+                machine.withhold_s3();
             }
             if B::Platform::IOAPIC_VIRTUAL_WIRE {
                 fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
             }
-            let pci = rs.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
-            B::Platform::init_devices(&mut rs.northbridge, &mut rs.southbridge, pci)
+            B::Platform::init_devices(
+                &mut machine.northbridge,
+                &mut machine.southbridge,
+                &hardware.pci,
+            )
         });
-        self.into()
+        Ramstage {
+            machine,
+            phase: Chipset(hardware),
+        }
     }
 }
 
@@ -620,7 +663,8 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
     pub fn init_tis_tpm(&mut self) -> crate::tpm::TisProbe {
         use fstart_driver_tpm::tis;
 
-        let resume = self.resume;
+        let machine = &mut self.machine;
+        let resume = machine.resume;
         // SAFETY: LPC TIS window, exclusively used by the BSP before handoff.
         let mut tis = unsafe { tis::Tis::new(tis::BASE, fstart_arch::x86::Udelay) };
         let id = tis.probe();
@@ -633,13 +677,13 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
             );
         }
         let irq = id.and_then(|_| tis.irq());
-        let same_tpm = crate::tpm::same_population(&mut self.store, resume, id, irq);
+        let same_tpm = crate::tpm::same_population(&mut machine.store, resume, id, irq);
         if !same_tpm {
             if resume {
-                self.fail("retained TPM identity");
+                machine.fail("retained TPM identity");
             }
             fstart_log::warn!("TPM: could not retain identity; withholding S3");
-            self.withhold_s3();
+            machine.withhold_s3();
         }
         let mut family = id.map(|i| i.family);
         if let Some(kind) = family {
@@ -664,11 +708,11 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
                         ),
                     }
                     if resume {
-                        self.fail("TPM resume");
+                        machine.fail("TPM resume");
                     }
                     fstart_log::warn!("TPM: cold startup failed; withholding TPM device and S3");
                     family = None;
-                    self.withhold_s3();
+                    machine.withhold_s3();
                 }
             }
         }
@@ -678,31 +722,40 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
     /// Bring up the APs with the CPU driver and, when the FFS carries an SMM
     /// image (`smm.bin`), relocate SMBASE, install the handler in TSEG and
     /// lock SMRAM.
-    pub fn start_cpus(mut self) -> Ramstage<B, Cpus> {
-        let smm_image = match self.load_smm_image() {
+    pub fn start_cpus(self) -> Ramstage<B, Cpus> {
+        let Self {
+            mut machine,
+            phase: Chipset(hardware),
+        } = self;
+        let smm_image = match machine.load_smm_image() {
             Ok(image) => image,
-            Err(()) => self.fail("SMM image load"),
+            Err(()) => machine.fail("SMM image load"),
         };
         if init_mp::<B::Platform>(
-            &self.northbridge,
-            &self.southbridge,
+            &machine.northbridge,
+            &machine.southbridge,
             B::CONFIG.max_cpus(),
-            self.resume,
+            machine.resume,
             smm_image.as_deref(),
         )
         .is_err()
         {
-            self.fail("MP init");
+            machine.fail("MP init");
         }
-        if self.northbridge.post_mp_init().is_err() {
-            self.fail("northbridge post-MP init");
+        if machine.northbridge.post_mp_init().is_err() {
+            machine.fail("northbridge post-MP init");
         }
-        if self.southbridge.post_mp_init().is_err() {
-            self.fail("southbridge post-MP init");
+        if machine.southbridge.post_mp_init().is_err() {
+            machine.fail("southbridge post-MP init");
         }
-        self.into()
+        Ramstage {
+            machine,
+            phase: Cpus(hardware),
+        }
     }
+}
 
+impl<B: IntelBoard> Machine<B> {
     fn load_smm_image(&mut self) -> Result<Option<Vec<u8>>, ()> {
         let Some((media, descriptor, codec)) =
             fstart_stage::ffs_asset_descriptor(fstart_core::ffs::SMM_IMAGE_ASSET)
@@ -735,38 +788,48 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
 impl<B: IntelBoard> Ramstage<B, Cpus> {
     /// Cache the boot media and set up what later phases read from it. The
     /// FFS itself has been mounted and verified since entry.
-    pub fn verify_boot_media(mut self) -> Ramstage<B, Verified> {
-        self.phase(fstart_timestamp::id::MOUNT_BOOT_MEDIA, |rs| {
+    pub fn verify_boot_media(self) -> Ramstage<B, Verified> {
+        let Self {
+            mut machine,
+            phase: Cpus(hardware),
+        } = self;
+        machine.step(fstart_timestamp::id::MOUNT_BOOT_MEDIA, |machine| {
             fstart_arch::x86::boot::enable_boot_media_rom_cache();
-            if rs.resume {
+            if machine.resume {
                 // Point the chipset back at what the cold boot published,
                 // e.g. the graphics OpRegion kept in the store.
-                let opregion = rs
+                let opregion = machine
                     .store
                     .find(fstart_store::tag::IGD_OPREGION)
-                    .and_then(|entry| u32::try_from(rs.store.address(&entry)).ok());
-                return rs.northbridge.resume_init(opregion);
+                    .and_then(|entry| u32::try_from(machine.store.address(&entry)).ok());
+                return machine.northbridge.resume_init(opregion);
             }
-            rs.northbridge.stage_local_init()
+            machine.northbridge.stage_local_init()
         });
-        self.into()
+        Ramstage {
+            machine,
+            phase: Verified(hardware),
+        }
     }
 }
 
 impl<B: IntelBoard> Ramstage<B, Verified> {
     /// The graphics OpRegion and modeset read the VBT out of the verified
-    /// boot media. On S3 resume the platform decides: chipsets whose OS
-    /// driver restores the screen skip the modeset.
-    pub fn init_display(mut self) -> Ramstage<B, Displayed> {
-        self.phase(fstart_timestamp::id::DISPLAY_INIT, |rs| {
-            if rs.resume && !B::Platform::RESUME_DISPLAY_INIT {
+    /// boot media. An S3 resume skips them: the OS driver restores the screen.
+    pub fn init_display(self) -> Ramstage<B, Displayed> {
+        let Self {
+            mut machine,
+            phase: Verified(hardware),
+        } = self;
+        machine.step(fstart_timestamp::id::DISPLAY_INIT, |machine| {
+            if machine.resume {
                 fstart_log::info!("display init skipped on S3 resume");
                 return Ok(());
             }
             // The OpRegion lives in the store, which survives S3 (coreboot
             // keeps it in CBMEM).
-            let store = &mut rs.store;
-            rs.northbridge.post_verify_init(&mut |size| {
+            let store = &mut machine.store;
+            machine.northbridge.post_verify_init(&mut |size| {
                 let entry = store.add(fstart_store::tag::IGD_OPREGION, size, 12).ok()?;
                 // SAFETY: a fresh store entry of `size` bytes, identity
                 // mapped and owned by the OS once published; never handed
@@ -776,7 +839,13 @@ impl<B: IntelBoard> Ramstage<B, Verified> {
                 })
             })
         });
-        self.into()
+        Ramstage {
+            machine,
+            phase: Displayed {
+                hardware,
+                pci_display: None,
+            },
+        }
     }
 }
 
@@ -787,16 +856,16 @@ impl<B: IntelBoard> Ramstage<B, Displayed> {
     /// missing ROM leaves a headless boot; a failed POST is never retried.
     #[cfg(target_arch = "x86_64")]
     pub fn init_pci_display(mut self, vendor: u16, scope: fstart_acpi::AcpiPath) -> Self {
-        if self.resume {
+        if self.machine.resume {
             return self;
         }
-        self.phase(fstart_timestamp::id::DISPLAY_INIT, |rs| {
-            let pci = rs.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
+        let pci = &self.phase.hardware.pci;
+        self.phase.pci_display = self.machine.step(fstart_timestamp::id::DISPLAY_INIT, |_| {
             let Some(address) = pci.devices().find(|&address| {
                 pci.device(address)
                     .is_some_and(|d| d.vendor_id() == vendor && d.read8(0x0b) == 3)
             }) else {
-                return Ok(());
+                return Ok(None);
             };
             let device = pci.device(address).ok_or(ServiceError::NotInitialized)?;
             let name = alloc::format!("pci{:04x},{:04x}.rom", vendor, device.device_id());
@@ -805,7 +874,7 @@ impl<B: IntelBoard> Ramstage<B, Displayed> {
                     "display: missing authenticated {} (headless)",
                     name.as_str()
                 );
-                return Ok(());
+                return Ok(None);
             };
             let windows: Vec<_> = pci
                 .assigned_memory_bars()
@@ -827,22 +896,31 @@ impl<B: IntelBoard> Ramstage<B, Displayed> {
                 fstart_log::error!("display: VBIOS {}", error.name());
                 ServiceError::HardwareError
             })?;
-            rs.pci_framebuffer = Some(display.framebuffer);
             let rom = fstart_acpi::video::rom_aml(&display.rom)
                 .map_err(|_| ServiceError::HardwareError)?;
-            rs.video_aml = fstart_acpi::aml_linker::scope_vec(scope.as_str(), &rom)
+            let aml = fstart_acpi::aml_linker::scope_vec(scope.as_str(), &rom)
                 .map_err(|_| ServiceError::HardwareError)?;
-            Ok(())
+            Ok(Some(PciDisplay {
+                framebuffer: display.framebuffer,
+                aml,
+            }))
         });
         self
     }
 
     /// Cold boots build tables; S3 resumes keep the ones the OS owns.
     pub fn boot_path(self) -> Path<B> {
-        if self.resume {
-            Path::Resume(self.into())
+        let Self { machine, phase } = self;
+        if machine.resume {
+            Path::Resume(Ramstage {
+                machine,
+                phase: Resume,
+            })
         } else {
-            Path::Cold(self.into())
+            Path::Cold(Ramstage {
+                machine,
+                phase: Cold(phase),
+            })
         }
     }
 }
@@ -862,34 +940,59 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
 
     /// Like [`Self::emit_tables`], plus board-defined SMBIOS Type 41 records.
     pub fn emit_tables_with_onboard(
-        mut self,
+        self,
         identity: &crate::tables::SmbiosIdentity<'_>,
         board: &impl fstart_acpi::device::AcpiDevice<Config = ()>,
         extra_onboard: &[crate::tables::ExtraOnboardDevice<'_>],
     ) -> Ramstage<B, Ready> {
-        self.mainboard = (identity.bb_manufacturer.into(), identity.bb_product.into());
-        self.phase(fstart_timestamp::id::FINALIZE, |rs| {
-            rs.northbridge.finalize_init()
+        let Self {
+            mut machine,
+            phase: Cold(displayed),
+        } = self;
+        machine.step(fstart_timestamp::id::FINALIZE, |machine| {
+            machine.northbridge.finalize_init()
         });
-        self.phase(fstart_timestamp::id::EMIT_TABLES, |rs| {
-            rs.emit_acpi(board)?;
-            rs.emit_smbios(identity, extra_onboard)?;
-            rs.reserve_coreboot_window()
+        let tables = machine.step(fstart_timestamp::id::EMIT_TABLES, |machine| {
+            let pci = &displayed.hardware.pci;
+            let video = displayed.pci_display.as_ref();
+            let (acpi, acpi_s5) =
+                machine.emit_acpi(pci, board, video.map_or(&[], |display| &display.aml))?;
+            Ok(Tables {
+                acpi,
+                acpi_s5,
+                smbios: machine.emit_smbios(pci, identity, extra_onboard)?,
+                mainboard: (identity.bb_manufacturer.into(), identity.bb_product.into()),
+                #[cfg(feature = "payload-coreboot")]
+                coreboot_window: machine.reserve_coreboot_window()?,
+            })
         });
         // Nothing is added to the store after the tables; a resume reuses it.
-        self.phase(fstart_timestamp::id::SEAL_STORE, Self::seal_store);
+        machine.step(fstart_timestamp::id::SEAL_STORE, Machine::seal_store);
         // Table allocation changes the memory map; payload loads must respect it.
-        self.phase(
+        machine.step(
             fstart_timestamp::id::LOAD_MEMORY_POLICY,
-            Self::refresh_load_policy,
+            Machine::refresh_load_policy,
         );
-        self.into()
+        Ramstage {
+            machine,
+            phase: Ready(Os::Payload(displayed, tables)),
+        }
     }
+}
 
+impl<B: IntelBoard> Machine<B> {
     fn emit_acpi(
         &mut self,
+        pci: &fstart_pci::PciEcam,
         board: &impl fstart_acpi::device::AcpiDevice<Config = ()>,
-    ) -> Result<(), ServiceError> {
+        video: &[u8],
+    ) -> Result<
+        (
+            fstart_core::description::AcpiTables,
+            fstart_core::description::AcpiSleepControl,
+        ),
+        ServiceError,
+    > {
         use fstart_acpi::platform::X86PlatformProvider;
         let mut x86 = self
             .southbridge
@@ -907,37 +1010,34 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
         }
         // The payload's S5 path uses the PM1 control port these tables
         // describe; record it now rather than ask the finalized chipset again.
-        self.acpi_s5 = Some(fstart_core::description::AcpiSleepControl::new(
+        let s5 = fstart_core::description::AcpiSleepControl::new(
             x86.pmbase + fstart_driver_intel::southbridge::pmio_ich::PM1_CNT,
             fstart_driver_intel::southbridge::pmio_ich::S5_SLEEP_TYPE,
-        ));
+        );
         let platform = fstart_acpi::platform::PlatformConfig::X86(x86);
         let (northbridge, southbridge) = (&self.northbridge, &self.southbridge);
         // What the OS is told about the root bridges is what the allocator
         // was given.
-        let roots = self.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
-        let roots = roots.roots();
-        let tables = crate::acpi::collect(northbridge, southbridge, roots, board, &self.video_aml)
+        let tables = crate::acpi::collect(northbridge, southbridge, pci.roots(), board, video)
             .map_err(|_| ServiceError::HardwareError)?;
         let store = &mut self.store;
-        self.ctx.acpi = Some(
-            crate::tables::prepare_acpi(
-                store,
-                &platform,
-                &tables.dsdt,
-                tables.extra,
-                fstart_acpi::flog::build_reserved(),
-            )
-            .map_err(|_| ServiceError::HardwareError)?,
-        );
-        Ok(())
+        let acpi = crate::tables::prepare_acpi(
+            store,
+            &platform,
+            &tables.dsdt,
+            tables.extra,
+            fstart_acpi::flog::build_reserved(),
+        )
+        .map_err(|_| ServiceError::HardwareError)?;
+        Ok((acpi, s5))
     }
 
     fn emit_smbios(
         &mut self,
+        pci: &fstart_pci::PciEcam,
         identity: &crate::tables::SmbiosIdentity<'_>,
         extra_onboard: &[crate::tables::ExtraOnboardDevice<'_>],
-    ) -> Result<(), ServiceError> {
+    ) -> Result<u64, ServiceError> {
         let store = &mut self.store;
         let handed_on = crate::memory_info::read(store);
         let inventory = self.northbridge.memory_inventory();
@@ -954,37 +1054,28 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
             rom_size: B::FACTS.flash_size,
             memory,
             memory_slots: B::CONFIG.memory_slots(),
-            pci: self.pci.as_ref(),
+            pci: Some(pci),
             ports: &ports,
             extra_onboard,
         };
-        let smbios =
-            crate::tables::prepare_smbios(store, self.ctx.e820_state(), identity, &runtime)?;
-        self.ctx.set_smbios(Some(smbios));
-        Ok(())
+        crate::tables::prepare_smbios(store, &self.e820, identity, &runtime)
     }
 
     /// Filled at payload launch; sized and reserved now, before sealing.
-    fn reserve_coreboot_window(&mut self) -> Result<(), ServiceError> {
-        #[cfg(feature = "payload-coreboot")]
-        {
-            let size =
-                fstart_payload::coreboot::window_size().ok_or(ServiceError::NotInitialized)?;
-            let store = &mut self.store;
-            let entry = store
-                .add(fstart_store::tag::COREBOOT, size, 12)
-                .map_err(|_| ServiceError::InvalidParam)?;
-            self.coreboot_window = Some((store.address(&entry) as u64, size));
-        }
-        Ok(())
+    #[cfg(feature = "payload-coreboot")]
+    fn reserve_coreboot_window(&mut self) -> Result<(u64, usize), ServiceError> {
+        let size = fstart_payload::coreboot::window_size().ok_or(ServiceError::NotInitialized)?;
+        let entry = (self.store.add(fstart_store::tag::COREBOOT, size, 12))
+            .map_err(|_| ServiceError::InvalidParam)?;
+        Ok((self.store.address(&entry) as u64, size))
     }
 
     fn seal_store(&mut self) -> Result<(), ServiceError> {
         let store = &mut self.store;
-        crate::store::seal(store, self.ctx.e820_state_mut(), self.geometry)?;
+        crate::store::seal(store, &mut self.e820, self.geometry)?;
         // ACPI tables, FACS included, must survive S3: keep them as NVS.
         if let Some(acpi) = store.find(fstart_store::tag::ACPI) {
-            self.ctx.e820_state_mut().set_range_kind(
+            self.e820.set_range_kind(
                 store.address(&acpi) as u64,
                 (acpi.len() as u64).next_multiple_of(0x1000),
                 fstart_core::services::memory_detect::E820Kind::Nvs,
@@ -997,12 +1088,13 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
 impl<B: IntelBoard> Ramstage<B, Resume> {
     /// Recover the OS wake vector from the surviving FACS. The suspended OS
     /// owns the live tables; rebuilding them would overwrite its memory.
-    pub fn keep_tables(mut self) -> Ramstage<B, Ready> {
-        let e820 = self.ctx.e820();
-        let store = &self.store;
+    pub fn keep_tables(self) -> Ramstage<B, Ready> {
+        let Self { mut machine, .. } = self;
+        let e820 = machine.e820.entries();
+        let store = &machine.store;
         let acpi = (store.find(fstart_store::tag::ACPI))
             .map(|entry| (store.address(&entry) as u64, entry.len() as u64));
-        self.wake_vector = acpi
+        let vector = acpi
             .and_then(|(rsdp_addr, _)| {
                 fstart_acpi::platform::x86::wake::find_wakeup_vector_at_rsdp(
                     rsdp_addr,
@@ -1014,23 +1106,31 @@ impl<B: IntelBoard> Ramstage<B, Resume> {
                     crate::tables::wake_readable(e820, acpi, addr, size)
                 })
             });
-        self.phase(
+        machine.step(
             fstart_timestamp::id::LOAD_MEMORY_POLICY,
-            Self::refresh_load_policy,
+            Machine::refresh_load_policy,
         );
-        self.into()
+        Ramstage {
+            machine,
+            phase: Ready(Os::Wake(vector)),
+        }
     }
 }
 
 impl<B: IntelBoard> Ramstage<B, Ready> {
     /// Lock down the chipset, quiesce the CPUs and leave: to the OS wake
     /// vector on S3 resume, to the payload otherwise.
-    pub fn boot(mut self) -> ! {
-        self.phase(fstart_timestamp::id::FINALIZE, |rs| {
-            if rs.resume {
-                rs.northbridge.finalize_init()?;
+    pub fn boot(self) -> ! {
+        let Self {
+            mut machine,
+            phase: Ready(os),
+        } = self;
+        machine.step(fstart_timestamp::id::FINALIZE, |machine| {
+            // A cold boot locked the northbridge before the tables.
+            if matches!(os, Os::Wake(_)) {
+                machine.northbridge.finalize_init()?;
             }
-            rs.southbridge.finalize_init()
+            machine.southbridge.finalize_init()
         });
         // mp_init leaves APs polling firmware mailboxes. Stop that activity before
         // either payload or S3-resume ownership is transferred to the OS.
@@ -1040,51 +1140,55 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 B::Platform::NAME
             );
             fstart_log::flush();
-            self.reset_system();
+            machine.reset_system();
         }
-        if self.resume {
-            match self.wake_vector {
-                Some(vector) => {
-                    fstart_log::info!("resuming OS at wake vector {:#x}", vector);
-                    fstart_log::flush();
-                    fstart_arch::x86::boot::s3_wake::jump_to_wakeup_vector(vector);
-                }
-                None => {
-                    // No valid vector means the surviving tables are unusable;
-                    // come up cleanly instead of booting over the suspended OS.
-                    fstart_log::error!("S3 resume without a wake vector, resetting");
-                    fstart_log::flush();
-                    self.reset_system();
-                }
+        let (displayed, tables) = match os {
+            Os::Payload(displayed, tables) => (displayed, tables),
+            Os::Wake(Some(vector)) => {
+                fstart_log::info!("resuming OS at wake vector {:#x}", vector);
+                fstart_log::flush();
+                fstart_arch::x86::boot::s3_wake::jump_to_wakeup_vector(vector);
             }
-        }
+            Os::Wake(None) => {
+                // No valid vector means the surviving tables are unusable;
+                // come up cleanly instead of booting over the suspended OS.
+                fstart_log::error!("S3 resume without a wake vector, resetting");
+                fstart_log::flush();
+                machine.reset_system();
+            }
+        };
         // SAFETY: the devices are initialized, and the others were parked above.
-        let left =
-            unsafe { B::Platform::leave_firmware(&mut self.northbridge, &mut self.southbridge) };
+        let left = unsafe {
+            B::Platform::leave_firmware(&mut machine.northbridge, &mut machine.southbridge)
+        };
         if let Err(error) = left {
             fstart_log::error!("{} ramstage: {:?}", B::Platform::NAME, error);
-            self.fail("the last silicon init");
+            machine.fail("the last silicon init");
         }
         fstart_timestamp::add(fstart_timestamp::id::LOAD_PAYLOAD);
-        self.hand_off()
+        machine.hand_off(&displayed, &tables)
     }
+}
 
+impl<B: IntelBoard> Machine<B> {
     /// Describe the machine to the build's payload launcher and boot it.
-    fn hand_off(&self) -> ! {
+    fn hand_off(&self, displayed: &Displayed, tables: &Tables) -> ! {
         use fstart_payload::{Description, Handoff, Placement, Range};
-        let (firmware_base, firmware_size) = self.ctx.firmware_region();
+        let (firmware_base, firmware_size) = self.firmware;
+        let Hardware { mapped, pci } = &displayed.hardware;
         // ACPI, SMBIOS and the coreboot window all live in the store.
-        let tables = [Range::new(
+        let store = [Range::new(
             self.store.base() as u64,
             self.store.used() as u64,
         )];
-        let mut description =
-            Description::new(self.e820(), Range::new(firmware_base, firmware_size as u64));
-        description.console = self.console;
+        let mut description = Description::new(
+            self.e820.entries(),
+            Range::new(firmware_base, firmware_size as u64),
+        );
+        description.console = Some(mapped.console);
         // The payload is told about the buses of all root bridges, which are in
         // one segment.
-        let segment = (self.pci.iter())
-            .flat_map(|pci| pci.roots())
+        let segment = (pci.roots().iter())
             .map(|root| root.info())
             .reduce(|all, root| fstart_pci::PciRootInfo {
                 bus_start: all.bus_start.min(root.bus_start),
@@ -1092,22 +1196,23 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 ..all
             });
         description.pci_roots = segment.as_slice();
-        description.framebuffer = self
-            .pci_framebuffer
+        description.framebuffer = (displayed.pci_display.as_ref())
+            .map(|display| display.framebuffer)
             .or_else(|| self.northbridge.framebuffer_info());
-        description.acpi = self.ctx.acpi;
-        description.acpi_s5 = self.acpi_s5.as_slice();
-        description.smbios = self.ctx.smbios();
-        description.mainboard = (&self.mainboard.0, &self.mainboard.1);
-        description.tables = &tables;
+        description.acpi = Some(tables.acpi);
+        description.acpi_s5 = core::slice::from_ref(&tables.acpi_s5);
+        description.smbios = Some(tables.smbios);
+        description.mainboard = (&tables.mainboard.0, &tables.mainboard.1);
+        description.tables = &store;
         let placement = Placement {
             // SAFETY: the northbridge opened the PAM shadow at early init and
             // nothing of the firmware lives in it; the window is a sealed,
             // reserved store entry.
             #[cfg(feature = "payload-coreboot")]
-            coreboot_window: self
-                .coreboot_window
-                .map(|(base, size)| unsafe { fstart_payload::coreboot::Window::new(base, size) }),
+            coreboot_window: Some(unsafe {
+                let (base, size) = tables.coreboot_window;
+                fstart_payload::coreboot::Window::new(base, size)
+            }),
             ..Placement::default()
         };
         #[cfg_attr(
@@ -1145,7 +1250,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                     handoff.uefi.variable_storage = slot
                         .as_mut()
                         .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-                    if let Some(deferred) = self.deferred_buffer {
+                    if let Some(deferred) = mapped.deferred_buffer {
                         handoff.uefi.deferred_buffer =
                             Some(Range::new(deferred.base, deferred.size));
                         if B::Platform::RETAINING_WARM_RESET {
@@ -1274,67 +1379,4 @@ fn init_mp<P: IntelEarlyPlatform>(
         handler.activate(&mp).map_err(report)?;
     }
     Ok(())
-}
-
-pub struct MainstageCtx {
-    e820: fstart_core::services::memory_detect::E820State,
-    acpi: Option<fstart_core::description::AcpiTables>,
-    smbios: Option<u64>,
-    firmware_base: u64,
-    firmware_size: usize,
-}
-
-impl MainstageCtx {
-    pub(crate) fn new(firmware_base: u64, firmware_size: usize) -> Self {
-        Self {
-            e820: fstart_core::services::memory_detect::E820State::new(),
-            acpi: None,
-            smbios: None,
-            firmware_base,
-            firmware_size,
-        }
-    }
-
-    #[must_use]
-    pub fn e820(&self) -> &[E820Entry] {
-        self.e820.entries()
-    }
-
-    #[must_use]
-    pub fn total_ram(&self) -> u64 {
-        self.e820.total_ram()
-    }
-
-    #[must_use]
-    pub fn e820_state(&self) -> &fstart_core::services::memory_detect::E820State {
-        &self.e820
-    }
-
-    pub(crate) fn e820_state_mut(
-        &mut self,
-    ) -> &mut fstart_core::services::memory_detect::E820State {
-        &mut self.e820
-    }
-
-    #[must_use]
-    pub const fn acpi_rsdp(&self) -> Option<u64> {
-        match self.acpi {
-            Some(acpi) => Some(acpi.rsdp),
-            None => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn smbios(&self) -> Option<u64> {
-        self.smbios
-    }
-
-    #[must_use]
-    pub const fn firmware_region(&self) -> (u64, usize) {
-        (self.firmware_base, self.firmware_size)
-    }
-
-    pub(crate) fn set_smbios(&mut self, smbios: Option<u64>) {
-        self.smbios = smbios;
-    }
 }
