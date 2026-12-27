@@ -1407,6 +1407,7 @@ fn hkey_charge_behaviour_aml() -> Vec<u8> {
                     If (HPAC == 0u32) { Return(0x0u32); }
                     Local3 = 0x6u32;
                 } Else {
+                    // Command 0x3 (disable force-discharge) affects all batteries.
                     Local3 = 0x3u32;
                 }
                 If (Local2 == 0u32) {
@@ -1457,8 +1458,11 @@ fn hkey_charge_behaviour_aml() -> Vec<u8> {
                 }
                 If (Local4 == 0x0u32) {
                     If (Local0 != 0u32) {
-                        Local3 = 0x2u32;
+                        // Command 0x5 inhibits only the battery of the register written;
+                        // command 0x2 inhibits all batteries on dual-battery systems.
+                        Local3 = 0x5u32;
                     } Else {
+                        // Command 0x1 (disable inhibit-charge) affects all batteries.
                         Local3 = 0x1u32;
                     }
                     If (Local1 == 1u32) {
