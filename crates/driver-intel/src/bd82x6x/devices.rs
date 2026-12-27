@@ -374,8 +374,10 @@ impl IntelBd82x6x {
                 continue;
             }
             r.rmhwkctl.set(r.rmhwkctl.get() | 0x22);
-            pci.modify32(0x84, 0x600, 0x1004_0010);
-            pci.or32(0x88, 0x2008_0d20);
+            // EHCIIR1 clears [10:9] and sets [28,18,4]; EHCIIR2 sets
+            // [29,11,10,8,5] (no bit 19).
+            pci.modify32(0x84, !0x600, 0x1004_0010);
+            pci.or32(0x88, 0x2000_0d20);
             pci.or32(0xf4, 1 << 31);
             pci.modify32(0xf4, !(1 << 22), 1 << 23);
             pci.and32(0xf4, !(1 << 31));
@@ -389,20 +391,39 @@ impl IntelBd82x6x {
                 let hcsparams = unsafe {
                     &*((bar as usize + 4) as *const fstart_core::mmio::MmioReadWrite<u32>)
                 };
-                hcsparams.set((hcsparams.get() & 0xfff0_0000) | 3);
+                // N_CC = 0, N_PORTS = 2 (USBR disabled on both controllers).
+                hcsparams.set((hcsparams.get() & 0xffff_0ff0) | 2);
             }
             pci.and8(0x80, !1);
         }
         let xhci = EcamDevice::from_devfn(0, dev::XHCI);
         if self.config.enabled(PchFunction::Xhci) && xhci.is_present() {
-            xhci.write32(0xc0, r.usbocm1.get() & 0x0f0f_0f0f);
-            xhci.or32(0x44, 1);
-            xhci.write32(0xd4, self.config.xhci_switchable_ports);
-            xhci.write32(0xdc, self.config.superspeed_capable_ports);
+            xhci.write32(0xc0, r.usbocm1.get());
+            // Byte write to 0x44, OR 0x17 to 0x50.
+            xhci.write8(0x44, (xhci.read8(0x44) & !0x07) | 0x39);
+            xhci.or32(0x50, 0x17);
+            // Fuse-gate USB2PRM/USB3PRM via 0xe0[1:0].
+            let fuse_mask = match xhci.read32(0xe0) & 3 {
+                2 => 0x3,
+                3 => 0x0,
+                _ => 0xf,
+            };
+            xhci.modify32(0xd4, !0xf, self.config.xhci_switchable_ports & fuse_mask);
+            xhci.modify32(0xdc, !0xf, self.config.superspeed_capable_ports & fuse_mask);
+            // Lock OC config via 0x44[31] on B0+, else 0x40[30].
+            let is_b0_plus = self.silicon_supported(PCH_TYPE_PPT, PCH_STEP_B0);
+            if is_b0_plus {
+                xhci.or32(0x44, 1 << 31);
+            }
+            let lock = if is_b0_plus {
+                1 << 31
+            } else {
+                1 << 31 | 1 << 30
+            };
             xhci.modify32(
                 0x40,
-                !(1 << 20 | 1 << 21),
-                1 << 19 | 1 << 18 | 1 << 17 | 1 << 10 | 1 << 9 | 1 << 8 | 1 << 31,
+                !(1 << 23 | 1 << 21 | 1 << 20),
+                1 << 19 | 1 << 18 | 1 << 17 | 1 << 10 | 1 << 9 | 1 << 8 | lock,
             );
         }
     }
@@ -418,11 +439,23 @@ impl IntelBd82x6x {
             fstart_log::error!("bd82x6x: HDA BAR0 is unassigned");
             return;
         };
+        // CPT Server/WS (0x1c52/1c54/1c56) use CIR31, VCi ID 2, and clear
+        // NSNPEN; all others use V1CTL, VCi ID 1, and set NSNPEN.
         let r = self.rcba();
-        let v1ctl = r.v1ctl.get();
-        if v1ctl & 1 << 31 != 0 {
-            pci.modify32(0x120, 0xf8ff_ff01, 1 << 24 | (v1ctl & 0xfe));
-            pci.or16(0x78, 1 << 11);
+        let server_ws_cpt = matches!(self.device_id(), 0x1c52 | 0x1c54 | 0x1c56);
+        let vc_ctl = if server_ws_cpt {
+            r.cir31.get()
+        } else {
+            r.v1ctl.get()
+        };
+        if vc_ctl & 1 << 31 != 0 {
+            let vci_id = if server_ws_cpt { 2 << 24 } else { 1 << 24 };
+            pci.modify32(0x120, 0xf8ff_ff01, vci_id | (vc_ctl & 0xfe));
+            if server_ws_cpt {
+                pci.and16(0x78, !(1 << 11));
+            } else {
+                pci.or16(0x78, 1 << 11);
+            }
         }
         pci.and32(0x114, !0xfe);
         pci.or32(0x120, 1 << 31);
@@ -467,9 +500,16 @@ impl IntelBd82x6x {
         pci.and8_or8(0x43, !0x07, 1 << 2 | 1);
     }
 
-    /// coreboot `pch_pirq_init` tail: every enabled function with an
+    /// coreboot `pch_pirq_init` tail: every enabled function on bus 0 with an
     /// interrupt pin reports IRQ 11.
     pub(super) fn write_interrupt_lines(&self) {
+        // D30:F0 secondary latency timer = 0x20.
+        if self.config.enabled(PchFunction::PciBridge) {
+            let p2p = EcamDevice::new(0, 0x1e, 0);
+            if p2p.is_present() {
+                p2p.write8(0x1b, 0x20);
+            }
+        }
         for dev in 0..32u8 {
             for func in 0..8u8 {
                 let pci = EcamDevice::new(0, dev, func);

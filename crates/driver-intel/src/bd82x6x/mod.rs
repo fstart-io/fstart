@@ -61,9 +61,11 @@ const PCH_STEP_B1: u8 = 3;
 /// UM77 has four root ports.
 const PCI_DID_UM77: u16 = 0x1e58;
 /// The mobile LPC device IDs (coreboot `pch_is_mobile`, from `pci_ids.h`).
-const MOBILE_LPC_IDS: [u16; 13] = [
-    0x1c43, 0x1c47, 0x1c49, 0x1c4b, 0x1c4f, // 6-series QM67/UM67/HM65/HM67/QS67
-    0x1e55, 0x1e56, 0x1e57, 0x1e58, 0x1e59, 0x1e5d, 0x1e5e, 0x1e5f, // 7-series
+const MOBILE_LPC_IDS: [u16; 17] = [
+    0x1c41, 0x1c43, 0x1c47, 0x1c49, 0x1c4b, 0x1c4d,
+    0x1c4f, // 6-series SFF/mobile/UM67/HM65/HM67/QS67/QM67
+    0x1e42, 0x1e43, 0x1e55, 0x1e56, 0x1e57, 0x1e58, 0x1e59, 0x1e5d, 0x1e5e,
+    0x1e5f, // 7-series
 ];
 /// SATA IOBP Gen3 transmitter registers.
 const SATA_IOBP_SP0G3IR: u32 = 0xea00_0151;
@@ -459,8 +461,9 @@ impl IntelBd82x6x {
         } else {
             (0x700, 0x600)
         };
+        let kick = |op: u16| r.iobps.modify(regs::IOBPS::OPCODE.val(op >> 8));
         r.iobpiri.set(address);
-        r.iobps.set(read);
+        kick(read);
         if !self.wait_iobp() {
             return;
         }
@@ -472,12 +475,19 @@ impl IntelBd82x6x {
             fstart_log::error!("bd82x6x: IOBP read {:#x} failed", address);
             return;
         }
-        r.iobps.set(write);
+        kick(write);
         if !self.wait_iobp() {
             return;
         }
         r.iobpd.set((data & and) | or);
-        self.wait_iobp();
+        if !self.wait_iobp() {
+            return;
+        }
+        // Repeat write opcode and check status.
+        kick(write);
+        if r.iobps.read(regs::IOBPS::STATUS) != 0 {
+            fstart_log::error!("bd82x6x: IOBP write {:#x} failed", address);
+        }
     }
 
     fn me(&self) -> Me {
@@ -819,7 +829,8 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         let pmcon3 = &self.lpc_regs().gen_pmcon_3;
         pmcon3.modify(regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
         self.configure_default_intmap();
-        self.rcba().fd.set(1 << 0 | 1 << 26);
+        let fd = &self.rcba().fd;
+        fd.set(fd.get() | 1 << 0 | 1 << 26);
         Ok(())
     }
 
@@ -834,6 +845,11 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         self.lpc_init();
         self.pcie_init();
         self.usb_init();
+        if self.config.enabled(PchFunction::Smbus)
+            && let Some(bus) = self.smbus.as_ref()
+        {
+            bus.pch_ramstage(EcamDevice::from_devfn(0, dev::SMBUS));
+        }
         if let Some(sata) = self.config.sata {
             self.sata_init(&sata);
         }

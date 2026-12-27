@@ -676,7 +676,14 @@ impl Me {
                     &mut []
                 };
                 match mei.sendrecv(MKHI_GROUP_ID_GEN, MKHI_END_OF_POST, &[], response) {
-                    Ok(()) => fstart_log::info!("intel-me: END OF POST successful ({})", ack[0]),
+                    Ok(()) => {
+                        fstart_log::info!("intel-me: END OF POST successful ({})", ack[0]);
+                        // Action 1 requests a global reset.
+                        if regs.device_id.get() == DEVID_ME_8 && ack[0] == 1 {
+                            fstart_log::info!("intel-me: EOP requested global reset");
+                            MeAction::GlobalReset.perform();
+                        }
+                    }
                     Err(_) => fstart_log::error!("intel-me: END OF POST failed"),
                 }
             }
