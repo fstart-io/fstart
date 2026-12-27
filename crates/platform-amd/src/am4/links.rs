@@ -4,6 +4,7 @@
 use super::Engines;
 use super::init::{Context, Die};
 use crate::iod::Variant;
+use crate::layout::Region;
 use crate::memory::dma_alloc;
 use crate::silicon::{
     Step,
@@ -98,7 +99,13 @@ pub(super) fn nbio(
         }
     }
     nbio.set_psp_bar(psp);
-    ctx.psp_bar = nbio.psp_bar().step("PSP BAR")?;
+    ctx.psp_bar = (nbio.psp_bar())
+        .filter(|&base| {
+            super::layout::LAYOUT
+                .mapped()
+                .contains(&Region::new(base, PSP_BAR_SIZE))
+        })
+        .step("PSP BAR")?;
     let cpu = msr();
     let address = cpu.reg(PSP_ADDRESS);
     // A second write to a set one raises #GP.

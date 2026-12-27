@@ -31,12 +31,14 @@ use crate::fch::{
     SPI_BASE, acpimmio,
     smi::{self, Route, source},
 };
-use crate::window::{Mmio, Ports};
+use crate::window::{Mmio, Ports, Window};
 use embedded_hal::delay::DelayNs;
+use tock_registers::interfaces::Readable;
 
 pub use super::{ERASE_SIZE, Extent};
 use super::{
-    LIMIT_3BYTE, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, Sharing, SpiMode,
+    LIMIT_3BYTE, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, SPI100_SPEED, Sharing, Spi100Speed,
+    SpiMode,
     bus::{self, Semaphore},
 };
 /// 4 KiB sector erase timing (flashprog): poll every 10 ms, give up at 1 s.
@@ -300,6 +302,20 @@ impl<D: DelayNs + Copy> Flash<D> {
         let host = Host {
             delay: Cell::new(delay),
         };
+        // SAFETY: the caller of every probe guarantees SPI100 decode.
+        let speeds = unsafe { Mmio::new(0) }.at(SPI100_SPEED).extract();
+        // The controller's code looks each up in a table of eight.
+        if [
+            Spi100Speed::NORMAL,
+            Spi100Speed::FAST,
+            Spi100Speed::ALTERNATE,
+            Spi100Speed::TPM,
+        ]
+        .into_iter()
+        .any(|speed| speeds.read(speed) >= 8)
+        {
+            return Err(ServiceError::HardwareError);
+        }
         let mut controller = Spi100Controller::new_with_host(host, u64::from(SPI_BASE), None, 0)
             .map_err(|_| ServiceError::HardwareError)?;
         let mut id = [0u8; 3];

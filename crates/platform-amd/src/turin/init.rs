@@ -300,7 +300,7 @@ impl<V: Variant> Init for Brh<V> {
         // the Turin reset layout's mapped ceiling (128 PDPTs = 64 TiB) and the
         // CPU's physical address width.
         let one_gib_pages = x86::cpuid(0x8000_0001).3 & (1 << 26) != 0;
-        let mapped_limit = (super::SINGLE_HALF.layout.pdpts * 512) << 30;
+        let mapped_limit = super::SINGLE_HALF.layout.mapped().end();
         let phys_bits = x86::physical_address_bits().min(63);
         let phys_limit = 1u64 << phys_bits;
         let ecam_limit = mapped_limit.min(phys_limit);

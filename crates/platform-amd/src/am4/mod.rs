@@ -71,7 +71,16 @@ impl<V: Variant> DieSoc for Am4<V> {
         up: &Up,
         _: &fstart_driver_amd::df::Die<Self, fstart_pci::ecam::GlobalEcam>,
     ) -> Option<fstart_driver_amd::nbio::iommu::Iommu> {
-        // SAFETY: the caller's contract.
+        use fstart_driver_amd::nbio::iommu::{Bar, Capability, MMIO_SIZE};
+        let Bar::Enabled(base) = Capability::in_smn(&up.die.nbio).bar() else {
+            return None;
+        };
+        let window = crate::layout::Region::new(base.get(), MMIO_SIZE);
+        if !layout::LAYOUT.mapped().contains(&window) {
+            fstart_log::error!("{}: IOMMU at {:#x}, not mapped", V::NAME, base.get());
+            return None;
+        }
+        // SAFETY: the caller's contract, and the window is mapped.
         unsafe { up.die.nbio.capture_iommu() }
     }
 }
