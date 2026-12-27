@@ -626,8 +626,9 @@ impl X86BiosPayload {
             unsafe { fstart_acpi::flog::refresh(log, fstart_acpi::flog::Snapshot::Final) };
         }
         // SAFETY: x86 mainstages identity map the low 4 GiB and are done with
-        // the first MiB; the platforms with this launcher have opened the
-        // PAM shadow, or are a Q35.
+        // the first MiB. The BIOS area is RAM: Intel's platforms have opened
+        // the PAM shadow, AMD's routed the fixed MTRRs to DRAM, and crabios
+        // opens a Q35's itself.
         unsafe { fstart_boot::crabios::launch(&handoff.description) }
     }
 }

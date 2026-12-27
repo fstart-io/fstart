@@ -149,8 +149,8 @@ pub(super) fn select_payload(
     selection: &BuildSelection,
     linux: &X86LinuxOptions,
 ) -> Result<X86Payload, PlanError> {
-    use X86Payload::{Halt, Linux, Uefi, UefiBasic, UefiUi};
-    let supported = [Halt, Linux, Uefi, UefiUi, UefiBasic];
+    use X86Payload::{Crabios, Halt, Linux, Uefi, UefiBasic, UefiUi};
+    let supported = [Halt, Linux, Uefi, UefiUi, UefiBasic, Crabios];
     X86Payload::select(selection, linux, "AMD", &supported)
 }
 

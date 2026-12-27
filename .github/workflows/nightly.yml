@@ -185,6 +185,9 @@ jobs:
       - name: Build the boot sectors and SPD files
         continue-on-error: true
         run: nix build -L .#femu-assets.entries.intel --out-link target/femu-assets/intel
+      - name: Build the legacy boot sector
+        continue-on-error: true
+        run: nix build -L .#femu-assets.entries.bios --out-link target/femu-assets/bios
       - name: Build the ARM payload
         continue-on-error: true
         run: nix build -L .#femu-assets.entries.bmc --out-link target/femu-assets/bmc

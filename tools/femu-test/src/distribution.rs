@@ -1,7 +1,10 @@
 //! Assemble with the fbuild shipped alongside the selected bundles. The two
 //! fixture tools are built from the same checkout as this runner.
 use crate::{Options, Result, runner::Case};
-use fstart_image_build::{build_plan::BuildPlan, bundle::Bundle};
+use fstart_image_build::{
+    build_plan::{BuildPlan, ImageOperation},
+    bundle::Bundle,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -36,7 +39,6 @@ pub enum Input<'a> {
     Crabios,
     Uefi,
     Elf(&'a Path),
-    AmdDonor,
     PairedStages,
 }
 
@@ -59,7 +61,7 @@ impl Case<'_> {
             Input::SeaBios => "coreboot",
             Input::Crabios => "crabios",
             Input::Elf(_) => "elf",
-            Input::Uefi | Input::AmdDonor | Input::PairedStages => "uefi-ui",
+            Input::Uefi | Input::PairedStages => "uefi-ui",
         };
         let bundle = self
             .dist
@@ -78,20 +80,26 @@ impl Case<'_> {
             .arg(&bundle)
             .arg("--out")
             .arg(&out);
+        // These take the PSP firmware of a vendor image, here an inert one.
+        if manifest.plan.images.iter().any(|step| {
+            matches!(
+                step.operation,
+                ImageOperation::AmdEfs(_) | ImageOperation::AmdHalvedFlash(_)
+            )
+        }) {
+            let donor = self.work.join("inert.rom");
+            run(self
+                .command(&self.dist.helpers.join("amd-parity-donor"))?
+                .arg(&bundle)
+                .arg(&donor))?;
+            cmd.arg("--donor").arg(donor);
+        }
         match input {
             Input::SeaBios | Input::Crabios | Input::Uefi => (),
             Input::Elf(elf) => {
                 let mut kernel = std::ffi::OsString::from("kernel=");
                 kernel.push(elf);
                 cmd.arg("--input").arg(kernel);
-            }
-            Input::AmdDonor => {
-                let donor = self.work.join("inert.rom");
-                run(self
-                    .command(&self.dist.helpers.join("amd-parity-donor"))?
-                    .arg(bundle)
-                    .arg(&donor))?;
-                cmd.arg("--donor").arg(donor);
             }
             Input::PairedStages => {
                 // S4056 donor import requires exact vendor halves. Its test

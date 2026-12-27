@@ -8,6 +8,16 @@ let
     pkgs.llvmPackages.clang-unwrapped
     pkgs.llvmPackages.lld
   ];
+  # A 16 MiB disk starting with the real-mode program SOURCE of SIZE bytes.
+  bootSector = pkgs.writeShellScript "boot-sector" ''
+    set -e
+    source=$1 size=$2 out=$3
+    shift 3
+    clang --target=i386-none-elf -c "$@" "$source" -o sector.o
+    ld.lld -m elf_i386 --image-base=0 -Ttext=0x7c00 --oformat binary -o "$out" sector.o
+    test "$(stat -c %s "$out")" = "$size"
+    truncate -s 16M "$out"
+  '';
 in
 # Build the whole tree locally. CI builds the entries independently so one
 # failed probe build does not suppress the other scenarios.
@@ -23,12 +33,13 @@ pkgs.linkFarm "femu-assets" {
         truncate -s 256 $out/ddr2.spd
         cp ${../../boards/google/slippy/spd/Hynix_HMT425S6AFR6A.spd} $out/ddr3.spd
         for board in x60 x61 x220; do
-          clang --target=i386-none-elf -c -D''${board^^} ${../femu/lock.S} -o lock.o
-          ld.lld -m elf_i386 --image-base=0 -Ttext=0x7c00 --oformat binary -o $out/$board.img lock.o
-          test "$(stat -c %s $out/$board.img)" = 512
-          truncate -s 16M $out/$board.img
+          ${bootSector} ${../femu/lock.S} 512 $out/$board.img -D''${board^^}
         done
       '';
+
+  bios = pkgs.runCommand "femu-bios.img" { nativeBuildInputs = llvm; } ''
+    ${bootSector} ${../femu/bios.S} 1024 $out
+  '';
 
   bmc = pkgs.runCommand "mj11.elf" { nativeBuildInputs = llvm; } ''
     clang --target=armv5te-none-eabi -c ${../femu/mj11.S} -o mj11.o

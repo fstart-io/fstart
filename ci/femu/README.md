@@ -20,7 +20,7 @@ target/release/femu-test --distribution target/distribution \
 its own log under `target/femu-logs` or `--logs DIR`. Cases run in parallel;
 a failed case makes the command fail after the others finish. Each boot has
 six minutes and 1.4 billion instructions to reach its serial milestone.
-CI builds the Intel, BMC and UEFI entries of `femu-assets` separately so
+CI builds the Intel, BIOS, BMC and UEFI entries of `femu-assets` separately so
 failure to build a probe only affects the cases that need it.
 
 | Bundle | What the check requires |
@@ -31,6 +31,7 @@ failure to build a probe only affects the cases that need it.
 | X220, SeaBIOS | Save training data, boot a disk over AHCI and read back PCH HSFS.FLOCKDN and GCS.BILD. Boot the saved image again and check flash is unchanged. |
 | X220, UEFI UI | Boot an EFI application from a GPT disk. Set a nonvolatile variable. Restart with the saved flash and the original disk. Check the variable's value and attributes with GetVariable. |
 | MJ11-EC1 host, UEFI UI | Boot the variable probe twice from NVMe. Require both CPUs to return from SMM, a BMC power policy response and disk reads without DMA violations. With SPI write protection, require a blocked store erase, volatile fallback and unchanged flash. |
+| MJ11-EC1 host, crabios | Boot a legacy boot sector from NVMe that reads its next sector over INT 13h and prints it over INT 10h to the UART. The SMM, DMA and flash checks are those of the UEFI boots. |
 | MJ11-EC1 BMC, ELF | Train AST2500 DRAM, reserve 32 MiB for VGA and execute an ARM ELF in DRAM that writes its own UART marker. |
 | Tyan S8030, UEFI UI | Boot Rome, then Milan on the same saved flash. Require the generation-specific FFS mappings, native AST2500 display, SMM and NVMe discovery. Milan must read the enrolled platform key without changing flash. |
 | Tyan S8040, UEFI UI | Require Siena to complete SMM, send the fabric lock request and persist default keys. Fail link training on M.2 slot 1 and require boot discovery from slot 2 with no I/O on slot 1. |
