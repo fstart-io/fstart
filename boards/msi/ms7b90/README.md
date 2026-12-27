@@ -12,3 +12,10 @@ so it is written to the whole 16 MiB flash. Keep a copy of the board's own
 flash and an external programmer: there is no fallback in the image.
 
 The console is COM1 at 115200 baud; POST codes go to port 80h.
+
+The PSP's firmware TPM is on, with measured boot. It keeps its state in the
+flash.
+
+The flash is locked before the OS starts, so the OS can't update the firmware.
+Turn off "Lock the firmware flash" in the boot menu's firmware settings to
+write it from the OS.

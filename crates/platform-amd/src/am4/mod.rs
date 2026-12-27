@@ -60,6 +60,13 @@ impl<V: Variant> DieSoc for Am4<V> {
         psp::send_ivrs(&mut up.die.psp, &ctx.clock, rsdp);
     }
 
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    const FLASH_SHARING: fstart_driver_amd::fch::spi::Sharing = flash::SHARING;
+
+    fn flash_options(config: &Config) -> Option<crate::noncar::flash::Options> {
+        Some(config.flash)
+    }
+
     unsafe fn iommu(
         up: &Up,
         _: &fstart_driver_amd::df::Die<Self, fstart_pci::ecam::GlobalEcam>,
