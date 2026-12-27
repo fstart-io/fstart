@@ -23,6 +23,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::root::{SliceBootMedia, read_boot_root_with_digest};
 
+#[cfg(all(feature = "ffs-signature", target_arch = "x86_64", target_os = "none"))]
+pub mod prolog;
 #[cfg(feature = "ffs-signature")]
 pub mod ro;
 
@@ -79,6 +81,11 @@ pub enum RecoveryReason {
 }
 
 impl RecoveryReason {
+    /// The byte of [`ActiveSlotHandoff::recovery_reason`]; 0 is no recovery.
+    const fn wire(self) -> u8 {
+        self as u8 + 1
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidLayout => "invalid_layout",
@@ -143,7 +150,9 @@ pub struct ActiveSlotHandoff {
     /// `JOURNAL_REBUILD_*`: RO found no usable journal and RW must start a
     /// new one. Zero (a reserved byte before) in older RO images.
     pub journal_rebuild: u8,
-    pub reserved: [u8; 2],
+    /// Why RO boots itself, for its later stages; 0 in a slot's handoff.
+    pub recovery_reason: u8,
+    pub reserved: u8,
     pub state_sector_0: U32<LE>,
     pub state_sector_1: U32<LE>,
     pub slot_a_offset: U32<LE>,
@@ -196,7 +205,8 @@ impl ActiveSlotHandoff {
             trial_active: u8::from(trial_active),
             sync_pending: u8::from(sync_pending),
             journal_rebuild,
-            reserved: [0; 2],
+            recovery_reason: 0,
+            reserved: 0,
             state_sector_0: U32::new(s0),
             state_sector_1: U32::new(s1),
             slot_a_offset: U32::new(slot_a.offset),
@@ -219,6 +229,7 @@ impl ActiveSlotHandoff {
     /// and never confirm a trial or bump the TPM floor.
     pub fn from_recovery(
         layout: SlotLayout,
+        reason: RecoveryReason,
         effective_floor: u64,
         ro_security_version: u64,
         record: Option<SlotStateRecord>,
@@ -240,7 +251,8 @@ impl ActiveSlotHandoff {
             trial_active: 0,
             sync_pending: 0,
             journal_rebuild: JOURNAL_REBUILD_NONE,
-            reserved: [0; 2],
+            recovery_reason: reason.wire(),
+            reserved: 0,
             state_sector_0: U32::new(s0),
             state_sector_1: U32::new(s1),
             slot_a_offset: U32::new(slot_a.offset),
@@ -414,7 +426,10 @@ impl BootRegion {
         flash_base: u64,
         flash_capacity: u32,
     ) -> Option<Self> {
-        if handoff.reserved != [0; 2] || handoff.trial_active > 1 || handoff.sync_pending > 1 {
+        if (handoff.recovery_reason, handoff.reserved) != (0, 0)
+            || handoff.trial_active > 1
+            || handoff.sync_pending > 1
+        {
             return None;
         }
         let layout = handoff.layout()?;

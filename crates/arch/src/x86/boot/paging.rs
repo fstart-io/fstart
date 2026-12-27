@@ -17,9 +17,10 @@
 pub const TABLE_BYTES: usize = 6 * 4096;
 
 use fstart_core::services::ServiceError;
+pub use x86_64_crate::structures::paging::PageTable;
 use x86_64_crate::structures::paging::{
-    FrameAllocator, Mapper, OffsetPageTable, Page, PageSize, PageTable, PageTableFlags, PhysFrame,
-    Size1GiB, Size2MiB, Size4KiB, Translate, mapper::MapToError,
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageSize, PageTableFlags, PhysFrame, Size1GiB,
+    Size2MiB, Size4KiB, Translate, mapper::MapToError,
 };
 use x86_64_crate::{PhysAddr, VirtAddr};
 
@@ -444,6 +445,24 @@ impl XipAliasTables {
 
         Ok(pml4_addr.as_u64())
     }
+
+    /// Map the GiB below 4 GiB, with the flash, the cache-as-RAM and the
+    /// chipset's registers, through `directory` in place of the tables these
+    /// were built from.
+    pub fn map_top(&mut self, directory: &mut PageTable) -> Result<(), ServiceError> {
+        const TOP: u64 = 3 << 30;
+        directory.zero();
+        for (entry, at) in directory
+            .iter_mut()
+            .zip((TOP..).step_by(Size2MiB::SIZE as usize))
+        {
+            entry.set_addr(PhysAddr::new(at), XIP_DIR_FLAGS | PageTableFlags::HUGE_PAGE);
+        }
+        let address = PhysAddr::try_new(core::ptr::from_ref(directory) as u64)
+            .map_err(|_| ServiceError::InvalidParam)?;
+        self.pdpt[3].set_addr(address, XIP_DIR_FLAGS);
+        Ok(())
+    }
 }
 
 impl Default for XipAliasTables {
@@ -601,6 +620,22 @@ mod tests {
         assert!(unsafe { taken.preserve_xip_alias(live.base, alias) }.is_err());
         let mut plain = heap(false, &[]).unwrap();
         assert!(unsafe { plain.preserve_xip_alias(plain.base, alias) }.is_err());
+    }
+
+    #[test]
+    fn the_top_gib_moves_out_of_the_tables_an_alias_was_built_from() {
+        let base = heap(false, &[]).unwrap();
+        let (phys, alias) = (0xffd4_3000, fstart_core::prolog::CAR_ALIAS);
+        let mut tables = std::boxed::Box::new(XipAliasTables::new());
+        let mut top = std::boxed::Box::new(PageTable::new());
+        // SAFETY: host tables that outlive the walks.
+        let cr3 = unsafe { tables.build_from_cr3(base.base, alias, phys, 0x3_0000) }.unwrap();
+        tables.map_top(&mut top).unwrap();
+        let walk = |at| unsafe { translate_vaddr(cr3, at) };
+        assert_eq!(walk(alias + 0x2_ffff), Some(phys + 0x2_ffff));
+        for at in [0x2000, 0xfe00_5000, 0xfed0_1000, 0xffff_fff0] {
+            assert_eq!(walk(at), Some(at));
+        }
     }
 
     #[test]

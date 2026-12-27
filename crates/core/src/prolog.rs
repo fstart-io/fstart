@@ -31,6 +31,21 @@ pub const HANDOFF_OFFSET: u64 = SLOT_ALIAS_TABLES_OFFSET + SLOT_ALIAS_TABLES_SIZ
 pub const HANDOFF_SIZE: u64 = 4096;
 pub const PROLOG_RAM_MIN_SIZE: u64 = HANDOFF_OFFSET + HANDOFF_SIZE;
 
+/// The prolog RAM of an RO whose own page tables are in flash
+/// ([`PrologConfig::rom_tables`]), for a cache-as-RAM too small for two sets:
+/// - `[0x0000..0x4000)`: the `XipAliasTables` of the running body.
+/// - `[0x4000..0x5000)`: the page directory of the GiB below 4 GiB, so that no
+///   page walk reads the flash while the SPI controller writes it.
+/// - `[0x5000..0x6000)`: the RO-to-slot handoff record.
+pub const ROM_TABLES_TOP_OFFSET: u64 = SLOT_ALIAS_TABLES_SIZE;
+pub const ROM_TABLES_HANDOFF_OFFSET: u64 = ROM_TABLES_TOP_OFFSET + 4096;
+pub const ROM_TABLES_RAM_SIZE: u64 = ROM_TABLES_HANDOFF_OFFSET + HANDOFF_SIZE;
+
+/// Where the body of a cache-as-RAM stage is linked: above 4 GiB, where nothing
+/// is mapped before DRAM init, and within the 2 GiB a relative reference
+/// reaches from the cache-as-RAM and the prolog, both right below 4 GiB.
+pub const CAR_ALIAS: u64 = 0x1_4000_0000;
+
 /// Assembly-patched prolog configuration block (`_fstart_prolog_config`),
 /// placed in the identity-mapped RO prolog below 4 GiB.
 ///
@@ -51,8 +66,9 @@ pub struct PrologConfig {
     pub magic: [u8; 8],
     /// Wire format version ([`PROLOG_CONFIG_VERSION`]).
     pub version: U32<LE>,
-    /// Reserved; must be zero in version 1.
-    pub reserved: U32<LE>,
+    /// Physical address of RO's prebuilt page tables in flash, which map the low
+    /// 4 GiB and RO's body at `body_entry`. 0: the prolog builds them in RAM.
+    pub rom_tables: U32<LE>,
     /// Physical flash address of RO's FFS region (4 KiB-aligned, below 4 GiB).
     pub region_base: U64<LE>,
     /// Byte length of RO's FFS window in flash (nonzero, 4 KiB-aligned).
@@ -93,7 +109,7 @@ const _: () = {
     assert!(core::mem::align_of::<PrologConfig>() == 8);
     assert!(core::mem::offset_of!(PrologConfig, magic) == 0x00);
     assert!(core::mem::offset_of!(PrologConfig, version) == 0x08);
-    assert!(core::mem::offset_of!(PrologConfig, reserved) == 0x0c);
+    assert!(core::mem::offset_of!(PrologConfig, rom_tables) == 0x0c);
     assert!(core::mem::offset_of!(PrologConfig, region_base) == 0x10);
     assert!(core::mem::offset_of!(PrologConfig, region_size) == 0x18);
     assert!(core::mem::offset_of!(PrologConfig, body_offset) == 0x20);
@@ -161,7 +177,7 @@ impl PrologConfig {
         };
         u64::from_ne_bytes(self.magic) == u64::from_ne_bytes(PROLOG_CONFIG_MAGIC)
             && self.version.get() == PROLOG_CONFIG_VERSION
-            && self.reserved.get() == 0
+            && self.rom_tables.get().is_multiple_of(4096)
             && flash_base.is_multiple_of(4096)
             && flash_size != 0
             && flash_size.is_multiple_of(4096)
@@ -177,9 +193,19 @@ impl PrologConfig {
             && body_entry != 0
             && tables_base.is_multiple_of(4096)
             && prolog_ram_size.is_multiple_of(4096)
-            && prolog_ram_size >= PROLOG_RAM_MIN_SIZE
+            && prolog_ram_size >= self.ram_min_size()
             && prolog_ram_end <= (1u64 << 32)
             && slots_ok
+    }
+
+    /// The least prolog RAM of this kind of prolog.
+    #[must_use]
+    pub const fn ram_min_size(&self) -> u64 {
+        if self.rom_tables.get() == 0 {
+            PROLOG_RAM_MIN_SIZE
+        } else {
+            ROM_TABLES_RAM_SIZE
+        }
     }
 
     /// Decode and validate one fixed-size [`PrologConfig`] from raw bytes.
@@ -212,13 +238,23 @@ impl PrologConfig {
     /// prolog RAM.
     #[must_use]
     pub const fn slot_alias_tables_addr(&self) -> u64 {
-        self.tables_base.get() + SLOT_ALIAS_TABLES_OFFSET
+        self.tables_base.get()
+            + if self.rom_tables.get() == 0 {
+                SLOT_ALIAS_TABLES_OFFSET
+            } else {
+                0
+            }
     }
 
     /// Physical address of the RO-to-slot handoff page in reserved prolog RAM.
     #[must_use]
     pub const fn handoff_addr(&self) -> u64 {
-        self.tables_base.get() + HANDOFF_OFFSET
+        self.tables_base.get()
+            + if self.rom_tables.get() == 0 {
+                HANDOFF_OFFSET
+            } else {
+                ROM_TABLES_HANDOFF_OFFSET
+            }
     }
 
     /// Whether `[ptr .. ptr + len)` sits inside the reserved handoff page of
@@ -255,7 +291,7 @@ mod tests {
         PrologConfig {
             magic: PROLOG_CONFIG_MAGIC,
             version: U32::new(PROLOG_CONFIG_VERSION),
-            reserved: U32::new(0),
+            rom_tables: U32::new(0),
             region_base: U64::new(0xff10_0000),
             region_size: U64::new(0x00ef_8000),
             body_offset: U64::new(0x1000),
@@ -299,7 +335,7 @@ mod tests {
                 ..cfg
             },
             PrologConfig {
-                reserved: U32::new(1),
+                rom_tables: U32::new(1),
                 ..cfg
             },
             PrologConfig {

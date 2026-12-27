@@ -194,6 +194,7 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
         stack,
         boot_hart_id: 0,
         descriptor: EncodedLayout::encode(0, &regions).map_err(|e| e.to_string())?,
+        car: None,
     };
     let firmware = span(FFS_BASE, crate::QEMU_Q35_PROLOG_BASE - FFS_BASE);
     let (size, ffs_offset, region_size, slot_layout) = match slots {
