@@ -4,6 +4,66 @@ Design for authenticated, power-fail-safe firmware updates in fstart using
 RO/RW slot selection, UEFI Capsule-on-Disk via CrabEFI, and optional TPM 2.0
 anti-rollback protection.
 
+## One mechanism for every x86-64 board
+
+Every x86-64 board, Intel, AMD or QEMU, boots and updates RO/A/B the same way.
+The user picks `--option layout=plain`, `ro-a` or `ro-a-b`. The build refuses a
+layout that does not fit.
+
+```text
+RO starts -> slot::ro::resolve: scan the journal, authenticate, debit a trial
+          -> enter the slot's copy of the same first stage, or go on in RO
+          -> DRAM init (Intel), later stages and payload from that slot's FFS
+          -> store what the OS left in RAM -> apply a capsule -> lock -> OS
+```
+
+### Shared, one copy each
+
+| What | Where |
+|---|---|
+| Where state, A, B and RO are | `image_build::x86_flash::compute_slot_layout` |
+| Journal, trials, authentication, fallback, repair | `fstart_stage::slot`, entered through `slot::ro::resolve` |
+| Entry: copy to RAM and jump, or map in place | `fstart_arch::x86::boot::prolog` |
+| Capsule check, slot writer, confirmation, lock point | `fstart_payload::SlotFlash` |
+
+**A chipset supplies** its flash driver, the lock and its read-back, what its
+resets keep (`OsReset`), and which entry it uses.
+
+**A board supplies** facts: flash size, regions, addresses, and whether the
+updater was measured on it. No board has slot code, a slot binary or a feature.
+
+### Differences the hardware forces
+
+| Difference | Fact |
+|---|---|
+| Intel maps the slot, AMD copies it | Intel selects before DRAM exists, and cache-as-RAM is too small for the stage. The PSP starts x86 with DRAM up. |
+| The Intel body is linked between 4 and 6 GiB | Nothing is mapped there before DRAM init, and cache-as-RAM is within the 2 GiB a relative reference reaches. |
+| Intel keeps the slot's page tables in cache-as-RAM | A page walk must not read the flash while the journal is being programmed. |
+| Intel leaves the settings store out of the lock, AMD cannot | PR0 to PR4 lock ranges. The SPI100 block refuses opcodes for the whole part. |
+
+### What the resets keep
+
+A capsule request waits in RAM across the OS's reboot, and the lock must be off
+before anything can be installed. The shared flow asks the chipset one question
+(`OsReset`): is there a reset that keeps the RAM and ends the lock?
+
+| Answer | Chipsets | The boot after it |
+|---|---|---|
+| Yes | Picasso; Turin with `DramSurvivesWarmReset` and the self-refresh request | applies the capsule |
+| No, the reset that keeps the RAM keeps the lock too | Bay Trail, Rome, Milan | stores the variables, does a full reset, then applies the capsule |
+| Not measured | every other one | no request from the OS, no updater, no lock |
+
+In the second row the settings store has to be written while the lock holds. On
+Intel it is outside the locked ranges. On SP3 only SMM can write it, and only
+there is the SMM writer linked.
+
+SP3 has no better reset (measured on 2026-12-27, S8030 and Ethanol-X): CF9 = 6
+and 0Eh lose the RAM. `DramSurvivesWarmReset` is not in the APCB or ABL of any
+SP3 image we have, and setting it changes nothing while ECC is on.
+
+The full reset is the chipset's too (`SlotFlash::full_reset`): CF9 = 6 hangs the
+Ethanol-X, 0Eh works on both SP3 boards.
+
 ## What runs today
 
 The reference target is `qemu-q35` with `--payload uefi`. Capsule updates
