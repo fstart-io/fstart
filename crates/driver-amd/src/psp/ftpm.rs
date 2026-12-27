@@ -37,8 +37,6 @@ pub const CAP_NEED_RECOVER: u32 = 1 << 2;
 /// Initialization failures for the PSP fTPM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitError {
-    /// PSP `QueryCaps` (0x05) mailbox call failed.
-    Mailbox(PspError),
     /// Supplied DRAM buffer is smaller than `2 * BUFFER_SIZE` or does not end below 4 GiB.
     Buffer,
     /// PSP CRB registers did not retain the programmed buffer descriptors.
@@ -58,6 +56,13 @@ pub struct Resources {
     pub buf_size: u32,
 }
 
+/// The fTPM's capabilities (`QueryCaps`, 0x05). A PSP that refuses the
+/// query leaves `psp` usable.
+pub fn query<P: C2pTransport>(psp: &mut Session<P>, timer: &impl Timer) -> Result<u32, PspError> {
+    let reply = psp.send_optional(timer, QueryCaps::default())?;
+    Ok(reply.request.capabilities)
+}
+
 /// The PSP's fTPM, with the DRAM buffers it exchanges commands through.
 /// They are the driver's between commands and the PSP's while `START` is
 /// set; no command's bytes stay in them, since the OS gets them.
@@ -69,26 +74,19 @@ pub struct Ftpm<T: Timer> {
 }
 
 impl<T: Timer> Ftpm<T> {
-    /// Query the PSP for fTPM support (`QueryCaps`, 0x05) and, if supported,
-    /// bind `buf` (`2 * BUFFER_SIZE` bytes in reserved DMA memory below 4 GiB)
-    /// as the CRB command and response buffers.
-    ///
-    /// `Ok(None)` when the PSP has no fTPM. A PSP that refuses the query
-    /// leaves `psp` usable.
+    /// Bind `buf` (`2 * BUFFER_SIZE` bytes in reserved DMA memory below
+    /// 4 GiB) as the CRB command and response buffers of the fTPM with the
+    /// capabilities `caps` ([`query`]). `Ok(None)` when the PSP has none.
     ///
     /// # Safety
     /// `psp_bar` must be the mapped PSP MMIO BAR for die 0, and no other
     /// driver may access `psp_bar + MMIO_OFFSET` concurrently.
-    pub unsafe fn init<P: C2pTransport>(
+    pub unsafe fn init(
         psp_bar: u64,
-        psp: &mut Session<P>,
+        caps: u32,
         timer: T,
         buf: &'static mut [u8],
     ) -> Result<Option<Self>, InitError> {
-        let reply = psp
-            .send_optional(&timer, QueryCaps::default())
-            .map_err(InitError::Mailbox)?;
-        let caps = reply.request.capabilities;
         if caps & CAP_REQ_FACTORY_RESET != 0 {
             fstart_log::warn!("psp: fTPM requests factory reset (PSP_NVRAM)");
         }

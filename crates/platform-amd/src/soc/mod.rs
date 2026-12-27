@@ -316,7 +316,7 @@ pub trait DieInit: Init<Hw = Hw<Self>> + Soc {
     /// The FCH's SMI setup.
     fn smi(ctx: &Ctx<'_, Self>, state: &Self::State) -> fstart_driver_amd::fch::smi::Config;
     /// [`Self::Smm`], before the installation.
-    fn smm(state: &Self::State) -> Result<Self::Smm, &'static str>;
+    fn smm(ctx: &Ctx<'_, Self>, state: &Self::State) -> Result<Self::Smm, &'static str>;
     /// SMM is installed and locked in `tseg`, the handler with `smm`: the
     /// PSP gets its SMM info.
     fn smm_installed(

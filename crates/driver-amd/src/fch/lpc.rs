@@ -12,8 +12,8 @@ use tock_registers::{
 };
 
 /// The LPC bridge function.
-pub fn function() -> PciAddress {
-    PciAddress::new(0, 0, 0x14, 3)
+pub const fn function() -> PciAddress {
+    fstart_pci::address(0, 0, fstart_pci::devfn(0x14, 3))
 }
 
 register_bitfields![u32,
