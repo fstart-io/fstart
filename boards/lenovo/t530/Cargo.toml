@@ -1,0 +1,49 @@
+[package]
+name = "fstart-board-lenovo-t530"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.fstart]
+board = "lenovo-t530"
+name = "ThinkPad T530"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-intel" }
+
+[package.metadata.fstart.variants.lenovo-w530]
+name = "ThinkPad W530"
+features = ["w530"]
+
+[package.metadata.fstart.variants.lenovo-t430]
+name = "ThinkPad T430"
+features = ["t430"]
+
+[dependencies]
+fstart-core = { workspace = true, features = ["pci"] }
+fstart-platform-intel = { workspace = true }
+fstart-acpi = { workspace = true, features = ["x86"] }
+fstart-acpi-macros = { workspace = true }
+fstart-arch = { workspace = true, features = ["x86_64"] }
+fstart-driver-intel = { workspace = true }
+fstart-driver-ricoh = { workspace = true }
+fstart-driver-tpm = { workspace = true }
+fstart-pci = { workspace = true }
+embedded-hal = { workspace = true }
+fstart-driver-lenovo = { workspace = true, features = ["acpi"] }
+fstart-options = { workspace = true }
+fstart-log = { workspace = true }
+# Required at the crate root wherever fstart_log macros expand
+# (ufmt's macros emit `ufmt::` paths; see fstart-log docs).
+ufmt = { workspace = true }
+
+[features]
+w530 = []
+t430 = []
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-intel/bundle-smm"]
+
+# One binary per stage, named after the stage: src/bin/<stage>.rs.
+
+[lints]
+workspace = true
