@@ -4,12 +4,13 @@
 //! The image builder patches it into the reset image; the reset image reads
 //! it to map the FFS through ROM2 or ROM3. Both sides use this one
 //! definition, so the builder needs no silicon driver.
+use fstart_core::ffs::slots::SlotGeometry;
 use zerocopy::little_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 /// Magic and version of [`FlashAnchor`].
 pub const ANCHOR_MAGIC: [u8; 8] = *b"SP3FLASH";
-pub const ANCHOR_VERSION: u32 = 2;
+pub const ANCHOR_VERSION: u32 = 3;
 pub const ANCHOR_SIZE: usize = 40;
 
 /// Where the reset image's FFS lives in the SPI flash, as absolute flash
@@ -26,12 +27,8 @@ pub struct FlashAnchor {
     /// FFS start, flash offset.
     pub ffs_offset: U32,
     pub ffs_size: U32,
-    /// The slots of an RO/A or RO/A/B flash: how many (0: none), where
-    /// their state starts and the size of each. They follow the two state
-    /// sectors, and the FFS above is RO's.
-    pub slot_count: U32,
-    pub slot_state: U32,
-    pub slot_size: U32,
+    /// Where the slots are. The FFS above them is RO's.
+    pub slots: SlotGeometry,
     pub reserved: U32,
 }
 
@@ -50,18 +47,14 @@ impl FlashAnchor {
             flash_size: U32::new(flash_size),
             ffs_offset: U32::new(ffs_offset),
             ffs_size: U32::new(ffs_size),
-            slot_count: U32::ZERO,
-            slot_state: U32::ZERO,
-            slot_size: U32::ZERO,
+            slots: SlotGeometry::new(0, 0, 0),
             reserved: U32::ZERO,
         }
     }
 
     #[must_use]
-    pub const fn with_slots(mut self, count: u32, state: u32, size: u32) -> Self {
-        self.slot_count = U32::new(count);
-        self.slot_state = U32::new(state);
-        self.slot_size = U32::new(size);
+    pub const fn with_slots(mut self, slots: SlotGeometry) -> Self {
+        self.slots = slots;
         self
     }
 
@@ -71,25 +64,11 @@ impl FlashAnchor {
         let anchor = Self::read_from_bytes(bytes.get(..ANCHOR_SIZE)?).ok()?;
         let flash = anchor.flash_size.get();
         let end = anchor.ffs_offset.get().checked_add(anchor.ffs_size.get())?;
-        let (count, state, size) = (
-            u64::from(anchor.slot_count.get()),
-            u64::from(anchor.slot_state.get()),
-            u64::from(anchor.slot_size.get()),
-        );
-        // The state sectors, the slots and RO's FFS, all in one 16 MiB half,
-        // which one ROM window shows, and on the part's 4 KiB sectors.
-        let half = crate::HALF_SIZE as u64;
-        let slots = match count {
-            0 => state == 0 && size == 0,
-            1 | 2 => {
-                size != 0
-                    && state.is_multiple_of(0x1000)
-                    && size.is_multiple_of(0x1000)
-                    && state + 0x2000 + count * size <= u64::from(anchor.ffs_offset.get())
-                    && state / half == (u64::from(end) - 1) / half
-            }
-            _ => false,
-        };
+        // All in one 16 MiB half, which one ROM window shows.
+        let half = crate::HALF_SIZE as u32;
+        let slots = anchor.slots.is_valid(anchor.ffs_offset.get())
+            && (anchor.slots.count.get() == 0
+                || end != 0 && anchor.slots.state.get() / half == (end - 1) / half);
         (anchor.magic == ANCHOR_MAGIC
             && anchor.version.get() == ANCHOR_VERSION
             && matches!(flash, 0x100_0000 | 0x200_0000 | 0x400_0000)
@@ -119,7 +98,8 @@ mod tests {
         assert!(FlashAnchor::parse(outside.as_bytes()).is_none());
         let parses = |anchor: FlashAnchor| FlashAnchor::parse(anchor.as_bytes()).is_some();
         let ro = FlashAnchor::new(2 * HALF, 0xa8_1000, 0x10_0000);
-        let slots = |count, state, size| parses(ro.with_slots(count, state, size));
+        let slots =
+            |count, state, size| parses(ro.with_slots(SlotGeometry::new(count, state, size)));
         assert!(slots(2, 0x60_0000, 0x23_f000));
         for (count, state, size) in [
             (0, 0x60_0000, 0),
@@ -135,7 +115,9 @@ mod tests {
         // RO's FFS reaches into the upper half, which slots do not allow.
         let upper = FlashAnchor::new(2 * HALF, 0xf8_0000, 0x10_0000);
         assert!(parses(upper));
-        assert!(!parses(upper.with_slots(1, 0x60_0000, 0x1000)));
+        assert!(!parses(
+            upper.with_slots(SlotGeometry::new(1, 0x60_0000, 0x1000))
+        ));
         let mut reserved = ro;
         reserved.reserved.set(1);
         assert!(!parses(reserved));

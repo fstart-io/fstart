@@ -23,7 +23,9 @@ use fstart_core::ffs::locator::{LocatorBlock, ROOT_SIZE};
 use fstart_core::services::MemoryMapped;
 use fstart_driver_amd::ccx::tsc::Tsc;
 use fstart_driver_amd::fch::spi::{Extent, Sharing, flash::Flash};
-use fstart_stage::slot::ro::{RoPolicy, RwBoot, SlotView, StageContract, StageStart};
+use fstart_stage::slot::ro::{
+    BootstrapRole, RoPolicy, RwBoot, SlotContract, SlotView, StageContract, StageStart,
+};
 use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, SECTOR_SIZE, SlotLayout};
 use zerocopy::IntoBytes;
 
@@ -85,7 +87,7 @@ pub(crate) fn anchor(layout: &Layout) -> Result<FlashAnchor, &'static str> {
         *byte = unsafe { fstart_core::mmio::read8(at as *const u8) };
     }
     FlashAnchor::parse(&bytes)
-        .filter(|anchor| !handed_on || anchor.slot_count.get() != 0)
+        .filter(|anchor| !handed_on || anchor.slots.count.get() != 0)
         .ok_or("flash anchor")
 }
 
@@ -102,11 +104,10 @@ pub(crate) fn resolve(
     ro_ffs: Region,
     updates: Option<Updates>,
 ) -> Result<Option<Booted>, &'static str> {
-    let (count, state) = (anchor.slot_count.get(), anchor.slot_state.get());
-    if count == 0 {
+    let Some(slots) = SlotLayout::of(&anchor.slots) else {
         return Ok(None);
-    }
-    let slots = SlotLayout::contiguous(0, count, anchor.slot_size.get()).ok_or("slot layout")?;
+    };
+    let state = anchor.slots.state.get();
     let mut ffs_offset = anchor.ffs_offset.get();
     let extent = Extent {
         offset: state,
@@ -129,6 +130,7 @@ pub(crate) fn resolve(
     let media = unsafe { MemoryMapped::from_raw_addr(base, extent.size as usize) };
     // The stage of a slot: this reset image, at the same address.
     let stage = StageContract {
+        role: BootstrapRole::Mainstage,
         load_addr: layout.image.base,
         capacity: layout.image.size,
         start: StageStart::Loaded {
@@ -201,7 +203,7 @@ pub(crate) fn resolve(
         },
         handoff,
         fstart_stage::anchor::trust().as_ref(),
-        &RoPolicy::without_tpm(stage),
+        &RoPolicy::without_tpm(SlotContract::single(stage)),
         open,
         None::<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>>,
         &mut |slot, stage, _| {
@@ -286,7 +288,7 @@ pub(crate) fn mount(
         return Err("FFS outside its window");
     }
     let ro_ffs = Region::new(start, window.end() - start);
-    if anchor.slot_count.get() != 0 {
+    if anchor.slots.count.get() != 0 {
         let work = layout.slots.ok_or("slot RAM")?.workspace;
         let ram = e820.entries().iter().any(|entry| {
             entry.kind == E820Kind::Ram as u32
@@ -449,7 +451,7 @@ impl Update {
         fstart_payload::SlotFlash {
             flash,
             capacity: self.extent.size,
-            stage: self.stage,
+            stages: SlotContract::single(self.stage),
             lock: move |flash: &mut Flash<Tsc>| {
                 flash.lock(&fch)?;
                 fstart_log::info!("{}: flash locked", soc);
@@ -460,7 +462,6 @@ impl Update {
         }
         .hand_off(
             &self.region,
-            None,
             fstart_payload::Range::new(self.ram.variables.base, self.ram.variables.size),
             &mut handoff.uefi,
         );

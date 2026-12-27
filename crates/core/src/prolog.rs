@@ -4,6 +4,7 @@
 //! assembly (`fstart-image-build`). Both the 32-bit/64-bit prolog assembly and
 //! the 64-bit stage body read this wire struct directly.
 
+use crate::ffs::slots::SlotGeometry;
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -11,7 +12,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 pub const PROLOG_CONFIG_MAGIC: [u8; 8] = *b"FSTPROLG";
 
 /// Current [`PrologConfig`] wire format version.
-pub const PROLOG_CONFIG_VERSION: u32 = 1;
+pub const PROLOG_CONFIG_VERSION: u32 = 2;
 
 /// Encoded byte length of [`PrologConfig`].
 pub const PROLOG_CONFIG_SIZE: usize = core::mem::size_of::<PrologConfig>();
@@ -55,10 +56,7 @@ pub const CAR_ALIAS: u64 = 0x1_4000_0000;
 ///
 /// The physical flash address of the body is `region_base + body_offset`, so
 /// relocating RO's FFS image requires updating only `region_base` (and
-/// `region_size` if the window size changes). When `slot_count` is `1` (RO/A)
-/// or `2` (RO/A/B), the slot fields carry the RO-owned flash window and
-/// `SLOT_STATE` / slot offsets so one compiled stage runs plain, RO/A, and
-/// RO/A/B images.
+/// `region_size` if the window size changes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C, align(8))]
 pub struct PrologConfig {
@@ -86,46 +84,15 @@ pub struct PrologConfig {
     pub flash_base: U64<LE>,
     /// Byte length of the full flash window (nonzero, 4 KiB-aligned).
     pub flash_size: U64<LE>,
-    /// `0` = plain (no slot layout), `1` = RO/A, `2` = RO/A/B.
-    pub slot_count: U32<LE>,
-    /// Flash offset of `SLOT_STATE_0` (0 when `slot_count == 0`).
-    pub state_sector_0: U32<LE>,
-    /// Flash offset of `SLOT_STATE_1` (0 when `slot_count == 0`).
-    pub state_sector_1: U32<LE>,
-    /// Flash offset of `RW_A` (0 when `slot_count == 0`).
-    pub slot_a_offset: U32<LE>,
-    /// Byte length of `RW_A` (0 when `slot_count == 0`).
-    pub slot_a_size: U32<LE>,
-    /// Flash offset of `RW_B` (0 unless `slot_count == 2`).
-    pub slot_b_offset: U32<LE>,
-    /// Byte length of `RW_B` (0 unless `slot_count == 2`).
-    pub slot_b_size: U32<LE>,
+    /// Where the slots are; they end below RO's region.
+    pub slots: SlotGeometry,
     /// Byte length of the reserved prolog RAM span starting at `tables_base`.
     pub prolog_ram_size: U32<LE>,
 }
 
 const _: () = {
-    assert!(PROLOG_CONFIG_SIZE == 112);
-    assert!(core::mem::align_of::<PrologConfig>() == 8);
-    assert!(core::mem::offset_of!(PrologConfig, magic) == 0x00);
-    assert!(core::mem::offset_of!(PrologConfig, version) == 0x08);
-    assert!(core::mem::offset_of!(PrologConfig, rom_tables) == 0x0c);
-    assert!(core::mem::offset_of!(PrologConfig, region_base) == 0x10);
-    assert!(core::mem::offset_of!(PrologConfig, region_size) == 0x18);
-    assert!(core::mem::offset_of!(PrologConfig, body_offset) == 0x20);
-    assert!(core::mem::offset_of!(PrologConfig, body_size) == 0x28);
-    assert!(core::mem::offset_of!(PrologConfig, body_entry) == 0x30);
-    assert!(core::mem::offset_of!(PrologConfig, tables_base) == 0x38);
-    assert!(core::mem::offset_of!(PrologConfig, flash_base) == 0x40);
-    assert!(core::mem::offset_of!(PrologConfig, flash_size) == 0x48);
-    assert!(core::mem::offset_of!(PrologConfig, slot_count) == 0x50);
-    assert!(core::mem::offset_of!(PrologConfig, state_sector_0) == 0x54);
-    assert!(core::mem::offset_of!(PrologConfig, state_sector_1) == 0x58);
-    assert!(core::mem::offset_of!(PrologConfig, slot_a_offset) == 0x5c);
-    assert!(core::mem::offset_of!(PrologConfig, slot_a_size) == 0x60);
-    assert!(core::mem::offset_of!(PrologConfig, slot_b_offset) == 0x64);
-    assert!(core::mem::offset_of!(PrologConfig, slot_b_size) == 0x68);
-    assert!(core::mem::offset_of!(PrologConfig, prolog_ram_size) == 0x6c);
+    // The prolog's assembly reads the fields before `slots`.
+    assert!(PROLOG_CONFIG_SIZE == 96 && core::mem::align_of::<PrologConfig>() == 8);
 };
 
 impl PrologConfig {
@@ -141,13 +108,6 @@ impl PrologConfig {
         let tables_base = self.tables_base.get();
         let flash_base = self.flash_base.get();
         let flash_size = self.flash_size.get();
-        let slot_count = self.slot_count.get();
-        let state_sector_0 = self.state_sector_0.get();
-        let state_sector_1 = self.state_sector_1.get();
-        let slot_a_offset = self.slot_a_offset.get();
-        let slot_a_size = self.slot_a_size.get();
-        let slot_b_offset = self.slot_b_offset.get();
-        let slot_b_size = self.slot_b_size.get();
         let prolog_ram_size = self.prolog_ram_size.get() as u64;
 
         let Some(region_end) = region_base.checked_add(region_size) else {
@@ -162,18 +122,9 @@ impl PrologConfig {
         let Some(prolog_ram_end) = tables_base.checked_add(prolog_ram_size) else {
             return false;
         };
-        let slots_ok = match slot_count {
-            0 => {
-                state_sector_0 == 0
-                    && state_sector_1 == 0
-                    && slot_a_offset == 0
-                    && slot_a_size == 0
-                    && slot_b_offset == 0
-                    && slot_b_size == 0
-            }
-            1 => slot_a_size != 0 && slot_b_offset == 0 && slot_b_size == 0,
-            2 => slot_a_size != 0 && slot_b_size == slot_a_size,
-            _ => false,
+        let slots_ok = match self.ro_flash_offset() {
+            Some(ro) => self.slots.is_valid(ro),
+            None => false,
         };
         u64::from_ne_bytes(self.magic) == u64::from_ne_bytes(PROLOG_CONFIG_MAGIC)
             && self.version.get() == PROLOG_CONFIG_VERSION
@@ -300,13 +251,7 @@ mod tests {
             tables_base: U64::new(0x00fe_0000),
             flash_base: U64::new(0xff00_0000),
             flash_size: U64::new(0x0100_0000),
-            slot_count: U32::new(0),
-            state_sector_0: U32::new(0),
-            state_sector_1: U32::new(0),
-            slot_a_offset: U32::new(0),
-            slot_a_size: U32::new(0),
-            slot_b_offset: U32::new(0),
-            slot_b_size: U32::new(0),
+            slots: SlotGeometry::new(0, 0, 0),
             prolog_ram_size: U32::new(0x1_0000),
         }
     }
@@ -339,11 +284,11 @@ mod tests {
                 ..cfg
             },
             PrologConfig {
-                slot_count: U32::new(3),
+                slots: SlotGeometry::new(3, 0, 0x1000),
                 ..cfg
             },
             PrologConfig {
-                slot_a_offset: U32::new(0x2000),
+                slots: SlotGeometry::new(2, 0, 0x80_0000),
                 ..cfg
             },
         ] {

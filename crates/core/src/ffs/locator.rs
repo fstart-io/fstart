@@ -8,7 +8,7 @@ pub const LOCATOR_MAGIC: [u8; 8] = *b"FSTART01";
 pub const LOCATOR_VERSION: u32 = 7;
 pub const LOCATOR_SIZE: usize = 40;
 /// Bytes of the signed boot root a locator points at.
-pub const ROOT_SIZE: usize = 544;
+pub const ROOT_SIZE: usize = 704;
 
 /// Existing x86 pre-Rust offsets through `microcode_size` are retained. The last
 /// word locates the packed filesystem within a platform-owned media window.

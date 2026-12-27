@@ -11,7 +11,7 @@ use fstart_arch::x86::boot::prolog::{self, PrologConfig};
 use fstart_core::description::Range;
 use fstart_core::services::{FlashRegion, MemoryMapped};
 
-use super::ro::{BootstrapDescriptor, verify_stored_stage};
+use super::ro::{BootstrapDescriptor, BootstrapRole, SlotContract, verify_stored_stage};
 use super::ro::{RoPolicy, RwBoot, SlotView, StageContract, StageStart, resolve};
 use super::{ActiveSlotHandoff, BootRegion, SlotLayout};
 
@@ -20,10 +20,17 @@ const fn at_alias(load_addr: u64) -> bool {
     load_addr >= 1 << 32
 }
 
+/// The flash from the slots' state up to RO's part, as offsets in the part. The
+/// slot layout counts from its start.
+pub fn extent(prolog: &PrologConfig) -> Option<core::ops::Range<u32>> {
+    Some(prolog.slots.state.get()..prolog.ro_flash_offset()?)
+}
+
 /// The body a slot must have for this RO. `capacity`: the bytes from its load
 /// address on that it may take.
-pub fn stage(prolog: &PrologConfig, capacity: u64) -> StageContract {
+pub fn body(prolog: &PrologConfig, role: BootstrapRole, capacity: u64) -> StageContract {
     StageContract {
+        role,
         load_addr: prolog.body_entry.get(),
         capacity,
         start: StageStart::Stored,
@@ -31,18 +38,18 @@ pub fn stage(prolog: &PrologConfig, capacity: u64) -> StageContract {
 }
 
 /// The region this boot runs from. RO does not return if a slot boots.
-/// `entry` is what the body got in `%rdi`. `open` gives RO the flash up to
-/// RO's own part, at the offsets of the whole flash; it is not called in a
-/// plain image or a slot. Halt on an error.
+/// `entry` is what the body got in `%rdi`. `stages`: what a slot has to have. `open`
+/// gives RO the flash at [`extent`]; it is not called in a plain image or a
+/// slot. Halt on an error.
 pub fn select<F: FlashRegion>(
     label: &str,
     entry: usize,
-    capacity: u64,
-    open: impl FnOnce(&PrologConfig) -> Result<F, &'static str>,
+    stages: impl FnOnce(&PrologConfig) -> SlotContract,
+    open: impl FnOnce(&PrologConfig, core::ops::Range<u32>) -> Result<F, &'static str>,
 ) -> Result<BootRegion, &'static str> {
     let config = prolog::read().ok_or("prolog configuration")?;
     let ro_ffs = Range::new(config.region_base.get(), config.region_size.get());
-    let layout = SlotLayout::from_prolog(&config);
+    let layout = SlotLayout::of(&config.slots);
     let handoff = match entry as u64 {
         0 => None,
         address => {
@@ -59,11 +66,11 @@ pub fn select<F: FlashRegion>(
     let Some(layout) = layout else {
         return Ok(BootRegion::plain(ro_ffs));
     };
-    let base = config.flash_base.get();
-    let ro_offset = config.ro_flash_offset().ok_or("RO flash offset")?;
+    let extent = extent(&config).ok_or("slot area")?;
+    let base = config.flash_base.get() + u64::from(extent.start);
     // SAFETY: the flash is identity-mapped below 4 GiB for good, and reads as
     // memory whenever no command of the platform's flash driver runs.
-    let media = unsafe { MemoryMapped::from_raw_addr(base, ro_offset as usize) };
+    let media = unsafe { MemoryMapped::from_raw_addr(base, extent.len()) };
     let enter = |rw: &RwBoot<BootstrapDescriptor>| {
         let handoff = config.handoff_addr();
         let phys = base + u64::from(rw.extent.offset) + rw.stage.offset;
@@ -92,8 +99,8 @@ pub fn select<F: FlashRegion>(
         },
         handoff,
         crate::anchor::trust().as_ref(),
-        &RoPolicy::without_tpm(stage(&config, capacity)),
-        || open(&config),
+        &RoPolicy::without_tpm(stages(&config)),
+        || open(&config, extent.clone()),
         None::<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>>,
         &mut verify_stored_stage,
         enter,

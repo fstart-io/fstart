@@ -140,7 +140,7 @@ pub struct SelectorPolicy {
 
 /// Wire-safe handoff record carried from RO -> RW stages -> CrabEFI.
 pub const HANDOFF_MAGIC: [u8; 4] = *b"FSSH";
-pub const HANDOFF_VERSION: u8 = 1;
+pub const HANDOFF_VERSION: u8 = 2;
 
 /// [`ActiveSlotHandoff::journal_rebuild`]: no rebuild.
 pub const JOURNAL_REBUILD_NONE: u8 = 0;
@@ -166,7 +166,8 @@ pub struct ActiveSlotHandoff {
     pub journal_rebuild: u8,
     /// Why RO boots itself, for its later stages; 0 in a slot's handoff.
     pub recovery_reason: u8,
-    pub reserved: u8,
+    /// 1: a TPM answered RO, which locked its rollback floor, `tpm_floor`.
+    pub tpm_present: u8,
     pub state_sector_0: U32<LE>,
     pub state_sector_1: U32<LE>,
     pub slot_a_offset: U32<LE>,
@@ -178,6 +179,7 @@ pub struct ActiveSlotHandoff {
     pub last_attempt_status: U32<LE>,
     pub effective_floor: U64<LE>,
     pub sec_version: U64<LE>,
+    pub tpm_floor: U64<LE>,
     pub root_digest: [u8; 32],
 }
 
@@ -220,7 +222,7 @@ impl ActiveSlotHandoff {
             sync_pending: u8::from(sync_pending),
             journal_rebuild,
             recovery_reason: 0,
-            reserved: 0,
+            tpm_present: 0,
             state_sector_0: U32::new(s0),
             state_sector_1: U32::new(s1),
             slot_a_offset: U32::new(slot_a.offset),
@@ -232,6 +234,7 @@ impl ActiveSlotHandoff {
             last_attempt_status: U32::new(last_status),
             effective_floor: U64::new(effective_floor),
             sec_version: U64::new(root.root().security_version),
+            tpm_floor: U64::new(0),
             root_digest,
         }
     }
@@ -266,7 +269,7 @@ impl ActiveSlotHandoff {
             sync_pending: 0,
             journal_rebuild: JOURNAL_REBUILD_NONE,
             recovery_reason: reason.wire(),
-            reserved: 0,
+            tpm_present: 0,
             state_sector_0: U32::new(s0),
             state_sector_1: U32::new(s1),
             slot_a_offset: U32::new(slot_a.offset),
@@ -278,6 +281,7 @@ impl ActiveSlotHandoff {
             last_attempt_status: U32::new(last_status),
             effective_floor: U64::new(effective_floor),
             sec_version: U64::new(ro_security_version),
+            tpm_floor: U64::new(0),
             root_digest: [0; 32],
         }
     }
@@ -329,9 +333,16 @@ impl ActiveSlotHandoff {
         }
     }
 
-    /// The RW journal context ([`TrialConfirm`]) for the running slot, with
-    /// the platform's TPM state from RO (`tpm_present`, the floor RO read).
-    fn trial_confirm(&self, tpm_present: bool, tpm_floor: u64) -> Option<TrialConfirm> {
+    /// With the rollback floor RO locked, if a TPM answered it.
+    #[must_use]
+    pub fn with_tpm(mut self, present: bool, floor: u64) -> Self {
+        self.tpm_present = u8::from(present);
+        self.tpm_floor = U64::new(floor);
+        self
+    }
+
+    /// The RW journal context ([`TrialConfirm`]) for the running slot.
+    fn trial_confirm(&self) -> Option<TrialConfirm> {
         Some(TrialConfirm {
             layout: self.layout()?,
             running_slot: self.slot()?,
@@ -339,8 +350,8 @@ impl ActiveSlotHandoff {
             running_sec_version: self.sec_version.get(),
             running_root_digest: self.root_digest,
             effective_floor: self.effective_floor.get(),
-            has_tpm_floor: tpm_present,
-            tpm_floor,
+            has_tpm_floor: self.tpm_present != 0,
+            tpm_floor: self.tpm_floor.get(),
             trial_active: self.trial_active != 0,
             sync_pending: self.sync_pending != 0,
             journal_rebuild: self.journal_rebuild()?,
@@ -440,7 +451,8 @@ impl BootRegion {
         flash_base: u64,
         flash_capacity: u32,
     ) -> Option<Self> {
-        if (handoff.recovery_reason, handoff.reserved) != (0, 0)
+        if handoff.recovery_reason != 0
+            || handoff.tpm_present > 1
             || handoff.trial_active > 1
             || handoff.sync_pending > 1
         {
@@ -492,18 +504,17 @@ impl BootRegion {
     }
 
     /// The journal context for confirming this boot and installing an update.
-    /// `tpm_floor` is the rollback floor RO locked, if the platform has one.
     ///
     /// RO may replace a slot only when none is bootable. After a failed
     /// journal write the recorded fallback can be the one good slot left, so
     /// that recovery gets no updater.
-    pub fn update_context(&self, tpm_floor: Option<u64>) -> Option<TrialConfirm> {
+    pub fn update_context(&self) -> Option<TrialConfirm> {
         match &self.mode {
             BootMode::RwSlot { handoff, .. }
             | BootMode::RoRecovery {
                 handoff,
                 reason: RecoveryReason::NoValidRwSlot | RecoveryReason::RequestedRecovery,
-            } => handoff.trial_confirm(tpm_floor.is_some(), tpm_floor.unwrap_or_default()),
+            } => handoff.trial_confirm(),
             BootMode::Plain | BootMode::RoRecovery { .. } => None,
         }
     }

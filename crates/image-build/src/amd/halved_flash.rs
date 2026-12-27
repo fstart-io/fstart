@@ -441,10 +441,7 @@ impl FlashSlots {
 
     /// `anchor` with these slots, in an image at `origin` of the part.
     pub(crate) fn anchor(&self, anchor: FlashAnchor, origin: u32) -> FlashAnchor {
-        let layout = self.layout.to_slot_layout();
-        let size = layout.extent(Slot::A).map_or(0, |slot| slot.size);
-        let count = if layout.is_ab() { 2 } else { 1 };
-        anchor.with_slots(count, origin + layout.state_sectors().0, size)
+        anchor.with_slots(self.layout.to_slot_layout().geometry(origin))
     }
 }
 

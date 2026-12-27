@@ -679,7 +679,10 @@ impl X86FlashAssembly {
                 .descriptors
                 .iter()
                 .flatten()
-                .find(|d| d.role == BootstrapRole::Mainstage)
+                .find(|d| {
+                    matches!(d.role, BootstrapRole::Mainstage | BootstrapRole::First)
+                        && d.load_addr == cfg.body_entry
+                })
                 .ok_or("slot FFS Root missing Mainstage bootstrap descriptor")?;
             if desc.offset != entry_ffs_off
                 || desc.stored_size != body_len
@@ -740,7 +743,7 @@ impl X86FlashAssembly {
             locator.anchor_offset = distance.into();
             flash[prolog_off + early..][..LOCATOR_SIZE].copy_from_slice(locator.as_bytes());
         }
-        let mut prolog_cfg = PrologConfig {
+        let prolog_cfg = PrologConfig {
             magic: PROLOG_CONFIG_MAGIC,
             version: U32::new(PROLOG_CONFIG_VERSION),
             rom_tables: U32::new(rom_tables),
@@ -752,19 +755,10 @@ impl X86FlashAssembly {
             tables_base: U64::new(cfg.prolog_ram.base),
             flash_base: U64::new(flash_base),
             flash_size: U64::new(self.size),
-            slot_count: U32::new(0),
-            state_sector_0: U32::new(0),
-            state_sector_1: U32::new(0),
-            slot_a_offset: U32::new(0),
-            slot_a_size: U32::new(0),
-            slot_b_offset: U32::new(0),
-            slot_b_size: U32::new(0),
+            slots: (cfg.slot_layout)
+                .map_or_else(Default::default, |slots| slots.to_slot_layout().geometry(0)),
             prolog_ram_size: U32::new(prolog_ram_size),
         };
-        SlotLayout::encode_into_prolog(
-            cfg.slot_layout.map(X86SlotLayout::to_slot_layout),
-            &mut prolog_cfg,
-        );
         if !prolog_cfg.is_valid() {
             return Err("assembled PrologConfig failed validation".into());
         }

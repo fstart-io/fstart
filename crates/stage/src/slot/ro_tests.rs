@@ -374,14 +374,15 @@ impl Board {
                     halt_on_removal: true,
                 },
                 rollback_nv_index: NV_INDEX,
-                stage: StageContract {
+                stages: SlotContract::single(StageContract {
+                    role: BootstrapRole::Mainstage,
                     load_addr: WINDOW.start,
                     capacity: WINDOW.size,
                     start: StageStart::Loaded {
                         compression: fstart_core::Compression::None,
                         workspace: WINDOW.size,
                     },
-                },
+                }),
                 ro_below_floor: RoBelowFloorPolicy::default(),
             },
         }
