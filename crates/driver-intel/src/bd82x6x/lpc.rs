@@ -219,6 +219,8 @@ impl IntelBd82x6x {
         // DMI ASPM in the PCH.
         let r = self.rcba();
         r.dmc.set(r.dmc.get() & !(1 << 10));
+        // 018s PchPm.c:1525-1534: CIR22 unconditional init.
+        r.cir22.set((r.cir22.get() & 0xf000_f00f) | 0x0067_0060);
         r.lcap.set(r.lcap.get() | 1 << 11 | 1 << 10);
         r.lctl.set(r.lctl.get() | 3);
     }
