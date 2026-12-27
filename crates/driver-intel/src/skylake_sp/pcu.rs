@@ -104,6 +104,19 @@ const POLLS: u32 = 100_000;
 pub(super) enum Command {
     ReadMiscConfig = 0x05,
     WriteMiscConfig = 0x06,
+    /// Returns the regulators that feed memory, one bit each.
+    DramRegulators = 0x98,
+    /// Meter the power of the memory controllers in the mask.
+    EnableDramPower = 0x9f,
+    DramPowerStatus = 0xa0,
+    /// Pass the temperatures of the modules to their controllers.
+    EnableDramThermal = 0xa2,
+    DramThermalStatus = 0xa3,
+    /// The modules on a channel: controller in bits 7:0, channel in 15:8, and
+    /// one bit for each slot in 23:16.
+    DramChannel = 0xa4,
+    /// The regulator of a controller: controller in bits 7:0, address in 15:8.
+    DramRegulator = 0xa5,
     /// The pace of the patrol scrubber: controller in bits 7:0, interval in
     /// 15:8.
     ScrubInterval = 0xaa,
@@ -129,7 +142,11 @@ pub(super) fn units(stacks: &[IioStack]) -> impl Iterator<Item = Pcu> {
 }
 
 impl Pcu {
-    fn register<R: RegisterLongName>(&self, function: u8, offset: u16) -> MmioRegister<u32, R> {
+    pub(super) fn register<R: RegisterLongName>(
+        &self,
+        function: u8,
+        offset: u16,
+    ) -> MmioRegister<u32, R> {
         // SAFETY: a register of the unit, which only the BSP programs.
         unsafe { EcamDevice::new(self.bus, DEVICE, function).register(offset) }
     }

@@ -168,7 +168,9 @@ impl Generation for Skylake {
     }
 
     fn complete(stacks: &[IioStack], power: ThermalDesignPower) -> Result<(), Error> {
-        pcu::complete(stacks, power)
+        pcu::complete(stacks, power)?;
+        imc::check_sensors(stacks);
+        Ok(())
     }
 }
 
