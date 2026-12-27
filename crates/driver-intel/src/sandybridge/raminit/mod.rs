@@ -628,7 +628,19 @@ impl Raminit {
         c.t_rcd = cycles(c.t_rcd);
         c.t_rp = cycles(c.t_rp);
         c.t_ras = cycles(c.t_ras);
-        c.t_wr = cycles(c.t_wr);
+        // Round odd JEDEC tWR values (9, 11, 13, 15) up to the next supported
+        // encoding and clamp values above 16 down to 16 before programming
+        // TC_RAP or MR0.
+        c.t_wr = match cycles(c.t_wr) {
+            v @ (9 | 11 | 13 | 15) => v + 1,
+            17.. => 16,
+            v => v,
+        };
+        // Reject unsupported DDR3 tWR before MRS setup.
+        if Self::encode_mr0_wr(c.t_wr).is_none() {
+            fstart_log::error!("sandybridge: unsupported tWR {}", c.t_wr);
+            return Err(ServiceError::NotSupported);
+        }
         c.t_faw = cycles(c.t_faw);
         c.t_rrd = cycles(c.t_rrd);
         c.t_rtp = cycles(c.t_rtp);
@@ -1139,8 +1151,22 @@ impl Raminit {
         if self.config.mobile { DLL_OFF } else { APD_PPD }
     }
 
-    fn make_mr0(&self, ch: usize) -> u32 {
-        const MCH_WR: [u32; 12] = [1, 2, 3, 4, 0, 5, 0, 6, 0, 7, 0, 0];
+    /// DDR3 MR0 write-recovery encoding.
+    pub(super) fn encode_mr0_wr(t_wr: u32) -> Option<u32> {
+        match t_wr {
+            5 => Some(1),
+            6 => Some(2),
+            7 => Some(3),
+            8 => Some(4),
+            10 => Some(5),
+            12 => Some(6),
+            14 => Some(7),
+            16 => Some(0),
+            _ => None,
+        }
+    }
+
+    fn make_mr0(&self, ch: usize) -> Option<u32> {
         let c = &self.c;
         let slow_exit = matches!(self.power_down_mode(ch), 6 | 7);
         let mch_cas = if c.cas < 12 {
@@ -1148,13 +1174,15 @@ impl Raminit {
         } else {
             ((c.cas - 12) << 1) | 1
         };
-        let mch_wr = MCH_WR[(c.t_wr - 5) as usize];
+        let mch_wr = Self::encode_mr0_wr(c.t_wr)?;
         // DLL reset (self clearing) after the clock change.
-        (1 << 8)
-            | (mch_cas & 1) << 2
-            | (mch_cas & 0xe) << 3
-            | mch_wr << 9
-            | u32::from(!slow_exit) << 12
+        Some(
+            (1 << 8)
+                | (mch_cas & 1) << 2
+                | (mch_cas & 0xe) << 3
+                | mch_wr << 9
+                | u32::from(!slow_exit) << 12,
+        )
     }
 
     /// (Rtt_WR, Rtt_Nom) in ohms from the DIMM count of the channel.
@@ -1207,7 +1235,10 @@ impl Raminit {
                 self.write_mrreg(ch, rank, 3, 0);
                 let mr1 = self.make_mr1(ch);
                 self.write_mrreg(ch, rank, 1, mr1);
-                let mr0 = self.make_mr0(ch);
+                let Some(mr0) = self.make_mr0(ch) else {
+                    fstart_log::error!("sandybridge: unsupported tWR {}", self.c.t_wr);
+                    continue;
+                };
                 self.write_mrreg(ch, rank, 0, mr0);
             }
         }
@@ -1339,6 +1370,7 @@ impl Raminit {
         }
         for ch in 0..NUM_CHANNELS {
             let mc = &mch.mc[ch];
+            // SNB < D0 uses 2, else 1.
             let cpded = if c.cpu().is_sandy() && c.cpu().stepping() < 5 {
                 2
             } else {
@@ -1356,11 +1388,36 @@ impl Raminit {
             0x0007_3000 | c.mdll_wake_delay
         });
         for ch in 0..NUM_CHANNELS {
-            mch.mc[ch].pm_cmd_pwr.set(match c.rankmap[ch] {
-                0 => 0,
-                1 | 4 | 5 => 0x0037_3131,
-                _ => 0x009b_6ea1,
-            });
+            let pwr = if c.rankmap[ch] == 0 {
+                0
+            } else if c.cpu().is_sandy() {
+                // Per-byte max across populated DIMMs (RAS_PRE [7:0],
+                // CAS_R [15:8], CAS_W [23:16]).
+                let (mut ras_pre, mut cas_r, mut cas_w) = (0u32, 0u32, 0u32);
+                for slot in 0..NUM_SLOTS {
+                    let dimm = &c.dimms[ch][slot];
+                    if dimm.size_mb == 0 {
+                        continue;
+                    }
+                    let (rp, cr, cw) = match (dimm.ranks, dimm.width) {
+                        (1, 8) => (0xff, 0x6f, 0xcc),
+                        (1, 16) => (0xaf, 0x69, 0x9e),
+                        (2, 8) => (0xff, 0x7e, 0xff),
+                        (2, 16) => (0xf7, 0x6e, 0xc0),
+                        _ => (0, 0, 0),
+                    };
+                    ras_pre = ras_pre.max(rp);
+                    cas_r = cas_r.max(cr);
+                    cas_w = cas_w.max(cw);
+                }
+                (cas_w << 16) | (cas_r << 8) | ras_pre
+            } else {
+                match c.rankmap[ch] {
+                    1 | 4 | 5 => 0x0037_3131,
+                    _ => 0x009b_6ea1,
+                }
+            };
+            mch.mc[ch].pm_cmd_pwr.set(pwr);
         }
         mch.mem_trml_estimation_config.set(0xca91_71e5);
         mch.mem_trml_thresholds_config
@@ -1376,32 +1433,53 @@ impl Raminit {
         // Watermark latencies for the graphics driver, from the first
         // populated channel (coreboot leaves `channel` at the break).
         let ch = c.populated_channels().next().unwrap_or(0);
-        let mut t1_cycles = (mch.mc[ch].tc_zqcal.get() >> 8) & 0xff;
         let dll = mch.pm_dll_config.get();
-        if dll & (1 << 17) != 0 {
-            t1_cycles += dll & 0xfff;
-        }
-        t1_cycles += mch.mc[ch].tc_srftp.get() & 0xfff;
-        let mut t1_ns = t1_cycles * c.t_ck / 256 + 544;
-        if dll & (1 << 17) == 0 {
-            t1_ns += 500;
-        }
-        let t2_ns = 10 * ((mch.sapmtimers.get() >> 8) & 0xfff);
-        let t3_ns = if mch.sapmctl.get() & 8 != 0 {
-            10 * ((mch.bandtimers_ivb.get() >> 8) & 0xfff)
-                + 10 * (mch.sapmtimers2_bandtimers_snb.get() & 0xff)
+        let (t1_ns, t2_ns, t3_ns, wm0, wm1, wm2, wm3) = if c.cpu().is_ivy() {
+            let mut t1_cycles = (mch.mc[ch].tc_zqcal.get() >> 8) & 0xff;
+            if dll & (1 << 17) != 0 {
+                t1_cycles += dll & 0xfff;
+            }
+            t1_cycles += mch.mc[ch].tc_srftp.get() & 0xfff;
+            let mut t1_ns = t1_cycles * c.t_ck / 256 + 544;
+            if dll & (1 << 17) == 0 {
+                t1_ns += 500;
+            }
+            let t2_ns = 10 * ((mch.sapmtimers.get() >> 8) & 0xfff);
+            let t3_ns = if mch.sapmctl.get() & 8 != 0 {
+                10 * ((mch.bandtimers_ivb.get() >> 8) & 0xfff)
+                    + 10 * (mch.sapmtimers2_bandtimers_snb.get() & 0xff)
+            } else {
+                500
+            };
+            let wm = |ns: u32| ns.div_ceil(500);
+            let wm1 = wm(t1_ns);
+            let wm2 = wm1 + wm(t2_ns);
+            let wm3 = wm2 + wm(t3_ns);
+            (t1_ns, t2_ns, t3_ns, 0x0c, wm1, wm2, wm3)
         } else {
-            500
+            // SNB puts MDLL wake in WM2, MPLL + optional BANDTIMERS (0x5f18,
+            // gated on SSKPD[30]) in WM3, and rounds cumulative latencies
+            // with +501 / 500.
+            let t_xsdll = mch.mc[ch].tc_srftp.get() & 0xfff;
+            let mdll_wake = dll & 0xfff;
+            let wm1_ns = t_xsdll * c.t_ck / 256 + 700;
+            let wm1 = ((wm1_ns + 501) / 500).max(2);
+            let wm2_ns = mdll_wake * c.t_ck / 256 + wm1_ns;
+            let wm2 = ((wm2_ns + 501) / 500).max(wm1 + 1);
+            let mpll_ns = 10 * ((mch.sapmtimers.get() >> 8) & 0xfff);
+            let band_ns = if mch.sskpd.get() & (1 << 30) != 0 {
+                10 * ((mch.sapmtimers2_bandtimers_snb.get() >> 8) & 0xfff)
+            } else {
+                0
+            };
+            let wm3_ns = mpll_ns + band_ns + wm2_ns;
+            let wm3 = ((wm3_ns + 501) / 500).max(wm2 + 1);
+            (wm1_ns, wm2_ns, wm3_ns, 7, wm1, wm2, wm3)
         };
-        let wm = |ns: u32| ns.div_ceil(500);
         fstart_log::info!("sandybridge: t123 {} {} {}", t1_ns, t2_ns, t3_ns);
-        mch.sskpd.set(
-            (mch.sskpd.get() & !0x3f3f_3f3f)
-                | ((wm(t1_ns) + wm(t2_ns)) << 16)
-                | (wm(t1_ns) << 8)
-                | ((wm(t3_ns) + wm(t2_ns) + wm(t1_ns)) << 24)
-                | 0x0c,
-        );
+        let packed =
+            (wm3.min(0x3f) << 24) | (wm2.min(0x3f) << 16) | (wm1.min(0x3f) << 8) | wm0.min(0x3f);
+        mch.sskpd.set((mch.sskpd.get() & !0x3f3f_3f3f) | packed);
     }
 
     /// coreboot `restore_timings`: replay a cached training without the
@@ -1554,8 +1632,10 @@ impl Raminit {
 
     /// Finish after training (coreboot `init_dram_ddr3` after the loop).
     pub fn finish(&mut self, s3resume: bool) {
-        // Only exists on Ivy Bridge, written unconditionally like coreboot.
-        self.mch.channel_hash.set(0x00a0_30ce);
+        // CHANNEL_HASH exists on IVB only.
+        if self.c.cpu().is_ivy() {
+            self.mch.channel_hash.set(0x00a0_30ce);
+        }
         self.scrambling_seed();
         if !s3resume && self.c.ecc_enabled {
             self.channel_scrub();
