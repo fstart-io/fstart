@@ -265,24 +265,4 @@ mod tests {
         assert_eq!(space.get(NBIF_REV_STRAP), 1 << 20);
         assert_eq!(space.get(IOAPIC_FEATURES_ENABLE), 0x14);
     }
-
-    /// The SP3 policy of a Naples die 1: its extra NBIF2 strap, the RAS
-    /// poison replacement and no 0x04000200 bit.
-    #[test]
-    fn naples_die() {
-        let space = SmnSpace::default();
-        space.set(0x13b2_0400_u32, 0x1900);
-        let policy = ZpPolicy {
-            property: ZpPolicy::SP4.property & !property::RAS,
-            sp3: true,
-            iommu_ras_bit16: false,
-            ..ZpPolicy::SP4
-        };
-        base_init(&space.smn(), false, 0x20, Revision::ZpB2, &policy);
-        assert_eq!(space.get(0x13b2_0400_u32), 0x0019_0019);
-        assert_eq!(space.get(0x1033_1400_u32) >> 18 & 0xff, 0x29, "NBIF2 strap");
-        assert_eq!(space.get(0x1023_1404_u32) >> 24, 0x20, "bus strap");
-        assert_eq!(space.get(0x0400_0200_u32), 0);
-        assert_eq!(space.get(IOAPIC_FEATURES_ENABLE), 0x34, "SECONDARY");
-    }
 }

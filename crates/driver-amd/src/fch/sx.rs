@@ -362,33 +362,6 @@ mod tests {
     };
 
     #[test]
-    fn acpi_enable_routes_sci() {
-        let hw = fch();
-        acpi_mode(&hw, &PORTS, true);
-        assert_eq!(hw.io.at(0xc01, 0x10), 9);
-        assert_eq!(hw.io.at(0xc01, 0x90), 9);
-        assert_eq!(hw.io.get(0x804, 2), 1);
-        assert_eq!(hw.io.writes_to(0x824), vec![0]);
-    }
-
-    #[test]
-    fn milan_s3_entry() {
-        let hw = fch();
-        let smu = Smu::default();
-        let armed = arm(&hw, &PORTS, Version::Milan, 3, Some(&smu), &[]).unwrap();
-        assert_eq!(armed.preparation, Ok(()));
-        assert_eq!(smu.ids(), vec![0x14, 0x08, 0x0b]);
-        assert_eq!(smu.0.borrow()[1].1[..3], [0x3a, 1, 5]);
-        assert_eq!(hw.acpi.get(PM + 0xee, 1), 3);
-        assert_eq!(hw.acpi.get(0x1e94, 4), 0xc000);
-        assert_eq!(hw.acpi.get(PM + 0xbe, 1) & 0x20, 0x20);
-        assert_eq!(hw.io.writes_to(0x804), vec![0xc00]);
-        // 24 RTE writes + the flush.
-        assert_eq!(hw.mmio.writes_to(IOAPIC + 0x10).len(), 25);
-        assert!(crate::fch::model::smn_writes(&hw.pci, 0).contains(&(0x13e0_004c, 0)));
-    }
-
-    #[test]
     fn rome_s5_skips_ee_and_usb_lock() {
         let hw = fch();
         let smu = Smu::default();

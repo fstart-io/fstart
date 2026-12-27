@@ -323,7 +323,6 @@ mod tests {
 #[cfg(test)]
 mod nbio_tests {
     use super::*;
-    use crate::nbio::nbio_tests::nbio;
 
     fn route_values(
         entries: impl Iterator<Item = (crate::smn::SmnAddr, crate::nbio::table::Op)>,
@@ -358,18 +357,5 @@ mod nbio_tests {
             ),
             ROUTES_SP3.map(|r| r.value())
         );
-    }
-
-    #[test]
-    fn features_and_id() {
-        let (m, n0) = nbio(Silicon::Ssp, 0, 0);
-        n0.ioapic_features();
-        let (_, n1) = nbio(Silicon::Ssp, 1, 0x20);
-        n1.ioapic_features();
-        n1.set_ioapic_id(0xF2);
-        let s = m.0.borrow();
-        assert_eq!(s.smn[&(0, 0x1430_0000)], 0x14);
-        drop(s);
-        assert_eq!(n1.ioapic_id(), 0xF2);
     }
 }

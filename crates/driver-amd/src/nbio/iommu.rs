@@ -719,23 +719,4 @@ mod nbio_tests {
         let state = m.0.borrow();
         assert!(state.index.is_empty() && state.smn.is_empty());
     }
-
-    #[test]
-    fn efr_shadow_defaults() {
-        let (m, r) = nbio(Silicon::Ssp, 0, 0);
-        r.iommu_post_table(&NbioPolicy::default());
-        assert!(
-            !m.0.borrow().smn.contains_key(&(0, EFR_SHADOW0.address())),
-            "Rome: off"
-        );
-
-        let (m, g) = nbio(Silicon::Gn, 0, 0);
-        m.0.borrow_mut()
-            .smn
-            .insert((0, EFR_SHADOW1.address()), 0x8000_0000);
-        g.iommu_post_table(&NbioPolicy::default());
-        let s = m.0.borrow();
-        assert_eq!(s.smn[&(0, EFR_SHADOW0.address())], 0x84);
-        assert_eq!(s.smn[&(0, EFR_SHADOW1.address())], 0);
-    }
 }

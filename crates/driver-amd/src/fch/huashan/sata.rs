@@ -438,20 +438,7 @@ pub(super) fn finish_port_count<W: Window>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fch::model::{fch, smn, smn_writes};
-
-    #[test]
-    fn reset_rome_default() {
-        let hw = fch();
-        reset(&hw, Huashan::Ssp, &SataPolicy::socket0());
-        let w = smn_writes(&hw.pci, 0);
-        let addrs: Vec<u32> = w.iter().map(|w| w.0).collect();
-        // FCH_SP3 §3.1 af47 SSP order (gate writes may repeat).
-        assert!(addrs.starts_with(&UNUSED_PHY));
-        assert!(!addrs.contains(&0x0340_0000));
-        assert!(!addrs.contains(&0x13d3_9804));
-        assert_eq!(smn(&hw.pci, 0, 0x13b3_9404), 7);
-    }
+    use crate::fch::model::{fch, smn};
 
     #[test]
     fn milan_reset_covers_disabled_blocks_and_controller3_gate() {

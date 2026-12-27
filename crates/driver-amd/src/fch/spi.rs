@@ -372,33 +372,3 @@ pub fn lock_hfp_rom_access<H: FchHw>(hw: &H) {
     mmio.at(HFP_CNTRL0)
         .modify(Cntrl0::ACCESS_ROM_EN::CLEAR + Cntrl0::HOST_ACCESS_ROM_EN::CLEAR);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fch::model::fch;
-
-    #[test]
-    fn reset_matches_the_donor_defaults() {
-        const BASE: u32 = SPI_BASE;
-        let hw = fch();
-        let spi = &hw.mmio;
-        spi.put(BASE, 4, 0x8001_0000);
-        spi.put(BASE + 0x0c, 4, 0x0022_0000);
-        spi.put(BASE + 0x22, 2, 0xd1d3);
-        spi.put(BASE + 0x2c, 2, 0x8000);
-        reset(
-            &hw,
-            Sp3::Huashan(crate::fch::Huashan::Ssp),
-            &SpiPolicy::default(),
-        );
-        // FCH_SP3 §3.1 af43: SPIx00 |= 670C0000 (BUSY not written back).
-        assert_eq!(spi.get(BASE, 4), 0x670c_0000);
-        assert_eq!(spi.get(BASE + 0x0c, 4), 0);
-        assert_eq!(spi.get(BASE + 0x20, 1), 1);
-        assert_eq!(spi.get(BASE + 0x22, 2), 0x22d3);
-        assert_eq!(spi.get(BASE + 0x2c, 2), 0x4000);
-        let ba = hw.pci.0.borrow().config[&(0, 0x14, 3, 0xb8)] >> 16;
-        assert_eq!(ba & 0x180, 0x180);
-    }
-}

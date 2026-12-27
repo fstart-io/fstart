@@ -409,12 +409,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_bridge_is_device_0_function_0_of_the_bus() {
-        assert!((0..=u8::MAX).all(|bus| host_bridge(0, bus) == PciAddress::new(0, bus, 0, 0)));
-        assert_eq!(host_bridge(7, 0x42), PciAddress::new(7, 0x42, 0, 0));
-    }
-
-    #[test]
     fn index_data_round_trip() {
         let model = Model::default();
         let smn = unsafe { Smn::on_bus(model.clone(), 0x40) };

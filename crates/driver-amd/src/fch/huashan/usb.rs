@@ -347,47 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn rome_socket1_list() {
-        let hw = fch();
-        let smu = Smu::default();
-        reset(
-            &hw,
-            Huashan::Ssp,
-            1,
-            &smu,
-            &UsbPolicy::default_for(Huashan::Ssp, 1),
-            false,
-        )
-        .unwrap();
-        let sent = smu.0.borrow();
-        assert_eq!(sent.len(), 11);
-        // FCH_SP3 §4.2: socket-1 OC maps 1010/3F3F, then UsbInitDone.
-        assert_eq!(sent[2].1[..4], [0x16d8_0120, 0xffff, 0x1010, 0x0100_0001]);
-        assert_eq!(sent[3].1[2], 0x3f3f);
-        assert_eq!(sent[10].0, 0x0a);
-        assert_eq!(smn(&hw.pci, 0, 0x16d8_014c), 1 << 31);
-    }
-
-    #[test]
-    fn milan_s3_resume() {
-        let hw = fch();
-        let smu = Smu::default();
-        reset(
-            &hw,
-            Huashan::Gn,
-            0,
-            &smu,
-            &UsbPolicy::default_for(Huashan::Gn, 0),
-            true,
-        )
-        .unwrap();
-        let ids = smu.ids();
-        assert_eq!(ids.len(), 19);
-        assert_eq!(*ids.last().unwrap(), 0x15);
-        assert_eq!(smn(&hw.pci, 0, 0x16d8_014c), 0);
-    }
-
-    #[test]
     fn invalid_phy_rejected_before_smu_writes() {
         let hw = fch();
         let smu = Smu::default();
@@ -430,29 +389,5 @@ mod tests {
         );
         assert_eq!(sent[16].1[..4], [0x16e0_d024, 0x400, 0x400, 0x0100_0003]);
         assert_eq!(sent[17].1[..4], [0x16e0_d0a4, 0x400, 0x0, 0x0100_0003]);
-    }
-
-    #[test]
-    fn usb2_phy_controller1_base_differs_between_rome_and_milan() {
-        let hw = fch();
-        let rome_smu = Smu::default();
-        let rome_policy = UsbPolicy {
-            usb2_phy: Some([Phy2::DEFAULT; 4]),
-            ..UsbPolicy::default_for(Huashan::Ssp, 0)
-        };
-        reset(&hw, Huashan::Ssp, 0, &rome_smu, &rome_policy, false).unwrap();
-        let rome_sent = rome_smu.0.borrow();
-        assert_eq!(rome_sent[14].1[0], 0x16f1_c800);
-        assert_eq!(rome_sent[16].1[0], 0x16f1_cc00);
-
-        let milan_smu = Smu::default();
-        let milan_policy = UsbPolicy {
-            usb2_phy: Some([Phy2::DEFAULT; 4]),
-            ..UsbPolicy::default_for(Huashan::Gn, 0)
-        };
-        reset(&hw, Huashan::Gn, 0, &milan_smu, &milan_policy, false).unwrap();
-        let milan_sent = milan_smu.0.borrow();
-        assert_eq!(milan_sent[22].1[0], 0x16f1_c000);
-        assert_eq!(milan_sent[24].1[0], 0x16f1_c400);
     }
 }

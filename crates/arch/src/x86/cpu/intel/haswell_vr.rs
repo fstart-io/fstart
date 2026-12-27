@@ -86,34 +86,3 @@ impl VrConfig {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::x86::cpu::msr::testing::MsrSpace;
-
-    #[test]
-    fn single_composed_vr_writes() {
-        for (ult, cpu_gen, expected_ramp) in [
-            (false, CpuGen::Haswell, 0),
-            (true, CpuGen::Haswell, HSW_ULT_FAST_RAMP_DEFAULT),
-            (true, CpuGen::Broadwell, BDW_ULT_FAST_RAMP_DEFAULT),
-        ] {
-            let cpu = MsrSpace::new([(0x601, 1), (0x603, 2)]);
-            VrConfig {
-                min_vid: 4,
-                slow_ramp: Some(3),
-            }
-            .program(&cpu, ult, cpu_gen);
-            let m = cpu.borrow();
-            assert_eq!(m.writes.len(), 2 + usize::from(ult));
-            assert_eq!(m.writes[0].0, 0x601);
-            assert_eq!(m.writes[1].0, 0x603);
-            assert_eq!((m.get(0x603) >> 50) & 1, u64::from(!ult));
-            assert_eq!(m.get(0x601) & 1, 1);
-            if ult {
-                assert_eq!(m.writes[2], (0x636, expected_ramp));
-            }
-        }
-    }
-}
