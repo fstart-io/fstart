@@ -1810,7 +1810,7 @@ mod tests {
     }
 
     #[test]
-    fn gm45_ddr3_jedec_rejects_bad_write_recovery_and_places_ranks() {
+    fn gm45_ddr3_jedec_modes_follow_the_timing_and_ranks_are_placed() {
         let mut bus = FakeBus {
             spd: spd(),
             extra_slot: false,
@@ -1818,6 +1818,12 @@ mod tests {
         let dimms = probe_ddr3(&mut bus, &[0x50, 0, 0x51, 0]).unwrap();
         let timing = select_ddr3_timing(&dimms, 800, 800).unwrap();
         let mut fast = timing;
+        fast.twl = 6;
+        fast.cas = 7;
+        fast.twr = 12;
+        let seq = ddr3_jedec_commands(&fast).unwrap();
+        assert_eq!(seq[0].address_bits, 1 << 6);
+        assert_eq!(seq[4].address_bits, (6 << 12) | (3 << 7) | (1 << 6));
         for twr in [4, 13] {
             fast.twr = twr;
             assert!(ddr3_jedec_commands(&fast).is_err());
