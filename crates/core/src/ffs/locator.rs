@@ -166,7 +166,7 @@ mod tests {
         let valid = MediaLocator {
             image_offset: 0x21000,
             image_size: 0x80000,
-            root_offset: 0x7fde0,
+            root_offset: 0x80000 - ROOT_SIZE as u64,
             root_size: ROOT_SIZE as u64,
             microcode_offset: 0,
             microcode_size: 0,

@@ -594,10 +594,7 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
             continue;
         }
 
-        let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
-            .unwrap();
+        let mut ctx = boot.handoff(LAYOUT).trial_confirm().unwrap();
         // The broken image crashes before RW confirms its trial.
         if ctx.trial_active && boot.root_digest == broken.2 {
             continue;
@@ -648,10 +645,7 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
         if board.flash.dead {
             continue;
         }
-        let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
-            .unwrap();
+        let mut ctx = boot.handoff(LAYOUT).trial_confirm().unwrap();
         if confirm_trial_and_sync(&mut board.flash, &mut ctx).is_err() {
             assert!(board.flash.dead);
         }
@@ -726,19 +720,13 @@ fn late_tpm_enrollment_uses_lowest_authentic_slot_floor() {
     let mut board = Board::factory(&key, &v1, &v1_digest, 0);
     let boot1 = expect_rw(board.ro_with_tpm(false).expect("boot1 without TPM"));
     assert!(!boot1.tpm_present);
-    let ctx1 = boot1
-        .handoff(LAYOUT)
-        .trial_confirm(boot1.tpm_present, boot1.tpm_floor)
-        .unwrap();
+    let ctx1 = boot1.handoff(LAYOUT).trial_confirm().unwrap();
     assert!(board.install(&ctx1, &v2, &v2_digest, v2_meta).unwrap());
 
     board.reboot();
     let boot2 = expect_rw(board.ro_with_tpm(false).expect("trial boot without TPM"));
     assert_eq!(boot2.slot, RwSlot::B);
-    let mut ctx2 = boot2
-        .handoff(LAYOUT)
-        .trial_confirm(boot2.tpm_present, boot2.tpm_floor)
-        .unwrap();
+    let mut ctx2 = boot2.handoff(LAYOUT).trial_confirm().unwrap();
     confirm_trial_and_sync(&mut board.flash, &mut ctx2).unwrap();
 
     let rec_before = board.record().unwrap();
@@ -856,7 +844,7 @@ fn both_slots_corrupt_boots_ro_without_advancing_tpm_floor() {
     let handoff = ro.handoff(LAYOUT);
     assert_eq!(handoff.slot(), Some(Slot::Recovery));
     assert!(handoff.is_recovery());
-    let mut ctx = handoff.trial_confirm(ro.tpm_present, ro.tpm_floor).unwrap();
+    let mut ctx = handoff.trial_confirm().unwrap();
     assert!(!ctx.trial_active);
     assert!(!confirm_trial_and_sync(&mut board.flash, &mut ctx).unwrap());
 
@@ -1102,7 +1090,7 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
     let recover = |board: &mut Board| {
         let ro = expect_ro(board.ro_with_tpm(false).unwrap());
         assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
-        ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap()
+        ro.handoff(RO_A_LAYOUT).trial_confirm().unwrap()
     };
     let run = |cut| {
         let mut board = Board::factory(&key, &candidate, &digest, 0);
@@ -1126,7 +1114,7 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
             board.flash.data[damage] ^= 1;
             board.reboot();
             let ro = expect_ro(board.ro_with_tpm(false).unwrap());
-            let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap();
+            let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm().unwrap();
             assert!(board.install(&ctx, &candidate, &digest, GOALS[0]).unwrap());
             board.reboot();
             assert!(expect_rw(board.ro_with_tpm(false).unwrap()).trial_active);
@@ -1171,7 +1159,7 @@ fn repair_gets_past_a_trial_ro_could_not_retire() {
         let ro = expect_ro(board.ro_with_tpm(false).unwrap());
         assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
         assert_eq!(board.record().unwrap().phase, Phase::Trial);
-        let ctx = ro.handoff(layout).trial_confirm(false, 0).unwrap();
+        let ctx = ro.handoff(layout).trial_confirm().unwrap();
         assert!(
             board
                 .install(&ctx, &candidate, &candidate_digest, GOALS[0])
@@ -1212,7 +1200,7 @@ fn resolve_on(
         },
         handoff,
         trusted.then_some(&board.trust),
-        &RoPolicy::without_tpm(board.policy.stage),
+        &RoPolicy::without_tpm(board.policy.stages),
         || opens.then_some(flash).ok_or("flash"),
         None::<&mut MockTpm>,
         &mut verify_stored_stage,

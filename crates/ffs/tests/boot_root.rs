@@ -38,22 +38,22 @@ fn root_wire_golden_and_reserved_bytes() {
     let b = root.encode();
     assert_eq!(
         &b[..24],
-        b"FSTARTBR\x02\x00\x40\x00\x20\x02\x00\x00\x08\x07\x06\x05\x04\x03\x02\x01"
+        b"FSTARTBR\x03\x00\x40\x00\xc0\x02\x00\x00\x08\x07\x06\x05\x04\x03\x02\x01"
     );
     assert_eq!(&b[44..48], &0x0001_0002u32.to_le_bytes());
     assert_eq!(
         &b[64..80],
         b"\x02\x00\x00\x00\x00\x00\x00\x00\x20\x10\x00\x00\x00\x00\x00\x00"
     );
-    assert_eq!(&b[224..384], &[0; 160]);
-    assert_eq!(&b[384..392], &0x22334455u64.to_le_bytes());
+    assert_eq!(&b[224..544], &[0; 320]);
+    assert_eq!(&b[544..552], &0x22334455u64.to_le_bytes());
     assert_eq!(
-        &b[432..448],
+        &b[592..608],
         b"\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     );
-    assert_eq!(&b[448..], &[0x51; 96]);
+    assert_eq!(&b[608..], &[0x51; 96]);
     assert_eq!(Root::parse(&b).unwrap(), root);
-    for index in [48, 63, 67, 68, 184, 223, 224, 436, 447] {
+    for index in [48, 63, 67, 68, 184, 223, 224, 384, 596, 607] {
         let mut bad = b;
         bad[index] ^= 0x80;
         assert!(Root::parse(&bad).is_err(), "byte {index}");

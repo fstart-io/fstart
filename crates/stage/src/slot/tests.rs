@@ -504,7 +504,7 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     assert!(BootRegion::from_rw_handoff(bad_magic, layout, flash_base, capacity).is_none());
 
     let mut bad_reserved = loaded;
-    bad_reserved.reserved = [1, 0];
+    bad_reserved.tpm_present = 2;
     assert!(BootRegion::from_rw_handoff(bad_reserved, layout, flash_base, capacity).is_none());
 
     let other_layout = SlotLayout::RoA {

@@ -1,4 +1,4 @@
-//! Boot root revision 2: explicit LE, 64 + 2*160 + 64 signed bytes, then a
+//! Boot root revision 3: explicit LE, 64 + 3*160 + 64 signed bytes, then a
 //! 96-byte ECDSA P-384 signature (`r || s`).
 //!
 //! Parsing proves wire invariants only. Authentication additionally checks trusted
