@@ -669,11 +669,10 @@ impl<S: Soc> Stage<S, Published<S>> {
         #[cfg(feature = "payload-uefi")]
         let mut handoff = handoff;
         #[cfg(feature = "payload-uefi")]
-        if let Some(update) = S::update(&machine.flow) {
-            handoff.uefi.runtime_reset = Some(super::RUNTIME_RESET);
-            if let Err(what) = update.hand_off(S::NAME, ctx.clock, &mut handoff) {
-                fail::<S>(what);
-            }
+        if let Some(update) = S::update(&machine.flow)
+            && let Err(what) = update.hand_off(S::NAME, ctx.clock, &mut handoff)
+        {
+            fail::<S>(what);
         }
         S::launch(
             handoff,

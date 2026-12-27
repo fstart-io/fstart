@@ -513,43 +513,95 @@ pub struct SlotFlash<F, L> {
     pub stage: fstart_stage::slot::ro::StageContract,
     /// End firmware writes before external code runs. An error stops the boot.
     pub lock: L,
-    /// Set if `lock` is still in effect from before a reset that kept the
-    /// RAM: the full reset that ends it. This boot only stores the variables
-    /// the OS left in RAM, and does the reset instead of starting an OS.
-    pub locked: Option<fn() -> !>,
+    /// What the reset the OS gets keeps.
+    pub reset: OsReset,
 }
 
+/// What the reset the OS gets keeps. A capsule request of the OS waits in RAM,
+/// so a chipset without a reset that keeps the RAM has no updates from the OS.
+/// A platform gives this only on boards it was measured on.
 #[cfg(feature = "crabefi")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsReset {
+    /// CF9h = 6 keeps the RAM and ends the lock. The RAM for the variables has
+    /// to be uncached: this reset drops dirty cache lines.
+    EndsLock,
+    /// Only the CPU reset, CF9h = 4, keeps the RAM, and it keeps the lock too.
+    /// `locked`: the lock is still in effect in this boot. It then only stores
+    /// the variables the OS left, and does a full reset instead of starting
+    /// an OS.
+    KeepsLock { locked: bool },
+}
+
+#[cfg(all(feature = "crabefi", any(target_arch = "x86", target_arch = "x86_64")))]
+impl OsReset {
+    pub const PORT: u16 = 0xcf9;
+
+    /// The value for [`Self::PORT`], for the FADT's reset register.
+    pub const fn value(self) -> u8 {
+        match self {
+            Self::EndsLock => 0x06,
+            Self::KeepsLock { .. } => 0x04,
+        }
+    }
+
+    /// The same reset for the runtime service.
+    const fn runtime(self) -> crabefi::RuntimeResetConfig {
+        crabefi::RuntimeResetConfig {
+            mechanism: match self {
+                Self::EndsLock => crabefi::reset_mechanism::X86_LEGACY,
+                Self::KeepsLock { .. } => crabefi::reset_mechanism::X86_CF9_INIT,
+            },
+            reserved: 0,
+            io_or_mmio_base: Self::PORT as u64,
+        }
+    }
+}
+
+#[cfg(all(feature = "crabefi", any(target_arch = "x86", target_arch = "x86_64")))]
 impl<F, L> SlotFlash<F, L>
 where
-    F: fstart_core::services::FlashRegion,
-    L: FnMut(&mut F) -> Result<(), fstart_core::services::ServiceError>,
+    F: fstart_core::services::FlashRegion + 'static,
+    L: FnMut(&mut F) -> Result<(), fstart_core::services::ServiceError> + 'static,
 {
-    /// The running slot's update writer, for
-    /// [`UefiServices::capsule_backend`](crabefi::UefiServices::capsule_backend).
-    /// Set it on every boot of a slot layout, also without a `context`
-    /// ([`update_context`](fstart_stage::slot::BootRegion::update_context)):
-    /// nothing else locks the flash. Halts without a valid policy or layout.
-    pub fn updater(
+    /// Give the payload the running slot's update writer, and the RAM at
+    /// `variables` for what the OS writes, which `self.reset` keeps. Call it on
+    /// every boot of a slot layout whose flash gets locked, also if RO allows
+    /// no update: nothing else locks it. Halts without a valid policy or
+    /// layout.
+    pub fn hand_off(
         self,
-        context: Option<fstart_stage::slot::TrialConfirm>,
-    ) -> crabefi::capsule::SlotUpdate<F, L> {
+        region: &fstart_stage::slot::BootRegion,
+        tpm_floor: Option<u64>,
+        variables: Range,
+        uefi: &mut crabefi::UefiServices<'_>,
+    ) {
+        let locked: Option<fn() -> !> = match self.reset {
+            OsReset::KeepsLock { locked: true } => {
+                Some(|| fstart_arch::x86::boot::system_reset(true))
+            }
+            OsReset::KeepsLock { locked: false } | OsReset::EndsLock => None,
+        };
         let update = fstart_stage::anchor::trust().and_then(|trust| {
             crabefi::capsule::SlotUpdate::new(
                 self.flash,
                 self.capacity,
-                context,
+                region.update_context(tpm_floor),
                 trust,
                 self.stage,
                 self.lock,
-                self.locked,
+                locked,
             )
             .ok()
         });
-        update.unwrap_or_else(|| {
+        let Some(update) = update else {
             fstart_log::error!("slot update: invalid policy or layout");
             fstart_arch::halt()
-        })
+        };
+        uefi.runtime_reset = Some(self.reset.runtime());
+        uefi.deferred_buffer = Some(variables);
+        // Kept for good: the payload does not return.
+        uefi.capsule_backend = Some(heap::boxed::Box::leak(heap::boxed::Box::new(update)));
     }
 }
 

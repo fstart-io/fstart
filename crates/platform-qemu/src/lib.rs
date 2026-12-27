@@ -789,11 +789,9 @@ mod stage {
                 && layout.state_sectors().0 == crate::QEMU_Q35_VARSTORE_SIZE
             {
                 let (mut store, slots) = slot_flash();
-                let mut updater = slots.updater(self.region.update_context(None));
                 let mut handoff = handoff;
                 handoff.uefi.variable_storage = Some(&mut store);
-                handoff.uefi.deferred_buffer = Some(crate::DEFERRED);
-                handoff.uefi.capsule_backend = Some(&mut updater);
+                slots.hand_off(&self.region, None, crate::DEFERRED, &mut handoff.uefi);
                 fstart_payload::boot(handoff)
             }
             fstart_payload::boot(handoff)
@@ -878,7 +876,8 @@ mod stage {
                     flash.close();
                     Ok(())
                 },
-                locked: None,
+                // QEMU's reset leaves the RAM alone, and there is no lock.
+                reset: fstart_payload::OsReset::EndsLock,
             },
         )
     }

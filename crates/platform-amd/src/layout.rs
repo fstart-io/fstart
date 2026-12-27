@@ -55,6 +55,8 @@ pub struct SlotRam {
     /// Where RO decodes the stage of a slot. It may take the heap, which RO
     /// checks nothing has used yet.
     pub workspace: Region,
+    /// Where the variables the OS writes wait for the boot after its reset.
+    pub variables: Region,
     /// The [`SlotRam::handoff`], [`SlotRam::trampoline`] and
     /// [`SlotRam::store_request`] pages, in this order. Firmware in the field
     /// shares them with a newer slot, so they must not move.

@@ -315,7 +315,7 @@ impl Update {
             )
         }
         .map_err(|_| "SPI100 for updates")?;
-        let updater = fstart_payload::SlotFlash {
+        fstart_payload::SlotFlash {
             flash,
             capacity: self.extent.size,
             stage: self.stage,
@@ -324,12 +324,14 @@ impl Update {
                 fstart_log::info!("{}: flash locked", soc);
                 Ok(())
             },
-            locked: locked.then_some(|| fstart_arch::x86::boot::system_reset(true)),
+            reset: fstart_payload::OsReset::KeepsLock { locked },
         }
-        .updater(self.region.update_context(None));
-        // Kept for good: the payload does not return.
-        handoff.uefi.capsule_backend =
-            Some(alloc::boxed::Box::leak(alloc::boxed::Box::new(updater)));
+        .hand_off(
+            &self.region,
+            None,
+            fstart_payload::Range::new(self.ram.variables.base, self.ram.variables.size),
+            &mut handoff.uefi,
+        );
         Ok(())
     }
 }
