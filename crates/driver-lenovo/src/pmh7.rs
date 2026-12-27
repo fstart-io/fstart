@@ -12,7 +12,12 @@ use tock_registers::fields::FieldValue;
 use tock_registers::{LocalRegisterCopy, RegisterLongName, register_bitfields};
 
 register_bitfields![u8,
-    Display [BACKLIGHT_ENABLE OFFSET(5) NUMBITS(1) []],
+    /// PMH7 register 0x50 (8-bit): display backlight and discrete GPU power/reset.
+    Display [
+        DGPU_POWER OFFSET(3) NUMBITS(1) [],
+        BACKLIGHT_ENABLE OFFSET(5) NUMBITS(1) [],
+        DGPU_RESET OFFSET(7) NUMBITS(1) []
+    ],
     InputPower [
         TRACKPOINT_OFF OFFSET(0) NUMBITS(1) [],
         TOUCHPAD_OFF OFFSET(2) NUMBITS(1) []
@@ -112,6 +117,31 @@ impl Pmh7 {
 
     pub fn backlight_enable(&self, on: bool) {
         self.modify(Display::BACKLIGHT_ENABLE.val(u8::from(on)));
+    }
+
+    /// Thinker1 discrete GPU power state (PMH7 register 50h bit 3).
+    pub fn dgpu_power_state(&self) -> bool {
+        LocalRegisterCopy::<u8, Display::Register>::new(
+            self.read_register(Display::Register::INDEX),
+        )
+        .is_set(Display::DGPU_POWER)
+    }
+
+    /// Power or unpower the discrete GPU via Thinker1 (coreboot
+    /// `pmh7_dgpu_power_enable`): hold `DGPU_RST` low around `DGPU_PWR`
+    /// transitions with the datasheet/coreboot settling delays.
+    pub fn dgpu_power_enable(&self, on: bool) {
+        if on {
+            self.modify(Display::DGPU_RESET::CLEAR);
+            self.modify(Display::DGPU_POWER::SET);
+            fstart_arch::udelay(10_000);
+            self.modify(Display::DGPU_RESET::SET);
+            fstart_arch::udelay(50_000);
+        } else {
+            self.modify(Display::DGPU_RESET::CLEAR);
+            fstart_arch::udelay(100);
+            self.modify(Display::DGPU_POWER::CLEAR);
+        }
     }
 
     pub fn dock_event_enable(&self, on: bool) {
