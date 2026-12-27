@@ -407,6 +407,7 @@ impl X86PlatformProvider for BaytrailSouth {
 mod tests {
     use super::*;
     use crate::IntelSouthbridgeDriver;
+    use crate::steps::SouthbridgeSteps;
 
     #[test]
     fn dsdt_gates_s3_on_s3_enabled_and_fadt_exposes_pm2_cnt() {

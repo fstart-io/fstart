@@ -1,4 +1,5 @@
 //! Exercise the bootblock-to-ramstage transition over simulated ECAM/MMIO.
+use crate::steps::NorthbridgeSteps;
 extern crate std;
 
 use super::*;

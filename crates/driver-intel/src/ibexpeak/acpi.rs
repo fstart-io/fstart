@@ -330,6 +330,7 @@ impl SouthbridgeAcpi for IntelIbexPeak {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::steps::SouthbridgeSteps;
     const ROOT: AcpiPath = AcpiPath::SB.child("PCI0");
 
     fn count(aml: &[u8], name: &[u8]) -> usize {

@@ -273,7 +273,6 @@ impl IntelSouthbridgeDriver for Lewisburg {
     type Options = ();
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
-
     fn board_options(_config: &Config) {}
     fn options(&self) {}
     fn set_options(&mut self, _options: ()) {}
@@ -297,6 +296,52 @@ impl IntelSouthbridgeDriver for Lewisburg {
         self.config
     }
 
+    fn io_blocks(&self) -> [IoBlock; 2] {
+        [
+            PM_BLOCK,
+            IoBlock {
+                base: tco::BASE,
+                size: 0x20,
+            },
+        ]
+    }
+
+    fn lpc_windows(&self) -> &'static [LpcGenericIoDecode] {
+        self.config.decodes.generic_io
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        [
+            (
+                1,
+                PciFixedBarType::Memory64,
+                u64::from(pcr::DEFAULT_BASE),
+                pcr::WINDOW_SIZE as u64,
+            ),
+            (5, PciFixedBarType::Memory32, early::SPI_BASE as u64, 0x1000),
+        ]
+        .into_iter()
+        .map(|(function, kind, base, size)| (Self::function(function), kind, base, size))
+        // The FSP hides the sideband bridge.
+        .filter(|(device, ..)| device.is_present())
+        .map(|(device, kind, base, size)| PciFixedBar {
+            address: device.address(),
+            register: 0x10,
+            kind,
+            base,
+            size,
+            prefetchable: false,
+        })
+        .collect()
+    }
+
+    /// The FSP reads the SPDs itself.
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        None
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for Lewisburg {
     /// The decodes and pads last from the bootblock, and the FSP may have
     /// hidden or locked what sets them.
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
@@ -345,50 +390,6 @@ impl IntelSouthbridgeDriver for Lewisburg {
             return Ok(());
         }
         step("audio controller", self.disable_audio())
-    }
-
-    fn io_blocks(&self) -> [IoBlock; 2] {
-        [
-            PM_BLOCK,
-            IoBlock {
-                base: tco::BASE,
-                size: 0x20,
-            },
-        ]
-    }
-
-    fn lpc_windows(&self) -> &'static [LpcGenericIoDecode] {
-        self.config.decodes.generic_io
-    }
-
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        [
-            (
-                1,
-                PciFixedBarType::Memory64,
-                u64::from(pcr::DEFAULT_BASE),
-                pcr::WINDOW_SIZE as u64,
-            ),
-            (5, PciFixedBarType::Memory32, early::SPI_BASE as u64, 0x1000),
-        ]
-        .into_iter()
-        .map(|(function, kind, base, size)| (Self::function(function), kind, base, size))
-        // The FSP hides the sideband bridge.
-        .filter(|(device, ..)| device.is_present())
-        .map(|(device, kind, base, size)| PciFixedBar {
-            address: device.address(),
-            register: 0x10,
-            kind,
-            base,
-            size,
-            prefetchable: false,
-        })
-        .collect()
-    }
-
-    /// The FSP reads the SPDs itself.
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        None
     }
 
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {

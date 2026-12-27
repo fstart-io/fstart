@@ -150,6 +150,7 @@ impl I945Ich7Config {
         self.0.southbridge.gpe0_en = value;
         self
     }
+
     /// Enable named ACPI events; GPIO events use physical pin numbers.
     #[must_use]
     pub const fn gpe_events<const N: usize>(mut self, events: [Ich7Gpe; N]) -> Self {
@@ -268,6 +269,7 @@ impl crate::IntelPlatformConfig for I945Ich7Platform {
             fstart_driver_intel::ich7::IntelIch7,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
@@ -276,14 +278,22 @@ impl crate::IntelPlatformConfig for I945Ich7Platform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{
+        IntelChipsetConfig, IntelStages,
+        pair::{Pair, PairPlatform},
+    };
     use fstart_driver_intel::i945::IntelI945;
     use fstart_driver_intel::ich7::IntelIch7;
 
-    impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for I945Ich7<C> {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    impl<C: crate::legacy_cpu::LegacyCpu> IntelStages for I945Ich7<C> {
+        type Chipset = Pair<Self>;
+    }
+
+    impl<C: crate::legacy_cpu::LegacyCpu> PairPlatform for I945Ich7<C> {
+        const PIC: crate::mp::PicRoute = crate::mp::PicRoute::IoApic;
         type Northbridge = IntelI945;
         type Southbridge = IntelIch7;
+
         unsafe fn train_memory(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,
@@ -292,9 +302,8 @@ mod stage {
         ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
             crate::train_from_spds(northbridge, southbridge, cached, capture)
         }
-        #[cfg(feature = "bundle")]
+
         type Cpu = C::Driver;
-        #[cfg(feature = "bundle")]
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
             _northbridge: &Self::Northbridge,
@@ -314,6 +323,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelI945Config {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIch7Config {
             &self.southbridge
         }

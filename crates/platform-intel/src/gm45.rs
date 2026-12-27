@@ -413,15 +413,19 @@ impl crate::IntelPlatformConfig for Gm45Ich9Platform {
             fstart_driver_intel::ich9::IntelIch9,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
+
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
     }
+
     fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
         self.pci_subsystem_ids
     }
+
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
         self.southbridge
             .ehci_debug(self.northbridge.ecam_base as usize)
@@ -431,20 +435,29 @@ impl crate::IntelPlatformConfig for Gm45Ich9Platform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{
+        IntelChipsetConfig, IntelStages,
+        pair::{Pair, PairPlatform},
+    };
     #[cfg(feature = "bundle")]
     use crate::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
     use fstart_driver_intel::gm45::IntelGm45;
     use fstart_driver_intel::ich9::IntelIch9;
 
-    impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for Gm45Ich9<C> {
+    impl<C: crate::legacy_cpu::LegacyCpu> IntelStages for Gm45Ich9<C> {
+        type Chipset = Pair<Self>;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<768> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
+    }
+
+    impl<C: crate::legacy_cpu::LegacyCpu> PairPlatform for Gm45Ich9<C> {
         type Northbridge = IntelGm45;
         type Southbridge = IntelIch9;
+
         unsafe fn train_memory(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,
@@ -453,9 +466,8 @@ mod stage {
         ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
             crate::train_from_spds(northbridge, southbridge, cached, capture)
         }
-        #[cfg(feature = "bundle")]
+
         type Cpu = C::Driver;
-        #[cfg(feature = "bundle")]
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
             northbridge: &Self::Northbridge,
@@ -481,6 +493,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelGm45Config {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIch9Config {
             &self.southbridge
         }

@@ -57,6 +57,8 @@ mod host_baseline {
     use fstart_acpi::AcpiPath;
     use fstart_acpi::platform::{PlatformConfig, X86PlatformProvider};
     use fstart_core::services::memory_detect::{E820Entry, E820Kind, E820State};
+    use fstart_driver_intel::steps::NorthbridgeSteps;
+    use fstart_driver_intel::steps::SouthbridgeSteps;
     use fstart_driver_intel::{IntelSouthbridgeDriver, igd::IgdBars};
     use fstart_image_build::acpi::{AcpiBaseline, AddressRange, AddressSpace, ResourceModel};
     use fstart_pci::{PciFixedBar, PciFixedBarType, PciFixedBars};

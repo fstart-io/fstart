@@ -1,7 +1,7 @@
 //! Compare the resources Linux evaluates with the northbridge's runtime facts.
 extern crate std;
 
-use crate::IntelNorthbridgeDriver;
+use crate::{IntelNorthbridgeDriver, steps::NorthbridgeSteps};
 use fstart_acpi::device::AcpiDevice;
 use fstart_core::services::memory_detect::{E820State, build_pc_compatible_e820};
 use fstart_pci::PciRootInfo;
@@ -69,7 +69,7 @@ where
 
 fn check_low_memory_root<N>(label: &str, mut north: N)
 where
-    N: IntelNorthbridgeDriver + AcpiDevice<Config = <N as IntelNorthbridgeDriver>::Config>,
+    N: NorthbridgeSteps + AcpiDevice<Config = <N as IntelNorthbridgeDriver>::Config>,
 {
     let config = IntelNorthbridgeDriver::config(&north);
     let root = north.pci_root().unwrap().info();

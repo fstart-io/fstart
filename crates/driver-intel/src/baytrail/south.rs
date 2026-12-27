@@ -201,11 +201,8 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
     /// [`SouthConfig`].
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
-
     fn board_options(_config: &Self::Config) -> Self::Options {}
-
     fn options(&self) -> Self::Options {}
-
     fn set_options(&mut self, _options: Self::Options) {}
 
     fn new_from_config(config: &'static Self::Config) -> Result<Self, ServiceError> {
@@ -223,6 +220,27 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         self.config
     }
 
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        let (dev, func) = Function::Smbus.devfn();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, dev, func),
+            register: 0x20,
+            kind: PciFixedBarType::Io,
+            base: u64::from(SMBUS_BASE),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("Bay Trail fixed PCI resource list capacity");
+        bars
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for BaytrailSouth {
     /// Decode the fixed blocks, halt the TCO watchdog, bring out COM1 and
     /// cache the boot flash (coreboot bootblock).
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
@@ -247,21 +265,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
             gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_DATA, 1);
         }
         Ok(())
-    }
-
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        let (dev, func) = Function::Smbus.devfn();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, dev, func),
-            register: 0x20,
-            kind: PciFixedBarType::Io,
-            base: u64::from(SMBUS_BASE),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("Bay Trail fixed PCI resource list capacity");
-        bars
     }
 
     fn training_identity(&self) -> Option<[u8; 5]> {
@@ -308,10 +311,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
 
     fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
-    }
-
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
     }
 
     /// Chip init and the device enables before enumeration (coreboot

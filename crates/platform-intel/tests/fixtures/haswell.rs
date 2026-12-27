@@ -7,6 +7,7 @@ use fstart_acpi::{
     devices::i2c::I2cDevice,
 };
 use fstart_acpi_macros::acpi_dsl;
+use fstart_driver_intel::steps::SouthbridgeSteps;
 use fstart_driver_intel::{
     IntelNorthbridgeDriver, IntelSouthbridgeDriver,
     haswell::*,

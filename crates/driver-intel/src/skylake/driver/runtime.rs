@@ -172,26 +172,8 @@ impl IntelSkylake {
 }
 
 impl IntelNorthbridgeDriver for IntelSkylake {
-    fn training_identity(&self) -> Option<[u8; 32]> {
-        // The SPDs are not read yet when the platform keys the journal; the
-        // cached record carries its own CPU/fuse/SPD identity.
-        let host = fstart_pci::EcamDevice::new(0, 0, 0);
-        let spd = self.config.spd_addresses;
-        Some(crate::generic::training::identity(
-            b"skylake-raminit-v1",
-            &[spd[0][0], spd[0][1], spd[1][0], spd[1][1]],
-            0,
-            0,
-            crate::generic::training::HardwareIdentity {
-                vendor_id: host.read16(0x00),
-                device_id: host.read16(0x02),
-                revision_id: host.read8(0x08),
-                capabilities: [host.read32(0xe4), host.read32(0xe8)],
-                cpu_signature: fstart_arch::x86::cpuid(1).0,
-            },
-        ))
-    }
     type Config = Config;
+
     // Native policies remain immutable board-owned configuration. No user
     // option is allowed to bypass qualified memory/security policy.
     type Options = ();
@@ -267,14 +249,18 @@ impl IntelNorthbridgeDriver for IntelSkylake {
         ];
         fstart_pci::PciRoot::new(self.root_info(), forwarded.chain(owned))
     }
+
     const ACPI_PCI_ROOT_NAME: &'static str = "PCI0";
     const ACPI_IGD_NAME: &'static str = "GFX0";
+
     fn new_from_config(config: &'static Config) -> Result<Self, ServiceError> {
         Self::new(config).map_err(|_| ServiceError::InvalidParam)
     }
+
     fn config(&self) -> &'static Config {
         self.config
     }
+
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the BSP owns the host bridge's configuration space.
         let sa = unsafe { early_sa::bootstrap_ecam(self.config.ecam) }
@@ -282,6 +268,31 @@ impl IntelNorthbridgeDriver for IntelSkylake {
         self.sa = Some(sa);
         Ok(())
     }
+}
+
+impl crate::steps::NorthbridgeSteps for IntelSkylake {
+    const S3_REPLAY: bool = true;
+
+    fn training_identity(&self) -> Option<[u8; 32]> {
+        // The SPDs are not read yet when the platform keys the journal; the
+        // cached record carries its own CPU/fuse/SPD identity.
+        let host = fstart_pci::EcamDevice::new(0, 0, 0);
+        let spd = self.config.spd_addresses;
+        Some(crate::generic::training::identity(
+            b"skylake-raminit-v1",
+            &[spd[0][0], spd[0][1], spd[1][0], spd[1][1]],
+            0,
+            0,
+            crate::generic::training::HardwareIdentity {
+                vendor_id: host.read16(0x00),
+                device_id: host.read16(0x02),
+                revision_id: host.read8(0x08),
+                capabilities: [host.read32(0xe4), host.read32(0xe8)],
+                cpu_signature: fstart_arch::x86::cpuid(1).0,
+            },
+        ))
+    }
+
     fn early_init(&mut self) -> Result<(), ServiceError> {
         let sa = self.sa.as_ref().ok_or(ServiceError::NotInitialized)?;
         early_sa::validate_host(sa).map_err(|_| ServiceError::HardwareError)?;
@@ -291,9 +302,11 @@ impl IntelNorthbridgeDriver for IntelSkylake {
         // PCH producer has rejected saved warm/S3 state, not this console hook.
         early_sa::require_ecam(sa, self.config.ecam).map_err(|_| ServiceError::HardwareError)
     }
+
     fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.memory_table().map(drop)
     }
+
     fn memory_detected(&mut self, _e820: &fstart_core::services::memory_detect::E820State) {
         if self.state == State::New
             && let Ok((map, _)) = self.observe()
@@ -302,6 +315,7 @@ impl IntelNorthbridgeDriver for IntelSkylake {
             self.state = State::Observed;
         }
     }
+
     fn chip_init(&mut self) -> Result<(), ServiceError> {
         if self.state != State::Observed || self.sa_phase != SaPhase::Fresh {
             return Err(ServiceError::NotSupported);
@@ -324,6 +338,7 @@ impl IntelNorthbridgeDriver for IntelSkylake {
         };
         result
     }
+
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         if self.state != State::Observed || self.sa_phase != SaPhase::Devices {
             return Err(ServiceError::NotSupported);
@@ -341,6 +356,7 @@ impl IntelNorthbridgeDriver for IntelSkylake {
             }
         }
     }
+
     fn post_verify_init(
         &mut self,
         memory: crate::igd::OpRegionMemory<'_>,
@@ -389,10 +405,6 @@ impl IntelNorthbridgeDriver for IntelSkylake {
 
     fn set_boot_path(&mut self, path: crate::BootPath) {
         self.boot_path = path;
-    }
-
-    fn supports_s3_replay(&self) -> bool {
-        true
     }
 
     fn prepare_resume_reset(&self) {

@@ -97,16 +97,16 @@ impl fstart_acpi::PcNamespace for SkylakeSunrisePoint {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{
+        IntelChipsetConfig, IntelStages,
+        pair::{Pair, PairPlatform},
+    };
     use fstart_core::services::ServiceError;
 
-    impl IntelEarlyPlatform for SkylakeSunrisePoint {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
-        const CACHE_BIOS_WINDOW: bool = true;
-        type Northbridge = nb::IntelSkylake;
-        type Southbridge = sb::IntelSunrisePoint;
-        type Cpu = fstart_arch::x86::cpu::intel::skylake::SkylakeCpuDriver;
+    impl IntelStages for SkylakeSunrisePoint {
+        type Chipset = Pair<Self>;
 
+        const CACHE_BIOS_WINDOW: bool = true;
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             use fstart_driver_intel::skylake::training_cache::RECORD_SIZE;
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<RECORD_SIZE> =
@@ -114,7 +114,6 @@ mod stage {
             WORKSPACE.take()
         }
 
-        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x4000> =
                 crate::store::CarLogWorkspace::new();
@@ -137,6 +136,24 @@ mod stage {
             Some(unsafe { &mut *core::ptr::addr_of_mut!(TABLES) })
         }
 
+        /// The 100 Series PCH's SPI controller is its own PCI function.
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        unsafe fn cache_flash(
+            extent: fstart_driver_intel::southbridge::spi::FlashExtent,
+        ) -> Result<fstart_driver_intel::southbridge::spi::CacheSpi, ServiceError> {
+            // SAFETY: the caller's contract.
+            unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new_pch(extent) }
+        }
+
+        fn reset_failed_postcar_resume() -> ! {
+            sb::IntelSunrisePoint::reset_failed_resume()
+        }
+    }
+
+    impl PairPlatform for SkylakeSunrisePoint {
+        const PIC: crate::mp::PicRoute = crate::mp::PicRoute::IoApic;
+        type Northbridge = nb::IntelSkylake;
+        type Southbridge = sb::IntelSunrisePoint;
         /// The memory controller also needs the boot mode and HSIO state the
         /// PCH captured in its early init.
         unsafe fn train_memory(
@@ -161,18 +178,7 @@ mod stage {
             })
         }
 
-        /// The 100 Series PCH's SPI controller is its own PCI function.
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        unsafe fn cache_flash(
-            extent: fstart_driver_intel::southbridge::spi::FlashExtent,
-        ) -> Result<fstart_driver_intel::southbridge::spi::CacheSpi, ServiceError> {
-            // SAFETY: the caller's contract.
-            unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new_pch(extent) }
-        }
-
-        fn reset_failed_postcar_resume() -> ! {
-            sb::IntelSunrisePoint::reset_failed_resume()
-        }
+        type Cpu = fstart_arch::x86::cpu::intel::skylake::SkylakeCpuDriver;
 
         /// The PCH's devices need their assigned BARs, and its HDA the
         /// system agent's display engine for the display codec.
@@ -181,7 +187,7 @@ mod stage {
             southbridge: &mut Self::Southbridge,
             pci: &fstart_pci::PciEcam,
         ) -> Result<(), ServiceError> {
-            use fstart_driver_intel::IntelNorthbridgeDriver;
+            use fstart_driver_intel::steps::NorthbridgeSteps;
             if southbridge.is_resume() {
                 northbridge.set_boot_path(fstart_driver_intel::BootPath::S3Resume);
             }
@@ -212,6 +218,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static nb::Config {
             self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static sb::Config {
             self.southbridge
         }

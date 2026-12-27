@@ -365,15 +365,19 @@ impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {
             fstart_driver_intel::ibexpeak::IntelIbexPeak,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
+
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
     }
+
     fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
         self.pci_subsystem_ids
     }
+
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
         self.southbridge
             .ehci_debug(self.northbridge.ecam_base as usize)
@@ -383,26 +387,34 @@ impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{
+        IntelChipsetConfig, IntelStages,
+        pair::{Pair, PairPlatform},
+    };
     use fstart_driver_intel::ibexpeak::IntelIbexPeak;
     use fstart_driver_intel::ironlake::IntelIronlake;
 
-    impl IntelEarlyPlatform for IronlakeIbexPeak {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    impl IntelStages for IronlakeIbexPeak {
+        type Chipset = Pair<Self>;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<2048> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
 
-        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();
             LOG.take()
         }
+    }
+
+    impl PairPlatform for IronlakeIbexPeak {
+        const PIC: crate::mp::PicRoute = crate::mp::PicRoute::IoApic;
         type Northbridge = IntelIronlake;
         type Southbridge = IntelIbexPeak;
+
         unsafe fn train_memory(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,
@@ -411,9 +423,8 @@ mod stage {
         ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
             crate::train_from_spds(northbridge, southbridge, cached, capture)
         }
-        #[cfg(feature = "bundle")]
+
         type Cpu = fstart_arch::x86::cpu::intel::model_2065x::Model2065xCpuDriver;
-        #[cfg(feature = "bundle")]
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
             northbridge: &Self::Northbridge,
@@ -435,6 +446,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelIronlakeConfig {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIbexPeakConfig {
             &self.southbridge
         }

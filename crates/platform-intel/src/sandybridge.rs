@@ -400,15 +400,19 @@ impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
             fstart_driver_intel::bd82x6x::IntelBd82x6x,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
+
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
     }
+
     fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
         self.pci_subsystem_ids
     }
+
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
         self.southbridge.ehci_debug(
             self.northbridge.ecam_base as usize,
@@ -420,20 +424,29 @@ impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{
+        IntelChipsetConfig, IntelStages,
+        pair::{Pair, PairPlatform},
+    };
     use fstart_driver_intel::bd82x6x::IntelBd82x6x;
     use fstart_driver_intel::sandybridge::IntelSandybridge;
 
-    impl IntelEarlyPlatform for SandybridgeBd82x6x {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    impl IntelStages for SandybridgeBd82x6x {
+        type Chipset = Pair<Self>;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<
                 { fstart_driver_intel::sandybridge::raminit::TRAINING_RECORD_SIZE },
             > = crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
+    }
+
+    impl PairPlatform for SandybridgeBd82x6x {
+        const PIC: crate::mp::PicRoute = crate::mp::PicRoute::IoApic;
         type Northbridge = IntelSandybridge;
         type Southbridge = IntelBd82x6x;
+
         unsafe fn train_memory(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,
@@ -442,6 +455,7 @@ mod stage {
         ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
             crate::train_from_spds(northbridge, southbridge, cached, capture)
         }
+
         type Cpu = fstart_arch::x86::cpu::intel::model_206ax::Model206axCpuDriver;
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
@@ -459,6 +473,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelSandybridgeConfig {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelBd82x6xConfig {
             &self.southbridge
         }

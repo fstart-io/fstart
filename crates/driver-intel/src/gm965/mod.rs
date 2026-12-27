@@ -1405,6 +1405,12 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         self.enable_ecam();
         Ok(())
     }
+}
+
+impl crate::steps::NorthbridgeSteps for IntelGm965 {
+    /// Enable the implemented retained-memory path for hardware testing.
+    /// Training identity/frequency and retained-stage checks still apply.
+    const S3_REPLAY: bool = true;
 
     fn early_init(&mut self) -> Result<(), ServiceError> {
         self.setup_bars_and_pam();
@@ -1434,17 +1440,15 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
     fn set_boot_path(&mut self, boot: crate::BootPath) {
         self.boot_path = boot;
     }
+
     fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
+
     fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
-    fn supports_s3_replay(&self) -> bool {
-        // Enable the implemented retained-memory path for hardware testing.
-        // Training identity/frequency and retained-stage checks still apply.
-        true
-    }
+
     fn prepare_resume_reset(&self) {
         raminit::prepare_resume_reset(&self.mchbar());
     }

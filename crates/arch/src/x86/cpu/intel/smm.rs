@@ -401,11 +401,25 @@ pub struct RelocatedSmm<'a, SB: SmiControl> {
     resume: bool,
 }
 
-impl<SB: SmiControl> RelocatedSmm<'_, SB> {
-    /// Enable and lock permanent SMI sources and smoke-test every CPU's entry.
-    pub fn activate(self, mp: &MpHandle) -> Result<(), IntelSmmError> {
-        self.smi.enable_permanent_smi(self.previous, !self.resume);
-        if !self.smi.lock_permanent_smi() {
+/// A closed, locked handler whose permanent SMI sources are still quiesced,
+/// detached from the southbridge borrow so a chipset can hold it across phases.
+#[must_use]
+pub struct PendingSmi<S> {
+    name: &'static str,
+    previous: S,
+    resume: bool,
+}
+
+impl<S> PendingSmi<S> {
+    /// Enable and lock permanent SMI sources on `smi` and smoke-test every
+    /// CPU's entry.
+    pub fn activate<SB: SmiControl<EnableState = S>>(
+        self,
+        smi: &SB,
+        mp: &MpHandle,
+    ) -> Result<(), IntelSmmError> {
+        smi.enable_permanent_smi(self.previous, !self.resume);
+        if !smi.lock_permanent_smi() {
             return Err(IntelSmmError::SmiLockFailed);
         }
         fstart_log::info!("{} {}", self.name, crate::messages::SMI_ENABLE_LOCKED);
@@ -420,6 +434,24 @@ impl<SB: SmiControl> RelocatedSmm<'_, SB> {
             mp.num_cpus()
         );
         Ok(())
+    }
+}
+
+impl<'a, SB: SmiControl> RelocatedSmm<'a, SB> {
+    /// Detach the southbridge borrow so the pending activation can be stored
+    /// alongside the southbridge across ramstage phases.
+    pub fn detach(self) -> PendingSmi<SB::EnableState> {
+        PendingSmi {
+            name: self.name,
+            previous: self.previous,
+            resume: self.resume,
+        }
+    }
+
+    /// Enable and lock permanent SMI sources and smoke-test every CPU's entry.
+    pub fn activate(self, mp: &MpHandle) -> Result<(), IntelSmmError> {
+        let smi = self.smi;
+        self.detach().activate(smi, mp)
     }
 }
 

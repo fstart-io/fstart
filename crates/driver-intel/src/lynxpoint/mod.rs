@@ -604,6 +604,29 @@ impl IntelSouthbridgeDriver for LynxPoint {
         self.config
     }
 
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.config.smbus_enabled.then_some(&mut self.bus)
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        if !self.config.smbus_enabled {
+            return bars;
+        }
+        bars.push(PciFixedBar {
+            address: EcamDevice::from_devfn(0, dev::SMBUS).address(),
+            register: 0x20,
+            kind: PciFixedBarType::Io,
+            base: 0x400,
+            size: 32,
+            prefetchable: false,
+        })
+        .expect("SMBus BAR");
+        bars
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for LynxPoint {
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         let c = self.config;
         let l = lpc::device();
@@ -862,10 +885,6 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(())
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.config.smbus_enabled.then_some(&mut self.bus)
-    }
-
     fn training_identity(&self) -> Option<[u8; 5]> {
         Some(lpc::training_identity(unsafe { lpc::device().regs() }))
     }
@@ -915,23 +934,6 @@ impl IntelSouthbridgeDriver for LynxPoint {
         // that half of the controller's own VID/DID, as pci_device.c does.
         let id = onboard_subsystem(id, device.read32(0));
         crate::southbridge::set_subsystem(device, id)
-    }
-
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        if !self.config.smbus_enabled {
-            return bars;
-        }
-        bars.push(PciFixedBar {
-            address: EcamDevice::from_devfn(0, dev::SMBUS).address(),
-            register: 0x20,
-            kind: PciFixedBarType::Io,
-            base: 0x400,
-            size: 32,
-            prefetchable: false,
-        })
-        .expect("SMBus BAR");
-        bars
     }
 
     fn system_reset(&self, hard: bool) -> ! {

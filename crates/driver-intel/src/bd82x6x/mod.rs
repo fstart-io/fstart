@@ -856,6 +856,33 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         self.config
     }
 
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        self.pcie_ports.function(RootPort::from_index(port)?)
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: {
+                let (dev, func) = fstart_pci::devfn_parts(dev::SMBUS);
+                PciAddress::new(0, 0, dev, func)
+            },
+            register: 0x20,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("PCH fixed PCI resource list capacity");
+        bars
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for IntelBd82x6x {
     /// coreboot bootblock and `early_pch_init()` up to the GPIOs: SPI
     /// caching, LPC decode, BARs, port 80, SPI speed, upper CMOS and early
     /// USB/RMH routing (which puts EHCI at .0 before the debug console probes
@@ -910,35 +937,10 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         self.resume = resume;
     }
 
-    fn root_port_function(&self, port: u8) -> Option<u8> {
-        self.pcie_ports.function(RootPort::from_index(port)?)
-    }
-
     fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: the LPC bridge is the fixed 00:1f.0.
         let header = unsafe { Self::lpc().regs::<fstart_pci::PciType0Config>() };
         Some(crate::southbridge::lpc::training_identity(header))
-    }
-
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
-    }
-
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: {
-                let (dev, func) = fstart_pci::devfn_parts(dev::SMBUS);
-                PciAddress::new(0, 0, dev, func)
-            },
-            register: 0x20,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("PCH fixed PCI resource list capacity");
-        bars
     }
 
     /// coreboot `early_pch_init_native` and the PCH half of

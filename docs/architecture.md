@@ -44,6 +44,13 @@ firmware crate with `opt-level = "s"`, in dev builds too
   features; platforms compose SoCs with data/trait variants (e.g.
   `iod::Variant`, `rs::Variant`) and let LTO + `--gc-sections` drop unused
   flows.
+- **Intel stages**: a board's `src/bin/*.rs` calls the phases of
+  `crates/platform-intel/src/{bootblock,ramstage}.rs`, and each phase holds
+  what the earlier ones created. A phase calls one chipset
+  (`chipset.rs`: `BootblockChipset`, `RamstageChipset`), which owns its chips
+  and their order; the training cache, the store and the S3 rules stay in the
+  shared flow. `pair.rs` is the chipset of families whose northbridge and
+  southbridge run in the common order.
 - **MMIO & staged registers**:
   - Prefer an existing PAC/HAL when one exists (`aspeed-pac`/`aspeed-hal`,
     `rflasher-*`).

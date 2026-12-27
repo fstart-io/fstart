@@ -492,6 +492,29 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         self.config
     }
 
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: {
+                let (dev, func) = fstart_pci::devfn_parts(regs::dev::SMBUS);
+                PciAddress::new(0, 0, dev, func)
+            },
+            register: 0x20,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("Ibex Peak fixed PCI resource capacity");
+        bars
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for IntelIbexPeak {
     /// coreboot `bootblock_early_southbridge_init()` and
     /// `ibexpeak_setup_bars()`, plus the USB rate-matching hub switch the
     /// EHCI debug console's function number depends on. Every write is
@@ -539,27 +562,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         // SAFETY: fixed LPC function; the overlay is its type-0 header.
         let header = unsafe { self.lpc().regs::<fstart_pci::PciType0Config>() };
         Some(crate::southbridge::lpc::training_identity(header))
-    }
-
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
-    }
-
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: {
-                let (dev, func) = fstart_pci::devfn_parts(regs::dev::SMBUS);
-                PciAddress::new(0, 0, dev, func)
-            },
-            register: 0x20,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("Ibex Peak fixed PCI resource capacity");
-        bars
     }
 
     /// coreboot `pch_enable()` for every function and the LPC and SATA

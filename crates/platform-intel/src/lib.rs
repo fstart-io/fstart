@@ -1,9 +1,10 @@
 //! Intel CAR platforms: typed chipset pairings and the phases a board's
 //! stage `main`s call.
 //!
-//! Pairings supply hardware types and constants. The order inside a phase
-//! (DRAM training, DMI, S3 decisions) lives once here; the order of the
-//! phases and the board's work between them lives in the board's
+//! A chipset (`chipset.rs`) owns its chips and the order in which it calls
+//! them. What every board does alike lives once here: the training cache, the
+//! store, the S3 rules, page tables and tables. The order of the phases and
+//! the board's work between them lives in the board's
 //! `src/bin/{bootblock,postcar,ramstage}.rs`.
 
 #![no_std]
@@ -152,12 +153,18 @@ mod acpi_bars;
 mod boot;
 #[cfg(feature = "bundle")]
 pub mod bootblock;
+#[cfg(feature = "bundle")]
+mod chipset;
 #[cfg(all(feature = "bundle", target_arch = "x86_64"))]
 mod fsp;
 #[cfg(feature = "bundle")]
 mod memory_info;
 #[cfg(feature = "bundle")]
+mod mp;
+#[cfg(feature = "bundle")]
 pub mod options;
+#[cfg(feature = "bundle")]
+mod pair;
 #[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 mod pci;
 #[cfg(feature = "bundle")]
@@ -169,6 +176,8 @@ mod store;
 #[cfg(any(test, feature = "bundle"))]
 pub mod tpm;
 
+#[cfg(feature = "bundle")]
+pub(crate) use chipset::{BootblockChipset, Chipset, RamstageChipset};
 #[cfg(feature = "bundle")]
 pub use fstart_driver_intel::{BootPath, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 
@@ -183,25 +192,11 @@ pub fn has_smm_image() -> bool {
 // Chipset and board contracts
 // ---------------------------------------------------------------------------
 
-/// An Intel hardware binding driven by the shared flow below. Legacy chipset
-/// pairs take a board-selected CPU-package parameter; newer platforms can
-/// supply their CPU family directly. The family flow is not duplicated.
+/// What the stages need of a platform: its chipset, and the storage the
+/// bootblock has in its cache-as-RAM.
 #[cfg(feature = "bundle")]
-pub trait IntelEarlyPlatform:
-    Sized
-    + IntelPlatform<
-        Config: IntelChipsetConfig<
-            Northbridge = Self::Northbridge,
-            Southbridge = Self::Southbridge,
-        >,
-    >
-{
-    /// Haswell loads microcode a second time after SMBASE relocation, before
-    /// general model setup. Older CPUs enable alternative SMRR during setup.
-    const RELOCATE_BEFORE_CPU_INIT: bool = false;
-    /// GSI0, rather than LAPIC LINT0, delivers the 8259 output. Set it where
-    /// the southbridge routes the 8259 there, or each interrupt has two paths.
-    const IOAPIC_VIRTUAL_WIRE: bool = false;
+pub trait IntelStages: IntelPlatform<Config: IntelChipsetConfig> {
+    type Chipset: BootblockChipset<Config = Self::Config> + RamstageChipset;
     /// Reset from postcar, where chipset objects have not been constructed.
     fn reset_failed_postcar_resume() -> ! {
         fstart_arch::x86::boot::system_reset(true)
@@ -234,25 +229,6 @@ pub trait IntelEarlyPlatform:
     -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
         None
     }
-    type Northbridge: IntelNorthbridgeDriver
-        + fstart_arch::x86::cpu::intel::smm::SmramControl
-        + NorthbridgeAcpi<Self::Northbridge>;
-    type Southbridge: IntelSouthbridgeDriver
-        + fstart_arch::x86::cpu::intel::smm::SmiControl
-        + SouthbridgeAcpi<Self::Southbridge>;
-    /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
-    /// A chipset that trains from the SPDs on the southbridge's SMBus calls
-    /// [`train_from_spds`].
-    ///
-    /// # Safety
-    /// Only for the bootblock's one memory init, on the BSP, on the platform's
-    /// cache-as-RAM and linked stack.
-    unsafe fn train_memory(
-        northbridge: &mut Self::Northbridge,
-        southbridge: &mut Self::Southbridge,
-        cached: Option<&[u8]>,
-        capture: &mut [u8],
-    ) -> Result<Option<usize>, fstart_core::services::ServiceError>;
     /// The SPI controller the memory cache and the flash console write
     /// through. A PCH whose SPI controller is its own PCI function
     /// overrides this.
@@ -267,60 +243,9 @@ pub trait IntelEarlyPlatform:
         // SAFETY: the caller's contract.
         unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(extent) }
     }
-    /// Initialize the silicon in the ramstage before PCI is enumerated, for a
-    /// platform whose vendor firmware does it.
-    ///
-    /// # Safety
-    /// Only once in the ramstage, on the BSP, with no other processor started.
-    unsafe fn init_silicon(
-        _northbridge: &mut Self::Northbridge,
-        _southbridge: &mut Self::Southbridge,
-    ) -> Result<(), fstart_core::services::ServiceError> {
-        Ok(())
-    }
-    /// PCI is enumerated and its resources are assigned.
-    fn pci_enumerated(
-        _northbridge: &mut Self::Northbridge,
-        _southbridge: &mut Self::Southbridge,
-    ) -> Result<(), fstart_core::services::ServiceError> {
-        Ok(())
-    }
-    /// The chipset is locked and only the payload is left.
-    ///
-    /// # Safety
-    /// `init_devices` succeeded on this boot, and the other processors are
-    /// parked.
-    unsafe fn leave_firmware(
-        _northbridge: &mut Self::Northbridge,
-        _southbridge: &mut Self::Southbridge,
-    ) -> Result<(), fstart_core::services::ServiceError> {
-        Ok(())
-    }
-    /// Initialize the chipset's devices once PCI allocation placed their
-    /// BARs. A platform whose southbridge devices need the northbridge's
-    /// (HDA's display codec) overrides this.
-    fn init_devices(
-        northbridge: &mut Self::Northbridge,
-        southbridge: &mut Self::Southbridge,
-        _pci: &fstart_pci::PciEcam,
-    ) -> Result<(), fstart_core::services::ServiceError> {
-        northbridge.post_dram_init()?;
-        southbridge.post_dram_init()
-    }
-    /// CPU family driver for MP bring-up; also supplies the CPU-model facts
-    /// the shared SMM installer needs.
-    #[cfg(feature = "bundle")]
-    type Cpu: fstart_arch::x86::mp::CpuDriver + fstart_arch::x86::cpu::intel::smm::SmmCpu;
-    #[cfg(feature = "bundle")]
-    fn cpu_driver(
-        microcode: Option<&'static [u8]>,
-        northbridge: &Self::Northbridge,
-        southbridge: &Self::Southbridge,
-    ) -> Self::Cpu;
 }
 
-/// [`IntelEarlyPlatform::train_memory`] of a northbridge that trains from the
-/// SPDs on the southbridge's SMBus
+/// Train DRAM from the SPDs on the southbridge's SMBus
 /// ([`MemoryInit`](fstart_core::services::MemoryInit)).
 #[cfg(feature = "bundle")]
 pub(crate) fn train_from_spds<N, S>(
@@ -388,9 +313,13 @@ pub trait IntelChipsetConfig: IntelPlatformConfig {
 /// A board on an Intel CAR platform: its hardware binding and facts. The
 /// board's stage `main`s drive [`bootblock`], [`postcar`] and [`ramstage`].
 #[cfg(feature = "bundle")]
-pub trait IntelBoard: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
+pub trait IntelBoard: IntelBoardFacts<Platform: IntelStages> + 'static {}
 #[cfg(feature = "bundle")]
-impl<B> IntelBoard for B where B: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
+impl<B> IntelBoard for B where B: IntelBoardFacts<Platform: IntelStages> + 'static {}
+
+/// The chipset of board `B`.
+#[cfg(feature = "bundle")]
+pub(crate) type ChipsetOf<B> = <<B as IntelBoardFacts>::Platform as IntelStages>::Chipset;
 
 /// FFS name of the DRAM mainstage.
 pub const RAMSTAGE_NAME: &str = "ramstage";

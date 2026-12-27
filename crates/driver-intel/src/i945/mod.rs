@@ -1386,7 +1386,9 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
         self.enable_ecam();
         Ok(())
     }
+}
 
+impl crate::steps::NorthbridgeSteps for IntelI945 {
     fn early_init(&mut self) -> Result<(), ServiceError> {
         self.early_initialization();
         fstart_log::info!("intel-i945: early init complete");

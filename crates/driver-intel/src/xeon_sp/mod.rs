@@ -503,11 +503,6 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
             .collect()
     }
 
-    /// The address of the FSP's hand-off blocks, in memory it reserved.
-    fn memory_handoff(&self) -> Option<u64> {
-        self.memory.as_ref().map(|memory| memory.hobs as u64)
-    }
-
     fn memory_inventory(&self) -> Option<MemoryInventory> {
         /// The largest LRDIMM these processors take, in MiB.
         const MODULE: u32 = 128 << 10;
@@ -519,17 +514,6 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
             ecc: ECC_SINGLE_BIT,
             devices,
         })
-    }
-
-    unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
-        let address = usize::try_from(handoff).map_err(|_| ServiceError::InvalidParam)?;
-        // SAFETY: the caller passes what the bootblock's driver got from the FSP.
-        let memory = unsafe { Self::hobs(address) }
-            .map_err(|_| Error::NoMemoryMap)
-            .and_then(|hobs| self.describe(&hobs))
-            .map_err(|_| ServiceError::HardwareError)?;
-        self.memory = Some(memory);
-        Ok(())
     }
 
     fn new_from_config(config: &'static G::Config) -> Result<Self, ServiceError> {
@@ -555,6 +539,24 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
             return Err(ServiceError::HardwareError);
         }
         ecam::init(G::ecam_base(self.config) as usize);
+        Ok(())
+    }
+}
+
+impl<G: Generation> crate::steps::NorthbridgeSteps for XeonSp<G> {
+    /// The address of the FSP's hand-off blocks, in memory it reserved.
+    fn memory_handoff(&self) -> Option<u64> {
+        self.memory.as_ref().map(|memory| memory.hobs as u64)
+    }
+
+    unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
+        let address = usize::try_from(handoff).map_err(|_| ServiceError::InvalidParam)?;
+        // SAFETY: the caller passes what the bootblock's driver got from the FSP.
+        let memory = unsafe { Self::hobs(address) }
+            .map_err(|_| Error::NoMemoryMap)
+            .and_then(|hobs| self.describe(&hobs))
+            .map_err(|_| ServiceError::HardwareError)?;
+        self.memory = Some(memory);
         Ok(())
     }
 

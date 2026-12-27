@@ -896,6 +896,10 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         self.enable_ecam();
         Ok(())
     }
+}
+
+impl crate::steps::NorthbridgeSteps for IntelSandybridge {
+    const S3_REPLAY: bool = true;
 
     /// Bootblock: check the pre-MCHBAR raminit marker (matching coreboot
     /// `romstage.c`) and run system-agent early init.
@@ -1013,10 +1017,6 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
             .sskpd_hi
             .modify(SSKPD_HI::RAMINIT_MARKER.val(RAMINIT_DONE));
         Ok(())
-    }
-
-    fn supports_s3_replay(&self) -> bool {
-        true
     }
 
     fn training_identity(&self) -> Option<[u8; 32]> {

@@ -301,6 +301,7 @@ impl crate::IntelPlatformConfig for Gm965Ich8Platform {
             fstart_driver_intel::ich8::IntelIch8,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
@@ -309,18 +310,27 @@ impl crate::IntelPlatformConfig for Gm965Ich8Platform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{
+        IntelChipsetConfig, IntelStages,
+        pair::{Pair, PairPlatform},
+    };
     use fstart_driver_intel::gm965::IntelGm965;
     use fstart_driver_intel::ich8::IntelIch8;
 
-    impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for Gm965Ich8<C> {
+    impl<C: crate::legacy_cpu::LegacyCpu> IntelStages for Gm965Ich8<C> {
+        type Chipset = Pair<Self>;
+
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<768> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
+    }
+
+    impl<C: crate::legacy_cpu::LegacyCpu> PairPlatform for Gm965Ich8<C> {
         type Northbridge = IntelGm965;
         type Southbridge = IntelIch8;
+
         unsafe fn train_memory(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,
@@ -329,9 +339,8 @@ mod stage {
         ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
             crate::train_from_spds(northbridge, southbridge, cached, capture)
         }
-        #[cfg(feature = "bundle")]
+
         type Cpu = C::Driver;
-        #[cfg(feature = "bundle")]
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
             _northbridge: &Self::Northbridge,
@@ -351,6 +360,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelGm965Config {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIch8Config {
             &self.southbridge
         }

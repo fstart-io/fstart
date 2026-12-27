@@ -701,7 +701,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
 
     type Config = IntelIch7Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
@@ -751,6 +750,31 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         self.config
     }
 
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich7::SMBUS_DEV, ich7::SMBUS_FUNC),
+            register: ich7::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH7 fixed PCI resource list capacity");
+        bars
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        // The host is reset on first use.
+        Some(self.smbus.get_or_insert_with(|| {
+            let smbus = I801SmBus::new(self.config.smbus_base);
+            smbus.host_reset();
+            smbus
+        }))
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for IntelIch7 {
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         let lpc = self.lpc_regs();
 
@@ -872,20 +896,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         Ok(())
     }
 
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich7::SMBUS_DEV, ich7::SMBUS_FUNC),
-            register: ich7::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH7 fixed PCI resource list capacity");
-        bars
-    }
-
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         IntelIch7::ramstage_init(self)
     }
@@ -906,15 +916,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
 
     fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
-    }
-
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        // The host is reset on first use.
-        Some(self.smbus.get_or_insert_with(|| {
-            let smbus = I801SmBus::new(self.config.smbus_base);
-            smbus.host_reset();
-            smbus
-        }))
     }
 
     fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {

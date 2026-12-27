@@ -328,17 +328,10 @@ pub const EXTENT_SIZE: u32 = 2 * BANK_SIZE;
 
 #[cfg(feature = "bundle")]
 pub(crate) fn runtime_key<B: crate::IntelBoard>(
-    northbridge: &<B::Platform as crate::IntelEarlyPlatform>::Northbridge,
-    southbridge: &<B::Platform as crate::IntelEarlyPlatform>::Southbridge,
+    chipset: &crate::ChipsetOf<B>,
     geometry: crate::layout::IntelBootLayout<'static>,
 ) -> Result<[u8; 32], ServiceError> {
-    use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
-    let southbridge_identity = southbridge
-        .training_identity()
-        .ok_or(ServiceError::NotSupported)?;
-    let identity = northbridge
-        .training_identity()
-        .ok_or(ServiceError::NotSupported)?;
+    let identity = crate::Chipset::training_identity(chipset).ok_or(ServiceError::NotSupported)?;
     let (base, size) = geometry.firmware()?;
     let locator = unsafe {
         fstart_core::ffs::locator::LocatorRef::read_volatile(fstart_stage::locator_bytes())
@@ -361,8 +354,8 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
     let mut hash = Sha256::new();
     hash.update(b"fstart-mrc-policy-v1");
     hash.update(core::any::type_name::<B>().as_bytes());
-    hash.update(identity);
-    hash.update(southbridge_identity);
+    hash.update(identity.memory);
+    hash.update(identity.southbridge);
     // These bytes invalidate on firmware updates; they are NOT pre-RAM
     // signature authentication or a source of writable flash boundaries.
     hash.update(root);
@@ -447,8 +440,7 @@ pub(crate) unsafe fn publish_pending(
 
 #[cfg(feature = "bundle")]
 pub(crate) fn commit_pending<B: crate::IntelBoard>(
-    northbridge: &<B::Platform as crate::IntelEarlyPlatform>::Northbridge,
-    southbridge: &<B::Platform as crate::IntelEarlyPlatform>::Southbridge,
+    chipset: &crate::ChipsetOf<B>,
     geometry: crate::layout::IntelBootLayout<'static>,
     store: &fstart_store::Store,
 ) -> Result<(), ServiceError> {
@@ -467,7 +459,7 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     // its data here. Borrow the DRAM payload; do not allocate another copy.
     let bytes = unsafe { store.bytes_mut(&pending) };
     let record = Record::parse(bytes)?;
-    if record.key != runtime_key::<B>(northbridge, southbridge, geometry)? {
+    if record.key != runtime_key::<B>(chipset, geometry)? {
         return Err(ServiceError::HardwareError);
     }
     let bios_offset = match B::FACTS.flash {
@@ -482,7 +474,7 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     // Constructing the controller is deliberately confined to ramstage; its
     // dependency's code and constants reside in the RAM-linked image.
     let mut flash = unsafe {
-        <B::Platform as crate::IntelEarlyPlatform>::cache_flash(FlashExtent {
+        <B::Platform as crate::IntelStages>::cache_flash(FlashExtent {
             offset: bios_offset,
             size: EXTENT_SIZE,
             chip_size: B::FACTS.flash_size,

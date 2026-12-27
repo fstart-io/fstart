@@ -243,31 +243,17 @@ impl crate::IntelPlatformConfig for BaytrailPlatform {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{
+        IntelChipsetConfig, IntelStages,
+        pair::{Pair, PairPlatform},
+    };
     use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
 
-    impl IntelEarlyPlatform for Baytrail {
+    impl IntelStages for Baytrail {
+        type Chipset = Pair<Self>;
+
         fn reset_failed_postcar_resume() -> ! {
             BaytrailSouth::reset_failed_resume()
-        }
-
-        type Northbridge = BaytrailNorth;
-        type Southbridge = BaytrailSouth;
-        unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
-            cached: Option<&[u8]>,
-            capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
-        }
-        type Cpu = fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            _northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            Self::Cpu::new(microcode)
         }
 
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
@@ -277,11 +263,33 @@ mod stage {
             WORK.take()
         }
 
-        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
                 crate::store::CarLogWorkspace::new();
             LOG.take()
+        }
+    }
+
+    impl PairPlatform for Baytrail {
+        type Northbridge = BaytrailNorth;
+        type Southbridge = BaytrailSouth;
+
+        unsafe fn train_memory(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        }
+
+        type Cpu = fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
+        fn cpu_driver(
+            microcode: Option<&'static [u8]>,
+            _northbridge: &Self::Northbridge,
+            _southbridge: &Self::Southbridge,
+        ) -> Self::Cpu {
+            Self::Cpu::new(microcode)
         }
     }
 
@@ -291,6 +299,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static NorthConfig {
             &self.north
         }
+
         fn southbridge(&'static self) -> &'static SouthConfig {
             &self.south
         }

@@ -235,11 +235,8 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
 
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
-
     fn board_options(_config: &Self::Config) -> Self::Options {}
-
     fn options(&self) -> Self::Options {}
-
     fn set_options(&mut self, _options: Self::Options) {}
 
     fn new_from_config(config: &'static Self::Config) -> Result<Self, ServiceError> {
@@ -261,6 +258,10 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         self.setup_mmconfig();
         Ok(())
     }
+}
+
+impl crate::steps::NorthbridgeSteps for BaytrailNorth {
+    const S3_REPLAY: bool = true;
 
     fn early_init(&mut self) -> Result<(), ServiceError> {
         Ok(())
@@ -288,10 +289,6 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
 
     fn set_boot_path(&mut self, boot_path: BootPath) {
         self.boot_path = boot_path;
-    }
-
-    fn supports_s3_replay(&self) -> bool {
-        true
     }
 
     fn training_identity(&self) -> Option<[u8; 32]> {

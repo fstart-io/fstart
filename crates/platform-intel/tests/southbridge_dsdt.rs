@@ -10,6 +10,7 @@ use fstart_driver_intel::IntelSouthbridgeDriver;
 use fstart_driver_intel::ich7::{IntelIch7, IntelIch7Config};
 use fstart_driver_intel::ich8::{IntelIch8, IntelIch8Config};
 use fstart_driver_intel::namespace::SouthbridgeAcpi;
+use fstart_driver_intel::steps::SouthbridgeSteps;
 use std::path::Path;
 use std::process::Command;
 

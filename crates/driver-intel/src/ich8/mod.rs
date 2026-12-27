@@ -1169,7 +1169,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
 
     type Config = IntelIch8Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
@@ -1227,6 +1226,26 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.config
     }
 
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich8::SMBUS_DEV, ich8::SMBUS_FUNC),
+            register: ich8::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH8 fixed PCI resource list capacity");
+        bars
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for IntelIch8 {
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
@@ -1266,20 +1285,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         Ok(())
     }
 
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich8::SMBUS_DEV, ich8::SMBUS_FUNC),
-            register: ich8::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH8 fixed PCI resource list capacity");
-        bars
-    }
-
     fn detect_s3_resume(&self) -> bool {
         IntelIch8::detect_s3_resume(self)
     }
@@ -1292,10 +1297,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         // SAFETY: platform calls after ECAM/early chipset initialization.
         let header = unsafe { self.lpc().regs() };
         Some(crate::southbridge::lpc::training_identity(header))
-    }
-
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
     }
 
     fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {

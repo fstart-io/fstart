@@ -1238,7 +1238,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
 
     type Config = IntelIch9Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL_KEEP,
@@ -1357,6 +1356,26 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         self.config
     }
 
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich9::SMBUS_DEV, ich9::SMBUS_FUNC),
+            register: ich9::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH9 fixed PCI resource list capacity");
+        bars
+    }
+}
+
+impl crate::steps::SouthbridgeSteps for IntelIch9 {
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
@@ -1416,24 +1435,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         Some(crate::southbridge::lpc::training_identity(
             Self::type0_regs(self.lpc()),
         ))
-    }
-
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
-    }
-
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich9::SMBUS_DEV, ich9::SMBUS_FUNC),
-            register: ich9::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH9 fixed PCI resource list capacity");
-        bars
     }
 
     fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {

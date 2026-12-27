@@ -325,6 +325,24 @@ pub enum MpError {
     PlatformSetupFailed,
 }
 
+impl MpError {
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NoCpus => "NoCpus",
+            Self::TooManyCpus { .. } => "TooManyCpus",
+            Self::HardwareCpuCountExceedsCapacity { .. } => "HardwareCpuCountExceedsCapacity",
+            Self::NoApsResponded => "NoApsResponded",
+            Self::PartialBringup { .. } => "PartialBringup",
+            Self::CacheabilitySetupFailed => "CacheabilitySetupFailed",
+            Self::PlatformLaunchFailed(_) => "PlatformLaunchFailed",
+            Self::TrampolinePlacementFailed => "TrampolinePlacementFailed",
+            Self::UnsupportedCpu => "UnsupportedCpu",
+            Self::PlatformSetupFailed => "PlatformSetupFailed",
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Mailbox — per-AP communication slot
 // ---------------------------------------------------------------------------

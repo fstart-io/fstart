@@ -138,14 +138,28 @@ impl<const LP: bool> crate::IntelPlatform for HaswellLynxPoint<LP> {
 }
 
 #[cfg(feature = "bundle")]
-impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
-    const RELOCATE_BEFORE_CPU_INIT: bool = true;
-    const IOAPIC_VIRTUAL_WIRE: bool = true;
+impl<const LP: bool> crate::IntelStages for HaswellLynxPoint<LP> {
+    type Chipset = crate::pair::Pair<Self>;
 
     fn reset_failed_postcar_resume() -> ! {
         LynxPoint::reset_failed_resume()
     }
 
+    fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+        static WORK: crate::memory_cache::TrainingWorkspace<
+            { fstart_driver_intel::haswell::raminit::CACHE_BYTES },
+        > = crate::memory_cache::TrainingWorkspace::new();
+        WORK.take()
+    }
+
+    fn bootblock_car_log() -> Option<&'static mut [u8]> {
+        static LOG: crate::store::CarLogWorkspace<0x4000> = crate::store::CarLogWorkspace::new();
+        LOG.take()
+    }
+}
+
+#[cfg(feature = "bundle")]
+impl<const LP: bool> crate::pair::PairPlatform for HaswellLynxPoint<LP> {
     type Northbridge = Haswell;
     type Southbridge = LynxPoint;
     unsafe fn train_memory(
@@ -156,6 +170,9 @@ impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
     ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
         crate::train_from_spds(northbridge, southbridge, cached, capture)
     }
+
+    const RELOCATION: crate::mp::Relocation = crate::mp::Relocation::BeforeSetup;
+    const PIC: crate::mp::PicRoute = crate::mp::PicRoute::IoApic;
     type Cpu = fstart_arch::x86::cpu::intel::haswell::HaswellCpu;
 
     fn cpu_driver(microcode: Option<&'static [u8]>, n: &Haswell, _: &LynxPoint) -> Self::Cpu {
@@ -164,19 +181,6 @@ impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
             microcode,
             tcc_offset: n.config().tcc_offset,
         }
-    }
-
-    fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
-        static WORK: crate::memory_cache::TrainingWorkspace<
-            { fstart_driver_intel::haswell::raminit::CACHE_BYTES },
-        > = crate::memory_cache::TrainingWorkspace::new();
-        WORK.take()
-    }
-
-    #[cfg(feature = "bundle")]
-    fn bootblock_car_log() -> Option<&'static mut [u8]> {
-        static LOG: crate::store::CarLogWorkspace<0x4000> = crate::store::CarLogWorkspace::new();
-        LOG.take()
     }
 }
 

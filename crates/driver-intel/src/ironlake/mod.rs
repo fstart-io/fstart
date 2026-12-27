@@ -455,6 +455,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
             (crate::host_bridge::forwarded(self.low_dram_end, None).into_iter()).chain(chipset),
         )
     }
+
     type Options = crate::igd::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] =
         &[crate::igd::options::uma(UMA_SIZES)];
@@ -508,6 +509,11 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         self.enable_ecam();
         Ok(())
     }
+}
+
+impl crate::steps::NorthbridgeSteps for IntelIronlake {
+    /// Replays coreboot's saved training on resume; not hardware-validated.
+    const S3_REPLAY: bool = true;
 
     fn early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
@@ -527,11 +533,6 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
 
     fn set_boot_path(&mut self, boot_path: crate::BootPath) {
         self.boot_path = boot_path;
-    }
-
-    fn supports_s3_replay(&self) -> bool {
-        // Replays coreboot's saved training on resume; not hardware-validated.
-        true
     }
 
     fn training_identity(&self) -> Option<[u8; 32]> {

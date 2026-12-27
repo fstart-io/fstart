@@ -16,6 +16,7 @@ use super::{
 use crate::{
     BootPath, IntelNorthbridgeDriver, SpdTraining, igd,
     southbridge::{lpc, rcba_window},
+    steps::NorthbridgeSteps,
 };
 use fstart_core::{
     memory_info::MemoryInfo,
@@ -198,7 +199,7 @@ pub struct Haswell {
     training: Option<(BootState, u32)>,
     info: Option<MemoryInfo>,
     map: Option<Map>,
-    windows: [(u64, u64); 2],
+    windows: [core::ops::Range<u64>; 2],
     igd_bars: Option<igd::IgdBars>,
     display: igd::IgdDisplay,
 }
@@ -271,7 +272,8 @@ impl Map {
         (self.usable.into(), (self.gtt - self.usable).into())
     }
 
-    fn contains_bootstrap(self, (lo, hi): (u64, u64)) -> bool {
+    fn contains_bootstrap(self, window: &core::ops::Range<u64>) -> bool {
+        let (lo, hi) = (window.start, window.end);
         lo < hi && hi <= u64::from(self.usable)
     }
 
@@ -481,7 +483,6 @@ impl IntelNorthbridgeDriver for Haswell {
     const ACPI_PCI_ROOT_NAME: &'static str = "PCI0";
     const ACPI_IGD_NAME: &'static str = "GFX0";
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
-
     fn board_options(_: &Self::Config) {}
     fn options(&self) {}
     fn set_options(&mut self, _: ()) {}
@@ -515,7 +516,7 @@ impl IntelNorthbridgeDriver for Haswell {
             training: None,
             info: None,
             map: None,
-            windows: [(0, 0); 2],
+            windows: [0..0, 0..0],
             igd_bars: None,
             display: igd::IgdDisplay::new(),
         })
@@ -530,6 +531,14 @@ impl IntelNorthbridgeDriver for Haswell {
         ecam::init(ECAM as usize);
         Ok(())
     }
+
+    fn pci_root(&self) -> Result<PciRoot, PciEcamError> {
+        self.pci_root_for(self.vtd_capable())
+    }
+}
+
+impl crate::steps::NorthbridgeSteps for Haswell {
+    const S3_REPLAY: bool = true;
 
     fn early_init(&mut self) -> Result<(), ServiceError> {
         let cpu = fstart_arch::x86::cpuid(1).0;
@@ -595,7 +604,11 @@ impl IntelNorthbridgeDriver for Haswell {
         ))
     }
 
-    fn set_bootstrap_windows(&mut self, a: (u64, u64), b: (u64, u64)) -> Result<(), ServiceError> {
+    fn set_bootstrap_windows(
+        &mut self,
+        a: core::ops::Range<u64>,
+        b: core::ops::Range<u64>,
+    ) -> Result<(), ServiceError> {
         self.windows = [a, b];
         Ok(())
     }
@@ -625,10 +638,6 @@ impl IntelNorthbridgeDriver for Haswell {
         lpc::device().and8(0xa2, !0x80);
     }
 
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-
     fn training_identity(&self) -> Option<[u8; 32]> {
         Some(
             self.board(
@@ -644,10 +653,6 @@ impl IntelNorthbridgeDriver for Haswell {
 
     fn memory_info(&self) -> Option<MemoryInfo> {
         self.info
-    }
-
-    fn pci_root(&self) -> Result<PciRoot, PciEcamError> {
-        self.pci_root_for(self.vtd_capable())
     }
 
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
@@ -869,7 +874,7 @@ impl MemoryInit for Haswell {
             || !self
                 .windows
                 .iter()
-                .all(|&window| map.contains_bootstrap(window))
+                .all(|window| map.contains_bootstrap(window))
         {
             return Err(ServiceError::HardwareError);
         }
@@ -989,8 +994,8 @@ mod tests {
             .pci_base(),
             map.tom
         );
-        assert!(map.contains_bootstrap((2035 << 20, 2036 << 20)));
-        assert!(!map.contains_bootstrap((2035 << 20, (2036 << 20) + 1)));
+        assert!(map.contains_bootstrap(&(2035 << 20..2036 << 20)));
+        assert!(!map.contains_bootstrap(&(2035 << 20..(2036 << 20) + 1)));
         static CONFIG: HaswellConfig = HaswellConfig::new(true);
         let mut north = Haswell::new_from_config(&CONFIG).unwrap();
         north.map = Some(map);

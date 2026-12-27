@@ -69,10 +69,13 @@ impl fstart_acpi::PcNamespace for SkylakeSpLewisburg {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform, fsp};
+    use crate::{
+        IntelChipsetConfig, IntelStages, fsp,
+        pair::{Pair, PairPlatform},
+    };
     use fstart_arch::x86::cpu::intel::skylake_sp::SkylakeSpCpuDriver;
     use fstart_core::services::ServiceError;
-    use fstart_driver_intel::{IntelNorthbridgeDriver, xeon_sp::Access};
+    use fstart_driver_intel::{steps::NorthbridgeSteps, xeon_sp::Access};
 
     /// What the payload may do below 1 MiB. The tables there need no more
     /// writes, but a PC BIOS and its option ROMs go there: crabios, or SeaBIOS
@@ -86,8 +89,12 @@ mod stage {
         Access::ReadOnly
     };
 
-    impl IntelEarlyPlatform for SkylakeSpLewisburg {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    impl IntelStages for SkylakeSpLewisburg {
+        type Chipset = Pair<Self>;
+    }
+
+    impl PairPlatform for SkylakeSpLewisburg {
+        const PIC: crate::mp::PicRoute = crate::mp::PicRoute::IoApic;
         type Northbridge = cpu::SkylakeSp;
         type Southbridge = lewisburg::Lewisburg;
         type Cpu = SkylakeSpCpuDriver;
@@ -167,6 +174,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static cpu::Config {
             self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static lewisburg::Config {
             self.southbridge
         }

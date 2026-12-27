@@ -610,6 +610,12 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.pre_console_phase()
     }
+}
+
+impl crate::steps::NorthbridgeSteps for IntelPineview {
+    //// Raminit keeps DRAM in self-refresh on resume and replays the trained
+    //// values from the training cache, like coreboot's Pineview resume path.
+    const S3_REPLAY: bool = true;
 
     fn early_init(&mut self) -> Result<(), ServiceError> {
         self.early_phase()
@@ -625,12 +631,6 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
 
     fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
-    }
-
-    /// Raminit keeps DRAM in self-refresh on resume and replays the trained
-    /// values from the training cache, like coreboot's Pineview resume path.
-    fn supports_s3_replay(&self) -> bool {
-        true
     }
 
     fn training_identity(&self) -> Option<[u8; 32]> {
