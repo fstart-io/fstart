@@ -133,7 +133,6 @@ impl<const LP: bool> crate::IntelPlatform for HaswellLynxPoint<LP> {
 
 #[cfg(feature = "bundle")]
 impl<const LP: bool> crate::IntelEarlyPlatform for HaswellLynxPoint<LP> {
-    const RESUME_DISPLAY_INIT: bool = false;
     const RELOCATE_BEFORE_CPU_INIT: bool = true;
     const IOAPIC_VIRTUAL_WIRE: bool = true;
 

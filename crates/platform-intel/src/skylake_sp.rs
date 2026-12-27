@@ -85,7 +85,6 @@ mod stage {
     };
 
     impl IntelEarlyPlatform for SkylakeSpLewisburg {
-        const RESUME_DISPLAY_INIT: bool = false;
         const IOAPIC_VIRTUAL_WIRE: bool = true;
         type Northbridge = cpu::SkylakeSp;
         type Southbridge = lewisburg::Lewisburg;

@@ -435,7 +435,6 @@ mod stage {
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
         }
-        const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelGm45;
         type Southbridge = IntelIch9;
         unsafe fn train_memory(

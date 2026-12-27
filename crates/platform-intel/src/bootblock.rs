@@ -1,7 +1,6 @@
 use crate::{
     IntelBoard, IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig,
 };
-use core::marker::PhantomData;
 use fstart_core::layout::RegionKind;
 use fstart_core::services::{ConsoleDevice, ServiceError};
 use fstart_driver_intel::{BootPath, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
@@ -20,68 +19,72 @@ type Sb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::So
 
 pub struct Early;
 pub struct Console;
-pub struct Trained;
-pub struct Dram;
+pub struct Trained(Training);
+pub struct Dram(Training);
 
-/// Memory-cache state carried from training to the store. The captured
-/// record itself stays in CAR, out of the moving phase state.
-struct Training {
-    key: Option<[u8; 32]>,
+/// The board's memory cache after training; `None` on a board without one.
+/// The captured record itself stays in CAR, out of the moving phase state.
+type Training = Option<CachedTraining>;
+
+struct CachedTraining {
+    key: [u8; 32],
+    /// This boot's training, unless the cached one was replayed as it is.
     captured: Option<&'static [u8]>,
 }
 
+/// The bootblock of an Intel CAR board, in phase `S`, which holds what the
+/// phases so far created.
 pub struct Bootblock<B: IntelBoard, S = Early> {
+    machine: Machine<B>,
+    phase: S,
+}
+
+/// What every phase works on.
+struct Machine<B: IntelBoard> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
     geometry: crate::layout::IntelBootLayout<'static>,
     boot_path: BootPath,
-    training: Training,
-    _state: PhantomData<(B, S)>,
 }
 
 impl<B: IntelBoard, S> Bootblock<B, S> {
-    fn into<T>(self) -> Bootblock<B, T> {
-        Bootblock {
-            northbridge: self.northbridge,
-            southbridge: self.southbridge,
-            geometry: self.geometry,
-            boot_path: self.boot_path,
-            training: self.training,
-            _state: PhantomData,
-        }
-    }
-
     pub fn northbridge(&self) -> &Nb<B> {
-        &self.northbridge
+        &self.machine.northbridge
     }
 
     /// The northbridge, for board input to memory init (memory-down SPD).
     pub fn northbridge_mut(&mut self) -> &mut Nb<B> {
-        &mut self.northbridge
+        &mut self.machine.northbridge
     }
 
     pub fn southbridge(&self) -> &Sb<B> {
-        &self.southbridge
+        &self.machine.southbridge
     }
 
     pub fn southbridge_mut(&mut self) -> &mut Sb<B> {
-        &mut self.southbridge
+        &mut self.machine.southbridge
     }
 
     /// The southbridge's SMBus, for board devices on it (clock generator,
     /// EEPROM). Transfers fail while the chipset has not brought it up.
     pub fn smbus(&mut self) -> impl fstart_core::services::SmBus + '_ {
-        self.southbridge.smbus_mut()
+        self.machine.southbridge.smbus_mut()
     }
 
     /// Cold, warm or S3 resume. `Normal` until [`Bootblock::console`].
     pub fn boot_path(&self) -> BootPath {
-        self.boot_path
+        self.machine.boot_path
     }
 
     /// Stop the boot: an S3 resume resets instead of booting over retained
     /// state, anything else halts.
     pub fn fail(&self, what: &str) -> ! {
+        self.machine.fail(what)
+    }
+}
+
+impl<B: IntelBoard> Machine<B> {
+    fn fail(&self, what: &str) -> ! {
         fail::<B>(&self.northbridge, &self.southbridge, self.boot_path, what)
     }
 
@@ -152,7 +155,7 @@ fn restore_rom_page_tables() {
 #[cfg(not(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64")))]
 fn restore_rom_page_tables() {}
 
-/// [`Bootblock::fail`], once per board rather than once per phase.
+/// [`Machine::fail`], once per board rather than once per phase.
 #[inline(never)]
 fn fail<B: IntelBoard>(northbridge: &Nb<B>, southbridge: &Sb<B>, path: BootPath, what: &str) -> ! {
     fstart_log::error!("{} bootblock: {} failed", B::Platform::NAME, what);
@@ -204,23 +207,22 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             fstart_arch::x86::boot::halt()
         }
         Self {
-            northbridge,
-            southbridge,
-            geometry,
-            boot_path: BootPath::Normal,
-            training: Training {
-                key: None,
-                captured: None,
+            machine: Machine {
+                northbridge,
+                southbridge,
+                geometry,
+                boot_path: BootPath::Normal,
             },
-            _state: PhantomData,
+            phase: Early,
         }
     }
 
     pub fn console<C: ConsoleDevice + 'static>(
-        mut self,
+        self,
         slot: &'static StaticConsole<C>,
         config: C::Config,
     ) -> Bootblock<B, Console> {
+        let Self { mut machine, .. } = self;
         let Ok(mut console) = C::new(config) else {
             fstart_arch::x86::boot::halt()
         };
@@ -229,7 +231,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         }
         slot.install(console);
         let bios_cached = if B::Platform::CACHE_BIOS_WINDOW {
-            self.cache_bios_window()
+            machine.cache_bios_window()
         } else {
             true
         };
@@ -244,32 +246,33 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             C::NAME
         );
         // Stolen memory and the SATA mode are programmed in early init.
-        crate::options::chipset(&mut self.northbridge, &mut self.southbridge);
+        crate::options::chipset(&mut machine.northbridge, &mut machine.southbridge);
         fstart_timestamp::add(fstart_timestamp::id::EARLY_INIT);
-        let early = self
+        let early = machine
             .northbridge
             .early_init()
-            .and_then(|()| self.southbridge.early_init());
-        if early.is_err() && self.southbridge.detect_s3_resume() {
-            self.boot_path = BootPath::S3Resume;
+            .and_then(|()| machine.southbridge.early_init());
+        if early.is_err() && machine.southbridge.detect_s3_resume() {
+            machine.boot_path = BootPath::S3Resume;
         }
-        self.check("early init", early);
+        machine.check("early init", early);
         // Consume the southbridge indication exactly once, before board clock
         // programming. Resume work must not perturb retained DRAM frequency.
-        self.boot_path = if self.southbridge.detect_s3_resume() {
+        machine.boot_path = if machine.southbridge.detect_s3_resume() {
             BootPath::S3Resume
-        } else if self.northbridge.detect_warm_reset() {
+        } else if machine.northbridge.detect_warm_reset() {
             BootPath::WarmReset
         } else {
             BootPath::Normal
         };
-        self.northbridge.set_boot_path(self.boot_path);
-        self.southbridge
-            .set_resume(self.boot_path == BootPath::S3Resume);
+        machine.northbridge.set_boot_path(machine.boot_path);
+        machine
+            .southbridge
+            .set_resume(machine.boot_path == BootPath::S3Resume);
         let windows = (|| {
-            let postcar = self.geometry.region(RegionKind::BootstrapPostcar)?;
-            let mainstage = self.geometry.region(RegionKind::BootstrapMainstage)?;
-            self.northbridge.set_bootstrap_windows(
+            let postcar = machine.geometry.region(RegionKind::BootstrapPostcar)?;
+            let mainstage = machine.geometry.region(RegionKind::BootstrapMainstage)?;
+            machine.northbridge.set_bootstrap_windows(
                 (
                     postcar.base,
                     postcar.end().ok_or(ServiceError::InvalidParam)?,
@@ -280,43 +283,52 @@ impl<B: IntelBoard> Bootblock<B, Early> {
                 ),
             )
         })();
-        self.check("bootstrap windows", windows);
-        if self.boot_path == BootPath::S3Resume
-            && (!B::FACTS.memory_cache || !self.northbridge.supports_s3_replay())
+        machine.check("bootstrap windows", windows);
+        if machine.boot_path == BootPath::S3Resume
+            && (!B::FACTS.memory_cache || !machine.northbridge.supports_s3_replay())
         {
-            self.fail("S3 resume without a memory cache");
+            machine.fail("S3 resume without a memory cache");
         }
-        self.into()
+        Bootblock {
+            machine,
+            phase: Console,
+        }
     }
 }
 
 impl<B: IntelBoard> Bootblock<B, Console> {
-    pub fn train_memory(mut self) -> Bootblock<B, Trained> {
+    pub fn train_memory(self) -> Bootblock<B, Trained> {
+        let Self { mut machine, .. } = self;
         fstart_timestamp::add(fstart_timestamp::id::INITRAM_START);
-        let prepared = self
+        let prepared = machine
             .northbridge
             .prepare_training()
-            .and_then(|()| self.southbridge.pre_raminit_init());
-        self.check("pre-raminit init", prepared);
+            .and_then(|()| machine.southbridge.pre_raminit_init());
+        machine.check("pre-raminit init", prepared);
         // Chipsets that train DMI before DRAM (Sandy Bridge): SB -> NB -> SB
         // -> NB, like the post-DRAM sequence. A no-op elsewhere.
         let link = (|| {
-            self.southbridge.prepare_dram_link_init()?;
-            self.northbridge.dram_link_init()?;
-            self.southbridge.finish_dram_link_init()?;
-            self.northbridge.finish_dram_link_init()
+            machine.southbridge.prepare_dram_link_init()?;
+            machine.northbridge.dram_link_init()?;
+            machine.southbridge.finish_dram_link_init()?;
+            machine.northbridge.finish_dram_link_init()
         })();
-        self.check("DRAM link init", link);
+        machine.check("DRAM link init", link);
         fstart_log::info!("{}: initializing DRAM", B::Platform::NAME);
-        let trained = self.dram_init();
-        self.check("DRAM init", trained);
-        self.into()
+        let trained = machine.dram_init();
+        let training = machine.check("DRAM init", trained);
+        Bootblock {
+            machine,
+            phase: Trained(training),
+        }
     }
+}
 
-    fn dram_init(&mut self) -> Result<(), ServiceError> {
+impl<B: IntelBoard> Machine<B> {
+    fn dram_init(&mut self) -> Result<Training, ServiceError> {
         use crate::memory_cache::{BANK_SIZE, EXTENT_SIZE, Journal, MappedRead, TrainingBuffers};
         if !B::FACTS.memory_cache {
-            return self.train_uncached();
+            return self.train_uncached().map(|()| None);
         }
         let TrainingBuffers { cached, capture } =
             B::Platform::training_buffers().ok_or(ServiceError::NotSupported)?;
@@ -335,12 +347,11 @@ impl<B: IntelBoard> Bootblock<B, Console> {
             .load(&mut flash, cached)?
             .map(|(_, record)| record)
             .filter(|record| record.key == key);
-        self.training.key = Some(key);
         let length = self.bring_up(
             cached.as_ref().map(|record| record.payload()),
             &mut *capture,
         )?;
-        self.training.captured = match length {
+        let captured = match length {
             Some(length) => Some(capture.get(..length).ok_or(ServiceError::HardwareError)?),
             // A CPU-only reset kept DRAM with its training, and so the store
             // that has it. The cache can hold an older one.
@@ -349,7 +360,7 @@ impl<B: IntelBoard> Bootblock<B, Console> {
             }
             None => None,
         };
-        Ok(())
+        Ok(Some(CachedTraining { key, captured }))
     }
 
     fn train_uncached(&mut self) -> Result<(), ServiceError> {
@@ -379,31 +390,46 @@ impl<B: IntelBoard> Bootblock<B, Console> {
 
 impl<B: IntelBoard> Bootblock<B, Trained> {
     /// SB DMI enable -> NB negotiation -> SB polling -> NB PM/IGD.
-    pub fn post_dram(mut self) -> Bootblock<B, Dram> {
+    pub fn post_dram(self) -> Bootblock<B, Dram> {
+        let Self {
+            mut machine,
+            phase: Trained(training),
+        } = self;
         fstart_timestamp::add(fstart_timestamp::id::POST_DRAM_INIT);
         let done = (|| {
-            self.southbridge.prepare_early_post_dram_init()?;
-            self.northbridge.early_post_dram_init()?;
-            self.southbridge.early_post_dram_init()?;
-            self.northbridge.finish_early_post_dram_init()
+            machine.southbridge.prepare_early_post_dram_init()?;
+            machine.northbridge.early_post_dram_init()?;
+            machine.southbridge.early_post_dram_init()?;
+            machine.northbridge.finish_early_post_dram_init()
         })();
-        self.check("post-DRAM init", done);
+        machine.check("post-DRAM init", done);
         fstart_timestamp::add(fstart_timestamp::id::INITRAM_END);
         fstart_log::info!("{}: DRAM ready", B::Platform::NAME);
-        self.into()
+        Bootblock {
+            machine,
+            phase: Dram(training),
+        }
     }
 }
 
 impl<B: IntelBoard> Bootblock<B, Dram> {
-    pub fn load_postcar(mut self) -> ! {
-        let result = self.load_postcar_inner();
-        match result {
+    pub fn load_postcar(self) -> ! {
+        let Self {
+            mut machine,
+            phase: Dram(training),
+        } = self;
+        match machine.load_postcar(training) {
             Ok(never) => match never {},
-            Err(_) => self.fail("postcar load"),
+            Err(_) => machine.fail("postcar load"),
         }
     }
+}
 
-    fn load_postcar_inner(&mut self) -> Result<core::convert::Infallible, ServiceError> {
+impl<B: IntelBoard> Machine<B> {
+    fn load_postcar(
+        &mut self,
+        training: Training,
+    ) -> Result<core::convert::Infallible, ServiceError> {
         let geometry = self.geometry;
         let boot_path = self.boot_path;
         let (firmware_base, firmware_size) = geometry.firmware()?;
@@ -426,7 +452,10 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
         crate::memory_info::hand_off(&mut store, &self.northbridge)?;
         // A constant test, so boards without the cache link none of this.
         if B::FACTS.memory_cache
-            && let (Some(key), Some(payload)) = (self.training.key, self.training.captured)
+            && let Some(CachedTraining {
+                key,
+                captured: Some(payload),
+            }) = training
         {
             let size = crate::memory_cache::Record::new(key, payload)?.encoded_size();
             let entry = store
@@ -475,7 +504,7 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
         let root = fstart_stage::root::authenticate_boot_root(&locator_bytes, &media)
             .map_err(|_| ServiceError::HardwareError)?;
         if B::FACTS.memory_cache
-            && let Some(key) = self.training.key
+            && let Some(CachedTraining { key, .. }) = training
             && crate::memory_cache::runtime_key::<B>(
                 &self.northbridge,
                 &self.southbridge,

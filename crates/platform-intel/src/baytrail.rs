@@ -233,8 +233,6 @@ mod stage {
     use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
 
     impl IntelEarlyPlatform for Baytrail {
-        const RESUME_DISPLAY_INIT: bool = false;
-
         fn reset_failed_postcar_resume() -> ! {
             BaytrailSouth::reset_failed_resume()
         }
