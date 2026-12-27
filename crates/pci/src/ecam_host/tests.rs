@@ -1137,6 +1137,27 @@ fn a_root_bus_io_bar_without_ports_fails() {
     assert_eq!(pci.read16(addr, PCI_COMMAND), 0);
 }
 
+/// A root bridge may have no ports at all, as on the Ampere Altra: a
+/// function's I/O BAR (here an AST2500's) then asks for none.
+#[test]
+fn a_root_without_ports_leaves_io_bars_alone() {
+    let (mut pci, _config_space) = test_pci();
+    let vga = PciAddress::new(0, 0, 1, 0);
+    for model in [
+        (vga, PCI_BAR0, !(0x100_0000 - 1), 0),
+        (vga, PCI_BAR0 + 8, !(0x80 - 1), 1),
+    ] {
+        assert!(pci.bar_models.push(model).is_ok());
+        pci.write32(vga, model.1, 0);
+    }
+    assert_eq!(pci.size_bar(vga, 2).unwrap().0.bar_type, BarType::Io);
+
+    pci.roots[0].io_pool = ResourcePool::empty();
+
+    assert_eq!(pci.size_bar(vga, 2).unwrap().0.bar_type, BarType::None);
+    assert_eq!(pci.size_bar(vga, 0).unwrap().0.bar_type, BarType::Memory32);
+}
+
 /// I/O decode follows what was placed: on for a function with I/O and
 /// memory BARs; on a bridge only with an I/O window open or an I/O BAR
 /// of its own, off otherwise even if it was on before.
