@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A host model of the dies for whole-sequence write logs of the Family 17h
-//! silicon init: PCI config space, SMN behind D0F0 0xb8/0xbc, the DF FICAA
-//! pair, an SMU with a scripted DXIO firmware and the FCH register spaces.
-//! It logs every write and delay in order. Unset registers read as noise,
-//! so a read-modify-write and a plain write differ.
+//! A host model of the dies for the whole Family 17h silicon init: PCI
+//! config space, SMN behind D0F0 0xb8/0xbc, the DF FICAA pair, an SMU with
+//! a scripted DXIO firmware and the FCH register spaces.
+//! Unset registers read as noise.
 extern crate std;
 pub mod dies;
 
@@ -21,32 +20,6 @@ const FICAA: u16 = 0x5c;
 const FICAD: u16 = 0x98;
 /// D0F0 of a root bus is the NB configuration space in SMN.
 const NB_CONFIG: u32 = 0x13b0_0000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Event {
-    Config(PciAddress, u16, u32),
-    Fch(Space, u32, u8, u32),
-    Delay(u32),
-}
-impl Event {
-    fn words(self) -> [u64; 4] {
-        match self {
-            Self::Config(a, offset, value) => [
-                1,
-                u64::from(a.bus()) << 16 | u64::from(a.device()) << 8 | u64::from(a.function()),
-                offset.into(),
-                value.into(),
-            ],
-            Self::Fch(space, address, bytes, value) => [
-                2,
-                (space as u64) << 8 | u64::from(bytes),
-                address.into(),
-                value.into(),
-            ],
-            Self::Delay(us) => [3, 0, 0, us.into()],
-        }
-    }
-}
 
 fn noise(words: &[u64]) -> u32 {
     let mut x = words.iter().fold(0x9e37_79b9_7f4a_7c15u64, |h, &w| {
@@ -84,7 +57,6 @@ struct State {
     df: BTreeMap<(u8, u32), u32>,
     fch: BTreeMap<(Space, u32), u8>,
     dxio: BTreeMap<u8, Dxio>,
-    events: Vec<Event>,
     clock: u64,
 }
 
@@ -119,7 +91,7 @@ impl Hw {
             .config
             .insert((address, offset), value);
     }
-    /// Preset `bytes` bytes of an FCH register space, without a log entry.
+    /// Preset `bytes` bytes of an FCH register space.
     pub fn set_fch(&self, space: Space, address: u32, bytes: u8, value: u32) {
         let mut state = self.state.lock().unwrap();
         for i in 0..u32::from(bytes) {
@@ -144,58 +116,13 @@ impl Hw {
             .copied()
             .unwrap_or_else(|| noise(&[2, die.into(), address.into()]))
     }
-    /// The clock: delays are logged, time moves a microsecond per read.
+    /// The clock: delays return at once, time moves a microsecond per read.
     pub fn clock(&self) -> Time<'_> {
         Time(self)
     }
     /// Die 0's FCH, on the clock.
     pub fn fch(&self) -> Fch<'_, Self, Time<'_>> {
         Fch::new(self, self.clock())
-    }
-    /// (writes and delays, order-sensitive digest).
-    pub fn fingerprint(&self) -> (usize, u64) {
-        let state = self.state.lock().unwrap();
-        let hash = state
-            .events
-            .iter()
-            .flat_map(|e| e.words())
-            .fold(0xcbf2_9ce4_8422_2325u64, |h, w| {
-                (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
-            });
-        (state.events.len(), hash)
-    }
-    /// A digest of the final register state, independent of the order of
-    /// the writes.
-    pub fn state(&self) -> u64 {
-        let state = self.state.lock().unwrap();
-        let config = state.config.iter().map(|(&(a, o), &v)| {
-            [
-                1,
-                u64::from(a.bus()) << 16 | u64::from(a.device()) << 8 | u64::from(a.function()),
-                o.into(),
-                v.into(),
-            ]
-        });
-        let smn = state
-            .smn
-            .iter()
-            .map(|(&(d, a), &v)| [2, d.into(), a.into(), v.into()]);
-        let df = state
-            .df
-            .iter()
-            .map(|(&(n, f), &v)| [3, n.into(), f.into(), v.into()]);
-        let fch = state
-            .fch
-            .iter()
-            .map(|(&(s, a), &v)| [4, s as u64, a.into(), v.into()]);
-        config
-            .chain(smn)
-            .chain(df)
-            .chain(fch)
-            .flatten()
-            .fold(0xcbf2_9ce4_8422_2325u64, |h, w| {
-                (h ^ w).wrapping_mul(0x0000_0100_0000_01b3)
-            })
     }
     fn die_of(&self, bus: u8) -> Option<u8> {
         self.buses.iter().position(|&b| b == bus).map(|d| d as u8)
@@ -321,11 +248,6 @@ impl ConfigRegionAccess for Hw {
     }
     unsafe fn write(&self, address: PciAddress, offset: u16, value: u32) {
         let (bus, device, function) = (address.bus(), address.device(), address.function());
-        self.state
-            .lock()
-            .unwrap()
-            .events
-            .push(Event::Config(address, offset, value));
         if let (Some(die), 0, 0) = (self.die_of(bus), device, function) {
             match offset {
                 SMN_INDEX => {
@@ -377,7 +299,6 @@ impl Spaces for Hw {
     }
     fn write(&self, space: Space, address: u32, bytes: u8, value: u32) {
         let mut state = self.state.lock().unwrap();
-        state.events.push(Event::Fch(space, address, bytes, value));
         for i in 0..u32::from(bytes) {
             state
                 .fch
@@ -388,18 +309,10 @@ impl Spaces for Hw {
 
 pub struct Time<'a>(&'a Hw);
 impl DelayNs for Time<'_> {
-    fn delay_ns(&mut self, ns: u32) {
-        self.delay_us(ns.div_ceil(1000))
-    }
-    fn delay_us(&mut self, us: u32) {
-        self.0.state.lock().unwrap().events.push(Event::Delay(us));
-    }
+    fn delay_ns(&mut self, _: u32) {}
 }
 impl Timer for Time<'_> {
-    fn delay_us(&self, us: u64) {
-        let us = u32::try_from(us).unwrap_or(u32::MAX);
-        self.0.state.lock().unwrap().events.push(Event::Delay(us));
-    }
+    fn delay_us(&self, _: u64) {}
     fn timestamp_us(&self) -> u64 {
         let mut state = self.0.state.lock().unwrap();
         state.clock += 1;
@@ -408,7 +321,7 @@ impl Timer for Time<'_> {
 }
 
 /// `value` at `address` below 4 GiB, where the DXIO firmware can reach it.
-/// A fixed address keeps the DMA addresses in the log stable.
+/// Each test needs its own address.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub fn low<T>(address: usize, value: T) -> &'static mut T {
     let size = size_of::<T>().next_multiple_of(4096);

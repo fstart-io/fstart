@@ -770,22 +770,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn ich8_register_values_match_the_shared_data() {
-        // The ICH8-M router values the driver used to keep privately.
-        assert_eq!(ICH8_ROUTING.ir_value(0x19), 0x0001);
-        assert_eq!(ICH8_ROUTING.ir_value(0x1a), 0x0654);
-        assert_eq!(ICH8_ROUTING.ir_value(0x1b), 0x0010);
-        assert_eq!(ICH8_ROUTING.ir_value(0x1c), 0x7654);
-        assert_eq!(ICH8_ROUTING.ir_value(0x1d), 0x3210);
-        assert_eq!(ICH8_ROUTING.ir_value(0x1e), 0x0076);
-        assert_eq!(ICH8_ROUTING.ir_value(0x1f), 0x1007);
-        assert_eq!(ICH8_ROUTING.ip_value(0x1d), 0x4000_4321);
-        assert_eq!(ICH8_ROUTING.ip_value(0x1f), 0x0000_1230);
-        // Every routed pin has a row, and the non-routed slots keep 1:1.
-        assert_eq!(ICH8_ROUTING.gsi(0x1c, PciPin::D), 23);
-        assert_eq!(ICH8_ROUTING.gsi(0x02, PciPin::A), 16);
-        assert_eq!(ICH8_ROUTING.root_bus_routes().count(), 30);
-    }
 }

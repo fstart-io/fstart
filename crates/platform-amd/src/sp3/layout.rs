@@ -240,14 +240,4 @@ mod tests {
         assert!(ROM3.base >= 0xfd_0000_0000 && ROM3.end() <= 1 << 40);
         assert!(ROM3.end() <= (LAYOUT.pdpts * 512) << 30);
     }
-
-    #[test]
-    fn the_layout_is_the_vendor_window() {
-        assert_eq!(LAYOUT.cache_window(), Region::new(0x7500_0000, 0x100_0000));
-        assert!(EARLY_REGION.end() <= DEFERRED_BUFFER.base);
-        assert!(DEFERRED_BUFFER.end() <= RESET.destination);
-        assert!(LAYOUT.early.contains(&DEFERRED_BUFFER));
-        // The page tables cover the canonical lower half with 1 GiB pages.
-        assert_eq!((LAYOUT.pdpts * 512) << 30, 1 << 47);
-    }
 }

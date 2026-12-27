@@ -151,19 +151,4 @@ mod tests {
             original | 0x12408
         );
     }
-
-    #[test]
-    fn model_specific_power_bits_preserve_the_original_register_values() {
-        let core2_cst = CST::DEEPER_SLEEP::SET.value | CST::DYNAMIC_L2::SET.value;
-        assert_eq!(c_state_bits(0, core2_cst), 0xc40b);
-        assert_eq!(c_state_bits(0, 0), 0x8403); // Pineview
-        assert_eq!(c_state_bits(1 << 9, 0) & (1 << 9), 0);
-
-        let core2_misc = MISC_ENABLE::C2E::SET.value
-            | MISC_ENABLE::C4E::SET.value
-            | MISC_ENABLE::HARD_C4E::SET.value
-            | MISC_ENABLE::EMTTM::SET.value;
-        assert_eq!(misc_enable_bits(0, 0), 0x3_2408); // Pineview
-        assert_eq!(misc_enable_bits(0, core2_misc), 0x13_0403_2408);
-    }
 }

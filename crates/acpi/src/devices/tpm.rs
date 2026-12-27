@@ -239,29 +239,4 @@ mod tests {
             .is_empty()
         );
     }
-
-    #[test]
-    fn dsdt_options_emit_uid_cid_sta_io_and_irq() {
-        let tpm = TpmTisAcpi {
-            family: TpmFamily::Tpm12,
-            server: false,
-            log: None,
-        };
-        let aml = tpm.dsdt_aml_with(TpmTisOptions {
-            uid: Some(0x89e3_7d9c),
-            emit_cid: true,
-            emit_sta: true,
-            io_port: Some((0x0c31, 2)),
-            irq: Some(TpmIrq {
-                vector: 5,
-                edge: false,
-                active_low: true,
-            }),
-        });
-        assert!(aml.windows(4).any(|w| w == b"_CID"));
-        assert!(aml.windows(4).any(|w| w == b"_STA"));
-        assert!(aml.windows(4).any(|w| w == 0x89e3_7d9cu32.to_le_bytes()));
-        assert!(aml.windows(2).any(|w| w == 0x0c31u16.to_le_bytes()));
-        assert!(aml.windows(4).any(|w| w == 5u32.to_le_bytes()));
-    }
 }

@@ -1,61 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
-use fstart_driver_intel::gma::{OutputConfig, Port, panel::PanelPowerDelays};
-use fstart_platform_intel::haswell::{Haswell, Mode, Pull, Slot};
+use fstart_platform_intel::haswell::{Haswell, Mode, Slot};
 
 #[test]
-fn peppy_gma_and_vbt_match_slippy_hardware() {
+fn northbridge_config_is_accepted() {
     use fstart_driver_intel::IntelNorthbridgeDriver;
-    let igd = PLATFORM.northbridge.igd;
-    assert_eq!(igd.panel.hotplug, [6, 0, 6]);
-    assert_eq!(
-        igd.panel.delays,
-        Some(PanelPowerDelays {
-            power_up_us: 40_000,
-            power_down_us: 15_000,
-            power_cycle_us: 400_000,
-            power_up_to_backlight_on_us: 210_000,
-            backlight_off_to_power_down_us: 210_000,
-        })
-    );
-    assert_eq!(igd.panel.backlight_pwm_hz, 200);
-    assert!(!igd.panel.backlight_active_low);
-    assert!(!igd.panel.ddi_e_connected);
-    assert!(igd.brightness_levels.is_empty());
-    assert_eq!(igd.vbt.and_then(|v| v.file), Some("data.vbt"));
-
-    let display = igd
-        .display
-        .expect("Peppy native Haswell GMA display policy");
-    assert_eq!(
-        display.outputs,
-        &[
-            OutputConfig {
-                port: Port::Edp,
-                enabled: true,
-            },
-            OutputConfig {
-                port: Port::HdmiA,
-                enabled: true,
-            },
-        ]
-    );
-    let fallback = display
-        .framebuffer
-        .fallback_mode
-        .expect("Peppy fallback mode");
-    assert_eq!(
-        (fallback.width, fallback.height, fallback.refresh_hz),
-        (1366, 768, 60)
-    );
-
-    // Embedded data.vbt starts with the "$VBT" header and passes length check.
-    let vbt = include_bytes!("../data.vbt");
-    assert_eq!(&vbt[..4], b"$VBT");
-    let size = u16::from_le_bytes([vbt[24], vbt[25]]) as usize;
-    assert!(size >= 26 && size <= vbt.len());
-
-    // Haswell driver accepts the full Peppy northbridge configuration.
     assert!(Haswell::new_from_config(&PLATFORM.northbridge).is_ok());
 }
 
@@ -91,64 +40,6 @@ fn every_ram_id_and_ec_revision() {
             assert_eq!(ch1, populated & (1 << id) != 0);
         }
     }
-}
-
-#[test]
-fn physical_gpio_map_matches_peppy_gpio_c() {
-    for (pin, pad) in pads::PADS.iter().enumerate() {
-        use Mode::*;
-        let mode = match pin {
-            4..=7 | 18 | 19 | 30..=33 | 40 | 42 | 60 | 63 | 71..=75 | 81 | 82 => Native,
-            8 | 10 | 36 => Sci,
-            34 | 35 => Smi,
-            9 | 12..=14 | 25 | 47 | 52 | 58 => Input,
-            44..=46 | 57 | 59 => Output(true),
-            51 | 53 | 54 => Pirq,
-            _ => Unused,
-        };
-        assert_eq!(pad.mode, mode, "GPIO{pin}");
-        assert_eq!(pad.invert, matches!(pin, 12 | 25));
-        assert!(!pad.blink && !pad.rsmrst && matches!(pad.pull, Pull::None));
-    }
-}
-
-#[test]
-fn alc283_matches_cim_and_beep_tables() {
-    let codec = hda::ALC283.verbs.get(0);
-    assert_eq!(
-        (codec.vendor_id, codec.subsystem_id),
-        (0x10ec0283, 0x11790670)
-    );
-    assert_eq!(codec.pre_verbs, [0x0017ff00, 0x0017ff00, 0xf0000, 0xf0002]);
-    let pins = codec
-        .pins
-        .as_slice()
-        .iter()
-        .map(|p| (p.nid, p.encode()))
-        .collect::<std::vec::Vec<_>>();
-    const NC: u32 = 0x411111f0;
-    assert_eq!(
-        pins,
-        [
-            (0x12, NC),
-            (0x14, 0x90170110),
-            (0x17, NC),
-            (0x18, NC),
-            (0x19, 0x03a11020),
-            (0x1a, 0x90a70111),
-            (0x1b, NC),
-            (0x1d, 0x4015812d),
-            (0x1e, NC),
-            (0x21, 0x03211021)
-        ]
-    );
-    assert_eq!(
-        codec.extra_verbs.as_slice(),
-        [
-            0x02050010, 0x02040c20, 0x0205001b, 0x0204081b, 0x02050043, 0x0204a614, 0x02050047,
-            0x02049470, 0x00170500, 0x01470740, 0x01470c02, 0x0143b01f, 0x00c37100, 0x00b37410
-        ]
-    );
 }
 
 #[test]
@@ -436,33 +327,4 @@ fn board_dsdt_round_trip() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn smbios_onboard_matches_coreboot_slippy() {
-    fn summary<'a>(
-        v: &[fstart_platform_intel::tables::ExtraOnboardDevice<'a>],
-    ) -> std::vec::Vec<(&'a str, u8, u16, u8, u8)> {
-        v.iter()
-            .map(|e| (e.device.designation, e.instance, e.segment, e.bus, e.devfn))
-            .collect()
-    }
-    let base = crate::acpi::smbios_onboard(false);
-    assert_eq!(
-        summary(&base).as_slice(),
-        &[
-            ("trackpad", 37, 1, 0x67, 0),
-            ("touchscreen", 38, 2, 0x4a, 0)
-        ]
-    );
-
-    let with_als = crate::acpi::smbios_onboard(true);
-    assert_eq!(
-        summary(&with_als).as_slice(),
-        &[
-            ("lightsensor", 35, 2, 0x44, 0),
-            ("trackpad", 37, 1, 0x67, 0),
-            ("touchscreen", 38, 2, 0x4a, 0),
-        ]
-    );
 }

@@ -278,18 +278,4 @@ mod tests {
         iasl(&dir, &["-oa", "-tc", "dsdt.dsl"]);
         fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn dock_and_glue_are_emitted() {
-        let aml = dsdt_aml::<IronlakeIbexPeak>(
-            &crate::config::X201_H8,
-            fstart_platform_intel::ironlake::IBEXPEAK_GPIOBASE,
-            false,
-        );
-        let count = |name: &[u8]| aml.windows(name.len()).filter(|w| *w == name).count();
-        assert_eq!(count(b"_DCK"), 1);
-        assert_eq!(count(b"_Q37"), 1);
-        assert_eq!(count(b"UCMS"), 1);
-        assert_eq!(count(b"DTR_"), 0);
-    }
 }

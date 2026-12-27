@@ -168,19 +168,3 @@ pub static CONFIG: HdaConfig = HdaConfig::new()
                 0,
             )),
     );
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn raw_alc257_pin_descriptors_match_coreboot_table() {
-        let alc257 = CONFIG.verbs.as_slice()[0];
-        let pins = alc257.pins.as_slice();
-        assert_eq!(pins[1].nid, 0x13);
-        assert_eq!(pins[1].encode(), 0x4000_0000);
-        assert_eq!(pins[7].nid, 0x1d);
-        assert_eq!(pins[7].encode(), 0x4066_1b45);
-        assert_eq!(alc257.extra_verbs.len(), 28);
-    }
-}

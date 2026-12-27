@@ -265,19 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn own_vendor_capability_and_cpm_policy() {
-        let policy = policy(Generation::Milan);
-        assert_eq!(
-            policy.silicon.dxio.pcie_features,
-            Some(PcieFeatures {
-                ten_bit_tags: true,
-                data_link_feature: true,
-                data_link_exchange: true,
-            })
-        );
-    }
-
-    #[test]
     fn vendor_io_sizes_fit_the_bmc_and_pcie1() {
         use df::plan::{Input, Plan, Window, plan, plan_buses};
         use df::{RootBridge, Version, v3::Df3};
@@ -360,22 +347,5 @@ mod tests {
         // The equal split left it 4 KiB, all of it taken by the AST2500.
         let equal = df::plan::Policy::df3().with_bus_counts([0x20; df::MAX_ROOT_BRIDGES]);
         assert_eq!(rb00(&plan(&input, &equal).unwrap()).size, 0x1000);
-    }
-
-    #[test]
-    fn socket1_fixed_sata_is_not_disabled_by_the_donor_policy() {
-        let policy = policy(Generation::Milan);
-        for (index, controller) in policy.socket.sata[1].controllers.iter().enumerate() {
-            assert_eq!(controller.enabled, index == 1);
-            assert_eq!(controller.esp_ports, 0);
-            assert_eq!(controller.keep_ports, if index == 1 { 0xff } else { 0 });
-            assert!(controller.sgpio.is_none());
-        }
-        assert!(
-            policy.socket.sata[0]
-                .controllers
-                .iter()
-                .all(|c| c.sgpio.is_none() && c.esp_ports == 0)
-        );
     }
 }

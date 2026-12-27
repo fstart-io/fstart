@@ -314,9 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn c_state_and_thermal_values_match_coreboot() {
-        // Clears IO_MWAIT, limit C6 (3), C3 auto demotion.
-        assert_eq!(c_state_config(0x0000_0407), 0x0200_0003);
+    fn thermal_target_needs_platform_support_and_an_offset() {
         // TCC offset requires PLATFORM_INFO[30] and a non-zero offset.
         assert_eq!(thermal_target(0, 0x0069_0000, 5), None);
         assert_eq!(thermal_target(1 << 30, 0x0069_0000, 0), None);

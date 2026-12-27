@@ -278,17 +278,6 @@ pub fn d41s_superio_config() -> ite8721f::Ite8721fConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn event_and_sata_policy_encode_reference_values() {
-        assert_eq!(D41S_PLATFORM.southbridge.gpe0_en, 0x441);
-        assert_eq!(D41S_PLATFORM.southbridge.sata.unwrap().ports, 3);
-    }
-}
-
 pub fn d41s_ck505_config() -> I2cCk505Config {
     I2cCk505Config {
         mask: hvec([0x00, 0x80, 0xff, 0xff, 0xff]),

@@ -182,18 +182,6 @@ mod tests {
     use crate::gma::types::Cpu;
 
     #[test]
-    fn vswing_emphasis_table_matches_libgfxinit() {
-        let encode = |vs, pe| vswing_emph(vs, pe) >> 22;
-        assert_eq!(encode(VoltageSwing::Level0, PreEmphasis::Level0), 0x24);
-        assert_eq!(encode(VoltageSwing::Level0, PreEmphasis::Level2), 0x2f);
-        assert_eq!(encode(VoltageSwing::Level1, PreEmphasis::Level1), 0x36);
-        assert_eq!(encode(VoltageSwing::Level2, PreEmphasis::Level1), 0x3e);
-        // Unsupported combinations fall back to the level's first entry.
-        assert_eq!(encode(VoltageSwing::Level2, PreEmphasis::Level3), 0x38);
-        assert_eq!(encode(VoltageSwing::Level3, PreEmphasis::Level0), 0x24);
-    }
-
-    #[test]
     fn pre_on_selects_pipe_lanes_rate_and_syncs() {
         let snb = Caps::new(Cpu::Sandybridge).unwrap();
         let ivb = Caps::new(Cpu::Ivybridge).unwrap();

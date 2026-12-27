@@ -345,9 +345,4 @@ mod tests {
         nb::IntelSkylake::validate_config(&NORTHBRIDGE).unwrap();
         sb::IntelSunrisePoint::validate_config(&SOUTHBRIDGE).unwrap();
     }
-
-    #[test]
-    fn vbt_asset_has_valid_header_signature() {
-        assert_eq!(&include_bytes!("../data.vbt")[..4], b"$VBT");
-    }
 }

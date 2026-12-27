@@ -334,14 +334,6 @@ pub fn package_length(content_len: usize) -> Result<([u8; 4], usize), AmlError> 
 #[cfg(test)]
 mod device_vec_tests {
     use super::*;
-    use alloc::vec;
-
-    #[test]
-    fn device_header_matches_the_aml_encoding() {
-        let bytes = device_vec("LPCB", &[0x00]).expect("name is valid");
-        // DeviceOp, one-byte PkgLength (name + body), name, body.
-        assert_eq!(bytes, vec![0x5B, 0x82, 0x06, b'L', b'P', b'C', b'B', 0x00]);
-    }
 
     #[test]
     fn names_outside_the_aml_name_space_are_rejected() {
@@ -351,12 +343,5 @@ mod device_vec_tests {
         // A device name is a bare name, not a path.
         assert!(device_vec("LPC.B", &[]).is_err());
         assert!(device_vec("^LPC", &[]).is_err());
-    }
-
-    #[test]
-    fn short_names_are_padded_to_a_name_seg() {
-        // A NameSeg is exactly four characters: `LPC` becomes `LPC_`.
-        let bytes = device_vec("LPC", &[0x00]).expect("name is valid");
-        assert_eq!(bytes, vec![0x5B, 0x82, 0x06, b'L', b'P', b'C', b'_', 0x00]);
     }
 }

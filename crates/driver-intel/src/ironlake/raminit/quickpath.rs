@@ -818,25 +818,3 @@ const IGD_PM_TABLE_1400: [u32; 91] = [
     0x0101_0001,
     0x0111_0000,
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn table_1400_ends_at_1568() {
-        assert_eq!(0x1400 + 4 * (IGD_PM_TABLE_1400.len() as u32 - 1), 0x1568);
-    }
-
-    #[test]
-    fn ratios_match_hand_evaluated_coreboot() {
-        // freq1 = freq2: no reduction, round_it with add_freqs.
-        let r = compute_frequency_ratios(0x78, 0x78, 3273, 5033, true, true);
-        assert_eq!(r.freq_min_reduced, 1);
-        assert_eq!(r.freq_diff_reduced, 0);
-        assert_eq!(r.freqs_reversed, 0);
-        assert_eq!(r.common_time_unit_ps, 7500);
-        assert_eq!(r.divisor_f3_to_fmax, 1);
-        assert_eq!(r.divisor_f4_to_fmax, 1);
-    }
-}

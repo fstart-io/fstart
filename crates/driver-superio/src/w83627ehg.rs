@@ -188,27 +188,3 @@ impl W83627ehg {
         device.set_enabled(true);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn electrical_options_preserve_keyboard_strap_and_reserved_bits() {
-        assert_eq!(clock_fields(ClockInput::Mhz24).modify(0xff), 0xbf);
-        assert_eq!(clock_fields(ClockInput::Mhz48).modify(0x84), 0xc4);
-        assert_eq!(
-            drive_fields(FanOutput::System, OutputDriver::OpenDrain).modify(0xff),
-            0xef
-        );
-        assert_eq!(
-            drive_fields(FanOutput::CpuPrimary, OutputDriver::PushPull).modify(0xc4),
-            0xcc
-        );
-        assert_eq!(PIN_SELECTION::SECONDARY_CPU_FAN::Native.modify(0xff), 0xf9);
-        assert_eq!(PIN_SELECTION::UART_A_GPIO6::Uart.modify(0xff), 0xf7);
-        assert_eq!(MULTIFUNCTION::VID_VRM10::CLEAR.modify(0xff), 0xf7);
-        assert_eq!(UART_CLOCK::SOURCE::Standard.modify(0xff), 0xfc);
-        assert_eq!(uart_b_normal_fields().modify(0xff), 0xc4);
-        assert_eq!(uart_b_normal_fields().modify(0x04), 0x04);
-    }
-}

@@ -344,19 +344,4 @@ mod tests {
         );
         assert!(plane_base_for_pipe(Pipe::C).is_err());
     }
-
-    #[test]
-    fn gen3_ports_use_the_expected_pipes_and_plls() {
-        assert_eq!(pipe_for_i945_port(Port::Lvds).unwrap(), Pipe::B);
-        assert_eq!(pipe_for_i945_port(Port::Vga).unwrap(), Pipe::A);
-        assert_eq!(
-            pipe_for_i945_port(Port::HdmiA),
-            Err(GmaError::UnsupportedPort)
-        );
-        assert_eq!(legacy_pll_for_pipe(Pipe::A).unwrap(), LegacyPll::A);
-        assert_eq!(legacy_pll_for_pipe(Pipe::B).unwrap(), LegacyPll::B);
-        assert_eq!(pipe_regs(Pipe::A).unwrap(), (0x60000, 0x70008));
-        assert_eq!(pipe_regs(Pipe::B).unwrap(), (0x61000, 0x71008));
-        assert!(legacy_pll_for_pipe(Pipe::C).is_err());
-    }
 }

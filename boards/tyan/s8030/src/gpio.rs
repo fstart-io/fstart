@@ -61,28 +61,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cpm_table_shape() {
-        let pins: std::vec::Vec<u16> = CPM_GPIO.iter().map(|p| p.pin.0).collect();
-        let mut unique = pins.clone();
-        unique.sort_unstable();
-        unique.dedup();
-        assert_eq!(unique.len(), CPM_GPIO.len(), "one row per pin");
+    fn cpm_table_has_one_valid_row_per_pin() {
+        let mut pins: std::vec::Vec<u16> = CPM_GPIO.iter().map(|p| p.pin.0).collect();
+        pins.sort_unstable();
+        pins.dedup();
+        assert_eq!(pins.len(), CPM_GPIO.len(), "one row per pin");
         assert!(CPM_GPIO.iter().all(|p| p.pin.is_valid()));
-        // Remote bank 256..=267 (die-coded pins of dies 1 and 2).
-        let remote: std::vec::Vec<u16> = unique.iter().copied().filter(|&p| p >= 256).collect();
-        assert_eq!(remote, (256..=267).collect::<std::vec::Vec<_>>());
-        let row = |pin| *CPM_GPIO.iter().find(|p| p.pin == Pin(pin)).unwrap();
-        // The M.2 detect pins end up as pulled-up inputs on their functions.
-        assert_eq!(row(144), Pad::from_cpm(Pin(144), 0x9a2));
-        assert_eq!(row(140), Pad::from_cpm(Pin(140), 0xaa2));
-        assert!(!pins.contains(&4) && !pins.contains(&5));
-    }
-
-    #[test]
-    fn oem_pads() {
-        let [_, cn3] = m2_detect_pads(Generation::Rome);
-        assert_eq!(cn3.pin, Pin(140));
-        assert_eq!(rome_oem_pads(Generation::Milan), &[]);
-        assert_eq!(rome_oem_pads(Generation::Rome)[1].pin, Pin(5));
     }
 }

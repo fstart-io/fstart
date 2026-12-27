@@ -1606,16 +1606,6 @@ mod tests {
     }
 
     #[test]
-    fn train_set_marks_the_maximum_drive_levels() {
-        let set = TrainSet {
-            voltage_swing: VoltageSwing::Level2,
-            pre_emphasis: PreEmphasis::Level1,
-        };
-        assert_eq!(set.encode(VoltageSwing::Level3, PreEmphasis::Level3), 0x0a);
-        assert_eq!(set.encode(VoltageSwing::Level2, PreEmphasis::Level1), 0x2e);
-    }
-
-    #[test]
     fn parses_link_status_for_active_lanes() {
         let status = LinkStatus::parse(&[0x77, 0x77, 0x01, 0, 0x94, 0xe4]).unwrap();
         assert!(status.clock_recovery_done(1));

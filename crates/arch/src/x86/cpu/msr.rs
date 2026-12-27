@@ -210,16 +210,6 @@ pub mod testing {
             self.writes.iter().any(|&(i, _)| i == index)
         }
     }
-    /// An order-sensitive digest of a write log, for tests that pin a
-    /// whole register sequence.
-    pub fn fingerprint(writes: &[(u32, u64)]) -> u64 {
-        writes
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325, |hash, &(index, value)| {
-                (u64::from(index) ^ value.rotate_left(17) ^ hash)
-                    .wrapping_mul(0x0000_0100_0000_01b3)
-            })
-    }
     impl MsrModel for MsrSpace {
         fn read(&mut self, index: u32) -> u64 {
             self.get(index)

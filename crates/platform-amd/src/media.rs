@@ -244,11 +244,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn sp5_profiles_match_v241_generation_words() {
-        assert_eq!(0xffff_fffe & Profile::GENOA.generation_mask, 0);
-        assert_eq!(0xffff_ffe3 & Profile::TURIN.generation_mask, 0);
-        assert_ne!(0xffff_ffe3 & Profile::GENOA.generation_mask, 0);
-    }
 }

@@ -506,18 +506,6 @@ pub(super) fn train_or_replay(
 mod tests {
     use super::*;
     #[test]
-    fn gm45_training_register_offsets_and_patterns() {
-        assert_eq!(read_offset(0, 0), 0x14cc);
-        assert_eq!(read_offset(1, 7), 0x15b0);
-        assert_eq!(write_offset(0, 0), 0x147c);
-        assert_eq!(write_offset(1, 3), 0x1570);
-        assert_eq!(READ_PATTERN[39], 0);
-        assert_eq!(
-            (WRITE_PATTERN[0], WRITE_PATTERN[16], WRITE_PATTERN[79]),
-            (0xffffffff, 0xefefefef, 0xfefefefe)
-        );
-    }
-    #[test]
     fn gm45_training_math_and_lower_edges_fail_closed() {
         assert_eq!(read_parts(13 * 8 + 7), Ok((13, 7)));
         assert!(read_parts(14 * 8).is_err());

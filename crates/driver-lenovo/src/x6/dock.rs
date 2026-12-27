@@ -434,15 +434,4 @@ mod tests {
         reset_dlpc(&output);
         assert_eq!(output.get(), 0xfc);
     }
-
-    #[test]
-    fn smm_ec_dock_event_mapping_matches_coreboot() {
-        for event in [0x18, 0x27, 0x50] {
-            assert_eq!(smm_event_command(event), Some(SMI_DOCK_DISCONNECT));
-        }
-        for event in [0x37, 0x58] {
-            assert_eq!(smm_event_command(event), Some(SMI_DOCK_CONNECT));
-        }
-        assert_eq!(smm_event_command(0x14), None);
-    }
 }

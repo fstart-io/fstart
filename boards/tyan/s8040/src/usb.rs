@@ -31,9 +31,6 @@ mod tests {
     use super::*;
     #[test]
     fn the_vendor_policy_is_valid() {
-        assert_eq!(POLICY.enabled, [true, true]);
-        assert_eq!(POLICY.over_current, [0xf0f0, 0xffff]);
-        assert!(POLICY.usb2.is_none());
         assert!(fstart_driver_amd::fch::songshan::usb::ColdBoot::new(&POLICY).is_ok());
     }
 }

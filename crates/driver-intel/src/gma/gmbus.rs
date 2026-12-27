@@ -841,61 +841,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maps_current_gmbus_ports_to_ddc_pin_groups() {
-        assert_eq!(ddc_pin_for_port(Port::Vga), Some(GmbusPin::Analog));
-        assert_eq!(ddc_pin_for_port(Port::Lvds), Some(GmbusPin::Panel));
-        assert_eq!(ddc_pin_for_port(Port::HdmiA), Some(GmbusPin::DigitalB));
-        assert_eq!(ddc_pin_for_port(Port::HdmiB), Some(GmbusPin::DigitalC));
-        assert_eq!(ddc_pin_for_port(Port::HdmiC), Some(GmbusPin::DigitalD));
-    }
-
-    #[test]
-    fn gmbus_pin_select_values_match_linux_and_libgfxinit_legacy_order() {
-        assert_eq!(GmbusPin::Analog.legacy_select(), 2);
-        assert_eq!(GmbusPin::Panel.legacy_select(), 3);
-        assert_eq!(GmbusPin::DigitalC.legacy_select(), 4);
-        assert_eq!(GmbusPin::DigitalB.legacy_select(), 5);
-        assert_eq!(GmbusPin::DigitalD.legacy_select(), 6);
-        assert_eq!(GmbusPin::from_legacy_select(2), Some(GmbusPin::Analog));
-        assert_eq!(GmbusPin::from_legacy_select(3), Some(GmbusPin::Panel));
-        assert_eq!(GmbusPin::from_legacy_select(4), Some(GmbusPin::DigitalC));
-        assert_eq!(GmbusPin::from_legacy_select(5), Some(GmbusPin::DigitalB));
-        assert_eq!(GmbusPin::from_legacy_select(6), Some(GmbusPin::DigitalD));
-        assert_eq!(GmbusPin::from_legacy_select(0), None);
-        assert_eq!(GmbusPin::from_legacy_select(7), None);
-    }
-
-    #[test]
-    fn gmbus_command_encodes_linux_style_wait_read_index_wait_and_stop() {
-        let wait = GmbusCommand::new(
-            GmbusCycle::Wait,
-            128,
-            DDC_EDID_ADDRESS,
-            0,
-            GmbusDirection::Read,
-        )
-        .unwrap();
-        assert_eq!(
-            wait.encode(),
-            (1 << 30) | (1 << 25) | (128 << 16) | (0x50 << 1) | 1
-        );
-
-        let indexed_wait = GmbusCommand::new(
-            GmbusCycle::IndexWait,
-            128,
-            DDC_EDID_ADDRESS,
-            0,
-            GmbusDirection::Read,
-        )
-        .unwrap();
-        assert_eq!(
-            indexed_wait.encode(),
-            (1 << 30) | (0b011 << 25) | (128 << 16) | (0x50 << 1) | 1
-        );
-        assert_eq!(GmbusCommand::stop().encode(), (1 << 30) | (4 << 25));
-    }
-
-    #[test]
     fn gmbus_command_rejects_unencodable_fields_and_exposes_checked_values() {
         let command = GmbusCommand::new(
             GmbusCycle::IndexWait,

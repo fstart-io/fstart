@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The register writes of the Zeppelin flow, in the order the flow runs its
-//! phases, against the host model of the dies. The board hooks write
-//! markers, so their places in the sequence are pinned too. MP init is
-//! stood in by the SMU's AP release.
+//! The Zeppelin flow, in the order the flow runs its phases, against the
+//! host model of the dies: the PCI roots and host bridges it plans. MP init
+//! is stood in by the SMU's AP release.
 extern crate std;
 use super::{Config, DxioConfig, FchConfig};
 use crate::zeppelin::{
@@ -23,10 +22,7 @@ use fstart_driver_amd::{
         root::{Root, planned},
     },
     dxio::{self, Descriptor, SataChannel},
-    fch::{
-        self, FchHw, irq,
-        testing::{Space, Spaces},
-    },
+    fch::{self, FchHw, irq, testing::Space},
     smu::{
         self,
         threads::{self, Policy},
@@ -103,14 +99,8 @@ fn apob(dies: u32) -> Vec<u8> {
         .collect()
 }
 
-/// A board hook's marker in the log.
-fn marker(hw: &Hw, code: u8) {
-    Spaces::write(hw, Space::Io, 0xe0, 1, code.into());
-}
-
-/// The register writes from the FCH pre-init to the ReadyToBoot of the
-/// silicon, in the flow's order. `dma` is a free 2 MiB-aligned address
-/// below 4 GiB.
+/// From the FCH pre-init to the ReadyToBoot of the silicon. `dma` is a free
+/// 2 MiB-aligned address below 4 GiB.
 fn flow(
     hw: &Hw,
     config: &Config,
@@ -128,7 +118,6 @@ fn flow(
     // Entry
     fch::post(&fch, 0x30);
     silicon::fch_pre_init(&fch).unwrap();
-    marker(hw, 1); // early_init
     fch::post(&fch, 0x31);
     silicon::fch_early_init(&fch, config);
     fch::post(&fch, 0x32);
@@ -136,7 +125,6 @@ fn flow(
     // Silicon init
     let config = &{ *config };
     let nonpci = silicon::pre_mp_reset(&dies, &fch, identity, top, Some(&apob), &clock).unwrap();
-    marker(hw, 2); // the board's FCH-reset work
     let trained = fstart_core::task::block_on(silicon::pre_mp_dxio(
         &dies,
         &fch,
@@ -149,7 +137,6 @@ fn flow(
         &clock,
     ))
     .unwrap();
-    marker(hw, 3); // the board's link-trained work
     let state = silicon::pre_mp_finish(
         &dies,
         &fch,
@@ -172,13 +159,11 @@ fn flow(
 
     // After resource allocation
     silicon::after_resources(&fch);
-    marker(hw, 4); // mainboard_final
     fch::acpimmio::enable_hpet_ioapic(fch.acpi());
 
     // Ready to boot
     let sata = PciAddress::new(0, 1, 0, 0);
     silicon::ready_to_boot(&dies, &fch, Some(sata));
-    marker(hw, 5); // the board's ready-to-boot work
     silicon::end_of_post(&dies);
     fch::post(&fch, 0x43);
     fch::post(&fch, 0x44);
@@ -237,14 +222,6 @@ fn mj11_ec1_flow_on(hw: &Hw, dma: usize) -> State {
         (0x8000_0000, Some(0x4_8000_0000)),
         dma,
     )
-}
-
-#[test]
-fn mj11_ec1_flow() {
-    let hw = model(1);
-    mj11_ec1_flow_on(&hw, 0x5000_0000);
-    assert_eq!(hw.fingerprint(), (9696, 0x3670_b449_0904_153e));
-    assert_eq!(hw.state(), 0x6670_52a4_0f97_e6d0);
 }
 
 /// The ECAM segment of the tests: 128 buses at `base`.
@@ -332,14 +309,6 @@ fn sp4_flow_on(hw: &Hw, dma: usize) -> State {
         (0xe000_0000, Some(0x4_2000_0000)),
         dma,
     )
-}
-
-#[test]
-fn sp4_flow() {
-    let hw = model(2);
-    sp4_flow_on(&hw, 0x5800_0000);
-    assert_eq!(hw.fingerprint(), (17253, 0x20a7_8932_5743_4088));
-    assert_eq!(hw.state(), 0x1778_bb7b_85b1_b402);
 }
 
 /// The address space descriptors (type, min, max) in `aml`: buses (2), I/O

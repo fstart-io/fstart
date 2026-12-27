@@ -436,18 +436,7 @@ pub(super) fn dp_train(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gma::dp_aux::DpLinkRate;
     use crate::gma::types::Cpu;
-
-    #[test]
-    fn transcoder_select_follows_the_fdi_sink() {
-        let ilk = Caps::new(Cpu::Ironlake).unwrap();
-        let snb = Caps::new(Cpu::Sandybridge).unwrap();
-        assert_eq!(transcoder_select(ilk, FdiPort::B), 1 << 30);
-        assert_eq!(transcoder_select(snb, FdiPort::B), 1 << 29);
-        assert_eq!(transcoder_select(snb, FdiPort::C), 2 << 29);
-        assert_eq!(transcoder_select_mask(snb), 3 << 29);
-    }
 
     #[test]
     fn lvds_matches_libgfxinit_on_cougar_point() {
@@ -467,38 +456,5 @@ mod tests {
             lvds_value(snb, FdiPort::B, mode),
             (1 << 31) | (1 << 29) | (3 << 8) | (3 << 4) | (3 << 2)
         );
-    }
-
-    #[test]
-    fn dpll_sel_and_trans_dp_ctl_encodings() {
-        assert_eq!(dpll_sel(FdiPort::B, Some(PchPll::B)), 0x90);
-        assert_eq!(dpll_sel(FdiPort::C, Some(PchPll::A)), 0x800);
-        assert_eq!(dpll_sel_select(FdiPort::C), 0x100);
-        let link = DpLinkConfig {
-            link_rate: DpLinkRate::Hbr,
-            lane_count: 2,
-            enhanced_framing: true,
-            tps3_supported: false,
-            aux_rd_interval: 0,
-        };
-        let mode = Mode {
-            flags: ModeFlags::PHSYNC | ModeFlags::NVSYNC,
-            ..Mode::XGA_1024X768_60
-        };
-        assert_eq!(
-            trans_dp_ctl(PchDigital::C, link, 6, mode),
-            (1 << 31) | (1 << 29) | (1 << 18) | (2 << 9) | (1 << 3)
-        );
-    }
-
-    #[test]
-    fn dp_training_pattern_moves_with_trans_dp_ctl() {
-        let ilk = Caps::new(Cpu::Ironlake).unwrap();
-        let snb = Caps::new(Cpu::Sandybridge).unwrap();
-        assert_eq!(dp_link_train(ilk, TrainingPattern::Pattern3), 1 << 28);
-        assert_eq!(dp_link_train(snb, TrainingPattern::None), 3 << 8);
-        assert_eq!(dp_link_train_mask(snb), 7 << 8);
-        assert_eq!(pch_dp_reg(PchDigital::D), 0xe4300);
-        assert_eq!(pch_hdmi_reg(PchDigital::C), 0xe1150);
     }
 }

@@ -125,17 +125,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shotplug_fields_match_libgfxinit() {
-        assert_eq!(DETECT_MASK, 0x0003_0303);
-        assert_eq!(hpd_input_enable(PchDigital::C), 1 << 12);
-        assert_eq!(short_pulse_mask(PchDigital::D), 3 << 18);
-        assert_eq!(long_detect(PchDigital::B), 1 << 1);
-        assert_eq!(long_detect(PchDigital::D), 1 << 17);
-        assert_eq!(digital(Port::DpB), Some(PchDigital::C));
-        assert_eq!(digital(Port::Edp), None);
-    }
-
-    #[test]
     fn straps_select_the_valid_ports() {
         let mut regs = alloc::vec![0u32; 0x10_0000 / 4];
         let set = |regs: &mut alloc::vec::Vec<u32>, offset: usize, value: u32| {

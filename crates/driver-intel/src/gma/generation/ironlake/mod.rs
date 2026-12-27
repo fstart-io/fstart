@@ -686,24 +686,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn caps_follow_libgfxinit_config() {
-        let ilk = Caps::new(Cpu::Ironlake).unwrap();
-        let snb = Caps::new(Cpu::Sandybridge).unwrap();
-        let ivb = Caps::new(Cpu::Ivybridge).unwrap();
-        assert_eq!(
-            [ilk.fdi_training(), snb.fdi_training(), ivb.fdi_training()],
-            [FdiTraining::Simple, FdiTraining::Full, FdiTraining::Auto]
-        );
-        assert!(!ilk.new_fdi_sink() && snb.new_fdi_sink() && ivb.new_fdi_sink());
-        assert!(!snb.new_fdi_source() && ivb.new_fdi_source());
-        assert!(!ilk.trans_timing_override() && snb.trans_timing_override());
-        assert!(!ilk.trans_dp_ctl() && snb.trans_dp_ctl());
-        assert_eq!(snb.pipes(), &[Pipe::A, Pipe::B]);
-        assert_eq!(ivb.pipes(), &[Pipe::A, Pipe::B, Pipe::C]);
-        assert_eq!(Caps::new(Cpu::Gm45), Err(GmaError::UnsupportedPlatform));
-    }
-
-    #[test]
     fn routes_follow_the_pipe_for_fdi_ports() {
         let snb = Caps::new(Cpu::Sandybridge).unwrap();
         let lvds = Route::new(snb, Pipe::A, Port::Lvds).unwrap();

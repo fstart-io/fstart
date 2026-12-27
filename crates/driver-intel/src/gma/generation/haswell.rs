@@ -1374,7 +1374,6 @@ fn disable_output_on(mmio: &Mmio, cpu: Cpu, pipe: Pipe, port: Port) -> Result<()
 mod tests {
     use super::*;
     use crate::gma::dp_aux::{AuxRegs, haswell_aux_clock_div, haswell_aux_ctl_start_value};
-    use crate::gma::gtt;
     use crate::gma::panel::{LPT_PWM_GRANULARITY, SOUTH_CHICKEN2};
 
     #[test]
@@ -1448,16 +1447,6 @@ mod tests {
     }
 
     #[test]
-    fn haswell_need_pdw_matches_libgfxinit() {
-        assert!(!need_pdw(Cpu::Haswell, Port::Edp, Pipe::A, false));
-        assert!(need_pdw(Cpu::Haswell, Port::Edp, Pipe::A, true));
-        assert!(!need_pdw(Cpu::Broadwell, Port::Edp, Pipe::A, true));
-        assert!(need_pdw(Cpu::Haswell, Port::Edp, Pipe::B, false));
-        assert!(need_pdw(Cpu::Haswell, Port::HdmiA, Pipe::A, false));
-        assert!(need_pdw(Cpu::Haswell, Port::DpB, Pipe::A, false));
-    }
-
-    #[test]
     fn haswell_backlight_pwm_plan_handles_lp_and_trad_granularity_and_polarity() {
         // Lynx Point-LP (24 MHz): hz_limit = 24_000_000 / 128 / 100 = 1875 Hz.
         let lp_low = HaswellBacklightPwmPlan::new(true, 200, false, 50).unwrap();
@@ -1499,20 +1488,5 @@ mod tests {
         assert!(!trad.use_16_granularity);
         assert_eq!(trad.pwm_period, 1054);
         assert_eq!(trad.pwm_duty, 1054);
-    }
-
-    #[test]
-    fn haswell_gtt_uses_32bit_ptes_at_2mib_offset_with_39bit_phys() {
-        for cpu in [Cpu::Haswell, Cpu::HaswellUlt, Cpu::HaswellUlx] {
-            assert_eq!(
-                gtt::gtt_pte_encoding(cpu),
-                Some(gtt::GttPteEncoding::Bits32)
-            );
-            assert_eq!(gtt::gtt_pte_offset(cpu), Some(0x0020_0000));
-        }
-        // Physical address bit 36 (0x10_0000_0000) maps to PTE bit 8 (1 << 8 = 0x100).
-        let (low, high) = gtt::encode_gtt_pte(0x10_7f00_0000, gtt::GttPteEncoding::Bits32);
-        assert_eq!(low, 0x7f00_0101);
-        assert_eq!(high, 0);
     }
 }

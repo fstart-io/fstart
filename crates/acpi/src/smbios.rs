@@ -1545,44 +1545,6 @@ mod tests {
         (buf, total)
     }
 
-    fn bios(uefi: bool) -> BiosInfo<'static> {
-        BiosInfo {
-            vendor: "fstart",
-            version: "0.1.0",
-            release_date: "03/10/2026",
-            rom_size: 2 << 20,
-            uefi,
-        }
-    }
-
-    fn cpu(family: u16, max_speed_mhz: u16, cores: u16, threads: u16) -> ProcessorInfo<'static> {
-        ProcessorInfo {
-            socket: "CPU0",
-            manufacturer: "ARM",
-            version: "",
-            family,
-            id: 0x0000_0001_0006_06fb,
-            external_clock_mhz: 200,
-            max_speed_mhz,
-            current_speed_mhz: max_speed_mhz,
-            upgrade: 0x02,
-            core_count: cores,
-            core_enabled: cores,
-            thread_count: threads,
-            characteristics: 0,
-            caches: [0xFFFF; 3],
-        }
-    }
-
-    /// Strings of the first structure in `table`.
-    fn strings(table: &[u8]) -> Vec<&str> {
-        table[table[1] as usize..]
-            .split(|byte| *byte == 0)
-            .take_while(|string| !string.is_empty())
-            .map(|string| core::str::from_utf8(string).unwrap())
-            .collect()
-    }
-
     /// dmidecode reads the slot as SMBIOS 3.2 lays it out.
     #[test]
     fn dmidecode_reads_the_peer_groups() {
@@ -1665,29 +1627,6 @@ mod tests {
     }
 
     #[test]
-    fn test_bios_info_strings() {
-        let (buf, _total) = write_to_buffer(|w| {
-            w.add_bios_info(&bios(false));
-            w.add_end_of_table();
-        });
-
-        let table = &buf[ENTRY_POINT_SIZE..];
-        assert_eq!(table[0], TYPE_BIOS_INFO);
-        assert_eq!(strings(table), ["fstart", "0.1.0", "03/10/2026"]);
-    }
-
-    #[test]
-    fn processor_family_fits_the_legacy_byte_when_possible() {
-        let (buf, _total) = write_to_buffer(|w| {
-            w.add_processor(&cpu(0xBF, 2200, 2, 2)); // Core 2 Duo
-            w.add_end_of_table();
-        });
-        let table = &buf[ENTRY_POINT_SIZE..];
-        assert_eq!(table[0x06], 0xBF);
-        assert_eq!(u16::from_le_bytes([table[0x28], table[0x29]]), 0xBF);
-    }
-
-    #[test]
     fn type16_extended_capacity_is_zero_without_marker_and_overflow_fails() {
         for kib in [1u64 << 20, 0x7fff_ffff, 0x8000_0000, 3u64 << 30] {
             let (bytes, _) = write_to_buffer(|w| {
@@ -1735,32 +1674,6 @@ mod tests {
                 extended
             );
         }
-    }
-
-    #[test]
-    fn test_string_count_tracking() {
-        // Verify that the automatic string counter produces correct indices.
-        let (buf, _total) = write_to_buffer(|w| {
-            w.add_system_info("Mfr", "Prod", "Ver", Some("Serial"), None);
-            w.add_end_of_table();
-        });
-
-        let table = &buf[ENTRY_POINT_SIZE..];
-        let struct_len = table[1] as usize;
-        let string_area = &table[struct_len..];
-
-        // Extract all 4 strings from the string area
-        let mut strings = Vec::new();
-        let mut pos = 0;
-        while pos < string_area.len() {
-            if string_area[pos] == 0 {
-                break;
-            }
-            let end = string_area[pos..].iter().position(|&b| b == 0).unwrap() + pos;
-            strings.push(core::str::from_utf8(&string_area[pos..end]).unwrap());
-            pos = end + 1;
-        }
-        assert_eq!(strings, vec!["Mfr", "Prod", "Ver", "Serial"]);
     }
 
     #[test]

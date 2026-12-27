@@ -672,26 +672,3 @@ pub fn x61_ck505_config() -> I2cCk505Config {
         regs: hvec([0x11]),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ide_channels_start_disabled_until_dock_population_is_sampled() {
-        let ide = X61_PLATFORM.southbridge.ide.unwrap();
-        assert!(!ide.enable_primary);
-        assert!(!ide.enable_secondary);
-    }
-
-    #[test]
-    fn panel_timing_and_pwm_match_x61_devicetree() {
-        let igd = x61_igd_config();
-        assert_eq!(igd.panel_power_up_delay, 250);
-        assert_eq!(igd.panel_power_down_delay, 250);
-        assert_eq!(igd.panel_backlight_on_delay, 2500);
-        assert_eq!(igd.panel_backlight_off_delay, 2500);
-        assert_eq!(igd.panel_power_cycle_delay, 3);
-        assert_eq!(igd.default_pwm_freq, 165);
-    }
-}

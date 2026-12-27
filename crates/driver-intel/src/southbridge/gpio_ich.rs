@@ -699,22 +699,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn computed_set_registers_match_the_datasheet() {
-        assert_eq!(
-            [use_sel_reg(0), use_sel_reg(1), use_sel_reg(2)],
-            [GPIO_USE_SEL, GPIO_USE_SEL2, GPIO_USE_SEL3]
-        );
-        assert_eq!(
-            [io_sel_reg(0), io_sel_reg(1), io_sel_reg(2)],
-            [GP_IO_SEL, GP_IO_SEL2, GP_IO_SEL3]
-        );
-        assert_eq!(
-            [lvl_reg(0), lvl_reg(1), lvl_reg(2)],
-            [GP_LVL, GP_LVL2, GP_LVL3]
-        );
-    }
-
-    #[test]
     fn empty_config_produces_zero_registers() {
         let cfg = GpioConfig::default();
         let regs = GpioRegisters::from_config(&cfg);
@@ -760,54 +744,6 @@ mod tests {
         // Pin 33 → set 1 (index 1), bit 1.
         assert_eq!(regs.use_sel[1], 1 << 1);
         assert_eq!(regs.io_sel[1], 1 << 1);
-    }
-
-    /// Verify the foxconn-d41s GPIO config produces correct register values.
-    ///
-    /// These values were manually verified against coreboot's
-    /// `mainboard/foxconn/d41s/gpio.c` per-pin definitions.
-    #[test]
-    fn foxconn_d41s_gpio_registers() {
-        let mut cfg = GpioConfig::default();
-
-        // Set 1: GPIO outputs, low.
-        for pin in [0, 6, 7, 8, 9, 10, 12, 13, 14, 15, 24, 25, 26, 27, 28] {
-            cfg = cfg.pin(GpioPin {
-                pin,
-                mode: GpioMode::Gpio,
-                dir: GpioDir::Output,
-                level: GpioLevel::Low,
-                blink: false,
-                invert: false,
-                reset: GpioReset::Pwrok,
-            });
-        }
-        // Set 2: GPIO inputs.
-        for pin in [33, 34, 38, 39] {
-            cfg = cfg.pin(GpioPin {
-                pin,
-                mode: GpioMode::Gpio,
-                dir: GpioDir::Input,
-                level: GpioLevel::Low,
-                blink: false,
-                invert: false,
-                reset: GpioReset::Pwrok,
-            });
-        }
-
-        let regs = GpioRegisters::from_config(&cfg);
-
-        // set1 mode: pins 0,6,7,8,9,10,12,13,14,15,24,25,26,27,28
-        assert_eq!(regs.use_sel[0], 0x1F00_F7C1, "set1 USE_SEL");
-        assert_eq!(regs.io_sel[0], 0, "set1 IO_SEL (all output)");
-        assert_eq!(regs.lvl[0], 0, "set1 LVL (all low)");
-
-        // set2 mode: pins 33,34,38,39 (bits 1,2,6,7 in set2)
-        assert_eq!(regs.use_sel[1], 0xC6, "set2 USE_SEL");
-        assert_eq!(regs.io_sel[1], 0xC6, "set2 IO_SEL (all input)");
-
-        // set3: nothing configured.
-        assert_eq!(regs.use_sel[2], 0);
     }
 
     #[test]

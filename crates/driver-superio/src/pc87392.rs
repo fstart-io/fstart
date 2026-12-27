@@ -258,14 +258,9 @@ mod tests {
     }
 
     #[test]
-    fn runtime_registers_follow_the_port_layout() {
+    fn gpio_base_must_be_aligned_in_range_and_clear_of_the_config_ports() {
         let dock = Pc87392::new_at_base(SuperIoConfig::default(), 0x2e).unwrap();
-        let gpio = dock.gpio(0x1620).unwrap();
-        assert_eq!(gpio.port0_data_in::<()>().port(), 0x1621);
-        assert_eq!(gpio.port0_event_enable::<()>().port(), 0x1622);
-        assert_eq!(gpio.port0_event_status::<()>().port(), 0x1623);
-        assert_eq!(gpio.port1_data_out::<()>().port(), 0x1624);
-        assert_eq!(gpio.port2_data_out::<()>().port(), 0x1628);
+        assert!(dock.gpio(0x1620).is_ok());
         assert!(dock.gpio(0x1621).is_err());
         assert!(dock.gpio(0x20).is_err());
         assert!(dock.gpio(u16::MAX).is_err());

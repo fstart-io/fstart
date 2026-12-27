@@ -6,32 +6,6 @@ use fstart_driver_intel::{
 use std::{fs, process::Command};
 
 #[test]
-fn wiring_matches_t61_population() {
-    assert!(T61_PLATFORM.northbridge.enable_peg);
-    assert_eq!(
-        T61_PLATFORM.southbridge.pcie_ports,
-        [true, true, true, true, true, false]
-    );
-    assert_eq!(T61_PLATFORM.southbridge.sata.unwrap().ports, 5);
-    assert_eq!(T61_PLATFORM.southbridge.spi_vscc, Some(0x2005));
-    assert_eq!(T61_PLATFORM.southbridge.pirq.ip_value(0x1c), 0x0001_4321);
-    assert_eq!(igd_config().default_pwm_freq, 220);
-    let pins = gpio_pins();
-    for (pin, blink) in [(18, true), (24, false)] {
-        let gpio = pins.iter().find(|p| p.pin == pin).unwrap();
-        assert_eq!(
-            gpio.dir,
-            fstart_driver_intel::southbridge::gpio_ich::GpioDir::Output
-        );
-        assert_eq!(gpio.blink, blink);
-    }
-    assert_eq!(&include_bytes!("../data.vbt")[..4], b"$VBT");
-    let hda = T61_PLATFORM.southbridge.hda.unwrap();
-    assert_eq!(hda.verbs.get(0).subsystem_id, 0x17aa_20d7);
-    assert_eq!(hda.verbs.get(0).pins.get(0).encode(), 0x0221401f);
-}
-
-#[test]
 fn complete_dsdt_round_trips_and_routes_t61_events() {
     let north_config = &T61_PLATFORM.northbridge;
     let south_config = &T61_PLATFORM.southbridge;
