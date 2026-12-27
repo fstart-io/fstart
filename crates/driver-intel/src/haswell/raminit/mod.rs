@@ -9,12 +9,17 @@
 )]
 
 pub mod activate;
+pub mod ber_margin;
+pub mod centering_2d;
 mod flow;
 mod info;
 pub mod io_comp;
 pub mod late_command;
 pub mod memory_scrub;
+pub mod opt_param;
+pub mod retrain;
 pub mod spd;
+pub mod turnaround;
 pub use flow::*;
 pub mod centering;
 pub mod change_margin;
@@ -53,6 +58,7 @@ pub enum Error {
     ReceiveEnable,
     WriteLevel,
     Margin,
+    RetrainRequired,
     LateCommand,
     Scrub,
     InvalidCache,

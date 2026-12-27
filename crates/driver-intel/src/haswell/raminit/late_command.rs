@@ -28,11 +28,18 @@ struct Channel {
     north: i32,
     south: i32,
 }
-fn encode(values: &[i32]) -> u32 {
+pub(super) fn encode(values: &[i32]) -> u32 {
     values
         .iter()
         .enumerate()
         .fold(0, |w, (i, v)| w | ((*v as u32) & 127) << (7 * i))
+}
+/// Write CTL (`0x1c18`) and paired CKE (`0x1218`) PI codes for a channel.
+pub(super) fn write_ctl_cke(m: MchBar, ch: usize, mut pi: [i32; 4]) {
+    m.write32(io(0x1c18, ch, 0, 0), encode(&pi));
+    pi[2] = (pi[2] + pi[3]) / 2;
+    pi[3] = 0;
+    m.write32(io(0x1218, ch, 0, 0), encode(&pi));
 }
 struct Search<'a, 'p> {
     m: MchBar,
@@ -104,13 +111,10 @@ impl Search<'_, '_> {
                 for r in (0..4).filter(|r| rmask & (1 << r) != 0) {
                     pi[r] = value.clamp(0, 127);
                 }
-                m.write32(io(0x1c18, ch, 0, 0), encode(&pi));
                 if commit {
                     ca.ctl = pi;
                 }
-                pi[2] = (pi[2] + pi[3]) / 2;
-                pi[3] = 0;
-                m.write32(io(0x1218, ch, 0, 0), encode(&pi));
+                write_ctl_cke(m, ch, pi);
             }
         }
     }

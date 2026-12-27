@@ -463,6 +463,14 @@ register_bitfields![u32,
         SELECTIVE_ERR_ENABLE_CHUNK OFFSET(16) NUMBITS(8) [],
         SELECTIVE_ERR_ENABLE_CACHELINE OFFSET(24) NUMBITS(8) []
     ],
+    /// MCHBAR 0x40f0 + 4 * lane, 32 bits.
+    pub REUT_ERR_COUNTER_CTL [
+        COUNTER_POINTER OFFSET(0) NUMBITS(7) [],
+        COUNTER_CONTROL OFFSET(7) NUMBITS(2) [
+            Channel = 0,
+            ByteGroup = 2
+        ]
+    ],
     /// MCHBAR 0x41a0, 32 bits.
     pub REUT_PAT_CADB_MUX_CTRL [
         MUX_0_CTRL OFFSET(0) NUMBITS(2) [],
@@ -662,6 +670,7 @@ register_bitfields![u32,
         MR2_SHADOW_LOW OFFSET(0) NUMBITS(6) [],
         SRT_AVAILABLE OFFSET(6) NUMBITS(2) [],
         MR2_SHADOW_HIGH OFFSET(8) NUMBITS(3) [],
+        RTT_WR OFFSET(9) NUMBITS(2) [],
         ADDR_BIT_SWIZZLE OFFSET(14) NUMBITS(2) []
     ],
     /// MCHBAR 0x4010, 32 bits.

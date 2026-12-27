@@ -144,6 +144,7 @@ pub(super) struct Frame {
     pub(super) key: [u8; 32],
     pub(super) spd: Spds,
     pub(super) tck: u32,
+    pub(super) mrs: [[[u16; 2]; 2]; 4],
     pub(super) regs: TrainingRegisters,
 }
 pub const CACHE_BYTES: usize = core::mem::size_of::<Frame>();
@@ -153,6 +154,7 @@ impl Frame {
         key: [0; 32],
         spd: [[[0; 256]; 2]; 2],
         tck: 0,
+        mrs: [[[0; 2]; 2]; 4],
         regs: TrainingRegisters::EMPTY,
     };
     pub(super) fn accept<'a>(
@@ -160,29 +162,58 @@ impl Frame {
         input: &'a [u8],
         t: &Topology,
         cap_b: u32,
-    ) -> Option<(Clock, &'a [u8])> {
+    ) -> Option<(Clock, ModeRegisters, &'a [u8])> {
         // A byte-slice payload from flash need not be word-aligned.
         let header = core::mem::offset_of!(Frame, tck);
+        let regs_off = core::mem::offset_of!(Frame, regs);
         if input.len() != CACHE_BYTES || self.as_bytes()[..header] != input[..header] {
             return None;
         }
         let tck = u32::from_le_bytes(input[header..header + 4].try_into().ok()?);
         let c = Clock::candidates(t, cap_b).find(|c| c.tck == tck)?;
-        Some((c, &input[header + 4..]))
+        let mut mrs = [[[0u16; 2]; 2]; 4];
+        let mut cursor = header + 4;
+        for reg in &mut mrs {
+            for ch in reg {
+                for slot in ch {
+                    *slot = u16::from_le_bytes(input[cursor..cursor + 2].try_into().ok()?);
+                    cursor += 2;
+                }
+            }
+        }
+        debug_assert_eq!(cursor, regs_off);
+        Some((c, ModeRegisters(mrs), &input[regs_off..]))
     }
+}
+/// Named eye margin slots so stages cannot overwrite another stage's eye.
+struct Margins {
+    wr_t: EyeMargins,
+    rd_t: EyeMargins,
+    rd_v: EyeMargins,
+    wr_v: EyeMargins,
+    cmd_v: EyeMargins,
+}
+impl Margins {
+    const EMPTY: Self = Self {
+        wr_t: [[[[0; 2]; 9]; 2]; 4],
+        rd_t: [[[[0; 2]; 9]; 2]; 4],
+        rd_v: [[[[0; 2]; 9]; 2]; 4],
+        wr_v: [[[[0; 2]; 9]; 2]; 4],
+        cmd_v: [[[[0; 2]; 9]; 2]; 4],
+    };
 }
 /// Allocate statically in CAR, not on the bootblock stack. Capture and
 /// replay use the same backing array. No allocation or SPI writes in raminit.
 pub struct Workspace {
     state: TrainingState,
     frame: Frame,
-    margins: [EyeMargins; 3],
+    margins: Margins,
 }
 impl Workspace {
     pub const EMPTY: Self = Self {
         state: TrainingState::EMPTY,
         frame: Frame::EMPTY,
-        margins: [[[[[0; 2]; 9]; 2]; 4]; 3],
+        margins: Margins::EMPTY,
     };
 }
 pub struct Initialized<'a> {
@@ -311,7 +342,7 @@ pub unsafe fn raminit<'a>(
         margins,
     } = workspace;
     s.reset(bdw);
-    frame.magic = *b"HSW4";
+    frame.magic = *b"HSW5";
     frame.key = board.cache_key(host, cpu);
     let t = task!(
         "PROCSPD",
@@ -320,13 +351,15 @@ pub unsafe fn raminit<'a>(
     let saved = cache.and_then(|data| frame.accept(data, &t, cap_b));
     let early_reset = m.read32(0x5d10) == 0 && m.read32(0x5d14) == 0;
     let mut mode = boot.select(saved.is_some(), early_reset)?;
+    let mut limits = ber_margin::MarginLimits::DEFAULT;
+    let mut retrain_attempts = 0u8;
     let (c, tm, map) = loop {
-        let restored = if mode != BootMode::Cold {
-            let (c, regs) = saved.ok_or(Error::InvalidCache)?;
+        let (restored, saved_mrs) = if mode != BootMode::Cold {
+            let (c, mrs, regs) = saved.ok_or(Error::InvalidCache)?;
             frame.regs.as_mut_bytes().copy_from_slice(regs);
-            Some(c)
+            (Some(c), Some(mrs))
         } else {
-            None
+            (None, None)
         };
         let attempt = (|| {
             let c = task!("INITMPLL", timings::initialise_mpll(m, &t, cap_b, restored));
@@ -347,7 +380,8 @@ pub unsafe fn raminit<'a>(
                     bdw,
                 )
             });
-            let mrs = ModeRegisters::derive(&t, tm, board.config.ult);
+            let mut mrs =
+                saved_mrs.unwrap_or_else(|| ModeRegisters::derive(&t, tm, board.config.ult));
             task!(
                 "JEDECINIT",
                 mode.prepare_dram(m, &t, &mrs, &mut pin, ddr3::sync_io)
@@ -360,29 +394,147 @@ pub unsafe fn raminit<'a>(
                     "JWRL",
                     write_leveling::train(m, &t, c, step, board.config.ult, &mrs, s)
                 );
-                for (i, eye) in [Eye::WriteTiming, Eye::ReadTiming, Eye::ReadVoltage]
-                    .into_iter()
-                    .enumerate()
-                {
-                    task!(
-                        "1D centering",
-                        centering::train_1d(m, &t, step, s, eye, &mut margins[i])
-                    );
-                }
+                task!(
+                    "1D WRTC1D",
+                    centering::train_1d(m, &t, step, s, Eye::WriteTiming, &mut margins.wr_t)
+                );
+                task!(
+                    "1D RDTC1D",
+                    centering::train_1d(m, &t, step, s, Eye::ReadTiming, &mut margins.rd_t)
+                );
+                task!(
+                    "1D RDVC1D",
+                    centering::train_1d(m, &t, step, s, Eye::ReadVoltage, &mut margins.rd_v)
+                );
+                // Use wr_v as scratch before WRVC2D populates it so wr_t stays intact.
+                task!(
+                    "OPTPARAM",
+                    opt_param::train_all(
+                        m,
+                        &t,
+                        step,
+                        board.config.ult,
+                        s,
+                        &mut mrs,
+                        &limits,
+                        &mut margins.wr_v,
+                    )
+                );
                 io_comp::optimise_comp(m, &t, s);
                 activate::post_training(m, &t, tm);
                 task!(
                     "LCT",
                     late_command::train(m, &t, step, tm.cmd, s, &mrs, &mut pin)
                 );
+                task!(
+                    "CMDVC",
+                    centering_2d::train_command_voltage(
+                        m,
+                        &t,
+                        step,
+                        s,
+                        &mrs,
+                        &mut pin,
+                        &mut margins.cmd_v,
+                    )
+                );
+                margins.wr_v = [[[[0; 2]; 9]; 2]; 4];
+                task!(
+                    "WRVC2D",
+                    centering_2d::train_write_voltage_2d(
+                        m,
+                        &t,
+                        step,
+                        s,
+                        &mut margins.wr_t,
+                        &mut margins.wr_v,
+                    )
+                );
+                task!(
+                    "RDVC2D",
+                    centering_2d::train_read_voltage_2d(
+                        m,
+                        &t,
+                        step,
+                        s,
+                        &mut margins.rd_t,
+                        &mut margins.rd_v,
+                    )
+                );
+                task!(
+                    "WRTC2D",
+                    centering_2d::train_write_timing_2d(m, &t, step, s, &mut margins.wr_t)
+                );
+                task!(
+                    "RDTC2D",
+                    centering_2d::train_read_timing_2d(m, &t, step, s, &mut margins.rd_t)
+                );
+                task!(
+                    "OPTRT",
+                    turnaround::optimize_roundtrip(
+                        m,
+                        &t,
+                        step,
+                        board.config.ult,
+                        s,
+                        &mrs,
+                        &mut pin,
+                        &limits,
+                        &mut margins.rd_t,
+                    )
+                );
+                task!(
+                    "TAT",
+                    turnaround::train_turnaround(
+                        m,
+                        &t,
+                        c,
+                        step,
+                        board.config.ult,
+                        s,
+                        &mrs,
+                        &mut pin,
+                        &limits,
+                        &mut margins.rd_t,
+                    )
+                );
+                // Match reference call table: RMC retries once, then boots with a warning.
+                if retrain_attempts == 0 {
+                    let ok = task!(
+                        "RMC",
+                        retrain::margin_check(
+                            m,
+                            &t,
+                            step,
+                            board.config.ult,
+                            s,
+                            &mut limits,
+                            [
+                                &mut margins.rd_t,
+                                &mut margins.wr_t,
+                                &mut margins.rd_v,
+                                &mut margins.wr_v,
+                            ],
+                        )
+                    );
+                    if !ok {
+                        return Err(Error::RetrainRequired);
+                    }
+                } else {
+                    fstart_log::warn!("Haswell RMC skipped after retrain; continuing boot");
+                }
+                // Diagnostic RMT (+4a) is off by default in shipped HSW/BDW MRC policy;
+                // callers can invoke `retrain::rank_margin_tool` explicitly.
                 activate::activate(m, &t, c, tm, step, board.config.ult, s);
                 frame.regs.capture(m, bdw);
                 frame.tck = c.tck;
+                frame.mrs = mrs.0;
                 task!("ALIASCHK", memory_scrub::alias_check(m, &t, step));
                 task!("ECCSCRUB", memory_scrub::ecc_scrub(m, &t, step));
             } else {
                 unsafe { frame.regs.restore(m, bdw) };
                 frame.tck = c.tck;
+                frame.mrs = mrs.0;
                 finish_replay(mode, m, &t, step)?;
             }
             Ok((c, tm, map))
@@ -392,6 +544,11 @@ pub unsafe fn raminit<'a>(
             // Unlike a completed rejection, a timed-out hardware operation
             // may still be running. Do not start a new schedule over it.
             Err(e @ (Error::PllBusy | Error::Timeout)) => return Err(e),
+            Err(Error::RetrainRequired) if mode == BootMode::Cold && retrain_attempts < 1 => {
+                retrain_attempts += 1;
+                fstart_log::warn!("Haswell RMC failed; retraining once");
+                s.reset(bdw);
+            }
             Err(_) if mode == BootMode::Fast || mode == BootMode::Warm => {
                 fstart_log::warn!("Haswell cache replay failed; retraining");
                 s.reset(bdw);
@@ -561,14 +718,15 @@ mod tests {
             &mut frame.spd,
         )
         .unwrap();
-        frame.magic = *b"HSW2";
+        frame.magic = *b"HSW5";
         frame.tck = 320;
-        assert_eq!(CACHE_BYTES, 3776);
+        frame.mrs[2][0][0] = 0x0408;
         let mut bytes = [0; CACHE_BYTES + 1];
         bytes[1..].copy_from_slice(frame.as_bytes());
         let data = &mut bytes[1..];
-        let (c, regs) = frame.accept(data, &t, 0).unwrap();
+        let (c, mrs, regs) = frame.accept(data, &t, 0).unwrap();
         assert_eq!(c.mhz, 800);
+        assert_eq!(mrs.0[2][0][0], 0x0408);
         assert_eq!(regs.len(), save_restore::WORDS * 4);
         assert!(frame.accept(&data[1..], &t, 0).is_none());
         for off in [0, 4, 36, core::mem::offset_of!(Frame, tck)] {

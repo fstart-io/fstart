@@ -22,7 +22,7 @@ pub const fn rtt_nom(ohms: u16) -> Option<u16> {
 }
 
 /// Values by MR number, channel and physical slot; reused after training.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct ModeRegisters(pub [[[u16; 2]; 2]; 4]);
 impl ModeRegisters {
     pub fn derive(t: &Topology, tm: Timings, ult: bool) -> Self {
