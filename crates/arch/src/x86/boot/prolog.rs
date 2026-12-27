@@ -336,6 +336,7 @@ core::arch::global_asm!(
     ".section .prolog.text.load_jump_trampoline, \"ax\"",
     ".code64",
     ".global _load_and_jump_trampoline",
+    ".type _load_and_jump_trampoline, @function",
     "_load_and_jump_trampoline:",
     "movq %rdi, %r8",
     "movq %rcx, %r9",
@@ -346,6 +347,10 @@ core::arch::global_asm!(
     "jmp *%r8",
     ".global _load_and_jump_trampoline_end",
     "_load_and_jump_trampoline_end:",
+    ".size _load_and_jump_trampoline, . - _load_and_jump_trampoline",
+    ".section .stack_sizes, \"o\", @progbits, .prolog.text.load_jump_trampoline",
+    ".quad _load_and_jump_trampoline",
+    ".uleb128 0",
     options(att_syntax),
 );
 
@@ -357,6 +362,8 @@ core::arch::global_asm!(
     ".section .prolog.text.xip_alias_trampoline, \"ax\"",
     ".code64",
     ".global _xip_alias_switch_and_jump",
+    // The stack audit needs a function symbol and its frame.
+    ".type _xip_alias_switch_and_jump, @function",
     "_xip_alias_switch_and_jump:",
     "movq %rdi, %rcx",
     "movq %rsi, %rdi",
@@ -365,6 +372,10 @@ core::arch::global_asm!(
     "movq %rax, %cr0",
     "movq %rdx, %cr3",
     "jmp *%rcx",
+    ".size _xip_alias_switch_and_jump, . - _xip_alias_switch_and_jump",
+    ".section .stack_sizes, \"o\", @progbits, .prolog.text.xip_alias_trampoline",
+    ".quad _xip_alias_switch_and_jump",
+    ".uleb128 0",
     options(att_syntax),
 );
 
