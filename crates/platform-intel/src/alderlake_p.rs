@@ -109,13 +109,46 @@ mod stage {
     use crate::{IntelChipsetConfig, IntelEarlyPlatform};
     use fstart_core::services::ServiceError;
     use fstart_driver_intel::IntelSouthbridgeDriver;
-    use fstart_fsp::{Component, Error as FspError, api::CallError};
+    use fstart_fsp::{Component, Error as FspError, Kind, Reset, api::CallError};
     use spin::mutex::{SpinMutex, SpinMutexGuard};
 
     #[repr(C, align(16))]
     struct FspHeap([u8; cpu::FSP_M_HEAP_SIZE]);
 
     static FSP_M_HEAP: SpinMutex<FspHeap> = SpinMutex::new(FspHeap([0; cpu::FSP_M_HEAP_SIZE]));
+
+    fn fsp_outcome(what: &str, result: Result<(), cpu::Error>) -> Result<Option<Reset>, ServiceError> {
+        match result {
+            Ok(()) => Ok(None),
+            Err(cpu::Error::Call(CallError::Fsp(FspError::ResetRequired(reset)))) => {
+                Ok(Some(reset))
+            }
+            Err(cpu::Error::Call(CallError::Fsp(FspError::Status(status)))) => {
+                fstart_log::error!("{} failed: {:#x}", what, status);
+                Err(ServiceError::HardwareError)
+            }
+            Err(cpu::Error::WrongFsp) => {
+                fstart_log::error!("{} is not the build this firmware was made for", what);
+                Err(ServiceError::NotSupported)
+            }
+            Err(cpu::Error::Spd(_)) => {
+                fstart_log::error!("{}: SPD5118 read failed", what);
+                Err(ServiceError::HardwareError)
+            }
+            Err(cpu::Error::NoMemoryMap) => {
+                fstart_log::error!("{}: invalid memory map HOBs", what);
+                Err(ServiceError::HardwareError)
+            }
+            Err(cpu::Error::Phase) => {
+                fstart_log::error!("{}: invalid FSP phase", what);
+                Err(ServiceError::InvalidParam)
+            }
+            Err(_) => {
+                fstart_log::error!("{}: no usable result", what);
+                Err(ServiceError::HardwareError)
+            }
+        }
+    }
 
     fn train_fsp_memory<const FSP_REVISION: u32, const PCR_BASE: u32>(
         base: u32,
@@ -144,31 +177,34 @@ mod stage {
         // SAFETY: single BSP call on native enhanced-NEM CAR; `fsp_m` matches
         // `FSP_REVISION`, the bootblock stack is sized for FSP 2.3, and `heap`
         // is a one-shot 16-byte-aligned CAR buffer exclusively owned here.
-        match unsafe { northbridge.init_memory(fsp_m, smbus, heap) } {
-            Ok(()) => Ok(None),
-            Err(cpu::Error::Call(CallError::Fsp(FspError::ResetRequired(reset)))) => {
-                southbridge.fsp_reset(reset)
-            }
-            Err(cpu::Error::Call(CallError::Fsp(FspError::Status(status)))) => {
-                fstart_log::error!("FSP-M failed: {:#x}", status);
-                Err(ServiceError::HardwareError)
-            }
-            Err(cpu::Error::WrongFsp) => {
-                fstart_log::error!("FSP-M is not the build this firmware was made for");
-                Err(ServiceError::NotSupported)
-            }
-            Err(cpu::Error::Spd(_)) => {
-                fstart_log::error!("FSP-M: SPD5118 read failed");
-                Err(ServiceError::HardwareError)
-            }
-            Err(cpu::Error::NoMemoryMap) => {
-                fstart_log::error!("FSP-M: invalid memory map HOBs");
-                Err(ServiceError::HardwareError)
-            }
-            Err(_) => {
-                fstart_log::error!("FSP-M: no usable result");
-                Err(ServiceError::HardwareError)
-            }
+        match fsp_outcome("FSP-M", unsafe { northbridge.init_memory(fsp_m, smbus, heap) })? {
+            None => Ok(None),
+            Some(reset) => southbridge.fsp_reset(reset),
+        }
+    }
+
+    fn init_fsp_silicon<const FSP_REVISION: u32, const PCR_BASE: u32>(
+        northbridge: &mut cpu::AlderLake<FSP_REVISION>,
+        southbridge: &mut pch::AlderLakePch<PCR_BASE>,
+    ) -> Result<(), ServiceError> {
+        let fsp_s = fstart_stage::ffs_asset_in_place(Kind::Silicon.file_name())
+            .and_then(|bytes| Component::parse(bytes).ok())
+            .ok_or_else(|| {
+                fstart_log::error!("no FSP-S that matches the manifest");
+                ServiceError::NotSupported
+            })?;
+        // SAFETY: single BSP call on a DRAM stack before PCI enumeration; flash
+        // stays mapped in place.
+        match fsp_outcome("FSP-S", unsafe { northbridge.init_silicon(fsp_s) })? {
+            None => Ok(()),
+            Some(reset) => southbridge.fsp_reset(reset),
+        }
+    }
+
+    fn late_fsp(what: &str, result: Result<(), cpu::Error>) -> Result<(), ServiceError> {
+        match fsp_outcome(what, result)? {
+            None => Ok(()),
+            Some(_) => Err(ServiceError::NotSupported),
         }
     }
 
@@ -187,6 +223,21 @@ mod stage {
         ) -> Result<Option<usize>, ServiceError> {
             train_fsp_memory(AlderLakeP::FSP.memory_base, northbridge, southbridge)
         }
+
+        fn init_silicon(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+        ) -> Result<(), ServiceError> {
+            init_fsp_silicon(northbridge, southbridge)
+        }
+
+        fn pci_enumerated(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
+            late_fsp("FSP-S after PCI enumeration", northbridge.pci_enumerated())
+        }
+
+        fn leave_firmware(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
+            late_fsp("FSP-S before payload", northbridge.leave_firmware())
+        }
     }
 
     impl IntelEarlyPlatform for RaptorLakeSPchS {
@@ -201,6 +252,21 @@ mod stage {
             _capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
             train_fsp_memory(RaptorLakeS::FSP.memory_base, northbridge, southbridge)
+        }
+
+        fn init_silicon(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+        ) -> Result<(), ServiceError> {
+            init_fsp_silicon(northbridge, southbridge)
+        }
+
+        fn pci_enumerated(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
+            late_fsp("FSP-S after PCI enumeration", northbridge.pci_enumerated())
+        }
+
+        fn leave_firmware(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
+            late_fsp("FSP-S before payload", northbridge.leave_firmware())
         }
     }
 

@@ -23,13 +23,17 @@ use fstart_fsp::{
     Component, api,
     hob::{Guid, Hob, HobList, ResourceKind},
 };
-use fstart_pci::ecam::{self, EcamDevice};
+use fstart_pci::{
+    PciEcamError, PciResource, PciRole, PciRoot, PciRootInfo, PciWindow,
+    ecam::{self, EcamDevice},
+};
 use tock_registers::{interfaces::Readable, register_bitfields};
 use upd::fspm::{
     FspmUpd, FspmUpdGpioOverride, FspmUpdMemorySpdDataLen, FspmUpdPcdIsaSerialUartBase,
     FspmUpdPcdSerialDebugBaudRate, FspmUpdSaGv, FspmUpdSerialIoUartDebugControllerNumber,
     FspmUpdSerialIoUartDebugMode, FspmUpdTsegSize, FspmUpdUserBd, FspmUpdVtdDisable,
 };
+use upd::fsps::{FspsUpd, FspsUpdEndOfPostMessage, FspsUpdSkipMpInit};
 
 /// Native enhanced-NEM cache-as-RAM window (1 MiB, naturally aligned power of
 /// two). Verified on `riddler` (`intel-rpls-rvp`); `bentley` (`intel-adlrvp-p`)
@@ -146,6 +150,8 @@ pub enum Error {
     Spd(ServiceError),
     /// FSP-M did not return a valid memory map.
     NoMemoryMap,
+    /// FSP-S is not in the expected lifecycle phase.
+    Phase,
 }
 
 impl From<api::CallError> for Error {
@@ -232,7 +238,60 @@ fn subtract_range(ranges: &mut RangeVec, cut: Range) -> Result<(), Error> {
 struct Memory {
     /// End of usable low DRAM below 4 GiB.
     low_end: u32,
+    /// All merged usable DRAM above 4 GiB.
     high: RangeVec,
+    /// Address of the FSP-M HOB list in FSP-reserved DRAM.
+    hobs: usize,
+}
+
+/// Lifecycle state of FSP-S.
+enum Silicon {
+    Off,
+    Initialized(api::Silicon),
+    PciEnumerated(api::Silicon<api::PciEnumerated>),
+}
+
+// 32-bit IA32 EFIAPI (cdecl) EDKII_PEI_MP_SERVICES2_PPI no-op table, matching
+// coreboot's `mp_service2_noop.c`. FSP-S takes AP ownership if `CpuMpPpi` is
+// NULL even when `SkipMpInit` is set.
+#[cfg(target_os = "none")]
+core::arch::global_asm!(
+    ".section .text.asm._adl_mp_noop, \"ax\"",
+    ".code32",
+    "_adl_mp_noop_get_num:",
+    "movl 8(%esp), %eax",
+    "testl %eax, %eax",
+    "jz 1f",
+    "movl $1, (%eax)",
+    "1:",
+    "movl 12(%esp), %eax",
+    "testl %eax, %eax",
+    "jz 2f",
+    "movl $1, (%eax)",
+    "2:",
+    "xorl %eax, %eax",
+    "ret",
+    "_adl_mp_noop_unsupported:",
+    "movl $0x80000003, %eax",
+    "ret",
+    ".section .rodata._adl_mp_noop, \"a\"",
+    ".align 4",
+    ".global _adl_mp_service2_noop_ppi",
+    "_adl_mp_service2_noop_ppi:",
+    ".long _adl_mp_noop_get_num",
+    ".long _adl_mp_noop_unsupported",
+    ".long _adl_mp_noop_unsupported",
+    ".long _adl_mp_noop_unsupported",
+    ".long _adl_mp_noop_unsupported",
+    ".long _adl_mp_noop_unsupported",
+    ".long _adl_mp_noop_unsupported",
+    ".long _adl_mp_noop_unsupported",
+    options(att_syntax),
+);
+
+#[cfg(target_os = "none")]
+unsafe extern "C" {
+    static _adl_mp_service2_noop_ppi: [u32; 8];
 }
 
 impl Memory {
@@ -249,6 +308,7 @@ impl Memory {
 pub struct AlderLake<const FSP_REVISION: u32> {
     config: &'static Config,
     memory: Option<Memory>,
+    silicon: Silicon,
 }
 
 impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
@@ -380,18 +440,23 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             }
         }
 
-        let memory = Memory { low_end, high };
+        let memory = Memory {
+            low_end,
+            high,
+            hobs: hobs.address(),
+        };
         let high_total = memory.high_bytes().map_err(|_| Error::NoMemoryMap)?;
         let total_bytes = (LOW_MEM_END + (low_end_u64 - FIRST_MIB))
             .checked_add(high_total)
             .ok_or(Error::NoMemoryMap)?;
 
         fstart_log::info!(
-            "FSP-M: {} MiB usable DRAM, low_end {:#x}, FSP memory {:#x}+{:#x}",
+            "FSP-M: {} MiB usable DRAM, low_end {:#x}, FSP memory {:#x}+{:#x}, HOBs {:#x}",
             total_bytes >> 20,
             low_end,
             reserved.start,
-            reserved.length
+            reserved.length,
+            memory.hobs
         );
         self.memory = Some(memory);
         Ok(())
@@ -547,6 +612,71 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         let hobs = unsafe { api::memory_init(&fsp_m, &mut bytes) }?;
         self.publish(&hobs)
     }
+
+    /// Initialize silicon with FSP-S running in place from flash.
+    ///
+    /// # Safety
+    /// `fsp_s` must match this platform's `FSP_REVISION` and stay mapped in
+    /// place. Call once on the BSP on a DRAM stack before PCI enumeration.
+    pub unsafe fn init_silicon(&mut self, fsp_s: Component<'static>) -> Result<(), Error> {
+        let identity = fsp_s.identity();
+        if identity.image_id != FspsUpd::IMAGE_ID
+            || identity.image_revision != FSP_REVISION
+            || identity.extended_image_revision != FspsUpd::EXTENDED_IMAGE_REVISION
+        {
+            return Err(Error::WrongFsp);
+        }
+        let mut bytes = [0; FspsUpd::SIZE];
+        if fsp_s.config().len() != bytes.len() {
+            return Err(Error::WrongFsp);
+        }
+        bytes.copy_from_slice(fsp_s.config());
+        let upd = FspsUpd::from_upd_bytes(&mut bytes).map_err(|_| Error::WrongFsp)?;
+
+        // Match coreboot soc/intel/alderlake/fsp_params.c for native MP/SMM/timer
+        // ownership and no HECI EOP yet.
+        #[cfg(target_os = "none")]
+        {
+            upd.cpu_mp_ppi = (&raw const _adl_mp_service2_noop_ppi).expose_provenance() as u32;
+        }
+        upd.skip_mp_init = FspsUpdSkipMpInit::SKIP;
+        upd.enable_tco_timer = true;
+        upd.enable8254_clock_gating = false;
+        upd.enable8254_clock_gating_on_s3 = false;
+        upd.skip_pam_lock = true;
+        upd.end_of_post_message = FspsUpdEndOfPostMessage::DISABLE;
+        upd.pch_lock_down_global_smi = false;
+        upd.pch_lock_down_bios_interface = false;
+        upd.pch_unlock_gpio_pads = false;
+        upd.rtc_memory_lock = false;
+        upd.pei_graphics_peim_init = self.config.internal_gfx;
+        upd.fsp_event_handler = 0;
+
+        // SAFETY: caller's contract; header and UPD identity checked above.
+        let silicon = unsafe { api::Silicon::init(&fsp_s, &mut bytes) }?;
+        self.silicon = Silicon::Initialized(silicon);
+        Ok(())
+    }
+
+    /// Tell FSP-S that PCI enumeration completed.
+    pub fn pci_enumerated(&mut self) -> Result<(), Error> {
+        match core::mem::replace(&mut self.silicon, Silicon::Off) {
+            Silicon::Initialized(silicon) => {
+                self.silicon = Silicon::PciEnumerated(silicon.pci_enumerated()?);
+                Ok(())
+            }
+            Silicon::Off | Silicon::PciEnumerated(_) => Err(Error::Phase),
+        }
+    }
+
+    /// Notify FSP-S ReadyToBoot and EndOfFirmware before jumping to a payload.
+    pub fn leave_firmware(&mut self) -> Result<(), Error> {
+        let Silicon::PciEnumerated(silicon) = core::mem::replace(&mut self.silicon, Silicon::Off)
+        else {
+            return Err(Error::Phase);
+        };
+        Ok(silicon.ready_to_boot()?.end_of_firmware()?)
+    }
 }
 
 impl<const FSP_REVISION: u32> MemoryDetector for AlderLake<FSP_REVISION> {
@@ -557,15 +687,40 @@ impl<const FSP_REVISION: u32> MemoryDetector for AlderLake<FSP_REVISION> {
             ram(0, LOW_MEM_END),
             ram(FIRST_MIB, u64::from(memory.low_end) - FIRST_MIB),
         ];
+        let tolud = self.tolud().unwrap_or(memory.low_end).max(memory.low_end);
+        let reserved = (tolud > memory.low_end).then(|| {
+            E820Entry::new(
+                u64::from(memory.low_end),
+                u64::from(tolud - memory.low_end),
+                E820Kind::Reserved,
+            )
+        });
+        let ecam = E820Entry::new(
+            u64::from(ECAM_BASE),
+            u64::from(ECAM_SIZE),
+            E820Kind::Reserved,
+        );
         let high = memory
             .high
             .iter()
             .map(|range| ram(range.start, range.size()));
         let mut count = 0;
-        for entry in low.into_iter().chain(high) {
+        for entry in low
+            .into_iter()
+            .chain(reserved)
+            .chain([ecam])
+            .chain(high)
+        {
             *entries.get_mut(count).ok_or(ServiceError::InvalidParam)? = entry;
             count += 1;
         }
+        // Cache all DRAM write-back; SMRRs cover TSEG separately.
+        let low_dram = (0, u64::from(tolud));
+        let high_dram = memory
+            .high
+            .iter()
+            .map(|range| (range.start, range.size()));
+        fstart_arch::x86::mtrr::set_ram_wb_ranges_from(core::iter::once(low_dram).chain(high_dram))?;
         Ok(count)
     }
 
@@ -588,14 +743,53 @@ impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION>
     fn options(&self) {}
     fn set_options(&mut self, _options: ()) {}
 
-    fn pci_root(&self) -> Result<fstart_pci::PciRoot, fstart_pci::PciEcamError> {
-        Err(fstart_pci::PciEcamError::ConfigError)
+    fn pci_root(&self) -> Result<PciRoot, PciEcamError> {
+        let mmio_base = u64::from(self.tolud().unwrap_or(0x8000_0000));
+        let mmio_end = u64::from(ECAM_BASE);
+        if mmio_base >= mmio_end {
+            return Err(PciEcamError::ConfigError);
+        }
+        let info = PciRootInfo {
+            segment: 0,
+            ecam_base: u64::from(ECAM_BASE),
+            bus_start: 0,
+            bus_end: 255,
+        };
+        let window = |range| PciResource {
+            role: PciRole::Window,
+            range,
+        };
+        PciRoot::new(
+            info,
+            [
+                // Keep below SMBus (0xefa0) and above ACPI (0x1800) / legacy ports.
+                window(PciWindow::io(0x2000, 0xc000)),
+                window(PciWindow::mmio(mmio_base, mmio_end - mmio_base)),
+                PciRole::Own.mmio(u64::from(ECAM_BASE), u64::from(ECAM_SIZE)),
+                PciRole::Forwarded.mmio(0xa_0000, 0x2_0000),
+                PciRole::Forwarded.mmio(crate::sunrise_point::early::SPI_BASE as u64, 0x1000),
+            ],
+        )
+    }
+
+    fn memory_handoff(&self) -> Option<u64> {
+        self.memory.as_ref().map(|memory| memory.hobs as u64)
+    }
+
+    unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
+        let address = usize::try_from(handoff).map_err(|_| ServiceError::InvalidParam)?;
+        // SAFETY: caller passes the HOB list address returned by FSP-M in bootblock.
+        unsafe { HobList::at(address) }
+            .map_err(|_| Error::NoMemoryMap)
+            .and_then(|hobs| self.publish(&hobs))
+            .map_err(|_| ServiceError::HardwareError)
     }
 
     fn new_from_config(config: &'static Config) -> Result<Self, ServiceError> {
         Ok(Self {
             config,
             memory: None,
+            silicon: Silicon::Off,
         })
     }
 

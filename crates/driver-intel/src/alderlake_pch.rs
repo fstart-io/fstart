@@ -201,6 +201,13 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
     }
 
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+        if self.pcr.is_none() {
+            // SAFETY: bootblock already enabled P2SB at PCR_BASE before ramstage
+            // entered (the window remains live even when P2SB is hidden).
+            let pcr =
+                unsafe { Pcr::at(PCR_BASE as usize) }.map_err(|_| ServiceError::InvalidParam)?;
+            self.pcr = Some(pcr);
+        }
         Ok(())
     }
 
