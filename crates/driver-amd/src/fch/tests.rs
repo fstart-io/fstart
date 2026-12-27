@@ -93,6 +93,19 @@ fn aoac_all_ones_is_not_ready_and_failed_programming_never_continues_waiting() {
 }
 
 #[test]
+fn lpc_setup_keeps_the_gating_the_sync_timeout_and_the_spi_bar_flags() {
+    let world = World::default();
+    world.set(Space::Lpc, 0, 4, 0x1022);
+    world.set(Space::Mmio, ACPI_MMIO + 0x3ec, 1, 0x30);
+    world.set(Space::Lpc, 0x48, 4, 0xdeadffef);
+    world.set(Space::Lpc, 0xa0, 4, 0x123456f7);
+    early::prepare_lpc(&world.fch()).unwrap();
+    assert_eq!(world.get(Space::Mmio, ACPI_MMIO + 0x3ec, 1), 0x31);
+    assert_eq!(world.get(Space::Lpc, 0x48, 4), 0xff80);
+    assert_eq!(world.get(Space::Lpc, 0xa0, 4), SPI_BASE | 0xf7);
+}
+
+#[test]
 fn abcfg_transactions_reset_index_after_read_and_write() {
     let world = World::default();
     world.set_indexed(alink::INDEX, 0xc000_0054, 0x1234_5678);

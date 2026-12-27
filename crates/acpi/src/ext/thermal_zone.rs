@@ -73,11 +73,12 @@ impl Aml for ThermalZone<'_> {
         }
 
         let content_len = name_bytes.len() + child_bytes.len();
-        let pkg_len = crate::encode_pkg_length(content_len);
+        let (pkg_len, width) = crate::aml_linker::package_length(content_len)
+            .expect("a thermal zone is smaller than 256 MiB");
 
         sink.byte(EXT_OP_PREFIX);
         sink.byte(THERMAL_ZONE_OP);
-        sink.vec(&pkg_len);
+        sink.vec(&pkg_len[..width]);
         sink.vec(&name_bytes);
         sink.vec(&child_bytes);
     }
