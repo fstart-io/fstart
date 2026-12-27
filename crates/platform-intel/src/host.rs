@@ -46,13 +46,14 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
         let log_level = selection.log_level.clone();
         let mut plan = resolve::<B>(selection, options.linux)?;
         if let Some(layout) = &options.layout {
-            if plan.slots.is_none() {
+            let layout = SlotLayoutKind::from_option(Some(layout))?;
+            if layout != SlotLayoutKind::Plain && plan.slots.is_none() {
                 return Err(PlanError::UnsupportedOption(format!(
                     "{} has no slot layouts yet",
                     B::Platform::NAME
                 )));
             }
-            plan.slots = Some(SlotLayoutKind::from_option(Some(layout))?);
+            plan.slots = plan.slots.map(|_| layout);
         }
         let mut plan = compilation_plan(plan)?;
         plan.options = self::options::<B>(log_level.as_deref())?;

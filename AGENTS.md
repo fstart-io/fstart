@@ -15,6 +15,12 @@ What it cannot know is the comment: name each register's offset and width (or it
 - When no suitable PAC or HAL is available, use tock-registers to define registers and per-register bitfields.
   This is not only for MMIO registers. For mailboxes or staged offset + data writes (common in Super I/O), implement the tock-registers access traits so the same register definitions and bitfields can be used.
 
+## Firmware slots (RO/A/B)
+- RO/A/B is one mechanism for every x86-64 board, Intel, AMD and QEMU. `docs/firmware-updates.md` is its design page.
+- A chipset supplies a flash driver and facts, a board supplies facts. Neither supplies flow: no slot selection, fallback, recovery or entry code in a platform or board, no `*-ab` board, slot binary or Cargo feature. If the shared flow does not fit a chipset, change the shared flow and rerun the others.
+- Continue from `master`. Do not start another branch or design for it.
+- `fbuild checks` resolves `layout=ro-a-b` for every x86-64 board. The boards without it are in `WITHOUT_SLOTS` (`tools/fbuild/src/checks.rs`). That list may only get shorter.
+
 ## Verifying a change
 - `cargo fbuild verify` before asking for review: formatting, Clippy, host tests and `fbuild checks`, as CI runs them.
 - `cargo fbuild verify full` when you touch `unsafe`, SMM, the FFS/loader path or anything with a Kani proof: it adds `fbuild miri` and `fbuild kani`.

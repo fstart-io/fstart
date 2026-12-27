@@ -754,9 +754,44 @@ fn check_no_ab_cargo_features(root: &Path) -> Result<(), String> {
     check_no_ab_cargo_features_from_metadata(root, &workspace_metadata(root)?)
 }
 
-/// Check that every board offering the `layout` option resolves identical
-/// compilation units and stage lists across `plain`, `ro-a`, and `ro-a-b`
-/// (and across any alternative `entry-mode`s its boot tests exercise).
+/// Why an x86-64 board does not have `--option layout=ro-a-b`.
+#[derive(Clone, Copy, Debug)]
+enum NoSlots {
+    /// Its flash, of at most 1 MiB, has no room for three copies of the firmware.
+    SmallFlash,
+    /// Its chipset does not use the shared flow yet: `docs/firmware-updates.md`
+    /// says what it has to supply.
+    Chipset,
+}
+
+/// The x86-64 boards without RO/A/B. **This list may only get shorter.** A new
+/// x86-64 board with enough flash has the layout from the start, and an entry
+/// that has become wrong fails the check.
+const WITHOUT_SLOTS: &[(&str, NoSlots)] = &[
+    ("asus-p5gc-mx", NoSlots::SmallFlash),
+    ("gigabyte-ga-945gcm-s2l", NoSlots::SmallFlash),
+    ("gigabyte-ga-d510ud", NoSlots::SmallFlash),
+    ("intel-d510mo", NoSlots::SmallFlash),
+    ("intel-d945gclf", NoSlots::SmallFlash),
+    ("foxconn-d41s", NoSlots::Chipset),
+    ("framework-lotus", NoSlots::Chipset),
+    ("gmktec-k11", NoSlots::Chipset),
+    ("google-peppy", NoSlots::Chipset),
+    ("lenovo-m900-tiny", NoSlots::Chipset),
+    ("lenovo-t400", NoSlots::Chipset),
+    ("lenovo-t480", NoSlots::Chipset),
+    ("lenovo-t61", NoSlots::Chipset),
+    ("lenovo-x200", NoSlots::Chipset),
+    ("lenovo-x201", NoSlots::Chipset),
+    ("lenovo-x220", NoSlots::Chipset),
+    ("lenovo-x61", NoSlots::Chipset),
+];
+
+/// Check that every x86-64 board resolves with every slot layout, apart from
+/// [`WITHOUT_SLOTS`], and that a board offering the `layout` option compiles the
+/// same units and stages for `plain`, `ro-a`, and `ro-a-b` (and across any
+/// alternative `entry-mode`s its boot tests exercise). So the usual build of a
+/// board also builds what its slots run.
 fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
     use fstart_image_build::plan::{BuildSelection, PlanError};
     use std::collections::BTreeMap;
@@ -775,15 +810,21 @@ fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
 
     let mut checked_boards = 0usize;
     let mut violations = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (_platform, platform_boards) in by_platform {
         for board in &platform_boards {
             let mut plain_sel = BuildSelection::default();
             plain_sel.set_option("layout", "plain");
             let plain = match crate::plan_executor::Resolved::try_load(root, board, plain_sel) {
                 Ok(resolved) => resolved,
-                // The platform's Options type does not declare `layout`: skip
-                // every remaining board on this platform.
-                Err(PlanError::UnknownOption(_)) => break,
+                // The platform's Options type does not declare `layout`: no
+                // board on it is an x86-64 one.
+                Err(PlanError::UnknownOption(_)) => {
+                    if board.arch.as_deref() == Some("x86_64") {
+                        violations.push(format!("{}: no layout option", board.board));
+                    }
+                    continue;
+                }
                 // The platform declares `layout`, but this board does not.
                 Err(PlanError::UnsupportedOption(_)) => continue,
                 Err(err) => {
@@ -795,6 +836,13 @@ fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
                 }
             };
             checked_boards += 1;
+            let without = (WITHOUT_SLOTS.iter())
+                .find(|(name, _)| *name == board.board)
+                .map(|(_, why)| *why);
+            seen.extend(without.map(|_| board.board.clone()));
+            if plain.plan.platform != fstart_core::Platform::X86_64 {
+                continue;
+            }
             // Collect entry modes exercised by this board's run recipe (plus default).
             let mut entry_modes: Vec<Option<String>> = vec![None];
             if let Some(run) = &plain.plan.run {
@@ -819,7 +867,15 @@ fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
                     }
                     let resolved = match crate::plan_executor::Resolved::try_load(root, board, sel)
                     {
+                        Ok(_) if layout == "ro-a-b" && without.is_some() => {
+                            violations.push(format!(
+                                "{}: has layout=ro-a-b now, remove it from WITHOUT_SLOTS",
+                                board.board
+                            ));
+                            continue;
+                        }
                         Ok(resolved) => resolved,
+                        Err(_) if layout != "plain" && without.is_some() => continue,
                         Err(err) => {
                             violations.push(format!(
                                 "{}: layout={layout} mode={:?} failed to resolve: {err}",
@@ -848,6 +904,11 @@ fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
         }
     }
 
+    for (name, why) in WITHOUT_SLOTS {
+        if !seen.contains(*name) {
+            violations.push(format!("{name}: no such board in WITHOUT_SLOTS ({why:?})"));
+        }
+    }
     if checked_boards == 0 {
         return Err("no board in workspace offered the layout option".to_owned());
     }
@@ -923,7 +984,7 @@ pub fn run(list: bool) -> Result<(), String> {
             Step::MmioSuppressions => "Check only MMIO accessors suppress the MMIO rule".to_owned(),
             Step::NoAbCargoFeatures => "Check workspace has no A/B Cargo features".to_owned(),
             Step::LayoutInvariantUnits => {
-                "Check layout option keeps compilation units identical".to_owned()
+                "Check every x86-64 board has the RO/A/B layout, from the same units".to_owned()
             }
             Step::Cargo(command) => show(command),
         };
@@ -1114,7 +1175,7 @@ testing-tool = "1"
     }
 
     #[test]
-    fn workspace_layout_option_keeps_units_identical() {
+    fn x86_64_boards_have_slots_of_the_same_units() {
         check_layout_invariant_units(&workspace_root()).unwrap();
     }
 
