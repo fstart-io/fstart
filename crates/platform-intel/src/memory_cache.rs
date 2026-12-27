@@ -330,7 +330,7 @@ pub const EXTENT_SIZE: u32 = 2 * BANK_SIZE;
 pub(crate) fn runtime_key<B: crate::IntelBoard>(
     northbridge: &<B::Platform as crate::IntelEarlyPlatform>::Northbridge,
     southbridge: &<B::Platform as crate::IntelEarlyPlatform>::Southbridge,
-    geometry: crate::layout::IntelBootLayout<'static>,
+    (base, size): (u64, usize),
 ) -> Result<[u8; 32], ServiceError> {
     use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
     let southbridge_identity = southbridge
@@ -339,7 +339,6 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
     let identity = northbridge
         .training_identity()
         .ok_or(ServiceError::NotSupported)?;
-    let (base, size) = geometry.firmware()?;
     let locator = unsafe {
         fstart_core::ffs::locator::LocatorRef::read_volatile(fstart_stage::locator_bytes())
     }
@@ -433,9 +432,7 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     store: &fstart_store::Store,
 ) -> Result<(), ServiceError> {
     use fstart_driver_intel::southbridge::spi::FlashExtent;
-    if !fstart_stage::ffs::mounted()
-        .is_some_and(|ffs| ffs.has_raw_region("mrc-cache", 0, EXTENT_SIZE, 0xff))
-    {
+    if !crate::boot::reserved_flash::<B>(geometry, "mrc-cache", 0, EXTENT_SIZE) {
         return Err(ServiceError::InvalidParam);
     }
     // The bootblock publishes a record only after training; a replayed boot
@@ -447,7 +444,7 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     // its data here. Borrow the DRAM payload; do not allocate another copy.
     let bytes = unsafe { store.bytes_mut(&pending) };
     let record = Record::parse(bytes)?;
-    if record.key != runtime_key::<B>(northbridge, southbridge, geometry)? {
+    if record.key != runtime_key::<B>(northbridge, southbridge, crate::boot::firmware(geometry)?)? {
         return Err(ServiceError::HardwareError);
     }
     let bios_offset = match B::FACTS.flash {

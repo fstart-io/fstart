@@ -41,6 +41,11 @@ pub trait IntelPlatform: 'static {
     /// The CPU loads microcode from an Intel FIT before the reset vector,
     /// instead of the bootblock's pre-CAR loader.
     const FIT: bool = false;
+    /// The bootblock is a prolog and a body that also runs from a slot, so the
+    /// board has the RO/A and RO/A/B layouts. Needs long mode, 24 KiB of
+    /// cache-as-RAM for the prolog, a [`Self::BOOTBLOCK_STACK`] of 20 KiB, and
+    /// the chipset's `slot_flash`.
+    const SLOTS: bool = false;
     /// DRAM addresses for postcar, ramstage, and the firmware store.
     const STAGE_WINDOWS: StageWindows = StageWindows::LEGACY;
     /// Whether this platform retains DRAM and locked SMRAM across a CPU-only

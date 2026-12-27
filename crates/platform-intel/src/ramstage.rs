@@ -273,16 +273,16 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             fstart_arch::x86::boot::halt()
         }
         let geometry = layout::IntelBootLayout::current(2).unwrap_or_else(halt);
-        let (firmware_base, firmware_size) = geometry.firmware().unwrap_or_else(halt);
         let northbridge = Nb::<B>::new_from_config(B::CONFIG.northbridge()).unwrap_or_else(halt);
         let mut southbridge =
             Sb::<B>::new_from_config(B::CONFIG.southbridge()).unwrap_or_else(halt);
         // S3 resume is bootblock policy transported through the postcar stash.
-        let resume = crate::boot::handoff(firmware_base, firmware_size)
+        let resume = crate::boot::handoff(geometry)
             .map(|stash| {
                 stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0
             })
             .unwrap_or_else(|_| B::Platform::reset_failed_postcar_resume());
+        let (firmware_base, firmware_size) = crate::boot::firmware(geometry).unwrap_or_else(halt);
         let store = crate::store::open(geometry).unwrap_or_else(|e| {
             if resume {
                 B::Platform::reset_failed_postcar_resume();
@@ -323,7 +323,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         // by the bounded directory reference, its verified bytes kept in RAM.
         // Drivers use the published verified asset service, not a new signature.
         rs.phase(fstart_timestamp::id::IMPORT_BOOT_CONTEXT, |_| {
-            mount_intel_ffs(firmware_base, firmware_size)
+            mount_intel_ffs(geometry)
         });
         rs.phase(fstart_timestamp::id::PRE_BUS_SCAN, |rs| {
             rs.northbridge.pre_console_init()?;
@@ -1106,7 +1106,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 cmos: Some(crate::options::store()),
             });
             if let Some(relative_offset) = B::FACTS.varstore_offset() {
-                if let Some(storage) = open_variable_storage::<B>(relative_offset) {
+                if let Some(storage) = open_variable_storage::<B>(self.geometry, relative_offset) {
                     use spin::mutex::{SpinMutex, SpinMutexGuard};
                     // Taken for good: CrabEFI takes exclusive ownership of the
                     // bounded variable store extent.
@@ -1143,6 +1143,7 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
 
 #[cfg(feature = "payload-uefi-basic")]
 fn open_variable_storage<B: IntelBoard>(
+    geometry: layout::IntelBootLayout<'static>,
     relative_offset: u32,
 ) -> Option<
     fstart_payload::crabefi::settings::FlashStorage<
@@ -1151,9 +1152,7 @@ fn open_variable_storage<B: IntelBoard>(
 > {
     use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
     let size = crate::facts::VARSTORE_SIZE;
-    if !fstart_stage::ffs::mounted()
-        .is_some_and(|ffs| ffs.has_raw_region("varstore", relative_offset, size, 0xff))
-    {
+    if !crate::boot::reserved_flash::<B>(geometry, "varstore", relative_offset, size) {
         fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
         return None;
     }

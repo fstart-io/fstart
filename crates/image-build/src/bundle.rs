@@ -353,7 +353,9 @@ impl Bundle {
         if let Some(vendor) = supplied.intel_flash {
             let layout = self.intel_layout()?;
             let name = format!("{}-{}m.pflash", manifest.board, layout.size() >> 20);
-            let partial = outputs.get(&name).ok_or("no assembled Intel flash image")?;
+            let partial = (outputs.get(&name))
+                .or_else(|| outputs.get(&format!("{}.rom", manifest.board)))
+                .ok_or("no assembled Intel flash image")?;
             let (full, regions) = crate::intel_flash::compose(&layout, vendor, partial)?;
             outputs.insert(format!("{}-full.rom", manifest.board), full);
             intel_flash = Some(IntelImport {

@@ -227,6 +227,9 @@ impl crate::IntelPlatform for Baytrail {
     /// coreboot's DCACHE_RAM_BASE with its CAR and MRC areas combined.
     const CAR_BASE: u64 = 0xfe00_0000;
     const CAR_SIZE: u64 = 0x1_0000;
+    const SLOTS: bool = true;
+    /// The choice of a slot checks signatures: 20 KiB in the worst case.
+    const BOOTBLOCK_STACK: u64 = 0x5800;
     const RETAINING_WARM_RESET: bool = true;
     const RAMSTAGE_COMPRESSION: fstart_core::Compression = fstart_core::Compression::Lzma;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-37-08", "06-37-09"];
@@ -269,6 +272,14 @@ mod stage {
                 { fstart_driver_intel::baytrail::raminit::CACHE_BYTES },
             > = crate::memory_cache::TrainingWorkspace::new();
             WORK.take()
+        }
+
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        unsafe fn slot_flash(
+            extent: fstart_driver_intel::southbridge::spi::FlashExtent,
+        ) -> Result<crate::SlotFlash, fstart_core::services::ServiceError> {
+            // SAFETY: the caller's contract.
+            unsafe { crate::SlotFlash::new(extent) }
         }
 
         #[cfg(feature = "bundle")]

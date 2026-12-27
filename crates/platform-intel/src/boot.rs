@@ -48,24 +48,50 @@ pub(crate) fn bootstrap_window(
 /// The stash remains reserved through mainstage import. Its provenance comes
 /// from the predecessor, not from validation of its magic/version fields.
 pub(crate) fn handoff(
-    image_base: u64,
-    image_size: usize,
+    geometry: IntelBootLayout<'static>,
 ) -> Result<&'static fstart_arch::x86::boot::car_teardown::PostcarMtrrStash, ServiceError> {
     use fstart_arch::x86::boot::car_teardown::{POSTCAR_STASH_ADDR, PostcarMtrrStash};
     // SAFETY: Intel's fixed flow reserves this low-DRAM page across CAR teardown.
     let stash = unsafe { &*(POSTCAR_STASH_ADDR as *const PostcarMtrrStash) };
+    let bios = geometry.region(RegionKind::Firmware)?;
     if !stash.valid_header()
-        || stash.image_base != image_base
-        || stash.image_size != image_size as u64
+        || stash.image_base < bios.base
+        || Some(stash.image_base + stash.image_size) > bios.end()
     {
         return Err(ServiceError::InvalidParam);
     }
     let locator = fstart_core::ffs::locator::LocatorBlock::parse(&stash.locator)
         .ok_or(ServiceError::InvalidParam)?;
-    if locator.image_offset != 0 || !locator.media().validate(image_size as u64) {
+    if locator.image_offset != 0 || !locator.media().validate(stash.image_size) {
         return Err(ServiceError::InvalidParam);
     }
     Ok(stash)
+}
+
+/// The FFS this boot runs from: base and size.
+pub(crate) fn firmware(geometry: IntelBootLayout<'static>) -> Result<(u64, usize), ServiceError> {
+    let stash = handoff(geometry)?;
+    Ok((stash.image_base, stash.image_size as usize))
+}
+
+/// Whether the `size` bytes at `offset` of the BIOS region are reserved for
+/// `name`: by the directory of an FFS that has all of the region, or because the
+/// FFS that boots, and with it the slots, starts above them.
+#[cfg(feature = "bundle")]
+pub(crate) fn reserved_flash<B: crate::IntelBoard>(
+    geometry: IntelBootLayout<'static>,
+    name: &str,
+    offset: u32,
+    size: u32,
+) -> bool {
+    use crate::IntelPlatform;
+    if !B::Platform::SLOTS {
+        return fstart_stage::ffs::mounted()
+            .is_some_and(|ffs| ffs.has_raw_region(name, offset, size, 0xff));
+    }
+    let end = u64::from(offset) + u64::from(size);
+    matches!((geometry.firmware(), firmware(geometry)),
+        (Ok((bios, _)), Ok((ffs, _))) if bios + end <= ffs)
 }
 
 /// Load a bootstrap stage into `window` through the S3 stage cache
@@ -122,10 +148,11 @@ pub(crate) fn load_stage_with_cache(
 }
 
 #[cfg(feature = "bundle")]
-pub(crate) fn mount_intel_ffs(image_base: u64, image_size: usize) -> Result<(), ServiceError> {
+pub(crate) fn mount_intel_ffs(geometry: IntelBootLayout<'static>) -> Result<(), ServiceError> {
     use fstart_core::services::boot_media::MemoryMapped;
     use fstart_ffs::root::DirectoryRef;
-    let stash = handoff(image_base, image_size)?;
+    let stash = handoff(geometry)?;
+    let (image_base, image_size) = firmware(geometry)?;
     let descriptor =
         BootstrapDescriptor::parse(&stash.descriptor).map_err(|_| ServiceError::InvalidParam)?;
     if descriptor.role != BootstrapRole::Mainstage {
