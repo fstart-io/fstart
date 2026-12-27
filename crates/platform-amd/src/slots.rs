@@ -14,6 +14,7 @@
 //! reach them, gives the OS the reset that keeps the RAM, and the payload the
 //! update writer, which locks the flash.
 
+use crate::board::OsReset;
 use crate::layout::{Layout, Region, SlotRam};
 use fstart_amdfw_format::anchor::{ANCHOR_SIZE, FlashAnchor};
 use fstart_arch::x86::{boot::prolog, psp_reset};
@@ -64,6 +65,7 @@ pub struct Update {
     extent: Extent,
     stage: StageContract,
     ram: SlotRam,
+    reset: OsReset,
 }
 
 /// The anchor of this boot: this image's own, or the one RO passed on.
@@ -88,8 +90,8 @@ pub(crate) fn anchor(layout: &Layout) -> Result<FlashAnchor, &'static str> {
 
 /// What this boot runs from, or `None` on a flash without slots. RO does not
 /// return if a slot boots. `rom` shows the flash from offset 0, if a window
-/// does. `ro_ffs` is RO's FFS in the CPU view. `lock`: the SoC can lock its
-/// flash, and its CPU-only reset keeps the RAM.
+/// does. `ro_ffs` is RO's FFS in the CPU view. `reset`: the board has updates,
+/// with this reset for the OS ([`crate::board::Facts::updates`]).
 pub(crate) fn resolve(
     label: &str,
     anchor: &FlashAnchor,
@@ -97,7 +99,7 @@ pub(crate) fn resolve(
     rom: Option<Region>,
     timer: Tsc,
     ro_ffs: Region,
-    lock: bool,
+    reset: Option<OsReset>,
 ) -> Result<Option<Booted>, &'static str> {
     let (count, state) = (anchor.slot_count.get(), anchor.slot_state.get());
     if count == 0 {
@@ -232,13 +234,16 @@ pub(crate) fn resolve(
     Ok(Some(Booted {
         region,
         ffs_offset,
-        update: (cfg!(feature = "payload-uefi") && lock).then_some(Update {
-            region,
-            ffs_offset,
-            extent,
-            stage,
-            ram,
-        }),
+        update: reset
+            .filter(|_| cfg!(feature = "payload-uefi"))
+            .map(|reset| Update {
+                region,
+                ffs_offset,
+                extent,
+                stage,
+                ram,
+                reset,
+            }),
     }))
 }
 
@@ -279,15 +284,33 @@ impl Booted {
 
 impl Update {
     /// The page of the request to the SMM handler to write the settings
-    /// (`crate::smm::store`): reserved, identity-mapped RAM.
-    pub(crate) fn store_request(&self) -> u64 {
-        self.ram.store_request().base
+    /// (`crate::smm::store`): reserved, identity-mapped RAM. `None` if the
+    /// OS's reset ends the lock: the boot after it writes them itself.
+    pub(crate) fn store_request(&self) -> Option<u64> {
+        matches!(self.reset, OsReset::KeepsLock).then(|| self.ram.store_request().base)
+    }
+
+    /// The OS's reset, for the FADT.
+    #[cfg(feature = "payload-uefi")]
+    pub(crate) fn reset_reg(&self) -> fstart_acpi::platform::ResetReg {
+        fstart_acpi::platform::ResetReg::Io {
+            port: fstart_payload::OsReset::PORT,
+            value: self.payload_reset(false).value(),
+        }
+    }
+
+    #[cfg(feature = "payload-uefi")]
+    const fn payload_reset(&self, locked: bool) -> fstart_payload::OsReset {
+        match self.reset {
+            OsReset::EndsLock => fstart_payload::OsReset::EndsLock,
+            OsReset::KeepsLock => fstart_payload::OsReset::KeepsLock { locked },
+        }
     }
 
     /// Give the payload the update writer. It locks the whole part before
-    /// external code runs; `crate::smm::store` still writes the settings.
-    /// The OS's reset starts the running slot again, and the writer ends
-    /// that boot with a full reset once the variables are stored.
+    /// external code runs. If the OS's reset keeps the lock, that reset starts
+    /// the running slot again, `crate::smm::store` writes the settings, and
+    /// the writer ends that boot with a full reset.
     #[cfg(feature = "payload-uefi")]
     pub(crate) fn hand_off(
         &self,
@@ -295,9 +318,11 @@ impl Update {
         timer: Tsc,
         handoff: &mut fstart_payload::Handoff<'_>,
     ) -> Result<(), &'static str> {
-        // SAFETY: the page the layout reserves for this.
-        let request = unsafe { crate::smm::store::request(self.store_request()) };
-        crate::smm::store::open(request, timer);
+        if let Some(request) = self.store_request() {
+            // SAFETY: the page the layout reserves for this.
+            let request = unsafe { crate::smm::store::request(request) };
+            crate::smm::store::open(request, timer);
+        }
         let fch = crate::silicon::hw::primary_fch(timer);
         let locked = fstart_driver_amd::fch::spi::writes_locked(&fch);
         let ffs = self.region.ffs;
@@ -324,7 +349,7 @@ impl Update {
                 fstart_log::info!("{}: flash locked", soc);
                 Ok(())
             },
-            reset: fstart_payload::OsReset::KeepsLock { locked },
+            reset: self.payload_reset(locked),
         }
         .hand_off(
             &self.region,

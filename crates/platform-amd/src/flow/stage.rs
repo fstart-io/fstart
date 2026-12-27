@@ -150,6 +150,7 @@ impl<S: Soc> Early<S> {
             ffs,
             nvram,
             options,
+            update,
             flow,
         } = S::map(&mut hw, &mut soc_config, &board, &msr, clock)
             .unwrap_or_else(|what| fail::<S>(what));
@@ -172,6 +173,7 @@ impl<S: Soc> Early<S> {
                 ffs,
                 nvram,
                 options,
+                update,
                 flow,
             },
             phase: Console,
@@ -199,6 +201,8 @@ struct Machine<S: Soc> {
     nvram: Option<&'static [u8]>,
     /// The outcome of every option knob resolved so far.
     options: fstart_options::Report,
+    /// The slots to update ([`Mapped::update`]).
+    update: Option<crate::slots::Update>,
     /// What the SoC's flow services keep between the phases.
     flow: S::Flow,
 }
@@ -584,7 +588,8 @@ impl<S: Soc> Stage<S, Ready<S>> {
         let acpi = board(&silicon.state);
         #[cfg(feature = "payload-uefi")]
         let acpi = crate::acpi::Board {
-            reset_reg: (S::update(&machine.flow).map(|_| super::OS_RESET)).or(acpi.reset_reg),
+            reset_reg: (machine.update.as_ref().map(crate::slots::Update::reset_reg))
+                .or(acpi.reset_reg),
             ..acpi
         };
         let smbios = crate::acpi::SmbiosIdentity {
@@ -635,7 +640,10 @@ impl<S: Soc> Stage<S, Published<S>> {
         }
         use fstart_arch::x86::mp::Park;
         // Writing the settings of a locked flash takes every CPU in SMM.
-        let park = S::update(&machine.flow).map_or(Park::WaitForSipi, |_| Park::Halted);
+        let park = machine
+            .update
+            .as_ref()
+            .map_or(Park::WaitForSipi, |_| Park::Halted);
         if !fstart_arch::x86::mp::park_aps_for_payload(park) {
             fail::<S>("parking the APs");
         }
@@ -669,7 +677,7 @@ impl<S: Soc> Stage<S, Published<S>> {
         #[cfg(feature = "payload-uefi")]
         let mut handoff = handoff;
         #[cfg(feature = "payload-uefi")]
-        if let Some(update) = S::update(&machine.flow)
+        if let Some(update) = &machine.update
             && let Err(what) = update.hand_off(S::NAME, ctx.clock, &mut handoff)
         {
             fail::<S>(what);

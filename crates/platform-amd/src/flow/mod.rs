@@ -49,15 +49,7 @@ use fstart_driver_amd::apob::Apob;
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 pub type Peripherals = alloc::vec::Vec<fstart_payload::crabefi::peripheral::Peripheral>;
 
-/// The CPU-only reset (CF9h = 4). It keeps the variables the OS left in RAM,
-/// which a full reset clears. Here for the FADT.
-#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
-const OS_RESET: fstart_acpi::platform::ResetReg = fstart_acpi::platform::ResetReg::Io {
-    port: 0xcf9,
-    value: 0x04,
-};
-
-/// [`OS_RESET`] for the runtime service.
+/// Rome's CPU-only reset (CF9h = 4) for the runtime service of a plain flash.
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) const RUNTIME_RESET: fstart_payload::crabefi::RuntimeResetConfig =
     fstart_payload::crabefi::RuntimeResetConfig {
@@ -88,6 +80,10 @@ pub struct Mapped<S: Soc> {
     pub nvram: Option<&'static [u8]>,
     /// The outcome of every option knob the SoC resolved.
     pub options: fstart_options::Report,
+    /// The slots to update, if this boot locks the flash. This alone decides
+    /// on the update writer with its lock, the APs' park and the OS's reset.
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    pub update: Option<crate::slots::Update>,
     pub flow: S::Flow,
 }
 
@@ -181,14 +177,6 @@ pub trait Soc: Init {
         _pci: &fstart_pci::PciEcam,
     ) -> Result<(), fstart_core::services::ServiceError> {
         Ok(())
-    }
-
-    /// The slots to update, if [`crate::slots::resolve`] found that this boot
-    /// locks the flash. This alone decides on the update writer with its lock,
-    /// halted APs, and the OS's reset.
-    #[cfg(all(feature = "bundle", target_os = "none"))]
-    fn update(_flow: &Self::Flow) -> Option<&crate::slots::Update> {
-        None
     }
 
     /// The board's devices for CrabEFI to drive, after the buses are set up.

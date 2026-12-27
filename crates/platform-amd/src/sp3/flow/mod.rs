@@ -110,7 +110,7 @@ pub(crate) fn flash(
     fch: &PrimaryFch,
     generation: Generation,
     timer: fstart_driver_amd::ccx::tsc::Tsc,
-    lock: bool,
+    reset: Option<crate::board::OsReset>,
 ) -> Flash {
     let anchor = slots::anchor(&LAYOUT).unwrap_or_else(|what| fail(what));
     let page = rom3::rom_page(fch);
@@ -160,7 +160,7 @@ pub(crate) fn flash(
     let mut slot_root = None;
     // ROM2 shows the slots if it shows the lower half.
     let rom = (page == 0).then_some(layout::ROM2);
-    let booted = slots::resolve("sp3 ro", &anchor, &LAYOUT, rom, timer, ffs, lock)
+    let booted = slots::resolve("sp3 ro", &anchor, &LAYOUT, rom, timer, ffs, reset)
         .unwrap_or_else(|what| fail(what));
     if let Some(booted) = &booted {
         fstart_log::info!("sp3: running from {}", booted.region.label());

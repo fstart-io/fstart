@@ -203,10 +203,14 @@ mod handler {
     }
 
     impl<B: Board> Handler<'_, B> {
-        const UPDATES_SLOTS: bool = {
+        /// A constant, so that other boards' handlers have no writer.
+        const WRITES_STORE: bool = {
             let (mut any, mut i) = (false, 0);
-            while i < B::SOCS.len() {
-                any |= B::SOCS[i].updates_slots();
+            while i < B::UPDATES.len() {
+                any |= matches!(
+                    B::UPDATES[i].os_reset(),
+                    Some(crate::board::OsReset::KeepsLock)
+                );
                 i += 1;
             }
             any
@@ -223,7 +227,7 @@ mod handler {
                 }
                 sw::PSP_SMM_INFO => smm_info(config, timer, self.policy.memory_einj),
                 sw::STORE => {
-                    if Self::UPDATES_SLOTS
+                    if Self::WRITES_STORE
                         && let Some(store) = &config.soc.store
                     {
                         // SAFETY: the installer's, in locked SMRAM.

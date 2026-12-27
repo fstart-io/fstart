@@ -30,6 +30,13 @@ pub enum SocId {
     Vermeer,
 }
 
+/// What the reset that keeps the RAM does to the flash lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsReset {
+    EndsLock,
+    KeepsLock,
+}
+
 impl SocId {
     /// The name of the SoC's firmware tables
     /// (`[package.metadata.fstart.amd.<name>]`) and of its log prefix.
@@ -49,11 +56,14 @@ impl SocId {
         }
     }
 
-    /// Whether a flash with slots gets updates from the OS and a lock. Only
-    /// Rome's reset keeps the RAM, and only its lock is tested. A constant, so
-    /// that the stage and the SMM handler of other boards have no code for it.
-    pub const fn updates_slots(self) -> bool {
-        matches!(self, Self::Rome)
+    /// What the reset keeps that a flash with slots gives the OS, if one was
+    /// measured that keeps the RAM, where a capsule request waits.
+    pub const fn os_reset(self) -> Option<OsReset> {
+        match self {
+            Self::Picasso | Self::Turin => Some(OsReset::EndsLock),
+            Self::Rome => Some(OsReset::KeepsLock),
+            _ => None,
+        }
     }
 
     /// The SoC is in the SP3 socket (one flash half per SoC).
@@ -158,6 +168,10 @@ pub trait Board: 'static {
     /// Publish CPPC to the OS with the native (FFH) `_CPC` of every thread
     /// (`amd_pstate`), as the vendor's setup option does.
     const NATIVE_CPPC: bool = false;
+    /// The SoCs whose flash lock and updates from the OS were measured on this
+    /// board. A slot layout on another one boots its slots, but has no
+    /// updater and leaves the flash unlocked.
+    const UPDATES: &'static [SocId] = &[];
     /// Logical CPU ceiling over every SoC the board carries (all sockets):
     /// sizes the AP stacks and the SMM image.
     const MAX_CPUS: u16;
@@ -233,6 +247,7 @@ pub struct Facts {
     pub discrete_tpm: bool,
     pub native_cppc: bool,
     sp5_half: fn(SocId) -> Option<crate::sp5::Half>,
+    updates: &'static [SocId],
     pub bmc_sx_notify: Option<crate::smm::SleepNotify>,
     pub ras: crate::smm::ras::Policy,
     pub bmc_event: Option<BmcEvent>,
@@ -247,11 +262,18 @@ impl Facts {
             discrete_tpm: B::DISCRETE_TPM,
             native_cppc: B::NATIVE_CPPC,
             sp5_half: sp5_half::<B>,
+            updates: B::UPDATES,
             bmc_sx_notify: B::BMC_SX_NOTIFY,
             ras: B::RAS,
             bmc_event: B::BMC_EVENT,
             acpi_board: B::acpi_board,
         }
+    }
+
+    /// The reset a flash with slots gives the OS on `soc`, if this board has
+    /// updates on it ([`Board::UPDATES`]).
+    pub fn updates(&self, soc: SocId) -> Option<OsReset> {
+        self.updates.contains(&soc).then(|| soc.os_reset())?
     }
 
     /// Where the board's paired SP5 flash puts `soc`'s reset image and

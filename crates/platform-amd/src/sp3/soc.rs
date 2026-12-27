@@ -78,8 +78,6 @@ pub trait Socket:
 pub trait Steps: Sized + 'static + Send + Sync + fstart_driver_amd::ccx::microcode::Family {
     /// The log prefix.
     const NAME: &'static str;
-    /// [`crate::board::SocId::updates_slots`].
-    const UPDATES_SLOTS: bool = false;
     /// The Data Fabric layout.
     type Fabric: Version;
     /// The per-die silicon handles the steps hand on.
@@ -166,7 +164,9 @@ pub struct Flow {
     /// The FFS's flash offset, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
     ffs_offset: u32,
-    pub(crate) update: Option<crate::slots::Update>,
+    /// Where the SMM handler gets its requests to write the settings store
+    /// (`crate::smm::store`), if this boot locks the flash.
+    store_request: Option<u64>,
     tseg: Region,
     /// The size of the flash part.
     rom_size: u32,
@@ -372,7 +372,12 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow> + Steps>(
         nvram,
         slot_root,
         update,
-    } = parts::flash(&hw.fch, generation, hw.timer, S::UPDATES_SLOTS);
+    } = parts::flash(
+        &hw.fch,
+        generation,
+        hw.timer,
+        board.updates(generation.soc()),
+    );
     let (apob, apob_span) = parts::read_apob(flash, generation);
     // The console level first, then the policy overrides, before the
     // first step that reads the policy after the FCH reset tasks (the
@@ -422,6 +427,9 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow> + Steps>(
     step(0x48, "boot media");
     crate::media::mount(e820.entries(), &layout::LAYOUT, ffs).map_err(|error| error.step())?;
 
+    let store_request = update
+        .as_ref()
+        .and_then(crate::slots::Update::store_request);
     Ok(Mapped {
         top_mem: tops.tom,
         top_mem2: tops.tom2,
@@ -431,12 +439,13 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow> + Steps>(
         ffs: ffs.base..ffs.end(),
         nvram,
         options,
+        update,
         flow: Flow {
             #[cfg(feature = "payload-uefi")]
             ffs,
             #[cfg(feature = "payload-uefi")]
             ffs_offset,
-            update,
+            store_request,
             tseg,
             rom_size,
         },
@@ -487,8 +496,8 @@ pub(crate) fn install_smm<F>(
             usb_buses,
             usb_bus_count,
             generation,
-            store: (flow.update.as_ref()).map(|update| crate::smm::SettingsStore {
-                request: update.store_request(),
+            store: flow.store_request.map(|request| crate::smm::SettingsStore {
+                request,
                 extent: layout::NVRAM.extent(),
             }),
         },
@@ -557,7 +566,6 @@ pub(crate) fn launch<F>(
     mut handoff: fstart_payload::Handoff<'_>,
     state: &State<F>,
     flow: &Flow,
-    update: Option<&crate::slots::Update>,
     options: &fstart_options::Report,
 ) -> ! {
     step(0x90, "payload");
@@ -568,7 +576,7 @@ pub(crate) fn launch<F>(
     {
         crate::options::hand_off(
             &mut handoff,
-            parts::options::storage(&view, update),
+            parts::options::storage(&view, flow.store_request),
             Some(layout::DEFERRED_BUFFER),
             options,
         );
@@ -814,14 +822,6 @@ macro_rules! flow_soc {
                 )
             }
 
-            fn update(flow: &crate::sp3::soc::Flow) -> Option<&crate::slots::Update> {
-                if <Self as crate::sp3::soc::Steps>::UPDATES_SLOTS {
-                    flow.update.as_ref()
-                } else {
-                    None
-                }
-            }
-
             fn launch(
                 handoff: fstart_payload::Handoff<'_>,
                 _: &crate::flow::Ctx<'_, Self>,
@@ -829,7 +829,7 @@ macro_rules! flow_soc {
                 flow: &crate::sp3::soc::Flow,
                 options: &fstart_options::Report,
             ) -> ! {
-                crate::sp3::soc::launch(handoff, state, flow, Self::update(flow), options)
+                crate::sp3::soc::launch(handoff, state, flow, options)
             }
         }
 

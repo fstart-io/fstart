@@ -9,10 +9,7 @@ use super::Ctx;
 /// form for its menu. The store is writable only if the SPI100 command
 /// engine reads the FFS as the ROM window shows it.
 #[cfg(feature = "payload-uefi")]
-pub(crate) fn storage(
-    ctx: &Ctx<'_>,
-    update: Option<&crate::slots::Update>,
-) -> Option<crate::options::Storage> {
+pub(crate) fn storage(ctx: &Ctx<'_>, request: Option<u64>) -> Option<crate::options::Storage> {
     let probe = super::flash_slice(ctx.ffs.base, 64);
     // SAFETY: the FCH decodes SPI100 at its fixed base (FCH reset tasks);
     // the payload launcher is the only user of the command engine, and the
@@ -24,7 +21,7 @@ pub(crate) fn storage(
             crate::sp3::layout::NVRAM.extent(),
             ctx.ffs_offset,
             probe,
-            update.map(|update| update.store_request()),
+            request,
         )
     }
 }

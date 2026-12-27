@@ -894,6 +894,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             ffs: ffs.base..ffs.end(),
             nvram,
             options,
+            update: None,
             flow: (),
         })
     }

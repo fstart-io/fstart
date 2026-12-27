@@ -943,6 +943,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
             ffs: ffs.base..ffs.end(),
             nvram: None,
             options: fstart_options::Report::new(),
+            update: None,
             flow: (),
         })
     }
