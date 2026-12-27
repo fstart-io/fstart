@@ -428,6 +428,7 @@ impl Raminit {
                     write_dram32(PATTERN_BASE + offset + i * step + j * 4, val);
                 }
             }
+            sfence();
         } else {
             for (i, row) in tables::PATTERN.iter().enumerate() {
                 for (j, &val) in row.iter().enumerate() {
@@ -544,7 +545,11 @@ impl Raminit {
                 .modify(SCHED_CBIT::DIS_REFRESH::CLEAR);
             let _ = self.mch.mc[ch].status.get();
             self.io.wait(ch);
-            self.io.zqcs(ch, 0, 4, 101, 31);
+            // Use the first populated rank on this channel (not always rank 0).
+            let rank = (0..NUM_SLOTRANKS)
+                .find(|&r| self.c.rankmap[ch] & (1 << r) != 0)
+                .unwrap_or(0) as u32;
+            self.io.zqcs(ch, rank, 4, 101, 31);
             self.io.run_once_and_wait(ch);
         }
         self.toggle_io_reset();
@@ -883,11 +888,19 @@ impl Raminit {
                     let c = self.c;
                     self.io.data_write(&c, ch, rank as u32);
                     self.io.run_once_and_wait(ch);
+                    let mut err_mask = 0u32;
                     for lane in 0..self.c.lanes {
-                        let _ = self.mch.mc[ch].error_count[lane].get();
+                        if self.mch.mc[ch].error_count[lane].get() != 0 {
+                            err_mask |= 1 << lane;
+                        }
                     }
-                    // coreboot reads this Ivy Bridge register on both CPUs.
-                    raw[read_pi as usize] = self.mch.mc[ch].byte_serror_c.get();
+                    // 018s MRC_ReadAggressiveTraining.c:809-815: SNB uses per-lane
+                    // error_count; IVB provides byte_serror_c.
+                    raw[read_pi as usize] = if self.c.cpu().is_ivy() {
+                        self.mch.mc[ch].byte_serror_c.get()
+                    } else {
+                        err_mask
+                    };
                 }
                 for lane in 0..self.c.lanes {
                     let mut stats = [0u32; words(LEN)];
@@ -905,6 +918,7 @@ impl Raminit {
                             rank,
                             lane
                         );
+                        self.mch.train[ch].training_mod.set(0);
                         return Self::err(ch);
                     }
                 }
@@ -919,16 +933,19 @@ impl Raminit {
     pub(super) fn aggressive_read_training(&mut self) -> TrainResult {
         let mut falling = [[[0i32; NUM_LANES]; NUM_SLOTRANKS]; NUM_CHANNELS];
         let mut rising = falling;
-        let dc_mask = &self.mch.mc[BROADCAST].iosav_dc_mask;
-        dc_mask.set(3 << 8);
-        for (ch, rank) in self.c.all_ranks() {
-            self.find_agrsv_read_margin(ch, rank, &mut falling[ch][rank])?;
-        }
-        dc_mask.set(2 << 8);
-        for (ch, rank) in self.c.all_ranks() {
-            self.find_agrsv_read_margin(ch, rank, &mut rising[ch][rank])?;
-        }
-        dc_mask.set(0);
+        let res = (|| {
+            self.mch.mc[BROADCAST].iosav_dc_mask.set(3 << 8);
+            for (ch, rank) in self.c.all_ranks() {
+                self.find_agrsv_read_margin(ch, rank, &mut falling[ch][rank])?;
+            }
+            self.mch.mc[BROADCAST].iosav_dc_mask.set(2 << 8);
+            for (ch, rank) in self.c.all_ranks() {
+                self.find_agrsv_read_margin(ch, rank, &mut rising[ch][rank])?;
+            }
+            Ok(())
+        })();
+        self.mch.mc[BROADCAST].iosav_dc_mask.set(0);
+        res?;
         for (ch, rank) in self.c.all_ranks() {
             for lane in 0..self.c.lanes {
                 let l = &mut self.c.timings[ch][rank].lanes[lane];
@@ -969,13 +986,21 @@ impl Raminit {
         if iosav_opt {
             self.mch.mc[BROADCAST].mcmnts_spare.set(1);
         }
+        let cleanup_write = |this: &Self| {
+            for reset_ch in 0..NUM_CHANNELS {
+                this.set_write_vref(reset_ch, 0);
+            }
+            if iosav_opt {
+                this.mch.mc[BROADCAST].mcmnts_spare.set(0);
+            }
+        };
         for (i, &vref) in WR_VREF_OFFSETS.iter().enumerate() {
             for ch in self.c.populated_channels() {
                 self.set_write_vref(ch, vref);
                 for pat in 0..NUM_PATTERNS {
                     for rank in self.c.populated_ranks(ch) {
                         let mut stats = [0u32; words(LEN)];
-                        let mut raw = [0u8; LEN];
+                        let mut raw = [0u16; LEN];
                         // Make sure run.start < run.end.
                         set_bit(&mut stats, MAX_TX_DQ as usize, true);
                         self.fill_pattern5(ch, pat);
@@ -988,7 +1013,7 @@ impl Raminit {
                             let c = self.c;
                             self.io.aggressive_write_read(&c, ch, rank as u32);
                             self.io.run_once_and_wait(ch);
-                            raw[tx_dq as usize] = self.mch.mc[ch].byte_serror_c.get() as u8;
+                            raw[tx_dq as usize] = self.mch.mc[ch].byte_serror_c.get() as u16;
                         }
                         for lane in 0..self.c.lanes {
                             for tx_dq in 0..MAX_TX_DQ as usize {
@@ -1002,23 +1027,29 @@ impl Raminit {
                                     rank,
                                     lane
                                 );
+                                cleanup_write(self);
                                 return Self::err(ch);
                             }
                             let lo = &mut lower[ch][rank][lane];
                             *lo = (run.start + self.c.tx_dq_offset[i]).max(*lo);
                             let hi = &mut upper[ch][rank][lane];
                             *hi = (run.end - self.c.tx_dq_offset[i]).min(*hi);
+                            if *lo > *hi {
+                                fstart_log::error!(
+                                    "sandybridge: aggressive write window collapsed {} {} {}",
+                                    ch,
+                                    rank,
+                                    lane
+                                );
+                                cleanup_write(self);
+                                return Self::err(ch);
+                            }
                         }
                     }
                 }
             }
         }
-        for ch in 0..NUM_CHANNELS {
-            self.set_write_vref(ch, 0);
-        }
-        if iosav_opt {
-            self.mch.mc[BROADCAST].mcmnts_spare.set(0);
-        }
+        cleanup_write(self);
         for (ch, rank) in self.c.all_ranks() {
             for lane in 0..self.c.lanes {
                 self.c.timings[ch][rank].lanes[lane].tx_dq =

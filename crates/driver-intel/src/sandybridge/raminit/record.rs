@@ -194,6 +194,13 @@ impl TrainingRecord {
             fstart_log::info!("sandybridge: stored timings CRC16 mismatch");
             return None;
         }
+        if super::Raminit::encode_mr0_wr(u32::from(record.t_wr)).is_none() {
+            fstart_log::info!(
+                "sandybridge: stored timings have invalid tWR {}",
+                record.t_wr
+            );
+            return None;
+        }
         Some(record)
     }
 
@@ -287,6 +294,7 @@ mod tests {
             t_aa: 3328,
             cas: 9,
             cwl: 7,
+            t_wr: 10,
             frq: 5,
             base_freq: 133,
             lanes: 8,
@@ -317,6 +325,9 @@ mod tests {
         let bytes = record.as_bytes();
         assert!(TrainingRecord::parse(bytes, 0x206a7, &[[0x1234, 0], [0x5678, 1]]).is_none());
         assert!(TrainingRecord::parse(bytes, 0x306a9, &c.spd_crc).is_none());
+        let bad_twr = Ctrl { t_wr: 9, ..c };
+        let bad_record = TrainingRecord::capture(&bad_twr).unwrap();
+        assert!(TrainingRecord::parse(bad_record.as_bytes(), 0x206a7, &c.spd_crc).is_none());
         let back = TrainingRecord::parse(bytes, 0x206a7, &c.spd_crc)
             .unwrap()
             .restore();

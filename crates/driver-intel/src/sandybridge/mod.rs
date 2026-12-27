@@ -41,8 +41,8 @@ pub const VTVC0_BASE: u64 = 0xfed9_1000;
 /// Sandy Bridge sighting 3715511: pages the OS must not use.
 const SNB_BAD_RAM: [(u64, u64); 2] = [(0x2000_0000, 0x20_0000), (0x4000_0000, 0x20_0000)];
 /// Graphics device IDs coreboot initializes (`sandybridge_setup_graphics`).
-const IGD_IDS: [u16; 11] = [
-    0x0102, 0x0106, 0x010a, 0x0112, 0x0116, 0x0122, 0x0126, 0x0152, 0x0156, 0x0162, 0x0166,
+const IGD_IDS: [u16; 12] = [
+    0x0102, 0x0106, 0x010a, 0x0112, 0x0116, 0x0122, 0x0126, 0x0152, 0x0156, 0x0162, 0x0166, 0x016a,
 ];
 /// Raminit-done marker in SSKPD_HI (coreboot `northbridge_romstage_finalize`).
 const RAMINIT_DONE: u32 = 0xcafe;
@@ -269,9 +269,18 @@ impl IntelSandybridge {
     /// coreboot `systemagent_early_init`.
     fn systemagent_early_init(&self) {
         let hb = self.host();
+        // 018s SaInitPeim.c:285-296: derive DIDOR from MSR 0x17[52:50] when
+        // CAPID0_A.DIDOE is set (4 = mobile, 1 = desktop).
         if hb.capid0_a.is_set(CAPID0_A::DIDOE) {
+            // SAFETY: model 206AX/306AX implements IA32_PLATFORM_ID (0x17).
+            let platform_id = unsafe { fstart_arch::x86::msr::rdmsr(0x17) };
+            let override_bit = match (platform_id >> 50) & 7 {
+                4 => 1u8,
+                1 => 0u8,
+                _ => u8::from(self.mobile()),
+            };
             let didor = hb.didor.get() & !7;
-            hb.didor.set(didor | u8::from(self.mobile()));
+            hb.didor.set(didor | override_bit);
         }
         fstart_log::info!(
             "sandybridge: {} system",
@@ -295,11 +304,14 @@ impl IntelSandybridge {
         self.start_peg_link_training();
     }
 
-    /// coreboot `dmi_recipe`: Ivy Bridge DMI analog settings.
+    /// coreboot `dmi_recipe`: Ivy Bridge DMI analog settings with 018s
+    /// `SaDmiPeim.c` / `PciExpressInit.c` stepping guards.
     fn dmi_recipe(&self) {
-        if !model_206ax::is_ivy(self.cpuid()) {
+        let cpuid = self.cpuid();
+        if !model_206ax::is_ivy(cpuid) {
             return;
         }
+        let step = cpuid & 0xf;
         let d = self.dmi();
         let set = |r: &fstart_core::mmio::MmioReadWrite<u32>, bits: u32| r.set(r.get() | bits);
         let clr = |r: &fstart_core::mmio::MmioReadWrite<u32>, bits: u32| r.set(r.get() & !bits);
@@ -308,8 +320,16 @@ impl IntelSandybridge {
             let _ = r.get();
             r.set(value);
         };
-        for b in &d.afe_900 {
-            set(&b.r914, 1 << 31);
+        if step == 0 {
+            clr(&d.cir_250, 1 << 2);
+        }
+        if step <= 2 {
+            set(&d.cir_224, 0x3f << 25);
+        }
+        if step >= 9 {
+            for b in &d.afe_900 {
+                set(&b.r914, 1 << 31);
+            }
         }
         for l in &d.afe_a00 {
             clr(&l.ra00, 3 << 26);
@@ -320,15 +340,32 @@ impl IntelSandybridge {
             clr(&b.r904, 7 << 22);
             clr(&b.r90c, 7 << 17);
         }
-        for b in &d.afe_900 {
-            clr(&b.r90c, 0xf << 21);
+        // 018s PciExpressInit.c:1915-1938: DMI uses 8 (<= B0), unchanged (C0/D0),
+        // or 0 (>= E0) in 90C[24:21].
+        if step <= 2 || step >= 8 {
+            let v = if step <= 2 { 8 } else { 0 };
+            for b in &d.afe_900 {
+                b.r90c.set((b.r90c.get() & !(0xf << 21)) | v << 21);
+            }
+        }
+        if step <= 2 {
+            d.afe_c08.set((d.afe_c08.get() & !(0x3f << 4)) | 8 << 4);
         }
         for b in &d.afe_900 {
             rw(&b.r904, 0x7a18_42ec);
-            rw(&b.r90c, 0x0000_0128);
+            // Preserve 90C[24:21] programmed above.
+            let _ = b.r90c.get();
+            b.r90c
+                .set((b.r90c.get() & (0xf << 21)) | (0x0000_0128 & !(0xf << 21)));
         }
+        // 018s PciExpressInit.c:1966,2078: bits 15 and 3 are C0+ only.
+        let afe_700 = if step >= 4 {
+            0x4613_9008
+        } else {
+            0x4613_9008 & !(1 << 15 | 1 << 3)
+        };
         for p in &d.afe_700 {
-            rw(&p.reg, 0x4613_9008);
+            rw(&p.reg, afe_700);
         }
         rw(&d.afe_c04, 0x2e68_0008);
         for b in &d.afe_900 {
@@ -354,7 +391,7 @@ impl IntelSandybridge {
             rw(&l.ra00, 0x0304_2018);
         }
         for p in &d.afe_700 {
-            rw(&p.reg, 0x4613_9008);
+            rw(&p.reg, afe_700);
         }
         for b in &d.afe_900 {
             rw(&b.r904, 0x3a18_46ec);
@@ -367,32 +404,45 @@ impl IntelSandybridge {
         }
         rw(&d.afe_c00, 0x2970_0c08);
         rw(&d.afe_c0c, 0x0006_3400);
-        for value in [
-            0x4633_9008,
-            0x4533_9008,
-            0x453b_9008,
-            0x45bb_9008,
-            0x45fb_9008,
-        ] {
-            for p in &d.afe_700 {
-                rw(&p.reg, value);
+        if step >= 5 {
+            for value in [
+                0x4633_9008,
+                0x4533_9008,
+                0x453b_9008,
+                0x45bb_9008,
+                0x45fb_9008,
+            ] {
+                for p in &d.afe_700 {
+                    rw(&p.reg, value);
+                }
             }
         }
-        for b in &d.afe_900 {
-            rw(&b.r914, 0x9021_a280);
+        if step >= 6 {
+            // 018s PciExpressInit.c:2273-2277: setctleocgen2 = 1 (D0+).
+            for b in &d.afe_900 {
+                set(&b.r914, 1 << 9);
+            }
         }
-        for b in &d.afe_900 {
-            rw(&b.r914, 0x9821_a280);
+        if step >= 8 {
+            // 018s PciExpressInit.c:2285-2289: ECO 3621419 (E0+).
+            for b in &d.afe_900 {
+                set(&b.r914, 1 << 27);
+            }
         }
-        for l in &d.afe_a00 {
-            rw(&l.ra00, 0x0324_2018);
+        // 018s PciExpressInit.c:2365: disable DMI debug align unconditionally.
+        set(&d.cir_258, 1 << 29);
+        if step >= 6 {
+            for l in &d.afe_a00 {
+                rw(&l.ra00, 0x0324_2018);
+            }
+            for b in &d.afe_900 {
+                rw(&b.r904, 0x2a18_46ec);
+                // 018s PciExpressInit.c:2385: clear 914[16:13] without forcing
+                // stepping-gated bits 31 (E1+) or 27 (E0+).
+                clr(&b.r914, 0xf << 13);
+            }
         }
-        rw(&d.cir_258, 0x6000_0600);
-        for b in &d.afe_900 {
-            rw(&b.r904, 0x2a18_46ec);
-            rw(&b.r914, 0x9820_0280);
-        }
-        rw(&d.l0slat, 0x00c2_403c);
+        d.l0slat.set((d.l0slat.get() & 0xffff_0000) | 0x0000_403c);
     }
 
     /// coreboot `wait_txt_clear`, bounded to about one second.
@@ -493,10 +543,14 @@ impl IntelSandybridge {
         let mut deven = hb.deven.extract();
         let bridge_active =
             |enabled: bool, d: u8, f: u8| enabled && ecam::EcamDevice::new(0, d, f).is_present();
+        let peg11 = bridge_active(dev.peg11, 1, 1);
+        let peg12 = bridge_active(dev.peg12, 1, 2);
+        // Keep PEG10 (00:01.0) enabled if sibling functions PEG11/12 remain active.
+        let peg10 = bridge_active(dev.peg10, 1, 0) || peg11 || peg12;
         for (field, active) in [
-            (DEVEN::PEG12, bridge_active(dev.peg12, 1, 2)),
-            (DEVEN::PEG11, bridge_active(dev.peg11, 1, 1)),
-            (DEVEN::PEG10, bridge_active(dev.peg10, 1, 0)),
+            (DEVEN::PEG12, peg12),
+            (DEVEN::PEG11, peg11),
+            (DEVEN::PEG10, peg10),
             (DEVEN::IGD, dev.igd),
             (DEVEN::D4, dev.dev4),
             (DEVEN::PEG60, bridge_active(dev.peg60, 6, 0)),
@@ -508,10 +562,13 @@ impl IntelSandybridge {
         }
         hb.deven.set(deven.get());
         let pegctl = &self.mch().pegctl;
+        // 018s PciExpressInit.c:3393-3402: never clock-gate all PEG on IVB A0.
+        let ivb_a0 = !self.is_sandy() && (self.cpuid() & 0xf) == 0;
         if deven.read(DEVEN::PEG60) == 0
             && deven.read(DEVEN::PEG10) == 0
             && deven.read(DEVEN::PEG11) == 0
             && deven.read(DEVEN::PEG12) == 0
+            && !ivb_a0
         {
             // Clock gate all PEG controllers.
             pegctl.set(pegctl.get() | 1);
@@ -833,7 +890,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         // Wait for the ME to size its UMA.
         crate::bd82x6x::me::Me::new().early_init();
         self.wait_txt_clear()?;
-        // MSR_LT_LOCK_MEMORY.
+        // IA32_LT_UNLOCK_MEMORY (0x2e6); lock is MSR_LT_LOCK_MEMORY (0x2e7).
         // SAFETY: model 206AX/306AX implements MSR 0x2e6.
         unsafe { fstart_arch::x86::msr::wrmsr(0x2e6, 0) };
         let lpc = ecam::EcamDevice::new(0, 0x1f, 0);
@@ -847,6 +904,10 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         // coreboot `early_init_dmi`, after the PCH's DMI pre-init.
         self.dmi_recipe();
         let d = self.dmi();
+        // 018s SaDmiPeim.c:429-435: clear BC0[8:6] before Gen2 on SNB only.
+        if self.is_sandy() {
+            d.cir_bc0.set(d.cir_bc0.get() & !(0x7 << 6));
+        }
         // Write-once: 5 GT/s, L0s 128-256 ns, L1 2-4 us.
         d.lcap
             .set((d.lcap.get() & !0x3f00f) | 2 | 2 << 12 | 2 << 15);
@@ -898,8 +959,15 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
 
     fn training_identity(&self) -> Option<[u8; 32]> {
         let hb = self.host();
+        // Include ECC policy in the version tag so toggling ECC invalidates
+        // cached training data.
+        let tag: &[u8] = if self.config.ecc {
+            b"sandybridge-raminit-v2-ecc"
+        } else {
+            b"sandybridge-raminit-v2-noecc"
+        };
         Some(crate::generic::training::identity(
-            b"sandybridge-raminit-v1",
+            tag,
             &self.config.spd_addresses,
             u16::from(self.gms_index()),
             (self.config.max_mem_clock_mhz / 133) as u8,
@@ -950,7 +1018,8 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         // coreboot `intel_sandybridge_finalize_smm`.
         let hb = self.host();
         hb.ggc.modify(GGC::LOCK::SET);
-        hb.pavpc.set(hb.pavpc.get() | 1 << 2);
+        // 018s SaInit/Dxe/GraphicsInit.c:811: 16-bit lock write to PAVPC.
+        ecam::EcamDevice::new(0, 0, 0).or16(0x58, 1 << 2);
         hb.dpr.set(hb.dpr.get() | 1);
         hb.meseg_mask.modify(regs::MESEG_MASK::LOCK::SET);
         for reg in [
