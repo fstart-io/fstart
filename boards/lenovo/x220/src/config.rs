@@ -160,6 +160,8 @@ pub static X220_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig:
     ])
     // HDD bay, dock and mSATA at up to 6 Gb/s; cmos.default sata_mode=AHCI.
     .sata(SataConfig {
+        port0_gen3_tx: 0x00aa_0a7f,
+        port1_gen3_tx: 0x00aa_0a7f,
         interface_speed: 3,
         ..SataConfig::ahci(0x07)
     })
