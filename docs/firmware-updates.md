@@ -37,6 +37,7 @@ or a feature.
 | Intel maps the slot, AMD copies it | Intel selects before DRAM exists, and cache-as-RAM is too small for the stage. The PSP starts x86 with DRAM up. |
 | The Intel body is linked at 5 GiB | Nothing is mapped there before DRAM init, and cache-as-RAM is within the 2 GiB a relative reference reaches. |
 | Intel keeps the slot's page tables in cache-as-RAM | A page walk must not read the flash while the journal is being programmed. |
+| Some stages in a slot are LZMA, others LZ4 | The flash of Bay Trail and Picasso boards is too small for LZ4. |
 
 ### Updates come second
 
@@ -109,20 +110,48 @@ writer does not stop a guest from writing the device. Physical platform
 integration, verified flash protection, S3 pinning and browser update
 assembly are requirements below, not properties of the q35 tests.
 
-### AMD SP3 boards
+### Boards that boot from slots
 
-`--option layout=ro-a` or `ro-a-b` works for the SP3 boards too. It is tested
-on the Tyan S8030. The PSP starts RO's copy of the reset image. RO checks a
-slot, decodes the slot's stage in RAM, copies it over itself and enters it.
-Without a bootable slot RO goes on as the recovery firmware. All copies are the
-same image, linked at the same address.
+`fbuild checks` resolves `ro-a-b` for every x86-64 board, except the ones in
+`WITHOUT_SLOTS` (`tools/fbuild/src/checks.rs`). That is not a boot. Booted on
+hardware with this layout: slot A, B after damage to A, RO with both damaged, and
+a trial of B that nobody confirms and that ends in A.
 
-- The flash may carry one CPU generation. A second one boots from the upper
-  half, which has no slots.
-- The TPM measures the reset image, which is RO's, and then the signed Root of
-  the slot that runs, both into PCR 0.
-- There is no updater yet: a slot layout only chooses between the slots, and
-  nothing locks the flash.
+| Board | Entry | Booted |
+|---|---|---|
+| `qemu-q35` | both | QEMU, in CI |
+| `intel-minnowmax` | in place, before DRAM init | hardware, 2026-12-27 |
+| `google-vilboz` | copy to RAM | hardware, 2026-12-27 |
+| `tyan-s8030` | copy to RAM | hardware, with an earlier format of the root; not since |
+| other AMD boards with the layout | copy to RAM | no |
+
+On AMD the PSP starts RO's copy of the reset image. RO decodes the slot's stage
+in RAM, copies it over itself and enters it.
+
+- A flash for SP3 may carry one CPU generation with slots. A second one boots
+  from the upper half, which has none.
+- With a discrete TPM, an AMD board measures the reset image, which is RO's, and
+  then the signed Root of the slot that runs, both into PCR 0. Intel boards
+  measure neither yet.
+
+### Adding a board or a chipset
+
+A board on a chipset that has slots writes nothing for them. MinnowMax and Vilboz
+have no line about slots.
+
+An Intel chipset sets these in its `IntelPlatform`:
+
+1. `SLOTS = true`. It needs long mode.
+2. `BOOTBLOCK_STACK` of at least 20 KiB. The build checks the depth. With the
+   prolog's 24 KiB this does not fit a cache-as-RAM of 32 KiB.
+3. `slot_flash`: a `FlashRegion` that reads and programs while the bootblock runs
+   from the same flash. Bay Trail's is `southbridge/spi/car.rs`.
+
+An AMD SoC sets `Layout::slots`: RAM to decode the stage in, two pages for the
+handoff and the copy routine, and how the stage is compressed.
+
+Then remove the boards from `WITHOUT_SLOTS` and boot one from A, from B after
+damage to A, and with both damaged.
 
 ## Goals and Constraints
 
