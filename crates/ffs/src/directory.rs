@@ -15,7 +15,7 @@
 //! firmware=7, FIT=8, microcode=9, initramfs=10.
 //! Segment (100 bytes): five u32 (name, entry-relative offset, stored length,
 //! memory length, disjoint workspace size), u64 load address; u8 kind
-//! (code=1/ro=2/rw=3/BSS=4), compression (none=0/LZ4-block=1/LZMA-Alone=2), flags
+//! (code=1/ro=2/rw=3/BSS=4), compression (none=0/LZ4-block=1/LZMA-Alone=2/misa77=3), flags
 //! (execute=1/write=2/read=4), reserved zero; u32 initialized length;
 //! stored SHA256[32], initialized SHA256[32]. Digests are mandatory fixed fields
 //! for stored segments. Pure BSS has zero stored/initialized lengths and hashes.
@@ -900,6 +900,7 @@ fn encode_compression(compression: Compression) -> u8 {
         Compression::None => 0,
         Compression::Lz4 => 1,
         Compression::Lzma => 2,
+        Compression::Misa77 => 3,
     }
 }
 
@@ -921,6 +922,7 @@ fn decode_compression(value: u8) -> Result<Compression, ReaderError> {
         0 => Ok(Compression::None),
         1 => Ok(Compression::Lz4),
         2 => Ok(Compression::Lzma),
+        3 => Ok(Compression::Misa77),
         _ => Err(ReaderError::DeserializeError),
     }
 }

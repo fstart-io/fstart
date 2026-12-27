@@ -390,6 +390,8 @@ pub enum Compression {
     Lz4,
     /// LZMA-Alone stream with a bounded decoder dictionary.
     Lzma,
+    /// misa77 stream (almost as small as LZMA, faster to decompress).
+    Misa77,
 }
 
 impl Compression {
@@ -398,6 +400,7 @@ impl Compression {
             Self::None => "none",
             Self::Lz4 => "LZ4",
             Self::Lzma => "LZMA",
+            Self::Misa77 => "misa77",
         }
     }
 }

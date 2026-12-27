@@ -1,4 +1,5 @@
 use super::*;
+extern crate std;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use fstart_core::services::ServiceError;
 use fstart_crypto::digest::hash_sha256;
@@ -169,6 +170,46 @@ fn uncompressed_bytes_are_checked_at_destination() {
         Ok(())
     );
     assert_eq!(&workspace, b"hello");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the encoder takes minutes")]
+fn misa77_loads_exactly_what_was_packed() {
+    let mut loaded = [0; 64 * 1024];
+    for (i, word) in loaded.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *word = ((i as u32 % 1021) * 0x0101).to_le_bytes();
+    }
+    let stored = misa77::Compressor::new()
+        .with_mode(misa77::CompressionMode::EntropyOptimal)
+        .compress_to_vec(&loaded, misa77::Unstoppable)
+        .unwrap()
+        .leak();
+    let descriptor = descriptor(stored, &loaded, Compression::Misa77);
+    let mut workspace = std::vec![0; loaded.len() + stored.len()];
+    assert_eq!(
+        load_bootstrap_into(
+            &medium(stored),
+            &descriptor,
+            &mut workspace,
+            &Misa77,
+            &Measurement::NONE
+        ),
+        Ok(())
+    );
+    assert_eq!(workspace[..loaded.len()], loaded);
+
+    let len = loaded.len();
+    for (input, size) in [
+        (&stored[..stored.len() - 1], len),
+        (&stored[..], len - 1),
+        (&stored[..], len + 1),
+    ] {
+        let mut output = std::vec![0; size];
+        assert_eq!(
+            Misa77.decompress(Compression::Misa77, input, &mut output),
+            Err(LoadError::Decompression)
+        );
+    }
 }
 
 #[test]

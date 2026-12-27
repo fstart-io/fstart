@@ -172,6 +172,33 @@ impl Codec for Lzma {
     }
 }
 
+/// misa77 decompression. The calling stage must provision a heap of 1 MiB.
+pub struct Misa77;
+
+impl Codec for Misa77 {
+    fn supports(&self, compression: Compression) -> bool {
+        compression == Compression::Misa77
+    }
+
+    fn decompress(
+        &self,
+        compression: Compression,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<(), LoadError> {
+        if !self.supports(compression) {
+            return Err(LoadError::Unsupported);
+        }
+        let outcome = misa77::Decompressor::new()
+            .decompress(input, output, misa77::Unstoppable)
+            .map_err(|_| LoadError::Decompression)?;
+        if outcome.output_written != output.len() {
+            return Err(LoadError::Decompression);
+        }
+        Ok(())
+    }
+}
+
 /// The codec for images stored as `compression`. Evaluate it in a const
 /// (`const { codec(..) }`): the stage then names, and links, only that
 /// decoder.
@@ -181,6 +208,7 @@ pub const fn codec(compression: Compression) -> &'static dyn Codec {
         Compression::None => &Stored,
         Compression::Lz4 => &Lz4,
         Compression::Lzma => &Lzma,
+        Compression::Misa77 => &Misa77,
     }
 }
 
@@ -624,10 +652,11 @@ mod proofs {
             } else {
                 fstart_ffs::root::BootstrapRole::Mainstage
             },
-            compression: match kani::any::<u8>() % 3 {
+            compression: match kani::any::<u8>() % 4 {
                 0 => Compression::None,
                 1 => Compression::Lz4,
-                _ => Compression::Lzma,
+                2 => Compression::Lzma,
+                _ => Compression::Misa77,
             },
             offset: kani::any(),
             stored_size: kani::any(),

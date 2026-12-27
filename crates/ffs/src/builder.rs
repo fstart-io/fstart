@@ -553,6 +553,24 @@ fn compress_lzma(data: &[u8]) -> Result<Vec<u8>, String> {
     encode().map_err(|error| format!("LZMA compression failed: {error:?}"))
 }
 
+fn compress_misa77(data: &[u8]) -> Result<Vec<u8>, String> {
+    use misa77::{CompressionMode, Compressor, Decompressor, Unstoppable};
+
+    let compressed = Compressor::new()
+        .with_mode(CompressionMode::EntropyOptimal)
+        .compress_to_vec(data, Unstoppable)
+        .map_err(|error| format!("misa77 compression failed: {error:?}"))?;
+    // A stream that does not decode would only show on the board.
+    let mut output = vec![0; data.len()];
+    Decompressor::new()
+        .decompress(&compressed, &mut output, Unstoppable)
+        .map_err(|error| format!("misa77 verification failed: {error:?}"))?;
+    if output != data {
+        return Err("misa77 stream decodes to different data".into());
+    }
+    Ok(compressed)
+}
+
 /// Lay out a file's segments in the image, returning a `RegionEntry`.
 fn lay_out_file(
     image: &mut Vec<u8>,
@@ -604,6 +622,16 @@ fn lay_out_file(
                     let workspace = u32::try_from(seg.data.len() + compressed.len())
                         .map_err(|_| "LZMA workspace exceeds u32")?;
                     (compressed, workspace, Compression::Lzma)
+                }
+            }
+            Compression::Misa77 => {
+                let compressed = compress_misa77(&seg.data)?;
+                if compressed.len() >= seg.data.len() {
+                    (seg.data.clone(), 0, Compression::None)
+                } else {
+                    let workspace = u32::try_from(seg.data.len() + compressed.len())
+                        .map_err(|_| "misa77 workspace exceeds u32")?;
+                    (compressed, workspace, Compression::Misa77)
                 }
             }
         };

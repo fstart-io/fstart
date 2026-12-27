@@ -4,7 +4,7 @@
 
 use crate::layout::{
     FIRMWARE_WINDOW_SIZE, FLASH_ALIAS, FLASH_CALIBRATION, FLASH_CALIBRATION_SIZE, Layout,
-    TIMESTAMPS_SIZE,
+    PAYLOAD_COMPRESSION, TIMESTAMPS_SIZE,
 };
 use aspeed_hal::fmc;
 use aspeed_pac as pac;
@@ -282,7 +282,7 @@ pub(crate) fn main_stage(
     // SAFETY: usable DRAM with this stage, its allocator and the handoff
     // excluded; nothing does DMA at this point.
     if unsafe {
-        fstart_stage::directory::set_load_policy(&policy, const { codec(Compression::None) })
+        fstart_stage::directory::set_load_policy(&policy, const { codec(PAYLOAD_COMPRESSION) })
     }
     .is_err()
     {

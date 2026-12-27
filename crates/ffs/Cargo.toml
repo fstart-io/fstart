@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-std = ["directory", "alloc", "fstart-core/std", "fstart-crypto/all", "dep:lz4_flex", "dep:lzma-rust2"]
+std = ["directory", "alloc", "fstart-core/std", "fstart-crypto/all", "dep:lz4_flex", "dep:lzma-rust2", "dep:misa77"]
 # Mainstage's expressive directory is excluded from bounded bootstrap readers.
 directory = ["dep:heapless"]
 alloc = ["fstart-core/alloc"]
@@ -22,6 +22,7 @@ heapless = { workspace = true, optional = true }
 zerocopy = { workspace = true }
 lz4_flex = { workspace = true, optional = true, features = ["alloc"] }
 lzma-rust2 = { workspace = true, optional = true, features = ["encoder"] }
+misa77 = { workspace = true, optional = true, features = ["compress"] }
 
 [dev-dependencies]
 p384 = { workspace = true, features = ["ecdsa"] }

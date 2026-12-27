@@ -8,7 +8,7 @@ use object::elf;
 use object::read::elf::{ElfFile, FileHeader, ProgramHeader};
 
 /// Largest flattened payload: guards against ELFs with far-apart segments.
-const MAX_SPAN: u64 = 16 << 20;
+const MAX_SPAN: u64 = 32 << 20;
 
 /// An ELF's loadable segments as one contiguous image.
 pub(crate) struct FlatImage {

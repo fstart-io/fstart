@@ -40,7 +40,8 @@ const fn stage_sram(layout: &Layout) -> Span {
 pub const STACK_SIZE: u64 = 0x4000;
 pub const HEAP_SIZE: u64 = 0x1000;
 pub const MAIN_STACK_SIZE: u32 = 0x1_0000;
-pub const MAIN_HEAP_SIZE: u32 = 0x4_0000;
+/// Holds the up to 1 MiB of tables of the payload's misa77 decoder.
+pub const MAIN_HEAP_SIZE: u32 = 0x14_0000;
 
 pub struct Plan<B>(core::marker::PhantomData<B>);
 impl<B: AspeedBoardFacts> HostPlan<B> for Plan<B> {
@@ -176,7 +177,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
         stages,
         security: default_security_config(),
-        payload: elf.then(|| fstart_core::elf_payload(fstart_core::ffs::Compression::None)),
+        payload: elf.then(|| fstart_core::elf_payload(crate::layout::PAYLOAD_COMPRESSION)),
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
@@ -201,12 +202,13 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             ..Default::default()
         },
     };
-    // The payload ELF; the assembler enforces what actually fits.
+    // The payload ELF, as loaded: it goes below the main stage, and so do its
+    // stored bytes. The assembler enforces that those fit the flash.
     let inputs: Vec<InputFile> = if elf {
         vec![InputFile {
             name: "kernel".into(),
             default: None,
-            capacity: FIRMWARE_WINDOW_SIZE,
+            capacity: soc.handoff_addr - soc.dram_base,
         }]
     } else {
         vec![]
