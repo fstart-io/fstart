@@ -13,10 +13,11 @@ use fstart_image_build::{
     elf::{Architecture, Descriptor, Expectations},
     layout::EncodedLayout,
     linker::{X86BodyShape, X86PrologBody},
-    plan::{BuildSelection, PlanError, Span},
+    plan::{BuildSelection, PlanError, Span, X86LinuxOptions},
     run::{RunArtifact, RunDisk, RunMedia, RunRecipe},
     smm_image::ImageOptions,
     x86_flash::{SlotLayoutKind, X86FlashAssembly, compute_slot_layout},
+    x86_payload::X86Payload,
 };
 extern crate std;
 use std::{
@@ -83,50 +84,37 @@ pub(super) fn long_mode(
         }
     };
     let slots = SlotLayoutKind::from_option(options.layout.as_deref())?;
-    let payload = selection.payload.unwrap_or_else(|| "halt".into());
-    if payload == "crabios" && matches!(entry_mode, EntryMode::XipAlias) {
+    let supported = {
+        use X86Payload::{Coreboot, Crabios, Halt, Uefi};
+        [Halt, Uefi, Crabios, Coreboot]
+    };
+    let payload = X86Payload::select(&selection, &X86LinuxOptions::default(), "q35", &supported)?;
+    if payload == X86Payload::Crabios && matches!(entry_mode, EntryMode::XipAlias) {
         // Its stage runs at a virtual alias, not at the address crabios
         // would have to reserve.
         return Err(PlanError::unsupported_payload(
             "crabios needs the load-and-jump entry mode",
         ));
     }
-    let payload_config = match payload.as_str() {
-        // crabios is part of the stage: no payload file.
-        "halt" | "crabios" => None,
-        "uefi" => Some(PayloadConfig {
-            kind: PayloadKind::UefiPayload,
-            fdt: FdtSource::Platform,
-            dtb_addr: None,
-            compression: crate::compression::PAYLOAD,
-            firmware: None,
-        }),
-        "coreboot" => Some(x86_coreboot_payload(crate::compression::PAYLOAD)),
-        _ => {
-            return Err(PlanError::unsupported_payload(
-                "q35 supports halt, UEFI, crabios and coreboot payloads",
-            ));
-        }
-    };
     let linked = link_prolog_body(entry_mode, slots)?;
     let run = recipe(VirtMachine::Q35, slots);
-    build_plan(Platform::X86_64, payload, payload_config, linked, run)
+    build_plan(Platform::X86_64, payload, linked, run)
 }
 
 /// The 32-bit stage: linked below the reset vector, in place in flash.
 pub(super) fn protected_mode(selection: BuildSelection) -> Result<BuildPlan, PlanError> {
-    let payload = selection.payload.unwrap_or_else(|| "halt".into());
-    if payload != "halt" {
-        // CrabEFI and the coreboot payload launcher are x86_64-only.
-        return Err(PlanError::unsupported_payload(
-            "32-bit q35 supports only the halt payload",
-        ));
-    }
+    // CrabEFI and the coreboot payload launcher are x86_64-only.
+    let payload = X86Payload::select(
+        &selection,
+        &X86LinuxOptions::default(),
+        "32-bit q35",
+        &[X86Payload::Halt],
+    )?;
     let run = RunRecipe {
         cpu: Some("coreduo".into()),
         ..recipe(VirtMachine::Q35ProtectedMode, SlotLayoutKind::Plain)
     };
-    build_plan(Platform::X86, payload, None, link_top_aligned()?, run)
+    build_plan(Platform::X86, payload, link_top_aligned()?, run)
 }
 
 /// Plain images boot from `-bios`; slot layouts (`ro-a`, `ro-a-b`) boot from
@@ -382,8 +370,7 @@ fn top_aligned_script(
 
 fn build_plan(
     platform: Platform,
-    payload: String,
-    payload_config: Option<PayloadConfig>,
+    payload: X86Payload,
     linked: Linked,
     run: RunRecipe,
 ) -> Result<BuildPlan, PlanError> {
@@ -422,7 +409,7 @@ fn build_plan(
             heap_size: Some(HEAP_SIZE as u32),
         }),
         security: default_security_config(),
-        payload: payload_config,
+        payload: payload.config(&X86LinuxOptions::default(), crate::compression::PAYLOAD)?,
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
@@ -445,20 +432,15 @@ fn build_plan(
         },
     };
     let mut features: Vec<String> = vec!["bundle-q35".into()];
+    features.extend(payload.feature().map(String::from));
     let mut inputs = vec![];
-    match payload.as_str() {
-        "uefi" => features.push("payload-uefi".into()),
-        "crabios" => features.push("payload-crabios".into()),
-        "coreboot" => {
-            features.push("payload-coreboot".into());
-            // The payload ELF; the assembler enforces what actually fits.
-            inputs.push(InputFile {
-                name: "kernel".into(),
-                default: None,
-                capacity: linked.firmware.size,
-            });
-        }
-        _ => {}
+    if payload == X86Payload::Coreboot {
+        // The payload ELF; the assembler enforces what actually fits.
+        inputs.push(InputFile {
+            name: "kernel".into(),
+            default: None,
+            capacity: linked.firmware.size,
+        });
     }
     // The monolithic stage embeds the board's SMM handler image.
     let smm = SmmUnit {
@@ -495,7 +477,7 @@ fn build_plan(
     };
     let plan = BuildPlan {
         options: Default::default(),
-        payload,
+        payload: payload.name().into(),
         units: vec![smm.into(), stage.into()],
         stages: vec!["stage".into()],
         platform,

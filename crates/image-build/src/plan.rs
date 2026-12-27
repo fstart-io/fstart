@@ -624,7 +624,7 @@ impl IntelPlan {
         if !self.platform.is_x86() {
             return Err("Intel plans target x86".into());
         }
-        if self.platform == fstart_core::Platform::X86 && self.payload == "uefi" {
+        if self.platform == fstart_core::Platform::X86 && self.payload.starts_with("uefi") {
             return Err("the UEFI payload requires long mode".into());
         }
         self.reservations.validate()?;
