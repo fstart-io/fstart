@@ -2,7 +2,7 @@
 
 extern crate alloc;
 
-use crate::config::X220_H8;
+use crate::config::{PRODUCT_NAME, VARIANT, Variant, X220_H8};
 use crate::mainboard::{Acpi, Identity};
 use alloc::vec::Vec;
 use fstart_acpi::devices::tpm::{TpmFamily, TpmTisAcpi};
@@ -82,17 +82,23 @@ pub fn x220_mainboard_dsdt_aml(wwan: bool) -> Vec<u8> {
         &h8,
         &brightness,
     );
-    aml.extend_from_slice(&acpi_dsl! {
-        Scope("\\") {
-            // ec/lenovo/h8/acpi/thinklight.asl.
-            Method("UCMS", 1, Serialized) {
-                If (Arg0 == 0x0Cu32) {
-                    #{const "\\_SB_.PCI0.LPCB.EC__.LGHT"}(1u32);
-                }
-                If (Arg0 == 0x0Du32) {
-                    #{const "\\_SB_.PCI0.LPCB.EC__.LGHT"}(0u32);
+    if !matches!(VARIANT, Variant::X1) {
+        // ec/lenovo/h8/acpi/thinklight.asl (X220/X220i only, dsdt.asl).
+        aml.extend_from_slice(&acpi_dsl! {
+            Scope("\\") {
+                Method("UCMS", 1, Serialized) {
+                    If (Arg0 == 0x0Cu32) {
+                        #{const "\\_SB_.PCI0.LPCB.EC__.LGHT"}(1u32);
+                    }
+                    If (Arg0 == 0x0Du32) {
+                        #{const "\\_SB_.PCI0.LPCB.EC__.LGHT"}(0u32);
+                    }
                 }
             }
+        });
+    }
+    aml.extend_from_slice(&acpi_dsl! {
+        Scope("\\") {
             Method("_PTS", 1, NotSerialized) {
                 #{const "\\_SB_.PCI0.LPCB.EC__.MUTE"}(1u32);
                 #{const "\\_SB_.PCI0.LPCB.EC__.USBP"}(0u32);
@@ -107,12 +113,14 @@ pub fn x220_mainboard_dsdt_aml(wwan: bool) -> Vec<u8> {
     aml.extend(fstart_driver_lenovo::h8_acpi::wake_gpe_aml::<
         SandybridgeBd82x6x,
     >(&h8, false));
+    #[cfg(not(feature = "x1"))]
     aml.extend(usb_ports_aml());
     aml
 }
 
 /// `variants/x220/overridetree.cb` `drivers/usb/acpi` ports behind the
 /// rate-matching hubs.
+#[cfg(not(feature = "x1"))]
 fn usb_ports_aml() -> Vec<u8> {
     use fstart_acpi::usb::{Pld, PldHorizontal as H, PldPanel as P, UpcType, port_aml};
     const fn a(
@@ -173,12 +181,12 @@ pub static X220_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
         bios_version: "CBET4000 fstart 0.1.0",
         bios_release_date: fstart_platform_intel::SMBIOS_RELEASE_DATE,
         sys_manufacturer: "LENOVO",
-        sys_product: "ThinkPad X220",
-        sys_version: "ThinkPad X220",
+        sys_product: PRODUCT_NAME,
+        sys_version: PRODUCT_NAME,
         sys_serial: None,
         sys_uuid: None,
         bb_manufacturer: "LENOVO",
-        bb_product: "ThinkPad X220",
+        bb_product: PRODUCT_NAME,
         bb_version: "1.0",
         bb_serial: None,
         chassis_type: 0x0a,
@@ -243,12 +251,20 @@ mod tests {
         fs::write(dir.join("dsdt.aml"), &dsdt).unwrap();
         iasl(&dir, &["-d", "dsdt.aml"]);
         let source = fs::read_to_string(dir.join("dsdt.dsl")).unwrap();
-        for method in ["_PTS", "_WAK", "UCMS", "_L01", "_L1D"] {
+        for method in ["_PTS", "_WAK", "_L1D"] {
             assert!(
                 source.contains(&std::format!("Method ({method},")),
                 "missing {method}"
             );
         }
+        assert_eq!(
+            source.contains("Method (_L01,"),
+            !matches!(VARIANT, Variant::X1)
+        );
+        assert_eq!(
+            source.contains("Method (UCMS,"),
+            !matches!(VARIANT, Variant::X1)
+        );
         assert!(source.contains("EisaId (\"LEN0020\")"));
         assert!(source.contains("EisaId (\"PNP0C31\")"));
         assert!(source.contains("GFX0.INCB ()"));
@@ -261,6 +277,10 @@ mod tests {
         }
         assert!(source.contains("PowerResource (FPW1,"));
         assert!(source.contains("Name (_PLD,"));
+        assert_eq!(
+            source.contains("USB2.0 A Near VGA"),
+            !matches!(VARIANT, Variant::X1)
+        );
         fs::rename(dir.join("dsdt.aml"), dir.join("original.aml")).unwrap();
         iasl(&dir, &["-oa", "-tc", "dsdt.dsl"]);
         fs::remove_dir_all(dir).unwrap();

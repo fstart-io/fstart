@@ -1,6 +1,6 @@
-//! Lenovo X220 board wiring (coreboot `mainboard/lenovo/x220`, variant
-//! `x220`); the chipset mechanisms live in the Sandy Bridge and bd82x6x
-//! drivers.
+//! Lenovo X220 / X220i / X1 board wiring (coreboot `mainboard/lenovo/x220`,
+//! variants `x220` and `x1`); the chipset mechanisms live in the Sandy Bridge
+//! and bd82x6x drivers.
 
 use fstart_core::{
     ConstVec, FlashLayout, IntelIfdFlashLayout, IntelIfdRegion as Kind,
@@ -46,10 +46,40 @@ pub const FLASH: IntelIfdFlashLayout = {
     )
 };
 
-pub const BOARD_NAME: &str = "lenovo-x220";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    X220,
+    X220i,
+    X1,
+}
+
+pub const VARIANT: Variant = if cfg!(feature = "x1") {
+    Variant::X1
+} else if cfg!(feature = "x220i") {
+    Variant::X220i
+} else {
+    Variant::X220
+};
+
+const IS_X1: bool = matches!(VARIANT, Variant::X1);
+
+pub const BOARD_NAME: &str = match VARIANT {
+    Variant::X220 => "lenovo-x220",
+    Variant::X220i => "lenovo-x220i",
+    Variant::X1 => "lenovo-x1",
+};
+pub const PRODUCT_NAME: &str = match VARIANT {
+    Variant::X220 => "ThinkPad X220",
+    Variant::X220i => "ThinkPad X220i",
+    Variant::X1 => "ThinkPad X1",
+};
 pub const BOARD_PACKAGE: &str = "fstart-board-lenovo-x220";
 
-const VBT: &str = "data.vbt";
+/// Domain 0 PCI subsystem device ID (coreboot `devicetree.cb` /
+/// `variants/x1/overridetree.cb`); GbE stays `0x21ce`.
+pub const SUBSYSTEM_DEVICE_ID: u16 = if IS_X1 { 0x21e8 } else { 0x21db };
+
+const VBT: &str = if IS_X1 { "x1.vbt" } else { "data.vbt" };
 
 impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     type Platform = fstart_platform_intel::sandybridge::SandybridgeBd82x6x;
@@ -85,7 +115,8 @@ pub const X220_H8: fstart_driver_lenovo::h8::H8Config = {
         event_masks: X220_H8_EVENTS,
         has_bluetooth: true,
         has_wwan: true,
-        has_thinklight: true,
+        has_thinklight: !IS_X1,
+        has_keyboard_backlight: IS_X1,
         critical_temp_celsius: 100,
         passive_temp_celsius: 90,
         thermal_status_levels: true,
@@ -106,96 +137,135 @@ pub const X220_H8: fstart_driver_lenovo::h8::H8Config = {
 };
 
 /// Devicetree `config0..3`, beep masks and event masks of the H8.
-pub const X220_H8_CONFIG: [u8; 4] = [0xa6, 0x01, 0xa0, 0x60];
+pub const X220_H8_CONFIG: [u8; 4] = if IS_X1 {
+    [0xa6, 0x01, 0xe0, 0xc0]
+} else {
+    [0xa6, 0x01, 0xa0, 0x60]
+};
 /// Devicetree `beepmask0/1`; the user's beep options apply on top.
-pub const X220_H8_BEEPS: [u8; 2] = [0x00, 0x86];
-pub const X220_H8_EVENTS: [u8; 16] = [
+pub const X220_H8_BEEPS: [u8; 2] = if IS_X1 { [0xfe, 0x96] } else { [0x00, 0x86] };
+pub const X220_H8_EVENTS: [u8; 16] = if IS_X1 {
+    // variants/x1 overrides event5/evente and omits eventa/eventb.
+    [
+        0x00, 0x00, 0xff, 0xff, 0xd0, 0x3c, 0x00, 0x81, 0x7b, 0xff, 0x00, 0x00, 0xff, 0xff, 0x3d,
+        0x00,
+    ]
+} else {
     // variants/x220 adds eventa/eventb.
-    0x00, 0x00, 0xff, 0xff, 0xd0, 0xfc, 0x00, 0x81, 0x7b, 0xff, 0x01, 0xf0, 0xff, 0xff, 0x0d, 0x00,
-];
+    [
+        0x00, 0x00, 0xff, 0xff, 0xd0, 0xfc, 0x00, 0x81, 0x7b, 0xff, 0x01, 0xf0, 0xff, 0xff, 0x0d,
+        0x00,
+    ]
+};
 
-pub static X220_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig::new()
-    .laptop()
-    // Sandy Bridge mobile: up to two cores, two threads each.
-    .max_cpus(4)
-    .pci_subsystem_ids(X220_SUBSYSTEM_IDS)
-    .spd_addresses([0x50, 0, 0x51, 0])
-    // DDR3-1333.
-    .max_mem_clock_mhz(666)
-    // cmos.layout: gfx_uma_size defaults to 32M.
-    .gfx_uma_mib(32)
-    .northbridge_devices(SandybridgeDevices {
-        peg10: false,
-        peg11: false,
-        peg12: false,
-        peg60: false,
-        igd: true,
-        dev4: false,
-        dev7: false,
-    })
-    .igd(X220_IGD)
-    .cpu(X220_CPU)
-    .gpio_pins(x220_gpio_pins())
-    .gpi_routing({
-        let mut routing = [GpiRoute::Disabled; 16];
-        routing[EC_SCI_GPI as usize] = GpiRoute::Sci;
-        routing[EC_WAKE_GPI as usize] = GpiRoute::Sci;
-        routing
-    })
-    .alt_gp_smi_en(0)
-    .lpc_generic_io([
-        LpcGenericIoDecode {
-            base: X220_H8.resources.auxiliary_base.raw(),
-            size: fstart_driver_lenovo::h8::H8Resources::AUXILIARY_SIZE,
-        },
-        LpcGenericIoDecode {
-            base: X220_H8.resources.pmh7_base.raw(),
-            size: fstart_driver_lenovo::h8::H8Resources::PMH7_SIZE as u16,
-        },
-        // devicetree `gen4_dec`.
-        LpcGenericIoDecode {
-            base: 0x06a0,
-            size: 0x10,
-        },
-    ])
-    // HDD bay, dock and mSATA at up to 6 Gb/s.
-    .sata(SataConfig {
-        port0_gen3_tx: 0x00aa_0a7f,
-        port1_gen3_tx: 0x00aa_0a7f,
-        interface_speed: 3,
-        ..SataConfig::ahci(0x07)
-    })
-    // RP2 WLAN, RP4 ExpressCard, RP5 card reader, RP7 optional xHCI.
-    .disable([
-        PchFunction::Xhci,
-        PchFunction::Mei2,
-        PchFunction::Ider,
-        PchFunction::Kt,
-        PchFunction::PcieRootPort(0),
-        PchFunction::PcieRootPort(2),
-        PchFunction::PcieRootPort(5),
-        PchFunction::PcieRootPort(7),
-        PchFunction::PciBridge,
-        PchFunction::Sata2,
-    ])
-    .pcie_hotplug(3)
-    .pcie_attached(1, &WIFI_SLOT)
-    .pcie_attached(3, &EXPRESSCARD)
-    .pcie_attached(4, &CARD_READER)
-    .pcie_port_coalesce()
-    .spi_vscc(0x2005, 0x2005)
-    .usb_ports(X220_USB_PORTS)
-    .serirq_continuous()
-    .dram_reset_gate_gpio(DRAM_RESET_GATE_GPIO)
-    // cmos.default: power_on_after_fail=Disable, nmi=Enable.
-    .power_on_after_fail(0)
-    .nmi(true)
-    .docking_supported()
-    // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).
-    .ehci_debug_controller(EhciController::Ehci2)
-    .hda_verb(0x14f1_506e, 0x17aa_21db, x220_hda_pins(), X220_HDA_MISC)
-    .hda_verb(0x8086_2806, 0x8086_0101, hdmi_pins(), [])
-    .build();
+pub static X220_PLATFORM: SandybridgeBd82x6xPlatform = {
+    let config = SandybridgeBd82x6xConfig::new()
+        .laptop()
+        // Sandy Bridge mobile: up to two cores, two threads each.
+        .max_cpus(4)
+        .pci_subsystem_ids(X220_SUBSYSTEM_IDS)
+        .spd_addresses([0x50, 0, 0x51, 0])
+        // DDR3-1333.
+        .max_mem_clock_mhz(666)
+        // cmos.layout: gfx_uma_size defaults to 32M.
+        .gfx_uma_mib(32)
+        .northbridge_devices(SandybridgeDevices {
+            peg10: false,
+            peg11: false,
+            peg12: false,
+            peg60: false,
+            igd: true,
+            dev4: false,
+            dev7: false,
+        })
+        .igd(X220_IGD)
+        .cpu(X220_CPU)
+        .gpio_pins(if IS_X1 {
+            x1_gpio_pins()
+        } else {
+            x220_gpio_pins()
+        })
+        .gpi_routing({
+            let mut routing = [GpiRoute::Disabled; 16];
+            routing[EC_SCI_GPI as usize] = GpiRoute::Sci;
+            routing[EC_WAKE_GPI as usize] = GpiRoute::Sci;
+            routing
+        })
+        .alt_gp_smi_en(0)
+        .lpc_generic_io([
+            LpcGenericIoDecode {
+                base: X220_H8.resources.auxiliary_base.raw(),
+                size: fstart_driver_lenovo::h8::H8Resources::AUXILIARY_SIZE,
+            },
+            LpcGenericIoDecode {
+                base: X220_H8.resources.pmh7_base.raw(),
+                size: fstart_driver_lenovo::h8::H8Resources::PMH7_SIZE as u16,
+            },
+            // devicetree `gen4_dec`.
+            LpcGenericIoDecode {
+                base: 0x06a0,
+                size: 0x10,
+            },
+        ])
+        // X220/X220i: HDD bay, dock and mSATA (0x07). X1: HDD bay, mSATA,
+        // eSATAp (0x1d from variants/x1/overridetree.cb). Both 6 Gb/s AHCI.
+        .sata(SataConfig {
+            port0_gen3_tx: if IS_X1 { 0 } else { 0x00aa_0a7f },
+            port1_gen3_tx: if IS_X1 { 0 } else { 0x00aa_0a7f },
+            interface_speed: 3,
+            ..SataConfig::ahci(if IS_X1 { 0x1d } else { 0x07 })
+        });
+    let config = if IS_X1 {
+        // RP2 WLAN, RP5 card reader, RP7 optional xHCI; no ExpressCard slot.
+        config.disable([
+            PchFunction::Xhci,
+            PchFunction::Mei2,
+            PchFunction::Ider,
+            PchFunction::Kt,
+            PchFunction::PcieRootPort(0),
+            PchFunction::PcieRootPort(2),
+            PchFunction::PcieRootPort(3),
+            PchFunction::PcieRootPort(5),
+            PchFunction::PcieRootPort(7),
+            PchFunction::PciBridge,
+            PchFunction::Sata2,
+        ])
+    } else {
+        // RP2 WLAN, RP4 ExpressCard, RP5 card reader, RP7 optional xHCI.
+        config
+            .disable([
+                PchFunction::Xhci,
+                PchFunction::Mei2,
+                PchFunction::Ider,
+                PchFunction::Kt,
+                PchFunction::PcieRootPort(0),
+                PchFunction::PcieRootPort(2),
+                PchFunction::PcieRootPort(5),
+                PchFunction::PcieRootPort(7),
+                PchFunction::PciBridge,
+                PchFunction::Sata2,
+            ])
+            .pcie_hotplug(3)
+            .pcie_attached(3, &EXPRESSCARD)
+    };
+    config
+        .pcie_attached(1, &WIFI_SLOT)
+        .pcie_attached(4, &CARD_READER)
+        .pcie_port_coalesce()
+        .spi_vscc(0x2005, 0x2005)
+        .usb_ports(if IS_X1 { X1_USB_PORTS } else { X220_USB_PORTS })
+        .serirq_continuous()
+        .dram_reset_gate_gpio(DRAM_RESET_GATE_GPIO)
+        // cmos.default: power_on_after_fail=Disable, nmi=Enable.
+        .power_on_after_fail(0)
+        .nmi(true)
+        .docking_supported()
+        // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).
+        .ehci_debug_controller(EhciController::Ehci2)
+        .hda_verb(0x14f1_506e, 0x17aa_21db, x220_hda_pins(), X220_HDA_MISC)
+        .hda_verb(0x8086_2806, 0x8086_0101, hdmi_pins(), [])
+        .build()
+};
 
 /// devicetree.cb: `smbios_slot_desc "SlotTypeM2Socket1_SD"
 /// "SlotLengthShort" "WIFI" "SlotDataBusWidth1X"` on PCIe root port 2.
@@ -247,6 +317,25 @@ const X220_USB_PORTS: [UsbPort; 14] = [
     UsbPort::new(1, None),    // Camera
 ];
 
+/// `variants/x1/overridetree.cb` `usb_port_config` (enabled, current index,
+/// over-current pin).
+const X1_USB_PORTS: [UsbPort; 14] = [
+    UsbPort::new(1, Some(0)), // P00
+    UsbPort::new(1, Some(1)), // P01
+    UsbPort::new(1, Some(3)), // P02
+    UsbPort::new(0, Some(3)), // P03
+    UsbPort::new(0, Some(3)), // P04
+    UsbPort::new(1, Some(3)), // P05
+    UsbPort::DISABLED,        // P06
+    UsbPort::DISABLED,        // P07
+    UsbPort::new(1, Some(4)), // P08
+    UsbPort::new(1, Some(5)), // P09
+    UsbPort::new(0, Some(7)), // P10
+    UsbPort::new(1, Some(7)), // P11
+    UsbPort::new(1, Some(7)), // P12
+    UsbPort::new(0, Some(7)), // P13
+];
+
 /// Devicetree `chip cpu/intel/model_206ax` (vendor BIOS 1.46 values).
 const X220_CPU: Model206axConfig = {
     let psi = [
@@ -276,15 +365,28 @@ const X220_CPU: Model206axConfig = {
 /// in its probe order: DP1..3, HDMI1..3, VGA, then the LVDS panel.
 const X220_IGD: SandybridgeIgdConfig = {
     let mut igd = SandybridgeIgdConfig::new();
-    igd.dp_d_hotplug = 0x06;
+    if IS_X1 {
+        igd.dp_b_hotplug = 0x04;
+        igd.dp_c_hotplug = 0x04;
+        igd.dp_d_hotplug = 0x04;
+        igd.panel_power_cycle_delay = 3;
+        igd.panel_power_up_delay = 250;
+        igd.panel_power_down_delay = 250;
+        igd.panel_backlight_on_delay = 2500;
+        igd.panel_backlight_off_delay = 2500;
+        igd.cpu_backlight = 0x1312;
+        igd.pch_backlight = 0x1312_1312;
+    } else {
+        igd.dp_d_hotplug = 0x06;
+        igd.panel_power_cycle_delay = 5;
+        igd.panel_power_up_delay = 300;
+        igd.panel_power_down_delay = 300;
+        igd.panel_backlight_on_delay = 2000;
+        igd.panel_backlight_off_delay = 2000;
+        igd.cpu_backlight = 0x1155;
+        igd.pch_backlight = 0x0610_0610;
+    }
     igd.panel_port = PanelPort::Lvds;
-    igd.panel_power_cycle_delay = 5;
-    igd.panel_power_up_delay = 300;
-    igd.panel_power_down_delay = 300;
-    igd.panel_backlight_on_delay = 2000;
-    igd.panel_backlight_off_delay = 2000;
-    igd.cpu_backlight = 0x1155;
-    igd.pch_backlight = 0x0610_0610;
     igd.vbt = VbtSource::ffs(VBT);
     igd.display = Some(IgdDisplayPolicy {
         outputs: &[
@@ -333,28 +435,29 @@ const X220_IGD: SandybridgeIgdConfig = {
     igd
 };
 
-/// Devicetree `subsystemid 0x17aa 0x21db inherit`, GbE 0x21ce.
+/// Devicetree `subsystemid 0x17aa 0x21db inherit` (X1: `0x21e8`), GbE `0x21ce`.
 const X220_SUBSYSTEM_IDS: &[PciSubsystemId] = {
     const fn lenovo(device: u8, function: u8, id: u16) -> PciSubsystemId {
         PciSubsystemId::new(device, function, 0x17aa, id)
     }
+    const ID: u16 = SUBSYSTEM_DEVICE_ID;
     &[
-        lenovo(0x00, 0, 0x21db),
-        lenovo(0x02, 0, 0x21db),
-        lenovo(0x16, 0, 0x21db),
+        lenovo(0x00, 0, ID),
+        lenovo(0x02, 0, ID),
+        lenovo(0x16, 0, ID),
         lenovo(0x19, 0, 0x21ce),
-        lenovo(0x1a, 0, 0x21db),
-        lenovo(0x1b, 0, 0x21db),
-        lenovo(0x1c, 0, 0x21db),
-        lenovo(0x1c, 1, 0x21db),
-        lenovo(0x1c, 2, 0x21db),
-        lenovo(0x1c, 3, 0x21db),
-        lenovo(0x1c, 4, 0x21db),
-        lenovo(0x1d, 0, 0x21db),
-        lenovo(0x1f, 0, 0x21db),
-        lenovo(0x1f, 2, 0x21db),
-        lenovo(0x1f, 3, 0x21db),
-        lenovo(0x1f, 6, 0x21db),
+        lenovo(0x1a, 0, ID),
+        lenovo(0x1b, 0, ID),
+        lenovo(0x1c, 0, ID),
+        lenovo(0x1c, 1, ID),
+        lenovo(0x1c, 2, ID),
+        lenovo(0x1c, 3, ID),
+        lenovo(0x1c, 4, ID),
+        lenovo(0x1d, 0, ID),
+        lenovo(0x1f, 0, ID),
+        lenovo(0x1f, 2, ID),
+        lenovo(0x1f, 3, ID),
+        lenovo(0x1f, 6, ID),
     ]
 };
 
@@ -583,6 +686,54 @@ const fn x220_gpio_pins() -> [gpio::GpioPin; 41] {
         input(50),
         output(51, Level::High),
         output(52, Level::Low),
+        output(53, Level::High),
+        input(54),
+        output(55, Level::High),
+        input(57),
+        input(68),
+        input(69),
+        input(70),
+        input(71),
+    ]
+}
+
+/// Coreboot `variants/x1/gpio.c`; unlisted pads keep native functions.
+const fn x1_gpio_pins() -> [gpio::GpioPin; 41] {
+    use gpio::{GpioLevel as Level, input, output};
+    [
+        input(0).inverted(),
+        input(1).inverted(),
+        input(2),
+        input(3),
+        input(4),
+        input(5),
+        input(6).inverted(),
+        input(7).inverted(),
+        output(8, Level::High),
+        output(10, Level::High),
+        input(13).inverted(),
+        output(15, Level::Low),
+        input(17),
+        input(21),
+        output(22, Level::High),
+        output(24, Level::Low).rsmrst(),
+        input(25),
+        input(27),
+        output(28, Level::Low),
+        output(29, Level::High),
+        input(31),
+        output(33, Level::High),
+        input(34),
+        output(35, Level::Low),
+        input(36),
+        input(38),
+        input(39),
+        output(42, Level::High),
+        input(48),
+        input(49),
+        input(50),
+        output(51, Level::High),
+        output(52, Level::High),
         output(53, Level::High),
         input(54),
         output(55, Level::High),

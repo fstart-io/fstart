@@ -1,5 +1,5 @@
-//! Lenovo ThinkPad X220 board support package (Sandy Bridge with the
-//! 6-series QM67 PCH and integrated graphics, 8-MiB flash with GbE).
+//! Lenovo ThinkPad X220 / X220i / X1 board support package (Sandy Bridge
+//! with the 6-series QM67 PCH and integrated graphics, 8-MiB flash with GbE).
 //!
 //! The boot flow is the board's: one `main` per stage in `src/bin/`. This
 //! library holds the board's facts and configuration and the mainboard work
@@ -11,6 +11,9 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(all(feature = "x220i", feature = "x1"))]
+compile_error!("x220i and x1 are distinct board selections");
+
 pub mod acpi;
 pub mod config;
 pub mod mainboard;
@@ -18,7 +21,7 @@ pub mod mainboard;
 #[cfg(feature = "smm")]
 pub mod smm;
 
-/// Lenovo ThinkPad X220 board marker: its facts are [`config`].
+/// Lenovo ThinkPad X220 / X220i / X1 board marker: its facts are [`config`].
 pub struct Board;
 
 pub use config::*;
