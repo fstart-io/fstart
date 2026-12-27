@@ -2,6 +2,8 @@
 //! Alder Lake-P / Raptor Lake-P / Raptor Lake-S: the processor side of an
 //! Intel 12th/13th Gen client platform using the 32-bit FSP.
 
+mod acpi;
+mod smram;
 #[rustfmt::skip]
 #[expect(
     dead_code,
@@ -27,7 +29,10 @@ use fstart_pci::{
     PciEcamError, PciResource, PciRole, PciRoot, PciRootInfo, PciWindow,
     ecam::{self, EcamDevice},
 };
-use tock_registers::{interfaces::Readable, register_bitfields};
+use tock_registers::{
+    interfaces::{ReadWriteable, Readable},
+    register_bitfields,
+};
 use upd::fspm::{
     FspmUpd, FspmUpdGpioOverride, FspmUpdMemorySpdDataLen, FspmUpdPcdIsaSerialUartBase,
     FspmUpdPcdSerialDebugBaudRate, FspmUpdSaGv, FspmUpdSerialIoUartDebugControllerNumber,
@@ -66,6 +71,8 @@ const SA_EPBAR: u16 = 0x40;
 const SA_MCHBAR: u16 = 0x48;
 const SA_PCIEXBAR: u16 = 0x60;
 const SA_DMIBAR: u16 = 0x68;
+const SA_PAM0: u16 = 0x80;
+const SA_PAM_LOCK: u8 = 1 << 0;
 const SA_BGSM: u16 = 0xb4;
 const SA_TSEGMB: u16 = 0xb8;
 const SA_TOLUD: u16 = 0xbc;
@@ -286,6 +293,7 @@ core::arch::global_asm!(
     ".long _adl_mp_noop_unsupported",
     ".long _adl_mp_noop_unsupported",
     ".long _adl_mp_noop_unsupported",
+    ".code64",
     options(att_syntax),
 );
 
@@ -309,6 +317,16 @@ pub struct AlderLake<const FSP_REVISION: u32> {
     config: &'static Config,
     memory: Option<Memory>,
     silicon: Silicon,
+    #[cfg(not(target_os = "none"))]
+    host_baseline: bool,
+}
+
+#[cfg(not(target_os = "none"))]
+impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
+    /// Describe a host-side baseline without touching ECAM, for `check-acpi`.
+    pub fn set_host_acpi_baseline(&mut self) {
+        self.host_baseline = true;
+    }
 }
 
 impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
@@ -319,6 +337,10 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
     /// TOLUD base address as programmed by FSP-M.
     #[must_use]
     pub fn tolud(&self) -> Option<u32> {
+        #[cfg(not(target_os = "none"))]
+        if self.host_baseline {
+            return Some(0x8000_0000);
+        }
         let sa = Self::sa();
         // SAFETY: 00:00.0 is the System Agent; offset 0xbc is 32-bit TOLUD.
         let reg = unsafe { sa.register::<u32, Tolud::Register>(SA_TOLUD) };
@@ -345,6 +367,49 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         let bgsm = unsafe { sa.register::<u32, Bgsm::Register>(SA_BGSM) }.read(Bgsm::BASE) << 20;
         let size = bgsm.checked_sub(base)?;
         (size != 0).then_some((base, size))
+    }
+
+    /// Lock BGSM and TSEGMB if still open and verify both lock bits latch.
+    pub(crate) fn verify_tseg_locked(&self) -> bool {
+        let sa = Self::sa();
+        // SAFETY: 00:00.0 is the System Agent; BGSM (0xb4) and TSEGMB (0xb8)
+        // are 32-bit registers with LOCK at bit 0.
+        let bgsm = unsafe { sa.register::<u32, Bgsm::Register>(SA_BGSM) };
+        let tseg = unsafe { sa.register::<u32, TsegMb::Register>(SA_TSEGMB) };
+        if !bgsm.is_set(Bgsm::LOCK) {
+            bgsm.modify(Bgsm::LOCK::SET);
+        }
+        if !tseg.is_set(TsegMb::LOCK) {
+            tseg.modify(TsegMb::LOCK::SET);
+        }
+        bgsm.is_set(Bgsm::LOCK) && tseg.is_set(TsegMb::LOCK)
+    }
+
+    /// Enable PAM0..=PAM6 shadow DRAM decode for 0xc0000..0x100000 (matching
+    /// coreboot `enable_pam_region()`).
+    fn enable_pam() {
+        let sa = Self::sa();
+        sa.write8(SA_PAM0, 0x30);
+        for offset in SA_PAM0 + 1..=SA_PAM0 + 6 {
+            sa.write8(offset, 0x33);
+        }
+    }
+
+    /// Lock PAM0 (`PAM_LOCK`, bit 0) before handoff.
+    fn lock_pam() -> Result<(), ServiceError> {
+        let sa = Self::sa();
+        let val = sa.read8(SA_PAM0);
+        if val == u8::MAX {
+            return Err(ServiceError::HardwareError);
+        }
+        if val & SA_PAM_LOCK == 0 {
+            sa.write8(SA_PAM0, val | SA_PAM_LOCK);
+        }
+        if sa.read8(SA_PAM0) & SA_PAM_LOCK == 0 {
+            fstart_log::error!("AlderLake: PAM0 lock did not latch");
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(())
     }
 
     fn publish(&mut self, hobs: &HobList<'_>) -> Result<(), Error> {
@@ -646,9 +711,9 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         upd.skip_pam_lock = true;
         upd.end_of_post_message = FspsUpdEndOfPostMessage::DISABLE;
         upd.pch_lock_down_global_smi = false;
-        upd.pch_lock_down_bios_interface = false;
+        upd.pch_lock_down_bios_interface = true;
         upd.pch_unlock_gpio_pads = false;
-        upd.rtc_memory_lock = false;
+        upd.rtc_memory_lock = true;
         upd.pei_graphics_peim_init = self.config.internal_gfx;
         upd.fsp_event_handler = 0;
 
@@ -705,22 +770,16 @@ impl<const FSP_REVISION: u32> MemoryDetector for AlderLake<FSP_REVISION> {
             .iter()
             .map(|range| ram(range.start, range.size()));
         let mut count = 0;
-        for entry in low
-            .into_iter()
-            .chain(reserved)
-            .chain([ecam])
-            .chain(high)
-        {
+        for entry in low.into_iter().chain(reserved).chain([ecam]).chain(high) {
             *entries.get_mut(count).ok_or(ServiceError::InvalidParam)? = entry;
             count += 1;
         }
         // Cache all DRAM write-back; SMRRs cover TSEG separately.
         let low_dram = (0, u64::from(tolud));
-        let high_dram = memory
-            .high
-            .iter()
-            .map(|range| (range.start, range.size()));
-        fstart_arch::x86::mtrr::set_ram_wb_ranges_from(core::iter::once(low_dram).chain(high_dram))?;
+        let high_dram = memory.high.iter().map(|range| (range.start, range.size()));
+        fstart_arch::x86::mtrr::set_ram_wb_ranges_from(
+            core::iter::once(low_dram).chain(high_dram),
+        )?;
         Ok(count)
     }
 
@@ -790,6 +849,8 @@ impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION>
             config,
             memory: None,
             silicon: Silicon::Off,
+            #[cfg(not(target_os = "none"))]
+            host_baseline: false,
         })
     }
 
@@ -849,5 +910,36 @@ impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION>
 
     fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         Ok(())
+    }
+
+    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+        Self::enable_pam();
+        Ok(())
+    }
+
+    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+        // SMM_CODE_CHK_EN and CSE End-of-Post are still deferred.
+        Self::lock_pam()
+    }
+
+    fn processor_counts(&self) -> Option<(u16, u16)> {
+        #[cfg(target_os = "none")]
+        {
+            use fstart_arch::x86::cpu::{
+                intel::ratio::{CORE_THREAD_COUNT, CoreThreadCount},
+                msr::{MsrAccess, NativeMsr},
+            };
+            use tock_registers::interfaces::Readable;
+            // SAFETY: MSR_CORE_THREAD_COUNT (0x35) exists on Alder Lake / Raptor
+            // Lake and reports physical cores in [31:16] and logical threads in
+            // [15:0] across both P-cores and E-cores (coreboot cpu_read_topology).
+            let raw = unsafe { NativeMsr::new() }.reg(CORE_THREAD_COUNT).extract();
+            let threads = raw.read(CoreThreadCount::THREADS) as u16;
+            let cores = raw.read(CoreThreadCount::CORES) as u16;
+            if cores != 0 && threads != 0 {
+                return Some((cores, threads));
+            }
+        }
+        None
     }
 }

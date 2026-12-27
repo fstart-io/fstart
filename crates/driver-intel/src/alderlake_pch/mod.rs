@@ -1,28 +1,32 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Alder Lake-P / Raptor Lake-S PCH early initialization before FSP memory
-//! init.
+//! Alder Lake-P / Raptor Lake-S PCH initialization, permanent SMI handling,
+//! and ACPI tables.
 //!
 //! Alder Lake moves PMC to a 0x10 BAR (`PWRMBASE`), routes ACPI PM I/O
-//! through PSF3 (`Port::Psf3`), and uses `Port::DmiAdl` (`0x88`) for DMI/GPMR
-//! mirrors instead of Sunrise Point's `0xef`. PCR, LPC and TCO helpers are
-//! reused directly from [`sunrise_point`].
+//! through PSF3 (`Port::Psf3`), uses `Port::DmiAdl` (`0x88`) for DMI/GPMR
+//! mirrors, and moves `GPE0_STS`/`GPE0_EN` to `PMBASE+0x60`/`0x70`. PCR, LPC
+//! and TCO helpers are reused from [`sunrise_point`].
+
+mod acpi;
+pub mod smi;
 
 use crate::{
     IntelSouthbridgeDriver,
     southbridge::{IoBlock, lpc::LpcGenericIoDecode, smbus::I801SmBus},
     sunrise_point::{
-        early,
+        early, irq,
         lpc::{self, DecodeConfig},
         pcr::{self, Pcr, Port},
         tco,
     },
 };
+use fstart_arch::x86::ioapic::IoApic;
 use fstart_core::{
     mmio::{BarReg, MmioWindow},
     services::ServiceError,
 };
 use fstart_fsp::Reset;
-use fstart_pci::{PCI_COMMAND_BITS, ecam::EcamDevice};
+use fstart_pci::{PCI_COMMAND_BITS, PciEcam, ecam::EcamDevice};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
@@ -30,6 +34,14 @@ use tock_registers::{
 
 /// ACPI PM I/O base expected by FSP on Alder Lake-P/S.
 pub const ACPI_BASE: u16 = 0x1800;
+const PM_BLOCK: IoBlock = IoBlock {
+    base: ACPI_BASE,
+    size: 0x100,
+};
+const TCO_BLOCK: IoBlock = IoBlock {
+    base: tco::BASE,
+    size: 0x20,
+};
 /// PMC MMIO base (`PWRMBASE`, D31:F2 offset 0x10) and window size (64 KiB).
 pub const PWRM_BASE: usize = 0xfe00_0000;
 const PWRM_SIZE: u32 = 0x1_0000;
@@ -40,19 +52,28 @@ pub const PCR_BASE_P: u32 = pcr::DEFAULT_BASE;
 /// P2SB/SBREG base on Alder Lake-S / Raptor Lake-S (256 MiB hardware window;
 /// all port IDs 0x00..=0xff sit within the first 16 MiB mapped by [`Pcr`]).
 pub const PCR_BASE_S: u32 = 0xe000_0000;
+/// PCH I/O APIC ID matching FSP-S default (`FspsConfig.PchIoApicId`).
+pub const IOAPIC_ID: u8 = 2;
+/// Legacy SCI IRQ matching `ACTL.SCI_IRQ_SEL = 0`.
+const SCI_IRQ: u8 = 9;
 
 const PSF3_PMC_REG_BASE: u16 = 0x1100;
 const PSF3_TO_SHDW_BAR4: u16 = 0x10;
 const PSF3_TO_SHDW_PCIEN: u16 = 0x1c;
 
 register_bitfields![u32,
-    /// PMC ACTL, PWRMBASE + 0x1bd8 (32-bit).
-    PmcActl [
-        PWRM_EN OFFSET(8) NUMBITS(1) [],
+    /// PMC `GEN_PMCON_B`, PWRMBASE + 0x1024 (32-bit).
+    pub(crate) GenPmconB [
+        RTC_BATTERY_DEAD OFFSET(2) NUMBITS(1) [],
+        SMI_LOCK OFFSET(4) NUMBITS(1) [],
     ],
     /// PMC ETR, PWRMBASE + 0x1048 (32-bit).
     PmcEtr [
         CF9_GLB_RST OFFSET(20) NUMBITS(1) [],
+    ],
+    /// PMC ACTL, PWRMBASE + 0x1bd8 (32-bit).
+    PmcActl [
+        PWRM_EN OFFSET(8) NUMBITS(1) [],
     ],
     /// PSF3 shadow PCIEN, Port::Psf3 + 0x111c (32-bit).
     PsfPciEn [
@@ -60,6 +81,9 @@ register_bitfields![u32,
     ],
 ];
 
+pub(crate) const PMC_GEN_PMCON_B_OFFSET: usize = 0x1024;
+pub(crate) const PMC_GEN_PMCON_B: BarReg<u32, GenPmconB::Register> =
+    BarReg::new(PMC_GEN_PMCON_B_OFFSET as u32);
 const PMC_ETR: BarReg<u32, PmcEtr::Register> = BarReg::new(0x1048);
 const PMC_ACTL: BarReg<u32, PmcActl::Register> = BarReg::new(0x1bd8);
 
@@ -75,6 +99,17 @@ pub struct AlderLakePch<const PCR_BASE: u32> {
     pcr: Option<Pcr>,
     pwrm: Option<MmioWindow>,
     smbus: Option<I801SmBus>,
+    smi: Option<smi::Controller>,
+    #[cfg(not(target_os = "none"))]
+    host_baseline: bool,
+}
+
+#[cfg(not(target_os = "none"))]
+impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
+    /// Describe a PCH without reading hardware, for `check-acpi`.
+    pub fn set_host_acpi_baseline(&mut self) {
+        self.host_baseline = true;
+    }
 }
 
 impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
@@ -126,32 +161,45 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
         Ok(())
     }
 
-    fn select_reset(&self, global: bool) -> Result<(), ServiceError> {
-        let pwrm = self.pwrm.ok_or(ServiceError::NotInitialized)?;
-        let etr = pwrm.reg(PMC_ETR);
-        let value = if global {
-            PmcEtr::CF9_GLB_RST::SET
-        } else {
-            PmcEtr::CF9_GLB_RST::CLEAR
-        };
-        etr.modify(value);
-        let readback = etr.get();
-        if readback == u32::MAX || PmcEtr::CF9_GLB_RST.is_set(readback) != global {
-            fstart_log::error!(
-                "AlderLakePch: ETR CF9_GLB_RST mismatch (wanted {}, got {:#x})",
-                global,
-                readback
-            );
+    /// Initialize I/O APIC, legacy PIC, RTC, and verify SMI control after
+    /// FSP-S and PCI enumeration.
+    pub fn initialize(&mut self, _pci: &PciEcam) -> Result<(), ServiceError> {
+        // SAFETY: FSP-S left the PCH I/O APIC decoded at 0xfec0_0000; BSP runs
+        // alone with interrupts disabled.
+        let ioapic = unsafe { IoApic::new(irq::IOAPIC_BASE) };
+        ioapic.set_id(IOAPIC_ID);
+        if ioapic.id() != IOAPIC_ID {
+            fstart_log::error!("AlderLakePch: I/O APIC ID readback mismatch");
             return Err(ServiceError::HardwareError);
+        }
+        ioapic.mask_all();
+        // SAFETY: BSP owns legacy 8259 PICs before OS handoff.
+        unsafe { lpc::initialize_pic() }.map_err(|_| ServiceError::HardwareError)?;
+
+        let pwrm = self.pwrm.ok_or(ServiceError::NotInitialized)?;
+        let lost = pwrm
+            .reg(PMC_GEN_PMCON_B)
+            .is_set(GenPmconB::RTC_BATTERY_DEAD);
+        fstart_driver_rtc::init_clock("AlderLakePch", lost);
+
+        if self.smi.is_none() {
+            return Err(ServiceError::NotInitialized);
         }
         Ok(())
     }
 
-    /// Perform the reset requested by an FSP call.
+    fn smi_controller(&self) -> &smi::Controller {
+        self.smi
+            .as_ref()
+            .expect("SMM is installed after the PCH is initialized")
+    }
+
+    /// Perform the reset requested by an FSP call using the already-enabled
+    /// `PWRMBASE` window.
     ///
-    /// Uses PMC `ETR.CF9_GLB_RST` only in Phase 1; CSE-coordinated global
-    /// reset is deferred until HECI support lands.
-    pub fn fsp_reset(&self, reset: Reset) -> ! {
+    /// Uses PMC `ETR.CF9_GLB_RST`; CSE-coordinated global reset is deferred
+    /// until HECI support lands.
+    pub fn reset_for_fsp(reset: Reset) -> ! {
         let (label, global, full) = match reset {
             Reset::Warm => ("warm", false, false),
             Reset::Cold => ("cold", false, true),
@@ -163,7 +211,21 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
                 fstart_arch::x86::boot::halt()
             }
         };
-        if self.select_reset(global).is_err() {
+        // SAFETY: bootblock `configure_pmc()` already mapped and enabled PWRMBASE.
+        let pwrm = unsafe { MmioWindow::new(PWRM_BASE, PWRM_SIZE) };
+        let etr = pwrm.reg(PMC_ETR);
+        etr.modify(if global {
+            PmcEtr::CF9_GLB_RST::SET
+        } else {
+            PmcEtr::CF9_GLB_RST::CLEAR
+        });
+        let readback = etr.get();
+        if readback == u32::MAX || PmcEtr::CF9_GLB_RST.is_set(readback) != global {
+            fstart_log::error!(
+                "AlderLakePch: ETR CF9_GLB_RST mismatch (wanted {}, got {:#x})",
+                global,
+                readback
+            );
             fstart_log::flush();
             fstart_arch::x86::boot::halt()
         }
@@ -174,6 +236,16 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
         } else {
             fstart_arch::x86::boot::system_reset(true)
         }
+    }
+
+    /// Perform the reset requested by an FSP call.
+    pub fn fsp_reset(&self, reset: Reset) -> ! {
+        if self.pwrm.is_none() {
+            fstart_log::error!("AlderLakePch: fsp_reset called before PWRM init");
+            fstart_log::flush();
+            fstart_arch::x86::boot::halt()
+        }
+        Self::reset_for_fsp(reset)
     }
 }
 
@@ -193,6 +265,9 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
             pcr: None,
             pwrm: None,
             smbus: None,
+            smi: None,
+            #[cfg(not(target_os = "none"))]
+            host_baseline: false,
         })
     }
 
@@ -207,6 +282,11 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
             let pcr =
                 unsafe { Pcr::at(PCR_BASE as usize) }.map_err(|_| ServiceError::InvalidParam)?;
             self.pcr = Some(pcr);
+        }
+        if self.smi.is_none() {
+            // SAFETY: bootblock `early_init` already decoded ACPI_BASE, tco::BASE,
+            // and PWRMBASE; SMIs are not enabled until SMM activation.
+            self.smi = Some(unsafe { smi::Controller::bind() }?);
         }
         Ok(())
     }
@@ -244,7 +324,7 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
     }
 
     fn io_blocks(&self) -> [IoBlock; 2] {
-        [IoBlock::pm(ACPI_BASE), IoBlock::pm(tco::BASE)]
+        [PM_BLOCK, TCO_BLOCK]
     }
 
     fn lpc_windows(&self) -> &'static [LpcGenericIoDecode] {

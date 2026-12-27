@@ -183,7 +183,7 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
     /// already-initialized MP subsystem.
     #[cfg(any(feature = "alloc", test))]
     pub fn install(&self, mp: &MpHandle, image: &[u8]) -> Result<(), IntelSmmError> {
-        self.relocate(mp, image)?.activate(mp)
+        self.relocate(mp, image)?.activate(self.smi, mp)
     }
 
     /// Relocate all CPUs and close and lock SMRAM. Event sources remain
@@ -193,7 +193,7 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
         &self,
         mp: &MpHandle,
         image: &[u8],
-    ) -> Result<RelocatedSmm<'a, SB>, IntelSmmError> {
+    ) -> Result<RelocatedSmm<SB::EnableState>, IntelSmmError> {
         let (smram_base, smram_size) = self
             .smram
             .tseg()
@@ -218,7 +218,6 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
             self.smram.smram_close();
         }
         Ok(RelocatedSmm {
-            smi: self.smi,
             name: self.name,
             previous: result?,
             resume: self.resume,
@@ -393,19 +392,26 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
 }
 
 /// A closed, locked handler whose permanent SMI sources are still quiesced.
+///
+/// Owns its saved enable state with no southbridge borrow so platforms that
+/// relocate SMM before silicon init can carry this unforgeable token across
+/// phases and consume it once during activation.
 #[must_use]
-pub struct RelocatedSmm<'a, SB: SmiControl> {
+pub struct RelocatedSmm<E> {
     name: &'static str,
-    smi: &'a SB,
-    previous: SB::EnableState,
+    previous: E,
     resume: bool,
 }
 
-impl<SB: SmiControl> RelocatedSmm<'_, SB> {
+impl<E: Copy> RelocatedSmm<E> {
     /// Enable and lock permanent SMI sources and smoke-test every CPU's entry.
-    pub fn activate(self, mp: &MpHandle) -> Result<(), IntelSmmError> {
-        self.smi.enable_permanent_smi(self.previous, !self.resume);
-        if !self.smi.lock_permanent_smi() {
+    pub fn activate<SB: SmiControl<EnableState = E>>(
+        self,
+        smi: &SB,
+        mp: &MpHandle,
+    ) -> Result<(), IntelSmmError> {
+        smi.enable_permanent_smi(self.previous, !self.resume);
+        if !smi.lock_permanent_smi() {
             return Err(IntelSmmError::SmiLockFailed);
         }
         fstart_log::info!("{} {}", self.name, crate::messages::SMI_ENABLE_LOCKED);

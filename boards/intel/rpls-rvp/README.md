@@ -1,12 +1,13 @@
 # Intel RPL-S / HX RVP
 
-Early FSP bring-up (Phase 1: native enhanced NEM CAR, FSP-M, postcar, halt
-ramstage; no FSP-T) targeting lab board `00020`
+Early FSP bring-up (native enhanced NEM CAR, FSP-M, postcar, FSP-S, PCI,
+MP/SMM, ACPI/SMBIOS, halt payload; no FSP-T) targeting lab board `00020`
 (`riddler.dut.lab.bs.9e.network:10000`,
 RPL-S DDR5 SODIMM S17 / ADP-S RVP). Verified on `riddler` (CPUID `0xb0671`,
-16 GiB DDR5 via SPD5 `@0x52`) through `ramstage: running from DRAM`.
-Generic LPC EC decode windows (`0x800`, `0x200`, `0x900`) are carried over
-from `adlrvp`.
+16 GiB DDR5 via SPD5 `@0x52`, 24 threads) through 24/24 SMM relocation,
+`FspSiliconInit`, permanent SMI return, ACPI/SMBIOS emission, and payload
+handoff. Generic LPC EC decode windows (`0x800`, `0x200`, `0x900`) are carried
+over from `adlrvp`.
 
 ## Blobs
 

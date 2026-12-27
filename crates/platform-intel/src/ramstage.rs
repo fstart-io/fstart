@@ -104,6 +104,11 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     /// actually reserved it out of detected RAM.
     deferred_buffer: Option<fstart_core::layout::Region>,
     video_aml: Vec<u8>,
+    early_mp: Option<(
+        fstart_arch::x86::mp::MpHandle,
+        Option<fstart_arch::x86::cpu::intel::smm::RelocatedSmm<()>>,
+        fn(&fstart_arch::x86::mp::MpHandle, &[(u64, u64)], u64) -> Result<(), ServiceError>,
+    )>,
     _state: PhantomData<(B, S)>,
 }
 
@@ -128,6 +133,7 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
             pci_framebuffer: self.pci_framebuffer,
             deferred_buffer: self.deferred_buffer,
             video_aml: self.video_aml,
+            early_mp: self.early_mp,
             _state: PhantomData,
         }
     }
@@ -318,6 +324,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             pci_framebuffer: None,
             deferred_buffer: None,
             video_aml: Vec::new(),
+            early_mp: None,
             _state: PhantomData,
         };
         // Postcar authenticated our initialized image before entry. Mount the FFS
@@ -541,7 +548,20 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
             .prefetchable_vga_windows()
             .map(|window| (window.base, window.size))
             .collect::<Vec<_>>();
-        // SAFETY: BSP-only, after allocation, before device initialization/APs.
+        // SAFETY: BSP-only, after allocation. When early MP already started
+        // the APs, keep the pre-MP RAM MTRR plan and invoke the sync hook
+        // installed by `start_cpus_early` (keeps `install_write_combining` out
+        // of boards that never start APs early).
+        #[cfg(target_arch = "x86_64")]
+        if let Some((mp, _, sync_aps)) = &self.early_mp {
+            let cr3: u64;
+            unsafe {
+                core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+            }
+            sync_aps(mp, &wc, cr3)?;
+            fstart_log::info!("mp: switched {} APs to final CR3", mp.num_aps());
+            return Ok(());
+        }
         // Hardware RAM facts were published before e820 reservations; only
         // assigned prefetchable VGA apertures are eligible for optional WC.
         unsafe { fstart_arch::x86::mtrr::install_final_solution(&wc) }
@@ -677,35 +697,62 @@ impl<B: IntelRamstageBoard> Ramstage<B, Chipset> {
         }
         crate::tpm::TisProbe { family, irq }
     }
+}
 
-    /// Bring up the APs with the CPU driver and, when the FFS carries an SMM
-    /// image (`smm.bin`), relocate SMBASE, install the handler in TSEG and
-    /// lock SMRAM.
-    pub fn start_cpus(mut self) -> Ramstage<B, Cpus> {
+impl<B: IntelRamstageBoard> Ramstage<B, MemoryMap>
+where
+    <B::Platform as IntelEarlyPlatform>::Southbridge:
+        fstart_arch::x86::cpu::intel::smm::SmiControl<EnableState = ()>,
+{
+    /// Bring up APs and relocate SMM before `FspSiliconInit`, matching
+    /// coreboot's `BS_DEV_INIT_CHIPS` entry order. Permanent SMIs remain
+    /// quiesced until [`Ramstage::start_cpus`] activates and locks them after
+    /// chipset initialization.
+    pub fn start_cpus_early(mut self) -> Ramstage<B, MemoryMap> {
+        if self.early_mp.is_some() {
+            return self;
+        }
         let smm_image = match self.load_smm_image() {
             Ok(image) => image,
             Err(()) => self.fail("SMM image load"),
         };
-        if init_mp::<B::Platform>(
+        let Ok((mp, relocated)) = init_mp_relocated::<B::Platform>(
             &self.northbridge,
             &self.southbridge,
             B::CONFIG.max_cpus(),
             self.resume,
             smm_image.as_deref(),
-        )
-        .is_err()
-        {
+        ) else {
             self.fail("MP init");
+        };
+        fn sync_aps(
+            mp: &fstart_arch::x86::mp::MpHandle,
+            wc: &[(u64, u64)],
+            cr3: u64,
+        ) -> Result<(), ServiceError> {
+            #[cfg(target_arch = "x86_64")]
+            {
+                mp.scope(|scope| {
+                    // SAFETY: `cr3` maps all active code, stacks, and low memory.
+                    scope.broadcast(&|| unsafe {
+                        core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+                    });
+                });
+                // SAFETY: BSP-only after PCI allocation with interrupts off.
+                unsafe { fstart_arch::x86::mtrr::install_write_combining(wc.iter().copied(), mp) }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let _ = (mp, wc, cr3);
+                Ok(())
+            }
         }
-        if self.northbridge.post_mp_init().is_err() {
-            self.fail("northbridge post-MP init");
-        }
-        if self.southbridge.post_mp_init().is_err() {
-            self.fail("southbridge post-MP init");
-        }
-        self.into()
+        self.early_mp = Some((mp, relocated, sync_aps));
+        self
     }
+}
 
+impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
     fn load_smm_image(&mut self) -> Result<Option<Vec<u8>>, ()> {
         let Some((media, descriptor, codec)) =
             fstart_stage::ffs_asset_descriptor(fstart_core::ffs::SMM_IMAGE_ASSET)
@@ -732,6 +779,67 @@ impl<B: IntelRamstageBoard> Ramstage<B, Chipset> {
             self.withhold_s3();
         }
         Ok(Some(bytes))
+    }
+}
+
+impl<B: IntelRamstageBoard> Ramstage<B, Chipset>
+where
+    <B::Platform as IntelEarlyPlatform>::Southbridge:
+        fstart_arch::x86::cpu::intel::smm::SmiControl<EnableState = ()>,
+{
+    /// Activate and lock permanent SMIs after [`Ramstage::start_cpus_early`]
+    /// relocated SMM before `FspSiliconInit`.
+    pub fn activate_cpus(mut self) -> Ramstage<B, Cpus> {
+        let Some((mp, relocated, _)) = self.early_mp.take() else {
+            self.fail("activate_cpus requires start_cpus_early");
+        };
+        if let Some(handler) = relocated
+            && let Err(e) = handler.activate(&self.southbridge, &mp)
+        {
+            fstart_log::error!("{} SMM activation failed: {}", B::Platform::NAME, e.name());
+            self.fail("SMM activate");
+        }
+        if self.northbridge.post_mp_init().is_err() {
+            self.fail("northbridge post-MP init");
+        }
+        if self.southbridge.post_mp_init().is_err() {
+            self.fail("southbridge post-MP init");
+        }
+        self.into()
+    }
+}
+
+impl<B: IntelRamstageBoard> Ramstage<B, Chipset> {
+    /// Bring up the APs with the CPU driver and, when the FFS carries an SMM
+    /// image (`smm.bin`), relocate SMBASE, install the handler in TSEG and
+    /// lock SMRAM.
+    pub fn start_cpus(mut self) -> Ramstage<B, Cpus> {
+        let smm_image = match self.load_smm_image() {
+            Ok(image) => image,
+            Err(()) => self.fail("SMM image load"),
+        };
+        let Ok((mp, relocated)) = init_mp_relocated::<B::Platform>(
+            &self.northbridge,
+            &self.southbridge,
+            B::CONFIG.max_cpus(),
+            self.resume,
+            smm_image.as_deref(),
+        ) else {
+            self.fail("MP init");
+        };
+        if let Some(handler) = relocated
+            && let Err(e) = handler.activate(&self.southbridge, &mp)
+        {
+            fstart_log::error!("{} SMM activation failed: {}", B::Platform::NAME, e.name());
+            self.fail("SMM activate");
+        }
+        if self.northbridge.post_mp_init().is_err() {
+            self.fail("northbridge post-MP init");
+        }
+        if self.southbridge.post_mp_init().is_err() {
+            self.fail("southbridge post-MP init");
+        }
+        self.into()
     }
 }
 
@@ -960,6 +1068,7 @@ impl<B: IntelRamstageBoard> Ramstage<B, Cold> {
             pci: self.pci.as_ref(),
             ports: &ports,
             extra_onboard,
+            processor_counts: self.northbridge.processor_counts(),
         };
         let smbios =
             crate::tables::prepare_smbios(store, self.ctx.e820_state(), identity, &runtime)?;
@@ -1206,13 +1315,23 @@ fn open_variable_storage<B: IntelRamstageBoard>(
     ))
 }
 
-fn init_mp<P: IntelRamstagePlatform>(
+fn init_mp_relocated<P: IntelRamstagePlatform>(
     northbridge: &P::Northbridge,
     southbridge: &P::Southbridge,
     max_cpus: u16,
     resume: bool,
     smm_image: Option<&[u8]>,
-) -> Result<(), ServiceError> {
+) -> Result<
+    (
+        fstart_arch::x86::mp::MpHandle,
+        Option<
+            fstart_arch::x86::cpu::intel::smm::RelocatedSmm<
+                <P::Southbridge as fstart_arch::x86::cpu::intel::smm::SmiControl>::EnableState,
+            >,
+        >,
+    ),
+    ServiceError,
+> {
     // APs must run the same updated microcode as the BSP, whose update
     // happens in pre-CAR assembly; the blob sits in boot flash.
     let cpu = P::cpu_driver(fstart_stage::microcode_blob(), northbridge, southbridge);
@@ -1266,10 +1385,7 @@ fn init_mp<P: IntelRamstagePlatform>(
         relocate(&mp)?;
         mp
     };
-    if let Some(handler) = relocated {
-        handler.activate(&mp).map_err(report)?;
-    }
-    Ok(())
+    Ok((mp, relocated))
 }
 
 pub struct MainstageCtx {

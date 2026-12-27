@@ -401,15 +401,49 @@ mod host_baseline {
         }
     }
 
-    /// Its ramstage does not write tables yet.
     #[cfg(target_arch = "x86_64")]
-    impl<B, V: crate::alderlake_p::Variant> HostAcpiCheck<B>
-        for crate::alderlake_p::AlderLakePlatform<V>
-    {
-        fn outcome(_base: u64) -> Result<AcpiOutcome, String> {
-            Ok(AcpiOutcome::NotApplicable {
-                reason: "no ACPI tables yet".into(),
-            })
+    impl HostAcpiChipset for crate::alderlake_p::AlderLakePPchP {
+        fn assemble_baseline(
+            config: &'static Self::Config,
+            _facts: BoardFacts,
+            board: &impl AcpiDevice<Config = ()>,
+            base: u64,
+        ) -> Result<AcpiBaseline, String> {
+            use fstart_driver_intel::{
+                IntelNorthbridgeDriver, IntelSouthbridgeDriver,
+                alderlake::{AlderLake, FSP_REVISION_P},
+                alderlake_pch::{AlderLakePch, PCR_BASE_P},
+            };
+            let mut north = AlderLake::<FSP_REVISION_P>::new_from_config(config.northbridge)
+                .map_err(|e| format!("AlderLake config: {e:?}"))?;
+            north.set_host_acpi_baseline();
+            let mut south = AlderLakePch::<PCR_BASE_P>::new_from_config(config.southbridge)
+                .map_err(|e| format!("AlderLakePch config: {e:?}"))?;
+            south.set_host_acpi_baseline();
+            assemble_chipset(&north, &south, &PciFixedBars::new(), 1, board, base)
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    impl HostAcpiChipset for crate::alderlake_p::RaptorLakeSPchS {
+        fn assemble_baseline(
+            config: &'static Self::Config,
+            _facts: BoardFacts,
+            board: &impl AcpiDevice<Config = ()>,
+            base: u64,
+        ) -> Result<AcpiBaseline, String> {
+            use fstart_driver_intel::{
+                IntelNorthbridgeDriver, IntelSouthbridgeDriver,
+                alderlake::{AlderLake, FSP_REVISION_S},
+                alderlake_pch::{AlderLakePch, PCR_BASE_S},
+            };
+            let mut north = AlderLake::<FSP_REVISION_S>::new_from_config(config.northbridge)
+                .map_err(|e| format!("AlderLake config: {e:?}"))?;
+            north.set_host_acpi_baseline();
+            let mut south = AlderLakePch::<PCR_BASE_S>::new_from_config(config.southbridge)
+                .map_err(|e| format!("AlderLakePch config: {e:?}"))?;
+            south.set_host_acpi_baseline();
+            assemble_chipset(&north, &south, &PciFixedBars::new(), 1, board, base)
         }
     }
 }

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Alder Lake-P / Raptor Lake-P / Raptor Lake-S on native enhanced NEM CAR
-//! with Intel's 32-bit FSP-M. Silicon init (FSP-S, PCI roots, MP, ACPI) is
-//! not wired yet, so these are [`IntelEarlyPlatform`](crate::IntelEarlyPlatform)
-//! pairings only.
+//! with Intel's 32-bit FSP-M and FSP-S.
 
 use crate::{IntelPlatform, IntelPlatformConfig, facts::FspFacts};
 use core::marker::PhantomData;
@@ -90,9 +88,25 @@ impl<V: Variant> IntelPlatform for AlderLakePlatform<V> {
     const FIT: bool = true;
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
     const MICROCODE_SIGNATURES: &'static [&'static str] = V::MICROCODE;
-    const PAYLOADS: bool = false;
-    const SMM: bool = false;
     const FSP: Option<FspFacts> = Some(V::FSP);
+}
+
+impl fstart_acpi::PcNamespace for AlderLakePPchP {
+    const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
+        cpu::AlderLake<{ cpu::FSP_REVISION_P }>,
+        pch::AlderLakePch<{ pch::PCR_BASE_P }>,
+    >();
+    const IGD: fstart_acpi::AcpiPath =
+        fstart_driver_intel::namespace::igd::<cpu::AlderLake<{ cpu::FSP_REVISION_P }>>();
+}
+
+impl fstart_acpi::PcNamespace for RaptorLakeSPchS {
+    const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
+        cpu::AlderLake<{ cpu::FSP_REVISION_S }>,
+        pch::AlderLakePch<{ pch::PCR_BASE_S }>,
+    >();
+    const IGD: fstart_acpi::AcpiPath =
+        fstart_driver_intel::namespace::igd::<cpu::AlderLake<{ cpu::FSP_REVISION_S }>>();
 }
 
 impl<V: Variant> IntelPlatformConfig for Config<V> {
@@ -106,7 +120,8 @@ impl<V: Variant> IntelPlatformConfig for Config<V> {
 #[cfg(feature = "bundle")]
 mod stage {
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
+    use crate::{IntelChipsetConfig, IntelEarlyPlatform, IntelRamstagePlatform};
+    use fstart_arch::x86::cpu::intel::alderlake::AlderLakeCpuDriver;
     use fstart_core::services::ServiceError;
     use fstart_driver_intel::IntelSouthbridgeDriver;
     use fstart_fsp::{Component, Error as FspError, Kind, Reset, api::CallError};
@@ -117,7 +132,10 @@ mod stage {
 
     static FSP_M_HEAP: SpinMutex<FspHeap> = SpinMutex::new(FspHeap([0; cpu::FSP_M_HEAP_SIZE]));
 
-    fn fsp_outcome(what: &str, result: Result<(), cpu::Error>) -> Result<Option<Reset>, ServiceError> {
+    fn fsp_outcome(
+        what: &str,
+        result: Result<(), cpu::Error>,
+    ) -> Result<Option<Reset>, ServiceError> {
         match result {
             Ok(()) => Ok(None),
             Err(cpu::Error::Call(CallError::Fsp(FspError::ResetRequired(reset)))) => {
@@ -177,7 +195,9 @@ mod stage {
         // SAFETY: single BSP call on native enhanced-NEM CAR; `fsp_m` matches
         // `FSP_REVISION`, the bootblock stack is sized for FSP 2.3, and `heap`
         // is a one-shot 16-byte-aligned CAR buffer exclusively owned here.
-        match fsp_outcome("FSP-M", unsafe { northbridge.init_memory(fsp_m, smbus, heap) })? {
+        match fsp_outcome("FSP-M", unsafe {
+            northbridge.init_memory(fsp_m, smbus, heap)
+        })? {
             None => Ok(None),
             Some(reset) => southbridge.fsp_reset(reset),
         }
@@ -204,7 +224,7 @@ mod stage {
     fn late_fsp(what: &str, result: Result<(), cpu::Error>) -> Result<(), ServiceError> {
         match fsp_outcome(what, result)? {
             None => Ok(()),
-            Some(_) => Err(ServiceError::NotSupported),
+            Some(reset) => pch::AlderLakePch::<{ pch::PCR_BASE_S }>::reset_for_fsp(reset),
         }
     }
 
@@ -267,6 +287,56 @@ mod stage {
 
         fn leave_firmware(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
             late_fsp("FSP-S before payload", northbridge.leave_firmware())
+        }
+    }
+
+    impl IntelRamstagePlatform for AlderLakePPchP {
+        const RESUME_DISPLAY_INIT: bool = false;
+        const RELOCATE_BEFORE_CPU_INIT: bool = true;
+        const IOAPIC_VIRTUAL_WIRE: bool = true;
+        type Cpu = AlderLakeCpuDriver;
+
+        fn init_devices(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            pci: &fstart_pci::PciEcam,
+        ) -> Result<(), ServiceError> {
+            use crate::IntelNorthbridgeDriver;
+            northbridge.post_dram_init()?;
+            southbridge.initialize(pci)
+        }
+
+        fn cpu_driver(
+            microcode: Option<&'static [u8]>,
+            _northbridge: &Self::Northbridge,
+            _southbridge: &Self::Southbridge,
+        ) -> Self::Cpu {
+            Self::Cpu::new(microcode)
+        }
+    }
+
+    impl IntelRamstagePlatform for RaptorLakeSPchS {
+        const RESUME_DISPLAY_INIT: bool = false;
+        const RELOCATE_BEFORE_CPU_INIT: bool = true;
+        const IOAPIC_VIRTUAL_WIRE: bool = true;
+        type Cpu = AlderLakeCpuDriver;
+
+        fn init_devices(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            pci: &fstart_pci::PciEcam,
+        ) -> Result<(), ServiceError> {
+            use crate::IntelNorthbridgeDriver;
+            northbridge.post_dram_init()?;
+            southbridge.initialize(pci)
+        }
+
+        fn cpu_driver(
+            microcode: Option<&'static [u8]>,
+            _northbridge: &Self::Northbridge,
+            _southbridge: &Self::Southbridge,
+        ) -> Self::Cpu {
+            Self::Cpu::new(microcode)
         }
     }
 

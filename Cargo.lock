@@ -1054,6 +1054,8 @@ dependencies = [
 name = "fstart-board-intel-adlrvp-p"
 version = "0.1.0"
 dependencies = [
+ "fstart-acpi",
+ "fstart-acpi-macros",
  "fstart-arch",
  "fstart-core",
  "fstart-driver-intel",
@@ -1111,6 +1113,8 @@ dependencies = [
 name = "fstart-board-intel-rpls-rvp"
 version = "0.1.0"
 dependencies = [
+ "fstart-acpi",
+ "fstart-acpi-macros",
  "fstart-arch",
  "fstart-core",
  "fstart-driver-intel",

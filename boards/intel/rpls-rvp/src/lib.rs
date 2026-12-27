@@ -2,6 +2,10 @@
 //! Intel ADL-S / RPL-S DDR5 SODIMM S17 RVP (lab board `riddler`, `00020`).
 #![no_std]
 
+pub mod acpi;
+#[cfg(feature = "smm")]
+mod smm;
+
 use fstart_core::{
     ConstVec, FlashLayout, IntelIfdFlashLayout, IntelIfdRegion as Kind,
     IntelIfdRegionConfig as Region, memory::IfdVersion,

@@ -2,6 +2,10 @@
 //! Intel Alder Lake-P DDR5 RVP (`adlrvp_p`, lab board `bentley`, `00024`).
 #![no_std]
 
+pub mod acpi;
+#[cfg(feature = "smm")]
+mod smm;
+
 use fstart_core::{
     ConstVec, FlashLayout, IntelIfdFlashLayout, IntelIfdRegion as Kind,
     IntelIfdRegionConfig as Region, memory::IfdVersion,

@@ -306,6 +306,13 @@ pub trait IntelNorthbridgeDriver:
         Ok(())
     }
 
+    /// Total physical cores and logical threads reported by the CPU's own
+    /// topology MSR (needed for hybrid parts where CPUID leaf 0xB assumes
+    /// uniform SMT). Returns `None` to fall back to CPUID leaf 0xB/4/1.
+    fn processor_counts(&self) -> Option<(u16, u16)> {
+        None
+    }
+
     /// Caches policy derived from the detected memory map.
     fn memory_detected(&mut self, _e820: &fstart_core::services::memory_detect::E820State) {}
 
