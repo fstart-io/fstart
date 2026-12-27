@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Alder Lake-P / Raptor Lake-P / Raptor Lake-S on Intel's 32-bit FSP.
-//! The bootblock brings up memory; silicon init (FSP-S, PCI roots, MP, ACPI)
-//! is not wired yet, so these are [`IntelEarlyPlatform`](crate::IntelEarlyPlatform)
+//! Alder Lake-P / Raptor Lake-P / Raptor Lake-S on native enhanced NEM CAR
+//! with Intel's 32-bit FSP-M. Silicon init (FSP-S, PCI roots, MP, ACPI) is
+//! not wired yet, so these are [`IntelEarlyPlatform`](crate::IntelEarlyPlatform)
 //! pairings only.
 
 use crate::{IntelPlatform, IntelPlatformConfig, facts::FspFacts};
@@ -25,9 +25,8 @@ impl Variant for AlderLakeP {
     const NAME: &'static str = "alderlake-p/pch-p";
     const FSP: FspFacts = FspFacts {
         image: "raptorlake-p-fsp.fd",
-        temp_ram_base: 0xfff1_f000,
+        temp_ram: None,
         memory_base: 0xffe5_f000,
-        car: (cpu::CAR_BASE, cpu::CAR_SIZE),
     };
     const MICROCODE: &'static [&'static str] = &["06-9a-03", "06-9a-04", "06-ba-02"];
     #[cfg(feature = "bundle")]
@@ -41,9 +40,8 @@ impl Variant for RaptorLakeS {
     const NAME: &'static str = "raptorlake-s/pch-s";
     const FSP: FspFacts = FspFacts {
         image: "raptorlake-s-fsp.fd",
-        temp_ram_base: 0xfff1_f000,
+        temp_ram: None,
         memory_base: 0xffe5_f000,
-        car: (cpu::CAR_BASE, cpu::CAR_SIZE),
     };
     const MICROCODE: &'static [&'static str] = &["06-97-02", "06-b7-01"];
     #[cfg(feature = "bundle")]
@@ -82,13 +80,11 @@ pub struct AlderLakePlatform<V: Variant>(PhantomData<V>);
 pub type AlderLakePPchP = AlderLakePlatform<AlderLakeP>;
 pub type RaptorLakeSPchS = AlderLakePlatform<RaptorLakeS>;
 
-const BOOTBLOCK_CAR: u32 = cpu::CAR_BASE + cpu::FSP_M_CAR_SIZE;
-
 impl<V: Variant> IntelPlatform for AlderLakePlatform<V> {
     type Config = Config<V>;
     const NAME: &'static str = V::NAME;
-    const CAR_BASE: u64 = BOOTBLOCK_CAR as u64;
-    const CAR_SIZE: u64 = (cpu::CAR_SIZE - cpu::FSP_M_CAR_SIZE - cpu::FSP_T_CAR_SIZE) as u64;
+    const CAR_BASE: u64 = cpu::CAR_BASE as u64;
+    const CAR_SIZE: u64 = cpu::CAR_SIZE as u64;
     // FSP 2.3 uses the bootblock stack directly (FSP_USES_CB_STACK).
     const BOOTBLOCK_STACK: u64 = 0x8_8000;
     const FIT: bool = true;
@@ -114,6 +110,12 @@ mod stage {
     use fstart_core::services::ServiceError;
     use fstart_driver_intel::IntelSouthbridgeDriver;
     use fstart_fsp::{Component, Error as FspError, api::CallError};
+    use spin::mutex::{SpinMutex, SpinMutexGuard};
+
+    #[repr(C, align(16))]
+    struct FspHeap([u8; cpu::FSP_M_HEAP_SIZE]);
+
+    static FSP_M_HEAP: SpinMutex<FspHeap> = SpinMutex::new(FspHeap([0; cpu::FSP_M_HEAP_SIZE]));
 
     fn train_fsp_memory<const FSP_REVISION: u32, const PCR_BASE: u32>(
         base: u32,
@@ -134,9 +136,15 @@ mod stage {
         let smbus = southbridge
             .smbus_mut()
             .ok_or(ServiceError::NotInitialized)?;
-        // SAFETY: single BSP call on the CAR window FSP-T initialized;
-        // bootblock data and stack are linked above FSP-M's slice.
-        match unsafe { northbridge.init_memory(fsp_m, smbus) } {
+        let heap = &mut SpinMutexGuard::leak(FSP_M_HEAP.try_lock().ok_or_else(|| {
+            fstart_log::error!("FSP-M: heap already taken");
+            ServiceError::HardwareError
+        })?)
+        .0;
+        // SAFETY: single BSP call on native enhanced-NEM CAR; `fsp_m` matches
+        // `FSP_REVISION`, the bootblock stack is sized for FSP 2.3, and `heap`
+        // is a one-shot 16-byte-aligned CAR buffer exclusively owned here.
+        match unsafe { northbridge.init_memory(fsp_m, smbus, heap) } {
             Ok(()) => Ok(None),
             Err(cpu::Error::Call(CallError::Fsp(FspError::ResetRequired(reset)))) => {
                 southbridge.fsp_reset(reset)
@@ -165,6 +173,7 @@ mod stage {
     }
 
     impl IntelEarlyPlatform for AlderLakePPchP {
+        const CACHE_BIOS_WINDOW: bool = true;
         type Northbridge = cpu::AlderLake<{ cpu::FSP_REVISION_P }>;
         type Southbridge = pch::AlderLakePch<{ pch::PCR_BASE_P }>;
 
@@ -181,6 +190,7 @@ mod stage {
     }
 
     impl IntelEarlyPlatform for RaptorLakeSPchS {
+        const CACHE_BIOS_WINDOW: bool = true;
         type Northbridge = cpu::AlderLake<{ cpu::FSP_REVISION_S }>;
         type Southbridge = pch::AlderLakePch<{ pch::PCR_BASE_S }>;
 

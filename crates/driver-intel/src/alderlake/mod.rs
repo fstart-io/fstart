@@ -31,16 +31,15 @@ use upd::fspm::{
     FspmUpdSerialIoUartDebugMode, FspmUpdTsegSize, FspmUpdUserBd, FspmUpdVtdDisable,
 };
 
-/// Cache-as-RAM window that FSP-T sets up. Verified on `riddler` (`intel-rpls-rvp`);
-/// `bentley` (`intel-adlrvp-p`) remains unverified due to silent host UART0.
+/// Native enhanced-NEM cache-as-RAM window (1 MiB, naturally aligned power of
+/// two). Verified on `riddler` (`intel-rpls-rvp`); `bentley` (`intel-adlrvp-p`)
+/// remains unverified due to silent host UART0.
 pub const CAR_BASE: u32 = 0xfef0_0000;
-pub const CAR_SIZE: u32 = 0x0c_0000;
-/// Space at the start of CAR reserved for FSP-M's temporary RAM / HOBs (160 KiB,
-/// matching FSP-M's default `StackSize`). On FSP 2.3 (`FSP_USES_CB_STACK`),
-/// FSP-M runs directly on the bootblock stack rather than this region.
-pub const FSP_M_CAR_SIZE: u32 = 0x02_8000;
-/// Space at the top of CAR kept by FSP-T.
-pub const FSP_T_CAR_SIZE: u32 = 0x1000;
+pub const CAR_SIZE: u32 = 0x10_0000;
+/// Temporary RAM / HOB buffer passed to FSP-M (160 KiB, matching FSP-M's
+/// default `StackSize`). On FSP 2.3 (`FSP_USES_CB_STACK`), FSP-M runs directly
+/// on the bootblock stack rather than this region.
+pub const FSP_M_HEAP_SIZE: usize = 0x02_8000;
 
 /// FSP image revision for `RaptorLakeFspBinPkg/Client/RaptorLakeP/Fsp.fd`.
 pub const FSP_REVISION_P: u32 = 0x0c01_c850;
@@ -73,81 +72,6 @@ const MCHBAR_REGBAR: u32 = 0x5420;
 /// PCIe ECAM window on Alder Lake-P / Raptor Lake-S (256 MiB at 0xc000_0000).
 pub const ECAM_BASE: u32 = 0xc000_0000;
 pub const ECAM_SIZE: u32 = 0x1000_0000;
-
-/// Static FSP-T UPD block for `ADLUPD_T` rev 2 with legacy COM1 (0x3f8) debug output.
-/// Used by `fstart_platform_intel::entry!(main, reset_vector, fsp: alderlake)`.
-pub const TEMP_RAM_CONFIG: TempRamConfig = {
-    use upd::fspt::FsptUpd;
-    const fn put<const N: usize>(bytes: &mut [u8; FsptUpd::SIZE], at: usize, value: [u8; N]) {
-        let mut i = 0;
-        while i < N {
-            bytes[at + i] = value[i];
-            i += 1;
-        }
-    }
-    let mut bytes = [0; FsptUpd::SIZE];
-    put(&mut bytes, 0x00, FsptUpd::SIGNATURE);
-    put(&mut bytes, 0x08, [2]);
-    // FSPT_ARCH_UPD: Revision = 1, Length = 0x20.
-    put(&mut bytes, 0x20, [1]);
-    put(&mut bytes, 0x24, 0x20u32.to_le_bytes());
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, code_region_base),
-        0xff00_0000u32.to_le_bytes(),
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, code_region_size),
-        0x0100_0000u32.to_le_bytes(),
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_pci_express_base_address),
-        (ECAM_BASE as u64).to_le_bytes(),
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_pci_express_region_length),
-        ECAM_SIZE.to_le_bytes(),
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_serial_io_uart_parity),
-        [1],
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_serial_io_uart_data_bits),
-        [8],
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_serial_io_uart_stop_bits),
-        [1],
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_lpc_uart_debug_enable),
-        [1],
-    );
-    // BIT1 = UART debug interface.
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_debug_interface_flags),
-        [0x02],
-    );
-    put(
-        &mut bytes,
-        core::mem::offset_of!(FsptUpd, pcd_serial_debug_level),
-        [3],
-    );
-    put(&mut bytes, FsptUpd::SIZE - 2, 0x55aau16.to_le_bytes());
-    TempRamConfig(bytes)
-};
-
-#[repr(C, align(16))]
-pub struct TempRamConfig([u8; upd::fspt::FsptUpd::SIZE]);
 
 register_bitfields![u32,
     /// System Agent PCIEXBAR, 00:00.0, offset 0x60 (32-bit low half).
@@ -501,13 +425,14 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
     /// # Safety
     /// `fsp_m` must be the Alder Lake-P / Raptor Lake-P / Raptor Lake-S FSP-M
     /// matching this UPD layout and `FSP_REVISION`. Call once on the BSP while
-    /// running on the CAR window FSP-T initialized, with a bootblock stack
-    /// sized for FSP 2.3 (`FSP_USES_CB_STACK`) and [`FSP_M_CAR_SIZE`] bytes at
-    /// [`CAR_BASE`] unused.
+    /// running on native enhanced-NEM CAR, with a bootblock stack sized for
+    /// FSP 2.3 (`FSP_USES_CB_STACK`) and `fsp_m_heap` a 16-byte-aligned CAR
+    /// buffer below 4 GiB. Returned HOB pointers stay scoped to this call.
     pub unsafe fn init_memory(
         &mut self,
         fsp_m: Component<'static>,
         smbus: &mut I801SmBus,
+        fsp_m_heap: &mut [u8; FSP_M_HEAP_SIZE],
     ) -> Result<(), Error> {
         let identity = fsp_m.identity();
         if identity.image_id != FspmUpd::IMAGE_ID
@@ -564,8 +489,10 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         let p10 = ptr(2)?;
         let p11 = ptr(3)?;
 
-        upd.arch_stack_base = CAR_BASE;
-        upd.arch_stack_size = FSP_M_CAR_SIZE;
+        let heap_base = u32::try_from(fsp_m_heap.as_mut_ptr().expose_provenance())
+            .map_err(|_| Error::Call(api::CallError::Unreachable))?;
+        upd.arch_stack_base = heap_base;
+        upd.arch_stack_size = FSP_M_HEAP_SIZE as u32;
         upd.rcomp_resistor = config.rcomp_resistor;
         upd.rcomp_target = config.rcomp_target;
         upd.memory_spd_data_len = FspmUpdMemorySpdDataLen::BYTES512;

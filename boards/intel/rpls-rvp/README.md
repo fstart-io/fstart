@@ -1,7 +1,8 @@
 # Intel RPL-S / HX RVP
 
-Early FSP bring-up (Phase 1: FSP-T, FSP-M, postcar, halt ramstage) targeting
-lab board `00020` (`riddler.dut.lab.bs.9e.network:10000`,
+Early FSP bring-up (Phase 1: native enhanced NEM CAR, FSP-M, postcar, halt
+ramstage; no FSP-T) targeting lab board `00020`
+(`riddler.dut.lab.bs.9e.network:10000`,
 RPL-S DDR5 SODIMM S17 / ADP-S RVP). Verified on `riddler` (CPUID `0xb0671`,
 16 GiB DDR5 via SPD5 `@0x52`) through `ramstage: running from DRAM`.
 Generic LPC EC decode windows (`0x800`, `0x200`, `0x900`) are carried over
@@ -13,8 +14,8 @@ Pass `--blobs <dir>` containing:
 
 - `raptorlake-s-fsp.fd` — copied from
   `coreboot/3rdparty/fsp/RaptorLakeFspBinPkg/Client/RaptorLakeS/Fsp.fd`
-  (`$RPLFSP$`, rev `0x0c00c850`, FSP-T `0xfff1_f000`, FSP-M `0xffe5_f000`,
-  FSP-S `0xffe0_0000`).
+  (`$RPLFSP$`, rev `0x0c00c850`, FSP-M `0xffe5_f000`, FSP-S `0xffe0_0000`;
+  FSP-T at `0xfff1_f000` is unused).
 
 Microcode blobs (`06-97-02`, `06-b7-01`) are read from
 `intel-microcode/intel-ucode/`.

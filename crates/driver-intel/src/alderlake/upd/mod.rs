@@ -2,4 +2,3 @@
 //! `fsp2rust` (`RaptorLakeFspBinPkg/Client/RaptorLakeP`). Do not edit.
 
 pub mod fspm;
-pub mod fspt;

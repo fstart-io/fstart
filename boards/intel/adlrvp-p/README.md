@@ -1,7 +1,8 @@
 # Intel ADL-P RVP (DDR5)
 
-Early FSP bring-up (Phase 1: FSP-T, FSP-M, postcar, halt ramstage) targeting
-lab board `00024` (`bentley.dut.lab.bs.9e.network:10000`, `ADL_P_DDR5_1`).
+Early FSP bring-up (Phase 1: native enhanced NEM CAR, FSP-M, postcar, halt
+ramstage; no FSP-T) targeting lab board `00024`
+(`bentley.dut.lab.bs.9e.network:10000`, `ADL_P_DDR5_1`).
 **Unverified on hardware**: host UART0 was silent on both fstart and stock
 coreboot (no physical check possible).
 
@@ -11,8 +12,8 @@ Pass `--blobs <dir>` containing:
 
 - `raptorlake-p-fsp.fd` — copied from
   `coreboot/3rdparty/fsp/RaptorLakeFspBinPkg/Client/RaptorLakeP/Fsp.fd`
-  (`$RPLFSP$`, rev `0x0c01c850`, FSP-T `0xfff1_f000`, FSP-M `0xffe5_f000`,
-  FSP-S `0xffe0_0000`).
+  (`$RPLFSP$`, rev `0x0c01c850`, FSP-M `0xffe5_f000`, FSP-S `0xffe0_0000`;
+  FSP-T at `0xfff1_f000` is unused).
 
 Microcode blobs (`06-9a-03`, `06-9a-04`, `06-ba-02`) are read from
 `intel-microcode/intel-ucode/`.
