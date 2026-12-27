@@ -628,7 +628,7 @@ impl<S: Soc> Stage<S, Published<S>> {
         if S::map_payload_ram(&machine.e820, &pci).is_err() {
             fail::<S>("page tables");
         }
-        if !fstart_arch::x86::mp::park_aps_for_payload() {
+        if !fstart_arch::x86::mp::park_aps_for_payload(S::park(&machine.flow)) {
             fail::<S>("parking the APs");
         }
         if let Err(what) = S::boot_done(&ctx, &mut silicon.state) {

@@ -204,13 +204,17 @@ pub const SLOT_WORKSPACE: Region = Region::new(0x7530_0000, 0x70_0000);
 pub const SLOT_HANDOFF: Region = Region::new(0x75a4_0000, 0x1000);
 /// The code that copies that stage over RO's own.
 pub const SLOT_TRAMPOLINE: Region = Region::new(0x75a4_1000, 0x1000);
+/// The request to the SMM handler to write the settings store: at a fixed
+/// address, because the handler outlives a CPU-only reset into another image.
+pub const STORE_REQUEST: Region = Region::new(0x75a4_2000, 0x1000);
 
 const _: () = {
     assert!(SLOT_WORKSPACE.base >= LAYOUT.data.end());
     assert!(SLOT_WORKSPACE.end() <= LAYOUT.heap.end());
     assert!(SLOT_HANDOFF.base >= LAYOUT.stack.end());
     assert!(SLOT_TRAMPOLINE.base >= SLOT_HANDOFF.end());
-    assert!(SLOT_TRAMPOLINE.end() <= LAYOUT.store.unwrap().base);
+    assert!(STORE_REQUEST.base >= SLOT_TRAMPOLINE.end());
+    assert!(STORE_REQUEST.end() <= LAYOUT.store.unwrap().base);
 };
 
 #[cfg(test)]

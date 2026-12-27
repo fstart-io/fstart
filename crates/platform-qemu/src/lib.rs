@@ -878,6 +878,7 @@ mod stage {
                     flash.close();
                     Ok(())
                 },
+                locked: None,
             },
         )
     }

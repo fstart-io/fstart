@@ -65,6 +65,9 @@ pub(crate) struct Ctx<'a> {
     /// The FFS's flash offset, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
     pub ffs_offset: u32,
+    /// As [`Flash::update`].
+    #[cfg(feature = "payload-uefi")]
+    pub update: Option<&'a slots::Booted>,
     pub smm: Option<crate::smm::SmmConfig<crate::sp3::smm::Sp3>>,
 }
 
@@ -111,6 +114,10 @@ pub(crate) struct Flash {
     pub nvram: Option<&'static [u8]>,
     /// The signed root of the slot this boot runs from, if it runs from one.
     pub slot_root: Option<[u8; fstart_core::ffs::ROOT_SIZE]>,
+    /// The slots to update. This alone decides on the updater, the lock,
+    /// halted APs, the OS's reset and the full reset after it.
+    #[cfg(feature = "payload-uefi")]
+    pub update: Option<slots::Booted>,
 }
 
 /// The SPI flash as this boot sees it (`fch::rom3`): the EFS view (the
@@ -174,6 +181,8 @@ pub(crate) fn flash(
     let mut ffs = Region::new(ffs, u64::from(size));
     let mut offset = offset;
     let mut slot_root = None;
+    #[cfg(feature = "payload-uefi")]
+    let mut update = None;
     if let Some(slots) = slots::Slots::of(&anchor) {
         let region = slots::resolve(&slots, &anchor, page, timer, ffs);
         if let Some(extent) = region
@@ -183,6 +192,10 @@ pub(crate) fn flash(
             ffs = Region::new(region.ffs.base, region.ffs.size);
             offset = slots.extent.offset + extent.offset;
             slot_root = slots::root(&region);
+        }
+        #[cfg(feature = "payload-uefi")]
+        {
+            update = (generation.updates_slots()).then_some(slots::Booted { slots, region });
         }
     }
     fstart_log::info!("sp3: FFS at flash {:#x}+{:#x}", offset, ffs.size);
@@ -197,6 +210,8 @@ pub(crate) fn flash(
         size: anchor.flash_size.get(),
         nvram,
         slot_root,
+        #[cfg(feature = "payload-uefi")]
+        update,
     }
 }
 

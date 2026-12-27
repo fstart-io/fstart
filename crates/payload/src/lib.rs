@@ -513,6 +513,10 @@ pub struct SlotFlash<F, L> {
     pub stage: fstart_stage::slot::ro::StageContract,
     /// End firmware writes before external code runs. An error stops the boot.
     pub lock: L,
+    /// Set if `lock` is still in effect from before a reset that kept the
+    /// RAM: the full reset that ends it. This boot only stores the variables
+    /// the OS left in RAM, and does the reset instead of starting an OS.
+    pub locked: Option<fn() -> !>,
 }
 
 #[cfg(feature = "crabefi")]
@@ -538,6 +542,7 @@ where
                 trust,
                 self.stage,
                 self.lock,
+                self.locked,
             )
             .ok()
         });
