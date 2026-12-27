@@ -157,7 +157,8 @@ pub(crate) fn flash(
     let mut slot_root = None;
     // ROM2 shows the slots if it shows the lower half.
     let rom = (page == 0).then_some(layout::ROM2);
-    let booted = slots::resolve("sp3 ro", &anchor, &LAYOUT, rom, timer, ffs)
+    let codec = const { fstart_stage::boot::codec(LAYOUT.slot_compression()) };
+    let booted = slots::resolve("sp3 ro", &anchor, &LAYOUT, rom, timer, ffs, codec)
         .unwrap_or_else(|what| fail(what));
     if let Some(booted) = &booted {
         fstart_log::info!("sp3: running from {}", booted.region.label());

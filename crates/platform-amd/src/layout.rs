@@ -13,6 +13,8 @@
 //! [`crate::zeppelin::layout::LAYOUT`], [`crate::sp3::layout::LAYOUT`]);
 //! the memory map, the boot media mount and the host plan read them.
 
+use fstart_core::Compression;
+
 /// A range of physical memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -55,9 +57,13 @@ pub struct SlotRam {
     /// Where RO decodes the stage of a slot. It may take the heap, which RO
     /// checks nothing has used yet.
     pub workspace: Region,
-    /// The [`SlotRam::handoff`] and [`SlotRam::trampoline`] pages, in this order. Firmware in the field
-    /// shares them with a newer slot, so they must not move.
+    /// The [`SlotRam::handoff`] and [`SlotRam::trampoline`] pages, in this
+    /// order. Firmware in the field shares them with a newer slot, so they must
+    /// not move.
     pub pages: u64,
+    /// How a slot stores its stage. RO decodes it, so this must not change in
+    /// the field either. LZMA where LZ4 does not fit.
+    pub compression: Compression,
 }
 
 impl SlotRam {
@@ -143,6 +149,15 @@ impl Layout {
         }
     }
 
+    /// How a slot stores its stage. The caller of `slots::resolve` passes the
+    /// codec of it from a `const`, so that a stage links that decoder only.
+    pub const fn slot_compression(&self) -> Compression {
+        match self.slots {
+            Some(slots) => slots.compression,
+            None => Compression::None,
+        }
+    }
+
     /// Check the layout at compile time: `const LAYOUT: Layout = Layout {..}.check();`.
     pub const fn check(self) -> Self {
         let tables = self.pages();
@@ -164,6 +179,11 @@ impl Layout {
                 !slots.workspace.overlaps(&self.early)
                     || (slots.workspace.base >= self.data.end()
                         && slots.workspace.end() <= self.heap.end())
+            );
+            // The LZMA decoder allocates.
+            assert!(
+                !matches!(slots.compression, Compression::Lzma)
+                    || !slots.workspace.overlaps(&self.heap)
             );
             assert!(pages.base >= self.heap.end() && !pages.overlaps(&self.stack));
             assert!(self.below_image().contains(&pages));

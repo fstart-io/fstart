@@ -27,8 +27,6 @@ pub mod compression {
     use fstart_core::Compression;
     /// The payload's files, loaded by the stage.
     pub const PAYLOAD: Compression = Compression::Lz4;
-    /// The stage in a slot, loaded by RO.
-    pub const STAGE: Compression = Compression::Lz4;
 }
 
 /// The boot flow, for every SoC.

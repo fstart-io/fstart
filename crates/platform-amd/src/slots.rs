@@ -15,6 +15,7 @@ use fstart_core::ffs::locator::{LocatorBlock, ROOT_SIZE};
 use fstart_core::services::MemoryMapped;
 use fstart_driver_amd::ccx::tsc::Tsc;
 use fstart_driver_amd::fch::spi::{Extent, Sharing, flash::Flash};
+use fstart_stage::boot::Codec;
 use fstart_stage::slot::ro::{
     BootstrapRole, RoPolicy, RwBoot, SlotContract, SlotView, StageContract, StageStart,
 };
@@ -66,8 +67,8 @@ pub(crate) fn anchor(layout: &Layout) -> Result<FlashAnchor, &'static str> {
 
 /// What this boot runs from, or `None` on a flash without slots. RO does not
 /// return if a slot boots. `rom` shows the 16 MiB with the slots, if a window
-/// does. `ro_ffs` is RO's FFS in the CPU view.
-
+/// does. `ro_ffs` is RO's FFS in the CPU view. `codec` is the one of
+/// [`Layout::slot_compression`].
 pub(crate) fn resolve(
     label: &str,
     anchor: &FlashAnchor,
@@ -75,6 +76,7 @@ pub(crate) fn resolve(
     rom: Option<Region>,
     timer: Tsc,
     ro_ffs: Region,
+    codec: &dyn Codec,
 ) -> Result<Option<Booted>, &'static str> {
     let Some(slots) = SlotLayout::of(&anchor.slots) else {
         return Ok(None);
@@ -106,7 +108,7 @@ pub(crate) fn resolve(
         load_addr: layout.image.base,
         capacity: layout.image.size,
         start: StageStart::Loaded {
-            compression: crate::compression::STAGE,
+            compression: ram.compression,
             workspace: ram.workspace.size,
         },
     };
@@ -191,7 +193,7 @@ pub(crate) fn resolve(
                 slot,
                 stage,
                 workspace,
-                const { fstart_stage::boot::codec(crate::compression::STAGE) },
+                codec,
                 &fstart_stage::boot::Measurement::NONE,
             )?;
             Ok(stage.loaded_size)
@@ -221,6 +223,8 @@ pub(crate) struct Source<'a> {
     /// The flash copy of the image the PSP started, for the TPM.
     pub reset_image: Option<&'static [u8]>,
     pub server: bool,
+    /// For [`Layout::slot_compression`].
+    pub codec: &'static dyn Codec,
 }
 
 /// Choose the slot, measure RO's image and the slot, and mount the FFS this
@@ -237,6 +241,7 @@ pub(crate) fn mount(
         layout,
         reset_image,
         server,
+        codec,
     } = source;
     let window = layout.ffs.ok_or("boot media")?;
     let anchor = anchor(layout)?;
@@ -256,7 +261,15 @@ pub(crate) fn mount(
             return Err("slot workspace is not RAM");
         }
     }
-    let booted = resolve(soc, &anchor, layout, Some(layout.flash), timer, ro_ffs)?;
+    let booted = resolve(
+        soc,
+        &anchor,
+        layout,
+        Some(layout.flash),
+        timer,
+        ro_ffs,
+        codec,
+    )?;
     if let Some(booted) = &booted {
         fstart_log::info!("{}: running from {}", soc, booted.region.label());
     }

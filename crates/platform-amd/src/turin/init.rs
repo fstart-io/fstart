@@ -931,6 +931,8 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
                 .then(|| media(&half).reset_image())
                 .flatten(),
             server: true,
+            // Both halves of the flash have the same slot RAM.
+            codec: const { fstart_stage::boot::codec(crate::sp5::SLOT_RAM.compression) },
         };
         let ffs = crate::slots::mount(&source, board, &e820, timer)?;
         if apob::mem::apcb_boot_info(&apob)

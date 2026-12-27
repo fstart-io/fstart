@@ -164,6 +164,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
                 .then(|| crate::media::reset_image(flash, S::BIOS_DIRECTORY))
                 .flatten(),
             server: S::SERVER,
+            codec: const { fstart_stage::boot::codec(S::LAYOUT.slot_compression()) },
         };
         let ffs = crate::slots::mount(&source, board, &e820, timer)?;
         let nvram = S::NVRAM.map(|region| {

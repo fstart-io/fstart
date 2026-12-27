@@ -34,6 +34,7 @@ pub const LAYOUT: Layout = Layout {
     slots: Some(SlotRam {
         workspace: SlotRam::WORKSPACE,
         pages: 0x09e2_0000,
+        compression: fstart_core::Compression::Lz4,
     }),
     image: IMAGE,
     flash: FLASH,

@@ -424,7 +424,7 @@ pub(super) fn slots(
         }
         let base = layout.flash.base + u64::from(slots.ro_offset);
         ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(base, window.end() - base);
-        ffs.stage_compression = Some(crate::compression::STAGE);
+        ffs.stage_compression = Some(layout.slot_compression());
         ffs.slot_stages = stages.iter().map(ToString::to_string).collect();
     }
     Ok(slots)

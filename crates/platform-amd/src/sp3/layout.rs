@@ -197,6 +197,7 @@ pub const LAYOUT: Layout = Layout {
     slots: Some(SlotRam {
         workspace: Region::new(0x7530_0000, 0x70_0000),
         pages: 0x75a4_0000,
+        compression: fstart_core::Compression::Lz4,
     }),
     image: RESET.dram(),
     flash: ROM3,

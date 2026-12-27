@@ -40,6 +40,7 @@ pub const LAYOUT: Layout = Layout {
     slots: Some(SlotRam {
         workspace: SlotRam::WORKSPACE,
         pages: DEFERRED_BUFFER.end(),
+        compression: fstart_core::Compression::Lz4,
     }),
     image: IMAGE,
     flash: FLASH,

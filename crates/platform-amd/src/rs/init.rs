@@ -863,6 +863,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
                 .then(|| super::media::<V>(board).reset_image())
                 .flatten(),
             server: true,
+            codec: const { fstart_stage::boot::codec(V::LAYOUT.slot_compression()) },
         };
         let ffs = crate::slots::mount(&source, board, &e820, timer)?;
         let nvram = V::NVRAM.map(|region| {

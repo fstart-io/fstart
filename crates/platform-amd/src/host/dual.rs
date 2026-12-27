@@ -71,7 +71,7 @@ impl Image {
             let base = crate::sp3::layout::ROM3.base + u64::from(slots.ro_offset);
             let size = compose.ffs_limit() - slots.ro_offset;
             ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(base, size.into());
-            ffs.stage_compression = Some(crate::compression::STAGE);
+            ffs.stage_compression = Some(crate::sp3::layout::LAYOUT.slot_compression());
             ffs.slot_stages = vec![super::STAGE_UNIT.into()];
         }
         Ok(vec![

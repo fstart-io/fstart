@@ -54,6 +54,7 @@ pub const LAYOUT: Layout = Layout {
     slots: Some(SlotRam {
         workspace: SlotRam::WORKSPACE,
         pages: 0x02a2_0000,
+        compression: fstart_core::Compression::Lzma,
     }),
     // Leave room for the Rust interpreter and graphical UEFI, plus the
     // reserved 16-bit entry at the image's end.
