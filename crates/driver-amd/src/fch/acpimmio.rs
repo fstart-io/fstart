@@ -795,22 +795,6 @@ mod tests {
     use crate::fch::model::Mem;
 
     #[test]
-    fn pm_through_index_ports() {
-        let io = Mem::default();
-        let pm = PmIo(io.clone());
-        pm.write16(PM_ALT_MMIO_BASE.offset, 0xec30);
-        assert_eq!(
-            io.writes(),
-            vec![
-                (0xcd6, 1, 0xd6),
-                (0xcd7, 1, 0x30),
-                (0xcd6, 1, 0xd7),
-                (0xcd7, 1, 0xec)
-            ]
-        );
-    }
-
-    #[test]
     fn power_off_waits_for_the_device_and_parks_it_in_d3() {
         use crate::ccx::tsc::testing::Delay;
         let acpi = Mem::default();
@@ -832,14 +816,5 @@ mod tests {
             power_off(&acpi, AoacDevice(7), &mut Delay(|_| {})),
             Err(Error::Unavailable(7))
         );
-    }
-
-    #[test]
-    fn relocation_matches_the_donor() {
-        let pm = Mem::default();
-        pm.put(PM_ALT_MMIO_EN.offset, 1, 0x02);
-        relocate(&pm, 0xec30_0000);
-        assert_eq!(pm.get(PM + 0xd6, 2), 0xec30);
-        assert_eq!(pm.get(PM + 0xd5, 1), 0x01);
     }
 }

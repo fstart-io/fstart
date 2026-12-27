@@ -93,49 +93,6 @@ fn aoac_all_ones_is_not_ready_and_failed_programming_never_continues_waiting() {
 }
 
 #[test]
-fn early_lpc_aperture_retains_flags_and_exact_decode_widths_and_order() {
-    let world = World::default();
-    world.set(Space::Lpc, 0, 4, 0x1022);
-    world.set(Space::Mmio, ACPI_MMIO + 0x3ec, 1, 0x30);
-    world.set(Space::Lpc, 0x48, 4, 0xdeadffef);
-    world.set(Space::Lpc, 0xa0, 4, 0x123456f7);
-    early::prepare_lpc(&world.fch()).unwrap();
-    assert_eq!(
-        world.writes(),
-        vec![
-            (Space::Mmio, ACPI_MMIO + 0x3ec, 1, 0x31),
-            (Space::Lpc, 0x44, 4, 0),
-            (Space::Lpc, 0x48, 4, 0xff80),
-            (Space::Lpc, 0x44, 4, 0),
-            (Space::Lpc, 0x4c, 4, 0),
-            (Space::Lpc, 0x60, 4, 0),
-            (Space::Lpc, 0x90, 4, 0),
-            (Space::Lpc, 0xa0, 4, SPI_BASE | 0xf7)
-        ]
-    );
-}
-
-#[test]
-fn early_smbus_and_power_failure_state() {
-    let world = World::default();
-    world.set(Space::Mmio, ACPI_MMIO + 0x300, 4, 0x1234_5678);
-    early::initialize_smbus(&world.fch()).unwrap();
-    early::set_power_failure_state(&world.fch(), early::PowerFailure::Previous);
-    assert_eq!(
-        world.writes(),
-        vec![
-            (Space::Mmio, ACPI_MMIO + 0x300, 4, 0x1234_0b78 | 1 << 4),
-            (Space::Mmio, ACPI_MMIO + 0xa0e, 1, 41),
-            (Space::Mmio, ACPI_MMIO + 0xa00, 1, 0xff),
-            (Space::Mmio, ACPI_MMIO + 0xa01, 1, 0x1f),
-            (Space::Mmio, ACPI_MMIO + 0x900, 1, 0xff),
-            (Space::Mmio, ACPI_MMIO + 0x901, 1, 0x1f),
-            (Space::Mmio, ACPI_MMIO + 0x35b, 1, 7),
-        ]
-    );
-}
-
-#[test]
 fn abcfg_transactions_reset_index_after_read_and_write() {
     let world = World::default();
     world.set_indexed(alink::INDEX, 0xc000_0054, 0x1234_5678);

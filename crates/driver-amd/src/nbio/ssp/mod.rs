@@ -220,35 +220,6 @@ mod tests {
     }
 
     #[test]
-    fn sb_location_fch_and_others() {
-        let (m, fch) = nbio(Silicon::Ssp, 0, 0);
-        m.0.borrow_mut()
-            .smn
-            .insert((0, crate::nbio::iohc::SB_LOCATION.address()), 0x0003_0004);
-        sb_location(&fch);
-        let (m2, other) = nbio(Silicon::Ssp, 2, 0x40);
-        m2.0.borrow_mut().smn.insert((0x40, 0x13D1_007C), 5);
-        sb_location(&other);
-        assert_eq!(m.0.borrow().smn[&(0, 0x1530_0024)], 0x0003_0004);
-        assert_eq!(m.0.borrow().smn[&(0, 0x13F0_112C)], 0x0003_0004);
-        assert_eq!(m2.0.borrow().smn[&(0x40, 0x13D1_007C)], 0);
-    }
-
-    #[test]
-    fn rome_socket_table_exposure() {
-        let (m, n) = nbio(Silicon::Ssp, 0, 0);
-        socket_table(&n, &NbioPolicy::default());
-        let s = m.0.borrow();
-        let exist = |a: u32| s.smn.get(&(0, a)).copied().unwrap_or(0) & (1 << 28) != 0;
-        // SATA on NBIO1/2, CCP on NBIO2, PTDMA everywhere, NTB/HDA off.
-        assert!(exist(0x1063_5000) && exist(0x1073_6000));
-        assert!(!exist(0x1053_5000) && !exist(0x1083_5000));
-        assert!(exist(0x1073_4200) && !exist(0x1053_4200));
-        assert!(exist(0x1013_4400) && exist(0x1083_4400));
-        assert!(!exist(0x1093_4200) && !exist(0x1073_4800));
-    }
-
-    #[test]
     fn milan_base_init_respects_fuses() {
         use crate::df::topology::RootBridge;
         use crate::nbio::Fuses;

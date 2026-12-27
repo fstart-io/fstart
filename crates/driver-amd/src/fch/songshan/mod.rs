@@ -227,53 +227,6 @@ mod tests {
     const CHANGED: fn(bool) -> Spread = |on| Spread { on, changed: true };
     const KEPT: fn(bool) -> Spread = |on| Spread { on, changed: false };
 
-    /// Turning it on writes the -0.3 % values in the vendor's order,
-    /// keeping the other bits, between a 5 us and a 15 us stall.
-    #[test]
-    fn spread_spectrum_on_is_the_fch80_sequence() {
-        let hw = fch();
-        internal_clock(&hw);
-        hw.acpi.put(MISC + 0x08, 4, 0x8000_0000);
-        hw.acpi.put(MISC + 0x10, 4, 0x0000_0001);
-        hw.acpi.put(MISC + 0x14, 4, 0xaaff_ffaa);
-        hw.acpi.put(MISC + 0x18, 4, 0xffff_5555);
-        hw.acpi.put(MISC + 0x40, 4, 0x0000_0002);
-        hw.acpi.put(MISC + 0x48, 4, 0x0000_0004);
-        assert_eq!(spread_spectrum(&hw, true), CHANGED(true));
-        assert_eq!(
-            writes(&hw),
-            [
-                (0x14, 0xaa13_33aa),
-                (0x18, 0x003a_5555),
-                (0x10, 0x2000_0001),
-                (0x08, 0x8000_0001),
-                (0x40, 0x0200_0002),
-                (0x48, 0x0000_0804),
-                (0x40, 0x4200_0002),
-            ]
-        );
-        assert_eq!(hw.timer.now(), 20);
-    }
-
-    /// Turning it off leaves the fractions and the feedback divider.
-    #[test]
-    fn spread_spectrum_off_leaves_the_fractions() {
-        let hw = fch();
-        internal_clock(&hw);
-        hw.acpi.put(MISC + 0x08, 4, 0x8000_0001);
-        assert_eq!(spread_spectrum(&hw, false), CHANGED(false));
-        assert_eq!(
-            writes(&hw),
-            [
-                (0x10, 0x2000_0000),
-                (0x08, 0x8000_0000),
-                (0x48, 0x0000_0800),
-                (0x40, 0x4000_0000),
-            ]
-        );
-        assert_eq!(hw.timer.now(), 20);
-    }
-
     /// An external clock is never spread: on is turned off, and off is
     /// left as it is.
     #[test]

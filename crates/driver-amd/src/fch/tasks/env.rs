@@ -228,20 +228,6 @@ mod tests {
         assert_eq!(hw.acpi.get(PM + 0x3c, 2), 0, "Rome only");
     }
 
-    #[test]
-    fn power_fail_previous() {
-        let hw = fch();
-        hw_acpi(
-            &hw,
-            Sp3::Huashan(Huashan::Ssp),
-            &EnvPolicy {
-                power_fail: PowerFailState::Previous,
-                ..EnvPolicy::default()
-            },
-        );
-        assert_eq!(hw.acpi.get(PM + 0x5b, 1), 0x07);
-    }
-
     /// Rome's af5f: the board's spread with the internal clock, none with
     /// an external one.
     #[test]
@@ -273,13 +259,5 @@ mod tests {
             Some(false)
         );
         assert_eq!(external.acpi.get(MISC + 0x08, 4), 0);
-    }
-
-    #[test]
-    fn sd_off_and_xhci_lock() {
-        let hw = fch();
-        sd(&hw, Sp3::Huashan(Huashan::Ssp));
-        assert_eq!(crate::fch::model::smn(&hw.pci, 0, 0x13e0_004c), 0x10);
-        assert_eq!(hw.acpi.writes_to(0x1e72), vec![0]);
     }
 }

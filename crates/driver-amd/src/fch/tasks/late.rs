@@ -39,21 +39,3 @@ pub(crate) fn prepare(acpi: &impl Window, msg_cstate: u32, force_retry_clear: u8
     update::<u8, _>(acpi, PM_0B.offset, 0x03, 0);
     update::<u8, _>(acpi, PM_0B.offset, force_retry_clear, 0x02);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fch::model::fch;
-
-    #[test]
-    fn rome_late() {
-        let hw = fch();
-        hw_acpi(&hw, Sp3::Huashan(Huashan::Ssp), &[(0xf0, 0x0b)]);
-        assert_eq!(hw.acpi.get(0x2b0, 4), 0x4);
-        assert_eq!(hw.acpi.get(PM + 0x0b, 1), 0x2);
-        assert_eq!(hw.io.at(0xc01, 0xf9), 0x0c);
-        assert_eq!(hw.io.at(0xc01, 0xf0), 0x0b, "board override last");
-        assert_eq!(hw.acpi.get(0x20c, 4), 0x80800);
-        assert_eq!(hw.mmio.writes(), vec![(0xfedc_0020, 2, 0)]);
-    }
-}

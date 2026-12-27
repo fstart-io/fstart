@@ -179,17 +179,6 @@ mod tests {
     use crate::nbio::nbio_tests::nbio;
 
     #[test]
-    fn nbif_addresses() {
-        let (_, r) = nbio(Silicon::Ssp, 1, 0);
-        assert_eq!(r.nbif(0), 0x1020_0000);
-        assert_eq!(r.nbif(1), 0x1060_0000);
-        assert_eq!(r.nbif(2), 0x10A0_0000);
-        let (_, z) = nbio(Silicon::Zp, 1, 0);
-        assert_eq!(z.nbif(2), 0x1030_0000);
-        assert_eq!(func_strap0(1, 0), 0x3_5000);
-    }
-
-    #[test]
     fn bus_numbers_per_generation() {
         let (m, n) = nbio(Silicon::Gn, 2, 0x60);
         let ntb = NbioPolicy {

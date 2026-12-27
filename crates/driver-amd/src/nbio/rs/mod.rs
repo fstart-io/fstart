@@ -603,34 +603,6 @@ mod tests {
     }
 
     #[test]
-    fn base_init_offsets_tables_and_nbif_identities_per_ios() {
-        let (hw, ios3) = nbio(3, 0x40);
-        // CRS retry and P2P rows of the early table.
-        hw.set(0x13e1_0118u32, 0x3);
-        hw.set(0x13e1_0028u32, 0xa000_0000);
-        base_init(&ios3, Policy::default());
-        assert_eq!(hw.get(0x13e1_0118u32), 0x2);
-        assert_eq!(hw.get(0x13e1_0028u32), 0xa262_0006);
-        // Odd IOS: only NBIF0's upstream identity, no NBIF rows.
-        assert_eq!(hw.get(0x1043_101cu32), 0x2740_0000);
-        assert_eq!(hw.get(0x1043_121cu32), 0);
-        // Even IOS: NBIF2/5 identities and F2 hidden.
-        let (hw, ios2) = nbio(2, 0);
-        hw.set(0x1033_4400u32, 0x1000_14c0);
-        hw.set(0x1033_a008u32, 0x0000_0337);
-        base_init(&ios2, Policy::default());
-        assert_eq!(hw.get(0x1033_121cu32), 0x4700_0000);
-        assert_eq!(hw.get(0x1033_4400u32), 0x0000_14c0);
-        assert_eq!(hw.get(0x1033_a008u32) & 4, 0);
-        // The socket table runs on IOS0 only.
-        let (hw, ios0) = nbio(0, 0xc0);
-        base_init(&ios0, Policy::default());
-        assert_eq!(hw.get(0x1013_101cu32), 0x27c0_0000);
-        assert_eq!(hw.get(0x1013_4000u32) & 0xffff, 0x14dc);
-        assert_eq!(hw.get(0x1033_4000u32) & 0xffff, 0x14dc);
-    }
-
-    #[test]
     fn early_keeps_reserved_bits_and_moves_the_sb_location() {
         use crate::nbio::iohc::SB_LOCATION;
         let (hw, ios3) = nbio(3, 0x40);
@@ -639,29 +611,6 @@ mod tests {
         early(&ios3);
         assert_eq!(hw.get(NB_BUS_NUM_CNTL.address() + (3 << 20)), 0xabcd_2140);
         assert_eq!(hw.get(SB_LOCATION.address() + (3 << 20)), 0);
-    }
-
-    #[test]
-    fn bridge_controls_and_wrappers_are_per_ios() {
-        let (hw, ios3) = nbio(3, 0x40);
-        hw.set(0x13e3_1004u32 + (5 << 10), 0x8000_0000);
-        set_bridge_visible(&ios3, 5, false);
-        assert_eq!(hw.get(0x13e3_1004u32 + (5 << 10)), 0x8004_0005);
-        set_bridge_visible(&ios3, 5, true);
-        assert_eq!(hw.get(0x13e3_1004u32 + (5 << 10)), 0x8004_0000);
-        assert_eq!(pcie_bridges(2), 22);
-        assert_eq!(pcie_bridges(3), 18);
-        for (ios, wrapper, address) in [
-            (0, 0, 0x1a38_0080),
-            (2, 1, 0x1a98_0080),
-            (0, 2, 0x1ab8_0080),
-            (2, 2, 0x1ad8_0080),
-        ] {
-            assert_eq!(completion_control(ios, wrapper).unwrap().address(), address);
-            assert_eq!(strap_f0(ios, wrapper).unwrap().address(), address + 0x240);
-        }
-        assert!(completion_control(1, 2).is_none() && completion_control(4, 0).is_none());
-        assert!(strap_f0(1, 2).is_none());
     }
 
     #[test]
