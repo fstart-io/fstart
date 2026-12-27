@@ -7,9 +7,9 @@ use fstart_image_build::build_plan::{BuildPlan, ImageOperation, UnitOutput};
 use fstart_image_build::plan::{BuildSelection, CompilerFileSelection};
 use std::{format, string::String};
 
-struct Vilboz;
-impl Board for Vilboz {
-    const NAME: &'static str = "vilboz";
+struct PicassoBoard;
+impl Board for PicassoBoard {
+    const NAME: &'static str = "picasso-board";
     const SOCS: &'static [SocId] = &[SocId::Picasso];
     const MAX_CPUS: u16 = 16;
     fn acpi_board() -> crate::acpi::Board {
@@ -17,9 +17,9 @@ impl Board for Vilboz {
     }
 }
 
-struct Mj11;
-impl Board for Mj11 {
-    const NAME: &'static str = "mj11";
+struct ZeppelinBoard;
+impl Board for ZeppelinBoard {
+    const NAME: &'static str = "zeppelin-board";
     const SOCS: &'static [SocId] = &[SocId::Zeppelin];
     const MAX_CPUS: u16 = 32;
     fn acpi_board() -> crate::acpi::Board {
@@ -50,7 +50,7 @@ fn picasso_payload_plan_includes_smm_and_verified_ffs() {
         payload: Some("uefi".into()),
         ..Default::default()
     };
-    let plan = resolve::<Vilboz>(selected.clone()).unwrap();
+    let plan = resolve::<PicassoBoard>(selected.clone()).unwrap();
     plan.validate_compiler_selections(&selected).unwrap();
     assert_eq!(plan.units.len(), 2);
     assert_eq!(plan.units[0].name, "smm");
@@ -69,12 +69,12 @@ fn picasso_payload_plan_includes_smm_and_verified_ffs() {
     invalid
         .compiler_files
         .push(CompilerFileSelection::parse("MICROCODE=ignored.bin").unwrap());
-    assert!(resolve::<Vilboz>(invalid).is_err());
+    assert!(resolve::<PicassoBoard>(invalid).is_err());
 }
 
 #[test]
 fn picasso_ui_reserves_the_larger_reset_image_and_entry() {
-    let plan = resolve::<Vilboz>(BuildSelection {
+    let plan = resolve::<PicassoBoard>(BuildSelection {
         payload: Some("uefi-ui".into()),
         ..Default::default()
     })
@@ -133,7 +133,7 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
         "microcode": [{ "equivalence-id": 0x8201, "file": "ucode.bin" }],
         "vbios": [{ "device": 0x15dd, "file": "vbios.bin" }],
     }}});
-    let plan = resolve::<Vilboz>(selection.clone()).unwrap();
+    let plan = resolve::<PicassoBoard>(selection.clone()).unwrap();
     let image = amd(&plan);
     let Firmware::Packed {
         files,
@@ -164,12 +164,12 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
     let mut elsewhere = selection.clone();
     elsewhere.set_option("blobs", "/b");
     assert_eq!(
-        serde_json::to_string(&resolve::<Vilboz>(elsewhere).unwrap()).unwrap(),
+        serde_json::to_string(&resolve::<PicassoBoard>(elsewhere).unwrap()).unwrap(),
         json
     );
     // The tables are for another SoC.
     selection.manifests.board["amd"]["soc"] = "zeppelin".into();
-    assert!(resolve::<Vilboz>(selection).is_err());
+    assert!(resolve::<PicassoBoard>(selection).is_err());
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn zeppelin_packs_a_two_level_native_image() {
         "bios": [{ "type": 0x63, "level": 2, "erased": 0x2_0000 }],
         "microcode": [{ "equivalence-id": 0x8012, "file": "ucode.bin" }],
     }}});
-    let plan = resolve::<Mj11>(selection.clone()).unwrap();
+    let plan = resolve::<ZeppelinBoard>(selection.clone()).unwrap();
     let image = amd(&plan);
     let Firmware::Packed {
         files,
@@ -233,5 +233,5 @@ fn zeppelin_packs_a_two_level_native_image() {
     let mut vendor = selection;
     vendor.options.remove("blobs");
     vendor.set_option("image-config", "vendor.rom");
-    assert!(resolve::<Mj11>(vendor).is_err());
+    assert!(resolve::<ZeppelinBoard>(vendor).is_err());
 }

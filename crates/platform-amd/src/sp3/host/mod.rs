@@ -103,9 +103,9 @@ mod tests {
     use fstart_image_build::build_plan::BuildPlan;
     use fstart_image_build::plan::BuildSelection;
 
-    struct S8030;
-    impl Board for S8030 {
-        const NAME: &'static str = "s8030";
+    struct RomeMilanBoard;
+    impl Board for RomeMilanBoard {
+        const NAME: &'static str = "rome-milan-board";
         const SOCS: &'static [SocId] = &[SocId::Rome, SocId::Milan];
         const MAX_CPUS: u16 = 256;
         fn acpi_board() -> crate::acpi::Board {
@@ -113,7 +113,7 @@ mod tests {
         }
     }
 
-    /// The selection packing the S8030's tables from a blob directory
+    /// The selection packing the board's tables from a blob directory
     /// with the PSP firmware of the generations in `present`.
     fn packed_selection(name: &str, present: &[&str]) -> BuildSelection {
         let dir =
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn plan_has_one_reset_unit_for_every_board_generation() {
-        let plan = resolve::<S8030>(&BuildSelection::default()).unwrap();
+        let plan = resolve::<RomeMilanBoard>(&BuildSelection::default()).unwrap();
         assert_eq!(plan.stages, [STAGE_UNIT]);
         let unit = plan.unit(STAGE_UNIT).unwrap();
         assert_eq!(unit.features, [STAGE_FEATURE]);
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn packs_one_half_per_generation_the_blobs_have() {
         let selection = packed_selection("both", &["rome", "milan"]);
-        let plan = resolve::<S8030>(&selection).unwrap();
+        let plan = resolve::<RomeMilanBoard>(&selection).unwrap();
         let image = sp3(&plan);
         assert_eq!(
             generations(&plan),
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(microcode.files.len(), 2);
         // A Rome-only donor makes a Rome-only image, with Rome's microcode.
         let rome = packed_selection("rome", &["rome"]);
-        let mut plan = resolve::<S8030>(&rome).unwrap();
+        let mut plan = resolve::<RomeMilanBoard>(&rome).unwrap();
         assert_eq!(
             generations(&plan),
             [halved_flash::ROME, halved_flash::MILAN]
@@ -257,7 +257,7 @@ mod tests {
         };
         assert!(microcode.files.iter().all(|file| file.contains("rome")));
         let none = packed_selection("none", &[]);
-        let mut plan = resolve::<S8030>(&none).unwrap();
+        let mut plan = resolve::<RomeMilanBoard>(&none).unwrap();
         assert!(halved_flash::keep_present(&mut plan, &in_dir(&none)).is_err());
         // Every listed generation needs a board table.
         let mut no_milan_table = selection;
@@ -265,13 +265,13 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("milan");
-        assert!(resolve::<S8030>(&no_milan_table).is_err());
+        assert!(resolve::<RomeMilanBoard>(&no_milan_table).is_err());
     }
 
     #[test]
     fn the_options_store_is_the_flash_plans_settings_store() {
         use fstart_image_build::options::OptionStore;
-        let plan = resolve::<S8030>(&packed_selection("store", &["rome"])).unwrap();
+        let plan = resolve::<RomeMilanBoard>(&packed_selection("store", &["rome"])).unwrap();
         let slot = sp3(&plan).compose.nvram.unwrap();
         assert_eq!(
             plan.options.store,
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn smm_unit_feeds_its_image_to_the_reset_unit() {
-        let plan = resolve::<S8030>(&BuildSelection::default()).unwrap();
+        let plan = resolve::<RomeMilanBoard>(&BuildSelection::default()).unwrap();
         let order: std::vec::Vec<_> = plan
             .order()
             .unwrap()
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn plan_composes_every_supported_half_with_the_ffs_in_the_common_window() {
         let selection = packed_selection("window", &["rome", "milan"]);
-        let plan = resolve::<S8030>(&selection).unwrap();
+        let plan = resolve::<RomeMilanBoard>(&selection).unwrap();
         let image = sp3(&plan);
         assert_eq!(image.stage_unit, STAGE_UNIT);
         assert_eq!(
@@ -359,7 +359,7 @@ mod tests {
                 slots: None,
             }
         );
-        let config = plan.config("tyan-s8030").unwrap();
+        let config = plan.config("rome-milan-board").unwrap();
         assert_eq!(
             config.build.firmware_image,
             FirmwareImagePolicy::memory_mapped(0xfd_0060_0000, 0x6c_0000)
@@ -370,7 +370,7 @@ mod tests {
         assert!(!stage.external && stage.load_addr == 0x75d0_0000);
         assert!(config.payload.is_none() && plan.inputs.is_empty());
         // Without blobs, the units and the FFS but no flash image.
-        let unpacked = resolve::<S8030>(&BuildSelection::default()).unwrap();
+        let unpacked = resolve::<RomeMilanBoard>(&BuildSelection::default()).unwrap();
         assert!(unpacked.images.iter().all(|step| step.name == "ffs"));
 
         // Payloads and what is refused.
@@ -378,7 +378,7 @@ mod tests {
             payload: Some(payload.into()),
             ..Default::default()
         };
-        let linux = resolve::<S8030>(&BuildSelection {
+        let linux = resolve::<RomeMilanBoard>(&BuildSelection {
             options: [("x86-linux-bootargs".into(), "console=ttyS0,115200".into())].into(),
             ..select("linux")
         })
@@ -391,12 +391,12 @@ mod tests {
             panic!("expected Linux")
         };
         assert_eq!(kernel.bootargs.as_deref(), Some("console=ttyS0,115200"));
-        let uefi = resolve::<S8030>(&select("uefi")).unwrap();
+        let uefi = resolve::<RomeMilanBoard>(&select("uefi")).unwrap();
         assert_eq!(
             uefi.unit(STAGE_UNIT).unwrap().features.last().unwrap(),
             "payload-uefi"
         );
-        let ui = resolve::<S8030>(&select("uefi-ui")).unwrap();
+        let ui = resolve::<RomeMilanBoard>(&select("uefi-ui")).unwrap();
         assert_eq!(ui.payload, "uefi-ui");
         assert_eq!(
             ui.unit(STAGE_UNIT).unwrap().features.last().unwrap(),
@@ -407,22 +407,22 @@ mod tests {
         // CrabEFI's full profile keeps Secure Boot in the settings store.
         assert!(uefi.options.secure_boot && ui.options.secure_boot);
         assert!(
-            !resolve::<S8030>(&select("uefi-basic"))
+            !resolve::<RomeMilanBoard>(&select("uefi-basic"))
                 .unwrap()
                 .options
                 .secure_boot
         );
         assert!(!linux.options.secure_boot);
-        assert!(resolve::<S8030>(&select("coreboot")).is_err());
+        assert!(resolve::<RomeMilanBoard>(&select("coreboot")).is_err());
         assert!(
-            resolve::<S8030>(&BuildSelection {
+            resolve::<RomeMilanBoard>(&BuildSelection {
                 options: [("x86-linux-print-mtrrs".into(), "true".into())].into(),
                 ..Default::default()
             })
             .is_err()
         );
         assert!(
-            resolve::<S8030>(&BuildSelection {
+            resolve::<RomeMilanBoard>(&BuildSelection {
                 options: [("image-config".into(), "/tmp/dump.rom".into())].into(),
                 ..Default::default()
             })
