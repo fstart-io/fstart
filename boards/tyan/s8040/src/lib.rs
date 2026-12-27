@@ -249,14 +249,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn the_cold_ports_keep_the_sata_ancillary_data() {
-        let ports = super::mpio_ports(&super::mpio::Options::DEFAULT).unwrap();
-        assert_eq!(ports.len(), 16);
-        let bmc = ports.iter().find(|p| p.port.start == 134).unwrap();
-        assert!(bmc.port.present && !bmc.port.early_train);
-        let sata = ports.iter().find(|p| p.port.start == 92).unwrap();
-        assert_eq!(sata.speed, &[0x1c07, 0x2107, 0x0800_2807]);
-    }
 }

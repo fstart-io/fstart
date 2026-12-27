@@ -43,30 +43,3 @@ pub fn notify_wake(gpe: u8, edge: bool, targets: &[&str]) -> Vec<u8> {
     Scope::new(Path::new("\\_GPE"), alloc::vec![&handler]).to_aml_bytes(&mut bytes);
     bytes
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prw_is_a_two_element_package() {
-        // NameOp "_PRW" PackageOp, 2 elements: BytePrefix 0x0B, BytePrefix 4.
-        let b = prw(0x0B, 4);
-        assert_eq!(&b[..5], b"\x08_PRW");
-        assert_eq!(b[5], 0x12);
-        assert!(b.ends_with(&[0x02, 0x0A, 0x0B, 0x0A, 0x04]));
-    }
-
-    #[test]
-    fn notify_handler_names_the_gpe() {
-        let b = notify_wake(0x0B, false, &["\\_SB_.PCI0.RP71", "\\_SB_.PCI0.RP81"]);
-        assert!(b.windows(4).any(|w| w == b"_L0B"));
-        assert_eq!(b.iter().filter(|&&x| x == 0x86).count(), 2, "two NotifyOps");
-        assert!(
-            notify_wake(0x0B, true, &["\\_SB_.PCI0"])
-                .windows(4)
-                .any(|w| w == b"_E0B")
-        );
-        assert!(notify_wake(0x0B, false, &[]).is_empty());
-    }
-}

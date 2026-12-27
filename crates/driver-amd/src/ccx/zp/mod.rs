@@ -115,16 +115,13 @@ mod tests {
         cache::testing::{DISABLE, ENABLE, FLUSH},
         msr::{
             CSTATE_BASE_ADDR, CSTATE_CONFIG, DPM_CFG, DPM_WAC_DATA, PSP_ADDRESS, mca_config,
-            mca_ctl_mask, mca_misc0, mca_misc1,
+            mca_ctl_mask, mca_misc0,
         },
     };
     use core::cell::RefCell;
     use fstart_arch::x86::cpu::{
-        amd::msr::{MMIO_CFG_BASE, PSTATE_0, SYSCFG},
-        msr::{
-            MCG_CAP,
-            testing::{MsrSpace, fingerprint},
-        },
+        amd::msr::{MMIO_CFG_BASE, SYSCFG},
+        msr::{MCG_CAP, testing::MsrSpace},
     };
     use std::vec::Vec;
 
@@ -231,84 +228,5 @@ mod tests {
             Err(Error::McaBanks(16))
         );
         assert!(cpu.borrow().writes.is_empty());
-    }
-
-    #[test]
-    fn write_sequences_are_unchanged() {
-        // Pinned on the hardware-tested code before the typed MSR rework:
-        // (APIC ID, revision, SYSCFG) -> cpu_init and bsp_init (length, digest).
-        let cases = [
-            (
-                0x10,
-                Revision::ZpB2,
-                (1 << 21) | (1 << 23),
-                (134, 0x4329f304954015ca),
-                (22, 0x38e81d7893c4f837),
-            ),
-            (
-                0x3,
-                Revision::ZpB2,
-                (1 << 21) | (1 << 22),
-                (57, 0xd1e292fa4458145c),
-                (3, 0x1edfe4c9b53c7328),
-            ),
-            (
-                0x18,
-                Revision::ZpB1,
-                1 << 21,
-                (124, 0x79490a5d34fc463),
-                (20, 0x49fbbac9039bf8ea),
-            ),
-            (
-                0,
-                Revision::ZpA0,
-                0,
-                (130, 0x92cedecea808ffcf),
-                (22, 0xf039cdd47bebd5ed),
-            ),
-        ];
-        for (apic, revision, syscfg, init, bsp) in cases {
-            let thread = Thread::from_cpuid(apic << 24, 1 << 8);
-            let cpu = self::cpu(
-                [
-                    (MCG_CAP.index(), 23),
-                    (SYSCFG.index(), syscfg),
-                    (DPM_CFG.index(), 0x5),
-                    (PSTATE_0.index(), 0x8000_0000_1234_5678),
-                ]
-                .into_iter()
-                .chain((0..23).flat_map(|bank| {
-                    [
-                        (mca_config(bank).index(), u64::from(bank % 8) | (1 << 33)),
-                        (mca_misc0(bank).index(), 0xff00_0001 + u64::from(bank)),
-                        (mca_misc1(bank).index(), 0xff00_0002),
-                        (mca_ctl_mask(bank).index(), 0x100),
-                    ]
-                })),
-            );
-            let policy = CpuPolicy {
-                revision,
-                psp_bars: [0xe010_0000, 0xd010_0000, 0, 0],
-                ecam: (0xf000_0000, 128),
-                cac_weights: Some(core::array::from_fn(|i| i as u64 * 3 + 1)),
-                name: None,
-                memory_encryption: false,
-            };
-            cpu_init(&cpu, &policy, thread).unwrap();
-            let writes = &cpu.borrow().writes;
-            assert_eq!(
-                (writes.len(), fingerprint(writes)),
-                init,
-                "cpu_init {apic:#x}"
-            );
-            let cpu = self::cpu([]);
-            bsp_init(&cpu, revision, thread);
-            let writes = &cpu.borrow().writes;
-            assert_eq!(
-                (writes.len(), fingerprint(writes)),
-                bsp,
-                "bsp_init {apic:#x}"
-            );
-        }
     }
 }

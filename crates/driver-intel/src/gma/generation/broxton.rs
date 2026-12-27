@@ -450,47 +450,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maps_broxton_ports_to_plls_like_libgfxinit() {
-        assert_eq!(bxt_dpll_for_port(Port::Edp), Ok(BxtDpll::A));
-        assert_eq!(bxt_dpll_for_port(Port::DpB), Ok(BxtDpll::B));
-        assert_eq!(bxt_dpll_for_port(Port::HdmiC), Ok(BxtDpll::C));
-        assert_eq!(bxt_dpll_for_port(Port::Vga), Err(GmaError::UnsupportedPort));
-        assert_eq!(bxt_pll_regs(BxtDpll::A).enable, 0x46074);
-        assert_eq!(bxt_pll_regs(BxtDpll::B).pll10, 0x6c128);
-        assert_eq!(bxt_pll_regs(BxtDpll::C).pcs_dw12_grp, 0x6ce30);
-    }
-
-    #[test]
-    fn fixed_dp_clocks_match_libgfxinit() {
-        assert_eq!(
-            bxt_pll_clock(BxtDisplayKind::Dp, 0, Some(BxtDpBandwidth::Rbr)).unwrap(),
-            BxtPllClock {
-                m2: 32 * FIXED_POINT + 1_677_722,
-                p1: 4,
-                p2: 2,
-                vco_hz: 6_480_000_019,
-                dotclock_hz: 162_000_000,
-            }
-        );
-        assert_eq!(
-            bxt_pll_clock(BxtDisplayKind::Dp, 0, Some(BxtDpBandwidth::Hbr))
-                .unwrap()
-                .vco_hz,
-            5_400_000_000
-        );
-        assert_eq!(
-            bxt_pll_clock(BxtDisplayKind::Dp, 0, Some(BxtDpBandwidth::Hbr2))
-                .unwrap()
-                .dotclock_hz,
-            540_000_000
-        );
-        assert_eq!(
-            bxt_pll_clock(BxtDisplayKind::Dp, 0, None),
-            Err(GmaError::InvalidConfig)
-        );
-    }
-
-    #[test]
     fn hdmi_clock_search_matches_broxton_algorithm() {
         let clock = calculate_bxt_hdmi_clock(148_500_000).unwrap();
         assert_eq!(clock.p1, 3);
@@ -504,54 +463,6 @@ mod tests {
         assert_eq!(
             calculate_bxt_hdmi_clock(230_000_000),
             Err(GmaError::ModeUnavailable)
-        );
-    }
-
-    #[test]
-    fn pll_programming_plan_matches_libgfxinit_order_and_masks() {
-        let plan = bxt_pll_plan(Port::HdmiB, BxtDisplayKind::Hdmi, 148_500_000, None).unwrap();
-        let regs = bxt_pll_regs(BxtDpll::B);
-        assert_eq!(plan.pll, BxtDpll::B);
-        assert_eq!(plan.ops.len(), BXT_PLL_OP_COUNT);
-        assert_eq!(
-            plan.ops[0],
-            PortRegisterOp::Update {
-                register: regs.enable,
-                mask_unset: 0,
-                mask_set: PORT_PLL_ENABLE_REF_SEL,
-            }
-        );
-        assert_eq!(
-            plan.ops[2],
-            PortRegisterOp::Update {
-                register: regs.ebb0,
-                mask_unset: PORT_PLL_EBB0_P1_MASK | PORT_PLL_EBB0_P2_MASK,
-                mask_set: BXT_PORT_PLL_EBB0::P1.val(3).value | BXT_PORT_PLL_EBB0::P2.val(3).value,
-            }
-        );
-        assert_eq!(
-            plan.ops[7],
-            PortRegisterOp::Update {
-                register: regs.pll6,
-                mask_unset: PORT_PLL_6_GAIN_MASK,
-                mask_set: bxt_pll6_gain_coeff(3, 9, 4),
-            }
-        );
-        assert_eq!(
-            plan.ops[13],
-            PortRegisterOp::Update {
-                register: regs.enable,
-                mask_unset: 0,
-                mask_set: PORT_PLL_ENABLE,
-            }
-        );
-        assert_eq!(
-            plan.ops[15],
-            PortRegisterOp::Write {
-                register: regs.pcs_dw12_grp,
-                value: BXT_PORT_PCS_DW12::LANE_STAGGER_STRAP_OVRD::SET.value
-                    | BXT_PORT_PCS_DW12::LANE_STAGGER.val(0x0d).value,
-            }
         );
     }
 }

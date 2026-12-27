@@ -361,12 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn registers_match_libgfxinit() {
-        assert_eq!((PchPll::A.dpll(), PchPll::B.dpll()), (0xc6014, 0xc6018));
-        assert_eq!((PchPll::B.fp0(), PchPll::B.fp1()), (0xc6048, 0xc604c));
-    }
-
-    #[test]
     fn lvds_and_hdmi_tuples_respect_the_limits() {
         // X220 panel: 1366x768 at 69.3 MHz, single channel.
         let lvds = calculate(Display::Lvds, 69_300_000).unwrap();

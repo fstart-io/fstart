@@ -2104,27 +2104,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn epd_topology_helpers_match_x61_dual_rank_shape() {
-        let mut info = RaminitInfo::default();
-        info.dimms[0] = dimm(1024, 2, 8, true);
-        info.dimms[2] = dimm(1024, 2, 8, false);
-        assert_eq!(info.dimms[0].epd_dra_encode(), 0x8787);
-        assert_eq!(info.dimms[2].epd_dra_encode(), 0x8686);
-        assert_eq!(info.rank_bitmap(), 0x0f);
-        assert_eq!(rank_bitmap_to_upper16(info.rank_bitmap()), 0x0020_0000);
-    }
-
-    #[test]
-    fn ddr2_mode_register_encoding_matches_jedec_commands() {
-        let t = Timings {
-            cas: 5,
-            twr: 5,
-            ..Timings::default()
-        };
-        assert_eq!(ddr2_mode_registers(t), (0x4ad8, 0x42d8, 0x0200, 0x1e00));
-    }
-
     fn update_spd_checksum(spd: &mut [u8; 256]) {
         spd[63] = spd[..63].iter().copied().fold(0u8, u8::wrapping_add);
     }

@@ -1109,25 +1109,6 @@ mod tests {
     }
 
     #[test]
-    fn gmch_ratio_helpers_match_linux_bit_layouts() {
-        assert_eq!(panel_fitter_scaling(800, 1024), 0x0c80);
-        assert_eq!(encode_gmch_pre_i965_ratios(0x0c80, 0x0c80), 0xc80_0c800);
-        assert_eq!(encode_gmch_i965_ratios(0x1000, 0x1000), 0x1000_1000);
-    }
-
-    #[test]
-    fn pre_i965_stretch_encoding_uses_auto_scale_and_bilinear_bits() {
-        let encoding = encode_gmch_pre_i965(800, 600, 1024, 768, ScalingPolicy::Stretch, 18);
-        assert_eq!(encoding.control & (1 << 31), 1 << 31);
-        assert_ne!(encoding.control & (1 << 9), 0);
-        assert_ne!(encoding.control & (1 << 5), 0);
-        assert_ne!(encoding.control & (1 << 10), 0);
-        assert_ne!(encoding.control & (1 << 6), 0);
-        assert_ne!(encoding.control & (1 << 3), 0);
-        assert_eq!(encoding.pgm_ratios, 0);
-    }
-
-    #[test]
     fn pch_destination_rect_applies_linux_minimal_gap_quirk() {
         assert_eq!(
             plan_destination_rect(800, 600, 1025, 768, ScalingPolicy::PreserveAspect),

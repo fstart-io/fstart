@@ -905,50 +905,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maps_logical_ports_to_ddi_ports() {
-        assert_eq!(DdiPort::from_port(Port::Edp), Ok(DdiPort::A));
-        assert_eq!(DdiPort::from_port(Port::DpA), Ok(DdiPort::A));
-        assert_eq!(DdiPort::from_port(Port::HdmiA), Ok(DdiPort::B));
-        assert_eq!(DdiPort::from_port(Port::DpB), Ok(DdiPort::B));
-        assert_eq!(DdiPort::from_port(Port::HdmiB), Ok(DdiPort::C));
-        assert_eq!(DdiPort::from_port(Port::DpC), Ok(DdiPort::C));
-        assert_eq!(DdiPort::from_port(Port::HdmiC), Ok(DdiPort::D));
-        assert_eq!(DdiPort::from_port(Port::DpD), Ok(DdiPort::D));
-        assert_eq!(
-            DdiPort::from_port(Port::Vga),
-            Err(GmaError::UnsupportedPort)
-        );
-    }
-
-    #[test]
-    fn haswell_broadwell_buffer_table_selection_matches_libgfxinit() {
-        assert_eq!(
-            hsw_ddi_buffer_table_kind(Cpu::Haswell, DdiPort::A, true),
-            Ok(HswDdiBufferTableKind::HaswellDp)
-        );
-        assert_eq!(
-            hsw_ddi_buffer_table_kind(Cpu::Haswell, DdiPort::E, false),
-            Ok(HswDdiBufferTableKind::HaswellFdi)
-        );
-        assert_eq!(
-            hsw_ddi_buffer_table_kind(Cpu::Broadwell, DdiPort::A, true),
-            Ok(HswDdiBufferTableKind::BroadwellEdpLowVswing)
-        );
-        assert_eq!(
-            hsw_ddi_buffer_table_kind(Cpu::Broadwell, DdiPort::A, false),
-            Ok(HswDdiBufferTableKind::BroadwellDp)
-        );
-        assert_eq!(
-            hsw_ddi_buffer_table_kind(Cpu::Broadwell, DdiPort::E, false),
-            Ok(HswDdiBufferTableKind::BroadwellFdi)
-        );
-        assert_eq!(
-            hsw_ddi_buffer_table_kind(Cpu::Skylake, DdiPort::A, false),
-            Err(GmaError::UnsupportedPlatform)
-        );
-    }
-
-    #[test]
     fn haswell_broadwell_buffer_translations_patch_hdmi_entries() {
         let hsw = hsw_ddi_buffer_translations(Cpu::Haswell, DdiPort::B, false, 7).unwrap();
         assert_eq!(

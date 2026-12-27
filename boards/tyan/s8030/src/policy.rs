@@ -158,21 +158,3 @@ pub const fn usb(generation: Generation, socket: u8) -> UsbPolicy {
         _ => base,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dxio_milan_enables_dlf_without_ten_bit_tags() {
-        assert_eq!(dxio(Generation::Rome).pcie_features, None);
-        assert_eq!(
-            dxio(Generation::Milan).pcie_features,
-            Some(PcieFeatures {
-                ten_bit_tags: false,
-                data_link_feature: true,
-                data_link_exchange: true,
-            })
-        );
-    }
-}

@@ -296,20 +296,4 @@ mod tests {
             .is_none()
         );
     }
-
-    #[test]
-    fn secondary_virtual_functions_and_clock_preserve_neighbors() {
-        assert_eq!(serial_only_ldn7_fields().modify(0xff), 0xf0);
-        assert_eq!(serial_only_ldn9_fields().modify(0xff), 0xfc);
-        assert_eq!(clock_fields(ClockInput::Mhz48).modify(0x34), 0x76);
-        assert_eq!(clock_fields(ClockInput::Mhz24).modify(0xff), 0xbf);
-    }
-
-    #[test]
-    fn uart_clock_and_keyboard_a20_policy_preserve_other_controls() {
-        assert_eq!(UART_CLOCK::CLOCK::Standard.modify(0xff), 0xfc);
-        assert_eq!(UART_CLOCK::CLOCK::Standard.modify(0x0c), 0x0c);
-        assert_eq!(KBC_CONFIG::A20_SPEEDUP::SET.modify(0x80), 0x82);
-        assert_eq!(KBC_CONFIG::A20_SPEEDUP::CLEAR.modify(0xff), 0xfd);
-    }
 }

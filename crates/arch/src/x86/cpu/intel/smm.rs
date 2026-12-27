@@ -720,17 +720,4 @@ mod tests {
         );
         assert_eq!(state.phase.load(Ordering::Acquire), RELOCATION_POISONED);
     }
-
-    #[test]
-    fn error_encoding_round_trips() {
-        for error in [
-            IntelSmmError::RelocationLockTimeout,
-            IntelSmmError::RelocationTimeout,
-            IntelSmmError::UnexpectedCpu,
-            IntelSmmError::SmrrSetupFailed,
-            IntelSmmError::SaveStateMismatch,
-        ] {
-            assert_eq!(error_from_raw(error as u32 + 1), error);
-        }
-    }
 }

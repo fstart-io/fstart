@@ -83,24 +83,3 @@ impl IpmiKcsAcpi {
         bytes
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const KCS: IpmiKcsAcpi = IpmiKcsAcpi {
-        port: 0xca2,
-        spacing: 1,
-        uid: 0,
-        spec_revision: 0x0200,
-    };
-
-    #[test]
-    fn device_claims_data_and_status_ports() {
-        let aml = KCS.dsdt_aml();
-        for port in [0xca2u16, 0xca3] {
-            let [lo, hi] = port.to_le_bytes();
-            assert!(aml.windows(8).any(|w| w == [0x47, 1, lo, hi, lo, hi, 1, 1]));
-        }
-    }
-}

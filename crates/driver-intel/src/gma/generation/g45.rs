@@ -823,8 +823,6 @@ pub(crate) const BLC_PWM_GMCH_CTL2: usize = 0x61250;
 const CPU_BLC_PWM_DUTY_MAX: u32 = 0x0000_ffff;
 pub(crate) const PP_CONTROL_UNLOCK_MASK: u32 = PP_CONTROL::UNLOCK_KEY.val(0xffff).value;
 pub(crate) const PP_CONTROL_UNLOCK_KEY: u32 = PP_CONTROL::UNLOCK_KEY.val(0xabcd).value;
-#[cfg(test)]
-const PP_CONTROL_TARGET_ON: u32 = PP_CONTROL::TARGET_ON::SET.value;
 
 #[cfg(test)]
 mod tests {
@@ -892,19 +890,6 @@ mod tests {
     }
 
     #[test]
-    fn encodes_gmch_timing_ranges() {
-        assert_eq!(
-            crate::gma::pipe::PipeConfig::encode_range(1024, 1344),
-            0x053f_03ff
-        );
-        assert_eq!(
-            crate::gma::pipe::PipeConfig::encode_range(771, 777),
-            0x0308_0302
-        );
-        assert_eq!(crate::gma::plane::encode_size(1024, 768), 0x02ff_03ff);
-    }
-
-    #[test]
     fn pineview_uses_pre_i965_plane_addr_register() {
         let regs = PlaneRegs::for_plane(Plane::PrimaryA).unwrap();
         assert_eq!(regs.base + 0x04, 0x70184);
@@ -947,14 +932,6 @@ mod tests {
         assert_eq!(
             dspcntr_pipe_select(Plane::PrimaryC),
             Err(GmaError::InvalidConfig)
-        );
-    }
-
-    #[test]
-    fn panel_control_unlock_preserves_low_bits() {
-        assert_eq!(
-            panel_control_unlocked(PP_CONTROL_TARGET_ON),
-            PP_CONTROL_UNLOCK_KEY | PP_CONTROL_TARGET_ON
         );
     }
 

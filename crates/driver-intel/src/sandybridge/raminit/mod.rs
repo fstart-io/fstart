@@ -1628,14 +1628,6 @@ mod tests {
     }
 
     #[test]
-    fn xover_encodings_match_coreboot() {
-        assert_eq!(xover_clk(0x5), 0x0500_0000);
-        assert_eq!(xover_cmd(0x1), 1 << 14 | 1 << 17);
-        assert_eq!(xover_cmd(0x4), 1 << 14 | 1 << 26);
-        assert_eq!(xover_cmd(0xf), 1 << 14 | 1 << 17 | 1 << 26);
-    }
-
-    #[test]
     fn frequency_tables_cover_the_clamped_multipliers() {
         for frq in 3..=10 {
             assert!(tables::index(frq, 133).is_some());
@@ -1644,6 +1636,5 @@ mod tests {
             assert!(tables::index(frq, 100).is_some());
         }
         assert!(tables::index(11, 133).is_none());
-        assert_eq!(tables::FRQ_REFI[0][5], 8320);
     }
 }

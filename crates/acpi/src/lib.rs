@@ -70,7 +70,6 @@ pub mod pcct;
 pub mod pci_root;
 pub mod pirq;
 pub mod platform;
-pub mod pptt;
 pub mod processor;
 pub mod slit;
 pub mod smbios;

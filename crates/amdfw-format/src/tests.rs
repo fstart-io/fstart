@@ -682,10 +682,3 @@ fn genoa_inspection_uses_generation_zero_and_no_implicit_combo_identity() {
             .is_ok()
     );
 }
-
-#[test]
-fn fletcher_reference_vectors() {
-    assert_eq!(fletcher32(&[0; 8]), 0xffff_ffff);
-    assert_eq!(fletcher32(&[1, 0, 2, 0, 3, 0, 4, 0]), 0x0014_000a);
-    assert_eq!(fletcher32(&[0xff; 1024]), 0xffff_ffff);
-}

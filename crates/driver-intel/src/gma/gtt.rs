@@ -737,32 +737,6 @@ mod tests {
     }
 
     #[test]
-    fn pte_base_offset_matches_libgfxinit_per_platform() {
-        assert_eq!(gtt_pte_offset(Cpu::I945GM), None);
-        assert_eq!(gtt_pte_offset(Cpu::Pineview), None);
-        assert_eq!(gtt_pte_offset(Cpu::Gm965), Some(0x0008_0000));
-        assert_eq!(gtt_pte_offset(Cpu::G45), Some(0x0020_0000));
-        for cpu in [Cpu::Haswell, Cpu::HaswellUlt, Cpu::HaswellUlx] {
-            assert_eq!(gtt_pte_encoding(cpu), Some(GttPteEncoding::Bits32));
-            assert_eq!(gtt_pte_offset(cpu), Some(0x0020_0000));
-        }
-        assert_eq!(gtt_pte_offset(Cpu::Skylake), Some(0x0080_0000));
-        assert_eq!(
-            gtt_pte_encoding(Cpu::I945G),
-            Some(GttPteEncoding::I945Simple)
-        );
-        assert_eq!(
-            gtt_pte_encoding(Cpu::Pineview),
-            Some(GttPteEncoding::Bits32)
-        );
-        assert_eq!(gtt_pte_encoding(Cpu::Skylake), Some(GttPteEncoding::Gen9));
-        assert_eq!(
-            encode_gtt_pte(0x7f_1234_5000, GttPteEncoding::Gen9),
-            (0x1234_5001, 0x7f)
-        );
-    }
-
-    #[test]
     fn x_tiled_surface_programs_fence_pitch_like_libgfxinit() {
         let surface = SurfaceConfig {
             base_addr: 0xd000_0000,

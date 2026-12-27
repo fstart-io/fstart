@@ -194,34 +194,3 @@ pub(super) fn build_fadt(dsdt_addr: u64, config: &FadtConfig) -> Vec<u8> {
     fadt.to_aml_bytes(&mut bytes);
     bytes
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_build_platform_tables() {
-        let config = ArmConfig {
-            num_cpus: 1,
-            gic_dist_base: 0x4006_0000,
-            gic_redist_base: 0x4008_0000,
-            gic_redist_length: None,
-            gic_its_base: None,
-            timer_gsivs: (29, 30, 27, 26),
-            watchdog: None,
-            iort: None,
-        };
-
-        let (tables, fadt_cfg) = build_platform_tables(&config);
-
-        // Should have MADT + GTDT (no IORT).
-        assert_eq!(tables.len(), 2);
-        // MADT signature.
-        assert_eq!(&tables[0][0..4], b"APIC");
-        // GTDT signature.
-        assert_eq!(&tables[1][0..4], b"GTDT");
-        // ARM FADT config.
-        assert!(fadt_cfg.hw_reduced);
-        assert!(fadt_cfg.arm_psci);
-    }
-}

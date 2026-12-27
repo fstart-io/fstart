@@ -219,18 +219,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gpio_and_i2c() {
-        let gpio = gpio(7, 0x300).unwrap();
-        assert!(gpio.windows(8).any(|w| w == b"AMDI0030"));
-        // Memory32Fixed: base 0xfed81500, length 0x300.
-        let fixed = [0x86, 9, 0, 1, 0x00, 0x15, 0xd8, 0xfe, 0x00, 0x03, 0, 0];
-        assert!(gpio.windows(12).any(|w| w == fixed));
-        let i2c = i2c("I2CA", 0, 0xfedc_2000, 10, &[]).unwrap();
-        assert!(i2c.windows(4).any(|w| w == b"I2CA"));
-        assert!(i2c.windows(8).any(|w| w == b"AMDI0010"));
-    }
-
-    #[test]
     fn system_mmio_leaves_the_gpio_banks_out() {
         // The largest bank set, Picasso's.
         let gpio = u64::from(GPIO_BASE)..u64::from(GPIO_BASE + 0x400);

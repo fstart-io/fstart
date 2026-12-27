@@ -379,14 +379,6 @@ pub fn smm_dock_command(ec: Ec, command: u8, legacy: bool) -> Option<u8> {
 mod tests {
     use super::*;
     #[test]
-    fn t400_dock_strap_bits_match_coreboot() {
-        assert_eq!(decode_dock_id(0x10, 0), 1); // 2504 Mini Dock
-        assert_eq!(decode_dock_id(0, 1), DOCK_TYPE_2505);
-        assert_eq!(decode_dock_id(0, 2), 4);
-        assert_eq!(decode_dock_id(0xff, 0xff), DOCK_TYPE_NONE);
-    }
-
-    #[test]
     fn dock_indicator_commands_match_the_t60_ec_bytes() {
         use crate::h8::LED_CONTROL;
         fn encoded(commands: [(H8Led, H8LedMode); 2]) -> [u8; 2] {

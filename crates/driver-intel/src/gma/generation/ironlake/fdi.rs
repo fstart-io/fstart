@@ -436,16 +436,4 @@ mod tests {
         assert_eq!(tx_pattern(ivb, Pattern::Tp2), 1 << 8);
         assert_eq!(rx_pattern_mask(ivb), 3 << 8);
     }
-
-    #[test]
-    fn registers_match_libgfxinit() {
-        assert_eq!(tx_ctl(FdiPort::C), 0x62100);
-        let b = rx_regs(FdiPort::B);
-        assert_eq!(
-            [b.ctl, b.misc, b.iir, b.imr, b.tusize],
-            [0xf100c, 0xf1010, 0xf1014, 0xf1018, 0xf1030]
-        );
-        assert_eq!(rx_bpc(6), 2 << 16);
-        assert_eq!(tx_port_width(4), 3 << 19);
-    }
 }

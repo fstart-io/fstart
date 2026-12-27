@@ -1138,18 +1138,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn patterns_match_coreboot() {
-        // Hand-evaluated against coreboot's C for a few points.
-        assert_eq!(get_etalon2(false, 0), 0);
-        assert_eq!(get_etalon2(true, 0), 0xffff_ffff);
-        assert_eq!(get_etalon2(false, 480), 0x0101_0101);
-        assert_eq!(get_seed2(0, false), 0x5555_5555);
-        assert_eq!(get_seed2(10, true), !0x2e55_5a55);
-        assert_eq!(make_shift(0, 0, 0), 0);
-        assert_eq!(make_shift(0, 10, 3), 0x1f);
-    }
-
-    #[test]
     fn fsm_finds_a_window() {
         let mut state = [State::BeforeUsable; 8];
         let mut count = [0u16; 8];

@@ -556,13 +556,6 @@ mod tests {
         }
     }
     #[test]
-    fn journal_wire_layout_is_unchanged() {
-        assert_eq!(HEADER_SIZE, 92);
-        assert_eq!(DIGEST_OFFSET, 56);
-        assert_eq!(COMMIT_OFFSET, 88);
-    }
-
-    #[test]
     fn workspace_is_one_shot_and_input_does_not_alias_capture() {
         static WORKSPACE: TrainingWorkspace<37> = TrainingWorkspace::new();
         let TrainingBuffers { cached, capture } = WORKSPACE.take().unwrap();

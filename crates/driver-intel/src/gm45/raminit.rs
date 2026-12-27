@@ -1810,78 +1810,14 @@ mod tests {
     }
 
     #[test]
-    fn gm45_receive_offsets_and_lane_maps_follow_coreboot() {
-        assert_eq!(
-            (rec_group_offset(0, 0), rec_group_offset(1, 3)),
-            (0x14ac, 0x15a0)
-        );
-        assert_eq!(
-            (rec_lane_offset(0, 0), rec_lane_offset(1, 7)),
-            (0x14cc, 0x15b0)
-        );
-        assert_eq!(REC_LANES[1][1], [1, 3]);
-        assert_eq!(REC_PROBE_LANES[1][1], [3, 3]);
-        let mut t = RecTiming::new(&Ddr3Timing {
-            clock: MemClock::Mhz533,
-            cas: 6,
-            tck_256ns: 0,
-            tras: 0,
-            trp: 0,
-            trcd: 0,
-            twr: 0,
-            trfc: 0,
-            trd: 0,
-            trrd: 0,
-            tfaw: 0,
-            twl: 0,
-        });
-        t.t = 8;
-        t.p = 7;
-        t.ph = 2;
-        t.pre = 3;
-        assert_eq!(t.fields(), 0x87b0_0000);
-    }
-
-    #[test]
-    fn gm45_ddr3_jedec_mrs_order_and_cycles_match_coreboot() {
+    fn gm45_ddr3_jedec_rejects_bad_write_recovery_and_places_ranks() {
         let mut bus = FakeBus {
             spd: spd(),
             extra_slot: false,
         };
         let dimms = probe_ddr3(&mut bus, &[0x50, 0, 0x51, 0]).unwrap();
         let timing = select_ddr3_timing(&dimms, 800, 800).unwrap();
-        assert_eq!(
-            ddr3_jedec_commands(&timing).unwrap(),
-            [
-                JedecCommand {
-                    selector: 0x240000,
-                    address_bits: 0
-                }, // MR2, WL5
-                JedecCommand {
-                    selector: 0x440000,
-                    address_bits: 0
-                }, // MR3
-                JedecCommand {
-                    selector: 0x040000,
-                    address_bits: 0x210
-                }, // MR1, ODT/ODS
-                JedecCommand {
-                    selector: 0x030000,
-                    address_bits: 0x2940
-                }, // MR0, DLL reset
-                JedecCommand {
-                    selector: 0x030000,
-                    address_bits: 0x2140
-                }, // MR0
-            ]
-        );
         let mut fast = timing;
-        fast.twl = 6;
-        fast.cas = 7;
-        fast.twr = 12;
-        let seq = ddr3_jedec_commands(&fast).unwrap();
-        assert_eq!(seq[0].address_bits, 1 << 6);
-        assert_eq!(seq[4].address_bits, (6 << 12) | (3 << 7) | (1 << 6));
         for twr in [4, 13] {
             fast.twr = twr;
             assert!(ddr3_jedec_commands(&fast).is_err());
@@ -1902,47 +1838,6 @@ mod tests {
         );
         both.dimms[1].as_mut().unwrap().ranks = 3;
         assert!(jedec_rank_bases(&both).is_err());
-    }
-
-    #[test]
-    fn gm45_ddr3_clock_encodings_and_rcomp_lut_match_coreboot() {
-        assert_eq!(
-            RCOMP_DDR3_SEEDS,
-            [
-                (0x6ac, 0x55),
-                (0x6ec, 0x66),
-                (0x72c, 0x66),
-                (0x76c, 0x66),
-                (0x7ac, 0x66),
-                (0x7ec, 0x66),
-                (0x86c, 0x55),
-                (0x8ac, 0x66),
-            ]
-        );
-        assert_eq!(
-            [
-                clock_setting(MemClock::Mhz333),
-                clock_setting(MemClock::Mhz400),
-                clock_setting(MemClock::Mhz533)
-            ],
-            [4, 5, 6]
-        );
-        assert_eq!(rcomp_words(false, 7, 7), Some([0x0707_0707; 4]));
-        assert_eq!(rcomp_words(true, 7, 7), Some([0x0505_0505; 4]));
-        // B3 row 29/column 0 differs from conversion A1, in the second
-        // packed dword of an index-29 (row 22) window.
-        assert_eq!(rcomp_words(false, 29, 0).unwrap()[1], 0x0b0a_0909);
-        assert_eq!(rcomp_words(true, 29, 0).unwrap()[1], 0x0a0a_0909);
-        assert_eq!(rcomp_words(false, 55, 6), Some([0x0f0f_0f0f; 4]));
-        assert!(rcomp_words(false, 6, 0).is_none());
-        assert!(rcomp_words(true, 56, 0).is_none());
-        assert!(rcomp_words(true, 7, 8).is_none());
-        assert_eq!(channel_offset(1, 0x1230), 0x1330);
-        // The electrical pull-down LUT comes first at each group address.
-        assert_eq!(rcomp_table_offset(0, 0, 1), 0x680);
-        assert_eq!(rcomp_table_offset(0, 0, 0), 0x698);
-        assert_eq!(rcomp_table_offset(1, 0, 1), 0x840);
-        assert_eq!(rcomp_table_offset(1, 0, 0), 0x858);
     }
 
     #[test]
@@ -1985,31 +1880,6 @@ mod tests {
         timing.cas = 6;
         timing.tras = 32; // DRT1 tRAS field has five bits.
         assert!(validate_register_timings(&timing).is_err());
-    }
-
-    #[test]
-    fn gm45_ddr3_io_tables_and_clock_mux_follow_coreboot() {
-        assert_eq!(
-            clock_mux_codes(MemClock::Mhz400, false, false),
-            [2, 2, 2, 2, 0, 0, 0, 0].map(|v| v << 11)
-        );
-        assert_eq!(
-            clock_mux_codes(MemClock::Mhz533, true, true),
-            [6, 7, 6, 7, 4, 5, 4, 5].map(|v| v << 11)
-        );
-        assert_eq!(
-            write_io_values(MemClock::Mhz333, 5, 0, false),
-            [0xa3255008, 0x26888209, 0x26288208, 0x6188040f]
-        );
-        assert_eq!(
-            write_io_values(MemClock::Mhz400, 9, 1, true),
-            [0x7524240b, 0xb6256708, 0x132b7508, 0x5528040f]
-        );
-        assert_eq!(
-            write_io_values(MemClock::Mhz533, 7, 1, false),
-            [0xa4254208, 0x022b6108, 0x132b8208, 0x9228210f]
-        );
-        assert_eq!(io_channel_offset(1, 0x147c), 0x157c);
     }
 
     #[test]

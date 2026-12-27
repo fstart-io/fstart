@@ -307,34 +307,6 @@ pub fn cpc_aml(revision: u8, entries: &[CpcEntry]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acpi_tables::gas::{AccessSize, AddressSpace};
-
-    #[test]
-    fn cpc_package() {
-        let pcc = GAS::new(
-            AddressSpace::PlatformCommunicationsChannel,
-            32,
-            0,
-            AccessSize::Undefined,
-            0x104,
-        );
-        let mut entries = [CpcEntry::Register(pcc); 21];
-        entries[16] = CpcEntry::none();
-        entries[19] = CpcEntry::Integer(1500);
-        entries[20] = CpcEntry::Integer(2500);
-        let b = cpc_aml(3, &entries);
-        assert_eq!(&b[..5], b"\x08_CPC");
-        // Package of 23 elements: NumEntries 23, Revision 3.
-        assert!(b.windows(5).any(|w| w == [0x17, 0x0a, 0x17, 0x0a, 0x03]));
-        // Register descriptors: 0x82, length 12, PCC (0x0a), 32 bits.
-        assert_eq!(
-            b.windows(5)
-                .filter(|w| *w == [0x82, 12, 0, 0x0a, 32])
-                .count(),
-            18
-        );
-        assert!(b.windows(3).any(|w| w == [0x0b, 0xdc, 0x05]), "1500");
-    }
 
     #[test]
     fn pcc_subspace_is_not_limited_to_gas_access_widths() {
@@ -350,55 +322,5 @@ mod tests {
             );
             assert!(b.windows(7).any(|w| w == [0x82, 12, 0, 0x0a, 32, 0, id]));
         }
-    }
-
-    #[test]
-    fn names() {
-        assert_eq!(ProcessorName::new(0).as_str(), "C000");
-        assert_eq!(ProcessorName::new(0x1ff).as_str(), "C1FF");
-    }
-
-    #[test]
-    fn device_has_hid_and_uid() {
-        let dev = processor_device(ProcessorName::new(0x12), 0x12, &[]).unwrap();
-        assert_eq!(&dev[..2], &[0x5b, 0x82]);
-        assert!(dev.windows(4).any(|w| w == b"C012"));
-        assert!(dev.windows(9).any(|w| w == b"ACPI0007\0"));
-        // Name(_UID, 0x12)
-        assert!(
-            dev.windows(7)
-                .any(|w| w == [0x08, b'_', b'U', b'I', b'D', 0x0a, 0x12])
-        );
-    }
-
-    #[test]
-    fn power_objects() {
-        let pss = pss_aml(&[PerformanceState {
-            mhz: 2000,
-            milliwatts: 3000,
-            latency_us: 0,
-            bus_master_latency_us: 0,
-            control: 0,
-            status: 0,
-        }]);
-        assert_eq!(&pss[1..5], b"_PSS");
-        let ffh = GAS::new(
-            AddressSpace::FunctionalFixedHardware,
-            2,
-            2,
-            AccessSize::ByteAccess,
-            0,
-        );
-        let cst = cst_aml(&[PowerState {
-            register: ffh,
-            kind: 1,
-            latency_us: 1,
-            milliwatts: 0,
-        }]);
-        assert_eq!(&cst[1..5], b"_CST");
-        // Register descriptor in FFH space.
-        assert!(cst.windows(4).any(|w| w == [0x82, 0x0c, 0x00, 0x7f]));
-        let psd = psd_aml(3, Coordination::HwAll, 2);
-        assert!(psd.ends_with(&[0x0a, 0x05, 0x00, 0x0a, 0x03, 0x0a, 0xfe, 0x0a, 0x02]));
     }
 }

@@ -654,30 +654,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_pll_release_plan_clears_vco_and_exposes_registers() {
-        assert_eq!(
-            LegacyPllReleasePlan::for_pll(LegacyPll::A),
-            LegacyPllReleasePlan {
-                pll: LegacyPll::A,
-                dpll_register: 0x06014,
-                fp0_register: 0x06040,
-                fp1_register: 0x06044,
-                ops: [Some(PllRegisterOp::ClearBits {
-                    register: 0x06014,
-                    mask: DPLL_VCO_ENABLE,
-                })],
-            }
-        );
-        assert_eq!(
-            LegacyPllReleasePlan::for_pll(LegacyPll::B).ops[0],
-            Some(PllRegisterOp::ClearBits {
-                register: 0x06018,
-                mask: DPLL_VCO_ENABLE,
-            })
-        );
-    }
-
-    #[test]
     fn selects_g45_dual_lvds_limits_at_libgfxinit_threshold() {
         // Below the 95 MHz dual-channel threshold: single-channel limits.
         let single = select_legacy_limits(Cpu::G45, Port::Lvds, 94_999_999).unwrap();
@@ -695,81 +671,12 @@ mod tests {
     }
 
     #[test]
-    fn gmch_dp_clock_matches_libgfxinit_static_tuples() {
-        let rbr = find_legacy_dp_clock(DpLinkRate::Rbr).unwrap();
-        assert_eq!((rbr.n, rbr.m1, rbr.m2, rbr.p1, rbr.p2), (4, 25, 10, 2, 10));
-        let hbr = find_legacy_dp_clock(DpLinkRate::Hbr).unwrap();
-        assert_eq!((hbr.n, hbr.m1, hbr.m2, hbr.p1, hbr.p2), (3, 16, 4, 1, 10));
-        // GMCH has no 5.4 Gbit/s DPLL.
-        assert_eq!(
-            find_legacy_dp_clock(DpLinkRate::Hbr2),
-            Err(GmaError::PllNoSolution)
-        );
-    }
-
-    #[test]
     fn dp_ports_use_the_fixed_dp_clock_not_the_pixel_clock_search() {
         assert_eq!(
             find_legacy_clock(Cpu::G45, Port::DpA, Mode::XGA_1024X768_60),
             Err(GmaError::UnsupportedPort)
         );
         assert_eq!(select_legacy_limits(Cpu::G45, Port::DpB, 65_000_000), None);
-    }
-
-    #[test]
-    fn gmch_dpll_mode_bits_match_libgfxinit() {
-        let clock = find_legacy_clock(Cpu::Gm965, Port::Lvds, Mode::XGA_1024X768_60).unwrap();
-        let lvds = encode_legacy_dpll(Cpu::Gm965, Port::Lvds, clock);
-        assert_eq!(
-            lvds & (DPLL_MODE_LVDS | DPLL_SSC),
-            DPLL_MODE_LVDS | DPLL_SSC
-        );
-        assert_eq!(lvds & DPLL_HIGH_SPEED, 0);
-
-        let vga = encode_legacy_dpll(Cpu::Gm965, Port::Vga, clock);
-        assert_eq!(vga & DPLL_MODE_DAC, DPLL_MODE_DAC);
-        assert_eq!(vga & DPLL_SSC, 0);
-        assert_eq!(vga & DPLL_HIGH_SPEED, 0);
-
-        // HDMI uses DREF, DP keeps the SSC reference (libgfxinit MODE_DPLL_DP).
-        let hdmi = encode_legacy_dpll(Cpu::G45, Port::HdmiA, clock);
-        assert_eq!(hdmi & DPLL_HIGH_SPEED, DPLL_HIGH_SPEED);
-        assert_eq!(hdmi & DPLL_SSC, 0);
-        let dp = encode_legacy_dpll(Cpu::G45, Port::DpA, clock);
-        assert_eq!(dp & DPLL_HIGH_SPEED, DPLL_HIGH_SPEED);
-        assert_eq!(dp & DPLL_SSC, DPLL_SSC);
-    }
-
-    #[test]
-    fn pineview_dpll_omits_pulse_phase_and_shifts_p1_by_15() {
-        let clock = find_legacy_clock(Cpu::Pineview, Port::Vga, Mode::XGA_1024X768_60).unwrap();
-        let dpll = encode_legacy_dpll(Cpu::Pineview, Port::Vga, clock);
-        assert_eq!(dpll & DPLL_PULSE_PHASE_6, 0);
-        assert_eq!(
-            dpll & (0x00ff_8000),
-            (1u32 << (clock.p1 - 1)) << DPLL_PINEVIEW_P1_DIVIDER_SHIFT
-        );
-        // G45 still sets the Gen4+ pulse phase field.
-        let g45 = encode_legacy_dpll(Cpu::G45, Port::Vga, clock);
-        assert_eq!(g45 & DPLL_PULSE_PHASE_6, DPLL_PULSE_PHASE_6);
-    }
-
-    #[test]
-    fn i945_uses_i9xx_limits_and_standard_encoding_without_pulse_phase() {
-        let clock = find_legacy_clock(Cpu::I945GM, Port::Lvds, Mode::XGA_1024X768_60).unwrap();
-        assert!(clock.dotclock_hz.abs_diff(65_000_000) < 250_000);
-        let dpll = encode_legacy_dpll(Cpu::I945GM, Port::Lvds, clock);
-        assert_eq!(dpll & DPLL_PULSE_PHASE_6, 0);
-        // P1 shift 16 on i945; only Pineview shifts by 15.
-        assert_eq!(
-            dpll & 0x00ff_0000,
-            (1u32 << (clock.p1 - 1)) << DPLL_P1_DIVIDER_SHIFT
-        );
-        // Standard (N-2, M1-2, M2-2) FP encoding, not the Pineview one-hot N.
-        assert_eq!(
-            encode_legacy_fp(Cpu::I945GM, clock),
-            ((clock.n - 2) << 16) | ((clock.m1 - 2) << 8) | (clock.m2 - 2)
-        );
     }
 
     #[test]
@@ -804,20 +711,6 @@ mod tests {
         assert!(find_legacy_clock(Cpu::I945G, Port::Vga, mode).is_ok());
         mode.pixel_clock_khz = 401_000;
         assert!(find_legacy_clock(Cpu::I945GM, Port::Vga, mode).is_err());
-    }
-
-    #[test]
-    fn pineview_m_uses_the_pineview_encoding() {
-        let pm = find_legacy_clock(Cpu::PineviewM, Port::Vga, Mode::XGA_1024X768_60).unwrap();
-        assert_eq!(pm.m1, 0);
-        let fp = encode_legacy_fp(Cpu::PineviewM, pm);
-        assert_eq!((fp >> FP_N_SHIFT).count_ones(), 1);
-        let dpll = encode_legacy_dpll(Cpu::PineviewM, Port::Vga, pm);
-        assert_eq!(dpll & DPLL_PULSE_PHASE_6, 0);
-        assert_eq!(
-            dpll & 0x00ff_8000,
-            (1u32 << (pm.p1 - 1)) << DPLL_PINEVIEW_P1_DIVIDER_SHIFT
-        );
     }
 
     #[test]

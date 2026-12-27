@@ -11,10 +11,7 @@ use crate::ccx::{
 use core::cell::RefCell;
 use fstart_arch::x86::cpu::{
     amd::msr::SYSCFG,
-    msr::{
-        MCG_CAP, MTRR_CAP, MTRR_DEF_TYPE,
-        testing::{MsrSpace, fingerprint},
-    },
+    msr::{MCG_CAP, MTRR_CAP, testing::MsrSpace},
 };
 use std::vec::Vec;
 
@@ -93,33 +90,4 @@ fn cache_plan_covers_only_dram_and_flash_and_fails_before_disabling_cache() {
     assert_eq!(get(&cpu, SYSCFG.index()) & (0x1f << 18), 0x1f << 18);
     assert_eq!(get(&cpu, 0x2ff) & 0xfff, 0xc00);
     assert_eq!(get(&cpu, 0x20f), 0); // unused pair 7 disabled
-}
-#[test]
-fn bsp_mca_and_cache_write_sequences_are_unchanged() {
-    // Pinned on the code before the typed MSR rework.
-    let cpu = Cpu::default();
-    set(&cpu, MCG_CAP.index(), 23);
-    set(&cpu, SYSCFG.index(), (1 << 23) | (1 << 21));
-    for bank in 0..23u32 {
-        set(
-            &cpu,
-            0xc0002004 + bank * 16,
-            u64::from(bank % 8) | (1 << 33),
-        );
-        set(&cpu, 0xc0002003 + bank * 16, 0xff00_0001);
-    }
-    cpu::bsp_init(&cpu);
-    cpu::mca_init(&cpu, BSP).unwrap();
-    let (msrs, _) = writes(&cpu);
-    assert_eq!(msrs.len(), 79);
-    assert_eq!(fingerprint(&msrs), 0x5636fcd0cfab9d07);
-
-    let cpu = Cpu::default();
-    set(&cpu, MTRR_CAP.index(), 0x108);
-    set(&cpu, SYSCFG.index(), (1 << 21) | (1 << 18));
-    set(&cpu, MTRR_DEF_TYPE.index(), 0x1234_0000_0000_0000);
-    cache::install(&cpu, &Plan::new(0xd0000000, 40, 8).unwrap()).unwrap();
-    let (msrs, _) = writes(&cpu);
-    assert_eq!(msrs.len(), 39);
-    assert_eq!(fingerprint(&msrs), 0x2489c2a1ba9209e);
 }

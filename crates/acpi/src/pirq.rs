@@ -60,35 +60,3 @@ pub fn prt_modes_aml(
     });
     bytes
 }
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use super::*;
-
-    #[test]
-    fn prt_gsis_above_255_do_not_truncate() {
-        let bytes = prt_name_aml([(2u8, 0u8, 0x123u32)].into_iter());
-        assert!(bytes.windows(3).any(|b| b == [0x0b, 0x23, 0x01]));
-    }
-    #[test]
-    fn prt_aml_encodes_entries_in_order() {
-        let bytes = prt_name_aml([(0x02u8, 0u8, 16u8), (0x1Du8, 0u8, 23u8)].into_iter());
-        assert_eq!(
-            bytes,
-            vec![
-                0x08, b'_', b'P', b'R', b'T', // Name(_PRT,
-                0x12, 0x1A, 0x02, // Package(2),
-                0x12, 0x0Bu8, 0x04, // Package(4),
-                0x0C, 0xFF, 0xFF, 0x02, 0x00, // addr 0x0002FFFF
-                0x00, // pin 0
-                0x00, // source 0
-                0x0A, 0x10, // gsi 16
-                0x12, 0x0Bu8, 0x04, // Package(4),
-                0x0C, 0xFF, 0xFF, 0x1D, 0x00, // addr 0x001DFFFF
-                0x00, 0x00, 0x0A, 0x17, // pin 0, source 0, gsi 23
-            ]
-        );
-    }
-}

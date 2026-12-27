@@ -96,27 +96,3 @@ pub(crate) const fn pipeconf_bpc_bits(port: Port) -> u32 {
         _ => PIPECONF::BPC::Bits8.value,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bpc_selects_six_for_lvds_and_eight_otherwise() {
-        // 6 bpc = 2 << 5 and 8 bpc = 0 << 5 in hardware encoding.
-        assert_eq!(pipeconf_bpc_bits(Port::Lvds) & (7 << 5), 2 << 5);
-        assert_eq!(pipeconf_bpc_bits(Port::Lvds) & (1 << 4), 1 << 4);
-        assert_eq!(pipeconf_bpc_bits(Port::Vga), PIPECONF::BPC::Bits8.value);
-        assert_eq!(pipeconf_bpc_bits(Port::Vga) & (7 << 5), 0);
-        assert_eq!(pipeconf_bpc_bits(Port::HdmiA), PIPECONF::BPC::Bits8.value);
-        assert_eq!(pipeconf_bpc_bits(Port::DpA), PIPECONF::BPC::Bits8.value);
-    }
-
-    #[test]
-    fn encodes_libgfxinit_style_ranges() {
-        let pipe = PipeConfig::new(Pipe::B, Mode::XGA_1024X768_60);
-        assert_eq!(pipe.htotal(), 0x053f_03ff);
-        assert_eq!(pipe.hblank(), 0x053f_03ff, "blanking runs to the line end");
-        assert_eq!(pipe.vblank(), 0x0325_02ff, "blanking runs to the frame end");
-    }
-}

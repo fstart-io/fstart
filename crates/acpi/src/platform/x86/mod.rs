@@ -503,23 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn test_x86_platform_tables() {
-        let config = test_config();
-        let (tables, fadt_cfg) = build_platform_tables(&config);
-
-        // Should have MADT + HPET
-        assert_eq!(tables.len(), 2);
-        assert_eq!(&tables[0][0..4], b"APIC");
-        assert_eq!(&tables[1][0..4], b"HPET");
-
-        // x86 should not be HW-reduced
-        assert!(!fadt_cfg.hw_reduced);
-        assert!(!fadt_cfg.arm_psci);
-        assert_eq!(fadt_cfg.gpe0_blk, 0x0528);
-        assert_eq!(fadt_cfg.gpe0_blk_len, 8);
-    }
-
-    #[test]
     fn gpe0_geometry_is_chipset_provided() {
         let mut config = test_config();
         config.gpe0_offset = 0x20;

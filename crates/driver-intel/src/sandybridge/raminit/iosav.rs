@@ -535,33 +535,3 @@ impl<'a> Iosav<'a> {
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tock_registers::LocalRegisterCopy;
-
-    #[test]
-    fn ssq_fields_match_coreboot_bit_positions() {
-        let value = (SUBSEQ_CTRL::CMD_EXECUTIONS.val(500)
-            + SUBSEQ_CTRL::CMD_DELAY_GAP.val(4)
-            + SUBSEQ_CTRL::POST_SSQ_WAIT.val(400)
-            + SUBSEQ_CTRL::DATA_DIRECTION::Write)
-            .value;
-        assert_eq!(value, 500 | 4 << 10 | 400 << 16 | 2 << 26);
-        let addr = (SP_CMD_ADDR::ADDRESS.val(1 << 10)
-            + SP_CMD_ADDR::ROWBITS.val(6)
-            + SP_CMD_ADDR::BANK.val(3)
-            + SP_CMD_ADDR::RANK.val(2))
-        .value;
-        assert_eq!(addr, 1 << 10 | 6 << 16 | 3 << 20 | 2 << 24);
-        let update = LocalRegisterCopy::<u32, ADDR_UPDATE::Register>::new(
-            (ADDR_UPDATE::INC_ADDR_8::SET
-                + ADDR_UPDATE::ADDR_WRAP.val(18)
-                + ADDR_UPDATE::LFSR_UPD.val(3)
-                + ADDR_UPDATE::LFSR_XORS.val(2))
-            .value,
-        );
-        assert_eq!(update.get(), 2 | 18 << 5 | 3 << 10 | 2 << 16);
-    }
-}

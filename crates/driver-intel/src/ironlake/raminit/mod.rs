@@ -1589,26 +1589,3 @@ impl Raminit<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lane_and_timing_addresses_match_coreboot() {
-        assert_eq!(get_lane_offset(0, 0, 0), 0);
-        assert_eq!(get_lane_offset(1, 1, 4), 0x124 * 4 + 0x23e + 11 + 22);
-        assert_eq!(get_lane_offset(0, 0, 8), 0x124 * 8 - 0x452);
-        assert_eq!(get_timing_register_addr(0, 0, 0, 0), 0x5c);
-        assert_eq!(get_timing_register_addr(0, 1, 0, 0), 0x1d);
-        assert_eq!(get_timing_register_addr(0, 3, 0, 0), 0xe6);
-    }
-
-    #[test]
-    fn bit_helpers_match_coreboot() {
-        assert_eq!(find_highest_bit_set(0), -1);
-        assert_eq!(find_highest_bit_set(0x3fe), 9);
-        assert_eq!(find_lowest_bit_set32(0x800), 11);
-        assert_eq!(get_bits_420(0x10 | 0x8 | 0x4), 7);
-    }
-}

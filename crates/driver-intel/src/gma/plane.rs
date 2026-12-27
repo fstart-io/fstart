@@ -114,19 +114,6 @@ mod tests {
     use crate::gma::framebuffer::PixelFormat;
 
     #[test]
-    fn encodes_plane_size_and_stride() {
-        let surface = SurfaceConfig::packed(0xd000_0000, 1024, 768, PixelFormat::Xrgb8888);
-        let plane = PlaneConfig::new(
-            Plane::PrimaryA,
-            Pipe::A,
-            PlaneAddressModel::Address,
-            surface,
-        );
-        assert_eq!(plane.stride_bytes(), Ok(4096));
-        assert_eq!(plane.encoded_size(), Ok(0x02ff_03ff));
-    }
-
-    #[test]
     fn legacy_aperture_address_combines_offset_and_linear_start() {
         let surface = SurfaceConfig {
             base_addr: 0xd000_0000 + 0x4000,

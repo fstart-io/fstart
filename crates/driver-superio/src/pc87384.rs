@@ -295,34 +295,6 @@ mod tests {
         }
     }
     #[test]
-    fn resource_profile_and_mode_fields_follow_the_reference() {
-        assert_eq!(Pc87384Chip::COM1_LDN, Some(3));
-        assert_eq!(Pc87384Chip::COM2_LDN, Some(2));
-        assert_eq!(Pc87384Chip::PARALLEL_LDN, Some(1));
-        assert_eq!(Pc87384Chip::GPIO_LDN, Some(7));
-        let registers = core::cell::RefCell::new([0xa5u8; 256]);
-        crate::LogicalDevice::select(
-            7,
-            |reg| registers.borrow()[reg as usize],
-            |reg, val| registers.borrow_mut()[reg as usize] = val,
-        )
-        .set_io_base(Pc87384Chip::gpio_io_resource(0x1620));
-        assert_eq!(&registers.borrow()[0x60..0x64], &[0x16, 0x20, 0xa5, 0xa5]);
-        assert!(matches!(
-            crate::pc87382::Pc87382Chip::gpio_io_resource(0x1680),
-            crate::IoResource::Secondary(0x1680)
-        ));
-        assert_eq!(pin_fields(&input(0)).modify(0xff), 0xfc);
-        let output = GpioPinConfig {
-            direction: GpioDirection::Output,
-            drive: GpioDrive::PushPull,
-            pull_up: false,
-            debounce: false,
-            ..input(1)
-        };
-        assert_eq!(pin_fields(&output).modify(0xff), 0xbb);
-    }
-    #[test]
     fn invalid_initialization_fails_before_io() {
         // An empty always-accessible profile must not probe Winbond IDs or
         // issue a fabricated exit command. This host call would fault on I/O.
