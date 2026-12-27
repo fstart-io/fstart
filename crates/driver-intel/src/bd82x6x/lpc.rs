@@ -145,7 +145,7 @@ impl IntelBd82x6x {
         r.cir19.set(0x0009_3900);
         r.cir20.set(0x2465_3002);
         r.cir21.set(if ppt { 0x0673_88fe } else { 0x0621_08fe });
-        r.cir22.set((r.cir22.get() & 0xf000_f000) | 0x0067_0060);
+        r.cir22.set((r.cir22.get() & 0xf000_f00f) | 0x0067_0060);
         r.cir24.set(0x0101_0000);
         r.cir25.set(0x0101_0404);
         r.cir27.set(if ppt { 0x0104_0000 } else { 0x0104_1041 });
