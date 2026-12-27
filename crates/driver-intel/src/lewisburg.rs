@@ -341,14 +341,8 @@ impl IntelSouthbridgeDriver for Lewisburg {
     }
 }
 
-impl crate::steps::SouthbridgeSteps for Lewisburg {
-    /// The decodes and pads last from the bootblock, and the FSP may have
-    /// hidden or locked what sets them.
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
+impl Lewisburg {
+    pub fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
         pcr::enable_p2sb(&Self::function(1), pcr::DEFAULT_BASE)
             .map_err(|_| ServiceError::HardwareError)?;
         let gpio = Gpio {
@@ -362,13 +356,9 @@ impl crate::steps::SouthbridgeSteps for Lewisburg {
             .map_err(|_| ServiceError::HardwareError)
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
     /// The register windows the FSP uses, and the watchdog stopped before
     /// memory training outlasts it.
-    fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+    pub fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
         let spi = Self::function(5);
         // SAFETY: the BSP owns the SPI controller's configuration space.
         let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
@@ -385,18 +375,14 @@ impl crate::steps::SouthbridgeSteps for Lewisburg {
         })
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         if self.config.hda {
             return Ok(());
         }
         step("audio controller", self.disable_audio())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         step("TCO lock", tco::lockdown(&Self::function(4), &self.pcr))
     }
 }

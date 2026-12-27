@@ -8,7 +8,7 @@ mod memory;
 mod smram;
 mod topology;
 
-use crate::{BootPath, IntelNorthbridgeDriver, MemoryInventory, southbridge::pirq::PciPin};
+use crate::{IntelNorthbridgeDriver, MemoryInventory, southbridge::pirq::PciPin};
 pub use acpi::{CStates, StackIoApic};
 pub(crate) use acpi::{PCH_IO_APIC_ID, PCH_IO_APIC_PINS};
 use alloc::vec::Vec;
@@ -543,13 +543,19 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
     }
 }
 
-impl<G: Generation> crate::steps::NorthbridgeSteps for XeonSp<G> {
+impl<G: Generation> XeonSp<G> {
     /// The address of the FSP's hand-off blocks, in memory it reserved.
-    fn memory_handoff(&self) -> Option<u64> {
+    pub fn memory_handoff(&self) -> Option<u64> {
         self.memory.as_ref().map(|memory| memory.hobs as u64)
     }
 
-    unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
+    /// Take over in the ramstage what [`Self::memory_handoff`] returned in the
+    /// bootblock, before memory is detected.
+    ///
+    /// # Safety
+    /// `handoff` must come from the same platform's driver earlier in this boot,
+    /// and what it refers to must still be in place.
+    pub unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
         let address = usize::try_from(handoff).map_err(|_| ServiceError::InvalidParam)?;
         // SAFETY: the caller passes what the bootblock's driver got from the FSP.
         let memory = unsafe { Self::hobs(address) }
@@ -560,24 +566,18 @@ impl<G: Generation> crate::steps::NorthbridgeSteps for XeonSp<G> {
         Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    fn set_boot_path(&mut self, _boot_path: BootPath) {}
-
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         if let Some((base, size)) = self.tseg() {
             fstart_log::info!("TSEG: {:#x}+{:#x}", base, size);
         }
         self.check_memory()
     }
 
-    fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
+    pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
         Ok(self.memory()?.low_end.into())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         let topology = &self.memory()?.topology;
         for StackIoApic { config, .. } in
             (topology.bridges()).filter_map(|bridge| G::io_apic(&bridge))
@@ -590,16 +590,12 @@ impl<G: Generation> crate::steps::NorthbridgeSteps for XeonSp<G> {
         G::prepare(topology).map_err(|_| ServiceError::HardwareError)
     }
 
-    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_mp_init(&mut self) -> Result<(), ServiceError> {
         use crate::skylake::package_power::{SKU, Sku};
         use fstart_arch::x86::cpu::msr::{MsrAccess, NativeMsr};
         // SAFETY: every Xeon Scalable processor has this MSR.
         let power = unsafe { NativeMsr::new() }.reg(SKU).read(Sku::TDP);
         G::complete(&self.memory()?.topology, ThermalDesignPower(power as u32))
             .map_err(|_| ServiceError::HardwareError)
-    }
-
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
     }
 }

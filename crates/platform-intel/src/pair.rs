@@ -16,9 +16,9 @@ use fstart_arch::x86::{
     cpu::intel::smm::{SmiControl, SmmCpu, SmramControl},
     mp::CpuDriver,
 };
-use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
+use fstart_core::services::{FramebufferInfo, MemoryInit, ServiceError, memory_detect::E820State};
 use fstart_driver_intel::{
-    BootPath,
+    BootPath, SpdTraining,
     igd::OpRegionMemory,
     steps::{NorthbridgeSteps, SouthbridgeSteps},
 };
@@ -31,10 +31,11 @@ pub trait PairPlatform:
     Config: IntelChipsetConfig<Northbridge = Self::Northbridge, Southbridge = Self::Southbridge>,
 >
 {
-    type Northbridge: NorthbridgeSteps + SmramControl + NorthbridgeAcpi<Self::Northbridge>;
+    type Northbridge: NorthbridgeSteps
+        + SmramControl
+        + NorthbridgeAcpi<Self::Northbridge>
+        + for<'a> MemoryInit<Input<'a> = SpdTraining<'a>, Output = Option<usize>>;
     type Southbridge: SouthbridgeSteps + SmiControl + SouthbridgeAcpi<Self::Southbridge>;
-    /// Set it to the I/O APIC where the southbridge routes the 8259 there, or
-    /// each interrupt has two paths.
     const PIC: PicRoute = PicRoute::Lint0;
     /// CPU family driver for MP bring-up; also supplies the CPU-model facts
     /// the shared SMM installer needs.
@@ -53,34 +54,13 @@ pub trait PairPlatform:
         southbridge.pre_raminit_init()
     }
     /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
-    /// A chipset that trains from the SPDs on the southbridge's SMBus calls
-    /// [`crate::train_from_spds`].
-    ///
-    /// # Safety
-    /// As [`BootblockChipset::train_memory`].
     unsafe fn train_memory(
         northbridge: &mut Self::Northbridge,
         southbridge: &mut Self::Southbridge,
         cached: Option<&[u8]>,
         capture: &mut [u8],
-    ) -> Result<Option<usize>, ServiceError>;
-    /// Initialize the silicon in the ramstage before PCI is enumerated, for a
-    /// platform whose vendor firmware does it.
-    ///
-    /// # Safety
-    /// As [`RamstageChipset::scan_pci`].
-    unsafe fn init_silicon(
-        _northbridge: &mut Self::Northbridge,
-        _southbridge: &mut Self::Southbridge,
-    ) -> Result<(), ServiceError> {
-        Ok(())
-    }
-    /// PCI is enumerated and its resources are assigned.
-    fn pci_enumerated(
-        _northbridge: &mut Self::Northbridge,
-        _southbridge: &mut Self::Southbridge,
-    ) -> Result<(), ServiceError> {
-        Ok(())
+    ) -> Result<Option<usize>, ServiceError> {
+        crate::train_from_spds(northbridge, southbridge, cached, capture)
     }
     /// Initialize the chipset's devices once PCI allocation placed their
     /// BARs. A platform whose southbridge devices need the northbridge's
@@ -92,16 +72,6 @@ pub trait PairPlatform:
     ) -> Result<(), ServiceError> {
         northbridge.post_dram_init()?;
         southbridge.post_dram_init()
-    }
-    /// The chipset is locked and only the payload is left.
-    ///
-    /// # Safety
-    /// As [`RamstageChipset::before_payload`].
-    unsafe fn leave_firmware(
-        _northbridge: &mut Self::Northbridge,
-        _southbridge: &mut Self::Southbridge,
-    ) -> Result<(), ServiceError> {
-        Ok(())
     }
 }
 
@@ -194,7 +164,7 @@ impl<P: PairPlatform> BootblockChipset for Pair<P> {
         cached: Option<&[u8]>,
         capture: &mut [u8],
     ) -> Result<Option<usize>, ServiceError> {
-        // SAFETY: the caller's contract.
+        // SAFETY: forwarded from `BootblockChipset::train_memory`.
         unsafe {
             P::train_memory(
                 &mut self.northbridge,
@@ -218,8 +188,7 @@ impl<P: PairPlatform> BootblockChipset for Pair<P> {
     }
 
     fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
-        crate::memory_info::publish(store, self.northbridge.memory_info().as_ref())?;
-        crate::memory_info::hand_off(store, self.northbridge.memory_handoff())
+        crate::memory_info::publish(store, self.northbridge.memory_info().as_ref())
     }
 }
 
@@ -242,13 +211,8 @@ impl<P: PairPlatform> RamstageChipset for Pair<P> {
     unsafe fn detect_memory(
         &mut self,
         e820: &mut E820State,
-        store: &mut Store,
+        _store: &mut Store,
     ) -> Result<(), ServiceError> {
-        if let Some(handoff) = crate::memory_info::handed_off(store)? {
-            // SAFETY: the caller's store has the entry from the bootblock's
-            // driver, and memory kept its content since.
-            unsafe { self.northbridge.adopt_memory(handoff)? };
-        }
         detect_dram(P::NAME, &self.northbridge, e820)?;
         self.northbridge.memory_detected(e820);
         self.northbridge.chip_init()?;
@@ -261,15 +225,11 @@ impl<P: PairPlatform> RamstageChipset for Pair<P> {
     }
 
     unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
-        // SAFETY: the caller's contract.
-        unsafe { P::init_silicon(&mut self.northbridge, &mut self.southbridge)? };
-        let pci = crate::pci::scan(
+        crate::pci::scan(
             &self.northbridge,
             &self.southbridge,
             self.config.pci_hotplug_ports(),
-        )?;
-        P::pci_enumerated(&mut self.northbridge, &mut self.southbridge)?;
-        Ok(pci)
+        )
     }
 
     fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
@@ -297,8 +257,7 @@ impl<P: PairPlatform> RamstageChipset for Pair<P> {
             relocation: Relocation::AfterSetup,
             pic: P::PIC,
         }
-        .run::<P>(&self.northbridge, &self.southbridge, &cpu)?;
-        self.northbridge.post_mp_init()
+        .run::<P>(&self.northbridge, &self.southbridge, &cpu)
     }
 
     fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
@@ -323,10 +282,5 @@ impl<P: PairPlatform> RamstageChipset for Pair<P> {
 
     fn lock(&mut self) -> Result<(), ServiceError> {
         self.southbridge.finalize_init()
-    }
-
-    unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
-        // SAFETY: forwarded from `RamstageChipset::before_payload`.
-        unsafe { P::leave_firmware(&mut self.northbridge, &mut self.southbridge) }
     }
 }

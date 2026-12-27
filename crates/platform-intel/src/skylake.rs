@@ -162,20 +162,11 @@ mod stage {
             cached: Option<&[u8]>,
             capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
-            use fstart_core::services::MemoryInit;
-            use fstart_driver_intel::IntelSouthbridgeDriver;
             let pre_memory = southbridge
                 .pre_memory_context()
                 .ok_or(ServiceError::NotInitialized)?;
             northbridge.set_pre_memory(pre_memory);
-            let smbus = southbridge
-                .smbus_mut()
-                .ok_or(ServiceError::NotInitialized)?;
-            northbridge.bring_up(fstart_driver_intel::SpdTraining {
-                smbus,
-                cached,
-                capture,
-            })
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
         }
 
         type Cpu = fstart_arch::x86::cpu::intel::skylake::SkylakeCpuDriver;

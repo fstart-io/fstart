@@ -32,6 +32,7 @@ pub(crate) fn read(store: &Store) -> Option<MemoryInfo> {
 
 /// Keep what the northbridge driver leaves for the ramstage's, if anything. A
 /// resume overwrites the cold boot's.
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn hand_off(store: &mut Store, handoff: Option<u64>) -> Result<(), ServiceError> {
     let Some(handoff) = handoff else {
         return Ok(());
@@ -48,6 +49,7 @@ pub(crate) fn hand_off(store: &mut Store, handoff: Option<u64>) -> Result<(), Se
 }
 
 /// What the bootblock's northbridge driver left ([`hand_off`]).
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn handed_off(store: &Store) -> Result<Option<u64>, ServiceError> {
     let Some(entry) = store.find(tag::MEMORY_HANDOFF) else {
         return Ok(None);

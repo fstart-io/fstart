@@ -14,22 +14,6 @@ pub trait NorthbridgeSteps: IntelNorthbridgeDriver {
     /// Training and retained-stage requirements remain platform policy.
     const S3_REPLAY: bool = false;
 
-    /// After memory init: what the driver of the ramstage needs to know of
-    /// it and cannot read from the hardware.
-    fn memory_handoff(&self) -> Option<u64> {
-        None
-    }
-
-    /// In the ramstage, before memory is detected: the [`Self::memory_handoff`]
-    /// of the bootblock's driver.
-    ///
-    /// # Safety
-    /// `_handoff` must be what the same platform's driver returned earlier in
-    /// this boot, and what it refers to must still be in place.
-    unsafe fn adopt_memory(&mut self, _handoff: u64) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
     fn early_init(&mut self) -> Result<(), ServiceError>;
 
     /// Reopen stage-local decode before ramstage PCI enumeration. Chipsets
@@ -84,13 +68,6 @@ pub trait NorthbridgeSteps: IntelNorthbridgeDriver {
     /// Mainstage chipset init after the bus scan and before the southbridge
     /// devices (coreboot `pre_mp_init` / early `northbridge_init`).
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    /// Complete northbridge init that must run after MP CPU C-state setup on
-    /// all cores (coreboot `northbridge_init`: topology, PAIR/SA clock gating,
-    /// `BIOS_RESET_CPL`, and post-CPL RAPL power limits).
-    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
         Ok(())
     }
 

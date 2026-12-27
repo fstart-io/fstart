@@ -461,15 +461,6 @@ mod stage {
             system_agent.finish_dram_link_init()
         }
 
-        unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
-            cached: Option<&[u8]>,
-            capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
-        }
-
         type Cpu = fstart_arch::x86::cpu::intel::model_206ax::Model206axCpuDriver;
         fn cpu_driver(
             microcode: Option<&'static [u8]>,
