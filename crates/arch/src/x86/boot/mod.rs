@@ -244,6 +244,43 @@ macro_rules! __x86_imc_nem_model_branch {
     };
 }
 
+// One Alder Lake / Raptor Lake client enhanced-NEM model list for CAR dispatch
+// and teardown, matching coreboot cpu_ids.h and the 06-97-02 extended ucode
+// signatures (0xb06f2/0xb06f5/0xb06f6/0xb06f7).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __x86_adl_enem_model_branch {
+    ($register:literal, $target:literal) => {
+        concat!(
+            "cmpl $0x97, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0x9a, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0xb7, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0xba, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0xbf, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+        )
+    };
+}
+
 pub mod car;
 pub mod car_storage;
 pub mod car_teardown;

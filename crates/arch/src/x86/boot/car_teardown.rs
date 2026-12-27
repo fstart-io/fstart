@@ -60,7 +60,9 @@ global_asm!(
     "movl $1, %eax",
     "cpuid",
     crate::__x86_display_model!("%eax", "%edx", "%ebx"),
-    // Skylake/Kaby Lake: enhanced NEM, as car.rs's _car_enhanced_nem.
+    // Skylake/Kaby Lake/Alder Lake/Raptor Lake: enhanced NEM, as car.rs's _car_enhanced_nem.
+    // %r9d records 0 = SKL/KBL (low CLOS), 1 = ADL/RPL (high CLOS + MSR 0xc85).
+    "xorl %r9d, %r9d",
     "cmpl $0x4e, %edx",
     "je 3f",
     "cmpl $0x5e, %edx",
@@ -69,6 +71,8 @@ global_asm!(
     "je 3f",
     "cmpl $0x9e, %edx",
     "je 3f",
+    "movl $1, %r9d",
+    crate::__x86_adl_enem_model_branch!("%edx", "3f"),
     crate::__x86_atom_nem_model_branch!("%edx", "1f"),
     // Integrated-memory-controller cores, as car.rs's _car_nem_imc.
     crate::__x86_imc_nem_model_branch!("%edx", "1f"),
@@ -83,8 +87,8 @@ global_asm!(
     "jmp 2f",
     // coreboot common/block/cpu/car/exit_car.S: enhanced NEM invalidates
     // before clearing RUN, then SETUP, then drops the cache-way classes
-    // (the low CLOS bits are the ones the SKL/KBL entry set) and the
-    // variable MTRR pairs the entry programmed.
+    // (low CLOS on SKL/KBL, high CLOS on ADL/RPL), clears L3 protected ways
+    // on ADL/RPL (MSR 0xc85), and clears variable MTRR pairs.
     "3:",
     "invd",
     "movl $0x2e0, %ecx",
@@ -95,9 +99,19 @@ global_asm!(
     "wrmsr",
     "movl $0xc8f, %ecx",
     "rdmsr",
-    "andl $0xfffffffc, %eax",
+    "testl %r9d, %r9d",
+    "jz 5f",
     "andl $0xfffffffc, %edx",
     "wrmsr",
+    "movl $0xc85, %ecx",
+    "xorl %eax, %eax",
+    "xorl %edx, %edx",
+    "wrmsr",
+    "jmp 6f",
+    "5:",
+    "andl $0xfffffffc, %eax",
+    "wrmsr",
+    "6:",
     "movl $0xfe, %ecx",
     "rdmsr",
     "movzbl %al, %esi",
