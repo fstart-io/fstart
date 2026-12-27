@@ -5,6 +5,7 @@
 //! to a caller-supplied, linked mutable extent. Construct/use it only from RAM;
 //! erasing the flash while executing XIP controller code is not safe.
 
+#[cfg(target_arch = "x86_64")]
 pub mod car;
 
 use crate::southbridge::lpc::{self, BIOS_CONTROL, ROOT_COMPLEX_BASE};
