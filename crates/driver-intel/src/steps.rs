@@ -109,12 +109,6 @@ pub trait NorthbridgeSteps: IntelNorthbridgeDriver {
         self.total_ram_bytes()
     }
 
-    /// Bootblock-only sampling (e.g. CPU replacement and DRAM power state)
-    /// before the southbridge starts its native PHY setup.
-    fn prepare_training(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
     /// Lock chipset resources before handoff after ACPI/SMM installation.
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         Ok(())
@@ -172,25 +166,6 @@ pub trait SouthbridgeSteps: IntelSouthbridgeDriver {
         crate::southbridge::set_subsystem(device, id)
     }
 
-    /// Whether unlisted onboard (bus-0) functions get coreboot's default
-    /// subsystem ID through [`Self::program_subsystem_id`] with `id = 0`:
-    /// only chipsets whose callback maps zero to the function's own VID/DID.
-    fn onboard_subsystem_fallback(&self) -> bool {
-        false
-    }
-
-    /// Can the requested population be replayed over this cold ACPI snapshot?
-    /// Checked on resume before `chip_init` can disable or renumber ports.
-    fn matches_acpi_population(&self, _cold: &[u8]) -> bool {
-        true
-    }
-
-    /// Capture the live allocation on which persistent ACPI descriptions depend,
-    /// before any PCI functions are hidden. Empty for fully PCI-described devices.
-    fn acpi_bar_snapshot(&mut self) -> Result<alloc::vec::Vec<u8>, ServiceError> {
-        Ok(alloc::vec::Vec::new())
-    }
-
     /// Stable southbridge identity for the platform's training-cache policy.
     fn training_identity(&self) -> Option<[u8; 5]> {
         None
@@ -206,11 +181,6 @@ pub trait SouthbridgeSteps: IntelSouthbridgeDriver {
     /// state the suspended OS still owns (such as its RTC wake alarm) alone.
     fn set_resume(&mut self, _resume: bool) {}
 
-    /// Notify the southbridge that the platform enabled the EHCI debug console
-    /// on bus-0 `devfn` at fixed MMIO `bar`, so USB initialization preserves
-    /// that controller's BAR, active state, and debug port routing.
-    fn set_ehci_debug(&mut self, _devfn: u8, _bar: u32) {}
-
     /// Enable the southbridge DMI peer before northbridge negotiation.
     fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         Ok(())
@@ -222,13 +192,6 @@ pub trait SouthbridgeSteps: IntelSouthbridgeDriver {
     }
 
     fn post_dram_init(&mut self) -> Result<(), ServiceError>;
-
-    /// Complete southbridge power-management init that must run after MP CPU
-    /// C-state setup and northbridge `BIOS_RESET_CPL` (e.g. Lynx Point-LP
-    /// PM_SYNC enable, dynamic clock gating, and `GEN_PMCON_2.DRAM_INIT`).
-    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
 
     fn finalize_init(&mut self) -> Result<(), ServiceError>;
 

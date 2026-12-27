@@ -22,7 +22,7 @@ use fstart_driver_intel::{
     igd::OpRegionMemory,
     steps::{NorthbridgeSteps, SouthbridgeSteps},
 };
-use fstart_pci::{PciEcam, ecam::EcamDevice};
+use fstart_pci::PciEcam;
 use fstart_store::Store;
 
 /// What a [`Pair`] needs of its platform besides the two drivers.
@@ -33,9 +33,6 @@ pub trait PairPlatform:
 {
     type Northbridge: NorthbridgeSteps + SmramControl + NorthbridgeAcpi<Self::Northbridge>;
     type Southbridge: SouthbridgeSteps + SmiControl + SouthbridgeAcpi<Self::Southbridge>;
-    /// Haswell loads microcode a second time after SMBASE relocation, before
-    /// general model setup. Older CPUs enable alternative SMRR during setup.
-    const RELOCATION: Relocation = Relocation::AfterSetup;
     /// Set it to the I/O APIC where the southbridge routes the 8259 there, or
     /// each interrupt has two paths.
     const PIC: PicRoute = PicRoute::Lint0;
@@ -120,10 +117,7 @@ impl<P: PairPlatform> Pair<P> {
     fn bind(config: &'static P::Config) -> Result<Self, ServiceError> {
         use crate::{IntelNorthbridgeDriver as _, IntelSouthbridgeDriver as _};
         let northbridge = P::Northbridge::new_from_config(config.northbridge())?;
-        let mut southbridge = P::Southbridge::new_from_config(config.southbridge())?;
-        if let Some(debug) = crate::debug_console::port(config) {
-            southbridge.set_ehci_debug(fstart_pci::devfn(debug.device, debug.function), debug.bar);
-        }
+        let southbridge = P::Southbridge::new_from_config(config.southbridge())?;
         Ok(Self {
             config,
             northbridge,
@@ -192,7 +186,6 @@ impl<P: PairPlatform> BootblockChipset for Pair<P> {
     fn prepare_memory(&mut self, windows: BootstrapWindows) -> Result<(), ServiceError> {
         self.northbridge
             .set_bootstrap_windows(windows.postcar, windows.ramstage)?;
-        self.northbridge.prepare_training()?;
         P::prepare_memory(&mut self.northbridge, &mut self.southbridge)
     }
 
@@ -258,13 +251,6 @@ impl<P: PairPlatform> RamstageChipset for Pair<P> {
         }
         detect_dram(P::NAME, &self.northbridge, e820)?;
         self.northbridge.memory_detected(e820);
-        if self.resume
-            && !self
-                .southbridge
-                .matches_acpi_population(crate::acpi_bars::cold_snapshot(store))
-        {
-            return Err(ServiceError::HardwareError);
-        }
         self.northbridge.chip_init()?;
         self.southbridge.chip_init()
     }
@@ -286,43 +272,10 @@ impl<P: PairPlatform> RamstageChipset for Pair<P> {
         Ok(pci)
     }
 
-    fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError> {
-        let ids = self.config.pci_subsystem_ids();
-        crate::pci::set_subsystem_ids(ids, |device, id| {
+    fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+        crate::pci::set_subsystem_ids(self.config.pci_subsystem_ids(), |device, id| {
             self.southbridge.program_subsystem_id(device, id)
         });
-        // coreboot pci_dev_set_subsystem(): every enabled onboard function
-        // gets a subsystem ID, defaulting to its own VID/DID.
-        if self.southbridge.onboard_subsystem_fallback() {
-            let listed = |d: u8, f: u8| ids.iter().any(|e| e.device == d && e.function == f);
-            for d in 0..32u8 {
-                let head = EcamDevice::new(0, d, 0);
-                if !head.is_present() {
-                    continue;
-                }
-                let functions = if head.is_multifunction() { 8 } else { 1 };
-                for f in 0..functions {
-                    let dev = EcamDevice::new(0, d, f);
-                    if dev.is_present() && !listed(d, f) {
-                        self.southbridge.program_subsystem_id(dev, 0);
-                    }
-                }
-            }
-        }
-        // A suspended OS keeps the cold DSDT. Never hide Serial IO at a
-        // different address; phase failure takes the cold reset path on S3.
-        let retained = match self.southbridge.acpi_bar_snapshot() {
-            Ok(bars) => crate::acpi_bars::retain(store, &bars, self.resume)?,
-            Err(e) if self.resume => return Err(e),
-            Err(e) => {
-                fstart_log::warn!("ACPI BAR snapshot failed: {:?}", e);
-                false
-            }
-        };
-        if !retained {
-            fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
-            self.set_s3(false);
-        }
         if P::PIC == PicRoute::IoApic {
             fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
         }
@@ -341,12 +294,11 @@ impl<P: PairPlatform> RamstageChipset for Pair<P> {
             max_cpus: self.config.max_cpus(),
             resume: self.resume,
             smm_image,
-            relocation: P::RELOCATION,
+            relocation: Relocation::AfterSetup,
             pic: P::PIC,
         }
         .run::<P>(&self.northbridge, &self.southbridge, &cpu)?;
-        self.northbridge.post_mp_init()?;
-        self.southbridge.post_mp_init()
+        self.northbridge.post_mp_init()
     }
 
     fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {

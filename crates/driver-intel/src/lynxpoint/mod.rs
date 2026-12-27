@@ -626,8 +626,8 @@ impl IntelSouthbridgeDriver for LynxPoint {
     }
 }
 
-impl crate::steps::SouthbridgeSteps for LynxPoint {
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+impl LynxPoint {
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         let c = self.config;
         let l = lpc::device();
         let did = l.device_id();
@@ -670,7 +670,7 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         Ok(())
     }
 
-    fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
+    pub fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.pre_console_init()?;
         let r = rcba_regs();
         let c = self.config;
@@ -691,28 +691,30 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         self.bus = I801SmBus::enable_on_i801(dev::SMBUS, 0x400);
         Ok(())
     }
 
-    fn detect_s3_resume(&self) -> bool {
+    pub fn detect_s3_resume(&self) -> bool {
         ich::detect_s3_resume(&self.pm())
     }
 
-    fn set_s3_enabled(&mut self, v: bool) {
+    pub fn set_s3_enabled(&mut self, v: bool) {
         self.s3 = v;
     }
 
-    fn set_resume(&mut self, v: bool) {
+    pub fn set_resume(&mut self, v: bool) {
         self.resume = v;
     }
 
-    fn set_ehci_debug(&mut self, devfn: u8, bar: u32) {
+    /// A debug console runs on bus-0 `devfn` at MMIO `bar`: USB initialization
+    /// keeps the BAR, the active state and the port routing of that controller.
+    pub fn set_ehci_debug(&mut self, devfn: u8, bar: u32) {
         self.ehci_debug = Some((devfn, bar));
     }
 
-    fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+    pub fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
         let r_win = rcba_window();
         let r = rcba_regs();
         let c = self.config;
@@ -812,7 +814,7 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         Ok(())
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         self.pch_gen = PchGen::from_lpc_did(lpc::device().device_id());
         if self.resume && (self.options.me_disable || me::is_disabled_mode()) {
             me::hide();
@@ -820,7 +822,7 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         self.enable_devices()
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.init_devices()?;
         if !self.resume {
             self.me_mbp = me::mbp(self.config.icc_clock_disable, self.pch_gen);
@@ -828,7 +830,9 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         Ok(())
     }
 
-    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    /// Power management that waits for the C-state setup of every core and the
+    /// system agent's `BIOS_RESET_CPL`: PM_SYNC, clock gating, `DRAM_INIT`.
+    pub fn post_mp_init(&mut self) -> Result<(), ServiceError> {
         self.power_management()?;
         lpc_regs()
             .gen_pmcon_2
@@ -837,7 +841,7 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         if !self.resume {
             me::finalize(self.options.me_disable, self.pch_gen, self.me_mbp);
         }
@@ -885,15 +889,19 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         Ok(())
     }
 
-    fn training_identity(&self) -> Option<[u8; 5]> {
+    pub fn training_identity(&self) -> Option<[u8; 5]> {
         Some(lpc::training_identity(unsafe { lpc::device().regs() }))
     }
 
-    fn matches_acpi_population(&self, cold: &[u8]) -> bool {
+    /// Whether the requested ports are those of the `cold` ACPI snapshot. Ask
+    /// before [`Self::chip_init`], which can disable or renumber ports.
+    pub fn matches_acpi_population(&self, cold: &[u8]) -> bool {
         cold.first() == Some(&self.requested_ports)
     }
 
-    fn acpi_bar_snapshot(&mut self) -> Result<alloc::vec::Vec<u8>, ServiceError> {
+    /// The live allocation the ACPI tables depend on, before any PCI function is
+    /// hidden.
+    pub fn acpi_bar_snapshot(&mut self) -> Result<alloc::vec::Vec<u8>, ServiceError> {
         // The suspended OS keeps both its connector descriptions (board
         // population) and its root-port companions (physical port -> BDF).
         // Validate both, even if a fuse happens to hide the optional port.
@@ -925,18 +933,15 @@ impl crate::steps::SouthbridgeSteps for LynxPoint {
         Ok(snapshot)
     }
 
-    fn onboard_subsystem_fallback(&self) -> bool {
-        true
-    }
-
-    fn program_subsystem_id(&self, device: EcamDevice, id: u32) -> bool {
+    /// Program a bus-0 function's subsystem ID, unlocking it where needed.
+    pub fn program_subsystem_id(&self, device: EcamDevice, id: u32) -> bool {
         // The allocator knows which functions are onboard; zero means use
         // that half of the controller's own VID/DID, as pci_device.c does.
         let id = onboard_subsystem(id, device.read32(0));
         crate::southbridge::set_subsystem(device, id)
     }
 
-    fn system_reset(&self, hard: bool) -> ! {
+    pub fn system_reset(&self, hard: bool) -> ! {
         lpc_regs().etr3.modify(ETR3::CF9GR::CLEAR);
         if hard {
             fstart_arch::x86::boot::full_reset()

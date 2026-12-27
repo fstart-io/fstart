@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
-use fstart_driver_intel::steps::SouthbridgeSteps;
 use fstart_platform_intel::haswell::{Haswell, Mode, Slot};
 
 #[test]

@@ -16,7 +16,6 @@ use super::{
 use crate::{
     BootPath, IntelNorthbridgeDriver, SpdTraining, igd,
     southbridge::{lpc, rcba_window},
-    steps::NorthbridgeSteps,
 };
 use fstart_core::{
     memory_info::MemoryInfo,
@@ -537,10 +536,8 @@ impl IntelNorthbridgeDriver for Haswell {
     }
 }
 
-impl crate::steps::NorthbridgeSteps for Haswell {
-    const S3_REPLAY: bool = true;
-
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+impl Haswell {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         let cpu = fstart_arch::x86::cpuid(1).0;
         if !is_supported_cpu(cpu, self.config.memory.ult) {
             return Err(ServiceError::NotSupported);
@@ -554,12 +551,12 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
         ecam::init(ECAM as usize);
         self.recover_map()
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.ramstage_early_init()?;
         if self.config.igd_enabled && gfx().is_present() {
             let igd = gfx();
@@ -585,7 +582,7 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
         if !self.config.memory.ult {
             super::peg::setup(&self.config.peg);
         }
@@ -598,30 +595,27 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
+    pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
         Ok(u64::from(
             self.map.ok_or(ServiceError::NotInitialized)?.usable,
         ))
     }
 
-    fn set_bootstrap_windows(
-        &mut self,
-        a: core::ops::Range<u64>,
-        b: core::ops::Range<u64>,
-    ) -> Result<(), ServiceError> {
+    pub fn set_bootstrap_windows(&mut self, a: core::ops::Range<u64>, b: core::ops::Range<u64>) {
         self.windows = [a, b];
-        Ok(())
     }
 
-    fn set_boot_path(&mut self, path: BootPath) {
+    pub fn set_boot_path(&mut self, path: BootPath) {
         self.path = path;
     }
 
-    fn detect_warm_reset(&self) -> bool {
+    pub fn detect_warm_reset(&self) -> bool {
         lpc::device().read8(0xa2) & 0xa0 == 0xa0
     }
 
-    fn prepare_training(&mut self) -> Result<(), ServiceError> {
+    /// Sample in the bootblock whether the CPU was replaced and DRAM kept its
+    /// power, before the PCH starts its PHY setup.
+    pub fn prepare_training(&mut self) -> Result<(), ServiceError> {
         let pm = lpc::device().read16(0xa2);
         let resume = self.path == BootPath::S3Resume;
         let size = (self.config.pch.me_uma)()?;
@@ -634,11 +628,12 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn prepare_resume_reset(&self) {
+    /// Give up retained DRAM before a clean reset.
+    pub fn prepare_resume_reset(&self) {
         lpc::device().and8(0xa2, !0x80);
     }
 
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         Some(
             self.board(
                 self.config.slots,
@@ -651,11 +646,11 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         )
     }
 
-    fn memory_info(&self) -> Option<MemoryInfo> {
+    pub fn memory_info(&self) -> Option<MemoryInfo> {
         self.info
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         let rcba_base = self.config.pch.resources.rcba_base;
         // Coreboot `pre_mp_init`: VR configuration, ULT C9/C10 voltage, 24 MHz
         // BCLK calibration, and PCH power sharing must run before MP init,
@@ -671,7 +666,9 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    /// What waits for the C-state setup of every core: topology, clock gating,
+    /// `BIOS_RESET_CPL` and the power limits after it.
+    pub fn post_mp_init(&mut self) -> Result<(), ServiceError> {
         // Coreboot `northbridge_init`: runs strictly after `mp_init_cpus` has
         // programmed per-core C-state MSRs/IRTLs and SMM, and strictly before
         // PCH PM_SYNC / dynamic clock gating and IGD GT PM.
@@ -695,7 +692,7 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
         let h = host();
         // SAFETY: Haswell memory-configuration lock MSR exists.
         unsafe { fstart_arch::x86::cpu::intel::haswell::lock_memory_config() };
@@ -725,7 +722,7 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn post_verify_init(&mut self, mem: igd::OpRegionMemory<'_>) -> Result<(), ServiceError> {
+    pub fn post_verify_init(&mut self, mem: igd::OpRegionMemory<'_>) -> Result<(), ServiceError> {
         if !self.config.igd_enabled || !gfx().is_present() {
             return Ok(());
         }
@@ -783,7 +780,7 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn resume_init(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_init(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
         self.stage_local_init()?;
         if self.config.minihd && self.igd_bars.is_some() {
             super::igd::minihd();
@@ -794,7 +791,7 @@ impl crate::steps::NorthbridgeSteps for Haswell {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<FramebufferInfo> {
         self.display.framebuffer_info()
     }
 }

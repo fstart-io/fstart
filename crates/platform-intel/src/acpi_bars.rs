@@ -31,7 +31,6 @@ pub(crate) fn retain(store: &mut Store, bars: &[u8], resume: bool) -> Result<boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fstart_driver_intel::steps::SouthbridgeSteps;
 
     #[test]
     fn changing_optional_root_port_in_either_direction_rejects_resume() {
