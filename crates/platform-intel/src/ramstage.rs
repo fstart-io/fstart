@@ -34,7 +34,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 use fstart_core::services::memory_detect::{E820Entry, MemoryDetector};
-use fstart_core::services::{ConsoleDevice, ServiceError, UartPort};
+use fstart_core::services::{ConsoleDevice, ServiceError};
 use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 use fstart_log::StaticConsole;
 
@@ -78,7 +78,6 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     /// Constructed when the ramstage reaches bus scanning.
     pci: Option<fstart_pci::PciEcam>,
     console: Option<&'static dyn fstart_core::services::Console>,
-    uart: Option<UartPort>,
     ctx: MainstageCtx,
     geometry: layout::IntelBootLayout<'static>,
     /// Firmware store, reopened at entry.
@@ -113,7 +112,6 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
             southbridge: self.southbridge,
             pci: self.pci,
             console: self.console,
-            uart: self.uart,
             ctx: self.ctx,
             geometry: self.geometry,
             store: self.store,
@@ -303,7 +301,6 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             southbridge,
             pci: None,
             console: None,
-            uart: None,
             ctx: MainstageCtx::new(firmware_base, firmware_size),
             geometry,
             store,
@@ -346,7 +343,6 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         }
         let console = slot.install(console);
         crate::debug_console::install::<B>(true);
-        self.uart = console.uart_port();
         // Preserve the original board-console handoff unless debug fan-out or
         // the in-memory firmware log is active. In debug or memlog builds,
         // ConsoleMux routes payload output to both the board console and the
@@ -1062,13 +1058,13 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         let mut description =
             Description::new(self.e820(), Range::new(firmware_base, firmware_size as u64));
         description.console = self.console;
-        description.uart = self.uart;
         // The payload is told about the root bridge the allocator has.
-        description.pci_root = self
+        let pci_root = self
             .pci
             .as_ref()
             .and_then(|pci| pci.roots().first())
             .map(|root| root.info());
+        description.pci_roots = pci_root.as_slice();
         description.framebuffer = self
             .pci_framebuffer
             .or_else(|| self.northbridge.framebuffer_info());

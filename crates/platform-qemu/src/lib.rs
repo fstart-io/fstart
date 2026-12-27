@@ -737,7 +737,6 @@ mod stage {
     impl QemuQ35Mainstage {
         /// Describe the machine to the build's payload launcher and boot it.
         fn hand_off(&self) -> ! {
-            use fstart_core::services::ConsoleDevice;
             use fstart_payload::{AcpiTables, Description, Handoff, PciRootInfo, Placement, Range};
             let acpi_buffer = Range::new(
                 core::ptr::addr_of!(ACPI_BUFFER) as u64,
@@ -747,13 +746,13 @@ mod stage {
             let config = self.config.hostbridge;
             let mut description = Description::new(self.e820.entries(), self.region.ffs);
             description.console = Some(&self.console);
-            description.uart = self.console.uart_port();
-            description.pci_root = Some(PciRootInfo {
+            let pci_roots = [PciRootInfo {
                 ecam_base: config.ecam_base,
                 segment: 0,
                 bus_start: config.bus_start,
                 bus_end: config.bus_end,
-            });
+            }];
+            description.pci_roots = &pci_roots;
             description.framebuffer = self.framebuffer;
             description.acpi = self.acpi_rsdp.map(|rsdp| AcpiTables {
                 rsdp,

@@ -5,12 +5,14 @@
 use core::num::NonZeroU8;
 
 use crabios_core::{
-    BiosMemoryRegion, BootMenu, Config, Console, FramebufferConfig, MemoryType, MmioInitPolicy,
-    PciEcamRegion, PhysRange, Platform, ResetHandler, SerialConfig, TimeSource, Timer,
+    BootMenu, Config, Console, MmioInitPolicy, PhysRange, Platform, ResetHandler, SerialConfig,
+    TimeSource,
 };
 use fstart_core::description::{Description, Range};
-use fstart_core::services::memory_detect::{E820Entry, E820Kind, MAX_E820_ENTRIES};
+use fstart_core::services::memory_detect::MAX_E820_ENTRIES;
 use fstart_log::DebugValue;
+
+use crate::machine::{self, TscTimer};
 
 const BOOT_MENU: BootMenu = BootMenu::Countdown {
     seconds: NonZeroU8::new(3).unwrap(),
@@ -21,8 +23,7 @@ struct FstartLog;
 
 impl log::Log for FstartLog {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        // `log::max_level` is fstart's runtime level (see `launch`), and the
-        // macros below apply the build's.
+        // `log::max_level` is fstart's (see `launch`).
         true
     }
 
@@ -42,39 +43,11 @@ impl log::Log for FstartLog {
     }
 }
 
-struct Tsc;
-
-impl Timer for Tsc {
-    fn current_ticks(&self) -> u64 {
-        fstart_arch::x86::rdtsc()
-    }
-
-    fn ticks_per_second(&self) -> u64 {
-        fstart_arch::x86::tsc_frequency_hz()
-    }
-}
-
 struct Cf9Reset;
 
 impl ResetHandler for Cf9Reset {
     fn reset(&self) -> ! {
         fstart_arch::x86::boot::system_reset(true)
-    }
-}
-
-fn region(entry: &E820Entry) -> BiosMemoryRegion {
-    const RAM: u32 = E820Kind::Ram as u32;
-    const ACPI: u32 = E820Kind::Acpi as u32;
-    const NVS: u32 = E820Kind::Nvs as u32;
-    BiosMemoryRegion {
-        base: entry.addr,
-        size: entry.size,
-        region_type: match entry.kind {
-            RAM => MemoryType::Ram,
-            ACPI => MemoryType::AcpiReclaimable,
-            NVS => MemoryType::AcpiNvs,
-            _ => MemoryType::Reserved,
-        },
     }
 }
 
@@ -92,52 +65,30 @@ fn region(entry: &E820Entry) -> BiosMemoryRegion {
 pub unsafe fn launch(description: &Description<'_>) -> ! {
     static LOG: FstartLog = FstartLog;
     if log::set_logger(&LOG).is_ok() {
-        log::set_max_level(match fstart_log::max_level() {
-            fstart_log::Level::Error => log::LevelFilter::Error,
-            fstart_log::Level::Warn => log::LevelFilter::Warn,
-            fstart_log::Level::Info => log::LevelFilter::Info,
-            fstart_log::Level::Debug => log::LevelFilter::Debug,
-            fstart_log::Level::Trace => log::LevelFilter::Trace,
-        });
+        log::set_max_level(machine::log_level());
     }
 
-    let owned = |range: Range, region_type| BiosMemoryRegion {
-        base: range.base,
-        size: range.size,
-        region_type,
-    };
     let memory: heapless::Vec<_, { MAX_E820_ENTRIES + 2 }> = (description.memory.iter())
-        .map(region)
-        .chain([owned(description.firmware, MemoryType::Reserved)])
-        .chain((description.acpi).map(|acpi| owned(acpi.region, MemoryType::AcpiNvs)))
+        .map(|entry| {
+            machine::region(
+                Range::new(entry.addr, entry.size),
+                machine::e820_type(entry.kind),
+            )
+        })
+        .chain(machine::platform_regions(description))
         .collect();
-    let live: heapless::Vec<_, 5> = crate::live_ranges::current()
+    let live: heapless::Vec<_, 5> = machine::live_ranges()
         .iter()
         .filter_map(|range| PhysRange::new(range.base, range.base + range.size))
         .collect();
-    let ecam = description.pci_root.map(|root| PciEcamRegion {
-        base: root.ecam_base,
-        segment: root.segment,
-        bus_start: root.bus_start,
-        bus_end: root.bus_end,
-    });
-    let framebuffer = description.framebuffer.map(|info| FramebufferConfig {
-        physical_address: info.base_addr,
-        width: info.width,
-        height: info.height,
-        stride: info.stride,
-        bits_per_pixel: info.bits_per_pixel,
-        red_mask_pos: info.red_pos,
-        red_mask_size: info.red_size,
-        green_mask_pos: info.green_pos,
-        green_mask_size: info.green_size,
-        blue_mask_pos: info.blue_pos,
-        blue_mask_size: info.blue_size,
-    });
+    let ecam = machine::ecam_regions(description);
+    let framebuffer = description.framebuffer.map(machine::framebuffer);
+    // The BIOS services keep the timer.
+    static TIMER: spin::Once<TscTimer> = spin::Once::new();
     // crabios resets the UART's FIFOs.
     fstart_log::flush();
     // Without a UART only the log keeps fstart's console.
-    let console = description.uart.map_or(Console::None, |port| {
+    let console = description.uart().map_or(Console::None, |port| {
         Console::Uart(SerialConfig {
             mmio: !port.io_port,
             baseaddr: port.base,
@@ -153,9 +104,9 @@ pub unsafe fn launch(description: &Description<'_>) -> ! {
         .console(console)
         .unwrap_or_else(|error| fail("console", &error))
         .plan(Config {
-            time: TimeSource::Platform(&Tsc),
+            time: TimeSource::Platform(TIMER.call_once(TscTimer::new)),
             framebuffer,
-            pci_ecam_regions: ecam.as_slice(),
+            pci_ecam_regions: &ecam,
             block_devices: &mut [],
             legacy_region: None,
             reset: &Cf9Reset,

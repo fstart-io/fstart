@@ -14,18 +14,19 @@ mod runtime;
 pub mod settings;
 #[cfg(all(feature = "tcg", feature = "crabefi"))]
 mod tpm;
-use runtime::{EMPTY_REGION, firmware_reservations, runtime_platform_config};
+use runtime::{EMPTY_REGION, runtime_platform_config};
 
 // Type aliases used by board-owned UEFI payload configuration.
-pub type MemoryRegion = crabefi::MemoryRegion;
-pub type MemoryType = crabefi::MemoryType;
-pub type FramebufferConfig = crabefi::FramebufferConfig;
+#[cfg(target_arch = "x86_64")]
+use crate::machine::TscTimer;
+pub use crate::machine::{FramebufferConfig, MemoryRegion, MemoryType, PciEcamRegion};
+use crate::machine::{e820_type, live_ranges, log_level, region};
 pub use crabefi::{
     BlockDevice, BlockDeviceInfo, BlockError, BootPolicy, CapsuleBackend, ExternalBoot,
-    PciEcamRegion, RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig, StorageBackend,
-    UsbInit,
+    RuntimeImageSource, RuntimePlatformConfig, RuntimeResetConfig, StorageBackend, UsbInit,
 };
 pub use crabefi::{peripheral, reset_mechanism};
+use fstart_core::description::Range;
 
 /// Bridges an `fstart` [`fstart_core::services::BlockDevice`] to CrabEFI's
 /// [`BlockDevice`] trait so platform-owned storage (such as sunxi MMC/SD) can
@@ -308,11 +309,7 @@ pub fn launch_x86_uefi(
         controls: launch.acpi_s5,
     };
     let rng = X86Rng::new();
-    let mut memory_map_buf: [MemoryRegion; 64] = [MemoryRegion {
-        base: 0,
-        size: 0,
-        region_type: MemoryType::Reserved,
-    }; 64];
+    let mut memory_map_buf: [MemoryRegion; 64] = [EMPTY_REGION; 64];
     let mut reserved = [EMPTY_REGION; 16];
     let count = collect_firmware_reservations(platform_entries, &mut reserved);
     let memory_map_len =
@@ -333,11 +330,7 @@ pub fn launch_flat_uefi(
     let timer = ArmGenericTimer::new();
     #[cfg(not(target_arch = "riscv64"))]
     let reset = PsciReset;
-    let mut memory_map_buf: [MemoryRegion; 16] = [MemoryRegion {
-        base: 0,
-        size: 0,
-        region_type: MemoryType::Reserved,
-    }; 16];
+    let mut memory_map_buf: [MemoryRegion; 16] = [EMPTY_REGION; 16];
     let memory_map_len = build_efi_memory_map(
         static_entries,
         ram_base,
@@ -398,12 +391,8 @@ fn launch_with_adapters(
             .iter()
             .for_each(|byte| crabefi::DebugOutput::write_byte(output, *byte));
     }
-    // CrabEFI logs at fstart's level: the `debug_level` option the stage
-    // resolved, within the build's. Its own level setting is then gone.
-    crabefi::logger::set_platform_level(crabefi_level(
-        fstart_log::BUILD_VERBOSITY,
-        fstart_log::max_level(),
-    ));
+    // CrabEFI logs at fstart's level; its own level setting is then gone.
+    crabefi::logger::set_platform_level(log_level());
     let mut capsule_backend = launch.services.capsule_backend;
     let mut variable_storage = launch.services.variable_storage;
     let deferred_buffer = runtime::deferred_buffer_config(
@@ -499,44 +488,6 @@ impl crabefi::PlatformHooks for FstartHooks {
     fn show_firmware_settings(&self) -> bool {
         self.settings && settings::SettingsHooks.show_firmware_settings()
     }
-}
-
-/// CrabEFI's level for fstart's `level` in a build of `verbosity`: never more
-/// than the build prints itself.
-fn crabefi_level(
-    verbosity: Option<fstart_log::Verbosity>,
-    level: fstart_log::Level,
-) -> crabefi::logger::LevelFilter {
-    use crabefi::logger::LevelFilter;
-    use fstart_log::{Level, Verbosity};
-    let level = match verbosity {
-        Some(Verbosity::Off) => return LevelFilter::Off,
-        Some(Verbosity::Max(build)) => level.min(build),
-        None => level,
-    };
-    match level {
-        Level::Error => LevelFilter::Error,
-        Level::Warn => LevelFilter::Warn,
-        Level::Info => LevelFilter::Info,
-        Level::Debug => LevelFilter::Debug,
-        Level::Trace => LevelFilter::Trace,
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn crabefi_logs_at_fstarts_level_within_the_build() {
-    use crabefi::logger::LevelFilter;
-    use fstart_log::{Level, Verbosity};
-    assert_eq!(crabefi_level(None, Level::Trace), LevelFilter::Trace);
-    assert_eq!(crabefi_level(None, Level::Warn), LevelFilter::Warn);
-    let info = Some(Verbosity::Max(Level::Info));
-    assert_eq!(crabefi_level(info, Level::Error), LevelFilter::Error);
-    assert_eq!(crabefi_level(info, Level::Trace), LevelFilter::Info);
-    assert_eq!(
-        crabefi_level(Some(Verbosity::Off), Level::Error),
-        LevelFilter::Off
-    );
 }
 
 /// Enable architectural CPU features expected by common UEFI applications.
@@ -683,11 +634,7 @@ pub fn build_efi_memory_map(
     let mut reserved = [EMPTY_REGION; 16];
     let mut count = collect_firmware_reservations(static_entries, &mut reserved);
     if let Some((base, size)) = fdt_reservation.filter(|(_, size)| *size > 0) {
-        reserved[count] = MemoryRegion {
-            base,
-            size,
-            region_type: MemoryType::Reserved,
-        };
+        reserved[count] = region(Range::new(base, size), MemoryType::Reserved);
         count += 1;
     }
     let ram = E820Entry {
@@ -702,7 +649,9 @@ pub fn build_efi_memory_map(
 pub use fstart_core::services::memory_detect::E820Entry;
 
 fn collect_firmware_reservations(entries: &[MemoryRegion], buf: &mut [MemoryRegion]) -> usize {
-    let firmware = firmware_reservations();
+    // The stage's live memory is boot firmware, not runtime code or data:
+    // CrabEFI allocates and describes the separate runtime image itself.
+    let firmware = live_ranges().map(|range| region(range, MemoryType::Reserved));
     let mut count = 0;
     for entry in entries
         .iter()
@@ -873,63 +822,6 @@ impl crabefi::ResetHandler for RiscvSbiReset {
 }
 
 // ---------------------------------------------------------------------------
-// x86_64 TSC Timer → CrabEFI Timer adapter
-// ---------------------------------------------------------------------------
-
-/// CrabEFI [`Timer`](crabefi::Timer) backed by the x86 TSC.
-///
-/// Obtains the TSC frequency from [`fstart_arch::x86::tsc_frequency_hz()`]
-/// and uses that value for TSC-to-time conversion.
-#[cfg(target_arch = "x86_64")]
-pub struct TscTimer {
-    tsc_freq: u64,
-}
-
-#[cfg(target_arch = "x86_64")]
-impl Default for TscTimer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-impl TscTimer {
-    /// Create a new timer from the platform TSC frequency hint.
-    pub fn new() -> Self {
-        Self {
-            tsc_freq: fstart_arch::x86::tsc_frequency_hz(),
-        }
-    }
-
-    /// Read the Time Stamp Counter.
-    #[inline]
-    fn rdtsc() -> u64 {
-        let lo: u32;
-        let hi: u32;
-        unsafe {
-            core::arch::asm!(
-                "rdtsc",
-                out("eax") lo,
-                out("edx") hi,
-                options(nomem, nostack, preserves_flags)
-            );
-        }
-        ((hi as u64) << 32) | (lo as u64)
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-impl crabefi::Timer for TscTimer {
-    fn current_ticks(&self) -> u64 {
-        Self::rdtsc()
-    }
-
-    fn ticks_per_second(&self) -> u64 {
-        self.tsc_freq
-    }
-}
-
-// ---------------------------------------------------------------------------
 // x86 platform reset mechanisms → CrabEFI ResetHandler
 // ---------------------------------------------------------------------------
 
@@ -1074,21 +966,11 @@ pub fn build_efi_memory_map_from_e820(
             .addr
             .checked_add(e.size)
             .expect("E820 region address overflow");
-        let region_type = match e.kind {
-            1 => MemoryType::Ram,
-            2 => MemoryType::Reserved,
-            3 => MemoryType::AcpiReclaimable,
-            4 => MemoryType::AcpiNvs,
-            _ => MemoryType::Reserved,
-        };
+        let region_type = e820_type(e.kind);
 
         if region_type != MemoryType::Ram {
             // Non-RAM: pass through as-is.
-            buf[idx] = MemoryRegion {
-                base: e.addr,
-                size: e.size,
-                region_type,
-            };
+            buf[idx] = region(Range::new(e.addr, e.size), region_type);
             idx += 1;
             continue;
         }
@@ -1116,32 +998,20 @@ pub fn build_efi_memory_map_from_e820(
         let mut cursor = r_start;
         for &(h_start, h_end, h_type) in holes.iter().take(n_holes) {
             if cursor < h_start {
-                buf[idx] = MemoryRegion {
-                    base: cursor,
-                    size: h_start - cursor,
-                    region_type: MemoryType::Ram,
-                };
+                buf[idx] = region(Range::new(cursor, h_start - cursor), MemoryType::Ram);
                 idx += 1;
             }
 
             if h_end > cursor {
                 let start = h_start.max(cursor);
-                buf[idx] = MemoryRegion {
-                    base: start,
-                    size: h_end - start,
-                    region_type: h_type,
-                };
+                buf[idx] = region(Range::new(start, h_end - start), h_type);
                 idx += 1;
                 cursor = h_end;
             }
         }
 
         if cursor < r_end {
-            buf[idx] = MemoryRegion {
-                base: cursor,
-                size: r_end - cursor,
-                region_type: MemoryType::Ram,
-            };
+            buf[idx] = region(Range::new(cursor, r_end - cursor), MemoryType::Ram);
             idx += 1;
         }
     }

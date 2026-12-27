@@ -11,8 +11,5 @@ extern crate alloc;
 pub mod crabefi;
 #[cfg(all(feature = "crabios", any(target_arch = "x86", target_arch = "x86_64")))]
 pub mod crabios;
-#[cfg(any(
-    feature = "crabefi-basic",
-    all(feature = "crabios", any(target_arch = "x86", target_arch = "x86_64"))
-))]
-mod live_ranges;
+#[cfg(feature = "machine")]
+pub mod machine;

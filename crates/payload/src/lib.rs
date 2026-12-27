@@ -20,7 +20,7 @@ use fstart_stage as _;
 pub use fstart_core::description::{AcpiTables, Description, PciRootInfo, Range};
 
 #[cfg(feature = "crabefi-basic")]
-pub use fstart_boot::crabefi;
+pub use fstart_boot::{crabefi, machine};
 #[cfg(all(feature = "coreboot", any(target_arch = "x86", target_arch = "x86_64")))]
 pub mod coreboot;
 #[cfg(feature = "elf")]
@@ -184,7 +184,7 @@ impl Aarch64UefiPayload {
         fstart_arch::aarch64::boot_bl31_and_resume(entry, boot.fdt_addr());
         fstart_log::info!("aarch64 uefi: BL31 returned, launching CrabEFI");
 
-        let ecam = uefi_ecam(description.pci_root);
+        let ecam = machine::ecam_regions(&description);
         let static_entries = static_regions(&description);
         crate::crabefi::launch_flat_uefi(
             UefiLaunchConfig {
@@ -197,7 +197,7 @@ impl Aarch64UefiPayload {
                 acpi_log: None,
                 smbios: None,
                 fdt,
-                ecam_regions: ecam.as_slice(),
+                ecam_regions: &ecam,
                 services: handoff.uefi,
             },
             &static_entries,
@@ -215,21 +215,16 @@ impl Aarch64UefiPayload {
     any(target_arch = "aarch64", target_arch = "riscv64")
 ))]
 fn static_regions(description: &Description<'_>) -> heap::vec::Vec<crate::crabefi::MemoryRegion> {
-    use crate::crabefi::{MemoryRegion, MemoryType};
-    let region = |range: &Range, region_type| MemoryRegion {
-        base: range.base,
-        size: range.size,
-        region_type,
-    };
+    use machine::{MemoryType, region};
     description
         .reserved
         .iter()
-        .map(|range| region(range, MemoryType::Reserved))
+        .map(|&range| region(range, MemoryType::Reserved))
         .chain(
             description
                 .mmio
                 .iter()
-                .map(|range| region(range, MemoryType::Mmio)),
+                .map(|&range| region(range, MemoryType::Mmio)),
         )
         .collect()
 }
@@ -289,7 +284,7 @@ impl Riscv64UefiPayload {
 
     /// Enter CrabEFI after OpenSBI has switched the processor to S-mode.
     pub fn resume_sbi(handoff: Handoff<'_>, hart_id: u64, dtb_addr: u64) -> ! {
-        use crate::crabefi::{MemoryRegion, MemoryType, UefiLaunchConfig};
+        use crate::crabefi::{MemoryType, UefiLaunchConfig};
 
         let (description, placement) = (handoff.description, handoff.placement);
         let Some(ram) = description.ram() else {
@@ -310,14 +305,10 @@ impl Riscv64UefiPayload {
             fdt.map(|bytes| (placement.device_tree, (bytes.len() as u64 + 0xfff) & !0xfff));
         crate::crabefi::set_riscv_boot_hartid(hart_id);
 
-        let ecam = uefi_ecam(description.pci_root);
+        let ecam = machine::ecam_regions(&description);
         // OpenSBI stays resident in the RAM it was loaded to.
         let mut static_entries = static_regions(&description);
-        static_entries.push(MemoryRegion {
-            base: placement.firmware.base,
-            size: placement.firmware.size,
-            region_type: MemoryType::Reserved,
-        });
+        static_entries.push(machine::region(placement.firmware, MemoryType::Reserved));
         crate::crabefi::launch_flat_uefi(
             UefiLaunchConfig {
                 acpi_s5: description.acpi_s5,
@@ -329,7 +320,7 @@ impl Riscv64UefiPayload {
                 acpi_log: None,
                 smbios: None,
                 fdt,
-                ecam_regions: ecam.as_slice(),
+                ecam_regions: &ecam,
                 services: handoff.uefi,
             },
             &static_entries,
@@ -574,33 +565,22 @@ pub struct X86UefiPayload;
 impl X86UefiPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
-        use crate::crabefi::{MemoryRegion, MemoryType, UefiLaunchConfig};
+        use crate::crabefi::{MemoryType, UefiLaunchConfig};
 
         let description = handoff.description;
-        let firmware = description.firmware;
-        // Without ACPI tables there is nothing to reserve as NVS: an empty
-        // region at the old default keeps the memory map shape.
-        let acpi = description
-            .acpi
-            .map_or(Range::new(0, 0x10000), |acpi| acpi.region);
-        let platform_entries = [
-            MemoryRegion {
-                base: firmware.base,
-                size: firmware.size,
-                region_type: MemoryType::Reserved,
-            },
-            MemoryRegion {
-                base: acpi.base,
-                size: acpi.size,
-                region_type: MemoryType::AcpiNvs,
-            },
-        ];
+        let mut platform_entries = machine::platform_regions(&description);
+        // Without ACPI tables the first 64 KiB stay out of the payload's RAM,
+        // in the entry the tables would have.
+        if description.acpi.is_none() {
+            let _ =
+                platform_entries.push(machine::region(Range::new(0, 0x10000), MemoryType::AcpiNvs));
+        }
         // CrabEFI continues the measured boot: fstart locks the TPM, CrabEFI
         // measures the boot and extends the separators.
         #[cfg(feature = "tcg")]
         fstart_stage::tcg::handoff(fstart_stage::tcg::Handoff::Locked);
 
-        let ecam = uefi_ecam(description.pci_root);
+        let ecam = machine::ecam_regions(&description);
         fstart_stage::timestamps::handoff();
         crate::crabefi::launch_x86_uefi(
             UefiLaunchConfig {
@@ -608,26 +588,12 @@ impl X86UefiPayload {
                 console: description.console,
                 block_devices: &mut [],
                 acpi_devices: description.acpi_devices,
-                framebuffer: description.framebuffer.map(|info| {
-                    crate::crabefi::FramebufferConfig {
-                        physical_address: info.base_addr,
-                        width: info.width,
-                        height: info.height,
-                        stride: info.stride,
-                        bits_per_pixel: info.bits_per_pixel,
-                        red_mask_pos: info.red_pos,
-                        red_mask_size: info.red_size,
-                        green_mask_pos: info.green_pos,
-                        green_mask_size: info.green_size,
-                        blue_mask_pos: info.blue_pos,
-                        blue_mask_size: info.blue_size,
-                    }
-                }),
+                framebuffer: description.framebuffer.map(machine::framebuffer),
                 acpi_rsdp: description.acpi.map(|acpi| acpi.rsdp),
                 acpi_log: description.acpi.and_then(|acpi| acpi.log),
                 smbios: description.smbios,
                 fdt: None,
-                ecam_regions: ecam.as_slice(),
+                ecam_regions: &ecam,
                 services: handoff.uefi,
             },
             description.memory,
@@ -664,14 +630,4 @@ impl X86BiosPayload {
         // PAM shadow, or are a Q35.
         unsafe { fstart_boot::crabios::launch(&handoff.description) }
     }
-}
-
-#[cfg(feature = "crabefi-basic")]
-fn uefi_ecam(root: Option<PciRootInfo>) -> Option<crate::crabefi::PciEcamRegion> {
-    root.map(|root| crate::crabefi::PciEcamRegion {
-        base: root.ecam_base,
-        segment: root.segment,
-        bus_start: root.bus_start,
-        bus_end: root.bus_end,
-    })
 }
