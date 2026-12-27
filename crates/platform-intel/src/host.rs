@@ -1321,17 +1321,21 @@ mod tests {
         assert_eq!(i945.bootblock.image, i945.firmware);
     }
     #[test]
-    fn legacy_platforms_keep_low_stage_windows() {
+    fn legacy_windows_leave_16_to_64_mib_clear_and_fit_96_mib() {
+        // FACTS has the larger LZMA postcar.
         let res = reservations::<I945>(FACTS, false).unwrap();
-        assert_eq!(
-            res.postcar.image.base,
-            crate::facts::StageWindows::LEGACY.postcar
-        );
-        assert_eq!(
-            res.ramstage.image.base,
-            crate::facts::StageWindows::LEGACY.ramstage
-        );
-        assert_eq!(res.store.base, crate::facts::StageWindows::LEGACY.store);
+        assert_ne!(res.postcar.heap, 0);
+        let end = |span: Span| span.base + span.size;
+        let spans = [
+            res.postcar.image,
+            res.postcar.writable,
+            res.ramstage.image,
+            res.ramstage.writable,
+            res.store,
+        ];
+        assert!(spans[0].base >= 0x400_0000);
+        assert!(spans.windows(2).all(|pair| end(pair[0]) <= pair[1].base));
+        assert!(end(res.store) + crate::facts::DEFERRED_BUFFER_SIZE <= 0x600_0000);
     }
 
     #[test]

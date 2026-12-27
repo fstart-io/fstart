@@ -1177,7 +1177,7 @@ fn boot_linux_bzimage_with_handoff(
     };
     // Move the protected-mode kernel to where it will run. Linux prefers
     // `pref_address` (16 MiB), but only memory the e820 map hands over as RAM
-    // is the kernel's: firmware keeps reserved windows there and rewrites them
+    // is the kernel's: firmware may keep reserved windows there and rewrite them
     // on S3 resume. A relocatable kernel runs at any `kernel_alignment`-aligned
     // base, so take the lowest one whose `init_size` footprint is all RAM.
     let pref_address = image_params.pref_address.get();

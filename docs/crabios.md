@@ -19,5 +19,5 @@ SeaBIOS (docs/seabios.md) remains the choice for what crabios lacks:
   before crabios starts, so the boot loader is not measured. SeaBIOS continues
   the event log.
 
-On most Intel boards `INT 15h AX=E801h` reports no memory above 16 MiB,
-because fstart keeps a stage there. `AX=E820h` is complete.
+On most Intel boards `INT 15h AX=E801h` only reports memory up to 64 MiB,
+where fstart keeps its stages. `AX=E820h` is complete.
