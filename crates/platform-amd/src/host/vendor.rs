@@ -61,6 +61,12 @@ impl Image {
         if let (Some(ffs), Some(resolved)) = (&mut ffs, &resolved) {
             ffs.file_assets = resolved.files.assets.clone();
         }
+        let slots = super::slots(
+            layout,
+            options.layout.as_deref(),
+            ffs.as_mut(),
+            &[super::STAGE_UNIT],
+        )?;
         let mut steps: Vec<ImageStep> = ffs.iter().cloned().map(ImageStep::from).collect();
         let Some(resolved) = resolved else {
             return Ok(steps);
@@ -95,6 +101,8 @@ impl Image {
             psp: PspOptions {
                 compress_reset: false,
             },
+            slots,
+            part: None,
         };
         assembly.validate()?;
         steps.push(ImageStep::new(

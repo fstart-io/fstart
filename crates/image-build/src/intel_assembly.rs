@@ -87,6 +87,7 @@ impl IntelPlan {
             data_assets: self.data_assets.clone(),
             file_assets: vec![],
             stage_compression: None,
+            slot_stages: vec![],
             file_alignments: vec![],
             smm: Some(crate::build_plan::SmmFfsImage {
                 unit: "smm".into(),

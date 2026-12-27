@@ -31,6 +31,7 @@ use fstart_core::{
     BoardBuildPolicy, FirmwareImageConfig, FirmwareImagePolicy, MemoryRegion, MonolithicConfig,
     PayloadConfig, Platform, StageBuildConfig, StageLayout, hstr,
 };
+use fstart_image_build::amd::halved_flash::FlashSlots;
 use fstart_image_build::build_plan::{
     BootImageFormat, BuildPlan, CompilationUnit, FfsAssembly, InputFile, SmmRelocation, SmmUnit,
     StageUnit, UnitOutput,
@@ -364,6 +365,7 @@ pub(super) fn ffs_for_layout(
         data_assets: vec![],
         file_assets: vec![],
         stage_compression: None,
+        slot_stages: vec![],
         file_alignments: vec![],
         smm: Some(fstart_image_build::build_plan::SmmFfsImage {
             unit: SMM_UNIT.into(),
@@ -380,6 +382,52 @@ pub(super) fn ffs_for_layout(
             ..Default::default()
         },
     }
+}
+
+/// RO's FFS in a slot layout: microcode, the SMM image and the video BIOS. The
+/// PSP has RO's stage, so only a slot's FFS holds one.
+const RO_FFS_SIZE: u32 = 0x4_0000;
+
+/// How much of the flash RO's FFS takes in a slot layout: a slot's share if it
+/// holds a payload file.
+pub(super) fn ro_size(ffs: &FfsAssembly) -> Option<u32> {
+    use fstart_core::PayloadKind;
+    let embedded = !matches!(
+        ffs.payload.as_ref().map(|payload| &payload.kind),
+        None | Some(PayloadKind::UefiPayload)
+    );
+    (!embedded).then_some(RO_FFS_SIZE)
+}
+
+/// Split the FFS window of `layout` for the `--option layout=` of the build,
+/// and give the slots of `ffs` the compressed `stages`, each a mainstage at
+/// its address.
+pub(super) fn slots(
+    layout: &Layout,
+    option: Option<&str>,
+    ffs: Option<&mut FfsAssembly>,
+    stages: &[&str],
+) -> Result<Option<FlashSlots>, String> {
+    use fstart_image_build::x86_flash::SlotLayoutKind;
+    let kind = SlotLayoutKind::from_option(option)?;
+    let (Some(window), Some(ffs)) = (layout.ffs, ffs) else {
+        return match kind {
+            SlotLayoutKind::Plain => Ok(None),
+            _ => Err("a slot layout needs an FFS in the flash".into()),
+        };
+    };
+    let offset = (window.base - layout.flash.base) as u32;
+    let slots = FlashSlots::split(offset, window.size as u32, kind, ro_size(ffs))?;
+    if let Some(slots) = slots {
+        if layout.slots.is_none() {
+            return Err("the SoC has no RAM laid out for slots".into());
+        }
+        let base = layout.flash.base + u64::from(slots.ro_offset);
+        ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(base, window.end() - base);
+        ffs.stage_compression = Some(crate::compression::STAGE);
+        ffs.slot_stages = stages.iter().map(ToString::to_string).collect();
+    }
+    Ok(slots)
 }
 
 /// The build plan of the board `host` describes, with the build's
@@ -500,12 +548,6 @@ pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
-    if options.layout.is_some() && !B::SOCS.iter().all(|soc| soc.sp3()) {
-        return Err(PlanError::unsupported_option(format!(
-            "layout is only supported on SP3 boards, not {}",
-            B::NAME
-        )));
-    }
     if let Some(halves) = B::SP5_HALVES {
         return paired::resolve::<B>(halves, selection, options);
     }

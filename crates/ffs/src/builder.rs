@@ -255,7 +255,9 @@ where
     for (i, (name, role)) in root_config.bootstrap.iter().enumerate() {
         if root_config.bootstrap[..i]
             .iter()
-            .any(|(previous, previous_role)| previous == name || previous_role == role)
+            .any(|(previous, previous_role)| {
+                previous == name || (previous_role == role && *role != BootstrapRole::Mainstage)
+            })
         {
             return Err("duplicate bootstrap name or role".into());
         }

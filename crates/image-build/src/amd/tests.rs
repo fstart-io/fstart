@@ -85,6 +85,8 @@ fn typed_operation_packs_real_reset_input_without_a_fictitious_ffs_image() {
         apob_destination: raw.apob_destination,
         shared_memory: raw.shared_memory,
         psp: Default::default(),
+        slots: None,
+        part: None,
     };
     let sources = [raw.psp[0].bytes.as_slice(), raw.bios[0].bytes.as_slice()];
     let packed = operation
@@ -569,6 +571,8 @@ fn check_native_image(reset_size: u32, reset_offset: u32) {
         psp: PspOptions {
             compress_reset: true,
         },
+        slots: None,
+        part: None,
     };
     assert_eq!(
         operation
@@ -751,6 +755,8 @@ fn a_vendor_images_psp_firmware_is_kept_around_the_stage_and_the_ffs() {
         apob_destination: 0x0a20_0000,
         shared_memory: None,
         psp: Default::default(),
+        slots: None,
+        part: None,
     };
     // (image, the stage's flash offset): the top of the flash is free in
     // the first and holds vendor firmware in the second.
@@ -844,6 +850,8 @@ fn offset_addressed(flash_size: u32, slot: BiosDirectorySlot) -> AmdAssembly {
         apob_destination: 0x7590_0000,
         shared_memory: None,
         psp: Default::default(),
+        slots: None,
+        part: None,
     }
 }
 

@@ -209,6 +209,7 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
                 crate::QEMU_Q35_PROLOG_SIZE,
                 crate::QEMU_Q35_VARSTORE_SIZE,
                 slots,
+                None,
             )?;
             (
                 size,
@@ -419,6 +420,7 @@ fn build_plan(
         data_assets: vec![],
         file_assets: vec![],
         stage_compression: None,
+        slot_stages: vec![],
         file_alignments,
         smm: Some(SmmFfsImage {
             unit: "smm".into(),

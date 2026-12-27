@@ -76,8 +76,9 @@ impl FlashAnchor {
             u64::from(anchor.slot_state.get()),
             u64::from(anchor.slot_size.get()),
         );
-        // The state sectors, the slots and RO's FFS, all in the lower half and
-        // on the part's 4 KiB sectors.
+        // The state sectors, the slots and RO's FFS, all in one 16 MiB half,
+        // which one ROM window shows, and on the part's 4 KiB sectors.
+        let half = crate::HALF_SIZE as u64;
         let slots = match count {
             0 => state == 0 && size == 0,
             1 | 2 => {
@@ -85,7 +86,7 @@ impl FlashAnchor {
                     && state.is_multiple_of(0x1000)
                     && size.is_multiple_of(0x1000)
                     && state + 0x2000 + count * size <= u64::from(anchor.ffs_offset.get())
-                    && end as usize <= crate::HALF_SIZE
+                    && state / half == (u64::from(end) - 1) / half
             }
             _ => false,
         };

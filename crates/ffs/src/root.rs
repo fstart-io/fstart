@@ -199,14 +199,15 @@ pub struct StageContract {
 }
 
 impl StageContract {
-    /// The mainstage of `root`, if this platform can run it.
+    /// The mainstage of `root`, if this platform can run it. A slot for two
+    /// SoCs has one for each, at different addresses.
     pub fn mainstage(&self, root: &Root) -> Option<BootstrapDescriptor> {
         root.descriptors
             .iter()
             .flatten()
-            .find(|d| d.role == BootstrapRole::Mainstage)
+            .find(|d| d.role == BootstrapRole::Mainstage && d.load_addr == self.load_addr)
             .copied()
-            .filter(|d| d.load_addr == self.load_addr && d.loaded_size <= self.capacity)
+            .filter(|d| d.loaded_size <= self.capacity)
             .filter(|d| match self.start {
                 StageStart::Loaded {
                     compression,

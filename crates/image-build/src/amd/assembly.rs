@@ -195,6 +195,21 @@ pub struct AmdAssembly {
     /// How the PSP loads the reset image and reads the flash.
     #[serde(default)]
     pub psp: PspOptions,
+    /// The FFS window split into slots and RO's FFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<super::halved_flash::FlashSlots>,
+    /// This image's place in a larger part, as the half of a paired flash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
+}
+
+/// The part an image is only a piece of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    /// Where the image starts in it.
+    pub origin: u32,
+    pub size: u32,
 }
 
 /// How the PSP loads the reset image.
@@ -668,15 +683,19 @@ impl AmdAssembly {
         if sources.len() != self.bindings()?.len() {
             return Err("AMD image source count mismatch".into());
         }
-        let stage = match (&self.ffs, ffs) {
-            (Some(window), Some(ffs)) if ffs.len() <= window.size as usize => {
-                patch_stage(reset, ffs)?
+        // Where the FFS the PSP's copy of the stage reads is.
+        let ro = self.ffs.as_ref().map(|window| {
+            let offset = (self.slots).map_or(window.offset, |slots| slots.ro_offset);
+            (offset, window.offset + window.size - offset)
+        });
+        let stage = match (ro, ffs) {
+            (Some((offset, size)), Some(ffs)) if ffs.len() <= size as usize => {
+                self.patch_stage(reset, ffs, offset)?
             }
-            (Some(window), Some(ffs)) => {
+            (Some((_, size)), Some(ffs)) => {
                 return Err(format!(
-                    "FFS ({:#x} bytes) exceeds its flash window ({:#x})",
+                    "FFS ({:#x} bytes) exceeds its flash window ({size:#x})",
                     ffs.len(),
-                    window.size
                 ));
             }
             (None, None) => reset.to_vec(),
@@ -684,7 +703,7 @@ impl AmdAssembly {
         };
         // The EFS, the BIOS directory and the reset image's flash offset
         // the PSP must find.
-        let (offset, bytes, kept, efs, reset_offset) = match &self.firmware {
+        let (offset, mut bytes, kept, efs, reset_offset) = match &self.firmware {
             Firmware::Vendor { reset_offset, .. } => {
                 let donor = sources[0];
                 if donor.len() != self.flash_size as usize {
@@ -712,7 +731,8 @@ impl AmdAssembly {
                                     offset: window.offset,
                                     size: window.size,
                                 },
-                                content: Some(ffs),
+                                // Slots go in below, with RO's FFS.
+                                content: self.slots.is_none().then_some(ffs),
                             }),
                         nvram: self.nvram.map(|region| vendor::Window {
                             region,
@@ -760,7 +780,7 @@ impl AmdAssembly {
                     stage.clone()
                 };
                 image[*reset_offset as usize..][..reset.len()].copy_from_slice(&reset);
-                if let (Some(window), Some(ffs)) = (&self.ffs, ffs) {
+                if let (Some(window), Some(ffs), None) = (&self.ffs, ffs, self.slots) {
                     image[window.offset as usize..][..ffs.len()].copy_from_slice(ffs);
                 }
                 if let Some(seed) = seed {
@@ -770,6 +790,12 @@ impl AmdAssembly {
                 (0, image, self.flash_size, efs, Some(*reset_offset))
             }
         };
+        if let (Some(slots), Some(ffs)) = (self.slots, ffs) {
+            if offset != 0 || bytes.len() != self.flash_size as usize {
+                return Err("slots need a whole flash image".into());
+            }
+            bytes[slots.ro_offset as usize..][..ffs.len()].copy_from_slice(ffs);
+        }
         // Read it back as the PSP does: from the kept firmware, not through
         // an EFS in fstart's bytes.
         let mut flash = vec![0xff; self.flash_size as usize];
@@ -974,6 +1000,34 @@ impl PspFiles {
             reset,
             apob_destination,
         })
+    }
+}
+
+impl AmdAssembly {
+    /// [`patch_stage`], and the flash anchor of a stage that links one: its
+    /// FFS is at `ffs_offset` of this image.
+    fn patch_stage(&self, reset: &[u8], ffs: &[u8], ffs_offset: u32) -> Result<Vec<u8>, String> {
+        use fstart_amdfw_format::anchor::FlashAnchor;
+        use zerocopy::IntoBytes;
+        let mut stage = patch_stage(reset, ffs)?;
+        let Part { origin, size } = self.part.unwrap_or(Part {
+            origin: 0,
+            size: self.flash_size,
+        });
+        let placeholder = FlashAnchor::placeholder();
+        let Some(site) = find_unique(&stage, placeholder.as_bytes(), 8) else {
+            return match self.slots {
+                Some(_) => Err("slots need a stage with a flash anchor".into()),
+                None => Ok(stage),
+            };
+        };
+        let plain = FlashAnchor::new(size, origin + ffs_offset, ffs.len() as u32);
+        let anchor = (self.slots).map_or(plain, |slots| slots.anchor(plain, origin));
+        if FlashAnchor::parse(anchor.as_bytes()).is_none() {
+            return Err("invalid flash anchor".into());
+        }
+        stage[site..site + anchor.as_bytes().len()].copy_from_slice(anchor.as_bytes());
+        Ok(stage)
     }
 }
 

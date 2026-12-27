@@ -114,7 +114,7 @@ pub struct HostOptions {
     /// (`0x60/1`, `0x68/9`) slots from scratch (`--option vendor-apcb=true`).
     #[serde(deserialize_with = "deserialize_bool_or_str")]
     pub vendor_apcb: bool,
-    /// Flash layout of an SP3 board: `plain` (default), `ro-a` or `ro-a-b`.
+    /// Flash layout: `plain` (default), `ro-a` or `ro-a-b`.
     pub layout: Option<String>,
     #[serde(flatten)]
     pub x86_linux: fstart_image_build::plan::X86LinuxOptions,
