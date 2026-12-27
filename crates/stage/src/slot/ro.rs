@@ -247,6 +247,7 @@ impl RoRecovery {
     pub fn handoff(&self, layout: SlotLayout) -> ActiveSlotHandoff {
         ActiveSlotHandoff::from_recovery(
             layout,
+            self.reason,
             self.effective_floor,
             self.ro_security_version,
             self.record,

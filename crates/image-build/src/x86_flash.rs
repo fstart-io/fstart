@@ -341,7 +341,6 @@ impl X86FlashAssembly {
                 || region_end > cfg.prolog.base
                 || !cfg.prolog_ram.base.is_multiple_of(4096)
                 || !cfg.prolog_ram.size.is_multiple_of(4096)
-                || cfg.prolog_ram.size < crate::linker::X86PrologBody::PROLOG_RAM_MIN_SIZE
                 || prolog_ram_end > 1u64 << 32
                 || cfg.prolog_ram.overlaps(cfg.prolog)
             {
@@ -707,10 +706,44 @@ impl X86FlashAssembly {
         let cfg_flash_off = prolog_off + cfg_off;
         let prolog_ram_size =
             u32::try_from(cfg.prolog_ram.size).map_err(|_| "prolog RAM size exceeds u32")?;
+        // A cache-as-RAM prolog brings its page tables, and maps RO's body.
+        let in_prolog = |symbol: &str| {
+            elf_symbol_flash_offset(stage_elf, symbol, cfg.prolog.base, cfg.prolog.size)
+        };
+        let rom_tables = match (in_prolog("_prolog_tables")?, in_prolog("_prolog_alias_pt")?) {
+            (Some(tables), Some(leaves)) => {
+                const PRESENT_USER_ACCESSED: u64 = 0x25;
+                let pages = body_len.div_ceil(4096) as usize;
+                let leaves = &mut flash[prolog_off + leaves..][..4096];
+                for (page, leaf) in leaves
+                    .as_chunks_mut::<8>()
+                    .0
+                    .iter_mut()
+                    .take(pages)
+                    .enumerate()
+                {
+                    let entry = (body_phys + page as u64 * 4096) | PRESENT_USER_ACCESSED;
+                    *leaf = entry.to_le_bytes();
+                }
+                u32::try_from(cfg.prolog.base + tables as u64).map_err(|_| "prolog tables")?
+            }
+            _ => 0,
+        };
+        if let Some(early) = in_prolog("_fstart_anchor_early")? {
+            use fstart_core::ffs::{LOCATOR_SIZE, LocatorBlock};
+            use zerocopy::FromBytes;
+            let mut locator = LocatorBlock::read_from_bytes(&ffs[ffs_anchor..][..LOCATOR_SIZE])
+                .map_err(|_| "FFS locator")?;
+            // The microcode loader takes the FFS to start this far below the
+            // copy.
+            let distance = (cfg.prolog.base + early as u64).wrapping_sub(region_base) as u32;
+            locator.anchor_offset = distance.into();
+            flash[prolog_off + early..][..LOCATOR_SIZE].copy_from_slice(locator.as_bytes());
+        }
         let mut prolog_cfg = PrologConfig {
             magic: PROLOG_CONFIG_MAGIC,
             version: U32::new(PROLOG_CONFIG_VERSION),
-            reserved: U32::new(0),
+            rom_tables: U32::new(rom_tables),
             region_base: U64::new(region_base),
             region_size: U64::new(cfg.region_size),
             body_offset: U64::new(entry_ffs_off),

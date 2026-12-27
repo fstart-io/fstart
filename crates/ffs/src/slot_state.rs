@@ -1747,7 +1747,7 @@ mod tests {
         let mut prolog = PrologConfig {
             magic: PROLOG_CONFIG_MAGIC,
             version: U32::new(PROLOG_CONFIG_VERSION),
-            reserved: U32::new(0),
+            rom_tables: U32::new(0),
             region_base: U64::new(0xffd0_0000),
             region_size: U64::new(0x002f_8000),
             body_offset: U64::new(0x1000),

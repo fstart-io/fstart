@@ -494,7 +494,8 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     );
 
     // Recovery handoff is rejected as an RW slot handoff.
-    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1, None);
+    let recovery =
+        ActiveSlotHandoff::from_recovery(layout, RecoveryReason::NoValidRwSlot, 1, 1, None);
     assert!(BootRegion::from_rw_handoff(recovery, layout, flash_base, capacity).is_none());
 
     // Mismatched layout, bad magic, or bad reserved bytes are rejected.
