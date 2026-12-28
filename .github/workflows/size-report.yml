@@ -18,7 +18,12 @@ permissions:
 
 jobs:
   report:
-    if: github.event.workflow_run.event == 'pull_request'
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.id || github.repository_id }}-${{ github.event.workflow_run.head_branch || github.event.workflow_run.id }}
+      cancel-in-progress: true
     runs-on: ubuntu-26.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -32,18 +37,27 @@ jobs:
         with:
           persist-credentials: false
 
+      # Skip compiling fbuild when the CI run stopped before uploading sizes.
+      - name: Download head stage sizes
+        id: download
+        run: |
+          if gh run download "$RUN_ID" -n stage-sizes -D head; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Run $RUN_ID has no stage sizes: its board builds did not finish."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # Build only the default-branch checkout, never code from the PR artifact.
       - name: Build trusted reporter
+        if: steps.download.outputs.found == 'true'
         run: |
           rustup toolchain install
           cargo build --locked -p fbuild
 
       - name: Report stage sizes
+        if: steps.download.outputs.found == 'true'
         run: |
-          if ! gh run download "$RUN_ID" -n stage-sizes -D head; then
-            echo "Run $RUN_ID has no stage sizes: its board builds did not finish."
-            exit 0
-          fi
           # The artifact comes from the pull request's own build: check what
           # it claims before acting on it. CI built GitHub's test merge of the
           # pull request, whose parents are the base it built on and the head
