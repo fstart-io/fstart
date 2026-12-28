@@ -2,7 +2,8 @@
 //! This does not attest DRAM integrity or initialize a display pipeline/VBT.
 
 use super::super::regs::{
-    CapidHigh, Channel, Deven, Drc1, FsbClock, GmchVariant, MchBar, vco_table_index,
+    CapidHigh, Channel, Deven, Drc1, FsbClock, FsbThermalCtrl, Ggc, Gm49Ctrl, GmchVariant, IgdGate,
+    IgdIndex, MchBar, PegGate, ThermCtrl0, ThermalCfg, ThermalCtrl, vco_table_index,
 };
 use super::*;
 use crate::generic::spd::ChipWidth;
@@ -11,20 +12,59 @@ use crate::gmch::poll::wait_clear;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
+register_bitfields![u16,
+    /// IGD display clock (PCI 00:02.0 offset 0xcc, 16-bit).
+    DisplayClock [
+        FREQUENCY OFFSET(0) NUMBITS(10) []
+    ],
+    /// Graphics clock frequency and gating (PCI 00:02.0 offset 0xf0, 16-bit).
+    pub(super) Gcfgc [
+        RENDER OFFSET(0) NUMBITS(4) [],
+        UPDATE OFFSET(5) NUMBITS(1) [],
+        SAMPLER OFFSET(8) NUMBITS(4) [],
+        DISPLAY OFFSET(12) NUMBITS(1) []
+    ],
+    /// PEG link control (PCI 00:01.0 offset 0x224, 16-bit).
+    PegLinkControl [
+        BIT8 OFFSET(8) NUMBITS(1) []
+    ],
+    /// PCI 00:01.0 offset 0xa08, 16-bit.
+    PegA08 [
+        BIT15 OFFSET(15) NUMBITS(1) []
+    ],
+    /// PCI 00:01.0 offset 0xa84, 16-bit.
+    PegA84 [
+        BIT8 OFFSET(8) NUMBITS(1) []
+    ],
+    /// PCI 00:01.0 offset 0xb00, 16-bit.
+    PegB00 [
+        F3 OFFSET(3) NUMBITS(3) [],
+        F8 OFFSET(8) NUMBITS(2) []
+    ]
+];
+
 register_bitfields![u32,
+    /// PCI 00:01.0 offset 0x200, 32-bit.
+    PegControl [
+        BIT18 OFFSET(18) NUMBITS(1) []
+    ],
     /// PEG link status (PCI 00:01.0 offset 0x214, 32-bit).
     PegStatus [
         BUSY OFFSET(16) NUMBITS(4) []
+    ],
+    /// PCI 00:01.0 offset 0xb14, 32-bit.
+    PegB14 [
+        BIT17 OFFSET(17) NUMBITS(1) []
     ]
 ];
 
 register_structs! {
-    IgdPciRegs {
-        (0x000 => vendor: MmioReadWrite<u16>),
+    pub(super) IgdPciRegs {
+        (0x000 => pub(super) vendor: MmioReadWrite<u16>),
         (0x002 => _pad0: [u8; 0xca]),
-        (0x0cc => display_clock: MmioReadWrite<u16>),
+        (0x0cc => display_clock: MmioReadWrite<u16, DisplayClock::Register>),
         (0x0ce => _pad1: [u8; 0x22]),
-        (0x0f0 => clock_fuse: MmioReadWrite<u16>),
+        (0x0f0 => pub(super) gcfgc: MmioReadWrite<u16, Gcfgc::Register>),
         (0x0f2 => @END),
     }
 }
@@ -32,19 +72,19 @@ register_structs! {
 register_structs! {
     PegPciRegs {
         (0x000 => _pad0: [u8; 0x200]),
-        (0x200 => control: MmioReadWrite<u32>),
+        (0x200 => control: MmioReadWrite<u32, PegControl::Register>),
         (0x204 => _pad1: [u8; 0x10]),
         (0x214 => status: MmioReadWrite<u32, PegStatus::Register>),
         (0x218 => _pad2: [u8; 0xc]),
-        (0x224 => link_control: MmioReadWrite<u16>),
+        (0x224 => link_control: MmioReadWrite<u16, PegLinkControl::Register>),
         (0x226 => _pad3: [u8; 0x7e2]),
-        (0xa08 => igd_control: MmioReadWrite<u16>),
+        (0xa08 => reg_a08: MmioReadWrite<u16, PegA08::Register>),
         (0xa0a => _pad4: [u8; 0x7a]),
-        (0xa84 => igd_link: MmioReadWrite<u16>),
+        (0xa84 => reg_a84: MmioReadWrite<u16, PegA84::Register>),
         (0xa86 => _pad5: [u8; 0x7a]),
-        (0xb00 => igd_bridge: MmioReadWrite<u16>),
+        (0xb00 => reg_b00: MmioReadWrite<u16, PegB00::Register>),
         (0xb02 => _pad6: [u8; 0x12]),
-        (0xb14 => igd_misc: MmioReadWrite<u32>),
+        (0xb14 => reg_b14: MmioReadWrite<u32, PegB14::Register>),
         (0xb18 => @END),
     }
 }
@@ -146,12 +186,12 @@ fn thermal(
         mch.reg(MchBar::thermal_ctrl(ch)).set(0x0030_4848);
     }
     for ch in Channel::ALL {
-        let cfg0 = mch.reg(MchBar::thermal_cfg0(ch));
-        cfg0.set((cfg0.get() & 0xfff8) | 0xa481_0007);
+        mch.reg(MchBar::thermal_cfg0(ch))
+            .modify(ThermalCfg::F16.val(0xa481) + ThermalCfg::F0.val(7));
     }
     for ch in Channel::ALL {
-        let cfg1 = mch.reg(MchBar::thermal_cfg1(ch));
-        cfg1.set((cfg1.get() & 0xfff8) | 0xa281_0007);
+        mch.reg(MchBar::thermal_cfg1(ch))
+            .modify(ThermalCfg::F16.val(0xa281) + ThermalCfg::F0.val(7));
     }
 
     mch.reg(MchBar::THERM_1070).set(1);
@@ -168,18 +208,17 @@ fn thermal(
         mch.reg(MchBar::therm_misc(sensor)).set(0x98);
     }
     for sensor in 0..2 {
-        let ctrl0 = mch.reg(MchBar::therm_ctrl0(sensor));
-        ctrl0.set(ctrl0.get() | (1 << 31));
+        mch.reg(MchBar::therm_ctrl0(sensor))
+            .modify(ThermCtrl0::BIT31::SET);
     }
     for ch in Channel::ALL {
-        let ctrl = mch.reg(MchBar::thermal_ctrl(ch));
-        ctrl.set(ctrl.get() | (1 << 31));
+        mch.reg(MchBar::thermal_ctrl(ch))
+            .modify(ThermalCtrl::BIT31::SET);
     }
     match variant {
         GmchVariant::Gm49 => {
             mch.reg(MchBar::THERMAL_CTRL).set(0x2000_383a);
-            let gm49 = mch.reg(MchBar::GM49_CTRL);
-            gm49.set(gm49.get() & !(1 << 15));
+            mch.reg(MchBar::GM49_CTRL).modify(Gm49Ctrl::BIT15::CLEAR);
         }
         GmchVariant::Pm45 => {}
         _ => {
@@ -191,8 +230,8 @@ fn thermal(
         FsbClock::Mhz800 => 0x1303_c000,
         FsbClock::Mhz1067 => 0x194a_0000,
     });
-    let fsb_ctrl = mch.reg(MchBar::FSB_THERMAL_CTRL);
-    fsb_ctrl.set((fsb_ctrl.get() & !0x1f) | 4);
+    mch.reg(MchBar::FSB_THERMAL_CTRL)
+        .modify(FsbThermalCtrl::F0.val(4));
 }
 
 fn planned_display_clock(vco: u8, variant: GmchVariant) -> Result<u16, ServiceError> {
@@ -212,14 +251,12 @@ fn init_igd(
 ) -> Result<(), ServiceError> {
     let (variant, clock, graphics) = match plan {
         GraphicsPlan::Discrete { igd_fused_off, .. } => {
-            hb.ggc.set((hb.ggc.get() & 0xff0f) | 2);
-            let gate = mch.reg(MchBar::IGD_GATE);
-            gate.set(gate.get() | 1);
+            hb.ggc.modify(Ggc::GMS.val(0) + Ggc::IVD::SET);
+            mch.reg(MchBar::IGD_GATE).modify(IgdGate::BIT0::SET);
             if !igd_fused_off {
-                let gm49 = mch.reg(MchBar::GM49_CTRL);
-                gm49.set(gm49.get() | (1 << 14));
-                let idx = mch.reg(MchBar::IGD_INDEX);
-                idx.set((idx.get() & !(7 << 13)) | (4 << 13) | (1 << 12));
+                mch.reg(MchBar::GM49_CTRL).modify(Gm49Ctrl::BIT14::SET);
+                mch.reg(MchBar::IGD_INDEX)
+                    .modify(IgdIndex::F13.val(4) + IgdIndex::BIT12::SET);
             }
             hb.deven
                 .modify(Deven::IGD::CLEAR + Deven::IGD_SECONDARY::CLEAR);
@@ -235,8 +272,7 @@ fn init_igd(
     let igd = unsafe { EcamDevice::new(0, 2, 0).regs::<IgdPciRegs>() };
     mch.reg(MchBar::HSYNC).set(0x5a);
     mch.reg(MchBar::VSYNC).set(0x5a);
-    igd.display_clock
-        .set((igd.display_clock.get() & 0xfc00) | clock);
+    igd.display_clock.modify(DisplayClock::FREQUENCY.val(clock));
     // map::program already installed the computed GGC before this step.
     // GL40/GS40/GL43 do not have the PEG link registers below.
     if !variant.has_peg() {
@@ -247,23 +283,22 @@ fn init_igd(
     if !deven.is_set(Deven::PEG) {
         hb.deven.set(deven.get() | Deven::PEG::SET.value);
     }
-    peg.igd_control.set(peg.igd_control.get() & !(1 << 15));
-    peg.igd_link.set(peg.igd_link.get() | (1 << 8));
-    peg.igd_bridge
-        .set(peg.igd_bridge.get() | (3 << 8) | (7 << 3));
-    peg.igd_misc.set(peg.igd_misc.get() & !(1 << 17));
+    peg.reg_a08.modify(PegA08::BIT15::CLEAR);
+    peg.reg_a84.modify(PegA84::BIT8::SET);
+    peg.reg_b00.modify(PegB00::F8.val(3) + PegB00::F3.val(7));
+    peg.reg_b14.modify(PegB14::BIT17::CLEAR);
     // Coreboot also restores a PEG function that was initially hidden when
     // hybrid graphics is selected; the temporary DEVEN enable is not policy.
     if !deven.is_set(Deven::PEG) || graphics == Gm45GraphicsPolicy::Integrated {
         let peg_gate = mch.reg(MchBar::PEG_GATE);
-        peg_gate.set(peg_gate.get() | (1 << 5) | 1);
-        peg.control.set(peg.control.get() | (1 << 18));
-        peg.link_control.set(peg.link_control.get() | (1 << 8));
-        peg.control.set(peg.control.get() & !(1 << 18));
+        peg_gate.modify(PegGate::BIT5::SET + PegGate::BIT0::SET);
+        peg.control.modify(PegControl::BIT18::SET);
+        peg.link_control.modify(PegLinkControl::BIT8::SET);
+        peg.control.modify(PegControl::BIT18::CLEAR);
         // Coreboot polls 0x214[19:16] until PEG is idle. Bound the wait to fail closed.
         wait_clear(&peg.status, PegStatus::BUSY, 100_000)?;
         hb.deven.set(deven.get() & !Deven::PEG::SET.value);
-        peg_gate.set(peg_gate.get() & !((1 << 5) | 1));
+        peg_gate.modify(PegGate::BIT5::CLEAR + PegGate::BIT0::CLEAR);
     }
     Ok(())
 }

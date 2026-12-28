@@ -3,8 +3,9 @@
 
 use super::IntelGm45;
 use super::regs::{
-    Deven, DmiBar, DmiLinkCap, DmiLinkCtl, EpBar, Esd, LinkDecl, MchBar, PortVcCap1, SdvoCtl,
-    Stepping, Vc0Rctl, Vc1Rcap, Vc1Rctl, Vc1Status,
+    Deven, DmiBar, DmiCap2, DmiCtl, DmiE1c, DmiE2c, DmiF00, DmiF0, DmiF4, DmiF14, DmiFc,
+    DmiLinkCap, DmiLinkCtl, EpBar, Esd, LinkDecl, MchBar, PmFfc, PmMisc1, PortVcCap1, RemapBar,
+    SdvoCtl, Stepping, Vc0Rctl, Vc1Rcap, Vc1Rctl, Vc1Status, remap,
 };
 use crate::gmch::poll::wait_clear;
 use fstart_core::services::ServiceError;
@@ -68,8 +69,8 @@ impl IntelGm45 {
 
         let lpc = EcamDevice::new(0, 0x1f, 0);
         let aspm = match lpc.read16(2) {
-            0x2917 | 0x2919 => 3u16,
-            0x2912 | 0x2914 | 0x2916 | 0x2918 => 1u16,
+            0x2917 | 0x2919 => DmiLinkCtl::ASPM_L0S::SET + DmiLinkCtl::ASPM_L1::SET,
+            0x2912 | 0x2914 | 0x2916 | 0x2918 => DmiLinkCtl::ASPM_L0S::SET,
             _ => return Err(ServiceError::HardwareError),
         };
         let rcba_reg = lpc.read32(0xf0);
@@ -120,22 +121,18 @@ impl IntelGm45 {
             VC_POLL_LIMIT,
         )?;
 
-        let ctl = dmi.reg(DmiBar::CTL);
-        ctl.set(((ctl.get() | (3 << 13)) & !((1 << 21) | (3 << 26))) | (2 << 26));
+        dmi.reg(DmiBar::CTL)
+            .modify(DmiCtl::F13.val(3) + DmiCtl::BIT21::CLEAR + DmiCtl::F26.val(2));
         dmi.reg(DmiBar::CIR).set(0x8600_0040);
-        let fc_reg = dmi.reg(DmiBar::FC);
-        let fc = ((fc_reg.get() | 0x13) & !(1 << 11))
-            | if !stepping.is_b2_or_later() {
-                1 << 11
-            } else {
-                0
-            };
-        fc_reg.set(fc);
+        dmi.reg(DmiBar::FC).modify(
+            DmiFc::BIT0::SET
+                + DmiFc::BIT1::SET
+                + DmiFc::BIT4::SET
+                + DmiFc::BIT11.val(u32::from(!stepping.is_b2_or_later())),
+        );
         // DMILCTL2 de-emphasis was cleared before raminit; do not replay it.
-        let f4 = dmi.reg(DmiBar::F4);
-        f4.set(f4.get() & !(1 << 4));
-        let f0 = dmi.reg(DmiBar::F0);
-        f0.set(f0.get() | (3 << 24));
+        dmi.reg(DmiBar::F4).modify(DmiF4::BIT4::CLEAR);
+        dmi.reg(DmiBar::F0).modify(DmiF0::F24.val(3));
         for timeout in DmiBar::TIMEOUTS {
             dmi.reg(timeout).set(0x0705_0880);
         }
@@ -150,33 +147,30 @@ impl IntelGm45 {
 
         // Coreboot setup_aspm: DMI prerequisites, then write-once LCTL.
         // DMI clock gating and L0s/L1 exit timing (gm45/pcie.c).
-        let f00 = dmi.reg(DmiBar::F00);
-        f00.set(f00.get() | (3 << 8) | (7 << 3));
-        let f14 = dmi.reg(DmiBar::F14);
-        f14.set(f14.get() & !(1 << 17));
-        let e1c = dmi.reg(DmiBar::E1C);
-        e1c.set((e1c.get() | 1) & !(1 << 8));
-        let e2c = dmi.reg(DmiBar::E2C);
-        e2c.set((e2c.get() & !(15 << 20)) | (13 << 20));
-        e2c.set(0x88d0_7333);
+        dmi.reg(DmiBar::F00)
+            .modify(DmiF00::F8.val(3) + DmiF00::F3.val(7));
+        dmi.reg(DmiBar::F14).modify(DmiF14::BIT17::CLEAR);
+        dmi.reg(DmiBar::E1C)
+            .modify(DmiE1c::BIT0::SET + DmiE1c::BIT8::CLEAR);
+        dmi.reg(DmiBar::E2C).modify(DmiE2c::F20.val(13));
+        dmi.reg(DmiBar::E2C).set(0x88d0_7333);
 
         // The host and southbridge must advertise matching L0s/L1 support.
-        let lctl = dmi.reg(DmiBar::LINK_CTL);
-        lctl.set(lctl.get() | DmiLinkCtl::ASPM.val(aspm).value);
+        dmi.reg(DmiBar::LINK_CTL).modify(aspm);
         dmi.reg(DmiBar::LINK_CAP)
             .modify(DmiLinkCap::L0S_EXIT_LAT.val(2) + DmiLinkCap::L1_EXIT_LAT.val(2));
-        let cap2 = dmi.reg(DmiBar::CAP2);
-        cap2.set(cap2.get() & !((3 << 20) | 0xff00_0000));
+        dmi.reg(DmiBar::CAP2)
+            .modify(DmiCap2::F20::CLEAR + DmiCap2::F24::CLEAR);
         dmi.reg(DmiBar::ESD).modify(Esd::COMPONENT_ID.val(1));
         dmi.reg(DmiBar::LINK1)
             .write(LinkDecl::TARGET_COMPONENT.val(2) + LinkDecl::VALID::SET);
         dmi.reg(DmiBar::LINK1_ADDR).set(rcba);
         dmi.reg(DmiBar::LINK2)
-            .modify(LinkDecl::LOW24.val((1 << 16) | 1));
+            .modify(LinkDecl::TARGET_COMPONENT.val(1) + LinkDecl::F1.val(0) + LinkDecl::VALID::SET);
         dmi.reg(DmiBar::LINK2_ADDR).set(self.config.mchbar as u32);
         ep.reg(EpBar::ESD).modify(Esd::COMPONENT_ID.val(1));
         ep.reg(EpBar::LINK1)
-            .modify(LinkDecl::LOW24.val((1 << 16) | 1));
+            .modify(LinkDecl::TARGET_COMPONENT.val(1) + LinkDecl::F1.val(0) + LinkDecl::VALID::SET);
         ep.reg(EpBar::LINK1_ADDR).set(self.config.dmibar as u32);
         if peg_enabled {
             ep.reg(EpBar::LINK2).modify(LinkDecl::VALID::SET);
@@ -192,23 +186,28 @@ impl IntelGm45 {
 
     pub(super) fn post_dram_iommu(&self, stepping: Stepping) {
         let mch = self.mchbar();
-        mch.reg(MchBar::IOMMU_VC1).set(0xfed9_0001);
-        mch.reg(MchBar::IOMMU_GFX).set(if stepping == Stepping::B2 {
-            0
+        let unit = |base: u32| RemapBar::BASE.val(base >> 12) + RemapBar::ENABLE::SET;
+        mch.reg(MchBar::IOMMU_VC1).write(unit(remap::VC1));
+        if stepping == Stepping::B2 {
+            mch.reg(MchBar::IOMMU_GFX).set(0);
         } else {
-            0xfed9_1001
-        });
-        mch.reg(MchBar::IOMMU_ME)
-            .set(if Self::me_active() { 0xfed9_2001 } else { 0 });
-        mch.reg(MchBar::IOMMU_VC0).set(0xfed9_3001);
+            mch.reg(MchBar::IOMMU_GFX).write(unit(remap::GFX));
+        }
+        if Self::me_active() {
+            mch.reg(MchBar::IOMMU_ME).write(unit(remap::ME));
+        } else {
+            mch.reg(MchBar::IOMMU_ME).set(0);
+        }
+        mch.reg(MchBar::IOMMU_VC0).write(unit(remap::VC0));
         if stepping == Stepping::B3 {
-            self.enable_b3_iommu_workaround();
+            mch.reg(MchBar::PM_FFC)
+                .modify(PmFfc::B3_IOMMU_WORKAROUND::SET);
             let peg = EcamDevice::new(0, 1, 0);
             if peg.read8(0x08) != 0xff {
                 peg.or32(0xfc, 1 << 15);
             }
         }
-        self.enable_iommu_final();
+        mch.reg(MchBar::PM_MISC1).modify(PmMisc1::IOMMU_FINAL::SET);
     }
 }
 
