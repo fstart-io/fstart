@@ -1070,6 +1070,12 @@ fn set_node_prop(
     let add_strings: usize = extra_strings.iter().map(|s| s.len()).sum();
     check_growth(buf.len(), layout, new_prop_total, add_strings)?;
 
+    // Encode before the old property goes: a value that does not fit must
+    // leave the tree as it was.
+    let mut prop_buf = [0u8; 64];
+    let p = encode_prop(&mut prop_buf, 0, nameoff, value)?;
+    let prop_slice = prop_buf.get(..p).ok_or(FdtPatchError::BufferTooSmall)?;
+
     let mut insert_off = node.insert_off;
     if let Some((prop_off, old_len)) = node.prop_a {
         let old_aligned_end = next_after_prop(prop_off, old_len, struct_end)?;
@@ -1084,9 +1090,6 @@ fn set_node_prop(
         insert_off -= removed;
     }
 
-    let mut prop_buf = [0u8; 64];
-    let p = encode_prop(&mut prop_buf, 0, nameoff, value)?;
-    let prop_slice = prop_buf.get(..p).ok_or(FdtPatchError::BufferTooSmall)?;
     splice_struct_and_strings(buf, &mut layout, insert_off, prop_slice, extra_strings)
 }
 
@@ -1189,8 +1192,7 @@ pub fn enable_chosen_simple_framebuffer(
 ///
 /// # Safety
 ///
-/// `dtb_ptr` must point to a writable buffer of at least `buf_size` bytes
-/// containing a valid FDT blob at the start.
+/// As [`fdt_set_bootargs`], for the `buf_size` bytes at `dtb_ptr`.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per simple-framebuffer property"
@@ -1206,11 +1208,8 @@ pub unsafe fn fdt_enable_chosen_simple_framebuffer(
     stride_bytes: u32,
     format: &str,
 ) -> Result<usize, FdtPatchError> {
-    if dtb_ptr.is_null() || buf_size < FDT_HEADER_SIZE {
-        return Err(FdtPatchError::BufferTooSmall);
-    }
-    // SAFETY: Caller guarantees `dtb_ptr..dtb_ptr+buf_size` is writable.
-    let buf = unsafe { core::slice::from_raw_parts_mut(dtb_ptr, buf_size) };
+    // SAFETY: the caller's contract.
+    let buf = unsafe { raw_dtb_mut(dtb_ptr, buf_size)? };
     enable_chosen_simple_framebuffer(
         buf,
         child_name,
