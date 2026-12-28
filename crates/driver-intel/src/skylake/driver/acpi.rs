@@ -142,6 +142,7 @@ impl AcpiDevice for IntelSkylake {
                     segment: 0,
                     base: u64::from(early_sa::GFX_VTD_BASE),
                     endpoints: &[(0, 2, 0)],
+                    bridges: &[],
                 });
                 reserved.push(Rmrr {
                     segment: 0,
@@ -155,6 +156,7 @@ impl AcpiDevice for IntelSkylake {
                 segment: 0,
                 base: u64::from(early_sa::VTVC0_BASE),
                 endpoints: &[],
+                bridges: &[],
             });
             tables.push(dmar_with_reserved(38, &units, &reserved));
             return tables;
@@ -178,6 +180,7 @@ impl AcpiDevice for IntelSkylake {
                 segment: 0,
                 base: u64::from(early_sa::GFX_VTD_BASE),
                 endpoints: &[(0, 2, 0)],
+                bridges: &[],
             });
             let map = self
                 .programmed_map()
@@ -198,6 +201,7 @@ impl AcpiDevice for IntelSkylake {
             segment: 0,
             base: u64::from(early_sa::VTVC0_BASE),
             endpoints: &[],
+            bridges: &[],
         });
         // flags=0: engine routing/configuration is NOT interrupt-remapping
         // protection. Do not advertise IR without IOAPIC/HPET source scopes.

@@ -257,6 +257,7 @@ fn remapping(
             segment: 0,
             base: gfx & !0xfff,
             endpoints: &[(0, 2, 0)],
+            bridges: &[],
         });
     }
     if !units.is_empty() && gtt != 0 && gtt < tolud {
@@ -275,6 +276,7 @@ fn remapping(
         segment: 0,
         base,
         endpoints: &[],
+        bridges: &[],
     });
     Some(dmar_with_interrupts(width, &units, &intr, &regions))
 }
