@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the FSP leaves off at the memory controllers: patrol scrubbing.
+//! What the FSP leaves off at the memory controllers: patrol scrubbing, the
+//! modules' temperature control and their power meter.
 //!
 //! Reference: Xeon Scalable datasheet volume 2 (614073), chapter 3. The power
 //! control unit's part in it is not public; the board's vendor firmware does
 //! it like this.
 
 mod scrub;
+mod thermal;
 
 use super::{hob, pcu, uds};
 use crate::xeon_sp::{Error, IioStack, SYSTEM_MEMORY_MAP};
@@ -65,6 +67,7 @@ pub(super) fn start(hobs: &HobList<'_>) -> Result<(), Error> {
         for controller in controllers(&stacks, &unit, &memory)? {
             scrub::start(&controller, scrubbed(&unit));
         }
+        thermal::start(&unit, || controllers(&stacks, &unit, &memory))?;
     }
     Ok(())
 }
@@ -89,4 +92,23 @@ fn memory_bus(stacks: &[IioStack], unit: &pcu::Pcu) -> Option<u8> {
     (stacks.iter())
         .find(|stack| stack.socket == unit.socket && stack.index == STACK)
         .map(|stack| stack.first_bus)
+}
+
+/// Check that every module reports its temperature. The units only pass them on
+/// once initialization is complete. A controller with a module that does not
+/// refreshes at the hot rate.
+pub(super) fn check_sensors(stacks: &[IioStack]) {
+    for unit in pcu::units(stacks) {
+        if let Some(bus) = memory_bus(stacks, &unit) {
+            thermal::check(&unit, |controller, channel| {
+                thermal_function(bus, controller, channel)
+            });
+        }
+    }
+}
+
+/// The function with the temperatures of `channel`'s modules.
+fn thermal_function(bus: u8, controller: u8, channel: u8) -> EcamDevice {
+    let (device, function) = [(0, 2), (0, 6), (1, 2)][usize::from(channel)];
+    EcamDevice::new(bus, 10 + 2 * controller + device, function)
 }

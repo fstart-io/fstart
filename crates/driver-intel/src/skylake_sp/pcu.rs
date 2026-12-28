@@ -145,7 +145,11 @@ pub(super) fn units(stacks: &[IioStack]) -> impl Iterator<Item = Pcu> {
 }
 
 impl Pcu {
-    fn register<R: RegisterLongName>(&self, function: u8, offset: u16) -> MmioRegister<u32, R> {
+    pub(super) fn register<R: RegisterLongName>(
+        &self,
+        function: u8,
+        offset: u16,
+    ) -> MmioRegister<u32, R> {
         // SAFETY: a register of the unit, which only the BSP programs.
         unsafe { EcamDevice::new(self.bus, DEVICE, function).register(offset) }
     }
