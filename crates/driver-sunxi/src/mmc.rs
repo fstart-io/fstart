@@ -605,10 +605,15 @@ impl<V: MmcVariant> SunxiMmc<V> {
 
         while i < words {
             let mut timeout = 2_000_000u32;
-            let st = loop {
+            let in_fifo = loop {
                 let st = self.regs.status.get();
-                if st & (1 << 2) == 0 {
-                    break st;
+                // Quirk: when FIFO is completely full, level reads as 0.
+                let level = match ((st >> 17) & 0x3FFF) as usize {
+                    0 if st & (1 << 3) != 0 => 32,
+                    level => level,
+                };
+                if st & (1 << 2) == 0 && level != 0 {
+                    break level;
                 }
                 timeout -= 1;
                 if timeout == 0 {
@@ -625,11 +630,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
                 core::hint::spin_loop();
             };
 
-            // Quirk: when FIFO is completely full, level reads as 0.
-            let mut in_fifo = ((st >> 17) & 0x3FFF) as usize;
-            if in_fifo == 0 && (st & (1 << 3)) != 0 {
-                in_fifo = 32;
-            }
             let to_read = in_fifo.min(words - i);
 
             for _ in 0..to_read {
