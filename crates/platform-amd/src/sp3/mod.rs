@@ -17,8 +17,6 @@ pub mod einj;
 pub mod entry;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) mod flow;
-#[cfg(feature = "host")]
-pub mod host;
 pub mod layout;
 pub mod silicon;
 pub mod smbios;

@@ -11,7 +11,6 @@ use fstart_amdfw_format::directory::bios;
 use fstart_core::services::memory_detect::E820State;
 use fstart_driver_amd::apob::sysmap;
 use fstart_driver_amd::apob::{self, Apob};
-use fstart_driver_amd::fch::rom3;
 use tock_registers::interfaces::Readable;
 
 use crate::layout::Region;
@@ -108,17 +107,7 @@ pub(crate) fn flash(
     generation: Generation,
     timer: fstart_driver_amd::ccx::tsc::Tsc,
 ) -> Flash {
-    let page = rom3::rom_page(fch);
-    // SAFETY: the FCH decodes ROM2 for good and nothing writes the flash
-    // during boot.
-    let booted = unsafe {
-        Booted::through(
-            layout::ROM2,
-            u32::from(page) * rom3::PAGE_SIZE,
-            generation.profile(),
-            generation.bios_directory(),
-        )
-    };
+    let booted = crate::server::booted(fch, generation.profile(), generation.bios_directory());
     fstart_log::info!("sp3: booted from flash {:#x}", booted.offset);
     let mut ffs = layout::FFS_WINDOW;
     let mut slot_root = None;
@@ -133,7 +122,7 @@ pub(crate) fn flash(
             layout::ROM2.base + u64::from(anchor.ffs_offset.get()),
             anchor.ffs_size.get().into(),
         );
-        let region = slots::resolve(&slots, &anchor, page, timer, ffs);
+        let region = slots::resolve(&slots, &anchor, booted.offset, timer, ffs);
         if region.rw_slot().is_some() {
             ffs = Region::new(region.ffs.base, region.ffs.size);
             slot_root = slots::root(&region);

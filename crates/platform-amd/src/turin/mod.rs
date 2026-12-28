@@ -5,10 +5,6 @@
 //! Uses DF4 (`df::brh` + `df::v4`), two-bank NBIO (`nbio::brh`), MPIO
 //! (`dxio::brh` + `dxio::mpio`), Brh SMU (`smu::brh`), Songshan/Kunlun FCH
 //! (`fch::songshan`), and Zen 5 MP (`ccx::brh`).
-//!
-//! Turin uses either the board's paired SP5 flash placement
-//! ([`crate::board::Board::SP5_HALVES`]) or [`SINGLE_HALF`] for a
-//! standalone 16 MiB lower-half image.
 
 #[cfg(all(feature = "bundle", target_os = "none"))]
 mod init;
@@ -44,38 +40,12 @@ pub const fn is_turin(signature: u32, package: u8) -> bool {
 pub const ECAM_BASE: u64 = 0x3ffb_0000_0000;
 pub const ECAM_BUSES: u16 = 256;
 
-/// The lower-16 MiB layout of a standalone Turin image (one PSP half,
-/// mapped by ROM2 at `0xff00_0000`).
-pub const SINGLE_HALF: crate::sp5::Half = {
-    use crate::{
-        board::SocId,
-        layout::{Layout, Region},
-        sp5::Half,
-    };
-    const EARLY: u64 = 0x7500_0000;
-    const END: u64 = 0x7600_0000;
-    const APOB: u64 = 0x75bc_0000;
-    const RESET: u64 = 0x75cc_0000;
-    let layout = Layout {
-        early: Region::new(EARLY, END - EARLY),
-        page_tables: EARLY,
-        pdpts: 128,
-        data: Region::new(0x7510_0000, 0x30_0000),
-        heap: Region::new(0x7540_0000, 0x60_0000),
-        stack: Region::new(0x75a0_0000, 0x10_0000),
-        store: None,
-        image: Region::new(RESET, END - RESET),
-        flash: Region::new(0xff00_0000, 0x100_0000),
-        ffs: Some(Region::new(0xff80_0000, 0x4a_0000)),
-    }
-    .check();
-    assert!(layout.stack.end() <= APOB && APOB < RESET);
-    Half {
-        soc: SocId::Turin,
-        offset: 0,
-        layout,
-        apob: Region::new(APOB, RESET - APOB),
-    }
+/// Where the reset image and the APOB are, unless the board has them
+/// elsewhere ([`crate::board::Board::PLACEMENTS`]).
+pub const PLACEMENT: crate::sp5::Placement = crate::sp5::Placement {
+    soc: crate::board::SocId::Turin,
+    apob: 0x75bc_0000,
+    reset: 0x75cc_0000,
 };
 
 /// TSEG: 256 MiB, as the vendors' SMM Access2 reserves it.

@@ -232,10 +232,7 @@ pub(super) fn build<V: Variant>(
                         channels_per_die: 12,
                     },
                     identity,
-                    rom_size: match ctx.board.sp5_half(crate::board::SocId::Turin) {
-                        Some(_) => crate::sp5::PART_SIZE,
-                        None => super::SINGLE_HALF.layout.flash.size as u32,
-                    },
+                    rom_size: ctx.board.flash_size,
                     apob: Some(apob),
                     regions: &ranges,
                     cpus: &silicon.cpus,

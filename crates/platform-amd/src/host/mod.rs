@@ -19,6 +19,7 @@
 extern crate std;
 
 pub mod packed;
+mod server;
 pub mod vendor;
 
 use crate::HostOptions;
@@ -380,75 +381,22 @@ fn resolve_with_apcb(
     Ok(plan)
 }
 
-/// The host data of board `B`: its SoC's image, or the SP3 flash with a
-/// half per SoC it lists.
+/// The host data of board `B`: its SoC's image, or a server board's flash with
+/// a half per SoC it lists.
 pub fn host<B: Board>() -> Result<Host, String> {
     use crate::board::SocId;
-    if let Some(halves) = B::SP5_HALVES {
-        if B::SOCS != halves.map(|half| half.soc) {
-            return Err("invalid SP5 board SoC order".into());
-        }
-        return Ok(Host {
-            name: "sp5",
-            max_cpus: B::MAX_CPUS,
-            // One SMM image, which must fit the smaller TSEG of the two SoCs.
-            tseg_size: crate::rs::TSEG_SIZE.min(crate::turin::TSEG_SIZE).into(),
-            release_only: true,
-            i2c_input: false,
-            image: Image::Packed(
-                halves
-                    .map(|half| sp5_half(half, format!("stage-{}", half.soc.name())))
-                    .into(),
-            ),
-            option_store: None,
-        });
-    }
     Ok(match B::SOCS {
         [SocId::Picasso] => crate::noncar::host::host::<crate::picasso::Picasso>(B::MAX_CPUS),
         [SocId::Zeppelin] => crate::noncar::host::host::<crate::zeppelin::Zeppelin>(B::MAX_CPUS),
-        socs if !socs.is_empty() && socs.iter().all(|soc| soc.sp3()) => {
-            crate::sp3::host::host::<B>()
-        }
         socs if !socs.is_empty() && socs.iter().all(|soc| soc.am4()) => {
             crate::am4::host(B::MAX_CPUS)
         }
-        [SocId::Genoa] => crate::rs::host::host::<crate::genoa::Stones>(B::MAX_CPUS),
-        [SocId::Siena] => crate::rs::host::host::<crate::siena::Dense>(B::MAX_CPUS),
-        [SocId::Turin] => Host {
-            name: "turin",
-            max_cpus: B::MAX_CPUS,
-            tseg_size: crate::turin::TSEG_SIZE.into(),
-            release_only: true,
-            i2c_input: false,
-            image: Image::Packed(vec![sp5_half(crate::turin::SINGLE_HALF, STAGE_UNIT.into())]),
-            option_store: None,
-        },
         [SocId::Phoenix] => crate::phoenix::host(
             B::MAX_CPUS,
             B::PHOENIX.ok_or("missing Phoenix board configuration")?,
         ),
-        _ => {
-            return Err(format!(
-                "{} carries SoCs one image cannot: one of Picasso, Zeppelin, Genoa, Siena, Turin and Phoenix, the SP3 SoCs, or the AM4 SoCs",
-                B::NAME
-            ));
-        }
+        _ => server::host::<B>()?,
     })
-}
-
-/// The image half of an SP5 SoC, whose reset image ends it, run by `stage`.
-fn sp5_half(half: crate::sp5::Half, stage: String) -> packed::Half {
-    packed::Half {
-        soc: half.soc.name(),
-        stage,
-        layout: half.layout,
-        bios_directory: fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
-        apob_destination: Some(half.apob.base),
-        source: packed::Source {
-            reset_offset: (half.layout.flash.size - half.layout.image.size) as u32,
-            psp: Default::default(),
-        },
-    }
 }
 
 /// The build plan of board `B` with the build's `options`.
@@ -463,8 +411,8 @@ pub fn resolve_board<B: Board>(
         )));
     }
     let host = host::<B>()?;
-    // The vendor's APCBs place the reset images and APOBs of a paired flash.
-    let vendor_apcb = options.vendor_apcb || B::SP5_HALVES.is_some();
+    // The placements are those of the vendor's APCBs.
+    let vendor_apcb = options.vendor_apcb || !B::PLACEMENTS.is_empty();
     let mut plan = resolve_with_apcb(&host, selection, options, |soc| {
         board_apcb_overlay::<B>(soc, vendor_apcb)
     })?;

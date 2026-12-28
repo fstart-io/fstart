@@ -15,8 +15,8 @@ pub(crate) fn storage(ctx: &Ctx<'_>) -> Option<crate::options::FlashStorage> {
 
     let nvram = crate::sp3::layout::NVRAM;
     let extent = Extent {
-        offset: ctx.booted.offset + nvram.offset,
-        size: nvram.size,
+        offset: ctx.booted.offset + (nvram.base - crate::sp3::layout::ROM2.base) as u32,
+        size: nvram.size as u32,
     };
     const EFS: u32 = 0x2_0000;
     let probe = &ctx.booted.rom[EFS as usize..][..64];

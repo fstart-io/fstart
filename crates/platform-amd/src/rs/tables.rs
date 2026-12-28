@@ -221,11 +221,7 @@ pub fn smbios<V: Variant>(
                 channels_per_die: 12,
             },
             identity,
-            // The whole part, not the half of a paired SP5 flash.
-            rom_size: match ctx.board.sp5_half(V::SOC) {
-                Some(_) => crate::sp5::PART_SIZE,
-                None => V::LAYOUT.flash.size as u32,
-            },
+            rom_size: ctx.board.flash_size,
             apob: ctx.memory.apob,
             regions: &regions,
             cpus: &silicon.cpus,

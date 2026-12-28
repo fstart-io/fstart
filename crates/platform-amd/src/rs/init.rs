@@ -682,13 +682,7 @@ impl<V: Variant> Init for Rs<V> {
     /// ([`crate::restore`]): this boot got here on it.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         if let Some(apob) = ctx.memory.apob {
-            crate::restore::keep(
-                V::NAME,
-                &ctx.hw.fch,
-                ctx.clock,
-                apob,
-                &super::media::<V>(ctx.board),
-            );
+            crate::restore::keep(V::NAME, &ctx.hw.fch, ctx.clock, apob, &booted(&ctx.hw.fch));
         }
         let report = &raw const SMM_REPORT;
         // SAFETY: firmware data, written only by the SMM handler on a PSP
@@ -806,6 +800,14 @@ fn smu_of<V: Variant>(state: &State, socket: u8, clock: Tsc) -> Smu<GlobalEcam, 
     Smu::new(smn, v13::MAILBOX, clock, V::SMU_ID_LIMIT).with_timeout_us(2_000_000)
 }
 
+/// The booted flash half. The EFS generation word of the RS SoCs has only bit
+/// 0 clear (`FFFFFFFEh`); the Family 19h slot's own mask (Milan's) rejects it.
+#[inline]
+fn booted(fch: &Native<Tsc>) -> crate::media::Booted {
+    let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;
+    crate::server::booted(fch, fstart_amdfw_format::Profile::GENOA, slot)
+}
+
 impl<V: Variant> crate::flow::Soc for Rs<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
@@ -813,7 +815,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
     /// The APOB where the BIOS directory puts it, the memory map with the
     /// firmware's DRAM and TSEG reserved, the cache plan and the FFS.
     fn map(
-        _: &mut Hw,
+        hw: &mut Hw,
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
@@ -839,7 +841,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
                 apob,
                 apob_at: crate::memory::Reservation::reserved(apob_region),
                 regions: &regions,
-                booted: super::media::<V>(board),
+                booted: booted(&hw.fch),
                 ffs: layout.ffs.ok_or("boot media")?,
                 slot_root: None,
                 nvram: V::NVRAM,

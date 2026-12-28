@@ -300,7 +300,7 @@ impl<V: Variant> Init for Brh<V> {
         // the Turin reset layout's mapped ceiling (128 PDPTs = 64 TiB) and the
         // CPU's physical address width.
         let one_gib_pages = x86::cpuid(0x8000_0001).3 & (1 << 26) != 0;
-        let mapped_limit = (super::SINGLE_HALF.layout.pdpts * 512) << 30;
+        let mapped_limit = (super::PLACEMENT.layout().pdpts * 512) << 30;
         let phys_bits = x86::physical_address_bits().min(63);
         let phys_limit = 1u64 << phys_bits;
         let ecam_limit = mapped_limit.min(phys_limit);
@@ -835,12 +835,8 @@ impl<V: Variant> Init for Brh<V> {
     /// ([`crate::restore`]): this boot got here on it. Then the PSP's
     /// ReadyToBoot.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
-        let half = ctx
-            .board
-            .sp5_half(SocId::Turin)
-            .unwrap_or(super::SINGLE_HALF);
         if let Some(apob) = ctx.memory.apob {
-            crate::restore::keep(V::NAME, &ctx.hw.fch, ctx.clock, apob, &media(&half));
+            crate::restore::keep(V::NAME, &ctx.hw.fch, ctx.clock, apob, &booted(&ctx.hw.fch));
         }
         let psp = state.psp.as_mut().ok_or("Brh PSP")?;
         // SAFETY: all application CPUs are parked and SMRAM/DF are locked.
@@ -849,19 +845,11 @@ impl<V: Variant> Init for Brh<V> {
     }
 }
 
-/// The flash Turin booted from: its half of the board's paired SP5 flash
-/// through the ROM window, with Turin's EFS.
-fn media(half: &crate::sp5::Half) -> crate::media::Booted {
-    let profile = fstart_amdfw_format::Profile::TURIN;
-    // SAFETY: the boot flash below 4 GiB, read only.
-    unsafe {
-        crate::media::Booted::through(
-            half.layout.flash,
-            half.offset,
-            profile,
-            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
-        )
-    }
+/// The booted flash half, with Turin's EFS.
+#[inline]
+fn booted(fch: &Native<Tsc>) -> crate::media::Booted {
+    let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;
+    crate::server::booted(fch, fstart_amdfw_format::Profile::TURIN, slot)
 }
 
 impl<V: Variant> crate::flow::Soc for Brh<V> {
@@ -875,10 +863,8 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         msr: &NativeMsr,
         _: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
-        // Turin's reset image and APOB come from a paired SP5 flash when the
-        // board has one, otherwise from the standalone lower-16 MiB layout.
-        let half = board.sp5_half(SocId::Turin).unwrap_or(super::SINGLE_HALF);
-        let (layout, apob_region) = (half.layout, half.apob);
+        let placement = board.placement(SocId::Turin).unwrap_or(&super::PLACEMENT);
+        let (layout, apob_region) = (placement.layout(), placement.apob());
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
         // the memory map keeps it reserved.
         let apob = unsafe {
@@ -907,7 +893,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
                 apob,
                 apob_at: crate::memory::Reservation::reserved(apob_region),
                 regions: &regions,
-                booted: media(&half),
+                booted: booted(&hw.fch),
                 ffs: layout.ffs.ok_or("Brh FFS window")?,
                 slot_root: None,
                 nvram: None,

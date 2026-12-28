@@ -59,7 +59,6 @@ use super::board::Gpio;
 use super::flow::{self as parts, step};
 use super::layout;
 use crate::flow::{Ctx, Early, Mapped, Reserved, Silicon as Up, Stage, Tables};
-use crate::layout::Region;
 use crate::memory::Reservation;
 
 /// The board's DXIO engines, what the SP3 SoCs train.
@@ -375,10 +374,7 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
             booted,
             ffs,
             slot_root,
-            nvram: Some(Region::new(
-                layout::ROM2.base + u64::from(layout::NVRAM.offset),
-                layout::NVRAM.size.into(),
-            )),
+            nvram: Some(layout::NVRAM),
         },
         board,
         msr,
@@ -502,8 +498,7 @@ pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
     let state = &silicon.state;
     let view = state.view(flow);
     let rsdp = parts::handoff::acpi(&view, numa, nbios, pci, &acpi, board);
-    let smbios =
-        super::smbios::install(&view, &silicon.cpus, layout::HALF_SIZE as u32, smbios, pci);
+    let smbios = super::smbios::install(&view, &silicon.cpus, board.flash_size, smbios, pci);
     Tables {
         rsdp: Some(rsdp),
         smbios: Some(smbios),

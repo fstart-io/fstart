@@ -77,8 +77,8 @@ impl Slots {
     }
 
     /// The slots through ROM2, which has to show the lower half.
-    fn window(&self, page: u8) -> Region {
-        if page != 0 {
+    fn window(&self, booted: u32) -> Region {
+        if booted != 0 {
             fail("slots outside the lower flash half");
         }
         Region::new(
@@ -107,11 +107,11 @@ pub(crate) fn anchor(own: impl FnOnce() -> Option<FlashAnchor>) -> Option<FlashA
 pub(crate) fn resolve(
     slots: &Slots,
     anchor: &FlashAnchor,
-    page: u8,
+    booted: u32,
     timer: Tsc,
     ro_ffs: Region,
 ) -> BootRegion {
-    let window = slots.window(page);
+    let window = slots.window(booted);
     if let Some(address) = psp_reset::slot_handoff() {
         // APs fetch the new image with their caches off.
         // SAFETY: ring 0, the BSP alone, everything cached is RAM.

@@ -140,11 +140,9 @@ pub trait Board: 'static {
     const NAME: &'static str;
     /// The SoCs the board carries: one image serves all of them.
     const SOCS: &'static [SocId];
-    /// A paired SP5 flash ([`crate::sp5`]): where the reset image and the
-    /// APOB of each SoC's 16 MiB half are, lower half first, in the order
-    /// of [`Self::SOCS`]. Its vendor's PSP and ABL firmware decide them,
-    /// so they are the board's, not the SoC's defaults.
-    const SP5_HALVES: Option<[crate::sp5::Half; 2]> = None;
+    /// Where the reset image and the APOB of an SP5 SoC are, if the board's
+    /// APCBs put them elsewhere than the SoC's layout.
+    const PLACEMENTS: &'static [crate::sp5::Placement] = &[];
 
     /// Phoenix host plans and ACPI baselines use the stage's configuration.
     const PHOENIX: Option<&'static crate::phoenix::Config> = None;
@@ -225,7 +223,9 @@ pub struct Facts {
     pub max_cpus: u16,
     pub discrete_tpm: bool,
     pub native_cppc: bool,
-    sp5_half: fn(SocId) -> Option<crate::sp5::Half>,
+    placements: &'static [crate::sp5::Placement],
+    /// The flash of a server board: a 16 MiB half per SoC.
+    pub flash_size: u32,
     pub bmc_sx_notify: Option<crate::smm::SleepNotify>,
     pub ras: crate::smm::ras::Policy,
     pub bmc_event: Option<BmcEvent>,
@@ -239,7 +239,8 @@ impl Facts {
             max_cpus: B::MAX_CPUS,
             discrete_tpm: B::DISCRETE_TPM,
             native_cppc: B::NATIVE_CPPC,
-            sp5_half: sp5_half::<B>,
+            placements: B::PLACEMENTS,
+            flash_size: (B::SOCS.len() * fstart_amdfw_format::HALF_SIZE) as u32,
             bmc_sx_notify: B::BMC_SX_NOTIFY,
             ras: B::RAS,
             bmc_event: B::BMC_EVENT,
@@ -247,15 +248,11 @@ impl Facts {
         }
     }
 
-    /// Where the board's paired SP5 flash puts `soc`'s reset image and
-    /// APOB ([`Board::SP5_HALVES`]), `None` without one.
-    pub fn sp5_half(&self, soc: SocId) -> Option<crate::sp5::Half> {
-        (self.sp5_half)(soc)
+    /// Where the board puts `soc`'s reset image and APOB
+    /// ([`Board::PLACEMENTS`]), if not where the SoC does.
+    pub fn placement(&self, soc: SocId) -> Option<&'static crate::sp5::Placement> {
+        self.placements
+            .iter()
+            .find(|placement| placement.soc == soc)
     }
-}
-
-/// [`Facts::sp5_half`] of board `B`: a function, so that a board without a
-/// paired SP5 flash carries no layouts in its facts.
-fn sp5_half<B: Board>(soc: SocId) -> Option<crate::sp5::Half> {
-    B::SP5_HALVES?.into_iter().find(|half| half.soc == soc)
 }

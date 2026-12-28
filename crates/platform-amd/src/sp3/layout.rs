@@ -114,38 +114,18 @@ const _: () = assert!(RESET.check().is_ok());
 /// generation (`partition-end` of its firmware table).
 pub const FFS_OFFSET: u32 = 0x60_0000;
 
-/// A range of a flash half.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FlashRange {
-    pub offset: u32,
-    pub size: u32,
-}
-
-impl FlashRange {
-    pub const fn end(&self) -> u32 {
-        self.offset + self.size
-    }
-}
-
 /// The settings store: the EFI variable store CrabEFI writes, which also
 /// holds the option overrides the boot reads (`fstart_options`). It sits
 /// at the top of the FFS window of its half, below the reset image, in
 /// 4 KiB sectors the SPI100 command engine erases; a new image has it
 /// erased. A CPU of the other generation has the other half's.
-pub const NVRAM: FlashRange = FlashRange {
-    offset: RESET.flash_offset - NVRAM_SIZE,
-    size: NVRAM_SIZE,
-};
-/// CrabEFI's default variable store size.
-const NVRAM_SIZE: u32 = 0x4_0000;
+pub const NVRAM: Region = Region::new(ROM2.base + RESET.flash_offset as u64 - 0x4_0000, 0x4_0000);
 
-/// The FFS: `[FFS_OFFSET, NVRAM.offset)` of the booted half.
+/// The FFS: `FFS_OFFSET` of the booted half up to [`NVRAM`].
 pub const FFS_WINDOW: Region = Region::new(
     ROM2.base + FFS_OFFSET as u64,
-    (NVRAM.offset - FFS_OFFSET) as u64,
+    NVRAM.base - ROM2.base - FFS_OFFSET as u64,
 );
-
-const _: () = assert!(NVRAM.end() == RESET.flash_offset && NVRAM.offset.is_multiple_of(0x1000));
 
 /// Firmware-owned DRAM below the reset image: the page tables, BSS,
 /// heap, stack and store of [`LAYOUT`].
@@ -209,8 +189,7 @@ mod tests {
         assert_eq!(RESET.reset_vector(), 0x75ff_fff0);
         assert!(LAYOUT.cache_window().contains(&RESET.dram()));
         assert_eq!(FFS_WINDOW.base, 0xff60_0000);
-        assert_eq!(FFS_WINDOW.end(), ROM2.base + u64::from(NVRAM.offset));
-        assert_eq!(NVRAM.offset, 0xcc_0000);
+        assert_eq!(FFS_WINDOW.end(), 0xffcc_0000);
         let low = ResetGeometry {
             flash_offset: 0xb0_0000,
             size: 0x50_0000,

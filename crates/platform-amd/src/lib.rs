@@ -75,7 +75,7 @@ pub mod smm;
 pub mod soc;
 /// The SP3 socket: Naples, Rome and Milan.
 pub mod sp3;
-/// The paired SP5 flash: a half for Genoa, a half for Turin.
+/// Where a board has an SP5 SoC's reset image and APOB.
 pub mod sp5;
 /// Measured boot on a discrete TPM, for every SoC.
 #[cfg(all(feature = "bundle", target_os = "none"))]

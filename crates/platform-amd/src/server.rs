@@ -11,9 +11,23 @@ use crate::flow::{Mapped, Soc};
 use crate::layout::{Layout, Region};
 use crate::media::Booted;
 use crate::memory::{self, Reservation, TopOfMemory};
+use fstart_amdfw_format::{HALF_SIZE, Profile, ROM2_BASE, efs::BiosDirectorySlot};
 use fstart_arch::x86::cpu::msr::NativeMsr;
 use fstart_core::ffs::ROOT_SIZE;
 use fstart_driver_amd::apob::{self, Apob, sysmap};
+use fstart_driver_amd::fch::{FchHw, rom3};
+
+/// The x86 view of the booted flash half, which every server layout names.
+const ROM2: Region = Region::new(ROM2_BASE, HALF_SIZE as u64);
+
+/// The flash half the PSP booted: the 16 MiB page ROM2 shows
+/// (AMD #55758 §4.1.7), with the EFS a boot ROM of `profile` takes.
+pub(crate) fn booted(fch: &impl FchHw, profile: Profile, bios: BiosDirectorySlot) -> Booted {
+    let offset = u32::from(rom3::rom_page(fch)) * rom3::PAGE_SIZE;
+    // SAFETY: the FCH decodes ROM2 for good and nothing writes the flash
+    // during boot.
+    unsafe { Booted::through(ROM2, offset, profile, bios) }
+}
 
 /// What a SoC found: its DRAM, and the flash half the PSP booted.
 pub(crate) struct Machine<'a> {
