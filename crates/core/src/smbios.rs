@@ -8,6 +8,7 @@
 //! The actual table generation lives in `fstart-acpi::smbios`.
 
 use heapless::String as HString;
+use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 /// Physical system-slot description (SMBIOS Type 9), independent of chipset
 /// and of whether a card happened to be present during boot.
@@ -163,40 +164,51 @@ pub struct SmbiosConfig {
     pub memory_devices: heapless::Vec<SmbiosMemoryDevice, 16>,
 }
 
-/// Chassis / enclosure type (SMBIOS Type 3).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// System enclosure or chassis type, the byte of SMBIOS Type 3 and of an IPMI
+/// FRU chassis area (DSP0134 7.4.1).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, TryFromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
+#[repr(u8)]
 pub enum ChassisType {
-    /// Other / unknown.
+    Other = 0x01,
     #[default]
-    Other,
-    /// Desktop chassis.
-    Desktop,
-    /// Low-profile desktop.
-    LowProfileDesktop,
-    /// Tower server.
-    Tower,
-    /// Rack-mount server.
-    RackMount,
-    /// Blade server.
-    Blade,
-    /// Embedded / BMC.
-    Embedded,
-}
-
-impl ChassisType {
-    /// Convert to the SMBIOS Type 3 chassis type byte value.
-    pub fn to_smbios_byte(self) -> u8 {
-        match self {
-            Self::Other => 0x01,
-            Self::Desktop => 0x03,
-            Self::LowProfileDesktop => 0x04,
-            Self::Tower => 0x07,
-            Self::RackMount => 0x17,
-            Self::Blade => 0x1C,
-            Self::Embedded => 0x1D,
-        }
-    }
+    Unknown = 0x02,
+    Desktop = 0x03,
+    LowProfileDesktop = 0x04,
+    PizzaBox = 0x05,
+    MiniTower = 0x06,
+    Tower = 0x07,
+    Portable = 0x08,
+    Laptop = 0x09,
+    Notebook = 0x0a,
+    HandHeld = 0x0b,
+    DockingStation = 0x0c,
+    AllInOne = 0x0d,
+    SubNotebook = 0x0e,
+    SpaceSaving = 0x0f,
+    LunchBox = 0x10,
+    MainServerChassis = 0x11,
+    ExpansionChassis = 0x12,
+    SubChassis = 0x13,
+    BusExpansionChassis = 0x14,
+    PeripheralChassis = 0x15,
+    RaidChassis = 0x16,
+    RackMount = 0x17,
+    SealedCasePc = 0x18,
+    MultiSystemChassis = 0x19,
+    CompactPci = 0x1a,
+    AdvancedTca = 0x1b,
+    Blade = 0x1c,
+    BladeEnclosure = 0x1d,
+    Tablet = 0x1e,
+    Convertible = 0x1f,
+    Detachable = 0x20,
+    IotGateway = 0x21,
+    EmbeddedPc = 0x22,
+    MiniPc = 0x23,
+    StickPc = 0x24,
 }
 
 /// Processor family for SMBIOS Type 4 "Processor Family 2" field.

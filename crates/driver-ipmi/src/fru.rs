@@ -3,6 +3,7 @@
 //! and SMBIOS identity overlay.
 
 use fstart_core::services::Timer;
+use fstart_core::smbios::ChassisType;
 #[cfg(test)]
 use fstart_core::task;
 use tock_registers::interfaces::{Readable, Writeable};
@@ -16,9 +17,6 @@ const MAX_FIELD_LEN: usize = 126;
 
 /// Maximum size of a single FRU info area (length byte `0xff` * 8 = 2040).
 const MAX_AREA_BYTES: usize = 255 * 8;
-
-/// Maximum valid SMBIOS Type 3 chassis type byte (DSP0134 Table 17).
-const MAX_CHASSIS_TYPE: u8 = 0x24;
 
 /// A bounded ASCII string decoded from an IPMI FRU area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +56,7 @@ impl FruString {
 /// Factory identity fields extracted from an IPMI FRU device and BMC GUID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FruIdentity {
-    pub chassis_type: Option<u8>,
+    pub chassis_type: Option<ChassisType>,
     pub chassis_part_number: FruString,
     pub chassis_serial: FruString,
     pub board_manufacturer: FruString,
@@ -240,9 +238,10 @@ impl FruIdentity {
             identity.bb_serial = Some(self.board_serial.as_str());
         }
         // Only override a board's static chassis type with a specific FRU
-        // chassis type (0x03..=0x24), or when the board left it Unknown (0x02).
+        // chassis type, or when the board left it unknown.
         if let Some(kind) = self.chassis_type
-            && (kind >= 0x03 || identity.chassis_type == 0x02)
+            && (!matches!(kind, ChassisType::Other | ChassisType::Unknown)
+                || identity.chassis_type == ChassisType::Unknown)
         {
             identity.chassis_type = kind;
         }
@@ -260,13 +259,12 @@ impl FruIdentity {
     }
 
     fn parse_chassis(&mut self, area: &[u8]) {
-        use zerocopy::FromBytes;
+        use zerocopy::{FromBytes, TryFromBytes};
 
         let Ok((prefix, rest)) = ChassisAreaPrefix::ref_from_prefix(area) else {
             return;
         };
-        let kind = prefix.chassis_type & 0x7f;
-        if (1..=MAX_CHASSIS_TYPE).contains(&kind) {
+        if let Ok(kind) = ChassisType::try_read_from_bytes(&[prefix.chassis_type & 0x7f]) {
             self.chassis_type = Some(kind);
         }
         let mut cursor = rest.get(..rest.len().saturating_sub(1)).unwrap_or(&[]);
@@ -688,7 +686,7 @@ mod tests {
 
         let raw = build_fru(&chassis, &board, &product, 0);
         let fru = FruIdentity::parse(&raw).unwrap();
-        assert_eq!(fru.chassis_type, Some(0x17));
+        assert_eq!(fru.chassis_type, Some(ChassisType::RackMount));
         assert_eq!(fru.chassis_part_number.as_str(), "CHASSIS-PN");
         assert_eq!(fru.chassis_serial.as_str(), "CHASSIS-SN-1");
         assert_eq!(fru.board_manufacturer.as_str(), "TYAN");
@@ -745,7 +743,7 @@ mod tests {
     #[test]
     fn apply_to_populates_smbios_identity_and_preserves_specific_chassis_type() {
         let mut fru = FruIdentity::EMPTY;
-        fru.chassis_type = Some(0x02); // Unknown in FRU must not downgrade static 0x17
+        fru.chassis_type = Some(ChassisType::Unknown); // must not downgrade the board's
         for &b in b"CHASSIS-1" {
             fru.chassis_serial.push_ascii(b);
         }
@@ -758,12 +756,12 @@ mod tests {
         fru.system_uuid = Some([1; 16]);
 
         let mut base = fstart_acpi::smbios::SmbiosIdentity::new("TYAN", "S8040GM2NE");
-        base.chassis_type = 0x17;
+        base.chassis_type = ChassisType::RackMount;
         let id = fru.apply_to(base);
         assert_eq!(id.sys_serial, Some("USE2600043EBA00D"));
         assert_eq!(id.bb_serial, Some("CYMF2BN4400H"));
         assert_eq!(id.chassis_serial, Some("CHASSIS-1"));
-        assert_eq!(id.chassis_type, 0x17);
+        assert_eq!(id.chassis_type, ChassisType::RackMount);
         assert_eq!(id.sys_uuid, Some([1; 16]));
     }
 }

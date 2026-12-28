@@ -129,7 +129,7 @@ pub static T480_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
         bb_product: "T480",
         bb_version: "ThinkPad T480",
         bb_serial: None,
-        chassis_type: 0x0a,
+        chassis_type: fstart_acpi::smbios::ChassisType::Notebook,
         chassis_manufacturer: "LENOVO",
         chassis_serial: None,
         processor_sockets: &T480_SMBIOS_PROCESSOR_SOCKETS,

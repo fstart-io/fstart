@@ -48,7 +48,7 @@ pub static GA945GCM_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static
         bb_product: crate::PRODUCT_NAME,
         bb_version: "",
         bb_serial: None,
-        chassis_type: 0x03,
+        chassis_type: fstart_acpi::smbios::ChassisType::Desktop,
         chassis_manufacturer: "Gigabyte Technology Co., Ltd.",
         chassis_serial: None,
         processor_sockets: &["LGA775"],

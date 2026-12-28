@@ -47,7 +47,7 @@ pub static GA_D510UD_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'stati
         bb_product: "GA-D510UD",
         bb_version: "",
         bb_serial: None,
-        chassis_type: 0x03,
+        chassis_type: fstart_acpi::smbios::ChassisType::Desktop,
         chassis_manufacturer: "Gigabyte",
         chassis_serial: None,
         processor_sockets: &["FCBGA559"],

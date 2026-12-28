@@ -31,7 +31,7 @@ pub const IDENTITY: SmbiosIdentity<'static> = SmbiosIdentity {
     bb_product: "Peppy",
     bb_version: "1.0",
     bb_serial: None,
-    chassis_type: 0x0a,
+    chassis_type: fstart_acpi::smbios::ChassisType::Notebook,
     chassis_manufacturer: "Acer",
     chassis_serial: None,
     processor_sockets: &["BGA1168"],
