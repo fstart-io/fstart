@@ -276,12 +276,16 @@ async function loadConfig() {
   } catch {
     // No config: downloaded bundles still work.
   }
-  const query = new URLSearchParams(location.search);
   // Relative URLs resolve against the page.
   const absolute = value => value ? new URL(value, location.href).href : value;
+  // archiveFor() opens the site of an older format with ?api=tags/TAG. Only
+  // this site may be named: a link must not choose where firmware comes from.
+  const linked = new URLSearchParams(location.search).get("api");
+  const ours = linked && URL.canParse(linked, location.href)
+    && new URL(linked, location.href).origin === location.origin;
   return {
-    proxy: absolute(query.get("proxy") ?? config.proxy ?? ""),
-    api: absolute(query.get("api") ?? config.api ?? githubApi),
+    proxy: absolute(config.proxy ?? ""),
+    api: absolute((ours ? linked : null) ?? config.api ?? githubApi),
     repository: config.repository ?? repository,
     // Set on the site of an older bundle format: the current site.
     home: config.home ? absolute(config.home) : null,
