@@ -7,7 +7,7 @@
 //! place: in the flash and in the DRAM the PSP copies it to. The vendor
 //! firmware runs its PEI phase in the 16 MiB that end with the image, and so
 //! does the stage. The FFS takes the flash its DXE volumes leave.
-use crate::layout::{Layout, Region};
+use crate::layout::{Layout, Region, SlotRam};
 
 const IMAGE: Region = Region::new(0x09d8_2000, 0x27_e000);
 const EARLY: u64 = 0x0960_0000;
@@ -27,14 +27,22 @@ pub const DEFERRED_BUFFER: Region = Region::new(0x09c0_0000, 0x2_0000);
 /// vendor firmware keeps 160 KiB of flash for it (entry 63h).
 pub const APOB: Region = Region::new(0x0a20_0000, 0x4_0000);
 
+/// Above the deferred writes and the slots' pages.
+const STACK: u64 = 0x09c3_0000;
+
 pub const LAYOUT: Layout = Layout {
     early: Region::new(EARLY, IMAGE.end() - EARLY),
     page_tables: EARLY,
     pdpts: 1,
     data: Region::new(0x0961_0000, 0x0980_0000 - 0x0961_0000),
     heap: Region::new(0x0980_0000, 0x40_0000),
-    stack: Region::new(DEFERRED_BUFFER.end(), IMAGE.base - DEFERRED_BUFFER.end()),
+    stack: Region::new(STACK, IMAGE.base - STACK),
     store: None,
+    slots: Some(SlotRam {
+        workspace: SlotRam::WORKSPACE,
+        pages: DEFERRED_BUFFER.end(),
+        compression: fstart_core::Compression::Lz4,
+    }),
     image: IMAGE,
     flash: FLASH,
     ffs: Some(Region::new(

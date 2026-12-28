@@ -8,6 +8,14 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
 register_bitfields![u16,
+    pub HSFC [
+        GO OFFSET(0) NUMBITS(1) [],
+        CYCLE OFFSET(1) NUMBITS(2) [
+            Read = 0,
+            Write = 2
+        ],
+        COUNT OFFSET(8) NUMBITS(6) []
+    ],
     pub HSFS [
         FDONE OFFSET(0) NUMBITS(1) [],
         FCERR OFFSET(1) NUMBITS(1) [],
@@ -34,7 +42,7 @@ register_structs! {
     pub SpiRegs {
         (0x00 => pub bfpr: MmioReadOnly<u32>),
         (0x04 => pub hsfs: MmioReadWrite<u16, HSFS::Register>),
-        (0x06 => pub hsfc: MmioReadWrite<u16>),
+        (0x06 => pub hsfc: MmioReadWrite<u16, HSFC::Register>),
         (0x08 => pub faddr: MmioReadWrite<u32>),
         (0x0c => _reserved0),
         (0x10 => pub fdata: [MmioReadWrite<u32>; 16]),

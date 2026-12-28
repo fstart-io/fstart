@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 
 use crate::StageBinary;
 
+/// The FFS of a slot, next to RO's, if they differ.
+pub(crate) const SLOT_EXTENSION: &str = "slot";
+
 /// One FFS image step.
 pub(crate) struct FfsStep<'a> {
     pub ctx: &'a ImageContext<'a>,
@@ -156,11 +159,23 @@ impl FfsStep<'_> {
             .write(&image_path, image_bytes)
             .map_err(|e| format!("failed to write FFS image: {e}"))?;
 
+        let slot_bytes;
+        let slot_bytes = if self.image.slot_stages.is_empty() {
+            image_bytes
+        } else {
+            slot_bytes = self.slot_ffs(image_config, &root_config, &sign)?;
+            ctx.files
+                .write(&image_path.with_extension(SLOT_EXTENSION), &slot_bytes)?;
+            &slot_bytes
+        };
         if let Some((_, size)) = self.capsule {
-            if image_bytes.len() > size as usize {
-                return Err(format!("FFS image exceeds the {size}-byte update slot"));
+            if slot_bytes.len() > size as usize {
+                return Err(format!(
+                    "FFS image ({:#x} bytes) exceeds the {size:#x}-byte update slot",
+                    slot_bytes.len()
+                ));
             }
-            let mut slot = image_bytes.to_vec();
+            let mut slot = slot_bytes.to_vec();
             slot.resize(size as usize, fstart_ffs::slot_state::ERASED_BYTE);
             let path = image_path.with_extension("cap");
             ctx.files
@@ -239,8 +254,8 @@ impl FfsStep<'_> {
         let stages = match &config.stages {
             StageLayout::Monolithic(mono) if mono.external => return Ok(vec![]),
             StageLayout::Monolithic(mono) => {
-                let data = read(&ctx.stages[0])?;
                 let compression = self.image.stage_compression.unwrap_or(Compression::None);
+                let data = read(&ctx.stages[0])?;
                 return Ok(vec![file("stage", data, mono.load_addr, compression)]);
             }
             StageLayout::MultiStage(stages) => stages,
@@ -270,6 +285,51 @@ impl FfsStep<'_> {
             ro_files.push(file(&stage.name, data, stage.load_addr, compression));
         }
         Ok(ro_files)
+    }
+
+    /// The FFS of a slot whose stages RO's FFS does not have
+    /// ([`FfsAssembly::slot_stages`]): RO's files, and the stages.
+    fn slot_ffs(
+        &self,
+        mut config: FfsImageConfig,
+        root: &BootRootConfig,
+        sign: &impl Fn(&[u8]) -> Result<Signature, String>,
+    ) -> Result<Vec<u8>, String> {
+        let ctx = self.ctx;
+        let [InputRegion::Container { files, .. }] = config.regions.as_mut_slice() else {
+            return Err("the FFS of a slot has one region".into());
+        };
+        for name in self.image.slot_stages.iter().rev() {
+            let stage = (ctx.stages.iter())
+                .find(|stage| stage.name == *name)
+                .ok_or_else(|| format!("stage unit {name} was not built"))?;
+            files.insert(
+                0,
+                InputFile {
+                    name: name.clone(),
+                    file_type: FileType::StageCode,
+                    segments: vec![InputSegment {
+                        name: ".flat".into(),
+                        kind: SegmentKind::Code,
+                        data: ctx.files.read(&stage.run_path)?,
+                        mem_size: None,
+                        load_addr: stage.load_addr,
+                        compression: self.image.stage_compression.unwrap_or(Compression::None),
+                        flags: SegmentFlags::CODE,
+                    }],
+                },
+            );
+        }
+        let root = BootRootConfig {
+            image_family: root.image_family,
+            security_version: root.security_version,
+            fw_version: root.fw_version,
+            root_at_start: true,
+            bootstrap: (self.image.slot_stages.iter())
+                .map(|name| (name.clone(), fstart_ffs::root::BootstrapRole::Mainstage))
+                .collect(),
+        };
+        Ok(build_image_with_root_and_fixups(&config, &root, &[], |_| Ok(vec![]), sign)?.image)
     }
 
     /// Microcode, the board's data files and the SMM image.

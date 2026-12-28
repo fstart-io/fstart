@@ -13,12 +13,12 @@
 extern crate std;
 use super::{Host, bounded};
 use crate::HostOptions;
+use crate::layout::Region;
 use fstart_amdfw_format::efs::BiosDirectorySlot;
-use fstart_core::FirmwareImagePolicy;
 use fstart_core::board::{AmdMicrocodeConfig, MicrocodeConfig};
 use fstart_image_build::amd::blobs;
 use fstart_image_build::amd::halved_flash::{AmdHalvedFlashAssembly, FlashPlan, PackedHalf};
-use fstart_image_build::build_plan::{BootstrapRole, FfsAssembly, ImageOperation, ImageStep};
+use fstart_image_build::build_plan::{FfsAssembly, ImageOperation, ImageStep};
 use fstart_image_build::files::BLOBS_DIR;
 use fstart_image_build::plan::BuildSelection;
 use fstart_image_build::x86_flash::SlotLayoutKind;
@@ -55,29 +55,35 @@ impl Image {
         if self.halves.is_empty() {
             return Err(format!("{} lists no SP3 generation", host.name));
         }
-        let compose = self
-            .plan
-            .clone()
-            .with_slots(SlotLayoutKind::from_option(options.layout.as_deref())?)?;
+        let kind = SlotLayoutKind::from_option(options.layout.as_deref())?;
         // The PSP firmware is packed from the blob directory: `--blobs`,
-        // or the blobs fbuild extracts from a `--donor` image.
-        if options.blobs.is_none() {
-            let ffs = ffs(None, false).ok_or("the SP3 layout has an FFS")?;
-            return Ok(vec![ffs.into()]);
-        }
-        let (packed, microcode) = self.packed(selection, board_apcb)?;
-        let mut ffs = ffs(Some(microcode), false).ok_or("the SP3 layout has an FFS")?;
+        // or the blobs fbuild extracts from a `--donor` image. The layout
+        // does not depend on it.
+        let (packed, microcode) = match options.blobs {
+            Some(_) => {
+                let (packed, microcode) = self.packed(selection, board_apcb)?;
+                (Some(packed), Some(microcode))
+            }
+            None => (None, None),
+        };
+        let slotted = kind != SlotLayoutKind::Plain;
+        let mut ffs = ffs(microcode, slotted).ok_or("the SP3 layout has an FFS")?;
+        let compose = (self.plan.clone()).with_slots(kind, super::ro_size(&ffs))?;
         if let Some(slots) = compose.slots {
-            // The same FFS goes into RO's region and every slot.
-            let base = crate::sp3::layout::ROM3.base + u64::from(slots.ro_offset);
-            let size = compose.ffs_limit() - slots.ro_offset;
-            ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(base, size.into());
-            ffs.stage_compression = Some(crate::compression::STAGE);
-            ffs.bootstrap = vec![(super::STAGE_UNIT.into(), BootstrapRole::Mainstage)];
+            let ro = Region::new(
+                crate::sp3::layout::ROM3.base + u64::from(slots.ro_offset),
+                (compose.ffs_limit() - slots.ro_offset).into(),
+            );
+            super::with_slots(
+                &mut ffs,
+                &crate::sp3::layout::LAYOUT,
+                ro,
+                &[super::STAGE_UNIT],
+            );
         }
-        Ok(vec![
-            ffs.into(),
-            ImageStep::new(
+        let mut steps = vec![ffs.into()];
+        if let Some(packed) = packed {
+            steps.push(ImageStep::new(
                 "flash",
                 ImageOperation::AmdHalvedFlash(Box::new(AmdHalvedFlashAssembly {
                     ffs: ImageStep::FFS.into(),
@@ -85,8 +91,9 @@ impl Image {
                     stage_unit: super::STAGE_UNIT.into(),
                     compose,
                 })),
-            ),
-        ])
+            ));
+        }
+        Ok(steps)
     }
 
     /// The halves packed from the blob directory, as the plan names it

@@ -241,8 +241,8 @@ where
 {
     let mut config = config.clone();
     let (mut patched_inputs, trust_bytes) = trust::finalize_trust(&mut config, root_config)?;
-    if root_config.bootstrap.len() > 2 {
-        return Err("boot root supports at most two bootstrap stages".into());
+    if root_config.bootstrap.len() > crate::root::MAX_BOOTSTRAP {
+        return Err("boot root supports at most three bootstrap stages".into());
     }
     for (i, key) in config.keys.iter().enumerate() {
         if config.keys[..i]
@@ -255,7 +255,9 @@ where
     for (i, (name, role)) in root_config.bootstrap.iter().enumerate() {
         if root_config.bootstrap[..i]
             .iter()
-            .any(|(previous, previous_role)| previous == name || previous_role == role)
+            .any(|(previous, previous_role)| {
+                previous == name || (previous_role == role && *role != BootstrapRole::Mainstage)
+            })
         {
             return Err("duplicate bootstrap name or role".into());
         }
@@ -1022,7 +1024,7 @@ fn sign_root<F>(
 where
     F: Fn(&[u8]) -> Result<Signature, String>,
 {
-    let mut descriptors = [None; 2];
+    let mut descriptors = [None; crate::root::MAX_BOOTSTRAP];
     for (i, (name, role)) in config.bootstrap.iter().enumerate() {
         let count = manifest
             .regions

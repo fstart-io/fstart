@@ -139,6 +139,17 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .reject(REGION_RO_RECOVERY),
         ));
 
+        // A trial of slot B that nobody confirms: two tries, then slot A again.
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-trial{suffix}"), "halt")
+                .option("layout", "ro-a-b")
+                .damage(TargetSlot::B, SlotDamage::Trial)
+                .expect(REGION_SLOT_B)
+                .expect(READY)
+                .then_boot(REGION_SLOT_B)
+                .then_boot(REGION_SLOT_A),
+        ));
+
         // RO/A/B both slots damaged: continues in RO as recovery.
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-ro-recovery{suffix}"), "halt")

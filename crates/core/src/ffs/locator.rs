@@ -8,7 +8,7 @@ pub const LOCATOR_MAGIC: [u8; 8] = *b"FSTART01";
 pub const LOCATOR_VERSION: u32 = 7;
 pub const LOCATOR_SIZE: usize = 40;
 /// Bytes of the signed boot root a locator points at.
-pub const ROOT_SIZE: usize = 544;
+pub const ROOT_SIZE: usize = 704;
 
 /// Existing x86 pre-Rust offsets through `microcode_size` are retained. The last
 /// word locates the packed filesystem within a platform-owned media window.
@@ -166,7 +166,7 @@ mod tests {
         let valid = MediaLocator {
             image_offset: 0x21000,
             image_size: 0x80000,
-            root_offset: 0x7fde0,
+            root_offset: 0x80000 - ROOT_SIZE as u64,
             root_size: ROOT_SIZE as u64,
             microcode_offset: 0,
             microcode_size: 0,

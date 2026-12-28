@@ -6,7 +6,6 @@ extern crate alloc;
 
 use crate::silicon::hw::{PrimaryFch, msr, post};
 use crate::sp3::silicon::{self, Generation};
-use fstart_amdfw_format::anchor::FlashAnchor;
 use fstart_amdfw_format::directory::{BiosEntry, Levels, bios};
 use fstart_arch::x86::cpu::amd::msr::SYSCFG;
 use fstart_arch::x86::cpu::msr::MsrAccess;
@@ -18,11 +17,11 @@ use tock_registers::interfaces::Readable;
 
 use crate::layout::Region;
 use crate::memory;
-use crate::sp3::layout;
+use crate::slots;
+use crate::sp3::layout::{self, LAYOUT};
 
 pub(crate) mod handoff;
 pub(crate) mod options;
-pub(crate) mod slots;
 
 /// Halt after logging a failed step; the POST code of the step stays on
 /// port 80h.
@@ -68,24 +67,11 @@ pub(crate) struct Ctx<'a> {
     pub smm: Option<crate::smm::SmmConfig<crate::sp3::smm::Sp3>>,
 }
 
-/// The SP3 flash anchor patch site: FFS flash offset and size and the
-/// part size, filled by the image builder (`halved_flash::patch_reset_image`).
-#[repr(transparent)]
-struct AnchorSite(core::cell::UnsafeCell<FlashAnchor>);
-
-// SAFETY: only the image builder writes it; the reset image only reads.
-unsafe impl Sync for AnchorSite {}
-
-#[used]
-static FLASH_ANCHOR: AnchorSite =
-    AnchorSite(core::cell::UnsafeCell::new(FlashAnchor::placeholder()));
-
 /// Physical memory the identity map covers, read byte-wise.
 fn read_phys(address: u64, buf: &mut [u8]) {
     buf.iter_mut().zip(address..).for_each(|(b, a)| {
-        // SAFETY: flash windows (ROM2, ROM3), read-only device memory, or
-        // the reset image's own anchor, all identity-mapped by its page
-        // tables.
+        // SAFETY: flash windows (ROM2, ROM3), read-only device memory,
+        // identity-mapped by the reset image's page tables.
         *b = unsafe { fstart_core::mmio::read8(a as *const u8) }
     });
 }
@@ -101,16 +87,12 @@ fn flash_slice(address: u64, len: u32) -> &'static [u8] {
 pub(crate) struct Flash {
     /// The booted half (from its EFS).
     pub efs: &'static [u8],
-    /// The FFS in the CPU view, and its flash offset.
-    pub ffs: Region,
-    #[cfg(feature = "payload-uefi")]
-    pub ffs_offset: u32,
+    /// The FFS this boot runs from.
+    pub booted: slots::Booted,
     /// The size of the part.
     pub size: u32,
     /// The settings store, if a window shows it.
     pub nvram: Option<&'static [u8]>,
-    /// The signed root of the slot this boot runs from, if it runs from one.
-    pub slot_root: Option<[u8; fstart_core::ffs::ROOT_SIZE]>,
 }
 
 /// The SPI flash as this boot sees it (`fch::rom3`): the EFS view (the
@@ -123,12 +105,7 @@ pub(crate) fn flash(
     generation: Generation,
     timer: fstart_driver_amd::ccx::tsc::Tsc,
 ) -> Flash {
-    // Volatile, so the linked placeholder is not folded into the code.
-    let anchor = slots::anchor(|| {
-        let mut anchor = [0; core::mem::size_of::<FlashAnchor>()];
-        read_phys(FLASH_ANCHOR.0.get() as u64, &mut anchor);
-        FlashAnchor::parse(&anchor).or_halt("flash anchor")
-    });
+    let anchor = slots::anchor(&LAYOUT).unwrap_or_else(|what| fail(what));
     let page = rom3::rom_page(fch);
     let (offset, size) = (anchor.ffs_offset.get(), anchor.ffs_size.get());
     // ROM2 first: ROM3 is read only if the FFS is outside ROM2's page (the
@@ -171,32 +148,25 @@ pub(crate) fn flash(
         })
         .or_halt("EFS");
     let ffs = map.address(offset, size).or_halt("FFS window");
-    let mut ffs = Region::new(ffs, u64::from(size));
-    let mut offset = offset;
-    let mut slot_root = None;
-    if let Some(slots) = slots::Slots::of(&anchor) {
-        let region = slots::resolve(&slots, &anchor, page, timer, ffs);
-        if let Some(extent) = region
-            .rw_slot()
-            .and_then(|slot| slots.layout.extent(slot.as_slot()))
-        {
-            ffs = Region::new(region.ffs.base, region.ffs.size);
-            offset = slots.extent.offset + extent.offset;
-            slot_root = slots::root(&region);
-        }
-    }
-    fstart_log::info!("sp3: FFS at flash {:#x}+{:#x}", offset, ffs.size);
+    let ffs = Region::new(ffs, u64::from(size));
+    // ROM2 shows the slots if it shows the lower half.
+    let rom = (page == 0).then_some(layout::ROM2);
+    let codec = const { fstart_stage::boot::codec(LAYOUT.slot_compression()) };
+    let booted = slots::resolve("sp3", &anchor, &LAYOUT, rom, timer, ffs, codec)
+        .unwrap_or_else(|what| fail(what));
+    fstart_log::info!(
+        "sp3: FFS at flash {:#x}+{:#x}",
+        booted.ffs_offset,
+        booted.ffs.size
+    );
     let nvram = map
         .address(layout::NVRAM.offset, layout::NVRAM.size)
         .map(|address| flash_slice(address, layout::NVRAM.size));
     Flash {
         efs,
-        ffs,
-        #[cfg(feature = "payload-uefi")]
-        ffs_offset: offset,
+        booted,
         size: anchor.flash_size.get(),
         nvram,
-        slot_root,
     }
 }
 

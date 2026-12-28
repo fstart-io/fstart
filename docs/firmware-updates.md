@@ -4,6 +4,56 @@ Design for authenticated, power-fail-safe firmware updates in fstart using
 RO/RW slot selection, UEFI Capsule-on-Disk via CrabEFI, and optional TPM 2.0
 anti-rollback protection.
 
+## One mechanism for every x86-64 board
+
+Every x86-64 board, Intel, AMD or QEMU, boots RO/A/B the same way. The user
+picks `--option layout=plain`, `ro-a` or `ro-a-b`. The build refuses a layout
+that does not fit.
+
+```text
+RO starts -> slot::ro::resolve: scan the journal, authenticate, debit a trial
+          -> enter the slot's copy of the same first stage, or go on in RO
+          -> DRAM init (Intel), later stages and payload from that slot's FFS
+```
+
+### Shared, one copy each
+
+| What | Where |
+|---|---|
+| Where the state, A, B and RO are | `image_build::x86_flash::compute_slot_layout` |
+| The record of it RO reads | `fstart_core::ffs::slots::SlotGeometry` |
+| Journal, trials, authentication, fallback | `fstart_stage::slot`, entered through `slot::ro::resolve` |
+| The choice for a stage at the reset vector | `fstart_stage::slot::prolog::select` |
+| Entry: map in place, or copy to RAM and jump | `fstart_arch::x86::boot::prolog` |
+
+A chipset supplies its flash driver and which entry it uses. A board supplies
+facts: flash size, regions and addresses. No board has slot code, a slot binary
+or a feature.
+
+### Differences the hardware forces
+
+| Difference | Fact |
+|---|---|
+| Intel maps the slot, AMD copies it | Intel selects before DRAM exists, and cache-as-RAM is too small for the stage. The PSP starts x86 with DRAM up. |
+| The Intel body is linked at 5 GiB | Nothing is mapped there before DRAM init, and cache-as-RAM is within the 2 GiB a relative reference reaches. |
+| Intel keeps the slot's page tables in cache-as-RAM | A page walk must not read the flash while the journal is being programmed. |
+| Some stages in a slot are LZMA, others LZ4 | The flash of Bay Trail and Picasso boards is too small for LZ4. |
+
+### Updates come second
+
+Only q35 has updates today. On every other board a slot layout boots its slots
+and nothing more: no updater, and the flash is not locked.
+
+Decided on 2026-12-27: a signed capsule file on the ESP starts an update, without
+`OsIndications`. A plain full reset is then enough on every board. Resets that
+keep the RAM and the replay of variables are not part of the update path. An SMM
+writer is only an option for saving the OS's settings, on chips whose flash lock
+covers the settings store.
+
+S3 pinning and the trial watchdog, described below, are not implemented. The
+board's name sets the image family and the ESRT GUID: renaming a board breaks
+its updates.
+
 ## What runs today
 
 The reference target is `qemu-q35` with `--payload uefi`. Capsule updates
@@ -60,20 +110,50 @@ writer does not stop a guest from writing the device. Physical platform
 integration, verified flash protection, S3 pinning and browser update
 assembly are requirements below, not properties of the q35 tests.
 
-### AMD SP3 boards
+### Boards that boot from slots
 
-`--option layout=ro-a` or `ro-a-b` works for the SP3 boards too. It is tested
-on the Tyan S8030. The PSP starts RO's copy of the reset image. RO checks a
-slot, decodes the slot's stage in RAM, copies it over itself and enters it.
-Without a bootable slot RO goes on as the recovery firmware. All copies are the
-same image, linked at the same address.
+`fbuild checks` resolves `ro-a-b` for every x86-64 board, except the ones in
+`WITHOUT_SLOTS` (`tools/fbuild/src/checks.rs`). That is not a boot. Booted with
+this layout: slot A, B after damage to A, and RO with both damaged.
 
-- The flash may carry one CPU generation. A second one boots from the upper
-  half, which has no slots.
-- The TPM measures the reset image, which is RO's, and then the signed Root of
-  the slot that runs, both into PCR 0.
-- There is no updater yet: a slot layout only chooses between the slots, and
-  nothing locks the flash.
+| Board | Entry | Booted |
+|---|---|---|
+| `qemu-q35` | both | QEMU, in CI, also a trial that nobody confirms |
+| `intel-minnowmax` | in place, before DRAM init | hardware, 2026-12-28 |
+| `google-vilboz` | copy to RAM | hardware, 2026-12-28 |
+| `amd-ethanolx`, 2P Milan | copy to RAM | hardware, 2026-12-28, `halt` payload |
+| `tyan-s8030`, Rome | copy to RAM | hardware, with version 2 of the root; not since |
+| other AMD boards with the layout | copy to RAM | no |
+
+On AMD the PSP starts RO's copy of the reset image. RO decodes the slot's stage
+in RAM, copies it over itself and enters it.
+
+- A flash for SP3 may carry one CPU generation with slots. A second one boots
+  from the upper half, which has none.
+- With a discrete TPM, an AMD board measures the reset image, which is RO's, and
+  then the signed Root of the slot that runs, both into PCR 0. Intel boards
+  measure neither yet.
+
+### Adding a board or a chipset
+
+A board on a chipset that has slots writes nothing for them. MinnowMax and Vilboz
+have no line about slots.
+
+An Intel chipset sets these in its `IntelPlatform`:
+
+1. `SLOTS = true`. It needs long mode.
+2. `BOOTBLOCK_STACK` of at least 20 KiB. The build checks the depth. With the
+   prolog's 24 KiB this does not fit a cache-as-RAM of 32 KiB.
+3. `slot_flash`: a `FlashRegion` that reads and programs while the bootblock runs
+   from the same flash. Bay Trail's is `southbridge/spi/car.rs`.
+
+An AMD SoC sets `Layout::slots`: RAM to decode the stage in, two pages for the
+handoff and the copy routine, and how the stage is compressed. On Turin the PSP
+still reads the flash when x86 starts, and choosing a slot has to wait for it.
+Genoa and Siena do not wait: measure it on the first board of those families.
+
+Then remove the boards from `WITHOUT_SLOTS` and boot one from A, from B after
+damage to A, and with both damaged.
 
 ## Goals and Constraints
 
@@ -138,7 +218,7 @@ fstart already has the core primitives in `crates/core/src/ffs` and
 - `TrustBlock` (`crates/core/src/ffs/trust.rs`) in RO replaces coreboot's GBB:
   it holds `image_family`, `minimum_security_version`, and up to 4 ECDSA P-384
   `VerificationKey`s.
-- `Root` (`crates/ffs/src/root.rs`, 544 bytes, `FSTARTBR`) replaces coreboot's
+- `Root` (`crates/ffs/src/root.rs`, 704 bytes, `FSTARTBR`) replaces coreboot's
   `VBLOCK` + CBFS metadata hash: it is ECDSA P-384-signed and pins
   `security_version`, `image_family`, `key_id`, `BootstrapDescriptor`s, and
   `DirectoryRef` (SHA-256 of the `FSMZ` directory).
@@ -155,7 +235,10 @@ The slot flow is shared. A platform supplies:
 
 Selection, authentication, the journal, trials and fallback are in
 `fstart_stage::slot`, and the update writer is `fstart_payload::SlotFlash`.
-A platform must not have its own copy of either.
+A platform must not have its own copy of either. `slot::ro::resolve` is the
+whole choice between RO and a slot. The arch crate enters the slot with
+`load_and_jump` (copy to RAM) or `map_and_jump` (in place). AMD SoCs use
+`fstart_platform_amd::slots` for all of it.
 
 The current q35 implementation selects a bounded slot-relative view and
 passes `ActiveSlotHandoff` to the verified stage. The prolog either loads the
@@ -171,8 +254,8 @@ the RO-produced blocks that a fielded RO image can carry.
 
 | Block | Location | Magic / version | Written by | Read by |
 |---|---|---|---|---|
-| `PrologConfig` | `crates/core/src/prolog.rs` | `b"FSTPROLG"`, `PROLOG_CONFIG_VERSION` (`1`) | Image assembly into RO `.prolog.config` | RO prolog assembly, RO body, and every RW slot body |
-| `ActiveSlotHandoff` | `crates/stage/src/slot/mod.rs` | `b"FSSH"`, `HANDOFF_VERSION` (`1`) | RO selector into reserved handoff RAM | Selected RW slot body and downstream stages |
+| `PrologConfig` | `crates/core/src/prolog.rs` | `b"FSTPROLG"`, `PROLOG_CONFIG_VERSION` (`2`) | Image assembly into RO `.prolog.config` | RO prolog assembly, RO body, and every RW slot body |
+| `ActiveSlotHandoff` | `crates/stage/src/slot/mod.rs` | `b"FSSH"`, `HANDOFF_VERSION` (`2`) | RO selector into reserved handoff RAM | Selected RW slot body and downstream stages |
 
 Breaking either layout in place bricks field updates from older RO builds. To
 evolve either block, consume zeroed reserved bytes in a backward-compatible way
@@ -320,7 +403,7 @@ Reserve **two 4 KiB erase-aligned NOR flash sectors** (`SLOT_STATE_0` and
        boot the fallback.
    - **`Installing` / `Recovery`**: boot RO recovery (RO/A) or `fallback_slot`
      (RO/A/B, since the previous slot is untouched).
-6. Authenticate the selected slot's 544-byte `Root` against `TrustBlock` and
+6. Authenticate the selected slot's 704-byte `Root` against `TrustBlock` and
    `effective_floor`, stream-verify the pre-RAM `BootstrapDescriptor` into the
    fixed CAR/SRAM load address (never loading the full directory or whole slot
    into CAR), and hand off slot bounds + authenticated `Root` digest to RW.
@@ -392,8 +475,8 @@ CrabEFI handles CoD scanning, FMP parsing, ESRT and result variables.
 3. **Hardware SPI lockdown (normal boots and post-failure):**
    - Before CrabEFI dispatches **any** third-party EFI image, option ROM, or
      boot manager (not at `ExitBootServices`), fstart locks SPI flash in
-     hardware (`PR0..PR4` + `FLOCKDN` on Intel, `RomProtect` on AMD) covering
-     RO, `SLOT_STATE_{0,1}`, `RW_A`, and `RW_B`, and reads back the lock bits.
+     hardware (`PR0..PR4` + `FLOCKDN` on Intel, `RomProtect` on
+     AMD) covering RO, `SLOT_STATE_{0,1}`, `RW_A`, and `RW_B`, and checks it.
    - **No-SMM variable store trade-off:** without SMM, if the EFI variable
      store remains unlocked at runtime, the OS can write directly to it over
      SPI (including Secure Boot keys). Locking the variable store too and

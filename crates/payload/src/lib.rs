@@ -508,12 +508,12 @@ pub fn boot(handoff: Handoff<'_>) -> ! {
 /// the journal and trials are the same everywhere.
 #[cfg(feature = "crabefi")]
 pub struct SlotFlash<F, L> {
-    /// The flash from offset 0, as RO's slot layout counts.
+    /// The flash from the slots' state on, as the slot layout counts.
     pub flash: F,
-    /// Where the protected RO image starts.
+    /// The bytes from there to the protected RO image.
     pub capacity: u32,
-    /// The contract RO selected this boot with.
-    pub stage: fstart_stage::slot::ro::StageContract,
+    /// The stages RO selected this boot with.
+    pub stages: fstart_stage::slot::ro::SlotContract,
     /// End firmware writes before external code runs. An error stops the boot.
     pub lock: L,
 }
@@ -539,7 +539,7 @@ where
                 self.capacity,
                 context,
                 trust,
-                self.stage,
+                self.stages,
                 self.lock,
             )
             .ok()

@@ -27,8 +27,6 @@ pub mod compression {
     use fstart_core::Compression;
     /// The payload's files, loaded by the stage.
     pub const PAYLOAD: Compression = Compression::Lz4;
-    /// The stage in a slot, loaded by RO.
-    pub const STAGE: Compression = Compression::Lz4;
 }
 
 /// The boot flow, for every SoC.
@@ -62,6 +60,9 @@ pub mod rs;
 pub mod siena;
 /// The silicon steps' context, for the SoCs on the DF planner.
 pub mod silicon;
+/// A flash with slots: which one boots, and their updates.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) mod slots;
 /// The SMBIOS tables, for every SoC.
 pub mod smbios;
 /// SMM for every SoC: the SMRAM configuration, the FCH as the SMI owner
@@ -111,7 +112,7 @@ pub struct HostOptions {
     /// (`0x60/1`, `0x68/9`) slots from scratch (`--option vendor-apcb=true`).
     #[serde(deserialize_with = "deserialize_bool_or_str")]
     pub vendor_apcb: bool,
-    /// Flash layout of an SP3 board: `plain` (default), `ro-a` or `ro-a-b`.
+    /// Flash layout: `plain` (default), `ro-a` or `ro-a-b`.
     pub layout: Option<String>,
     #[serde(flatten)]
     pub x86_linux: fstart_image_build::plan::X86LinuxOptions,

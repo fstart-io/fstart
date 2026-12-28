@@ -197,6 +197,31 @@ pub enum SlotLayout {
 }
 
 impl SlotLayout {
+    /// `count` slots of `size` bytes after the state sectors, which start at
+    /// `state`. `None` if there is no such layout.
+    pub fn contiguous(state: u32, count: u32, size: u32) -> Option<Self> {
+        let state_sector_1 = state.checked_add(SECTOR_SIZE as u32)?;
+        let offset = state_sector_1.checked_add(SECTOR_SIZE as u32)?;
+        let slot_a = SlotExtent { offset, size };
+        match count {
+            1 => Some(Self::RoA {
+                state_sector_0: state,
+                state_sector_1,
+                slot_a,
+            }),
+            2 => Some(Self::RoAB {
+                state_sector_0: state,
+                state_sector_1,
+                slot_a,
+                slot_b: SlotExtent {
+                    offset: slot_a.end()?,
+                    size,
+                },
+            }),
+            _ => None,
+        }
+    }
+
     pub const fn state_sectors(&self) -> (u32, u32) {
         match *self {
             Self::RoA {
@@ -270,75 +295,19 @@ impl SlotLayout {
         Ok(())
     }
 
-    /// Encode an optional slot layout into a [`fstart_core::prolog::PrologConfig`]'s
-    /// wire fields (`None` zeroes all seven slot fields for a plain image).
-    pub fn encode_into_prolog(
-        layout: Option<Self>,
-        prolog: &mut fstart_core::prolog::PrologConfig,
-    ) {
-        let (slot_count, s0, s1, slot_a, slot_b) = match layout {
-            None => (
-                0u32,
-                0u32,
-                0u32,
-                SlotExtent { offset: 0, size: 0 },
-                SlotExtent { offset: 0, size: 0 },
-            ),
-            Some(Self::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-            }) => (
-                1u32,
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                SlotExtent { offset: 0, size: 0 },
-            ),
-            Some(Self::RoAB {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                slot_b,
-            }) => (2u32, state_sector_0, state_sector_1, slot_a, slot_b),
-        };
-        prolog.slot_count = U32::new(slot_count);
-        prolog.state_sector_0 = U32::new(s0);
-        prolog.state_sector_1 = U32::new(s1);
-        prolog.slot_a_offset = U32::new(slot_a.offset);
-        prolog.slot_a_size = U32::new(slot_a.size);
-        prolog.slot_b_offset = U32::new(slot_b.offset);
-        prolog.slot_b_size = U32::new(slot_b.size);
+    /// The slots of a flash, counted from their state. `None` if it is plain.
+    pub fn of(slots: &fstart_core::ffs::slots::SlotGeometry) -> Option<Self> {
+        Self::contiguous(0, slots.count.get(), slots.size.get())
     }
 
-    /// Decode the RO-owned slot layout carried in a [`fstart_core::prolog::PrologConfig`],
-    /// returning `None` for a plain (non-slot) image or a malformed encoding.
-    #[must_use]
-    pub const fn from_prolog(prolog: &fstart_core::prolog::PrologConfig) -> Option<Self> {
-        let state_sector_0 = prolog.state_sector_0.get();
-        let state_sector_1 = prolog.state_sector_1.get();
-        let slot_a = SlotExtent {
-            offset: prolog.slot_a_offset.get(),
-            size: prolog.slot_a_size.get(),
-        };
-        let slot_b = SlotExtent {
-            offset: prolog.slot_b_offset.get(),
-            size: prolog.slot_b_size.get(),
-        };
-        match prolog.slot_count.get() {
-            1 if slot_a.size != 0 && slot_b.offset == 0 && slot_b.size == 0 => Some(Self::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-            }),
-            2 if slot_a.size != 0 && slot_b.size == slot_a.size => Some(Self::RoAB {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                slot_b,
-            }),
-            _ => None,
-        }
+    /// What [`Self::of`] reads back, for a layout of [`Self::contiguous`]
+    /// slots with its offsets in an image at `origin` of the flash part.
+    pub fn geometry(&self, origin: u32) -> fstart_core::ffs::slots::SlotGeometry {
+        fstart_core::ffs::slots::SlotGeometry::new(
+            if self.is_ab() { 2 } else { 1 },
+            origin + self.state_sectors().0,
+            self.extent(Slot::A).map_or(0, |slot| slot.size),
+        )
     }
 }
 
@@ -1640,6 +1609,25 @@ mod tests {
     }
 
     #[test]
+    fn contiguous_slots_follow_the_state_or_do_not_exist() {
+        let slots = SlotLayout::contiguous(0x4_0000, 2, 0x3000).unwrap();
+        assert_eq!(slots.state_sectors(), (0x4_0000, 0x4_1000));
+        assert_eq!(slots.extent(Slot::A).unwrap().offset, 0x4_2000);
+        assert_eq!(slots.extent(Slot::B).unwrap().offset, 0x4_5000);
+        assert_eq!(slots.validate(0x4_8000), Ok(()));
+        let one = SlotLayout::contiguous(0x4_0000, 1, 0x3000).unwrap();
+        assert!(!one.is_ab() && one.extent(Slot::A) == slots.extent(Slot::A));
+        for (state, count, size) in [
+            (0, 0, 0x3000),
+            (0, 3, 0x3000),
+            (0xffff_f000, 1, 0x3000),
+            (0, 2, 0xffff_f000),
+        ] {
+            assert_eq!(SlotLayout::contiguous(state, count, size), None);
+        }
+    }
+
+    #[test]
     fn layout_validation_rejects_overlap_unaligned_and_mismatched_sizes() {
         let good = SlotLayout::RoAB {
             state_sector_0: 0x0000,
@@ -1698,54 +1686,25 @@ mod tests {
     }
 
     #[test]
-    fn prolog_slot_layout_round_trips_plain_ro_a_and_ro_ab() {
-        use fstart_core::prolog::{PROLOG_CONFIG_MAGIC, PROLOG_CONFIG_VERSION, PrologConfig};
-        let mut prolog = PrologConfig {
-            magic: PROLOG_CONFIG_MAGIC,
-            version: U32::new(PROLOG_CONFIG_VERSION),
-            reserved: U32::new(0),
-            region_base: U64::new(0xffd0_0000),
-            region_size: U64::new(0x002f_8000),
-            body_offset: U64::new(0x1000),
-            body_size: U64::new(0x2_0000),
-            body_entry: U64::new(0x0100_0000),
-            tables_base: U64::new(0x00fe_0000),
-            flash_base: U64::new(0xff80_0000),
-            flash_size: U64::new(0x0080_0000),
-            slot_count: U32::new(0),
-            state_sector_0: U32::new(0),
-            state_sector_1: U32::new(0),
-            slot_a_offset: U32::new(0),
-            slot_a_size: U32::new(0),
-            slot_b_offset: U32::new(0),
-            slot_b_size: U32::new(0),
-            prolog_ram_size: U32::new(0x1_0000),
-        };
-        let ro_a = SlotLayout::RoA {
-            state_sector_0: 0,
-            state_sector_1: 0x1000,
-            slot_a: SlotExtent {
-                offset: 0x2000,
-                size: 0x20_0000,
-            },
-        };
-        let ro_ab = SlotLayout::RoAB {
-            state_sector_0: 0,
-            state_sector_1: 0x1000,
-            slot_a: SlotExtent {
-                offset: 0x2000,
-                size: 0x20_0000,
-            },
-            slot_b: SlotExtent {
-                offset: 0x20_2000,
-                size: 0x20_0000,
-            },
-        };
-        for expected in [None, Some(ro_a), Some(ro_ab)] {
-            SlotLayout::encode_into_prolog(expected, &mut prolog);
-            assert!(prolog.is_valid());
-            assert_eq!(SlotLayout::from_prolog(&prolog), expected);
+    fn a_layout_in_an_image_reads_back_from_its_geometry() {
+        let (state, origin) = (0x4_0000, 0x100_0000);
+        for count in [1, 2] {
+            let image = SlotLayout::contiguous(state, count, 0x3000).unwrap();
+            let geometry = image.geometry(origin);
+            assert_eq!(geometry.state.get(), origin + state);
+            let end = image
+                .extent(Slot::B)
+                .or(image.extent(Slot::A))
+                .unwrap()
+                .end();
+            assert!(geometry.is_valid(origin + end.unwrap()));
+            assert!(!geometry.is_valid(origin + end.unwrap() - 1));
+            assert_eq!(
+                SlotLayout::of(&geometry),
+                SlotLayout::contiguous(0, count, 0x3000)
+            );
         }
+        assert_eq!(SlotLayout::of(&Default::default()), None);
     }
 
     #[test]

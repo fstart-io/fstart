@@ -257,11 +257,26 @@ impl Runner {
         };
         let command = crate::qemu::command(&built.recipe, &image, &built.external, &launch);
         let outcome = match command {
-            Ok(command) => {
+            Ok(mut command) => {
                 let program = command.get_program().to_os_string();
                 let deadline = test.timeout.map_or(self.boot_timeout, Duration::from_secs);
-                supervise(command, log, deadline, Some((&test.expect, self.quiet)))
-                    .map_err(|e| crate::qemu::launch_error(&program, &e))
+                let mut boot = |log: &Path, expect: &[String]| {
+                    supervise(&mut command, log, deadline, Some((expect, self.quiet)))
+                        .map_err(|e| crate::qemu::launch_error(&program, &e))
+                };
+                let first = boot(log, &test.expect);
+                // The same command, so the same flash file.
+                for (index, line) in test.next_boots.iter().enumerate() {
+                    let log = log.with_extension(format!("boot{}.log", index + 2));
+                    let booted = boot(&log, core::slice::from_ref(line));
+                    let output = fs::read(&log).unwrap_or_default();
+                    if booted.is_err() || !String::from_utf8_lossy(&output).contains(line.as_str())
+                    {
+                        cleanup_temp_flash(temp_flash.as_deref());
+                        return fail_with_log(&format!("missing {line:?} in a later boot"), &log);
+                    }
+                }
+                first
             }
             Err(e) => {
                 cleanup_temp_flash(temp_flash.as_deref());
@@ -465,7 +480,7 @@ const POLL: Duration = Duration::from_millis(100);
 /// passes, or, given `(expect, quiet)`, every `expect` line is in the log and
 /// it has not grown for `quiet`.
 fn supervise(
-    mut command: Command,
+    command: &mut Command,
     log: &Path,
     deadline: Duration,
     done: Option<(&[String], Duration)>,

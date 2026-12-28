@@ -368,21 +368,21 @@ impl Board {
             trust,
             ro_security_version: 1,
             policy: RoPolicy {
-                flash_capacity: FLASH_SIZE as u32,
                 provisioned: true,
                 tpm: TpmFloorPolicy::OptionalHeader {
                     provision: true,
                     halt_on_removal: true,
                 },
                 rollback_nv_index: NV_INDEX,
-                stage: StageContract {
+                stages: SlotContract::single(StageContract {
+                    role: BootstrapRole::Mainstage,
                     load_addr: WINDOW.start,
                     capacity: WINDOW.size,
                     start: StageStart::Loaded {
                         compression: fstart_core::Compression::None,
                         workspace: WINDOW.size,
                     },
-                },
+                }),
                 ro_below_floor: RoBelowFloorPolicy::default(),
             },
         }
@@ -594,10 +594,7 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
             continue;
         }
 
-        let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
-            .unwrap();
+        let mut ctx = boot.handoff(LAYOUT).trial_confirm().unwrap();
         // The broken image crashes before RW confirms its trial.
         if ctx.trial_active && boot.root_digest == broken.2 {
             continue;
@@ -648,10 +645,7 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
         if board.flash.dead {
             continue;
         }
-        let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
-            .unwrap();
+        let mut ctx = boot.handoff(LAYOUT).trial_confirm().unwrap();
         if confirm_trial_and_sync(&mut board.flash, &mut ctx).is_err() {
             assert!(board.flash.dead);
         }
@@ -726,19 +720,13 @@ fn late_tpm_enrollment_uses_lowest_authentic_slot_floor() {
     let mut board = Board::factory(&key, &v1, &v1_digest, 0);
     let boot1 = expect_rw(board.ro_with_tpm(false).expect("boot1 without TPM"));
     assert!(!boot1.tpm_present);
-    let ctx1 = boot1
-        .handoff(LAYOUT)
-        .trial_confirm(boot1.tpm_present, boot1.tpm_floor)
-        .unwrap();
+    let ctx1 = boot1.handoff(LAYOUT).trial_confirm().unwrap();
     assert!(board.install(&ctx1, &v2, &v2_digest, v2_meta).unwrap());
 
     board.reboot();
     let boot2 = expect_rw(board.ro_with_tpm(false).expect("trial boot without TPM"));
     assert_eq!(boot2.slot, RwSlot::B);
-    let mut ctx2 = boot2
-        .handoff(LAYOUT)
-        .trial_confirm(boot2.tpm_present, boot2.tpm_floor)
-        .unwrap();
+    let mut ctx2 = boot2.handoff(LAYOUT).trial_confirm().unwrap();
     confirm_trial_and_sync(&mut board.flash, &mut ctx2).unwrap();
 
     let rec_before = board.record().unwrap();
@@ -856,7 +844,7 @@ fn both_slots_corrupt_boots_ro_without_advancing_tpm_floor() {
     let handoff = ro.handoff(LAYOUT);
     assert_eq!(handoff.slot(), Some(Slot::Recovery));
     assert!(handoff.is_recovery());
-    let mut ctx = handoff.trial_confirm(ro.tpm_present, ro.tpm_floor).unwrap();
+    let mut ctx = handoff.trial_confirm().unwrap();
     assert!(!ctx.trial_active);
     assert!(!confirm_trial_and_sync(&mut board.flash, &mut ctx).unwrap());
 
@@ -901,7 +889,6 @@ fn ro_a_corrupt_slot_a_boots_ro() {
     let mut board = Board::factory(&key, &v1, &v1_digest, 1);
     board.layout = RO_A_LAYOUT;
     board.flash.data.truncate(0x6000);
-    board.policy.flash_capacity = 0x6000;
     let init =
         SlotStateRecord::initial(Slot::A, Slot::Recovery, 1, 1, &v1_digest).with_tpm_enrolled(true);
     board.flash.data[0..SECTOR_SIZE].fill(ERASED_BYTE);
@@ -969,7 +956,6 @@ fn failed_journal_write_before_trial_debit_boots_ro_without_booting_trial() {
     let mut board = Board::factory(&key, &v1, &v1_digest, 1);
     board.layout = RO_A_LAYOUT;
     board.flash.data.truncate(0x6000);
-    board.policy.flash_capacity = 0x6000;
 
     let trial = SlotStateRecord::initial(Slot::A, Slot::Recovery, 1, 1, &v1_digest)
         .with_tpm_enrolled(true)
@@ -1104,7 +1090,7 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
     let recover = |board: &mut Board| {
         let ro = expect_ro(board.ro_with_tpm(false).unwrap());
         assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
-        ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap()
+        ro.handoff(RO_A_LAYOUT).trial_confirm().unwrap()
     };
     let run = |cut| {
         let mut board = Board::factory(&key, &candidate, &digest, 0);
@@ -1128,7 +1114,7 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
             board.flash.data[damage] ^= 1;
             board.reboot();
             let ro = expect_ro(board.ro_with_tpm(false).unwrap());
-            let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap();
+            let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm().unwrap();
             assert!(board.install(&ctx, &candidate, &digest, GOALS[0]).unwrap());
             board.reboot();
             assert!(expect_rw(board.ro_with_tpm(false).unwrap()).trial_active);
@@ -1173,7 +1159,7 @@ fn repair_gets_past_a_trial_ro_could_not_retire() {
         let ro = expect_ro(board.ro_with_tpm(false).unwrap());
         assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
         assert_eq!(board.record().unwrap().phase, Phase::Trial);
-        let ctx = ro.handoff(layout).trial_confirm(false, 0).unwrap();
+        let ctx = ro.handoff(layout).trial_confirm().unwrap();
         assert!(
             board
                 .install(&ctx, &candidate, &candidate_digest, GOALS[0])
@@ -1182,4 +1168,103 @@ fn repair_gets_past_a_trial_ro_could_not_retire() {
         board.reboot();
         assert!(expect_rw(board.ro_with_tpm(false).unwrap()).trial_active);
     }
+}
+
+const BASE: u64 = 0xff80_0000;
+const RO_FFS: Range = Range::new(0xfff0_0000, 0x8_0000);
+
+/// [`resolve`] on `board`'s flash. A slot that is entered leaves its handoff
+/// in `entered`, and the error "left".
+fn resolve_on(
+    board: &Board,
+    handoff: Option<ActiveSlotHandoff>,
+    trusted: bool,
+    opens: bool,
+    entered: &mut Option<ActiveSlotHandoff>,
+) -> Result<BootRegion, &'static str> {
+    let media = Media(board.flash.data.clone());
+    let flash = FaultFlash {
+        data: board.flash.data.clone(),
+        ops: 0,
+        cut: None,
+        dead: false,
+    };
+    let layout = board.layout;
+    resolve(
+        "test ro",
+        &SlotView {
+            layout,
+            media: &media,
+            base: BASE,
+            ro_ffs: RO_FFS,
+        },
+        handoff,
+        trusted.then_some(&board.trust),
+        &RoPolicy::without_tpm(board.policy.stages),
+        || opens.then_some(flash).ok_or("flash"),
+        None::<&mut MockTpm>,
+        &mut verify_stored_stage,
+        |rw| {
+            *entered = Some(rw.handoff(layout));
+            Err("left")
+        },
+    )
+}
+
+#[test]
+fn resolve_enters_a_slot_whose_stage_takes_only_its_own_handoff() {
+    let key = ro_key();
+    let (v1, v1_digest) = slot_image(&key, V1);
+    let mut board = Board::factory(&key, &v1, &v1_digest, 1);
+    let mut entered = None;
+    let left = resolve_on(&board, None, true, true, &mut entered);
+    assert_eq!(left, Err("left"));
+    let handoff = entered.take().expect("a slot was entered");
+    assert_eq!(handoff.root_digest, v1_digest);
+
+    // The stage of the slot neither opens the flash nor enters anything.
+    let region = resolve_on(&board, Some(handoff), false, false, &mut entered).unwrap();
+    let slot = LAYOUT.extent(Slot::A).unwrap();
+    assert_eq!(region.rw_slot(), Some(RwSlot::A));
+    assert_eq!(region.ffs.base, BASE + u64::from(slot.offset));
+    assert_eq!(region.ffs.size, u64::from(slot.size));
+
+    // A slot whose root RO did not check is refused.
+    board.flash.data[slot.offset as usize + 100] ^= 1;
+    let changed = resolve_on(&board, Some(handoff), true, true, &mut entered);
+    assert_eq!(changed, Err("slot root is not the one RO checked"));
+
+    // One of another layout is refused, and RO does not run instead.
+    board.layout = RO_A_LAYOUT;
+    let refused = resolve_on(&board, Some(handoff), true, true, &mut entered);
+    assert_eq!(refused, Err("slot handoff"));
+    assert_eq!(entered, None);
+}
+
+#[test]
+fn resolve_goes_on_in_ro_only_as_recovery() {
+    let key = ro_key();
+    let (v1, v1_digest) = slot_image(&key, V1);
+    let mut board = Board::factory(&key, &v1, &v1_digest, 1);
+    let mut entered = None;
+    let no_trust = resolve_on(&board, None, false, true, &mut entered);
+    assert_eq!(no_trust, Err("trust policy"));
+    let no_flash = resolve_on(&board, None, true, false, &mut entered).unwrap();
+    assert_eq!(no_flash.ffs, RO_FFS);
+    assert_eq!(
+        no_flash.recovery_reason(),
+        Some(RecoveryReason::JournalReadError)
+    );
+
+    for slot in [Slot::A, Slot::B] {
+        let root = LAYOUT.extent(slot).unwrap().offset as usize;
+        board.flash.data[root] ^= 0xff;
+    }
+    let region = resolve_on(&board, None, true, true, &mut entered).unwrap();
+    assert_eq!(region.ffs, RO_FFS);
+    assert_eq!(
+        region.recovery_reason(),
+        Some(RecoveryReason::NoValidRwSlot)
+    );
+    assert_eq!(entered, None);
 }

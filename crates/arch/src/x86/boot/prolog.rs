@@ -12,7 +12,8 @@
 
 pub use fstart_core::prolog::{
     HANDOFF_OFFSET, HANDOFF_SIZE, PROLOG_CONFIG_SIZE, PROLOG_CONFIG_VERSION, PROLOG_RAM_MIN_SIZE,
-    PROLOG_TABLES_SIZE, PrologConfig, SLOT_ALIAS_TABLES_OFFSET, SLOT_ALIAS_TABLES_SIZE,
+    PROLOG_TABLES_SIZE, PrologConfig, ROM_TABLES_TOP_OFFSET, SLOT_ALIAS_TABLES_OFFSET,
+    SLOT_ALIAS_TABLES_SIZE,
 };
 
 #[cfg(target_os = "none")]
@@ -263,6 +264,69 @@ core::arch::global_asm!(
     options(att_syntax),
 );
 
+// Prolog of a cache-as-RAM stage: page tables linked into the prolog, so that
+// RO needs no RAM for them. Image assembly fills `_prolog_alias_pt` in with
+// the flash address of RO's body, which the FFS builder decides. Accessed and
+// Dirty are preset: the CPU's locked write of them never completes in flash.
+#[cfg(target_os = "none")]
+core::arch::global_asm!(
+    ".section .prolog.text.rom_alias, \"ax\"",
+    ".code32",
+    ".global _setup_rom_alias_entry",
+    "_setup_rom_alias_entry:",
+    // CR0.WP, so the read-only alias PTEs also hold for ring 0.
+    "movl %cr0, %eax",
+    "orl $0x10000, %eax",
+    "movl %eax, %cr0",
+    "movl $_prolog_tables, %edi",
+    "jmp _prolog_enter_long_mode",
+    ".section .prolog.tables, \"a\"",
+    ".balign 4096",
+    ".global _prolog_tables",
+    "_prolog_tables:",
+    ".quad .Lprolog_pdpt + 0x027",
+    ".zero 4096 - 8",
+    ".Lprolog_pdpt:",
+    ".quad .Lprolog_pd + 0x027",
+    ".quad .Lprolog_pd + 0x1000 + 0x027",
+    ".quad .Lprolog_pd + 0x2000 + 0x027",
+    ".quad .Lprolog_pd + 0x3000 + 0x027",
+    ".quad 0",
+    ".quad .Lprolog_alias_pd + 0x027",
+    ".zero 4096 - 48",
+    ".Lprolog_pd:",
+    ".set .Lprolog_addr, 0",
+    ".rept 2048",
+    ".quad .Lprolog_addr + 0x0e7",
+    ".set .Lprolog_addr, .Lprolog_addr + 0x200000",
+    ".endr",
+    ".Lprolog_alias_pd:",
+    ".quad _prolog_alias_pt + 0x027",
+    ".zero 4096 - 8",
+    ".global _prolog_alias_pt",
+    "_prolog_alias_pt:",
+    ".zero 4096",
+    options(att_syntax),
+);
+// The PDPT entry above: 5 GiB.
+const _: () = assert!(fstart_core::prolog::CAR_ALIAS == 5 << 30);
+
+// Leave a body at an alias for code in DRAM: runs from a copy in DRAM, since
+// the prolog in flash may be another release's.
+// ABI: extern "C" fn(entry: u64, new_cr3: u64) -> !
+#[cfg(target_os = "none")]
+core::arch::global_asm!(
+    ".section .text._leave_alias, \"ax\"",
+    ".code64",
+    ".global _leave_alias",
+    "_leave_alias:",
+    "movq %rsi, %cr3",
+    "jmp *%rdi",
+    ".global _leave_alias_end",
+    "_leave_alias_end:",
+    options(att_syntax),
+);
+
 // Identity-mapped 64-bit trampoline in PROLOG (outside the DRAM body):
 // copies `len` bytes from `src_phys` to `dst_entry`, then jumps to
 // `dst_entry` with `handoff_ptr` in `%rdi`.
@@ -272,6 +336,7 @@ core::arch::global_asm!(
     ".section .prolog.text.load_jump_trampoline, \"ax\"",
     ".code64",
     ".global _load_and_jump_trampoline",
+    ".type _load_and_jump_trampoline, @function",
     "_load_and_jump_trampoline:",
     "movq %rdi, %r8",
     "movq %rcx, %r9",
@@ -282,6 +347,10 @@ core::arch::global_asm!(
     "jmp *%r8",
     ".global _load_and_jump_trampoline_end",
     "_load_and_jump_trampoline_end:",
+    ".size _load_and_jump_trampoline, . - _load_and_jump_trampoline",
+    ".section .stack_sizes, \"o\", @progbits, .prolog.text.load_jump_trampoline",
+    ".quad _load_and_jump_trampoline",
+    ".uleb128 0",
     options(att_syntax),
 );
 
@@ -293,6 +362,8 @@ core::arch::global_asm!(
     ".section .prolog.text.xip_alias_trampoline, \"ax\"",
     ".code64",
     ".global _xip_alias_switch_and_jump",
+    // The stack audit needs a function symbol and its frame.
+    ".type _xip_alias_switch_and_jump, @function",
     "_xip_alias_switch_and_jump:",
     "movq %rdi, %rcx",
     "movq %rsi, %rdi",
@@ -301,6 +372,10 @@ core::arch::global_asm!(
     "movq %rax, %cr0",
     "movq %rdx, %cr3",
     "jmp *%rcx",
+    ".size _xip_alias_switch_and_jump, . - _xip_alias_switch_and_jump",
+    ".section .stack_sizes, \"o\", @progbits, .prolog.text.xip_alias_trampoline",
+    ".quad _xip_alias_switch_and_jump",
+    ".uleb128 0",
     options(att_syntax),
 );
 
@@ -354,16 +429,97 @@ pub unsafe fn load_and_jump_from(
     }
 }
 
-/// Switch `CR3` to `new_cr3` with `CR0.WP` latched via the identity-mapped
-/// prolog trampoline and jump to `entry` with `handoff_ptr` in `%rdi`.
+/// Map `len` bytes of flash at `phys` read-only at the alias `config` names, and
+/// jump to the body there with `handoff_ptr` in `%rdi`, `CR0.WP` latched and
+/// through the identity-mapped prolog trampoline. Returns only the error if it
+/// cannot be mapped.
 ///
 /// # Safety
-/// The trampoline must be linked in identity-mapped memory that remains mapped
-/// in both the current and `new_cr3` page tables. `entry` must be mapped by
-/// `new_cr3`, and `handoff_ptr` must be 0 or point to memory outside the
-/// target body's BSS and stack.
-#[cfg(target_os = "none")]
-pub unsafe fn xip_alias_switch_and_jump(entry: u64, handoff_ptr: u64, new_cr3: u64) -> ! {
-    // SAFETY: caller upholds trampoline, page-table, and target body invariants.
-    unsafe { _xip_alias_switch_and_jump(entry, handoff_ptr, new_cr3) }
+/// RO's own prolog and `config`. The live page tables map the low 4 GiB and
+/// this prolog in them, and apart from RO's in flash they are not the slot's
+/// tables in the prolog RAM of `config`, which is reserved and identity-mapped.
+/// `phys` must point to a valid 64-bit body of `len` bytes linked at the alias.
+/// `handoff_ptr` must be 0 or point to memory outside the body's BSS and stack.
+#[cfg(all(target_os = "none", feature = "x86-identity-paging"))]
+pub unsafe fn map_and_jump(
+    config: &PrologConfig,
+    phys: u64,
+    len: u64,
+    handoff_ptr: u64,
+) -> Result<core::convert::Infallible, fstart_core::services::ServiceError> {
+    if config.rom_tables.get() != 0 {
+        // RO may run on the tables this rewrites ([`walk_in_ram`]).
+        super::paging::load_cr3(config.rom_tables.get().into());
+    }
+    // SAFETY: the caller's.
+    let cr3 = unsafe { alias_tables(config, phys, len) }?;
+    // SAFETY: both maps have the trampoline in the low 4 GiB, and the new one
+    // has the caller's body at the alias.
+    unsafe { _xip_alias_switch_and_jump(config.body_entry.get(), handoff_ptr, cr3) }
+}
+
+/// Build the tables in the prolog RAM of `config` that map the flash at `phys`
+/// at its alias. Returns their CR3.
+///
+/// # Safety
+/// As [`map_and_jump`], and they are not live.
+#[cfg(all(target_os = "none", feature = "x86-identity-paging"))]
+unsafe fn alias_tables(
+    config: &PrologConfig,
+    phys: u64,
+    len: u64,
+) -> Result<u64, fstart_core::services::ServiceError> {
+    use super::paging::{XipAliasTables, read_cr3};
+    // SAFETY: the caller's RAM, which nothing else refers to.
+    let tables = unsafe { &mut *(config.slot_alias_tables_addr() as *mut XipAliasTables) };
+    // SAFETY: the caller keeps `tables` apart from the live ones and reserved.
+    let cr3 = unsafe { tables.build_from_cr3(read_cr3(), config.body_entry.get(), phys, len) }?;
+    if config.rom_tables.get() != 0 {
+        let top = config.tables_base.get() + ROM_TABLES_TOP_OFFSET;
+        // SAFETY: the page after the tables, reserved with them.
+        tables.map_top(unsafe { &mut *(top as *mut super::paging::PageTable) })?;
+    }
+    Ok(cr3)
+}
+
+/// Move the page walks of a running RO body out of the flash, before the SPI
+/// controller writes it. Nothing to do if the prolog built the tables in RAM.
+///
+/// # Safety
+/// As [`map_and_jump`]; RO's body runs, on its tables in flash.
+#[cfg(all(target_os = "none", feature = "x86-identity-paging"))]
+pub unsafe fn walk_in_ram(
+    config: &PrologConfig,
+) -> Result<(), fstart_core::services::ServiceError> {
+    if config.rom_tables.get() == 0 {
+        return Ok(());
+    }
+    let body = config.region_base.get() + config.body_offset.get();
+    // SAFETY: the caller's. The new tables map this code where it runs.
+    let cr3 = unsafe { alias_tables(config, body, config.body_size.get()) }?;
+    super::paging::load_cr3(cr3);
+    Ok(())
+}
+
+/// Jump from a body at an alias to `entry` in DRAM, on RO's page tables in
+/// flash: those in cache-as-RAM do not outlive it. `page` gets the code.
+///
+/// # Safety
+/// `config` has tables in flash. `page` is 4 KiB of identity-mapped DRAM that
+/// nothing uses, and `entry` is code in identity-mapped DRAM.
+#[cfg(all(target_os = "none", feature = "x86-identity-paging"))]
+pub unsafe fn leave_alias(config: &PrologConfig, page: u64, entry: u64) -> ! {
+    unsafe extern "C" {
+        fn _leave_alias();
+        static _leave_alias_end: u8;
+    }
+    let code = _leave_alias as *const () as *const u8;
+    let size = (&raw const _leave_alias_end) as usize - code as usize;
+    // SAFETY: the caller's page; the code is `size` bytes without a relative
+    // reference.
+    unsafe {
+        core::ptr::copy_nonoverlapping(code, page as *mut u8, size);
+        let run: unsafe extern "C" fn(u64, u64) -> ! = core::mem::transmute(page as *const ());
+        run(entry, config.rom_tables.get().into())
+    }
 }

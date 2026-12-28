@@ -9,6 +9,7 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
+fstart-core = { workspace = true }
 zerocopy.workspace = true
 tock-registers.workspace = true
 serde = { workspace = true, optional = true }

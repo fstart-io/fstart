@@ -628,11 +628,12 @@ fn the_settings_store_ends_the_ffs_window_and_starts_erased() {
 fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
     use crate::x86_flash::SlotLayoutKind;
     let single = plan(&[ROME, MILAN])
-        .with_slots(SlotLayoutKind::RoAB)
+        .with_slots(SlotLayoutKind::RoAB, None)
         .unwrap();
     let ffs = ffs(0x1_0000);
-    let out = compose(&synthetic(ROME), &single, &linked_reset(), &ffs).unwrap();
+    let mut out = compose(&synthetic(ROME), &single, &linked_reset(), &ffs).unwrap();
     let slots = single.slots.unwrap();
+    slots.fill(&mut out.image, &ffs).unwrap();
     let layout = slots.layout.to_slot_layout();
     let (first, second) = layout.state_sectors();
     for sector in [first, second] {
@@ -647,7 +648,7 @@ fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
         assert_eq!(out.image[at as usize..][..ffs.len()], ffs);
     }
     let anchor = FlashAnchor::new(HALF as u32, slots.ro_offset, ffs.len() as u32)
-        .with_slots(2, first, a.size);
+        .with_slots(fstart_core::ffs::slots::SlotGeometry::new(2, first, a.size));
     let reset = &out.image[IMAGE.flash_offset as usize..];
     assert_eq!(sites(reset, anchor.as_bytes()).len(), 1);
 

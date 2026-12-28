@@ -485,6 +485,7 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
         data_assets: vec![],
         file_assets: vec![],
         stage_compression: None,
+        slot_stages: vec![],
         file_alignments: vec![],
         smm: None,
         full_flash_image: machine.full_flash,

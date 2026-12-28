@@ -60,6 +60,8 @@ pub struct Bootblock<B: IntelBoard, S = Early> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
     geometry: crate::layout::IntelBootLayout<'static>,
+    /// The FFS this boot runs from: base and size.
+    firmware: (u64, usize),
     boot_path: BootPath,
     training: Training,
     _state: PhantomData<(B, S)>,
@@ -71,6 +73,7 @@ impl<B: IntelBoard, S> Bootblock<B, S> {
             northbridge: self.northbridge,
             southbridge: self.southbridge,
             geometry: self.geometry,
+            firmware: self.firmware,
             boot_path: self.boot_path,
             training: self.training,
             _state: PhantomData,
@@ -226,6 +229,9 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         {
             southbridge.set_ehci_debug(fstart_pci::devfn(debug.device, debug.function), debug.bar);
         }
+        let Ok(firmware) = geometry.firmware() else {
+            fstart_arch::x86::boot::halt()
+        };
         if northbridge.pre_console_init().is_err()
             || southbridge.bootblock_pre_console_init().is_err()
         {
@@ -235,6 +241,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             northbridge,
             southbridge,
             geometry,
+            firmware,
             boot_path: BootPath::Normal,
             training: Training {
                 key: None,
@@ -243,6 +250,25 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             _state: PhantomData,
         }
     }
+
+    /// Go on in the copy of the firmware RO chose, before anything a slot may
+    /// want to do in another way.
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    fn select_slot(&mut self) {
+        if !B::Platform::SLOTS {
+            return;
+        }
+        match crate::slots::select::<B>(self.geometry) {
+            Ok(region) => {
+                fstart_log::info!("{}: running from {}", B::Platform::NAME, region.label());
+                self.firmware = (region.ffs.base, region.ffs.size as usize);
+            }
+            Err(what) => self.fail(what),
+        }
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    fn select_slot(&mut self) {}
 
     /// Bring up the console, finish the chipset's early init and consume the
     /// boot path indication.
@@ -273,6 +299,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             B::Platform::NAME,
             C::NAME
         );
+        self.select_slot();
         // Stolen memory and the SATA mode are programmed in early init.
         crate::options::chipset(&mut self.northbridge, &mut self.southbridge);
         fstart_timestamp::add(fstart_timestamp::id::EARLY_INIT);
@@ -355,7 +382,7 @@ impl<B: IntelBoard> Bootblock<B, Console> {
         let key = crate::memory_cache::runtime_key::<B>(
             &self.northbridge,
             &self.southbridge,
-            self.geometry,
+            self.firmware,
         )?;
         let (firmware_base, firmware_size) = self.geometry.firmware()?;
         if firmware_size < EXTENT_SIZE as usize + 4096 {
@@ -433,7 +460,7 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
     fn load_postcar_inner(&mut self) -> Result<core::convert::Infallible, ServiceError> {
         let geometry = self.geometry;
         let boot_path = self.boot_path;
-        let (firmware_base, firmware_size) = geometry.firmware()?;
+        let (firmware_base, firmware_size) = self.firmware;
         let postcar_load_addr = geometry.region(RegionKind::BootstrapPostcar)?.base;
         let ramstage_load_addr = geometry.region(RegionKind::BootstrapMainstage)?.base;
         let dram_end = geometry
@@ -498,24 +525,32 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
             && crate::memory_cache::runtime_key::<B>(
                 &self.northbridge,
                 &self.southbridge,
-                geometry,
+                self.firmware,
             )? != key
         {
             return Err(ServiceError::HardwareError);
         }
-        let [Some(postcar), Some(ramstage)] = root.descriptors() else {
+        use fstart_ffs::root::BootstrapRole;
+        let stage = |role| {
+            let mut stages = root.descriptors().iter().flatten();
+            stages.find(|stage| stage.role == role)
+        };
+        let (Some(postcar), Some(ramstage)) = (
+            stage(BootstrapRole::Postcar),
+            stage(BootstrapRole::Mainstage),
+        ) else {
             return Err(ServiceError::InvalidParam);
         };
         let postcar_window = crate::boot::bootstrap_window(
             postcar,
-            fstart_ffs::root::BootstrapRole::Postcar,
+            BootstrapRole::Postcar,
             postcar_load_addr,
             ram_end,
             geometry,
         )?;
         crate::boot::bootstrap_window(
             ramstage,
-            fstart_ffs::root::BootstrapRole::Mainstage,
+            BootstrapRole::Mainstage,
             ramstage_load_addr,
             ram_end,
             geometry,
@@ -536,12 +571,15 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
         } else {
             0
         };
+        let (rom_base, rom_size) = geometry.firmware()?;
         let published = unsafe {
             fstart_arch::x86::boot::car_teardown::write_postcar_stash(
                 ram_end,
-                firmware_base,
-                firmware_size as u64,
+                rom_base,
+                rom_size as u64,
                 fstart_arch::x86::boot::car_teardown::PostcarBootContext {
+                    image_base: firmware_base,
+                    image_size: firmware_size as u64,
                     descriptor: ramstage.encode(),
                     directory: root.directory().encode(),
                     image_family: root.root().image_family,
@@ -562,6 +600,10 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
         );
         crate::store::write_back(&store);
         restore_rom_page_tables();
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        if B::Platform::SLOTS {
+            crate::slots::leave::<B>(verified.entry());
+        }
         fstart_arch::x86::boot::jump_to(verified.entry())
     }
 }

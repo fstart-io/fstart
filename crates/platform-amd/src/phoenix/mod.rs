@@ -161,6 +161,7 @@ impl Placement {
             heap,
             stack,
             store: None,
+            slots: None,
             image,
             flash: ROM2,
             ffs: None,

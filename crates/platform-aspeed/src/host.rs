@@ -182,6 +182,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         data_assets: vec![],
         file_assets: vec![],
         stage_compression: None,
+        slot_stages: vec![],
         file_alignments: vec![],
         smm: None,
         full_flash_image: true,
