@@ -10,7 +10,7 @@ type Windows = [(u32, u32); 2];
 
 pub(super) fn validate_windows(windows: Windows) -> Result<(), ServiceError> {
     if windows.iter().any(|&(base, end)| {
-        base < MIB || base & (WORD - 1) != 0 || end & (WORD - 1) != 0 || end <= base
+        base < MIB || !base.is_multiple_of(WORD) || !end.is_multiple_of(WORD) || end <= base
     }) || !(windows[0].1 <= windows[1].0 || windows[1].1 <= windows[0].0)
     {
         return Err(ServiceError::HardwareError);
@@ -21,7 +21,7 @@ pub(super) fn validate_windows(windows: Windows) -> Result<(), ServiceError> {
 fn probe_addresses(usable_top: u32, windows: Windows) -> Result<[u32; PROBES], ServiceError> {
     validate_windows(windows)?;
     if usable_top <= MIB
-        || usable_top & (MIB - 1) != 0
+        || !usable_top.is_multiple_of(MIB)
         || windows.iter().any(|&(_, end)| end > usable_top)
     {
         return Err(ServiceError::HardwareError);
@@ -56,7 +56,7 @@ fn probe_addresses(usable_top: u32, windows: Windows) -> Result<[u32; PROBES], S
     ];
     if addresses.iter().enumerate().any(|(i, &addr)| {
         addr < MIB
-            || addr & (WORD - 1) != 0
+            || !addr.is_multiple_of(WORD)
             || addr.checked_add(WORD).is_none_or(|end| end > usable_top)
             || addresses[..i].contains(&addr)
     }) {
@@ -83,33 +83,35 @@ impl ProbeMemory for PhysicalMemory {
     }
 }
 
-fn probe_all<M: ProbeMemory>(memory: &mut M, addresses: [u32; PROBES]) -> Result<(), ServiceError> {
-    // Capture every original before modifying any location. Keep each phase's
-    // writes resident across all addresses so aliased addresses disagree on
-    // their unique address-derived pattern.
-    let original = addresses.map(|addr| memory.read(addr));
-    let mut failure = None;
+fn run_phases<M: ProbeMemory>(
+    memory: &mut M,
+    addresses: [u32; PROBES],
+) -> Result<(), (u32, u32, u32)> {
     for phase in 0..5 {
         for &addr in &addresses {
-            let pattern = pattern(addr, phase);
-            memory.write(addr, pattern);
+            memory.write(addr, pattern(addr, phase));
         }
         for &addr in &addresses {
             let expected = pattern(addr, phase);
             let actual = memory.read(addr);
             if actual != expected {
-                failure = Some((addr, expected, actual));
-                break;
+                return Err((addr, expected, actual));
             }
         }
-        if failure.is_some() {
-            break;
-        }
     }
-    for (&addr, &value) in addresses.iter().zip(original.iter()) {
+    Ok(())
+}
+
+fn probe_all<M: ProbeMemory>(memory: &mut M, addresses: [u32; PROBES]) -> Result<(), ServiceError> {
+    // Capture every original before modifying any location. Keep each phase's
+    // writes resident across all addresses so aliased addresses disagree on
+    // their unique address-derived pattern.
+    let original = addresses.map(|addr| memory.read(addr));
+    let result = run_phases(memory, addresses);
+    for (addr, value) in addresses.into_iter().zip(original) {
         memory.write(addr, value);
     }
-    if let Some((addr, expected, actual)) = failure {
+    if let Err((addr, expected, actual)) = result {
         fstart_log::error!(
             "gm45 ramtest: {:#x} wrote {:#x}, read {:#x}",
             addr,

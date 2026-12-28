@@ -1,247 +1,179 @@
 //! GM45 post-training power setup, coreboot gm45/pm.c `init_pm(..., 0)`.
 //! Frequency-scaling tables are deliberately not invoked by this romstage path.
+
 use super::IntelGm45;
-use fstart_core::mmio::MmioReadWrite;
-use fstart_core::services::ServiceError;
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::register_structs;
+use super::raminit::MemClock;
+use super::regs::{ClkCfg, ClkCfgLow, CpuCores, FsbClock, MchBar, Stepping};
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
-register_structs! {
-    PmRegs {
-        (0x000 => _pad0: [u8; 0x40]),
-        (0x040 => r40: MmioReadWrite<u32>),
-        (0x044 => r44: MmioReadWrite<u32>),
-        (0x048 => r48: MmioReadWrite<u16>),
-        (0x04a => _pad1: [u8; 0x26]),
-        (0x070 => r70: MmioReadWrite<u32>),
-        (0x074 => _pad2: [u8; 1]),
-        (0x075 => r75: MmioReadWrite<u8>),
-        (0x076 => _pad3: [u8; 1]),
-        (0x077 => r77: MmioReadWrite<u8>),
-        (0x078 => _pad4: [u8; 0x18]),
-        (0x090 => r90: MmioReadWrite<u32>),
-        (0x094 => r94: MmioReadWrite<u32>),
-        (0x098 => _pad5: [u8; 0x38]),
-        (0x0d0 => rd0: MmioReadWrite<u8>),
-        (0x0d1 => _pad6: [u8; 0xa2f]),
-        (0xb00 => rb00: MmioReadWrite<u8>),
-        (0xb01 => _pad7: [u8; 0xd7]),
-        (0xbd8 => rbd8: MmioReadWrite<u8>),
-        (0xbd9 => _pad8: [u8; 0x27]),
-        (0xc00 => clkcfg_low: MmioReadWrite<u16>),
-        (0xc02 => _pad_clkcfg: [u8; 0x12]),
-        (0xc14 => rc14: MmioReadWrite<u16>),
-        (0xc16 => rc16: MmioReadWrite<u16>),
-        (0xc18 => _pad9: [u8; 4]),
-        (0xc1c => scratch: MmioReadWrite<u16>),
-        (0xc1e => _pad10: [u8; 2]),
-        (0xc20 => rc20: MmioReadWrite<u16>),
-        (0xc22 => _pad11: [u8; 0x16]),
-        (0xc38 => rc38: MmioReadWrite<u16>),
-        (0xc3a => rc3a: MmioReadWrite<u16>),
-        (0xc3c => _pad12: [u8; 0x2c4]),
-        (0xf00 => rf00: MmioReadWrite<u32>),
-        (0xf04 => rf04: MmioReadWrite<u32>),
-        (0xf08 => rf08: MmioReadWrite<u16>),
-        (0xf0a => _pad13: [u8; 2]),
-        (0xf0c => rf0c: MmioReadWrite<u16>),
-        (0xf0e => _pad14: [u8; 2]),
-        (0xf10 => rf10: MmioReadWrite<u8>),
-        (0xf11 => _pad15: [u8; 0x4f]),
-        (0xf60 => rf60: MmioReadWrite<u32>),
-        (0xf64 => _pad16: [u8; 0x1c]),
-        (0xf80 => rf80: MmioReadWrite<u32>),
-        (0xf84 => _pad17: [u8; 0x2c]),
-        (0xfb0 => rfb0: MmioReadWrite<u8>),
-        (0xfb1 => _pad18: [u8; 7]),
-        (0xfb8 => rfb8: MmioReadWrite<u8>),
-        (0xfb9 => _pad19: [u8; 7]),
-        (0xfc0 => rfc0: MmioReadWrite<u32>),
-        (0xfc4 => _pad20: [u8; 0x38]),
-        (0xffc => rffc: MmioReadWrite<u16>),
-        (0xffe => _pad21: [u8; 0x202]),
-        (0x1200 => @END),
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FsbPmValues {
+    frequency: u16,
+    c16: u8,
+    f00: u32,
+    f04: u32,
+    f0c: u16,
 }
 
-fn update32(reg: &MmioReadWrite<u32>, clear: u32, set: u32) {
-    reg.set((reg.get() & !clear) | set);
-}
-fn update16(reg: &MmioReadWrite<u16>, clear: u16, set: u16) {
-    reg.set((reg.get() & !clear) | set);
-}
-fn update8(reg: &MmioReadWrite<u8>, clear: u8, set: u8) {
-    reg.set((reg.get() & !clear) | set);
-}
-
-pub(super) fn fsb_values(fsb: u32) -> Option<(u16, u8, u32, u32, u16)> {
+const fn fsb_values(fsb: FsbClock) -> FsbPmValues {
     match fsb {
-        667 => Some((0x0ea6, 0x0e, 0x600, 0x1d80, 0x0b96)),
-        800 => Some((0x1194, 0x10, 0x700, 0x2380, 0x0c99)),
-        1067 => Some((0x1777, 0x15, 0x900, 0x2e80, 0x10a4)),
-        _ => None,
+        FsbClock::Mhz667 => FsbPmValues {
+            frequency: 0x0ea6,
+            c16: 0x0e,
+            f00: 0x600,
+            f04: 0x1d80,
+            f0c: 0x0b96,
+        },
+        FsbClock::Mhz800 => FsbPmValues {
+            frequency: 0x1194,
+            c16: 0x10,
+            f00: 0x700,
+            f04: 0x2380,
+            f0c: 0x0c99,
+        },
+        FsbClock::Mhz1067 => FsbPmValues {
+            frequency: 0x1777,
+            c16: 0x15,
+            f00: 0x900,
+            f04: 0x2e80,
+            f0c: 0x10a4,
+        },
     }
 }
 
 impl IntelGm45 {
     pub(super) fn post_dram_pm(
         &self,
-        revision: u8,
-        fsb: u32,
-        mem_mhz: u32,
-    ) -> Result<(), ServiceError> {
-        let (frequency, c16, f00, f04, f0c) = fsb_values(fsb).ok_or(ServiceError::HardwareError)?;
-        if !matches!(revision, 5 | 6 | 7 | 9) || !matches!(mem_mhz, 333 | 400 | 533) {
-            return Err(ServiceError::HardwareError);
-        }
-        let cores = super::cpu_cores().ok_or(ServiceError::HardwareError)?;
-        // SAFETY: MCHBAR is enabled by setup_early_decode and validated at construction.
-        let r = unsafe { &*(self.config.mchbar as *const PmRegs) };
-        r.rc14.set(0);
-        r.rc20.set(0);
-        r.rfc0.set(0x001f_00fd);
-        update32(&r.rfc0, 0, (3 << 25) | (1 << 11));
-        r.rfb0.set(3);
-        update8(&r.rf10, 0, 2);
-        r.rc3a.set(frequency);
-        update8_byte(&r.rc16, 0x7f, c16);
-        r.rfb8.set(3);
-        r.rc38.set(frequency);
-        update8(&r.rf10, 0, 1 << 5);
-        update16(&r.rc16, 0, 3 << 12);
-        r.rf60.set(0x0103_0419);
-        r.rf00.set(f00);
-        r.rf04.set(f04);
-        r.rf08.set(0x730f);
-        r.rf0c.set(f0c);
-        update32(&r.rf80, 0, 1 << 31);
-        update32(
-            &r.r40,
-            0x3f << 24 | 1 << 19,
-            if cores == 4 { 1 << 24 } else { 0 } | (1 << 13) | (1 << 21) | (1 << 9),
-        );
-        update32(
-            &r.r70,
-            (if revision > 5 { 1 << 30 } else { 0 }) | (1 << 29) | (3 << 21) | (1 << 16),
-            (if revision > 5 && fsb != 1067 {
-                1 << 30
-            } else {
-                0
-            }) | (if revision > 5 {
-                (1 << 28) | (1 << 25)
-            } else {
-                0
-            }) | (if fsb != 667 { 1 << 21 } else { 0 })
-                | (1 << 3)
-                | (if revision == 7 || revision == 9 { 1 } else { 0 }),
-        );
-        update32(
-            &r.r44,
-            3 << 24,
-            (1 << 31)
-                | (if cores == 2 { 1 << 26 } else { 0 })
+        stepping: Stepping,
+        fsb: FsbClock,
+        mem_clock: MemClock,
+        cores: CpuCores,
+    ) {
+        let v = fsb_values(fsb);
+        let mch = self.mchbar();
+        let b2_plus = stepping.is_b2_or_later();
+        let b3_or_a1 = stepping.is_b3_or_conv_a1();
+
+        let c14 = mch.reg(MchBar::PM_C14);
+        let c16 = mch.reg(MchBar::PM_C16);
+        let igd_gate = mch.reg(MchBar::IGD_GATE);
+        let fc0 = mch.reg(MchBar::PM_FC0);
+        let f80 = mch.reg(MchBar::PM_F80);
+        let arb0 = mch.reg(MchBar::PM_ARB0);
+        let arb1 = mch.reg(MchBar::PM_ARB1);
+        let arb2 = mch.reg(MchBar::PM_ARB2);
+        let fsb0 = mch.reg(MchBar::PM_FSB0);
+        let fsb1 = mch.reg(MchBar::PM_FSB1);
+        let fsb2 = mch.reg(MchBar::PM_FSB2);
+        let misc0 = mch.reg(MchBar::PM_MISC0);
+        let misc1 = mch.reg(MchBar::PM_MISC1);
+        let misc2 = mch.reg(MchBar::PM_MISC2);
+        let b00 = mch.reg(MchBar::PM_B00);
+        let bd8 = mch.reg(MchBar::PM_BD8);
+        let ffc = mch.reg(MchBar::PM_FFC);
+
+        c14.set(0);
+        mch.reg(MchBar::PM_C20).set(0);
+        fc0.set(0x001f_00fd);
+        fc0.set(fc0.get() | (3 << 25) | (1 << 11));
+        mch.reg(MchBar::PM_FB0).set(3);
+        igd_gate.set(igd_gate.get() | 2);
+        mch.reg(MchBar::PM_C3A).set(v.frequency);
+        c16.set((c16.get() & !0x7f) | u16::from(v.c16));
+        mch.reg(MchBar::PM_FB8).set(3);
+        mch.reg(MchBar::PM_C38).set(v.frequency);
+        igd_gate.set(igd_gate.get() | (1 << 5));
+        c16.set(c16.get() | (3 << 12));
+        mch.reg(MchBar::PM_F60).set(0x0103_0419);
+        mch.reg(MchBar::PM_F00).set(v.f00);
+        mch.reg(MchBar::PM_F04).set(v.f04);
+        mch.reg(MchBar::PM_F08).set(0x730f);
+        mch.reg(MchBar::PM_F0C).set(v.f0c);
+        f80.set(f80.get() | (1 << 31));
+
+        arb0.set(
+            (arb0.get() & !((0x3f << 24) | (1 << 19)))
+                | if cores == CpuCores::Quad { 1 << 24 } else { 0 }
+                | (1 << 13)
                 | (1 << 21)
-                | (2 << 24)
-                | (3 << 4)
-                | (if revision == 7 || revision == 9 {
+                | (1 << 9),
+        );
+        fsb0.set(
+            (fsb0.get()
+                & !((if b2_plus { 1 << 30 } else { 0 }) | (1 << 29) | (3 << 21) | (1 << 16)))
+                | if b2_plus && fsb != FsbClock::Mhz1067 {
                     1 << 30
                 } else {
                     0
-                }),
+                }
+                | if b2_plus { (1 << 28) | (1 << 25) } else { 0 }
+                | if fsb != FsbClock::Mhz667 { 1 << 21 } else { 0 }
+                | (1 << 3)
+                | u32::from(b3_or_a1),
         );
-        update32(&r.r90, 7, 4);
-        update32(
-            &r.r94,
-            0,
-            (1 << 29)
-                | (1 << 11)
-                | (if revision == 7 || revision == 9 {
-                    1 << 21
-                } else {
-                    0
-                }),
+        arb1.set(
+            (arb1.get() & !(3 << 24))
+                | (1 << 31)
+                | if cores == CpuCores::Dual { 1 << 26 } else { 0 }
+                | (1 << 21)
+                | (2 << 24)
+                | (3 << 4)
+                | if b3_or_a1 { 1 << 30 } else { 0 },
         );
-        update8(&r.rb00, 1, 1 << 7);
-        update8(
-            &r.r75,
-            if fsb == 1067 { !2u8 } else { 0 },
-            if fsb == 1067 { 0 } else { 1 << 6 },
+        misc0.set((misc0.get() & !7) | 4);
+        misc1.set(misc1.get() | (1 << 29) | (1 << 11) | if b3_or_a1 { 1 << 21 } else { 0 });
+        b00.set((b00.get() & !1) | (1 << 7));
+        fsb1.set(
+            (fsb1.get() & !(if fsb == FsbClock::Mhz1067 { !2u8 } else { 0 }))
+                | if fsb == FsbClock::Mhz1067 { 0 } else { 1 << 6 },
         );
-        update8(
-            &r.r77,
-            0,
-            3 | (1 << 2)
-                | (if revision == 7 || revision == 9 {
-                    1 << 4
-                } else {
-                    0
-                }),
-        );
-        if r.r90.get() & (1 << 8) != 0 {
-            update32(&r.r90, 7 << 4, 0);
+        fsb2.set(fsb2.get() | 3 | (1 << 2) | if b3_or_a1 { 1 << 4 } else { 0 });
+        if misc0.get() & (1 << 8) != 0 {
+            misc0.set(misc0.get() & !(7 << 4));
         }
-        update8(&r.rd0, 0, 1 << 1);
-        update8(&r.rbd8, 0, 3 << 2);
-        if revision == 7 || revision == 9 {
-            update16(&r.rc14, 0, 1 << 1);
+        misc2.set(misc2.get() | (1 << 1));
+        bd8.set(bd8.get() | (3 << 2));
+        if b3_or_a1 {
+            c14.set(c14.get() | (1 << 1));
         }
-        update16(&r.rffc, 0x7ff, 0x7c0);
-        update16(&r.r48, 0xff << 2, 0xaa << 2);
-        if revision == 9 {
-            update32(&r.r40, 0, 1 << 12);
-            update32(&r.r94, 0, 3 << 22);
+        ffc.set((ffc.get() & !0x7ff) | 0x7c0);
+        arb2.set((arb2.get() & !(0xff << 2)) | (0xaa << 2));
+        if stepping == Stepping::ConversionA1 {
+            arb0.set(arb0.get() | (1 << 12));
+            misc1.set(misc1.get() | (3 << 22));
         }
+
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         let super_lfm = unsafe { fstart_arch::x86::msr::rdmsr(0xee) } & (1 << 27) != 0;
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         let super_lfm = false;
-        let clock = self.mch_clock();
+
+        let clkcfg_low = mch.reg(MchBar::CLKCFG_LOW);
         if super_lfm {
-            update16(&r.clkcfg_low, 1 << 7, 0);
-            update16(&r.clkcfg_low, 0, 1 << 14);
+            clkcfg_low.modify(ClkCfgLow::NO_SLFM::CLEAR);
+            clkcfg_low.modify(ClkCfgLow::SLFM::SET);
         } else {
-            update16(&r.clkcfg_low, 1 << 14, 0);
-            update16(&r.clkcfg_low, 0, 1 << 7);
-            update32(&r.r44, 1 << 31, 0);
+            clkcfg_low.modify(ClkCfgLow::SLFM::CLEAR);
+            clkcfg_low.modify(ClkCfgLow::NO_SLFM::SET);
+            arb1.set(arb1.get() & !(1 << 31));
         }
         // Only this conditional last write touches the upper CLKCFG half.
-        if fsb == 1067 && mem_mhz == 333 {
-            clock.clkcfg.set(clock.clkcfg.get() & !(1 << 17));
+        if fsb == FsbClock::Mhz1067 && mem_clock == MemClock::Mhz333 {
+            mch.reg(MchBar::CLKCFG).modify(ClkCfg::UPPER_GATE::CLEAR);
         }
-        Ok(())
     }
 
     pub(super) fn mark_post_dram(&self) {
-        // SAFETY: enabled MCHBAR; marker is written only after VC1 negotiation.
-        let r = unsafe { &*(self.config.mchbar as *const PmRegs) };
-        r.scratch.set(0xcafe);
+        self.mchbar().reg(MchBar::SCRATCHPAD).set(0xcafe);
     }
 
     pub(super) fn enable_b3_iommu_workaround(&self) {
-        // SAFETY: MCHBAR remains enabled after raminit.
-        let r = unsafe { &*(self.config.mchbar as *const PmRegs) };
-        update16(&r.rffc, 0, 1 << 4);
+        let ffc = self.mchbar().reg(MchBar::PM_FFC);
+        ffc.set(ffc.get() | (1 << 4));
     }
 
     pub(super) fn enable_iommu_final(&self) {
-        // SAFETY: MCHBAR remains enabled after raminit.
-        let r = unsafe { &*(self.config.mchbar as *const PmRegs) };
-        update32(&r.r94, 0, 1 << 3);
-    }
-}
-
-fn update8_byte(reg: &MmioReadWrite<u16>, clear: u8, set: u8) {
-    update16(reg, u16::from(clear), u16::from(set));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn gm45_pm_fsb_table_rejects_unknown_straps() {
-        assert_eq!(fsb_values(667), Some((0x0ea6, 0x0e, 0x600, 0x1d80, 0x0b96)));
-        assert_eq!(fsb_values(800).unwrap().0, 0x1194);
-        assert_eq!(fsb_values(1067).unwrap().4, 0x10a4);
-        assert_eq!(fsb_values(533), None);
+        let misc1 = self.mchbar().reg(MchBar::PM_MISC1);
+        misc1.set(misc1.get() | (1 << 3));
     }
 }

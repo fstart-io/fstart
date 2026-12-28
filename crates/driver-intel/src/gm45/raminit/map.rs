@@ -1,6 +1,9 @@
 //! Cold DDR3 final decode, following coreboot gm45/raminit.c program_memory_map().
 //! This is a fail-closed slice: mapping does not make DRAM usable by the boot flow.
+
+use super::super::regs::{CapidHigh, Channel, Dcc, Esmramc, MchBar};
 use super::*;
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FinalMap {
@@ -25,17 +28,18 @@ pub(super) fn compute(
     me_active: bool,
 ) -> Result<FinalMap, ServiceError> {
     let bad = ServiceError::HardwareError;
+    let capid = tock_registers::LocalRegisterCopy::<u32, CapidHigh::Register>::new(capid_high);
     // igd_compute_ggc(): `uma_mb` of stolen memory (coreboot's gfx_uma_size,
     // 32 MiB by default); 2 MiB GTT, plus 2 MiB shadow GTT when VT-d is
     // present.
-    let ggc = if igd_requested && capid_high & (1 << 1) == 0 {
+    let ggc = if igd_requested && !capid.is_set(CapidHigh::IGD_DISABLED) {
         let gms = super::super::IntelGm45::gms_of_mb(uma_mb).ok_or(bad)?;
-        let ggms = if capid_high & (1 << 16) == 0 {
+        let ggms = if !capid.is_set(CapidHigh::VTD_DISABLED) {
             0xb
         } else {
             0x3
         };
-        ggms << 8 | gms << 4
+        (ggms << 8) | (gms << 4)
     } else {
         2
     };
@@ -45,12 +49,13 @@ pub(super) fn compute(
     let interleaved = dimms.dimms.iter().all(Option::is_some);
     let mut base_mb = 0u32;
     let mut totals = [0u32; 2];
-    for (ch, dimm) in dimms.dimms.iter().enumerate() {
+    for ch in Channel::ALL {
+        let idx = ch.index();
         if interleaved {
             base_mb = 0;
         }
-        let ranks = if let Some(d) = dimm {
-            super::spd::validate(d).map_err(|_| bad)?;
+        let ranks = if let Some(d) = dimms.dimms[idx] {
+            super::spd::validate(&d).map_err(|_| bad)?;
             // SPD page_size is the *chip* page; CxDRA needs the rank page.
             let chips_per_rank = match d.width {
                 crate::generic::spd::ChipWidth::X8 => 8,
@@ -66,26 +71,26 @@ pub(super) fn compute(
                 return Err(bad);
             }
             for rank in 0..usize::from(d.ranks) {
-                pages[ch] |= (page.ilog2() - 10) << (rank * 4);
+                pages[idx] |= (page.ilog2() - 10) << (rank * 4);
             }
             for rank in 0..4 {
                 if rank < usize::from(d.ranks) {
                     base_mb = base_mb.checked_add(rank_mb).ok_or(bad)?;
-                    totals[ch] = totals[ch].checked_add(rank_mb).ok_or(bad)?;
+                    totals[idx] = totals[idx].checked_add(rank_mb).ok_or(bad)?;
                 }
                 // CxDRBy_BOUND_MASK: bits [8:2] in units of 32 MiB.
-                if base_mb > 16256 || base_mb & 127 != 0 {
+                if base_mb > 16256 || !base_mb.is_multiple_of(128) {
                     return Err(bad);
                 }
-                bounds[ch][rank / 2] |= ((base_mb >> 5) & 0x1fc) << (rank % 2 * 16);
+                bounds[idx][rank / 2] |= ((base_mb >> 5) & 0x1fc) << ((rank % 2) * 16);
             }
             d.ranks
         } else {
             for rank in 0..4 {
-                if base_mb > 16256 || base_mb & 127 != 0 {
+                if base_mb > 16256 || !base_mb.is_multiple_of(128) {
                     return Err(bad);
                 }
-                bounds[ch][rank / 2] |= ((base_mb >> 5) & 0x1fc) << (rank % 2 * 16);
+                bounds[idx][rank / 2] |= ((base_mb >> 5) & 0x1fc) << ((rank % 2) * 16);
             }
             0
         };
@@ -112,7 +117,7 @@ pub(super) fn compute(
     let mut touud = tom_minus_me;
     let mut remap_base = 0xffc0; // disabled REMAPBASE encoding: 0x3ff
     let mut remap_limit = 0;
-    if capid_high & (1 << 15) == 0 && tom_minus_me >= mmio_start + 64 {
+    if !capid.is_set(CapidHigh::RECLAIM_DISABLED) && tom_minus_me >= mmio_start + 64 {
         tom_minus_me &= !63;
         tolud &= !63;
         remap_base = tom_minus_me.max(4096);
@@ -151,25 +156,27 @@ pub(super) fn compute(
     })
 }
 
-pub(super) fn program(mch: &Mchbar, hb: &super::super::Gm45HostBridgePciConfig, map: &FinalMap) {
-    for ch in 0..2 {
-        for (pair, &bound) in map.bounds[ch].iter().enumerate() {
-            mch.write32(channel_offset(ch, 0x1200 + pair * 4), bound);
+pub(super) fn program(mch: MchBar, hb: &super::super::Gm45HostBridgePciConfig, map: &FinalMap) {
+    for ch in Channel::ALL {
+        let idx = ch.index();
+        for (pair, &bound) in map.bounds[idx].iter().enumerate() {
+            mch.reg(MchBar::drb(ch, pair)).set(bound);
         }
-        mch.clrsetbits32(channel_offset(ch, 0x1208), 0xffff, map.pages[ch]);
+        let dra = mch.reg(MchBar::dra(ch));
+        dra.set((dra.get() & !0xffff) | map.pages[idx]);
     }
-    hb.esmramc.set((hb.esmramc.get() & !7) | 3); // 2 MiB TSEG
+    hb.esmramc
+        .modify(Esmramc::T_EN::SET + Esmramc::TSEG_SZ::Size2M);
     hb.tom.set(map.tom);
     hb.tolud.set(map.tolud);
     hb.touud.set(map.touud);
     hb.remap_base.set(map.remap_base);
     hb.remap_limit.set(map.remap_limit);
     if map.interleaved {
-        mch.regs()
-            .dcc
-            .set((mch.regs().dcc.get() & !((1 << 10) | (1 << 9))) | (1 << 1));
+        mch.reg(MchBar::DCC)
+            .modify(Dcc::NO_CHANXOR::CLEAR + Dcc::CHANXOR_EN::CLEAR + Dcc::INTERLEAVED::SET);
     } else {
-        mch.regs().dcc.modify(Dcc::INTERLEAVED.val(0));
+        mch.reg(MchBar::DCC).modify(Dcc::INTERLEAVED::CLEAR);
     }
     // GGC owns the graphics stolen decode even before init_igd's display setup.
     hb.ggc.set((hb.ggc.get() & 0xf00f) | map.ggc);

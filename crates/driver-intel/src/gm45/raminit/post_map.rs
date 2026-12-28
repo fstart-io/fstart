@@ -1,57 +1,22 @@
 //! Cold DDR3 post-map programming from coreboot gm45/raminit.c, thermal.c and igd.c.
 //! This does not attest DRAM integrity or initialize a display pipeline/VBT.
 
+use super::super::regs::{
+    CapidHigh, Channel, Deven, Drc1, FsbClock, GmchVariant, MchBar, vco_table_index,
+};
 use super::*;
 use crate::generic::spd::ChipWidth;
 use crate::gm45::Gm45GraphicsPolicy;
+use crate::gmch::poll::wait_clear;
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{register_bitfields, register_structs};
 
-register_structs! {
-    PostMapRegs {
-        (0x0000 => _pad0: [u8; 0xbd3]),
-        (0x0bd3 => hsync: MmioReadWrite<u8>),
-        (0x0bd4 => vsync: MmioReadWrite<u8>),
-        (0x0bd5 => _pad1: [u8; 0x3f]),
-        (0x0c14 => peg_gate: MmioReadWrite<u8>),
-        (0x0c15 => _pad2: [u8; 0x3ec]),
-        (0x1001 => thermal0_lo: MmioReadWrite<u8>),
-        (0x1002 => thermal0_hi: MmioReadWrite<u8>),
-        (0x1003 => _pad3: [u8; 4]),
-        (0x1007 => thermal1: MmioReadWrite<u8>),
-        (0x1008 => _pad4: [u8; 8]),
-        (0x1010 => thermal2: MmioReadWrite<u32>),
-        (0x1014 => thermal3: MmioReadWrite<u32>),
-        (0x1018 => _pad5: [u8; 4]),
-        (0x101c => thermal4: MmioReadWrite<u8>),
-        (0x101d => _pad6: [u8; 0x24]),
-        (0x1041 => thermal5_lo: MmioReadWrite<u8>),
-        (0x1042 => thermal5_hi: MmioReadWrite<u8>),
-        (0x1043 => _pad7: [u8; 4]),
-        (0x1047 => thermal6: MmioReadWrite<u8>),
-        (0x1048 => _pad8: [u8; 8]),
-        (0x1050 => thermal7: MmioReadWrite<u32>),
-        (0x1054 => thermal8: MmioReadWrite<u32>),
-        (0x1058 => _pad9: [u8; 4]),
-        (0x105c => thermal9: MmioReadWrite<u8>),
-        (0x105d => _pad10: [u8; 0x133]),
-        (0x1190 => gm49_control: MmioReadWrite<u16>),
-        (0x1192 => _pad11: [u8; 0x1e]),
-        (0x11b0 => thermal_control: MmioReadWrite<u32>),
-        (0x11b4 => _pad12: [u8; 0x1c]),
-        (0x11d0 => fsb_thermal: MmioReadWrite<u32>),
-        (0x11d4 => fsb_thermal_control: MmioReadWrite<u32>),
-        (0x11d8 => @END),
-    }
-}
-
-register_structs! {
-    ThermalGlobalRegs {
-        (0x00 => _pad: [u8; 0x70]),
-        (0x70 => sensor_enable: MmioReadWrite<u8>),
-        (0x71 => _pad2: [u8; 0xf]),
-        (0x80 => sensor_config: MmioReadWrite<u8>),
-        (0x81 => @END),
-    }
-}
+register_bitfields![u32,
+    /// PEG link status (PCI 00:01.0 offset 0x214, 32-bit).
+    PegStatus [
+        BUSY OFFSET(16) NUMBITS(4) []
+    ]
+];
 
 register_structs! {
     IgdPciRegs {
@@ -69,7 +34,7 @@ register_structs! {
         (0x000 => _pad0: [u8; 0x200]),
         (0x200 => control: MmioReadWrite<u32>),
         (0x204 => _pad1: [u8; 0x10]),
-        (0x214 => status: MmioReadWrite<u32>),
+        (0x214 => status: MmioReadWrite<u32, PegStatus::Register>),
         (0x218 => _pad2: [u8; 0xc]),
         (0x224 => link_control: MmioReadWrite<u16>),
         (0x226 => _pad3: [u8; 0x7e2]),
@@ -84,21 +49,40 @@ register_structs! {
     }
 }
 
-register_structs! {
-    LpcPciRegs {
-        (0x00 => _pad: [u8; 0xa2]),
-        (0xa2 => gen_pmcon_2: MmioReadWrite<u8>),
-        (0xa3 => @END),
+/// Validated post-map graphics plan computed during preflight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GraphicsPlan {
+    Discrete {
+        variant: GmchVariant,
+        igd_fused_off: bool,
+    },
+    Enabled {
+        variant: GmchVariant,
+        display_clock: u16,
+        policy: Gm45GraphicsPolicy,
+    },
+}
+
+impl GraphicsPlan {
+    const fn variant(self) -> GmchVariant {
+        match self {
+            Self::Discrete { variant, .. } | Self::Enabled { variant, .. } => variant,
+        }
     }
 }
 
-fn variant(capid_high: u32, graphics: Gm45GraphicsPolicy) -> Result<usize, ServiceError> {
-    let kind = igd_variant(capid_high)?;
-    let fuse_disabled = capid_high & (1 << 1) != 0;
-    if graphics != Gm45GraphicsPolicy::Discrete && (fuse_disabled || kind == 8) {
+fn validate_variant(
+    capid_high: u32,
+    graphics: Gm45GraphicsPolicy,
+) -> Result<GmchVariant, ServiceError> {
+    let variant = GmchVariant::from_capid_high(capid_high)?;
+    let capid = tock_registers::LocalRegisterCopy::<u32, CapidHigh::Register>::new(capid_high);
+    if graphics != Gm45GraphicsPolicy::Discrete
+        && (capid.is_set(CapidHigh::IGD_DISABLED) || variant == GmchVariant::Pm45)
+    {
         return Err(ServiceError::HardwareError);
     }
-    Ok(kind)
+    Ok(variant)
 }
 
 // thermal.c: four words per populated channel, indexed by width, density and speed.
@@ -124,7 +108,7 @@ fn thermal_words(clock: MemClock, width: ChipWidth, density: u8) -> Option<[u32;
     (density <= 3).then_some(words)
 }
 
-fn gate_weight(clock: MemClock, interleaved: bool) -> u32 {
+const fn gate_weight(clock: MemClock, interleaved: bool) -> u32 {
     match (clock, interleaved) {
         (MemClock::Mhz533, true) => 0xc8f81717,
         (MemClock::Mhz400, true) => 0x96ba1717,
@@ -136,129 +120,132 @@ fn gate_weight(clock: MemClock, interleaved: bool) -> u32 {
 }
 
 fn thermal(
-    mch: &Mchbar,
+    mch: MchBar,
     dimms: &Ddr3Channels,
     timing: &Ddr3Timing,
     interleaved: bool,
-    fsb_mhz: u32,
-    kind: usize,
+    fsb: FsbClock,
+    variant: GmchVariant,
 ) {
-    for (ch, dimm) in dimms.dimms.iter().enumerate() {
-        let Some(dimm) = dimm else { continue };
+    for ch in Channel::ALL {
+        let Some(dimm) = dimms.dimms[ch.index()] else {
+            continue;
+        };
         let words = thermal_words(timing.clock, dimm.width, dimm.density_code)
             .expect("validated before programming");
-        for (index, value) in words.iter().enumerate() {
-            mch.write32(channel_offset(ch, 0x1278 + index * 4), *value);
+        for (index, &value) in words.iter().enumerate() {
+            mch.reg(MchBar::thermal_word(ch, index)).set(value);
         }
-        mch.write32(
-            channel_offset(ch, 0x1270),
-            gate_weight(timing.clock, interleaved),
-        );
+        mch.reg(MchBar::gate_weight(ch))
+            .set(gate_weight(timing.clock, interleaved));
     }
-    for ch in 0..2 {
-        mch.write32(channel_offset(ch, 0x1288), 0x00004020);
+    for ch in Channel::ALL {
+        mch.reg(MchBar::thermal_aux(ch)).set(0x0000_4020);
     }
-    for ch in 0..2 {
-        mch.write32(channel_offset(ch, 0x1274), 0x00304848);
+    for ch in Channel::ALL {
+        mch.reg(MchBar::thermal_ctrl(ch)).set(0x0030_4848);
     }
-    for (offset, mask) in [(0x1290, 0xa4810007), (0x12b4, 0xa2810007)] {
-        for ch in 0..2 {
-            mch.clrsetbits32(channel_offset(ch, offset), !0xfff8, mask);
+    for ch in Channel::ALL {
+        let cfg0 = mch.reg(MchBar::thermal_cfg0(ch));
+        cfg0.set((cfg0.get() & 0xfff8) | 0xa481_0007);
+    }
+    for ch in Channel::ALL {
+        let cfg1 = mch.reg(MchBar::thermal_cfg1(ch));
+        cfg1.set((cfg1.get() & 0xfff8) | 0xa281_0007);
+    }
+
+    mch.reg(MchBar::THERM_1070).set(1);
+    mch.reg(MchBar::THERM_1080).set(6);
+    let pm45 = variant == GmchVariant::Pm45;
+    for (sensor, active) in [(0, !pm45), (1, pm45)] {
+        mch.reg(MchBar::therm_cfg1(sensor)).set(0);
+        mch.reg(MchBar::therm_cfg2(sensor))
+            .set(if active { 0x92 } else { 0 });
+        mch.reg(MchBar::therm_cfg7(sensor)).set(0);
+        mch.reg(MchBar::therm_ctrl0(sensor))
+            .set(if active { 0x2309 } else { 0 });
+        mch.reg(MchBar::therm_ctrl1(sensor)).set(0);
+        mch.reg(MchBar::therm_misc(sensor)).set(0x98);
+    }
+    for sensor in 0..2 {
+        let ctrl0 = mch.reg(MchBar::therm_ctrl0(sensor));
+        ctrl0.set(ctrl0.get() | (1 << 31));
+    }
+    for ch in Channel::ALL {
+        let ctrl = mch.reg(MchBar::thermal_ctrl(ch));
+        ctrl.set(ctrl.get() | (1 << 31));
+    }
+    match variant {
+        GmchVariant::Gm49 => {
+            mch.reg(MchBar::THERMAL_CTRL).set(0x2000_383a);
+            let gm49 = mch.reg(MchBar::GM49_CTRL);
+            gm49.set(gm49.get() & !(1 << 15));
+        }
+        GmchVariant::Pm45 => {}
+        _ => {
+            mch.reg(MchBar::THERMAL_CTRL).set(0xa000_383a);
         }
     }
-    // SAFETY: MCHBAR decode is enabled, and the fixed registers lie within 16 KiB.
-    let global = unsafe { &*((mch.base() + 0x1000) as *const ThermalGlobalRegs) };
-    global.sensor_enable.set(1);
-    global.sensor_config.set(6);
-    let regs = unsafe { &*(mch.base() as *const PostMapRegs) };
-    let pm45 = kind == 8;
-    regs.thermal0_lo.set(0);
-    regs.thermal0_hi.set(if pm45 { 0 } else { 0x92 });
-    regs.thermal1.set(0);
-    regs.thermal2.set(if pm45 { 0 } else { 0x2309 });
-    regs.thermal3.set(0);
-    regs.thermal4.set(0x98);
-    regs.thermal5_lo.set(0);
-    regs.thermal5_hi.set(if pm45 { 0x92 } else { 0 });
-    regs.thermal6.set(0);
-    regs.thermal7.set(if pm45 { 0x2309 } else { 0 });
-    regs.thermal8.set(0);
-    regs.thermal9.set(0x98);
-    regs.thermal2.set(regs.thermal2.get() | (1 << 31));
-    regs.thermal7.set(regs.thermal7.get() | (1 << 31));
-    for ch in 0..2 {
-        mch.clrsetbits32(channel_offset(ch, 0x1274), 0, 1 << 31);
-    }
-    if kind == 2 {
-        // GM49
-        regs.thermal_control.set(0x2000383a);
-        regs.gm49_control.set(regs.gm49_control.get() & !(1 << 15));
-    } else if kind != 8 {
-        // PM45 has no 0x11b0 programming
-        regs.thermal_control.set(0xa000383a);
-    }
-    regs.fsb_thermal.set(match fsb_mhz {
-        667 => 0x0fd88000,
-        800 => 0x1303c000,
-        1067 => 0x194a0000,
-        _ => unreachable!("validated FSB"),
+    mch.reg(MchBar::FSB_THERMAL).set(match fsb {
+        FsbClock::Mhz667 => 0x0fd8_8000,
+        FsbClock::Mhz800 => 0x1303_c000,
+        FsbClock::Mhz1067 => 0x194a_0000,
     });
-    regs.fsb_thermal_control
-        .set((regs.fsb_thermal_control.get() & !0x1f) | 4);
+    let fsb_ctrl = mch.reg(MchBar::FSB_THERMAL_CTRL);
+    fsb_ctrl.set((fsb_ctrl.get() & !0x1f) | 4);
 }
 
-fn planned_display_clock(vco: u8, capid_high: u32) -> Result<u16, ServiceError> {
-    let (_, _, select) = super::igd_frequency_codes(vco, super::igd_variant(capid_high)?)?;
+fn planned_display_clock(vco: u8, variant: GmchVariant) -> Result<u16, ServiceError> {
+    let (_, _, select) = super::igd_frequency_codes(vco, variant)?;
     display_clock(vco, select << 12)
 }
 
 fn display_clock(vco: u8, f0: u16) -> Result<u16, ServiceError> {
-    let index = match vco & 7 {
-        4 => 0,
-        0 => 1,
-        1 => 2,
-        2 => 3,
-        _ => return Err(ServiceError::HardwareError),
-    };
+    let index = vco_table_index(vco)?;
     Ok([[222, 228, 222, 222], [333, 320, 333, 333]][usize::from(f0 & (1 << 12) != 0)][index])
 }
 
 fn init_igd(
-    mch: &Mchbar,
+    mch: MchBar,
     hb: &super::super::Gm45HostBridgePciConfig,
-    graphics: Gm45GraphicsPolicy,
-    kind: usize,
-    clock: Option<u16>,
-    capid_high: u32,
+    plan: GraphicsPlan,
 ) -> Result<(), ServiceError> {
-    let regs = unsafe { &*(mch.base() as *const PostMapRegs) };
-    if graphics == Gm45GraphicsPolicy::Discrete {
-        hb.ggc.set((hb.ggc.get() & 0xff0f) | 2);
-        mch.regs().igd_gate.set(mch.regs().igd_gate.get() | 1);
-        if capid_high & (1 << 1) == 0 {
-            regs.gm49_control.set(regs.gm49_control.get() | (1 << 14));
-            mch.regs()
-                .igd_index
-                .set((mch.regs().igd_index.get() & !(7 << 13)) | (4 << 13) | (1 << 12));
+    let (variant, clock, graphics) = match plan {
+        GraphicsPlan::Discrete { igd_fused_off, .. } => {
+            hb.ggc.set((hb.ggc.get() & 0xff0f) | 2);
+            let gate = mch.reg(MchBar::IGD_GATE);
+            gate.set(gate.get() | 1);
+            if !igd_fused_off {
+                let gm49 = mch.reg(MchBar::GM49_CTRL);
+                gm49.set(gm49.get() | (1 << 14));
+                let idx = mch.reg(MchBar::IGD_INDEX);
+                idx.set((idx.get() & !(7 << 13)) | (4 << 13) | (1 << 12));
+            }
+            hb.deven
+                .modify(Deven::IGD::CLEAR + Deven::IGD_SECONDARY::CLEAR);
+            return Ok(());
         }
-        hb.deven.set(hb.deven.get() & !((1 << 3) | (1 << 4)));
-        return Ok(());
-    }
+        GraphicsPlan::Enabled {
+            variant,
+            display_clock,
+            policy,
+        } => (variant, display_clock, policy),
+    };
     // SAFETY: ECAM was installed before DRAM init; offsets fit a function's 4 KiB window.
     let igd = unsafe { EcamDevice::new(0, 2, 0).regs::<IgdPciRegs>() };
-    regs.hsync.set(0x5a);
-    regs.vsync.set(0x5a);
+    mch.reg(MchBar::HSYNC).set(0x5a);
+    mch.reg(MchBar::VSYNC).set(0x5a);
     igd.display_clock
-        .set((igd.display_clock.get() & 0xfc00) | clock.ok_or(ServiceError::HardwareError)?);
+        .set((igd.display_clock.get() & 0xfc00) | clock);
     // map::program already installed the computed GGC before this step.
     // GL40/GS40/GL43 do not have the PEG link registers below.
-    if matches!(kind, 4..=6) {
+    if !variant.has_peg() {
         return Ok(());
     }
     let peg = unsafe { EcamDevice::new(0, 1, 0).regs::<PegPciRegs>() };
-    let deven = hb.deven.get();
-    if deven & 2 == 0 {
-        hb.deven.set(deven | 2);
+    let deven = hb.deven.extract();
+    if !deven.is_set(Deven::PEG) {
+        hb.deven.set(deven.get() | Deven::PEG::SET.value);
     }
     peg.igd_control.set(peg.igd_control.get() & !(1 << 15));
     peg.igd_link.set(peg.igd_link.get() | (1 << 8));
@@ -267,89 +254,79 @@ fn init_igd(
     peg.igd_misc.set(peg.igd_misc.get() & !(1 << 17));
     // Coreboot also restores a PEG function that was initially hidden when
     // hybrid graphics is selected; the temporary DEVEN enable is not policy.
-    if deven & 2 == 0 || graphics == Gm45GraphicsPolicy::Integrated {
-        regs.peg_gate.set(regs.peg_gate.get() | (1 << 5) | 1);
+    if !deven.is_set(Deven::PEG) || graphics == Gm45GraphicsPolicy::Integrated {
+        let peg_gate = mch.reg(MchBar::PEG_GATE);
+        peg_gate.set(peg_gate.get() | (1 << 5) | 1);
         peg.control.set(peg.control.get() | (1 << 18));
         peg.link_control.set(peg.link_control.get() | (1 << 8));
         peg.control.set(peg.control.get() & !(1 << 18));
         // Coreboot polls 0x214[19:16] until PEG is idle. Bound the wait to fail closed.
-        let mut idle = false;
-        for _ in 0..100_000 {
-            if peg.status.get() & (0xf << 16) == 0 {
-                idle = true;
-                break;
-            }
-        }
-        if !idle {
-            return Err(ServiceError::HardwareError);
-        }
-        hb.deven.set(deven & !2);
-        regs.peg_gate.set(regs.peg_gate.get() & !((1 << 5) | 1));
+        wait_clear(&peg.status, PegStatus::BUSY, 100_000)?;
+        hb.deven.set(deven.get() & !Deven::PEG::SET.value);
+        peg_gate.set(peg_gate.get() & !((1 << 5) | 1));
     }
     Ok(())
 }
 
 pub(super) fn preflight(
-    mch: &Mchbar,
+    mch: MchBar,
     dimms: &Ddr3Channels,
     timing: &Ddr3Timing,
     graphics: Gm45GraphicsPolicy,
     capid_high: u32,
-) -> Result<(usize, Option<u16>), ServiceError> {
-    let kind = variant(capid_high, graphics)?;
+) -> Result<GraphicsPlan, ServiceError> {
+    let variant = validate_variant(capid_high, graphics)?;
     for dimm in dimms.dimms.iter().flatten() {
         thermal_words(timing.clock, dimm.width, dimm.density_code)
             .ok_or(ServiceError::HardwareError)?;
     }
-    let clock = if graphics == Gm45GraphicsPolicy::Discrete {
-        None
-    } else {
-        // SAFETY: ECAM was installed before DRAM init.
-        let igd = unsafe { EcamDevice::new(0, 2, 0).regs::<IgdPciRegs>() };
-        if igd.vendor.get() != 0x8086 {
-            return Err(ServiceError::HardwareError);
-        }
-        // Preflight precedes GCFGC programming. Derive the clock from the
-        // selector we will write, never its reset/previous-boot value.
-        Some(planned_display_clock(
-            mch.regs().hpll_vco.get(),
-            capid_high,
-        )?)
-    };
-    Ok((kind, clock))
+    if graphics == Gm45GraphicsPolicy::Discrete {
+        let capid = tock_registers::LocalRegisterCopy::<u32, CapidHigh::Register>::new(capid_high);
+        return Ok(GraphicsPlan::Discrete {
+            variant,
+            igd_fused_off: capid.is_set(CapidHigh::IGD_DISABLED),
+        });
+    }
+    // SAFETY: ECAM was installed before DRAM init.
+    let igd = unsafe { EcamDevice::new(0, 2, 0).regs::<IgdPciRegs>() };
+    if igd.vendor.get() != 0x8086 {
+        return Err(ServiceError::HardwareError);
+    }
+    // Preflight precedes GCFGC programming. Derive the clock from the
+    // selector we will write, never its reset/previous-boot value.
+    let display_clock = planned_display_clock(mch.reg(MchBar::HPLL_VCO).get(), variant)?;
+    Ok(GraphicsPlan::Enabled {
+        variant,
+        display_clock,
+        policy: graphics,
+    })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the DDR3 inputs of the post-map programming step"
-)]
 pub(super) fn program(
-    mch: &Mchbar,
+    inputs: &RaminitInputs<'_>,
     hb: &super::super::Gm45HostBridgePciConfig,
-    dimms: &Ddr3Channels,
-    timing: &Ddr3Timing,
     interleaved: bool,
-    fsb_mhz: u32,
-    graphics: Gm45GraphicsPolicy,
-    capid_high: u32,
-    kind: usize,
-    clock: Option<u16>,
+    graphics_plan: GraphicsPlan,
 ) -> Result<(), ServiceError> {
-    for (ch, dimm) in dimms.dimms.iter().enumerate() {
-        if let Some(dimm) = dimm {
-            mch.clrsetbits32(
-                channel_offset(ch, 0x1234),
-                0xff << 24,
-                (if dimm.ranks == 1 { 0xb1 } else { 0x91 }) << 24,
-            );
+    for ch in Channel::ALL {
+        if let Some(dimm) = inputs.dimms.dimms[ch.index()] {
+            inputs
+                .mch
+                .reg(MchBar::drc1(ch))
+                .modify(Drc1::POST_MAP_MODE.val(if dimm.ranks == 1 { 0xb1 } else { 0x91 }));
         }
     }
     // coreboot raminit.c: clear ICH9 LPC GEN_PMCON_2 bit 7 only after final map/optimizations.
-    // SAFETY: ECAM was installed before DRAM init.
-    let lpc = unsafe { EcamDevice::new(0, 0x1f, 0).regs::<LpcPciRegs>() };
-    lpc.gen_pmcon_2.set(lpc.gen_pmcon_2.get() & !(1 << 7));
-    thermal(mch, dimms, timing, interleaved, fsb_mhz, kind);
-    init_igd(mch, hb, graphics, kind, clock, capid_high)
+    EcamDevice::new(0, 0x1f, 0).and8(0xa2, !(1 << 7));
+    thermal(
+        inputs.mch,
+        inputs.dimms,
+        inputs.timing,
+        interleaved,
+        inputs.fsb,
+        graphics_plan.variant(),
+    );
+    init_igd(inputs.mch, hb, graphics_plan)
 }
 
 #[cfg(test)]
@@ -382,20 +359,23 @@ mod tests {
     #[test]
     fn gm45_igd_fuse_policy_and_display_clocks() {
         assert_eq!(
-            variant(7 << 10 | 1 << 1, Gm45GraphicsPolicy::Discrete),
-            Ok(8)
+            validate_variant(7 << 10 | 1 << 1, Gm45GraphicsPolicy::Discrete),
+            Ok(GmchVariant::Pm45)
         );
-        assert!(variant(7 << 10, Gm45GraphicsPolicy::Integrated).is_err());
-        assert!(variant(1 << 10 | 1 << 3 | 1 << 1, Gm45GraphicsPolicy::Hybrid).is_err());
-        assert!(variant(4 << 10 | 1 << 3, Gm45GraphicsPolicy::Discrete).is_err());
+        assert!(validate_variant(7 << 10, Gm45GraphicsPolicy::Integrated).is_err());
+        assert!(validate_variant(1 << 10 | 1 << 3 | 1 << 1, Gm45GraphicsPolicy::Hybrid).is_err());
+        assert!(validate_variant(4 << 10 | 1 << 3, Gm45GraphicsPolicy::Discrete).is_err());
         assert_eq!(display_clock(4, 0), Ok(222));
         assert_eq!(display_clock(0, 1 << 12), Ok(320));
         assert_eq!(display_clock(1, 0), Ok(222));
         assert_eq!(display_clock(2, 1 << 12), Ok(333));
         assert!(display_clock(7, 0).is_err());
         for (vco, clock) in [(0, 320), (1, 333), (2, 333), (4, 333)] {
-            assert_eq!(planned_display_clock(vco, 1 << 10), Ok(clock));
-            assert_ne!(planned_display_clock(vco, 1 << 10), display_clock(vco, 0));
+            assert_eq!(planned_display_clock(vco, GmchVariant::Gm47), Ok(clock));
+            assert_ne!(
+                planned_display_clock(vco, GmchVariant::Gm47),
+                display_clock(vco, 0)
+            );
         }
     }
 }

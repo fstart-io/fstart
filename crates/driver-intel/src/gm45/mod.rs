@@ -8,75 +8,26 @@ mod pm;
 mod post_dram;
 mod raminit;
 mod ramtest;
+mod regs;
 mod reset;
 
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use core::num::NonZeroU16;
+use fstart_core::mmio::MmioReadOnly;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
 };
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
-use fstart_pci::pci_type0_config;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
 
 pub use igd::{BacklightPwm, Gm45IgdConfig};
+pub use regs::Gm45HostBridgePciConfig;
 
-register_bitfields![u8, TpmAccess [VALID OFFSET(7) NUMBITS(1) []]];
-
-/// Cores per package, as coreboot's `get_gmch_info()` reads them from CPUID
-/// leaf 4 EAX[31:26]. `None` when the leaf is missing or the count is not one
-/// GM45 supports: never guess which quad-core settings apply.
-fn cpu_cores() -> Option<u32> {
-    if fstart_arch::x86::cpuid(0).0 < 4 {
-        return None;
-    }
-    let cores = ((fstart_arch::x86::cpuid_count(4, 0).0 >> 26) & 0x3f) + 1;
-    matches!(cores, 1 | 2 | 4).then_some(cores)
-}
-
-const DEVEN_HOST: u32 = 1;
-const DEVEN_PEG: u32 = 1 << 1;
-const DEVEN_IGD: u32 = 1 << 3;
-const DEVEN_IGD_SECONDARY: u32 = 1 << 4;
-
-pci_type0_config! {
-    /// GM45 host bridge register layout (PCI 00:00.0).
-    pub struct Gm45HostBridgePciConfig {
-        (0x40 => pub epbar_lo: MmioReadWrite<u32>),
-        (0x44 => pub epbar_hi: MmioReadWrite<u32>),
-        (0x48 => pub mchbar_lo: MmioReadWrite<u32>),
-        (0x4c => pub mchbar_hi: MmioReadWrite<u32>),
-        (0x50 => _reserved_hb0),
-        (0x52 => pub ggc: MmioReadWrite<u16>),
-        (0x54 => pub deven: MmioReadWrite<u32>),
-        (0x58 => _reserved_hb1),
-        (0x68 => pub dmibar_lo: MmioReadWrite<u32>),
-        (0x6c => pub dmibar_hi: MmioReadWrite<u32>),
-        (0x70 => _reserved_hb2),
-        (0x78 => pub pmbase: MmioReadWrite<u16>),
-        (0x7a => _reserved_hb3),
-        (0x90 => pub pam: [MmioReadWrite<u8>; 7]),
-        (0x97 => _reserved_hb4),
-        (0x98 => pub remap_base: MmioReadWrite<u16>),
-        (0x9a => pub remap_limit: MmioReadWrite<u16>),
-        (0x9c => _reserved_hb4a),
-        (0x9d => pub smram: MmioReadWrite<u8>),
-        (0x9e => pub esmramc: MmioReadWrite<u8>),
-        (0x9f => _reserved_hb5),
-        (0xa0 => pub tom: MmioReadWrite<u16>),
-        (0xa2 => pub touud: MmioReadWrite<u16>),
-        (0xa4 => _reserved_hb6),
-        (0xb0 => pub tolud: MmioReadWrite<u16>),
-        (0xb2 => _reserved_hb7),
-        (0xe0 => pub capid0: MmioReadWrite<u32>),
-        (0xe4 => pub capid_high: MmioReadWrite<u32>),
-        (0xe8 => _reserved_hb8: [u8; 8]),
-        (0xf0 => jedec_control: MmioReadWrite<u8>),
-        (0xf1 => @END),
-    }
-}
+use regs::{
+    Capid0, CapidHigh, ClkCfg, CpuCores, Deven, DmiBar, DmiLinkCtl2, EpBar, FsbClock, Ggc, MchBar,
+    Stepping, TpmAccess,
+};
 
 /// Graphics functions requested by board policy (not a board identity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,15 +39,19 @@ pub enum Gm45GraphicsPolicy {
 
 impl Gm45GraphicsPolicy {
     const fn deven_bits(self) -> u32 {
+        let igd = Deven::IGD::SET.value | Deven::IGD_SECONDARY::SET.value;
+        let peg = Deven::PEG::SET.value;
         match self {
-            Self::Integrated => DEVEN_IGD | DEVEN_IGD_SECONDARY,
-            Self::Discrete => DEVEN_PEG,
-            Self::Hybrid => DEVEN_PEG | DEVEN_IGD | DEVEN_IGD_SECONDARY,
+            Self::Integrated => igd,
+            Self::Discrete => peg,
+            Self::Hybrid => peg | igd,
         }
     }
 
     const fn from_deven(deven: u32) -> Self {
-        match (deven & DEVEN_IGD != 0, deven & DEVEN_PEG != 0) {
+        let has_igd = deven & Deven::IGD::SET.value != 0;
+        let has_peg = deven & Deven::PEG::SET.value != 0;
+        match (has_igd, has_peg) {
             (true, true) => Self::Hybrid,
             (false, true) => Self::Discrete,
             _ => Self::Integrated,
@@ -159,27 +114,27 @@ impl Default for IntelGm45Config {
     }
 }
 
-register_bitfields![u16,
-    /// GM45 DMIBAR link de-emphasis and equalization.
-    DmiLinkCtl2 [DEEMPH_EQ OFFSET(10) NUMBITS(2) []]
-];
-register_structs! {
-    /// Sparse view of GM45 early DMIBAR registers.
-    pub Gm45DmiBarRegs {
-        (0x0000 => _pad0: [u8; 0x204]),
-        (0x0204 => link_ctl2: MmioReadWrite<u16, DmiLinkCtl2::Register>),
-        (0x0206 => @END),
-    }
+/// DRAM lifecycle state for this stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DramState {
+    /// DRAM has not been trained or verified in this stage.
+    Unavailable,
+    /// Bootblock trained DRAM locally and holds its validated stepping.
+    Trained(Stepping),
+    /// Later stage recovered already-trained DRAM from hardware registers.
+    Recovered,
 }
 
-register_structs! {
-    /// GM45 memory/FSB clock strap; MCHBAR must already be enabled.
-    Gm45MchClockRegs {
-        (0x0000 => _pad: [u8; 0xc00]),
-        (0x0c00 => clkcfg: MmioReadWrite<u32>),
-        (0x0c04 => _pad1: [u8; 0x0b]),
-        (0x0c0f => hpll_vco: MmioReadWrite<u8>),
-        (0x0c10 => @END),
+impl DramState {
+    const fn is_ready(self) -> bool {
+        !matches!(self, Self::Unavailable)
+    }
+
+    const fn trained_stepping(self) -> Option<Stepping> {
+        match self {
+            Self::Trained(stepping) => Some(stepping),
+            Self::Unavailable | Self::Recovered => None,
+        }
     }
 }
 
@@ -192,12 +147,11 @@ pub struct IntelGm45 {
     /// Where PCI MMIO starts below 4 GiB, once memory is detected.
     low_dram_end: Option<u64>,
     bootstrap_windows: Option<[(u32, u32); 2]>,
-    dram_ready: bool,
+    dram: DramState,
     boot_path: crate::BootPath,
-    trained_mode: Option<(u8, u32, u32)>,
     igd_bars: Option<crate::igd::IgdBars>,
-    /// Backlight PWM frequency of the panel table entry; 0 if unknown.
-    panel_pwm_hz: u16,
+    /// Backlight PWM frequency of the panel table entry, if matched.
+    panel_pwm_hz: Option<NonZeroU16>,
     display: crate::igd::IgdDisplay,
     /// Installed DIMMs from the last successful raminit, for SMBIOS.
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
@@ -216,7 +170,11 @@ impl IntelGm45 {
         dram_ready: bool,
     ) {
         self.igd_bars = igd_bars;
-        self.dram_ready = dram_ready;
+        self.dram = if dram_ready {
+            DramState::Recovered
+        } else {
+            DramState::Unavailable
+        };
     }
 }
 
@@ -231,13 +189,23 @@ impl IntelGm45 {
         self.graphics
     }
 
-    fn mch_clock(&self) -> &'static Gm45MchClockRegs {
-        // SAFETY: setup_early_decode enabled MCHBAR at this validated base.
-        unsafe { &*(self.config.mchbar as *const Gm45MchClockRegs) }
+    pub(super) fn mchbar(&self) -> MchBar {
+        // SAFETY: setup_early_decode enabled MCHBAR at this validated 16 KiB base.
+        unsafe { MchBar::new(self.config.mchbar) }
+    }
+
+    pub(super) fn dmibar(&self) -> DmiBar {
+        // SAFETY: setup_early_decode enabled DMIBAR at this validated 4 KiB base.
+        unsafe { DmiBar::new(self.config.dmibar) }
+    }
+
+    pub(super) fn epbar(&self) -> EpBar {
+        // SAFETY: setup_early_decode enabled EPBAR at this validated 4 KiB base.
+        unsafe { EpBar::new(self.config.epbar) }
     }
 
     fn mch_vco(&self) -> u8 {
-        self.mch_clock().hpll_vco.get()
+        self.mchbar().reg(MchBar::HPLL_VCO).get()
     }
 
     fn hostbridge(&self) -> &'static Gm45HostBridgePciConfig {
@@ -283,9 +251,9 @@ impl IntelGm45 {
             pam.set(0x33);
         }
         // romstage.c clears DMILCTL2 deemphasis/EQ bits before RAM training.
-        // SAFETY: DMIBAR was enabled above; the overlay covers its link register.
-        let dmi = unsafe { &*(self.config.dmibar as *const Gm45DmiBarRegs) };
-        dmi.link_ctl2.modify(DmiLinkCtl2::DEEMPH_EQ.val(0));
+        self.dmibar()
+            .reg(DmiBar::LINK_CTL2)
+            .modify(DmiLinkCtl2::DEEMPH_EQ.val(0));
     }
 
     fn tolud(&self) -> u32 {
@@ -296,18 +264,6 @@ impl IntelGm45 {
     }
     fn touud(&self) -> u64 {
         u64::from(self.hostbridge().touud.get()) << 20
-    }
-
-    fn tseg_size_from_esmramc(esmramc: u8) -> Option<u32> {
-        if esmramc & 1 == 0 {
-            return Some(0);
-        }
-        match (esmramc >> 1) & 3 {
-            0 => Some(1 << 20),
-            1 => Some(2 << 20),
-            2 => Some(8 << 20),
-            _ => None,
-        }
     }
 
     /// The GMS field of `mb` MiB of graphics stolen memory.
@@ -324,11 +280,12 @@ impl IntelGm45 {
 
     // coreboot gm45/memmap.c: graphics stolen and GTT follow TOLUD, then TSEG.
     fn reserved_memory(gcc: u16, esmramc: u8) -> Option<u32> {
-        let mut reserved = Self::tseg_size_from_esmramc(esmramc)?;
-        if gcc & 2 == 0 {
-            let gms = usize::from((gcc >> 4) & 0xf);
+        let mut reserved = crate::gmch::tseg_size_bytes(esmramc)?;
+        let ggc = tock_registers::LocalRegisterCopy::<u16, Ggc::Register>::new(gcc);
+        if !ggc.is_set(Ggc::IVD) {
+            let gms = usize::from(ggc.read(Ggc::GMS));
             let uma = u32::from(*GMS_UMA_MIB.get(gms)?) << 20;
-            let gtt = match (gcc >> 8) & 0xf {
+            let gtt = match ggc.read(Ggc::GGMS) {
                 0 => 0,
                 1 => 1 << 20,
                 3 | 9 => 2 << 20,
@@ -342,7 +299,7 @@ impl IntelGm45 {
     }
 
     fn wait_for_txt_clear(&self) -> Result<(), ServiceError> {
-        if self.hostbridge().capid_high.get() & (1 << 5) != 0 {
+        if self.hostbridge().capid_high.is_set(CapidHigh::TXT_DISABLED) {
             return Ok(()); // TXT fused off
         }
         // coreboot romstage waits for TPM_ACCESS_VALID after TXT clears RAM.
@@ -429,7 +386,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         // (coreboot A4GB/A4GS).
         #[cfg(target_os = "none")]
         let touud = self
-            .dram_ready
+            .dram
+            .is_ready()
             .then(|| self.memory_map().ok())
             .flatten()
             .map_or(1 << 32, |(_, _, touud)| touud);
@@ -500,11 +458,10 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             graphics: config.graphics,
             low_dram_end: None,
             bootstrap_windows: None,
-            dram_ready: false,
+            dram: DramState::Unavailable,
             boot_path: crate::BootPath::Normal,
-            trained_mode: None,
             igd_bars: None,
-            panel_pwm_hz: 0,
+            panel_pwm_hz: None,
             display: crate::igd::IgdDisplay::new(),
             memory_info: None,
         })
@@ -521,10 +478,10 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.setup_early_decode();
         // Leave ME and other host functions intact.
         let hb = self.hostbridge();
+        let gfx_mask =
+            Deven::PEG::SET.value | Deven::IGD::SET.value | Deven::IGD_SECONDARY::SET.value;
         hb.deven.set(
-            (hb.deven.get() & !(DEVEN_PEG | DEVEN_IGD | DEVEN_IGD_SECONDARY))
-                | DEVEN_HOST
-                | self.graphics.deven_bits(),
+            (hb.deven.get() & !gfx_mask) | Deven::HOST::SET.value | self.graphics.deven_bits(),
         );
         Ok(())
     }
@@ -535,7 +492,11 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         // RAM. Both PCI enumeration and the training-cache commit precede
         // stage_local_init(), so recover it here without rewriting DEVEN.
         self.graphics = Gm45GraphicsPolicy::from_deven(self.hostbridge().deven.get());
-        self.dram_ready = self.raminit_completed() && self.memory_map().is_ok();
+        self.dram = if self.raminit_completed() && self.memory_map().is_ok() {
+            DramState::Recovered
+        } else {
+            DramState::Unavailable
+        };
         Ok(())
     }
     fn stage_local_init(&mut self) -> Result<(), ServiceError> {
@@ -543,7 +504,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         // Mainstage is authenticated and reached only after bootblock's RAM
         // probes. Recover decode from hardware, never retrain or test live RAM.
         self.memory_map()?;
-        self.dram_ready = true;
+        self.dram = DramState::Recovered;
         // Coreboot gma_func0_init() runs at device init, after allocation.
         self.igd_func0_init();
         Ok(())
@@ -553,11 +514,13 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         // (DEVEN bit 6 + n), then D4F0 once no ME function remains. Only the
         // mainstage runs this, after raminit sized the ME memory from 03.0.
         let hb = self.hostbridge();
-        let mut deven = hb.deven.get() & !(u32::from(self.config.disabled_me_functions & 0xf) << 6);
-        if deven & (0xf << 6) == 0 {
-            deven &= !(1 << 14);
+        let mut deven = hb.deven.extract();
+        let me = deven.read(Deven::ME) & !u32::from(self.config.disabled_me_functions & 0xf);
+        deven.modify(Deven::ME.val(me));
+        if me == 0 {
+            deven.modify(Deven::D4F0::CLEAR);
         }
-        hb.deven.set(deven);
+        hb.deven.set(deven.get());
         Ok(())
     }
     fn post_verify_init(
@@ -596,7 +559,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             b"gm45-raminit-v1",
             &self.config.spd_addresses,
             self.graphics as u16,
-            (self.mch_clock().clkcfg.get() & 7) as u8,
+            self.mchbar().reg(MchBar::CLKCFG).read(ClkCfg::FSB) as u8,
             crate::generic::training::HardwareIdentity {
                 vendor_id: hb.vendor_id.get(),
                 device_id: hb.device_id.get(),
@@ -607,13 +570,19 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         ))
     }
     fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        let (revision, _, _) = self.trained_mode.ok_or(ServiceError::NotInitialized)?;
-        self.post_dram_pcie(revision)
+        let stepping = self
+            .dram
+            .trained_stepping()
+            .ok_or(ServiceError::NotInitialized)?;
+        self.post_dram_pcie(stepping)
     }
     fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        let (revision, _, _) = self.trained_mode.ok_or(ServiceError::NotInitialized)?;
+        let stepping = self
+            .dram
+            .trained_stepping()
+            .ok_or(ServiceError::NotInitialized)?;
         self.mark_post_dram();
-        self.post_dram_iommu(revision);
+        self.post_dram_iommu(stepping);
         Ok(())
     }
     fn set_boot_path(&mut self, boot_path: crate::BootPath) {
@@ -651,8 +620,7 @@ impl IntelGm45 {
         smbus: &mut dyn SmBus,
         cached: Option<&[u8]>,
     ) -> Result<raminit::TrainingRecord, ServiceError> {
-        self.dram_ready = false;
-        self.trained_mode = None;
+        self.dram = DramState::Unavailable;
         let resume = self.boot_path == crate::BootPath::S3Resume;
         if self.bootstrap_windows.is_none() {
             return Err(ServiceError::NotInitialized);
@@ -662,34 +630,24 @@ impl IntelGm45 {
         self.wait_for_txt_clear()?;
         // Coreboot gm45/get_gmch_info accepts B1/B2/B3 and conversion A1.
         // No supported stepping may skip its electrical calibration.
-        let revision = ecam::EcamDevice::new(0, 0, 0).read8(0x08);
-        if !matches!(revision, 5 | 6 | 7 | 9) {
-            return Err(ServiceError::HardwareError);
-        }
-        let clkcfg = self.mch_clock().clkcfg.get();
-        let fsb_mhz = match clkcfg & 7 {
-            6 => 1067,
-            2 => 800,
-            3 => 667,
-            _ => return Err(ServiceError::HardwareError),
-        };
-        let capid0 = self.hostbridge().capid0.get();
-        let max_ddr3_mt = match (capid0 >> 30) & 3 {
+        let stepping = Stepping::try_from(ecam::EcamDevice::new(0, 0, 0).read8(0x08))?;
+        let mch = self.mchbar();
+        let fsb = FsbClock::from_clkcfg_strap(mch.reg(MchBar::CLKCFG).read(ClkCfg::FSB))
+            .ok_or(ServiceError::HardwareError)?;
+        let capid0 = self.hostbridge().capid0.extract();
+        let max_ddr3_mt = match capid0.read(Capid0::MAX_DDR3) {
             0 => 1067,
             1 => 800,
             _ => return Err(ServiceError::HardwareError),
         };
-        let max_fsb_mhz = match (capid0 >> 28) & 3 {
-            1 => 1067,
-            2 => 800,
-            3 => 667,
-            _ => return Err(ServiceError::HardwareError),
-        };
-        if fsb_mhz > max_fsb_mhz {
+        let max_fsb = FsbClock::from_capid_max(capid0.read(Capid0::MAX_FSB))
+            .ok_or(ServiceError::HardwareError)?;
+        if fsb > max_fsb {
             return Err(ServiceError::HardwareError);
         }
+        let cores = CpuCores::detect().ok_or(ServiceError::HardwareError)?;
         let channels = raminit::probe_ddr3(smbus, &self.config.spd_addresses)?;
-        let timing = raminit::select_ddr3_timing(&channels, fsb_mhz, max_ddr3_mt)?;
+        let timing = raminit::select_ddr3_timing(&channels, fsb, max_ddr3_mt)?;
         let capid_high = self.hostbridge().capid_high.get();
         fstart_log::info!(
             "gm45: DDR3 SPD timing selected: {} MHz CL{}; RAM not yet usable",
@@ -711,18 +669,22 @@ impl IntelGm45 {
             None
         };
         self.enter_raminit();
-        let record = raminit::prepare_ddr3(
-            self.config.mchbar,
-            self.config.epbar,
-            revision,
-            fsb_mhz,
+        let record = raminit::prepare_ddr3(&raminit::RaminitInputs {
+            mch,
+            ep: self.epbar(),
+            stepping,
+            fsb,
+            cores,
             capid_high,
-            self.graphics,
-            self.options.uma_mb,
-            &channels,
-            &timing,
-            replay.as_ref(),
-        )?;
+            graphics: self.graphics,
+            uma_mb: self.options.uma_mb,
+            dimms: &channels,
+            timing: &timing,
+            boot: match replay.as_ref() {
+                Some(rec) => raminit::BootMode::Resume(rec),
+                None => raminit::BootMode::Cold,
+            },
+        })?;
         // The final map and all post-map programming must complete before
         // touching DRAM. Failure keeps every public RAM API fail-closed.
         // The probe is destructive: never on memory the suspended OS owns.
@@ -730,16 +692,14 @@ impl IntelGm45 {
             self.probe_low_memory()?;
         }
         // Coreboot romstage: hide D4F0 and finish PM before ICH9 DMI setup.
-        let hb = self.hostbridge();
-        hb.deven.set(hb.deven.get() & !0x4000);
-        self.post_dram_pm(revision, fsb_mhz, timing.clock.mhz())?;
-        self.trained_mode = Some((revision, fsb_mhz, timing.clock.mhz()));
+        self.hostbridge().deven.modify(Deven::D4F0::CLEAR);
+        self.post_dram_pm(stepping, fsb, timing.clock, cores);
         self.memory_info = Some(raminit::memory_info(
             &channels,
             &self.config.spd_addresses,
             timing.clock,
         ));
-        self.dram_ready = true;
+        self.dram = DramState::Trained(stepping);
         self.finish_raminit();
         Ok(record)
     }
@@ -776,7 +736,7 @@ impl fstart_core::services::MemoryInit for IntelGm45 {
 
 impl MemoryDetector for IntelGm45 {
     fn detect_memory(&self, entries: &mut [E820Entry]) -> Result<usize, ServiceError> {
-        if !self.dram_ready {
+        if !self.dram.is_ready() {
             return Err(ServiceError::NotInitialized);
         }
         let (usable, tolud, touud) = self.memory_map()?;
@@ -792,7 +752,7 @@ impl MemoryDetector for IntelGm45 {
         Ok(count)
     }
     fn total_ram_bytes(&self) -> Result<u64, ServiceError> {
-        if !self.dram_ready {
+        if !self.dram.is_ready() {
             return Err(ServiceError::NotInitialized);
         }
         Ok(self.tom())
@@ -813,10 +773,10 @@ fn phys_address_bits() -> u32 {
 
 impl fstart_arch::x86::cpu::intel::smm::SmramControl for IntelGm45 {
     fn tseg(&self) -> Option<(u64, u32)> {
-        if !self.dram_ready {
+        if !self.dram.is_ready() {
             return None;
         }
-        let size = Self::tseg_size_from_esmramc(self.hostbridge().esmramc.get())?;
+        let size = crate::gmch::tseg_size_bytes(self.hostbridge().esmramc.get())?;
         let (base, _, _) = self.memory_map().ok()?;
         (size != 0).then_some((u64::from(base), size))
     }
@@ -904,7 +864,7 @@ mod acpi_impl {
             mcfg.add_ecam(config.ecam_base, 0, 0, (config.ecam_buses - 1) as u8);
             let mut mcfg_bytes = Vec::new();
             fstart_acpi::Aml::to_aml_bytes(&mcfg, &mut mcfg_bytes);
-            if !self.dram_ready {
+            if !self.dram.is_ready() {
                 return alloc::vec![mcfg_bytes];
             }
             use fstart_acpi::dmar::{Drhd, dmar};
@@ -912,7 +872,7 @@ mod acpi_impl {
             let (revision, igd_enabled, me_active, width) = (
                 ecam::EcamDevice::new(0, 0, 0).read8(0x08),
                 self.igd_enabled(),
-                self.me_active(),
+                Self::me_active(),
                 (phys_address_bits() - 1) as u8,
             );
             #[cfg(not(target_os = "none"))]
@@ -929,7 +889,7 @@ mod acpi_impl {
                     endpoints: &[(0, 0x1b, 0)],
                 }),
                 // B2 leaves the graphics unit disabled (post_dram_iommu).
-                (revision != 6 && igd_enabled).then_some(Drhd {
+                (revision != Stepping::B2 as u8 && igd_enabled).then_some(Drhd {
                     include_pci_all: false,
                     segment: 0,
                     base: 0xfed9_1000,
@@ -1120,7 +1080,7 @@ mod tests {
         );
         driver.set_boot_path(crate::BootPath::S3Resume);
         assert_eq!(driver.boot_path, crate::BootPath::S3Resume);
-        assert!(!driver.dram_ready);
+        assert!(!driver.dram.is_ready());
         assert_eq!(driver.graphics_policy(), Gm45GraphicsPolicy::Integrated);
         driver.set_graphics_policy(Gm45GraphicsPolicy::Discrete);
         assert_eq!(driver.graphics_policy(), Gm45GraphicsPolicy::Discrete);
@@ -1137,14 +1097,10 @@ mod tests {
     }
     #[test]
     fn gm45_graphics_policy_does_not_select_me_functions() {
-        assert_eq!(
-            Gm45GraphicsPolicy::Integrated.deven_bits(),
-            DEVEN_IGD | DEVEN_IGD_SECONDARY
-        );
-        assert_eq!(Gm45GraphicsPolicy::Discrete.deven_bits(), DEVEN_PEG);
-        assert_eq!(
-            Gm45GraphicsPolicy::Hybrid.deven_bits(),
-            DEVEN_IGD | DEVEN_IGD_SECONDARY | DEVEN_PEG
-        );
+        let igd = Deven::IGD::SET.value | Deven::IGD_SECONDARY::SET.value;
+        let peg = Deven::PEG::SET.value;
+        assert_eq!(Gm45GraphicsPolicy::Integrated.deven_bits(), igd);
+        assert_eq!(Gm45GraphicsPolicy::Discrete.deven_bits(), peg);
+        assert_eq!(Gm45GraphicsPolicy::Hybrid.deven_bits(), igd | peg);
     }
 }
