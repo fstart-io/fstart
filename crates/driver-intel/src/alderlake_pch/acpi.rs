@@ -6,7 +6,7 @@
 //! `DevIntConfigPtr` null and `INTERRUPT_LINE=0` on bus 0, so legacy INTx
 //! routing is unsupported until dynamic IRQ assignment is wired.
 
-use super::{ACPI_BASE, AlderLakePch, IOAPIC_ID, PM_BLOCK, SCI_IRQ, TCO_BLOCK};
+use super::{ACPI_BASE, AlderLakePch, IOAPIC_ID, PM_BLOCK, PchVariant, SCI_IRQ, TCO_BLOCK};
 use crate::{
     IntelSouthbridgeDriver,
     namespace::SouthbridgeAcpi,
@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{
     AcpiPath,
     aml_linker::{device_vec, scope_vec},
-    fadt::{Flags, PmProfile},
+    fadt::Flags,
     platform::x86::{
         HpetConfig, IAPC_LEGACY_DEVICES, IoApicConfig, IsoConfig, ResetReg, X86Config, X86Fadt,
         X86PlatformProvider,
@@ -31,34 +31,31 @@ use fstart_core::{acpi::AcpiSmiConfig, mmio::MmioRegister};
 use tock_registers::interfaces::Readable;
 
 const HPET_BASE: usize = 0xfed0_0000;
+/// ACPI MADT interrupt source override flags: active-high, edge-triggered.
+const ISO_ACTIVE_HIGH_EDGE: u16 = 0x5;
+/// ACPI MADT interrupt source override flags: active-low, level-triggered.
+const ISO_ACTIVE_LOW_LEVEL: u16 = 0xd;
 
-impl<const PCR_BASE: u32> X86PlatformProvider for AlderLakePch<PCR_BASE> {
+fn hardware() -> (u64, u32) {
+    (
+        fstart_arch::x86::lapic::Lapic::from_msr().base() as u64,
+        // SAFETY: P2SB decodes HPET at 0xfed0_0000.
+        unsafe { MmioRegister::<u32>::new(HPET_BASE) }.get(),
+    )
+}
+
+impl<V: PchVariant> X86PlatformProvider for AlderLakePch<V> {
     fn x86_platform_config(&self, online_cpus: u32) -> X86Config {
         #[cfg(not(target_os = "none"))]
-        let (apic_ids, lapic_base, timer_block_id) = if self.host_baseline {
-            ((0..online_cpus).collect(), 0xfee0_0000, 0x8086_a701)
+        let (apic_ids, (lapic_base, timer_block_id)) = if self.host_baseline {
+            ((0..online_cpus).collect(), (0xfee0_0000, 0x8086_a701))
         } else {
-            (
-                Vec::new(),
-                fstart_arch::x86::lapic::Lapic::from_msr().base() as u64,
-                // SAFETY: P2SB decodes HPET at 0xfed0_0000.
-                unsafe { MmioRegister::<u32>::new(HPET_BASE) }.get(),
-            )
+            (Vec::new(), hardware())
         };
         #[cfg(target_os = "none")]
-        let (apic_ids, lapic_base, timer_block_id) = {
+        let (apic_ids, (lapic_base, timer_block_id)) = {
             let _ = online_cpus;
-            (
-                Vec::new(),
-                fstart_arch::x86::lapic::Lapic::from_msr().base() as u64,
-                // SAFETY: P2SB decodes HPET at 0xfed0_0000.
-                unsafe { MmioRegister::<u32>::new(HPET_BASE) }.get(),
-            )
-        };
-        let pm_profile = if PCR_BASE == super::PCR_BASE_P {
-            PmProfile::Mobile
-        } else {
-            PmProfile::Desktop
+            (Vec::new(), hardware())
         };
         let iso = |source, gsi, flags| IsoConfig {
             bus: 0,
@@ -75,7 +72,10 @@ impl<const PCR_BASE: u32> X86PlatformProvider for AlderLakePch<PCR_BASE> {
                 base: irq::IOAPIC_BASE as u64,
                 gsi_base: 0,
             }],
-            isos: alloc::vec![iso(0, 2, 5), iso(SCI_IRQ, u32::from(SCI_IRQ), 0xd)],
+            isos: alloc::vec![
+                iso(0, 2, ISO_ACTIVE_HIGH_EDGE),
+                iso(SCI_IRQ, u32::from(SCI_IRQ), ISO_ACTIVE_LOW_LEVEL),
+            ],
             hpet: Some(HpetConfig {
                 base: HPET_BASE as u64,
                 timer_block_id,
@@ -92,7 +92,7 @@ impl<const PCR_BASE: u32> X86PlatformProvider for AlderLakePch<PCR_BASE> {
                 acpi_disable: APM_CNT_ACPI_DISABLE,
             }),
             fadt: X86Fadt {
-                pm_profile,
+                pm_profile: V::PM_PROFILE,
                 iapc_boot_arch: IAPC_LEGACY_DEVICES,
                 flags: Flags::Wbinvd as u32
                     | Flags::ProcC1 as u32
@@ -113,7 +113,7 @@ impl<const PCR_BASE: u32> X86PlatformProvider for AlderLakePch<PCR_BASE> {
     }
 }
 
-impl<const PCR_BASE: u32> SouthbridgeAcpi for AlderLakePch<PCR_BASE> {
+impl<V: PchVariant> SouthbridgeAcpi for AlderLakePch<V> {
     fn dsdt_aml(&self, _config: &super::Config, pci_root: &AcpiPath) -> Vec<u8> {
         let mut aml: Vec<u8> = acpi_dsl! { Scope("\\") {
             Name("PICM", 0u32);

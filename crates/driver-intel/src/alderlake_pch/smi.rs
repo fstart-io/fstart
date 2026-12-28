@@ -4,7 +4,7 @@
 //! Differs from Sunrise Point in `GPE0_STS`/`GPE0_EN` offsets (`0x60`/`0x70`)
 //! and `GEN_PMCON_B.SMI_LOCK` living in `PWRMBASE + 0x1024`.
 
-use super::{ACPI_BASE, AlderLakePch, GenPmconB, PMC_GEN_PMCON_B_OFFSET, PWRM_BASE};
+use super::{ACPI_BASE, AlderLakePch, GenPmconB, PMC_GEN_PMCON_B_OFFSET, PWRM_BASE, PchVariant};
 use crate::{
     southbridge::{
         pmio_ich::{PM_CONTROL, PM_STATUS, TcoIo},
@@ -12,7 +12,7 @@ use crate::{
     },
     sunrise_point::{
         pmio::{Enable, SmiEnable, SmiStatus},
-        tco,
+        spi, tco,
     },
 };
 use fstart_arch::x86::cpu::intel::smm::SmiControl;
@@ -108,9 +108,9 @@ impl Controller {
 
     fn handle_sleep(&self, sleep_type: u32) {
         self.pm.smi_enable().modify(SmiEnable::SLEEP::CLEAR);
-        // Only S5 (type 7) is advertised in DSDT; reject S3 (type 5) since we
-        // do not flush caches or support resume yet.
-        if sleep_type != 7 {
+        // Only S5 is advertised in DSDT; reject S3 (type 5) since we do not
+        // flush caches or support resume yet.
+        if sleep_type != PM_CONTROL::SLEEP_TYPE::S5.value {
             self.pm.control().modify(PM_CONTROL::SLEEP_ENABLE::CLEAR);
             self.pm.smi_enable().modify(SmiEnable::SLEEP::SET);
             return;
@@ -126,12 +126,13 @@ impl Controller {
         self.pm.status().set(self.pm.status().get());
         self.pm
             .control()
-            .modify(PM_CONTROL::SLEEP_TYPE.val(7) + PM_CONTROL::SLEEP_ENABLE::SET);
+            .modify(PM_CONTROL::SLEEP_TYPE::S5 + PM_CONTROL::SLEEP_ENABLE::SET);
         fstart_arch::x86::boot::halt()
     }
 
     fn handle(&self) {
         let status = self.pm.smi_status().extract();
+        let acpi = self.pm.control().is_set(PM_CONTROL::SCI_EN);
         self.pm.smi_status().set(status.get());
         if status.is_set(SmiStatus::SLEEP) {
             // Do not check PM1_CNT.SLP_EN: it is write-only on Intel PCH and
@@ -147,16 +148,23 @@ impl Controller {
                 _ => {}
             }
         }
-        if status.is_set(SmiStatus::PM1) {
-            self.pm.status().set(self.pm.status().get());
+        if !acpi && status.is_set(SmiStatus::PM1) {
+            let pm1 = self.pm.status().extract();
+            self.pm.status().set(pm1.get());
+            if pm1.is_set(PM_STATUS::POWER_BUTTON) {
+                self.handle_sleep(PM_CONTROL::SLEEP_TYPE::S5.value);
+            }
         }
-        if status.is_set(SmiStatus::GPE0) {
+        if !acpi && status.is_set(SmiStatus::GPE0) {
             for gpe in self.pm.gpe_status() {
                 gpe.set(gpe.get());
             }
         }
         if status.is_set(SmiStatus::TCO) {
             self.tco.reset_tco_status();
+            if spi::service_write_protection().is_err() {
+                fstart_arch::x86::boot::halt();
+            }
         }
         self.pm.smi_enable().modify(SmiEnable::EOS::SET);
     }
@@ -180,9 +188,11 @@ impl Controller {
 
     pub(crate) fn enable_permanent_smi(&self, clear_wake_status: bool) {
         // Never restore stale OS-leftover PM1/GPE0 enables (e.g. RTC_EN in the
-        // RTC well) while SCI_EN=0; start with a fixed empty set matching
-        // coreboot `common/block/smm/smm.c`.
-        self.pm.enable().set(0);
+        // RTC well) while SCI_EN=0; enable only PWRBTN + GBL on PM1, and clear
+        // all GPE0 enables.
+        self.pm
+            .enable()
+            .write(Enable::POWER_BUTTON::SET + Enable::GLOBAL::SET);
         for enable in self.pm.gpe_enable() {
             enable.set(0);
         }
@@ -192,7 +202,7 @@ impl Controller {
                 + SmiEnable::EOS::SET
                 + SmiEnable::SLEEP::SET
                 + SmiEnable::APM::SET
-                + SmiEnable::ESPI::SET,
+                + SmiEnable::TCO::SET,
         );
     }
 
@@ -209,7 +219,7 @@ pub fn handle(_context: &mut fstart_smm::SmmContext<'_>, _config: &Config) {
     unsafe { Controller::new_unchecked() }.handle();
 }
 
-impl<const PCR_BASE: u32> SmiControl for AlderLakePch<PCR_BASE> {
+impl<V: PchVariant> SmiControl for AlderLakePch<V> {
     type EnableState = EnableState;
     type HandlerConfig = Config;
 

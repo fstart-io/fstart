@@ -13,15 +13,17 @@ use tock_registers::{RegisterLongName, UIntLike, register_bitfields};
 pub const DEFAULT_BASE: u32 = 0xfd00_0000;
 pub const WINDOW_SIZE: usize = 0x100_0000;
 
-/// Source `soc/pcr_ids.h` ports used by Sunrise Point-H/LP, Lewisburg, and
-/// Alder Lake / Raptor Lake bring-up.
+/// A PCH sideband port ID (`PID_*`), kept distinct per PCH generation so
+/// overlapping numeric IDs (for example `0xad`: SPT `Gpio2` vs ADL `Isclk`)
+/// cannot be mixed.
+pub trait PortId: Copy + Into<u8> {}
+
+/// Source `soc/pcr_ids.h` ports used by Sunrise Point-H/LP and Lewisburg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Port {
     /// Lewisburg only.
     Gpio5 = 0x11,
-    /// Alder Lake / Raptor Lake DMI/GPMR port ID.
-    DmiAdl = 0x88,
     Psth = 0x89,
     CsmePsf = 0x8f,
     CamChc = 0xa1,
@@ -65,6 +67,14 @@ pub enum Port {
     Dmi = 0xef,
 }
 
+impl From<Port> for u8 {
+    fn from(port: Port) -> Self {
+        port as Self
+    }
+}
+
+impl PortId for Port {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     InvalidBase,
@@ -95,7 +105,7 @@ impl Pcr {
 
     pub fn register<R: RegisterLongName>(
         &self,
-        port: Port,
+        port: impl PortId,
         offset: u16,
     ) -> Result<PcrRegister<R>, Error> {
         self.register_width(port, offset)
@@ -103,7 +113,7 @@ impl Pcr {
 
     pub fn register8<R: RegisterLongName>(
         &self,
-        port: Port,
+        port: impl PortId,
         offset: u16,
     ) -> Result<PcrRegister<R, u8>, Error> {
         self.register_width(port, offset)
@@ -111,7 +121,7 @@ impl Pcr {
 
     pub fn register16<R: RegisterLongName>(
         &self,
-        port: Port,
+        port: impl PortId,
         offset: u16,
     ) -> Result<PcrRegister<R, u16>, Error> {
         self.register_width(port, offset)
@@ -119,13 +129,13 @@ impl Pcr {
 
     fn register_width<R: RegisterLongName, T: UIntLike>(
         &self,
-        port: Port,
+        port: impl PortId,
         offset: u16,
     ) -> Result<PcrRegister<R, T>, Error> {
         if usize::from(offset) & (core::mem::size_of::<T>() - 1) != 0 {
             return Err(Error::UnalignedOffset);
         }
-        let address = self.base + ((port as usize) << 16) + usize::from(offset);
+        let address = self.base + (usize::from(port.into()) << 16) + usize::from(offset);
         Ok(PcrRegister {
             // SAFETY: only the naturally aligned u8/u16/u32 entry points above
             // construct registers; every span stays within this owned PID page.

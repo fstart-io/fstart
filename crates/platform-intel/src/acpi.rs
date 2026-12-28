@@ -412,12 +412,12 @@ mod host_baseline {
             use fstart_driver_intel::{
                 IntelNorthbridgeDriver, IntelSouthbridgeDriver,
                 alderlake::{AlderLake, FSP_REVISION_P},
-                alderlake_pch::{AlderLakePch, PCR_BASE_P},
+                alderlake_pch::{AlderLakePch, PchP},
             };
             let mut north = AlderLake::<FSP_REVISION_P>::new_from_config(config.northbridge)
                 .map_err(|e| format!("AlderLake config: {e:?}"))?;
             north.set_host_acpi_baseline();
-            let mut south = AlderLakePch::<PCR_BASE_P>::new_from_config(config.southbridge)
+            let mut south = AlderLakePch::<PchP>::new_from_config(config.southbridge)
                 .map_err(|e| format!("AlderLakePch config: {e:?}"))?;
             south.set_host_acpi_baseline();
             assemble_chipset(&north, &south, &PciFixedBars::new(), 1, board, base)
@@ -435,12 +435,12 @@ mod host_baseline {
             use fstart_driver_intel::{
                 IntelNorthbridgeDriver, IntelSouthbridgeDriver,
                 alderlake::{AlderLake, FSP_REVISION_S},
-                alderlake_pch::{AlderLakePch, PCR_BASE_S},
+                alderlake_pch::{AlderLakePch, PchS},
             };
             let mut north = AlderLake::<FSP_REVISION_S>::new_from_config(config.northbridge)
                 .map_err(|e| format!("AlderLake config: {e:?}"))?;
             north.set_host_acpi_baseline();
-            let mut south = AlderLakePch::<PCR_BASE_S>::new_from_config(config.southbridge)
+            let mut south = AlderLakePch::<PchS>::new_from_config(config.southbridge)
                 .map_err(|e| format!("AlderLakePch config: {e:?}"))?;
             south.set_host_acpi_baseline();
             assemble_chipset(&north, &south, &PciFixedBars::new(), 1, board, base)

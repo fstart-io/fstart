@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Alder Lake-P / Raptor Lake-S PCH initialization, permanent SMI handling,
-//! and ACPI tables.
+//! Alder Lake-P / Raptor Lake-S / Alder Lake-N PCH initialization, permanent
+//! SMI handling, and ACPI tables.
 //!
 //! Alder Lake moves PMC to a 0x10 BAR (`PWRMBASE`), routes ACPI PM I/O
-//! through PSF3 (`Port::Psf3`), uses `Port::DmiAdl` (`0x88`) for DMI/GPMR
-//! mirrors, and moves `GPE0_STS`/`GPE0_EN` to `PMBASE+0x60`/`0x70`. PCR, LPC
-//! and TCO helpers are reused from [`sunrise_point`].
+//! through PSF3 (`Port::Psf3`), uses a dedicated [`Port`] enum (`Dmi = 0x88`)
+//! whose PIDs do not collide with Sunrise Point (`0xad` is `Isclk`, not
+//! `Gpio2`), and moves `GPE0_STS`/`GPE0_EN` to `PMBASE+0x60`/`0x70`.
 
 mod acpi;
 pub mod smi;
@@ -16,10 +16,11 @@ use crate::{
     sunrise_point::{
         early, irq,
         lpc::{self, DecodeConfig},
-        pcr::{self, Pcr, Port},
-        tco,
+        pcr::{self, Pcr, PortId},
+        spi, tco,
     },
 };
+use fstart_acpi::fadt::PmProfile;
 use fstart_arch::x86::ioapic::IoApic;
 use fstart_core::{
     mmio::{BarReg, MmioWindow},
@@ -32,7 +33,74 @@ use tock_registers::{
     register_bitfields,
 };
 
-/// ACPI PM I/O base expected by FSP on Alder Lake-P/S.
+/// Alder Lake / Raptor Lake PCH sideband port IDs (`soc/pcr_ids.h`).
+/// Kept separate from `sunrise_point::pcr::Port` because IDs such as `0xad`
+/// (`Isclk` vs `Gpio2`) and `0xa1` (`Emmc` vs `CamChc`) overlap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Port {
+    Espi = 0x72,
+    Cnvi = 0x73,
+    Dmi = 0x88,
+    Psth = 0x89,
+    Csme0 = 0x90,
+    Emmc = 0xa1,
+    Isclk = 0xad,
+    Psf1 = 0xba,
+    Psf2 = 0xbb,
+    Psf3 = 0xbc,
+    Psf4 = 0xbd,
+    Iom = 0xc1,
+    Rtc = 0xc3,
+    Itss = 0xc4,
+    SerialIo = 0xcb,
+}
+
+impl From<Port> for u8 {
+    fn from(port: Port) -> Self {
+        port as Self
+    }
+}
+
+impl PortId for Port {}
+
+/// Per-PCH SKU hardware descriptor (replaces overloading `PCR_BASE` as a SKU
+/// discriminant).
+pub trait PchVariant {
+    const PCR_BASE: u32;
+    const PCR_SIZE: usize;
+    const PSF3_PMC_REG_BASE: u16;
+    const PM_PROFILE: PmProfile;
+}
+
+/// Alder Lake-P / Raptor Lake-P mobile PCH (16 MiB SBREG at `0xfd00_0000`).
+pub enum PchP {}
+impl PchVariant for PchP {
+    const PCR_BASE: u32 = pcr::DEFAULT_BASE;
+    const PCR_SIZE: usize = pcr::WINDOW_SIZE;
+    const PSF3_PMC_REG_BASE: u16 = 0x1100;
+    const PM_PROFILE: PmProfile = PmProfile::Mobile;
+}
+
+/// Alder Lake-S / Raptor Lake-S desktop PCH (256 MiB SBREG at `0xe000_0000`).
+pub enum PchS {}
+impl PchVariant for PchS {
+    const PCR_BASE: u32 = 0xe000_0000;
+    const PCR_SIZE: usize = 0x1000_0000;
+    const PSF3_PMC_REG_BASE: u16 = 0x1100;
+    const PM_PROFILE: PmProfile = PmProfile::Desktop;
+}
+
+/// Alder Lake-N mobile PCH (16 MiB SBREG at `0xfd00_0000`, PSF3 PMC at `0x1080`).
+pub enum PchN {}
+impl PchVariant for PchN {
+    const PCR_BASE: u32 = pcr::DEFAULT_BASE;
+    const PCR_SIZE: usize = pcr::WINDOW_SIZE;
+    const PSF3_PMC_REG_BASE: u16 = 0x1080;
+    const PM_PROFILE: PmProfile = PmProfile::Mobile;
+}
+
+/// ACPI PM I/O base expected by FSP on Alder Lake-P/S/N.
 pub const ACPI_BASE: u16 = 0x1800;
 const PM_BLOCK: IoBlock = IoBlock {
     base: ACPI_BASE,
@@ -47,19 +115,21 @@ pub const PWRM_BASE: usize = 0xfe00_0000;
 const PWRM_SIZE: u32 = 0x1_0000;
 /// SMBus I/O base on Alder Lake / Raptor Lake PCH (00:1f.4).
 pub const SMBUS_BASE: u16 = 0xefa0;
-/// P2SB/SBREG base on Alder Lake-P (16 MiB hardware window).
-pub const PCR_BASE_P: u32 = pcr::DEFAULT_BASE;
-/// P2SB/SBREG base on Alder Lake-S / Raptor Lake-S (256 MiB hardware window;
-/// all port IDs 0x00..=0xff sit within the first 16 MiB mapped by [`Pcr`]).
-pub const PCR_BASE_S: u32 = 0xe000_0000;
+/// PCI devfn for SMBus (00:1f.4).
+const SMBUS_DEVFN: u8 = (0x1f << 3) | 4;
 /// PCH I/O APIC ID matching FSP-S default (`FspsConfig.PchIoApicId`).
 pub const IOAPIC_ID: u8 = 2;
 /// Legacy SCI IRQ matching `ACTL.SCI_IRQ_SEL = 0`.
 const SCI_IRQ: u8 = 9;
+/// FSP `FSP_STATUS_RESET_REQUIRED_3`: global reset on Alder Lake / Raptor Lake.
+const FSP_RESET_GLOBAL: u8 = 3;
 
-const PSF3_PMC_REG_BASE: u16 = 0x1100;
+const PCI_BAR0_OFFSET: u16 = 0x10;
 const PSF3_TO_SHDW_BAR4: u16 = 0x10;
 const PSF3_TO_SHDW_PCIEN: u16 = 0x1c;
+const P2SB_EPMASK0_OFFSET: u16 = 0x220;
+const P2SB_EPMASK5_DISABLE_PSF: u32 = 0x3c00_0000;
+const P2SB_EPMASK7_DISABLE_BCAST: u32 = 0xc000_0000;
 
 register_bitfields![u32,
     /// PMC `GEN_PMCON_B`, PWRMBASE + 0x1024 (32-bit).
@@ -75,9 +145,19 @@ register_bitfields![u32,
     PmcActl [
         PWRM_EN OFFSET(8) NUMBITS(1) [],
     ],
-    /// PSF3 shadow PCIEN, Port::Psf3 + 0x111c (32-bit).
+    /// PSF3 shadow PCIEN, Port::Psf3 + offset + 0x1c (32-bit).
     PsfPciEn [
         IOEN OFFSET(0) NUMBITS(1) [],
+    ],
+];
+register_bitfields![u8,
+    /// P2SB Endpoint Mask Lock, 00:1f.1 offset 0xe2 (8-bit).
+    P2sbMaskLock [
+        LOCK OFFSET(1) NUMBITS(1) [],
+    ],
+    /// P2SB Hide, 00:1f.1 offset 0xe1 (8-bit).
+    P2sbVisibility [
+        HIDE OFFSET(0) NUMBITS(1) [],
     ],
 ];
 
@@ -92,38 +172,30 @@ pub struct Config {
     pub decodes: DecodeConfig,
 }
 
-/// Alder Lake / Raptor Lake PCH parameterized by its P2SB/SBREG window base
-/// ([`PCR_BASE_P`] or [`PCR_BASE_S`]) so mismatched pairings cannot compile.
-pub struct AlderLakePch<const PCR_BASE: u32> {
+/// Alder Lake / Raptor Lake PCH parameterized by its [`PchVariant`] descriptor
+/// so P/S/N sideband windows, PMC offsets, and ACPI profiles stay paired.
+pub struct AlderLakePch<V: PchVariant> {
     config: &'static Config,
     pcr: Option<Pcr>,
     pwrm: Option<MmioWindow>,
     smbus: Option<I801SmBus>,
     smi: Option<smi::Controller>,
+    _variant: core::marker::PhantomData<V>,
     #[cfg(not(target_os = "none"))]
     host_baseline: bool,
 }
 
 #[cfg(not(target_os = "none"))]
-impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
+impl<V: PchVariant> AlderLakePch<V> {
     /// Describe a PCH without reading hardware, for `check-acpi`.
     pub fn set_host_acpi_baseline(&mut self) {
         self.host_baseline = true;
     }
 }
 
-impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
+impl<V: PchVariant> AlderLakePch<V> {
     fn function(func: u8) -> EcamDevice {
         EcamDevice::new(0, 0x1f, func)
-    }
-
-    fn configure_spi() {
-        let spi = Self::function(5);
-        // SAFETY: BSP owns Fast SPI controller configuration space (00:1f.5).
-        let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
-        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
-        spi.write32(0x10, early::SPI_BASE as u32);
-        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
     }
 
     fn configure_pmc(&mut self) -> Result<(), ServiceError> {
@@ -137,7 +209,8 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
         // SAFETY: BSP owns PMC (00:1f.2) PCI command and PWRMBASE (0x10).
         let command = unsafe { pmc.register::<u16, PCI_COMMAND_BITS::Register>(4) };
         command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
-        pmc.write32(0x10, PWRM_BASE as u32);
+        // SAFETY: caller owns PMC BAR0 (offset 0x10, 32-bit).
+        unsafe { pmc.register::<u32, ()>(PCI_BAR0_OFFSET) }.set(PWRM_BASE as u32);
         command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
 
         // SAFETY: PWRMBASE (0xfe00_0000, 64 KiB) was just programmed and enabled above.
@@ -146,14 +219,14 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
         self.pwrm = Some(pwrm);
 
         let bar4 = pcr
-            .register::<()>(Port::Psf3, PSF3_PMC_REG_BASE + PSF3_TO_SHDW_BAR4)
+            .register::<()>(Port::Psf3, V::PSF3_PMC_REG_BASE + PSF3_TO_SHDW_BAR4)
             .map_err(|_| ServiceError::HardwareError)?;
         if bar4.get() == u32::MAX {
             fstart_log::error!("AlderLakePch: PSF3 PMC BAR4 unavailable");
             return Err(ServiceError::HardwareError);
         }
         let pcien = pcr
-            .register::<PsfPciEn::Register>(Port::Psf3, PSF3_PMC_REG_BASE + PSF3_TO_SHDW_PCIEN)
+            .register::<PsfPciEn::Register>(Port::Psf3, V::PSF3_PMC_REG_BASE + PSF3_TO_SHDW_PCIEN)
             .map_err(|_| ServiceError::HardwareError)?;
         pcien.modify(PsfPciEn::IOEN::CLEAR);
         bar4.set(u32::from(ACPI_BASE));
@@ -194,6 +267,38 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
             .expect("SMM is installed after the PCH is initialized")
     }
 
+    /// Lock down P2SB sideband endpoint access and hide P2SB (`00:1f.1`).
+    fn lock_and_hide_p2sb() -> Result<(), ServiceError> {
+        let p2sb = Self::function(1);
+        if p2sb.vendor_id() != 0x8086 {
+            return Ok(());
+        }
+        // SAFETY: BSP owns P2SB (00:1f.1) endpoint mask registers before handoff.
+        let mask5 = unsafe { p2sb.register::<u32, ()>(P2SB_EPMASK0_OFFSET + 5 * 4) };
+        let mask7 = unsafe { p2sb.register::<u32, ()>(P2SB_EPMASK0_OFFSET + 7 * 4) };
+        mask5.set(mask5.get() | P2SB_EPMASK5_DISABLE_PSF);
+        mask7.set(mask7.get() | P2SB_EPMASK7_DISABLE_BCAST);
+        if (mask5.get() & P2SB_EPMASK5_DISABLE_PSF) != P2SB_EPMASK5_DISABLE_PSF
+            || (mask7.get() & P2SB_EPMASK7_DISABLE_BCAST) != P2SB_EPMASK7_DISABLE_BCAST
+        {
+            fstart_log::error!("AlderLakePch: P2SB EPMASK readback mismatch");
+            return Err(ServiceError::HardwareError);
+        }
+        let mask_lock = unsafe { p2sb.register::<u8, P2sbMaskLock::Register>(0xe2) };
+        mask_lock.modify(P2sbMaskLock::LOCK::SET);
+        if !mask_lock.is_set(P2sbMaskLock::LOCK) {
+            fstart_log::error!("AlderLakePch: P2SB MASKLOCK did not latch");
+            return Err(ServiceError::HardwareError);
+        }
+        unsafe { p2sb.register::<u8, P2sbVisibility::Register>(0xe1) }
+            .modify(P2sbVisibility::HIDE::SET);
+        if p2sb.vendor_id() != 0xffff {
+            fstart_log::error!("AlderLakePch: P2SB did not hide");
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(())
+    }
+
     /// Perform the reset requested by an FSP call using the already-enabled
     /// `PWRMBASE` window.
     ///
@@ -203,8 +308,7 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
         let (label, global, full) = match reset {
             Reset::Warm => ("warm", false, false),
             Reset::Cold => ("cold", false, true),
-            // FSP_STATUS_RESET_REQUIRED_3 is global reset on Alder Lake / Raptor Lake.
-            Reset::Platform(3) => ("global", true, true),
+            Reset::Platform(FSP_RESET_GLOBAL) => ("global", true, true),
             Reset::Platform(request) => {
                 fstart_log::error!("AlderLakePch: unknown FSP reset request {}", request);
                 fstart_log::flush();
@@ -249,7 +353,7 @@ impl<const PCR_BASE: u32> AlderLakePch<PCR_BASE> {
     }
 }
 
-impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
+impl<V: PchVariant> IntelSouthbridgeDriver for AlderLakePch<V> {
     type Config = Config;
     type Options = ();
     const ACPI_LPC_NAME: &'static str = "LPCB";
@@ -266,6 +370,7 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
             pwrm: None,
             smbus: None,
             smi: None,
+            _variant: core::marker::PhantomData,
             #[cfg(not(target_os = "none"))]
             host_baseline: false,
         })
@@ -277,10 +382,10 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
 
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         if self.pcr.is_none() {
-            // SAFETY: bootblock already enabled P2SB at PCR_BASE before ramstage
+            // SAFETY: bootblock already enabled P2SB at V::PCR_BASE before ramstage
             // entered (the window remains live even when P2SB is hidden).
             let pcr =
-                unsafe { Pcr::at(PCR_BASE as usize) }.map_err(|_| ServiceError::InvalidParam)?;
+                unsafe { Pcr::at(V::PCR_BASE as usize) }.map_err(|_| ServiceError::InvalidParam)?;
             self.pcr = Some(pcr);
         }
         if self.smi.is_none() {
@@ -292,17 +397,20 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
     }
 
     fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
-        pcr::enable_p2sb(&Self::function(1), PCR_BASE).map_err(|_| ServiceError::HardwareError)?;
-        // SAFETY: P2SB BAR was just enabled at PCR_BASE above.
-        let pcr = unsafe { Pcr::at(PCR_BASE as usize) }.map_err(|_| ServiceError::InvalidParam)?;
-        lpc::configure_decodes_on(&Self::function(0), &pcr, Port::DmiAdl, &self.config.decodes)
+        pcr::enable_p2sb(&Self::function(1), V::PCR_BASE)
+            .map_err(|_| ServiceError::HardwareError)?;
+        // SAFETY: P2SB BAR was just enabled at V::PCR_BASE above.
+        let pcr =
+            unsafe { Pcr::at(V::PCR_BASE as usize) }.map_err(|_| ServiceError::InvalidParam)?;
+        lpc::configure_decodes_on(&Self::function(0), &pcr, Port::Dmi, &self.config.decodes)
             .map_err(|_| ServiceError::HardwareError)?;
         self.pcr = Some(pcr);
         Ok(())
     }
 
     fn early_init(&mut self) -> Result<(), ServiceError> {
-        Self::configure_spi();
+        // SAFETY: BSP owns Fast SPI controller configuration space (00:1f.5).
+        unsafe { spi::configure_spi_bar(&Self::function(5), early::SPI_BASE as u32) };
         self.configure_pmc()?;
         let pcr = self.pcr.as_ref().ok_or(ServiceError::NotInitialized)?;
         // SAFETY: BSP owns SMBus (00:1f.4), DMI PCR, and the TCO I/O window.
@@ -310,16 +418,16 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
             tco::adopt_locked_or_configure_on(
                 &Self::function(4),
                 pcr,
-                Port::DmiAdl,
+                Port::Dmi,
                 false,
-                tco::BaseLock::LeaveOpen,
+                tco::BaseLock::Lock,
             )
         }
         .map_err(|_| {
             fstart_log::error!("AlderLakePch: TCO setup failed");
             ServiceError::HardwareError
         })?;
-        self.smbus = Some(I801SmBus::enable_on_i801(0xfc, SMBUS_BASE));
+        self.smbus = Some(I801SmBus::enable_on_i801(SMBUS_DEVFN, SMBUS_BASE));
         Ok(())
     }
 
@@ -340,6 +448,11 @@ impl<const PCR_BASE: u32> IntelSouthbridgeDriver for AlderLakePch<PCR_BASE> {
     }
 
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
+        let pcr = self.pcr.as_ref().ok_or(ServiceError::NotInitialized)?;
+        tco::lockdown_on(&Self::function(4), pcr, Port::Dmi).map_err(|_| {
+            fstart_log::error!("AlderLakePch: TCO lockdown failed");
+            ServiceError::HardwareError
+        })?;
+        Self::lock_and_hide_p2sb()
     }
 }

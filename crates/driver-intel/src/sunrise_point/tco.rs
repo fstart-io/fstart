@@ -61,7 +61,11 @@ pub fn validate_existing(device: &EcamDevice, pcr: &Pcr) -> Result<(), Error> {
 }
 
 /// Non-writing TCO decode check against the given DMI/GPMR port.
-pub(crate) fn validate_existing_on(device: &EcamDevice, pcr: &Pcr, dmi: Port) -> Result<(), Error> {
+pub(crate) fn validate_existing_on(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    dmi: impl super::pcr::PortId,
+) -> Result<(), Error> {
     require(device)?;
     // SAFETY: caller owns the validated 00:1f.4 SMBus function.
     let control =
@@ -119,11 +123,10 @@ pub(crate) unsafe fn configure(
 ///
 /// # Safety
 /// Own the PCH's SMBus PCI function, DMI PCR and the TCO I/O window.
-#[cfg(target_arch = "x86_64")]
 pub(crate) unsafe fn adopt_locked_or_configure_on(
     device: &EcamDevice,
     pcr: &Pcr,
-    dmi: Port,
+    dmi: impl super::pcr::PortId,
     intrusion_smi: bool,
     lock: BaseLock,
 ) -> Result<(), Error> {
@@ -162,7 +165,7 @@ fn finish_tco_setup(intrusion_smi: bool) -> Result<(), Error> {
 pub(crate) unsafe fn configure_on(
     device: &EcamDevice,
     pcr: &Pcr,
-    dmi_port: Port,
+    dmi_port: impl super::pcr::PortId,
     intrusion_smi: bool,
     lock: BaseLock,
 ) -> Result<(), Error> {
@@ -226,15 +229,23 @@ pub(crate) unsafe fn configure_on(
 }
 /// Verify the base lock and lock TCO SMI policy after permanent SMM is installed.
 pub(crate) fn lockdown(device: &EcamDevice, pcr: &Pcr) -> Result<(), Error> {
-    if let Err(error) = validate_existing(device, pcr) {
-        let dmi = pcr
-            .register::<DmiDecode::Register>(Port::Dmi, 0x2778)?
-            .get();
+    lockdown_on(device, pcr, Port::Dmi)
+}
+
+/// Verify the base lock on `dmi` and lock TCO SMI policy after permanent SMM is
+/// installed.
+pub(crate) fn lockdown_on(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    dmi: impl super::pcr::PortId,
+) -> Result<(), Error> {
+    if let Err(error) = validate_existing_on(device, pcr, dmi) {
+        let mirror = pcr.register::<DmiDecode::Register>(dmi, 0x2778)?.get();
         fstart_log::error!(
             "TCO decode before lock: TCOBASE={:#010x} TCOCTL={:#010x} DMI={:#010x}",
             device.read32(0x50),
             device.read32(0x54),
-            dmi
+            mirror
         );
         return Err(error);
     }

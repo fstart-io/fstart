@@ -30,7 +30,7 @@ impl Variant for AlderLakeP {
     #[cfg(feature = "bundle")]
     type Northbridge = cpu::AlderLake<{ cpu::FSP_REVISION_P }>;
     #[cfg(feature = "bundle")]
-    type Southbridge = pch::AlderLakePch<{ pch::PCR_BASE_P }>;
+    type Southbridge = pch::AlderLakePch<pch::PchP>;
 }
 
 pub struct RaptorLakeS;
@@ -45,7 +45,7 @@ impl Variant for RaptorLakeS {
     #[cfg(feature = "bundle")]
     type Northbridge = cpu::AlderLake<{ cpu::FSP_REVISION_S }>;
     #[cfg(feature = "bundle")]
-    type Southbridge = pch::AlderLakePch<{ pch::PCR_BASE_S }>;
+    type Southbridge = pch::AlderLakePch<pch::PchS>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,7 +94,7 @@ impl<V: Variant> IntelPlatform for AlderLakePlatform<V> {
 impl fstart_acpi::PcNamespace for AlderLakePPchP {
     const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
         cpu::AlderLake<{ cpu::FSP_REVISION_P }>,
-        pch::AlderLakePch<{ pch::PCR_BASE_P }>,
+        pch::AlderLakePch<pch::PchP>,
     >();
     const IGD: fstart_acpi::AcpiPath =
         fstart_driver_intel::namespace::igd::<cpu::AlderLake<{ cpu::FSP_REVISION_P }>>();
@@ -103,7 +103,7 @@ impl fstart_acpi::PcNamespace for AlderLakePPchP {
 impl fstart_acpi::PcNamespace for RaptorLakeSPchS {
     const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
         cpu::AlderLake<{ cpu::FSP_REVISION_S }>,
-        pch::AlderLakePch<{ pch::PCR_BASE_S }>,
+        pch::AlderLakePch<pch::PchS>,
     >();
     const IGD: fstart_acpi::AcpiPath =
         fstart_driver_intel::namespace::igd::<cpu::AlderLake<{ cpu::FSP_REVISION_S }>>();
@@ -168,10 +168,10 @@ mod stage {
         }
     }
 
-    fn train_fsp_memory<const FSP_REVISION: u32, const PCR_BASE: u32>(
+    fn train_fsp_memory<const FSP_REVISION: u32, V: pch::PchVariant>(
         base: u32,
         northbridge: &mut cpu::AlderLake<FSP_REVISION>,
-        southbridge: &mut pch::AlderLakePch<PCR_BASE>,
+        southbridge: &mut pch::AlderLakePch<V>,
     ) -> Result<Option<usize>, ServiceError> {
         // SAFETY: flash mapped at the top of 4 GiB.
         let flash = unsafe {
@@ -203,9 +203,9 @@ mod stage {
         }
     }
 
-    fn init_fsp_silicon<const FSP_REVISION: u32, const PCR_BASE: u32>(
+    fn init_fsp_silicon<const FSP_REVISION: u32, V: pch::PchVariant>(
         northbridge: &mut cpu::AlderLake<FSP_REVISION>,
-        southbridge: &mut pch::AlderLakePch<PCR_BASE>,
+        southbridge: &mut pch::AlderLakePch<V>,
     ) -> Result<(), ServiceError> {
         let fsp_s = fstart_stage::ffs_asset_in_place(Kind::Silicon.file_name())
             .and_then(|bytes| Component::parse(bytes).ok())
@@ -221,17 +221,20 @@ mod stage {
         }
     }
 
-    fn late_fsp(what: &str, result: Result<(), cpu::Error>) -> Result<(), ServiceError> {
+    fn late_fsp<V: pch::PchVariant>(
+        what: &str,
+        result: Result<(), cpu::Error>,
+    ) -> Result<(), ServiceError> {
         match fsp_outcome(what, result)? {
             None => Ok(()),
-            Some(reset) => pch::AlderLakePch::<{ pch::PCR_BASE_S }>::reset_for_fsp(reset),
+            Some(reset) => pch::AlderLakePch::<V>::reset_for_fsp(reset),
         }
     }
 
     impl IntelEarlyPlatform for AlderLakePPchP {
         const CACHE_BIOS_WINDOW: bool = true;
         type Northbridge = cpu::AlderLake<{ cpu::FSP_REVISION_P }>;
-        type Southbridge = pch::AlderLakePch<{ pch::PCR_BASE_P }>;
+        type Southbridge = pch::AlderLakePch<pch::PchP>;
 
         /// FSP-M runs in place from flash before manifest verification, as
         /// part of the boot root alongside the bootblock.
@@ -252,18 +255,18 @@ mod stage {
         }
 
         fn pci_enumerated(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
-            late_fsp("FSP-S after PCI enumeration", northbridge.pci_enumerated())
+            late_fsp::<pch::PchP>("FSP-S after PCI enumeration", northbridge.pci_enumerated())
         }
 
         fn leave_firmware(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
-            late_fsp("FSP-S before payload", northbridge.leave_firmware())
+            late_fsp::<pch::PchP>("FSP-S before payload", northbridge.leave_firmware())
         }
     }
 
     impl IntelEarlyPlatform for RaptorLakeSPchS {
         const CACHE_BIOS_WINDOW: bool = true;
         type Northbridge = cpu::AlderLake<{ cpu::FSP_REVISION_S }>;
-        type Southbridge = pch::AlderLakePch<{ pch::PCR_BASE_S }>;
+        type Southbridge = pch::AlderLakePch<pch::PchS>;
 
         fn train_memory(
             northbridge: &mut Self::Northbridge,
@@ -282,11 +285,11 @@ mod stage {
         }
 
         fn pci_enumerated(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
-            late_fsp("FSP-S after PCI enumeration", northbridge.pci_enumerated())
+            late_fsp::<pch::PchS>("FSP-S after PCI enumeration", northbridge.pci_enumerated())
         }
 
         fn leave_firmware(northbridge: &mut Self::Northbridge) -> Result<(), ServiceError> {
-            late_fsp("FSP-S before payload", northbridge.leave_firmware())
+            late_fsp::<pch::PchS>("FSP-S before payload", northbridge.leave_firmware())
         }
     }
 

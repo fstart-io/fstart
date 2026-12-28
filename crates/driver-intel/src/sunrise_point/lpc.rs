@@ -99,6 +99,17 @@ pub(crate) unsafe fn configure_power(pcr: &Pcr) -> Result<(), Error> {
 /// generic decodes. Use a covering range or the first disabled slot, and keep
 /// the PCH DMI mirror synchronized through the existing PCR transport.
 pub fn open_io_window(device: &EcamDevice, pcr: &Pcr, base: u16, size: u16) -> Result<(), Error> {
+    open_io_window_on(device, pcr, Port::Dmi, base, size)
+}
+
+/// Open one additional LPC I/O window and mirror it to `dmi`.
+pub(crate) fn open_io_window_on(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    dmi: impl super::pcr::PortId,
+    base: u16,
+    size: u16,
+) -> Result<(), Error> {
     let wanted = encode_generic_io_window(base, size).ok_or(Error::InvalidConfig)?;
     if device.address().segment() != 0
         || device.bus() != 0
@@ -139,7 +150,7 @@ pub fn open_io_window(device: &EcamDevice, pcr: &Pcr, base: u16, size: u16) -> R
     if register.get() != value {
         register.set(value);
     }
-    let mirror = pcr.register::<()>(Port::Dmi, 0x2730 + index * 4)?;
+    let mirror = pcr.register::<()>(dmi, 0x2730 + index * 4)?;
     mirror.set(value);
     if register.get() != value || mirror.get() != value {
         return Err(Error::InvalidConfig);
@@ -195,7 +206,7 @@ pub fn configure_decodes(
 pub(crate) fn configure_decodes_on(
     device: &EcamDevice,
     pcr: &Pcr,
-    dmi: Port,
+    dmi: impl super::pcr::PortId,
     config: &DecodeConfig,
 ) -> Result<(), Error> {
     let (generic, memory) = config.encode()?;
