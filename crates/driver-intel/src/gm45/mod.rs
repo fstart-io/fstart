@@ -26,7 +26,7 @@ pub use regs::Gm45HostBridgePciConfig;
 
 use regs::{
     Capid0, CapidHigh, ClkCfg, CpuCores, Deven, DmiBar, DmiLinkCtl2, EpBar, FsbClock, Ggc, MchBar,
-    Stepping, TpmAccess,
+    Stepping, TpmAccess, remap,
 };
 
 /// Graphics functions requested by board policy (not a board identity).
@@ -630,7 +630,7 @@ impl IntelGm45 {
         self.wait_for_txt_clear()?;
         // Coreboot gm45/get_gmch_info accepts B1/B2/B3 and conversion A1.
         // No supported stepping may skip its electrical calibration.
-        let stepping = Stepping::try_from(ecam::EcamDevice::new(0, 0, 0).read8(0x08))?;
+        let stepping = Stepping::try_from(ecam::EcamDevice::new(0, 0, 0).revision_id())?;
         let mch = self.mchbar();
         let fsb = FsbClock::from_clkcfg_strap(mch.reg(MchBar::CLKCFG).read(ClkCfg::FSB))
             .ok_or(ServiceError::HardwareError)?;
@@ -870,7 +870,7 @@ mod acpi_impl {
             use fstart_acpi::dmar::{Drhd, dmar};
             #[cfg(target_os = "none")]
             let (revision, igd_enabled, me_active, width) = (
-                ecam::EcamDevice::new(0, 0, 0).read8(0x08),
+                ecam::EcamDevice::new(0, 0, 0).revision_id(),
                 self.igd_enabled(),
                 Self::me_active(),
                 (phys_address_bits() - 1) as u8,
@@ -885,26 +885,26 @@ mod acpi_impl {
                 Some(Drhd {
                     include_pci_all: false,
                     segment: 0,
-                    base: 0xfed9_0000,
+                    base: remap::VC1.into(),
                     endpoints: &[(0, 0x1b, 0)],
                 }),
                 // B2 leaves the graphics unit disabled (post_dram_iommu).
                 (revision != Stepping::B2 as u8 && igd_enabled).then_some(Drhd {
                     include_pci_all: false,
                     segment: 0,
-                    base: 0xfed9_1000,
+                    base: remap::GFX.into(),
                     endpoints: &[(0, 2, 0), (0, 2, 1)],
                 }),
                 me_active.then_some(Drhd {
                     include_pci_all: false,
                     segment: 0,
-                    base: 0xfed9_2000,
+                    base: remap::ME.into(),
                     endpoints: &[(0, 3, 0), (0, 3, 1), (0, 3, 2), (0, 3, 3)],
                 }),
                 Some(Drhd {
                     include_pci_all: true,
                     segment: 0,
-                    base: 0xfed9_3000,
+                    base: remap::VC0.into(),
                     endpoints: &[],
                 }),
             ];

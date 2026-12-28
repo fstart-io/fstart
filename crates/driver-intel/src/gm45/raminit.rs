@@ -7,10 +7,12 @@
 //! and raminit_rcomp_calibration.c (DDR3, non-SFF, cold boot only).
 
 use super::regs::{
-    Channel, ClkCfg, CpuCores, Dcc, DramCtrl, Drc0, Drc1, Drc2, Drt0, Drt1, Drt2, Drt3, Drt4, Drt5,
-    Drt6, EpBar, FsbClock, GmchVariant, JedecControl, MchBar, OdtHigh, OdtLow, RcompCtrl,
-    RcompIndex, RcompOdt, RcompStatus, ReadLane, RecGroup, ReceiveEnable, Stepping, WritePointer,
-    vco_table_index,
+    Channel, ClkCfg, ClkGate, ClkGate2, CpuCores, Dcc, DclkDis, Dra, DramCtrl, Drc0, Drc1, Drc2,
+    Drt0, Drt1, Drt2, Drt3, Drt4, Drt5, Drt6, EpBar, FsbClock, GmchVariant, IgdCtrl, IgdGate, Io0,
+    Io1, Io2, Io3, Io5, Io6, Io7, JedecCh, JedecControl, JedecSetup, MchBar, Misc0, Misc1, Misc2,
+    Misc3, OdtHigh, OdtLow, OdtMisc, PmArb0, QuadcoreCtrl, RcompCfg, RcompCfg2, RcompCfg3,
+    RcompCtrl, RcompIndex, RcompIo, RcompIo2, RcompOdt, RcompSeedCtl, RcompStatus, ReadLane,
+    RecGroup, ReceiveEnable, Stepping, TrdMisc, TwlMisc, WritePointer, vco_table_index,
 };
 use crate::generic::spd::ddr3::read_spd;
 use crate::gmch::poll::wait_clear;
@@ -19,6 +21,7 @@ use fstart_core::mmio::{BarReg, MmioReadWrite};
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_spd::ddr3::{self, DDR3, SPD_MEMORY_TYPE};
 use fstart_pci::ecam::EcamDevice;
+use tock_registers::fields::FieldValue;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 mod map;
@@ -26,6 +29,7 @@ mod post_map;
 mod spd;
 mod training;
 
+use post_map::{Gcfgc, IgdPciRegs};
 pub(crate) use training::TrainingRecord;
 
 /// Coreboot GM45 indexes memory clocks by their physical MHz, not transfer rate.
@@ -412,10 +416,8 @@ fn set_memory_clock(mch: MchBar, clock: MemClock) -> Result<(), ServiceError> {
     if current > 6 {
         return Err(ServiceError::HardwareError);
     }
-    let gate2 = mch.reg(MchBar::CLK_GATE2);
-    gate2.set(gate2.get() & !(1 << 15));
-    let gate = mch.reg(MchBar::CLK_GATE);
-    gate.set(gate.get() & !(1 << 15));
+    mch.reg(MchBar::CLK_GATE2).modify(ClkGate2::BIT15::CLEAR);
+    mch.reg(MchBar::CLK_GATE).modify(ClkGate::BIT15::CLEAR);
     if current != wanted {
         clkcfg.modify(ClkCfg::MEMCLK.val(wanted) + ClkCfg::MEMCLK_UPDATE::CLEAR);
         clkcfg.modify(ClkCfg::MEMCLK.val(wanted) + ClkCfg::MEMCLK_UPDATE::SET);
@@ -423,7 +425,7 @@ fn set_memory_clock(mch: MchBar, clock: MemClock) -> Result<(), ServiceError> {
     }
     // The CLKCFG + 0x48 32-bit gate write is part of the frequency sequence;
     // its lower 16 bits include the gate bit cleared above.
-    gate.set(gate.get() | (0x3f << 24));
+    mch.reg(MchBar::CLK_GATE).modify(ClkGate::F24.val(0x3f));
     Ok(())
 }
 
@@ -454,23 +456,21 @@ pub(super) fn igd_frequency_codes(
 
 fn set_igd_memory_frequencies(mch: MchBar, variant: GmchVariant) -> Result<(), ServiceError> {
     let igd = EcamDevice::new(0, 2, 0);
-    if igd.read16(0) != 0x8086 {
+    if igd.vendor_id() != 0x8086 {
         return Err(ServiceError::HardwareError);
     }
+    // SAFETY: ECAM was installed before DRAM init, and the IGD answers.
+    let igd = unsafe { igd.regs::<IgdPciRegs>() };
     let (render, sampler, display) = igd_frequency_codes(mch.reg(MchBar::HPLL_VCO).get(), variant)?;
     mch.reg(MchBar::IGD_INDEX).set(0xa800);
-    let ctrl = mch.reg(MchBar::IGD_CTRL);
-    ctrl.set((ctrl.get() & !(0xff << 8)) | (1 << 8));
+    mch.reg(MchBar::IGD_CTRL).modify(IgdCtrl::F8.val(1));
     mch.reg(MchBar::IGD_INDEX).set(0xb800);
-    let gate = mch.reg(MchBar::IGD_GATE);
-    gate.set(gate.get() | (1 << 7));
-    let codes = render | (sampler << 8);
-    let first = igd.read16(0xf0) & !((0xf << 8) | (1 << 5) | 0xf);
-    igd.write16(0xf0, first | codes);
-    let next = igd.read16(0xf0) & !((0xf << 8) | 0xf);
-    igd.write16(0xf0, next | codes | (1 << 5));
-    igd.write16(0xf0, igd.read16(0xf0) & !(1 << 5));
-    igd.write16(0xf0, (igd.read16(0xf0) & !(1 << 12)) | (display << 12));
+    mch.reg(MchBar::IGD_GATE).modify(IgdGate::BIT7::SET);
+    let codes = Gcfgc::RENDER.val(render) + Gcfgc::SAMPLER.val(sampler);
+    igd.gcfgc.modify(codes + Gcfgc::UPDATE::CLEAR);
+    igd.gcfgc.modify(codes + Gcfgc::UPDATE::SET);
+    igd.gcfgc.modify(Gcfgc::UPDATE::CLEAR);
+    igd.gcfgc.modify(Gcfgc::DISPLAY.val(display));
     Ok(())
 }
 
@@ -598,8 +598,8 @@ fn rcomp_run(mch: MchBar) -> Result<(), ServiceError> {
 
 fn initialize_rcomp(mch: MchBar, stepping: Stepping) -> Result<(), ServiceError> {
     for (offset, value) in RCOMP_DDR3_SEEDS {
-        let seed_ctl = mch.reg(BarReg::<u8>::new(offset));
-        seed_ctl.set(seed_ctl.get() & !0x0f);
+        mch.reg(BarReg::<u8, RcompSeedCtl::Register>::new(offset))
+            .modify(RcompSeedCtl::F0::CLEAR);
         mch.reg(BarReg::<u8>::new(offset + 4)).set(value);
     }
     mch.reg(MchBar::RCOMP_ODT)
@@ -609,9 +609,9 @@ fn initialize_rcomp(mch: MchBar, stepping: Stepping) -> Result<(), ServiceError>
     let cfg2 = mch.reg(MchBar::RCOMP_CFG2);
     let cfg3 = mch.reg(MchBar::RCOMP_CFG3);
     ctrl.modify(RcompCtrl::ENABLE::SET);
-    cfg2.set(cfg2.get() | (1 << 17));
-    cfg.set(cfg.get() & !(1 << 23));
-    cfg3.set(cfg3.get() & !((1 << 7) | (1 << 3)));
+    cfg2.modify(RcompCfg2::BIT17::SET);
+    cfg.modify(RcompCfg::BIT23::CLEAR);
+    cfg3.modify(RcompCfg3::BIT7::CLEAR + RcompCfg3::BIT3::CLEAR);
     ctrl.modify(RcompCtrl::START::SET);
 
     let mut indices = [[[None; 2]; 6]; 2];
@@ -668,11 +668,11 @@ fn initialize_rcomp(mch: MchBar, stepping: Stepping) -> Result<(), ServiceError>
         }
     }
     rcomp_run(mch)?;
-    cfg.set(cfg.get() | (1 << 19));
+    cfg.modify(RcompCfg::BIT19::SET);
     rcomp_run(mch)?;
-    cfg.set((cfg.get() & !(1 << 19)) | (1 << 23));
-    cfg2.set(cfg2.get() & !(1 << 17));
-    cfg3.set(cfg3.get() | (1 << 7) | (1 << 3));
+    cfg.modify(RcompCfg::BIT19::CLEAR + RcompCfg::BIT23::SET);
+    cfg2.modify(RcompCfg2::BIT17::CLEAR);
+    cfg3.modify(RcompCfg3::BIT7::SET + RcompCfg3::BIT3::SET);
     ctrl.modify(RcompCtrl::COMPLETE::SET);
     Ok(())
 }
@@ -765,9 +765,8 @@ fn program_banks(mch: MchBar, dimms: &Ddr3Channels) {
         let ranks = dimms.dimms[ch.index()].map_or(0, |d| d.ranks);
         mch.reg(MchBar::drt1(ch))
             .modify(Drt1::BANKS_EN.val(u32::from(ranks > 0)));
-        let banks = (0..usize::from(ranks)).fold(0u32, |bits, rank| bits | (1 << (16 + 3 * rank)));
-        let dra = mch.reg(MchBar::dra(ch));
-        dra.set((dra.get() & !0x07ff_0000) | banks);
+        let banks = (0..usize::from(ranks)).fold(0u32, |bits, rank| bits | (1 << (3 * rank)));
+        mch.reg(MchBar::dra(ch)).modify(Dra::BANKS.val(banks));
     }
 }
 
@@ -801,26 +800,18 @@ fn program_odt(mch: MchBar, t: &Ddr3Timing) {
 
 fn misc_settings(mch: MchBar, timing: &Ddr3Timing) {
     for ch in Channel::ALL {
-        let trd = mch.reg(MchBar::trd_misc(ch));
-        trd.set((trd.get() & !((1 << 24) | 0x1f)) | timing.trd);
-        let twl = mch.reg(MchBar::twl_misc(ch));
-        twl.set((twl.get() & !0xf) | (timing.twl as u8));
-        let odt = mch.reg(MchBar::odt_misc(ch));
-        odt.set((odt.get() & !0xf) | 0xa);
+        mch.reg(MchBar::trd_misc(ch))
+            .modify(TrdMisc::BIT24::CLEAR + TrdMisc::TRD.val(timing.trd));
+        mch.reg(MchBar::twl_misc(ch))
+            .modify(TwlMisc::TWL.val(timing.twl as u8));
+        mch.reg(MchBar::odt_misc(ch)).modify(OdtMisc::F0.val(0xa));
     }
-    let misc0 = mch.reg(MchBar::MISC0);
-    misc0.set(
-        (misc0.get() & !((7 << 29) | (7 << 25) | (3 << 22) | (3 << 10)))
-            | (4 << 29)
-            | (3 << 25)
-            | (1 << 10),
-    );
-    let misc1 = mch.reg(MchBar::MISC1);
-    misc1.set((misc1.get() & !(7 << 16)) | (1 << 21) | (1 << 16));
-    let misc2 = mch.reg(MchBar::MISC2);
-    misc2.set((misc2.get() & !(7 << 8)) | (3 << 8));
-    let misc3 = mch.reg(MchBar::MISC3);
-    misc3.set(misc3.get() | (1 << 3));
+    mch.reg(MchBar::MISC0)
+        .modify(Misc0::F29.val(4) + Misc0::F25.val(3) + Misc0::F22.val(0) + Misc0::F10.val(1));
+    mch.reg(MchBar::MISC1)
+        .modify(Misc1::BIT21::SET + Misc1::F16.val(1));
+    mch.reg(MchBar::MISC2).modify(Misc2::F8.val(3));
+    mch.reg(MchBar::MISC3).modify(Misc3::BIT3::SET);
 }
 
 fn clock_crossing_setup(mch: MchBar, pair: ClockPair, dimms: &Ddr3Channels) {
@@ -976,50 +967,36 @@ impl IoRateTuning {
 
 fn initialize_ddr3_io(mch: MchBar, dimms: &Ddr3Channels, clock: MemClock, stepping: Stepping) {
     let rate = IoRateTuning::for_clock(clock);
-    let io0 = mch.reg(MchBar::IO0);
-    io0.set((io0.get() & !(3 << 13)) | (1 << 9) | (1 << 13));
-    let io1 = mch.reg(MchBar::IO1);
-    io1.set(
-        (io1.get()
-            & !(0xff | (1 << 11) | (1 << 12) | (1 << 16) | (1 << 18) | (1 << 27) | (0xf << 28)))
-            | (1 << 7)
-            | (1 << 11)
-            | (1 << 16)
-            | (rate.io1_hi << 28),
+    mch.reg(MchBar::IO0)
+        .modify(Io0::BIT9::SET + Io0::F13.val(1));
+    mch.reg(MchBar::IO1).modify(
+        Io1::F0.val(0x80)
+            + Io1::BIT11::SET
+            + Io1::BIT12::CLEAR
+            + Io1::BIT16::SET
+            + Io1::BIT18::CLEAR
+            + Io1::BIT27::CLEAR
+            + Io1::F28.val(rate.io1_hi),
     );
-    let io7 = mch.reg(MchBar::IO7);
-    io7.set(io7.get() & !1);
-    let io2 = mch.reg(MchBar::IO2);
-    io2.set(
-        (io2.get() & !((1 << 20) | (7 << 11) | (0xf << 24) | (0xf << 16)))
-            | (3 << 11)
-            | (rate.io2_hi << 24)
-            | (rate.io2_lo << 16),
+    mch.reg(MchBar::IO7).modify(Io7::BIT0::CLEAR);
+    mch.reg(MchBar::IO2).modify(
+        Io2::BIT20::CLEAR + Io2::F11.val(3) + Io2::F24.val(rate.io2_hi) + Io2::F16.val(rate.io2_lo),
     );
     for reg in [MchBar::IO3, MchBar::IO4] {
-        let r = mch.reg(reg);
-        r.set(r.get() & !((1 << 3) | (1 << 11) | (1 << 19) | (1 << 27)));
+        mch.reg(reg)
+            .modify(Io3::BIT3::CLEAR + Io3::BIT11::CLEAR + Io3::BIT19::CLEAR + Io3::BIT27::CLEAR);
     }
-    let io5 = mch.reg(MchBar::IO5);
-    io5.set(io5.get() | (1 << 14));
-    let io6 = mch.reg(MchBar::IO6);
-    io6.set(
-        (io6.get() & !((0xf << 8) | (7 << 20) | 0xf | (0xf << 24)))
-            | (3 << 20)
-            | (5 << 24)
-            | (rate.io6_mid << 8)
-            | rate.io6_lo,
+    mch.reg(MchBar::IO5).modify(Io5::BIT14::SET);
+    mch.reg(MchBar::IO6).modify(
+        Io6::F20.val(3) + Io6::F24.val(5) + Io6::F8.val(rate.io6_mid) + Io6::F0.val(rate.io6_lo),
     );
     mch.reg(MchBar::RCOMP_CTRL)
         .modify(RcompCtrl::TOP_BITS.val(0) + RcompCtrl::MODE_HI.val(2) + RcompCtrl::MODE_LO.val(2));
-    let rcomp_io = mch.reg(MchBar::RCOMP_IO);
-    rcomp_io.set(rcomp_io.get() & !(0xf << 20));
-    let rcomp_cfg = mch.reg(MchBar::RCOMP_CFG);
-    rcomp_cfg.set(rcomp_cfg.get() & !(1 << 6));
-    let rcomp_io2 = mch.reg(MchBar::RCOMP_IO2);
-    rcomp_io2.set((rcomp_io2.get() & !(7 << 28)) | (2 << 28));
-    let rcomp_cfg3 = mch.reg(MchBar::RCOMP_CFG3);
-    rcomp_cfg3.set((rcomp_cfg3.get() & !0x77) | 0x11);
+    mch.reg(MchBar::RCOMP_IO).modify(RcompIo::F20::CLEAR);
+    mch.reg(MchBar::RCOMP_CFG).modify(RcompCfg::BIT6::CLEAR);
+    mch.reg(MchBar::RCOMP_IO2).modify(RcompIo2::F28.val(2));
+    mch.reg(MchBar::RCOMP_CFG3)
+        .modify(RcompCfg3::F4.val(1) + RcompCfg3::F0.val(1));
 
     let card_f = dimms.dimms.map(|d| d.is_some_and(|d| d.raw_card == 5));
     for ch in Channel::ALL {
@@ -1073,8 +1050,8 @@ fn prejedec_memory_map(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, layout:
         for (pair, &value) in layout.bounds[idx].iter().enumerate() {
             mch.reg(MchBar::drb(ch, pair)).set(value);
         }
-        let dra = mch.reg(MchBar::dra(ch));
-        dra.set((dra.get() & !0xffff) | layout.pages[idx]);
+        mch.reg(MchBar::dra(ch))
+            .modify(Dra::PAGES.val(layout.pages[idx]));
     }
     // 2048 MiB PCI MMIO default, no ME allocation and at most four 128 MiB
     // dummy ranks: no low-memory clipping or remap is possible here.
@@ -1090,9 +1067,9 @@ fn prejedec_memory_map(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, layout:
 // gm45/raminit.c jedec_init_ddr3(): command bits in DCC, DRAM address
 // bits in the read address (not a write to DRAM). The second MR0 clears DLL
 // reset. The pre-JEDEC map places each populated rank at a 128 MiB boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct JedecCommand {
-    selector: u32,
+    selector: FieldValue<u32, Dcc::Register>,
     address_bits: u32,
 }
 
@@ -1112,23 +1089,23 @@ fn ddr3_jedec_commands(t: &Ddr3Timing) -> Result<[JedecCommand; 5], ServiceError
     let mr0 = (wr << 12) | ((u32::from(t.cas) - 4) << 7) | (1 << 6);
     Ok([
         JedecCommand {
-            selector: (Dcc::COMMAND::Emrs + Dcc::EREG.val(1)).value,
+            selector: Dcc::COMMAND::Emrs + Dcc::EREG.val(1),
             address_bits: (t.twl - 5) << 6,
         },
         JedecCommand {
-            selector: (Dcc::COMMAND::Emrs + Dcc::EREG.val(2)).value,
+            selector: Dcc::COMMAND::Emrs + Dcc::EREG.val(2),
             address_bits: 0,
         },
         JedecCommand {
-            selector: Dcc::COMMAND::Emrs.value,
+            selector: Dcc::COMMAND::Emrs + Dcc::EREG.val(0),
             address_bits: (1 << 9) | (1 << 4),
         },
         JedecCommand {
-            selector: Dcc::COMMAND::Mrs.value,
+            selector: Dcc::COMMAND::Mrs + Dcc::EREG.val(0),
             address_bits: mr0 | (1 << 11),
         },
         JedecCommand {
-            selector: Dcc::COMMAND::Mrs.value,
+            selector: Dcc::COMMAND::Mrs + Dcc::EREG.val(0),
             address_bits: mr0,
         },
     ])
@@ -1140,14 +1117,11 @@ fn jedec_ddr3(
     layout: &RankLayout,
     commands: &[JedecCommand; 5],
 ) {
-    let gate = mch.reg(MchBar::JEDEC_GATE);
-    gate.set(gate.get() | (1 << 1));
-    let setup = mch.reg(MchBar::JEDEC_SETUP);
-    setup.set(setup.get() | (3 << 1));
-    let jch0 = mch.reg(MchBar::JEDEC_CH0);
-    jch0.set(jch0.get() | (3 << 24));
-    let jch1 = mch.reg(MchBar::JEDEC_CH1);
-    jch1.set(jch1.get() | (3 << 24));
+    mch.reg(MchBar::PM_ARB0).modify(PmArb0::JEDEC_GATE::SET);
+    mch.reg(MchBar::JEDEC_SETUP).modify(JedecSetup::F1.val(3));
+    for reg in [MchBar::JEDEC_CH0, MchBar::JEDEC_CH1] {
+        mch.reg(reg).modify(JedecCh::F24.val(3));
+    }
     for ch in Channel::ALL {
         mch.reg(MchBar::write_pointer(ch))
             .modify(WritePointer::RESET::SET);
@@ -1157,10 +1131,9 @@ fn jedec_ddr3(
     hb.jedec_control.modify(JedecControl::DDR_RESET::CLEAR);
     hb.jedec_control.modify(JedecControl::DDR_RESET::SET);
     fstart_arch::x86::udelay(2);
-    let sel_mask = (Dcc::COMMAND.mask << Dcc::COMMAND.shift) | (Dcc::EREG.mask << Dcc::EREG.shift);
     for base in layout.all_ranks() {
         for command in commands {
-            dcc.set((dcc.get() & !sel_mask) | command.selector);
+            dcc.modify(command.selector);
             // SAFETY: the pre-JEDEC map decodes each dummy 128 MiB rank.
             // Rank 0 is physical address zero: Rust volatile reads require
             // a non-null pointer, so issue the command read in assembly.
@@ -1177,36 +1150,42 @@ fn jedec_ddr3(
 }
 
 fn post_jedec_ddr3(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, quadcore: bool) {
-    let gate = mch.reg(MchBar::JEDEC_GATE);
-    gate.set(gate.get() & !(1 << 1));
+    mch.reg(MchBar::PM_ARB0).modify(PmArb0::JEDEC_GATE::CLEAR);
     let setup = mch.reg(MchBar::JEDEC_SETUP);
-    setup.set(setup.get() & !(3 << 1));
-    setup.set(setup.get() | (1 << 15));
-    setup.set(setup.get() & !(1 << 19));
+    setup.modify(JedecSetup::F1::CLEAR);
+    setup.modify(JedecSetup::BIT15::SET);
+    setup.modify(JedecSetup::BIT19::CLEAR);
     for ch in Channel::ALL {
         mch.reg(MchBar::post_jedec_ctrl0(ch)).set(0x6c4);
     }
     for ch in Channel::ALL {
         mch.reg(MchBar::post_jedec_ctrl1(ch)).set(0x871a_066d);
     }
+    let delays = [
+        JedecCh::F20.val(3),
+        JedecCh::F17.val(6),
+        JedecCh::F14.val(6),
+        JedecCh::F11.val(6),
+        JedecCh::F8.val(6),
+    ];
     let jch0 = mch.reg(MchBar::JEDEC_CH0);
-    jch0.set(jch0.get() | (1 << 26));
-    jch0.set(jch0.get() & !(3 << 24));
-    jch0.set(jch0.get() | (1 << 23));
-    for shift in [20, 17, 14, 11, 8] {
-        let value = if shift == 20 { 3 } else { 6 };
-        jch0.set((jch0.get() & !(7 << shift)) | (value << shift));
+    jch0.modify(JedecCh::BIT26::SET);
+    jch0.modify(JedecCh::F24::CLEAR);
+    jch0.modify(JedecCh::BIT23::SET);
+    for delay in delays {
+        jch0.modify(delay);
     }
     let jch1 = mch.reg(MchBar::JEDEC_CH1);
-    jch1.set(jch1.get() & !(3 << 24));
-    jch1.set(jch1.get() & !(1 << 23));
-    for shift in [20, 17, 14, 11, 8] {
-        let value = if shift == 20 { 3 } else { 6 };
-        jch1.set((jch1.get() & !(7 << shift)) | (value << shift));
+    jch1.modify(JedecCh::F24::CLEAR);
+    jch1.modify(JedecCh::BIT23::CLEAR);
+    for delay in delays {
+        jch1.modify(delay);
     }
     if quadcore {
-        let qc = mch.reg(MchBar::QUADCORE_CTRL);
-        qc.set(qc.get() | (0xbfbf << 16));
+        // All of [31:16] but bits 22 and 30, which keep their value.
+        mch.reg(MchBar::QUADCORE_CTRL).modify(
+            QuadcoreCtrl::F16.val(0x3f) + QuadcoreCtrl::F23.val(0x7f) + QuadcoreCtrl::BIT31::SET,
+        );
     }
     let dcc = mch.reg(MchBar::DCC);
     dcc.modify(Dcc::COMMAND::Normal + Dcc::INITIALIZED::SET);
@@ -1546,8 +1525,10 @@ pub(super) fn prepare_ddr3(inputs: &RaminitInputs<'_>) -> Result<TrainingRecord,
     program_banks(inputs.mch, inputs.dimms);
     for ch in Channel::ALL {
         if inputs.dimms.dimms[ch.index()].is_some() {
-            let dclk = inputs.mch.reg(MchBar::dclkdis(ch));
-            dclk.set(dclk.get() | 3);
+            inputs
+                .mch
+                .reg(MchBar::dclkdis(ch))
+                .modify(DclkDis::F0.val(3));
         }
     }
     program_odt(inputs.mch, inputs.timing);

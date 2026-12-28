@@ -125,6 +125,10 @@ pub mod ich9 {
     pub const DID_ICH9M_SATA_AHCI: u16 = 0x2929;
     pub const DID_ICH9M_LPC_AMT: u16 = 0x2917;
     pub const DID_ICH9M_LPC_BASE: u16 = 0x2919;
+    pub const DID_ICH9DH_LPC: u16 = 0x2912;
+    pub const DID_ICH9DO_LPC: u16 = 0x2914;
+    pub const DID_ICH9R_LPC: u16 = 0x2916;
+    pub const DID_ICH9_LPC: u16 = 0x2918;
 
     bitflags::bitflags! {
         /// ICH9 Function Disable bits. Exported so board `inspect` output

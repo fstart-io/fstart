@@ -31,8 +31,13 @@ use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
 };
-use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
+use fstart_pci::{
+    PCI_AER_CORRECTABLE_STATUS, PCI_AER_ROOT_STATUS, PCI_AER_UNCORRECTABLE_STATUS,
+    PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET, PCI_CLASS_REVISION, PCI_CMD_BUS_MASTER,
+    PCI_CMD_MEMORY, PCI_COMMAND, PCI_EXP_DEVSTA, PCI_EXP_LNKSTA, PCI_SECONDARY_STATUS, PCI_STATUS,
+    PCI_VENDOR_ID, PciRootInfo,
+};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
@@ -79,6 +84,10 @@ pub mod hostbridge {
     /// PEG (D0:F1) extended offsets from `i945.h`.
     pub mod peg {
         pub const SLOTSTS: u16 = 0xba;
+        /// PCI Express capability.
+        pub const PCIE_CAP: u16 = 0xa0;
+        /// Advanced Error Reporting capability.
+        pub const AER_CAP: u16 = 0x1c0;
         pub const SLOTCAP: u16 = 0xb4;
         pub const PEG_CAP: u16 = 0xa2;
         pub const PEG_LC: u16 = 0xec;
@@ -100,9 +109,6 @@ const IGD_MSAC: u16 = 0x62;
 const IGD_GDRST: u16 = 0xc0;
 /// Legacy Backlight Brightness, in the 0:2.1 configuration space.
 const IGD_LBB: u16 = 0xf4;
-const PCI_COMMAND: u16 = 0x04;
-const PCI_CMD_MEMORY: u16 = 1 << 1;
-const PCI_CMD_MASTER: u16 = 1 << 2;
 /// Gen3 backlight control lives in the legacy PWM register.
 const BLM_LEGACY_MODE: u32 = 1 << 16;
 /// Backlight PWM frequency coreboot uses when the board names none.
@@ -554,7 +560,7 @@ impl IntelI945 {
     /// i945 silicon stepping (`i945_silicon_revision`).
     #[must_use]
     pub fn silicon_revision() -> u8 {
-        Self::hb().read8(0x08)
+        Self::hb().revision_id()
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -834,8 +840,8 @@ impl IntelI945 {
         p2peg.and32(PEGCC, !(1 << 8));
 
         // Force PCIRST# via secondary bus reset.
-        p2peg.or8(0x3e, 1 << 6);
-        p2peg.and8_or8(0x3e, !(1 << 6), 0);
+        p2peg.or8(PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET);
+        p2peg.and8(PCI_BRIDGE_CONTROL, !PCI_BRIDGE_CTL_BUS_RESET);
 
         let slotsts = p2peg.read16(SLOTSTS);
         if slotsts & 0x48 == 0 {
@@ -864,27 +870,27 @@ impl IntelI945 {
             timeout -= 1;
         }
         let peg_plugin = ecam::EcamDevice::new(PEG_PROBE_BUS, 0, 0);
-        let mut id = peg_plugin.read32(0x00);
+        let mut id = peg_plugin.read32(PCI_VENDOR_ID);
         if id == 0 || id == 0xffff_ffff {
             // Retry at x1 before giving up.
             p2peg.modify32(PEGSTS, !(0xf << 1), 1);
-            p2peg.or8(0x3e, 1 << 6);
-            p2peg.and8_or8(0x3e, !(1 << 6), 0);
+            p2peg.or8(PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET);
+            p2peg.and8(PCI_BRIDGE_CONTROL, !PCI_BRIDGE_CTL_BUS_RESET);
             timeout = 0x7_ffff;
             while (p2peg.read32(PEGSTS) >> 16) & 3 != 3 && timeout != 0 {
                 timeout -= 1;
             }
-            id = peg_plugin.read32(0x00);
+            id = peg_plugin.read32(PCI_VENDOR_ID);
         }
         if id == 0 || id == 0xffff_ffff {
             self.disable_pciexpress_x16_link();
             return;
         }
 
-        let width = (p2peg.read16(0xb2) >> 4) & 0x3f;
+        let width = (p2peg.read16(PCIE_CAP + PCI_EXP_LNKSTA) >> 4) & 0x3f;
         fstart_log::info!("i945: PCIe x{} link training succeeded", width);
 
-        if peg_plugin.read32(0x08) >> 8 == 0x03_0000 {
+        if peg_plugin.read32(PCI_CLASS_REVISION) >> 8 == 0x03_0000 {
             fstart_log::info!("i945: PCIe device is VGA; disabling IGD");
             Self::hb().write16(hostbridge::GGC, 1 << 1);
             Self::hb().and16(
@@ -897,12 +903,12 @@ impl IntelI945 {
         p2peg.and32(VC0RCTL, !0x0000_00fe);
         p2peg.and32(PVCCAP1, !7);
 
-        p2peg.write16(0x06, 0xffff);
-        p2peg.write16(0x1e, 0xffff);
-        p2peg.write16(0xaa, 0xffff);
-        p2peg.write32(0x1c4, 0xffff_ffff);
-        p2peg.write32(0x1d0, 0xffff_ffff);
-        p2peg.write32(0x1f0, 0xffff_ffff);
+        p2peg.write16(PCI_STATUS, 0xffff);
+        p2peg.write16(PCI_SECONDARY_STATUS, 0xffff);
+        p2peg.write16(PCIE_CAP + PCI_EXP_DEVSTA, 0xffff);
+        p2peg.write32(AER_CAP + PCI_AER_UNCORRECTABLE_STATUS, 0xffff_ffff);
+        p2peg.write32(AER_CAP + PCI_AER_CORRECTABLE_STATUS, 0xffff_ffff);
+        p2peg.write32(AER_CAP + PCI_AER_ROOT_STATUS, 0xffff_ffff);
         p2peg.write32(0x228, 0xffff_ffff);
         for off in [0x308, 0x314, 0x324, 0x328] {
             p2peg.or32(off, 0);
@@ -945,9 +951,9 @@ impl IntelI945 {
         let p2peg = ecam::EcamDevice::new(0, hostbridge::PEG_DEV, hostbridge::PEG_FUNC);
         fstart_log::info!("i945: disabling PCI Express x16 link");
         self.mchbar().setbits16(mchbar::UPMC1, (1 << 5) | (1 << 0));
-        p2peg.or8(0x3e, 1 << 6);
+        p2peg.or8(PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET);
         p2peg.or32(0x224, 1 << 8);
-        p2peg.and8_or8(0x3e, !(1 << 6), 0);
+        p2peg.and8(PCI_BRIDGE_CONTROL, !PCI_BRIDGE_CTL_BUS_RESET);
 
         let mut timeout = 0x007f_ffff_u32;
         while p2peg.read32(PEGSTS) & 0x000f_0000 != 0 && timeout != 0 {
@@ -1012,7 +1018,7 @@ impl IntelI945 {
 
     /// Early chipset init before DRAM (`i945_early_initialization`).
     fn early_initialization(&self) {
-        match Self::hb().read32(0x00) {
+        match Self::hb().read32(PCI_VENDOR_ID) {
             hostbridge::DID_DESKTOP => fstart_log::info!("i945: Intel 82945G family chipset"),
             hostbridge::DID_MOBILE_A | hostbridge::DID_MOBILE_B => {
                 fstart_log::info!("i945: mobile 945GM/PM chipset")
@@ -1167,7 +1173,7 @@ impl IntelI945 {
             fstart_log::error!("intel-i945: IGD windows unassigned, skipping display");
             return;
         };
-        igd.or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_MASTER);
+        igd.or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER);
         igd.and8_or8(IGD_MSAC, !0x3, 0x2);
 
         // coreboot resets the graphics engine unconditionally on i945.
@@ -1228,7 +1234,7 @@ impl IntelI945 {
             return;
         }
         let func1 = ecam::EcamDevice::new(0, hostbridge::IGD_DEV, 1);
-        func1.or16(PCI_COMMAND, PCI_CMD_MASTER);
+        func1.or16(PCI_COMMAND, PCI_CMD_BUS_MASTER);
         func1.write8(IGD_LBB, self.options.brightness);
     }
 

@@ -1,7 +1,7 @@
 //! Cold-boot DDR3-1067 training, from coreboot GM45 raminit_read_write_training.c.
 //! The temporary sequential 128 MiB/rank map remains active throughout.
 
-use super::super::regs::{Channel, MchBar, ReadLane, WriteGroup};
+use super::super::regs::{Channel, MchBar, ReadLane, TrainingReadCtrl, WriteGroup};
 use super::*;
 use fstart_core::ConstVec;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -227,17 +227,17 @@ fn write_test(mch: MchBar, addresses: &[usize], masks: [u32; 2]) -> bool {
     let misc1 = mch.reg(MchBar::MISC1);
     let misc0 = mch.reg(MchBar::MISC0);
     let read_ctrl = mch.reg(MchBar::TRAINING_READ_CTRL);
-    let arbitration = misc1.get();
-    let control = misc0.get();
-    misc1.set(arbitration | (0xf << 28));
-    misc0.set(control | (1 << 4));
+    let arbitration = misc1.extract();
+    let control = misc0.extract();
+    misc1.modify_no_read(arbitration, Misc1::WRITE_TRAINING.val(0xf));
+    misc0.modify_no_read(control, Misc0::WRITE_TRAINING::SET);
     let good = addresses.iter().all(|&addr| {
         for off in (0..640).step_by(8) {
             let pattern = WRITE_PATTERN[off / 8];
             write_training_word(addr + off, pattern);
             write_training_word(addr + off + 4, pattern);
         }
-        read_ctrl.set(read_ctrl.get() | 1);
+        read_ctrl.modify(TrainingReadCtrl::BIT0::SET);
         (0..640).step_by(8).all(|off| {
             let pattern = WRITE_PATTERN[off / 8];
             let first = read_training_word(addr + off);
@@ -245,8 +245,8 @@ fn write_test(mch: MchBar, addresses: &[usize], masks: [u32; 2]) -> bool {
             first & masks[0] == pattern & masks[0] && second & masks[1] == pattern & masks[1]
         })
     });
-    misc1.set(arbitration);
-    misc0.set(control);
+    misc1.set(arbitration.get());
+    misc0.set(control.get());
     good
 }
 

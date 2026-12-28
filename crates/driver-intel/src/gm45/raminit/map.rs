@@ -1,7 +1,7 @@
 //! Cold DDR3 final decode, following coreboot gm45/raminit.c program_memory_map().
 //! This is a fail-closed slice: mapping does not make DRAM usable by the boot flow.
 
-use super::super::regs::{CapidHigh, Channel, Dcc, Esmramc, MchBar};
+use super::super::regs::{CapidHigh, Channel, Dcc, Dra, Esmramc, MchBar};
 use super::*;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
@@ -162,8 +162,8 @@ pub(super) fn program(mch: MchBar, hb: &super::super::Gm45HostBridgePciConfig, m
         for (pair, &bound) in map.bounds[idx].iter().enumerate() {
             mch.reg(MchBar::drb(ch, pair)).set(bound);
         }
-        let dra = mch.reg(MchBar::dra(ch));
-        dra.set((dra.get() & !0xffff) | map.pages[idx]);
+        mch.reg(MchBar::dra(ch))
+            .modify(Dra::PAGES.val(map.pages[idx]));
     }
     hb.esmramc
         .modify(Esmramc::T_EN::SET + Esmramc::TSEG_SZ::Size2M);

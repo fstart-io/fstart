@@ -25,9 +25,12 @@ use fstart_core::mmio::{MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::device::DeviceError;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind, MemoryDetector};
-use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
 use fstart_pci::pci_type0_config;
+use fstart_pci::{
+    PCI_CLASS_REVISION, PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND, PCI_COMMAND_BITS,
+    PCI_PRIMARY_BUS, PciRootInfo,
+};
 use tock_registers::interfaces::ReadWriteable;
 use tock_registers::interfaces::{Readable, Writeable};
 
@@ -42,9 +45,6 @@ fn publish_mtrr_wb_ranges(entries: &[E820Entry]) -> Result<(), ServiceError> {
 
 /// IGD PCI configuration offsets and command bits.
 const IGD_MSAC: u16 = 0x62;
-const PCI_COMMAND: u16 = 0x04;
-const PCI_CMD_MEMORY: u16 = 1 << 1;
-const PCI_CMD_MASTER: u16 = 1 << 2;
 /// GTTMMADR BAR0 window size. Pineview keeps the display MMIO in the lower
 /// 512 KiB and exposes the page table through BAR3.
 const IGD_GTTMMADR_SIZE: u32 = 512 * 1024;
@@ -308,7 +308,7 @@ impl IntelPineview {
         // Match coreboot pineview_setup_bars(): set the host bridge
         // revision scratch value before programming static BARs. Revision is
         // read-only in the generic overlay, so keep this exact raw write.
-        ecam::EcamDevice::new(0, 0, 0).write8(0x08, 0x69);
+        ecam::EcamDevice::new(0, 0, 0).write8(PCI_CLASS_REVISION, 0x69);
         // EPBAR, MCHBAR, DMIBAR — 32-bit writes with enable bit 0.
         hb.epbar.set((self.config.epbar as u32) | 1);
         hb.mchbar.set((self.config.mchbar as u32) | 1);
@@ -439,8 +439,8 @@ impl IntelPineview {
 
         // PCI bridge (1E:0): secondary bus programming.
         let pci_bridge = ecam::EcamDevice::new(0, 0x1e, 0);
-        pci_bridge.write32(0x18, 0x0002_0200);
-        pci_bridge.write32(0x18, 0x0000_0000);
+        pci_bridge.write32(PCI_PRIMARY_BUS, 0x0002_0200);
+        pci_bridge.write32(PCI_PRIMARY_BUS, 0x0000_0000);
 
         self.early_graphics_setup();
 
@@ -452,8 +452,8 @@ impl IntelPineview {
 
         // LPC device (1F:0) revision ID reset sequence.
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
-        lpc.write8(0x08, 0x1D);
-        lpc.write8(0x08, 0x00);
+        lpc.write8(PCI_CLASS_REVISION, 0x1D);
+        lpc.write8(PCI_CLASS_REVISION, 0x00);
 
         // Read RCBA from ICH7 LPC config for the remaining shared chipset
         // control register. IRQ and USB routing are owned by the southbridge.
@@ -970,7 +970,7 @@ impl IntelPineview {
 
     /// Enable SERR on the PCI domain root.
     pub fn enable_serr(&self) {
-        ecam::EcamDevice::new(0, 0, 0).or16(0x04, 1 << 8);
+        ecam::EcamDevice::new(0, 0, 0).or16(PCI_COMMAND, PCI_COMMAND_BITS::SERR_ENABLE::SET.value);
     }
 
     // ---------------------------------------------------------------
@@ -1068,7 +1068,7 @@ impl IntelPineview {
             return;
         };
 
-        igd.or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_MASTER);
+        igd.or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER);
         igd.and8_or8(IGD_MSAC, !0x3, 0x2);
 
         // SAFETY: GTTMMADR and GTTADR were assigned by PCI enumeration and

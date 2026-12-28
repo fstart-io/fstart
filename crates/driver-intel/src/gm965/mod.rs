@@ -25,9 +25,9 @@ use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
 };
-use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
 use fstart_pci::pci_type0_config;
+use fstart_pci::{PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND, PciRootInfo};
 use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
@@ -57,10 +57,6 @@ pub mod hostbridge {
     pub const TOLUD: u16 = 0xb0;
     pub const CAPID0: u16 = 0xe0;
     pub const SKPD: u16 = 0xdc;
-
-    pub const PCI_COMMAND: u16 = 0x04;
-    pub const PCI_CMD_MEMORY: u16 = 1 << 1;
-    pub const PCI_CMD_MASTER: u16 = 1 << 2;
 
     pub const DEVEN_D0F0: u32 = 1 << 0;
     pub const DEVEN_D1F0: u32 = 1 << 1;
@@ -830,7 +826,7 @@ impl IntelGm965 {
         ep.write32(epbar::EPLE1A, self.config.dmibar as u32);
 
         let peg = ecam::EcamDevice::new(0, hostbridge::PEG_DEV, hostbridge::PEG_FUNC);
-        if peg.read8(0) != 0xff {
+        if peg.is_present() {
             ep.clrsetbits32(epbar::EPLE2D, 0xff << 16, (1 << 16) | 1);
             peg.modify32(0x0144, !(0xff << 16), 1 << 16);
             peg.write32(0x0158, self.config.epbar as u32);
@@ -871,7 +867,7 @@ impl IntelGm965 {
     }
 
     fn stepping(&self) -> u8 {
-        ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC).read8(0x08)
+        ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC).revision_id()
     }
 
     fn fsb_clock(&self) -> raminit::FsbClock {
@@ -930,7 +926,7 @@ impl IntelGm965 {
         let peg = ecam::EcamDevice::new(0, hostbridge::PEG_DEV, hostbridge::PEG_FUNC);
 
         mch.write16(mchbar::CLKCFG_C14, 0x0010);
-        if peg.read8(0) == 0xff {
+        if !peg.is_present() {
             mch.setbits16(mchbar::CLKCFG_C14, 0x21);
         }
         mch.write16(mchbar::CLKCFG_C20, 0x0001);
@@ -1248,10 +1244,7 @@ impl IntelGm965 {
 
     fn gma_non_display_init(&self, bars: &super::igd::IgdBars) {
         let igd = self.igd();
-        igd.or16(
-            hostbridge::PCI_COMMAND,
-            hostbridge::PCI_CMD_MEMORY | hostbridge::PCI_CMD_MASTER,
-        );
+        igd.or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER);
         igd.and8_or8(hostbridge::IGD_MSAC, !0x3, 0x2);
         igd.write8(hostbridge::IGD_GDRST, 1);
         fstart_arch::x86::udelay(50);
@@ -1268,7 +1261,7 @@ impl IntelGm965 {
         if self.config.igd.enable_pipe_b {
             let igd_alt = ecam::EcamDevice::new(0, hostbridge::IGD_DEV, hostbridge::IGD_ALT_FUNC);
             if igd_alt.is_present() {
-                igd_alt.or16(hostbridge::PCI_COMMAND, hostbridge::PCI_CMD_MASTER);
+                igd_alt.or16(PCI_COMMAND, PCI_CMD_BUS_MASTER);
             }
         }
         self.gma_pm_init_post_vbios(gtt_mmio);
@@ -1298,14 +1291,15 @@ impl IntelGm965 {
             mch.write32(0x18, IOMMU_BASE_GFX | 1);
         }
         // ME remap on only when the ME device is present.
-        let me_active = ecam::EcamDevice::new(0, 3, 0).read8(0x0a) != 0xff;
+        let me_active =
+            ecam::EcamDevice::new(0, 3, 0).read8(fstart_pci::PCI_CLASS_REVISION + 2) != 0xff;
         mch.write32(0x10, if me_active { IOMMU_BASE_ME | 1 } else { 0 });
         mch.write32(0x20, IOMMU_BASE_VC0 | 1);
 
         if self.stepping() == 7 {
             mch.setbits8(0xffc, 1 << 4);
             let peg = ecam::EcamDevice::new(0, hostbridge::PEG_DEV, hostbridge::PEG_FUNC);
-            if peg.read8(0) != 0xff {
+            if peg.is_present() {
                 peg.or32(0xfc, 1 << 15);
             }
         }
