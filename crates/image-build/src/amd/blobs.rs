@@ -648,9 +648,11 @@ fn find_microcode<'a>(
         .filter(|(_, p)| plausible(p));
     // Files of other firmware file systems need not be aligned.
     let id = equivalence_id.to_le_bytes();
-    let scanned = (0..rom.len().saturating_sub(size))
-        .filter(|&at| rom[at + 0x18..at + 0x1a] == id)
-        .map(|at| (format!("flash offset {at:#x}"), &rom[at..at + size]))
+    let scanned = rom
+        .windows(size)
+        .enumerate()
+        .filter(|(_, p)| p[0x18..0x1a] == id)
+        .map(|(at, p)| (format!("flash offset {at:#x}"), p))
         .filter(|(_, p)| plausible(p));
     let candidates: Vec<_> = in_directory.chain(scanned).collect();
     let newest = candidates.iter().map(|(_, p)| patch_id(p)).max();

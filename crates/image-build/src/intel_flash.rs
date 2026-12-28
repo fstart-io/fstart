@@ -145,8 +145,7 @@ pub(crate) fn validate(layout: &IntelIfdFlashLayout, rom: &[u8]) -> Result<Range
         let actual = if reg == u32::MAX || first > last {
             None
         } else {
-            if matches!(layout.version, IfdVersion::V1 | IfdVersion::V1_5) && reg & 0xf000_f000 != 0
-            {
+            if reg & !(page_mask | page_mask << 16) != 0 {
                 return Err(format!("unsupported active IFD FLREG{index}"));
             }
             Some((first << 12, (last - first + 1) << 12))

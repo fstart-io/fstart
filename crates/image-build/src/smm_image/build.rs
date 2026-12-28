@@ -624,7 +624,9 @@ fn absolute_fixups(elf: &Path, file: &object::File<'_>) -> Result<Vec<u32>, Buil
         if !is_handler_section(name) {
             continue;
         }
-        let data = section.data().unwrap_or(&[]);
+        let data = section.data().map_err(|e| {
+            BuildError::Tool(format!("failed to read {name} in {}: {e}", elf.display()))
+        })?;
         // Linked-executable relocation offsets are virtual addresses.
         for (address, relocation) in section.relocations() {
             let offset = address.wrapping_sub(section.address());
