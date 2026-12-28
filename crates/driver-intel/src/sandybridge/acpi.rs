@@ -171,6 +171,7 @@ impl AcpiDevice for IntelSandybridge {
                 segment: 0,
                 base: GFXVT_BASE,
                 endpoints: &igd_endpoints,
+                bridges: &[],
             });
         }
         units.push(Drhd {
@@ -178,6 +179,7 @@ impl AcpiDevice for IntelSandybridge {
             segment: 0,
             base: VTVC0_BASE,
             endpoints: &[],
+            bridges: &[],
         });
         // The IGD keeps using its stolen memory: BGSM..TOLUD.
         let hb = self.host();

@@ -122,7 +122,7 @@ fn haswell_ult_dsdt_and_gpe_geometry() {
     assert!(!root.allocatable().iter().any(gpio));
     assert!(!root.motherboard().iter().any(gpio));
     let mut aml = nb.dsdt_aml(&NB);
-    aml.extend(pci_root_resources::<Haswell>(&root).unwrap());
+    aml.extend(pci_root_resources::<Haswell>(&[root]).unwrap());
     aml.extend(sb.dsdt_aml(&SB, &PCI_ROOT));
     let dsl = iasl_round_trip("haswell-ult", &aml);
     assert_legacy_resources(&aml, &dsl);
@@ -161,7 +161,10 @@ fn baytrail_dsdt_disassembles() {
     // resources from the allocator's description, then the south cluster.
     let mut aml = north.dsdt_aml(&NORTH);
     let root = north.pci_root().expect("Bay Trail root bridge");
-    aml.extend(pci_root_resources::<BaytrailNorth>(&root).expect("root bridge resources"));
+    aml.extend(
+        pci_root_resources::<BaytrailNorth>(core::slice::from_ref(&root))
+            .expect("root bridge resources"),
+    );
     aml.extend(south.dsdt_aml(&SOUTH, &pci_root::<BaytrailNorth>()));
     let dsl = iasl_round_trip("baytrail", &aml);
     assert_legacy_resources(&aml, &dsl);

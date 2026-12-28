@@ -142,7 +142,7 @@ pub struct AcpiBaseline {
     #[serde(with = "hex_bytes")]
     pub bytes: Vec<u8>,
     /// What the tables must agree with; `None` where the platform's baseline
-    /// has no allocator to read it from.
+    /// has no allocator to read it from, or several root bridges.
     pub resources: Option<ResourceModel>,
 }
 

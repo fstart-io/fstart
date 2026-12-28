@@ -12,22 +12,42 @@ pub const fn pci_root<NB: IntelNorthbridgeDriver>() -> AcpiPath {
     AcpiPath::SB.child(NB::ACPI_PCI_ROOT_NAME)
 }
 
-/// The motherboard device next to the PCI root, `\_SB_.PDRC`.
+/// The motherboard devices next to the PCI roots, `\_SB_.PDRC` for the first.
 pub const MOTHERBOARD_NAME: &str = "PDRC";
+const MOTHERBOARD_NAMES: [&str; 12] = [
+    MOTHERBOARD_NAME,
+    "PDR1",
+    "PDR2",
+    "PDR3",
+    "PDR4",
+    "PDR5",
+    "PDR6",
+    "PDR7",
+    "PDR8",
+    "PDR9",
+    "PDRA",
+    "PDRB",
+];
 
-/// What the tables say about the northbridge's PCI root, all of it from
-/// `root`: `_CRS` in the root's scope with what it forwards, and next to it
-/// the motherboard device ([`MOTHERBOARD_NAME`]) with what the chipset decodes itself. The
-/// platform passes the root bridge its allocator was built from, so the OS
+/// What the tables say about the northbridge's PCI roots, all of it from
+/// `roots`: `_CRS` in each root's scope with what it forwards, and next to it
+/// the motherboard device with what the chipset decodes itself. The
+/// platform passes the root bridges its allocator was built from, so the OS
 /// is told about the windows the firmware allocated in.
 pub fn pci_root_resources<NB: IntelNorthbridgeDriver>(
-    root: &fstart_pci::PciRoot,
+    roots: &[fstart_pci::PciRoot],
 ) -> Result<Vec<u8>, fstart_acpi::AmlError> {
-    let mut aml = fstart_acpi::aml_linker::scope_vec(
-        const { pci_root::<NB>() }.as_str(),
-        &fstart_acpi::pci_root::crs(root),
-    )?;
-    aml.extend(fstart_acpi::pci_root::motherboard(MOTHERBOARD_NAME, root)?);
+    if roots.len() > MOTHERBOARD_NAMES.len() {
+        return Err(fstart_acpi::AmlError::InvalidOperand);
+    }
+    let mut aml = Vec::new();
+    for (index, (root, motherboard)) in roots.iter().zip(MOTHERBOARD_NAMES).enumerate() {
+        aml.extend(fstart_acpi::aml_linker::scope_vec(
+            AcpiPath::SB.child(NB::acpi_pci_root_name(index)).as_str(),
+            &fstart_acpi::pci_root::crs(root),
+        )?);
+        aml.extend(fstart_acpi::pci_root::motherboard(motherboard, root)?);
+    }
     Ok(aml)
 }
 
