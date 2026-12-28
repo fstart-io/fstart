@@ -967,6 +967,25 @@ pub fn apply_slot_damage(
                 .ok_or_else(|| format!("slot {} stage offset out of bounds", slot.name()))?;
             flash[flip] ^= 0xff;
         }
+        SlotDamage::Trial => {
+            use fstart_ffs::slot_state::{RECORD_SIZE, SlotStateRecord};
+            let slots = layout.to_slot_layout();
+            let peer = (slot.other_rw())
+                .filter(|&peer| slots.extent(peer).is_some())
+                .ok_or("a trial needs a confirmed slot besides")?;
+            // Both slots of a new image hold the same release.
+            let bytes = &flash[base..base + ROOT_SIZE];
+            let root = Root::parse(bytes)
+                .map_err(|e| format!("slot {} Root parse failed: {e:?}", slot.name()))?;
+            let digest = fstart_crypto::digest::hash_sha256(bytes);
+            let (fw, sec) = (root.fw_version, root.security_version);
+            let stable = SlotStateRecord::initial(peer, Slot::Recovery, fw, sec, &digest);
+            let trial = (stable.next_trial(slot, peer, 2, fw, sec, &digest))
+                .ok_or("no trial after the first record")?;
+            let state = slots.state_sectors().0 as usize;
+            flash[state..state + RECORD_SIZE].copy_from_slice(&stable.encode());
+            flash[state + RECORD_SIZE..state + 2 * RECORD_SIZE].copy_from_slice(&trial.encode());
+        }
     }
     Ok(())
 }

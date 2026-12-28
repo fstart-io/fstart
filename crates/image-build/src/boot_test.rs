@@ -236,6 +236,9 @@ pub enum SlotDamage {
     CorruptRoot,
     /// Corrupt a byte inside the slot's `stage` entry while leaving `Root` intact.
     CorruptStage,
+    /// No damage: a trial of the slot with two tries, as an update leaves it.
+    /// The other slot is the confirmed one.
+    Trial,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +260,9 @@ pub struct BootTest {
     pub expect: Vec<String>,
     /// Lines that must not.
     pub reject: Vec<String>,
+    /// The machine boots once more on the same flash for each, and must print it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next_boots: Vec<String>,
     /// Boot deadline in seconds, when the runner's default is too short.
     pub timeout: Option<u64>,
     pub measured: Option<MeasuredBoot>,
@@ -274,6 +280,7 @@ impl BootTest {
             bindings: Vec::new(),
             expect: Vec::new(),
             reject: Vec::new(),
+            next_boots: Vec::new(),
             timeout: None,
             measured: None,
         }
@@ -303,6 +310,13 @@ impl BootTest {
     #[must_use]
     pub fn reject(mut self, line: impl Into<String>) -> Self {
         self.reject.push(line.into());
+        self
+    }
+
+    /// Boot again on the same flash, and expect `line`.
+    #[must_use]
+    pub fn then_boot(mut self, line: impl Into<String>) -> Self {
+        self.next_boots.push(line.into());
         self
     }
 

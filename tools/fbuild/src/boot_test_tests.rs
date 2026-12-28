@@ -116,7 +116,7 @@ fn a_quiet_boot_with_every_line_stops_before_the_deadline() {
     let start = Instant::now();
     let expect = ["ready".to_string()];
     let outcome = supervise(
-        shell("echo ready; sleep 60"),
+        &mut shell("echo ready; sleep 60"),
         &log,
         Duration::from_secs(30),
         Some((&expect, Duration::from_millis(300))),
@@ -133,7 +133,7 @@ fn a_boot_without_every_line_runs_to_the_deadline() {
     let log = dir.path().join("boot.log");
     let expect = ["ready".to_string(), "never".to_string()];
     let outcome = supervise(
-        shell("echo ready; sleep 60"),
+        &mut shell("echo ready; sleep 60"),
         &log,
         Duration::from_secs(1),
         Some((&expect, Duration::from_millis(100))),
@@ -147,7 +147,7 @@ fn an_exit_ends_the_boot() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("boot.log");
     let outcome = supervise(
-        shell("echo out; echo err >&2; exit 3"),
+        &mut shell("echo out; echo err >&2; exit 3"),
         &log,
         Duration::from_secs(30),
         None,
