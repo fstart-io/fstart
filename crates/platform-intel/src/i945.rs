@@ -285,6 +285,14 @@ mod stage {
         const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelI945;
         type Southbridge = IntelIch7;
+        unsafe fn train_memory(
+            northbridge: &mut Self::Northbridge,
+            southbridge: &mut Self::Southbridge,
+            cached: Option<&[u8]>,
+            capture: &mut [u8],
+        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
+            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        }
         #[cfg(feature = "bundle")]
         type Cpu = C::Driver;
         #[cfg(feature = "bundle")]

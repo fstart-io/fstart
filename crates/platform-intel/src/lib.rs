@@ -229,26 +229,19 @@ pub trait IntelEarlyPlatform:
     type Southbridge: IntelSouthbridgeDriver
         + fstart_arch::x86::cpu::intel::smm::SmiControl
         + SouthbridgeAcpi<Self::Southbridge>;
-    /// Train DRAM, or replay `cached`: the northbridge's
-    /// [`MemoryInit`](fstart_core::services::MemoryInit) from the SPDs on the
-    /// southbridge's SMBus. A platform whose memory controller needs more of
-    /// its southbridge than the SMBus overrides this.
-    fn train_memory(
+    /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
+    /// A chipset that trains from the SPDs on the southbridge's SMBus calls
+    /// [`train_from_spds`].
+    ///
+    /// # Safety
+    /// Only for the bootblock's one memory init, on the BSP, on the platform's
+    /// cache-as-RAM and linked stack.
+    unsafe fn train_memory(
         northbridge: &mut Self::Northbridge,
         southbridge: &mut Self::Southbridge,
         cached: Option<&[u8]>,
         capture: &mut [u8],
-    ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-        use fstart_core::services::{MemoryInit, ServiceError};
-        let smbus = southbridge
-            .smbus_mut()
-            .ok_or(ServiceError::NotInitialized)?;
-        northbridge.bring_up(fstart_driver_intel::SpdTraining {
-            smbus,
-            cached,
-            capture,
-        })
-    }
+    ) -> Result<Option<usize>, fstart_core::services::ServiceError>;
     /// The SPI controller the memory cache and the flash console write
     /// through. A PCH whose SPI controller is its own PCI function
     /// overrides this.
@@ -262,6 +255,31 @@ pub trait IntelEarlyPlatform:
     {
         // SAFETY: the caller's contract.
         unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(extent) }
+    }
+    /// Initialize the silicon in the ramstage before PCI is enumerated, for a
+    /// platform whose vendor firmware does it.
+    ///
+    /// # Safety
+    /// Only once in the ramstage, on the BSP, with no other processor started.
+    unsafe fn init_silicon(
+        _northbridge: &mut Self::Northbridge,
+        _southbridge: &mut Self::Southbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
+    /// PCI is enumerated and its resources are assigned.
+    fn pci_enumerated(
+        _northbridge: &mut Self::Northbridge,
+        _southbridge: &mut Self::Southbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
+    }
+    /// The chipset is locked and only the payload is left.
+    fn leave_firmware(
+        _northbridge: &mut Self::Northbridge,
+        _southbridge: &mut Self::Southbridge,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
     }
     /// Initialize the chipset's devices once PCI allocation placed their
     /// BARs. A platform whose southbridge devices need the northbridge's
@@ -284,6 +302,33 @@ pub trait IntelEarlyPlatform:
         northbridge: &Self::Northbridge,
         southbridge: &Self::Southbridge,
     ) -> Self::Cpu;
+}
+
+/// [`IntelEarlyPlatform::train_memory`] of a northbridge that trains from the
+/// SPDs on the southbridge's SMBus
+/// ([`MemoryInit`](fstart_core::services::MemoryInit)).
+#[cfg(feature = "bundle")]
+pub(crate) fn train_from_spds<N, S>(
+    northbridge: &mut N,
+    southbridge: &mut S,
+    cached: Option<&[u8]>,
+    capture: &mut [u8],
+) -> Result<Option<usize>, fstart_core::services::ServiceError>
+where
+    N: for<'a> fstart_core::services::MemoryInit<
+            Input<'a> = fstart_driver_intel::SpdTraining<'a>,
+            Output = Option<usize>,
+        >,
+    S: IntelSouthbridgeDriver,
+{
+    let smbus = southbridge
+        .smbus_mut()
+        .ok_or(fstart_core::services::ServiceError::NotInitialized)?;
+    northbridge.bring_up(fstart_driver_intel::SpdTraining {
+        smbus,
+        cached,
+        capture,
+    })
 }
 
 /// ACPI contribution required of a northbridge driver.

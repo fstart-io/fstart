@@ -382,6 +382,7 @@ impl<B: IntelBoard> Ramstage<B, Console> {
     /// pending memory-training record.
     pub fn memory_map(mut self) -> Ramstage<B, MemoryMap> {
         let detected = (|| {
+            crate::memory_info::adopt(&self.store, &mut self.northbridge)?;
             let count = self
                 .northbridge
                 .detect_memory(self.ctx.e820_state_mut().entries_mut())?;
@@ -465,7 +466,13 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
     /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
     /// then switch to the final page tables and cache policy.
     pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
-        self.phase(fstart_timestamp::id::BUS_SCAN, Self::bus_scan);
+        self.phase(fstart_timestamp::id::BUS_SCAN, |rs| {
+            // SAFETY: the one call, on the BSP, before the scan; no other
+            // processor has started.
+            unsafe { B::Platform::init_silicon(&mut rs.northbridge, &mut rs.southbridge) }?;
+            rs.bus_scan()?;
+            B::Platform::pci_enumerated(&mut rs.northbridge, &mut rs.southbridge)
+        });
         self.phase(fstart_timestamp::id::INSTALL_PAGE_TABLES, |rs| {
             rs.install_page_tables()
         });
@@ -1050,6 +1057,11 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                     self.reset_system();
                 }
             }
+        }
+        let left = B::Platform::leave_firmware(&mut self.northbridge, &mut self.southbridge);
+        if let Err(error) = left {
+            fstart_log::error!("{} ramstage: {:?}", B::Platform::NAME, error);
+            self.fail("the last silicon init");
         }
         fstart_timestamp::add(fstart_timestamp::id::LOAD_PAYLOAD);
         self.hand_off()

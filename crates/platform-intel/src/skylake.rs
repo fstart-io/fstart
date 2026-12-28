@@ -140,7 +140,7 @@ mod stage {
 
         /// The memory controller also needs the boot mode and HSIO state the
         /// PCH captured in its early init.
-        fn train_memory(
+        unsafe fn train_memory(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,
             cached: Option<&[u8]>,
