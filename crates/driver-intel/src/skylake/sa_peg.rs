@@ -9,15 +9,228 @@
 //! training/power transitions is claimed. Bus numbers alone are restored.
 use super::{
     cpu::{Cpu, Package},
-    dmi_registers::SaMsrio,
+    dmi_registers::{
+        Bundle1, Bundle2, Bundle3, Bundle4, BundleSpare, EqPreset, Lane0, Lane1, LaneIo, LaneTx,
+        LinkControl2, LinkStatus, Nfts, SaMsrio, VcStatus,
+    },
     registers::MchRegisters,
     sa_dmi,
+    sa_registers::{DEVEN, GGC, GraphicsControl},
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
+use fstart_core::mmio::MmioBus;
+use fstart_core::services::poll_tries;
 use fstart_pci::{EcamDevice, PciAddress, ecam_host::PciEcam};
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{
+    Read, RegisterArray, Write,
+    interfaces::{ReadWriteable, Readable, Writeable},
+    register_bitfields, register_map,
+};
+
+register_bitfields![u8,
+    /// PCIe Slot Status (0xba, 8-bit).
+    PegSlotStatus [
+        PRESENCE_DETECT OFFSET(6) NUMBITS(1) []
+    ],
+    /// PEG power-down gate (0xc20, 8-bit).
+    PegC20 [
+        DISABLE_BITS OFFSET(4) NUMBITS(2) []
+    ]
+];
+
+register_bitfields![u16,
+    /// PCIe Link Control (0xb0, 16-bit).
+    PegLinkControl [
+        LINK_DISABLE OFFSET(4) NUMBITS(1) [],
+        RETRAIN OFFSET(5) NUMBITS(1) []
+    ],
+    /// PCIe Link Status 2 (0xd2, 16-bit).
+    PegLinkStatus2 [
+        EQ_COMPLETE OFFSET(1) NUMBITS(1) []
+    ]
+];
+
+register_bitfields![u32,
+    /// PCIe Link Capabilities (0xac, 32-bit).
+    PegLinkCap [
+        MAX_SPEED OFFSET(0) NUMBITS(4) [],
+        MAX_WIDTH OFFSET(4) NUMBITS(6) []
+    ],
+    /// PEG 0x208 control (32-bit).
+    Peg208 [
+        FIELD30 OFFSET(30) NUMBITS(2) []
+    ],
+    /// PEG LTSSM state (0x214, 32-bit).
+    PegLtssm [
+        STATE OFFSET(16) NUMBITS(4) [
+            L0 = 7
+        ]
+    ],
+    /// PEG lane width control (0x224, 32-bit).
+    PegWidthControl [
+        MASK OFFSET(0) NUMBITS(5) []
+    ],
+    /// PEG config 4 (0x258, 32-bit).
+    PegCfg4 [
+        BIT29 OFFSET(29) NUMBITS(1) []
+    ],
+    /// PEG config 5 (0x25c, 32-bit).
+    PegCfg5 [
+        BIT9 OFFSET(9) NUMBITS(1) []
+    ],
+    /// PEG 0x490 control (32-bit).
+    Peg490 [
+        BIT28 OFFSET(28) NUMBITS(1) []
+    ],
+    /// PEG bifurcation strap (0x504, 32-bit).
+    PegStrap [
+        BIFURCATION OFFSET(16) NUMBITS(2) []
+    ],
+    /// PEG bundle 0x918 control (32-bit).
+    PegBundle5 [
+        BITS2_3 OFFSET(2) NUMBITS(2) []
+    ],
+    /// PEG 0xc24 control (32-bit).
+    PegC24 [
+        BIT16 OFFSET(16) NUMBITS(1) []
+    ],
+    /// PEG 0xcd4 control (32-bit).
+    PegCd4 [
+        FIELD24 OFFSET(24) NUMBITS(7) []
+    ],
+    /// PEG lane reversal strap (0xd0c, 32-bit).
+    PegLaneReversal [
+        REVERSED OFFSET(20) NUMBITS(1) []
+    ],
+    /// PEG 0xd20 disable control (32-bit).
+    PegD20 [
+        DISABLE OFFSET(30) NUMBITS(1) []
+    ],
+    /// PEG 0xd2c clock/link control (32-bit).
+    PegD2c [
+        CLOCK_GATE OFFSET(27) NUMBITS(3) [],
+        BIT31 OFFSET(31) NUMBITS(1) []
+    ],
+    /// PEG 0xd98 equalization trigger (32-bit).
+    PegD98 [
+        ENABLE OFFSET(0) NUMBITS(1) []
+    ],
+    /// PEG 0xdd8 equalization config (32-bit).
+    PegEqConfig [
+        EXTEIEOS OFFSET(0) NUMBITS(1) [],
+        PHASE2_BYPASS OFFSET(15) NUMBITS(1) [],
+        FIELD20 OFFSET(20) NUMBITS(6) [],
+        FIELD26 OFFSET(26) NUMBITS(6) []
+    ],
+    /// PEG bundle ICOMP control (0xe04 + b*0x20, 32-bit).
+    PegIcomp [
+        DISABLE OFFSET(17) NUMBITS(1) []
+    ]
+];
+
+register_map! {
+    #![bus(MmioBus)]
+    peg_tx_lane {
+        0x00 => _,
+        0x0c => control: LaneTx::Register { Read, Write },
+    },
+    peg_io_lane {
+        0x00 => _,
+        0x08 => control: LaneIo::Register { Read, Write },
+        0x0c => _: 4,
+    },
+    peg_bundle {
+        0x00 => _,
+        0x04 => cfg1: Bundle1::Register { Read, Write },
+        0x08 => cfg2: Bundle2::Register { Read, Write },
+        0x0c => cfg3: Bundle3::Register { Read, Write },
+        0x10 => cfg4: Bundle4::Register { Read, Write },
+        0x14 => _,
+        0x18 => cfg5: PegBundle5::Register { Read, Write },
+        0x1c => spare: BundleSpare::Register { Read, Write },
+    },
+    peg_lane {
+        0x00 => cfg0: Lane0::Register { Read, Write },
+        0x04 => cfg1: Lane1::Register { Read, Write },
+        0x08 => _: 8,
+    },
+    peg_icomp_bundle {
+        0x00 => _,
+        0x04 => control: PegIcomp::Register { Read, Write },
+        0x08 => _: 0x18,
+    },
+    /// Skylake PEG root-port ECAM configuration space (0:1.0..2, 4 KiB).
+    peg_port {
+        0x000 => _,
+        0x00a => class_code: u16 { Read },
+        0x00c => _,
+        0x018 => buses: u32 { Read, Write },
+        0x01c => _,
+        0x0ac => link_cap: PegLinkCap::Register { Read, Write },
+        0x0b0 => link_control: PegLinkControl::Register { Read, Write },
+        0x0b2 => link_status: LinkStatus::Register { Read },
+        0x0b4 => _,
+        0x0ba => slot_status: PegSlotStatus::Register { Read },
+        0x0bb => _,
+        0x0d0 => link_control2: LinkControl2::Register { Read, Write },
+        0x0d2 => link_status2: PegLinkStatus2::Register { Read },
+        0x0d4 => _,
+        0x11a => vc0_status: VcStatus::Register { Read },
+        0x11c => _,
+        0x208 => peg_208: Peg208::Register { Read, Write },
+        0x20c => _,
+        0x214 => ltssm: PegLtssm::Register { Read },
+        0x218 => _,
+        0x224 => width_control: PegWidthControl::Register { Read, Write },
+        0x228 => _,
+        0x22c => nfts: Nfts::Register { Read, Write },
+        0x230 => _,
+        0x258 => cfg4: PegCfg4::Register { Read, Write },
+        0x25c => cfg5: PegCfg5::Register { Read, Write },
+        0x260 => _,
+        0x464 => disable_status: u32 { Read },
+        0x468 => _,
+        0x490 => peg_490: Peg490::Register { Read, Write },
+        0x494 => _,
+        0x504 => strap: PegStrap::Register { Read },
+        0x508 => _,
+        0x700 => tx: [peg_tx_lane; 16],
+        0x800 => io: [peg_io_lane; 16],
+        0x900 => bundle: [peg_bundle; 8],
+        0xa00 => lane: [peg_lane; 16],
+        0xb00 => _,
+        0xc20 => peg_c20: PegC20::Register { Read, Write },
+        0xc21 => _,
+        0xc24 => peg_c24: PegC24::Register { Read, Write },
+        0xc28 => _,
+        0xcd4 => peg_cd4: PegCd4::Register { Read, Write },
+        0xcd8 => _,
+        0xd0c => lane_reversal: PegLaneReversal::Register { Read },
+        0xd10 => _,
+        0xd20 => peg_d20: PegD20::Register { Read, Write },
+        0xd24 => _,
+        0xd2c => peg_d2c: PegD2c::Register { Read, Write },
+        0xd30 => _,
+        0xd98 => peg_d98: PegD98::Register { Read, Write },
+        0xd9c => _,
+        0xda0 => eq_preset: [EqPreset::Register; 8] { Read, Write },
+        0xdc0 => recipe_dc0: [u32; 6] { Read, Write },
+        0xdd8 => eq_config: PegEqConfig::Register { Read, Write },
+        0xddc => recipe_ddc: u32 { Read, Write },
+        0xde0 => _,
+        0xe00 => icomp: [peg_icomp_bundle; 8],
+        0xf00 => _: 0x100,
+    }
+}
+
+use peg_bundle::Interface as _;
+use peg_icomp_bundle::Interface as _;
+use peg_io_lane::Interface as _;
+use peg_lane::Interface as _;
+use peg_port::Interface as _;
+use peg_tx_lane::Interface as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -56,11 +269,31 @@ impl Devices {
             | (u32::from(self.peg[2]) << 1)
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaxWidth {
+    #[default]
+    Auto,
+    X1,
+    X2,
+    X4,
+    X8,
+}
+impl MaxWidth {
+    const fn lanes(self) -> Option<u8> {
+        match self {
+            Self::Auto => None,
+            Self::X1 => Some(1),
+            Self::X2 => Some(2),
+            Self::X4 => Some(4),
+            Self::X8 => Some(8),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Policy {
     pub devices: Devices,
-    /// Actual widths: 0=AUTO, 1,2,4,8. Source selectors are decoded by caller.
-    pub max_width: [u8; 3],
+    pub max_width: [MaxWidth; 3],
     /// One-ms samples for each link/EQ phase (native:100).
     pub poll_ms: u16,
     /// 100-us samples for disabling a controller (native:1000).
@@ -68,13 +301,7 @@ pub struct Policy {
 }
 impl Policy {
     pub(crate) fn validate(self) -> Result<(), Error> {
-        if self.poll_ms == 0
-            || self.disable_polls == 0
-            || self
-                .max_width
-                .iter()
-                .any(|v| !matches!(v, 0 | 1 | 2 | 4 | 8))
-        {
+        if self.poll_ms == 0 || self.disable_polls == 0 {
             return Err(Error::BadPolicy);
         }
         Ok(())
@@ -145,6 +372,11 @@ impl<'a> Resources<'a> {
     }
     fn port(&self, function: u8) -> EcamDevice {
         self.dev(0, 1, function).expect("validated bus zero")
+    }
+    fn port_regs(&self, function: u8) -> peg_port::Real<MmioBus> {
+        // SAFETY: `Resources` owns the mapped UC bus-zero ECAM window for `'a`
+        // and `peg_port` matches the 4 KiB 0:1.f config space layout.
+        unsafe { self.port(function).reg_map() }
     }
     pub(crate) fn validate(
         &self,
@@ -219,14 +451,13 @@ impl Root {
 
 impl Resources<'_> {
     fn roots(&self) -> Result<([Root; 3], usize), Error> {
-        let p0 = self.port(0);
-        let strap = (p0.read32(0x504) >> 16) & 3;
-        let widths = match strap {
+        let p0 = self.port_regs(0);
+        let widths = match p0.strap().read(PegStrap::BIFURCATION) {
             0 => [8, 4, 4],
             2 => [8, 8, 0],
             _ => [16, 0, 0],
         };
-        let reverse = p0.read32(0xd0c) & (1 << 20) != 0;
+        let reverse = p0.lane_reversal().is_set(PegLaneReversal::REVERSED);
         let mut start = if reverse { 15i16 } else { 0 };
         let mut roots = [Root::default(); 3];
         let mut count = 0;
@@ -235,7 +466,8 @@ impl Resources<'_> {
             if width == 0 || !self.port(f).is_present() {
                 continue;
             }
-            if self.port(f).vendor_id() != 0x8086 || self.port(f).read16(0xa) != 0x0604 {
+            let regs = self.port_regs(f);
+            if self.port(f).vendor_id() != 0x8086 || regs.class_code().get() != 0x0604 {
                 return Err(Error::InvalidPort);
             }
             roots[count] = Root {
@@ -243,7 +475,7 @@ impl Resources<'_> {
                 width,
                 start: start as u8,
                 reverse,
-                max_speed: (self.port(f).read32(0xac) & 15) as u8,
+                max_speed: regs.link_cap().read(PegLinkCap::MAX_SPEED) as u8,
                 ..Root::default()
             };
             start += if reverse {
@@ -256,77 +488,70 @@ impl Resources<'_> {
         Ok((roots, count))
     }
     fn recipe(&self, cpu: Cpu, msrs: &impl MsrAccess) {
-        use super::dmi_registers::{
-            Bundle1, Bundle2, Bundle3, Bundle4, Lane0, Lane1, LaneIo, LaneTx,
-        };
-        use tock_registers::interfaces::ReadWriteable;
-        let p = self.port(0);
-        for b in 0..8u16 {
-            unsafe { p.register::<u32, Bundle1::Register>(0x904 + b * 0x20) }
-                .modify(Bundle1::IGACQ.val(0));
-            unsafe { p.register::<u32, Bundle2::Register>(0x908 + b * 0x20) }.modify(
+        let p = self.port_regs(0);
+        for i in 0..8 {
+            let b = p.bundle().get(i).expect("bundle index 0..8");
+            b.cfg1().modify(Bundle1::IGACQ.val(0));
+            b.cfg2().modify(
                 Bundle2::RXVCMDSSEL.val(1)
                     + Bundle2::TXEQCUR.val(0x2a)
                     + Bundle2::TXEQPOSTCUR.val(0xc)
                     + Bundle2::TXEQPRECUR.val(8),
             );
-            unsafe { p.register::<u32, Bundle3::Register>(0x90c + b * 0x20) }
+            b.cfg3()
                 .modify(Bundle3::RXRTBIN.val(3) + Bundle3::TXRTBIN.val(4) + Bundle3::PGTRK.val(8));
-            unsafe { p.register::<u32, Bundle4::Register>(0x910 + b * 0x20) }.modify(
+            b.cfg4().modify(
                 Bundle4::G2RXCTLEPEAK.val(2)
                     + Bundle4::SPARE.val(0x30)
                     + Bundle4::G3RXCTLEPEAK.val(0),
             );
         }
-        for lane in 0..16u16 {
-            unsafe { p.register::<u32, Lane0::Register>(0xa00 + lane * 0x10) }
-                .modify(Lane0::G23RXVREF.val(0xa));
-            unsafe { p.register::<u32, Lane1::Register>(0xa04 + lane * 0x10) }
-                .modify(Lane1::CDRPDDATMODE::SET);
-            unsafe { p.register::<u32, LaneTx::Register>(0x70c + lane * 0x10) }
+        for i in 0..16 {
+            let lane = p.lane().get(i).expect("lane index 0..16");
+            let tx = p.tx().get(i).expect("tx index 0..16");
+            let io = p.io().get(i).expect("io index 0..16");
+            lane.cfg0().modify(Lane0::G23RXVREF.val(0xa));
+            lane.cfg1().modify(Lane1::CDRPDDATMODE::SET);
+            tx.control()
                 .modify(LaneTx::OVERRIDE::SET + LaneTx::PI_RESSEL.val(0x10) + LaneTx::SWING.val(0));
-            unsafe { p.register::<u32, LaneIo::Register>(0x808 + lane * 0x10) }
-                .modify(LaneIo::GEN3_GAIN.val(3));
+            io.control().modify(LaneIo::GEN3_GAIN.val(3));
         }
-        for b in 0..8u16 {
-            let r = unsafe { p.register::<u32, ()>(0x91c + b * 0x20) };
-            r.set(
-                (r.get()
-                    & !((1 << 30)
-                        | (7 << 27)
-                        | (7 << 23)
-                        | (3 << 17)
-                        | (3 << 13)
-                        | (3 << 9)
-                        | (3 << 6)))
-                    | (3 << 27)
-                    | (2 << 23),
+        for i in 0..8 {
+            let b = p.bundle().get(i).expect("bundle index 0..8");
+            b.spare().modify(
+                BundleSpare::SPARE30::CLEAR
+                    + BundleSpare::GEN3DFEIDACPD.val(3)
+                    + BundleSpare::GEN2DFEIDACPD.val(2)
+                    + BundleSpare::GEN3DFELSBSEL.val(0)
+                    + BundleSpare::GEN3DFESUM_MFC.val(0)
+                    + BundleSpare::GEN3DFESUMADDMFC.val(0)
+                    + BundleSpare::GEN2DFESUMADDMFC.val(0),
             );
         }
         for f in 0..3 {
-            let d = self.port(f);
-            if !d.is_present() {
+            if !self.port(f).is_present() {
                 continue;
             }
-            let r = unsafe { d.register::<u32, ()>(0xdd8) };
-            r.set(
-                (r.get() & !((1 << 0) | (0x3f << 20) | (0x3f << 26)))
-                    | 1
-                    | (0x14 << 20)
-                    | (0x3e << 26),
+            self.port_regs(f).eq_config().modify(
+                PegEqConfig::EXTEIEOS::SET
+                    + PegEqConfig::FIELD20.val(0x14)
+                    + PegEqConfig::FIELD26.val(0x3e),
             );
         }
-        for (off, value) in [
-            (0xdc0, 0x32012b00),
-            (0xdc4, 0x003b000c),
-            (0xdc8, 0x00f802b4),
-            (0xdcc, 0x34280d88),
-            (0xdd0, 0x09369200),
-            (0xdd4, 0x00c8c26c),
-            (0xddc, 0x00016a00),
-        ] {
-            p.write32(off, value);
+        for (i, value) in [
+            0x3201_2b00,
+            0x003b_000c,
+            0x00f8_02b4,
+            0x3428_0d88,
+            0x0936_9200,
+            0x00c8_c26c,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            p.recipe_dc0().get(i).expect("recipe index 0..6").set(value);
         }
+        p.recipe_ddc().set(0x0001_6a00);
         if cpu.package == Package::DesktopHalo {
             let staged: Msr<SaMsrio::Register> = Msr::new(0x791);
             for (offset, value) in [(0, 0x02048000u64), (0x10, 0x01805576), (4, 0x0004000a)] {
@@ -338,32 +563,36 @@ impl Resources<'_> {
         }
     }
     fn active(&self, root: Root) -> bool {
-        self.port(root.function).read16(0x11a) & 2 == 0
+        !self
+            .port_regs(root.function)
+            .vc0_status()
+            .is_set(VcStatus::PENDING)
     }
     fn presence(&self, f: u8) -> bool {
-        self.port(f).read8(0xba) & (1 << 6) != 0
+        self.port_regs(f)
+            .slot_status()
+            .is_set(PegSlotStatus::PRESENCE_DETECT)
     }
     fn width(&self, root: Root) -> u8 {
-        ((self.port(root.function).read16(0xb2) >> 4) & 0x3f) as u8
+        self.port_regs(root.function)
+            .link_status()
+            .read(LinkStatus::WIDTH) as u8
     }
     fn target(&self, root: Root, speed: u8) {
-        let d = self.port(root.function);
-        let r = unsafe { d.register::<u16, super::dmi_registers::LinkControl2::Register>(0xd0) };
-        use tock_registers::interfaces::ReadWriteable;
-        r.modify(super::dmi_registers::LinkControl2::SPEED.val(u16::from(speed)));
+        self.port_regs(root.function)
+            .link_control2()
+            .modify(LinkControl2::SPEED.val(u16::from(speed)));
     }
     fn retrain(&self, root: Root) {
-        let d = self.port(root.function);
-        let r = unsafe { d.register::<u16, super::dmi_registers::LinkControl::Register>(0xb0) };
-        use tock_registers::interfaces::ReadWriteable;
-        r.modify(super::dmi_registers::LinkControl::RETRAIN::SET);
+        self.port_regs(root.function)
+            .link_control()
+            .modify(PegLinkControl::RETRAIN::SET);
     }
     fn bounce(&self, root: Root, delay: &mut impl DelayNs) {
-        let d = self.port(root.function);
-        let r = unsafe { d.register::<u16, ()>(0xb0) };
-        r.set(r.get() | 0x10);
+        let ctl = self.port_regs(root.function).link_control();
+        ctl.modify(PegLinkControl::LINK_DISABLE::SET);
         delay.delay_us(1);
-        r.set(r.get() & !0x10);
+        ctl.modify(PegLinkControl::LINK_DISABLE::CLEAR);
         delay.delay_us(1);
     }
     fn wait_active(
@@ -374,40 +603,36 @@ impl Resources<'_> {
         budget: u16,
         delay: &mut impl DelayNs,
     ) {
-        for elapsed in 0..=budget {
-            if roots.iter().all(|r| {
-                (!force && !enabled[r.function as usize])
-                    || (self.active(*r) && self.port(r.function).read16(0xb2) & (1 << 11) == 0)
-            }) {
-                return;
-            }
-            if elapsed < budget {
-                delay.delay_ms(1);
-            }
-        }
+        let _ = poll_tries(delay, u32::from(budget), 1000, || {
+            roots
+                .iter()
+                .all(|r| {
+                    (!force && !enabled[r.function as usize])
+                        || (self.active(*r)
+                            && !self
+                                .port_regs(r.function)
+                                .link_status()
+                                .is_set(LinkStatus::TRAINING))
+                })
+                .then_some(())
+        });
         // Recovery must still run. Final mandatory active checks are fatal.
     }
     fn wait_l0(&self, root: Root, budget: u16, delay: &mut impl DelayNs) -> Result<(), Error> {
-        let d = self.port(root.function);
+        let d = self.port_regs(root.function);
         let mut eq = root.ep_speed < 3;
-        for elapsed in 0..=budget {
+        poll_tries(delay, u32::from(budget), 1000, || {
             if !eq {
-                eq = d.read16(0xd2) & 2 != 0;
+                eq = d.link_status2().is_set(PegLinkStatus2::EQ_COMPLETE);
             }
             // A stale L0/EC sample before acceptance of RETRAIN is not
             // completion. Observe the actual self-clearing request and LT.
-            if eq
-                && d.read16(0xb0) & 0x20 == 0
-                && d.read16(0xb2) & (1 << 11) == 0
-                && (d.read32(0x214) >> 16) & 0xf == 7
-            {
-                return Ok(());
-            }
-            if elapsed < budget {
-                delay.delay_ms(1);
-            }
-        }
-        Err(if eq {
+            (eq && !d.link_control().is_set(PegLinkControl::RETRAIN)
+                && !d.link_status().is_set(LinkStatus::TRAINING)
+                && d.ltssm().matches_all(PegLtssm::STATE::L0))
+            .then_some(())
+        })
+        .ok_or(if eq {
             Error::LinkTimeout(root.function)
         } else {
             Error::EqualizationTimeout(root.function)
@@ -430,11 +655,14 @@ impl Resources<'_> {
     }
     fn icomp(&self, root: Root, disable: bool) {
         let mask = root.bundles(0, root.width);
-        let p = self.port(0);
-        for b in 0..8u16 {
+        let p = self.port_regs(0);
+        for b in 0..8 {
             if mask & (1 << b) != 0 {
-                let r = unsafe { p.register::<u32, ()>(0xe04 + b * 0x20) };
-                r.set((r.get() & !(1 << 17)) | (u32::from(disable) << 17));
+                p.icomp()
+                    .get(b)
+                    .expect("icomp bundle 0..8")
+                    .control()
+                    .modify(PegIcomp::DISABLE.val(u32::from(disable)));
             }
         }
     }
@@ -469,12 +697,12 @@ impl Resources<'_> {
         if !root.present {
             return Ok(());
         }
-        let d = self.port(root.function);
-        let saved = d.read32(0x18);
+        let d = self.port_regs(root.function);
+        let saved = d.buses().get();
         if saved & 0x00ffff00 != 0 {
             return Err(Error::BusInUse);
         }
-        d.write32(0x18, (saved & 0xff0000ff) | 0x00010100);
+        d.buses().set((saved & 0xff0000ff) | 0x00010100);
         let ep = self.dev(1, 0, 0)?;
         ep.write16(0, 0);
         let result = (|| {
@@ -487,8 +715,11 @@ impl Resources<'_> {
                 let l = ep.read32(cap + 0xc);
                 ((l & 0xf) as u8, ((l >> 4) & 0x3f) as u8)
             } else {
-                let l = d.read16(0xb2);
-                ((l & 0xf) as u8, ((l >> 4) & 0x3f) as u8)
+                let l = d.link_status().extract();
+                (
+                    l.read(LinkStatus::SPEED) as u8,
+                    l.read(LinkStatus::WIDTH) as u8,
+                )
             };
             if !(1..=3).contains(&speed) || width == 0 || width > 16 {
                 return Err(Error::InvalidEndpoint);
@@ -498,22 +729,25 @@ impl Resources<'_> {
             root.max_width = root.width.min(width);
             Ok(())
         })();
-        d.write32(0x18, saved);
+        d.buses().set(saved);
         result
     }
     fn power_bundles(&self, mask: u8) {
-        let p = self.port(0);
-        for b in 0..8u16 {
+        let p = self.port_regs(0);
+        for b in 0..8 {
             if mask & (1 << b) != 0 {
-                let r = unsafe { p.register::<u32, ()>(0x91c + b * 0x20) };
-                r.set(r.get() | (1 << 31));
+                p.bundle()
+                    .get(b)
+                    .expect("bundle index 0..8")
+                    .spare()
+                    .modify(BundleSpare::POWER_DOWN::SET);
             }
         }
     }
     fn power_all(&self, f: u8) {
-        let p = self.port(0);
-        let strap = (p.read32(0x504) >> 16) & 3;
-        let rev = p.read32(0xd0c) & (1 << 20) != 0;
+        let p = self.port_regs(0);
+        let strap = p.strap().read(PegStrap::BIFURCATION);
+        let rev = p.lane_reversal().is_set(PegLaneReversal::REVERSED);
         let range = match f {
             0 if strap == 3 => Some((0, 7)),
             0 => Some(if rev { (4, 7) } else { (0, 3) }),
@@ -542,34 +776,22 @@ impl Resources<'_> {
             mask &= !1;
         }
         for f in (0..3u8).rev() {
-            let d = self.port(f);
-            if !d.is_present() || (mask & (1 << f) == 0 && !(f == 0 && keep0)) {
+            if !self.port(f).is_present() || (mask & (1 << f) == 0 && !(f == 0 && keep0)) {
                 continue;
             }
-            let r = unsafe { d.register::<u32, ()>(0xd20) };
-            r.set(r.get() | (1 << 30));
-            let r = unsafe { d.register::<u8, ()>(0xb0) };
-            r.set(r.get() | 0x10);
-            let mut done = false;
-            for elapsed in 0..=policy.disable_polls {
-                let state = (self.port(0).read32(0x464) >> (8 * f)) & 0x3f;
-                if state == 0 || state == 2 {
-                    done = true;
-                    break;
-                }
-                if elapsed < policy.disable_polls {
-                    delay.delay_us(100);
-                }
-            }
-            if !done {
-                return Err(Error::DisableTimeout(f));
-            }
-            let r = unsafe { d.register::<u8, ()>(0xc20) };
-            r.set(r.get() | 0x30);
+            let d = self.port_regs(f);
+            d.peg_d20().modify(PegD20::DISABLE::SET);
+            d.link_control().modify(PegLinkControl::LINK_DISABLE::SET);
+            poll_tries(delay, u32::from(policy.disable_polls), 100, || {
+                let state = (self.port_regs(0).disable_status().get() >> (8 * f)) & 0x3f;
+                matches!(state, 0 | 2).then_some(())
+            })
+            .ok_or(Error::DisableTimeout(f))?;
+            d.peg_c20().modify(PegC20::DISABLE_BITS.val(3));
             self.power_all(f);
             if mask & (1 << f) != 0 {
                 let sa = self.sa()?;
-                let r = unsafe { sa.register::<u8, ()>(0x54) };
+                let r = unsafe { sa.register::<u8, ()>(DEVEN) };
                 r.set(r.get() & !(8 >> f));
             }
         }
@@ -610,11 +832,13 @@ impl Resources<'_> {
         }
         let (roots, count) = self.roots()?;
         for root in &roots[..count] {
-            let p = self.port(root.function);
-            let speed = p.read32(0xac) & 0xf;
+            let p = self.port_regs(root.function);
+            let speed = p.link_cap().read(PegLinkCap::MAX_SPEED);
             if !(1..=3).contains(&speed)
-                || policy.max_width[root.function as usize] > root.width
-                || p.read32(0x18) & 0x00ffff00 != 0
+                || policy.max_width[root.function as usize]
+                    .lanes()
+                    .is_some_and(|w| w > root.width)
+                || p.buses().get() & 0x00ffff00 != 0
             {
                 return Err(Error::BadPolicy);
             }
@@ -644,11 +868,9 @@ impl Resources<'_> {
         }
         self.validate_visible_ports(policy)?;
         let sa = self.sa()?;
-        use super::sa_registers::GraphicsControl;
-        use tock_registers::interfaces::ReadWriteable;
-        let ggc = unsafe { sa.register::<u16, GraphicsControl::Register>(0x50) };
+        let ggc = unsafe { sa.register::<u16, GraphicsControl::Register>(GGC) };
         ggc.modify(GraphicsControl::VGA_DISABLE::SET);
-        let deven = unsafe { sa.register::<u32, ()>(0x54) };
+        let deven = unsafe { sa.register::<u32, ()>(DEVEN) };
         deven.set(deven.get() | policy.devices.deven());
         let mut outcome = Outcome {
             controller_present: self.port(0).is_present(),
@@ -665,40 +887,53 @@ impl Resources<'_> {
         // after the actual source enable, never turn hidden into an absent gate.
         let (mut roots, count) = self.roots()?;
         self.validate_visible_ports(policy)?;
-        let p0 = self.port(0);
-        let r = unsafe { p0.register::<u32, ()>(0x490) };
-        r.set(r.get() & !(1 << 28));
-        for b in 0..8u16 {
-            let r = unsafe { p0.register::<u32, ()>(0x918 + b * 0x20) };
-            r.set(r.get() & !12);
+        let p0 = self.port_regs(0);
+        p0.peg_490().modify(Peg490::BIT28::CLEAR);
+        for i in 0..8 {
+            p0.bundle()
+                .get(i)
+                .expect("bundle index 0..8")
+                .cfg5()
+                .modify(PegBundle5::BITS2_3.val(0));
         }
         for root in &roots[..count] {
             let d = self.port(root.function);
-            let r = unsafe { d.register::<u32, ()>(0x224) };
-            r.set(r.get() | 0x1f);
+            let regs = self.port_regs(root.function);
+            regs.width_control().modify(PegWidthControl::MASK.val(0x1f));
             for off in [0x308, 0x314, 0x32c, 0x330] {
                 d.write32(off, d.read32(off));
             }
-            let r = unsafe { d.register::<u32, ()>(0xcd4) };
-            r.set((r.get() & !(0x7f << 24)) | (0x40 << 24));
-            let r = unsafe { d.register::<u32, ()>(0x208) };
-            r.set((r.get() & !(3 << 30)) | (1 << 30));
+            regs.peg_cd4().modify(PegCd4::FIELD24.val(0x40));
+            regs.peg_208().modify(Peg208::FIELD30.val(1));
         }
         self.recipe(cpu, msrs);
         let gen3 = sa.read32(0xe8) & (1 << 20) == 0;
         for root in &roots[..count] {
-            let d = self.port(root.function);
+            let regs = self.port_regs(root.function);
             if gen3 {
-                for b in 0..u16::from(root.width / 2) {
-                    let r = unsafe { d.register::<u32, ()>(0xda0 + b * 4) };
-                    r.set((r.get() & 0x80f080f0) | 0x27072707);
+                for b in 0..usize::from(root.width / 2) {
+                    regs.eq_preset()
+                        .get(b)
+                        .expect("eq preset in bounds")
+                        .modify(
+                            EqPreset::RP0.val(7)
+                                + EqPreset::EP0.val(7)
+                                + EqPreset::HINT0.val(2)
+                                + EqPreset::RP1.val(7)
+                                + EqPreset::EP1.val(7)
+                                + EqPreset::HINT1.val(2),
+                        );
                 }
             }
-            let speed = (d.read32(0xac) & 0xf).min(if gen3 { 3 } else { 2 }) as u8;
+            let speed = regs
+                .link_cap()
+                .read(PegLinkCap::MAX_SPEED)
+                .min(if gen3 { 3 } else { 2 }) as u8;
             // Preserve native's unusual clear-mask semantics exactly: low ten
             // LCAP bits are ORed, high bits cleared in the write-once write.
-            let r = unsafe { d.register::<u32, ()>(0xac) };
-            r.set((r.get() & 0x3ff) | (u32::from(root.width) << 4) | u32::from(speed));
+            regs.link_cap().set(
+                (regs.link_cap().get() & 0x3ff) | (u32::from(root.width) << 4) | u32::from(speed),
+            );
             self.target(*root, speed);
         }
         let icomp = self.dev(0, 2, 0)?.device_id() == 0x191b;
@@ -708,10 +943,8 @@ impl Resources<'_> {
             }
         }
         for f in 0..3 {
-            let d = self.port(f);
-            if policy.devices.peg[f as usize] && d.is_present() {
-                let r = unsafe { d.register::<u32, ()>(0xc24) };
-                r.set(r.get() & !(1 << 16));
+            if policy.devices.peg[f as usize] && self.port(f).is_present() {
+                self.port_regs(f).peg_c24().modify(PegC24::BIT16::CLEAR);
             }
         }
         self.wait_active(
@@ -728,13 +961,13 @@ impl Resources<'_> {
         if mask != 0 {
             for root in &roots[..count] {
                 if mask & (1 << root.function) != 0 {
-                    let d = self.port(root.function);
-                    let r = unsafe { d.register::<u16, ()>(0xb0) };
-                    r.set(r.get() | 0x10);
+                    let regs = self.port_regs(root.function);
+                    regs.link_control()
+                        .modify(PegLinkControl::LINK_DISABLE::SET);
                     delay.delay_us(1);
-                    let cfg = unsafe { d.register::<u32, ()>(0x25c) };
-                    cfg.set(cfg.get() | (1 << 9));
-                    r.set(r.get() & !0x10);
+                    regs.cfg5().modify(PegCfg5::BIT9::SET);
+                    regs.link_control()
+                        .modify(PegLinkControl::LINK_DISABLE::CLEAR);
                     delay.delay_us(1);
                 }
             }
@@ -781,9 +1014,9 @@ impl Resources<'_> {
             self.icomp_check(&roots[..count], policy, true, delay);
         }
         for root in &roots[..count] {
-            let d = self.port(root.function);
-            let r = unsafe { d.register::<u32, ()>(0xdd8) };
-            r.set(r.get() & !(1 << 15));
+            self.port_regs(root.function)
+                .eq_config()
+                .modify(PegEqConfig::PHASE2_BYPASS::CLEAR);
         }
         for root in &roots[..count] {
             if root.present {
@@ -798,9 +1031,9 @@ impl Resources<'_> {
         }
         for root in &roots[..count] {
             if root.present {
-                let d = self.port(root.function);
-                let r = unsafe { d.register::<u32, ()>(0xd98) };
-                r.set(r.get() | 1);
+                self.port_regs(root.function)
+                    .peg_d98()
+                    .modify(PegD98::ENABLE::SET);
                 self.target(*root, 3);
                 self.retrain(*root);
             }
@@ -812,44 +1045,30 @@ impl Resources<'_> {
         }
         let mut disabled = 7;
         for root in &mut roots[..count] {
-            let d = self.port(root.function);
-            let requested = policy.max_width[root.function as usize];
-            if root.present && requested != 0 && self.width(*root) != requested {
-                let value = match requested {
-                    1 => 1,
-                    2 => 3,
-                    4 => 7,
-                    8 => 15,
-                    _ => 31,
-                };
-                let r = unsafe { d.register::<u32, ()>(0x224) };
-                r.set((r.get() & !0x1f) | value);
+            let regs = self.port_regs(root.function);
+            let max_width = policy.max_width[root.function as usize];
+            if root.present
+                && let Some(requested) = max_width.lanes()
+                && self.width(*root) != requested
+            {
+                regs.width_control()
+                    .modify(PegWidthControl::MASK.val(2 * u32::from(requested) - 1));
                 self.bounce(*root, delay);
                 self.wait_l0(*root, policy.poll_ms, delay)?;
             }
             if root.present {
                 disabled &= !(1 << root.function);
-                let r = unsafe { d.register::<u32, ()>(0x22c) };
-                r.set((r.get() & !0xffff) | 0x2020);
-                let r = unsafe { d.register::<u32, ()>(0x258) };
-                r.set(r.get() | (1 << 29));
-                let r = unsafe { d.register::<u32, ()>(0xd2c) };
-                r.set(r.get() | (1 << 31));
+                regs.nfts().modify(Nfts::COUNTS.val(0x2020));
+                regs.cfg4().modify(PegCfg4::BIT29::SET);
+                regs.peg_d2c().modify(PegD2c::BIT31::SET);
                 if self.active(*root) {
                     self.retrain(*root);
-                    let mut observed = false;
-                    for elapsed in 0..=policy.poll_ms {
-                        if d.read16(0xb2) & (1 << 11) != 0 {
-                            observed = true;
-                            break;
-                        }
-                        if elapsed < policy.poll_ms {
-                            delay.delay_ms(1);
-                        }
-                    }
-                    if !observed {
-                        return Err(Error::LinkTimeout(root.function));
-                    }
+                    poll_tries(delay, u32::from(policy.poll_ms), 1000, || {
+                        regs.link_status()
+                            .is_set(LinkStatus::TRAINING)
+                            .then_some(())
+                    })
+                    .ok_or(Error::LinkTimeout(root.function))?;
                 }
             }
             if root.present && root.max_width != 0 {
@@ -876,17 +1095,15 @@ impl Resources<'_> {
                 policy.poll_ms,
                 delay,
             );
-            if !self.active(*root) || self.port(root.function).read16(0xb2) & (1 << 11) != 0 {
+            let status = self.port_regs(root.function).link_status().extract();
+            if !self.active(*root) || status.is_set(LinkStatus::TRAINING) {
                 return Err(Error::LinkTimeout(root.function));
             }
-            let status = self.port(root.function).read16(0xb2);
-            let speed = (status & 15) as u8;
-            let width = ((status >> 4) & 63) as u8;
-            let wanted = if policy.max_width[root.function as usize] == 0 {
-                root.max_width
-            } else {
-                policy.max_width[root.function as usize].min(root.max_width)
-            };
+            let speed = status.read(LinkStatus::SPEED) as u8;
+            let width = status.read(LinkStatus::WIDTH) as u8;
+            let wanted = policy.max_width[root.function as usize]
+                .lanes()
+                .map_or(root.max_width, |w| w.min(root.max_width));
             if width != wanted
                 || width > root.width
                 || !(1..=3).contains(&speed)
@@ -910,10 +1127,10 @@ impl Resources<'_> {
         self.credits(disabled);
         if cpu.package == Package::DesktopHalo {
             for f in 0..3 {
-                let d = self.port(f);
-                if d.is_present() {
-                    let r = unsafe { d.register::<u32, ()>(0xd2c) };
-                    r.set(r.get() & !(7 << 27));
+                if self.port(f).is_present() {
+                    self.port_regs(f)
+                        .peg_d2c()
+                        .modify(PegD2c::CLOCK_GATE.val(0));
                 }
             }
             dmi.gate_peg_spine_clock();

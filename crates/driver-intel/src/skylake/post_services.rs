@@ -4,6 +4,7 @@
 use super::{
     Error,
     ber_margin::{BerSweep, MarginParameter},
+    cold_training::NativeGates,
     command_training::CommandContext,
     io_test::{DqPattern, StopOnError},
     memory_check::stopped,
@@ -73,7 +74,7 @@ pub enum RetrainOutcome {
 }
 #[derive(Debug, Clone, Copy)]
 pub struct PostServicesPolicy {
-    pub training_enables: u32,
+    pub gates: NativeGates,
     pub training_mode: TrainingMode,
 }
 const PARAMETERS: [(MarginParameter, MarginKind); 4] = [
@@ -182,7 +183,7 @@ impl Engine<'_> {
         let mask = channels(ranks);
         let measured = (|| {
             self.setup_wdb(mask)?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             self.setup_basic_va_test(s, mask, 17, 8, StopOnError::Never, delay)?;
             for rank in 0..4 {
                 let active = self.select_read_rank(mask, rank)?;
@@ -197,11 +198,11 @@ impl Engine<'_> {
                     if !all_types && parameter != MarginParameter::ReadTiming {
                         continue;
                     }
-                    s.dq_pat = if parameter == MarginParameter::ReadTiming {
-                        DqPattern::ReadRead as u8
+                    s.dq_pat = Some(if parameter == MarginParameter::ReadTiming {
+                        DqPattern::ReadRead
                     } else {
-                        DqPattern::BasicVa as u8
-                    };
+                        DqPattern::BasicVa
+                    });
                     self.get_ber_margin_byte_physical(
                         s,
                         ctx,
@@ -234,7 +235,7 @@ impl Engine<'_> {
                         self.program_rank_map(ch, ranks[ch])?;
                     }
                 }
-                s.dq_pat = DqPattern::BasicVa as u8;
+                s.dq_pat = Some(DqPattern::BasicVa);
                 self.get_ber_margin_byte(
                     s,
                     ctx,
@@ -359,7 +360,7 @@ impl Engine<'_> {
                         ..super::io_test::basic_setup(17, 8, StopOnError::Never)?
                     };
                     self.setup_io_test(s, 1 << ch, &setup, delay)?;
-                    s.dq_pat = DqPattern::BasicVa as u8;
+                    s.dq_pat = Some(DqPattern::BasicVa);
                     s.dq_pat_lc = u16::from(setup.loop_exponent.saturating_sub(7).max(1));
                     self.program_rank_map(ch, 1 << rank)?;
                     for byte in 0..8 {
@@ -422,7 +423,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<RetrainOutcome, Error> {
         self.services_preflight(s, ctx)?;
-        let outcome = if policy.training_enables & (1 << 30) != 0
+        let outcome = if policy.gates.margin_check()
             && policy.training_mode == TrainingMode::Power
             && s.retrain_iteration == 0
         {
@@ -430,7 +431,7 @@ impl Engine<'_> {
         } else {
             RetrainOutcome::Passed
         };
-        if policy.training_enables & (1 << 26) != 0 {
+        if policy.gates.rmt() {
             self.rank_margin_tool(s, ctx, clock, w, delay)?;
         }
         Ok(outcome)
@@ -532,7 +533,7 @@ fn compare_retrain(
             l.pwr_limit = l.pwr_limit.checked_add(80).ok_or(Error::InvalidPolicy)?;
         }
     }
-    s.upm_pwr_retrain_flag = 1;
+    s.upm_pwr_retrain_flag = true;
     Ok(RetrainOutcome::Required {
         read: failed[0],
         write: failed[1],

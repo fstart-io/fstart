@@ -142,6 +142,8 @@ register_bitfields![u32,
         REFRESH_ENABLE OFFSET(3) NUMBITS(1) [],
         DONE_ACK OFFSET(5) NUMBITS(1) [],
         MRC_DONE2 OFFSET(7) NUMBITS(1) [],
+        SAFE_SR OFFSET(11) NUMBITS(1) [],
+        PURE_SR OFFSET(12) NUMBITS(1) [],
         DCLK_ENABLE OFFSET(22) NUMBITS(1) [],
         IO_RESET OFFSET(24) NUMBITS(1) []
     ],
@@ -288,6 +290,49 @@ register_bitfields![u32,
     pub DriverGate [
         BIT10 OFFSET(10) NUMBITS(1) [],
         BIT13 OFFSET(13) NUMBITS(1) []
+    ],
+    /// Channel DDR scrambler control (MCHBAR + 0x2000/0x2004, 32-bit).
+    pub Scramble [
+        ENABLE OFFSET(0) NUMBITS(1) [],
+        KEY OFFSET(1) NUMBITS(16) [],
+        CLOCK_GATE OFFSET(17) NUMBITS(2) [],
+        ENABLE_32B OFFSET(19) NUMBITS(2) [],
+        BIT21 OFFSET(21) NUMBITS(1) []
+    ],
+    /// Per-channel power-down idle counter (MCHBAR + 0x4040/0x4440, 32-bit).
+    pub ChannelPowerDown [
+        IDLE_COUNTER OFFSET(16) NUMBITS(9) []
+    ],
+    /// Per-channel MC init state (MCHBAR + 0x4254/0x4654, 32-bit).
+    pub ChannelInitState [
+        SRX_RESET OFFSET(4) NUMBITS(1) []
+    ],
+    /// Shared power-down configuration (MCHBAR + 0x4c40, 32-bit).
+    pub PowerDownConfig [
+        IDLE_TIMER OFFSET(0) NUMBITS(12) [],
+        APD OFFSET(12) NUMBITS(1) [],
+        PPD OFFSET(13) NUMBITS(1) [],
+        PPD_DLL_OFF OFFSET(14) NUMBITS(1) []
+    ],
+    /// Self-refresh configuration (MCHBAR + 0x5060, 32-bit).
+    pub SelfRefreshConfig [
+        IDLE_TIMER OFFSET(0) NUMBITS(16) [],
+        ENABLE OFFSET(16) NUMBITS(1) []
+    ],
+    /// Stall/drain status (MCHBAR + 0x5074, 32-bit).
+    pub StallDrain [
+        SELF_REFRESH OFFSET(8) NUMBITS(1) []
+    ],
+    /// PCU DDR PTM control (MCHBAR + 0x5880, 32-bit).
+    pub DdrPtm [
+        OLTM_ENABLE OFFSET(0) NUMBITS(1) [],
+        CLTM_ENABLE OFFSET(1) NUMBITS(1) [],
+        REFRESH_2X OFFSET(2) NUMBITS(2) [],
+        EXT_TEMP_ENABLE OFFSET(4) NUMBITS(1) [],
+        LOCK OFFSET(5) NUMBITS(1) [],
+        PDWN_CONFIG_CTL OFFSET(6) NUMBITS(1) [],
+        DISABLE_DRAM_TS OFFSET(7) NUMBITS(1) [],
+        DISABLE_TCR OFFSET(8) NUMBITS(1) []
     ]
 ];
 
@@ -356,7 +401,7 @@ register_structs! {
         (0x02c => pub sched_second_cbit: MmioReadWrite<u32,SchedulerSecondCbit::Register>),
         (0x030 => _reserved0),
         (0x03c => pub pcit: MmioReadWrite<u32,Pcit::Register>),
-        (0x040 => pub channel_power_down: MmioReadWrite<u32>),
+        (0x040 => pub channel_power_down: MmioReadWrite<u32, ChannelPowerDown::Register>),
         (0x044 => _pcit_reserved),
         (0x070 => pub tc_odt: MmioReadWrite<u32,TcOdt::Register>),
         (0x074 => _reserved1),
@@ -398,7 +443,7 @@ register_structs! {
         (0x248 => pub zq_calibration: MmioReadWrite<u32,ZqCalibration::Register>),
         (0x24c => pub mr2_shadow: MmioReadWrite<u32,Mr2Shadow::Register>),
         (0x250 => _reserved4),
-        (0x254 => pub init_state: MmioReadWrite<u32>),
+        (0x254 => pub init_state: MmioReadWrite<u32, ChannelInitState::Register>),
         (0x258 => _rank_reserved),
         (0x260 => pub energy: [MmioReadWrite<u32>;5]),
         (0x274 => _energy_reserved),
@@ -435,7 +480,7 @@ register_structs! {
         (0x1a00 => pub command_south: [CommandChannelRegisters;2]),
         (0x1c00 => pub control_channel:[ControlChannelRegisters;2]),
         (0x1e00 => _control_reserved),
-        (0x2000 => pub scramble: [MmioReadWrite<u32>;2]),
+        (0x2000 => pub scramble: [MmioReadWrite<u32, Scramble::Register>; 2]),
         (0x2008 => pub ddr_misc: MmioReadWrite<u32,DdrMisc::Register>),
         (0x200c => _scramble_reserved),
         (0x3000 => pub data_channel: [DataLaneRegisters;2]),
@@ -492,7 +537,7 @@ register_structs! {
         (0x4c2c => pub sched_second_cbit: MmioReadWrite<u32,SchedulerSecondCbit::Register>),
         (0x4c30 => _reserved3),
         (0x4c3c => pub sched_pcit: MmioReadWrite<u32,Pcit::Register>),
-        (0x4c40 => pub power_down_config: MmioReadWrite<u32>),
+        (0x4c40 => pub power_down_config: MmioReadWrite<u32, PowerDownConfig::Register>),
         (0x4c44 => _reserved4),
         (0x4c68 => pub sched_wdbwm: [MmioReadWrite<u32>;2]),
         (0x4c70 => _reserved5),
@@ -511,9 +556,9 @@ register_structs! {
         (0x5030 => pub init_state: MmioReadWrite<u32,InitState::Register>),
         (0x5034 => pub mrc_revision: MmioReadWrite<u32>),
         (0x5038 => _reserved10),
-        (0x5060 => pub self_refresh_config: MmioReadWrite<u32>),
+        (0x5060 => pub self_refresh_config: MmioReadWrite<u32, SelfRefreshConfig::Register>),
         (0x5064 => _self_refresh_reserved),
-        (0x5074 => pub stall_drain: MmioReadWrite<u32>),
+        (0x5074 => pub stall_drain: MmioReadWrite<u32, StallDrain::Register>),
         (0x5078 => _stall_reserved),
         (0x5084 => pub rcomp_timer: MmioReadOnly<u32,Compensation::Register>),
         (0x5088 => _reserved11),
@@ -535,7 +580,7 @@ register_structs! {
         (0x5428 => _sa_decode_reserved_end),
         (0x5500 => pub pavp_message: MmioReadWrite<u32>),
         (0x5504 => _pavp_reserved),
-        (0x5880 => pub ddr_ptm: MmioReadWrite<u32>),
+        (0x5880 => pub ddr_ptm: MmioReadWrite<u32, DdrPtm::Register>),
         (0x5884 => pub energy_scale: MmioReadWrite<u32>),
         (0x5888 => pub channel_power_floor: MmioReadWrite<u32>),
         (0x588c => _thermal_reserved),

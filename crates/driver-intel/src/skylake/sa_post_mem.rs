@@ -6,12 +6,13 @@ use super::{
     dmi_registers::{Nfts, TopologyControl, TopologyLink, TopologyPortId, VcControl},
     early_sa::{self, EP_BASE},
     memory_map::ProgrammedMap,
-    registers::SaPmControl,
+    registers::{DdrPtm, SaPmControl},
     sa_dmi, sa_peg,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
+use fstart_core::services::poll_tries;
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields, register_structs,
@@ -87,12 +88,28 @@ impl EgressRegisters {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaxPayload {
+    #[default]
+    Keep,
+    Bytes128,
+    Bytes256,
+}
+impl MaxPayload {
+    const fn encoded(self) -> Option<u16> {
+        match self {
+            Self::Keep => None,
+            Self::Bytes128 => Some(0),
+            Self::Bytes256 => Some(1),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Policy {
     pub dmi: sa_dmi::Policy,
     pub devices: sa_peg::Devices,
-    /// Native encoding: 0 leaves the existing payload, 1=128, 2=256 bytes.
-    pub peg_max_payload: [u8; 3],
+    pub peg_max_payload: [MaxPayload; 3],
     pub legacy_io_low_latency: bool,
     pub dmi_extended_sync: bool,
     pub dmi_iot: bool,
@@ -134,9 +151,6 @@ pub unsafe fn init_links(
     policy: Policy,
     delay: &mut impl DelayNs,
 ) -> Result<(), Error> {
-    if policy.peg_max_payload.iter().any(|&p| p > 2) {
-        return Err(Error::Policy);
-    }
     resources
         .validate(dmi, cpu, mode, policy.dmi)
         .map_err(Error::Resources)?;
@@ -169,17 +183,10 @@ pub unsafe fn init_links(
     egress
         .vc1
         .modify(VcControl::ID.val(1) + VcControl::MAP.val(1) + VcControl::ENABLE::SET);
-    let mut settled = false;
-    for _ in 0..100_000 {
-        if egress.status.get() & 2 == 0 {
-            settled = true;
-            break;
-        }
-        delay.delay_us(1);
-    }
-    if !settled {
-        return Err(Error::EgressTimeout);
-    }
+    poll_tries(delay, 100_000, 1, || {
+        (egress.status.get() & 2 == 0).then_some(())
+    })
+    .ok_or(Error::EgressTimeout)?;
 
     for (function, port) in ports.iter().enumerate() {
         let Some(port) = port else {
@@ -203,13 +210,14 @@ pub unsafe fn init_links(
             }
             port.register::<u32, PegDeviceCapability2::Register>(0xc4)
                 .modify(PegDeviceCapability2::OBFF::SET);
-            let payload = policy.peg_max_payload[function];
             let supported = port
                 .register::<u32, PegDeviceCapability::Register>(0xa4)
                 .read(PegDeviceCapability::PAYLOAD);
-            if payload != 0 && u32::from(payload - 1) <= supported {
+            if let Some(encoded) = policy.peg_max_payload[function].encoded()
+                && u32::from(encoded) <= supported
+            {
                 port.register::<u16, PegDeviceControl::Register>(0xa8)
-                    .modify(PegDeviceControl::PAYLOAD.val(u16::from(payload - 1)));
+                    .modify(PegDeviceControl::PAYLOAD.val(encoded));
             }
             port.register::<u32, PegVc::Register>(0x114)
                 .modify(PegVc::TRAFFIC_CLASSES.val(0x7f));
@@ -438,11 +446,11 @@ pub fn lock(
     }
     mch.remap_base_readback.set(mch.remap_base_readback.get());
     mch.remap_limit_readback.set(mch.remap_limit_readback.get());
-    mch.ddr_ptm.set(mch.ddr_ptm.get() | (1 << 5));
+    mch.ddr_ptm.modify(DdrPtm::LOCK::SET);
     dmi.registers
         .pcie_lock2
         .set(dmi.registers.pcie_lock2.get() | 1);
-    if mch.ddr_ptm.get() & (1 << 5) == 0 || dmi.registers.pcie_lock2.get() & 1 == 0 {
+    if !mch.ddr_ptm.is_set(DdrPtm::LOCK) || dmi.registers.pcie_lock2.get() & 1 == 0 {
         return Err(Error::Readback);
     }
     // PM synchronization was established before BIOS_RESET_CPL. Lockdown

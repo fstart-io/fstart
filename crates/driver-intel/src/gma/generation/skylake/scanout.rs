@@ -28,11 +28,11 @@ use crate::gma::scaler::{DestinationRect, ScalerPlan};
 use crate::gma::types::{Pipe, Port};
 use crate::gma::vbt::Vbt;
 use crate::gma::{GmaContext, GmaError, Mode};
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::MmioBus;
 
 mod converter;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::interfaces::Writeable;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 // Gen9 display MMIO offsets (all 32-bit).
 const PWR_WELL: usize = 0x45404;
@@ -192,23 +192,25 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
-    /// Pipe A's Gen9 primary plane registers, starting at 0x70180.
-    PrimaryPlane {
-        (0x00 => control: MmioReadWrite<u32, PlaneControl::Register>),
-        (0x04 => _reserved0),
-        (0x08 => stride: MmioReadWrite<u32>),
-        (0x0c => position: MmioReadWrite<u32>),
-        (0x10 => size: MmioReadWrite<u32>),
-        (0x14 => _reserved1),
-        (0x1c => surface: MmioReadWrite<u32>),
-        (0x20 => _reserved2),
-        (0x24 => offset: MmioReadWrite<u32>),
-        (0x28 => _reserved3),
-        (0x40 => aux_distance: MmioReadWrite<u32>),
-        (0x44 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    /// Pipe's Gen9 primary plane registers, starting at 0x70180 + pipe * 0x1000.
+    primary_plane {
+        0x00 => control: PlaneControl::Register { Read, Write },
+        0x04 => _,
+        0x08 => stride: u32 { Read, Write },
+        0x0c => position: u32 { Read, Write },
+        0x10 => size: u32 { Read, Write },
+        0x14 => _,
+        0x1c => surface: u32 { Read, Write },
+        0x20 => _,
+        0x24 => offset: u32 { Read, Write },
+        0x28 => _,
+        0x40 => aux_distance: u32 { Read, Write },
     }
 }
+
+use primary_plane::Interface as _;
 const ENABLE: u32 = 1 << 31;
 const RUNNING: u32 = 1 << 30;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -834,10 +836,10 @@ pub(super) fn disable(mmio: &Mmio, pipe: Pipe, port: Port) -> Result<(), GmaErro
         mmio.update32(0xc8250, ENABLE, 0);
     }
     // SAFETY: prepare validated and powered the Gen9 display BAR.
-    let plane = unsafe { mmio.reg_block::<PrimaryPlane>(out.plane()) };
-    plane.control.modify(PlaneControl::ENABLE::CLEAR);
-    plane.surface.set(0);
-    let _ = plane.surface.get();
+    let plane: primary_plane::Real<MmioBus> = unsafe { mmio.reg_map(out.plane()) };
+    plane.control().modify(PlaneControl::ENABLE::CLEAR);
+    plane.surface().set(0);
+    let _ = plane.surface().get();
     mmio.write32(out.scaler(), 0);
     mmio.write32(out.scaler() - 0xc, 0); // latch scaler disable
     mmio.update32(out.conf(), ENABLE, 0);
@@ -1180,21 +1182,21 @@ fn program_pipe(
     let _ = mmio.read32(out.conf());
     wait(&mmio, out.conf(), RUNNING, RUNNING)?;
     // SAFETY: the Gen9 display BAR and selected primary plane are live.
-    let plane = unsafe { mmio.reg_block::<PrimaryPlane>(out.plane()) };
-    plane.aux_distance.set(0);
-    plane.offset.set(0);
+    let plane: primary_plane::Real<MmioBus> = unsafe { mmio.reg_map(out.plane()) };
+    plane.aux_distance().set(0);
+    plane.offset().set(0);
     plane
-        .size
+        .size()
         .set(((ctx.surface.height - 1) << 16) | (ctx.surface.width - 1));
-    plane.stride.set(stride / 64);
-    plane.position.set(0);
-    plane.control.write(
+    plane.stride().set(stride / 64);
+    plane.position().set(0);
+    plane.control().write(
         PlaneControl::ENABLE::SET
             + PlaneControl::FORMAT::Xrgb8888
             + PlaneControl::GAMMA_DISABLE::SET,
     );
-    plane.surface.set(ctx.surface.plane_surface_offset());
-    let _ = plane.surface.get();
+    plane.surface().set(ctx.surface.plane_surface_offset());
+    let _ = plane.surface().get();
     Ok(())
 }
 

@@ -71,6 +71,33 @@ impl Mmio {
         unsafe { &*(addr as *const T) }
     }
 
+    /// Bind a `tock_registers::register_map!` handle at byte `offset`,
+    /// bounds-checked against `S::SIZE` and 4-byte aligned.
+    ///
+    /// # Safety
+    ///
+    /// Same hardware-generation and ownership contract as [`Self::reg_block`],
+    /// and `S` must accurately describe the registers starting at `offset`.
+    pub(crate) unsafe fn reg_map<S>(&self, offset: usize) -> S
+    where
+        S: tock_registers::Span<Address = fstart_core::mmio::MmioBus>,
+    {
+        const {
+            assert!(S::SIZE <= u32::MAX as usize);
+        }
+        let addr = self
+            .window
+            .register_address(offset_u32(offset), S::SIZE as u32);
+        assert!(
+            addr.is_multiple_of(4),
+            "GMA register map is not 4-byte aligned"
+        );
+        // SAFETY: `MmioWindow::register_address` checked `[offset, offset + S::SIZE)`
+        // and alignment was verified above; the caller guarantees `S` matches the
+        // hardware generation layout.
+        unsafe { S::with_addr(fstart_core::mmio::MmioBus::from_addr(addr)) }
+    }
+
     /// Read back a register to flush posted writes.
     pub(crate) fn posting_read(&self, offset: usize) {
         let _ = self.read32(offset);

@@ -20,14 +20,14 @@ use core::ptr::NonNull;
 
 use aarch64_cpu::asm::barrier;
 use aarch64_cpu::registers::{
-    CurrentEL, HCR_EL2, ID_AA64MMFR0_EL1, MAIR_EL2, SCTLR_EL2, SCTLR_EL3, TCR_EL2, TTBR0_EL2,
+    CurrentEL, HCR_EL2, ID_AA64MMFR0_EL1, MAIR_EL2, ReadWriteable, Readable, SCTLR_EL2, SCTLR_EL3,
+    TCR_EL2, TTBR0_EL2, Writeable,
 };
 use aarch64_paging::descriptor::{El23Attributes, PhysicalAddress};
 use aarch64_paging::mair::{Mair, MairAttribute, NormalMemory};
 use aarch64_paging::paging::{Constraints, MemoryRegion, RootTable, Translation};
 pub use aarch64_paging::paging::{El2, El3};
 use heapless::Vec;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 /// One 4 KiB translation table of the EL2/EL3 regimes.
 pub type PageTable = aarch64_paging::paging::PageTable<El23Attributes>;
@@ -588,7 +588,7 @@ fn tables_needed<const N: usize, const ROOT: usize>(regions: &Vec<Region, N>) ->
 /// are those of the non-VHE EL2 registers.
 mod el3 {
     use super::{MAIR_EL2, TCR_EL2, TTBR0_EL2, asm};
-    use tock_registers::interfaces::Writeable;
+    use aarch64_cpu::registers::Writeable;
 
     macro_rules! el3_register {
         ($name:ident, $instance:ident, $sysreg:literal, $layout:ty) => {

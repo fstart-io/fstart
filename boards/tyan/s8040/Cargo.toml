@@ -62,7 +62,7 @@ fstart-driver-uart = { workspace = true, features = ["pio"] }
 fstart-log = { workspace = true }
 fstart-options = { workspace = true }
 heapless = { workspace = true }
-tock-registers = "0.10"
+tock-registers = { workspace = true }
 ufmt = "0.2"
 
 [dev-dependencies]

@@ -10,7 +10,7 @@ use super::{
     jedec::ModeRegisters,
     phy_registers::DataControl2,
     reut::{Engine, RankLane},
-    training::{channels, cold_ranks},
+    training::{PopulatedRanks, cold_ranks},
     training_state::SDRAM_LANES,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
@@ -95,29 +95,27 @@ impl Engine<'_> {
         package: Package,
         saved_mr: &ModeRegisters,
     ) -> Result<(), Error> {
-        let ranks = cold_ranks(self, mode)?;
-        for (ch, mask) in ranks.into_iter().enumerate() {
-            for (rank, mr) in saved_mr.rank[ch].iter().enumerate() {
-                if mask & (1 << rank) == 0 || mr[2] & (3 << 9) == 0 {
-                    continue;
-                }
-                for lane in 0..SDRAM_LANES {
-                    self.set_tx_eq(
-                        RankLane {
-                            channel: ch,
-                            rank,
-                            lane,
-                        },
-                        0x3f,
-                    )?;
-                    if package == Package::DesktopHalo {
-                        self.registers.data_lane[lane][ch]
-                            .control2
-                            .modify(DataControl2::CONSTANT_Z_TX::SET);
-                    }
+        let ranks = PopulatedRanks::from_masks(cold_ranks(self, mode)?);
+        for (ch, rank) in ranks.iter() {
+            if saved_mr.rank[ch][rank][2] & (3 << 9) == 0 {
+                continue;
+            }
+            for lane in 0..SDRAM_LANES {
+                self.set_tx_eq(
+                    RankLane {
+                        channel: ch,
+                        rank,
+                        lane,
+                    },
+                    0x3f,
+                )?;
+                if package == Package::DesktopHalo {
+                    self.registers.data_lane[lane][ch]
+                        .control2
+                        .modify(DataControl2::CONSTANT_Z_TX::SET);
                 }
             }
         }
-        self.setup_wdb(channels(ranks))
+        self.setup_wdb(ranks.channel_mask())
     }
 }

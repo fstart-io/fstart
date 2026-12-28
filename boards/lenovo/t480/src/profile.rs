@@ -14,6 +14,7 @@ use fstart_driver_intel::{
         activation::PowerDown,
         additional_steps::{OltmOverride, OltmPolicy},
         cold_controller::Policy as Controller,
+        command_training::CaVrefConfig,
         driver as nb,
         early_sa::EcamConfig,
         jedec::BoardType,
@@ -134,7 +135,7 @@ pub static NORTHBRIDGE: nb::Config = nb::Config {
     // Kaby Lake-U CPUs (DDR4-2133) and slower modules automatically.
     platform_tck_min_fs: 833_333,
     dram_odt: true,
-    ca_vref_config: 2,
+    ca_vref_config: CaVrefConfig::PerChannel,
     dummy_reads: false,
     thermal: OltmPolicy {
         override_mode: OltmOverride::OpenLoop,
@@ -156,7 +157,7 @@ pub static NORTHBRIDGE: nb::Config = nb::Config {
     dmi: DMI,
     peg: sa_peg::Policy {
         devices: DEVICES,
-        max_width: [0; 3],
+        max_width: [sa_peg::MaxWidth::Auto; 3],
         poll_ms: 100,
         disable_polls: 1000,
     },
@@ -170,7 +171,7 @@ pub static NORTHBRIDGE: nb::Config = nb::Config {
     post_memory: sa_post_mem::Policy {
         dmi: DMI,
         devices: DEVICES,
-        peg_max_payload: [0; 3],
+        peg_max_payload: [sa_post_mem::MaxPayload::Keep; 3],
         legacy_io_low_latency: false,
         dmi_extended_sync: false,
         dmi_iot: false,

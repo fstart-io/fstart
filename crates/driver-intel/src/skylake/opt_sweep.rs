@@ -518,7 +518,7 @@ impl Engine<'_> {
             c.wdb_lmn.set(snap.seeds[ch][9]);
             c.cadb_lmn.set(snap.seeds[ch][10]);
         }
-        s.dq_pat = u8::MAX;
+        s.dq_pat = None;
         s.dq_pat_lc = 0;
         result
     }
@@ -709,7 +709,7 @@ impl Engine<'_> {
             self.setup_wdb(channels)?;
             self.setup_basic_va_test(s, channels, lc, 8, StopOnError::Never, delay)?;
             if let Some(p) = cfg.read_read {
-                s.dq_pat = p as u8;
+                s.dq_pat = Some(p);
             }
             for ch in 0..2 {
                 if selected[ch] != 0 {

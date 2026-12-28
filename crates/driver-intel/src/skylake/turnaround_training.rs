@@ -438,7 +438,7 @@ impl Engine<'_> {
             }
         }
         self.setup_io_test(s, selected, &setup, delay)?;
-        s.dq_pat = setup.wdb.pattern as u8;
+        s.dq_pat = Some(setup.wdb.pattern);
         let shift = i32::from(lc) - super::io_test::ceil_log2(setup.cachelines)? as i32;
         s.dq_pat_lc = 1u16
             .checked_shl(shift.max(0) as u32)
@@ -547,7 +547,7 @@ impl Engine<'_> {
                     }
                 }
             }
-            let offset = requested.min(511 - dqmax).min(127 - cmdmax).max(0);
+            let offset = requested.clamp(0, (511 - dqmax).min(127 - cmdmax));
             self.shift_command_pi(
                 s,
                 p,
@@ -1076,7 +1076,7 @@ impl Engine<'_> {
         self.latency_begin(s, w)?;
         let result = (|| {
             self.setup_wdb(channels(ranks))?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             self.cliff_inner(s, ctx, ranks, &cfg, w, delay)
         })();
         let finish = self.latency_finish(
@@ -1186,7 +1186,7 @@ impl Engine<'_> {
         self.latency_begin(s, w)?;
         let measured = (|| {
             self.setup_wdb(channels(ranks))?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             self.latency_stress(ranks);
             for &p in &order {
                 if p == McOdtDelay {

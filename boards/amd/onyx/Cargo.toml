@@ -41,7 +41,7 @@ fstart-acpi = { workspace = true, features = ["x86"] }
 fstart-driver-uart = { workspace = true }
 fstart-log = { workspace = true }
 heapless = { workspace = true }
-tock-registers = "0.10"
+tock-registers = { workspace = true }
 
 [dev-dependencies]
 fstart-driver-amd = { workspace = true, features = ["testing"] }

@@ -140,7 +140,7 @@ pub(crate) struct ReadSnapshot {
     wdb_seeds: [[u32; 7]; 2],
     global_control: u32,
     pub(crate) selected_channels: u8,
-    dummy: u8,
+    dummy: bool,
 }
 
 impl ReadSnapshot {
@@ -165,7 +165,7 @@ impl ReadSnapshot {
         wdb_seeds: [[0; 7]; 2],
         global_control: 0,
         selected_channels: 0,
-        dummy: 0,
+        dummy: false,
     };
 }
 
@@ -398,7 +398,7 @@ impl Engine<'_> {
         }
         // WDB rows and CADB FIFO are write-only, not snapshots. Restored
         // readable selectors do NOT confer runnable pattern ownership.
-        s.dq_pat = u8::MAX;
+        s.dq_pat = None;
         s.dq_pat_lc = 0;
         s.en_dummy_reads = saved.dummy;
         self.registers.reut_global_control.set(
@@ -416,18 +416,14 @@ impl Engine<'_> {
     ) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
         // No guessed ninth-bit success: explicit rejection precedes writes.
-        if ctx.policy.sdram_lanes != 8
-            || !matches!(ctx.policy.ca_vref_config, 0 | 2)
-            || mask == 0
-            || mask & !channels(ranks) != 0
-        {
+        if ctx.policy.sdram_lanes != 8 || mask == 0 || mask & !channels(ranks) != 0 {
             return Err(Error::InvalidPolicy);
         }
         self.require_stopped(s)?;
         self.read_snapshot(s, &mut work.saved)?;
         work.saved.selected_channels = mask;
         self.setup_wdb(mask)?;
-        s.en_dummy_reads = 0;
+        s.en_dummy_reads = false;
         Ok(ranks)
     }
     fn finish_read_centering(
@@ -822,7 +818,7 @@ impl Engine<'_> {
             return Err(Error::InvalidPolicy);
         }
         self.setup_basic_va_test(s, input, cfg.loop_count - 1, 8, StopOnError::Never, delay)?;
-        s.dq_pat = DqPattern::ReadRead as u8;
+        s.dq_pat = Some(DqPattern::ReadRead);
         let points = if cfg.two_dimensional { 7 } else { 1 };
         for rank in 0..4 {
             let mask = self.select_read_rank(input, rank)?;

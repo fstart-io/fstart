@@ -8,7 +8,7 @@ version = "11.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44171e22925ec72b63d86747bc3655c7849a5b8d865c980222128839f45ac034"
 dependencies = [
- "tock-registers",
+ "tock-registers 0.10.1",
 ]
 
 [[package]]
@@ -342,7 +342,7 @@ dependencies = [
  "sha1",
  "sha2",
  "spin",
- "tock-registers",
+ "tock-registers 0.10.1",
  "x86_64",
  "zerocopy",
 ]
@@ -362,7 +362,7 @@ dependencies = [
  "mem-barrier",
  "pci_types",
  "spin",
- "tock-registers",
+ "tock-registers 0.10.1",
  "xhci",
  "zerocopy",
 ]
@@ -381,7 +381,7 @@ version = "0.1.0"
 source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
 dependencies = [
  "embedded-hal",
- "tock-registers",
+ "tock-registers 0.10.1",
 ]
 
 [[package]]
@@ -743,7 +743,7 @@ dependencies = [
  "fstart-core",
  "fstart-image-build",
  "tempfile",
- "tock-registers",
+ "tock-registers 0.11.0",
 ]
 
 [[package]]
@@ -795,7 +795,7 @@ dependencies = [
  "fstart-core",
  "fstart-log",
  "fstart-pci",
- "tock-registers",
+ "tock-registers 0.11.0",
  "zerocopy",
 ]
 
@@ -813,7 +813,7 @@ name = "fstart-amdfw-format"
 version = "0.1.0"
 dependencies = [
  "serde",
- "tock-registers",
+ "tock-registers 0.11.0",
  "zerocopy",
 ]
 
@@ -839,7 +839,7 @@ dependencies = [
  "heapless",
  "object 0.37.3",
  "spin",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "x86",
  "x86_64",
@@ -888,7 +888,7 @@ dependencies = [
  "fstart-log",
  "fstart-platform-amd",
  "heapless",
- "tock-registers",
+ "tock-registers 0.11.0",
 ]
 
 [[package]]
@@ -906,7 +906,7 @@ dependencies = [
  "fstart-log",
  "fstart-pci",
  "fstart-platform-amd",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -963,7 +963,7 @@ dependencies = [
  "fstart-log",
  "fstart-pci",
  "fstart-platform-amd",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1013,7 +1013,7 @@ dependencies = [
  "fstart-pci",
  "fstart-platform-amd",
  "fstart-timestamp",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
 ]
@@ -1202,7 +1202,7 @@ dependencies = [
  "fstart-options",
  "fstart-pci",
  "fstart-platform-intel",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1352,7 +1352,7 @@ dependencies = [
  "fstart-options",
  "fstart-pci",
  "fstart-platform-intel",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1409,7 +1409,7 @@ dependencies = [
  "fstart-options",
  "fstart-pci",
  "fstart-platform-intel",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1533,7 +1533,7 @@ dependencies = [
  "fstart-pci",
  "fstart-platform-amd",
  "heapless",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1659,7 +1659,7 @@ dependencies = [
  "fstart-options",
  "fstart-platform-amd",
  "heapless",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1679,7 +1679,7 @@ dependencies = [
  "fstart-pci",
  "fstart-platform-amd",
  "heapless",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1720,7 +1720,7 @@ dependencies = [
  "heapless",
  "portable-atomic",
  "serde",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "x86",
  "zerocopy",
@@ -1769,7 +1769,7 @@ dependencies = [
  "rflasher-core",
  "rflasher-internal",
  "spin",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
  "zeroize",
@@ -1782,7 +1782,7 @@ dependencies = [
  "fstart-core",
  "fstart-log",
  "fstart-pci",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1793,7 +1793,7 @@ dependencies = [
  "fstart-acpi",
  "fstart-acpi-macros",
  "fstart-core",
- "tock-registers",
+ "tock-registers 0.11.0",
  "zerocopy",
 ]
 
@@ -1812,7 +1812,7 @@ dependencies = [
  "embedded-hal",
  "fstart-core",
  "fstart-log",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1851,7 +1851,7 @@ dependencies = [
  "sha2",
  "spin",
  "tempfile",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
  "zeroize",
@@ -1863,7 +1863,7 @@ version = "0.1.0"
 dependencies = [
  "fstart-acpi",
  "fstart-core",
- "tock-registers",
+ "tock-registers 0.11.0",
  "zerocopy",
 ]
 
@@ -1879,7 +1879,7 @@ dependencies = [
  "fstart-driver-superio",
  "fstart-log",
  "fstart-options",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1889,7 +1889,7 @@ version = "0.1.0"
 dependencies = [
  "embedded-hal",
  "embedded-hal-mock",
- "tock-registers",
+ "tock-registers 0.11.0",
 ]
 
 [[package]]
@@ -1898,7 +1898,7 @@ version = "0.1.0"
 dependencies = [
  "fstart-core",
  "fstart-pci",
- "tock-registers",
+ "tock-registers 0.11.0",
 ]
 
 [[package]]
@@ -1908,7 +1908,7 @@ dependencies = [
  "fstart-core",
  "fstart-log",
  "fstart-options",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1919,7 +1919,7 @@ dependencies = [
  "embedded-hal",
  "fstart-core",
  "fstart-log",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1928,7 +1928,7 @@ name = "fstart-driver-spd"
 version = "0.1.0"
 dependencies = [
  "fstart-core",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1940,7 +1940,7 @@ dependencies = [
  "fstart-arch",
  "fstart-core",
  "fstart-log",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
 ]
@@ -1955,7 +1955,7 @@ dependencies = [
  "fstart-core",
  "fstart-log",
  "heapless",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -1965,7 +1965,7 @@ version = "0.1.0"
 dependencies = [
  "embedded-hal",
  "fstart-core",
- "tock-registers",
+ "tock-registers 0.11.0",
  "zerocopy",
  "zeroize",
 ]
@@ -1975,7 +1975,7 @@ name = "fstart-driver-uart"
 version = "0.1.0"
 dependencies = [
  "fstart-core",
- "tock-registers",
+ "tock-registers 0.11.0",
 ]
 
 [[package]]
@@ -1986,7 +1986,7 @@ dependencies = [
  "fstart-core",
  "fstart-pci",
  "spin",
- "tock-registers",
+ "tock-registers 0.11.0",
  "zerocopy",
 ]
 
@@ -2000,7 +2000,7 @@ dependencies = [
  "fstart-pci",
  "rsemu",
  "spin",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
 ]
@@ -2011,7 +2011,7 @@ version = "0.1.0"
 dependencies = [
  "fstart-core",
  "fstart-log",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
 ]
 
@@ -2141,7 +2141,7 @@ dependencies = [
  "fstart-log",
  "heapless",
  "pci_types",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
 ]
@@ -2178,7 +2178,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spin",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
 ]
@@ -2198,7 +2198,7 @@ dependencies = [
  "fstart-pci",
  "fstart-stage",
  "heapless",
- "tock-registers",
+ "tock-registers 0.11.0",
  "ufmt",
  "zerocopy",
 ]
@@ -2904,9 +2904,9 @@ dependencies = [
 
 [[package]]
 name = "quote"
-version = "1.0.44"
+version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21b2ebcf727b7760c461f091f9f0f539b77b8e87f2fd88131e7f1b433b3cece4"
+checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
@@ -3304,6 +3304,35 @@ name = "tock-registers"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d2d250f87fb3fb6f225c907cf54381509f47b40b74b1d1f12d2dccbc915bdfe"
+
+[[package]]
+name = "tock-registers"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "928f3adf9b9d80a5852412dcdd7be7a4bd762605fdefa3c413f9d9eba4c7c52d"
+dependencies = [
+ "tock-registers-macros",
+]
+
+[[package]]
+name = "tock-registers-codegen"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3365b9edee49d8d9be4e5c8879bb04b9b84e10b1d3ccd57b4d43a49a12d9101"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "tock-registers-macros"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3136dc98c59bfe0f674306357576c1e2962d98897486c47c88bdfae9220beaf2"
+dependencies = [
+ "tock-registers-codegen",
+]
 
 [[package]]
 name = "toml"

@@ -19,6 +19,7 @@ use super::{
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 /// Board-supplied electrical/routing policy, not inferred from SPD. VCCIO
@@ -42,14 +43,12 @@ pub struct PhyPolicy {
 /// rather than logging and continuing with unknown analog compensation.
 pub fn force_rcomp(r: &MchRegisters, delay: &mut impl DelayNs) -> Result<(), Error> {
     r.comp_pcu.modify(CompPcu::FORCE::SET);
-    for _ in 0..10_000_000 {
-        if !r.comp_pcu.is_set(CompPcu::FORCE) {
-            delay.delay_us(10);
-            return Ok(());
-        }
-        delay.delay_us(1);
-    }
-    Err(Error::CompensationTimeout)
+    poll_tries(delay, 10_000_000, 1, || {
+        (!r.comp_pcu.is_set(CompPcu::FORCE)).then_some(())
+    })
+    .ok_or(Error::CompensationTimeout)?;
+    delay.delay_us(10);
+    Ok(())
 }
 
 fn round_signed(numerator: i32, denominator: i32) -> i32 {

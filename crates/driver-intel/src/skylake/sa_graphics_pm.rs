@@ -6,6 +6,7 @@ use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{MsrAccess, PLATFORM_INFO, PlatformInfo};
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
+use fstart_core::services::poll_tries;
 use fstart_pci::EcamDevice;
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -558,13 +559,10 @@ impl<'a> Graphics<'a> {
 
 fn mailbox_wait<R: Readable<T = u32>>(register: &R, delay: &mut impl DelayNs) -> Result<(), ()> {
     // Native GT_MAILBOX_TIMEOUT_US = 100 us in 10 us steps.
-    for _ in 0..10 {
-        if register.get() & (1 << 31) == 0 {
-            return Ok(());
-        }
-        delay.delay_us(10);
-    }
-    Err(())
+    poll_tries(delay, 10, 10, || {
+        (register.get() & (1 << 31) == 0).then_some(())
+    })
+    .ok_or(())
 }
 
 fn wait<R: Readable<T = u32>>(
@@ -573,11 +571,8 @@ fn wait<R: Readable<T = u32>>(
     expected: u32,
     delay: &mut impl DelayNs,
 ) -> Result<(), ()> {
-    for _ in 0..10_000 {
-        if register.get() & mask == expected {
-            return Ok(());
-        }
-        delay.delay_us(10);
-    }
-    Err(())
+    poll_tries(delay, 10_000, 10, || {
+        (register.get() & mask == expected).then_some(())
+    })
+    .ok_or(())
 }

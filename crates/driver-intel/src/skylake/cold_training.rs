@@ -11,7 +11,7 @@ use super::{
     address_decode::AddressDecode,
     capabilities::{Capabilities, MemoryConfiguration},
     command_si::CommandSiWorkspace,
-    command_training::{CommandContext, CommandPolicy},
+    command_training::{CaVrefConfig, CommandContext, CommandPolicy},
     cpu::{Cpu, Package},
     dq_si::{DimmOdtWorkspace, DqSiPolicy, DqSiWorkspace},
     frequency, jedec,
@@ -41,16 +41,37 @@ pub struct NativeGates {
     pub training_enables2: u32,
 }
 impl NativeGates {
+    const WRITE_DS_EQ: u32 = 1 << 13;
+    const RMT: u32 = 1 << 26;
+    const ALIAS_CHECK: u32 = 1 << 28;
+    const MARGIN_CHECK: u32 = 1 << 30;
+
     pub const fn for_package(package: Package) -> Self {
         Self {
             training_enables: 0x73ff_fffe
                 & if matches!(package, Package::UltUlx) {
-                    !(1 << 13)
+                    !Self::WRITE_DS_EQ
                 } else {
                     u32::MAX
                 },
             training_enables2: 0x1f,
         }
+    }
+
+    pub const fn write_ds_eq(self) -> bool {
+        self.training_enables & Self::WRITE_DS_EQ != 0
+    }
+
+    pub const fn rmt(self) -> bool {
+        self.training_enables & Self::RMT != 0
+    }
+
+    pub const fn alias_check(self) -> bool {
+        self.training_enables & Self::ALIAS_CHECK != 0
+    }
+
+    pub const fn margin_check(self) -> bool {
+        self.training_enables & Self::MARGIN_CHECK != 0
     }
 }
 
@@ -66,7 +87,7 @@ pub struct ColdPolicyInput {
     pub platform_tck_min_fs: u32,
     pub phy: PhyPolicy,
     pub dram_odt: bool,
-    pub ca_vref_config: u8,
+    pub ca_vref_config: CaVrefConfig,
     pub dummy_reads: bool,
     pub thermal: OltmPolicy,
 }
@@ -91,7 +112,6 @@ impl<'a> ColdPolicy<'a> {
             return Err(Error::UnsupportedCpu);
         }
         if input.platform_tck_min_fs == 0
-            || !matches!(input.ca_vref_config, 0 | 2)
             || input.thermal.refresh_2x > 2
             || input.phy.vdd_mv != 1200
             || input.overrides.gdxc_enable
@@ -348,7 +368,7 @@ pub(crate) fn release_command_pattern(
     state: &mut CalibrationState,
 ) -> Result<(), Error> {
     super::memory_check::stopped(engine)?;
-    state.dq_pat = u8::MAX;
+    state.dq_pat = None;
     state.dq_pat_lc = 0;
     Ok(())
 }
@@ -422,7 +442,7 @@ pub unsafe fn train_cold(
         }
         phase!(
             Preflight,
-            if state.dq_pat == super::io_test::DqPattern::Cadb as u8 {
+            if state.dq_pat == Some(super::io_test::DqPattern::Cadb) {
                 Err(Error::InvalidReutConfig)
             } else {
                 Ok(())
@@ -638,7 +658,7 @@ pub unsafe fn train_cold(
                 delay
             )
         );
-        if gates.training_enables & (1 << 13) != 0 {
+        if gates.write_ds_eq() {
             phase!(
                 WriteEqDrive,
                 engine.meminit_write_eq_ds_training(
@@ -729,8 +749,8 @@ pub unsafe fn train_cold(
                 &ctx,
                 t.clock,
                 PostServicesPolicy {
-                    training_enables: gates.training_enables,
-                    training_mode
+                    gates,
+                    training_mode,
                 },
                 &mut work.post,
                 delay
@@ -739,7 +759,7 @@ pub unsafe fn train_cold(
         if retry_required(outcome, iteration)? {
             continue;
         }
-        state.upm_pwr_retrain_flag = 0;
+        state.upm_pwr_retrain_flag = false;
         let power = phase!(
             FinalPower,
             PowerModel {
@@ -804,7 +824,7 @@ pub unsafe fn restore_fast(
     phase!(Pll, frequency::initialize(registers, t.clock, delay));
     phase!(
         Preflight,
-        if state.dq_pat == super::io_test::DqPattern::Cadb as u8 {
+        if state.dq_pat == Some(super::io_test::DqPattern::Cadb) {
             Err(Error::InvalidReutConfig)
         } else {
             Ok(())

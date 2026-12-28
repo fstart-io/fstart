@@ -9,6 +9,7 @@ use super::{
     timings::{Clock, ReferenceClock, select_clock},
 };
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{Readable, Writeable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,27 +114,27 @@ fn initialize_bounded(
                 + BiosRequest::ODD_RATIO.val(pll.odd_ratio as u32)
                 + BiosRequest::RUN_BUSY::SET,
         );
-        let mut complete = false;
-        for _ in 0..polls {
-            if !registers.bios_request.is_set(BiosRequest::RUN_BUSY) {
-                complete = true;
-                break;
-            }
-            delay.delay_us(10);
-        }
-        if !complete {
+        if polls == 0 {
             return Err(Error::PllTimeout);
         }
+        poll_tries(delay, polls - 1, 10, || {
+            (!registers.bios_request.is_set(BiosRequest::RUN_BUSY)).then_some(())
+        })
+        .ok_or(Error::PllTimeout)?;
         if !running_matches(registers, pll) {
             return Err(Error::PllMismatch);
         }
     }
-    for _ in 0..polls {
-        if registers.rcomp_timer.is_set(Compensation::DONE) {
-            delay.delay_us(10);
-            return Ok(pll);
-        }
-        delay.delay_us(10);
+    if polls == 0 {
+        return Err(Error::CompensationTimeout);
     }
-    Err(Error::CompensationTimeout)
+    poll_tries(delay, polls - 1, 10, || {
+        registers
+            .rcomp_timer
+            .is_set(Compensation::DONE)
+            .then_some(())
+    })
+    .ok_or(Error::CompensationTimeout)?;
+    delay.delay_us(10);
+    Ok(pll)
 }

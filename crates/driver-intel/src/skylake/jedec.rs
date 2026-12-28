@@ -14,6 +14,7 @@ use super::{
 };
 use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
@@ -369,13 +370,16 @@ fn wait_compensation(
     delay: &mut impl DelayNs,
     polls: u32,
 ) -> Result<(), Error> {
-    for _ in 0..polls {
-        if registers.rcomp_timer.is_set(Compensation::DONE) {
-            return Ok(());
-        }
-        delay.delay_us(100);
+    if polls == 0 {
+        return Err(Error::CompensationTimeout);
     }
-    Err(Error::CompensationTimeout)
+    poll_tries(delay, polls - 1, 100, || {
+        registers
+            .rcomp_timer
+            .is_set(Compensation::DONE)
+            .then_some(())
+    })
+    .ok_or(Error::CompensationTimeout)
 }
 
 // Shared by first initialization and destructive training reinitialization.

@@ -355,7 +355,7 @@ unsafe fn finish<'a>(
 ) -> Result<(ControllerReport, Smram<'a>), ControllerError> {
     let tail_error = |phase, source| ControllerError::Tail { phase, source };
     let destructive = mode == MemoryBootMode::Cold;
-    let alias = destructive && training_policy.gates().training_enables & (1 << 28) != 0;
+    let alias = destructive && training_policy.gates().alias_check();
     if alias {
         engine
             .meminit_alias_check(state, mode, false, work, delay)

@@ -210,6 +210,30 @@ impl EcamDevice {
         unsafe { &*(self.addr(0, 1) as *const T) }
     }
 
+    /// Bind a `tock_registers::register_map!` handle rooted at byte 0 of this
+    /// function's 4 KiB ECAM configuration space, bounds-checked against
+    /// `S::SIZE`.
+    ///
+    /// # Safety
+    ///
+    /// Same ownership, presence, and exact-width MMIO requirements as
+    /// [`Self::regs`], and `S` must accurately describe this function's ECAM
+    /// layout.
+    #[inline]
+    pub unsafe fn reg_map<S>(&self) -> S
+    where
+        S: tock_registers::Span<Address = fstart_core::mmio::MmioBus>,
+    {
+        const {
+            assert!(S::SIZE <= FUNCTION_CONFIG_BYTES);
+        }
+        let bus = fstart_core::mmio::MmioBus::from_addr(self.addr(0, S::SIZE));
+        // SAFETY: `S::SIZE <= FUNCTION_CONFIG_BYTES` is checked at compile time,
+        // `self.addr(0, S::SIZE)` validates the mapped window, and the caller
+        // guarantees `S` matches this function's config layout.
+        unsafe { S::with_addr(bus) }
+    }
+
     /// One config register of this function as a `Copy` tock register, for
     /// composite registers such as `fstart_core::indexed::Indexed` (an
     /// index/data pair in config space).

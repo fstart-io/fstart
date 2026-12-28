@@ -11,6 +11,7 @@ use super::{
 };
 use super::{phy_registers::*, reut_registers::*, training_state::CalibrationState};
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -625,7 +626,7 @@ impl Engine<'_> {
     /// No REUT test, CADB deselect or CADB-owned pattern is active, so a
     /// training step may take the engine. The caller still owns it alone.
     pub(crate) fn require_stopped(&self, s: &CalibrationState) -> Result<(), Error> {
-        if s.dq_pat == super::io_test::DqPattern::Cadb as u8
+        if s.dq_pat == Some(super::io_test::DqPattern::Cadb)
             || (self.registers.reut_global_control).is_set(ReutControl::START)
             || (0..2).any(|ch| {
                 self.registers.reut_control[ch].is_set(ReutControl::START)
@@ -697,14 +698,15 @@ pub fn io_reset(
     interval_us: u32,
 ) -> Result<(), Error> {
     registers.init_state.modify(InitState::IO_RESET::SET);
-    for _ in 0..polls {
-        if !registers.init_state.is_set(InitState::IO_RESET) {
-            delay.delay_us(60);
-            return Ok(());
-        }
-        delay.delay_us(interval_us);
+    if polls == 0 {
+        return Err(Error::IoResetTimeout);
     }
-    Err(Error::IoResetTimeout)
+    poll_tries(delay, polls - 1, interval_us, || {
+        (!registers.init_state.is_set(InitState::IO_RESET)).then_some(())
+    })
+    .ok_or(Error::IoResetTimeout)?;
+    delay.delay_us(60);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

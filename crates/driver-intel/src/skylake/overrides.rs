@@ -5,17 +5,15 @@
 use super::{Error, phy_registers::*, registers::MchRegisters};
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::MmioReadOnly;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 
 fn mailbox_ready(r: &MchRegisters, delay: &mut impl DelayNs) -> Result<(), Error> {
-    for _ in 0..10_000 {
-        if !r.mailbox_interface.is_set(MailboxInterface::RUN_BUSY) {
-            return Ok(());
-        }
-        delay.delay_us(10);
-    }
-    Err(Error::MailboxTimeout)
+    poll_tries(delay, 10_000, 10, || {
+        (!r.mailbox_interface.is_set(MailboxInterface::RUN_BUSY)).then_some(())
+    })
+    .ok_or(Error::MailboxTimeout)
 }
 fn mailbox_status(r: &MchRegisters) -> Result<(), Error> {
     let status = r.mailbox_interface.read(MailboxInterface::COMMAND_STATUS) as u8;
