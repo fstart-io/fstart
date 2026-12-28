@@ -322,7 +322,6 @@ impl crate::flow::Soc for Phoenix {
         let media = unsafe {
             crate::media::Booted::through(
                 Region::new(lower, ROM2.size),
-                0,
                 fstart_amdfw_format::Profile::for_source(
                     fstart_amdfw_format::BiosSource::ImageSlots(IMAGE_SLOTS),
                 ),

@@ -525,7 +525,7 @@ pub(crate) fn launch<F>(
         // SAFETY: the BSP, from DRAM, launching the payload; the region is the
         // half's settings store.
         let storage =
-            unsafe { crate::server::storage(&soc.fch, soc.timer, flow.booted, layout::NVRAM) };
+            unsafe { crate::server::storage(&soc.fch, soc.timer, &flow.booted, layout::NVRAM) };
         crate::options::hand_off(
             &mut handoff,
             storage,

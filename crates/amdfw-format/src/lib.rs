@@ -768,6 +768,17 @@ pub fn booted_half(
     })
 }
 
+/// The half a ROM window shows: the one half of the flash that `reads` like
+/// the window at its offset. With none or both, nothing tells where it is.
+pub fn shown_half(reads: impl Fn(usize) -> bool) -> Result<usize, &'static str> {
+    match [0, HALF_SIZE].map(reads) {
+        [true, false] => Ok(0),
+        [false, true] => Ok(HALF_SIZE),
+        [false, false] => Err("neither half of the flash reads as the booted one"),
+        [true, true] => Err("both halves of the flash read as the booted one"),
+    }
+}
+
 #[cfg(test)]
 extern crate std;
 #[cfg(test)]

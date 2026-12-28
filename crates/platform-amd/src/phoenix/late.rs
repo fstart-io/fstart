@@ -207,7 +207,7 @@ fn flash_nv_extents(media: &super::Media) -> [Extent; 2] {
             dirs.find(kind, None, None)
                 .and_then(|(dir, entry)| dir.range(entry).ok())
                 .map(|range| Extent {
-                    offset: media.offset + range.start as u32,
+                    offset: range.start as u32,
                     size: range.len() as u32,
                 })
                 .unwrap_or_default()
@@ -235,6 +235,8 @@ pub fn keep_memory_context(ctx: &Ctx<'_, Phoenix>, late: &Late) {
         fstart_driver_amd::fch::spi::Sharing::Claimed,
         apob,
         media,
+        // `media` is the lower 16 MiB.
+        || Some(0),
     );
 }
 

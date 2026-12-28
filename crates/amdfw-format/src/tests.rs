@@ -682,3 +682,18 @@ fn genoa_inspection_uses_generation_zero_and_no_implicit_combo_identity() {
             .is_ok()
     );
 }
+
+#[test]
+fn the_shown_half_is_the_only_one_that_reads_alike() {
+    // A half past the end of a 16 MiB part does not read.
+    let shown = |flash: [Option<&str>; 2]| shown_half(|half| flash[half / HALF_SIZE] == Some("b"));
+    assert_eq!(shown([Some("b"), Some("a")]), Ok(0));
+    assert_eq!(shown([Some("b"), None]), Ok(0));
+    assert_eq!(shown([Some("a"), Some("b")]), Ok(HALF_SIZE));
+    assert!(shown([Some("a"), None]).unwrap_err().starts_with("neither"));
+    assert!(
+        shown([Some("b"), Some("b")])
+            .unwrap_err()
+            .starts_with("both")
+    );
+}

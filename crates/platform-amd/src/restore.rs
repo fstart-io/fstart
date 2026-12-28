@@ -25,16 +25,16 @@ use fstart_driver_amd::fch::{FchHw, rtc};
 use tock_registers::interfaces::ReadWriteable;
 
 /// The APOB NV entry of `media` and bytes of its directory to probe the
-/// command engine with, both with their offset in the part.
+/// command engine with, both with their offset in the booted 16 MiB.
 fn entry<B: BiosDirectories>(media: &Booted<B>) -> Option<(Extent, u32, &'static [u8])> {
     let (directory, entry) = media.find(bios::APOB_NV)?;
     let range = directory.range(entry).ok()?;
     let extent = Extent {
-        offset: media.offset + range.start as u32,
+        offset: range.start as u32,
         size: range.len() as u32,
     };
     let table = directory.extent().ok()?.start;
-    Some((extent, media.offset + table as u32, directory.table()))
+    Some((extent, table as u32, directory.table()))
 }
 
 /// Replace what `extent` holds with `apob`, and read it back.
@@ -83,12 +83,14 @@ fn write<F: FchHw>(
 /// the flash unless it is there, then signed off. A boot whose memory
 /// failed has the ABL train again, as does anything that goes wrong here:
 /// the sign-off is only for a copy that is in the flash.
+/// `locate` finds where the booted 16 MiB is in the part, before a write.
 pub(crate) fn keep<F: FchHw, B: BiosDirectories>(
     name: &str,
     fch: &F,
     clock: Tsc,
     apob: &Apob<'_>,
     media: &Booted<B>,
+    locate: impl FnOnce() -> Option<u32>,
 ) {
     match restore::requested(apob) {
         Ok(true) => {}
@@ -101,7 +103,7 @@ pub(crate) fn keep<F: FchHw, B: BiosDirectories>(
             return;
         }
     }
-    keep_context(name, fch, clock, Sharing::Exclusive, apob, media);
+    keep_context(name, fch, clock, Sharing::Exclusive, apob, media, locate);
 }
 
 /// [`keep`] for a SoC whose ABL restores the memory context without
@@ -113,6 +115,7 @@ pub(crate) fn keep_context<F: FchHw, B: BiosDirectories>(
     sharing: Sharing,
     apob: &Apob<'_>,
     media: &Booted<B>,
+    locate: impl FnOnce() -> Option<u32>,
 ) {
     let context = rtc::extended::<_, rtc::MemoryContext::Register>(fch.io(), rtc::MEMORY_CONTEXT);
     if event::all_events(apob)
@@ -123,11 +126,11 @@ pub(crate) fn keep_context<F: FchHw, B: BiosDirectories>(
         fstart_log::warn!("{}: memory errors: the ABL trains the next boot", name);
         return;
     }
-    let Some((extent, table, probe)) = entry(media) else {
+    let Some((mut extent, table, probe)) = entry(media) else {
         fstart_log::warn!("{}: no APOB NV entry: the ABL trains every boot", name);
         return;
     };
-    let start = (extent.offset - media.offset) as usize;
+    let start = extent.offset as usize;
     let saved = media
         .rom
         .get(start..start + extent.size as usize)
@@ -135,13 +138,25 @@ pub(crate) fn keep_context<F: FchHw, B: BiosDirectories>(
     if saved.is_some_and(|saved| restore::current(apob, &saved)) {
         fstart_log::info!("{}: the flash holds this boot's memory training", name);
     } else {
+        let Some(half) = locate() else {
+            fstart_log::error!("{}: memory training not saved", name);
+            return;
+        };
+        extent.offset += half;
         fstart_log::info!(
             "{}: saving the memory training: {:#x} bytes at flash {:#x}",
             name,
             apob.bytes().len(),
             extent.offset
         );
-        if let Err(why) = write(fch, clock, sharing, apob.bytes(), extent, (table, probe)) {
+        if let Err(why) = write(
+            fch,
+            clock,
+            sharing,
+            apob.bytes(),
+            extent,
+            (half + table, probe),
+        ) {
             fstart_log::error!("{}: memory training not saved: {}", name, why);
             return;
         }

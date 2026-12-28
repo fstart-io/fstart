@@ -683,9 +683,10 @@ impl<V: Variant> Init for Rs<V> {
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         if let Some(apob) = ctx.memory.apob {
             let fch = &ctx.hw.fch;
+            let booted = booted();
             // SAFETY: the BSP, from DRAM; the payload does not run yet.
-            let booted = unsafe { crate::server::locate(fch, ctx.clock, booted()) };
-            crate::restore::keep(V::NAME, fch, ctx.clock, apob, &booted);
+            let half = || unsafe { crate::server::locate(fch, ctx.clock, &booted) };
+            crate::restore::keep(V::NAME, fch, ctx.clock, apob, &booted, half);
         }
         let report = &raw const SMM_REPORT;
         // SAFETY: firmware data, written only by the SMM handler on a PSP
@@ -878,7 +879,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             let fch = &_ctx.hw.fch;
             // SAFETY: the BSP, from DRAM, launching the payload; `nvram` is
             // the SoC's settings store.
-            let storage = unsafe { crate::server::storage(fch, _ctx.clock, booted(), nvram) };
+            let storage = unsafe { crate::server::storage(fch, _ctx.clock, &booted(), nvram) };
             crate::options::hand_off(&mut handoff, storage, V::DEFERRED_BUFFER, _options);
         }
         fstart_payload::boot(handoff)

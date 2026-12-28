@@ -118,8 +118,8 @@ pub(crate) fn flash(
             anchor.ffs_size.get().into(),
         );
         // SAFETY: the BSP, from DRAM, before anything else uses the engine.
-        let offset = unsafe { crate::server::locate(fch, timer, booted) }.offset;
-        let region = slots::resolve(&slots, &anchor, offset, timer, ffs);
+        let half = || unsafe { crate::server::locate(fch, timer, &booted) };
+        let region = slots::resolve(&slots, &anchor, half, timer, ffs);
         if region.rw_slot().is_some() {
             ffs = Region::new(region.ffs.base, region.ffs.size);
             slot_root = slots::root(&region);

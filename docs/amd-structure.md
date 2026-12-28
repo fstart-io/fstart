@@ -100,6 +100,11 @@ half alone, at the same addresses whichever half it is, so nothing at runtime
 asks which SoCs share the flash. A donor with firmware of only some of the
 SoCs makes an image of those halves.
 
+To write to its half, a CPU has to find it in the part: `server::locate` compares
+the EFS of both halves with the one it sees. An image of one half written twice
+into a 32 MiB part leaves that open, so nothing is saved there: neither settings
+nor the memory training.
+
 The reset image and the APOB are where the SoC's layout has them, unless the
 board's APCBs put them elsewhere (`Board::PLACEMENTS`). Halves that place them
 apart have a stage each, and each `main` matches its half's SoC alone.

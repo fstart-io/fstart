@@ -55,8 +55,6 @@ impl BiosDirectories for ImageSlots {
 pub struct Booted<B = BiosDirectorySlot> {
     /// The ROM window's view of the booted 16 MiB.
     pub rom: &'static [u8],
-    /// Where the view starts in the part.
-    pub offset: u32,
     /// The EFS the boot ROM took.
     pub profile: Profile,
     /// Where the SoC's PSP finds its BIOS directories.
@@ -64,16 +62,14 @@ pub struct Booted<B = BiosDirectorySlot> {
 }
 
 impl<B: BiosDirectories> Booted<B> {
-    /// The flash whose booted 16 MiB, from `offset` of the part, the ROM
-    /// window `window` shows.
+    /// The flash whose booted 16 MiB the ROM window `window` shows.
     ///
     /// # Safety
     /// `window` is the FCH's decode of the boot flash, readable for good.
-    pub unsafe fn through(window: Region, offset: u32, profile: Profile, bios: B) -> Self {
+    pub unsafe fn through(window: Region, profile: Profile, bios: B) -> Self {
         Self {
             // SAFETY: the caller's contract.
             rom: unsafe { window.as_slice() },
-            offset,
             profile,
             bios,
         }
@@ -100,7 +96,6 @@ impl<B: BiosDirectories> Booted<B> {
 pub fn reset_image(flash: &'static [u8], slot: BiosDirectorySlot) -> Option<&'static [u8]> {
     Booted {
         rom: flash,
-        offset: 0,
         profile: Profile::for_slot(slot),
         bios: slot,
     }

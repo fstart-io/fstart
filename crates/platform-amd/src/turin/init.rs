@@ -837,9 +837,10 @@ impl<V: Variant> Init for Brh<V> {
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         if let Some(apob) = ctx.memory.apob {
             let fch = &ctx.hw.fch;
+            let booted = booted();
             // SAFETY: the BSP, from DRAM; the payload does not run yet.
-            let booted = unsafe { crate::server::locate(fch, ctx.clock, booted()) };
-            crate::restore::keep(V::NAME, fch, ctx.clock, apob, &booted);
+            let half = || unsafe { crate::server::locate(fch, ctx.clock, &booted) };
+            crate::restore::keep(V::NAME, fch, ctx.clock, apob, &booted, half);
         }
         let psp = state.psp.as_mut().ok_or("Brh PSP")?;
         // SAFETY: all application CPUs are parked and SMRAM/DF are locked.

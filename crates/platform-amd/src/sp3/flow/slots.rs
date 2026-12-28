@@ -18,8 +18,12 @@ use fstart_driver_amd::fch::spi::{
     Sharing,
     flash::{Extent, Flash},
 };
-use fstart_stage::slot::ro::{self, RoBoot, RoPolicy, StageContract, StageStart, TpmFloorPolicy};
-use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, SECTOR_SIZE, SlotExtent, SlotLayout};
+use fstart_stage::slot::ro::{
+    self, RoBoot, RoPolicy, RoRecovery, StageContract, StageStart, TpmFloorPolicy,
+};
+use fstart_stage::slot::{
+    ActiveSlotHandoff, BootRegion, RecoveryReason, SECTOR_SIZE, SlotExtent, SlotLayout,
+};
 use zerocopy::IntoBytes;
 
 use super::{OrHalt, fail};
@@ -76,11 +80,8 @@ impl Slots {
         })
     }
 
-    /// The slots through ROM2, which has to show the lower half.
-    fn window(&self, booted: u32) -> Region {
-        if booted != 0 {
-            fail("slots outside the lower flash half");
-        }
+    /// The slots through ROM2.
+    fn window(&self) -> Region {
         Region::new(
             layout::ROM2.base + u64::from(self.extent.offset),
             self.extent.size.into(),
@@ -103,15 +104,16 @@ pub(crate) fn anchor(own: impl FnOnce() -> Option<FlashAnchor>) -> Option<FlashA
 }
 
 /// The region this boot runs from. RO does not return if a slot boots.
-/// `ro_ffs` is RO's FFS in the CPU view.
+/// `ro_ffs` is RO's FFS in the CPU view; `half` finds the booted flash half
+/// for RO, which writes the slots' state.
 pub(crate) fn resolve(
     slots: &Slots,
     anchor: &FlashAnchor,
-    booted: u32,
+    half: impl FnOnce() -> Option<u32>,
     timer: Tsc,
     ro_ffs: Region,
 ) -> BootRegion {
-    let window = slots.window(booted);
+    let window = slots.window();
     if let Some(address) = psp_reset::slot_handoff() {
         // APs fetch the new image with their caches off.
         // SAFETY: ring 0, the BSP alone, everything cached is RAM.
@@ -140,6 +142,26 @@ pub(crate) fn resolve(
     }
 
     let trust = fstart_stage::anchor::trust().or_halt("trust policy");
+    let recovery = |recovery: RoRecovery| {
+        BootRegion::recovery(
+            Range::new(ro_ffs.base, ro_ffs.size),
+            recovery.handoff(slots.layout),
+            recovery.reason,
+        )
+    };
+    // The slots are in the lower half.
+    if half() != Some(0) {
+        fstart_log::warn!("sp3 ro: the slots' state is out of reach: recovery");
+        let version = trust.minimum_security_version.get();
+        return recovery(RoRecovery {
+            reason: RecoveryReason::JournalReadError,
+            record: None,
+            tpm_present: false,
+            tpm_floor: 0,
+            effective_floor: version,
+            ro_security_version: version,
+        });
+    }
     let probe = super::flash_slice(ro_ffs.base, 64);
     // SAFETY: the FCH decodes SPI100 at its fixed base and nothing else uses
     // it this early; RO runs from DRAM.
@@ -200,11 +222,7 @@ pub(crate) fn resolve(
     )
     .unwrap_or_else(|halt| fail(halt.reason()));
     match boot {
-        RoBoot::Ro(recovery) => BootRegion::recovery(
-            Range::new(ro_ffs.base, ro_ffs.size),
-            recovery.handoff(slots.layout),
-            recovery.reason,
-        ),
+        RoBoot::Ro(ro) => recovery(ro),
         RoBoot::Rw(rw) => {
             fstart_log::info!("sp3 ro: entering slot {}", rw.slot.name());
             fstart_log::flush();
