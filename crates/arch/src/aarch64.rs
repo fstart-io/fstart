@@ -328,8 +328,12 @@ fstart_aarch64_entry:
     tbnz x9, #0, .Lel3_smc_unknown
     dsb sy
     isb
-    mov x0, x2                 // x0 = &BlParams (TF-A convention)
-    br  x1                     // branch to BL31 at EL3
+    mov x9, x1
+    mov x0, x2                 // x0 = &BlParams, the rest zero (TF-A)
+    mov x1, xzr
+    mov x2, xzr
+    mov x3, xzr
+    br  x9                     // branch to BL31 at EL3
     // (BL31 never returns — it ERETs to BL33)
 
 6:
@@ -861,48 +865,55 @@ pub fn boot_linux_atf_prepared(kernel_addr: u64, dtb_addr: u64, fw_addr: u64) ->
     boot_linux_atf(fw_addr, &bl_params)
 }
 
-/// FSTART_BOOT_BL31 SMC function ID.
-///
-/// Issues an SMC to the EL3 handler which branches to BL31 at EL3.
-/// Convention: x0 = function ID, x1 = BL31 address, x2 = &BlParams.
-const FSTART_BOOT_BL31: u64 = 0xC200_0002;
+unsafe extern "C" {
+    /// Enter BL31 as BL2 would, with x0 = `params`. BL31 reads its image
+    /// and parameters with the MMU off, so the data caches are written back
+    /// first.
+    fn fstart_enter_bl31(bl31_addr: u64, params: u64) -> !;
+}
+
+// Sunxi's RMR entry leaves fstart at EL3, so it branches to BL31 directly.
+// Platforms whose entry flow dropped to a lower EL regain EL3 through the
+// FSTART_BOOT_BL31 (0xC2000002) SMC handler of the reset code.
+//
+// No store may follow the cache maintenance: it would sit in the cache
+// where BL31 cannot see it. The routine keeps x13 and up.
+global_asm!(
+    r#"
+    .section .text
+    .global fstart_enter_bl31
+    .type fstart_enter_bl31, @function
+fstart_enter_bl31:
+    mov x13, x0
+    mov x14, x1
+    bl  fstart_aarch64_dcache_clean_invalidate_all
+    mrs x3, CurrentEL
+    cmp x3, #0xc
+    b.ne 1f
+    mov x0, x14
+    mov x1, xzr
+    mov x2, xzr
+    mov x3, xzr
+    br  x13
+1:
+    movz x0, #0x0002
+    movk x0, #0xC200, lsl #16
+    mov x1, x13
+    mov x2, x14
+    smc #0
+    b   .                      // refused: nothing left to run
+"#
+);
 
 /// Jump to ATF BL31, which then boots the BL33 payload at EL2.
-///
-/// Sunxi's RMR entry leaves fstart at EL3, so it can branch directly to
-/// BL31. Platforms whose entry flow has already dropped to a lower EL use
-/// the installed `FSTART_BOOT_BL31` SMC handler to regain EL3 first.
 ///
 /// # Safety
 ///
 /// The caller must ensure BL31 is loaded at `bl31_addr` and that
 /// `params` is valid and will remain so until BL31 reads it.
 pub fn boot_linux_atf(bl31_addr: u64, params: &BlParams) -> ! {
-    unsafe {
-        // Flush loaded firmware, kernel, FDT, and parameter writes before
-        // handing control to the secure monitor.
-        core::arch::asm!(
-            "dsb sy",
-            "isb",
-            // Already at EL3: enter BL31 as BL2 would, x0 = &BlParams and
-            // x1-x3 zero.
-            "mrs x3, CurrentEL",
-            "cmp x3, #0xc",
-            "b.ne 1f",
-            "mov x0, x2",
-            "mov x4, x1",
-            "mov x1, xzr",
-            "mov x2, xzr",
-            "mov x3, xzr",
-            "br x4",
-            "1:",
-            "smc #0",
-            in("x0") FSTART_BOOT_BL31,
-            in("x1") bl31_addr,
-            in("x2") params as *const BlParams as u64,
-            options(noreturn),
-        );
-    }
+    // SAFETY: the caller's contract; nothing of this stage runs after it.
+    unsafe { fstart_enter_bl31(bl31_addr, params as *const BlParams as u64) }
 }
 
 // ---------------------------------------------------------------------------
@@ -980,7 +991,7 @@ static mut BL31_RESUME_PARAMS: BlParams = BlParams {
 ///
 /// 1. Saves callee-saved registers (x19-x30, SP, d8-d15) to a static.
 /// 2. Prepares BL params with BL33 = resume trampoline.
-/// 3. Issues `SMC FSTART_BOOT_BL31` → EL3 handler → BL31 at EL3.
+/// 3. Writes the data caches back and enters BL31 at EL3.
 /// 4. BL31 initialises GIC, PSCI, secure world.
 /// 5. BL31 ERETs to the resume trampoline at EL2h (Non-Secure).
 /// 6. Trampoline restores registers and returns to the caller.
@@ -990,7 +1001,7 @@ static mut BL31_RESUME_PARAMS: BlParams = BlParams {
 pub fn boot_bl31_and_resume(bl31_addr: u64, dtb_addr: u64) {
     unsafe extern "C" {
         fn _bl31_resume_trampoline();
-        fn _bl31_save_and_smc(func_id: u64, bl31_addr: u64, params: u64);
+        fn _bl31_save_and_enter(bl31_addr: u64, params: u64);
     }
 
     // SAFETY: firmware boot is single-threaded. The statics are only
@@ -1006,32 +1017,29 @@ pub fn boot_bl31_and_resume(bl31_addr: u64, dtb_addr: u64) {
         BL31_RESUME_NODE.ep_info = &raw const BL31_RESUME_EP as *const EntryPointInfo as u64;
         BL31_RESUME_PARAMS.head = &raw const BL31_RESUME_NODE as *const BlParamsNode as u64;
 
-        // Save callee-saved registers, SMC to BL31, resume via trampoline.
-        _bl31_save_and_smc(
-            FSTART_BOOT_BL31,
+        // Save callee-saved registers, enter BL31, resume via trampoline.
+        _bl31_save_and_enter(
             bl31_addr,
             &raw const BL31_RESUME_PARAMS as *const BlParams as u64,
         );
     }
 }
 
-// The save-context/SMC/trampoline is written in global_asm to avoid
+// The save-context/trampoline pair is written in global_asm to avoid
 // complex inline asm clobber lists.  The trampoline is the BL33 entry
 // that BL31 ERETs to — it restores callee-saved registers and returns
 // to the caller of boot_bl31_and_resume().
 global_asm!(
     r#"
     .section .text
-    .global _bl31_save_and_smc
-    .type _bl31_save_and_smc, @function
+    .global _bl31_save_and_enter
+    .type _bl31_save_and_enter, @function
 
-    // _bl31_save_and_smc(x0=func_id, x1=bl31_addr, x2=&BlParams)
+    // _bl31_save_and_enter(x0=bl31_addr, x1=&BlParams)
     //
     // Saves callee-saved registers (x19-x30, SP, d8-d15) to BL31_RESUME_CTX,
-    // then issues SMC FSTART_BOOT_BL31.  Control never falls through —
-    // the EL3 handler branches to BL31 which eventually ERETs to the
-    // trampoline below.
-_bl31_save_and_smc:
+    // then enters BL31, which eventually ERETs to the trampoline below.
+_bl31_save_and_enter:
     adrp x3, BL31_RESUME_CTX
     add  x3, x3, :lo12:BL31_RESUME_CTX
     stp x19, x20, [x3, #0]
@@ -1046,24 +1054,7 @@ _bl31_save_and_smc:
     stp d10, d11, [x3, #120]
     stp d12, d13, [x3, #136]
     stp d14, d15, [x3, #152]
-
-    dsb sy
-    isb
-    // Already at EL3 (a platform that resets into EL3): enter BL31
-    // directly, as BL2 would, with x0 = &BlParams and x1-x3 zero.
-    mrs x3, CurrentEL
-    cmp x3, #0xc
-    b.ne 1f
-    mov x0, x2
-    mov x4, x1
-    mov x1, xzr
-    mov x2, xzr
-    mov x3, xzr
-    br x4
-1:
-    smc #0
-    // --- unreachable: either path enters BL31, which ERETs to the
-    // trampoline below ---
+    b   fstart_enter_bl31
 
     // BL31 resume trampoline — BL33 entry point.
     // BL31 ERETs here at EL2h NS after completing init.
