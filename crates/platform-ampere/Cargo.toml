@@ -16,7 +16,7 @@ bundle-bl33 = [
   "dep:fstart-arch", "fstart-arch/aarch64", "fstart-arch/platform-entry",
   "dep:fstart-log", "dep:fstart-stage",
   "fstart-stage/aarch64", "fstart-stage/alloc",
-  "dep:aarch64-cpu",
+  "dep:aarch64-cpu", "dep:smccc",
 ]
 
 [dependencies]
@@ -32,10 +32,12 @@ fstart-stage = { workspace = true, optional = true }
 heapless = { workspace = true }
 tock-registers = { workspace = true }
 ufmt = { workspace = true }
+uguid = { workspace = true }
 zerocopy = { workspace = true }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 aarch64-cpu = { workspace = true, optional = true }
+smccc = { workspace = true, optional = true }
 
 [lints]
 workspace = true

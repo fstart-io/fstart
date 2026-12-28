@@ -2,37 +2,37 @@
 // Copyright (c) 2020 - 2023, Ampere Computing LLC. All rights reserved.
 
 //! Board settings (NVPARAM), read through TF-A's management mode (MM). From
-//! edk2-platforms AmpereAltraPkg `NVParamLib` and `MmCommunicationLib`.
+//! edk2-platforms AmpereAltraPkg `NVParamLib`.
 
 use super::{
-    memory::MM_BUFFER,
+    mm::{Error, Mm, Request},
     pcie::{RootComplex, RootKind},
 };
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::register_structs;
+use uguid::{Guid, guid};
+use zerocopy::little_endian::{U32, U64};
+use zerocopy::{Immutable, IntoBytes};
 
-/// `EFI_MM_COMMUNICATE` of the SMC calling convention, 64 bit.
-const MM_COMMUNICATE: u64 = 0xc400_0041;
-/// e4ac5024-29be-4adc-9336-87b5a076232d
-const SERVICE: [u64; 2] = [0x4adc_29be_e4ac_5024, 0x2d23_76a0_b587_3693];
-const READ: u64 = 1;
+#[repr(C)]
+#[derive(IntoBytes, Immutable)]
+struct Read {
+    id: U64,
+    /// The permission the reader claims to have.
+    permission: U64,
+}
+
 const ANY_PERMISSION: u64 = 0xffff;
-const SUCCESS: u64 = 0xaabb_cc00;
-const NOT_SET: u64 = 0xaabb_cc01;
+
+// SAFETY: `MM_NVPARAM_FUNC_READ` accesses no memory.
+unsafe impl Request for Read {
+    const SERVICE: Guid = guid!("e4ac5024-29be-4adc-9336-87b5a076232d");
+    const FUNCTION: u64 = 1;
+    /// A setting is the low half of the word the service answers.
+    type Reply = U32;
+}
 
 /// Where the board's part of NVPARAM starts, and the bytes of an entry.
 const BOARD_START: u64 = 0xc000;
 const ENTRY_SIZE: u64 = 8;
-
-register_structs! {
-    Message {
-        (0x00 => service: [MmioReadWrite<u64>; 2]),
-        (0x10 => length: MmioReadWrite<u64>),
-        (0x18 => data: [MmioReadWrite<u64>; 5]),
-        (0x40 => @END),
-    }
-}
 
 /// Index of `NV_SI_RO_BOARD_S0_RCA0_CFG`.
 const S0_RCA0_CFG: u32 = 17;
@@ -64,51 +64,15 @@ impl BoardSetting {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ufmt::derive::uDebug)]
-pub enum Error {
-    /// The secure monitor refused the call, with its status.
-    Monitor(i64),
-    /// The service failed, with its status.
-    Service(u64),
-}
-
 /// The value of `setting`, or `None` if the board does not set it.
-pub fn read(setting: BoardSetting) -> Result<Option<u32>, Error> {
-    // SAFETY: the buffer is mapped, and only this core, which runs no other
-    // request meanwhile, uses it.
-    let message = unsafe { &*(MM_BUFFER.base as *const Message) };
-    for (word, value) in message.service.iter().zip(SERVICE) {
-        word.set(value);
-    }
-    message.length.set(size_of_val(&message.data) as u64);
-    for (word, value) in message
-        .data
-        .iter()
-        .zip([READ, setting.id(), ANY_PERMISSION, 0, 0])
-    {
-        word.set(value);
-    }
-    let status: i64;
-    // SAFETY: a synchronous call that only writes the buffer it is given.
-    unsafe {
-        core::arch::asm!(
-            "dsb sy",
-            "smc #0",
-            "dsb sy",
-            inout("x0") MM_COMMUNICATE => status,
-            in("x1") 0u64,
-            in("x2") MM_BUFFER.base,
-            in("x3") 0u64,
-            clobber_abi("C"),
-        );
-    }
-    if status != 0 {
-        return Err(Error::Monitor(status));
-    }
-    match message.data[0].get() {
-        // A setting is 32 bits of the word.
-        SUCCESS => Ok(Some(message.data[1].get() as u32)),
-        NOT_SET => Ok(None),
-        status => Err(Error::Service(status)),
+pub fn read(mm: &mut Mm, setting: BoardSetting) -> Result<Option<u32>, Error> {
+    let request = Read {
+        id: setting.id().into(),
+        permission: ANY_PERMISSION.into(),
+    };
+    match mm.call(request) {
+        Ok(value) => Ok(Some(value.get())),
+        Err(Error::NotSet) => Ok(None),
+        Err(error) => Err(error),
     }
 }
