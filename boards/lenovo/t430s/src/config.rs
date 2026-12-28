@@ -164,8 +164,8 @@ const fn common_platform() -> SandybridgeBd82x6xConfig {
         // cmos.layout: gfx_uma_size defaults to 32M.
         .gfx_uma_mib(32)
         // T430s has optional PEG10 dGPU controlled by PMH7/enable_dual_graphics
-        // (default Disable); T431s disables peg10. Pmh7 dGPU power switching is
-        // not yet exposed in driver-lenovo, so PEG10 stays off on both.
+        // (default Disable); T431s disables peg10. fstart has no option for it
+        // yet, so PEG10 stays off on both and `early_init` powers the dGPU off.
         .northbridge_devices(SandybridgeDevices {
             peg10: false,
             peg11: false,

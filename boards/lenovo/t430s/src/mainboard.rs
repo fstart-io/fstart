@@ -33,9 +33,17 @@ impl Pins {
     }
 }
 
-/// coreboot `mainboard_early_init`: lock the identity EEPROM's RFID
-/// interface before raminit.
+/// coreboot `mainboard_early_init`: power off the T430s's discrete GPU, whose
+/// root port the board disables, and lock the identity EEPROM's RFID interface
+/// before raminit.
 pub fn early_init(smbus: &mut impl SmBus) {
+    #[cfg(not(feature = "t431s"))]
+    {
+        let pmh7 = Pmh7::new(T430S_H8.resources.pmh7().raw());
+        if pmh7.dgpu_power_state() {
+            pmh7.dgpu_power_enable(false);
+        }
+    }
     if fstart_driver_lenovo::eeprom::lock_rfid(smbus).is_err() {
         fstart_log::error!("{}: EEPROM RFID lock failed", BOARD_NAME);
     }
