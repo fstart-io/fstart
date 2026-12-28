@@ -570,12 +570,13 @@ struct Depths {
 #[cfg(not(target_arch = "wasm32"))]
 impl Depths {
     /// For `insns` with branches to `targets` and a recorded frame of `frame`
-    /// bytes.
+    /// bytes. `diverges`: the functions that never return.
     fn of(
         machine: Machine,
         insns: &[iced_x86::Instruction],
         targets: &BTreeSet<u64>,
         frame: u64,
+        diverges: &BTreeSet<u64>,
     ) -> Result<Self, (usize, String)> {
         let effects = insns
             .iter()
@@ -607,6 +608,7 @@ impl Depths {
             insns,
             targets,
             frame: slack.fold(frame.saturating_add(save), u64::saturating_add),
+            diverges,
             effects,
         }
         .depths()
@@ -621,6 +623,7 @@ struct Walk<'a> {
     targets: &'a BTreeSet<u64>,
     /// The recorded frame with what the record leaves out.
     frame: u64,
+    diverges: &'a BTreeSet<u64>,
     effects: Vec<StackEffect>,
 }
 
@@ -702,6 +705,7 @@ impl Walk<'_> {
                         false
                     }
                     Mnemonic::Jmp | Mnemonic::Ret | Mnemonic::Ud2 => false,
+                    Mnemonic::Call => !(near && self.diverges.contains(&target)),
                     _ => true,
                 };
                 if near && insn.mnemonic() != Mnemonic::Call && self.targets.contains(&target) {
@@ -724,6 +728,66 @@ impl Walk<'_> {
                 .collect(),
             deepest,
         })
+    }
+}
+
+/// The functions that never return, such as panics: they have no `ret`, and
+/// neither jump to nor end in a call of a function that may return. One whose
+/// end is no jump, trap or call counts as returning: it runs into the next.
+#[cfg(not(target_arch = "wasm32"))]
+fn diverging_functions<'a>(
+    machine: Machine,
+    functions: impl Iterator<Item = (&'a TextFunction, &'a [u8])>,
+) -> BTreeSet<u64> {
+    // Where each function without a way out of its own jumps to.
+    let mut candidates: BTreeMap<u64, Vec<u64>> = functions
+        .filter_map(|(func, code)| {
+            let insns: Vec<_> = machine.decoder(code, func.start).into_iter().collect();
+            let last = insns
+                .iter()
+                .rfind(|insn| !matches!(insn.mnemonic(), Mnemonic::Int3 | Mnemonic::Nop))?;
+            let leaves = |insn: &iced_x86::Instruction| {
+                insn.is_invalid()
+                    || (insn.mnemonic() == Mnemonic::Jmp && !is_near_branch(insn))
+                    || matches!(
+                        insn.mnemonic(),
+                        Mnemonic::Ret
+                            | Mnemonic::Retf
+                            | Mnemonic::Iret
+                            | Mnemonic::Iretd
+                            | Mnemonic::Iretq
+                            | Mnemonic::Sysret
+                            | Mnemonic::Sysexit
+                    )
+            };
+            let ends = matches!(
+                last.mnemonic(),
+                Mnemonic::Jmp | Mnemonic::Ud2 | Mnemonic::Call
+            );
+            let ends = ends && (last.mnemonic() != Mnemonic::Call || is_near_branch(last));
+            (ends && !insns.iter().any(leaves)).then(|| {
+                let jumps = insns
+                    .iter()
+                    .filter(|insn| {
+                        is_near_branch(insn)
+                            && (insn.mnemonic() != Mnemonic::Call || insn.ip() == last.ip())
+                    })
+                    .map(|insn| insn.near_branch_target())
+                    .filter(|target| {
+                        last.mnemonic() == Mnemonic::Call && *target == last.near_branch_target()
+                            || !(func.start..func.end).contains(target)
+                    })
+                    .collect();
+                (func.start, jumps)
+            })
+        })
+        .collect();
+    loop {
+        let known: BTreeSet<u64> = candidates.keys().copied().collect();
+        candidates.retain(|_, jumps| jumps.iter().all(|jump| known.contains(jump)));
+        if candidates.len() == known.len() {
+            return known;
+        }
     }
 }
 
@@ -753,6 +817,8 @@ struct Program<'a> {
     policy: IndirectControlFlow,
     /// Tells tail calls from branches within a function.
     functions: BTreeMap<u64, &'a TextFunction>,
+    /// The functions that never return.
+    diverges: BTreeSet<u64>,
 }
 
 /// Analyse `func`, whose code is `bytes` and whose recorded frame is `frame`
@@ -769,6 +835,7 @@ fn analyse_function(
         machine,
         policy,
         ref functions,
+        ref diverges,
     } = *program;
     let insns: Vec<_> = machine.decoder(bytes, func.start).into_iter().collect();
     let refuse = |at: usize, what: &str| {
@@ -789,8 +856,8 @@ fn analyse_function(
         ..Default::default()
     };
     let targets = branch_targets(func, &insns);
-    let depths =
-        Depths::of(machine, &insns, &targets, frame).map_err(|(at, what)| refuse(at, &what))?;
+    let depths = Depths::of(machine, &insns, &targets, frame, diverges)
+        .map_err(|(at, what)| refuse(at, &what))?;
     summary.arguments = depths.deepest.saturating_sub(frame);
     if panic_sink {
         return Ok(summary);
@@ -976,10 +1043,18 @@ pub fn audit_x86_stack(
             .zip(func.end.checked_sub(text.address()))
             .and_then(|(start, end)| bytes.get(start as usize..end as usize))
     };
+    let diverges = diverging_functions(
+        machine,
+        functions
+            .iter()
+            .filter_map(|func| Some((func, code_of(func)?))),
+    );
+
     let program = Program {
         machine,
         policy: spec.indirect,
         functions: functions.iter().map(|f| (f.start, f)).collect(),
+        diverges,
     };
 
     let mut graph = CallGraph::new();
@@ -1410,7 +1485,7 @@ mod tests {
     }
 
     /// `body` as the entry with a `frame`-byte frame. It may call `leaf`,
-    /// which has 32 bytes.
+    /// which has 32 bytes, and `stop`, which does not return.
     fn audit_body(frame: u64, body: &str) -> Result<u64, String> {
         let elf = assemble_elf(
             true,
@@ -1423,16 +1498,31 @@ mod tests {
                     {body}
                 .size fstart_main, .-fstart_main
 
+                .type tail, @function
+                tail:
+                    call leaf
+                .size tail, .-tail
+
                 .type leaf, @function
                 leaf:
                     ret
                 .size leaf, .-leaf
+
+                .type stop, @function
+                stop:
+                    hlt
+                    jmp stop
+                .size stop, .-stop
 
                 .section .stack_sizes,"",@progbits
                 .quad fstart_main
                 .uleb128 {frame}
                 .quad leaf
                 .uleb128 32
+                .quad stop
+                .uleb128 0
+                .quad tail
+                .uleb128 0
                 "#
             ),
         );
@@ -1454,6 +1544,12 @@ mod tests {
                 0,
                 8,
                 "test %eax, %eax; je 1f; pushq $1; call leaf; 1: call leaf; ret",
+            ),
+            // `stop` does not: its argument is not on the stack there.
+            (
+                0,
+                0,
+                "test %eax, %eax; je 1f; pushq $1; call stop; 1: call leaf; ret",
             ),
             (
                 0,
@@ -1490,6 +1586,12 @@ mod tests {
                 16,
                 0,
                 "test %eax, %eax; je 1f; pushq %rbx; subq $8, %rsp; call leaf; addq $8, %rsp; popq %rbx; 1: ret",
+            ),
+            // `tail` ends in a call that returns into the function after it.
+            (
+                0,
+                24,
+                "test %eax, %eax; je 1f; pushq $1; call tail; 1: pushq $1; pushq $1; call leaf; ret",
             ),
             // Below the frame pointer: 8 for its save and 128, 16 recorded.
             (
