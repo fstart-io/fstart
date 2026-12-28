@@ -517,6 +517,14 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         Ok(())
     }
 
+    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+        self.enable_ecam();
+        self.setup_bars();
+        // Preserve bootblock's DEVEN selection (e.g. Lenovo hybrid graphics).
+        self.dram_ready = self.raminit_completed() && self.read_memory_map().is_ok();
+        Ok(())
+    }
+
     fn set_boot_path(&mut self, boot_path: crate::BootPath) {
         self.boot_path = boot_path;
     }

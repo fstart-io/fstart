@@ -920,9 +920,9 @@ impl Raminit<'_> {
         self.mch.clrsetbits8(0x1210, !0, 0x84);
         let ggc = 0xb00 | ((u16::from(gfx_uma_size) + 5) << 4);
         let nb = northbridge();
-        nb.write16(GGC, ggc | 2);
         let deven = nb.read16(DEVEN);
         if deven & 8 != 0 {
+            nb.write16(GGC, ggc | 2);
             self.mch.write8(0x2c30, 1 << 5);
             nb.read8(0x8);
             self.mch.setbits16(0x2c30, 1 << 9);
@@ -938,7 +938,9 @@ impl Raminit<'_> {
             rcba.write8(0x2320, 0xfc);
         }
         self.mch.clrsetbits32(0x30, !0, 0x40);
-        nb.write16(GGC, ggc);
+        if deven & 8 != 0 {
+            nb.write16(GGC, ggc);
+        }
         // SAFETY: RCBA is mapped at `self.rcba` for 16 KiB.
         let rcba = unsafe { fstart_core::mmio::MmioWindow::new(self.rcba, 0x4000) };
         let _ = rcba.read32(0x3428);
