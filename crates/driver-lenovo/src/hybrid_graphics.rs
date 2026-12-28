@@ -64,6 +64,23 @@ pub struct GraphicsSelection {
     pub peg: bool,
 }
 
+fn select_mode(mode: HybridGraphicsMode) -> GraphicsSelection {
+    match mode {
+        HybridGraphicsMode::IntegratedOnly => GraphicsSelection {
+            igd: true,
+            peg: false,
+        },
+        HybridGraphicsMode::DiscreteOnly => GraphicsSelection {
+            igd: false,
+            peg: true,
+        },
+        HybridGraphicsMode::DualGraphics => GraphicsSelection {
+            igd: true,
+            peg: true,
+        },
+    }
+}
+
 /// Early bootblock hybrid graphics selection (coreboot
 /// `early_hybrid_graphics()`): probe `detect` (low = dGPU installed), choose
 /// `(igd, peg)` from `mode`, and drive `dgpu_power` accordingly.
@@ -80,26 +97,33 @@ pub fn early_select(
             peg: false,
         };
     }
-    let selection = match mode {
-        HybridGraphicsMode::IntegratedOnly => GraphicsSelection {
-            igd: true,
-            peg: false,
-        },
-        HybridGraphicsMode::DiscreteOnly => GraphicsSelection {
-            igd: false,
-            peg: true,
-        },
-        HybridGraphicsMode::DualGraphics => GraphicsSelection {
-            igd: true,
-            peg: true,
-        },
-    };
+    let selection = select_mode(mode);
     let power_high = if selection.peg {
         !dgpu_power_off_high
     } else {
         dgpu_power_off_high
     };
     let _ = dgpu_power.set_state(PinState::from(power_high));
+    selection
+}
+
+/// Early bootblock hybrid graphics selection for Thinker1 boards whose dGPU
+/// power is gated by PMH7 register 50h (T420/T420s/T520/W520/T530/W530/T430).
+pub fn early_select_pmh7(
+    detect: &mut impl InputPin,
+    pmh7: &crate::pmh7::Pmh7,
+    mode: HybridGraphicsMode,
+) -> GraphicsSelection {
+    if !detect.is_low().unwrap_or(false) {
+        return GraphicsSelection {
+            igd: true,
+            peg: false,
+        };
+    }
+    let selection = select_mode(mode);
+    if selection.peg != pmh7.dgpu_power_state() {
+        pmh7.dgpu_power_enable(selection.peg);
+    }
     selection
 }
 
@@ -126,6 +150,24 @@ pub fn mux_panel(
         !backlight_integrated_high
     } else {
         backlight_integrated_high
+    }));
+}
+
+/// Ramstage panel-only mux selection for boards without a backlight mux GPIO
+/// (`has_backlight_gpio = false`, e.g. T420/T420s/T520/T530).
+pub fn mux_panel_only(
+    detect: &mut impl InputPin,
+    panel_mux: &mut impl OutputPin,
+    panel_integrated_high: bool,
+    discrete: bool,
+) {
+    if !detect.is_low().unwrap_or(false) {
+        return;
+    }
+    let _ = panel_mux.set_state(PinState::from(if discrete {
+        !panel_integrated_high
+    } else {
+        panel_integrated_high
     }));
 }
 
