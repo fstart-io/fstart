@@ -26,6 +26,14 @@ impl M900Acpi {
         });
         Self { config, tpm }
     }
+
+    fn tpm_acpi(&self) -> Option<TpmTisAcpi> {
+        self.tpm.map(|family| TpmTisAcpi {
+            family,
+            server: false,
+            log: None,
+        })
+    }
 }
 
 pub static SMBIOS: fstart_acpi::smbios::SmbiosIdentity<'static> =
@@ -51,14 +59,14 @@ pub static SMBIOS: fstart_acpi::smbios::SmbiosIdentity<'static> =
     };
 
 /// The host ACPI baseline: what the ramstage describes on a board with its
-/// TPM 1.2 fitted.
+/// TPM in 2.0 mode.
 impl fstart_platform_intel::acpi::BoardAcpi for crate::Board {
     type Acpi = M900Acpi;
 
     fn acpi_baseline() -> Self::Acpi {
         M900Acpi::new(
             crate::superio::console_config(crate::mainboard::CONSOLE_BAUD),
-            Some(fstart_driver_tpm::Family::Tpm12),
+            Some(fstart_driver_tpm::Family::Tpm20),
         )
     }
 }
@@ -79,13 +87,8 @@ impl AcpiDevice for M900Acpi {
         }});
         let mut aml =
             fstart_acpi::aml_linker::scope_vec(LPC.as_str(), &children).expect("M900 LPC scope");
-        if let Some(family) = self.tpm {
+        if let Some(tpm) = self.tpm_acpi() {
             // coreboot lpc_tpm_fill_ssdt() places it under \_SB_.PCI0.
-            let tpm = TpmTisAcpi {
-                family,
-                server: false,
-                log: None,
-            };
             aml.extend(
                 fstart_acpi::aml_linker::scope_vec(
                     fstart_driver_intel::namespace::pci_root::<
@@ -99,10 +102,12 @@ impl AcpiDevice for M900Acpi {
         }
         aml
     }
-    /// SPCR for the NCT6687D COM1 the firmware console uses, as native.
+    /// SPCR for the NCT6687D COM1 the firmware console uses, as native, and
+    /// the TPM2 table, without which Linux ignores the TPM's device.
     fn extra_tables(&self, _: &()) -> Vec<Vec<u8>> {
         fstart_driver_superio::superio_com1_spcr(&self.config, LPC)
             .into_iter()
+            .chain(self.tpm_acpi().map(|tpm| tpm.tables()).unwrap_or_default())
             .collect()
     }
 }
