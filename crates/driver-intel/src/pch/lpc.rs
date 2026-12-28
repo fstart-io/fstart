@@ -147,6 +147,16 @@ pub fn configure_decodes(
     pcr: &Pcr,
     config: &DecodeConfig,
 ) -> Result<(), Error> {
+    configure_decodes_on(device, pcr, Port::Dmi, config)
+}
+
+/// Configure 00:1f.0 LPC decode ranges and mirror them to `dmi`.
+pub(crate) fn configure_decodes_on(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    dmi: impl super::pcr::PortId,
+    config: &DecodeConfig,
+) -> Result<(), Error> {
     let (generic, memory) = config.encode()?;
     if device.address().segment() != 0
         || device.bus() != 0
@@ -165,24 +175,23 @@ pub fn configure_decodes(
     let mut decode = LocalRegisterCopy::<u16, IoDecode::Register>::new(iod.get());
     decode.set((decode.get() & !0x1377) | config.io_decode);
     iod.set(decode.get());
-    pcr.register::<()>(Port::Dmi, 0x2770)?
+    pcr.register::<()>(dmi, 0x2770)?
         .set(u32::from(decode.get()));
     let ioe = unsafe { device.register::<u16, IoEnable::Register>(0x82) };
     let enabled = ioe.get() | config.io_enable;
     ioe.set(enabled);
-    pcr.register::<()>(Port::Dmi, 0x2774)?
-        .set(u32::from(enabled));
+    pcr.register::<()>(dmi, 0x2774)?.set(u32::from(enabled));
     for (index, value) in generic.into_iter().enumerate() {
         unsafe {
             device
                 .register::<u32, ()>(0x84 + 4 * index as u16)
                 .set(value)
         };
-        pcr.register::<()>(Port::Dmi, 0x2730 + 4 * index as u16)?
+        pcr.register::<()>(dmi, 0x2730 + 4 * index as u16)?
             .set(value);
     }
     unsafe { device.register::<u32, ()>(0x98).set(memory) };
-    pcr.register::<()>(Port::Dmi, 0x2740)?.set(memory);
+    pcr.register::<()>(dmi, 0x2740)?.set(memory);
     Ok(())
 }
 

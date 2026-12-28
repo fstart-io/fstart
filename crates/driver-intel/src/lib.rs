@@ -31,6 +31,11 @@ pub mod p2sb;
 pub mod pineview;
 pub mod sandybridge;
 pub use fstart_arch::x86::cpu::intel::microcode;
+/// Calls its 32-bit FSP from long mode.
+#[cfg(target_arch = "x86_64")]
+pub mod alderlake;
+#[cfg(target_arch = "x86_64")]
+pub mod alderlake_pch;
 #[cfg(target_arch = "x86_64")]
 pub mod fsp;
 pub mod pch;
@@ -66,6 +71,29 @@ pub struct SpdTraining<'a> {
     /// Where to capture this boot's training after the memory tests pass;
     /// empty when the board keeps no cache.
     pub capture: &'a mut [u8],
+}
+
+/// Probe the first 32 bytes of TSEG and return `true` when every dword reads
+/// all ones from outside SMM (confirming SMRRs cover it).
+///
+/// # Safety
+/// `[base, base + size)` must be the live, mapped TSEG window (or unbacked
+/// address space returning all ones once SMRRs cover it) with no exclusive
+/// mutable alias.
+#[cfg(target_arch = "x86_64")]
+pub(crate) unsafe fn verify_smrr_locked_reads(base: u64, size: u32) -> bool {
+    use fstart_core::mmio::{BarReg, MmioWindow};
+    use tock_registers::interfaces::Readable;
+    let Ok(base_usize) = usize::try_from(base) else {
+        return false;
+    };
+    if size < 32 {
+        return false;
+    }
+    // SAFETY: reads DRAM, or all ones once SMRRs cover TSEG; `size >= 32` is
+    // checked above.
+    let window = unsafe { MmioWindow::new(base_usize, 32) };
+    (0..8u32).all(|word| window.reg(BarReg::<u32, ()>::new(word * 4)).get() == u32::MAX)
 }
 
 /// The memory slots of a system, as [`fstart_core::memory_info::MemoryArray`].
@@ -149,6 +177,13 @@ pub trait IntelNorthbridgeDriver:
     /// The DRAM inventory in the ramstage, of a chipset that does not hand
     /// its [`fstart_core::memory_info::MemoryInfo`] on from its DRAM init.
     fn memory_inventory(&self) -> Option<MemoryInventory> {
+        None
+    }
+
+    /// Total physical cores and logical threads reported by the CPU's own
+    /// topology MSR (needed for hybrid parts where CPUID leaf 0xB assumes
+    /// uniform SMT). Returns `None` to fall back to CPUID leaf 0xB/4/1.
+    fn processor_counts(&self) -> Option<(u16, u16)> {
         None
     }
 }
