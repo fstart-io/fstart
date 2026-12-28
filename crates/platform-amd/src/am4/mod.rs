@@ -77,12 +77,12 @@ pub fn host(max_cpus: u16) -> crate::host::Host {
     use layout::{APOB, LAYOUT, NVRAM, RESET_FLASH_OFFSET};
     Host {
         name: "am4",
-        layout: LAYOUT,
         max_cpus,
         tseg_size: crate::noncar::TSEG_SIZE.into(),
         release_only: true,
         i2c_input: false,
         image: Image::Vendor(vendor::Image {
+            layout: LAYOUT,
             soc: "am4",
             bios_directory: fstart_amdfw_format::efs::BiosDirectorySlot::Family17hModel30.into(),
             apob_destination: APOB.base,

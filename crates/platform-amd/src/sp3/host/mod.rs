@@ -43,12 +43,12 @@ pub const fn soc_name(generation: Generation) -> &'static str {
 pub fn host<B: Board>() -> Host {
     Host {
         name: "sp3",
-        layout: LAYOUT,
         max_cpus: B::MAX_CPUS,
         tseg_size: crate::sp3::smm::TSEG_SIZE,
         release_only: false,
         i2c_input: false,
         image: crate::host::Image::Dual(dual::Image {
+            layout: LAYOUT,
             halves: (generations::<B>().into_iter())
                 .map(|generation| dual::Half {
                     name: soc_name(generation),

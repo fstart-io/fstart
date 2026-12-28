@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if m.board != "msi-s4056" || m.payload != "uefi-ui" || args.next().is_some() {
         return Err("expected msi-s4056-uefi-ui bundle and output path".into());
     }
-    let Some(ImageOperation::AmdEfsPair(pair)) = m.plan.images.last().map(|s| &s.operation) else {
+    let Some(ImageOperation::AmdEfs(pair)) = m.plan.images.last().map(|s| &s.operation) else {
         return Err("expected an SP5 EFS pair".into());
     };
     for half in pair.iter() {

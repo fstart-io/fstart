@@ -81,12 +81,15 @@ impl Case<'_> {
             .arg("--out")
             .arg(&out);
         // These take the PSP firmware of a vendor image, here an inert one.
-        if manifest.plan.images.iter().any(|step| {
-            matches!(
-                step.operation,
-                ImageOperation::AmdEfs(_) | ImageOperation::AmdHalvedFlash(_)
-            )
-        }) {
+        let paired = matches!(input, Input::PairedStages);
+        if !paired
+            && manifest.plan.images.iter().any(|step| {
+                matches!(
+                    step.operation,
+                    ImageOperation::AmdEfs(_) | ImageOperation::AmdHalvedFlash(_)
+                )
+            })
+        {
             let donor = self.work.join("inert.rom");
             run(self
                 .command(&self.dist.helpers.join("amd-parity-donor"))?

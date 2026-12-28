@@ -38,7 +38,7 @@ fn amd(plan: &BuildPlan) -> &AmdAssembly {
     plan.images
         .iter()
         .find_map(|step| match &step.operation {
-            ImageOperation::AmdEfs(image) => Some(image.as_ref()),
+            ImageOperation::AmdEfs(halves) => halves.first(),
             _ => None,
         })
         .unwrap()

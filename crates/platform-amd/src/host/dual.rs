@@ -34,6 +34,7 @@ pub struct Half {
 
 /// The SP3 flash of a board.
 pub struct Image {
+    pub layout: crate::layout::Layout,
     /// The generations the board lists, in boot ROM order.
     pub halves: Vec<Half>,
     /// How the build's halves are laid out.

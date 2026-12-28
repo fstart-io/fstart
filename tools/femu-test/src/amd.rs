@@ -10,7 +10,7 @@ use std::{fs, ops::Range, path::Path};
 fn nvram(image: &Image) -> Result<Range<usize>> {
     // Only the final operation describes the complete flash, not the FFS it consumes.
     let region = match image.plan.images.last().map(|step| &step.operation) {
-        Some(ImageOperation::AmdEfs(efs)) => efs.nvram.map(|r| (r.offset, r.size)),
+        Some(ImageOperation::AmdEfs(halves)) => halves[0].nvram.map(|r| (r.offset, r.size)),
         Some(ImageOperation::AmdHalvedFlash(pair)) => {
             pair.compose.nvram.map(|r| (r.flash_offset, r.size))
         }

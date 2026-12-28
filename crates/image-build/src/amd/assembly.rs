@@ -347,6 +347,14 @@ impl AmdAssembly {
         profile
     }
 
+    /// The EFS generation word of a packed image.
+    pub(super) fn generation_word(&self) -> Result<Option<u32>, String> {
+        Ok(match &self.firmware {
+            Firmware::Packed { files, .. } => Some(files.generation_word_for(self.packed_slot()?)),
+            Firmware::Vendor { .. } => None,
+        })
+    }
+
     /// The largest flash: 16 MiB, the window the boot ROM maps, unless the
     /// image is a packed two-level partition that addresses its files by
     /// flash offset, or a vendor image's; those boot ROMs read flash parts
@@ -902,6 +910,12 @@ impl AmdAssembly {
 }
 
 impl PspFiles {
+    /// The EFS generation word the boot ROM of `slot` takes the image by.
+    fn generation_word_for(&self, slot: BiosDirectorySlot) -> u32 {
+        let mask = (self.generation_mask).unwrap_or(Profile::for_slot(slot).generation_mask);
+        self.generation_word.unwrap_or(!mask)
+    }
+
     /// The two-level partition of these files for the PSP of `slot`, each
     /// file's bytes from `read` in [`AmdAssembly::bindings`] order. BIOS
     /// entries listed here are distinct from any patch files in the FFS.
@@ -957,11 +971,7 @@ impl PspFiles {
         }
         Ok(TwoLevelImage {
             slot,
-            generation_word: self.generation_word.unwrap_or_else(|| {
-                !self
-                    .generation_mask
-                    .unwrap_or(Profile::for_slot(slot).generation_mask)
-            }),
+            generation_word: self.generation_word_for(slot),
             // The boot ROM maps the first 16 MiB of a larger part; flash
             // offsets address it from the part's start.
             flash_size: self.flash_size.min(0x100_0000),

@@ -193,41 +193,13 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                 }
                 .assemble()?
             }
-            ImageOperation::AmdEfs(operation) => amd_efs(
+            ImageOperation::AmdEfs(halves) => amd_efs(
                 ctx,
-                operation,
+                halves,
                 consumed.as_deref(),
                 seed.take().as_ref(),
                 &mut outputs.notes,
             )?,
-            ImageOperation::AmdEfsPair(halves) => {
-                let mut bytes = Vec::with_capacity(2 * halved_flash::HALF_SIZE);
-                let mut receipts = Vec::new();
-                let seed = seed.take();
-                for half in halves.iter() {
-                    let (image, receipt) =
-                        build_amd_efs(ctx, half, consumed.as_deref(), seed.as_ref())?;
-                    if !image.is_whole_flash(halved_flash::HALF_SIZE as u32) {
-                        return Err("AMD EFS pair contains a fragment".into());
-                    }
-                    let offset = bytes.len();
-                    bytes.extend_from_slice(&image.bytes);
-                    receipts.push(serde_json::json!({"origin": offset, "image": receipt}));
-                }
-                let output = ctx.output_dir.join(format!("{}.rom", ctx.board_name));
-                write_amd_image(
-                    ctx,
-                    &output,
-                    &bytes,
-                    &serde_json::json!({
-                        "bytes": bytes.len(), "sha256": sha256(&bytes), "halves": receipts,
-                    }),
-                )?;
-                outputs
-                    .notes
-                    .push(format!("Paired AMD flash image: {}", output.display()));
-                output
-            }
             ImageOperation::AmdHalvedFlash(operation) => amd_halved_flash(
                 ctx,
                 operation,
@@ -363,32 +335,50 @@ fn ampere_flash(
 /// it, with a receipt of its inputs.
 fn amd_efs(
     ctx: &ImageContext<'_>,
-    operation: &crate::amd::assembly::AmdAssembly,
+    halves: &[crate::amd::assembly::AmdAssembly],
     ffs: Option<&Path>,
     seed: Option<&crate::options::Seed>,
     notes: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
-    let (image, receipt) = build_amd_efs(ctx, operation, ffs, seed)?;
-    let whole = image.is_whole_flash(operation.flash_size);
-    let output = ctx.output_dir.join(if whole {
-        format!("{}.rom", ctx.board_name)
-    } else {
-        format!("{}-psp-fragment.bin", ctx.board_name)
+    let mut bytes = Vec::new();
+    let mut receipts = Vec::new();
+    for half in halves {
+        let (image, receipt) = build_amd_efs(ctx, half, ffs, seed)?;
+        let whole = image.is_whole_flash(half.flash_size);
+        notes.push(if whole {
+            format!(
+                "AMD flash image from {:#x}: reset image at {:#x}",
+                bytes.len(),
+                bytes.len() + image.facts.reset_offset as usize
+            )
+        } else {
+            format!(
+                "PSP partition fragment at flash offset {:#x}; NOT a factory/flash-ready image",
+                image.offset
+            )
+        });
+        receipts.push((bytes.len(), whole, receipt));
+        bytes.extend(image.bytes);
+    }
+    let output = ctx.output_dir.join(match receipts.as_slice() {
+        [(_, false, _)] => format!("{}-psp-fragment.bin", ctx.board_name),
+        _ => format!("{}.rom", ctx.board_name),
     });
-    write_amd_image(ctx, &output, &image.bytes, &receipt)?;
-    notes.push(if whole {
-        format!(
-            "AMD flash image: {} (reset image at {:#x})",
-            output.display(),
-            image.facts.reset_offset
-        )
-    } else {
-        format!(
-            "PSP partition fragment {} at flash offset {:#x}; NOT a factory/flash-ready image",
-            output.display(),
-            image.offset
-        )
-    });
+    let receipt = match receipts.as_slice() {
+        [(_, _, receipt)] => receipt.clone(),
+        halves => serde_json::json!({
+            "bytes": bytes.len(),
+            "sha256": sha256(&bytes),
+            "halves": halves
+                .iter()
+                .map(|(origin, _, receipt)| {
+                    serde_json::json!({"origin": origin, "image": receipt})
+                })
+                .collect::<Vec<_>>(),
+        }),
+    };
+    write_amd_image(ctx, &output, &bytes, &receipt)?;
+    notes.push(format!("AMD image: {}", output.display()));
     Ok(output)
 }
 

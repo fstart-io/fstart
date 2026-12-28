@@ -13,14 +13,14 @@
 //! the FFS in the layout's window.
 //!
 //! What the flash image is made of is the SoC's image kind ([`Image`]):
-//! one 16 MiB image with the PSP firmware of one SoC ([`single`]), the
+//! a 16 MiB half with the PSP firmware of each SoC ([`packed`]), the
 //! SP3 flash with a half per generation ([`dual`]), or a vendor image's
-//! PSP firmware kept as it is ([`vendor`]).
+//! PSP firmware kept as it is ([`vendor`]). A flash whose halves place their
+//! reset images apart has a stage per half.
 extern crate std;
 
 pub mod dual;
-mod paired;
-pub mod single;
+pub mod packed;
 pub mod vendor;
 
 use crate::HostOptions;
@@ -42,7 +42,7 @@ use fstart_image_build::smm_image::ImageOptions;
 use fstart_image_build::x86_payload::X86Payload;
 use std::collections::BTreeMap;
 use std::string::String;
-use std::{format, vec};
+use std::{format, vec, vec::Vec};
 
 /// The firmware unit (and FFS file) name of the stage, which the PSP
 /// copies to DRAM as the BIOS reset image.
@@ -63,7 +63,6 @@ pub const SMM_STACK_SIZE: u32 = 0x2000;
 pub struct Host {
     /// Shown in errors.
     pub name: &'static str,
-    pub layout: Layout,
     /// Logical CPU ceiling of the board (all sockets): sizes the AP stacks
     /// and the SMM image.
     pub max_cpus: u16,
@@ -136,12 +135,33 @@ pub(super) fn board_apcb_overlay<B: Board>(
 
 /// What the flash image is made of.
 pub enum Image {
-    /// One 16 MiB image with the PSP firmware of one SoC.
-    Single(single::Image),
+    /// A 16 MiB half with the PSP firmware of each SoC, lower half first.
+    Packed(Vec<packed::Half>),
     /// The SP3 flash: a 16 MiB half per generation, packed from blobs.
     Dual(dual::Image),
     /// A vendor image's PSP firmware, kept byte for byte.
     Vendor(vendor::Image),
+}
+
+impl Host {
+    /// The layout the FFS is built for: that of the flash's first half.
+    pub fn layout(&self) -> &Layout {
+        match &self.image {
+            Image::Packed(halves) => &halves[0].layout,
+            Image::Dual(image) => &image.layout,
+            Image::Vendor(image) => &image.layout,
+        }
+    }
+
+    /// The stage units, each with the layout it is linked for.
+    fn stages(&self) -> Vec<(&str, &Layout)> {
+        match &self.image {
+            Image::Packed(halves) => (halves.iter())
+                .map(|half| (half.stage.as_str(), &half.layout))
+                .collect(),
+            _ => vec![(STAGE_UNIT, self.layout())],
+        }
+    }
 }
 
 /// The payload a build selects, of those the AMD boards take.
@@ -191,9 +211,13 @@ fn smm_unit(max_cpus: u16) -> CompilationUnit {
     .into()
 }
 
-/// The reset image with the board's SMM unit and optional payload.
-fn stage_unit(host: &Host, payload: X86Payload) -> Result<CompilationUnit, String> {
-    let mut stage = linked_stage(STAGE_UNIT, &host.layout)?;
+/// A reset image with the board's SMM unit and optional payload.
+fn stage_unit(
+    host: &Host,
+    (name, layout): (&str, &Layout),
+    payload: X86Payload,
+) -> Result<CompilationUnit, String> {
+    let mut stage = linked_stage(name, layout)?;
     stage.release_only = host.release_only;
     stage
         .features
@@ -236,32 +260,7 @@ fn ffs(
     microcode: Option<MicrocodeConfig>,
     external: bool,
 ) -> FfsAssembly {
-    ffs_for_layout(
-        &host.layout,
-        host.max_cpus,
-        host.tseg_size,
-        window,
-        payload,
-        config,
-        microcode,
-        external,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the layout inputs of one FFS assembly"
-)]
-pub(super) fn ffs_for_layout(
-    layout: &Layout,
-    max_cpus: u16,
-    tseg_size: u64,
-    window: Region,
-    payload: X86Payload,
-    config: Option<PayloadConfig>,
-    microcode: Option<MicrocodeConfig>,
-    external: bool,
-) -> FfsAssembly {
+    let layout = host.layout();
     let region = |name: &str, span: Region, kind| MemoryRegion {
         name: hstr(name),
         base: span.base,
@@ -301,8 +300,8 @@ pub(super) fn ffs_for_layout(
         smm: Some(fstart_image_build::build_plan::SmmFfsImage {
             unit: SMM_UNIT.into(),
             amd_tseg_check: Some(fstart_image_build::build_plan::AmdTsegCheck {
-                tseg_size,
-                max_cpus,
+                tseg_size: host.tseg_size,
+                max_cpus: host.max_cpus,
             }),
         }),
         fsp: None,
@@ -342,7 +341,7 @@ fn resolve_with_apcb(
     }
     let payload = select_payload(selection, &options.x86_linux)?;
     let config = payload.config(&options.x86_linux, crate::compression::PAYLOAD)?;
-    let window = host.layout.ffs;
+    let window = host.layout().ffs;
     // The kernel is the one file a caller supplies (`--kernel`); the
     // assembler enforces what actually fits next to the other files.
     let inputs = match window {
@@ -358,20 +357,27 @@ fn resolve_with_apcb(
             window.map(|window| ffs(host, window, payload, config, microcode, external))
         };
         match &host.image {
-            Image::Single(image) => image.images(host, selection, options, &board_apcb, ffs)?,
+            Image::Packed(halves) => {
+                packed::images(halves, host, selection, options, &board_apcb, ffs)?
+            }
             Image::Dual(image) => image.images(host, selection, options, &board_apcb, ffs)?,
             Image::Vendor(image) => image.images(host, selection, options, ffs)?,
         }
     };
+    let stages = host.stages();
+    let mut units = vec![smm_unit(host.max_cpus)];
+    for &stage in &stages {
+        units.push(stage_unit(host, stage, payload)?);
+    }
     let plan = BuildPlan {
         payload: payload.name().into(),
         platform: Platform::X86_64,
-        stages: vec![STAGE_UNIT.into()],
+        stages: stages.into_iter().map(|(name, _)| name.into()).collect(),
         inputs,
         images,
         run: None,
         options: Default::default(),
-        units: vec![smm_unit(host.max_cpus), stage_unit(host, payload)?],
+        units,
     };
     plan.validate()?;
     plan.validate_compiler_selections(selection)?;
@@ -382,6 +388,25 @@ fn resolve_with_apcb(
 /// half per SoC it lists.
 pub fn host<B: Board>() -> Result<Host, String> {
     use crate::board::SocId;
+    if let Some(halves) = B::SP5_HALVES {
+        if B::SOCS != halves.map(|half| half.soc) {
+            return Err("invalid SP5 board SoC order".into());
+        }
+        return Ok(Host {
+            name: "sp5",
+            max_cpus: B::MAX_CPUS,
+            // One SMM image, which must fit the smaller TSEG of the two SoCs.
+            tseg_size: crate::rs::TSEG_SIZE.min(crate::turin::TSEG_SIZE).into(),
+            release_only: true,
+            i2c_input: false,
+            image: Image::Packed(
+                halves
+                    .map(|half| sp5_half(half, format!("stage-{}", half.soc.name())))
+                    .into(),
+            ),
+            option_store: None,
+        });
+    }
     Ok(match B::SOCS {
         [SocId::Picasso] => crate::noncar::host::host::<crate::picasso::Picasso>(B::MAX_CPUS),
         [SocId::Zeppelin] => crate::noncar::host::host::<crate::zeppelin::Zeppelin>(B::MAX_CPUS),
@@ -393,29 +418,15 @@ pub fn host<B: Board>() -> Result<Host, String> {
         }
         [SocId::Genoa] => crate::rs::host::host::<crate::genoa::Stones>(B::MAX_CPUS),
         [SocId::Siena] => crate::rs::host::host::<crate::siena::Dense>(B::MAX_CPUS),
-        [SocId::Turin] => {
-            let half = crate::turin::SINGLE_HALF;
-            Host {
-                name: "turin",
-                layout: half.layout,
-                max_cpus: B::MAX_CPUS,
-                tseg_size: crate::turin::TSEG_SIZE.into(),
-                release_only: true,
-                i2c_input: false,
-                image: Image::Single(single::Image {
-                    soc: "turin",
-                    bios_directory: fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
-                    apob_destination: half.apob.base,
-                    source: single::Source {
-                        reset_offset: Some(
-                            (half.layout.flash.size - half.layout.image.size) as u32,
-                        ),
-                        psp: Default::default(),
-                    },
-                }),
-                option_store: None,
-            }
-        }
+        [SocId::Turin] => Host {
+            name: "turin",
+            max_cpus: B::MAX_CPUS,
+            tseg_size: crate::turin::TSEG_SIZE.into(),
+            release_only: true,
+            i2c_input: false,
+            image: Image::Packed(vec![sp5_half(crate::turin::SINGLE_HALF, STAGE_UNIT.into())]),
+            option_store: None,
+        },
         [SocId::Phoenix] => crate::phoenix::host(
             B::MAX_CPUS,
             B::PHOENIX.ok_or("missing Phoenix board configuration")?,
@@ -429,6 +440,21 @@ pub fn host<B: Board>() -> Result<Host, String> {
     })
 }
 
+/// The image half of an SP5 SoC, whose reset image ends it, run by `stage`.
+fn sp5_half(half: crate::sp5::Half, stage: String) -> packed::Half {
+    packed::Half {
+        soc: half.soc.name(),
+        stage,
+        layout: half.layout,
+        bios_directory: fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
+        apob_destination: half.apob.base,
+        source: packed::Source {
+            reset_offset: (half.layout.flash.size - half.layout.image.size) as u32,
+            psp: Default::default(),
+        },
+    }
+}
+
 /// The build plan of board `B` with the build's `options`.
 pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
@@ -440,12 +466,11 @@ pub fn resolve_board<B: Board>(
             B::NAME
         )));
     }
-    if let Some(halves) = B::SP5_HALVES {
-        return paired::resolve::<B>(halves, selection, options);
-    }
     let host = host::<B>()?;
+    // The vendor's APCBs place the reset images and APOBs of a paired flash.
+    let vendor_apcb = options.vendor_apcb || B::SP5_HALVES.is_some();
     let mut plan = resolve_with_apcb(&host, selection, options, |soc| {
-        board_apcb_overlay::<B>(soc, options.vendor_apcb)
+        board_apcb_overlay::<B>(soc, vendor_apcb)
     })?;
     plan.options = self::options::<B>(&host, selection.log_level.as_deref())?;
     use fstart_image_build::options::OptionStore;

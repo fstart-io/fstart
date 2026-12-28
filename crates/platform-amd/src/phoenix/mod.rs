@@ -456,16 +456,16 @@ pub fn host(max_cpus: u16, config: &Config) -> crate::host::Host {
     let (flash, placement) = (&config.flash, &config.placement);
     Host {
         name: Phoenix::NAME,
-        layout: Layout {
-            ffs: Some(flash.windows(ROM2.base).0),
-            ..placement.layout
-        }
-        .check(),
         max_cpus,
         tseg_size: crate::noncar::TSEG_SIZE.into(),
         release_only: true,
         i2c_input: false,
         image: Image::Vendor(vendor::Image {
+            layout: Layout {
+                ffs: Some(flash.windows(ROM2.base).0),
+                ..placement.layout
+            }
+            .check(),
             soc: Phoenix::NAME,
             bios_directory: IMAGE_SLOTS.into(),
             apob_destination: placement.apob.base,

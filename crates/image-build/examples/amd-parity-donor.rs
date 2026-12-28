@@ -58,7 +58,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("no image recipe")?
         .operation;
     let donor = match (manifest.board.as_str(), operation) {
-        ("gigabyte-mj11-ec1" | "tyan-s8040", ImageOperation::AmdEfs(mut image)) => {
+        ("gigabyte-mj11-ec1" | "tyan-s8040", ImageOperation::AmdEfs(mut halves)) => {
+            let image = &mut halves[0];
             let [(soc, _)] = tables.as_slice() else {
                 return Err("expected one SoC".into());
             };
