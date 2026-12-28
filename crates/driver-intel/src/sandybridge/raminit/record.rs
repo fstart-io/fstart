@@ -3,7 +3,8 @@
 //! reads, compactly, so it fits the shared memory-cache journal.
 
 use super::{
-    Ctrl, DimmFacts, LaneTimings, NUM_CHANNELS, NUM_LANES, NUM_SLOTRANKS, NUM_SLOTS, RankTimings,
+    ChannelState, Ctrl, DimmFacts, LaneTimings, NUM_CHANNELS, NUM_LANES, NUM_SLOTRANKS, NUM_SLOTS,
+    RankTimings, RefClk,
 };
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -111,28 +112,28 @@ impl TrainingRecord {
         let mut timings = [[RankRecord::default(); NUM_SLOTRANKS]; NUM_CHANNELS];
         for (ch, ranks) in timings.iter_mut().enumerate() {
             for (r, out) in ranks.iter_mut().enumerate() {
-                *out = rank(&c.timings[ch][r])?;
+                *out = rank(&c.channels[ch].timings[r])?;
             }
         }
         let per_dimm = |f: &dyn Fn(&DimmFacts) -> u8| -> [[u8; NUM_SLOTS]; NUM_CHANNELS] {
-            core::array::from_fn(|ch| core::array::from_fn(|slot| f(&c.dimms[ch][slot])))
+            core::array::from_fn(|ch| core::array::from_fn(|slot| f(&c.channels[ch].dimms[slot])))
         };
         Some(Self {
             version: VERSION,
             cpu: c.cpu,
-            spd_crc: c.spd_crc,
-            mad_dimm: c.mad_dimm,
+            spd_crc: core::array::from_fn(|ch| c.channels[ch].spd_crc),
+            mad_dimm: core::array::from_fn(|ch| c.channels[ch].mad_dimm),
             t_ck: fit(c.t_ck)?,
             t_aa: fit(c.t_aa)?,
             cas_supported: fit(c.cas_supported)?,
             t_cmd: fit(c.t_cmd)?,
             t_refi: fit(c.t_refi)?,
             t_rfc: fit(c.t_rfc)?,
-            channel_size_mb: [fit(c.channel_size_mb[0])?, fit(c.channel_size_mb[1])?],
+            channel_size_mb: [fit(c.channels[0].size_mb)?, fit(c.channels[1].size_mb)?],
             pi_code_offset: fit(c.pi_code_offset)?,
             pi_coding_threshold: fit(c.pi_coding_threshold)?,
             mdll_wake_delay: fit(c.mdll_wake_delay)?,
-            base_freq: fit(c.base_freq)?,
+            base_freq: fit(c.base_freq.mhz())?,
             frq: fit(c.frq)?,
             cas: fit(c.cas)?,
             cwl: fit(c.cwl)?,
@@ -155,11 +156,18 @@ impl TrainingRecord {
             ecc_enabled: c.ecc_enabled.into(),
             extended_temperature_range: c.extended_temperature_range.into(),
             auto_self_refresh: c.auto_self_refresh.into(),
-            rankmap: c.rankmap,
-            ref_card_offset: [fit(c.ref_card_offset[0])?, fit(c.ref_card_offset[1])?],
-            cmd_stretch: [fit(c.cmd_stretch[0])?, fit(c.cmd_stretch[1])?],
+            rankmap: core::array::from_fn(|ch| c.channels[ch].rankmap),
+            ref_card_offset: [
+                fit(c.channels[0].ref_card_offset)?,
+                fit(c.channels[1].ref_card_offset)?,
+            ],
+            cmd_stretch: [
+                fit(c.channels[0].cmd_stretch)?,
+                fit(c.channels[1].cmd_stretch)?,
+            ],
             rank_mirror: core::array::from_fn(|ch| {
-                c.rank_mirror[ch]
+                c.channels[ch]
+                    .rank_mirror
                     .iter()
                     .enumerate()
                     .fold(0, |bits, (rank, m)| bits | u8::from(*m) << rank)
@@ -201,26 +209,72 @@ impl TrainingRecord {
             );
             return None;
         }
+        if RefClk::from_mhz(u32::from(record.base_freq)).is_none() {
+            fstart_log::info!(
+                "sandybridge: stored timings have invalid base_freq {}",
+                record.base_freq
+            );
+            return None;
+        }
         Some(record)
     }
 
     /// The controller state the record replays.
     pub fn restore(&self) -> Ctrl {
-        let mut c = Ctrl {
+        let channels = core::array::from_fn(|ch| {
+            let mut channel = ChannelState {
+                spd_crc: self.spd_crc[ch],
+                rankmap: self.rankmap[ch],
+                ref_card_offset: u32::from(self.ref_card_offset[ch]),
+                mad_dimm: self.mad_dimm[ch],
+                size_mb: u32::from(self.channel_size_mb[ch]),
+                cmd_stretch: u32::from(self.cmd_stretch[ch]),
+                ..ChannelState::default()
+            };
+            for (rank, (r, t)) in self.timings[ch]
+                .iter()
+                .zip(channel.timings.iter_mut())
+                .enumerate()
+            {
+                channel.rank_mirror[rank] = self.rank_mirror[ch] & (1 << rank) != 0;
+                t.roundtrip_latency = r.roundtrip_latency.into();
+                t.io_latency = r.io_latency.into();
+                t.pi_coding = r.pi_coding.into();
+                for (out, l) in t.lanes.iter_mut().zip(r.lanes.iter()) {
+                    *out = LaneTimings {
+                        rcven: l.rcven.into(),
+                        rx_dqs_p: l.rx_dqs_p.into(),
+                        rx_dqs_n: l.rx_dqs_n.into(),
+                        tx_dq: l.tx_dq.into(),
+                        tx_dqs: l.tx_dqs.into(),
+                    };
+                }
+            }
+            for (slot, dimm) in channel.dimms.iter_mut().enumerate() {
+                let flags = self.dimm_flags[ch][slot];
+                let rw = self.dimm_ranks_width[ch][slot];
+                *dimm = DimmFacts {
+                    size_mb: u32::from(self.dimm_size_256mb[ch][slot]) * 256,
+                    ranks: rw >> 4,
+                    width: (rw & 0xf) * 4,
+                    row_bits: flags & 0x1f,
+                    dll_off_mode: flags & 0x80 != 0,
+                };
+            }
+            channel
+        });
+        Ctrl {
             cpu: self.cpu,
-            spd_crc: self.spd_crc,
-            mad_dimm: self.mad_dimm,
             t_ck: self.t_ck.into(),
             t_aa: self.t_aa.into(),
             cas_supported: self.cas_supported.into(),
             t_cmd: self.t_cmd.into(),
             t_refi: self.t_refi.into(),
             t_rfc: self.t_rfc.into(),
-            channel_size_mb: self.channel_size_mb.map(u32::from),
             pi_code_offset: self.pi_code_offset.into(),
             pi_coding_threshold: self.pi_coding_threshold.into(),
             mdll_wake_delay: self.mdll_wake_delay.into(),
-            base_freq: self.base_freq.into(),
+            base_freq: RefClk::from_mhz(u32::from(self.base_freq)).unwrap_or(RefClk::Mhz133),
             frq: self.frq.into(),
             cas: self.cas.into(),
             cwl: self.cwl.into(),
@@ -243,42 +297,9 @@ impl TrainingRecord {
             ecc_enabled: self.ecc_enabled != 0,
             extended_temperature_range: self.extended_temperature_range != 0,
             auto_self_refresh: self.auto_self_refresh != 0,
-            rankmap: self.rankmap,
-            ref_card_offset: self.ref_card_offset.map(u32::from),
-            cmd_stretch: self.cmd_stretch.map(u32::from),
+            channels,
             ..Ctrl::default()
-        };
-        for ch in 0..NUM_CHANNELS {
-            for rank in 0..NUM_SLOTRANKS {
-                c.rank_mirror[ch][rank] = self.rank_mirror[ch] & (1 << rank) != 0;
-                let r = &self.timings[ch][rank];
-                let t = &mut c.timings[ch][rank];
-                t.roundtrip_latency = r.roundtrip_latency.into();
-                t.io_latency = r.io_latency.into();
-                t.pi_coding = r.pi_coding.into();
-                for (out, l) in t.lanes.iter_mut().zip(r.lanes.iter()) {
-                    *out = LaneTimings {
-                        rcven: l.rcven.into(),
-                        rx_dqs_p: l.rx_dqs_p.into(),
-                        rx_dqs_n: l.rx_dqs_n.into(),
-                        tx_dq: l.tx_dq.into(),
-                        tx_dqs: l.tx_dqs.into(),
-                    };
-                }
-            }
-            for slot in 0..NUM_SLOTS {
-                let flags = self.dimm_flags[ch][slot];
-                let rw = self.dimm_ranks_width[ch][slot];
-                c.dimms[ch][slot] = DimmFacts {
-                    size_mb: u32::from(self.dimm_size_256mb[ch][slot]) * 256,
-                    ranks: rw >> 4,
-                    width: (rw & 0xf) * 4,
-                    row_bits: flags & 0x1f,
-                    dll_off_mode: flags & 0x80 != 0,
-                };
-            }
         }
-        c
     }
 }
 
@@ -296,42 +317,48 @@ mod tests {
             cwl: 7,
             t_wr: 10,
             frq: 5,
-            base_freq: 133,
+            base_freq: RefClk::Mhz133,
             lanes: 8,
-            rankmap: [0x3, 0x1],
-            mad_dimm: [0x0066_0010, 0x0060_0008],
-            channel_size_mb: [4096, 2048],
             pi_code_offset: 10,
             ..Ctrl::default()
         };
-        c.rank_mirror[0][1] = true;
-        c.timings[0][1].pi_coding = -12;
-        c.timings[0][1].lanes[3] = LaneTimings {
+        c.channels[0].rankmap = 0x3;
+        c.channels[1].rankmap = 0x1;
+        c.channels[0].mad_dimm = 0x0066_0010;
+        c.channels[1].mad_dimm = 0x0060_0008;
+        c.channels[0].size_mb = 4096;
+        c.channels[1].size_mb = 2048;
+        c.channels[0].rank_mirror[1] = true;
+        c.channels[0].timings[1].pi_coding = -12;
+        c.channels[0].timings[1].lanes[3] = LaneTimings {
             rcven: 100,
             rx_dqs_p: 30,
             rx_dqs_n: 31,
             tx_dq: 90,
             tx_dqs: 200,
         };
-        c.dimms[0][0] = DimmFacts {
+        c.channels[0].dimms[0] = DimmFacts {
             size_mb: 4096,
             ranks: 2,
             width: 8,
             row_bits: 15,
             dll_off_mode: true,
         };
-        c.spd_crc = [[0x1234, 0], [0x5678, 0]];
+        c.channels[0].spd_crc = [0x1234, 0];
+        c.channels[1].spd_crc = [0x5678, 0];
+        let crcs = [c.channels[0].spd_crc, c.channels[1].spd_crc];
         let record = TrainingRecord::capture(&c).unwrap();
         let bytes = record.as_bytes();
         assert!(TrainingRecord::parse(bytes, 0x206a7, &[[0x1234, 0], [0x5678, 1]]).is_none());
-        assert!(TrainingRecord::parse(bytes, 0x306a9, &c.spd_crc).is_none());
-        let back = TrainingRecord::parse(bytes, 0x206a7, &c.spd_crc)
+        assert!(TrainingRecord::parse(bytes, 0x306a9, &crcs).is_none());
+        let back = TrainingRecord::parse(bytes, 0x206a7, &crcs)
             .unwrap()
             .restore();
-        assert_eq!(back.timings, c.timings);
-        assert_eq!(back.dimms, c.dimms);
-        assert_eq!(back.rank_mirror, c.rank_mirror);
-        assert_eq!(back.mad_dimm, c.mad_dimm);
+        assert_eq!(back.channels[0].timings, c.channels[0].timings);
+        assert_eq!(back.channels[0].dimms, c.channels[0].dimms);
+        assert_eq!(back.channels[0].rank_mirror, c.channels[0].rank_mirror);
+        assert_eq!(back.channels[0].mad_dimm, c.channels[0].mad_dimm);
+        assert_eq!(back.channels[1].mad_dimm, c.channels[1].mad_dimm);
         assert_eq!(back.t_aa, c.t_aa);
     }
 }

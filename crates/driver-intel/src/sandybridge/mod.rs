@@ -673,14 +673,14 @@ impl IntelSandybridge {
             info.ecc = SMBIOS_ECC_SINGLE_BIT;
         }
         let mts = (2 * (1000 << 8) / init.c.t_ck.max(1)) as u16;
-        for (ch, (ch_spds, ch_dimms)) in spds
+        for (ch, (ch_spds, ch_state)) in spds
             .as_chunks::<{ raminit::NUM_SLOTS }>()
             .0
             .iter()
-            .zip(init.c.dimms.iter())
+            .zip(init.c.channels.iter())
             .enumerate()
         {
-            for (slot, (spd, dimm_facts)) in ch_spds.iter().zip(ch_dimms.iter()).enumerate() {
+            for (slot, (spd, dimm_facts)) in ch_spds.iter().zip(ch_state.dimms.iter()).enumerate() {
                 let device = match ddr3::decode_dimm(spd) {
                     Ok(dimm) if dimm_facts.size_mb != 0 => {
                         ddr3::memory_device(&dimm, spd, ch as u8, slot as u8, mts)
@@ -707,10 +707,6 @@ impl IntelSandybridge {
         let me = crate::bd82x6x::me::Me::new();
         let mut cached =
             cached.and_then(|bytes| raminit::TrainingRecord::parse(bytes, cpuid, &crcs));
-        if s3 && cached.is_none() {
-            fstart_log::error!("sandybridge: S3 resume without matching training");
-            return Err(ServiceError::HardwareError);
-        }
         if cached.is_some() && !s3 {
             let since_boot_ms = (fstart_arch::x86::timestamp_us() / 1000) as u32;
             match me.cpu_replaced(since_boot_ms) {
@@ -740,7 +736,16 @@ impl IntelSandybridge {
                 enable_ecc: self.config.ecc,
             },
         );
-        let fast_boot = init.init(cpuid, &spds, cached.map(|r| r.restore()).as_ref(), s3)?;
+        let restored = cached.map(|r| r.restore());
+        let mode = match (s3, restored.as_ref()) {
+            (true, Some(record)) => raminit::BootMode::S3Resume(record),
+            (true, None) => {
+                fstart_log::error!("sandybridge: S3 resume without matching training");
+                return Err(ServiceError::HardwareError);
+            }
+            (false, cached) => raminit::BootMode::Cold { cached },
+        };
+        let outcome = init.init(cpuid, &spds, mode)?;
         init.finish(s3);
         let action = me.init_done(init.me_uma_base_mib());
         action.perform();
@@ -749,10 +754,10 @@ impl IntelSandybridge {
         self.record_memory_info(&init, &spds);
         // A fast boot replayed `cached`: hand it back, so the ramstage finds
         // the flash copy current instead of nothing to commit.
-        if fast_boot {
-            return Ok(cached);
+        match outcome {
+            raminit::InitOutcome::Replayed => Ok(cached),
+            raminit::InitOutcome::Trained => Ok(raminit::TrainingRecord::capture(&init.c)),
         }
-        Ok(raminit::TrainingRecord::capture(&init.c))
     }
 }
 
