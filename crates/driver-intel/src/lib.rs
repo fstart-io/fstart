@@ -70,6 +70,11 @@ pub trait IntelNorthbridgeDriver:
     /// ACPI name of the PCI root below `\_SB`, coreboot's northbridge
     /// `acpi_name()` for its domain.
     const ACPI_PCI_ROOT_NAME: &'static str;
+    /// The name of root bridge `index` of [`Self::pci_roots`].
+    fn acpi_pci_root_name(index: usize) -> &'static str {
+        assert!(index == 0, "one root bridge");
+        Self::ACPI_PCI_ROOT_NAME
+    }
     /// ACPI name of the integrated graphics device on that root.
     const ACPI_IGD_NAME: &'static str;
 
@@ -79,6 +84,11 @@ pub trait IntelNorthbridgeDriver:
     /// `_CRS`, `PDRC` and the payload's view of the root all come from the
     /// allocator's copy.
     fn pci_root(&self) -> Result<fstart_pci::PciRoot, fstart_pci::PciEcamError>;
+
+    /// All root bridges, [`Self::pci_root`] with the southbridge first.
+    fn pci_roots(&self) -> Result<alloc::vec::Vec<fstart_pci::PciRoot>, fstart_pci::PciEcamError> {
+        Ok(alloc::vec![self.pci_root()?])
+    }
 
     /// The user options the driver consumes (`fstart_options`): the
     /// configuration its knobs change, set before `pre_console_init` in

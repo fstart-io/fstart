@@ -901,11 +901,11 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
         ));
         let platform = fstart_acpi::platform::PlatformConfig::X86(x86);
         let (northbridge, southbridge) = (&self.northbridge, &self.southbridge);
-        // What the OS is told about the root bridge is what the allocator
+        // What the OS is told about the root bridges is what the allocator
         // was given.
-        let root = self.pci.as_ref().and_then(|pci| pci.roots().first());
-        let root = root.ok_or(ServiceError::NotInitialized)?;
-        let tables = crate::acpi::collect(northbridge, southbridge, root, board, &self.video_aml)
+        let roots = self.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
+        let roots = roots.roots();
+        let tables = crate::acpi::collect(northbridge, southbridge, roots, board, &self.video_aml)
             .map_err(|_| ServiceError::HardwareError)?;
         let store = &mut self.store;
         self.ctx.acpi = Some(
@@ -1058,13 +1058,17 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         let mut description =
             Description::new(self.e820(), Range::new(firmware_base, firmware_size as u64));
         description.console = self.console;
-        // The payload is told about the root bridge the allocator has.
-        let pci_root = self
-            .pci
-            .as_ref()
-            .and_then(|pci| pci.roots().first())
-            .map(|root| root.info());
-        description.pci_roots = pci_root.as_slice();
+        // The payload is told about the buses of all root bridges, which are in
+        // one segment.
+        let segment = (self.pci.iter())
+            .flat_map(|pci| pci.roots())
+            .map(|root| root.info())
+            .reduce(|all, root| fstart_pci::PciRootInfo {
+                bus_start: all.bus_start.min(root.bus_start),
+                bus_end: all.bus_end.max(root.bus_end),
+                ..all
+            });
+        description.pci_roots = segment.as_slice();
         description.framebuffer = self
             .pci_framebuffer
             .or_else(|| self.northbridge.framebuffer_info());

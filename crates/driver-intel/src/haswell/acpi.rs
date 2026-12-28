@@ -310,10 +310,10 @@ mod tests {
         static CONFIG: HaswellConfig = HaswellConfig::new(true);
         let nb = Haswell::new_from_config(&CONFIG).unwrap();
         let with_vtd =
-            crate::namespace::pci_root_resources::<Haswell>(&nb.pci_root_for(true).unwrap())
+            crate::namespace::pci_root_resources::<Haswell>(&[nb.pci_root_for(true).unwrap()])
                 .unwrap();
         let without_vtd =
-            crate::namespace::pci_root_resources::<Haswell>(&nb.pci_root_for(false).unwrap())
+            crate::namespace::pci_root_resources::<Haswell>(&[nb.pci_root_for(false).unwrap()])
                 .unwrap();
         let needle = 0xfed9_0000u32.to_le_bytes();
         assert!(with_vtd.windows(4).any(|w| w == needle));

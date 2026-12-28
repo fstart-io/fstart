@@ -613,8 +613,14 @@ const PCI_ENDPOINT_ROM: u16 = 0x30;
 const PCI_BRIDGE_ROM: u16 = 0x38;
 
 /// Functions of all the root bridges of one allocator: two SP3 sockets have
-/// about 160.
-const MAX_PCI_DEVICES: usize = 256;
+/// about 160, two Skylake-SP sockets 430, most of them the processors' own.
+/// The allocator lives on the stack and takes 350 bytes for each, so only
+/// platforms with the stack for it ask for the larger table.
+const MAX_PCI_DEVICES: usize = if cfg!(feature = "many-functions") {
+    512
+} else {
+    256
+};
 
 /// One root bridge: its buses in the ECAM and its allocation pools.
 #[derive(Clone, Copy)]
