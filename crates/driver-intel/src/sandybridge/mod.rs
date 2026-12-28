@@ -18,12 +18,17 @@ pub mod regs;
 
 use crate::BootPath;
 use fstart_arch::x86::cpu::intel::model_206ax;
+use fstart_core::mmio::{BarReg, MmioWindow};
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, E820State, MemoryDetector, build_pc_compatible_e820,
 };
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::{PciRootInfo, ecam};
-use regs::{CAPID0_A, DEVEN, DMI_LSTS, Dmibar, GGC, HostBridgeConfig, Mchbar, VC_RSTS};
+use regs::{
+    BIOS_RESET_CPL, CAPID0_A, DEVEN, DIDOR, DMI_LCAP, DMI_LCTL, DMI_LSTS, DPR, Dmibar, GGC,
+    HostBridgeConfig, INTRDIRCTL, LLTC, LOCK_BIT0, LOCK_BIT31, Mchbar, PCIEXBAR, PEGCTL, PVCCAP1,
+    SAPMCTL, SAPMTIMERS, SSKPD_HI, TPM_ACCESS, TXT_PUBLIC_10, VC_RCTL, VC_RSTS, VLW, VTD_POLICY,
+};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 pub use gma::{PanelPort, SandybridgeIgdConfig};
@@ -46,6 +51,39 @@ const IGD_IDS: [u16; 12] = [
 ];
 /// Raminit-done marker in SSKPD_HI (coreboot `northbridge_romstage_finalize`).
 const RAMINIT_DONE: u32 = 0xcafe;
+/// SMBIOS Type 16 single-bit ECC encoding.
+const SMBIOS_ECC_SINGLE_BIT: u8 = 0x05;
+const MSR_PLATFORM_ID: u32 = 0x17;
+const MSR_LT_UNLOCK_MEMORY: u32 = 0x2e6;
+const MSR_PKG_POWER_LIMIT: u32 = 0x610;
+const VTD_BAR_SIZE: u32 = 0x1000;
+const VTD_POLICY_REG: BarReg<u32, VTD_POLICY::Register> = BarReg::new(0xff0);
+const TXT_PUBLIC_BASE: usize = 0xfed3_0000;
+const TXT_PUBLIC_10_REG: BarReg<u32, TXT_PUBLIC_10::Register> = BarReg::new(0x10);
+const TPM_LOCALITY0_BASE: usize = 0xfed4_0000;
+const TPM_ACCESS_REG: BarReg<u8, TPM_ACCESS::Register> = BarReg::new(0x00);
+
+/// CPU / system-agent silicon generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Generation {
+    SandyBridge,
+    IvyBridge,
+}
+
+/// Platform form factor from the host bridge Device ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlatformType {
+    Desktop,
+    Mobile,
+}
+
+/// Decoded host-bridge memory map boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MemoryMap {
+    usable: u32,
+    reserved_top: u64,
+    touud: u64,
+}
 
 /// PEG ports and other root functions the board leaves on (devicetree).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,13 +200,33 @@ impl IntelSandybridge {
         model_206ax::cpuid_signature()
     }
 
+    pub(super) fn stepping(&self) -> u32 {
+        self.cpuid() & 0xf
+    }
+
+    pub(super) fn generation(&self) -> Generation {
+        if self.host().device_id.get() & 0x50 == 0 {
+            Generation::SandyBridge
+        } else {
+            Generation::IvyBridge
+        }
+    }
+
     fn is_sandy(&self) -> bool {
-        self.host().device_id.get() & 0x50 == 0
+        self.generation() == Generation::SandyBridge
     }
 
     /// coreboot `get_platform_type()`.
+    fn platform_type(&self) -> PlatformType {
+        if self.host().device_id.get() & 0xc == 0x4 {
+            PlatformType::Mobile
+        } else {
+            PlatformType::Desktop
+        }
+    }
+
     fn mobile(&self) -> bool {
-        self.host().device_id.get() & 0xc == 0x4
+        self.platform_type() == PlatformType::Mobile
     }
 
     fn mchbar_enabled(&self) -> bool {
@@ -176,7 +234,7 @@ impl IntelSandybridge {
     }
 
     fn raminit_done(&self) -> bool {
-        self.mchbar_enabled() && self.mch().sskpd_hi.get() & 0xffff == RAMINIT_DONE
+        self.mchbar_enabled() && self.mch().sskpd_hi.read(SSKPD_HI::RAMINIT_MARKER) == RAMINIT_DONE
     }
 
     /// coreboot `bootblock_early_northbridge_init`.
@@ -184,17 +242,17 @@ impl IntelSandybridge {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let length = match self.config.ecam_buses {
-                256 => 0,
-                128 => 1,
-                _ => 2,
+                256 => PCIEXBAR::LENGTH::B256,
+                128 => PCIEXBAR::LENGTH::B128,
+                _ => PCIEXBAR::LENGTH::B64,
             };
-            let pciexbar = regs::PCIEXBAR::ADDRESS.val((self.config.ecam_base >> 26) as u32)
-                + regs::PCIEXBAR::LENGTH.val(length)
-                + regs::PCIEXBAR::ENABLE::SET;
+            let pciexbar = PCIEXBAR::ADDRESS.val((self.config.ecam_base >> 26) as u32)
+                + length
+                + PCIEXBAR::ENABLE::SET;
             // SAFETY: the only legacy config cycles, needed to enable ECAM.
             unsafe {
-                fstart_pci::cf8::write32(0, 0, 0, 0x64, 0);
-                fstart_pci::cf8::write32(0, 0, 0, 0x60, pciexbar.value);
+                fstart_pci::cf8::write32(0, 0, 0, regs::PCIEXBAR_HI_OFFSET, 0);
+                fstart_pci::cf8::write32(0, 0, 0, regs::PCIEXBAR_LO_OFFSET, pciexbar.value);
             }
         }
         ecam::init(self.config.ecam_base as usize);
@@ -206,45 +264,49 @@ impl IntelSandybridge {
             return;
         }
         let mch = self.mch();
-        mch.gfxvtbar_hi.set((GFXVT_BASE >> 32) as u32);
-        mch.gfxvtbar.set(GFXVT_BASE as u32 | 1);
-        mch.vtvc0bar_hi.set((VTVC0_BASE >> 32) as u32);
-        mch.vtvc0bar.set(VTVC0_BASE as u32 | 1);
-        let policy = |base: u64, value: u32| {
-            // SAFETY: the VT-d units were just mapped at their fixed BARs.
-            unsafe { fstart_core::mmio::write32((base + 0xff0) as *mut u32, value) };
-        };
+        HostBridgeConfig::enable_bar64(&mch.gfxvtbar, &mch.gfxvtbar_hi, GFXVT_BASE);
+        HostBridgeConfig::enable_bar64(&mch.vtvc0bar, &mch.vtvc0bar_hi, VTVC0_BASE);
+        // SAFETY: the VT-d units were just mapped at their fixed BARs.
+        let gfxvt = unsafe { MmioWindow::new(GFXVT_BASE as usize, VTD_BAR_SIZE) };
+        let vtvc0 = unsafe { MmioWindow::new(VTVC0_BASE as usize, VTD_BAR_SIZE) };
         // Lock the remapping policies.
-        policy(GFXVT_BASE, 0x8000_0000);
+        gfxvt.reg(VTD_POLICY_REG).write(VTD_POLICY::LOCK::SET);
         if self.config.hda_enabled {
-            policy(VTVC0_BASE, 0x2000_0000);
-            policy(VTVC0_BASE, 0xa000_0000);
+            vtvc0
+                .reg(VTD_POLICY_REG)
+                .write(VTD_POLICY::HDA_ISOLATE::SET);
+            vtvc0
+                .reg(VTD_POLICY_REG)
+                .write(VTD_POLICY::HDA_ISOLATE::SET + VTD_POLICY::LOCK::SET);
         } else {
-            policy(VTVC0_BASE, 0x8000_0000);
+            vtvc0.reg(VTD_POLICY_REG).write(VTD_POLICY::LOCK::SET);
         }
     }
 
     /// coreboot `sandybridge_setup_graphics`.
     fn setup_graphics(&self) {
         let igd = ecam::EcamDevice::new(0, 2, 0);
-        if !IGD_IDS.contains(&igd.read16(2)) {
+        if !IGD_IDS.contains(&igd.read16(fstart_pci::PCI_DEVICE_ID)) {
             fstart_log::info!("sandybridge: graphics not supported by this CPU");
             return;
         }
         let hb = self.host();
         hb.ggc.modify(
-            GGC::GMS.val(u16::from(self.gms_index()) + 1) + GGC::GGMS.val(2) + GGC::IVD::CLEAR,
+            GGC::GMS.val(u16::from(self.gms_index()) + 1) + GGC::GGMS::Mb2 + GGC::IVD::CLEAR,
         );
         // 256 MiB aperture (MSAC).
-        igd.and8_or8(0x62, !0x06, 0x02);
+        igd.and8_or8(gma::IGD_MSAC, !0x06, 0x02);
         let mch = self.mch();
         // Erratum workarounds and SA clock gating.
-        mch.sapmctl.set(mch.sapmctl.get() | 1 << 9 | 1 << 10 | 1);
+        mch.sapmctl.modify(
+            SAPMCTL::ERRATA_9::SET + SAPMCTL::ERRATA_10::SET + SAPMCTL::SA_CLOCK_GATING::SET,
+        );
         // GPU RC6 workaround for sighting 366252.
-        mch.sskpd_hi.set(mch.sskpd_hi.get() | 1 << 31);
+        mch.sskpd_hi.modify(SSKPD_HI::RC6_WORKAROUND::SET);
         // Virtual legacy wire.
-        mch.vlw.set(mch.vlw.get() & !1);
-        mch.intrdirctl.set(mch.intrdirctl.get() | 1 << 4 | 1 << 5);
+        mch.vlw.modify(VLW::DISABLE::CLEAR);
+        mch.intrdirctl
+            .modify(INTRDIRCTL::IGD_BIT4::SET + INTRDIRCTL::IGD_BIT5::SET);
     }
 
     /// coreboot `start_peg_link_training`: Ivy Bridge PEG offset calibration.
@@ -273,25 +335,24 @@ impl IntelSandybridge {
         // (4 = mobile, 1 = desktop).
         if hb.capid0_a.is_set(CAPID0_A::DIDOE) {
             // SAFETY: model 206AX/306AX implements IA32_PLATFORM_ID (0x17).
-            let platform_id = unsafe { fstart_arch::x86::msr::rdmsr(0x17) };
+            let platform_id = unsafe { fstart_arch::x86::msr::rdmsr(MSR_PLATFORM_ID) };
             let override_bit = match (platform_id >> 50) & 7 {
                 4 => 1u8,
                 1 => 0u8,
                 _ => u8::from(self.mobile()),
             };
-            let didor = hb.didor.get() & !7;
-            hb.didor.set(didor | override_bit);
+            hb.didor.modify(DIDOR::OVERRIDE.val(override_bit));
         }
         fstart_log::info!(
             "sandybridge: {} system",
-            if self.mobile() { "mobile" } else { "desktop" }
+            match self.platform_type() {
+                PlatformType::Mobile => "mobile",
+                PlatformType::Desktop => "desktop",
+            }
         );
-        hb.epbar.set(self.config.epbar as u32 | 1);
-        hb.epbar_hi.set(0);
-        hb.mchbar.set(self.config.mchbar as u32 | 1);
-        hb.mchbar_hi.set(0);
-        hb.dmibar.set(self.config.dmibar as u32 | 1);
-        hb.dmibar_hi.set(0);
+        HostBridgeConfig::enable_bar64(&hb.epbar, &hb.epbar_hi, self.config.epbar);
+        HostBridgeConfig::enable_bar64(&hb.mchbar, &hb.mchbar_hi, self.config.mchbar);
+        HostBridgeConfig::enable_bar64(&hb.dmibar, &hb.dmibar_hi, self.config.dmibar);
         // C0000-FFFFF reads and writes go to RAM.
         hb.pam[0].set(0x30);
         for pam in &hb.pam[1..] {
@@ -450,13 +511,14 @@ impl IntelSandybridge {
             return Ok(());
         }
         // SAFETY: fixed TXT public and TPM locality-zero MMIO, read only.
-        let txt = unsafe { fstart_core::mmio::read32(0xfed3_0010 as *const u32) };
-        if txt & 1 == 0 {
+        let txt = unsafe { MmioWindow::new(TXT_PUBLIC_BASE, 0x100) };
+        if !txt.reg(TXT_PUBLIC_10_REG).is_set(TXT_PUBLIC_10::BIT0) {
             return Ok(());
         }
         // SAFETY: as above.
-        let cleared = fstart_arch::x86::wait_us(1_000_000, || unsafe {
-            fstart_core::mmio::read8(0xfed4_0000 as *const u8) & (1 << 7) != 0
+        let tpm = unsafe { MmioWindow::new(TPM_LOCALITY0_BASE, 0x100) };
+        let cleared = fstart_arch::x86::wait_us(1_000_000, || {
+            tpm.reg(TPM_ACCESS_REG).is_set(TPM_ACCESS::VALID)
         });
         if cleared {
             Ok(())
@@ -470,25 +532,24 @@ impl IntelSandybridge {
         fstart_arch::x86::boot::system_reset(true)
     }
 
-    /// The memory map from the host bridge (coreboot `mc_read_resources`):
-    /// (top of usable low DRAM, TOLUD-equivalent reserved top, TOUUD).
-    fn memory_map(&self) -> Result<(u32, u64, u64), ServiceError> {
+    /// The memory map from the host bridge (coreboot `mc_read_resources`).
+    fn memory_map(&self) -> Result<MemoryMap, ServiceError> {
         let hb = self.host();
-        let touud = (u64::from(hb.touud_hi.get()) << 32) | u64::from(hb.touud.get() & 0xfff0_0000);
-        let tolud = hb.tolud.get() & 0xfff0_0000;
-        let tom = (u64::from(hb.tom_hi.get()) << 32) | u64::from(hb.tom.get() & 0xfff0_0000);
-        let me_base = (u64::from(hb.meseg_base_hi.get()) << 32)
-            | u64::from(hb.meseg_base.get() & 0xfff0_0000);
-        let tseg = hb.tsegmb.get() & 0xfff0_0000;
-        let dpr = hb.dpr.get();
-        decode_memory_map(tolud, tseg, dpr, tom, touud, me_base)
+        decode_memory_map(
+            hb.tolud_addr(),
+            hb.tseg_base(),
+            hb.dpr.extract(),
+            hb.tom_addr(),
+            hb.touud_addr(),
+            hb.meseg_base_addr(),
+        )
     }
 
     fn tseg(&self) -> Option<(u64, u32)> {
         if !self.dram_ready {
             return None;
         }
-        let base = self.host().tsegmb.get() & 0xfff0_0000;
+        let base = self.host().tseg_base();
         (base != 0).then_some((u64::from(base), self.config.tseg_mib << 20))
     }
 
@@ -496,11 +557,11 @@ impl IntelSandybridge {
     fn northbridge_dmi_init(&self) {
         let d = self.dmi();
         let sandy = self.is_sandy();
-        let stepping = self.cpuid() & 0xf;
+        let stepping = self.stepping();
         if sandy {
             d.cir_250.set((d.cir_250.get() & !(7 << 20)) | 2 << 20);
         }
-        d.lltc.set(d.lltc.get() | 1 << 29);
+        d.lltc.modify(LLTC::ENABLE::SET);
         if sandy && stepping == 3 {
             d.cir_bc8
                 .set((d.cir_bc8.get() & !(0xfff << 7)) | 0x7d3 << 7);
@@ -519,7 +580,7 @@ impl IntelSandybridge {
         if sandy {
             d.cir_d04.set(d.cir_d04.get() | 1 << 4);
         }
-        d.lctl.set(d.lctl.get() | 3);
+        d.lctl.modify(DMI_LCTL::ASPM::L0sAndL1);
     }
 
     /// coreboot `disable_peg`.
@@ -549,17 +610,15 @@ impl IntelSandybridge {
         hb.deven.set(deven.get());
         let pegctl = &self.mch().pegctl;
         // Never clock-gate all PEG on IVB A0.
-        let ivb_a0 = !self.is_sandy() && (self.cpuid() & 0xf) == 0;
-        if deven.read(DEVEN::PEG60) == 0
-            && deven.read(DEVEN::PEG10) == 0
-            && deven.read(DEVEN::PEG11) == 0
-            && deven.read(DEVEN::PEG12) == 0
-            && !ivb_a0
-        {
+        let ivb_a0 = !self.is_sandy() && self.stepping() == 0;
+        let any_peg = deven.any_matching_bits_set(
+            DEVEN::PEG60::SET + DEVEN::PEG10::SET + DEVEN::PEG11::SET + DEVEN::PEG12::SET,
+        );
+        if !any_peg && !ivb_a0 {
             // Clock gate all PEG controllers.
-            pegctl.set(pegctl.get() | 1);
+            pegctl.modify(PEGCTL::CLOCK_GATE_ALL::SET);
         } else {
-            pegctl.set(pegctl.get() & !1);
+            pegctl.modify(PEGCTL::CLOCK_GATE_ALL::CLEAR);
         }
     }
 
@@ -567,25 +626,26 @@ impl IntelSandybridge {
     fn northbridge_init(&self) {
         self.northbridge_dmi_init();
         let mch = self.mch();
-        let mut bridge_type = mch.sapmtimers.get() & !0xff;
-        if self.is_sandy() {
-            bridge_type |= 0x20;
-        } else {
-            // Power-aware interrupt routing, fixed priority.
-            mch.intrdirctl.set((mch.intrdirctl.get() & !0xf) | 0x4);
-            bridge_type |= 0x30;
-        }
-        mch.sapmtimers.set(bridge_type);
+        let bridge_type = match self.generation() {
+            Generation::SandyBridge => 0x20,
+            Generation::IvyBridge => {
+                // Power-aware interrupt routing, fixed priority.
+                mch.intrdirctl.modify(INTRDIRCTL::MODE::FixedPriority);
+                0x30
+            }
+        };
+        mch.sapmtimers
+            .modify(SAPMTIMERS::BRIDGE_TYPE.val(bridge_type));
         // Before BIOS_RESET_CPL.
         self.disable_unused_devices();
-        mch.bios_reset_cpl.set(mch.bios_reset_cpl.get() | 1);
+        mch.bios_reset_cpl.modify(BIOS_RESET_CPL::RST_CPL::SET);
         fstart_log::info!("sandybridge: set BIOS_RESET_CPL");
         // Turbo power limits 1 ms after reset complete.
         fstart_arch::udelay(1000);
         model_206ax::set_power_limits(&self.config.cpu, 28);
         if model_206ax::config_tdp_levels() != 0 {
             // SAFETY: model 206AX/306AX implements MSR_PKG_POWER_LIMIT.
-            let limit = unsafe { fstart_arch::x86::msr::rdmsr(0x610) };
+            let limit = unsafe { fstart_arch::x86::msr::rdmsr(MSR_PKG_POWER_LIMIT) };
             mch.pkg_power_limit_lo.set(limit as u32);
             mch.pkg_power_limit_hi.set((limit >> 32) as u32);
         }
@@ -601,28 +661,31 @@ impl IntelSandybridge {
         let capid = self.host().capid0_a.extract();
         let slots = 1 + u32::from(!capid.is_set(CAPID0_A::DDPCD));
         let channels = 1 + u32::from(!capid.is_set(CAPID0_A::PDCD));
-        let per_channel = match capid.read(CAPID0_A::DDRSZ) {
-            1 => 8192,
-            2 => 2048,
-            3 => 512,
+        let per_channel = match capid.read_as_enum(CAPID0_A::DDRSZ) {
+            Some(CAPID0_A::DDRSZ::Value::Gb8) => 8192,
+            Some(CAPID0_A::DDRSZ::Value::Gb2) => 2048,
+            Some(CAPID0_A::DDRSZ::Value::Mb512) => 512,
             _ => 16384,
         } / 2
             * slots;
         let mut info = MemoryInfo::new(channels * per_channel);
         if !capid.is_set(CAPID0_A::ECCDIS) && init.c.ecc_enabled {
-            info.ecc = 0x05; // single-bit ECC
+            info.ecc = SMBIOS_ECC_SINGLE_BIT;
         }
         let mts = (2 * (1000 << 8) / init.c.t_ck.max(1)) as u16;
-        for ch in 0..raminit::NUM_CHANNELS {
-            for slot in 0..raminit::NUM_SLOTS {
-                let spd = &spds[2 * ch + slot];
+        for (ch, (ch_spds, ch_dimms)) in spds
+            .as_chunks::<{ raminit::NUM_SLOTS }>()
+            .0
+            .iter()
+            .zip(init.c.dimms.iter())
+            .enumerate()
+        {
+            for (slot, (spd, dimm_facts)) in ch_spds.iter().zip(ch_dimms.iter()).enumerate() {
                 let device = match ddr3::decode_dimm(spd) {
-                    Ok(dimm) if init.c.dimms[ch][slot].size_mb != 0 => {
+                    Ok(dimm) if dimm_facts.size_mb != 0 => {
                         ddr3::memory_device(&dimm, spd, ch as u8, slot as u8, mts)
                     }
-                    _ if init.c.dimms[ch][slot].size_mb != 0 => {
-                        MemoryDevice::unknown(ch as u8, slot as u8)
-                    }
+                    _ if dimm_facts.size_mb != 0 => MemoryDevice::unknown(ch as u8, slot as u8),
                     _ => MemoryDevice::empty(ch as u8, slot as u8),
                 };
                 info.push(device);
@@ -759,7 +822,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
             .dram_ready
             .then(|| self.memory_map().ok())
             .flatten()
-            .map_or(1 << 32, |(_, _, touud)| touud);
+            .map_or(1 << 32, |map| map.touud);
         let above_4g = Some((
             touud.max(1 << 32),
             1 << fstart_arch::x86::physical_address_bits(),
@@ -872,13 +935,13 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
             return Ok(());
         }
         let mch = self.mch();
-        mch.sapmctl.set(mch.sapmctl.get() | 1);
+        mch.sapmctl.modify(SAPMCTL::SA_CLOCK_GATING::SET);
         // Wait for the ME to size its UMA.
         crate::bd82x6x::me::Me::new().early_init();
         self.wait_txt_clear()?;
         // IA32_LT_UNLOCK_MEMORY (0x2e6); lock is MSR_LT_LOCK_MEMORY (0x2e7).
         // SAFETY: model 206AX/306AX implements MSR 0x2e6.
-        unsafe { fstart_arch::x86::msr::wrmsr(0x2e6, 0) };
+        unsafe { fstart_arch::x86::msr::wrmsr(MSR_LT_UNLOCK_MEMORY, 0) };
         let lpc = ecam::EcamDevice::new(0, 0x1f, 0);
         if lpc.read16(0xa2) & 0xa0 == 0x20
             && mch.sskpd.get() != 0
@@ -895,12 +958,15 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
             d.cir_bc0.set(d.cir_bc0.get() & !(0x7 << 6));
         }
         // Write-once: 5 GT/s, L0s 128-256 ns, L1 2-4 us.
-        d.lcap
-            .set((d.lcap.get() & !0x3f00f) | 2 | 2 << 12 | 2 << 15);
+        d.lcap.modify(
+            DMI_LCAP::MAX_SPEED::Gen2 + DMI_LCAP::L0S_LAT::Ns128To256 + DMI_LCAP::L1_LAT::Us2To4,
+        );
         for _ in 0..2 {
-            d.lctl.set(d.lctl.get() | 1 << 5);
-            while d.lsts.is_set(DMI_LSTS::TRAINING) {
-                core::hint::spin_loop();
+            d.lctl.modify(DMI_LCTL::RETRAIN::SET);
+            let done = fstart_arch::x86::wait_us(100_000, || !d.lsts.is_set(DMI_LSTS::TRAINING));
+            if !done {
+                fstart_log::error!("sandybridge: DMI link training timeout");
+                return Err(ServiceError::Timeout);
             }
         }
         let lsts = d.lsts.extract();
@@ -910,20 +976,24 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
             u32::from(lsts.read(DMI_LSTS::SPEED)) * 2500
         );
         // VC0: TC0/3/4; VC1: TC1/5; VCp: TC2/6; VCm: TC7.
-        d.vc0rctl.set(1 << 31 | 0x0c << 1 | 1);
-        d.vc1rctl.set(1 << 31 | 1 << 24 | 0x11 << 1);
-        d.vcprctl.set(1 << 31 | 2 << 24 | 0x22 << 1);
-        d.vcmrctl.set(1 << 31 | 7 << 24 | 0x40 << 1);
+        for (vc, (id, tc_map)) in
+            d.vc.iter()
+                .zip([(0, 0x19), (1, 0x22), (2, 0x44), (7, 0x80)])
+        {
+            vc.rctl
+                .write(VC_RCTL::ENABLE::SET + VC_RCTL::VC_ID.val(id) + VC_RCTL::TC_MAP.val(tc_map));
+        }
         // Extended VC count: VC1 is active.
-        d.pvccap1.set(d.pvccap1.get() | 1);
+        d.pvccap1.modify(PVCCAP1::VC1_ACTIVE::SET);
         Ok(())
     }
 
     fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
         let d = self.dmi();
-        for status in [&d.vc0rsts, &d.vc1rsts, &d.vcprsts, &d.vcmrsts] {
-            let done =
-                fstart_arch::x86::wait_us(100_000, || !status.is_set(VC_RSTS::NEGOTIATION_PENDING));
+        for vc in &d.vc {
+            let done = fstart_arch::x86::wait_us(100_000, || {
+                !vc.rsts.is_set(VC_RSTS::NEGOTIATION_PENDING)
+            });
             if !done {
                 fstart_log::error!("sandybridge: DMI VC negotiation timeout");
                 return Err(ServiceError::Timeout);
@@ -934,8 +1004,9 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
 
     fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         // coreboot `northbridge_romstage_finalize`.
-        let sskpd_hi = &self.mch().sskpd_hi;
-        sskpd_hi.set((sskpd_hi.get() & !0xffff) | RAMINIT_DONE);
+        self.mch()
+            .sskpd_hi
+            .modify(SSKPD_HI::RAMINIT_MARKER.val(RAMINIT_DONE));
         Ok(())
     }
 
@@ -974,7 +1045,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
     fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.memory_map()?;
         self.dram_ready = true;
-        self.igd_func0_init(false);
+        self.igd_func0_init();
         Ok(())
     }
 
@@ -995,7 +1066,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         self.memory_map()?;
         self.dram_ready = true;
         // coreboot runs gma_func0_init on resume, without the modeset.
-        self.igd_func0_init(true);
+        self.igd_func0_init();
         self.igd_restore_opregion(opregion);
         Ok(())
     }
@@ -1005,8 +1076,9 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         let hb = self.host();
         hb.ggc.modify(GGC::LOCK::SET);
         // 16-bit lock write to PAVPC.
-        ecam::EcamDevice::new(0, 0, 0).or16(0x58, 1 << 2);
-        hb.dpr.set(hb.dpr.get() | 1);
+        ecam::EcamDevice::new(0, 0, 0)
+            .or16(regs::PAVPC_OFFSET, regs::PAVPC::LOCK::SET.value as u16);
+        hb.dpr.modify(DPR::LOCK::SET);
         hb.meseg_mask.modify(regs::MESEG_MASK::LOCK::SET);
         for reg in [
             &hb.remapbase,
@@ -1021,13 +1093,13 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
             reg.set(reg.get() | 1);
         }
         let mch = self.mch();
-        mch.pavp_msg.set(mch.pavp_msg.get() | 1);
-        mch.sapmctl.set(mch.sapmctl.get() | 1 << 31);
-        mch.umagfxctl.set(mch.umagfxctl.get() | 1);
-        mch.vtdtrklck.set(mch.vtdtrklck.get() | 1);
-        mch.reqlim.set(mch.reqlim.get() | 1 << 31);
-        mch.dmivclim.set(mch.dmivclim.get() | 1 << 31);
-        mch.crdtlck.set(mch.crdtlck.get() | 1);
+        mch.pavp_msg.modify(LOCK_BIT0::LOCK::SET);
+        mch.sapmctl.modify(SAPMCTL::LOCK::SET);
+        mch.umagfxctl.modify(LOCK_BIT0::LOCK::SET);
+        mch.vtdtrklck.modify(LOCK_BIT0::LOCK::SET);
+        mch.reqlim.modify(LOCK_BIT31::LOCK::SET);
+        mch.dmivclim.modify(LOCK_BIT31::LOCK::SET);
+        mch.crdtlck.modify(LOCK_BIT0::LOCK::SET);
         // Memory controller lockdown.
         mch.mc_lock.set(0x8f);
         // Read and write back.
@@ -1089,24 +1161,23 @@ impl fstart_core::services::MemoryInit for IntelSandybridge {
     }
 }
 
-/// Decode host bridge memory-map registers into `(usable, reserved_top, touud)`.
+/// Decode host bridge memory-map registers into [`MemoryMap`].
 fn decode_memory_map(
     tolud: u32,
     tseg: u32,
-    dpr: u32,
+    dpr: tock_registers::LocalRegisterCopy<u32, DPR::Register>,
     tom: u64,
     touud: u64,
     me_base: u64,
-) -> Result<(u32, u64, u64), ServiceError> {
+) -> Result<MemoryMap, ServiceError> {
     let reserved_top = if me_base == u64::from(tolud) {
         // The ME UMA sits between TOLUD and TOM (capped at 4 GiB for low space).
         tom.min(0x1_0000_0000)
     } else {
         u64::from(tolud)
     };
-    // DMA protected range below TSEG (TXT): DPR bit 2 EPM, size [11:4] MiB.
-    let dpr_bytes = if dpr & (1 << 2) != 0 {
-        ((dpr >> 4) & 0xff) << 20
+    let dpr_bytes = if dpr.is_set(DPR::EPM) {
+        dpr.read(DPR::SIZE) << 20
     } else {
         0
     };
@@ -1116,7 +1187,11 @@ fn decode_memory_map(
     if usable <= 0x10_0000 || u64::from(tolud) > tom || tseg > tolud {
         return Err(ServiceError::HardwareError);
     }
-    Ok((usable, reserved_top, touud))
+    Ok(MemoryMap {
+        usable,
+        reserved_top,
+        touud,
+    })
 }
 
 /// The PC-compatible map, with Sandy Bridge's sighting pages reserved
@@ -1154,11 +1229,11 @@ impl MemoryDetector for IntelSandybridge {
         if !self.dram_ready {
             return Err(ServiceError::NotInitialized);
         }
-        let (usable, reserved_top, touud) = self.memory_map()?;
+        let map = self.memory_map()?;
         let count = build_sandybridge_e820(
-            usable,
-            reserved_top,
-            touud,
+            map.usable,
+            map.reserved_top,
+            map.touud,
             self.total_ram_bytes()?,
             self.is_sandy(),
             entries,
@@ -1177,8 +1252,7 @@ impl MemoryDetector for IntelSandybridge {
         if !self.dram_ready {
             return Err(ServiceError::NotInitialized);
         }
-        let hb = self.host();
-        Ok((u64::from(hb.tom_hi.get()) << 32) | u64::from(hb.tom.get() & 0xfff0_0000))
+        Ok(self.host().tom_addr())
     }
 }
 
@@ -1236,23 +1310,23 @@ mod tests {
 
     #[test]
     fn memory_map_preserves_4gib_me_uma_and_rejects_dpr_underflow() {
-        let (usable, reserved_top, touud) = decode_memory_map(
+        let map = decode_memory_map(
             0xfe00_0000,
             0xfd00_0000,
-            0,
+            tock_registers::LocalRegisterCopy::new(0),
             0x1_0000_0000,
             0x1_0000_0000,
             0xfe00_0000,
         )
         .unwrap();
-        assert_eq!(usable, 0xfd00_0000);
-        assert_eq!(reserved_top, 0x1_0000_0000);
+        assert_eq!(map.usable, 0xfd00_0000);
+        assert_eq!(map.reserved_top, 0x1_0000_0000);
 
         let mut entries = [E820Entry::zeroed(); 16];
         let count = build_sandybridge_e820(
-            usable,
-            reserved_top,
-            touud,
+            map.usable,
+            map.reserved_top,
+            map.touud,
             0x1_0000_0000,
             false,
             &mut entries,
@@ -1269,11 +1343,13 @@ mod tests {
         );
 
         // DPR larger than TSEG must fail rather than underflow.
+        let bad_dpr =
+            tock_registers::LocalRegisterCopy::new((DPR::SIZE.val(0x20) + DPR::EPM::SET).value);
         assert!(
             decode_memory_map(
                 0x0200_0000,
                 0x0100_0000,
-                (0x20 << 4) | (1 << 2),
+                bad_dpr,
                 0x0200_0000,
                 0x0200_0000,
                 0,
