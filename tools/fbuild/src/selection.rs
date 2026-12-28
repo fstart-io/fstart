@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -366,9 +367,11 @@ fn shared_linker_script(root: &Path, script: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{key}.ld"));
     if fs::read_to_string(&path).ok().as_deref() != Some(script) {
-        let tmp = dir.join(format!("{key}.{}.tmp", std::process::id()));
-        fs::write(&tmp, script).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        // Boards built side by side may write the same script.
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        tmp.write_all(script.as_bytes())
+            .map_err(|e| e.to_string())?;
+        tmp.persist(&path).map_err(|e| e.to_string())?;
     }
     Ok(path)
 }

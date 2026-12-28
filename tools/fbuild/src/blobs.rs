@@ -64,12 +64,22 @@ pub(crate) fn from_donor(
     }
     // Extract next to it, then publish: a failed extraction leaves no
     // directory a later build would take as complete.
-    let partial = dir.with_extension("partial");
-    let _ = fs::remove_dir_all(&partial);
-    extract_from(source, rom, &image, &partial, false)?;
-    let _ = fs::remove_dir_all(&dir);
-    fs::rename(&partial, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir)
+    let parent = dir.parent().ok_or("the blob directory has no parent")?;
+    let error = |e: std::io::Error| format!("{}: {e}", dir.display());
+    fs::create_dir_all(parent).map_err(error)?;
+    let partial = tempfile::tempdir_in(parent).map_err(error)?;
+    let files = partial.path().join("files");
+    extract_from(source, rom, &image, &files, false)?;
+    // A rename replaces no directory with files in it: the first build of the
+    // board to get here wins, and the others use what it published.
+    match fs::rename(&files, &dir) {
+        Err(_) if dir.join(RECEIPT).is_file() => Ok(dir),
+        Err(e) if dir.exists() => Err(format!(
+            "{}: {e}; it has no {RECEIPT}, remove it",
+            dir.display()
+        )),
+        renamed => renamed.map_err(error).map(|()| dir.clone()),
+    }
 }
 
 /// The donor file `rom`, read once and no further than a donor may be

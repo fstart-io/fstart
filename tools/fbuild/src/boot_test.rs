@@ -155,6 +155,13 @@ impl Runner {
     }
 
     fn boot(&self, root: &Path, board: &BoardManifest, test: &BootTest, log: &Path) -> Verdict {
+        // What this boot writes to, by the log: the copies are as large as the
+        // images. The log joins the others once the boot is over.
+        let scratch = match tempfile::tempdir_in(&self.logs) {
+            Ok(scratch) => scratch,
+            Err(e) => return Verdict::Fail(format!("{}: {e}", self.logs.display())),
+        };
+        let test_flash = scratch.path().join("test.flash");
         let mut assemble = AssembleArgs::default();
         let mut supplied = BTreeMap::new();
         let mut disk = None;
@@ -201,23 +208,30 @@ impl Runner {
             Err(e) => return Verdict::Fail(format!("build: {e}")),
         };
         let mut image = built.image;
-        let mut temp_flash: Option<PathBuf> = None;
+        // QEMU's media are made next to the artifact they hold.
+        for (index, path) in image.artifacts.values_mut().enumerate() {
+            let dir = scratch.path().join(index.to_string());
+            let copy = dir.join(path.file_name().unwrap_or_default());
+            if let Err(e) = fs::create_dir(&dir).and_then(|()| fs::copy(&*path, &copy)) {
+                return Verdict::Fail(format!("copy {}: {e}", path.display()));
+            }
+            *path = copy;
+        }
         let uses_pflash = built
             .recipe
             .media
             .iter()
             .any(|m| matches!(m, fstart_image_build::run::RunMedia::Pflash { .. }));
-        if !test.damage.is_empty() || uses_pflash {
-            match prepare_test_flash(&resolved.plan, &mut image, test, log) {
-                Ok(path) => temp_flash = path,
-                Err(e) => return Verdict::Fail(e),
-            }
+        if (!test.damage.is_empty() || uses_pflash)
+            && let Err(e) = prepare_test_flash(&resolved.plan, &mut image, test, &test_flash)
+        {
+            return Verdict::Fail(e);
         }
         // The guest may write its disk: boot a copy, so tests stay
         // independent and read-only assets (a Nix store path) work.
         let disk = match disk {
             Some(source) => {
-                let copy = log.with_extension("disk");
+                let copy = scratch.path().join("disk");
                 let copied = fs::copy(&source, &copy)
                     .and_then(|_| fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)));
                 if let Err(e) = copied {
@@ -232,8 +246,6 @@ impl Runner {
                         .arg("::/EFI/UpdateCapsule/UPDATE.CAP")
                         .status();
                     if !matches!(result, Ok(status) if status.success()) {
-                        cleanup_temp_flash(temp_flash.as_deref());
-                        let _ = fs::remove_file(copy);
                         return Verdict::Fail(format!("stage capsule: {result:?}"));
                     }
                 }
@@ -242,7 +254,7 @@ impl Runner {
             None => None,
         };
         let swtpm = match &test.measured {
-            Some(measured) => match crate::swtpm::Swtpm::start(&measured.tpm) {
+            Some(measured) => match crate::swtpm::Swtpm::start(&measured.tpm, Some(log)) {
                 Ok(swtpm) => Some(swtpm),
                 Err(e) => return Verdict::Fail(format!("swtpm: {e}")),
             },
@@ -256,31 +268,30 @@ impl Runner {
             ..Default::default()
         };
         let command = crate::qemu::command(&built.recipe, &image, &built.external, &launch);
+        let output;
         let outcome = match command {
             Ok(command) => {
                 let program = command.get_program().to_os_string();
                 let deadline = test.timeout.map_or(self.boot_timeout, Duration::from_secs);
-                supervise(command, log, deadline, Some((&test.expect, self.quiet)))
-                    .map_err(|e| crate::qemu::launch_error(&program, &e))
+                let live = scratch.path().join("log");
+                let outcome = supervise(command, &live, deadline, Some((&test.expect, self.quiet)))
+                    .map_err(|e| crate::qemu::launch_error(&program, &e));
+                output = fs::read(&live).unwrap_or_default();
+                let kept = fs::rename(&live, log);
+                outcome.and_then(|outcome| {
+                    kept.map_err(|e| format!("keep {}: {e}", log.display()))
+                        .map(|()| outcome)
+                })
             }
-            Err(e) => {
-                cleanup_temp_flash(temp_flash.as_deref());
-                return Verdict::Fail(e);
-            }
+            Err(e) => return Verdict::Fail(e),
         };
-        if let Some(swtpm) = swtpm {
-            swtpm.keep_logs(log);
-        }
-        if disk.is_some() {
-            let _ = fs::remove_file(log.with_extension("disk"));
-        }
+        drop(swtpm);
         let confirmed = if let Some(update) = update {
-            let flash = log.with_extension("pflash");
+            let flash = test_flash.with_extension("pflash");
             fs::read(&flash)
                 .map_err(|e| format!("read {}: {e}", flash.display()))
                 .and_then(|bytes| {
-                    let before =
-                        fs::read(log.with_extension("flash")).map_err(|e| e.to_string())?;
+                    let before = fs::read(&test_flash).map_err(|e| e.to_string())?;
                     fstart_image_build::boot_test::check_update(
                         update,
                         &resolved.plan,
@@ -291,12 +302,10 @@ impl Runner {
         } else {
             Ok(())
         };
-        cleanup_temp_flash(temp_flash.as_deref());
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => return Verdict::Fail(format!("run: {e}")),
         };
-        let output = fs::read(log).unwrap_or_default();
         match judge(test, &outcome, &String::from_utf8_lossy(&output)) {
             Ok(report) => {
                 if let Err(why) = confirmed {
@@ -333,14 +342,14 @@ fn build_update(
     Ok((installed, candidate.image.image.with_extension("cap")))
 }
 
-/// Copy the flash image for a pflash or slot-damage test so neither QEMU writes
-/// nor injected corruptions ever mutate the cached build artifact.
+/// Copy the flash image to `copy` for a pflash or slot-damage test so neither
+/// QEMU writes nor injected corruptions ever mutate the cached build artifact.
 fn prepare_test_flash(
     plan: &fstart_image_build::build_plan::BuildPlan,
     image: &mut crate::assemble::AssembledImage,
     test: &BootTest,
-    log: &Path,
-) -> Result<Option<PathBuf>, String> {
+    copy: &Path,
+) -> Result<(), String> {
     use fstart_image_build::build_plan::ImageOperation;
     let x86_flash = plan.images.iter().find_map(|step| match &step.operation {
         ImageOperation::X86Flash(op) => Some((step.name.as_str(), op.as_ref())),
@@ -350,7 +359,7 @@ fn prepare_test_flash(
         if !test.damage.is_empty() {
             return Err("boot test requests slot damage, but plan has no x86 flash step".into());
         }
-        return Ok(None);
+        return Ok(());
     };
     let source = image
         .artifacts
@@ -367,17 +376,11 @@ fn prepare_test_flash(
             fstart_image_build::x86_flash::apply_slot_damage(&mut bytes, layout, slot, kind)?;
         }
     }
-    let copy = log.with_extension("flash");
-    fs::write(&copy, &bytes).map_err(|e| format!("write {}: {e}", copy.display()))?;
-    image.artifacts.insert(step_name.to_string(), copy.clone());
-    Ok(Some(copy))
-}
-
-fn cleanup_temp_flash(path: Option<&Path>) {
-    if let Some(path) = path {
-        let _ = fs::remove_file(path);
-        let _ = fs::remove_file(path.with_extension("pflash"));
-    }
+    fs::write(copy, &bytes).map_err(|e| format!("write {}: {e}", copy.display()))?;
+    image
+        .artifacts
+        .insert(step_name.to_string(), copy.to_owned());
+    Ok(())
 }
 
 /// Whether `output` of a boot that ended in `outcome` passes `test`; the
