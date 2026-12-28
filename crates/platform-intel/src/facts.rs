@@ -33,6 +33,8 @@ impl StageWindows {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TempRamFacts {
     pub base: u32,
+    /// The build FSP-T's configuration layout is for.
+    pub build: fstart_fsp::Identity,
     /// Base and size. The bootblock's [`IntelPlatform::CAR_BASE`] and size are
     /// its part of it.
     pub car: (u32, u32),
@@ -44,11 +46,13 @@ pub struct TempRamFacts {
 pub struct FspFacts {
     /// Name of the combined image in the build's blob directory.
     pub image: &'static str,
-    /// The build the driver's configuration layouts are for.
-    pub build: fstart_fsp::Identity,
     /// `None` where fstart sets up cache-as-RAM itself.
     pub temp_ram: Option<TempRamFacts>,
     pub memory_base: u32,
+    /// The build FSP-M's configuration layout is for.
+    pub memory_build: fstart_fsp::Identity,
+    /// The build FSP-S's configuration layout is for.
+    pub silicon_build: fstart_fsp::Identity,
 }
 
 /// A supported hardware binding, selected once in board Rust. Legacy chipset

@@ -18,6 +18,8 @@ use std::{format, string::ToString, vec, vec::Vec};
 pub struct Options {
     #[serde(rename = "file-assets")]
     pub file_assets: Option<std::string::String>,
+    /// The directory with the FSP of a platform that runs on one.
+    pub blobs: Option<std::string::String>,
     #[serde(flatten)]
     pub linux: X86LinuxOptions,
 }
@@ -28,6 +30,9 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
     type Options = Options;
 
     fn resolve(selection: BuildSelection, options: Options) -> Result<ResolvedPlan, PlanError> {
+        if options.blobs.is_some() && B::Platform::FSP.is_none() {
+            return Err("this platform packs no vendor firmware".into());
+        }
         // Explicit image configuration carries private authenticated data (such
         // as a discrete GPU ROM), never silently discovered board-local files.
         let assets = options
@@ -503,6 +508,28 @@ fn resolve_for<P: IntelPlatform>(
             stack_size: 0x1000,
             ..Default::default()
         },
+        fsp: P::FSP.map(|fsp| {
+            let component =
+                |build: fstart_fsp::Identity| fstart_image_build::build_plan::FspComponent {
+                    image_id: build.image_id,
+                    image_revision: build.image_revision,
+                    extended_image_revision: build.extended_image_revision,
+                };
+            fstart_image_build::build_plan::FspImage {
+                path: format!("{}/{}", fstart_image_build::files::BLOBS_DIR, fsp.image),
+                temp_ram: fsp.temp_ram.map(|temp_ram| {
+                    fstart_image_build::build_plan::PlacedFspComponent {
+                        build: component(temp_ram.build),
+                        base: temp_ram.base.into(),
+                    }
+                }),
+                memory: fstart_image_build::build_plan::PlacedFspComponent {
+                    build: component(fsp.memory_build),
+                    base: fsp.memory_base.into(),
+                },
+                silicon: component(fsp.silicon_build),
+            }
+        }),
     };
     plan.validate()?;
     Ok(plan)
