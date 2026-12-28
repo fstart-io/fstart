@@ -432,7 +432,10 @@ impl FfsStep<'_> {
                             flags: SegmentFlags::RODATA,
                         }],
                     });
+                } else if dtb.is_some() {
+                    return Err(format!("DTB not found: {}", dtb_path.display()));
                 } else {
+                    // The board's own, which a build without assets lacks.
                     eprintln!("[fstart] warning: DTB not found: {}", dtb_path.display());
                 }
             }
@@ -941,15 +944,9 @@ fn patch_stage_anchor(
         .get(ffs_anchor_offset..anchor_end)
         .ok_or_else(|| "FFS anchor lies outside the FFS image".to_string())?;
     let placeholder = fstart_core::ffs::LocatorBlock::placeholder();
-    let placeholder = unsafe {
-        core::slice::from_raw_parts(
-            &placeholder as *const fstart_core::ffs::LocatorBlock as *const u8,
-            anchor_size,
-        )
-    };
     let offset = image
         .windows(anchor_size)
-        .position(|window| window == placeholder)
+        .position(|window| window == zerocopy::IntoBytes::as_bytes(&placeholder))
         .ok_or_else(|| "stage anchor placeholder not found in composite flash image".to_string())?;
     image[offset..offset + anchor_size].copy_from_slice(anchor);
     Ok(())
@@ -1477,9 +1474,10 @@ fn assemble_fit_payload(
                 }],
             });
 
-            if let Some(ref rd) = boot.ramdisk
-                && let Ok(rd_data) = rd.data()
-            {
+            if let Some(ref rd) = boot.ramdisk {
+                let rd_data = rd
+                    .data()
+                    .map_err(|e| format!("failed to read ramdisk from FIT: {e:?}"))?;
                 let rd_load = rd.load_addr().unwrap_or(0);
 
                 ro_files.push(InputFile {
@@ -1497,9 +1495,10 @@ fn assemble_fit_payload(
                 });
             }
 
-            if let Some(ref fdt_img) = boot.fdt
-                && let Ok(fdt_data) = fdt_img.data()
-            {
+            if let Some(ref fdt_img) = boot.fdt {
+                let fdt_data = fdt_img
+                    .data()
+                    .map_err(|e| format!("failed to read device tree from FIT: {e:?}"))?;
                 let fdt_load = fdt_img.load_addr().unwrap_or(payload.dtb_addr.unwrap_or(0));
 
                 ro_files.push(InputFile {
@@ -1641,7 +1640,10 @@ fn add_firmware_blob(
                     flags: SegmentFlags::CODE,
                 }],
             });
+        } else if firmware_path.is_some() {
+            return Err(format!("firmware blob not found: {}", fw_path.display()));
         } else {
+            // The board's own, which a build without assets lacks.
             eprintln!(
                 "[fstart] warning: firmware blob not found: {}",
                 fw_path.display()
