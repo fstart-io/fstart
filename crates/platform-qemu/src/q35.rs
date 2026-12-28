@@ -32,10 +32,9 @@ pub struct Q35HostBridgeConfig {
 pub struct Q35HostBridge {
     config: Q35HostBridgeConfig,
     ecam: PciEcam,
-    /// TSEG base captured from the e820 map during [`Self::init_with_e820`].
-    /// Zero until initialized; consumed by the SMM flow (`q35_smm`).
+    /// The base and size [`Self::locate_tseg`] found.
     #[cfg(all(feature = "smm", feature = "stage"))]
-    tseg_base: u64,
+    tseg: Option<(u64, u32)>,
 }
 
 unsafe impl Send for Q35HostBridge {}
@@ -50,7 +49,7 @@ impl Q35HostBridge {
             config,
             ecam,
             #[cfg(all(feature = "smm", feature = "stage"))]
-            tseg_base: 0,
+            tseg: None,
         })
     }
 
@@ -116,20 +115,27 @@ impl Q35HostBridge {
         self.ecam
             .enumerate_and_allocate(None)
             .map_err(|_| ServiceError::HardwareError)?;
-        self.assign_irqs()?;
-        // Capture the TSEG window for the SMM flow while the firmware map is
-        // at hand. ECAM is enabled before decoding the MCH geometry.
-        #[cfg(all(feature = "smm", feature = "stage"))]
-        {
-            let size = crate::q35_smm::decode_tseg_size();
-            self.tseg_base = crate::q35_smm::tseg_base_from_e820(entries, size);
-            fstart_log::info!(
-                "Q35: TSEG window base={:#x} size={:#x}",
-                self.tseg_base,
-                size
-            );
+        self.assign_irqs()
+    }
+
+    /// Find TSEG, if the MCH has one, which QEMU lays over the top of low RAM
+    /// (`mch_update_smram`) and leaves out of `etc/e820`. `entries` is that
+    /// map, before anything there is reserved.
+    #[cfg(all(feature = "smm", feature = "stage"))]
+    pub(crate) fn locate_tseg(
+        &mut self,
+        entries: &[E820Entry],
+    ) -> Result<Option<(u64, u32)>, ServiceError> {
+        let size = crate::q35_smm::decode_tseg_size();
+        if size != 0 {
+            let (tolud, _) = Self::ram_tops_from_e820(entries);
+            let base = tolud
+                .checked_sub(size.into())
+                .filter(|&base| base != 0)
+                .ok_or(ServiceError::HardwareError)?;
+            self.tseg = Some((base, size));
         }
-        Ok(())
+        Ok(self.tseg)
     }
 
     pub fn device_count(&self) -> usize {
@@ -142,10 +148,10 @@ impl Q35HostBridge {
         &self.ecam
     }
 
-    /// TSEG base captured during [`Self::init_with_e820`]; zero before init.
+    /// The base and size [`Self::locate_tseg`] found.
     #[cfg(all(feature = "smm", feature = "stage"))]
-    pub(crate) fn tseg_base(&self) -> u64 {
-        self.tseg_base
+    pub(crate) fn located_tseg(&self) -> Option<(u64, u32)> {
+        self.tseg
     }
 
     /// Make configuration space available before TSEG discovery or PCI setup.
