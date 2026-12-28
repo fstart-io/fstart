@@ -155,8 +155,6 @@ impl IntelIbexPeak {
                 + P3::SLP_S3_MIN.val(2)
                 + P3::SLP_STRETCH_SUS_DIS::SET,
         );
-        // RTC_BATTERY_DEAD and PWR_FLR are W1C: write them back as zero.
-        pmcon3.modify(P3::RTC_BATTERY_DEAD::CLEAR + P3::PWR_FLR::CLEAR);
         lpc.gen_pmcon_3.set(pmcon3.get());
         fstart_log::info!(
             "ibexpeak: power {} after power failure",
@@ -221,7 +219,7 @@ impl IntelIbexPeak {
             .is_set(super::regs::GEN_PMCON_3::RTC_BATTERY_DEAD);
         if failed {
             lpc.gen_pmcon_3
-                .modify(super::regs::GEN_PMCON_3::RTC_BATTERY_DEAD::SET);
+                .modify(super::regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
         }
         fstart_driver_rtc::init_clock("ibexpeak", failed);
     }
