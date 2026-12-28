@@ -86,12 +86,18 @@ impl AcpiDevice for IntelSandybridge {
         // DEVEN is final when the tables are built; without ECAM (host
         // builds) no PEG port is present.
         let deven = tock_registers::LocalRegisterCopy::<u32, DEVEN::Register>::new(
-            ecam::EcamDevice::new(0, 0, 0).try_read32(0x54).unwrap_or(0),
+            ecam::EcamDevice::new(0, 0, 0)
+                .try_read32(regs::DEVEN_OFFSET)
+                .unwrap_or(0),
         );
-        pci0.extend(peg_port("PEGP", 0x0001_0000, deven.is_set(DEVEN::PEG10), 0));
-        pci0.extend(peg_port("PEG1", 0x0001_0001, deven.is_set(DEVEN::PEG11), 1));
-        pci0.extend(peg_port("PEG2", 0x0001_0002, deven.is_set(DEVEN::PEG12), 2));
-        pci0.extend(peg_port("PEG6", 0x0006_0000, deven.is_set(DEVEN::PEG60), 3));
+        for (name, adr, field, rotation) in [
+            ("PEGP", 0x0001_0000, DEVEN::PEG10, 0),
+            ("PEG1", 0x0001_0001, DEVEN::PEG11, 1),
+            ("PEG2", 0x0001_0002, DEVEN::PEG12, 2),
+            ("PEG6", 0x0006_0000, DEVEN::PEG60, 3),
+        ] {
+            pci0.extend(peg_port(name, adr, deven.is_set(field), rotation));
+        }
         let gttmmio = self.igd_bars.map_or(0, |bars| bars.gtt_mmio);
         pci0.extend(crate::igd::gfx0_acpi_node_with::<Self>(
             gttmmio,
@@ -175,10 +181,10 @@ impl AcpiDevice for IntelSandybridge {
         });
         // The IGD keeps using its stolen memory: BGSM..TOLUD.
         let hb = self.host();
-        let bgsm = u64::from(hb.bgsm.get() & 0xfff0_0000);
-        let tolud = u64::from(hb.tolud.get() & 0xfff0_0000);
+        let bgsm = u64::from(hb.bgsm_addr());
+        let tolud = u64::from(hb.tolud_addr());
         let mut rmrrs = Vec::new();
-        if igd && bgsm != 0 && tolud != 0 {
+        if igd && bgsm != 0 && bgsm < tolud {
             rmrrs.push(Rmrr {
                 segment: 0,
                 base: bgsm,

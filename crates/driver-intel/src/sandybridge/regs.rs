@@ -5,6 +5,7 @@
 
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use fstart_pci::pci_type0_config;
+use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
 pci_type0_config! {
@@ -17,8 +18,8 @@ pci_type0_config! {
         (0x50 => pub ggc: MmioReadWrite<u16, GGC::Register>),
         (0x52 => _rsvd0),
         (0x54 => pub deven: MmioReadWrite<u32, DEVEN::Register>),
-        (0x58 => pub pavpc: MmioReadWrite<u32>),
-        (0x5c => pub dpr: MmioReadWrite<u32>),
+        (0x58 => pub pavpc: MmioReadWrite<u32, PAVPC::Register>),
+        (0x5c => pub dpr: MmioReadWrite<u32, DPR::Register>),
         (0x60 => pub pciexbar: MmioReadWrite<u32, PCIEXBAR::Register>),
         (0x64 => pub pciexbar_hi: MmioReadWrite<u32>),
         (0x68 => pub dmibar: MmioReadWrite<u32>),
@@ -49,13 +50,72 @@ pci_type0_config! {
         (0xe4 => pub capid0_a: MmioReadOnly<u32, CAPID0_A::Register>),
         (0xe8 => pub capid0_b: MmioReadOnly<u32, CAPID0_B::Register>),
         (0xec => _rsvd4),
-        (0xf3 => pub didor: MmioReadWrite<u8>),
+        (0xf3 => pub didor: MmioReadWrite<u8, DIDOR::Register>),
         (0xf4 => _rsvd5),
         (0x100 => @END),
     }
 }
 
+/// Host bridge `DEVEN` PCI config offset (0x54, 32-bit), for `try_read32`.
+pub const DEVEN_OFFSET: u16 = 0x54;
+/// Host bridge `PAVPC` PCI config offset (0x58, 16-bit lock write).
+pub const PAVPC_OFFSET: u16 = 0x58;
+/// Host bridge `PCIEXBAR` PCI config offset (0x60, 64-bit), for early CF8.
+pub const PCIEXBAR_LO_OFFSET: u8 = 0x60;
+pub const PCIEXBAR_HI_OFFSET: u8 = 0x64;
+
+impl HostBridgeConfig {
+    const ADDR_MASK_1M: u32 = 0xfff0_0000;
+
+    fn read_addr64(lo: &MmioReadWrite<u32>, hi: &MmioReadWrite<u32>) -> u64 {
+        (u64::from(hi.get()) << 32) | u64::from(lo.get() & Self::ADDR_MASK_1M)
+    }
+
+    pub fn tom_addr(&self) -> u64 {
+        Self::read_addr64(&self.tom, &self.tom_hi)
+    }
+
+    pub fn touud_addr(&self) -> u64 {
+        Self::read_addr64(&self.touud, &self.touud_hi)
+    }
+
+    pub fn meseg_base_addr(&self) -> u64 {
+        Self::read_addr64(&self.meseg_base, &self.meseg_base_hi)
+    }
+
+    pub fn tolud_addr(&self) -> u32 {
+        self.tolud.get() & Self::ADDR_MASK_1M
+    }
+
+    pub fn tseg_base(&self) -> u32 {
+        self.tsegmb.get() & Self::ADDR_MASK_1M
+    }
+
+    pub fn bgsm_addr(&self) -> u32 {
+        self.bgsm.get() & Self::ADDR_MASK_1M
+    }
+
+    pub fn bdsm_addr(&self) -> u32 {
+        self.bdsm.get() & Self::ADDR_MASK_1M
+    }
+
+    /// Program a 64-bit host-bridge BAR: write high dword first so a stale
+    /// upper half cannot transiently decode before the enable bit is set.
+    pub fn enable_bar64(lo: &MmioReadWrite<u32>, hi: &MmioReadWrite<u32>, base: u64) {
+        hi.set((base >> 32) as u32);
+        lo.set((base as u32) | 1);
+    }
+}
+
+register_bitfields![u8,
+    /// DIDOR (Host bridge 0xf3, 8-bit): Device ID override.
+    pub DIDOR [
+        OVERRIDE OFFSET(0) NUMBITS(3) []
+    ]
+];
+
 register_bitfields![u16,
+    /// GGC (Host bridge 0x50, 16-bit): Graphics Control.
     pub GGC [
         LOCK OFFSET(0) NUMBITS(1) [],
         /// IGD VGA disable.
@@ -63,11 +123,16 @@ register_bitfields![u16,
         /// Graphics mode select: stolen memory in 32 MiB units minus one.
         GMS OFFSET(3) NUMBITS(5) [],
         /// GTT stolen memory size in MiB.
-        GGMS OFFSET(8) NUMBITS(2) []
+        GGMS OFFSET(8) NUMBITS(2) [
+            None = 0,
+            Mb1 = 1,
+            Mb2 = 2
+        ]
     ]
 ];
 
 register_bitfields![u32,
+    /// DEVEN (Host bridge 0x54, 32-bit): Device Enable.
     pub DEVEN [
         HOST OFFSET(0) NUMBITS(1) [],
         PEG12 OFFSET(1) NUMBITS(1) [],
@@ -78,19 +143,35 @@ register_bitfields![u32,
         PEG60 OFFSET(13) NUMBITS(1) [],
         D7 OFFSET(14) NUMBITS(1) []
     ],
-    /// PCIEXBAR (0x60, 32 bits of 64): the ECAM window.
+    /// PAVPC (Host bridge 0x58, 32-bit): Protected Audio Video Path Control.
+    pub PAVPC [
+        LOCK OFFSET(2) NUMBITS(1) []
+    ],
+    /// DPR (Host bridge 0x5c, 32-bit): DMA Protected Range.
+    pub DPR [
+        LOCK OFFSET(0) NUMBITS(1) [],
+        EPM OFFSET(2) NUMBITS(1) [],
+        /// Protected range size in MiB.
+        SIZE OFFSET(4) NUMBITS(8) []
+    ],
+    /// PCIEXBAR (Host bridge 0x60, 32-bit low half of 64-bit): ECAM window.
     pub PCIEXBAR [
         ENABLE OFFSET(0) NUMBITS(1) [],
-        /// 0 = 256, 1 = 128, 2 = 64 buses.
-        LENGTH OFFSET(1) NUMBITS(2) [],
+        LENGTH OFFSET(1) NUMBITS(2) [
+            B256 = 0,
+            B128 = 1,
+            B64 = 2
+        ],
         /// Base address bits 31:26.
         ADDRESS OFFSET(26) NUMBITS(6) []
     ],
+    /// MESEG_MASK (Host bridge 0x78, 32-bit low half of 64-bit).
     pub MESEG_MASK [
         LOCK OFFSET(10) NUMBITS(1) [],
         STOLEN_EN OFFSET(11) NUMBITS(1) [],
         MASK OFFSET(20) NUMBITS(12) []
     ],
+    /// CAPID0_A (Host bridge 0xe4, 32-bit): Capabilities A.
     pub CAPID0_A [
         /// SNB DDR3 maximum frequency cap (DMFC).
         DMFC OFFSET(0) NUMBITS(3) [],
@@ -98,15 +179,99 @@ register_bitfields![u32,
         DIDOE OFFSET(10) NUMBITS(1) [],
         PDCD OFFSET(12) NUMBITS(1) [],
         DDPCD OFFSET(14) NUMBITS(1) [],
-        DDRSZ OFFSET(19) NUMBITS(2) [],
+        DDRSZ OFFSET(19) NUMBITS(2) [
+            Gb16 = 0,
+            Gb8 = 1,
+            Gb2 = 2,
+            Mb512 = 3
+        ],
         VTDD OFFSET(23) NUMBITS(1) [],
         ECC_FORCED OFFSET(24) NUMBITS(1) [],
         ECCDIS OFFSET(25) NUMBITS(1) []
     ],
+    /// CAPID0_B (Host bridge 0xe8, 32-bit): Capabilities B.
     pub CAPID0_B [
         /// IVB DDR3 maximum frequency cap.
         DMFC OFFSET(4) NUMBITS(3) [],
         PLL_REF100 OFFSET(21) NUMBITS(3) []
+    ]
+];
+
+register_bitfields![u8,
+    /// BIOS_RESET_CPL (MCHBAR 0x5da8, 8-bit).
+    pub BIOS_RESET_CPL [
+        RST_CPL OFFSET(0) NUMBITS(1) []
+    ]
+];
+
+register_bitfields![u32,
+    /// INTRDIRCTL (MCHBAR 0x5418, 32-bit): Interrupt Redirection Control.
+    pub INTRDIRCTL [
+        MODE OFFSET(0) NUMBITS(4) [
+            FixedPriority = 4
+        ],
+        IGD_BIT4 OFFSET(4) NUMBITS(1) [],
+        IGD_BIT5 OFFSET(5) NUMBITS(1) []
+    ],
+    /// PKG_POWER_SKU (MCHBAR 0x5930, 32-bit): Mirrored package TDP.
+    pub PKG_POWER_SKU [
+        PKG_TDP OFFSET(0) NUMBITS(15) []
+    ],
+    /// PKG_POWER_SKU_UNIT (MCHBAR 0x5938, 32-bit): Mirrored power units.
+    pub PKG_POWER_SKU_UNIT [
+        PWR_UNIT OFFSET(0) NUMBITS(4) []
+    ],
+    /// RP_STATE_CAP (MCHBAR 0x5998, 32-bit): GT RP state capabilities.
+    pub RP_STATE_CAP [
+        RPN OFFSET(16) NUMBITS(7) []
+    ],
+    /// SSKPD_HI (MCHBAR 0x5d14, 32-bit): Sticky scratchpad high dword.
+    pub SSKPD_HI [
+        RAMINIT_MARKER OFFSET(0) NUMBITS(16) [],
+        RC6_WORKAROUND OFFSET(31) NUMBITS(1) []
+    ],
+    /// SAPMCTL (MCHBAR 0x5f00, 32-bit): System Agent PM control.
+    pub SAPMCTL [
+        SA_CLOCK_GATING OFFSET(0) NUMBITS(1) [],
+        ERRATA_9 OFFSET(9) NUMBITS(1) [],
+        ERRATA_10 OFFSET(10) NUMBITS(1) [],
+        LOCK OFFSET(31) NUMBITS(1) []
+    ],
+    /// SAPMTIMERS (MCHBAR 0x5f10, 32-bit): System Agent PM timers.
+    pub SAPMTIMERS [
+        BRIDGE_TYPE OFFSET(0) NUMBITS(8) []
+    ],
+    /// VLW (MCHBAR 0x6120, 32-bit): Virtual Legacy Wire control.
+    pub VLW [
+        DISABLE OFFSET(0) NUMBITS(1) []
+    ],
+    /// PEGCTL (MCHBAR 0x7010, 32-bit): PEG clock gating control.
+    pub PEGCTL [
+        CLOCK_GATE_ALL OFFSET(0) NUMBITS(1) []
+    ],
+    /// Generic bit-0 lock register (MCHBAR PAVP_MSG/UMAGFXCTL/VTDTRKLCK/CRDTLK).
+    pub LOCK_BIT0 [
+        LOCK OFFSET(0) NUMBITS(1) []
+    ],
+    /// Generic bit-31 lock register (MCHBAR REQLIM/DMIVCLIM).
+    pub LOCK_BIT31 [
+        LOCK OFFSET(31) NUMBITS(1) []
+    ],
+    /// VT-d unit policy register (VTBAR 0xff0, 32-bit).
+    pub VTD_POLICY [
+        HDA_ISOLATE OFFSET(29) NUMBITS(1) [],
+        LOCK OFFSET(31) NUMBITS(1) []
+    ],
+    /// TXT public space 0xfed3_0010 (32-bit): coreboot `wait_txt_clear` bit 0.
+    pub TXT_PUBLIC_10 [
+        BIT0 OFFSET(0) NUMBITS(1) []
+    ]
+];
+
+register_bitfields![u8,
+    /// TPM locality-0 access/status register (0xfed4_0000, 8-bit).
+    pub TPM_ACCESS [
+        VALID OFFSET(7) NUMBITS(1) []
     ]
 ];
 
@@ -488,9 +653,9 @@ register_structs! {
         (0x5408 => _reserved13),
         (0x5410 => pub vtvc0bar: MmioReadWrite<u32>),
         (0x5414 => pub vtvc0bar_hi: MmioReadWrite<u32>),
-        (0x5418 => pub intrdirctl: MmioReadWrite<u32>),
+        (0x5418 => pub intrdirctl: MmioReadWrite<u32, INTRDIRCTL::Register>),
         (0x541c => _reserved14),
-        (0x5500 => pub pavp_msg: MmioReadWrite<u32>),
+        (0x5500 => pub pavp_msg: MmioReadWrite<u32, LOCK_BIT0::Register>),
         (0x5504 => _reserved15),
         (0x5880 => pub mem_trml_estimation_config: MmioReadWrite<u32>),
         (0x5884 => _reserved16),
@@ -499,29 +664,29 @@ register_structs! {
         (0x58a8 => pub mem_trml_interrupt: MmioReadWrite<u32>),
         (0x58ac => _reserved18),
         /// Package power SKU and units, mirrored from the MSRs.
-        (0x5930 => pub pkg_power_sku: MmioReadWrite<u32>),
+        (0x5930 => pub pkg_power_sku: MmioReadWrite<u32, PKG_POWER_SKU::Register>),
         (0x5934 => _reserved18a),
-        (0x5938 => pub pkg_power_sku_unit: MmioReadWrite<u32>),
+        (0x5938 => pub pkg_power_sku_unit: MmioReadWrite<u32, PKG_POWER_SKU_UNIT::Register>),
         (0x593c => _reserved18b),
         /// GT RP state capabilities: RPn in [22:16].
-        (0x5998 => pub rp_state_cap: MmioReadWrite<u32>),
+        (0x5998 => pub rp_state_cap: MmioReadWrite<u32, RP_STATE_CAP::Register>),
         (0x599c => _reserved18c),
         (0x59a0 => pub pkg_power_limit_lo: MmioReadWrite<u32>),
         (0x59a4 => pub pkg_power_limit_hi: MmioReadWrite<u32>),
         (0x59a8 => _reserved19),
         (0x5d10 => pub sskpd: MmioReadWrite<u32>),
-        (0x5d14 => pub sskpd_hi: MmioReadWrite<u32>),
+        (0x5d14 => pub sskpd_hi: MmioReadWrite<u32, SSKPD_HI::Register>),
         (0x5d18 => _reserved20),
-        (0x5da8 => pub bios_reset_cpl: MmioReadWrite<u8>),
+        (0x5da8 => pub bios_reset_cpl: MmioReadWrite<u8, BIOS_RESET_CPL::Register>),
         (0x5da9 => _reserved21),
         (0x5e00 => pub mc_bios_req: MmioReadWrite<u32, MC_BIOS_REQ::Register>),
         (0x5e04 => pub mc_bios_data: MmioReadWrite<u32>),
         (0x5e08 => _reserved22),
-        (0x5f00 => pub sapmctl: MmioReadWrite<u32>),
+        (0x5f00 => pub sapmctl: MmioReadWrite<u32, SAPMCTL::Register>),
         (0x5f04 => _reserved23),
         (0x5f08 => pub m_comp: MmioReadWrite<u32>),
         (0x5f0c => _reserved24),
-        (0x5f10 => pub sapmtimers: MmioReadWrite<u32>),
+        (0x5f10 => pub sapmtimers: MmioReadWrite<u32, SAPMTIMERS::Register>),
         (0x5f14 => _reserved25),
         /// BANDTIMERS on Sandy Bridge, SAPMTIMERS2 on Ivy Bridge.
         (0x5f18 => pub sapmtimers2_bandtimers_snb: MmioReadWrite<u32>),
@@ -531,26 +696,26 @@ register_structs! {
         (0x5f24 => _reserved27),
         (0x6008 => pub hdaudrid: MmioReadWrite<u32>),
         (0x600c => _reserved28),
-        (0x6020 => pub umagfxctl: MmioReadWrite<u32>),
+        (0x6020 => pub umagfxctl: MmioReadWrite<u32, LOCK_BIT0::Register>),
         (0x6024 => _reserved29),
         (0x6030 => pub vdmbdfbarkvm: MmioReadWrite<u32>),
         (0x6034 => pub vdmbdfbarpavp: MmioReadWrite<u32>),
         (0x6038 => _reserved30),
         /// Virtual legacy wire control.
-        (0x6120 => pub vlw: MmioReadWrite<u32>),
+        (0x6120 => pub vlw: MmioReadWrite<u32, VLW::Register>),
         (0x6124 => _reserved31),
-        (0x63fc => pub vtdtrklck: MmioReadWrite<u32>),
+        (0x63fc => pub vtdtrklck: MmioReadWrite<u32, LOCK_BIT0::Register>),
         (0x6400 => _reserved32),
-        (0x6800 => pub reqlim: MmioReadWrite<u32>),
+        (0x6800 => pub reqlim: MmioReadWrite<u32, LOCK_BIT31::Register>),
         (0x6804 => _reserved33),
-        (0x7000 => pub dmivclim: MmioReadWrite<u32>),
+        (0x7000 => pub dmivclim: MmioReadWrite<u32, LOCK_BIT31::Register>),
         (0x7004 => _reserved34),
-        (0x7010 => pub pegctl: MmioReadWrite<u32>),
+        (0x7010 => pub pegctl: MmioReadWrite<u32, PEGCTL::Register>),
         (0x7014 => _reserved35),
         (0x740c => pub crdtctl3: MmioReadWrite<u32>),
         (0x7410 => pub crdtctl4: MmioReadWrite<u32>),
         (0x7414 => _reserved36),
-        (0x77fc => pub crdtlck: MmioReadWrite<u32>),
+        (0x77fc => pub crdtlck: MmioReadWrite<u32, LOCK_BIT0::Register>),
         (0x7800 => @END),
     }
 }
@@ -578,43 +743,77 @@ impl Mchbar {
 pub const BROADCAST: usize = 3;
 
 register_bitfields![u16,
+    /// DMI_LCTL (DMIBAR 0x88, 16-bit): DMI Link Control.
+    pub DMI_LCTL [
+        ASPM OFFSET(0) NUMBITS(2) [
+            L0sAndL1 = 3
+        ],
+        RETRAIN OFFSET(5) NUMBITS(1) []
+    ],
+    /// DMI_LSTS (DMIBAR 0x8a, 16-bit): DMI Link Status.
     pub DMI_LSTS [
         SPEED OFFSET(0) NUMBITS(4) [],
         WIDTH OFFSET(4) NUMBITS(5) [],
         TRAINING OFFSET(11) NUMBITS(1) []
     ],
+    /// VC_RSTS (DMIBAR 0x1a/0x26/0x32/0x3e, 16-bit): Virtual Channel Status.
     pub VC_RSTS [
         NEGOTIATION_PENDING OFFSET(1) NUMBITS(1) []
     ]
 ];
 
+register_bitfields![u32,
+    /// PVCCAP1 (DMIBAR 0x04, 32-bit): Port VC Capability 1.
+    pub PVCCAP1 [
+        /// Extended VC count bit 0: VC1 active (coreboot `setbits8(..., 1)`).
+        VC1_ACTIVE OFFSET(0) NUMBITS(1) []
+    ],
+    /// VC_RCTL (DMIBAR 0x14/0x20/0x2c/0x38, 32-bit): Virtual Channel Control.
+    pub VC_RCTL [
+        TC_MAP OFFSET(0) NUMBITS(8) [],
+        VC_ID OFFSET(24) NUMBITS(3) [],
+        ENABLE OFFSET(31) NUMBITS(1) []
+    ],
+    /// DMI_LCAP (DMIBAR 0x84, 32-bit): DMI Link Capabilities.
+    pub DMI_LCAP [
+        MAX_SPEED OFFSET(0) NUMBITS(4) [
+            Gen2 = 2
+        ],
+        L0S_LAT OFFSET(12) NUMBITS(3) [
+            Ns128To256 = 2
+        ],
+        L1_LAT OFFSET(15) NUMBITS(3) [
+            Us2To4 = 2
+        ]
+    ],
+    /// LLTC (DMIBAR 0x238, 32-bit).
+    pub LLTC [
+        ENABLE OFFSET(29) NUMBITS(1) []
+    ]
+];
+
 register_structs! {
+    /// One DMI Virtual Channel block (12 bytes: cap, ctl, rsts).
+    pub VcRegs {
+        (0x00 => pub rcap: MmioReadWrite<u32>),
+        (0x04 => pub rctl: MmioReadWrite<u32, VC_RCTL::Register>),
+        (0x08 => _reserved0),
+        (0x0a => pub rsts: MmioReadWrite<u16, VC_RSTS::Register>),
+        (0x0c => @END),
+    },
+
     /// DMIBAR (4 KiB).
     pub Dmibar {
         (0x000 => pub vcech: MmioReadWrite<u32>),
-        (0x004 => pub pvccap1: MmioReadWrite<u32>),
+        (0x004 => pub pvccap1: MmioReadWrite<u32, PVCCAP1::Register>),
         (0x008 => pub pvccap2: MmioReadWrite<u32>),
         (0x00c => pub pvcctl: MmioReadWrite<u16>),
         (0x00e => _reserved0),
-        (0x010 => pub vc0rcap: MmioReadWrite<u32>),
-        (0x014 => pub vc0rctl: MmioReadWrite<u32>),
-        (0x018 => _reserved1),
-        (0x01a => pub vc0rsts: MmioReadWrite<u16, VC_RSTS::Register>),
-        (0x01c => pub vc1rcap: MmioReadWrite<u32>),
-        (0x020 => pub vc1rctl: MmioReadWrite<u32>),
-        (0x024 => _reserved2),
-        (0x026 => pub vc1rsts: MmioReadWrite<u16, VC_RSTS::Register>),
-        (0x028 => pub vcprcap: MmioReadWrite<u32>),
-        (0x02c => pub vcprctl: MmioReadWrite<u32>),
-        (0x030 => _reserved3),
-        (0x032 => pub vcprsts: MmioReadWrite<u16, VC_RSTS::Register>),
-        (0x034 => pub vcmrcap: MmioReadWrite<u32>),
-        (0x038 => pub vcmrctl: MmioReadWrite<u32>),
-        (0x03c => _reserved4),
-        (0x03e => pub vcmrsts: MmioReadWrite<u16, VC_RSTS::Register>),
+        /// VC0, VC1, VCp, VCm at 0x10, 0x1c, 0x28, 0x34.
+        (0x010 => pub vc: [VcRegs; 4]),
         (0x040 => _reserved5),
-        (0x084 => pub lcap: MmioReadWrite<u32>),
-        (0x088 => pub lctl: MmioReadWrite<u16>),
+        (0x084 => pub lcap: MmioReadWrite<u32, DMI_LCAP::Register>),
+        (0x088 => pub lctl: MmioReadWrite<u16, DMI_LCTL::Register>),
         (0x08a => pub lsts: MmioReadWrite<u16, DMI_LSTS::Register>),
         (0x08c => _reserved6),
         (0x1c4 => pub uests: MmioReadWrite<u32>),
@@ -628,7 +827,7 @@ register_structs! {
         (0x228 => _reserved9b),
         (0x22c => pub l0slat: MmioReadWrite<u32>),
         (0x230 => _reserved10),
-        (0x238 => pub lltc: MmioReadWrite<u32>),
+        (0x238 => pub lltc: MmioReadWrite<u32, LLTC::Register>),
         (0x23c => _reserved11),
         (0x250 => pub cir_250: MmioReadWrite<u32>),
         (0x254 => _reserved12),
