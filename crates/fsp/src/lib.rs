@@ -6,6 +6,9 @@
 pub mod api;
 mod component;
 pub mod hob;
+pub mod memmap;
+#[cfg(target_arch = "x86_64")]
+pub mod ppi;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod reset;
 mod status;
