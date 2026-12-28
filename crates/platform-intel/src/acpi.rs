@@ -362,6 +362,28 @@ mod host_baseline {
             )
         }
     }
+
+    #[cfg(target_arch = "x86_64")]
+    impl HostAcpiChipset for crate::skylake_sp::SkylakeSpLewisburg {
+        fn assemble_baseline(
+            config: &'static Self::Config,
+            _facts: BoardFacts,
+            board: &impl AcpiDevice<Config = ()>,
+            base: u64,
+        ) -> Result<AcpiBaseline, String> {
+            use fstart_driver_intel::{lewisburg::Lewisburg, skylake_sp::SkylakeSp};
+            let mut north = SkylakeSp::new_from_config(config.northbridge)
+                .map_err(|e| format!("Skylake-SP config: {e:?}"))?;
+            north.set_host_acpi_baseline();
+            let mut south = Lewisburg::new_from_config(config.southbridge)
+                .map_err(|e| format!("Lewisburg config: {e:?}"))?;
+            south.set_host_acpi_baseline();
+            // One thread in each socket. Which fixed BARs the PCH has is read
+            // from its functions, so none of them are in the model.
+            assemble_chipset(&north, &south, &PciFixedBars::new(), 2, board, base)
+        }
+    }
+
     /// Assemble one baseline ACPI table image for any Intel board.
     pub fn baseline<B: BoardAcpi>(base: u64) -> Result<AcpiBaseline, String>
     where
