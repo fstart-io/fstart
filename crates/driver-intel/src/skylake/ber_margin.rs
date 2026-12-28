@@ -6,7 +6,7 @@
 
 use super::{
     Error, TrainingStep,
-    command_training::{CommandContext, pi, replace_pi},
+    command_training::{CaVrefConfig, CommandContext, pi, replace_pi},
     jedec::vref_code,
     phy_registers::{DataOffsetTrain, RxTrain},
     registers::ReutSequence,
@@ -252,8 +252,7 @@ pub struct BerBaseline {
 impl Engine<'_> {
     pub fn ber_baseline(&self, ctx: &CommandContext<'_>) -> Result<BerBaseline, Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
-        if !(8..=9).contains(&ctx.policy.sdram_lanes) || !matches!(ctx.policy.ca_vref_config, 0 | 2)
-        {
+        if !(8..=9).contains(&ctx.policy.sdram_lanes) {
             return Err(Error::InvalidPolicy);
         }
         Ok(BerBaseline {
@@ -362,11 +361,7 @@ impl Engine<'_> {
         }
         if param == MarginParameter::CommandVoltage {
             return ber_vref_saturation(
-                base.ca[if ctx.policy.ca_vref_config == 0 {
-                    0
-                } else {
-                    ch
-                }],
+                base.ca[ctx.policy.ca_vref_config.selector(ch)],
                 sign,
                 max_margin,
             );
@@ -605,11 +600,7 @@ impl Engine<'_> {
                     self.registers.clock_channel[ch].rank_pi.set(word);
                 }
                 MarginParameter::CommandVoltage => {
-                    let selector = if ctx.policy.ca_vref_config == 0 {
-                        0
-                    } else {
-                        ch
-                    };
+                    let selector = ctx.policy.ca_vref_config.selector(ch);
                     self.ca_vref_update_for_training(selector, base.ca[selector], value, delay)?;
                 }
                 _ => unreachable!(),
@@ -1127,7 +1118,7 @@ impl Engine<'_> {
                 }
             }
             let shared_ca = cfg.parameter == MarginParameter::CommandVoltage
-                && ctx.policy.ca_vref_config == 0
+                && ctx.policy.ca_vref_config == CaVrefConfig::Shared
                 && cfg.channels == 3;
             for sign in 0..2 {
                 let mut walk = [[Walk::NEW; 9]; 2];

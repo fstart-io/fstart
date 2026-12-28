@@ -73,7 +73,7 @@ impl MemoryCheckWorkspace {
             // Pattern memories were consumed; do not restore runnable identity.
             e.registers.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
         }
-        s.dq_pat = u8::MAX;
+        s.dq_pat = None;
         s.dq_pat_lc = 0;
     }
 }

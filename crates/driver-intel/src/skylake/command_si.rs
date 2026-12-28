@@ -699,7 +699,7 @@ impl Engine<'_> {
         // metadata would advertise different unreadable rows as runnable.
         // 0xff is outside every native DqPattern code; run_io_test rejects it
         // before any reset or traffic until real pattern/test setup replaces it.
-        s.dq_pat = u8::MAX;
+        s.dq_pat = None;
         s.dq_pat_lc = 0;
         match result {
             Ok(r) => cleanup.map(|()| r),

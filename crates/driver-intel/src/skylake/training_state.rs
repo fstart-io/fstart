@@ -3,7 +3,7 @@
 //! channel_training, training_output and the calibration fields of meminit_ctx.
 //! These are working data, NOT proof of successful training or a cache format.
 
-use super::jedec::ModeRegisters;
+use super::{io_test::DqPattern, jedec::ModeRegisters};
 
 pub const CHANNELS: usize = 2;
 pub const RANKS: usize = 4;
@@ -127,10 +127,10 @@ pub struct CalibrationState {
     /// [channel][rank][byte][result type * 2 + side], in 1/10 units.
     pub margin_results: [[[[u32; 16]; SDRAM_LANES]; RANKS]; CHANNELS],
     pub retrain_iteration: u8,
-    pub upm_pwr_retrain_flag: u8,
+    pub upm_pwr_retrain_flag: bool,
     pub ddr4_pda_enable: bool,
-    pub en_dummy_reads: u8,
-    pub dq_pat: u8,
+    pub en_dummy_reads: bool,
+    pub dq_pat: Option<DqPattern>,
     pub dq_pat_lc: u16,
     pub ddr4_tx_vref_range: [u8; CHANNELS],
     pub ddr4_pda_mr6: [[[u8; SDRAM_LANES]; RANKS]; CHANNELS],
@@ -174,10 +174,10 @@ impl CalibrationState {
         self.saved_iol.fill(0);
         self.margin_results.fill([[[0; 16]; SDRAM_LANES]; RANKS]);
         self.retrain_iteration = iteration;
-        self.upm_pwr_retrain_flag = 1;
+        self.upm_pwr_retrain_flag = true;
         self.ddr4_pda_enable = false;
-        self.en_dummy_reads = u8::from(dummy_reads);
-        self.dq_pat = 255;
+        self.en_dummy_reads = dummy_reads;
+        self.dq_pat = None;
         self.dq_pat_lc = 0;
         self.ddr4_tx_vref_range.fill(0);
         self.ddr4_pda_mr6.fill([[0; SDRAM_LANES]; RANKS]);
@@ -206,10 +206,10 @@ impl CalibrationState {
         }; 11],
         margin_results: [[[[0; 16]; SDRAM_LANES]; RANKS]; CHANNELS],
         retrain_iteration: 0,
-        upm_pwr_retrain_flag: 0,
+        upm_pwr_retrain_flag: false,
         ddr4_pda_enable: false,
-        en_dummy_reads: 0,
-        dq_pat: 0,
+        en_dummy_reads: false,
+        dq_pat: None,
         dq_pat_lc: 0,
         ddr4_tx_vref_range: [0; CHANNELS],
         ddr4_pda_mr6: [[[0; SDRAM_LANES]; RANKS]; CHANNELS],

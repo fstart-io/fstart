@@ -52,7 +52,7 @@ pub(crate) struct WriteSnapshot {
     seeds: [[u32; 11]; 2],
     init: u32,
     global: u32,
-    dummy: u8,
+    dummy: bool,
 }
 impl WriteSnapshot {
     pub(crate) const ZERO: Self = Self {
@@ -72,7 +72,7 @@ impl WriteSnapshot {
         seeds: [[0; 11]; 2],
         init: 0,
         global: 0,
-        dummy: 0,
+        dummy: false,
     };
 }
 /// Includes independent TX hardware/host, global MR6 and per-device MR6 images.
@@ -177,11 +177,7 @@ impl Engine<'_> {
         global_encoding: GlobalMr6Encoding,
     ) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
-        if ctx.policy.sdram_lanes != 8
-            || !matches!(ctx.policy.ca_vref_config, 0 | 2)
-            || mask == 0
-            || mask & !channels(ranks) != 0
-        {
+        if ctx.policy.sdram_lanes != 8 || mask == 0 || mask & !channels(ranks) != 0 {
             return Err(Error::InvalidPolicy);
         }
         self.require_stopped(s)?;
@@ -377,7 +373,7 @@ impl Engine<'_> {
             c.cadb_lmn.set(saved.seeds[ch][10]);
         }
         s.en_dummy_reads = saved.dummy;
-        s.dq_pat = u8::MAX;
+        s.dq_pat = None;
         s.dq_pat_lc = 0;
         self.registers.reut_global_control.set(
             ReutControl::STOP::SET.value
@@ -547,7 +543,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         self.setup_basic_va_test(s, input, cfg.loop_count - 1, 8, StopOnError::Never, delay)?;
-        s.dq_pat = DqPattern::ReadRead as u8;
+        s.dq_pat = Some(DqPattern::ReadRead);
         let points = if cfg.two_dimensional { 7 } else { 1 };
         for rank in 0..4 {
             let mask = self.select_read_rank(input, rank)?;
@@ -687,7 +683,7 @@ impl Engine<'_> {
         let ranks = self.begin_write_centering(s, ctx, mask, w)?;
         let measured = (|| {
             self.setup_wdb(mask)?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             s.ddr4_pda_enable = true;
             self.write_timing_2d_body(s, ctx, mask, cfg, &mut w.measured, delay)
         })();
@@ -706,7 +702,7 @@ impl Engine<'_> {
         let ranks = self.begin_write_centering(s, ctx, mask, w)?;
         let measured = (|| {
             self.setup_wdb(mask)?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             s.ddr4_pda_enable = true;
             self.write_timing_2d_body(
                 s,
@@ -859,7 +855,7 @@ impl Engine<'_> {
         let ranks = self.begin_write_centering(s, ctx, mask, w)?;
         let measured = (|| {
             self.setup_wdb(mask)?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             s.ddr4_pda_enable = true;
             self.write_voltage_2d_body(s, ctx, mask, clock, &mut w.measured, delay)
         })();
@@ -883,7 +879,7 @@ impl Engine<'_> {
         let ranks = self.begin_write_centering(s, ctx, mask, w)?;
         let measured = (|| {
             self.setup_wdb(mask)?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             s.ddr4_pda_enable = true;
             self.setup_basic_va_test(s, mask, 14, 8, StopOnError::Never, delay)?;
             for rank in 0..4 {

@@ -9,19 +9,24 @@ use super::{
     frequency::qclk_ps,
     memory_check::stopped,
     memory_map::ProgrammedMap,
-    phy_registers::{DataControl1, DataControl2, DdrMisc},
-    registers::{InitState, ReutSequence, Scheduler},
+    phy_registers::{DataControl0, DataControl1, DataControl2, DdrMisc},
+    registers::{
+        ChannelInitState, ChannelPowerDown, DdrPtm, InitState, MadIntra, PowerDownConfig,
+        ReutSequence, Scheduler, Scramble, SelfRefreshConfig, StallDrain,
+    },
     reut::Engine,
     sa_registers::*,
     timings::Clock,
-    training::cold_ranks,
+    training::{PopulatedRanks, cold_ranks},
     training_state::CalibrationState,
     uncore_prmrr,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::MsrAccess;
+use fstart_core::services::poll_tries;
 use fstart_pci::EcamDevice;
+use tock_registers::fields::FieldValue;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,15 +37,20 @@ pub enum PowerDown {
     Auto,
 }
 impl PowerDown {
-    fn image(self, package: Package) -> u32 {
+    fn config(self, package: Package) -> FieldValue<u32, PowerDownConfig::Register> {
         let mobile = package == Package::UltUlx;
-        (if mobile { 0x40 } else { 0x80 })
-            | match self {
-                Self::Disabled => 0,
-                Self::Active => 1 << 12,
-                Self::PrechargeDllOff => (1 << 13) | (1 << 14),
-                Self::Auto => (1 << 13) | if mobile { 1 << 14 } else { 0 },
+        let idle = PowerDownConfig::IDLE_TIMER.val(if mobile { 0x40 } else { 0x80 });
+        match self {
+            Self::Disabled => idle,
+            Self::Active => idle + PowerDownConfig::APD::SET,
+            Self::PrechargeDllOff => {
+                idle + PowerDownConfig::PPD::SET + PowerDownConfig::PPD_DLL_OFF::SET
             }
+            Self::Auto => {
+                idle + PowerDownConfig::PPD::SET
+                    + PowerDownConfig::PPD_DLL_OFF.val(u32::from(mobile))
+            }
+        }
     }
 }
 #[derive(Debug, Clone, Copy)]
@@ -89,7 +99,7 @@ impl Engine<'_> {
         }
         self.registers
             .power_down_config
-            .set(power_down.image(package));
+            .write(power_down.config(package));
         Ok(())
     }
     /// # Safety
@@ -106,7 +116,7 @@ impl Engine<'_> {
         policy: ActivationPolicy,
         delay: &mut impl DelayNs,
     ) -> Result<(), ActivationError> {
-        let ranks = cold_ranks(self, mode)?;
+        let ranks = PopulatedRanks::from_masks(cold_ranks(self, mode)?);
         stopped(self)?;
         let qclk = qclk_ps(self.registers, clock)?;
         if policy.sa_gv
@@ -114,29 +124,27 @@ impl Engine<'_> {
             || policy.thermal.user_power_weights
             || policy.thermal.refresh_2x > 3
             || self.registers.mc_lock.get() != 0
-            || self.registers.ddr_ptm.get() & (1 << 5) != 0
-            || self.registers.init_state.get()
-                & ((1 << 0) | (1 << 5) | (1 << 7) | (1 << 11) | (1 << 12))
-                != 0
+            || self.registers.ddr_ptm.is_set(DdrPtm::LOCK)
+            || self.registers.init_state.any_matching_bits_set(
+                InitState::MRC_DONE::SET
+                    + InitState::DONE_ACK::SET
+                    + InitState::MRC_DONE2::SET
+                    + InitState::SAFE_SR::SET
+                    + InitState::PURE_SR::SET,
+            )
             || self
                 .registers
                 .mad_intra
                 .iter()
-                .any(|r| r.get() & (3 << 12) != 0)
+                .any(|r| r.read(MadIntra::ECC) != 0)
         {
             return Err(Error::InvalidPolicy.into());
         }
-        for ch in 0..2 {
-            if ranks[ch] == 0 {
-                continue;
-            }
+        for (ch, ch_ranks) in ranks.channels() {
             if self.registers.scramble[ch].get() != 0 {
                 return Err(Error::InvalidPolicy.into());
             }
-            for rank in 0..4 {
-                if ranks[ch] & (1 << rank) == 0 {
-                    continue;
-                }
+            for rank in ch_ranks.iter() {
                 for b in 0..8 {
                     if s.training.ch[ch].rx_dqs_p[rank][b] > 63
                         || s.training.ch[ch].rx_dqs_n[rank][b] > 63
@@ -151,12 +159,13 @@ impl Engine<'_> {
             .ddr_misc
             .modify(DdrMisc::DATA_CLOCK_GATE_DISABLE::CLEAR);
         for ch in 0..2 {
-            if ranks[ch] != 0 {
-                self.registers.scramble[ch].set(
-                    1 | (u32::from(policy.scrambling_keys[ch]) << 1)
-                        | (3 << 17)
-                        | (3 << 19)
-                        | (1 << 21),
+            if !ranks.channel(ch).is_empty() {
+                self.registers.scramble[ch].write(
+                    Scramble::ENABLE::SET
+                        + Scramble::KEY.val(u32::from(policy.scrambling_keys[ch]))
+                        + Scramble::CLOCK_GATE.val(3)
+                        + Scramble::ENABLE_32B.val(3)
+                        + Scramble::BIT21::SET,
                 );
             }
             self.registers.channel[ch]
@@ -166,22 +175,17 @@ impl Engine<'_> {
             self.registers.reut_sequence[ch][1].set(0);
         }
         // Source ten-second bound. Observe actual SR state; never force clear.
-        let mut out = false;
-        for _ in 0..10_000_000 {
-            if self.registers.stall_drain.get() & (1 << 8) == 0 {
-                out = true;
-                break;
-            }
-            delay.delay_us(1);
-        }
-        if !out {
-            return Err(ActivationError::SelfRefreshTimeout);
-        }
+        poll_tries(delay, 10_000_000, 1, || {
+            (!self.registers.stall_drain.is_set(StallDrain::SELF_REFRESH)).then_some(())
+        })
+        .ok_or(ActivationError::SelfRefreshTimeout)?;
         self.registers
             .power_down_config
-            .set(policy.power_down.image(policy.package));
+            .write(policy.power_down.config(policy.package));
         self.activate_tail(s, ranks, qclk, policy.turnaround_trained);
-        self.registers.self_refresh_config.set((1 << 16) | 0x200);
+        self.registers
+            .self_refresh_config
+            .write(SelfRefreshConfig::ENABLE::SET + SelfRefreshConfig::IDLE_TIMER.val(0x200));
         delay.delay_us(1);
         self.thermal_overrides(policy.thermal);
         self.power_weights(ranks);
@@ -195,28 +199,23 @@ impl Engine<'_> {
         if mode != MemoryBootMode::S3 {
             return Err(Error::InvalidPolicy);
         }
-        let ranks = cold_ranks(self, mode)?;
-        for ch in 0..2 {
-            if ranks[ch] == 0 {
-                continue;
-            }
+        let ranks = PopulatedRanks::from_masks(cold_ranks(self, mode)?);
+        for (ch, ch_ranks) in ranks.channels() {
             // Read from byte lane 0 (0x80 + ch*0x100), write to channel broadcast
             // (0x3080 + ch*0x100) so all 8 byte lanes receive the download command.
-            let dctl0 = (self.registers.data_lane[0][ch].control0.get() | (1 << 20)) & !(3 << 22);
+            let base = self.registers.data_lane[0][ch].control0.extract();
             let mut temp_val = 0u32;
-            for rank in 0..4u32 {
-                if ranks[ch] & (1 << rank) == 0 {
-                    continue;
-                }
-                self.registers.data_channel[ch]
-                    .control0
-                    .set(dctl0 | (rank << 22));
+            for rank in ch_ranks.iter() {
+                let mut dctl0 = base;
+                dctl0.modify(
+                    DataControl0::READ_RF_READ::SET + DataControl0::READ_RF_RANK.val(rank as u32),
+                );
+                self.registers.data_channel[ch].control0.set(dctl0.get());
                 temp_val |= 0x02 << (rank * 8); // RANK_TEMP_HOT_DDR4
             }
-            let init_state = self.registers.channel[ch].init_state.get();
             self.registers.channel[ch]
                 .init_state
-                .set(init_state | (1 << 4)); // MC_CH_INIT_SRX_RESET
+                .modify(ChannelInitState::SRX_RESET::SET);
             self.registers.channel[ch].ddr4_mpr_temp.set(temp_val);
         }
         Ok(())
@@ -239,41 +238,28 @@ impl Engine<'_> {
             self.registers.reut_sequence[ch][0].write(ReutSequence::INIT_MODE::Normal);
             self.registers.reut_sequence[ch][1].set(0);
         }
-        let mut out = false;
-        for _ in 0..1_000_000 {
-            if self.registers.stall_drain.get() & (1 << 8) == 0 {
-                out = true;
-                break;
-            }
-            delay.delay_us(10);
-        }
-        if !out {
-            return Err(ActivationError::SelfRefreshTimeout);
-        }
+        poll_tries(delay, 1_000_000, 10, || {
+            (!self.registers.stall_drain.is_set(StallDrain::SELF_REFRESH)).then_some(())
+        })
+        .ok_or(ActivationError::SelfRefreshTimeout)?;
         self.registers
             .power_down_config
-            .set(power_down.image(package));
+            .write(power_down.config(package));
         Ok(())
     }
     fn activate_tail(
         &self,
         s: &CalibrationState,
-        ranks: [u8; 2],
+        ranks: PopulatedRanks,
         qclk: u32,
         turnaround_trained: bool,
     ) {
-        for ch in 0..2 {
-            if ranks[ch] == 0 {
-                continue;
-            }
+        for (ch, ch_ranks) in ranks.channels() {
             for b in 0..8 {
                 let mut min_rcven = 512u16;
                 let mut max_rcven = 0u16;
                 let mut max_pi = 0u8;
-                for rank in 0..4 {
-                    if ranks[ch] & (1 << rank) == 0 {
-                        continue;
-                    }
+                for rank in ch_ranks.iter() {
                     let r = &s.training.ch[ch];
                     min_rcven = min_rcven.min(r.rank[rank].rcven_dly[b]);
                     max_rcven = max_rcven.max(r.rank[rank].rcven_dly[b]);
@@ -293,22 +279,27 @@ impl Engine<'_> {
                 }
                 // Source SDLL segment mask is 3 bits [9:7], despite its
                 // [10:7] comment. Preserve the independent RX-bias bit10.
-                lane.control1.set(
-                    (lane.control1.get() & !(7 << 7)) | (u32::from((7 - (max_pi >> 3)) & !1) << 7),
-                );
+                lane.control1
+                    .modify(DataControl1::SDLL_SEGMENT.val(u32::from((7 - (max_pi >> 3)) & !1)));
                 let c1 = lane.control1.extract();
                 let raw = c1.read(DataControl1::ODT_DELAY) as i32;
                 let signed = if raw & 8 != 0 { raw - 16 } else { raw };
                 let odt_off =
                     (signed + c1.read(DataControl1::ODT_DURATION) as i32 + 14).clamp(0, 31) as u32;
-                let stage = if self.registers.data_lane[0][ch].control0.get() & (1 << 30) != 0 {
-                    let max_channel = (0..4)
-                        .filter(|r| ranks[ch] & (1 << r) != 0)
+                let stage = if self.registers.data_lane[0][ch]
+                    .control0
+                    .is_set(DataControl0::STAGGER_ENABLE)
+                {
+                    let max_channel = ch_ranks
+                        .iter()
                         .flat_map(|r| s.training.ch[ch].rank[r].rcven_dly[..8].iter().copied())
                         .max()
                         .unwrap_or(0);
-                    let long =
-                        u32::from(self.registers.data_lane[0][ch].control1.get() & (1 << 31) != 0);
+                    let long = u32::from(
+                        self.registers.data_lane[0][ch]
+                            .control1
+                            .is_set(DataControl1::LONG_STAGGER),
+                    );
                     lane.control2
                         .read(DataControl2::RX_CLOCK_STAGGER)
                         .max((u32::from(max_channel) / 64 + 17 + long).min(31))
@@ -332,31 +323,29 @@ impl Engine<'_> {
         }
         for c in &self.registers.channel {
             c.channel_power_down
-                .set((c.channel_power_down.get() & !(0x1ff << 16)) | (0x30 << 16));
+                .modify(ChannelPowerDown::IDLE_COUNTER.val(0x30));
         }
-        self.registers.self_refresh_config.set((1 << 16) | 0x200);
+        self.registers
+            .self_refresh_config
+            .write(SelfRefreshConfig::ENABLE::SET + SelfRefreshConfig::IDLE_TIMER.val(0x200));
         let sensitive = self
             .dimms
             .iter()
             .flatten()
             .flatten()
             .any(|d| d.tcr_sensitive_hynix || d.tcr_sensitive_micron);
-        let bits = u32::from(p.enable_oltm)
-            | (u32::from(p.enable_cltm) << 1)
-            | (u32::from(p.refresh_2x) << 2)
-            | (1 << 6)
-            | (u32::from(!p.ddr_thermal_sensor) << 7)
-            | (u32::from(!sensitive) << 8);
-        let mask = 3 | (3 << 2) | (1 << 4) | (1 << 6) | (1 << 7) | (1 << 8);
-        self.registers
-            .ddr_ptm
-            .set((self.registers.ddr_ptm.get() & !mask) | bits);
+        self.registers.ddr_ptm.modify(
+            DdrPtm::OLTM_ENABLE.val(u32::from(p.enable_oltm))
+                + DdrPtm::CLTM_ENABLE.val(u32::from(p.enable_cltm))
+                + DdrPtm::REFRESH_2X.val(u32::from(p.refresh_2x))
+                + DdrPtm::EXT_TEMP_ENABLE::CLEAR
+                + DdrPtm::PDWN_CONFIG_CTL::SET
+                + DdrPtm::DISABLE_DRAM_TS.val(u32::from(!p.ddr_thermal_sensor))
+                + DdrPtm::DISABLE_TCR.val(u32::from(!sensitive)),
+        );
     }
-    fn power_weights(&self, ranks: [u8; 2]) {
-        for ch in 0..2 {
-            if ranks[ch] == 0 {
-                continue;
-            }
+    fn power_weights(&self, ranks: PopulatedRanks) {
+        for (ch, _) in ranks.channels() {
             let mask = (0..2)
                 .filter(|d| self.dimms[ch][*d].is_some())
                 .fold(0, |v, d| v | 0xff << (8 * d));
@@ -386,17 +375,20 @@ impl Engine<'_> {
         cpu: &impl MsrAccess,
         delay: &mut impl DelayNs,
     ) -> Result<(), ActivationError> {
-        let ranks = cold_ranks(self, mode)?;
+        let ranks = PopulatedRanks::from_masks(cold_ranks(self, mode)?);
         stopped(self)?;
         if sa_gv
             || self.registers.mc_lock.get() != 0
-            || self.registers.ddr_ptm.get() & (1 << 5) != 0
-            || self.registers.stall_drain.get() & (1 << 8) != 0
-            || self.registers.init_state.get() & ((1 << 0) | (1 << 5) | (1 << 7)) != 0
+            || self.registers.ddr_ptm.is_set(DdrPtm::LOCK)
+            || self.registers.stall_drain.is_set(StallDrain::SELF_REFRESH)
+            || self.registers.init_state.any_matching_bits_set(
+                InitState::MRC_DONE::SET + InitState::DONE_ACK::SET + InitState::MRC_DONE2::SET,
+            )
             || (0..2).any(|ch| {
                 self.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) != 3
                     // SCRAM_EN is required; a zero TSC-derived seed is valid.
-                    || (ranks[ch] != 0 && self.registers.scramble[ch].get() & 1 == 0)
+                    || (!ranks.channel(ch).is_empty()
+                        && !self.registers.scramble[ch].is_set(Scramble::ENABLE))
             })
         {
             return Err(Error::InvalidPolicy.into());
@@ -482,20 +474,19 @@ impl Engine<'_> {
         if sa.read16(GGC) != ggc | 1 {
             return Err(ActivationError::Readback(GGC));
         }
-        self.registers
-            .ddr_ptm
-            .set(self.registers.ddr_ptm.get() | (1 << 5));
-        if self.registers.ddr_ptm.get() & (1 << 5) == 0 {
+        self.registers.ddr_ptm.modify(DdrPtm::LOCK::SET);
+        if !self.registers.ddr_ptm.is_set(DdrPtm::LOCK) {
             return Err(ActivationError::Readback(0x5880));
         }
-        for _ in 0..10_000_000 {
-            if self.registers.init_state.is_set(InitState::DONE_ACK) {
-                self.registers.comp_pcu.set(0x0a << 1);
-                self.registers.scratchpad.set(1);
-                return Ok(());
-            }
-            delay.delay_us(1);
-        }
-        Err(ActivationError::PartialAckTimeout)
+        poll_tries(delay, 10_000_000, 1, || {
+            self.registers
+                .init_state
+                .is_set(InitState::DONE_ACK)
+                .then_some(())
+        })
+        .ok_or(ActivationError::PartialAckTimeout)?;
+        self.registers.comp_pcu.set(0x0a << 1);
+        self.registers.scratchpad.set(1);
+        Ok(())
     }
 }

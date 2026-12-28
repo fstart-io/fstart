@@ -48,7 +48,7 @@ pub(crate) fn input(signature: u32) -> ColdPolicyInput {
             vtt_odt: false,
         },
         dram_odt: true,
-        ca_vref_config: 0,
+        ca_vref_config: CaVrefConfig::Shared,
         dummy_reads: false,
         thermal: OltmPolicy {
             override_mode: OltmOverride::OpenLoop,
@@ -77,10 +77,7 @@ fn cold_training_package_selects_training_mode_and_write_deskew_gate() {
         let policy = ColdPolicy::resolve(&inventory, gdxc.registers(), input(signature)).unwrap();
         assert_eq!(policy.training_mode(), mode);
         let gates = policy.gates();
-        assert_eq!(
-            gates.training_enables & (1 << 13) != 0,
-            mode == TrainingMode::Margin
-        );
+        assert_eq!(gates.write_ds_eq(), mode == TrainingMode::Margin);
     }
 }
 

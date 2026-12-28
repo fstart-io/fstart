@@ -61,7 +61,8 @@ register_bitfields![u32,
         GEN3DFELSBSEL OFFSET(17) NUMBITS(2) [],
         GEN2DFEIDACPD OFFSET(23) NUMBITS(3) [],
         GEN3DFEIDACPD OFFSET(27) NUMBITS(3) [],
-        SPARE30 OFFSET(30) NUMBITS(1) []
+        SPARE30 OFFSET(30) NUMBITS(1) [],
+        POWER_DOWN OFFSET(31) NUMBITS(1) []
     ],
     pub Common1 [
         PIBIASICTRLGEN3 OFFSET(14) NUMBITS(3) [],

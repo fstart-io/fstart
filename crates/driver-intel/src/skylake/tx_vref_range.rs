@@ -86,11 +86,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
-        if !standard_profile
-            || sa_gv
-            || ctx.policy.sdram_lanes != 8
-            || !matches!(ctx.policy.ca_vref_config, 0 | 2)
-        {
+        if !standard_profile || sa_gv || ctx.policy.sdram_lanes != 8 {
             return Err(Error::InvalidPolicy);
         }
         self.require_stopped(s)?;
@@ -189,7 +185,7 @@ impl Engine<'_> {
             saved.restore(self, ch);
         }
         self.registers.reut_global_control.set(global_control);
-        s.dq_pat = u8::MAX;
+        s.dq_pat = None;
         s.dq_pat_lc = 0;
         cleanup.and(result)
     }

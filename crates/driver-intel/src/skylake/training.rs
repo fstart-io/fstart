@@ -12,6 +12,54 @@ use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use tock_registers::interfaces::ReadWriteable;
 
+/// Populated ranks on one memory channel (4-bit mask, bits 0..4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct RankMask(u8);
+
+impl RankMask {
+    pub const fn new(bits: u8) -> Self {
+        Self(bits & 0x0f)
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, rank: usize) -> bool {
+        rank < 4 && (self.0 & (1 << rank)) != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = usize> {
+        (0..4).filter(move |&rank| self.contains(rank))
+    }
+}
+
+/// Populated ranks across both Skylake memory channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct PopulatedRanks([RankMask; 2]);
+
+impl PopulatedRanks {
+    pub const fn from_masks(masks: [u8; 2]) -> Self {
+        Self([RankMask::new(masks[0]), RankMask::new(masks[1])])
+    }
+
+    pub const fn channel(self, ch: usize) -> RankMask {
+        self.0[ch]
+    }
+
+    pub fn channels(self) -> impl Iterator<Item = (usize, RankMask)> {
+        self.0
+            .into_iter()
+            .enumerate()
+            .filter(|(_, mask)| !mask.is_empty())
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = (usize, usize)> {
+        self.channels()
+            .flat_map(|(ch, mask)| mask.iter().map(move |rank| (ch, rank)))
+    }
+}
+
 pub(crate) fn cold_ranks(engine: &Engine<'_>, mode: MemoryBootMode) -> Result<[u8; 2], Error> {
     if !matches!(mode, MemoryBootMode::Cold | MemoryBootMode::S3) {
         return Err(Error::RetainedMemoryUnsupported);
@@ -62,15 +110,12 @@ impl Engine<'_> {
     /// training.c:program_vref_all_ranks. Temporary sweep points intentionally
     /// do not change the host operational Vref center.
     pub fn program_read_vref(&self, ch: usize, vref: i8) -> Result<(), Error> {
-        let ranks = rank_mask(self.dimms, ch)?;
+        let ranks = RankMask::new(rank_mask(self.dimms, ch)?);
         self.channel(ch)?;
         if !(-32..=31).contains(&vref) {
             return Err(Error::InvalidPolicy);
         }
-        for rank in 0..4 {
-            if ranks & (1 << rank) == 0 {
-                continue;
-            }
+        for rank in ranks.iter() {
             for lane in 0..8 {
                 self.set_rx_vref(
                     RankLane {
@@ -91,32 +136,28 @@ impl Engine<'_> {
         ranks: [u8; 2],
         trained: bool,
     ) -> Result<(), Error> {
-        for (ch, mask) in ranks.into_iter().enumerate() {
-            for rank in 0..4 {
-                if mask & (1 << rank) == 0 {
-                    continue;
-                }
-                for lane in 0..8 {
-                    let dqs = if trained {
-                        state.training.ch[ch].rank[rank].rd_dqs_dly[lane]
-                    } else {
-                        32
-                    };
-                    self.set_rx_dqs_delay(
-                        state,
-                        RankLane {
-                            channel: ch,
-                            rank,
-                            lane,
-                        },
-                        dqs,
-                    )?;
-                }
+        let ranks = PopulatedRanks::from_masks(ranks);
+        for (ch, rank) in ranks.iter() {
+            for lane in 0..8 {
+                let dqs = if trained {
+                    state.training.ch[ch].rank[rank].rd_dqs_dly[lane]
+                } else {
+                    32
+                };
+                self.set_rx_dqs_delay(
+                    state,
+                    RankLane {
+                        channel: ch,
+                        rank,
+                        lane,
+                    },
+                    dqs,
+                )?;
             }
         }
         for rank in 0..4 {
-            for (ch, mask) in ranks.into_iter().enumerate() {
-                if mask & (1 << rank) != 0 {
+            for (ch, mask) in ranks.channels() {
+                if mask.contains(rank) {
                     self.download(DownloadTarget::Channel(ch), rank, RegisterFile::Read)?;
                 }
             }

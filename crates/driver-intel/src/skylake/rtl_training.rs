@@ -292,7 +292,7 @@ impl Engine<'_> {
         self.latency_begin(s, w)?;
         let measured = (|| {
             self.setup_wdb(channels(ranks))?;
-            s.en_dummy_reads = 0;
+            s.en_dummy_reads = false;
             self.latency_stress(ranks);
             for (rank, range) in ranges.into_iter().enumerate() {
                 if let Some((start, stop)) = range {

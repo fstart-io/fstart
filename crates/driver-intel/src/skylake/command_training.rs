@@ -17,14 +17,30 @@ use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
+/// CA Vref board routing (`ca_vref_config` 0 vs 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaVrefConfig {
+    /// Both channels share the single CA Vref rail (channel 0).
+    Shared,
+    /// Each channel has its own CA Vref rail (channel 0 and channel 1).
+    PerChannel,
+}
+impl CaVrefConfig {
+    pub(crate) const fn selector(self, channel: usize) -> usize {
+        match self {
+            Self::Shared => 0,
+            Self::PerChannel => channel,
+        }
+    }
+}
+
 /// Resolved silicon/topology policy, not M900 defaults. ECC participation in
 /// clock/DQ coupling and PDA reset is explicit (8 or 9 SDRAM devices).
 #[derive(Debug, Clone, Copy)]
 pub struct CommandPolicy {
     pub sdram_lanes: usize,
     pub ddp_shared_clock: bool,
-    /// DDR4 source configurations: 0 shares CA Vref; 2 has channel-local Vref.
-    pub ca_vref_config: u8,
+    pub ca_vref_config: CaVrefConfig,
 }
 
 /// Caller-owned reset resources. Saved MR/PDA images in CalibrationState must
@@ -172,8 +188,7 @@ impl PiSnapshot {
 impl Engine<'_> {
     pub(crate) fn command_ranks(&self, ctx: &CommandContext<'_>) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
-        if !(8..=9).contains(&ctx.policy.sdram_lanes) || !matches!(ctx.policy.ca_vref_config, 0 | 2)
-        {
+        if !(8..=9).contains(&ctx.policy.sdram_lanes) {
             return Err(Error::InvalidPolicy);
         }
         Ok(ranks)
@@ -185,7 +200,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(TestResult, [u8; 2]), Error> {
         self.validate_channels(selected)?;
-        if state.dq_pat != DqPattern::Cadb as u8 {
+        if state.dq_pat != Some(DqPattern::Cadb) {
             return Err(Error::InvalidReutConfig);
         }
         let saved = core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_sequence[ch][0].get());
@@ -300,7 +315,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         self.ca_vref_update_for_training(0, base[0], offset, delay)?;
-        if ctx.policy.ca_vref_config == 2 {
+        if ctx.policy.ca_vref_config == CaVrefConfig::PerChannel {
             self.ca_vref_update_for_training(1, base[1], offset, delay)?;
         }
         Ok(())
@@ -313,7 +328,7 @@ impl Engine<'_> {
     ) -> Result<(), Error> {
         // Restore both programmed centers even if the first write failed.
         let a = self.ca_vref_update_for_training(0, signed7(saved & 127), 0, delay);
-        let b = if ctx.policy.ca_vref_config == 2 {
+        let b = if ctx.policy.ca_vref_config == CaVrefConfig::PerChannel {
             self.ca_vref_update_for_training(1, signed7((saved >> 7) & 127), 0, delay)
         } else {
             Ok(())
@@ -492,7 +507,7 @@ impl Engine<'_> {
     ) -> Result<(), Error> {
         let present = self.command_ranks(ctx)?;
         self.validate_channels(selected)?;
-        if state.dq_pat != DqPattern::Cadb as u8 {
+        if state.dq_pat != Some(DqPattern::Cadb) {
             return Err(Error::InvalidReutConfig);
         }
         if !(1..=127).contains(&step) || ranks == 0 || ranks & !15 != 0 {
@@ -1258,11 +1273,7 @@ impl Engine<'_> {
                         if rank_channels & (1 << ch) == 0 {
                             continue;
                         }
-                        let index = if ctx.policy.ca_vref_config == 0 {
-                            0
-                        } else {
-                            ch
-                        };
+                        let index = ctx.policy.ca_vref_config.selector(ch);
                         let representable = (-63..=63).contains(&(base[index] + offset));
                         for byte in 0..8 {
                             eyes[ch][byte].sample(
@@ -1292,7 +1303,7 @@ impl Engine<'_> {
                     }
                 }
             }
-            if ctx.policy.ca_vref_config == 0 {
+            if ctx.policy.ca_vref_config == CaVrefConfig::Shared {
                 let mut shared = (-127, 127);
                 for ch in 0..2 {
                     if ranks[ch] != 0 {
@@ -1312,7 +1323,7 @@ impl Engine<'_> {
                 }
                 centers[ch] = (left + right) / 2;
             }
-            if ctx.policy.ca_vref_config == 0 {
+            if ctx.policy.ca_vref_config == CaVrefConfig::Shared {
                 self.ca_vref_update_for_training(
                     0,
                     base[0],

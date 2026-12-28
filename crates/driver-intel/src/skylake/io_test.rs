@@ -314,7 +314,7 @@ impl Engine<'_> {
         if setup.wdb.increment_rate == 0
             || setup.wdb.start > setup.wdb.end
             || setup.wdb.end > 63
-            || (state.en_dummy_reads != 0 && setup.qclk_ps == 0)
+            || (state.en_dummy_reads && setup.qclk_ps == 0)
         {
             return Err(Error::InvalidReutConfig);
         }
@@ -332,7 +332,12 @@ impl Engine<'_> {
         };
         let mut wait = u32::from(setup.subsequence_wait);
         if setup.cke_wait {
-            wait = wait.max((self.registers.power_down_config.get() & 0xfff) + 16);
+            wait = wait.max(
+                self.registers
+                    .power_down_config
+                    .read(PowerDownConfig::IDLE_TIMER)
+                    + 16,
+            );
         }
         wait = wait.min(255);
         let (ss_start, ss_end) = match setup.command {
@@ -366,7 +371,7 @@ impl Engine<'_> {
                     + ReutSequence::INIT_MODE::Testing
                     + ReutSequence::SUBSEQ_START.val(ss_start)
                     + ReutSequence::SUBSEQ_END.val(ss_end)
-                    + ReutSequence::DUMMY_READS.val(u32::from(state.en_dummy_reads != 0)),
+                    + ReutSequence::DUMMY_READS.val(u32::from(state.en_dummy_reads)),
             );
             cfg[1].set(2);
             self.registers.reut_loop_count[ch].set(loop_count);
@@ -433,7 +438,7 @@ impl Engine<'_> {
             );
             self.set_error_masks(ch, 0, 0)?;
             self.setup_error_counters(ch)?;
-            if state.en_dummy_reads != 0 {
+            if state.en_dummy_reads {
                 self.registers.reut_dummy_mask[ch].set(0xfc);
                 self.registers.reut_dummy_control[ch].write(
                     Lmn::L.val((40000 / setup.qclk_ps) & 255)
@@ -480,7 +485,7 @@ impl Engine<'_> {
         setup.address.increment_rate = [0; 4];
         setup.address.increment[0] = 0;
         self.setup_io_test(state, channels, &setup, delay)?;
-        state.dq_pat = DqPattern::BasicVa as u8;
+        state.dq_pat = Some(DqPattern::BasicVa);
         state.dq_pat_lc = 1;
         Ok(())
     }
@@ -501,7 +506,7 @@ impl Engine<'_> {
         setup.address.increment_rate = [0; 4];
         setup.address.increment = [0, 1, 0, 0];
         self.setup_io_test(state, channels, &setup, delay)?;
-        state.dq_pat = DqPattern::BasicVa as u8;
+        state.dq_pat = Some(DqPattern::BasicVa);
         state.dq_pat_lc = 1;
         Ok(())
     }
@@ -515,7 +520,7 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         self.setup_io_test(state, channels, &basic_setup(lc, spread, stop)?, delay)?;
-        state.dq_pat = DqPattern::BasicVa as u8;
+        state.dq_pat = Some(DqPattern::BasicVa);
         state.dq_pat_lc = u16::from(lc.saturating_sub(7).max(1));
         Ok(())
     }
@@ -535,7 +540,7 @@ impl Engine<'_> {
         setup.address.increment_rate = [32, 3, 3, 0];
         setup.address.increment = [1, 1, 73, 53];
         self.setup_io_test(state, channels, &setup, delay)?;
-        state.dq_pat = DqPattern::Cadb as u8;
+        state.dq_pat = Some(DqPattern::Cadb);
         state.dq_pat_lc = u16::from(lc.saturating_sub(4).max(1));
         Ok(())
     }
@@ -594,7 +599,7 @@ impl Engine<'_> {
         timeout_us: u32,
     ) -> Result<TestResult, Error> {
         self.validate_channels(channels)?;
-        let pattern = DqPattern::try_from(state.dq_pat)?;
+        let pattern = state.dq_pat.ok_or(Error::InvalidReutConfig)?;
         let rdrd = matches!(pattern, DqPattern::ReadRead | DqPattern::ReadReadAll);
         let tests = match pattern {
             DqPattern::Cadb => 7,

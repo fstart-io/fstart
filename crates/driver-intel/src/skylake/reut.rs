@@ -625,7 +625,7 @@ impl Engine<'_> {
     /// No REUT test, CADB deselect or CADB-owned pattern is active, so a
     /// training step may take the engine. The caller still owns it alone.
     pub(crate) fn require_stopped(&self, s: &CalibrationState) -> Result<(), Error> {
-        if s.dq_pat == super::io_test::DqPattern::Cadb as u8
+        if s.dq_pat == Some(super::io_test::DqPattern::Cadb)
             || (self.registers.reut_global_control).is_set(ReutControl::START)
             || (0..2).any(|ch| {
                 self.registers.reut_control[ch].is_set(ReutControl::START)

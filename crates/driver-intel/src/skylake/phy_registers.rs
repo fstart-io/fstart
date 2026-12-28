@@ -61,15 +61,19 @@ register_bitfields![u32,
         READ_RF_READ OFFSET(20) NUMBITS(1) [],
         READ_RF_WRITE OFFSET(21) NUMBITS(1) [],
         READ_RF_RANK OFFSET(22) NUMBITS(2) [],
-        DISABLE_STATIC_ODT OFFSET(26) NUMBITS(1) []
+        DISABLE_STATIC_ODT OFFSET(26) NUMBITS(1) [],
+        STAGGER_ENABLE OFFSET(30) NUMBITS(1) []
     ],
     pub DataControl1 [
         DLL_MASK OFFSET(4) NUMBITS(2) [],
+        /// 3-bit SDLL segment [9:7]; bit 10 belongs to RX_BIAS.
+        SDLL_SEGMENT OFFSET(7) NUMBITS(3) [],
         RX_BIAS OFFSET(10) NUMBITS(4) [],
         ODT_DELAY OFFSET(14) NUMBITS(4) [],
         ODT_DURATION OFFSET(18) NUMBITS(3) [],
         SENSE_AMP_DELAY OFFSET(21) NUMBITS(4) [],
-        SENSE_AMP_DURATION OFFSET(25) NUMBITS(3) []
+        SENSE_AMP_DURATION OFFSET(25) NUMBITS(3) [],
+        LONG_STAGGER OFFSET(31) NUMBITS(1) []
     ],
     pub DataControl2 [
         WL_LONG_DELAY OFFSET(18) NUMBITS(1) [],

@@ -8,6 +8,7 @@ use super::{
     cold_controller,
     cold_handoff::{self, Reservation},
     cold_training::{ColdPolicy, ColdPolicyInput, ColdWorkspace},
+    command_training::CaVrefConfig,
     cpu::Cpu,
     cse::{self, DramAction, DramInitStatus},
     early_sa::{self, EcamConfig},
@@ -120,7 +121,7 @@ pub struct Config {
     pub overrides: PostSpdOverrides,
     pub platform_tck_min_fs: u32,
     pub dram_odt: bool,
-    pub ca_vref_config: u8,
+    pub ca_vref_config: CaVrefConfig,
     pub dummy_reads: bool,
     pub thermal: OltmPolicy,
     pub memory_map: memory_map::Policy,
@@ -258,11 +259,6 @@ impl IntelSkylake {
             || config.ecam != config.dmi.ecam
             || config.post_memory.dmi.ecam != config.ecam
             || config.post_memory.dmi.pch != config.dmi.pch
-            || config
-                .post_memory
-                .peg_max_payload
-                .iter()
-                .any(|value| *value > 2)
             || config.platform_tck_min_fs == 0
             || config.pci_io.1 > 0x1_0000
             || u32::from(config.pci_io.0) >= config.pci_io.1
