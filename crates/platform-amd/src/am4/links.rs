@@ -208,7 +208,11 @@ pub(super) fn pci_done(die: &Die, ports: &TrainedPorts, links: &Links, pci: &Pci
     clocks.enable_on_fch(ctx.fch.acpi());
     pcie.l1_exit_latency(nbio, pci);
     pcie.chipset_ltr(pci);
-    pcie.lock(nbio);
     nbio.nbif_hw_init_lock();
+    let wrapper = |core| ports.ports().iter().any(|port| port.core == core);
+    if let Err(what) = ssp::ras::init(nbio, &ctx.policy.nbio, &ctx.timer, wrapper) {
+        fstart_log::error!("{}: the NBIO's errors may go unreported", what);
+    }
+    pcie.lock(nbio);
     capability(ctx).enable();
 }
