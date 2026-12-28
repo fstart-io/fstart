@@ -109,8 +109,13 @@ pub(crate) unsafe fn check_low_memory(
 
 /// Probe the first 32 bytes of TSEG and return `true` when every dword reads
 /// all ones from outside SMM (confirming SMRRs cover it).
+///
+/// # Safety
+/// `[base, base + size)` must be the live, mapped TSEG window (or unbacked
+/// address space returning all ones once SMRRs cover it) with no exclusive
+/// mutable alias.
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn verify_smrr_locked_reads(base: u64, size: u32) -> bool {
+pub(crate) unsafe fn verify_smrr_locked_reads(base: u64, size: u32) -> bool {
     use fstart_core::mmio::{BarReg, MmioWindow};
     use tock_registers::interfaces::Readable;
     let Ok(base_usize) = usize::try_from(base) else {

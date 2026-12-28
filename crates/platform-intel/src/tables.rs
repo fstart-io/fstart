@@ -327,13 +327,22 @@ pub struct SmbiosRuntime<'a> {
     pub processor_counts: Option<(u16, u16)>,
 }
 
-/// Resolve SMBIOS Type 4 counts from runtime CPU and MP state.
+/// Resolve SMBIOS Type 4 `(cores, enabled_cores, threads)` from runtime CPU
+/// and MP state. When every hardware thread is online, `enabled_cores == cores`
+/// (exact even on hybrid P+E CPUs). When fewer threads are online, clamps
+/// `enabled_cores` to `online.max(1)` without assuming uniform SMT.
 fn runtime_processor_counts(override_counts: Option<(u16, u16)>) -> (u16, u16, u16) {
     let (cores, threads) =
         override_counts.unwrap_or_else(fstart_arch::x86::boot::cpuid::cpu_core_thread_counts);
-    let online = fstart_arch::x86::mp::online_cpus();
-    let enabled = cores.min(online.max(1));
-    (cores.max(1), enabled.max(1), threads.max(enabled))
+    let cores = cores.max(1);
+    let threads = threads.max(cores);
+    let online = fstart_arch::x86::mp::online_cpus().max(1);
+    let enabled = if online >= threads {
+        cores
+    } else {
+        cores.min(online)
+    };
+    (cores, enabled.max(1), threads)
 }
 
 /// SMBIOS processor family from the CPUID brand string; 0x02 is "Unknown".

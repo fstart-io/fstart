@@ -29,7 +29,9 @@ impl<G: Generation> SmramControl for XeonSp<G> {
 
     /// Behind the SMRRs, TSEG reads as all ones outside SMM.
     fn smram_lock(&self) -> bool {
-        XeonSp::tseg(self)
-            .is_some_and(|(base, size)| crate::verify_smrr_locked_reads(u64::from(base), size))
+        XeonSp::tseg(self).is_some_and(|(base, size)| {
+            // SAFETY: `tseg()` reports the platform's live TSEG reservation.
+            unsafe { crate::verify_smrr_locked_reads(u64::from(base), size) }
+        })
     }
 }

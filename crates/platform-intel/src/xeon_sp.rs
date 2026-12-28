@@ -3,7 +3,7 @@
 
 use fstart_core::services::ServiceError;
 use fstart_driver_intel::xeon_sp::{Access, Error, Generation, XeonSp};
-use fstart_fsp::{Component, Error as FspError, Kind, Reset, api::CallError};
+use fstart_fsp::{Error as FspError, Reset, api::CallError};
 
 /// Train memory with the FSP-M at `base`, or return the reset it asks for.
 ///
@@ -14,16 +14,7 @@ pub(crate) fn init_memory<G: Generation>(
     base: u32,
 ) -> Result<Option<Reset>, ServiceError> {
     // SAFETY: flash that is always mapped, up to the end of 4 GiB.
-    let flash = unsafe {
-        core::slice::from_raw_parts(
-            core::ptr::with_exposed_provenance::<u8>(base as usize),
-            base.wrapping_neg() as usize,
-        )
-    };
-    let fsp_m = Component::parse(flash).map_err(|_| {
-        fstart_log::error!("no FSP-M at {:#x}", base);
-        ServiceError::NotSupported
-    })?;
+    let fsp_m = unsafe { crate::fsp::fsp_m_component(base) }?;
     // SAFETY: the bootblock's one memory init, on the BSP. The platform links
     // the bootblock's data and stack above FSP-M's part of cache-as-RAM and
     // sizes the stack for the generation.
@@ -35,12 +26,7 @@ pub(crate) fn init_memory<G: Generation>(
 pub(crate) fn init_silicon<G: Generation>(
     northbridge: &mut XeonSp<G>,
 ) -> Result<Option<Reset>, ServiceError> {
-    let fsp_s = fstart_stage::ffs_asset_in_place(Kind::Silicon.file_name())
-        .and_then(|bytes| Component::parse(bytes).ok())
-        .ok_or_else(|| {
-            fstart_log::error!("no FSP-S that matches the manifest");
-            ServiceError::NotSupported
-        })?;
+    let fsp_s = crate::fsp::fsp_s_component()?;
     // SAFETY: the ramstage's one silicon init, on the BSP, before the PCI
     // scan. The flash stays mapped.
     outcome("FSP-S", unsafe { northbridge.init_silicon(fsp_s) })

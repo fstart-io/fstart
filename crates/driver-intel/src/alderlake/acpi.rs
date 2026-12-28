@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! ACPI root bridge (`PCI0`) and MCFG for Alder Lake / Raptor Lake.
 
-use super::{AlderLake, Config, ECAM_BASE};
+use super::{AlderLake, Config, ECAM_BASE, FspRevision};
 use alloc::vec::Vec;
 use fstart_acpi::{
     aml_linker::device_vec,
@@ -11,7 +11,7 @@ use fstart_acpi::{
 use fstart_acpi_macros::acpi_dsl;
 use fstart_core::description::PciRootInfo;
 
-impl<const FSP_REVISION: u32> AcpiDevice for AlderLake<FSP_REVISION> {
+impl<R: FspRevision> AcpiDevice for AlderLake<R> {
     type Config = Config;
 
     fn dsdt_aml(&self, _config: &Config) -> Vec<u8> {

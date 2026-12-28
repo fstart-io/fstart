@@ -154,6 +154,8 @@ mod acpi_bars;
 mod boot;
 #[cfg(feature = "bundle")]
 pub mod bootblock;
+#[cfg(all(feature = "bundle", target_arch = "x86_64"))]
+mod fsp;
 #[cfg(feature = "bundle")]
 mod memory_info;
 #[cfg(feature = "bundle")]

@@ -54,10 +54,27 @@ pub const CAR_SIZE: u32 = 0x10_0000;
 /// on the bootblock stack rather than this region.
 pub const FSP_M_HEAP_SIZE: usize = 0x02_8000;
 
+/// Expected FSP image revision for an [`AlderLake`] pairing.
+pub trait FspRevision: 'static {
+    const REVISION: u32;
+}
+
 /// FSP image revision for `RaptorLakeFspBinPkg/Client/RaptorLakeP/Fsp.fd`.
 pub const FSP_REVISION_P: u32 = 0x0c01_c850;
 /// FSP image revision for `RaptorLakeFspBinPkg/Client/RaptorLakeS/Fsp.fd`.
 pub const FSP_REVISION_S: u32 = 0x0c00_c850;
+
+/// Type-level marker for [`FSP_REVISION_P`].
+pub enum RevP {}
+impl FspRevision for RevP {
+    const REVISION: u32 = FSP_REVISION_P;
+}
+
+/// Type-level marker for [`FSP_REVISION_S`].
+pub enum RevS {}
+impl FspRevision for RevS {
+    const REVISION: u32 = FSP_REVISION_S;
+}
 
 const FIRST_MIB: u64 = 1 << 20;
 const LOW_MEM_END: u64 = 0xa_0000;
@@ -203,12 +220,8 @@ pub struct Config {
     pub tseg_size: TsegSize,
     /// Whether the board interleaves DDR DQ pins across bytes.
     pub dq_pins_interleaved: bool,
-    /// Enable integrated graphics during FSP-M (guarded by a 00:02.0 probe).
+    /// Enable integrated graphics during FSP-M/FSP-S (guarded by a 00:02.0 probe).
     pub internal_gfx: bool,
-    /// Enable Intel VT-d DMA remapping in FSP-M.
-    pub vtd: bool,
-    /// Enable System Agent Geyserville (SA-GV) in FSP-M.
-    pub sa_gv: bool,
     /// Enable FSP-M serial debug output on legacy COM1 (`0x3f8`).
     pub uart_debug: bool,
 }
@@ -232,6 +245,12 @@ impl From<api::CallError> for Error {
     }
 }
 
+impl From<memmap::RangeError> for Error {
+    fn from(_: memmap::RangeError) -> Self {
+        Self::NoMemoryMap
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Memory {
     /// End of usable low DRAM below 4 GiB.
@@ -252,24 +271,25 @@ impl Memory {
 }
 
 /// Alder Lake / Raptor Lake processor driver parameterized by its expected
-/// FSP image revision ([`FSP_REVISION_P`] or [`FSP_REVISION_S`]).
-pub struct AlderLake<const FSP_REVISION: u32> {
+/// FSP image revision ([`RevP`] or [`RevS`]).
+pub struct AlderLake<R: FspRevision> {
     config: &'static Config,
     memory: Option<Memory>,
     silicon: api::SiliconState,
+    _revision: core::marker::PhantomData<R>,
     #[cfg(not(target_os = "none"))]
     host_baseline: bool,
 }
 
 #[cfg(not(target_os = "none"))]
-impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
+impl<R: FspRevision> AlderLake<R> {
     /// Describe a host-side baseline without touching ECAM, for `check-acpi`.
     pub fn set_host_acpi_baseline(&mut self) {
         self.host_baseline = true;
     }
 }
 
-impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
+impl<R: FspRevision> AlderLake<R> {
     fn sa() -> EcamDevice {
         EcamDevice::new(0, 0, 0)
     }
@@ -399,9 +419,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             let Hob::Resource(res) = hob else {
                 continue;
             };
-            let Some(range) =
-                Range::from_span(res.start, res.length).map_err(|_| Error::NoMemoryMap)?
-            else {
+            let Some(range) = Range::from_span(res.start, res.length)? else {
                 continue;
             };
             match res.kind {
@@ -414,29 +432,19 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
                 ResourceKind::Other(_) => {}
             }
         }
-        memmap::merge_ranges(&mut memory_ranges).map_err(|_| Error::NoMemoryMap)?;
-        memmap::merge_ranges(&mut cuts).map_err(|_| Error::NoMemoryMap)?;
+        memmap::merge_ranges(&mut memory_ranges)?;
+        memmap::merge_ranges(&mut cuts)?;
         for cut in cuts.iter().copied() {
-            memmap::subtract_range(&mut memory_ranges, cut).map_err(|_| Error::NoMemoryMap)?;
+            memmap::subtract_range(&mut memory_ranges, cut)?;
         }
 
         let low_end_u64 = u64::from(low_end);
-        let base_ok = memmap::covers(
-            &memory_ranges,
-            Range {
-                start: 0,
-                end: LOW_MEM_END,
-            },
-        );
+        let base_ok = Range::from_bounds(0, LOW_MEM_END)
+            .is_some_and(|needed| memmap::covers(&memory_ranges, needed));
         let ram_ok = low_end_u64 > 2 * FIRST_MIB
             && low_end.is_multiple_of(4096)
-            && memmap::covers(
-                &memory_ranges,
-                Range {
-                    start: FIRST_MIB,
-                    end: low_end_u64,
-                },
-            );
+            && Range::from_bounds(FIRST_MIB, low_end_u64)
+                .is_some_and(|needed| memmap::covers(&memory_ranges, needed));
         if !base_ok || !ram_ok {
             fstart_log::error!(
                 "HOB: low_end={:#x} base_ok={} ram_ok={}",
@@ -449,12 +457,8 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
 
         let mut high = RangeVec::<MAX_RANGES>::new();
         for r in memory_ranges.iter().copied() {
-            if r.end > FOUR_GIB {
-                high.push(Range {
-                    start: r.start.max(FOUR_GIB),
-                    end: r.end,
-                })
-                .map_err(|_| Error::NoMemoryMap)?;
+            if let Some(above) = Range::from_bounds(r.start().max(FOUR_GIB), r.end()) {
+                high.push(above).map_err(|_| Error::NoMemoryMap)?;
             }
         }
 
@@ -510,11 +514,22 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         }
     }
 
+    fn effective_internal_gfx(&self) -> bool {
+        if !self.config.internal_gfx {
+            return false;
+        }
+        let present = EcamDevice::new(0, 2, 0).vendor_id() != 0xffff;
+        if !present {
+            fstart_log::warn!("AlderLake: internal_gfx requested but 00:02.0 absent; disabling");
+        }
+        present
+    }
+
     /// Train memory with FSP-M running in place from flash.
     ///
     /// # Safety
     /// `fsp_m` must be the Alder Lake-P / Raptor Lake-P / Raptor Lake-S FSP-M
-    /// matching this UPD layout and `FSP_REVISION`. Call once on the BSP while
+    /// matching this UPD layout and `R::REVISION`. Call once on the BSP while
     /// running on native enhanced-NEM CAR, with a bootblock stack sized for
     /// FSP 2.3 (`FSP_USES_CB_STACK`) and `fsp_m_heap` a 16-byte-aligned CAR
     /// buffer below 4 GiB. Returned HOB pointers stay scoped to this call.
@@ -526,7 +541,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
     ) -> Result<(), Error> {
         let identity = fsp_m.identity();
         if identity.image_id != FspmUpd::IMAGE_ID
-            || identity.image_revision != FSP_REVISION
+            || identity.image_revision != R::REVISION
             || identity.extended_image_revision != FspmUpd::EXTENDED_IMAGE_REVISION
         {
             return Err(Error::WrongFsp);
@@ -612,17 +627,9 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         upd.dq_pins_interleaved = config.dq_pins_interleaved;
         upd.ect = true;
         upd.lp_ddr_dq_dqs_re_training = true;
-        upd.sa_gv = if config.sa_gv {
-            FspmUpdSaGv::ENABLED
-        } else {
-            FspmUpdSaGv::DISABLED
-        };
+        upd.sa_gv = FspmUpdSaGv::DISABLED;
         upd.rmt = false;
-        upd.vtd_disable = if config.vtd {
-            FspmUpdVtdDisable::ENABLE_FALSE_VT_D_ENABLED
-        } else {
-            FspmUpdVtdDisable::DISABLE_TRUE_VT_D_DISABLED
-        };
+        upd.vtd_disable = FspmUpdVtdDisable::DISABLE_TRUE_VT_D_DISABLED;
         upd.vtd_igd_enable = false;
         upd.vtd_ipu_enable = false;
         upd.vtd_iop_enable = false;
@@ -631,11 +638,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             FspmUpdGpioOverride::LEVEL1_SKIPS_GPIO_CONFIGURATION_IN_PEI_FSPM_FSPT_PHASE;
         upd.skip_mbp_hob = false;
         upd.bios_guard = false;
-        let igd_present = config.internal_gfx && EcamDevice::new(0, 2, 0).vendor_id() != 0xffff;
-        if config.internal_gfx && !igd_present {
-            fstart_log::warn!("AlderLake: internal_gfx requested but 00:02.0 absent; disabling");
-        }
-        upd.internal_gfx = igd_present;
+        upd.internal_gfx = self.effective_internal_gfx();
 
         upd.serial_io_uart_debug_mode = FspmUpdSerialIoUartDebugMode::SERIAL_IO_UART_SKIP_INIT;
         upd.serial_io_uart_debug_controller_number =
@@ -658,12 +661,12 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
     /// Initialize silicon with FSP-S running in place from flash.
     ///
     /// # Safety
-    /// `fsp_s` must match this platform's `FSP_REVISION` and stay mapped in
+    /// `fsp_s` must match this platform's `R::REVISION` and stay mapped in
     /// place. Call once on the BSP on a DRAM stack before PCI enumeration.
     pub unsafe fn init_silicon(&mut self, fsp_s: Component<'static>) -> Result<(), Error> {
         let identity = fsp_s.identity();
         if identity.image_id != FspsUpd::IMAGE_ID
-            || identity.image_revision != FSP_REVISION
+            || identity.image_revision != R::REVISION
             || identity.extended_image_revision != FspsUpd::EXTENDED_IMAGE_REVISION
         {
             return Err(Error::WrongFsp);
@@ -691,7 +694,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         upd.pch_lock_down_bios_interface = true;
         upd.pch_unlock_gpio_pads = false;
         upd.rtc_memory_lock = true;
-        upd.pei_graphics_peim_init = self.config.internal_gfx;
+        upd.pei_graphics_peim_init = self.effective_internal_gfx();
         upd.fsp_event_handler = 0;
 
         // SAFETY: caller's contract; header and UPD identity checked above.
@@ -715,7 +718,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
     }
 }
 
-impl<const FSP_REVISION: u32> MemoryDetector for AlderLake<FSP_REVISION> {
+impl<R: FspRevision> MemoryDetector for AlderLake<R> {
     fn detect_memory(&self, entries: &mut [E820Entry]) -> Result<usize, ServiceError> {
         let memory = self.memory.as_ref().ok_or(ServiceError::NotInitialized)?;
         let ram = |base, size| E820Entry::new(base, size, E820Kind::Ram);
@@ -739,7 +742,7 @@ impl<const FSP_REVISION: u32> MemoryDetector for AlderLake<FSP_REVISION> {
         let high = memory
             .high
             .iter()
-            .map(|range| ram(range.start, range.size()));
+            .map(|range| ram(range.start(), range.size()));
         let mut count = 0;
         for entry in low.into_iter().chain(reserved).chain([ecam]).chain(high) {
             *entries.get_mut(count).ok_or(ServiceError::InvalidParam)? = entry;
@@ -747,7 +750,10 @@ impl<const FSP_REVISION: u32> MemoryDetector for AlderLake<FSP_REVISION> {
         }
         // Cache all DRAM write-back; SMRRs cover TSEG separately.
         let low_dram = (0, u64::from(tolud));
-        let high_dram = memory.high.iter().map(|range| (range.start, range.size()));
+        let high_dram = memory
+            .high
+            .iter()
+            .map(|range| (range.start(), range.size()));
         fstart_arch::x86::mtrr::set_ram_wb_ranges_from(
             core::iter::once(low_dram).chain(high_dram),
         )?;
@@ -762,7 +768,7 @@ impl<const FSP_REVISION: u32> MemoryDetector for AlderLake<FSP_REVISION> {
     }
 }
 
-impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION> {
+impl<R: FspRevision> IntelNorthbridgeDriver for AlderLake<R> {
     type Config = Config;
     type Options = ();
     const ACPI_PCI_ROOT_NAME: &'static str = "PCI0";
@@ -820,6 +826,7 @@ impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION>
             config,
             memory: None,
             silicon: api::SiliconState::Off,
+            _revision: core::marker::PhantomData,
             #[cfg(not(target_os = "none"))]
             host_baseline: false,
         })
@@ -847,16 +854,23 @@ impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION>
             }
         }
         ecam::init(ECAM_BASE as usize);
-        // Clear any stale TSEGMB left across warm reset before FSP-M runs.
+        Ok(())
+    }
+
+    fn early_init(&mut self) -> Result<(), ServiceError> {
+        // Clear any stale TSEGMB left across warm reset before FSP-M runs;
+        // `ramstage_early_init` overrides this so ramstage never touches it.
         // SAFETY: BSP owns System Agent 00:00.0 TSEGMB (offset 0xb8).
         let tseg = unsafe { Self::sa().register::<u32, TsegMb::Register>(SA_TSEGMB) };
         if !tseg.is_set(TsegMb::LOCK) {
             tseg.set(0);
         }
+        Self::init_sa_bars();
         Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+        // Preserve live FSP-trained TSEGMB even if unlocked; only reopen SA BARs.
         Self::init_sa_bars();
         Ok(())
     }

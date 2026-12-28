@@ -123,6 +123,7 @@ pub(crate) unsafe fn configure(
 ///
 /// # Safety
 /// Own the PCH's SMBus PCI function, DMI PCR and the TCO I/O window.
+#[cfg(target_arch = "x86_64")]
 pub(crate) unsafe fn adopt_locked_or_configure_on(
     device: &EcamDevice,
     pcr: &Pcr,

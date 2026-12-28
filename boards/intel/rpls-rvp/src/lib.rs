@@ -74,8 +74,6 @@ static NORTHBRIDGE: alderlake::Config = alderlake::Config {
     tseg_size: alderlake::TsegSize::Mb8,
     dq_pins_interleaved: true,
     internal_gfx: false,
-    vtd: false,
-    sa_gv: false,
     uart_debug: true,
 };
 

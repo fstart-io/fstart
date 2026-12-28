@@ -68,7 +68,6 @@ impl PortId for Port {}
 /// discriminant).
 pub trait PchVariant {
     const PCR_BASE: u32;
-    const PCR_SIZE: usize;
     const PSF3_PMC_REG_BASE: u16;
     const PM_PROFILE: PmProfile;
 }
@@ -77,7 +76,6 @@ pub trait PchVariant {
 pub enum PchP {}
 impl PchVariant for PchP {
     const PCR_BASE: u32 = pcr::DEFAULT_BASE;
-    const PCR_SIZE: usize = pcr::WINDOW_SIZE;
     const PSF3_PMC_REG_BASE: u16 = 0x1100;
     const PM_PROFILE: PmProfile = PmProfile::Mobile;
 }
@@ -86,18 +84,8 @@ impl PchVariant for PchP {
 pub enum PchS {}
 impl PchVariant for PchS {
     const PCR_BASE: u32 = 0xe000_0000;
-    const PCR_SIZE: usize = 0x1000_0000;
     const PSF3_PMC_REG_BASE: u16 = 0x1100;
     const PM_PROFILE: PmProfile = PmProfile::Desktop;
-}
-
-/// Alder Lake-N mobile PCH (16 MiB SBREG at `0xfd00_0000`, PSF3 PMC at `0x1080`).
-pub enum PchN {}
-impl PchVariant for PchN {
-    const PCR_BASE: u32 = pcr::DEFAULT_BASE;
-    const PCR_SIZE: usize = pcr::WINDOW_SIZE;
-    const PSF3_PMC_REG_BASE: u16 = 0x1080;
-    const PM_PROFILE: PmProfile = PmProfile::Mobile;
 }
 
 /// ACPI PM I/O base expected by FSP on Alder Lake-P/S/N.
@@ -127,9 +115,6 @@ const FSP_RESET_GLOBAL: u8 = 3;
 const PCI_BAR0_OFFSET: u16 = 0x10;
 const PSF3_TO_SHDW_BAR4: u16 = 0x10;
 const PSF3_TO_SHDW_PCIEN: u16 = 0x1c;
-const P2SB_EPMASK0_OFFSET: u16 = 0x220;
-const P2SB_EPMASK5_DISABLE_PSF: u32 = 0x3c00_0000;
-const P2SB_EPMASK7_DISABLE_BCAST: u32 = 0xc000_0000;
 
 register_bitfields![u32,
     /// PMC `GEN_PMCON_B`, PWRMBASE + 0x1024 (32-bit).
@@ -148,16 +133,6 @@ register_bitfields![u32,
     /// PSF3 shadow PCIEN, Port::Psf3 + offset + 0x1c (32-bit).
     PsfPciEn [
         IOEN OFFSET(0) NUMBITS(1) [],
-    ],
-];
-register_bitfields![u8,
-    /// P2SB Endpoint Mask Lock, 00:1f.1 offset 0xe2 (8-bit).
-    P2sbMaskLock [
-        LOCK OFFSET(1) NUMBITS(1) [],
-    ],
-    /// P2SB Hide, 00:1f.1 offset 0xe1 (8-bit).
-    P2sbVisibility [
-        HIDE OFFSET(0) NUMBITS(1) [],
     ],
 ];
 
@@ -265,38 +240,6 @@ impl<V: PchVariant> AlderLakePch<V> {
         self.smi
             .as_ref()
             .expect("SMM is installed after the PCH is initialized")
-    }
-
-    /// Lock down P2SB sideband endpoint access and hide P2SB (`00:1f.1`).
-    fn lock_and_hide_p2sb() -> Result<(), ServiceError> {
-        let p2sb = Self::function(1);
-        if p2sb.vendor_id() != 0x8086 {
-            return Ok(());
-        }
-        // SAFETY: BSP owns P2SB (00:1f.1) endpoint mask registers before handoff.
-        let mask5 = unsafe { p2sb.register::<u32, ()>(P2SB_EPMASK0_OFFSET + 5 * 4) };
-        let mask7 = unsafe { p2sb.register::<u32, ()>(P2SB_EPMASK0_OFFSET + 7 * 4) };
-        mask5.set(mask5.get() | P2SB_EPMASK5_DISABLE_PSF);
-        mask7.set(mask7.get() | P2SB_EPMASK7_DISABLE_BCAST);
-        if (mask5.get() & P2SB_EPMASK5_DISABLE_PSF) != P2SB_EPMASK5_DISABLE_PSF
-            || (mask7.get() & P2SB_EPMASK7_DISABLE_BCAST) != P2SB_EPMASK7_DISABLE_BCAST
-        {
-            fstart_log::error!("AlderLakePch: P2SB EPMASK readback mismatch");
-            return Err(ServiceError::HardwareError);
-        }
-        let mask_lock = unsafe { p2sb.register::<u8, P2sbMaskLock::Register>(0xe2) };
-        mask_lock.modify(P2sbMaskLock::LOCK::SET);
-        if !mask_lock.is_set(P2sbMaskLock::LOCK) {
-            fstart_log::error!("AlderLakePch: P2SB MASKLOCK did not latch");
-            return Err(ServiceError::HardwareError);
-        }
-        unsafe { p2sb.register::<u8, P2sbVisibility::Register>(0xe1) }
-            .modify(P2sbVisibility::HIDE::SET);
-        if p2sb.vendor_id() != 0xffff {
-            fstart_log::error!("AlderLakePch: P2SB did not hide");
-            return Err(ServiceError::HardwareError);
-        }
-        Ok(())
     }
 
     /// Perform the reset requested by an FSP call using the already-enabled
@@ -449,10 +392,11 @@ impl<V: PchVariant> IntelSouthbridgeDriver for AlderLakePch<V> {
 
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         let pcr = self.pcr.as_ref().ok_or(ServiceError::NotInitialized)?;
+        // P2SB endpoint masking and hiding are left to FSP-S (which already
+        // hides 00:1f.1 on ADL/RPL) until FSP notify ordering is settled.
         tco::lockdown_on(&Self::function(4), pcr, Port::Dmi).map_err(|_| {
             fstart_log::error!("AlderLakePch: TCO lockdown failed");
             ServiceError::HardwareError
-        })?;
-        Self::lock_and_hide_p2sb()
+        })
     }
 }

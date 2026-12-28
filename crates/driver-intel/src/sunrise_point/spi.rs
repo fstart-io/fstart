@@ -135,6 +135,7 @@ impl From<pcr::Error> for Error {
 ///
 /// # Safety
 /// Caller owns Fast SPI configuration space (`00:1f.5`).
+#[cfg(target_arch = "x86_64")]
 pub(crate) unsafe fn configure_spi_bar(device: &EcamDevice, base: u32) {
     // SAFETY: caller's contract.
     let command = unsafe { device.register::<u16, PCI_COMMAND_BITS::Register>(4) };

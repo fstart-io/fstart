@@ -8,11 +8,12 @@ pub enum RangeError {
     Full,
 }
 
-/// Non-empty half-open physical address interval `[start, end)`.
+/// Non-empty half-open physical address interval `[start, end)` with
+/// `start < end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Range {
-    pub start: u64,
-    pub end: u64,
+    start: u64,
+    end: u64,
 }
 
 impl Range {
@@ -24,6 +25,26 @@ impl Range {
         }
         let end = start.checked_add(length).ok_or(RangeError::Overflow)?;
         Ok(Some(Self { start, end }))
+    }
+
+    /// Construct `[start, end)`, returning `None` when `start >= end`.
+    #[must_use]
+    pub const fn from_bounds(start: u64, end: u64) -> Option<Self> {
+        if start < end {
+            Some(Self { start, end })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    #[must_use]
+    pub const fn end(self) -> u64 {
+        self.end
     }
 
     #[must_use]

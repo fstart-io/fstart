@@ -44,26 +44,61 @@ type Sb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::So
 
 /// Entered: the store and boot media are published; the chipset decode
 /// windows are open, nothing else.
+#[derive(Default)]
 pub struct Entered;
 /// The console is up and the chipset's early init is done.
+#[derive(Default)]
 pub struct Console;
 /// The memory map is published, cached and reserved for the firmware.
+#[derive(Default)]
 pub struct MemoryMap;
 /// PCI is enumerated and allocated, the final page tables are in.
+#[derive(Default)]
 pub struct Enumerated;
 /// The chipset devices are initialized.
+#[derive(Default)]
 pub struct Chipset;
+/// APs are started and SMM is relocated before `FspSiliconInit`; permanent SMIs
+/// stay quiesced until [`Ramstage::activate_cpus`].
+pub struct Early<S, E> {
+    mp: fstart_arch::x86::mp::MpHandle,
+    relocated: Option<fstart_arch::x86::cpu::intel::smm::RelocatedSmm<E>>,
+    _phase: PhantomData<S>,
+}
+
+impl<S, E> Early<S, E> {
+    fn new(
+        mp: fstart_arch::x86::mp::MpHandle,
+        relocated: Option<fstart_arch::x86::cpu::intel::smm::RelocatedSmm<E>>,
+    ) -> Self {
+        Self {
+            mp,
+            relocated,
+            _phase: PhantomData,
+        }
+    }
+
+    fn advance<T>(self) -> Early<T, E> {
+        Early::new(self.mp, self.relocated)
+    }
+}
 /// All CPUs are up and SMM is installed.
+#[derive(Default)]
 pub struct Cpus;
 /// The boot media is cached and the northbridge's stage-local state is set up.
+#[derive(Default)]
 pub struct Verified;
 /// Display init is done; everything the tables describe exists.
+#[derive(Default)]
 pub struct Displayed;
 /// A cold or warm boot: the tables can be built.
+#[derive(Default)]
 pub struct Cold;
 /// An S3 resume: the OS owns the tables; they must not be rebuilt.
+#[derive(Default)]
 pub struct Resume;
 /// The tables are in place; the next step is the OS.
+#[derive(Default)]
 pub struct Ready;
 
 /// Which way the boot ends, decided once the hardware is up.
@@ -104,38 +139,41 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
     /// actually reserved it out of detected RAM.
     deferred_buffer: Option<fstart_core::layout::Region>,
     video_aml: Vec<u8>,
-    early_mp: Option<(
-        fstart_arch::x86::mp::MpHandle,
-        Option<fstart_arch::x86::cpu::intel::smm::RelocatedSmm<()>>,
-        fn(&fstart_arch::x86::mp::MpHandle, &[(u64, u64)], u64) -> Result<(), ServiceError>,
-    )>,
-    _state: PhantomData<(B, S)>,
+    state: S,
+    _board: PhantomData<B>,
 }
 
 impl<B: IntelBoard, S> Ramstage<B, S> {
-    fn into<T>(self) -> Ramstage<B, T> {
-        Ramstage {
-            northbridge: self.northbridge,
-            southbridge: self.southbridge,
-            pci: self.pci,
-            console: self.console,
-            uart: self.uart,
-            ctx: self.ctx,
-            geometry: self.geometry,
-            store: self.store,
-            #[cfg(feature = "payload-coreboot")]
-            coreboot_window: self.coreboot_window,
-            mainboard: self.mainboard,
-            resume: self.resume,
-            wake_vector: self.wake_vector,
-            acpi_s5: self.acpi_s5,
-            options: self.options,
-            pci_framebuffer: self.pci_framebuffer,
-            deferred_buffer: self.deferred_buffer,
-            video_aml: self.video_aml,
-            early_mp: self.early_mp,
-            _state: PhantomData,
-        }
+    fn transition<T>(self, state: T) -> (S, Ramstage<B, T>) {
+        (
+            self.state,
+            Ramstage {
+                northbridge: self.northbridge,
+                southbridge: self.southbridge,
+                pci: self.pci,
+                console: self.console,
+                uart: self.uart,
+                ctx: self.ctx,
+                geometry: self.geometry,
+                store: self.store,
+                #[cfg(feature = "payload-coreboot")]
+                coreboot_window: self.coreboot_window,
+                mainboard: self.mainboard,
+                resume: self.resume,
+                wake_vector: self.wake_vector,
+                acpi_s5: self.acpi_s5,
+                options: self.options,
+                pci_framebuffer: self.pci_framebuffer,
+                deferred_buffer: self.deferred_buffer,
+                video_aml: self.video_aml,
+                state,
+                _board: PhantomData,
+            },
+        )
+    }
+
+    fn into<T: Default>(self) -> Ramstage<B, T> {
+        self.transition(T::default()).1
     }
 
     /// Apply the stored overrides of the board's `knobs` to `config`
@@ -324,8 +362,8 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             pci_framebuffer: None,
             deferred_buffer: None,
             video_aml: Vec::new(),
-            early_mp: None,
-            _state: PhantomData,
+            state: Entered,
+            _board: PhantomData,
         };
         // Postcar authenticated our initialized image before entry. Mount the FFS
         // by the bounded directory reference, its verified bytes kept in RAM.
@@ -474,21 +512,7 @@ impl<B: IntelBoard> Ramstage<B, Console> {
     }
 }
 
-impl<B: IntelBoard> Ramstage<B, MemoryMap> {
-    /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
-    /// then switch to the final page tables and cache policy.
-    pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
-        self.phase(fstart_timestamp::id::BUS_SCAN, |rs| {
-            B::Platform::init_silicon(&mut rs.northbridge, &mut rs.southbridge)?;
-            rs.bus_scan()?;
-            B::Platform::pci_enumerated(&mut rs.northbridge)
-        });
-        self.phase(fstart_timestamp::id::INSTALL_PAGE_TABLES, |rs| {
-            rs.install_page_tables()
-        });
-        self.into()
-    }
-
+impl<B: IntelBoard, S> Ramstage<B, S> {
     fn bus_scan(&mut self) -> Result<(), ServiceError> {
         let mut pci = crate::pci::allocator(
             &self.northbridge,
@@ -518,7 +542,13 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
         .map_err(|_| ServiceError::HardwareError)
     }
 
-    fn install_page_tables(&mut self) -> Result<(), ServiceError> {
+    fn scan_bus_inner(&mut self) -> Result<(), ServiceError> {
+        B::Platform::init_silicon(&mut self.northbridge, &mut self.southbridge)?;
+        self.bus_scan()?;
+        B::Platform::pci_enumerated(&mut self.northbridge)
+    }
+
+    fn build_final_page_tables(&mut self) -> Result<Vec<(u64, u64)>, ServiceError> {
         let pci = self.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
         let ram = self
             .ctx
@@ -533,7 +563,7 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
             .map(|window| (window.base, window.size));
         // SAFETY: firmware's low-DRAM heap is identity mapped by postcar and
         // reserved by reserve_firmware_memory. Preserve the complete low map,
-        // add detected high RAM and assigned BARs, and switch before AP startup.
+        // add detected high RAM and assigned BARs.
         #[cfg(target_arch = "x86_64")]
         {
             let tables =
@@ -544,91 +574,143 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
         // Protected-mode stages run unpaged.
         #[cfg(not(target_arch = "x86_64"))]
         let _ = (ram, bars);
-        let wc = pci
+        Ok(pci
             .prefetchable_vga_windows()
             .map(|window| (window.base, window.size))
-            .collect::<Vec<_>>();
-        // SAFETY: BSP-only, after allocation. When early MP already started
-        // the APs, keep the pre-MP RAM MTRR plan and invoke the sync hook
-        // installed by `start_cpus_early` (keeps `install_write_combining` out
-        // of boards that never start APs early).
-        #[cfg(target_arch = "x86_64")]
-        if let Some((mp, _, sync_aps)) = &self.early_mp {
-            let cr3: u64;
-            unsafe {
-                core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
-            }
-            sync_aps(mp, &wc, cr3)?;
-            fstart_log::info!("mp: switched {} APs to final CR3", mp.num_aps());
-            return Ok(());
-        }
-        // Hardware RAM facts were published before e820 reservations; only
-        // assigned prefetchable VGA apertures are eligible for optional WC.
+            .collect::<Vec<_>>())
+    }
+
+    fn install_page_tables(&mut self) -> Result<(), ServiceError> {
+        let wc = self.build_final_page_tables()?;
+        // SAFETY: BSP-only, before AP startup. Hardware RAM facts were
+        // published before e820 reservations; only assigned prefetchable VGA
+        // apertures are eligible for optional WC.
         unsafe { fstart_arch::x86::mtrr::install_final_solution(&wc) }
+    }
+}
+
+impl<B: IntelBoard> Ramstage<B, MemoryMap> {
+    /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
+    /// then switch to the final page tables and cache policy.
+    pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
+        self.phase(fstart_timestamp::id::BUS_SCAN, Self::scan_bus_inner);
+        self.phase(
+            fstart_timestamp::id::INSTALL_PAGE_TABLES,
+            Self::install_page_tables,
+        );
+        self.into()
+    }
+}
+
+impl<B: IntelBoard, E> Ramstage<B, Early<MemoryMap, E>> {
+    /// Enumerate and allocate PCI after [`Ramstage::start_cpus_early`],
+    /// switch every AP to the final CR3, and apply any WC apertures through
+    /// the synchronized MTRR rendezvous.
+    pub fn scan_bus(mut self) -> Ramstage<B, Early<Enumerated, E>> {
+        self.phase(fstart_timestamp::id::BUS_SCAN, Self::scan_bus_inner);
+        self.phase(fstart_timestamp::id::INSTALL_PAGE_TABLES, |rs| {
+            let wc = rs.build_final_page_tables()?;
+            #[cfg(target_arch = "x86_64")]
+            {
+                let mp = &rs.state.mp;
+                let cr3: u64;
+                // SAFETY: reading CR3 on BSP has no side effects.
+                unsafe {
+                    core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+                }
+                mp.scope(|scope| {
+                    // SAFETY: `cr3` maps all active code, stacks, and low memory.
+                    scope.broadcast(&|| unsafe {
+                        core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+                    });
+                });
+                // SAFETY: BSP-only after PCI allocation with interrupts off.
+                unsafe { fstart_arch::x86::mtrr::install_write_combining(wc, mp)? };
+                fstart_log::info!("mp: switched {} APs to final CR3", mp.num_aps());
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            let _ = wc;
+            Ok(())
+        });
+        let (early, next) = self.transition(());
+        next.transition(early.advance()).1
+    }
+}
+
+impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
+    fn init_chipset_inner(&mut self) -> Result<(), ServiceError> {
+        // coreboot sets subsystem IDs while enabling resources, before
+        // init; the registers are commonly write-once.
+        for entry in B::CONFIG.pci_subsystem_ids() {
+            let dev = fstart_pci::ecam::EcamDevice::new(0, entry.device, entry.function);
+            if dev.is_present() && !self.southbridge.program_subsystem_id(dev, entry.id) {
+                fstart_log::error!(
+                    "pci: 00:{:02x}.{} has no subsystem ID register",
+                    entry.device,
+                    entry.function
+                );
+            }
+        }
+        // coreboot pci_dev_set_subsystem(): every enabled onboard function
+        // gets a subsystem ID, defaulting to its own VID/DID.
+        if self.southbridge.onboard_subsystem_fallback() {
+            let listed = |d: u8, f: u8| {
+                B::CONFIG
+                    .pci_subsystem_ids()
+                    .iter()
+                    .any(|e| e.device == d && e.function == f)
+            };
+            for d in 0..32u8 {
+                let head = fstart_pci::ecam::EcamDevice::new(0, d, 0);
+                if !head.is_present() {
+                    continue;
+                }
+                let functions = if head.is_multifunction() { 8 } else { 1 };
+                for f in 0..functions {
+                    let dev = fstart_pci::ecam::EcamDevice::new(0, d, f);
+                    if dev.is_present() && !listed(d, f) {
+                        self.southbridge.program_subsystem_id(dev, 0);
+                    }
+                }
+            }
+        }
+        // A suspended OS keeps the cold DSDT. Never hide Serial IO at a
+        // different address; phase failure takes the cold reset path on S3.
+        let store = &mut self.store;
+        let retained = match self.southbridge.acpi_bar_snapshot() {
+            Ok(bars) => crate::acpi_bars::retain(store, &bars, self.resume)?,
+            Err(e) if self.resume => return Err(e),
+            Err(e) => {
+                fstart_log::warn!("ACPI BAR snapshot failed: {:?}", e);
+                false
+            }
+        };
+        if !retained {
+            fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
+            self.withhold_s3();
+        }
+        if B::Platform::IOAPIC_VIRTUAL_WIRE {
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+        }
+        let pci = self.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
+        B::Platform::init_devices(&mut self.northbridge, &mut self.southbridge, pci)
     }
 }
 
 impl<B: IntelRamstageBoard> Ramstage<B, Enumerated> {
     /// Program the chipset's devices.
     pub fn init_chipset(mut self) -> Ramstage<B, Chipset> {
-        self.phase(fstart_timestamp::id::INIT_DEVICES, |rs| {
-            // coreboot sets subsystem IDs while enabling resources, before
-            // init; the registers are commonly write-once.
-            for entry in B::CONFIG.pci_subsystem_ids() {
-                let dev = fstart_pci::ecam::EcamDevice::new(0, entry.device, entry.function);
-                if dev.is_present() && !rs.southbridge.program_subsystem_id(dev, entry.id) {
-                    fstart_log::error!(
-                        "pci: 00:{:02x}.{} has no subsystem ID register",
-                        entry.device,
-                        entry.function
-                    );
-                }
-            }
-            // coreboot pci_dev_set_subsystem(): every enabled onboard function
-            // gets a subsystem ID, defaulting to its own VID/DID.
-            if rs.southbridge.onboard_subsystem_fallback() {
-                let listed = |d: u8, f: u8| {
-                    B::CONFIG
-                        .pci_subsystem_ids()
-                        .iter()
-                        .any(|e| e.device == d && e.function == f)
-                };
-                for d in 0..32u8 {
-                    let head = fstart_pci::ecam::EcamDevice::new(0, d, 0);
-                    if !head.is_present() {
-                        continue;
-                    }
-                    let functions = if head.is_multifunction() { 8 } else { 1 };
-                    for f in 0..functions {
-                        let dev = fstart_pci::ecam::EcamDevice::new(0, d, f);
-                        if dev.is_present() && !listed(d, f) {
-                            rs.southbridge.program_subsystem_id(dev, 0);
-                        }
-                    }
-                }
-            }
-            // A suspended OS keeps the cold DSDT. Never hide Serial IO at a
-            // different address; phase failure takes the cold reset path on S3.
-            let store = &mut rs.store;
-            let retained = match rs.southbridge.acpi_bar_snapshot() {
-                Ok(bars) => crate::acpi_bars::retain(store, &bars, rs.resume)?,
-                Err(e) if rs.resume => return Err(e),
-                Err(e) => {
-                    fstart_log::warn!("ACPI BAR snapshot failed: {:?}", e);
-                    false
-                }
-            };
-            if !retained {
-                fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
-                rs.withhold_s3();
-            }
-            if B::Platform::IOAPIC_VIRTUAL_WIRE {
-                fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            }
-            let pci = rs.pci.as_ref().ok_or(ServiceError::NotInitialized)?;
-            B::Platform::init_devices(&mut rs.northbridge, &mut rs.southbridge, pci)
-        });
+        self.phase(fstart_timestamp::id::INIT_DEVICES, Self::init_chipset_inner);
         self.into()
+    }
+}
+
+impl<B: IntelRamstageBoard, E> Ramstage<B, Early<Enumerated, E>> {
+    /// Program the chipset's devices while carrying the early-MP/SMM state.
+    pub fn init_chipset(mut self) -> Ramstage<B, Early<Chipset, E>> {
+        self.phase(fstart_timestamp::id::INIT_DEVICES, Self::init_chipset_inner);
+        let (early, next) = self.transition(());
+        next.transition(early.advance()).1
     }
 }
 
@@ -699,19 +781,19 @@ impl<B: IntelRamstageBoard> Ramstage<B, Chipset> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, MemoryMap>
-where
-    <B::Platform as IntelEarlyPlatform>::Southbridge:
-        fstart_arch::x86::cpu::intel::smm::SmiControl<EnableState = ()>,
-{
-    /// Bring up APs and relocate SMM before `FspSiliconInit`, matching
-    /// coreboot's `BS_DEV_INIT_CHIPS` entry order. Permanent SMIs remain
-    /// quiesced until [`Ramstage::start_cpus`] activates and locks them after
-    /// chipset initialization.
-    pub fn start_cpus_early(mut self) -> Ramstage<B, MemoryMap> {
-        if self.early_mp.is_some() {
-            return self;
-        }
+impl<B: IntelRamstageBoard> Ramstage<B, MemoryMap> {
+    /// Bring up APs and relocate SMM before `FspSiliconInit`. Permanent SMIs
+    /// remain quiesced until [`Ramstage::activate_cpus`] activates and locks
+    /// them after chipset initialization.
+    pub fn start_cpus_early(
+        mut self,
+    ) -> Ramstage<
+        B,
+        Early<
+            MemoryMap,
+            <<B::Platform as IntelEarlyPlatform>::Southbridge as fstart_arch::x86::cpu::intel::smm::SmiControl>::EnableState,
+        >,
+    >{
         let smm_image = match self.load_smm_image() {
             Ok(image) => image,
             Err(()) => self.fail("SMM image load"),
@@ -725,30 +807,7 @@ where
         ) else {
             self.fail("MP init");
         };
-        fn sync_aps(
-            mp: &fstart_arch::x86::mp::MpHandle,
-            wc: &[(u64, u64)],
-            cr3: u64,
-        ) -> Result<(), ServiceError> {
-            #[cfg(target_arch = "x86_64")]
-            {
-                mp.scope(|scope| {
-                    // SAFETY: `cr3` maps all active code, stacks, and low memory.
-                    scope.broadcast(&|| unsafe {
-                        core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
-                    });
-                });
-                // SAFETY: BSP-only after PCI allocation with interrupts off.
-                unsafe { fstart_arch::x86::mtrr::install_write_combining(wc.iter().copied(), mp) }
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            {
-                let _ = (mp, wc, cr3);
-                Ok(())
-            }
-        }
-        self.early_mp = Some((mp, relocated, sync_aps));
-        self
+        self.transition(Early::new(mp, relocated)).1
     }
 }
 
@@ -782,17 +841,16 @@ impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
     }
 }
 
-impl<B: IntelRamstageBoard> Ramstage<B, Chipset>
-where
-    <B::Platform as IntelEarlyPlatform>::Southbridge:
-        fstart_arch::x86::cpu::intel::smm::SmiControl<EnableState = ()>,
-{
-    /// Activate and lock permanent SMIs after [`Ramstage::start_cpus_early`]
-    /// relocated SMM before `FspSiliconInit`.
-    pub fn activate_cpus(mut self) -> Ramstage<B, Cpus> {
-        let Some((mp, relocated, _)) = self.early_mp.take() else {
-            self.fail("activate_cpus requires start_cpus_early");
-        };
+impl<B: IntelRamstageBoard, S> Ramstage<B, S> {
+    fn finish_cpus(
+        mut self,
+        mp: fstart_arch::x86::mp::MpHandle,
+        relocated: Option<
+            fstart_arch::x86::cpu::intel::smm::RelocatedSmm<
+                <<B::Platform as IntelEarlyPlatform>::Southbridge as fstart_arch::x86::cpu::intel::smm::SmiControl>::EnableState,
+            >,
+        >,
+    ) -> Ramstage<B, Cpus> {
         if let Some(handler) = relocated
             && let Err(e) = handler.activate(&self.southbridge, &mp)
         {
@@ -806,6 +864,23 @@ where
             self.fail("southbridge post-MP init");
         }
         self.into()
+    }
+}
+
+impl<B: IntelRamstageBoard>
+    Ramstage<
+        B,
+        Early<
+            Chipset,
+            <<B::Platform as IntelEarlyPlatform>::Southbridge as fstart_arch::x86::cpu::intel::smm::SmiControl>::EnableState,
+        >,
+    >
+{
+    /// Activate and lock permanent SMIs after [`Ramstage::start_cpus_early`]
+    /// relocated SMM before `FspSiliconInit`.
+    pub fn activate_cpus(self) -> Ramstage<B, Cpus> {
+        let (early, next) = self.transition(());
+        next.finish_cpus(early.mp, early.relocated)
     }
 }
 
@@ -827,19 +902,7 @@ impl<B: IntelRamstageBoard> Ramstage<B, Chipset> {
         ) else {
             self.fail("MP init");
         };
-        if let Some(handler) = relocated
-            && let Err(e) = handler.activate(&self.southbridge, &mp)
-        {
-            fstart_log::error!("{} SMM activation failed: {}", B::Platform::NAME, e.name());
-            self.fail("SMM activate");
-        }
-        if self.northbridge.post_mp_init().is_err() {
-            self.fail("northbridge post-MP init");
-        }
-        if self.southbridge.post_mp_init().is_err() {
-            self.fail("southbridge post-MP init");
-        }
-        self.into()
+        self.finish_cpus(mp, relocated)
     }
 }
 

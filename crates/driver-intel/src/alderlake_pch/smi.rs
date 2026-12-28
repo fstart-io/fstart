@@ -12,7 +12,7 @@ use crate::{
     },
     sunrise_point::{
         pmio::{Enable, SmiEnable, SmiStatus},
-        spi, tco,
+        tco,
     },
 };
 use fstart_arch::x86::cpu::intel::smm::SmiControl;
@@ -106,11 +106,11 @@ impl Controller {
         }
     }
 
-    fn handle_sleep(&self, sleep_type: u32) {
+    fn handle_sleep(&self, sleep_type: Option<PM_CONTROL::SLEEP_TYPE::Value>) {
         self.pm.smi_enable().modify(SmiEnable::SLEEP::CLEAR);
-        // Only S5 is advertised in DSDT; reject S3 (type 5) since we do not
-        // flush caches or support resume yet.
-        if sleep_type != PM_CONTROL::SLEEP_TYPE::S5.value {
+        // Only S5 is advertised in DSDT; reject S3 and unknown sleep types
+        // since we do not flush caches or support resume yet.
+        if sleep_type != Some(PM_CONTROL::SLEEP_TYPE::Value::S5) {
             self.pm.control().modify(PM_CONTROL::SLEEP_ENABLE::CLEAR);
             self.pm.smi_enable().modify(SmiEnable::SLEEP::SET);
             return;
@@ -137,7 +137,7 @@ impl Controller {
         if status.is_set(SmiStatus::SLEEP) {
             // Do not check PM1_CNT.SLP_EN: it is write-only on Intel PCH and
             // does not read back as 1 when SLP_SMI_EN intercepts the write.
-            let sleep_type = self.pm.control().read(PM_CONTROL::SLEEP_TYPE);
+            let sleep_type = self.pm.control().read_as_enum(PM_CONTROL::SLEEP_TYPE);
             self.handle_sleep(sleep_type);
         }
         if status.is_set(SmiStatus::APM) {
@@ -150,9 +150,10 @@ impl Controller {
         }
         if !acpi && status.is_set(SmiStatus::PM1) {
             let pm1 = self.pm.status().extract();
+            let pwrbtn_en = self.pm.enable().is_set(Enable::POWER_BUTTON);
             self.pm.status().set(pm1.get());
-            if pm1.is_set(PM_STATUS::POWER_BUTTON) {
-                self.handle_sleep(PM_CONTROL::SLEEP_TYPE::S5.value);
+            if pwrbtn_en && pm1.is_set(PM_STATUS::POWER_BUTTON) {
+                self.handle_sleep(Some(PM_CONTROL::SLEEP_TYPE::Value::S5));
             }
         }
         if !acpi && status.is_set(SmiStatus::GPE0) {
@@ -161,10 +162,10 @@ impl Controller {
             }
         }
         if status.is_set(SmiStatus::TCO) {
+            // Clear TCO status only: FSP-S leaves ShowSpiController=0 and
+            // PchLockDownBiosLock=0 on ADL/RPL client defaults, so calling
+            // `spi::service_write_protection()` here would halt on 0xffff_ffff.
             self.tco.reset_tco_status();
-            if spi::service_write_protection().is_err() {
-                fstart_arch::x86::boot::halt();
-            }
         }
         self.pm.smi_enable().modify(SmiEnable::EOS::SET);
     }
@@ -201,8 +202,7 @@ impl Controller {
             SmiEnable::GLOBAL::SET
                 + SmiEnable::EOS::SET
                 + SmiEnable::SLEEP::SET
-                + SmiEnable::APM::SET
-                + SmiEnable::TCO::SET,
+                + SmiEnable::APM::SET,
         );
     }
 
