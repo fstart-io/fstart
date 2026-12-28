@@ -288,17 +288,7 @@ fn is_zero_stack_leaf(bitness: u32, func_bytes: &[u8], func_start: u64, func_end
 /// alignment mask.
 #[cfg(not(target_arch = "wasm32"))]
 fn stack_realign_slack(insn: &iced_x86::Instruction, is_64: bool) -> Option<u64> {
-    let imm = match insn.op1_kind() {
-        OpKind::Immediate8 => insn.immediate8() as i8 as i64 as u64,
-        OpKind::Immediate8to16 => insn.immediate8to16() as i64 as u64,
-        OpKind::Immediate8to32 => insn.immediate8to32() as i64 as u64,
-        OpKind::Immediate8to64 => insn.immediate8to64() as u64,
-        OpKind::Immediate16 => insn.immediate16() as i16 as i64 as u64,
-        OpKind::Immediate32 => insn.immediate32() as i32 as i64 as u64,
-        OpKind::Immediate32to64 => insn.immediate32to64() as u64,
-        OpKind::Immediate64 => insn.immediate64(),
-        _ => return None,
-    };
+    let imm = sp_immediate(insn)? as u64;
     let mask = if is_64 {
         imm
     } else {
@@ -312,10 +302,10 @@ fn stack_realign_slack(insn: &iced_x86::Instruction, is_64: bool) -> Option<u64>
     }
 }
 
-/// Extract a non-negative immediate byte count from `sub sp, imm` / `add sp, imm`.
+/// The sign-extended immediate operand of `sub`, `add` or `and sp, imm`.
 #[cfg(not(target_arch = "wasm32"))]
-fn sp_imm_delta(insn: &iced_x86::Instruction) -> Option<u64> {
-    let signed: i64 = match insn.op1_kind() {
+fn sp_immediate(insn: &iced_x86::Instruction) -> Option<i64> {
+    Some(match insn.op1_kind() {
         OpKind::Immediate8 => i64::from(insn.immediate8() as i8),
         OpKind::Immediate8to16 => i64::from(insn.immediate8to16()),
         OpKind::Immediate8to32 => i64::from(insn.immediate8to32()),
@@ -325,8 +315,7 @@ fn sp_imm_delta(insn: &iced_x86::Instruction) -> Option<u64> {
         OpKind::Immediate32to64 => insn.immediate32to64(),
         OpKind::Immediate64 => insn.immediate64() as i64,
         _ => return None,
-    };
-    u64::try_from(signed).ok()
+    })
 }
 
 /// Audit the static worst-case stack usage of an x86/x86-64 ELF starting at
@@ -387,32 +376,22 @@ impl Machine {
             && insn.op1_register() == self.stack_pointer())
     }
 
-    /// Whether `insn` is the i386 PIC pair `call +0; pop reg`, which reads
-    /// the program counter and calls nothing.
-    fn is_pic_pair(self, insn: &iced_x86::Instruction, func: &TextFunction, bytes: &[u8]) -> bool {
-        let target = insn.near_branch_target();
-        if self.is_64
-            || insn.op0_kind() != OpKind::NearBranch32
-            || target != insn.next_ip()
-            || target >= func.end
-        {
-            return false;
-        }
-        let next = self
-            .decoder(&bytes[(target - func.start) as usize..], target)
-            .decode();
-        next.mnemonic() == Mnemonic::Pop
-            && next.op0_kind() == OpKind::Register
-            && matches!(
-                next.op0_register(),
-                Register::EAX
-                    | Register::ECX
-                    | Register::EDX
-                    | Register::EBX
-                    | Register::EBP
-                    | Register::ESI
-                    | Register::EDI
-            )
+    /// Whether `insn` and the `next` are the i386 PIC pair `call +0; pop reg`,
+    /// which reads the program counter and calls nothing.
+    fn is_pic_pair(
+        self,
+        insn: &iced_x86::Instruction,
+        next: Option<&iced_x86::Instruction>,
+    ) -> bool {
+        !self.is_64
+            && insn.mnemonic() == Mnemonic::Call
+            && insn.op0_kind() == OpKind::NearBranch32
+            && next.is_some_and(|next| {
+                insn.near_branch_target() == next.ip()
+                    && next.mnemonic() == Mnemonic::Pop
+                    && next.op0_kind() == OpKind::Register
+                    && next.op0_register() != Register::ESP
+            })
     }
 }
 
@@ -477,35 +456,51 @@ struct FunctionSummary {
     arguments: u64,
 }
 
-/// Analyse `func`, whose code is `bytes`. `functions` tells tail calls from
-/// branches within it. For a `panic_sink`, calls and jumps are not followed.
+/// The audited code, as [`analyse_function`] sees it.
 #[cfg(not(target_arch = "wasm32"))]
-fn analyse_function(
+struct Program<'a> {
     machine: Machine,
     policy: IndirectControlFlow,
+    /// Tells tail calls from branches within a function.
+    functions: BTreeMap<u64, &'a TextFunction>,
+}
+
+/// Analyse `func`, whose code is `bytes`. For a `panic_sink`, calls and jumps
+/// are not followed.
+#[cfg(not(target_arch = "wasm32"))]
+fn analyse_function(
+    program: &Program<'_>,
     func: &TextFunction,
     bytes: &[u8],
-    functions: &BTreeMap<u64, &TextFunction>,
     panic_sink: bool,
 ) -> Result<FunctionSummary, String> {
-    let blocks = branch_targets(machine, func, bytes);
+    let Program {
+        machine,
+        policy,
+        ref functions,
+    } = *program;
+    let insns: Vec<_> = machine.decoder(bytes, func.start).into_iter().collect();
+    let refuse = |at: usize, what: &str| {
+        format!(
+            "function {}+{:#x} {what}",
+            func.name,
+            insns[at].ip() - func.start
+        )
+    };
+    if let Some(at) = insns.iter().position(iced_x86::Instruction::is_invalid) {
+        return Err(refuse(
+            at,
+            "contains an invalid instruction, breaking static stack-depth audit",
+        ));
+    }
+    let blocks = branch_targets(func, &insns);
     let mut summary = FunctionSummary::default();
     let mut pushed = OutgoingArguments::default();
     let mut in_prologue = true;
-    for insn in machine.decoder(bytes, func.start) {
-        let refuse = |what: &str| {
-            Err(format!(
-                "function {}+{:#x} {what}",
-                func.name,
-                insn.ip() - func.start
-            ))
-        };
+    for (at, insn) in insns.iter().enumerate() {
         if blocks.contains(&insn.ip()) {
             in_prologue = false;
             pushed.reset();
-        }
-        if insn.is_invalid() {
-            return refuse("contains an invalid instruction, breaking static stack-depth audit");
         }
         match insn.mnemonic() {
             Mnemonic::And
@@ -516,15 +511,17 @@ fn analyse_function(
                     ) =>
             {
                 in_prologue = false;
-                if !machine.targets_stack_pointer(&insn) {
-                    return refuse(
+                if !machine.targets_stack_pointer(insn) {
+                    return Err(refuse(
+                        at,
                         "partially realigns the stack pointer, breaking static stack-depth proof",
-                    );
+                    ));
                 }
-                let Some(slack) = stack_realign_slack(&insn, machine.is_64) else {
-                    return refuse(
+                let Some(slack) = stack_realign_slack(insn, machine.is_64) else {
+                    return Err(refuse(
+                        at,
                         "dynamically realigns the stack pointer, breaking static stack-depth proof",
-                    );
+                    ));
                 };
                 summary.frame = add_bytes(summary.frame, slack)?;
                 continue;
@@ -537,15 +534,15 @@ fn analyse_function(
                 continue;
             }
             // So is the initial frame allocation.
-            Mnemonic::Sub if in_prologue && machine.targets_stack_pointer(&insn) => {
+            Mnemonic::Sub if in_prologue && machine.targets_stack_pointer(insn) => {
                 in_prologue = false;
                 continue;
             }
-            _ => in_prologue = in_prologue && machine.is_frame_setup(&insn),
+            _ => in_prologue = in_prologue && machine.is_frame_setup(insn),
         }
         match insn.mnemonic() {
-            Mnemonic::Call if is_near_branch(&insn) => {
-                if machine.is_pic_pair(&insn, func, bytes) {
+            Mnemonic::Call if is_near_branch(insn) => {
+                if machine.is_pic_pair(insn, insns.get(at + 1)) {
                     // The `pop reg` takes the return address off again.
                     pushed.push(machine.word())?;
                 } else if !panic_sink {
@@ -555,7 +552,10 @@ fn analyse_function(
             }
             Mnemonic::Call if !panic_sink => {
                 let IndirectControlFlow::AllowWithSlack { per_indirect_call } = policy else {
-                    return refuse("performs an indirect call, breaking static stack-depth proof");
+                    return Err(refuse(
+                        at,
+                        "performs an indirect call, breaking static stack-depth proof",
+                    ));
                 };
                 let call = add_bytes(machine.word(), pushed.pending)?;
                 let cost = add_bytes(call, per_indirect_call)?;
@@ -563,19 +563,20 @@ fn analyse_function(
                 summary.indirect = summary.indirect.max(Some(cost));
             }
             Mnemonic::Call => {}
-            Mnemonic::Jmp if !is_near_branch(&insn) => {
+            Mnemonic::Jmp if !is_near_branch(insn) => {
                 if !panic_sink {
                     let IndirectControlFlow::AllowWithSlack { per_indirect_call } = policy else {
-                        return refuse(
+                        return Err(refuse(
+                            at,
                             "performs an indirect jump, breaking static stack-depth proof",
-                        );
+                        ));
                     };
                     let cost = add_bytes(pushed.pending, per_indirect_call)?;
                     summary.indirect = summary.indirect.max(Some(cost));
                 }
                 pushed.reset();
             }
-            _ if is_near_branch(&insn) => {
+            _ if is_near_branch(insn) => {
                 let target = insn.near_branch_target();
                 let other_function = target != func.start && functions.contains_key(&target);
                 if other_function || target < func.start || target >= func.end {
@@ -592,18 +593,22 @@ fn analyse_function(
             Mnemonic::Pop | Mnemonic::Popf | Mnemonic::Popfd | Mnemonic::Popfq => {
                 pushed.pop(machine.word());
             }
-            Mnemonic::Sub if machine.targets_stack_pointer(&insn) => {
-                let Some(bytes) = sp_imm_delta(&insn) else {
-                    return refuse(
+            Mnemonic::Sub if machine.targets_stack_pointer(insn) => {
+                let Some(bytes) = sp_immediate(insn).and_then(|bytes| u64::try_from(bytes).ok())
+                else {
+                    return Err(refuse(
+                        at,
                         "dynamically subtracts from the stack pointer, breaking static stack-depth audit",
-                    );
+                    ));
                 };
                 pushed.push(bytes)?;
             }
-            Mnemonic::Add if machine.targets_stack_pointer(&insn) => match sp_imm_delta(&insn) {
-                Some(bytes) => pushed.pop(bytes),
-                None => pushed.reset(),
-            },
+            Mnemonic::Add if machine.targets_stack_pointer(insn) => {
+                match sp_immediate(insn).and_then(|bytes| u64::try_from(bytes).ok()) {
+                    Some(bytes) => pushed.pop(bytes),
+                    None => pushed.reset(),
+                }
+            }
             Mnemonic::Leave | Mnemonic::Ret => pushed.reset(),
             _ => {}
         }
@@ -615,10 +620,9 @@ fn analyse_function(
 /// Where branches within `func` land. Outgoing arguments are tracked per
 /// linear block, so a diverging block's do not count towards the next one.
 #[cfg(not(target_arch = "wasm32"))]
-fn branch_targets(machine: Machine, func: &TextFunction, bytes: &[u8]) -> BTreeSet<u64> {
-    machine
-        .decoder(bytes, func.start)
-        .into_iter()
+fn branch_targets(func: &TextFunction, insns: &[iced_x86::Instruction]) -> BTreeSet<u64> {
+    insns
+        .iter()
         .filter(|insn| insn.mnemonic() != Mnemonic::Call && is_near_branch(insn))
         .map(|insn| insn.near_branch_target())
         .filter(|target| (func.start + 1..func.end).contains(target))
@@ -716,8 +720,6 @@ pub fn audit_x86_stack(
         .data()
         .map_err(|e| format!("failed to read .text: {e}"))?;
     let functions = collect_text_functions(file, text.index(), Some(&spec.entry_symbol));
-    let func_by_addr: BTreeMap<u64, &TextFunction> =
-        functions.iter().map(|f| (f.start, f)).collect();
     // Resolve `rust_begin_unwind` (`#[panic_handler]`) addresses directly from
     // the raw symbol table before alias collapsing.
     let panic_sink_addrs: BTreeSet<u64> = file
@@ -742,13 +744,20 @@ pub fn audit_x86_stack(
             )
         })?;
 
+    let program = Program {
+        machine,
+        policy: spec.indirect,
+        functions: functions.iter().map(|f| (f.start, f)).collect(),
+    };
+
     let mut graph = CallGraph::new();
     let mut queue = vec![entry.start];
     while let Some(addr) = queue.pop() {
         if graph.contains_key(&addr) {
             continue;
         }
-        let func = *func_by_addr
+        let func = *program
+            .functions
             .get(&addr)
             .ok_or_else(|| format!("call target {addr:#x} has no STT_FUNC symbol"))?;
         let code = func
@@ -771,14 +780,7 @@ pub fn audit_x86_stack(
             PanicPaths::TerminalSink { slack } if panic_sink_addrs.contains(&addr) => Some(slack),
             _ => None,
         };
-        let mut summary = analyse_function(
-            machine,
-            spec.indirect,
-            func,
-            code,
-            &func_by_addr,
-            sink_slack.is_some(),
-        )?;
+        let mut summary = analyse_function(&program, func, code, sink_slack.is_some())?;
         summary.frame = add_bytes(summary.frame, add_bytes(frame, sink_slack.unwrap_or(0))?)?;
         queue.extend(summary.callees.iter().map(|&(callee, _)| callee));
         graph.insert(addr, (func, summary));
