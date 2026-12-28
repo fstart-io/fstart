@@ -1229,6 +1229,11 @@ fn resolve_enters_a_slot_whose_stage_takes_only_its_own_handoff() {
     assert_eq!(region.ffs.base, BASE + u64::from(slot.offset));
     assert_eq!(region.ffs.size, u64::from(slot.size));
 
+    // A slot whose root RO did not check is refused.
+    board.flash.data[slot.offset as usize + 100] ^= 1;
+    let changed = resolve_on(&board, Some(handoff), true, true, &mut entered);
+    assert_eq!(changed, Err("slot root is not the one RO checked"));
+
     // One of another layout is refused, and RO does not run instead.
     board.layout = RO_A_LAYOUT;
     let refused = resolve_on(&board, Some(handoff), true, true, &mut entered);
@@ -1244,8 +1249,12 @@ fn resolve_goes_on_in_ro_only_as_recovery() {
     let mut entered = None;
     let no_trust = resolve_on(&board, None, false, true, &mut entered);
     assert_eq!(no_trust, Err("trust policy"));
-    let no_flash = resolve_on(&board, None, true, false, &mut entered);
-    assert_eq!(no_flash, Err("flash"));
+    let no_flash = resolve_on(&board, None, true, false, &mut entered).unwrap();
+    assert_eq!(no_flash.ffs, RO_FFS);
+    assert_eq!(
+        no_flash.recovery_reason(),
+        Some(RecoveryReason::JournalReadError)
+    );
 
     for slot in [Slot::A, Slot::B] {
         let root = LAYOUT.extent(slot).unwrap().offset as usize;

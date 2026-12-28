@@ -34,12 +34,12 @@ use core::convert::Infallible;
 
 use fstart_core::description::Range;
 use fstart_core::ffs::trust::TrustBlock;
-use fstart_core::services::{BootMedia, FlashRegion};
+use fstart_core::services::{BootMedia, FlashRegion, ServiceError};
 use fstart_crypto::digest::Sha256Hasher;
 use fstart_driver_tpm::Transport;
 use fstart_driver_tpm::tpm20::{self, FloorAdvance, StartupType};
 pub use fstart_ffs::root::BootstrapDescriptor;
-use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
+use fstart_ffs::root::{AuthenticatedRoot, ROOT_SIZE, RootPolicy};
 pub use fstart_ffs::root::{BootstrapRole, SlotContract, StageContract, StageStart};
 use fstart_ffs::slot_state::{
     JournalScan, Phase, ScanStatus, Slot, SlotExtent, SlotLayout, SlotStateRecord,
@@ -1056,6 +1056,50 @@ where
     .map(RoBoot::Ro)
 }
 
+/// The flash of the slots' state. One whose driver did not open fails every
+/// access, so that RO goes on as after any other journal it cannot read.
+struct MaybeOpen<F>(Option<F>);
+
+impl<F: FlashRegion> MaybeOpen<F> {
+    fn flash(&mut self) -> Result<&mut F, ServiceError> {
+        self.0.as_mut().ok_or(ServiceError::NotInitialized)
+    }
+}
+
+impl<F: FlashRegion> FlashRegion for MaybeOpen<F> {
+    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
+        self.flash()?.read(offset, bytes)
+    }
+    fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
+        self.flash()?.program(offset, bytes)
+    }
+    fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
+        self.flash()?.erase(offset, length)
+    }
+}
+
+impl BootRegion {
+    /// The signed root of the slot this boot runs from, which has to be the one
+    /// RO authenticated. `None` in RO. `flash` is [`SlotView::media`].
+    pub fn root<M: BootMedia + ?Sized>(
+        &self,
+        flash: &M,
+    ) -> Result<Option<[u8; ROOT_SIZE]>, &'static str> {
+        let (Some(slot), Some(handoff)) = (self.rw_slot(), self.handoff()) else {
+            return Ok(None);
+        };
+        let extent = (handoff.layout())
+            .and_then(|layout| layout.extent(slot.as_slot()))
+            .ok_or("slot handoff")?;
+        let mut root = [0; ROOT_SIZE];
+        crate::boot::read_exact(flash, extent.offset.into(), &mut root).map_err(|_| "slot root")?;
+        if fstart_crypto::digest::hash_sha256(&root) != handoff.root_digest {
+            return Err("slot root is not the one RO checked");
+        }
+        Ok(Some(root))
+    }
+}
+
 /// The flash with the slots, as the CPU sees it.
 pub struct SlotView<'a, M> {
     pub layout: SlotLayout,
@@ -1070,7 +1114,7 @@ pub struct SlotView<'a, M> {
 /// The region this boot runs from. With `handoff`, which RO left for this
 /// image, that is the slot in it. Otherwise this is RO: [`run`], then `enter`,
 /// which leaves to the slot, or on in RO. `open` gives RO the flash of the
-/// slots' state. Halt on an error.
+/// slots' state; without it RO goes on as recovery. Halt on an error.
 #[expect(
     clippy::too_many_arguments,
     reason = "the RO stage's devices and policy"
@@ -1098,14 +1142,22 @@ where
         ro_ffs,
     } = view;
     if let Some(handoff) = handoff {
-        return u32::try_from(media.size())
+        let region = u32::try_from(media.size())
             .ok()
             .and_then(|size| BootRegion::from_rw_handoff(handoff, layout, base, size))
-            .ok_or("slot handoff");
+            .ok_or("slot handoff")?;
+        region.root(media)?;
+        return Ok(region);
     }
     let trust = trust.ok_or("trust policy")?;
     let version = trust.minimum_security_version.get();
-    let mut flash = open()?;
+    let mut flash = MaybeOpen(open().map_or_else(
+        |what| {
+            fstart_log::error!("{}: {} failed, no slot state", label, what);
+            None
+        },
+        Some,
+    ));
     match run(
         label, layout, trust, version, policy, &mut flash, media, tpm, load,
     )
