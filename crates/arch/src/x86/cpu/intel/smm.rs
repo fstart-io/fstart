@@ -398,8 +398,33 @@ pub struct RelocatedSmm<'a, SB: SmiControl> {
 impl<SB: SmiControl> RelocatedSmm<'_, SB> {
     /// Enable and lock permanent SMI sources and smoke-test every CPU's entry.
     pub fn activate(self, mp: &MpHandle) -> Result<(), IntelSmmError> {
-        self.smi.enable_permanent_smi(self.previous, !self.resume);
-        if !self.smi.lock_permanent_smi() {
+        let smi = self.smi;
+        self.wait().activate(smi, mp)
+    }
+
+    /// Let go of the SMI controller until [`PendingSmm::activate`].
+    pub fn wait(self) -> PendingSmm<SB> {
+        PendingSmm {
+            name: self.name,
+            previous: self.previous,
+            resume: self.resume,
+        }
+    }
+}
+
+/// A [`RelocatedSmm`] that a platform keeps while it works on its chips.
+#[must_use]
+pub struct PendingSmm<SB: SmiControl> {
+    name: &'static str,
+    previous: SB::EnableState,
+    resume: bool,
+}
+
+impl<SB: SmiControl> PendingSmm<SB> {
+    /// As [`RelocatedSmm::activate`], with the controller that relocated it.
+    pub fn activate(self, smi: &SB, mp: &MpHandle) -> Result<(), IntelSmmError> {
+        smi.enable_permanent_smi(self.previous, !self.resume);
+        if !smi.lock_permanent_smi() {
             return Err(IntelSmmError::SmiLockFailed);
         }
         fstart_log::info!("{} {}", self.name, crate::messages::SMI_ENABLE_LOCKED);

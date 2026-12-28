@@ -6,6 +6,8 @@ pub const SMBIOS_RELEASE_DATE: &str = env!("FSTART_SMBIOS_DATE");
 extern crate ufmt;
 
 pub mod acpi;
+#[cfg(target_arch = "x86_64")]
+pub mod alderlake_p;
 pub mod tables;
 
 pub mod debug_console;
