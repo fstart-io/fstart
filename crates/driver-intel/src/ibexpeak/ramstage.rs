@@ -5,6 +5,7 @@ use super::regs::{FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, PRSTS, SERIRQ_CNTL, TC
 use super::{IntelIbexPeak, SataConfig, SataMode};
 use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController};
 use crate::southbridge::pmio_ich as pmio;
+use crate::southbridge::spibar::SwseqConfig;
 use fstart_arch::x86::Udelay;
 use fstart_pci::ecam::EcamDevice;
 use fstart_pci::{PCI_COMMAND_BITS, PciType0Config, PciType1Config};
@@ -521,48 +522,17 @@ impl IntelIbexPeak {
     /// policy deliberately does not re-lock BLE/SMM_BWP at finalization;
     /// firmware flash logging and payload writers have no SMM write service.
     pub(super) fn spi_finalize(&self) {
-        const HSFS: u32 = 0x3804;
-        const PREOP: u32 = 0x3894;
-        const OPTYPE: u32 = 0x3896;
-        const OPMENU: u32 = 0x3898;
-        const FLOCKDN: u16 = 1 << 15;
-        // (opcode, type): 0 read/no address, 1 write/no address,
-        // 2 read/address, 3 write/address.
-        const MENU: [(u8, u16); 8] = [
-            (0x01, 1), // WRSR
-            (0x02, 3), // byte program
-            (0x03, 2), // read
-            (0x05, 0), // RDSR
-            (0x20, 3), // sector erase
-            (0x9f, 0), // RDID
-            (0xd8, 3), // block erase
-            (0x0b, 2), // fast read
-        ];
-        let raw = self.rcba_raw();
-        if raw.read16(HSFS) & FLOCKDN != 0 {
-            return;
-        }
-        // Prefixes: EWSR and WREN.
-        raw.write16(PREOP, 0x5006);
-        let mut optype = 0u16;
-        for (index, (opcode, kind)) in MENU.iter().enumerate() {
-            optype |= kind << (2 * index);
-            raw.write8(OPMENU + index as u32, *opcode);
-        }
-        raw.write16(OPTYPE, optype);
+        self.rcba().spi.finalize_ops(&SwseqConfig::DEFAULT);
         // SAFETY: fixed LPC function; ECAM is up.
-        let flash = unsafe { crate::southbridge::lpc::flash_config() };
-        flash.prepare_firmware_writes();
+        unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
     }
 
     /// coreboot `intel_pch_finalize_smm()`, run from the ramstage before
     /// the payload rather than from the `APM_CNT_FINALIZE` SMI.
     pub(super) fn finalize(&self) {
-        const HSFS: u32 = 0x3804;
         let raw = self.rcba_raw();
         let rcba = self.rcba();
-        // Lock SPIBAR (HSFS.FLOCKDN).
-        raw.setbits32(HSFS, 1 << 15);
+        rcba.spi.lock();
         rcba.tclockdn.modify(TCLOCKDN::LOCK::SET);
         rcba.gcs.modify(GCS::BILD::SET);
         rcba.fdsw.modify(FDSW::LOCK::SET);

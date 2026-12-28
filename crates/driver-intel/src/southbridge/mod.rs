@@ -66,8 +66,6 @@ pub mod smbus;
 pub mod smi;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod spi;
-mod spi_menu;
-pub use spi_menu::spi_menu;
 pub mod spibar;
 pub mod xhci;
 
