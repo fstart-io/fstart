@@ -374,6 +374,11 @@ impl<B: IntelBoard> Bootblock<B, Console> {
         )?;
         self.training.captured = match length {
             Some(length) => Some(capture.get(..length).ok_or(ServiceError::HardwareError)?),
+            // A CPU-only reset kept DRAM with its training, and so the store
+            // that has it. The cache can hold an older one.
+            None if self.boot_path == BootPath::WarmReset => {
+                crate::memory_cache::kept_training(self.geometry, key, capture)
+            }
             None => None,
         };
         Ok(())

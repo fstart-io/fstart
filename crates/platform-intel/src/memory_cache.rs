@@ -369,6 +369,26 @@ pub(crate) fn runtime_key<B: crate::IntelBoard>(
     Ok(hash.finalize().into())
 }
 
+/// Copy the training the previous boot left in its store, which a CPU-only
+/// reset kept in DRAM, before this boot creates its own store there.
+#[cfg(feature = "bundle")]
+pub(crate) fn kept_training<'a>(
+    geometry: crate::layout::IntelBootLayout<'static>,
+    key: [u8; 32],
+    buffer: &'a mut [u8],
+) -> Option<&'a [u8]> {
+    let store = crate::store::open(geometry).ok()?;
+    let entry = store.find(fstart_store::tag::TRAINING)?;
+    // SAFETY: only the boot processor runs, and nothing else uses the entry.
+    let record = Record::parse(unsafe { store.bytes_mut(&entry) }).ok()?;
+    if record.key != key {
+        return None;
+    }
+    let training = buffer.get_mut(..record.payload().len())?;
+    training.copy_from_slice(record.payload());
+    Some(training)
+}
+
 /// Publish into an owned DRAM store entry. The store's final writeback
 /// publishes this entry along with the other entries before CAR teardown.
 ///

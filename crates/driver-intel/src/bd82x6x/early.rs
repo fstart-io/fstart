@@ -477,10 +477,7 @@ impl IntelBd82x6x {
         {
             return false;
         }
-        if self.pm().read16(pmio::PM1_STS) & pmio::WAK_STS == 0 {
-            return false;
-        }
-        self.pm().sleep_type() == 5
+        crate::southbridge::ich::detect_s3_resume(&self.pm())
     }
 
     /// coreboot `southbridge_configure_default_intmap`.

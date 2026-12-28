@@ -336,10 +336,10 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         config: C::Config,
     ) -> Ramstage<B, Console> {
         let Ok(mut console) = C::new(config) else {
-            fstart_arch::x86::boot::halt()
+            self.fail("console")
         };
         if console.init().is_err() {
-            fstart_arch::x86::boot::halt()
+            self.fail("console");
         }
         let console = slot.install(console);
         crate::debug_console::install::<B>(true);
