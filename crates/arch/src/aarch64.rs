@@ -317,10 +317,15 @@ fstart_aarch64_entry:
     // The handler branches to BL31 with x0 = &BlParams (TF-A convention).
     // BL31 initialises the secure world, GIC, and PSCI, then ERETs to
     // the BL33 entry specified in BlParams (at EL2h or EL1h NS).
+    //
+    // Only secure firmware may name code to run at EL3. After
+    // FSTART_NS_SWITCH the caller is the OS, whose SCR_EL3.NS is set.
     movz x9, #0x0002
     movk x9, #0xC200, lsl #16 // 0xC2000002
     cmp x0, x9
     b.ne 6f
+    mrs x9, scr_el3
+    tbnz x9, #0, .Lel3_smc_unknown
     dsb sy
     isb
     mov x0, x2                 // x0 = &BlParams (TF-A convention)
