@@ -6,9 +6,9 @@ Linux with an EPYC 7502P (Rome) on the S8030GM2NE test bench.
 One board id, `tyan-s8030`, and one build for both generations: the
 board lists Rome and Milan (`Board::SOCS`), its stage calls the flow
 of each, and the reset image runs the one of the CPU it finds. fstart
-packs each generation's PSP partition into its own 16 MiB half; its `0x62`
-entries name a copy of the one reset image, and the FFS exists once, in
-the lower half (see [Donor image](#donor-image) for the flash layout).
+packs each generation's PSP partition into its own 16 MiB half, each with a
+copy of the one reset image and of the FFS (see [Donor image](#donor-image)
+for the flash layout).
 
 ```sh
 cargo fbuild build --board tyan-s8030 --release
@@ -71,15 +71,16 @@ image is the Rome half).
 | Lower half | Rome partition from `0x20000` | Rome partition from `0x20000` |
 | Upper half | Milan partition from `0x20000` | none: a 16 MiB image |
 | Reset image (`0x300000` bytes, linked at `0x75d00000`) | `0xd00000` in each half | `0xd00000` |
-| Settings store | `[0xcc0000, 0xd00000)`, lower half only | same |
-| FFS | `[0x600000, 0xcc0000)`, lower half only | same |
+| Settings store | `[0xcc0000, 0xd00000)` in each half | `[0xcc0000, 0xd00000)` |
+| FFS | `[0x600000, 0xcc0000)` in each half | `[0x600000, 0xcc0000)` |
 
 `--option layout=ro-a-b` splits the FFS window of a one-generation image into
 the slots' state (`0x600000`), slots A and B, and RO's FFS, `0x23f000` bytes
 each. See [the update guide](../../../docs/firmware-updates.md#amd-sp3-boards).
 
-A Rome boot reads the FFS through ROM2; a Milan boot, from the upper half,
-through the FCH ROM3 window above 4 GiB.
+Each CPU sees only its own half, through ROM2. Rome and Milan keep separate
+settings: after a change of CPU the board starts with the defaults, and an
+update has to write both halves.
 
 ## SKUs: S8030GM2NE and S8030GM4NE-2T
 
