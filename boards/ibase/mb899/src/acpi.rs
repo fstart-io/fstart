@@ -47,7 +47,7 @@ pub static MB899_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
         bb_product: "MB899",
         bb_version: "",
         bb_serial: None,
-        chassis_type: 0x03,
+        chassis_type: fstart_acpi::smbios::ChassisType::Desktop,
         chassis_manufacturer: "IBASE",
         chassis_serial: None,
         processor_sockets: &["Socket M"],

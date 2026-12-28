@@ -70,7 +70,7 @@ pub static T400_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
         bb_product: crate::config::PRODUCT_NAME,
         bb_version: "1.0",
         bb_serial: None,
-        chassis_type: 0x0a,
+        chassis_type: fstart_acpi::smbios::ChassisType::Notebook,
         chassis_manufacturer: "LENOVO",
         chassis_serial: None,
         processor_sockets: &T400_SMBIOS_PROCESSOR_SOCKETS,

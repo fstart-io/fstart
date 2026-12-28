@@ -80,7 +80,7 @@ pub static T420S_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
         bb_product: "ThinkPad T420s",
         bb_version: "1.0",
         bb_serial: None,
-        chassis_type: 0x0a,
+        chassis_type: fstart_acpi::smbios::ChassisType::Notebook,
         chassis_manufacturer: "LENOVO",
         chassis_serial: None,
         processor_sockets: &T420S_SMBIOS_PROCESSOR_SOCKETS,

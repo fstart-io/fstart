@@ -42,7 +42,9 @@
 //! })?;
 //! ```
 
-pub use fstart_core::smbios::{Attached, OnboardDevice, OnboardType, SlotUsage, SystemSlot};
+pub use fstart_core::smbios::{
+    Attached, ChassisType, OnboardDevice, OnboardType, SlotUsage, SystemSlot,
+};
 
 use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{Immutable, IntoBytes};
@@ -134,8 +136,8 @@ pub struct SmbiosIdentity<'a> {
     /// Type 2: Baseboard serial number (None = omit).
     pub bb_serial: Option<&'a str>,
 
-    /// Type 3: Chassis type byte (SMBIOS encoding).
-    pub chassis_type: u8,
+    /// Type 3: Chassis type.
+    pub chassis_type: ChassisType,
     /// Type 3: Chassis manufacturer.
     pub chassis_manufacturer: &'a str,
     /// Type 3: Chassis serial number (None = omit).
@@ -218,7 +220,7 @@ impl<'a> SmbiosIdentity<'a> {
             bb_version: "",
             bb_serial: None,
             processor_sockets: &[],
-            chassis_type: 0x02,
+            chassis_type: ChassisType::Unknown,
             chassis_manufacturer: "",
             chassis_serial: None,
             oem_string: None,
@@ -436,7 +438,7 @@ const _: () = assert!(size_of::<RawType2>() == 0x0F);
 struct RawType3 {
     header: RawHeader,
     manufacturer: u8,
-    kind: u8,
+    kind: ChassisType,
     version: u8,
     serial: u8,
     asset_tag: u8,
@@ -1014,7 +1016,7 @@ impl<'a> SmbiosWriter<'a> {
     /// Returns the handle for the Type 2 chassis reference.
     pub fn add_enclosure(
         &mut self,
-        chassis_type: u8,
+        chassis_type: ChassisType,
         manufacturer: &str,
         serial: Option<&str>,
     ) -> u16 {

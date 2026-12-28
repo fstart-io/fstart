@@ -50,7 +50,7 @@ pub static SMBIOS: fstart_acpi::smbios::SmbiosIdentity<'static> =
         bb_product: "ThinkCentre M700 / M900 Tiny",
         bb_version: "",
         bb_serial: None,
-        chassis_type: 0x23,
+        chassis_type: fstart_acpi::smbios::ChassisType::MiniPc,
         chassis_manufacturer: "LENOVO",
         chassis_serial: None,
         processor_sockets: &["LGA1151"],

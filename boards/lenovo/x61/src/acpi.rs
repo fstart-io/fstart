@@ -66,7 +66,7 @@ pub static X61_SMBIOS_IDENTITY: fstart_acpi::smbios::SmbiosIdentity<'static> =
         bb_product: "ThinkPad X61",
         bb_version: "",
         bb_serial: None,
-        chassis_type: 0x0a,
+        chassis_type: fstart_acpi::smbios::ChassisType::Notebook,
         chassis_manufacturer: "LENOVO",
         chassis_serial: None,
         processor_sockets: &X61_SMBIOS_PROCESSOR_SOCKETS,

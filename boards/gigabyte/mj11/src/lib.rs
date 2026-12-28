@@ -204,7 +204,7 @@ pub const SMBIOS: fstart_platform_amd::acpi::SmbiosIdentity<'static> =
         sys_version: variant::NAME,
         bb_version: variant::NAME,
         // A rack server (G431-MM0).
-        chassis_type: 0x17,
+        chassis_type: fstart_acpi::smbios::ChassisType::RackMount,
         chassis_manufacturer: "Gigabyte",
         processor_sockets: &["SP4r2"],
         ..fstart_platform_amd::acpi::SmbiosIdentity::new("Gigabyte", "MJ11")
