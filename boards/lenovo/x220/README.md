@@ -1,11 +1,11 @@
-# Lenovo ThinkPad X220 bring-up
+# Lenovo ThinkPad X220 / X220i / X1 bring-up
 
 Sandy Bridge / QM67 (Cougar Point) binding ported from coreboot's
-`mainboard/lenovo/x220` (variant `x220`). **Not tested on hardware.**
+`mainboard/lenovo/x220` (variants `x220` and `x1`). **Not tested on hardware.**
 
 ## Build
 
-From the repository root:
+From the repository root (pass `lenovo-x220`, `lenovo-x220i`, or `lenovo-x1`):
 
 ```sh
 cargo fbuild assemble --board lenovo-x220 --release --payload uefi \
@@ -33,7 +33,8 @@ reserves a 256 KiB SPI log after the 128 KiB training cache.
 | WWAN presence | GPIO70, low when fitted | `wwan_gpio_num` |
 | PCIe | RP2 WLAN, RP4 ExpressCard (hot-plug), RP5 RCE822, RP7 xHCI option; coalesced | `devicetree.cb` |
 | Display | DP1..3, HDMI1..3, VGA, LVDS panel | `gma-mainboard.ads` |
-| VBT | `data.vbt` | `INTEL_GMA_HAVE_VBT` |
+| VBT | `data.vbt` (`x220`/`x220i`), `x1.vbt` (`x1`) | `INTEL_GMA_HAVE_VBT` |
+| Variants | `lenovo-x220i` (SMBIOS name; coreboot `VGA_BIOS_ID` `8086,0116` unused with native modeset), `lenovo-x1` (subsystem `0x21e8`, panel/backlight/hotplug, SATA `0x1d`, no ExpressCard, USB/GPIO/H8/kb backlight, no ThinkLight `UCMS`) | `Kconfig`, `variants/x1/overridetree.cb` |
 
 ## Flash safety
 

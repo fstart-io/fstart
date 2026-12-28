@@ -10,7 +10,7 @@ use fstart_driver_lenovo::h8::H8;
 use fstart_driver_lenovo::pmh7::Pmh7;
 use fstart_pci::EcamDevice;
 
-use crate::config::X220_H8;
+use crate::config::{BOARD_NAME, SUBSYSTEM_DEVICE_ID, X220_H8};
 
 /// The PCH GPIOs the board's own devices hang off.
 pub struct Pins {
@@ -30,7 +30,7 @@ impl Pins {
 /// interface before raminit.
 pub fn early_init(smbus: &mut impl SmBus) {
     if fstart_driver_lenovo::eeprom::lock_rfid(smbus).is_err() {
-        fstart_log::error!("lenovo-x220: EEPROM RFID lock failed");
+        fstart_log::error!("{}: EEPROM RFID lock failed", BOARD_NAME);
     }
 }
 
@@ -93,8 +93,8 @@ fn card_reader_init() {
         if let Ok(reader) = fstart_driver_ricoh::rce822::Rce822::probe(EcamDevice::new(bus, 0, 0)) {
             reader.disable_functions(0x87);
             reader.set_sd_write_protect_polarity(true);
-            reader.set_subsystem(0x17aa, 0x21db);
-            fstart_log::info!("lenovo-x220: RCE822 on bus {}", bus);
+            reader.set_subsystem(0x17aa, SUBSYSTEM_DEVICE_ID);
+            fstart_log::info!("{}: RCE822 on bus {}", BOARD_NAME, bus);
             return;
         }
     }
@@ -120,7 +120,7 @@ pub fn init_devices(
     // H8_HAS_WWAN_GPIO_DETECTION: GPIO70 low means a card is fitted.
     let wwan = pins.wwan_presence.is_low().unwrap_or(false);
     if !h8_init(wwan, ec, resume) {
-        fstart_log::error!("lenovo-x220: H8 EC initialization incomplete");
+        fstart_log::error!("{}: H8 EC initialization incomplete", BOARD_NAME);
     }
     card_reader_init();
     let mut identity = Identity::default();
@@ -130,14 +130,15 @@ pub fn init_devices(
         identity.eeprom = fstart_driver_lenovo::eeprom::Identity::read(smbus)
             .inspect_err(|error| {
                 fstart_log::error!(
-                    "lenovo-x220: EEPROM identity unavailable, code {}",
+                    "{}: EEPROM identity unavailable, code {}",
+                    BOARD_NAME,
                     *error as u8
                 )
             })
             .ok();
         identity.ec_oem_string = H8::new(Ec::new(X220_H8.resources.os)).smbios_oem_string();
         if identity.ec_oem_string.is_none() {
-            fstart_log::error!("lenovo-x220: H8 EC firmware id unavailable");
+            fstart_log::error!("{}: H8 EC firmware id unavailable", BOARD_NAME);
         }
     }
     (identity, Acpi { wwan, tpm })

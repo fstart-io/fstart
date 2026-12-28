@@ -11,6 +11,14 @@ name = "ThinkPad X220"
 arch = "x86_64"
 build-profile = { dependency = "fstart-platform-intel" }
 
+[package.metadata.fstart.variants.lenovo-x220i]
+name = "ThinkPad X220i"
+features = ["x220i"]
+
+[package.metadata.fstart.variants.lenovo-x1]
+name = "ThinkPad X1"
+features = ["x1"]
+
 [dependencies]
 fstart-core = { path = "../../../crates/core", features = ["pci"] }
 fstart-platform-intel = { path = "../../../crates/platform-intel" }
@@ -31,6 +39,8 @@ fstart-log = { path = "../../../crates/log" }
 ufmt = { workspace = true }
 
 [features]
+x220i = []
+x1 = []
 # The SMM handler module, enabled only for the SMM image.
 smm = ["fstart-platform-intel/bundle-smm"]
 
