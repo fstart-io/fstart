@@ -42,12 +42,17 @@ fn load_payload() -> Result<u64, &'static str> {
         .ok_or("payload load or verification failed")
 }
 
-/// Jump to `entry`; the arch helper makes the freshly loaded code visible
-/// to instruction fetch first.
+/// Jump to `entry` with the freshly loaded code visible to instruction
+/// fetch.
 fn enter(entry: u64) -> ! {
     #[cfg(all(feature = "armv5te", target_arch = "arm"))]
     fstart_arch::armv5te::jump_to(entry);
-    #[cfg(not(all(feature = "armv5te", target_arch = "arm")))]
+    #[cfg(all(feature = "armv7", target_arch = "arm"))]
+    {
+        fstart_arch::armv7::disable_dcache();
+        fstart_arch::armv7::jump_to(entry)
+    }
+    #[cfg(not(all(any(feature = "armv5te", feature = "armv7"), target_arch = "arm")))]
     {
         let _ = entry;
         halt("not supported on this architecture")

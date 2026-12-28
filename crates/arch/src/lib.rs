@@ -35,6 +35,11 @@ pub use x86::wait_us;
 
 #[cfg(all(feature = "aarch64", target_arch = "aarch64"))]
 pub mod aarch64;
+#[cfg(any(
+    all(any(feature = "armv5te", feature = "armv7"), target_arch = "arm"),
+    test
+))]
+mod arm_sections;
 #[cfg(all(feature = "armv5te", target_arch = "arm"))]
 pub mod armv5te;
 #[cfg(all(feature = "armv7", target_arch = "arm"))]
