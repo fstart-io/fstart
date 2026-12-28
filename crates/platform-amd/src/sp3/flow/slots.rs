@@ -18,14 +18,17 @@ use fstart_driver_amd::fch::spi::{
     Sharing,
     flash::{Extent, Flash},
 };
-use fstart_stage::slot::ro::{self, RoBoot, RoPolicy, StageContract, StageStart};
-use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, SECTOR_SIZE, SlotExtent, SlotLayout};
+use fstart_stage::slot::ro::{
+    self, BootstrapRole, RoBoot, RoPolicy, SlotContract, StageContract, StageStart,
+};
+use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, SECTOR_SIZE, SlotLayout};
 use zerocopy::IntoBytes;
 
 use super::{OrHalt, fail};
 
 /// The stage of a slot: this reset image, at the same address.
 const STAGE: StageContract = StageContract {
+    role: BootstrapRole::Mainstage,
     load_addr: RESET.destination,
     capacity: RESET.size as u64,
     start: StageStart::Loaded {
@@ -47,27 +50,8 @@ pub(crate) struct Slots {
 
 impl Slots {
     pub(crate) fn of(anchor: &FlashAnchor) -> Option<Self> {
-        let size = anchor.slot_size.get();
-        let slot = |index: u32| SlotExtent {
-            offset: 2 * SECTOR_SIZE as u32 + index * size,
-            size,
-        };
-        let (state_sector_0, state_sector_1) = (0, SECTOR_SIZE as u32);
-        let layout = match anchor.slot_count.get() {
-            1 => SlotLayout::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a: slot(0),
-            },
-            2 => SlotLayout::RoAB {
-                state_sector_0,
-                state_sector_1,
-                slot_a: slot(0),
-                slot_b: slot(1),
-            },
-            _ => return None,
-        };
-        let offset = anchor.slot_state.get();
+        let layout = SlotLayout::of(&anchor.slots)?;
+        let offset = anchor.slots.state.get();
         let size = (anchor.ffs_offset.get().checked_sub(offset)).or_halt("slot layout");
         layout.validate(size).or_halt("slot layout");
         Some(Self {
@@ -96,7 +80,7 @@ pub(crate) fn anchor(own: impl FnOnce() -> FlashAnchor) -> FlashAnchor {
     let mut bytes = [0; ANCHOR_SIZE];
     super::read_phys(ANCHOR_AT, &mut bytes);
     FlashAnchor::parse(&bytes)
-        .filter(|anchor| anchor.slot_count.get() != 0)
+        .filter(|anchor| anchor.slots.count.get() != 0)
         .or_halt("slot flash anchor")
 }
 
@@ -158,7 +142,7 @@ pub(crate) fn resolve(
     .or_halt("SPI100");
     // SAFETY: ROM2 shows these bytes for the whole boot.
     let media = unsafe { MemoryMapped::from_raw_addr(window.base, window.size as usize) };
-    let policy = RoPolicy::without_tpm(STAGE);
+    let policy = RoPolicy::without_tpm(SlotContract::single(STAGE));
     if fstart_stage::heap_started() {
         fail("slot workspace in use");
     }

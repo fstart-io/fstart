@@ -474,8 +474,13 @@ impl FlashPlan {
     /// Split the window of the lower half into slots of `kind`.
     pub fn with_slots(mut self, kind: crate::x86_flash::SlotLayoutKind) -> Result<Self, String> {
         let above = HALF_SIZE as u64 - u64::from(self.ffs_limit());
-        let computed =
-            crate::x86_flash::compute_slot_layout(HALF_SIZE as u64, above, self.ffs_offset, kind)?;
+        let computed = crate::x86_flash::compute_slot_layout(
+            HALF_SIZE as u64,
+            above,
+            self.ffs_offset,
+            kind,
+            None,
+        )?;
         self.slots = computed.slot_layout.map(|layout| FlashSlots {
             layout,
             ro_offset: computed.ro_offset as u32,
@@ -878,11 +883,8 @@ pub fn compose_seeded(
     check_reset_image(plan, reset_image)?;
     let mut reset = reset_image.to_vec();
     let mut anchor = FlashAnchor::new(rom.len() as u32, survey.ffs.start, ffs.len() as u32);
-    if let Some(layout) = plan.slots.map(|slots| slots.layout.to_slot_layout())
-        && let Some(slot) = layout.extent(Slot::A)
-    {
-        let count = if layout.is_ab() { 2 } else { 1 };
-        anchor = anchor.with_slots(count, layout.state_sectors().0, slot.size);
+    if let Some(slots) = plan.slots {
+        anchor = anchor.with_slots(slots.layout.to_slot_layout().geometry(0));
     }
     let patched = patch_reset_image(&mut reset, ffs, anchor)?;
     let image = build(rom, plan, &survey, &reset, ffs, settings)?;

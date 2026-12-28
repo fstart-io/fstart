@@ -647,7 +647,7 @@ fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
         assert_eq!(out.image[at as usize..][..ffs.len()], ffs);
     }
     let anchor = FlashAnchor::new(HALF as u32, slots.ro_offset, ffs.len() as u32)
-        .with_slots(2, first, a.size);
+        .with_slots(fstart_core::ffs::slots::SlotGeometry::new(2, first, a.size));
     let reset = &out.image[IMAGE.flash_offset as usize..];
     assert_eq!(sites(reset, anchor.as_bytes()).len(), 1);
 

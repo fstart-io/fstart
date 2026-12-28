@@ -7,7 +7,7 @@ use fstart_core::ffs::{Signature, trust::TrustBlock};
 use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_ffs::capsule::{P384_CERT_TYPE, RW_SLOT, firmware_class};
 use fstart_ffs::root::{
-    ROOT_SIZE, Root, RootPolicy, StageContract, authenticate_root, verify_digest,
+    ROOT_SIZE, Root, RootPolicy, SlotContract, authenticate_root, verify_digest,
 };
 use fstart_ffs::slot_state::{self, Slot, TrialConfirm};
 
@@ -52,7 +52,7 @@ pub struct SlotUpdate<F, L> {
     flash: F,
     lock: L,
     boot: Option<TrialConfirm>,
-    stage: StageContract,
+    stages: SlotContract,
     trust: TrustBlock,
     info: Option<FirmwareInfo>,
     capacity: u32,
@@ -68,7 +68,7 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
         capacity: u32,
         boot: Option<TrialConfirm>,
         trust: TrustBlock,
-        stage: StageContract,
+        stages: SlotContract,
         lock: L,
     ) -> Result<Self, StorageError> {
         let (info, window) = match &boot {
@@ -84,7 +84,7 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
             boot,
             trust,
             info,
-            stage,
+            stages,
             window,
             capacity,
         })
@@ -137,19 +137,17 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
         };
         let auth = authenticate_root(&policy, image.get(..ROOT_SIZE)?).ok()?;
         let root = auth.root();
-        // A valid family signature alone does not make the stage runnable
-        // here. Check before the first erase.
-        let stage = self.stage.mainstage(root)?;
         let bytes = |offset: u64, size: u64| {
             image
                 .get(usize::try_from(offset).ok()?..)?
                 .get(..usize::try_from(size).ok()?)
         };
-        verify_digest(
-            bytes(stage.offset, stage.stored_size)?,
-            &stage.stored_digest,
-        )
-        .ok()?;
+        // A valid family signature alone does not make the stages runnable
+        // here. Check them all before the first erase.
+        self.stages.admit(root, |stage| {
+            bytes(stage.offset, stage.stored_size)
+                .is_some_and(|bytes| verify_digest(bytes, &stage.stored_digest).is_ok())
+        })?;
         let dir = &root.directory;
         dir.verify_bytes(bytes(dir.offset, dir.size)?).ok()?;
         Some(*root)
@@ -366,7 +364,7 @@ mod tests {
     use fstart_ffs::builder::{
         BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image_with_root,
     };
-    use fstart_ffs::root::{BootstrapRole, StageStart};
+    use fstart_ffs::root::{BootstrapRole, StageContract, StageStart};
     use fstart_ffs::slot_state::{
         ERASED_BYTE, Phase, SECTOR_SIZE, SlotExtent, SlotLayout, SlotStateRecord, scan_journal,
     };
@@ -375,6 +373,7 @@ mod tests {
 
     const FAMILY: [u8; 16] = *b"CAPSULE-TEST-FAM";
     const STAGE: StageContract = StageContract {
+        role: BootstrapRole::Mainstage,
         load_addr: 0x100_0000,
         capacity: 0x1000,
         start: StageStart::Loaded {
@@ -514,7 +513,15 @@ mod tests {
             flash.locked = true;
             Ok(())
         };
-        let mut update = SlotUpdate::new(flash, CAPACITY, Some(boot), trust, STAGE, lock).unwrap();
+        let mut update = SlotUpdate::new(
+            flash,
+            CAPACITY,
+            Some(boot),
+            trust,
+            SlotContract::single(STAGE),
+            lock,
+        )
+        .unwrap();
         let status = apply_capsule(capsule, &mut update).status;
         update.lock_firmware().unwrap();
         assert!(update.flash.locked);
@@ -600,7 +607,15 @@ mod tests {
             flash.locked = true;
             Ok(())
         };
-        let mut update = SlotUpdate::new(flash, CAPACITY, None, trust(), STAGE, lock).unwrap();
+        let mut update = SlotUpdate::new(
+            flash,
+            CAPACITY,
+            None,
+            trust(),
+            SlotContract::single(STAGE),
+            lock,
+        )
+        .unwrap();
         let image = slot(&key(1), 6, STAGE.load_addr);
         let status = apply_capsule(&capsule(&image, &key(1)), &mut update).status;
         assert_eq!(status, CapsuleResultStatus::ErrorUnsupported);

@@ -27,7 +27,7 @@ fn root_wire_golden_and_reserved_bytes() {
         fw_version: 0x0001_0002,
         image_family: [0x21; 16],
         key_id: 7,
-        descriptors: [Some(descriptor()), None],
+        descriptors: [Some(descriptor()), None, None],
         directory: DirectoryRef {
             offset: 0x22334455,
             size: 28,
@@ -38,28 +38,39 @@ fn root_wire_golden_and_reserved_bytes() {
     let b = root.encode();
     assert_eq!(
         &b[..24],
-        b"FSTARTBR\x02\x00\x40\x00\x20\x02\x00\x00\x08\x07\x06\x05\x04\x03\x02\x01"
+        b"FSTARTBR\x03\x00\x40\x00\xc0\x02\x00\x00\x08\x07\x06\x05\x04\x03\x02\x01"
     );
     assert_eq!(&b[44..48], &0x0001_0002u32.to_le_bytes());
     assert_eq!(
         &b[64..80],
         b"\x02\x00\x00\x00\x00\x00\x00\x00\x20\x10\x00\x00\x00\x00\x00\x00"
     );
-    assert_eq!(&b[224..384], &[0; 160]);
-    assert_eq!(&b[384..392], &0x22334455u64.to_le_bytes());
+    assert_eq!(&b[224..544], &[0; 320]);
+    assert_eq!(&b[544..552], &0x22334455u64.to_le_bytes());
     assert_eq!(
-        &b[432..448],
+        &b[592..608],
         b"\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     );
-    assert_eq!(&b[448..], &[0x51; 96]);
+    assert_eq!(&b[608..], &[0x51; 96]);
     assert_eq!(Root::parse(&b).unwrap(), root);
-    for index in [48, 63, 67, 68, 184, 223, 224, 436, 447] {
+    for index in [48, 63, 67, 68, 184, 223, 224, 384, 596, 607] {
         let mut bad = b;
         bad[index] ^= 0x80;
         assert!(Root::parse(&bad).is_err(), "byte {index}");
     }
     for len in 0..ROOT_SIZE {
         assert!(Root::parse(&b[..len]).is_err());
+    }
+    // Descriptors fill in order.
+    for present in 0..8u8 {
+        let stage = |index: u8| (present >> index & 1 == 1).then(descriptor);
+        let descriptors = [stage(0), stage(1), stage(2)];
+        let root = Root {
+            descriptors,
+            ..root
+        };
+        let in_order = matches!(present, 0 | 1 | 3 | 7);
+        assert_eq!(Root::parse(&root.encode()).is_ok(), in_order, "{present:b}");
     }
     let mut bad = descriptor();
     bad.offset = u64::MAX;

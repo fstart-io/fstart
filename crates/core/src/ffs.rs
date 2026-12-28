@@ -45,6 +45,7 @@
 //! Exact root and directory wire definitions live in fstart-ffs.
 
 pub mod locator;
+pub mod slots;
 pub mod trust;
 
 use heapless::String as HString;
