@@ -609,12 +609,15 @@ impl IntelI945 {
         }
 
         // CAPID0 bit 49 clear: wait for the TPM interface behind LPC to report
-        // a valid access register, as coreboot does before raminit.
-        if hb.read32(0xe4) & 0x0002_0000 == 0 {
+        // a valid access register, as coreboot does before raminit. A board
+        // whose TPM is missing or dead still boots, after a second.
+        if hb.read32(0xe4) & 0x0002_0000 == 0
             // SAFETY: the TPM locality 0 window is decoded by the ICH by default.
-            while unsafe { fstart_core::mmio::read8(TPM_ACCESS_0 as *const u8) } & 0x80 == 0 {
-                core::hint::spin_loop();
-            }
+            && !fstart_arch::x86::wait_us(1_000_000, || unsafe {
+                fstart_core::mmio::read8(TPM_ACCESS_0 as *const u8) & 0x80 != 0
+            })
+        {
+            fstart_log::warn!("i945: the TPM interface did not become ready");
         }
         fstart_log::info!("i945: static northbridge registers done");
     }

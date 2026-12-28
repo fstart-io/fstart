@@ -364,10 +364,9 @@ pub fn sdram_mmap_regs(si: &SysInfo, _mch: &MchBar) {
     let hb = ecam::EcamDevice::new(0, 0, 0);
     let ggc = hb.read16(hostbridge::GGC);
 
-    static GGC_TO_UMA: [u16; 10] = [0, 1, 4, 8, 16, 32, 48, 64, 128, 256];
     static GGC_TO_GTT: [u8; 4] = [0, 1, 0, 0];
 
-    let gfxsize = GGC_TO_UMA[((ggc & 0x00F0) >> 4) as usize] as u32;
+    let gfxsize = crate::pineview::stolen_memory_mb(ggc);
     let gttsize = GGC_TO_GTT[((ggc & 0x0300) >> 8) as usize] as u32;
     let tom = si.channel_capacity[0];
     let tsegsize: u32 = 1;

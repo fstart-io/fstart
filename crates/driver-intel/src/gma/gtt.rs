@@ -276,22 +276,15 @@ pub(crate) unsafe fn map_framebuffer_to_stolen(
             pte_words,
         );
     }
-    // Gen9 guard PTEs alias the final owned page, not memory beyond the surface.
-    let guard_phys = base_phys + (pages as u64) * u64::from(GTT_PAGE_SIZE);
+    // The scanout prefetches past the surface, so libgfxinit maps the pages
+    // after it. Memory there may be TSEG or not DRAM at all: point the guard
+    // PTEs at the last page of the surface instead.
+    let last_phys = base_phys + (pages as u64 - 1) * u64::from(GTT_PAGE_SIZE);
+    for page in last_page + 1..last_page + 1 + GTT_DUMMY_PAGES_AFTER_FB {
+        // SAFETY: covered by the `last_page + 1 + 128` bound above.
+        unsafe { write_gtt_run(gtt_aperture, page, 1, last_phys, encoding, pte_words) };
+    }
     if encoding == GttPteEncoding::Gen9 {
-        for page in last_page + 1..last_page + 1 + GTT_DUMMY_PAGES_AFTER_FB {
-            // SAFETY: same checked range; every guard points at the last data page.
-            unsafe {
-                write_gtt_run(
-                    gtt_aperture,
-                    page,
-                    1,
-                    guard_phys - 4096,
-                    encoding,
-                    pte_words,
-                )
-            };
-        }
         // SAFETY: the last PTE is in the checked, 8-byte aligned aperture.
         let _ = unsafe {
             (&*gtt_aperture
@@ -300,17 +293,6 @@ pub(crate) unsafe fn map_framebuffer_to_stolen(
                 .get()
         };
         return Ok(());
-    }
-    // SAFETY: guard PTEs are covered by the `last_page + 1 + 128` bound above.
-    unsafe {
-        write_gtt_run(
-            gtt_aperture,
-            last_page + 1,
-            GTT_DUMMY_PAGES_AFTER_FB,
-            guard_phys,
-            encoding,
-            pte_words,
-        );
     }
 
     if rotation && surface.tiling == TilingMode::Y && surface.v_stride >= 32 {
@@ -694,7 +676,12 @@ mod tests {
         let (expected, _) = encode_gtt_pte(resources().stolen_base, GttPteEncoding::Bits32);
         assert_eq!(ptes[0], expected);
         assert_eq!(ptes[visible - 1] & 1, 1);
-        assert_eq!(ptes[total - 1] & 1, 1);
+        // Valid, and no memory the surface does not own.
+        assert!(
+            ptes[visible..total]
+                .iter()
+                .all(|&pte| pte == ptes[visible - 1])
+        );
     }
 
     #[test]

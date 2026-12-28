@@ -92,6 +92,15 @@ const fn default_stolen_memory_mb() -> u16 {
     16
 }
 
+/// Graphics stolen memory in MiB, by GGC's GMS field.
+const GMS_MB: [u32; 10] = [0, 1, 4, 8, 16, 32, 48, 64, 128, 256];
+
+/// The graphics stolen memory `ggc` selects, in MiB; 0 for a reserved value.
+fn stolen_memory_mb(ggc: u16) -> u32 {
+    let gms = usize::from((ggc >> 4) & 0xf);
+    GMS_MB.get(gms).copied().unwrap_or(0)
+}
+
 const fn pineview_gms(stolen_memory_mb: u16) -> Option<u16> {
     match stolen_memory_mb {
         8 => Some(3),
@@ -934,14 +943,7 @@ impl IntelPineview {
     }
 
     fn igd_memory_size_kb(&self) -> u32 {
-        let ggc = self.hostbridge_regs().ggc.get();
-        let gms = ((ggc >> 4) & 0xF) as usize;
-        const SIZES: [u32; 10] = [0, 1, 4, 8, 16, 32, 48, 64, 128, 256];
-        if gms < SIZES.len() {
-            SIZES[gms] << 10
-        } else {
-            0
-        }
+        stolen_memory_mb(self.hostbridge_regs().ggc.get()) << 10
     }
 
     /// Decode GTT stolen memory size from GGC register (kilobytes).

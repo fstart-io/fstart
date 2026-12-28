@@ -1130,6 +1130,6 @@ mod tests {
             .unwrap();
         }
         assert_eq!(ptes[0], 0x3f00_0001);
-        assert_eq!(ptes[128], 0x3f08_0001);
+        assert_eq!(ptes[128], 0x3f00_0001);
     }
 }

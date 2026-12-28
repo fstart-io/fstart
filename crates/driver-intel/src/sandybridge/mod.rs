@@ -489,7 +489,9 @@ impl IntelSandybridge {
         // DMA protected range below TSEG (TXT): DPR bit 2 EPM, size [11:4] MiB.
         let dpr = hb.dpr.get();
         if dpr & (1 << 2) != 0 {
-            usable -= ((dpr >> 4) & 0xff) << 20;
+            usable = usable
+                .checked_sub(((dpr >> 4) & 0xff) << 20)
+                .ok_or(ServiceError::HardwareError)?;
         }
         if usable <= 0x10_0000 || u64::from(tolud) > tom || tseg > tolud {
             return Err(ServiceError::HardwareError);

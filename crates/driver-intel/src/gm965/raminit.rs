@@ -782,8 +782,11 @@ fn me_pll_handshake(d3bar: usize) {
         let mut v = fstart_core::mmio::read32(h_csr);
         v = (v & !ME_CSR_RDY) | ME_CSR_RST | ME_CSR_IG;
         fstart_core::mmio::write32(h_csr, v);
-        while (fstart_core::mmio::read32(me_csr) & ME_CSR_RDY) == 0 {
-            core::hint::spin_loop();
+        // coreboot waits forever, which a dead ME turns into a hang.
+        if !fstart_arch::x86::wait_us(5_000_000, || {
+            fstart_core::mmio::read32(me_csr) & ME_CSR_RDY != 0
+        }) {
+            fstart_log::warn!("gm965: the ME did not answer the memory clock change");
         }
         v = fstart_core::mmio::read32(h_csr);
         if (v & ME_CSR_RDY) == 0 {
