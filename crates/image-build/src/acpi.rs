@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the transport between `fbuild`'s generated host ACPI runner and
 /// a platform's [`HostAcpi`] adapter.
-pub const ACPI_SCHEMA: u32 = 2;
+pub const ACPI_SCHEMA: u32 = 3;
 
 /// An address space. Port 0x60 and memory address 0x60 are not the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,12 +69,9 @@ impl TryFrom<&PciWindow> for AddressRange {
     }
 }
 
-/// Which addresses the firmware says decode where: read back from the PCI
-/// allocator it boots with, for `fbuild check-acpi` to hold the emitted
-/// tables against. It is what the platform claims about its hardware, not
-/// what the hardware was seen to do.
+/// What one PCI root bridge and its paired motherboard device claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResourceModel {
+pub struct RootBridgeModel {
     /// ACPI path of the host bridge.
     pub host_bridge: String,
     /// The first and last bus behind it.
@@ -85,45 +82,71 @@ pub struct ResourceModel {
     pub motherboard_device: String,
     /// What the chipset decodes itself or the firmware keeps.
     pub motherboard: Vec<AddressRange>,
+    /// Where the allocator may place BARs and bridge windows under this root.
+    pub free: Vec<AddressRange>,
+}
+
+/// Which addresses the firmware says decode where: read back from the PCI
+/// allocator it boots with, for `fbuild check-acpi` to hold the emitted
+/// tables against. It is what the platform claims about its hardware, not
+/// what the hardware was seen to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceModel {
+    /// Every PCI root bridge and its paired motherboard device.
+    pub roots: Vec<RootBridgeModel>,
     /// Chipset BARs the allocator must leave where they are.
     pub fixed_bars: Vec<AddressRange>,
     /// I/O blocks behind the chipset's own base registers.
     pub chipset_io: Vec<AddressRange>,
     /// I/O windows the southbridge opens to the devices behind LPC.
     pub lpc_windows: Vec<AddressRange>,
-    /// Where the allocator may place BARs and bridge windows.
-    pub free: Vec<AddressRange>,
 }
 
 impl ResourceModel {
-    /// The model of `pci`, an allocator of one root bridge that has not
-    /// scanned yet, with the `fixed_bars`, `chipset_io` and `lpc_windows` it
-    /// keeps off.
+    /// The model of `pci`, an allocator that has not scanned yet, with the
+    /// ACPI `(host_bridge, motherboard_device)` path of each root bridge and
+    /// the `fixed_bars`, `chipset_io` and `lpc_windows` it keeps off.
     pub fn of(
         pci: &PciEcam,
-        host_bridge: &str,
-        motherboard_device: &str,
+        names: impl IntoIterator<Item = (String, String)>,
         fixed_bars: Vec<AddressRange>,
         chipset_io: Vec<AddressRange>,
         lpc_windows: Vec<AddressRange>,
     ) -> Result<Self, String> {
-        let [root] = pci.roots() else {
-            return Err("a resource model describes one root bridge".into());
-        };
         let ranges = |windows: &[PciWindow]| -> Result<Vec<AddressRange>, String> {
             windows.iter().map(AddressRange::try_from).collect()
         };
+        let mut names = names.into_iter();
+        let roots = pci
+            .roots_with_free()
+            .map(|(root, free)| {
+                let (host_bridge, motherboard_device) = names
+                    .next()
+                    .ok_or_else(|| "fewer ACPI root names than PCI roots".to_owned())?;
+                Ok(RootBridgeModel {
+                    host_bridge,
+                    buses: (*root.buses().start(), *root.buses().end()),
+                    forwarded: ranges(root.forwarded())?,
+                    motherboard_device,
+                    motherboard: ranges(root.motherboard())?,
+                    free: ranges(&free.collect::<Vec<_>>())?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if names.next().is_some() {
+            return Err("more ACPI root names than PCI roots".into());
+        }
         Ok(Self {
-            host_bridge: host_bridge.into(),
-            buses: (*root.buses().start(), *root.buses().end()),
-            forwarded: ranges(root.forwarded())?,
-            motherboard_device: motherboard_device.into(),
-            motherboard: ranges(root.motherboard())?,
+            roots,
             fixed_bars,
             chipset_io,
             lpc_windows,
-            free: ranges(&pci.free_windows().collect::<Vec<_>>())?,
         })
+    }
+
+    /// Every free window across all root bridges.
+    pub fn free(&self) -> impl Iterator<Item = &AddressRange> {
+        self.roots.iter().flat_map(|root| &root.free)
     }
 }
 
@@ -142,7 +165,7 @@ pub struct AcpiBaseline {
     #[serde(with = "hex_bytes")]
     pub bytes: Vec<u8>,
     /// What the tables must agree with; `None` where the platform's baseline
-    /// has no allocator to read it from, or several root bridges.
+    /// has no allocator to read it from.
     pub resources: Option<ResourceModel>,
 }
 

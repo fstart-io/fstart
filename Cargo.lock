@@ -2090,6 +2090,7 @@ name = "fstart-fsp"
 version = "0.1.0"
 dependencies = [
  "fstart-arch",
+ "tock-registers 0.11.0",
  "zerocopy",
 ]
 

@@ -29,6 +29,26 @@ const MOTHERBOARD_NAMES: [&str; 12] = [
     "PDRB",
 ];
 
+/// Pair each root in `roots` with its ACPI host-bridge path and motherboard
+/// device name. Returns an error if there are more roots than named entries.
+pub fn root_names<NB: IntelNorthbridgeDriver>(
+    count: usize,
+) -> Result<impl Iterator<Item = (AcpiPath, &'static str)>, fstart_acpi::AmlError> {
+    if count > MOTHERBOARD_NAMES.len() {
+        return Err(fstart_acpi::AmlError::InvalidOperand);
+    }
+    Ok(MOTHERBOARD_NAMES
+        .iter()
+        .take(count)
+        .enumerate()
+        .map(|(index, &motherboard)| {
+            (
+                AcpiPath::SB.child(NB::acpi_pci_root_name(index)),
+                motherboard,
+            )
+        }))
+}
+
 /// What the tables say about the northbridge's PCI roots, all of it from
 /// `roots`: `_CRS` in each root's scope with what it forwards, and next to it
 /// the motherboard device with what the chipset decodes itself. The
@@ -37,13 +57,10 @@ const MOTHERBOARD_NAMES: [&str; 12] = [
 pub fn pci_root_resources<NB: IntelNorthbridgeDriver>(
     roots: &[fstart_pci::PciRoot],
 ) -> Result<Vec<u8>, fstart_acpi::AmlError> {
-    if roots.len() > MOTHERBOARD_NAMES.len() {
-        return Err(fstart_acpi::AmlError::InvalidOperand);
-    }
     let mut aml = Vec::new();
-    for (index, (root, motherboard)) in roots.iter().zip(MOTHERBOARD_NAMES).enumerate() {
+    for ((path, motherboard), root) in root_names::<NB>(roots.len())?.zip(roots) {
         aml.extend(fstart_acpi::aml_linker::scope_vec(
-            AcpiPath::SB.child(NB::acpi_pci_root_name(index)).as_str(),
+            path.as_str(),
             &fstart_acpi::pci_root::crs(root),
         )?);
         aml.extend(fstart_acpi::pci_root::motherboard(motherboard, root)?);
