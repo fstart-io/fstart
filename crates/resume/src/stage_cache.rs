@@ -153,8 +153,10 @@ pub fn store(
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_os = "none"))]
     unsafe {
         core::arch::asm!("mfence", options(nostack, preserves_flags));
-        for offset in (0..required).step_by(64) {
-            core::arch::asm!("clflush [{}]", in(reg) slot.as_ptr().add(offset), options(nostack, preserves_flags));
+        // The slot need not start on a line: step from the line it is in.
+        let start = slot.as_ptr() as usize;
+        for line in (start & !63..start + required).step_by(64) {
+            core::arch::asm!("clflush [{}]", in(reg) line, options(nostack, preserves_flags));
         }
         core::arch::asm!("mfence", options(nostack, preserves_flags));
     }

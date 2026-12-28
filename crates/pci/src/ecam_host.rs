@@ -1421,9 +1421,10 @@ impl<R: EcamReads> PciEcam<R> {
 
         let mut bars = [BarInfo::NONE; PF_BAR_SLOTS];
         let mut sriov_bars = None;
+        let mut prefetch = PrefetchWindow::None;
 
-        // BAR sizing is only safe while the function cannot decode memory or
-        // I/O cycles. Restore the chipset's original policy immediately after
+        // Sizing BARs and bridge windows is only safe while the function
+        // cannot decode memory or I/O cycles. Restore the chipset's original policy immediately after
         // probing; allocation disables decode again around each BAR write.
         let command = self.read16(addr, PCI_COMMAND);
         if probe_bars && max_bars > 0 {
@@ -1444,16 +1445,14 @@ impl<R: EcamReads> PciEcam<R> {
                 if max_bars == PF_BAR_SLOTS {
                     sriov_bars = self.probe_sriov_bars(addr);
                 }
+                if header_type == PCI_HEADER_TYPE_BRIDGE {
+                    prefetch = self.prefetch_window(addr);
+                }
                 Ok(())
             })();
             self.write16(addr, PCI_COMMAND, command);
             sizing_result?;
         }
-        let prefetch = if probe_bars && header_type == PCI_HEADER_TYPE_BRIDGE {
-            self.prefetch_window(addr)
-        } else {
-            PrefetchWindow::None
-        };
 
         let sriov = sriov_bars.and_then(|vf_bars| {
             let slot = u8::try_from(self.sriov.len()).ok()?;
@@ -1490,7 +1489,8 @@ impl<R: EcamReads> PciEcam<R> {
     /// What the prefetchable window of bridge `addr` can forward, as Linux
     /// reads it (`pci_read_bridge_windows`): a base register that reads 0
     /// is tried with ones, then put back; a 64-bit one must hold bits in
-    /// its upper base register. The allocator rewrites both later.
+    /// its upper base register. The allocator rewrites both later. The
+    /// probe opens a window below 4 GiB, so the bridge must not decode.
     fn prefetch_window(&self, addr: PciAddress) -> PrefetchWindow {
         let mut base = self.read32(addr, PCI_PREF_MEMORY_BASE);
         if base == 0 {
