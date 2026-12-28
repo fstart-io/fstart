@@ -8,11 +8,11 @@ pub mod identification;
 
 use super::{common_power::MISC_ENABLE, feature_control, microcode, smm::SmmCpu, smrr::SmrrPair};
 use crate::x86::cpu::msr::{
-    MCG_CAP, McgCap, Msr, MsrAccess, NativeMsr, PLATFORM_INFO, PlatformInfo,
+    MCG_CAP, MCG_CTL, McgCap, Msr, MsrAccess, NativeMsr, PLATFORM_INFO, PlatformInfo,
 };
 use crate::x86::{
     cpuid, cpuid_count,
-    mp::{CpuDriver, CpuIdMatch, CpuIdentity, CpuVendor},
+    mp::{CpuDriver, CpuIdMatch, CpuIdentity, CpuVendor, Topology, topology},
 };
 use core::num::NonZeroU32;
 use fstart_core::services::ServiceError;
@@ -57,6 +57,7 @@ register_bitfields![u64,
     ChipsetUsage [ SMM_FLASH_WRITES OFFSET(0) NUMBITS(1) [] ]
 ];
 const MISC_ENABLE: Msr<MISC_ENABLE::Register> = Msr::new(0x1a0);
+const PIC_MESSAGE_CONTROL: Msr<PicMessageControl::Register> = Msr::new(0x2e);
 const TURBO_RATIO: Msr<TurboRatio::Register> = Msr::new(0x1ad);
 
 /// Whether `IA32_MISC_ENABLE` has Enhanced SpeedStep on (the CPU policy's
@@ -113,15 +114,8 @@ impl SkylakeCpuDriver {
 
     fn configure_core(&self) -> Result<(), ServiceError> {
         let cpu = unsafe { NativeMsr::new() };
-        let banks = cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32;
-        // Native cold-only ordering: clear every status, then enable controls.
-        for bank in 0..banks {
-            cpu.reg(Msr::<()>::new(0x401 + 4 * bank)).set(0);
-        }
-        for bank in 0..banks {
-            cpu.reg(Msr::<()>::new(0x400 + 4 * bank)).set(u64::MAX);
-        }
-        cpu.reg(Msr::<PicMessageControl::Register>::new(0x2e))
+        enable_machine_checks(&cpu);
+        cpu.reg(PIC_MESSAGE_CONTROL)
             .modify(PicMessageControl::TPR_UPDATES_DISABLE::CLEAR);
         for (index, limit) in [
             (0x60a, 0x4e),
@@ -161,11 +155,8 @@ impl SkylakeCpuDriver {
                 return Err(ServiceError::HardwareError);
             }
         }
-        if self.policy.aesni_lock && cpuid(1).2 & (1 << 25) != 0 && primary_thread() {
-            let aes = cpu.reg(Msr::<FeatureConfig::Register>::new(0x13c));
-            if !aes.is_set(FeatureConfig::AESNI_LOCK) {
-                aes.modify(FeatureConfig::AESNI_LOCK::SET);
-            }
+        if self.policy.aesni_lock && primary_thread() {
+            lock_aes(&cpu);
         }
         if let AcpiTimer::Emulated { crystal_hz, port } = self.policy.acpi_timer {
             let multiplier = timer_multiplier(crystal_hz).ok_or(ServiceError::InvalidParam)?;
@@ -180,10 +171,7 @@ impl SkylakeCpuDriver {
             cpu.reg(Msr::<DcaCapability::Register>::new(0x1f8))
                 .modify(DcaCapability::TYPE0_ENABLE::SET);
         }
-        if cpuid(6).2 & (1 << 3) != 0 {
-            cpu.reg(Msr::<EnergyBias::Register>::new(0x1b0))
-                .modify(EnergyBias::POLICY.val(6));
-        }
+        set_balanced_energy_bias(&cpu);
         if cpuid(6).0 & (1 << 1) != 0 || cpu.reg(MISC_ENABLE).is_set(MISC_ENABLE::TURBO_DISABLE) {
             cpu.reg(MISC_ENABLE)
                 .modify(MISC_ENABLE::TURBO_DISABLE::CLEAR);
@@ -259,6 +247,47 @@ fn timer_multiplier(crystal_hz: NonZeroU32) -> Option<u32> {
         .ok()
         .filter(|value| *value != 0)
 }
+/// Clear what a cold boot left in the machine-check banks, then enable all of
+/// them.
+fn enable_machine_checks(cpu: &impl MsrAccess) {
+    let cap = cpu.reg(MCG_CAP).extract();
+    if cap.is_set(McgCap::CTL_P) {
+        cpu.reg(MCG_CTL).set(u64::MAX);
+    }
+    let banks = cap.read(McgCap::COUNT) as u32;
+    for bank in 0..banks {
+        cpu.reg(Msr::<()>::new(0x401 + 4 * bank)).set(0);
+    }
+    for bank in 0..banks {
+        cpu.reg(Msr::<()>::new(0x400 + 4 * bank)).set(u64::MAX);
+    }
+}
+
+/// Keep AES-NI from being disabled. The register is the core's: call this on
+/// its [`primary_thread`] only.
+fn lock_aes(cpu: &impl MsrAccess) {
+    if cpuid(1).2 & (1 << 25) == 0 {
+        return;
+    }
+    let aes = cpu.reg(Msr::<FeatureConfig::Register>::new(0x13c));
+    if !aes.is_set(FeatureConfig::AESNI_LOCK) {
+        aes.modify(FeatureConfig::AESNI_LOCK::SET);
+    }
+}
+
+/// Threads in the package.
+fn package_threads() -> Option<u16> {
+    topology(Topology::Core).map(|(threads, _)| threads)
+}
+
+/// The middle of `IA32_ENERGY_PERF_BIAS`, if the processor has it.
+fn set_balanced_energy_bias(cpu: &impl MsrAccess) {
+    if cpuid(6).2 & (1 << 3) != 0 {
+        cpu.reg(Msr::<EnergyBias::Register>::new(0x1b0))
+            .modify(EnergyBias::POLICY.val(6));
+    }
+}
+
 fn primary_thread() -> bool {
     let (shift, count, level, apic_id) = cpuid_count(0xb, 0);
     assert!(
@@ -274,11 +303,7 @@ impl CpuDriver for SkylakeCpuDriver {
     }
     /// Threads in the package from the topology leaf.
     fn logical_cpu_count(&self) -> Option<u16> {
-        (0..8)
-            .map(|level| cpuid_count(0xb, level))
-            .find(|&(_, _, ecx, _)| (ecx >> 8) & 0xff == 2)
-            .map(|(_, ebx, _, _)| (ebx & 0xffff) as u16)
-            .filter(|threads| *threads != 0)
+        package_threads()
     }
     fn id_table(&self) -> &'static [CpuIdMatch] {
         identification::CPU_IDS
