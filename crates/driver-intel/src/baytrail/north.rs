@@ -452,25 +452,23 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
             self.memory_info = Some(trained.memory_info);
             return Ok(None);
         }
-        if self.boot_path == BootPath::WarmReset
-            && let Some(cached) = input.cached
-        {
-            match raminit::sdram_resume(&iosf, spd, Self::igd_stolen(), txe_mb, cached) {
-                Ok(trained) => {
-                    gfx::set_stolen_bases(&trained.map);
-                    txe::dram_init_done(trained.map.txe_base_mb, trained.map.txe_mb)?;
-                    self.memory_info = Some(trained.memory_info);
-                    return Ok(None);
-                }
-                Err(error) => {
-                    fstart_log::warn!(
-                        "baytrail: warm-reset self-refresh resume failed ({:?}), falling back to cold training",
-                        error
-                    );
-                }
+        let replayed = match input.cached {
+            Some(cached) if self.boot_path == BootPath::WarmReset => {
+                raminit::sdram_resume(&iosf, spd, Self::igd_stolen(), txe_mb, cached)
+                    .inspect_err(|error| {
+                        fstart_log::warn!(
+                            "baytrail: warm-reset self-refresh resume failed ({:?}), falling back to cold training",
+                            error
+                        );
+                    })
+                    .ok()
             }
-        }
-        let trained = raminit::sdram_initialize(&iosf, spd, Self::igd_stolen(), txe_mb)?;
+            _ => None,
+        };
+        let trained = match replayed {
+            Some(trained) => trained,
+            None => raminit::sdram_initialize(&iosf, spd, Self::igd_stolen(), txe_mb)?,
+        };
         gfx::set_stolen_bases(&trained.map);
         txe::dram_init_done(trained.map.txe_base_mb, trained.map.txe_mb)?;
         self.memory_info = Some(trained.memory_info);
