@@ -1,5 +1,5 @@
-//! The build plan: one image, loaded by TF-A at a fixed address. Packing it
-//! into a signed FIP and a flash image is not part of the build.
+//! The build plan: one stage, loaded by TF-A at a fixed address, and a flash
+//! image of the machine's own firmware with that stage as its BL33.
 
 extern crate std;
 
@@ -11,7 +11,8 @@ use fstart_core::Platform;
 use fstart_core::layout::RegionKind;
 use fstart_image_build::{
     acpi::{AcpiBaseline, AcpiOutcome, HostAcpi},
-    build_plan::{StageUnit, UnitOutput},
+    ampere::AmpereFlash,
+    build_plan::{ImageOperation, ImageStep, InputFile, StageUnit, UnitOutput},
     layout::EncodedLayout,
     linker::{RamStage, resolved_ram_stage},
     plan::{BuildSelection, HostPlan, NoOptions, PlanError, ResolvedPlan, Span},
@@ -91,8 +92,17 @@ impl<B: Ac01Board> HostPlan<B> for Plan<B> {
                 .into(),
             ],
             stages: vec![UNIT.into()],
-            images: vec![],
-            inputs: vec![],
+            images: vec![ImageStep::new(
+                "flash",
+                ImageOperation::AmpereFlash(AmpereFlash {
+                    stage_unit: UNIT.into(),
+                }),
+            )],
+            inputs: vec![InputFile {
+                name: AmpereFlash::FLASH.into(),
+                default: None,
+                capacity: AmpereFlash::CAPACITY,
+            }],
             run: None,
             options: Default::default(),
         };

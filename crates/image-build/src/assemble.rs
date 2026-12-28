@@ -1665,6 +1665,21 @@ pub(crate) fn fresh_signing_key() -> p384::ecdsa::SigningKey {
     }
 }
 
+/// The PKCS#8 private key in the file `path`, PEM or DER.
+pub(crate) fn read_private_key<K: p384::pkcs8::DecodePrivateKey>(
+    files: &dyn Files,
+    path: &Path,
+) -> Result<K, String> {
+    let bytes = files
+        .read(path)
+        .map_err(|e| format!("signing key {}: {e}", path.display()))?;
+    match core::str::from_utf8(&bytes) {
+        Ok(pem) if pem.trim_start().starts_with("-----BEGIN") => K::from_pkcs8_pem(pem),
+        _ => K::from_pkcs8_der(&bytes),
+    }
+    .map_err(|e| format!("signing key {}: {e}", path.display()))
+}
+
 /// The signing key for this image: the ECDSA P-384 PKCS#8 key at `path` (PEM
 /// or DER, e.g. from `openssl genpkey -algorithm EC -pkeyopt
 /// ec_paramgen_curve:P-384`), or with no path a fresh in-memory key that is
@@ -1674,33 +1689,17 @@ fn load_signing_key(
     path: Option<&Path>,
     config: &BoardConfig,
 ) -> Result<(p384::ecdsa::SigningKey, VerificationKey), String> {
-    use p384::ecdsa::SigningKey;
-    use p384::pkcs8::DecodePrivateKey;
-
     // Exhaustive on purpose: a new algorithm must add its key loading here.
     match config.security.signing_algorithm {
         fstart_core::SignatureAlgorithm::EcdsaP384 => {}
     }
     let signing_key = match path {
-        Some(path) => {
-            let bytes = files
-                .read(Path::new(path))
-                .map_err(|e| format!("signing key {}: {e}", path.display()))?;
-            match core::str::from_utf8(&bytes) {
-                Ok(pem) if pem.trim_start().starts_with("-----BEGIN") => {
-                    SigningKey::from_pkcs8_pem(pem).map_err(|e| e.to_string())
-                }
-                _ => SigningKey::from_pkcs8_der(&bytes).map_err(|e| e.to_string()),
-            }
-            .map_err(|e| {
-                format!(
-                    "signing key {}: not an ECDSA P-384 PKCS#8 private key ({e}); \
-                     create one with `openssl genpkey -algorithm EC \
-                     -pkeyopt ec_paramgen_curve:P-384 -out key.pem`",
-                    path.display()
-                )
-            })?
-        }
+        Some(path) => read_private_key(files, path).map_err(|e| {
+            format!(
+                "{e}; an ECDSA P-384 one is needed: `openssl genpkey -algorithm EC \
+                 -pkeyopt ec_paramgen_curve:P-384 -out key.pem`"
+            )
+        })?,
         None => {
             let key = fresh_signing_key();
             eprintln!(
