@@ -830,9 +830,10 @@ fn complete_ap_bringup(final_count: u16, max_aps: u16) -> Result<u16, MpError> {
 
 /// Initialize all CPUs, run CPU-model initialization, and leave APs in the
 /// scoped-work mailbox loop. Chipset SMM setup is deliberately post-MP code.
+/// Select `bsp_lint0` only on systems not routing ExtINT via GSI0.
 #[cfg(any(feature = "alloc", test))]
-pub fn mp_init(config: &MpConfig<'_>) -> Result<MpHandle, MpError> {
-    mp_init_inner(config, None, true, None)
+pub fn mp_init(config: &MpConfig<'_>, bsp_lint0: bool) -> Result<MpHandle, MpError> {
+    mp_init_inner(config, None, bsp_lint0, None)
 }
 
 /// Run a platform step with every CPU checked in and patched, before model

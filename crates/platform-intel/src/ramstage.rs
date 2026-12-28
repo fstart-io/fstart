@@ -1238,7 +1238,8 @@ fn init_mp<P: IntelEarlyPlatform>(
         })
         .map_err(|_| ServiceError::HardwareError)?
     } else {
-        let mp = fstart_arch::x86::mp::mp_init(&config).map_err(|_| ServiceError::HardwareError)?;
+        let mp = fstart_arch::x86::mp::mp_init(&config, !P::IOAPIC_VIRTUAL_WIRE)
+            .map_err(|_| ServiceError::HardwareError)?;
         relocate(&mp)?;
         mp
     };

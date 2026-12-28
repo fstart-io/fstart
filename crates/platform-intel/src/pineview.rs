@@ -240,6 +240,7 @@ mod stage {
     use fstart_driver_intel::pineview::IntelPineview;
 
     impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for PineviewIch7<C> {
+        const IOAPIC_VIRTUAL_WIRE: bool = true;
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<768> =
                 crate::memory_cache::TrainingWorkspace::new();

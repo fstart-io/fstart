@@ -388,6 +388,7 @@ mod stage {
     use fstart_driver_intel::ironlake::IntelIronlake;
 
     impl IntelEarlyPlatform for IronlakeIbexPeak {
+        const IOAPIC_VIRTUAL_WIRE: bool = true;
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<2048> =
                 crate::memory_cache::TrainingWorkspace::new();

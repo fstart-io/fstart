@@ -453,6 +453,7 @@ mod stage {
     use fstart_driver_intel::sandybridge::IntelSandybridge;
 
     impl IntelEarlyPlatform for SandybridgeBd82x6x {
+        const IOAPIC_VIRTUAL_WIRE: bool = true;
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<
                 { fstart_driver_intel::sandybridge::raminit::TRAINING_RECORD_SIZE },
