@@ -105,7 +105,9 @@ mod host_baseline {
     {
         let pci = crate::pci::allocator(north, south, fixed_bars)
             .map_err(|e| format!("Intel PCI allocator: {e:?}"))?;
-        let platform = PlatformConfig::X86(south.x86_platform_config(cpus));
+        let mut platform = south.x86_platform_config(cpus);
+        platform.ioapics.extend(north.io_apics());
+        let platform = PlatformConfig::X86(platform);
         // Host baseline has no POSTed VBIOS / video ROM AML.
         let tables = collect(north, south, pci.roots(), board, &[])
             .map_err(|e| format!("Intel ACPI collection: {e:?}"))?;

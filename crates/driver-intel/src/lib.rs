@@ -58,6 +58,24 @@ pub struct SpdTraining<'a> {
     pub capture: &'a mut [u8],
 }
 
+/// The memory slots of a system, as [`fstart_core::memory_info::MemoryArray`].
+pub struct MemoryInventory {
+    pub max_capacity_mib: u32,
+    pub ecc: u8,
+    pub devices: alloc::vec::Vec<fstart_core::memory_info::MemoryDevice>,
+}
+
+impl MemoryInventory {
+    #[must_use]
+    pub fn array(&self) -> fstart_core::memory_info::MemoryArray<'_> {
+        fstart_core::memory_info::MemoryArray {
+            max_capacity_mib: self.max_capacity_mib,
+            ecc: self.ecc,
+            devices: &self.devices,
+        }
+    }
+}
+
 /// Intel northbridge contract consumed by Intel platform flows. Memory
 /// bring-up is its [`MemoryInit`](fstart_core::services::MemoryInit): from
 /// the SPDs and training cache, reporting the bytes captured, if any.
@@ -88,6 +106,11 @@ pub trait IntelNorthbridgeDriver:
     /// All root bridges, [`Self::pci_root`] with the southbridge first.
     fn pci_roots(&self) -> Result<alloc::vec::Vec<fstart_pci::PciRoot>, fstart_pci::PciEcamError> {
         Ok(alloc::vec![self.pci_root()?])
+    }
+
+    /// The I/O APICs besides the southbridge's.
+    fn io_apics(&self) -> alloc::vec::Vec<fstart_acpi::platform::x86::IoApicConfig> {
+        alloc::vec::Vec::new()
     }
 
     /// The user options the driver consumes (`fstart_options`): the
@@ -131,6 +154,11 @@ pub trait IntelNorthbridgeDriver:
     }
     /// Installed-DRAM inventory from the last successful DRAM init, for SMBIOS.
     fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+        None
+    }
+    /// The DRAM inventory in the ramstage, of a chipset that does not hand
+    /// [`Self::memory_info`] on from its DRAM init.
+    fn memory_inventory(&self) -> Option<MemoryInventory> {
         None
     }
     /// Advertise S3 only after both training persistence and retained stage
