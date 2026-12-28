@@ -398,12 +398,16 @@ impl<B: IntelBoard> Bootblock<B, Console> {
         cached: Option<&[u8]>,
         capture: &mut [u8],
     ) -> Result<Option<usize>, ServiceError> {
-        B::Platform::train_memory(
-            &mut self.northbridge,
-            &mut self.southbridge,
-            cached,
-            capture,
-        )
+        // SAFETY: the BSP runs alone on the platform's cache-as-RAM, and the
+        // phase that calls this is left for good.
+        unsafe {
+            B::Platform::train_memory(
+                &mut self.northbridge,
+                &mut self.southbridge,
+                cached,
+                capture,
+            )
+        }
     }
 }
 
@@ -455,6 +459,7 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
             boot_path == BootPath::S3Resume,
         );
         crate::memory_info::publish(&mut store, self.northbridge.memory_info().as_ref())?;
+        crate::memory_info::hand_off(&mut store, &self.northbridge)?;
         // A constant test, so boards without the cache link none of this.
         if B::FACTS.memory_cache
             && let (Some(key), Some(payload)) = (self.training.key, self.training.captured)

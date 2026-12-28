@@ -76,13 +76,11 @@ impl MemoryInventory {
     }
 }
 
-/// Intel northbridge contract consumed by Intel platform flows. Memory
-/// bring-up is its [`MemoryInit`](fstart_core::services::MemoryInit): from
-/// the SPDs and training cache, reporting the bytes captured, if any.
+/// Intel northbridge contract consumed by Intel platform flows. The platform
+/// starts memory bring-up, since what that takes differs: the SPDs and a
+/// training cache ([`SpdTraining`]) or an FSP.
 pub trait IntelNorthbridgeDriver:
-    fstart_core::services::memory_detect::MemoryDetector
-    + for<'a> fstart_core::services::MemoryInit<Input<'a> = SpdTraining<'a>, Output = Option<usize>>
-    + Sized
+    fstart_core::services::memory_detect::MemoryDetector + Sized
 {
     type Config: 'static;
     /// ACPI name of the PCI root below `\_SB`, coreboot's northbridge
@@ -111,6 +109,24 @@ pub trait IntelNorthbridgeDriver:
     /// The I/O APICs besides the southbridge's.
     fn io_apics(&self) -> alloc::vec::Vec<fstart_acpi::platform::x86::IoApicConfig> {
         alloc::vec::Vec::new()
+    }
+
+    /// After memory init: what the driver of the ramstage needs to know of
+    /// it and cannot read from the hardware.
+    fn memory_handoff(&self) -> Option<u64> {
+        None
+    }
+    /// In the ramstage, before memory is detected: the [`Self::memory_handoff`]
+    /// of the bootblock's driver.
+    ///
+    /// # Safety
+    /// `_handoff` must be what the same platform's driver returned earlier in
+    /// this boot, and what it refers to must still be in place.
+    unsafe fn adopt_memory(
+        &mut self,
+        _handoff: u64,
+    ) -> Result<(), fstart_core::services::ServiceError> {
+        Ok(())
     }
 
     /// The user options the driver consumes (`fstart_options`): the
