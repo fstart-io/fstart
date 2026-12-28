@@ -729,9 +729,9 @@ pub fn optimize_roundtrip(
             wdb_rate: 16,
             pattern: Pattern::Basic,
             en_cadb: false,
-            wait: 14,
+            wait: 0,
         }
-        .setup(m, t, step, t.channels().fold(0, |a, c| a | (1 << c)))?;
+        .setup(m, t, step, t.channel_mask())?;
         let mut chanmask = 0u8;
         let mut orig_rt = [0u8; 2];
         for ch in 0..2 {

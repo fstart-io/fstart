@@ -29,6 +29,16 @@ pub enum LimitParam {
     RdV = 2,
     WrV = 3,
 }
+impl LimitParam {
+    pub const fn param(self) -> Param {
+        match self {
+            Self::RdT => Param::RdT,
+            Self::WrT => Param::WrT,
+            Self::RdV => Param::RdV,
+            Self::WrV => Param::WrV,
+        }
+    }
+}
 
 /// Per-parameter `[UPM, PWR, Retrain]` limits in tenths of a sweep tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

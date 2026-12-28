@@ -1,626 +1,879 @@
-//! DDR IO parameter optimization (DIMM ODT, drive strength, Tx EQ, read ODT,
-//! and Rx bias). SComp and RxEq are off by default in shipped MRC policy.
+//! DDR IO optimization: read ODT, DIMM termination, drive strength, Tx
+//! equalization and Rx bias, in the order and with the scoring of the
+//! reference code.
+//!
+//! Termination cannot be compared on its own, because the best drive strength,
+//! equalization and bias depend on it. Every termination candidate is therefore
+//! a [`Trial`] that first re-optimizes those lane settings, and the trials are
+//! compared afterwards.
+//!
+//! This follows the Haswell MRC. The Broadwell one also searches a second Rx
+//! bias field and models power differently, which is not implemented.
 
 use super::{
-    ber_margin::{LimitKind, LimitParam, MarginLimits, measure_byte},
-    centering::EyeMargins,
-    centering_2d,
-    change_margin::{Adjustment, Lane, Margin, Param, RegFile, Target, score_margin},
-    configure_mc::TrainingState,
-    ddr3::ModeRegisters,
-    io_comp::LaneComp,
+    ber_margin::{LimitKind, LimitParam, MarginLimits, byte_min, measure_byte},
+    centering_2d::{self, Direction, TimeCentering},
+    change_margin::{Adjustment, Lane, score_margin},
+    configure_mc::{TrainingState, rx_bias_code},
+    ddr3::{ModeRegisters, RTT_OHMS},
+    flow::Margins,
+    io_comp::{Global, LaneComp, signed, update_global},
+    opt_score::{Headroom, OPEN, best_step, bus_power, weigh_power},
     spd::Topology,
-    testing_io::{Axis, Commands, IoTest, Pattern, Stepping, select_ranks},
+    testing_io::{IoTest, Pattern, Profile, Stepping, select_ranks},
+    timings::Clock,
     *,
 };
+use DDR_COMP_CTL_0 as ctl;
 
-const MAX_OPT_PARAMS: usize = 4;
-const MAX_OPT_STEPS: usize = 28;
-const OPT_LOOPS: u32 = 15;
-const OPT_LOOPS_RDODT: u32 = 17;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    PerLane,
-    PerChannel,
+/// The Broadwell drive strength sweep, -17..=10.
+const MAX_STEPS: usize = 28;
+/// Two read ODT targets for each of up to four RTT_NOM pairs.
+const MAX_TRIALS: usize = 8;
+const ALL_RANKS: u8 = 0xf;
+/// One margin that counts towards a decision.
+#[derive(Clone, Copy)]
+struct Eye {
+    limit: LimitParam,
+    /// Timing steps are coarser than voltage steps.
+    weight: u16,
 }
+const READ: [Eye; 2] = [
+    Eye {
+        limit: LimitParam::RdV,
+        weight: 1,
+    },
+    Eye {
+        limit: LimitParam::RdT,
+        weight: 2,
+    },
+];
+const WRITE: [Eye; 2] = [
+    Eye {
+        limit: LimitParam::WrV,
+        weight: 1,
+    },
+    Eye {
+        limit: LimitParam::WrT,
+        weight: 2,
+    },
+];
 
+/// Per-lane setting under test.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum OptParam {
-    WrDs,
-    RdOdt,
+enum Knob {
+    Drive,
+    ReadOdt,
     TxEq,
     RxBias,
-    DimmOdt,
-    DimmOdtWr,
+}
+impl Knob {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Drive => "drive",
+            Self::ReadOdt => "read ODT",
+            Self::TxEq => "TxEq",
+            Self::RxBias => "RxBias",
+        }
+    }
+
+    const fn eyes(self) -> &'static [Eye; 2] {
+        match self {
+            Self::Drive | Self::TxEq => &WRITE,
+            Self::ReadOdt | Self::RxBias => &READ,
+        }
+    }
+
+    /// Number of neighbouring steps averaged before scoring.
+    fn window(self, steps: usize) -> usize {
+        match self {
+            Self::RxBias => 3,
+            Self::Drive | Self::ReadOdt | Self::TxEq if steps < 7 => (steps - 1).max(1),
+            Self::Drive | Self::ReadOdt | Self::TxEq => 7,
+        }
+    }
+
+    /// Steps to move away from the best point towards the safer side.
+    const fn guard(self) -> i32 {
+        match self {
+            Self::Drive => 1,
+            Self::TxEq => 2,
+            Self::ReadOdt | Self::RxBias => 0,
+        }
+    }
+}
+
+struct Sweep {
+    knob: Knob,
+    ranks: u8,
+    first: i32,
+    last: i32,
+    log_loops: u32,
+    pattern: Pattern,
+    /// Count power as well, and stop measuring an eye once it reaches the
+    /// limit above which only power matters.
+    power: bool,
+}
+
+type LaneValues = [[i8; 9]; 2];
+/// Narrowest eye of any lane, by channel and [`Knob::eyes`] index.
+type WorstEyes = [[u16; 2]; 2];
+
+#[derive(Clone, Copy)]
+struct Chosen {
+    values: LaneValues,
+    worst: WorstEyes,
+}
+
+/// Termination by channel and physical slot, as [`RTT_OHMS`] indices.
+#[derive(Clone, Copy, Default)]
+struct Termination {
+    nom: [[u8; 2]; 2],
+    wr: [[u8; 2]; 2],
 }
 
 #[derive(Clone, Copy)]
-struct OptMargin {
-    param: Param,
-    limit: LimitParam,
-    weight: u16,
+struct ChosenWrite {
+    drive: LaneValues,
+    tx_eq: [LaneValues; 4],
+    worst: WorstEyes,
 }
 
-struct OptConfig {
-    opt: OptParam,
-    chanmask: u8,
-    rankmask: u8,
-    margins: &'static [OptMargin],
-    pattern: Pattern,
-    start: i16,
-    stop: i16,
-    loops: u32,
-    margin_weight: i32,
-    guard_band: i32,
-    scope: Scope,
-    after_timing: Option<Param>,
+/// Which lane settings a trial optimizes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Read,
+    Write,
+    Both,
 }
 
-fn comp_base(m: MchBar, opt: OptParam) -> Option<(i32, i32)> {
-    match opt {
-        OptParam::WrDs => Some((
-            DDR_DATA_COMP_0::RCOMP_DRV_UP.read(m.read32(0x3a00)) as i32,
-            0x3f,
-        )),
-        OptParam::RdOdt => Some((
-            DDR_DATA_COMP_1::RCOMP_ODT_UP.read(m.read32(0x3a04)) as i32,
-            0x3f,
-        )),
-        _ => None,
+/// Lane settings and eyes reached with one termination candidate.
+#[derive(Clone, Copy)]
+struct Trial {
+    term: Termination,
+    odt_vref: i32,
+    rx_bias: Option<Chosen>,
+    write: Option<ChosenWrite>,
+}
+impl Trial {
+    const EMPTY: Self = Self {
+        term: Termination {
+            nom: [[0; 2]; 2],
+            wr: [[0; 2]; 2],
+        },
+        odt_vref: 0,
+        rx_bias: None,
+        write: None,
+    };
+
+    /// Every measured eye with its narrowest lane by channel.
+    fn eyes(&self) -> impl Iterator<Item = (Eye, [u16; 2])> {
+        let read = self.rx_bias.map(|bias| (READ, bias.worst));
+        let write = self.write.map(|write| (WRITE, write.worst));
+        read.into_iter()
+            .chain(write)
+            .flat_map(|(eyes, worst)| [0, 1].map(|e| (eyes[e], [worst[0][e], worst[1][e]])))
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "matches hardware lane option write"
-)]
-fn apply_opt(
+struct Optimizer<'a> {
     m: MchBar,
-    t: &Topology,
-    s: &mut TrainingState,
-    mrs: &mut ModeRegisters,
-    opt: OptParam,
-    ch: usize,
-    byte: usize,
-    rankmask: u8,
-    value: i16,
-    commit: bool,
-) -> Result<(), Error> {
-    match opt {
-        OptParam::WrDs => LaneComp::Drive.apply(m, s, ch, byte, i32::from(value), commit),
-        OptParam::RdOdt => LaneComp::Odt.apply(m, s, ch, byte, i32::from(value), commit),
-        OptParam::TxEq | OptParam::RxBias | OptParam::DimmOdt | OptParam::DimmOdtWr => {
-            let which = match opt {
-                OptParam::TxEq => Adjustment::TxEq,
-                OptParam::RxBias => Adjustment::RxBias,
-                OptParam::DimmOdt => Adjustment::DimmOdt,
-                OptParam::DimmOdtWr => Adjustment::DimmWriteOdt,
-                _ => unreachable!(),
-            };
+    t: &'a Topology,
+    clock: Clock,
+    step: Stepping,
+    ult: bool,
+    s: &'a mut TrainingState,
+    mrs: &'a mut ModeRegisters,
+    limits: &'a MarginLimits,
+    margins: &'a mut Margins,
+}
+
+impl Optimizer<'_> {
+    fn lanes(&self) -> usize {
+        usize::from(self.t.lanes)
+    }
+
+    fn limit(&self, eye: Eye, kind: LimitKind) -> u16 {
+        self.limits
+            .value(eye.limit, kind, self.t, self.ult, self.s.bdw)
+    }
+
+    fn headroom(&self, eye: Eye, best: u16) -> Headroom {
+        Headroom {
+            best,
+            upm: self.limit(eye, LimitKind::Upm),
+            power: self.limit(eye, LimitKind::Power),
+        }
+    }
+
+    fn set(
+        &mut self,
+        knob: Knob,
+        lane: (usize, usize),
+        ranks: u8,
+        value: i32,
+        commit: bool,
+    ) -> Result<(), Error> {
+        let (ch, b) = lane;
+        let which = match knob {
+            Knob::Drive => {
+                LaneComp::Drive.apply(self.m, self.s, ch, b, value, commit);
+                return Ok(());
+            }
+            Knob::ReadOdt => {
+                LaneComp::Odt.apply(self.m, self.s, ch, b, value, commit);
+                return Ok(());
+            }
+            Knob::TxEq => Adjustment::TxEq,
+            Knob::RxBias => Adjustment::RxBias,
+        };
+        Lane {
+            channel: ch,
+            byte: b,
+            rankmask: ranks,
+        }
+        .adjust(
+            self.m,
+            self.t,
+            self.s,
+            self.mrs,
+            which,
+            value as i16,
+            commit,
+        )
+    }
+
+    fn set_all(
+        &mut self,
+        knob: Knob,
+        ch: usize,
+        ranks: u8,
+        value: impl Fn(usize) -> i32,
+    ) -> Result<(), Error> {
+        for b in 0..self.lanes() {
+            self.set(knob, (ch, b), ranks, value(b), true)?;
+        }
+        Ok(())
+    }
+
+    /// Global compensation code that the per-lane offsets are added to.
+    fn global_code(&self, knob: Knob) -> Option<i32> {
+        match knob {
+            Knob::Drive => Some(DDR_DATA_COMP_0::RCOMP_DRV_UP.read(self.m.read32(0x3a00)) as i32),
+            Knob::ReadOdt => Some(DDR_DATA_COMP_1::RCOMP_ODT_UP.read(self.m.read32(0x3a04)) as i32),
+            Knob::TxEq | Knob::RxBias => None,
+        }
+    }
+
+    /// CPU read ODT in ohms for a `DQ_ODT_VREF` code.
+    fn odt_target(&self, vref: i32) -> i32 {
+        let base = if self.ult { 100 } else { 50 };
+        base * 96 / (vref + 48) - base
+    }
+
+    /// ODT legs that are on regardless of the compensation code.
+    fn static_odt_legs(&self) -> i32 {
+        16 * i32::from(!ctl::DISABLE_ODT_STATIC.is_set(self.s.comp_ctl[0]))
+    }
+
+    fn odt_vref(&self) -> i32 {
+        signed(ctl::DQ_ODT_VREF.read(self.s.comp_ctl[0]), 5)
+    }
+
+    /// Raw power figure of one step; lower is better.
+    fn step_power(&self, knob: Knob, ch: usize, value: i32) -> u16 {
+        // Drivers and ODT burn power in inverse proportion to resistance.
+        let inverse = |ohms: i32| (562 / ohms.max(1)) as u16;
+        let code = self.global_code(knob).unwrap_or(0);
+        match knob {
+            Knob::Drive => {
+                let vref = signed(ctl::DQ_DRV_VREF.read(self.s.comp_ctl[0]), 4);
+                let reference = if self.ult { 120 } else { 75 };
+                let target = reference * (32 - vref) / (vref + 32);
+                inverse(target / 3 * (code * 3 + 48) / ((code + value) * 3 + 48))
+            }
+            Knob::ReadOdt => {
+                let legs = self.static_odt_legs() + code;
+                inverse(self.odt_target(self.odt_vref()) * legs / (legs + value))
+            }
+            Knob::TxEq => {
+                let slot = usize::from(self.t.dimms[ch][0].is_none());
+                let nominal = self.mrs.0[1][ch][slot] & 0x244 != 0;
+                if self.t.dpc[ch] == 1 && !nominal {
+                    1
+                } else {
+                    value as u16
+                }
+            }
+            Knob::RxBias => {
+                const RELATIVE_CURRENT: [u32; 8] = [33, 66, 88, 100, 133, 166, 200, 233];
+                let default = rx_bias_code(self.m, self.clock, self.ult, self.s.bdw) as usize;
+                let scale = (self.vdd_mv() * 1200 / 1000 + 1312) / 1000;
+                (RELATIVE_CURRENT[value as usize] * scale / RELATIVE_CURRENT[default]) as u16
+            }
+        }
+    }
+
+    fn vdd_mv(&self) -> u32 {
+        if self.ult { 1350 } else { 1500 }
+    }
+
+    /// Measure every step of one setting and commit the best one per lane.
+    fn sweep(&mut self, cfg: &Sweep) -> Result<Chosen, Error> {
+        let mut chosen = Chosen {
+            values: [[0; 9]; 2],
+            worst: [[u16::MAX; 2]; 2],
+        };
+        let (m, t) = (self.m, self.t);
+        let eyes = cfg.knob.eyes();
+        // Keep the sum of code and offset three steps inside the 6-bit range.
+        let (first, last) = self
+            .global_code(cfg.knob)
+            .map_or((cfg.first, cfg.last), |code| {
+                let first = cfg.first.max(3 - code);
+                (first, cfg.last.min(0x3f - 3 - code).max(first))
+            });
+        let steps = ((last - first + 1) as usize).min(MAX_STEPS);
+
+        // Set up REUT before selecting ranks, which programs the rank wrap.
+        IoTest {
+            loops: cfg.pattern.split_loops(cfg.log_loops),
+            ..Profile::Basic.io_test()
+        }
+        .setup(m, t, self.step, t.channel_mask())?;
+        let mut channels = 0;
+        for ch in 0..2 {
+            channels |= select_ranks(m, t, ch, t.rankmap[ch] & cfg.ranks);
+        }
+        if channels == 0 {
+            return Ok(chosen);
+        }
+        let active = |ch: &usize| channels & (1 << ch) != 0;
+        let rank = cfg.ranks.trailing_zeros() as usize;
+
+        let mut raw = [[[[[0u16; 2]; 9]; 2]; MAX_STEPS]; 2];
+        for (e, eye) in eyes.iter().enumerate() {
+            if cfg.ranks == ALL_RANKS {
+                byte_min(t, self.margins.data_eye(eye.limit));
+            }
+            let mut reach = eye.limit.param().max_step();
+            if cfg.power {
+                reach = reach.min((self.limit(*eye, LimitKind::Power) / 20) as u8);
+            }
+            for (i, measured) in raw[e][..steps].iter_mut().enumerate() {
+                for ch in t.channels().filter(active) {
+                    for b in 0..self.lanes() {
+                        self.set(cfg.knob, (ch, b), cfg.ranks, first + i as i32, false)?;
+                    }
+                }
+                let out = self.margins.data_eye(eye.limit);
+                measure_byte(
+                    m,
+                    t,
+                    self.s,
+                    channels,
+                    rank,
+                    None,
+                    eye.limit.param(),
+                    cfg.pattern,
+                    true,
+                    reach,
+                    out,
+                )?;
+                *measured = out[rank];
+            }
+        }
+
+        for ch in t.channels().filter(active) {
+            for b in 0..self.lanes() {
+                let mut rows = [[0u16; MAX_STEPS]; 3];
+                for (e, eye) in eyes.iter().enumerate() {
+                    for i in 0..steps {
+                        let [l, r] = raw[e][i][ch][b];
+                        rows[e][i] = score_margin(l, r, eye.limit.param()) * eye.weight;
+                    }
+                }
+                let best =
+                    [0, 1].map(|e: usize| rows[e][..steps].iter().copied().max().unwrap_or(0));
+                if cfg.power {
+                    for i in 0..steps {
+                        rows[2][i] = self.step_power(cfg.knob, ch, first + i as i32);
+                    }
+                    weigh_power(
+                        &mut rows[2][..steps],
+                        &best,
+                        eyes.iter()
+                            .zip(best)
+                            .map(|(eye, best)| self.headroom(*eye, best / eye.weight)),
+                    );
+                }
+                let [v, time, power] = &rows;
+                let rows = [&v[..steps], &time[..steps], &power[..steps]];
+                let used = if cfg.power { 3 } else { 2 };
+                let i = best_step(
+                    &rows[..used],
+                    cfg.knob.window(steps),
+                    false,
+                    cfg.knob.guard(),
+                );
+                let value = first + i as i32;
+                self.set(cfg.knob, (ch, b), cfg.ranks, value, true)?;
+                fstart_log::debug!("OPT {} ch{} b{}: {}", cfg.knob.name(), ch, b, value);
+                chosen.values[ch][b] = value as i8;
+                for (e, eye) in eyes.iter().enumerate() {
+                    let sides = raw[e][i][ch][b];
+                    self.margins.data_eye(eye.limit)[rank][ch][b] = sides;
+                    chosen.worst[ch][e] = chosen.worst[ch][e].min(sides[0] + sides[1]);
+                }
+            }
+        }
+        Ok(chosen)
+    }
+
+    fn center_timing(
+        &mut self,
+        direction: Direction,
+        channels: u8,
+        log_loops: u32,
+    ) -> Result<(), Error> {
+        let eye = match direction {
+            Direction::Read => LimitParam::RdT,
+            Direction::Write => LimitParam::WrT,
+        };
+        TimeCentering {
+            channels,
+            log_loops,
+            ..TimeCentering::new(direction)
+        }
+        .train(
+            self.m,
+            self.t,
+            self.step,
+            self.s,
+            self.margins.data_eye(eye),
+        )
+    }
+
+    fn center_read(&mut self) -> Result<(), Error> {
+        let Margins { rd_t, rd_v, .. } = self.margins;
+        centering_2d::center_read_voltage(self.m, self.t, self.step, self.s, rd_t, rd_v)?;
+        self.center_timing(Direction::Read, 3, 15)
+    }
+
+    /// Voltage is always centered on both channels.
+    fn center_write(&mut self, timing_channels: u8) -> Result<(), Error> {
+        let Margins { wr_t, wr_v, .. } = self.margins;
+        centering_2d::train_write_voltage_2d(self.m, self.t, self.step, self.s, wr_t, wr_v)?;
+        self.center_timing(Direction::Write, timing_channels, 15)
+    }
+
+    fn set_odt_vref(&mut self, vref: i32) -> u32 {
+        update_global(self.m, self.t, self.s, Global::DqOdt, vref, true)
+    }
+
+    /// RTT_NOM and RTT_WR indices to program for a slot. ULT never uses RTT_NOM.
+    /// On traditional a lone DIMM terminates writes with RTT_NOM instead of
+    /// RTT_WR.
+    fn slot_rtt(&self, term: &Termination, ch: usize, slot: usize) -> (u8, u8) {
+        let (nom, wr) = (term.nom[ch][slot], term.wr[ch][slot]);
+        if self.ult {
+            (0, wr)
+        } else if self.t.dpc[ch] == 1 {
+            (wr, 0)
+        } else {
+            (nom, wr)
+        }
+    }
+
+    fn set_termination(&mut self, ch: usize, term: &Termination) -> Result<(), Error> {
+        for slot in 0..2 {
+            let (nom, wr) = self.slot_rtt(term, ch, slot);
             Lane {
                 channel: ch,
-                byte,
-                rankmask,
+                byte: 0,
+                rankmask: 3 << (2 * slot),
             }
-            .adjust(m, t, s, mrs, which, value, commit)?;
-        }
-    }
-    Ok(())
-}
-
-fn setup_basic(
-    m: MchBar,
-    t: &Topology,
-    step: Stepping,
-    chanmask: u8,
-    loops: u32,
-) -> Result<(), Error> {
-    IoTest {
-        commands: Commands::WriteRead,
-        cachelines: 128,
-        loops,
-        address: super::testing_io::Address {
-            col: Axis {
-                stop: 1023,
-                inc: 1,
-                ..Axis::default()
-            },
-            rank: Axis {
-                rate: 32,
-                inc: 1,
-                ..Axis::default()
-            },
-            ..super::testing_io::Address::default()
-        },
-        stop_on_error: 0,
-        wdb_start: 0,
-        wdb_stop: 7,
-        wdb_rate: 4,
-        pattern: Pattern::Basic,
-        en_cadb: false,
-        wait: 0,
-    }
-    .setup(m, t, step, chanmask)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "explicit hardware training context"
-)]
-fn run_opt(
-    m: MchBar,
-    t: &Topology,
-    step: Stepping,
-    ult: bool,
-    s: &mut TrainingState,
-    mrs: &mut ModeRegisters,
-    limits: &MarginLimits,
-    margins: &mut EyeMargins,
-    cfg: &OptConfig,
-) -> Result<(), Error> {
-    let mut start = cfg.start;
-    let mut stop = cfg.stop;
-    if let Some((base, max_val)) = comp_base(m, cfg.opt) {
-        let lo = (3 - base) as i16;
-        let hi = (max_val - 3 - base) as i16;
-        start = start.max(lo);
-        stop = stop.min(hi);
-    }
-    if start > stop {
-        return Ok(());
-    }
-    let num_steps = ((stop - start + 1) as usize).min(MAX_OPT_STEPS);
-    let lanes = usize::from(t.lanes);
-    let units = if cfg.scope == Scope::PerLane {
-        lanes
-    } else {
-        1
-    };
-
-    // Setup REUT before selecting ranks so SEQ_ADDR_WRAP reflects rank count.
-    setup_basic(m, t, step, cfg.chanmask, cfg.loops)?;
-    let mut chanmask = 0u8;
-    for ch in 0..2 {
-        let eligible = if cfg.chanmask & (1 << ch) != 0 && t.dpc[ch] != 0 {
-            t.rankmap[ch] & cfg.rankmask
-        } else {
-            0
-        };
-        chanmask |= select_ranks(m, t, ch, eligible);
-    }
-    if chanmask == 0 {
-        return Ok(());
-    }
-    let first_rank = (0..4).find(|&r| cfg.rankmask & (1 << r) != 0).unwrap_or(0);
-
-    let mut scores = [[[[0u16; 9]; 2]; MAX_OPT_STEPS]; MAX_OPT_PARAMS];
-    let mut upm_lim = [0u16; MAX_OPT_PARAMS];
-    let mut pwr_lim = [0u16; MAX_OPT_PARAMS];
-
-    for (p, om) in cfg.margins.iter().enumerate() {
-        upm_lim[p] = limits.value(om.limit, LimitKind::Upm, t, ult, s.bdw);
-        pwr_lim[p] = limits.value(om.limit, LimitKind::Power, t, ult, s.bdw);
-        // Cap each BER sweep at min(max_step, PWR limit / 20) per MRC 0xfffbe63e.
-        let pwr_cap = (pwr_lim[p] / 20).max(1) as u8;
-        let max_mgn = om.param.max_step().min(pwr_cap);
-
-        for step_idx in 0..num_steps {
-            let off = start + step_idx as i16;
-            for ch in t.channels().filter(|&c| chanmask & (1 << c) != 0) {
-                let base_off = if matches!(cfg.opt, OptParam::DimmOdt) && t.dpc[ch] == 2 {
-                    0x20
-                } else {
-                    0
-                };
-                let ranks = t.rankmap[ch] & cfg.rankmask;
-                for b in 0..units {
-                    apply_opt(m, t, s, mrs, cfg.opt, ch, b, ranks, base_off + off, false)?;
-                }
-            }
-            measure_byte(
-                m,
-                t,
-                s,
-                chanmask,
-                first_rank,
-                None,
-                om.param,
-                cfg.pattern,
+            .adjust(
+                self.m,
+                self.t,
+                self.s,
+                self.mrs,
+                Adjustment::DimmOdt,
+                i16::from(wr << 4 | nom),
                 true,
-                max_mgn,
-                margins,
             )?;
-            for ch in t.channels().filter(|&c| chanmask & (1 << c) != 0) {
-                if cfg.scope == Scope::PerChannel {
-                    let min_sc = (0..lanes)
-                        .map(|b| {
-                            let [l, r] = margins[first_rank][ch][b];
-                            score_margin(l, r, om.param).saturating_mul(om.weight)
-                        })
-                        .min()
-                        .unwrap_or(0);
-                    scores[p][step_idx][ch][0] = min_sc;
-                } else {
-                    for b in 0..lanes {
-                        let [l, r] = margins[first_rank][ch][b];
-                        scores[p][step_idx][ch][b] =
-                            score_margin(l, r, om.param).saturating_mul(om.weight);
-                    }
-                }
-            }
         }
+        Ok(())
     }
 
-    let n_mgn = cfg.margins.len();
-    let half_win = if cfg.opt == OptParam::RxBias {
-        1usize
-    } else {
-        3usize
-    };
-    let is_discrete = matches!(cfg.opt, OptParam::DimmOdt | OptParam::DimmOdtWr);
-    let smooth_ends = num_steps > 2 && n_mgn > 0 && !is_discrete;
-    let cand_lo = usize::from(smooth_ends);
-    let cand_hi = num_steps - usize::from(smooth_ends);
+    /// Set the termination of `trial` before this. Optimizes the settings that
+    /// depend on it.
+    fn run_trial(&mut self, trial: &mut Trial, ranks: u8, scope: Scope) -> Result<(), Error> {
+        if scope != Scope::Write {
+            trial.rx_bias = Some(self.sweep(&Sweep {
+                knob: Knob::RxBias,
+                ranks,
+                first: 0,
+                last: 7,
+                log_loops: 15,
+                pattern: Pattern::ReadTurn,
+                power: false,
+            })?);
+        }
+        if scope != Scope::Read {
+            let drive = self.sweep(&Sweep {
+                knob: Knob::Drive,
+                ranks,
+                first: -11,
+                last: 12,
+                log_loops: 15,
+                pattern: Pattern::Basic,
+                power: false,
+            })?;
+            let mut write = ChosenWrite {
+                drive: drive.values,
+                tx_eq: [[[0; 9]; 2]; 4],
+                worst: [[u16::MAX; 2]; 2],
+            };
+            for rank in self.populated_ranks(ranks) {
+                let eq = self.sweep(&Sweep::tx_eq(rank, false))?;
+                write.tx_eq[rank] = eq.values;
+                let worst = write.worst.iter_mut().flatten();
+                for (worst, new) in worst.zip(eq.worst.iter().flatten()) {
+                    *worst = (*worst).min(*new);
+                }
+            }
+            trial.write = Some(write);
+        }
+        Ok(())
+    }
 
-    for ch in t.channels().filter(|&c| chanmask & (1 << c) != 0) {
-        let base_off = if matches!(cfg.opt, OptParam::DimmOdt) && t.dpc[ch] == 2 {
-            0x20
-        } else {
-            0
-        };
-        let ranks = t.rankmap[ch] & cfg.rankmask;
-        for b in 0..units {
-            // Smooth continuous margin rows (window 3 for RxBias, 7 otherwise per 0xfffbeaa5).
-            // Never smooth discrete ODT candidates, which have only 3-4 entries.
-            let mut smoothed = [[0u32; MAX_OPT_STEPS]; MAX_OPT_PARAMS];
-            let mut row_max = [1u32; MAX_OPT_PARAMS];
-            for p in 0..n_mgn {
-                let mut mx = 1u32;
-                for step_idx in 0..num_steps {
-                    let val = if !is_discrete && num_steps > 2 && half_win > 0 {
-                        let lo = step_idx.saturating_sub(half_win);
-                        let hi = (step_idx + half_win + 1).min(num_steps);
-                        let sum: u32 = (lo..hi).map(|k| u32::from(scores[p][k][ch][b])).sum();
-                        sum / (hi - lo) as u32
-                    } else {
-                        u32::from(scores[p][step_idx][ch][b])
+    fn populated_ranks(&self, ranks: u8) -> impl Iterator<Item = usize> + use<> {
+        let mask = (self.t.rankmap[0] | self.t.rankmap[1]) & ranks;
+        (0..4).filter(move |r| mask & (1 << r) != 0)
+    }
+
+    /// Go back to the settings that `trial` ended with.
+    fn restore_trial(&mut self, trial: &Trial, ch: usize, ranks: u8) -> Result<(), Error> {
+        self.set_termination(ch, &trial.term)?;
+        if let Some(bias) = &trial.rx_bias {
+            self.set_all(Knob::RxBias, ch, ranks, |b| bias.values[ch][b].into())?;
+        }
+        if let Some(write) = &trial.write {
+            self.set_all(Knob::Drive, ch, ranks, |b| write.drive[ch][b].into())?;
+            for rank in self.populated_ranks(ranks) {
+                self.set_all(Knob::TxEq, ch, 1 << rank, |b| {
+                    write.tx_eq[rank][ch][b].into()
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn trial_power(&self, trial: &Trial, ch: usize, slots: u8) -> u16 {
+        let (mut ron, mut nom, mut wr, mut n) = (0, 0, OPEN, 0);
+        for slot in (0..2).filter(|slot| slots & (1 << slot) != 0) {
+            ron += 240 / (6 + u32::from(self.mrs.0[1][ch][slot] >> 1 & 1));
+            let ohms = |index: u8| match RTT_OHMS[usize::from(index)] {
+                0 => None,
+                ohms => Some(ohms),
+            };
+            let write = ohms(trial.term.wr[ch][slot]);
+            // The lone DIMM of a channel is never the terminating other one.
+            let nominal = if self.t.dpc[ch] == 1 {
+                OPEN
+            } else {
+                ohms(trial.term.nom[ch][slot]).unwrap_or(OPEN)
+            };
+            wr = write.unwrap_or(nominal);
+            nom += u32::from(nominal);
+            n += 1;
+        }
+        if n == 0 {
+            return 0;
+        }
+        nom /= n;
+        if (121..u32::from(OPEN)).contains(&nom) {
+            nom = 240;
+        }
+        bus_power(
+            self.vdd_mv(),
+            ron / n,
+            self.odt_target(trial.odt_vref) as u32,
+            nom,
+            wr.into(),
+        )
+    }
+
+    fn best_trial(&self, trials: &[Trial], ch: usize, slots: u8) -> usize {
+        let mut rows = [[0u16; MAX_TRIALS]; 5];
+        let mut eyes = [READ[0]; 4];
+        // All trials of one search measured the same eyes.
+        let used = trials[0].eyes().count();
+        for (i, trial) in trials.iter().enumerate() {
+            for (e, (eye, worst)) in trial.eyes().enumerate() {
+                rows[e][i] = worst[ch].min(self.limit(eye, LimitKind::Power));
+                eyes[e] = eye;
+            }
+        }
+        for (i, trial) in trials.iter().enumerate() {
+            rows[used][i] = self.trial_power(trial, ch, slots);
+        }
+        let n = trials.len();
+        let mut best = [0; 4];
+        for (best, row) in best.iter_mut().zip(&rows[..used]) {
+            *best = row[..n].iter().copied().max().unwrap_or(0);
+        }
+        weigh_power(
+            &mut rows[used][..n],
+            &best[..used],
+            eyes.iter()
+                .zip(best)
+                .take(used)
+                .map(|(eye, best)| self.headroom(*eye, best)),
+        );
+        let rows = rows.each_ref().map(|row| &row[..n]);
+        best_step(&rows[..=used], 1, true, 0)
+    }
+
+    fn slots(&self, ch: usize) -> u8 {
+        (0..2)
+            .filter(|&slot| self.t.dimms[ch][slot].is_some())
+            .fold(0, |acc, slot| acc | 1 << slot)
+    }
+
+    /// Reset the write settings to where every search starts.
+    fn reset_write(&mut self, drive: bool) -> Result<(), Error> {
+        for ch in self.t.channels() {
+            if drive {
+                self.set_all(Knob::Drive, ch, ALL_RANKS, |_| 0)?;
+            }
+            self.set_all(Knob::TxEq, ch, ALL_RANKS, |_| 12)?;
+        }
+        Ok(())
+    }
+
+    /// Choose the CPU read ODT target, together with RTT_NOM when a channel has
+    /// two DIMMs. Returns the termination the RTT_WR search starts from.
+    fn train_read_odt(&mut self, any_2dpc: bool) -> Result<Termination, Error> {
+        let mut trials = [Trial::EMPTY; MAX_TRIALS];
+        let mut n = 0;
+        let lowest = u8::from(!self.ult);
+        let candidates = lowest..=lowest + u8::from(any_2dpc);
+        let scope = if any_2dpc { Scope::Both } else { Scope::Read };
+        for odt_vref in [-16, 0] {
+            for a in candidates.clone() {
+                for b in candidates.clone() {
+                    self.reset_write(true)?;
+                    let term = Termination {
+                        nom: [[a, b]; 2],
+                        wr: [[2; 2]; 2],
                     };
-                    smoothed[p][step_idx] = val;
-                    if (cand_lo..cand_hi).contains(&step_idx) {
-                        mx = mx.max(val);
+                    self.set_odt_vref(odt_vref);
+                    for ch in self.t.channels() {
+                        self.set_termination(ch, &term)?;
                     }
-                }
-                row_max[p] = mx;
-            }
-            // Product-style score matching 0xfffbfa8e: min^n + sum(score_i * prod_{j!=i} max_j),
-            // with a UPM-deficit penalty and linear tie-break when margin_weight < 100
-            // (no per-step power model table is implemented here).
-            let mut metrics = [0i64; MAX_OPT_STEPS];
-            let mut best_metric = i64::MIN;
-            let mut best_s = cand_lo;
-            for step_idx in cand_lo..cand_hi {
-                let mut min_score = u64::MAX;
-                let mut upm_fail = 0i64;
-                let mut prod_sum = 0u128;
-                for (p, om) in cfg.margins.iter().enumerate() {
-                    let sc = u64::from(smoothed[p][step_idx]);
-                    min_score = min_score.min(sc);
-                    let raw = sc / u64::from(om.weight.max(1));
-                    let upm = u64::from(upm_lim[p]);
-                    if raw < upm {
-                        upm_fail = upm_fail.saturating_add((upm - raw) as i64);
+                    if any_2dpc && (a == 1 || b == 1) {
+                        self.center_read()?;
                     }
-                    let mut prod = u128::from(sc);
-                    for (j, &mx) in row_max[..n_mgn].iter().enumerate() {
-                        if j != p {
-                            prod = prod.saturating_mul(u128::from(mx));
-                        }
-                    }
-                    prod_sum = prod_sum.saturating_add(prod);
+                    trials[n] = Trial {
+                        term,
+                        odt_vref,
+                        ..Trial::EMPTY
+                    };
+                    self.run_trial(&mut trials[n], ALL_RANKS, scope)?;
+                    n += 1;
                 }
-                let mut min_pow = 1u128;
-                for _ in 0..n_mgn {
-                    min_pow = min_pow.saturating_mul(u128::from(min_score));
-                }
-                let total =
-                    (min_pow.saturating_add(prod_sum) >> 16).min(i64::MAX as u128 / 2) as i64;
-                let pwr_bias = if cfg.margin_weight < 100 {
-                    ((num_steps - 1 - step_idx) as i64 * i64::from(100 - cfg.margin_weight))
-                        / num_steps as i64
-                } else {
-                    0
-                };
-                let metric = if upm_fail > 0 {
-                    -(upm_fail * 1_000_000) + total
-                } else {
-                    total + pwr_bias
-                };
-                metrics[step_idx] = metric;
-                if metric > best_metric {
-                    best_metric = metric;
-                    best_s = step_idx;
-                }
-            }
-            // Apply signed guard offset after selecting best_s, stepping back
-            // toward best_s if the guarded point drops below 90% (0xfffbfa8e).
-            if cfg.guard_band != 0 && best_metric > 0 {
-                let mut cand = (best_s as i32 + cfg.guard_band)
-                    .clamp(cand_lo as i32, cand_hi.saturating_sub(1) as i32)
-                    as usize;
-                let back: i32 = if cfg.guard_band > 0 { -1 } else { 1 };
-                while cand != best_s {
-                    if i128::from(metrics[cand]) * 100 >= i128::from(best_metric) * 90 {
-                        best_s = cand;
-                        break;
-                    }
-                    cand = (cand as i32 + back) as usize;
-                }
-            }
-            let chosen = base_off + start + best_s as i16;
-            apply_opt(m, t, s, mrs, cfg.opt, ch, b, ranks, chosen, true)?;
-            fstart_log::debug!("OPT ch{} b{}: chosen={}", ch, b, chosen);
-            if let Some(last) = cfg.margins.last() {
-                let sc = scores[cfg.margins.len() - 1][best_s][ch][b] / last.weight;
-                margins[first_rank][ch][b] = [sc / 2, sc / 2];
             }
         }
-        Margin {
-            param: Param::RdT,
-            target: Target::All,
-            rank: 0,
-            regfile: RegFile::Current,
-            commit: true,
+
+        let mut term = Termination::default();
+        let mut codes = [0; 2];
+        let (mut sum, mut channels) = (0, 0);
+        for ch in self.t.channels() {
+            let best = self.best_trial(&trials[..n], ch, self.slots(ch));
+            let trial = trials[best];
+            fstart_log::debug!("OPT ch{}: read ODT vref {}", ch, trial.odt_vref);
+            // The code depends on whether the static legs are on by now.
+            codes[ch] = self.set_odt_vref(trial.odt_vref) as i32;
+            self.restore_trial(&trial, ch, ALL_RANKS)?;
+            term.nom[ch] = trial.term.nom[ch];
+            term.wr[ch] = trial.term.wr[ch];
+            sum += trial.odt_vref;
+            channels += 1;
         }
-        .apply(m, t, s, 0)?;
+        // Both channels share the target. Each lane makes up the difference.
+        let code = self.set_odt_vref(sum / channels) as i32;
+        if channels == 2 {
+            for ch in 0..2 {
+                let offsets =
+                    self.s.comp[ch].map(|word| signed(DDR_DATA_OFFSET_COMP::ODT_UP.read(word), 5));
+                self.set_all(Knob::ReadOdt, ch, ALL_RANKS, |b| {
+                    offsets[b] + codes[ch] - code
+                })?;
+            }
+        }
+        self.center_read()?;
+        Ok(term)
     }
 
-    if let Some(timing) = cfg.after_timing {
-        centering_2d::time_centering(
-            m, t, step, s, chanmask, timing, false, false, false, margins,
-        )?;
+    /// Choose the termination each DIMM uses while it is written to.
+    fn train_write_termination(
+        &mut self,
+        mut term: Termination,
+        any_1dpc: bool,
+    ) -> Result<(), Error> {
+        for slot in 0..2 {
+            let ranks = 3 << (2 * slot);
+            if self.populated_ranks(ranks).next().is_none() {
+                continue;
+            }
+            let mut trials = [Trial::EMPTY; 3];
+            let mut n = 0;
+            // Leave RTT_WR off only when some channel has a single DIMM. The
+            // reference then allows it on the other channel as well.
+            for wr in u8::from(!any_1dpc)..3 {
+                for ch in 0..2 {
+                    term.wr[ch][slot] = wr;
+                }
+                for ch in self.t.channels() {
+                    self.set_termination(ch, &term)?;
+                }
+                if wr == 0 {
+                    let channels = self.t.channels();
+                    let channels = channels.filter(|&ch| self.t.rankmap[ch] & ranks != 0);
+                    self.center_write(channels.fold(0, |mask, ch| mask | 1 << ch))?;
+                }
+                trials[n] = Trial {
+                    term,
+                    odt_vref: self.odt_vref(),
+                    ..Trial::EMPTY
+                };
+                self.run_trial(&mut trials[n], ranks, Scope::Write)?;
+                n += 1;
+            }
+            for ch in self.t.channels() {
+                if self.t.rankmap[ch] & ranks == 0 {
+                    continue;
+                }
+                let best = self.best_trial(&trials[..n], ch, 1 << slot);
+                let trial = trials[best];
+                fstart_log::debug!("OPT ch{}: RTT_WR index {}", ch, trial.term.wr[ch][slot]);
+                self.restore_trial(&trial, ch, ranks)?;
+                term.wr[ch][slot] = trial.term.wr[ch][slot];
+            }
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn train_tx_eq(&mut self) -> Result<(), Error> {
+        for rank in self.populated_ranks(ALL_RANKS) {
+            self.sweep(&Sweep::tx_eq(rank, true))?;
+        }
+        self.center_timing(Direction::Write, 3, 15)
+    }
+
+    fn train_read_odt_lanes(&mut self) -> Result<(), Error> {
+        let code = self.global_code(Knob::ReadOdt).unwrap_or(0);
+        let legs = self.static_odt_legs() + code;
+        let (highest, lowest) = match (self.ult, self.s.bdw) {
+            (true, false) => (230, 80),
+            (true, true) => (230, 30),
+            (false, false) => (180, 80),
+            (false, true) => (180, 30),
+        };
+        // Offset at which the lane reaches a given resistance.
+        let total = self.odt_target(self.odt_vref()) * legs;
+        let first = (total / highest - legs).max(-16);
+        let last = (total / lowest - legs).min(first + 23).clamp(first, 15);
+        self.sweep(&Sweep {
+            knob: Knob::ReadOdt,
+            ranks: ALL_RANKS,
+            first,
+            last,
+            log_loops: 17,
+            pattern: Pattern::ReadTurn,
+            power: true,
+        })?;
+        self.center_timing(Direction::Read, 3, 17)
+    }
+
+    fn train_rx_bias(&mut self) -> Result<(), Error> {
+        self.sweep(&Sweep {
+            knob: Knob::RxBias,
+            ranks: ALL_RANKS,
+            first: 0,
+            last: 7,
+            log_loops: 15,
+            pattern: Pattern::Basic,
+            power: true,
+        })?;
+        self.center_timing(Direction::Read, 3, 15)
+    }
+
+    fn train(&mut self) -> Result<(), Error> {
+        let any = |dpc: u8| self.t.channels().any(|ch| self.t.dpc[ch] == dpc);
+        let (any_1dpc, any_2dpc) = (any(1), any(2));
+        let term = self.train_read_odt(any_2dpc)?;
+        self.train_write_termination(term, any_1dpc)?;
+        self.reset_write(false)?;
+        self.sweep(&Sweep {
+            knob: Knob::Drive,
+            ranks: ALL_RANKS,
+            first: if self.s.bdw { -17 } else { -13 },
+            last: 10,
+            log_loops: 15,
+            pattern: Pattern::Basic,
+            power: true,
+        })?;
+        self.center_write(3)?;
+        self.train_tx_eq()?;
+        self.train_read_odt_lanes()?;
+        self.train_rx_bias()
+    }
 }
 
-/// Run the full DDR3 IO optimization sequence (`DIMMODT`, `WRDS`, `TXEQ`,
-/// `RDODT`, `SCOMP`, `RXBIAS`, `RXEQ`). `DIMMRON` is LPDDR3-only and skipped.
+impl Sweep {
+    fn tx_eq(rank: usize, power: bool) -> Self {
+        Self {
+            knob: Knob::TxEq,
+            ranks: 1 << rank,
+            first: 0,
+            last: 11,
+            log_loops: 15,
+            pattern: Pattern::Basic,
+            power,
+        }
+    }
+}
+
+/// Run the DDR3 IO optimization. DIMM Ron is an LPDDR3-only step. Slew rate
+/// and Rx equalization training are off in the shipped policy.
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit hardware training context"
 )]
-pub fn train_all(
+pub(super) fn train_all(
     m: MchBar,
     t: &Topology,
+    clock: Clock,
     step: Stepping,
     ult: bool,
     s: &mut TrainingState,
     mrs: &mut ModeRegisters,
     limits: &MarginLimits,
-    margins: &mut EyeMargins,
+    margins: &mut Margins,
 ) -> Result<(), Error> {
-    const M_RW: [OptMargin; 4] = [
-        OptMargin {
-            param: Param::RdV,
-            limit: LimitParam::RdV,
-            weight: 1,
-        },
-        OptMargin {
-            param: Param::RdT,
-            limit: LimitParam::RdT,
-            weight: 2,
-        },
-        OptMargin {
-            param: Param::WrV,
-            limit: LimitParam::WrV,
-            weight: 1,
-        },
-        OptMargin {
-            param: Param::WrT,
-            limit: LimitParam::WrT,
-            weight: 2,
-        },
-    ];
-    const M_WR: [OptMargin; 2] = [
-        OptMargin {
-            param: Param::WrV,
-            limit: LimitParam::WrV,
-            weight: 1,
-        },
-        OptMargin {
-            param: Param::WrT,
-            limit: LimitParam::WrT,
-            weight: 2,
-        },
-    ];
-    const M_RD: [OptMargin; 2] = [
-        OptMargin {
-            param: Param::RdV,
-            limit: LimitParam::RdV,
-            weight: 1,
-        },
-        OptMargin {
-            param: Param::RdT,
-            limit: LimitParam::RdT,
-            weight: 2,
-        },
-    ];
-
-    // DIMM ODT: 1DPC vs 2DPC decided per channel.
-    for ch in t.channels() {
-        let cmask = 1u8 << ch;
-        if t.dpc[ch] == 2 {
-            let odt = OptConfig {
-                opt: OptParam::DimmOdt,
-                chanmask: cmask,
-                rankmask: 0xf,
-                margins: &M_RW,
-                pattern: Pattern::Basic,
-                start: 1,
-                stop: 4,
-                loops: OPT_LOOPS,
-                margin_weight: 100,
-                guard_band: 0,
-                scope: Scope::PerChannel,
-                after_timing: None,
-            };
-            run_opt(m, t, step, ult, s, mrs, limits, margins, &odt)?;
-            for rmask in [0x3u8, 0xcu8] {
-                let odt_wr = OptConfig {
-                    opt: OptParam::DimmOdtWr,
-                    chanmask: cmask,
-                    rankmask: rmask,
-                    margins: &M_WR,
-                    pattern: Pattern::Basic,
-                    start: 1,
-                    stop: 2,
-                    loops: OPT_LOOPS,
-                    margin_weight: 100,
-                    guard_band: 0,
-                    scope: Scope::PerChannel,
-                    after_timing: None,
-                };
-                run_opt(m, t, step, ult, s, mrs, limits, margins, &odt_wr)?;
-            }
-        } else if ult {
-            // Sweeps dynamic RTT_WR (0..=2) matching DIMMODTT (H:fffb5cbc,
-            // B:fffd0a5f); DIMMODT1D (H:fffb5535) only runs opt 7 over 0..=2.
-            let odt_wr = OptConfig {
-                opt: OptParam::DimmOdtWr,
-                chanmask: cmask,
-                rankmask: 0xf,
-                margins: &M_WR,
-                pattern: Pattern::Basic,
-                start: 0,
-                stop: 2,
-                loops: OPT_LOOPS,
-                margin_weight: 100,
-                guard_band: 0,
-                scope: Scope::PerChannel,
-                after_timing: None,
-            };
-            run_opt(m, t, step, ult, s, mrs, limits, margins, &odt_wr)?;
-        } else {
-            let odt_1dpc = OptConfig {
-                opt: OptParam::DimmOdt,
-                chanmask: cmask,
-                rankmask: 0xf,
-                margins: &M_WR,
-                pattern: Pattern::Basic,
-                start: 0,
-                stop: 2,
-                loops: OPT_LOOPS,
-                margin_weight: 100,
-                guard_band: 0,
-                scope: Scope::PerChannel,
-                after_timing: None,
-            };
-            run_opt(m, t, step, ult, s, mrs, limits, margins, &odt_1dpc)?;
-        }
-    }
-
-    let all_ch = t.channels().fold(0u8, |acc, c| acc | (1 << c));
-    // WRDS
-    let wrds = OptConfig {
-        opt: OptParam::WrDs,
-        chanmask: all_ch,
-        rankmask: 0xf,
-        margins: &M_WR,
-        pattern: Pattern::Basic,
-        start: if s.bdw { -17 } else { -13 },
-        stop: 10,
-        loops: OPT_LOOPS,
-        margin_weight: 80,
-        guard_band: 1,
-        scope: Scope::PerLane,
-        after_timing: Some(Param::WrT),
-    };
-    run_opt(m, t, step, ult, s, mrs, limits, margins, &wrds)?;
-
-    // TxEq (per populated rank, then WrT recenter)
-    for r in 0..4 {
-        if (t.rankmap[0] | t.rankmap[1]) & (1 << r) == 0 {
-            continue;
-        }
-        let txeq = OptConfig {
-            opt: OptParam::TxEq,
-            chanmask: all_ch,
-            rankmask: 1 << r,
-            margins: &M_WR,
-            pattern: Pattern::Basic,
-            start: 0,
-            stop: 11,
-            loops: OPT_LOOPS,
-            margin_weight: 100,
-            guard_band: 2,
-            scope: Scope::PerLane,
-            after_timing: None,
-        };
-        run_opt(m, t, step, ult, s, mrs, limits, margins, &txeq)?;
-    }
-    centering_2d::time_centering(
+    Optimizer {
         m,
         t,
+        clock,
         step,
+        ult,
         s,
-        all_ch,
-        Param::WrT,
-        false,
-        false,
-        false,
+        mrs,
+        limits,
         margins,
-    )?;
-
-    // RdOdt: matches H:fffb5b8c-b5c4c and B:fffcc8fb (ReadTurn pattern,
-    // DQ_ODT_VREF divisor, and 16-code static leg term).
-    let odt_base = DDR_DATA_COMP_1::RCOMP_ODT_UP.read(m.read32(0x3a04)) as i32;
-    let raw_vref = DDR_COMP_CTL_0::DQ_ODT_VREF.read(s.comp_ctl[0]) as i32;
-    let dq_odt_vref = if raw_vref & 0x10 != 0 {
-        raw_vref - 32
-    } else {
-        raw_vref
-    };
-    let static_leg = i32::from(DDR_COMP_CTL_0::DISABLE_ODT_STATIC.read(s.comp_ctl[0]) == 0) * 16;
-    let odt_scale = if ult { 100 } else { 50 };
-    let odt_div_lo = if ult { 230 } else { 180 };
-    let odt_div_hi = if s.bdw { 30 } else { 80 };
-    let vref_div = (dq_odt_vref + 48).max(1);
-    let num = (odt_scale * 96 / vref_div - odt_scale) * (odt_base + static_leg);
-    let rd_start = (num / odt_div_lo - static_leg - odt_base).clamp(-16, 15) as i16;
-    let rd_stop = (num / odt_div_hi - static_leg - odt_base)
-        .clamp(-16, 15)
-        .min(i32::from(rd_start) + 23) as i16;
-    let rdodt = OptConfig {
-        opt: OptParam::RdOdt,
-        chanmask: all_ch,
-        rankmask: 0xf,
-        margins: &M_RD,
-        pattern: Pattern::ReadTurn,
-        start: rd_start,
-        stop: rd_stop,
-        loops: OPT_LOOPS_RDODT,
-        margin_weight: 80,
-        guard_band: 0,
-        scope: Scope::PerLane,
-        after_timing: Some(Param::RdT),
-    };
-    run_opt(m, t, step, ult, s, mrs, limits, margins, &rdodt)?;
-
-    // SComp (+59) and RxEq (+3f) are off by default in shipped HSW/BDW MRC policy.
-    let rxbias = OptConfig {
-        opt: OptParam::RxBias,
-        chanmask: all_ch,
-        rankmask: 0xf,
-        margins: &M_RD,
-        pattern: Pattern::Basic,
-        start: 0,
-        stop: 7,
-        loops: OPT_LOOPS,
-        margin_weight: 80,
-        guard_band: 0,
-        scope: Scope::PerLane,
-        after_timing: Some(Param::RdT),
-    };
-    run_opt(m, t, step, ult, s, mrs, limits, margins, &rxbias)?;
-    Ok(())
+    }
+    .train()
 }

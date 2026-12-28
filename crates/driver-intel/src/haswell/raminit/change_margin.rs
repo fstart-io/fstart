@@ -54,12 +54,11 @@ impl Param {
     }
 }
 
-/// Eye score penalizing edge imbalance: `l + r - |r - l| / 2` for voltage
-/// margins (matching Haswell/Broadwell MRC), `l + r` for timing margins.
+/// Eye score penalizing edge imbalance: `l + r - |r - l| / 2` rounded down for
+/// voltage margins (matching Haswell/Broadwell MRC), `l + r` for timing margins.
 pub const fn score_margin(left: u16, right: u16, param: Param) -> u16 {
     if param.is_voltage() {
-        let diff = left.abs_diff(right);
-        (left + right).saturating_sub(diff / 2)
+        ((left + right) * 2 - left.abs_diff(right)) / 2
     } else {
         left + right
     }
@@ -255,8 +254,8 @@ pub enum Adjustment {
     RxEq,
     RxBias,
     DimmRon,
+    /// RTT_WR in the high nibble, RTT_NOM in the low one, by rising power.
     DimmOdt,
-    DimmWriteOdt,
 }
 pub struct Lane {
     pub channel: usize,
@@ -338,15 +337,17 @@ impl Lane {
                     }
                 }
             }
-            Adjustment::DimmOdt | Adjustment::DimmWriteOdt => {
-                let both = matches!(which, Adjustment::DimmOdt);
-                let x = value as u8;
-                let wr = [0, 2, 1][(if both { x >> 4 } else { x }).min(2) as usize];
+            Adjustment::DimmOdt => {
+                let wr = [0, 2, 1][(value >> 4).clamp(0, 2) as usize];
+                let ohms = ddr3::RTT_OHMS[(value & 15).min(5) as usize];
                 for r in ranks() {
-                    let w = (mrs.0[2][ch][r / 2] & !0x600) | (wr << 9);
-                    reut::mrs(m, t, ch, 1 << r, 2, w)?;
+                    let mr2 = (mrs.0[2][ch][r / 2] & !0x600) | (wr << 9);
+                    reut::mrs(m, t, ch, 1 << r, 2, mr2)?;
+                    let mr1 = mrs.0[1][ch][r / 2] & !0x244 | ddr3::rtt_nom(ohms).unwrap();
+                    reut::mrs(m, t, ch, 1 << r, 1, mr1)?;
                     if commit {
-                        mrs.0[2][ch][r / 2] = w;
+                        mrs.0[2][ch][r / 2] = mr2;
+                        mrs.0[1][ch][r / 2] = mr1;
                         // Match ddr3::ModeRegisters::program_channel: shadow comes
                         // from the first populated slot on the channel.
                         if r / 2 == usize::from(t.dimms[ch][0].is_none()) {
@@ -357,14 +358,6 @@ impl Lane {
                                     .val(u32::from(wr))
                                     .modify(m.read32(off)),
                             );
-                        }
-                    }
-                    if both {
-                        let ohms = [0, 120, 60, 40, 30, 20][(x & 15).min(5) as usize];
-                        let w = mrs.0[1][ch][r / 2] & !0x244 | ddr3::rtt_nom(ohms).unwrap();
-                        reut::mrs(m, t, ch, 1 << r, 1, w)?;
-                        if commit {
-                            mrs.0[1][ch][r / 2] = w;
                         }
                     }
                 }

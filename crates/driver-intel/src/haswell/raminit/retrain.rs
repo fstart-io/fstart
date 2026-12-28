@@ -7,7 +7,7 @@ use super::{
     configure_mc::TrainingState,
     ddr3::{self, ModeRegisters, ResetPin},
     spd::Topology,
-    testing_io::{Pattern, Profile, Stepping, select_ranks},
+    testing_io::{IoTest, Pattern, Profile, Stepping, select_ranks},
     *,
 };
 
@@ -29,7 +29,11 @@ pub fn margin_check(
         (Param::RdV, LimitParam::RdV, Pattern::Basic),
         (Param::WrV, LimitParam::WrV, Pattern::Basic),
     ];
-    Profile::Basic.setup(m, t, step)?;
+    IoTest {
+        loops: 17,
+        ..Profile::Basic.io_test()
+    }
+    .setup(m, t, step, t.channel_mask())?;
     for r in 0..4 {
         let mut chanmask = 0u8;
         for ch in 0..2 {

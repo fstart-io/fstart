@@ -17,6 +17,7 @@ pub mod io_comp;
 pub mod late_command;
 pub mod memory_scrub;
 pub mod opt_param;
+mod opt_score;
 pub mod retrain;
 pub mod spd;
 pub mod turnaround;
