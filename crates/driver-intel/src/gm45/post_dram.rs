@@ -8,11 +8,15 @@ use super::regs::{
     SdvoCtl, Stepping, Vc0Rctl, Vc1Rcap, Vc1Rctl, Vc1Status, remap,
 };
 use crate::gmch::poll::wait_clear;
+use crate::ich9::ich9;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
+use fstart_pci::{PCI_EXP_LNKCTL, PCI_EXP_SLTCAP};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 const VC_POLL_LIMIT: u32 = 0x7_ffff;
+/// PCI Express capability of the PEG port (00:01.0).
+const PEG_PCIE_CAP: u16 = 0xa0;
 
 impl IntelGm45 {
     fn init_peg(&self, stepping: Stepping, peg_x16: bool) {
@@ -23,7 +27,7 @@ impl IntelGm45 {
         peg.and8_or8(0x224, !31, if peg_x16 { 16 } else { 0 } | 1);
         peg.and16(0x224, !(1 << 8));
         // Slot 0, power limit 75 * 10^0 W.
-        peg.write32(0xb4, 75 << 7);
+        peg.write32(PEG_PCIE_CAP + PCI_EXP_SLTCAP, 75 << 7);
         // GPEs.
         peg.or8(0xec, 7);
         // VC0: TC0 only, VC0 only.
@@ -37,7 +41,7 @@ impl IntelGm45 {
         peg.and32(0x0f4, !(1 << 4));
         peg.or32(0x0fc, 1 | (1 << 1) | (1 << 4));
         peg.and32(0x0fc, !(7 << 5));
-        peg.or32(0x0b0, 3);
+        peg.or32(PEG_PCIE_CAP + PCI_EXP_LNKCTL, 3);
         peg.or32(0x0f0, 3 << 24);
 
         if stepping == Stepping::B1 {
@@ -68,12 +72,17 @@ impl IntelGm45 {
         let peg_x16 = peg_enabled && !sdvo_enabled;
 
         let lpc = EcamDevice::new(0, 0x1f, 0);
-        let aspm = match lpc.read16(2) {
-            0x2917 | 0x2919 => DmiLinkCtl::ASPM_L0S::SET + DmiLinkCtl::ASPM_L1::SET,
-            0x2912 | 0x2914 | 0x2916 | 0x2918 => DmiLinkCtl::ASPM_L0S::SET,
+        let aspm = match lpc.device_id() {
+            ich9::DID_ICH9M_LPC_AMT | ich9::DID_ICH9M_LPC_BASE => {
+                DmiLinkCtl::ASPM_L0S::SET + DmiLinkCtl::ASPM_L1::SET
+            }
+            ich9::DID_ICH9DH_LPC
+            | ich9::DID_ICH9DO_LPC
+            | ich9::DID_ICH9R_LPC
+            | ich9::DID_ICH9_LPC => DmiLinkCtl::ASPM_L0S::SET,
             _ => return Err(ServiceError::HardwareError),
         };
-        let rcba_reg = lpc.read32(0xf0);
+        let rcba_reg = lpc.read32(ich9::RCBA);
         let rcba = rcba_reg & 0xffff_c000;
         if rcba == 0 || rcba_reg & 1 == 0 {
             return Err(ServiceError::HardwareError);
@@ -181,7 +190,7 @@ impl IntelGm45 {
     /// Coreboot gm45 `init_iommu()`'s ME test: HECI (0:3.0) answers. DEVEN
     /// can enable 0:3.0 while no ME firmware runs, so DEVEN is not enough.
     pub(super) fn me_active() -> bool {
-        EcamDevice::new(0, 3, 0).read8(0x08) != 0xff
+        EcamDevice::new(0, 3, 0).revision_id() != 0xff
     }
 
     pub(super) fn post_dram_iommu(&self, stepping: Stepping) {
@@ -203,7 +212,7 @@ impl IntelGm45 {
             mch.reg(MchBar::PM_FFC)
                 .modify(PmFfc::B3_IOMMU_WORKAROUND::SET);
             let peg = EcamDevice::new(0, 1, 0);
-            if peg.read8(0x08) != 0xff {
+            if peg.revision_id() != 0xff {
                 peg.or32(0xfc, 1 << 15);
             }
         }

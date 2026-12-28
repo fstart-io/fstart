@@ -42,6 +42,9 @@ pub const PCI_SECONDARY_BUS: u16 = 0x19;
 pub const PCI_SUBORDINATE_BUS: u16 = 0x1A;
 /// I/O Base (offset 0x1C, type 1 header).
 pub const PCI_IO_BASE: u16 = 0x1C;
+/// Secondary Status (16-bit, offset 0x1E, type 1 header). Its error bits are
+/// write-1-to-clear.
+pub const PCI_SECONDARY_STATUS: u16 = 0x1E;
 /// Memory Base (offset 0x20, type 1 header).
 pub const PCI_MEMORY_BASE: u16 = 0x20;
 /// Prefetchable Memory Base (offset 0x24, type 1 header).
@@ -50,6 +53,11 @@ pub const PCI_PREF_MEMORY_BASE: u16 = 0x24;
 pub const PCI_PREF_BASE_UPPER32: u16 = 0x28;
 /// Prefetchable Limit Upper 32 bits (offset 0x2C, type 1 header).
 pub const PCI_PREF_LIMIT_UPPER32: u16 = 0x2C;
+/// Bridge Control (16-bit, offset 0x3E, type 1 header).
+pub const PCI_BRIDGE_CONTROL: u16 = 0x3E;
+/// Secondary Bus Reset, in the low byte of Bridge Control: a byte access
+/// keeps clear of the write-1-to-clear bit in the high byte.
+pub const PCI_BRIDGE_CTL_BUS_RESET: u8 = 1 << 6;
 
 /// Capability ID: PCI Power Management.
 pub const PCI_CAP_ID_PM: u8 = 0x01;
@@ -78,6 +86,9 @@ pub const PCI_EXP_FLAGS: u16 = 0x02;
 pub const PCI_EXP_DEVCAP: u16 = 0x04;
 /// Device Control (16-bit, PCI Express capability + 0x08).
 pub const PCI_EXP_DEVCTL: u16 = 0x08;
+/// Device Status (16-bit, PCI Express capability + 0x0A). Its error bits are
+/// write-1-to-clear.
+pub const PCI_EXP_DEVSTA: u16 = 0x0A;
 /// Link Capabilities (32-bit, PCI Express capability + 0x0C).
 pub const PCI_EXP_LNKCAP: u16 = 0x0C;
 /// Link Control (16-bit, PCI Express capability + 0x10).

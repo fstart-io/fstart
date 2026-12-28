@@ -358,6 +358,12 @@ impl<R: EcamReads> EcamDevice<R> {
         self.read16(0x02)
     }
 
+    /// Return the revision ID.
+    #[inline]
+    pub fn revision_id(&self) -> u8 {
+        self.read8(crate::config::PCI_CLASS_REVISION)
+    }
+
     /// Whether this PCI function is present.
     #[inline]
     pub fn is_present(&self) -> bool {

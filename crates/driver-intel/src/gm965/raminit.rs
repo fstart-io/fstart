@@ -10,6 +10,7 @@
 
 use crate::generic::spd::{ChipWidth, DimmInfo};
 use fstart_core::services::{ServiceError, SmBus};
+use fstart_pci::{PCI_BAR0, PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND};
 
 use super::fields::{CLKCFG_REG, DCC_REG, DRC0_REG, DRC1_REG, DRC2_REG, PMSTS_REG, RCOMP_CTRL_REG};
 use super::{MchBar, hostbridge, mchbar};
@@ -650,7 +651,7 @@ fn calculate_timings(info: &mut RaminitInfo) -> Result<(), ServiceError> {
 }
 
 fn stepping() -> u8 {
-    fstart_pci::ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC).read8(0x08)
+    fstart_pci::ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC).revision_id()
 }
 
 fn lpc() -> fstart_pci::ecam::EcamDevice {
@@ -806,11 +807,8 @@ fn program_clkcfg_lock(info: &RaminitInfo, mch: &MchBar, warm: bool) {
     let me = fstart_pci::ecam::EcamDevice::new(0, D3F0_DEV, D3F0_FUNC);
     let me_active = me.is_present();
     if me_active {
-        me.write32(0x10, D3F0_BAR | 1);
-        me.or8(
-            hostbridge::PCI_COMMAND,
-            (hostbridge::PCI_CMD_MASTER | hostbridge::PCI_CMD_MEMORY) as u8,
-        );
+        me.write32(PCI_BAR0, D3F0_BAR | 1);
+        me.or8(PCI_COMMAND, (PCI_CMD_BUS_MASTER | PCI_CMD_MEMORY) as u8);
     }
 
     let mask = (CLKCFG_REG::MEMCLK.mask << CLKCFG_REG::MEMCLK.shift)

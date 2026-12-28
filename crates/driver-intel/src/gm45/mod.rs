@@ -630,7 +630,7 @@ impl IntelGm45 {
         self.wait_for_txt_clear()?;
         // Coreboot gm45/get_gmch_info accepts B1/B2/B3 and conversion A1.
         // No supported stepping may skip its electrical calibration.
-        let stepping = Stepping::try_from(ecam::EcamDevice::new(0, 0, 0).read8(0x08))?;
+        let stepping = Stepping::try_from(ecam::EcamDevice::new(0, 0, 0).revision_id())?;
         let mch = self.mchbar();
         let fsb = FsbClock::from_clkcfg_strap(mch.reg(MchBar::CLKCFG).read(ClkCfg::FSB))
             .ok_or(ServiceError::HardwareError)?;
@@ -870,7 +870,7 @@ mod acpi_impl {
             use fstart_acpi::dmar::{Drhd, dmar};
             #[cfg(target_os = "none")]
             let (revision, igd_enabled, me_active, width) = (
-                ecam::EcamDevice::new(0, 0, 0).read8(0x08),
+                ecam::EcamDevice::new(0, 0, 0).revision_id(),
                 self.igd_enabled(),
                 Self::me_active(),
                 (phys_address_bits() - 1) as u8,

@@ -89,7 +89,7 @@ pub(super) fn has_display() -> bool {
             peg.header.secondary_bus.set(1);
             peg.header.subordinate_bus.set(1);
             let gpu = EcamDevice::new(1, 0, 0);
-            let found = gpu.is_present() && (gpu.read32(0x08) >> 24) == 3;
+            let found = gpu.is_present() && (gpu.read32(fstart_pci::PCI_CLASS_REVISION) >> 24) == 3;
             peg.header.subordinate_bus.set(subordinate);
             peg.header.secondary_bus.set(secondary);
             return found;

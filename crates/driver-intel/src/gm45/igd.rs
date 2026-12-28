@@ -14,6 +14,7 @@ use crate::igd::{IgdBars, IgdDisplayPolicy, VbtSource};
 use core::num::NonZeroU16;
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
+use fstart_pci::{PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND};
 use tock_registers::interfaces::{Readable, Writeable};
 
 const IGD_DEV: u8 = 2;
@@ -188,7 +189,7 @@ impl IntelGm45 {
             fstart_log::error!("gm45: IGD windows unassigned, skipping graphics init");
             return;
         };
-        igd.or16(0x04, (1 << 1) | (1 << 2));
+        igd.or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER);
         // SAFETY: GTTMMADR was assigned by enumeration and memory decoding is
         // enabled above.
         let gtt_mmio = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
