@@ -1397,64 +1397,38 @@ impl Parser {
         }
     }
 
+    /// `Offset(BYTES)`, `NAME, BITS` and `, BITS` (reserved), separated by
+    /// commas.
     fn parse_field_entries(tokens: TokenStream) -> Result<Vec<FieldEntryDsl>> {
-        let toks: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut parser = Self::new(tokens);
         let mut entries = Vec::new();
-        let mut i = 0;
-        while i < toks.len() {
-            if matches!(&toks[i], TokenTree::Ident(id) if *id == "Offset") {
-                i += 1;
-                if let Some(TokenTree::Group(g)) = toks.get(i) {
-                    let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-                    if let Some(TokenTree::Literal(lit)) = inner.first() {
-                        let n = parse_usize_literal(&lit.to_string())
-                            .map_err(|_| Error::new(lit.span(), "expected integer for offset"))?;
-                        entries.push(FieldEntryDsl::Offset(n));
-                    }
-                    i += 1;
-                }
-                if matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
-                    i += 1;
-                }
-                continue;
+        while let Some(first) = parser.peek() {
+            let named = matches!(first, TokenTree::Ident(_));
+            entries.push(if parser.peek_ident_eq("Offset") {
+                parser.expect_ident("Offset")?;
+                FieldEntryDsl::Offset(parser.parse_args(|p| p.expect_usize("byte offset"))?)
+            } else {
+                let name = named.then(|| parser.expect_bare_name()).transpose()?;
+                parser.expect_punct(',')?;
+                let bits = parser.expect_usize("bit count")?;
+                name.map_or(FieldEntryDsl::Reserved(bits), |name| {
+                    FieldEntryDsl::Named(name, bits)
+                })
+            });
+            if parser.peek().is_some() {
+                parser.expect_punct(',')?;
             }
-            if matches!(&toks[i], TokenTree::Punct(p) if p.as_char() == ',') {
-                i += 1;
-                if let Some(TokenTree::Literal(lit)) = toks.get(i) {
-                    let bits: usize = lit
-                        .to_string()
-                        .parse()
-                        .map_err(|_| Error::new(lit.span(), "expected bit count"))?;
-                    entries.push(FieldEntryDsl::Reserved(bits));
-                    i += 1;
-                }
-                if matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
-                    i += 1;
-                }
-                continue;
-            }
-            if let TokenTree::Ident(ident) = &toks[i] {
-                let field_name = ident.to_string();
-                i += 1;
-                if matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
-                    i += 1;
-                }
-                if let Some(TokenTree::Literal(lit)) = toks.get(i) {
-                    let bits: usize = lit
-                        .to_string()
-                        .parse()
-                        .map_err(|_| Error::new(lit.span(), "expected bit count"))?;
-                    entries.push(FieldEntryDsl::Named(field_name, bits));
-                    i += 1;
-                }
-                if matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ',') {
-                    i += 1;
-                }
-                continue;
-            }
-            i += 1;
         }
         Ok(entries)
+    }
+
+    fn expect_usize(&mut self, what: &str) -> Result<usize> {
+        match self.advance() {
+            Some(TokenTree::Literal(lit)) => parse_usize_literal(&lit.to_string())
+                .map_err(|_| Error::new(lit.span(), format!("expected {what}"))),
+            Some(other) => Err(Error::new(other.span(), format!("expected {what}"))),
+            None => Err(Error::new(self.span(), format!("expected {what}"))),
+        }
     }
 
     fn parse_create_dword_field(&mut self) -> Result<DslItem> {
@@ -2324,6 +2298,25 @@ fn parse_usize_literal(s: &str) -> core::result::Result<usize, core::num::ParseI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_malformed_field_entry_is_an_error() {
+        let parse = |entries: &str| Parser::parse_field_entries(entries.parse().unwrap());
+        assert_eq!(
+            parse("Offset(0x10), AAAA, 8, , 4, BBBB, 0x14,")
+                .unwrap()
+                .len(),
+            4
+        );
+        // Each of these once vanished and moved the fields after it.
+        for entries in [
+            "AAAA, BITS, BBBB, 8",
+            "AAAA, 8, , BBBB, 8",
+            "Offset(BASE), AAAA, 8",
+        ] {
+            assert!(parse(entries).is_err(), "{entries}");
+        }
+    }
 
     #[test]
     fn plain_interpolation_names_the_required_kinds() {
