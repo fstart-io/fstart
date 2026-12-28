@@ -54,8 +54,13 @@ pub const IOAPIC_BUS: u8 = 250;
 pub const IOAPIC_DEV: u8 = 31;
 pub const HPET_BUS: u8 = 250;
 pub const HPET_DEV: u8 = 15;
-const PCH_TYPE_CPT: u8 = 0x1c;
-const PCH_TYPE_PPT: u8 = 0x1e;
+/// PCH silicon family (Cougar Point 6-series vs Panther Point 7-series).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PchType {
+    CougarPoint,
+    PantherPoint,
+}
+
 const PCH_STEP_B0: u8 = 2;
 const PCH_STEP_B1: u8 = 3;
 /// UM77 has four root ports.
@@ -71,6 +76,111 @@ const MOBILE_LPC_IDS: [u16; 17] = [
 const SATA_IOBP_SP0G3IR: u32 = 0xea00_0151;
 const SATA_IOBP_SP1G3IR: u32 = 0xea00_0051;
 
+/// Physical PCH PCIe root port (00:1c.0..7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RootPort {
+    Rp0 = 0,
+    Rp1 = 1,
+    Rp2 = 2,
+    Rp3 = 3,
+    Rp4 = 4,
+    Rp5 = 5,
+    Rp6 = 6,
+    Rp7 = 7,
+}
+
+impl RootPort {
+    pub const ALL: [Self; 8] = [
+        Self::Rp0,
+        Self::Rp1,
+        Self::Rp2,
+        Self::Rp3,
+        Self::Rp4,
+        Self::Rp5,
+        Self::Rp6,
+        Self::Rp7,
+    ];
+
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[must_use]
+    pub const fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::Rp0),
+            1 => Some(Self::Rp1),
+            2 => Some(Self::Rp2),
+            3 => Some(Self::Rp3),
+            4 => Some(Self::Rp4),
+            5 => Some(Self::Rp5),
+            6 => Some(Self::Rp6),
+            7 => Some(Self::Rp7),
+            _ => None,
+        }
+    }
+}
+
+/// Power state after AC power loss (G3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PowerAfterG3 {
+    Off = 0,
+    On = 1,
+    Keep = 2,
+}
+
+impl PowerAfterG3 {
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+/// SATA interface speed cap (`CAP.ISS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SataSpeed {
+    Gen1 = 1,
+    Gen2 = 2,
+    Gen3 = 3,
+}
+
+/// Per-port PCIe ASPM override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PcieAspm {
+    L0s = 1,
+    L1 = 2,
+    L0sL1 = 3,
+}
+
+/// Board policy for one physical PCIe root port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciePortPolicy {
+    /// Per-port ASPM override (`None` keeps the port's own).
+    pub aspm: Option<PcieAspm>,
+    /// Root port has a hot-plug slot.
+    pub hotplug: bool,
+    /// Soldered-down device: no slot number or power limit.
+    pub onboard: bool,
+}
+
+impl PciePortPolicy {
+    pub const DEFAULT: Self = Self {
+        aspm: None,
+        hotplug: false,
+        onboard: false,
+    };
+}
+
 /// SATA 1 policy (coreboot `sata_*` chip registers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SataConfig {
@@ -78,12 +188,11 @@ pub struct SataConfig {
     pub ports: u8,
     /// Hot-plug capable ports, a subset of `ports`.
     pub hotplug_ports: u8,
-    /// Gen3 transmitter settings of ports 0 and 1; zero keeps the default.
-    pub port0_gen3_tx: u32,
-    pub port1_gen3_tx: u32,
-    /// Maximum interface speed: 0 keeps the chip default, 1 = 1.5 Gb/s,
-    /// 2 = 3 Gb/s, 3 = 6 Gb/s.
-    pub interface_speed: u8,
+    /// Gen3 transmitter settings of ports 0 and 1; `None` keeps the default.
+    pub port0_gen3_tx: Option<u32>,
+    pub port1_gen3_tx: Option<u32>,
+    /// Maximum interface speed (`None` keeps the chip default).
+    pub interface_speed: Option<SataSpeed>,
 }
 
 impl SataConfig {
@@ -93,9 +202,9 @@ impl SataConfig {
         Self {
             ports,
             hotplug_ports: 0,
-            port0_gen3_tx: 0,
-            port1_gen3_tx: 0,
-            interface_speed: 0,
+            port0_gen3_tx: None,
+            port1_gen3_tx: None,
+            interface_speed: None,
         }
     }
 }
@@ -142,8 +251,8 @@ pub enum PchFunction {
     Ehci1,
     Ehci2,
     Hda,
-    /// PCIe root port 1..8 as its physical port number 0..7.
-    PcieRootPort(u8),
+    /// PCIe root port 1..8 as its physical port.
+    PcieRootPort(RootPort),
     PciBridge,
     Sata1,
     Smbus,
@@ -165,7 +274,7 @@ impl PchFunction {
             Self::Ehci1 => dev::EHCI1,
             Self::Ehci2 => dev::EHCI2,
             Self::Hda => dev::HDA,
-            Self::PcieRootPort(port) => fstart_pci::devfn(dev::PCIE, port),
+            Self::PcieRootPort(port) => fstart_pci::devfn(dev::PCIE, port.number()),
             Self::PciBridge => dev::PCI_BRIDGE,
             Self::Sata1 => dev::SATA1,
             Self::Smbus => dev::SMBUS,
@@ -204,13 +313,8 @@ pub struct IntelBd82x6xConfig {
     pub sata: Option<SataConfig>,
     /// Renumber enabled root ports linearly from function 0.
     pub pcie_port_coalesce: bool,
-    /// Per-port ASPM override (0 keeps the port's own).
-    pub pcie_aspm: [u8; 8],
-    /// Root ports with a hot-plug slot, by physical port.
-    pub pcie_hotplug: [bool; 8],
-    /// The port's device is soldered down (devicetree child on the
-    /// mainboard): no slot number or power limit.
-    pub pcie_onboard: [bool; 8],
+    /// Per-port policy indexed by physical [`RootPort`].
+    pub pcie_ports: [PciePortPolicy; 8],
     /// Docking station support (FADT `DCK_CAP`).
     pub docking_supported: bool,
     pub xhci_switchable_ports: u32,
@@ -227,8 +331,8 @@ pub struct IntelBd82x6xConfig {
     /// Where an ME state change records its attempt; without it the
     /// firmware never changes the ME's state.
     pub me_state_guard: Option<MeStateGuard>,
-    /// After G3: 0 = stay off, 1 = power on, 2 = previous state.
-    pub power_on_after_fail: u8,
+    /// Power state after AC power loss (G3).
+    pub power_on_after_fail: PowerAfterG3,
     /// Unmask NMI sources.
     pub nmi: bool,
     /// Mobile ACPI PM profile.
@@ -262,9 +366,7 @@ impl IntelBd82x6xConfig {
             lpc_generic_io: ConstVec::new(LpcGenericIoDecode { base: 0, size: 0 }),
             sata: None,
             pcie_port_coalesce: false,
-            pcie_aspm: [0; 8],
-            pcie_hotplug: [false; 8],
-            pcie_onboard: [false; 8],
+            pcie_ports: [PciePortPolicy::DEFAULT; 8],
             docking_supported: false,
             xhci_switchable_ports: 0,
             superspeed_capable_ports: 0,
@@ -275,7 +377,7 @@ impl IntelBd82x6xConfig {
             disabled: ConstVec::new(PchFunction::Xhci),
             me_state: None,
             me_state_guard: None,
-            power_on_after_fail: 1,
+            power_on_after_fail: PowerAfterG3::On,
             nmi: false,
             laptop: false,
             hda: None,
@@ -288,8 +390,15 @@ impl IntelBd82x6xConfig {
 
     /// Whether the board left `function` enabled.
     #[must_use]
-    pub fn enabled(&self, function: PchFunction) -> bool {
-        !self.disabled.as_slice().contains(&function)
+    pub const fn enabled(&self, function: PchFunction) -> bool {
+        let mut index = 0;
+        while index < self.disabled.len() {
+            if self.disabled.get(index).devfn() == function.devfn() {
+                return false;
+            }
+            index += 1;
+        }
+        true
     }
 
     /// The EHCI debug console if the platform selects USB debug, with
@@ -312,8 +421,10 @@ impl IntelBd82x6xConfig {
 
     /// The board's values of the user options.
     pub const fn options(&self) -> crate::southbridge::options::Options {
-        let mut options =
-            crate::southbridge::options::Options::from_config(self.power_on_after_fail, None);
+        let mut options = crate::southbridge::options::Options::from_config(
+            self.power_on_after_fail.as_u8(),
+            None,
+        );
         options.nmi = self.nmi;
         options.me_state = self.me_state;
         options
@@ -323,6 +434,44 @@ impl IntelBd82x6xConfig {
 impl Default for IntelBd82x6xConfig {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Physical root port to enumerated PCI function mapping after presence
+/// detection and coalescing (RPFN).
+struct PortMapping {
+    /// Enumerated function number for each enabled physical root port.
+    functions: [Option<u8>; 8],
+    /// Hot-plug policy indexed by enumerated function number.
+    hotplug_by_function: [bool; 8],
+}
+
+impl PortMapping {
+    fn identity(config: &IntelBd82x6xConfig) -> Self {
+        Self {
+            functions: core::array::from_fn(|port| {
+                let rp = RootPort::ALL[port];
+                config
+                    .enabled(PchFunction::PcieRootPort(rp))
+                    .then_some(rp.number())
+            }),
+            hotplug_by_function: core::array::from_fn(|port| config.pcie_ports[port].hotplug),
+        }
+    }
+
+    fn function(&self, port: RootPort) -> Option<u8> {
+        self.functions[port.index()]
+    }
+
+    fn is_hotplug_function(&self, func: u8) -> bool {
+        self.hotplug_by_function
+            .get(usize::from(func))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    fn hotplug_by_function(&self) -> &[bool; 8] {
+        &self.hotplug_by_function
     }
 }
 
@@ -336,13 +485,8 @@ pub struct IntelBd82x6x {
     s3_enabled: bool,
     /// This boot resumes from S3.
     resume: bool,
-    /// Root ports left enabled after the presence check, by physical port.
-    pcie_enabled: [bool; 8],
-    /// Hotplug policy by function number after coalescing.
-    pcie_hotplug: [bool; 8],
-    /// The function number of each enabled physical root port after
-    /// coalescing (RPFN); `None` for a disabled one.
-    pcie_function: [Option<u8>; 8],
+    /// Root port enable and RPFN function mapping.
+    pcie_ports: PortMapping,
 }
 
 // SAFETY: firmware initializes the PCH on the BSP before concurrency exists.
@@ -405,8 +549,12 @@ impl IntelBd82x6x {
     }
 
     /// coreboot `pch_silicon_type`.
-    fn pch_type(&self) -> u8 {
-        (self.device_id() >> 8) as u8
+    fn pch_type(&self) -> Option<PchType> {
+        match (self.device_id() >> 8) as u8 {
+            0x1c => Some(PchType::CougarPoint),
+            0x1e => Some(PchType::PantherPoint),
+            _ => None,
+        }
     }
 
     /// coreboot `pch_silicon_revision`.
@@ -415,11 +563,11 @@ impl IntelBd82x6x {
     }
 
     /// coreboot `pch_silicon_supported`.
-    fn silicon_supported(&self, kind: u8, revision: u8) -> bool {
+    fn silicon_supported(&self, kind: PchType, revision: u8) -> bool {
         match (kind, self.pch_type()) {
-            (PCH_TYPE_CPT, PCH_TYPE_CPT) => self.pch_revision() >= revision,
-            (PCH_TYPE_CPT, PCH_TYPE_PPT) => true,
-            (PCH_TYPE_PPT, PCH_TYPE_PPT) => self.pch_revision() >= revision,
+            (PchType::CougarPoint, Some(PchType::CougarPoint)) => self.pch_revision() >= revision,
+            (PchType::CougarPoint, Some(PchType::PantherPoint)) => true,
+            (PchType::PantherPoint, Some(PchType::PantherPoint)) => self.pch_revision() >= revision,
             _ => false,
         }
     }
@@ -439,7 +587,7 @@ impl IntelBd82x6x {
     /// The CPU's platform type (coreboot `get_platform_type`: CAPID0 bits
     /// of the host bridge device ID), which the CLKRUN policy follows.
     fn mobile_platform(&self) -> bool {
-        EcamDevice::new(0, 0, 0).read16(2) & 0xc == 0x4
+        EcamDevice::new(0, 0, 0).read16(fstart_pci::PCI_DEVICE_ID) & 0xc == 0x4
     }
 
     fn wait_iobp(&self) -> bool {
@@ -456,14 +604,13 @@ impl IntelBd82x6x {
         let r = self.rcba();
         // CPT B0+ and PPT use one read/write opcode; CPT A-steps read with
         // bit 8 also set.
-        let (read, write) = if self.silicon_supported(PCH_TYPE_CPT, PCH_STEP_B0) {
-            (0x600, 0x600)
+        let read_op = if self.silicon_supported(PchType::CougarPoint, PCH_STEP_B0) {
+            regs::IOBPS::OPCODE::ReadWrite
         } else {
-            (0x700, 0x600)
+            regs::IOBPS::OPCODE::ReadA0
         };
-        let kick = |op: u16| r.iobps.modify(regs::IOBPS::OPCODE.val(op >> 8));
         r.iobpiri.set(address);
-        kick(read);
+        r.iobps.modify(read_op);
         if !self.wait_iobp() {
             return;
         }
@@ -475,7 +622,7 @@ impl IntelBd82x6x {
             fstart_log::error!("bd82x6x: IOBP read {:#x} failed", address);
             return;
         }
-        kick(write);
+        r.iobps.modify(regs::IOBPS::OPCODE::ReadWrite);
         if !self.wait_iobp() {
             return;
         }
@@ -484,7 +631,7 @@ impl IntelBd82x6x {
             return;
         }
         // Repeat write opcode and check status.
-        kick(write);
+        r.iobps.modify(regs::IOBPS::OPCODE::ReadWrite);
         if !self.wait_iobp() {
             return;
         }
@@ -577,7 +724,7 @@ impl IntelBd82x6x {
         self.spi().lock();
         r.cir0.modify(regs::CIR0::TC_LOCKDOWN::SET);
         r.gcs.modify(GCS::BILD::SET);
-        r.fdsw.set(r.fdsw.get() | 1 << 7);
+        r.fdsw.modify(regs::FDSW::LOCK::SET);
         let lpc = self.lpc_regs();
         lpc.gen_pmcon_1.modify(GEN_PMCON_1::SMI_LOCK::SET);
         lpc.gen_pmcon_lock
@@ -628,35 +775,23 @@ fn validate(config: &IntelBd82x6xConfig) -> Result<(), ServiceError> {
         || config.gpiobase & 0x7f != 0
         || config.smbus_base == 0
         || config.smbus_base & 0x1f != 0
-        || config.power_on_after_fail > 2
-        || config.sata.is_some_and(|sata| {
-            sata.ports & !0x3f != 0
-                || sata.hotplug_ports & !sata.ports != 0
-                || sata.interface_speed > 3
-        })
+        || config
+            .sata
+            .is_some_and(|sata| sata.ports & !0x3f != 0 || sata.hotplug_ports & !sata.ports != 0)
         || (config.sata.is_some() && !config.enabled(PchFunction::Sata1))
         || config
             .usb_ports
             .iter()
             .any(|port| port.oc_pin.is_some_and(|pin| pin > 7))
-        || config.pcie_aspm.iter().any(|aspm| *aspm > 3)
         || config.dram_reset_gate_gpio.is_some_and(|gpio| gpio > 75)
         || (config.me_state.is_some() && !config.enabled(PchFunction::Mei1))
         || config
             .ehci_debug_controller
             .is_some_and(|controller| !config.enabled(controller.into()))
-        || config
-            .disabled
-            .as_slice()
-            .iter()
-            .any(|function| matches!(function, PchFunction::PcieRootPort(port) if *port > 7))
-        || config
-            .pcie_hotplug
-            .iter()
-            .enumerate()
-            .any(|(port, hotplug)| {
-                *hotplug && !config.enabled(PchFunction::PcieRootPort(port as u8))
-            })
+        || RootPort::ALL.iter().any(|&port| {
+            config.pcie_ports[port.index()].hotplug
+                && !config.enabled(PchFunction::PcieRootPort(port))
+        })
     {
         return Err(ServiceError::InvalidParam);
     }
@@ -713,11 +848,7 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
             smbus: None,
             s3_enabled: false,
             resume: false,
-            pcie_enabled: core::array::from_fn(|port| {
-                config.enabled(PchFunction::PcieRootPort(port as u8))
-            }),
-            pcie_hotplug: config.pcie_hotplug,
-            pcie_function: core::array::from_fn(|port| Some(port as u8)),
+            pcie_ports: PortMapping::identity(config),
         })
     }
 
@@ -739,7 +870,7 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         self.early_pch_init();
         self.rcba().gcs.modify(GCS::PCI_POST::CLEAR);
         self.set_spi_speed();
-        self.rcba().rc.set(1 << 2);
+        self.rcba().rc.write(regs::RC::UPPER_RAM_ENABLE::SET);
         self.early_usb_init();
         Ok(())
     }
@@ -780,7 +911,7 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
     }
 
     fn root_port_function(&self, port: u8) -> Option<u8> {
-        *self.pcie_function.get(usize::from(port))?
+        self.pcie_ports.function(RootPort::from_index(port)?)
     }
 
     fn training_identity(&self) -> Option<[u8; 5]> {
@@ -832,8 +963,9 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         let pmcon3 = &self.lpc_regs().gen_pmcon_3;
         pmcon3.modify(regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
         self.configure_default_intmap();
-        let fd = &self.rcba().fd;
-        fd.set(fd.get() | 1 << 0 | 1 << 26);
+        self.rcba()
+            .fd
+            .modify(regs::FD::ALWAYS0::SET + regs::FD::ALWAYS26::SET);
         Ok(())
     }
 
@@ -895,8 +1027,21 @@ mod tests {
         };
         assert!(IntelBd82x6x::new_from_config(&BAD_OC).is_err());
         static HOTPLUG_ON_DISABLED: IntelBd82x6xConfig = IntelBd82x6xConfig {
-            pcie_hotplug: [false, false, true, false, false, false, false, false],
-            disabled: ConstVec::new(PchFunction::Xhci).push(PchFunction::PcieRootPort(2)),
+            pcie_ports: [
+                PciePortPolicy::DEFAULT,
+                PciePortPolicy::DEFAULT,
+                PciePortPolicy {
+                    hotplug: true,
+                    ..PciePortPolicy::DEFAULT
+                },
+                PciePortPolicy::DEFAULT,
+                PciePortPolicy::DEFAULT,
+                PciePortPolicy::DEFAULT,
+                PciePortPolicy::DEFAULT,
+                PciePortPolicy::DEFAULT,
+            ],
+            disabled: ConstVec::new(PchFunction::Xhci)
+                .push(PchFunction::PcieRootPort(RootPort::Rp2)),
             ..IntelBd82x6xConfig::new()
         };
         assert!(IntelBd82x6x::new_from_config(&HOTPLUG_ON_DISABLED).is_err());
@@ -937,7 +1082,7 @@ mod tests {
     fn smm_receives_the_users_power_on_after_failure_policy() {
         use crate::southbridge::smi::SmiControl;
         static CONFIG: IntelBd82x6xConfig = IntelBd82x6xConfig {
-            power_on_after_fail: 0,
+            power_on_after_fail: PowerAfterG3::Off,
             dram_reset_gate_gpio: Some(10),
             ..IntelBd82x6xConfig::new()
         };

@@ -12,8 +12,8 @@ use fstart_platform_intel::facts::PciSubsystemId;
 use fstart_platform_intel::igd::{IgdDisplayPolicy, VbtSource};
 use fstart_platform_intel::sandybridge::{
     EhciController, GpiRoute, LpcGenericIoDecode, Model206axConfig, PanelPort, PchFunction,
-    SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform, SandybridgeDevices, SandybridgeIgdConfig,
-    SataConfig, UsbPort, XhciPorts,
+    PowerAfterG3, RootPort, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform,
+    SandybridgeDevices, SandybridgeIgdConfig, SataConfig, SataSpeed, UsbPort, XhciPorts,
 };
 
 /// The stock 12 MiB layout (coreboot `vboot-ro.fmd` / `vboot-rwab.fmd`):
@@ -148,7 +148,7 @@ pub static X131E_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig
     ])
     // Ports 0 (2.5") and 1 (mSATA) at up to 6 Gb/s; cmos.default sata_mode=AHCI.
     .sata(SataConfig {
-        interface_speed: 3,
+        interface_speed: Some(SataSpeed::Gen3),
         ..SataConfig::ahci(0x03)
     })
     .xhci_ports(XhciPorts {
@@ -161,10 +161,10 @@ pub static X131E_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig
         PchFunction::Ider,
         PchFunction::Kt,
         PchFunction::Gbe,
-        PchFunction::PcieRootPort(3),
-        PchFunction::PcieRootPort(4),
-        PchFunction::PcieRootPort(6),
-        PchFunction::PcieRootPort(7),
+        PchFunction::PcieRootPort(RootPort::Rp3),
+        PchFunction::PcieRootPort(RootPort::Rp4),
+        PchFunction::PcieRootPort(RootPort::Rp6),
+        PchFunction::PcieRootPort(RootPort::Rp7),
         PchFunction::PciBridge,
         PchFunction::Sata2,
         PchFunction::Thermal,
@@ -174,7 +174,7 @@ pub static X131E_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig
     .usb_ports(X131E_USB_PORTS)
     .serirq_continuous()
     // cmos.default: power_on_after_fail=Disable, nmi=Enable.
-    .power_on_after_fail(0)
+    .power_on_after_fail(PowerAfterG3::Off)
     .nmi(true)
     // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).
     .ehci_debug_controller(EhciController::Ehci2)

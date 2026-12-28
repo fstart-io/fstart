@@ -221,13 +221,13 @@ impl crate::namespace::SouthbridgeAcpi for IntelBd82x6x {
                     &alloc::format!("RP0{}", func + 1),
                     devfn,
                     func + 1,
-                    self.pcie_hotplug[usize::from(func)],
+                    self.pcie_ports.is_hotplug_function(func),
                 ));
             }
         }
         body.extend(fragments::ehci_rmh_node("EHC1", dev::EHCI1, 8));
         body.extend(fragments::ehci_rmh_node("EHC2", dev::EHCI2, 6));
-        if self.pch_type_or_cpt() == PCH_TYPE_PPT {
+        if self.pch_type_or_cpt() == PchType::PantherPoint {
             let xhci_adr = adr(dev::XHCI);
             body.extend(Vec::<u8>::from(acpi_dsl! {
                 Device("XHC_") {
@@ -272,7 +272,10 @@ impl crate::namespace::SouthbridgeAcpi for IntelBd82x6x {
             .expect("LPCB AML"),
         );
         aml.extend(fstart_acpi::aml_linker::scope_vec(pci_root.as_str(), &body).expect("PCH AML"));
-        aml.extend(fragments::pcie_hotplug_aml(&self.pcie_hotplug, pci_root));
+        aml.extend(fragments::pcie_hotplug_aml(
+            self.pcie_ports.hotplug_by_function(),
+            pci_root,
+        ));
         aml
     }
 
@@ -283,11 +286,11 @@ impl crate::namespace::SouthbridgeAcpi for IntelBd82x6x {
 
 impl IntelBd82x6x {
     /// The PCH type, assuming Cougar Point off target.
-    fn pch_type_or_cpt(&self) -> u8 {
+    fn pch_type_or_cpt(&self) -> PchType {
         if cfg!(target_os = "none") {
-            self.pch_type()
+            self.pch_type().unwrap_or(PchType::CougarPoint)
         } else {
-            PCH_TYPE_CPT
+            PchType::CougarPoint
         }
     }
 }

@@ -8,7 +8,8 @@
 
 pub use fstart_driver_intel::bd82x6x::{
     EhciController, GpiRoute, GpioPin, HdaConfig, HdaVerbTable, IntelBd82x6xConfig,
-    LpcGenericIoDecode, MeState, PchFunction, SataConfig, UsbPort,
+    LpcGenericIoDecode, MeState, PchFunction, PcieAspm, PciePortPolicy, PowerAfterG3, RootPort,
+    SataConfig, SataSpeed, UsbPort,
 };
 pub use fstart_driver_intel::sandybridge::{
     CpuCstate, IntelSandybridgeConfig, Model206axConfig, PanelPort, PsiState, SandybridgeDevices,
@@ -117,19 +118,17 @@ impl SandybridgeBd82x6xConfig {
     }
 
     /// The slot or onboard device the board attaches to PCIe root port
-    /// `index` (00:1c.`index`).
+    /// `port`.
     #[must_use]
     pub const fn pcie_attached(
         mut self,
-        index: usize,
+        port: RootPort,
         attached: &'static fstart_core::smbios::Attached<'static>,
     ) -> Self {
-        if index >= self.pcie_attached.len() {
-            panic!("PCH PCIe port index out of range");
-        }
+        let index = port.index();
         self.pcie_attached[index] = Some(attached);
         // A soldered-down device has no slot number or power limit.
-        self.southbridge.pcie_onboard[index] =
+        self.southbridge.pcie_ports[index].onboard =
             matches!(attached, fstart_core::smbios::Attached::Onboard(_));
         self
     }
@@ -184,11 +183,8 @@ impl SandybridgeBd82x6xConfig {
 
     #[must_use]
     pub const fn sata(mut self, sata: SataConfig) -> Self {
-        if sata.ports & !0x3f != 0
-            || sata.hotplug_ports & !sata.ports != 0
-            || sata.interface_speed > 3
-        {
-            panic!("SATA has ports 0..5, hot-plug on enabled ports and speeds 0..3");
+        if sata.ports & !0x3f != 0 || sata.hotplug_ports & !sata.ports != 0 {
+            panic!("SATA has ports 0..5 and hot-plug only on enabled ports");
         }
         self.southbridge.sata = Some(sata);
         self
@@ -240,11 +236,8 @@ impl SandybridgeBd82x6xConfig {
 
     /// coreboot `pcie_hotplug_map`.
     #[must_use]
-    pub const fn pcie_hotplug(mut self, port: usize) -> Self {
-        if port >= 8 {
-            panic!("the PCH has root ports 0..7");
-        }
-        self.southbridge.pcie_hotplug[port] = true;
+    pub const fn pcie_hotplug(mut self, port: RootPort) -> Self {
+        self.southbridge.pcie_ports[port.index()].hotplug = true;
         self
     }
 
@@ -260,11 +253,6 @@ impl SandybridgeBd82x6xConfig {
     pub const fn disable<const N: usize>(mut self, functions: [PchFunction; N]) -> Self {
         let mut index = 0;
         while index < N {
-            if let PchFunction::PcieRootPort(port) = functions[index]
-                && port > 7
-            {
-                panic!("the PCH has root ports 0..7");
-            }
             self.southbridge.disabled = self.southbridge.disabled.push(functions[index]);
             index += 1;
         }
@@ -292,12 +280,9 @@ impl SandybridgeBd82x6xConfig {
         self
     }
 
-    /// After G3: 0 = stay off, 1 = power on, 2 = previous state.
+    /// Power state after AC power loss (G3).
     #[must_use]
-    pub const fn power_on_after_fail(mut self, state: u8) -> Self {
-        if state > 2 {
-            panic!("power_on_after_fail is off/on/keep");
-        }
+    pub const fn power_on_after_fail(mut self, state: PowerAfterG3) -> Self {
         self.southbridge.power_on_after_fail = state;
         self
     }
@@ -351,7 +336,7 @@ impl SandybridgeBd82x6xConfig {
         let mut northbridge = self.northbridge;
         northbridge.rcba = self.southbridge.rcba;
         northbridge.pmbase = self.southbridge.pmbase;
-        northbridge.hda_enabled = !const_contains(&self.southbridge, PchFunction::Hda);
+        northbridge.hda_enabled = self.southbridge.enabled(PchFunction::Hda);
         let mut southbridge = self.southbridge;
         southbridge.me_state_guard = Some(fstart_driver_intel::bd82x6x::MeStateGuard::new(
             crate::facts::OPTION_WINDOW,
@@ -364,19 +349,6 @@ impl SandybridgeBd82x6xConfig {
             pci_subsystem_ids: self.pci_subsystem_ids,
         }
     }
-}
-
-/// Whether the board disabled `function`, in const context.
-const fn const_contains(config: &IntelBd82x6xConfig, function: PchFunction) -> bool {
-    let mut index = 0;
-    while index < config.disabled.len() {
-        let disabled = config.disabled.get(index);
-        if disabled.devfn() == function.devfn() {
-            return true;
-        }
-        index += 1;
-    }
-    false
 }
 
 impl Default for SandybridgeBd82x6xConfig {

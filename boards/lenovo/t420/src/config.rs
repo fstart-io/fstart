@@ -13,8 +13,8 @@ use fstart_platform_intel::facts::PciSubsystemId;
 use fstart_platform_intel::igd::{IgdDisplayPolicy, VbtSource};
 use fstart_platform_intel::sandybridge::{
     EhciController, GpiRoute, LpcGenericIoDecode, Model206axConfig, PanelPort, PchFunction,
-    PsiState, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform, SandybridgeDevices,
-    SandybridgeIgdConfig, SataConfig, UsbPort, Vr12Phases,
+    PowerAfterG3, PsiState, RootPort, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform,
+    SandybridgeDevices, SandybridgeIgdConfig, SataConfig, SataSpeed, UsbPort, Vr12Phases,
 };
 
 /// The stock 8 MiB layout: descriptor, GbE, ME, then the 3 MiB BIOS region.
@@ -163,7 +163,7 @@ pub static T420_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig:
     ])
     // HDD bay (0), ODD bay (1), mSATA (2), eSATA (3), dock (4) at up to 6 Gb/s.
     .sata(SataConfig {
-        interface_speed: 3,
+        interface_speed: Some(SataSpeed::Gen3),
         ..SataConfig::ahci(0x1f)
     })
     // RP2 WLAN, RP4 ExpressCard (hot-plug), RP5 Ricoh RCE822.
@@ -172,24 +172,24 @@ pub static T420_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig:
         PchFunction::Mei2,
         PchFunction::Ider,
         PchFunction::Kt,
-        PchFunction::PcieRootPort(0),
-        PchFunction::PcieRootPort(2),
-        PchFunction::PcieRootPort(5),
-        PchFunction::PcieRootPort(6),
-        PchFunction::PcieRootPort(7),
+        PchFunction::PcieRootPort(RootPort::Rp0),
+        PchFunction::PcieRootPort(RootPort::Rp2),
+        PchFunction::PcieRootPort(RootPort::Rp5),
+        PchFunction::PcieRootPort(RootPort::Rp6),
+        PchFunction::PcieRootPort(RootPort::Rp7),
         PchFunction::PciBridge,
         PchFunction::Sata2,
     ])
-    .pcie_hotplug(3)
-    .pcie_attached(3, &EXPRESSCARD)
-    .pcie_attached(4, &CARD_READER)
+    .pcie_hotplug(RootPort::Rp3)
+    .pcie_attached(RootPort::Rp3, &EXPRESSCARD)
+    .pcie_attached(RootPort::Rp4, &CARD_READER)
     .pcie_port_coalesce()
     .spi_vscc(0x2005, 0x2005)
     .usb_ports(T420_USB_PORTS)
     .serirq_continuous()
     .dram_reset_gate_gpio(DRAM_RESET_GATE_GPIO)
     // cmos.default: power_on_after_fail=Disable, nmi=Enable.
-    .power_on_after_fail(0)
+    .power_on_after_fail(PowerAfterG3::Off)
     .nmi(true)
     // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).
     .ehci_debug_controller(EhciController::Ehci2)

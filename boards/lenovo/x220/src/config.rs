@@ -13,8 +13,8 @@ use fstart_platform_intel::facts::PciSubsystemId;
 use fstart_platform_intel::igd::{IgdDisplayPolicy, VbtSource};
 use fstart_platform_intel::sandybridge::{
     EhciController, GpiRoute, LpcGenericIoDecode, Model206axConfig, PanelPort, PchFunction,
-    PsiState, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform, SandybridgeDevices,
-    SandybridgeIgdConfig, SataConfig, UsbPort, Vr12Phases,
+    PowerAfterG3, PsiState, RootPort, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform,
+    SandybridgeDevices, SandybridgeIgdConfig, SataConfig, SataSpeed, UsbPort, Vr12Phases,
 };
 
 /// The stock 8 MiB layout (coreboot `vboot-ro.fmd`): descriptor, GbE, ME,
@@ -210,9 +210,9 @@ pub static X220_PLATFORM: SandybridgeBd82x6xPlatform = {
         // X220/X220i: HDD bay, dock and mSATA (0x07). X1: HDD bay, mSATA,
         // eSATAp (0x1d from variants/x1/overridetree.cb). Both 6 Gb/s AHCI.
         .sata(SataConfig {
-            port0_gen3_tx: if IS_X1 { 0 } else { 0x00aa_0a7f },
-            port1_gen3_tx: if IS_X1 { 0 } else { 0x00aa_0a7f },
-            interface_speed: 3,
+            port0_gen3_tx: if IS_X1 { None } else { Some(0x00aa_0a7f) },
+            port1_gen3_tx: if IS_X1 { None } else { Some(0x00aa_0a7f) },
+            interface_speed: Some(SataSpeed::Gen3),
             ..SataConfig::ahci(if IS_X1 { 0x1d } else { 0x07 })
         });
     let config = if IS_X1 {
@@ -222,11 +222,11 @@ pub static X220_PLATFORM: SandybridgeBd82x6xPlatform = {
             PchFunction::Mei2,
             PchFunction::Ider,
             PchFunction::Kt,
-            PchFunction::PcieRootPort(0),
-            PchFunction::PcieRootPort(2),
-            PchFunction::PcieRootPort(3),
-            PchFunction::PcieRootPort(5),
-            PchFunction::PcieRootPort(7),
+            PchFunction::PcieRootPort(RootPort::Rp0),
+            PchFunction::PcieRootPort(RootPort::Rp2),
+            PchFunction::PcieRootPort(RootPort::Rp3),
+            PchFunction::PcieRootPort(RootPort::Rp5),
+            PchFunction::PcieRootPort(RootPort::Rp7),
             PchFunction::PciBridge,
             PchFunction::Sata2,
         ])
@@ -238,26 +238,26 @@ pub static X220_PLATFORM: SandybridgeBd82x6xPlatform = {
                 PchFunction::Mei2,
                 PchFunction::Ider,
                 PchFunction::Kt,
-                PchFunction::PcieRootPort(0),
-                PchFunction::PcieRootPort(2),
-                PchFunction::PcieRootPort(5),
-                PchFunction::PcieRootPort(7),
+                PchFunction::PcieRootPort(RootPort::Rp0),
+                PchFunction::PcieRootPort(RootPort::Rp2),
+                PchFunction::PcieRootPort(RootPort::Rp5),
+                PchFunction::PcieRootPort(RootPort::Rp7),
                 PchFunction::PciBridge,
                 PchFunction::Sata2,
             ])
-            .pcie_hotplug(3)
-            .pcie_attached(3, &EXPRESSCARD)
+            .pcie_hotplug(RootPort::Rp3)
+            .pcie_attached(RootPort::Rp3, &EXPRESSCARD)
     };
     config
-        .pcie_attached(1, &WIFI_SLOT)
-        .pcie_attached(4, &CARD_READER)
+        .pcie_attached(RootPort::Rp1, &WIFI_SLOT)
+        .pcie_attached(RootPort::Rp4, &CARD_READER)
         .pcie_port_coalesce()
         .spi_vscc(0x2005, 0x2005)
         .usb_ports(if IS_X1 { X1_USB_PORTS } else { X220_USB_PORTS })
         .serirq_continuous()
         .dram_reset_gate_gpio(DRAM_RESET_GATE_GPIO)
         // cmos.default: power_on_after_fail=Disable, nmi=Enable.
-        .power_on_after_fail(0)
+        .power_on_after_fail(PowerAfterG3::Off)
         .nmi(true)
         .docking_supported()
         // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).

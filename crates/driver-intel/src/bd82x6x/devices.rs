@@ -1,15 +1,17 @@
 //! PCH function enable/hide and the per-device ramstage init (coreboot
 //! `pch.c`, `pcie.c`, `sata.c`, `usb_ehci.c`, `usb_xhci.c`, `azalia.c`).
 
-use super::regs::FD;
+use super::regs::{EHCI_HCSPARAMS, FD, SIR_54, SIR_68, SIR_78, VCTL};
 use super::*;
+use crate::southbridge::ahci;
 use crate::southbridge::hda::{CodecMask, HdaController};
 use fstart_arch::x86::Udelay;
+use fstart_core::mmio::{BarReg, MmioWindow};
 
 use fstart_pci::{
     PCI_CAP_ID_PCIE, PCI_CMD_BUS_MASTER as CMD_MASTER, PCI_CMD_IO as CMD_IO,
     PCI_CMD_MEMORY as CMD_MEMORY, PCI_COMMAND, PCI_EXP_FLAGS, PCI_EXP_LNKCAP, PCI_EXP_LNKCTL,
-    PCI_EXP_SLTCAP, PCI_EXP_SLTSTA,
+    PCI_EXP_SLTCAP, PCI_EXP_SLTSTA, PCI_INTERRUPT_LINE, PCI_INTERRUPT_PIN,
 };
 
 /// SERR# enable.
@@ -17,22 +19,44 @@ const CMD_SERR: u16 = 1 << 8;
 const PCI_EXP_FLAGS_SLOT: u16 = 1 << 8;
 const PCI_EXP_LNKCTL_LD: u32 = 1 << 4;
 const PCI_EXP_SLTSTA_PDS: u16 = 1 << 6;
-/// RPFN fields of root port `port`.
-const fn rpfn_hide(port: u8) -> u32 {
-    1 << (port * 4 + 3)
-}
-const fn rpfn_mask(port: u8) -> u32 {
-    7 << (port * 4)
-}
-const fn rpfn_get(rpfn: u32, port: u8) -> u32 {
-    (rpfn >> (port * 4)) & 7
-}
-/// The function number RPFN gives each enabled physical root port.
-fn port_functions(rpfn: u32, enabled: &[bool; 8]) -> [Option<u8>; 8] {
-    core::array::from_fn(|port| enabled[port].then(|| rpfn_get(rpfn, port as u8) as u8))
-}
-const fn rpfn_set(port: u8, func: u32) -> u32 {
-    (func & 7) << (port * 4)
+const EHCI_HCSPARAMS_REG: BarReg<u32, EHCI_HCSPARAMS::Register> = BarReg::new(0x04);
+
+/// Root Port Function Number and Hide register (`RCBA + 0x0404`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rpfn(u32);
+
+impl Rpfn {
+    const fn is_hidden(self, port: RootPort) -> bool {
+        (self.0 & (1 << (port.number() * 4 + 3))) != 0
+    }
+
+    const fn function(self, port: RootPort) -> u8 {
+        ((self.0 >> (port.number() * 4)) & 7) as u8
+    }
+
+    fn hide(&mut self, port: RootPort) {
+        self.0 |= 1 << (port.number() * 4 + 3);
+    }
+
+    fn set_function(&mut self, port: RootPort, func: u8) {
+        let shift = port.number() * 4;
+        self.0 = (self.0 & !(7 << shift)) | (u32::from(func & 7) << shift);
+    }
+
+    fn swap_functions(&mut self, a: RootPort, b: RootPort) {
+        let func_a = self.function(a);
+        let func_b = self.function(b);
+        self.set_function(a, func_b);
+        self.set_function(b, func_a);
+    }
+
+    fn port_functions(self, enabled: &[bool; 8]) -> [Option<u8>; 8] {
+        core::array::from_fn(|i| enabled[i].then(|| self.function(RootPort::ALL[i])))
+    }
+
+    const fn raw(self) -> u32 {
+        self.0
+    }
 }
 
 impl IntelBd82x6x {
@@ -40,14 +64,19 @@ impl IntelBd82x6x {
     fn hide(&self, dev: u8, func: u8) {
         let r = self.rcba();
         match (dev, func) {
-            (0x14, 0) if self.pch_type() == PCH_TYPE_PPT => r.fd.modify(FD::XHCI::SET),
+            (0x14, 0) if self.pch_type() == Some(PchType::PantherPoint) => {
+                r.fd.modify(FD::XHCI::SET)
+            }
             (0x16, 0) => r.fd2.modify(FD2::MEI1::SET),
             (0x16, 1) => r.fd2.modify(FD2::MEI2::SET),
             (0x16, 2) => r.fd2.modify(FD2::IDER::SET),
             (0x16, 3) => r.fd2.modify(FD2::KT::SET),
             (0x1a, 0) => r.fd.modify(FD::EHCI2::SET),
             (0x1b, 0) => r.fd.modify(FD::HDA::SET),
-            (0x1c, port) => r.fd.set(r.fd.get() | 1 << (16 + u32::from(port))),
+            (0x1c, port) => {
+                let mask = r.fd.read(FD::PCIE) | (1 << u32::from(port));
+                r.fd.modify(FD::PCIE.val(mask));
+            }
             (0x1d, 0) => r.fd.modify(FD::EHCI1::SET),
             (0x1e, 0) => r.fd.modify(FD::P2P::SET),
             (0x1f, 2) => r.fd.modify(FD::SATA1::SET),
@@ -72,34 +101,43 @@ impl IntelBd82x6x {
         }
     }
 
+    fn enable_pch_function(&self, function: PchFunction) {
+        let (dev, func) = fstart_pci::devfn_parts(function.devfn());
+        self.enable_function(dev, func, self.config.enabled(function));
+    }
+
     /// coreboot `check_device_present`: in-band presence through the slot
-    /// status; empty fixed ports are parked and disabled.
-    fn pcie_check_present(&mut self, port: u8) {
-        let pci = EcamDevice::new(0, 0x1c, port);
+    /// status; empty fixed ports are parked and disabled. Returns whether
+    /// `port` remains enabled.
+    fn pcie_check_present(&self, port: RootPort, initially_enabled: bool) -> bool {
+        let pci = EcamDevice::new(0, 0x1c, port.number());
         let Some(cap) = pci.find_capability(PCI_CAP_ID_PCIE) else {
-            return;
+            return initially_enabled;
         };
         pci.or16(cap + PCI_EXP_FLAGS, PCI_EXP_FLAGS_SLOT);
-        let hotplug = self.config.pcie_hotplug[usize::from(port)];
+        let hotplug = self.config.pcie_ports[port.index()].hotplug;
         let present = pci.read16(cap + PCI_EXP_SLTSTA) & PCI_EXP_SLTSTA_PDS != 0;
         fstart_log::debug!(
             "bd82x6x: RP{} {} downstream device",
-            port + 1,
+            port.number() + 1,
             if present { "found a" } else { "no" }
         );
-        let enabled = &mut self.pcie_enabled[usize::from(port)];
         if !present && !hotplug {
             pci.or32(0x338, 1 << 26);
             fstart_arch::x86::wait_us(50_000, || pci.read32(0x328) & (0x1f << 23) == 0);
-            *enabled = false;
-        } else if present && !hotplug && !*enabled {
-            pci.or32(cap + PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_LD);
+            false
+        } else {
+            if present && !hotplug && !initially_enabled {
+                pci.or32(cap + PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_LD);
+            }
+            initially_enabled
         }
     }
 
-    /// coreboot `pch_pcie_pm_early`.
-    fn pcie_pm_early(&self, port: u8, slot_number: &mut u32) {
-        let pci = EcamDevice::new(0, 0x1c, port);
+    /// coreboot `pch_pcie_pm_early`. Returns `true` if `slot_number` was
+    /// assigned to an external slot.
+    fn pcie_pm_early(&self, port: RootPort, slot_number: u32) -> bool {
+        let pci = EcamDevice::new(0, 0x1c, port.number());
         let rpc = self.rcba().rpc.get();
         let width = |config: u32| match config & 3 {
             3 => 4,
@@ -109,9 +147,9 @@ impl IntelBd82x6x {
         let (p0, p4) = (width(rpc), width(rpc >> 2));
         let mut power_limit = 10u32;
         let mut e1 = pci.read8(0xe1);
-        match port {
+        match port.number() {
             0 | 4 => {
-                let lanes = if port == 0 { p0 } else { p4 };
+                let lanes = if port == RootPort::Rp0 { p0 } else { p4 };
                 power_limit = match lanes {
                     4 => 40,
                     2 => 20,
@@ -130,7 +168,7 @@ impl IntelBd82x6x {
         // Native PME: no PME# SCI.
         pci.modify32(0xd8, !(1 << 17 | 1 << 31), 1 << 16 | 1 << 15);
         let Some(cap) = pci.find_capability(PCI_CAP_ID_PCIE) else {
-            return;
+            return false;
         };
         let l1_exit = if self.rcba().cir9.get() & 1 << 16 != 0 {
             4
@@ -138,46 +176,51 @@ impl IntelBd82x6x {
             2
         };
         pci.modify32(cap + PCI_EXP_LNKCAP, !(7 << 15), l1_exit << 15);
-        let hotplug = self.config.pcie_hotplug[usize::from(port)];
+        let policy = self.config.pcie_ports[port.index()];
         let mut sltcap = pci.read32(cap + PCI_EXP_SLTCAP);
         // HPS | HPC.
-        if hotplug {
+        if policy.hotplug {
             sltcap |= 1 << 5 | 1 << 6;
         } else {
             sltcap &= !(1 << 5 | 1 << 6);
         }
         // Slot power scale/limit and physical slot number.
         sltcap &= !(3 << 15 | 0xff << 7 | 0x1fff << 19);
-        if !self.config.pcie_onboard[usize::from(port)] {
-            sltcap |= power_limit << 7 | *slot_number << 19;
-            *slot_number += 1;
+        let slot_assigned = !policy.onboard;
+        if slot_assigned {
+            sltcap |= power_limit << 7 | slot_number << 19;
         }
         pci.write32(cap + PCI_EXP_SLTCAP, sltcap);
+        slot_assigned
     }
 
     /// coreboot `pch_pcie_enable` over all root ports (devicetree order):
     /// presence, power saving for disabled sets, coalescing and RPFN.
     fn enable_root_ports(&mut self) {
         let ports = self.root_ports();
-        let mut rpfn = self.rcba().rpfn.get();
+        let mut rpfn = Rpfn(self.rcba().rpfn.get());
         let mut coalesce = self.config.pcie_port_coalesce;
-        let mut slot_number = 1;
-        for port in 0..8u8 {
-            let pci = EcamDevice::new(0, 0x1c, port);
-            if port >= ports || !pci.is_present() {
-                self.pcie_enabled[usize::from(port)] = false;
+        let mut slot_number = 1u32;
+        let mut enabled_map: [bool; 8] = core::array::from_fn(|i| {
+            self.config
+                .enabled(PchFunction::PcieRootPort(RootPort::ALL[i]))
+        });
+        for port in RootPort::ALL {
+            let pci = EcamDevice::new(0, 0x1c, port.number());
+            if port.number() >= ports || !pci.is_present() {
+                enabled_map[port.index()] = false;
                 continue;
             }
-            self.pcie_check_present(port);
-            let enabled = self.pcie_enabled[usize::from(port)];
-            if port == 0 && !enabled {
+            let enabled = self.pcie_check_present(port, enabled_map[port.index()]);
+            enabled_map[port.index()] = enabled;
+            if port == RootPort::Rp0 && !enabled {
                 coalesce = true;
             }
             if !enabled {
-                if port == 0 || port == 4 {
-                    let set = usize::from(port)..usize::from(port) + 4;
-                    if self.silicon_supported(PCH_TYPE_CPT, PCH_STEP_B1)
-                        && !self.pcie_enabled[set].iter().any(|on| *on)
+                if matches!(port, RootPort::Rp0 | RootPort::Rp4) {
+                    let set = port.index()..port.index() + 4;
+                    if self.silicon_supported(PchType::CougarPoint, PCH_STEP_B1)
+                        && !enabled_map[set].iter().any(|on| *on)
                     {
                         pci.or8(0xe2, 1);
                     }
@@ -185,17 +228,25 @@ impl IntelBd82x6x {
                     pci.write8(0xe1, 0x3c);
                 }
                 pci.and16(PCI_COMMAND, !(CMD_MASTER | CMD_MEMORY | CMD_IO));
-                rpfn |= rpfn_hide(port);
-                self.hide(0x1c, port);
+                rpfn.hide(port);
+                self.hide(0x1c, port.number());
             } else {
                 // coreboot `pch_pcie_pm_early` runs from the port's enable.
-                self.pcie_pm_early(port, &mut slot_number);
-                if coalesce && let Some(lower) = (0..port).find(|fn_| rpfn & rpfn_hide(*fn_) != 0) {
-                    fstart_log::debug!("bd82x6x: remap PCIe function {} to {}", port, lower);
-                    let old = rpfn;
-                    rpfn &= !(rpfn_mask(port) | rpfn_mask(lower));
-                    rpfn |= rpfn_set(port, rpfn_get(old, lower));
-                    rpfn |= rpfn_set(lower, rpfn_get(old, port));
+                if self.pcie_pm_early(port, slot_number) {
+                    slot_number += 1;
+                }
+                if coalesce
+                    && let Some(lower) = RootPort::ALL[..port.index()]
+                        .iter()
+                        .copied()
+                        .find(|&candidate| rpfn.is_hidden(candidate))
+                {
+                    fstart_log::debug!(
+                        "bd82x6x: remap PCIe function {} to {}",
+                        port.number(),
+                        lower.number()
+                    );
+                    rpfn.swap_functions(port, lower);
                 }
                 pci.or16(PCI_COMMAND, CMD_SERR);
             }
@@ -203,17 +254,21 @@ impl IntelBd82x6x {
         if coalesce {
             fstart_log::info!("bd82x6x: PCIe root port coalescing is enabled");
         }
-        self.rcba().rpfn.set(rpfn);
+        self.rcba().rpfn.set(rpfn.raw());
         // coreboot `pch_pcie_devicetree_update`: what the board says of a
         // physical port now belongs to its function number, so ACPI's
         // `RP01..RP08` and SMBIOS name the enumerated functions.
-        self.pcie_function = port_functions(rpfn, &self.pcie_enabled);
-        self.pcie_hotplug = [false; 8];
-        for (port, function) in self.pcie_function.iter().enumerate() {
+        let functions = rpfn.port_functions(&enabled_map);
+        let mut hotplug_by_function = [false; 8];
+        for (port, function) in functions.iter().enumerate() {
             if let Some(function) = function {
-                self.pcie_hotplug[usize::from(*function)] = self.config.pcie_hotplug[port];
+                hotplug_by_function[usize::from(*function)] = self.config.pcie_ports[port].hotplug;
             }
         }
+        self.pcie_ports = PortMapping {
+            functions,
+            hotplug_by_function,
+        };
     }
 
     /// coreboot chip `enable_dev` over the PCH functions, before
@@ -224,10 +279,6 @@ impl IntelBd82x6x {
         let r = self.rcba();
         r.dispbdf.set(0x0010);
         r.fd2.modify(FD2::DBDF::SET);
-        let enable = |function: PchFunction| {
-            let (dev, func) = fstart_pci::devfn_parts(function.devfn());
-            self.enable_function(dev, func, self.config.enabled(function));
-        };
         for function in [
             PchFunction::Xhci,
             PchFunction::Mei1,
@@ -238,15 +289,11 @@ impl IntelBd82x6x {
             PchFunction::Ehci2,
             PchFunction::Hda,
         ] {
-            enable(function);
+            self.enable_pch_function(function);
         }
         self.enable_root_ports();
-        let enable = |function: PchFunction| {
-            let (dev, func) = fstart_pci::devfn_parts(function.devfn());
-            self.enable_function(dev, func, self.config.enabled(function));
-        };
-        enable(PchFunction::Ehci1);
-        enable(PchFunction::PciBridge);
+        self.enable_pch_function(PchFunction::Ehci1);
+        self.enable_pch_function(PchFunction::PciBridge);
         self.enable_function(0x1f, 0, true);
         for function in [
             PchFunction::Sata1,
@@ -254,7 +301,7 @@ impl IntelBd82x6x {
             PchFunction::Sata2,
             PchFunction::Thermal,
         ] {
-            enable(function);
+            self.enable_pch_function(function);
         }
         if let Some(sata) = self.config.sata {
             // sata_enable: port map and AHCI select.
@@ -273,12 +320,14 @@ impl IntelBd82x6x {
 
     /// coreboot PCIe `pci_init` and `pch_pcie_pm_late` per enabled port.
     pub(super) fn pcie_init(&self) {
-        for func in 0..8u8 {
+        let rpfn = Rpfn(self.rcba().rpfn.get());
+        for slot in RootPort::ALL {
+            let func = slot.number();
             let pci = EcamDevice::new(0, 0x1c, func);
             if !pci.is_present() {
                 continue;
             }
-            let hotplug = self.pcie_hotplug[usize::from(func)];
+            let hotplug = self.pcie_ports.is_hotplug_function(func);
             pci.or16(PCI_COMMAND, CMD_MASTER);
             pci.write8(0x0c, 0x10);
             // Bridge control: no parity error response.
@@ -296,16 +345,19 @@ impl IntelBd82x6x {
             pci.modify32(0x33c, 0xff00_0000, 0x0085_4c74);
             pci.or32(0xd4, 1 << 1);
             // The ASPM override follows the port's physical number.
-            let physical = (0..8u8)
-                .find(|port| rpfn_get(self.rcba().rpfn.get(), *port) == u32::from(func))
-                .unwrap_or(func);
-            let mut aspm = u32::from(self.config.pcie_aspm[usize::from(physical)]);
-            if aspm != 0 {
-                pci.or32(0xd4, aspm << 2 | 1 << 4);
-            } else {
-                aspm = pci.read32(0x50) & 3;
-            }
-            if aspm == 3 {
+            let physical = RootPort::ALL
+                .into_iter()
+                .find(|&port| rpfn.function(port) == func)
+                .unwrap_or(slot);
+            let aspm = match self.config.pcie_ports[physical.index()].aspm {
+                Some(override_aspm) => {
+                    let bits = u32::from(override_aspm as u8);
+                    pci.or32(0xd4, bits << 2 | 1 << 4);
+                    bits
+                }
+                None => pci.read32(0x50) & 3,
+            };
+            if aspm == u32::from(PcieAspm::L0sL1 as u8) {
                 pci.or32(0xe8, 1 << 1);
             }
         }
@@ -328,32 +380,26 @@ impl IntelBd82x6x {
             Some(abar) if abar != 0 => ahci_init(abar as usize, sata),
             _ => fstart_log::error!("bd82x6x: SATA ABAR is unassigned"),
         }
-        if sata.port0_gen3_tx != 0 {
-            self.iobp_update(SATA_IOBP_SP0G3IR, 0, sata.port0_gen3_tx);
+        if let Some(tx) = sata.port0_gen3_tx {
+            self.iobp_update(SATA_IOBP_SP0G3IR, 0, tx);
         }
-        if sata.port1_gen3_tx != 0 {
-            self.iobp_update(SATA_IOBP_SP1G3IR, 0, sata.port1_gen3_tx);
+        if let Some(tx) = sata.port1_gen3_tx {
+            self.iobp_update(SATA_IOBP_SP1G3IR, 0, tx);
         }
-        let sir_read = |index: u32| {
-            pci.write32(0xa0, index);
-            pci.read32(0xa4)
-        };
-        let sir_write = |index: u32, value: u32| {
-            pci.write32(0xa0, index);
-            pci.write32(0xa4, value);
-        };
-        sir_write(0x04, 0x0000_1600);
-        sir_write(0x28, 0x0a00_0033);
-        sir_write(0x54, (sir_read(0x54) & 0xff00_0000) | 0x0055_55aa);
-        sir_write(0x64, 0xcccc_8484);
-        sir_write(0x68, (sir_read(0x68) & 0xffff_0000) | 0xcccc);
-        sir_write(0x78, (sir_read(0x78) & 0x0000_ffff) | 0x8888_0000);
-        sir_write(0x84, 0x001c_7000);
-        sir_write(0x88, 0x8833_8822);
-        sir_write(0xa0, 0x001c_7000);
-        sir_write(0xc4, 0x0c0c_0c0c);
-        sir_write(0xc8, 0x0c0c_0c0c);
-        sir_write(0xd4, 0x1000_0000);
+        // SAFETY: `pci` is the present, exclusively owned PCH SATA function.
+        let sir = |idx| unsafe { ahci::sir::<()>(pci, idx) };
+        sir(0x04).set(0x0000_1600);
+        sir(0x28).set(0x0a00_0033);
+        unsafe { ahci::sir::<SIR_54::Register>(pci, 0x54) }.modify(SIR_54::LOW.val(0x0055_55aa));
+        sir(0x64).set(0xcccc_8484);
+        unsafe { ahci::sir::<SIR_68::Register>(pci, 0x68) }.modify(SIR_68::LOW.val(0xcccc));
+        unsafe { ahci::sir::<SIR_78::Register>(pci, 0x78) }.modify(SIR_78::HIGH.val(0x8888));
+        sir(0x84).set(0x001c_7000);
+        sir(0x88).set(0x8833_8822);
+        sir(0xa0).set(0x001c_7000);
+        sir(0xc4).set(0x0c0c_0c0c);
+        sir(0xc8).set(0x0c0c_0c0c);
+        sir(0xd4).set(0x1000_0000);
         self.iobp_update(0xea00_4001, 0x3fff_ffff, 0xc000_0000);
         self.iobp_update(0xea00_408a, 0xffff_fcff, 0x0000_0100);
         pci.modify32(
@@ -386,13 +432,11 @@ impl IntelBd82x6x {
             // With the access-control write enable set in enable_devices:
             // the HCSPARAMS port routing rules.
             if let Some(bar) = pci.memory_bar(0x10).filter(|bar| *bar != 0) {
-                // SAFETY: BAR0 is the EHCI register window enumeration
-                // assigned; HCSPARAMS is the dword at offset 4.
-                let hcsparams = unsafe {
-                    &*((bar as usize + 4) as *const fstart_core::mmio::MmioReadWrite<u32>)
-                };
+                // SAFETY: BAR0 is the EHCI register window enumeration assigned.
+                let ehci = unsafe { MmioWindow::new(bar as usize, 0x20) };
                 // N_CC = 0, N_PORTS = 2 (USBR disabled on both controllers).
-                hcsparams.set((hcsparams.get() & 0xffff_0ff0) | 2);
+                ehci.reg(EHCI_HCSPARAMS_REG)
+                    .modify(EHCI_HCSPARAMS::N_CC.val(0) + EHCI_HCSPARAMS::N_PORTS.val(2));
             }
             pci.and8(0x80, !1);
         }
@@ -411,7 +455,7 @@ impl IntelBd82x6x {
             xhci.modify32(0xd4, !0xf, self.config.xhci_switchable_ports & fuse_mask);
             xhci.modify32(0xdc, !0xf, self.config.superspeed_capable_ports & fuse_mask);
             // Lock OC config via 0x44[31] on B0+, else 0x40[30].
-            let is_b0_plus = self.silicon_supported(PCH_TYPE_PPT, PCH_STEP_B0);
+            let is_b0_plus = self.silicon_supported(PchType::PantherPoint, PCH_STEP_B0);
             if is_b0_plus {
                 xhci.or32(0x44, 1 << 31);
             }
@@ -444,13 +488,13 @@ impl IntelBd82x6x {
         let r = self.rcba();
         let server_ws_cpt = matches!(self.device_id(), 0x1c52 | 0x1c54 | 0x1c56);
         let vc_ctl = if server_ws_cpt {
-            r.cir31.get()
+            r.cir31.extract()
         } else {
-            r.v1ctl.get()
+            r.v1ctl.extract()
         };
-        if vc_ctl & 1 << 31 != 0 {
+        if vc_ctl.is_set(VCTL::ENABLE) {
             let vci_id = if server_ws_cpt { 2 << 24 } else { 1 << 24 };
-            pci.modify32(0x120, 0xf8ff_ff01, vci_id | (vc_ctl & 0xfe));
+            pci.modify32(0x120, 0xf8ff_ff01, vci_id | (vc_ctl.get() & 0xfe));
             if server_ws_cpt {
                 pci.and16(0x78, !(1 << 11));
             } else {
@@ -519,8 +563,8 @@ impl IntelBd82x6x {
                     }
                     continue;
                 }
-                if pci.read8(0x3d) != 0 {
-                    pci.write8(0x3c, 11);
+                if pci.read8(PCI_INTERRUPT_PIN) != 0 {
+                    pci.write8(PCI_INTERRUPT_LINE, 11);
                 }
                 if func == 0 && !pci.is_multifunction() {
                     break;
@@ -546,8 +590,8 @@ fn ahci_init(abar: usize, sata: &SataConfig) {
             + CAP::EMS::CLEAR
             + CAP::PMS::CLEAR,
     );
-    if sata.interface_speed != 0 {
-        cap.modify(CAP::ISS.val(u32::from(sata.interface_speed) & 3));
+    if let Some(speed) = sata.interface_speed {
+        cap.modify(CAP::ISS.val(u32::from(speed as u8)));
     }
     hba.cap.set(cap.get());
     hba.pi.set(u32::from(sata.ports));
@@ -573,11 +617,15 @@ mod tests {
     fn coalesced_ports_are_found_at_their_rpfn_function() {
         // X220: WLAN on port 1, ExpressCard on 3, the card reader on 4;
         // coalescing moved them to functions 0, 1 and 2.
-        let rpfn =
-            rpfn_set(0, 1) | rpfn_set(1, 0) | rpfn_set(2, 3) | rpfn_set(3, 1) | rpfn_set(4, 2);
+        let mut rpfn = Rpfn(0);
+        rpfn.set_function(RootPort::Rp0, 1);
+        rpfn.set_function(RootPort::Rp1, 0);
+        rpfn.set_function(RootPort::Rp2, 3);
+        rpfn.set_function(RootPort::Rp3, 1);
+        rpfn.set_function(RootPort::Rp4, 2);
         let enabled = [false, true, false, true, true, false, false, false];
         assert_eq!(
-            port_functions(rpfn, &enabled),
+            rpfn.port_functions(&enabled),
             [None, Some(0), None, Some(1), Some(2), None, None, None]
         );
     }

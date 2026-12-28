@@ -12,9 +12,9 @@ use fstart_driver_intel::southbridge::{gpio_ich as gpio, hda};
 use fstart_platform_intel::facts::PciSubsystemId;
 use fstart_platform_intel::igd::{IgdDisplayPolicy, VbtSource};
 use fstart_platform_intel::sandybridge::{
-    EhciController, GpiRoute, LpcGenericIoDecode, PanelPort, PchFunction, SandybridgeBd82x6xConfig,
-    SandybridgeBd82x6xPlatform, SandybridgeDevices, SandybridgeIgdConfig, SataConfig, UsbPort,
-    XhciPorts,
+    EhciController, GpiRoute, LpcGenericIoDecode, PanelPort, PchFunction, PowerAfterG3, RootPort,
+    SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform, SandybridgeDevices, SandybridgeIgdConfig,
+    SataConfig, SataSpeed, UsbPort, XhciPorts,
 };
 
 /// 16 MiB IFD layout matching coreboot `Kconfig` (`BOARD_ROMSIZE_KB_16384`,
@@ -209,7 +209,7 @@ const fn common_platform() -> SandybridgeBd82x6xConfig {
         .serirq_continuous()
         .dram_reset_gate_gpio(DRAM_RESET_GATE_GPIO)
         // cmos.default: power_on_after_fail=Disable, nmi=Enable.
-        .power_on_after_fail(0)
+        .power_on_after_fail(PowerAfterG3::Off)
         .nmi(true)
         .docking_supported()
         // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).
@@ -223,7 +223,7 @@ pub static T430S_PLATFORM: SandybridgeBd82x6xPlatform = common_platform()
     .gpio_pins(t430s_gpio_pins())
     // HDD bay (0), ODD bay (1), mSATA (2) and dock (4) at up to 6 Gb/s.
     .sata(SataConfig {
-        interface_speed: 3,
+        interface_speed: Some(SataSpeed::Gen3),
         ..SataConfig::ahci(0x17)
     })
     // RP2 WLAN, RP3 ExpressCard (hot-plug), RP5 Thunderbolt (hot-plug).
@@ -231,17 +231,17 @@ pub static T430S_PLATFORM: SandybridgeBd82x6xPlatform = common_platform()
         PchFunction::Mei2,
         PchFunction::Ider,
         PchFunction::Kt,
-        PchFunction::PcieRootPort(0),
-        PchFunction::PcieRootPort(3),
-        PchFunction::PcieRootPort(5),
-        PchFunction::PcieRootPort(6),
-        PchFunction::PcieRootPort(7),
+        PchFunction::PcieRootPort(RootPort::Rp0),
+        PchFunction::PcieRootPort(RootPort::Rp3),
+        PchFunction::PcieRootPort(RootPort::Rp5),
+        PchFunction::PcieRootPort(RootPort::Rp6),
+        PchFunction::PcieRootPort(RootPort::Rp7),
         PchFunction::PciBridge,
         PchFunction::Sata2,
     ])
-    .pcie_hotplug(2)
-    .pcie_hotplug(4)
-    .pcie_attached(2, &EXPRESSCARD)
+    .pcie_hotplug(RootPort::Rp2)
+    .pcie_hotplug(RootPort::Rp4)
+    .pcie_attached(RootPort::Rp2, &EXPRESSCARD)
     .hda_verb(0x10ec_0269, 0x17aa_21fb, t430s_hda_pins(), T430S_HDA_MISC)
     .build();
 
@@ -253,7 +253,7 @@ pub static T430S_PLATFORM: SandybridgeBd82x6xPlatform = common_platform()
     .gpio_pins(t431s_gpio_pins())
     // HDD bay (0), WWAN M.2 SATA (1) and dock (4) at up to 6 Gb/s.
     .sata(SataConfig {
-        interface_speed: 3,
+        interface_speed: Some(SataSpeed::Gen3),
         ..SataConfig::ahci(0x13)
     })
     // RP1 Ricoh RCE822 card reader, RP2 WLAN; no ExpressCard/Thunderbolt/thermal.
@@ -261,17 +261,17 @@ pub static T430S_PLATFORM: SandybridgeBd82x6xPlatform = common_platform()
         PchFunction::Mei2,
         PchFunction::Ider,
         PchFunction::Kt,
-        PchFunction::PcieRootPort(2),
-        PchFunction::PcieRootPort(3),
-        PchFunction::PcieRootPort(4),
-        PchFunction::PcieRootPort(5),
-        PchFunction::PcieRootPort(6),
-        PchFunction::PcieRootPort(7),
+        PchFunction::PcieRootPort(RootPort::Rp2),
+        PchFunction::PcieRootPort(RootPort::Rp3),
+        PchFunction::PcieRootPort(RootPort::Rp4),
+        PchFunction::PcieRootPort(RootPort::Rp5),
+        PchFunction::PcieRootPort(RootPort::Rp6),
+        PchFunction::PcieRootPort(RootPort::Rp7),
         PchFunction::PciBridge,
         PchFunction::Sata2,
         PchFunction::Thermal,
     ])
-    .pcie_attached(0, &CARD_READER)
+    .pcie_attached(RootPort::Rp0, &CARD_READER)
     .hda_verb(0x10ec_0269, 0x17aa_2208, t431s_hda_pins(), [])
     .build();
 

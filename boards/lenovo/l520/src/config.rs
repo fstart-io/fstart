@@ -12,8 +12,8 @@ use fstart_platform_intel::facts::PciSubsystemId;
 use fstart_platform_intel::igd::{IgdDisplayPolicy, VbtSource};
 use fstart_platform_intel::sandybridge::{
     EhciController, GpiRoute, LpcGenericIoDecode, Model206axConfig, PanelPort, PchFunction,
-    PsiState, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform, SandybridgeDevices,
-    SandybridgeIgdConfig, SataConfig, UsbPort, Vr12Phases,
+    PowerAfterG3, PsiState, RootPort, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform,
+    SandybridgeDevices, SandybridgeIgdConfig, SataConfig, SataSpeed, UsbPort, Vr12Phases,
 };
 
 /// 4 MiB IFD layout (coreboot `Kconfig`: `BOARD_ROMSIZE_KB_4096`, no GbE
@@ -144,7 +144,7 @@ pub static L520_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig:
     ])
     // SATA ports 0, 1, 3, 4, 5 at up to 6 Gb/s; cmos.default sata_mode=AHCI.
     .sata(SataConfig {
-        interface_speed: 3,
+        interface_speed: Some(SataSpeed::Gen3),
         ..SataConfig::ahci(0x3b)
     })
     // Cougar Point has no xHCI; devicetree disables MEI2, IDER, KT, GbE,
@@ -155,23 +155,23 @@ pub static L520_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig:
         PchFunction::Ider,
         PchFunction::Kt,
         PchFunction::Gbe,
-        PchFunction::PcieRootPort(6),
-        PchFunction::PcieRootPort(7),
+        PchFunction::PcieRootPort(RootPort::Rp6),
+        PchFunction::PcieRootPort(RootPort::Rp7),
         PchFunction::PciBridge,
         PchFunction::Sata2,
         PchFunction::Thermal,
     ])
     // devicetree `pcie_hotplug_map = { 0, 0, 1, 1, 1, 0, 0, 0 }`.
-    .pcie_hotplug(2)
-    .pcie_hotplug(3)
-    .pcie_hotplug(4)
+    .pcie_hotplug(RootPort::Rp2)
+    .pcie_hotplug(RootPort::Rp3)
+    .pcie_hotplug(RootPort::Rp4)
     .pcie_port_coalesce()
     .spi_vscc(0, 0x2005)
     .usb_ports([UsbPort::new(0, None); 14])
     .serirq_continuous()
     .dram_reset_gate_gpio(DRAM_RESET_GATE_GPIO)
     // cmos.default: power_on_after_fail=Disable, nmi=Enable.
-    .power_on_after_fail(0)
+    .power_on_after_fail(PowerAfterG3::Off)
     .nmi(true)
     .docking_supported()
     // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).
