@@ -93,17 +93,6 @@ const MOBILE5_PM: &[(u32, &[u32])] = &[
     (0x3f00, &[0x0000_010b]),
 ];
 
-/// Run `f` with the EHCI's write-protected registers (subsystem ID,
-/// HCSPARAMS) unlocked through ACCESS_CNTL, restoring the protection after.
-pub(super) fn with_ehci_unlocked<T>(ehci: EcamDevice, f: impl FnOnce() -> T) -> T {
-    const ACCESS_CNTL: u16 = 0x80;
-    let access = ehci.read8(ACCESS_CNTL);
-    ehci.write8(ACCESS_CNTL, access | 1);
-    let result = f();
-    ehci.write8(ACCESS_CNTL, access);
-    result
-}
-
 impl IntelIbexPeak {
     /// coreboot `lpc_init()`, without `pch_pirq_init()` (run once every
     /// function is initialized) and `pch_set_acpi_mode()` (the SMM
@@ -302,7 +291,7 @@ impl IntelIbexPeak {
         // SAFETY: a present type-0 PCH function.
         let header = unsafe { ehci.regs::<PciType0Config>() };
         header.command.modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
-        with_ehci_unlocked(ehci, || {
+        crate::southbridge::with_ehci_unlocked(ehci, || {
             if let Some(bar) = ehci.memory_bar(0x10) {
                 // HCSPARAMS: port count and companion controllers (1 KiB EHCI BAR).
                 // SAFETY: EHCI BAR0 is assigned and memory-enabled.

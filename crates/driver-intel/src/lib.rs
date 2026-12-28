@@ -260,10 +260,9 @@ pub trait IntelSouthbridgeDriver: Sized {
     fn chip_init(&mut self) -> Result<(), fstart_core::services::ServiceError> {
         Ok(())
     }
-    /// Program a bus-0 function's subsystem ID; chipsets with
-    /// write-protected subsystem registers unlock them here.
+    /// Program a bus-0 function's subsystem ID.
     fn program_subsystem_id(&self, device: fstart_pci::ecam::EcamDevice, id: u32) -> bool {
-        device.set_subsystem(id)
+        southbridge::set_subsystem(device, id)
     }
     /// Whether unlisted onboard (bus-0) functions get coreboot's default
     /// subsystem ID through [`Self::program_subsystem_id`] with `id = 0`:
