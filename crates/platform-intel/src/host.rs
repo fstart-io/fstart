@@ -7,6 +7,7 @@ use fstart_image_build::{
         BuildSelection, HostPlan, IntelPlan, IntelStagePlan, PlanError, ResolvedPlan, Span,
         X86LinuxOptions,
     },
+    x86_flash::SlotLayoutKind,
     x86_payload::X86Payload,
 };
 
@@ -18,6 +19,9 @@ use std::{format, string::ToString, vec, vec::Vec};
 pub struct Options {
     #[serde(rename = "file-assets")]
     pub file_assets: Option<std::string::String>,
+    /// `plain` (default), `ro-a` or `ro-a-b`, on a chipset with
+    /// [`IntelPlatform::SLOTS`].
+    pub layout: Option<std::string::String>,
     #[serde(flatten)]
     pub linux: X86LinuxOptions,
 }
@@ -41,7 +45,18 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
             .transpose()?
             .unwrap_or_default();
         let log_level = selection.log_level.clone();
-        let mut plan = compilation_plan(resolve::<B>(selection, options.linux)?)?;
+        let mut plan = resolve::<B>(selection, options.linux)?;
+        if let Some(layout) = &options.layout {
+            let layout = SlotLayoutKind::from_option(Some(layout))?;
+            if layout != SlotLayoutKind::Plain && plan.slots.is_none() {
+                return Err(PlanError::UnsupportedOption(format!(
+                    "{} has no slot layouts yet",
+                    B::Platform::NAME
+                )));
+            }
+            plan.slots = plan.slots.map(|_| layout);
+        }
+        let mut plan = compilation_plan(plan)?;
         plan.options = self::options::<B>(log_level.as_deref())?;
         let stage_names = plan.stages.clone();
         let Some(fstart_image_build::build_plan::ImageStep {
@@ -141,6 +156,7 @@ pub fn compilation_plan(
         UnitOutput,
     };
     plan.validate()?;
+    let prolog = plan.prolog_body()?;
     // Long-mode SMM images are copied without absolute-address fixups;
     // their data references must be RIP-relative. The 32-bit loader rebases
     // its audited absolute references instead.
@@ -195,29 +211,46 @@ pub fn compilation_plan(
                 environment: "FSTART_SMM_COREBOOT_HEADER".into(),
             });
         }
+        let (linker_script, output) = match &prolog {
+            Some(prolog) if boot => {
+                let mut expectations = prolog.elf_expectations()?;
+                expectations.stack_audit = plan.reservations.stack_audit(row.role);
+                let output = UnitOutput::Executable {
+                    expectations,
+                    load_address: prolog.body_entry(),
+                    flat_capacity: prolog.body_storage().size,
+                };
+                (prolog.linker_script()?, output)
+            }
+            _ => {
+                let script = fstart_image_build::linker::resolved_intel(
+                    &plan.reservations,
+                    row.role,
+                    !plan.intel_fit,
+                    plan.platform,
+                    plan.intel_fit,
+                )?;
+                let output = UnitOutput::Executable {
+                    expectations: plan
+                        .reservations
+                        .elf_expectations(row.role, plan.platform)?,
+                    load_address: reservation.image.base,
+                    flat_capacity: if boot {
+                        reservation.image.size
+                    } else {
+                        reservation.load_window()?.size
+                    },
+                };
+                (script, output)
+            }
+        };
         let mut stage = CompilationUnit::from(StageUnit {
             name: row.role.name().into(),
             platform: plan.platform,
             features: row.features.clone(),
             codegen,
-            linker_script: fstart_image_build::linker::resolved_intel(
-                &plan.reservations,
-                row.role,
-                !plan.intel_fit,
-                plan.platform,
-                plan.intel_fit,
-            )?,
-            output: UnitOutput::Executable {
-                expectations: plan
-                    .reservations
-                    .elf_expectations(row.role, plan.platform)?,
-                load_address: reservation.image.base,
-                flat_capacity: if boot {
-                    reservation.image.size
-                } else {
-                    reservation.load_window()?.size
-                },
-            },
+            linker_script,
+            output,
         });
         stage.rustflags.push("-Zemit-stack-sizes".into());
         stage.bindings = bindings;
@@ -247,7 +280,7 @@ pub fn compilation_plan(
         units,
         stages: plan.stages.iter().map(|r| r.role.name().into()).collect(),
         platform: plan.platform,
-        images: vec![plan.assembly()?.into()],
+        images: plan.images()?,
         // QEMU emulates none of these chipsets: q35 is not an i945, and
         // its own boards (fstart-platform-qemu) carry its run recipe.
         run: None,
@@ -484,6 +517,7 @@ fn resolve_for<P: IntelPlatform>(
             .map(|name| format!("intel-microcode/intel-ucode/{name}"))
             .collect::<Vec<_>>(),
         intel_fit: P::FIT,
+        slots: (P::SLOTS && !facts.protected_mode).then_some(SlotLayoutKind::Plain),
         data_assets: facts
             .data_assets
             .iter()

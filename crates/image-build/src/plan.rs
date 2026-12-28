@@ -492,6 +492,9 @@ pub struct IntelPlan {
     pub payload_config: Option<PayloadConfig>,
     pub security: SecurityConfig,
     pub smm: SmmConfig,
+    /// The flash layout of a chipset whose bootblock is a prolog and a body.
+    #[serde(default)]
+    pub slots: Option<crate::x86_flash::SlotLayoutKind>,
 }
 
 /// Bounded active-region transport; authoring uses core's const-validated type.

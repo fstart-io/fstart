@@ -66,6 +66,14 @@ macro_rules! entry {
         $crate::stage_runtime::stage_bin!(main: $main);
     };
     ($main:path, reset_vector) => {
+        #[cfg(target_arch = "x86_64")]
+        $crate::stage_runtime::stage_bin!(main_handoff: __fstart_bootblock);
+        #[cfg(target_arch = "x86_64")]
+        fn __fstart_bootblock(handoff: usize) -> ! {
+            $crate::stage_runtime::slot::prolog::set_entry(handoff);
+            $main()
+        }
+        #[cfg(not(target_arch = "x86_64"))]
         $crate::stage_runtime::stage_bin!(main: $main);
         $crate::arch_runtime::x86_reset_entry!();
     };
@@ -149,6 +157,8 @@ mod pci;
 pub mod postcar;
 #[cfg(feature = "bundle")]
 pub mod ramstage;
+#[cfg(all(feature = "bundle", target_arch = "x86_64", target_os = "none"))]
+mod slots;
 #[cfg(feature = "bundle")]
 mod store;
 #[cfg(any(test, feature = "bundle"))]
@@ -156,6 +166,10 @@ pub mod tpm;
 
 #[cfg(feature = "bundle")]
 pub use fstart_driver_intel::{BootPath, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
+
+/// The flash driver of a chipset with [`facts::IntelPlatform::SLOTS`].
+#[cfg(all(feature = "bundle", target_arch = "x86_64", target_os = "none"))]
+pub use fstart_driver_intel::southbridge::spi::car::CarSpi as SlotFlash;
 
 /// Whether the mounted FFS carries a standalone `FSMM` handler image (`smm.bin`).
 #[cfg(feature = "bundle")]
@@ -261,6 +275,18 @@ pub trait IntelEarlyPlatform:
     {
         // SAFETY: the caller's contract.
         unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(extent) }
+    }
+    /// The flash with the slots' state, while the bootblock runs from another
+    /// part of it ([`IntelPlatform::SLOTS`]).
+    ///
+    /// # Safety
+    /// The boot CPU alone, before DRAM init, with its stack and page tables in
+    /// cache-as-RAM. Nothing that runs is in `extent`.
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    unsafe fn slot_flash(
+        _extent: fstart_driver_intel::southbridge::spi::FlashExtent,
+    ) -> Result<SlotFlash, fstart_core::services::ServiceError> {
+        Err(fstart_core::services::ServiceError::NotSupported)
     }
     /// Initialize the chipset's devices once PCI allocation placed their
     /// BARs. A platform whose southbridge devices need the northbridge's

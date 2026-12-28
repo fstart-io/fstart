@@ -1,11 +1,18 @@
 //! Intel format projection, never a source of compiler policy.
-use crate::{build_plan::BootImageFormat, intel_plan::IntelStage, plan::IntelPlan};
+use crate::{
+    build_plan::{BootImageFormat, BootstrapRole, ImageOperation, ImageStep},
+    intel_plan::IntelStage,
+    linker::X86PrologBody,
+    plan::IntelPlan,
+    x86_flash::{SlotLayoutKind, X86FlashAssembly, compute_slot_layout},
+};
 use fstart_core::board::{IntelMicrocodeConfig, MicrocodeConfig};
 use fstart_core::*;
 
 impl IntelPlan {
     /// Compatibility projection for image assembly only; never a compiler plan.
     pub fn assembly(&self) -> Result<crate::build_plan::FfsAssembly, String> {
+        let prolog = self.prolog_body()?;
         let mut stages = hvec([]);
         for row in &self.stages {
             let reservation = self.reservations.stage(row.role);
@@ -34,7 +41,10 @@ impl IntelPlan {
                         }),
                         ..Default::default()
                     },
-                    load_addr: reservation.image.base,
+                    load_addr: match &prolog {
+                        Some(prolog) if boot => prolog.body_entry(),
+                        _ => reservation.image.base,
+                    },
                     data_addr: Some(reservation.writable.base),
                     stack_size: reservation
                         .stack
@@ -59,6 +69,21 @@ impl IntelPlan {
                 )
                 .map_err(|_| "too many microcode files")?;
         }
+        let mut bootstrap = vec![
+            ("postcar".into(), BootstrapRole::Postcar),
+            ("ramstage".into(), BootstrapRole::Mainstage),
+        ];
+        let mut file_alignments = vec![];
+        if prolog.is_some() {
+            bootstrap.insert(0, ("bootblock".into(), BootstrapRole::First));
+            file_alignments.push(crate::build_plan::FileAlignment {
+                file: "bootblock".into(),
+                alignment: 4096,
+            });
+        }
+        // Behind a prolog the FFS is all code: the mutable regions are below
+        // it, in no slot.
+        let whole_bios = prolog.is_none();
         Ok(crate::build_plan::FfsAssembly {
             platform: self.platform,
             memory: vec![MemoryRegion {
@@ -67,14 +92,8 @@ impl IntelPlan {
                 size: self.reservations.bootstrap_ram.size,
                 kind: RegionKind::Ram,
             }],
-            flash: Some(self.flash.clone()),
-            bootstrap: vec![
-                ("postcar".into(), crate::build_plan::BootstrapRole::Postcar),
-                (
-                    "ramstage".into(),
-                    crate::build_plan::BootstrapRole::Mainstage,
-                ),
-            ],
+            flash: whole_bios.then(|| self.flash.clone()),
+            bootstrap,
             stages: StageLayout::MultiStage(stages),
             security: self.security.clone(),
             payload: self.payload_config.clone(),
@@ -88,16 +107,20 @@ impl IntelPlan {
             file_assets: vec![],
             stage_compression: None,
             slot_stages: vec![],
-            file_alignments: vec![],
+            file_alignments,
             smm: Some(crate::build_plan::SmmFfsImage {
                 unit: "smm".into(),
                 amd_tseg_check: None,
             }),
-            full_flash_image: true,
+            full_flash_image: whole_bios,
             boot_image_format: BootImageFormat::None,
             boot_hart_id: 0,
             build: BoardBuildPolicy {
-                mutable_regions: self.mutable_regions.clone(),
+                mutable_regions: if whole_bios {
+                    self.mutable_regions.clone()
+                } else {
+                    Default::default()
+                },
                 firmware_image: FirmwareImagePolicy::memory_mapped(
                     self.reservations.firmware.base,
                     self.reservations.firmware.size,
@@ -105,5 +128,46 @@ impl IntelPlan {
                 ..Default::default()
             },
         })
+    }
+
+    /// The bootblock of a chipset that has one as a prolog and a body.
+    pub fn prolog_body(&self) -> Result<Option<X86PrologBody>, String> {
+        self.slots
+            .map(|_| {
+                self.reservations
+                    .prolog_body(!self.intel_fit, self.intel_fit)
+            })
+            .transpose()
+    }
+
+    /// The FFS, and the flash around it if RO has a prolog.
+    pub fn images(&self) -> Result<Vec<ImageStep>, String> {
+        let mut images = vec![self.assembly()?.into()];
+        if let (Some(kind), Some(prolog)) = (self.slots, self.prolog_body()?) {
+            let (flash, bios) = (self.reservations.flash, self.reservations.firmware);
+            let bios = u32::try_from(bios.base - flash.base).map_err(|_| "BIOS offset")?;
+            let below = bios + board::mutable_prefix_size(&self.mutable_regions, bios)?;
+            let layout = compute_slot_layout(flash.size, prolog.prolog.size, below, kind, None)?;
+            let (ffs_offset, region_size) = match kind {
+                SlotLayoutKind::Plain => (
+                    below.into(),
+                    layout.region_size.saturating_sub(below.into()),
+                ),
+                SlotLayoutKind::RoA | SlotLayoutKind::RoAB => {
+                    (layout.ro_offset, layout.region_size)
+                }
+            };
+            images.push(ImageStep::new(
+                "flash",
+                ImageOperation::X86Flash(Box::new(X86FlashAssembly {
+                    ffs: ImageStep::FFS.into(),
+                    stage_unit: IntelStage::Bootblock.name().into(),
+                    size: flash.size,
+                    ffs_offset,
+                    prolog_body: Some(prolog.flash_config(region_size, layout.slot_layout)?),
+                })),
+            ));
+        }
+        Ok(images)
     }
 }
