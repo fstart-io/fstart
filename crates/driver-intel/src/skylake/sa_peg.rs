@@ -10,8 +10,8 @@
 use super::{
     cpu::{Cpu, Package},
     dmi_registers::{
-        Bundle1, Bundle2, Bundle3, Bundle4, BundleSpare, EqPreset, Lane, Lane0, Lane1, LaneIo,
-        LaneTx, LinkControl2, LinkStatus, Nfts, SaMsrio, VcStatus,
+        Bundle1, Bundle2, Bundle3, Bundle4, BundleSpare, EqPreset, Lane0, Lane1, LaneIo, LaneTx,
+        LinkControl2, LinkStatus, Nfts, SaMsrio, VcStatus,
     },
     registers::MchRegisters,
     sa_dmi,
@@ -20,12 +20,13 @@ use super::{
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
-use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
+use fstart_core::mmio::MmioBus;
 use fstart_core::services::poll_tries;
 use fstart_pci::{EcamDevice, PciAddress, ecam_host::PciEcam};
 use tock_registers::{
+    Read, RegisterArray, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields, register_structs,
+    register_bitfields, register_map,
 };
 
 register_bitfields![u8,
@@ -129,99 +130,107 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
-    PegTxLane {
-        (0x00 => _pad),
-        (0x0c => pub control: RW<u32, LaneTx::Register>),
-        (0x10 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    peg_tx_lane {
+        0x00 => _,
+        0x0c => control: LaneTx::Register { Read, Write },
     },
-    PegIoLane {
-        (0x00 => _pad),
-        (0x08 => pub control: RW<u32, LaneIo::Register>),
-        (0x0c => _tail),
-        (0x10 => @END),
+    peg_io_lane {
+        0x00 => _,
+        0x08 => control: LaneIo::Register { Read, Write },
+        0x0c => _: 4,
     },
-    PegBundle {
-        (0x00 => _pad),
-        (0x04 => pub cfg1: RW<u32, Bundle1::Register>),
-        (0x08 => pub cfg2: RW<u32, Bundle2::Register>),
-        (0x0c => pub cfg3: RW<u32, Bundle3::Register>),
-        (0x10 => pub cfg4: RW<u32, Bundle4::Register>),
-        (0x14 => _reserved),
-        (0x18 => pub cfg5: RW<u32, PegBundle5::Register>),
-        (0x1c => pub spare: RW<u32, BundleSpare::Register>),
-        (0x20 => @END),
+    peg_bundle {
+        0x00 => _,
+        0x04 => cfg1: Bundle1::Register { Read, Write },
+        0x08 => cfg2: Bundle2::Register { Read, Write },
+        0x0c => cfg3: Bundle3::Register { Read, Write },
+        0x10 => cfg4: Bundle4::Register { Read, Write },
+        0x14 => _,
+        0x18 => cfg5: PegBundle5::Register { Read, Write },
+        0x1c => spare: BundleSpare::Register { Read, Write },
     },
-    PegIcompBundle {
-        (0x00 => _pad),
-        (0x04 => pub control: RW<u32, PegIcomp::Register>),
-        (0x08 => _tail),
-        (0x20 => @END),
+    peg_lane {
+        0x00 => cfg0: Lane0::Register { Read, Write },
+        0x04 => cfg1: Lane1::Register { Read, Write },
+        0x08 => _: 8,
+    },
+    peg_icomp_bundle {
+        0x00 => _,
+        0x04 => control: PegIcomp::Register { Read, Write },
+        0x08 => _: 0x18,
     },
     /// Skylake PEG root-port ECAM configuration space (0:1.0..2, 4 KiB).
-    PegPortRegisters {
-        (0x000 => _reserved0),
-        (0x00a => pub class_code: RO<u16>),
-        (0x00c => _reserved1),
-        (0x018 => pub buses: RW<u32>),
-        (0x01c => _reserved2),
-        (0x0ac => pub link_cap: RW<u32, PegLinkCap::Register>),
-        (0x0b0 => pub link_control: RW<u16, PegLinkControl::Register>),
-        (0x0b2 => pub link_status: RO<u16, LinkStatus::Register>),
-        (0x0b4 => _reserved3),
-        (0x0ba => pub slot_status: RO<u8, PegSlotStatus::Register>),
-        (0x0bb => _reserved4),
-        (0x0d0 => pub link_control2: RW<u16, LinkControl2::Register>),
-        (0x0d2 => pub link_status2: RO<u16, PegLinkStatus2::Register>),
-        (0x0d4 => _reserved5),
-        (0x11a => pub vc0_status: RO<u16, VcStatus::Register>),
-        (0x11c => _reserved6),
-        (0x208 => pub peg_208: RW<u32, Peg208::Register>),
-        (0x20c => _reserved7),
-        (0x214 => pub ltssm: RO<u32, PegLtssm::Register>),
-        (0x218 => _reserved8),
-        (0x224 => pub width_control: RW<u32, PegWidthControl::Register>),
-        (0x228 => _reserved9),
-        (0x22c => pub nfts: RW<u32, Nfts::Register>),
-        (0x230 => _reserved10),
-        (0x258 => pub cfg4: RW<u32, PegCfg4::Register>),
-        (0x25c => pub cfg5: RW<u32, PegCfg5::Register>),
-        (0x260 => _reserved11),
-        (0x464 => pub disable_status: RO<u32>),
-        (0x468 => _reserved12),
-        (0x490 => pub peg_490: RW<u32, Peg490::Register>),
-        (0x494 => _reserved13),
-        (0x504 => pub strap: RO<u32, PegStrap::Register>),
-        (0x508 => _reserved14),
-        (0x700 => pub tx: [PegTxLane; 16]),
-        (0x800 => pub io: [PegIoLane; 16]),
-        (0x900 => pub bundle: [PegBundle; 8]),
-        (0xa00 => pub lane: [Lane; 16]),
-        (0xb00 => _reserved15),
-        (0xc20 => pub peg_c20: RW<u8, PegC20::Register>),
-        (0xc21 => _reserved16),
-        (0xc24 => pub peg_c24: RW<u32, PegC24::Register>),
-        (0xc28 => _reserved17),
-        (0xcd4 => pub peg_cd4: RW<u32, PegCd4::Register>),
-        (0xcd8 => _reserved18),
-        (0xd0c => pub lane_reversal: RO<u32, PegLaneReversal::Register>),
-        (0xd10 => _reserved19),
-        (0xd20 => pub peg_d20: RW<u32, PegD20::Register>),
-        (0xd24 => _reserved20),
-        (0xd2c => pub peg_d2c: RW<u32, PegD2c::Register>),
-        (0xd30 => _reserved21),
-        (0xd98 => pub peg_d98: RW<u32, PegD98::Register>),
-        (0xd9c => _reserved22),
-        (0xda0 => pub eq_preset: [RW<u32, EqPreset::Register>; 8]),
-        (0xdc0 => pub recipe_dc0: [RW<u32>; 6]),
-        (0xdd8 => pub eq_config: RW<u32, PegEqConfig::Register>),
-        (0xddc => pub recipe_ddc: RW<u32>),
-        (0xde0 => _reserved23),
-        (0xe00 => pub icomp: [PegIcompBundle; 8]),
-        (0xf00 => _reserved24),
-        (0x1000 => @END),
+    peg_port {
+        0x000 => _,
+        0x00a => class_code: u16 { Read },
+        0x00c => _,
+        0x018 => buses: u32 { Read, Write },
+        0x01c => _,
+        0x0ac => link_cap: PegLinkCap::Register { Read, Write },
+        0x0b0 => link_control: PegLinkControl::Register { Read, Write },
+        0x0b2 => link_status: LinkStatus::Register { Read },
+        0x0b4 => _,
+        0x0ba => slot_status: PegSlotStatus::Register { Read },
+        0x0bb => _,
+        0x0d0 => link_control2: LinkControl2::Register { Read, Write },
+        0x0d2 => link_status2: PegLinkStatus2::Register { Read },
+        0x0d4 => _,
+        0x11a => vc0_status: VcStatus::Register { Read },
+        0x11c => _,
+        0x208 => peg_208: Peg208::Register { Read, Write },
+        0x20c => _,
+        0x214 => ltssm: PegLtssm::Register { Read },
+        0x218 => _,
+        0x224 => width_control: PegWidthControl::Register { Read, Write },
+        0x228 => _,
+        0x22c => nfts: Nfts::Register { Read, Write },
+        0x230 => _,
+        0x258 => cfg4: PegCfg4::Register { Read, Write },
+        0x25c => cfg5: PegCfg5::Register { Read, Write },
+        0x260 => _,
+        0x464 => disable_status: u32 { Read },
+        0x468 => _,
+        0x490 => peg_490: Peg490::Register { Read, Write },
+        0x494 => _,
+        0x504 => strap: PegStrap::Register { Read },
+        0x508 => _,
+        0x700 => tx: [peg_tx_lane; 16],
+        0x800 => io: [peg_io_lane; 16],
+        0x900 => bundle: [peg_bundle; 8],
+        0xa00 => lane: [peg_lane; 16],
+        0xb00 => _,
+        0xc20 => peg_c20: PegC20::Register { Read, Write },
+        0xc21 => _,
+        0xc24 => peg_c24: PegC24::Register { Read, Write },
+        0xc28 => _,
+        0xcd4 => peg_cd4: PegCd4::Register { Read, Write },
+        0xcd8 => _,
+        0xd0c => lane_reversal: PegLaneReversal::Register { Read },
+        0xd10 => _,
+        0xd20 => peg_d20: PegD20::Register { Read, Write },
+        0xd24 => _,
+        0xd2c => peg_d2c: PegD2c::Register { Read, Write },
+        0xd30 => _,
+        0xd98 => peg_d98: PegD98::Register { Read, Write },
+        0xd9c => _,
+        0xda0 => eq_preset: [EqPreset::Register; 8] { Read, Write },
+        0xdc0 => recipe_dc0: [u32; 6] { Read, Write },
+        0xdd8 => eq_config: PegEqConfig::Register { Read, Write },
+        0xddc => recipe_ddc: u32 { Read, Write },
+        0xde0 => _,
+        0xe00 => icomp: [peg_icomp_bundle; 8],
+        0xf00 => _: 0x100,
     }
 }
+
+use peg_bundle::Interface as _;
+use peg_icomp_bundle::Interface as _;
+use peg_io_lane::Interface as _;
+use peg_lane::Interface as _;
+use peg_port::Interface as _;
+use peg_tx_lane::Interface as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -277,15 +286,6 @@ impl MaxWidth {
             Self::X2 => Some(2),
             Self::X4 => Some(4),
             Self::X8 => Some(8),
-        }
-    }
-    const fn width_mask(self) -> u32 {
-        match self {
-            Self::Auto => 31,
-            Self::X1 => 1,
-            Self::X2 => 3,
-            Self::X4 => 7,
-            Self::X8 => 15,
         }
     }
 }
@@ -373,10 +373,10 @@ impl<'a> Resources<'a> {
     fn port(&self, function: u8) -> EcamDevice {
         self.dev(0, 1, function).expect("validated bus zero")
     }
-    fn port_regs(&self, function: u8) -> &PegPortRegisters {
+    fn port_regs(&self, function: u8) -> peg_port::Real<MmioBus> {
         // SAFETY: `Resources` owns the mapped UC bus-zero ECAM window for `'a`
-        // and `PegPortRegisters` is the validated 4 KiB 0:1.f config overlay.
-        unsafe { self.port(function).regs::<PegPortRegisters>() }
+        // and `peg_port` matches the 4 KiB 0:1.f config space layout.
+        unsafe { self.port(function).reg_map() }
     }
     pub(crate) fn validate(
         &self,
@@ -452,12 +452,12 @@ impl Root {
 impl Resources<'_> {
     fn roots(&self) -> Result<([Root; 3], usize), Error> {
         let p0 = self.port_regs(0);
-        let widths = match p0.strap.read(PegStrap::BIFURCATION) {
+        let widths = match p0.strap().read(PegStrap::BIFURCATION) {
             0 => [8, 4, 4],
             2 => [8, 8, 0],
             _ => [16, 0, 0],
         };
-        let reverse = p0.lane_reversal.is_set(PegLaneReversal::REVERSED);
+        let reverse = p0.lane_reversal().is_set(PegLaneReversal::REVERSED);
         let mut start = if reverse { 15i16 } else { 0 };
         let mut roots = [Root::default(); 3];
         let mut count = 0;
@@ -467,7 +467,7 @@ impl Resources<'_> {
                 continue;
             }
             let regs = self.port_regs(f);
-            if self.port(f).vendor_id() != 0x8086 || regs.class_code.get() != 0x0604 {
+            if self.port(f).vendor_id() != 0x8086 || regs.class_code().get() != 0x0604 {
                 return Err(Error::InvalidPort);
             }
             roots[count] = Root {
@@ -475,7 +475,7 @@ impl Resources<'_> {
                 width,
                 start: start as u8,
                 reverse,
-                max_speed: regs.link_cap.read(PegLinkCap::MAX_SPEED) as u8,
+                max_speed: regs.link_cap().read(PegLinkCap::MAX_SPEED) as u8,
                 ..Root::default()
             };
             start += if reverse {
@@ -489,31 +489,36 @@ impl Resources<'_> {
     }
     fn recipe(&self, cpu: Cpu, msrs: &impl MsrAccess) {
         let p = self.port_regs(0);
-        for b in &p.bundle {
-            b.cfg1.modify(Bundle1::IGACQ.val(0));
-            b.cfg2.modify(
+        for i in 0..8 {
+            let b = p.bundle().get(i).expect("bundle index 0..8");
+            b.cfg1().modify(Bundle1::IGACQ.val(0));
+            b.cfg2().modify(
                 Bundle2::RXVCMDSSEL.val(1)
                     + Bundle2::TXEQCUR.val(0x2a)
                     + Bundle2::TXEQPOSTCUR.val(0xc)
                     + Bundle2::TXEQPRECUR.val(8),
             );
-            b.cfg3
+            b.cfg3()
                 .modify(Bundle3::RXRTBIN.val(3) + Bundle3::TXRTBIN.val(4) + Bundle3::PGTRK.val(8));
-            b.cfg4.modify(
+            b.cfg4().modify(
                 Bundle4::G2RXCTLEPEAK.val(2)
                     + Bundle4::SPARE.val(0x30)
                     + Bundle4::G3RXCTLEPEAK.val(0),
             );
         }
-        for (lane, (tx, io)) in p.lane.iter().zip(p.tx.iter().zip(p.io.iter())) {
-            lane.cfg0.modify(Lane0::G23RXVREF.val(0xa));
-            lane.cfg1.modify(Lane1::CDRPDDATMODE::SET);
-            tx.control
+        for i in 0..16 {
+            let lane = p.lane().get(i).expect("lane index 0..16");
+            let tx = p.tx().get(i).expect("tx index 0..16");
+            let io = p.io().get(i).expect("io index 0..16");
+            lane.cfg0().modify(Lane0::G23RXVREF.val(0xa));
+            lane.cfg1().modify(Lane1::CDRPDDATMODE::SET);
+            tx.control()
                 .modify(LaneTx::OVERRIDE::SET + LaneTx::PI_RESSEL.val(0x10) + LaneTx::SWING.val(0));
-            io.control.modify(LaneIo::GEN3_GAIN.val(3));
+            io.control().modify(LaneIo::GEN3_GAIN.val(3));
         }
-        for b in &p.bundle {
-            b.spare.modify(
+        for i in 0..8 {
+            let b = p.bundle().get(i).expect("bundle index 0..8");
+            b.spare().modify(
                 BundleSpare::SPARE30::CLEAR
                     + BundleSpare::GEN3DFEIDACPD.val(3)
                     + BundleSpare::GEN2DFEIDACPD.val(2)
@@ -527,23 +532,26 @@ impl Resources<'_> {
             if !self.port(f).is_present() {
                 continue;
             }
-            self.port_regs(f).eq_config.modify(
+            self.port_regs(f).eq_config().modify(
                 PegEqConfig::EXTEIEOS::SET
                     + PegEqConfig::FIELD20.val(0x14)
                     + PegEqConfig::FIELD26.val(0x3e),
             );
         }
-        for (reg, value) in p.recipe_dc0.iter().zip([
+        for (i, value) in [
             0x3201_2b00,
             0x003b_000c,
             0x00f8_02b4,
             0x3428_0d88,
             0x0936_9200,
             0x00c8_c26c,
-        ]) {
-            reg.set(value);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            p.recipe_dc0().get(i).expect("recipe index 0..6").set(value);
         }
-        p.recipe_ddc.set(0x0001_6a00);
+        p.recipe_ddc().set(0x0001_6a00);
         if cpu.package == Package::DesktopHalo {
             let staged: Msr<SaMsrio::Register> = Msr::new(0x791);
             for (offset, value) in [(0, 0x02048000u64), (0x10, 0x01805576), (4, 0x0004000a)] {
@@ -557,31 +565,31 @@ impl Resources<'_> {
     fn active(&self, root: Root) -> bool {
         !self
             .port_regs(root.function)
-            .vc0_status
+            .vc0_status()
             .is_set(VcStatus::PENDING)
     }
     fn presence(&self, f: u8) -> bool {
         self.port_regs(f)
-            .slot_status
+            .slot_status()
             .is_set(PegSlotStatus::PRESENCE_DETECT)
     }
     fn width(&self, root: Root) -> u8 {
         self.port_regs(root.function)
-            .link_status
+            .link_status()
             .read(LinkStatus::WIDTH) as u8
     }
     fn target(&self, root: Root, speed: u8) {
         self.port_regs(root.function)
-            .link_control2
+            .link_control2()
             .modify(LinkControl2::SPEED.val(u16::from(speed)));
     }
     fn retrain(&self, root: Root) {
         self.port_regs(root.function)
-            .link_control
+            .link_control()
             .modify(PegLinkControl::RETRAIN::SET);
     }
     fn bounce(&self, root: Root, delay: &mut impl DelayNs) {
-        let ctl = &self.port_regs(root.function).link_control;
+        let ctl = self.port_regs(root.function).link_control();
         ctl.modify(PegLinkControl::LINK_DISABLE::SET);
         delay.delay_us(1);
         ctl.modify(PegLinkControl::LINK_DISABLE::CLEAR);
@@ -603,7 +611,7 @@ impl Resources<'_> {
                         || (self.active(*r)
                             && !self
                                 .port_regs(r.function)
-                                .link_status
+                                .link_status()
                                 .is_set(LinkStatus::TRAINING))
                 })
                 .then_some(())
@@ -615,13 +623,13 @@ impl Resources<'_> {
         let mut eq = root.ep_speed < 3;
         poll_tries(delay, u32::from(budget), 1000, || {
             if !eq {
-                eq = d.link_status2.is_set(PegLinkStatus2::EQ_COMPLETE);
+                eq = d.link_status2().is_set(PegLinkStatus2::EQ_COMPLETE);
             }
             // A stale L0/EC sample before acceptance of RETRAIN is not
             // completion. Observe the actual self-clearing request and LT.
-            (eq && !d.link_control.is_set(PegLinkControl::RETRAIN)
-                && !d.link_status.is_set(LinkStatus::TRAINING)
-                && d.ltssm.matches_all(PegLtssm::STATE::L0))
+            (eq && !d.link_control().is_set(PegLinkControl::RETRAIN)
+                && !d.link_status().is_set(LinkStatus::TRAINING)
+                && d.ltssm().matches_all(PegLtssm::STATE::L0))
             .then_some(())
         })
         .ok_or(if eq {
@@ -648,10 +656,12 @@ impl Resources<'_> {
     fn icomp(&self, root: Root, disable: bool) {
         let mask = root.bundles(0, root.width);
         let p = self.port_regs(0);
-        for (b, icomp) in p.icomp.iter().enumerate() {
+        for b in 0..8 {
             if mask & (1 << b) != 0 {
-                icomp
-                    .control
+                p.icomp()
+                    .get(b)
+                    .expect("icomp bundle 0..8")
+                    .control()
                     .modify(PegIcomp::DISABLE.val(u32::from(disable)));
             }
         }
@@ -687,12 +697,12 @@ impl Resources<'_> {
         if !root.present {
             return Ok(());
         }
-        let d = self.port(root.function);
-        let saved = d.read32(0x18);
+        let d = self.port_regs(root.function);
+        let saved = d.buses().get();
         if saved & 0x00ffff00 != 0 {
             return Err(Error::BusInUse);
         }
-        d.write32(0x18, (saved & 0xff0000ff) | 0x00010100);
+        d.buses().set((saved & 0xff0000ff) | 0x00010100);
         let ep = self.dev(1, 0, 0)?;
         ep.write16(0, 0);
         let result = (|| {
@@ -705,8 +715,11 @@ impl Resources<'_> {
                 let l = ep.read32(cap + 0xc);
                 ((l & 0xf) as u8, ((l >> 4) & 0x3f) as u8)
             } else {
-                let l = d.read16(0xb2);
-                ((l & 0xf) as u8, ((l >> 4) & 0x3f) as u8)
+                let l = d.link_status().extract();
+                (
+                    l.read(LinkStatus::SPEED) as u8,
+                    l.read(LinkStatus::WIDTH) as u8,
+                )
             };
             if !(1..=3).contains(&speed) || width == 0 || width > 16 {
                 return Err(Error::InvalidEndpoint);
@@ -716,21 +729,25 @@ impl Resources<'_> {
             root.max_width = root.width.min(width);
             Ok(())
         })();
-        d.write32(0x18, saved);
+        d.buses().set(saved);
         result
     }
     fn power_bundles(&self, mask: u8) {
         let p = self.port_regs(0);
-        for (b, bundle) in p.bundle.iter().enumerate() {
+        for b in 0..8 {
             if mask & (1 << b) != 0 {
-                bundle.spare.modify(BundleSpare::POWER_DOWN::SET);
+                p.bundle()
+                    .get(b)
+                    .expect("bundle index 0..8")
+                    .spare()
+                    .modify(BundleSpare::POWER_DOWN::SET);
             }
         }
     }
     fn power_all(&self, f: u8) {
         let p = self.port_regs(0);
-        let strap = p.strap.read(PegStrap::BIFURCATION);
-        let rev = p.lane_reversal.is_set(PegLaneReversal::REVERSED);
+        let strap = p.strap().read(PegStrap::BIFURCATION);
+        let rev = p.lane_reversal().is_set(PegLaneReversal::REVERSED);
         let range = match f {
             0 if strap == 3 => Some((0, 7)),
             0 => Some(if rev { (4, 7) } else { (0, 3) }),
@@ -763,14 +780,14 @@ impl Resources<'_> {
                 continue;
             }
             let d = self.port_regs(f);
-            d.peg_d20.modify(PegD20::DISABLE::SET);
-            d.link_control.modify(PegLinkControl::LINK_DISABLE::SET);
+            d.peg_d20().modify(PegD20::DISABLE::SET);
+            d.link_control().modify(PegLinkControl::LINK_DISABLE::SET);
             poll_tries(delay, u32::from(policy.disable_polls), 100, || {
-                let state = (self.port_regs(0).disable_status.get() >> (8 * f)) & 0x3f;
+                let state = (self.port_regs(0).disable_status().get() >> (8 * f)) & 0x3f;
                 matches!(state, 0 | 2).then_some(())
             })
             .ok_or(Error::DisableTimeout(f))?;
-            d.peg_c20.modify(PegC20::DISABLE_BITS.val(3));
+            d.peg_c20().modify(PegC20::DISABLE_BITS.val(3));
             self.power_all(f);
             if mask & (1 << f) != 0 {
                 let sa = self.sa()?;
@@ -816,12 +833,12 @@ impl Resources<'_> {
         let (roots, count) = self.roots()?;
         for root in &roots[..count] {
             let p = self.port_regs(root.function);
-            let speed = p.link_cap.read(PegLinkCap::MAX_SPEED);
+            let speed = p.link_cap().read(PegLinkCap::MAX_SPEED);
             if !(1..=3).contains(&speed)
                 || policy.max_width[root.function as usize]
                     .lanes()
                     .is_some_and(|w| w > root.width)
-                || p.buses.get() & 0x00ffff00 != 0
+                || p.buses().get() & 0x00ffff00 != 0
             {
                 return Err(Error::BadPolicy);
             }
@@ -871,44 +888,51 @@ impl Resources<'_> {
         let (mut roots, count) = self.roots()?;
         self.validate_visible_ports(policy)?;
         let p0 = self.port_regs(0);
-        p0.peg_490.modify(Peg490::BIT28::CLEAR);
-        for b in &p0.bundle {
-            b.cfg5.modify(PegBundle5::BITS2_3.val(0));
+        p0.peg_490().modify(Peg490::BIT28::CLEAR);
+        for i in 0..8 {
+            p0.bundle()
+                .get(i)
+                .expect("bundle index 0..8")
+                .cfg5()
+                .modify(PegBundle5::BITS2_3.val(0));
         }
         for root in &roots[..count] {
             let d = self.port(root.function);
             let regs = self.port_regs(root.function);
-            regs.width_control.modify(PegWidthControl::MASK.val(0x1f));
+            regs.width_control().modify(PegWidthControl::MASK.val(0x1f));
             for off in [0x308, 0x314, 0x32c, 0x330] {
                 d.write32(off, d.read32(off));
             }
-            regs.peg_cd4.modify(PegCd4::FIELD24.val(0x40));
-            regs.peg_208.modify(Peg208::FIELD30.val(1));
+            regs.peg_cd4().modify(PegCd4::FIELD24.val(0x40));
+            regs.peg_208().modify(Peg208::FIELD30.val(1));
         }
         self.recipe(cpu, msrs);
         let gen3 = sa.read32(0xe8) & (1 << 20) == 0;
         for root in &roots[..count] {
             let regs = self.port_regs(root.function);
             if gen3 {
-                for preset in &regs.eq_preset[..usize::from(root.width / 2)] {
-                    preset.modify(
-                        EqPreset::RP0.val(7)
-                            + EqPreset::EP0.val(7)
-                            + EqPreset::HINT0.val(2)
-                            + EqPreset::RP1.val(7)
-                            + EqPreset::EP1.val(7)
-                            + EqPreset::HINT1.val(2),
-                    );
+                for b in 0..usize::from(root.width / 2) {
+                    regs.eq_preset()
+                        .get(b)
+                        .expect("eq preset in bounds")
+                        .modify(
+                            EqPreset::RP0.val(7)
+                                + EqPreset::EP0.val(7)
+                                + EqPreset::HINT0.val(2)
+                                + EqPreset::RP1.val(7)
+                                + EqPreset::EP1.val(7)
+                                + EqPreset::HINT1.val(2),
+                        );
                 }
             }
             let speed = regs
-                .link_cap
+                .link_cap()
                 .read(PegLinkCap::MAX_SPEED)
                 .min(if gen3 { 3 } else { 2 }) as u8;
             // Preserve native's unusual clear-mask semantics exactly: low ten
             // LCAP bits are ORed, high bits cleared in the write-once write.
-            regs.link_cap.set(
-                (regs.link_cap.get() & 0x3ff) | (u32::from(root.width) << 4) | u32::from(speed),
+            regs.link_cap().set(
+                (regs.link_cap().get() & 0x3ff) | (u32::from(root.width) << 4) | u32::from(speed),
             );
             self.target(*root, speed);
         }
@@ -920,7 +944,7 @@ impl Resources<'_> {
         }
         for f in 0..3 {
             if policy.devices.peg[f as usize] && self.port(f).is_present() {
-                self.port_regs(f).peg_c24.modify(PegC24::BIT16::CLEAR);
+                self.port_regs(f).peg_c24().modify(PegC24::BIT16::CLEAR);
             }
         }
         self.wait_active(
@@ -938,10 +962,11 @@ impl Resources<'_> {
             for root in &roots[..count] {
                 if mask & (1 << root.function) != 0 {
                     let regs = self.port_regs(root.function);
-                    regs.link_control.modify(PegLinkControl::LINK_DISABLE::SET);
+                    regs.link_control()
+                        .modify(PegLinkControl::LINK_DISABLE::SET);
                     delay.delay_us(1);
-                    regs.cfg5.modify(PegCfg5::BIT9::SET);
-                    regs.link_control
+                    regs.cfg5().modify(PegCfg5::BIT9::SET);
+                    regs.link_control()
                         .modify(PegLinkControl::LINK_DISABLE::CLEAR);
                     delay.delay_us(1);
                 }
@@ -990,7 +1015,7 @@ impl Resources<'_> {
         }
         for root in &roots[..count] {
             self.port_regs(root.function)
-                .eq_config
+                .eq_config()
                 .modify(PegEqConfig::PHASE2_BYPASS::CLEAR);
         }
         for root in &roots[..count] {
@@ -1007,7 +1032,7 @@ impl Resources<'_> {
         for root in &roots[..count] {
             if root.present {
                 self.port_regs(root.function)
-                    .peg_d98
+                    .peg_d98()
                     .modify(PegD98::ENABLE::SET);
                 self.target(*root, 3);
                 self.retrain(*root);
@@ -1026,20 +1051,22 @@ impl Resources<'_> {
                 && let Some(requested) = max_width.lanes()
                 && self.width(*root) != requested
             {
-                regs.width_control
-                    .modify(PegWidthControl::MASK.val(max_width.width_mask()));
+                regs.width_control()
+                    .modify(PegWidthControl::MASK.val(2 * u32::from(requested) - 1));
                 self.bounce(*root, delay);
                 self.wait_l0(*root, policy.poll_ms, delay)?;
             }
             if root.present {
                 disabled &= !(1 << root.function);
-                regs.nfts.modify(Nfts::COUNTS.val(0x2020));
-                regs.cfg4.modify(PegCfg4::BIT29::SET);
-                regs.peg_d2c.modify(PegD2c::BIT31::SET);
+                regs.nfts().modify(Nfts::COUNTS.val(0x2020));
+                regs.cfg4().modify(PegCfg4::BIT29::SET);
+                regs.peg_d2c().modify(PegD2c::BIT31::SET);
                 if self.active(*root) {
                     self.retrain(*root);
                     poll_tries(delay, u32::from(policy.poll_ms), 1000, || {
-                        regs.link_status.is_set(LinkStatus::TRAINING).then_some(())
+                        regs.link_status()
+                            .is_set(LinkStatus::TRAINING)
+                            .then_some(())
                     })
                     .ok_or(Error::LinkTimeout(root.function))?;
                 }
@@ -1068,7 +1095,7 @@ impl Resources<'_> {
                 policy.poll_ms,
                 delay,
             );
-            let status = self.port_regs(root.function).link_status.extract();
+            let status = self.port_regs(root.function).link_status().extract();
             if !self.active(*root) || status.is_set(LinkStatus::TRAINING) {
                 return Err(Error::LinkTimeout(root.function));
             }
@@ -1101,7 +1128,9 @@ impl Resources<'_> {
         if cpu.package == Package::DesktopHalo {
             for f in 0..3 {
                 if self.port(f).is_present() {
-                    self.port_regs(f).peg_d2c.modify(PegD2c::CLOCK_GATE.val(0));
+                    self.port_regs(f)
+                        .peg_d2c()
+                        .modify(PegD2c::CLOCK_GATE.val(0));
                 }
             }
             dmi.gate_peg_spine_clock();

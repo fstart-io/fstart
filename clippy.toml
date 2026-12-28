@@ -14,4 +14,8 @@ disallowed-types = [
   { path = "tock_registers::registers::ReadWrite", reason = "use fstart_core::mmio::MmioReadWrite" },
   { path = "tock_registers::registers::ReadOnly", reason = "use fstart_core::mmio::MmioReadOnly" },
   { path = "tock_registers::registers::WriteOnly", reason = "use fstart_core::mmio::MmioWriteOnly" },
+  { path = "tock_registers::Mmio32", reason = "use fstart_core::mmio::MmioBus" },
+  { path = "tock_registers::Mmio64", reason = "use fstart_core::mmio::MmioBus" },
+  { path = "tock_registers::Mmio32Nullable", reason = "use fstart_core::mmio::MmioBus" },
+  { path = "tock_registers::Mmio64Nullable", reason = "use fstart_core::mmio::MmioBus" },
 ]

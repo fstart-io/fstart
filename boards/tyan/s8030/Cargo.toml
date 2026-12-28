@@ -65,7 +65,7 @@ fstart-driver-superio = { workspace = true, features = ["acpi"] }
 fstart-driver-uart = { workspace = true, features = ["pio"] }
 embedded-hal = { version = "1", default-features = false }
 heapless = { workspace = true }
-tock-registers = "0.10"
+tock-registers = { workspace = true }
 ufmt = "0.2"
 
 # The only stage, which the PSP copies to DRAM; fbuild builds it with

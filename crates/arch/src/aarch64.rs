@@ -7,8 +7,7 @@
 use core::arch::global_asm;
 
 use aarch64_cpu::asm::barrier;
-use aarch64_cpu::registers::{CNTFRQ_EL0, CNTPCT_EL0, CurrentEL};
-use tock_registers::interfaces::Readable;
+use aarch64_cpu::registers::{CNTFRQ_EL0, CNTPCT_EL0, CurrentEL, Readable};
 
 pub mod cortex_a53;
 pub mod mmu;

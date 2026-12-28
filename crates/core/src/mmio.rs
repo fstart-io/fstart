@@ -851,6 +851,120 @@ impl MmioWindow {
     }
 }
 
+// ---------------------------------------------------------------------------
+// tock-registers 0.11+ Bus implementation (barrier-aware MMIO)
+// ---------------------------------------------------------------------------
+
+/// Barrier-aware MMIO bus for `tock_registers::register_map!`.
+///
+/// Works on both 32-bit and 64-bit targets without taking a `&T` reference to
+/// MMIO memory. Delegates to [`read8`]..[`read64`] (trailing [`iomb`]) and
+/// [`write8`]..[`write64`] (leading and trailing [`iomb`]).
+#[derive(Clone, Copy)]
+pub struct MmioBus(core::ptr::NonNull<()>);
+
+impl MmioBus {
+    /// Construct a bus handle from a non-null pointer (safe to use with stack
+    /// or heap buffers in host tests because provenance is preserved).
+    #[must_use]
+    pub const fn new(ptr: core::ptr::NonNull<()>) -> Self {
+        Self(ptr)
+    }
+
+    /// Construct a bus handle from a non-zero physical/virtual MMIO address.
+    ///
+    /// # Panics
+    /// Panics if `addr == 0`.
+    #[must_use]
+    #[track_caller]
+    pub const fn from_addr(addr: usize) -> Self {
+        assert!(addr != 0, "MMIO base address must be non-zero");
+        // SAFETY: `addr != 0` was just asserted.
+        Self(unsafe { core::ptr::NonNull::new_unchecked(addr as *mut ()) })
+    }
+}
+
+impl tock_registers::Address for MmioBus {
+    #[inline(always)]
+    unsafe fn byte_add(self, offset: usize) -> Self {
+        let next = self.0.as_ptr().wrapping_byte_add(offset);
+        // SAFETY: `Address::byte_add` guarantees `offset` stays within the
+        // register span without wrapping, so adding to a non-null pointer stays
+        // non-null.
+        Self(unsafe { core::ptr::NonNull::new_unchecked(next) })
+    }
+}
+
+macro_rules! impl_mmio_bus {
+    ($ty:ty, $size:literal, $read:ident, $write:ident) => {
+        // SAFETY: MMIO registers of type `$ty` occupy `$size` bytes on this bus.
+        unsafe impl tock_registers::Bus<$ty> for MmioBus {
+            const PADDED_SIZE: usize = $size;
+        }
+
+        impl tock_registers::BusRead<$ty> for MmioBus {
+            #[inline(always)]
+            unsafe fn read(self) -> $ty {
+                // SAFETY: caller's `BusRead` contract guarantees a valid,
+                // aligned, readable `$ty` register at `self.0`.
+                unsafe { $read(self.0.as_ptr() as *const $ty) }
+            }
+        }
+
+        impl tock_registers::BusWrite<$ty> for MmioBus {
+            #[inline(always)]
+            unsafe fn write(self, value: $ty) {
+                // SAFETY: caller's `BusWrite` contract guarantees a valid,
+                // aligned, writable `$ty` register at `self.0`.
+                unsafe { $write(self.0.as_ptr() as *mut $ty, value) }
+            }
+        }
+    };
+}
+
+impl_mmio_bus!(u8, 1, read8, write8);
+impl_mmio_bus!(u16, 2, read16, write16);
+impl_mmio_bus!(u32, 4, read32, write32);
+impl_mmio_bus!(u64, 8, read64, write64);
+
+#[cfg(test)]
+mod bus_tests {
+    use core::ptr::NonNull;
+    use tock_registers::{Read, RegisterArray, Write, register_bitfields, register_map};
+
+    use super::MmioBus;
+
+    register_bitfields![u32,
+        /// Test lane control (32-bit).
+        LANE_CTRL [
+            ENABLE OFFSET(0) NUMBITS(1) [],
+            GAIN OFFSET(4) NUMBITS(4) []
+        ]
+    ];
+
+    register_map! {
+        #![bus(MmioBus)]
+        test_block {
+            0x00 => lanes: [LANE_CTRL::Register; 4] { Read, Write },
+        }
+    }
+
+    #[test]
+    fn mmio_bus_register_map_array() {
+        use test_block::Interface as _;
+        let mut backing = [0u32; 4];
+        let bus = MmioBus::new(NonNull::from(&mut backing).cast());
+        // SAFETY: `backing` has 4 aligned 32-bit slots matching `test_block`.
+        let regs = unsafe { test_block::Real::new(bus) };
+        let lane2 = regs.lanes().get(2).expect("lane 2 in bounds");
+        lane2.modify(LANE_CTRL::ENABLE::SET + LANE_CTRL::GAIN.val(9));
+        assert!(lane2.is_set(LANE_CTRL::ENABLE));
+        assert_eq!(lane2.read(LANE_CTRL::GAIN), 9);
+        assert_eq!(backing[2], 0x91);
+        assert!(regs.lanes().get(4).is_none());
+    }
+}
+
 #[cfg(test)]
 mod window_tests {
     use tock_registers::interfaces::{ReadWriteable, Readable};

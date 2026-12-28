@@ -60,8 +60,8 @@ portable-atomic = "1"
 # The lock's atomics come from portable-atomic: not every target has CAS.
 spin = { version = "0.12", default-features = false, features = ["spin_mutex", "portable-atomic"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
-tock-registers = "0.10"
-# AArch64 system registers; 11.x shares tock-registers 0.10 with the tree.
+tock-registers = "0.11"
+# AArch64 system registers; 11.x uses its own tock-registers 0.10 re-export.
 aarch64-cpu = "11.2"
 # AArch64 VMSA translation tables, built in caller-provided pages (no alloc).
 aarch64-paging = { version = "0.12", default-features = false }

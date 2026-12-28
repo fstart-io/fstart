@@ -1,7 +1,6 @@
 //! Cortex-A53 implementation-defined controls.
 
-use aarch64_cpu::registers::MIDR_EL1;
-use tock_registers::interfaces::Readable;
+use aarch64_cpu::registers::{MIDR_EL1, Readable};
 
 const IMPLEMENTER_ARM: u64 = 0x41;
 const PART_CORTEX_A53: u64 = 0xd03;
