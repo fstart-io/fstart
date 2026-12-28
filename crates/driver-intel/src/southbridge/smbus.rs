@@ -552,7 +552,8 @@ impl I801SmBus {
     /// Read a block via I801_BLOCK_DATA (SMBus Block Read).
     ///
     /// `buf[0]` receives the device's count byte and the following bytes its
-    /// data. Returns the number of bytes received, count byte included.
+    /// data. Returns the number of bytes in `buf`, count byte included; a
+    /// device with more to say is read to the end and the rest dropped.
     pub fn read_block_data(
         &self,
         addr: u8,
@@ -579,7 +580,7 @@ impl I801SmBus {
                 );
                 return Err(ServiceError::HardwareError);
             }
-            Ok(moved)
+            Ok(moved.min(max_bytes))
         }
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         Err(ServiceError::HardwareError)
