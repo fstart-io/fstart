@@ -13,8 +13,8 @@ use fstart_platform_intel::facts::PciSubsystemId;
 use fstart_platform_intel::igd::{IgdDisplayPolicy, VbtSource};
 use fstart_platform_intel::sandybridge::{
     EhciController, GpiRoute, LpcGenericIoDecode, Model206axConfig, PanelPort, PchFunction,
-    SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform, SandybridgeDevices, SandybridgeIgdConfig,
-    SataConfig, UsbPort, XhciPorts,
+    PowerAfterG3, RootPort, SandybridgeBd82x6xConfig, SandybridgeBd82x6xPlatform,
+    SandybridgeDevices, SandybridgeIgdConfig, SataConfig, SataSpeed, UsbPort, XhciPorts,
 };
 
 /// Which ThinkPad X230-series variant this build targets.
@@ -218,7 +218,7 @@ pub static X230_PLATFORM: SandybridgeBd82x6xPlatform = {
         ])
         // x230: HDD bay, dock and mSATA; x230s: HDD bay and WWAN M.2 SATA; 6 Gb/s AHCI.
         .sata(SataConfig {
-            interface_speed: 3,
+            interface_speed: Some(SataSpeed::Gen3),
             ..SataConfig::ahci(if IS_X230S { 0x03 } else { 0x07 })
         })
         // Do not enable xHCI Port 4 since WWAN USB is EHCI-only.
@@ -226,7 +226,7 @@ pub static X230_PLATFORM: SandybridgeBd82x6xPlatform = {
             switchable: 0x7,
             superspeed_capable: 0x7,
         })
-        .pcie_attached(0, &CARD_READER)
+        .pcie_attached(RootPort::Rp0, &CARD_READER)
         .pcie_port_coalesce()
         .spi_vscc(0x2005, 0x2005)
         .usb_ports(if IS_X230S {
@@ -237,7 +237,7 @@ pub static X230_PLATFORM: SandybridgeBd82x6xPlatform = {
         .serirq_continuous()
         .dram_reset_gate_gpio(DRAM_RESET_GATE_GPIO)
         // cmos.default: power_on_after_fail=Disable, nmi=Enable.
-        .power_on_after_fail(0)
+        .power_on_after_fail(PowerAfterG3::Off)
         .nmi(true)
         // coreboot `USBDEBUG_HCD_INDEX=2`: EHCI2 (00:1a.0).
         .ehci_debug_controller(EhciController::Ehci2);
@@ -248,12 +248,12 @@ pub static X230_PLATFORM: SandybridgeBd82x6xPlatform = {
                 PchFunction::Mei2,
                 PchFunction::Ider,
                 PchFunction::Kt,
-                PchFunction::PcieRootPort(2),
-                PchFunction::PcieRootPort(3),
-                PchFunction::PcieRootPort(4),
-                PchFunction::PcieRootPort(5),
-                PchFunction::PcieRootPort(6),
-                PchFunction::PcieRootPort(7),
+                PchFunction::PcieRootPort(RootPort::Rp2),
+                PchFunction::PcieRootPort(RootPort::Rp3),
+                PchFunction::PcieRootPort(RootPort::Rp4),
+                PchFunction::PcieRootPort(RootPort::Rp5),
+                PchFunction::PcieRootPort(RootPort::Rp6),
+                PchFunction::PcieRootPort(RootPort::Rp7),
                 PchFunction::PciBridge,
                 PchFunction::Sata2,
             ])
@@ -266,16 +266,16 @@ pub static X230_PLATFORM: SandybridgeBd82x6xPlatform = {
                 PchFunction::Mei2,
                 PchFunction::Ider,
                 PchFunction::Kt,
-                PchFunction::PcieRootPort(3),
-                PchFunction::PcieRootPort(4),
-                PchFunction::PcieRootPort(5),
-                PchFunction::PcieRootPort(6),
-                PchFunction::PcieRootPort(7),
+                PchFunction::PcieRootPort(RootPort::Rp3),
+                PchFunction::PcieRootPort(RootPort::Rp4),
+                PchFunction::PcieRootPort(RootPort::Rp5),
+                PchFunction::PcieRootPort(RootPort::Rp6),
+                PchFunction::PcieRootPort(RootPort::Rp7),
                 PchFunction::PciBridge,
                 PchFunction::Sata2,
             ])
-            .pcie_hotplug(2)
-            .pcie_attached(2, &EXPRESSCARD)
+            .pcie_hotplug(RootPort::Rp2)
+            .pcie_attached(RootPort::Rp2, &EXPRESSCARD)
             .docking_supported()
             .hda_verb(0x10ec_0269, 0x17aa_21fa, x230_hda_pins(), X230_HDA_MISC)
             .hda_verb(0x8086_2806, 0x8086_0101, x230_hdmi_pins(), []);

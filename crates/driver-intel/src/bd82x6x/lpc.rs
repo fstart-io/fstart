@@ -1,6 +1,8 @@
 //! The LPC bridge's ramstage init (coreboot `lpc.c` `lpc_init`).
 
-use super::regs::{GEN_PMCON_1, GEN_PMCON_3, HPTC};
+use super::regs::{
+    DMC, DMI_LCAP, DMI_LCTL, DMIC, GEN_PMCON_1, GEN_PMCON_2, GEN_PMCON_3, HPTC, SERIRQ_CNTL,
+};
 use super::*;
 use crate::southbridge::gpio_ich::encode_gpi_routes;
 
@@ -29,9 +31,14 @@ impl IntelBd82x6x {
             );
         }
         // pch_enable_serial_irqs: 21-frame packets, continuous for one frame.
-        lpc.serirq_cntl.set(1 << 7 | 1 << 6 | (21 - 17) << 2);
+        lpc.serirq_cntl.write(
+            SERIRQ_CNTL::ENABLE::SET
+                + SERIRQ_CNTL::CONTINUOUS::SET
+                + SERIRQ_CNTL::NUM_FRAMES.val(21 - 17),
+        );
         if !self.config.serirq_continuous {
-            lpc.serirq_cntl.set(1 << 7 | (21 - 17) << 2);
+            lpc.serirq_cntl
+                .write(SERIRQ_CNTL::ENABLE::SET + SERIRQ_CNTL::NUM_FRAMES.val(21 - 17));
         }
         // pch_pirq_init: IRQ 11 for every PIRQ.
         for pirq in lpc.pirq_abcd.iter().chain(lpc.pirq_efgh.iter()) {
@@ -39,9 +46,8 @@ impl IntelBd82x6x {
         }
         self.power_options();
         match self.pch_type() {
-            PCH_TYPE_CPT => self.pm_init(false),
-            PCH_TYPE_PPT => self.pm_init(true),
-            _ => fstart_log::error!("bd82x6x: unknown chipset {:#x}", self.device_id()),
+            Some(pch) => self.pm_init(pch),
+            None => fstart_log::error!("bd82x6x: unknown chipset {:#x}", self.device_id()),
         }
         // Like coreboot, not on resume: the OS owns the clock and its alarm.
         if !self.resume {
@@ -117,7 +123,8 @@ impl IntelBd82x6x {
     }
 
     /// coreboot `cpt_pm_init` / `ppt_pm_init`.
-    fn pm_init(&self, ppt: bool) {
+    fn pm_init(&self, pch: PchType) {
+        let ppt = pch == PchType::PantherPoint;
         let r = self.rcba();
         self.lpc_regs().cxstate_cnf.set(0x47);
         r.cir30
@@ -179,7 +186,7 @@ impl IntelBd82x6x {
     /// coreboot `enable_clock_gating`.
     fn enable_clock_gating(&self) {
         let r = self.rcba();
-        r.dmic.set(r.dmic.get() | 0xf);
+        r.dmic.modify(DMIC::CLOCK_GATE.val(0xf));
         let lpc = self.lpc_regs();
         let mobile = self.mobile_platform();
         lpc.gen_pmcon_1.modify(
@@ -215,11 +222,11 @@ impl IntelBd82x6x {
     fn fixups(&self) {
         // DRAM init done, for the S3 path.
         let lpc = self.lpc_regs();
-        lpc.gen_pmcon_2.set(lpc.gen_pmcon_2.get() | 1 << 7);
+        lpc.gen_pmcon_2.modify(GEN_PMCON_2::DRAM_INIT_BIT::SET);
         // DMI ASPM in the PCH.
         let r = self.rcba();
-        r.dmc.set(r.dmc.get() & !(1 << 10));
-        r.lcap.set(r.lcap.get() | 1 << 11 | 1 << 10);
-        r.lctl.set(r.lctl.get() | 3);
+        r.dmc.modify(DMC::ASPM_DISABLE::CLEAR);
+        r.lcap.modify(DMI_LCAP::ASPM::L0sAndL1);
+        r.lctl.modify(DMI_LCTL::ASPM::L0sAndL1);
     }
 }

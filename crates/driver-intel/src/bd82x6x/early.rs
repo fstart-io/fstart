@@ -2,7 +2,10 @@
 //! `early_pch.c`, `early_usb.c`, `early_thermal.c`, `early_rcba.c` and the
 //! model_206ax bootblock's soft-reset straps).
 
-use super::regs::{CIR0, GCS, GEN_PMCON_3, GEN_PMCON_LOCK, UPRWC, UPRWC_OFFSET, VC_STS};
+use super::regs::{
+    BUC, CIR0, DLCTL2, DMI_LCAP, FD, GCS, GEN_PMCON_3, GEN_PMCON_LOCK, OIC, UPRWC, UPRWC_OFFSET,
+    VC_STS, VCTL,
+};
 use super::*;
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::register_structs;
@@ -159,16 +162,12 @@ impl IntelBd82x6x {
     /// change only takes effect after a full reset.
     pub(super) fn enable_gbe(&self) {
         let buc = &self.rcba().buc;
-        let wanted = if self.config.enabled(PchFunction::Gbe) {
-            buc.get() & !(1 << 5)
-        } else {
-            buc.get() | 1 << 5
-        };
-        if buc.get() == wanted {
+        let disable = !self.config.enabled(PchFunction::Gbe);
+        if buc.is_set(BUC::LAN_DISABLE) == disable {
             return;
         }
-        buc.set(wanted);
-        if buc.get() != wanted {
+        buc.modify(BUC::LAN_DISABLE.val(u8::from(disable)));
+        if buc.is_set(BUC::LAN_DISABLE) != disable {
             return;
         }
         fstart_log::info!("bd82x6x: GbE enable changed, full reset");
@@ -238,7 +237,7 @@ impl IntelBd82x6x {
             rmw(&r.usbir[index], !0x2000_0fff, value);
         }
         // Power-gate unused USBIR pairs (bit 30) on CPT when disabled.
-        if self.pch_type() == PCH_TYPE_CPT && r.usb_3598.get() & 1 == 0 {
+        if self.pch_type() == Some(PchType::CougarPoint) && r.usb_3598.get() & 1 == 0 {
             let ehci1_off = !self.config.enabled(PchFunction::Ehci1);
             let ehci2_off = !self.config.enabled(PchFunction::Ehci2);
             let start = if ehci1_off && ehci2_off {
@@ -291,7 +290,7 @@ impl IntelBd82x6x {
         r.usbocm2.set(ocm[1]);
         // xHCI USB 2.0/3.0 port disable (PPT >= B0 only).
         let xhci = EcamDevice::from_devfn(0, dev::XHCI);
-        if xhci.is_present() && self.silicon_supported(PCH_TYPE_PPT, PCH_STEP_B0) {
+        if xhci.is_present() && self.silicon_supported(PchType::PantherPoint, PCH_STEP_B0) {
             xhci.or32(0xe4, disabled & 0xf);
         }
         self.pm().write16(UPRWC_OFFSET, 0);
@@ -343,7 +342,8 @@ impl IntelBd82x6x {
                 let e1_mask = if func == 4 { 0x3f } else { 0x03 };
                 port.or8(0xe1, e1_mask);
                 port.or32(0x338, 1 << 26);
-                fd.set(fd.get() | 1 << (16 + u32::from(func)));
+                let mask = fd.read(FD::PCIE) | (1 << u32::from(func));
+                fd.modify(FD::PCIE.val(mask));
             }
             let _ = fd.get();
         }
@@ -374,7 +374,7 @@ impl IntelBd82x6x {
         for (address, value) in IOBP_GENERIC_0 {
             self.write_iobp(address, value);
         }
-        if self.pch_type() == PCH_TYPE_CPT {
+        if self.pch_type() == Some(PchType::CougarPoint) {
             for (address, and, or) in IOBP_CPT_ONLY {
                 self.iobp_update(address, and, or);
             }
@@ -382,7 +382,7 @@ impl IntelBd82x6x {
         for (address, value) in IOBP_GENERIC_1 {
             self.write_iobp(address, value);
         }
-        if self.pch_type() == PCH_TYPE_PPT {
+        if self.pch_type() == Some(PchType::PantherPoint) {
             for (address, and, or) in IOBP_PPT_ONLY {
                 self.iobp_update(address, and, or);
             }
@@ -393,7 +393,7 @@ impl IntelBd82x6x {
             let sel = rpc & 0x700;
             self.iobp_update(0xec00_04b2 + sel, 0, 0x0451_4b5e);
             self.iobp_update(0xec00_048c + sel, 0, 0x4000_0200);
-            if self.pch_type() == PCH_TYPE_PPT {
+            if self.pch_type() == Some(PchType::PantherPoint) {
                 self.iobp_update(0xec00_0480 + sel, 0, 0x0200_0020);
             }
         }
@@ -403,11 +403,12 @@ impl IntelBd82x6x {
     pub(super) fn dmi_pre(&self) {
         let r = self.rcba();
         // L0s and L1 supported; L0s 128-256 ns, L1 2-4 us.
-        r.lcap
-            .set((r.lcap.get() & !0x3fc00) | 3 << 10 | 2 << 12 | 2 << 15);
+        r.lcap.modify(
+            DMI_LCAP::ASPM::L0sAndL1 + DMI_LCAP::L0S_LAT::Ns128To256 + DMI_LCAP::L1_LAT::Us2To4,
+        );
         r.cir_2340
             .set((r.cir_2340.get() & !0x00ff_0000) | 0x3a << 16);
-        r.dlctl2.set((r.dlctl2.get() & !0xf) | 2);
+        r.dlctl2.modify(DLCTL2::TARGET_SPEED::Gen2);
     }
 
     /// coreboot `early_pch_init_native_dmi_post`: the PCH virtual channels,
@@ -419,12 +420,16 @@ impl IntelBd82x6x {
         let _ = r.cir0.get();
         r.updcr.set(r.updcr.get() | 1 << 2 | 1);
         // VC0: TC0/3/4; VC1: TC1/5; VCp: TC2/6; VCm: TC7.
-        r.v0ctl.set(1 << 31 | 0x0c << 1 | 1);
-        r.v1ctl.set(1 << 31 | 1 << 24 | 0x11 << 1);
+        r.v0ctl
+            .write(VCTL::ENABLE::SET + VCTL::VC_ID.val(0) + VCTL::TC_MAP.val(0x19));
+        r.v1ctl
+            .write(VCTL::ENABLE::SET + VCTL::VC_ID.val(1) + VCTL::TC_MAP.val(0x22));
         let _ = r.v1ctl.get();
-        r.cir31.set(1 << 31 | 2 << 24 | 0x22 << 1);
+        r.cir31
+            .write(VCTL::ENABLE::SET + VCTL::VC_ID.val(2) + VCTL::TC_MAP.val(0x44));
         let _ = r.cir31.get();
-        r.cir32.set(1 << 31 | 7 << 24 | 0x40 << 1);
+        r.cir32
+            .write(VCTL::ENABLE::SET + VCTL::VC_ID.val(7) + VCTL::TC_MAP.val(0x80));
         r.cir0.modify(CIR0::TC_LOCKDOWN::SET);
         let _ = r.cir0.get();
         for status in [&r.v0sts, &r.v1sts, &r.vcpsts, &r.vcmsts] {
@@ -486,10 +491,6 @@ impl IntelBd82x6x {
         const INTB: u32 = 2;
         const INTC: u32 = 3;
         const INTD: u32 = 4;
-        /// `DIR_ROUTE(a, b, c, d)` with PIRQA..D = 0..3.
-        const fn route(a: u16, b: u16, c: u16, d: u16) -> u16 {
-            d << 12 | c << 8 | b << 4 | a
-        }
         let r = self.rcba();
         r.d31ip
             .set(INTD << 24 | INTC << 20 | INTB << 12 | INTA << 8);
@@ -509,16 +510,18 @@ impl IntelBd82x6x {
         r.d25ip.set(INTA);
         r.d22ip.set(INTA);
         r.d20ip.set(INTA);
-        r.d31ir.set(route(0, 0, 1, 1));
-        r.d29ir.set(route(2, 0, 0, 0));
-        r.d28ir.set(route(0, 1, 2, 3));
-        r.d27ir.set(route(3, 0, 0, 0));
-        r.d26ir.set(route(3, 0, 0, 0));
-        r.d25ir.set(route(1, 0, 0, 0));
-        r.d22ir.set(route(0, 0, 0, 0));
-        r.d20ir.set(route(1, 0, 0, 0));
+        // Program D*IR from the same table ACPI `_PRT` uses.
+        let routing = &acpi::DEFAULT_ROUTING;
+        r.d31ir.set(routing.ir_value(0x1f));
+        r.d29ir.set(routing.ir_value(0x1d));
+        r.d28ir.set(routing.ir_value(0x1c));
+        r.d27ir.set(routing.ir_value(0x1b));
+        r.d26ir.set(routing.ir_value(0x1a));
+        r.d25ir.set(routing.ir_value(0x19));
+        r.d22ir.set(routing.ir_value(0x16));
+        r.d20ir.set(routing.ir_value(0x14));
         // Enable the I/O APIC; the BWG asks for a read back.
-        r.oic.set(0x0100);
+        r.oic.write(OIC::AEN::SET);
         let _ = r.oic.get();
     }
 }

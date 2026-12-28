@@ -12,7 +12,7 @@
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
-use fstart_pci::pci_type0_config;
+use fstart_pci::{PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND, pci_type0_config};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
@@ -22,7 +22,10 @@ pub const ME_FUNC: u8 = 0;
 register_bitfields![u32,
     /// Host firmware status (HFS, config 0x40).
     pub HFS [
-        WORKING_STATE OFFSET(0) NUMBITS(4) [],
+        WORKING_STATE OFFSET(0) NUMBITS(4) [
+            Recovery = 2,
+            Normal = 5
+        ],
         MFG_MODE OFFSET(4) NUMBITS(1) [],
         FPT_BAD OFFSET(5) NUMBITS(1) [],
         OPERATION_STATE OFFSET(6) NUMBITS(3) [],
@@ -118,6 +121,17 @@ register_bitfields![u32,
         COMMAND OFFSET(8) NUMBITS(7) [],
         RESPONSE OFFSET(15) NUMBITS(1) [],
         RESULT OFFSET(24) NUMBITS(8) []
+    ],
+    /// `struct mbp_header` (ME 8 MBP stream header, 32-bit).
+    pub MBP_HEADER [
+        SIZE_DWORDS OFFSET(0) NUMBITS(8) [],
+        ENTRIES OFFSET(8) NUMBITS(8) []
+    ],
+    /// `struct mbp_item_header` (ME 8 MBP item header, 32-bit).
+    pub MBP_ITEM_HEADER [
+        APP_ID OFFSET(0) NUMBITS(8) [],
+        ITEM_ID OFFSET(8) NUMBITS(8) [],
+        LENGTH_DWORDS OFFSET(16) NUMBITS(8) []
     ]
 ];
 
@@ -246,10 +260,10 @@ impl MeBiosPath {
     fn from_status(device_id: u16, hfs: u32, gmes: u32) -> Self {
         let hfs = tock_registers::LocalRegisterCopy::<u32, HFS::Register>::new(hfs);
         let gmes = tock_registers::LocalRegisterCopy::<u32, GMES::Register>::new(gmes);
-        let mut path = match hfs.read(HFS::WORKING_STATE) {
-            5 => Self::Normal,
-            2 => Self::Recovery,
-            _ => Self::Disable,
+        let mut path = match hfs.read_as_enum(HFS::WORKING_STATE) {
+            Some(HFS::WORKING_STATE::Value::Normal) => Self::Normal,
+            Some(HFS::WORKING_STATE::Value::Recovery) => Self::Recovery,
+            None => Self::Disable,
         };
         if !hfs.matches_all(HFS::OPERATION_MODE::Normal) {
             path = Self::Disable;
@@ -636,7 +650,8 @@ impl Me {
         if base == 0 {
             return None;
         }
-        self.dev.or16(0x04, 1 << 1 | 1 << 2);
+        self.dev
+            .or16(PCI_COMMAND, PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER);
         // SAFETY: BAR0 is the 16-byte MEI MMIO window assigned by enumeration.
         let mmio = unsafe { &*(base as usize as *const MeiMmio) };
         mmio.h_csr
@@ -648,7 +663,10 @@ impl Me {
     /// decode and set the function-disable bit through `hide`.
     pub fn hide(&self, hide: impl FnOnce()) {
         if self.regs().is_some() {
-            self.dev.and16(0x04, !(1 << 0 | 1 << 1 | 1 << 2));
+            self.dev.and16(
+                PCI_COMMAND,
+                !(PCI_CMD_IO | PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER),
+            );
         }
         hide();
     }
@@ -661,8 +679,7 @@ impl Me {
         };
         let hfs = regs.hfs.extract();
         if hfs.is_set(HFS::FPT_BAD)
-            || hfs.read(HFS::WORKING_STATE) != 5
-            || !hfs.matches_all(HFS::OPERATION_MODE::Normal)
+            || !hfs.matches_all(HFS::WORKING_STATE::Normal + HFS::OPERATION_MODE::Normal)
         {
             return;
         }
@@ -689,7 +706,10 @@ impl Me {
             }
             (did, _) => fstart_log::error!("intel-me: no finalize handler for ME {:#x}", did),
         }
-        self.dev.and16(0x04, !(1 << 0 | 1 << 1 | 1 << 2));
+        self.dev.and16(
+            PCI_COMMAND,
+            !(PCI_CMD_IO | PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER),
+        );
     }
 }
 
@@ -699,6 +719,16 @@ pub struct Mei {
 }
 
 impl Mei {
+    fn csr_used(csr: &tock_registers::LocalRegisterCopy<u32, MEI_CSR::Register>) -> u32 {
+        csr.read(MEI_CSR::WRITE_PTR)
+            .wrapping_sub(csr.read(MEI_CSR::READ_PTR))
+            & 0xff
+    }
+
+    fn pending_words(&self) -> u32 {
+        Self::csr_used(&self.mmio.me_csr_ha.extract())
+    }
+
     fn wait_me_ready(&self) -> Result<(), ServiceError> {
         for _ in 0..MEI_RETRY {
             if self.mmio.me_csr_ha.is_set(MEI_CSR::READY) {
@@ -727,11 +757,8 @@ impl Mei {
 
     fn free(&self) -> u32 {
         let host = self.mmio.h_csr.extract();
-        let used = host
-            .read(MEI_CSR::WRITE_PTR)
-            .wrapping_sub(host.read(MEI_CSR::READ_PTR))
-            & 0xff;
-        host.read(MEI_CSR::DEPTH).saturating_sub(used)
+        host.read(MEI_CSR::DEPTH)
+            .saturating_sub(Self::csr_used(&host))
     }
 
     fn request_header(payload_len: usize) -> Result<u32, ServiceError> {
@@ -810,11 +837,7 @@ impl Mei {
             if attempt != 0 {
                 fstart_arch::udelay(MEI_DELAY_US);
             }
-            let me = self.mmio.me_csr_ha.extract();
-            me.read(MEI_CSR::WRITE_PTR)
-                .wrapping_sub(me.read(MEI_CSR::READ_PTR))
-                & 0xff
-                >= expected
+            self.pending_words() >= expected
         });
         if !ready {
             fstart_log::error!("intel-me: timeout waiting for data");
@@ -876,20 +899,16 @@ impl Mei {
     /// coreboot `intel_me_read_mbp`: drain the ME 8 boot parameter block the
     /// ME queued for the BIOS, logging the firmware version.
     pub fn read_mbp(&self) -> Result<(), ServiceError> {
-        let pending = |me: &tock_registers::LocalRegisterCopy<u32, MEI_CSR::Register>| {
-            me.read(MEI_CSR::WRITE_PTR)
-                .wrapping_sub(me.read(MEI_CSR::READ_PTR))
-                & 0xff
-        };
-        let mut remaining = pending(&self.mmio.me_csr_ha.extract());
+        let mut remaining = self.pending_words();
         if remaining == 0 {
             fstart_log::error!("intel-me: no MBP data");
             return Err(ServiceError::HardwareError);
         }
-        // mbp_header: [7:0] size in dwords, [15:8] entries.
-        let header = self.mmio.me_cb_rw.get();
-        let size = header & 0xff;
-        let mut entries = (header >> 8) & 0xff;
+        let header = tock_registers::LocalRegisterCopy::<u32, MBP_HEADER::Register>::new(
+            self.mmio.me_cb_rw.get(),
+        );
+        let size = header.read(MBP_HEADER::SIZE_DWORDS);
+        let entries = header.read(MBP_HEADER::ENTRIES);
         if entries > size / 2 || remaining < size {
             fstart_log::error!(
                 "intel-me: MBP of {} entries, {} words, {} pending",
@@ -900,19 +919,20 @@ impl Mei {
             return Err(ServiceError::HardwareError);
         }
         remaining -= 1;
-        while entries > 0 {
-            entries -= 1;
+        for _ in 0..entries {
             if remaining == 0 {
                 return Err(ServiceError::HardwareError);
             }
-            // mbp_item_header: [7:0] app id, [15:8] item id, [23:16] length.
-            let item = self.mmio.me_cb_rw.get();
-            let length = (item >> 16) & 0xff;
+            let item = tock_registers::LocalRegisterCopy::<u32, MBP_ITEM_HEADER::Register>::new(
+                self.mmio.me_cb_rw.get(),
+            );
+            let length = item.read(MBP_ITEM_HEADER::LENGTH_DWORDS);
             if length == 0 || length > remaining {
                 return Err(ServiceError::HardwareError);
             }
             remaining -= length;
-            let id = ((item >> 8) & 0xff) << 8 | (item & 0xff);
+            let id =
+                (item.read(MBP_ITEM_HEADER::ITEM_ID) << 8) | item.read(MBP_ITEM_HEADER::APP_ID);
             let mut words = [0u32; 4];
             for n in 0..length - 1 {
                 let word = self.mmio.me_cb_rw.get();
