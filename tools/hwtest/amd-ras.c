@@ -338,7 +338,8 @@ static unsigned bert_match(const struct want *want, unsigned *matches)
         if (!status && !data)
             break;
         printf("RAS BERT block @%ld status=%#x data=%u severity=%u\n", block, status, data, severity);
-        for (uint32_t entry = 20; entry + 72 <= 20 + data && block + entry + 72 <= length;) {
+        /* Lengths come from the firmware under test: 32-bit sums could wrap. */
+        for (long entry = 20; entry + 72 <= 20 + (long)data && block + entry + 72 <= length;) {
             const unsigned char *e = b + entry;
             uint32_t sev = le32(e + 16), len = le32(e + 24);
             const unsigned char *section = e + 72;
@@ -349,7 +350,7 @@ static unsigned bert_match(const struct want *want, unsigned *matches)
                 for (unsigned c = 0; c < contexts && ctx + 16 <= section + len; ++c) {
                     unsigned type = ctx[0] | ctx[1] << 8, size = ctx[2] | ctx[3] << 8;
                     uint32_t msr = le32(ctx + 4);
-                    if (type == 1 && size >= 40) {
+                    if (type == 1 && size >= 40 && ctx + 16 + size <= section + len) {
                         printf("RAS BERT mca severity=%u apic=%#" PRIx64 " bank=%u status=%016" PRIx64
                                " addr=%016" PRIx64 " ipid=%016" PRIx64 "\n",
                                sev, lapic, (msr >> 4) & 0xff, le64(ctx + 16), le64(ctx + 24), le64(ctx + 48));
@@ -364,9 +365,9 @@ static unsigned bert_match(const struct want *want, unsigned *matches)
                 printf("RAS BERT section severity=%u length=%u (not x86)\n", sev, len);
                 ++records;
             }
-            entry += 72 + len;
+            entry += 72 + (long)len;
         }
-        block += 20 + data;
+        block += 20 + (long)data;
     }
     printf("RAS BERT records=%u\n", records);
     return records;
