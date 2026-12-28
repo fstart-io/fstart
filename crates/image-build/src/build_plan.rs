@@ -55,13 +55,15 @@ pub enum ImageOperation {
     /// An x86 flash mapped below 4 GiB: the artefact of the FFS step it
     /// names at its offset and the linked stage's flash segments.
     X86Flash(Box<crate::x86_flash::X86FlashAssembly>),
+    /// The flash of an Altra machine with the stage as its BL33.
+    AmpereFlash(crate::ampere::AmpereFlash),
 }
 
 impl ImageOperation {
     /// The earlier FFS step whose artefact the operation consumes.
     pub fn consumes(&self) -> Option<&str> {
         match self {
-            Self::Ffs(_) => None,
+            Self::Ffs(_) | Self::AmpereFlash(_) => None,
             Self::AmdEfsPair(pair) => pair
                 .iter()
                 .find_map(|image| image.ffs.as_ref())
@@ -77,6 +79,7 @@ impl ImageOperation {
     pub fn inputs(&self) -> &'static [&'static str] {
         match self {
             Self::Ffs(_) => FfsAssembly::INPUTS,
+            Self::AmpereFlash(_) => crate::ampere::AmpereFlash::INPUTS,
             Self::AmdEfs(_) | Self::AmdEfsPair(_) | Self::AmdHalvedFlash(_) | Self::X86Flash(_) => {
                 &[]
             }

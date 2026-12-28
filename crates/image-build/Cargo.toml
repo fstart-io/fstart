@@ -26,6 +26,11 @@ fstart-boot = { workspace = true, features = ["std"] }
 fstart-crypto = { workspace = true, features = ["all"] }
 p384 = { workspace = true, features = ["ecdsa", "pem", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+# The certificate of a TF-A payload.
+rsa = "0.10"
+der = { version = "0.8", features = ["derive", "oid"] }
+sys-rng = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
+x509-cert = { version = "0.3", features = ["builder"] }
 
 # The SMM image builder links and audits handlers with the host's tools;
 # a bundle assembled in the browser (wasm32) never builds one.
@@ -35,6 +40,7 @@ fstart-smm = { workspace = true, features = ["std", "coreboot"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
+sys-rng = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
 tempfile = "3.27"

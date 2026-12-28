@@ -1,5 +1,6 @@
 pub mod acpi;
 pub mod amd;
+pub mod ampere;
 pub mod assemble;
 pub mod boot_test;
 pub mod build_plan;
@@ -28,6 +29,7 @@ pub mod secure_boot;
 pub mod smm_image;
 pub mod stack_audit;
 mod summary;
+mod tfa;
 pub mod x86_flash;
 pub mod x86_payload;
 

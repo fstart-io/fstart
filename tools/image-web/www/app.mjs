@@ -25,7 +25,26 @@ const INPUTS = {
   firmware: { title: "Runtime firmware", noun: "the runtime firmware", help: "For example OpenSBI or TF-A, as the board's payload expects." },
   dtb: { title: "Device tree", noun: "the device tree", help: "The board's device tree blob." },
   fit: { title: "FIT image", noun: "the FIT image", help: "Kernel and device tree in one FIT." },
+  flash: { title: "Dump of your board's flash", noun: "the flash dump", help: "All 32 MiB of this board's own flash, read with a programmer. The image keeps its TF-A, board settings and variables, so it only fits this board." },
 };
+// What signs an image: fstart checks its own files, TF-A checks fstart.
+const KEYS = {
+  p384: {
+    name: "ECDSA P-384",
+    why: "The image is signed with ECDSA P-384. Without your key, a throwaway key signs it, and later updates can't be signed to match.",
+    openssl: "openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem",
+    webCrypto: { name: "ECDSA", namedCurve: "P-384" },
+  },
+  rsa: {
+    name: "RSA",
+    why: "TF-A only starts a signed fstart, and takes RSA. Without your key, a throwaway key signs it.",
+    openssl: "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out key.pem",
+    webCrypto: { name: "RSA-PSS", modulusLength: 4096, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+  },
+};
+function keyKind() {
+  return state.manifest?.plan.images.some(step => step.operation.AmpereFlash) ? KEYS.rsa : KEYS.p384;
+}
 // The coreboot payload takes its ELF in the `kernel` slot.
 const COREBOOT_PAYLOAD = { title: "coreboot payload", noun: "the coreboot payload", help: "An ELF payload such as SeaBIOS or GRUB." };
 function inputLabel(name, payload = state.build?.payload) {
@@ -1443,8 +1462,7 @@ function inputRow(input) {
 function keyRow() {
   return row({
     title: "Signing key (optional)",
-    help: h("span", {}, "The image is signed with ECDSA P-384. Without your key, a throwaway key signs it, and later updates can't be signed to match. Use your PKCS#8 key (",
-      h("code", {}, "openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem"), "), or create one here."),
+    help: h("span", {}, `${keyKind().why} Use your PKCS#8 key (`, h("code", {}, keyKind().openssl), "), or create one here."),
     status: state.key ? { ok: true, text: `Your key ${state.key.name}` } : { kind: "neutral", text: "Throwaway key" },
     body: h("div", { class: "key-body" },
       filePicker({
@@ -1461,18 +1479,19 @@ function keyRow() {
   });
 }
 
-// ECDSA P-384 in Web Crypto; the private key leaves the tab only as the file
+// The build's kind of key in Web Crypto; the private key leaves the tab only as the file
 // the user saves.
 async function createKey() {
+  const kind = keyKind();
   let pem;
   try {
-    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"]);
+    const pair = await crypto.subtle.generateKey(kind.webCrypto, true, ["sign", "verify"]);
     const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
     const base64 = btoa(String.fromCharCode(...der)).replace(/.{64}/g, "$&\n");
     pem = `-----BEGIN PRIVATE KEY-----\n${base64}\n-----END PRIVATE KEY-----\n`;
   } catch {
-    announce("This browser can't create P-384 keys; use openssl instead");
-    banner("This browser can't create P-384 keys. Create one with openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out key.pem and choose it.");
+    announce(`This browser can't create ${kind.name} keys; use openssl instead`);
+    banner(`This browser can't create ${kind.name} keys. Create one with ${kind.openssl} and choose it.`);
     return;
   }
   const bytes = new TextEncoder().encode(pem);
@@ -1599,7 +1618,7 @@ function explain(message) {
     const file = state.own ? `Your file ${state.own.name}` : "The vendor BIOS";
     return `${file} doesn't match this board's firmware layout. Check that it is a BIOS image for this board.`;
   }
-  if (/signing key|PKCS#8|pkcs8/i.test(message)) return "The signing key can't be used. It must be an ECDSA P-384 PKCS#8 key, PEM or DER.";
+  if (/signing key|PKCS#8|pkcs8/i.test(message)) return `The signing key can't be used. This build needs an ${keyKind().name} PKCS#8 key, PEM or DER.`;
   if (/capacity|too large|exceeds/i.test(message)) return "A file is too large for its place in the image.";
   return "Assembly failed.";
 }

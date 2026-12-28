@@ -7,7 +7,7 @@
 //! format's own code — not teaching every tool a new special case.
 use crate::build_plan::{BuildPlan, FileBinding, ImageOperation};
 use crate::files::Files;
-use crate::{StageBinary, amd::halved_flash};
+use crate::{StageBinary, amd::halved_flash, ampere::AmpereFlash};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -238,6 +238,9 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
             ImageOperation::X86Flash(operation) => {
                 x86_flash(ctx, operation, consumed.as_deref(), &mut outputs.notes)?
             }
+            ImageOperation::AmpereFlash(operation) => {
+                ampere_flash(ctx, operation, &mut outputs.notes)?
+            }
         };
         outputs.image = artifact.clone();
         outputs.artifacts.insert(step.name.clone(), artifact);
@@ -327,6 +330,30 @@ fn x86_flash(
         out.display(),
         image.len() >> 20,
         operation.ffs_offset
+    ));
+    Ok(out)
+}
+
+/// The machine's flash with our BL33, written as `<board>.rom`.
+fn ampere_flash(
+    ctx: &ImageContext<'_>,
+    operation: &AmpereFlash,
+    notes: &mut Vec<String>,
+) -> Result<PathBuf, String> {
+    let flash = ctx
+        .input(AmpereFlash::FLASH)?
+        .ok_or("the image needs a dump of the board's whole flash: --input flash=PATH")?;
+    let bl33 = stage(ctx.stages, &operation.stage_unit)?;
+    let image = AmpereFlash::compose(
+        &ctx.files.read(Path::new(&flash))?,
+        &ctx.files.read(&bl33.run_path)?,
+        &crate::tfa::signing_key(ctx.files, ctx.signing_key)?,
+    )?;
+    let out = ctx.output_dir.join(format!("{}.rom", ctx.board_name));
+    ctx.files.write(&out, &image)?;
+    notes.push(format!(
+        "Altra flash image: {}, only for the machine the dump is from",
+        out.display()
     ));
     Ok(out)
 }
