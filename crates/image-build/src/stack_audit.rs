@@ -15,7 +15,9 @@
 //! asynchronously on the active stack and are outside this call-graph audit.
 
 #[cfg(not(target_arch = "wasm32"))]
-use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
 use serde::{Deserialize, Serialize};
@@ -318,6 +320,30 @@ fn sp_immediate(insn: &iced_x86::Instruction) -> Option<i64> {
     })
 }
 
+/// What an instruction does to the stack pointer.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum StackEffect {
+    Push(u64),
+    Pop(u64),
+    /// Back to where the frame pointer points, or a fixed distance from it.
+    BelowFramePointer,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StackEffect {
+    const NONE: Self = Self::Pop(0);
+
+    /// The stack pointer moves by `bytes`, down if negative.
+    fn moved(bytes: i64) -> Self {
+        if bytes < 0 {
+            Self::Push(bytes.unsigned_abs())
+        } else {
+            Self::Pop(bytes.unsigned_abs())
+        }
+    }
+}
+
 /// Audit the static worst-case stack usage of an x86/x86-64 ELF starting at
 /// `spec.entry_symbol`.
 #[cfg(target_arch = "wasm32")]
@@ -363,6 +389,75 @@ impl Machine {
         insn.op0_kind() == OpKind::Register && insn.op0_register() == self.stack_pointer()
     }
 
+    const fn frame_pointer(self) -> Register {
+        if self.is_64 {
+            Register::RBP
+        } else {
+            Register::EBP
+        }
+    }
+
+    /// How `insn` moves the stack pointer, or why the audit cannot tell.
+    fn stack_effect(self, insn: &iced_x86::Instruction) -> Result<StackEffect, &'static str> {
+        const SETS: &str = "sets the stack pointer";
+        let displacement = if self.is_64 {
+            insn.memory_displacement64() as i64
+        } else {
+            i64::from(insn.memory_displacement64() as u32 as i32)
+        };
+        let explicit = self.targets_stack_pointer(insn);
+        Ok(match insn.mnemonic() {
+            Mnemonic::Enter => return Err("enters a nested stack frame"),
+            // It also takes the saved frame pointer off.
+            Mnemonic::Leave if matches!(insn.code(), Code::Leaveq | Code::Leaved) => {
+                StackEffect::BelowFramePointer
+            }
+            Mnemonic::Leave => return Err(SETS),
+            // The callee takes its return address off again; a return ends the
+            // function.
+            Mnemonic::Call | Mnemonic::Ret => StackEffect::NONE,
+            Mnemonic::And if explicit => StackEffect::Push(
+                stack_realign_slack(insn, self.is_64)
+                    .ok_or("dynamically realigns the stack pointer")?,
+            ),
+            Mnemonic::And if writes(insn, Register::RSP) => {
+                return Err("partially realigns the stack pointer");
+            }
+            Mnemonic::Sub | Mnemonic::Add if explicit => {
+                let bytes = sp_immediate(insn).ok_or("dynamically moves the stack pointer")?;
+                StackEffect::moved(if insn.mnemonic() == Mnemonic::Sub {
+                    -bytes
+                } else {
+                    bytes
+                })
+            }
+            Mnemonic::Lea if explicit && insn.memory_index() != Register::None => {
+                return Err("dynamically moves the stack pointer");
+            }
+            Mnemonic::Lea if explicit && insn.memory_base() == self.stack_pointer() => {
+                StackEffect::moved(displacement)
+            }
+            Mnemonic::Lea if explicit && insn.memory_base() == self.frame_pointer() => {
+                StackEffect::BelowFramePointer
+            }
+            Mnemonic::Mov
+                if explicit
+                    && insn.op1_kind() == OpKind::Register
+                    && insn.op1_register() == self.frame_pointer() =>
+            {
+                StackEffect::BelowFramePointer
+            }
+            Mnemonic::Pop if insn.op0_register().full_register() == Register::RSP => {
+                return Err(SETS);
+            }
+            _ if insn.is_stack_instruction() => {
+                StackEffect::moved(insn.stack_pointer_increment().into())
+            }
+            _ if writes(insn, Register::RSP) => return Err(SETS),
+            _ => StackEffect::NONE,
+        })
+    }
+
     /// An instruction compilers put between the prologue's register saves
     /// and its frame allocation.
     fn is_frame_setup(self, insn: &iced_x86::Instruction) -> bool {
@@ -393,6 +488,25 @@ impl Machine {
                     && next.op0_register() != Register::ESP
             })
     }
+}
+
+/// Whether `insn` may write `register`, or a part of it.
+#[cfg(not(target_arch = "wasm32"))]
+fn writes(insn: &iced_x86::Instruction, register: Register) -> bool {
+    InstructionInfoFactory::new()
+        .info(insn)
+        .used_registers()
+        .iter()
+        .any(|used| {
+            used.register().full_register() == register
+                && matches!(
+                    used.access(),
+                    OpAccess::Write
+                        | OpAccess::CondWrite
+                        | OpAccess::ReadWrite
+                        | OpAccess::ReadCondWrite
+                )
+        })
 }
 
 /// Whether the first operand is a direct branch target.
@@ -502,39 +616,26 @@ fn analyse_function(
             in_prologue = false;
             pushed.reset();
         }
+        let effect = machine
+            .stack_effect(insn)
+            .map_err(|what| refuse(at, &format!("{what}, breaking static stack-depth proof")))?;
         match insn.mnemonic() {
-            Mnemonic::And
-                if insn.op0_kind() == OpKind::Register
-                    && matches!(
-                        insn.op0_register(),
-                        Register::RSP | Register::ESP | Register::SP | Register::SPL
-                    ) =>
-            {
+            // The slack of a realignment is part of the frame.
+            Mnemonic::And if machine.targets_stack_pointer(insn) => {
                 in_prologue = false;
-                if !machine.targets_stack_pointer(insn) {
-                    return Err(refuse(
-                        at,
-                        "partially realigns the stack pointer, breaking static stack-depth proof",
-                    ));
+                if let StackEffect::Push(slack) = effect {
+                    summary.frame = add_bytes(summary.frame, slack)?;
                 }
-                let Some(slack) = stack_realign_slack(insn, machine.is_64) else {
-                    return Err(refuse(
-                        at,
-                        "dynamically realigns the stack pointer, breaking static stack-depth proof",
-                    ));
-                };
-                summary.frame = add_bytes(summary.frame, slack)?;
                 continue;
             }
             // The prologue's register saves are in the recorded frame.
             Mnemonic::Push if in_prologue && insn.op0_kind() == OpKind::Register => continue,
-            Mnemonic::Push | Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq => {
-                in_prologue = false;
-                pushed.push(machine.word())?;
-                continue;
-            }
             // So is the initial frame allocation.
-            Mnemonic::Sub if in_prologue && machine.targets_stack_pointer(insn) => {
+            Mnemonic::Sub | Mnemonic::Add
+                if in_prologue
+                    && machine.targets_stack_pointer(insn)
+                    && matches!(effect, StackEffect::Push(_)) =>
+            {
                 in_prologue = false;
                 continue;
             }
@@ -590,27 +691,13 @@ fn analyse_function(
                     pushed.reset();
                 }
             }
-            Mnemonic::Pop | Mnemonic::Popf | Mnemonic::Popfd | Mnemonic::Popfq => {
-                pushed.pop(machine.word());
-            }
-            Mnemonic::Sub if machine.targets_stack_pointer(insn) => {
-                let Some(bytes) = sp_immediate(insn).and_then(|bytes| u64::try_from(bytes).ok())
-                else {
-                    return Err(refuse(
-                        at,
-                        "dynamically subtracts from the stack pointer, breaking static stack-depth audit",
-                    ));
-                };
-                pushed.push(bytes)?;
-            }
-            Mnemonic::Add if machine.targets_stack_pointer(insn) => {
-                match sp_immediate(insn).and_then(|bytes| u64::try_from(bytes).ok()) {
-                    Some(bytes) => pushed.pop(bytes),
-                    None => pushed.reset(),
-                }
-            }
-            Mnemonic::Leave | Mnemonic::Ret => pushed.reset(),
-            _ => {}
+            Mnemonic::Ret => pushed.reset(),
+            _ => match effect {
+                StackEffect::Push(bytes) => pushed.push(bytes)?,
+                StackEffect::Pop(bytes) => pushed.pop(bytes),
+                // The frame pointer is where the frame starts.
+                StackEffect::BelowFramePointer => pushed.reset(),
+            },
         }
     }
     summary.arguments = pushed.deepest;
@@ -1178,5 +1265,51 @@ mod tests {
             ..base_spec()
         };
         assert_eq!(audit_x86_stack(&file, &spec).unwrap().worst_bytes, 528);
+    }
+
+    #[test]
+    fn what_moves_the_stack_pointer_is_counted_or_refused() {
+        let audit = |body: &str| {
+            let elf = assemble_elf(
+                true,
+                &format!(
+                    r#"
+                    .text
+                    .globl fstart_main
+                    .type fstart_main, @function
+                    fstart_main:
+                        cltq
+                        {body}
+                        ret
+                    .size fstart_main, .-fstart_main
+
+                    .section .stack_sizes,"",@progbits
+                    .quad fstart_main
+                    .uleb128 0
+                    "#
+                ),
+            );
+            let file = object::File::parse(elf.as_slice()).unwrap();
+            audit_x86_stack(&file, &base_spec()).map(|report| report.worst_bytes)
+        };
+        for (bytes, body) in [
+            (2, "pushw $1; popw %cx"),
+            (8, "pushq $1; popq %rcx"),
+            (128, "addq $-128, %rsp; subq $-128, %rsp"),
+            (24, "leaq -24(%rsp), %rsp; leaq 24(%rsp), %rsp"),
+        ] {
+            assert_eq!(audit(body), Ok(bytes), "{body}");
+        }
+        for (why, body) in [
+            ("sets the stack pointer", "movq %rax, %rsp"),
+            ("sets the stack pointer", "xchgq %rax, %rsp"),
+            ("sets the stack pointer", "mulx %rcx, %rsp, %rax"),
+            ("sets the stack pointer", "subl $64, %esp"),
+            ("dynamically moves", "subq %rax, %rsp"),
+            ("nested stack frame", "enter $64, $0; leave"),
+        ] {
+            let error = audit(body).unwrap_err();
+            assert!(error.contains(why), "{body}: {error}");
+        }
     }
 }
