@@ -11,6 +11,10 @@ name = "ThinkPad T61"
 arch = "x86_64"
 build-profile = { dependency = "fstart-platform-intel" }
 
+[package.metadata.fstart.variants.lenovo-r61]
+name = "ThinkPad R61"
+features = ["r61"]
+
 [dependencies]
 fstart-core = { workspace = true, features = ["pci"] }
 fstart-platform-intel = { workspace = true }
@@ -29,6 +33,7 @@ embedded-hal = { workspace = true }
 ufmt = { workspace = true }
 
 [features]
+r61 = []
 smm = ["fstart-platform-intel/bundle-smm"]
 
 [lints]

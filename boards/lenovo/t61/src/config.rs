@@ -1,4 +1,4 @@
-//! T61/T61p wiring and factory flash geometry.
+//! T61/T61p/R61 wiring and factory flash geometry.
 
 use fstart_core::hvec;
 use fstart_driver_intel::{
@@ -8,7 +8,16 @@ use fstart_driver_intel::{
 use fstart_platform_intel::gm965::*;
 use fstart_platform_intel::igd::{IgdDisplayPolicy, VbtSource};
 
-pub const BOARD_NAME: &str = "lenovo-t61";
+pub const IS_R61: bool = cfg!(feature = "r61");
+pub const BOARD_NAME: &str = if IS_R61 { "lenovo-r61" } else { "lenovo-t61" };
+pub const PRODUCT_NAME: &str = if IS_R61 {
+    "ThinkPad R61"
+} else {
+    "ThinkPad T61"
+};
+const VBT: &str = if IS_R61 { "r61.vbt" } else { "data.vbt" };
+pub const FLASH_SIZE: u32 = if IS_R61 { 0x20_0000 } else { 0x40_0000 };
+const HDA_SUBSYSTEM_ID: u32 = if IS_R61 { 0x17aa_20bb } else { 0x17aa_20d7 };
 pub const BOARD_PACKAGE: &str = "fstart-board-lenovo-t61";
 pub const PLATFORM: fstart_core::Platform = fstart_core::Platform::X86_64;
 pub const UART0_NODE: &str = "dock/com1";
@@ -27,25 +36,44 @@ pub const FLASH: fstart_core::IntelIfdFlashLayout = {
         offset: 0,
         size: 0x1000,
     };
-    IntelIfdFlashLayout::new(
-        ConstVec::new(FD)
-            .push(FD)
-            .push(Region {
-                kind: Kind::Me,
-                offset: 0x1000,
-                size: 0x27d000,
-            })
-            .push(Region {
-                kind: Kind::Gbe,
-                offset: 0x27e000,
-                size: 0x2000,
-            })
-            .push(Region {
-                kind: Kind::Bios,
-                offset: 0x280000,
-                size: 0x180000,
-            }),
-    )
+    if IS_R61 {
+        // R61 has a 2 MiB flash with ME disabled by strap and no ME region
+        // (0x1000..0x7e000 is unused).
+        IntelIfdFlashLayout::new(
+            ConstVec::new(FD)
+                .push(FD)
+                .push(Region {
+                    kind: Kind::Gbe,
+                    offset: 0x7e000,
+                    size: 0x2000,
+                })
+                .push(Region {
+                    kind: Kind::Bios,
+                    offset: 0x80000,
+                    size: 0x180000,
+                }),
+        )
+    } else {
+        IntelIfdFlashLayout::new(
+            ConstVec::new(FD)
+                .push(FD)
+                .push(Region {
+                    kind: Kind::Me,
+                    offset: 0x1000,
+                    size: 0x27d000,
+                })
+                .push(Region {
+                    kind: Kind::Gbe,
+                    offset: 0x27e000,
+                    size: 0x2000,
+                })
+                .push(Region {
+                    kind: Kind::Bios,
+                    offset: 0x280000,
+                    size: 0x180000,
+                }),
+        )
+    }
 };
 
 impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
@@ -56,9 +84,9 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     const FACTS: fstart_platform_intel::facts::BoardFacts =
         fstart_platform_intel::facts::BoardFacts::new(
             fstart_core::FlashLayout::IntelIfd(FLASH),
-            0x400000,
+            FLASH_SIZE,
         )
-        .with_data_assets(&["data.vbt"])
+        .with_data_assets(&[VBT])
         .with_memory_cache();
 }
 
@@ -139,7 +167,7 @@ pub static T61_PLATFORM: Gm965Ich8Platform = Gm965Ich8Config::new()
     })
     .sata(SataConfig {
         mode: SataMode::Ahci,
-        ports: 0x05,
+        ports: if IS_R61 { 0x01 } else { 0x05 },
         hotplug_map: 0,
         clock_request: false,
         traffic_monitor: false,
@@ -148,15 +176,15 @@ pub static T61_PLATFORM: Gm965Ich8Platform = Gm965Ich8Config::new()
         ehci: [true; 2],
         uhci: [true; 5],
     })
-    // W25X32: opcode 0x20, 4 KiB blocks. SST-equipped boards need 0x2009.
+    // W25X32/W25X16: opcode 0x20, 4 KiB blocks. SST-equipped boards need 0x2009.
     .spi_vscc(0x2005)
-    .hda_verb(0x11d4_1984, 0x17aa_20d7, hda_pins(), hda_extra())
+    .hda_verb(0x11d4_1984, HDA_SUBSYSTEM_ID, hda_pins(), hda_extra())
     .gpio_pins(gpio_pins())
     .build();
 
 pub const fn igd_config() -> Gm965IgdConfig {
     Gm965IgdConfig {
-        vbt: VbtSource::ffs("data.vbt"),
+        vbt: VbtSource::ffs(VBT),
         panel_power_up_delay: 250,
         panel_power_down_delay: 250,
         panel_backlight_on_delay: 2500,
@@ -243,7 +271,7 @@ pub const fn gpio_pins() -> [gpio::GpioPin; 35] {
 pub fn ck505_config() -> fstart_driver_intel::generic::ck505::I2cCk505Config {
     fstart_driver_intel::generic::ck505::I2cCk505Config {
         mask: hvec([0xff]),
-        regs: hvec([0x51]),
+        regs: hvec([if IS_R61 { 0x41 } else { 0x51 }]),
     }
 }
 
@@ -252,13 +280,14 @@ const fn hda_pins() -> [hda::PinConfig; 7] {
         PinColor::*, PinConn::*, PinConnector::*, PinDevice::*, PinGeoLoc::*, PinLoc::*,
         pin_config as p,
     };
+    let jack_loc = if IS_R61 { Left } else { Front };
     [
         p(
             0x11,
             HpOut,
             Jack,
             External,
-            Front,
+            jack_loc,
             StereoMono18,
             Green,
             0,
@@ -282,7 +311,7 @@ const fn hda_pins() -> [hda::PinConfig; 7] {
             MicIn,
             Jack,
             External,
-            Front,
+            jack_loc,
             StereoMono18,
             Red,
             0,
