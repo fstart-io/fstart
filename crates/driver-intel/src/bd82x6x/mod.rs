@@ -485,6 +485,9 @@ impl IntelBd82x6x {
         }
         // Repeat write opcode and check status.
         kick(write);
+        if !self.wait_iobp() {
+            return;
+        }
         if r.iobps.read(regs::IOBPS::STATUS) != 0 {
             fstart_log::error!("bd82x6x: IOBP write {:#x} failed", address);
         }
