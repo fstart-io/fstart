@@ -3,6 +3,8 @@
 *.bin
 # FFS test goldens are committed fixtures, not build outputs.
 !crates/ffs/tests/fixtures/*.bin
+# What an FSP handed over on a board.
+!crates/driver-intel/src/skylake_sp/testdata/*.bin
 *.ffs
 *.key
 !*.pub

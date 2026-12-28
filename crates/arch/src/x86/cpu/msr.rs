@@ -153,7 +153,9 @@ register_bitfields![u64,
     pub McgCap [
         COUNT OFFSET(0) NUMBITS(8) [],
         /// `IA32_MCG_CTL` is present (`MCG_CTL_P`).
-        CTL_P OFFSET(8) NUMBITS(1) []
+        CTL_P OFFSET(8) NUMBITS(1) [],
+        /// Local machine checks (`MCG_LMCE_P`).
+        LOCAL OFFSET(27) NUMBITS(1) []
     ]
 ];
 
