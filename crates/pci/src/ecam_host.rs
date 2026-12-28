@@ -637,6 +637,12 @@ impl Root {
     fn contains(&self, addr: PciAddress) -> bool {
         addr.segment() == self.segment && (self.bus_start..=self.bus_end).contains(&addr.bus())
     }
+
+    /// Whether it has I/O ports to give. PCI Express does not require them,
+    /// and its devices work without: their I/O BARs are then left alone.
+    fn has_ports(&self) -> bool {
+        self.io_pool.count != 0
+    }
 }
 
 /// The most root bridges one allocator owns.
@@ -1123,7 +1129,10 @@ impl<R: EcamReads> PciEcam<R> {
             ));
         }
 
-        self.probe_bar_register(addr, reg, true, bar_idx < 5)
+        let ports = self
+            .root_of(addr)
+            .is_some_and(|root| self.roots[root].has_ports());
+        self.probe_bar_register(addr, reg, ports, bar_idx < 5)
     }
 
     /// Number of BAR slots (PF + optional SR-IOV VF) on `dev_idx`.
@@ -1510,10 +1519,15 @@ impl<R: EcamReads> PciEcam<R> {
     fn hotplug_min_for(
         budget: PciHotplugResources,
         prefetch: PrefetchWindow,
+        ports: bool,
     ) -> [u64; WINDOW_KINDS.len()] {
         let round = |bytes: u64, kind: WindowKind| bytes.next_multiple_of(kind.granularity());
         [
-            round(budget.io_size, WindowKind::Io),
+            if ports {
+                round(budget.io_size, WindowKind::Io)
+            } else {
+                0
+            },
             round(budget.mmio_size, WindowKind::Memory),
             if prefetch != PrefetchWindow::None {
                 round(budget.pref_mmio_size, WindowKind::Prefetchable)
@@ -1712,8 +1726,11 @@ impl<R: EcamReads> PciEcam<R> {
                                 let target_sub =
                                     current_sub.saturating_add(budget.extra_buses).min(bus_end);
                                 self.roots[root].next_bus = u16::from(target_sub) + 1;
-                                pci_dev.hotplug_min =
-                                    Self::hotplug_min_for(budget, pci_dev.prefetch);
+                                pci_dev.hotplug_min = Self::hotplug_min_for(
+                                    budget,
+                                    pci_dev.prefetch,
+                                    self.roots[root].has_ports(),
+                                );
                                 if inherited_share.is_some() {
                                     bus_claimed = true;
                                 }
