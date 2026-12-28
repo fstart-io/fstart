@@ -1,10 +1,8 @@
 //! SPD reading and DIMM configuration detection.
 
-use super::{SysInfo, TOTAL_DIMMS};
+use super::{DimmType, SysInfo, TOTAL_DIMMS};
 use crate::generic::spd::ChipWidth;
 use fstart_core::services::ServiceError;
-
-use crate::pineview::raminit::{DIMM_TYPE_SODIMM, DIMM_TYPE_UBDIMM};
 
 /// Read SPD data from all DIMMs and determine the memory configuration.
 ///
@@ -18,7 +16,7 @@ pub fn read_spds<B: fstart_core::services::SmBus + ?Sized>(
     smbus: &mut B,
     cached: Option<&[[u8; 128]; TOTAL_DIMMS]>,
 ) -> Result<(), ServiceError> {
-    si.dt0mode = 0;
+    si.dt0mode = false;
 
     for i in 0..TOTAL_DIMMS {
         let addr = si.spd_map[i];
@@ -65,26 +63,27 @@ pub fn read_spds<B: fstart_core::services::SmBus + ?Sized>(
 
         si.spd_type = crate::generic::spd::ddr2::DDR2;
 
-        si.dt0mode |= (info.spd_data[49] & 0x2) >> 1;
+        si.dt0mode |= (info.spd_data[49] & 0x2) != 0;
 
         let dimm_type = match info.spd_data[20] {
-            0x02 => DIMM_TYPE_UBDIMM,
-            0x04 => DIMM_TYPE_SODIMM,
+            0x02 => DimmType::Ubdimm,
+            0x04 => DimmType::Sodimm,
             _ => {
                 fstart_log::error!("raminit: DIMM {} has unsupported DDR2 module type", i);
                 return Err(ServiceError::HardwareError);
             }
         };
-        if si.dimm_type == super::DIMM_TYPE_NONE {
-            si.dimm_type = dimm_type;
-        } else if si.dimm_type != dimm_type {
-            fstart_log::error!("raminit: mixed SO-DIMM/UDIMM configurations are unsupported");
-            return Err(ServiceError::HardwareError);
+        match si.dimm_type {
+            None => si.dimm_type = Some(dimm_type),
+            Some(existing) if existing == dimm_type => {}
+            Some(_) => {
+                fstart_log::error!("raminit: mixed SO-DIMM/UDIMM configurations are unsupported");
+                return Err(ServiceError::HardwareError);
+            }
         }
-        let type_str = if dimm_type == DIMM_TYPE_UBDIMM {
-            "UB"
-        } else {
-            "SO"
+        let type_str = match dimm_type {
+            DimmType::Ubdimm => "UB",
+            DimmType::Sodimm => "SO",
         };
         fstart_log::info!(
             "raminit: {}-DIMM {} ranks={} banks={} rows={} cols={} width=x{} page={}B",

@@ -14,9 +14,8 @@
 
 #![expect(dead_code, reason = "the Pineview register map, kept whole")]
 
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::BarReg;
 use tock_registers::register_bitfields;
-use tock_registers::register_structs;
 
 // ===================================================================
 // Bitfield definitions
@@ -31,6 +30,15 @@ register_bitfields! [u16,
         GMS OFFSET(4) NUMBITS(4) [],
         /// GGMS — GTT Graphics Memory Size.
         GGMS OFFSET(8) NUMBITS(2) []
+    ],
+    /// MCH_GCFGC — Graphics Clock Frequency & Gating Control (MCHBAR+0xC8C, 16-bit).
+    pub MCH_GCFGC_REG [
+        /// Core render clock frequency.
+        CRCLK OFFSET(0) NUMBITS(4) [],
+        /// Core display clock frequency.
+        CDCLK OFFSET(4) NUMBITS(3) [],
+        /// Update latch — toggle to apply new clocks.
+        UPDATE OFFSET(9) NUMBITS(1) []
     ]
 ];
 
@@ -60,15 +68,6 @@ register_bitfields! [u32,
     pub PMSTS_REG [
         INITIALIZATION_STARTED OFFSET(0) NUMBITS(1) [],
         WARM_RESET OFFSET(8) NUMBITS(1) []
-    ],
-    /// MCH_GCFGC — Graphics Clock Frequency & Gating Control (MCHBAR+0xC8C).
-    pub MCH_GCFGC_REG [
-        /// Core render clock frequency.
-        CRCLK OFFSET(0) NUMBITS(4) [],
-        /// Core display clock frequency.
-        CDCLK OFFSET(4) NUMBITS(3) [],
-        /// Update latch — toggle to apply new clocks.
-        UPDATE OFFSET(9) NUMBITS(1) []
     ],
     /// DACGIOCTRL1 — DAC / GIO control 1 (MCHBAR+0xB08).
     pub DACGIOCTRL1_REG [
@@ -116,72 +115,25 @@ pub mod rcomp {
     ];
 }
 
-// ===================================================================
-// Early-init MCHBAR register struct (tock-registers overlay)
-// ===================================================================
-
-register_structs! {
-    /// Subset of MCHBAR registers used during early init.
-    ///
-    /// The full raminit uses [`MchBar::read32`]/[`write32`] with offset
-    /// constants from the [`mchbar`] module.
-    pub MchBarEarlyRegs {
-        (0x000 => _pad0: [u8; 0x30]),
-        /// HIT0 — Host Interface Timing 0.
-        (0x030 => pub hit0: MmioReadWrite<u32>),
-        (0x034 => _pad1: [u8; 0x0C]),
-        /// HIT4 — Host Interface Timing 4.
-        (0x040 => pub hit4: MmioReadWrite<u32>),
-        (0x044 => _pad2: [u8; 0xAC4]),
-        /// DACGIOCTRL1 — DAC/GIO control 1.
-        (0xB08 => pub dacgioctrl1: MmioReadWrite<u32, DACGIOCTRL1_REG::Register>),
-        (0xB0C => _pad3),
-        (0xC00 => pub clkcfg: MmioReadWrite<u32, CLKCFG_REG::Register>),
-        (0xC04 => _pad_clkcfg),
-        /// MCH_GCFGC — Graphics clock configuration.
-        (0xC8C => pub gcfgc: MmioReadWrite<u32, MCH_GCFGC_REG::Register>),
-        (0xC90 => _pad4: [u8; 0xA8]),
-        /// HPLLVCO — Host PLL VCO.
-        (0xD38 => _pad4b: [u8; 0x100]),
-        (0xE38 => _pad4c),
-        (0xF14 => pub pmsts: MmioReadWrite<u32, PMSTS_REG::Register>),
-        (0xF18 => _pad_pmsts),
-        /// CICTRL register.
-        (0xFF4 => pub cictrl: MmioReadWrite<u32>),
-        /// CISDCTRL register.
-        (0xFF8 => pub cisdctrl: MmioReadWrite<u32>),
-        (0xFFC => _pad5: [u8; 0x04]),
-        (0x1000 => @END),
-    }
-}
-
-// ===================================================================
-// MchBar — sparse MMIO accessor
-// ===================================================================
-
 /// MCHBAR accessor for the full register space.
 ///
 /// The MCHBAR spans 0x0000–0x3830+ with hundreds of sparsely placed
-/// registers. The [`MchBarEarlyRegs`] tock-registers overlay covers
-/// the early-init subset; this wrapper provides raw offset-based access
-/// for the raminit code.
+/// registers. Typed [`BarReg`] descriptors cover bitfield-backed registers;
+/// the underlying [`MmioWindow`] handles offset-based raminit accesses.
 #[derive(Clone, Copy)]
 pub struct MchBar(fstart_core::mmio::MmioWindow);
 
 impl MchBar {
+    pub const DACGIOCTRL1: BarReg<u32, DACGIOCTRL1_REG::Register> = BarReg::new(0x0b08);
+    pub const CLKCFG: BarReg<u32, CLKCFG_REG::Register> = BarReg::new(0x0c00);
+    pub const GCFGC: BarReg<u16, MCH_GCFGC_REG::Register> = BarReg::new(0x0c8c);
+    pub const PMSTS: BarReg<u32, PMSTS_REG::Register> = BarReg::new(0x0f14);
+
     /// # Safety
     /// `base` must point to the mapped 16 KiB Pineview MCHBAR aperture.
     pub const unsafe fn new(base: usize) -> Self {
         // SAFETY: forwarded from caller.
         Self(unsafe { fstart_core::mmio::MmioWindow::new(base, 0x4000) })
-    }
-
-    /// Typed overlay for the early-init register subset.
-    ///
-    /// # Safety
-    /// `self.base()` must be a valid MCHBAR MMIO address.
-    pub unsafe fn early_regs(&self) -> &MchBarEarlyRegs {
-        unsafe { &*(self.0.base() as *const MchBarEarlyRegs) }
     }
 }
 

@@ -4,7 +4,7 @@
 //! `sdram_detect_smallest_params`, `sdram_clk_crossing`,
 //! `sdram_clkmode`, `sdram_timings`, `sdram_checkreset`.
 
-use super::{FsbClock, SysInfo};
+use super::{FsbClock, PlatformType, SysInfo};
 use crate::generic::spd::MemClock;
 use crate::ich7::ich7;
 use crate::pineview::regs::{CLKCFG_REG, MchBar, PMSTS_REG, mchbar};
@@ -117,8 +117,6 @@ pub fn detect_ram_speed(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceErr
     }
 
     // --- Program the selected frequency into MCHBAR CLKCFG ---
-    // SAFETY: raminit owns the enabled MCHBAR mapping.
-    let clock = unsafe { mch.early_regs() };
     let frequency = match freq {
         MemClock::Ddr800 => CLKCFG_REG::DDR::Ddr800,
         MemClock::Ddr667 => CLKCFG_REG::DDR::Ddr667,
@@ -126,17 +124,19 @@ pub fn detect_ram_speed(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceErr
     // CLKCFG returns to its strap default when PWROK drops in S3, so a
     // resume programs the frequency again; only a warm reset keeps it.
     if si.boot_path != crate::BootPath::WarmReset {
-        clock.pmsts.modify(PMSTS_REG::INITIALIZATION_STARTED::SET);
-        clock.clkcfg.modify(CLKCFG_REG::UPDATE::SET + frequency);
+        mch.reg(MchBar::PMSTS)
+            .modify(PMSTS_REG::INITIALIZATION_STARTED::SET);
+        let clkcfg = mch.reg(MchBar::CLKCFG);
+        clkcfg.modify(CLKCFG_REG::UPDATE::SET + frequency);
 
         // Read back the MCH-validated frequency, preserving the dword cycle.
-        let validated = match clock.clkcfg.read_as_enum(CLKCFG_REG::DDR) {
+        let validated = match clkcfg.read_as_enum(CLKCFG_REG::DDR) {
             Some(CLKCFG_REG::DDR::Value::Ddr800) => MemClock::Ddr800,
             Some(CLKCFG_REG::DDR::Value::Ddr667) => MemClock::Ddr667,
             None => {
                 fstart_log::error!(
                     "raminit: MCH validated unknown DDR encoding {:#x}",
-                    clock.clkcfg.read(CLKCFG_REG::DDR)
+                    clkcfg.read(CLKCFG_REG::DDR)
                 );
                 return Err(ServiceError::HardwareError);
             }
@@ -169,8 +169,8 @@ pub fn detect_ram_speed(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceErr
 /// Ported from coreboot `sdram_update_clock_dependent_vars()`.
 fn update_clock_dependent_vars(si: &mut SysInfo) {
     (si.nodll, si.maxpi, si.pioffset) = match si.selected_timings.mem_clock {
-        MemClock::Ddr800 => (0, 63, 0),
-        MemClock::Ddr667 => (1, 15, 1),
+        MemClock::Ddr800 => (false, 63, 0),
+        MemClock::Ddr667 => (true, 15, 1),
     };
 }
 
@@ -371,7 +371,7 @@ pub fn clk_crossing(si: &SysInfo, mch: &MchBar) {
         ],
     ];
 
-    let clkcross2 = if si.platform_type == super::PLATFORM_MOBILE {
+    let clkcross2 = if si.platform_type == PlatformType::Mobile {
         &CLKCROSS2_MB
     } else {
         &CLKCROSS2_DT
@@ -688,7 +688,7 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::SHCMPLWRCMD);
     mch.write8(mchbar::SHCMPLWRCMD, v | 0x1F);
 
-    let bonus = (3u8 << 6) | (si.dt0mode << 4) | 0x0C;
+    let bonus = (3u8 << 6) | (u8::from(si.dt0mode) << 4) | 0x0C;
     let v = mch.read8(mchbar::SHBONUSREG);
     mch.write8(mchbar::SHBONUSREG, (v & !0xDF) | bonus);
 
@@ -775,10 +775,8 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
 mod tests {
     use super::*;
     use crate::generic::spd::{DimmInfo, ddr2};
-    use crate::pineview::raminit::PLATFORM_DESKTOP;
-
     fn sysinfo(cas_masks: &[u8]) -> SysInfo {
-        let mut si = SysInfo::new(crate::BootPath::Normal, PLATFORM_DESKTOP, [0; 4]);
+        let mut si = SysInfo::new(crate::BootPath::Normal, PlatformType::Desktop, [0; 4]);
         for (slot, &mask) in si.dimms.iter_mut().zip(cas_masks) {
             *slot = Some(DimmInfo {
                 cas_latencies: mask,
@@ -853,8 +851,8 @@ mod tests {
     fn clock_dependent_dll_parameters() {
         let mut si = sysinfo(&[]);
         for (clock, params) in [
-            (MemClock::Ddr800, (0, 63, 0)),
-            (MemClock::Ddr667, (1, 15, 1)),
+            (MemClock::Ddr800, (false, 63, 0)),
+            (MemClock::Ddr667, (true, 15, 1)),
         ] {
             si.selected_timings.mem_clock = clock;
             update_clock_dependent_vars(&mut si);

@@ -10,7 +10,7 @@
     clippy::needless_range_loop,
     reason = "index loops walk the per-channel and per-lane arrays in step"
 )]
-use super::{FsbClock, PllParam, SysInfo};
+use super::{FsbClock, PlatformType, PllParam, SysInfo};
 use crate::generic::spd::MemClock;
 use crate::pineview::regs::{MchBar, mchbar, rcomp as rcomp_regs};
 use fstart_core::services::ServiceError;
@@ -276,7 +276,7 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
 ///
 /// Ported from coreboot `sdram_calibratehwpll()`.
 fn calibrate_hw_pll(si: &mut SysInfo, mch: &MchBar) {
-    si.r#async = 0;
+    si.r#async = false;
 
     mch.setbits32(mchbar::CSHRPDCTL, 1 << 15);
     let v = mch.read8(mchbar::CSHRPDCTL);
@@ -294,7 +294,7 @@ fn calibrate_hw_pll(si: &mut SysInfo, mch: &MchBar) {
 
     // Check if calibration failed.
     if mch.read8(mchbar::CSHRPDCTL) & (1 << 3) != 0 {
-        si.r#async = 1;
+        si.r#async = true;
     }
 }
 
@@ -319,7 +319,7 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
     mch.clrbits32(mchbar::CSHRMSTRCTL1, 1 << 15);
 
     // Enable/disable Master DLLs in order.
-    if si.nodll != 0 {
+    if si.nodll {
         for bit in [0, 2, 4, 8, 10, 12, 14] {
             mch.setbits32(mchbar::CSHRMSTRCTL0, 1u32 << bit);
         }
@@ -330,7 +330,7 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
     }
 
     // Initialize Transmit DLL PI values.
-    if si.nodll != 0 {
+    if si.nodll {
         let v = mch.read8(mchbar::CREFPI);
         mch.write8(mchbar::CREFPI, (v & !0x3F) | 0x07);
     } else {
@@ -355,7 +355,7 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
     let v = mch.read16(mchbar::CSHRPDCTL5);
     mch.write16(mchbar::CSHRPDCTL5, (v & !0xBF3F) | 0x9010);
 
-    if si.nodll != 0 {
+    if si.nodll {
         let v = mch.read8(mchbar::CSHRPDCTL3);
         mch.write8(mchbar::CSHRPDCTL3, (v & !0x7F) | 0x6B);
     } else {
@@ -934,7 +934,7 @@ fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
             savepi = pi;
             pi += 1;
             if pi > si.maxpi {
-                if si.nodll != 0 {
+                if si.nodll {
                     savepi = si.maxpi;
                     break;
                 }
@@ -1290,7 +1290,7 @@ pub fn sdram_new_trd(si: &SysInfo, mch: &MchBar) {
     let freqgb: u32 = 110;
     let tmclk = raw_tmclk * 100 / freqgb;
     let thclk = raw_thclk * 100 / freqgb;
-    let buffertocore: u32 = if si.platform_type == super::PLATFORM_MOBILE {
+    let buffertocore: u32 = if si.platform_type == PlatformType::Mobile {
         5500
     } else {
         5000
@@ -1340,7 +1340,7 @@ pub fn sdram_new_trd(si: &SysInfo, mch: &MchBar) {
         + pidelay as i64
         + buffertocore as i64
         + postcalib as i64
-        + if si.r#async != 0 {
+        + if si.r#async {
             (raw_tmclk / 2) as i64
         } else {
             0
@@ -1351,7 +1351,7 @@ pub fn sdram_new_trd(si: &SysInfo, mch: &MchBar) {
     let k = si.selected_timings.fsb_clock as usize;
 
     if si.selected_timings.cas == 5 {
-        let correction = if si.platform_type == super::PLATFORM_MOBILE {
+        let correction = if si.platform_type == PlatformType::Mobile {
             (j == 0 && k == 0).then_some(3084)
         } else if j == 1 && k == 1 {
             Some(2750)
@@ -1485,7 +1485,7 @@ pub fn sdram_enhanced_mode(si: &SysInfo, mch: &MchBar) {
     mch.write8(mchbar::CHDECMISC, (v & !0xFC) | (chdec & 0xFC));
     mch.clrbits32(mchbar::NOACFGBUSCTL, 1 << 31);
 
-    if si.platform_type == super::PLATFORM_DESKTOP
+    if si.platform_type == PlatformType::Desktop
         && si.selected_timings.fsb_clock == FsbClock::Fsb800
         && si.selected_timings.mem_clock == MemClock::Ddr667
     {
@@ -1522,7 +1522,7 @@ pub fn sdram_enhanced_mode(si: &SysInfo, mch: &MchBar) {
     ];
     let fsb = si.selected_timings.fsb_clock as usize;
     let ddr = si.selected_timings.mem_clock as usize;
-    let clkcx = if si.platform_type == super::PLATFORM_MOBILE {
+    let clkcx = if si.platform_type == PlatformType::Mobile {
         &CLKCX_MB
     } else {
         &CLKCX_DT
@@ -1583,7 +1583,7 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
     mch.write16(mchbar::CLOCKGATINGII, (v & !0x0FFF) | 0x0D00);
     let v = mch.read16(mchbar::CLOCKGATINGIII);
     mch.write16(mchbar::CLOCKGATINGIII, v & !0x0D80);
-    if si.platform_type == super::PLATFORM_MOBILE {
+    if si.platform_type == PlatformType::Mobile {
         mch.write16(mchbar::GTDPCGC + 2, 0xFFFF);
     }
 
@@ -1599,14 +1599,14 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read32(mchbar::GFXC3C4);
     mch.write32(mchbar::GFXC3C4, (v & !0xFFFF_0003) | 0x1010_0000);
     let v = mch.read32(mchbar::PMDSLFRC);
-    let pmdslfrc = if si.platform_type == super::PLATFORM_MOBILE {
+    let pmdslfrc = if si.platform_type == PlatformType::Mobile {
         0x0000_007c
     } else {
         0x0000_0078
     };
     mch.write32(mchbar::PMDSLFRC, (v & !0x0001_BFF7) | pmdslfrc);
 
-    let pmmspmres = if si.platform_type == super::PLATFORM_MOBILE {
+    let pmmspmres = if si.platform_type == PlatformType::Mobile {
         if si.selected_timings.fsb_clock == FsbClock::Fsb667 {
             0x00C8
         } else {
@@ -1657,7 +1657,7 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::CSHWRIOBONUSX);
     mch.write8(mchbar::CSHWRIOBONUSX, (v & !0x77) | (4 << 4) | 4);
 
-    let nodll_bits: u32 = if si.nodll != 0 { 0x3000_0000 } else { 0 };
+    let nodll_bits: u32 = if si.nodll { 0x3000_0000 } else { 0 };
     let v = mch.read32(mchbar::C0COREBONUS);
     mch.write32(
         mchbar::C0COREBONUS,
@@ -1900,7 +1900,7 @@ mod receive_tests {
         for lane in 0..8 {
             mch.write8(mchbar::ly(mchbar::C0RXRCVYDLL_BASE, lane), 0xc0);
         }
-        let mut si = SysInfo::new(crate::BootPath::S3Resume, 0, [0; 4]);
+        let mut si = SysInfo::new(crate::BootPath::S3Resume, PlatformType::Desktop, [0; 4]);
         si.coarsectrl = 9;
         si.coarsedelay = 0x1357;
         si.mediumphase = 0x2468;
