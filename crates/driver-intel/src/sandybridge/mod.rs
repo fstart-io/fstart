@@ -472,31 +472,16 @@ impl IntelSandybridge {
 
     /// The memory map from the host bridge (coreboot `mc_read_resources`):
     /// (top of usable low DRAM, TOLUD-equivalent reserved top, TOUUD).
-    fn memory_map(&self) -> Result<(u32, u32, u64), ServiceError> {
+    fn memory_map(&self) -> Result<(u32, u64, u64), ServiceError> {
         let hb = self.host();
         let touud = (u64::from(hb.touud_hi.get()) << 32) | u64::from(hb.touud.get() & 0xfff0_0000);
         let tolud = hb.tolud.get() & 0xfff0_0000;
         let tom = (u64::from(hb.tom_hi.get()) << 32) | u64::from(hb.tom.get() & 0xfff0_0000);
         let me_base = (u64::from(hb.meseg_base_hi.get()) << 32)
             | u64::from(hb.meseg_base.get() & 0xfff0_0000);
-        let mut reserved_top = tolud;
-        if me_base == u64::from(tolud) {
-            // The ME UMA sits between TOLUD and TOM.
-            reserved_top = tom.min(0x1_0000_0000) as u32;
-        }
         let tseg = hb.tsegmb.get() & 0xfff0_0000;
-        let mut usable = tseg;
-        // DMA protected range below TSEG (TXT): DPR bit 2 EPM, size [11:4] MiB.
         let dpr = hb.dpr.get();
-        if dpr & (1 << 2) != 0 {
-            usable = usable
-                .checked_sub(((dpr >> 4) & 0xff) << 20)
-                .ok_or(ServiceError::HardwareError)?;
-        }
-        if usable <= 0x10_0000 || u64::from(tolud) > tom || tseg > tolud {
-            return Err(ServiceError::HardwareError);
-        }
-        Ok((usable, reserved_top, touud))
+        decode_memory_map(tolud, tseg, dpr, tom, touud, me_base)
     }
 
     fn tseg(&self) -> Option<(u64, u32)> {
@@ -1104,19 +1089,53 @@ impl fstart_core::services::MemoryInit for IntelSandybridge {
     }
 }
 
+/// Decode host bridge memory-map registers into `(usable, reserved_top, touud)`.
+fn decode_memory_map(
+    tolud: u32,
+    tseg: u32,
+    dpr: u32,
+    tom: u64,
+    touud: u64,
+    me_base: u64,
+) -> Result<(u32, u64, u64), ServiceError> {
+    let reserved_top = if me_base == u64::from(tolud) {
+        // The ME UMA sits between TOLUD and TOM (capped at 4 GiB for low space).
+        tom.min(0x1_0000_0000)
+    } else {
+        u64::from(tolud)
+    };
+    // DMA protected range below TSEG (TXT): DPR bit 2 EPM, size [11:4] MiB.
+    let dpr_bytes = if dpr & (1 << 2) != 0 {
+        ((dpr >> 4) & 0xff) << 20
+    } else {
+        0
+    };
+    let usable = tseg
+        .checked_sub(dpr_bytes)
+        .ok_or(ServiceError::HardwareError)?;
+    if usable <= 0x10_0000 || u64::from(tolud) > tom || tseg > tolud {
+        return Err(ServiceError::HardwareError);
+    }
+    Ok((usable, reserved_top, touud))
+}
+
 /// The PC-compatible map, with Sandy Bridge's sighting pages reserved
 /// (coreboot `mc_read_resources`).
 fn build_sandybridge_e820(
     usable: u32,
-    reserved_top: u32,
+    reserved_top: u64,
     touud: u64,
     tom: u64,
     sandy: bool,
     entries: &mut [E820Entry],
 ) -> Result<usize, ServiceError> {
     let mut state = E820State::new();
-    let count = build_pc_compatible_e820(state.entries_mut(), usable, touud, reserved_top)?;
+    let count = build_pc_compatible_e820(state.entries_mut(), usable, touud, usable)?;
     state.set_detected(count, tom)?;
+    let reserved_size = reserved_top.saturating_sub(u64::from(usable));
+    if reserved_size != 0 {
+        state.add_reserved(u64::from(usable), reserved_size)?;
+    }
     if sandy {
         for (base, size) in SNB_BAD_RAM {
             state.reserve_range_as(base, size, E820Kind::Reserved)?;
@@ -1213,6 +1232,54 @@ mod tests {
             .map(|e| e.size)
             .sum();
         assert_eq!(ram, 0x9e000 + 0x8000_0000 - 0x10_0000 - 0x40_0000);
+    }
+
+    #[test]
+    fn memory_map_preserves_4gib_me_uma_and_rejects_dpr_underflow() {
+        let (usable, reserved_top, touud) = decode_memory_map(
+            0xfe00_0000,
+            0xfd00_0000,
+            0,
+            0x1_0000_0000,
+            0x1_0000_0000,
+            0xfe00_0000,
+        )
+        .unwrap();
+        assert_eq!(usable, 0xfd00_0000);
+        assert_eq!(reserved_top, 0x1_0000_0000);
+
+        let mut entries = [E820Entry::zeroed(); 16];
+        let count = build_sandybridge_e820(
+            usable,
+            reserved_top,
+            touud,
+            0x1_0000_0000,
+            false,
+            &mut entries,
+        )
+        .unwrap();
+        assert!(
+            entries[..count].iter().any(|e| {
+                e.kind == E820Kind::Reserved as u32
+                    && e.addr == 0xfd00_0000
+                    && e.size == 0x0300_0000
+            }),
+            "expected [0xfd00_0000, 4 GiB) reserved in {:?}",
+            &entries[..count]
+        );
+
+        // DPR larger than TSEG must fail rather than underflow.
+        assert!(
+            decode_memory_map(
+                0x0200_0000,
+                0x0100_0000,
+                (0x20 << 4) | (1 << 2),
+                0x0200_0000,
+                0x0200_0000,
+                0,
+            )
+            .is_err()
+        );
     }
 
     #[test]
