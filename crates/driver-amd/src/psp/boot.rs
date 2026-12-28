@@ -10,6 +10,7 @@ use super::{
 };
 use fstart_arch::x86::cpu::amd::smm::InstalledTseg;
 use fstart_core::services::Timer;
+use spin::mutex::{SpinMutex, SpinMutexGuard};
 
 /// Die 0's PSP mailbox, the one owner of the boot, after it took the SMM
 /// info. BootDone ends its use.
@@ -61,13 +62,16 @@ pub fn notify_smm(
         fstart_log::error!("PSP: BAR of die 0 isn't enabled");
         return None;
     }
-    static mut STORAGE: Storage = Storage::new();
+    /// Firmware BSS in the early region, identity mapped and reserved until
+    /// reset. Taken for good: after a timeout the PSP may still own it.
+    static STORAGE: SpinMutex<Storage> = SpinMutex::new(Storage::new());
+    let Some(storage) = STORAGE.try_lock().map(SpinMutexGuard::leak) else {
+        fstart_log::error!("PSP: the SMM info was already sent");
+        return None;
+    };
     // SAFETY: the BAR was mapped and locked by the silicon init; BSP only.
     let mailbox = Mailbox::new(unsafe { MmioTransport::new(bar.into()) }, variant);
-    // SAFETY: firmware BSS in the early region, identity mapped and
-    // reserved until reset; this is its only reference.
-    let session = Session::new(mailbox, unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) });
-    let mut psp = match session {
+    let mut psp = match Session::new(mailbox, storage) {
         Ok(psp) => psp,
         Err(error) => {
             let (why, value) = error.parts();
