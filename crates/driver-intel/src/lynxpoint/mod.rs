@@ -41,6 +41,7 @@ use regs::{
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 pub use crate::southbridge::ehci_debug::EhciController;
+use crate::southbridge::spibar::{SpiRegs, SwseqConfig};
 pub use usb::{Location, Usb2Port, Usb3Port};
 
 /// Fixed Root Complex Base Address (`RCBA`, 16 KiB).
@@ -409,7 +410,9 @@ impl LynxPoint {
 pub(crate) fn finalize_lpc_menu(rcba: MmioWindow) {
     /// RCBA `0x3a6c` (32 bits), LPC final configuration lock, bit 0.
     const LPC_FINAL_LOCK_OFF: u32 = 0x3a6c;
-    crate::southbridge::spi_menu(rcba);
+    // SAFETY: the callers' RCBA window holds SPIBAR and stays mapped.
+    let spi = unsafe { &*(rcba.subwindow(0x3800, 0x200).base() as *const SpiRegs) };
+    spi.finalize_ops(&SwseqConfig::DEFAULT);
     rcba.setbits32(LPC_FINAL_LOCK_OFF, LPC_FINAL_LOCK::LOCK::SET.value);
 }
 

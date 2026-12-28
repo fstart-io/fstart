@@ -1,5 +1,5 @@
 //! ICH9-and-later SPI controller register block (RCBA + 0x3800 on ICH9 and
-//! the 6/7-series PCH): the software-sequencing opcode menu, the vendor
+//! the 5- to 8-series PCHs): the software-sequencing opcode menu, the vendor
 //! component capabilities and the lockdown (coreboot
 //! `southbridge/intel/common/spi.c`). Flash access itself is [`super::spi`].
 
@@ -134,8 +134,8 @@ impl SpiRegs {
         }
     }
 
-    /// Set `FLOCKDN`.
+    /// Set `FLOCKDN`. The other writable bits of HSFS are write-1-to-clear.
     pub fn lock(&self) {
-        self.hsfs.modify(HSFS::FLOCKDN::SET);
+        self.hsfs.write(HSFS::FLOCKDN::SET);
     }
 }
