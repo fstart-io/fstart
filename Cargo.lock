@@ -2190,6 +2190,7 @@ dependencies = [
  "fstart-driver-uart",
  "fstart-image-build",
  "fstart-log",
+ "fstart-pci",
  "fstart-stage",
  "heapless",
  "tock-registers",

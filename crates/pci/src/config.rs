@@ -168,6 +168,8 @@ register_bitfields! [u32,
     ],
     /// Link Capabilities dword at PCI Express capability+0Ch.
     pub PCI_EXPRESS_LINK_CAPABILITIES [
+        SPEED OFFSET(0) NUMBITS(4) [],
+        WIDTH OFFSET(4) NUMBITS(6) [],
         /// Bit 0 is L0s, bit 1 is L1.
         ASPM_SUPPORT OFFSET(10) NUMBITS(2) [
             Neither = 0,
@@ -181,7 +183,8 @@ register_bitfields! [u32,
     /// Slot Capabilities dword at PCI Express capability+14h.
     pub PCI_EXPRESS_SLOT_CAPABILITIES [
         HOT_PLUG_SURPRISE OFFSET(5) NUMBITS(1) [],
-        HOT_PLUG_CAPABLE OFFSET(6) NUMBITS(1) []
+        HOT_PLUG_CAPABLE OFFSET(6) NUMBITS(1) [],
+        POWER_LIMIT_VALUE OFFSET(7) NUMBITS(8) []
     ],
     /// Device Capabilities 2 dword at PCI Express capability+24h.
     pub PCI_EXPRESS_DEVICE_CAPABILITIES_2 [

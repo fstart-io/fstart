@@ -7,6 +7,7 @@
 use super::{
     BL33, HOB,
     memory::{ACPI, SECURE_DRAM_BASE, SOC},
+    pcie::RootComplex,
 };
 use core::mem::size_of;
 use fstart_core::description::Range;
@@ -233,6 +234,11 @@ impl Handoff {
                 ..*range
             })
         })
+    }
+
+    /// Whether `root` is fused off in `rc_disable_mask`.
+    pub const fn is_rc_disabled(&self, root: RootComplex) -> bool {
+        self.rc_disable_mask & 1 << root.index() != 0
     }
 }
 
