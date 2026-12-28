@@ -6,8 +6,6 @@
 
 use super::AlderLake;
 use fstart_arch::x86::cpu::intel::smm::SmramControl;
-use fstart_core::mmio::MmioRegister;
-use tock_registers::interfaces::Readable;
 
 impl<const FSP_REVISION: u32> SmramControl for AlderLake<FSP_REVISION> {
     fn tseg(&self) -> Option<(u64, u32)> {
@@ -22,11 +20,7 @@ impl<const FSP_REVISION: u32> SmramControl for AlderLake<FSP_REVISION> {
 
     fn smram_lock(&self) -> bool {
         self.verify_tseg_locked()
-            && AlderLake::tseg(self).is_some_and(|(base, _)| {
-                // SAFETY: reads DRAM, or all ones once SMRRs cover TSEG.
-                (0..8).all(|word| {
-                    unsafe { MmioRegister::<u32>::new(base as usize + 4 * word) }.get() == u32::MAX
-                })
-            })
+            && AlderLake::tseg(self)
+                .is_some_and(|(base, size)| crate::verify_smrr_locked_reads(u64::from(base), size))
     }
 }

@@ -211,18 +211,11 @@ impl Memory {
     }
 }
 
-/// How far FSP-S is.
-enum Silicon {
-    Off,
-    Initialized(api::Silicon),
-    PciEnumerated(api::Silicon<api::PciEnumerated>),
-}
-
 /// The processors of generation `G`.
 pub struct XeonSp<G: Generation> {
     config: &'static G::Config,
     memory: Option<Memory>,
-    silicon: Silicon,
+    silicon: api::SiliconState,
     #[cfg(not(target_os = "none"))]
     host_baseline: bool,
 }
@@ -265,28 +258,21 @@ impl<G: Generation> XeonSp<G> {
     pub unsafe fn init_silicon(&mut self, fsp_s: Component<'static>) -> Result<(), Error> {
         // SAFETY: the caller's contract.
         let silicon = unsafe { G::init_silicon(self.config, &fsp_s) }?;
-        self.silicon = Silicon::Initialized(silicon);
+        self.silicon.set_initialized(silicon);
         Ok(())
     }
 
     /// Tell FSP-S that PCI is enumerated.
     pub fn pci_enumerated(&mut self) -> Result<(), Error> {
-        match core::mem::replace(&mut self.silicon, Silicon::Off) {
-            Silicon::Initialized(silicon) => {
-                self.silicon = Silicon::PciEnumerated(silicon.pci_enumerated()?);
-                Ok(())
-            }
-            Silicon::Off | Silicon::PciEnumerated(_) => Err(Error::Phase),
-        }
+        let silicon = self.silicon.take_initialized().ok_or(Error::Phase)?;
+        self.silicon.set_pci_enumerated(silicon.pci_enumerated()?);
+        Ok(())
     }
 
     /// Let FSP-S finish and lock what it owns, right before the payload, which
     /// gets `access` to 0xc0000-0xfffff.
     pub fn leave_firmware(&mut self, access: Access) -> Result<(), Error> {
-        let Silicon::PciEnumerated(silicon) = core::mem::replace(&mut self.silicon, Silicon::Off)
-        else {
-            return Err(Error::Phase);
-        };
+        let silicon = self.silicon.take_pci_enumerated().ok_or(Error::Phase)?;
         shadow::lock(self.stacks(), access)?;
         Ok(silicon.ready_to_boot()?.end_of_firmware()?)
     }
@@ -502,7 +488,7 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
         Ok(Self {
             config,
             memory: None,
-            silicon: Silicon::Off,
+            silicon: api::SiliconState::Off,
             #[cfg(not(target_os = "none"))]
             host_baseline: false,
         })

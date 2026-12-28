@@ -4,8 +4,6 @@
 
 use super::{Generation, XeonSp};
 use fstart_arch::x86::cpu::intel::smm::SmramControl;
-use fstart_core::mmio::MmioRegister;
-use tock_registers::interfaces::Readable;
 
 impl<G: Generation> XeonSp<G> {
     /// The bus of each socket's Ubox, which holds the locks on SMM: the first
@@ -31,11 +29,7 @@ impl<G: Generation> SmramControl for XeonSp<G> {
 
     /// Behind the SMRRs, TSEG reads as all ones outside SMM.
     fn smram_lock(&self) -> bool {
-        XeonSp::tseg(self).is_some_and(|(base, _)| {
-            // SAFETY: a read of DRAM, or of nothing once the SMRR covers it.
-            (0..8).all(|word| {
-                unsafe { MmioRegister::<u32>::new(base as usize + 4 * word) }.get() == u32::MAX
-            })
-        })
+        XeonSp::tseg(self)
+            .is_some_and(|(base, size)| crate::verify_smrr_locked_reads(u64::from(base), size))
     }
 }

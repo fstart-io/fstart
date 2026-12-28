@@ -21,9 +21,12 @@ use fstart_core::{
         memory_detect::{E820Entry, E820Kind, MemoryDetector},
     },
 };
+#[cfg(target_os = "none")]
+use fstart_fsp::ppi;
 use fstart_fsp::{
     Component, api,
     hob::{Guid, Hob, HobList, ResourceKind},
+    memmap::{self, Range, RangeVec},
 };
 use fstart_pci::{
     PciEcamError, PciResource, PciRole, PciRoot, PciRootInfo, PciWindow,
@@ -167,139 +170,14 @@ impl From<api::CallError> for Error {
     }
 }
 
-/// Non-empty half-open physical address interval `[start, end)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Range {
-    start: u64,
-    end: u64,
-}
-
-impl Range {
-    fn from_hob(start: u64, length: u64) -> Result<Option<Self>, Error> {
-        if length == 0 {
-            return Ok(None);
-        }
-        let end = start.checked_add(length).ok_or(Error::NoMemoryMap)?;
-        Ok(Some(Self { start, end }))
-    }
-
-    fn size(self) -> u64 {
-        self.end - self.start
-    }
-}
-
-type RangeVec = heapless::Vec<Range, MAX_RANGES>;
-
-/// Sort and merge overlapping or adjacent intervals.
-fn merge_ranges(ranges: &mut RangeVec) -> Result<(), Error> {
-    ranges.sort_unstable_by_key(|r| (r.start, r.end));
-    let mut merged = RangeVec::new();
-    for cur in ranges.iter().copied() {
-        if let Some(last) = merged.last_mut()
-            && cur.start <= last.end
-        {
-            last.end = last.end.max(cur.end);
-        } else {
-            merged.push(cur).map_err(|_| Error::NoMemoryMap)?;
-        }
-    }
-    *ranges = merged;
-    Ok(())
-}
-
-/// Check whether `needed` is completely contained in the merged `ranges`.
-fn covers(ranges: &[Range], needed: Range) -> bool {
-    ranges
-        .iter()
-        .any(|r| r.start <= needed.start && needed.end <= r.end)
-}
-
-/// Subtract `cut` from every interval in `ranges`.
-fn subtract_range(ranges: &mut RangeVec, cut: Range) -> Result<(), Error> {
-    let mut out = RangeVec::new();
-    for r in ranges.iter().copied() {
-        if cut.end <= r.start || cut.start >= r.end {
-            out.push(r).map_err(|_| Error::NoMemoryMap)?;
-            continue;
-        }
-        if r.start < cut.start {
-            out.push(Range {
-                start: r.start,
-                end: cut.start,
-            })
-            .map_err(|_| Error::NoMemoryMap)?;
-        }
-        if cut.end < r.end {
-            out.push(Range {
-                start: cut.end,
-                end: r.end,
-            })
-            .map_err(|_| Error::NoMemoryMap)?;
-        }
-    }
-    *ranges = out;
-    Ok(())
-}
-
 #[derive(Debug, Clone)]
 struct Memory {
     /// End of usable low DRAM below 4 GiB.
     low_end: u32,
     /// All merged usable DRAM above 4 GiB.
-    high: RangeVec,
+    high: RangeVec<MAX_RANGES>,
     /// Address of the FSP-M HOB list in FSP-reserved DRAM.
     hobs: usize,
-}
-
-/// Lifecycle state of FSP-S.
-enum Silicon {
-    Off,
-    Initialized(api::Silicon),
-    PciEnumerated(api::Silicon<api::PciEnumerated>),
-}
-
-// 32-bit IA32 EFIAPI (cdecl) EDKII_PEI_MP_SERVICES2_PPI no-op table, matching
-// coreboot's `mp_service2_noop.c`. FSP-S takes AP ownership if `CpuMpPpi` is
-// NULL even when `SkipMpInit` is set.
-#[cfg(target_os = "none")]
-core::arch::global_asm!(
-    ".section .text.asm._adl_mp_noop, \"ax\"",
-    ".code32",
-    "_adl_mp_noop_get_num:",
-    "movl 8(%esp), %eax",
-    "testl %eax, %eax",
-    "jz 1f",
-    "movl $1, (%eax)",
-    "1:",
-    "movl 12(%esp), %eax",
-    "testl %eax, %eax",
-    "jz 2f",
-    "movl $1, (%eax)",
-    "2:",
-    "xorl %eax, %eax",
-    "ret",
-    "_adl_mp_noop_unsupported:",
-    "movl $0x80000003, %eax",
-    "ret",
-    ".section .rodata._adl_mp_noop, \"a\"",
-    ".align 4",
-    ".global _adl_mp_service2_noop_ppi",
-    "_adl_mp_service2_noop_ppi:",
-    ".long _adl_mp_noop_get_num",
-    ".long _adl_mp_noop_unsupported",
-    ".long _adl_mp_noop_unsupported",
-    ".long _adl_mp_noop_unsupported",
-    ".long _adl_mp_noop_unsupported",
-    ".long _adl_mp_noop_unsupported",
-    ".long _adl_mp_noop_unsupported",
-    ".long _adl_mp_noop_unsupported",
-    ".code64",
-    options(att_syntax),
-);
-
-#[cfg(target_os = "none")]
-unsafe extern "C" {
-    static _adl_mp_service2_noop_ppi: [u32; 8];
 }
 
 impl Memory {
@@ -316,7 +194,7 @@ impl Memory {
 pub struct AlderLake<const FSP_REVISION: u32> {
     config: &'static Config,
     memory: Option<Memory>,
-    silicon: Silicon,
+    silicon: api::SiliconState,
     #[cfg(not(target_os = "none"))]
     host_baseline: bool,
 }
@@ -442,13 +320,15 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             low_end = low_end.min(tseg_base);
         }
 
-        let mut memory_ranges = RangeVec::new();
-        let mut cuts = RangeVec::new();
+        let mut memory_ranges = RangeVec::<MAX_RANGES>::new();
+        let mut cuts = RangeVec::<MAX_RANGES>::new();
         for hob in hobs.iter() {
             let Hob::Resource(res) = hob else {
                 continue;
             };
-            let Some(range) = Range::from_hob(res.start, res.length)? else {
+            let Some(range) =
+                Range::from_span(res.start, res.length).map_err(|_| Error::NoMemoryMap)?
+            else {
                 continue;
             };
             match res.kind {
@@ -461,14 +341,14 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
                 ResourceKind::Other(_) => {}
             }
         }
-        merge_ranges(&mut memory_ranges)?;
-        merge_ranges(&mut cuts)?;
+        memmap::merge_ranges(&mut memory_ranges).map_err(|_| Error::NoMemoryMap)?;
+        memmap::merge_ranges(&mut cuts).map_err(|_| Error::NoMemoryMap)?;
         for cut in cuts.iter().copied() {
-            subtract_range(&mut memory_ranges, cut)?;
+            memmap::subtract_range(&mut memory_ranges, cut).map_err(|_| Error::NoMemoryMap)?;
         }
 
         let low_end_u64 = u64::from(low_end);
-        let base_ok = covers(
+        let base_ok = memmap::covers(
             &memory_ranges,
             Range {
                 start: 0,
@@ -477,7 +357,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         );
         let ram_ok = low_end_u64 > 2 * FIRST_MIB
             && low_end.is_multiple_of(4096)
-            && covers(
+            && memmap::covers(
                 &memory_ranges,
                 Range {
                     start: FIRST_MIB,
@@ -494,7 +374,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             return Err(Error::NoMemoryMap);
         }
 
-        let mut high = RangeVec::new();
+        let mut high = RangeVec::<MAX_RANGES>::new();
         for r in memory_ranges.iter().copied() {
             if r.end > FOUR_GIB {
                 high.push(Range {
@@ -702,7 +582,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         // ownership and no HECI EOP yet.
         #[cfg(target_os = "none")]
         {
-            upd.cpu_mp_ppi = (&raw const _adl_mp_service2_noop_ppi).expose_provenance() as u32;
+            upd.cpu_mp_ppi = ppi::mp_services2_noop_ptr()?;
         }
         upd.skip_mp_init = FspsUpdSkipMpInit::SKIP;
         upd.enable_tco_timer = true;
@@ -719,27 +599,20 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
 
         // SAFETY: caller's contract; header and UPD identity checked above.
         let silicon = unsafe { api::Silicon::init(&fsp_s, &mut bytes) }?;
-        self.silicon = Silicon::Initialized(silicon);
+        self.silicon.set_initialized(silicon);
         Ok(())
     }
 
     /// Tell FSP-S that PCI enumeration completed.
     pub fn pci_enumerated(&mut self) -> Result<(), Error> {
-        match core::mem::replace(&mut self.silicon, Silicon::Off) {
-            Silicon::Initialized(silicon) => {
-                self.silicon = Silicon::PciEnumerated(silicon.pci_enumerated()?);
-                Ok(())
-            }
-            Silicon::Off | Silicon::PciEnumerated(_) => Err(Error::Phase),
-        }
+        let silicon = self.silicon.take_initialized().ok_or(Error::Phase)?;
+        self.silicon.set_pci_enumerated(silicon.pci_enumerated()?);
+        Ok(())
     }
 
     /// Notify FSP-S ReadyToBoot and EndOfFirmware before jumping to a payload.
     pub fn leave_firmware(&mut self) -> Result<(), Error> {
-        let Silicon::PciEnumerated(silicon) = core::mem::replace(&mut self.silicon, Silicon::Off)
-        else {
-            return Err(Error::Phase);
-        };
+        let silicon = self.silicon.take_pci_enumerated().ok_or(Error::Phase)?;
         Ok(silicon.ready_to_boot()?.end_of_firmware()?)
     }
 }
@@ -848,7 +721,7 @@ impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION>
         Ok(Self {
             config,
             memory: None,
-            silicon: Silicon::Off,
+            silicon: api::SiliconState::Off,
             #[cfg(not(target_os = "none"))]
             host_baseline: false,
         })

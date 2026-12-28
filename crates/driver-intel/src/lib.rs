@@ -107,6 +107,24 @@ pub(crate) unsafe fn check_low_memory(
     Ok(())
 }
 
+/// Probe the first 32 bytes of TSEG and return `true` when every dword reads
+/// all ones from outside SMM (confirming SMRRs cover it).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn verify_smrr_locked_reads(base: u64, size: u32) -> bool {
+    use fstart_core::mmio::{BarReg, MmioWindow};
+    use tock_registers::interfaces::Readable;
+    let Ok(base_usize) = usize::try_from(base) else {
+        return false;
+    };
+    if size < 32 {
+        return false;
+    }
+    // SAFETY: reads DRAM, or all ones once SMRRs cover TSEG; `size >= 32` is
+    // checked above.
+    let window = unsafe { MmioWindow::new(base_usize, 32) };
+    (0..8u32).all(|word| window.reg(BarReg::<u32, ()>::new(word * 4)).get() == u32::MAX)
+}
+
 /// The memory slots of a system, as [`fstart_core::memory_info::MemoryArray`].
 pub struct MemoryInventory {
     pub max_capacity_mib: u32,

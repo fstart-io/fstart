@@ -128,6 +128,45 @@ impl Silicon<ReadyToBoot> {
     }
 }
 
+/// Dynamic lifecycle holder for [`Silicon`] inside a stateful driver.
+#[derive(Default)]
+pub enum SiliconState {
+    #[default]
+    Off,
+    Initialized(Silicon),
+    PciEnumerated(Silicon<PciEnumerated>),
+}
+
+impl SiliconState {
+    pub fn set_initialized(&mut self, silicon: Silicon) {
+        *self = Self::Initialized(silicon);
+    }
+
+    pub fn take_initialized(&mut self) -> Option<Silicon> {
+        match core::mem::replace(self, Self::Off) {
+            Self::Initialized(silicon) => Some(silicon),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    pub fn set_pci_enumerated(&mut self, silicon: Silicon<PciEnumerated>) {
+        *self = Self::PciEnumerated(silicon);
+    }
+
+    pub fn take_pci_enumerated(&mut self) -> Option<Silicon<PciEnumerated>> {
+        match core::mem::replace(self, Self::Off) {
+            Self::PciEnumerated(silicon) => Some(silicon),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
+
 impl<S> Silicon<S> {
     fn notify<T>(self, phase: Phase) -> Result<Silicon<T>, CallError> {
         let parameters = phase as u32;
