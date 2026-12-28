@@ -8,9 +8,11 @@
 //!
 //! Note: `.stack_sizes` records compiler-generated stack frames; hand-written
 //! inline `asm!` that adjusts `rsp`/`esp` inside a Rust function is not
-//! tracked by LLVM's `.stack_sizes` emission. Constant power-of-two stack
-//! realignment (`and rsp/esp, -N`) adds `N - 1` bytes of conservative slack;
-//! non-constant stack realignment and recursion cycles are always rejected.
+//! tracked by LLVM's `.stack_sizes` emission. So the audit follows the stack
+//! pointer through each function's code, and charges a function at least its
+//! recorded frame. Constant power-of-two stack realignment (`and rsp/esp, -N`)
+//! adds `N - 1` bytes of conservative slack; anything else that sets the stack
+//! pointer, and recursion cycles, are always rejected.
 //! Fatal CPU exception handlers (`_exc_stub` -> `x86_exception_handler`) run
 //! asynchronously on the active stack and are outside this call-graph audit.
 
@@ -320,14 +322,15 @@ fn sp_immediate(insn: &iced_x86::Instruction) -> Option<i64> {
     })
 }
 
-/// What an instruction does to the stack pointer.
+/// What an instruction does to the depth of the stack, the bytes between the
+/// stack pointer and the function's return address.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum StackEffect {
     Push(u64),
     Pop(u64),
-    /// Back to where the frame pointer points, or a fixed distance from it.
-    BelowFramePointer,
+    /// Back to this many below where the frame pointer points.
+    BelowFramePointer(i64),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -340,6 +343,43 @@ impl StackEffect {
             Self::Push(bytes.unsigned_abs())
         } else {
             Self::Pop(bytes.unsigned_abs())
+        }
+    }
+
+    /// The depth it leaves in `state`.
+    fn apply(self, state: State) -> Result<u64, String> {
+        const ABOVE: &str = "raises the stack pointer above the return address";
+        match self {
+            Self::Push(bytes) => add_bytes(state.depth, bytes),
+            Self::Pop(bytes) => state.depth.checked_sub(bytes).ok_or(ABOVE.into()),
+            Self::BelowFramePointer(bytes) => state
+                .frame_pointer
+                .ok_or("sets the stack pointer from a register that is no frame pointer")?
+                .checked_add_signed(bytes)
+                .ok_or(ABOVE.into()),
+        }
+    }
+}
+
+/// The stack at one instruction.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct State {
+    depth: u64,
+    /// The depth the frame pointer register points at, if it holds one.
+    frame_pointer: Option<u64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl State {
+    /// What holds whichever of the two ways led here.
+    fn join(self, other: Self) -> Self {
+        Self {
+            depth: self.depth.max(other.depth),
+            frame_pointer: self
+                .frame_pointer
+                .zip(other.frame_pointer)
+                .map(|(one, other)| one.max(other)),
         }
     }
 }
@@ -410,7 +450,7 @@ impl Machine {
             Mnemonic::Enter => return Err("enters a nested stack frame"),
             // It also takes the saved frame pointer off.
             Mnemonic::Leave if matches!(insn.code(), Code::Leaveq | Code::Leaved) => {
-                StackEffect::BelowFramePointer
+                StackEffect::BelowFramePointer(-(self.word() as i64))
             }
             Mnemonic::Leave => return Err(SETS),
             // The callee takes its return address off again; a return ends the
@@ -438,14 +478,14 @@ impl Machine {
                 StackEffect::moved(displacement)
             }
             Mnemonic::Lea if explicit && insn.memory_base() == self.frame_pointer() => {
-                StackEffect::BelowFramePointer
+                StackEffect::BelowFramePointer(-displacement)
             }
             Mnemonic::Mov
                 if explicit
                     && insn.op1_kind() == OpKind::Register
                     && insn.op1_register() == self.frame_pointer() =>
             {
-                StackEffect::BelowFramePointer
+                StackEffect::BelowFramePointer(0)
             }
             Mnemonic::Pop if insn.op0_register().full_register() == Register::RSP => {
                 return Err(SETS);
@@ -458,17 +498,12 @@ impl Machine {
         })
     }
 
-    /// An instruction compilers put between the prologue's register saves
-    /// and its frame allocation.
-    fn is_frame_setup(self, insn: &iced_x86::Instruction) -> bool {
-        matches!(
-            insn.mnemonic(),
-            Mnemonic::Nop | Mnemonic::Endbr32 | Mnemonic::Endbr64
-        ) || (insn.mnemonic() == Mnemonic::Mov
+    fn sets_frame_pointer(self, insn: &iced_x86::Instruction) -> bool {
+        insn.mnemonic() == Mnemonic::Mov
             && insn.op0_kind() == OpKind::Register
             && insn.op1_kind() == OpKind::Register
-            && matches!(insn.op0_register(), Register::RBP | Register::EBP)
-            && insn.op1_register() == self.stack_pointer())
+            && insn.op0_register() == self.frame_pointer()
+            && insn.op1_register() == self.stack_pointer()
     }
 
     /// Whether `insn` and the `next` are the i386 PIC pair `call +0; pop reg`,
@@ -524,30 +559,171 @@ fn add_bytes(a: u64, b: u64) -> Result<u64, String> {
         .ok_or_else(|| "stack depth overflow".to_string())
 }
 
-/// Bytes a function has pushed below its recorded frame, tracked per linear
-/// block, and the deepest they get.
+/// The depth of the stack before each of a function's instructions, the most
+/// that any path to it leaves there.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-struct OutgoingArguments {
-    pending: u64,
+struct Depths {
+    before: Vec<u64>,
     deepest: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl OutgoingArguments {
-    fn push(&mut self, bytes: u64) -> Result<(), String> {
-        self.pending = add_bytes(self.pending, bytes)?;
-        self.deepest = self.deepest.max(self.pending);
-        Ok(())
+impl Depths {
+    /// For `insns` with branches to `targets` and a recorded frame of `frame`
+    /// bytes.
+    fn of(
+        machine: Machine,
+        insns: &[iced_x86::Instruction],
+        targets: &BTreeSet<u64>,
+        frame: u64,
+    ) -> Result<Self, (usize, String)> {
+        let effects = insns
+            .iter()
+            .enumerate()
+            .map(|(at, insn)| {
+                // The `pop reg` takes the return address off again.
+                if machine.is_pic_pair(insn, insns.get(at + 1)) {
+                    return Ok(StackEffect::Push(machine.word()));
+                }
+                machine
+                    .stack_effect(insn)
+                    .map_err(|what| (at, format!("{what}, breaking static stack-depth proof")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // LLVM records a frame without the slack of a realignment and the save
+        // of the frame pointer.
+        let framed = insns.iter().any(|insn| machine.sets_frame_pointer(insn));
+        let save = if framed { machine.word() } else { 0 };
+        let slack =
+            insns
+                .iter()
+                .zip(&effects)
+                .map(|(insn, effect)| match (insn.mnemonic(), effect) {
+                    (Mnemonic::And, StackEffect::Push(slack)) => *slack,
+                    _ => 0,
+                });
+        Walk {
+            machine,
+            insns,
+            targets,
+            frame: slack.fold(frame.saturating_add(save), u64::saturating_add),
+            effects,
+        }
+        .depths()
     }
+}
 
-    fn pop(&mut self, bytes: u64) {
-        self.pending = self.pending.saturating_sub(bytes);
-    }
+/// One function's instructions, for [`Depths`].
+#[cfg(not(target_arch = "wasm32"))]
+struct Walk<'a> {
+    machine: Machine,
+    insns: &'a [iced_x86::Instruction],
+    targets: &'a BTreeSet<u64>,
+    /// The recorded frame with what the record leaves out.
+    frame: u64,
+    effects: Vec<StackEffect>,
+}
 
-    /// The linear block ends here.
-    fn reset(&mut self) {
-        self.pending = 0;
+#[cfg(not(target_arch = "wasm32"))]
+impl Walk<'_> {
+    fn depths(&self) -> Result<Depths, (usize, String)> {
+        // No path without a loop gets deeper than all pushes together.
+        let bound = self
+            .effects
+            .iter()
+            .fold(self.frame, |sum, effect| match *effect {
+                StackEffect::Push(bytes) => sum.saturating_add(bytes),
+                StackEffect::BelowFramePointer(bytes) => sum.saturating_add_signed(bytes.max(0)),
+                StackEffect::Pop(_) => sum,
+            });
+        let refuse =
+            |at: usize, what: &str| (at, format!("{what}, breaking static stack-depth proof"));
+        let mut before: Vec<Option<State>> = vec![None; self.insns.len()];
+        let mut deepest = 0;
+        // The entry, then code that no named path leads to: the targets of a
+        // jump table, which has the whole frame. Compiled code has one depth at
+        // each instruction, so a target that a branch reaches too has the
+        // branch's.
+        let mut dispatch: Option<State> = None;
+        let entry = State {
+            depth: 0,
+            frame_pointer: None,
+        };
+        while let Some(start) = before.iter().position(Option::is_none) {
+            let state = if start == 0 {
+                entry
+            } else {
+                State {
+                    depth: self.frame,
+                    frame_pointer: dispatch.and_then(|state| state.frame_pointer),
+                }
+            };
+            let mut work = vec![(start, state)];
+            while let Some((at, state)) = work.pop() {
+                let joined = before[at].map_or(state, |known| known.join(state));
+                if before[at] == Some(joined) {
+                    continue;
+                }
+                before[at] = Some(joined);
+                let insn = &self.insns[at];
+                let depth = self.effects[at]
+                    .apply(joined)
+                    .map_err(|error| refuse(at, &error))?;
+                if depth > bound {
+                    return Err(refuse(at, "pushes in a loop"));
+                }
+                deepest = deepest.max(depth);
+                let left = State {
+                    depth,
+                    frame_pointer: if self.machine.sets_frame_pointer(insn) {
+                        Some(depth)
+                    } else if writes(insn, Register::RBP) {
+                        None
+                    } else {
+                        joined.frame_pointer
+                    },
+                };
+                let near = is_near_branch(insn);
+                let target = insn.near_branch_target();
+                let falls_through = match insn.mnemonic() {
+                    Mnemonic::Jmp if !near => {
+                        if depth > self.frame {
+                            return Err(refuse(at, "jumps indirectly with arguments pushed"));
+                        }
+                        let seen = dispatch.map_or(left, |seen| seen.join(left));
+                        // The targets were given what the earlier jumps have.
+                        if start != 0
+                            && dispatch.is_none_or(|old| old.frame_pointer != seen.frame_pointer)
+                            && (dispatch.is_some() || seen.frame_pointer.is_some())
+                        {
+                            return Err(refuse(at, "jumps indirectly with another frame pointer"));
+                        }
+                        dispatch = Some(seen);
+                        false
+                    }
+                    Mnemonic::Jmp | Mnemonic::Ret | Mnemonic::Ud2 => false,
+                    _ => true,
+                };
+                if near && insn.mnemonic() != Mnemonic::Call && self.targets.contains(&target) {
+                    let Ok(target) = self.insns.binary_search_by_key(&target, |insn| insn.ip())
+                    else {
+                        return Err(refuse(at, "branches into an instruction"));
+                    };
+                    work.push((target, left));
+                }
+                if falls_through && at + 1 < self.insns.len() {
+                    work.push((at + 1, left));
+                }
+            }
+        }
+        Ok(Depths {
+            before: before
+                .into_iter()
+                .flatten()
+                .map(|state| state.depth)
+                .collect(),
+            deepest,
+        })
     }
 }
 
@@ -558,7 +734,7 @@ impl OutgoingArguments {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct FunctionSummary {
-    /// The `.stack_sizes` frame with its realignment and panic-sink slack.
+    /// The `.stack_sizes` frame with its panic-sink slack.
     frame: u64,
     /// Direct calls and tail calls: the callee and what is pushed before
     /// it runs.
@@ -566,7 +742,7 @@ struct FunctionSummary {
     /// The charge for the deepest indirect call or jump, if there is one.
     indirect: Option<u64>,
     indirect_calls: usize,
-    /// The deepest outgoing argument area.
+    /// The deepest the function gets below its recorded frame.
     arguments: u64,
 }
 
@@ -579,13 +755,14 @@ struct Program<'a> {
     functions: BTreeMap<u64, &'a TextFunction>,
 }
 
-/// Analyse `func`, whose code is `bytes`. For a `panic_sink`, calls and jumps
-/// are not followed.
+/// Analyse `func`, whose code is `bytes` and whose recorded frame is `frame`
+/// bytes. For a `panic_sink`, calls and jumps are not followed.
 #[cfg(not(target_arch = "wasm32"))]
 fn analyse_function(
     program: &Program<'_>,
     func: &TextFunction,
     bytes: &[u8],
+    frame: u64,
     panic_sink: bool,
 ) -> Result<FunctionSummary, String> {
     let Program {
@@ -607,112 +784,74 @@ fn analyse_function(
             "contains an invalid instruction, breaking static stack-depth audit",
         ));
     }
-    let blocks = branch_targets(func, &insns);
-    let mut summary = FunctionSummary::default();
-    let mut pushed = OutgoingArguments::default();
-    let mut in_prologue = true;
+    let mut summary = FunctionSummary {
+        frame,
+        ..Default::default()
+    };
+    let targets = branch_targets(func, &insns);
+    let depths =
+        Depths::of(machine, &insns, &targets, frame).map_err(|(at, what)| refuse(at, &what))?;
+    summary.arguments = depths.deepest.saturating_sub(frame);
+    if panic_sink {
+        return Ok(summary);
+    }
     for (at, insn) in insns.iter().enumerate() {
-        if blocks.contains(&insn.ip()) {
-            in_prologue = false;
-            pushed.reset();
-        }
-        let effect = machine
-            .stack_effect(insn)
-            .map_err(|what| refuse(at, &format!("{what}, breaking static stack-depth proof")))?;
+        // What is on the stack beyond the recorded frame, which is charged whole.
+        let pending = depths.before[at].saturating_sub(frame);
+        let near = is_near_branch(insn);
         match insn.mnemonic() {
-            // The slack of a realignment is part of the frame.
-            Mnemonic::And if machine.targets_stack_pointer(insn) => {
-                in_prologue = false;
-                if let StackEffect::Push(slack) = effect {
-                    summary.frame = add_bytes(summary.frame, slack)?;
-                }
-                continue;
+            Mnemonic::Call if machine.is_pic_pair(insn, insns.get(at + 1)) => {}
+            Mnemonic::Call if near => {
+                let cost = add_bytes(machine.word(), pending)?;
+                summary.callees.push((insn.near_branch_target(), cost));
             }
-            // The prologue's register saves are in the recorded frame.
-            Mnemonic::Push if in_prologue && insn.op0_kind() == OpKind::Register => continue,
-            // So is the initial frame allocation.
-            Mnemonic::Sub | Mnemonic::Add
-                if in_prologue
-                    && machine.targets_stack_pointer(insn)
-                    && matches!(effect, StackEffect::Push(_)) =>
-            {
-                in_prologue = false;
-                continue;
-            }
-            _ => in_prologue = in_prologue && machine.is_frame_setup(insn),
-        }
-        match insn.mnemonic() {
-            Mnemonic::Call if is_near_branch(insn) => {
-                if machine.is_pic_pair(insn, insns.get(at + 1)) {
-                    // The `pop reg` takes the return address off again.
-                    pushed.push(machine.word())?;
-                } else if !panic_sink {
-                    let cost = add_bytes(machine.word(), pushed.pending)?;
-                    summary.callees.push((insn.near_branch_target(), cost));
-                }
-            }
-            Mnemonic::Call if !panic_sink => {
+            Mnemonic::Call => {
                 let IndirectControlFlow::AllowWithSlack { per_indirect_call } = policy else {
                     return Err(refuse(
                         at,
                         "performs an indirect call, breaking static stack-depth proof",
                     ));
                 };
-                let call = add_bytes(machine.word(), pushed.pending)?;
-                let cost = add_bytes(call, per_indirect_call)?;
+                let call = add_bytes(machine.word(), pending)?;
                 summary.indirect_calls += 1;
-                summary.indirect = summary.indirect.max(Some(cost));
+                summary.indirect = summary
+                    .indirect
+                    .max(Some(add_bytes(call, per_indirect_call)?));
             }
-            Mnemonic::Call => {}
-            Mnemonic::Jmp if !is_near_branch(insn) => {
-                if !panic_sink {
-                    let IndirectControlFlow::AllowWithSlack { per_indirect_call } = policy else {
-                        return Err(refuse(
-                            at,
-                            "performs an indirect jump, breaking static stack-depth proof",
-                        ));
-                    };
-                    let cost = add_bytes(pushed.pending, per_indirect_call)?;
-                    summary.indirect = summary.indirect.max(Some(cost));
-                }
-                pushed.reset();
+            Mnemonic::Jmp if !near => {
+                let IndirectControlFlow::AllowWithSlack { per_indirect_call } = policy else {
+                    return Err(refuse(
+                        at,
+                        "performs an indirect jump, breaking static stack-depth proof",
+                    ));
+                };
+                summary.indirect = summary
+                    .indirect
+                    .max(Some(add_bytes(pending, per_indirect_call)?));
             }
-            _ if is_near_branch(insn) => {
+            _ if near => {
                 let target = insn.near_branch_target();
                 let other_function = target != func.start && functions.contains_key(&target);
-                if other_function || target < func.start || target >= func.end {
+                if other_function || !(func.start..func.end).contains(&target) {
                     // A tail call pushes no return address, but the callee
                     // runs on this stack.
-                    if !panic_sink {
-                        summary.callees.push((target, pushed.pending));
-                    }
-                    pushed.reset();
-                } else if insn.mnemonic() == Mnemonic::Jmp {
-                    pushed.reset();
+                    summary.callees.push((target, pending));
                 }
             }
-            Mnemonic::Ret => pushed.reset(),
-            _ => match effect {
-                StackEffect::Push(bytes) => pushed.push(bytes)?,
-                StackEffect::Pop(bytes) => pushed.pop(bytes),
-                // The frame pointer is where the frame starts.
-                StackEffect::BelowFramePointer => pushed.reset(),
-            },
+            _ => {}
         }
     }
-    summary.arguments = pushed.deepest;
     Ok(summary)
 }
 
-/// Where branches within `func` land. Outgoing arguments are tracked per
-/// linear block, so a diverging block's do not count towards the next one.
+/// Where branches within `func` land.
 #[cfg(not(target_arch = "wasm32"))]
 fn branch_targets(func: &TextFunction, insns: &[iced_x86::Instruction]) -> BTreeSet<u64> {
     insns
         .iter()
         .filter(|insn| insn.mnemonic() != Mnemonic::Call && is_near_branch(insn))
         .map(|insn| insn.near_branch_target())
-        .filter(|target| (func.start + 1..func.end).contains(target))
+        .filter(|target| (func.start..func.end).contains(target))
         .collect()
 }
 
@@ -831,6 +970,12 @@ pub fn audit_x86_stack(
             )
         })?;
 
+    let code_of = |func: &TextFunction| {
+        func.start
+            .checked_sub(text.address())
+            .zip(func.end.checked_sub(text.address()))
+            .and_then(|(start, end)| bytes.get(start as usize..end as usize))
+    };
     let program = Program {
         machine,
         policy: spec.indirect,
@@ -847,12 +992,8 @@ pub fn audit_x86_stack(
             .functions
             .get(&addr)
             .ok_or_else(|| format!("call target {addr:#x} has no STT_FUNC symbol"))?;
-        let code = func
-            .start
-            .checked_sub(text.address())
-            .zip(func.end.checked_sub(text.address()))
-            .and_then(|(start, end)| bytes.get(start as usize..end as usize))
-            .ok_or_else(|| format!("function {} lies outside .text", func.name))?;
+        let code =
+            code_of(func).ok_or_else(|| format!("function {} lies outside .text", func.name))?;
         let frame = match stack_sizes.get(&addr) {
             Some(&frame) => frame,
             None if is_zero_stack_leaf(machine.bitness(), code, func.start, func.end) => 0,
@@ -867,8 +1008,8 @@ pub fn audit_x86_stack(
             PanicPaths::TerminalSink { slack } if panic_sink_addrs.contains(&addr) => Some(slack),
             _ => None,
         };
-        let mut summary = analyse_function(&program, func, code, sink_slack.is_some())?;
-        summary.frame = add_bytes(summary.frame, add_bytes(frame, sink_slack.unwrap_or(0))?)?;
+        let mut summary = analyse_function(&program, func, code, frame, sink_slack.is_some())?;
+        summary.frame = add_bytes(summary.frame, sink_slack.unwrap_or(0))?;
         queue.extend(summary.callees.iter().map(|&(callee, _)| callee));
         graph.insert(addr, (func, summary));
     }
@@ -1064,6 +1205,7 @@ mod tests {
             .type fstart_main, @function
             fstart_main:
                 andq $-32, %rsp
+                subq $64, %rsp
                 ret
             .size fstart_main, .-fstart_main
 
@@ -1190,20 +1332,20 @@ mod tests {
 
             .section .stack_sizes,"",@progbits
             .long fstart_main
-            .uleb128 100
+            .uleb128 20
             .long leaf
             .uleb128 32
             "#,
         );
         let file = object::File::parse(elf.as_slice()).unwrap();
-        // 100 (frame) + 12 (3 arg pushes) + 4 (ret addr) + 32 (leaf) = 148
+        // 20 (frame) + 12 (3 arg pushes) + 4 (ret addr) + 32 (leaf) = 68
         assert_eq!(
             audit_x86_stack(&file, &base_spec()).unwrap().worst_bytes,
-            148
+            68
         );
 
-        // Post-prologue `subl $8, %esp` call-site padding + pushes, and leading
-        // `pushl $imm` before any prologue register save.
+        // `subl $8, %esp` call-site padding + pushes, and leading
+        // `pushl $imm`.
         let padded = assemble_elf(
             false,
             r#"
@@ -1227,16 +1369,16 @@ mod tests {
 
             .section .stack_sizes,"",@progbits
             .long fstart_main
-            .uleb128 16
+            .uleb128 0
             .long leaf
             .uleb128 0
             "#,
         );
         let file = object::File::parse(padded.as_slice()).unwrap();
-        // 16 (frame) + 8 (2 imm pushes) + 8 (subl $8) + 4 (pushl %eax) + 4 (ret addr) = 40
+        // 8 (2 imm pushes) + 8 (subl $8) + 4 (pushl %eax) + 4 (ret addr) = 24
         assert_eq!(
             audit_x86_stack(&file, &base_spec()).unwrap().worst_bytes,
-            40
+            24
         );
     }
 
@@ -1267,9 +1409,163 @@ mod tests {
         assert_eq!(audit_x86_stack(&file, &spec).unwrap().worst_bytes, 528);
     }
 
+    /// `body` as the entry with a `frame`-byte frame. It may call `leaf`,
+    /// which has 32 bytes.
+    fn audit_body(frame: u64, body: &str) -> Result<u64, String> {
+        let elf = assemble_elf(
+            true,
+            &format!(
+                r#"
+                .text
+                .globl fstart_main
+                .type fstart_main, @function
+                fstart_main:
+                    {body}
+                .size fstart_main, .-fstart_main
+
+                .type leaf, @function
+                leaf:
+                    ret
+                .size leaf, .-leaf
+
+                .section .stack_sizes,"",@progbits
+                .quad fstart_main
+                .uleb128 {frame}
+                .quad leaf
+                .uleb128 32
+                "#
+            ),
+        );
+        let file = object::File::parse(elf.as_slice()).unwrap();
+        audit_x86_stack(&file, &base_spec()).map(|report| report.worst_bytes)
+    }
+
     #[test]
-    fn what_moves_the_stack_pointer_is_counted_or_refused() {
-        let audit = |body: &str| {
+    fn pushes_follow_branches() {
+        for (frame, pushed, body) in [
+            // Pushed before the branch, still there at its target.
+            (
+                0,
+                8,
+                "pushq $1; test %eax, %eax; je 1f; nop; 1: call leaf; popq %rcx; ret",
+            ),
+            // `leaf` returns to the block that the branch also reaches.
+            (
+                0,
+                8,
+                "test %eax, %eax; je 1f; pushq $1; call leaf; 1: call leaf; ret",
+            ),
+            (
+                0,
+                8,
+                "pushq $1; call leaf; 1: call leaf; test %eax, %eax; jne 1b; ret",
+            ),
+            // Three depths meet, without a loop.
+            (
+                0,
+                16,
+                "test %eax, %eax; je 1f; pushq $1; je 1f; pushq $1; 1: call leaf; nop; ret",
+            ),
+            (0, 2, "cltq; pushw $1; call leaf; popw %cx; ret"),
+            (
+                0,
+                128,
+                "cltq; addq $-128, %rsp; call leaf; subq $-128, %rsp; ret",
+            ),
+            (
+                0,
+                24,
+                "cltq; leaq -24(%rsp), %rsp; call leaf; leaq 24(%rsp), %rsp; ret",
+            ),
+            // The frame allocation itself.
+            (128, 0, "addq $-128, %rsp; call leaf; subq $-128, %rsp; ret"),
+            // Two saves above the frame pointer and 32 below it, 16 recorded.
+            (
+                16,
+                32,
+                "pushq %rbx; pushq %rbp; movq %rsp, %rbp; leaq -32(%rbp), %rsp; call leaf; leave; popq %rbx; ret",
+            ),
+            // The frame set up behind an early exit is the recorded one.
+            (
+                16,
+                0,
+                "test %eax, %eax; je 1f; pushq %rbx; subq $8, %rsp; call leaf; addq $8, %rsp; popq %rbx; 1: ret",
+            ),
+            // Below the frame pointer: 8 for its save and 128, 16 recorded.
+            (
+                16,
+                120,
+                "pushq %rbp; movq %rsp, %rbp; leaq -128(%rbp), %rsp; call leaf; leave; ret",
+            ),
+        ] {
+            // The return address and the leaf's 32 bytes come on top.
+            assert_eq!(audit_body(frame, body), Ok(frame + pushed + 40), "{body}");
+        }
+        for (why, body) in [
+            (
+                "sets the stack pointer",
+                "cltq; movq %rax, %rsp; call leaf; ret",
+            ),
+            (
+                "sets the stack pointer",
+                "cltq; movq %rbp, %rsp; call leaf; ret",
+            ),
+            (
+                "sets the stack pointer",
+                "cltq; xchgq %rax, %rsp; call leaf; ret",
+            ),
+            (
+                "sets the stack pointer",
+                "cltq; subl $64, %esp; call leaf; ret",
+            ),
+            (
+                "sets the stack pointer",
+                "cltq; mulx %rcx, %rsp, %rax; call leaf; ret",
+            ),
+            (
+                "sets the stack pointer",
+                "pushq %rbp; movq %rsp, %rbp; movq %rax, %rbp; leave; ret",
+            ),
+            ("dynamically moves", "subq %rax, %rsp; call leaf; ret"),
+            ("nested stack frame", "enter $64, $0; call leaf; leave; ret"),
+            (
+                "in a loop",
+                "cltq; 1: pushq $1; test %eax, %eax; jne 1b; ret",
+            ),
+            // The frame pointer register holds something else by then.
+            (
+                "no frame pointer",
+                "pushq %rbp; movq %rsp, %rbp; pushq $1; popq %rbp; leaq -16(%rbp), %rsp; call leaf; ret",
+            ),
+            (
+                "no frame pointer",
+                "pushq %rbp; movq %rsp, %rbp; leave; leaq -16(%rbp), %rsp; call leaf; ret",
+            ),
+            (
+                "no frame pointer",
+                "test %eax, %eax; je 1f; pushq %rbp; movq %rsp, %rbp; call leaf; 1: leave; ret",
+            ),
+            (
+                "above the return address",
+                "addq $16, %rsp; pushq $1; call leaf; ret",
+            ),
+            (
+                "above the return address",
+                "pushq %rbp; movq %rsp, %rbp; leaq 64(%rbp), %rsp; call leaf; ret",
+            ),
+            (
+                "sets the stack pointer",
+                "pushq %rbp; movq %rsp, %rbp; .byte 0x66, 0xc9; ret",
+            ),
+        ] {
+            let error = audit_body(0, body).unwrap_err();
+            assert!(error.contains(why), "{body}: {error}");
+        }
+    }
+
+    #[test]
+    fn indirect_jumps_have_the_recorded_frame() {
+        let audit = |frame: u64, body: &str| {
             let elf = assemble_elf(
                 true,
                 &format!(
@@ -1278,38 +1574,42 @@ mod tests {
                     .globl fstart_main
                     .type fstart_main, @function
                     fstart_main:
-                        cltq
                         {body}
-                        ret
                     .size fstart_main, .-fstart_main
 
                     .section .stack_sizes,"",@progbits
                     .quad fstart_main
-                    .uleb128 0
+                    .uleb128 {frame}
                     "#
                 ),
             );
             let file = object::File::parse(elf.as_slice()).unwrap();
-            audit_x86_stack(&file, &base_spec()).map(|report| report.worst_bytes)
+            let spec = StackAudit {
+                indirect: IndirectControlFlow::AllowWithSlack {
+                    per_indirect_call: 0,
+                },
+                ..base_spec()
+            };
+            audit_x86_stack(&file, &spec).map(|report| report.worst_bytes)
         };
-        for (bytes, body) in [
-            (2, "pushw $1; popw %cx"),
-            (8, "pushq $1; popq %rcx"),
-            (128, "addq $-128, %rsp; subq $-128, %rsp"),
-            (24, "leaq -24(%rsp), %rsp; leaq 24(%rsp), %rsp"),
-        ] {
-            assert_eq!(audit(body), Ok(bytes), "{body}");
-        }
-        for (why, body) in [
-            ("sets the stack pointer", "movq %rax, %rsp"),
-            ("sets the stack pointer", "xchgq %rax, %rsp"),
-            ("sets the stack pointer", "mulx %rcx, %rsp, %rax"),
-            ("sets the stack pointer", "subl $64, %esp"),
-            ("dynamically moves", "subq %rax, %rsp"),
-            ("nested stack frame", "enter $64, $0; leave"),
-        ] {
-            let error = audit(body).unwrap_err();
-            assert!(error.contains(why), "{body}: {error}");
-        }
+        // Two dispatches, each to code that pushes and pops.
+        assert_eq!(
+            audit(
+                16,
+                "subq $16, %rsp; jmp *%rax; pushq $1; popq %rcx; jmp *%rdx; pushq $1; popq %rcx; addq $16, %rsp; ret"
+            ),
+            Ok(24)
+        );
+        // As LLVM records it: 16 bytes, without the save of the frame pointer
+        // and the 15 of slack.
+        assert_eq!(
+            audit(
+                16,
+                "pushq %rbp; movq %rsp, %rbp; andq $-16, %rsp; subq $16, %rsp; jmp *%rax; pushq $1; popq %rcx; leave; ret"
+            ),
+            Ok(47)
+        );
+        let error = audit(0, "pushq $1; jmp *%rax").unwrap_err();
+        assert!(error.contains("with arguments pushed"), "{error}");
     }
 }
