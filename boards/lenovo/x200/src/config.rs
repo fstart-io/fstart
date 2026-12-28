@@ -213,7 +213,7 @@ pub static X200_PLATFORM: Gm45Ich9Platform = {
                 size: fstart_driver_lenovo::h8::H8Resources::AUXILIARY_SIZE,
             },
             LpcGenericIoDecode {
-                base: X200_H8.resources.pmh7_base.raw(),
+                base: X200_H8.resources.pmh7().raw(),
                 size: fstart_driver_lenovo::h8::H8Resources::PMH7_SIZE as u16,
             },
             LpcGenericIoDecode {

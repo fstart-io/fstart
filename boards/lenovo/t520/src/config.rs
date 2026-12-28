@@ -274,7 +274,7 @@ pub static T520_PLATFORM: SandybridgeBd82x6xPlatform = {
                 size: fstart_driver_lenovo::h8::H8Resources::AUXILIARY_SIZE,
             },
             LpcGenericIoDecode {
-                base: T520_H8.resources.pmh7_base.raw(),
+                base: T520_H8.resources.pmh7().raw(),
                 size: fstart_driver_lenovo::h8::H8Resources::PMH7_SIZE as u16,
             },
             // devicetree `gen4_dec`.

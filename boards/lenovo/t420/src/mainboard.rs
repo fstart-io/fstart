@@ -47,7 +47,7 @@ pub fn igd_enabled() -> bool {
 /// according to `mode` and hide any disabled GPU in `DEVEN` (plus `GGC = 2`
 /// when IGD is disabled).
 fn hybrid_graphics_init(dgpu_detect: &mut impl InputPin, mode: HybridGraphicsMode) {
-    let pmh7 = Pmh7::new(T420_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T420_H8.resources.pmh7().raw());
     let sel = hybrid_graphics::early_select_pmh7(dgpu_detect, &pmh7, mode);
     if sel.peg && sel.igd {
         return;
@@ -154,7 +154,7 @@ pub fn init_devices(
     // mux GPIO on T420).
     hybrid_graphics::mux_panel_only(&mut pins.dgpu_detect, &mut pins.panel_mux, true, discrete);
 
-    let pmh7 = Pmh7::new(T420_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T420_H8.resources.pmh7().raw());
     pmh7.enable(
         &Pmh7Config {
             backlight_enable: true,

@@ -122,7 +122,7 @@ fn init_ec(
 ) -> bool {
     let config = &crate::config::X60_H8;
     let bluetooth = config.bdc_installed(bluetooth_card);
-    Pmh7::new(config.resources.pmh7_base.raw()).enable(&crate::config::X60_PMH7, options);
+    Pmh7::new(config.resources.pmh7().raw()).enable(&crate::config::X60_PMH7, options);
     let initialized = H8::new(os_ec()).enable(config, bluetooth, options, resume);
     let latched = dock::latch_connected_dock(os_ec());
     if !(initialized && latched) {

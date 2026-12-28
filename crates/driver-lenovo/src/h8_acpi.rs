@@ -261,7 +261,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     let gravity_command = cfg.resources.gravity().command.raw();
     let battery_base = cfg.resources.battery_base();
     let battery_size = super::h8::H8Resources::BATTERY_SIZE;
-    let pmh7_base = cfg.resources.pmh7_base.raw();
     let pmh7_size = super::h8::H8Resources::PMH7_SIZE;
     let hkey_eisaid = u64::from(fstart_acpi::eisa_id(cfg.hkey_eisaid));
     let hbdc: u8 = cfg.has_bluetooth as u8;
@@ -976,8 +975,12 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     IO(#{word battery_base}, #{word battery_base}, #{byte battery_size}, #{byte battery_size});
                 });
             }
-
-            // PMH7 resource window.
+    }
+    .into();
+    if let Some(pmh7_base) = cfg.resources.pmh7_base {
+        let pmh7_base = pmh7_base.get();
+        // PMH7 resource window.
+        aml.extend_from_slice(&Vec::<u8>::from(acpi_dsl! {
             Device("PMH7") {
                 Name("_HID", EisaId("PNP0C02"));
                 Name("_UID", 13u32);
@@ -985,8 +988,8 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     IO(#{word pmh7_base}, #{word pmh7_base}, #{byte pmh7_size}, #{byte pmh7_size});
                 });
             }
+        }));
     }
-    .into();
     aml.extend(match cfg.queries {
         H8Queries::Classic => classic_queries_aml(2, 3),
         H8Queries::AltFnF2F3 => classic_queries_aml(0, 2),
@@ -2258,7 +2261,7 @@ mod tests {
                 H8Resources::BATTERY_SIZE,
             ),
             (
-                cfg.resources.pmh7_base.raw(),
+                cfg.resources.pmh7().raw(),
                 H8Resources::PMH7_SIZE,
                 H8Resources::PMH7_SIZE,
             ),
@@ -2352,5 +2355,32 @@ mod tests {
         // Return(Package(2) { DWord 0x1d, 3 }) in EC__, LID_ and SLPB.
         let prw = [0xa4, 0x12, 0x09, 0x02, 0x0c, 0x1d, 0, 0, 0, 0x0a, 0x03];
         assert_eq!(aml.windows(prw.len()).filter(|w| *w == prw).count(), 3);
+    }
+
+    #[test]
+    fn without_pmh7_omits_pmh7_device() {
+        use crate::{ec::EcPorts, h8::H8Resources};
+        let with_pmh7 = H8Config::new(
+            H8Resources::new(EcPorts::new(0x62, 0x66), 0x1600, 0x15e0),
+            22,
+            0x18,
+            "LEN0268",
+        );
+        assert!(
+            dsdt_aml::<TestNamespace>(&with_pmh7)
+                .windows(4)
+                .any(|w| w == b"PMH7")
+        );
+        let without_pmh7 = H8Config::new(
+            H8Resources::without_pmh7(EcPorts::new(0x62, 0x66), 0x1600),
+            22,
+            0x18,
+            "LEN0268",
+        );
+        assert!(
+            !dsdt_aml::<TestNamespace>(&without_pmh7)
+                .windows(4)
+                .any(|w| w == b"PMH7")
+        );
     }
 }

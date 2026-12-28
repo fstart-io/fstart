@@ -145,7 +145,7 @@ pub static T61_PLATFORM: Gm965Ich8Platform = Gm965Ich8Config::new()
             size: fstart_driver_lenovo::h8::H8Resources::AUXILIARY_SIZE,
         },
         LpcGenericIoDecode {
-            base: T61_H8.resources.pmh7_base.raw(),
+            base: T61_H8.resources.pmh7().raw(),
             size: fstart_driver_lenovo::h8::H8Resources::PMH7_SIZE as u16,
         },
         LpcGenericIoDecode {

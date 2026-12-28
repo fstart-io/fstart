@@ -58,7 +58,7 @@ pub fn init(
     resume: bool,
 ) -> (bool, bool) {
     let bluetooth = h8_config.bdc_installed(bdc_presence);
-    Pmh7::new(h8_config.resources.pmh7_base.raw()).enable(&crate::config::X200_PMH7, options);
+    Pmh7::new(h8_config.resources.pmh7().raw()).enable(&crate::config::X200_PMH7, options);
 
     let ec = Ec::new(h8_config.resources.os);
     let initialized = H8::new(ec).enable(h8_config, bluetooth, options, resume);

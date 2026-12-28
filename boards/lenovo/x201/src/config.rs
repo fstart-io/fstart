@@ -155,7 +155,7 @@ pub static X201_PLATFORM: IronlakeIbexPeakPlatform = IronlakeIbexPeakConfig::new
             size: fstart_driver_lenovo::h8::H8Resources::AUXILIARY_SIZE,
         },
         LpcGenericIoDecode {
-            base: X201_H8.resources.pmh7_base.raw(),
+            base: X201_H8.resources.pmh7().raw(),
             size: fstart_driver_lenovo::h8::H8Resources::PMH7_SIZE as u16,
         },
         LpcGenericIoDecode {

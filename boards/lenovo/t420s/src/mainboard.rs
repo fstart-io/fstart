@@ -49,7 +49,7 @@ fn hybrid_graphics_init(gpio: IchGpio, mode: HybridGraphicsMode) {
     // Cougar Point resets GPIO21 to native SATA0GP; configure it before reading.
     gpio.input(crate::config::DGPU_DETECT_GPIO);
     let mut dgpu_detect = gpio.pin(crate::config::DGPU_DETECT_GPIO);
-    let pmh7 = Pmh7::new(T420S_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T420S_H8.resources.pmh7().raw());
     let sel = hybrid_graphics::early_select_pmh7(&mut dgpu_detect, &pmh7, mode);
     if sel.peg && sel.igd {
         return;
@@ -139,7 +139,7 @@ pub fn init_devices(
     // mux GPIO on T420s).
     hybrid_graphics::mux_panel_only(&mut pins.dgpu_detect, &mut pins.panel_mux, true, discrete);
 
-    let pmh7 = Pmh7::new(T420S_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T420S_H8.resources.pmh7().raw());
     pmh7.enable(
         &Pmh7Config {
             backlight_enable: true,

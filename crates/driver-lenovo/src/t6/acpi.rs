@@ -66,7 +66,7 @@ pub fn dsdt_aml_with_brightness<N: PcNamespace>(h8: &H8Config, brightness: &[u8]
         }
     }));
     out.extend(crate::h8_acpi::wake_gpe_aml::<N>(h8, true));
-    let pmh7_base = h8.resources.pmh7_base.raw();
+    let pmh7_base = h8.resources.pmh7().raw();
     let mut h8 = *h8;
     h8.has_bluetooth = super::bluetooth_present();
     out.extend(crate::h8_acpi::dsdt_aml_with_brightness::<N>(
