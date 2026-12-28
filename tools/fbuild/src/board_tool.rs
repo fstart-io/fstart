@@ -328,7 +328,7 @@ pub fn qemu(
     let tpm = args
         .tpm
         .as_ref()
-        .map(crate::swtpm::Swtpm::start)
+        .map(|tpm| crate::swtpm::Swtpm::start(tpm, None))
         .transpose()
         .map_err(|e| format!("swtpm: {e}"))?;
     let tpm_socket = tpm.as_ref().map(crate::swtpm::Swtpm::socket);

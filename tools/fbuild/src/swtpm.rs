@@ -13,37 +13,51 @@ use std::time::{Duration, Instant};
 
 /// A running swtpm; stopped, and its state removed, on drop.
 pub struct Swtpm {
-    state: PathBuf,
+    // Dropped after `Swtpm::drop` stopped the TPM.
+    state: State,
     child: Child,
 }
 
+/// The directory with the TPM's state and logs. The logs are kept next to the
+/// boot's log, if it has one, however the run ends.
+struct State {
+    dir: tempfile::TempDir,
+    log: Option<PathBuf>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        for (name, kept) in [("setup.log", "swtpm-setup.log"), ("swtpm.log", "swtpm.log")] {
+            let _ = fs::copy(self.dir.path().join(name), log.with_extension(kept));
+        }
+    }
+}
+
 impl Swtpm {
-    /// Start a TPM with fresh state. The state lives in a directory of its
+    /// Start a TPM with fresh state, for the boot that writes `log`. The state lives in a directory of its
     /// own under the system's temporary directory: QEMU and swtpm talk over
     /// a Unix socket in it, whose path must stay short.
-    pub fn start(tpm: &Tpm) -> io::Result<Self> {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let state = std::env::temp_dir().join(format!(
-            "fstart-swtpm-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&state);
-        fs::create_dir_all(&state)?;
+    pub fn start(tpm: &Tpm, log: Option<&Path>) -> io::Result<Self> {
+        let state = State {
+            dir: tempfile::Builder::new().prefix("fstart-swtpm-").tempdir()?,
+            log: log.map(Path::to_owned),
+        };
         let tpm2 = tpm.family == TpmFamily::Tpm20;
         let mut setup = Command::new("swtpm_setup");
-        setup.args(["--tpmstate".as_ref(), state.as_os_str()]);
+        setup.args(["--tpmstate".as_ref(), state.dir.path().as_os_str()]);
         if tpm2 {
             let banks: Vec<_> = tpm.banks.iter().map(|bank| bank.name()).collect();
             setup.args(["--tpm2", "--pcr-banks", &banks.join(",")]);
         }
         let setup = setup
             .args(["--createek", "--overwrite"])
-            .stdout(fs::File::create(state.join("setup.log"))?)
+            .stdout(fs::File::create(state.dir.path().join("setup.log"))?)
             .stderr(Stdio::null())
             .status()?;
         if !setup.success() {
-            let _ = fs::remove_dir_all(&state);
             return Err(io::Error::other(format!("swtpm_setup {setup}")));
         }
         let arg = |prefix: &str, path: PathBuf| {
@@ -59,11 +73,11 @@ impl Swtpm {
         }
         let child = swtpm
             .arg("--tpmstate")
-            .arg(arg("dir=", state.clone()))
+            .arg(arg("dir=", state.dir.path().to_owned()))
             .arg("--ctrl")
-            .arg(arg("type=unixio,path=", state.join("sock")))
+            .arg(arg("type=unixio,path=", state.dir.path().join("sock")))
             .arg("--log")
-            .arg(arg("level=1,file=", state.join("swtpm.log")))
+            .arg(arg("level=1,file=", state.dir.path().join("swtpm.log")))
             .stdin(Stdio::null())
             .spawn()?;
         let swtpm = Self { state, child };
@@ -80,14 +94,7 @@ impl Swtpm {
     /// The control socket, for [`crate::qemu::Launch::tpm`].
     #[must_use]
     pub fn socket(&self) -> PathBuf {
-        self.state.join("sock")
-    }
-
-    /// Keep the TPM's logs next to a boot's `log`.
-    pub fn keep_logs(&self, log: &Path) {
-        for (name, kept) in [("setup.log", "swtpm-setup.log"), ("swtpm.log", "swtpm.log")] {
-            let _ = fs::copy(self.state.join(name), log.with_extension(kept));
-        }
+        self.state.dir.path().join("sock")
     }
 }
 
@@ -95,7 +102,6 @@ impl Drop for Swtpm {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = fs::remove_dir_all(&self.state);
     }
 }
 
