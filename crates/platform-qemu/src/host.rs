@@ -237,9 +237,9 @@ mod tests {
             (
                 VirtMachine::Sbsa,
                 0x100_0010_0000,
-                0x04_0000,
-                0x04_0000,
-                Some((0x1010_0000, 0x0ff0_0000)),
+                0x10_0000,
+                0x10_0000,
+                Some((0x1040_0000, 0x0fc0_0000)),
                 "bundle-aarch64",
             ),
             (
@@ -370,12 +370,8 @@ mod tests {
     )]
     fn new_machine_payload_selection_matches_legacy_contract() {
         use fstart_core::layout::{Layout, RegionKind as Kind};
-        // SBSA is halt-only; q35 rejects direct Linux like the legacy plan.
-        for (machine, payload) in [
-            (VirtMachine::Sbsa, "linux"),
-            (VirtMachine::Sbsa, "uefi"),
-            (VirtMachine::Q35, "linux"),
-        ] {
+        // SBSA has no Linux payload; q35 rejects direct Linux like the legacy plan.
+        for (machine, payload) in [(VirtMachine::Sbsa, "linux"), (VirtMachine::Q35, "linux")] {
             assert!(
                 resolve(
                     machine,
