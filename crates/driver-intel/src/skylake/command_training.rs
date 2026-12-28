@@ -15,6 +15,7 @@ use super::{
 };
 use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 /// CA Vref board routing (`ca_vref_config` 0 vs 2).
@@ -279,14 +280,8 @@ impl Engine<'_> {
         let mask = fields.mask();
         let expected = fields.value;
         r.modify(fields);
-        let mut result = Err(Error::CaVrefTimeout);
-        for _ in 0..50 {
-            if r.is_set(status) {
-                result = Ok(());
-                break;
-            }
-            delay.delay_us(1);
-        }
+        let result =
+            poll_tries(delay, 50, 1, || r.is_set(status).then_some(())).ok_or(Error::CaVrefTimeout);
         delay.delay_us(5);
         check_ca_vref_readback(r.get(), expected, mask)?;
         result

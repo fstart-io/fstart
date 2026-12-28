@@ -47,6 +47,10 @@ impl PopulatedRanks {
         self.0[ch]
     }
 
+    pub const fn channel_mask(self) -> u8 {
+        (!self.0[0].is_empty() as u8) | ((!self.0[1].is_empty() as u8) << 1)
+    }
+
     pub fn channels(self) -> impl Iterator<Item = (usize, RankMask)> {
         self.0
             .into_iter()

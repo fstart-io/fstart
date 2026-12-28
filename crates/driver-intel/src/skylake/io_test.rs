@@ -51,28 +51,6 @@ pub enum DqPattern {
     ReadRead = 14,
     ReadReadAll = 15,
 }
-impl TryFrom<u8> for DqPattern {
-    type Error = Error;
-    fn try_from(value: u8) -> Result<Self, Error> {
-        Ok(match value {
-            0 => Self::BasicVa,
-            1 => Self::SegmentWdb,
-            2 => Self::Cadb,
-            3 => Self::Turnaround,
-            4 => Self::Lmn,
-            5 => Self::TurnaroundRw,
-            6 => Self::TurnaroundRwSg,
-            7 => Self::TurnaroundRwDg,
-            8 => Self::TurnaroundWr,
-            9 => Self::TurnaroundWrSg,
-            10 => Self::TurnaroundWrDg,
-            11 => Self::TurnaroundOdt,
-            14 => Self::ReadRead,
-            15 => Self::ReadReadAll,
-            _ => return Err(Error::InvalidReutConfig),
-        })
-    }
-}
 #[derive(Debug, Clone, Copy)]
 pub struct WdbPattern {
     pub increment_rate: u32,

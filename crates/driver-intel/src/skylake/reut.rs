@@ -11,6 +11,7 @@ use super::{
 };
 use super::{phy_registers::*, reut_registers::*, training_state::CalibrationState};
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -697,14 +698,15 @@ pub fn io_reset(
     interval_us: u32,
 ) -> Result<(), Error> {
     registers.init_state.modify(InitState::IO_RESET::SET);
-    for _ in 0..polls {
-        if !registers.init_state.is_set(InitState::IO_RESET) {
-            delay.delay_us(60);
-            return Ok(());
-        }
-        delay.delay_us(interval_us);
+    if polls == 0 {
+        return Err(Error::IoResetTimeout);
     }
-    Err(Error::IoResetTimeout)
+    poll_tries(delay, polls - 1, interval_us, || {
+        (!registers.init_state.is_set(InitState::IO_RESET)).then_some(())
+    })
+    .ok_or(Error::IoResetTimeout)?;
+    delay.delay_us(60);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

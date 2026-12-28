@@ -8,7 +8,7 @@ use super::{
     opt_tradeoff::effective_margin,
     registers::{IoLatency, Turnaround},
     reut::Engine,
-    training::channels,
+    training::{PopulatedRanks, channels},
     training_state::CalibrationState,
     turnaround_training::{LatencyWorkspace, merge, no_eye},
 };
@@ -247,41 +247,37 @@ impl Engine<'_> {
         let ranks = self.latency_preflight(s, ctx)?;
         // Preflight every rank's actual source fields and ReadRead runner
         // headroom before the first destructive pattern/controller write.
-        for ch in 0..2 {
-            if ranks[ch] == 0 {
-                continue;
-            }
+        let pop = PopulatedRanks::from_masks(ranks);
+        for (ch, ch_ranks) in pop.channels() {
             if s.training.ch[ch].rt_iocomp > 127
                 || (s.mchbar_tc_rdrd[ch] & 63) == 63
                 || ((s.mchbar_tc_rdrd[ch] >> 8) & 63) == 63
             {
                 return Err(Error::InvalidTiming);
             }
-            for r in 0..4 {
-                if ranks[ch] & (1 << r) != 0 {
-                    let t = &s.training.ch[ch].rank[r];
-                    if t.rt_latency > 127 || t.io_latency == 0 || t.io_latency > 15 {
-                        return Err(Error::InvalidTiming);
-                    }
+            for r in ch_ranks.iter() {
+                let t = &s.training.ch[ch].rank[r];
+                if t.rt_latency > 127 || t.io_latency == 0 || t.io_latency > 15 {
+                    return Err(Error::InvalidTiming);
                 }
             }
         }
         // Plan EVERY physical rank before consuming the write-only WDB.
         let mut ranges = [None; 4];
         for (rank, range) in ranges.iter_mut().enumerate() {
-            let mut stop = 0i16;
-            let mut min_io = 15i16;
-            let mut found = false;
-            for ch in 0..2 {
-                if ranks[ch] & (1 << rank) == 0 {
-                    continue;
-                }
-                found = true;
-                let t = &s.training.ch[ch].rank[rank];
-                stop = stop.max(i16::from(t.rt_latency));
-                min_io = min_io.min(i16::from(t.io_latency));
-            }
-            if found {
+            let bounds = pop
+                .channels()
+                .filter(|(_, ch_ranks)| ch_ranks.contains(rank))
+                .map(|(ch, _)| &s.training.ch[ch].rank[rank])
+                .fold(None, |acc: Option<(i16, i16)>, t| {
+                    let rt = i16::from(t.rt_latency);
+                    let io = i16::from(t.io_latency);
+                    Some(match acc {
+                        None => (rt, io),
+                        Some((stop, min_io)) => (stop.max(rt), min_io.min(io)),
+                    })
+                });
+            if let Some((stop, min_io)) = bounds {
                 let start = (stop - min_io).max(0);
                 if stop <= start {
                     return Err(Error::InvalidTiming);

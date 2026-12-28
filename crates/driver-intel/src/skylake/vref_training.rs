@@ -10,6 +10,7 @@ use super::{
     training_state::CalibrationState,
 };
 use embedded_hal::delay::DelayNs;
+use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{Readable, Writeable};
 
 /// training.c:meminit_vref_dq_to_offset (inverse of jedec::vref_code).
@@ -103,13 +104,10 @@ impl Engine<'_> {
             return Err(Error::InvalidRank);
         }
         let wait = |delay: &mut dyn DelayNs| {
-            for _ in 0..10_000 {
-                if !r.mr_command.is_set(MrCommand::BUSY) {
-                    return Ok(());
-                }
-                delay.delay_us(1);
-            }
-            Err(Error::MrCommandTimeout)
+            poll_tries(delay, 10_000, 1, || {
+                (!r.mr_command.is_set(MrCommand::BUSY)).then_some(())
+            })
+            .ok_or(Error::MrCommandTimeout)
         };
         wait(delay)?;
         let mr6 =

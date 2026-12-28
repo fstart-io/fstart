@@ -7,7 +7,7 @@ use super::{
     registers::{RoundtripLatency, Scheduler, TcPowerDown},
     reut::Engine,
     timings::Timings,
-    training::cold_ranks,
+    training::{PopulatedRanks, cold_ranks},
     training_state::CalibrationState,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
@@ -32,10 +32,11 @@ impl Engine<'_> {
         command_rate: u8,
         timings: &Timings,
     ) -> Result<(), Error> {
-        let ranks = cold_ranks(self, mode)?;
-        if ch >= ranks.len() || ranks[ch] == 0 {
+        let ranks = PopulatedRanks::from_masks(cold_ranks(self, mode)?);
+        if ch >= 2 || ranks.channel(ch).is_empty() {
             return Err(Error::InvalidRank);
         }
+        let ch_ranks = ranks.channel(ch);
         if !(1..=3).contains(&command_rate) {
             return Err(Error::InvalidPolicy);
         }
@@ -57,26 +58,21 @@ impl Engine<'_> {
             RoundtripLatency::RANK2,
             RoundtripLatency::RANK3,
         ];
-        for (rank, field) in fields.into_iter().enumerate() {
-            if ranks[ch] & (1 << rank) == 0 {
-                continue;
-            }
+        for rank in ch_ranks.iter() {
             let value = i16::from(state.training.ch[ch].rank[rank].rt_latency) + diff;
             if !(0..=127).contains(&value) {
                 return Err(Error::InvalidTiming);
             }
             new_rtl[rank] = value as u8;
-            rtl.modify(field.val(value as u32));
+            rtl.modify(fields[rank].val(value as u32));
         }
         scheduler.modify(Scheduler::COMMAND_STRETCH.val(u32::from(command_rate - 1)));
         r.scheduler.set(scheduler.get());
         r.tc_power_down
             .modify(TcPowerDown::TXP.val(txp(timings.clock.data_rate_mts()).clamp(5, 15)));
         r.roundtrip_latency.set(rtl.get());
-        for (rank, value) in new_rtl.into_iter().enumerate() {
-            if ranks[ch] & (1 << rank) != 0 {
-                state.training.ch[ch].rank[rank].rt_latency = value;
-            }
+        for rank in ch_ranks.iter() {
+            state.training.ch[ch].rank[rank].rt_latency = new_rtl[rank];
         }
         // Subsequent tests/optimizers use a host scheduler baseline. Keep it
         // equal to the value just programmed, not the initial 3N shadow.
