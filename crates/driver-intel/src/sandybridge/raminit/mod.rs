@@ -24,13 +24,14 @@ mod train;
 
 use super::regs::{
     BROADCAST, CAPID0_A, CAPID0_B, CMD_PI_CODING, COMP_OFST_1, GDCR_RX, GDCR_TX, GGC,
-    HostBridgeConfig, MC_BIOS_REQ, MC_INIT_STATE_G, MESEG_MASK, Mchbar, RCOMP_TIMER, SCHED_CBIT,
-    TC_DBP, TC_DTP, TC_OTHP, TC_RAP, TC_RFP, TC_RFTP, TC_RWP, TC_SRFTP,
+    HostBridgeConfig, IOSAV_STATUS, MC_BIOS_REQ, MC_INIT_STATE_G, MESEG_MASK, Mchbar, RCOMP_TIMER,
+    SCHED_CBIT, TC_DBP, TC_DTP, TC_OTHP, TC_RAP, TC_RFP, TC_RFTP, TC_RWP, TC_SRFTP,
 };
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_spd::ddr3::{self, Ddr3Attr, XmpProfile};
-use iosav::Iosav;
+use iosav::{A10_ALL, Command, Iosav, McTarget};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::register_bitfields;
 
 pub use record::TrainingRecord;
 
@@ -108,6 +109,128 @@ pub struct RaminitConfig {
     pub enable_ecc: bool,
 }
 
+/// Memory-controller reference clock.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RefClk {
+    Mhz100,
+    #[default]
+    Mhz133,
+}
+
+impl RefClk {
+    pub const fn mhz(self) -> u32 {
+        match self {
+            Self::Mhz100 => 100,
+            Self::Mhz133 => 133,
+        }
+    }
+
+    pub const fn from_mhz(mhz: u32) -> Option<Self> {
+        match mhz {
+            100 => Some(Self::Mhz100),
+            133 => Some(Self::Mhz133),
+            _ => None,
+        }
+    }
+}
+
+/// Boot path for [`Raminit::init`]: S3 resume requires a matching cached record.
+#[derive(Debug, Clone, Copy)]
+pub enum BootMode<'a> {
+    Cold { cached: Option<&'a Ctrl> },
+    S3Resume(&'a Ctrl),
+}
+
+/// Whether [`Raminit::init`] replayed cached timings or ran full training.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitOutcome {
+    Replayed,
+    Trained,
+}
+
+/// Which initialization path [`Raminit::try_init`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InitPhase {
+    ColdTrain,
+    ColdReplay,
+    S3Replay,
+}
+
+impl InitPhase {
+    const fn is_replay(self) -> bool {
+        matches!(self, Self::ColdReplay | Self::S3Replay)
+    }
+
+    const fn run_channel_test(self) -> bool {
+        !matches!(self, Self::S3Replay)
+    }
+}
+
+/// Failure from one [`Raminit::try_init`] attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptError {
+    /// Training or memory test failed on this channel (eligible for fallback).
+    ChannelFailed(usize),
+    /// Unrecoverable hardware or configuration error.
+    Fatal(ServiceError),
+}
+
+impl From<ServiceError> for AttemptError {
+    fn from(err: ServiceError) -> Self {
+        Self::Fatal(err)
+    }
+}
+
+impl From<TrainError> for AttemptError {
+    fn from(err: TrainError) -> Self {
+        Self::ChannelFailed(err.channel)
+    }
+}
+
+/// DDR3 power-down mode written to `PM_PDWN_CONFIG[11:8]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum PowerDownMode {
+    None = 0,
+    Ppd = 2,
+    ApdPpd = 3,
+    DllOff = 6,
+}
+
+/// Whether address mapping / zones are programmed for training or final use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MappingMode {
+    Training,
+    Final,
+}
+
+register_bitfields![u32,
+    /// DDR3 Mode Register 0 (MR0, 16-bit JEDEC payload).
+    DDR3_MR0 [
+        CAS_LO OFFSET(2) NUMBITS(1) [],
+        CAS_HI OFFSET(4) NUMBITS(3) [],
+        DLL_RESET OFFSET(8) NUMBITS(1) [],
+        WR_RECOVERY OFFSET(9) NUMBITS(3) [],
+        PPD_FAST_EXIT OFFSET(12) NUMBITS(1) []
+    ],
+    /// DDR3 Mode Register 1 (MR1, 16-bit JEDEC payload).
+    DDR3_MR1 [
+        DIC_RZQ7 OFFSET(1) NUMBITS(1) [],
+        RTT_NOM_0 OFFSET(2) NUMBITS(1) [],
+        RTT_NOM_1 OFFSET(6) NUMBITS(1) [],
+        WRITE_LEVELING OFFSET(7) NUMBITS(1) [],
+        RTT_NOM_2 OFFSET(9) NUMBITS(1) [],
+        QOFF OFFSET(12) NUMBITS(1) []
+    ],
+    /// DDR3 Mode Register 2 (MR2, 16-bit JEDEC payload).
+    DDR3_MR2 [
+        CWL OFFSET(3) NUMBITS(3) [],
+        ASR OFFSET(6) NUMBITS(1) [],
+        SRT OFFSET(7) NUMBITS(1) [],
+        RTT_WR OFFSET(9) NUMBITS(2) []
+    ]
+];
+
 /// Why training stopped; the channel is disabled for the fallback attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrainError {
@@ -145,12 +268,39 @@ pub struct DimmFacts {
     pub dll_off_mode: bool,
 }
 
+/// Per-channel state grouped into one structure instead of parallel arrays.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChannelState {
+    pub spd_crc: [u16; NUM_SLOTS],
+    pub rankmap: u8,
+    pub ref_card_offset: u32,
+    pub mad_dimm: u32,
+    pub size_mb: u32,
+    pub cmd_stretch: u32,
+    pub rank_mirror: [bool; NUM_SLOTRANKS],
+    pub timings: [RankTimings; NUM_SLOTRANKS],
+    pub dimms: [DimmFacts; NUM_SLOTS],
+}
+
+impl ChannelState {
+    /// Disable this channel for one-channel fallback, preserving `spd_crc`
+    /// so any captured [`TrainingRecord`] still matches installed DIMMs.
+    fn disable(&mut self) {
+        self.rankmap = 0;
+        self.rank_mirror = [false; NUM_SLOTRANKS];
+        self.size_mb = 0;
+        self.cmd_stretch = 0;
+        self.mad_dimm = 0;
+        self.timings = Default::default();
+        self.dimms = Default::default();
+    }
+}
+
 /// The controller state coreboot calls `ramctr_timing`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Ctrl {
     pub cpu: u32,
-    pub spd_crc: [[u16; NUM_SLOTS]; NUM_CHANNELS],
-    pub base_freq: u32,
+    pub base_freq: RefClk,
     pub frq: u32,
     pub cas_supported: u32,
     pub t_ck: u32,
@@ -177,11 +327,6 @@ pub struct Ctrl {
     pub t_xp: u32,
     pub t_aonpd: u32,
     pub mdll_wake_delay: u32,
-    pub rankmap: [u8; NUM_CHANNELS],
-    pub ref_card_offset: [u32; NUM_CHANNELS],
-    pub mad_dimm: [u32; NUM_CHANNELS],
-    pub channel_size_mb: [u32; NUM_CHANNELS],
-    pub cmd_stretch: [u32; NUM_CHANNELS],
     pub pi_code_offset: i32,
     pub pi_coding_threshold: i32,
     pub ecc_supported: bool,
@@ -192,9 +337,7 @@ pub struct Ctrl {
     pub tx_dq_offset: [i32; 3],
     pub extended_temperature_range: bool,
     pub auto_self_refresh: bool,
-    pub rank_mirror: [[bool; NUM_SLOTRANKS]; NUM_CHANNELS],
-    pub timings: [[RankTimings; NUM_SLOTRANKS]; NUM_CHANNELS],
-    pub dimms: [[DimmFacts; NUM_SLOTS]; NUM_CHANNELS],
+    pub channels: [ChannelState; NUM_CHANNELS],
 }
 
 impl Ctrl {
@@ -203,19 +346,19 @@ impl Ctrl {
     }
 
     fn populated_channels(&self) -> impl Iterator<Item = usize> + use<> {
-        let map = self.rankmap;
+        let map = [self.channels[0].rankmap, self.channels[1].rankmap];
         (0..NUM_CHANNELS).filter(move |&ch| map[ch] != 0)
     }
 
     fn populated_ranks(&self, channel: usize) -> impl Iterator<Item = usize> + use<> {
-        let map = self.rankmap[channel];
+        let map = self.channels[channel].rankmap;
         (0..NUM_SLOTRANKS).filter(move |&rank| map & (1 << rank) != 0)
     }
 
     /// Every populated (channel, rank) in coreboot's `FOR_ALL_CHANNELS
     /// FOR_ALL_POPULATED_RANKS` order.
     fn all_ranks(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
-        let map = self.rankmap;
+        let map = [self.channels[0].rankmap, self.channels[1].rankmap];
         (0..NUM_CHANNELS).flat_map(move |ch| {
             (0..NUM_SLOTRANKS)
                 .filter(move |&rank| map[ch] & (1 << rank) != 0)
@@ -224,17 +367,11 @@ impl Ctrl {
     }
 
     fn rank(&mut self, channel: usize, rank: usize) -> &mut RankTimings {
-        &mut self.timings[channel][rank]
+        &mut self.channels[channel].timings[rank]
     }
 
     fn disable_channel(&mut self, channel: usize) {
-        self.rankmap[channel] = 0;
-        self.rank_mirror[channel] = [false; NUM_SLOTRANKS];
-        self.channel_size_mb[channel] = 0;
-        self.cmd_stretch[channel] = 0;
-        self.mad_dimm[channel] = 0;
-        self.timings[channel] = Default::default();
-        self.dimms[channel] = Default::default();
+        self.channels[channel].disable();
     }
 }
 
@@ -305,20 +442,18 @@ impl Raminit {
     /// offsets.
     fn find_spds(&mut self, spds: &Spds) -> Result<(), ServiceError> {
         let c = &mut self.c;
-        c.rankmap = [0; NUM_CHANNELS];
         c.extended_temperature_range = true;
         c.auto_self_refresh = true;
         let mut can_use_ecc = c.ecc_supported;
         let mut dimms = 0;
-        for ch in 0..NUM_CHANNELS {
-            c.channel_size_mb[ch] = 0;
-            let ch_dimms = (0..NUM_SLOTS)
-                .filter(|slot| spds[2 * ch + slot][2] == ddr3::DDR3)
-                .count() as u8;
-            let mut reference = [u8::MAX; NUM_SLOTS];
-            for slot in 0..NUM_SLOTS {
-                let spd = &spds[2 * ch + slot];
-                c.spd_crc[ch][slot] = ddr3::unique_crc(spd);
+        for (ch, channel) in c.channels.iter_mut().enumerate() {
+            channel.rankmap = 0;
+            channel.size_mb = 0;
+            let ch_spds = &spds[ch * NUM_SLOTS..(ch + 1) * NUM_SLOTS];
+            let ch_dimms = ch_spds.iter().filter(|spd| spd[2] == ddr3::DDR3).count() as u8;
+            let mut reference = [None; NUM_SLOTS];
+            for (slot, spd) in ch_spds.iter().enumerate() {
+                channel.spd_crc[slot] = ddr3::unique_crc(spd);
                 let attr = match ddr3::decode_xmp(spd, XmpProfile::One) {
                     Ok(xmp)
                         if ch_dimms > xmp.dimms_per_channel
@@ -352,7 +487,7 @@ impl Raminit {
                 };
                 self.attrs[ch][slot] = attr;
                 let Some(dimm) = attr else {
-                    c.dimms[ch][slot] = DimmFacts::default();
+                    channel.dimms[slot] = DimmFacts::default();
                     continue;
                 };
                 fstart_log::info!(
@@ -368,24 +503,24 @@ impl Raminit {
                     return Err(ServiceError::HardwareError);
                 }
                 dimms += 1;
-                c.dimms[ch][slot] = DimmFacts {
+                channel.dimms[slot] = DimmFacts {
                     size_mb: dimm.size_mb,
                     ranks: dimm.ranks,
                     width: dimm.width,
                     row_bits: dimm.row_bits,
                     dll_off_mode: dimm.flags.dll_off_mode,
                 };
-                c.rank_mirror[ch][slot * 2] = false;
-                c.rank_mirror[ch][slot * 2 + 1] = dimm.flags.pins_mirrored;
-                c.channel_size_mb[ch] += dimm.size_mb;
+                channel.rank_mirror[slot * 2] = false;
+                channel.rank_mirror[slot * 2 + 1] = dimm.flags.pins_mirrored;
+                channel.size_mb += dimm.size_mb;
                 can_use_ecc &= dimm.flags.is_ecc;
                 c.auto_self_refresh &= dimm.flags.asr;
                 c.extended_temperature_range &= dimm.flags.ext_temp_refresh;
-                c.rankmap[ch] |= ((1u8 << dimm.ranks) - 1) << (2 * slot);
-                reference[slot] = dimm.reference_card;
+                channel.rankmap |= ((1u8 << dimm.ranks) - 1) << (2 * slot);
+                reference[slot] = Some(dimm.reference_card);
             }
-            c.ref_card_offset[ch] = match (ch_dimms, reference) {
-                (2, [rc0 @ 0..6, rc1 @ 0..6]) => {
+            channel.ref_card_offset = match (ch_dimms, reference) {
+                (2, [Some(rc0 @ 0..6), Some(rc1 @ 0..6)]) => {
                     const OFFSET: [[u32; 6]; 6] = [
                         [0, 0, 0, 0, 2, 2],
                         [0, 0, 0, 0, 2, 2],
@@ -398,7 +533,7 @@ impl Raminit {
                 }
                 _ => 0,
             };
-            fstart_log::info!("sandybridge: channel {} rankmap {:#x}", ch, c.rankmap[ch]);
+            fstart_log::info!("sandybridge: channel {} rankmap {:#x}", ch, channel.rankmap);
         }
         if c.ecc_forced || self.config.enable_ecc {
             c.ecc_enabled = can_use_ecc;
@@ -482,29 +617,28 @@ impl Raminit {
     }
 
     /// coreboot `normalize_tclk`: round tCK up to the next supported clock.
-    fn normalize_tclk(&mut self, ref_100mhz: bool) {
+    fn normalize_tclk(&mut self, ref_100mhz: bool) -> bool {
         loop {
-            const STEPS: [(u32, u32); 11] = [
-                (tck::MHZ1200, 133),
-                (tck::MHZ1100, 100),
-                (tck::MHZ1066, 133),
-                (tck::MHZ1000, 100),
-                (tck::MHZ933, 133),
-                (tck::MHZ900, 100),
-                (tck::MHZ800, 133),
-                (tck::MHZ700, 100),
-                (tck::MHZ666, 133),
-                (tck::MHZ533, 133),
-                (tck::MHZ400, 133),
+            const STEPS: [(u32, RefClk); 11] = [
+                (tck::MHZ1200, RefClk::Mhz133),
+                (tck::MHZ1100, RefClk::Mhz100),
+                (tck::MHZ1066, RefClk::Mhz133),
+                (tck::MHZ1000, RefClk::Mhz100),
+                (tck::MHZ933, RefClk::Mhz133),
+                (tck::MHZ900, RefClk::Mhz100),
+                (tck::MHZ800, RefClk::Mhz133),
+                (tck::MHZ700, RefClk::Mhz100),
+                (tck::MHZ666, RefClk::Mhz133),
+                (tck::MHZ533, RefClk::Mhz133),
+                (tck::MHZ400, RefClk::Mhz133),
             ];
             let Some(&(t_ck, base)) = STEPS.iter().find(|(t_ck, _)| self.c.t_ck <= *t_ck) else {
-                self.c.t_ck = 0;
-                return;
+                return false;
             };
             self.c.t_ck = t_ck;
             self.c.base_freq = base;
-            if ref_100mhz || base != 100 {
-                return;
+            if ref_100mhz || base != RefClk::Mhz100 {
+                return true;
             }
             // Skip the unsupported 100 MHz reference clock.
             self.c.t_ck += 1;
@@ -514,11 +648,11 @@ impl Raminit {
     /// coreboot `get_FRQ`.
     fn frq(&self) -> Result<u32, ServiceError> {
         let c = &self.c;
-        let frq = 256_000 / (c.t_ck * c.base_freq);
+        let frq = 256_000 / (c.t_ck * c.base_freq.mhz());
         match (c.cpu().is_ivy(), c.cpu().is_sandy(), c.base_freq) {
-            (true, _, 100) => Ok(frq.clamp(7, 12)),
-            (true, _, 133) => Ok(frq.clamp(3, 10)),
-            (_, true, 133) => Ok(frq.clamp(3, 8)),
+            (true, _, RefClk::Mhz100) => Ok(frq.clamp(7, 12)),
+            (true, _, RefClk::Mhz133) => Ok(frq.clamp(3, 10)),
+            (_, true, RefClk::Mhz133) => Ok(frq.clamp(3, 8)),
             _ => Err(ServiceError::NotSupported),
         }
     }
@@ -531,8 +665,7 @@ impl Raminit {
         let ref_100mhz = self.hb.capid0_b.read(CAPID0_B::PLL_REF100) != 0;
         self.c.t_ck = self.mem_min_tck().max(floor);
         let cas = loop {
-            self.normalize_tclk(ref_100mhz);
-            if self.c.t_ck == 0 {
+            if !self.normalize_tclk(ref_100mhz) {
                 fstart_log::error!("sandybridge: no compatible clock / CAS");
                 return Err(ServiceError::HardwareError);
             }
@@ -571,7 +704,7 @@ impl Raminit {
             }
             self.mch.mc_bios_req.write(
                 MC_BIOS_REQ::FREQ.val(self.c.frq)
-                    + MC_BIOS_REQ::REF_100MHZ.val(u32::from(self.c.base_freq == 100))
+                    + MC_BIOS_REQ::REF_100MHZ.val(u32::from(self.c.base_freq == RefClk::Mhz100))
                     + MC_BIOS_REQ::RUN_BUSY::SET,
             );
             let mut waited = 0u32;
@@ -646,15 +779,15 @@ impl Raminit {
         c.t_rtp = cycles(c.t_rtp);
         c.t_wtr = cycles(c.t_wtr);
         c.t_rfc = cycles(c.t_rfc);
-        let (row, col) = tables::index(c.frq, c.base_freq).ok_or(ServiceError::NotSupported)?;
-        c.t_refi = tables::FRQ_REFI[row][col];
-        c.t_mod = u32::from(tables::FRQ_MOD[row][col]);
-        c.t_xs_offset = u32::from(tables::FRQ_XS[row][col]);
-        c.t_wlo = u32::from(tables::FRQ_WLO[row][col]);
-        c.t_cke = u32::from(tables::FRQ_CKE[row][col]);
-        c.t_xpdll = u32::from(tables::FRQ_XPDLL[row][col]);
-        c.t_xp = u32::from(tables::FRQ_XP[row][col]);
-        c.t_aonpd = u32::from(tables::FRQ_AONPD[row][col]);
+        let ft = tables::lookup(c.base_freq, c.frq).ok_or(ServiceError::NotSupported)?;
+        c.t_refi = ft.refi;
+        c.t_mod = u32::from(ft.mod_);
+        c.t_xs_offset = u32::from(ft.xs);
+        c.t_wlo = u32::from(ft.wlo);
+        c.t_cke = u32::from(ft.cke);
+        c.t_xpdll = u32::from(ft.xpdll);
+        c.t_xp = u32::from(ft.xp);
+        c.t_aonpd = u32::from(ft.aonpd);
         fstart_log::info!(
             "sandybridge: CWL {} tRCD {} tRP {} tRAS {} tWR {} tFAW {} tRRD {} tRTP {} tWTR {} tRFC {}",
             c.cwl,
@@ -673,9 +806,8 @@ impl Raminit {
 
     /// coreboot `dram_dimm_mapping`.
     fn dimm_mapping(&mut self) {
-        let c = &mut self.c;
-        for ch in 0..NUM_CHANNELS {
-            let [d0, d1] = c.dimms[ch];
+        for channel in &mut self.c.channels {
+            let [d0, d1] = channel.dimms;
             let (a, b, select) = if d0.size_mb >= d1.size_mb {
                 (d0, d1, 0)
             } else {
@@ -694,19 +826,19 @@ impl Raminit {
             }
             // Rank interleave and enhanced interleave.
             reg |= 1 << 21 | 1 << 22;
-            c.mad_dimm[ch] = if a.ranks > 0 || b.ranks > 0 { reg } else { 0 };
+            channel.mad_dimm = if a.ranks > 0 || b.ranks > 0 { reg } else { 0 };
         }
     }
 
     /// coreboot `dram_dimm_set_mapping`.
-    fn dimm_set_mapping(&self, training: bool) {
-        let ecc = match (self.c.ecc_enabled, training) {
+    fn dimm_set_mapping(&self, mode: MappingMode) {
+        let ecc = match (self.c.ecc_enabled, mode) {
             (false, _) => 0,
-            (true, true) => 1 << 24,
-            (true, false) => 3 << 24,
+            (true, MappingMode::Training) => 1 << 24,
+            (true, MappingMode::Final) => 3 << 24,
         };
-        for ch in 0..NUM_CHANNELS {
-            self.mch.mad_dimm[ch].set(self.c.mad_dimm[ch] | ecc);
+        for (ch, channel) in self.c.channels.iter().enumerate() {
+            self.mch.mad_dimm[ch].set(channel.mad_dimm | ecc);
         }
         if self.c.ecc_enabled {
             fstart_arch::udelay(10);
@@ -714,13 +846,18 @@ impl Raminit {
     }
 
     /// coreboot `dram_zones`.
-    pub fn zones(&self, training: bool) {
+    fn zones(&self, mode: MappingMode) {
         let size = |ch: usize| {
-            let mb = self.c.channel_size_mb[ch];
-            if training {
-                if mb != 0 { 256 } else { 0 }
-            } else {
-                mb
+            let mb = self.c.channels[ch].size_mb;
+            match mode {
+                MappingMode::Training => {
+                    if mb != 0 {
+                        256
+                    } else {
+                        0
+                    }
+                }
+                MappingMode::Final => mb,
             }
         };
         let (ch0, ch1) = (size(0), size(1));
@@ -751,7 +888,7 @@ impl Raminit {
             )
         };
         let tseg = self.config.tseg_mib;
-        let tom = self.c.channel_size_mb[0] + self.c.channel_size_mb[1];
+        let tom = self.c.channels[0].size_mb + self.c.channels[1].size_mb;
         let mestolen = tom - me_uma;
         let mut tolud = (4096 - MMIO_SIZE + gfx + gtt + tseg).min(tom - me_uma);
         let mut gfxbase = tolud - gfx;
@@ -820,17 +957,15 @@ impl Raminit {
 
     /// coreboot `dram_xover`.
     fn xover(&self) {
-        for ch in 0..NUM_CHANNELS {
-            self.mch.clk[ch].pi_code.set(xover_clk(self.c.rankmap[ch]));
-            self.mch.cmd[ch]
-                .pi_coding
-                .set(xover_cmd(self.c.rankmap[ch]));
+        for (ch, channel) in self.c.channels.iter().enumerate() {
+            self.mch.clk[ch].pi_code.set(xover_clk(channel.rankmap));
+            self.mch.cmd[ch].pi_coding.set(xover_cmd(channel.rankmap));
         }
     }
 
     /// coreboot `dram_odt_stretch`.
     fn odt_stretch(&self, ch: usize) {
-        let mut stretch = self.c.ref_card_offset[ch];
+        let mut stretch = self.c.channels[ch].ref_card_offset;
         let cpu = self.c.cpu();
         if cpu.is_sandy() && cpu.stepping() == 4 {
             if stretch == 2 {
@@ -899,12 +1034,13 @@ impl Raminit {
     /// coreboot `program_timings`.
     fn program_timings(&self, ch: usize) {
         let c = &self.c;
-        let map = c.rankmap[ch];
+        let channel = &c.channels[ch];
+        let map = channel.rankmap;
         let mut clk_pi_coding = xover_clk(map);
         let mut clk_logic_delay = 0;
         let mut cmd_delay = c
             .populated_ranks(ch)
-            .map(|rank| -c.timings[ch][rank].pi_coding)
+            .map(|rank| -channel.timings[rank].pi_coding)
             .fold(0, i32::max);
         if cmd_delay > CCC_MAX_PI {
             fstart_log::error!("sandybridge: C{} command delay overflow {}", ch, cmd_delay);
@@ -914,22 +1050,21 @@ impl Raminit {
         for (slot, ctl) in ctl_delay.iter_mut().enumerate() {
             let slot_map = (map >> (2 * slot)) & 3;
             if slot_map & 1 != 0 {
-                *ctl += c.timings[ch][2 * slot].pi_coding + cmd_delay;
+                *ctl += channel.timings[2 * slot].pi_coding + cmd_delay;
             }
             if slot_map & 2 != 0 {
-                *ctl += c.timings[ch][2 * slot + 1].pi_coding + cmd_delay;
+                *ctl += channel.timings[2 * slot + 1].pi_coding + cmd_delay;
             }
             if slot_map == 3 {
                 *ctl /= 2;
             }
-            // coreboot keeps ctl_delay unsigned: only the overflow is clamped.
-            if *ctl as u32 > CCC_MAX_PI as u32 {
+            if !(0..=CCC_MAX_PI).contains(ctl) {
                 fstart_log::error!("sandybridge: C{}S{} control delay overflow", ch, slot);
                 *ctl = CCC_MAX_PI;
             }
         }
         for rank in c.populated_ranks(ch) {
-            let mut clk_delay = c.timings[ch][rank].pi_coding + cmd_delay + c.pi_code_offset;
+            let mut clk_delay = channel.timings[rank].pi_coding + cmd_delay + c.pi_code_offset;
             if clk_delay < 0 {
                 fstart_log::error!("sandybridge: C{}R{} clock delay underflow", ch, rank);
                 clk_delay = 0;
@@ -957,11 +1092,10 @@ impl Raminit {
         let mut io_latency = mc.io_latency.get() & !0xffff;
         let mut roundtrip = 0u32;
         for rank in c.populated_ranks(ch) {
-            let t = &c.timings[ch][rank];
+            let t = &channel.timings[rank];
             io_latency |= (t.io_latency as u32 & 0xf) << (4 * rank);
             roundtrip |= (t.roundtrip_latency as u32 & 0xff) << (8 * rank);
-            for lane in 0..c.lanes {
-                let l = &t.lanes[lane];
+            for (lane, l) in t.lanes.iter().enumerate().take(c.lanes) {
                 let regs = self.mch.lane(ch, lane);
                 regs.rx[rank].write(
                     GDCR_RX::RCVEN_PI_CODE.val((l.rcven % QCLK_PI) as u32)
@@ -1035,15 +1169,13 @@ impl Raminit {
 
     /// coreboot `dram_ioregs`.
     fn ioregs(&self) {
-        for ch in 0..NUM_CHANNELS {
-            self.mch.clk[ch]
-                .ranks_used
-                .set(u32::from(self.c.rankmap[ch]));
+        for (ch, channel) in self.c.channels.iter().enumerate() {
+            self.mch.clk[ch].ranks_used.set(u32::from(channel.rankmap));
         }
-        for ch in 0..NUM_CHANNELS {
+        for (ch, channel) in self.c.channels.iter().enumerate() {
             self.mch.cmd[ch]
                 .ctl_ranks_used
-                .set(u32::from(self.c.rankmap[ch]));
+                .set(u32::from(channel.rankmap));
         }
         for ch in self.c.populated_channels() {
             self.program_timings(ch);
@@ -1059,29 +1191,41 @@ impl Raminit {
     }
 
     fn wait_iosav_idle(&self) {
-        while self.mch.mc[0].status.get() & 0x14 == 0 {
+        while !self.mch.mc[0]
+            .status
+            .any_matching_bits_set(IOSAV_STATUS::DONE::SET + IOSAV_STATUS::PANIC::SET)
+        {
             core::hint::spin_loop();
         }
     }
 
     /// coreboot `write_reset`: a ZQCS used as a timer on a populated rank.
-    fn write_reset(&mut self) {
-        let ch = if self.c.rankmap[0] != 0 { 0 } else { 1 };
+    fn write_reset(&self) {
+        let ch = if self.c.channels[0].rankmap != 0 {
+            0
+        } else {
+            1
+        };
         self.io.wait(ch);
-        let rank = if self.c.rankmap[ch] & 1 != 0 { 0 } else { 2 };
-        self.io.zqcs(ch, rank, 3, 8, 0);
-        self.io.run(ch, 1, true);
+        let rank = if self.c.channels[ch].rankmap & 1 != 0 {
+            0
+        } else {
+            2
+        };
+        self.io.zqcs(ch, rank, 3, 8, 0).run(1, true);
         self.io.wait(ch);
     }
 
     /// coreboot `dram_jedecreset`.
-    fn jedec_reset(&mut self) {
+    fn jedec_reset(&self) {
         self.wait_rcomp();
         self.wait_iosav_idle();
         let reg = 0x112;
         self.mch.mc_init_state_g.set(reg);
         self.mch.mc[BROADCAST].mc_init_state.set(0);
-        self.mch.mc_init_state_g.set(reg | 2);
+        self.mch
+            .mc_init_state_g
+            .set(reg | MC_INIT_STATE_G::DDR_RESET::SET.value);
         // Assert DIMM reset for 200 us, wait 500 us after deassertion.
         self.mch
             .mc_init_state_g
@@ -1099,9 +1243,9 @@ impl Raminit {
     }
 
     /// Valid-rank CKE, then a NOP reset, per channel.
-    fn cke_and_reset(&mut self) {
-        for ch in 0..NUM_CHANNELS {
-            let map = u32::from(self.c.rankmap[ch]);
+    fn cke_and_reset(&self) {
+        for (ch, channel) in self.c.channels.iter().enumerate() {
+            let map = u32::from(channel.rankmap);
             let mc = &self.mch.mc[ch];
             mc.mc_init_state.set(map);
             mc.mc_init_state.set((map & !0xf0) | map << 4);
@@ -1110,9 +1254,9 @@ impl Raminit {
     }
 
     /// coreboot `write_mrreg`.
-    fn write_mrreg(&mut self, ch: usize, rank: usize, reg: u32, val: u32) {
+    fn write_mrreg(&self, ch: usize, rank: usize, reg: u32, val: u32) {
         self.io.wait(ch);
-        let (bank, val) = if self.c.rank_mirror[ch][rank] {
+        let (bank, val) = if self.c.channels[ch].rank_mirror[rank] {
             mirror_mrreg(reg, val)
         } else {
             (reg, val)
@@ -1123,32 +1267,36 @@ impl Raminit {
             post,
             address: val,
             bank,
-            ..iosav::Ssq::new(iosav::MRS, rank as u32)
+            ..iosav::Ssq::new(Command::Mrs, rank as u32)
         };
         let t_mod = self.c.t_mod;
-        self.io.write(ch, &[mrs(0, 4), mrs(1, 4), mrs(0, t_mod)]);
-        self.io.run_once_and_wait(ch);
+        self.io
+            .write(
+                McTarget::Channel(ch),
+                &[mrs(0, 4), mrs(1, 4), mrs(0, t_mod)],
+            )
+            .run_once_and_wait();
     }
 
     /// coreboot `get_power_down_mode`.
-    fn power_down_mode(&self, ch: usize) -> u32 {
-        const APD_PPD: u32 = 3;
-        const PPD: u32 = 2;
-        const NONE: u32 = 0;
-        const DLL_OFF: u32 = 6;
+    fn power_down_mode(&self, ch: usize) -> PowerDownMode {
         let c = &self.c;
         if c.t_xp > 8 {
-            return NONE;
+            return PowerDownMode::None;
         }
         if c.t_xpdll > 32 {
-            return PPD;
+            return PowerDownMode::Ppd;
         }
         if c.populated_ranks(ch)
-            .any(|rank| !c.dimms[ch][rank >> 1].dll_off_mode)
+            .any(|rank| !c.channels[ch].dimms[rank >> 1].dll_off_mode)
         {
-            return APD_PPD;
+            return PowerDownMode::ApdPpd;
         }
-        if self.config.mobile { DLL_OFF } else { APD_PPD }
+        if self.config.mobile {
+            PowerDownMode::DllOff
+        } else {
+            PowerDownMode::ApdPpd
+        }
     }
 
     /// DDR3 MR0 write-recovery encoding.
@@ -1168,7 +1316,7 @@ impl Raminit {
 
     fn make_mr0(&self, ch: usize) -> Option<u32> {
         let c = &self.c;
-        let slow_exit = matches!(self.power_down_mode(ch), 6 | 7);
+        let slow_exit = self.power_down_mode(ch) == PowerDownMode::DllOff;
         let mch_cas = if c.cas < 12 {
             (c.cas - 4) << 1
         } else {
@@ -1177,17 +1325,18 @@ impl Raminit {
         let mch_wr = Self::encode_mr0_wr(c.t_wr)?;
         // DLL reset (self clearing) after the clock change.
         Some(
-            (1 << 8)
-                | (mch_cas & 1) << 2
-                | (mch_cas & 0xe) << 3
-                | mch_wr << 9
-                | u32::from(!slow_exit) << 12,
+            (DDR3_MR0::DLL_RESET::SET
+                + DDR3_MR0::CAS_LO.val(mch_cas & 1)
+                + DDR3_MR0::CAS_HI.val((mch_cas >> 1) & 0x7)
+                + DDR3_MR0::WR_RECOVERY.val(mch_wr)
+                + DDR3_MR0::PPD_FAST_EXIT.val(u32::from(!slow_exit)))
+            .value,
         )
     }
 
     /// (Rtt_WR, Rtt_Nom) in ohms from the DIMM count of the channel.
     fn odt(&self, ch: usize) -> (u32, u32) {
-        let map = self.c.rankmap[ch];
+        let map = self.c.channels[ch].rankmap;
         let dimms = (map & 1) + ((map >> 2) & 1);
         if dimms == 1 { (60, 60) } else { (120, 30) }
     }
@@ -1195,25 +1344,26 @@ impl Raminit {
     fn make_mr1(&self, ch: usize) -> u32 {
         let (_, rtt_nom) = self.odt(ch);
         let odt = match rtt_nom {
-            30 => (1 << 9) | (1 << 2),
-            60 => 1 << 2,
-            120 => 1 << 6,
-            _ => 0,
+            30 => DDR3_MR1::RTT_NOM_2::SET + DDR3_MR1::RTT_NOM_0::SET,
+            60 => DDR3_MR1::RTT_NOM_0::SET,
+            120 => DDR3_MR1::RTT_NOM_1::SET,
+            _ => DDR3_MR1::RTT_NOM_0::CLEAR,
         };
-        2 | odt
+        (DDR3_MR1::DIC_RZQ7::SET + odt).value
     }
 
-    fn mr2(&mut self, ch: usize, rank: usize) {
+    fn mr2(&self, ch: usize, rank: usize) {
         let c = &self.c;
         let (rtt_wr, _) = self.odt(ch);
         let srt = c.cpu().is_ivy()
             && c.t_ck >= tck::MHZ1066
             && c.extended_temperature_range
             && !c.auto_self_refresh;
-        let mr2 = (c.cwl - 5) << 3
-            | u32::from(c.auto_self_refresh) << 6
-            | u32::from(srt) << 7
-            | (rtt_wr / 60) << 9;
+        let mr2 = (DDR3_MR2::CWL.val(c.cwl - 5)
+            + DDR3_MR2::ASR.val(u32::from(c.auto_self_refresh))
+            + DDR3_MR2::SRT.val(u32::from(srt))
+            + DDR3_MR2::RTT_WR.val(rtt_wr / 60))
+        .value;
         self.write_mrreg(ch, rank, 2, mr2);
         let shadow = &self.mch.mc[ch].tc_mr2_shadow;
         let mut reg = shadow.get() & (3 << 14 | 3 << 6);
@@ -1221,14 +1371,14 @@ impl Raminit {
         if srt {
             reg |= 1 << (rank / 2 + 6);
         }
-        if self.c.rank_mirror[ch][rank] {
+        if self.c.channels[ch].rank_mirror[rank] {
             reg |= 1 << (rank / 2 + 14);
         }
         shadow.set(reg);
     }
 
     /// coreboot `dram_mrscommands`.
-    fn mrs_commands(&mut self) {
+    fn mrs_commands(&self) {
         for ch in self.c.populated_channels() {
             for rank in self.c.populated_ranks(ch) {
                 self.mr2(ch, rank);
@@ -1245,26 +1395,24 @@ impl Raminit {
         // NOP without ODT or chip selects, then ZQCL on every rank.
         let zqcl = [
             iosav::Ssq {
-                command: iosav::NOP & !(0xff << 8),
                 ranksel_ap: 0,
                 gap: 4,
                 post: 15,
                 address: 2,
-                ..iosav::Ssq::new(iosav::NOP, 0)
+                ..iosav::Ssq::new(Command::NopNoOdt, 0)
             },
             iosav::Ssq {
                 gap: 4,
                 post: 400,
-                address: 1 << 10,
+                address: A10_ALL,
                 update: iosav::Update {
                     inc_rank: 1,
                     ..iosav::Update::wrap(20)
                 },
-                ..iosav::Ssq::new(iosav::ZQCS, 0)
+                ..iosav::Ssq::new(Command::Zqcs, 0)
             },
         ];
-        self.io.write(BROADCAST, &zqcl);
-        self.io.run(BROADCAST, 4, false);
+        self.io.write(McTarget::Broadcast, &zqcl).run(4, false);
         for ch in 0..NUM_CHANNELS {
             self.io.wait(ch);
         }
@@ -1276,10 +1424,13 @@ impl Raminit {
                 .sched_cbit
                 .modify(SCHED_CBIT::DIS_REFRESH::CLEAR);
             self.io.wait(ch);
-            let rank = if self.c.rankmap[ch] & 1 != 0 { 0 } else { 2 };
+            let rank = if self.c.channels[ch].rankmap & 1 != 0 {
+                0
+            } else {
+                2
+            };
             self.io.wait(ch);
-            self.io.zqcs(ch, rank, 4, 101, 31);
-            self.io.run_once_and_wait(ch);
+            self.io.zqcs(ch, rank, 4, 101, 31).run_once_and_wait();
         }
     }
 
@@ -1308,14 +1459,15 @@ impl Raminit {
         let c = &self.c;
         let rwdrdd_inc = if c.t_ck <= tck::MHZ1066 { 4 } else { 2 };
         for ch in c.populated_channels() {
+            let channel = &c.channels[ch];
             let (min_pi, max_pi) = c
                 .populated_ranks(ch)
-                .map(|rank| c.timings[ch][rank].pi_coding)
+                .map(|rank| channel.timings[rank].pi_coding)
                 .fold((10_000, -10_000), |(lo, hi), pi| (lo.min(pi), hi.max(pi)));
             let wrdrdd = if max_pi - min_pi > 51 {
                 0
             } else {
-                c.ref_card_offset[ch]
+                channel.ref_card_offset
             };
             let val = if c.pi_coding_threshold < max_pi - min_pi {
                 3
@@ -1328,7 +1480,7 @@ impl Raminit {
                     + TC_RWP::T_RRDD.val(val)
                     + TC_RWP::T_WWDR.val(val)
                     + TC_RWP::T_WWDD.val(val)
-                    + TC_RWP::T_RWDRDD.val(c.ref_card_offset[ch] + rwdrdd_inc)
+                    + TC_RWP::T_RWDRDD.val(channel.ref_card_offset + rwdrdd_inc)
                     + TC_RWP::T_WRDRDD.val(wrdrdd)
                     + TC_RWP::T_RWSR.val(2)
                     + TC_RWP::DEC_WRD::SET,
@@ -1341,7 +1493,7 @@ impl Raminit {
         for ch in self.c.populated_channels() {
             self.mch.mc[ch]
                 .mc_init_state
-                .set(1 << 12 | u32::from(self.c.rankmap[ch]));
+                .set(1 << 12 | u32::from(self.c.channels[ch].rankmap));
             self.mch.mc[ch].tc_rap.modify(TC_RAP::DIS_3ST::CLEAR);
         }
     }
@@ -1378,7 +1530,8 @@ impl Raminit {
             };
             mc.tc_othp.modify(TC_OTHP::T_CPDED.val(cpded));
             // 64 DCLKs until idle, decision per rank.
-            mc.pm_pdwn_config.set(self.power_down_mode(ch) << 8 | 64);
+            mc.pm_pdwn_config
+                .set((self.power_down_mode(ch) as u32) << 8 | 64);
             mc.pm_trml_m_config.set(0x0000_0aaa);
         }
         mch.mc[BROADCAST].pm_bw_limit_config.set(0x5f70_03ff);
@@ -1387,15 +1540,14 @@ impl Raminit {
         } else {
             0x0007_3000 | c.mdll_wake_delay
         });
-        for ch in 0..NUM_CHANNELS {
-            let pwr = if c.rankmap[ch] == 0 {
+        for (ch, channel) in c.channels.iter().enumerate() {
+            let pwr = if channel.rankmap == 0 {
                 0
             } else if c.cpu().is_sandy() {
                 // Per-byte max across populated DIMMs (RAS_PRE [7:0],
                 // CAS_R [15:8], CAS_W [23:16]).
                 let (mut ras_pre, mut cas_r, mut cas_w) = (0u32, 0u32, 0u32);
-                for slot in 0..NUM_SLOTS {
-                    let dimm = &c.dimms[ch][slot];
+                for dimm in &channel.dimms {
                     if dimm.size_mb == 0 {
                         continue;
                     }
@@ -1412,7 +1564,7 @@ impl Raminit {
                 }
                 (cas_w << 16) | (cas_r << 8) | ras_pre
             } else {
-                match c.rankmap[ch] {
+                match channel.rankmap {
                     1 | 4 | 5 => 0x0037_3131,
                     _ => 0x009b_6ea1,
                 }
@@ -1484,11 +1636,11 @@ impl Raminit {
 
     /// coreboot `restore_timings`: replay a cached training without the
     /// JEDEC reset, so DRAM in self-refresh keeps its content.
-    fn restore_timings(&mut self) {
+    fn restore_timings(&self) {
         for ch in self.c.populated_channels() {
             self.mch.mc[ch]
                 .tc_rap
-                .set(self.tc_rap(self.c.cmd_stretch[ch]));
+                .set(self.tc_rap(self.c.channels[ch].cmd_stretch));
         }
         fstart_arch::udelay(1);
         for ch in self.c.populated_channels() {
@@ -1510,7 +1662,9 @@ impl Raminit {
         }
         self.wait_rcomp();
         self.wait_iosav_idle();
-        self.mch.mc_init_state_g.set(0x116);
+        self.mch.mc_init_state_g.set(
+            0x110 | (MC_INIT_STATE_G::DDR_RESET::SET + MC_INIT_STATE_G::DCLK_ENABLE::SET).value,
+        );
         self.mch.mc[BROADCAST].mc_init_state.set(0);
         fstart_arch::udelay(500);
         self.cke_and_reset();
@@ -1524,7 +1678,8 @@ impl Raminit {
     }
 
     /// coreboot `try_init_dram_ddr3`.
-    fn try_init(&mut self, fast_boot: bool, s3resume: bool) -> Result<TrainResult, ServiceError> {
+    fn try_init(&mut self, phase: InitPhase) -> Result<(), AttemptError> {
+        let replay = phase.is_replay();
         fstart_log::info!(
             "sandybridge: starting {} Bridge RAM training ({})",
             if self.c.cpu().is_sandy() {
@@ -1532,18 +1687,18 @@ impl Raminit {
             } else {
                 "Ivy"
             },
-            if fast_boot {
+            if replay {
                 "fast boot"
             } else {
                 "full initialization"
             }
         );
-        if !fast_boot {
+        if !replay {
             self.find_common_params()?;
             self.dimm_mapping();
         }
         self.dram_freq()?;
-        if !fast_boot {
+        if !replay {
             self.dram_timing()?;
         }
         self.mch.mrc_revision.set(0xc04e_b002);
@@ -1555,78 +1710,84 @@ impl Raminit {
         self.mch
             .mc_init_state_g
             .modify(MC_INIT_STATE_G::IO_RESET::CLEAR);
-        self.dimm_set_mapping(true);
-        self.zones(true);
+        self.dimm_set_mapping(MappingMode::Training);
+        self.zones(MappingMode::Training);
         self.memory_map();
         self.ioregs();
         fstart_arch::udelay(1);
-        if fast_boot {
+        if replay {
             self.restore_timings();
         } else {
             self.jedec_reset();
             self.mrs_commands();
             self.prepare_training();
-            let trained = (|| {
-                self.receive_enable_calibration()?;
-                self.read_mpr_training()?;
-                self.write_training()?;
-                self.command_training()?;
-                self.aggressive_read_training()?;
-                self.aggressive_write_training()?;
-                self.normalize_training();
-                Ok(())
-            })();
-            if let Err(error) = trained {
-                return Ok(Err(error));
-            }
+            self.receive_enable_calibration()?;
+            self.read_mpr_training()?;
+            self.write_training()?;
+            self.command_training()?;
+            self.aggressive_read_training()?;
+            self.aggressive_write_training()?;
+            self.normalize_training();
         }
         self.read_write_timings();
-        if !s3resume && let Err(error) = self.channel_test() {
-            return Ok(Err(error));
+        if phase.run_channel_test() {
+            self.channel_test()?;
         }
-        self.dimm_set_mapping(false);
-        Ok(Ok(()))
+        self.dimm_set_mapping(MappingMode::Final);
+        Ok(())
     }
 
-    /// Train, or replay `cached`, with coreboot's one-channel fallback.
-    /// Returns whether the cached training was used.
+    /// Train, or replay cached training, with coreboot's one-channel fallback.
     pub fn init(
         &mut self,
         cpu: u32,
         spds: &Spds,
-        cached: Option<&Ctrl>,
-        s3resume: bool,
-    ) -> Result<bool, ServiceError> {
-        let mut fast_boot = false;
-        if let Some(cached) = cached {
-            fstart_log::info!("sandybridge: trying stored timings");
-            self.c = *cached;
-            match self.try_init(true, s3resume)? {
-                Ok(()) => fast_boot = true,
-                Err(_) if s3resume => return Err(ServiceError::HardwareError),
-                Err(_) => fstart_log::error!("sandybridge: stored timings are invalid"),
+        mode: BootMode<'_>,
+    ) -> Result<InitOutcome, ServiceError> {
+        match mode {
+            BootMode::S3Resume(cached) => {
+                fstart_log::info!("sandybridge: replaying stored timings for S3 resume");
+                self.c = *cached;
+                return match self.try_init(InitPhase::S3Replay) {
+                    Ok(()) => Ok(InitOutcome::Replayed),
+                    Err(AttemptError::Fatal(err)) => Err(err),
+                    Err(AttemptError::ChannelFailed(_)) => Err(ServiceError::HardwareError),
+                };
             }
-        }
-        if fast_boot {
-            return Ok(true);
+            BootMode::Cold {
+                cached: Some(cached),
+            } => {
+                fstart_log::info!("sandybridge: trying stored timings");
+                self.c = *cached;
+                match self.try_init(InitPhase::ColdReplay) {
+                    Ok(()) => return Ok(InitOutcome::Replayed),
+                    Err(AttemptError::Fatal(err)) => return Err(err),
+                    Err(AttemptError::ChannelFailed(_)) => {
+                        fstart_log::error!("sandybridge: stored timings are invalid");
+                    }
+                }
+            }
+            BootMode::Cold { cached: None } => {}
         }
         self.reinit(cpu);
         self.find_spds(spds)?;
-        let failed = match self.try_init(false, s3resume)? {
-            Ok(()) => return Ok(false),
-            Err(error) => error,
+        let failed_ch = match self.try_init(InitPhase::ColdTrain) {
+            Ok(()) => return Ok(InitOutcome::Trained),
+            Err(AttemptError::Fatal(err)) => return Err(err),
+            Err(AttemptError::ChannelFailed(ch)) => ch,
         };
         fstart_log::error!(
             "sandybridge: RAM training failed, disabling channel {}",
-            failed.channel
+            failed_ch
         );
         self.reinit(cpu);
         self.find_spds(spds)?;
-        self.c.disable_channel(failed.channel);
-        self.attrs[failed.channel] = [None; NUM_SLOTS];
-        match self.try_init(false, s3resume)? {
-            Ok(()) => Ok(false),
-            Err(_) => Err(ServiceError::HardwareError),
+        self.c.disable_channel(failed_ch);
+        self.attrs[failed_ch] = [None; NUM_SLOTS];
+        match self.try_init(InitPhase::ColdTrain) {
+            Ok(()) => Ok(InitOutcome::Trained),
+            Err(AttemptError::Fatal(err)) => Err(err),
+            Err(AttemptError::ChannelFailed(_)) => Err(ServiceError::HardwareError),
         }
     }
 
@@ -1642,7 +1803,7 @@ impl Raminit {
         }
         self.normal_operation();
         self.final_registers();
-        self.zones(false);
+        self.zones(MappingMode::Final);
     }
 
     /// coreboot `report_memory_config`.
@@ -1710,11 +1871,11 @@ mod tests {
     #[test]
     fn frequency_tables_cover_the_clamped_multipliers() {
         for frq in 3..=10 {
-            assert!(tables::index(frq, 133).is_some());
+            assert!(tables::lookup(RefClk::Mhz133, frq).is_some());
         }
         for frq in 7..=12 {
-            assert!(tables::index(frq, 100).is_some());
+            assert!(tables::lookup(RefClk::Mhz100, frq).is_some());
         }
-        assert!(tables::index(11, 133).is_none());
+        assert!(tables::lookup(RefClk::Mhz133, 11).is_none());
     }
 }

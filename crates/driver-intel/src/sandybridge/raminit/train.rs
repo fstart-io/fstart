@@ -1,8 +1,10 @@
 //! DRAM training algorithms (coreboot `raminit_common.c`).
 
 use super::{
-    BROADCAST, CCC_MAX_PI, NUM_CHANNELS, NUM_LANES, NUM_SLOTRANKS, QCLK_PI, Raminit, RankTimings,
-    TrainError, TrainResult, iosav, tables,
+    BROADCAST, CCC_MAX_PI, DDR3_MR1, NUM_CHANNELS, NUM_LANES, NUM_SLOTRANKS, QCLK_PI, Raminit,
+    RankTimings, TrainError, TrainResult,
+    iosav::{self, A10_ALL, Command, McTarget},
+    tables,
 };
 use crate::sandybridge::regs::{MC_INIT_STATE_G, SCHED_CBIT, TC_RWP, TRAINING_MOD};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -26,12 +28,30 @@ const fn words(bits: usize) -> usize {
 
 /// The longest run of zero bits in a circular bitmap (coreboot `struct run`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Run {
-    middle: i32,
-    end: i32,
-    start: i32,
-    all: bool,
-    length: i32,
+enum ZeroRun {
+    /// No passing/failing boundary observed (either all-zero or all-one).
+    NoEdges { middle: i32, end: i32 },
+    /// A bounded passing window between failing edges.
+    Window {
+        start: i32,
+        end: i32,
+        middle: i32,
+        length: i32,
+    },
+}
+
+impl ZeroRun {
+    const fn middle(self) -> i32 {
+        match self {
+            Self::NoEdges { middle, .. } | Self::Window { middle, .. } => middle,
+        }
+    }
+
+    const fn end(self) -> i32 {
+        match self {
+            Self::NoEdges { end, .. } | Self::Window { end, .. } => end,
+        }
+    }
 }
 
 fn bit(seq: &[u32], i: usize) -> bool {
@@ -47,7 +67,7 @@ fn set_bit(seq: &mut [u32], off: usize, value: bool) {
 }
 
 /// coreboot `get_longest_zero_run_bm`.
-fn longest_zero_run(seq: &[u32], sz: usize) -> Run {
+fn longest_zero_run(seq: &[u32], sz: usize) -> ZeroRun {
     let (mut bl, mut bs, mut ls) = (0usize, 0usize, 0usize);
     for i in 0..2 * sz {
         if bit(seq, i % sz) {
@@ -59,20 +79,16 @@ fn longest_zero_run(seq: &[u32], sz: usize) -> Run {
         }
     }
     if bl == 0 {
-        return Run {
+        return ZeroRun::NoEdges {
             middle: (sz / 2) as i32,
-            start: 0,
             end: sz as i32,
-            length: sz as i32,
-            all: true,
         };
     }
-    Run {
+    ZeroRun::Window {
         start: (bs % sz) as i32,
         end: ((bs + bl - 1) % sz) as i32,
         middle: ((bs + (bl - 1) / 2) % sz) as i32,
         length: bl as i32,
-        all: false,
     }
 }
 
@@ -96,24 +112,26 @@ impl Raminit {
     }
 
     fn lane_works(&self, ch: usize, rank: usize, lane: usize) -> bool {
-        let rcven = self.c.timings[ch][rank].lanes[lane].rcven as u32;
+        let rcven = self.c.channels[ch].timings[rank].lanes[lane].rcven as u32;
         let result = self.mch.lane(ch, lane).training_result[((rcven / 32) & 1) as usize].get();
         (result >> (rcven % 32)) & 1 != 0
     }
 
-    fn test_rcven(&mut self, ch: usize, rank: usize) {
+    fn test_rcven(&self, ch: usize, rank: usize) {
         self.io.wait(ch);
         let (t_mod, cas) = (self.c.t_mod, self.c.cas);
         // A burst of 16 back-to-back reads, 4 DCLK apart.
-        self.io.read_mpr(ch, rank as u32, t_mod, 1, 3, 15, cas + 36);
-        self.io.run_once_and_wait(ch);
+        self.io
+            .read_mpr(ch, rank as u32, t_mod, 1, 3, 15, cas + 36)
+            .run_once_and_wait();
     }
 
-    fn find_rcven_pi_coarse(&mut self, ch: usize, rank: usize, upper: &mut [i32; NUM_LANES]) {
+    fn find_rcven_pi_coarse(&mut self, ch: usize, rank: usize) -> [i32; NUM_LANES] {
+        let mut upper = [0i32; NUM_LANES];
         let mut stats = [[0u32; words(RCVEN_COARSE_PI_LENGTH)]; NUM_LANES];
         for rcven in 0..RCVEN_COARSE_PI_LENGTH {
             for lane in 0..self.c.lanes {
-                self.c.timings[ch][rank].lanes[lane].rcven = rcven as i32;
+                self.c.channels[ch].timings[rank].lanes[lane].rcven = rcven as i32;
             }
             self.program_timings(ch);
             self.test_rcven(ch, rank);
@@ -124,19 +142,22 @@ impl Raminit {
         }
         for lane in 0..self.c.lanes {
             let run = longest_zero_run(&stats[lane], RCVEN_COARSE_PI_LENGTH);
-            self.c.timings[ch][rank].lanes[lane].rcven = run.middle;
-            upper[lane] = run.end;
-            if upper[lane] < run.middle {
-                upper[lane] += 2 * QCLK_PI;
+            let middle = run.middle();
+            self.c.channels[ch].timings[rank].lanes[lane].rcven = middle;
+            let mut end = run.end();
+            if end < middle {
+                end += 2 * QCLK_PI;
             }
+            upper[lane] = end;
         }
+        upper
     }
 
     fn fine_tune_rcven_pi(&mut self, ch: usize, rank: usize, upper: &[i32; NUM_LANES]) {
         let mut stats = [[0i32; 51]; NUM_LANES];
         for delta in -25..=25 {
             for lane in 0..self.c.lanes {
-                self.c.timings[ch][rank].lanes[lane].rcven = upper[lane] + delta + QCLK_PI;
+                self.c.channels[ch].timings[rank].lanes[lane].rcven = upper[lane] + delta + QCLK_PI;
             }
             self.program_timings(ch);
             for _ in 0..100 {
@@ -155,7 +176,8 @@ impl Raminit {
             let first_all = (-25..=25)
                 .find(|d: &i32| stats[lane][(d + 25) as usize] == 100)
                 .unwrap_or(26);
-            self.c.timings[ch][rank].lanes[lane].rcven = (last_zero + first_all) / 2 + upper[lane];
+            self.c.channels[ch].timings[rank].lanes[lane].rcven =
+                (last_zero + first_all) / 2 + upper[lane];
         }
     }
 
@@ -177,7 +199,7 @@ impl Raminit {
             if works[..n].iter().all(|w| *w) {
                 return Ok(());
             }
-            let t = &mut self.c.timings[ch][rank];
+            let t = &mut self.c.channels[ch].timings[rank];
             if !works[..n].iter().any(|w| *w) {
                 if t.roundtrip_latency < 2 {
                     fstart_log::error!("sandybridge: roundtrip latency underflow {} {}", ch, rank);
@@ -201,7 +223,7 @@ impl Raminit {
     }
 
     fn logic_delay_delta(&self, ch: usize, rank: usize) -> i32 {
-        let lanes = &self.c.timings[ch][rank].lanes[..self.c.lanes];
+        let lanes = &self.c.channels[ch].timings[rank].lanes[..self.c.lanes];
         let min = lanes.iter().map(|l| l.rcven >> 6).fold(7, i32::min);
         let max = lanes.iter().map(|l| l.rcven >> 6).fold(0, i32::max);
         if max < min {
@@ -213,7 +235,7 @@ impl Raminit {
     fn align_rt_io_latency(&mut self, ch: usize, rank: usize, prev: i32) -> i32 {
         let post = self.logic_delay_delta(ch, rank);
         let offset = (post - prev).signum();
-        let t = &mut self.c.timings[ch][rank];
+        let t = &mut self.c.channels[ch].timings[rank];
         t.io_latency += offset;
         t.roundtrip_latency += offset;
         post
@@ -221,7 +243,7 @@ impl Raminit {
 
     fn compute_final_logic_delay(&mut self, ch: usize, rank: usize) {
         let lanes = self.c.lanes;
-        let t = &mut self.c.timings[ch][rank];
+        let t = &mut self.c.channels[ch].timings[rank];
         let min = t.lanes[..lanes]
             .iter()
             .map(|l| l.rcven >> 6)
@@ -243,11 +265,9 @@ impl Raminit {
     /// coreboot `receive_enable_calibration`.
     pub(super) fn receive_enable_calibration(&mut self) -> TrainResult {
         for (ch, rank) in self.c.all_ranks() {
-            let mut upper = [0i32; NUM_LANES];
             self.io.wait(ch);
             let t_rp = self.c.t_rp;
-            self.io.prea(ch, rank as u32, t_rp, 0);
-            self.io.run_once_and_wait(ch);
+            self.io.prea(ch, rank as u32, t_rp, 0).run_once_and_wait();
             self.mch.training_mod.write(
                 TRAINING_MOD::RECEIVE_ENABLE_MODE::SET
                     + TRAINING_MOD::TRAINING_RANK_SEL.val(rank as u32)
@@ -256,10 +276,10 @@ impl Raminit {
             self.c.rank(ch, rank).io_latency = 4;
             self.c.rank(ch, rank).roundtrip_latency = 55;
             self.program_timings(ch);
-            self.find_rcven_pi_coarse(ch, rank, &mut upper);
+            let mut upper = self.find_rcven_pi_coarse(ch, rank);
 
             let lanes = self.c.lanes;
-            let high = self.c.timings[ch][rank].lanes[..lanes]
+            let high = self.c.channels[ch].timings[rank].lanes[..lanes]
                 .iter()
                 .filter(|l| l.rcven >= QCLK_PI)
                 .count();
@@ -287,8 +307,8 @@ impl Raminit {
                 "sandybridge: rcven {} {}: roundtrip {} io {}",
                 ch,
                 rank,
-                self.c.timings[ch][rank].roundtrip_latency,
-                self.c.timings[ch][rank].io_latency
+                self.c.channels[ch].timings[rank].roundtrip_latency,
+                self.c.channels[ch].timings[rank].io_latency
             );
             self.mch.training_mod.set(0);
             self.toggle_io_reset();
@@ -299,18 +319,20 @@ impl Raminit {
         Ok(())
     }
 
-    fn test_tx_dq(&mut self, ch: usize, rank: usize) {
+    fn test_tx_dq(&self, ch: usize, rank: usize) {
         for lane in 0..self.c.lanes {
             self.mch.mc[ch].error_count[lane].set(0);
             let _ = self.mch.mc[ch].bw_serror_c[lane].get();
         }
         self.io.wait(ch);
-        let c = self.c;
+        let c = &self.c;
         let gap = c.t_rrd.max((c.t_faw >> 2) + 1);
-        self.io.misc_write(&c, ch, rank as u32, gap, 4, 4, 500, 18);
-        self.io.run_once_and_wait(ch);
-        self.io.prea_act_read(&c, ch, rank as u32);
-        self.io.run_once_and_wait(ch);
+        self.io
+            .misc_write(c, ch, rank as u32, gap, 4, 4, 500, 18)
+            .run_once_and_wait();
+        self.io
+            .prea_act_read(c, ch, rank as u32)
+            .run_once_and_wait();
     }
 
     fn tx_dq_write_leveling(&mut self, ch: usize, rank: usize) -> TrainResult {
@@ -320,11 +342,10 @@ impl Raminit {
         let mut stat_max = [0u16; NUM_LANES];
         self.io.wait(ch);
         let t_rp = self.c.t_rp;
-        self.io.prea(ch, rank as u32, t_rp, 18);
-        self.io.run_once_and_wait(ch);
+        self.io.prea(ch, rank as u32, t_rp, 18).run_once_and_wait();
         for tx_dq in 0..=MAX_TX_DQ {
             for lane in 0..self.c.lanes {
-                self.c.timings[ch][rank].lanes[lane].tx_dq = tx_dq;
+                self.c.channels[ch].timings[rank].lanes[lane].tx_dq = tx_dq;
             }
             self.program_timings(ch);
             self.test_tx_dq(ch, rank);
@@ -336,31 +357,35 @@ impl Raminit {
             }
         }
         for lane in 0..self.c.lanes {
-            let mut run = longest_zero_run(&stats[lane], LEN);
-            if run.all || run.length < 8 {
-                fstart_log::error!(
-                    "sandybridge: tx_dq write leveling failed {} {} {}",
-                    ch,
-                    rank,
-                    lane
-                );
-                // Without command training the lane can be erroneous: retry
-                // against the average error count.
-                let threshold = u32::from(stat_min[lane] / 2 + stat_max[lane] / 2);
-                for tx_dq in 0..=MAX_TX_DQ {
-                    self.c.timings[ch][rank].lanes[lane].tx_dq = tx_dq;
-                    self.program_timings(ch);
-                    self.test_tx_dq(ch, rank);
-                    let errors = self.mch.mc[ch].error_count[lane].get();
-                    set_bit(&mut stats[lane], tx_dq as usize, errors > threshold);
+            let middle = match longest_zero_run(&stats[lane], LEN) {
+                ZeroRun::Window { middle, length, .. } if length >= 8 => middle,
+                _ => {
+                    fstart_log::error!(
+                        "sandybridge: tx_dq write leveling failed {} {} {}",
+                        ch,
+                        rank,
+                        lane
+                    );
+                    // Without command training the lane can be erroneous: retry
+                    // against the average error count.
+                    let threshold = u32::from(stat_min[lane] / 2 + stat_max[lane] / 2);
+                    for tx_dq in 0..=MAX_TX_DQ {
+                        self.c.channels[ch].timings[rank].lanes[lane].tx_dq = tx_dq;
+                        self.program_timings(ch);
+                        self.test_tx_dq(ch, rank);
+                        let errors = self.mch.mc[ch].error_count[lane].get();
+                        set_bit(&mut stats[lane], tx_dq as usize, errors > threshold);
+                    }
+                    match longest_zero_run(&stats[lane], LEN) {
+                        ZeroRun::Window { middle, length, .. } if length >= 8 => middle,
+                        _ => {
+                            fstart_log::error!("sandybridge: tx_dq recovery failed");
+                            return Self::err(ch);
+                        }
+                    }
                 }
-                run = longest_zero_run(&stats[lane], LEN);
-                if run.all || run.length < 8 {
-                    fstart_log::error!("sandybridge: tx_dq recovery failed");
-                    return Self::err(ch);
-                }
-            }
-            self.c.timings[ch][rank].lanes[lane].tx_dq = run.middle;
+            };
+            self.c.channels[ch].timings[rank].lanes[lane].tx_dq = middle;
         }
         Ok(())
     }
@@ -449,19 +474,20 @@ impl Raminit {
                 + TRAINING_MOD::ODT_ALWAYS_ON::SET
                 + TRAINING_MOD::FORCE_DRIVE_ENABLE::SET,
         );
-        let (mut bank, mut mr1) = (1, self.make_mr1(ch) | 1 << 7);
-        if self.c.rank_mirror[ch][rank] {
+        let (mut bank, mut mr1) = (1, self.make_mr1(ch) | DDR3_MR1::WRITE_LEVELING::SET.value);
+        if self.c.channels[ch].rank_mirror[rank] {
             (bank, mr1) = super::mirror_mrreg(bank, mr1);
         }
         self.io.wait(ch);
-        let c = self.c;
-        self.io.jedec_write_leveling(&c, ch, rank as u32, bank, mr1);
+        let seq = self
+            .io
+            .jedec_write_leveling(&self.c, ch, rank as u32, bank, mr1);
         for tx_dqs in 0..TX_DQS_PI_LENGTH {
             for lane in 0..self.c.lanes {
-                self.c.timings[ch][rank].lanes[lane].tx_dqs = tx_dqs as i32;
+                self.c.channels[ch].timings[rank].lanes[lane].tx_dqs = tx_dqs as i32;
             }
             self.program_timings(ch);
-            self.io.run_once_and_wait(ch);
+            seq.run_once_and_wait();
             if (tx_dqs + 1) % QCLK_PI as usize == 0 {
                 let qclk = tx_dqs / QCLK_PI as usize;
                 for (lane, stats) in stats.iter_mut().enumerate().take(self.c.lanes) {
@@ -472,16 +498,9 @@ impl Raminit {
             }
         }
         for lane in 0..self.c.lanes {
-            let mut run = longest_zero_run(&stats[lane], TX_DQS_PI_LENGTH);
-            // tx_dq derives from the 6 LSBs of tx_dqs; avoid an overflow when
-            // later tests nudge tx_dqs upwards.
-            match run.start & 0x3f {
-                0x3e => run.start += 2,
-                0x3f => run.start += 1,
-                _ => {}
-            }
-            self.c.timings[ch][rank].lanes[lane].tx_dqs = run.start;
-            if run.all {
+            let ZeroRun::Window { mut start, .. } =
+                longest_zero_run(&stats[lane], TX_DQS_PI_LENGTH)
+            else {
                 fstart_log::error!(
                     "sandybridge: JEDEC write leveling failed {} {} {}",
                     ch,
@@ -489,16 +508,30 @@ impl Raminit {
                     lane
                 );
                 return Self::err(ch);
+            };
+            // tx_dq derives from the 6 LSBs of tx_dqs; avoid an overflow when
+            // later tests nudge tx_dqs upwards.
+            match start & 0x3f {
+                0x3e => start += 2,
+                0x3f => start += 1,
+                _ => {}
             }
+            self.c.channels[ch].timings[rank].lanes[lane].tx_dqs = start;
         }
         Ok(())
     }
 
-    fn disable_refresh_machine(&mut self) {
+    fn disable_refresh_machine(&self) {
+        let mut seqs = [None; NUM_CHANNELS];
         for ch in self.c.populated_channels() {
-            let rank = if self.c.rankmap[ch] & 1 == 0 { 2 } else { 0 };
-            self.io.zqcs(ch, rank, 4, 4, 31);
-            self.io.run_once_and_wait(ch);
+            let rank = if self.c.channels[ch].rankmap & 1 == 0 {
+                2
+            } else {
+                0
+            };
+            let seq = self.io.zqcs(ch, rank, 4, 4, 31);
+            seq.run_once_and_wait();
+            seqs[ch] = Some(seq);
             self.mch.mc[ch]
                 .sched_cbit
                 .modify(SCHED_CBIT::DIS_REFRESH::SET);
@@ -506,8 +539,8 @@ impl Raminit {
         self.mch
             .mc_init_state_g
             .modify(MC_INIT_STATE_G::REFRESH_ENABLE::CLEAR);
-        for ch in self.c.populated_channels() {
-            self.io.run_once_and_wait(ch);
+        for seq in seqs.into_iter().flatten() {
+            seq.run_once_and_wait();
         }
     }
 
@@ -515,7 +548,8 @@ impl Raminit {
     fn jedec_write_leveling(&mut self) -> TrainResult {
         self.disable_refresh_machine();
         for (ch, rank) in self.c.all_ranks() {
-            let mr1 = self.make_mr1(ch) | 1 << 12 | 1 << 7;
+            let mr1 =
+                self.make_mr1(ch) | (DDR3_MR1::QOFF::SET + DDR3_MR1::WRITE_LEVELING::SET).value;
             self.write_mrreg(ch, rank, 1, mr1);
         }
         self.mch.training_mod.write(
@@ -546,11 +580,8 @@ impl Raminit {
             let _ = self.mch.mc[ch].status.get();
             self.io.wait(ch);
             // Use the first populated rank on this channel (not always rank 0).
-            let rank = (0..NUM_SLOTRANKS)
-                .find(|&r| self.c.rankmap[ch] & (1 << r) != 0)
-                .unwrap_or(0) as u32;
-            self.io.zqcs(ch, rank, 4, 101, 31);
-            self.io.run_once_and_wait(ch);
+            let rank = self.c.populated_ranks(ch).next().unwrap_or(0) as u32;
+            self.io.zqcs(ch, rank, 4, 101, 31).run_once_and_wait();
         }
         self.toggle_io_reset();
         Ok(())
@@ -568,39 +599,42 @@ impl Raminit {
                 // Reset read and write WDB pointers.
                 self.mch.mc[ch].data_ctl.set(0x10001);
                 self.io.wait(ch);
-                let c = self.c;
-                self.io.misc_write(&c, ch, rank as u32, 3, 1, 3, 3, 31);
-                self.io.run_once_and_wait(ch);
-                let t = c.timings[ch][rank];
+                self.io
+                    .misc_write(&self.c, ch, rank as u32, 3, 1, 3, 3, 31)
+                    .run_once_and_wait();
+                let t = self.c.channels[ch].timings[rank];
                 let r = rank as u32;
-                self.io.write(
-                    ch,
-                    &[
-                        iosav::Ssq {
-                            post: c.t_rp,
-                            address: 1 << 10,
-                            update: iosav::Update::wrap(18),
-                            ..iosav::Ssq::new(iosav::PRE, r)
-                        },
-                        iosav::Ssq {
-                            post: c.t_rcd,
-                            ..iosav::Ssq::new(iosav::ACT, r)
-                        },
-                        iosav::Ssq {
-                            ranksel_ap: 3,
-                            post: (c.t_rp as i32 + t.roundtrip_latency + t.io_latency) as u32,
-                            dir: iosav::Dir::Read,
-                            address: 8,
-                            ..iosav::Ssq::new(iosav::RD, r)
-                        },
-                    ],
-                );
-                self.io.run_once_and_wait(ch);
+                self.io
+                    .write(
+                        McTarget::Channel(ch),
+                        &[
+                            iosav::Ssq {
+                                post: self.c.t_rp,
+                                address: A10_ALL,
+                                update: iosav::Update::wrap(18),
+                                ..iosav::Ssq::new(Command::Pre, r)
+                            },
+                            iosav::Ssq {
+                                post: self.c.t_rcd,
+                                ..iosav::Ssq::new(Command::Act, r)
+                            },
+                            iosav::Ssq {
+                                ranksel_ap: 3,
+                                post: (self.c.t_rp as i32 + t.roundtrip_latency + t.io_latency)
+                                    as u32,
+                                dir: iosav::Dir::Read,
+                                address: 8,
+                                ..iosav::Ssq::new(Command::Rd, r)
+                            },
+                        ],
+                    )
+                    .run_once_and_wait();
                 for lane in 0..self.c.lanes {
                     let regs = self.mch.lane(ch, lane);
                     let res = u64::from(regs.training_result[0].get())
                         | u64::from(regs.training_result[1].get()) << 32;
-                    self.c.timings[ch][rank].lanes[lane].tx_dqs += dqs_flyby_adjust(res) * QCLK_PI;
+                    self.c.channels[ch].timings[rank].lanes[lane].tx_dqs +=
+                        dqs_flyby_adjust(res) * QCLK_PI;
                 }
             }
         }
@@ -630,13 +664,15 @@ impl Raminit {
         Ok(())
     }
 
-    fn test_command_training(&mut self, ch: usize, rank: usize) -> bool {
-        let saved = self.c.timings[ch][rank];
+    /// Returns `true` if all lanes pass command training within the +/-5 tx_dq window.
+    fn command_training_passed(&mut self, ch: usize, rank: usize) -> bool {
+        let saved = self.c.channels[ch].timings[rank];
         let all = (1u32 << self.c.lanes) - 1;
         let mut lanes_ok = 0u32;
         for (ctr, delta) in (-5..=5).enumerate() {
             for lane in 0..self.c.lanes {
-                self.c.timings[ch][rank].lanes[lane].tx_dq = saved.lanes[lane].tx_dq + delta;
+                self.c.channels[ch].timings[rank].lanes[lane].tx_dq =
+                    saved.lanes[lane].tx_dq + delta;
             }
             self.program_timings(ch);
             for lane in 0..self.c.lanes {
@@ -645,12 +681,13 @@ impl Raminit {
             // Reset the read WDB pointer.
             self.mch.mc[ch].data_ctl.set(0x1f);
             self.io.wait(ch);
-            let c = self.c;
-            self.io.command_training(&c, ch, rank as u32, ctr as u32);
+            let seq = self
+                .io
+                .command_training(&self.c, ch, rank as u32, ctr as u32);
             // LFSR seed for the RD/WR sub-sequences.
             self.mch.mc[ch].address_lfsr[1].set(0x389_abcd);
             self.mch.mc[ch].address_lfsr[2].set(0x389_abcd);
-            self.io.run_once_and_wait(ch);
+            seq.run_once_and_wait();
             for lane in 0..self.c.lanes {
                 if self.mch.mc[ch].error_count[lane].get() == 0 {
                     lanes_ok |= 1 << lane;
@@ -660,11 +697,11 @@ impl Raminit {
                 break;
             }
         }
-        self.c.timings[ch][rank] = saved;
-        lanes_ok != all
+        self.c.channels[ch].timings[rank] = saved;
+        lanes_ok == all
     }
 
-    fn reprogram_320c(&mut self) {
+    fn reprogram_320c(&self) {
         self.disable_refresh_machine();
         self.jedec_reset();
         self.mrs_commands();
@@ -672,9 +709,9 @@ impl Raminit {
     }
 
     fn try_cmd_stretch(&mut self, ch: usize, cmd_stretch: u32) -> TrainResult {
-        let saved: [RankTimings; NUM_SLOTRANKS] = self.c.timings[ch];
+        let saved: [RankTimings; NUM_SLOTRANKS] = self.c.channels[ch].timings;
         let mut stats = [[0u32; words(CT_PI_LENGTH)]; NUM_SLOTRANKS];
-        self.c.cmd_stretch[ch] = cmd_stretch;
+        self.c.channels[ch].cmd_stretch = cmd_stretch;
         self.mch.mc[ch].tc_rap.set(self.tc_rap(cmd_stretch));
         let delta = match cmd_stretch {
             2 => 2,
@@ -682,25 +719,32 @@ impl Raminit {
             _ => 0,
         };
         for rank in self.c.populated_ranks(ch) {
-            self.c.timings[ch][rank].roundtrip_latency -= delta;
+            self.c.channels[ch].timings[rank].roundtrip_latency -= delta;
         }
         for command_pi in CT_MIN_PI..CT_MAX_PI {
             for rank in self.c.populated_ranks(ch) {
-                self.c.timings[ch][rank].pi_coding = command_pi;
+                self.c.channels[ch].timings[rank].pi_coding = command_pi;
             }
             self.program_timings(ch);
             self.reprogram_320c();
             for rank in self.c.populated_ranks(ch) {
-                let failed = self.test_command_training(ch, rank);
+                let failed = !self.command_training_passed(ch, rank);
                 set_bit(&mut stats[rank], (command_pi - CT_MIN_PI) as usize, failed);
             }
         }
         for rank in self.c.populated_ranks(ch) {
-            let run = longest_zero_run(&stats[rank], CT_PI_LENGTH - 1);
-            self.c.timings[ch][rank].pi_coding = run.middle + CT_MIN_PI;
-            if run.all || run.length < MIN_C320C_LEN {
+            let ZeroRun::Window { middle, length, .. } =
+                longest_zero_run(&stats[rank], CT_PI_LENGTH - 1)
+            else {
                 for r in self.c.populated_ranks(ch) {
-                    self.c.timings[ch][r] = saved[r];
+                    self.c.channels[ch].timings[r] = saved[r];
+                }
+                return Self::err(ch);
+            };
+            self.c.channels[ch].timings[rank].pi_coding = middle + CT_MIN_PI;
+            if length < MIN_C320C_LEN {
+                for r in self.c.populated_ranks(ch) {
+                    self.c.channels[ch].timings[r] = saved[r];
                 }
                 return Self::err(ch);
             }
@@ -716,27 +760,20 @@ impl Raminit {
         }
         for ch in self.c.populated_channels() {
             // Dual-DIMM channels skip 1T unless an XMP profile asks for it.
-            let mut cmdrate = u32::from(self.c.rankmap[ch] & 0x5 == 0x5);
+            let mut cmdrate = u32::from(self.c.channels[ch].rankmap & 0x5 == 0x5);
             if self.c.t_cmd != 0 {
                 // XMP gives the command rate in clocks, not ns.
                 cmdrate = (self.c.t_cmd.div_ceil(256) - 1).min(1);
             }
-            let mut result = Self::err(ch);
-            while cmdrate < 2 {
-                result = self.try_cmd_stretch(ch, cmdrate << 1);
-                if result.is_ok() {
-                    break;
-                }
-                cmdrate += 1;
-            }
-            if result.is_err() {
+            let passed = (cmdrate..2).find(|&rate| self.try_cmd_stretch(ch, rate << 1).is_ok());
+            let Some(rate) = passed else {
                 fstart_log::error!("sandybridge: command training failed on channel {}", ch);
-                return result;
-            }
+                return Self::err(ch);
+            };
             fstart_log::info!(
                 "sandybridge: channel {} uses {}T command rate",
                 ch,
-                cmdrate + 1
+                rate + 1
             );
         }
         for ch in self.c.populated_channels() {
@@ -750,13 +787,13 @@ impl Raminit {
         &mut self,
         ch: usize,
         rank: usize,
-        edges: &mut [i32; NUM_LANES],
-    ) -> TrainResult {
+    ) -> Result<[i32; NUM_LANES], TrainError> {
         const LEN: usize = MAX_EDGE_TIMING as usize + 1;
+        let mut edges = [0i32; NUM_LANES];
         let mut stats = [[0u32; words(LEN)]; NUM_LANES];
         for dqs_pi in 0..=MAX_EDGE_TIMING {
             for lane in 0..self.c.lanes {
-                let l = &mut self.c.timings[ch][rank].lanes[lane];
+                let l = &mut self.c.channels[ch].timings[rank].lanes[lane];
                 l.rx_dqs_p = dqs_pi;
                 l.rx_dqs_n = dqs_pi;
             }
@@ -767,27 +804,27 @@ impl Raminit {
             }
             self.io.wait(ch);
             let (t_mod, cas) = (self.c.t_mod, self.c.cas);
-            self.io.read_mpr(ch, rank as u32, t_mod, 500, 4, 1, cas + 8);
-            self.io.run_once_and_wait(ch);
+            self.io
+                .read_mpr(ch, rank as u32, t_mod, 500, 4, 1, cas + 8)
+                .run_once_and_wait();
             for lane in 0..self.c.lanes {
                 let errors = self.mch.mc[ch].error_count[lane].get();
                 set_bit(&mut stats[lane], dqs_pi as usize, errors != 0);
             }
         }
         for lane in 0..self.c.lanes {
-            let run = longest_zero_run(&stats[lane], LEN);
-            edges[lane] = run.middle;
-            if run.all {
+            let ZeroRun::Window { middle, .. } = longest_zero_run(&stats[lane], LEN) else {
                 fstart_log::error!(
                     "sandybridge: read MPR training failed {} {} {}",
                     ch,
                     rank,
                     lane
                 );
-                return Self::err(ch);
-            }
+                return Err(TrainError { channel: ch });
+            };
+            edges[lane] = middle;
         }
-        Ok(())
+        Ok(edges)
     }
 
     fn find_predefined_pattern(&mut self, ch: usize) {
@@ -799,7 +836,7 @@ impl Raminit {
         for code in [16, 48] {
             for rank in self.c.populated_ranks(ch) {
                 for lane in 0..self.c.lanes {
-                    let l = &mut self.c.timings[ch][rank].lanes[lane];
+                    let l = &mut self.c.channels[ch].timings[rank].lanes[lane];
                     l.rx_dqs_n = code;
                     l.rx_dqs_p = code;
                 }
@@ -808,8 +845,9 @@ impl Raminit {
             for rank in self.c.populated_ranks(ch) {
                 self.io.wait(ch);
                 let (t_mod, cas) = (self.c.t_mod, self.c.cas);
-                self.io.read_mpr(ch, rank as u32, t_mod, 3, 4, 1, cas + 8);
-                self.io.run_once_and_wait(ch);
+                self.io
+                    .read_mpr(ch, rank as u32, t_mod, 3, 4, 1, cas + 8)
+                    .run_once_and_wait();
             }
         }
         for lane in 0..self.c.lanes {
@@ -831,16 +869,16 @@ impl Raminit {
         let dc_mask = &self.mch.mc[BROADCAST].iosav_dc_mask;
         dc_mask.set(3 << 8);
         for (ch, rank) in self.c.all_ranks() {
-            self.find_read_mpr_margin(ch, rank, &mut falling[ch][rank])?;
+            falling[ch][rank] = self.find_read_mpr_margin(ch, rank)?;
         }
         dc_mask.set(2 << 8);
         for (ch, rank) in self.c.all_ranks() {
-            self.find_read_mpr_margin(ch, rank, &mut rising[ch][rank])?;
+            rising[ch][rank] = self.find_read_mpr_margin(ch, rank)?;
         }
         dc_mask.set(0);
         for (ch, rank) in self.c.all_ranks() {
             for lane in 0..self.c.lanes {
-                let l = &mut self.c.timings[ch][rank].lanes[lane];
+                let l = &mut self.c.channels[ch].timings[rank].lanes[lane];
                 l.rx_dqs_n = falling[ch][rank][lane];
                 l.rx_dqs_p = rising[ch][rank][lane];
             }
@@ -860,10 +898,10 @@ impl Raminit {
         &mut self,
         ch: usize,
         rank: usize,
-        edges: &mut [i32; NUM_LANES],
-    ) -> TrainResult {
+    ) -> Result<[i32; NUM_LANES], TrainError> {
         const RD_VREF_OFFSETS: [u32; 3] = [0, 0xc, 0x2c];
         const LEN: usize = MAX_EDGE_TIMING as usize + 1;
+        let mut edges = [0i32; NUM_LANES];
         let mut raw = [0u32; LEN];
         let mut lower = [0i32; NUM_LANES];
         let mut upper = [MAX_EDGE_TIMING; NUM_LANES];
@@ -875,7 +913,7 @@ impl Raminit {
                 self.fill_pattern5(ch, pat);
                 for read_pi in 0..=MAX_EDGE_TIMING {
                     for lane in 0..self.c.lanes {
-                        let l = &mut self.c.timings[ch][rank].lanes[lane];
+                        let l = &mut self.c.channels[ch].timings[rank].lanes[lane];
                         l.rx_dqs_p = read_pi;
                         l.rx_dqs_n = read_pi;
                     }
@@ -885,9 +923,9 @@ impl Raminit {
                         let _ = self.mch.mc[ch].bw_serror_c[lane].get();
                     }
                     self.io.wait(ch);
-                    let c = self.c;
-                    self.io.data_write(&c, ch, rank as u32);
-                    self.io.run_once_and_wait(ch);
+                    self.io
+                        .data_write(&self.c, ch, rank as u32)
+                        .run_once_and_wait();
                     let mut err_mask = 0u32;
                     for lane in 0..self.c.lanes {
                         if self.mch.mc[ch].error_count[lane].get() != 0 {
@@ -906,11 +944,7 @@ impl Raminit {
                     for (read_pi, raw) in raw.iter().enumerate() {
                         set_bit(&mut stats, read_pi, raw & (1 << lane) != 0);
                     }
-                    let run = longest_zero_run(&stats, LEN);
-                    lower[lane] = (run.start + self.c.edge_offset[i]).max(lower[lane]);
-                    upper[lane] = (run.end - self.c.edge_offset[i]).min(upper[lane]);
-                    edges[lane] = (lower[lane] + upper[lane]) / 2;
-                    if run.all || lower[lane] > upper[lane] {
+                    let ZeroRun::Window { start, end, .. } = longest_zero_run(&stats, LEN) else {
                         fstart_log::error!(
                             "sandybridge: aggressive read training failed {} {} {}",
                             ch,
@@ -918,14 +952,27 @@ impl Raminit {
                             lane
                         );
                         self.mch.train[ch].training_mod.set(0);
-                        return Self::err(ch);
+                        return Err(TrainError { channel: ch });
+                    };
+                    lower[lane] = (start + self.c.edge_offset[i]).max(lower[lane]);
+                    upper[lane] = (end - self.c.edge_offset[i]).min(upper[lane]);
+                    edges[lane] = (lower[lane] + upper[lane]) / 2;
+                    if lower[lane] > upper[lane] {
+                        fstart_log::error!(
+                            "sandybridge: aggressive read training failed {} {} {}",
+                            ch,
+                            rank,
+                            lane
+                        );
+                        self.mch.train[ch].training_mod.set(0);
+                        return Err(TrainError { channel: ch });
                     }
                 }
             }
         }
         // Restore the nominal Vref.
         self.mch.train[ch].training_mod.set(0);
-        Ok(())
+        Ok(edges)
     }
 
     /// coreboot `aggressive_read_training`.
@@ -935,11 +982,11 @@ impl Raminit {
         let res = (|| {
             self.mch.mc[BROADCAST].iosav_dc_mask.set(3 << 8);
             for (ch, rank) in self.c.all_ranks() {
-                self.find_agrsv_read_margin(ch, rank, &mut falling[ch][rank])?;
+                falling[ch][rank] = self.find_agrsv_read_margin(ch, rank)?;
             }
             self.mch.mc[BROADCAST].iosav_dc_mask.set(2 << 8);
             for (ch, rank) in self.c.all_ranks() {
-                self.find_agrsv_read_margin(ch, rank, &mut rising[ch][rank])?;
+                rising[ch][rank] = self.find_agrsv_read_margin(ch, rank)?;
             }
             Ok(())
         })();
@@ -947,7 +994,7 @@ impl Raminit {
         res?;
         for (ch, rank) in self.c.all_ranks() {
             for lane in 0..self.c.lanes {
-                let l = &mut self.c.timings[ch][rank].lanes[lane];
+                let l = &mut self.c.channels[ch].timings[rank].lanes[lane];
                 l.rx_dqs_n = falling[ch][rank][lane];
                 l.rx_dqs_p = rising[ch][rank][lane];
             }
@@ -1005,21 +1052,21 @@ impl Raminit {
                         self.fill_pattern5(ch, pat);
                         for tx_dq in 0..MAX_TX_DQ {
                             for lane in 0..self.c.lanes {
-                                self.c.timings[ch][rank].lanes[lane].tx_dq = tx_dq;
+                                self.c.channels[ch].timings[rank].lanes[lane].tx_dq = tx_dq;
                             }
                             self.program_timings(ch);
                             self.io.wait(ch);
-                            let c = self.c;
-                            self.io.aggressive_write_read(&c, ch, rank as u32);
-                            self.io.run_once_and_wait(ch);
+                            self.io
+                                .aggressive_write_read(&self.c, ch, rank as u32)
+                                .run_once_and_wait();
                             raw[tx_dq as usize] = self.mch.mc[ch].byte_serror_c.get() as u16;
                         }
                         for lane in 0..self.c.lanes {
                             for tx_dq in 0..MAX_TX_DQ as usize {
                                 set_bit(&mut stats, tx_dq, raw[tx_dq] & (1 << lane) != 0);
                             }
-                            let run = longest_zero_run(&stats, LEN);
-                            if run.all {
+                            let ZeroRun::Window { start, end, .. } = longest_zero_run(&stats, LEN)
+                            else {
                                 fstart_log::error!(
                                     "sandybridge: aggressive write training failed {} {} {}",
                                     ch,
@@ -1028,11 +1075,11 @@ impl Raminit {
                                 );
                                 cleanup_write(self);
                                 return Self::err(ch);
-                            }
+                            };
                             let lo = &mut lower[ch][rank][lane];
-                            *lo = (run.start + self.c.tx_dq_offset[i]).max(*lo);
+                            *lo = (start + self.c.tx_dq_offset[i]).max(*lo);
                             let hi = &mut upper[ch][rank][lane];
-                            *hi = (run.end - self.c.tx_dq_offset[i]).min(*hi);
+                            *hi = (end - self.c.tx_dq_offset[i]).min(*hi);
                             if *lo > *hi {
                                 fstart_log::error!(
                                     "sandybridge: aggressive write window collapsed {} {} {}",
@@ -1051,7 +1098,7 @@ impl Raminit {
         cleanup_write(self);
         for (ch, rank) in self.c.all_ranks() {
             for lane in 0..self.c.lanes {
-                self.c.timings[ch][rank].lanes[lane].tx_dq =
+                self.c.channels[ch].timings[rank].lanes[lane].tx_dq =
                     (lower[ch][rank][lane] + upper[ch][rank][lane]) / 2;
             }
         }
@@ -1077,7 +1124,7 @@ impl Raminit {
     }
 
     /// coreboot `channel_test`: a short memory test per rank.
-    pub(super) fn channel_test(&mut self) -> TrainResult {
+    pub(super) fn channel_test(&self) -> TrainResult {
         for ch in self.c.populated_channels() {
             if self.mch.mc[ch].mc_init_state.get() & 0xa000 != 0 {
                 fstart_log::error!("sandybridge: mini channel test failed (1): {}", ch);
@@ -1089,7 +1136,7 @@ impl Raminit {
         }
         for rank in 0..NUM_SLOTRANKS {
             for ch in 0..NUM_CHANNELS {
-                if self.c.rankmap[ch] & (1 << rank) == 0 {
+                if self.c.channels[ch].rankmap & (1 << rank) == 0 {
                     continue;
                 }
                 for lane in 0..self.c.lanes {
@@ -1097,8 +1144,7 @@ impl Raminit {
                     self.mch.mc[BROADCAST].bw_serror_c[lane].set(0);
                 }
                 self.io.wait(ch);
-                self.io.memory_test(ch, rank as u32);
-                self.io.run_once_and_wait(ch);
+                self.io.memory_test(ch, rank as u32).run_once_and_wait();
                 for lane in 0..self.c.lanes {
                     if self.mch.mc[ch].error_count[lane].get() != 0 {
                         fstart_log::error!(
@@ -1117,20 +1163,20 @@ impl Raminit {
 
     /// coreboot `channel_scrub`: write every DRAM location once so the ECC
     /// bits are valid.
-    pub(super) fn channel_scrub(&mut self) {
+    pub(super) fn channel_scrub(&self) {
         for ch in self.c.populated_channels() {
             self.io.wait(ch);
             self.fill_pattern0(ch, 0, 0);
         }
         for (ch, rank) in self.c.all_ranks() {
-            let rowsize = 1u32 << self.c.dimms[ch][rank >> 1].row_bits;
-            let c = self.c;
+            let rowsize = 1u32 << self.c.channels[ch].dimms[rank >> 1].row_bits;
+            let c = &self.c;
             let gap = ((c.t_faw >> 2) + 1).max(c.t_rrd);
             for bank in 0..8 {
                 for row in (0..rowsize).step_by(16) {
                     let r = rank as u32;
-                    self.io.write(
-                        ch,
+                    let seq = self.io.write(
+                        McTarget::Channel(ch),
                         &[
                             iosav::Ssq {
                                 gap,
@@ -1141,7 +1187,7 @@ impl Raminit {
                                     inc_addr_1: true,
                                     ..iosav::Update::wrap(18)
                                 },
-                                ..iosav::Ssq::new(iosav::ACT, r)
+                                ..iosav::Ssq::new(Command::Act, r)
                             },
                             iosav::Ssq {
                                 executions: 129,
@@ -1152,18 +1198,18 @@ impl Raminit {
                                 rowbits: 0,
                                 bank,
                                 update: iosav::Update::addr8(9),
-                                ..iosav::Ssq::new(iosav::WR, r)
+                                ..iosav::Ssq::new(Command::Wr, r)
                             },
                             iosav::Ssq {
                                 gap: 4,
                                 post: c.t_rp,
                                 bank,
                                 update: iosav::Update::wrap(18),
-                                ..iosav::Ssq::new(iosav::PRE, r)
+                                ..iosav::Ssq::new(Command::Pre, r)
                             },
                         ],
                     );
-                    self.io.run(ch, 16, false);
+                    seq.run(16, false);
                     self.io.wait(ch);
                 }
             }
@@ -1201,19 +1247,26 @@ mod tests {
     #[test]
     fn longest_zero_run_wraps_and_reports_all_zero() {
         let all_zero = [0u32; 4];
-        let run = longest_zero_run(&all_zero, 128);
-        assert!(run.all);
-        assert_eq!(run.middle, 64);
+        assert_eq!(
+            longest_zero_run(&all_zero, 128),
+            ZeroRun::NoEdges {
+                middle: 64,
+                end: 128
+            }
+        );
         // Failures at 10 and 20: the longest pass window wraps from 21 to 9.
         let mut seq = [0u32; 4];
         set_bit(&mut seq, 10, true);
         set_bit(&mut seq, 20, true);
-        let run = longest_zero_run(&seq, 128);
-        assert!(!run.all);
-        assert_eq!(run.start, 21);
-        assert_eq!(run.end, 9);
-        assert_eq!(run.length, 117);
-        assert_eq!(run.middle, 21 + 58);
+        assert_eq!(
+            longest_zero_run(&seq, 128),
+            ZeroRun::Window {
+                start: 21,
+                end: 9,
+                middle: 21 + 58,
+                length: 117
+            }
+        );
     }
 
     #[test]
