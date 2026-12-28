@@ -478,7 +478,14 @@ impl<B: IntelBoard> Bootblock<B, Dram> {
         fstart_log::info!(
             "boot trust: development-integrity; RO root and rollback enforcement not established"
         );
-        fstart_arch::x86::boot::enable_boot_media_rom_cache();
+        // FSP-T caches the flash. Another range could flush the caches, which
+        // still hold the stack.
+        if <B::Platform as crate::IntelPlatform>::FSP
+            .and_then(|fsp| fsp.temp_ram)
+            .is_none()
+        {
+            fstart_arch::x86::boot::enable_boot_media_rom_cache();
+        }
         let media = unsafe {
             fstart_core::services::boot_media::MemoryMapped::from_raw_addr(
                 firmware_base,

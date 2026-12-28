@@ -29,6 +29,32 @@ impl StageWindows {
     };
 }
 
+/// Where FSP-T is and the cache-as-RAM it sets up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TempRamFacts {
+    pub base: u32,
+    /// The build FSP-T's configuration layout is for.
+    pub build: fstart_fsp::Identity,
+    /// Base and size. The bootblock's [`IntelPlatform::CAR_BASE`] and size are
+    /// its part of it.
+    pub car: (u32, u32),
+}
+
+/// The Intel FSP a platform runs on, and the addresses its build was linked
+/// to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FspFacts {
+    /// Name of the combined image in the build's blob directory.
+    pub image: &'static str,
+    /// `None` where fstart sets up cache-as-RAM itself.
+    pub temp_ram: Option<TempRamFacts>,
+    pub memory_base: u32,
+    /// The build FSP-M's configuration layout is for.
+    pub memory_build: fstart_fsp::Identity,
+    /// The build FSP-S's configuration layout is for.
+    pub silicon_build: fstart_fsp::Identity,
+}
+
 /// A supported hardware binding, selected once in board Rust. Legacy chipset
 /// markers carry an independent CPU-package parameter; integrated platforms
 /// can own CPU policy directly. Both supply host and runtime associations.
@@ -52,6 +78,8 @@ pub trait IntelPlatform: 'static {
     /// small-BIOS size rule applies.
     const RAMSTAGE_COMPRESSION: Compression = Compression::Lz4;
     const MICROCODE_SIGNATURES: &'static [&'static str];
+    /// The FSP that sets up memory and silicon, if the platform uses one.
+    const FSP: Option<FspFacts> = None;
 }
 
 /// The options of a northbridge and southbridge pair with the board's values,

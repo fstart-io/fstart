@@ -750,7 +750,7 @@ pub fn resolved_intel(
     platform: Platform,
     intel_fit: bool,
 ) -> Result<String, String> {
-    use crate::intel_plan::IntelStage;
+    use crate::intel_plan::{CacheAsRam, IntelStage};
     layout.validate()?;
     let stage = layout.stage(role);
     let bootblock = matches!(role, IntelStage::Bootblock);
@@ -833,14 +833,21 @@ pub fn resolved_intel(
         );
         writeln!(
             out,
-            " _has_car = 1; _car_base = {:#x}; _car_size = {:#x}; _ecar_stack = _stack_top;",
-            stage.writable.base, stage.writable.size
+            " _car_base = {:#x}; _car_size = {:#x}; _ecar_stack = _stack_top;",
+            layout.car().base,
+            layout.car().size
         )
         .unwrap();
+        match layout.cache_as_ram {
+            CacheAsRam::Native => out.push_str(" _car_entry = _car_setup;\n"),
+            CacheAsRam::Fsp { fsp_t, .. } => {
+                writeln!(out, " _car_entry = _car_fsp_t; _fsp_t_base = {fsp_t:#x};").unwrap()
+            }
+        }
         if platform == Platform::X86_64 {
             out.push_str(x86_entry_page_tables(true));
         }
-        let cache = crate::intel_plan::rom_cache_window(layout.flash.size, stage.writable)?;
+        let cache = crate::intel_plan::rom_cache_window(layout.flash.size, layout.car())?;
         writeln!(
             out,
             " _rom_mtrr_base = {:#x}; _rom_mtrr_mask = {:#x};",
@@ -904,7 +911,7 @@ pub fn x86_entry_page_tables(car: bool) -> &'static str {
 fn write_no_car_symbols(out: &mut String) {
     writeln!(out).unwrap();
     writeln!(out, "    /* x86 CAR/postcar symbols */").unwrap();
-    writeln!(out, "    _has_car = 0;").unwrap();
+    writeln!(out, "    _car_entry = 0;").unwrap();
     writeln!(out, "    _car_base = 0;").unwrap();
     writeln!(out, "    _car_size = 0;").unwrap();
     writeln!(out, "    _ecar_stack = _stack_top;").unwrap();

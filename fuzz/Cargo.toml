@@ -19,6 +19,7 @@ fstart-core = { path = "../crates/core" }
 fstart-driver-amd = { path = "../crates/driver-amd", features = ["smbios"] }
 fstart-fdt = { path = "../crates/fdt" }
 fstart-ffs = { path = "../crates/ffs" }
+fstart-fsp = { path = "../crates/fsp" }
 fstart-image-build = { path = "../crates/image-build" }
 fstart-pci = { path = "../crates/pci" }
 zerocopy = "0.8"
@@ -61,6 +62,13 @@ bench = false
 [[bin]]
 name = "fdt_patch"
 path = "fuzz_targets/fdt_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fsp_image"
+path = "fuzz_targets/fsp_image.rs"
 test = false
 doc = false
 bench = false

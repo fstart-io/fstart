@@ -128,17 +128,19 @@ fn intel_packed_linker_retains_descriptors_and_rejects_growth() {
             )
             .unwrap();
         if matches!(role, IntelStage::Bootblock) {
-            // The arch crate's ROM-table routine, which the script selects.
-            input.add_symbol(object::write::Symbol {
-                name: b"_setup_rom_page_tables".to_vec(),
-                value: 0,
-                size: 0,
-                kind: object::SymbolKind::Text,
-                scope: object::SymbolScope::Linkage,
-                weak: false,
-                section: object::write::SymbolSection::Section(text),
-                flags: object::SymbolFlags::None,
-            });
+            // The arch crate's routines that the script selects.
+            for name in [&b"_setup_rom_page_tables"[..], b"_car_setup"] {
+                input.add_symbol(object::write::Symbol {
+                    name: name.to_vec(),
+                    value: 0,
+                    size: 0,
+                    kind: object::SymbolKind::Text,
+                    scope: object::SymbolScope::Linkage,
+                    weak: false,
+                    section: object::write::SymbolSection::Section(text),
+                    flags: object::SymbolFlags::None,
+                });
+            }
         }
         fs::write(&object_path, input.write().unwrap()).unwrap();
         let original = fstart_image_build::linker::resolved_intel(
@@ -345,6 +347,7 @@ fn intel_packed_linker_retains_descriptors_and_rejects_growth() {
 fn candidate() -> IntelReservations {
     let span = |base, size| Span { base, size };
     IntelReservations {
+        cache_as_ram: fstart_image_build::intel_plan::CacheAsRam::Native,
         flash: span(0xffc00000, 0x400000),
         firmware: span(0xffe80000, 0x180000),
         bootstrap_ram: span(0x100000, 0x3ff00000),

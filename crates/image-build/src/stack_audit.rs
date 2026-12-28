@@ -506,6 +506,19 @@ impl Machine {
             && insn.op1_register() == self.stack_pointer()
     }
 
+    /// Whether `insn` clears the upper half of the frame pointer in place, as
+    /// code does that comes back from 32-bit mode. Audited 64-bit stages
+    /// (bootblock, postcar, SMM) place their stacks below 4 GiB, so it still
+    /// points where it did.
+    fn zero_extends_frame_pointer(self, insn: &iced_x86::Instruction) -> bool {
+        self.is_64
+            && insn.mnemonic() == Mnemonic::Mov
+            && insn.op0_kind() == OpKind::Register
+            && insn.op1_kind() == OpKind::Register
+            && insn.op0_register() == Register::EBP
+            && insn.op1_register() == Register::EBP
+    }
+
     /// Whether `insn` and the `next` are the i386 PIC pair `call +0; pop reg`,
     /// which reads the program counter and calls nothing.
     fn is_pic_pair(
@@ -680,7 +693,9 @@ impl Walk<'_> {
                     depth,
                     frame_pointer: if self.machine.sets_frame_pointer(insn) {
                         Some(depth)
-                    } else if writes(insn, Register::RBP) {
+                    } else if writes(insn, Register::RBP)
+                        && !self.machine.zero_extends_frame_pointer(insn)
+                    {
                         None
                     } else {
                         joined.frame_pointer
@@ -1599,6 +1614,12 @@ mod tests {
                 120,
                 "pushq %rbp; movq %rsp, %rbp; leaq -128(%rbp), %rsp; call leaf; leave; ret",
             ),
+            // Back from 32-bit mode the frame pointer is zero-extended first.
+            (
+                16,
+                24,
+                "pushq %rbp; movq %rsp, %rbp; movl %ebp, %ebp; movq %rbp, %rsp; subq $32, %rsp; call leaf; leave; ret",
+            ),
         ] {
             // The return address and the leaf's 32 bytes come on top.
             assert_eq!(audit_body(frame, body), Ok(frame + pushed + 40), "{body}");
@@ -1638,6 +1659,10 @@ mod tests {
             (
                 "no frame pointer",
                 "pushq %rbp; movq %rsp, %rbp; pushq $1; popq %rbp; leaq -16(%rbp), %rsp; call leaf; ret",
+            ),
+            (
+                "no frame pointer",
+                "pushq %rbp; movq %rsp, %rbp; movl %eax, %ebp; movq %rbp, %rsp; call leaf; ret",
             ),
             (
                 "no frame pointer",

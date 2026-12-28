@@ -1,0 +1,16 @@
+[package]
+name = "fstart-fsp"
+description = "Intel Firmware Support Package images, results and API calls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+zerocopy = { workspace = true }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+fstart-arch = { workspace = true, features = ["x86_64"] }
+
+[lints]
+workspace = true

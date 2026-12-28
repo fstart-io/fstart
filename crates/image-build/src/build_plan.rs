@@ -219,11 +219,45 @@ pub struct FfsAssembly {
     /// Standalone `FSMM` handler image packaged into FFS as `smm.bin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smm: Option<SmmFfsImage>,
+    /// Vendor silicon initialization placed at its linked addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fsp: Option<FspImage>,
     pub full_flash_image: bool,
     pub boot_image_format: BootImageFormat,
     pub boot_hart_id: u32,
     pub build: fstart_core::BoardBuildPolicy,
 }
+/// What identifies one FSP component build ([`fstart_fsp::Identity`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FspComponent {
+    pub image_id: [u8; 8],
+    pub image_revision: u32,
+    pub extended_image_revision: u16,
+}
+
+/// An FSP component placed at a linked address in the flash image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedFspComponent {
+    #[serde(flatten)]
+    pub build: FspComponent,
+    pub base: u64,
+}
+
+/// A combined Intel FSP image. FSP-T is only packed if it is used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FspImage {
+    /// Its path, in the blob directory ([`crate::files::BLOBS_DIR`]).
+    pub path: String,
+    /// FSP-T and where the bootblock was linked to find it, if that sets up
+    /// cache-as-RAM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_ram: Option<PlacedFspComponent>,
+    /// FSP-M and where the bootblock looks for it.
+    pub memory: PlacedFspComponent,
+    /// FSP-S.
+    pub silicon: FspComponent,
+}
+
 /// A standalone `FSMM` image produced by an SMM compilation unit and packed
 /// into the FFS as `smm.bin`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1122,6 +1156,7 @@ mod tests {
                     stage_compression: None,
                     file_alignments: vec![],
                     smm: None,
+                    fsp: None,
                     full_flash_image: false,
                     boot_image_format: BootImageFormat::None,
                     boot_hart_id: 0,
@@ -1380,6 +1415,7 @@ mod tests {
             stage_compression: None,
             file_alignments: vec![],
             smm: None,
+            fsp: None,
             full_flash_image: false,
             boot_image_format: BootImageFormat::None,
             boot_hart_id: 0,
