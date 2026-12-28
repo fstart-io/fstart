@@ -4,6 +4,8 @@
 //! then loads BL33 from a signed FIP, leaves a HOB list that describes the
 //! machine at [`HOB`], arms the watchdog and enters BL33 at EL2.
 
+#[cfg(feature = "acpi")]
+pub mod acpi;
 pub mod hob;
 pub mod memory;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
@@ -14,6 +16,8 @@ mod smpro;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
 mod stage;
 pub mod topology;
+#[cfg(all(feature = "payload-uefi", target_arch = "aarch64"))]
+mod uefi;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
 mod watchdog;
 
@@ -45,4 +49,5 @@ pub trait Ac01Board {
 pub mod messages {
     pub const ENTERED: &str = "BL33 entered at EL2";
     pub const HANDOFF_VALID: &str = "TF-A hand-off valid";
+    pub const HALT: &str = "halting, this build has no payload";
 }

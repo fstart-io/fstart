@@ -6,14 +6,13 @@ use super::{
     messages,
     pcie::{self, RootComplex},
     topology::Topology,
-    watchdog,
 };
 use aarch64_cpu::registers::{MPIDR_EL1, Readable};
 use core::sync::atomic::{AtomicBool, Ordering};
 use fstart_arch::aarch64::{GenericTimer, halt, mmu::PageTable};
 use fstart_driver_uart::pl011::Pl011;
 use fstart_log::Hex;
-use fstart_stage::{fail, step};
+use fstart_stage::step;
 
 core::arch::global_asm!(
     include_str!("entry.S"),
@@ -82,6 +81,12 @@ pub fn run<B: Ac01Board>() -> ! {
         "ac01: {} PCIe devices",
         pcie.as_ref().map_or(0, |pcie| pcie.ecam.device_count())
     );
-    watchdog::stop();
-    fail("no payload")
+    #[cfg(feature = "payload-uefi")]
+    super::uefi::boot::<B>(&handoff, &topology, pcie, &console);
+    #[cfg(not(feature = "payload-uefi"))]
+    {
+        super::watchdog::stop();
+        fstart_log::info!("ac01: {}", messages::HALT);
+        halt()
+    }
 }

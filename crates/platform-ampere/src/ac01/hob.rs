@@ -242,6 +242,29 @@ impl Handoff {
     }
 }
 
+/// A 32-core machine with 32 GiB in two banks and every root complex on, for
+/// the ACPICA check of the tables.
+#[cfg(feature = "host")]
+pub(crate) fn example() -> Handoff {
+    let bank = |base, size| DramRegion {
+        base,
+        size,
+        node: 0,
+        nonvolatile: false,
+    };
+    Handoff {
+        dram: Vec::from_iter([
+            bank(SECURE_DRAM_BASE, 0x8000_0000),
+            bank(0x800_0000_0000, 0x7_8000_0000),
+        ]),
+        cluster_enable: [0xffff, 0, 0, 0],
+        rc_disable_mask: 0,
+        ahbc_id: AhbcId(0x2_2100),
+        scu_product_id: ScuProductId(AC01_PRODUCT_ID),
+        subnuma_mode: SubNumaMode::Monolithic,
+    }
+}
+
 fn platform_info(bytes: &[u8]) -> Result<&[u8], Error> {
     let mut rest = bytes;
     let mut platform = None;

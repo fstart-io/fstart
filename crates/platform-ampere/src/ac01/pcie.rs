@@ -13,6 +13,8 @@ pub mod lanes;
 mod phy;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
 mod port;
+#[cfg(all(feature = "payload-uefi", target_arch = "aarch64"))]
+pub mod smmu;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
 mod train;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
