@@ -20,7 +20,6 @@ pub(crate) mod flow;
 #[cfg(feature = "host")]
 pub mod host;
 pub mod layout;
-pub mod memory;
 pub mod silicon;
 pub mod smbios;
 pub mod smm;

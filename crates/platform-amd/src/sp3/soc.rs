@@ -45,6 +45,7 @@ use crate::sp3::silicon::{self, Generation, Identity, NumaPlan};
 use fstart_arch::x86::cpu::msr::NativeMsr;
 use fstart_arch::x86::mp::MpHandle;
 use fstart_core::description::PciRootInfo;
+use fstart_core::services::memory_detect::E820Kind;
 use fstart_driver_amd::df::Version;
 use fstart_driver_amd::df::topology::MAX_ROOT_BRIDGES;
 use fstart_driver_amd::dxio::lanes::Engine;
@@ -59,6 +60,7 @@ use super::flow::{self as parts, step};
 use super::layout;
 use crate::flow::{Ctx, Early, Mapped, Reserved, Silicon as Up, Stage, Tables};
 use crate::layout::Region;
+use crate::memory::Reservation;
 
 /// The board's DXIO engines, what the SP3 SoCs train.
 pub type Engines = heapless::Vec<Engine<'static>, MAX_ENGINES>;
@@ -161,7 +163,6 @@ pub struct Flow {
     /// The flash half the PSP booted, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
     booted: crate::media::Booted,
-    tseg: Region,
 }
 
 /// CPUID → revision: the generation picks the silicon steps. An unknown
@@ -358,71 +359,44 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
         ffs,
         slot_root,
     } = parts::flash(&hw.fch, generation, hw.timer);
-    let (apob, apob_span) = parts::read_apob(&booted, generation);
-    let nvram = Some(&booted.rom[layout::NVRAM.offset as usize..layout::NVRAM.end() as usize]);
-    // The console level first, then the policy overrides, before the
-    // first step that reads the policy after the FCH reset tasks (the
-    // DF plan).
-    let mut options = fstart_options::Report::new();
-    let mut level = fstart_log::max_level();
-    crate::options::resolve(
-        nvram,
-        &fstart_log::option::KNOBS,
-        &mut level,
-        &mut options,
-        |_| Ok(()),
-    );
-    // SAFETY: BSP only, before MP.
-    unsafe { fstart_log::set_max_level(level) };
-    crate::options::resolve(
-        nvram,
-        config.options,
-        &mut config.policy,
-        &mut options,
-        |_| Ok(()),
-    );
-
-    step(0x15, "memory map");
-    let (tom, tom2) = fstart_driver_amd::ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM")?;
-    let tops = crate::memory::TopOfMemory { tom, tom2 };
-    let regions = parts::memory_regions(&apob, generation);
-    let tseg = crate::memory::place_tseg(
-        &regions,
-        tops.tom,
-        super::smm::TSEG_SIZE,
-        &[layout::LAYOUT.early, apob_span],
-    )
-    .ok_or("TSEG placement")?;
-    let reservations = super::memory::reservations(generation, apob_span, Some(tseg));
-    let e820 = crate::memory::build("sp3", &regions, tops, &reservations).map_err(|_| "e820")?;
-    parts::cache_ram(&regions);
-
-    if board.discrete_tpm {
-        step(0x16, "TPM");
-        crate::tpm::start(booted.reset_image(), true)?;
-        if let Some(root) = slot_root {
-            crate::tpm::measure_slot(ffs.base, &root);
-        }
-    }
-
-    step(0x48, "boot media");
-    crate::media::mount(e820.entries(), &layout::LAYOUT, ffs).map_err(|error| error.step())?;
-
-    Ok(Mapped {
-        top_mem: tops.tom,
-        top_mem2: tops.tom2,
-        apob: Some(apob),
-        tseg: tseg.base,
-        e820,
-        ffs: ffs.base..ffs.end(),
-        nvram,
-        options,
-        flow: Flow {
+    let (apob, span) = parts::read_apob(&booted, generation);
+    let kind = match generation {
+        // AGESA has it as boot-services data, but the firmware may still read
+        // it after the payload starts.
+        Generation::Naples => E820Kind::Reserved,
+        Generation::Rome | Generation::Milan => E820Kind::Nvs,
+    };
+    let mut mapped = crate::server::map(
+        crate::server::Machine {
+            layout: &layout::LAYOUT,
+            regions: &parts::memory_regions(&apob, generation),
+            apob,
+            apob_at: Reservation { span, kind },
+            booted,
+            ffs,
+            slot_root,
+            nvram: Some(Region::new(
+                layout::ROM2.base + u64::from(layout::NVRAM.offset),
+                layout::NVRAM.size.into(),
+            )),
+        },
+        board,
+        msr,
+        Flow {
             #[cfg(feature = "payload-uefi")]
             booted,
-            tseg,
         },
-    })
+    )?;
+    // The policy overrides, before the first step that reads the policy after
+    // the FCH reset tasks (the DF plan).
+    crate::options::resolve(
+        mapped.nvram,
+        config.options,
+        &mut config.policy,
+        &mut mapped.options,
+        |_| Ok(()),
+    );
+    Ok(mapped)
 }
 
 /// EINJ's scratch pages, selected with the live routing map.
@@ -451,7 +425,7 @@ pub(crate) fn install_smm<F>(
     board: &crate::board::Facts,
     state: &mut State<F>,
     mp: &MpHandle,
-    flow: &Flow,
+    tseg: u64,
     (usb_buses, usb_bus_count): ([u8; 8], u8),
 ) -> Result<(), &'static str> {
     let einj = state.einj.unwrap_or_default();
@@ -484,11 +458,11 @@ pub(crate) fn install_smm<F>(
         let cpu = unsafe { NativeMsr::new() };
         if cpu.reg(HWCR).is_set(Hwcr::SMM_LOCK) {
             let locked_base = cpu.reg(SMM_ADDR).get();
-            if locked_base != flow.tseg.base {
+            if locked_base != tseg {
                 fstart_log::error!(
                     "sp3: SMM already locked at {:#x}, expected {:#x}",
                     locked_base,
-                    flow.tseg.base
+                    tseg
                 );
                 return Err("SMM base mismatch");
             }
@@ -503,7 +477,7 @@ pub(crate) fn install_smm<F>(
             return Ok(());
         }
     }
-    crate::tseg::install("sp3", mp, &smi, flow.tseg.base, flow.tseg.size as u32)?;
+    crate::tseg::install("sp3", mp, &smi, tseg, super::smm::TSEG_SIZE as u32)?;
     fstart_driver_amd::fch::smi::route_psp(soc.fch.acpi());
     // The PSP's DF lock and BootDone need the SMM info: without it the DF
     // lock breaks DMA, and the payload must not get an unlocked DF.
@@ -785,13 +759,13 @@ macro_rules! flow_soc {
                 ctx: &crate::flow::Ctx<'_, Self>,
                 state: &mut crate::sp3::soc::State<$silicon>,
                 mp: &fstart_arch::x86::mp::MpHandle,
-                flow: &crate::sp3::soc::Flow,
+                _: &crate::sp3::soc::Flow,
             ) -> Result<(), &'static str> {
                 let usb = (
                     <Self as crate::sp3::soc::Steps>::usb_buses(&state.soc, &state.si)?,
                     <Self as crate::sp3::soc::Steps>::usb_bus_count(&state.soc),
                 );
-                crate::sp3::soc::install_smm(ctx.board, state, mp, flow, usb)
+                crate::sp3::soc::install_smm(ctx.board, state, mp, ctx.memory.tseg, usb)
             }
 
             fn tables(

@@ -59,6 +59,9 @@ pub mod picasso;
 pub(crate) mod restore;
 pub mod rome;
 pub mod rs;
+/// The memory map and boot media of the server SoCs.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) mod server;
 pub mod siena;
 /// The silicon steps' context, for the SoCs on the DF planner.
 pub mod silicon;

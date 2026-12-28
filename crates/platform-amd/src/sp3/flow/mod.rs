@@ -4,12 +4,10 @@
 
 extern crate alloc;
 
-use crate::silicon::hw::{PrimaryFch, msr, post};
+use crate::silicon::hw::{PrimaryFch, post};
 use crate::sp3::silicon::{self, Generation};
 use fstart_amdfw_format::anchor::FlashAnchor;
 use fstart_amdfw_format::directory::bios;
-use fstart_arch::x86::cpu::amd::msr::SYSCFG;
-use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_core::services::memory_detect::E820State;
 use fstart_driver_amd::apob::sysmap;
 use fstart_driver_amd::apob::{self, Apob};
@@ -18,7 +16,6 @@ use tock_registers::interfaces::Readable;
 
 use crate::layout::Region;
 use crate::media::Booted;
-use crate::memory;
 use crate::sp3::layout;
 
 pub(crate) mod handoff;
@@ -151,7 +148,7 @@ pub(crate) fn flash(
 }
 
 /// The APOB from BIOS directory entry 0x61 (PSP_APOB §3.5); logs the ABL
-/// event log and the APCB recovery flag.
+/// event log.
 pub(crate) fn read_apob(booted: &Booted, generation: Generation) -> (Apob<'static>, Region) {
     let address = booted
         .find(bios::APOB)
@@ -173,12 +170,6 @@ pub(crate) fn read_apob(booted: &Booted, generation: Generation) -> (Apob<'stati
             e.data_b
         );
     }
-    if apob::mem::apcb_boot_info(&apob)
-        .and_then(|i| i.recovery())
-        .unwrap_or(false)
-    {
-        fstart_log::warn!("apob: APCB recovery boot");
-    }
     let span = Region::new(address, apob.reserved_size());
     (apob, span)
 }
@@ -189,25 +180,6 @@ pub(crate) fn memory_regions(
 ) -> heapless::Vec<sysmap::Region, { sysmap::MAX_REGIONS }> {
     let map = sysmap::system_memory_map(apob).or_halt("APOB memory map");
     sysmap::memory_map(generation.silicon().into(), map.top, map.holes()).or_halt("memory map")
-}
-
-/// MTRRs: RAM below 4 GiB write-back by variable MTRRs; above 4 GiB
-/// through SYSCFG.Tom2ForceMemTypeWB (the AMD way: the variable MTRRs
-/// cannot cover TiBs of DRAM). The reset image's 16 MiB window is RAM too.
-pub(crate) fn cache_ram(regions: &[sysmap::Region]) {
-    use fstart_arch::x86::cpu::amd::msr::Syscfg;
-    use tock_registers::interfaces::ReadWriteable;
-    let low = regions
-        .iter()
-        .filter(|r| r.kind.is_ram() && r.base < memory::FOUR_GIB)
-        .map(|r| (r.base, r.end().min(memory::FOUR_GIB) - r.base));
-    fstart_arch::x86::mtrr::set_ram_wb_ranges_from(low).or_halt("MTRR ranges");
-    // SAFETY: BSP only, before any AP runs.
-    unsafe { fstart_arch::x86::mtrr::setup_ram_wb() }.or_halt("MTRRs");
-    // SAFETY: BSP only, caching enabled; SYSCFG.MtrrFixDramModEn is clear
-    // (amd_psp_reset.S), so the fixed MTRRs' DRAM routing is hidden again after.
-    unsafe { fstart_arch::x86::cpu::amd::mtrr::route_fixed_wb_to_dram(&msr()) };
-    msr().reg(SYSCFG).modify(Syscfg::TOM2_WB::SET);
 }
 
 /// Select scratch pages using the live routing map, and name those the

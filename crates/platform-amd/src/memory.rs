@@ -74,6 +74,16 @@ impl Reservation {
     }
 }
 
+/// What a server SoC keeps: page zero with the x86 low scratch (the AP
+/// trampoline, the S3 and postcar stash), the EBDA with the legacy VGA, option
+/// ROM and BIOS area, the APOB, the firmware's DRAM `early` and `tseg`.
+pub fn reservations(early: Region, apob: Reservation, tseg: Region) -> [Reservation; 5] {
+    let [low, legacy] = [(0, 0xf000), (0x9_f000, 0x6_1000)]
+        .map(|(base, size)| Reservation::reserved(Region::new(base, size)));
+    let [early, tseg] = [early, tseg].map(Reservation::reserved);
+    [low, legacy, apob, early, tseg]
+}
+
 /// The highest `size`-aligned window of `size` bytes inside one RAM region
 /// below `tom` (and 4 GiB) that overlaps none of `avoid`: TSEG.
 pub fn place_tseg(
@@ -123,6 +133,29 @@ pub fn build(
     }
     fstart_log::info!("{}: {} MiB RAM", name, ram >> 20);
     Ok(map)
+}
+
+/// MTRRs: RAM below 4 GiB write-back by variable MTRRs; above 4 GiB
+/// through SYSCFG.Tom2ForceMemTypeWB (the AMD way: the variable MTRRs
+/// cannot cover TiBs of DRAM). The reset image's 16 MiB window is RAM too.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub(crate) fn cache_ram(regions: &[sysmap::Region]) -> Result<(), &'static str> {
+    use fstart_arch::x86::cpu::amd::msr::{SYSCFG, Syscfg};
+    use fstart_arch::x86::cpu::msr::MsrAccess;
+    use tock_registers::interfaces::ReadWriteable;
+    let msr = crate::silicon::hw::msr();
+    let low = regions
+        .iter()
+        .filter(|r| r.kind.is_ram() && r.base < FOUR_GIB)
+        .map(|r| (r.base, r.end().min(FOUR_GIB) - r.base));
+    fstart_arch::x86::mtrr::set_ram_wb_ranges_from(low).map_err(|_| "MTRR ranges")?;
+    // SAFETY: BSP only, before any AP runs.
+    unsafe { fstart_arch::x86::mtrr::setup_ram_wb() }.map_err(|_| "MTRRs")?;
+    // SAFETY: BSP only, caching enabled; SYSCFG.MtrrFixDramModEn is clear
+    // (amd_psp_reset.S), so the fixed MTRRs' DRAM routing is hidden again after.
+    unsafe { fstart_arch::x86::cpu::amd::mtrr::route_fixed_wb_to_dram(&msr) };
+    msr.reg(SYSCFG).modify(Syscfg::TOM2_WB::SET);
+    Ok(())
 }
 
 /// What covers an address: higher wins.
@@ -301,11 +334,11 @@ mod tests {
             tom2: Some(1536 * GIB),
         };
         let tseg = Region::new(0x7c00_0000, 0x400_0000);
-        let res = crate::sp3::memory::reservations(
-            Generation::Rome,
-            Region::new(0x3000_0000, 0x1_2345),
-            Some(tseg),
-        );
+        let apob = Reservation {
+            span: Region::new(0x3000_0000, 0x1_3000),
+            kind: E820Kind::Nvs,
+        };
+        let res = reservations(crate::sp3::layout::LAYOUT.early, apob, tseg);
         let mut out = [E820Entry::zeroed(); 32];
         let n = e820(&regions, limits, &res, &mut out).unwrap();
         let ram = E820Kind::Ram as u32;
@@ -315,8 +348,8 @@ mod tests {
             entries(&out[..n]),
             [
                 (0, 0xf000, rsv),
-                (0xf000, 0xa_0000 - 0xf000, ram),
-                (0xa_0000, 0x6_0000, rsv),
+                (0xf000, 0x9_f000 - 0xf000, ram),
+                (0x9_f000, 0x6_1000, rsv),
                 (0x10_0000, 0x3000_0000 - 0x10_0000, ram),
                 (0x3000_0000, 0x1_3000, nvs),
                 (0x3001_3000, 0x7500_0000 - 0x3001_3000, ram),

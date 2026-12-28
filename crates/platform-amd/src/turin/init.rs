@@ -35,8 +35,8 @@ use fstart_arch::x86::{
 };
 use fstart_core::description::PciRootInfo;
 use fstart_driver_amd::{
-    apob::{self, Apob, brh as apob_brh},
-    ccx::{self, brh as cpu, microcode, mp::Fam17hCpu, tsc::Tsc},
+    apob::{Apob, brh as apob_brh},
+    ccx::{brh as cpu, microcode, mp::Fam17hCpu, tsc::Tsc},
     df::{self, plan, v4},
     fch::{self, FchHw, Native, acpimmio, lpc, songshan},
     nbio::{brh, iohc, iommu},
@@ -875,12 +875,10 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         msr: &NativeMsr,
         _: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
-        use crate::memory::{self, Reservation, TopOfMemory};
         // Turin's reset image and APOB come from a paired SP5 flash when the
         // board has one, otherwise from the standalone lower-16 MiB layout.
         let half = board.sp5_half(SocId::Turin).unwrap_or(super::SINGLE_HALF);
         let (layout, apob_region) = (half.layout, half.apob);
-        let (tom, tom2) = ccx::msr::memory_limits(msr).map_err(|_| "Brh TOP_MEM")?;
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
         // the memory map keeps it reserved.
         let apob = unsafe {
@@ -903,48 +901,21 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
         }) {
             return Err("Brh ECAM overlaps RAM");
         }
-        let tseg = memory::place_tseg(
-            &regions,
-            tom,
-            u64::from(TSEG_SIZE),
-            &[layout.early, apob_region],
+        crate::server::map(
+            crate::server::Machine {
+                layout: &layout,
+                apob,
+                apob_at: crate::memory::Reservation::reserved(apob_region),
+                regions: &regions,
+                booted: media(&half),
+                ffs: layout.ffs.ok_or("Brh FFS window")?,
+                slot_root: None,
+                nvram: None,
+            },
+            board,
+            msr,
+            (),
         )
-        .ok_or("Brh TSEG placement")?;
-        let reservations = [
-            Region::new(0, 0x1000),
-            Region::new(x86::mp::AP_BOOTSTRAP_ADDRESS, 0x1000),
-            Region::new(0x9_f000, 0x6_1000),
-            apob_region,
-            layout.early,
-            tseg,
-        ]
-        .map(Reservation::reserved);
-        let e820 = memory::build(V::NAME, &regions, TopOfMemory { tom, tom2 }, &reservations)
-            .map_err(|_| "Brh e820")?;
-        crate::sp3::flow::cache_ram(&regions);
-        if board.discrete_tpm {
-            crate::tpm::start(media(&half).reset_image(), true)?;
-        }
-        let ffs = layout.ffs.ok_or("Brh FFS window")?;
-        x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &layout, ffs).map_err(|e| e.step())?;
-        if apob::mem::apcb_boot_info(&apob)
-            .and_then(|i| i.recovery())
-            .unwrap_or(false)
-        {
-            fstart_log::warn!("apob: APCB recovery boot");
-        }
-        Ok(Mapped {
-            top_mem: tom,
-            top_mem2: tom2,
-            apob: Some(apob),
-            tseg: tseg.base,
-            e820,
-            ffs: ffs.base..ffs.end(),
-            nvram: None,
-            options: fstart_options::Report::new(),
-            flow: (),
-        })
     }
 
     fn install_smm(
