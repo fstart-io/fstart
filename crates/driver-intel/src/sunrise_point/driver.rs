@@ -493,7 +493,10 @@ impl IntelSunrisePoint {
             }
             let lost = unsafe { self.pmc.register::<u32, pmc::GenPmconB::Register>(0xa4) }
                 .is_set(pmc::GenPmconB::RTC_BATTERY_DEAD);
-            rtc::init_clock("sunrise-point", lost);
+            // Not on resume: the OS owns the clock and its alarm.
+            if !self.resume {
+                rtc::init_clock("sunrise-point", lost);
+            }
             {
                 let excluded = self.auxiliary.as_ref().ok_or(Error::Phase)?.excluded();
                 self.acpi = Some(acpi::Snapshot::capture(
