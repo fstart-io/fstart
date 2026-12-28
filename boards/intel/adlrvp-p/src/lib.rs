@@ -69,9 +69,12 @@ static NORTHBRIDGE: alderlake::Config = alderlake::Config {
     rcomp_target: [50, 30, 30, 30, 27],
     dimms: [[Some(0x50), Some(0x51)], [Some(0x52), Some(0x53)]],
     user_bd: alderlake::UserBd::Mobile,
-    tseg_size: 0x80_0000,
+    tseg_size: alderlake::TsegSize::Mb8,
     dq_pins_interleaved: false,
     internal_gfx: false,
+    vtd: false,
+    sa_gv: false,
+    uart_debug: true,
 };
 
 static SOUTHBRIDGE: alderlake_pch::Config = alderlake_pch::Config {

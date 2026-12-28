@@ -69,10 +69,14 @@ static NORTHBRIDGE: alderlake::Config = alderlake::Config {
     rcomp_target: [0; 5],
     // 7-bit SMBus addresses for DDR5 SPD5118 hubs ([mc][dimm]).
     dimms: [[Some(0x50), Some(0x51)], [Some(0x52), Some(0x53)]],
+    // riddler (RPL-S DDR5 SODIMM S17) is verified booting with Mobile MRC topology.
     user_bd: alderlake::UserBd::Mobile,
-    tseg_size: 0x80_0000,
+    tseg_size: alderlake::TsegSize::Mb8,
     dq_pins_interleaved: true,
     internal_gfx: false,
+    vtd: false,
+    sa_gv: false,
+    uart_debug: true,
 };
 
 static SOUTHBRIDGE: alderlake_pch::Config = alderlake_pch::Config {

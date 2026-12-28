@@ -1,7 +1,7 @@
 # Intel ADL-P RVP (DDR5)
 
-Early FSP bring-up (Phase 1: native enhanced NEM CAR, FSP-M, postcar, halt
-ramstage; no FSP-T) targeting lab board `00024`
+Full FSP bring-up (native enhanced NEM CAR, FSP-M, postcar, early MP/SMM,
+FSP-S, ACPI/SMBIOS, halt payload; no FSP-T) targeting lab board `00024`
 (`bentley.dut.lab.bs.9e.network:10000`, `ADL_P_DDR5_1`).
 **Unverified on hardware**: host UART0 was silent on both fstart and stock
 coreboot (no physical check possible).

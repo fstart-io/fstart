@@ -15,7 +15,7 @@ use crate::{
     BootPath, IntelNorthbridgeDriver, generic::spd::read_spd5118, southbridge::smbus::I801SmBus,
 };
 use fstart_core::{
-    mmio::MmioWindow,
+    mmio::{BarReg, MmioWindow},
     services::{
         ServiceError,
         memory_detect::{E820Entry, E820Kind, MemoryDetector},
@@ -33,13 +33,14 @@ use fstart_pci::{
     ecam::{self, EcamDevice},
 };
 use tock_registers::{
-    interfaces::{ReadWriteable, Readable},
+    interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
 };
 use upd::fspm::{
-    FspmUpd, FspmUpdGpioOverride, FspmUpdMemorySpdDataLen, FspmUpdPcdIsaSerialUartBase,
-    FspmUpdPcdSerialDebugBaudRate, FspmUpdSaGv, FspmUpdSerialIoUartDebugControllerNumber,
-    FspmUpdSerialIoUartDebugMode, FspmUpdTsegSize, FspmUpdUserBd, FspmUpdVtdDisable,
+    FspmUpd, FspmUpdGpioOverride, FspmUpdMemorySpdDataLen, FspmUpdPcdDebugInterfaceFlags,
+    FspmUpdPcdIsaSerialUartBase, FspmUpdPcdSerialDebugBaudRate, FspmUpdSaGv,
+    FspmUpdSerialIoUartDebugControllerNumber, FspmUpdSerialIoUartDebugMode, FspmUpdTsegSize,
+    FspmUpdUserBd, FspmUpdVtdDisable,
 };
 use upd::fsps::{FspsUpd, FspsUpdEndOfPostMessage, FspsUpdSkipMpInit};
 
@@ -72,22 +73,58 @@ const EDRAMBAR_BASE: u64 = 0xfed8_0000;
 
 const SA_EPBAR: u16 = 0x40;
 const SA_MCHBAR: u16 = 0x48;
-const SA_PCIEXBAR: u16 = 0x60;
+const SA_PCIEXBAR: u8 = 0x60;
 const SA_DMIBAR: u16 = 0x68;
 const SA_PAM0: u16 = 0x80;
-const SA_PAM_LOCK: u8 = 1 << 0;
 const SA_BGSM: u16 = 0xb4;
 const SA_TSEGMB: u16 = 0xb8;
 const SA_TOLUD: u16 = 0xbc;
 
 const MCHBAR_EDRAMBAR: u32 = 0x5408;
 const MCHBAR_REGBAR: u32 = 0x5420;
+const MCHBAR_BIOS_RESET_CPL: BarReg<u8, BiosResetCpl::Register> = BarReg::new(0x5da8);
 
 /// PCIe ECAM window on Alder Lake-P / Raptor Lake-S (256 MiB at 0xc000_0000).
 pub const ECAM_BASE: u32 = 0xc000_0000;
 pub const ECAM_SIZE: u32 = 0x1000_0000;
 
+register_bitfields![u8,
+    /// System Agent PAM0, 00:00.0, offset 0x80 (8-bit).
+    Pam0 [
+        LOCK OFFSET(0) NUMBITS(1) [],
+        HI_ENABLE OFFSET(4) NUMBITS(2) [
+            Disabled = 0,
+            ReadOnly = 1,
+            WriteOnly = 2,
+            ReadWrite = 3,
+        ],
+    ],
+    /// System Agent PAM1..=PAM6, 00:00.0, offsets 0x81..=0x86 (8-bit).
+    Pam [
+        LO_ENABLE OFFSET(0) NUMBITS(2) [
+            Disabled = 0,
+            ReadOnly = 1,
+            WriteOnly = 2,
+            ReadWrite = 3,
+        ],
+        HI_ENABLE OFFSET(4) NUMBITS(2) [
+            Disabled = 0,
+            ReadOnly = 1,
+            WriteOnly = 2,
+            ReadWrite = 3,
+        ],
+    ],
+    /// MCHBAR `BIOS_RESET_CPL`, MCHBAR + 0x5da8 (8-bit).
+    BiosResetCpl [
+        RST_CPL0 OFFSET(0) NUMBITS(1) [],
+        RST_CPL1 OFFSET(1) NUMBITS(1) [],
+    ],
+];
 register_bitfields![u32,
+    /// Low dword of a System Agent BAR (MCHBAR/DMIBAR/EPBAR/REGBAR/EDRAMBAR, 32-bit).
+    SaBarLow [
+        ENABLE OFFSET(0) NUMBITS(1) [],
+    ],
     /// System Agent PCIEXBAR, 00:00.0, offset 0x60 (32-bit low half).
     PciexBar [
         ENABLE OFFSET(0) NUMBITS(1) [],
@@ -133,6 +170,25 @@ impl UserBd {
     }
 }
 
+/// Requested TSEG size passed to FSP-M (`FspmConfig.TsegSize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TsegSize {
+    Mb4,
+    Mb8,
+    Mb16,
+}
+
+impl TsegSize {
+    #[must_use]
+    pub const fn bytes(self) -> u32 {
+        match self {
+            Self::Mb4 => FspmUpdTsegSize::MB4.0,
+            Self::Mb8 => 0x80_0000,
+            Self::Mb16 => FspmUpdTsegSize::MB16.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     /// External Rcomp pull-down resistor value in ohms (0 lets FSP use default).
@@ -143,12 +199,18 @@ pub struct Config {
     pub dimms: [[Option<u8>; 2]; 2],
     /// Board topology hint for MRC (`FspmConfig.UserBd`).
     pub user_bd: UserBd,
-    /// Requested TSEG size in bytes.
-    pub tseg_size: u32,
+    /// Requested TSEG size.
+    pub tseg_size: TsegSize,
     /// Whether the board interleaves DDR DQ pins across bytes.
     pub dq_pins_interleaved: bool,
-    /// Enable integrated graphics during FSP-M.
+    /// Enable integrated graphics during FSP-M (guarded by a 00:02.0 probe).
     pub internal_gfx: bool,
+    /// Enable Intel VT-d DMA remapping in FSP-M.
+    pub vtd: bool,
+    /// Enable System Agent Geyserville (SA-GV) in FSP-M.
+    pub sa_gv: bool,
+    /// Enable FSP-M serial debug output on legacy COM1 (`0x3f8`).
+    pub uart_debug: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,31 +325,42 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         bgsm.is_set(Bgsm::LOCK) && tseg.is_set(TsegMb::LOCK)
     }
 
-    /// Enable PAM0..=PAM6 shadow DRAM decode for 0xc0000..0x100000 (matching
-    /// coreboot `enable_pam_region()`).
+    /// Enable PAM0..=PAM6 shadow DRAM decode for 0xc0000..0x100000.
     fn enable_pam() {
         let sa = Self::sa();
-        sa.write8(SA_PAM0, 0x30);
+        // SAFETY: 00:00.0 PAM0..=PAM6 are 8-bit registers at 0x80..=0x86.
+        unsafe { sa.register::<u8, Pam0::Register>(SA_PAM0) }.write(Pam0::HI_ENABLE::ReadWrite);
         for offset in SA_PAM0 + 1..=SA_PAM0 + 6 {
-            sa.write8(offset, 0x33);
+            unsafe { sa.register::<u8, Pam::Register>(offset) }
+                .write(Pam::LO_ENABLE::ReadWrite + Pam::HI_ENABLE::ReadWrite);
         }
     }
 
     /// Lock PAM0 (`PAM_LOCK`, bit 0) before handoff.
     fn lock_pam() -> Result<(), ServiceError> {
         let sa = Self::sa();
-        let val = sa.read8(SA_PAM0);
-        if val == u8::MAX {
+        // SAFETY: 00:00.0 PAM0 is an 8-bit register at 0x80.
+        let pam0 = unsafe { sa.register::<u8, Pam0::Register>(SA_PAM0) };
+        if pam0.get() == u8::MAX {
             return Err(ServiceError::HardwareError);
         }
-        if val & SA_PAM_LOCK == 0 {
-            sa.write8(SA_PAM0, val | SA_PAM_LOCK);
+        if !pam0.is_set(Pam0::LOCK) {
+            pam0.modify(Pam0::LOCK::SET);
         }
-        if sa.read8(SA_PAM0) & SA_PAM_LOCK == 0 {
+        if !pam0.is_set(Pam0::LOCK) {
             fstart_log::error!("AlderLake: PAM0 lock did not latch");
             return Err(ServiceError::HardwareError);
         }
         Ok(())
+    }
+
+    /// Signal to the CPU that memory and power management are initialized
+    /// (`MCHBAR + 0x5da8` bits 0 and 1).
+    fn enable_bios_reset_cpl() {
+        // SAFETY: MCHBAR was mapped and enabled in `early_init`.
+        let mch = unsafe { MmioWindow::new(MCHBAR_BASE as usize, MCHBAR_SIZE) };
+        mch.reg(MCHBAR_BIOS_RESET_CPL)
+            .modify(BiosResetCpl::RST_CPL0::SET + BiosResetCpl::RST_CPL1::SET);
     }
 
     fn publish(&mut self, hobs: &HobList<'_>) -> Result<(), Error> {
@@ -416,8 +489,13 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             (SA_DMIBAR, DMIBAR_BASE),
             (SA_EPBAR, EPBAR_BASE),
         ] {
-            sa.write32(offset + 4, (base >> 32) as u32);
-            sa.write32(offset, (base as u32) | 1);
+            let [low, high] = [base as u32, (base >> 32) as u32];
+            // SAFETY: BSP owns System Agent BAR registers on 00:00.0.
+            unsafe {
+                sa.register::<u32, ()>(offset + 4).set(high);
+                sa.register::<u32, SaBarLow::Register>(offset)
+                    .set(low | SaBarLow::ENABLE::SET.value);
+            }
         }
         // SAFETY: MCHBAR (0xfedc_0000, 128 KiB) was just mapped and enabled above.
         let mch = unsafe { MmioWindow::new(MCHBAR_BASE as usize, MCHBAR_SIZE) };
@@ -425,8 +503,10 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             (MCHBAR_REGBAR, REGBAR_BASE),
             (MCHBAR_EDRAMBAR, EDRAMBAR_BASE),
         ] {
-            mch.write32(offset + 4, (base >> 32) as u32);
-            mch.write32(offset, (base as u32) | 1);
+            let [low, high] = [base as u32, (base >> 32) as u32];
+            mch.reg(BarReg::<u32, ()>::new(offset + 4)).set(high);
+            mch.reg(BarReg::<u32, SaBarLow::Register>::new(offset))
+                .set(low | SaBarLow::ENABLE::SET.value);
         }
     }
 
@@ -527,14 +607,22 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
         upd.disable_mc1_ch2 = true;
         upd.disable_mc1_ch3 = true;
 
-        upd.tseg_size = FspmUpdTsegSize(config.tseg_size);
+        upd.tseg_size = FspmUpdTsegSize(config.tseg_size.bytes());
         upd.user_bd = config.user_bd.to_upd();
         upd.dq_pins_interleaved = config.dq_pins_interleaved;
         upd.ect = true;
         upd.lp_ddr_dq_dqs_re_training = true;
-        upd.sa_gv = FspmUpdSaGv::DISABLED;
+        upd.sa_gv = if config.sa_gv {
+            FspmUpdSaGv::ENABLED
+        } else {
+            FspmUpdSaGv::DISABLED
+        };
         upd.rmt = false;
-        upd.vtd_disable = FspmUpdVtdDisable::DISABLE_TRUE_VT_D_DISABLED;
+        upd.vtd_disable = if config.vtd {
+            FspmUpdVtdDisable::ENABLE_FALSE_VT_D_ENABLED
+        } else {
+            FspmUpdVtdDisable::DISABLE_TRUE_VT_D_DISABLED
+        };
         upd.vtd_igd_enable = false;
         upd.vtd_ipu_enable = false;
         upd.vtd_iop_enable = false;
@@ -543,15 +631,24 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
             FspmUpdGpioOverride::LEVEL1_SKIPS_GPIO_CONFIGURATION_IN_PEI_FSPM_FSPT_PHASE;
         upd.skip_mbp_hob = false;
         upd.bios_guard = false;
-        upd.internal_gfx = config.internal_gfx;
+        let igd_present = config.internal_gfx && EcamDevice::new(0, 2, 0).vendor_id() != 0xffff;
+        if config.internal_gfx && !igd_present {
+            fstart_log::warn!("AlderLake: internal_gfx requested but 00:02.0 absent; disabling");
+        }
+        upd.internal_gfx = igd_present;
 
         upd.serial_io_uart_debug_mode = FspmUpdSerialIoUartDebugMode::SERIAL_IO_UART_SKIP_INIT;
         upd.serial_io_uart_debug_controller_number =
             FspmUpdSerialIoUartDebugControllerNumber::SERIAL_IO_UART0;
         upd.pcd_isa_serial_uart_base = FspmUpdPcdIsaSerialUartBase::VALUE0X3_F8;
         upd.pcd_serial_debug_baud_rate = FspmUpdPcdSerialDebugBaudRate::VALUE115200;
-        upd.pcd_serial_debug_level = 3;
-        upd.serial_debug_mrc_level = 3;
+        let debug_level = if config.uart_debug { 3 } else { 0 };
+        if !config.uart_debug {
+            upd.pcd_debug_interface_flags
+                .remove(FspmUpdPcdDebugInterfaceFlags::UART);
+        }
+        upd.pcd_serial_debug_level = debug_level;
+        upd.serial_debug_mrc_level = debug_level;
 
         // SAFETY: caller's contract; header and UPD identity checked above.
         let hobs = unsafe { api::memory_init(&fsp_m, &mut bytes) }?;
@@ -599,6 +696,7 @@ impl<const FSP_REVISION: u32> AlderLake<FSP_REVISION> {
 
         // SAFETY: caller's contract; header and UPD identity checked above.
         let silicon = unsafe { api::Silicon::init(&fsp_s, &mut bytes) }?;
+        Self::enable_bios_reset_cpl();
         self.silicon.set_initialized(silicon);
         Ok(())
     }
@@ -736,19 +834,25 @@ impl<const FSP_REVISION: u32> IntelNorthbridgeDriver for AlderLake<FSP_REVISION>
         // SAFETY: BSP owns System Agent PCIEXBAR (00:00.0 offsets 0x60/0x64)
         // through legacy CF8/CFC before ECAM consumers start.
         unsafe {
-            let low = fstart_pci::cf8::read32(0, 0, 0, SA_PCIEXBAR as u8);
-            let high = fstart_pci::cf8::read32(0, 0, 0, (SA_PCIEXBAR + 4) as u8);
+            let low = fstart_pci::cf8::read32(0, 0, 0, SA_PCIEXBAR);
+            let high = fstart_pci::cf8::read32(0, 0, 0, SA_PCIEXBAR + 4);
             if low != wanted || high != 0 {
-                fstart_pci::cf8::write32(0, 0, 0, (SA_PCIEXBAR + 4) as u8, 0);
-                fstart_pci::cf8::write32(0, 0, 0, SA_PCIEXBAR as u8, wanted);
-                if fstart_pci::cf8::read32(0, 0, 0, SA_PCIEXBAR as u8) != wanted
-                    || fstart_pci::cf8::read32(0, 0, 0, (SA_PCIEXBAR + 4) as u8) != 0
+                fstart_pci::cf8::write32(0, 0, 0, SA_PCIEXBAR + 4, 0);
+                fstart_pci::cf8::write32(0, 0, 0, SA_PCIEXBAR, wanted);
+                if fstart_pci::cf8::read32(0, 0, 0, SA_PCIEXBAR) != wanted
+                    || fstart_pci::cf8::read32(0, 0, 0, SA_PCIEXBAR + 4) != 0
                 {
                     return Err(ServiceError::HardwareError);
                 }
             }
         }
         ecam::init(ECAM_BASE as usize);
+        // Clear any stale TSEGMB left across warm reset before FSP-M runs.
+        // SAFETY: BSP owns System Agent 00:00.0 TSEGMB (offset 0xb8).
+        let tseg = unsafe { Self::sa().register::<u32, TsegMb::Register>(SA_TSEGMB) };
+        if !tseg.is_set(TsegMb::LOCK) {
+            tseg.set(0);
+        }
         Ok(())
     }
 

@@ -174,19 +174,20 @@ pub fn read_spd5118<B: SmBus + ?Sized>(
     smbus: &mut B,
     addr: u8,
 ) -> Result<Option<[u8; 512]>, ServiceError> {
-    const MR0: u8 = 0x00;
-    const MR1: u8 = 0x01;
-    const MR11: u8 = 0x0b;
+    const MR0_DEV_TYPE_MSB: u8 = 0x00;
+    const MR1_DEV_TYPE_LSB: u8 = 0x01;
+    const MR11_LEGACY_I2C_PAGE: u8 = 0x0b;
     const SPD5_HUB_MSB: u8 = 0x51;
     const SPD5_HUB_LSB: u8 = 0x18;
+    const SPD5_NVM_BASE: u8 = 0x80;
     const PAGE_SIZE: usize = 128;
 
-    let mr0 = match smbus.read_byte(addr, MR0) {
+    let mr0 = match smbus.read_byte(addr, MR0_DEV_TYPE_MSB) {
         Ok(value) => value,
         Err(ServiceError::NoDevice) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let mr1 = smbus.read_byte(addr, MR1)?;
+    let mr1 = smbus.read_byte(addr, MR1_DEV_TYPE_LSB)?;
     if mr0 != SPD5_HUB_MSB || mr1 != SPD5_HUB_LSB {
         fstart_log::error!(
             "spd5118 @{:#x}: unexpected hub ID {:02x}{:02x} (expected 5118)",
@@ -203,15 +204,15 @@ pub fn read_spd5118<B: SmBus + ?Sized>(
         for (index, byte) in out.iter_mut().enumerate() {
             let next_page = (index / PAGE_SIZE) as u8;
             if next_page != page {
-                smbus.write_byte(addr, MR11, next_page)?;
+                smbus.write_byte(addr, MR11_LEGACY_I2C_PAGE, next_page)?;
                 page = next_page;
             }
-            let reg = 0x80 | (index % PAGE_SIZE) as u8;
+            let reg = SPD5_NVM_BASE | (index % PAGE_SIZE) as u8;
             *byte = smbus.read_byte(addr, reg)?;
         }
         Ok(())
     })();
-    let restore = smbus.write_byte(addr, MR11, 0);
+    let restore = smbus.write_byte(addr, MR11_LEGACY_I2C_PAGE, 0);
     result?;
     restore?;
     Ok(Some(out))
