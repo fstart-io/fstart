@@ -360,7 +360,7 @@ fn bios_interrupt(number: u32, regs: &mut Registers) -> i32 {
         0x11 => regs.eax = 0,
         0x12 => regs.eax = 640,
         0x15 => {
-            if ax == 0x8600 {
+            if ax >> 8 == 0x86 {
                 ctx.timer
                     .delay_us(u64::from((regs.ecx & 0xffff) << 16 | (regs.edx & 0xffff)));
                 regs.flags &= !1;
