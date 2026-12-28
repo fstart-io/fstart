@@ -712,10 +712,23 @@ pub fn audit_x86_stack(
     let text = file
         .section_by_name(".text")
         .ok_or_else(|| "no .text section for stack audit".to_string())?;
-    let bytes = text
-        .data()
-        .map_err(|e| format!("failed to read .text: {e}"))?;
-    let functions = collect_text_functions(file, text.index(), Some(&spec.entry_symbol));
+    // A body calls into the prolog it is linked with.
+    let mut functions = Vec::new();
+    let mut code_sections = Vec::new();
+    for name in [".text", ".prolog.text"] {
+        let Some(section) = file.section_by_name(name) else {
+            continue;
+        };
+        let data = section
+            .data()
+            .map_err(|e| format!("failed to read code for stack audit: {e}"))?;
+        functions.extend(collect_text_functions(
+            file,
+            section.index(),
+            Some(&spec.entry_symbol),
+        ));
+        code_sections.push((section.address(), data));
+    }
     let func_by_addr: BTreeMap<u64, &TextFunction> =
         functions.iter().map(|f| (f.start, f)).collect();
     // Resolve `rust_begin_unwind` (`#[panic_handler]`) addresses directly from
@@ -751,12 +764,13 @@ pub fn audit_x86_stack(
         let func = *func_by_addr
             .get(&addr)
             .ok_or_else(|| format!("call target {addr:#x} has no STT_FUNC symbol"))?;
-        let code = func
-            .start
-            .checked_sub(text.address())
-            .zip(func.end.checked_sub(text.address()))
-            .and_then(|(start, end)| bytes.get(start as usize..end as usize))
-            .ok_or_else(|| format!("function {} lies outside .text", func.name))?;
+        let code = code_sections
+            .iter()
+            .find_map(|&(base, data)| {
+                let start = func.start.checked_sub(base)?;
+                data.get(start as usize..func.end.checked_sub(base)? as usize)
+            })
+            .ok_or_else(|| format!("function {} lies outside its section", func.name))?;
         let frame = match stack_sizes.get(&addr) {
             Some(&frame) => frame,
             None if is_zero_stack_leaf(machine.bitness(), code, func.start, func.end) => 0,
@@ -905,6 +919,50 @@ mod tests {
         let err = audit_x86_stack(&file, &tight).unwrap_err();
         assert!(err.contains("456B"), "{err}");
         assert!(err.contains("fstart_main (128B) -> leaf (256B)"), "{err}");
+    }
+
+    #[test]
+    fn calls_into_the_prolog_are_followed() {
+        let elf = |frame: u32| {
+            assemble_elf(
+                true,
+                &format!(
+                    r#"
+            .text
+            .globl fstart_main
+            .type fstart_main, @function
+            fstart_main:
+                call switch
+                ret
+            .size fstart_main, .-fstart_main
+
+            .section .prolog.text,"ax",@progbits
+            .type switch, @function
+            switch:
+                jmp *%rcx
+            .size switch, .-switch
+
+            .section .stack_sizes,"",@progbits
+            .quad fstart_main
+            .uleb128 128
+            .quad switch
+            .uleb128 {frame}
+            "#
+                ),
+            )
+        };
+        let spec = StackAudit {
+            budget: 512,
+            indirect: IndirectControlFlow::AllowWithSlack {
+                per_indirect_call: 64,
+            },
+            ..base_spec()
+        };
+        let audit =
+            |elf: Vec<u8>| audit_x86_stack(&object::File::parse(elf.as_slice()).unwrap(), &spec);
+        // 128 (entry) + 8 (return address) + 64 (the jump)
+        assert_eq!(audit(elf(0)).unwrap().worst_bytes, 200);
+        assert!(audit(elf(4096)).unwrap_err().contains("switch"));
     }
 
     #[test]
