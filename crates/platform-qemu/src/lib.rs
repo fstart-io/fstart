@@ -505,15 +505,14 @@ mod stage {
             // Geometry discovery precedes PCI allocation; enable the shared
             // config accessor here instead of keeping an early CF8 copy.
             self.hostbridge.enable_config_access()?;
-            let size = crate::q35_smm::decode_tseg_size() as u64;
-            if size == 0 {
+            let Some((base, size)) = self
+                .hostbridge
+                .locate_tseg(self.e820.entries())
+                .inspect_err(|_| fstart_log::error!("Q35: unable to locate TSEG"))?
+            else {
                 return Ok(());
-            }
-            let base = crate::q35_smm::tseg_base_from_e820(self.e820.entries(), size as usize);
-            if base == 0 {
-                fstart_log::error!("Q35: unable to locate TSEG");
-                return Err(ServiceError::HardwareError);
-            }
+            };
+            let size = u64::from(size);
             self.e820.reserve_range(base, size)?;
             let total = self.e820.total_ram().saturating_sub(size);
             let count = self.e820.count();
@@ -572,8 +571,8 @@ mod stage {
                 // statics live below the plan-time reservation by
                 // construction; halt loudly instead of corrupting the
                 // stack if a larger TSEG is ever decoded.
-                let size = crate::q35_smm::decode_tseg_size() as u64;
-                let base = self.hostbridge.tseg_base();
+                let (base, size) = self.hostbridge.located_tseg().unwrap_or((0, 0));
+                let size = u64::from(size);
                 unsafe extern "C" {
                     static _stack_top: u8;
                 }

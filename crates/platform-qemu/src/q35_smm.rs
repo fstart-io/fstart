@@ -10,7 +10,6 @@
 use fstart_arch::x86::cpu::intel::smm::SmramControl;
 use fstart_arch::x86::cpu::intel::smm::{SmmCpu, SmrrPair, X86SaveStateFormat};
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, tock_registers};
-use fstart_core::services::memory_detect::{E820Entry, E820Kind};
 use fstart_driver_intel::gmch::smram;
 use fstart_driver_intel::southbridge::smi::{ICH8_GPE0, IchSmi};
 use tock_registers::{
@@ -49,7 +48,7 @@ fstart_pci::pci_type0_config! {
 }
 
 impl Q35SmramConfig {
-    fn tseg_size(&self) -> usize {
+    fn tseg_size(&self) -> u32 {
         // Permanent SMRAM always uses TSEG: decode its configured size even
         // while T_EN is clear, then enable it after installation in close().
         match self
@@ -60,12 +59,11 @@ impl Q35SmramConfig {
             ESMRAMC::TSEG_SIZE::Value::OneMiB => 1 << 20,
             ESMRAMC::TSEG_SIZE::Value::TwoMiB => 2 << 20,
             ESMRAMC::TSEG_SIZE::Value::EightMiB => 8 << 20,
-            ESMRAMC::TSEG_SIZE::Value::Extended => {
-                usize::from(u16::from_le_bytes([
-                    self.extended_tseg_mbytes[0].get(),
-                    self.extended_tseg_mbytes[1].get(),
-                ])) << 20
-            }
+            ESMRAMC::TSEG_SIZE::Value::Extended => u32::from(u16::from_le_bytes([
+                self.extended_tseg_mbytes[0].get(),
+                self.extended_tseg_mbytes[1].get(),
+            ]))
+            .saturating_mul(1 << 20),
         }
     }
 
@@ -133,36 +131,8 @@ fn long_mode() -> bool {
 // ---------------------------------------------------------------------------
 
 // Called after Q35HostBridge enables and initializes the shared ECAM region.
-pub(crate) fn decode_tseg_size() -> usize {
+pub(crate) fn decode_tseg_size() -> u32 {
     mch_config().tseg_size()
-}
-
-/// TSEG base from the firmware memory map: prefer an explicit reserved region
-/// of the decoded size below 4 GiB (QEMU reports TSEG this way), else fall
-/// back to the top of installed low RAM below the flash window (whose top
-/// is exactly 4 GiB and would otherwise win the computation).
-pub(crate) fn tseg_base_from_e820(entries: &[E820Entry], size: usize) -> u64 {
-    let size_u64 = size as u64;
-    for entry in entries {
-        if entry.kind != E820Kind::Ram as u32
-            && entry.size == size_u64
-            && entry.addr < 0x1_0000_0000
-        {
-            return entry.addr;
-        }
-    }
-    let mut top = 0u64;
-    for entry in entries {
-        // Below the flash/MMIO window; the flash entry tops out at 4 GiB.
-        if entry.addr >= 0xf000_0000 {
-            continue;
-        }
-        let end = entry.addr.saturating_add(entry.size).min(0x1_0000_0000);
-        if end > top {
-            top = end;
-        }
-    }
-    top.saturating_sub(size_u64)
 }
 
 // ---------------------------------------------------------------------------
@@ -172,8 +142,7 @@ pub(crate) fn tseg_base_from_e820(entries: &[E820Entry], size: usize) -> u64 {
 #[cfg(feature = "stage")]
 impl SmramControl for Q35HostBridge {
     fn tseg(&self) -> Option<(u64, u32)> {
-        let size = decode_tseg_size();
-        (size != 0 && self.tseg_base() != 0).then(|| (self.tseg_base(), size as u32))
+        self.located_tseg()
     }
 
     fn smram_open(&self) -> bool {
