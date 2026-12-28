@@ -82,6 +82,24 @@ pub(crate) unsafe fn configure_cold(
         return Err(Error::Retained);
     }
     require(device)?;
+    let reset = device.read32(0x54);
+    if reset != 0 {
+        fstart_log::warn!("TCO: TCOCTL={:#010x} before first write", reset);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { configure(device, pcr, intrusion_smi) }
+}
+
+/// Open the TCO registers, lock their base and stop the watchdog.
+///
+/// # Safety
+/// Own the PCH's SMBus PCI function, DMI PCR and the TCO I/O window.
+pub(crate) unsafe fn configure(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    intrusion_smi: bool,
+) -> Result<(), Error> {
+    require(device)?;
     let dmi = pcr.register::<DmiDecode::Register>(Port::Dmi, 0x2778)?;
     let control = unsafe { device.register::<u32, Control::Register>(0x54) };
     // 332691 6.1.18: TCO_BASE_LOCK is RW/O. On the M900 the first TCOCTL
@@ -92,9 +110,6 @@ pub(crate) unsafe fn configure_cold(
     let reset = control.get();
     if reset & Control::LOCK::SET.value != 0 {
         return Err(Error::Locked);
-    }
-    if reset != 0 {
-        fstart_log::warn!("TCO: TCOCTL={:#010x} before first write", reset);
     }
     let base = unsafe { device.register::<u32, ()>(0x50) };
     base.set(u32::from(BASE));

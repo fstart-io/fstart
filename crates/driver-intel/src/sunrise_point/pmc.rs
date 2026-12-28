@@ -16,6 +16,8 @@ use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 
 pub const PWRM_BASE: usize = 0xfe00_0000;
 pub const ACPI_BASE: u16 = 0x1800;
+/// Where the Lewisburg platforms put them.
+pub const LEWISBURG_ACPI_BASE: u16 = 0x500;
 // D31:F2 ABASE (0x40, 32-bit) reads STYPE=1 for the I/O BAR.
 const ABASE_READBACK: u32 = ACPI_BASE as u32 | 1;
 
@@ -353,6 +355,16 @@ pub(crate) fn require_decodes(device: &EcamDevice) -> Result<(), DecodeError> {
 /// Native bootblock/pch.c ACPI/PWRM decode setup, PCH-H and PCH-LP. The caller
 /// reserves these fixed resources and enables P2SB first. No wake W1C ack.
 pub fn enable_decodes(device: &EcamDevice, pcr: &Pcr, kind: dmi::Kind) -> Result<(), DecodeError> {
+    enable_decodes_at(device, pcr, kind, ACPI_BASE)
+}
+
+/// [`enable_decodes`] with the ACPI registers at `acpi_base`.
+pub fn enable_decodes_at(
+    device: &EcamDevice,
+    pcr: &Pcr,
+    kind: dmi::Kind,
+    acpi_base: u16,
+) -> Result<(), DecodeError> {
     require_device(device)?;
     let status_b = unsafe { device.register::<u32, GenPmconB::Register>(0xa4) };
     if status_b.is_set(GenPmconB::ACPI_BASE_LOCK) {
@@ -365,10 +377,10 @@ pub fn enable_decodes(device: &EcamDevice, pcr: &Pcr, kind: dmi::Kind) -> Result
     let control = unsafe { device.register::<u32, AcpiControl::Register>(0x44) };
     let original = control.get();
     control.set(original & !AcpiControl::ACPI_ENABLE::SET.value);
-    unsafe { device.register::<u32, ()>(0x40).set(u32::from(ACPI_BASE)) };
+    unsafe { device.register::<u32, ()>(0x40).set(u32::from(acpi_base)) };
     control.set(original | AcpiControl::ACPI_ENABLE::SET.value);
     pcr.register::<()>(Port::Dmi, 0x27b4)?
-        .set((0x3f << 18) | u32::from(ACPI_BASE) | 1);
+        .set((0x3f << 18) | u32::from(acpi_base) | 1);
     pcr.register::<()>(Port::Dmi, 0x27b8)?.set(pmc_dest);
 
     let original = control.get();
