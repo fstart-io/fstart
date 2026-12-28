@@ -28,10 +28,8 @@ register_bitfields![u32,
     ],
     /// `BIOS_MAILBOX_INTERFACE`, function 1, offset 0x90 (32-bit).
     Mailbox [
-        COMMAND OFFSET(0) NUMBITS(8) [
-            ReadMiscConfig = 5,
-            WriteMiscConfig = 6
-        ],
+        /// A [`Command`]; afterwards an error code, 0 for none.
+        COMMAND OFFSET(0) NUMBITS(8) [],
         BUSY OFFSET(31) NUMBITS(1) []
     ],
     /// The misc configuration, which the mailbox reads and writes: what
@@ -103,14 +101,38 @@ const DEVICE: u8 = 30;
 /// How long the unit may take, in microseconds: 5 s.
 const TIMEOUT_US: u32 = 5_000_000;
 
-struct Pcu {
-    socket: u8,
+/// What the mailbox takes. Only the first two are public.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum Command {
+    ReadMiscConfig = 0x05,
+    WriteMiscConfig = 0x06,
+    /// Returns the regulators that feed memory, one bit each.
+    DramRegulators = 0x98,
+    /// Meter the power of the memory controllers in the mask.
+    EnableDramPower = 0x9f,
+    DramPowerStatus = 0xa0,
+    /// Pass the temperatures of the modules to their controllers.
+    EnableDramThermal = 0xa2,
+    DramThermalStatus = 0xa3,
+    /// The modules on a channel: controller in bits 7:0, channel in 15:8, and
+    /// one bit for each slot in 23:16.
+    DramChannel = 0xa4,
+    /// The regulator of a controller: controller in bits 7:0, address in 15:8.
+    DramRegulator = 0xa5,
+    /// The pace of the patrol scrubber: controller in bits 7:0, interval in
+    /// 15:8.
+    ScrubInterval = 0xaa,
+}
+
+pub(super) struct Pcu {
+    pub(super) socket: u8,
     bus: u8,
 }
 
 /// The units, that of the boot processor's socket (0) last: its completion
 /// ends the system's.
-fn units(stacks: &[IioStack]) -> impl Iterator<Item = Pcu> {
+pub(super) fn units(stacks: &[IioStack]) -> impl Iterator<Item = Pcu> {
     let of = |boot: bool| {
         (stacks.iter())
             .filter(move |stack| stack.index == STACK && (stack.socket == 0) == boot)
@@ -140,18 +162,14 @@ impl Pcu {
         Err(Error::PowerControl)
     }
 
-    fn mailbox(
-        &self,
-        command: tock_registers::fields::FieldValue<u32, Mailbox::Register>,
-        data: u32,
-    ) -> Result<u32, Error> {
+    /// Give the unit `command` with `data`, and return its answer.
+    pub(super) fn mailbox(&self, command: Command, data: u32) -> Result<u32, Error> {
         let interface = self.register::<Mailbox::Register>(1, 0x90);
         let content = self.register::<()>(1, 0x8c);
         self.wait("mailbox", || !interface.is_set(Mailbox::BUSY))?;
         content.set(data);
-        interface.write(command + Mailbox::BUSY::SET);
+        interface.write(Mailbox::COMMAND.val(command as u32) + Mailbox::BUSY::SET);
         self.wait("mailbox command", || !interface.is_set(Mailbox::BUSY))?;
-        // The unit replaces the command with an error code, 0 for none.
         let error = interface.read(Mailbox::COMMAND);
         if error != 0 {
             fstart_log::error!("socket {}: mailbox error {:#x}", self.socket, error);
@@ -163,7 +181,7 @@ impl Pcu {
     fn initialize(&self) -> Result<(), Error> {
         // The unit wants a configuration written even if it is its own.
         let mut config = LocalRegisterCopy::<u32, MiscConfig::Register>::new(
-            self.mailbox(Mailbox::COMMAND::ReadMiscConfig, 0)?,
+            self.mailbox(Command::ReadMiscConfig, 0)?,
         );
         config.modify(
             MiscConfig::ROCKETING::SET
@@ -171,7 +189,7 @@ impl Pcu {
                 + MiscConfig::PRIORITIZE_LIMIT::SET
                 + MiscConfig::DYNAMIC_L1_DISABLE::SET,
         );
-        self.mailbox(Mailbox::COMMAND::WriteMiscConfig, config.get())?;
+        self.mailbox(Command::WriteMiscConfig, config.get())?;
         self.register::<SystemAgentPower::Register>(1, 0xb0)
             .modify(SystemAgentPower::FSP_LEFTOVER::CLEAR);
         self.register::<PortsInL1::Register>(2, 0x8c)
