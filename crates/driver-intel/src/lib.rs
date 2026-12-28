@@ -23,6 +23,8 @@ pub mod ich8;
 pub mod ich9;
 pub mod igd;
 pub mod ironlake;
+#[cfg(target_arch = "x86_64")]
+pub mod lewisburg;
 pub mod lynxpoint;
 pub mod p2sb;
 pub mod pineview;
