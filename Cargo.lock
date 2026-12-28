@@ -1840,6 +1840,7 @@ dependencies = [
  "fstart-driver-spd",
  "fstart-driver-tpm",
  "fstart-driver-usbdebug",
+ "fstart-fsp",
  "fstart-log",
  "fstart-options",
  "fstart-pci",
