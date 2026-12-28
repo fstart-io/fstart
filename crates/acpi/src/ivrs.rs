@@ -448,7 +448,9 @@ fn ivhd(kind: u8, iommu: &Iommu) -> Vec<u8> {
     let header = IvhdHeader {
         kind,
         flags,
-        length: ((header_length + entries.len()) as u16).into(),
+        length: u16::try_from(header_length + entries.len())
+            .expect("IVHD length")
+            .into(),
         device_id: iommu.device_id.into(),
         capability_offset: iommu.capability_offset.into(),
         base: iommu.base.into(),
