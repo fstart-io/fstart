@@ -290,7 +290,11 @@ pub trait IntelEarlyPlatform:
         Ok(())
     }
     /// The chipset is locked and only the payload is left.
-    fn leave_firmware(
+    ///
+    /// # Safety
+    /// `init_devices` succeeded on this boot, and the other processors are
+    /// parked.
+    unsafe fn leave_firmware(
         _northbridge: &mut Self::Northbridge,
         _southbridge: &mut Self::Southbridge,
     ) -> Result<(), fstart_core::services::ServiceError> {

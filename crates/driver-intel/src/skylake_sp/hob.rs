@@ -2,8 +2,12 @@
 //! The FSP's system memory map hand-off block
 //! (coreboot `vendorcode/intel/fsp/fsp2_0/skylake_sp/hob_memmap.h`).
 
-use crate::xeon_sp::{MEMORY_UNIT, MemoryRange, RESERVED, Ranges, SystemMemory, VOLATILE};
+use super::SOCKETS;
+use crate::xeon_sp::{
+    Error, MEMORY_UNIT, MemoryRange, RESERVED, Ranges, SocketId, SystemMemory, VOLATILE,
+};
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use fstart_core::memory_info::{
     FORM_FACTOR_DIMM, MEMORY_TYPE_DDR4, MemoryDevice, TYPE_DETAIL_LRDIMM, TYPE_DETAIL_REGISTERED,
     TYPE_DETAIL_SYNCHRONOUS,
@@ -42,7 +46,6 @@ struct Element {
     kind: U16,
 }
 
-const SOCKETS: usize = 2;
 const CHANNELS: usize = 6;
 const SLOTS: usize = 2;
 
@@ -150,46 +153,36 @@ pub fn devices(data: &[u8], slots: usize) -> Option<Vec<MemoryDevice>> {
     Some(devices.collect())
 }
 
-/// The DRAM behind one of a socket's memory controllers, in units of 64 MiB.
+/// Which slots of a channel have a module.
+pub type Slots = [bool; SLOTS];
+
+/// The modules behind a memory controller that has any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ControllerMemory {
-    pub socket: u8,
-    pub controller: u8,
-    pub size: u32,
-    /// By channel and slot.
-    modules: [[bool; SLOTS]; CHANNELS / 2],
+pub struct Modules {
+    /// In units of 64 MiB.
+    pub size: NonZeroU32,
+    pub channels: [Slots; CHANNELS / 2],
 }
 
-impl ControllerMemory {
-    /// The channels with modules, and which slots have one.
-    pub fn populated(&self) -> impl Iterator<Item = (u8, [bool; SLOTS])> {
-        (0..)
-            .zip(self.modules)
-            .filter(|(_, slots)| slots.contains(&true))
-    }
-}
-
-/// The first three channels of a socket are on its first controller. `None`
-/// when the block is truncated.
-pub fn controllers(data: &[u8]) -> Option<[ControllerMemory; SOCKETS * 2]> {
-    let (map, _) = Map::ref_from_prefix(data).ok()?;
-    Some(core::array::from_fn(|index| {
-        let (socket, controller) = (index / 2, index % 2);
-        let channels = &map.sockets[socket]
-            .channels
-            .as_chunks::<{ CHANNELS / 2 }>()
-            .0[controller];
-        ControllerMemory {
-            socket: socket as u8,
-            controller: controller as u8,
-            modules: channels
-                .each_ref()
-                .map(|channel| channel.dimms.each_ref().map(|dimm| dimm.present != 0)),
-            size: (channels.iter().flat_map(|channel| &channel.dimms))
-                .filter(|dimm| dimm.present != 0)
-                .map(|dimm| u32::from(dimm.size.get()))
-                .sum(),
-        }
+/// The modules of `socket`, by memory controller: the first three channels are
+/// on the first. An error when the block is
+/// truncated or has no such socket.
+pub fn modules(data: &[u8], socket: SocketId) -> Result<[Option<Modules>; 2], Error> {
+    let (map, _) = Map::ref_from_prefix(data).map_err(|_| Error::NoMemoryMap)?;
+    let socket = (map.sockets.get(usize::from(u8::from(socket)))).ok_or(Error::NoMemoryMap)?;
+    let (first, second) = socket.channels.split_at(CHANNELS / 2);
+    Ok([first, second].map(|channels| {
+        let present = |dimm: &&Dimm| dimm.present != 0;
+        let size = (channels.iter().flat_map(|channel| &channel.dimms))
+            .filter(present)
+            .map(|dimm| u32::from(dimm.size.get()))
+            .sum();
+        Some(Modules {
+            size: NonZeroU32::new(size)?,
+            channels: core::array::from_fn(|channel| {
+                (channels[channel].dimms.each_ref()).map(|dimm| present(&dimm))
+            }),
+        })
     }))
 }
 
@@ -209,7 +202,7 @@ pub fn parse(data: &[u8]) -> Option<SystemMemory> {
             .push(MemoryRange {
                 base: u64::from(element.base.get()) << MEMORY_UNIT,
                 size: u64::from(element.size.get()) << MEMORY_UNIT,
-                socket: element.socket,
+                socket: SocketId::new(element.socket),
             })
             .ok()?;
     }
@@ -233,7 +226,11 @@ mod tests {
     fn both_sockets_memory_is_found() {
         let map = parse(TIOGA_PASS).unwrap();
         assert_eq!((map.speed, bytes(&map.ranges)), (2666, 128 << 30));
-        let range = |base, size, socket| MemoryRange { base, size, socket };
+        let range = |base, size, socket| MemoryRange {
+            base,
+            size,
+            socket: SocketId::new(socket),
+        };
         assert!(map.ranges.iter().copied().eq([
             range(0, 2 << 30, 0),
             range(4 << 30, 62 << 30, 0),

@@ -2,7 +2,8 @@
 //! The FSP's I/O hand-off block, "universal data"
 //! (coreboot `vendorcode/intel/fsp/fsp2_0/skylake_sp/hob_iiouds.h`).
 
-use crate::xeon_sp::{IioStack, IioStacks};
+use super::{SOCKETS, STACKS, Topology, uncore::Uncore};
+use crate::xeon_sp::{self, Error, IioStack, SocketId, Stacks};
 use fstart_fsp::hob::Guid;
 use fstart_pci::PciWindow;
 use zerocopy::{
@@ -19,7 +20,7 @@ pub const UNIVERSAL_DATA: Guid = Guid([
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
 struct Platform {
     _links_and_memory: [u8; 158],
-    sockets: [Socket; 2],
+    sockets: [Socket; SOCKETS],
 }
 
 /// `IIO_RESOURCE_INSTANCE`.
@@ -29,7 +30,7 @@ struct Socket {
     valid: u8,
     id: u8,
     _totals: [u8; 38],
-    stacks: [Stack; 6],
+    stacks: [Stack; STACKS],
     _ports: [u8; 47],
 }
 
@@ -62,48 +63,39 @@ fn length(first: u64, last: u64) -> u64 {
     if first < last { last - first + 1 } else { 0 }
 }
 
-/// The stacks with the uncore: the Ubox, the mesh with the power control
-/// unit, and the memory controllers.
-const UNCORE_STACKS: core::ops::Range<u8> = 0..3;
+/// The sockets the block describes. It is an error if it is truncated or if a
+/// socket lacks a stack its uncore is on.
+pub fn topology(data: &[u8]) -> Result<Topology, Error> {
+    let (platform, _) = Platform::ref_from_prefix(data).map_err(|_| Error::Topology)?;
+    let populated = platform.sockets.iter().filter(|socket| socket.valid != 0);
+    Topology::new(populated.map(|socket| {
+        let id = SocketId::new(socket.id);
+        // An absent stack has no bus range.
+        let stacks: Stacks = (0..)
+            .zip(&socket.stacks)
+            .filter(|(_, stack)| stack.first_bus < stack.last_bus)
+            .map(|(index, stack)| stack.describe(index))
+            .collect();
+        let uncore = Uncore::locate(id, &stacks)?;
+        Ok(xeon_sp::Socket::new(id, uncore, stacks))
+    }))
+}
 
-/// The stacks with buses behind them, by socket. `None` when the block is
-/// truncated, has none, or lacks one of a socket's [`UNCORE_STACKS`].
-pub fn stacks(data: &[u8]) -> Option<IioStacks> {
-    let (platform, _) = Platform::ref_from_prefix(data).ok()?;
-    let mut found = IioStacks::new();
-    for socket in platform.sockets.iter().filter(|socket| socket.valid != 0) {
-        for (index, stack) in (0..).zip(&socket.stacks) {
-            // An absent stack has no bus range.
-            if stack.first_bus >= stack.last_bus {
-                continue;
-            }
-            let [io, io_last] = stack.io.map(|port| u64::from(port.get()));
-            let [mem32, mem32_last] = stack.mem32.map(|address| u64::from(address.get()));
-            let [mem64, mem64_last] = stack.mem64.map(|address| address.get());
-            found
-                .push(IioStack {
-                    socket: socket.id,
-                    index,
-                    first_bus: stack.first_bus,
-                    last_bus: stack.last_bus,
-                    io: PciWindow::io(io, length(io, io_last)),
-                    mem32: PciWindow::mmio(mem32, length(mem32, mem32_last)),
-                    mem64: PciWindow::mmio(mem64, length(mem64, mem64_last)),
-                    vtd: Some(stack.vtd.get()).filter(|base| *base != 0),
-                })
-                .ok()?;
+impl Stack {
+    fn describe(&self, index: u8) -> IioStack {
+        let [io, io_last] = self.io.map(|port| u64::from(port.get()));
+        let [mem32, mem32_last] = self.mem32.map(|address| u64::from(address.get()));
+        let [mem64, mem64_last] = self.mem64.map(|address| address.get());
+        IioStack {
+            index,
+            first_bus: self.first_bus,
+            last_bus: self.last_bus,
+            io: PciWindow::io(io, length(io, io_last)),
+            mem32: PciWindow::mmio(mem32, length(mem32, mem32_last)),
+            mem64: PciWindow::mmio(mem64, length(mem64, mem64_last)),
+            vtd: Some(self.vtd.get()).filter(|base| *base != 0),
         }
     }
-    // Socket `n` is the `n`th, so no two records can pass for one.
-    let complete = (0..)
-        .zip(platform.sockets.iter().filter(|socket| socket.valid != 0))
-        .all(|(id, socket)| {
-            socket.id == id
-                && UNCORE_STACKS.into_iter().all(|index| {
-                    (found.iter()).any(|stack| (stack.socket, stack.index) == (id, index))
-                })
-        });
-    (complete && !found.is_empty()).then_some(found)
 }
 
 /// The block's start on a Tioga Pass, up to the end of the sockets' I/O.
@@ -113,38 +105,50 @@ pub const TIOGA_PASS: &[u8; 848] = include_bytes!("testdata/tiogapass-uds.bin");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
+
+    /// Where the records of the sockets start: a byte that is set for a
+    /// populated one, then its number.
+    const RECORDS: [usize; 2] = [158, 158 + size_of::<Socket>()];
 
     #[test]
     fn a_socket_without_its_uncore_is_refused() {
-        /// Where the second socket's record and its first stack's buses are.
-        const SECOND: usize = 158 + size_of::<Socket>();
-        const BUSES: usize = SECOND + 40 + 1;
+        // The buses of the second socket's first stack.
+        const BUSES: usize = RECORDS[1] + 40 + 1;
         let mut block = *TIOGA_PASS;
         block[BUSES..BUSES + 2].fill(0);
-        assert!(stacks(&block).is_none());
-        // Nor does the first socket's stand in for it.
-        block[SECOND + 1] = 0;
-        assert!(stacks(&block).is_none());
+        assert!(topology(&block).is_err());
+    }
+
+    #[test]
+    fn two_sockets_with_one_number_are_refused() {
+        let mut block = *TIOGA_PASS;
+        block[RECORDS[1] + 1] = 0;
+        assert!(topology(&block).is_err());
     }
 
     #[test]
     fn every_stack_is_a_root_bridge_with_its_own_space() {
-        let stacks = stacks(TIOGA_PASS).unwrap();
-        assert!(stacks.iter().map(|s| (s.socket, s.index)).eq([
-            (0, 0),
-            (0, 1),
-            (0, 2),
-            (0, 3),
-            (1, 0),
-            (1, 1),
-            (1, 2),
-            (1, 3)
-        ]));
+        let topology = topology(TIOGA_PASS).unwrap();
+        let bridges: Vec<_> = topology.bridges().collect();
+        assert!(
+            (bridges.iter())
+                .map(|bridge| (bridge.ordinal, u8::from(bridge.socket), bridge.stack.index))
+                .eq([
+                    (0, 0, 0),
+                    (1, 0, 1),
+                    (2, 0, 2),
+                    (3, 0, 3),
+                    (4, 1, 0),
+                    (5, 1, 1),
+                    (6, 1, 2),
+                    (7, 1, 3)
+                ])
+        );
         // What Linux lists for the second root bridge.
         assert_eq!(
-            stacks[1],
+            *bridges[1].stack,
             IioStack {
-                socket: 0,
                 index: 1,
                 first_bus: 0x17,
                 last_bus: 0x39,
@@ -155,8 +159,8 @@ mod tests {
             }
         );
         // The allocator takes them together only if they do not overlap.
-        let roots: heapless::Vec<_, 12> = (stacks.iter())
-            .map(|stack| stack.root(0x8000_0000).unwrap())
+        let roots: Vec<_> = (bridges.iter())
+            .map(|bridge| bridge.stack.root(0x8000_0000).unwrap())
             .collect();
         assert!(
             roots[1]
@@ -167,12 +171,12 @@ mod tests {
     }
 
     #[test]
-    fn truncated_or_empty_blocks_are_rejected() {
-        assert!(stacks(&TIOGA_PASS[..847]).is_none());
+    fn truncated_blocks_and_those_without_sockets_are_refused() {
+        assert!(topology(&TIOGA_PASS[..847]).is_err());
         let mut block = *TIOGA_PASS;
-        for socket in 0..2 {
-            block[158 + socket * size_of::<Socket>()] = 0;
+        for record in RECORDS {
+            block[record] = 0;
         }
-        assert!(stacks(&block).is_none());
+        assert!(topology(&block).is_err());
     }
 }

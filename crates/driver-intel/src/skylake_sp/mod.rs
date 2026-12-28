@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Skylake-SP: the first generation of [Xeon Scalable](crate::xeon_sp).
 
+mod decoder;
 mod hob;
 pub mod iio;
 mod imc;
+mod ioapic;
 mod pcu;
+pub(crate) mod ubox;
 mod uds;
+mod uncore;
 #[rustfmt::skip]
 #[expect(
     dead_code,
@@ -13,14 +17,17 @@ mod uds;
 )]
 mod upd;
 
+use crate::southbridge::pirq::PciPin;
 use crate::xeon_sp::{
-    self, CAR_BASE, CODE_REGION_BASE, CODE_REGION_LENGTH, CStates, Error, Generation, IioStack,
-    SystemMemory, ThermalDesignPower, XeonSp,
+    self, Access, Bridge, CAR_BASE, CODE_REGION_BASE, CODE_REGION_LENGTH, CStates, Error,
+    Generation, MemoryRange, SYSTEM_MEMORY_MAP, StackIoApic, SystemMemory, ThermalDesignPower,
+    XeonSp,
 };
 use alloc::vec::Vec;
 use fstart_core::memory_info::MemoryDevice;
 use fstart_fsp::{Component, Identity, ImageError, api, hob::HobList};
 use iio::{IioPort, IouLanes, PchPort};
+use uncore::Uncore;
 use upd::{fspm::FspmUpd, fsps::FspsUpd, fspt::FsptUpd};
 
 /// What FSP-M uses of cache-as-RAM, from its start: its own stack and heap.
@@ -77,6 +84,13 @@ fn table<T, N: TryFrom<usize>>(entries: &'static [T]) -> Result<(u32, N), Error>
 
 pub struct Skylake;
 pub type SkylakeSp = XeonSp<Skylake>;
+type Topology = xeon_sp::Topology<Uncore>;
+
+/// What the FSP and its hand-off blocks take.
+const SOCKETS: usize = 2;
+/// Of one socket.
+const STACKS: usize = 6;
+const _: () = assert!(SOCKETS <= xeon_sp::MAX_SOCKETS && STACKS <= xeon_sp::MAX_STACKS);
 
 #[cfg(not(target_os = "none"))]
 impl SkylakeSp {
@@ -86,12 +100,12 @@ impl SkylakeSp {
         const GIB: u64 = 1 << 30;
         let ranges = [(0, 2, 0), (4, 62, 0), (66, 64, 1)];
         self.describe_host(
-            uds::stacks(uds::TIOGA_PASS).expect("the block of a Tioga Pass"),
+            uds::topology(uds::TIOGA_PASS).expect("the block of a Tioga Pass"),
             (ranges.into_iter())
                 .map(|(base, size, socket)| xeon_sp::MemoryRange {
                     base: base * GIB,
                     size: size * GIB,
-                    socket,
+                    socket: xeon_sp::SocketId::new(socket),
                 })
                 .collect(),
         );
@@ -100,6 +114,7 @@ impl SkylakeSp {
 
 impl Generation for Skylake {
     type Config = Config;
+    type Uncore = Uncore;
     const MEMORY_MAP_DEVICE: u8 = 5;
     /// C1, C1E and C6.
     const C_STATES: CStates = &[(0x00, 2, 1000), (0x01, 10, 500), (0x20, 133, 200)];
@@ -140,9 +155,7 @@ impl Generation for Skylake {
         upd.hyper_threading_disable = !config.hyper_threading;
         // SAFETY: the caller's contract; the build is the one the layout belongs
         // to, checked above, and the tables are statics.
-        let hobs = unsafe { api::memory_init(fsp_m, &mut bytes) }?;
-        imc::start(&hobs)?;
-        Ok(hobs)
+        Ok(unsafe { api::memory_init(fsp_m, &mut bytes) }?)
     }
 
     fn memory_map(data: &'static [u8]) -> Option<SystemMemory> {
@@ -164,17 +177,47 @@ impl Generation for Skylake {
         Ok(unsafe { api::Silicon::init(fsp_s, &mut bytes) }?)
     }
 
-    fn iio_stacks(hobs: &HobList<'static>) -> Option<xeon_sp::IioStacks> {
-        hobs.extension(uds::UNIVERSAL_DATA).and_then(uds::stacks)
+    fn topology(hobs: &HobList<'static>) -> Result<Topology, Error> {
+        uds::topology(hobs.extension(uds::UNIVERSAL_DATA).ok_or(Error::Topology)?)
     }
 
-    fn prepare_processors(stacks: &[IioStack]) -> Result<(), Error> {
-        pcu::initialize(stacks)
+    fn start_memory(
+        topology: &Topology,
+        hobs: &HobList<'static>,
+        ranges: &[MemoryRange],
+    ) -> Result<(), Error> {
+        let map = (hobs.extension(SYSTEM_MEMORY_MAP)).ok_or(Error::NoMemoryMap)?;
+        imc::start(topology, map, ranges)
     }
 
-    fn complete(stacks: &[IioStack], power: ThermalDesignPower) -> Result<(), Error> {
-        pcu::complete(stacks, power)?;
-        imc::check_sensors(stacks);
+    fn prepare(topology: &Topology) -> Result<(), Error> {
+        (topology.sockets()).try_for_each(|socket| socket.uncore.decoder.open())?;
+        (topology.boot_last()).try_for_each(|socket| socket.uncore.pcu.initialize())
+    }
+
+    fn complete(topology: &Topology, power: ThermalDesignPower) -> Result<(), Error> {
+        // The boot processor's ends it for the system.
+        (topology.boot_last()).try_for_each(|socket| socket.uncore.pcu.complete(power))?;
+        imc::check_sensors(topology);
         Ok(())
+    }
+
+    unsafe fn lock(topology: &Topology, access: Access) -> Result<(), Error> {
+        // SAFETY: DRAM since `prepare`; the caller parked the other processors.
+        unsafe { decoder::flush() };
+        (topology.sockets()).try_for_each(|socket| socket.uncore.decoder.lock(access))
+    }
+
+    fn gsi(bridge: &Bridge<'_>, slot: u8, pin: PciPin) -> Option<u8> {
+        ioapic::gsi(bridge, slot, pin)
+    }
+
+    fn io_apic(bridge: &Bridge<'_>) -> Option<StackIoApic> {
+        ioapic::find(bridge)
+    }
+
+    #[cfg(not(target_os = "none"))]
+    fn baseline_io_apic(bridge: &Bridge<'_>) -> Option<StackIoApic> {
+        Some(ioapic::baseline(bridge))
     }
 }

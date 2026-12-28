@@ -1058,7 +1058,9 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 }
             }
         }
-        let left = B::Platform::leave_firmware(&mut self.northbridge, &mut self.southbridge);
+        // SAFETY: the devices are initialized, and the others were parked above.
+        let left =
+            unsafe { B::Platform::leave_firmware(&mut self.northbridge, &mut self.southbridge) };
         if let Err(error) = left {
             fstart_log::error!("{} ramstage: {:?}", B::Platform::NAME, error);
             self.fail("the last silicon init");

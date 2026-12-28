@@ -11,7 +11,8 @@ pub mod smm;
 use crate::{
     IntelSouthbridgeDriver,
     skylake::early_sa::EcamConfig,
-    southbridge::{IoBlock, lpc::LpcGenericIoDecode, smbus::I801SmBus},
+    skylake_sp::ubox::Uboxes,
+    southbridge::{IoBlock, lpc::LpcGenericIoDecode, pirq::PciPin, smbus::I801SmBus},
     sunrise_point::{
         dmi, early,
         gpio::{Family, Gpio, PadConfig},
@@ -21,7 +22,7 @@ use crate::{
         pmc::{self, AfterPowerLoss, PmcRegisters},
         smi, tco,
     },
-    xeon_sp::ioapic,
+    xeon_sp::{PCH_IO_APIC_ID, PCH_IO_APIC_PINS},
 };
 use fstart_core::services::ServiceError;
 use fstart_fsp::Reset;
@@ -89,8 +90,7 @@ pub struct Lewisburg {
     config: &'static Config,
     pcr: Pcr,
     /// Bound after PCI is enumerated.
-    smi: Option<smi::Controller>,
-    ubox: smm::Uboxes,
+    smi: Option<smm::Smi>,
     interrupts: acpi::Interrupts,
     #[cfg(not(target_os = "none"))]
     host_baseline: bool,
@@ -143,11 +143,13 @@ impl Lewisburg {
 
 impl Lewisburg {
     /// Set up the interrupt controllers and legacy blocks an OS expects, after
-    /// `pci` got its resources. `uboxes` are the buses of the sockets' Uboxes.
+    /// `pci` got its resources. `processor_gsi` has the GSIs of the processor's
+    /// functions on bus 0, by slot and pin.
     pub fn initialize(
         &mut self,
         pci: &PciEcam,
-        uboxes: impl Iterator<Item = u8>,
+        uboxes: Uboxes,
+        processor_gsi: impl Fn(u8, PciPin) -> Option<u8>,
     ) -> Result<(), ServiceError> {
         let p2sb = Self::function(1);
         // The FSP hid the bridge; its registers stay writable.
@@ -155,18 +157,14 @@ impl Lewisburg {
         let result = self.interrupt_controllers(&p2sb, pci);
         p2sb.write8(P2SB_HIDE, 1);
         result?;
-        self.interrupts = acpi::Interrupts::capture(pci);
-        self.ubox = smm::uboxes(uboxes).ok_or_else(|| {
-            fstart_log::error!("Lewisburg: not every socket has a Ubox");
-            ServiceError::HardwareError
-        })?;
+        self.interrupts = acpi::Interrupts::capture(pci, processor_gsi);
 
         // SAFETY: the BSP owns the PMC's configuration space.
         let lost = unsafe { Self::function(2).register::<u32, pmc::GenPmconB::Register>(0xa4) }
             .is_set(pmc::GenPmconB::RTC_BATTERY_DEAD);
         fstart_driver_rtc::init_clock("Lewisburg", lost);
         // SAFETY: the BSP owns the PCH, and SMIs are not in use yet.
-        let smi = unsafe {
+        let controller = unsafe {
             smi::Controller::bind(
                 Family::Lewisburg,
                 EcamConfig {
@@ -178,7 +176,7 @@ impl Lewisburg {
                 0,
             )
         }?;
-        self.smi = Some(smi);
+        self.smi = Some(smm::Smi { controller, uboxes });
         Ok(())
     }
 
@@ -248,7 +246,7 @@ impl Lewisburg {
         // SAFETY: the BSP owns the interrupt controllers, with interrupts off
         // and the other processors not started.
         step("I/O APIC", unsafe {
-            irq::initialize_ioapic(&self.pcr, p2sb, ioapic::PCH_ID, ioapic::PCH_PINS.into())
+            irq::initialize_ioapic(&self.pcr, p2sb, PCH_IO_APIC_ID, PCH_IO_APIC_PINS.into())
         })?;
         step(
             "PIC routing",
@@ -263,7 +261,7 @@ impl Lewisburg {
         Ok(())
     }
 
-    fn smi_controller(&self) -> &smi::Controller {
+    fn smi(&self) -> &smm::Smi {
         self.smi
             .as_ref()
             .expect("SMM is installed after the PCH is initialized")
@@ -289,7 +287,6 @@ impl IntelSouthbridgeDriver for Lewisburg {
             config,
             pcr,
             smi: None,
-            ubox: smm::Uboxes::default(),
             interrupts: acpi::Interrupts::new(),
             #[cfg(not(target_os = "none"))]
             host_baseline: false,

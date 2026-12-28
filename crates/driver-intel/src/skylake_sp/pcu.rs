@@ -3,7 +3,7 @@
 //! initialization is complete it keeps the clocks low, and cores do not come
 //! back from C6.
 
-use crate::xeon_sp::{Error, IioStack, ThermalDesignPower};
+use crate::xeon_sp::{Error, SocketId, ThermalDesignPower};
 use fstart_arch::x86::wait_us;
 use fstart_core::mmio::MmioRegister;
 use fstart_pci::ecam::EcamDevice;
@@ -95,9 +95,6 @@ register_bitfields![u32,
     ]
 ];
 
-/// The unit is on the first bus of a socket's second stack.
-const STACK: u8 = 1;
-const DEVICE: u8 = 30;
 /// How long the unit may take, in microseconds: 5 s.
 const TIMEOUT_US: u32 = 5_000_000;
 
@@ -125,23 +122,11 @@ pub(super) enum Command {
     ScrubInterval = 0xaa,
 }
 
+#[derive(Debug)]
 pub(super) struct Pcu {
-    pub(super) socket: u8,
-    bus: u8,
-}
-
-/// The units, that of the boot processor's socket (0) last: its completion
-/// ends the system's.
-pub(super) fn units(stacks: &[IioStack]) -> impl Iterator<Item = Pcu> {
-    let of = |boot: bool| {
-        (stacks.iter())
-            .filter(move |stack| stack.index == STACK && (stack.socket == 0) == boot)
-            .map(|stack| Pcu {
-                socket: stack.socket,
-                bus: stack.first_bus,
-            })
-    };
-    of(false).chain(of(true))
+    pub(super) socket: SocketId,
+    /// Its function 0.
+    pub(super) device: EcamDevice,
 }
 
 impl Pcu {
@@ -150,8 +135,9 @@ impl Pcu {
         function: u8,
         offset: u16,
     ) -> MmioRegister<u32, R> {
+        let device = EcamDevice::new(self.device.bus(), self.device.dev(), function);
         // SAFETY: a register of the unit, which only the BSP programs.
-        unsafe { EcamDevice::new(self.bus, DEVICE, function).register(offset) }
+        unsafe { device.register(offset) }
     }
 
     fn wait(&self, what: &str, done: impl FnMut() -> bool) -> Result<(), Error> {
@@ -182,7 +168,8 @@ impl Pcu {
         Ok(content.get())
     }
 
-    fn initialize(&self) -> Result<(), Error> {
+    /// Prepare the unit before the processors start.
+    pub(super) fn initialize(&self) -> Result<(), Error> {
         // The unit wants a configuration written even if it is its own.
         let mut config = LocalRegisterCopy::<u32, MiscConfig::Register>::new(
             self.mailbox(Command::ReadMiscConfig, 0)?,
@@ -218,7 +205,12 @@ impl Pcu {
         Ok(())
     }
 
-    fn complete(&self, ThermalDesignPower(power): ThermalDesignPower) -> Result<(), Error> {
+    /// Set the power limits of processors specified for `power`, tell the unit
+    /// that initialization is complete, and lock it.
+    pub(super) fn complete(
+        &self,
+        ThermalDesignPower(power): ThermalDesignPower,
+    ) -> Result<(), Error> {
         // The specified power over a second, a fifth more for 2 ms.
         self.register::<PowerLimit::Register>(0, 0xe8).write(
             PowerLimit::POWER.val(power) + PowerLimit::ENABLE::SET + PowerLimit::WINDOW.val(10),
@@ -274,15 +266,4 @@ impl Pcu {
             );
         }
     }
-}
-
-/// Prepare the units before the processors start.
-pub(super) fn initialize(stacks: &[IioStack]) -> Result<(), Error> {
-    units(stacks).try_for_each(|unit| unit.initialize())
-}
-
-/// Set the power limits of processors specified for `power`, tell the units
-/// that initialization is complete, and lock them.
-pub(super) fn complete(stacks: &[IioStack], power: ThermalDesignPower) -> Result<(), Error> {
-    units(stacks).try_for_each(|unit| unit.complete(power))
 }
