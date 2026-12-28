@@ -50,6 +50,15 @@ pub fn with_ehci_unlocked<T>(ehci: fstart_pci::ecam::EcamDevice, f: impl FnOnce(
     result
 }
 
+/// Set the subsystem ID of a bus-0 function, which an EHCI write-protects.
+pub fn set_subsystem(device: fstart_pci::ecam::EcamDevice, id: u32) -> bool {
+    const EHCI: u32 = 0x0c_0320;
+    if device.read32(0x08) >> 8 == EHCI {
+        return with_ehci_unlocked(device, || device.set_subsystem(id));
+    }
+    device.set_subsystem(id)
+}
+
 pub mod acpi;
 pub mod ahci;
 pub mod ehci_debug;

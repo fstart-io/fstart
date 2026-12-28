@@ -160,7 +160,8 @@ fn program_subsystem_ids() {
     ] {
         let pci = fstart_pci::EcamDevice::new(0, device, function);
         if pci.is_present() {
-            let _ = pci.set_subsystem((subsystem << 16) | 0x17aa);
+            let _ =
+                fstart_driver_intel::southbridge::set_subsystem(pci, (subsystem << 16) | 0x17aa);
         }
     }
     if crate::IS_R61 {

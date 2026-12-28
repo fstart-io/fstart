@@ -101,6 +101,7 @@ mod stage {
     use fstart_core::services::ServiceError;
 
     impl IntelEarlyPlatform for SkylakeSunrisePoint {
+        const IOAPIC_VIRTUAL_WIRE: bool = true;
         const RESUME_DISPLAY_INIT: bool = false;
         const CACHE_BIOS_WINDOW: bool = true;
         type Northbridge = nb::IntelSkylake;

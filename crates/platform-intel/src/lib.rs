@@ -188,7 +188,8 @@ pub trait IntelEarlyPlatform:
     /// Haswell loads microcode a second time after SMBASE relocation, before
     /// general model setup. Older CPUs enable alternative SMRR during setup.
     const RELOCATE_BEFORE_CPU_INIT: bool = false;
-    /// GSI0, rather than LAPIC LINT0, delivers the 8259 output.
+    /// GSI0, rather than LAPIC LINT0, delivers the 8259 output. Set it where
+    /// the southbridge routes the 8259 there, or each interrupt has two paths.
     const IOAPIC_VIRTUAL_WIRE: bool = false;
     /// Reset from postcar, where chipset objects have not been constructed.
     fn reset_failed_postcar_resume() -> ! {

@@ -268,54 +268,14 @@ impl SouthbridgeAcpi for IntelIch7 {
         // devices) since the kernel uses IOAPIC when available.
         // ---------------------------------------------------------------
 
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP01",
-            ich7::root_port(1),
-            1,
-            true,
-        ));
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP02",
-            ich7::root_port(2),
-            2,
-            true,
-        ));
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP03",
-            ich7::root_port(3),
-            3,
-            true,
-        ));
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP04",
-            ich7::root_port(4),
-            4,
-            true,
-        ));
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP05",
-            ich7::root_port(5),
-            5,
-            true,
-        ));
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP06",
-            ich7::root_port(6),
-            6,
-            true,
-        ));
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP07",
-            ich7::root_port(7),
-            7,
-            true,
-        ));
-        pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
-            "RP08",
-            ich7::root_port(8),
-            8,
-            true,
-        ));
+        for port in 1..=6u8 {
+            pci0_aml.extend_from_slice(&acpi_fragments::pcie_root_port(
+                &alloc::format!("RP0{port}"),
+                ich7::root_port(port),
+                port,
+                true,
+            ));
+        }
 
         // PCIB — PCI-to-PCI bridge  0:1E.0, with the board's `_PRT`
         // for the devices behind it.

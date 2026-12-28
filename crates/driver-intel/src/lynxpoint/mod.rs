@@ -914,10 +914,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
         // The allocator knows which functions are onboard; zero means use
         // that half of the controller's own VID/DID, as pci_device.c does.
         let id = onboard_subsystem(id, device.read32(0));
-        if device.bus() == 0 && device.func() == 0 && matches!(device.dev(), 26 | 29) {
-            return crate::southbridge::with_ehci_unlocked(device, || device.set_subsystem(id));
-        }
-        device.set_subsystem(id)
+        crate::southbridge::set_subsystem(device, id)
     }
 
     fn fixed_pci_bars(&self) -> PciFixedBars {

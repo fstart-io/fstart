@@ -605,15 +605,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         self.finalize();
         Ok(())
     }
-
-    fn program_subsystem_id(&self, device: ecam::EcamDevice, id: u32) -> bool {
-        // EHCI subsystem IDs are write-protected behind ACCESS_CNTL.
-        let devfn = fstart_pci::devfn(device.dev(), device.func());
-        if devfn == regs::dev::EHCI1 || devfn == regs::dev::EHCI2 {
-            return ramstage::with_ehci_unlocked(device, || device.set_subsystem(id));
-        }
-        device.set_subsystem(id)
-    }
 }
 
 #[cfg(test)]

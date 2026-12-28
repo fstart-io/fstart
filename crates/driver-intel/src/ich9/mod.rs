@@ -719,6 +719,7 @@ impl IntelIch9 {
     fn ramstage_lpc_init(&self) {
         let rcba = self.rcba();
         ich::enable_ioapic(&self.rcba().regs().oic);
+        ich::lock_ioapic();
         self.lpc_regs().serirq_cntl.set(0xd0);
         self.configure_power_options();
         if self.is_mobile() {
