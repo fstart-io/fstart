@@ -41,9 +41,9 @@ pkgs.linkFarm "femu-assets" {
     ${bootSector} ${../femu/bios.S} 1024 $out
   '';
 
-  bmc = pkgs.runCommand "mj11.elf" { nativeBuildInputs = llvm; } ''
-    clang --target=armv5te-none-eabi -c ${../femu/mj11.S} -o mj11.o
-    ld.lld -m armelf -Ttext=0x81000000 -N mj11.o -o $out
+  bmc = pkgs.runCommand "bmc.elf" { nativeBuildInputs = llvm; } ''
+    clang --target=armv5te-none-eabi -c ${../femu/bmc.S} -o bmc.o
+    ld.lld -m armelf -Ttext=0x81000000 -N bmc.o -o $out
   '';
 
   uefi = pkgs.stdenvNoCC.mkDerivation {

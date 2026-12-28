@@ -34,6 +34,7 @@ const CASES: &[Scenario] = &[
     ("x61", intel::x61),
     ("x220", intel::x220),
     ("mj11_bmc", aspeed::mj11),
+    ("kommando_bmc", aspeed::kommando),
     ("variables", intel::variables),
     ("mj11_host", amd::mj11),
     ("mj11_crabios", amd::mj11_crabios),
