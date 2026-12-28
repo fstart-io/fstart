@@ -151,7 +151,9 @@ register_bitfields![u64,
         SSBD OFFSET(2) NUMBITS(1) []
     ],
     pub McgCap [
-        COUNT OFFSET(0) NUMBITS(8) []
+        COUNT OFFSET(0) NUMBITS(8) [],
+        /// `IA32_MCG_CTL` is present (`MCG_CTL_P`).
+        CTL_P OFFSET(8) NUMBITS(1) []
     ]
 ];
 
@@ -166,6 +168,7 @@ pub const MTRR_DEF_TYPE: Msr<MtrrDefType::Register> =
     Msr::new(crate::x86::mtrr::IA32_MTRR_DEF_TYPE);
 pub const MCG_CAP: Msr<McgCap::Register> = Msr::new(0x179);
 pub const MCG_STATUS: Msr = Msr::new(0x17a);
+pub const MCG_CTL: Msr = Msr::new(0x17b);
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {

@@ -112,7 +112,11 @@ impl AcpiDevice for IntelSkylake {
             fstart_arch::x86::mp::online_apic_ids().count(),
             crate::cpu::skylake_aml::Limits::current(),
         );
-        let cpus_aml = crate::cpu::skylake_aml::cpu_devices_aml(cpus, &limits);
+        let cpus_aml = crate::cpu::skylake_aml::cpu_devices_aml(
+            cpus,
+            &limits,
+            &crate::cpu::skylake_aml::cstates(),
+        );
         bytes.extend(fstart_acpi::aml_linker::scope_vec("\\", &cpus_aml).expect("CPU scope"));
         bytes
     }

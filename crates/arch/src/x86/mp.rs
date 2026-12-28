@@ -729,6 +729,39 @@ pub fn online_apic_ids() -> impl Iterator<Item = u32> + Clone {
     )
 }
 
+/// A level of the topology leaf (0xb).
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub(super) enum Topology {
+    Thread = 1,
+    Core = 2,
+}
+
+/// The threads in a unit of `level`, and how far to shift an APIC ID for the
+/// number of the unit. `None` on a processor without the leaf.
+pub(super) fn topology(level: Topology) -> Option<(u16, u32)> {
+    if super::cpuid(0).0 < 0xb {
+        return None;
+    }
+    (0..8)
+        .map(|index| super::cpuid_count(0xb, index))
+        .find(|&(_, _, ecx, _)| (ecx >> 8) & 0xff == level as u32)
+        .map(|(eax, ebx, _, _)| ((ebx & 0xffff) as u16, eax & 0x1f))
+        .filter(|(threads, _)| *threads != 0)
+}
+
+/// The number of the thread with `apic_id` in its core.
+#[must_use]
+pub fn thread_of(apic_id: u32) -> u32 {
+    topology(Topology::Thread).map_or(0, |(_, shift)| apic_id & ((1 << shift) - 1))
+}
+
+/// The package of the thread with `apic_id`.
+#[must_use]
+pub fn package_of(apic_id: u32) -> u32 {
+    topology(Topology::Core).map_or(0, |(_, shift)| apic_id >> shift)
+}
+
 /// Copy the SIPI trampoline, send INIT + SIPI and wait for every expected AP
 /// to check in. Zero or partial check-in is boot-fatal before barriers open.
 /// The trampoline resets the machine on a responder beyond `max_aps` before it
