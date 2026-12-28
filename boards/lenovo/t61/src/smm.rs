@@ -2,7 +2,11 @@
 use fstart_driver_intel::southbridge::smi::{
     APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE, ICH8_GPE0, IchSmi, IchSmmConfig, PendingSmi,
 };
-use fstart_driver_lenovo::{ec::Ec, h8::H8, t6::dock};
+use fstart_driver_lenovo::{
+    ec::Ec,
+    h8::{H8, H8DockEvent},
+    t6::dock,
+};
 use fstart_platform_intel::smm::SmmContext;
 const EC_GPIO: u8 = 2;
 fn smi() -> IchSmi {
@@ -22,11 +26,13 @@ fn handle_ec_event() {
     if smi().acpi_enabled() {
         return;
     }
-    let command = match ec_channel().query_event() {
-        Some(0x37) => dock::SMI_DOCK_CONNECT,
-        Some(0x50) => dock::SMI_DOCK_DISCONNECT,
-        // 0x18 is Fn+F9 on the T61, not an undock request.
-        _ => return,
+    let command = match ec_channel().query_event().and_then(H8DockEvent::from_query) {
+        Some(H8DockEvent::DockConnected | H8DockEvent::DockConnectedAlternate) => {
+            dock::SMI_DOCK_CONNECT
+        }
+        Some(H8DockEvent::DockDisconnected | H8DockEvent::AcLost) => dock::SMI_DOCK_DISCONNECT,
+        // Fn-F9 is a hotkey, not an undock request.
+        Some(H8DockEvent::FnF9) | None => return,
     };
     let _ = dock_command(command);
 }
