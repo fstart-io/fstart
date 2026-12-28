@@ -133,11 +133,13 @@ register_bitfields![u64,
         CONFIG_TDP_LEVELS OFFSET(33) NUMBITS(2) [],
         MAX_EFFICIENT_RATIO OFFSET(40) NUMBITS(8) []
     ],
+    /// `IA32_MTRRCAP`, MSR 0xfe (64-bit).
     pub MtrrCap [
         VARIABLE_COUNT OFFSET(0) NUMBITS(8) [],
         FIXED OFFSET(8) NUMBITS(1) [],
         WRITE_COMBINING OFFSET(10) NUMBITS(1) [],
-        SMRR OFFSET(11) NUMBITS(1) []
+        SMRR OFFSET(11) NUMBITS(1) [],
+        SMRR_LOCK OFFSET(14) NUMBITS(1) []
     ],
     pub MtrrDefType [
         TYPE OFFSET(0) NUMBITS(8) [],

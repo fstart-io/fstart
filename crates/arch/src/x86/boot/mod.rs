@@ -244,9 +244,40 @@ macro_rules! __x86_imc_nem_model_branch {
     };
 }
 
-// One Alder Lake / Raptor Lake client enhanced-NEM model list for CAR dispatch
-// and teardown, matching coreboot cpu_ids.h and the 06-97-02 extended ucode
-// signatures (0xb06f2/0xb06f5/0xb06f6/0xb06f7).
+// One Skylake / Kaby Lake client enhanced-NEM model list for CAR dispatch and
+// teardown.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __x86_skl_enem_model_branch {
+    ($register:literal, $target:literal) => {
+        concat!(
+            "cmpl $0x4e, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0x5e, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0x8e, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0x9e, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+        )
+    };
+}
+
+// One Alder Lake / Raptor Lake / Bartlett Lake client enhanced-NEM model list
+// for CAR dispatch and teardown (incl. ADL-N 0xb06e0, RPL-S/BTL-C0/H0
+// 0xb06f2/0xb06f3/0xb06f5/0xb06f6/0xb06f7, and BTL-A0 0xd0670).
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __x86_adl_enem_model_branch {
@@ -272,7 +303,17 @@ macro_rules! __x86_adl_enem_model_branch {
             "\nje ",
             $target,
             "\n",
+            "cmpl $0xbe, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
             "cmpl $0xbf, ",
+            $register,
+            "\nje ",
+            $target,
+            "\n",
+            "cmpl $0xd7, ",
             $register,
             "\nje ",
             $target,
@@ -796,10 +837,13 @@ unsafe extern "Rust" {
 // Exception handler — called from the IDT stub with register state
 // ---------------------------------------------------------------------------
 
+/// Poll limit matching `driver-uart`'s NS16550 writer so a stalled UART
+/// cannot block exception reporting.
+const RAW_SERIAL_THRE_POLL_LIMIT: u32 = 50_000;
+
 fn x86_raw_serial_byte(byte: u8) {
-    // Bound polling to match ns16550.rs so a stalled UART cannot block
-    // exception reporting; drop the byte if THRE never asserts.
-    for _ in 0..50_000u32 {
+    // Drop the byte if THRE never asserts.
+    for _ in 0..RAW_SERIAL_THRE_POLL_LIMIT {
         // SAFETY: legacy COM1 LSR port.
         if unsafe { fstart_core::pio::inb(0x3FD) } & 0x20 != 0 {
             // SAFETY: legacy COM1 THR port, ready per LSR.THRE.

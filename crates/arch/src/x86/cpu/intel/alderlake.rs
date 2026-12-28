@@ -4,22 +4,19 @@
 //! Reuses shared Intel MSR/SMM helpers from [`skylake`].
 
 use super::{
-    common_power::MISC_ENABLE,
-    feature_control, microcode,
-    ratio::{CORE_THREAD_COUNT, CoreThreadCount},
-    skylake,
-    smm::SmmCpu,
-    smrr::SmrrPair,
+    common_power::MISC_ENABLE, feature_control, microcode, skylake, smm::SmmCpu, smrr::SmrrPair,
+    topology,
 };
 use crate::x86::cpu::msr::{Msr, MsrAccess, NativeMsr};
-use crate::x86::mp::{CpuDriver, CpuIdMatch, CpuIdentity, CpuVendor};
+use crate::x86::mp::{CpuDriver, CpuIdMatch, CpuVendor};
 use fstart_smm::X86SaveStateFormat;
-use tock_registers::interfaces::{ReadWriteable, Readable};
+use tock_registers::interfaces::ReadWriteable;
 
 const MISC: Msr<MISC_ENABLE::Register> = Msr::new(0x1a0);
 
-/// ADL-S/HX (`0x9067x`), ADL-P (`0x906ax`), RPL-S B0 (`0xb067x`),
-/// RPL-P (`0xb06ax`), RPL-S C0/H0 (`0xb06fx`).
+/// ADL-S/HX (`0x9067x`), ADL-P (`0x906ax`), RPL-S B0 / BTL-B0 (`0xb067x`),
+/// RPL-P (`0xb06ax`), ADL-N (`0xb06ex`), RPL-S C0/H0 / BTL-C0/H0 (`0xb06fx`),
+/// BTL-A0 (`0xd067x`).
 const CPU_IDS: &[CpuIdMatch] = &[
     CpuIdMatch {
         vendor: CpuVendor::Intel,
@@ -43,7 +40,17 @@ const CPU_IDS: &[CpuIdMatch] = &[
     },
     CpuIdMatch {
         vendor: CpuVendor::Intel,
+        signature: 0x000b_06e0,
+        mask: 0x0fff_0ff0,
+    },
+    CpuIdMatch {
+        vendor: CpuVendor::Intel,
         signature: 0x000b_06f0,
+        mask: 0x0fff_0ff0,
+    },
+    CpuIdMatch {
+        vendor: CpuVendor::Intel,
+        signature: 0x000d_0670,
         mask: 0x0fff_0ff0,
     },
 ];
@@ -66,19 +73,13 @@ impl CpuDriver for AlderLakeCpuDriver {
     }
 
     fn logical_cpu_count(&self) -> Option<u16> {
-        // SAFETY: MSR_CORE_THREAD_COUNT (0x35) exists on Alder Lake / Raptor Lake
-        // and reports total enabled logical threads across P-cores and E-cores.
-        let cpu = unsafe { NativeMsr::new() };
-        let count = cpu.reg(CORE_THREAD_COUNT).read(CoreThreadCount::THREADS) as u16;
-        (count != 0).then_some(count)
+        // SAFETY: MSR_CORE_THREAD_COUNT (0x35) exists on Alder Lake / Raptor
+        // Lake / Bartlett Lake and reports total enabled logical threads.
+        unsafe { topology::msr_logical_cpu_count() }
     }
 
     fn id_table(&self) -> &'static [CpuIdMatch] {
         CPU_IDS
-    }
-
-    fn matches(&self, identity: CpuIdentity) -> bool {
-        self.id_table().iter().any(|id| id.matches(identity))
     }
 
     fn update_microcode(&self) {
@@ -89,14 +90,14 @@ impl CpuDriver for AlderLakeCpuDriver {
     }
 
     fn init_cpu(&self) {
-        // SAFETY: `id_table` matched an Alder Lake / Raptor Lake processor.
-        //
         // Deliberately omit `enable_machine_checks` before `FspSiliconInit`:
         // on RPL-S (`MCG_CAP=0xc16`), writing `IA32_MCi_CTL = u64::MAX` before
         // `FspSiliconInit` causes a silent reset (banks 7 and 9..16 report
         // latched `MCi_STATUS` with `EN=0` after `FspSiliconInit`). Also omit
-        // `lock_aes`: coreboot does not enable `SET_MSR_AESNI_LOCK_BIT` on
-        // Alder Lake / Raptor Lake.
+        // `lock_aes`: not enabled on Alder Lake / Raptor Lake.
+        //
+        // SAFETY: `id_table` matched an Alder Lake / Raptor Lake / Bartlett
+        // Lake processor.
         let cpu = unsafe { NativeMsr::new() };
         cpu.reg(MISC).modify(
             MISC_ENABLE::FAST_STRINGS::SET

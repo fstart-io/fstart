@@ -21,3 +21,4 @@ pub mod skylake_sp;
 pub mod smm;
 pub mod smrr;
 pub mod speedstep;
+mod topology;
