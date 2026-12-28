@@ -23,7 +23,7 @@ use tock_registers::{
 };
 
 register_bitfields![u64,
-    PicMessageControl [ TPR_UPDATES_DISABLE OFFSET(10) NUMBITS(1) [] ],
+    pub(super) PicMessageControl [ TPR_UPDATES_DISABLE OFFSET(10) NUMBITS(1) [] ],
     InterruptLatency [
         LIMIT OFFSET(0) NUMBITS(10) [],
         SCALE OFFSET(10) NUMBITS(3) [],
@@ -57,7 +57,7 @@ register_bitfields![u64,
     ChipsetUsage [ SMM_FLASH_WRITES OFFSET(0) NUMBITS(1) [] ]
 ];
 const MISC_ENABLE: Msr<MISC_ENABLE::Register> = Msr::new(0x1a0);
-const PIC_MESSAGE_CONTROL: Msr<PicMessageControl::Register> = Msr::new(0x2e);
+pub(super) const PIC_MESSAGE_CONTROL: Msr<PicMessageControl::Register> = Msr::new(0x2e);
 const TURBO_RATIO: Msr<TurboRatio::Register> = Msr::new(0x1ad);
 
 /// Whether `IA32_MISC_ENABLE` has Enhanced SpeedStep on (the CPU policy's
@@ -249,7 +249,7 @@ fn timer_multiplier(crystal_hz: NonZeroU32) -> Option<u32> {
 }
 /// Clear what a cold boot left in the machine-check banks, then enable all of
 /// them.
-fn enable_machine_checks(cpu: &impl MsrAccess) {
+pub(super) fn enable_machine_checks(cpu: &impl MsrAccess) {
     let cap = cpu.reg(MCG_CAP).extract();
     if cap.is_set(McgCap::CTL_P) {
         cpu.reg(MCG_CTL).set(u64::MAX);
@@ -265,7 +265,7 @@ fn enable_machine_checks(cpu: &impl MsrAccess) {
 
 /// Keep AES-NI from being disabled. The register is the core's: call this on
 /// its [`primary_thread`] only.
-fn lock_aes(cpu: &impl MsrAccess) {
+pub(super) fn lock_aes(cpu: &impl MsrAccess) {
     if cpuid(1).2 & (1 << 25) == 0 {
         return;
     }
@@ -276,19 +276,26 @@ fn lock_aes(cpu: &impl MsrAccess) {
 }
 
 /// Threads in the package.
-fn package_threads() -> Option<u16> {
+pub(super) fn package_threads() -> Option<u16> {
     topology(Topology::Core).map(|(threads, _)| threads)
 }
 
 /// The middle of `IA32_ENERGY_PERF_BIAS`, if the processor has it.
-fn set_balanced_energy_bias(cpu: &impl MsrAccess) {
+pub(super) fn set_balanced_energy_bias(cpu: &impl MsrAccess) {
     if cpuid(6).2 & (1 << 3) != 0 {
         cpu.reg(Msr::<EnergyBias::Register>::new(0x1b0))
             .modify(EnergyBias::POLICY.val(6));
     }
 }
 
-fn primary_thread() -> bool {
+/// Whether this is the thread with the package's first APIC ID, which every
+/// package has.
+pub(super) fn first_in_package() -> bool {
+    let apic_id = cpuid_count(0xb, 0).3;
+    topology(Topology::Core).is_some_and(|(_, shift)| apic_id & ((1 << shift) - 1) == 0)
+}
+
+pub(super) fn primary_thread() -> bool {
     let (shift, count, level, apic_id) = cpuid_count(0xb, 0);
     assert!(
         count & 0xffff != 0 && (level >> 8) & 0xff == 1,
