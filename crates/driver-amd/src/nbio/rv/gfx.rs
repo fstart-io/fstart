@@ -226,6 +226,9 @@ pub unsafe fn initialize(
         apply(smn, [rmw(0x1750c, 0, 0x02000011)]);
     }
     let tom2 = top_mem2.unwrap_or(0);
+    // NB_PCI_CTRL.MMIOENABLE, the one field MC_VM_NB_PCI_CTRL has.
+    const MMIO_ENABLE: u32 = 1 << 23;
+    let mmio_enable = smn.reg(SmnReg::<()>::new(0x13b0004c)).get() & MMIO_ENABLE;
     apply(
         smn,
         [
@@ -239,11 +242,7 @@ pub unsafe fn initialize(
             copy(0x6a040, 0x13b1005c),
             copy(0x6a044, 0x13b10060),
             copy(0x6a04c, 0x13b00084),
-            rmw(
-                0x6a048,
-                1 << 23,
-                smn.reg(SmnReg::<()>::new(0x13b0004c)).get(),
-            ),
+            rmw(0x6a048, MMIO_ENABLE, mmio_enable),
             rmw(0x13b0004c, 0, 1 << 4),
             rmw(0x3440, 6, 0),
             rmw(0xe370, 7, 3 | 16),
