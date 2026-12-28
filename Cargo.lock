@@ -2248,6 +2248,7 @@ dependencies = [
  "fstart-driver-usbdebug",
  "fstart-driver-vbios",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-image-build",
  "fstart-log",
  "fstart-options",
