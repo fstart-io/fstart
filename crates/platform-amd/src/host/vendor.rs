@@ -53,7 +53,10 @@ impl Image {
             Some(_) => Some(self.resolve(host, selection)?),
             None => None,
         };
-        let mut ffs = ffs(super::packed::microcode(resolved.as_slice())?, true);
+        let mut ffs = ffs(
+            super::packed::microcode(resolved.iter().map(|r| &r.files))?,
+            true,
+        );
         if let (Some(ffs), Some(resolved)) = (&mut ffs, &resolved) {
             ffs.file_assets = resolved.files.assets.clone();
         }
@@ -81,6 +84,7 @@ impl Image {
                 }
                 _ => None,
             }),
+            slots: None,
             stage_unit: super::STAGE_UNIT.into(),
             flash_size: self.flash_size,
             bios_directory: self.bios_directory,

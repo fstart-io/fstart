@@ -13,13 +13,11 @@
 //! the FFS in the layout's window.
 //!
 //! What the flash image is made of is the SoC's image kind ([`Image`]):
-//! a 16 MiB half with the PSP firmware of each SoC ([`packed`]), the
-//! SP3 flash with a half per generation ([`dual`]), or a vendor image's
-//! PSP firmware kept as it is ([`vendor`]). A flash whose halves place their
-//! reset images apart has a stage per half.
+//! a 16 MiB half with the PSP firmware of each SoC ([`packed`]), or a vendor
+//! image's PSP firmware kept as it is ([`vendor`]). The halves share a stage,
+//! unless they place their reset images apart.
 extern crate std;
 
-pub mod dual;
 pub mod packed;
 pub mod vendor;
 
@@ -137,8 +135,6 @@ pub(super) fn board_apcb_overlay<B: Board>(
 pub enum Image {
     /// A 16 MiB half with the PSP firmware of each SoC, lower half first.
     Packed(Vec<packed::Half>),
-    /// The SP3 flash: a 16 MiB half per generation, packed from blobs.
-    Dual(dual::Image),
     /// A vendor image's PSP firmware, kept byte for byte.
     Vendor(vendor::Image),
 }
@@ -148,19 +144,20 @@ impl Host {
     pub fn layout(&self) -> &Layout {
         match &self.image {
             Image::Packed(halves) => &halves[0].layout,
-            Image::Dual(image) => &image.layout,
             Image::Vendor(image) => &image.layout,
         }
     }
 
     /// The stage units, each with the layout it is linked for.
     fn stages(&self) -> Vec<(&str, &Layout)> {
-        match &self.image {
+        let mut stages = match &self.image {
             Image::Packed(halves) => (halves.iter())
                 .map(|half| (half.stage.as_str(), &half.layout))
                 .collect(),
-            _ => vec![(STAGE_UNIT, self.layout())],
-        }
+            Image::Vendor(image) => vec![(STAGE_UNIT, &image.layout)],
+        };
+        stages.dedup_by_key(|&mut (name, _)| name);
+        stages
     }
 }
 
@@ -251,7 +248,7 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
 
 /// The FFS of the payload in the layout's window. An `external` stage is
 /// only in the PSP's reset image; otherwise the FFS holds a copy of it as
-/// well (the dual-half composer copies the unit's trust policy from it).
+/// well, which RO starts from a slot.
 fn ffs(
     host: &Host,
     window: Region,
@@ -360,7 +357,6 @@ fn resolve_with_apcb(
             Image::Packed(halves) => {
                 packed::images(halves, host, selection, options, &board_apcb, ffs)?
             }
-            Image::Dual(image) => image.images(host, selection, options, &board_apcb, ffs)?,
             Image::Vendor(image) => image.images(host, selection, options, ffs)?,
         }
     };
@@ -447,7 +443,7 @@ fn sp5_half(half: crate::sp5::Half, stage: String) -> packed::Half {
         stage,
         layout: half.layout,
         bios_directory: fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
-        apob_destination: half.apob.base,
+        apob_destination: Some(half.apob.base),
         source: packed::Source {
             reset_offset: (half.layout.flash.size - half.layout.image.size) as u32,
             psp: Default::default(),

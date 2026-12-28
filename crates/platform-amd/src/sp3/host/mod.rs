@@ -1,16 +1,14 @@
 //! The host build of an SP3 board: its [`crate::host::Host`] data, from
-//! the board's facts ([`crate::board::Board`]), the SP3 layout and the SP3 flash
-//! ([`crate::host::dual`]): one reset image for every generation the board
-//! supports, linked at the common reset image address ([`layout::RESET`]),
-//! which every composed half's `0x62` entry names.
+//! the board's facts ([`crate::board::Board`]) and the SP3 layout: a flash
+//! half per generation the board supports, all with the one reset image,
+//! linked at the common address ([`layout::RESET`]).
 
 use std::vec::Vec;
 
 use crate::board::Board;
-use crate::host::{Host, dual};
+use crate::host::{Host, Image, packed};
 use crate::sp3::layout::{self, LAYOUT, RESET};
 use crate::sp3::silicon::Generation;
-use fstart_image_build::amd::halved_flash::{FlashPlan, NvramSlot, ResetSlot};
 
 pub use crate::host::{SMM_STACK_SIZE, SMM_UNIT, STAGE_FEATURE, STAGE_UNIT};
 
@@ -47,17 +45,22 @@ pub fn host<B: Board>() -> Host {
         tseg_size: crate::sp3::smm::TSEG_SIZE,
         release_only: false,
         i2c_input: false,
-        image: crate::host::Image::Dual(dual::Image {
-            layout: LAYOUT,
-            halves: (generations::<B>().into_iter())
-                .map(|generation| dual::Half {
-                    name: soc_name(generation),
+        image: Image::Packed(
+            (generations::<B>().into_iter())
+                .map(|generation| packed::Half {
+                    soc: soc_name(generation),
+                    stage: STAGE_UNIT.into(),
+                    layout: LAYOUT,
                     bios_directory: generation.bios_directory(),
+                    apob_destination: None,
+                    source: packed::Source {
+                        reset_offset: RESET.flash_offset,
+                        psp: Default::default(),
+                    },
                 })
                 .collect(),
-            plan: flash_plan::<B>(),
-        }),
-        // The settings store below the reset image of the lower half.
+        ),
+        // Below the reset image of each half.
         option_store: Some(fstart_image_build::options::OptionStore::Varstore {
             offset: layout::NVRAM.offset,
             size: layout::NVRAM.size,
@@ -65,38 +68,15 @@ pub fn host<B: Board>() -> Host {
     }
 }
 
-/// How the build's halves are laid out: every `0x62` entry of a packed
-/// generation names the reset image at the top of the lower half (above
-/// the early region), the FFS starts at [`layout::FFS_OFFSET`].
-pub fn flash_plan<B: Board>() -> FlashPlan {
-    FlashPlan {
-        generations: generations::<B>()
-            .iter()
-            .map(|g| g.bios_directory())
-            .collect(),
-        reset: ResetSlot {
-            flash_offset: RESET.flash_offset,
-            size: RESET.size,
-            destination: RESET.destination,
-        },
-        ffs_offset: layout::FFS_OFFSET,
-        dram_floor: layout::DEFERRED_BUFFER.end(),
-        nvram: Some(NvramSlot {
-            flash_offset: layout::NVRAM.offset,
-            size: layout::NVRAM.size,
-        }),
-        slots: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fstart_amdfw_format::{BiosSource, efs::BiosDirectorySlot};
     use fstart_core::board::MicrocodeConfig;
     use fstart_core::layout::RegionKind;
     use fstart_core::{FirmwareImagePolicy, StageLayout};
-    use fstart_image_build::amd::halved_flash;
-    use fstart_image_build::amd::halved_flash::AmdHalvedFlashAssembly;
+    use fstart_image_build::amd::assembly::{AmdAssembly, Firmware};
+    use fstart_image_build::amd::halves;
     use fstart_image_build::build_plan::{CargoTarget, ImageOperation, UnitOutput};
 
     use crate::board::{Board, SocId};
@@ -154,8 +134,11 @@ mod tests {
         selection
     }
 
-    fn generations(plan: &BuildPlan) -> std::vec::Vec<halved_flash::Generation> {
-        sp3(plan).packed.iter().map(|h| h.generation).collect()
+    const ROME: BiosDirectorySlot = Generation::Rome.bios_directory();
+    const MILAN: BiosDirectorySlot = Generation::Milan.bios_directory();
+
+    fn generations(plan: &BuildPlan) -> std::vec::Vec<BiosSource> {
+        sp3(plan).iter().map(|half| half.bios_directory).collect()
     }
 
     /// The plan of `B` with the selection's options parsed as the plan
@@ -165,14 +148,14 @@ mod tests {
         crate::host::resolve_board::<B>(selection, &options).map_err(|e| e.to_string())
     }
 
-    fn sp3(plan: &BuildPlan) -> &AmdHalvedFlashAssembly {
+    fn sp3(plan: &BuildPlan) -> &[AmdAssembly] {
         plan.images
             .iter()
             .find_map(|step| match &step.operation {
-                ImageOperation::AmdHalvedFlash(image) => Some(image.as_ref()),
+                ImageOperation::AmdEfs(halves) => Some(halves.as_slice()),
                 _ => None,
             })
-            .expect("not an SP3 flash assembly")
+            .expect("no AMD flash assembly")
     }
 
     #[test]
@@ -219,15 +202,11 @@ mod tests {
     fn packs_one_half_per_generation_the_blobs_have() {
         let selection = packed_selection("both", &["rome", "milan"]);
         let plan = resolve::<RomeMilanBoard>(&selection).unwrap();
-        let image = sp3(&plan);
-        assert_eq!(
-            generations(&plan),
-            [halved_flash::ROME, halved_flash::MILAN]
-        );
-        assert_eq!(
-            image.packed[1].files.bios[0].path.rsplit('/').next(),
-            Some("apcb.bin")
-        );
+        assert_eq!(generations(&plan), [ROME.into(), MILAN.into()]);
+        let Firmware::Packed { files, .. } = &sp3(&plan)[1].firmware else {
+            panic!("not packed")
+        };
+        assert_eq!(files.bios[0].path.rsplit('/').next(), Some("apcb.bin"));
         let Some(MicrocodeConfig::Amd(microcode)) = &plan.ffs_assembly().unwrap().microcode else {
             panic!("no microcode")
         };
@@ -235,10 +214,7 @@ mod tests {
         // A Rome-only donor makes a Rome-only image, with Rome's microcode.
         let rome = packed_selection("rome", &["rome"]);
         let mut plan = resolve::<RomeMilanBoard>(&rome).unwrap();
-        assert_eq!(
-            generations(&plan),
-            [halved_flash::ROME, halved_flash::MILAN]
-        );
+        assert_eq!(generations(&plan), [ROME.into(), MILAN.into()]);
         // The image steps find the plan's blob directory at the host's.
         let in_dir = |selection: &BuildSelection| {
             let blobs = Some(selection.options["blobs"].as_str().into());
@@ -250,15 +226,15 @@ mod tests {
                 .named_exists(std::path::Path::new("/"), std::path::Path::new(path))
             }
         };
-        halved_flash::keep_present(&mut plan, &in_dir(&rome)).unwrap();
-        assert_eq!(generations(&plan), [halved_flash::ROME]);
+        halves::keep_present(&mut plan, &in_dir(&rome)).unwrap();
+        assert_eq!(generations(&plan), [ROME.into()]);
         let Some(MicrocodeConfig::Amd(microcode)) = &plan.ffs_assembly().unwrap().microcode else {
             panic!("no microcode")
         };
         assert!(microcode.files.iter().all(|file| file.contains("rome")));
         let none = packed_selection("none", &[]);
         let mut plan = resolve::<RomeMilanBoard>(&none).unwrap();
-        assert!(halved_flash::keep_present(&mut plan, &in_dir(&none)).is_err());
+        assert!(halves::keep_present(&mut plan, &in_dir(&none)).is_err());
         // Every listed generation needs a board table.
         let mut no_milan_table = selection;
         no_milan_table.manifests.board["amd"]
@@ -272,16 +248,18 @@ mod tests {
     fn the_options_store_is_the_flash_plans_settings_store() {
         use fstart_image_build::options::OptionStore;
         let plan = resolve::<RomeMilanBoard>(&packed_selection("store", &["rome"])).unwrap();
-        let slot = sp3(&plan).compose.nvram.unwrap();
-        assert_eq!(
-            plan.options.store,
-            Some(OptionStore::Varstore {
-                offset: slot.flash_offset,
-                size: slot.size,
-            })
-        );
-        // It ends where the reset image starts.
-        assert_eq!(slot.end(), sp3(&plan).compose.reset.flash_offset);
+        for half in sp3(&plan) {
+            let slot = half.nvram.unwrap();
+            assert_eq!(
+                plan.options.store,
+                Some(OptionStore::Varstore {
+                    offset: slot.offset,
+                    size: slot.size,
+                })
+            );
+            // It ends where the reset image starts.
+            assert_eq!(slot.offset + slot.size, RESET.flash_offset);
+        }
         assert_eq!(plan.options.options[0].key, "debug_level");
     }
 
@@ -336,38 +314,26 @@ mod tests {
     }
 
     #[test]
-    fn plan_composes_every_supported_half_with_the_ffs_in_the_common_window() {
+    fn every_half_has_the_stage_and_the_ffs() {
         let selection = packed_selection("window", &["rome", "milan"]);
         let plan = resolve::<RomeMilanBoard>(&selection).unwrap();
-        let image = sp3(&plan);
-        assert_eq!(image.stage_unit, STAGE_UNIT);
-        assert_eq!(
-            image.compose,
-            FlashPlan {
-                generations: vec![halved_flash::ROME, halved_flash::MILAN],
-                reset: ResetSlot {
-                    flash_offset: 0xd0_0000,
-                    size: 0x30_0000,
-                    destination: 0x75d0_0000
-                },
-                ffs_offset: 0x60_0000,
-                dram_floor: 0x75c2_0000,
-                nvram: Some(NvramSlot {
-                    flash_offset: 0xcc_0000,
-                    size: 0x4_0000
-                }),
-                slots: None,
-            }
-        );
+        // One stage and one FFS, which both halves carry at the same place.
+        assert_eq!(plan.stages, [STAGE_UNIT]);
+        for half in sp3(&plan) {
+            assert_eq!(half.stage_unit, STAGE_UNIT);
+            assert_eq!(half.reset_destination, 0x75d0_0000);
+            let window = half.ffs.as_ref().unwrap();
+            assert_eq!((window.offset, window.size), (0x60_0000, 0x6c_0000));
+        }
         let config = plan.config("rome-milan-board").unwrap();
         assert_eq!(
             config.build.firmware_image,
-            FirmwareImagePolicy::memory_mapped(0xfd_0060_0000, 0x6c_0000)
+            FirmwareImagePolicy::memory_mapped(0xff60_0000, 0x6c_0000)
         );
         let StageLayout::Monolithic(stage) = &config.stages else {
             panic!("not monolithic")
         };
-        assert!(!stage.external && stage.load_addr == 0x75d0_0000);
+        assert!(stage.external && stage.load_addr == 0x75d0_0000);
         assert!(config.payload.is_none() && plan.inputs.is_empty());
         // Without blobs, the units and the FFS but no flash image.
         let unpacked = resolve::<RomeMilanBoard>(&BuildSelection::default()).unwrap();
@@ -432,7 +398,7 @@ mod tests {
         let json = serde_json::to_string(&plan).unwrap();
         let back: BuildPlan = serde_json::from_str(&json).unwrap();
         back.order().unwrap();
-        assert_eq!(sp3(&back).compose, sp3(&plan).compose);
+        assert_eq!(generations(&back), generations(&plan));
     }
 
     #[test]
@@ -441,9 +407,9 @@ mod tests {
         let layout = fstart_core::layout::Layout::parse(bytes.as_bytes()).unwrap();
         let find = |kind| layout.regions().find(|r| r.kind == kind).unwrap();
         assert_eq!(find(RegionKind::Image).base, 0x75d0_0000);
-        assert_eq!(find(RegionKind::Firmware).base, 0xfd_0060_0000);
-        assert_eq!(find(RegionKind::Firmware).end(), Some(0xfd_00cc_0000));
-        assert_eq!(find(RegionKind::Flash).base, 0xfd_0000_0000);
+        assert_eq!(find(RegionKind::Firmware).base, 0xff60_0000);
+        assert_eq!(find(RegionKind::Firmware).end(), Some(0xffcc_0000));
+        assert_eq!(find(RegionKind::Flash).base, 0xff00_0000);
         assert_eq!(find(RegionKind::Stack).end(), Some(LAYOUT.stack.end()));
     }
 }

@@ -201,7 +201,7 @@ pub struct BoardBlobs {
     pub firmware: Option<SocBlobs>,
     /// Require this half of a 32 MiB donor, with its exact EFS word.
     #[serde(default)]
-    pub donor_half: Option<super::halved_flash::FlashHalf>,
+    pub donor_half: Option<super::halves::FlashHalf>,
     /// SHA-256 of that exact half where the inventory is revision-specific.
     #[serde(default)]
     pub donor_sha256: Option<String>,
@@ -342,10 +342,9 @@ pub fn apcb_file(board: &str, instance: u8) -> String {
 }
 
 /// What an image is packed from: the PSP partition's files (absolute
-/// paths), the microcode files and the data assets of the FFS.
+/// paths) and what the FFS carries of them.
 pub struct Resolved {
     pub files: PspFiles,
-    pub microcode: Vec<String>,
     /// The vendor image whose PSP firmware the image keeps
     /// ([`SocBlobs::vendor_image`]).
     pub vendor_image: Option<String>,
@@ -475,14 +474,14 @@ pub fn resolve(
             psp_nv: None,
             apcb,
             apcb_overlay,
+            microcode: soc
+                .microcode
+                .iter()
+                .map(|m| path(&m.file))
+                .collect::<Result<_, _>>()?,
             assets,
             psp_app: board.psp_app,
         },
-        microcode: soc
-            .microcode
-            .iter()
-            .map(|m| path(&m.file))
-            .collect::<Result<_, _>>()?,
         vendor_image: soc.vendor_image.as_deref().map(path).transpose()?,
     })
 }

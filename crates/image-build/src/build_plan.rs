@@ -48,9 +48,6 @@ pub enum ImageOperation {
     /// the artefact of the FFS step it names in its window, if any. Or two,
     /// the 16 MiB halves of a flash for two SoCs, lower half first.
     AmdEfs(Vec<crate::amd::assembly::AmdAssembly>),
-    /// An AMD halved flash: the artefact of the FFS step it names and
-    /// the PSP-copied stage unit composed per repeated 16 MiB boot half.
-    AmdHalvedFlash(Box<crate::amd::halved_flash::AmdHalvedFlashAssembly>),
     /// An x86 flash mapped below 4 GiB: the artefact of the FFS step it
     /// names at its offset and the linked stage's flash segments.
     X86Flash(Box<crate::x86_flash::X86FlashAssembly>),
@@ -67,7 +64,6 @@ impl ImageOperation {
                 .iter()
                 .find_map(|image| image.ffs.as_ref())
                 .map(|window| window.step.as_str()),
-            Self::AmdHalvedFlash(image) => Some(&image.ffs),
             Self::X86Flash(image) => Some(&image.ffs),
         }
     }
@@ -78,7 +74,7 @@ impl ImageOperation {
         match self {
             Self::Ffs(_) => FfsAssembly::INPUTS,
             Self::AmpereFlash(_) => crate::ampere::AmpereFlash::INPUTS,
-            Self::AmdEfs(_) | Self::AmdHalvedFlash(_) | Self::X86Flash(_) => &[],
+            Self::AmdEfs(_) | Self::X86Flash(_) => &[],
         }
     }
 }
@@ -112,7 +108,7 @@ impl BuildPlan {
             ImageOperation::X86Flash(op) => {
                 Some(op.prolog_body.as_ref()?.slot_layout?.to_slot_layout())
             }
-            ImageOperation::AmdHalvedFlash(op) => Some(op.compose.slots?.layout.to_slot_layout()),
+            ImageOperation::AmdEfs(halves) => Some(halves.first()?.slots?.to_slot_layout()),
             _ => None,
         })
     }
@@ -659,11 +655,6 @@ impl BuildPlan {
         self.validate_images()?;
         self.validate_run()?;
         self.validate_amd_efs()?;
-        for step in &self.images {
-            if let ImageOperation::AmdHalvedFlash(image) = &step.operation {
-                image.validate(self)?;
-            }
-        }
         self.validate_bootstrap()?;
         self.validate_input_bindings()
     }

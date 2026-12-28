@@ -22,7 +22,7 @@ pub fn host<V: Variant>(max_cpus: u16) -> Host {
             stage: STAGE_UNIT.into(),
             layout,
             bios_directory: BiosDirectorySlot::Family19h,
-            apob_destination: V::APOB.base,
+            apob_destination: Some(V::APOB.base),
             source: packed::Source {
                 reset_offset: (layout.flash.size - layout.image.size) as u32,
                 psp: Default::default(),

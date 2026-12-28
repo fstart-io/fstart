@@ -88,16 +88,18 @@ impl Slots {
     }
 }
 
-/// The anchor of this boot: this image's own, or the one RO passed on.
-pub(crate) fn anchor(own: impl FnOnce() -> FlashAnchor) -> FlashAnchor {
+/// The anchor of this boot: this image's own, `None` without slots, or the
+/// one RO passed on.
+pub(crate) fn anchor(own: impl FnOnce() -> Option<FlashAnchor>) -> Option<FlashAnchor> {
     if psp_reset::slot_handoff().is_none() {
         return own();
     }
     let mut bytes = [0; ANCHOR_SIZE];
     super::read_phys(ANCHOR_AT, &mut bytes);
-    FlashAnchor::parse(&bytes)
+    let anchor = FlashAnchor::parse(&bytes)
         .filter(|anchor| anchor.slot_count.get() != 0)
-        .or_halt("slot flash anchor")
+        .or_halt("slot flash anchor");
+    Some(anchor)
 }
 
 /// The region this boot runs from. RO does not return if a slot boots.

@@ -7,20 +7,22 @@
 extern crate std;
 use super::{Host, bounded};
 use crate::HostOptions;
-use crate::layout::Layout;
+use crate::layout::{Layout, Region};
 use fstart_amdfw_format::efs::BiosDirectorySlot;
+use fstart_core::FirmwareImagePolicy;
 use fstart_core::board::{AmdMicrocodeConfig, MicrocodeConfig};
 use fstart_image_build::{
     amd::{
-        assembly::{AmdAssembly, FfsWindow, Firmware, PspOptions},
+        assembly::{AmdAssembly, FfsWindow, Firmware, PspFiles, PspOptions},
         blobs,
-        halved_flash::FlashHalf,
+        halves::FlashHalf,
     },
-    build_plan::{FfsAssembly, ImageOperation, ImageStep},
+    build_plan::{BootstrapRole, FfsAssembly, ImageOperation, ImageStep},
     files::BLOBS_DIR,
     plan::BuildSelection,
+    x86_flash::{SlotLayoutKind, X86SlotLayout, compute_slot_layout},
 };
-use std::{format, path::Path, string::String, vec::Vec};
+use std::{format, path::Path, string::String, vec, vec::Vec};
 
 /// How the PSP firmware packed from the files of the SoC's and the board's
 /// blob tables ([`blobs`]) makes the image: the PSP partition, the reset
@@ -40,8 +42,8 @@ pub struct Half {
     pub layout: Layout,
     /// Where the PSP finds the BIOS directory.
     pub bios_directory: BiosDirectorySlot,
-    /// Where the PSP writes the APOB.
-    pub apob_destination: u64,
+    /// Where the PSP writes the APOB. `None`: where the blob tables say.
+    pub apob_destination: Option<u64>,
     pub source: Source,
 }
 
@@ -60,12 +62,19 @@ pub(super) fn images(
         Some(_) => packed(halves, host, selection, board_apcb)?,
         None => Vec::new(),
     };
-    let mut ffs = ffs(microcode(&packed)?, true);
-    // The video BIOSes of the SoCs' blob tables go into the FFS.
+    let files = || packed.iter().map(|(files, _)| files);
+    // Without a flash the FFS has no slots to go into.
+    let slots = slots(host.layout(), options)?.filter(|_| !packed.is_empty());
+    let mut ffs = ffs(microcode(files())?, slots.is_none());
     if let Some(ffs) = &mut ffs {
-        ffs.file_assets = (packed.iter())
-            .flat_map(|packed| packed.files.assets.iter().cloned())
-            .collect();
+        // The video BIOSes of the SoCs' blob tables go into the FFS.
+        ffs.file_assets = files().flat_map(|f| f.assets.iter().cloned()).collect();
+        if let Some((_, ro)) = slots {
+            // The same FFS goes into RO's region and every slot.
+            ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(ro.base, ro.size);
+            ffs.stage_compression = Some(crate::compression::STAGE);
+            ffs.bootstrap = vec![(halves[0].stage.clone(), BootstrapRole::Mainstage)];
+        }
     }
     let has_ffs = ffs.is_some();
     let mut steps: Vec<ImageStep> = ffs.map(ImageStep::from).into_iter().collect();
@@ -79,25 +88,27 @@ pub(super) fn images(
         _ => None,
     };
     let assemblies = (halves.iter().zip(packed))
-        .map(|(half, packed)| {
+        .map(|(half, (files, apob_destination))| {
             let layout = &half.layout;
+            let window = slots.map_or(layout.ffs, |(_, ro)| Some(ro));
             AmdAssembly {
                 firmware: Firmware::Packed {
-                    files: packed.files,
+                    files,
                     reset_offset: Some(half.source.reset_offset),
                 },
-                ffs: layout.ffs.filter(|_| has_ffs).map(|window| FfsWindow {
+                ffs: window.filter(|_| has_ffs).map(|window| FfsWindow {
                     step: ImageStep::FFS.into(),
                     offset: (window.base - layout.flash.base) as u32,
                     size: window.size as u32,
                 }),
+                slots: slots.map(|(slots, _)| slots),
                 nvram,
                 stage_unit: half.stage.clone(),
                 flash_size: layout.flash.size as u32,
                 bios_directory: half.bios_directory.into(),
                 reset_size: layout.image.size as u32,
                 reset_destination: layout.image.base,
-                apob_destination: half.apob_destination,
+                apob_destination,
                 // Entry 0x6B is only for a PSP verstage.
                 shared_memory: None,
                 psp: half.source.psp,
@@ -108,23 +119,40 @@ pub(super) fn images(
     Ok(steps)
 }
 
-/// The files of each of `halves`: the SoC's blob table
-/// (`[package.metadata.fstart.amd.<soc>]` of this crate) and the board's
-/// (`[package.metadata.fstart.amd]`) in the build's blob directory, as the
-/// plan names it ([`BLOBS_DIR`]).
+/// The slots of `--option layout=` in the FFS window of `layout`, and what of
+/// the window is left for RO's FFS.
+fn slots(
+    layout: &Layout,
+    options: &HostOptions,
+) -> Result<Option<(X86SlotLayout, Region)>, String> {
+    let kind = SlotLayoutKind::from_option(options.layout.as_deref())?;
+    let Some(window) = layout.ffs else {
+        return Ok(None);
+    };
+    let above = layout.flash.end() - window.end();
+    let offset = (window.base - layout.flash.base) as u32;
+    let computed = compute_slot_layout(layout.flash.size, above, offset, kind)?;
+    Ok(computed.slot_layout.map(|slots| {
+        let ro = layout.flash.base + computed.ro_offset;
+        (slots, Region::new(ro, window.end() - ro))
+    }))
+}
+
+/// The files of each of `halves` and where its PSP writes the APOB: the SoC's
+/// blob table (`[package.metadata.fstart.amd.<soc>]` of this crate) and the
+/// board's (`[package.metadata.fstart.amd]`) in the build's blob directory, as
+/// the plan names it ([`BLOBS_DIR`]).
 fn packed(
     halves: &[Half],
     host: &Host,
     selection: &BuildSelection,
     board_apcb: &impl Fn(crate::board::SocId) -> fstart_image_build::amd::apcb::ApcbOverlay,
-) -> Result<Vec<blobs::Resolved>, String> {
+) -> Result<Vec<(PspFiles, u64)>, String> {
     let tables = &selection.manifests;
     let inventory = blobs::tables(&tables.board, &tables.platform)?;
     if inventory.len() != halves.len() {
-        return Err(format!(
-            "{} needs one firmware inventory per SoC",
-            host.name
-        ));
+        let name = host.name;
+        return Err(format!("{name} needs one firmware inventory per SoC"));
     }
     let name = tables.board["board"]
         .as_str()
@@ -141,45 +169,34 @@ fn packed(
             if board.donor_half.is_some_and(|donor| donor != position) {
                 return Err(format!("the {soc_name} donor half is not the image's"));
             }
-            if (board.apob_destination.or(soc.apob_destination))
-                .is_some_and(|apob| apob != half.apob_destination)
-            {
-                return Err(format!(
-                    "the {soc_name} table places the APOB away from the layout's"
-                ));
+            let table = board.apob_destination.or(soc.apob_destination);
+            let apob = (half.apob_destination.or(table))
+                .ok_or_else(|| format!("the {soc_name} table has no APOB destination"))?;
+            if table.is_some_and(|table| table != apob) {
+                return Err(format!("the {soc_name} table moves the layout's APOB"));
             }
             let flash_size = half.layout.flash.size as u32;
-            let mut resolved = blobs::resolve(soc, board, name, Path::new(BLOBS_DIR), flash_size)?;
+            let mut files =
+                blobs::resolve(soc, board, name, Path::new(BLOBS_DIR), flash_size)?.files;
             if let Some(soc_id) = crate::board::SocId::from_name(soc_name) {
                 let mut overlay = board_apcb(soc_id);
-                overlay.merge(resolved.files.apcb_overlay);
-                resolved.files.apcb_overlay = overlay;
+                overlay.merge(files.apcb_overlay);
+                files.apcb_overlay = overlay;
             }
-            Ok(resolved)
+            Ok((files, apob))
         })
         .collect()
 }
 
-/// The microcode patches the FFS carries for the CPU driver: the microcode
-/// files of each SoC's blob table, or else the BIOS directory's `0x66`
-/// entries declared by the board's inline firmware inventory.
-pub(super) fn microcode(packed: &[blobs::Resolved]) -> Result<Option<MicrocodeConfig>, String> {
+/// The microcode patches of `packed` the FFS carries for the CPU driver.
+pub(super) fn microcode<'a>(
+    packed: impl IntoIterator<Item = &'a PspFiles>,
+) -> Result<Option<MicrocodeConfig>, String> {
     let mut files = heapless::Vec::new();
-    for packed in packed {
-        let entries = (packed.files.bios.iter())
-            .filter(|f| {
-                packed.microcode.is_empty()
-                    && f.key.kind == fstart_amdfw_format::directory::bios::MICROCODE
-            })
-            .map(|f| &f.path);
-        for file in packed.microcode.iter().chain(entries) {
-            files
-                .push(bounded(file)?)
-                .map_err(|_| "too many microcode files")?;
-        }
+    for file in packed.into_iter().flat_map(PspFiles::cpu_microcode) {
+        files
+            .push(bounded(file)?)
+            .map_err(|_| "too many microcode files")?;
     }
-    if files.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(MicrocodeConfig::Amd(AmdMicrocodeConfig { files })))
+    Ok((!files.is_empty()).then_some(MicrocodeConfig::Amd(AmdMicrocodeConfig { files })))
 }

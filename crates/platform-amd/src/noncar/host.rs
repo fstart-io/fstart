@@ -27,7 +27,7 @@ pub fn host<S: HostSoc>(max_cpus: u16) -> Host {
             stage: STAGE_UNIT.into(),
             layout: S::LAYOUT,
             bios_directory: S::BIOS_DIRECTORY,
-            apob_destination: S::APOB.base,
+            apob_destination: Some(S::APOB.base),
             source: S::SOURCE,
         }]),
         option_store: S::NVRAM.map(

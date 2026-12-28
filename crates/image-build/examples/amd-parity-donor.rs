@@ -6,7 +6,6 @@ use fstart_image_build::{
         apcb::is_apcb,
         assembly::{Firmware, PspFiles},
         blobs::SocBlobs,
-        halved_flash::HALF_SIZE,
     },
     build_plan::ImageOperation,
     bundle::Bundle,
@@ -57,50 +56,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .pop()
         .ok_or("no image recipe")?
         .operation;
-    let donor = match (manifest.board.as_str(), operation) {
-        ("gigabyte-mj11-ec1" | "tyan-s8040", ImageOperation::AmdEfs(mut halves)) => {
-            let image = &mut halves[0];
-            let [(soc, _)] = tables.as_slice() else {
-                return Err("expected one SoC".into());
-            };
-            let window = image.ffs.take().ok_or("missing FFS window")?;
-            let Firmware::Packed { files, .. } = &image.firmware else {
-                return Err("expected packed PSP firmware".into());
-            };
-            let blobs = image
-                .bindings()?
-                .iter()
-                .map(|b| placeholder(files, &b.path))
-                .collect::<Result<Vec<_>, _>>()?;
-            let refs: Vec<_> = blobs.iter().map(Vec::as_slice).collect();
-            let mut donor = image.assemble(&refs, &vec![0x55; image.reset_size as usize], None)?;
-            assert!(donor.is_whole_flash(image.flash_size));
-            patches(
-                soc,
-                &mut donor.bytes[window.offset as usize..][..window.size as usize],
-            )?;
-            donor.bytes
-        }
-        ("tyan-s8030", ImageOperation::AmdHalvedFlash(image)) => {
-            let plan = &image.compose;
-            let mut donor = Vec::with_capacity(2 * HALF_SIZE);
-            for half in &image.packed {
-                // The donor tables need not be listed in flash order.
-                let (soc, _) = tables
-                    .iter()
-                    .find(|(soc, _)| soc.bios_directory == half.generation.into())
-                    .ok_or("missing generation's blob table")?;
-                let mut bytes = half.pack(plan, &|path| placeholder(&half.files, path))?;
-                patches(
-                    soc,
-                    &mut bytes[plan.ffs_offset as usize..plan.ffs_limit() as usize],
-                )?;
-                donor.extend(bytes);
-            }
-            donor
-        }
-        _ => return Err("unsupported AMD fixture".into()),
+    let ImageOperation::AmdEfs(halves) = operation else {
+        return Err("expected an AMD flash".into());
     };
+    if !matches!(
+        manifest.board.as_str(),
+        "gigabyte-mj11-ec1" | "tyan-s8040" | "tyan-s8030"
+    ) {
+        return Err("unsupported AMD fixture".into());
+    }
+    let mut donor = Vec::new();
+    for mut half in halves {
+        // The donor tables need not be listed in flash order.
+        let (soc, _) = (tables.iter())
+            .find(|(soc, _)| soc.bios_directory == half.bios_directory)
+            .ok_or("missing SoC's blob table")?;
+        let window = half.ffs.take().ok_or("missing FFS window")?;
+        let Firmware::Packed { files, .. } = &half.firmware else {
+            return Err("expected packed PSP firmware".into());
+        };
+        let blobs = half
+            .bindings()?
+            .iter()
+            .map(|b| placeholder(files, &b.path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let refs: Vec<_> = blobs.iter().map(Vec::as_slice).collect();
+        let mut image = half.assemble(&refs, &vec![0x55; half.reset_size as usize], None)?;
+        assert!(image.is_whole_flash(half.flash_size));
+        patches(
+            soc,
+            &mut image.bytes[window.offset as usize..][..window.size as usize],
+        )?;
+        donor.extend(image.bytes);
+    }
     fs::write(out, &donor)?;
     if let Some(zip_out) = zip_out {
         // Wrap the synthetic ROM in a vendor-style update ZIP alongside

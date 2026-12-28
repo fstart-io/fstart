@@ -158,15 +158,10 @@ impl<F> State<F> {
 
 /// What the socket's services keep between the phases.
 pub struct Flow {
-    /// The FFS in the CPU view (ROM3), from the flash anchor.
+    /// The flash half the PSP booted, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
-    ffs: Region,
-    /// The FFS's flash offset, for the payload's settings storage.
-    #[cfg(feature = "payload-uefi")]
-    ffs_offset: u32,
+    booted: crate::media::Booted,
     tseg: Region,
-    /// The size of the flash part.
-    rom_size: u32,
 }
 
 /// CPUID → revision: the generation picks the silicon steps. An unknown
@@ -341,17 +336,15 @@ impl<F> State<F> {
         parts::Ctx {
             soc: &self.soc,
             #[cfg(feature = "payload-uefi")]
-            ffs: flow.ffs,
-            #[cfg(feature = "payload-uefi")]
-            ffs_offset: flow.ffs_offset,
+            booted: flow.booted,
             smm: self.smm,
         }
     }
 }
 
-/// The flash as this boot sees it, the APOB its BIOS directory names,
-/// the stored options over the board's policy, the memory map with
-/// TSEG, the TPM, then the FFS the flash anchor names.
+/// The booted flash half, the APOB its BIOS directory names, the stored
+/// options over the board's policy, the memory map with TSEG, the TPM, then
+/// the FFS.
 pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     hw: &mut Hw,
     config: &mut Config,
@@ -361,15 +354,12 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     let generation = Generation::of(hw.identity.silicon());
     step(0x14, "APOB");
     let parts::Flash {
-        efs: flash,
+        booted,
         ffs,
-        #[cfg(feature = "payload-uefi")]
-        ffs_offset,
-        size: rom_size,
-        nvram,
         slot_root,
     } = parts::flash(&hw.fch, generation, hw.timer);
-    let (apob, apob_span) = parts::read_apob(flash, generation);
+    let (apob, apob_span) = parts::read_apob(&booted, generation);
+    let nvram = Some(&booted.rom[layout::NVRAM.offset as usize..layout::NVRAM.end() as usize]);
     // The console level first, then the policy overrides, before the
     // first step that reads the policy after the FCH reset tasks (the
     // DF plan).
@@ -409,7 +399,7 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
 
     if board.discrete_tpm {
         step(0x16, "TPM");
-        crate::tpm::start(parts::reset_image(flash, generation), true)?;
+        crate::tpm::start(booted.reset_image(), true)?;
         if let Some(root) = slot_root {
             crate::tpm::measure_slot(ffs.base, &root);
         }
@@ -429,11 +419,8 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
         options,
         flow: Flow {
             #[cfg(feature = "payload-uefi")]
-            ffs,
-            #[cfg(feature = "payload-uefi")]
-            ffs_offset,
+            booted,
             tseg,
-            rom_size,
         },
     })
 }
@@ -541,7 +528,8 @@ pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
     let state = &silicon.state;
     let view = state.view(flow);
     let rsdp = parts::handoff::acpi(&view, numa, nbios, pci, &acpi, board);
-    let smbios = super::smbios::install(&view, &silicon.cpus, flow.rom_size, smbios, pci);
+    let smbios =
+        super::smbios::install(&view, &silicon.cpus, layout::HALF_SIZE as u32, smbios, pci);
     Tables {
         rsdp: Some(rsdp),
         smbios: Some(smbios),
