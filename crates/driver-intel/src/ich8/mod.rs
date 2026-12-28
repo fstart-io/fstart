@@ -706,6 +706,7 @@ impl IntelIch8 {
         let rcba = self.rcba();
         Self::configure_spi_vscc(rcba, self.config.spi_vscc);
         ich::enable_ioapic(&self.rcba().regs().oic);
+        ich::lock_ioapic();
         self.lpc_regs().serirq_cntl.set(0xc0);
         self.configure_power_options();
         self.configure_cstates();

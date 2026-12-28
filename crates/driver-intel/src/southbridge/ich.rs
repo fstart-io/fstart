@@ -122,6 +122,12 @@ pub(crate) fn enable_ioapic(oic: &MmioReadWrite<u8, OIC_REG::Register>) {
     let _ = oic.get();
 }
 
+/// Lock the write-once size of the I/O APIC's redirection table.
+pub(crate) fn lock_ioapic() {
+    // SAFETY: `enable_ioapic` decodes the I/O APIC here, and the BSP owns it.
+    unsafe { fstart_arch::x86::ioapic::IoApic::new(0xfec0_0000) }.lock_redirection_entries();
+}
+
 pub(crate) fn enable_hpet(hptc: &MmioReadWrite<u32, HPTC::Register>) {
     hptc.modify(HPTC::ENABLE::SET + HPTC::ADDRESS_SELECT.val(0));
     let _ = hptc.get();
