@@ -1,9 +1,5 @@
 #![no_std]
 #![recursion_limit = "512"]
-#![expect(
-    clippy::modulo_one,
-    reason = "register_structs! checks u8 field alignment with `% 1`"
-)]
 
 extern crate alloc;
 

@@ -1,7 +1,10 @@
 //! Cold-boot DDR3-1067 training, from coreboot GM45 raminit_read_write_training.c.
 //! The temporary sequential 128 MiB/rank map remains active throughout.
 
+use super::super::regs::{Channel, MchBar, ReadLane, WriteGroup};
 use super::*;
+use fstart_core::ConstVec;
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use zerocopy::byteorder::{LE, U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -37,72 +40,6 @@ const MASKS_F: [[u32; 2]; 4] = [
     [0, 0x00ff00ff],
 ];
 
-// These are byte addresses in the temporary rank map, not SPD capacities.
-// Never admit an empty bunch (an empty comparison would pass vacuously).
-#[derive(Clone, Copy)]
-pub(super) struct AddressBunch {
-    addrs: [usize; 4],
-    count: usize,
-}
-impl AddressBunch {
-    const fn new() -> Self {
-        Self {
-            addrs: [0; 4],
-            count: 0,
-        }
-    }
-    fn push(&mut self, addr: usize) -> Result<(), ServiceError> {
-        let slot = self
-            .addrs
-            .get_mut(self.count)
-            .ok_or(ServiceError::HardwareError)?;
-        *slot = addr;
-        self.count += 1;
-        Ok(())
-    }
-    pub(super) fn iter(&self) -> impl Iterator<Item = &usize> {
-        self.addrs[..self.count].iter()
-    }
-}
-
-pub(super) fn rank_addresses(
-    dimms: &Ddr3Channels,
-    bases: &[[Option<usize>; 2]; 2],
-) -> Result<[AddressBunch; 2], ServiceError> {
-    let mut bunches = [AddressBunch::new(); 2];
-    let mut next = 0;
-    for ch in 0..2 {
-        let ranks = dimms.dimms[ch].map_or(0, |d| d.ranks);
-        if ranks > 2 || dimms.dimms[ch].is_some_and(|d| super::spd::validate(&d).is_err()) {
-            return Err(ServiceError::HardwareError);
-        }
-        for rank in 0..usize::from(ranks) {
-            let addr = bases[ch][rank].ok_or(ServiceError::HardwareError)?;
-            if addr != next || addr > 3 * (128 << 20) {
-                return Err(ServiceError::HardwareError);
-            }
-            bunches[ch].push(addr)?;
-            next += 128 << 20;
-        }
-        if bases[ch][usize::from(ranks)..].iter().any(Option::is_some) {
-            return Err(ServiceError::HardwareError);
-        }
-    }
-    if next == 0 {
-        return Err(ServiceError::HardwareError);
-    }
-    Ok(bunches)
-}
-
-fn read_offset(ch: usize, lane: usize) -> u32 {
-    assert!(lane < 8);
-    io_channel_offset(ch, 0x14b0 + (7 - lane) * 4)
-}
-fn write_offset(ch: usize, group: usize) -> u32 {
-    assert!(group < 4);
-    io_channel_offset(ch, 0x1470 + (3 - group) * 4)
-}
-
 // Represent both training positions as eighth-cycle coordinates. The hardware
 // bounds, not an arbitrary iteration budget, terminate all searches.
 fn read_parts(steps: i32) -> Result<(u32, u32), ServiceError> {
@@ -111,6 +48,7 @@ fn read_parts(steps: i32) -> Result<(u32, u32), ServiceError> {
     }
     Ok(((steps / 8) as u32, (steps % 8) as u32))
 }
+
 fn write_parts(steps: i32) -> Result<(u32, u32, u32), ServiceError> {
     if !(0..4 * 12 * 8).contains(&steps) {
         return Err(ServiceError::HardwareError);
@@ -121,16 +59,15 @@ fn write_parts(steps: i32) -> Result<(u32, u32, u32), ServiceError> {
         (steps % 8) as u32,
     ))
 }
-fn set_read(mch: &Mchbar, ch: usize, lane: usize, steps: i32) -> Result<(), ServiceError> {
+
+fn set_read(mch: MchBar, ch: Channel, lane: usize, steps: i32) -> Result<(), ServiceError> {
     let (t, p) = read_parts(steps)?;
-    mch.clrsetbits32(
-        read_offset(ch, lane),
-        (0xf << 20) | (7 << 16),
-        (t << 20) | (p << 16),
-    );
+    mch.reg(MchBar::read_lane(ch, lane))
+        .modify(ReadLane::T.val(t) + ReadLane::P.val(p));
     Ok(())
 }
-fn set_write(mch: &Mchbar, ch: usize, group: usize, steps: i32) -> Result<(), ServiceError> {
+
+fn set_write(mch: MchBar, ch: Channel, group: usize, steps: i32) -> Result<(), ServiceError> {
     let (f, t, original_p) = write_parts(steps)?;
     // DDR3-1067: boundary correction and delay-select encoding from coreboot.
     let p = if (t == 9 && original_p >= 4) || (t == 10 && original_p < 4) {
@@ -145,10 +82,8 @@ fn set_write(mch: &Mchbar, ch: usize, group: usize, steps: i32) -> Result<(), Se
     } else {
         0
     };
-    mch.clrsetbits32(
-        write_offset(ch, group),
-        (0xf << 28) | (7 << 24) | (3 << 18) | (3 << 16),
-        (t << 28) | (p << 24) | (f << 18) | (d << 16),
+    mch.reg(MchBar::write_group(ch, group)).modify(
+        WriteGroup::T.val(t) + WriteGroup::P.val(p) + WriteGroup::F.val(f) + WriteGroup::D.val(d),
     );
     Ok(())
 }
@@ -255,7 +190,7 @@ fn write_training_word(address: usize, value: u32) {
     }
 }
 
-fn read_test(lane: usize, addresses: &AddressBunch) -> bool {
+fn read_test(lane: usize, addresses: &[usize]) -> bool {
     let word_offset = lane & 4;
     let mask = 0xff << ((lane & 3) * 8);
     addresses.iter().all(|&addr| {
@@ -265,14 +200,16 @@ fn read_test(lane: usize, addresses: &AddressBunch) -> bool {
         })
     })
 }
-fn train_read(mch: &Mchbar, ch: usize, addresses: &AddressBunch) -> Result<(), ServiceError> {
-    for &addr in addresses.iter() {
+
+fn train_read(mch: MchBar, ch: Channel, addresses: &[usize]) -> Result<(), ServiceError> {
+    for &addr in addresses {
         for off in (0..320).step_by(4) {
             write_training_word(addr + off, READ_PATTERN[off / 8]);
         }
     }
     for lane in 0..8 {
-        mch.clrsetbits32(read_offset(ch, lane), 0, 3 << 25);
+        mch.reg(MchBar::read_lane(ch, lane))
+            .modify(ReadLane::TRAINED_EN.val(3));
         let mean = find_eye(
             0,
             8,
@@ -286,48 +223,46 @@ fn train_read(mch: &Mchbar, ch: usize, addresses: &AddressBunch) -> Result<(), S
     Ok(())
 }
 
-fn write_test(mch: &Mchbar, addresses: &AddressBunch, masks: [u32; 2]) -> bool {
-    let regs = mch.regs();
-    let arbitration = regs.misc1.get();
-    let control = regs.misc0.get();
-    regs.misc1.set(arbitration | (0xf << 28));
-    regs.misc0.set(control | (1 << 4));
-    let mut good = true;
-    'ranks: for &addr in addresses.iter() {
+fn write_test(mch: MchBar, addresses: &[usize], masks: [u32; 2]) -> bool {
+    let misc1 = mch.reg(MchBar::MISC1);
+    let misc0 = mch.reg(MchBar::MISC0);
+    let read_ctrl = mch.reg(MchBar::TRAINING_READ_CTRL);
+    let arbitration = misc1.get();
+    let control = misc0.get();
+    misc1.set(arbitration | (0xf << 28));
+    misc0.set(control | (1 << 4));
+    let good = addresses.iter().all(|&addr| {
         for off in (0..640).step_by(8) {
             let pattern = WRITE_PATTERN[off / 8];
             write_training_word(addr + off, pattern);
             write_training_word(addr + off + 4, pattern);
         }
-        regs.training_read_control
-            .set(regs.training_read_control.get() | 1);
-        for off in (0..640).step_by(8) {
+        read_ctrl.set(read_ctrl.get() | 1);
+        (0..640).step_by(8).all(|off| {
             let pattern = WRITE_PATTERN[off / 8];
             let first = read_training_word(addr + off);
             let second = read_training_word(addr + off + 4);
-            if first & masks[0] != pattern & masks[0] || second & masks[1] != pattern & masks[1] {
-                good = false;
-                break 'ranks;
-            }
-        }
-    }
-    regs.misc1.set(arbitration);
-    regs.misc0.set(control);
+            first & masks[0] == pattern & masks[0] && second & masks[1] == pattern & masks[1]
+        })
+    });
+    misc1.set(arbitration);
+    misc0.set(control);
     good
 }
+
 fn train_write(
-    mch: &Mchbar,
-    ch: usize,
-    addresses: &AddressBunch,
+    mch: MchBar,
+    ch: Channel,
+    addresses: &[usize],
     card_f: bool,
 ) -> Result<(), ServiceError> {
     let masks = if card_f { &MASKS_F } else { &MASKS_ABC };
     for (group, &mask) in masks.iter().enumerate() {
-        let seed = mch.read32(write_offset(ch, group));
+        let seed = mch.reg(MchBar::write_group(ch, group)).extract();
         // Coreboot seeds from existing F/T/P fields, starting one F earlier.
-        let f = ((seed >> 2) & 3) as i32 - 1;
-        let t = ((seed >> 12) & 0xf) as i32;
-        let p = ((seed >> 8) & 7) as i32;
+        let f = seed.read(WriteGroup::SEED_F) as i32 - 1;
+        let t = seed.read(WriteGroup::SEED_T) as i32;
+        let p = seed.read(WriteGroup::SEED_P) as i32;
         if t >= 12 {
             return Err(ServiceError::HardwareError);
         }
@@ -343,51 +278,38 @@ fn train_write(
     }
     Ok(())
 }
-fn reset_pointers(mch: &Mchbar) {
-    let regs = mch.regs();
-    for channel in mch.post_jedec_channels() {
-        channel
-            .pointer_control
-            .set(channel.pointer_control.get() | (1 << 6));
-        channel
-            .pointer_control
-            .set(channel.pointer_control.get() & !(1 << 6));
-    }
-    for ptr in [&regs.write_pointer0, &regs.write_pointer1] {
-        ptr.set(ptr.get() & !(1 << 9));
-        ptr.set(ptr.get() | (1 << 9));
-        ptr.set(ptr.get() | (1 << 10));
-    }
-}
 
 fn read_write_training(
-    mch: &Mchbar,
+    mch: MchBar,
     dimms: &Ddr3Channels,
-    bases: &[[Option<usize>; 2]; 2],
+    layout: &RankLayout,
 ) -> Result<(), ServiceError> {
-    let addresses = rank_addresses(dimms, bases)?;
-    for (ch, bunch) in addresses.iter().enumerate() {
-        if bunch.count > 0 {
-            train_read(mch, ch, bunch)?;
+    for ch in Channel::ALL {
+        let addrs = layout.channel_ranks(ch);
+        if !addrs.is_empty() {
+            train_read(mch, ch, addrs)?;
         }
     }
-    reset_pointers(mch);
+    super::reset_readwrite_pointers(mch);
     let card_f = dimms.dimms.map(|d| d.is_some_and(|d| d.raw_card == 5));
-    if addresses[0].count > 0 && card_f[0] == card_f[1] {
+    let ch0 = layout.channel_ranks(Channel::A);
+    let ch1 = layout.channel_ranks(Channel::B);
+    if !ch0.is_empty() && card_f[0] == card_f[1] {
         // Same raw-card layout: channel A groups test every populated rank.
-        let mut combined = addresses[0];
-        for &addr in addresses[1].iter() {
-            combined.push(addr)?;
+        let mut combined = ConstVec::<usize, 4>::new(0);
+        for &addr in ch0.iter().chain(ch1.iter()) {
+            combined = combined.push(addr);
         }
-        train_write(mch, 0, &combined, card_f[0])?;
+        train_write(mch, Channel::A, combined.as_slice(), card_f[0])?;
     } else {
-        for (ch, bunch) in addresses.iter().enumerate() {
-            if bunch.count > 0 {
-                train_write(mch, ch, bunch, card_f[ch])?;
+        for ch in Channel::ALL {
+            let addrs = layout.channel_ranks(ch);
+            if !addrs.is_empty() {
+                train_write(mch, ch, addrs, card_f[ch.index()])?;
             }
         }
     }
-    reset_pointers(mch);
+    super::reset_readwrite_pointers(mch);
     Ok(())
 }
 
@@ -409,9 +331,14 @@ pub(crate) struct TrainingRecord {
 
 const RECORD_MAGIC: [u8; 8] = *b"GM45DDR1";
 /// CxRDTy: T, P and the trained-lane enables (3 << 25).
-const READ_FIELDS: u32 = (3 << 25) | (0xf << 20) | (7 << 16);
+const READ_FIELDS: u32 = ReadLane::TRAINED_EN.mask << ReadLane::TRAINED_EN.shift
+    | ReadLane::T.mask << ReadLane::T.shift
+    | ReadLane::P.mask << ReadLane::P.shift;
 /// CxWRTy: T, P, F and the derived delay select D.
-const WRITE_FIELDS: u32 = (0xf << 28) | (7 << 24) | (3 << 18) | (3 << 16);
+const WRITE_FIELDS: u32 = WriteGroup::T.mask << WriteGroup::T.shift
+    | WriteGroup::P.mask << WriteGroup::P.shift
+    | WriteGroup::F.mask << WriteGroup::F.shift
+    | WriteGroup::D.mask << WriteGroup::D.shift;
 
 impl TrainingRecord {
     pub(crate) fn new(dimms: &Ddr3Channels, timing: &Ddr3Timing) -> Self {
@@ -446,65 +373,55 @@ impl TrainingRecord {
         .then_some(record)
     }
 
-    fn capture(&mut self, mch: &Mchbar) {
-        for ch in 0..2 {
+    fn capture(&mut self, mch: MchBar) {
+        for ch in Channel::ALL {
             for lane in 0..8 {
-                self.read[ch * 8 + lane] = (mch.read32(read_offset(ch, lane)) & READ_FIELDS).into();
+                self.read[ch.index() * 8 + lane] =
+                    (mch.reg(MchBar::read_lane(ch, lane)).get() & READ_FIELDS).into();
             }
             for group in 0..4 {
-                self.write[ch * 4 + group] =
-                    (mch.read32(write_offset(ch, group)) & WRITE_FIELDS).into();
+                self.write[ch.index() * 4 + group] =
+                    (mch.reg(MchBar::write_group(ch, group)).get() & WRITE_FIELDS).into();
             }
         }
         self.trained = 1;
     }
 
     /// Coreboot `read/write_training_restore_results()`, then pointer reset.
-    fn restore(&self, mch: &Mchbar) {
-        for ch in 0..2 {
+    pub(super) fn restore(&self, mch: MchBar) {
+        for ch in Channel::ALL {
             for lane in 0..8 {
-                mch.clrsetbits32(
-                    read_offset(ch, lane),
-                    READ_FIELDS,
-                    self.read[ch * 8 + lane].get(),
-                );
+                let reg = mch.reg(MchBar::read_lane(ch, lane));
+                reg.set((reg.get() & !READ_FIELDS) | self.read[ch.index() * 8 + lane].get());
             }
         }
-        reset_pointers(mch);
-        for ch in 0..2 {
+        super::reset_readwrite_pointers(mch);
+        for ch in Channel::ALL {
             for group in 0..4 {
-                mch.clrsetbits32(
-                    write_offset(ch, group),
-                    WRITE_FIELDS,
-                    self.write[ch * 4 + group].get(),
-                );
+                let reg = mch.reg(MchBar::write_group(ch, group));
+                reg.set((reg.get() & !WRITE_FIELDS) | self.write[ch.index() * 4 + group].get());
             }
         }
-        reset_pointers(mch);
+        super::reset_readwrite_pointers(mch);
     }
 }
 
-/// DDR3-1067 training on cold boots; on S3 resume replay the record instead
-/// of writing test patterns over the suspended OS's memory.
-pub(super) fn train_or_replay(
-    mch: &Mchbar,
+/// Cold-boot DDR3-1067 read/write training and capture for future S3 resume.
+pub(super) fn train_and_capture(
+    mch: MchBar,
     dimms: &Ddr3Channels,
-    bases: &[[Option<usize>; 2]; 2],
+    layout: &RankLayout,
     record: &mut TrainingRecord,
-    replay: bool,
 ) -> Result<(), ServiceError> {
-    if replay {
-        record.restore(mch);
-    } else {
-        read_write_training(mch, dimms, bases)?;
-        record.capture(mch);
-    }
+    read_write_training(mch, dimms, layout)?;
+    record.capture(mch);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn gm45_training_math_and_lower_edges_fail_closed() {
         assert_eq!(read_parts(13 * 8 + 7), Ok((13, 7)));
@@ -573,6 +490,7 @@ mod tests {
         );
         assert!(find_eye(0, 8, 8, 112, |_| Ok(()), || false).is_err());
     }
+
     #[test]
     fn gm45_training_record_replays_only_onto_the_trained_modules() {
         let timing = Ddr3Timing {
@@ -616,13 +534,5 @@ mod tests {
         stray.read[0] = (1 << 31).into();
         assert!(TrainingRecord::parse(stray.as_bytes(), &dimms, &timing).is_none());
         assert!(TrainingRecord::parse(&bytes[1..], &dimms, &timing).is_none());
-    }
-    #[test]
-    fn gm45_training_rank_bunch_rejects_invalid_topology() {
-        let dimms = Ddr3Channels {
-            dimms: [None, None],
-            spd: [[0; 128]; 2],
-        };
-        assert!(rank_addresses(&dimms, &[[None; 2]; 2]).is_err());
     }
 }

@@ -6,20 +6,20 @@
 //! Register sequences follow coreboot gm45/raminit.c
 //! and raminit_rcomp_calibration.c (DDR3, non-SFF, cold boot only).
 
-// The DRAM training loops index several per-channel and per-rank arrays in
-// lockstep, as coreboot's raminit does; the shared index keeps them comparable.
-#![expect(
-    clippy::needless_range_loop,
-    reason = "index loops walk the per-channel and per-lane arrays in step"
-)]
-
+use super::regs::{
+    Channel, ClkCfg, CpuCores, Dcc, DramCtrl, Drc0, Drc1, Drc2, Drt0, Drt1, Drt2, Drt3, Drt4, Drt5,
+    Drt6, EpBar, FsbClock, GmchVariant, JedecControl, MchBar, OdtHigh, OdtLow, RcompCtrl,
+    RcompIndex, RcompOdt, RcompStatus, ReadLane, RecGroup, ReceiveEnable, Stepping, WritePointer,
+    vco_table_index,
+};
 use crate::generic::spd::ddr3::read_spd;
-use fstart_core::mmio::MmioReadWrite;
+use crate::gmch::poll::wait_clear;
+use fstart_core::ConstVec;
+use fstart_core::mmio::{BarReg, MmioReadWrite};
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_spd::ddr3::{self, DDR3, SPD_MEMORY_TYPE};
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
 
 mod map;
 mod post_map;
@@ -42,6 +42,83 @@ impl MemClock {
             Self::Mhz333 => 333,
             Self::Mhz400 => 400,
             Self::Mhz533 => 533,
+        }
+    }
+
+    const fn clkcfg_code(self) -> u32 {
+        match self {
+            Self::Mhz333 => 4,
+            Self::Mhz400 => 5,
+            Self::Mhz533 => 6,
+        }
+    }
+
+    const fn drt4_index(self) -> usize {
+        match self {
+            Self::Mhz333 => 0,
+            Self::Mhz400 => 1,
+            Self::Mhz533 => 2,
+        }
+    }
+}
+
+/// The five legal `(FsbClock, MemClock)` pairings on GM45 DDR3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClockPair {
+    Fsb1067Ddr1067,
+    Fsb1067Ddr800,
+    Fsb800Ddr800,
+    Fsb800Ddr667,
+    Fsb667Ddr667,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CrossingValues {
+    cross1: u32,
+    cross0: u32,
+    cross2: Option<u32>,
+    channel_default: u32,
+}
+
+impl ClockPair {
+    const fn new(fsb: FsbClock, mem: MemClock) -> Result<Self, ServiceError> {
+        match (fsb, mem) {
+            (FsbClock::Mhz1067, MemClock::Mhz533) => Ok(Self::Fsb1067Ddr1067),
+            (FsbClock::Mhz1067, MemClock::Mhz400) => Ok(Self::Fsb1067Ddr800),
+            (FsbClock::Mhz800, MemClock::Mhz400) => Ok(Self::Fsb800Ddr800),
+            (FsbClock::Mhz800, MemClock::Mhz333) => Ok(Self::Fsb800Ddr667),
+            (FsbClock::Mhz667, MemClock::Mhz333) => Ok(Self::Fsb667Ddr667),
+            _ => Err(ServiceError::HardwareError),
+        }
+    }
+
+    const fn crossing_values(self) -> CrossingValues {
+        // raminit.c clock_crossing_setup(): [0x20c, 0x208, 0x210, Cx1258].
+        match self {
+            Self::Fsb1067Ddr1067 => CrossingValues {
+                cross1: 0x0018_0006,
+                cross0: 0x0081_0060,
+                cross2: None,
+                channel_default: 0x4010_0401,
+            },
+            Self::Fsb1067Ddr800 => CrossingValues {
+                cross1: 0x0000_001c,
+                cross0: 0x0003_00e0,
+                cross2: None,
+                channel_default: 0x1004_0220,
+            },
+            Self::Fsb800Ddr800 | Self::Fsb667Ddr667 => CrossingValues {
+                cross1: 0x0030_000c,
+                cross0: 0x0003_00c0,
+                cross2: None,
+                channel_default: 0x4010_0401,
+            },
+            Self::Fsb800Ddr667 => CrossingValues {
+                cross1: 0x0060_001c,
+                cross0: 0x0003_0c00,
+                cross2: Some(0x380),
+                channel_default: 0x0008_0201,
+            },
         }
     }
 }
@@ -71,6 +148,87 @@ pub struct Ddr3Channels {
     /// SPD bytes 0..128 (CRC-covered data and serial), zero when absent;
     /// an S3 training record only replays onto the same modules.
     pub spd: [[u8; 128]; 2],
+}
+
+/// Cold boot or validated S3 resume record.
+pub(super) enum BootMode<'a> {
+    Cold,
+    Resume(&'a TrainingRecord),
+}
+
+/// All validated inputs for one GM45 DDR3 raminit run.
+pub(super) struct RaminitInputs<'a> {
+    pub mch: MchBar,
+    pub ep: EpBar,
+    pub stepping: Stepping,
+    pub fsb: FsbClock,
+    pub cores: CpuCores,
+    pub capid_high: u32,
+    pub graphics: super::Gm45GraphicsPolicy,
+    pub uma_mb: u16,
+    pub dimms: &'a Ddr3Channels,
+    pub timing: &'a Ddr3Timing,
+    pub boot: BootMode<'a>,
+}
+
+/// Sequential 128 MiB/rank temporary layout shared by pre-JEDEC mapping,
+/// JEDEC MRS reads, receive-enable calibration, and DDR3-1067 training.
+pub(super) struct RankLayout {
+    bounds: [[u32; 2]; 2],
+    pages: [u32; 2],
+    total_mb: u32,
+    ranks: [ConstVec<usize, 4>; 2],
+}
+
+impl RankLayout {
+    pub(super) fn build(dimms: &Ddr3Channels) -> Result<Self, ServiceError> {
+        let mut bounds = [[0u32; 2]; 2];
+        let mut pages = [0u32; 2];
+        let mut ranks = [ConstVec::<usize, 4>::new(0); 2];
+        let mut base_mb = 0u32;
+        for ch in Channel::ALL {
+            let idx = ch.index();
+            let count = match dimms.dimms[idx] {
+                Some(d) => {
+                    spd::validate(&d).map_err(|_| ServiceError::HardwareError)?;
+                    usize::from(d.ranks)
+                }
+                None => 0,
+            };
+            if count > 2 {
+                return Err(ServiceError::HardwareError);
+            }
+            for rank in 0..4 {
+                if rank < count {
+                    ranks[idx] = ranks[idx].push((base_mb as usize) << 20);
+                    base_mb += 128;
+                    pages[idx] |= 2 << (rank * 4); // 4 KiB page: log2(4096) - 10
+                }
+                bounds[idx][rank / 2] |= (base_mb >> 5) << ((rank % 2) * 16);
+            }
+        }
+        if base_mb == 0 {
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(Self {
+            bounds,
+            pages,
+            total_mb: base_mb,
+            ranks,
+        })
+    }
+
+    pub(super) fn channel_ranks(&self, ch: Channel) -> &[usize] {
+        self.ranks[ch.index()].as_slice()
+    }
+
+    pub(super) fn all_ranks(&self) -> impl Iterator<Item = usize> + '_ {
+        self.ranks[0]
+            .as_slice()
+            .iter()
+            .chain(self.ranks[1].as_slice().iter())
+            .copied()
+    }
 }
 
 /// The SMBIOS inventory of the wired slots (coreboot
@@ -143,12 +301,12 @@ pub fn probe_ddr3<B: SmBus + ?Sized>(
 /// Find the common speed and derived cycles from GM45 `raminit.c` lines
 /// 541..723. FSB is 667/800/1067 MHz; the host bridge DDR3 limit is 800 or
 /// 1067 MT/s. Neither of these inputs may be inferred from SPD alone.
-pub fn select_ddr3_timing(
+pub(super) fn select_ddr3_timing(
     channels: &Ddr3Channels,
-    fsb_mhz: u32,
+    fsb: FsbClock,
     max_ddr3_mt: u32,
 ) -> Result<Ddr3Timing, ServiceError> {
-    if !matches!(fsb_mhz, 667 | 800 | 1067) || !matches!(max_ddr3_mt, 800 | 1067) {
+    if !matches!(max_ddr3_mt, 800 | 1067) {
         return Err(ServiceError::HardwareError);
     }
     let mut mask = !0u32;
@@ -182,7 +340,7 @@ pub fn select_ddr3_timing(
     if !populated || tck_min == 0 {
         return Err(ServiceError::HardwareError);
     }
-    let max_mhz = (max_ddr3_mt / 2).min(fsb_mhz / 2);
+    let max_mhz = (max_ddr3_mt / 2).min(fsb.mhz() / 2);
     let supported = 256_000 / tck_min;
     for clock in [MemClock::Mhz533, MemClock::Mhz400, MemClock::Mhz333] {
         let mhz = clock.mhz();
@@ -205,11 +363,10 @@ pub fn select_ddr3_timing(
             const TRFC: [[u32; 4]; 3] = [[40, 56, 68, 104], [30, 42, 51, 78], [25, 35, 43, 65]];
             const TFAW: [[u32; 3]; 2] = [[20, 15, 13], [27, 20, 17]];
             let trd = cas
-                + match fsb_mhz {
-                    667 => 1,
-                    800 => 2,
-                    1067 => 3 + u32::from(clock == MemClock::Mhz533),
-                    _ => unreachable!(),
+                + match fsb {
+                    FsbClock::Mhz667 => 1,
+                    FsbClock::Mhz800 => 2,
+                    FsbClock::Mhz1067 => 3 + u32::from(clock == MemClock::Mhz533),
                 };
             let page_kib = page_size / 1024;
             return Ok(Ddr3Timing {
@@ -231,110 +388,9 @@ pub fn select_ddr3_timing(
     Err(ServiceError::HardwareError)
 }
 
-register_bitfields![u32,
-    Dcc [
-        INTERLEAVED OFFSET(1) NUMBITS(1) [],
-        NO_CHANXOR OFFSET(10) NUMBITS(1) [],
-        COMMAND OFFSET(16) NUMBITS(3) [],
-        EREG OFFSET(21) NUMBITS(2) []
-    ]
-];
-
-// Named fixed offsets are represented by the MCHBAR overlay; the RCOMP
-// lookup window has data-dependent offsets and is accessed through checked
-// dynamic register helpers below.
-register_structs! {
-    PreJedecRegs {
-        (0x0000 => _r0: [u8; 0x40]),
-        (0x0040 => jedec_gate: MmioReadWrite<u32>),
-        (0x0044 => _r0a: [u8; 0x34]),
-        (0x0078 => training_read_control: MmioReadWrite<u8>),
-        (0x0079 => _r0aa: [u8; 0x187]),
-        (0x0200 => dcc: MmioReadWrite<u32, Dcc::Register>),
-        (0x0204 => _dcc_pad: [u8; 4]),
-        (0x0208 => crossing0: MmioReadWrite<u32>),
-        (0x020c => crossing1: MmioReadWrite<u32>),
-        (0x0210 => crossing2: MmioReadWrite<u32>),
-        (0x0214 => _cross_pad0: [u8; 4]),
-        (0x0218 => misc0: MmioReadWrite<u32>),
-        (0x021c => _cross_pad1: [u8; 4]),
-        (0x0220 => misc1: MmioReadWrite<u32>),
-        (0x0224 => misc2: MmioReadWrite<u32>),
-        (0x0228 => _cross_pad2: [u8; 8]),
-        (0x0230 => jedec_setup: MmioReadWrite<u32>),
-        (0x0234 => misc3: MmioReadWrite<u8>),
-        (0x0235 => _r0b: [u8; 3]),
-        (0x0238 => jedec_channel0: MmioReadWrite<u32>),
-        (0x023c => jedec_channel1: MmioReadWrite<u32>),
-        (0x0240 => _r0c: [u8; 0x1c0]),
-        (0x0400 => rcomp_ctrl: MmioReadWrite<u32>),
-        (0x0404 => rcomp_io: MmioReadWrite<u32>),
-        (0x0408 => _r1: [u8; 4]),
-        (0x040c => rcomp_cfg: MmioReadWrite<u32>),
-        (0x0410 => rcomp_io2: MmioReadWrite<u32>),
-        (0x0414 => _r2: [u8; 4]),
-        (0x0418 => rcomp_cfg2: MmioReadWrite<u32>),
-        (0x041c => rcomp_cfg3: MmioReadWrite<u32>),
-        (0x0420 => _r3: [u8; 0xb0]),
-        (0x04d0 => rcomp_odt: MmioReadWrite<u32>),
-        (0x04d4 => _r4: [u8; 0x44]),
-        (0x0518 => rcomp_index: MmioReadWrite<u32>),
-        (0x051c => _r5: [u8; 0x14]),
-        (0x0530 => rcomp_status: MmioReadWrite<u32>),
-        (0x0534 => _r6: [u8; 0x5e0]),
-        (0x0b14 => quadcore_control: MmioReadWrite<u32>),
-        (0x0b18 => _r6a: [u8; 0xe8]),
-        (0x0c00 => clkcfg: MmioReadWrite<u32>),
-        (0x0c04 => _r7: [u8; 0x0b]),
-        (0x0c0f => hpll_vco: MmioReadWrite<u8>),
-        (0x0c10 => _r7a: [u8; 0x0c]),
-        (0x0c1c => scratchpad: MmioReadWrite<u16>),
-        (0x0c1e => _r7b: [u8; 0x2a]),
-        (0x0c48 => clk_gate: MmioReadWrite<u32>),
-        (0x0c4c => _r8: [u8; 0x14]),
-        (0x0c60 => clk_gate2: MmioReadWrite<u16>),
-        (0x0c62 => _r9: [u8; 0x2ae]),
-        (0x0f10 => igd_gate: MmioReadWrite<u8>),
-        (0x0f11 => _r9b: [u8; 0x28d]),
-        (0x119e => igd_index: MmioReadWrite<u16>),
-        (0x11a0 => _r9c: [u8; 0x20]),
-        (0x11c0 => igd_control: MmioReadWrite<u16>),
-        (0x11c2 => _r9d: [u8; 0xe2]),
-        (0x12a4 => receive_enable0: MmioReadWrite<u32>),
-        (0x12a8 => _rec_pad: [u8; 0xfc]),
-        (0x13a4 => receive_enable1: MmioReadWrite<u32>),
-        (0x13a8 => _rec_pad1: [u8; 0x58]),
-        (0x1400 => io0: MmioReadWrite<u32>),
-        (0x1404 => _io_pad0: [u8; 8]),
-        (0x140c => io1: MmioReadWrite<u32>),
-        (0x1410 => _io_pad1: [u8; 4]),
-        (0x1414 => io2: MmioReadWrite<u32>),
-        (0x1418 => io3: MmioReadWrite<u32>),
-        (0x141c => io4: MmioReadWrite<u32>),
-        (0x1420 => _io_pad2: [u8; 8]),
-        (0x1428 => io5: MmioReadWrite<u32>),
-        (0x142c => io6: MmioReadWrite<u32>),
-        (0x1430 => _io_pad3: [u8; 4]),
-        (0x1434 => dram_ctrl: MmioReadWrite<u32>),
-        (0x1438 => _io_pad4: [u8; 8]),
-        (0x1440 => io7: MmioReadWrite<u32>),
-        (0x1444 => _io_pad5: [u8; 0x4c]),
-        (0x1490 => write_io0: MmioReadWrite<u32>),
-        (0x1494 => write_io1: MmioReadWrite<u32>),
-        (0x1498 => _io_pad6: [u8; 0x58]),
-        (0x14f0 => write_pointer0: MmioReadWrite<u32>),
-        (0x14f4 => _io_pad7: [u8; 0x9c]),
-        (0x1590 => write_io2: MmioReadWrite<u32>),
-        (0x1594 => write_io3: MmioReadWrite<u32>),
-        (0x1598 => _io_pad8: [u8; 0x58]),
-        (0x15f0 => write_pointer1: MmioReadWrite<u32>),
-        (0x15f4 => @END),
-    }
-}
-
 // These eight DDR3 seed pairs share one register shape, but not a uniform
 // offset stride: coreboot skips 0x82c/0x830 between the sixth and seventh.
-const RCOMP_DDR3_SEEDS: [(usize, u8); 8] = [
+const RCOMP_DDR3_SEEDS: [(u32, u8); 8] = [
     (0x6ac, 0x55),
     (0x6ec, 0x66),
     (0x72c, 0x66),
@@ -345,149 +401,36 @@ const RCOMP_DDR3_SEEDS: [(usize, u8); 8] = [
     (0x8ac, 0x66),
 ];
 
-register_structs! {
-    RcompSeedRegs {
-        (0x00 => control: MmioReadWrite<u8>),
-        (0x01 => _pad: [u8; 3]),
-        (0x04 => value: MmioReadWrite<u8>),
-        (0x05 => @END),
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Mchbar(fstart_core::mmio::MmioWindow);
-
-impl core::ops::Deref for Mchbar {
-    type Target = fstart_core::mmio::MmioWindow;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Mchbar {
-    /// # Safety
-    /// `base` must point to the mapped 16 KiB GM45 MCHBAR MMIO aperture.
-    unsafe fn new(base: u64) -> Self {
-        // SAFETY: forwarded from caller.
-        Self(unsafe { fstart_core::mmio::MmioWindow::new(base as usize, 0x4000) })
-    }
-    fn regs(&self) -> &PreJedecRegs {
-        // SAFETY: host-bridge early decode enabled MCHBAR; the overlay ends
-        // inside its 16 KiB aperture and contains only aligned registers.
-        unsafe { &*(self.0.base() as *const PreJedecRegs) }
-    }
-    fn post_jedec_channels(&self) -> [&PostJedecChannelRegs; 2] {
-        // SAFETY: fixed channel 0/1 register blocks within enabled MCHBAR.
-        unsafe {
-            [
-                &*((self.0.base() + 0x1228) as *const PostJedecChannelRegs),
-                &*((self.0.base() + 0x1328) as *const PostJedecChannelRegs),
-            ]
-        }
-    }
-    fn rcomp_seed_regs(&self, offset: usize) -> &RcompSeedRegs {
-        assert!(RCOMP_DDR3_SEEDS.iter().any(|(seed, _)| *seed == offset));
-        // SAFETY: this is one of the eight fixed seed offsets in the enabled
-        // MCHBAR aperture; the overlay names the control and value bytes.
-        unsafe { &*((self.0.base() + offset) as *const RcompSeedRegs) }
-    }
-}
-
-register_structs! {
-    PostJedecChannelRegs {
-        (0x00 => timing6: MmioReadWrite<u32>),
-        (0x04 => _pad: [u8; 8]),
-        (0x0c => pointer_control: MmioReadWrite<u32>),
-        (0x10 => _pad2: [u8; 0x18]),
-        (0x28 => control0: MmioReadWrite<u32>),
-        (0x2c => control1: MmioReadWrite<u32>),
-        (0x30 => @END),
-    }
-}
-
-register_structs! {
-    EpbarVc1Regs {
-        (0x0000 => _pad: [u8; 0x2c]),
-        (0x002c => interval: MmioReadWrite<u8>),
-        (0x002d => _pad2: [u8; 0xb]),
-        (0x0038 => slot0: MmioReadWrite<u32>),
-        (0x003c => slot1: MmioReadWrite<u32>),
-        (0x0040 => @END),
-    }
-}
-
-fn channel_offset(channel: usize, reg: usize) -> u32 {
-    assert!(channel < 2);
-    assert!((0x1200..0x1300).contains(&reg) && reg.is_multiple_of(4));
-    (reg + channel * 0x100) as u32
-}
-
-fn clock_setting(clock: MemClock) -> u32 {
-    match clock {
-        MemClock::Mhz533 => 6,
-        MemClock::Mhz400 => 5,
-        MemClock::Mhz333 => 4,
-    }
-}
-
 /// Coreboot CLKCFG sequence; zero MEMCLK selects the scratchpad fallback.
-fn set_memory_clock(mch: &Mchbar, clock: MemClock, fsb_mhz: u32) -> Result<(), ServiceError> {
-    let regs = mch.regs();
-    let wanted = clock_setting(clock);
-    // The FSB1067/DDR3-667 pairing needs its own additional PLL sequence.
-    if fsb_mhz == 1067 && clock == MemClock::Mhz333 {
-        return Err(ServiceError::HardwareError);
-    }
-    let mut current = (regs.clkcfg.get() >> 4) & 7;
+fn set_memory_clock(mch: MchBar, clock: MemClock) -> Result<(), ServiceError> {
+    let wanted = clock.clkcfg_code();
+    let clkcfg = mch.reg(MchBar::CLKCFG);
+    let mut current = clkcfg.read(ClkCfg::MEMCLK);
     if current == 0 {
-        current = u32::from(regs.scratchpad.get() & 7);
+        current = u32::from(mch.reg(MchBar::SCRATCHPAD).get() & 7);
     }
     if current > 6 {
         return Err(ServiceError::HardwareError);
     }
-    regs.clk_gate2.set(regs.clk_gate2.get() & !(1 << 15));
-    regs.clk_gate.set(regs.clk_gate.get() & !(1 << 15));
+    let gate2 = mch.reg(MchBar::CLK_GATE2);
+    gate2.set(gate2.get() & !(1 << 15));
+    let gate = mch.reg(MchBar::CLK_GATE);
+    gate.set(gate.get() & !(1 << 15));
     if current != wanted {
-        let reg = regs.clkcfg.get() & !((7 << 4) | (1 << 12));
-        regs.clkcfg.set(reg | wanted << 4);
-        regs.clkcfg.set(reg | wanted << 4 | (1 << 12));
-        regs.clkcfg.set(reg | wanted << 4);
+        clkcfg.modify(ClkCfg::MEMCLK.val(wanted) + ClkCfg::MEMCLK_UPDATE::CLEAR);
+        clkcfg.modify(ClkCfg::MEMCLK.val(wanted) + ClkCfg::MEMCLK_UPDATE::SET);
+        clkcfg.modify(ClkCfg::MEMCLK.val(wanted) + ClkCfg::MEMCLK_UPDATE::CLEAR);
     }
     // The CLKCFG + 0x48 32-bit gate write is part of the frequency sequence;
     // its lower 16 bits include the gate bit cleared above.
-    regs.clk_gate.set(regs.clk_gate.get() | (0x3f << 24));
+    gate.set(gate.get() | (0x3f << 24));
     Ok(())
 }
 
-// Coreboot gm45/raminit.c get_gmch_info() CAPID0+4 subtype and render
-// fuse decode. GS45 requires an independently established power mode.
-fn igd_variant(capid_high: u32) -> Result<usize, ServiceError> {
-    const TYPES: [[Option<usize>; 5]; 8] = [
-        [None; 5],
-        [Some(1), Some(0), None, None, Some(2)],
-        [Some(3); 5],
-        [None, Some(5), Some(4), None, None],
-        [None, Some(7), Some(6), None, None],
-        [None; 5],
-        [None; 5],
-        [Some(8); 5],
-    ];
-    let variant = ((capid_high >> 10) & 7) as usize;
-    let render = (((capid_high >> 18) & 1) << 2 | ((capid_high >> 3) & 3)) as usize;
-    let subtype = TYPES[variant]
-        .get(render)
-        .copied()
-        .flatten()
-        .ok_or(ServiceError::HardwareError)?;
-    // GS45's low-power/performance distinction is board policy, not a fuse
-    // decoded here; refuse to guess its table column.
-    if subtype == 7 {
-        return Err(ServiceError::HardwareError);
-    }
-    Ok(subtype)
-}
-
-fn igd_frequency_codes(vco: u8, subtype: usize) -> Result<(u16, u16, u16), ServiceError> {
+pub(super) fn igd_frequency_codes(
+    vco: u8,
+    variant: GmchVariant,
+) -> Result<(u16, u16, u16), ServiceError> {
     const RENDER: [[u16; 9]; 4] = [
         [13, 13, 14, 13, 11, 13, 11, 10, 13],
         [13, 14, 15, 13, 11, 13, 11, 9, 13],
@@ -500,33 +443,27 @@ fn igd_frequency_codes(vco: u8, subtype: usize) -> Result<(u16, u16, u16), Servi
         [10, 12, 13, 10, 8, 10, 8, 8, 10],
         [10, 10, 12, 10, 7, 10, 7, 6, 10],
     ];
-    let vco_index = match vco & 7 {
-        4 => 0,
-        0 => 1,
-        1 => 2,
-        2 => 3,
-        _ => return Err(ServiceError::HardwareError),
-    };
-    let render = *RENDER[vco_index]
-        .get(subtype)
-        .ok_or(ServiceError::HardwareError)?;
-    let sampler = SAMPLER[vco_index][subtype];
-    Ok((render, sampler, u16::from(subtype != 7)))
+    let vco_index = vco_table_index(vco)?;
+    let col = variant.table_index();
+    Ok((
+        RENDER[vco_index][col],
+        SAMPLER[vco_index][col],
+        u16::from(variant != GmchVariant::Gs45),
+    ))
 }
 
-fn set_igd_memory_frequencies(mch: &Mchbar, capid_high: u32) -> Result<(), ServiceError> {
+fn set_igd_memory_frequencies(mch: MchBar, variant: GmchVariant) -> Result<(), ServiceError> {
     let igd = EcamDevice::new(0, 2, 0);
     if igd.read16(0) != 0x8086 {
         return Err(ServiceError::HardwareError);
     }
-    let subtype = igd_variant(capid_high)?;
-    let (render, sampler, display) = igd_frequency_codes(mch.regs().hpll_vco.get(), subtype)?;
-    let regs = mch.regs();
-    regs.igd_index.set(0xa800);
-    regs.igd_control
-        .set((regs.igd_control.get() & !(0xff << 8)) | (1 << 8));
-    regs.igd_index.set(0xb800);
-    regs.igd_gate.set(regs.igd_gate.get() | (1 << 7));
+    let (render, sampler, display) = igd_frequency_codes(mch.reg(MchBar::HPLL_VCO).get(), variant)?;
+    mch.reg(MchBar::IGD_INDEX).set(0xa800);
+    let ctrl = mch.reg(MchBar::IGD_CTRL);
+    ctrl.set((ctrl.get() & !(0xff << 8)) | (1 << 8));
+    mch.reg(MchBar::IGD_INDEX).set(0xb800);
+    let gate = mch.reg(MchBar::IGD_GATE);
+    gate.set(gate.get() | (1 << 7));
     let codes = render | (sampler << 8);
     let first = igd.read16(0xf0) & !((0xf << 8) | (1 << 5) | 0xf);
     igd.write16(0xf0, first | codes);
@@ -538,24 +475,18 @@ fn set_igd_memory_frequencies(mch: &Mchbar, capid_high: u32) -> Result<(), Servi
 }
 
 /// Channel rank enable/not-populated bits, 7.8us refresh, DDR3-1067 bit.
-fn configure_dram_control(mch: &Mchbar, dimms: &Ddr3Channels, clock: MemClock) {
-    for ch in 0..2 {
-        let ranks = dimms.dimms[ch].map_or(0, |d| d.ranks);
+fn configure_dram_control(mch: MchBar, dimms: &Ddr3Channels, clock: MemClock) {
+    for ch in Channel::ALL {
+        let ranks = dimms.dimms[ch.index()].map_or(0, |d| d.ranks);
         let mask = (1u32 << ranks) - 1;
-        mch.clrsetbits32(
-            channel_offset(ch, 0x1230),
-            (0xf << 24) | (7 << 8),
-            (mask << 24) | (2 << 8),
-        );
-        mch.clrsetbits32(
-            channel_offset(ch, 0x1234),
-            0xf << 16,
-            ((0xf ^ mask) << 16) | (3 << 11),
-        );
-        mch.clrsetbits32(
-            channel_offset(ch, 0x1238),
-            (0xf << 24) | 1,
-            ((0xf ^ mask) << 24) | (1 << 12) | u32::from(clock == MemClock::Mhz533),
+        mch.reg(MchBar::drc0(ch))
+            .modify(Drc0::RANKS.val(mask) + Drc0::REFRESH.val(2));
+        mch.reg(MchBar::drc1(ch))
+            .modify(Drc1::NOT_POPULATED.val(0xf ^ mask) + Drc1::CKE_CTL.val(3));
+        mch.reg(MchBar::drc2(ch)).modify(
+            Drc2::NOT_POPULATED.val(0xf ^ mask)
+                + Drc2::SELF_REF_EN::SET
+                + Drc2::DDR3_1067.val(u32::from(clock == MemClock::Mhz533)),
         );
     }
 }
@@ -626,88 +557,77 @@ fn rcomp_words(conversion_a1: bool, index: u8, col: usize) -> Option<[u32; 4]> {
     if !(7..=55).contains(&index) || col >= 8 {
         return None;
     }
-    let mut words = [0; 4];
-    for (word, value) in words.iter_mut().enumerate() {
-        for byte in 0..4 {
-            *value |= u32::from(rcomp_lookup(
+    let words = core::array::from_fn(|word| {
+        (0..4).fold(0u32, |acc, byte| {
+            acc | (u32::from(rcomp_lookup(
                 conversion_a1,
                 usize::from(index - 7) + 4 * word + byte,
                 col,
-            )) << (8 * byte);
-        }
-    }
+            )) << (8 * byte))
+        })
+    });
     Some(words)
 }
 
-fn rcomp_pulse_once(mch: &Mchbar) {
-    let ctrl = &mch.regs().rcomp_ctrl;
-    ctrl.set(ctrl.get() | (1 << 3));
+fn rcomp_pulse_once(mch: MchBar) {
+    let ctrl = mch.reg(MchBar::RCOMP_CTRL);
+    ctrl.modify(RcompCtrl::PULSE::SET);
     fstart_arch::x86::udelay(10);
-    ctrl.set(ctrl.get() & !(1 << 3));
+    ctrl.modify(RcompCtrl::PULSE::CLEAR);
 }
 
-fn rcomp_pulse(mch: &Mchbar) -> Result<(), ServiceError> {
-    let regs = mch.regs();
+fn rcomp_pulse(mch: MchBar) -> Result<(), ServiceError> {
+    let status = mch.reg(MchBar::RCOMP_STATUS);
     // Coreboot reissues the 10-us pulse until the calibration status is 4.
     // Bound *pulse attempts*, not just status reads, so a stuck controller
     // fails closed without losing the required retry sequence.
     for _ in 0..10_000 {
         rcomp_pulse_once(mch);
-        if regs.rcomp_status.get() & 7 == 4 {
+        if status.read(RcompStatus::STATE) == 4 {
             return Ok(());
         }
     }
     Err(ServiceError::HardwareError)
 }
 
-fn rcomp_run(mch: &Mchbar) -> Result<(), ServiceError> {
-    let regs = mch.regs();
-    regs.rcomp_ctrl.set(regs.rcomp_ctrl.get() | 1);
-    for _ in 0..100_000 {
-        if regs.rcomp_ctrl.get() & 1 == 0 {
-            return Ok(());
-        }
-        core::hint::spin_loop();
-    }
-    Err(ServiceError::HardwareError)
+fn rcomp_run(mch: MchBar) -> Result<(), ServiceError> {
+    let ctrl = mch.reg(MchBar::RCOMP_CTRL);
+    ctrl.modify(RcompCtrl::START::SET);
+    wait_clear(&ctrl, RcompCtrl::START, 100_000)
 }
 
-// Coreboot writes pull-down first at the group's lower address, then
-// pull-up at +0x18. `indices` stores pull-up at 0 and pull-down at 1.
-const fn rcomp_table_offset(channel: usize, group: usize, pull: usize) -> u32 {
-    (0x680 + channel * 0x1c0 + group * 0x40 + (1 - pull) * 0x18) as u32
-}
-
-fn initialize_rcomp(mch: &Mchbar, revision: u8) -> Result<(), ServiceError> {
-    let regs = mch.regs();
+fn initialize_rcomp(mch: MchBar, stepping: Stepping) -> Result<(), ServiceError> {
     for (offset, value) in RCOMP_DDR3_SEEDS {
-        let seed = mch.rcomp_seed_regs(offset);
-        seed.control.set(seed.control.get() & !0x0f);
-        seed.value.set(value);
+        let seed_ctl = mch.reg(BarReg::<u8>::new(offset));
+        seed_ctl.set(seed_ctl.get() & !0x0f);
+        mch.reg(BarReg::<u8>::new(offset + 4)).set(value);
     }
-    regs.rcomp_odt
-        .set((regs.rcomp_odt.get() & !0x3f) | (2 << 3) | 2);
-    regs.rcomp_ctrl.set(regs.rcomp_ctrl.get() | (1 << 2));
-    regs.rcomp_cfg2.set(regs.rcomp_cfg2.get() | (1 << 17));
-    regs.rcomp_cfg.set(regs.rcomp_cfg.get() & !(1 << 23));
-    regs.rcomp_cfg3
-        .set(regs.rcomp_cfg3.get() & !((1 << 7) | (1 << 3)));
-    regs.rcomp_ctrl.set(regs.rcomp_ctrl.get() | 1);
+    mch.reg(MchBar::RCOMP_ODT)
+        .modify(RcompOdt::HI.val(2) + RcompOdt::LO.val(2));
+    let ctrl = mch.reg(MchBar::RCOMP_CTRL);
+    let cfg = mch.reg(MchBar::RCOMP_CFG);
+    let cfg2 = mch.reg(MchBar::RCOMP_CFG2);
+    let cfg3 = mch.reg(MchBar::RCOMP_CFG3);
+    ctrl.modify(RcompCtrl::ENABLE::SET);
+    cfg2.set(cfg2.get() | (1 << 17));
+    cfg.set(cfg.get() & !(1 << 23));
+    cfg3.set(cfg3.get() & !((1 << 7) | (1 << 3)));
+    ctrl.modify(RcompCtrl::START::SET);
 
     let mut indices = [[[None; 2]; 6]; 2];
     let captured = (|| {
         for _ in 0..12 {
             rcomp_pulse(mch)?;
-            let ctrl = regs.rcomp_ctrl.get();
-            let group = ((ctrl >> 13) & 7) as usize;
+            let snapshot = ctrl.extract();
+            let group = snapshot.read(RcompCtrl::GROUP) as usize;
             if group > 5 {
                 break;
             }
-            let channel = ((ctrl >> 12) & 1) as usize;
-            let index = regs.rcomp_index.get();
+            let channel = snapshot.read(RcompCtrl::CHANNEL) as usize;
+            let idx = mch.reg(MchBar::RCOMP_INDEX).extract();
             indices[channel][group] = [
-                Some(((index >> 24) & 0x7f) as u8),
-                Some(((index >> 16) & 0x7f) as u8),
+                Some(idx.read(RcompIndex::PULL_UP) as u8),
+                Some(idx.read(RcompIndex::PULL_DOWN) as u8),
             ];
         }
         // Cleanup advances the engine once; unlike capture, it has no
@@ -717,43 +637,43 @@ fn initialize_rcomp(mch: &Mchbar, revision: u8) -> Result<(), ServiceError> {
     })();
     // Coreboot stops calibration before validating and writing lookup tables.
     // Also clear the enable bit when a bounded pulse times out.
-    regs.rcomp_ctrl.set(regs.rcomp_ctrl.get() & !(1 << 2));
+    ctrl.modify(RcompCtrl::ENABLE::CLEAR);
     captured?;
     // Validate every index before programming any table: channel B exposes
     // only two table groups, but coreboot still validates all six readings.
-    for channel in &indices {
-        for group in channel {
-            for &index in group {
-                if !matches!(index, Some(7..=55)) {
-                    return Err(ServiceError::HardwareError);
+    let mut validated = [[[0u8; 2]; 6]; 2];
+    for (dst_ch, src_ch) in validated.iter_mut().zip(&indices) {
+        for (dst_g, src_g) in dst_ch.iter_mut().zip(src_ch) {
+            for (dst, &src) in dst_g.iter_mut().zip(src_g) {
+                match src {
+                    Some(v @ 7..=55) => *dst = v,
+                    _ => return Err(ServiceError::HardwareError),
                 }
             }
         }
     }
-    for channel in 0..2 {
-        for group in 0..(if channel == 0 { 6 } else { 2 }) {
+    const GROUP_COLS: [[usize; 2]; 6] = [[0, 1], [2, 3], [4, 5], [4, 5], [6, 7], [6, 7]];
+    for ch in Channel::ALL {
+        let group_count = if ch == Channel::A { 6 } else { 2 };
+        for (group, cols) in GROUP_COLS.iter().take(group_count).enumerate() {
             for pull in (0..2).rev() {
-                let index = indices[channel][group][pull].ok_or(ServiceError::HardwareError)?;
-                let col = [[0, 1], [2, 3], [4, 5], [4, 5], [6, 7], [6, 7]][group][pull];
-                let words =
-                    rcomp_words(revision == 9, index, col).ok_or(ServiceError::HardwareError)?;
-                // Group stride 0x40; channel B starts at 0x840.
-                let base = rcomp_table_offset(channel, group, pull);
-                for (i, word) in words.iter().enumerate() {
-                    mch.write32(base + i as u32 * 4, *word);
+                let index = validated[ch.index()][group][pull];
+                let words = rcomp_words(stepping == Stepping::ConversionA1, index, cols[pull])
+                    .ok_or(ServiceError::HardwareError)?;
+                for (i, &word) in words.iter().enumerate() {
+                    mch.reg(MchBar::rcomp_table_word(ch, group, pull, i))
+                        .set(word);
                 }
             }
         }
     }
     rcomp_run(mch)?;
-    regs.rcomp_cfg.set(regs.rcomp_cfg.get() | (1 << 19));
+    cfg.set(cfg.get() | (1 << 19));
     rcomp_run(mch)?;
-    regs.rcomp_cfg
-        .set((regs.rcomp_cfg.get() & !(1 << 19)) | (1 << 23));
-    regs.rcomp_cfg2.set(regs.rcomp_cfg2.get() & !(1 << 17));
-    regs.rcomp_cfg3
-        .set(regs.rcomp_cfg3.get() | (1 << 7) | (1 << 3));
-    regs.rcomp_ctrl.set(regs.rcomp_ctrl.get() | (1 << 1));
+    cfg.set((cfg.get() & !(1 << 19)) | (1 << 23));
+    cfg2.set(cfg2.get() & !(1 << 17));
+    cfg3.set(cfg3.get() | (1 << 7) | (1 << 3));
+    ctrl.modify(RcompCtrl::COMPLETE::SET);
     Ok(())
 }
 
@@ -768,8 +688,7 @@ fn validate_register_timings(t: &Ddr3Timing) -> Result<(), ServiceError> {
         || !(2..=9).contains(&t.trrd)
         || t.trfc > 255
         || t.tfaw > 31
-        || t.twl < 2
-        || t.twl > 9
+        || !(2..=9).contains(&t.twl)
         || t.twl + 4 + t.twr > 31
         || t.twl + 8 > 31
         || cas + 6 > 15
@@ -781,14 +700,10 @@ fn validate_register_timings(t: &Ddr3Timing) -> Result<(), ServiceError> {
     Ok(())
 }
 
-fn program_timings(mch: &Mchbar, t: &Ddr3Timing) {
+fn program_timings(mch: MchBar, t: &Ddr3Timing) {
     let cas = u32::from(t.cas);
     let is_1067 = t.clock == MemClock::Mhz533;
-    let clock_index = match t.clock {
-        MemClock::Mhz333 => 0,
-        MemClock::Mhz400 => 1,
-        MemClock::Mhz533 => 2,
-    };
+    let clock_index = t.clock.drt4_index();
     // coreboot dram_program_timings(), DDR3 path, CxDRT0..6.
     const DRT4: [[u32; 3]; 4] = [
         [0x07, 0x0a, 0x0d],
@@ -796,212 +711,166 @@ fn program_timings(mch: &Mchbar, t: &Ddr3Timing) {
         [0x0c, 0x0e, 0x18],
         [0x21, 0x28, 0x35],
     ];
-    for ch in 0..2 {
-        let offset = |reg| channel_offset(ch, reg);
-        mch.clrsetbits32(
-            offset(0x1210),
-            (0x1f << 26) | (0x1f << 20) | (7 << 15) | (0xf << 10) | (7 << 5) | 7,
-            ((t.twl + 4 + t.twr) << 26)
-                | ((t.twl + 8) << 20)
-                | ((if is_1067 { 10 - cas } else { 9 - cas }) << 15)
-                | ((cas - if is_1067 { 4 } else { 3 }) << 10)
-                | (3 << 5)
-                | 1,
+    for ch in Channel::ALL {
+        mch.reg(MchBar::drt0(ch)).modify(
+            Drt0::TWL_TWR.val(t.twl + 4 + t.twr)
+                + Drt0::TWL_PLUS_8.val(t.twl + 8)
+                + Drt0::CAS_HI.val(if is_1067 { 10 - cas } else { 9 - cas })
+                + Drt0::CAS_LO.val(cas - if is_1067 { 4 } else { 3 })
+                + Drt0::F5.val(3)
+                + Drt0::F0.val(1),
         );
-        mch.clrsetbits32(
-            offset(0x1214),
-            (3 << 28) | (0x1f << 21) | (7 << 10) | (7 << 5) | 7,
-            (1 << 28) | (t.tras << 21) | ((t.trrd - 2) << 10) | ((t.trcd - 2) << 5) | (t.trp - 2),
+        mch.reg(MchBar::drt1(ch)).modify(
+            Drt1::MODE.val(1)
+                + Drt1::TRAS.val(t.tras)
+                + Drt1::TRRD.val(t.trrd - 2)
+                + Drt1::TRCD.val(t.trcd - 2)
+                + Drt1::TRP.val(t.trp - 2),
         );
-        mch.clrsetbits32(
-            offset(0x1218),
-            (0x1f << 17) | (7 << 12) | (0xf << 6) | 0x1f,
-            (t.tfaw << 17)
-                | ((if is_1067 { 3 } else { 2 }) << 12)
-                | ((if is_1067 { 0xc } else { 9 }) << 6)
-                | 0x13,
+        mch.reg(MchBar::drt2(ch)).modify(
+            Drt2::TFAW.val(t.tfaw)
+                + Drt2::F12.val(if is_1067 { 3 } else { 2 })
+                + Drt2::F6.val(if is_1067 { 0xc } else { 9 })
+                + Drt2::F0.val(0x13),
         );
-        mch.clrsetbits32(
-            offset(0x121c),
-            (3 << 28) | (3 << 26) | (7 << 23) | (0xff << 13) | 7,
-            (3 << 28) | ((cas - 3) << 23) | (t.trfc << 13) | (t.twl - 2),
+        mch.reg(MchBar::drt3(ch)).modify(
+            Drt3::F28.val(3)
+                + Drt3::F26.val(0)
+                + Drt3::CAS_M3.val(cas - 3)
+                + Drt3::TRFC.val(t.trfc)
+                + Drt3::TWL.val(t.twl - 2),
         );
-        let timing4 = (DRT4[0][clock_index] << 27)
-            | (DRT4[1][clock_index] << 17)
-            | (DRT4[2][clock_index] << 10)
-            | DRT4[3][clock_index];
-        mch.clrsetbits32(
-            offset(0x1220),
-            (0x1f << 27) | (0x3ff << 17) | (0x3f << 10) | 0x1ff,
-            timing4,
+        mch.reg(MchBar::drt4(ch)).modify(
+            Drt4::F27.val(DRT4[0][clock_index])
+                + Drt4::F17.val(DRT4[1][clock_index])
+                + Drt4::F10.val(DRT4[2][clock_index])
+                + Drt4::F0.val(DRT4[3][clock_index]),
         );
-        let timing5 = ((if is_1067 {
-            8
-        } else {
-            mch.read32(offset(0x1224)) >> 28 & 0xf
-        }) << 28)
-            | ((cas + 6) << 22)
-            | (0x190 << 12)
-            | ((cas - 2) << 4)
-            | (1 << 2);
-        mch.clrsetbits32(
-            offset(0x1224),
-            (0xf << 28) | (0xf << 22) | (0x1ff << 12) | (0xf << 4) | 0xf,
-            timing5,
+        let drt5 = mch.reg(MchBar::drt5(ch));
+        let f28 = if is_1067 { 8 } else { drt5.read(Drt5::F28) };
+        drt5.modify(
+            Drt5::F28.val(f28)
+                + Drt5::CAS_P6.val(cas + 6)
+                + Drt5::F12.val(0x190)
+                + Drt5::CAS_M2.val(cas - 2)
+                + Drt5::F0.val(1 << 2),
         );
-        mch.clrsetbits32(
-            offset(0x1228),
-            (0xffff << 16) | (1 << 2),
-            (0x066a << 16) | (1 << 2),
-        );
+        mch.reg(MchBar::drt6(ch))
+            .modify(Drt6::HI.val(0x066a) + Drt6::EN::SET);
     }
 }
 
-fn program_banks(mch: &Mchbar, dimms: &Ddr3Channels) {
-    for ch in 0..2 {
-        let ranks = dimms.dimms[ch].map_or(0, |d| d.ranks);
-        mch.clrsetbits32(
-            channel_offset(ch, 0x1214),
-            1 << 15,
-            u32::from(ranks > 0) << 15,
-        );
+fn program_banks(mch: MchBar, dimms: &Ddr3Channels) {
+    for ch in Channel::ALL {
+        let ranks = dimms.dimms[ch.index()].map_or(0, |d| d.ranks);
+        mch.reg(MchBar::drt1(ch))
+            .modify(Drt1::BANKS_EN.val(u32::from(ranks > 0)));
         let banks = (0..usize::from(ranks)).fold(0u32, |bits, rank| bits | (1 << (16 + 3 * rank)));
-        mch.clrsetbits32(channel_offset(ch, 0x1208), 0x07ff_0000, banks);
+        let dra = mch.reg(MchBar::dra(ch));
+        dra.set((dra.get() & !0x07ff_0000) | banks);
     }
 }
 
-fn program_odt(mch: &Mchbar, t: &Ddr3Timing) {
+fn program_odt(mch: MchBar, t: &Ddr3Timing) {
     let cas = u32::from(t.cas);
     let is_1067 = t.clock == MemClock::Mhz533;
-    let high = (3 << 29)
-        | (2 << 20)
-        | ((cas - 3) << 16)
-        | (7 << 12)
-        | ((if is_1067 { 13 - cas } else { 12 - cas }) << 8)
-        | ((if is_1067 { 1 + cas } else { 2 + cas }) << 4)
-        | 7;
-    let low = (2 << 28)
-        | (2 << 22)
-        | (2 << 12)
-        | (2 << 4)
-        | match t.clock {
-            MemClock::Mhz333 => 0,
-            MemClock::Mhz400 => 2,
-            MemClock::Mhz533 => 5,
-        };
-    for ch in 0..2 {
-        mch.clrsetbits32(
-            channel_offset(ch, 0x124c),
-            (3 << 29) | (3 << 20) | (7 << 16) | (0xf << 12) | (0xf << 8) | (0xf << 4) | 0xf,
-            high,
+    let f0 = match t.clock {
+        MemClock::Mhz333 => 0,
+        MemClock::Mhz400 => 2,
+        MemClock::Mhz533 => 5,
+    };
+    for ch in Channel::ALL {
+        mch.reg(MchBar::odt_high(ch)).modify(
+            OdtHigh::F29.val(3)
+                + OdtHigh::F20.val(2)
+                + OdtHigh::F16.val(cas - 3)
+                + OdtHigh::F12.val(7)
+                + OdtHigh::F8.val(if is_1067 { 13 - cas } else { 12 - cas })
+                + OdtHigh::F4.val(if is_1067 { 1 + cas } else { 2 + cas })
+                + OdtHigh::F0.val(7),
         );
-        mch.clrsetbits32(
-            channel_offset(ch, 0x1248),
-            (7 << 28) | (3 << 22) | (7 << 12) | (7 << 4) | 7,
-            low,
+        mch.reg(MchBar::odt_low(ch)).modify(
+            OdtLow::F28.val(2)
+                + OdtLow::F22.val(2)
+                + OdtLow::F12.val(2)
+                + OdtLow::F4.val(2)
+                + OdtLow::F0.val(f0),
         );
     }
 }
 
-fn misc_settings(mch: &Mchbar, timing: &Ddr3Timing) {
-    let regs = mch.regs();
-    for ch in 0..2 {
-        mch.clrsetbits32(channel_offset(ch, 0x1260), (1 << 24) | 0x1f, timing.trd);
-        mch.clrsetbits8(0x1268 + ch as u32 * 0x100, 0xf, timing.twl as u8);
-        mch.clrsetbits8(0x12a0 + ch as u32 * 0x100, 0xf, 0xa);
+fn misc_settings(mch: MchBar, timing: &Ddr3Timing) {
+    for ch in Channel::ALL {
+        let trd = mch.reg(MchBar::trd_misc(ch));
+        trd.set((trd.get() & !((1 << 24) | 0x1f)) | timing.trd);
+        let twl = mch.reg(MchBar::twl_misc(ch));
+        twl.set((twl.get() & !0xf) | (timing.twl as u8));
+        let odt = mch.reg(MchBar::odt_misc(ch));
+        odt.set((odt.get() & !0xf) | 0xa);
     }
-    regs.misc0.set(
-        (regs.misc0.get() & !((7 << 29) | (7 << 25) | (3 << 22) | (3 << 10)))
+    let misc0 = mch.reg(MchBar::MISC0);
+    misc0.set(
+        (misc0.get() & !((7 << 29) | (7 << 25) | (3 << 22) | (3 << 10)))
             | (4 << 29)
             | (3 << 25)
             | (1 << 10),
     );
-    regs.misc1
-        .set((regs.misc1.get() & !(7 << 16)) | (1 << 21) | (1 << 16));
-    regs.misc2.set((regs.misc2.get() & !(7 << 8)) | (3 << 8));
-    regs.misc3.set(regs.misc3.get() | (1 << 3));
+    let misc1 = mch.reg(MchBar::MISC1);
+    misc1.set((misc1.get() & !(7 << 16)) | (1 << 21) | (1 << 16));
+    let misc2 = mch.reg(MchBar::MISC2);
+    misc2.set((misc2.get() & !(7 << 8)) | (3 << 8));
+    let misc3 = mch.reg(MchBar::MISC3);
+    misc3.set(misc3.get() | (1 << 3));
 }
 
-fn crossing_values(fsb_mhz: u32, clock: MemClock) -> Result<(u32, u32, u32, u32), ServiceError> {
-    // raminit.c clock_crossing_setup(): [0x20c, 0x208, 0x210, Cx1258].
-    let values = match (fsb_mhz, clock) {
-        (1067, MemClock::Mhz533) => (0x0018_0006, 0x0081_0060, 0, 0x4010_0401),
-        (1067, MemClock::Mhz400) => (0x0000_001c, 0x0003_00e0, 0, 0x1004_0220),
-        (800, MemClock::Mhz400) => (0x0030_000c, 0x0003_00c0, 0, 0x4010_0401),
-        (800, MemClock::Mhz333) => (0x0060_001c, 0x0003_0c00, 0x380, 0x0008_0201),
-        (667, MemClock::Mhz333) => (0x0030_000c, 0x0003_00c0, 0, 0x4010_0401),
-        _ => return Err(ServiceError::HardwareError),
-    };
-    Ok(values)
-}
-
-fn clock_crossing_setup(
-    mch: &Mchbar,
-    fsb_mhz: u32,
-    clock: MemClock,
-    dimms: &Ddr3Channels,
-) -> Result<(), ServiceError> {
-    let (cross1, cross0, cross2, channel_default) = crossing_values(fsb_mhz, clock)?;
-    let regs = mch.regs();
-    regs.crossing0.set(cross0);
-    regs.crossing1.set(cross1);
-    if fsb_mhz == 800 && clock == MemClock::Mhz333 {
-        regs.crossing2.set(cross2);
+fn clock_crossing_setup(mch: MchBar, pair: ClockPair, dimms: &Ddr3Channels) {
+    let values = pair.crossing_values();
+    mch.reg(MchBar::CROSSING0).set(values.cross0);
+    mch.reg(MchBar::CROSSING1).set(values.cross1);
+    if let Some(cross2) = values.cross2 {
+        mch.reg(MchBar::CROSSING2).set(cross2);
     }
-    for (ch, dimm) in dimms.dimms.iter().enumerate() {
+    for ch in Channel::ALL {
         // Coreboot adds 0xa to SPD raw card 5 to obtain internal card F.
-        let card_f = dimm.is_some_and(|d| d.raw_card == 5);
-        let value = if fsb_mhz == 1067 && clock == MemClock::Mhz400 && card_f {
+        let card_f = dimms.dimms[ch.index()].is_some_and(|d| d.raw_card == 5);
+        let value = if pair == ClockPair::Fsb1067Ddr800 && card_f {
             0x0804_0120
         } else {
-            channel_default
+            values.channel_default
         };
-        mch.write32(channel_offset(ch, 0x1258), value);
-        mch.write32(channel_offset(ch, 0x125c), 0);
+        mch.reg(MchBar::crossing_lo(ch)).set(value);
+        mch.reg(MchBar::crossing_hi(ch)).set(0);
     }
-    Ok(())
 }
 
-fn vc1_program_timings(epbar: u64, fsb_mhz: u32) -> Result<(), ServiceError> {
-    let (interval, slots) = match fsb_mhz {
-        1067 => (0x1a, 0x0138_0138),
-        800 => (0x14, 0x00f0_00f0),
-        667 => (0x10, 0x00c0_00c0),
-        _ => return Err(ServiceError::HardwareError),
+fn vc1_program_timings(ep: EpBar, fsb: FsbClock) {
+    let (interval, slots) = match fsb {
+        FsbClock::Mhz1067 => (0x1a, 0x0138_0138),
+        FsbClock::Mhz800 => (0x14, 0x00f0_00f0),
+        FsbClock::Mhz667 => (0x10, 0x00c0_00c0),
     };
-    // SAFETY: early host-bridge setup enabled EPBAR; all fields fit its aperture.
-    let regs = unsafe { &*(epbar as *const EpbarVc1Regs) };
-    regs.interval.set(interval);
-    regs.slot0.set(slots);
-    regs.slot1.set(slots);
-    Ok(())
+    ep.reg(EpBar::VC1_INTERVAL).set(interval);
+    ep.reg(EpBar::VC1_SLOT0).set(slots);
+    ep.reg(EpBar::VC1_SLOT1).set(slots);
 }
 
 /// Coreboot `dram_powerup()`: retained DIMMs only get CKE (bit 6), not the
 /// DDR3 reset sequence around it.
-fn powerup_ddr3(mch: &Mchbar, resume: bool) {
-    let regs = mch.regs();
+fn powerup_ddr3(mch: MchBar, resume: bool) {
     fstart_arch::x86::udelay(200);
-    regs.clkcfg
-        .set((regs.clkcfg.get() & !((3 << 21) | (1 << 3))) | (3 << 21));
+    mch.reg(MchBar::CLKCFG)
+        .modify(ClkCfg::POWER_UP.val(3) + ClkCfg::UPDATE::CLEAR);
+    let dram_ctrl = mch.reg(MchBar::DRAM_CTRL);
     if !resume {
-        regs.dram_ctrl.set(regs.dram_ctrl.get() | (1 << 10));
+        dram_ctrl.modify(DramCtrl::RESET::SET);
         fstart_arch::x86::udelay(1);
     }
-    regs.dram_ctrl.set(regs.dram_ctrl.get() | (1 << 6));
+    dram_ctrl.modify(DramCtrl::CKE::SET);
     if !resume {
         fstart_arch::x86::udelay(1);
-        regs.dram_ctrl
-            .set((regs.dram_ctrl.get() | (1 << 9)) & !(1 << 10));
+        dram_ctrl.modify(DramCtrl::INIT_DONE::SET + DramCtrl::RESET::CLEAR);
         fstart_arch::x86::udelay(500);
     }
-}
-
-// Coreboot gm45/raminit.c DDR3 memory-IO setup. The read/write lane and
-// channel offsets are computed; all singleton registers use the overlay.
-fn io_channel_offset(channel: usize, reg: usize) -> u32 {
-    assert!(channel < 2 && (0x1470..=0x14cc).contains(&reg) && reg.is_multiple_of(4));
-    (reg + channel * 0x100) as u32
 }
 
 fn clock_mux_codes(clock: MemClock, card_f: bool, mixed: bool) -> [u32; 8] {
@@ -1016,10 +885,10 @@ fn clock_mux_codes(clock: MemClock, card_f: bool, mixed: bool) -> [u32; 8] {
         0,
         u32::from(card_f),
     ];
-    codes.map(|code| (code + if mixed { 4 } else { 0 }) << 11)
+    codes.map(|code| code + if mixed { 4 } else { 0 })
 }
 
-fn write_io_values(clock: MemClock, revision: u8, channel: usize, card_f: bool) -> [u32; 4] {
+fn write_io_values(clock: MemClock, stepping: Stepping, ch: Channel, card_f: bool) -> [u32; 4] {
     const SLOW: [[[[u32; 4]; 2]; 2]; 2] = [
         [
             [
@@ -1053,141 +922,169 @@ fn write_io_values(clock: MemClock, revision: u8, channel: usize, card_f: bool) 
         ],
     ];
     let card = usize::from(card_f);
+    let conv_a1 = usize::from(stepping == Stepping::ConversionA1);
     match clock {
-        MemClock::Mhz333 => SLOW[usize::from(revision == 9)][0][card],
-        MemClock::Mhz400 => SLOW[usize::from(revision == 9)][1][card],
-        MemClock::Mhz533 => FAST[channel][card],
+        MemClock::Mhz333 => SLOW[conv_a1][0][card],
+        MemClock::Mhz400 => SLOW[conv_a1][1][card],
+        MemClock::Mhz533 => FAST[ch.index()][card],
     }
 }
 
-fn initialize_ddr3_io(mch: &Mchbar, dimms: &Ddr3Channels, clock: MemClock, revision: u8) {
-    let regs = mch.regs();
-    regs.io0
-        .set((regs.io0.get() & !(3 << 13)) | (1 << 9) | (1 << 13));
-    let rate = match clock {
-        MemClock::Mhz333 => (9, 2, 10, 2, 12, 1, 4),
-        MemClock::Mhz400 => (7, 3, 7, 3, 10, 2, 3),
-        MemClock::Mhz533 => (8, 4, 4, 4, 7, 2, 1),
-    };
-    regs.io1.set(
-        (regs.io1.get()
+struct IoRateTuning {
+    io1_hi: u32,
+    io2_hi: u32,
+    io2_lo: u32,
+    io6_mid: u32,
+    io6_lo: u32,
+    lane_p: u32,
+    lane_t: u32,
+}
+
+impl IoRateTuning {
+    const fn for_clock(clock: MemClock) -> Self {
+        match clock {
+            MemClock::Mhz333 => Self {
+                io1_hi: 9,
+                io2_hi: 2,
+                io2_lo: 10,
+                io6_mid: 2,
+                io6_lo: 12,
+                lane_p: 1,
+                lane_t: 4,
+            },
+            MemClock::Mhz400 => Self {
+                io1_hi: 7,
+                io2_hi: 3,
+                io2_lo: 7,
+                io6_mid: 3,
+                io6_lo: 10,
+                lane_p: 2,
+                lane_t: 3,
+            },
+            MemClock::Mhz533 => Self {
+                io1_hi: 8,
+                io2_hi: 4,
+                io2_lo: 4,
+                io6_mid: 4,
+                io6_lo: 7,
+                lane_p: 2,
+                lane_t: 1,
+            },
+        }
+    }
+}
+
+fn initialize_ddr3_io(mch: MchBar, dimms: &Ddr3Channels, clock: MemClock, stepping: Stepping) {
+    let rate = IoRateTuning::for_clock(clock);
+    let io0 = mch.reg(MchBar::IO0);
+    io0.set((io0.get() & !(3 << 13)) | (1 << 9) | (1 << 13));
+    let io1 = mch.reg(MchBar::IO1);
+    io1.set(
+        (io1.get()
             & !(0xff | (1 << 11) | (1 << 12) | (1 << 16) | (1 << 18) | (1 << 27) | (0xf << 28)))
             | (1 << 7)
             | (1 << 11)
             | (1 << 16)
-            | (rate.0 << 28),
+            | (rate.io1_hi << 28),
     );
-    regs.io7.set(regs.io7.get() & !1);
-    regs.io2.set(
-        (regs.io2.get() & !((1 << 20) | (7 << 11) | (0xf << 24) | (0xf << 16)))
+    let io7 = mch.reg(MchBar::IO7);
+    io7.set(io7.get() & !1);
+    let io2 = mch.reg(MchBar::IO2);
+    io2.set(
+        (io2.get() & !((1 << 20) | (7 << 11) | (0xf << 24) | (0xf << 16)))
             | (3 << 11)
-            | (rate.1 << 24)
-            | (rate.2 << 16),
+            | (rate.io2_hi << 24)
+            | (rate.io2_lo << 16),
     );
-    for reg in [&regs.io3, &regs.io4] {
-        reg.set(reg.get() & !((1 << 3) | (1 << 11) | (1 << 19) | (1 << 27)));
+    for reg in [MchBar::IO3, MchBar::IO4] {
+        let r = mch.reg(reg);
+        r.set(r.get() & !((1 << 3) | (1 << 11) | (1 << 19) | (1 << 27)));
     }
-    regs.io5.set(regs.io5.get() | (1 << 14));
-    regs.io6.set(
-        (regs.io6.get() & !((0xf << 8) | (7 << 20) | 0xf | (0xf << 24)))
+    let io5 = mch.reg(MchBar::IO5);
+    io5.set(io5.get() | (1 << 14));
+    let io6 = mch.reg(MchBar::IO6);
+    io6.set(
+        (io6.get() & !((0xf << 8) | (7 << 20) | 0xf | (0xf << 24)))
             | (3 << 20)
             | (5 << 24)
-            | (rate.3 << 8)
-            | rate.4,
+            | (rate.io6_mid << 8)
+            | rate.io6_lo,
     );
-    regs.rcomp_ctrl
-        .set((regs.rcomp_ctrl.get() & !((3 << 4) | (3 << 16) | (3 << 30))) | (2 << 4) | (2 << 16));
-    regs.rcomp_io.set(regs.rcomp_io.get() & !(0xf << 20));
-    regs.rcomp_cfg.set(regs.rcomp_cfg.get() & !(1 << 6));
-    regs.rcomp_io2
-        .set((regs.rcomp_io2.get() & !(7 << 28)) | (2 << 28));
-    regs.rcomp_cfg3.set((regs.rcomp_cfg3.get() & !0x77) | 0x11);
+    mch.reg(MchBar::RCOMP_CTRL)
+        .modify(RcompCtrl::TOP_BITS.val(0) + RcompCtrl::MODE_HI.val(2) + RcompCtrl::MODE_LO.val(2));
+    let rcomp_io = mch.reg(MchBar::RCOMP_IO);
+    rcomp_io.set(rcomp_io.get() & !(0xf << 20));
+    let rcomp_cfg = mch.reg(MchBar::RCOMP_CFG);
+    rcomp_cfg.set(rcomp_cfg.get() & !(1 << 6));
+    let rcomp_io2 = mch.reg(MchBar::RCOMP_IO2);
+    rcomp_io2.set((rcomp_io2.get() & !(7 << 28)) | (2 << 28));
+    let rcomp_cfg3 = mch.reg(MchBar::RCOMP_CFG3);
+    rcomp_cfg3.set((rcomp_cfg3.get() & !0x77) | 0x11);
 
     let card_f = dimms.dimms.map(|d| d.is_some_and(|d| d.raw_card == 5));
-    for ch in 0..2 {
-        if dimms.dimms[ch].is_none() {
+    for ch in Channel::ALL {
+        if dimms.dimms[ch.index()].is_none() {
             continue;
         }
-        let mixed = ch == 1 && (dimms.dimms[0].is_none() || card_f[0] != card_f[1]);
-        let mux = clock_mux_codes(clock, card_f[ch], mixed);
-        for (lane, code) in mux.iter().enumerate() {
-            let offset = io_channel_offset(ch, 0x14b0 + lane * 4);
-            mch.clrsetbits32(offset, 7 << 11, *code);
+        let mixed = ch == Channel::B && (dimms.dimms[0].is_none() || card_f[0] != card_f[1]);
+        let mux = clock_mux_codes(clock, card_f[ch.index()], mixed);
+        for (lane, &code) in mux.iter().enumerate() {
+            mch.reg(MchBar::read_lane_raw(ch, lane))
+                .modify(ReadLane::MUX.val(code));
         }
     }
-    for ch in 0..2 {
-        if dimms.dimms[ch].is_none() {
+    for ch in Channel::ALL {
+        if dimms.dimms[ch.index()].is_none() {
             continue;
         }
         // Coreboot skips channel B's write-lane table when both populated
         // channels use the same card type (at every supported clock).
-        if ch == 1 && dimms.dimms[0].is_some() && card_f[0] == card_f[1] {
+        if ch == Channel::B && dimms.dimms[0].is_some() && card_f[0] == card_f[1] {
             continue;
         }
-        let values = write_io_values(clock, revision, ch, card_f[ch]);
-        for (lane, value) in values.iter().enumerate() {
-            mch.write32(io_channel_offset(ch, 0x147c - lane * 4), *value);
+        let values = write_io_values(clock, stepping, ch, card_f[ch.index()]);
+        for (group, &value) in values.iter().enumerate() {
+            mch.reg(MchBar::write_group(ch, group)).set(value);
         }
     }
-    regs.write_io0.set(0x00e7_0067);
-    regs.write_io1.set(0x000d_8000);
-    regs.write_io2.set(0x00e7_0067);
-    regs.write_io3.set(0x000d_8000);
-    for ch in 0..2 {
-        if dimms.dimms[ch].is_none() {
+    mch.reg(MchBar::WRITE_IO0).set(0x00e7_0067);
+    mch.reg(MchBar::WRITE_IO1).set(0x000d_8000);
+    mch.reg(MchBar::WRITE_IO2).set(0x00e7_0067);
+    mch.reg(MchBar::WRITE_IO3).set(0x000d_8000);
+    for ch in Channel::ALL {
+        if dimms.dimms[ch.index()].is_none() {
             continue;
         }
         for lane in (0..8).rev() {
-            let offset = io_channel_offset(ch, 0x14b0 + lane * 4);
-            mch.clrsetbits32(
-                offset,
-                (3 << 25) | (1 << 8) | (7 << 16) | (0xf << 20) | (1 << 27),
-                (1 << 27) | (rate.5 << 16) | (rate.6 << 20),
+            mch.reg(MchBar::read_lane_raw(ch, lane)).modify(
+                ReadLane::TRAINED_EN.val(0)
+                    + ReadLane::BIT8::CLEAR
+                    + ReadLane::INIT_BIT::SET
+                    + ReadLane::P.val(rate.lane_p)
+                    + ReadLane::T.val(rate.lane_t),
             );
         }
     }
 }
 
-// CxDRBy stores two rank boundaries (32 MiB units) per dword. The temporary
-// map must be sequential even if final channel mode would be interleaved.
-fn dummy_rank_map(dimms: &Ddr3Channels) -> ([[u32; 2]; 2], [u32; 2], u32) {
-    let mut bounds = [[0; 2]; 2];
-    let mut pages = [0; 2];
-    let mut base_mb = 0;
-    for ch in 0..2 {
-        let ranks = usize::from(dimms.dimms[ch].map_or(0, |d| d.ranks));
-        assert!(ranks <= 2);
-        for rank in 0..4 {
-            if rank < ranks {
-                base_mb += 128;
-                pages[ch] |= 2 << (rank * 4); // 4 KiB page: log2(4096) - 10
-            }
-            bounds[ch][rank / 2] |= (base_mb >> 5) << ((rank % 2) * 16);
+fn prejedec_memory_map(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, layout: &RankLayout) {
+    for ch in Channel::ALL {
+        let idx = ch.index();
+        for (pair, &value) in layout.bounds[idx].iter().enumerate() {
+            mch.reg(MchBar::drb(ch, pair)).set(value);
         }
-    }
-    (bounds, pages, base_mb)
-}
-
-fn prejedec_memory_map(mch: &Mchbar, dimms: &Ddr3Channels) {
-    let (bounds, pages, total_mb) = dummy_rank_map(dimms);
-    for ch in 0..2 {
-        for (pair, value) in bounds[ch].iter().enumerate() {
-            mch.write32(channel_offset(ch, 0x1200 + pair * 4), *value);
-        }
-        mch.clrsetbits32(channel_offset(ch, 0x1208), 0xffff, pages[ch]);
+        let dra = mch.reg(MchBar::dra(ch));
+        dra.set((dra.get() & !0xffff) | layout.pages[idx]);
     }
     // 2048 MiB PCI MMIO default, no ME allocation and at most four 128 MiB
     // dummy ranks: no low-memory clipping or remap is possible here.
-    // SAFETY: the caller enabled ECAM before memory initialization.
-    let hb = unsafe { EcamDevice::new(0, 0, 0).regs::<super::Gm45HostBridgePciConfig>() };
-    hb.tom.set((total_mb >> 7) as u16);
-    hb.tolud.set((total_mb << 4) as u16);
-    hb.touud.set(total_mb as u16);
+    hb.tom.set((layout.total_mb >> 7) as u16);
+    hb.tolud.set((layout.total_mb << 4) as u16);
+    hb.touud.set(layout.total_mb as u16);
     hb.remap_base.set(0x3ff);
     hb.remap_limit.set(0);
-    let regs = mch.regs();
-    regs.dcc
-        .modify(Dcc::INTERLEAVED.val(0) + Dcc::NO_CHANXOR.val(1));
+    mch.reg(MchBar::DCC)
+        .modify(Dcc::INTERLEAVED::CLEAR + Dcc::NO_CHANXOR::SET);
 }
 
 // gm45/raminit.c jedec_init_ddr3(): command bits in DCC, DRAM address
@@ -1215,138 +1112,118 @@ fn ddr3_jedec_commands(t: &Ddr3Timing) -> Result<[JedecCommand; 5], ServiceError
     let mr0 = (wr << 12) | ((u32::from(t.cas) - 4) << 7) | (1 << 6);
     Ok([
         JedecCommand {
-            selector: (4 << 16) | (1 << 21),
+            selector: (Dcc::COMMAND::Emrs + Dcc::EREG.val(1)).value,
             address_bits: (t.twl - 5) << 6,
         },
         JedecCommand {
-            selector: (4 << 16) | (2 << 21),
+            selector: (Dcc::COMMAND::Emrs + Dcc::EREG.val(2)).value,
             address_bits: 0,
         },
         JedecCommand {
-            selector: 4 << 16,
+            selector: Dcc::COMMAND::Emrs.value,
             address_bits: (1 << 9) | (1 << 4),
         },
         JedecCommand {
-            selector: 3 << 16,
+            selector: Dcc::COMMAND::Mrs.value,
             address_bits: mr0 | (1 << 11),
         },
         JedecCommand {
-            selector: 3 << 16,
+            selector: Dcc::COMMAND::Mrs.value,
             address_bits: mr0,
         },
     ])
 }
 
-fn jedec_rank_bases(dimms: &Ddr3Channels) -> Result<[[Option<usize>; 2]; 2], ServiceError> {
-    let mut bases = [[None; 2]; 2];
-    let mut next = 0;
-    for (ch, dimm) in dimms.dimms.iter().enumerate() {
-        let ranks = dimm.map_or(0, |d| d.ranks);
-        if ranks > 2 {
-            return Err(ServiceError::HardwareError);
-        }
-        for rank in 0..usize::from(ranks) {
-            bases[ch][rank] = Some(next);
-            next += 128 << 20;
-        }
-    }
-    if next == 0 {
-        return Err(ServiceError::HardwareError);
-    }
-    Ok(bases)
-}
-
 fn jedec_ddr3(
-    mch: &Mchbar,
+    mch: MchBar,
     hb: &super::Gm45HostBridgePciConfig,
-    bases: &[[Option<usize>; 2]; 2],
+    layout: &RankLayout,
     commands: &[JedecCommand; 5],
 ) {
-    let regs = mch.regs();
-    regs.jedec_gate.set(regs.jedec_gate.get() | (1 << 1));
-    regs.jedec_setup.set(regs.jedec_setup.get() | (3 << 1));
-    regs.jedec_channel0
-        .set(regs.jedec_channel0.get() | (3 << 24));
-    regs.jedec_channel1
-        .set(regs.jedec_channel1.get() | (3 << 24));
-    for pointer in [&regs.write_pointer0, &regs.write_pointer1] {
-        pointer.set(pointer.get() | (1 << 9));
+    let gate = mch.reg(MchBar::JEDEC_GATE);
+    gate.set(gate.get() | (1 << 1));
+    let setup = mch.reg(MchBar::JEDEC_SETUP);
+    setup.set(setup.get() | (3 << 1));
+    let jch0 = mch.reg(MchBar::JEDEC_CH0);
+    jch0.set(jch0.get() | (3 << 24));
+    let jch1 = mch.reg(MchBar::JEDEC_CH1);
+    jch1.set(jch1.get() | (3 << 24));
+    for ch in Channel::ALL {
+        mch.reg(MchBar::write_pointer(ch))
+            .modify(WritePointer::RESET::SET);
     }
-    regs.dcc.modify(Dcc::COMMAND.val(1)); // NOP, preserve EREG select.
-    hb.jedec_control.set(hb.jedec_control.get() & !(1 << 2));
-    hb.jedec_control.set(hb.jedec_control.get() | (1 << 2));
+    let dcc = mch.reg(MchBar::DCC);
+    dcc.modify(Dcc::COMMAND::Nop); // NOP, preserve EREG select.
+    hb.jedec_control.modify(JedecControl::DDR_RESET::CLEAR);
+    hb.jedec_control.modify(JedecControl::DDR_RESET::SET);
     fstart_arch::x86::udelay(2);
-    for channel in bases {
-        for &base in channel.iter().flatten() {
-            for command in commands {
-                regs.dcc
-                    .set((regs.dcc.get() & !((7 << 16) | (3 << 21))) | command.selector);
-                // SAFETY: the pre-JEDEC map decodes each dummy 128 MiB rank.
-                // Rank 0 is physical address zero: Rust volatile reads require
-                // a non-null pointer, so issue the command read in assembly.
-                unsafe {
-                    core::arch::asm!(
-                        "mov {value:e}, dword ptr [{address}]",
-                        address = in(reg) (base | command.address_bits as usize),
-                        value = out(reg) _,
-                        options(nostack, preserves_flags),
-                    );
-                }
+    let sel_mask = (Dcc::COMMAND.mask << Dcc::COMMAND.shift) | (Dcc::EREG.mask << Dcc::EREG.shift);
+    for base in layout.all_ranks() {
+        for command in commands {
+            dcc.set((dcc.get() & !sel_mask) | command.selector);
+            // SAFETY: the pre-JEDEC map decodes each dummy 128 MiB rank.
+            // Rank 0 is physical address zero: Rust volatile reads require
+            // a non-null pointer, so issue the command read in assembly.
+            unsafe {
+                core::arch::asm!(
+                    "mov {value:e}, dword ptr [{address}]",
+                    address = in(reg) (base | command.address_bits as usize),
+                    value = out(reg) _,
+                    options(nostack, preserves_flags),
+                );
             }
         }
     }
 }
 
-fn post_jedec_ddr3(mch: &Mchbar, hb: &super::Gm45HostBridgePciConfig, quadcore: bool) {
-    let regs = mch.regs();
-    regs.jedec_gate.set(regs.jedec_gate.get() & !(1 << 1));
-    regs.jedec_setup.set(regs.jedec_setup.get() & !(3 << 1));
-    regs.jedec_setup.set(regs.jedec_setup.get() | (1 << 15));
-    regs.jedec_setup.set(regs.jedec_setup.get() & !(1 << 19));
-    let [ch0, ch1] = mch.post_jedec_channels();
-    ch0.control0.set(0x6c4);
-    ch1.control0.set(0x6c4);
-    ch0.control1.set(0x871a_066d);
-    ch1.control1.set(0x871a_066d);
-    regs.jedec_channel0
-        .set(regs.jedec_channel0.get() | (1 << 26));
-    regs.jedec_channel0
-        .set(regs.jedec_channel0.get() & !(3 << 24));
-    regs.jedec_channel0
-        .set(regs.jedec_channel0.get() | (1 << 23));
-    for shift in [20, 17, 14, 11, 8] {
-        let value = if shift == 20 { 3 } else { 6 };
-        regs.jedec_channel0
-            .set((regs.jedec_channel0.get() & !(7 << shift)) | (value << shift));
+fn post_jedec_ddr3(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, quadcore: bool) {
+    let gate = mch.reg(MchBar::JEDEC_GATE);
+    gate.set(gate.get() & !(1 << 1));
+    let setup = mch.reg(MchBar::JEDEC_SETUP);
+    setup.set(setup.get() & !(3 << 1));
+    setup.set(setup.get() | (1 << 15));
+    setup.set(setup.get() & !(1 << 19));
+    for ch in Channel::ALL {
+        mch.reg(MchBar::post_jedec_ctrl0(ch)).set(0x6c4);
     }
-    regs.jedec_channel1
-        .set(regs.jedec_channel1.get() & !(3 << 24));
-    regs.jedec_channel1
-        .set(regs.jedec_channel1.get() & !(1 << 23));
+    for ch in Channel::ALL {
+        mch.reg(MchBar::post_jedec_ctrl1(ch)).set(0x871a_066d);
+    }
+    let jch0 = mch.reg(MchBar::JEDEC_CH0);
+    jch0.set(jch0.get() | (1 << 26));
+    jch0.set(jch0.get() & !(3 << 24));
+    jch0.set(jch0.get() | (1 << 23));
     for shift in [20, 17, 14, 11, 8] {
         let value = if shift == 20 { 3 } else { 6 };
-        regs.jedec_channel1
-            .set((regs.jedec_channel1.get() & !(7 << shift)) | (value << shift));
+        jch0.set((jch0.get() & !(7 << shift)) | (value << shift));
+    }
+    let jch1 = mch.reg(MchBar::JEDEC_CH1);
+    jch1.set(jch1.get() & !(3 << 24));
+    jch1.set(jch1.get() & !(1 << 23));
+    for shift in [20, 17, 14, 11, 8] {
+        let value = if shift == 20 { 3 } else { 6 };
+        jch1.set((jch1.get() & !(7 << shift)) | (value << shift));
     }
     if quadcore {
-        regs.quadcore_control
-            .set(regs.quadcore_control.get() | (0xbfbf << 16));
+        let qc = mch.reg(MchBar::QUADCORE_CTRL);
+        qc.set(qc.get() | (0xbfbf << 16));
     }
-    regs.dcc.set(regs.dcc.get() | (7 << 16) | (1 << 19));
-    hb.jedec_control.set(hb.jedec_control.get() | (1 << 2));
-    hb.jedec_control.set(hb.jedec_control.get() & !(1 << 2));
+    let dcc = mch.reg(MchBar::DCC);
+    dcc.modify(Dcc::COMMAND::Normal + Dcc::INITIALIZED::SET);
+    hb.jedec_control.modify(JedecControl::DDR_RESET::SET);
+    hb.jedec_control.modify(JedecControl::DDR_RESET::CLEAR);
     // DDR3 ZQ: wait 2 us, select mode 5, pulse timing6 bit 3 for 1 us,
     // then return to normal command mode 7 (coreboot raminit.c).
     fstart_arch::x86::udelay(2);
-    regs.dcc.modify(Dcc::COMMAND.val(5));
-    for channel in mch.post_jedec_channels() {
-        channel.timing6.set(channel.timing6.get() | (1 << 3));
+    dcc.modify(Dcc::COMMAND::Zq);
+    for ch in Channel::ALL {
+        mch.reg(MchBar::drt6(ch)).modify(Drt6::ZQ_PULSE::SET);
     }
     fstart_arch::x86::udelay(1);
-    for channel in mch.post_jedec_channels() {
-        channel.timing6.set(channel.timing6.get() & !(1 << 3));
+    for ch in Channel::ALL {
+        mch.reg(MchBar::drt6(ch)).modify(Drt6::ZQ_PULSE::CLEAR);
     }
-    regs.dcc.set(regs.dcc.get() | (7 << 16));
+    dcc.modify(Dcc::COMMAND::Normal);
 }
 
 // coreboot raminit_receive_enable_calibration.c: C is channel-wide after the
@@ -1409,15 +1286,14 @@ impl RecTiming {
         self.p -= (self.t_bound & 1) * (self.p_bound / 2);
     }
 
-    fn fields(&self) -> u32 {
-        ((self.t as u32) << 28)
-            | ((self.p as u32) << 24)
-            | ((self.ph as u32) << 22)
-            | ((self.pre as u32) << 20)
+    fn field_value(&self) -> tock_registers::fields::FieldValue<u32, RecGroup::Register> {
+        RecGroup::T.val(self.t as u32)
+            + RecGroup::P.val(self.p as u32)
+            + RecGroup::PH.val(self.ph as u32)
+            + RecGroup::PRE.val(self.pre as u32)
     }
 }
 
-const REC_FIELDS: u32 = (0xf << 28) | (7 << 24) | (3 << 22) | (3 << 20);
 const REC_LANES: [[[usize; 2]; 4]; 2] = [
     [[0, 1], [2, 3], [4, 5], [6, 7]],
     [[0, 2], [1, 3], [4, 6], [5, 7]],
@@ -1427,47 +1303,92 @@ const REC_PROBE_LANES: [[[usize; 2]; 4]; 2] = [
     [[0, 0], [3, 3], [6, 6], [5, 5]],
 ];
 
-fn rec_group_offset(ch: usize, group: usize) -> u32 {
-    assert!(ch < 2 && group < 4);
-    io_channel_offset(ch, 0x14a0 + (3 - group) * 4)
-}
-
-fn rec_lane_offset(ch: usize, lane: usize) -> u32 {
-    assert!(ch < 2 && lane < 8);
-    io_channel_offset(ch, 0x14b0 + (7 - lane) * 4)
-}
-
-fn program_rec_timing(
-    mch: &Mchbar,
-    ch: usize,
+#[derive(Clone, Copy)]
+struct RecGroupTarget {
+    mch: MchBar,
+    ch: Channel,
     group: usize,
-    timing: &mut RecTiming,
-) -> Result<(), ServiceError> {
-    timing.normalize()?;
-    mch.clrsetbits32(channel_offset(ch, 0x121c), 0xf << 7, (timing.c as u32) << 7);
-    mch.clrsetbits32(rec_group_offset(ch, group), REC_FIELDS, timing.fields());
-    Ok(())
 }
 
-fn read_dqs_level(mch: &Mchbar, ch: usize, lane: usize, rank0: usize) -> bool {
-    let pointer = if ch == 0 {
-        &mch.regs().write_pointer0
-    } else {
-        &mch.regs().write_pointer1
-    };
-    pointer.set(pointer.get() & !(1 << 9));
-    pointer.set(pointer.get() | (1 << 9));
-    // The temporary rank map places the first populated rank at address 0.
-    // Use a hardware read in assembly; Rust's volatile read requires non-null.
-    unsafe {
-        core::arch::asm!(
-            "mov {value:e}, dword ptr [{address}]",
-            address = in(reg) rank0,
-            value = out(reg) _,
-            options(nostack, preserves_flags),
-        );
+impl RecGroupTarget {
+    fn program(self, timing: &mut RecTiming) -> Result<(), ServiceError> {
+        timing.normalize()?;
+        self.mch
+            .reg(MchBar::drt3(self.ch))
+            .modify(Drt3::REC_COARSE.val(timing.c as u32));
+        self.mch
+            .reg(MchBar::rec_group(self.ch, self.group))
+            .modify(timing.field_value());
+        Ok(())
     }
-    mch.read32(rec_lane_offset(ch, lane)) & (1 << 30) != 0
+}
+
+#[derive(Clone, Copy)]
+struct RecGroupProbe {
+    target: RecGroupTarget,
+    rank0: usize,
+    lanes: [usize; 2],
+}
+
+impl RecGroupProbe {
+    fn program(self, timing: &mut RecTiming) -> Result<(), ServiceError> {
+        self.target.program(timing)
+    }
+
+    fn read_dqs_level(self, lane: usize) -> bool {
+        let pointer = self.target.mch.reg(MchBar::write_pointer(self.target.ch));
+        pointer.modify(WritePointer::RESET::CLEAR);
+        pointer.modify(WritePointer::RESET::SET);
+        // The temporary rank map places the first populated rank at address 0.
+        // Use a hardware read in assembly; Rust's volatile read requires non-null.
+        unsafe {
+            core::arch::asm!(
+                "mov {value:e}, dword ptr [{address}]",
+                address = in(reg) self.rank0,
+                value = out(reg) _,
+                options(nostack, preserves_flags),
+            );
+        }
+        self.target
+            .mch
+            .reg(MchBar::read_lane(self.target.ch, lane))
+            .is_set(ReadLane::DQS_LEVEL)
+    }
+
+    fn seek(
+        self,
+        timing: &mut RecTiming,
+        probe: RecProbe,
+        step: impl Fn(&mut RecTiming),
+    ) -> Result<(), ServiceError> {
+        // Also bounded by the representable C range, but a stuck DQS signal
+        // must never turn calibration into an unbounded polling loop.
+        for _ in 0..256 {
+            // Preserve coreboot's short-circuit reads. Each lane read resets
+            // the pointer and triggers exactly one rank-zero sampling read.
+            let first = self.read_dqs_level(self.lanes[0]);
+            let searching = match probe {
+                RecProbe::AnyHigh => first || self.read_dqs_level(self.lanes[1]),
+                RecProbe::BothLow => !first && !self.read_dqs_level(self.lanes[1]),
+                RecProbe::AnyLow => !first || !self.read_dqs_level(self.lanes[1]),
+            };
+            if !searching {
+                return Ok(());
+            }
+            step(timing);
+            self.program(timing)?;
+        }
+        Err(ServiceError::HardwareError)
+    }
+
+    fn find_edge(self, timing: &mut RecTiming) -> Result<(), ServiceError> {
+        timing.t += 2;
+        self.program(timing)?;
+        self.seek(timing, RecProbe::BothLow, |t| t.quarter_step())?;
+        timing.quarter_backstep();
+        self.program(timing)?;
+        self.seek(timing, RecProbe::AnyLow, |t| t.p += 1)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1477,143 +1398,76 @@ enum RecProbe {
     AnyLow,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the receive-enable search position and its probe"
-)]
-fn seek_rec<S>(
-    mch: &Mchbar,
-    ch: usize,
-    group: usize,
-    rank0: usize,
-    lanes: [usize; 2],
-    timing: &mut RecTiming,
-    probe: RecProbe,
-    step: S,
-) -> Result<(), ServiceError>
-where
-    S: Fn(&mut RecTiming),
-{
-    // Also bounded by the representable C range, but a stuck DQS signal
-    // must never turn calibration into an unbounded polling loop.
-    for _ in 0..256 {
-        // Preserve coreboot's short-circuit reads. Each lane read resets
-        // the pointer and triggers exactly one rank-zero sampling read.
-        let first = read_dqs_level(mch, ch, lanes[0], rank0);
-        let searching = match probe {
-            RecProbe::AnyHigh => first || read_dqs_level(mch, ch, lanes[1], rank0),
-            RecProbe::BothLow => !first && !read_dqs_level(mch, ch, lanes[1], rank0),
-            RecProbe::AnyLow => !first || !read_dqs_level(mch, ch, lanes[1], rank0),
-        };
-        if !searching {
-            return Ok(());
-        }
-        step(timing);
-        program_rec_timing(mch, ch, group, timing)?;
+pub(super) fn reset_readwrite_pointers(mch: MchBar) {
+    for ch in Channel::ALL {
+        let drc1 = mch.reg(MchBar::drc1(ch));
+        drc1.modify(Drc1::PTR_RESET::SET);
+        drc1.modify(Drc1::PTR_RESET::CLEAR);
     }
-    Err(ServiceError::HardwareError)
-}
-
-fn rec_edge(
-    mch: &Mchbar,
-    ch: usize,
-    group: usize,
-    rank0: usize,
-    lanes: [usize; 2],
-    timing: &mut RecTiming,
-) -> Result<(), ServiceError> {
-    timing.t += 2;
-    program_rec_timing(mch, ch, group, timing)?;
-    seek_rec(
-        mch,
-        ch,
-        group,
-        rank0,
-        lanes,
-        timing,
-        RecProbe::BothLow,
-        |t| t.quarter_step(),
-    )?;
-    timing.quarter_backstep();
-    program_rec_timing(mch, ch, group, timing)?;
-    seek_rec(
-        mch,
-        ch,
-        group,
-        rank0,
-        lanes,
-        timing,
-        RecProbe::AnyLow,
-        |t| t.p += 1,
-    )
-}
-
-fn reset_readwrite_pointers(mch: &Mchbar) {
-    for ch in 0..2 {
-        let drc1 = channel_offset(ch, 0x1234);
-        mch.clrsetbits32(drc1, 0, 1 << 6);
-        mch.clrsetbits32(drc1, 1 << 6, 0);
-    }
-    for pointer in [&mch.regs().write_pointer0, &mch.regs().write_pointer1] {
-        pointer.set(pointer.get() & !(1 << 9));
-        pointer.set(pointer.get() | (1 << 9));
-        pointer.set(pointer.get() | (1 << 10));
+    for ch in Channel::ALL {
+        let ptr = mch.reg(MchBar::write_pointer(ch));
+        ptr.modify(WritePointer::RESET::CLEAR);
+        ptr.modify(WritePointer::RESET::SET);
+        ptr.modify(WritePointer::ENABLE::SET);
     }
 }
 
 fn receive_enable_calibration(
-    mch: &Mchbar,
+    mch: MchBar,
     dimms: &Ddr3Channels,
     timing: &Ddr3Timing,
-    bases: &[[Option<usize>; 2]; 2],
+    layout: &RankLayout,
 ) -> Result<(), ServiceError> {
-    for ch in 0..2 {
-        if let Some(dimm) = dimms.dimms[ch] {
+    for ch in Channel::ALL {
+        if let Some(dimm) = dimms.dimms[ch.index()] {
             let map = &REC_LANES[usize::from(dimm.raw_card == 5)];
             for (group, lanes) in map.iter().enumerate() {
                 let lo = (lanes[0] as i32 - group as i32) as u32 & 3;
                 let hi = (lanes[1] as i32 - group as i32 - 1) as u32 & 3;
-                mch.clrsetbits32(
-                    rec_group_offset(ch, group),
-                    (3 << 16) | (1 << 8) | 3,
-                    lo | (hi << 16),
+                mch.reg(MchBar::rec_group(ch, group)).modify(
+                    RecGroup::HI_LANE.val(hi) + RecGroup::BIT8::CLEAR + RecGroup::LO_LANE.val(lo),
                 );
             }
         }
     }
-    let regs = mch.regs();
-    for enable in [&regs.receive_enable0, &regs.receive_enable1] {
-        enable.set(enable.get() | (1 << 31));
+    for ch in Channel::ALL {
+        mch.reg(MchBar::receive_enable(ch))
+            .modify(ReceiveEnable::ENABLE::SET);
     }
-    for pointer in [&regs.write_pointer0, &regs.write_pointer1] {
-        pointer.set((pointer.get() & !(3 << 9)) | (1 << 9));
+    for ch in Channel::ALL {
+        mch.reg(MchBar::write_pointer(ch))
+            .modify(WritePointer::ENABLE::CLEAR + WritePointer::RESET::SET);
     }
     let result: Result<(), ServiceError> = (|| {
-        for ch in 0..2 {
-            let Some(dimm) = dimms.dimms[ch] else {
+        for ch in Channel::ALL {
+            let Some(dimm) = dimms.dimms[ch.index()] else {
                 continue;
             };
-            let rank0 = bases[ch][0].ok_or(ServiceError::HardwareError)?;
+            let rank0 = *layout
+                .channel_ranks(ch)
+                .first()
+                .ok_or(ServiceError::HardwareError)?;
             let card_f = dimm.raw_card == 5;
             let mut groups = [RecTiming::new(timing); 4];
             for (group, t) in groups.iter_mut().enumerate() {
-                let lanes = REC_PROBE_LANES[usize::from(card_f)][group];
-                program_rec_timing(mch, ch, group, t)?;
-                seek_rec(mch, ch, group, rank0, lanes, t, RecProbe::AnyHigh, |t| {
-                    t.quarter_step()
-                })?;
-                rec_edge(mch, ch, group, rank0, lanes, t)?;
+                let target = RecGroupTarget { mch, ch, group };
+                let probe = RecGroupProbe {
+                    target,
+                    rank0,
+                    lanes: REC_PROBE_LANES[usize::from(card_f)][group],
+                };
+                probe.program(t)?;
+                probe.seek(t, RecProbe::AnyHigh, |t| t.quarter_step())?;
+                probe.find_edge(t)?;
                 t.quarter_step();
-                program_rec_timing(mch, ch, group, t)?;
-                seek_rec(mch, ch, group, rank0, lanes, t, RecProbe::AnyHigh, |t| {
-                    t.c -= 1
-                })?;
-                rec_edge(mch, ch, group, rank0, lanes, t)?;
+                probe.program(t)?;
+                probe.seek(t, RecProbe::AnyHigh, |t| t.c -= 1)?;
+                probe.find_edge(t)?;
                 t.ph -= 2;
                 t.normalize()?;
                 if card_f {
                     t.t += 1;
-                    program_rec_timing(mch, ch, group, t)?;
+                    target.program(t)?;
                 }
             }
             let c_min = groups
@@ -1624,123 +1478,117 @@ fn receive_enable_calibration(
             for (group, t) in groups.iter_mut().enumerate() {
                 t.pre = t.c - c_min;
                 t.c = c_min;
-                program_rec_timing(mch, ch, group, t)?;
+                RecGroupTarget { mch, ch, group }.program(t)?;
             }
         }
         Ok(())
     })();
-    for enable in [&regs.receive_enable0, &regs.receive_enable1] {
-        enable.set(enable.get() & !(1 << 31));
+    for ch in Channel::ALL {
+        mch.reg(MchBar::receive_enable(ch))
+            .modify(ReceiveEnable::ENABLE::CLEAR);
     }
     reset_readwrite_pointers(mch);
     result?;
     // Coreboot lends CxDRT3[10:7] - 1 into CxDRT5[7:4]. Empty channels
     // have no trained C and must not silently wrap zero to 15.
-    for ch in 0..2 {
-        if dimms.dimms[ch].is_none() {
+    for ch in Channel::ALL {
+        if dimms.dimms[ch.index()].is_none() {
             continue;
         }
-        let coarse = (mch.read32(channel_offset(ch, 0x121c)) >> 7) & 0xf;
+        let coarse = mch.reg(MchBar::drt3(ch)).read(Drt3::REC_COARSE);
         let lent = coarse.checked_sub(1).ok_or(ServiceError::HardwareError)?;
-        mch.clrsetbits32(channel_offset(ch, 0x1224), 0xf << 4, lent << 4);
+        mch.reg(MchBar::drt5(ch)).modify(Drt5::CAS_M2.val(lent));
     }
     Ok(())
 }
 
 /// Advance through DDR3 initialization, mapping and post-map register setup;
-/// fail closed. `replay` is a validated S3 record: like coreboot's
-/// `raminit(s3resume)`, the self-refreshing DIMMs skip the power-up reset and
-/// JEDEC commands and get their read/write training restored, never retested.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the DDR3 inputs of one raminit run"
-)]
-pub(super) fn prepare_ddr3(
-    base: u64,
-    epbar: u64,
-    revision: u8,
-    fsb_mhz: u32,
-    capid_high: u32,
-    graphics: crate::gm45::Gm45GraphicsPolicy,
-    uma_mb: u16,
-    dimms: &Ddr3Channels,
-    timing: &Ddr3Timing,
-    replay: Option<&TrainingRecord>,
-) -> Result<TrainingRecord, ServiceError> {
-    // Non-SFF DDR3 only, cold boot or S3 resume.
-    if !matches!(revision, 5 | 6 | 7 | 9) || !matches!(fsb_mhz, 667 | 800 | 1067) {
-        return Err(ServiceError::HardwareError);
-    }
-    if fsb_mhz == 1067 && timing.clock == MemClock::Mhz333 {
-        return Err(ServiceError::HardwareError);
-    }
-    validate_register_timings(timing)?;
-    let commands = ddr3_jedec_commands(timing)?;
-    let bases = jedec_rank_bases(dimms)?;
-    let cores = super::cpu_cores().ok_or(ServiceError::HardwareError)?;
-    // Check all derived values before beginning irreversible MMIO writes.
-    crossing_values(fsb_mhz, timing.clock)?;
-    let igd_enabled = graphics != crate::gm45::Gm45GraphicsPolicy::Discrete;
-    // SAFETY: MCHBAR is enabled at `base` (16 KiB aperture) by early northbridge init.
-    let mch = unsafe { Mchbar::new(base) };
-    let (kind, display_clock) = post_map::preflight(&mch, dimms, timing, graphics, capid_high)?;
+/// fail closed. `BootMode::Resume` replays a validated S3 record: like
+/// coreboot's `raminit(s3resume)`, self-refreshing DIMMs skip the power-up
+/// reset and JEDEC commands and get their read/write training restored, never
+/// retested.
+pub(super) fn prepare_ddr3(inputs: &RaminitInputs<'_>) -> Result<TrainingRecord, ServiceError> {
+    let pair = ClockPair::new(inputs.fsb, inputs.timing.clock)?;
+    validate_register_timings(inputs.timing)?;
+    let commands = ddr3_jedec_commands(inputs.timing)?;
+    let layout = RankLayout::build(inputs.dimms)?;
+    let igd_enabled = inputs.graphics != super::Gm45GraphicsPolicy::Discrete;
+    let graphics_plan = post_map::preflight(
+        inputs.mch,
+        inputs.dimms,
+        inputs.timing,
+        inputs.graphics,
+        inputs.capid_high,
+    )?;
     // Reject unsupported geometry before training, not after JEDEC/calibration.
     // ME presence is independent of the requested DEVEN policy.
-    let me_active = EcamDevice::new(0, 3, 0).read8(0x08) != 0xff;
-    let final_map = map::compute(dimms, igd_enabled, uma_mb, capid_high, me_active)?;
-    let regs = mch.regs();
-    regs.dram_ctrl.set(regs.dram_ctrl.get() | 3);
-    set_memory_clock(&mch, timing.clock, fsb_mhz)?;
-    if igd_enabled {
-        set_igd_memory_frequencies(&mch, capid_high)?;
+    let me_active = super::IntelGm45::me_active();
+    let final_map = map::compute(
+        inputs.dimms,
+        igd_enabled,
+        inputs.uma_mb,
+        inputs.capid_high,
+        me_active,
+    )?;
+
+    inputs
+        .mch
+        .reg(MchBar::DRAM_CTRL)
+        .modify(DramCtrl::DDR3_MODE.val(3));
+    set_memory_clock(inputs.mch, inputs.timing.clock)?;
+    if let post_map::GraphicsPlan::Enabled { variant, .. } = graphics_plan {
+        set_igd_memory_frequencies(inputs.mch, variant)?;
     }
-    configure_dram_control(&mch, dimms, timing.clock);
-    initialize_rcomp(&mch, revision)?;
-    let resume = replay.is_some();
-    let mut record = replay
-        .copied()
-        .unwrap_or_else(|| TrainingRecord::new(dimms, timing));
-    powerup_ddr3(&mch, resume);
-    program_timings(&mch, timing);
-    program_banks(&mch, dimms);
-    for (ch, dimm) in dimms.dimms.iter().enumerate() {
-        if dimm.is_some() {
-            mch.clrsetbits32(channel_offset(ch, 0x120c), 0, 3);
+    configure_dram_control(inputs.mch, inputs.dimms, inputs.timing.clock);
+    initialize_rcomp(inputs.mch, inputs.stepping)?;
+    powerup_ddr3(inputs.mch, matches!(inputs.boot, BootMode::Resume(_)));
+    program_timings(inputs.mch, inputs.timing);
+    program_banks(inputs.mch, inputs.dimms);
+    for ch in Channel::ALL {
+        if inputs.dimms.dimms[ch.index()].is_some() {
+            let dclk = inputs.mch.reg(MchBar::dclkdis(ch));
+            dclk.set(dclk.get() | 3);
         }
     }
-    program_odt(&mch, timing);
-    misc_settings(&mch, timing);
-    clock_crossing_setup(&mch, fsb_mhz, timing.clock, dimms)?;
-    vc1_program_timings(epbar, fsb_mhz)?;
-    initialize_ddr3_io(&mch, dimms, timing.clock, revision);
-    prejedec_memory_map(&mch, dimms);
+    program_odt(inputs.mch, inputs.timing);
+    misc_settings(inputs.mch, inputs.timing);
+    clock_crossing_setup(inputs.mch, pair, inputs.dimms);
+    vc1_program_timings(inputs.ep, inputs.fsb);
+    initialize_ddr3_io(
+        inputs.mch,
+        inputs.dimms,
+        inputs.timing.clock,
+        inputs.stepping,
+    );
     // SAFETY: ECAM was enabled by early host-bridge setup.
     let hb = unsafe { EcamDevice::new(0, 0, 0).regs::<super::Gm45HostBridgePciConfig>() };
-    if !resume {
-        jedec_ddr3(&mch, hb, &bases, &commands);
+    prejedec_memory_map(inputs.mch, hb, &layout);
+    if matches!(inputs.boot, BootMode::Cold) {
+        jedec_ddr3(inputs.mch, hb, &layout, &commands);
     }
-    post_jedec_ddr3(&mch, hb, cores == 4);
-    receive_enable_calibration(&mch, dimms, timing, &bases)?;
-    if timing.clock == MemClock::Mhz533 {
-        training::train_or_replay(&mch, dimms, &bases, &mut record, resume)?;
-    }
-    map::program(&mch, hb, &final_map);
-    post_map::program(
-        &mch,
-        hb,
-        dimms,
-        timing,
-        final_map.interleaved,
-        fsb_mhz,
-        graphics,
-        capid_high,
-        kind,
-        display_clock,
-    )?;
+    post_jedec_ddr3(inputs.mch, hb, inputs.cores == CpuCores::Quad);
+    receive_enable_calibration(inputs.mch, inputs.dimms, inputs.timing, &layout)?;
+    let record = match inputs.boot {
+        BootMode::Resume(rec) => {
+            if inputs.timing.clock == MemClock::Mhz533 {
+                rec.restore(inputs.mch);
+            }
+            *rec
+        }
+        BootMode::Cold => {
+            let mut rec = TrainingRecord::new(inputs.dimms, inputs.timing);
+            if inputs.timing.clock == MemClock::Mhz533 {
+                training::train_and_capture(inputs.mch, inputs.dimms, &layout, &mut rec)?;
+            }
+            rec
+        }
+    };
+    map::program(inputs.mch, hb, &final_map);
+    post_map::program(inputs, hb, final_map.interleaved, graphics_plan)?;
     // Check the programmed decode against the computed geometry *after* the
     // post-map IGD policy (which may turn off graphics stolen memory). Only
     // then may the caller test the mapped DRAM and publish it as usable.
-    let expected_ggc = if graphics == crate::gm45::Gm45GraphicsPolicy::Discrete {
+    let expected_ggc = if inputs.graphics == super::Gm45GraphicsPolicy::Discrete {
         2
     } else {
         final_map.ggc
@@ -1816,7 +1664,7 @@ mod tests {
             extra_slot: false,
         };
         let dimms = probe_ddr3(&mut bus, &[0x50, 0, 0x51, 0]).unwrap();
-        let timing = select_ddr3_timing(&dimms, 800, 800).unwrap();
+        let timing = select_ddr3_timing(&dimms, FsbClock::Mhz800, 800).unwrap();
         let mut fast = timing;
         fast.twl = 6;
         fast.cas = 7;
@@ -1828,48 +1676,60 @@ mod tests {
             fast.twr = twr;
             assert!(ddr3_jedec_commands(&fast).is_err());
         }
-        assert_eq!(
-            jedec_rank_bases(&dimms).unwrap(),
-            [[Some(0), None], [None; 2]]
-        );
+        let layout = RankLayout::build(&dimms).unwrap();
+        assert_eq!(layout.channel_ranks(Channel::A), &[0]);
+        assert_eq!(layout.channel_ranks(Channel::B), &[]);
         let mut both = dimms;
         both.dimms[0].as_mut().unwrap().ranks = 2;
         both.dimms[1] = both.dimms[0];
-        assert_eq!(
-            jedec_rank_bases(&both).unwrap(),
-            [
-                [Some(0), Some(128 << 20)],
-                [Some(256 << 20), Some(384 << 20)],
-            ]
-        );
+        let layout = RankLayout::build(&both).unwrap();
+        assert_eq!(layout.channel_ranks(Channel::A), &[0, 128 << 20]);
+        assert_eq!(layout.channel_ranks(Channel::B), &[256 << 20, 384 << 20]);
         both.dimms[1].as_mut().unwrap().ranks = 3;
-        assert!(jedec_rank_bases(&both).is_err());
+        assert!(RankLayout::build(&both).is_err());
     }
 
     #[test]
     fn gm45_igd_fuses_and_vco_tables_match_coreboot() {
         // Variant 1, render fuse 1 => GM45. Variant 7 => PM45.
-        assert_eq!(igd_variant((1 << 10) | (1 << 3)), Ok(0));
-        assert_eq!(igd_variant(7 << 10), Ok(8));
-        assert!(igd_variant((4 << 10) | (1 << 3)).is_err()); // GS45 power mode unknown
-        assert!(igd_variant(5 << 10).is_err());
-        assert_eq!(igd_frequency_codes(4, 0), Ok((13, 12, 1)));
-        assert_eq!(igd_frequency_codes(2, 8), Ok((11, 10, 1)));
-        assert!(igd_frequency_codes(3, 0).is_err());
+        assert_eq!(
+            GmchVariant::from_capid_high((1 << 10) | (1 << 3)),
+            Ok(GmchVariant::Gm45)
+        );
+        assert_eq!(GmchVariant::from_capid_high(7 << 10), Ok(GmchVariant::Pm45));
+        assert!(GmchVariant::from_capid_high((4 << 10) | (1 << 3)).is_err()); // GS45
+        assert!(GmchVariant::from_capid_high(5 << 10).is_err());
+        assert_eq!(igd_frequency_codes(4, GmchVariant::Gm45), Ok((13, 12, 1)));
+        assert_eq!(igd_frequency_codes(2, GmchVariant::Pm45), Ok((11, 10, 1)));
+        assert!(igd_frequency_codes(3, GmchVariant::Gm45).is_err());
     }
 
     #[test]
     fn gm45_crossing_pairs_reject_unsupported_clocks() {
         assert_eq!(
-            crossing_values(1067, MemClock::Mhz533),
-            Ok((0x0018_0006, 0x0081_0060, 0, 0x4010_0401))
+            ClockPair::new(FsbClock::Mhz1067, MemClock::Mhz533)
+                .unwrap()
+                .crossing_values(),
+            CrossingValues {
+                cross1: 0x0018_0006,
+                cross0: 0x0081_0060,
+                cross2: None,
+                channel_default: 0x4010_0401,
+            }
         );
         assert_eq!(
-            crossing_values(800, MemClock::Mhz333),
-            Ok((0x0060_001c, 0x0003_0c00, 0x380, 0x0008_0201))
+            ClockPair::new(FsbClock::Mhz800, MemClock::Mhz333)
+                .unwrap()
+                .crossing_values(),
+            CrossingValues {
+                cross1: 0x0060_001c,
+                cross0: 0x0003_0c00,
+                cross2: Some(0x380),
+                channel_default: 0x0008_0201,
+            }
         );
-        assert!(crossing_values(1067, MemClock::Mhz333).is_err());
-        assert!(crossing_values(667, MemClock::Mhz400).is_err());
+        assert!(ClockPair::new(FsbClock::Mhz1067, MemClock::Mhz333).is_err());
+        assert!(ClockPair::new(FsbClock::Mhz667, MemClock::Mhz400).is_err());
     }
 
     #[test]
@@ -1879,7 +1739,7 @@ mod tests {
             extra_slot: false,
         };
         let channels = probe_ddr3(&mut bus, &[0x50, 0, 0, 0]).unwrap();
-        let mut timing = select_ddr3_timing(&channels, 800, 800).unwrap();
+        let mut timing = select_ddr3_timing(&channels, FsbClock::Mhz800, 800).unwrap();
         assert!(validate_register_timings(&timing).is_ok());
         timing.cas = 10; // DRT0 CAS field underflows on DDR3-800.
         assert!(validate_register_timings(&timing).is_err());
@@ -1896,8 +1756,9 @@ mod tests {
         };
         let mut one = probe_ddr3(&mut bus, &[0x50, 0, 0, 0]).unwrap();
         one.dimms[0].as_mut().unwrap().ranks = 2;
+        let layout = RankLayout::build(&one).unwrap();
         assert_eq!(
-            dummy_rank_map(&one),
+            (layout.bounds, layout.pages, layout.total_mb),
             (
                 [[0x0008_0004, 0x0008_0008], [0x0008_0008, 0x0008_0008]],
                 [0x22, 0],
@@ -1906,8 +1767,9 @@ mod tests {
         );
         let mut both = probe_ddr3(&mut bus, &[0x50, 0, 0x51, 0]).unwrap();
         both.dimms[0].as_mut().unwrap().ranks = 2;
+        let layout = RankLayout::build(&both).unwrap();
         assert_eq!(
-            dummy_rank_map(&both),
+            (layout.bounds, layout.pages, layout.total_mb),
             (
                 [[0x0008_0004, 0x0008_0008], [0x000c_000c, 0x000c_000c]],
                 [0x22, 2],
@@ -1918,8 +1780,9 @@ mod tests {
             dimms: [None, both.dimms[1]],
             spd: both.spd,
         };
+        let layout = RankLayout::build(&second_only).unwrap();
         assert_eq!(
-            dummy_rank_map(&second_only),
+            (layout.bounds, layout.pages, layout.total_mb),
             ([[0, 0], [0x0004_0004, 0x0004_0004]], [0, 2], 128)
         );
     }
@@ -2032,15 +1895,16 @@ mod tests {
         };
         let mut dimms = probe_ddr3(&mut bus, &[0x50, 0, 0x51, 0]).unwrap();
         dimms.dimms[0].as_mut().unwrap().ranks = 2;
-        let bases = jedec_rank_bases(&dimms).unwrap();
-        let bunches = training::rank_addresses(&dimms, &bases).unwrap();
-        assert!(bunches[0].iter().copied().eq([0, 128 << 20]));
-        assert!(bunches[1].iter().copied().eq([256 << 20]));
-        let mut invalid = bases;
-        invalid[1][0] = Some(128 << 20);
-        assert!(training::rank_addresses(&dimms, &invalid).is_err());
+        let layout = RankLayout::build(&dimms).unwrap();
+        assert_eq!(layout.channel_ranks(Channel::A), &[0, 128 << 20]);
+        assert_eq!(layout.channel_ranks(Channel::B), &[256 << 20]);
         dimms.dimms[0].as_mut().unwrap().ranks = 3;
-        assert!(training::rank_addresses(&dimms, &bases).is_err());
+        assert!(RankLayout::build(&dimms).is_err());
+        let empty = Ddr3Channels {
+            dimms: [None, None],
+            spd: [[0; 128]; 2],
+        };
+        assert!(RankLayout::build(&empty).is_err());
     }
 
     struct FakeBus {
@@ -2078,6 +1942,7 @@ mod tests {
             Some(ServiceError::Timeout)
         );
     }
+
     fn spd() -> [u8; 256] {
         let mut spd = [0; 256];
         spd[2] = DDR3;
@@ -2100,6 +1965,7 @@ mod tests {
         spd[25] = 4;
         spd
     }
+
     #[test]
     fn gm45_spd_discovery_rejects_extra_slot_and_mixed_type() {
         let mut bus = FakeBus {
@@ -2112,6 +1978,7 @@ mod tests {
         bus.spd[2] = crate::generic::spd::ddr2::DDR2;
         assert!(probe_ddr3(&mut bus, &[0x50, 0, 0, 0]).is_err());
     }
+
     #[test]
     fn gm45_clock_cas_and_derived_cycles_follow_coreboot_tables() {
         let mut bus = FakeBus {
@@ -2119,16 +1986,15 @@ mod tests {
             extra_slot: false,
         };
         let channels = probe_ddr3(&mut bus, &[0x50, 0, 0, 0]).unwrap();
-        let t = select_ddr3_timing(&channels, 800, 800).unwrap();
+        let t = select_ddr3_timing(&channels, FsbClock::Mhz800, 800).unwrap();
         assert_eq!(
             (t.clock, t.cas, t.trfc, t.trd, t.trrd, t.tfaw, t.twl),
             (MemClock::Mhz400, 6, 51, 8, 3, 15, 5)
         );
         assert_eq!((t.tras, t.trp, t.trcd, t.twr), (14, 6, 6, 6));
-        assert!(select_ddr3_timing(&channels, 533, 800).is_err());
         bus.spd[14] = 0;
         let channels = probe_ddr3(&mut bus, &[0x50, 0, 0, 0]).unwrap();
-        assert!(select_ddr3_timing(&channels, 800, 800).is_err());
+        assert!(select_ddr3_timing(&channels, FsbClock::Mhz800, 800).is_err());
     }
 
     #[test]
@@ -2140,11 +2006,10 @@ mod tests {
         let mut channels = probe_ddr3(&mut bus, &[0x50, 0, 0x51, 0]).unwrap();
         channels.dimms[1].as_mut().unwrap().trp_256ns += 640;
         channels.dimms[1].as_mut().unwrap().cas_latencies &= !(1 << 6);
-        let t = select_ddr3_timing(&channels, 800, 800).unwrap();
+        let t = select_ddr3_timing(&channels, FsbClock::Mhz800, 800).unwrap();
         assert_eq!((t.clock, t.cas, t.trp), (MemClock::Mhz400, 7, 7));
-        assert!(select_ddr3_timing(&channels, 800, 0).is_err());
-        assert!(select_ddr3_timing(&channels, 533, 800).is_err());
+        assert!(select_ddr3_timing(&channels, FsbClock::Mhz800, 0).is_err());
         channels.dimms[0].as_mut().unwrap().page_size = 4096;
-        assert!(select_ddr3_timing(&channels, 800, 800).is_err());
+        assert!(select_ddr3_timing(&channels, FsbClock::Mhz800, 800).is_err());
     }
 }

@@ -28,6 +28,7 @@ use fstart_core::services::memory_detect::{E820Entry, E820Kind, MemoryDetector};
 use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
 use fstart_pci::pci_type0_config;
+use tock_registers::interfaces::ReadWriteable;
 use tock_registers::interfaces::{Readable, Writeable};
 
 fn publish_mtrr_wb_ranges(entries: &[E820Entry]) -> Result<(), ServiceError> {
@@ -245,18 +246,19 @@ impl IntelPineview {
     /// checks whether the platform came from a warm reset (HOT RESET)
     /// by reading PMSTS bit 8 in MCHBAR.
     pub fn detect_warm_reset(&self) -> bool {
-        let mch = self.mchbar();
-        mch.read32(mchbar::PMSTS) & (1 << 8) != 0
+        self.mchbar()
+            .reg(MchBar::PMSTS)
+            .is_set(regs::PMSTS_REG::WARM_RESET)
     }
 
-    fn platform_type(&self) -> u8 {
+    fn platform_type(&self) -> raminit::PlatformType {
         const PINEVIEW_DID_MASK: u16 = 0xfff0;
         const PINEVIEW_MOBILE_DID: u16 = 0xa010;
         let did = ecam::EcamDevice::new(0, 0, 0).device_id() & PINEVIEW_DID_MASK;
         if did == PINEVIEW_MOBILE_DID {
-            raminit::PLATFORM_MOBILE
+            raminit::PlatformType::Mobile
         } else {
-            raminit::PLATFORM_DESKTOP
+            raminit::PlatformType::Desktop
         }
     }
 
@@ -354,16 +356,16 @@ impl IntelPineview {
         );
 
         // Graphics clock dividers.
-        const CRCLK_PINEVIEW: u32 = 0x02;
-        const CDCLK_PINEVIEW: u32 = 0x10;
-
-        let mut gcfgc = mch.read16(mchbar::MCH_GCFGC);
-        gcfgc |= 1 << 9; // set UPDATE
-        mch.write16(mchbar::MCH_GCFGC, gcfgc);
-        gcfgc &= !0x7F;
-        gcfgc |= (CDCLK_PINEVIEW | CRCLK_PINEVIEW) as u16;
-        gcfgc &= !(1 << 9); // clear UPDATE
-        mch.write16(mchbar::MCH_GCFGC, gcfgc);
+        let gcfgc = mch.reg(MchBar::GCFGC);
+        let mut val = gcfgc.extract();
+        val.modify(regs::MCH_GCFGC_REG::UPDATE::SET);
+        gcfgc.set(val.get());
+        val.modify(
+            regs::MCH_GCFGC_REG::CRCLK.val(0x02)
+                + regs::MCH_GCFGC_REG::CDCLK.val(0x01)
+                + regs::MCH_GCFGC_REG::UPDATE::CLEAR,
+        );
+        gcfgc.set(val.get());
 
         // Graphics core — PLL VCO frequency determines IGD 0xCC value.
         let hpllvco = mch.read8(mchbar::HPLLVCO) & 0x7;
@@ -388,17 +390,18 @@ impl IntelPineview {
 
         // VGA CRT / LVDS output control.
         let igd_cfg = &self.config.igd;
+        let dac = mch.reg(MchBar::DACGIOCTRL1);
         if igd_cfg.use_crt {
-            mch.setbits32(mchbar::DACGIOCTRL1, 1 << 15);
+            dac.modify(regs::DACGIOCTRL1_REG::VGA_CRT_EN::SET);
         } else {
-            mch.clrbits32(mchbar::DACGIOCTRL1, 1 << 15);
+            dac.modify(regs::DACGIOCTRL1_REG::VGA_CRT_EN::CLEAR);
         }
         if igd_cfg.use_lvds {
             let reg = mch.read32(mchbar::LVDSICR2);
             mch.write32(mchbar::LVDSICR2, (reg & !0xF100_0000) | 0x9000_0000);
             mch.setbits32(mchbar::IOCKTRR1, 1 << 9);
         } else {
-            mch.setbits32(mchbar::DACGIOCTRL1, 3 << 25);
+            dac.modify(regs::DACGIOCTRL1_REG::LVDS_DIS.val(3));
         }
 
         mch.write32(mchbar::CICTRL, 0xC6DB_8B5F);
@@ -909,7 +912,7 @@ impl IntelPineview {
     fn igd_matches_platform(&self) -> bool {
         let igd = self.igd();
         pineview_igd_id_matches(
-            self.platform_type() == raminit::PLATFORM_MOBILE,
+            self.platform_type() == raminit::PlatformType::Mobile,
             igd.vendor_id(),
             igd.device_id(),
         )
@@ -1026,8 +1029,7 @@ impl IntelPineview {
     fn gma_display_init(&mut self, vbt: Option<&[u8]>) {
         let igd = self.igd();
         if !self.igd_matches_platform() {
-            // `platform_type` reads the host-bridge DID: 1 is mobile, 0 desktop.
-            let mobile = (self.platform_type() == raminit::PLATFORM_MOBILE) as u32;
+            let mobile = u32::from(self.platform_type() == raminit::PlatformType::Mobile);
             fstart_log::error!(
                 "pineview: unexpected IGD {:04x}:{:04x} for mobile {}, skipping display",
                 igd.vendor_id(),
@@ -1087,10 +1089,9 @@ impl IntelPineview {
             gtt_size: IGD_GTT_SIZE,
             gcfgc: Some(self.mchbar().read16(mchbar::MCH_GCFGC)),
         };
-        let cpu = if self.platform_type() == raminit::PLATFORM_MOBILE {
-            Cpu::PineviewM
-        } else {
-            Cpu::Pineview
+        let cpu = match self.platform_type() {
+            raminit::PlatformType::Mobile => Cpu::PineviewM,
+            raminit::PlatformType::Desktop => Cpu::Pineview,
         };
         let programmed = self.display.initialize::<crate::gma::I945>(
             cpu,

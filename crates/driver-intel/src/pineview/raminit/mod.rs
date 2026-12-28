@@ -43,12 +43,20 @@ pub const TOTAL_CHANNELS: usize = 1;
 pub const TOTAL_DIMMS: usize = 2;
 pub const RANKS_PER_CHANNEL: usize = 4;
 
-pub const DIMM_TYPE_NONE: u8 = 0;
-pub const DIMM_TYPE_UBDIMM: u8 = 1;
-pub const DIMM_TYPE_SODIMM: u8 = 2;
+/// Pineview platform variant (desktop D4xx/D5xx vs mobile N4xx/N5xx).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PlatformType {
+    Desktop = 0,
+    Mobile = 1,
+}
 
-pub const PLATFORM_DESKTOP: u8 = 0;
-pub const PLATFORM_MOBILE: u8 = 1;
+/// Detected DDR2 module form factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DimmType {
+    Ubdimm,
+    Sodimm,
+}
 
 // ===================================================================
 // Sysinfo — raminit state
@@ -104,8 +112,8 @@ impl Default for PllParam {
 #[derive(Debug)]
 pub struct SysInfo {
     pub boot_path: crate::BootPath,
-    pub platform_type: u8,
-    pub dimm_type: u8,
+    pub platform_type: PlatformType,
+    pub dimm_type: Option<DimmType>,
     pub spd_map: [u8; 4],
     pub dimms: [Option<DimmInfo>; TOTAL_DIMMS * TOTAL_CHANNELS],
     pub dimm_config: [u8; TOTAL_CHANNELS],
@@ -121,9 +129,9 @@ pub struct SysInfo {
     pub coarsedelay: u16,
     pub mediumphase: u16,
     pub readptrdelay: u16,
-    pub nodll: u8,
-    pub r#async: u8,
-    pub dt0mode: u8,
+    pub nodll: bool,
+    pub r#async: bool,
+    pub dt0mode: bool,
     pub ggc: u16,
     pub vref_value: u8,
 }
@@ -187,7 +195,7 @@ impl SysInfo {
             || wire.reserved != 0
             || wire.spd != self.raw_spd()
             || wire.timings != timing_bytes(self.selected_timings)
-            || wire.platform_type != self.platform_type
+            || wire.platform_type != self.platform_type as u8
             || wire.spd_map != self.spd_map
             || wire.coarsectrl.get() > 15
             || wire.vref > 0x3f
@@ -212,7 +220,7 @@ impl SysInfo {
             magic: *b"PVIEW001",
             spd: self.raw_spd(),
             timings: timing_bytes(self.selected_timings),
-            platform_type: self.platform_type,
+            platform_type: self.platform_type as u8,
             spd_map: self.spd_map,
             pi: self.pi,
             coarsectrl: self.coarsectrl.into(),
@@ -229,11 +237,11 @@ impl SysInfo {
             .copy_from_slice(bytes);
         Ok(bytes.len())
     }
-    pub fn new(boot_path: crate::BootPath, platform_type: u8, spd_map: [u8; 4]) -> Self {
+    pub fn new(boot_path: crate::BootPath, platform_type: PlatformType, spd_map: [u8; 4]) -> Self {
         Self {
             boot_path,
             platform_type,
-            dimm_type: DIMM_TYPE_NONE,
+            dimm_type: None,
             spd_map,
             dimms: [None, None],
             dimm_config: [0],
@@ -247,9 +255,9 @@ impl SysInfo {
             coarsedelay: 0,
             mediumphase: 0,
             readptrdelay: 0,
-            nodll: 0,
-            r#async: 0,
-            dt0mode: 0,
+            nodll: false,
+            r#async: false,
+            dt0mode: false,
             ggc: 0,
             vref_value: 0,
         }
@@ -261,7 +269,7 @@ impl SysInfo {
     }
 
     pub fn is_sodimm(&self) -> bool {
-        self.dimm_type == DIMM_TYPE_SODIMM
+        self.dimm_type == Some(DimmType::Sodimm)
     }
 
     /// SMBIOS inventory of every wired slot; Pineview addresses up to 4 GiB.
@@ -310,7 +318,7 @@ pub(super) fn sdram_initialize<B: fstart_core::services::SmBus + ?Sized>(
     mch: &MchBar,
     smbus: &mut B,
     boot_path: crate::BootPath,
-    platform_type: u8,
+    platform_type: PlatformType,
     spd_addresses: &[u8; 4],
     cached: Option<&[u8]>,
     capture: &mut [u8],

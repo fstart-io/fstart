@@ -18,6 +18,10 @@ use tock_registers::register_bitfields;
 register_bitfields![u32,
     /// DRAM Controller Control (MCHBAR DCC, 0x200).
     pub DCC_REG [
+        EREG OFFSET(21) NUMBITS(2) [],
+        /// Undocumented bit cleared alongside `COMMAND` in coreboot `do_ram_command`.
+        BIT20 OFFSET(20) NUMBITS(1) [],
+        INIT_COMPLETE OFFSET(19) NUMBITS(1) [],
         COMMAND OFFSET(16) NUMBITS(3) [
             Nop = 1,
             Precharge = 2,
@@ -26,7 +30,6 @@ register_bitfields![u32,
             Cbr = 6,
             Normal = 7
         ],
-        INIT_COMPLETE OFFSET(19) NUMBITS(1) [],
         XOR_EN OFFSET(9) NUMBITS(1) [],
         XOR_DIS OFFSET(10) NUMBITS(1) []
     ],
@@ -321,6 +324,11 @@ register_bitfields![u16,
         DQSMT_B12 OFFSET(12) NUMBITS(1) [],
         DQSMT_B10 OFFSET(10) NUMBITS(1) [],
         DQSMT_LO OFFSET(0) NUMBITS(4) []
+    ],
+    /// Egress/DMI VC1 resource status (EPBAR/DMIBAR 0x026, 16-bit).
+    pub VC1RSTS_REG [
+        ARB_STATUS OFFSET(0) NUMBITS(1) [],
+        NEGOTIATION_PENDING OFFSET(1) NUMBITS(1) []
     ]
 ];
 
@@ -339,11 +347,14 @@ register_bitfields![u8,
     pub SLFRCS_REG [
         SR_CH1 OFFSET(1) NUMBITS(1) [],
         SR_CH0 OFFSET(0) NUMBITS(1) []
+    ],
+
+    /// DMI misc status register (DMIBAR 0x032, 8-bit).
+    pub DMI_MISC32_REG [
+        PENDING OFFSET(1) NUMBITS(1) []
     ]
 ];
 
-/// DCC command mask: bits the controller requires cleared around COMMAND.
-pub const DCC_CMD_MASK: u32 = (3 << 21) | (1 << 20) | (1 << 19) | (7 << 16);
 /// WCC reset-state base preserved by pre-JEDEC init.
 pub const WCC_BASE_MASK: u32 = 0x113f_f3ff;
 /// SBOCC reset-state base preserved by post-JEDEC init.

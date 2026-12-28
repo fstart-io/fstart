@@ -18,6 +18,71 @@ pub const fn tseg_size_bytes(esmramc: u8) -> Option<u32> {
     }
 }
 
+/// Bounded register polling helper shared by classic GMCH northbridges.
+pub mod poll {
+    use fstart_core::services::ServiceError;
+    use tock_registers::fields::Field;
+    use tock_registers::interfaces::Readable;
+    use tock_registers::{RegisterLongName, UIntLike};
+
+    /// Poll a typed register until all bits in `field` read clear.
+    pub fn wait_clear<T: UIntLike, R: RegisterLongName, Reg: Readable<T = T, R = R>>(
+        reg: &Reg,
+        field: Field<T, R>,
+        limit: u32,
+    ) -> Result<(), ServiceError> {
+        for _ in 0..limit {
+            if !reg.is_set(field) {
+                return Ok(());
+            }
+            core::hint::spin_loop();
+        }
+        Err(ServiceError::Timeout)
+    }
+}
+
+/// Panel power-sequencing and backlight PWM registers shared by GMCH IGDs
+/// (i945, GM965, GM45) inside GTTMMADR.
+pub mod panel {
+    use fstart_core::mmio::BarReg;
+    use tock_registers::register_bitfields;
+
+    register_bitfields![u32,
+        /// Panel Power On Sequencing Delays (GTTMMADR 0x61208, 32-bit).
+        pub PpOnDelays [
+            BACKLIGHT_ON OFFSET(0) NUMBITS(13) [],
+            POWER_UP OFFSET(16) NUMBITS(13) []
+        ],
+        /// Panel Power Off Sequencing Delays (GTTMMADR 0x6120c, 32-bit).
+        pub PpOffDelays [
+            BACKLIGHT_OFF OFFSET(0) NUMBITS(13) [],
+            POWER_DOWN OFFSET(16) NUMBITS(13) []
+        ],
+        /// Panel Power Cycle Delay and Reference Divisor (GTTMMADR 0x61210, 32-bit).
+        pub PpDivisor [
+            POWER_CYCLE OFFSET(0) NUMBITS(5) [],
+            REF_DIVISOR OFFSET(8) NUMBITS(24) []
+        ],
+        /// Backlight PWM Control 2 (GTTMMADR 0x61250, 32-bit).
+        pub BlcPwmCtl2 [
+            ENABLE OFFSET(31) NUMBITS(1) []
+        ],
+        /// Backlight PWM Control (GTTMMADR 0x61254, 32-bit, Gen4 GM965/GM45 layout).
+        pub BlcPwmCtl [
+            DUTY OFFSET(0) NUMBITS(16) [],
+            MODULATION OFFSET(16) NUMBITS(16) []
+        ]
+    ];
+
+    pub const PP_ON_DELAYS: BarReg<u32, PpOnDelays::Register> = BarReg::new(0x61208);
+    pub const PP_OFF_DELAYS: BarReg<u32, PpOffDelays::Register> = BarReg::new(0x6120c);
+    pub const PP_DIVISOR: BarReg<u32, PpDivisor::Register> = BarReg::new(0x61210);
+    pub const BLC_PWM_CTL2: BarReg<u32, BlcPwmCtl2::Register> = BarReg::new(0x61250);
+    /// Shared GTTMMADR offset for `BLC_PWM_CTL` (i945 uses a different bit layout than Gen4).
+    pub const BLC_PWM_CTL_OFFSET: u32 = 0x61254;
+    pub const BLC_PWM_CTL: BarReg<u32, BlcPwmCtl::Register> = BarReg::new(BLC_PWM_CTL_OFFSET);
+}
+
 /// `SMRAM` (host bridge config 0x9d) fields; bits match coreboot's
 /// `cpu/intel/smm/gen1/smmrelocate.c`.
 pub mod smram {

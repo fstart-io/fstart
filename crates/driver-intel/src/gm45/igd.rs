@@ -4,11 +4,17 @@
 //! backlight PWM for the OS, publishes the OpRegion and hands the display to
 //! the shared GMA library when the board asked for a framebuffer.
 
+use super::regs::{Deven, Ggc};
 use super::{Gm45GraphicsPolicy, IntelGm45};
+use crate::gmch::panel::{
+    BLC_PWM_CTL, BLC_PWM_CTL2, BlcPwmCtl, BlcPwmCtl2, PP_DIVISOR, PP_OFF_DELAYS, PP_ON_DELAYS,
+    PpDivisor, PpOffDelays, PpOnDelays,
+};
 use crate::igd::{IgdBars, IgdDisplayPolicy, VbtSource};
+use core::num::NonZeroU16;
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::Readable;
+use tock_registers::interfaces::{Readable, Writeable};
 
 const IGD_DEV: u8 = 2;
 const IGD_BSM: u16 = 0x5c;
@@ -18,12 +24,6 @@ const IGD_GCFGC: u16 = 0xf0;
 const GTTMMADR_SIZE: u32 = 4 << 20;
 const GTT_OFFSET: u32 = 2 << 20;
 const GTT_SIZE: u32 = 2 << 20;
-
-const PP_ON_DELAYS: u32 = 0x61208;
-const PP_OFF_DELAYS: u32 = 0x6120c;
-const PP_DIVISOR: u32 = 0x61210;
-const BLC_PWM_CTL2: u32 = 0x61250;
-const BLC_PWM_CTL: u32 = 0x61254;
 
 /// Backlight PWM frequency for one panel, keyed by its EDID ASCII string
 /// (coreboot `blc_pwm_t`, mainboard `blc.c`).
@@ -89,16 +89,18 @@ impl Default for Gm45IgdConfig {
     }
 }
 
-fn blc_pwm_ctl(cdclk: u32, pwm_hz: u16, duty: u8) -> u32 {
-    let modulation = cdclk / (128 * u32::from(pwm_hz));
-    (modulation << 16) | (modulation * u32::from(duty.min(100)) / 100)
+fn blc_pwm_ctl(cdclk: u32, pwm_hz: NonZeroU16, duty: u8) -> u32 {
+    let modulation = cdclk / (128 * u32::from(pwm_hz.get()));
+    (BlcPwmCtl::MODULATION.val(modulation)
+        + BlcPwmCtl::DUTY.val(modulation * u32::from(duty.min(100)) / 100))
+    .value
 }
 
-fn lookup_pwm(table: &[BacklightPwm], panel: &[u8]) -> Option<u16> {
+fn lookup_pwm(table: &[BacklightPwm], panel: &[u8]) -> Option<NonZeroU16> {
     table
         .iter()
         .find(|entry| entry.panel.as_bytes() == panel)
-        .map(|entry| entry.hz)
+        .and_then(|entry| NonZeroU16::new(entry.hz))
 }
 
 impl IntelGm45 {
@@ -109,14 +111,14 @@ impl IntelGm45 {
     /// Coreboot runs `gma_func0_init` for a decoded IGD.
     pub(super) fn igd_enabled(&self) -> bool {
         self.graphics != Gm45GraphicsPolicy::Discrete
-            && self.hostbridge().deven.get() & super::DEVEN_IGD != 0
+            && self.hostbridge().deven.is_set(Deven::IGD)
             && self.igd().is_present()
     }
 
     /// Coreboot skips the native modeset, not the rest of IGD init, when
     /// GGC disables legacy VGA decode (IVD).
     fn igd_vga_decode(&self) -> bool {
-        self.hostbridge().ggc.get() & 2 == 0
+        !self.hostbridge().ggc.is_set(Ggc::IVD)
     }
 
     /// Coreboot `gm45/gma.c get_cdclk()`.
@@ -126,7 +128,7 @@ impl IntelGm45 {
 
     /// LVDS EDID ASCII string through GMBUS, as coreboot reads it before
     /// the modeset to pick the backlight PWM frequency.
-    fn panel_pwm_hz(&self, gtt_mmio: MmioWindow) -> Option<u16> {
+    fn panel_pwm_hz(&self, gtt_mmio: MmioWindow) -> Option<NonZeroU16> {
         use crate::gma::gmbus::{HardwareGmbus, read_base_edid};
         let mut raw = [0; 128];
         let mut bus = HardwareGmbus::gmch_window(gtt_mmio, crate::gma::GmbusPin::Panel);
@@ -141,42 +143,37 @@ impl IntelGm45 {
     }
 
     /// Coreboot `gma_pm_init_post_vbios()`.
-    fn panel_power_and_backlight(&self, gtt_mmio: MmioWindow, pwm_hz: u16) {
+    fn panel_power_and_backlight(&self, gtt_mmio: MmioWindow, pwm_hz: Option<NonZeroU16>) {
         let conf = &self.config.igd;
-        if gtt_mmio.read32(PP_ON_DELAYS) == 0 {
-            gtt_mmio.write32(
-                PP_ON_DELAYS,
-                (u32::from(conf.panel_power_up_delay & 0x1fff) << 16)
-                    | u32::from(conf.panel_backlight_on_delay & 0x1fff),
+        if gtt_mmio.reg(PP_ON_DELAYS).get() == 0 {
+            gtt_mmio.reg(PP_ON_DELAYS).write(
+                PpOnDelays::POWER_UP.val(u32::from(conf.panel_power_up_delay))
+                    + PpOnDelays::BACKLIGHT_ON.val(u32::from(conf.panel_backlight_on_delay)),
             );
         }
-        if gtt_mmio.read32(PP_OFF_DELAYS) == 0 {
-            gtt_mmio.write32(
-                PP_OFF_DELAYS,
-                (u32::from(conf.panel_power_down_delay & 0x1fff) << 16)
-                    | u32::from(conf.panel_backlight_off_delay & 0x1fff),
+        if gtt_mmio.reg(PP_OFF_DELAYS).get() == 0 {
+            gtt_mmio.reg(PP_OFF_DELAYS).write(
+                PpOffDelays::POWER_DOWN.val(u32::from(conf.panel_power_down_delay))
+                    + PpOffDelays::BACKLIGHT_OFF.val(u32::from(conf.panel_backlight_off_delay)),
             );
         }
         if conf.panel_power_cycle_delay != 0 {
-            gtt_mmio.write32(
-                PP_DIVISOR,
-                ((self.cdclk() / 20_000 - 1) << 8) | u32::from(conf.panel_power_cycle_delay & 0x1f),
+            gtt_mmio.reg(PP_DIVISOR).write(
+                PpDivisor::REF_DIVISOR.val(self.cdclk() / 20_000 - 1)
+                    + PpDivisor::POWER_CYCLE.val(u32::from(conf.panel_power_cycle_delay)),
             );
         }
-        gtt_mmio.write32(BLC_PWM_CTL2, 1 << 31);
+        gtt_mmio.reg(BLC_PWM_CTL2).write(BlcPwmCtl2::ENABLE::SET);
         let duty = if conf.duty_cycle == 0 {
             100
         } else {
             conf.duty_cycle
         };
-        gtt_mmio.write32(
-            BLC_PWM_CTL,
-            if pwm_hz == 0 {
-                0x0610_0610
-            } else {
-                blc_pwm_ctl(self.cdclk(), pwm_hz, duty)
-            },
-        );
+        let ctl = match pwm_hz {
+            Some(hz) => blc_pwm_ctl(self.cdclk(), hz, duty),
+            None => 0x0610_0610,
+        };
+        gtt_mmio.reg(BLC_PWM_CTL).set(ctl);
     }
 
     /// Coreboot `gma_func0_init()` up to the OpRegion: bus master, clear the
@@ -197,11 +194,10 @@ impl IntelGm45 {
         let gtt_mmio = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
         crate::igd::clear_gtt_table(gtt_mmio.subwindow(GTT_OFFSET, GTT_SIZE));
         // The VBT choice uses only the panel lookup; the PWM falls back further.
-        self.panel_pwm_hz = self.panel_pwm_hz(gtt_mmio).unwrap_or(0);
-        let pwm_hz = match self.panel_pwm_hz {
-            0 => self.config.igd.default_pwm_freq,
-            hz => hz,
-        };
+        self.panel_pwm_hz = self.panel_pwm_hz(gtt_mmio);
+        let pwm_hz = self
+            .panel_pwm_hz
+            .or_else(|| NonZeroU16::new(self.config.igd.default_pwm_freq));
         self.panel_power_and_backlight(gtt_mmio, pwm_hz);
     }
 
@@ -224,7 +220,7 @@ impl IntelGm45 {
             return;
         };
         let igd = self.igd();
-        let source = (self.config.igd.vbt)(self.panel_pwm_hz);
+        let source = (self.config.igd.vbt)(self.panel_pwm_hz.map_or(0, NonZeroU16::get));
         let vbt =
             crate::igd::publish_opregion(&igd, crate::igd::OpRegionSci::Swsci, &source, opregion);
         if self.config.igd.display.is_none() {
@@ -268,12 +264,18 @@ mod tests {
     #[test]
     fn gm45_backlight_matches_coreboot() {
         // X200 LTD121EWVB at 165 Hz on a 320 MHz CDCLK, 100 % duty.
-        assert_eq!(blc_pwm_ctl(320_000_000, 165, 100), (15151 << 16) | 15151);
+        assert_eq!(
+            blc_pwm_ctl(320_000_000, NonZeroU16::new(165).unwrap(), 100),
+            (15151 << 16) | 15151
+        );
         const TABLE: &[BacklightPwm] = &[BacklightPwm {
             panel: "B121EW09 V3 ",
             hz: 400,
         }];
-        assert_eq!(lookup_pwm(TABLE, b"B121EW09 V3 "), Some(400));
+        assert_eq!(
+            lookup_pwm(TABLE, b"B121EW09 V3 "),
+            Some(NonZeroU16::new(400).unwrap())
+        );
         assert_eq!(lookup_pwm(TABLE, b"B121EW09 V3"), None);
     }
 }
