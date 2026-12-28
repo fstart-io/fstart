@@ -24,15 +24,16 @@ pub mod raminit;
 use self::fields::*;
 
 use crate::gma::types::{Cpu, PciAddress};
+use crate::gmch::{panel, poll};
 use crate::ich7::Rcba;
-use fstart_core::mmio::{MmioReadWrite, MmioWindow};
+use fstart_core::mmio::{BarReg, MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
 };
 use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
 /// i945 host bridge (D0:F0) PCI configuration offsets.
@@ -102,11 +103,6 @@ const IGD_LBB: u16 = 0xf4;
 const PCI_COMMAND: u16 = 0x04;
 const PCI_CMD_MEMORY: u16 = 1 << 1;
 const PCI_CMD_MASTER: u16 = 1 << 2;
-/// Panel power sequencing registers, shared with the later GMCH parts.
-const PP_ON_DELAYS: u32 = 0x61208;
-const PP_OFF_DELAYS: u32 = 0x6120c;
-const PP_DIVISOR: u32 = 0x61210;
-const BLC_PWM_CTL: u32 = 0x61254;
 /// Gen3 backlight control lives in the legacy PWM register.
 const BLM_LEGACY_MODE: u32 = 1 << 16;
 /// Backlight PWM frequency coreboot uses when the board names none.
@@ -414,11 +410,15 @@ register_bitfields! [u16,
     ]
 ];
 
-/// Thin MCHBAR accessor.
+/// Thin MCHBAR accessor with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct MchBar(fstart_core::mmio::MmioWindow);
 
 impl MchBar {
+    pub(crate) const DCC: BarReg<u32, DCC_REG::Register> = BarReg::new(0x0200);
+    const FSBSNPCTL: BarReg<u32, FSBSNPCTL_REG::Register> = BarReg::new(mchbar::FSBSNPCTL);
+    const FSBPMC3: BarReg<u32, FSBPMC3_REG::Register> = BarReg::new(mchbar::FSBPMC3);
+
     /// # Safety
     /// `base` must point to the mapped 16 KiB i945 MCHBAR aperture.
     pub(crate) const unsafe fn new(base: usize) -> Self {
@@ -434,11 +434,18 @@ impl core::ops::Deref for MchBar {
     }
 }
 
-/// Thin EPBAR accessor (4 KiB).
+/// Thin EPBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct EpBar(fstart_core::mmio::MmioWindow);
 
 impl EpBar {
+    const PVCCAP1: BarReg<u32, EPPVCCAP1_REG::Register> = BarReg::new(epbar::EPPVCCAP1);
+    const VC0: BarReg<u32, EPVC1RCTL_REG::Register> = BarReg::new(epbar::EPVC0RCTL);
+    const VC1RCAP: BarReg<u32, EPVC1RCAP_REG::Register> = BarReg::new(epbar::EPVC1RCAP);
+    const VC1RCTL: BarReg<u32, EPVC1RCTL_REG::Register> = BarReg::new(epbar::EPVC1RCTL);
+    const VC1RSTS: BarReg<u16, VC1RSTS_REG::Register> = BarReg::new(epbar::EPVC1RSTS);
+    const ESD: BarReg<u32, EPESD_REG::Register> = BarReg::new(epbar::EPESD);
+
     /// # Safety
     /// `base` must point to the mapped 4 KiB i945 EPBAR aperture.
     pub(crate) const unsafe fn new(base: usize) -> Self {
@@ -454,11 +461,22 @@ impl core::ops::Deref for EpBar {
     }
 }
 
-/// Thin DMIBAR accessor (4 KiB).
+/// Thin DMIBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct DmiBar(fstart_core::mmio::MmioWindow);
 
 impl DmiBar {
+    const PVCCAP1: BarReg<u32, DMIPVCCAP1_REG::Register> = BarReg::new(dmibar::DMIPVCCAP1);
+    const VC0: BarReg<u32, DMIVC1RCTL_REG::Register> = BarReg::new(dmibar::DMIVC0RCTL0);
+    const VC1RCTL: BarReg<u32, DMIVC1RCTL_REG::Register> = BarReg::new(dmibar::DMIVC1RCTL);
+    const VC1RSTS: BarReg<u16, VC1RSTS_REG::Register> = BarReg::new(dmibar::DMIVC1RSTS);
+    const MISC32: BarReg<u8, DMI_MISC32_REG::Register> = BarReg::new(dmibar::DMI_MISC_32);
+    const LCAP: BarReg<u32, DMILCAP_REG::Register> = BarReg::new(dmibar::DMILCAP);
+    const LCTL: BarReg<u32, DMILCTL_REG::Register> = BarReg::new(dmibar::DMILCTL);
+    const CTL1: BarReg<u32, DMICTL1_REG::Register> = BarReg::new(dmibar::DMICTL1);
+    const CTL2: BarReg<u32, DMICTL2_REG::Register> = BarReg::new(dmibar::DMICTL2);
+    const DRCCFG: BarReg<u32, DMIDRCCFG_REG::Register> = BarReg::new(dmibar::DMIDRCCFG);
+
     /// # Safety
     /// `base` must point to the mapped 4 KiB i945 DMIBAR aperture.
     pub(crate) const unsafe fn new(base: usize) -> Self {
@@ -490,30 +508,9 @@ pub struct IntelI945 {
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
 
-/// CF9 reset with `value` as the reset request (RST_CPU 0->1 edge).
-fn cf9(value: u8) -> ! {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    // SAFETY: I/O port 0xcf9 is the standard Intel reset control register.
-    // Program the reset type first; the RST_CPU (bit 2) edge starts it.
-    unsafe {
-        fstart_core::pio::outb(0xcf9, value & !0x04);
-        fstart_core::pio::outb(0xcf9, value);
-    }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    let _ = value;
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-/// Hard reset, mirroring coreboot `system_reset()`.
-pub(crate) fn cf9_reset() -> ! {
-    cf9(0x06)
-}
-
 /// Full reset with a power cycle, mirroring coreboot `full_reset()`.
 pub fn cf9_full_reset() -> ! {
-    cf9(0x0e)
+    fstart_arch::x86::boot::full_reset()
 }
 
 impl IntelI945 {
@@ -627,12 +624,9 @@ impl IntelI945 {
         let ep = self.epbar();
         let mch = self.mchbar();
 
-        ep.clrsetbits32(
-            epbar::EPVC0RCTL,
-            EPVC1RCTL_REG::TC_VC_MAP::SET.value,
-            EPVC1RCTL_REG::TC_VC_MAP.val(0).value,
-        );
-        ep.clrsetbits32(epbar::EPPVCCAP1, 7, EPPVCCAP1_REG::VC_COUNT.val(1).value);
+        ep.reg(EpBar::VC0).modify(EPVC1RCTL_REG::TC_VC_MAP.val(0));
+        ep.reg(EpBar::PVCCAP1)
+            .modify(EPPVCCAP1_REG::VC_COUNT.val(1));
 
         let clkcfg = mch.read32(mchbar::CLKCFG) & 7;
         let mut misc = ep.read32(epbar::VC1_MISC) & 0xffff_ff00;
@@ -649,11 +643,8 @@ impl IntelI945 {
         ep.write32(epbar::VC1_MISC, misc);
 
         ep.write32(epbar::EPVC1MTS, 0x0a0a_0a0a);
-        ep.clrsetbits32(
-            epbar::EPVC1RCAP,
-            0x7f << 16,
-            EPVC1RCAP_REG::VC1_MTS.val(0x0a).value,
-        );
+        ep.reg(EpBar::VC1RCAP)
+            .modify(EPVC1RCAP_REG::VC1_MTS.val(0x0a));
 
         let ist = match (self.config.variant, clkcfg) {
             (I945Variant::DesktopGc, 0) => Some(0x0138_0138),
@@ -674,12 +665,9 @@ impl IntelI945 {
             mch.setbits32(mchbar::MMARB1, 1 << 17);
         }
 
-        ep.clrsetbits32(epbar::EPVC1RCTL, 7 << 24, EPVC1RCTL_REG::VC_ID.val(1).value);
-        ep.clrsetbits32(
-            epbar::EPVC1RCTL,
-            EPVC1RCTL_REG::TC_VC_MAP::SET.value,
-            (EPVC1RCTL_REG::TC_VC_MAP.val(0) + EPVC1RCTL_REG::VC_ARB::SET).value,
-        );
+        ep.reg(EpBar::VC1RCTL).modify(EPVC1RCTL_REG::VC_ID.val(1));
+        ep.reg(EpBar::VC1RCTL)
+            .modify(EPVC1RCTL_REG::TC_VC_MAP.val(0) + EPVC1RCTL_REG::VC_ARB::SET);
 
         ep.write32(epbar::PORTARB, 0x0100_0001);
         ep.write32(epbar::PORTARB + 0x04, 0x0004_0000);
@@ -690,32 +678,27 @@ impl IntelI945 {
         ep.write32(epbar::PORTARB + 0x18, 0x0000_1000);
         ep.write32(epbar::PORTARB + 0x1c, 0x0000_0040);
 
-        ep.write32(
-            epbar::EPVC1RCTL,
-            ep.read32(epbar::EPVC1RCTL) | EPVC1RCTL_REG::ARB_LOAD::SET.value,
-        );
-        ep.write32(
-            epbar::EPVC1RCTL,
-            ep.read32(epbar::EPVC1RCTL) | EPVC1RCTL_REG::ARB_LOAD::SET.value,
-        );
+        ep.reg(EpBar::VC1RCTL).modify(EPVC1RCTL_REG::ARB_LOAD::SET);
+        ep.reg(EpBar::VC1RCTL).modify(EPVC1RCTL_REG::ARB_LOAD::SET);
 
-        let mut timeout = 0x007f_ffff_u32;
-        while ep.read16(epbar::EPVC1RSTS) & 1 != 0 && timeout != 0 {
-            timeout -= 1;
-        }
-        if timeout == 0 {
+        if poll::wait_clear(
+            &ep.reg(EpBar::VC1RSTS),
+            VC1RSTS_REG::ARB_STATUS,
+            0x007f_ffff,
+        )
+        .is_err()
+        {
             fstart_log::error!("i945: port arbitration table load timeout");
         }
 
-        ep.write32(
-            epbar::EPVC1RCTL,
-            ep.read32(epbar::EPVC1RCTL) | EPVC1RCTL_REG::VC_EN::SET.value,
-        );
-        timeout = 0x7fff;
-        while ep.read16(epbar::EPVC1RSTS) & (1 << 1) != 0 && timeout != 0 {
-            timeout -= 1;
-        }
-        if timeout == 0 {
+        ep.reg(EpBar::VC1RCTL).modify(EPVC1RCTL_REG::VC_EN::SET);
+        if poll::wait_clear(
+            &ep.reg(EpBar::VC1RSTS),
+            VC1RSTS_REG::NEGOTIATION_PENDING,
+            0x7fff,
+        )
+        .is_err()
+        {
             fstart_log::error!("i945: VC1 negotiation timeout");
         }
     }
@@ -747,58 +730,40 @@ impl IntelI945 {
         let mch = self.mchbar();
 
         // VC0 accepts TC0 only; VC ID 1 must match the ICH7 side.
-        dmi.clrsetbits32(
-            dmibar::DMIVC0RCTL0,
-            DMIVC1RCTL_REG::TC_VC_MAP::SET.value,
-            DMIVC1RCTL_REG::TC_VC_MAP.val(0).value,
-        );
-        dmi.clrsetbits32(dmibar::DMIPVCCAP1, 7, DMIPVCCAP1_REG::VC_COUNT.val(1).value);
+        dmi.reg(DmiBar::VC0)
+            .modify(DMIVC1RCTL_REG::TC_VC_MAP.val(0));
+        dmi.reg(DmiBar::PVCCAP1)
+            .modify(DMIPVCCAP1_REG::VC_COUNT.val(1));
         // VC ID 1 must match the ICH7 side.
-        dmi.clrsetbits32(
-            dmibar::DMIVC1RCTL,
-            7 << 24,
-            DMIVC1RCTL_REG::VC_ID.val(1).value,
-        );
-        dmi.clrsetbits32(
-            dmibar::DMIVC1RCTL,
-            DMIVC1RCTL_REG::TC_VC_MAP::SET.value,
-            (DMIVC1RCTL_REG::TC_VC_MAP.val(0) + DMIVC1RCTL_REG::VC_ARB::SET).value,
-        );
-        dmi.write32(
-            dmibar::DMIVC1RCTL,
-            dmi.read32(dmibar::DMIVC1RCTL) | DMIVC1RCTL_REG::VC_EN::SET.value,
-        );
+        dmi.reg(DmiBar::VC1RCTL)
+            .modify(DMIVC1RCTL_REG::VC_ID.val(1));
+        dmi.reg(DmiBar::VC1RCTL)
+            .modify(DMIVC1RCTL_REG::TC_VC_MAP.val(0) + DMIVC1RCTL_REG::VC_ARB::SET);
+        dmi.reg(DmiBar::VC1RCTL).modify(DMIVC1RCTL_REG::VC_EN::SET);
 
-        let mut timeout = 0x7_ffffu32;
-        while dmi.read16(dmibar::DMIVC1RSTS) & (1 << 1) != 0 && timeout != 0 {
-            timeout -= 1;
-        }
-        if timeout == 0 {
+        if poll::wait_clear(
+            &dmi.reg(DmiBar::VC1RSTS),
+            VC1RSTS_REG::NEGOTIATION_PENDING,
+            0x7_ffff,
+        )
+        .is_err()
+        {
             fstart_log::error!("i945: DMI VC1 negotiation timeout");
         }
 
         // ASPM L0 exit latencies.
-        dmi.clrsetbits32(
-            dmibar::DMILCAP,
-            7 << 12,
-            DMILCAP_REG::L0S_EXIT_LAT.val(2).value,
-        );
-        dmi.clrsetbits32(
-            dmibar::DMILCAP,
-            7 << 15,
-            DMILCAP_REG::L1_EXIT_LAT.val(2).value,
-        );
+        dmi.reg(DmiBar::LCAP)
+            .modify(DMILCAP_REG::L0S_EXIT_LAT.val(2) + DMILCAP_REG::L1_EXIT_LAT.val(2));
         let mut cc = dmi.read32(dmibar::DMICC) & 0x00ff_ffff;
         cc &= !3;
         cc |= DMICC_REG::VC0_EN.val(1).value;
         cc &= !(3 << 20);
         cc |= DMICC_REG::VC1_EN.val(1).value;
         dmi.write32(dmibar::DMICC, cc);
-        dmi.setbits32(dmibar::DMILCTL, DMILCTL_REG::ASPM_CTRL.val(3).value);
+        dmi.reg(DmiBar::LCTL).modify(DMILCTL_REG::ASPM_CTRL.val(3));
 
-        let snp = (mch.read32(mchbar::FSBSNPCTL) & !(0xff << 2))
-            | FSBSNPCTL_REG::SNP_MODE.val(0xaa).value;
-        mch.write32(mchbar::FSBSNPCTL, snp);
+        mch.reg(MchBar::FSBSNPCTL)
+            .modify(FSBSNPCTL_REG::SNP_MODE.val(0xaa));
         dmi.write32(dmibar::DMI_MISC_2C, 0x8600_0040);
         // x4 DMI.
         dmi.clrsetbits32(dmibar::DMI_MISC_204, 0x3ff, 0x13f);
@@ -812,10 +777,11 @@ impl IntelI945 {
         }
         dmi.clrbits32(dmibar::DMI_MISC_204, (1 << 11) | (1 << 10));
         dmi.clrsetbits32(dmibar::DMI_MISC_204, 0xff << 12, 0x0d << 12);
-        dmi.setbits32(dmibar::DMICTL1, DMICTL1_REG::MISC_CTRL.val(3).value);
+        dmi.reg(DmiBar::CTL1).modify(DMICTL1_REG::MISC_CTRL.val(3));
         dmi.clrsetbits32(dmibar::DMI_MISC_200, 3 << 26, 2 << 26);
-        dmi.clrbits32(dmibar::DMIDRCCFG, DMIDRCCFG_REG::MISC_CTRL31::SET.value);
-        dmi.setbits32(dmibar::DMICTL2, DMICTL2_REG::MISC_CTRL31::SET.value);
+        dmi.reg(DmiBar::DRCCFG)
+            .modify(DMIDRCCFG_REG::MISC_CTRL31::CLEAR);
+        dmi.reg(DmiBar::CTL2).modify(DMICTL2_REG::MISC_CTRL31::SET);
 
         if Self::silicon_revision() >= 3 {
             for off in [0xec0, 0xed4, 0xee8, 0xefc] {
@@ -823,11 +789,13 @@ impl IntelI945 {
             }
         }
 
-        timeout = 0x007f_ffff;
-        while dmi.read8(dmibar::DMI_MISC_32) & (1 << 1) != 0 && timeout != 0 {
-            timeout -= 1;
-        }
-        if timeout == 0 {
+        if poll::wait_clear(
+            &dmi.reg(DmiBar::MISC32),
+            DMI_MISC32_REG::PENDING,
+            0x007f_ffff,
+        )
+        .is_err()
+        {
             fstart_log::error!("i945: DMI hardware timeout");
         }
 
@@ -846,7 +814,7 @@ impl IntelI945 {
         {
             fstart_log::error!("i945: DMI link requires A1 stepping workaround; rebooting");
             dmi.clrsetbits32(dmibar::DMI_MISC_224, 7, 3);
-            cf9_reset();
+            fstart_arch::x86::boot::system_reset(true);
         }
     }
 
@@ -993,7 +961,7 @@ impl IntelI945 {
         let ep = self.epbar();
         let dmi = self.dmibar();
 
-        ep.clrsetbits32(epbar::EPESD, 0x00ff_0000, EPESD_REG::COMP_ID.val(1).value);
+        ep.reg(EpBar::ESD).modify(EPESD_REG::COMP_ID.val(1));
         ep.setbits32(epbar::EPLE1D, (1 << 16) | (1 << 0));
         ep.write32(epbar::EPLE1A, self.config.dmibar as u32);
         ep.setbits32(epbar::EPLE2D, (1 << 16) | (1 << 0));
@@ -1034,11 +1002,9 @@ impl IntelI945 {
 
     /// Mobile GM errata fixup (`fixup_i945gm_errata` from `errata.c`).
     fn fixup_mobile_errata(&self) {
-        self.mchbar().clrsetbits32(
-            mchbar::FSBPMC3,
-            (FSBPMC3_REG::GM_ERRATA::SET + FSBPMC3_REG::DIS_QPML::SET).value,
-            0,
-        );
+        self.mchbar()
+            .reg(MchBar::FSBPMC3)
+            .modify(FSBPMC3_REG::GM_ERRATA::CLEAR + FSBPMC3_REG::DIS_QPML::CLEAR);
     }
 
     /// Early chipset init before DRAM (`i945_early_initialization`).
@@ -1125,19 +1091,17 @@ impl IntelI945 {
             return;
         };
         let cdclk = self.cdclk_hz();
-        gtt_mmio.write32(
-            PP_ON_DELAYS,
-            ((conf.panel_power_up_delay as u32 & 0x1fff) << 16)
-                | (conf.panel_backlight_on_delay as u32 & 0x1fff),
+        gtt_mmio.reg(panel::PP_ON_DELAYS).write(
+            panel::PpOnDelays::POWER_UP.val(u32::from(conf.panel_power_up_delay))
+                + panel::PpOnDelays::BACKLIGHT_ON.val(u32::from(conf.panel_backlight_on_delay)),
         );
-        gtt_mmio.write32(
-            PP_OFF_DELAYS,
-            ((conf.panel_power_down_delay as u32 & 0x1fff) << 16)
-                | (conf.panel_backlight_off_delay as u32 & 0x1fff),
+        gtt_mmio.reg(panel::PP_OFF_DELAYS).write(
+            panel::PpOffDelays::POWER_DOWN.val(u32::from(conf.panel_power_down_delay))
+                + panel::PpOffDelays::BACKLIGHT_OFF.val(u32::from(conf.panel_backlight_off_delay)),
         );
-        gtt_mmio.write32(
-            PP_DIVISOR,
-            ((cdclk / 20_000 - 1) << 8) | (conf.panel_power_cycle_delay as u32 & 0x1f),
+        gtt_mmio.reg(panel::PP_DIVISOR).write(
+            panel::PpDivisor::REF_DIVISOR.val(cdclk / 20_000 - 1)
+                + panel::PpDivisor::POWER_CYCLE.val(u32::from(conf.panel_power_cycle_delay)),
         );
         let freq = if conf.default_pwm_freq == 0 {
             DEFAULT_BLC_PWM_FREQ
@@ -1146,7 +1110,11 @@ impl IntelI945 {
         };
         let modulus = cdclk / (32 * u32::from(freq).max(1));
         let half = modulus / 2;
-        gtt_mmio.write32(BLC_PWM_CTL, BLM_LEGACY_MODE | (half << 17) | (half << 1));
+        // i945 BLC_PWM_CTL layout differs from Gen4 (bit 16 = legacy mode,
+        // bits [31:17] = modulation, bits [15:1] = duty).
+        gtt_mmio
+            .reg(BarReg::<u32>::new(panel::BLC_PWM_CTL_OFFSET))
+            .set(BLM_LEGACY_MODE | (half << 17) | (half << 1));
     }
 
     /// Program the physical GTT base (coreboot i945 `gtt_setup`).

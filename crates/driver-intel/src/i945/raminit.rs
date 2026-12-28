@@ -33,6 +33,7 @@ use super::{I945Variant, IntelI945, MchBar, hostbridge, mchbar};
 use crate::generic::spd::ddr2;
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::ecam::EcamDevice;
+use tock_registers::interfaces::ReadWriteable;
 
 // ---------------------------------------------------------------------------
 // MCHBAR register block (offsets from coreboot `i945.h`)
@@ -120,16 +121,17 @@ mod r {
 // DRAM command encoding (`do_ram_command`)
 // ---------------------------------------------------------------------------
 
-const RAM_COMMAND_NOP: u32 = 0x1 << 16;
-const RAM_COMMAND_PRECHARGE: u32 = 0x2 << 16;
-const RAM_COMMAND_MRS: u32 = 0x3 << 16;
-const RAM_COMMAND_EMRS: u32 = 0x4 << 16;
-const RAM_COMMAND_CBR: u32 = 0x6 << 16;
-const RAM_COMMAND_NORMAL: u32 = 0x7 << 16;
-
-const RAM_EMRS_1: u32 = 0x0 << 21;
-const RAM_EMRS_2: u32 = 0x1 << 21;
-const RAM_EMRS_3: u32 = 0x2 << 21;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DramCommand {
+    Nop,
+    Precharge,
+    Mrs,
+    Emrs1,
+    Emrs2,
+    Emrs3,
+    Cbr,
+    Normal,
+}
 
 /// Raminit failure reasons.
 ///
@@ -198,20 +200,44 @@ impl From<RaminitError> for ServiceError {
 const TCK_266MHZ: u32 = 960;
 const TCK_200MHZ: u32 = 1280;
 
-// DIMM population kinds (`SYSINFO_DIMM_*`).
-const DIMM_X16DS: u8 = 0x00;
-const DIMM_X8DS: u8 = 0x01;
-const DIMM_X16SS: u8 = 0x02;
-const DIMM_X8DDS: u8 = 0x03;
-const DIMM_NOT_POPULATED: u8 = 0x04;
+/// DIMM population kind (`SYSINFO_DIMM_*`); discriminants match the RCOMP table index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum DimmKind {
+    X16Ds = 0,
+    X8Ds = 1,
+    X16Ss = 2,
+    X8Dds = 3,
+    NotPopulated = 4,
+}
 
-// Package kinds.
-const PACKAGE_PLANAR: u8 = 0x00;
-const PACKAGE_STACKED: u8 = 0x01;
+impl DimmKind {
+    const fn table_index(self) -> usize {
+        self as usize
+    }
 
-// Refresh encodings.
-const REFRESH_15_6US: u8 = 0;
-const REFRESH_7_8US: u8 = 1;
+    const fn is_populated(self) -> bool {
+        !matches!(self, Self::NotPopulated)
+    }
+
+    const fn is_x16(self) -> bool {
+        matches!(self, Self::X16Ds | Self::X16Ss)
+    }
+}
+
+/// Package kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackageKind {
+    Planar,
+    Stacked,
+}
+
+/// Refresh interval encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshRate {
+    Us15_6,
+    Us7_8,
+}
 
 // LPC D31:F0 power-management registers (ICH7).
 const GEN_PMCON_2: u16 = 0xa2;
@@ -601,13 +627,13 @@ struct SysInfo {
     trfc: u32,
     twr: u8,
     cas: u8,
-    refresh: u8,
+    refresh: RefreshRate,
     dual_channel: bool,
     interleaved: bool,
     mvco4x: u8,
     clkcfg_bit7: bool,
-    package: u8,
-    dimm: [u8; 4],
+    package: PackageKind,
+    dimm: [DimmKind; 4],
     rows: [u8; 4],
     cols: [u8; 4],
     banks: [u8; 4],
@@ -628,19 +654,25 @@ impl SysInfo {
             trfc: 0,
             twr: 0,
             cas: 0,
-            refresh: REFRESH_15_6US,
+            refresh: RefreshRate::Us15_6,
             dual_channel: false,
             interleaved: false,
             mvco4x: 0,
             clkcfg_bit7: false,
-            package: PACKAGE_PLANAR,
-            dimm: [DIMM_NOT_POPULATED; 4],
+            package: PackageKind::Planar,
+            dimm: [DimmKind::NotPopulated; 4],
             rows: [0; 4],
             cols: [0; 4],
             banks: [0; 4],
             banksize: [0; 8],
             modules: [None; 4],
         }
+    }
+}
+
+impl SysInfo {
+    const fn channel_populated(&self, ch: usize) -> bool {
+        self.dimm[ch * 2].is_populated() || self.dimm[ch * 2 + 1].is_populated()
     }
 }
 
@@ -726,23 +758,28 @@ fn ram_read32(addr: u32) {
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 fn ram_read32(_addr: u32) {}
 
-fn full_reset() -> ! {
-    super::cf9_full_reset();
-}
-
 /// Issue a DRAM command through DCC.
 ///
 /// Marked `inline(never)` like coreboot's `noinline`: the DCC write itself
 /// is the magic trigger and must not be merged with neighbors.
 #[inline(never)]
-fn do_ram_command(mch: &MchBar, command: u32) {
-    let mut reg = mch.read32(r::DCC);
-    reg &= !DCC_CMD_MASK;
-    reg |= command;
-    if command == RAM_COMMAND_NORMAL {
-        reg |= DCC_REG::INIT_COMPLETE::SET.value;
-    }
-    mch.write32(r::DCC, reg);
+fn do_ram_command(mch: &MchBar, command: DramCommand) {
+    let (cmd, ereg, init_complete) = match command {
+        DramCommand::Nop => (DCC_REG::COMMAND::Nop, 0, DCC_REG::INIT_COMPLETE::CLEAR),
+        DramCommand::Precharge => (
+            DCC_REG::COMMAND::Precharge,
+            0,
+            DCC_REG::INIT_COMPLETE::CLEAR,
+        ),
+        DramCommand::Mrs => (DCC_REG::COMMAND::Mrs, 0, DCC_REG::INIT_COMPLETE::CLEAR),
+        DramCommand::Emrs1 => (DCC_REG::COMMAND::Emrs, 0, DCC_REG::INIT_COMPLETE::CLEAR),
+        DramCommand::Emrs2 => (DCC_REG::COMMAND::Emrs, 1, DCC_REG::INIT_COMPLETE::CLEAR),
+        DramCommand::Emrs3 => (DCC_REG::COMMAND::Emrs, 2, DCC_REG::INIT_COMPLETE::CLEAR),
+        DramCommand::Cbr => (DCC_REG::COMMAND::Cbr, 0, DCC_REG::INIT_COMPLETE::CLEAR),
+        DramCommand::Normal => (DCC_REG::COMMAND::Normal, 0, DCC_REG::INIT_COMPLETE::SET),
+    };
+    let fields = DCC_REG::EREG.val(ereg) + DCC_REG::BIT20::CLEAR + init_complete + cmd;
+    mch.reg(MchBar::DCC).modify(fields);
     udelay(1);
 }
 
@@ -760,39 +797,39 @@ fn spd_address(ctx: &Ctx<'_>, device: usize) -> u8 {
     ctx.spd_addresses[device]
 }
 
-fn memclk(ctx: &Ctx<'_>) -> i32 {
+fn memclk(ctx: &Ctx<'_>) -> Option<u16> {
     let offset: u32 = if ctx.mobile { 1 } else { 0 };
     match ((ctx.mch.read32(mchbar::CLKCFG) >> 4) & 7).wrapping_sub(offset) {
-        1 => 400,
-        2 => 533,
-        3 => 667,
+        1 => Some(400),
+        2 => Some(533),
+        3 => Some(667),
         other => {
             fstart_log::debug!("i945 memclk: unknown register value {:#x}", other);
-            -1
+            None
         }
     }
 }
 
-fn fsbclk(ctx: &Ctx<'_>) -> u16 {
+fn fsbclk(ctx: &Ctx<'_>) -> Option<u16> {
     let clkcfg = ctx.mch.read32(mchbar::CLKCFG) & 7;
     if ctx.mobile {
         match clkcfg {
-            0 => 400,
-            1 => 533,
-            3 => 667,
+            0 => Some(400),
+            1 => Some(533),
+            3 => Some(667),
             _ => {
                 fstart_log::debug!("i945 fsbclk: unknown register value {:#x}", clkcfg);
-                0xffff
+                None
             }
         }
     } else {
         match clkcfg {
-            0 => 1066,
-            1 => 533,
-            2 => 800,
+            0 => Some(1066),
+            1 => Some(533),
+            2 => Some(800),
             _ => {
                 fstart_log::debug!("i945 fsbclk: unknown register value {:#x}", clkcfg);
-                0xffff
+                None
             }
         }
     }
@@ -844,7 +881,7 @@ fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
 
         if do_reset {
             fstart_log::debug!("i945: reset required");
-            full_reset();
+            fstart_arch::x86::boot::full_reset();
         }
     }
 
@@ -859,7 +896,7 @@ fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
 
     if do_reset {
         fstart_log::debug!("i945: reset required");
-        full_reset();
+        fstart_arch::x86::boot::full_reset();
     }
     let _ = sys;
     Ok(())
@@ -894,7 +931,7 @@ fn gather_common_timing(
 
     let mut dimm_mask = 0u8;
     for i in 0..4 {
-        sys.dimm[i] = DIMM_NOT_POPULATED;
+        sys.dimm[i] = DimmKind::NotPopulated;
 
         // Dual channel unsupported but channel 1 slot: skip.
         if !ctx.hw_dual_channel() && i >> 1 != 0 {
@@ -944,15 +981,15 @@ fn gather_common_timing(
             }
         };
         match (width, dimm.ranks) {
-            (8, 2) => sys.dimm[i] = DIMM_X8DDS,
-            (8, 1) => sys.dimm[i] = DIMM_X8DS,
-            (16, 2) => sys.dimm[i] = DIMM_X16DS,
-            (16, 1) => sys.dimm[i] = DIMM_X16SS,
+            (8, 2) => sys.dimm[i] = DimmKind::X8Dds,
+            (8, 1) => sys.dimm[i] = DimmKind::X8Ds,
+            (16, 2) => sys.dimm[i] = DimmKind::X16Ds,
+            (16, 1) => sys.dimm[i] = DimmKind::X16Ss,
             _ => fstart_log::debug!("i945: unsupported rank/width combo"),
         }
 
         if dimm.is_stacked {
-            sys.package = PACKAGE_STACKED;
+            sys.package = PackageKind::Stacked;
         }
         if !dimm.supports_bl8 {
             return Err(RaminitError::NoBurstLength8.into());
@@ -1096,9 +1133,9 @@ fn derive_timings(sys: &mut SysInfo, saved: &CommonTimings) -> Result<(), Servic
     if saved.max_trr < 2_000_000 {
         return Err(RaminitError::BadRefresh.into());
     } else if saved.max_trr < 4_000_000 {
-        sys.refresh = REFRESH_7_8US;
+        sys.refresh = RefreshRate::Us7_8;
     } else {
-        sys.refresh = REFRESH_15_6US;
+        sys.refresh = RefreshRate::Us15_6;
     }
     fstart_log::debug!(
         "i945: tRAS={} tRP={} tRCD={} tWR={} tRFC={} refresh={}",
@@ -1107,7 +1144,7 @@ fn derive_timings(sys: &mut SysInfo, saved: &CommonTimings) -> Result<(), Servic
         sys.trcd,
         sys.twr,
         sys.trfc,
-        if sys.refresh == REFRESH_7_8US {
+        if sys.refresh == RefreshRate::Us7_8 {
             "7.8us"
         } else {
             "15.6us"
@@ -1123,14 +1160,14 @@ fn get_dram_configuration(ctx: &mut Ctx<'_>, sys: &mut SysInfo) -> Result<(), Se
     derive_timings(sys, &saved)
 }
 
-fn dram_width_nibble(kind: u8, channel1: bool) -> u16 {
+fn dram_width_nibble(kind: DimmKind, channel1: bool) -> u16 {
     // X8DS encodes as 0x1 (ch0) / 0x10 (ch1), X8DDS as 0x5 / 0x50;
     // every other population encodes as 0x0.
     match (kind, channel1) {
-        (DIMM_X8DS, false) => 0x1,
-        (DIMM_X8DS, true) => 0x10,
-        (DIMM_X8DDS, false) => 0x5,
-        (DIMM_X8DDS, true) => 0x50,
+        (DimmKind::X8Ds, false) => 0x1,
+        (DimmKind::X8Ds, true) => 0x10,
+        (DimmKind::X8Dds, false) => 0x5,
+        (DimmKind::X8Dds, true) => 0x50,
         _ => 0x0,
     }
 }
@@ -1165,11 +1202,16 @@ fn rcomp_buffer_strength_and_slew(ctx: &Ctx<'_>, sys: &SysInfo) {
         (false, false) => &GC_SINGLE_STRENGTH,
     };
     let (dual_channel, idx) = if ctx.hw_dual_channel() {
-        (true, 5 * sys.dimm[0] + sys.dimm[2])
+        (
+            true,
+            5 * sys.dimm[0].table_index() + sys.dimm[2].table_index(),
+        )
     } else {
-        (false, 5 * sys.dimm[0] + sys.dimm[1])
+        (
+            false,
+            5 * sys.dimm[0].table_index() + sys.dimm[1].table_index(),
+        )
     };
-    let idx = idx as usize;
     fstart_log::debug!("i945: RCOMP table index {}", idx);
 
     let sc = [
@@ -1196,7 +1238,7 @@ fn rcomp_buffer_strength_and_slew(ctx: &Ctx<'_>, sys: &SysInfo) {
         r::G2SRPUT,
         slew_group_lookup(dual_channel, idx * 8 + 1),
     );
-    if slew_group_lookup(dual_channel, idx * 8 + 2) != &NC && sys.package == PACKAGE_STACKED {
+    if slew_group_lookup(dual_channel, idx * 8 + 2) != &NC && sys.package == PackageKind::Stacked {
         write_slew_rates(&ctx.mch, r::G3SRPUT, &CTL3220);
     } else {
         write_slew_rates(
@@ -1367,7 +1409,7 @@ fn enable_system_memory_io(ctx: &Ctx<'_>, sys: &SysInfo) {
         core::arch::asm!("nop", "nop", options(nomem, nostack, preserves_flags));
     }
 
-    if sys.dimm[0] != DIMM_NOT_POPULATED || sys.dimm[1] != DIMM_NOT_POPULATED {
+    if sys.channel_populated(0) {
         ctx.mch.setbits32(
             r::DRTST,
             (DRTST_REG::CH0_IO0::SET + DRTST_REG::CH0_IO1::SET).value,
@@ -1375,7 +1417,7 @@ fn enable_system_memory_io(ctx: &Ctx<'_>, sys: &SysInfo) {
     } else {
         ctx.mch.setbits32(r::DRTST, DRTST_REG::CH0_EMPTY::SET.value);
     }
-    if sys.dimm[2] != DIMM_NOT_POPULATED || sys.dimm[3] != DIMM_NOT_POPULATED {
+    if sys.channel_populated(1) {
         ctx.mch.setbits32(
             r::DRTST,
             (DRTST_REG::CH1_IO0::SET + DRTST_REG::CH1_IO1::SET).value,
@@ -1384,10 +1426,10 @@ fn enable_system_memory_io(ctx: &Ctx<'_>, sys: &SysInfo) {
         ctx.mch.setbits32(r::DRTST, DRTST_REG::CH1_EMPTY::SET.value);
     }
 
-    if sys.dimm[0] != DIMM_NOT_POPULATED || sys.dimm[1] != DIMM_NOT_POPULATED {
+    if sys.channel_populated(0) {
         ctx.mch.setbits32(r::C0DRC1, DRC1_REG::IO_BUF_EN::SET.value);
     }
-    if sys.dimm[2] != DIMM_NOT_POPULATED || sys.dimm[3] != DIMM_NOT_POPULATED {
+    if sys.channel_populated(1) {
         ctx.mch
             .setbits32(r::C0DRC1 + r::C1_BASE, DRC1_REG::IO_BUF_EN::SET.value);
     }
@@ -1431,7 +1473,7 @@ fn program_row_boundaries(ctx: &Ctx<'_>, sys: &SysInfo) {
 fn set_row_attributes(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
     let (mut dra0, mut dra1) = (0u16, 0u16);
     for i in 0..4 {
-        if sys.dimm[i] == DIMM_NOT_POPULATED {
+        if !sys.dimm[i].is_populated() {
             continue;
         }
         let columnsrows = (sys.rows[i] & 0x0f) | ((sys.cols[i] & 0xf) << 4);
@@ -1462,7 +1504,7 @@ fn set_bank_architecture(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.clrbits16(r::C0BNKARC, 0xff);
     ctx.mch.clrbits16(r::C0BNKARC + r::C1_BASE, 0xff);
     for (i, banks) in sys.banks.iter().enumerate() {
-        if sys.dimm[i] == DIMM_NOT_POPULATED || *banks != 8 {
+        if !sys.dimm[i].is_populated() || *banks != 8 {
             continue;
         }
         let off = if i < 2 {
@@ -1480,7 +1522,11 @@ fn set_bank_architecture(ctx: &Ctx<'_>, sys: &SysInfo) {
 
 /// Program refresh rate (`sdram_program_refresh_rate`).
 fn program_refresh_rate(ctx: &Ctx<'_>, sys: &SysInfo) {
-    let refresh = if sys.refresh == REFRESH_7_8US { 2 } else { 1 };
+    let refresh = if sys.refresh == RefreshRate::Us7_8 {
+        2
+    } else {
+        1
+    };
     ctx.mch
         .clrsetbits32(r::C0DRC0, 7 << 8, DRC0_REG::REFRESH.val(refresh).value);
     ctx.mch.clrsetbits32(
@@ -1542,7 +1588,7 @@ fn set_timing_and_control(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceErr
             DRC0_REG::BURST8::SET.value,
         );
     }
-    if !sys.dual_channel && sys.dimm[1] != DIMM_NOT_POPULATED {
+    if !sys.dual_channel && sys.dimm[1].is_populated() {
         ctx.mch
             .setbits32(r::C0DRC0, DRC0_REG::SC1_SECOND_DIMM::SET.value);
     }
@@ -1586,12 +1632,11 @@ fn set_timing_and_control(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceErr
         temp_drt |= DRT1_REG::TRTP_667::SET.value;
     }
     let mut page = 0u32;
-    let mut page_size = 1u32;
-    for kind in sys.dimm {
-        if kind == DIMM_X16DS || kind == DIMM_X16SS {
-            page_size = 2;
-        }
-    }
+    let page_size = if sys.dimm.iter().any(|k| k.is_x16()) {
+        2u32
+    } else {
+        1u32
+    };
     if sys.memory_frequency == 533 && page_size == 2 {
         page = 1;
     }
@@ -1635,11 +1680,9 @@ fn set_channel_mode(ctx: &Ctx<'_>, sys: &mut SysInfo) {
     let mut dcc = ctx.mch.read32(r::DCC) & !7;
     if sys.interleaved {
         dcc |= 1 << 1;
-    } else if sys.dimm[0] == DIMM_NOT_POPULATED && sys.dimm[1] == DIMM_NOT_POPULATED {
+    } else if !sys.channel_populated(0) {
         dcc |= 1 << 2;
-    } else if ctx.hw_dual_channel()
-        && (sys.dimm[2] != DIMM_NOT_POPULATED || sys.dimm[3] != DIMM_NOT_POPULATED)
-    {
+    } else if ctx.hw_dual_channel() && sys.channel_populated(1) {
         dcc |= 1 << 0;
     }
     // Disable channel XORing (re-enabled for interleave after JEDEC).
@@ -1662,10 +1705,7 @@ fn set_channel_mode(ctx: &Ctx<'_>, sys: &mut SysInfo) {
 /// Program PLL (`sdram_program_pll_settings`).
 fn program_pll_settings(ctx: &mut Ctx<'_>, sys: &mut SysInfo) -> Result<(), ServiceError> {
     ctx.mch.write32(r::PLLMON, 0x8080_0000);
-    sys.fsb_frequency = fsbclk(ctx);
-    if sys.fsb_frequency == 0xffff {
-        return Err(RaminitError::UnsupportedFsb.into());
-    }
+    sys.fsb_frequency = fsbclk(ctx).ok_or(RaminitError::UnsupportedFsb)?;
     match sys.fsb_frequency {
         400 => ctx.mch.write8(r::CPCTL, 0x90),
         533 => ctx.mch.write8(r::CPCTL, 0x95),
@@ -1799,17 +1839,17 @@ fn program_clock_crossing(ctx: &Ctx<'_>) {
         (&GC_DATA_CROSSING, &GC_COMMAND_CROSSING)
     };
     let mut idx = match memclk(ctx) {
-        400 => 0,
-        533 => 2,
-        667 => 4,
+        Some(400) => 0,
+        Some(533) => 2,
+        Some(667) => 4,
         _ => return,
     };
     idx += match fsbclk(ctx) {
-        400 => 0,
-        533 => 6,
-        667 => 12,
-        800 => 18,
-        1066 => 24,
+        Some(400) => 0,
+        Some(533) => 6,
+        Some(667) => 12,
+        Some(800) => 18,
+        Some(1066) => 24,
         _ => return,
     };
     let idx = idx as usize;
@@ -1861,8 +1901,8 @@ const EA_SC_BANK: u32 = 0xa0 << 24;
 
 /// Enhanced addressing mode (`sdram_enhanced_addressing_mode`).
 fn enhanced_addressing_mode(ctx: &Ctx<'_>, sys: &SysInfo) {
-    let ch0_pop = sys.dimm[0] != DIMM_NOT_POPULATED || sys.dimm[1] != DIMM_NOT_POPULATED;
-    let ch1_pop = sys.dimm[2] != DIMM_NOT_POPULATED || sys.dimm[3] != DIMM_NOT_POPULATED;
+    let ch0_pop = sys.channel_populated(0);
+    let ch1_pop = sys.channel_populated(1);
     let ch0_dual = sys.banksize[1] != 0 || sys.banksize[3] != 0;
     let ch1_dual = sys.banksize[5] != 0 || sys.banksize[7] != 0;
 
@@ -2065,7 +2105,7 @@ fn on_die_termination(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> 
         (ODTC_REG::ODT_MODE.val(2) + ODTC_REG::ODT_EN::SET + ODTC_REG::ODT_REF::SET).value,
     );
 
-    if sys.dimm[0] == DIMM_NOT_POPULATED || sys.dimm[1] == DIMM_NOT_POPULATED {
+    if !sys.dimm[0].is_populated() || !sys.dimm[1].is_populated() {
         ctx.mch.clrbits32(r::C0ODT_LO, 7 << 28);
         ctx.mch.clrbits32(r::C0ODT_LO + r::C1_BASE, 7 << 28);
     }
@@ -2089,16 +2129,16 @@ fn enable_memory_clocks(ctx: &Ctx<'_>, sys: &SysInfo) {
     let width: u32 = if ctx.mobile { 2 } else { 3 };
     let pair = (1 << width) - 1;
     let mut clocks = [0u8; 2];
-    if sys.dimm[0] != DIMM_NOT_POPULATED {
+    if sys.dimm[0].is_populated() {
         clocks[0] |= pair as u8;
     }
-    if sys.dimm[1] != DIMM_NOT_POPULATED {
+    if sys.dimm[1].is_populated() {
         clocks[0] |= (pair << width) as u8;
     }
-    if sys.dimm[2] != DIMM_NOT_POPULATED {
+    if sys.dimm[2].is_populated() {
         clocks[1] |= pair as u8;
     }
-    if sys.dimm[3] != DIMM_NOT_POPULATED {
+    if sys.dimm[3].is_populated() {
         clocks[1] |= (pair << width) as u8;
     }
     ctx.mch.write8(r::C0DCLKDIS, clocks[0]);
@@ -2150,15 +2190,15 @@ fn jedec_enable(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
         }
         mrsaddr |= 3 << 3;
 
-        do_ram_command(&ctx.mch, RAM_COMMAND_NOP);
+        do_ram_command(&ctx.mch, DramCommand::Nop);
         ram_read32(bankaddr);
-        do_ram_command(&ctx.mch, RAM_COMMAND_PRECHARGE);
+        do_ram_command(&ctx.mch, DramCommand::Precharge);
         ram_read32(bankaddr);
-        do_ram_command(&ctx.mch, RAM_COMMAND_EMRS | RAM_EMRS_2);
+        do_ram_command(&ctx.mch, DramCommand::Emrs2);
         ram_read32(bankaddr);
-        do_ram_command(&ctx.mch, RAM_COMMAND_EMRS | RAM_EMRS_3);
+        do_ram_command(&ctx.mch, DramCommand::Emrs3);
         ram_read32(bankaddr);
-        do_ram_command(&ctx.mch, RAM_COMMAND_EMRS | RAM_EMRS_1);
+        do_ram_command(&ctx.mch, DramCommand::Emrs1);
         let mut tmpaddr = bankaddr;
         if !ctx.hw_dual_channel() {
             tmpaddr |= RTT_ODT_75_OHM;
@@ -2169,21 +2209,21 @@ fn jedec_enable(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
         }
         ram_read32(tmpaddr);
 
-        do_ram_command(&ctx.mch, RAM_COMMAND_MRS);
+        do_ram_command(&ctx.mch, DramCommand::Mrs);
         tmpaddr = bankaddr | mrsaddr;
         tmpaddr |= 1 << (if sys.interleaved { 12 } else { 11 });
         ram_read32(tmpaddr);
 
-        do_ram_command(&ctx.mch, RAM_COMMAND_PRECHARGE);
+        do_ram_command(&ctx.mch, DramCommand::Precharge);
         ram_read32(bankaddr);
-        do_ram_command(&ctx.mch, RAM_COMMAND_CBR);
+        do_ram_command(&ctx.mch, DramCommand::Cbr);
         ram_read32(bankaddr);
         ram_read32(bankaddr);
 
-        do_ram_command(&ctx.mch, RAM_COMMAND_MRS);
+        do_ram_command(&ctx.mch, DramCommand::Mrs);
         ram_read32(bankaddr | mrsaddr);
 
-        do_ram_command(&ctx.mch, RAM_COMMAND_EMRS | RAM_EMRS_1);
+        do_ram_command(&ctx.mch, DramCommand::Emrs1);
         tmpaddr = bankaddr;
         if !ctx.hw_dual_channel() {
             tmpaddr |= RTT_ODT_75_OHM | EMRS_OCD_DEFAULT;
@@ -2194,7 +2234,7 @@ fn jedec_enable(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
         }
         ram_read32(tmpaddr);
 
-        do_ram_command(&ctx.mch, RAM_COMMAND_EMRS | RAM_EMRS_1);
+        do_ram_command(&ctx.mch, DramCommand::Emrs1);
         tmpaddr = bankaddr;
         if !ctx.hw_dual_channel() {
             tmpaddr |= RTT_ODT_75_OHM;
@@ -2209,7 +2249,7 @@ fn jedec_enable(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
 }
 
 fn init_complete(ctx: &Ctx<'_>) {
-    do_ram_command(&ctx.mch, RAM_COMMAND_NORMAL);
+    do_ram_command(&ctx.mch, DramCommand::Normal);
 }
 
 fn setup_processor_side(ctx: &Ctx<'_>) {
@@ -2447,15 +2487,11 @@ fn receive_enable_autoconfig(ctx: &Ctx<'_>, channel_offset: u32, sys: &SysInfo) 
 /// Train receive enable per populated channel (`receive_enable_adjust`).
 fn receive_enable_adjust(ctx: &Ctx<'_>, sys: &SysInfo) {
     // Like coreboot, a channel 0 failure stops training.
-    if (sys.dimm[0] != DIMM_NOT_POPULATED || sys.dimm[1] != DIMM_NOT_POPULATED)
-        && receive_enable_autoconfig(ctx, 0, sys).is_err()
-    {
+    if sys.channel_populated(0) && receive_enable_autoconfig(ctx, 0, sys).is_err() {
         fstart_log::error!("i945: channel 0 receive enable training failed");
         return;
     }
-    if (sys.dimm[2] != DIMM_NOT_POPULATED || sys.dimm[3] != DIMM_NOT_POPULATED)
-        && receive_enable_autoconfig(ctx, 0x80, sys).is_err()
-    {
+    if sys.channel_populated(1) && receive_enable_autoconfig(ctx, 0x80, sys).is_err() {
         fstart_log::error!("i945: channel 1 receive enable training failed");
     }
 }
@@ -2497,7 +2533,7 @@ pub fn sdram_initialize(
         fstart_log::info!("i945: non-cold boot path, issuing reset");
         // The SSKPD marker survives a system reset; only a power cycle
         // clears it, so anything less would land here again.
-        full_reset();
+        fstart_arch::x86::boot::full_reset();
     }
 
     fstart_log::info!("i945: setting up RAM controller");
