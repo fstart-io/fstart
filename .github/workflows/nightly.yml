@@ -22,6 +22,7 @@ jobs:
     outputs:
       revision: ${{ steps.pending.outputs.revision }}
       shards: ${{ steps.shards.outputs.shards }}
+      qemu-shards: ${{ steps.shards.outputs.qemu-shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +47,9 @@ jobs:
         working-directory: target-rev
         run: |
           shards=$(cargo fbuild shards)
+          qemu_shards=$(jq -c '{include: [.include[] | select(.packages != "")]}' <<< "$shards")
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "qemu-shards=$qemu_shards" >> "$GITHUB_OUTPUT"
 
   bundle:
     name: bundle (${{ matrix.shard }})
@@ -156,6 +159,112 @@ jobs:
           compression-level: 0 # Each bundle is already ZIP/DEFLATE compressed.
           retention-days: 2
           if-no-files-found: error
+
+  # What the QEMU boot tests boot besides fstart, built by Nix from inputs
+  # pinned by flake.lock and ci/boot-assets. Advisory like femu: stage and
+  # publish do not depend on these jobs.
+  boot-assets:
+    needs: pending
+    if: >-
+      needs.pending.result == 'success' &&
+      needs.pending.outputs.revision != '' &&
+      needs.pending.outputs.qemu-shards != '{"include":[]}' &&
+      needs.pending.outputs.qemu-shards != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.pending.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: boot-assets
+          key: boot-assets-${{ hashFiles('flake.nix', 'flake.lock', 'ci/boot-assets/**') }}
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Build boot assets
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          nix build -L .#boot-assets
+          cp -rL result boot-assets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boot-assets
+          path: boot-assets
+          if-no-files-found: error
+          retention-days: 1
+
+  # Advisory: boot the QEMU shards from the nightly revision once a day.
+  # Every job names its runner image because Ubuntu 26.04 ships
+  # qemu-system-riscv64 in qemu-system-riscv (24.04 used qemu-system-misc).
+  qemu:
+    name: qemu (${{ matrix.shard }})
+    needs: [pending, boot-assets]
+    if: >-
+      !cancelled() &&
+      needs.pending.result == 'success' &&
+      needs.pending.outputs.revision != '' &&
+      needs.boot-assets.result == 'success' &&
+      needs.pending.outputs.qemu-shards != '{"include":[]}' &&
+      needs.pending.outputs.qemu-shards != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # Match ci.yml's SMBIOS date and warning policy so sccache hits the
+      # firmware entries master CI saved and the same images are booted.
+      SOURCE_DATE_EPOCH: "1735689600"
+      CARGO_UNSTABLE_WARNINGS: true
+      CARGO_BUILD_WARNINGS: deny
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.pending.outputs.qemu-shards || '{"include":[]}') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.pending.outputs.revision }}
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          llvm-tools: "true"
+          packages: acpica-tools ${{ matrix.packages }}
+          compiler-cache: firmware-${{ matrix.shard }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: boot-assets
+          path: boot-assets
+      - name: Boot tests
+        env:
+          BOARDS: ${{ matrix.boards }}
+        run: |
+          # The board list is space separated.
+          # shellcheck disable=SC2086
+          cargo fbuild boot-test --assets boot-assets $BOARDS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: boot-logs
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: boot-test-logs-${{ matrix.shard }}
+          path: |
+            target/boot-tests/*.log
+            target/boot-tests/*.tpm
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Link boot test logs
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.boot-logs.outputs.artifact-url != '' }}
+        env:
+          ARTIFACT_URL: ${{ steps.boot-logs.outputs.artifact-url }}
+        run: |
+          printf '[Boot test logs](%s)\n' "$ARTIFACT_URL" \
+            >> "$GITHUB_STEP_SUMMARY"
 
   # Advisory: run alongside staging. Never run firmware or the bundled host
   # tools in a job that can publish releases or deploy Pages.
@@ -299,12 +408,14 @@ jobs:
           cargo run --locked --release -p fstart-release -- promote "$@"
 
   report-failure:
-    needs: [pending, bundle, distribution, stage, pages, publish]
+    needs: [pending, bundle, distribution, boot-assets, qemu, stage, pages, publish]
     if: >-
       always() && (
         needs.pending.result == 'failure' ||
         needs.bundle.result == 'failure' ||
         needs.distribution.result == 'failure' ||
+        needs.boot-assets.result == 'failure' ||
+        needs.qemu.result == 'failure' ||
         needs.stage.result == 'failure' ||
         needs.pages.result == 'failure' ||
         needs.publish.result == 'failure'
@@ -325,6 +436,8 @@ jobs:
           PENDING_RESULT: ${{ needs.pending.result }}
           BUNDLE_RESULT: ${{ needs.bundle.result }}
           DISTRIBUTION_RESULT: ${{ needs.distribution.result }}
+          BOOT_ASSETS_RESULT: ${{ needs.boot-assets.result }}
+          QEMU_RESULT: ${{ needs.qemu.result }}
           STAGE_RESULT: ${{ needs.stage.result }}
           PAGES_RESULT: ${{ needs.pages.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
@@ -336,6 +449,8 @@ jobs:
           [ "$PENDING_RESULT" = failure ] && args+=(--failed-job pending)
           [ "$BUNDLE_RESULT" = failure ] && args+=(--failed-job bundle)
           [ "$DISTRIBUTION_RESULT" = failure ] && args+=(--failed-job distribution)
+          [ "$BOOT_ASSETS_RESULT" = failure ] && args+=(--failed-job boot-assets)
+          [ "$QEMU_RESULT" = failure ] && args+=(--failed-job qemu)
           [ "$STAGE_RESULT" = failure ] && args+=(--failed-job stage)
           [ "$PAGES_RESULT" = failure ] && args+=(--failed-job pages)
           [ "$PUBLISH_RESULT" = failure ] && args+=(--failed-job publish)

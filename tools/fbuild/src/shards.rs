@@ -3,9 +3,9 @@
 //! Hosted runners are scarce and every job pays for its own toolchain, host
 //! tools and empty Cargo target directory, so boards are built several to a
 //! job: grouped by architecture, where they share core/alloc and most
-//! dependencies, and split into shards of at most [`MAX_BUILDS`] builds. A
-//! shard also boots its own boards in QEMU, reusing the target directory that
-//! just built them.
+//! dependencies, and split into shards of at most [`MAX_BUILDS`] builds.
+//! Nightly CI boots the subset of shards that declare QEMU packages in
+//! separate `qemu` jobs.
 //!
 //! `fbuild shards` prints the job matrix `{"include": [{"shard", "boards",
 //! "packages"}, ...]}`. `boards` is space separated board ids, `packages` the
@@ -26,8 +26,8 @@ use std::collections::BTreeMap;
 /// warm-up across multiple runners.
 pub const MAX_BUILDS: usize = 24;
 
-/// Platform crates whose boards declare QEMU boot tests. Shards with none of
-/// these skip installing QEMU/swtpm and downloading the `boot-assets` artifact.
+/// Platform crates whose boards declare QEMU boot tests. Their shards get
+/// QEMU/swtpm packages and run in the nightly `qemu` matrix.
 fn has_qemu_boot_tests(dependency: &str) -> bool {
     matches!(dependency, "fstart-platform-qemu" | "fstart-platform-sunxi")
 }

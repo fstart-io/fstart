@@ -30,8 +30,8 @@ cargo fbuild qemu --board qemu-aarch64 --payload halt
 # Build without running
 cargo fbuild build --board qemu-riscv64 --payload halt
 
-# Boot the tests a board's plan declares, as CI does, with the guests and
-# firmware Nix builds for them
+# Boot the tests a board's plan declares, as nightly CI does, with the guests
+# and firmware Nix builds for them
 nix build .#boot-assets
 cargo fbuild boot-test --assets result qemu-q35
 
@@ -45,9 +45,10 @@ cargo fbuild assemble --board qemu-riscv64 --payload halt --signing-key signing.
 library tests separately. `cargo fbuild boot-test BOARD...` summarizes each
 plan's QEMU scenarios, including skips and their reasons. Use `--list` to see
 scenario names, `--test NAME` to select scenarios, and `--logs DIR` to change the
-log directory from `target/boot-tests/`. CI includes these reports in each
-firmware job summary and links the boot log artifact when available. None of
-these results verify physical hardware.
+log directory from `target/boot-tests/`. CI includes build-board reports in
+each firmware job summary; nightly CI includes QEMU boot reports in each `qemu`
+job summary and links the boot log artifact when available. None of these
+results verify physical hardware.
 
 `cargo fbuild check-acpi [BOARD...]` validates ACPI tables on the host without
 booting hardware (requires `iasl` and `acpiexec` from ACPICA). With no board
