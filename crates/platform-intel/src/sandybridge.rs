@@ -33,6 +33,14 @@ pub struct SandybridgeBd82x6xConfig {
     pci_subsystem_ids: &'static [crate::facts::PciSubsystemId],
 }
 
+/// Panther Point xHCI port-routing masks (coreboot `xhci_switchable_ports` /
+/// `superspeed_capable_ports`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XhciPorts {
+    pub switchable: u32,
+    pub superspeed_capable: u32,
+}
+
 impl SandybridgeBd82x6xConfig {
     #[must_use]
     pub const fn new() -> Self {
@@ -317,6 +325,16 @@ impl SandybridgeBd82x6xConfig {
             panic!("the PCH has GPIOs 0..75");
         }
         self.southbridge.dram_reset_gate_gpio = Some(gpio);
+        self
+    }
+
+    /// coreboot `xhci_switchable_ports` / `superspeed_capable_ports` (Panther
+    /// Point xHCI USB3 routing). Call `.disable([PchFunction::Xhci])` on
+    /// Cougar Point boards that lack xHCI.
+    #[must_use]
+    pub const fn xhci_ports(mut self, ports: XhciPorts) -> Self {
+        self.southbridge.xhci_switchable_ports = ports.switchable;
+        self.southbridge.superspeed_capable_ports = ports.superspeed_capable;
         self
     }
 
