@@ -71,6 +71,11 @@ register_bitfields![u64,
         P0_TIME_LOW OFFSET(18) NUMBITS(6) [],
         AVERAGING_WINDOW OFFSET(24) NUMBITS(8) []
     ],
+    /// `MSR_DRAM_POWER_LIMIT` (0x618), of the package.
+    MemoryPowerLimit [
+        ENABLE OFFSET(15) NUMBITS(1) [],
+        LOCK OFFSET(31) NUMBITS(1) []
+    ],
     /// Bit 31 of the package's registers that only have a lock here.
     Locked [ LOCK OFFSET(31) NUMBITS(1) [] ]
 ];
@@ -79,6 +84,7 @@ const POWER_MANAGEMENT: Msr<PowerManagement::Register> = Msr::new(0x1aa);
 const POWER_CONTROL: Msr<PowerControl::Register> = Msr::new(0x1fc);
 const POWER_LIMIT: Msr<PowerLimit::Register> = Msr::new(0x610);
 const BIAS_CONFIG: Msr<BiasConfig::Register> = Msr::new(0xa01);
+const MEMORY_POWER_LIMIT: Msr<MemoryPowerLimit::Register> = Msr::new(0x618);
 /// `MSR_VR_CURRENT_CONFIG`, `MSR_CONFIG_TDP_CONTROL` and
 /// `MSR_TURBO_ACTIVATION_RATIO`.
 const LOCKED: [Msr<Locked::Register>; 3] = [Msr::new(0x601), Msr::new(0x64b), Msr::new(0x64c)];
@@ -145,6 +151,12 @@ fn initialize_package(cpu: &impl MsrAccess) {
                 + PowerLimit::SHORT_WINDOW.val(1)
                 + PowerLimit::SHORT_WINDOW_FRACTION.val(0),
         );
+    }
+    // Nobody tells the package what the modules draw at a given load, so it
+    // could not keep to a limit.
+    let memory = cpu.reg(MEMORY_POWER_LIMIT);
+    if !memory.is_set(MemoryPowerLimit::LOCK) {
+        memory.modify(MemoryPowerLimit::ENABLE::CLEAR + MemoryPowerLimit::LOCK::SET);
     }
     for register in LOCKED {
         let register = cpu.reg(register);

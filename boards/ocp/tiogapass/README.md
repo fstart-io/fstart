@@ -3,10 +3,10 @@
 Experimental: two Skylake-SP sockets with a C621 PCH and an AST2500 BMC, on
 Intel's FSP. It boots Linux from flash, and that Linux boots others with kexec.
 
-Memory is not patrol-scrubbed. The slot behind the second socket is untested,
-and its root port stays hidden while it is empty: the FSP takes no lane layout
-for that socket. Riser IOU1 is fixed to x8x8 (GPIO straps are not read yet). Of
-the payloads, only Linux has been booted.
+The slot behind the second socket is untested, and its root port stays hidden
+while it is empty: the FSP takes no lane layout for that socket. Riser IOU1 is
+fixed to x8x8 (GPIO straps are not read yet). Of the payloads, only Linux has
+been booted.
 
 ```sh
 cargo fbuild assemble --board ocp-tiogapass --blobs DIR

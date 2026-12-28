@@ -3,6 +3,7 @@
 
 mod hob;
 pub mod iio;
+mod imc;
 mod pcu;
 mod uds;
 #[rustfmt::skip]
@@ -139,7 +140,9 @@ impl Generation for Skylake {
         upd.hyper_threading_disable = !config.hyper_threading;
         // SAFETY: the caller's contract; the build is the one the layout belongs
         // to, checked above, and the tables are statics.
-        Ok(unsafe { api::memory_init(fsp_m, &mut bytes) }?)
+        let hobs = unsafe { api::memory_init(fsp_m, &mut bytes) }?;
+        imc::start(&hobs)?;
+        Ok(hobs)
     }
 
     fn memory_map(data: &'static [u8]) -> Option<SystemMemory> {
@@ -170,6 +173,8 @@ impl Generation for Skylake {
     }
 
     fn complete(stacks: &[IioStack], power: ThermalDesignPower) -> Result<(), Error> {
-        pcu::complete(stacks, power)
+        pcu::complete(stacks, power)?;
+        imc::check_sensors(stacks);
+        Ok(())
     }
 }
