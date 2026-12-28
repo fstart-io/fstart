@@ -74,6 +74,10 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     exclusive(|state| state.as_mut().map(f)).flatten()
 }
 
+/// The event that caps PCR 0-7 after a failure, where a boot that went well
+/// has a separator of zeros (PFP §3.3.2.2).
+const ERROR_SEPARATOR: [u8; 4] = 1u32.to_le_bytes();
+
 /// Why measured boot is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
@@ -206,7 +210,7 @@ fn hide_tpm20(tpm: &mut dyn Transport) -> bool {
     let mut ok = tpm20::hierarchy_control(tpm, PLATFORM, ENDORSEMENT, false).is_ok()
         & tpm20::hierarchy_control(tpm, PLATFORM, OWNER, false).is_ok();
     for pcr in 0..8 {
-        ok &= tpm20::pcr_event(tpm, pcr, &0u32.to_le_bytes()).is_ok();
+        ok &= tpm20::pcr_event(tpm, pcr, &ERROR_SEPARATOR).is_ok();
     }
     let mut auth = [0u8; 32];
     ok &= tpm20::get_random(tpm, &mut auth)
@@ -392,13 +396,13 @@ impl State {
     fn fail(&mut self, _error: TpmError) {
         let mut chain = Chain::Capped;
         for pcr in 0..8 {
-            let digests = self.digests(&1u32.to_le_bytes(), pcr);
+            let digests = self.digests(&ERROR_SEPARATOR, pcr);
             if self.extend(pcr, &digests).is_err() {
                 chain = Chain::Uncapped;
             }
             let _ = self
                 .log
-                .append(pcr, EV_SEPARATOR, &digests, &1u32.to_le_bytes());
+                .append(pcr, EV_SEPARATOR, &digests, &ERROR_SEPARATOR);
         }
         if chain == Chain::Uncapped {
             fstart_log::error!("tcg: PCR 0-7 could not be capped");
@@ -551,9 +555,10 @@ pub fn separators() {
 /// Lock the TPM against code that is not platform firmware: TPM 2.0 gets a
 /// random platform authorization or, failing that, a disabled platform
 /// hierarchy (PFP §11); TPM 1.2 has physical presence deasserted and
-/// locked. Succeeds once locked; nothing to lock without measured boot.
+/// locked. Succeeds once locked; nothing to lock without measured boot. A
+/// state in use is not that: the TPM may be open, so it is an error.
 pub fn lock() -> Result<(), TpmError> {
-    with(|state| state.lock()).unwrap_or(Ok(()))
+    exclusive(|state| state.as_mut().map_or(Ok(()), State::lock)).unwrap_or(Err(TpmError::Locality))
 }
 
 /// The event log as handed to the payload and the OS.
@@ -612,15 +617,19 @@ pub enum HandoffError {
 /// Whether the payload may run: no failure left PCR 0-7 uncapped. For
 /// measurements after [`handoff`] (the direct Linux launcher).
 pub fn check() -> Result<(), HandoffError> {
-    // The payload's own TPM accesses claim the locality again.
-    let chain = with(|state| {
+    exclusive(|state| {
+        let Some(state) = state else {
+            return Ok(());
+        };
+        // The payload's own TPM accesses claim the locality again.
         state.tpm.release();
-        state.chain
-    });
-    if chain == Some(Chain::Uncapped) {
-        return Err(HandoffError::Cap);
-    }
-    Ok(())
+        match state.chain {
+            Chain::Uncapped => Err(HandoffError::Cap),
+            _ => Ok(()),
+        }
+    })
+    // In use: nothing says the PCRs are capped.
+    .unwrap_or(Err(HandoffError::Cap))
 }
 
 /// Prepare the TPM for the payload. On error the platform must not run
@@ -863,6 +872,10 @@ mod tests {
         assert_eq!(handoff(Handoff::Locked), Err(HandoffError::Lock));
         assert_eq!(handoff(Handoff::Final), Err(HandoffError::Lock));
         take_for_payload();
+
+        // A state in use may hide an open TPM: neither call may pass.
+        assert!(exclusive(|_| lock()).unwrap().is_err());
+        assert_eq!(exclusive(|_| check()), Some(Err(HandoffError::Cap)));
 
         // Log exhaustion happens after the extend. Cap all PCRs even
         // though the log cannot fit their separators; do not hand a
