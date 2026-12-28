@@ -11,7 +11,10 @@
 use crate::generic::spd::{ChipWidth, DimmInfo};
 use fstart_core::services::{ServiceError, SmBus};
 
+use super::fields::{CLKCFG_REG, DCC_REG, DRC0_REG, DRC1_REG, DRC2_REG, PMSTS_REG, RCOMP_CTRL_REG};
 use super::{MchBar, hostbridge, mchbar};
+use crate::gmch::poll;
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 const TCK_266MHZ_256NS: u32 = 960; // 3.75 ns
 const TCK_333MHZ_256NS: u32 = 768; // 3.00 ns
@@ -77,21 +80,6 @@ const EPD_99: u32 = 0x0a99;
 const EPD_9C: u32 = 0x0a9c;
 const EPD_A0: u32 = 0x0aa0;
 
-const DCC_INTERLEAVED: u32 = 1 << 1;
-const DCC_NO_CHANXOR: u32 = 1 << 10;
-const DCC_CMD_MASK: u32 = 7 << 16;
-const DCC_CMD_NOP: u32 = 1 << 16;
-const DCC_CMD_ABP: u32 = 2 << 16;
-const DCC_SET_MREG: u32 = 3 << 16;
-const DCC_SET_EREG: u32 = 4 << 16;
-const DCC_SET_EREG_MASK: u32 = DCC_CMD_MASK | (3 << 21);
-const DCC_CMD_CBR: u32 = 6 << 16;
-const CLKCFG_MEMCLK_MASK: u32 = 7 << 4;
-const CLKCFG_UPDATE: u32 = 1 << 12;
-/// SLFRCS "channels in self-refresh" (R/WC, reset by PWROK): describes warm
-/// resets only, since PWROK drops in S3. Writing 1 clears it.
-const PMSTS_SELFREFRESH: u32 = 1 << 0;
-const PMSTS_WARM_RESET: u32 = 1 << 1;
 const TRAIN_ENABLE_BIT: u32 = 1 << 31;
 const LPC_DEV: u8 = 0x1f;
 const LPC_FUNC: u8 = 0;
@@ -101,8 +89,6 @@ const GEN_PMCON_2_DRAM_INIT: u8 = 1 << 7;
 const GEN_PMCON_2_STATUS_CLR: u8 = 0xe6;
 const GEN_PMCON_3_RTC_PWR_STS: u8 = 1 << 1;
 const GEN_PMCON_3_SLP_S3_STRETCH: u8 = 1 << 3;
-const CX_DRC0_RMS_MASK: u32 = 7 << 8;
-const CX_DRC0_RMS_78_US: u32 = 2 << 8;
 
 /// GM965 FSB clock strap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -516,12 +502,13 @@ fn populated_dimms(info: &RaminitInfo) -> impl Iterator<Item = &DimmSlot> {
     info.dimms.iter().filter(|d| d.present)
 }
 
-fn read_fsb_clock(mch: &MchBar) -> FsbClock {
-    match (mch.read32(mchbar::CLKCFG) & 0x7) as u8 {
-        1 => FsbClock::Fsb533,
-        2 => FsbClock::Fsb800,
-        3 => FsbClock::Fsb667,
-        _ => FsbClock::Fsb800,
+impl FsbClock {
+    pub(super) fn from_mch(mch: &MchBar) -> Self {
+        match mch.reg(MchBar::CLKCFG).read_as_enum(CLKCFG_REG::FSB) {
+            Some(CLKCFG_REG::FSB::Value::Fsb533) => Self::Fsb533,
+            Some(CLKCFG_REG::FSB::Value::Fsb667) => Self::Fsb667,
+            Some(CLKCFG_REG::FSB::Value::Fsb800) | None => Self::Fsb800,
+        }
     }
 }
 
@@ -670,29 +657,10 @@ fn lpc() -> fstart_pci::ecam::EcamDevice {
     fstart_pci::ecam::EcamDevice::new(0, LPC_DEV, LPC_FUNC)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn full_reset() -> ! {
-    // SAFETY: I/O port 0xcf9 is the standard Intel reset control register.
-    unsafe {
-        fstart_core::pio::outb(0xcf9, 0x06);
-        fstart_core::pio::outb(0xcf9, 0x0e);
-    }
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn full_reset() -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
 fn reset_on_stale_rcomp(mch: &MchBar) {
     if stepping() == 0x00 && (mch.read32(mchbar::RCOMP_CTRL) & 2) != 0 {
         fstart_log::error!("gm965 raminit: stale A0 RCOMP state, issuing reset");
-        full_reset();
+        fstart_arch::x86::boot::system_reset(true);
     }
 }
 
@@ -709,13 +677,14 @@ fn init_pmcon() {
 }
 
 fn check_bad_warmboot(mch: &MchBar) {
-    if (mch.read32(mchbar::PMSTS) & 3) == PMSTS_WARM_RESET {
+    let status = mch.reg(MchBar::PMSTS).extract();
+    if status.is_set(PMSTS_REG::WARM_RESET) && !status.is_set(PMSTS_REG::SELF_REFRESH) {
         fstart_log::error!("gm965 raminit: bad warm boot state, issuing reset");
         let lpc = lpc();
         lpc.or8(GEN_PMCON_3, GEN_PMCON_3_SLP_S3_STRETCH);
         lpc.and8(GEN_PMCON_2, !GEN_PMCON_2_DRAM_INIT);
-        mch.setbits32(mchbar::PMSTS, PMSTS_WARM_RESET);
-        full_reset();
+        mch.reg(MchBar::PMSTS).modify(PMSTS_REG::WARM_RESET::SET);
+        fstart_arch::x86::boot::full_reset();
     }
 }
 
@@ -724,7 +693,9 @@ fn clear_dram_init_in_progress() {
 }
 
 fn check_warm_boot(mch: &MchBar) -> Result<bool, ServiceError> {
-    if mch.read16(mchbar::SSKPD) == 0xcafe || (mch.read32(mchbar::PMSTS) & PMSTS_SELFREFRESH) != 0 {
+    if mch.reg(MchBar::SSKPD).get() == 0xcafe
+        || mch.reg(MchBar::PMSTS).is_set(PMSTS_REG::SELF_REFRESH)
+    {
         // Same condition as coreboot's romstage soft-reset check: the
         // scratchpad survives warm resets while power stays on, and training
         // on top of self-refresh state is unsafe. Without MRC-cache plumbing
@@ -743,35 +714,28 @@ fn check_warm_boot(mch: &MchBar) -> Result<bool, ServiceError> {
 /// off instead of rebooting. Never returns.
 pub(super) fn early_reset(mch: &MchBar) -> ! {
     prepare_resume_reset(mch);
-    full_reset();
+    fstart_arch::x86::boot::full_reset();
 }
 
 /// Leave retained DRAM in a state where the southbridge can reset safely.
 pub(super) fn prepare_resume_reset(mch: &MchBar) {
-    const CX_DRC0_RANKEN_MASK: u32 = 0xf << 24;
-    const CX_DRC1_NOTPOP_MASK: u32 = 0xf << 16;
-    const CX_DRC2_NOTPOP_MASK: u32 = 0xf << 24;
     const RANKS_PER_CHANNEL: usize = 4;
     const RESET_BOUNDARY_MB: u32 = 128;
 
     // Reset DRAM power-up settings in CLKCFG (not affected by system reset,
     // but they may disrupt the next raminit).
-    mch.clrsetbits32(mchbar::CLKCFG, 3 << 21, 1 << 3);
+    mch.reg(MchBar::CLKCFG)
+        .modify(CLKCFG_REG::POWER_UP.val(0) + CLKCFG_REG::UPDATE_RESET::SET);
 
     for ch in 0..2usize {
         // Configure one populated rank (rank 0 of channel 0 only).
-        let ranken = if ch == 0 { 1 << 24 } else { 0 };
-        mch.clrsetbits32(mchbar::cx_drc0(ch), CX_DRC0_RANKEN_MASK, ranken);
-        let drc1 = mch.read32(mchbar::cx_drc1(ch));
-        mch.write32(
-            mchbar::cx_drc1(ch),
-            (drc1 | CX_DRC1_NOTPOP_MASK) & !(if ch == 0 { 1 << 16 } else { 0 }),
-        );
-        let drc2 = mch.read32(mchbar::cx_drc2(ch));
-        mch.write32(
-            mchbar::cx_drc2(ch),
-            (drc2 | CX_DRC2_NOTPOP_MASK) & !(if ch == 0 { 1 << 24 } else { 0 }),
-        );
+        let is_ch0 = ch == 0;
+        mch.reg(MchBar::drc0(ch))
+            .modify(DRC0_REG::RANKEN.val(u32::from(is_ch0)));
+        mch.reg(MchBar::drc1(ch))
+            .modify(DRC1_REG::NOT_POPULATED.val(if is_ch0 { 14 } else { 15 }));
+        mch.reg(MchBar::drc2(ch))
+            .modify(DRC2_REG::NOT_POPULATED.val(if is_ch0 { 14 } else { 15 }));
         // Program rank boundaries to one 128 MiB rank.
         for r in (0..RANKS_PER_CHANNEL).step_by(2) {
             let bound = |rank: usize| -> u32 {
@@ -783,13 +747,13 @@ pub(super) fn prepare_resume_reset(mch: &MchBar) {
     }
 
     // Set DCC mode to no operation and do the magic 0xf0 toggle.
-    mch.clrsetbits32(mchbar::DCC, DCC_CMD_MASK, DCC_CMD_NOP);
+    mch.reg(MchBar::DCC).modify(DCC_REG::COMMAND::Nop);
     let hb = fstart_pci::ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC);
-    hb.write8(0xf0, hb.read8(0xf0) & !(1 << 2));
-    hb.write8(0xf0, hb.read8(0xf0) | (1 << 2));
+    hb.and8(0xf0, !(1 << 2));
+    hb.or8(0xf0, 1 << 2);
 
     // Normally we would set this after successful raminit.
-    mch.setbits32(mchbar::DCC, 1 << 19);
+    mch.reg(MchBar::DCC).modify(DCC_REG::INIT_COMPLETE::SET);
 }
 
 fn channel_populated(info: &RaminitInfo, ch: usize) -> bool {
@@ -800,14 +764,6 @@ fn channel_populated(info: &RaminitInfo, ch: usize) -> bool {
 fn channel_dual_rank(info: &RaminitInfo, ch: usize) -> bool {
     let first = ch * 2;
     info.dimms[first].dual_rank || info.dimms[first + 1].dual_rank
-}
-
-fn set_pci8(dev: &fstart_pci::ecam::EcamDevice, reg: u16, clear: u8, set: u8) {
-    dev.write8(reg, (dev.read8(reg) & !clear) | set);
-}
-
-fn dcc_set_eregx(x: u32) -> u32 {
-    (DCC_SET_EREG | ((x - 1) << 21)) & DCC_SET_EREG_MASK
 }
 
 fn mem_index(clock: MemClock) -> usize {
@@ -837,12 +793,13 @@ fn me_pll_handshake(d3bar: usize) {
 }
 
 fn program_clkcfg_lock(info: &RaminitInfo, mch: &MchBar, warm: bool) {
-    let want = ((info.timings.mem_clock as u32) + 2) << 4;
-    let clkcfg_orig = mch.read32(mchbar::CLKCFG);
-    let mut clkcfg = clkcfg_orig & !(1 << 17);
-    if stepping() == 0 && (clkcfg_orig & 0x300) != 0x300 {
+    let want_code = (info.timings.mem_clock as u32) + 2;
+    let clkcfg_reg = mch.reg(MchBar::CLKCFG);
+    let clkcfg_orig = clkcfg_reg.extract();
+    let mut clkcfg = clkcfg_orig.get() & !(1 << 17);
+    if stepping() == 0 && (clkcfg_orig.get() & 0x300) != 0x300 {
         clkcfg |= 0x300;
-    } else if warm && (clkcfg_orig & CLKCFG_MEMCLK_MASK) == want {
+    } else if warm && clkcfg_orig.read(CLKCFG_REG::MEMCLK) == want_code {
         return;
     }
 
@@ -856,14 +813,16 @@ fn program_clkcfg_lock(info: &RaminitInfo, mch: &MchBar, warm: bool) {
         );
     }
 
-    clkcfg = (clkcfg & !(CLKCFG_UPDATE | CLKCFG_MEMCLK_MASK)) | want;
-    mch.write32(mchbar::CLKCFG, clkcfg);
+    let mask = (CLKCFG_REG::MEMCLK.mask << CLKCFG_REG::MEMCLK.shift)
+        | CLKCFG_REG::MEMCLK_UPDATE::SET.value;
+    clkcfg = (clkcfg & !mask) | CLKCFG_REG::MEMCLK.val(want_code).value;
+    clkcfg_reg.set(clkcfg);
     if me_active {
         me_pll_handshake(D3F0_BAR as usize);
     }
-    mch.clrsetbits32(mchbar::CLKCFG, CLKCFG_MEMCLK_MASK | CLKCFG_UPDATE, want);
-    mch.clrsetbits32(mchbar::CLKCFG, CLKCFG_MEMCLK_MASK, want | CLKCFG_UPDATE);
-    mch.clrbits32(mchbar::CLKCFG, CLKCFG_UPDATE);
+    clkcfg_reg.modify(CLKCFG_REG::MEMCLK.val(want_code) + CLKCFG_REG::MEMCLK_UPDATE::CLEAR);
+    clkcfg_reg.modify(CLKCFG_REG::MEMCLK.val(want_code) + CLKCFG_REG::MEMCLK_UPDATE::SET);
+    clkcfg_reg.modify(CLKCFG_REG::MEMCLK_UPDATE::CLEAR);
     if me_active {
         me_pll_handshake(D3F0_BAR as usize);
     }
@@ -895,12 +854,11 @@ fn program_gcfgc(info: &RaminitInfo, mch: &MchBar) {
 
     let igd = fstart_pci::ecam::EcamDevice::new(0, hostbridge::IGD_DEV, hostbridge::IGD_FUNC);
     if igd.is_present() {
-        // Vendor/coreboot use keep-masks 0xd0/0xe0; set_pci8 takes
-        // clear-masks. Pulse bit 5 to latch render before selecting cdclk.
-        set_pci8(&igd, hostbridge::GCFGC, 0x2f, render);
+        // Vendor/coreboot use keep-masks 0xd0/0xe0. Pulse bit 5 to latch render before selecting cdclk.
+        igd.and8_or8(hostbridge::GCFGC, !0x2f, render);
         igd.or8(hostbridge::GCFGC, 0x20);
-        set_pci8(&igd, hostbridge::GCFGC, 0x20, 0);
-        set_pci8(&igd, hostbridge::GCFGC + 1, 0x1f, 2);
+        igd.and8(hostbridge::GCFGC, !0x20);
+        igd.and8_or8(hostbridge::GCFGC + 1, !0x1f, 2);
     }
 }
 
@@ -992,7 +950,7 @@ fn program_map(info: &mut RaminitInfo, mch: &MchBar, pre_jedec: bool, ggc: u16) 
         hb.write16(hostbridge::TOM, ((total >> 7) & 0x1ff) as u16);
         hb.write16(hostbridge::TOLUD, (total.min(3072) << 4) as u16);
         hb.write16(hostbridge::TOUUD, total as u16);
-        mch.setbits32(mchbar::DCC, DCC_NO_CHANXOR);
+        mch.reg(MchBar::DCC).modify(DCC_REG::NO_CHANXOR::SET);
         return;
     }
 
@@ -1014,7 +972,7 @@ fn program_map(info: &mut RaminitInfo, mch: &MchBar, pre_jedec: bool, ggc: u16) 
     hb.write16(hostbridge::TOLUD, (info.tolud_mb << 4) as u16);
     hb.write16(hostbridge::TOUUD, touud_mb as u16);
     hb.write16(hostbridge::GGC, ggc);
-    set_pci8(&hb, hostbridge::ESMRAMC, 0x07, (1 << 1) | 1);
+    hb.and8_or8(hostbridge::ESMRAMC, !0x07, (1 << 1) | 1);
 }
 
 fn program_timings(info: &RaminitInfo, mch: &MchBar) {
@@ -1079,9 +1037,8 @@ fn program_dram_control(info: &RaminitInfo, mch: &MchBar) {
     for ch in 0..2 {
         let slot = ch * 2;
         let dimm = info.dimms[slot];
-        let reg =
-            (mch.read32(mchbar::cx_drc0(ch)) & !CX_DRC0_RMS_MASK) | CX_DRC0_RMS_78_US | (1 << 3);
-        mch.write32(mchbar::cx_drc0(ch), reg);
+        mch.reg(MchBar::drc0(ch))
+            .modify(DRC0_REG::REFRESH.val(2) + DRC0_REG::BURST_LEN::SET);
         let mut drc1 = mch.read32(mchbar::cx_drc1(ch));
         if !dimm.present {
             drc1 |= (1 << 16) | (1 << 17);
@@ -1306,8 +1263,13 @@ fn rank_addr(mch: &MchBar, ch: usize, rank: usize) -> usize {
     (((reg >> shift) & 0x1fc) << 25) as usize
 }
 
-fn jedec_command(mch: &MchBar, addr: usize, cmd: u32, val: u32) {
-    mch.clrsetbits32(mchbar::DCC, DCC_SET_EREG_MASK, cmd);
+fn jedec_command(
+    mch: &MchBar,
+    addr: usize,
+    cmd: tock_registers::fields::FieldValue<u32, DCC_REG::Register>,
+    val: u32,
+) {
+    mch.reg(MchBar::DCC).modify(DCC_REG::EREG.val(0) + cmd);
     // SAFETY: after pre-JEDEC map programming, `addr | val` is a DRAM command
     // address used by the memory controller to latch the selected command.
     unsafe { fstart_core::mmio::read32((addr | val as usize) as *const u32) };
@@ -1322,6 +1284,7 @@ fn ddr2_mode_registers(t: Timings) -> (u32, u32, u32, u32) {
 
 fn jedec_init_ddr2(info: &RaminitInfo, mch: &MchBar) {
     let (mrs_reset, mrs_normal, emrs1_odt, emrs1_ocd) = ddr2_mode_registers(info.timings);
+    let dcc = mch.reg(MchBar::DCC);
     for ch in 0..2 {
         if !channel_populated(info, ch) {
             continue;
@@ -1329,42 +1292,43 @@ fn jedec_init_ddr2(info: &RaminitInfo, mch: &MchBar) {
         let ranks = if channel_dual_rank(info, ch) { 2 } else { 1 };
         for r in 0..ranks {
             let addr = rank_addr(mch, ch, r);
-            mch.clrsetbits32(mchbar::DCC, DCC_CMD_MASK, DCC_CMD_NOP);
-            mch.setbits32(mchbar::DCC, 0x8000);
-            jedec_command(mch, addr, DCC_CMD_ABP, 0);
-            jedec_command(mch, addr, dcc_set_eregx(2), 0);
-            jedec_command(mch, addr, dcc_set_eregx(3), 0);
-            jedec_command(mch, addr, DCC_SET_EREG, emrs1_odt);
-            jedec_command(mch, addr, DCC_SET_MREG, mrs_reset);
-            jedec_command(mch, addr, DCC_CMD_ABP, 0);
-            jedec_command(mch, addr, DCC_CMD_CBR, 0);
+            dcc.modify(DCC_REG::COMMAND::Nop);
+            dcc.modify(DCC_REG::CMD_GATE::SET);
+            jedec_command(mch, addr, DCC_REG::COMMAND::AllBankPrecharge, 0);
+            jedec_command(mch, addr, DCC_REG::COMMAND::Emrs + DCC_REG::EREG::Emrs2, 0);
+            jedec_command(mch, addr, DCC_REG::COMMAND::Emrs + DCC_REG::EREG::Emrs3, 0);
+            jedec_command(mch, addr, DCC_REG::COMMAND::Emrs, emrs1_odt);
+            jedec_command(mch, addr, DCC_REG::COMMAND::Mrs, mrs_reset);
+            jedec_command(mch, addr, DCC_REG::COMMAND::AllBankPrecharge, 0);
+            jedec_command(mch, addr, DCC_REG::COMMAND::Cbr, 0);
             for _ in 0..100 {
                 core::hint::spin_loop();
             }
             // SAFETY: second CBR is triggered by a DRAM read to the rank address.
             unsafe { fstart_core::mmio::read32(addr as *const u32) };
-            jedec_command(mch, addr, DCC_SET_MREG, mrs_normal);
-            mch.clrsetbits32(mchbar::DCC, DCC_SET_EREG_MASK, DCC_SET_EREG);
+            jedec_command(mch, addr, DCC_REG::COMMAND::Mrs, mrs_normal);
+            dcc.modify(DCC_REG::EREG.val(0) + DCC_REG::COMMAND::Emrs);
             // SAFETY: EMRS1 OCD calibration and exit are command addresses.
             unsafe {
                 fstart_core::mmio::read32((addr | emrs1_ocd as usize) as *const u32);
                 fstart_core::mmio::read32((addr | emrs1_odt as usize) as *const u32);
             }
-            mch.clrbits32(mchbar::DCC, 0x8000);
+            dcc.modify(DCC_REG::CMD_GATE::CLEAR);
         }
     }
 }
 
 fn post_jedec_and_final(info: &mut RaminitInfo, mch: &MchBar, ggc: u16) {
+    let dcc = mch.reg(MchBar::DCC);
     mch.clrbits16(mchbar::DRAM_TYPE_SELECT, 0x0200);
-    mch.clrbits32(mchbar::DCC, DCC_INTERLEAVED);
+    dcc.modify(DCC_REG::INTERLEAVED::CLEAR);
     if info.timings.channel_mode != ChannelMode::Single {
-        mch.setbits32(mchbar::DCC, DCC_INTERLEAVED);
+        dcc.modify(DCC_REG::INTERLEAVED::SET);
     }
-    mch.setbits32(mchbar::DCC, 0x400);
+    dcc.modify(DCC_REG::NO_CHANXOR::SET);
     program_map(info, mch, false, ggc);
     if info.timings.channel_mode == ChannelMode::DualInterleaved {
-        mch.clrbits32(mchbar::DCC, 0x600);
+        dcc.modify(DCC_REG::NO_CHANXOR::CLEAR + DCC_REG::CHANXOR_EN::CLEAR);
     }
     for ch in 0..2 {
         mch.write32(mchbar::cx_ait_lo(ch), 0x0000_06c4);
@@ -1387,9 +1351,9 @@ fn post_jedec_and_final(info: &mut RaminitInfo, mch: &MchBar, ggc: u16) {
             0
         };
         let ssds = [0x00u32, 0x91, 0xb1][rank_count];
-        mch.clrsetbits32(mchbar::cx_drc1(ch), 0xff00_0000, ssds << 24);
+        mch.reg(MchBar::drc1(ch)).modify(DRC1_REG::SSDS.val(ssds));
     }
-    mch.setbits32(mchbar::DCC, 0xf_8000);
+    dcc.modify(DCC_REG::INIT_COMPLETE::SET + DCC_REG::COMMAND::Normal + DCC_REG::CMD_GATE::SET);
 }
 
 #[derive(Clone, Copy)]
@@ -1581,31 +1545,21 @@ fn wait_rcomp(mch: &MchBar) -> Result<(), ServiceError> {
     if stepping() == 1 {
         return Ok(());
     }
-    let mut timeout = 10_000_000u32;
-    while (mch.read32(mchbar::RCOMP_CTRL) & 1) != 0 {
-        timeout = timeout.saturating_sub(1);
-        if timeout == 0 {
-            return Err(ServiceError::Timeout);
-        }
-        core::hint::spin_loop();
-    }
-    Ok(())
+    poll::wait_clear(
+        &mch.reg(MchBar::RCOMP_CTRL),
+        RCOMP_CTRL_REG::START,
+        10_000_000,
+    )
 }
 
 fn rank_bitmap_to_upper16(rank_bitmap: u8) -> u32 {
-    let mut dl = 0u8;
-    let mut first = true;
-    for i in 0..5u8 {
-        if (rank_bitmap & (1 << i)) == 0 {
-            continue;
-        }
-        if first || dl == 0 {
-            dl = i;
-            first = false;
-        } else {
-            dl = i + 1;
-        }
-    }
+    let dl = (0..5u8)
+        .filter(|&i| (rank_bitmap & (1 << i)) != 0)
+        .fold(None, |acc: Option<u8>, i| match acc {
+            None | Some(0) => Some(i),
+            Some(_) => Some(i + 1),
+        })
+        .unwrap_or(0);
     (1u32 << (dl + 1)) << 16
 }
 
@@ -1879,7 +1833,7 @@ pub(super) fn initialize(
     }
 
     let hb = fstart_pci::ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC);
-    let fsb_clock = read_fsb_clock(mch);
+    let fsb_clock = FsbClock::from_mch(mch);
     let capid0 = hb.read32(hostbridge::CAPID0);
 
     select_frequency_and_cas(info, fsb_clock, capid0)?;
@@ -1898,7 +1852,7 @@ pub(super) fn initialize(
     );
     init_pmcon();
     check_bad_warmboot(mch);
-    mch.setbits32(mchbar::PMSTS, PMSTS_SELFREFRESH);
+    mch.reg(MchBar::PMSTS).modify(PMSTS_REG::SELF_REFRESH::SET);
     program_clkcfg_lock(info, mch, warm);
     program_gcfgc(info, mch);
     set_clkcross_frequencies(info, mch);

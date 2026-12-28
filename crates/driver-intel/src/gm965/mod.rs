@@ -19,7 +19,8 @@ use self::fields::*;
 use fstart_core::mmio::{read32, write32};
 
 use crate::gma::types::{Cpu, PciAddress};
-use fstart_core::mmio::{MmioReadWrite, MmioWindow};
+use crate::gmch::{panel, poll};
+use fstart_core::mmio::{BarReg, MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
@@ -27,9 +28,8 @@ use fstart_core::services::memory_detect::{
 use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
 use fstart_pci::pci_type0_config;
+use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-
-use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 
 /// GM965 host bridge PCI configuration register offsets and bit definitions.
 pub mod hostbridge {
@@ -287,57 +287,31 @@ pub mod epbar {
     }
 }
 
-register_bitfields! [u32,
-    /// Active FSB strap in MCHBAR clock configuration.
-    pub CLKCFG_REG [
-        FSB OFFSET(0) NUMBITS(3) [
-            Fsb533 = 1,
-            Fsb800 = 2,
-            Fsb667 = 3
-        ]
-    ],
-    /// FSBPMC5 — Front Side Bus Power Management Control 5.
-    pub FSBPMC5_REG [
-        NON_ISOCH_DECODE OFFSET(19) NUMBITS(2) []
-    ],
-    /// DMILCTL2 — DMI Link Control 2.
-    pub DMILCTL2_REG [
-        DEEMPH_EQ OFFSET(10) NUMBITS(2) []
-    ]
-];
-
-register_bitfields! [u64,
-    /// Intel Core/Core2 extended configuration MSR (IA32_EXT_CONFIG, 0xee).
-    IA32_EXT_CONFIG [
-        SLFM_SUPPORTED OFFSET(27) NUMBITS(1) []
-    ]
-];
-
-register_structs! {
-    /// Sparse typed overlay for the early GM965 MCHBAR registers.
-    pub Gm965MchBarRegs {
-        (0x0000 => _pad0: [u8; 0x94]),
-        (0x0094 => pub fsbpmc5: MmioReadWrite<u32, FSBPMC5_REG::Register>),
-        (0x0098 => _pad1: [u8; 0x0b84]),
-        (0x0c1c => pub sskpd: MmioReadWrite<u16>),
-        (0x0c1e => @END),
-    }
-}
-
-register_structs! {
-    /// Sparse typed overlay for the early GM965 DMIBAR registers.
-    pub Gm965DmiBarRegs {
-        (0x0000 => _pad0: [u8; 0x204]),
-        (0x0204 => pub dmilctl2: MmioReadWrite<u32, DMILCTL2_REG::Register>),
-        (0x0208 => @END),
-    }
-}
-
-/// Thin MCHBAR accessor.
+/// Thin MCHBAR accessor with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct MchBar(fstart_core::mmio::MmioWindow);
 
 impl MchBar {
+    pub(crate) const DCC: BarReg<u32, DCC_REG::Register> = BarReg::new(mchbar::DCC);
+    pub(crate) const CLKCFG: BarReg<u32, CLKCFG_REG::Register> = BarReg::new(mchbar::CLKCFG);
+    pub(crate) const CLKCFG_LOW: BarReg<u16, CLKCFG_LOW_REG::Register> =
+        BarReg::new(mchbar::CLKCFG);
+    pub(crate) const FSBPMC5: BarReg<u32, FSBPMC5_REG::Register> = BarReg::new(mchbar::FSBPMC5);
+    pub(crate) const PMSTS: BarReg<u32, PMSTS_REG::Register> = BarReg::new(mchbar::PMSTS);
+    pub(crate) const RCOMP_CTRL: BarReg<u32, RCOMP_CTRL_REG::Register> =
+        BarReg::new(mchbar::RCOMP_CTRL);
+    pub(crate) const SSKPD: BarReg<u16> = BarReg::new(mchbar::SSKPD);
+
+    pub(crate) const fn drc0(ch: usize) -> BarReg<u32, DRC0_REG::Register> {
+        BarReg::new(mchbar::cx_drc0(ch))
+    }
+    pub(crate) const fn drc1(ch: usize) -> BarReg<u32, DRC1_REG::Register> {
+        BarReg::new(mchbar::cx_drc1(ch))
+    }
+    pub(crate) const fn drc2(ch: usize) -> BarReg<u32, DRC2_REG::Register> {
+        BarReg::new(mchbar::cx_drc2(ch))
+    }
+
     /// # Safety
     /// `base` must point to the mapped 16 KiB GM965 MCHBAR aperture.
     pub(crate) const unsafe fn new(base: usize) -> Self {
@@ -346,15 +320,9 @@ impl MchBar {
     }
 
     #[inline]
-    fn regs(&self) -> &'static Gm965MchBarRegs {
-        // SAFETY: the base address is programmed into D0:F0 MCHBAR by early init.
-        unsafe { &*(self.0.base() as *const Gm965MchBarRegs) }
-    }
-
-    #[inline]
     fn set_non_isoch_decode_mode_b(&self) {
-        self.regs()
-            .fsbpmc5
+        self.0
+            .reg(Self::FSBPMC5)
             .modify(FSBPMC5_REG::NON_ISOCH_DECODE.val(0b10));
     }
 }
@@ -366,11 +334,22 @@ impl core::ops::Deref for MchBar {
     }
 }
 
-/// Thin DMIBAR accessor (4 KiB).
+/// Thin DMIBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct DmiBar(fstart_core::mmio::MmioWindow);
 
 impl DmiBar {
+    const PVCCAP1: BarReg<u8, PVCCAP1_REG::Register> = BarReg::new(dmibar::DMIPVCCAP1);
+    const VC0_LO: BarReg<u8, VC_MAP_LO::Register> = BarReg::new(dmibar::DMIVC0RCTL);
+    const VC1_LO: BarReg<u8, VC_MAP_LO::Register> = BarReg::new(dmibar::DMIVC1RCTL);
+    const VC1RCTL: BarReg<u32, VC1RCTL_REG::Register> = BarReg::new(dmibar::DMIVC1RCTL);
+    const VC1RSTS: BarReg<u8, VC1RSTS_REG::Register> = BarReg::new(dmibar::DMIVC1RSTS);
+    const ESD: BarReg<u32, ESD_REG::Register> = BarReg::new(dmibar::DMIESD);
+    const LCAP: BarReg<u32, DMILCAP_REG::Register> = BarReg::new(dmibar::DMILCAP);
+    const LCTL: BarReg<u8, DMILCTL_REG::Register> = BarReg::new(dmibar::DMILCTL);
+    const MISC200: BarReg<u32, DMI200_REG::Register> = BarReg::new(0x0200);
+    const LCTL2: BarReg<u32, DMILCTL2_REG::Register> = BarReg::new(dmibar::DMILCTL2);
+
     /// # Safety
     /// `base` must point to the mapped 4 KiB GM965 DMIBAR aperture.
     pub(crate) const unsafe fn new(base: usize) -> Self {
@@ -379,14 +358,10 @@ impl DmiBar {
     }
 
     #[inline]
-    fn regs(&self) -> &'static Gm965DmiBarRegs {
-        // SAFETY: the base address is programmed into D0:F0 DMIBAR by early init.
-        unsafe { &*(self.0.base() as *const Gm965DmiBarRegs) }
-    }
-
-    #[inline]
     fn clear_link_deemphasis_equalization(&self) {
-        self.regs().dmilctl2.modify(DMILCTL2_REG::DEEMPH_EQ.val(0));
+        self.0
+            .reg(Self::LCTL2)
+            .modify(DMILCTL2_REG::DEEMPH_EQ.val(0));
     }
 }
 
@@ -397,11 +372,19 @@ impl core::ops::Deref for DmiBar {
     }
 }
 
-/// Thin EPBAR accessor (4 KiB).
+/// Thin EPBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct EpBar(fstart_core::mmio::MmioWindow);
 
 impl EpBar {
+    const PVCCAP1: BarReg<u8, PVCCAP1_REG::Register> = BarReg::new(epbar::EPPVCCAP1);
+    const VC0_LO: BarReg<u8, VC_MAP_LO::Register> = BarReg::new(epbar::EPVC0RCTL);
+    const VC1RCAP: BarReg<u32, EPVC1RCAP_REG::Register> = BarReg::new(epbar::EPVC1RCAP);
+    const VC1_LO: BarReg<u8, VC_MAP_LO::Register> = BarReg::new(epbar::EPVC1RCTL);
+    const VC1RCTL: BarReg<u32, VC1RCTL_REG::Register> = BarReg::new(epbar::EPVC1RCTL);
+    const VC1RSTS: BarReg<u8, VC1RSTS_REG::Register> = BarReg::new(epbar::EPVC1RSTS);
+    const ESD: BarReg<u32, ESD_REG::Register> = BarReg::new(epbar::EPESD);
+
     /// # Safety
     /// `base` must point to the mapped 4 KiB GM965 EPBAR aperture.
     pub(crate) const unsafe fn new(base: usize) -> Self {
@@ -569,8 +552,8 @@ pci_type0_config! {
         (0x48 => pub mchbar_lo: MmioReadWrite<u32>),
         (0x4c => pub mchbar_hi: MmioReadWrite<u32>),
         (0x50 => _reserved_hb0),
-        (0x52 => pub ggc: MmioReadWrite<u16>),
-        (0x54 => pub deven: MmioReadWrite<u32>),
+        (0x52 => pub ggc: MmioReadWrite<u16, GGC_REG::Register>),
+        (0x54 => pub deven: MmioReadWrite<u32, DEVEN_REG::Register>),
         (0x58 => _reserved_hb1),
         (0x68 => pub dmibar_lo: MmioReadWrite<u32>),
         (0x6c => pub dmibar_hi: MmioReadWrite<u32>),
@@ -777,71 +760,49 @@ impl IntelGm965 {
 
     fn init_egress(&self) -> Result<(), ServiceError> {
         let ep = self.epbar();
-        ep.clrbits8(epbar::EPVC0RCTL, !1u8);
-        ep.clrsetbits8(epbar::EPPVCCAP1, 7, 1);
+        ep.reg(EpBar::VC0_LO).modify(VC_MAP_LO::TC_VC_MAP.val(0));
+        ep.reg(EpBar::PVCCAP1)
+            .modify(PVCCAP1_REG::EXTENDED_VC_COUNT.val(1));
         ep.write32(epbar::EPVC1MTS, 0x0a0a_0a0a);
-        ep.clrsetbits32(
-            epbar::EPVC1RCAP,
-            127 << 16,
-            EPVC1RCAP_REG::VC1_MTS.val(0x0a).value,
-        );
-        ep.clrsetbits32(epbar::EPVC1RCTL, 7 << 24, VC1RCTL_REG::VC_ID.val(1).value);
-        ep.clrsetbits8(epbar::EPVC1RCTL, !1u8, 1 << 7);
+        ep.reg(EpBar::VC1RCAP)
+            .modify(EPVC1RCAP_REG::VC1_MTS.val(0x0a));
+        ep.reg(EpBar::VC1RCTL).modify(VC1RCTL_REG::VC_ID.val(1));
+        ep.reg(EpBar::VC1_LO).modify(VC_MAP_LO::TC_VC_MAP.val(0x40));
         for idx in 0..7 {
             ep.write32(epbar::portarb(idx), 0x5555_5555);
         }
         ep.write32(epbar::portarb(7), 0x0000_5555);
-        ep.write32(
-            epbar::EPVC1RCTL,
-            ep.read32(epbar::EPVC1RCTL) | VC1RCTL_REG::ARB_LOAD::SET.value,
-        );
-        let mut timeout = 0x7ffffu32;
-        while (ep.read8(epbar::EPVC1RSTS) & 1) != 0 && timeout != 0 {
-            timeout -= 1;
-            core::hint::spin_loop();
-        }
-        if timeout == 0 {
-            return Err(ServiceError::Timeout);
-        }
+        ep.reg(EpBar::VC1RCTL).modify(VC1RCTL_REG::ARB_LOAD::SET);
+        poll::wait_clear(&ep.reg(EpBar::VC1RSTS), VC1RSTS_REG::ARB_STATUS, 0x7_ffff)?;
 
-        ep.write32(
-            epbar::EPVC1RCTL,
-            ep.read32(epbar::EPVC1RCTL) | VC1RCTL_REG::VC_EN::SET.value,
-        );
-        timeout = 0x7ffff;
-        while (ep.read8(epbar::EPVC1RSTS) & 2) != 0 && timeout != 0 {
-            timeout -= 1;
-            core::hint::spin_loop();
-        }
-        if timeout == 0 {
-            return Err(ServiceError::Timeout);
-        }
+        ep.reg(EpBar::VC1RCTL).modify(VC1RCTL_REG::VC_EN::SET);
+        poll::wait_clear(
+            &ep.reg(EpBar::VC1RSTS),
+            VC1RSTS_REG::NEGOTIATION_PENDING,
+            0x7_ffff,
+        )?;
         Ok(())
     }
 
     fn init_dmi(&self) -> Result<(), ServiceError> {
         let dmi = self.dmibar();
-        dmi.clrbits8(dmibar::DMIVC0RCTL, !1u8);
-        dmi.clrsetbits8(dmibar::DMIPVCCAP1, 7, 1);
-        dmi.clrsetbits32(dmibar::DMIVC1RCTL, 7 << 24, VC1RCTL_REG::VC_ID.val(1).value);
-        dmi.clrsetbits8(dmibar::DMIVC1RCTL, !1u8, 1 << 7);
-        dmi.write32(
-            dmibar::DMIVC1RCTL,
-            dmi.read32(dmibar::DMIVC1RCTL) | VC1RCTL_REG::VC_EN::SET.value,
-        );
+        dmi.reg(DmiBar::VC0_LO).modify(VC_MAP_LO::TC_VC_MAP.val(0));
+        dmi.reg(DmiBar::PVCCAP1)
+            .modify(PVCCAP1_REG::EXTENDED_VC_COUNT.val(1));
+        dmi.reg(DmiBar::VC1RCTL).modify(VC1RCTL_REG::VC_ID.val(1));
+        dmi.reg(DmiBar::VC1_LO)
+            .modify(VC_MAP_LO::TC_VC_MAP.val(0x40));
+        dmi.reg(DmiBar::VC1RCTL).modify(VC1RCTL_REG::VC_EN::SET);
 
-        let mut timeout = 0x7ffffu32;
-        while (dmi.read8(dmibar::DMIVC1RSTS) & dmibar::VC1NP) != 0 && timeout != 0 {
-            timeout -= 1;
-            core::hint::spin_loop();
-        }
-        if timeout == 0 {
-            return Err(ServiceError::Timeout);
-        }
+        poll::wait_clear(
+            &dmi.reg(DmiBar::VC1RSTS),
+            VC1RSTS_REG::NEGOTIATION_PENDING,
+            0x7_ffff,
+        )?;
 
         dmi.setbits32(0x0200, 3 << 13);
         dmi.clrbits32(0x0200, 1 << 21);
-        dmi.clrsetbits32(0x0200, 3 << 26, DMI200_REG::TOPO.val(2).value);
+        dmi.reg(DmiBar::MISC200).modify(DMI200_REG::TOPO.val(2));
         dmi.write32(0x002c, 0x8600_0040);
         dmi.setbits32(0x00fc, (1 << 0) | (1 << 1) | (1 << 4));
         if self.stepping() < 0x02 {
@@ -849,7 +810,7 @@ impl IntelGm965 {
         } else {
             dmi.clrbits32(0x00fc, 1 << 11);
         }
-        dmi.clrbits32(dmibar::DMILCTL2, 3 << 10);
+        dmi.clear_link_deemphasis_equalization();
         dmi.clrbits32(0x00f4, 1 << 4);
         dmi.setbits32(0x00f0, 3 << 24);
         for off in [0x0f04, 0x0f44, 0x0f84, 0x0fc4] {
@@ -864,7 +825,7 @@ impl IntelGm965 {
     fn setup_rcrb(&self) {
         let ep = self.epbar();
         let dmi = self.dmibar();
-        ep.clrsetbits32(epbar::EPESD, 0xff << 16, 1 << 16);
+        ep.reg(EpBar::ESD).modify(ESD_REG::COMPONENT_ID.val(1));
         ep.clrsetbits32(epbar::EPLE1D, 0xff << 16, (1 << 16) | 1);
         ep.write32(epbar::EPLE1A, self.config.dmibar as u32);
 
@@ -876,7 +837,7 @@ impl IntelGm965 {
             peg.modify32(0x0150, !(0xff << 16), (1 << 16) | 1);
         }
 
-        dmi.clrsetbits32(dmibar::DMIESD, 0xff << 16, 1 << 16);
+        dmi.reg(DmiBar::ESD).modify(ESD_REG::COMPONENT_ID.val(1));
         dmi.write32(dmibar::DMILE1A, 0xfed1_c000);
         dmi.clrsetbits32(dmibar::DMILE1D, 0xffff << 16, (2 << 16) | 1);
         dmi.write32(dmibar::DMILE2A, self.config.epbar as u32);
@@ -893,12 +854,9 @@ impl IntelGm965 {
         if self.stepping() >= 0x02 {
             dmi.write32(0x0e2c, 0x88d0_7333);
         }
-        dmi.setbits8(dmibar::DMILCTL, DMILCTL_REG::ASPM_CTRL.val(3).value);
-        dmi.clrsetbits32(
-            dmibar::DMILCAP,
-            63 << 12,
-            (DMILCAP_REG::L0S_EXIT_LAT.val(2) + DMILCAP_REG::L1_EXIT_LAT.val(2)).value,
-        );
+        dmi.reg(DmiBar::LCTL).modify(DMILCTL_REG::ASPM_CTRL.val(3));
+        dmi.reg(DmiBar::LCAP)
+            .modify(DMILCAP_REG::L0S_EXIT_LAT.val(2) + DMILCAP_REG::L1_EXIT_LAT.val(2));
         dmi.write8(0x0208 + 3, 0);
         dmi.clrbits32(0x0208, 3 << 20);
     }
@@ -916,9 +874,8 @@ impl IntelGm965 {
         ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC).read8(0x08)
     }
 
-    fn fsb_clock_index(&self) -> usize {
-        let raw = (self.mchbar().read32(mchbar::CLKCFG) & 0x7) as usize;
-        if raw <= 3 && raw != 0 { raw } else { 2 }
+    fn fsb_clock(&self) -> raminit::FsbClock {
+        raminit::FsbClock::from_mch(&self.mchbar())
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -936,14 +893,39 @@ impl IntelGm965 {
     }
 
     fn gm965_pm_init(&self) {
-        const HGIPMC2_HI: [u16; 4] = [0, 0x0c3d, 0x125c, 0x0f4c];
-        const HGIPMC2_LO: [u16; 4] = [0, 0x0bb8, 0x1194, 0x0ea6];
-        const CLKCFG_C16: [u8; 4] = [0, 0x0b, 0x10, 0x0d];
-        const PM_F00: [u32; 4] = [0, 0x0000_0480, 0x0000_0700, 0x0000_0600];
-        const PM_F04: [u32; 4] = [0, 0x0000_1780, 0x0000_2380, 0x0000_1d80];
+        struct FsbPmValues {
+            hgipmc2_hi: u16,
+            hgipmc2_lo: u16,
+            clkcfg_c16: u8,
+            c2c3tt: u32,
+            c3c4tt: u32,
+        }
 
         let mch = self.mchbar();
-        let fsb = self.fsb_clock_index();
+        let fsb = self.fsb_clock();
+        let pm = match fsb {
+            raminit::FsbClock::Fsb533 => FsbPmValues {
+                hgipmc2_hi: 0x0c3d,
+                hgipmc2_lo: 0x0bb8,
+                clkcfg_c16: 0x0b,
+                c2c3tt: 0x0000_0480,
+                c3c4tt: 0x0000_1780,
+            },
+            raminit::FsbClock::Fsb800 => FsbPmValues {
+                hgipmc2_hi: 0x125c,
+                hgipmc2_lo: 0x1194,
+                clkcfg_c16: 0x10,
+                c2c3tt: 0x0000_0700,
+                c3c4tt: 0x0000_2380,
+            },
+            raminit::FsbClock::Fsb667 => FsbPmValues {
+                hgipmc2_hi: 0x0f4c,
+                hgipmc2_lo: 0x0ea6,
+                clkcfg_c16: 0x0d,
+                c2c3tt: 0x0000_0600,
+                c3c4tt: 0x0000_1d80,
+            },
+        };
         let stepping = self.stepping();
         let peg = ecam::EcamDevice::new(0, hostbridge::PEG_DEV, hostbridge::PEG_FUNC);
 
@@ -954,25 +936,23 @@ impl IntelGm965 {
         mch.write16(mchbar::CLKCFG_C20, 0x0001);
         mch.write32(
             mchbar::UPMC3,
-            if stepping == 0x00 {
-                0x041f_06fd
-            } else if stepping == 0x01 {
-                0x041f_0efd
-            } else {
-                0x061f_0efd
+            match stepping {
+                0x00 => 0x041f_06fd,
+                0x01 => 0x041f_0efd,
+                _ => 0x061f_0efd,
             },
         );
         mch.write8(mchbar::GIPMC1, 0x03);
         mch.setbits8(mchbar::PM_F10, 1 << 1);
-        mch.write16(mchbar::HGIPMC2_HI, HGIPMC2_HI[fsb]);
-        mch.clrsetbits8(mchbar::CLKCFG_C16, 0x7f, CLKCFG_C16[fsb]);
+        mch.write16(mchbar::HGIPMC2_HI, pm.hgipmc2_hi);
+        mch.clrsetbits8(mchbar::CLKCFG_C16, 0x7f, pm.clkcfg_c16);
         mch.write8(mchbar::FSBPMC1, 0x03);
-        mch.write16(mchbar::HGIPMC2_LO, HGIPMC2_LO[fsb]);
+        mch.write16(mchbar::HGIPMC2_LO, pm.hgipmc2_lo);
         mch.setbits8(mchbar::PM_F10, 1 << 5);
         mch.clrsetbits16(mchbar::CLKCFG_C16, !0xc3ffu16, 0x3400);
         mch.write32(mchbar::PM_F60, 0x0103_0419);
-        mch.write32(mchbar::C2C3TT, PM_F00[fsb]);
-        mch.write32(mchbar::C3C4TT, PM_F04[fsb]);
+        mch.write32(mchbar::C2C3TT, pm.c2c3tt);
+        mch.write32(mchbar::C3C4TT, pm.c3c4tt);
         mch.write16(mchbar::PM_F08, 0x730f);
         mch.setbits32(mchbar::PM_F80, 1 << 31);
         mch.clrsetbits32(
@@ -999,13 +979,14 @@ impl IntelGm965 {
         mch.clrbits32(mchbar::PM_SCHED_B90, (1 << 23) | (1 << 7));
         mch.setbits32(mchbar::PM_BD8, 0x0c);
 
+        let clkcfg_low = mch.reg(MchBar::CLKCFG_LOW);
         if self.cpu_supports_slfm() {
-            mch.clrbits16(mchbar::CLKCFG, 1 << 7);
-            mch.setbits16(mchbar::CLKCFG, 1 << 14);
+            clkcfg_low.modify(CLKCFG_LOW_REG::NO_SLFM::CLEAR);
+            clkcfg_low.modify(CLKCFG_LOW_REG::SLFM::SET);
             mch.setbits32(mchbar::PM_CTRL1, 1 << 31);
         } else {
-            mch.clrbits16(mchbar::CLKCFG, 1 << 14);
-            mch.setbits16(mchbar::CLKCFG, 1 << 7);
+            clkcfg_low.modify(CLKCFG_LOW_REG::SLFM::CLEAR);
+            clkcfg_low.modify(CLKCFG_LOW_REG::NO_SLFM::SET);
             mch.clrbits32(mchbar::PM_CTRL1, 1 << 31);
         }
 
@@ -1175,42 +1156,35 @@ impl IntelGm965 {
     }
 
     fn gma_pm_init_post_vbios(&self, gtt_mmio: MmioWindow) {
-        const PP_ON_DELAYS: u32 = 0x61208;
-        const PP_OFF_DELAYS: u32 = 0x6120c;
-        const PP_DIVISOR: u32 = 0x61210;
-        const BLC_PWM_CTL2: u32 = 0x61250;
-        const BLC_PWM_CTL: u32 = 0x61254;
         let conf = &self.config.igd;
-        if gtt_mmio.read32(PP_ON_DELAYS) == 0 {
-            gtt_mmio.write32(
-                PP_ON_DELAYS,
-                ((conf.panel_power_up_delay as u32 & 0x1fff) << 16)
-                    | (conf.panel_backlight_on_delay as u32 & 0x1fff),
+        if gtt_mmio.reg(panel::PP_ON_DELAYS).get() == 0 {
+            gtt_mmio.reg(panel::PP_ON_DELAYS).write(
+                panel::PpOnDelays::POWER_UP.val(u32::from(conf.panel_power_up_delay))
+                    + panel::PpOnDelays::BACKLIGHT_ON.val(u32::from(conf.panel_backlight_on_delay)),
             );
         }
-        if gtt_mmio.read32(PP_OFF_DELAYS) == 0 {
-            gtt_mmio.write32(
-                PP_OFF_DELAYS,
-                ((conf.panel_power_down_delay as u32 & 0x1fff) << 16)
-                    | (conf.panel_backlight_off_delay as u32 & 0x1fff),
+        if gtt_mmio.reg(panel::PP_OFF_DELAYS).get() == 0 {
+            gtt_mmio.reg(panel::PP_OFF_DELAYS).write(
+                panel::PpOffDelays::POWER_DOWN.val(u32::from(conf.panel_power_down_delay))
+                    + panel::PpOffDelays::BACKLIGHT_OFF
+                        .val(u32::from(conf.panel_backlight_off_delay)),
             );
         }
         if conf.panel_power_cycle_delay != 0 {
-            gtt_mmio.write32(
-                PP_DIVISOR,
-                ((self.get_cdclk() / 20_000 - 1) << 8)
-                    | (conf.panel_power_cycle_delay as u32 & 0x1f),
+            gtt_mmio.reg(panel::PP_DIVISOR).write(
+                panel::PpDivisor::REF_DIVISOR.val(self.get_cdclk() / 20_000 - 1)
+                    + panel::PpDivisor::POWER_CYCLE.val(u32::from(conf.panel_power_cycle_delay)),
             );
         }
-        gtt_mmio.write32(BLC_PWM_CTL2, 1 << 31);
-        if conf.default_pwm_freq == 0 {
-            gtt_mmio.write32(BLC_PWM_CTL, 0x0610_0610);
+        gtt_mmio
+            .reg(panel::BLC_PWM_CTL2)
+            .write(panel::BlcPwmCtl2::ENABLE::SET);
+        let ctl = if conf.default_pwm_freq == 0 {
+            0x0610_0610
         } else {
-            gtt_mmio.write32(
-                BLC_PWM_CTL,
-                self.freq_to_blc_pwm_ctl(conf.default_pwm_freq, conf.duty_cycle),
-            );
-        }
+            self.freq_to_blc_pwm_ctl(conf.default_pwm_freq, conf.duty_cycle)
+        };
+        gtt_mmio.reg(panel::BLC_PWM_CTL).set(ctl);
     }
 
     fn clear_gtt_table(gtt_mmio: MmioWindow) {
@@ -1655,16 +1629,13 @@ fn gm965_lower_memory_test(test_top: u32) -> Result<(), ServiceError> {
 
 impl MemoryDetector for IntelGm965 {
     fn detect_memory(&self, entries: &mut [E820Entry]) -> Result<usize, ServiceError> {
-        let tom = self.tom();
-        let tolud = self.tolud();
-        let usable_top = self.usable_low_memory_top();
-        let raw_touud = self.touud();
-        let max_reclaim = 0x1_0000_0000u64.saturating_sub(u64::from(tolud));
-        let touud = if raw_touud > 0x1_0000_0000 && raw_touud <= tom.saturating_add(max_reclaim) {
-            raw_touud
-        } else {
-            tom
-        };
+        let MemoryBounds {
+            usable_top,
+            tolud,
+            tom,
+            touud,
+            raw_touud,
+        } = self.memory_bounds();
 
         if tom <= 0x0010_0000
             || tolud <= 0x0010_0000
@@ -1742,8 +1713,17 @@ impl fstart_core::services::MemoryInit for IntelGm965 {
     }
 }
 
+struct MemoryBounds {
+    usable_top: u32,
+    tolud: u32,
+    tom: u64,
+    touud: u64,
+    raw_touud: u64,
+}
+
 impl IntelGm965 {
-    fn memory_test(&self) -> Result<(), ServiceError> {
+    /// Compute memory decode bounds from hardware registers.
+    fn memory_bounds(&self) -> MemoryBounds {
         let tom = self.tom();
         let tolud = self.tolud();
         let usable_top = self.usable_low_memory_top();
@@ -1754,9 +1734,21 @@ impl IntelGm965 {
         } else {
             tom
         };
+        MemoryBounds {
+            usable_top,
+            tolud,
+            tom,
+            touud,
+            raw_touud,
+        }
+    }
+
+    fn memory_test(&self) -> Result<(), ServiceError> {
+        let bounds = self.memory_bounds();
 
         let mut entries = [E820Entry::zeroed(); 8];
-        let count = build_pc_compatible_e820(&mut entries, usable_top, touud, tolud)?;
+        let count =
+            build_pc_compatible_e820(&mut entries, bounds.usable_top, bounds.touud, bounds.tolud)?;
         fstart_arch::x86::mtrr::set_ram_wb_ranges_from(
             entries[..count]
                 .iter()
@@ -1765,10 +1757,10 @@ impl IntelGm965 {
         )?;
         fstart_log::info!(
             "gm965: dynamic WB MTRR ranges set (TOLUD {:#x}, usable top {:#x})",
-            tolud,
-            usable_top
+            bounds.tolud,
+            bounds.usable_top
         );
-        gm965_lower_memory_test(usable_top)
+        gm965_lower_memory_test(bounds.usable_top)
     }
 }
 
