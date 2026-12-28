@@ -740,12 +740,11 @@ pub fn decode_attr(spd: &[u8; 256]) -> Result<(Ddr3Attr, Option<Ddr3AttrError>),
     let bus_code = spd[8] & 7;
     invalid(bus_code > 3);
     let bus_width = 8u32 << bus_code.min(7);
-    let size_mb = if width == 0 {
-        0
-    } else {
-        ((1u32 << (u32::from(capacity_shift.min(15)) + 5)) * bus_width * u32::from(ranks))
-            / u32::from(width)
-    };
+    // Reserved codes, which `status` reports, reach past 32 bits.
+    let size_mb = (1u64 << (capacity_shift + 5))
+        .saturating_mul(u64::from(bus_width) * u64::from(ranks))
+        .checked_div(width.into())
+        .map_or(0, |mb| u32::try_from(mb).unwrap_or(u32::MAX));
     let mtb = mtb(spd[10], spd[11]).ok_or(Ddr3AttrError::InvalidField)?;
     let byte = |index: usize| u32::from(spd[index]);
     let mut attr = Ddr3Attr {
@@ -918,6 +917,11 @@ mod tests {
         let mut corrupt = spd;
         corrupt[126] ^= 1;
         assert_eq!(decode_attr(&corrupt), Ok((attr, Some(Ddr3AttrError::Crc))));
+        // Reserved density, rank and bus codes: 2 PiB is reported, not a panic.
+        (corrupt[4], corrupt[7], corrupt[8]) = (0x0f, 0x38, 0x07);
+        let (attr, status) = decode_attr(&corrupt).unwrap();
+        assert_eq!(status, Some(Ddr3AttrError::InvalidField));
+        assert_eq!(attr.size_mb, 1 << 31);
     }
 
     #[test]
