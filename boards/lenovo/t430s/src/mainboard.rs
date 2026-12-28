@@ -115,7 +115,7 @@ pub fn init_devices(
     tpm: Option<fstart_driver_tpm::Family>,
     resume: bool,
 ) -> (Identity, Acpi) {
-    let pmh7 = Pmh7::new(T430S_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T430S_H8.resources.pmh7().raw());
     pmh7.enable(
         &Pmh7Config {
             backlight_enable: true,

@@ -70,7 +70,7 @@ pub fn ec_init(
 ) -> bool {
     let bluetooth = detect_bluetooth(model, bdc_presence);
     BLUETOOTH_PRESENT.store(bluetooth, Ordering::Relaxed);
-    let pmh7 = Pmh7::new(config.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(config.resources.pmh7().raw());
     pmh7.log_identity();
     pmh7.backlight_enable(true);
     pmh7.dock_event_enable(true);

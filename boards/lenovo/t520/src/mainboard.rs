@@ -57,7 +57,7 @@ fn apply_graphics_selection(sel: hybrid_graphics::GraphicsSelection) {
 /// coreboot `mainboard_early_init()` hybrid graphics step: power or unpower
 /// the dGPU through Thinker1 PMH7 and hide the disabled GPU in `DEVEN`/`GGC`.
 pub fn early_graphics(detect: &mut impl InputPin, mode: HybridGraphicsMode) {
-    let pmh7 = Pmh7::new(T520_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T520_H8.resources.pmh7().raw());
     let sel = hybrid_graphics::early_select_pmh7(detect, &pmh7, mode);
     apply_graphics_selection(sel);
 }
@@ -149,7 +149,7 @@ pub fn init_devices(
         true,
         dgpu_only(),
     );
-    let pmh7 = Pmh7::new(T520_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T520_H8.resources.pmh7().raw());
     pmh7.enable(
         &Pmh7Config {
             backlight_enable: true,

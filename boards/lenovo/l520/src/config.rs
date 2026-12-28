@@ -138,7 +138,7 @@ pub static L520_PLATFORM: SandybridgeBd82x6xPlatform = SandybridgeBd82x6xConfig:
         },
         // Coreboot leaves `gen4_dec` zero, but PMH7 requires 0x15e0/0x10.
         LpcGenericIoDecode {
-            base: L520_H8.resources.pmh7_base.raw(),
+            base: L520_H8.resources.pmh7().raw(),
             size: fstart_driver_lenovo::h8::H8Resources::PMH7_SIZE as u16,
         },
     ])

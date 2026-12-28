@@ -111,7 +111,7 @@ pub fn init_devices(
     tpm: Option<fstart_driver_tpm::Family>,
     resume: bool,
 ) -> (Identity, Acpi) {
-    let pmh7 = Pmh7::new(X220_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(X220_H8.resources.pmh7().raw());
     pmh7.backlight_enable(true);
     pmh7.dock_event_enable(true);
     pmh7.touchpad_enable(ec.touchpad);

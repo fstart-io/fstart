@@ -50,7 +50,7 @@ pub fn early_init(
     dgpu_detect: &mut impl InputPin,
     mode: HybridGraphicsMode,
 ) {
-    let pmh7 = Pmh7::new(T530_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T530_H8.resources.pmh7().raw());
     let sel = hybrid_graphics::early_select_pmh7(dgpu_detect, &pmh7, mode);
     if !(sel.peg && sel.igd) {
         // SAFETY: ECAM is enabled in bootblock pre_console_init before entry.
@@ -127,7 +127,7 @@ pub fn init_devices(
     tpm: Option<fstart_driver_tpm::Family>,
     resume: bool,
 ) -> (Identity, Acpi) {
-    let pmh7 = Pmh7::new(T530_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(T530_H8.resources.pmh7().raw());
     pmh7.enable(
         &Pmh7Config {
             backlight_enable: true,

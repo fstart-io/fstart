@@ -56,7 +56,7 @@ pub fn init(
     resume: bool,
 ) -> bool {
     let h8_config = &crate::config::T410_H8;
-    Pmh7::new(h8_config.resources.pmh7_base.raw()).enable(&crate::config::T410_PMH7, options);
+    Pmh7::new(h8_config.resources.pmh7().raw()).enable(&crate::config::T410_PMH7, options);
 
     let ec = Ec::new(h8_config.resources.os);
     let h8 = H8::new(ec);

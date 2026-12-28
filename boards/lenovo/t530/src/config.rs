@@ -274,7 +274,7 @@ pub const T530_PLATFORM: SandybridgeBd82x6xPlatform = {
                 size: H8Resources::AUXILIARY_SIZE,
             },
             LpcGenericIoDecode {
-                base: T530_H8.resources.pmh7_base.raw(),
+                base: T530_H8.resources.pmh7().raw(),
                 size: H8Resources::PMH7_SIZE as u16,
             },
             // devicetree `gen3_dec`.

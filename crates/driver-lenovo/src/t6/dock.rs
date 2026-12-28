@@ -234,11 +234,11 @@ pub fn setup_console(
     let legacy = legacy_io_present(legacy_module).map_err(|_| DeviceError::InitFailed)?;
     let gpio = initialize_dlpc()?;
     if legacy {
-        Pmh7::new(config.resources.pmh7_base.raw()).ultrabay_power_enable(true);
+        Pmh7::new(config.resources.pmh7().raw()).ultrabay_power_enable(true);
         delay_us(100000);
         initialize_dock()?;
         Ok(ConsoleRoute::LegacyModule)
-    } else if Pmh7::new(config.resources.pmh7_base.raw()).dock_present() {
+    } else if Pmh7::new(config.resources.pmh7().raw()).dock_present() {
         connect(&gpio)?;
         Ok(ConsoleRoute::Dock)
     } else {
@@ -249,7 +249,7 @@ pub fn setup_console(
 /// A T61 has the external Mini Dock but no T60 legacy-I/O module mux.
 pub fn setup_dock_console(config: &H8Config) -> Result<ConsoleRoute, DeviceError> {
     let gpio = initialize_dlpc()?;
-    if Pmh7::new(config.resources.pmh7_base.raw()).dock_present() {
+    if Pmh7::new(config.resources.pmh7().raw()).dock_present() {
         connect(&gpio)?;
         Ok(ConsoleRoute::Dock)
     } else {
@@ -322,7 +322,7 @@ pub fn mainstage_power_policy(ec: Ec, config: &H8Config, legacy: bool) -> bool {
         };
         present
     };
-    Pmh7::new(config.resources.pmh7_base.raw()).ultrabay_power_enable(power);
+    Pmh7::new(config.resources.pmh7().raw()).ultrabay_power_enable(power);
     [
         h8.set_led(
             H8Led::Ultrabay,

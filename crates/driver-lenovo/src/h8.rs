@@ -696,7 +696,11 @@ impl H8Illumination {
 pub struct H8Resources {
     pub os: EcPorts,
     pub auxiliary_base: IoAddr<Io8>,
-    pub pmh7_base: IoAddr<Io8>,
+    /// PMH7 deep-sleep hub window (`EC_LENOVO_PMH7`); `None` omits
+    /// `Device("PMH7")` from ACPI (e.g. X131e). `NonZeroU16` keeps
+    /// `H8Resources` 8 bytes so `smm(self)` passes by value instead of
+    /// spilling `H8Config` (and its `&str` pointers) into SMM `.data`.
+    pub pmh7_base: Option<core::num::NonZeroU16>,
 }
 
 impl H8Resources {
@@ -706,14 +710,34 @@ impl H8Resources {
 
     pub const fn new(os: EcPorts, auxiliary_base: u16, pmh7_base: u16) -> Self {
         assert!(auxiliary_base <= u16::MAX - (Self::AUXILIARY_SIZE - 1));
+        assert!(pmh7_base != 0);
         assert!(pmh7_base <= u16::MAX - (Self::PMH7_SIZE as u16 - 1));
         Self {
             os,
             auxiliary_base: IoAddr::new(auxiliary_base),
-            pmh7_base: IoAddr::new(pmh7_base),
+            pmh7_base: core::num::NonZeroU16::new(pmh7_base),
         }
     }
 
+    pub const fn without_pmh7(os: EcPorts, auxiliary_base: u16) -> Self {
+        assert!(auxiliary_base <= u16::MAX - (Self::AUXILIARY_SIZE - 1));
+        Self {
+            os,
+            auxiliary_base: IoAddr::new(auxiliary_base),
+            pmh7_base: None,
+        }
+    }
+
+    /// Unwraps the PMH7 base port for boards that declare one.
+    pub const fn pmh7(self) -> IoAddr<Io8> {
+        IoAddr::new(
+            self.pmh7_base
+                .expect("H8Resources configured without PMH7")
+                .get(),
+        )
+    }
+
+    #[inline]
     pub const fn smm(self) -> EcPorts {
         EcPorts::new(self.auxiliary_base.raw(), self.auxiliary_base.raw() + 4)
     }
@@ -741,10 +765,12 @@ pub enum H8BatteryThresholdBackend {
 /// The meaning of the EC queries that changed between ThinkPad generations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum H8Queries {
-    /// The T60 to the Sandy Bridge generation.
+    /// The default H8 query map (T60 through Haswell/T560, except X1 Carbon
+    /// Gen 1).
     Classic,
     /// [`Self::Classic`], but 0x11 is ignored and 0x12 reports Fn-F2 instead
-    /// of Fn-F3: the X230, T430s, T530, Haswell generation and T560.
+    /// of Fn-F3 (coreboot `EC_LENOVO_H8_ALT_FN_F2F3_LAYOUT`, set only on
+    /// `x1_carbon_gen1`).
     AltFnF2F3,
     /// ThinkPads with USB-C, from the T470s and T480 on: 0x4f is a USB-C
     /// (UCSI) event and not a hot battery, 0x2f reports a new full charge
@@ -928,7 +954,12 @@ mod tests {
 
     #[test]
     fn illumination_follows_the_lights_the_board_has() {
-        let config = H8Config::new(H8Resources::new(EcPorts::new(0, 0), 0, 0), 0, 0x18, "");
+        let config = H8Config::new(
+            H8Resources::without_pmh7(EcPorts::new(0, 0), 0),
+            0,
+            0x18,
+            "",
+        );
         assert!(config.illumination().is_none());
         let thinklight = H8Config {
             has_thinklight: true,
@@ -943,7 +974,12 @@ mod tests {
     #[test]
     fn bluetooth_card_detection_follows_the_devicetree_level() {
         use crate::test_pin::Pin;
-        let assumed = H8Config::new(H8Resources::new(EcPorts::new(0, 0), 0, 0), 0, 0x18, "");
+        let assumed = H8Config::new(
+            H8Resources::without_pmh7(EcPorts::new(0, 0), 0),
+            0,
+            0x18,
+            "",
+        );
         assert!(assumed.bdc_installed(&mut Pin(Err(()))));
         let active_low = H8Config {
             bdc_gpio_level: Some(PinState::Low),

@@ -69,7 +69,7 @@ pub fn init_devices(
     ec: &fstart_driver_lenovo::options::Options,
     resume: bool,
 ) -> (Identity, Acpi) {
-    let pmh7 = Pmh7::new(L520_H8.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(L520_H8.resources.pmh7().raw());
     pmh7.enable(
         &Pmh7Config {
             backlight_enable: true,

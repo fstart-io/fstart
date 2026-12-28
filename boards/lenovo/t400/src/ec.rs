@@ -51,7 +51,7 @@ pub fn init(
             .inspect_err(|_| fstart_log::error!("lenovo-t400: Bluetooth presence GPIO read failed"))
             .unwrap_or(false)
     };
-    let pmh7 = Pmh7::new(h8_config.resources.pmh7_base.raw());
+    let pmh7 = Pmh7::new(h8_config.resources.pmh7().raw());
     pmh7.backlight_enable(true);
     pmh7.dock_event_enable(true);
     pmh7.trackpoint_enable(options.trackpoint);
