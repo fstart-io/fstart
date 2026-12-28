@@ -1,0 +1,53 @@
+[package]
+name = "fstart-board-lenovo-x230"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.fstart]
+board = "lenovo-x230"
+name = "ThinkPad X230"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-intel" }
+
+[package.metadata.fstart.variants.lenovo-x230t]
+name = "ThinkPad X230t"
+features = ["x230t"]
+
+[package.metadata.fstart.variants.lenovo-x230-edp]
+name = "ThinkPad X230 eDP"
+features = ["x230_edp"]
+
+[package.metadata.fstart.variants.lenovo-x230s]
+name = "ThinkPad X230s"
+features = ["x230s"]
+
+[dependencies]
+fstart-core = { workspace = true, features = ["pci"] }
+fstart-platform-intel = { workspace = true }
+fstart-acpi = { workspace = true, features = ["x86"] }
+fstart-arch = { workspace = true, features = ["x86_64"] }
+fstart-driver-intel = { workspace = true }
+fstart-driver-ricoh = { workspace = true }
+fstart-driver-tpm = { workspace = true }
+fstart-pci = { workspace = true }
+embedded-hal = { workspace = true }
+fstart-driver-lenovo = { workspace = true, features = ["acpi"] }
+fstart-options = { workspace = true }
+fstart-log = { workspace = true }
+# Required at the crate root wherever fstart_log macros expand
+# (ufmt's macros emit `ufmt::` paths; see fstart-log docs).
+ufmt = { workspace = true }
+
+[features]
+x230t = []
+x230_edp = []
+x230s = []
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-intel/bundle-smm"]
+
+# One binary per stage, named after the stage: src/bin/<stage>.rs.
+
+[lints]
+workspace = true
