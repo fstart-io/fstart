@@ -48,10 +48,9 @@ reserves a 256 KiB SPI log after the 128 KiB training cache.
   `SPD_MEMORY_DOWN` (`variants/t431s/spd/samsung_4gb.spd.hex`), but
   `fstart-driver-intel`'s Sandy Bridge/Ivy Bridge raminit only reads SMBus
   SPDs today. Slot 0 is left `0` until memory-down SPD support is added.
-- **T430s dual graphics (`enable_dual_graphics`)**: coreboot toggles PEG10
-  power through `pmh7_dgpu_power_*`; `fstart-driver-lenovo`'s `Pmh7` does not
-  yet expose those helpers, so `peg10` stays off (matching coreboot's
-  `cmos.default`).
+- **T430s dual graphics (`enable_dual_graphics`)**: there is no option to
+  enable the discrete GPU. It is powered off and `peg10` stays off, which is
+  coreboot's `cmos.default`.
 - **T430s HDA verb ordering**: `HdaVerbTable` emits all pin defaults before
   `extra_verbs`, whereas coreboot's `cim_verb_data` interleaves four
   Vref/pin-control verbs before pins `0x1a..0x1e`.
