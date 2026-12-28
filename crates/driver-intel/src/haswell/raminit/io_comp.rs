@@ -16,7 +16,8 @@ enum Param {
     Odt,
     Slew,
 }
-fn signed(word: u32, width: u32) -> i32 {
+/// Sign-extend the low `width` bits of `word`.
+pub(super) fn signed(word: u32, width: u32) -> i32 {
     ((word << (32 - width)) as i32) >> (32 - width)
 }
 /// DDRIO global compensation controls (data, command, control and clock).
@@ -83,8 +84,7 @@ pub fn update_global(
         s.comp_ctl = [a, b];
     }
     force_comp(m, 8);
-    let data = m.read32(0x3a04);
-    let up = d1::RCOMP_ODT_UP.read(data);
+    let up = d1::RCOMP_ODT_UP.read(m.read32(0x3a04));
     if p == Global::DqOdt && !(16..=48).contains(&up) {
         let disable = u32::from(up < 16);
         a = c0::DISABLE_ODT_STATIC.val(disable).modify(a);
@@ -100,6 +100,9 @@ pub fn update_global(
     }
     match p {
         Global::DqOdt | Global::DisableStaticOdt => {
+            // Switching the static legs above changes the codes.
+            let data = m.read32(0x3a04);
+            let up = d1::RCOMP_ODT_UP.read(data);
             a = (c0::ODT_UP_DOWN_OFF.val(d1::RCOMP_ODT_DOWN.read(data).wrapping_sub(up))
                 + c0::FIXED_ODT_OFFSET::SET)
                 .modify(a);

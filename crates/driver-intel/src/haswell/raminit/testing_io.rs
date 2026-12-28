@@ -153,7 +153,7 @@ fn cadb(m: MchBar, ch: usize, victim: u32) {
     }
 }
 impl Profile {
-    pub fn setup(self, m: MchBar, t: &Topology, step: Stepping) -> Result<(), Error> {
+    pub fn io_test(self) -> IoTest {
         let (num, lc, stop, inc, wait) = match self {
             Self::Receive => (2, 7, 9, 32, 8),
             Self::Mpr => (128, 255, 9, 4, 0),
@@ -192,7 +192,6 @@ impl Profile {
                 ..Axis::default()
             };
         }
-        let channels = t.channels().fold(0, |v, c| v | (1 << c));
         IoTest {
             commands: if rd {
                 Commands::Read
@@ -210,7 +209,9 @@ impl Profile {
             pattern: if cad { Pattern::Cadb } else { Pattern::Basic },
             wait,
         }
-        .setup(m, t, step, channels)
+    }
+    pub fn setup(self, m: MchBar, t: &Topology, step: Stepping) -> Result<(), Error> {
+        self.io_test().setup(m, t, step, t.channel_mask())
     }
     pub fn run(self, m: MchBar, channels: u8) -> Result<u8, Error> {
         (if self == Self::Cadb {
@@ -401,6 +402,10 @@ impl IoTest {
     }
 }
 impl Pattern {
+    /// Loop exponent that keeps the total length: `ReadTurn` runs the test twice.
+    pub fn split_loops(self, log_loops: u32) -> u32 {
+        log_loops - u32::from(self == Self::ReadTurn)
+    }
     pub fn run(self, m: MchBar, channels: u8, clear: bool) -> Result<u8, Error> {
         use REUT_PAT_WDB_CL_CTRL as w;
         use REUT_SEQ_ADDR_INC_CTL as inc;

@@ -115,10 +115,11 @@ pub struct Rcomp {
     pub target: [u8; 5],
 }
 impl Rcomp {
-    pub const fn native(ult: bool, two_dpc: bool) -> Self {
+    pub const fn native(ult: bool, bdw: bool, two_dpc: bool) -> Self {
         if ult {
             Self {
-                resistor: [50, 40, 20, 20, 40],
+                // The Haswell MRC keeps the traditional CLK value on ULT.
+                resistor: [50, 40, 20, 20, if bdw { 40 } else { 25 }],
                 target: [50, 40, 20, 20, 29],
             }
         } else {
@@ -160,6 +161,14 @@ fn bias(c: Clock, ult: bool, cb: u32) -> u32 {
             [5, 4, 4, 3],
             [4, 4, 3, 3],
         ][f.min(4)][cb as usize]
+    }
+}
+/// Default Rx bias current for the frequency, voltage and current source trim.
+pub(super) fn rx_bias_code(m: MchBar, c: Clock, ult: bool, bdw: bool) -> u32 {
+    if bdw {
+        4
+    } else {
+        bias(c, ult, m.read32(0x3918) & 3)
     }
 }
 fn data(m: MchBar, t: &Topology, c: Clock, tm: Timings, ult: bool, s: &mut TrainingState) {
@@ -205,11 +214,7 @@ fn data(m: MchBar, t: &Topology, c: Clock, tm: Timings, ult: bool, s: &mut Train
         + d0::DISABLE_ODT_STATIC.val(ult.into()))
     .value;
     m.write32(DdrioReg::Control0.broadcast(bdw), dq0);
-    let rx_bias = if bdw {
-        4
-    } else {
-        bias(c, ult, m.read32(0x3918) & 3)
-    };
+    let rx_bias = rx_bias_code(m, c, ult, bdw);
     let dq1 = (d1::DLL_MASK.val(1)
         + d1::RX_BIAS_CTL.val(rx_bias)
         + d1::ODT_DELAY.val(14)
@@ -407,7 +412,7 @@ pub fn configure(
     let bdw = s.bdw;
     let comp = cfg
         .rcomp
-        .unwrap_or(Rcomp::native(ult, t.dpc.contains(&2)))
+        .unwrap_or(Rcomp::native(ult, bdw, t.dpc.contains(&2)))
         .codes()?;
     let hi = u32::from(!ult);
     let vdd = if ult { 1350 } else { 1500 };

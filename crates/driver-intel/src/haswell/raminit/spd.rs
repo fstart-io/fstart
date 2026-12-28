@@ -34,6 +34,9 @@ impl Topology {
     pub fn channels(&self) -> impl Iterator<Item = usize> + '_ {
         (0..2).filter(|&ch| self.dpc[ch] != 0)
     }
+    pub fn channel_mask(&self) -> u8 {
+        self.channels().fold(0, |mask, ch| mask | 1 << ch)
+    }
     pub fn populated_ranks(&self, ch: usize) -> impl Iterator<Item = usize> + '_ {
         (0..4).filter(move |&rank| self.rankmap[ch] & (1 << rank) != 0)
     }

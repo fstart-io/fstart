@@ -1,5 +1,6 @@
 //! Cold and cached task schedules and CAR-owned cache payload.
 use super::{
+    ber_margin::LimitParam,
     centering::{Eye, EyeMargins},
     configure_mc::{Config, TrainingState},
     ddr3::{ModeRegisters, ResetPin},
@@ -100,7 +101,7 @@ impl Board<'_> {
             };
         }
         let key = identity(
-            b"haswell-native-ddr3-v3",
+            b"haswell-native-ddr3-v4",
             &map,
             0,
             0,
@@ -186,11 +187,11 @@ impl Frame {
     }
 }
 /// Named eye margin slots so stages cannot overwrite another stage's eye.
-struct Margins {
-    wr_t: EyeMargins,
-    rd_t: EyeMargins,
-    rd_v: EyeMargins,
-    wr_v: EyeMargins,
+pub(super) struct Margins {
+    pub(super) wr_t: EyeMargins,
+    pub(super) rd_t: EyeMargins,
+    pub(super) rd_v: EyeMargins,
+    pub(super) wr_v: EyeMargins,
     cmd_v: EyeMargins,
 }
 impl Margins {
@@ -201,6 +202,14 @@ impl Margins {
         wr_v: [[[[0; 2]; 9]; 2]; 4],
         cmd_v: [[[[0; 2]; 9]; 2]; 4],
     };
+    pub(super) fn data_eye(&mut self, eye: LimitParam) -> &mut EyeMargins {
+        match eye {
+            LimitParam::RdT => &mut self.rd_t,
+            LimitParam::WrT => &mut self.wr_t,
+            LimitParam::RdV => &mut self.rd_v,
+            LimitParam::WrV => &mut self.wr_v,
+        }
+    }
 }
 /// Allocate statically in CAR, not on the bootblock stack. Capture and
 /// replay use the same backing array. No allocation or SPI writes in raminit.
@@ -342,7 +351,7 @@ pub unsafe fn raminit<'a>(
         margins,
     } = workspace;
     s.reset(bdw);
-    frame.magic = *b"HSW5";
+    frame.magic = *b"HSW6";
     frame.key = board.cache_key(host, cpu);
     let t = task!(
         "PROCSPD",
@@ -406,18 +415,18 @@ pub unsafe fn raminit<'a>(
                     "1D RDVC1D",
                     centering::train_1d(m, &t, step, s, Eye::ReadVoltage, &mut margins.rd_v)
                 );
-                // Use wr_v as scratch before WRVC2D populates it so wr_t stays intact.
                 task!(
                     "OPTPARAM",
                     opt_param::train_all(
                         m,
                         &t,
+                        c,
                         step,
                         board.config.ult,
                         s,
                         &mut mrs,
                         &limits,
-                        &mut margins.wr_v,
+                        margins,
                     )
                 );
                 io_comp::optimise_comp(m, &t, s);
@@ -438,7 +447,6 @@ pub unsafe fn raminit<'a>(
                         &mut margins.cmd_v,
                     )
                 );
-                margins.wr_v = [[[[0; 2]; 9]; 2]; 4];
                 task!(
                     "WRVC2D",
                     centering_2d::train_write_voltage_2d(
@@ -718,7 +726,7 @@ mod tests {
             &mut frame.spd,
         )
         .unwrap();
-        frame.magic = *b"HSW5";
+        frame.magic = *b"HSW6";
         frame.tck = 320;
         frame.mrs[2][0][0] = 0x0408;
         let mut bytes = [0; CACHE_BYTES + 1];

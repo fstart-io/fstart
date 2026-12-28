@@ -21,6 +21,9 @@ pub const fn rtt_nom(ohms: u16) -> Option<u16> {
     })
 }
 
+/// RTT_NOM values in order of rising power. RTT_WR has the first three.
+pub(super) const RTT_OHMS: [u16; 6] = [0, 120, 60, 40, 30, 20];
+
 /// Values by MR number, channel and physical slot; reused after training.
 #[derive(Default, Clone, Copy)]
 pub struct ModeRegisters(pub [[[u16; 2]; 2]; 4]);
@@ -40,7 +43,8 @@ impl ModeRegisters {
             for slot in 0..2 {
                 if t.dimms[ch][slot].is_some() {
                     m.0[0][ch][slot] = mr0;
-                    m.0[1][ch][slot] = 2 | if t.dpc[ch] == 2 { 1 << 2 } else { 0 };
+                    // RZQ/6 drive strength on every DIMM.
+                    m.0[1][ch][slot] = if t.dpc[ch] == 2 { 1 << 2 } else { 0 };
                     m.0[2][ch][slot] = mr2;
                 }
             }

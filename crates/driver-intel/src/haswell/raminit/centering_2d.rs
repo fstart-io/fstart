@@ -9,7 +9,7 @@ use super::{
     configure_mc::{TrainingState, write_rx_offset_vdq},
     ddr3::{self, ModeRegisters, ResetPin},
     spd::Topology,
-    testing_io::{Pattern, Profile, Stepping, select_ranks},
+    testing_io::{IoTest, Pattern, Profile, Stepping, select_ranks},
     *,
 };
 use DDR_DATA_RX_TRAIN_RANK as rx;
@@ -41,7 +41,11 @@ pub fn train_command_voltage(
     margins: &mut EyeMargins,
 ) -> Result<(), Error> {
     // Setup CADB before selecting ranks so SEQ_ADDR_WRAP reflects rank count.
-    Profile::Cadb.setup(m, t, step)?;
+    IoTest {
+        stop_on_error: 0,
+        ..Profile::Cadb.io_test()
+    }
+    .setup(m, t, step, t.channel_mask())?;
     let mut chanmask = 0u8;
     for ch in 0..2 {
         chanmask |= select_ranks(m, t, ch, t.rankmap[ch]);
@@ -140,7 +144,11 @@ pub fn train_write_voltage_2d(
     wr_v: &mut EyeMargins,
 ) -> Result<(), Error> {
     const TIME_POINTS: [i32; NUM_2D_TIME_POINTS] = [-4, 0, 4];
-    Profile::Basic.setup(m, t, step)?;
+    IoTest {
+        loops: 17,
+        ..Profile::Basic.io_test()
+    }
+    .setup(m, t, step, t.channel_mask())?;
     let mut chanmask = 0u8;
     for ch in 0..2 {
         chanmask |= select_ranks(m, t, ch, t.rankmap[ch]);
@@ -257,7 +265,12 @@ fn rdvc_pass(
     let sum_w = if en_2d { NUM_2D_TIME_POINTS as i32 } else { 1 };
     let lanes = usize::from(t.lanes);
 
-    Profile::Basic.setup(m, t, step)?;
+    IoTest {
+        // Stop once every lane has failed.
+        stop_on_error: 2,
+        ..Profile::Basic.io_test()
+    }
+    .setup(m, t, step, t.channel_mask())?;
     let mut chanmask = 0u8;
     for ch in 0..2 {
         chanmask |= select_ranks(m, t, ch, t.rankmap[ch]);
@@ -471,6 +484,18 @@ fn rdvc_pass(
     Ok(())
 }
 
+/// Center the read voltage of each lane at the trained timing only.
+pub fn center_read_voltage(
+    m: MchBar,
+    t: &Topology,
+    step: Stepping,
+    s: &mut TrainingState,
+    rd_t: &mut EyeMargins,
+    rd_v: &mut EyeMargins,
+) -> Result<(), Error> {
+    rdvc_pass(m, t, step, s, RdvcPass::Pass1d, false, rd_t, rd_v)
+}
+
 /// 2D read voltage centering (`RDVC2D`): 1D pass with per-bit reset, then 2D pass.
 pub fn train_read_voltage_2d(
     m: MchBar,
@@ -484,141 +509,104 @@ pub fn train_read_voltage_2d(
     rdvc_pass(m, t, step, s, RdvcPass::Pass2d, false, rd_t, rd_v)
 }
 
-/// 2D data timing centering (`WRTC2D` / `RDTC2D`) with optional per-bit
-/// deskew and read duty-cycle split.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "matches hardware 2D timing sweep"
-)]
-pub fn time_centering(
-    m: MchBar,
-    t: &Topology,
-    step: Stepping,
-    s: &mut TrainingState,
-    chanmask_in: u8,
-    param: Param,
-    en_per_bit: bool,
-    en_duty_cycle: bool,
-    en_2d: bool,
-    margins: &mut EyeMargins,
-) -> Result<(), Error> {
-    const VREF_PTS: [i32; NUM_VREF_POINTS] = [0, -6, -12, -18, 6, 12, 18];
-    const EH_W: [i32; NUM_VREF_POINTS] = [6, 2, 1, 0, 2, 1, 0];
-    const EW_W: [i32; NUM_VREF_POINTS] = [0, 1, 2, 3, 1, 2, 3];
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Read,
+    Write,
+}
 
-    let param_v = if param == Param::RdT {
-        Param::RdV
-    } else {
-        Param::WrV
-    };
-    let param_b = if param == Param::RdT {
-        Param::RdTBit
-    } else {
-        Param::WrTBit
-    };
-    let duty = en_duty_cycle && param == Param::RdT;
-    let strobes = if duty { 2usize } else { 1usize };
-    let lanes = usize::from(t.lanes);
+/// Data timing centering (`WRTC2D` / `RDTC2D`).
+pub struct TimeCentering {
+    pub direction: Direction,
+    pub channels: u8,
+    pub log_loops: u32,
+    /// Deskew the bits of each lane first.
+    pub per_bit: bool,
+    /// Center the read strobe edges separately.
+    pub duty_cycle: bool,
+    /// Weigh the eye at several voltages.
+    pub two_d: bool,
+}
+impl TimeCentering {
+    pub const fn new(direction: Direction) -> Self {
+        Self {
+            direction,
+            channels: 3,
+            log_loops: 15,
+            per_bit: false,
+            duty_cycle: false,
+            two_d: false,
+        }
+    }
 
-    Profile::Basic.setup(m, t, step)?;
-    for r in 0..4 {
-        let mut rmask = 0u8;
-        for ch in 0..2 {
-            let want = if chanmask_in & (1 << ch) != 0 && t.rankmap[ch] & (1 << r) != 0 {
-                1 << r
-            } else {
-                0
-            };
-            rmask |= select_ranks(m, t, ch, want);
+    pub fn train(
+        self,
+        m: MchBar,
+        t: &Topology,
+        step: Stepping,
+        s: &mut TrainingState,
+        margins: &mut EyeMargins,
+    ) -> Result<(), Error> {
+        let Self {
+            direction,
+            channels,
+            log_loops,
+            per_bit: en_per_bit,
+            duty_cycle: en_duty_cycle,
+            two_d: en_2d,
+        } = self;
+        const VREF_PTS: [i32; NUM_VREF_POINTS] = [0, -6, -12, -18, 6, 12, 18];
+        const EH_W: [i32; NUM_VREF_POINTS] = [6, 2, 1, 0, 2, 1, 0];
+        const EW_W: [i32; NUM_VREF_POINTS] = [0, 1, 2, 3, 1, 2, 3];
+
+        let (param, param_v, param_b) = match direction {
+            Direction::Read => (Param::RdT, Param::RdV, Param::RdTBit),
+            Direction::Write => (Param::WrT, Param::WrV, Param::WrTBit),
+        };
+        let duty = en_duty_cycle && param == Param::RdT;
+        let strobes = if duty { 2usize } else { 1usize };
+        let lanes = usize::from(t.lanes);
+
+        IoTest {
+            loops: Pattern::ReadTurn.split_loops(log_loops),
+            ..Profile::Basic.io_test()
         }
-        if rmask == 0 {
-            continue;
-        }
-        if en_per_bit {
-            // Start per-bit deskew centered at 8 before byte centering.
-            Margin {
-                param: param_b,
-                target: Target::All,
-                rank: r,
-                regfile: RegFile::Current,
-                commit: false,
+        .setup(m, t, step, t.channel_mask())?;
+        for r in 0..4 {
+            let mut rmask = 0u8;
+            for ch in 0..2 {
+                let ranks = if channels & (1 << ch) != 0 { 1 << r } else { 0 };
+                rmask |= select_ranks(m, t, ch, ranks);
             }
-            .apply(m, t, s, 0x8888_8888u32 as i32)?;
-            for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
-                for b in 0..lanes {
-                    let slot = if param == Param::RdT {
-                        &mut s.rx_bit[ch][r][b]
-                    } else {
-                        &mut s.tx_bit[ch][r][b]
-                    };
-                    *slot = 0x8888_8888;
+            if rmask == 0 {
+                continue;
+            }
+            if en_per_bit {
+                // Start per-bit deskew centered at 8 before byte centering.
+                Margin {
+                    param: param_b,
+                    target: Target::All,
+                    rank: r,
+                    regfile: RegFile::Current,
+                    commit: false,
                 }
-            }
-        }
-        measure_byte(
-            m,
-            t,
-            s,
-            rmask,
-            r,
-            Some(r),
-            param_v,
-            Pattern::Basic,
-            true,
-            param_v.max_step(),
-            margins,
-        )?;
-        let mut eh = [[0i32; 9]; 2];
-        let mut ew = [[0i32; 9]; 2];
-        let mut v_scale = [[MAX_V_SCALE; 9]; 2];
-        for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
-            let mut min_vs = MAX_V_SCALE;
-            for b in 0..lanes {
-                let [l, hi] = margins[r][ch][b];
-                eh[ch][b] = i32::from(l + hi) / 10;
-                let vs = (eh[ch][b] / 2).clamp(1, MAX_V_SCALE);
-                v_scale[ch][b] = vs;
-                min_vs = min_vs.min(vs);
-            }
-            if param_v == Param::WrV {
-                v_scale[ch][..lanes].fill(min_vs);
-            }
-        }
-
-        let mut eye_shape = [[[[0u16; 2]; 9]; 2]; NUM_VREF_POINTS];
-        let mut c_sum = [[[0i32; 9]; 2]; 2];
-        let mut w_sum = [[[0i32; 9]; 2]; 2];
-        let mut rx_shift = [[0i32; 9]; 2];
-        for st in 0..strobes {
-            if duty {
-                let chunk = if st == 0 { 0x55 } else { 0xaa };
-                for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
-                    m.write32(
-                        mc(0x4098, ch),
-                        REUT_ERR_CTL::SELECTIVE_ERR_ENABLE_CHUNK
-                            .val(chunk)
-                            .modify(m.read32(mc(0x4098, ch))),
-                    );
-                }
-            }
-            for (vi, &vp) in VREF_PTS.iter().enumerate() {
+                .apply(m, t, s, 0x8888_8888u32 as i32)?;
                 for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
                     for b in 0..lanes {
-                        let v_off = (vp * v_scale[ch][b]) / MAX_V_SCALE;
-                        // Preserve RdV inside s.offset while sweeping RdT.
-                        Margin {
-                            param: param_v,
-                            target: Target::Lane(ch, b),
-                            rank: r,
-                            regfile: RegFile::Rank,
-                            commit: param_v == Param::RdV,
-                        }
-                        .apply(m, t, s, v_off)?;
-                        if param_v == Param::WrV {
-                            break;
-                        }
+                        let slot = if param == Param::RdT {
+                            &mut s.rx_bit[ch][r][b]
+                        } else {
+                            &mut s.tx_bit[ch][r][b]
+                        };
+                        *slot = 0x8888_8888;
                     }
                 }
+            }
+            // One point needs no weights and no voltage scale.
+            let mut eh = [[1i32; 9]; 2];
+            let mut ew = [[0i32; 9]; 2];
+            let mut v_scale = [[MAX_V_SCALE; 9]; 2];
+            if en_2d {
                 measure_byte(
                     m,
                     t,
@@ -626,163 +614,227 @@ pub fn time_centering(
                     rmask,
                     r,
                     Some(r),
-                    param,
+                    param_v,
                     Pattern::ReadTurn,
                     true,
-                    param.max_step(),
+                    param_v.max_step(),
                     margins,
                 )?;
-                if param_v == Param::RdV {
-                    Margin {
-                        param: Param::RdV,
-                        target: Target::All,
-                        rank: r,
-                        regfile: RegFile::Current,
-                        commit: true,
-                    }
-                    .apply(m, t, s, 0)?;
-                }
                 for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                    let mut min_vs = MAX_V_SCALE;
                     for b in 0..lanes {
                         let [l, hi] = margins[r][ch][b];
-                        eye_shape[vi][ch][b] = [l, hi];
-                        let w = EH_W[vi] * eh[ch][b] + EW_W[vi] * ew[ch][b];
-                        if vi == 0 {
-                            ew[ch][b] = i32::from(l + hi) / 10;
-                        }
-                        c_sum[st][ch][b] += w * (i32::from(hi) - i32::from(l));
-                        w_sum[st][ch][b] += w;
+                        eh[ch][b] = i32::from(l + hi) / 10;
+                        let vs = (eh[ch][b] / 2).clamp(1, MAX_V_SCALE);
+                        v_scale[ch][b] = vs;
+                        min_vs = min_vs.min(vs);
                     }
-                }
-                if !en_2d {
-                    break;
-                }
-            }
-            if duty {
-                for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
-                    m.write32(
-                        mc(0x4098, ch),
-                        REUT_ERR_CTL::SELECTIVE_ERR_ENABLE_CHUNK
-                            .val(0xff)
-                            .modify(m.read32(mc(0x4098, ch))),
-                    );
-                }
-            }
-            for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
-                for b in 0..lanes {
-                    let denom = (w_sum[st][ch][b] * 20).max(1);
-                    let shift = (c_sum[st][ch][b]
-                        + sign_i32(c_sum[st][ch][b]) * w_sum[st][ch][b] * 10)
-                        / denom;
-                    if param == Param::RdT {
-                        if duty && st == 0 {
-                            // Hold DQS_P shift until both strobe sweeps finish so the
-                            // second sweep reads the actual hardware baseline from s.rx.
-                            rx_shift[ch][b] = shift;
-                        } else {
-                            let word = &mut s.rx[ch][r][b];
-                            let p_shift = if duty { rx_shift[ch][b] } else { shift };
-                            let p = (rx::DQS_P.read(*word) as i32 + p_shift).clamp(0, 63) as u32;
-                            let n = (rx::DQS_N.read(*word) as i32 + shift).clamp(0, 63) as u32;
-                            *word = (rx::DQS_P.val(p) + rx::DQS_N.val(n)).modify(*word);
-                            set_rx(m, s.bdw, ch, r, b, *word);
-                        }
-                    } else {
-                        let word = &mut s.tx[ch][r][b];
-                        let dq = (tx::DQ_DELAY.read(*word) as i32 + shift).clamp(0, 511) as u32;
-                        *word = tx::DQ_DELAY.val(dq).modify(*word);
-                        set_tx(m, s.bdw, ch, r, b, *word);
+                    if param_v == Param::WrV {
+                        v_scale[ch][..lanes].fill(min_vs);
                     }
                 }
             }
-        }
 
-        if en_per_bit {
-            let mut sum_bit = [[[0i32; 8]; 9]; 2];
-            for (vi, &vp) in VREF_PTS.iter().enumerate() {
-                let mut mbit = [[[[8u8; 2]; 8]; 9]; 2];
+            let mut eye_shape = [[[[0u16; 2]; 9]; 2]; NUM_VREF_POINTS];
+            let mut c_sum = [[[0i32; 9]; 2]; 2];
+            let mut w_sum = [[[0i32; 9]; 2]; 2];
+            let mut rx_shift = [[0i32; 9]; 2];
+            for st in 0..strobes {
+                if duty {
+                    let chunk = if st == 0 { 0x55 } else { 0xaa };
+                    for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                        m.write32(
+                            mc(0x4098, ch),
+                            REUT_ERR_CTL::SELECTIVE_ERR_ENABLE_CHUNK
+                                .val(chunk)
+                                .modify(m.read32(mc(0x4098, ch))),
+                        );
+                    }
+                }
+                for (vi, &vp) in VREF_PTS.iter().enumerate() {
+                    for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                        for b in 0..lanes {
+                            let v_off = (vp * v_scale[ch][b]) / MAX_V_SCALE;
+                            // Preserve RdV inside s.offset while sweeping RdT.
+                            Margin {
+                                param: param_v,
+                                target: Target::Lane(ch, b),
+                                rank: r,
+                                regfile: RegFile::Rank,
+                                commit: param_v == Param::RdV,
+                            }
+                            .apply(m, t, s, v_off)?;
+                            if param_v == Param::WrV {
+                                break;
+                            }
+                        }
+                    }
+                    measure_byte(
+                        m,
+                        t,
+                        s,
+                        rmask,
+                        r,
+                        Some(r),
+                        param,
+                        Pattern::ReadTurn,
+                        true,
+                        param.max_step(),
+                        margins,
+                    )?;
+                    if param_v == Param::RdV {
+                        Margin {
+                            param: Param::RdV,
+                            target: Target::All,
+                            rank: r,
+                            regfile: RegFile::Current,
+                            commit: true,
+                        }
+                        .apply(m, t, s, 0)?;
+                    }
+                    for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                        for b in 0..lanes {
+                            let [l, hi] = margins[r][ch][b];
+                            eye_shape[vi][ch][b] = [l, hi];
+                            let w = EH_W[vi] * eh[ch][b] + EW_W[vi] * ew[ch][b];
+                            if vi == 0 {
+                                ew[ch][b] = i32::from(l + hi) / 10;
+                            }
+                            c_sum[st][ch][b] += w * (i32::from(hi) - i32::from(l));
+                            w_sum[st][ch][b] += w;
+                        }
+                    }
+                    if !en_2d {
+                        break;
+                    }
+                }
+                if duty {
+                    for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                        m.write32(
+                            mc(0x4098, ch),
+                            REUT_ERR_CTL::SELECTIVE_ERR_ENABLE_CHUNK
+                                .val(0xff)
+                                .modify(m.read32(mc(0x4098, ch))),
+                        );
+                    }
+                }
                 for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
                     for b in 0..lanes {
-                        let v_off = (vp * v_scale[ch][b]) / MAX_V_SCALE;
+                        let denom = (w_sum[st][ch][b] * 20).max(1);
+                        let shift = (c_sum[st][ch][b]
+                            + sign_i32(c_sum[st][ch][b]) * w_sum[st][ch][b] * 10)
+                            / denom;
+                        if param == Param::RdT {
+                            if duty && st == 0 {
+                                // Hold DQS_P shift until both strobe sweeps finish so the
+                                // second sweep reads the actual hardware baseline from s.rx.
+                                rx_shift[ch][b] = shift;
+                            } else {
+                                let word = &mut s.rx[ch][r][b];
+                                let p_shift = if duty { rx_shift[ch][b] } else { shift };
+                                let p =
+                                    (rx::DQS_P.read(*word) as i32 + p_shift).clamp(0, 63) as u32;
+                                let n = (rx::DQS_N.read(*word) as i32 + shift).clamp(0, 63) as u32;
+                                *word = (rx::DQS_P.val(p) + rx::DQS_N.val(n)).modify(*word);
+                                set_rx(m, s.bdw, ch, r, b, *word);
+                            }
+                        } else {
+                            let word = &mut s.tx[ch][r][b];
+                            let dq = (tx::DQ_DELAY.read(*word) as i32 + shift).clamp(0, 511) as u32;
+                            *word = tx::DQ_DELAY.val(dq).modify(*word);
+                            set_tx(m, s.bdw, ch, r, b, *word);
+                        }
+                    }
+                }
+            }
+
+            if en_per_bit {
+                let mut sum_bit = [[[0i32; 8]; 9]; 2];
+                for (vi, &vp) in VREF_PTS.iter().enumerate() {
+                    let mut mbit = [[[[8u8; 2]; 8]; 9]; 2];
+                    for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                        for b in 0..lanes {
+                            let v_off = (vp * v_scale[ch][b]) / MAX_V_SCALE;
+                            Margin {
+                                param: param_v,
+                                target: Target::Lane(ch, b),
+                                rank: r,
+                                regfile: RegFile::Rank,
+                                commit: param_v == Param::RdV,
+                            }
+                            .apply(m, t, s, v_off)?;
+                            if param_v == Param::WrV {
+                                break;
+                            }
+                        }
+                    }
+                    measure_bit(
+                        m,
+                        t,
+                        s,
+                        rmask,
+                        r,
+                        param_b,
+                        Pattern::ReadTurn,
+                        &eye_shape[vi],
+                        15,
+                        &mut mbit,
+                    )?;
+                    if param_v == Param::RdV {
                         Margin {
-                            param: param_v,
+                            param: Param::RdV,
+                            target: Target::All,
+                            rank: r,
+                            regfile: RegFile::Current,
+                            commit: true,
+                        }
+                        .apply(m, t, s, 0)?;
+                    }
+                    for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                        for b in 0..lanes {
+                            let w = EH_W[vi] * eh[ch][b] + EW_W[vi] * ew[ch][b];
+                            for bit in 0..8 {
+                                let [l, hi] = mbit[ch][b][bit];
+                                sum_bit[ch][b][bit] += w * (i32::from(hi) + i32::from(l) - 16);
+                            }
+                        }
+                    }
+                    if !en_2d {
+                        break;
+                    }
+                }
+                for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
+                    for b in 0..lanes {
+                        let denom = (w_sum[0][ch][b] * 2).max(1);
+                        let mut packed = 0u32;
+                        for bit in 0..8 {
+                            let sb = sum_bit[ch][b][bit];
+                            let delta = (sb + sign_i32(sb) * w_sum[0][ch][b]) / denom;
+                            let val = (8 + delta).clamp(0, 15) as u32;
+                            packed |= val << (4 * bit);
+                        }
+                        Margin {
+                            param: param_b,
                             target: Target::Lane(ch, b),
                             rank: r,
-                            regfile: RegFile::Rank,
-                            commit: param_v == Param::RdV,
+                            regfile: RegFile::Current,
+                            commit: true,
                         }
-                        .apply(m, t, s, v_off)?;
-                        if param_v == Param::WrV {
-                            break;
-                        }
+                        .apply(m, t, s, packed as i32)?;
                     }
-                }
-                measure_bit(
-                    m,
-                    t,
-                    s,
-                    rmask,
-                    r,
-                    param_b,
-                    Pattern::ReadTurn,
-                    &eye_shape[vi],
-                    15,
-                    &mut mbit,
-                )?;
-                if param_v == Param::RdV {
-                    Margin {
-                        param: Param::RdV,
-                        target: Target::All,
-                        rank: r,
-                        regfile: RegFile::Current,
-                        commit: true,
-                    }
-                    .apply(m, t, s, 0)?;
-                }
-                for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
-                    for b in 0..lanes {
-                        let w = EH_W[vi] * eh[ch][b] + EW_W[vi] * ew[ch][b];
-                        for bit in 0..8 {
-                            let [l, hi] = mbit[ch][b][bit];
-                            sum_bit[ch][b][bit] += w * (i32::from(hi) + i32::from(l) - 16);
-                        }
-                    }
-                }
-                if !en_2d {
-                    break;
-                }
-            }
-            for ch in t.channels().filter(|&c| rmask & (1 << c) != 0) {
-                for b in 0..lanes {
-                    let denom = (w_sum[0][ch][b] * 2).max(1);
-                    let mut packed = 0u32;
-                    for bit in 0..8 {
-                        let sb = sum_bit[ch][b][bit];
-                        let delta = (sb + sign_i32(sb) * w_sum[0][ch][b]) / denom;
-                        let val = (8 + delta).clamp(0, 15) as u32;
-                        packed |= val << (4 * bit);
-                    }
-                    Margin {
-                        param: param_b,
-                        target: Target::Lane(ch, b),
-                        rank: r,
-                        regfile: RegFile::Current,
-                        commit: true,
-                    }
-                    .apply(m, t, s, packed as i32)?;
                 }
             }
         }
+        Margin {
+            param: param_v,
+            target: Target::All,
+            rank: 0,
+            regfile: RegFile::Current,
+            commit: param_v == Param::RdV,
+        }
+        .apply(m, t, s, 0)?;
+        Ok(())
     }
-    Margin {
-        param: param_v,
-        target: Target::All,
-        rank: 0,
-        regfile: RegFile::Current,
-        commit: param_v == Param::RdV,
-    }
-    .apply(m, t, s, 0)?;
-    Ok(())
 }
 
 /// 2D write timing centering (`WRTC2D`).
@@ -793,31 +845,16 @@ pub fn train_write_timing_2d(
     s: &mut TrainingState,
     margins: &mut EyeMargins,
 ) -> Result<(), Error> {
-    let all_ch = t.channels().fold(0u8, |acc, c| acc | (1 << c));
-    time_centering(
-        m,
-        t,
-        step,
-        s,
-        all_ch,
-        Param::WrT,
-        true,
-        false,
-        false,
-        margins,
-    )?;
-    time_centering(
-        m,
-        t,
-        step,
-        s,
-        all_ch,
-        Param::WrT,
-        false,
-        false,
-        true,
-        margins,
-    )
+    TimeCentering {
+        per_bit: true,
+        ..TimeCentering::new(Direction::Write)
+    }
+    .train(m, t, step, s, margins)?;
+    TimeCentering {
+        two_d: true,
+        ..TimeCentering::new(Direction::Write)
+    }
+    .train(m, t, step, s, margins)
 }
 
 /// 2D read timing centering (`RDTC2D`).
@@ -828,29 +865,15 @@ pub fn train_read_timing_2d(
     s: &mut TrainingState,
     margins: &mut EyeMargins,
 ) -> Result<(), Error> {
-    let all_ch = t.channels().fold(0u8, |acc, c| acc | (1 << c));
-    time_centering(
-        m,
-        t,
-        step,
-        s,
-        all_ch,
-        Param::RdT,
-        true,
-        false,
-        false,
-        margins,
-    )?;
-    time_centering(
-        m,
-        t,
-        step,
-        s,
-        all_ch,
-        Param::RdT,
-        false,
-        true,
-        true,
-        margins,
-    )
+    TimeCentering {
+        per_bit: true,
+        ..TimeCentering::new(Direction::Read)
+    }
+    .train(m, t, step, s, margins)?;
+    TimeCentering {
+        duty_cycle: true,
+        two_d: true,
+        ..TimeCentering::new(Direction::Read)
+    }
+    .train(m, t, step, s, margins)
 }
