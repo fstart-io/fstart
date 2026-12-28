@@ -412,7 +412,8 @@ pub fn clkmode(si: &SysInfo, mch: &MchBar) {
         (1 << 8) | (1 << 5) // 800 MHz
     };
 
-    if si.boot_path == crate::BootPath::Normal {
+    // Like CLKCFG: lost in S3, kept over a warm reset.
+    if si.boot_path != crate::BootPath::WarmReset {
         let v = mch.read16(mchbar::MPLLCTL);
         mch.write16(mchbar::MPLLCTL, (v & !0x033F) | mpll_ctl);
     }

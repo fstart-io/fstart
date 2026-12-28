@@ -663,6 +663,16 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
         Ok(())
     }
 
+    /// Point the IGD back at the OpRegion of the cold boot; the OS restores
+    /// the display.
+    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+        self.enable_ecam();
+        if let Some(address) = opregion.filter(|_| self.igd_present()) {
+            super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsmisci, address);
+        }
+        Ok(())
+    }
+
     fn post_verify_init(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
