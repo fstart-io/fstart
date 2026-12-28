@@ -1872,7 +1872,6 @@ mod tests {
              .type fstart_smm_handler, @function\n\
              fstart_smm_handler:\n\
               and $-64, %rsp\n\
-              sub $16, %rsp\n\
               ret\n\
              .size fstart_smm_handler, .-fstart_smm_handler\n\
              .section .stack_sizes,\"o\",@progbits,.text\n\
