@@ -1,0 +1,18 @@
+[package]
+name = "fstart-board-adlink-alva"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata.fstart]
+board = "adlink-alva"
+name = "ADLINK Ampere Altra Developer Platform"
+arch = "aarch64"
+build-profile = { dependency = "fstart-platform-ampere" }
+
+[dependencies]
+fstart-platform-ampere = { workspace = true }
+
+[lints]
+workspace = true
