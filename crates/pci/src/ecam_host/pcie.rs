@@ -35,17 +35,18 @@ use tock_registers::fields::{Field, FieldValue};
 use super::{MAX_PCI_DEVICES, PciEcam, faces_downstream};
 use crate::ecam::{FUNCTION_CONFIG_BYTES, PcieFlags};
 use crate::{
-    EcamDevice, PCI_ACS, PCI_ACS_CAPABILITY, PCI_ACS_CONTROL, PCI_AER_CORRECTABLE_STATUS,
-    PCI_AER_ROOT_ERROR_STATUS, PCI_AER_ROOT_STATUS, PCI_AER_UNCORRECTABLE_STATUS, PCI_EXP_DEVCAP,
-    PCI_EXP_DEVCAP2, PCI_EXP_DEVCTL, PCI_EXP_DEVCTL2, PCI_EXP_LNKCAP, PCI_EXP_LNKCTL,
-    PCI_EXP_LNKSTA, PCI_EXPRESS_CAPABILITIES as Flags, PCI_EXPRESS_DEVICE_CAPABILITIES as DevCap,
-    PCI_EXPRESS_DEVICE_CAPABILITIES_2 as DevCap2, PCI_EXPRESS_DEVICE_CONTROL as DevCtl,
-    PCI_EXPRESS_DEVICE_CONTROL_2 as DevCtl2, PCI_EXPRESS_LINK_CAPABILITIES as LinkCap,
-    PCI_EXPRESS_LINK_CONTROL as LinkCtl, PCI_EXPRESS_LINK_STATUS as LinkStatus, PCI_EXT_CAP_ID_ACS,
-    PCI_EXT_CAP_ID_AER, PCI_EXT_CAP_ID_ARI, PCI_EXT_CAP_ID_L1SS, PCI_EXT_CAP_ID_LTR,
-    PCI_HEADER_TYPE_BRIDGE, PCI_L1SS_CAP, PCI_L1SS_CAPABILITIES as L1ssCap,
-    PCI_L1SS_CONTROL_1 as L1ssCtl1, PCI_L1SS_CONTROL_2 as L1ssCtl2, PCI_L1SS_CTL1, PCI_L1SS_CTL2,
-    PCI_LTR_MAX_LATENCIES as LtrMax, PCI_LTR_MAX_SNOOP, PciAddress,
+    EcamDevice, EcamReads, PCI_ACS, PCI_ACS_CAPABILITY, PCI_ACS_CONTROL,
+    PCI_AER_CORRECTABLE_STATUS, PCI_AER_ROOT_ERROR_STATUS, PCI_AER_ROOT_STATUS,
+    PCI_AER_UNCORRECTABLE_STATUS, PCI_EXP_DEVCAP, PCI_EXP_DEVCAP2, PCI_EXP_DEVCTL, PCI_EXP_DEVCTL2,
+    PCI_EXP_LNKCAP, PCI_EXP_LNKCTL, PCI_EXP_LNKSTA, PCI_EXPRESS_CAPABILITIES as Flags,
+    PCI_EXPRESS_DEVICE_CAPABILITIES as DevCap, PCI_EXPRESS_DEVICE_CAPABILITIES_2 as DevCap2,
+    PCI_EXPRESS_DEVICE_CONTROL as DevCtl, PCI_EXPRESS_DEVICE_CONTROL_2 as DevCtl2,
+    PCI_EXPRESS_LINK_CAPABILITIES as LinkCap, PCI_EXPRESS_LINK_CONTROL as LinkCtl,
+    PCI_EXPRESS_LINK_STATUS as LinkStatus, PCI_EXT_CAP_ID_ACS, PCI_EXT_CAP_ID_AER,
+    PCI_EXT_CAP_ID_ARI, PCI_EXT_CAP_ID_L1SS, PCI_EXT_CAP_ID_LTR, PCI_HEADER_TYPE_BRIDGE,
+    PCI_L1SS_CAP, PCI_L1SS_CAPABILITIES as L1ssCap, PCI_L1SS_CONTROL_1 as L1ssCtl1,
+    PCI_L1SS_CONTROL_2 as L1ssCtl2, PCI_L1SS_CTL1, PCI_L1SS_CTL2, PCI_LTR_MAX_LATENCIES as LtrMax,
+    PCI_LTR_MAX_SNOOP, PciAddress,
 };
 
 pub use crate::PCI_EXPRESS_DEVICE_CONTROL::MAX_READ_REQUEST_SIZE::Value as MaxReadRequest;
@@ -218,16 +219,16 @@ pub struct FabricReport {
 
 /// A function with a PCI Express capability.
 #[derive(Clone, Copy)]
-struct Function {
+struct Function<R: EcamReads> {
     /// Its index in [`PciEcam::devices`].
     idx: usize,
-    dev: EcamDevice,
+    dev: EcamDevice<R>,
     /// Offset of the capability.
     cap: u16,
     flags: PcieFlags,
 }
 
-impl Function {
+impl<R: EcamReads> Function<R> {
     /// Whether it has Device Capabilities 2 and Device Control 2.
     fn has_device_control_2(self) -> bool {
         self.flags.read(Flags::VERSION) >= 2 && self.cap + PCI_EXP_DEVCTL2 + 2 <= 0x100
@@ -273,16 +274,16 @@ enum Substates {
 
 /// The L1 PM Substates capability of a function that has substates.
 #[derive(Clone, Copy)]
-struct L1Substates {
-    dev: EcamDevice,
+struct L1Substates<R: EcamReads> {
+    dev: EcamDevice<R>,
     /// Offset of the capability.
     cap: u16,
     /// Its Capabilities register.
     supported: u32,
 }
 
-impl L1Substates {
-    fn of(dev: EcamDevice) -> Option<Self> {
+impl<R: EcamReads> L1Substates<R> {
+    fn of(dev: EcamDevice<R>) -> Option<Self> {
         let cap = dev
             .find_extended_capability(PCI_EXT_CAP_ID_L1SS)
             .filter(|&cap| usize::from(cap + PCI_L1SS_CTL2) + 4 <= FUNCTION_CONFIG_BYTES)?;
@@ -316,14 +317,14 @@ pub fn supports_l1_2(dev: EcamDevice) -> bool {
 
 /// The enumerated functions and their PCI Express capabilities, each found
 /// once.
-struct Fabric<'a> {
-    pci: &'a PciEcam,
+struct Fabric<'a, R: EcamReads> {
+    pci: &'a PciEcam<R>,
     /// By device index: the offset of the capability and its flags.
     caps: [Option<(u16, PcieFlags)>; MAX_PCI_DEVICES],
 }
 
-impl<'a> Fabric<'a> {
-    fn new(pci: &'a PciEcam) -> Self {
+impl<'a, R: EcamReads> Fabric<'a, R> {
+    fn new(pci: &'a PciEcam<R>) -> Self {
         let mut caps = [None; MAX_PCI_DEVICES];
         for (cap, device) in caps.iter_mut().zip(&pci.devices) {
             *cap = pci
@@ -335,7 +336,7 @@ impl<'a> Fabric<'a> {
         Self { pci, caps }
     }
 
-    fn function(&self, idx: usize) -> Option<Function> {
+    fn function(&self, idx: usize) -> Option<Function<R>> {
         let (cap, flags) = self.caps[idx]?;
         let dev = self.pci.device(self.pci.devices[idx].addr)?;
         Some(Function {
@@ -347,7 +348,7 @@ impl<'a> Fabric<'a> {
     }
 
     /// The Root Ports and switch Downstream Ports that lead to a bus.
-    fn ports(&self) -> impl DoubleEndedIterator<Item = Function> + '_ {
+    fn ports(&self) -> impl DoubleEndedIterator<Item = Function<R>> + '_ {
         (0..self.pci.devices.len())
             .filter(|&idx| {
                 let device = &self.pci.devices[idx];
@@ -359,19 +360,19 @@ impl<'a> Fabric<'a> {
     }
 
     /// The bridges above `port`, the nearest first.
-    fn above(&self, port: Function) -> impl Iterator<Item = usize> + '_ {
+    fn above(&self, port: Function<R>) -> impl Iterator<Item = usize> + '_ {
         let parent = |idx: usize| self.pci.devices[idx].parent;
         core::iter::successors(parent(port.idx), move |&idx| parent(idx))
     }
 
     /// The Root Port `port` is, or is below.
-    fn root_port(&self, port: Function) -> PciAddress {
+    fn root_port(&self, port: Function<R>) -> PciAddress {
         let root = self.above(port).last().unwrap_or(port.idx);
         self.pci.devices[root].addr
     }
 
     /// `port` and the functions on any bus below it.
-    fn hierarchy(&self, port: Function) -> impl Iterator<Item = Function> + '_ {
+    fn hierarchy(&self, port: Function<R>) -> impl Iterator<Item = Function<R>> + '_ {
         core::iter::once(port.idx)
             .chain(self.pci.subtree(port.idx))
             .filter_map(|idx| self.function(idx))
@@ -379,7 +380,7 @@ impl<'a> Fabric<'a> {
 
     /// The two ends of the link below `port`: the port, then the functions
     /// of the device there.
-    fn link(&self, port: Function) -> impl Iterator<Item = Function> + '_ {
+    fn link(&self, port: Function<R>) -> impl Iterator<Item = Function<R>> + '_ {
         core::iter::once(port.idx)
             .chain(self.pci.children(port.idx))
             .filter_map(|idx| self.function(idx))
@@ -388,7 +389,7 @@ impl<'a> Fabric<'a> {
     /// Whether the link below `port` has a device, every function of which
     /// has the capability. A link with one that has not is left alone: its
     /// ends could not be made to agree.
-    fn whole(&self, port: Function) -> bool {
+    fn whole(&self, port: Function<R>) -> bool {
         let mut below = self.pci.children(port.idx).peekable();
         below.peek().is_some() && below.all(|idx| self.caps[idx].is_some())
     }
@@ -408,7 +409,7 @@ impl<'a> Fabric<'a> {
             // bytes: a hierarchy with a hot-plug slot, one the port reports
             // or one the board declared, keeps the sizes it has, as does an
             // empty one.
-            let hotplug = |f: Function| {
+            let hotplug = |f: Function<R>| {
                 PciEcam::hotplug_slot(f.dev, f.cap, f.flags)
                     || self.pci.hotplug_port_resources(f.dev.address()).is_some()
             };
@@ -416,7 +417,7 @@ impl<'a> Fabric<'a> {
                 self.hierarchy(root).nth(1).is_some() && !self.hierarchy(root).any(hotplug);
             // Sizes 6 and 7 are reserved. With one of those anywhere there
             // is nothing to go by: `None`, the least of all.
-            let supported = |f: Function| {
+            let supported = |f: Function<R>| {
                 Some(DevCap::MAX_PAYLOAD_SIZE.read(f.dev.read32(f.cap + PCI_EXP_DEVCAP)))
                     .filter(|&mps| mps <= 5)
             };
@@ -443,7 +444,7 @@ impl<'a> Fabric<'a> {
 
     /// Enable ARI Forwarding on `port` if it can and the device below is an
     /// ARI device. Returns whether that changed the port.
-    fn ari(&self, port: Function) -> bool {
+    fn ari(&self, port: Function<R>) -> bool {
         let Function { dev, cap, .. } = port;
         port.has_device_control_2()
             && DevCap2::ARI_FORWARDING.is_set(dev.read32(cap + PCI_EXP_DEVCAP2))
@@ -458,12 +459,12 @@ impl<'a> Fabric<'a> {
     /// `port` are, at both ends, and retrain the link. A link that does
     /// not come up again gets back what it had. Returns whether the link
     /// was retrained.
-    fn common_clock(&self, port: Function, timer: &dyn Timer) -> bool {
+    fn common_clock(&self, port: Function<R>, timer: &dyn Timer) -> bool {
         // The functions below, then the port: the order Linux has.
         let ends = || self.link(port).skip(1).chain(core::iter::once(port));
         let common =
             ends().all(|f| LinkStatus::SLOT_CLOCK.is_set(f.dev.read16(f.cap + PCI_EXP_LNKSTA)));
-        let set = |f: &Function, on: bool| {
+        let set = |f: &Function<R>, on: bool| {
             modify16(
                 f.dev,
                 f.cap + PCI_EXP_LNKCTL,
@@ -475,7 +476,8 @@ impl<'a> Fabric<'a> {
         if agrees {
             return false;
         }
-        let changed: HVec<Function, MAX_PCI_DEVICES> = ends().filter(|f| set(f, common)).collect();
+        let changed: HVec<Function<R>, MAX_PCI_DEVICES> =
+            ends().filter(|f| set(f, common)).collect();
         if retrain(port, timer) {
             return true;
         }
@@ -495,7 +497,7 @@ impl<'a> Fabric<'a> {
 
     /// Whether every port above `port` has LTR enabled: the path an LTR
     /// message from below `port` takes to the Root Port.
-    fn ltr_above(&self, port: Function) -> bool {
+    fn ltr_above(&self, port: Function<R>) -> bool {
         self.above(port)
             .all(|idx| self.function(idx).is_some_and(Function::ltr))
     }
@@ -506,8 +508,8 @@ impl<'a> Fabric<'a> {
     /// The end below is `below`, function 0 of the device there, which has
     /// the enable and the LTR capability of its device. It gets `max` as
     /// the longest latency it may be told to tolerate, unless it has one.
-    fn ltr(&self, port: Function, below: Function, max: Latency) {
-        let supports = |f: Function| {
+    fn ltr(&self, port: Function<R>, below: Function<R>, max: Latency) {
+        let supports = |f: Function<R>| {
             f.has_device_control_2() && DevCap2::LTR.is_set(f.dev.read32(f.cap + PCI_EXP_DEVCAP2))
         };
         if !self.ltr_above(port) || !self.link(port).all(supports) {
@@ -536,7 +538,7 @@ impl<'a> Fabric<'a> {
     /// 0 of the device there, which has the capability of its device. A
     /// link whose enables change loses ASPM L1 at every function, for the
     /// caller to give back.
-    fn l1_substates(&self, port: Function, below: Function, allowed: Substates) {
+    fn l1_substates(&self, port: Function<R>, below: Function<R>, allowed: Substates) {
         let (Some(upper), Some(lower)) = (L1Substates::of(port.dev), L1Substates::of(below.dev))
         else {
             return;
@@ -578,7 +580,7 @@ impl<'a> Fabric<'a> {
         {
             // Each time is that of the slower end. Only the port has a
             // Common Mode Restore Time to program.
-            let restore = |end: L1Substates| L1ssCap::CM_RESTORE_TIME.read(end.supported);
+            let restore = |end: L1Substates<R>| L1ssCap::CM_RESTORE_TIME.read(end.supported);
             let restore_us = restore(upper).max(restore(lower));
             modify32(
                 upper.dev,
@@ -620,7 +622,7 @@ impl<'a> Fabric<'a> {
     /// Substates, which change while ASPM L1 is off, then the ASPM states
     /// both ends support, on top of those the link had. Returns whether
     /// there are such states.
-    fn link_power(&self, port: Function, power: LinkPower) -> bool {
+    fn link_power(&self, port: Function<R>, power: LinkPower) -> bool {
         if power == LinkPower::KEEP {
             return false;
         }
@@ -663,7 +665,11 @@ impl<'a> Fabric<'a> {
 }
 
 /// Set `fields` in the word at `reg`. Returns whether that changed it.
-fn modify16<R: RegisterLongName>(dev: EcamDevice, reg: u16, fields: FieldValue<u16, R>) -> bool {
+fn modify16<R: RegisterLongName>(
+    dev: EcamDevice<impl EcamReads>,
+    reg: u16,
+    fields: FieldValue<u16, R>,
+) -> bool {
     let old = dev.read16(reg);
     let new = fields.modify(old);
     if new != old {
@@ -673,7 +679,11 @@ fn modify16<R: RegisterLongName>(dev: EcamDevice, reg: u16, fields: FieldValue<u
 }
 
 /// Set `fields` in the dword at `reg`.
-fn modify32<R: RegisterLongName>(dev: EcamDevice, reg: u16, fields: FieldValue<u32, R>) {
+fn modify32<R: RegisterLongName>(
+    dev: EcamDevice<impl EcamReads>,
+    reg: u16,
+    fields: FieldValue<u32, R>,
+) {
     let old = dev.read32(reg);
     let new = fields.modify(old);
     if new != old {
@@ -683,7 +693,7 @@ fn modify32<R: RegisterLongName>(dev: EcamDevice, reg: u16, fields: FieldValue<u
 
 /// Enable the ACS isolation controls `port` offers. Returns whether that
 /// changed the port.
-fn isolate(port: EcamDevice) -> bool {
+fn isolate(port: EcamDevice<impl EcamReads>) -> bool {
     let isolation = PCI_ACS::SOURCE_VALIDATION::SET
         + PCI_ACS::P2P_REQUEST_REDIRECT::SET
         + PCI_ACS::P2P_COMPLETION_REDIRECT::SET
@@ -702,7 +712,11 @@ fn isolate(port: EcamDevice) -> bool {
 
 /// Wait for the Link Status of `port` to be `settled`. Returns whether it
 /// was in [`LINK_TRAINING_US`].
-fn link_status(port: Function, timer: &dyn Timer, settled: impl Fn(u16) -> bool) -> bool {
+fn link_status<R: EcamReads>(
+    port: Function<R>,
+    timer: &dyn Timer,
+    settled: impl Fn(u16) -> bool,
+) -> bool {
     poll_until(timer, LINK_TRAINING_US, || {
         settled(port.dev.read16(port.cap + PCI_EXP_LNKSTA)).then_some(())
     })
@@ -714,7 +728,7 @@ fn link_status(port: Function, timer: &dyn Timer, settled: impl Fn(u16) -> bool)
 /// changed need not use it (PCIe r6.1 sec. 7.5.3.7), so that ends first.
 /// Returns whether the link is up again: done training, and active if the
 /// port reports that.
-fn retrain(port: Function, timer: &dyn Timer) -> bool {
+fn retrain<R: EcamReads>(port: Function<R>, timer: &dyn Timer) -> bool {
     let training = |status| LinkStatus::TRAINING.is_set(status);
     if !link_status(port, timer, |status| !training(status)) {
         return false;
@@ -733,7 +747,7 @@ fn retrain(port: Function, timer: &dyn Timer) -> bool {
 /// Clear the AER status of `function`, which is write-1-to-clear: its own
 /// errors and, at a Root Port or an Event Collector, those reported to it.
 /// Returns whether there was any.
-fn clear_aer_status(function: Function) -> bool {
+fn clear_aer_status<R: EcamReads>(function: Function<R>) -> bool {
     use Flags::DEVICE_PORT_TYPE::Value;
     let Function { dev, flags, .. } = function;
     let Some(aer) = dev.find_extended_capability(PCI_EXT_CAP_ID_AER) else {
@@ -764,7 +778,7 @@ fn clear_aer_status(function: Function) -> bool {
     cleared
 }
 
-impl PciEcam {
+impl<R: EcamReads> PciEcam<R> {
     /// Program what `policy` asks for across the PCI Express hierarchies
     /// enumeration found. `timer` bounds the wait for a retrained link.
     /// `power` is the link power policy of a Root Port, for its link and
