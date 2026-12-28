@@ -17,8 +17,8 @@ const XSDT_OFF: usize = 48;
 const FADT_X_DSDT_OFF: usize = 140;
 const BDA_EBDA_SEG_PTR: *mut u16 = 0x040e as *mut u16;
 const BDA_CONVENTIONAL_MEM_KB: *mut u16 = 0x0413 as *mut u16;
-const EBDA_BASE: usize = 0x0009_f000;
-const EBDA_SIZE: usize = 0x1000;
+pub(crate) const EBDA_BASE: usize = 0x0009_f000;
+pub(crate) const EBDA_SIZE: usize = 0x1000;
 const EBDA_RSDP_OFFSET: usize = 0;
 
 /// The BDA pointer, our EBDA, and retained ACPI allocation are known RAM;

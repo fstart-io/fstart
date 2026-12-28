@@ -253,9 +253,8 @@ pub mod s3_wake;
 /// (0x8000). Platforms must exclude it from OS-visible RAM: on resume the
 /// firmware rewrites these bytes while the suspended OS image is live.
 ///
-/// Starts at 0x1000 because the real-mode IVT/BDA below it is reserved by
-/// every consumer already; [`s3_wake::WAKEUP_BASE`] (0x600) is inside that
-/// first page.
+/// Starts at 0x1000 because the real-mode IVT/BDA below it is reserved as
+/// well; [`s3_wake::WAKEUP_BASE`] (0x600) is inside that first page.
 pub const LOW_SCRATCH_START: u64 = 0x1000;
 /// End of [`LOW_SCRATCH_START`], exclusive.
 pub const LOW_SCRATCH_END: u64 = 0xf000;

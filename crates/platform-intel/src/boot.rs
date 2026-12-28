@@ -243,6 +243,17 @@ pub(crate) fn reserve_firmware_memory(
         fstart_arch::x86::boot::LOW_SCRATCH_END - fstart_arch::x86::boot::LOW_SCRATCH_START,
         E820Kind::Reserved,
     )?;
+    // The real-mode vectors and the BDA with the S3 wake trampoline, and the
+    // EBDA with the RSDP. Most northbridges leave them out of RAM already.
+    for (base, size) in [
+        (0, fstart_arch::x86::boot::LOW_SCRATCH_START),
+        (
+            crate::tables::EBDA_BASE as u64,
+            crate::tables::EBDA_SIZE as u64,
+        ),
+    ] {
+        e820.reserve_range_as(base, size, E820Kind::Reserved)?;
+    }
     // Default-SMBASE ASEG: SMM relocation rewrites it during MP init, which
     // runs again on an S3 resume while the suspended OS image is live.
     let (aseg_start, aseg_end) = fstart_arch::x86::mp::SMM_DEFAULT_ASEG;
