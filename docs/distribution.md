@@ -171,12 +171,19 @@ run. The release tool:
 4. creates the prerelease `nightly-YYYY-MM-DD-<12-char commit>` as a draft
    with every asset uploaded, and publishes it only after Pages succeeds.
 
+Advisory `boot-assets` and `qemu` jobs handle QEMU boot tests from the nightly
+revision: `boot-assets` builds the Nix boot assets and `qemu` runs
+`cargo fbuild boot-test` across the QEMU shards, saving logs as
+`boot-test-logs-<shard>` for seven days. They do not block publication, but a
+failure triggers `report-failure` and opens or updates the nightly failure
+issue.
+
 An advisory `femu` job runs alongside `stage`, without release or Pages
 permissions. `tools/femu-test` uses the distribution's `fbuild` to compose
 the ThinkPad, MJ11-EC1 and Tyan bundles, and runs both MSI S4056 stages
 with inert test inputs. CI saves console logs as `femu-logs` for seven days.
-A failed boot marks the workflow failed for notifications, but does not
-block publication or open a release failure issue.
+A failed `femu` boot marks the workflow failed for notifications, as `qemu`
+does, but does not block publication or open a release failure issue.
 See [the boot checks](../ci/femu/README.md) for what they cover and how to
 run them locally.
 

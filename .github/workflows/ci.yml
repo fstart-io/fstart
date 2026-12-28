@@ -31,8 +31,7 @@ env:
 
 # Every job names its runner image: the packages a job installs are the
 # image's, and ubuntu-latest moves between releases job by job while GitHub
-# rolls a new one out. (Ubuntu 26.04 ships qemu-system-riscv64 in
-# qemu-system-riscv, 24.04 in qemu-system-misc.)
+# rolls a new one out.
 jobs:
   web:
     runs-on: ubuntu-26.04
@@ -160,17 +159,15 @@ jobs:
       - name: Host checks
         run: cargo fbuild verify host
 
-  # Every discovered board and variant must link in release, and pass the
-  # boot tests its plan's run recipe declares. Runners are the scarce
-  # resource, so a job builds a whole shard of boards in one target directory
-  # (host tools and shared units compile once) and then boots them from it. A
-  # failing board or boot never stops the ones after it, nor other shards.
-  # Nor do failed boot assets stop the builds: the job waits for the assets
-  # but runs without them, and only the boots are lost.
+  # Every discovered board and variant must link in release, pass its host
+  # tests, and pass its ACPI baseline check where applicable. Runners are the
+  # scarce resource, so a job builds a whole shard of boards in one target
+  # directory (host tools and shared units compile once). A failing board never
+  # stops the ones after it, nor other shards. QEMU boot tests run in
+  # nightly.yml.
   firmware:
     name: firmware (${{ matrix.shard }})
-    needs: [boards, boot-assets]
-    if: ${{ !cancelled() && needs.boards.result == 'success' }}
+    needs: [boards]
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
@@ -186,7 +183,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           llvm-tools: "true"
-          packages: acpica-tools ${{ matrix.packages }}
+          packages: acpica-tools
           compiler-cache: firmware-${{ matrix.shard }}
 
       # NOTE: FSTART_EXTRA_RUSTFLAGS must NOT be set here. Resolved builds
@@ -224,57 +221,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # Missing assets must fail CI, not silently skip boots: download-artifact
-      # errors when the producer uploaded nothing. Only shards QEMU can
-      # emulate (with packages to install) boot.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        id: boot-assets
-        if: ${{ !cancelled() && matrix.packages != '' }}
-        with:
-          name: boot-assets
-          path: boot-assets
-
-      # Boots still run when another board of the shard failed to build.
-      # When the old boot gate would skip, resolve only the scenario names
-      # for the job summary; do not build or boot them.
-      - name: Boot tests
-        if: ${{ !cancelled() }}
-        env:
-          BOARDS: ${{ matrix.boards }}
-          QEMU_PACKAGES: ${{ matrix.packages }}
-          ASSETS_OUTCOME: ${{ steps.boot-assets.outcome }}
-        run: |
-          if [[ -z "$QEMU_PACKAGES" ]]; then
-            options=(--not-run 'no QEMU packages configured for this shard')
-          elif [[ "$ASSETS_OUTCOME" != success ]]; then
-            options=(--not-run 'CI boot assets were not downloaded')
-          else
-            options=(--assets boot-assets)
-          fi
-          # shellcheck disable=SC2086
-          cargo fbuild boot-test "${options[@]}" $BOARDS
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: boot-logs
-        if: ${{ !cancelled() && steps.boot-assets.outcome == 'success' }}
-        continue-on-error: true # Diagnostics, not another test gate.
-        with:
-          name: boot-test-logs-${{ matrix.shard }}
-          path: |
-            target/boot-tests/*.log
-            target/boot-tests/*.tpm
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Link boot test logs
-        continue-on-error: true
-        if: ${{ !cancelled() && steps.boot-logs.outputs.artifact-url != '' }}
-        env:
-          ARTIFACT_URL: ${{ steps.boot-logs.outputs.artifact-url }}
-        run: |
-          printf '[Boot test logs](%s)\n' "$ARTIFACT_URL" \
-            >> "$GITHUB_STEP_SUMMARY"
-
   # Stage sizes of every board, kept as an artifact of each run. The
   # size-report workflow compares a pull request's with its base's. Builds
   # are only comparable from the same checkout path, which CI always uses.
@@ -308,36 +254,6 @@ jobs:
           name: stage-sizes
           path: stage-sizes.json
           retention-days: 90
-
-  # What the boot tests boot besides fstart, built by Nix from inputs pinned
-  # by flake.lock and ci/boot-assets. The cache carries the assets across
-  # runs; within a run they travel as an artifact, so a cache eviction
-  # cannot fail a boot.
-  boot-assets:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: cache
-        with:
-          path: boot-assets
-          key: boot-assets-${{ hashFiles('flake.nix', 'flake.lock', 'ci/boot-assets/**') }}
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        if: steps.cache.outputs.cache-hit != 'true'
-      - name: Build boot assets
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          nix build -L .#boot-assets
-          cp -rL result boot-assets
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: boot-assets
-          path: boot-assets
-          if-no-files-found: error
-          retention-days: 1
 
   # Miri undefined-behavior checks on the crates whose host tests exercise
   # unsafe code (tools/fbuild/src/miri.rs).
@@ -429,7 +345,7 @@ jobs:
   # The one status check that says whether the run passed.
   check:
     if: always()
-    needs: [web, boards, lint, test, miri, kani, fuzz, boot-assets, firmware, stage-sizes]
+    needs: [web, boards, lint, test, miri, kani, fuzz, firmware, stage-sizes]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
