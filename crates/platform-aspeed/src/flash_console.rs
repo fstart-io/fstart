@@ -3,10 +3,20 @@
 //! `aspeed_fmc_program` runs from `.data` (SRAM/DRAM) and restores read mode
 //! before returning.
 
+#[cfg(feature = "armv7")]
+use crate::layout::FIRMWARE_WINDOW_SIZE;
 use crate::layout::{FLASH_ALIAS, FLASH_CONSOLE, FLASH_CONSOLE_SIZE};
 use fstart_core::services::ServiceError;
 use fstart_driver_flash_console::{FlashConsole, Medium};
 use fstart_log::StaticConsole;
+
+/// Where the commands go through CE0's window; in user mode every address of
+/// it is the same.
+#[cfg(not(feature = "armv7"))]
+const COMMAND_WINDOW: u64 = FLASH_ALIAS;
+/// Behind what the stages cache, since the ARMv7 cache is write-back.
+#[cfg(feature = "armv7")]
+const COMMAND_WINDOW: u64 = FLASH_ALIAS + FIRMWARE_WINDOW_SIZE;
 
 /// SPI NOR page size: one program command stays within a page.
 const PAGE: u32 = 256;
@@ -23,7 +33,7 @@ unsafe extern "C" {
 // control: [1:0] = 3 user mode, bit 2 ends the command by raising CE#,
 // [11:8] the SPI clock, 0 = HCLK/16, [27:24] the CE# inactive time). The
 // window reads with the data cache line invalidated first, since the main
-// stage caches it, and every command write is drained before CE# moves.
+// stage may cache it, and every command write is drained before CE# moves.
 core::arch::global_asm!(
     r#"
     .section .data.aspeed_fmc_program, "awx", %progbits
@@ -129,7 +139,7 @@ impl Medium for Ce0Log {
             let status = unsafe {
                 aspeed_fmc_program(
                     aspeed_pac::FMC.as_ptr() as usize,
-                    FLASH_ALIAS as usize,
+                    COMMAND_WINDOW as usize,
                     address,
                     rest.as_ptr(),
                     length as u32,
@@ -147,8 +157,7 @@ impl Medium for Ce0Log {
 
 static LOG: StaticConsole<FlashConsole<Ce0Log>> = StaticConsole::new();
 
-/// Continue the flash log next to the console. Before the main stage turns
-/// on the data cache: the search for the end of the log reads the window.
+/// Continue the flash log next to the console.
 pub(crate) fn install() {
     let console = FlashConsole::open(Ce0Log, FLASH_CONSOLE_SIZE as u32, None);
     if console.online() {

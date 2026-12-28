@@ -69,10 +69,10 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             ));
         }
     };
-    let bundle = match facts.soc {
-        AspeedSoc::Ast2400 | AspeedSoc::Ast1250 => "ast2400",
-        AspeedSoc::Ast2500 => "ast2500",
-        AspeedSoc::Ast2600 => return Err("the AST2600 is not supported yet".into()),
+    let (bundle, platform) = match facts.soc {
+        AspeedSoc::Ast2400 | AspeedSoc::Ast1250 => ("ast2400", Platform::Armv5te),
+        AspeedSoc::Ast2500 => ("ast2500", Platform::Armv5te),
+        AspeedSoc::Ast2600 => ("ast2600", Platform::Armv7),
     };
     let soc = facts.soc.layout();
     if facts.flash_size < FIRMWARE_WINDOW_SIZE {
@@ -96,7 +96,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         size: HEAP_SIZE,
     };
     let layout = Xip {
-        platform: Platform::Armv5te,
+        platform,
         boot_image_format: BootImageFormat::AspeedSpi,
         boot_hart_id: 0,
         image,
@@ -135,9 +135,9 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             load_next_stage: None,
         },
     ];
-    let main = main_stage(bundle, soc)?;
+    let main = main_stage(bundle, platform, soc)?;
     let assembly = Assembly {
-        platform: Platform::Armv5te,
+        platform,
         flash: None,
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
         stages,
@@ -191,6 +191,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         units: vec![
             unit(
                 "bootblock",
+                platform,
                 &bootblock_features,
                 fstart_image_build::linker::resolved_xip(&layout)?,
                 UnitOutput::Executable {
@@ -201,6 +202,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             ),
             unit(
                 "main",
+                platform,
                 &main_features,
                 main.linker_script,
                 UnitOutput::Executable {
@@ -225,6 +227,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
 
 fn main_stage(
     name: &str,
+    platform: Platform,
     soc: &Layout,
 ) -> Result<fstart_image_build::linker::ResolvedRamStage, String> {
     let window = Span {
@@ -246,7 +249,7 @@ fn main_stage(
     .map_err(|e| e.to_string())?;
     resolved_ram_stage(&RamStage {
         board: name,
-        platform: Platform::Armv5te,
+        platform,
         boot_hart_id: 0,
         window,
         stack_size: MAIN_STACK_SIZE.into(),
@@ -260,7 +263,7 @@ fn run(emulator: AspeedEmulator, facts: &BoardFacts) -> Result<RunRecipe, String
     let machine = match emulator {
         AspeedEmulator::PalmettoBmc => "palmetto-bmc",
         AspeedEmulator::Ast2500Evb => "ast2500-evb",
-        AspeedEmulator::Ast2600Evb => return Err("no run recipe for ast2600-evb yet".into()),
+        AspeedEmulator::Ast2600Evb => "ast2600-evb",
     };
     let model = match facts.flash_size {
         0x200_0000 => "n25q256a",
@@ -296,15 +299,20 @@ fn strings(names: &[&str]) -> Vec<String> {
 
 fn unit(
     name: &str,
+    platform: Platform,
     features: &[String],
     linker_script: String,
     output: UnitOutput,
 ) -> CompilationUnit {
     StageUnit {
         name: name.into(),
-        platform: Platform::Armv5te,
+        platform,
         features: features.to_vec(),
-        codegen: &["--cfg=portable_atomic_unsafe_assume_single_core"],
+        // ARMv5TE has no atomic instructions.
+        codegen: match platform {
+            Platform::Armv5te => &["--cfg=portable_atomic_unsafe_assume_single_core"],
+            _ => &[],
+        },
         linker_script,
         output,
     }
@@ -369,13 +377,23 @@ mod tests {
     }
 
     #[test]
-    fn the_ast2600_fails_the_plan() {
+    fn the_ast2600_runs_armv7_stages_from_its_own_sram() {
         let facts = BoardFacts {
             soc: AspeedSoc::Ast2600,
-            emulator: None,
+            emulator: Some(AspeedEmulator::Ast2600Evb),
             ..MJ11
         };
-        assert!(resolve(facts, BuildSelection::default()).is_err());
+        let plan = resolve(facts, BuildSelection::default()).unwrap();
+        let [bootblock, main] = &plan.units[..] else {
+            panic!("bootblock and main")
+        };
+        for unit in [bootblock, main] {
+            assert_eq!(unit.target, "armv7a-none-eabi");
+            assert_eq!(unit.features, ["bundle-ast2600"]);
+        }
+        let script = bootblock.linker_script.as_deref().unwrap();
+        assert!(script.contains("RAM (rw) : ORIGIN = 0x10000000"));
+        assert!(plan.run.unwrap().machine.starts_with("ast2600-evb,"));
     }
 
     #[test]

@@ -28,10 +28,18 @@ stage = [
   "fstart-stage?/sha2-digest",
 ]
 armv5te = ["fstart-arch/armv5te", "fstart-stage?/armv5te", "fstart-payload?/armv5te"]
+armv7 = [
+  "fstart-arch/armv7",
+  "fstart-arch/platform-pre-stack",
+  "fstart-stage?/armv7",
+  "fstart-payload?/armv7",
+]
 ast2400 = ["dep:aspeed-pac", "aspeed-pac?/ast2400-arm", "dep:aspeed-hal", "aspeed-hal?/ast2400"]
 ast2500 = ["dep:aspeed-pac", "aspeed-pac?/ast2500-arm", "dep:aspeed-hal", "aspeed-hal?/ast2500"]
+ast2600 = ["dep:aspeed-pac", "aspeed-pac?/ast2600-arm", "dep:aspeed-hal", "aspeed-hal?/ast2600"]
 bundle-ast2400 = ["stage", "ast2400", "armv5te"]
 bundle-ast2500 = ["stage", "ast2500", "armv5te"]
+bundle-ast2600 = ["stage", "ast2600", "armv7"]
 # The SPI flash log next to the console (`fbuild --debug flash-console`).
 flash-console = ["dep:fstart-driver-flash-console", "fstart-log?/debug-consoles"]
 # Bare ELF payloads, entered at e_entry.

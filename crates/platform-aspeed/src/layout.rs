@@ -65,8 +65,7 @@ const fn dram_stages(dram_base: u64, sram_base: u64, sram_size: u64) -> Layout {
 pub const AST2400: Layout = dram_stages(0x4000_0000, 0x1E72_0000, 0x8000);
 /// AST2500: DDR3/DDR4 at 2 GiB, 36 KiB of SRAM.
 pub const AST2500: Layout = dram_stages(0x8000_0000, 0x1E72_0000, 0x9000);
-/// AST2600: DDR4 at 2 GiB, 89 KiB of SRAM at 256 MiB. Not used by any
-/// stage yet.
+/// AST2600: DDR4 at 2 GiB, 89 KiB of SRAM at 256 MiB.
 pub const AST2600: Layout = dram_stages(0x8000_0000, 0x1000_0000, 0x1_6400);
 
 #[cfg(test)]
