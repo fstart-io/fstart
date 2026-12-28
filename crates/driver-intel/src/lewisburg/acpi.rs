@@ -12,7 +12,7 @@ use crate::{
         smi::{APM_CNT, APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE},
     },
     sunrise_point::{irq, tco},
-    xeon_sp::ioapic,
+    xeon_sp::PCH_IO_APIC_ID,
 };
 use alloc::vec::Vec;
 use fstart_acpi::{
@@ -59,17 +59,17 @@ impl Interrupts {
         }
     }
 
-    /// Of the functions `pci` found. The processor's own, below slot 0x10, use
-    /// the I/O APIC of their stack; the FSP leaves pins A to D of the PCH's on
+    /// Of the functions `pci` found. Those below slot 0x10 are the processor's,
+    /// with GSIs from `processor_gsi`; the FSP leaves pins A to D of the PCH's on
     /// PIRQs A to D. PCH root ports forward all four INTx pins downstream.
-    pub(super) fn capture(pci: &PciEcam) -> Self {
+    pub(super) fn capture(pci: &PciEcam, processor_gsi: impl Fn(u8, PciPin) -> Option<u8>) -> Self {
         let mut found = Self::new();
         for address in pci.devices().filter(|address| address.bus() == 0) {
             let slot = address.device();
             let Some(device) = pci.device(address) else {
                 continue;
             };
-            let pin = PciPin::from_config(device.read8(PCI_INTERRUPT_PIN)).map(PciPin::index);
+            let pin = PciPin::from_config(device.read8(PCI_INTERRUPT_PIN));
             if matches!(slot, 0x1b..=0x1d) && device.header_type() & 0x7f == 1 {
                 for p in 0..4 {
                     found.push_route((slot, p, GSI_BASE + p));
@@ -77,16 +77,16 @@ impl Interrupts {
                 found.root_ports.push(RootPort {
                     slot,
                     function: address.function(),
-                    pin,
+                    pin: pin.map(PciPin::index),
                 });
             }
             if let Some(pin) = pin
                 && let Some(gsi) = match slot {
-                    0x10.. => Some(GSI_BASE + pin),
-                    _ => ioapic::gsi(ioapic::FIRST_GSI, slot, pin),
+                    0x10.. => Some(GSI_BASE + pin.index()),
+                    _ => processor_gsi(slot, pin),
                 }
             {
-                found.push_route((slot, pin, gsi));
+                found.push_route((slot, pin.index(), gsi));
             }
         }
         found
@@ -156,7 +156,7 @@ impl X86PlatformProvider for Lewisburg {
             lapic_base,
             lapic_nmi_lint: Some(1),
             ioapics: alloc::vec![IoApicConfig {
-                id: ioapic::PCH_ID,
+                id: PCH_IO_APIC_ID,
                 base: irq::IOAPIC_BASE as u64,
                 gsi_base: 0,
             }],

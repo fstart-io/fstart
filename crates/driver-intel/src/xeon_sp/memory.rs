@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The DRAM an FSP reports, in the terms every generation shares.
 
+use super::SocketId;
 use fstart_fsp::hob::Guid;
 
 /// The hand-off block with the memory map; its layout differs.
@@ -20,7 +21,7 @@ pub(crate) const RESERVED: u16 = 1 << 8;
 pub struct MemoryRange {
     pub base: u64,
     pub size: u64,
-    pub socket: u8,
+    pub socket: SocketId,
 }
 
 /// Two sockets have at most two ranges each here: one that starts below

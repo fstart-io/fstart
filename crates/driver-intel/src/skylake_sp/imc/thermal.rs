@@ -7,7 +7,7 @@
 //!
 //! Reference: Xeon Scalable datasheet volume 2 (614073), 3.3.
 
-use super::Controller;
+use super::{Channel, Controller, ControllerId, Populated};
 use crate::{
     skylake_sp::pcu::{Command, Pcu},
     xeon_sp::Error,
@@ -88,8 +88,6 @@ const LOW: u32 = 84;
 const MIDDLE: u32 = 93;
 const HIGH: u32 = 100;
 
-/// Memory controllers of a socket.
-const CONTROLLERS: u8 = 2;
 /// Temperature control as a whole; the vendor's firmware always sends both bits.
 const CONTROL: u32 = 0b11;
 /// What the controllers start with.
@@ -97,64 +95,56 @@ const INITIAL: u32 = 85;
 /// How long to wait for a reading.
 const READING_US: u32 = 5_000_000;
 
-/// Set the limits of the memory of `unit`'s socket, describe it to the unit, and
-/// turn on temperature control and the power meter. Without control the
-/// controllers keep the 85 degrees they start with, and refresh as if hot.
-pub(super) fn start<'a, I: Iterator<Item = Controller<'a>>>(
-    unit: &Pcu,
-    controllers: impl Fn() -> Result<I, Error>,
-) -> Result<(), Error> {
+/// Set the limits of a socket's memory behind `controllers`, describe it to its
+/// unit, and turn on
+/// temperature control and the power meter. Without control the controllers
+/// keep the 85 degrees they start with, and refresh as if hot.
+pub(super) fn start(pcu: &Pcu, controllers: &[Populated<'_>]) {
     // What stays 0 has no sensors to check later.
     let forget_sensors = || {
-        for controller in 0..CONTROLLERS {
-            sensors(unit, controller).modify(Sensors::PRESENT.val(0));
+        for controller in [ControllerId::First, ControllerId::Second] {
+            sensors(pcu, controller).modify(Sensors::PRESENT.val(0));
         }
     };
     forget_sensors();
-    let present = controllers()?.fold(0, |mask, controller| mask | 1 << controller.index());
-    if present == 0 {
-        return Ok(());
+    if controllers.is_empty() {
+        return;
     }
-    for controller in controllers()? {
-        for (channel, slots) in controller.memory.populated() {
-            limit(
-                super::thermal_function(controller.bus, controller.index(), channel),
-                slots,
-            );
-        }
-    }
+    (controllers.iter().flat_map(Populated::channels)).for_each(|channel| limit(&channel));
     // The unit takes the modules only once it knows their regulators.
-    let control = regulators(unit, controllers()?)
-        .and_then(|()| controllers()?.try_for_each(|controller| describe(&controller)))
+    let control = regulators(pcu, controllers)
+        .and_then(|()| (controllers.iter()).try_for_each(|controller| describe(pcu, controller)))
         .and_then(|()| {
             enable(
-                unit,
+                pcu,
                 Command::EnableDramThermal,
                 Command::DramThermalStatus,
                 CONTROL,
             )
         });
     if control.is_err() {
-        fstart_log::error!("socket {}: no memory temperature control", unit.socket);
+        fstart_log::error!("socket {}: no memory temperature control", pcu.socket);
         forget_sensors();
-        return Ok(());
+        return;
     }
+    let present = (controllers.iter()).fold(0, |mask, populated| {
+        mask | 1 << populated.controller.id as u32
+    });
     let meter = enable(
-        unit,
+        pcu,
         Command::EnableDramPower,
         Command::DramPowerStatus,
         present,
     );
     if meter.is_err() {
-        fstart_log::warn!("socket {}: no memory power meter", unit.socket);
+        fstart_log::warn!("socket {}: no memory power meter", pcu.socket);
     }
-    Ok(())
 }
 
 /// Turn on the parts in the mask `parts` of `what`, and see that they are.
-fn enable(unit: &Pcu, what: Command, status: Command, parts: u32) -> Result<(), Error> {
-    unit.mailbox(what, parts)?;
-    if unit.mailbox(status, 0)? & parts != parts {
+fn enable(pcu: &Pcu, what: Command, status: Command, parts: u32) -> Result<(), Error> {
+    pcu.mailbox(what, parts)?;
+    if pcu.mailbox(status, 0)? & parts != parts {
         return Err(Error::PowerControl);
     }
     Ok(())
@@ -162,60 +152,54 @@ fn enable(unit: &Pcu, what: Command, status: Command, parts: u32) -> Result<(), 
 
 /// Tell the unit which regulator feeds each controller's modules, by its
 /// address on the processor's power bus.
-fn regulators<'a>(
-    unit: &Pcu,
-    mut controllers: impl Iterator<Item = Controller<'a>>,
-) -> Result<(), Error> {
+fn regulators(pcu: &Pcu, controllers: &[Populated<'_>]) -> Result<(), Error> {
     const FIRST: u32 = 0x10;
     const SECOND: u32 = 0x12;
     // One bit for each that answers.
-    let regulators = match unit.mailbox(Command::DramRegulators, 0)? & 0xf {
+    let regulators = match pcu.mailbox(Command::DramRegulators, 0)? & 0xf {
         0b01 => [FIRST, FIRST],
         0b10 => [SECOND, SECOND],
         0b11 => [FIRST, SECOND],
         _ => return Err(Error::PowerControl),
     };
-    controllers.try_for_each(|controller| {
-        let index = controller.index();
-        let regulator = regulators[usize::from(index)];
-        unit.mailbox(Command::DramRegulator, regulator << 8 | u32::from(index))
+    controllers.iter().try_for_each(|populated| {
+        let controller = populated.controller.id;
+        let regulator = regulators[controller as usize];
+        pcu.mailbox(Command::DramRegulator, regulator << 8 | controller as u32)
             .map(drop)
     })
 }
 
-/// Tell the unit which modules `controller` has, and have it read their sensors.
-fn describe(controller: &Controller<'_>) -> Result<(), Error> {
-    let (unit, index) = (controller.unit, controller.index());
+/// Tell the unit which modules `memory` has, and have it read their sensors.
+fn describe(pcu: &Pcu, memory: &Populated<'_>) -> Result<(), Error> {
+    let controller = memory.controller.id;
     let mut present = 0;
-    for (channel, slots) in controller.memory.populated() {
+    for channel in memory.channels() {
         let mask = (0u32..)
-            .zip(slots)
+            .zip(channel.slots)
             .fold(0, |mask, (slot, there)| mask | u32::from(there) << slot);
-        present |= mask << (2 * channel);
-        unit.mailbox(
+        present |= mask << (2 * channel.index);
+        pcu.mailbox(
             Command::DramChannel,
-            mask << 16 | u32::from(channel) << 8 | u32::from(index),
+            mask << 16 | u32::from(channel.index) << 8 | controller as u32,
         )?;
     }
-    let sensors = sensors(unit, index);
+    let sensors = sensors(pcu, controller);
     sensors.modify(Sensors::PRESENT.val(present));
     if sensors.read(Sensors::PRESENT) != present {
         return Err(Error::PowerControl);
     }
-    bus(unit, index).modify(SensorBus::MODE::Sensors + SensorBus::POLL::SET);
+    pcu.register::<SensorBus::Register>(5, 0x9c + 4 * controller as u16)
+        .modify(SensorBus::MODE::Sensors + SensorBus::POLL::SET);
     Ok(())
 }
 
-fn sensors(unit: &Pcu, controller: u8) -> MmioRegister<u32, Sensors::Register> {
-    unit.register(5, 0x94 + 4 * u16::from(controller))
+fn sensors(pcu: &Pcu, controller: ControllerId) -> MmioRegister<u32, Sensors::Register> {
+    pcu.register(5, 0x94 + 4 * controller as u16)
 }
 
-fn bus(unit: &Pcu, controller: u8) -> MmioRegister<u32, SensorBus::Register> {
-    unit.register(5, 0x9c + 4 * u16::from(controller))
-}
-
-/// Set what the channel of `device` does as the modules in `slots` get hot.
-fn limit(device: EcamDevice, slots: [bool; 2]) {
+/// Set what `channel` does as its modules get hot.
+fn limit(Channel { device, slots, .. }: &Channel<'_>) {
     // SAFETY: the channel's own registers, which only the BSP programs.
     unsafe {
         device
@@ -226,7 +210,7 @@ fn limit(device: EcamDevice, slots: [bool; 2]) {
                     + ChannelConfig::ENABLE::SET
                     + ChannelConfig::SOURCE::PowerControlUnit,
             );
-        for (slot, _) in (0u16..).zip(slots).filter(|(_, there)| *there) {
+        for (slot, _) in (0u16..).zip(*slots).filter(|(_, there)| *there) {
             device
                 .register::<u32, Thresholds::Register>(0x120 + 4 * slot)
                 .modify(
@@ -244,65 +228,74 @@ fn limit(device: EcamDevice, slots: [bool; 2]) {
     }
 }
 
-/// Wait for the temperature of every module `unit` has a sensor for. `device` is
-/// the function of a controller's channel. This finds sensors that never
-/// worked, not one that fails later, and misses a dead sensor on a boot whose
-/// first readings arrive late.
-pub(super) fn check(unit: &Pcu, device: impl Fn(u8, u8) -> EcamDevice) {
-    let present: [u32; CONTROLLERS as usize] =
-        core::array::from_fn(|controller| sensors(unit, controller as u8).read(Sensors::PRESENT));
-    let celsius = |controller: u8, sensor: u8| {
-        let device = device(controller, sensor / 2);
-        // SAFETY: a read of the channel's own registers.
-        unsafe { device.register::<u32, Status::Register>(0x150 + 4 * u16::from(sensor % 2)) }
-            .read(Status::CELSIUS)
+/// The slots of the channel of `device` with a sensor, by the mask `present`, and
+/// their temperatures.
+fn readings(device: EcamDevice, present: u32) -> impl Iterator<Item = (u8, u32)> {
+    (0u8..2)
+        .filter(move |slot| present >> slot & 1 != 0)
+        .map(move |slot| {
+            // SAFETY: a read of the channel's own registers.
+            let status =
+                unsafe { device.register::<u32, Status::Register>(0x150 + 4 * u16::from(slot)) };
+            (slot, status.read(Status::CELSIUS))
+        })
+}
+
+/// Wait for the temperature of every module of `controllers` that their unit has
+/// a sensor for. This finds sensors that never worked, not one that fails later.
+pub(super) fn check(pcu: &Pcu, controllers: &[Controller; 2]) {
+    let controllers = (controllers.each_ref()).map(|controller| {
+        (
+            controller,
+            sensors(pcu, controller.id).read(Sensors::PRESENT),
+        )
+    });
+    let all = |(controller, present): (&Controller, u32)| {
+        (0u8..)
+            .zip(controller.channels)
+            .flat_map(move |(channel, device)| readings(device, present >> (2 * channel)))
+            .map(|(_, celsius)| celsius)
     };
     // From a dead sensor, or an absent function.
-    let silent = |reading: u32| matches!(reading, 0 | 0xff);
-    let modules = |controller: u8| {
-        let mask = present[usize::from(controller)];
-        (0..6u8).filter(move |sensor| mask >> sensor & 1 != 0)
-    };
-    let read = |controller: u8| {
-        modules(controller).all(|sensor| {
-            let reading = celsius(controller, sensor);
-            reading != INITIAL && !silent(reading)
-        })
-    };
-    if wait_us(READING_US, || (0..CONTROLLERS).all(read)) {
+    let silent = |celsius: u32| matches!(celsius, 0 | 0xff);
+    // One deadline for all of them.
+    if wait_us(READING_US, || {
+        (controllers.into_iter().flat_map(all))
+            .all(|celsius| celsius != INITIAL && !silent(celsius))
+    }) {
         return;
     }
-    for controller in 0..CONTROLLERS {
+    for (controller, present) in controllers {
         // After a warm reset the unit can take half a minute (seen on a Tioga
         // Pass). Until then the controller has a temperature above its low
         // limit, and refreshes as if hot by itself.
-        if modules(controller).any(|sensor| celsius(controller, sensor) == INITIAL) {
+        if all((controller, present)).any(|celsius| celsius == INITIAL) {
             fstart_log::info!(
                 "socket {} memory controller {}: temperatures are not read yet",
-                unit.socket,
-                controller
+                pcu.socket,
+                controller.id as u8
             );
         }
-        for channel in 0..3 {
-            let Some(sensor) = modules(controller)
-                .find(|sensor| sensor / 2 == channel && silent(celsius(controller, *sensor)))
-            else {
+        for (channel, device) in (0u8..).zip(&controller.channels) {
+            let dead =
+                readings(*device, present >> (2 * channel)).find(|(_, celsius)| silent(*celsius));
+            let Some((slot, _)) = dead else {
                 continue;
             };
-            match double_refresh(&device(controller, channel)) {
+            match double_refresh(device) {
                 Ok(()) => fstart_log::warn!(
                     "socket {} memory controller {} channel {} slot {}: no valid temperature, refreshed as if hot",
-                    unit.socket,
-                    controller,
+                    pcu.socket,
+                    controller.id as u8,
                     channel,
-                    sensor % 2
+                    slot
                 ),
                 Err(()) => fstart_log::error!(
                     "socket {} memory controller {} channel {} slot {}: no valid temperature, failed to double refresh",
-                    unit.socket,
-                    controller,
+                    pcu.socket,
+                    controller.id as u8,
                     channel,
-                    sensor % 2
+                    slot
                 ),
             }
         }

@@ -131,15 +131,15 @@ mod stage {
             )
         }
 
-        fn leave_firmware(
+        unsafe fn leave_firmware(
             northbridge: &mut Self::Northbridge,
             southbridge: &mut Self::Southbridge,
         ) -> Result<(), ServiceError> {
-            fsp::finish(
-                "FSP-S before the payload",
-                northbridge.leave_firmware(PAYLOAD_ACCESS),
-                |reset| southbridge.fsp_reset(reset),
-            )
+            // SAFETY: the caller's contract; `init_devices` has `post_dram_init`.
+            let left = unsafe { northbridge.leave_firmware(PAYLOAD_ACCESS) };
+            fsp::finish("FSP-S before the payload", left, |reset| {
+                southbridge.fsp_reset(reset)
+            })
         }
 
         fn init_devices(
@@ -148,7 +148,9 @@ mod stage {
             pci: &fstart_pci::PciEcam,
         ) -> Result<(), ServiceError> {
             northbridge.post_dram_init()?;
-            southbridge.initialize(pci, northbridge.ubox_buses())
+            southbridge.initialize(pci, northbridge.uboxes()?, |slot, pin| {
+                northbridge.bus0_gsi(slot, pin)
+            })
         }
 
         fn cpu_driver(

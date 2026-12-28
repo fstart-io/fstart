@@ -4,8 +4,9 @@
 //!
 //! Reference: Xeon Scalable datasheet volume 2 (614073), 3.1.18 to 3.1.20.
 
-use super::Controller;
-use crate::skylake_sp::pcu::Command;
+use super::Populated;
+use crate::skylake_sp::pcu::{Command, Pcu};
+use core::num::NonZeroU32;
 use tock_registers::{
     interfaces::{ReadWriteable, Writeable},
     register_bitfields,
@@ -49,10 +50,10 @@ const REQUESTS: u32 = 39;
 /// and the register. Both controllers of a socket step through all its
 /// addresses: with 32 GiB each (251) that is 12400 lines a second for 64 GiB.
 /// Little memory is passed more often.
-fn interval(memory: u32) -> Option<u8> {
+fn interval(memory: NonZeroU32) -> u8 {
     const SECONDS: u32 = 24 * 60 * 60;
-    let interval = (SECONDS * 149).checked_div(memory.checked_mul(100)?)?;
-    Some(u8::try_from(interval).unwrap_or(u8::MAX).max(1))
+    let interval = SECONDS * 149 / memory.get().saturating_mul(100);
+    u8::try_from(interval).unwrap_or(u8::MAX).max(1)
 }
 
 /// How many address ranges a socket has.
@@ -69,24 +70,22 @@ impl Ranges {
     }
 }
 
-/// Start scrubbing on `controller`, whose socket has `ranges`. Memory works
+/// Start scrubbing on `memory`, whose socket has `ranges`. Memory works
 /// without.
-pub(super) fn start(controller: &Controller<'_>, ranges: Option<Ranges>) {
-    let scrubs = ranges
-        .zip(interval(controller.memory.size))
-        .is_some_and(|(ranges, interval)| run(controller, ranges, interval));
-    if !scrubs {
+pub(super) fn start(pcu: &Pcu, memory: &Populated<'_>, ranges: Option<Ranges>) {
+    if !ranges.is_some_and(|ranges| run(pcu, memory, ranges)) {
         fstart_log::warn!(
             "socket {} memory controller {}: memory is not scrubbed",
-            controller.unit.socket,
-            controller.index()
+            pcu.socket,
+            memory.controller.id as u8
         );
     }
 }
 
 /// Start the scrubber, and return whether the power control unit paces it.
-fn run(controller: &Controller<'_>, Ranges(ranges): Ranges, interval: u8) -> bool {
-    let device = controller.device();
+fn run(pcu: &Pcu, memory: &Populated<'_>, Ranges(ranges): Ranges) -> bool {
+    let device = memory.controller.device;
+    let interval = interval(memory.modules.size);
     // SAFETY: the socket's memory controller, which only the BSP programs.
     let (address, control) = unsafe {
         (
@@ -97,12 +96,8 @@ fn run(controller: &Controller<'_>, Ranges(ranges): Ranges, interval: u8) -> boo
     // Neither may change while it runs.
     control.set(0);
     address.modify(ScrubAddressHigh::RANGES.val(ranges - 1) + ScrubAddressHigh::SYSTEM::SET);
-    let pace = u32::from(interval) << 8 | u32::from(controller.index());
-    if controller
-        .unit
-        .mailbox(Command::ScrubInterval, pace)
-        .is_err()
-    {
+    let pace = u32::from(interval) << 8 | memory.controller.id as u32;
+    if pcu.mailbox(Command::ScrubInterval, pace).is_err() {
         return false;
     }
     control.write(ScrubControl::INTERVAL.val(interval.into()) + ScrubControl::ENABLE::SET);
@@ -110,16 +105,16 @@ fn run(controller: &Controller<'_>, Ranges(ranges): Ranges, interval: u8) -> boo
 }
 
 /// Let the mesh have only [`REQUESTS`] open on each populated channel.
-pub(super) fn leave_room(controller: &Controller<'_>) {
-    let mesh = controller.mesh();
+pub(super) fn leave_room(memory: &Populated<'_>) {
+    let mesh = memory.controller.mesh;
     // SAFETY: the mesh's side of a memory controller, which only the BSP
     // programs.
     let credits = unsafe { mesh.register::<u32, MeshCredits::Register>(0xa0) };
-    for (channel, _) in controller.memory.populated() {
+    for channel in memory.channels() {
         credits.modify(
             MeshCredits::COUNT.val(REQUESTS)
                 + MeshCredits::KIND::Requests
-                + MeshCredits::CHANNEL.val(channel.into())
+                + MeshCredits::CHANNEL.val(channel.index.into())
                 + MeshCredits::LOAD::CLEAR,
         );
         credits.modify(MeshCredits::LOAD::SET);
@@ -134,7 +129,6 @@ mod tests {
     #[test]
     fn matches_the_vendor() {
         // What the vendor firmware of a Tioga Pass sets for 32 GiB.
-        assert_eq!(interval(32 * 16), Some(0xfb));
-        assert_eq!(interval(0), None);
+        assert_eq!(interval(NonZeroU32::new(32 * 16).unwrap()), 0xfb);
     }
 }
