@@ -15,18 +15,84 @@ use fstart_amdfw_format::{HALF_SIZE, Profile, ROM2_BASE, efs::BiosDirectorySlot}
 use fstart_arch::x86::cpu::msr::NativeMsr;
 use fstart_core::ffs::ROOT_SIZE;
 use fstart_driver_amd::apob::{self, Apob, sysmap};
-use fstart_driver_amd::fch::{FchHw, rom3};
+use fstart_driver_amd::ccx::tsc::Tsc;
+use fstart_driver_amd::fch::{FchHw, spi};
 
 /// The x86 view of the booted flash half, which every server layout names.
 const ROM2: Region = Region::new(ROM2_BASE, HALF_SIZE as u64);
 
-/// The flash half the PSP booted: the 16 MiB page ROM2 shows
-/// (AMD #55758 §4.1.7), with the EFS a boot ROM of `profile` takes.
-pub(crate) fn booted(fch: &impl FchHw, profile: Profile, bios: BiosDirectorySlot) -> Booted {
-    let offset = u32::from(rom3::rom_page(fch)) * rom3::PAGE_SIZE;
+/// The EFS in a flash half: its generation word tells the halves apart.
+const EFS: u32 = 0x2_0000;
+
+/// The flash half the PSP booted, as ROM2 shows it (AMD #55758 §4.1.7), with
+/// the EFS a boot ROM of `profile` takes. Which half it is, only [`locate`]
+/// tells.
+pub(crate) fn booted(profile: Profile, bios: BiosDirectorySlot) -> Booted {
     // SAFETY: the FCH decodes ROM2 for good and nothing writes the flash
     // during boot.
-    unsafe { Booted::through(ROM2, offset, profile, bios) }
+    unsafe { Booted::through(ROM2, 0, profile, bios) }
+}
+
+/// `booted` with where it is in the part, for what writes to it: the half
+/// whose EFS the SPI100 command engine reads as ROM2 shows it. If it reads
+/// neither, the lower one, where the writers' own probes then fail.
+///
+/// # Safety
+/// BSP only, running from DRAM; nothing else uses the SPI100 command engine.
+pub(crate) unsafe fn locate(fch: &impl FchHw, clock: Tsc, booted: Booted) -> Booted {
+    use spi::flash::{ERASE_SIZE, Extent, Flash};
+    let probe = &booted.rom[EFS as usize..][..64];
+    let reads = |&half: &u32| {
+        let offset = half + EFS;
+        let size = ERASE_SIZE;
+        // SAFETY: the caller's contract, and SPI100 is decoded.
+        unsafe {
+            Flash::new(
+                clock,
+                spi::Sharing::Exclusive,
+                Extent { offset, size },
+                offset,
+                probe,
+            )
+        }
+        .is_ok_and(|flash| flash.writable())
+    };
+    let half = [0, HALF_SIZE as u32]
+        .into_iter()
+        .find(|half| spi::decoded(fch) && reads(half));
+    match half {
+        Some(half) => fstart_log::info!("flash: booted from {:#x}", half),
+        None => fstart_log::warn!("flash: SPI100 does not read the booted half"),
+    }
+    Booted {
+        offset: half.unwrap_or(0),
+        ..booted
+    }
+}
+
+/// The settings store `nvram` of the booted half as the payload's variable
+/// storage. It is writable only if the SPI100 command engine reads the half's
+/// EFS: the halves have the same FFS.
+///
+/// # Safety
+/// As [`locate`], and the command engine is the payload's from here on.
+/// `nvram` is reserved for EFI variables.
+#[cfg(feature = "payload-uefi")]
+pub(crate) unsafe fn storage(
+    fch: &impl FchHw,
+    clock: Tsc,
+    booted: Booted,
+    nvram: Region,
+) -> Option<crate::options::FlashStorage> {
+    // SAFETY: the caller's contract.
+    let Booted { rom, offset, .. } = unsafe { locate(fch, clock, booted) };
+    let extent = spi::flash::Extent {
+        offset: offset + (nvram.base - ROM2.base) as u32,
+        size: nvram.size as u32,
+    };
+    let (sharing, probe) = (spi::Sharing::Exclusive, &rom[EFS as usize..][..64]);
+    // SAFETY: the caller's contract; the extent is the store's in the half.
+    unsafe { crate::options::storage(fch, clock, sharing, extent, offset + EFS, probe) }
 }
 
 /// What a SoC found: its DRAM, and the flash half the PSP booted.

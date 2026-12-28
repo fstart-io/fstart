@@ -33,10 +33,11 @@ pub(crate) type FlashStorage = fstart_payload::crabefi::settings::FlashStorage<
 /// read the same FFS bytes as the stage's ROM window before allowing writes.
 ///
 /// # Safety
-/// SPI100 must be decoded at its fixed base. The payload owns it exclusively
-/// and the caller runs from RAM. The extent is reserved for EFI variables.
+/// The payload owns SPI100 exclusively and the caller runs from RAM. The
+/// extent is reserved for EFI variables.
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) unsafe fn storage(
+    fch: &impl fstart_driver_amd::fch::FchHw,
     clock: fstart_driver_amd::ccx::tsc::Tsc,
     sharing: fstart_driver_amd::fch::spi::Sharing,
     extent: fstart_driver_amd::fch::spi::flash::Extent,
@@ -45,6 +46,10 @@ pub(crate) unsafe fn storage(
 ) -> Option<FlashStorage> {
     use fstart_driver_amd::fch::spi::flash::{ERASE_SIZE, Flash};
 
+    if !fstart_driver_amd::fch::spi::decoded(fch) {
+        fstart_log::warn!("options: SPI100 not decoded at its fixed base, settings are volatile");
+        return None;
+    }
     // SAFETY: the caller owns the controller and its extent.
     let Ok(flash) = (unsafe { Flash::new(clock, sharing, extent, probe_offset, probe) }) else {
         fstart_log::error!("options: SPI100 command engine unusable, settings are volatile");
@@ -110,15 +115,8 @@ pub(crate) unsafe fn spi_store(
     ffs: crate::layout::Region,
     flash_base: u64,
 ) -> Option<FlashStorage> {
-    use fstart_driver_amd::fch::{SPI_BASE, lpc, spi::flash::Extent};
-    use fstart_driver_amd::window::Window;
-    use tock_registers::interfaces::Readable;
+    use fstart_driver_amd::fch::spi::flash::Extent;
 
-    let base = fch.lpc().at(lpc::SPI_BASE_ADDRESS).read(lpc::SpiBase::BASE);
-    if base != SPI_BASE >> 8 {
-        fstart_log::warn!("options: SPI100 not decoded at its fixed base, settings are volatile");
-        return None;
-    }
     if ffs.size < 64 {
         return None;
     }
@@ -131,6 +129,6 @@ pub(crate) unsafe fn spi_store(
     // hands exclusive SPI100 ownership to CrabEFI from DRAM for `extent`.
     unsafe {
         let probe = core::slice::from_raw_parts(ffs.base as *const u8, 64);
-        storage(clock, sharing, extent, ffs_offset, probe)
+        storage(fch, clock, sharing, extent, ffs_offset, probe)
     }
 }

@@ -1,6 +1,6 @@
 //! What SP3's part of the flow ([`crate::sp3::soc`]) is made of: the
 //! flash windows, the APOB, the memory map, EINJ's scratch pages, the
-//! tables and the options.
+//! tables and the slots.
 
 extern crate alloc;
 
@@ -18,7 +18,6 @@ use crate::media::Booted;
 use crate::sp3::layout;
 
 pub(crate) mod handoff;
-pub(crate) mod options;
 pub(crate) mod slots;
 
 /// Halt after logging a failed step; the POST code of the step stays on
@@ -52,13 +51,10 @@ pub(crate) fn step(code: u8, name: &str) {
     fstart_log::info!("sp3: [{:#x}] {}", code, name);
 }
 
-/// What the tables and the handoff read: the silicon steps' state and
-/// the flow's own.
+/// What the tables read: the silicon steps' state and the SMM handler's
+/// configuration.
 pub(crate) struct Ctx<'a> {
     pub soc: &'a silicon::Ctx,
-    /// The flash half the PSP booted, for the payload's settings storage.
-    #[cfg(feature = "payload-uefi")]
-    pub booted: Booted,
     pub smm: Option<crate::smm::SmmConfig<crate::sp3::smm::Sp3>>,
 }
 
@@ -107,8 +103,7 @@ pub(crate) fn flash(
     generation: Generation,
     timer: fstart_driver_amd::ccx::tsc::Tsc,
 ) -> Flash {
-    let booted = crate::server::booted(fch, generation.profile(), generation.bios_directory());
-    fstart_log::info!("sp3: booted from flash {:#x}", booted.offset);
+    let booted = crate::server::booted(generation.profile(), generation.bios_directory());
     let mut ffs = layout::FFS_WINDOW;
     let mut slot_root = None;
     if let Some(anchor) = slots::anchor(|| {
@@ -122,7 +117,9 @@ pub(crate) fn flash(
             layout::ROM2.base + u64::from(anchor.ffs_offset.get()),
             anchor.ffs_size.get().into(),
         );
-        let region = slots::resolve(&slots, &anchor, booted.offset, timer, ffs);
+        // SAFETY: the BSP, from DRAM, before anything else uses the engine.
+        let offset = unsafe { crate::server::locate(fch, timer, booted) }.offset;
+        let region = slots::resolve(&slots, &anchor, offset, timer, ffs);
         if region.rw_slot().is_some() {
             ffs = Region::new(region.ffs.base, region.ffs.size);
             slot_root = slots::root(&region);

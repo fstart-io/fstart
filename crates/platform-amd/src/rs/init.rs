@@ -682,7 +682,10 @@ impl<V: Variant> Init for Rs<V> {
     /// ([`crate::restore`]): this boot got here on it.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         if let Some(apob) = ctx.memory.apob {
-            crate::restore::keep(V::NAME, &ctx.hw.fch, ctx.clock, apob, &booted(&ctx.hw.fch));
+            let fch = &ctx.hw.fch;
+            // SAFETY: the BSP, from DRAM; the payload does not run yet.
+            let booted = unsafe { crate::server::locate(fch, ctx.clock, booted()) };
+            crate::restore::keep(V::NAME, fch, ctx.clock, apob, &booted);
         }
         let report = &raw const SMM_REPORT;
         // SAFETY: firmware data, written only by the SMM handler on a PSP
@@ -803,9 +806,9 @@ fn smu_of<V: Variant>(state: &State, socket: u8, clock: Tsc) -> Smu<GlobalEcam, 
 /// The booted flash half. The EFS generation word of the RS SoCs has only bit
 /// 0 clear (`FFFFFFFEh`); the Family 19h slot's own mask (Milan's) rejects it.
 #[inline]
-fn booted(fch: &Native<Tsc>) -> crate::media::Booted {
+fn booted() -> crate::media::Booted {
     let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;
-    crate::server::booted(fch, fstart_amdfw_format::Profile::GENOA, slot)
+    crate::server::booted(fstart_amdfw_format::Profile::GENOA, slot)
 }
 
 impl<V: Variant> crate::flow::Soc for Rs<V> {
@@ -815,7 +818,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
     /// The APOB where the BIOS directory puts it, the memory map with the
     /// firmware's DRAM and TSEG reserved, the cache plan and the FFS.
     fn map(
-        hw: &mut Hw,
+        _: &mut Hw,
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
@@ -841,7 +844,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
                 apob,
                 apob_at: crate::memory::Reservation::reserved(apob_region),
                 regions: &regions,
-                booted: booted(&hw.fch),
+                booted: booted(),
                 ffs: layout.ffs.ok_or("boot media")?,
                 slot_root: None,
                 nvram: V::NVRAM,
@@ -871,22 +874,11 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         _options: &fstart_options::Report,
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), (layout, _)) = (V::NVRAM, super::placement::<V>(_ctx.board))
-            && let Some(ffs) = layout.ffs
-        {
-            // SAFETY: BSP only, running from DRAM; `nvram` and `ffs` are the
-            // board's mapped flash regions within `layout.flash.base`, and
-            // launch hands exclusive SPI100 ownership to CrabEFI.
-            let storage = unsafe {
-                crate::options::spi_store(
-                    &_ctx.hw.fch,
-                    _ctx.clock,
-                    fstart_driver_amd::fch::spi::Sharing::Exclusive,
-                    nvram,
-                    ffs,
-                    layout.flash.base,
-                )
-            };
+        if let Some(nvram) = V::NVRAM {
+            let fch = &_ctx.hw.fch;
+            // SAFETY: the BSP, from DRAM, launching the payload; `nvram` is
+            // the SoC's settings store.
+            let storage = unsafe { crate::server::storage(fch, _ctx.clock, booted(), nvram) };
             crate::options::hand_off(&mut handoff, storage, V::DEFERRED_BUFFER, _options);
         }
         fstart_payload::boot(handoff)

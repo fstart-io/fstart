@@ -324,19 +324,10 @@ impl<F> State<F> {
         fstart_driver_amd::df::program::vga::<V, _>(&nodes, root.fabric_id);
     }
 
-    /// What the tables and the handoff read.
-    #[cfg_attr(
-        not(feature = "payload-uefi"),
-        expect(
-            unused_variables,
-            reason = "only the UEFI launcher reads the flow's options"
-        )
-    )]
-    fn view<'a>(&'a self, flow: &'a Flow) -> parts::Ctx<'a> {
+    /// What the tables read.
+    fn view(&self) -> parts::Ctx<'_> {
         parts::Ctx {
             soc: &self.soc,
-            #[cfg(feature = "payload-uefi")]
-            booted: flow.booted,
             smm: self.smm,
         }
     }
@@ -490,13 +481,12 @@ pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
     silicon: &mut Up<S>,
     (numa, nbios): (Option<NumaPlan>, &[Nbio<hw::Pci>]),
     pci: &fstart_pci::PciEcam,
-    flow: &Flow,
     smbios: &fstart_acpi::smbios::SmbiosIdentity<'_>,
     acpi: crate::acpi::Board,
 ) -> Tables {
     step(0x70, "ACPI");
     let state = &silicon.state;
-    let view = state.view(flow);
+    let view = state.view();
     let rsdp = parts::handoff::acpi(&view, numa, nbios, pci, &acpi, board);
     let smbios = super::smbios::install(&view, &silicon.cpus, board.flash_size, smbios, pci);
     Tables {
@@ -530,12 +520,15 @@ pub(crate) fn launch<F>(
     step(0x90, "payload");
     fstart_log::flush();
     #[cfg(feature = "payload-uefi")]
-    let view = state.view(flow);
-    #[cfg(feature = "payload-uefi")]
     {
+        let soc = &state.soc;
+        // SAFETY: the BSP, from DRAM, launching the payload; the region is the
+        // half's settings store.
+        let storage =
+            unsafe { crate::server::storage(&soc.fch, soc.timer, flow.booted, layout::NVRAM) };
         crate::options::hand_off(
             &mut handoff,
-            parts::options::storage(&view),
+            storage,
             Some(layout::DEFERRED_BUFFER),
             options,
         );
@@ -767,7 +760,7 @@ macro_rules! flow_soc {
                 ctx: &crate::flow::Ctx<'_, Self>,
                 silicon: &mut crate::flow::Silicon<Self>,
                 pci: &fstart_pci::PciEcam,
-                flow: &crate::sp3::soc::Flow,
+                _: &crate::sp3::soc::Flow,
                 smbios: &fstart_acpi::smbios::SmbiosIdentity<'_>,
                 acpi: crate::acpi::Board,
             ) -> crate::flow::Tables {
@@ -781,7 +774,6 @@ macro_rules! flow_soc {
                     silicon,
                     (numa, &nbios),
                     pci,
-                    flow,
                     smbios,
                     acpi,
                 )

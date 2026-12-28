@@ -836,7 +836,10 @@ impl<V: Variant> Init for Brh<V> {
     /// ReadyToBoot.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         if let Some(apob) = ctx.memory.apob {
-            crate::restore::keep(V::NAME, &ctx.hw.fch, ctx.clock, apob, &booted(&ctx.hw.fch));
+            let fch = &ctx.hw.fch;
+            // SAFETY: the BSP, from DRAM; the payload does not run yet.
+            let booted = unsafe { crate::server::locate(fch, ctx.clock, booted()) };
+            crate::restore::keep(V::NAME, fch, ctx.clock, apob, &booted);
         }
         let psp = state.psp.as_mut().ok_or("Brh PSP")?;
         // SAFETY: all application CPUs are parked and SMRAM/DF are locked.
@@ -847,9 +850,9 @@ impl<V: Variant> Init for Brh<V> {
 
 /// The booted flash half, with Turin's EFS.
 #[inline]
-fn booted(fch: &Native<Tsc>) -> crate::media::Booted {
+fn booted() -> crate::media::Booted {
     let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;
-    crate::server::booted(fch, fstart_amdfw_format::Profile::TURIN, slot)
+    crate::server::booted(fstart_amdfw_format::Profile::TURIN, slot)
 }
 
 impl<V: Variant> crate::flow::Soc for Brh<V> {
@@ -893,7 +896,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
                 apob,
                 apob_at: crate::memory::Reservation::reserved(apob_region),
                 regions: &regions,
-                booted: booted(&hw.fch),
+                booted: booted(),
                 ffs: layout.ffs.ok_or("Brh FFS window")?,
                 slot_root: None,
                 nvram: None,

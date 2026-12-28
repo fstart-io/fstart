@@ -18,12 +18,11 @@ use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_driver_amd::apob::{Apob, event, restore};
 use fstart_driver_amd::ccx::tsc::Tsc;
 use fstart_driver_amd::fch::spi::{
-    Sharing,
+    self, Sharing,
     flash::{ERASE_SIZE, Extent, Flash},
 };
-use fstart_driver_amd::fch::{FchHw, SPI_BASE, lpc, rtc};
-use fstart_driver_amd::window::Window;
-use tock_registers::interfaces::{ReadWriteable, Readable};
+use fstart_driver_amd::fch::{FchHw, rtc};
+use tock_registers::interfaces::ReadWriteable;
 
 /// The APOB NV entry of `media` and bytes of its directory to probe the
 /// command engine with, both with their offset in the part.
@@ -47,7 +46,7 @@ fn write<F: FchHw>(
     extent: Extent,
     probe: (u32, &[u8]),
 ) -> Result<(), &'static str> {
-    if fch.lpc().at(lpc::SPI_BASE_ADDRESS).read(lpc::SpiBase::BASE) != SPI_BASE >> 8 {
+    if !spi::decoded(fch) {
         return Err("SPI100 is not decoded at its fixed base");
     }
     if apob.len() > extent.size as usize {
