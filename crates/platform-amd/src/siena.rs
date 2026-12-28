@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AMD Siena (EPYC 8004) in the SP6 socket: the RS I/O die with Zen 4c
 //! CCDs ([`crate::rs`]), a part of which may have IOS fused off.
-use crate::layout::{Layout, Region};
+use crate::layout::{Layout, Region, SlotRam};
 use fstart_driver_amd::df::v4::{self, Ios};
 use fstart_driver_amd::smn::SmnAccess;
 use tock_registers::interfaces::Readable;
@@ -37,6 +37,11 @@ pub const LAYOUT: Layout = Layout {
     heap: Region::new(0x7540_0000, 0x30_0000),
     stack: Region::new(0x7570_0000, 0x10_0000),
     store: None,
+    slots: Some(SlotRam {
+        workspace: SlotRam::WORKSPACE,
+        pages: DEFERRED_BUFFER.end(),
+        compression: fstart_core::Compression::Lz4,
+    }),
     image: IMAGE,
     flash: FLASH,
     ffs: Some(Region::new(

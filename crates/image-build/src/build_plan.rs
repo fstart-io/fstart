@@ -114,6 +114,9 @@ impl BuildPlan {
                 Some(op.prolog_body.as_ref()?.slot_layout?.to_slot_layout())
             }
             ImageOperation::AmdHalvedFlash(op) => Some(op.compose.slots?.layout.to_slot_layout()),
+            ImageOperation::AmdEfs(op) => Some(op.slots?.layout.to_slot_layout()),
+            // Both halves have the same slots.
+            ImageOperation::AmdEfsPair(pair) => Some(pair.first()?.slots?.layout.to_slot_layout()),
             _ => None,
         })
     }
@@ -198,6 +201,10 @@ pub struct FfsAssembly {
     /// How the FFS stores a monolithic stage that a slot loader decodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_compression: Option<fstart_core::Compression>,
+    /// The mainstages of a slot whose RO copy is not in RO's FFS, because a
+    /// PSP loads it: the slots then get an FFS of their own, with these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_stages: Vec<String>,
     pub security: fstart_core::SecurityConfig,
     pub payload: Option<fstart_core::PayloadConfig>,
     pub microcode: Option<fstart_core::board::MicrocodeConfig>,
@@ -1117,6 +1124,7 @@ mod tests {
                     data_assets: vec![],
                     file_assets: vec![],
                     stage_compression: None,
+                    slot_stages: vec![],
                     file_alignments: vec![],
                     smm: None,
                     full_flash_image: false,
@@ -1375,6 +1383,7 @@ mod tests {
             data_assets: vec![],
             file_assets: vec![],
             stage_compression: None,
+            slot_stages: vec![],
             file_alignments: vec![],
             smm: None,
             full_flash_image: false,

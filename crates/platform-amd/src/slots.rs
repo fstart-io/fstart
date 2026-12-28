@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! An RO/A or RO/A/B flash, for every SoC: which copy of the firmware this
+//! boot runs.
+//!
+//! Every copy is the same reset image. The PSP starts RO's, which picks a
+//! slot ([`fstart_stage::slot::ro`]), decodes the slot's stage, copies it
+//! over itself and enters it. Without a bootable slot RO goes on as the
+//! recovery firmware. There are no updates yet, and nothing locks the flash.
+
+use crate::layout::{Layout, Region, SlotRam};
+use fstart_amdfw_format::anchor::{ANCHOR_SIZE, FlashAnchor};
+use fstart_arch::x86::{boot::prolog, psp_reset};
+use fstart_core::description::Range;
+use fstart_core::ffs::locator::{LocatorBlock, ROOT_SIZE};
+use fstart_core::services::MemoryMapped;
+use fstart_driver_amd::ccx::tsc::Tsc;
+use fstart_driver_amd::fch::spi::{Extent, Sharing, flash::Flash};
+use fstart_stage::boot::Codec;
+use fstart_stage::slot::ro::{
+    BootstrapRole, RoPolicy, RwBoot, SlotContract, SlotView, StageContract, StageStart,
+};
+use fstart_stage::slot::{ActiveSlotHandoff, SECTOR_SIZE, SlotLayout};
+use zerocopy::IntoBytes;
+
+/// The flash anchor patch site: where the FFS and the slots are, filled in by
+/// the image builder (`halved_flash::patch_reset_image`). Only an image that
+/// calls [`anchor`] has it.
+#[repr(transparent)]
+struct AnchorSite(core::cell::UnsafeCell<FlashAnchor>);
+
+// SAFETY: only the image builder writes it; the reset image only reads.
+unsafe impl Sync for AnchorSite {}
+
+static FLASH_ANCHOR: AnchorSite =
+    AnchorSite(core::cell::UnsafeCell::new(FlashAnchor::placeholder()));
+
+/// The anchor follows the handoff in its page.
+const ANCHOR_AT: u64 = size_of::<ActiveSlotHandoff>() as u64;
+const _: () = assert!(ANCHOR_AT + ANCHOR_SIZE as u64 <= SlotRam::PAGE);
+
+/// What a boot runs from.
+pub(crate) struct Booted {
+    pub ffs: Region,
+    /// The flash offset of `ffs`.
+    pub ffs_offset: u32,
+    /// The signed root of the slot, the one RO authenticated. `None` in RO.
+    root: Option<[u8; ROOT_SIZE]>,
+}
+
+impl Booted {
+    /// Start the discrete TPM and measure RO's image, which the PSP started
+    /// (`reset_image`: its flash copy), then the slot.
+    pub(crate) fn measure(
+        &self,
+        reset_image: Option<&'static [u8]>,
+        server: bool,
+    ) -> Result<(), &'static str> {
+        crate::tpm::start(reset_image, server)?;
+        if let Some(root) = &self.root {
+            crate::tpm::measure_slot(self.ffs.base, root);
+        }
+        Ok(())
+    }
+}
+
+/// The anchor of this boot: this image's own, or the one RO passed on.
+pub(crate) fn anchor(layout: &Layout) -> Result<FlashAnchor, &'static str> {
+    let handed_on = psp_reset::slot_handoff().is_some();
+    let at = if handed_on {
+        layout.slots.ok_or("slot RAM")?.handoff().base + ANCHOR_AT
+    } else {
+        FLASH_ANCHOR.0.get() as u64
+    };
+    let mut bytes = [0; ANCHOR_SIZE];
+    for (byte, at) in bytes.iter_mut().zip(at..) {
+        // Volatile, so the linked placeholder is not folded into the code.
+        // SAFETY: this image's own anchor, or RO's in the page the layout
+        // reserves for it. Both are identity-mapped RAM.
+        *byte = unsafe { fstart_core::mmio::read8(at as *const u8) };
+    }
+    FlashAnchor::parse(&bytes)
+        .filter(|anchor| !handed_on || anchor.slots.count.get() != 0)
+        .ok_or("flash anchor")
+}
+
+/// What this boot runs from. RO does not
+/// return if a slot boots. `rom` shows the 16 MiB with the slots, if a window
+/// does. `ro_ffs` is RO's FFS in the CPU view. `codec` is the one of
+/// [`Layout::slot_compression`].
+pub(crate) fn resolve(
+    label: &str,
+    anchor: &FlashAnchor,
+    layout: &Layout,
+    rom: Option<Region>,
+    timer: Tsc,
+    ro_ffs: Region,
+    codec: &dyn Codec,
+) -> Result<Booted, &'static str> {
+    let mut ffs_offset = anchor.ffs_offset.get();
+    let Some(slots) = SlotLayout::of(&anchor.slots) else {
+        return Ok(Booted {
+            ffs: ro_ffs,
+            ffs_offset,
+            root: None,
+        });
+    };
+    let state = anchor.slots.state.get();
+    let extent = Extent {
+        offset: state,
+        size: ffs_offset.checked_sub(state).ok_or("slot layout")?,
+    };
+    let ram = layout.slots.ok_or("slot RAM")?;
+    const OUTSIDE: &str = "slots outside the ROM window";
+    let rom = rom.ok_or(OUTSIDE)?;
+    // The window shows the 16 MiB of the part that all of it lies in.
+    let shown = Region::new(
+        rom.base + u64::from(state) % fstart_amdfw_format::HALF_SIZE as u64,
+        extent.size.into(),
+    );
+    if !rom.contains(&shown) {
+        return Err(OUTSIDE);
+    }
+    let base = shown.base;
+    // SAFETY: the ROM window shows all of it for the whole boot.
+    let media = unsafe { MemoryMapped::from_raw_addr(base, extent.size as usize) };
+    // The stage of a slot: this reset image, at the same address.
+    let stage = StageContract {
+        role: BootstrapRole::Mainstage,
+        load_addr: layout.image.base,
+        capacity: layout.image.size,
+        start: StageStart::Loaded {
+            compression: ram.compression,
+            workspace: ram.workspace.size,
+        },
+    };
+    let page = ram.handoff().base;
+    let handoff = match psp_reset::slot_handoff() {
+        None => None,
+        Some(address) => {
+            // APs fetch the new image with their caches off.
+            // SAFETY: ring 0, the BSP alone, everything cached is RAM.
+            unsafe { fstart_arch::x86::writeback_invalidate_caches() };
+            if address.get() != page {
+                return Err("slot handoff address");
+            }
+            // SAFETY: RO wrote it to this page, which the layout reserves.
+            let handoff = unsafe { ActiveSlotHandoff::read_from_addr(page) };
+            Some(handoff.ok_or("slot handoff")?)
+        }
+    };
+    let open = || {
+        if fstart_stage::heap_started() {
+            return Err("slot workspace in use");
+        }
+        // RO writes the slots' state, never a slot.
+        let state = Extent {
+            size: 2 * SECTOR_SIZE as u32,
+            ..extent
+        };
+        let probe = probe(ro_ffs)?;
+        // SAFETY: the FCH decodes SPI100 at its fixed base and nothing else
+        // uses it this early; RO runs from DRAM.
+        unsafe { Flash::new(timer, Sharing::Exclusive, state, ffs_offset, probe) }
+            .map_err(|_| "SPI100")
+    };
+    let enter = |rw: &RwBoot<u64>| {
+        // SAFETY: the page the layout reserves for the handoff, apart from
+        // the image, BSS, the stack and the workspace.
+        unsafe { rw.handoff(slots).write_to_addr(page) };
+        // SAFETY: as above; the anchor fits behind the handoff.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                anchor.as_bytes().as_ptr(),
+                (page + ANCHOR_AT) as *mut u8,
+                ANCHOR_SIZE,
+            )
+        };
+        // SAFETY: the workspace holds the verified stage for `load_addr`. The
+        // layout keeps it, the image, the handoff and the trampoline's page
+        // apart from each other and from the stage's BSS and stack.
+        unsafe {
+            prolog::load_and_jump_from(
+                ram.trampoline().base,
+                stage.load_addr,
+                ram.workspace.base,
+                rw.stage,
+                page,
+            )
+        }
+    };
+    let region = fstart_stage::slot::ro::resolve(
+        label,
+        &SlotView {
+            layout: slots,
+            media: &media,
+            base,
+            ro_ffs: Range::new(ro_ffs.base, ro_ffs.size),
+        },
+        handoff,
+        fstart_stage::anchor::trust().as_ref(),
+        &RoPolicy::without_tpm(SlotContract::single(stage)),
+        open,
+        None::<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>>,
+        &mut |slot, stage, _| {
+            // SAFETY: identity-mapped RAM above BSS that only the heap shares,
+            // and `open` found that unused. One call uses it at a time.
+            let workspace = unsafe {
+                core::slice::from_raw_parts_mut(
+                    ram.workspace.base as *mut u8,
+                    ram.workspace.size as usize,
+                )
+            };
+            fstart_stage::boot::load_bootstrap_into(
+                slot,
+                stage,
+                workspace,
+                codec,
+                &fstart_stage::boot::Measurement::NONE,
+            )?;
+            Ok(stage.loaded_size)
+        },
+        enter,
+    )?;
+    if let Some(slot) = (region.rw_slot()).and_then(|slot| slots.extent(slot.as_slot())) {
+        ffs_offset = state + slot.offset;
+        let locator = LocatorBlock {
+            root_size: (ROOT_SIZE as u32).into(),
+            total_image_size: slot.size.into(),
+            ..LocatorBlock::placeholder()
+        };
+        // SAFETY: the BSP alone, before any media service; the handoff and
+        // the size come from RO.
+        unsafe { fstart_stage::anchor::install_locator(locator, region.ffs.size) }
+            .map_err(|_| "slot locator")?;
+    }
+    fstart_log::info!("{}: running from {}", label, region.label());
+    Ok(Booted {
+        ffs: Region::new(region.ffs.base, region.ffs.size),
+        ffs_offset,
+        root: region.root(&media)?,
+    })
+}
+
+/// What [`mount`] needs of a SoC whose layout names the FFS's ROM window.
+pub(crate) struct Source<'a> {
+    /// The SoC's name, also in the log.
+    pub soc: &'static str,
+    pub layout: &'a Layout,
+    /// The flash copy of the image the PSP started, for the TPM.
+    pub reset_image: Option<&'static [u8]>,
+    pub server: bool,
+    /// For [`Layout::slot_compression`].
+    pub codec: &'static dyn Codec,
+}
+
+/// Choose the slot, measure RO's image and the slot, and mount the FFS this
+/// boot runs from. RO does not return if a slot boots.
+pub(crate) fn mount(
+    source: &Source<'_>,
+    board: &crate::board::Facts,
+    e820: &fstart_core::services::memory_detect::E820State,
+    timer: Tsc,
+) -> Result<Region, &'static str> {
+    use fstart_core::services::memory_detect::E820Kind;
+    let &Source {
+        soc,
+        layout,
+        reset_image,
+        server,
+        codec,
+    } = source;
+    let window = layout.ffs.ok_or("boot media")?;
+    let anchor = anchor(layout)?;
+    let offset = u64::from(anchor.ffs_offset.get()) % fstart_amdfw_format::HALF_SIZE as u64;
+    let start = layout.flash.base + offset;
+    if !(window.base..window.end()).contains(&start) {
+        return Err("FFS outside its window");
+    }
+    let ro_ffs = Region::new(start, window.end() - start);
+    if anchor.slots.count.get() != 0 {
+        let work = layout.slots.ok_or("slot RAM")?.workspace;
+        let ram = e820.entries().iter().any(|entry| {
+            entry.kind == E820Kind::Ram as u32
+                && Region::new(entry.addr, entry.size).contains(&work)
+        });
+        if !ram && !layout.early.contains(&work) {
+            return Err("slot workspace is not RAM");
+        }
+    }
+    let booted = resolve(
+        soc,
+        &anchor,
+        layout,
+        Some(layout.flash),
+        timer,
+        ro_ffs,
+        codec,
+    )?;
+    if board.discrete_tpm {
+        booted.measure(reset_image, server)?;
+    }
+    fstart_arch::x86::boot::enable_boot_media_rom_cache();
+    crate::media::mount(e820.entries(), layout, booted.ffs).map_err(|error| error.step())?;
+    Ok(booted.ffs)
+}
+
+/// What the command engine has to read as the ROM window shows it.
+fn probe(ffs: Region) -> Result<&'static [u8], &'static str> {
+    const SIZE: u64 = 64;
+    if ffs.size < SIZE {
+        return Err("FFS size");
+    }
+    // SAFETY: an FFS in the ROM window, which nothing writes during boot.
+    Ok(unsafe { Region::new(ffs.base, SIZE).as_slice() })
+}

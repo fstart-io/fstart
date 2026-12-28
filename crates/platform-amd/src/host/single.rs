@@ -60,6 +60,12 @@ impl Image {
         if let (Some(ffs), Some(packed)) = (&mut ffs, &packed) {
             ffs.file_assets = packed.files.assets.clone();
         }
+        let slots = super::slots(
+            layout,
+            options.layout.as_deref(),
+            ffs.as_mut(),
+            &[super::STAGE_UNIT],
+        )?;
         let flash_size = layout.flash.size as u32;
         let Some(packed) = packed else {
             return Ok(ffs.map(ImageStep::from).into_iter().collect());
@@ -90,6 +96,8 @@ impl Image {
             // Entry 0x6B is only for a PSP verstage.
             shared_memory: None,
             psp: self.source.psp,
+            slots,
+            part: None,
         };
         assembly.validate()?;
         let mut steps: Vec<ImageStep> = ffs.map(ImageStep::from).into_iter().collect();

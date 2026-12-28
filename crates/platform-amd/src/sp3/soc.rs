@@ -362,12 +362,9 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     step(0x14, "APOB");
     let parts::Flash {
         efs: flash,
-        ffs,
-        #[cfg(feature = "payload-uefi")]
-        ffs_offset,
+        booted,
         size: rom_size,
         nvram,
-        slot_root,
     } = parts::flash(&hw.fch, generation, hw.timer);
     let (apob, apob_span) = parts::read_apob(flash, generation);
     // The console level first, then the policy overrides, before the
@@ -409,13 +406,11 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
 
     if board.discrete_tpm {
         step(0x16, "TPM");
-        crate::tpm::start(parts::reset_image(flash, generation), true)?;
-        if let Some(root) = slot_root {
-            crate::tpm::measure_slot(ffs.base, &root);
-        }
+        booted.measure(parts::reset_image(flash, generation), true)?;
     }
 
     step(0x48, "boot media");
+    let ffs = booted.ffs;
     crate::media::mount(e820.entries(), &layout::LAYOUT, ffs).map_err(|error| error.step())?;
 
     Ok(Mapped {
@@ -431,7 +426,7 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
             #[cfg(feature = "payload-uefi")]
             ffs,
             #[cfg(feature = "payload-uefi")]
-            ffs_offset,
+            ffs_offset: booted.ffs_offset,
             tseg,
             rom_size,
         },

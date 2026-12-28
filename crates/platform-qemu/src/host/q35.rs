@@ -416,6 +416,7 @@ fn build_plan(
         data_assets: vec![],
         file_assets: vec![],
         stage_compression: None,
+        slot_stages: vec![],
         file_alignments,
         smm: Some(SmmFfsImage {
             unit: "smm".into(),

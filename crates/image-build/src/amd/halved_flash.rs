@@ -394,6 +394,57 @@ pub struct FlashSlots {
     pub ro_offset: u32,
 }
 
+impl FlashSlots {
+    /// Split `size` bytes at `offset` of a 16 MiB image into slots of `kind`
+    /// and RO's FFS of up to `ro_size` bytes. `None` for a plain layout.
+    pub fn split(
+        offset: u32,
+        size: u32,
+        kind: crate::x86_flash::SlotLayoutKind,
+        ro_size: Option<u32>,
+    ) -> Result<Option<Self>, String> {
+        let above = (HALF_SIZE as u64)
+            .checked_sub(u64::from(offset) + u64::from(size))
+            .ok_or("slots outside a 16 MiB image")?;
+        let computed =
+            crate::x86_flash::compute_slot_layout(HALF_SIZE as u64, above, offset, kind, ro_size)?;
+        Ok(computed.slot_layout.map(|layout| Self {
+            layout,
+            ro_offset: computed.ro_offset as u32,
+        }))
+    }
+
+    /// Put `ffs` into every slot of a new image. The slots' state stays
+    /// erased.
+    pub(crate) fn fill(&self, image: &mut [u8], ffs: &[u8]) -> Result<(), String> {
+        let layout = self.layout.to_slot_layout();
+        for extent in [Slot::A, Slot::B]
+            .into_iter()
+            .filter_map(|slot| layout.extent(slot))
+        {
+            if ffs.len() > extent.size as usize {
+                return Err(format!(
+                    "FFS ({:#x} bytes) exceeds a {} slot ({:#x})",
+                    ffs.len(),
+                    self.layout.kind().name(),
+                    extent.size
+                ));
+            }
+            image
+                .get_mut(extent.offset as usize..)
+                .and_then(|tail| tail.get_mut(..ffs.len()))
+                .ok_or("slot outside the image")?
+                .copy_from_slice(ffs);
+        }
+        Ok(())
+    }
+
+    /// `anchor` with these slots, in an image at `origin` of the part.
+    pub(crate) fn anchor(&self, anchor: FlashAnchor, origin: u32) -> FlashAnchor {
+        anchor.with_slots(self.layout.to_slot_layout().geometry(origin))
+    }
+}
+
 /// A flash range the firmware writes at runtime, in the lower half.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NvramSlot {
@@ -472,19 +523,15 @@ impl FlashPlan {
     }
 
     /// Split the window of the lower half into slots of `kind`.
-    pub fn with_slots(mut self, kind: crate::x86_flash::SlotLayoutKind) -> Result<Self, String> {
-        let above = HALF_SIZE as u64 - u64::from(self.ffs_limit());
-        let computed = crate::x86_flash::compute_slot_layout(
-            HALF_SIZE as u64,
-            above,
-            self.ffs_offset,
-            kind,
-            None,
-        )?;
-        self.slots = computed.slot_layout.map(|layout| FlashSlots {
-            layout,
-            ro_offset: computed.ro_offset as u32,
-        });
+    pub fn with_slots(
+        mut self,
+        kind: crate::x86_flash::SlotLayoutKind,
+        ro_size: Option<u32>,
+    ) -> Result<Self, String> {
+        let size = (self.ffs_limit())
+            .checked_sub(self.ffs_offset)
+            .ok_or("FFS window below its start")?;
+        self.slots = FlashSlots::split(self.ffs_offset, size, kind, ro_size)?;
         Ok(self)
     }
 
@@ -628,14 +675,6 @@ fn build(
     }
     let start = survey.ffs.start as usize;
     out[start..start + ffs.len()].copy_from_slice(ffs);
-    // A new image has the same release everywhere and no slot state.
-    let layout = plan.slots.map(|slots| slots.layout.to_slot_layout());
-    for slot in [Slot::A, Slot::B] {
-        if let Some(extent) = layout.and_then(|layout| layout.extent(slot)) {
-            let start = extent.offset as usize;
-            out[start..start + ffs.len()].copy_from_slice(ffs);
-        }
-    }
     // A new image starts with an empty settings store, or the seeded one.
     match (plan.nvram, settings) {
         (Some(nvram), settings) => {
@@ -884,7 +923,7 @@ pub fn compose_seeded(
     let mut reset = reset_image.to_vec();
     let mut anchor = FlashAnchor::new(rom.len() as u32, survey.ffs.start, ffs.len() as u32);
     if let Some(slots) = plan.slots {
-        anchor = anchor.with_slots(slots.layout.to_slot_layout().geometry(0));
+        anchor = slots.anchor(anchor, 0);
     }
     let patched = patch_reset_image(&mut reset, ffs, anchor)?;
     let image = build(rom, plan, &survey, &reset, ffs, settings)?;

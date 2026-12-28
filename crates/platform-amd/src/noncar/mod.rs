@@ -145,7 +145,7 @@ impl<S: DieSoc> crate::flow::Soc for S {
         _: &mut S::Config,
         board: &crate::board::Facts,
         msr: &fstart_arch::x86::cpu::msr::NativeMsr,
-        _: fstart_driver_amd::ccx::tsc::Tsc,
+        timer: fstart_driver_amd::ccx::tsc::Tsc,
     ) -> Result<crate::flow::Mapped<S>, &'static str> {
         let Dram {
             top_mem,
@@ -155,18 +155,18 @@ impl<S: DieSoc> crate::flow::Soc for S {
             e820,
         } = dram::<S>(hw, msr, S::APOB, S::LAYOUT.early)?;
 
-        if board.discrete_tpm {
-            // SAFETY: the boot flash below 4 GiB, read only.
-            let flash = unsafe { S::LAYOUT.flash.as_slice() };
-            crate::tpm::start(
-                crate::media::reset_image(flash, S::BIOS_DIRECTORY),
-                S::SERVER,
-            )?;
-        }
-
-        let ffs = S::LAYOUT.ffs.ok_or("boot media")?;
-        fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &S::LAYOUT, ffs).map_err(|error| error.step())?;
+        // SAFETY: the boot flash below 4 GiB, read only.
+        let flash = unsafe { S::LAYOUT.flash.as_slice() };
+        let source = crate::slots::Source {
+            soc: S::NAME,
+            layout: &S::LAYOUT,
+            reset_image: (board.discrete_tpm)
+                .then(|| crate::media::reset_image(flash, S::BIOS_DIRECTORY))
+                .flatten(),
+            server: S::SERVER,
+            codec: const { fstart_stage::boot::codec(S::LAYOUT.slot_compression()) },
+        };
+        let ffs = crate::slots::mount(&source, board, &e820, timer)?;
         let nvram = S::NVRAM.map(|region| {
             // SAFETY: the SoC reserves this read-only view of boot flash.
             unsafe { region.as_slice() }
@@ -293,7 +293,9 @@ impl<S: DieSoc> crate::flow::Soc for S {
         _options: &fstart_options::Report,
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
+        if let Some(nvram) = S::NVRAM {
+            let ffs = handoff.description.firmware;
+            let ffs = Region::new(ffs.base, ffs.size);
             // SAFETY: BSP only, running from DRAM; `S::NVRAM` and `S::LAYOUT.ffs`
             // are the board's mapped flash regions within `S::LAYOUT.flash.base`,
             // and launch hands exclusive SPI100 ownership to CrabEFI.

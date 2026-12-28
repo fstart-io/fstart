@@ -11,11 +11,19 @@
 //! APCBs decide it, not the SoC.
 use crate::{
     board::SocId,
-    layout::{Layout, Region},
+    layout::{Layout, Region, SlotRam},
 };
 
 /// The size of the flash part: two 16 MiB halves.
 pub const PART_SIZE: u32 = 32 << 20;
+
+/// The slots' RAM of a Turin or paired image: between the stack and the lowest
+/// APOB.
+pub const SLOT_RAM: SlotRam = SlotRam {
+    workspace: SlotRam::WORKSPACE,
+    pages: 0x75b2_0000,
+    compression: fstart_core::Compression::Lz4,
+};
 
 /// One half of a paired SP5 flash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

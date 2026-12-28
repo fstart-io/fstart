@@ -13,6 +13,8 @@
 //! [`crate::zeppelin::layout::LAYOUT`], [`crate::sp3::layout::LAYOUT`]);
 //! the memory map, the boot media mount and the host plan read them.
 
+use fstart_core::Compression;
+
 /// A range of physical memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -49,6 +51,43 @@ impl Region {
     }
 }
 
+/// The RAM a flash with slots needs ([`crate::layout::Layout::slots`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotRam {
+    /// Where RO decodes the stage of a slot. It may take the heap, which RO
+    /// checks nothing has used yet.
+    pub workspace: Region,
+    /// The [`SlotRam::handoff`] and [`SlotRam::trampoline`] pages, in this
+    /// order. Firmware in the field shares them with a newer slot, so they must
+    /// not move.
+    pub pages: u64,
+    /// How a slot stores its stage. RO decodes it, so this must not change in
+    /// the field either. LZMA where LZ4 does not fit.
+    pub compression: Compression,
+}
+
+impl SlotRam {
+    pub const PAGE: u64 = 0x1000;
+
+    /// The workspace of a SoC that chooses its slot after it built the memory
+    /// map: RAM at 256 MiB, which nothing uses before the payload.
+    pub const WORKSPACE: Region = Region::new(0x1000_0000, 0x80_0000);
+
+    const fn page(&self, index: u64) -> Region {
+        Region::new(self.pages + index * Self::PAGE, Self::PAGE)
+    }
+
+    /// The handoff RO leaves the stage of a slot, and the flash anchor.
+    pub const fn handoff(&self) -> Region {
+        self.page(0)
+    }
+
+    /// The code that copies that stage over RO's own.
+    pub const fn trampoline(&self) -> Region {
+        self.page(1)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     /// The firmware's DRAM, the image included: reserved through the OS
@@ -69,6 +108,8 @@ pub struct Layout {
     /// Where the firmware keeps what it hands the OS (tables, records), if
     /// the SoC has a fixed window for it.
     pub store: Option<Region>,
+    /// For a flash with slots, if the SoC supports one.
+    pub slots: Option<SlotRam>,
     /// The PSP-loaded image; its last 4 KiB hold the 16-bit entry.
     pub image: Region,
     /// The boot flash in the view the stage reads its FFS through.
@@ -108,6 +149,15 @@ impl Layout {
         }
     }
 
+    /// How a slot stores its stage. The caller of `slots::resolve` passes the
+    /// codec of it from a `const`, so that a stage links that decoder only.
+    pub const fn slot_compression(&self) -> Compression {
+        match self.slots {
+            Some(slots) => slots.compression,
+            None => Compression::None,
+        }
+    }
+
     /// Check the layout at compile time: `const LAYOUT: Layout = Layout {..}.check();`.
     pub const fn check(self) -> Self {
         let tables = self.pages();
@@ -121,6 +171,25 @@ impl Layout {
         if let Some(store) = self.store {
             assert!(self.below_image().contains(&store) && !store.overlaps(&self.stack));
             assert!(!store.overlaps(&self.heap) && !store.overlaps(&self.data));
+        }
+        if let Some(slots) = self.slots {
+            let pages = Region::new(slots.pages, 2 * SlotRam::PAGE);
+            assert!(slots.pages.is_multiple_of(SlotRam::PAGE));
+            assert!(
+                !slots.workspace.overlaps(&self.early)
+                    || (slots.workspace.base >= self.data.end()
+                        && slots.workspace.end() <= self.heap.end())
+            );
+            // The LZMA decoder allocates.
+            assert!(
+                !matches!(slots.compression, Compression::Lzma)
+                    || !slots.workspace.overlaps(&self.heap)
+            );
+            assert!(pages.base >= self.heap.end() && !pages.overlaps(&self.stack));
+            assert!(self.below_image().contains(&pages));
+            if let Some(store) = self.store {
+                assert!(!store.overlaps(&pages) && !store.overlaps(&slots.workspace));
+            }
         }
         if let Some(ffs) = self.ffs {
             assert!(self.flash.contains(&ffs));

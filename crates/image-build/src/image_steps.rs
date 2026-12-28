@@ -249,6 +249,19 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
     Ok(outputs)
 }
 
+/// Put the FFS of the slots, next to RO's at `ffs`, into the slots of `image`.
+fn fill_slots(
+    ctx: &ImageContext<'_>,
+    slots: Option<halved_flash::FlashSlots>,
+    ffs: Option<&Path>,
+    image: &mut [u8],
+) -> Result<(), String> {
+    let Some(slots) = slots else { return Ok(()) };
+    let ro = ffs_artifact(ffs, "AMD slots")?;
+    let slot = ro.with_extension(crate::assemble::SLOT_EXTENSION);
+    slots.fill(image, &ctx.files.read(&slot)?)
+}
+
 fn ffs_artifact(ffs: Option<&Path>, format: &str) -> Result<PathBuf, String> {
     ffs.map(Path::to_path_buf)
         .ok_or_else(|| format!("{format} step names no FFS step"))
@@ -383,8 +396,9 @@ fn build_amd_efs(
         None => None,
     };
     let source_refs: Vec<_> = sources.iter().map(Vec::as_slice).collect();
-    let image =
+    let mut image =
         operation.assemble_seeded(&source_refs, &reset_bytes, ffs_bytes.as_deref(), seed)?;
+    fill_slots(ctx, operation.slots, ffs, &mut image.bytes)?;
     let whole = image.is_whole_flash(operation.flash_size);
     let receipt = serde_json::json!({
         "flash_offset": image.offset,
@@ -452,15 +466,17 @@ fn amd_halved_flash(
         ));
     }
     let ffs_path = ffs_artifact(ffs, "AMD halved flash")?;
+    let slot_source = ffs;
     let ffs = ctx.files.read(&ffs_path)?;
     let reset = stage(ctx.stages, &image.stage_unit)?;
-    let flash = halved_flash::compose_seeded(
+    let mut flash = halved_flash::compose_seeded(
         &rom,
         plan,
         &ctx.files.read(&reset.run_path)?,
         &ffs,
         seed.as_ref().map(|seed| seed.bytes.as_slice()),
     )?;
+    fill_slots(ctx, plan.slots, slot_source, &mut flash.image)?;
     if !flash.patched.locator || !flash.patched.flash {
         notes.push(
             "warning: the AMD reset stage unit links no FFS locator or flash anchor; \

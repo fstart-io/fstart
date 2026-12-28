@@ -14,7 +14,7 @@ use fstart_core::{
 };
 use fstart_image_build::{
     amd::{
-        assembly::{AmdAssembly, FfsWindow, Firmware},
+        assembly::{AmdAssembly, FfsWindow, Firmware, Part},
         blobs,
         halved_flash::{FlashHalf, HALF_SIZE},
     },
@@ -56,7 +56,7 @@ pub(super) fn resolve<B: Board>(
     let mut units = Vec::new();
     let mut images = Vec::new();
     let mut stages = Vec::new();
-    let mut packed = Vec::new();
+    let mut packed: Vec<AmdAssembly> = Vec::new();
     let mut patches = heapless::Vec::new();
     // One SMM image for both SoCs, with an entry stub for each CPU of the
     // larger.
@@ -119,6 +119,11 @@ pub(super) fn resolve<B: Board>(
                 apob_destination: half.apob.base,
                 shared_memory: None,
                 psp: Default::default(),
+                slots: None,
+                part: Some(Part {
+                    origin: half.offset,
+                    size: 2 * flash_size,
+                }),
             });
         }
     }
@@ -135,19 +140,29 @@ pub(super) fn resolve<B: Board>(
         .then_some(MicrocodeConfig::Amd(AmdMicrocodeConfig { files: patches }));
     // The SMM image must fit the smaller TSEG of the two SoCs.
     let tseg_size = crate::rs::TSEG_SIZE.min(crate::turin::TSEG_SIZE);
-    images.push(
-        ffs_for_layout(
-            &lower.layout,
-            B::MAX_CPUS,
-            tseg_size.into(),
-            window,
-            payload,
-            config,
-            microcode,
-            true,
-        )
-        .into(),
+    let mut ffs = ffs_for_layout(
+        &lower.layout,
+        B::MAX_CPUS,
+        tseg_size.into(),
+        window,
+        payload,
+        config,
+        microcode,
+        true,
     );
+    // Each half has its own RO and slots. A slot holds the stage of either
+    // SoC, so that one update fits both.
+    let names: Vec<&str> = stages.iter().map(String::as_str).collect();
+    let slots = super::slots(
+        &lower.layout,
+        options.layout.as_deref(),
+        Some(&mut ffs),
+        &names,
+    )?;
+    for half in &mut packed {
+        half.slots = slots;
+    }
+    images.push(ffs.into());
     if tables.is_some() {
         let pair = packed
             .try_into()
