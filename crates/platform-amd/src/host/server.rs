@@ -66,6 +66,12 @@ pub fn host<B: Board>() -> Result<Host, String> {
     for &soc in B::SOCS {
         let mut server = server(soc)?;
         if let Some(placement) = B::PLACEMENTS.iter().find(|p| p.soc == soc) {
+            if !placement.check() {
+                let soc = soc.name();
+                return Err(format!(
+                    "{soc}: the APOB is not between stack and reset image"
+                ));
+            }
             server.layout = placement.layout().check();
             server.apob = Some(placement.apob);
         }

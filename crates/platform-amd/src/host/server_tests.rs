@@ -390,6 +390,18 @@ fn placed_halves_have_a_stage_each() {
     assert_eq!(base("stage-turin"), 0x75cc_0000);
 }
 
+#[test]
+fn the_apob_is_between_the_stack_and_the_reset_image() {
+    let placement = |apob| crate::sp5::Placement {
+        apob,
+        ..crate::turin::PLACEMENT
+    };
+    let stack_end = crate::turin::PLACEMENT.layout().stack.end();
+    assert!(placement(stack_end).check());
+    assert!(!placement(stack_end - 0x1000).check());
+    assert!(!placement(crate::turin::PLACEMENT.reset).check());
+}
+
 /// The reset image ends the half after the FFS and the settings store.
 #[test]
 fn the_reset_image_ends_the_half() {

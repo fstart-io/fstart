@@ -512,6 +512,12 @@ impl AmdAssembly {
                     }
                     (None, None) => {}
                 }
+                let state = |slots: crate::x86_flash::X86SlotLayout| {
+                    slots.to_slot_layout().state_sectors().0
+                };
+                if self.slots.is_some_and(|slots| state(slots) < partition.end) {
+                    return Err("the slots' state overlaps the PSP partition".into());
+                }
                 if files.flash_size != self.flash_size
                     || files.efs_offset >= files.partition_end
                     || files.partition_end > files.flash_size
@@ -683,6 +689,10 @@ impl AmdAssembly {
                 self.reset_size
             ));
         }
+        let vector = &reset[reset.len().saturating_sub(16)..];
+        if vector.iter().all(|&b| b == 0) || vector.iter().all(|&b| b == 0xff) {
+            return Err("the reset image has no reset vector in its last 16 bytes".into());
+        }
         if sources.len() != self.bindings()?.len() {
             return Err("AMD image source count mismatch".into());
         }
@@ -703,6 +713,13 @@ impl AmdAssembly {
         let slots = self.slots.map(|slots| slots.to_slot_layout());
         if let (Some(slots), Some(window), Some(ffs)) = (&slots, &self.ffs, ffs) {
             let slot = slots.extent(Slot::A).ok_or("no slot A")?;
+            if ffs.len() > slot.size as usize {
+                return Err(format!(
+                    "FFS ({:#x} bytes) exceeds a slot ({:#x})",
+                    ffs.len(),
+                    slot.size
+                ));
+            }
             let count = if slots.is_ab() { 2 } else { 1 };
             let anchor = FlashAnchor::new(self.flash_size, window.offset, ffs.len() as u32)
                 .with_slots(count, slots.state_sectors().0, slot.size);

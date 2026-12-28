@@ -47,6 +47,7 @@ pub const PLACEMENT: crate::sp5::Placement = crate::sp5::Placement {
     apob: 0x75bc_0000,
     reset: 0x75cc_0000,
 };
+const _: () = assert!(PLACEMENT.check());
 
 /// TSEG: 256 MiB, as the vendors' SMM Access2 reserves it.
 pub const TSEG_SIZE: u32 = 256 << 20;

@@ -640,6 +640,50 @@ fn check_native_image(reset_size: u32, reset_offset: u32) {
     let mut overlapping = operation.clone();
     overlapping.ffs = Some(ffs_window(0x99_0000, 0x10_0000));
     assert!(overlapping.validate().is_err());
+    // A stage without a reset vector is none.
+    for blank in [0, 0xff] {
+        let mut stage = stage.clone();
+        stage[reset_size as usize - 16..].fill(blank);
+        let error = operation
+            .assemble(&sources, &stage, Some(&ffs))
+            .unwrap_err();
+        assert!(error.contains("no reset vector"), "{error}");
+    }
+}
+
+#[test]
+fn slots_lie_after_the_partition_and_hold_the_ffs() {
+    use crate::x86_flash::{X86SlotExtent, X86SlotLayout};
+    let mut plan = offset_addressed(0x100_0000, BiosDirectorySlot::Family19h);
+    let Firmware::Packed {
+        files,
+        reset_offset,
+    } = &mut plan.firmware
+    else {
+        panic!("a packed image")
+    };
+    files.partition_end = 0x60_0000;
+    *reset_offset = Some(0xd0_0000);
+    plan.reset_size = 0x30_0000;
+    let (ffs, stage) = ffs_and_stage(plan.reset_size as usize);
+    plan.ffs = Some(ffs_window(0x90_0000, 0x10_0000));
+    let slots = |state: u32, size| {
+        Some(X86SlotLayout::RoA {
+            state_sector_0: state,
+            state_sector_1: state + 0x1000,
+            slot_a: X86SlotExtent {
+                offset: 0x60_2000,
+                size,
+            },
+        })
+    };
+    plan.slots = slots(0x5f_f000, 0x10_0000);
+    assert!(plan.validate().is_err());
+    plan.slots = slots(0x60_0000, ffs.len() as u32 - 0x1000);
+    plan.validate().unwrap();
+    let blobs = vec![&[0u8; 0x100][..]; plan.bindings().unwrap().len()];
+    let error = plan.assemble(&blobs, &stage, Some(&ffs)).unwrap_err();
+    assert!(error.contains("exceeds a slot"), "{error}");
 }
 
 #[test]

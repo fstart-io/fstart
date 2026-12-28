@@ -27,6 +27,11 @@ impl Placement {
         Region::new(self.apob, self.reset - self.apob)
     }
 
+    /// The PSP writes the APOB between the stage's stack and the reset image.
+    pub const fn check(&self) -> bool {
+        self.layout().stack.end() <= self.apob && self.apob < self.reset
+    }
+
     /// The firmware's DRAM below 2 GiB with the reset image at its end, and
     /// the FFS up to the largest reset image, so that both halves of a flash
     /// have it at the same place.

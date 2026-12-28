@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The host build plan of every AMD board: fbuild's plan runner hands a
-//! board's [`Host`] data and the JSON [`BuildSelection`] to [`resolve`],
+//! board's [`Host`] data and the JSON [`BuildSelection`] to [`resolve_board`],
 //! which answers with the [`BuildPlan`].
 //!
 //! One stage, the BIOS reset image the PSP copies, runs from the reset
@@ -315,15 +315,7 @@ fn ffs(
 
 /// The build plan of the board `host` describes, with the build's
 /// `options`.
-pub fn resolve(
-    host: &Host,
-    selection: &BuildSelection,
-    options: &HostOptions,
-) -> Result<BuildPlan, PlanError> {
-    resolve_with_apcb(host, selection, options, |_| Default::default())
-}
-
-fn resolve_with_apcb(
+fn resolve(
     host: &Host,
     selection: &BuildSelection,
     options: &HostOptions,
@@ -413,7 +405,7 @@ pub fn resolve_board<B: Board>(
     let host = host::<B>()?;
     // The placements are those of the vendor's APCBs.
     let vendor_apcb = options.vendor_apcb || !B::PLACEMENTS.is_empty();
-    let mut plan = resolve_with_apcb(&host, selection, options, |soc| {
+    let mut plan = resolve(&host, selection, options, |soc| {
         board_apcb_overlay::<B>(soc, vendor_apcb)
     })?;
     plan.options = self::options::<B>(&host, selection.log_level.as_deref())?;
