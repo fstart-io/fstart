@@ -152,6 +152,15 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
         .ok()?;
         let dir = &root.directory;
         dir.verify_bytes(bytes(dir.offset, dir.size)?).ok()?;
+        // An image from before the marks could never be confirmed. A copy of a
+        // marked slot would be confirmed without having booted here.
+        if !fstart_ffs::mark::place_is_erased(image) {
+            fstart_log::log_str(
+                fstart_log::Level::Error,
+                "slot update: refused, its confirmation marks are not erased",
+            );
+            return None;
+        }
         Some(*root)
     }
 }
@@ -549,6 +558,20 @@ mod tests {
         twice[24..28].copy_from_slice(&size.to_le_bytes());
         twice[34..36].copy_from_slice(&2u16.to_le_bytes());
         twice.splice(36..44, [24u64.to_le_bytes(); 2].concat());
+        // Builds before the confirmation marks filled the first sector up.
+        let mut before_marks = good.clone();
+        before_marks[ROOT_SIZE..SECTOR_SIZE].fill(0);
+        let mut confirmed = Nor {
+            data: good.clone(),
+            stuck: None,
+            locked: false,
+        };
+        let digest = fstart_crypto::hash_sha256(&good[..ROOT_SIZE]);
+        let whole = SlotExtent {
+            offset: 0,
+            size: SLOT_SIZE,
+        };
+        fstart_ffs::mark::confirm(&mut confirmed, whole, &digest, None).unwrap();
         for (what, capsule, expected) in [
             ("other key", capsule(&good, &key(2)), ErrorAuthFailed),
             (
@@ -562,6 +585,16 @@ mod tests {
                 ErrorAuthFailed,
             ),
             ("damaged stage", capsule(&damaged, &key(1)), ErrorAuthFailed),
+            (
+                "no place for a mark",
+                capsule(&before_marks, &key(1)),
+                ErrorAuthFailed,
+            ),
+            (
+                "confirmed elsewhere",
+                capsule(&confirmed.data, &key(1)),
+                ErrorAuthFailed,
+            ),
             (
                 "older release",
                 capsule(&slot(&key(1), 4, STAGE.load_addr), &key(1)),

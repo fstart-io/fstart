@@ -11,6 +11,7 @@ use std::string::String;
 use std::vec::Vec;
 
 use crate::root::{BootstrapDescriptor, BootstrapRole, DirectoryRef, ROOT_SIZE, Root, SIGNED_SIZE};
+use crate::slot_state::{ERASED_BYTE, SECTOR_SIZE};
 use fstart_core::ffs::{
     Compression, EntryContent, FileType, ImageManifest, LOCATOR_MAGIC, LOCATOR_SIZE,
     LOCATOR_VERSION, LocatorBlock, Region, RegionContent, RegionEntry, Segment, SegmentFlags,
@@ -29,6 +30,7 @@ pub struct BootRootConfig {
     /// Place the signed [`Root`] at offset `0` of the FFS image instead of
     /// appending it after the directory. Required when the same FFS image is
     /// placed into RO/A/B slots (the selector reads `Root` at slot offset 0).
+    /// The files then start after the first sector ([`crate::mark`]).
     pub root_at_start: bool,
 }
 
@@ -244,7 +246,8 @@ where
         }
     }
     let mut image: Vec<u8> = if root_config.root_at_start {
-        vec![0u8; ROOT_SIZE]
+        // The first sector is the root's and the confirmation marks'.
+        vec![ERASED_BYTE; SECTOR_SIZE]
     } else {
         Vec::new()
     };
@@ -487,6 +490,9 @@ where
 
     image[root_offset as usize..root_offset as usize + root_size as usize]
         .copy_from_slice(&new_manifest_serialized);
+    if root_config.root_at_start && !crate::mark::place_is_erased(&image) {
+        return Err("something lies in the place of the slot's confirmation marks".into());
+    }
 
     // Return the raw anchor bytes for logging/debugging
     let mut anchor_bytes = vec![0u8; LOCATOR_SIZE];

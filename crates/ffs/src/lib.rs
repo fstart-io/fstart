@@ -9,6 +9,8 @@ pub mod capsule;
 #[cfg(feature = "directory")]
 pub mod directory;
 pub mod lz4;
+#[cfg(feature = "sha2-digest")]
+pub mod mark;
 #[cfg(feature = "directory")]
 pub mod reader;
 pub mod root;
