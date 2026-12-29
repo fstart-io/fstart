@@ -67,25 +67,6 @@ pub struct BoardConfig {
     #[cfg_attr(feature = "host", serde(default))]
     pub build: BoardBuildPolicy,
 
-    /// ACPI table generation configuration.
-    ///
-    /// Used by fixed platform flows that emit ACPI tables. Contains the target
-    /// address for tables, platform parameters (MADT, GTDT, FADT), and
-    /// declarations for ACPI-only devices (hardware without fstart driver crates).
-    ///
-    /// Per-driver ACPI fields (e.g., `acpi_name`, `acpi_gsiv`) live in each
-    /// driver's own `Config` struct, not here.
-    #[cfg_attr(feature = "host", serde(default))]
-    pub acpi: Option<crate::acpi::AcpiConfig>,
-
-    /// SMBIOS table generation configuration.
-    ///
-    /// Used by fixed platform flows that emit SMBIOS tables. Contains system
-    /// identity strings, processor descriptions, and memory device declarations
-    /// for SMBIOS Type 0/1/2/3/4/16/17/19.
-    #[cfg_attr(feature = "host", serde(default))]
-    pub smbios: Option<crate::smbios::SmbiosConfig>,
-
     /// System Management Mode handler/image configuration.
     ///
     /// Required when an x86 stage build enables SMM. The normal stage embeds
@@ -107,20 +88,6 @@ pub struct BoardConfig {
     /// without S-mode; hart 1 is the first U74 application core).
     #[cfg_attr(feature = "host", serde(default))]
     pub boot_hart_id: u32,
-}
-
-/// Requested UEFI payload build capabilities, not immutable hardware facts or
-/// a variable-persistence policy. Effective Cargo features remain additive:
-/// a full consumer unifies a basic request upward to the full runtime bundle.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum UefiBuildProfile {
-    /// Existing non-graphical CrabEFI capabilities.
-    #[default]
-    Full,
-    /// Full CrabEFI capabilities plus the graphical boot manager and setup UI.
-    Ui,
-    /// Normal runtime services without TPM, xHCI, UEFI Secure Boot or SPI tools.
-    Basic,
 }
 
 /// A platform-owned mutable region before the read-only FFS container.

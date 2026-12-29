@@ -8,7 +8,7 @@
 //! - **Video firmware**: standard display [`video`] `_ROM` methods and AMD
 //!   [`vfct`] tables, with owned ACPI data rather than firmware pointers.
 //! - **AML extensions** ([`ext`]): `Sleep`, `Stall`, `ThermalZone`,
-//!   `CondRefOf`, `RefOf`, `Increment`, `Decrement`.
+//!   `CondRefOf`, `RefOf`.
 //! - **Resource descriptors** ([`descriptors`]): GPIO Connection
 //!   (GpioIo, GpioInt) and I2C Serial Bus Connection.
 //! - **Platform assemblers** ([`platform`]): architecture-specific ACPI
@@ -74,7 +74,6 @@ pub mod slit;
 pub mod smbios;
 pub mod spcr;
 pub mod srat;
-pub mod tock_bridge;
 pub mod usb;
 pub mod vfct;
 pub mod video;

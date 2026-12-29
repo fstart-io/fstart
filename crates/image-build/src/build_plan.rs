@@ -375,10 +375,8 @@ impl FfsAssembly {
             data_assets,
             file_assets,
             full_flash_image: self.full_flash_image,
-            // Tables, live CAR and SMM runtime settings are not assembler inputs.
+            // Live CAR and SMM runtime settings are not assembler inputs.
             build: self.build.clone(),
-            acpi: None,
-            smbios: None,
             smm: None,
             boot_hart_id: self.boot_hart_id,
         })
