@@ -14,7 +14,7 @@ pub mod apcb;
 pub mod assembly;
 pub mod blobs;
 pub mod config;
-pub mod halved_flash;
+pub mod halves;
 pub mod levels;
 pub mod psp_app;
 pub mod reset;

@@ -18,10 +18,11 @@ use fstart_image_build::{
     files::BLOBS_DIR,
     plan::BuildSelection,
 };
-use std::{boxed::Box, format, path::Path, vec::Vec};
+use std::{format, path::Path, vec, vec::Vec};
 
 /// The image of one SoC with a vendor's PSP firmware.
 pub struct Image {
+    pub layout: crate::layout::Layout,
     /// The SoC's blob table (`[package.metadata.fstart.amd.<soc>]`).
     pub soc: &'static str,
     /// Where the SoC's PSP finds the BIOS directory.
@@ -45,19 +46,17 @@ impl Image {
         options: &HostOptions,
         ffs: impl FnOnce(Option<MicrocodeConfig>, bool) -> Option<FfsAssembly>,
     ) -> Result<Vec<ImageStep>, String> {
-        let layout = &host.layout;
+        let layout = &self.layout;
         // The microcode and video BIOSes of the SoC's blob table go into the
         // FFS: the kept PSP firmware doesn't hand them to x86.
         let resolved = match options.blobs {
             Some(_) => Some(self.resolve(host, selection)?),
             None => None,
         };
-        let microcode = resolved
-            .as_ref()
-            .map(super::single::microcode)
-            .transpose()?
-            .flatten();
-        let mut ffs = ffs(microcode, true);
+        let mut ffs = ffs(
+            super::packed::microcode(resolved.iter().map(|r| &r.files))?,
+            true,
+        );
         if let (Some(ffs), Some(resolved)) = (&mut ffs, &resolved) {
             ffs.file_assets = resolved.files.assets.clone();
         }
@@ -85,6 +84,7 @@ impl Image {
                 }
                 _ => None,
             }),
+            slots: None,
             stage_unit: super::STAGE_UNIT.into(),
             flash_size: self.flash_size,
             bios_directory: self.bios_directory,
@@ -99,7 +99,7 @@ impl Image {
         assembly.validate()?;
         steps.push(ImageStep::new(
             "flash",
-            ImageOperation::AmdEfs(Box::new(assembly)),
+            ImageOperation::AmdEfs(vec![assembly]),
         ));
         Ok(steps)
     }

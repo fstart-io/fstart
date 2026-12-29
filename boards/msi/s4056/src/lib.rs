@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! MSI S4056 (MS-S378): one SP5 socket, Genoa or Turin, from one 32 MiB
-//! flash with a half per SoC ([`HALVES`]). Each half's stage
+//! flash with a half per SoC. Each half's stage
 //! (`src/bin/genoa.rs`, `src/bin/turin.rs`) runs its SoC's flow with the
 //! board's wiring ([`wiring`]) and BMC policy ([`management`]).
 #![cfg_attr(not(test), no_std)]
@@ -16,8 +16,7 @@ use fstart_driver_superio::{ComPortConfig, SuperIoConfig, superio_dsdt_aml};
 use fstart_platform_amd::{
     acpi,
     board::{self, SocId},
-    layout::{Layout, Region},
-    sp5::Half,
+    sp5::Placement,
 };
 
 /// The AST2600's KCS3 (`0xCA2`, spacing 1), which the vendor firmware, SMM
@@ -44,7 +43,19 @@ pub struct Board;
 impl board::Board for Board {
     const NAME: &'static str = "MSI S4056";
     const SOCS: &'static [SocId] = &[SocId::Genoa, SocId::Turin];
-    const SP5_HALVES: Option<[Half; 2]> = Some(HALVES);
+    /// The vendor's (ES378AMS V241): BIOS directory entries 61h and 62h.
+    const PLACEMENTS: &'static [Placement] = &[
+        Placement {
+            soc: SocId::Genoa,
+            apob: 0x75ba_0000,
+            reset: 0x75ca_0000,
+        },
+        Placement {
+            soc: SocId::Turin,
+            apob: 0x75bc_0000,
+            reset: 0x75cc_0000,
+        },
+    ];
     /// Turin's: 12 CCDs of 16 cores with SMT.
     const MAX_CPUS: u16 = fstart_platform_amd::turin::MAX_THREADS as u16;
     const NATIVE_CPPC: bool = true;
@@ -113,43 +124,5 @@ pub fn acpi_board() -> acpi::Board {
         ipmi: Some(fstart_driver_ipmi::kcs::DEFAULT_ACPI),
         tables: alloc::vec![spcr],
         ..Default::default()
-    }
-}
-
-/// The vendor's halves (ES378AMS V241): Genoa's in the lower 16 MiB,
-/// Turin's in the upper, each with its APOB and reset image where its
-/// PSP directories (BIOS entries 61h and 62h) put them.
-pub const HALVES: [Half; 2] = [
-    half(SocId::Genoa, 0, 0x75ba_0000, 0x75ca_0000),
-    half(SocId::Turin, 0x100_0000, 0x75bc_0000, 0x75cc_0000),
-];
-
-const fn half(soc: SocId, offset: u32, apob: u64, reset: u64) -> Half {
-    // The APOB reader is bounded by the space before the reset copy; its
-    // advertised length is checked.
-    const EARLY: u64 = 0x7500_0000;
-    const END: u64 = 0x7600_0000;
-    let layout = Layout {
-        early: Region::new(EARLY, END - EARLY),
-        page_tables: EARLY,
-        // 128 PDPTs reach Turin's ECAM at 0x3ffb_0000_0000; Genoa's below
-        // 4 GiB needs the first.
-        pdpts: if matches!(soc, SocId::Turin) { 128 } else { 8 },
-        data: Region::new(0x7510_0000, 0x30_0000),
-        heap: Region::new(0x7540_0000, 0x60_0000),
-        stack: Region::new(0x75a0_0000, 0x10_0000),
-        store: None,
-        image: Region::new(reset, END - reset),
-        flash: Region::new(0xff00_0000, 0x100_0000),
-        // The same in both halves; the lower half's reset image bounds it.
-        ffs: Some(Region::new(0xff80_0000, 0x4a_0000)),
-    }
-    .check();
-    assert!(layout.stack.end() <= apob && apob < reset);
-    Half {
-        soc,
-        offset,
-        layout,
-        apob: Region::new(apob, reset - apob),
     }
 }

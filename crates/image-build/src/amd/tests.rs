@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use assembly::{AmdAssembly, BiosDirectoryFacts, Firmware, read_bios_directory};
+use fstart_amdfw_format::HALF_SIZE;
 use fstart_amdfw_format::{
     directory::{BiosFlags, Header, fletcher32, modify_entries, write_table},
     efs::BiosDirectorySlot,
 };
+use fstart_ffs::slot_state::Slot;
 use zerocopy::FromBytes;
 /// The slot Picasso's PSP takes the BIOS directory from.
 const PICASSO: BiosDirectorySlot = BiosDirectorySlot::Family17hModel10;
@@ -67,6 +69,7 @@ fn typed_operation_packs_real_reset_input_without_a_fictitious_ffs_image() {
         psp_nv: raw.psp_nv,
         apcb: None,
         apcb_overlay: Default::default(),
+        microcode: vec![],
         assets: vec![],
         psp_app: false,
     };
@@ -76,6 +79,7 @@ fn typed_operation_packs_real_reset_input_without_a_fictitious_ffs_image() {
             reset_offset: None,
         },
         ffs: None,
+        slots: None,
         nvram: None,
         stage_unit: "stage".into(),
         flash_size: raw.flash_size,
@@ -548,6 +552,7 @@ fn check_native_image(reset_size: u32, reset_offset: u32) {
             strip_manufacturer: true,
         }),
         apcb_overlay: Default::default(),
+        microcode: vec![],
         assets: vec![],
         psp_app: false,
     };
@@ -558,6 +563,7 @@ fn check_native_image(reset_size: u32, reset_offset: u32) {
             reset_offset: Some(reset_offset),
         },
         ffs: Some(ffs_window(0xb8_0000, 0x29_f000)),
+        slots: None,
         nvram: None,
         stage_unit: "stage".into(),
         flash_size: 0x100_0000,
@@ -634,6 +640,84 @@ fn check_native_image(reset_size: u32, reset_offset: u32) {
     let mut overlapping = operation.clone();
     overlapping.ffs = Some(ffs_window(0x99_0000, 0x10_0000));
     assert!(overlapping.validate().is_err());
+    // A stage without a reset vector is none.
+    for blank in [0, 0xff] {
+        let mut stage = stage.clone();
+        stage[reset_size as usize - 16..].fill(blank);
+        let error = operation
+            .assemble(&sources, &stage, Some(&ffs))
+            .unwrap_err();
+        assert!(error.contains("no reset vector"), "{error}");
+    }
+}
+
+#[test]
+fn slots_lie_after_the_partition_and_hold_the_ffs() {
+    use crate::x86_flash::{X86SlotExtent, X86SlotLayout};
+    let mut plan = offset_addressed(0x100_0000, BiosDirectorySlot::Family19h);
+    let Firmware::Packed {
+        files,
+        reset_offset,
+    } = &mut plan.firmware
+    else {
+        panic!("a packed image")
+    };
+    files.partition_end = 0x60_0000;
+    *reset_offset = Some(0xd0_0000);
+    plan.reset_size = 0x30_0000;
+    let (ffs, stage) = ffs_and_stage(plan.reset_size as usize);
+    plan.ffs = Some(ffs_window(0x90_0000, 0x10_0000));
+    let slots = |state: u32, size| {
+        Some(X86SlotLayout::RoA {
+            state_sector_0: state,
+            state_sector_1: state + 0x1000,
+            slot_a: X86SlotExtent {
+                offset: state + 0x2000,
+                size,
+            },
+        })
+    };
+    plan.slots = slots(0x5f_f000, 0x10_0000);
+    assert!(plan.validate().is_err());
+    plan.slots = slots(0x60_0000, ffs.len() as u32 - 0x1000);
+    plan.validate().unwrap();
+    let blobs = vec![&[0u8; 0x100][..]; plan.bindings().unwrap().len()];
+    let error = plan.assemble(&blobs, &stage, Some(&ffs)).unwrap_err();
+    assert!(error.contains("exceeds a slot"), "{error}");
+}
+
+/// The flash anchor has the first state sector and the slot size, from which
+/// the firmware computes the rest.
+#[test]
+fn slots_follow_their_state_sectors() {
+    use crate::x86_flash::{SlotLayoutKind, X86SlotExtent, X86SlotLayout, compute_slot_layout};
+    let mut plan = offset_addressed(0x100_0000, BiosDirectorySlot::Family19h);
+    let computed = compute_slot_layout(0x100_0000, 0x10_0000, 0xa0_0000, SlotLayoutKind::RoAB);
+    plan.slots = computed.unwrap().slot_layout;
+    plan.validate().unwrap();
+    let Some(X86SlotLayout::RoAB {
+        state_sector_0,
+        state_sector_1,
+        slot_a,
+        slot_b,
+    }) = plan.slots
+    else {
+        panic!("slots A and B")
+    };
+    for [second, a, b] in [[0x1000, 0, 0], [0, 0x1000, 0], [0, 0, 0x1000]] {
+        let moved = |slot: X86SlotExtent, by| X86SlotExtent {
+            offset: slot.offset + by,
+            ..slot
+        };
+        plan.slots = Some(X86SlotLayout::RoAB {
+            state_sector_0,
+            state_sector_1: state_sector_1 + second,
+            slot_a: moved(slot_a, a),
+            slot_b: moved(slot_b, b),
+        });
+        let error = plan.validate().unwrap_err();
+        assert!(error.contains("do not follow"), "{error}");
+    }
 }
 
 #[test]
@@ -742,6 +826,7 @@ fn a_vendor_images_psp_firmware_is_kept_around_the_stage_and_the_ffs() {
             reset_offset: FLASH - STAGE,
         },
         ffs: Some(ffs_window(0xa4_4000, 0x1_0000)),
+        slots: None,
         nvram: Some(store),
         stage_unit: "stage".into(),
         flash_size: FLASH,
@@ -829,12 +914,14 @@ fn offset_addressed(flash_size: u32, slot: BiosDirectorySlot) -> AmdAssembly {
                 psp_nv: None,
                 apcb: None,
                 apcb_overlay: Default::default(),
+                microcode: vec![],
                 assets: vec![],
                 psp_app: false,
             },
             reset_offset: Some(0xa0_0000),
         },
         ffs: None,
+        slots: None,
         nvram: None,
         stage_unit: "stage".into(),
         flash_size,
@@ -883,4 +970,111 @@ fn offset_addressed_images_span_large_parts_with_the_socs_generation_word() {
             .is_err()
     );
     assert!(offset_addressed(0x200_0000, SLOT).validate().is_err());
+}
+
+/// A flash half of an SP3-like SoC: its partition, the FFS, the settings
+/// store and the reset image.
+fn half(slot: BiosDirectorySlot) -> AmdAssembly {
+    let mut half = offset_addressed(HALF_SIZE as u32, slot);
+    let Firmware::Packed { files, .. } = &mut half.firmware else {
+        unreachable!()
+    };
+    files.partition_end = 0x60_0000;
+    files.generation_mask = None;
+    half.ffs = Some(ffs_window(0x60_0000, 0x3c_0000));
+    half.nvram = Some(crate::amd::FlashRegion {
+        offset: 0x9c_0000,
+        size: 0x4_0000,
+    });
+    half
+}
+
+/// `half` with PSP files that say whose they are.
+fn assemble_half(
+    half: &AmdAssembly,
+    stage: &[u8],
+    ffs: &[u8],
+    seed: Option<&crate::options::Seed>,
+) -> Vec<u8> {
+    let sources: Vec<_> = (half.bindings().unwrap().iter())
+        .map(|b| format!("{:?} {}", half.bios_directory, b.path).repeat(64))
+        .collect();
+    let sources: Vec<&[u8]> = sources.iter().map(String::as_bytes).collect();
+    half.assemble_seeded(&sources, stage, Some(ffs), seed)
+        .unwrap()
+        .bytes
+}
+
+const ROME: BiosDirectorySlot = BiosDirectorySlot::Family17hModel30;
+const MILAN: BiosDirectorySlot = BiosDirectorySlot::Family19h;
+
+#[test]
+fn each_half_has_its_own_firmware_ffs_and_settings() {
+    use super::halves;
+    let (ffs, stage) = ffs_and_stage(0x60_0000);
+    let seed = crate::options::Seed {
+        offset: 0x9c_0000,
+        bytes: vec![0x5a; 0x4_0000],
+    };
+    let flash = [half(ROME), half(MILAN)];
+    halves::validate(&flash[..1]).unwrap();
+    halves::validate(&flash).unwrap();
+    let image: Vec<u8> = (flash.iter())
+        .flat_map(|half| assemble_half(half, &stage, &ffs, Some(&seed)))
+        .collect();
+    halves::check_boot_order(&flash, &image).unwrap();
+    let [rome, milan] = [0, HALF_SIZE].map(|at| &image[at..at + HALF_SIZE]);
+    assert_ne!(rome[..0x60_0000], milan[..0x60_0000]);
+    assert_eq!(rome[0x60_0000..], milan[0x60_0000..]);
+    for half in [rome, milan] {
+        assert_eq!(half[0x60_0000..][..ffs.len()], ffs);
+        assert_eq!(half[0x9c_0000..][..0x4_0000], seed.bytes);
+    }
+
+    // Rome's boot ROM takes Milan's EFS too, so Milan's half is not first.
+    let swapped = [half(MILAN), half(ROME)];
+    let image: Vec<u8> = (swapped.iter())
+        .flat_map(|half| assemble_half(half, &stage, &ffs, None))
+        .collect();
+    assert!(halves::check_boot_order(&swapped, &image).is_err());
+    // No SoC twice, no half without its reset image at the end, no third.
+    assert!(halves::validate(&[half(ROME), half(ROME)]).is_err());
+    let mut short = half(MILAN);
+    short.reset_size -= 0x1_0000;
+    assert!(halves::validate(&[half(ROME), short]).is_err());
+    assert!(halves::validate(&[half(ROME), half(MILAN), half(MILAN)]).is_err());
+}
+
+/// Every copy of the firmware is the same, the slots have no state yet, and
+/// the reset image knows where they are.
+#[test]
+fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
+    use crate::x86_flash::{SlotLayoutKind, compute_slot_layout};
+    use fstart_amdfw_format::anchor::FlashAnchor;
+    use zerocopy::IntoBytes;
+    let (ffs, mut stage) = ffs_and_stage(0x60_0000);
+    let site = 0x3000;
+    let anchor = FlashAnchor::placeholder();
+    stage[site..][..anchor.as_bytes().len()].copy_from_slice(anchor.as_bytes());
+    let mut half = half(ROME);
+    // Without slots the anchor stays a placeholder.
+    let plain = assemble_half(&half, &stage, &ffs, None);
+    assert_eq!(plain[0xa0_0000 + site..][..40], *anchor.as_bytes());
+
+    let kind = SlotLayoutKind::RoAB;
+    let computed = compute_slot_layout(HALF_SIZE as u64, 0x64_0000, 0x60_0000, kind).unwrap();
+    let ro = computed.ro_offset as u32;
+    half.slots = computed.slot_layout;
+    half.ffs = Some(ffs_window(ro, 0x9c_0000 - ro));
+    let image = assemble_half(&half, &stage, &ffs, None);
+    let layout = half.slots.unwrap().to_slot_layout();
+    let state = layout.state_sectors().0;
+    assert!(image[state as usize..][..0x2000].iter().all(|&b| b == 0xff));
+    let [a, b] = [Slot::A, Slot::B].map(|slot| layout.extent(slot).unwrap());
+    for at in [a.offset, b.offset, ro] {
+        assert_eq!(image[at as usize..][..ffs.len()], ffs);
+    }
+    let anchor =
+        FlashAnchor::new(HALF_SIZE as u32, ro, ffs.len() as u32).with_slots(2, state, a.size);
+    assert_eq!(image[0xa0_0000 + site..][..40], *anchor.as_bytes());
 }

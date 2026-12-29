@@ -7,7 +7,7 @@
 //! format's own code — not teaching every tool a new special case.
 use crate::build_plan::{BuildPlan, FileBinding, ImageOperation};
 use crate::files::Files;
-use crate::{StageBinary, amd::halved_flash, ampere::AmpereFlash};
+use crate::{StageBinary, amd::halves, ampere::AmpereFlash};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -110,9 +110,9 @@ fn stage<'a>(stages: &'a [StageBinary], unit: &str) -> Result<&'a StageBinary, S
 /// image contract and is an error here, not an empty success.
 pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs, String> {
     plan.validate()?;
-    // A halved flash packs the generations whose blobs are there.
+    // A flash of two halves packs the SoCs whose blobs are there.
     let mut plan = plan.clone();
-    halved_flash::keep_present(&mut plan, &|path| {
+    halves::keep_present(&mut plan, &|path| {
         ctx.files.named_exists(ctx.workspace_root, Path::new(path))
     })?;
     let plan = &plan;
@@ -193,46 +193,11 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                 }
                 .assemble()?
             }
-            ImageOperation::AmdEfs(operation) => amd_efs(
+            ImageOperation::AmdEfs(halves) => amd_efs(
                 ctx,
-                operation,
+                halves,
                 consumed.as_deref(),
                 seed.take().as_ref(),
-                &mut outputs.notes,
-            )?,
-            ImageOperation::AmdEfsPair(halves) => {
-                let mut bytes = Vec::with_capacity(2 * halved_flash::HALF_SIZE);
-                let mut receipts = Vec::new();
-                let seed = seed.take();
-                for half in halves.iter() {
-                    let (image, receipt) =
-                        build_amd_efs(ctx, half, consumed.as_deref(), seed.as_ref())?;
-                    if !image.is_whole_flash(halved_flash::HALF_SIZE as u32) {
-                        return Err("AMD EFS pair contains a fragment".into());
-                    }
-                    let offset = bytes.len();
-                    bytes.extend_from_slice(&image.bytes);
-                    receipts.push(serde_json::json!({"origin": offset, "image": receipt}));
-                }
-                let output = ctx.output_dir.join(format!("{}.rom", ctx.board_name));
-                write_amd_image(
-                    ctx,
-                    &output,
-                    &bytes,
-                    &serde_json::json!({
-                        "bytes": bytes.len(), "sha256": sha256(&bytes), "halves": receipts,
-                    }),
-                )?;
-                outputs
-                    .notes
-                    .push(format!("Paired AMD flash image: {}", output.display()));
-                output
-            }
-            ImageOperation::AmdHalvedFlash(operation) => amd_halved_flash(
-                ctx,
-                operation,
-                consumed.as_deref(),
-                seed.take(),
                 &mut outputs.notes,
             )?,
             ImageOperation::X86Flash(operation) => {
@@ -363,32 +328,56 @@ fn ampere_flash(
 /// it, with a receipt of its inputs.
 fn amd_efs(
     ctx: &ImageContext<'_>,
-    operation: &crate::amd::assembly::AmdAssembly,
+    halves: &[crate::amd::assembly::AmdAssembly],
     ffs: Option<&Path>,
     seed: Option<&crate::options::Seed>,
     notes: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
-    let (image, receipt) = build_amd_efs(ctx, operation, ffs, seed)?;
-    let whole = image.is_whole_flash(operation.flash_size);
-    let output = ctx.output_dir.join(if whole {
-        format!("{}.rom", ctx.board_name)
-    } else {
-        format!("{}-psp-fragment.bin", ctx.board_name)
+    if halves.len() > 1 && halves.iter().any(|half| half.slots.is_some()) {
+        return Err("slots need a flash with one SoC's firmware: give a donor of one".into());
+    }
+    let mut bytes = Vec::new();
+    let mut receipts = Vec::new();
+    for half in halves {
+        let (image, receipt) = build_amd_efs(ctx, half, ffs, seed)?;
+        let whole = image.is_whole_flash(half.flash_size);
+        notes.push(if whole {
+            format!(
+                "AMD flash image from {:#x}: reset image at {:#x}",
+                bytes.len(),
+                bytes.len() + image.facts.reset_offset as usize
+            )
+        } else {
+            format!(
+                "PSP partition fragment at flash offset {:#x}; NOT a factory/flash-ready image",
+                image.offset
+            )
+        });
+        receipts.push((bytes.len(), whole, receipt));
+        bytes.extend(image.bytes);
+    }
+    if halves.len() > 1 {
+        halves::check_boot_order(halves, &bytes)?;
+    }
+    let output = ctx.output_dir.join(match receipts.as_slice() {
+        [(_, false, _)] => format!("{}-psp-fragment.bin", ctx.board_name),
+        _ => format!("{}.rom", ctx.board_name),
     });
-    write_amd_image(ctx, &output, &image.bytes, &receipt)?;
-    notes.push(if whole {
-        format!(
-            "AMD flash image: {} (reset image at {:#x})",
-            output.display(),
-            image.facts.reset_offset
-        )
-    } else {
-        format!(
-            "PSP partition fragment {} at flash offset {:#x}; NOT a factory/flash-ready image",
-            output.display(),
-            image.offset
-        )
-    });
+    let receipt = match receipts.as_slice() {
+        [(_, _, receipt)] => receipt.clone(),
+        halves => serde_json::json!({
+            "bytes": bytes.len(),
+            "sha256": sha256(&bytes),
+            "halves": halves
+                .iter()
+                .map(|(origin, _, receipt)| {
+                    serde_json::json!({"origin": origin, "image": receipt})
+                })
+                .collect::<Vec<_>>(),
+        }),
+    };
+    write_amd_image(ctx, &output, &bytes, &receipt)?;
+    notes.push(format!("AMD image: {}", output.display()));
     Ok(output)
 }
 
@@ -444,89 +433,4 @@ fn write_amd_image(
         &output.with_extension("json"),
         &serde_json::to_vec_pretty(receipt).map_err(|e| e.to_string())?,
     )
-}
-
-/// Compose the consumed FFS artefact and the reset stage with the halves
-/// packed from their files. Writes `<ffs>.rom`.
-fn amd_halved_flash(
-    ctx: &ImageContext<'_>,
-    image: &halved_flash::AmdHalvedFlashAssembly,
-    ffs: Option<&Path>,
-    seed: Option<crate::options::Seed>,
-    notes: &mut Vec<String>,
-) -> Result<PathBuf, String> {
-    use halved_flash::{HALF_SIZE, HalfAction, name};
-    let plan = &image.compose;
-    // The options' store is the flash plan's: seeded where the boot reads.
-    if let Some(seed) = &seed
-        && plan
-            .nvram
-            .map(|slot| (slot.flash_offset, slot.size as usize))
-            != Some((seed.offset, seed.bytes.len()))
-    {
-        return Err(format!(
-            "settings: the options' store at {:#x} is not the flash plan's {:x?}",
-            seed.offset, plan.nvram
-        ));
-    }
-    let rom = halved_flash::packed_rom(&image.packed, plan, &|path: &str| {
-        ctx.files.read_named(ctx.workspace_root, Path::new(path))
-    })?;
-    for half in &image.packed {
-        notes.push(format!(
-            "AMD {} PSP firmware packed from its files",
-            name(half.generation)
-        ));
-    }
-    let ffs_path = ffs_artifact(ffs, "AMD halved flash")?;
-    let ffs = ctx.files.read(&ffs_path)?;
-    let reset = stage(ctx.stages, &image.stage_unit)?;
-    let flash = halved_flash::compose_seeded(
-        &rom,
-        plan,
-        &ctx.files.read(&reset.run_path)?,
-        &ffs,
-        seed.as_ref().map(|seed| seed.bytes.as_slice()),
-    )?;
-    if !flash.patched.locator || !flash.patched.flash {
-        notes.push(
-            "warning: the AMD reset stage unit links no FFS locator or flash anchor; \
-             it cannot read its FFS"
-                .into(),
-        );
-    }
-    let survey = &flash.survey;
-    for (half, action) in &survey.halves {
-        match action {
-            HalfAction::Compose(layout) => notes.push(format!(
-                "AMD {half:?} half ({}): EFS and directories to {:#x}",
-                name(layout.generation),
-                layout.prefix_end,
-            )),
-            HalfAction::Keep(generation) => notes.push(format!(
-                "warning: AMD {half:?} half kept ({}: not supported by the board)",
-                generation.map_or("no EFS", name),
-            )),
-        }
-    }
-    let reset_copies = if survey.composed().count() == 1 || flash.image.len() == HALF_SIZE {
-        "one composed half"
-    } else {
-        "each half"
-    };
-    let out = ffs_path.with_extension("rom");
-    ctx.files.write(&out, &flash.image)?;
-    notes.push(format!(
-        "AMD halved flash image: {} ({} MiB); FFS {:#x} of {:#x} bytes at {:#x}..{:#x}; \
-         reset image {:#x} bytes at {:#x} ({reset_copies})",
-        out.display(),
-        flash.image.len() >> 20,
-        ffs.len(),
-        survey.ffs_capacity(),
-        survey.ffs.start,
-        survey.ffs.end,
-        plan.reset.size,
-        plan.reset.flash_offset,
-    ));
-    Ok(out)
 }

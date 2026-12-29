@@ -17,7 +17,7 @@ pub mod flash;
 pub mod smm;
 
 use tock_registers::fields::FieldValue;
-use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
 /// The 4 KiB sector erase (opcode 0x20).
@@ -305,6 +305,12 @@ pub fn reset<H: FchHw>(hw: &H, version: Sp3, policy: &SpiPolicy) {
             ],
         ),
     }
+}
+
+/// The FCH decodes the controller's registers at [`SPI_BASE`], where all of
+/// this module has them.
+pub fn decoded(hw: &impl FchHw) -> bool {
+    hw.lpc().at(lpc::SPI_BASE_ADDRESS).read(lpc::SpiBase::BASE) == SPI_BASE >> 8
 }
 
 pub(crate) fn prepare_reset(

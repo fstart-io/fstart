@@ -57,7 +57,7 @@ image, and a duplicate signed FFS at half-relative offset `[0x800000, 0xca0000)`
 
 | File | Content |
 |---|---|
-| `src/lib.rs` | `Board`, the paired flash's halves, ACPI board tables, KCS3 SEL hook |
+| `src/lib.rs` | `Board`, where the halves have the reset image and APOB, ACPI board tables, KCS3 SEL hook |
 | `src/wiring.rs` | SKU/FRU detection, fixed and UBM PCIe lanes, USB, console decode, AST2600 VGA |
 | `src/management.rs` | early FCH/BMC watchdog cleanup, AC restore policy, S0/D0 notification |
 | `src/smm.rs` | shared PSP/RAS SMM handler binding |

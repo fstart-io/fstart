@@ -4,16 +4,13 @@ use crate::{
     distribution::{Image, Input},
     runner::{Case, Evidence, FlashPolicy::*, require},
 };
-use fstart_image_build::build_plan::ImageOperation;
+use fstart_image_build::{amd::halves::HALF_SIZE, build_plan::ImageOperation};
 use std::{fs, ops::Range, path::Path};
 
 fn nvram(image: &Image) -> Result<Range<usize>> {
     // Only the final operation describes the complete flash, not the FFS it consumes.
     let region = match image.plan.images.last().map(|step| &step.operation) {
-        Some(ImageOperation::AmdEfs(efs)) => efs.nvram.map(|r| (r.offset, r.size)),
-        Some(ImageOperation::AmdHalvedFlash(pair)) => {
-            pair.compose.nvram.map(|r| (r.flash_offset, r.size))
-        }
+        Some(ImageOperation::AmdEfs(halves)) => halves[0].nvram.map(|r| (r.offset, r.size)),
         _ => None,
     };
     let (offset, size) = region.ok_or("no variable store in flash plan")?;
@@ -124,33 +121,25 @@ pub fn mj11_crabios(case: &Case) -> Result {
 
 pub fn s8030(case: &Case) -> Result {
     let image = case.compose("tyan-s8030", Input::Uefi)?;
-    // Milan starts from the upper half but must read the same FFS and store
-    // Rome used in the lower half, through the high ROM3 mapping.
-    let (rome, _) = server(
-        case,
-        "s8030-rome",
-        &image.path,
-        Probe::Enroll(nvram(&image)?),
-    )?;
-    require(
-        &rome.console,
-        &[
-            "rome ramstage: entered",
-            "mounting memory-mapped FFS at 0xff600000",
-            "AST2500: native 1024x768",
-            "Default keys enrolled and persisted successfully",
-        ],
-    )?;
-    let (milan, _) = server(case, "s8030-milan", &rome.flash, Probe::Discover)?;
-    require(
-        &milan.console,
-        &[
-            "milan ramstage: entered",
-            "mounting memory-mapped FFS at 0xfd00600000",
-            "AST2500: native 1024x768",
-            "Loaded Secure Boot keys: PK=1",
-        ],
-    )
+    // Each CPU boots its own half and enrolls the keys in that half's store:
+    // Rome has the lower one, Milan the upper.
+    let store = nvram(&image)?;
+    let mut flash = image.path;
+    for (soc, half) in [("rome", 0), ("milan", HALF_SIZE)] {
+        let store = store.start + half..store.end + half;
+        let (boot, _) = server(case, &format!("s8030-{soc}"), &flash, Probe::Enroll(store))?;
+        require(
+            &boot.console,
+            &[
+                &format!("{soc} ramstage: entered"),
+                "mounting memory-mapped FFS at 0xff600000",
+                "AST2500: native 1024x768",
+                "Default keys enrolled and persisted successfully",
+            ],
+        )?;
+        flash = boot.flash;
+    }
+    Ok(())
 }
 
 pub fn s8040(case: &Case) -> Result {

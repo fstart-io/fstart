@@ -1,27 +1,23 @@
 //! What SP3's part of the flow ([`crate::sp3::soc`]) is made of: the
 //! flash windows, the APOB, the memory map, EINJ's scratch pages, the
-//! tables and the options.
+//! tables and the slots.
 
 extern crate alloc;
 
-use crate::silicon::hw::{PrimaryFch, msr, post};
+use crate::silicon::hw::{PrimaryFch, post};
 use crate::sp3::silicon::{self, Generation};
 use fstart_amdfw_format::anchor::FlashAnchor;
-use fstart_amdfw_format::directory::{BiosEntry, Levels, bios};
-use fstart_arch::x86::cpu::amd::msr::SYSCFG;
-use fstart_arch::x86::cpu::msr::MsrAccess;
+use fstart_amdfw_format::directory::bios;
 use fstart_core::services::memory_detect::E820State;
 use fstart_driver_amd::apob::sysmap;
 use fstart_driver_amd::apob::{self, Apob};
-use fstart_driver_amd::fch::rom3::{self, FlashMap, Rom3};
 use tock_registers::interfaces::Readable;
 
 use crate::layout::Region;
-use crate::memory;
+use crate::media::Booted;
 use crate::sp3::layout;
 
 pub(crate) mod handoff;
-pub(crate) mod options;
 pub(crate) mod slots;
 
 /// Halt after logging a failed step; the POST code of the step stays on
@@ -55,21 +51,15 @@ pub(crate) fn step(code: u8, name: &str) {
     fstart_log::info!("sp3: [{:#x}] {}", code, name);
 }
 
-/// What the tables and the handoff read: the silicon steps' state and
-/// the flow's own.
+/// What the tables read: the silicon steps' state and the SMM handler's
+/// configuration.
 pub(crate) struct Ctx<'a> {
     pub soc: &'a silicon::Ctx,
-    /// The FFS in the CPU view (ROM3), from the flash anchor.
-    #[cfg(feature = "payload-uefi")]
-    pub ffs: Region,
-    /// The FFS's flash offset, for the payload's settings storage.
-    #[cfg(feature = "payload-uefi")]
-    pub ffs_offset: u32,
     pub smm: Option<crate::smm::SmmConfig<crate::sp3::smm::Sp3>>,
 }
 
-/// The SP3 flash anchor patch site: FFS flash offset and size and the
-/// part size, filled by the image builder (`halved_flash::patch_reset_image`).
+/// The flash anchor patch site: where the slots of an RO/A or RO/A/B flash
+/// are. The image builder fills it in for those layouts only.
 #[repr(transparent)]
 struct AnchorSite(core::cell::UnsafeCell<FlashAnchor>);
 
@@ -83,145 +73,71 @@ static FLASH_ANCHOR: AnchorSite =
 /// Physical memory the identity map covers, read byte-wise.
 fn read_phys(address: u64, buf: &mut [u8]) {
     buf.iter_mut().zip(address..).for_each(|(b, a)| {
-        // SAFETY: flash windows (ROM2, ROM3), read-only device memory, or
-        // the reset image's own anchor, all identity-mapped by its page
-        // tables.
+        // SAFETY: the ROM2 window, read-only device memory, or the reset
+        // image's own anchor, all identity-mapped by its page tables.
         *b = unsafe { fstart_core::mmio::read8(a as *const u8) }
     });
 }
 
 /// `len` bytes of flash windows at `address` as a slice.
 fn flash_slice(address: u64, len: u32) -> &'static [u8] {
-    // SAFETY: a ROM2/ROM3 range `FlashMap::address` vouched for; nothing
-    // writes flash during boot.
+    // SAFETY: a range of the ROM2 window; nothing writes flash during boot.
     unsafe { core::slice::from_raw_parts(address as *const u8, len as usize) }
 }
 
 /// What [`flash`] found.
 pub(crate) struct Flash {
-    /// The booted half (from its EFS).
-    pub efs: &'static [u8],
-    /// The FFS in the CPU view, and its flash offset.
+    /// The half the PSP booted.
+    pub booted: Booted,
+    /// The FFS in the CPU view.
     pub ffs: Region,
-    #[cfg(feature = "payload-uefi")]
-    pub ffs_offset: u32,
-    /// The size of the part.
-    pub size: u32,
-    /// The settings store, if a window shows it.
-    pub nvram: Option<&'static [u8]>,
     /// The signed root of the slot this boot runs from, if it runs from one.
     pub slot_root: Option<[u8; fstart_core::ffs::ROOT_SIZE]>,
 }
 
-/// The SPI flash as this boot sees it (`fch::rom3`): the EFS view (the
-/// half whose EFS the generation's boot ROM takes), the FFS window and the
-/// settings store. They are read through ROM2 when they lie in the page it
-/// shows; ROM3 is probed only for an FFS outside it, and an EFS or FFS that
-/// neither shows halts.
+/// The flash half the PSP booted, which ROM2 shows (AMD #55758 §4.1.7), and
+/// the FFS in it: the layout's, or the one of the slot an RO/A or RO/A/B
+/// flash runs from.
 pub(crate) fn flash(
     fch: &PrimaryFch,
     generation: Generation,
     timer: fstart_driver_amd::ccx::tsc::Tsc,
 ) -> Flash {
-    // Volatile, so the linked placeholder is not folded into the code.
-    let anchor = slots::anchor(|| {
+    let booted = crate::server::booted(generation.profile(), generation.bios_directory());
+    let mut ffs = layout::FFS_WINDOW;
+    let mut slot_root = None;
+    if let Some(anchor) = slots::anchor(|| {
+        // Volatile, so the linked placeholder is not folded into the code.
         let mut anchor = [0; core::mem::size_of::<FlashAnchor>()];
         read_phys(FLASH_ANCHOR.0.get() as u64, &mut anchor);
-        FlashAnchor::parse(&anchor).or_halt("flash anchor")
-    });
-    let page = rom3::rom_page(fch);
-    let (offset, size) = (anchor.ffs_offset.get(), anchor.ffs_size.get());
-    // ROM2 first: ROM3 is read only if the FFS is outside ROM2's page (the
-    // EFS of the booted half always is in it, AMD #55758 §4.1.7).
-    let rom2 = FlashMap::rom2(page, anchor.flash_size.get());
-    let map = if rom2.address(offset, size).is_some() {
-        rom2
-    } else {
-        FlashMap::probe(page, anchor.flash_size.get(), read_phys)
-    };
-    fstart_log::info!(
-        "sp3: flash {:#x} bytes, ROM2 page {}, ROM3 {}",
-        map.size,
-        page,
-        match map.rom3 {
-            Rom3::Linear => "linear",
-            Rom3::Paged => "paged",
-            Rom3::Absent => "not used",
-        }
-    );
-    let halves: &[u32] = match generation {
-        Generation::Naples => &[0],
-        Generation::Rome | Generation::Milan => &[0, rom3::PAGE_SIZE],
-    };
-    let efs = halves
-        .iter()
-        .filter(|&&half| half < map.size)
-        .find_map(|&half| {
-            let len = map.size - half;
-            let view = map
-                .address(half, len)
-                .map(|a| flash_slice(a, len))
-                .or_else(|| {
-                    Some(flash_slice(
-                        map.address(half, rom3::PAGE_SIZE)?,
-                        rom3::PAGE_SIZE,
-                    ))
-                })?;
-            generation.flash(view).efs_checked().is_ok().then_some(view)
-        })
-        .or_halt("EFS");
-    let ffs = map.address(offset, size).or_halt("FFS window");
-    let mut ffs = Region::new(ffs, u64::from(size));
-    let mut offset = offset;
-    let mut slot_root = None;
-    if let Some(slots) = slots::Slots::of(&anchor) {
-        let region = slots::resolve(&slots, &anchor, page, timer, ffs);
-        if let Some(extent) = region
-            .rw_slot()
-            .and_then(|slot| slots.layout.extent(slot.as_slot()))
-        {
+        FlashAnchor::parse(&anchor)
+    }) {
+        let slots = slots::Slots::of(&anchor).or_halt("slot layout");
+        ffs = Region::new(
+            layout::ROM2.base + u64::from(anchor.ffs_offset.get()),
+            anchor.ffs_size.get().into(),
+        );
+        // SAFETY: the BSP, from DRAM, before anything else uses the engine.
+        let half = || unsafe { crate::server::locate(fch, timer, &booted) };
+        let region = slots::resolve(&slots, &anchor, half, timer, ffs);
+        if region.rw_slot().is_some() {
             ffs = Region::new(region.ffs.base, region.ffs.size);
-            offset = slots.extent.offset + extent.offset;
             slot_root = slots::root(&region);
         }
     }
-    fstart_log::info!("sp3: FFS at flash {:#x}+{:#x}", offset, ffs.size);
-    let nvram = map
-        .address(layout::NVRAM.offset, layout::NVRAM.size)
-        .map(|address| flash_slice(address, layout::NVRAM.size));
+    fstart_log::info!("sp3: FFS at {:#x}+{:#x}", ffs.base, ffs.size);
     Flash {
-        efs,
+        booted,
         ffs,
-        #[cfg(feature = "payload-uefi")]
-        ffs_offset: offset,
-        size: anchor.flash_size.get(),
-        nvram,
         slot_root,
     }
 }
 
-/// `generation`'s BIOS directories in the booted half `flash`.
-fn bios_directories(
-    flash: &'static [u8],
-    generation: Generation,
-) -> Option<Levels<'static, BiosEntry>> {
-    generation
-        .flash(flash)
-        .bios_directories_checked(generation.bios_directory())
-        .ok()
-}
-
-/// The flash copy of the reset image the PSP loaded (BIOS directory entry
-/// 0x62) in `generation`'s booted half `flash`.
-pub(crate) fn reset_image(flash: &'static [u8], generation: Generation) -> Option<&'static [u8]> {
-    crate::media::reset_image(flash, generation.bios_directory())
-}
-
 /// The APOB from BIOS directory entry 0x61 (PSP_APOB §3.5); logs the ABL
-/// event log and the APCB recovery flag.
-pub(crate) fn read_apob(flash: &'static [u8], generation: Generation) -> (Apob<'static>, Region) {
-    let address = bios_directories(flash, generation)
-        .and_then(|dirs| dirs.find(bios::APOB, None, None))
+/// event log.
+pub(crate) fn read_apob(booted: &Booted, generation: Generation) -> (Apob<'static>, Region) {
+    let address = booted
+        .find(bios::APOB)
         .map(|(_, entry)| entry.destination())
         .filter(|&d| d != u64::MAX)
         .or_halt("APOB directory entry");
@@ -240,12 +156,6 @@ pub(crate) fn read_apob(flash: &'static [u8], generation: Generation) -> (Apob<'
             e.data_b
         );
     }
-    if apob::mem::apcb_boot_info(&apob)
-        .and_then(|i| i.recovery())
-        .unwrap_or(false)
-    {
-        fstart_log::warn!("apob: APCB recovery boot");
-    }
     let span = Region::new(address, apob.reserved_size());
     (apob, span)
 }
@@ -256,25 +166,6 @@ pub(crate) fn memory_regions(
 ) -> heapless::Vec<sysmap::Region, { sysmap::MAX_REGIONS }> {
     let map = sysmap::system_memory_map(apob).or_halt("APOB memory map");
     sysmap::memory_map(generation.silicon().into(), map.top, map.holes()).or_halt("memory map")
-}
-
-/// MTRRs: RAM below 4 GiB write-back by variable MTRRs; above 4 GiB
-/// through SYSCFG.Tom2ForceMemTypeWB (the AMD way: the variable MTRRs
-/// cannot cover TiBs of DRAM). The reset image's 16 MiB window is RAM too.
-pub(crate) fn cache_ram(regions: &[sysmap::Region]) {
-    use fstart_arch::x86::cpu::amd::msr::Syscfg;
-    use tock_registers::interfaces::ReadWriteable;
-    let low = regions
-        .iter()
-        .filter(|r| r.kind.is_ram() && r.base < memory::FOUR_GIB)
-        .map(|r| (r.base, r.end().min(memory::FOUR_GIB) - r.base));
-    fstart_arch::x86::mtrr::set_ram_wb_ranges_from(low).or_halt("MTRR ranges");
-    // SAFETY: BSP only, before any AP runs.
-    unsafe { fstart_arch::x86::mtrr::setup_ram_wb() }.or_halt("MTRRs");
-    // SAFETY: BSP only, caching enabled; SYSCFG.MtrrFixDramModEn is clear
-    // (amd_psp_reset.S), so the fixed MTRRs' DRAM routing is hidden again after.
-    unsafe { fstart_arch::x86::cpu::amd::mtrr::route_fixed_wb_to_dram(&msr()) };
-    msr().reg(SYSCFG).modify(Syscfg::TOM2_WB::SET);
 }
 
 /// Select scratch pages using the live routing map, and name those the

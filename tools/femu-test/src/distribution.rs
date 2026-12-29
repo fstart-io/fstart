@@ -2,7 +2,7 @@
 //! fixture tools are built from the same checkout as this runner.
 use crate::{Options, Result, runner::Case};
 use fstart_image_build::{
-    build_plan::{BuildPlan, ImageOperation},
+    build_plan::{BuildPlan, ImageOperation, ImageStep},
     bundle::Bundle,
 };
 use std::{
@@ -81,12 +81,9 @@ impl Case<'_> {
             .arg("--out")
             .arg(&out);
         // These take the PSP firmware of a vendor image, here an inert one.
-        if manifest.plan.images.iter().any(|step| {
-            matches!(
-                step.operation,
-                ImageOperation::AmdEfs(_) | ImageOperation::AmdHalvedFlash(_)
-            )
-        }) {
+        let paired = matches!(input, Input::PairedStages);
+        let amd = |step: &ImageStep| matches!(step.operation, ImageOperation::AmdEfs(_));
+        if !paired && manifest.plan.images.iter().any(amd) {
             let donor = self.work.join("inert.rom");
             run(self
                 .command(&self.dist.helpers.join("amd-parity-donor"))?

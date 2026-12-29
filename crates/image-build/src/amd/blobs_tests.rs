@@ -35,7 +35,7 @@ fn picasso_and_vilboz_tables_resolve_in_a_blob_directory() {
     assert_eq!(files.bios.len(), 8 + 2 * 13);
     assert_eq!(files.bios[8].key, Key::new(bios::APCB, 0, 0));
     assert_eq!(files.bios[9].path, "/blobs/google-vilboz/apcb/0.bin");
-    assert_eq!(resolved.microcode.len(), 3);
+    assert_eq!(resolved.files.microcode.len(), 3);
     assert_eq!(files.assets[1].name.as_str(), "pci1002,15dd.rom");
     assert!(files.psp_app);
     let mut escaping = soc.clone();
@@ -65,7 +65,7 @@ fn zeppelin_and_mj11_tables_resolve_to_a_two_level_partition() {
     // RTM key and 8 PMU files, then the board's four APCB entries.
     assert_eq!(files.bios.len(), 9 + 4);
     assert_eq!(files.bios[9].path, "/blobs/mj11/apcb-recovery.bin");
-    assert_eq!(resolved.microcode.len(), 4);
+    assert_eq!(resolved.files.microcode.len(), 4);
     let mut levelled = soc.clone();
     levelled.levels = 1;
     assert!(resolve(&levelled, &board, "mj11", Path::new("/blobs"), 0x100_0000).is_err());

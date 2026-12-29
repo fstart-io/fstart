@@ -1,8 +1,8 @@
 //! The SP3 socket: what its SoCs (Naples, Rome, Milan) share. Its flash
-//! geometry and layout, its memory reservations, the flow's services for
-//! the socket ([`soc`]: the flash windows, the APOB, options, TPM, SMM with
-//! RAS and EINJ, the tables), the shared silicon steps and context
-//! ([`silicon`]) and its host plan's flash halves ([`host`]).
+//! layout, the flow's services for the socket ([`soc`]: the APOB, options,
+//! SMM with RAS and EINJ, the tables), and the shared silicon steps and
+//! context ([`silicon`]). Its memory map, flash halves and host plan are
+//! those of every server SoC (`crate::server`, `crate::host`).
 //!
 //! One firmware build serves every SoC the board lists
 //! ([`crate::board::Board::SOCS`]) with one reset image that every
@@ -17,10 +17,7 @@ pub mod einj;
 pub mod entry;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) mod flow;
-#[cfg(feature = "host")]
-pub mod host;
 pub mod layout;
-pub mod memory;
 pub mod silicon;
 pub mod smbios;
 pub mod smm;

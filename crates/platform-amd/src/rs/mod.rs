@@ -19,8 +19,6 @@
 //! [`fch::songshan`]: fstart_driver_amd::fch::songshan
 //! [`ccx::rs`]: fstart_driver_amd::ccx::rs
 pub mod acpi;
-#[cfg(feature = "host")]
-pub mod host;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 mod init;
 pub mod links;
@@ -70,11 +68,11 @@ pub trait Variant: Send + Sync + 'static {
     const NAME: &'static str;
     /// CPUID(1).EAX of its models, stepping masked off.
     const SIGNATURES: &'static [u32];
-    /// Its layout, unless the board's paired SP5 flash places it
-    /// ([`crate::board::Board::SP5_HALVES`]).
+    /// Its layout, unless the board has its own
+    /// ([`crate::board::Board::PLACEMENTS`]).
     const LAYOUT: Layout;
     /// Where the PSP writes the APOB (BIOS directory entry 0x61), unless
-    /// the board's paired SP5 flash places it.
+    /// the board has it elsewhere.
     const APOB: Region;
     /// The native EFI settings store in the ROM window, outside the FFS.
     const NVRAM: Option<Region> = None;
@@ -100,33 +98,13 @@ impl<V: Variant> ccx::microcode::Family for Rs<V> {
     const MAX_PATCHES: usize = 8;
 }
 
-/// The layout and APOB of `V` on the board: its paired SP5 flash's half
-/// ([`crate::board::Board::SP5_HALVES`]) or the SoC's own.
+/// The layout and APOB of `V` on the board
+/// ([`crate::board::Board::PLACEMENTS`]), or the SoC's own.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) fn placement<V: Variant>(board: &crate::board::Facts) -> (Layout, Region) {
     board
-        .sp5_half(V::SOC)
-        .map_or((V::LAYOUT, V::APOB), |half| (half.layout, half.apob))
-}
-
-/// The flash `V` booted from on the board: the ROM window of
-/// [`placement`]'s layout. The EFS generation word of the RS SoCs has
-/// only bit 0 clear (`FFFFFFFEh`), in a paired SP5 flash's lower half and
-/// in an image of the SoC's own layout alike; the Family 19h slot's own
-/// mask (Milan's) rejects it.
-#[cfg(all(feature = "bundle", target_os = "none"))]
-pub(crate) fn media<V: Variant>(board: &crate::board::Facts) -> crate::media::Booted {
-    let (layout, _) = placement::<V>(board);
-    let offset = board.sp5_half(V::SOC).map_or(0, |half| half.offset);
-    // SAFETY: the boot flash below 4 GiB, read only.
-    unsafe {
-        crate::media::Booted::through(
-            layout.flash,
-            offset,
-            fstart_amdfw_format::Profile::GENOA,
-            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
-        )
-    }
+        .placement(V::SOC)
+        .map_or((V::LAYOUT, V::APOB), |p| (p.layout(), p.apob()))
 }
 
 /// How the flow brings up the FCH's xHCIs.

@@ -682,3 +682,27 @@ fn genoa_inspection_uses_generation_zero_and_no_implicit_combo_identity() {
             .is_ok()
     );
 }
+
+#[test]
+fn the_shown_half_is_the_only_one_that_reads_alike() {
+    const HALF: u64 = HALF_SIZE as u64;
+    // What each half reads as, `None` if its read fails; the window shows "b".
+    let shown = |flash: [Option<&str>; 2], size: Option<u64>| {
+        let alike = |half: usize| flash[half / HALF_SIZE].map(|read| read == "b");
+        shown_half(
+            |half, known| alike(known).filter(|&k| k).and_then(|_| alike(half)),
+            || size,
+        )
+    };
+    let refused = |flash, size, why| assert!(shown(flash, size).unwrap_err().contains(why));
+    assert_eq!(shown([Some("b"), Some("a")], None), Ok(0));
+    assert_eq!(shown([Some("a"), Some("b")], None), Ok(HALF_SIZE));
+    refused([Some("a"), Some("a")], Some(2 * HALF), "neither");
+    refused([Some("b"), Some("b")], Some(2 * HALF), "both");
+    // One of two equal halves can't be read.
+    refused([Some("b"), None], Some(2 * HALF), "could not be read");
+    refused([None, Some("b")], Some(2 * HALF), "could not be read");
+    // A 16 MiB part has no upper half, which only its size tells.
+    assert_eq!(shown([Some("b"), None], Some(HALF)), Ok(0));
+    refused([Some("b"), None], None, "could not be read");
+}

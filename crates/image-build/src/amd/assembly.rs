@@ -15,9 +15,11 @@ use super::{
 use crate::build_plan::FileBinding;
 use fstart_amdfw_format::{
     BiosSource, Flash, Profile,
+    anchor::{ANCHOR_SIZE, FlashAnchor},
     directory::{FileHeader, bios},
-    efs::BiosDirectorySlot,
+    efs::{BiosDirectorySlot, PROBES, SIGNATURE},
 };
+use fstart_ffs::slot_state::{SECTOR_SIZE, Slot, SlotLayout};
 use serde::{Deserialize, Serialize};
 use zerocopy::{FromZeros, IntoBytes};
 
@@ -94,6 +96,10 @@ pub struct PspFiles {
     /// partition before packing.
     #[serde(default, skip_serializing_if = "super::apcb::ApcbOverlay::is_empty")]
     pub apcb_overlay: super::apcb::ApcbOverlay,
+    /// The microcode patches the FFS carries, if a table lists them apart
+    /// from the BIOS directory ([`PspFiles::cpu_microcode`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub microcode: Vec<String>,
     /// Files the FFS carries as verified data assets (e.g. the video BIOS).
     #[serde(default)]
     pub assets: Vec<fstart_core::board::FileAsset>,
@@ -176,6 +182,10 @@ pub struct FfsWindow {
 pub struct AmdAssembly {
     pub firmware: Firmware,
     pub ffs: Option<FfsWindow>,
+    /// An RO/A or RO/A/B flash: `ffs` is RO's window, and each slot below it
+    /// starts with a copy of the FFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<crate::x86_flash::X86SlotLayout>,
     /// The EFI settings store in a native image, outside the PSP partition and FFS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvram: Option<FlashRegion>,
@@ -271,6 +281,18 @@ pub fn read_bios_directory(
     read_bios_directory_as(image, kept, Profile::for_source(bios), bios)
 }
 
+/// Whether `slots` lie where the firmware takes them from the flash anchor,
+/// which has only the first state sector and the size of a slot.
+fn anchored(slots: &SlotLayout) -> bool {
+    let sector = SECTOR_SIZE as u32;
+    let (state, second) = slots.state_sectors();
+    slots.extent(Slot::A).is_some_and(|a| {
+        state.checked_add(sector) == Some(second)
+            && second.checked_add(sector) == Some(a.offset)
+            && (slots.extent(Slot::B)).is_none_or(|b| a.end() == Some(b.offset) && a.size == b.size)
+    })
+}
+
 /// [`read_bios_directory`] as the boot ROM of `profile` reads the EFS.
 fn read_bios_directory_as(
     image: &[u8],
@@ -347,6 +369,14 @@ impl AmdAssembly {
         profile
     }
 
+    /// The EFS generation word of a packed image.
+    pub(super) fn generation_word(&self) -> Result<Option<u32>, String> {
+        Ok(match &self.firmware {
+            Firmware::Packed { files, .. } => Some(files.generation_word_for(self.packed_slot()?)),
+            Firmware::Vendor { .. } => None,
+        })
+    }
+
     /// The largest flash: 16 MiB, the window the boot ROM maps, unless the
     /// image is a packed two-level partition that addresses its files by
     /// flash offset, or a vendor image's; those boot ROMs read flash parts
@@ -399,6 +429,9 @@ impl AmdAssembly {
             && (window.size == 0 || end(window.offset, window.size)? > self.flash_size)
         {
             return Err("FFS window outside AMD flash".into());
+        }
+        if (self.slots).is_some_and(|slots| !anchored(&slots.to_slot_layout())) {
+            return Err("the slots do not follow their two state sectors".into());
         }
         match (&self.firmware, &self.ffs) {
             (
@@ -493,6 +526,12 @@ impl AmdAssembly {
                         return Err("only a native image's reset image is compressed".into());
                     }
                     (None, None) => {}
+                }
+                let state = |slots: crate::x86_flash::X86SlotLayout| {
+                    slots.to_slot_layout().state_sectors().0
+                };
+                if self.slots.is_some_and(|slots| state(slots) < partition.end) {
+                    return Err("the slots' state overlaps the PSP partition".into());
                 }
                 if files.flash_size != self.flash_size
                     || files.efs_offset >= files.partition_end
@@ -665,10 +704,14 @@ impl AmdAssembly {
                 self.reset_size
             ));
         }
+        let vector = &reset[reset.len().saturating_sub(16)..];
+        if vector.iter().all(|&b| b == 0) || vector.iter().all(|&b| b == 0xff) {
+            return Err("the reset image has no reset vector in its last 16 bytes".into());
+        }
         if sources.len() != self.bindings()?.len() {
             return Err("AMD image source count mismatch".into());
         }
-        let stage = match (&self.ffs, ffs) {
+        let mut stage = match (&self.ffs, ffs) {
             (Some(window), Some(ffs)) if ffs.len() <= window.size as usize => {
                 patch_stage(reset, ffs)?
             }
@@ -682,6 +725,23 @@ impl AmdAssembly {
             (None, None) => reset.to_vec(),
             _ => return Err("the FFS doesn't match the image's".into()),
         };
+        let slots = self.slots.map(|slots| slots.to_slot_layout());
+        if let (Some(slots), Some(window), Some(ffs)) = (&slots, &self.ffs, ffs) {
+            let slot = slots.extent(Slot::A).ok_or("no slot A")?;
+            if ffs.len() > slot.size as usize {
+                return Err(format!(
+                    "FFS ({:#x} bytes) exceeds a slot ({:#x})",
+                    ffs.len(),
+                    slot.size
+                ));
+            }
+            let count = if slots.is_ab() { 2 } else { 1 };
+            let anchor = FlashAnchor::new(self.flash_size, window.offset, ffs.len() as u32)
+                .with_slots(count, slots.state_sectors().0, slot.size);
+            let site = find_unique(&stage, FlashAnchor::placeholder().as_bytes(), 8)
+                .ok_or("slots need a stage with a flash anchor")?;
+            stage[site..site + ANCHOR_SIZE].copy_from_slice(anchor.as_bytes());
+        }
         // The EFS, the BIOS directory and the reset image's flash offset
         // the PSP must find.
         let (offset, bytes, kept, efs, reset_offset) = match &self.firmware {
@@ -761,12 +821,26 @@ impl AmdAssembly {
                 };
                 image[*reset_offset as usize..][..reset.len()].copy_from_slice(&reset);
                 if let (Some(window), Some(ffs)) = (&self.ffs, ffs) {
-                    image[window.offset as usize..][..ffs.len()].copy_from_slice(ffs);
+                    // A new image has the same release everywhere and no
+                    // slot state.
+                    let copies = [Slot::A, Slot::B]
+                        .into_iter()
+                        .filter_map(|slot| slots.as_ref()?.extent(slot))
+                        .map(|extent| extent.offset);
+                    for offset in copies.chain([window.offset]) {
+                        image[offset as usize..][..ffs.len()].copy_from_slice(ffs);
+                    }
                 }
                 if let Some(seed) = seed {
                     image[seed.offset as usize..][..seed.bytes.len()].copy_from_slice(&seed.bytes);
                 }
                 let efs = files.efs_offset as usize;
+                // Nothing else may look like an EFS where a boot ROM searches.
+                if let Some(stray) = PROBES.map(|probe| probe as usize).into_iter().find(|&at| {
+                    at != efs && image.get(at..at + 4) == Some(&SIGNATURE.to_le_bytes())
+                }) {
+                    return Err(format!("a second EFS signature at {stray:#x}"));
+                }
                 (0, image, self.flash_size, efs, Some(*reset_offset))
             }
         };
@@ -902,6 +976,21 @@ impl AmdAssembly {
 }
 
 impl PspFiles {
+    /// The microcode patches the FFS carries for the CPU driver: those of
+    /// the SoC's blob table, or else the BIOS directory's `0x66` entries.
+    pub fn cpu_microcode(&self) -> impl Iterator<Item = &String> {
+        let entries = (self.bios.iter())
+            .filter(|f| self.microcode.is_empty() && f.key.kind == bios::MICROCODE)
+            .map(|f| &f.path);
+        self.microcode.iter().chain(entries)
+    }
+
+    /// The EFS generation word the boot ROM of `slot` takes the image by.
+    fn generation_word_for(&self, slot: BiosDirectorySlot) -> u32 {
+        let mask = (self.generation_mask).unwrap_or(Profile::for_slot(slot).generation_mask);
+        self.generation_word.unwrap_or(!mask)
+    }
+
     /// The two-level partition of these files for the PSP of `slot`, each
     /// file's bytes from `read` in [`AmdAssembly::bindings`] order. BIOS
     /// entries listed here are distinct from any patch files in the FFS.
@@ -957,11 +1046,7 @@ impl PspFiles {
         }
         Ok(TwoLevelImage {
             slot,
-            generation_word: self.generation_word.unwrap_or_else(|| {
-                !self
-                    .generation_mask
-                    .unwrap_or(Profile::for_slot(slot).generation_mask)
-            }),
+            generation_word: self.generation_word_for(slot),
             // The boot ROM maps the first 16 MiB of a larger part; flash
             // offsets address it from the part's start.
             flash_size: self.flash_size.min(0x100_0000),

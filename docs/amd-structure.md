@@ -56,9 +56,9 @@ Milan; `am4` those of the client I/O die, with the chipset; and `rs` those of Ge
 Siena, the SoCs of the RS I/O die (`rs::Variant`: the IOS a part has, its
 DRAM layout, its SMU and PM base); `turin` is Turin, the SoC of the
 Breithorn I/O die (`turin::Brh`); `noncar` what the SoCs made of dies
-share; `sp3` what the SoCs of the SP3 socket share (its flash halves, its
-memory reservations, the flow's services for the socket); `sp5` the
-paired SP5 flash, a 16 MiB half for Genoa and one for Turin.
+share; `server` the memory map and boot media of the server SoCs (SP3, SP5,
+SP6); `sp3` what else the SoCs of the SP3 socket share (the flow's services
+for the socket).
 
 The flow (`flow`) is the same for every SoC, and so are its services, each
 of which takes the SoC's data: the reset layout (`layout`), the memory map
@@ -81,8 +81,8 @@ skips training, the RS SoCs, Turin, and Phoenix), the ACPI tables (`acpi::instal
 HEST and the BERT of the last boot's machine checks and of the ABL's
 errors, `acpi::apei`) and the SMBIOS
 builder, and the host build plan (`host`, with the image kinds
-`host::single`, `host::dual`, the paired SP5 flash and `host::vendor`, the
-image that keeps a vendor image's PSP firmware, for Phoenix).
+`host::packed`, a 16 MiB flash half per SoC, and `host::vendor`, the image
+that keeps a vendor image's PSP firmware, for Phoenix and AM4).
 
 A board implements `board::Board`: its name, the SoCs it carries, its CPU
 ceiling, its TPM and BMC hooks, its RAS policy (whether its BMC channel
@@ -91,12 +91,26 @@ is the OS's too) and the function that reports a RAS event to its BMC. Its stage
 of it; the SoCs it does not handle halt, and only the flows it calls are
 linked. platform-amd has no SoC features either.
 
-A board with a paired SP5 flash (`Board::SP5_HALVES`) has a stage per
-half, since each half's PSP copies its own reset image to where the
-vendor's directories put it: each `main` matches its half's SoC alone.
-Where the reset image and the APOB of a half are is the board's (its
-vendor's PSP directories and APCBs decide it); the SoC's flow takes them
-from the board's facts.
+## The flash of a server board
+
+A server board's flash is a 16 MiB half per SoC in `Board::SOCS`, in the order
+the boot ROMs search: each half has the SoC's PSP firmware, the FFS, the
+settings store if the SoC has one, and the reset image. A CPU sees its own
+half alone, at the same addresses whichever half it is, so nothing at runtime
+asks which SoCs share the flash. A donor with firmware of only some of the
+SoCs makes an image of those halves.
+
+To write to its half, a CPU has to find it in the part: `server::locate` compares
+the EFS of both halves with the one it sees. An image of one half written twice
+into a 32 MiB part leaves that open, so nothing is saved there: neither settings
+nor the memory training.
+
+The reset image and the APOB are where the SoC's layout has them, unless the
+board's APCBs put them elsewhere (`Board::PLACEMENTS`). Halves that place them
+apart have a stage each, and each `main` matches its half's SoC alone.
+
+`server::map` builds the memory map from what the SoC read of its APOB, places
+TSEG, starts measured boot and mounts the FFS.
 
 ## Adding a SoC
 
@@ -107,6 +121,9 @@ from the board's facts.
    and its `flow::Soc`, and its `board::SocId`.
 3. In the board, list the SoC in `Board::SOCS` and call its flow from the
    stage `main`.
+
+A server SoC has no flash or memory map code of its own: its values go into
+`host::server`, and its `flow::Soc::map` hands its APOB to `server::map`.
 
 ## Rules
 

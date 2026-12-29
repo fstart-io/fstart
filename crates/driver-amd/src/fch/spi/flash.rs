@@ -286,6 +286,13 @@ impl<D: DelayNs + Copy> Flash<D> {
         self.addressing.is_some()
     }
 
+    /// The size of the part in bytes, from its SFDP table.
+    pub fn part_size(&mut self) -> Result<u64, ServiceError> {
+        // SAFETY: `self` was constructed with SPI100 decoded at `SPI_BASE`.
+        let _lock = unsafe { claim(self.sharing, self.delay)? };
+        now(rflasher_core::sfdp::probe(&mut self.controller)).map(|info| info.total_size())
+    }
+
     pub fn extent(&self) -> Extent {
         self.extent
     }

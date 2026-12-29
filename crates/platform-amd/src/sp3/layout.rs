@@ -14,13 +14,10 @@
 //! | Milan S8030 v4.00 | `0xd00000` | `0x300000` | `0x75d00000` |
 //!
 //! fstart links one 3 MiB reset image for every generation ([`RESET`]),
-//! keeping the common image end, and the builder points every `0x62` entry of
-//! every composed generation at it: one copy at the top of the lower half
-//! (unified layout), or one per half (dual layout), see
-//! `fstart_image_build::amd::halved_flash`. The FFS is in the lower half only; the
-//! reset image finds it through the FCH ROM3 window by absolute flash
-//! offset (the flash anchor the builder patches), whichever half the ROM2
-//! window at `0xff00_0000` shows.
+//! keeping the common image end, in the flash half of each
+//! (`fstart_image_build::amd::halves`), with the FFS and a settings store of
+//! the half's own. The ROM2 window at `0xff00_0000` shows the half the PSP
+//! booted.
 //!
 //! Everything the reset image needs besides its own bytes lives in the
 //! **early region** `[0x7500_0000, 0x75c0_0000)`, below the lowest observed
@@ -32,15 +29,11 @@
 //! the APOB at `0x3000_0000` (PSP_APOB §3.5).
 
 use crate::layout::{Layout, Region};
-use fstart_driver_amd::fch::rom3;
 
 /// One flash half (16 MiB), the unit an EFS describes in the dual layout.
 pub const HALF_SIZE: u64 = 16 << 20;
 /// ROM2: the 16 MiB flash page `SPIx5C` selects, below 4 GiB.
 pub const ROM2: Region = Region::new(fstart_amdfw_format::ROM2_BASE, HALF_SIZE);
-/// ROM3: the whole flash (up to 64 MiB) above 4 GiB, in the 12 GiB hole
-/// below 1 TiB; identity-mapped by the reset image's page tables.
-pub const ROM3: Region = Region::new(rom3::BASE, rom3::SIZE);
 /// End of every SP3 reset image in DRAM (exclusive).
 pub const IMAGE_END: u64 = 0x7600_0000;
 /// Real-mode segment the PSP releases x86 in: CS base = image end − 64 KiB,
@@ -117,47 +110,22 @@ pub const RESET: ResetGeometry = ResetGeometry {
 
 const _: () = assert!(RESET.check().is_ok());
 
-/// Lowest flash offset of the fstart FFS (lower half): above the vendor
-/// prefix of every donor (prefix ends: Naples `0x294000`/`0x4e0000`, Rome
-/// `0x50b000`/`0x54b000`, Milan `0x586000`; FIRMWARE_IMAGE §4) with room
-/// for prefix growth and the combo directory. The image builder moves it up
-/// if a vendor prefix reaches further.
+/// Offset of the fstart FFS in its half: above the PSP partition of every
+/// generation (`partition-end` of its firmware table).
 pub const FFS_OFFSET: u32 = 0x60_0000;
-
-/// A range of the SPI flash, in flash offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FlashRange {
-    pub offset: u32,
-    pub size: u32,
-}
-
-impl FlashRange {
-    pub const fn end(&self) -> u32 {
-        self.offset + self.size
-    }
-}
 
 /// The settings store: the EFI variable store CrabEFI writes, which also
 /// holds the option overrides the boot reads (`fstart_options`). It sits
-/// at the top of the FFS window of the lower half, below the reset image,
-/// in 4 KiB sectors the SPI100 command engine erases; a new image has it
-/// erased. Inside the low 16 MiB, so 3-byte SPI commands reach it.
-pub const NVRAM: FlashRange = FlashRange {
-    offset: RESET.flash_offset - NVRAM_SIZE,
-    size: NVRAM_SIZE,
-};
-/// CrabEFI's default variable store size.
-const NVRAM_SIZE: u32 = 0x4_0000;
+/// at the top of the FFS window of its half, below the reset image, in
+/// 4 KiB sectors the SPI100 command engine erases; a new image has it
+/// erased. A CPU of the other generation has the other half's.
+pub const NVRAM: Region = Region::new(ROM2.base + RESET.flash_offset as u64 - 0x4_0000, 0x4_0000);
 
-/// Upper bound of the FFS in the ROM3 view, the window the FFS is built
-/// for: `[FFS_OFFSET, NVRAM.offset)` of the lower half. The runtime reads
-/// only what the flash anchor and FFS locator describe.
+/// The FFS: `FFS_OFFSET` of the booted half up to [`NVRAM`].
 pub const FFS_WINDOW: Region = Region::new(
-    ROM3.base + FFS_OFFSET as u64,
-    (NVRAM.offset - FFS_OFFSET) as u64,
+    ROM2.base + FFS_OFFSET as u64,
+    NVRAM.base - ROM2.base - FFS_OFFSET as u64,
 );
-
-const _: () = assert!(NVRAM.end() == RESET.flash_offset && NVRAM.offset.is_multiple_of(0x1000));
 
 /// Firmware-owned DRAM below the reset image: the page tables, BSS,
 /// heap, stack and store of [`LAYOUT`].
@@ -178,7 +146,6 @@ pub const DEFERRED_BUFFER: Region = Region::new(EARLY_REGION.end(), 0x2_0000);
 /// DRAM); `data` is BSS; the per-AP stacks come from the heap.
 /// The store holds the ACPI/SMBIOS tables and records; only its used part
 /// needs to stay reserved, but the early region is reserved as a whole.
-/// The FFS is read through ROM3, the whole flash above 4 GiB.
 pub const LAYOUT: Layout = Layout {
     early: Region::new(EARLY_REGION.base, IMAGE_END - EARLY_REGION.base),
     page_tables: EARLY_REGION.base,
@@ -188,7 +155,7 @@ pub const LAYOUT: Layout = Layout {
     stack: Region::new(0x75a0_0000, 0x4_0000),
     store: Some(Region::new(0x75b0_0000, 0x10_0000)),
     image: RESET.dram(),
-    flash: ROM3,
+    flash: ROM2,
     ffs: Some(FFS_WINDOW),
 }
 .check();
@@ -221,9 +188,8 @@ mod tests {
     fn reset_image_and_ffs_window() {
         assert_eq!(RESET.reset_vector(), 0x75ff_fff0);
         assert!(LAYOUT.cache_window().contains(&RESET.dram()));
-        assert_eq!(FFS_WINDOW.base, 0xfd_0060_0000);
-        assert_eq!(FFS_WINDOW.end(), ROM3.base + u64::from(NVRAM.offset));
-        assert_eq!(NVRAM.offset, 0xcc_0000);
+        assert_eq!(FFS_WINDOW.base, 0xff60_0000);
+        assert_eq!(FFS_WINDOW.end(), 0xffcc_0000);
         let low = ResetGeometry {
             flash_offset: 0xb0_0000,
             size: 0x50_0000,
@@ -236,8 +202,5 @@ mod tests {
             flash_offset: 0xda_8000,
         };
         assert_eq!(unaligned.check(), Err(GeometryError::Alignment));
-        // ROM3 lies in the hole below 1 TiB, inside the identity map.
-        assert!(ROM3.base >= 0xfd_0000_0000 && ROM3.end() <= 1 << 40);
-        assert!(ROM3.end() <= (LAYOUT.pdpts * 512) << 30);
     }
 }

@@ -20,7 +20,6 @@ extern crate alloc;
 use super::power::{ClockGating, late_smu};
 use super::{Config, ECAM_BASE, ECAM_BUSES, MAX_THREADS, Rs, TSEG_SIZE, Usb, Variant};
 use crate::flow::{Ctx, Mapped, Silicon as Up, Tables};
-use crate::layout::Region;
 use crate::soc::{Entered, Fabric, Init};
 use fstart_arch::x86::cpu::msr::NativeMsr;
 use fstart_arch::x86::mp::{CpuIdentity, MpHandle};
@@ -683,13 +682,11 @@ impl<V: Variant> Init for Rs<V> {
     /// ([`crate::restore`]): this boot got here on it.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         if let Some(apob) = ctx.memory.apob {
-            crate::restore::keep(
-                V::NAME,
-                &ctx.hw.fch,
-                ctx.clock,
-                apob,
-                &super::media::<V>(ctx.board),
-            );
+            let fch = &ctx.hw.fch;
+            let booted = booted();
+            // SAFETY: the BSP, from DRAM; the payload does not run yet.
+            let half = || unsafe { crate::server::locate(fch, ctx.clock, &booted) };
+            crate::restore::keep(V::NAME, fch, ctx.clock, apob, &booted, half);
         }
         let report = &raw const SMM_REPORT;
         // SAFETY: firmware data, written only by the SMM handler on a PSP
@@ -807,6 +804,14 @@ fn smu_of<V: Variant>(state: &State, socket: u8, clock: Tsc) -> Smu<GlobalEcam, 
     Smu::new(smn, v13::MAILBOX, clock, V::SMU_ID_LIMIT).with_timeout_us(2_000_000)
 }
 
+/// The booted flash half. The EFS generation word of the RS SoCs has only bit
+/// 0 clear (`FFFFFFFEh`); the Family 19h slot's own mask (Milan's) rejects it.
+#[inline]
+fn booted() -> crate::media::Booted {
+    let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;
+    crate::server::booted(fstart_amdfw_format::Profile::GENOA, slot)
+}
+
 impl<V: Variant> crate::flow::Soc for Rs<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
@@ -820,9 +825,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         msr: &NativeMsr,
         _: Tsc,
     ) -> Result<Mapped<Self>, &'static str> {
-        use crate::memory::{self, Reservation, TopOfMemory};
         let (layout, apob_region) = super::placement::<V>(board);
-        let (tom, tom2) = ccx::msr::memory_limits(msr).map_err(|_| "TOP_MEM")?;
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
         // the memory map keeps it reserved.
         let apob = unsafe {
@@ -836,66 +839,21 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         let map = sysmap::system_memory_map(&apob).map_err(|_| "APOB memory map")?;
         let regions =
             sysmap::memory_map(psp::Variant::Gn, map.top, map.holes()).map_err(|_| "memory map")?;
-        let tseg = memory::place_tseg(
-            &regions,
-            tom,
-            u64::from(TSEG_SIZE),
-            &[layout.early, apob_region],
+        crate::server::map(
+            crate::server::Machine {
+                layout: &layout,
+                apob,
+                apob_at: crate::memory::Reservation::reserved(apob_region),
+                regions: &regions,
+                booted: booted(),
+                ffs: layout.ffs.ok_or("boot media")?,
+                slot_root: None,
+                nvram: V::NVRAM,
+            },
+            board,
+            msr,
+            (),
         )
-        .ok_or("TSEG placement")?;
-        let reservations = [
-            Region::new(0, 0x1000),
-            Region::new(fstart_arch::x86::mp::AP_BOOTSTRAP_ADDRESS, 0x1000),
-            Region::new(0x9_f000, 0x6_1000),
-            apob_region,
-            layout.early,
-            tseg,
-        ]
-        .map(Reservation::reserved);
-        let e820 = memory::build(V::NAME, &regions, TopOfMemory { tom, tom2 }, &reservations)
-            .map_err(|_| "memory map")?;
-        // RAM below 4 GiB WB in the MTRRs, above through TOM2, as SP3.
-        crate::sp3::flow::cache_ram(&regions);
-        if board.discrete_tpm {
-            crate::tpm::start(super::media::<V>(board).reset_image(), true)?;
-        }
-        let ffs = layout.ffs.ok_or("boot media")?;
-        fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &layout, ffs).map_err(|error| error.step())?;
-        let nvram = V::NVRAM.map(|region| {
-            // SAFETY: the variant reserves this read-only view of boot flash.
-            unsafe { core::slice::from_raw_parts(region.base as *const u8, region.size as usize) }
-        });
-        let mut options = fstart_options::Report::new();
-        if nvram.is_some() {
-            let mut level = fstart_log::max_level();
-            crate::options::resolve(
-                nvram,
-                &fstart_log::option::KNOBS,
-                &mut level,
-                &mut options,
-                |_| Ok(()),
-            );
-            // SAFETY: BSP only, before MP.
-            unsafe { fstart_log::set_max_level(level) };
-        }
-        if apob::mem::apcb_boot_info(&apob)
-            .and_then(|i| i.recovery())
-            .unwrap_or(false)
-        {
-            fstart_log::warn!("apob: APCB recovery boot");
-        }
-        Ok(Mapped {
-            top_mem: tom,
-            top_mem2: tom2,
-            apob: Some(apob),
-            tseg: tseg.base,
-            e820,
-            ffs: ffs.base..ffs.end(),
-            nvram,
-            options,
-            flow: (),
-        })
     }
 
     fn map_payload_ram(
@@ -917,22 +875,11 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         _options: &fstart_options::Report,
     ) -> ! {
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), (layout, _)) = (V::NVRAM, super::placement::<V>(_ctx.board))
-            && let Some(ffs) = layout.ffs
-        {
-            // SAFETY: BSP only, running from DRAM; `nvram` and `ffs` are the
-            // board's mapped flash regions within `layout.flash.base`, and
-            // launch hands exclusive SPI100 ownership to CrabEFI.
-            let storage = unsafe {
-                crate::options::spi_store(
-                    &_ctx.hw.fch,
-                    _ctx.clock,
-                    fstart_driver_amd::fch::spi::Sharing::Exclusive,
-                    nvram,
-                    ffs,
-                    layout.flash.base,
-                )
-            };
+        if let Some(nvram) = V::NVRAM {
+            let fch = &_ctx.hw.fch;
+            // SAFETY: the BSP, from DRAM, launching the payload; `nvram` is
+            // the SoC's settings store.
+            let storage = unsafe { crate::server::storage(fch, _ctx.clock, &booted(), nvram) };
             crate::options::hand_off(&mut handoff, storage, V::DEFERRED_BUFFER, _options);
         }
         fstart_payload::boot(handoff)

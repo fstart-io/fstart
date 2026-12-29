@@ -45,13 +45,9 @@ pub enum ImageOperation {
     /// The signed fstart firmware filesystem over the stage binaries.
     Ffs(Box<FfsAssembly>),
     /// An AMD EFS flash image: PSP firmware, the stage the PSP loads and
-    /// the artefact of the FFS step it names in its window, if any.
-    AmdEfs(Box<crate::amd::assembly::AmdAssembly>),
-    /// Two independently linked AMD EFS images in fixed lower/upper order.
-    AmdEfsPair(Box<[crate::amd::assembly::AmdAssembly; 2]>),
-    /// An AMD halved flash: the artefact of the FFS step it names and
-    /// the PSP-copied stage unit composed per repeated 16 MiB boot half.
-    AmdHalvedFlash(Box<crate::amd::halved_flash::AmdHalvedFlashAssembly>),
+    /// the artefact of the FFS step it names in its window, if any. Or two,
+    /// the 16 MiB halves of a flash for two SoCs, lower half first.
+    AmdEfs(Vec<crate::amd::assembly::AmdAssembly>),
     /// An x86 flash mapped below 4 GiB: the artefact of the FFS step it
     /// names at its offset and the linked stage's flash segments.
     X86Flash(Box<crate::x86_flash::X86FlashAssembly>),
@@ -64,12 +60,10 @@ impl ImageOperation {
     pub fn consumes(&self) -> Option<&str> {
         match self {
             Self::Ffs(_) | Self::AmpereFlash(_) => None,
-            Self::AmdEfsPair(pair) => pair
+            Self::AmdEfs(halves) => halves
                 .iter()
                 .find_map(|image| image.ffs.as_ref())
                 .map(|window| window.step.as_str()),
-            Self::AmdEfs(image) => image.ffs.as_ref().map(|window| window.step.as_str()),
-            Self::AmdHalvedFlash(image) => Some(&image.ffs),
             Self::X86Flash(image) => Some(&image.ffs),
         }
     }
@@ -80,9 +74,7 @@ impl ImageOperation {
         match self {
             Self::Ffs(_) => FfsAssembly::INPUTS,
             Self::AmpereFlash(_) => crate::ampere::AmpereFlash::INPUTS,
-            Self::AmdEfs(_) | Self::AmdEfsPair(_) | Self::AmdHalvedFlash(_) | Self::X86Flash(_) => {
-                &[]
-            }
+            Self::AmdEfs(_) | Self::X86Flash(_) => &[],
         }
     }
 }
@@ -116,7 +108,7 @@ impl BuildPlan {
             ImageOperation::X86Flash(op) => {
                 Some(op.prolog_body.as_ref()?.slot_layout?.to_slot_layout())
             }
-            ImageOperation::AmdHalvedFlash(op) => Some(op.compose.slots?.layout.to_slot_layout()),
+            ImageOperation::AmdEfs(halves) => Some(halves.first()?.slots?.to_slot_layout()),
             _ => None,
         })
     }
@@ -661,11 +653,6 @@ impl BuildPlan {
         self.validate_images()?;
         self.validate_run()?;
         self.validate_amd_efs()?;
-        for step in &self.images {
-            if let ImageOperation::AmdHalvedFlash(image) = &step.operation {
-                image.validate(self)?;
-            }
-        }
         self.validate_bootstrap()?;
         self.validate_input_bindings()
     }
@@ -889,45 +876,10 @@ impl BuildPlan {
         // The stage unit's stored bytes are the image the PSP copies; its
         // `.data` may run from a copy elsewhere, as in every noncar image.
         for step in &self.images {
-            use crate::amd::assembly::{Firmware, PspFiles};
-            let halves: &[_] = match &step.operation {
-                ImageOperation::AmdEfs(image) => core::slice::from_ref(image.as_ref()),
-                ImageOperation::AmdEfsPair(pair) => {
-                    let [lower, upper] = pair.as_ref();
-                    let word = |image: &crate::amd::assembly::AmdAssembly| match &image.firmware {
-                        Firmware::Packed {
-                            files:
-                                PspFiles {
-                                    generation_word, ..
-                                },
-                            ..
-                        } => *generation_word,
-                        Firmware::Vendor { .. } => None,
-                    };
-                    let shared = step.operation.consumes();
-                    if word(lower).is_none()
-                        || word(upper).is_none()
-                        || word(lower) == word(upper)
-                        || lower.stage_unit == upper.stage_unit
-                        || pair.iter().any(|image| {
-                            let Firmware::Packed { reset_offset, .. } = &image.firmware else {
-                                return true;
-                            };
-                            image.flash_size as usize != fstart_amdfw_format::HALF_SIZE
-                                || reset_offset.and_then(|r| r.checked_add(image.reset_size))
-                                    != Some(image.flash_size)
-                                || image
-                                    .ffs
-                                    .as_ref()
-                                    .is_some_and(|window| Some(window.step.as_str()) != shared)
-                        })
-                    {
-                        return Err("AMD EFS pair needs independently linked 16 MiB boot halves, distinct EFS words and at most one FFS input".into());
-                    }
-                    pair.as_slice()
-                }
-                _ => continue,
+            let ImageOperation::AmdEfs(halves) = &step.operation else {
+                continue;
             };
+            crate::amd::halves::validate(halves)?;
             for image in halves {
                 image.validate()?;
                 let unit = self.unit(&image.stage_unit)?;

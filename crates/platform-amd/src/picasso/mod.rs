@@ -59,11 +59,9 @@ pub const LAYOUT: Layout = Layout {
 #[cfg(feature = "host")]
 impl noncar::host::HostSoc for Picasso {
     const RELEASE_ONLY: bool = true;
-    const SOURCE: crate::host::single::Source = crate::host::single::Source {
+    const SOURCE: crate::host::packed::Source = crate::host::packed::Source {
         // Reserve the full uncompressed size before the fixed FFS window.
-        reset_offset: Some(
-            (LAYOUT.ffs.unwrap().base - LAYOUT.flash.base - LAYOUT.image.size) as u32,
-        ),
+        reset_offset: (LAYOUT.ffs.unwrap().base - LAYOUT.flash.base - LAYOUT.image.size) as u32,
         psp: fstart_image_build::amd::assembly::PspOptions {
             compress_reset: true,
         },
