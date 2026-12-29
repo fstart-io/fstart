@@ -338,8 +338,6 @@ dependencies = [
  "object 0.41.0",
  "pci_types",
  "r-efi 7.1.0",
- "rflasher-core",
- "rflasher-internal",
  "sha1",
  "sha2",
  "spin",
