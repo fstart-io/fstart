@@ -15,6 +15,50 @@ pub const fn tseg_size_bytes(esmramc: u8) -> Option<u32> {
     }
 }
 
+/// Graphics memory of the GM45 and the 4 Series (GGC, PCI 00:00.0 0x52).
+pub(crate) mod uma {
+    use fstart_options::Choice;
+
+    /// Stolen memory of each `GMS` value (bits 7:4), in MiB.
+    pub(crate) const MIB: [u16; 14] = [0, 1, 4, 8, 16, 32, 48, 64, 128, 256, 96, 160, 224, 352];
+
+    /// The sizes a board can choose from.
+    pub(crate) const SIZES: &[Choice] = &[
+        Choice::new(32, "32 MiB"),
+        Choice::new(48, "48 MiB"),
+        Choice::new(64, "64 MiB"),
+        Choice::new(96, "96 MiB"),
+        Choice::new(128, "128 MiB"),
+        Choice::new(160, "160 MiB"),
+        Choice::new(224, "224 MiB"),
+        Choice::new(256, "256 MiB"),
+        Choice::new(352, "352 MiB"),
+    ];
+
+    pub(crate) const fn gms_of_mib(mib: u16) -> Option<u16> {
+        let mut gms = 1;
+        while gms < MIB.len() {
+            if MIB[gms] == mib {
+                return Some(gms as u16);
+            }
+            gms += 1;
+        }
+        None
+    }
+
+    /// Memory for the GTT of a `GGMS` value (bits 11:8), in MiB.
+    pub(crate) const fn gtt_mib(ggms: u16) -> Option<u32> {
+        match ggms {
+            0 => Some(0),
+            1 => Some(1),
+            3 | 9 => Some(2),
+            10 => Some(3),
+            11 => Some(4),
+            _ => None,
+        }
+    }
+}
+
 pub mod poll {
     use fstart_core::services::ServiceError;
     use tock_registers::fields::Field;

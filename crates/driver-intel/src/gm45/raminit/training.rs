@@ -154,37 +154,17 @@ fn find_eye(
     Ok((lower + upper) / 2)
 }
 
-// The first temporary rank starts at physical address zero. Rust's volatile
-// pointer operations require non-null pointers even when page zero is mapped;
-// use x86 memory operands for these bounded training-pattern accesses.
 #[inline(always)]
 fn read_training_word(address: usize) -> u32 {
-    let value: u32;
     // SAFETY: callers use populated temporary rank addresses and aligned offsets
     // inside the identity-mapped DRAM test region.
-    unsafe {
-        core::arch::asm!(
-            "mov {value:e}, dword ptr [{address}]",
-            address = in(reg) address,
-            value = out(reg) value,
-            options(nostack, preserves_flags),
-        );
-    }
-    value
+    unsafe { fstart_arch::x86::read_phys32(address) }
 }
 
 #[inline(always)]
 fn write_training_word(address: usize, value: u32) {
-    // SAFETY: callers use populated temporary rank addresses and aligned offsets
-    // inside the identity-mapped DRAM test region.
-    unsafe {
-        core::arch::asm!(
-            "mov dword ptr [{address}], {value:e}",
-            address = in(reg) address,
-            value = in(reg) value,
-            options(nostack, preserves_flags),
-        );
-    }
+    // SAFETY: as for `read_training_word`.
+    unsafe { fstart_arch::x86::write_phys32(address, value) }
 }
 
 fn read_test(lane: usize, addresses: &[usize]) -> bool {

@@ -29,15 +29,15 @@ pub fn udelay_tsc(us: u32, tsc_hz: u64) {
     }
 }
 
-/// Issue a 32-bit physical memory read without constructing a fabricated
-/// Rust pointer. Pineview uses this as a DRAM command/read-training strobe
-/// while memory is only partially initialized.
+/// Read a 32-bit word of physical memory while it is trained. The address can
+/// be zero, which no Rust pointer to memory may be, and the access always
+/// happens: it can be a command to the memory.
 ///
 /// # Safety
 /// `addr` is readable physical memory, identity mapped.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
-pub unsafe fn read_phys32(addr: usize) {
+pub unsafe fn read_phys32(addr: usize) -> u32 {
     let value: u32;
     // SAFETY: caller guarantees `addr` is readable physical memory.
     unsafe {
@@ -45,10 +45,29 @@ pub unsafe fn read_phys32(addr: usize) {
             "mov {value:e}, dword ptr [{addr}]",
             value = out(reg) value,
             addr = in(reg) addr,
-            options(nostack, preserves_flags, readonly),
+            options(nostack, preserves_flags),
         );
     }
-    core::hint::black_box(value);
+    value
+}
+
+/// Write a 32-bit word of physical memory while it is trained, as
+/// [`read_phys32`] reads it.
+///
+/// # Safety
+/// `addr` is writable physical memory, identity mapped, that holds nothing.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[inline(always)]
+pub unsafe fn write_phys32(addr: usize, value: u32) {
+    // SAFETY: caller guarantees `addr` is writable physical memory.
+    unsafe {
+        core::arch::asm!(
+            "mov dword ptr [{addr}], {value:e}",
+            addr = in(reg) addr,
+            value = in(reg) value,
+            options(nostack, preserves_flags),
+        );
+    }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

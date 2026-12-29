@@ -30,7 +30,7 @@ pub(super) fn compute(
     // 32 MiB by default); 2 MiB GTT, plus 2 MiB shadow GTT when VT-d is
     // present.
     let ggc = if igd_requested && !capid.is_set(CapidHigh::IGD_DISABLED) {
-        let gms = super::super::IntelGm45::gms_of_mb(uma_mb).ok_or(bad)?;
+        let gms = crate::gmch::uma::gms_of_mib(uma_mb).ok_or(bad)?;
         let ggms = if !capid.is_set(CapidHigh::VTD_DISABLED) {
             0xb
         } else {
