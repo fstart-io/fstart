@@ -11,10 +11,7 @@
 //! event log lives in the reserved early region and ACPI points the OS at
 //! it (`TPM2`/`TCPA`).
 
-use fstart_driver_amd::psp::{
-    self, C2pTransport,
-    ftpm::{self, Ftpm},
-};
+use fstart_driver_amd::psp::ftpm::{self, Ftpm};
 use fstart_driver_tpm::{
     Transport,
     crb::Crb,
@@ -174,7 +171,7 @@ pub fn active() -> bool {
     fstart_tcg::log().is_some()
 }
 
-/// Query the AMD PSP fTPM (`QueryCaps`, 0x05), bind reserved DRAM
+/// If the PSP has an fTPM (`caps`, from [`ftpm::query`]), bind reserved DRAM
 /// command/response buffers in the PSP CRB register block (`psp_bar + 0x104D0`),
 /// and start measured boot (`fstart-tcg`: `TPM2_Startup`, `TPM2_SelfTest`,
 /// PCR 0 measurements, and TCG2 event log) so ACPI can expose `TPM2` (Start
@@ -182,9 +179,9 @@ pub fn active() -> bool {
 ///
 /// # Safety
 /// `psp_bar` must be the mapped PSP MMIO BAR for die 0.
-pub unsafe fn init_amd_ftpm<T: C2pTransport>(
+pub unsafe fn init_amd_ftpm(
     psp_bar: u64,
-    psp: &mut psp::Session<T>,
+    caps: u32,
     clock: fstart_driver_amd::ccx::tsc::Tsc,
     image: Option<&'static [u8]>,
     server: bool,
@@ -194,7 +191,7 @@ pub unsafe fn init_amd_ftpm<T: C2pTransport>(
     }
     let buf = crate::memory::dma_alloc(2 * ftpm::BUFFER_SIZE, 0x1000)?;
     // SAFETY: caller guarantees `psp_bar` is mapped.
-    let ftpm = match unsafe { Ftpm::init(psp_bar, psp, clock, buf) } {
+    let ftpm = match unsafe { Ftpm::init(psp_bar, caps, clock, buf) } {
         Ok(Some(ftpm)) => ftpm,
         Ok(None) => {
             fstart_log::info!("tpm: PSP fTPM not supported or inactive");
@@ -202,7 +199,6 @@ pub unsafe fn init_amd_ftpm<T: C2pTransport>(
         }
         Err(err) => {
             let reason = match err {
-                ftpm::InitError::Mailbox(_) => "mailbox",
                 ftpm::InitError::Buffer => "buffer",
                 ftpm::InitError::RegisterMismatch => "register mismatch",
             };

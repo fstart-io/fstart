@@ -12,6 +12,7 @@ pub mod acpi;
 mod chip;
 mod chipset;
 mod fch;
+mod flash;
 mod init;
 pub mod layout;
 mod links;

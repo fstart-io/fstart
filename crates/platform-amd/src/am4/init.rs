@@ -9,7 +9,7 @@ use crate::silicon::{
     self,
     hw::{Pci, Smu},
 };
-use crate::smm::{PspLink, sw::PSP_SMM_INFO};
+use crate::smm::{PspLink, PspService, sw::PSP_SMM_INFO};
 use crate::soc::{Ctx, DieInit, Entered, Fabric, Hw, Init};
 use fstart_arch::x86::{
     cpu::{amd::smm::InstalledTseg, msr::NativeMsr},
@@ -52,6 +52,8 @@ pub struct Die {
     pub(super) smu: Smu,
     pub(super) cores: Cores,
     pub(super) psp: Psp,
+    /// The capabilities of the PSP's firmware TPM, if it said.
+    ftpm: Option<u32>,
 }
 
 /// The die with its links trained.
@@ -145,7 +147,7 @@ impl<V: Variant> Init for Am4<V> {
         super::links::fabric(&die);
         let (nbio, ioapic) = super::links::nbio(&mut die, config.links.hda_verbs)?;
         let mut psp = super::psp::open(&die)?;
-        super::psp::query(&mut psp, &ctx.clock);
+        let ftpm = super::psp::query(&mut psp, &ctx.clock);
         Ok(Die {
             ctx: die,
             nbio,
@@ -153,6 +155,7 @@ impl<V: Variant> Init for Am4<V> {
             smu,
             cores,
             psp,
+            ftpm,
         })
     }
 
@@ -283,7 +286,7 @@ impl<V: Variant> Init for Am4<V> {
 }
 
 impl<V: Variant> DieInit for Am4<V> {
-    type Smm = PspLink;
+    type Smm = PspService;
     const SMM_BASE_LOCK: bool = true;
 
     fn smi(_: &Ctx<'_, Self>, _: &Up) -> smi::Config {
@@ -297,19 +300,33 @@ impl<V: Variant> DieInit for Am4<V> {
         }
     }
 
-    fn smm(up: &Up) -> Result<PspLink, &'static str> {
-        PspLink::new(up.die.ctx.psp_bar)
+    fn smm(ctx: &Ctx<'_, Self>, up: &Up) -> Result<PspService, &'static str> {
+        Ok(PspService {
+            psp: PspLink::new(up.die.ctx.psp_bar)?,
+            nv: super::flash::psp_nv(V::NAME, &ctx.hw.fch, ctx.clock),
+        })
     }
 
     fn smm_installed(
         ctx: &Ctx<'_, Self>,
-        _: &mut Up,
+        up: &mut Up,
         _: &InstalledTseg,
-        psp: &PspLink,
+        smm: &PspService,
     ) -> Result<(), &'static str> {
         smi::route_psp(ctx.hw.fch.acpi());
-        psp.register(V::NAME, &ctx.clock, || {
+        smm.psp.register(V::NAME, &ctx.clock, || {
             smi::software_smi(ctx.hw.fch.io(), PSP_SMM_INFO)
-        })
+        })?;
+        // The TPM keeps its state through the handler.
+        if !ctx.board.discrete_tpm
+            && let Some(caps) = up.die.ftpm
+        {
+            if smm.nv.is_some() {
+                super::psp::start_ftpm(&up.die.ctx, caps)?;
+            } else {
+                fstart_log::warn!("tpm: the PSP has no flash, no fTPM");
+            }
+        }
+        Ok(())
     }
 }
