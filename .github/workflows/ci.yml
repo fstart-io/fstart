@@ -70,10 +70,8 @@ jobs:
             --out "$smoke/bundles" --revision "$(git rev-parse HEAD)"
           target/release/fbuild bundle --board qemu-armv7 --payload linux \
             --out "$smoke/input" --revision "$(git rev-parse HEAD)"
-          cargo build --locked --release --target wasm32-unknown-unknown -p fstart-image-web
-          wasm-bindgen --target nodejs --out-dir "$smoke/node" \
-            target/wasm32-unknown-unknown/release/fstart_image_web.wasm
-          bindings="$smoke/node/fstart_image_web.js"
+          target/release/fbuild web build --node --out "$smoke/web"
+          bindings="$smoke/web/node/fstart_image_web.js"
           fbuild=target/release/fbuild
           node ci/test-web.mjs "$smoke/bundles" "$bindings" "$fbuild"
           # Exercise the actual nightly payload on a stock 1 MiB flash.
@@ -98,10 +96,9 @@ jobs:
           trap 'rm -rf "$smoke"' EXIT
           target/release/fbuild bundle --board lenovo-x201 --payload uefi \
             --out "$smoke/bundles" --revision "$(git rev-parse HEAD)"
-          wasm-bindgen --target nodejs --out-dir "$smoke/node" \
-            target/wasm32-unknown-unknown/release/fstart_image_web.wasm
+          target/release/fbuild web build --node --out "$smoke/web"
           FSTART_REQUIRE_INTEL_CASE=1 node ci/test-web.mjs "$smoke/bundles" \
-            "$smoke/node/fstart_image_web.js" target/release/fbuild
+            "$smoke/web/node/fstart_image_web.js" target/release/fbuild
 
   # The cheap gate every expensive job waits for: formatting, the job matrix,
   # and the CI mode (full for master, standalone PRs, and stack tips; light for

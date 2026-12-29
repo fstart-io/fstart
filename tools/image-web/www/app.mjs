@@ -386,7 +386,8 @@ async function selectRelease(tag) {
   fill($("gallery"));
   let catalog;
   try {
-    catalog = await fetchCatalog(state.config.proxy, tag);
+    state.formatVersion ??= await call("version");
+    catalog = await fetchCatalog(state.config.proxy, tag, { formatVersion: state.formatVersion });
   } catch (error) {
     if (generation !== state.releaseGen) return;
     const archive = await archiveFor(error.format, tag);

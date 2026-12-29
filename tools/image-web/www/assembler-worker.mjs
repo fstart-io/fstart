@@ -2,12 +2,15 @@
 // the token the page gave it; requests name the token, so a late request or a
 // late open can never act on a bundle the page has moved away from. The page
 // closes bundles it no longer shows.
-import init, { ImageAssembler } from "./pkg/fstart_image_web.js";
+import init, { ImageAssembler, bundleFormatVersion } from "./pkg/fstart_image_web.js";
 
 const ready = init();
 const bundles = new Map();
 
 const operations = {
+  async version() {
+    return { result: bundleFormatVersion() };
+  },
   async open({ bundle, token }) {
     const assembler = new ImageAssembler(bundle);
     let manifest;

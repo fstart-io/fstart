@@ -16,6 +16,25 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum WebAction {
+    /// Build the static browser assembler site (and optional Node bindings) into `--out`.
+    Build {
+        /// Output directory for the static site (`pkg/`, `www/*`, `client.mjs`, `sdk.json`).
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Also generate Node (`--target nodejs`) bindings under `<out>/node`.
+        #[arg(long, default_value_t = false)]
+        node: bool,
+        /// Revision string recorded in `sdk.json` (defaults to `git rev-parse HEAD`).
+        #[arg(long)]
+        revision: Option<String>,
+        /// Build `fstart-image-web` in debug mode instead of release.
+        #[arg(long, default_value_t = false)]
+        debug: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// List every board fbuild can build, sorted by board id.
     Boards {
@@ -78,8 +97,12 @@ enum Command {
         #[command(flatten)]
         secure_boot: fbuild::payload::SecureBootArgs,
     },
-    /// Build the browser firmware assembler (WASM) and serve it locally.
+    /// Build the browser firmware assembler (WASM) and serve it locally, or
+    /// run `fbuild web build` to emit the static site and optional Node bindings.
+    #[command(args_conflicts_with_subcommands = true)]
     Web {
+        #[command(subcommand)]
+        action: Option<WebAction>,
         /// Port to listen on.
         #[arg(short, long, default_value_t = 8080)]
         port: u16,
@@ -527,6 +550,22 @@ fn main() {
             )
         }),
         Command::Web {
+            action:
+                Some(WebAction::Build {
+                    out,
+                    node,
+                    revision,
+                    debug,
+                }),
+            ..
+        } => fbuild::web::build(fbuild::web::WebBuildOptions {
+            out: &out,
+            node,
+            revision: revision.as_deref(),
+            debug,
+        }),
+        Command::Web {
+            action: None,
             port,
             dist,
             payload,
@@ -775,5 +814,41 @@ mod tests {
             ]);
             assert!(Cli::try_parse_from(&argv).is_ok(), "{argv:?}");
         }
+    }
+
+    #[test]
+    fn web_build_and_serve_cli_parse() {
+        let parsed = Cli::try_parse_from([
+            "fbuild",
+            "web",
+            "build",
+            "--node",
+            "--revision",
+            "abc123",
+            "--out",
+            "target/image-web",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Web {
+                action: Some(WebAction::Build { node: true, .. }),
+                ..
+            }
+        ));
+        let serve = Cli::try_parse_from(["fbuild", "web", "--port", "9000", "qemu-q35"]).unwrap();
+        assert!(matches!(
+            serve.command,
+            Command::Web {
+                action: None,
+                port: 9000,
+                ..
+            }
+        ));
+        // Serve flags must not be silently ignored on `fbuild web build`.
+        assert!(
+            Cli::try_parse_from(["fbuild", "web", "--port", "9000", "build", "--out", "dir"])
+                .is_err()
+        );
     }
 }

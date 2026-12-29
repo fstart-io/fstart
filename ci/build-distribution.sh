@@ -24,14 +24,7 @@ else
   # payloads its platform's plan takes.
   target/release/fbuild bundle --out "$out" --revision "$revision" "${seabios[@]}"
 fi
-cargo build --locked --release --target wasm32-unknown-unknown -p fstart-image-web
-wasm-bindgen --target web --out-dir target/image-web/pkg target/wasm32-unknown-unknown/release/fstart_image_web.wasm
-wasm-bindgen --target nodejs --out-dir target/image-web/node target/wasm32-unknown-unknown/release/fstart_image_web.wasm
-# The web UI is static: its modules, the client helper and the bindings.
-cp tools/image-web/www/* tools/image-web/client.mjs target/image-web/
-bundle_version=$(<crates/image-build/bundle-version)
-printf '{"format_version":1,"bundle_format_version":%s,"revision":"%s","bindings":"pkg/fstart_image_web.js","client":"client.mjs"}\n' "$bundle_version" "$revision" > target/image-web/sdk.json
-touch target/image-web/.nojekyll
+target/release/fbuild web build --node --revision "$revision" --out target/image-web
 node --test tools/image-web/proxy/worker.test.mjs tools/image-web/client.test.mjs
 cargo test --locked -p fstart-release
 node ci/test-web.mjs "$out" target/image-web/node/fstart_image_web.js target/release/fbuild
