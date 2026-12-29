@@ -146,11 +146,31 @@ impl IdentityTables {
     /// stack, table and data address identity mapped. The frames must stay
     /// reserved until the payload replaces CR3 (including S3).
     pub unsafe fn install(self) -> u64 {
-        // APs walk the tables with caching disabled at first: publish them.
-        // SAFETY: the used part of the run.
-        unsafe { crate::x86::writeback_cache_range(self.base as *const u8, self.used * 4096) };
+        self.publish();
         load_cr3(self.base);
         self.base
+    }
+
+    /// Load the map on every CPU of `mp`, the BSP last, and halt if an AP does
+    /// not answer.
+    ///
+    /// # Safety
+    ///
+    /// Called on the BSP. Every live instruction, stack, table and data address
+    /// of each CPU must be identity mapped, here and in the tables it uses now.
+    /// The frames must stay reserved as for [`Self::install`].
+    #[cfg(any(feature = "alloc", test))]
+    pub unsafe fn install_on(self, mp: &crate::x86::mp::MpHandle) -> u64 {
+        self.publish();
+        mp.scope(|scope| scope.on_aps_or_halt(&|_| load_cr3(self.base), 1_000_000));
+        load_cr3(self.base);
+        self.base
+    }
+
+    /// Write the frames back: an AP walks them with caching off at first.
+    fn publish(&self) {
+        // SAFETY: the used part of the run.
+        unsafe { crate::x86::writeback_cache_range(self.base as *const u8, self.used * 4096) };
     }
 
     /// Preserve an active above-4 GiB XIP alias entry (`pdpt[idx]`) from

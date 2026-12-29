@@ -1200,15 +1200,15 @@ impl<'scope, 'env> Scope<'scope, 'env> {
         self.dispatch_all(trampoline_void::<F>, f as *const F as usize);
     }
 
-    /// Run on all APs what must end within `timeout_us`. One that hangs may
+    /// Run on all APs what must end within `timeout_us`, or halt. One that hangs may
     /// still use what `f` borrows, so there is no way back.
-    fn on_aps_or_halt<F>(&self, f: &F, timeout_us: u64)
+    pub(crate) fn on_aps_or_halt<F>(&self, f: &F, timeout_us: u64)
     where
         F: Fn(u32) + Sync,
     {
         self.start_all(trampoline_indexed::<F>, f as *const F as usize);
         if !wait_for_aps_idle(usize::from(self.handle.num_aps), timeout_us) {
-            fstart_log::error!("mp: an AP did not finish its setup");
+            fstart_log::error!("mp: an AP does not answer");
             crate::x86::boot::halt();
         }
     }
