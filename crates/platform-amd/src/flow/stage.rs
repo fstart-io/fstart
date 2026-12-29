@@ -541,7 +541,7 @@ impl<S: Soc> Stage<S, Published<S>> {
             fail::<S>("page tables");
         }
         fstart_timestamp::add(fstart_timestamp::id::PARK_APS);
-        if !fstart_arch::x86::mp::park_aps_for_payload() {
+        if silicon.cpus.mp.park().is_err() {
             fail::<S>("parking the APs");
         }
         fstart_timestamp::add(fstart_timestamp::id::BOOT_DONE);

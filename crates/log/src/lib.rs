@@ -103,7 +103,7 @@ use portable_atomic::{AtomicBool, Ordering};
 
 /// Guards the console across CPUs.
 ///
-/// Application processors log as well (CPU drivers, MP flight-plan steps) and
+/// Application processors log as well (CPU drivers, scoped MP work) and
 /// the console backend has a single transmit path, so two CPUs writing at once
 /// interleave their bytes and can wedge the output. One message is written
 /// while this is held; coreboot guards its console the same way.

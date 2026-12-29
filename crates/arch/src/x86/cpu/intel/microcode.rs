@@ -265,7 +265,7 @@ pub fn verify_current_cpu_logged(blob: &[u8]) {
     }
 }
 
-/// Apply a microcode blob and log the result.  Intended for MP flight-plan use.
+/// Apply a microcode blob and log the result. For a CPU driver's `update_microcode`.
 ///
 /// # Safety
 ///

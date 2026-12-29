@@ -3,7 +3,7 @@
 use crate::{IntelPlatform, IntelSouthbridgeDriver};
 use fstart_arch::x86::{
     cpu::intel::smm::{IntelSmm, IntelSmmError, SmiControl, SmmCpu, SmramControl},
-    mp::{CpuDriver, MpConfig, MpError, MpHandle, mp_init, mp_init_with_setup},
+    mp::{CpuDriver, MpConfig, MpError, MpHandle, launch},
 };
 use fstart_core::services::ServiceError;
 use fstart_driver_intel::southbridge::PicRoute;
@@ -77,13 +77,15 @@ impl Start<'_> {
             fstart_log::error!("{} MP init failed: {}", P::NAME, e.name());
             ServiceError::HardwareError
         };
+        let launched = launch(&config, lint0).map_err(failed)?;
         let mp = match self.relocation {
-            Relocation::BeforeSetup => mp_init_with_setup(&config, lint0, |mp| {
-                relocate(mp).map_err(|_: ServiceError| MpError::PlatformSetupFailed)
-            })
-            .map_err(failed)?,
+            Relocation::BeforeSetup => launched
+                .set_up_after(&drivers, |mp| {
+                    relocate(mp).map_err(|_| MpError::PlatformSetupFailed)
+                })
+                .map_err(failed)?,
             Relocation::AfterSetup => {
-                let mp = mp_init(&config, lint0).map_err(failed)?;
+                let mp = launched.set_up(&drivers).map_err(failed)?;
                 relocate(&mp)?;
                 mp
             }
