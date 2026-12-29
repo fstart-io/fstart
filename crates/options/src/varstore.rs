@@ -5,6 +5,8 @@ use crabefi_efi_types::varstore;
 use crate::{Source, SourceError};
 
 const MAX_KEY: usize = 63;
+/// Erase block of the flash.
+const BLOCK: usize = 0x1000;
 
 pub struct VarstoreOptions<'a> {
     region: &'a [u8],
@@ -20,10 +22,21 @@ enum Store {
 
 impl<'a> VarstoreOptions<'a> {
     pub fn new(region: &'a [u8]) -> Self {
+        // After a power loss while CrabEFI compacted the store, only its spare
+        // copy may be there: from a block in the upper half to the region's end.
+        // CrabEFI restores the store from it, but only later in the boot.
+        let half = region.len() / 2 / BLOCK * BLOCK;
+        let copies = core::iter::once(0).chain((half..region.len()).step_by(BLOCK));
+        let valid = copies
+            .filter_map(|start| region.get(start..))
+            .find(|copy| varstore::validate(copy, copy.len() as u32).is_some());
+        if let Some(region) = valid {
+            let state = Store::Valid;
+            return Self { region, state };
+        }
         let header = varstore::FV_HEADER_LENGTH + varstore::VS_HEADER_LENGTH;
         let state = match region.get(..header) {
             Some(bytes) if bytes.iter().all(|&b| b == 0xff) => Store::Erased,
-            Some(bytes) if varstore::validate(bytes, region.len() as u32).is_some() => Store::Valid,
             _ => Store::Corrupt,
         };
         Self { region, state }
@@ -180,7 +193,6 @@ pub fn store(size: usize, variables: &[Variable]) -> Option<alloc::vec::Vec<u8>>
     use zerocopy::little_endian::{U16, U32, U64};
     use zerocopy::{FromBytes, IntoBytes};
 
-    const BLOCK: usize = 0x1000;
     if size == 0 || !size.is_multiple_of(BLOCK) || u32::try_from(size).is_err() {
         return None;
     }
@@ -293,6 +305,17 @@ mod tests {
         assert_eq!(store.read("other"), Ok(None));
         assert!(super::store(0x4_0001, &[]).is_none());
         assert!(super::store(0x1000, &[Variable::option("é", 1)]).is_none());
+    }
+
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_store_that_lost_power_while_it_was_compacted_reads_back() {
+        let spare = store(0x1_f000, &[Variable::option("debug_level", 7)]).unwrap();
+        for primary in [0xff, 0] {
+            let bytes = [&alloc::vec![primary; 0x2_1000][..], &spare].concat();
+            let store = VarstoreOptions::new(&bytes);
+            assert_eq!(store.read("debug_level"), Ok(Some(7)));
+        }
     }
 
     #[test]

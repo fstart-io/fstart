@@ -187,7 +187,7 @@ dependencies = [
 [[package]]
 name = "crabefi-efi-types"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "zerocopy",
 ]
@@ -195,7 +195,7 @@ dependencies = [
 [[package]]
 name = "crabefi-hw"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "embedded-hal",
  "tock-registers 0.10.1",
@@ -204,7 +204,7 @@ dependencies = [
 [[package]]
 name = "crabefi-pkcs7"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "sha2",
 ]
@@ -521,13 +521,13 @@ dependencies = [
 name = "fstart-driver-amd"
 version = "0.1.0"
 dependencies = [
+ "crabefi-hw",
  "embedded-hal",
  "fstart-acpi",
  "fstart-amdfw-format",
  "fstart-arch",
  "fstart-core",
  "fstart-driver-hda",
- "fstart-driver-i2c",
  "fstart-driver-spd",
  "fstart-driver-tpm",
  "fstart-log",
@@ -550,13 +550,6 @@ dependencies = [
  "fstart-log",
  "tock-registers 0.11.0",
  "ufmt",
-]
-
-[[package]]
-name = "fstart-driver-i2c"
-version = "0.1.0"
-dependencies = [
- "crabefi-hw",
 ]
 
 [[package]]
