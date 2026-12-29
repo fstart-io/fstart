@@ -13,6 +13,17 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 pub use crate::ich9::IntelIch9Config as IntelIch10Config;
 
+/// The defaults for a desktop: no deep C-states, no root ports, and IRQ 11
+/// for every PIRQ. No legacy device uses it.
+#[must_use]
+pub const fn config() -> IntelIch10Config {
+    let mut config = IntelIch10Config::new();
+    config.c4_on_c3 = false;
+    config.pcie_ports = [false; 6];
+    config.pirq_routing = [11; 8];
+    config
+}
+
 pub struct Ich10;
 
 pub type IntelIch10 = IntelIch<Ich10>;
@@ -80,11 +91,12 @@ impl Generation for Ich10 {
         regs.dmc.modify(DMC::MOBILE_POWER_SAVINGS::SET);
     }
 
-    // The northbridge brings up the virtual channels of the link on both sides.
+    // `setup_link` did this chip's part.
     fn setup_dmi(_: &IntelIch10) {}
 
-    fn finish_dmi(_: &IntelIch10) -> Result<(), ServiceError> {
-        Ok(())
+    fn finish_dmi(ich: &IntelIch10) -> Result<(), ServiceError> {
+        // SAFETY: pre_console_init enabled the root complex window.
+        unsafe { ich::accept_dmi_channels(ich.config.rcba as usize) }
     }
 
     fn sata_clock(ich: &IntelIch10) -> u32 {

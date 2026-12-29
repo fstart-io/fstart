@@ -12,13 +12,21 @@ use fstart_acpi::processor::{
 use fstart_arch::x86::cpu::intel::speedstep::model_id;
 use fstart_arch::x86::cpu::intel::speedstep::{current_pstates, fsb_x3};
 
-pub fn cpu_devices_aml(logical_cpus: usize, cstates: &Core2Cstates) -> Vec<u8> {
-    let coordination = if model_id() == 0x1067 {
+fn coordination() -> Coordination {
+    if model_id() == 0x1067 {
         Coordination::HwAll
     } else {
         Coordination::SwAny
-    };
-    build_cpu_devices_aml(logical_cpus, Some(cstates), coordination)
+    }
+}
+
+pub fn cpu_devices_aml(logical_cpus: usize, cstates: &Core2Cstates) -> Vec<u8> {
+    build_cpu_devices_aml(logical_cpus, Some(cstates), coordination())
+}
+
+/// Without C-states, whose use on desktops depends on the board's wiring.
+pub(crate) fn desktop_cpu_devices_aml(logical_cpus: usize) -> Vec<u8> {
+    build_cpu_devices_aml(logical_cpus, None, coordination())
 }
 
 pub(crate) fn pineview_cpu_devices_aml(logical_cpus: usize) -> Vec<u8> {

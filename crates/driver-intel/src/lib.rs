@@ -47,6 +47,7 @@ pub mod skylake_sp;
 pub mod southbridge;
 pub mod sunrise_point;
 pub mod txt;
+pub mod x4x;
 #[cfg(target_arch = "x86_64")]
 pub mod xeon_sp;
 
