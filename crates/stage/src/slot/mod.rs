@@ -13,6 +13,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::root::{SliceBootMedia, read_boot_root_with_digest};
 
+#[cfg(all(feature = "ffs-signature", target_arch = "x86_64", target_os = "none"))]
+pub mod prolog;
 #[cfg(feature = "ffs-signature")]
 pub mod ro;
 

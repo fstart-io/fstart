@@ -75,6 +75,10 @@ fstart-driver-tpm = { workspace = true, optional = true }
 
 # CrabEFI adapter lives in fstart-boot behind the crabefi feature.
 
+# `slot::prolog` maps a slot's stage.
+[target.'cfg(all(target_arch = "x86_64", target_os = "none"))'.dependencies]
+fstart-arch = { workspace = true, features = ["x86-identity-paging"] }
+
 [dev-dependencies]
 # Locator and slot tests construct authenticated fixtures on the host.
 fstart-ffs = { workspace = true, features = ["std"] }
