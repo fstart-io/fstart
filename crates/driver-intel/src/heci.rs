@@ -68,6 +68,11 @@ impl Budgets {
         io: 50_000,
         fragments: 1024,
     };
+    pub const LEGACY_1S: Self = Self {
+        ready: 10_000,
+        io: 10_000,
+        fragments: 1024,
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +102,12 @@ pub type MmioTransport = Transport<
     MmioRegister<u32, Fifo::Register>,
 >;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadyPolicy {
+    Strict,
+    Poll,
+}
+
 /// Endpoints are standard Tock registers, including side-effecting FIFO ports.
 /// The owner must serialize the complete transaction (including platform gate).
 pub struct Transport<H, M, W, R> {
@@ -105,6 +116,7 @@ pub struct Transport<H, M, W, R> {
     tx: W,
     rx: R,
     budgets: Budgets,
+    ready_policy: ReadyPolicy,
     poisoned: bool,
 }
 impl MmioTransport {
@@ -123,6 +135,23 @@ impl MmioTransport {
             budgets,
         ))
     }
+    /// # Safety
+    /// Own the enabled, mapped, stable 16-byte legacy MEI BAR0 exclusively
+    /// until this transport is dropped. `base` is the validated PCI BAR.
+    pub unsafe fn at_16(base: usize, budgets: Budgets) -> Result<Self, Error> {
+        if base == 0 || base & 0xf != 0 || base.checked_add(0xf).is_none() {
+            return Err(Error::InvalidInput);
+        }
+        let mut transport = Self::new(
+            unsafe { MmioRegister::new(base + 4) },
+            unsafe { MmioRegister::new(base + 12) },
+            unsafe { MmioRegister::new(base) },
+            unsafe { MmioRegister::new(base + 8) },
+            budgets,
+        );
+        transport.ready_policy = ReadyPolicy::Poll;
+        Ok(transport)
+    }
 }
 impl<H, M, W, R> Transport<H, M, W, R>
 where
@@ -138,6 +167,7 @@ where
             tx,
             rx,
             budgets,
+            ready_policy: ReadyPolicy::Strict,
             poisoned: false,
         }
     }
@@ -180,6 +210,89 @@ where
             }
         }
         Err(Error::Timeout)
+    }
+    pub fn set_host_ready(&mut self) {
+        self.host_update(
+            Csr::RESET::SET.value,
+            Csr::IG::SET.value | Csr::READY::SET.value,
+            false,
+        );
+    }
+    pub fn initialize_host_first(&mut self, delay: &mut impl DelayNs) -> Result<(), Error> {
+        if self.poisoned {
+            return Err(Error::NeedsReset);
+        }
+        self.set_host_ready();
+        self.wait(self.budgets.ready, delay, || {
+            Ok(self.me.get() & Csr::READY::SET.value != 0)
+        })?;
+        self.check_ready()
+    }
+    pub fn reset_legacy(&mut self, delay: &mut impl DelayNs) -> Result<(), Error> {
+        self.poisoned = true;
+        self.host_update(0, Csr::RESET::SET.value | Csr::IG::SET.value, false);
+        self.wait(self.budgets.ready, delay, || {
+            Ok(self.me.get() & Csr::READY::SET.value != 0)
+        })?;
+        self.host_update(
+            Csr::RESET::SET.value,
+            Csr::IG::SET.value | Csr::READY::SET.value,
+            true,
+        );
+        self.me_ready()?;
+        let (host, me) = self.geometry()?;
+        if host.filled != 0 || me.filled != 0 {
+            return Err(Error::Stale);
+        }
+        self.poisoned = false;
+        Ok(())
+    }
+    pub fn ensure_legacy_ready(&mut self, delay: &mut impl DelayNs) -> Result<(), Error> {
+        let stale = self
+            .geometry()
+            .map(|(_, me)| me.filled != 0)
+            .unwrap_or(true);
+        if stale || self.ready().is_err() {
+            self.reset_legacy(delay)?;
+        }
+        Ok(())
+    }
+    pub fn force_reset_host(&mut self) {
+        self.poisoned = true;
+        self.host_update(0, Csr::RESET::SET.value | Csr::IG::SET.value, false);
+    }
+    pub fn read_raw_fifo<T, E>(
+        &mut self,
+        f: impl FnOnce(u8, &mut dyn FnMut() -> Option<u32>) -> Result<T, E>,
+    ) -> Result<Result<T, E>, Error> {
+        let (_, me) = self.geometry()?;
+        let mut remaining = me.filled;
+        let mut read = || {
+            if remaining == 0 {
+                return None;
+            }
+            remaining -= 1;
+            Some(self.rx.get())
+        };
+        let outcome = f(me.filled, &mut read);
+        if outcome.is_err() {
+            self.poisoned = true;
+        }
+        Ok(outcome)
+    }
+    pub fn signal_host_ig(&mut self) {
+        self.host_update(0, Csr::IG::SET.value, false);
+    }
+    pub fn signal_host_ig_clear_reset(&mut self) {
+        self.host_update(Csr::RESET::SET.value, Csr::IG::SET.value, false);
+    }
+    pub fn wait_host_ig_cleared(&self, delay: &mut impl DelayNs) -> Result<(), Error> {
+        self.wait(self.budgets.io, delay, || {
+            Ok(self.host.get() & Csr::IG::SET.value == 0)
+        })
+    }
+    pub fn host_ring_empty(&self) -> Result<bool, Error> {
+        Ok(self.geometry()?.0.filled == 0)
     }
     /// Native initial bring-up is not an arbitrary reset of a ready interface.
     /// Platform must validate ownership/firmware policy before this call.
@@ -259,6 +372,26 @@ where
         }
         Ok(())
     }
+    fn check_ready_for_io(&self, delay: &mut impl DelayNs) -> Result<(), Error> {
+        match self.ready_policy {
+            ReadyPolicy::Strict => self.check_ready(),
+            ReadyPolicy::Poll => self.wait(self.budgets.io, delay, || match self.check_ready() {
+                Ok(()) => Ok(true),
+                Err(Error::NotReady) => Ok(false),
+                Err(e) => Err(e),
+            }),
+        }
+    }
+    fn wait_me_ready_for_io(&self, delay: &mut impl DelayNs) -> Result<(), Error> {
+        match self.ready_policy {
+            ReadyPolicy::Strict => self.me_ready(),
+            ReadyPolicy::Poll => self.wait(self.budgets.io, delay, || match self.me_ready() {
+                Ok(()) => Ok(true),
+                Err(Error::NotReady) => Ok(false),
+                Err(e) => Err(e),
+            }),
+        }
+    }
     fn wait_slots(
         &self,
         slots: usize,
@@ -266,7 +399,13 @@ where
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         self.wait(self.budgets.io, delay, || {
-            self.check_ready()?;
+            match self.check_ready() {
+                Ok(()) => {}
+                Err(Error::NotReady) if self.ready_policy == ReadyPolicy::Poll => {
+                    return Ok(false);
+                }
+                Err(e) => return Err(e),
+            }
             let ring = Ring::decode(if receive {
                 self.me.get()
             } else {
@@ -291,50 +430,68 @@ where
         client: u8,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
-        if bytes.is_empty() {
+        self.send_parts(&[bytes], host, client, delay)
+    }
+    pub fn send_parts(
+        &mut self,
+        parts: &[&[u8]],
+        host: u8,
+        client: u8,
+        delay: &mut impl DelayNs,
+    ) -> Result<(), Error> {
+        if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
             return Err(Error::InvalidInput);
         }
-        self.check_ready()?;
+        self.check_ready_for_io(delay)?;
         let ring = Ring::decode(self.host.get())?;
         if ring.depth < 2 {
             return Err(Error::Geometry);
         }
         let max = (usize::from(ring.depth) * 4).min(511) - 4;
-        if bytes.len().div_ceil(max) > usize::from(self.budgets.fragments) {
+        let total_fragments: usize = parts
+            .iter()
+            .try_fold(0usize, |acc, part| {
+                acc.checked_add(part.len().div_ceil(max))
+            })
+            .ok_or(Error::InvalidInput)?;
+        if total_fragments > usize::from(self.budgets.fragments) {
             return Err(Error::InvalidInput);
         }
-        let result = self.send_inner(bytes, host, client, max, delay);
+        let result = self.send_parts_inner(parts, host, client, max, delay);
         if result.is_err() {
             self.poisoned = true;
         }
         result
     }
-    fn send_inner(
+    fn send_parts_inner(
         &self,
-        bytes: &[u8],
+        parts: &[&[u8]],
         host: u8,
         client: u8,
         max: usize,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         self.host_update(0, 0, true);
-        let mut offset = 0;
-        for fragment in bytes.chunks(max) {
-            self.wait_slots(1 + fragment.len().div_ceil(4), false, delay)?;
-            let complete = offset + fragment.len() == bytes.len();
-            let header = Header::CLIENT.val(u32::from(client))
-                + Header::HOST.val(u32::from(host))
-                + Header::LENGTH.val(fragment.len() as u32)
-                + Header::COMPLETE.val(complete as u32);
-            self.tx.set(header.value);
-            for chunk in fragment.chunks(4) {
-                let mut word = [0u8; 4];
-                word[..chunk.len()].copy_from_slice(chunk);
-                self.tx.set(u32::from_le_bytes(word));
+        for (part_index, bytes) in parts.iter().enumerate() {
+            let last_part = part_index + 1 == parts.len();
+            let mut offset = 0;
+            for fragment in bytes.chunks(max) {
+                self.wait_slots(1 + fragment.len().div_ceil(4), false, delay)?;
+                let complete = last_part && offset + fragment.len() == bytes.len();
+                let header = Header::CLIENT.val(u32::from(client))
+                    + Header::HOST.val(u32::from(host))
+                    + Header::LENGTH.val(fragment.len() as u32)
+                    + Header::COMPLETE.val(complete as u32);
+                self.tx.set(header.value);
+                for chunk in fragment.chunks(4) {
+                    let mut word = [0u8; 4];
+                    word[..chunk.len()].copy_from_slice(chunk);
+                    self.tx.set(u32::from_le_bytes(word));
+                }
+                self.host_update(0, Csr::IG::SET.value, false);
+                self.wait_me_ready_for_io(delay)?;
+                offset += fragment.len();
             }
-            self.host_update(0, Csr::IG::SET.value, false);
-            self.me_ready()?;
-            offset += fragment.len();
         }
         Ok(())
     }
@@ -353,7 +510,7 @@ where
         // A split-API request may already have been delivered. Readiness and
         // geometry failures therefore require reset just like FIFO failures.
         let result = self
-            .check_ready()
+            .check_ready_for_io(delay)
             .and_then(|()| self.receive_inner(buffer, host, client, delay));
         if result.is_err() {
             self.poisoned = true;
@@ -404,8 +561,11 @@ where
                 buffer[total + index * 4..total + index * 4 + count]
                     .copy_from_slice(&word[..count]);
             }
-            self.me_ready()?;
-            self.host_update(0, Csr::IG::SET.value, false);
+            self.wait_me_ready_for_io(delay)?;
+            self.host_update(0, Csr::IG::SET.value, true);
+            if self.ready_policy == ReadyPolicy::Poll {
+                self.wait_me_ready_for_io(delay)?;
+            }
             total = needed;
             if complete {
                 return Ok(total);
@@ -428,7 +588,7 @@ where
         if response.is_empty() || request.is_empty() {
             return Err(Error::InvalidInput);
         }
-        self.check_ready()?;
+        self.check_ready_for_io(delay)?;
         if Ring::decode(self.me.get())?.filled != 0 {
             return Err(Error::Stale);
         }

@@ -2,6 +2,8 @@
 //! Native me.c MBP/FW-capabilities and common CSE End-of-Post protocol.
 //! The actual cold-stage owner sequences these after DID and owns the scratch.
 use super::*;
+use crate::me::mbp::{MbpHeader, MbpItemHeader};
+use crate::me::mkhi::{self, EopReply};
 
 pub const MBP_BUFFER_BYTES: usize = 8 + 0x1000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,22 +24,6 @@ impl Drop for PayloadBuffer<'_> {
         zeroize::Zeroize::zeroize(self.0);
     }
 }
-#[repr(C)]
-#[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
-struct MbpHeader {
-    dwords: u8,
-    entries: u8,
-    reserved: [u8; 2],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
-struct MbpItemHeader {
-    app_id: u8,
-    item_id: u8,
-    length_dwords: u8,
-    reserved: u8,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
@@ -47,15 +33,20 @@ struct FwCapsPayload {
     capabilities: U32,
 }
 
-impl EndOfPostAction {
-    fn parse(response: &[u8]) -> Result<Self, Error> {
-        let data = parse_response(Command::EndOfPost, response)?;
-        match u32::from_le_bytes(data) {
-            0 => Ok(Self::Continue),
-            1 => Ok(Self::GlobalReset),
-            action => Err(Error::InvalidEopAction(action)),
-        }
-    }
+fn parse_eop(response: &[u8]) -> Result<EndOfPostAction, Error> {
+    EopReply::parse_response(response)
+        .map(|reply| match reply {
+            EopReply::Continue => EndOfPostAction::Continue,
+            EopReply::Action1 => EndOfPostAction::GlobalReset,
+        })
+        .map_err(|e| match e {
+            mkhi::Error::ResponseSize { expected, actual } => {
+                Error::ResponseSize { expected, actual }
+            }
+            mkhi::Error::FirmwareResult(r) => Error::FirmwareResult(r),
+            mkhi::Error::InvalidEopAction(a) => Error::InvalidEopAction(a),
+            _ => Error::ResponseHeader,
+        })
 }
 fn bios_payload(bytes: &[u8]) -> Result<BiosPayload, Error> {
     let rest = response_header(Command::BiosPayload, bytes)?;
@@ -124,9 +115,13 @@ where
         let parsed = {
             let response = PayloadBuffer(&mut scratch[..MBP_BUFFER_BYTES]);
             response.0.fill(0);
-            let count = self
-                .transport
-                .send_receive(request.as_bytes(), response.0, 0, 7, delay)?;
+            let count = self.transport.send_receive(
+                request.as_bytes(),
+                response.0,
+                0,
+                CLIENT_MKHI,
+                delay,
+            )?;
             bios_payload(response.0.get(..count).ok_or(Error::InvalidBiosPayload)?)
         }; // volatile erase before the ME buffer is released by HECI reset
         self.reset_interface(delay)?;
@@ -139,15 +134,19 @@ where
     fn firmware_capabilities(&mut self, delay: &mut impl DelayNs) -> Result<u32, Error> {
         let status = self.validate_binding()?;
         let hfs = LocalRegisterCopy::<u32, Hfs1::Register>::new(status.hfs1);
-        if hfs.read(Hfs1::MODE) != 0 || !status.allows(Command::FirmwareCapabilities) {
+        if hfs.read(Hfs1::OPERATION_MODE) != 0 || !status.allows(Command::FirmwareCapabilities) {
             return Err(Error::Unsupported);
         }
         let request = Command::FirmwareCapabilities.request(0); // FW_CAPS_RULE_ID=0
         let mut response =
             [0u8; core::mem::size_of::<MkhiHeader>() + core::mem::size_of::<FwCapsPayload>()];
-        let count = self
-            .transport
-            .send_receive(request.as_bytes(), &mut response, 0, 7, delay)?;
+        let count = self.transport.send_receive(
+            request.as_bytes(),
+            &mut response,
+            0,
+            CLIENT_MKHI,
+            delay,
+        )?;
         if count != response.len() {
             return Err(Error::ResponseSize {
                 expected: response.len(),
@@ -168,16 +167,21 @@ where
     pub fn end_of_post(&mut self, delay: &mut impl DelayNs) -> Result<EndOfPostAction, Error> {
         let status = self.validate_binding()?;
         if !status.allows(Command::EndOfPost)
-            || LocalRegisterCopy::<u32, Hfs1::Register>::new(status.hfs1).read(Hfs1::MODE) == 3
+            || LocalRegisterCopy::<u32, Hfs1::Register>::new(status.hfs1).read(Hfs1::OPERATION_MODE)
+                == 3
         {
             return Err(Error::Unsupported);
         }
         let request = Command::EndOfPost.header();
         let mut response = [0u8; 8];
-        let count = self
-            .transport
-            .send_receive(request.as_bytes(), &mut response, 0, 7, delay)?;
-        EndOfPostAction::parse(response.get(..count).ok_or(Error::ResponseHeader)?)
+        let count = self.transport.send_receive(
+            request.as_bytes(),
+            &mut response,
+            0,
+            CLIENT_MKHI,
+            delay,
+        )?;
+        parse_eop(response.get(..count).ok_or(Error::ResponseHeader)?)
     }
 }
 #[cfg(test)]

@@ -1,48 +1,34 @@
 use super::{dev, did, pmc};
+use crate::me::boot::DidAction;
+use crate::me::status::{HFS, PCI_ME_GMES, PCI_ME_HFS, PCI_ME_UMA};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::ReadWriteable;
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 
 register_bitfields![u32,
-    /// TXE config `FW_STS0`/HFS0 (0x40, 32 bits): firmware status.
+    /// `FW_STS0` (PCI 0x40, 32 bits).
     FW_STS0 [
-        /// What the firmware asks BIOS to do after DRAM Init Done.
-        BIOS_ACTION OFFSET(25) NUMBITS(3) [
-            NoDid = 0,
-            Reset = 1,
-            PowerCycle = 2,
-            S3 = 3,
-            S4 = 4,
-            S5 = 5,
-            GlobalReset = 6,
-            Continue = 7
-        ],
         DID_ACK OFFSET(28) NUMBITS(1) []
     ],
-    /// TXE config `MEM_REQ` (0x44, 32 bits): the UMA request.
+    /// `MEM_REQ` (PCI 0x44, 32 bits).
     MEM_REQ [
         SIZE_KB OFFSET(0) NUMBITS(16) [],
         INVALID OFFSET(30) NUMBITS(1) [],
         VALID OFFSET(31) NUMBITS(1) []
     ],
-    /// TXE config `DID_MSG` (0x60, 32 bits): DRAM Init Done message.
+    /// `DID_MSG` (PCI 0x60, 32 bits).
     DID_MSG [
         DID OFFSET(28) NUMBITS(1) []
     ],
-    /// TXE config `SATT1_CTRL` (0xc0, 32 bits): sideband address
-    /// translation entry control.
+    /// `SATT1_CTRL` (PCI 0xc0, 32 bits).
     SATT_CTRL [
         ENTRY_VLD OFFSET(0) NUMBITS(1) [],
         BASE_MSB OFFSET(8) NUMBITS(4) []
     ]
 ];
 
-const FW_STS0_REG: u16 = 0x40;
-const MEM_REQ_REG: u16 = 0x44;
-const FW_STS1_REG: u16 = 0x48;
 const DID_MSG_REG: u16 = 0x60;
-/// Written before polling the UMA request, as the vendor firmware does.
 const UMA_HANDSHAKE_REG: u16 = 0x80;
 const SATT1_CTRL: u16 = 0xc0;
 const SATT1_BRG_BA_LSB: u16 = 0xc4;
@@ -53,7 +39,6 @@ fn txe() -> EcamDevice {
     EcamDevice::new(0, dev::TXE, 0)
 }
 
-/// The UMA size the TXE ROM requests in MiB, or 0 without a TXE.
 pub fn uma_size_mb(enabled: bool) -> u32 {
     // Hiding the TXE after a DRAM Init Done locks it up: skip the
     // handshake entirely when the board disables it.
@@ -68,13 +53,13 @@ pub fn uma_size_mb(enabled: bool) -> u32 {
     }
     fstart_log::debug!(
         "baytrail: TXE FWSTS0 {:#010x} FWSTS1 {:#010x}",
-        txe().read32(FW_STS0_REG),
-        txe().read32(FW_STS1_REG)
+        txe().read32(PCI_ME_HFS),
+        txe().read32(PCI_ME_GMES)
     );
     txe().write32(UMA_HANDSHAKE_REG, 0x4803_a001);
     let mut request = LocalRegisterCopy::<u32, MEM_REQ::Register>::new(0);
     for _ in 0..POLL_US / 10 {
-        request.set(txe().read32(MEM_REQ_REG));
+        request.set(txe().read32(PCI_ME_UMA));
         if request.is_set(MEM_REQ::VALID) || request.is_set(MEM_REQ::INVALID) {
             break;
         }
@@ -125,7 +110,7 @@ pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
 
     let mut status = LocalRegisterCopy::<u32, FW_STS0::Register>::new(0);
     for _ in 0..POLL_US / 1000 {
-        status.set(txe.read32(FW_STS0_REG));
+        status.set(txe.read32(PCI_ME_HFS));
         if status.is_set(FW_STS0::DID_ACK) {
             break;
         }
@@ -135,27 +120,11 @@ pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
         fstart_log::error!("baytrail: TXE DID ACK timeout ({:#010x})", status.get());
         return Ok(());
     }
-    let action = status.read_as_enum(FW_STS0::BIOS_ACTION);
+    let raw = status.get();
     fstart_log::info!(
         "baytrail: TXE DID ACK, BIOS action {}",
-        status.read(FW_STS0::BIOS_ACTION)
+        HFS::ACK_DATA.read(raw)
     );
-    match action {
-        Some(FW_STS0::BIOS_ACTION::Value::Reset) => {
-            fstart_log::info!("baytrail: TXE requests a warm reset");
-            set_global_reset(false);
-            fstart_arch::x86::boot::system_reset(true)
-        }
-        Some(FW_STS0::BIOS_ACTION::Value::PowerCycle) => {
-            fstart_log::info!("baytrail: TXE requests a power cycle");
-            set_global_reset(false);
-            fstart_arch::x86::boot::full_reset()
-        }
-        Some(FW_STS0::BIOS_ACTION::Value::GlobalReset) => {
-            fstart_log::info!("baytrail: TXE requests a global reset");
-            set_global_reset(true);
-            fstart_arch::x86::boot::full_reset()
-        }
-        _ => Ok(()),
-    }
+    DidAction::from_hfs(raw).execute(set_global_reset);
+    Ok(())
 }

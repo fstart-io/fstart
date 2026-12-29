@@ -595,22 +595,26 @@ impl IntelBd82x6x {
             MeBiosPath::Normal => {
                 // Do not send a state-changing request on an invalid extend
                 // register or an incomplete ME 8 MBP stream.
+                let mut delay = fstart_arch::x86::Udelay;
                 let initialized = (|| {
                     if !me.extend_valid() {
                         return Err(ServiceError::HardwareError);
                     }
-                    let mei = me.mei().ok_or(ServiceError::NotInitialized)?;
+                    // SAFETY: `me_init` runs once and owns MEI1 BAR0 exclusively.
+                    let mut mei = unsafe { me.mei() }.ok_or(ServiceError::NotInitialized)?;
                     if me.device_id() == Some(me::DEVID_ME_8) {
-                        mei.read_mbp()?;
+                        me::read_mbp(&mut mei, &mut delay)?;
                     } else {
-                        mei.log_firmware_version()?;
+                        me::log_firmware_version(&mut mei, &mut delay)?;
                     }
                     Ok(mei)
                 })();
                 match initialized {
-                    Ok(mei) => {
+                    Ok(mut mei) => {
                         if let Some(control) = control {
-                            me.apply_control(control, path, Some(&mei))?.perform();
+                            me::perform_action(
+                                me.apply_control(control, me::ControlTarget::Normal(&mut mei))?,
+                            );
                         }
                     }
                     Err(err) => {
@@ -623,7 +627,7 @@ impl IntelBd82x6x {
             }
             MeBiosPath::Disable => {
                 if let Some(control) = control {
-                    me.apply_control(control, path, None)?.perform();
+                    me::perform_action(me.apply_control(control, me::ControlTarget::Disabled)?);
                 }
                 me.hide(|| self.rcba().fd2.modify(FD2::MEI1::SET));
             }

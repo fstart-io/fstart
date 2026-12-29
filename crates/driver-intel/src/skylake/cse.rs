@@ -3,6 +3,8 @@
 mod post_memory;
 use super::sa_registers::{MESEG_BASE, MESEG_MASK, MeSegmentMask};
 use crate::heci::{self, Budgets, Csr, Fifo, MmioTransport, Transport};
+use crate::me::mkhi::{CLIENT_ICC, CLIENT_MKHI, MkhiHeader, MkhiU32Message};
+pub use crate::me::status::{GMES as Hfs2, HFS as Hfs1};
 use embedded_hal::delay::DelayNs;
 use fstart_pci::EcamDevice;
 pub use post_memory::{BiosPayload, EndOfPostAction, MBP_BUFFER_BYTES};
@@ -14,21 +16,6 @@ use zerocopy::{
 };
 
 register_bitfields![u32,
-    pub Hfs1 [
-        WORKING OFFSET(0) NUMBITS(4) [],
-        MANUFACTURING OFFSET(4) NUMBITS(1) [],
-        FPT_BAD OFFSET(5) NUMBITS(1) [],
-        OPSTATE OFFSET(6) NUMBITS(3) [],
-        INIT_COMPLETE OFFSET(9) NUMBITS(1) [],
-        UPDATE OFFSET(11) NUMBITS(1) [],
-        ERROR OFFSET(12) NUMBITS(4) [],
-        MODE OFFSET(16) NUMBITS(4) []
-    ],
-    pub Hfs2 [
-        CPU_REPLACED OFFSET(4) NUMBITS(1) [],
-        WARM_RESET_DF OFFSET(7) NUMBITS(1) [],
-        CPU_VALID OFFSET(8) NUMBITS(1) []
-    ],
     pub Hfs4 [ ENFORCEMENT OFFSET(9) NUMBITS(1) [] ],
     pub MiscShadow [
         SIZE_MIB OFFSET(0) NUMBITS(7) [],
@@ -109,12 +96,12 @@ impl FirmwareStatus {
     pub fn bios_path(self) -> BiosPath {
         let h = LocalRegisterCopy::<u32, Hfs1::Register>::new(self.hfs1);
         let mut path = BiosPath::Normal;
-        let error = h.read(Hfs1::ERROR);
-        let mode = h.read(Hfs1::MODE);
+        let error = h.read(Hfs1::ERROR_CODE);
+        let mode = h.read(Hfs1::OPERATION_MODE);
         if error == 0 {
             if mode == 15 {
                 path = BiosPath::Sps;
-            } else if h.read(Hfs1::WORKING) == 5 && h.is_set(Hfs1::UPDATE) {
+            } else if h.read(Hfs1::WORKING_STATE) == 5 && h.is_set(Hfs1::UPDATE_IN_PROGRESS) {
                 path = BiosPath::FirmwareUpdate;
             }
         }
@@ -126,7 +113,7 @@ impl FirmwareStatus {
         if h.is_set(Hfs1::FPT_BAD) {
             path = path.max(BiosPath::Error);
         }
-        if h.read(Hfs1::WORKING) == 2 {
+        if h.read(Hfs1::WORKING_STATE) == 2 {
             path = path.max(BiosPath::Recovery);
         }
         if self.hfs4 & Hfs4::ENFORCEMENT::SET.value != 0 {
@@ -158,14 +145,14 @@ impl FirmwareStatus {
             )
     }
     pub fn is_debug_mode(self) -> bool {
-        LocalRegisterCopy::<u32, Hfs1::Register>::new(self.hfs1).read(Hfs1::MODE) == 2
+        LocalRegisterCopy::<u32, Hfs1::Register>::new(self.hfs1).read(Hfs1::OPERATION_MODE) == 2
     }
     fn initialization_allowed(self) -> bool {
         self.hfs1 & Hfs1::FPT_BAD::SET.value == 0 && !self.is_debug_mode()
     }
     pub fn initialized_without_uma(self) -> bool {
         let h = LocalRegisterCopy::<u32, Hfs1::Register>::new(self.hfs1);
-        h.is_set(Hfs1::INIT_COMPLETE) && h.read(Hfs1::OPSTATE) == 5
+        h.is_set(Hfs1::FW_INIT_COMPLETE) && h.read(Hfs1::OPERATION_STATE) == 5
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,21 +163,6 @@ pub enum Command {
     BiosPayload,
     FirmwareCapabilities,
     EndOfPost,
-}
-#[repr(C)]
-#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
-struct MkhiHeader {
-    group: u8,
-    opcode: u8,
-    reserved: u8,
-    result: u8,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
-struct MkhiU32Message {
-    header: MkhiHeader,
-    data: U32,
 }
 
 #[repr(C)]
@@ -385,12 +357,12 @@ impl CpuReplacement {
             return Err(Error::Unavailable);
         }
         let h = LocalRegisterCopy::<u32, Hfs2::Register>::new(raw);
-        if !h.is_set(Hfs2::CPU_VALID) {
+        if !h.is_set(Hfs2::CPU_REPLACED_VALID) {
             return Ok(None);
         }
         Ok(Some(Self {
             replaced: h.is_set(Hfs2::CPU_REPLACED),
-            dynamic_fusing_warm_reset: h.is_set(Hfs2::WARM_RESET_DF),
+            dynamic_fusing_warm_reset: h.is_set(Hfs2::WARM_RESET_REQUEST),
         }))
     }
 }
@@ -550,18 +522,12 @@ pub struct BclkResponse {
 }
 
 fn response_header(command: Command, response: &[u8]) -> Result<&[u8], Error> {
-    let (header, rest) =
-        MkhiHeader::ref_from_prefix(response).map_err(|_| Error::ResponseHeader)?;
-    if header.group != command.group()
-        || header.opcode != (command.opcode() | 0x80)
-        || header.reserved != 0
-    {
-        return Err(Error::ResponseHeader);
-    }
-    if header.result != 0 {
-        return Err(Error::FirmwareResult(header.result));
-    }
-    Ok(rest)
+    MkhiHeader::validate_response(response, command.group(), command.opcode()).map_err(
+        |e| match e {
+            crate::me::mkhi::Error::FirmwareResult(r) => Error::FirmwareResult(r),
+            _ => Error::ResponseHeader,
+        },
+    )
 }
 pub fn parse_response(command: Command, response: &[u8]) -> Result<[u8; 4], Error> {
     let message = MkhiU32Message::ref_from_bytes(response).map_err(|_| Error::ResponseSize {
@@ -696,9 +662,13 @@ where
         // The only local arrays are the exact 8-byte protocol request/response.
         let request = command.request(data);
         let mut response = [0u8; core::mem::size_of::<MkhiU32Message>()];
-        let count = self
-            .transport
-            .send_receive(request.as_bytes(), &mut response, 0, 7, delay)?;
+        let count = self.transport.send_receive(
+            request.as_bytes(),
+            &mut response,
+            0,
+            CLIENT_MKHI,
+            delay,
+        )?;
         parse_response(command, &response[..count])
     }
     /// Re-read the actual SA reservation immediately before the message. Caller
@@ -726,9 +696,13 @@ where
         }
         let request = Command::HsioCrc.header();
         let mut response = [0; core::mem::size_of::<MkhiU32Message>()];
-        let count = self
-            .transport
-            .send_receive(request.as_bytes(), &mut response, 0, 7, delay)?;
+        let count = self.transport.send_receive(
+            request.as_bytes(),
+            &mut response,
+            0,
+            CLIENT_MKHI,
+            delay,
+        )?;
         let data = parse_response(Command::HsioCrc, &response[..count])?;
         let hsio = HsioCrcData::ref_from_bytes(&data).unwrap();
         Ok((hsio.crc.get(), hsio.version, hsio.family))
@@ -773,7 +747,7 @@ where
             &request[..header_len + table.len()],
             response,
             0,
-            8,
+            CLIENT_ICC,
             delay,
         )?;
         let (reply, _) =
