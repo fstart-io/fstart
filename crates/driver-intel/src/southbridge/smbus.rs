@@ -35,6 +35,11 @@ register_bitfields![u8,
         LAST_BYTE OFFSET(5) NUMBITS(1) [],
         START OFFSET(6) NUMBITS(1) [],
         PEC_EN OFFSET(7) NUMBITS(1) []
+    ],
+    /// SMBUS_PIN_CTL: the level of the bus lines, whoever drives them.
+    PIN_CTL [
+        CLOCK_HIGH OFFSET(0) NUMBITS(1) [],
+        DATA_HIGH OFFSET(1) NUMBITS(1) []
     ]
 ];
 
@@ -49,6 +54,7 @@ pio_register_structs! {
         (0x06 => data1: PioRegister<u8>),
         (0x07 => block_data: PioRegister<u8>),
         (0x09 => receive_address: PioRegister<u8, RECEIVE_ADDRESS::Register>),
+        (0x0f => pin_control: PioRegister<u8, PIN_CTL::Register>),
     }
 }
 
@@ -71,6 +77,10 @@ fn idle_control(control: u8) -> bool {
 }
 
 const SMBUS_TIMEOUT: u32 = 10_000_000;
+
+/// How long to wait for a killed transaction to end. The host stops it with
+/// its bus timeout, about 25 ms.
+const KILL_TIMEOUT_US: u32 = 50_000;
 
 /// Maximum data bytes in one SMBus block transfer (SMBus 2.0 limit). The
 /// transfer additionally carries the device's count byte.
@@ -272,6 +282,37 @@ impl I801SmBus {
         let _ = why;
     }
 
+    /// Kill the transaction that keeps the host busy, so that the next one can
+    /// run. Fails with [`ServiceError::HardwareError`] if the host stays busy.
+    ///
+    /// The line levels tell a device that holds the bus from a host that hangs.
+    fn abort(&self) -> Result<(), ServiceError> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            let regs = self.regs();
+            let pins = regs.pin_control().extract();
+            fstart_log::warn!(
+                "i801-smbus: aborting transaction (sts {:#04x}, clock {}, data {})",
+                regs.status().get(),
+                pins.read(PIN_CTL::CLOCK_HIGH),
+                pins.read(PIN_CTL::DATA_HIGH)
+            );
+            self.log_pci_state("busy controller");
+            regs.control().write(HSTCTL::KILL::SET);
+            let stopped = fstart_arch::wait_us(KILL_TIMEOUT_US, || {
+                !regs.status().is_set(HSTSTAT::HOST_BUSY)
+            });
+            self.host_reset();
+            if !stopped {
+                fstart_log::error!("i801-smbus: host stays busy after an abort");
+                return Err(ServiceError::HardwareError);
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        Err(ServiceError::HardwareError)
+    }
+
     fn wait_not_busy(&self) -> Result<(), ServiceError> {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
@@ -282,20 +323,7 @@ impl I801SmBus {
                 }
                 loops -= 1;
                 if loops == 0 {
-                    // Clear any lingering completion/error status and check
-                    // once more before declaring the controller dead.
-                    fstart_log::warn!(
-                        "i801-smbus: controller busy (sts {:#04x} ctl {:#04x})",
-                        self.regs().status().get(),
-                        self.regs().control().get()
-                    );
-                    self.log_pci_state("busy controller");
-                    self.host_reset();
-                    if !self.regs().status().is_set(HSTSTAT::HOST_BUSY) {
-                        return Ok(());
-                    }
-                    fstart_log::error!("i801-smbus: timeout waiting for not-busy");
-                    return Err(ServiceError::Timeout);
+                    return self.abort();
                 }
                 core::hint::spin_loop();
             }
@@ -354,6 +382,7 @@ impl I801SmBus {
                 loops -= 1;
                 if loops == 0 {
                     fstart_log::error!("i801-smbus: timeout waiting for completion");
+                    self.abort()?;
                     return Err(ServiceError::Timeout);
                 }
                 core::hint::spin_loop();
@@ -503,6 +532,7 @@ impl I801SmBus {
                         "i801-smbus: block transfer did not complete, status={:#x}",
                         status
                     );
+                    self.abort()?;
                     return Err(ServiceError::Timeout);
                 }
                 core::hint::spin_loop();
