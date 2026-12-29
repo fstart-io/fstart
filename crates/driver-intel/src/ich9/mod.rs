@@ -5,6 +5,7 @@ use crate::southbridge::gpio_ich::{IchGpio, encode_gpi_routes};
 pub use crate::southbridge::pirq::valid_pirq_route;
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
+use core::marker::PhantomData;
 use fstart_core::ConstVec;
 use fstart_core::memory::FlashLayout;
 use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError};
@@ -393,7 +394,24 @@ impl Rcba {
     }
 }
 
-pub struct IntelIch9 {
+/// A chip with the ICH9 register map. The generations program the same
+/// registers, but not always with the same values or in the same order.
+pub trait Generation: 'static {
+    /// Prefix of the driver's log messages.
+    const NAME: &'static str;
+}
+
+/// ICH9 and ICH9-M.
+pub struct Ich9;
+
+impl Generation for Ich9 {
+    const NAME: &'static str = "intel-ich9";
+}
+
+pub type IntelIch9 = IntelIch<Ich9>;
+
+pub struct IntelIch<G> {
+    generation: PhantomData<G>,
     config: &'static IntelIch9Config,
     options: crate::southbridge::options::Options,
     smbus: Option<I801SmBus>,
@@ -405,11 +423,11 @@ pub struct IntelIch9 {
 }
 
 // SAFETY: firmware performs chipset init on the BSP before concurrency exists.
-unsafe impl Send for IntelIch9 {}
+unsafe impl<G> Send for IntelIch<G> {}
 // SAFETY: the struct contains only config, optional bus state, and fixed I/O bases.
-unsafe impl Sync for IntelIch9 {}
+unsafe impl<G> Sync for IntelIch<G> {}
 
-impl IntelIch9 {
+impl<G: Generation> IntelIch<G> {
     fn sata(&self) -> Option<SataConfig> {
         self.config.sata.map(|sata| SataConfig {
             mode: self.options.sata_mode.unwrap_or(sata.mode),
@@ -587,7 +605,7 @@ impl IntelIch9 {
             core::hint::spin_loop();
         }
         if timeout == 0 {
-            fstart_log::error!("intel-ich9: VC1 negotiation timeout");
+            fstart_log::error!("{}: VC1 negotiation timeout", G::NAME);
             return Err(ServiceError::HardwareError);
         }
 
@@ -603,7 +621,7 @@ impl IntelIch9 {
             core::hint::spin_loop();
         }
         if timeout == 0 {
-            fstart_log::error!("intel-ich9: VC1 arbitration-table update timeout");
+            fstart_log::error!("{}: VC1 arbitration-table update timeout", G::NAME);
             return Err(ServiceError::HardwareError);
         }
         Ok(())
@@ -690,7 +708,7 @@ impl IntelIch9 {
                 .modify(GEN_PMCON_3_REG::RTC_BATTERY_DEAD::CLEAR);
         }
 
-        fstart_driver_rtc::init_clock("intel-ich9", battery_dead);
+        fstart_driver_rtc::init_clock(G::NAME, battery_dead);
     }
 
     fn ramstage_lpc_init(&self) {
@@ -873,7 +891,7 @@ impl IntelIch9 {
             match sata.memory_bar(0x24) {
                 Some(abar) => self.sata_enable_ahci_mmap(config, is_mobile, abar as usize),
                 None => {
-                    fstart_log::error!("intel-ich9: SATA ABAR unassigned, AHCI left unconfigured")
+                    fstart_log::error!("{}: SATA ABAR unassigned, AHCI left unconfigured", G::NAME)
                 }
             }
         }
@@ -885,7 +903,7 @@ impl IntelIch9 {
                 ports_2_3: !is_mobile,
             },
         );
-        fstart_log::info!("intel-ich9: SATA init complete ports={:#x}", ports as u32);
+        fstart_log::info!("{}: SATA init complete ports={:#x}", G::NAME, ports as u32);
     }
 
     fn ehci_init_controller(&self, dev: u8, func: u8) {
@@ -918,11 +936,11 @@ impl IntelIch9 {
             self.ehci_init_controller(ich9::EHCI2_DEV, ich9::EHCI2_FUNC);
         }
         ich::enable_uhci_controllers(&ich9::UHCI, &usb.uhci);
-        fstart_log::info!("intel-ich9: USB init complete");
+        fstart_log::info!("{}: USB init complete", G::NAME);
     }
 
     fn hda_init(&self, config: &HdaConfig) {
-        ich::init_hda_ich8_ich9("intel-ich9", ich9::HDA_DEV, ich9::HDA_FUNC, config);
+        ich::init_hda_ich8_ich9(G::NAME, ich9::HDA_DEV, ich9::HDA_FUNC, config);
     }
 
     fn pcie_prepare_before_disable(&self) {
@@ -990,7 +1008,7 @@ impl IntelIch9 {
         // read/write-once function map could be locked by downstream accesses.
         self.pcie_slot_config();
         ich::lock_pcie_aspm();
-        fstart_log::info!("intel-ich9: PCIe root port init complete");
+        fstart_log::info!("{}: PCIe root port init complete", G::NAME);
     }
 
     fn pcie_slot_config(&self) {
@@ -1176,7 +1194,7 @@ impl IntelIch9 {
     }
 }
 
-impl crate::southbridge::smi::SmiControl for IntelIch9 {
+impl<G: Generation> crate::southbridge::smi::SmiControl for IntelIch<G> {
     type EnableState = crate::southbridge::smi::SmiEnableState;
     type HandlerConfig = crate::southbridge::smi::IchSmmConfig;
 
@@ -1197,7 +1215,7 @@ impl crate::southbridge::smi::SmiControl for IntelIch9 {
     }
 }
 
-impl crate::IntelSouthbridgeDriver for IntelIch9 {
+impl<G: Generation> crate::IntelSouthbridgeDriver for IntelIch<G> {
     fn io_blocks(&self) -> [crate::southbridge::IoBlock; 2] {
         [
             crate::southbridge::IoBlock::pm(ich9::DEFAULT_PMBASE),
@@ -1318,6 +1336,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         }
 
         Ok(Self {
+            generation: PhantomData,
             config,
             options: Self::board_options(config),
             smbus: None,
@@ -1358,7 +1377,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
     }
 }
 
-impl IntelIch9 {
+impl<G: Generation> IntelIch<G> {
     pub fn pre_console_init(&mut self) {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
@@ -1392,7 +1411,11 @@ impl IntelIch9 {
             self.sata_enable(sata);
         }
         // The platform samples S3 after early_init; do not clear SLP_TYP here.
-        fstart_log::info!("intel-ich9: early init complete (fd_mask={:#x})", fd.bits());
+        fstart_log::info!(
+            "{}: early init complete (fd_mask={:#x})",
+            G::NAME,
+            fd.bits()
+        );
         Ok(())
     }
 
@@ -1435,7 +1458,7 @@ impl IntelIch9 {
         // Coreboot i82801ix_init(): reload the running TCO watchdog.
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         self.pm().tco().write16(pmio::TCO_RLD, 0);
-        fstart_log::info!("intel-ich9: ramstage init complete");
+        fstart_log::info!("{}: ramstage init complete", G::NAME);
     }
 
     pub fn lock(&mut self) {
@@ -1445,19 +1468,19 @@ impl IntelIch9 {
     }
 }
 
-impl FirmwareImageProvider for IntelIch9 {
+impl<G: Generation> FirmwareImageProvider for IntelIch<G> {
     fn firmware_image(&self) -> Result<FirmwareImage, ServiceError> {
         // SAFETY: RCBA (and its SPIBAR window) is mapped during early init.
-        unsafe { ich::ifd_firmware_image(self.spibar_base(), "intel-ich9") }
+        unsafe { ich::ifd_firmware_image(self.spibar_base(), G::NAME) }
     }
 }
 
-impl IntelIch9 {
+impl<G: Generation> IntelIch<G> {
     /// Compare the flash descriptor the controller reads with the board's
     /// build-time layout, before trusting the boot medium's regions.
     pub fn verify_flash_layout(&self, expected: &FlashLayout) -> Result<(), ServiceError> {
         // SAFETY: RCBA (and its SPIBAR window) is mapped during early init.
-        unsafe { ich::verify_flash_layout(self.spibar_base(), "intel-ich9", expected) }
+        unsafe { ich::verify_flash_layout(self.spibar_base(), G::NAME, expected) }
     }
 }
 

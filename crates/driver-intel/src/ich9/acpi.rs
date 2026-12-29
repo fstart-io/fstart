@@ -65,7 +65,7 @@ fn root_port_aml(
     fstart_acpi::aml_linker::device_vec(name, &body).expect("ICH9 PCIe root port emission")
 }
 
-impl X86PlatformProvider for IntelIch9 {
+impl<G: Generation> X86PlatformProvider for IntelIch<G> {
     fn x86_platform_config(&self, online_cpus: u32) -> X86Config {
         X86Config {
             apic_ids: (0..online_cpus).collect(),
@@ -112,7 +112,7 @@ impl X86PlatformProvider for IntelIch9 {
     }
 }
 
-impl SouthbridgeAcpi for IntelIch9 {
+impl<G: Generation> SouthbridgeAcpi for IntelIch<G> {
     fn dsdt_aml(&self, config: &Self::Config, pci_root: &AcpiPath) -> Vec<u8> {
         // PM/GPIO SystemIO OpRegions are intentionally omitted until an
         // emitted AML method actually consumes them. Declaring unused
