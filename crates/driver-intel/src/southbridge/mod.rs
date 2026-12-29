@@ -67,7 +67,6 @@ pub mod hda;
 pub(crate) mod ich;
 pub mod ide;
 pub mod lpc;
-pub mod mei;
 pub mod options;
 pub mod pirq;
 pub mod pmio_ich;

@@ -32,34 +32,19 @@ fn mbp_rejects_inconsistent_counts_lengths_and_ambiguous_capabilities() {
 #[test]
 fn eop_requires_exact_ack_and_keeps_reset_distinct_from_continuation() {
     let mut response = [0xff, 0x8c, 0, 0, 0, 0, 0, 0];
-    assert_eq!(
-        EndOfPostAction::parse(&response),
-        Ok(EndOfPostAction::Continue)
-    );
+    assert_eq!(parse_eop(&response), Ok(EndOfPostAction::Continue));
     response[4] = 1;
-    assert_eq!(
-        EndOfPostAction::parse(&response),
-        Ok(EndOfPostAction::GlobalReset)
-    );
+    assert_eq!(parse_eop(&response), Ok(EndOfPostAction::GlobalReset));
     for action in [2u32, 256, u32::MAX] {
         response[4..8].copy_from_slice(&action.to_le_bytes());
-        assert_eq!(
-            EndOfPostAction::parse(&response),
-            Err(Error::InvalidEopAction(action))
-        );
+        assert_eq!(parse_eop(&response), Err(Error::InvalidEopAction(action)));
     }
     response = [0xff, 0x81, 0, 0, 0, 0, 0, 0]; // DID-style opcode is NOT an EOP ACK.
-    assert_eq!(
-        EndOfPostAction::parse(&response),
-        Err(Error::ResponseHeader)
-    );
+    assert_eq!(parse_eop(&response), Err(Error::ResponseHeader));
     response = [0xff, 0x8c, 0, 3, 0, 0, 0, 0];
+    assert_eq!(parse_eop(&response), Err(Error::FirmwareResult(3)));
     assert_eq!(
-        EndOfPostAction::parse(&response),
-        Err(Error::FirmwareResult(3))
-    );
-    assert_eq!(
-        EndOfPostAction::parse(&[]),
+        parse_eop(&[]),
         Err(Error::ResponseSize {
             expected: 8,
             actual: 0

@@ -1,18 +1,17 @@
 use super::regs::{FD2, VCTL};
 use super::{IntelIbexPeak, PchFunction};
-pub use crate::southbridge::mei::{CSR, GMES, HFS, MEI_HEADER, Mei, UMA, log_status};
-use crate::southbridge::mei::{ME_DELAY_US, ME_RETRY, MEI_ADDRESS_MKHI, extend_valid};
+use crate::heci::{Budgets, MmioTransport};
+use crate::me::{
+    bind_legacy_mmio,
+    boot::{self, BiosPath},
+    disable_pci_decode, heci1, mkhi,
+    status::{self, PCI_ME_GMES, PCI_ME_HFS, extend_valid, log_status},
+};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
-const HECI: u8 = fstart_pci::devfn(0x16, 0);
 const MKHI_SET_UMA: u8 = 0x08;
-
-fn heci() -> EcamDevice {
-    EcamDevice::from_devfn(0, HECI)
-}
 
 pub struct UmaChannels {
     pub dmibar: usize,
@@ -21,43 +20,41 @@ pub struct UmaChannels {
 }
 
 pub fn early_status() {
-    let me = heci();
+    let me = heci1();
     match me.read32(0) {
         0xffff_ffff | 0 | 0x0000_ffff | 0xffff_0000 => {
             fstart_log::info!("ME: PCI device missing");
         }
-        _ => log_status(me.read32(0x40), me.read32(0x48)),
+        _ => log_status(me.read32(PCI_ME_HFS), me.read32(PCI_ME_GMES)),
     }
 }
 
 pub fn early_init() -> Result<(), ServiceError> {
-    let me = heci();
-    let valid = fstart_arch::wait_us(ME_RETRY * ME_DELAY_US, || {
-        LocalRegisterCopy::<u32, UMA::Register>::new(me.read32(0x44)).is_set(UMA::VALID)
-    });
-    if !valid {
-        fstart_log::error!("ME: not ready");
-        return Err(ServiceError::Timeout);
+    match boot::wait_uma_ready(heci1(), boot::LEGACY_POLL_US) {
+        Ok(()) => {
+            fstart_log::info!("ME: firmware ready");
+            Ok(())
+        }
+        Err(ServiceError::Timeout) => {
+            fstart_log::error!("ME: not ready");
+            Err(ServiceError::Timeout)
+        }
+        Err(ServiceError::HardwareError) => {
+            fstart_log::error!("ME: bad firmware");
+            Err(ServiceError::HardwareError)
+        }
+        Err(e) => Err(e),
     }
-    if LocalRegisterCopy::<u32, HFS::Register>::new(me.read32(0x40)).is_set(HFS::FPT_BAD) {
-        fstart_log::error!("ME: bad firmware");
-        return Err(ServiceError::HardwareError);
-    }
-    fstart_log::info!("ME: firmware ready");
-    Ok(())
 }
 
-/// coreboot `intel_early_me_uma_size()`: the MiB the ME asks for.
 pub fn early_uma_size() -> u32 {
-    let uma = LocalRegisterCopy::<u32, UMA::Register>::new(heci().read32(0x44));
-    if uma.is_set(UMA::VALID) {
-        let size = uma.read(UMA::SIZE);
+    let size = boot::uma_size_mib(heci1());
+    if size != 0 {
         fstart_log::info!("ME: requested {} MiB UMA", size);
-        size
     } else {
         fstart_log::info!("ME: invalid UMA size");
-        0
     }
+    size
 }
 
 pub fn setup_uma(
@@ -66,8 +63,8 @@ pub fn setup_uma(
     address: u64,
     size_mib: u32,
 ) -> Result<(), ServiceError> {
-    let me = heci();
-    if size_mib == 0 && me.read32(0x40) & 0x20 == 0 {
+    let me = heci1();
+    if size_mib == 0 && !status::HFS::FPT_BAD.is_set(me.read32(PCI_ME_HFS)) {
         return Ok(());
     }
     if size_mib != 0 {
@@ -95,7 +92,7 @@ pub fn setup_uma(
             .modify(VCTL::TC_MAP.val(rcba.vcmctl.read(VCTL::TC_MAP) & !0x80));
         rcba.vcmctl.set(0x8700_0080);
         dmi.write32(DMIVCMRCTL, 0x8700_0080);
-        let negotiated = fstart_arch::wait_us(ME_RETRY * ME_DELAY_US, || {
+        let negotiated = fstart_arch::wait_us(boot::LEGACY_POLL_US, || {
             !(rcba.vcmsts.is_set(super::regs::VSTS::NEGOTIATION_PENDING)
                 && dmi.read16(DMIVCMRSTS) & (1 << 1) != 0)
         });
@@ -104,64 +101,50 @@ pub fn setup_uma(
             return Err(ServiceError::Timeout);
         }
     }
-    // MCHBAR+0x24: the ME memory size.
     // SAFETY: MCHBAR is mapped for at least 4 KiB during raminit.
     let mchbar = unsafe { fstart_core::mmio::MmioWindow::new(channels.mchbar, 0x1000) };
     mchbar.write32(0x24, 0x10000 + size_mib);
     // SAFETY: HECI BAR0 was just programmed and memory-enabled above.
-    send_uma_message(unsafe { Mei::new(hecibar) }, address, size_mib)?;
+    let mut transport = unsafe { MmioTransport::at_16(hecibar, Budgets::LEGACY_1S) }?;
+    send_uma_message(&mut transport, address, size_mib)?;
     me.write32(0x10, 0);
     me.write8(0x04, 0);
     Ok(())
 }
 
-fn send_uma_message(mei: Mei, address: u64, size_mib: u32) -> Result<(), ServiceError> {
+fn send_uma_message(
+    transport: &mut MmioTransport,
+    address: u64,
+    size_mib: u32,
+) -> Result<(), ServiceError> {
+    let mut delay = fstart_arch::x86::Udelay;
+    transport.initialize_host_first(&mut delay)?;
     let mut message = [0u8; 22];
-    message[0] = 0; // group
+    message[0] = 0;
     message[1] = MKHI_SET_UMA;
     message[4..8].copy_from_slice(&0x82u32.to_le_bytes());
     message[8..16].copy_from_slice(&address.to_le_bytes());
     message[16..20].copy_from_slice(&size_mib.to_le_bytes());
-    mei.send(&message, 0, MEI_ADDRESS_MKHI)?;
-    let mut reply = [0u32; 0x48 / 4];
-    // coreboot ignores a failed receive and only checks a received reply.
-    if mei.receive(&mut reply).is_err() {
+    transport.send(&message, 0, mkhi::CLIENT_MKHI, &mut delay)?;
+    let mut reply = [0u8; 0x48];
+    let Ok(count) = transport.receive(&mut reply, 0, mkhi::CLIENT_MKHI, &mut delay) else {
         fstart_log::error!("ME: no UMA reply");
         return Ok(());
-    }
-    let command = ((reply[0] >> 8) & 0xff) as u8;
-    if command != MKHI_SET_UMA | (1 << 7) {
+    };
+    let command = reply.get(1).copied().unwrap_or(0);
+    if count < 2 || command != MKHI_SET_UMA | mkhi::RESPONSE_BIT {
         fstart_log::error!("ME: HECI UMA setup failed ({:#x})", u32::from(command));
         return Err(ServiceError::HardwareError);
     }
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BiosPath {
-    Normal,
-    S3Wake,
-    Error,
-    Recovery,
-    Disable,
-}
-
-impl BiosPath {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Normal => "Normal",
-            Self::S3Wake => "S3 Wake",
-            Self::Error => "Error",
-            Self::Recovery => "Recovery",
-            Self::Disable => "Disable",
-        }
-    }
-
-    const fn should_hide_mei(self, hide_on_error: bool) -> bool {
-        match self {
-            Self::Disable => true,
-            Self::Error => hide_on_error,
-            Self::Normal | Self::Recovery | Self::S3Wake => false,
+const fn should_hide_mei(path: BiosPath, hide_on_error: bool) -> bool {
+    match path {
+        BiosPath::Disable => true,
+        BiosPath::Error => hide_on_error,
+        BiosPath::Normal | BiosPath::Recovery | BiosPath::S3Wake | BiosPath::FirmwareUpdate => {
+            false
         }
     }
 }
@@ -171,39 +154,23 @@ impl IntelIbexPeak {
         if self.resume {
             return BiosPath::S3Wake;
         }
-        let hfs_raw = me.read32(0x40);
-        log_status(hfs_raw, me.read32(0x48));
-        let hfs = LocalRegisterCopy::<u32, HFS::Register>::new(hfs_raw);
-        let mut path = match hfs.read_as_enum(HFS::WORKING_STATE) {
-            Some(HFS::WORKING_STATE::Value::Normal) => BiosPath::Normal,
-            Some(HFS::WORKING_STATE::Value::Recovery) => BiosPath::Recovery,
-            _ => BiosPath::Disable,
-        };
-        if hfs.read(HFS::OPERATION_MODE) != 0 {
-            path = BiosPath::Disable;
-        }
-        if hfs.read(HFS::ERROR_CODE) != 0 || hfs.is_set(HFS::FPT_BAD) {
-            path = BiosPath::Error;
-        }
-        path
+        let hfs_raw = me.read32(PCI_ME_HFS);
+        log_status(hfs_raw, me.read32(PCI_ME_GMES));
+        BiosPath::from_hfs(hfs_raw, false)
     }
 
-    /// Hide a disabled ME, else check the extend register and prepare MEI.
-    /// Unlike coreboot's old S3 policy, leave MEI visible on resume: Linux
-    /// still owns the enumerated device and restores it from D3hot. S3
-    /// skips the cold-boot MEI handshake without disabling the function.
     pub(super) fn me_init(&self) {
         if !self.config.enabled(PchFunction::Mei1) {
             return;
         }
-        let me = heci();
+        let me = heci1();
         if !me.is_present() {
             return;
         }
         let path = self.me_path(me);
         fstart_log::info!("ME: BIOS path {}", path.name());
-        if path.should_hide_mei(self.config.hide_mei_on_error) {
-            me.write16(0x04, me.read16(0x04) & !0x7);
+        if should_hide_mei(path, self.config.hide_mei_on_error) {
+            disable_pci_decode(me);
             self.rcba().fd2.modify(FD2::MEI1::SET);
             return;
         }
@@ -213,14 +180,12 @@ impl IntelIbexPeak {
         if !extend_valid(me) {
             return;
         }
-        let Some(bar) = me.memory_bar(0x10) else {
+        // SAFETY: HECI BAR0 is assigned by PCI enumeration.
+        let Ok(mut transport) = (unsafe { bind_legacy_mmio(me, Budgets::LEGACY_1S) }) else {
             fstart_log::info!("ME: MEI resource not present");
             return;
         };
-        me.or16(0x04, 0x6);
-        // SAFETY: HECI BAR0 is assigned and memory-enabled above.
-        let mei = unsafe { Mei::new(bar as usize) };
-        mei.set_host_ready();
+        transport.set_host_ready();
         // The ME stays unlocked; there is no END_OF_POST on this PCH.
     }
 }
@@ -232,23 +197,14 @@ mod tests {
     #[test]
     fn resume_keeps_mei_visible_without_changing_disabled_or_error_policy() {
         for hide_on_error in [false, true] {
-            assert!(!BiosPath::S3Wake.should_hide_mei(hide_on_error));
-            assert!(!BiosPath::Normal.should_hide_mei(hide_on_error));
-            assert!(!BiosPath::Recovery.should_hide_mei(hide_on_error));
-            assert!(BiosPath::Disable.should_hide_mei(hide_on_error));
+            assert!(!should_hide_mei(BiosPath::S3Wake, hide_on_error));
+            assert!(!should_hide_mei(BiosPath::Normal, hide_on_error));
+            assert!(!should_hide_mei(BiosPath::Recovery, hide_on_error));
+            assert!(should_hide_mei(BiosPath::Disable, hide_on_error));
             assert_eq!(
-                BiosPath::Error.should_hide_mei(hide_on_error),
+                should_hide_mei(BiosPath::Error, hide_on_error),
                 hide_on_error
             );
         }
-    }
-
-    #[test]
-    fn mei_header_layout_matches_coreboot() {
-        let header = MEI_HEADER::CLIENT_ADDRESS.val(7)
-            + MEI_HEADER::HOST_ADDRESS.val(0)
-            + MEI_HEADER::LENGTH.val(22)
-            + MEI_HEADER::COMPLETE::SET;
-        assert_eq!(header.value, 0x8016_0007);
     }
 }

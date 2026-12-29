@@ -26,6 +26,7 @@ pub mod ironlake;
 #[cfg(target_arch = "x86_64")]
 pub mod lewisburg;
 pub mod lynxpoint;
+pub mod me;
 pub mod p2sb;
 pub mod pineview;
 pub mod sandybridge;

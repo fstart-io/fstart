@@ -138,7 +138,7 @@ impl NativeMe {
                     .is_some_and(|caps| caps & (1 << 4) != 0)
             }),
         ];
-        let error = hfs.read(Hfs1::ERROR);
+        let error = hfs.read(Hfs1::ERROR_CODE);
         if error == 3 {
             enabled[1] = false;
             enabled[4] = false;
@@ -147,14 +147,14 @@ impl NativeMe {
             enabled[1] = false;
             enabled[3] = false;
         }
-        if hfs.is_set(Hfs1::FPT_BAD) || hfs.read(Hfs1::WORKING) == 2 {
+        if hfs.is_set(Hfs1::FPT_BAD) || hfs.read(Hfs1::WORKING_STATE) == 2 {
             enabled[1] = false;
             enabled[3] = false;
         }
         if status.hfs4 & Hfs4::ENFORCEMENT::SET.value != 0 {
             enabled.fill(false);
         }
-        match hfs.read(Hfs1::MODE) {
+        match hfs.read(Hfs1::OPERATION_MODE) {
             2 | 4 => enabled.fill(false),
             3 | 5 => {
                 enabled[1] = false;
@@ -232,7 +232,7 @@ impl NativeMe {
             return Err(Error::Device);
         }
         let hfs = LocalRegisterCopy::<u32, Hfs1::Register>::new(status.hfs1);
-        let lock = matches!(hfs.read(Hfs1::MODE), 0 | 3) && !hfs.is_set(Hfs1::MANUFACTURING);
+        let lock = matches!(hfs.read(Hfs1::OPERATION_MODE), 0 | 3) && !hfs.is_set(Hfs1::MFG_MODE);
         let reset = unsafe { pmc.register::<u32, ExtendedReset::Register>(0xac) };
         if reset.is_set(ExtendedReset::CF9_LOCK) && reset.is_set(ExtendedReset::GLOBAL_RESET) {
             return Err(Error::Readback);

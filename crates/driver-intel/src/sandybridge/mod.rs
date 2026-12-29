@@ -695,7 +695,7 @@ impl IntelSandybridge {
                     // Dynamic fusing: DRAM init not done for the MRC, reset.
                     let lpc = ecam::EcamDevice::new(0, 0x1f, 0);
                     lpc.and8(0xa2, 0x7f);
-                    action.perform();
+                    crate::bd82x6x::me::perform_action(action);
                     self.reset();
                 }
             }
@@ -727,7 +727,7 @@ impl IntelSandybridge {
         let outcome = init.init(cpuid, &spds, mode)?;
         init.finish(s3);
         let action = me.init_done(init.me_uma_base_mib());
-        action.perform();
+        crate::bd82x6x::me::perform_action(action);
         me.log_status();
         init.report();
         self.record_memory_info(&init, &spds);

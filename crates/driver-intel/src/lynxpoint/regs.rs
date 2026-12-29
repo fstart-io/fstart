@@ -249,13 +249,6 @@ register_bitfields![u32,
     pub HPET_GC [
         ENABLE OFFSET(0) NUMBITS(1) []
     ],
-    /// MEI Host General Status / DRAM Init Done (`PCI_ME_H_GS`, PCI `0x4c`).
-    pub MEI_DID [
-        /// MESEG_BASE[35:20] in 1 MiB units.
-        BASE OFFSET(0) NUMBITS(16) [],
-        STATUS OFFSET(24) NUMBITS(4) [],
-        COMMAND OFFSET(28) NUMBITS(4) []
-    ],
     /// Lynx Point-LP GPIO `GP_n_CONFIG0` (`GPIOBASE + 0x100 + 8*n`).
     pub LP_GPIO_CONF0 [
         GPIO OFFSET(0) NUMBITS(1) [],
