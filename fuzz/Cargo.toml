@@ -54,6 +54,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "donor_image"
 path = "fuzz_targets/donor_image.rs"
 test = false
@@ -82,6 +89,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "intel_flash"
+path = "fuzz_targets/intel_flash.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "option_rom"
 path = "fuzz_targets/option_rom.rs"
 test = false
@@ -98,6 +112,13 @@ bench = false
 [[bin]]
 name = "psp_p2c"
 path = "fuzz_targets/psp_p2c.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secure_boot"
+path = "fuzz_targets/secure_boot.rs"
 test = false
 doc = false
 bench = false
