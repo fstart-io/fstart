@@ -190,7 +190,7 @@ pub mod ich9 {
     pub const D28FX_CIR_324: u16 = 0x324;
 }
 
-mod regs;
+pub(crate) mod regs;
 use crate::southbridge::ich;
 use regs::*;
 
@@ -212,6 +212,14 @@ pub struct SataConfig {
 
 pub use crate::southbridge::PciePowerLimit;
 pub use crate::southbridge::lpc::{IOTR_HI, IOTR_LO, IoTrapAccess, IoTrapConfig};
+
+/// Whether a SATA function is that of an ICH9-M, which lacks ports 2 and 3.
+const fn is_mobile_sata(device_id: u16) -> bool {
+    matches!(
+        device_id,
+        ich9::DID_ICH9M_SATA_IDE | ich9::DID_ICH9M_SATA_AHCI
+    )
+}
 
 /// The ICH9 port-disable mask is latched with the mode, before PCI enumeration.
 fn sata_map(ports: u8, ahci: bool) -> u16 {
@@ -378,7 +386,7 @@ const fn empty_io_trap() -> IoTrapConfig {
 }
 
 #[derive(Clone, Copy)]
-struct Rcba {
+pub(crate) struct Rcba {
     base: usize,
 }
 
@@ -388,7 +396,7 @@ impl Rcba {
     }
 
     #[inline]
-    fn regs(&self) -> &'static RcbaRegs {
+    pub(crate) fn regs(&self) -> &'static RcbaRegs {
         // SAFETY: RCBA has been programmed and enabled in LPC PCI config.
         unsafe { &*(self.base as *const RcbaRegs) }
     }
@@ -396,9 +404,32 @@ impl Rcba {
 
 /// A chip with the ICH9 register map. The generations program the same
 /// registers, but not always with the same values or in the same order.
-pub trait Generation: 'static {
+pub trait Generation: Sized + 'static {
     /// Prefix of the driver's log messages.
     const NAME: &'static str;
+    /// Whether HD Audio and EHCI may gate their clocks statically.
+    const HDA_EHCI_STATIC_GATING: bool;
+    /// EHCI PCI 0xfc: the bits to keep, and the bits to set.
+    const EHCI_FCREG: (u32, u32);
+    /// FADT flags besides those common to the generations.
+    const FADT_FLAGS: u32;
+
+    /// Deal with the TCO watchdog, before the console.
+    fn stop_watchdog(ich: &IntelIch<Self>);
+    /// Set up the DMI link before memory training.
+    fn setup_link(ich: &IntelIch<Self>);
+    /// Set up DMI after memory training, before the northbridge's side.
+    fn setup_dmi(ich: &IntelIch<Self>);
+    /// Wait for DMI, after the northbridge's side.
+    fn finish_dmi(ich: &IntelIch<Self>) -> Result<(), ServiceError>;
+    /// The fixed bits of the SATA clock register.
+    fn sata_clock(ich: &IntelIch<Self>) -> u32;
+    /// SATA transmitter settings, before the ports are enabled.
+    fn sata_before_ports(ich: &IntelIch<Self>);
+    /// SATA transmitter settings, after the ports are enabled.
+    fn sata_after_ports(ich: &IntelIch<Self>);
+    /// Set up the integrated LAN, once it has its BAR.
+    fn init_lan(ich: &IntelIch<Self>);
 }
 
 /// ICH9 and ICH9-M.
@@ -406,13 +437,54 @@ pub struct Ich9;
 
 impl Generation for Ich9 {
     const NAME: &'static str = "intel-ich9";
+    const HDA_EHCI_STATIC_GATING: bool = false;
+    const EHCI_FCREG: (u32, u32) = (!(3 << 2), (1 << 29) | (1 << 17) | (2 << 2));
+    const FADT_FLAGS: u32 = fstart_acpi::fadt::Flags::DckCap as u32;
+
+    fn stop_watchdog(ich: &IntelIch9) {
+        // Coreboot early_init only acknowledges watchdog status; the TCO
+        // timer keeps running and ramstage reloads it.
+        let tco = ich.pm().tco();
+        tco.write16(pmio::TCO1_STS, 1 << 3);
+        tco.write16(pmio::TCO2_STS, 1 << 1);
+    }
+
+    fn setup_link(_: &IntelIch9) {}
+
+    fn setup_dmi(ich: &IntelIch9) {
+        ich.setup_ich9_dmi();
+    }
+
+    fn finish_dmi(ich: &IntelIch9) -> Result<(), ServiceError> {
+        ich.poll_ich9_vc1()
+    }
+
+    fn sata_clock(_: &IntelIch9) -> u32 {
+        0x193
+    }
+
+    fn sata_before_ports(_: &IntelIch9) {}
+
+    fn sata_after_ports(_: &IntelIch9) {
+        let sata = ecam::EcamDevice::new(0, ich9::SATA_DEV, ich9::SATA_FUNC);
+        ich::sata_program_indexed(
+            sata,
+            ich::SataTx {
+                gen1_tx1: 2,
+                gen1_tx2: 2,
+                ports_2_3: !is_mobile_sata(sata.device_id()),
+            },
+        );
+    }
+
+    fn init_lan(_: &IntelIch9) {}
 }
 
 pub type IntelIch9 = IntelIch<Ich9>;
 
 pub struct IntelIch<G> {
     generation: PhantomData<G>,
-    config: &'static IntelIch9Config,
+    pub(crate) config: &'static IntelIch9Config,
     options: crate::southbridge::options::Options,
     smbus: Option<I801SmBus>,
     pm: PmIo,
@@ -446,7 +518,7 @@ impl<G: Generation> IntelIch<G> {
         ecam::EcamDevice::new(0, ich9::LPC_DEV, ich9::LPC_FUNC)
     }
 
-    fn lpc_regs(&self) -> &'static Ich9LpcPciConfig {
+    pub(crate) fn lpc_regs(&self) -> &'static Ich9LpcPciConfig {
         let lpc = self.lpc();
 
         // SAFETY: the ICH9 LPC bridge is a fixed chipset device at 00:1f.0,
@@ -468,7 +540,7 @@ impl<G: Generation> IntelIch<G> {
         unsafe { dev.regs::<PciType1Config>() }
     }
 
-    fn rcba(&self) -> Rcba {
+    pub(crate) fn rcba(&self) -> Rcba {
         Rcba::new((self.config.rcba & 0xffff_c000) as usize)
     }
 
@@ -476,7 +548,7 @@ impl<G: Generation> IntelIch<G> {
         self.rcba().base + ICH9_SPIBAR_OFFSET
     }
 
-    fn pm(&self) -> PmIo {
+    pub(crate) fn pm(&self) -> PmIo {
         self.pm
     }
 
@@ -523,14 +595,7 @@ impl<G: Generation> IntelIch<G> {
             .modify(PMIR_REG::USB_TRANSIENT_DISCONNECT.val(3));
         self.lpc().or32(ich9::PMIR, 1 << 30);
 
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        {
-            // Coreboot early_init only acknowledges watchdog status; the TCO
-            // timer keeps running and ramstage reloads it.
-            let tco = self.pm().tco();
-            tco.write16(pmio::TCO1_STS, 1 << 3);
-            tco.write16(pmio::TCO2_STS, 1 << 1);
-        }
+        G::stop_watchdog(self);
     }
 
     fn setup_gpios(&self) {
@@ -555,78 +620,12 @@ impl<G: Generation> IntelIch<G> {
     }
 
     pub fn setup_dmi(&self) {
-        let rcba = self.rcba();
-        rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
-        rcba.regs().cir1.set(0x0010_9000);
-        rcba.regs().cir3.set(0x060b);
-        rcba.regs().cir2.set(0x8600_0040);
-
-        rcba.regs().bcr.set(0x45);
-        rcba.regs().cir6.modify(CIR6_REG::BIT7::CLEAR);
-
-        rcba.regs().v1ctl.modify(VCTL::ID.val(1));
-        rcba.regs().v1ctl.modify(VCTL::TC_MAP.val(0x40));
-        rcba.regs().v0ctl.modify(VCTL::TC_MAP.val(0));
-        rcba.regs().v1ctl.modify(VCTL::VC_ARB_SELECT.val(4));
-        for (i, val) in ich::VC1_PAT.iter().enumerate() {
-            rcba.regs().pat[i].set(*val);
-        }
-        rcba.regs().v1ctl.modify(VCTL::VC_NEGOTIATION_PENDING::SET);
-        rcba.regs().v1ctl.modify(VCTL::ENABLE::SET);
-
-        rcba.regs().esd[2].set(2);
-        rcba.regs().uld[3].set(1);
-        rcba.regs().uld[2].set(1);
-        rcba.regs()
-            .ulba
-            .set(self.config.dmibar as u32 & 0xffff_f000);
-
-        // Mobile ICH9-M path: enable DMI mobile power savings, then
-        // advertise and enable L0s+L1.
-        let mobile = self.is_mobile();
-        if mobile {
-            let dmc = (rcba.regs().dmc.get() & !(3 << 10)) | (1 << 10);
-            rcba.regs().dmc.set(dmc);
-        }
-        rcba.regs().dmc.modify(DMC::MOBILE_POWER_SAVINGS::SET);
-        rcba.regs()
-            .lcap
-            .modify(LCAP_REG::ASPM_SUPPORT.val(if mobile { 3 } else { 1 }));
-        rcba.regs()
-            .lctl
-            .modify(LCTL_REG::ASPM_CONTROL.val(if mobile { 3 } else { 1 }));
+        G::setup_dmi(self);
     }
 
     pub fn poll_vc1(&self) -> Result<(), ServiceError> {
-        let rcba = self.rcba();
-        let mut timeout = 0x7ffff;
-        while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
-            timeout -= 1;
-            core::hint::spin_loop();
-        }
-        if timeout == 0 {
-            fstart_log::error!("{}: VC1 negotiation timeout", G::NAME);
-            return Err(ServiceError::HardwareError);
-        }
-
-        if ((rcba.regs().lsts.get() >> 4) & 0x3f) == 2 {
-            rcba.regs().cir6.modify(CIR6_REG::FIELD_23_21.val(3));
-            rcba.regs().cir_20c4.modify(CIR_20C4_REG::BIT15::SET);
-            rcba.regs().cir_20e4.modify(CIR_20E4_REG::BIT15::SET);
-        }
-
-        timeout = 0x7ffff;
-        while (rcba.regs().v1sts.get() & 1) != 0 && timeout != 0 {
-            timeout -= 1;
-            core::hint::spin_loop();
-        }
-        if timeout == 0 {
-            fstart_log::error!("{}: VC1 arbitration-table update timeout", G::NAME);
-            return Err(ServiceError::HardwareError);
-        }
-        Ok(())
+        G::finish_dmi(self)
     }
-
     fn configure_power_options(&self) {
         let lpc = self.lpc_regs();
         let after_g3 = match self.options.power_on_after_fail {
@@ -734,6 +733,7 @@ impl<G: Generation> IntelIch<G> {
             &rcba.regs().dmic,
             &rcba.regs().cg,
             &rcba.regs().spi_clock_gating,
+            G::HDA_EHCI_STATIC_GATING,
         );
         self.enable_acpi_pm1();
     }
@@ -847,7 +847,7 @@ impl<G: Generation> IntelIch<G> {
         }
         let sata_regs = Self::type0_regs(sata);
         let devid = sata_regs.device_id.get();
-        let is_mobile = matches!(devid, ich9::DID_ICH9M_SATA_IDE | ich9::DID_ICH9M_SATA_AHCI);
+        let is_mobile = is_mobile_sata(devid);
         let port_mask = if is_mobile { 0x33 } else { 0x3f };
         let ports = config.ports & port_mask;
         sata_regs.command.modify(
@@ -861,6 +861,7 @@ impl<G: Generation> IntelIch<G> {
         }
         sata.write16(ich9::SATA_IDE_TIM_PRI, 1 << 15);
         sata.write16(ich9::SATA_IDE_TIM_SEC, 1 << 15);
+        G::sata_before_ports(self);
         let pcs_ports = if matches!(config.mode, SataMode::Ahci) {
             port_mask
         } else {
@@ -868,7 +869,7 @@ impl<G: Generation> IntelIch<G> {
         };
         let pcs = (sata.read16(ich9::SATA_PCS) & !0x3f) | (1 << 15) | pcs_ports as u16;
         sata.write16(ich9::SATA_PCS, pcs);
-        let mut sclkcg = (((!config.ports as u32) & 0x3f) << 24) | 0x193;
+        let mut sclkcg = (((!config.ports as u32) & 0x3f) << 24) | G::sata_clock(self);
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if config.clock_request {
             // SAFETY: GPIOBASE is programmed before SATA init; GPIO35 is in the second bank.
@@ -895,14 +896,7 @@ impl<G: Generation> IntelIch<G> {
                 }
             }
         }
-        ich::sata_program_indexed(
-            sata,
-            ich::SataTx {
-                gen1_tx1: 2,
-                gen1_tx2: 2,
-                ports_2_3: !is_mobile,
-            },
-        );
+        G::sata_after_ports(self);
         fstart_log::info!("{}: SATA init complete ports={:#x}", G::NAME, ports as u32);
     }
 
@@ -918,11 +912,8 @@ impl<G: Generation> IntelIch<G> {
         Self::type0_regs(ehci)
             .command
             .modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
-        ehci.modify32(
-            ich9::EHCI_INTEL_FCREG,
-            !(3 << 2),
-            (1 << 29) | (1 << 17) | (2 << 2),
-        );
+        let (keep, set) = G::EHCI_FCREG;
+        ehci.modify32(ich9::EHCI_INTEL_FCREG, keep, set);
     }
 
     fn usb_init(&self) {
@@ -1194,6 +1185,81 @@ impl<G: Generation> IntelIch<G> {
     }
 }
 
+impl IntelIch9 {
+    fn setup_ich9_dmi(&self) {
+        let rcba = self.rcba();
+        rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
+        rcba.regs().cir1.set(0x0010_9000);
+        rcba.regs().cir3.set(0x060b);
+        rcba.regs().cir2.set(0x8600_0040);
+
+        rcba.regs().bcr.set(0x45);
+        rcba.regs().cir6.modify(CIR6_REG::BIT7::CLEAR);
+
+        rcba.regs().v1ctl.modify(VCTL::ID.val(1));
+        rcba.regs().v1ctl.modify(VCTL::TC_MAP.val(0x40));
+        rcba.regs().v0ctl.modify(VCTL::TC_MAP.val(0));
+        rcba.regs().v1ctl.modify(VCTL::VC_ARB_SELECT.val(4));
+        for (i, val) in ich::VC1_PAT.iter().enumerate() {
+            rcba.regs().pat[i].set(*val);
+        }
+        rcba.regs().v1ctl.modify(VCTL::VC_NEGOTIATION_PENDING::SET);
+        rcba.regs().v1ctl.modify(VCTL::ENABLE::SET);
+
+        rcba.regs().esd[2].set(2);
+        rcba.regs().uld[3].set(1);
+        rcba.regs().uld[2].set(1);
+        rcba.regs()
+            .ulba
+            .set(self.config.dmibar as u32 & 0xffff_f000);
+
+        // Mobile ICH9-M path: enable DMI mobile power savings, then
+        // advertise and enable L0s+L1.
+        let mobile = self.is_mobile();
+        if mobile {
+            let dmc = (rcba.regs().dmc.get() & !(3 << 10)) | (1 << 10);
+            rcba.regs().dmc.set(dmc);
+        }
+        rcba.regs().dmc.modify(DMC::MOBILE_POWER_SAVINGS::SET);
+        rcba.regs()
+            .lcap
+            .modify(LCAP_REG::ASPM_SUPPORT.val(if mobile { 3 } else { 1 }));
+        rcba.regs()
+            .lctl
+            .modify(LCTL_REG::ASPM_CONTROL.val(if mobile { 3 } else { 1 }));
+    }
+
+    fn poll_ich9_vc1(&self) -> Result<(), ServiceError> {
+        let rcba = self.rcba();
+        let mut timeout = 0x7ffff;
+        while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
+            timeout -= 1;
+            core::hint::spin_loop();
+        }
+        if timeout == 0 {
+            fstart_log::error!("{}: VC1 negotiation timeout", Ich9::NAME);
+            return Err(ServiceError::HardwareError);
+        }
+
+        if ((rcba.regs().lsts.get() >> 4) & 0x3f) == 2 {
+            rcba.regs().cir6.modify(CIR6_REG::FIELD_23_21.val(3));
+            rcba.regs().cir_20c4.modify(CIR_20C4_REG::BIT15::SET);
+            rcba.regs().cir_20e4.modify(CIR_20E4_REG::BIT15::SET);
+        }
+
+        timeout = 0x7ffff;
+        while (rcba.regs().v1sts.get() & 1) != 0 && timeout != 0 {
+            timeout -= 1;
+            core::hint::spin_loop();
+        }
+        if timeout == 0 {
+            fstart_log::error!("{}: VC1 arbitration-table update timeout", Ich9::NAME);
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(())
+    }
+}
+
 impl<G: Generation> crate::southbridge::smi::SmiControl for IntelIch<G> {
     type EnableState = crate::southbridge::smi::SmiEnableState;
     type HandlerConfig = crate::southbridge::smi::IchSmmConfig;
@@ -1394,6 +1460,7 @@ impl<G: Generation> IntelIch<G> {
             return Err(ServiceError::InvalidParam);
         }
         self.enable_smbus();
+        G::setup_link(self);
         self.write_pirq_routes();
         self.pcie_prepare_before_disable();
         self.clear_disabled_device_commands();
@@ -1452,6 +1519,7 @@ impl<G: Generation> IntelIch<G> {
             self.sata_init(sata);
         }
         self.ramstage_lpc_init();
+        G::init_lan(self);
         self.configure_default_intmap();
         self.write_interrupt_lines();
         self.configure_io_traps();

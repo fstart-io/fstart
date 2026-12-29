@@ -90,7 +90,7 @@ impl<G: Generation> X86PlatformProvider for IntelIch<G> {
                 acpi_disable: APM_CNT_ACPI_DISABLE,
             }),
             // coreboot i82801ix/fadt.c: PM2_CNT, C3 latency 0x39, a
-            // 3-bit throttling duty field, docking, no C2 on MP.
+            // 3-bit throttling duty field.
             fadt: X86Fadt {
                 pm_profile: if self.config.laptop {
                     PmProfile::Mobile
@@ -101,8 +101,8 @@ impl<G: Generation> X86PlatformProvider for IntelIch<G> {
                     | Flags::ProcC1 as u32
                     | Flags::SlpButton as u32
                     | Flags::RtcS4 as u32
-                    | Flags::DckCap as u32
-                    | Flags::UsePlatformClock as u32,
+                    | Flags::UsePlatformClock as u32
+                    | G::FADT_FLAGS,
                 p_lvl3_lat: 0x39,
                 duty_width: 3,
                 pm2_cnt_offset: Some(0x50),

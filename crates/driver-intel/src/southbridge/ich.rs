@@ -139,6 +139,7 @@ pub(crate) fn enable_clock_gating(
     dmic: &MmioReadWrite<u32, DMIC::Register>,
     cg: &MmioReadWrite<u32, CG::Register>,
     spi: &MmioReadWrite<u32, SPI_CLOCK_GATING::Register>,
+    hda_ehci_static: bool,
 ) {
     dmic.modify(DMIC::VIRTUAL_CHANNEL_ENABLE.val(3));
     cg.modify(
@@ -147,8 +148,8 @@ pub(crate) fn enable_clock_gating(
             + CG::SATA_LOW.val(15)
             + CG::LAN_STATIC::SET
             + CG::HDA::SET
-            + CG::HDA_STATIC::CLEAR
-            + CG::EHCI_STATIC::CLEAR
+            + CG::HDA_STATIC.val(hda_ehci_static.into())
+            + CG::EHCI_STATIC.val(hda_ehci_static.into())
             + CG::EHCI::SET
             + CG::SATA_HIGH.val(3)
             + CG::PCI::SET
@@ -465,7 +466,8 @@ register_bitfields! [u32,
     /// SATA index 0x84, 32-bit.
     SIR84 [
         P2_GEN2_TX1 OFFSET(0) NUMBITS(3) [],
-        P3_GEN2_TX1 OFFSET(3) NUMBITS(3) []
+        P3_GEN2_TX1 OFFSET(3) NUMBITS(3) [],
+        INIT OFFSET(6) NUMBITS(4) []
     ],
     /// SATA index 0x88, 32-bit.
     SIR88 [
@@ -480,7 +482,8 @@ register_bitfields! [u32,
     ],
     /// SATA index 0x8c, 32-bit.
     SIR8C [
-        INIT OFFSET(0) NUMBITS(16) [],
+        INIT OFFSET(0) NUMBITS(8) [],
+        INIT_HIGH OFFSET(8) NUMBITS(8) [],
         P0_GEN1_TX1 OFFSET(16) NUMBITS(3) [],
         P1_GEN1_TX1 OFFSET(19) NUMBITS(3) [],
         P2_GEN1_TX1 OFFSET(24) NUMBITS(3) [],
@@ -489,7 +492,8 @@ register_bitfields! [u32,
     /// SATA index 0xa0, 32-bit.
     SIRA0 [
         P4_GEN2_TX1 OFFSET(0) NUMBITS(3) [],
-        P5_GEN2_TX1 OFFSET(3) NUMBITS(3) []
+        P5_GEN2_TX1 OFFSET(3) NUMBITS(3) [],
+        INIT OFFSET(6) NUMBITS(4) []
     ],
     /// SATA index 0xa8, 32-bit.
     SIRA8 [
@@ -500,7 +504,8 @@ register_bitfields! [u32,
     ],
     /// SATA index 0xac, 32-bit.
     SIRAC [
-        INIT OFFSET(0) NUMBITS(16) [],
+        INIT OFFSET(0) NUMBITS(4) [],
+        INIT_HIGH OFFSET(4) NUMBITS(12) [],
         P4_GEN1_TX1 OFFSET(16) NUMBITS(3) [],
         P5_GEN1_TX1 OFFSET(19) NUMBITS(3) []
     ]
@@ -555,7 +560,8 @@ pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, tx: SataTx) {
         + SIR88::P0_GEN1_TX2.val(tx.gen1_tx2);
     let mut sir8c = SIR8C::P1_GEN1_TX1.val(tx.gen1_tx1)
         + SIR8C::P0_GEN1_TX1.val(tx.gen1_tx1)
-        + SIR8C::INIT.val(0x00aa);
+        + SIR8C::INIT.val(0xaa)
+        + SIR8C::INIT_HIGH.val(0);
     if tx.ports_2_3 {
         sata_indexed::<u32, SIR84::Register>(sata, 0x84, 0)
             .modify(SIR84::P3_GEN2_TX1.val(3) + SIR84::P2_GEN2_TX1.val(3));
@@ -580,8 +586,59 @@ pub(crate) fn sata_program_indexed(sata: ecam::EcamDevice, tx: SataTx) {
     sata_indexed::<u32, SIRAC::Register>(sata, 0xac, 0).modify(
         SIRAC::P5_GEN1_TX1.val(tx.gen1_tx1)
             + SIRAC::P4_GEN1_TX1.val(tx.gen1_tx1)
-            + SIRAC::INIT.val(0x000a),
+            + SIRAC::INIT.val(0xa)
+            + SIRAC::INIT_HIGH.val(0),
     );
+}
+
+/// ICH10 transmitter settings, before the ports are enabled.
+/// [`sata_finish_indexed_ich10`] completes them.
+pub(crate) fn sata_program_indexed_ich10(sata: ecam::EcamDevice) {
+    // 0x40, 0x78 and 0x94 take fixed values, with no per-port fields.
+    sata_indexed::<u8, ()>(sata, 0x40, 2).set(0x22);
+    sata_indexed::<u8, ()>(sata, 0x78, 2).set(0x22);
+    sata_indexed::<u8, ()>(sata, 0x94, 0).set(0x22);
+    sata_indexed::<u32, SIR88::Register>(sata, 0x88, 0).modify(
+        SIR88::P0_GEN1_TX2.val(4)
+            + SIR88::P1_GEN1_TX2.val(4)
+            + SIR88::P2_GEN1_TX2.val(4)
+            + SIR88::P3_GEN1_TX2.val(4)
+            + SIR88::P0_GEN2_TX2.val(4)
+            + SIR88::P1_GEN2_TX2.val(4)
+            + SIR88::P2_GEN2_TX2.val(4)
+            + SIR88::P3_GEN2_TX2.val(4),
+    );
+    sata_indexed::<u32, SIR8C::Register>(sata, 0x8c, 0).modify(
+        SIR8C::INIT.val(0xaa)
+            + SIR8C::P0_GEN1_TX1.val(1)
+            + SIR8C::P1_GEN1_TX1.val(1)
+            + SIR8C::P2_GEN1_TX1.val(1)
+            + SIR8C::P3_GEN1_TX1.val(1),
+    );
+    sata_indexed::<u32, SIRA8::Register>(sata, 0xa8, 0).modify(
+        SIRA8::P4_GEN1_TX2.val(4)
+            + SIRA8::P5_GEN1_TX2.val(4)
+            + SIRA8::P4_GEN2_TX2.val(4)
+            + SIRA8::P5_GEN2_TX2.val(4),
+    );
+    sata_indexed::<u32, SIRAC::Register>(sata, 0xac, 0)
+        .modify(SIRAC::INIT.val(0xa) + SIRAC::P4_GEN1_TX1.val(1) + SIRAC::P5_GEN1_TX1.val(1));
+    sata_indexed::<u32, SIR18::Register>(sata, 0x18, 0)
+        .modify(SIR18::INIT.val(0) + SIR18::P0_GEN2_TX1.val(3) + SIR18::P1_GEN2_TX1.val(3));
+    let sir28 = sata_indexed::<u32, ()>(sata, 0x28, 0);
+    sir28.set(sir28.get() | 0x000c_0000);
+    sata_indexed::<u32, SIR84::Register>(sata, 0x84, 0)
+        .modify(SIR84::INIT.val(0) + SIR84::P2_GEN2_TX1.val(3) + SIR84::P3_GEN2_TX1.val(3));
+    sata_indexed::<u32, SIRA0::Register>(sata, 0xa0, 0)
+        .modify(SIRA0::INIT.val(0) + SIRA0::P4_GEN2_TX1.val(3) + SIRA0::P5_GEN2_TX1.val(3));
+}
+
+/// Lower the Gen 1 settings of ICH10 ports 0-3, once the ports are enabled.
+pub(crate) fn sata_finish_indexed_ich10(sata: ecam::EcamDevice) {
+    // Each byte holds the 3-bit setting of two ports: 2 for both.
+    for (index, byte) in [(0x8c, 2), (0x88, 0), (0x8c, 3), (0x88, 1)] {
+        sata_indexed::<u8, ()>(sata, index, byte).set(0x12);
+    }
 }
 
 /// Clear I/O, memory, and bus-master enables on a bus-0 PCI device before

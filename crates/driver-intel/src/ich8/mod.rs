@@ -696,6 +696,7 @@ impl IntelIch8 {
             &rcba.regs().dmic,
             &rcba.regs().cg,
             &rcba.regs().spi_clock_gating,
+            false,
         );
         self.enable_acpi_pm1();
     }

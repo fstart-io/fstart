@@ -46,6 +46,12 @@ register_bitfields! [u32,
     pub LCAP_REG [
         ASPM_SUPPORT OFFSET(10) NUMBITS(2) []
     ],
+    /// ICH10 DMI setup (RCBA 0x01b0, 32-bit).
+    pub CIR_01B0_REG [
+        BIT0 OFFSET(0) NUMBITS(1) [],
+        BIT6 OFFSET(6) NUMBITS(1) [],
+        BIT22 OFFSET(22) NUMBITS(1) []
+    ],
     pub CIR5_REG [
         BIT0 OFFSET(0) NUMBITS(1) []
     ],
@@ -194,6 +200,8 @@ register_structs! {
         (0x01a8 => pub lctl: MmioReadWrite<u16, LCTL_REG::Register>),
         (0x01aa => pub lsts: MmioReadWrite<u16, LSTS::Register>),
         (0x01ac => _reserved6),
+        (0x01b0 => pub cir_01b0: MmioReadWrite<u32, CIR_01B0_REG::Register>),
+        (0x01b4 => _reserved6a),
         (0x01f4 => pub cir2: MmioReadWrite<u32>),
         (0x01f8 => _reserved7),
         (0x01fc => pub cir3: MmioReadWrite<u16>),
