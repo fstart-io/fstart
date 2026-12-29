@@ -3,9 +3,9 @@ use super::*;
 use crate::host::{SMM_STACK_SIZE, SMM_UNIT, STAGE_FEATURE};
 use crate::sp3::layout::{LAYOUT, RESET};
 use fstart_amdfw_format::BiosSource;
+use fstart_core::FirmwareImagePolicy;
 use fstart_core::board::MicrocodeConfig;
 use fstart_core::layout::RegionKind;
-use fstart_core::{FirmwareImagePolicy, StageLayout};
 use fstart_image_build::amd::assembly::{AmdAssembly, Firmware};
 use fstart_image_build::amd::halves;
 use fstart_image_build::build_plan::{CargoTarget, ImageOperation, UnitOutput};
@@ -254,16 +254,16 @@ fn every_half_has_the_stage_and_the_ffs() {
         let window = half.ffs.as_ref().unwrap();
         assert_eq!((window.offset, window.size), (0x60_0000, 0x6c_0000));
     }
-    let config = plan.config("rome-milan-board").unwrap();
+    let assembly = plan.ffs_assembly().unwrap();
     assert_eq!(
-        config.build.firmware_image,
+        assembly.build.firmware_image,
         FirmwareImagePolicy::memory_mapped(0xff60_0000, 0x6c_0000)
     );
-    let StageLayout::Monolithic(stage) = &config.stages else {
+    let [stage] = assembly.stages.as_slice() else {
         panic!("not monolithic")
     };
     assert!(stage.external && stage.load_addr == 0x75d0_0000);
-    assert!(config.payload.is_none() && plan.inputs.is_empty());
+    assert!(assembly.payload.is_none() && plan.inputs.is_empty());
     // Without blobs, the units and the FFS but no flash image.
     let unpacked = resolve::<RomeMilanBoard>(&BuildSelection::default()).unwrap();
     assert!(unpacked.images.iter().all(|step| step.name == "ffs"));

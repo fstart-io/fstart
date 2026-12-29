@@ -1,6 +1,5 @@
 extern crate std;
 use crate::facts::{VirtBoardFacts, VirtMachine};
-use fstart_core::{MemoryRegion, RegionKind, hstr};
 use fstart_image_build::{
     build_plan::BuildPlan,
     plan::{BuildSelection, HostPlan, PlanError, ResolvedPlan, Span},
@@ -43,15 +42,6 @@ impl<B: VirtBoardFacts> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
 
 const fn span(base: u64, size: u64) -> Span {
     Span { base, size }
-}
-
-fn region(name: &str, window: Span, kind: RegionKind) -> MemoryRegion {
-    MemoryRegion {
-        name: hstr(name),
-        base: window.base,
-        size: window.size,
-        kind,
-    }
 }
 
 fn strings(items: &[&str]) -> Vec<String> {

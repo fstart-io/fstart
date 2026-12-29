@@ -1,4 +1,4 @@
-use crate::build_plan::{BootImageFormat, FfsAssembly};
+use crate::build_plan::{BootImageFormat, FfsAssembly, FfsStage};
 use crate::files::Files;
 use crate::image_steps::ImageContext;
 use crate::summary::{FlashArea, Placement};
@@ -6,9 +6,7 @@ use fstart_core::ffs::{
     Compression, FileType, SegmentFlags, SegmentKind, Signature, VerificationKey,
 };
 use fstart_core::memory::{FlashLayout, IntelIfdFlashLayout};
-use fstart_core::{
-    BoardConfig, FdtSource, FirmwareImagePolicy, PayloadKind, RunsFrom, StageLayout,
-};
+use fstart_core::{FdtSource, PayloadKind};
 use fstart_ffs::builder::{
     BootRootConfig, ExternalInputFile, FfsImage, FfsImageConfig, FileAlignment,
     FinalizedExternalFile, InputFile, InputRegion, InputSegment, build_image_with_root_and_fixups,
@@ -34,20 +32,26 @@ impl FfsStep<'_> {
     /// Collect the files, lay them out, sign them and write the image.
     pub(crate) fn assemble(&self) -> Result<PathBuf, String> {
         let ctx = self.ctx;
-        let config = &self.image.config(ctx.board_name)?;
-        let (signing_key, verification_key) = load_signing_key(ctx.files, ctx.signing_key, config)?;
+        let image = self.image;
+        let flash_layout = image
+            .flash
+            .as_ref()
+            .map(crate::plan::FlashTransport::decode)
+            .transpose()?;
+        let (signing_key, verification_key) =
+            load_signing_key(ctx.files, ctx.signing_key, &image.security)?;
 
-        let mut ro_files = self.stage_files(config)?;
-        self.add_data_files(config, &mut ro_files)?;
-        self.add_payload(config, &mut ro_files)?;
-        let fit_enabled = matches!(&config.microcode, Some(fstart_core::board::MicrocodeConfig::Intel(mc)) if mc.fit);
+        let mut ro_files = self.stage_files()?;
+        self.add_data_files(&mut ro_files)?;
+        self.add_payload(&mut ro_files)?;
+        let fit_enabled = matches!(&image.microcode, Some(fstart_core::board::MicrocodeConfig::Intel(mc)) if mc.fit);
         let fit_plan = if fit_enabled {
-            if !config.full_flash_image
+            if !image.full_flash_image
                 || !matches!(
-                    config.platform,
+                    image.platform,
                     fstart_core::Platform::X86 | fstart_core::Platform::X86_64
                 )
-                || config.build.flash_image.is_some()
+                || image.build.flash_image.is_some()
             {
                 return Err("Intel FIT requires a single-bank x86 full-flash image".into());
             }
@@ -62,21 +66,21 @@ impl FfsStep<'_> {
         };
         let mut image_config = FfsImageConfig {
             keys: vec![verification_key],
-            regions: ffs_input_regions(config, ro_files)?,
+            regions: ffs_input_regions(image, flash_layout.as_ref(), ro_files)?,
         };
-        if let Some(fsp) = &self.image.fsp {
+        if let Some(fsp) = &image.fsp {
             let fd = ctx
                 .files
                 .read_named(ctx.workspace_root, Path::new(&fsp.path))?;
             crate::fsp::place(&mut image_config.regions, fsp, &fd)?;
         }
 
-        let family_digest = fstart_crypto::digest::hash_sha256(config.name.as_bytes());
+        let family_digest = fstart_crypto::digest::hash_sha256(ctx.board_name.as_bytes());
         let root_config = BootRootConfig {
             image_family: family_digest[..16].try_into().unwrap(),
             security_version: self.capsule.map_or(0, |(v, _)| v.security),
             fw_version: self.capsule.map_or(0, |(v, _)| v.firmware.get()),
-            bootstrap: (self.image.bootstrap.iter())
+            bootstrap: (image.bootstrap.iter())
                 .map(|(name, role)| (name.clone(), role.wire()))
                 .collect(),
             root_at_start: self.root_at_start,
@@ -87,7 +91,7 @@ impl FfsStep<'_> {
         );
         let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
         let mut resolved_fit = None;
-        let mut alignments: Vec<FileAlignment> = (self.image.file_alignments.iter())
+        let mut alignments: Vec<FileAlignment> = (image.file_alignments.iter())
             .map(|req| FileAlignment {
                 file: req.file.clone(),
                 alignment: req.alignment,
@@ -105,9 +109,9 @@ impl FfsStep<'_> {
             &alignments,
             |files| {
                 if let Some(plan) = &fit_plan {
-                    let image = firmware_image_from_policy(config)?
+                    let firmware = policy_window(image.build.firmware_image)
                         .ok_or("FIT requires a firmware mapping")?;
-                    let (patches, resolved) = plan.resolve(files, image, &ctx.stages[0].name)?;
+                    let (patches, resolved) = plan.resolve(files, firmware, &ctx.stages[0].name)?;
                     resolved_fit = Some(resolved);
                     Ok(patches)
                 } else {
@@ -117,7 +121,7 @@ impl FfsStep<'_> {
             &sign,
         )?;
 
-        if self.image.boot_image_format == BootImageFormat::AllwinnerEgon {
+        if image.boot_image_format == BootImageFormat::AllwinnerEgon {
             finalize_egon(&mut ffs_image, ctx.stages, &sign)?;
         }
         // The sealed reset image, then the files placed around it.
@@ -131,7 +135,7 @@ impl FfsStep<'_> {
             (false, _) => None,
         };
         let image_bytes = &ffs_image.image;
-        if let Some(region) = config
+        if let Some(region) = image
             .build
             .reserved_regions
             .iter()
@@ -155,11 +159,12 @@ impl FfsStep<'_> {
         )).collect::<String>();
         ctx.files
             .write(
-                &ctx.output_dir.join(format!("{}.inputs.txt", config.name)),
+                &ctx.output_dir
+                    .join(format!("{}.inputs.txt", ctx.board_name)),
                 identities.as_bytes(),
             )
             .map_err(|e| format!("write patched artifact identities: {e}"))?;
-        let image_path = ctx.output_dir.join(format!("{}.ffs", config.name));
+        let image_path = ctx.output_dir.join(format!("{}.ffs", ctx.board_name));
         ctx.files
             .write(&image_path, image_bytes)
             .map_err(|e| format!("failed to write FFS image: {e}"))?;
@@ -175,10 +180,12 @@ impl FfsStep<'_> {
                 .write(&path, &crate::capsule::sign(&slot, &signing_key)?)?;
             eprintln!("[fstart] signed update: {}", path.display());
         }
-        let (out_path, placement) = if config.full_flash_image {
+        let (out_path, placement) = if image.full_flash_image {
             let full_flash = FullFlashInput {
                 files: ctx.files,
-                config,
+                board_name: ctx.board_name,
+                image,
+                flash_layout: flash_layout.as_ref(),
                 bootblock_elf: &ctx.stages[0].path,
                 bootblock_bin: &ctx.stages[0].run_path,
                 ffs_data: image_bytes,
@@ -225,7 +232,7 @@ impl FfsStep<'_> {
     }
 
     /// The linked stages. An external one is only in the image's container.
-    fn stage_files(&self, config: &BoardConfig) -> Result<Vec<InputFile>, String> {
+    fn stage_files(&self) -> Result<Vec<InputFile>, String> {
         let ctx = self.ctx;
         let read = |stage: &StageBinary| {
             ctx.files
@@ -245,26 +252,31 @@ impl FfsStep<'_> {
                 flags: SegmentFlags::CODE,
             }],
         };
-        let stages = match &config.stages {
-            StageLayout::Monolithic(mono) if mono.external => return Ok(vec![]),
-            StageLayout::Monolithic(mono) => {
-                let data = read(&ctx.stages[0])?;
-                let compression = self.image.stage_compression.unwrap_or(Compression::None);
-                return Ok(vec![file("stage", data, mono.load_addr, compression)]);
+        if let [mono] = self.image.stages.as_slice() {
+            if mono.external {
+                return Ok(vec![]);
             }
-            StageLayout::MultiStage(stages) => stages,
-        };
+            let data = read(&ctx.stages[0])?;
+            return Ok(vec![file(
+                &mono.name,
+                data,
+                mono.load_addr,
+                mono.compression,
+            )]);
+        }
         let mut ro_files = Vec::new();
         for (i, stage) in ctx.stages.iter().enumerate() {
             let mut compression = Compression::None;
             if i != 0 {
-                compression = stages
+                compression = self
+                    .image
+                    .stages
                     .iter()
-                    .find(|config| config.name.as_str() == stage.name)
-                    .ok_or_else(|| format!("stage '{}' missing from board config", stage.name))?
+                    .find(|spec| spec.name == stage.name)
+                    .ok_or_else(|| format!("stage '{}' missing from FFS assembly", stage.name))?
                     .compression;
                 if compression != Compression::None
-                    && !stage_loaded_via_stage_load(stages, &stage.name)
+                    && !stage_loaded_via_stage_load(&self.image.stages, &stage.name)
                 {
                     return Err(format!(
                         "stage '{}' requests {:?} compression but is not loaded by the stage-load helper",
@@ -282,13 +294,9 @@ impl FfsStep<'_> {
     }
 
     /// Microcode, the board's data files and the SMM image.
-    fn add_data_files(
-        &self,
-        config: &BoardConfig,
-        ro_files: &mut Vec<InputFile>,
-    ) -> Result<(), String> {
+    fn add_data_files(&self, ro_files: &mut Vec<InputFile>) -> Result<(), String> {
         let ctx = self.ctx;
-        if let Some(ref microcode) = config.microcode {
+        if let Some(ref microcode) = self.image.microcode {
             assemble_microcode(
                 ctx.files,
                 microcode,
@@ -315,15 +323,15 @@ impl FfsStep<'_> {
         };
         // Board-shipped files and files from the image configuration use the
         // same authenticated data-file path.
-        for name in &config.data_assets {
+        for name in &self.image.data_assets {
             let path = ctx.board_dir.join(name.as_str());
             let data = ctx
                 .files
                 .read(Path::new(&path))
                 .map_err(|e| format!("failed to read data asset {name}: {e}"))?;
-            data_file(name.as_str().to_string(), data);
+            data_file(name.clone(), data);
         }
-        for asset in &config.file_assets {
+        for asset in &self.image.file_assets {
             let path = Path::new(asset.path.as_str());
             let data = ctx
                 .files
@@ -341,11 +349,7 @@ impl FfsStep<'_> {
     }
 
     /// The payload with its firmware and device tree.
-    fn add_payload(
-        &self,
-        config: &BoardConfig,
-        ro_files: &mut Vec<InputFile>,
-    ) -> Result<(), String> {
+    fn add_payload(&self, ro_files: &mut Vec<InputFile>) -> Result<(), String> {
         let ctx = self.ctx;
         let kernel = ctx.input(FfsAssembly::KERNEL)?;
         let firmware = ctx.input(FfsAssembly::FIRMWARE)?;
@@ -353,13 +357,13 @@ impl FfsStep<'_> {
         let dtb = ctx.input(FfsAssembly::DTB)?;
         if !ctx.payload_files.is_empty()
             && !matches!(
-                config.payload.as_ref().map(|p| &p.kind),
+                self.image.payload.as_ref().map(|p| &p.kind),
                 Some(PayloadKind::Coreboot { .. })
             )
         {
             return Err("--payload-file is only for coreboot payloads".into());
         }
-        if let Some(ref payload) = config.payload {
+        if let Some(ref payload) = self.image.payload {
             let input_path = |file: Option<&str>| {
                 (kernel.as_ref())
                     .map(PathBuf::from)
@@ -518,35 +522,34 @@ fn finalize_egon(
 }
 
 fn ffs_input_regions(
-    config: &BoardConfig,
+    image: &FfsAssembly,
+    flash_layout: Option<&FlashLayout>,
     ro_files: Vec<InputFile>,
 ) -> Result<Vec<InputRegion>, String> {
-    let has_mutable = !config.build.mutable_regions.is_empty();
-    if has_mutable && !config.full_flash_image {
+    let has_mutable = !image.build.mutable_regions.is_empty();
+    if has_mutable && !image.full_flash_image {
         return Err("mutable flash prefixes require a full-flash image".into());
     }
-    let reserved = &config.build.reserved_regions;
-    if !reserved.is_empty()
-        && (!config.full_flash_image || has_mutable || config.memory.flash_layout.is_some())
-    {
+    let reserved = &image.build.reserved_regions;
+    if !reserved.is_empty() && (!image.full_flash_image || has_mutable || flash_layout.is_some()) {
         return Err(
             "reserved flash regions need a full-flash image without a flash layout or mutable prefix"
                 .into(),
         );
     }
-    let Some(FlashLayout::IntelIfd(layout)) = &config.memory.flash_layout else {
-        if config.full_flash_image {
-            let flash_image = firmware_image_from_policy(config)?.ok_or_else(|| {
+    let Some(FlashLayout::IntelIfd(layout)) = flash_layout else {
+        if image.full_flash_image {
+            let flash_image = policy_window(image.build.firmware_image).ok_or_else(|| {
                 "full_flash_image requires a firmware image build policy".to_string()
             })?;
             let flash_size = flash_image.size;
             let flash_size_u32 = u32::try_from(flash_size)
                 .map_err(|_| format!("flash size {flash_size:#x} exceeds FFS u32 limits"))?;
             if has_mutable {
-                return cached_ro_regions(config, ro_files, flash_size_u32, 0);
+                return cached_ro_regions(image, flash_layout, ro_files, flash_size_u32, 0);
             }
             let (files, external_files) =
-                externalize_xip_bootblock(config, ro_files, flash_size_u32)?;
+                externalize_xip_bootblock(image, flash_layout, ro_files, flash_size_u32)?;
             if !reserved.is_empty() {
                 if !external_files.is_empty() {
                     return Err("reserved flash regions need a bottom-aligned bootblock".into());
@@ -593,13 +596,20 @@ fn ffs_input_regions(
         );
     }
     if has_mutable {
-        regions.extend(cached_ro_regions(config, ro_files, bios.size, bios.offset)?);
+        regions.extend(cached_ro_regions(
+            image,
+            flash_layout,
+            ro_files,
+            bios.size,
+            bios.offset,
+        )?);
         if regions.len() > fstart_core::ffs::MAX_IMAGE_REGIONS {
             return Err("mutable flash regions exceed FFS region capacity".into());
         }
         return Ok(regions);
     }
-    let (files, external_files) = externalize_xip_bootblock(config, ro_files, bios.size)?;
+    let (files, external_files) =
+        externalize_xip_bootblock(image, flash_layout, ro_files, bios.size)?;
 
     regions.push(InputRegion::Container {
         name: "ro".to_string(),
@@ -657,12 +667,13 @@ fn reserved_raw_regions(
 /// RO offsets must be relative to its shortened container,
 /// while linked external load addresses stay fixed.
 fn cached_ro_regions(
-    config: &BoardConfig,
+    image: &FfsAssembly,
+    flash_layout: Option<&FlashLayout>,
     files: Vec<InputFile>,
     bios_size: u32,
     physical_offset: u32,
 ) -> Result<Vec<InputRegion>, String> {
-    let mutable = &config.build.mutable_regions;
+    let mutable = &image.build.mutable_regions;
     let prefix = fstart_core::board::mutable_prefix_size(mutable, physical_offset)?;
     if mutable.len() >= fstart_core::ffs::MAX_IMAGE_REGIONS {
         return Err("mutable flash regions leave no FFS region for RO".into());
@@ -671,7 +682,8 @@ fn cached_ro_regions(
         .checked_sub(prefix)
         .filter(|&n| n > 4096)
         .ok_or("mutable flash regions leave no RO/reset capacity")?;
-    let (files, mut external_files) = externalize_xip_bootblock(config, files, bios_size)?;
+    let (files, mut external_files) =
+        externalize_xip_bootblock(image, flash_layout, files, bios_size)?;
     if external_files.is_empty() {
         return Err("mutable flash regions require an external top-aligned XIP bootblock".into());
     }
@@ -699,26 +711,22 @@ fn cached_ro_regions(
 }
 
 fn externalize_xip_bootblock(
-    config: &BoardConfig,
+    image: &FfsAssembly,
+    flash_layout: Option<&FlashLayout>,
     mut files: Vec<InputFile>,
     container_size: u32,
 ) -> Result<(Vec<InputFile>, Vec<ExternalInputFile>), String> {
-    let first_stage_is_xip = match &config.stages {
-        StageLayout::MultiStage(stages) => stages
-            .first()
-            .is_some_and(|stage| stage.runs_from == RunsFrom::Rom),
-        _ => false,
-    };
-    if !config.platform.is_x86() || !first_stage_is_xip || files.is_empty() {
+    let first_stage_is_xip = image.stages.first().is_some_and(|stage| stage.xip);
+    if !image.platform.is_x86() || !first_stage_is_xip || files.is_empty() {
         return Ok((files, Vec::new()));
     }
 
-    let image_base = if let Some(FlashLayout::IntelIfd(layout)) = &config.memory.flash_layout {
+    let image_base = if let Some(FlashLayout::IntelIfd(layout)) = flash_layout {
         layout
             .bios_base()
             .ok_or_else(|| "Intel IFD flash_layout requires a BIOS region".to_string())?
     } else {
-        firmware_image_from_policy(config)?
+        policy_window(image.build.firmware_image)
             .and_then(|image| image.contiguous_window())
             .map(|window| window.cpu_base)
             .ok_or_else(|| {
@@ -756,21 +764,6 @@ fn externalize_xip_bootblock(
     ))
 }
 
-fn firmware_image_from_policy(
-    config: &BoardConfig,
-) -> Result<Option<fstart_core::services::FirmwareImage>, String> {
-    match config.build.firmware_image {
-        FirmwareImagePolicy::None => Ok(None),
-        FirmwareImagePolicy::MemoryMapped { cpu_base, size } => Ok(Some(
-            fstart_core::services::FirmwareImage::single_window(cpu_base, size),
-        )),
-        FirmwareImagePolicy::Auto => Ok(config
-            .memory
-            .firmware_window()
-            .map(|(base, size)| fstart_core::services::FirmwareImage::single_window(base, size))),
-    }
-}
-
 fn input_file_stored_size(file: &InputFile) -> Result<u32, String> {
     file.segments.iter().try_fold(0u32, |acc, segment| {
         let len = u32::try_from(segment.data.len()).map_err(|_| {
@@ -787,7 +780,9 @@ fn input_file_stored_size(file: &InputFile) -> Result<u32, String> {
 #[derive(Clone, Copy)]
 struct FullFlashInput<'a> {
     files: &'a dyn Files,
-    config: &'a BoardConfig,
+    board_name: &'a str,
+    image: &'a FfsAssembly,
+    flash_layout: Option<&'a FlashLayout>,
     bootblock_elf: &'a Path,
     bootblock_bin: &'a Path,
     ffs_data: &'a [u8],
@@ -805,7 +800,8 @@ struct FullFlashInput<'a> {
 #[expect(clippy::too_many_arguments, reason = "the full-flash inputs, unpacked")]
 fn create_xip_flash_image(
     files: &dyn Files,
-    config: &BoardConfig,
+    board_name: &str,
+    assembly: &FfsAssembly,
     bootblock_elf: &Path,
     bootblock_bin: &Path,
     ffs_data: &[u8],
@@ -813,13 +809,13 @@ fn create_xip_flash_image(
     ffs_anchor_offset: usize,
     ffs_path: &Path,
 ) -> Result<(PathBuf, Placement), String> {
-    let flash_image = config
+    let flash_image = assembly
         .build
         .flash_image
         .and_then(policy_window)
         .and_then(|image| image.contiguous_window())
         .ok_or_else(|| "XIP flash image requires a contiguous flash_image policy".to_string())?;
-    let ffs_image = firmware_image_from_policy(config)?
+    let ffs_image = policy_window(assembly.build.firmware_image)
         .and_then(|image| image.contiguous_window())
         .ok_or_else(|| "XIP flash image requires a contiguous firmware image policy".to_string())?;
     let flash_end = flash_image
@@ -907,7 +903,7 @@ fn create_xip_flash_image(
     }
 
     let mib = image.len() / (1024 * 1024);
-    let out_path = ffs_path.with_file_name(format!("{}-{mib}m.pflash", config.name));
+    let out_path = ffs_path.with_file_name(format!("{board_name}-{mib}m.pflash"));
     files.write(&out_path, &image).map_err(|e| {
         format!(
             "failed to write XIP flash image {}: {e}",
@@ -977,7 +973,9 @@ fn policy_window(
 fn create_full_flash_image(input: FullFlashInput<'_>) -> Result<(PathBuf, Placement), String> {
     let FullFlashInput {
         files,
-        config,
+        board_name,
+        image: assembly,
+        flash_layout,
         bootblock_elf,
         bootblock_bin,
         ffs_data,
@@ -989,17 +987,18 @@ fn create_full_flash_image(input: FullFlashInput<'_>) -> Result<(PathBuf, Placem
         fit,
     } = input;
 
-    if let Some(FlashLayout::IntelIfd(layout)) = &config.memory.flash_layout {
+    if let Some(FlashLayout::IntelIfd(layout)) = flash_layout {
         return create_intel_ifd_flash_image(input, layout);
     }
     if !placed.is_empty() {
         return Err("files at fixed addresses need an Intel descriptor flash layout".into());
     }
 
-    if config.build.flash_image.is_some() {
+    if assembly.build.flash_image.is_some() {
         return create_xip_flash_image(
             files,
-            config,
+            board_name,
+            assembly,
             bootblock_elf,
             bootblock_bin,
             ffs_data,
@@ -1009,11 +1008,11 @@ fn create_full_flash_image(input: FullFlashInput<'_>) -> Result<(PathBuf, Placem
         );
     }
 
-    let (flash_base, flash_size) = match &config.memory.flash_layout {
+    let (flash_base, flash_size) = match flash_layout {
         Some(FlashLayout::X86Legacy(layout)) => (layout.base(), layout.size() as usize),
         Some(FlashLayout::IntelIfd(_)) => unreachable!("IFD layout handled above"),
         None => {
-            let flash_image = firmware_image_from_policy(config)?.ok_or_else(|| {
+            let flash_image = policy_window(assembly.build.firmware_image).ok_or_else(|| {
                 "full_flash_image requires a firmware image build policy".to_string()
             })?;
             let flash_window = flash_image.contiguous_window().ok_or_else(|| {
@@ -1092,7 +1091,7 @@ fn create_full_flash_image(input: FullFlashInput<'_>) -> Result<(PathBuf, Placem
     verify_sealed_initial(&image, finalized_initial, fit)?;
 
     let mib = flash_size / (1024 * 1024);
-    let out_path = ffs_path.with_file_name(format!("{}-{}m.pflash", config.name, mib));
+    let out_path = ffs_path.with_file_name(format!("{board_name}-{mib}m.pflash"));
     files.write(&out_path, &image).map_err(|e| {
         format!(
             "failed to write full flash image {}: {e}",
@@ -1117,7 +1116,7 @@ fn create_intel_ifd_flash_image(
 ) -> Result<(PathBuf, Placement), String> {
     let FullFlashInput {
         files,
-        config,
+        board_name,
         bootblock_elf,
         bootblock_bin,
         ffs_data,
@@ -1127,6 +1126,7 @@ fn create_intel_ifd_flash_image(
         finalized_initial,
         placed,
         fit,
+        ..
     } = input;
     let bios = layout
         .bios_region()
@@ -1230,7 +1230,7 @@ fn create_intel_ifd_flash_image(
     )?;
 
     let mib = layout.size() as usize / (1024 * 1024);
-    let out_path = ffs_path.with_file_name(format!("{}-{}m.pflash", config.name, mib));
+    let out_path = ffs_path.with_file_name(format!("{board_name}-{mib}m.pflash"));
     files.write(&out_path, &image).map_err(|e| {
         format!(
             "failed to write Intel IFD flash image {}: {e}",
@@ -1423,14 +1423,10 @@ fn assemble_microcode(
     Ok(())
 }
 
-fn stage_loaded_via_stage_load(stages: &[fstart_core::StageConfig], stage_name: &str) -> bool {
-    stages.iter().any(|stage| {
-        stage
-            .build
-            .load_next_stage
-            .as_ref()
-            .is_some_and(|next_stage| next_stage.as_str() == stage_name)
-    })
+fn stage_loaded_via_stage_load(stages: &[FfsStage], stage_name: &str) -> bool {
+    stages
+        .iter()
+        .any(|stage| stage.load_next_stage.as_deref() == Some(stage_name))
 }
 
 fn assemble_fit_payload(
@@ -1714,10 +1710,10 @@ pub(crate) fn read_private_key<K: p384::pkcs8::DecodePrivateKey>(
 fn load_signing_key(
     files: &dyn Files,
     path: Option<&Path>,
-    config: &BoardConfig,
+    security: &fstart_core::SecurityConfig,
 ) -> Result<(p384::ecdsa::SigningKey, VerificationKey), String> {
     // Exhaustive on purpose: a new algorithm must add its key loading here.
-    match config.security.signing_algorithm {
+    match security.signing_algorithm {
         fstart_core::SignatureAlgorithm::EcdsaP384 => {}
     }
     let signing_key = match path {

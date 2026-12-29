@@ -6,7 +6,7 @@ use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
         BootImageFormat, BootstrapRole, BuildPlan, CompilationUnit, FfsAssembly as Assembly,
-        ImageStep, InputFile, StageUnit, UnitOutput,
+        FfsStage, ImageStep, InputFile, StageUnit, UnitOutput,
     },
     layout::EncodedLayout,
     linker::{RamStage, Xip, resolved_ram_stage},
@@ -117,53 +117,27 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         )
         .map_err(|e| e.to_string())?,
     };
-    let stages = StageLayout::MultiStage(hvec([
-        StageConfig {
-            name: hstr("bootblock"),
-            build: StageBuildConfig {
-                load_next_stage: Some(hstr("main")),
-                ..StageBuildConfig::default()
-            },
+    let stages = vec![
+        FfsStage {
+            name: "bootblock".into(),
             load_addr: image.base,
-            stack_size: stack.size as u32,
-            heap_size: Some(heap.size as u32),
-            runs_from: RunsFrom::Rom,
             compression: fstart_core::ffs::Compression::None,
-            data_addr: Some(writable.base),
+            external: false,
+            xip: false,
+            load_next_stage: Some("main".into()),
         },
-        StageConfig {
-            name: hstr("main"),
-            build: StageBuildConfig {
-                verify_firmware: true,
-                payload: true,
-                ..StageBuildConfig::default()
-            },
+        FfsStage {
+            name: "main".into(),
             load_addr: soc.main_stage_base,
-            stack_size: MAIN_STACK_SIZE,
-            heap_size: Some(MAIN_HEAP_SIZE),
-            runs_from: RunsFrom::Ram,
             compression: fstart_core::ffs::Compression::None,
-            data_addr: None,
+            external: false,
+            xip: false,
+            load_next_stage: None,
         },
-    ]));
+    ];
     let main = main_stage(bundle, soc)?;
     let assembly = Assembly {
         platform: Platform::Armv5te,
-        memory: vec![
-            MemoryRegion {
-                name: hstr("flash"),
-                base: flash.base,
-                size: flash.size,
-                kind: RegionKind::Rom,
-            },
-            MemoryRegion {
-                name: hstr("sram"),
-                base: writable.base,
-                size: writable.size,
-                kind: RegionKind::Ram,
-            },
-            main_dram(soc),
-        ],
         flash: None,
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
         stages,
@@ -172,13 +146,11 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
-        stage_compression: None,
         file_alignments: vec![],
         smm: None,
         fsp: None,
         full_flash_image: true,
         boot_image_format: BootImageFormat::AspeedSpi,
-        boot_hart_id: 0,
         build: BoardBuildPolicy {
             reserved_regions: if flash_console {
                 hvec([fstart_core::board::ReservedFlashRegion {
@@ -249,15 +221,6 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     };
     plan.validate()?;
     Ok(plan)
-}
-
-fn main_dram(soc: &Layout) -> MemoryRegion {
-    MemoryRegion {
-        name: hstr("dram"),
-        base: soc.dram_base,
-        size: soc.main_stage_base + soc.main_stage_size - soc.dram_base,
-        kind: RegionKind::Ram,
-    }
 }
 
 fn main_stage(

@@ -236,37 +236,37 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
         object::Endianness::Little,
     );
     fs::write(&elf, object.write().unwrap()).unwrap();
-    let config = BoardConfig {
-        name: "fit-fixture".try_into().unwrap(),
+    let assembly = FfsAssembly {
         platform: fstart_core::Platform::X86_64,
-        memory: fstart_core::MemoryMap {
-            regions: heapless::Vec::new(),
-            flash_layout: None,
-            car: None,
-        },
-        stages: StageLayout::MultiStage(heapless::Vec::new()),
+        flash: None,
+        bootstrap: vec![],
+        stages: vec![],
         security: fstart_core::SecurityConfig {
             signing_algorithm: fstart_core::SignatureAlgorithm::EcdsaP384,
             required_digests: heapless::Vec::new(),
         },
         payload: None,
         microcode: None,
-        data_assets: heapless::Vec::new(),
-        file_assets: heapless::Vec::new(),
+        data_assets: vec![],
+        file_assets: vec![],
+        file_alignments: vec![],
+        smm: None,
+        fsp: None,
         full_flash_image: true,
+        boot_image_format: BootImageFormat::None,
         build: fstart_core::BoardBuildPolicy {
             firmware_image: fstart_core::FirmwareImagePolicy::memory_mapped(BASE, SIZE as u64),
             ..Default::default()
         },
-        smm: None,
-        boot_hart_id: 0,
     };
     let missing_bin = dir.join("must-not-read.bin");
     let path = dir.join("fixture.ffs");
     let files = crate::files::HostFiles::default();
     let input = FullFlashInput {
         files: &files,
-        config: &config,
+        board_name: "fit-fixture",
+        image: &assembly,
+        flash_layout: None,
         bootblock_elf: &elf,
         bootblock_bin: &missing_bin,
         ffs_data: &built.image,
@@ -296,10 +296,9 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
                 size: SIZE as u32,
             }),
     );
-    let mut ifd_config = config.clone();
-    ifd_config.memory.flash_layout = Some(FlashLayout::IntelIfd(layout));
+    let ifd_layout = FlashLayout::IntelIfd(layout);
     let (out, placement) = create_full_flash_image(FullFlashInput {
-        config: &ifd_config,
+        flash_layout: Some(&ifd_layout),
         ..input
     })
     .unwrap();

@@ -1,12 +1,12 @@
-use super::{QemuOptions, boot_tests, region, span, stack_heap, strings};
+use super::{QemuOptions, boot_tests, span, stack_heap, strings};
 use crate::facts::VirtMachine;
 use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
-        BootImageFormat, BootstrapRole, BuildPlan, FfsAssembly as Assembly, FileAlignment,
-        ImageOperation, ImageStep, InputFile, SmmFfsImage, SmmRelocation, SmmUnit, StageUnit,
-        UnitOutput,
+        BootImageFormat, BootstrapRole, BuildPlan, FfsAssembly as Assembly, FfsStage,
+        FileAlignment, ImageOperation, ImageStep, InputFile, SmmFfsImage, SmmRelocation, SmmUnit,
+        StageUnit, UnitOutput,
     },
     elf::{Architecture, Descriptor, Expectations},
     layout::EncodedLayout,
@@ -368,34 +368,21 @@ fn build_plan(
     };
     let assembly = Assembly {
         platform,
-        memory: vec![
-            region("flash", FLASH, RegionKind::Rom),
-            region("workram", span(0x0010_0000, 0x3ff0_0000), RegionKind::Ram),
-        ],
         flash: None,
         bootstrap,
-        stages: StageLayout::Monolithic(MonolithicConfig {
-            external: false,
-            build: StageBuildConfig {
-                firmware_image: Some(FirmwareImageConfig {
-                    temp_ram_buffer: None,
-                }),
-                verify_firmware: true,
-                payload: true,
-                pci: true,
-                ..Default::default()
-            },
+        stages: vec![FfsStage {
+            name: "stage".into(),
             load_addr: linked.load_address,
-            data_addr: Some(RAM.base),
-            stack_size: STACK_SIZE as u32,
-            heap_size: Some(HEAP_SIZE as u32),
-        }),
+            compression: Compression::None,
+            external: false,
+            xip: false,
+            load_next_stage: None,
+        }],
         security: default_security_config(),
         payload: payload.config(&X86LinuxOptions::default(), crate::compression::PAYLOAD)?,
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
-        stage_compression: None,
         file_alignments,
         smm: Some(SmmFfsImage {
             unit: "smm".into(),
@@ -404,7 +391,6 @@ fn build_plan(
         fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,
-        boot_hart_id: 0,
         build: BoardBuildPolicy {
             firmware_image: FirmwareImagePolicy::memory_mapped(
                 linked.firmware.base,

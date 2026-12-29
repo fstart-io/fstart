@@ -72,7 +72,7 @@ pub(super) fn images(
         if let Some((_, ro)) = slots {
             // The same FFS goes into RO's region and every slot.
             ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(ro.base, ro.size);
-            ffs.stage_compression = Some(crate::compression::STAGE);
+            ffs.stages[0].compression = crate::compression::STAGE;
             ffs.bootstrap = vec![(halves[0].stage.clone(), BootstrapRole::Mainstage)];
         }
     }
