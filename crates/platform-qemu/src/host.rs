@@ -428,15 +428,9 @@ mod tests {
                 },
             )
             .unwrap();
-            assert!(
-                uefi.ffs_assembly()
-                    .unwrap()
-                    .payload
-                    .as_ref()
-                    .unwrap()
-                    .firmware
-                    .is_some()
-            );
+            let uefi_payload = uefi.ffs_assembly().unwrap().payload.as_ref().unwrap();
+            assert!(uefi_payload.firmware.is_some());
+            assert_eq!(uefi_payload.dtb_addr, Some(0x8f00_0000));
         }
     }
 

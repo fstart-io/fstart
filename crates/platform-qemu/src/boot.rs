@@ -114,10 +114,7 @@ pub(crate) fn from_static_ram(
 /// QEMU's supplied DTB is machine configuration, not updatable FFS content.
 /// Reject unsupported dynamic reserved-memory allocations rather than treating
 /// them as free RAM. Bound the initial pointer read by the platform boot ABI.
-#[cfg(any(
-    all(feature = "stage", feature = "aarch64", target_arch = "aarch64"),
-    all(feature = "riscv64", target_arch = "riscv64")
-))]
+#[cfg(all(feature = "stage", feature = "aarch64", target_arch = "aarch64"))]
 pub(crate) fn from_dtb(
     dtb_addr: u64,
     fdt_destination: Option<u64>,
@@ -136,7 +133,7 @@ pub(crate) fn from_dtb(
 }
 
 /// Validate fixed build reservations against actual DTB RAM before installing
-/// the existing authenticated-load policy. Other boards retain the legacy wrapper.
+/// the existing authenticated-load policy. sbsa-ref retains the legacy wrapper.
 #[cfg(any(target_arch = "arm", target_arch = "aarch64", target_arch = "riscv64"))]
 pub(crate) fn from_dtb_with_layout(
     dtb_addr: u64,

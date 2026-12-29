@@ -79,7 +79,7 @@ pub struct QemuVirtConfig {
     pub name: &'static str,
     pub ram_base: u64,
     pub bootargs: &'static str,
-    pub pci: QemuPciRootConfig,
+    pub pci: Option<QemuPciRootConfig>,
     /// Where QEMU leaves the DTB when the boot register carries none: the
     /// base of RAM for Arm `-bios` boots. RISC-V always passes it in `a1`.
     pub dtb_fallback: u64,
@@ -93,16 +93,28 @@ impl QemuVirtConfig {
             name: "qemu-riscv64",
             ram_base: 0x8000_0000,
             bootargs: "console=ttyS0 earlycon=sbi",
-            pci: QemuPciRootConfig::new(
+            pci: Some(QemuPciRootConfig::new(
                 QEMU_RISCV64_ECAM_BASE,
                 0xff,
                 0x4000_0000,
                 0x4000_0000,
                 0x0000_0004_0000_0000,
                 0x0000_0004_0000_0000,
-            ),
+            )),
             dtb_fallback: 0,
             mmio: &QEMU_RISCV64_MMIO,
+        }
+    }
+
+    #[must_use]
+    pub const fn sifive_u() -> Self {
+        Self {
+            name: "qemu-sifive-u",
+            ram_base: 0x8000_0000,
+            bootargs: "console=ttySIF0 earlycon=sbi",
+            pci: None,
+            dtb_fallback: 0,
+            mmio: &QEMU_SIFIVE_U_MMIO,
         }
     }
 
@@ -112,14 +124,14 @@ impl QemuVirtConfig {
             name: "qemu-aarch64",
             ram_base: 0x4000_0000,
             bootargs: "console=ttyAMA0 earlycon=pl011,0x09000000",
-            pci: QemuPciRootConfig::new(
+            pci: Some(QemuPciRootConfig::new(
                 0x0040_1000_0000,
                 0xff,
                 0x1000_0000,
                 0x2eff_0000,
                 0x0080_0000_0000,
                 0x0080_0000_0000,
-            ),
+            )),
             dtb_fallback: 0x4000_0000,
             mmio: &[],
         }
@@ -131,7 +143,14 @@ impl QemuVirtConfig {
             name: "qemu-armv7",
             ram_base: 0x4000_0000,
             bootargs: "console=ttyAMA0 earlycon=pl011,mmio32,0x09000000",
-            pci: QemuPciRootConfig::new(0x3f00_0000, 0x0f, 0x1000_0000, 0x2eff_0000, 0, 0),
+            pci: Some(QemuPciRootConfig::new(
+                0x3f00_0000,
+                0x0f,
+                0x1000_0000,
+                0x2eff_0000,
+                0,
+                0,
+            )),
             dtb_fallback: 0x4000_0000,
             mmio: &[],
         }
@@ -140,7 +159,9 @@ impl QemuVirtConfig {
     #[must_use]
     pub const fn build(self) -> Self {
         assert!(self.ram_base != 0);
-        let _ = self.pci.build();
+        if let Some(pci) = self.pci {
+            let _ = pci.build();
+        }
         self
     }
 }
@@ -183,6 +204,13 @@ pub const QEMU_RISCV64_MMIO: [Range; 4] = [
     Range::new(0x0200_0000, 0x1_0000),
     Range::new(0x0c00_0000, 0x0400_0000),
     Range::new(0x4000_0000, 0x4000_0000),
+];
+pub const QEMU_SIFIVE_U_UART_BASE: u64 = 0x1001_0000;
+/// SiFive U device MMIO a UEFI payload maps: UART0, CLINT and PLIC.
+pub const QEMU_SIFIVE_U_MMIO: [Range; 3] = [
+    Range::new(QEMU_SIFIVE_U_UART_BASE, 0x1000),
+    Range::new(0x0200_0000, 0x1_0000),
+    Range::new(0x0c00_0000, 0x0400_0000),
 ];
 pub const QEMU_AARCH64_UART_BASE: u64 = 0x0900_0000;
 pub const QEMU_ARMV7_UART_BASE: u64 = 0x0900_0000;

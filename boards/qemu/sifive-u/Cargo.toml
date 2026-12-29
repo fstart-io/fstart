@@ -15,6 +15,7 @@ build-profile = { dependency = "fstart-platform-qemu" }
 fstart-core = { workspace = true }
 fstart-platform-qemu = { workspace = true, default-features = false }
 fstart-driver-uart = { workspace = true }
+fstart-log = { workspace = true }
 
 # One binary per stage, named after the stage: src/bin/stage.rs.
 

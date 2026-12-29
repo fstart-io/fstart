@@ -260,6 +260,7 @@ pub(super) fn boot_tests(machine: VirtMachine) -> Vec<BootTest> {
         VirtMachine::SifiveU => vec![
             halt(),
             linux(Asset::Riscv64Linux).input(FfsAssembly::FIRMWARE, Asset::OpenSbi),
+            uefi().input(FfsAssembly::FIRMWARE, Asset::OpenSbi),
         ],
         VirtMachine::Aarch64 => vec![
             halt().expect(PCI_ROOT_READY),
