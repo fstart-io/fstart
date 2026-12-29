@@ -12,8 +12,8 @@ impl SuperIoChip for Pc87392Chip {
     const EXIT_REG: u8 = 0;
     const EXIT_VAL: u8 = 0;
     const EXIT_NOOP: bool = true;
-    // The dock-side chip is behind a board-controlled LPC switch and coreboot
-    // configures it as a fixed PnP resource.  Skip the generic ID check.
+    // The dock-side chip is behind a board-controlled LPC switch and is
+    // configured as a fixed PnP resource. Skip the generic ID check.
     const CHIP_ID: u16 = 0;
     const COM1_LDN: Option<u8> = Some(0x03);
     const COM2_LDN: Option<u8> = Some(0x02);
@@ -191,8 +191,8 @@ impl SuperIo<Pc87392Chip> {
     }
 }
 
-/// GPIO runtime registers used by coreboot's X61 dock code. The caller
-/// selects the bitfields for its board wiring and serializes register access.
+/// GPIO runtime registers for the X61 dock. The caller selects the bitfields
+/// for its board wiring and serializes register access.
 #[derive(Debug, Clone, Copy)]
 pub struct Gpio {
     base: u16,

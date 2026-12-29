@@ -90,8 +90,7 @@ impl SuperIoChip for Pc87382Chip {
     const EXIT_VAL: u8 = 0;
     const EXIT_NOOP: bool = true;
     // The X61 DLPC path is often accessed through already-decoded extended
-    // PnP ports.  Skip the generic ID check; coreboot also treats this as a
-    // fixed mainboard resource rather than probing by ID here.
+    // PnP ports; treat it as a fixed mainboard resource and skip the ID check.
     const CHIP_ID: u16 = 0;
     const COM1_LDN: Option<u8> = None;
     const COM2_LDN: Option<u8> = Some(0x02);
@@ -289,10 +288,9 @@ impl SuperIo<Pc87382Chip> {
 
 pub const PC87382_DLPC_LDN: u8 = 0x19;
 
-/// One logical device as a coreboot devicetree `pnp` entry describes it:
-/// optional primary I/O base, raw resource registers (IRQ selects and
-/// chip-specific bytes such as the X200 digitizer's 0x29/0xf0) and the
-/// activation state.
+/// One logical device PnP descriptor: optional primary I/O base, raw
+/// resource registers (IRQ selects and chip-specific bytes such as the X200
+/// digitizer's 0x29/0xf0) and the activation state.
 #[derive(Debug, Clone, Copy)]
 pub struct PnpDevice {
     pub ldn: u8,
@@ -310,8 +308,8 @@ pub fn sid(base: u16) -> u8 {
     }
 }
 
-/// Program logical devices in coreboot `pnp_enable_resources()` order:
-/// resources first, then the activation bit. The PC87382 needs no entry key.
+/// Program logical devices: resources first, then the activation bit.
+/// The PC87382 needs no entry key.
 pub fn configure(base: u16, devices: &[PnpDevice]) {
     // SAFETY: indexed PnP config access at the board-decoded LPC port.
     let read = |reg: u8| unsafe {

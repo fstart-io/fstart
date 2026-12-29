@@ -83,6 +83,7 @@ aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "9969
 # with crabios; the same revision as crabefi-core in crates/boot.
 crabefi-drivers = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
 crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
+crabefi-hw = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
 crabefi-memmap = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
 crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
 crabefi-ui = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
@@ -116,7 +117,6 @@ fstart-driver-aspeed = { path = "crates/driver-aspeed" }
 fstart-driver-chromeec = { path = "crates/driver-chromeec" }
 fstart-driver-flash-console = { path = "crates/driver-flash-console" }
 fstart-driver-hda = { path = "crates/driver-hda" }
-fstart-driver-i2c = { path = "crates/driver-i2c" }
 fstart-driver-intel = { path = "crates/driver-intel" }
 fstart-driver-ipmi = { path = "crates/driver-ipmi" }
 fstart-driver-lenovo = { path = "crates/driver-lenovo" }

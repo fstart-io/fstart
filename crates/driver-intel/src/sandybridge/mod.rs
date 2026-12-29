@@ -632,11 +632,9 @@ impl IntelSandybridge {
         mch.pavp_msg.set(0x0010_0001);
     }
 
-    /// SMBIOS inventory from the trained modules (coreboot
-    /// `setup_sdram_meminfo`).
+    /// SMBIOS inventory from the trained modules.
     fn record_memory_info(&mut self, init: &raminit::Raminit, spds: &raminit::Spds) {
         use fstart_core::memory_info::{MemoryDevice, MemoryInfo};
-        use fstart_driver_spd::ddr3;
         let capid = self.host().capid0_a.extract();
         let slots = 1 + u32::from(!capid.is_set(CAPID0_A::DDPCD));
         let channels = 1 + u32::from(!capid.is_set(CAPID0_A::PDCD));
@@ -660,12 +658,15 @@ impl IntelSandybridge {
             .enumerate()
         {
             for (slot, (spd, dimm_facts)) in ch_spds.iter().zip(ch_state.dimms.iter()).enumerate() {
-                let device = match ddr3::decode_dimm(spd) {
-                    Ok(dimm) if dimm_facts.size_mb != 0 => {
-                        ddr3::memory_device(&dimm, spd, ch as u8, slot as u8, mts)
-                    }
-                    _ if dimm_facts.size_mb != 0 => MemoryDevice::unknown(ch as u8, slot as u8),
-                    _ => MemoryDevice::empty(ch as u8, slot as u8),
+                let device = if dimm_facts.size_mb != 0 {
+                    fstart_driver_spd::inventory(spd, mts, ch as u8, slot as u8)
+                        .map(|mut dev| {
+                            dev.voltage_mv = 1500.into();
+                            dev
+                        })
+                        .unwrap_or_else(|_| MemoryDevice::unknown(ch as u8, slot as u8))
+                } else {
+                    MemoryDevice::empty(ch as u8, slot as u8)
                 };
                 info.push(device);
             }

@@ -1,6 +1,32 @@
 //! DDR3 SPD byte offsets and decoding (JEDEC SPD revision 1.x).
+use crate::{ChipCapacity, ChipWidth, SpdError};
+use tock_registers::{LocalRegisterCopy, register_bitfields};
 
-use crate::{ChipCapacity, ChipWidth};
+register_bitfields![u8,
+    /// SPD byte 1: SPD encoding revision (8 bits).
+    Ddr3Revision [
+        MAJOR OFFSET(4) NUMBITS(4) []
+    ],
+    /// SPD byte 4: SDRAM density and banks (8 bits).
+    Ddr3Density [
+        CAPACITY OFFSET(0) NUMBITS(4) []
+    ],
+    /// SPD byte 7: module organization (8 bits).
+    Ddr3Organization [
+        WIDTH OFFSET(0) NUMBITS(3) [],
+        RANKS OFFSET(3) NUMBITS(3) []
+    ],
+    /// SPD byte 8: module memory bus width (8 bits).
+    Ddr3BusWidth [
+        PRIMARY OFFSET(0) NUMBITS(3) [],
+        EXTENSION OFFSET(3) NUMBITS(2) []
+    ],
+    /// SPD byte 9: fine timebase dividend and divisor in ps (8 bits).
+    Ddr3Ftb [
+        DIVISOR OFFSET(0) NUMBITS(4) [],
+        DIVIDEND OFFSET(4) NUMBITS(4) []
+    ]
+];
 
 /// SPD byte 2: memory type (shared across all DDR generations).
 pub const SPD_MEMORY_TYPE: u8 = 2;
@@ -26,9 +52,9 @@ pub const SPD_MODULE_BUS_WIDTH: u8 = 8;
 /// SPD byte 9: fine timebase (FTB) dividend (bits 7:4) and divisor
 /// (bits 3:0), in ps.
 pub const SPD_FTB: u8 = 9;
-/// SPD byte 10: medium timebase dividend. GM45/coreboot requires 1.
+/// SPD byte 10: medium timebase dividend. GM45 requires 1.
 pub const SPD_MTB_DIVIDEND: u8 = 10;
-/// SPD byte 11: medium timebase divisor. GM45/coreboot requires 8.
+/// SPD byte 11: medium timebase divisor. GM45 requires 8.
 pub const SPD_MTB_DIVISOR: u8 = 11;
 /// SPD byte 12: minimum cycle time (tCKmin), in MTB units.
 pub const SPD_TCK_MIN: u8 = 12;
@@ -144,7 +170,7 @@ pub enum Ddr3SpdError {
     UnsupportedChipCapacity(u8),
     /// The DIMM rank count is unsupported by GM45.
     UnsupportedRanks(u8),
-    /// GM45/coreboot DDR3 code assumes MTB = 1/8 ns.
+    /// GM45 DDR3 code assumes MTB = 1/8 ns.
     UnsupportedTimebase { dividend: u8, divisor: u8 },
     /// The raw-card routing table is unsupported by GM45.
     UnsupportedRawCard(u8),
@@ -209,9 +235,142 @@ impl Ddr3DimmInfo {
     }
 }
 
-/// The SMBIOS Type 17 record of a decoded DIMM (coreboot
-/// `gm45/raminit_meminfo.c`). `spd` holds at least SPD bytes 0..13;
-/// `configured_mts` is the data rate raminit programmed.
+fn form_factor_and_detail(module_type: Ddr3ModuleType) -> Option<(u8, u16)> {
+    use fstart_core::memory_info as mi;
+    match module_type {
+        Ddr3ModuleType::Rdimm | Ddr3ModuleType::MiniRdimm => {
+            Some((mi::FORM_FACTOR_DIMM, mi::TYPE_DETAIL_REGISTERED))
+        }
+        Ddr3ModuleType::Udimm | Ddr3ModuleType::MiniUdimm | Ddr3ModuleType::MicroDimm => {
+            Some((mi::FORM_FACTOR_DIMM, mi::TYPE_DETAIL_UNBUFFERED))
+        }
+        Ddr3ModuleType::Sodimm
+        | Ddr3ModuleType::SoUdimm72b
+        | Ddr3ModuleType::SoDimm16b
+        | Ddr3ModuleType::SoDimm32b => Some((mi::FORM_FACTOR_SODIMM, mi::TYPE_DETAIL_UNBUFFERED)),
+        Ddr3ModuleType::SoRdimm72b => Some((mi::FORM_FACTOR_SODIMM, mi::TYPE_DETAIL_REGISTERED)),
+        _ => None,
+    }
+}
+
+/// Decode a DDR3 SPD copy into SMBIOS Type 17 inventory.
+///
+/// Requires the 128-byte base block; the part number at bytes 128..146 is
+/// optional. Zero `configured_mts` means unknown, never the SPD maximum.
+pub fn inventory(
+    spd: &[u8],
+    configured_mts: u16,
+    channel: u8,
+    slot: u8,
+) -> Result<fstart_core::memory_info::MemoryDevice, SpdError> {
+    use fstart_core::memory_info as mi;
+
+    let base = spd.get(..128).ok_or(SpdError::TooShort)?;
+    if base[SPD_MEMORY_TYPE as usize] != DDR3 {
+        return Err(SpdError::UnsupportedType(base[SPD_MEMORY_TYPE as usize]));
+    }
+    if LocalRegisterCopy::<u8, Ddr3Revision::Register>::new(base[SPD_REVISION as usize])
+        .read(Ddr3Revision::MAJOR)
+        != 1
+    {
+        return Err(SpdError::Revision);
+    }
+    let covered = if base[0] & 0x80 != 0 { 117 } else { 126 };
+    if crate::crc16(&base[..covered]) != u16::from_le_bytes([base[126], base[127]]) {
+        return Err(SpdError::Crc);
+    }
+    let (form_factor, buffering) =
+        form_factor_and_detail(Ddr3ModuleType::from_spd(base[SPD_MODULE_TYPE as usize]))
+            .ok_or(SpdError::ModuleType)?;
+
+    let density_code =
+        LocalRegisterCopy::<u8, Ddr3Density::Register>::new(base[SPD_DENSITY_BANKS as usize])
+            .read(Ddr3Density::CAPACITY);
+    if density_code > 6 {
+        return Err(SpdError::Organization);
+    }
+    let density_mib = 32u32 << density_code;
+    let org = LocalRegisterCopy::<u8, Ddr3Organization::Register>::new(
+        base[SPD_MODULE_ORGANIZATION as usize],
+    );
+    let width_code = org.read(Ddr3Organization::WIDTH);
+    let rank_code = org.read(Ddr3Organization::RANKS);
+    let bus =
+        LocalRegisterCopy::<u8, Ddr3BusWidth::Register>::new(base[SPD_MODULE_BUS_WIDTH as usize]);
+    let primary_code = bus.read(Ddr3BusWidth::PRIMARY);
+    let ext_code = bus.read(Ddr3BusWidth::EXTENSION);
+    if width_code > 3 || rank_code > 3 || primary_code > 3 || ext_code > 1 {
+        return Err(SpdError::Organization);
+    }
+    let device_width = 4u32 << width_code;
+    let data_width = 8u32 << primary_code;
+    if data_width < device_width {
+        return Err(SpdError::Organization);
+    }
+    let ranks = rank_code + 1;
+    let size_mib = density_mib
+        .checked_mul(data_width / device_width)
+        .and_then(|size| size.checked_mul(u32::from(ranks)))
+        .ok_or(SpdError::Organization)?;
+
+    let dividend = base[SPD_MTB_DIVIDEND as usize];
+    let divisor = base[SPD_MTB_DIVISOR as usize];
+    if dividend == 0 || divisor == 0 {
+        return Err(SpdError::Timebase);
+    }
+    let tck_raw = base[SPD_TCK_MIN as usize];
+    if tck_raw == 0 {
+        return Err(SpdError::Clock);
+    }
+    let mut tck_ps = (i64::from(tck_raw) * i64::from(dividend) * 1000) / i64::from(divisor);
+    let ftb = LocalRegisterCopy::<u8, Ddr3Ftb::Register>::new(base[SPD_FTB as usize]);
+    let ftb_div = ftb.read(Ddr3Ftb::DIVISOR);
+    if base[SPD_REVISION as usize] >= 0x11 && ftb_div != 0 {
+        tck_ps += (i64::from(base[SPD_TCK_MIN_FINE as usize] as i8)
+            * i64::from(ftb.read(Ddr3Ftb::DIVIDEND)))
+            / i64::from(ftb_div);
+    }
+    if tck_ps <= 0 {
+        return Err(SpdError::Clock);
+    }
+    let max_mts = u16::try_from(2_000_000 / tck_ps).map_err(|_| SpdError::Clock)?;
+    if max_mts == 0 {
+        return Err(SpdError::Clock);
+    }
+
+    let mut serial = [0u8; SPD_DDR3_SERIAL_LEN];
+    serial.copy_from_slice(
+        &base[SPD_SERIAL_NUMBER as usize..SPD_SERIAL_NUMBER as usize + SPD_DDR3_SERIAL_LEN],
+    );
+    let mut part_number = [b' '; 30];
+    if let Some(pn) =
+        spd.get(SPD_PART_NUMBER as usize..SPD_PART_NUMBER as usize + SPD_DDR3_PART_LEN)
+    {
+        part_number[..SPD_DDR3_PART_LEN].copy_from_slice(pn);
+    }
+
+    Ok(mi::MemoryDevice {
+        size_mib: size_mib.into(),
+        configured_mts: configured_mts.into(),
+        max_mts: max_mts.into(),
+        voltage_mv: 0.into(),
+        data_width: (data_width as u16).into(),
+        total_width: ((data_width + u32::from(ext_code) * 8) as u16).into(),
+        type_detail: (mi::TYPE_DETAIL_SYNCHRONOUS | buffering).into(),
+        jedec_bank: base[SPD_MODULE_MANUFACTURER_ID_LSB as usize] & 0x7f,
+        jedec_id: base[SPD_MODULE_MANUFACTURER_ID_MSB as usize],
+        memory_type: mi::MEMORY_TYPE_DDR3,
+        form_factor,
+        ranks,
+        channel,
+        slot,
+        serial,
+        part_number,
+    })
+}
+
+/// The SMBIOS Type 17 record of a decoded DIMM. `spd` holds at least
+/// SPD bytes 0..13; `configured_mts` is the data rate raminit programmed.
 pub fn memory_device(
     dimm: &Ddr3DimmInfo,
     spd: &[u8],
@@ -220,20 +379,8 @@ pub fn memory_device(
     configured_mts: u16,
 ) -> fstart_core::memory_info::MemoryDevice {
     use fstart_core::memory_info as mi;
-    let (form_factor, buffering) = match dimm.module_type {
-        Ddr3ModuleType::Rdimm | Ddr3ModuleType::MiniRdimm => {
-            (mi::FORM_FACTOR_DIMM, mi::TYPE_DETAIL_REGISTERED)
-        }
-        Ddr3ModuleType::Udimm | Ddr3ModuleType::MiniUdimm | Ddr3ModuleType::MicroDimm => {
-            (mi::FORM_FACTOR_DIMM, mi::TYPE_DETAIL_UNBUFFERED)
-        }
-        Ddr3ModuleType::Sodimm
-        | Ddr3ModuleType::SoUdimm72b
-        | Ddr3ModuleType::SoDimm16b
-        | Ddr3ModuleType::SoDimm32b => (mi::FORM_FACTOR_SODIMM, mi::TYPE_DETAIL_UNBUFFERED),
-        Ddr3ModuleType::SoRdimm72b => (mi::FORM_FACTOR_SODIMM, mi::TYPE_DETAIL_REGISTERED),
-        _ => (mi::FORM_FACTOR_UNKNOWN, 0),
-    };
+    let (form_factor, buffering) =
+        form_factor_and_detail(dimm.module_type).unwrap_or((mi::FORM_FACTOR_UNKNOWN, 0));
     let byte = |index: u8| spd.get(usize::from(index)).copied().unwrap_or(0);
     // Byte 8: primary bus width 8 << [2:0], ECC extension 8 * [4:3].
     let bus_width = byte(SPD_MODULE_BUS_WIDTH);
@@ -274,9 +421,9 @@ pub fn memory_device(
 
 /// Decode the raw JEDEC CAS bitmap into the project convention.
 ///
-/// DDR3 SPD bytes 14..15 encode CL4 in bit 0, CL5 in bit 1, and so on.  GM45
-/// raminit, like coreboot, uses bit `n` to mean CAS `n`, so the bitmap is
-/// shifted left by four.
+/// DDR3 SPD bytes 14..15 encode CL4 in bit 0, CL5 in bit 1, and so on.
+/// GM45 raminit uses bit `n` to mean CAS `n`, so the bitmap is shifted left
+/// by four.
 pub const fn decode_cas_mask(spd_data: &[u8; 256]) -> u32 {
     let raw = (spd_data[SPD_CAS_LATENCIES_LSB as usize] as u32)
         | ((spd_data[SPD_CAS_LATENCIES_MSB as usize] as u32) << 8);
@@ -543,245 +690,255 @@ pub fn decode_dimm(spd_data: &[u8; 256]) -> Result<Ddr3DimmInfo, Ddr3SpdError> {
     })
 }
 
-/// SPD bytes 117..127 identify the module independently of its timings.
-const UNIQUE_ID: core::ops::Range<usize> = 117..128;
+/// DDR3 timing attributes and XMP profile decoding.
+pub mod attr {
+    use super::{DDR3, SPD_MEMORY_TYPE};
 
-/// Optional DDR3 features and thermal options (coreboot `dimm_flags_ddr3_st`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Ddr3Flags {
-    pub operable_1_50v: bool,
-    pub operable_1_35v: bool,
-    pub operable_1_25v: bool,
-    pub dll_off_mode: bool,
-    pub rzq6_supported: bool,
-    pub rzq7_supported: bool,
-    pub pasr: bool,
-    pub odts: bool,
-    pub asr: bool,
-    pub ext_temp_range: bool,
-    pub ext_temp_refresh: bool,
-    pub therm_sensor: bool,
-    pub is_ecc: bool,
-    pub pins_mirrored: bool,
-}
+    /// SPD bytes 117..127 identify the module independently of its timings.
+    const UNIQUE_ID: core::ops::Range<usize> = 117..128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum XmpProfile {
-    One,
-    Two,
-}
-
-/// DDR3 timing attributes in 1/256 ns with fine-timebase corrections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ddr3Attr {
-    pub dimm_type: u8,
-    /// Supported CAS latencies; bit 0 is CL4.
-    pub cas_supported: u16,
-    pub flags: Ddr3Flags,
-    pub width: u8,
-    pub ranks: u8,
-    pub row_bits: u8,
-    pub col_bits: u8,
-    pub size_mb: u32,
-    pub t_ck: u32,
-    pub t_aa: u32,
-    pub t_wr: u32,
-    pub t_rcd: u32,
-    pub t_rrd: u32,
-    pub t_rp: u32,
-    pub t_ras: u32,
-    pub t_rc: u32,
-    pub t_rfc: u32,
-    pub t_wtr: u32,
-    pub t_rtp: u32,
-    pub t_faw: u32,
-    /// Only XMP profiles specify tCWL and command rate; zero otherwise.
-    pub t_cwl: u32,
-    pub t_cmd: u32,
-    pub reference_card: u8,
-    pub voltage: u16,
-    pub dimms_per_channel: u8,
-}
-
-/// Why an SPD cannot describe a usable DDR3 module (coreboot `SPD_STATUS_*`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ddr3AttrError {
-    NotDdr3,
-    Crc,
-    InvalidField,
-    NoXmp,
-}
-
-/// Manufacturing-data CRC used to detect a changed DIMM.
-#[must_use]
-pub fn unique_crc(spd: &[u8; 256]) -> u16 {
-    crate::crc16(&spd[UNIQUE_ID])
-}
-
-fn spd_crc_matches(spd: &[u8; 256]) -> bool {
-    let covered = if spd[0] & 0x80 != 0 { 117 } else { 126 };
-    crate::crc16(&spd[..covered]) == u16::from_le_bytes([spd[126], spd[127]])
-}
-
-/// Medium timebase in 1/256 ns: dividend / divisor ns.
-fn mtb(dividend: u8, divisor: u8) -> Option<u32> {
-    (divisor != 0).then(|| (u32::from(dividend) << 8) / u32::from(divisor))
-}
-
-fn ftb_correct(value: u32, correction: u8, ftb: u32) -> u32 {
-    let delta = (i32::from(correction as i8) * ftb as i32 - 500) / 1000;
-    value.wrapping_add_signed(delta)
-}
-
-/// Decode JEDEC timings as coreboot `spd_decode_ddr3` does. Unlike
-/// [`decode_dimm`], CRC and field errors may accompany decoded attributes;
-/// the controller decides whether those attributes are safe to use.
-pub fn decode_attr(spd: &[u8; 256]) -> Result<(Ddr3Attr, Option<Ddr3AttrError>), Ddr3AttrError> {
-    if spd[SPD_MEMORY_TYPE as usize] != DDR3 {
-        return Err(Ddr3AttrError::NotDdr3);
+    /// Optional DDR3 features and thermal options.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Ddr3Flags {
+        pub operable_1_50v: bool,
+        pub operable_1_35v: bool,
+        pub operable_1_25v: bool,
+        pub dll_off_mode: bool,
+        pub rzq6_supported: bool,
+        pub rzq7_supported: bool,
+        pub pasr: bool,
+        pub odts: bool,
+        pub asr: bool,
+        pub ext_temp_range: bool,
+        pub ext_temp_refresh: bool,
+        pub therm_sensor: bool,
+        pub is_ecc: bool,
+        pub pins_mirrored: bool,
     }
-    let mut status = (!spd_crc_matches(spd)).then_some(Ddr3AttrError::Crc);
-    let mut invalid = |bad: bool| {
-        if bad {
-            status = Some(Ddr3AttrError::InvalidField);
+
+    /// XMP profile selector.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum XmpProfile {
+        One,
+        Two,
+    }
+
+    /// DDR3 timing attributes in 1/256 ns with fine-timebase corrections.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Ddr3Attr {
+        pub dimm_type: u8,
+        /// Supported CAS latencies; bit 0 is CL4.
+        pub cas_supported: u16,
+        pub flags: Ddr3Flags,
+        pub width: u8,
+        pub ranks: u8,
+        pub row_bits: u8,
+        pub col_bits: u8,
+        pub size_mb: u32,
+        pub t_ck: u32,
+        pub t_aa: u32,
+        pub t_wr: u32,
+        pub t_rcd: u32,
+        pub t_rrd: u32,
+        pub t_rp: u32,
+        pub t_ras: u32,
+        pub t_rc: u32,
+        pub t_rfc: u32,
+        pub t_wtr: u32,
+        pub t_rtp: u32,
+        pub t_faw: u32,
+        /// Only XMP profiles specify tCWL and command rate; zero otherwise.
+        pub t_cwl: u32,
+        pub t_cmd: u32,
+        pub reference_card: u8,
+        pub voltage: u16,
+        pub dimms_per_channel: u8,
+    }
+
+    /// Why an SPD cannot describe a usable DDR3 module.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Ddr3AttrError {
+        NotDdr3,
+        Crc,
+        InvalidField,
+        NoXmp,
+    }
+
+    /// Manufacturing-data CRC used to detect a changed DIMM.
+    #[must_use]
+    pub fn unique_crc(spd: &[u8; 256]) -> u16 {
+        crate::crc16(&spd[UNIQUE_ID])
+    }
+
+    fn spd_crc_matches(spd: &[u8; 256]) -> bool {
+        let covered = if spd[0] & 0x80 != 0 { 117 } else { 126 };
+        crate::crc16(&spd[..covered]) == u16::from_le_bytes([spd[126], spd[127]])
+    }
+
+    /// Medium timebase in 1/256 ns: dividend / divisor ns.
+    fn mtb(dividend: u8, divisor: u8) -> Option<u32> {
+        (divisor != 0).then(|| (u32::from(dividend) << 8) / u32::from(divisor))
+    }
+
+    fn ftb_correct(value: u32, correction: u8, ftb: u32) -> u32 {
+        let delta = (i32::from(correction as i8) * ftb as i32 - 500) / 1000;
+        value.wrapping_add_signed(delta)
+    }
+
+    /// Decode JEDEC timings with non-fatal CRC and field status reporting.
+    /// Unlike [`super::decode_dimm`], CRC and field errors may accompany
+    /// decoded attributes; the controller decides whether they are safe to use.
+    pub fn decode_attr(
+        spd: &[u8; 256],
+    ) -> Result<(Ddr3Attr, Option<Ddr3AttrError>), Ddr3AttrError> {
+        if spd[SPD_MEMORY_TYPE as usize] != DDR3 {
+            return Err(Ddr3AttrError::NotDdr3);
         }
-    };
-    invalid((spd[4] >> 4) & 7 > 3);
-    let capacity_shift = spd[4] & 0x0f;
-    invalid(capacity_shift > 6);
-    let row_code = (spd[5] >> 3) & 7;
-    let col_code = spd[5] & 7;
-    invalid(row_code > 4 || col_code > 3);
-    let mut flags = Ddr3Flags::default();
-    let mut voltage = 0;
-    if spd[6] & (1 << 2) != 0 {
-        flags.operable_1_25v = true;
-        voltage = 1250;
+        let mut status = (!spd_crc_matches(spd)).then_some(Ddr3AttrError::Crc);
+        let mut invalid = |bad: bool| {
+            if bad {
+                status = Some(Ddr3AttrError::InvalidField);
+            }
+        };
+        invalid((spd[4] >> 4) & 7 > 3);
+        let capacity_shift = spd[4] & 0x0f;
+        invalid(capacity_shift > 6);
+        let row_code = (spd[5] >> 3) & 7;
+        let col_code = spd[5] & 7;
+        invalid(row_code > 4 || col_code > 3);
+        let mut flags = Ddr3Flags::default();
+        let mut voltage = 0;
+        if spd[6] & (1 << 2) != 0 {
+            flags.operable_1_25v = true;
+            voltage = 1250;
+        }
+        if spd[6] & (1 << 1) != 0 {
+            flags.operable_1_35v = true;
+            voltage = 1300;
+        }
+        if spd[6] & 1 == 0 {
+            flags.operable_1_50v = true;
+            voltage = 1500;
+        }
+        let rank_code = (spd[7] >> 3) & 7;
+        invalid(rank_code > 3);
+        let width_code = spd[7] & 7;
+        invalid(width_code > 3);
+        let ranks = rank_code + 1;
+        let width = 4u8.wrapping_shl(u32::from(width_code));
+        let extension = (spd[8] >> 3) & 3;
+        invalid(extension > 1);
+        flags.is_ecc = extension != 0;
+        let bus_code = spd[8] & 7;
+        invalid(bus_code > 3);
+        let bus_width = 8u32 << bus_code.min(7);
+        // Reserved codes, which `status` reports, reach past 32 bits.
+        let size_mb = (1u64 << (capacity_shift + 5))
+            .saturating_mul(u64::from(bus_width) * u64::from(ranks))
+            .checked_div(width.into())
+            .map_or(0, |mb| u32::try_from(mb).unwrap_or(u32::MAX));
+        let mtb = mtb(spd[10], spd[11]).ok_or(Ddr3AttrError::InvalidField)?;
+        let byte = |index: usize| u32::from(spd[index]);
+        let mut attr = Ddr3Attr {
+            dimm_type: spd[3] & 0x0f,
+            cas_supported: u16::from_le_bytes([spd[14], spd[15]]),
+            flags,
+            width,
+            ranks,
+            row_bits: row_code + 12,
+            col_bits: col_code + 9,
+            size_mb,
+            t_ck: byte(12) * mtb,
+            t_aa: byte(16) * mtb,
+            t_wr: byte(17) * mtb,
+            t_rcd: byte(18) * mtb,
+            t_rrd: byte(19) * mtb,
+            t_rp: byte(20) * mtb,
+            t_ras: (((byte(21) & 0x0f) << 8) + byte(22)) * mtb,
+            t_rc: (((byte(21) & 0xf0) << 4) + byte(23)) * mtb,
+            t_rfc: ((byte(25) << 8) + byte(24)) * mtb,
+            t_wtr: byte(26) * mtb,
+            t_rtp: byte(27) * mtb,
+            t_faw: (((byte(28) & 0x0f) << 8) + byte(29)) * mtb,
+            t_cwl: 0,
+            t_cmd: 0,
+            reference_card: spd[62] & 0x1f,
+            voltage,
+            dimms_per_channel: 3,
+        };
+        if spd[1] >= 0x11 && spd[9] & 0x0f != 0 {
+            let ftb = ((u32::from(spd[9]) & 0xf0) << 4) / (u32::from(spd[9]) & 0x0f);
+            attr.t_ck = ftb_correct(attr.t_ck, spd[34], ftb);
+            attr.t_aa = ftb_correct(attr.t_aa, spd[35], ftb);
+            attr.t_rcd = ftb_correct(attr.t_rcd, spd[36], ftb);
+            attr.t_rp = ftb_correct(attr.t_rp, spd[37], ftb);
+            attr.t_rc = ftb_correct(attr.t_rc, spd[38], ftb);
+        }
+        let features = spd[30];
+        attr.flags.dll_off_mode = features & 0x80 != 0;
+        attr.flags.rzq7_supported = features & 0x02 != 0;
+        attr.flags.rzq6_supported = features & 0x01 != 0;
+        let thermal = spd[31];
+        attr.flags.pasr = thermal & 0x80 != 0;
+        attr.flags.odts = thermal & 0x08 != 0;
+        attr.flags.asr = thermal & 0x04 != 0;
+        attr.flags.ext_temp_range = thermal & 0x02 != 0;
+        attr.flags.ext_temp_refresh = thermal & 0x01 != 0;
+        attr.flags.therm_sensor = spd[32] & 0x80 != 0;
+        attr.flags.pins_mirrored = spd[63] & 0x01 != 0;
+        Ok((attr, status))
     }
-    if spd[6] & (1 << 1) != 0 {
-        flags.operable_1_35v = true;
-        voltage = 1300;
-    }
-    if spd[6] & 1 == 0 {
-        flags.operable_1_50v = true;
-        voltage = 1500;
-    }
-    let rank_code = (spd[7] >> 3) & 7;
-    invalid(rank_code > 3);
-    let width_code = spd[7] & 7;
-    invalid(width_code > 3);
-    let ranks = rank_code + 1;
-    let width = 4u8.wrapping_shl(u32::from(width_code));
-    let extension = (spd[8] >> 3) & 3;
-    invalid(extension > 1);
-    flags.is_ecc = extension != 0;
-    let bus_code = spd[8] & 7;
-    invalid(bus_code > 3);
-    let bus_width = 8u32 << bus_code.min(7);
-    // Reserved codes, which `status` reports, reach past 32 bits.
-    let size_mb = (1u64 << (capacity_shift + 5))
-        .saturating_mul(u64::from(bus_width) * u64::from(ranks))
-        .checked_div(width.into())
-        .map_or(0, |mb| u32::try_from(mb).unwrap_or(u32::MAX));
-    let mtb = mtb(spd[10], spd[11]).ok_or(Ddr3AttrError::InvalidField)?;
-    let byte = |index: usize| u32::from(spd[index]);
-    let mut attr = Ddr3Attr {
-        dimm_type: spd[3] & 0x0f,
-        cas_supported: u16::from_le_bytes([spd[14], spd[15]]),
-        flags,
-        width,
-        ranks,
-        row_bits: row_code + 12,
-        col_bits: col_code + 9,
-        size_mb,
-        t_ck: byte(12) * mtb,
-        t_aa: byte(16) * mtb,
-        t_wr: byte(17) * mtb,
-        t_rcd: byte(18) * mtb,
-        t_rrd: byte(19) * mtb,
-        t_rp: byte(20) * mtb,
-        t_ras: (((byte(21) & 0x0f) << 8) + byte(22)) * mtb,
-        t_rc: (((byte(21) & 0xf0) << 4) + byte(23)) * mtb,
-        t_rfc: ((byte(25) << 8) + byte(24)) * mtb,
-        t_wtr: byte(26) * mtb,
-        t_rtp: byte(27) * mtb,
-        t_faw: (((byte(28) & 0x0f) << 8) + byte(29)) * mtb,
-        t_cwl: 0,
-        t_cmd: 0,
-        reference_card: spd[62] & 0x1f,
-        voltage,
-        dimms_per_channel: 3,
-    };
-    if spd[1] >= 0x11 && spd[9] & 0x0f != 0 {
-        let ftb = ((u32::from(spd[9]) & 0xf0) << 4) / (u32::from(spd[9]) & 0x0f);
-        attr.t_ck = ftb_correct(attr.t_ck, spd[34], ftb);
-        attr.t_aa = ftb_correct(attr.t_aa, spd[35], ftb);
-        attr.t_rcd = ftb_correct(attr.t_rcd, spd[36], ftb);
-        attr.t_rp = ftb_correct(attr.t_rp, spd[37], ftb);
-        attr.t_rc = ftb_correct(attr.t_rc, spd[38], ftb);
-    }
-    let features = spd[30];
-    attr.flags.dll_off_mode = features & 0x80 != 0;
-    attr.flags.rzq7_supported = features & 0x02 != 0;
-    attr.flags.rzq6_supported = features & 0x01 != 0;
-    let thermal = spd[31];
-    attr.flags.pasr = thermal & 0x80 != 0;
-    attr.flags.odts = thermal & 0x08 != 0;
-    attr.flags.asr = thermal & 0x04 != 0;
-    attr.flags.ext_temp_range = thermal & 0x02 != 0;
-    attr.flags.ext_temp_refresh = thermal & 0x01 != 0;
-    attr.flags.therm_sensor = spd[32] & 0x80 != 0;
-    attr.flags.pins_mirrored = spd[63] & 0x01 != 0;
-    Ok((attr, status))
-}
 
-pub fn decode_xmp(spd: &[u8; 256], profile: XmpProfile) -> Result<Ddr3Attr, Ddr3AttrError> {
-    let (mut attr, status) = decode_attr(spd)?;
-    if let Some(error) = status {
-        return Err(error);
+    /// Decode an enabled XMP profile on top of valid JEDEC attributes.
+    pub fn decode_xmp(spd: &[u8; 256], profile: XmpProfile) -> Result<Ddr3Attr, Ddr3AttrError> {
+        let (mut attr, status) = decode_attr(spd)?;
+        if let Some(error) = status {
+            return Err(error);
+        }
+        if spd[176] != 0x0c || spd[177] != 0x4a {
+            return Err(Ddr3AttrError::NoXmp);
+        }
+        let (enable, xmp, mtb, dimms) = match profile {
+            XmpProfile::One => (
+                spd[178] & 1,
+                185,
+                mtb(spd[180], spd[181]),
+                (spd[178] >> 2) & 3,
+            ),
+            XmpProfile::Two => (
+                spd[178] & 2,
+                220,
+                mtb(spd[182], spd[183]),
+                (spd[178] >> 4) & 3,
+            ),
+        };
+        if enable == 0 {
+            return Err(Ddr3AttrError::NoXmp);
+        }
+        let mtb = mtb.ok_or(Ddr3AttrError::NoXmp)?;
+        let x = |index: usize| u32::from(spd[xmp + index]);
+        attr.dimms_per_channel = dimms + 1;
+        let v = spd[xmp];
+        attr.voltage = u16::from(v & 1) * 50
+            + u16::from((v >> 1) & 0xf) * 100
+            + u16::from((v >> 5) & 3) * 1000;
+        attr.t_ck = x(1) * mtb;
+        attr.cas_supported = u16::from_le_bytes([spd[xmp + 3], spd[xmp + 4]]) & 0x7fff;
+        attr.t_aa = x(2) * mtb;
+        attr.t_wr = x(8) * mtb;
+        attr.t_rcd = x(7) * mtb;
+        attr.t_rrd = x(17) * mtb;
+        attr.t_rp = x(6) * mtb;
+        attr.t_ras = (((x(9) & 0x0f) << 8) + x(10)) * mtb;
+        attr.t_rc = (((x(9) & 0xf0) << 4) + x(11)) * mtb;
+        attr.t_rfc = ((x(15) << 8) + x(14)) * mtb;
+        attr.t_wtr = x(20) * mtb;
+        attr.t_rtp = x(16) * mtb;
+        attr.t_faw = (((x(18) & 0x0f) << 8) + x(19)) * mtb;
+        attr.t_cwl = x(5) * mtb;
+        attr.t_cmd = x(23) * mtb;
+        Ok(attr)
     }
-    if spd[176] != 0x0c || spd[177] != 0x4a {
-        return Err(Ddr3AttrError::NoXmp);
-    }
-    let (enable, xmp, mtb, dimms) = match profile {
-        XmpProfile::One => (
-            spd[178] & 1,
-            185,
-            mtb(spd[180], spd[181]),
-            (spd[178] >> 2) & 3,
-        ),
-        XmpProfile::Two => (
-            spd[178] & 2,
-            220,
-            mtb(spd[182], spd[183]),
-            (spd[178] >> 4) & 3,
-        ),
-    };
-    if enable == 0 {
-        return Err(Ddr3AttrError::NoXmp);
-    }
-    let mtb = mtb.ok_or(Ddr3AttrError::NoXmp)?;
-    let x = |index: usize| u32::from(spd[xmp + index]);
-    attr.dimms_per_channel = dimms + 1;
-    let v = spd[xmp];
-    attr.voltage =
-        u16::from(v & 1) * 50 + u16::from((v >> 1) & 0xf) * 100 + u16::from((v >> 5) & 3) * 1000;
-    attr.t_ck = x(1) * mtb;
-    attr.cas_supported = u16::from_le_bytes([spd[xmp + 3], spd[xmp + 4]]) & 0x7fff;
-    attr.t_aa = x(2) * mtb;
-    attr.t_wr = x(8) * mtb;
-    attr.t_rcd = x(7) * mtb;
-    attr.t_rrd = x(17) * mtb;
-    attr.t_rp = x(6) * mtb;
-    attr.t_ras = (((x(9) & 0x0f) << 8) + x(10)) * mtb;
-    attr.t_rc = (((x(9) & 0xf0) << 4) + x(11)) * mtb;
-    attr.t_rfc = ((x(15) << 8) + x(14)) * mtb;
-    attr.t_wtr = x(20) * mtb;
-    attr.t_rtp = x(16) * mtb;
-    attr.t_faw = (((x(18) & 0x0f) << 8) + x(19)) * mtb;
-    attr.t_cwl = x(5) * mtb;
-    attr.t_cmd = x(23) * mtb;
-    Ok(attr)
 }
 
 /// A synthetic DDR3-800 SO-DIMM SPD (2 ranks of x8 1 Gbit chips), for the
@@ -832,6 +989,7 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
+    use super::attr::*;
     use super::testing::synthetic_ddr3_spd;
     use super::*;
 
@@ -843,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn timing_attributes_preserve_coreboot_crc_tolerance() {
+    fn timing_attributes_report_nonfatal_crc_and_field_errors() {
         let spd = with_crc(synthetic_ddr3_spd());
         let (attr, status) = decode_attr(&spd).unwrap();
         assert_eq!(status, None);
@@ -869,7 +1027,7 @@ mod tests {
         spd[35] = 10;
         let (attr, status) = decode_attr(&with_crc(spd)).unwrap();
         assert_eq!(status, None);
-        // Signed division truncates toward zero, as in coreboot ddr3.c.
+        // Signed division truncates toward zero.
         assert_eq!(attr.t_ck, 320 - 3);
         assert_eq!(attr.t_aa, 110 * 32 + 2);
         spd[11] = 0;

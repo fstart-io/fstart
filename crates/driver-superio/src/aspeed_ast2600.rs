@@ -6,15 +6,10 @@
 //! NOT call AST2500's SCU84/90 routing helper or program registers60/61.
 //! Host decodes and BMC readiness are the platform's responsibility.
 
-use fstart_core::indexed::Indexed;
-use tock_registers::{interfaces::Writeable, register_bitfields};
+use crate::LogicalDevice;
+use tock_registers::interfaces::Writeable;
 
 pub const CONFIG_PORT: u16 = 0x2e;
-register_bitfields![u8,
-    LogicalDevice [NUMBER OFFSET(0) NUMBITS(8) []],
-    Activation [ENABLE OFFSET(0) NUMBITS(1) []],
-    InterruptSelect [VALUE OFFSET(0) NUMBITS(8) []]
-];
 
 /// The exact 15 writes through any tock-compatible index/data pair.
 /// The caller serializes and exclusively owns both ports throughout.
@@ -25,16 +20,17 @@ where
 {
     index.set(0xa5);
     index.set(0xa5);
-    let ldn = Indexed::<_, _, LogicalDevice::Register>::new(index, data, 0x07);
-    let activation = Indexed::<_, _, Activation::Register>::new(index, data, 0x30);
-    // This is the AST interrupt-select register, not standard PnP IRQ0x70.
-    let interrupt = Indexed::<_, _, InterruptSelect::Register>::new(index, data, 0x71);
-    ldn.write(LogicalDevice::NUMBER.val(2));
-    activation.write(Activation::ENABLE::CLEAR);
-    interrupt.write(InterruptSelect::VALUE.val(0));
-    activation.write(Activation::ENABLE::SET);
-    ldn.write(LogicalDevice::NUMBER.val(3));
-    interrupt.write(InterruptSelect::VALUE.val(0));
+    let write = |reg: u8, val: u8| {
+        index.set(reg);
+        data.set(val);
+    };
+    let mut uart1 = LogicalDevice::select(2, |_| 0, write);
+    uart1.set_enabled(false);
+    // This is the AST interrupt-select register, not standard PnP IRQ 0x70.
+    uart1.write(0x71, 0);
+    uart1.set_enabled(true);
+    let mut uart2 = LogicalDevice::select(3, |_| 0, write);
+    uart2.write(0x71, 0);
     index.set(0xaa);
 }
 

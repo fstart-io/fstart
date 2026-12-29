@@ -377,26 +377,39 @@ mod tests {
         fn delay_ns(&mut self, _: u32) {}
     }
 
+    fn as_rw<R: tock_registers::RegisterLongName>(
+        reg: &MmioReadOnly<u32, R>,
+    ) -> &MmioReadWrite<u32, R> {
+        // SAFETY: `MmioReadOnly` and `MmioReadWrite` are both
+        // `#[repr(transparent)]` over `UnsafeCell<u32>`, and tests simulate
+        // hardware mutating read-only status/identity registers.
+        unsafe { &*core::ptr::from_ref(reg).cast::<MmioReadWrite<u32, R>>() }
+    }
+
+    unsafe fn locality<'a>(base: usize) -> &'a Locality {
+        // SAFETY: caller provides a 4 KiB-aligned `MockPage` base address.
+        unsafe { &*(base as *const Locality) }
+    }
     #[repr(align(4096))]
     struct MockPage([u8; 0x1000]);
 
     impl MockPage {
         fn init(&mut self) {
-            let base = self.0.as_ptr() as usize;
+            let base = self.0.as_mut_ptr() as usize;
             let data = (base + DATA_BUFFER_OFFSET) as u64;
-            let write_u32 = |buf: &mut [u8], off: usize, val: u32| {
-                buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
-            };
-            write_u32(&mut self.0, 0x000, (1 << 7) | (1 << 1));
-            write_u32(&mut self.0, 0x030, 1 | (0x02 << 24));
-            write_u32(&mut self.0, 0x034, (0x0001 << 16) | 0x15D1);
-            write_u32(&mut self.0, 0x044, 1 << 1);
-            write_u32(&mut self.0, 0x058, 0xF80);
-            write_u32(&mut self.0, 0x05C, data as u32);
-            write_u32(&mut self.0, 0x060, (data >> 32) as u32);
-            write_u32(&mut self.0, 0x064, 0xF80);
-            write_u32(&mut self.0, 0x068, data as u32);
-            write_u32(&mut self.0, 0x06C, (data >> 32) as u32);
+            let regs = unsafe { locality(base) };
+            as_rw(&regs.loc_state)
+                .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
+            as_rw(&regs.interface_id)
+                .write(InterfaceId::INTERFACE_TYPE::Crb + InterfaceId::RID.val(0x02));
+            as_rw(&regs.did_vid).write(DidVid::DID.val(0x0001) + DidVid::VID.val(0x15D1));
+            as_rw(&regs.control.sts).write(CtrlSts::TPM_IDLE::SET);
+            regs.control.cmd_size.set(0xF80);
+            regs.control.cmd_laddr.set(data as u32);
+            regs.control.cmd_haddr.set((data >> 32) as u32);
+            regs.control.rsp_size.set(0xF80);
+            regs.control.rsp_laddr.set(data as u32);
+            regs.control.rsp_haddr.set((data >> 32) as u32);
         }
     }
 
@@ -412,33 +425,29 @@ mod tests {
 
     impl DelayNs for StatefulCrb {
         fn delay_ns(&mut self, _: u32) {
-            unsafe {
-                let req = (self.base + 0x040) as *mut u32;
-                let sts = (self.base + 0x044) as *mut u32;
-                let cancel = (self.base + 0x048) as *mut u32;
-                let start = (self.base + 0x04C) as *mut u32;
-                let req_val = fstart_core::mmio::read32(req);
-                if req_val & 1 != 0 {
-                    if self.in_idle {
-                        self.in_idle = false;
-                        fstart_core::mmio::write32(sts, 0);
-                        fstart_core::mmio::write32(req, 0);
-                    }
-                } else if req_val & 2 != 0 {
-                    self.in_idle = true;
-                    fstart_core::mmio::write32(sts, 1 << 1);
-                    fstart_core::mmio::write32(req, 0);
+            let regs = unsafe { locality(self.base) };
+            let req = regs.control.req.extract();
+            if req.is_set(CtrlReq::CMD_READY) {
+                if self.in_idle {
+                    self.in_idle = false;
+                    as_rw(&regs.control.sts).set(0);
+                    regs.control.req.set(0);
                 }
-                if fstart_core::mmio::read32(start) & 1 != 0 {
-                    if self.timeout_next {
-                        if fstart_core::mmio::read32(cancel) & 1 != 0 {
-                            self.cancel_seen = true;
-                            self.timeout_next = false;
-                            fstart_core::mmio::write32(start, 0);
-                        }
-                    } else {
-                        fstart_core::mmio::write32(start, 0);
+            } else if req.is_set(CtrlReq::GO_IDLE) {
+                // GO_IDLE
+                self.in_idle = true;
+                as_rw(&regs.control.sts).write(CtrlSts::TPM_IDLE::SET);
+                regs.control.req.set(0);
+            }
+            if regs.control.start.is_set(CtrlStart::START) {
+                if self.timeout_next {
+                    if regs.control.cancel.is_set(CtrlCancel::CANCEL) {
+                        self.cancel_seen = true;
+                        self.timeout_next = false;
+                        regs.control.start.set(0);
                     }
+                } else {
+                    regs.control.start.set(0);
                 }
             }
         }
@@ -459,12 +468,12 @@ mod tests {
                 revision: 2,
             })
         );
-        unsafe { fstart_core::mmio::write32(base as *mut u32, 0) };
+        let regs = unsafe { locality(base) };
+        as_rw(&regs.loc_state).set(0);
         assert_eq!(crb.probe(), None);
-        unsafe {
-            fstart_core::mmio::write32(base as *mut u32, (1 << 7) | (1 << 1));
-            fstart_core::mmio::write32((base + 0x030) as *mut u32, 0);
-        }
+        as_rw(&regs.loc_state)
+            .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
+        as_rw(&regs.interface_id).write(InterfaceId::INTERFACE_TYPE::Fifo);
         assert_eq!(crb.probe(), None);
     }
 
@@ -479,10 +488,11 @@ mod tests {
         ];
         // Through `base`, like the driver: writing `page.0` directly would
         // invalidate the pointer the driver holds.
+        let regs = unsafe { locality(base) };
+        regs.control.rsp_size.set(0x200);
+        regs.control.rsp_laddr.set(rsp_addr as u32);
+        regs.control.rsp_haddr.set((rsp_addr >> 32) as u32);
         unsafe {
-            fstart_core::mmio::write32((base + 0x064) as *mut u32, 0x200);
-            fstart_core::mmio::write32((base + 0x068) as *mut u32, rsp_addr as u32);
-            fstart_core::mmio::write32((base + 0x06C) as *mut u32, (rsp_addr >> 32) as u32);
             core::ptr::copy_nonoverlapping(
                 expected_rsp.as_ptr(),
                 (base + 0x200) as *mut u8,
@@ -518,10 +528,7 @@ mod tests {
         crb.delay.timeout_next = true;
         assert_eq!(crb.transmit(&cmd, &mut rsp), Err(Error::Timeout));
         assert!(crb.delay.cancel_seen);
-        assert_eq!(
-            unsafe { fstart_core::mmio::read32((base + 0x048) as *const u32) },
-            0
-        );
+        assert_eq!(regs.control.cancel.get(), 0);
         assert_eq!(crb.transmit(&cmd, &mut rsp), Ok(12));
     }
 
@@ -531,10 +538,9 @@ mod tests {
         page.init();
         let base = page.0.as_mut_ptr() as usize;
         let bad_addr = (base + LOCALITY_SIZE) as u64;
-        unsafe {
-            fstart_core::mmio::write32((base + 0x05C) as *mut u32, bad_addr as u32);
-            fstart_core::mmio::write32((base + 0x060) as *mut u32, (bad_addr >> 32) as u32);
-        }
+        let regs = unsafe { locality(base) };
+        regs.control.cmd_laddr.set(bad_addr as u32);
+        regs.control.cmd_haddr.set((bad_addr >> 32) as u32);
         let mut crb = unsafe {
             Crb::new(
                 base,

@@ -71,13 +71,8 @@ pub fn dimms(apob: &Apob, channels_per_die: u8, die_exists: impl Fn(u8, u8) -> b
                     .dimms()
                     .find(|(c, d, _)| *c == channel && *d == seed.dimm)
                     .ok_or("no SPD record")?;
-                fstart_driver_spd::ddr4::inventory(
-                    &record.jedec_spd(),
-                    configured,
-                    channel,
-                    seed.dimm,
-                )
-                .map_err(spd_error)
+                fstart_driver_spd::inventory(&record.jedec_spd(), configured, channel, seed.dimm)
+                    .map_err(spd_error)
             });
             module.unwrap_or_else(|why| {
                 fstart_log::warn!(
@@ -102,18 +97,18 @@ pub fn dimms(apob: &Apob, channels_per_die: u8, die_exists: impl Fn(u8, u8) -> b
     dimms
 }
 
-fn spd_error(error: fstart_driver_spd::ddr4::Error) -> &'static str {
-    use fstart_driver_spd::ddr4::Error;
+fn spd_error(error: fstart_driver_spd::SpdError) -> &'static str {
+    use fstart_driver_spd::SpdError;
     match error {
-        Error::TooShort => "SPD too short",
-        Error::NotDdr4 => "not a DDR4 SPD",
-        Error::Header => "SPD header",
-        Error::Revision => "SPD revision",
-        Error::Crc => "SPD CRC",
-        Error::ModuleType => "hybrid module",
-        Error::Organization => "SPD organization",
-        Error::Timebase => "SPD timebase",
-        Error::Clock => "SPD clock",
+        SpdError::TooShort => "SPD too short",
+        SpdError::UnsupportedType(_) => "unsupported SPD memory type",
+        SpdError::Header => "SPD header",
+        SpdError::Revision => "SPD revision",
+        SpdError::Crc => "SPD CRC",
+        SpdError::ModuleType => "hybrid module",
+        SpdError::Organization => "SPD organization",
+        SpdError::Timebase => "SPD timebase",
+        SpdError::Clock => "SPD clock",
     }
 }
 

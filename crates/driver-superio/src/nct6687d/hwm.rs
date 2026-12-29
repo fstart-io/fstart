@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Native NCT6687D HWM configuration, translated from coreboot's
-//! nct6687d_hwm.c/chip.h.
+//! Native NCT6687D HWM configuration.
 //!
 //! Caller exclusively owns firmware port zero, serializes SMM/other agents,
 //! and has already enabled the EC decode and board multifunction pins. This

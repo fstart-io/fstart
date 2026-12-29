@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Nuvoton NCT6797D PnP resources, pin policy and banked hardware monitor.
 
-use crate::{ConfigMode, IoResource, SuperIo, SuperIoChip, SuperIoConfig};
+use crate::{IoResource, SuperIo, SuperIoChip, SuperIoConfig};
 use fstart_core::{
     pio::{IndexedPioRegister, PioRegister},
     services::{
@@ -64,41 +64,14 @@ impl SuperIoChip for Nct6797dChip {
     const GPIO_LDN: Option<u8> = None;
     const CIR_LDN: Option<u8> = None;
     const PARALLEL_LDN: Option<u8> = Some(1);
-
-    fn validate_config(config: &SuperIoConfig) -> Result<(), DeviceError> {
-        if config.com2.is_some()
-            || config.env_controller.is_some()
-            || config.gpio.is_some()
-            || config.cir.is_some()
-        {
-            return Err(DeviceError::ConfigError);
-        }
-        if config.com1.is_some_and(|com| !valid_window(com.io_base))
-            || config
-                .parallel
-                .is_some_and(|parallel| !valid_window(parallel.io_base))
-            || config.keyboard.is_some_and(|kbc| {
-                !(1..0x1000).contains(&kbc.io_base) || !(1..0x1000).contains(&kbc.io_ext)
-            })
-        {
-            return Err(DeviceError::ConfigError);
-        }
-        Ok(())
-    }
+    const IO_WINDOW_MASK: Option<u16> = Some(0x0ff8);
+    const KBC_IO_MASK: Option<u16> = Some(0x0fff);
 }
 
 pub type Nct6797d = SuperIo<Nct6797dChip>;
 
 fn valid_window(base: u16) -> bool {
     (8..0x1000).contains(&base) && base.is_multiple_of(8)
-}
-
-fn require_chip(session: &ConfigMode<'_, Nct6797dChip>) -> Result<(), DeviceError> {
-    if Nct6797dChip::matches_chip_id(session.read_chip_id()) {
-        Ok(())
-    } else {
-        Err(DeviceError::InitFailed)
-    }
 }
 
 /// Pin, power and HWM policy registers used by board tables. The normal
@@ -171,7 +144,7 @@ impl Nct6797d {
             return Err(DeviceError::ConfigError);
         }
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         for entry in updates {
             let update = match *entry {
                 PinUpdate::Global(update) => update,
@@ -188,7 +161,7 @@ impl Nct6797d {
     /// Enable or disable the ErP low-power policy bit (NuvEUPPei).
     pub fn configure_erp(&self, enabled: bool) -> Result<(), DeviceError> {
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         session.logical_device(PinDevice::Erp as u8);
         session
             .register::<ErpActivation::Register>(0x30)
@@ -202,7 +175,7 @@ impl Nct6797d {
     pub fn calibrate_erp(&self, timer: &dyn Timer, settle_us: u64) -> Result<(), DeviceError> {
         // NCT6797DPeiInit 9029f23e-e1ee-40d1-9382-36dd61a63eaa, 09efadd1.
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         let mut erp = session.logical_device(PinDevice::Erp as u8);
         let clock = session.register::<ErpTrimClock::Register>(0xf4);
         clock.modify(ErpTrimClock::SELECT::Calibration);
@@ -238,7 +211,7 @@ impl Nct6797d {
             return Err(DeviceError::ConfigError);
         }
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         let mut device = session.logical_device(HWM_LDN);
         let base = IoResource::Primary(config.base);
         device.set_enabled(false);

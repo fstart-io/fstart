@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Register placements used by native nct6687d_hwm.c, from nct6687d_hwm.h.
-//! Fan arguments are ZERO-based array indices (native macros take 1..=10).
+//! NCT6687D HWM register placements.
+//! Fan arguments are ZERO-based array indices.
 
 pub const HWM_CONFIG: u16 = 0x0180;
 pub const SMBUS_MASTER_CFG1: u16 = 0x0460;

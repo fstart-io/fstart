@@ -5,11 +5,11 @@
 //! on controller 0. Detection does not write EEPROM data or GPIO outputs.
 
 use core::fmt::Debug;
+use crabefi_hw::designware::DesignWare;
 use eeprom24x::{Eeprom24x, SlaveAddr};
 use embedded_hal::i2c::I2c;
 use fstart_core::services::{Timer, TimerDelay};
 use fstart_driver_amd::fch::smbus::{I2C_TIMING, i2c_base};
-use fstart_driver_i2c::designware::DesignWare;
 use fstart_driver_redriver::ds125br401a::{Ds125Br401a, Settings};
 use fstart_platform_amd::sp3::board::BoardError;
 use pca9535::{Expander, GPIOBank, Pca9535Immediate, Register, StandardExpanderInterface};

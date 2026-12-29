@@ -749,13 +749,8 @@ fn build_memory_info(
                 continue;
             }
             let device = if active[ch][slot] {
-                fstart_driver_spd::ddr4::inventory(
-                    &spd[ch][slot],
-                    configured_mts,
-                    ch as u8,
-                    slot as u8,
-                )
-                .unwrap_or_else(|_| MemoryDevice::unknown(ch as u8, slot as u8))
+                fstart_driver_spd::inventory(&spd[ch][slot], configured_mts, ch as u8, slot as u8)
+                    .unwrap_or_else(|_| MemoryDevice::unknown(ch as u8, slot as u8))
             } else {
                 MemoryDevice::empty(ch as u8, slot as u8)
             };

@@ -284,7 +284,7 @@ fn inventory_from(
     let mut dimms = heapless::Vec::new();
     for p in memory.positions {
         let device = if p.present() {
-            let mut device = fstart_driver_spd::ddr5::inventory(
+            let mut device = fstart_driver_spd::inventory(
                 &memory
                     .spd(p)
                     .ok_or(ApobError::Value {
