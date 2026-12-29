@@ -26,7 +26,7 @@ pub(crate) struct ImportedRegion {
 
 /// Compare the complete physical region map with the board layout. As in
 /// coreboot's ifdtool, the platform selects the version (not the donor).
-pub(crate) fn validate(layout: &IntelIfdFlashLayout, rom: &[u8]) -> Result<Range<usize>, String> {
+pub fn validate(layout: &IntelIfdFlashLayout, rom: &[u8]) -> Result<Range<usize>, String> {
     layout.check()?;
     if layout
         .regions
