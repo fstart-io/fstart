@@ -83,24 +83,28 @@ impl PayloadBoot {
     ///
     /// # Safety
     ///
-    /// `self.fdt_addr()` must either be zero or point to a readable flattened
-    /// device tree that remains valid for the rest of the boot flow.
+    /// `self.fdt_addr()` must either be zero or point to a single initialized,
+    /// immutable allocation of at least 8 readable bytes (and, when the FDT
+    /// magic matches, the full header-advertised `totalsize` bytes) valid for
+    /// `'static`.
     #[must_use]
     pub unsafe fn fdt_bytes(&self) -> Option<&'static [u8]> {
-        let size = unsafe { fdt_total_size(self.fdt_addr)? };
-        // SAFETY: caller guarantees the address is readable for `size` bytes.
-        Some(unsafe { core::slice::from_raw_parts(self.fdt_addr as *const u8, size as usize) })
+        // SAFETY: caller guarantees the `blob_from_addr` preconditions.
+        let bytes = unsafe { fstart_fdt::blob_from_addr(self.fdt_addr)? };
+        let total = fstart_fdt::FdtView::new(bytes).ok()?.total_size();
+        bytes.get(..total)
     }
 
     /// Return a page-aligned FDT reservation for UEFI memory-map construction.
     ///
     /// # Safety
     ///
-    /// `self.fdt_addr()` must either be zero or point to a readable flattened
-    /// device tree header.
+    /// Same preconditions as [`Self::fdt_bytes`].
     #[must_use]
     pub unsafe fn fdt_reservation(&self) -> Option<(u64, u64)> {
-        let size = unsafe { fdt_total_size(self.fdt_addr)? };
+        // SAFETY: forwarded from caller.
+        let bytes = unsafe { self.fdt_bytes()? };
+        let size = u64::try_from(bytes.len()).ok()?;
         let start = self.fdt_addr & !0xfff;
         let end = (self.fdt_addr.checked_add(size)?.checked_add(0xfff)?) & !0xfff;
         Some((start, end - start))
@@ -226,23 +230,4 @@ fn checked_entry(actual: u64, expected: u64) -> Result<u64, ServiceError> {
         return Err(ServiceError::InvalidParam);
     }
     Ok(actual)
-}
-
-unsafe fn fdt_total_size(fdt_addr: u64) -> Option<u64> {
-    const FDT_MAGIC: u32 = 0xd00d_feed;
-
-    if fdt_addr == 0 {
-        return None;
-    }
-
-    let ptr = fdt_addr as *const u8;
-    // SAFETY: caller guarantees that at least the FDT header is readable.
-    let magic = unsafe { u32::from_be(core::ptr::read_unaligned(ptr.cast::<u32>())) };
-    if magic != FDT_MAGIC {
-        return None;
-    }
-
-    // SAFETY: caller guarantees that at least the FDT header is readable.
-    let total = unsafe { u32::from_be(core::ptr::read_unaligned(ptr.add(4).cast::<u32>())) };
-    Some(u64::from(total))
 }

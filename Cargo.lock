@@ -578,18 +578,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dtoolkit"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5427b960bccbff1c40fd8a246b346e3959551cb35bd93fc44fdbe292dfc455c9"
-dependencies = [
- "indexmap",
- "thiserror",
- "twox-hash",
- "zerocopy",
-]
-
-[[package]]
 name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1740,12 +1728,12 @@ dependencies = [
  "crabefi-memmap",
  "crabefi-ui",
  "crabios-core",
- "dtoolkit",
  "fstart-acpi",
  "fstart-arch",
  "fstart-core",
  "fstart-crypto",
  "fstart-driver-tpm",
+ "fstart-fdt",
  "fstart-ffs",
  "fstart-image-build",
  "fstart-log",
@@ -2328,13 +2316,13 @@ dependencies = [
 name = "fstart-platform-qemu"
 version = "0.1.0"
 dependencies = [
- "dtoolkit",
  "fstart-arch",
  "fstart-core",
  "fstart-coreboot",
  "fstart-driver-intel",
  "fstart-driver-tpm",
  "fstart-driver-uart",
+ "fstart-fdt",
  "fstart-image-build",
  "fstart-log",
  "fstart-payload",
@@ -3488,12 +3476,6 @@ name = "toml_writer"
 version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
-
-[[package]]
-name = "twox-hash"
-version = "2.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ea3136b675547379c4bd395ca6b938e5ad3c3d20fad76e7fe85f9e0d011419c"
 
 [[package]]
 name = "typed-path"

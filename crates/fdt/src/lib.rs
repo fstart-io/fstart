@@ -25,6 +25,12 @@
 
 #![no_std]
 
+mod view;
+pub use view::{
+    Children, FdtError, FdtNode, FdtProp, FdtView, MemoryReservation, MemoryReservations,
+    Properties, RegEntry, RegIter, StrList,
+};
+
 use zerocopy::byteorder::big_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -179,59 +185,95 @@ fn shift_right(
     Ok(())
 }
 
-/// Validate the FDT v17+ header and enforce standard non-overlapping block
-/// ordering: header -> mem_rsvmap -> dt_struct -> dt_strings.
-fn parse_header(buf: &[u8]) -> Result<HeaderLayout, FdtPatchError> {
-    let (magic, _) = U32::read_from_prefix(buf).map_err(|_| FdtPatchError::BadMagic)?;
-    if magic.get() != FDT_MAGIC {
-        return Err(FdtPatchError::BadMagic);
+/// Decoded v17+ FDT header fields before block-order policy checks.
+#[derive(Clone, Copy)]
+pub(crate) struct RawHeader {
+    pub(crate) totalsize: usize,
+    pub(crate) off_rsvmap: usize,
+    pub(crate) off_struct: usize,
+    pub(crate) off_strings: usize,
+    pub(crate) size_strings: usize,
+    pub(crate) size_struct: usize,
+}
+
+/// Decode and validate the FDT magic, version (>= 17), and `totalsize` against
+/// `buf.len()`. Shared by the read-only [`FdtView`] and the in-place patcher.
+pub(crate) fn parse_raw_header(buf: &[u8]) -> Result<RawHeader, FdtError> {
+    if buf.len() < 4 {
+        return Err(FdtError::TooShort);
     }
-    let (hdr, _) = FdtHeader::ref_from_prefix(buf).map_err(|_| FdtPatchError::StructureCorrupt)?;
+    let (magic, _) = U32::read_from_prefix(buf).map_err(|_| FdtError::TooShort)?;
+    if magic.get() != FDT_MAGIC {
+        return Err(FdtError::BadMagic);
+    }
+    if buf.len() < FDT_HEADER_SIZE {
+        return Err(FdtError::TooShort);
+    }
+    let (hdr, _) = FdtHeader::ref_from_prefix(buf).map_err(|_| FdtError::StructureCorrupt)?;
 
     if hdr.version.get() < FDT_VERSION_MIN || hdr.last_comp_version.get() > FDT_VERSION_MIN {
-        return Err(FdtPatchError::StructureCorrupt);
+        return Err(FdtError::StructureCorrupt);
     }
 
     let totalsize = hdr.totalsize.get() as usize;
-    let off_rsvmap = hdr.off_mem_rsvmap.get() as usize;
-    let off_struct = hdr.off_dt_struct.get() as usize;
-    let off_strings = hdr.off_dt_strings.get() as usize;
-    let size_strings = hdr.size_dt_strings.get() as usize;
-    let size_struct = hdr.size_dt_struct.get() as usize;
-
     if totalsize < FDT_HEADER_SIZE {
-        return Err(FdtPatchError::StructureCorrupt);
+        return Err(FdtError::StructureCorrupt);
     }
     if totalsize > buf.len() {
-        return Err(FdtPatchError::BufferTooSmall);
+        return Err(FdtError::TooShort);
     }
-    let struct_end = off_struct
-        .checked_add(size_struct)
+
+    Ok(RawHeader {
+        totalsize,
+        off_rsvmap: hdr.off_mem_rsvmap.get() as usize,
+        off_struct: hdr.off_dt_struct.get() as usize,
+        off_strings: hdr.off_dt_strings.get() as usize,
+        size_strings: hdr.size_dt_strings.get() as usize,
+        size_struct: hdr.size_dt_struct.get() as usize,
+    })
+}
+
+/// Validate the FDT v17+ header and enforce standard non-overlapping block
+/// ordering: header -> mem_rsvmap -> dt_struct -> dt_strings.
+fn parse_header(buf: &[u8]) -> Result<HeaderLayout, FdtPatchError> {
+    let raw = parse_raw_header(buf).map_err(|err| match err {
+        FdtError::BadMagic => FdtPatchError::BadMagic,
+        FdtError::TooShort if buf.len() < 4 => FdtPatchError::BadMagic,
+        FdtError::TooShort if buf.len() < FDT_HEADER_SIZE => FdtPatchError::StructureCorrupt,
+        FdtError::TooShort => FdtPatchError::BufferTooSmall,
+        FdtError::StructureCorrupt | FdtError::InvalidReg => FdtPatchError::StructureCorrupt,
+    })?;
+
+    let struct_end = raw
+        .off_struct
+        .checked_add(raw.size_struct)
         .ok_or(FdtPatchError::StructureCorrupt)?;
-    let strings_end = off_strings
-        .checked_add(size_strings)
+    let strings_end = raw
+        .off_strings
+        .checked_add(raw.size_strings)
         .ok_or(FdtPatchError::StructureCorrupt)?;
-    let rsvmap_min_end = off_rsvmap
+    let rsvmap_min_end = raw
+        .off_rsvmap
         .checked_add(16)
         .ok_or(FdtPatchError::StructureCorrupt)?;
-    if off_rsvmap < FDT_HEADER_SIZE
-        || !off_rsvmap.is_multiple_of(8)
-        || off_struct < rsvmap_min_end
-        || !off_struct.is_multiple_of(4)
-        || !size_struct.is_multiple_of(4)
-        || struct_end > totalsize
-        || off_strings < struct_end
-        || strings_end > totalsize
+    if raw.off_rsvmap < FDT_HEADER_SIZE
+        || !raw.off_rsvmap.is_multiple_of(8)
+        || raw.off_struct < rsvmap_min_end
+        || !raw.off_struct.is_multiple_of(4)
+        || !raw.size_struct.is_multiple_of(4)
+        || struct_end > raw.totalsize
+        || raw.off_strings < struct_end
+        || strings_end > raw.totalsize
     {
         return Err(FdtPatchError::StructureCorrupt);
     }
 
     Ok(HeaderLayout {
-        totalsize,
-        off_struct,
-        off_strings,
-        size_strings,
-        size_struct,
+        totalsize: raw.totalsize,
+        off_struct: raw.off_struct,
+        off_strings: raw.off_strings,
+        size_strings: raw.size_strings,
+        size_struct: raw.size_struct,
     })
 }
 
@@ -1636,5 +1678,181 @@ mod tests {
         let slice = unsafe { blob_from_addr(dtb.as_ptr() as u64) }.unwrap();
         assert_eq!(slice.len(), totalsize);
         assert_eq!(slice, &dtb[..totalsize]);
+    }
+
+    const SAMPLE_DTB: &[u8] = include_bytes!("../tests/fixtures/sample.dtb");
+
+    #[test]
+    fn view_parses_real_dtc_fixture_with_trailing_data() {
+        let mut blob = SAMPLE_DTB.to_vec();
+        blob.extend_from_slice(&[0xAA; 64]);
+
+        let view = FdtView::new(&blob).unwrap();
+        assert_eq!(view.total_size(), SAMPLE_DTB.len());
+        assert_eq!(view.root().name(), "");
+        assert_eq!(view.node("/").unwrap().name(), "");
+        assert!(view.node("chosen").is_none());
+        assert!(view.node("/chosen/").is_none());
+        assert!(view.node("/missing").is_none());
+
+        // Strict scalar vs stringlist decoding.
+        let compat = view.root().property("compatible").unwrap();
+        assert_eq!(compat.as_str(), None);
+        let compat_list: Vec<_> = compat.as_str_list().collect();
+        assert_eq!(compat_list, vec!["fstart,test-board", "fstart,generic"]);
+
+        assert_eq!(
+            view.node("/chosen")
+                .and_then(|n| n.property("bootargs"))
+                .and_then(|p| p.as_str()),
+            Some("console=ttyS0,115200")
+        );
+
+        let rsvs: Vec<_> = view.memory_reservations().collect();
+        assert_eq!(
+            rsvs,
+            vec![
+                MemoryReservation {
+                    address: 0x8000_0000,
+                    size: 0x10_0000,
+                },
+                MemoryReservation {
+                    address: 0x9000_0000,
+                    size: 0x20_0000,
+                },
+            ]
+        );
+
+        let mem = view.node("/memory@80000000").unwrap();
+        let mem_regs: Vec<_> = mem.reg().unwrap().unwrap().collect();
+        assert_eq!(
+            mem_regs,
+            vec![
+                RegEntry {
+                    address: 0x8000_0000,
+                    size: 0x4000_0000,
+                },
+                RegEntry {
+                    address: 0x1_0000_0000,
+                    size: 0x8000_0000,
+                },
+            ]
+        );
+
+        // /reserved-memory overrides #address-cells/#size-cells to (1, 1).
+        let rsv = view.node("/reserved-memory/rsv@a0000000").unwrap();
+        let rsv_regs: Vec<_> = rsv.reg().unwrap().unwrap().collect();
+        assert_eq!(
+            rsv_regs,
+            vec![RegEntry {
+                address: 0xa000_0000,
+                size: 0x0010_0000,
+            }]
+        );
+        assert!(
+            view.node("/reserved-memory/dynamic")
+                .unwrap()
+                .reg()
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn view_rejects_malformed_and_overlapping_blobs() {
+        assert_eq!(FdtView::new(&[0xd0, 0x0d]).err(), Some(FdtError::TooShort));
+        assert_eq!(FdtView::new(&[0u8; 64]).err(), Some(FdtError::BadMagic));
+        assert_eq!(
+            FdtView::new(&[0xd0, 0x0d, 0xfe, 0xed]).err(),
+            Some(FdtError::TooShort)
+        );
+        assert_eq!(
+            FdtView::new(&SAMPLE_DTB[..SAMPLE_DTB.len() - 1]).err(),
+            Some(FdtError::TooShort)
+        );
+
+        // Overwrite the mem_rsvmap terminator with non-zero bytes: must fail
+        // rather than walking into dt_struct and borrowing a zero word there.
+        let raw = parse_raw_header(SAMPLE_DTB).unwrap();
+        let mut bad_rsv = SAMPLE_DTB.to_vec();
+        let term_off = raw.off_rsvmap + 32; // after 2 entries
+        bad_rsv[term_off..term_off + 8].copy_from_slice(&1u64.to_be_bytes());
+        assert_eq!(
+            FdtView::new(&bad_rsv).err(),
+            Some(FdtError::StructureCorrupt)
+        );
+
+        // Overlapping dt_struct and dt_strings must be rejected.
+        let mut overlap = SAMPLE_DTB.to_vec();
+        write_be32(&mut overlap, 12, (raw.off_struct + 4) as u32).unwrap();
+        assert_eq!(
+            FdtView::new(&overlap).err(),
+            Some(FdtError::StructureCorrupt)
+        );
+
+        // Reordered disjoint blocks (strings before struct) derived from the
+        // real dtc fixture remain valid for read-only FdtView.
+        let struct_bytes = &SAMPLE_DTB[raw.off_struct..raw.off_struct + raw.size_struct];
+        let strings_bytes = &SAMPLE_DTB[raw.off_strings..raw.off_strings + raw.size_strings];
+        let off_strings = raw.off_struct;
+        let off_struct = align4(off_strings + strings_bytes.len()).unwrap();
+        let total = off_struct + struct_bytes.len();
+        let mut reordered = vec![0u8; total];
+        reordered[..raw.off_struct].copy_from_slice(&SAMPLE_DTB[..raw.off_struct]);
+        reordered[off_strings..off_strings + strings_bytes.len()].copy_from_slice(strings_bytes);
+        reordered[off_struct..off_struct + struct_bytes.len()].copy_from_slice(struct_bytes);
+        write_be32(&mut reordered, 4, total as u32).unwrap();
+        write_be32(&mut reordered, 8, off_struct as u32).unwrap();
+        write_be32(&mut reordered, 12, off_strings as u32).unwrap();
+        let view = FdtView::new(&reordered).unwrap();
+        assert_eq!(
+            view.node("/chosen")
+                .and_then(|n| n.property("bootargs"))
+                .and_then(|p| p.as_str()),
+            Some("console=ttyS0,115200")
+        );
+    }
+
+    #[test]
+    fn view_rejects_malformed_cells_and_empty_reg() {
+        // Mutate the real fixture's /reserved-memory #address-cells from 1 to 3.
+        let mut bad_cells = SAMPLE_DTB.to_vec();
+        let raw = parse_raw_header(&bad_cells).unwrap();
+        let struct_end = raw.off_struct + raw.size_struct;
+        let layout = parse_header(&bad_cells).unwrap();
+        let rsv_mem_off = find_child_node(&bad_cells, layout, raw.off_struct, b"reserved-memory")
+            .unwrap()
+            .unwrap();
+        let scan =
+            scan_node_props(&bad_cells, layout, rsv_mem_off, b"#address-cells", b"").unwrap();
+        let (prop_off, _) = scan.prop_a.unwrap();
+        write_be32(&mut bad_cells, prop_off + 12, 3).unwrap();
+        let view = FdtView::new(&bad_cells).unwrap();
+        assert_eq!(
+            view.node("/reserved-memory/rsv@a0000000")
+                .unwrap()
+                .reg()
+                .err(),
+            Some(FdtError::InvalidReg)
+        );
+
+        // Mutate /reserved-memory/rsv@a0000000 reg length to 0 (empty reg).
+        let mut empty_reg = SAMPLE_DTB.to_vec();
+        let rsv_child_off = find_child_node(&empty_reg, layout, rsv_mem_off, b"rsv@a0000000")
+            .unwrap()
+            .unwrap();
+        let reg_scan = scan_node_props(&empty_reg, layout, rsv_child_off, b"reg", b"").unwrap();
+        let (reg_off, old_len) = reg_scan.prop_a.unwrap();
+        let old_end = next_after_prop(reg_off, old_len, struct_end).unwrap();
+        write_be32(&mut empty_reg, reg_off + 4, 0).unwrap();
+        fill_nops(&mut empty_reg, reg_off + 12, old_end).unwrap();
+        let view = FdtView::new(&empty_reg).unwrap();
+        assert_eq!(
+            view.node("/reserved-memory/rsv@a0000000")
+                .unwrap()
+                .reg()
+                .err(),
+            Some(FdtError::InvalidReg)
+        );
     }
 }

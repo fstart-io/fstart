@@ -35,7 +35,7 @@ sha3-digest = [
   "fstart-ffs/sha3-digest",
 ]
 # FDT preparation for Linux boot (raw blob patcher, no alloc)
-fdt = ["bootstrap", "dep:fstart-fdt"]
+fdt = ["bootstrap"]
 # TCG measured boot (TPM 1.2 and 2.0) of the FFS contents and payloads.
 tcg = ["ffs", "dep:fstart-tcg"]
 # FIT image parsing at runtime
@@ -67,7 +67,7 @@ spin = { workspace = true, optional = true }
 fstart-ffs = { workspace = true, optional = true }
 fstart-crypto = { workspace = true, optional = true }
 fstart-load = { workspace = true, optional = true }
-fstart-fdt = { workspace = true, optional = true }
+fstart-fdt = { workspace = true }
 fstart-boot = { workspace = true, optional = true }
 fstart-coreboot = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }

@@ -18,7 +18,7 @@ virt-image = [
 stage = [
   "dep:fstart-stage", "dep:fstart-payload",
   "dep:fstart-driver-uart",
-  "dep:dtoolkit",
+  "dep:fstart-fdt",
   "dep:heapless",
   "fstart-stage/ffs",
   "fstart-stage/ffs-signature",
@@ -62,7 +62,7 @@ fstart-driver-intel = { workspace = true, optional = true }
 fstart-driver-uart = { workspace = true, optional = true }
 fstart-driver-tpm = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
-dtoolkit = { workspace = true, optional = true }
+fstart-fdt = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 spin = { workspace = true, optional = true }
 ufmt = { workspace = true }

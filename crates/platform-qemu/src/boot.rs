@@ -147,7 +147,7 @@ pub(crate) fn from_dtb_with_layout(
     layout: Option<fstart_core::layout::Layout<'_>>,
 ) -> Result<(), ServiceError> {
     use crate::dtb_memory::memory_visibility;
-    use dtoolkit::{Node, Property, fdt::Fdt};
+    use fstart_fdt::FdtView;
     if dtb_addr < ram_base || dtb_addr & 3 != 0 || usize::try_from(dtb_addr).is_err() {
         return Err(ServiceError::InvalidParam);
     }
@@ -164,7 +164,7 @@ pub(crate) fn from_dtb_with_layout(
     }
     // SAFETY: bounded QEMU-provided boot blob; immutable throughout setup.
     let bytes = unsafe { core::slice::from_raw_parts(dtb_addr as *const u8, size) };
-    let fdt = Fdt::new(bytes).map_err(|_| ServiceError::InvalidParam)?;
+    let fdt = FdtView::new(bytes).map_err(|_| ServiceError::InvalidParam)?;
     let mut writable = Windows::new();
     // QEMU virt's BL31 destination is secure RAM (secram@e000000), not
     // normal DRAM. Discover it from the machine DTB, but only admit it while
@@ -192,10 +192,8 @@ pub(crate) fn from_dtb_with_layout(
             .map_err(|_| ServiceError::InvalidParam)?
             .ok_or(ServiceError::InvalidParam)?
         {
-            let start = reg
-                .address::<u64>()
-                .map_err(|_| ServiceError::InvalidParam)?;
-            let size = reg.size::<u64>().map_err(|_| ServiceError::InvalidParam)?;
+            let start = reg.address;
+            let size = reg.size;
             if (start < ram_base && !secure_only) || size == 0 || start.checked_add(size).is_none()
             {
                 return Err(ServiceError::InvalidParam);
@@ -226,12 +224,12 @@ pub(crate) fn from_dtb_with_layout(
     for region in fdt.memory_reservations() {
         reserved
             .push(MemoryWindow {
-                start: region.address(),
-                size: region.size(),
+                start: region.address,
+                size: region.size,
             })
             .map_err(|_| ServiceError::InvalidParam)?;
     }
-    if let Some(parent) = fdt.find_node("/reserved-memory") {
+    if let Some(parent) = fdt.node("/reserved-memory") {
         if parent
             .property("ranges")
             .is_some_and(|property| !property.value().is_empty())
@@ -246,10 +244,8 @@ pub(crate) fn from_dtb_with_layout(
             {
                 reserved
                     .push(MemoryWindow {
-                        start: reg
-                            .address::<u64>()
-                            .map_err(|_| ServiceError::InvalidParam)?,
-                        size: reg.size::<u64>().map_err(|_| ServiceError::InvalidParam)?,
+                        start: reg.address,
+                        size: reg.size,
                     })
                     .map_err(|_| ServiceError::InvalidParam)?;
             }

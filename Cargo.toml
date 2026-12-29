@@ -87,9 +87,6 @@ crabefi-memmap = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "
 crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
 crabefi-ui = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b" }
 
-# Device tree
-dtoolkit = { version = "0.1", default-features = false }
-
 # Compression
 lz4_flex = { version = "0.14", default-features = false }
 lzma-rust2 = { version = "0.24", default-features = false }

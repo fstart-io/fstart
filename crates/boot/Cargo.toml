@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = []
 acpi-log = ["dep:fstart-acpi", "fstart-acpi/flog"]
-fit = ["dep:dtoolkit", "dep:heapless"]
+fit = ["dep:fstart-fdt", "dep:heapless"]
 # Capabilities are additive: UI includes the full core, and combining full and
 # basic still selects the full runtime bundle.
 crabefi = ["crabefi-basic", "crabefi/full", "fstart-ffs/ecdsa-p384", "fstart-ffs/sha2-digest", "fstart-crypto/ecdsa-p384"]
@@ -18,7 +18,7 @@ crabefi-hid-i2c = ["crabefi-basic", "crabefi/hid-i2c"]
 crabefi-xhci = ["crabefi-basic", "crabefi/xhci"]
 # Continue fstart's measured boot (fstart-tcg) in CrabEFI's full profile.
 tcg = ["dep:fstart-tcg", "dep:fstart-driver-tpm", "dep:spin"]
-crabefi-basic = ["machine", "dep:crabefi", "crabefi/cfr", "dep:fstart-options"]
+crabefi-basic = ["machine", "dep:crabefi", "crabefi/cfr", "dep:fstart-fdt", "dep:fstart-options"]
 # What CrabEFI and crabios take from fstart in common.
 machine = ["dep:heapless", "dep:crabefi-drivers", "dep:crabefi-memmap", "dep:crabefi-ui", "dep:fstart-arch", "dep:fstart-core", "dep:fstart-log", "dep:log"]
 # crabios, a legacy PC BIOS for x86, 32-bit stages included.
@@ -37,7 +37,7 @@ fstart-options = { workspace = true, optional = true, features = ["alloc"] }
 fstart-tcg = { workspace = true, optional = true }
 fstart-driver-tpm = { workspace = true, optional = true }
 spin = { workspace = true, features = ["once"], optional = true }
-dtoolkit = { workspace = true, optional = true }
+fstart-fdt = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 # Upstream split into a workspace; package `crabefi-core` keeps lib name `crabefi`.
 crabefi = { package = "crabefi-core", git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "bafe388bf9740b899ea7c8fd56295f2f48e5e03b", default-features = false, features = ["bundled-runtime-image", "variable-store"], optional = true }
@@ -55,7 +55,6 @@ crabios-core = { git = "https://github.com/ArthurHeymans/crabios", rev = "261b17
 fstart-arch = { workspace = true, features = ["riscv64"], optional = true }
 
 [dev-dependencies]
-dtoolkit = { workspace = true, features = ["write"] }
 # The updater is tested with capsules the image builder signs.
 fstart-ffs = { workspace = true, features = ["std"] }
 fstart-image-build = { workspace = true }

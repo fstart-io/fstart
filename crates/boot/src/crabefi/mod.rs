@@ -633,25 +633,25 @@ unsafe impl<C: fstart_core::services::Console + ?Sized> Send for ConsoleAdapter<
 // EFI memory map construction
 // ---------------------------------------------------------------------------
 
-/// Read the FDT total size from a raw pointer to an FDT blob.
+/// Read the FDT total size from a raw pointer to an FDT blob and round it up
+/// to the next 4 KiB page boundary.
 ///
-/// Reads the `totalsize` field (big-endian `u32` at offset 4) from the
-/// FDT header and rounds up to the next 4 KiB page boundary.
-///
-/// Returns 0 if `fdt_addr` is null (no FDT).
+/// Returns 0 if `fdt_addr` is null or does not point to a valid FDT.
 ///
 /// # Safety
 ///
-/// `fdt_addr` must point to a valid FDT blob with at least 8 readable
-/// bytes, or be null.
+/// `fdt_addr` must be null or point to a readable, immutable FDT blob.
 pub unsafe fn fdt_page_aligned_size(fdt_addr: u64) -> u64 {
-    if fdt_addr == 0 {
+    // SAFETY: caller guarantees null or a readable FDT blob at `fdt_addr`.
+    let Some(bytes) = (unsafe { fstart_fdt::blob_from_addr(fdt_addr) }) else {
         return 0;
-    }
-    let ptr = fdt_addr as *const u8;
-    // SAFETY: caller guarantees valid FDT at this address.
-    let total = unsafe { u32::from_be(core::ptr::read_unaligned(ptr.add(4) as *const u32)) } as u64;
-    (total + 0xFFF) & !0xFFF // page-align up
+    };
+    let Ok(view) = fstart_fdt::FdtView::new(bytes) else {
+        return 0;
+    };
+    (view.total_size() as u64)
+        .checked_add(0xFFF)
+        .map_or(0, |n| n & !0xFFF)
 }
 
 /// Build the EFI map without exposing boot firmware or the FDT as allocatable
