@@ -19,7 +19,7 @@ use fstart_amdfw_format::{
     directory::{FileHeader, bios},
     efs::{BiosDirectorySlot, PROBES, SIGNATURE},
 };
-use fstart_ffs::slot_state::Slot;
+use fstart_ffs::slot_state::{SECTOR_SIZE, Slot, SlotLayout};
 use serde::{Deserialize, Serialize};
 use zerocopy::{FromZeros, IntoBytes};
 
@@ -281,6 +281,18 @@ pub fn read_bios_directory(
     read_bios_directory_as(image, kept, Profile::for_source(bios), bios)
 }
 
+/// Whether `slots` lie where the firmware takes them from the flash anchor,
+/// which has only the first state sector and the size of a slot.
+fn anchored(slots: &SlotLayout) -> bool {
+    let sector = SECTOR_SIZE as u32;
+    let (state, second) = slots.state_sectors();
+    slots.extent(Slot::A).is_some_and(|a| {
+        state.checked_add(sector) == Some(second)
+            && second.checked_add(sector) == Some(a.offset)
+            && (slots.extent(Slot::B)).is_none_or(|b| a.end() == Some(b.offset) && a.size == b.size)
+    })
+}
+
 /// [`read_bios_directory`] as the boot ROM of `profile` reads the EFS.
 fn read_bios_directory_as(
     image: &[u8],
@@ -417,6 +429,9 @@ impl AmdAssembly {
             && (window.size == 0 || end(window.offset, window.size)? > self.flash_size)
         {
             return Err("FFS window outside AMD flash".into());
+        }
+        if (self.slots).is_some_and(|slots| !anchored(&slots.to_slot_layout())) {
+            return Err("the slots do not follow their two state sectors".into());
         }
         match (&self.firmware, &self.ffs) {
             (

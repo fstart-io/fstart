@@ -36,27 +36,38 @@ pub(crate) fn booted(profile: Profile, bios: BiosDirectorySlot) -> Booted {
 
 /// Where `booted` is in the part, for a write to it: the half whose EFS the
 /// SPI100 command engine reads as ROM2 shows it. `None` unless that is one
-/// half alone: then nothing may be written. Asks the flash once a boot.
+/// half alone, and the other was read or is not there: then nothing may be
+/// written. Asks the flash once a boot.
 ///
 /// # Safety
 /// BSP only, running from DRAM; nothing else uses the SPI100 command engine.
 pub(crate) unsafe fn locate(fch: &impl FchHw, clock: Tsc, booted: &Booted) -> Option<u32> {
+    use fstart_core::services::FlashRegion;
     use spi::flash::{ERASE_SIZE, Extent, Flash};
     static HALF: SpinMutex<Option<Option<u32>>> = SpinMutex::new(None);
     let probe = &booted.rom[EFS as usize..][..64];
-    let reads = |half: usize| {
+    // The EFS of `half`, in the address mode that reads the one of `known`.
+    let open = |half: usize, known: usize| {
+        if !spi::decoded(fch) {
+            return None;
+        }
         let efs = Extent {
             offset: half as u32 + EFS,
             size: ERASE_SIZE,
         };
+        let sharing = spi::Sharing::Exclusive;
         // SAFETY: the caller's contract, and SPI100 is decoded.
-        spi::decoded(fch)
-            && unsafe { Flash::new(clock, spi::Sharing::Exclusive, efs, efs.offset, probe) }
-                .is_ok_and(|flash| flash.writable())
+        unsafe { Flash::new(clock, sharing, efs, known as u32 + EFS, probe) }.ok()
     };
+    let alike = |half, known| {
+        let mut efs = [0; 64];
+        open(half, known)?.read(0, &mut efs).ok()?;
+        Some(efs == *probe)
+    };
+    let size = || open(0, 0)?.part_size().ok();
     *HALF
         .lock()
-        .get_or_insert_with(|| match fstart_amdfw_format::shown_half(reads) {
+        .get_or_insert_with(|| match fstart_amdfw_format::shown_half(alike, size) {
             Ok(half) => {
                 fstart_log::info!("flash: booted from {:#x}", half);
                 Some(half as u32)

@@ -768,14 +768,25 @@ pub fn booted_half(
     })
 }
 
-/// The half a ROM window shows: the one half of the flash that `reads` like
-/// the window at its offset. With none or both, nothing tells where it is.
-pub fn shown_half(reads: impl Fn(usize) -> bool) -> Result<usize, &'static str> {
-    match [0, HALF_SIZE].map(reads) {
-        [true, false] => Ok(0),
-        [false, true] => Ok(HALF_SIZE),
-        [false, false] => Err("neither half of the flash reads as the booted one"),
-        [true, true] => Err("both halves of the flash read as the booted one"),
+/// The half a ROM window shows: the one half of the flash that reads like
+/// the window. With none or both, nothing tells where it is, nor if the other
+/// half is there but can't be read.
+///
+/// `alike(half, known)` is whether `half` reads like the window, with the
+/// address mode that reads `known` like it; `None` if it could not be read.
+/// `part_size` is in bytes: only that tells that there is no upper half.
+pub fn shown_half(
+    alike: impl Fn(usize, usize) -> Option<bool>,
+    part_size: impl FnOnce() -> Option<u64>,
+) -> Result<usize, &'static str> {
+    let half = ([0, HALF_SIZE].into_iter())
+        .find(|&half| alike(half, half) == Some(true))
+        .ok_or("neither half of the flash reads as the booted one")?;
+    match alike(HALF_SIZE - half, half) {
+        Some(false) => Ok(half),
+        Some(true) => Err("both halves of the flash read as the booted one"),
+        None if half == 0 && part_size().is_some_and(|size| size <= HALF_SIZE as u64) => Ok(0),
+        None => Err("the other half of the flash could not be read"),
     }
 }
 

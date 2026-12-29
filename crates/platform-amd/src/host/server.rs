@@ -62,6 +62,10 @@ fn server(soc: SocId) -> Result<Server, String> {
 /// The host data of board `B`, whose SoCs are in the order their boot ROMs
 /// search the flash.
 pub fn host<B: Board>() -> Result<Host, String> {
+    if B::SOCS.len() > 2 {
+        let (name, socs) = (B::NAME, B::SOCS.len());
+        return Err(format!("{name}: {socs} SoCs, but a flash has two halves"));
+    }
     let mut servers = Vec::new();
     for &soc in B::SOCS {
         let mut server = server(soc)?;

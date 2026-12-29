@@ -78,9 +78,9 @@ image is the Rome half).
 the slots' state (`0x600000`), slots A and B, and RO's FFS, `0x23f000` bytes
 each. See [the update guide](../../../docs/firmware-updates.md#amd-sp3-boards).
 
-Each CPU sees only its own half, through ROM2. Rome and Milan keep separate
-settings: after a change of CPU the board starts with the defaults, and an
-update has to write both halves.
+Each CPU sees only its own half, through ROM2. Rome and Milan each keep their
+own settings: a CPU finds those of its generation again, and the defaults
+apply only while its half has none. An update has to write both halves.
 
 ## SKUs: S8030GM2NE and S8030GM4NE-2T
 

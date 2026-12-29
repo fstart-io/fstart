@@ -672,7 +672,7 @@ fn slots_lie_after_the_partition_and_hold_the_ffs() {
             state_sector_0: state,
             state_sector_1: state + 0x1000,
             slot_a: X86SlotExtent {
-                offset: 0x60_2000,
+                offset: state + 0x2000,
                 size,
             },
         })
@@ -684,6 +684,40 @@ fn slots_lie_after_the_partition_and_hold_the_ffs() {
     let blobs = vec![&[0u8; 0x100][..]; plan.bindings().unwrap().len()];
     let error = plan.assemble(&blobs, &stage, Some(&ffs)).unwrap_err();
     assert!(error.contains("exceeds a slot"), "{error}");
+}
+
+/// The flash anchor has the first state sector and the slot size, from which
+/// the firmware computes the rest.
+#[test]
+fn slots_follow_their_state_sectors() {
+    use crate::x86_flash::{SlotLayoutKind, X86SlotExtent, X86SlotLayout, compute_slot_layout};
+    let mut plan = offset_addressed(0x100_0000, BiosDirectorySlot::Family19h);
+    let computed = compute_slot_layout(0x100_0000, 0x10_0000, 0xa0_0000, SlotLayoutKind::RoAB);
+    plan.slots = computed.unwrap().slot_layout;
+    plan.validate().unwrap();
+    let Some(X86SlotLayout::RoAB {
+        state_sector_0,
+        state_sector_1,
+        slot_a,
+        slot_b,
+    }) = plan.slots
+    else {
+        panic!("slots A and B")
+    };
+    for [second, a, b] in [[0x1000, 0, 0], [0, 0x1000, 0], [0, 0, 0x1000]] {
+        let moved = |slot: X86SlotExtent, by| X86SlotExtent {
+            offset: slot.offset + by,
+            ..slot
+        };
+        plan.slots = Some(X86SlotLayout::RoAB {
+            state_sector_0,
+            state_sector_1: state_sector_1 + second,
+            slot_a: moved(slot_a, a),
+            slot_b: moved(slot_b, b),
+        });
+        let error = plan.validate().unwrap_err();
+        assert!(error.contains("do not follow"), "{error}");
+    }
 }
 
 #[test]

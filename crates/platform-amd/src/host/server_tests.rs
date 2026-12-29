@@ -391,6 +391,21 @@ fn placed_halves_have_a_stage_each() {
 }
 
 #[test]
+fn a_flash_has_no_third_half() {
+    struct ThreeSocs;
+    impl Board for ThreeSocs {
+        const NAME: &'static str = "three-socs";
+        const SOCS: &'static [SocId] = &[SocId::Naples, SocId::Rome, SocId::Milan];
+        const MAX_CPUS: u16 = 256;
+        fn acpi_board() -> crate::acpi::Board {
+            crate::acpi::Board::default()
+        }
+    }
+    let error = host::<ThreeSocs>().err().unwrap();
+    assert!(error.contains("two halves"), "{error}");
+}
+
+#[test]
 fn the_apob_is_between_the_stack_and_the_reset_image() {
     let placement = |apob| crate::sp5::Placement {
         apob,
