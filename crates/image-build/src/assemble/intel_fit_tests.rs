@@ -258,8 +258,6 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
             firmware_image: fstart_core::FirmwareImagePolicy::memory_mapped(BASE, SIZE as u64),
             ..Default::default()
         },
-        acpi: None,
-        smbios: None,
         smm: None,
         boot_hart_id: 0,
     };

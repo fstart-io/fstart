@@ -1,11 +1,7 @@
 //! ACPI-only device builders for hardware without fstart drivers.
 //!
-//! These structs produce DSDT device AML and optional standalone tables
-//! (e.g., MCFG for PCIe) without going through the `AcpiDevice` trait,
-//! since they have no associated driver struct.
-//!
-//! Board/platform ACPI table code calls `dsdt_aml()` / `extra_tables()` for
-//! each board-owned `AcpiExtraDevice` entry.
+//! These structs produce DSDT device AML without going through the
+//! `AcpiDevice` trait, since they have no associated driver struct.
 
 extern crate alloc;
 
@@ -23,35 +19,6 @@ use acpi_tables::aml::{
     AddressSpace, AddressSpaceCacheable, Device, IO, Interrupt, Memory32Fixed, Name,
     ResourceTemplate,
 };
-use acpi_tables::mcfg::MCFG;
-
-use crate::{BoundAmlFragment, serialize};
-
-fn emit_named<const N: usize, const K: usize>(
-    fragment: &BoundAmlFragment<N, K>,
-    name: &str,
-) -> Vec<u8> {
-    assert!(
-        !name.is_empty()
-            && name.len() <= 4
-            && !name.as_bytes()[0].is_ascii_digit()
-            && name
-                .bytes()
-                .all(|byte| byte == b'_' || byte.is_ascii_uppercase() || byte.is_ascii_digit()),
-        "invalid ACPI device NameSeg"
-    );
-    let mut bytes = Vec::new();
-    fragment
-        .emit(&mut bytes)
-        .expect("invalid ACPI device operands");
-    // DeviceOp is two bytes. The NameSeg starts immediately after its
-    // PkgLength, whose lead byte records the number of following length bytes.
-    let offset = 3 + usize::from(bytes[2] >> 6);
-    assert_eq!(&bytes[offset..offset + 4], b"____");
-    bytes[offset..offset + 4].fill(b'_');
-    bytes[offset..offset + name.len()].copy_from_slice(name.as_bytes());
-    bytes
-}
 
 // ---------------------------------------------------------------------------
 // Auto-width MMIO descriptor — picks 32-bit vs 64-bit based on address range
@@ -253,139 +220,6 @@ fn ps2_device(name: &str, hid: &str, cid: &str, ports: &[u16], irq: u8) -> Vec<u
         Method("_STA", 0, NotSerialized) { Return(0x0Fu32); }
     });
     crate::aml_linker::device_vec(name, &body).expect("PS/2 device emission")
-}
-
-// ---------------------------------------------------------------------------
-// XhciAcpi — xHCI USB controller
-// ---------------------------------------------------------------------------
-
-/// xHCI USB controller for ACPI table generation.
-///
-/// Produces a DSDT device node with `_HID` "PNP0D10" (xHCI),
-/// and `_CRS` with MMIO + interrupt.
-pub struct XhciAcpi<'a> {
-    /// ACPI namespace name (e.g., "USB0").
-    pub name: &'a str,
-    /// MMIO base address.
-    pub base: u64,
-    /// MMIO region size in bytes.
-    pub size: u32,
-    /// Interrupt GSIV.
-    pub gsiv: u32,
-}
-
-impl XhciAcpi<'_> {
-    /// Produce AML bytes for this device's DSDT entry.
-    pub fn dsdt_aml(&self) -> Vec<u8> {
-        let base = self.base;
-        let size = self.size as u64;
-        assert!(
-            resource_end(base, size) < 1u64 << 32,
-            "XHCI Memory32Fixed resource exceeds 4 GiB"
-        );
-        let gsiv = self.gsiv as u64;
-        let fragment = fstart_acpi_macros::acpi_dsl! {
-            Device("____") {
-                Name("_HID", "PNP0D10");
-                Name("_UID", 0u32);
-                Name("_CCA", 1u32);
-                Name("_CRS", ResourceTemplate {
-                    Memory32Fixed(ReadWrite, #{dword base}, #{dword size});
-                    Interrupt(ResourceConsumer, Level, ActiveHigh, Exclusive, #{dword gsiv});
-                });
-            }
-        };
-        emit_named(&fragment, self.name)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// PcieRootAcpi — PCIe Root Complex
-// ---------------------------------------------------------------------------
-
-/// PCIe Root Complex for ACPI table generation.
-///
-/// Produces a DSDT device node with `_HID` "PNP0A08" (PCIe),
-/// `_CID` "PNP0A03" (PCI), `_CRS` with bus/memory/IO ranges, `_SEG`,
-/// `_BBN`, and `_CCA`. Also produces an MCFG table as an extra table.
-pub struct PcieRootAcpi<'a> {
-    /// ACPI namespace name (e.g., "PCI0").
-    pub name: &'a str,
-    /// ECAM base address.
-    pub ecam_base: u64,
-    /// 32-bit MMIO window start.
-    pub mmio32_base: u32,
-    /// 32-bit MMIO window end (inclusive).
-    pub mmio32_end: u32,
-    /// 64-bit MMIO window start.
-    pub mmio64_base: u64,
-    /// 64-bit MMIO window end (inclusive).
-    pub mmio64_end: u64,
-    /// PIO window base address (0 if not used).
-    pub pio_base: u64,
-    /// Bus number range start.
-    pub bus_start: u8,
-    /// Bus number range end.
-    pub bus_end: u8,
-    /// PCIe interrupt GSIVs (INTA..INTD).
-    pub irqs: [u32; 4],
-    /// PCI segment group number.
-    pub segment: u16,
-}
-
-impl PcieRootAcpi<'_> {
-    /// Produce AML bytes for this device's DSDT entry.
-    ///
-    /// Generates a complete PCIe root bridge with:
-    /// - `_HID` PNP0A08 (PCIe), `_CID` PNP0A03 (PCI)
-    /// - `_SEG`, `_BBN`, `_CCA`, `_UID`
-    /// - `_CRS` with WordBusNumber, DWordMemory (32-bit MMIO),
-    ///   QWordMemory (64-bit MMIO), and optionally INTA-INTD interrupts
-    /// - `_OSC` method (accepts all OS-requested capabilities)
-    pub fn dsdt_aml(&self) -> Vec<u8> {
-        let seg = self.segment as u64;
-        let bbn = self.bus_start as u64;
-        let bus_start = self.bus_start as u64;
-        let bus_end = self.bus_end as u64;
-        let mmio32_base = self.mmio32_base as u64;
-        let mmio32_end = self.mmio32_end as u64;
-        let mmio64_base = self.mmio64_base;
-        let mmio64_end = self.mmio64_end;
-        let irqs = self.irqs.map(u64::from);
-        let fragment = fstart_acpi_macros::acpi_dsl! {
-            Device("____") {
-                Name("_HID", EisaId("PNP0A08"));
-                Name("_CID", EisaId("PNP0A03"));
-                Name("_SEG", #{dword seg});
-                Name("_BBN", #{dword bbn});
-                Name("_CCA", 1u32);
-                Name("_UID", 0u32);
-                Name("_CRS", ResourceTemplate {
-                    WordBusNumber(#{word bus_start}, #{word bus_end});
-                    DWordMemory(NotCacheable, ReadWrite,
-                        #{dword mmio32_base}, #{dword mmio32_end});
-                    QWordMemory(NotCacheable, ReadWrite,
-                        #{qword mmio64_base}, #{qword mmio64_end});
-                    Interrupt(ResourceConsumer, Level, ActiveHigh, Exclusive, #{dword irqs[0]});
-                    Interrupt(ResourceConsumer, Level, ActiveHigh, Exclusive, #{dword irqs[1]});
-                    Interrupt(ResourceConsumer, Level, ActiveHigh, Exclusive, #{dword irqs[2]});
-                    Interrupt(ResourceConsumer, Level, ActiveHigh, Exclusive, #{dword irqs[3]});
-                });
-                Method("_OSC", 4, NotSerialized) { Return(Arg3); }
-            }
-        };
-        emit_named(&fragment, self.name)
-    }
-
-    /// Produce standalone MCFG table for this PCIe root complex.
-    ///
-    /// Returns raw serialized table bytes. The MCFG is built using the
-    /// upstream `acpi_tables` crate which handles endianness correctly.
-    pub fn extra_tables(&self) -> Vec<Vec<u8>> {
-        let mut mcfg = MCFG::new(crate::OEM_ID, crate::OEM_TABLE_ID, crate::OEM_REVISION);
-        mcfg.add_ecam(self.ecam_base, self.segment, self.bus_start, self.bus_end);
-        vec![serialize(&mcfg)]
-    }
 }
 
 #[cfg(test)]

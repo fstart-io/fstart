@@ -41,10 +41,7 @@ pub mod payload_manifest;
 pub mod pio;
 pub mod services;
 
-pub use acpi::{
-    AcpiAhciDevice, AcpiConfig, AcpiGenericDevice, AcpiInterruptFlags, AcpiPcieRootDevice,
-    AcpiPlatform, AcpiResource, AcpiWatchdog, AcpiXhciDevice, ArmPlatformAcpi,
-};
+pub use acpi::{AcpiGenericDevice, AcpiInterruptFlags, AcpiResource};
 #[cfg(feature = "host")]
 pub use board::{
     BoardBuildPolicy, BoardConfig, FdtSource, FirmwareConfig, FirmwareImagePolicy, FitParseMode,
@@ -69,7 +66,6 @@ pub use memory::{
 pub use meta::{hstr, hvec};
 pub use platform::{FirmwareKind, Platform};
 pub use security::{DigestAlgorithm, SecurityConfig, SignatureAlgorithm};
-pub use smbios::SmbiosConfig;
 pub use smm::{CorebootSmmCompat, SmmConfig};
 #[cfg(feature = "host")]
 pub use stage::{

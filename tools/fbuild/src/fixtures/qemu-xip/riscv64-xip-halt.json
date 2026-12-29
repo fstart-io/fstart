@@ -1,6 +1,5 @@
 {
   "assembly": {
-    "acpi": null,
     "boot_hart_id": 0,
     "build": {
       "cpu_feature": null,
@@ -49,7 +48,6 @@
       ],
       "signing_algorithm": "EcdsaP384"
     },
-    "smbios": null,
     "smm": null,
     "stages": {
       "Monolithic": {
