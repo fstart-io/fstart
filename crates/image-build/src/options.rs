@@ -316,7 +316,7 @@ mod tests {
     fn a_set_lists_its_options_with_the_boards_values() {
         let cmos = Some(OptionStore::Cmos {
             first: 0x40,
-            last: 0x7f,
+            last: 0x77,
         });
         let options = collect(cmos, |each| SET.describe(each)).unwrap();
         assert_eq!(options.store, cmos);
@@ -374,7 +374,7 @@ mod tests {
         let cmos = Options {
             store: Some(OptionStore::Cmos {
                 first: 0x40,
-                last: 0x7f,
+                last: 0x77,
             }),
             ..options.clone()
         };

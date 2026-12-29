@@ -2427,6 +2427,7 @@ dependencies = [
  "fstart-ffs",
  "fstart-load",
  "fstart-log",
+ "fstart-options",
  "fstart-tcg",
  "fstart-timestamp",
  "heapless",

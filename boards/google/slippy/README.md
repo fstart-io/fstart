@@ -42,6 +42,5 @@ the whole chip.**
 ## Returning to ChromeOS firmware
 
 There is no ChromeOS vboot, recovery, or EC firmware sync. Modifying options
-in fstart writes CMOS `0x40..=0x7f`, which overlaps the tail of ChromeOS VBNV
-(`0x34..=0x43`) and coreboot's checksum (`0x7b..=0x7c`). Save CMOS as well as
-the AP flash before switching.
+in fstart writes CMOS `0x40..=0x77`, which overlaps the tail of ChromeOS VBNV
+(`0x34..=0x43`). Save CMOS as well as the AP flash before switching.

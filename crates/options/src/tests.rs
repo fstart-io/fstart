@@ -573,7 +573,7 @@ mod cmos {
         assert!(
             !Window {
                 first: 0x40,
-                last: 0x80
+                last: crate::cmos::SLOT_TRIES
             }
             .check()
         );

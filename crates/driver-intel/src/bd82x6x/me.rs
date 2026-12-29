@@ -55,7 +55,7 @@ impl MeStateGuard {
             .write(ME_STATE_PREV, u32::from(state.marker()))
             .is_err()
         {
-            fstart_log::error!("intel-me: cannot persist transition guard; refusing reset");
+            fstart_log::error!("intel-me: cannot persist transition guard; ME left as it is");
             return Err(ServiceError::HardwareError);
         }
         Ok(())
@@ -307,10 +307,11 @@ impl Me {
         }
         let previous = control.guard.load();
         let transition = control.transition(path, mode, previous)?;
-        if previous != Some(control.state.marker()) {
-            // Persist before the command: even an ambiguous failure must not
-            // cause an automatic retry/reset loop on the next boot.
-            control.guard.save(control.state)?;
+        // Persist before the command: even an ambiguous failure must not
+        // cause an automatic retry/reset loop on the next boot. The options
+        // can fill the store: then the ME stays as it is.
+        if previous != Some(control.state.marker()) && control.guard.save(control.state).is_err() {
+            return Ok(MeAction::Continue);
         }
         match (transition, target) {
             (None, _) => return Ok(MeAction::Continue),
@@ -511,7 +512,7 @@ mod tests {
             state,
             guard: MeStateGuard::new(fstart_options::cmos::Window {
                 first: 0x40,
-                last: 0x7f,
+                last: 0x77,
             }),
         }
     }

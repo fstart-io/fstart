@@ -44,6 +44,10 @@ pub struct Window {
     pub last: u8,
 }
 
+/// From here on bank 0 counts the tries of the firmware slots
+/// (`fstart_stage::slot::tries`), on boards without slots too.
+pub const SLOT_TRIES: u8 = 0x78;
+
 /// The clock registers, `0x00..=0x0d`.
 const CLOCK_END: u8 = 0x0e;
 const HEADER: usize = 3;
@@ -59,11 +63,11 @@ pub const fn record_size(value: u32) -> usize {
 }
 
 impl Window {
-    /// Whether the window lies in bank 0 past the clock and holds at least
-    /// one record of each width.
+    /// Whether the window lies in bank 0 between the clock and
+    /// [`SLOT_TRIES`], and holds at least one record of each width.
     pub const fn check(&self) -> bool {
         self.first >= CLOCK_END
-            && self.last <= 0x7f
+            && self.last < SLOT_TRIES
             && self.last >= self.first
             && (self.last - self.first + 1) as usize >= HEADER + VALUE + 2
     }

@@ -55,6 +55,7 @@ alloc = ["dep:linked_list_allocator", "dep:spin", "fstart-arch/alloc"]
 fstart-arch = { workspace = true }
 fstart-core = { workspace = true }
 fstart-log = { workspace = true }
+fstart-options = { workspace = true }
 fstart-timestamp = { workspace = true }
 ufmt = { workspace = true }
 heapless = { workspace = true }
